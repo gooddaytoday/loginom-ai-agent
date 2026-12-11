@@ -7,7 +7,7 @@ import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node
 import { dirname, join } from "node:path"
 import { tmpdir } from "node:os"
 
-for (const scenario of ["foreign socket", "natural exit", "interactive retry"]) test(`checked managed close: ${scenario}`, async (t) => {
+for (const scenario of ["foreign socket", "natural exit", "interactive retry", "unprepared sibling"]) test(`checked managed close: ${scenario}`, async (t) => {
   const heldSocket = scenario === "foreign socket"
   const directory = await mkdtemp(join(tmpdir(), "managed-exit-fallback-"))
   // Entry, input validation and resource closure remain byte-identical. Only
@@ -32,6 +32,9 @@ for (const scenario of ["foreign socket", "natural exit", "interactive retry"]) 
     export async function createBridge(){
       return {server:{connect:async()=>{}},close:async({prepareOnly=false,checkOnly=false}={})=>{
         if(prepareOnly){
+          if(${JSON.stringify(scenario === "unprepared sibling")}){
+            return {package_cleanup:{status:'SKIPPED_UNPREPARED',session_id:'fixture'}};
+          }
           const dirty=!existsSync(new URL('../../saved',import.meta.url));
           const package_cleanup=dirty?{status:'BLOCKED',reason:'UNSAVED_CHANGES',package_closed:false,logged_out:false}:
             checkOnly?{status:'READY',package_closed:false,logged_out:false,unsaved_changes_discarded:false}:
@@ -70,6 +73,19 @@ for (const scenario of ["foreign socket", "natural exit", "interactive retry"]) 
     stateDir: join(directory, "state"), resources: directory, endpoint: "http://example.test",
     connection: { url: "http://example.test", username: "fixture", password: "", apiKey: "fixture" } } })
   assert.equal((await ready)[0].result?.ready, true)
+  if (scenario === "unprepared sibling") {
+    const request = async (id, operation) => {
+      const reply = once(child, "message", { signal: AbortSignal.timeout(5000) })
+      child.send({ id, operation })
+      return (await reply)[0]
+    }
+    assert.deepEqual(await request("prep-unprepared", "prepareExit"), {
+      id: "prep-unprepared", result: { ready: true, closed: false },
+    })
+    assert.deepEqual(await request("still-usable", "list"), {
+      id: "still-usable", result: { tools: [], prepared: false },
+    })
+  }
   if (scenario === "interactive retry") {
     const request = async (id, operation) => {
       const reply = once(child, "message", { signal: AbortSignal.timeout(5000) })

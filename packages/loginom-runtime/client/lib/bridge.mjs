@@ -1051,10 +1051,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                   // browser gate to the original preparation and server session.
                   const binding = parseFailedOpenBinding(await browser.callTool({name:'browser_run_code_unsafe',
                     arguments:{code:makeFailedOpenCleanupCode({...options, bindOnly:true, ...(checkOnly ? {checkOnly:true} : {})})}}, undefined, {timeout:30000}), options);
-                  if (checkOnly) return {version:1, session_id:options.sessionId, document_id:binding.document_id,
-                    account:binding.account, package_path:options.packagePath, status:'READY', reason:null,
-                    package_closed:false, logged_out:false, unsaved_changes_discarded:false};
-                  const cleanupOptions = {...options, documentId:binding.document_id, account:binding.account};
+                  const cleanupOptions = {...options, documentId:binding.document_id, account:binding.account, ...(checkOnly ? {checkOnly:true} : {})};
                   const response = await browser.callTool({name:'browser_run_code_unsafe',
                     arguments:{code:makeFailedOpenCleanupCode(cleanupOptions)}}, undefined, {timeout:30000});
                   return parsePackageCleanupResult(response, cleanupOptions);
@@ -1150,7 +1147,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         if (shutdown.preparingExit) return shutdown.preparingExit;
         shutdownStarted = true;
         const attempt = shutdown.cleanupPackage(true, false, checkOnly).then(cleanup => {
-          if (!checkOnly && ['SUCCEEDED','SKIPPED_UNPREPARED'].includes(cleanup.status)) shutdown.confirmedExitCleanup = cleanup;
+          if (!checkOnly && cleanup.status === 'SUCCEEDED') shutdown.confirmedExitCleanup = cleanup;
           return {package_cleanup:cleanup};
         }).finally(() => {
           if (shutdown.preparingExit === attempt) shutdown.preparingExit = undefined;

@@ -19,9 +19,10 @@ export async function closeManagedResources(state, requests, { prepareOnly = fal
     // has been confirmed. A receipt without a policy still carries a refusal.
     const { package_cleanup: cleanup } = await state.bridge.close({ prepareOnly: true, checkOnly })
     if (checkOnly && cleanup?.status === "READY" && cleanup.package_closed === false && cleanup.logged_out === false
-      || packageClosed(cleanup) && cleanup.unsaved_changes_discarded === false
-      || cleanup?.status === "SKIPPED_UNPREPARED")
+      || packageClosed(cleanup) && cleanup.unsaved_changes_discarded === false)
       return { ready: true }
+    if (cleanup?.status === "SKIPPED_UNPREPARED")
+      return { ready: true, closed: false }
     if (cleanup?.status === "BLOCKED" && typeof cleanup.reason === "string" && /^[A-Z][A-Z_]{0,63}$/.test(cleanup.reason))
       return { ready: false, reason: cleanup.reason }
     return unavailable

@@ -38,6 +38,14 @@ class ExternalClient {
     if (code.includes('async function prepareWorkspace')) {
       const arg = code.slice(code.lastIndexOf('(page, ') + 7, -1);
       const parsed = arg.startsWith('{') ? JSON.parse(arg) : {};
+      if (this.f.failedDraft) {
+        return {content: [{type: 'text', text: JSON.stringify({
+          status: 'NOT_READY', reason: 'NATIVE_MESSAGE_BOX_BLOCKED', phase: 'exact_workflow_ready',
+          authenticated: true, target_verified: true, target,
+          loginom_account: 'test-2', document_id: 'own-doc', created_draft: true, ownership_verified: false,
+          effect_possible: true, operation_id: parsed.operationId, session_id: parsed.sessionId,
+        })}]};
+      }
       if (parsed.bindOpenOnly) {
         this.f.events.push('bind-open-only');
         if (this.f.packageClosed) {
@@ -62,6 +70,28 @@ class ExternalClient {
     }
     if (code.includes('async function observeGeometry')) {
       return {content: [{type: 'text', text: JSON.stringify({version: 1, source: 'prepare_same_browser_page', observed: {document_id: 'own-doc'}})}]};
+    }
+    if (code.includes('function bindFailedOpen')) {
+      const parsed = JSON.parse(code.match(/const o=(\{[\s\S]*?\}),deadline=/)?.[1] ?? '{}');
+      this.f.events.push(parsed.bindOnly ? 'failed-open-bind' : parsed.checkOnly ? 'failed-open-check' : 'failed-open-cleanup');
+      if (parsed.bindOnly) {
+        return {content: [{type: 'text', text: JSON.stringify({
+          document_id: 'own-doc', account: 'test-2', tab_tid: 'own-tab', read_only: false,
+          session_id: parsed.sessionId, operation_id: parsed.operationId, package_path: parsed.packagePath,
+        })}]};
+      }
+      if (this.f.failedDraftBlocked) {
+        return {content: [{type: 'text', text: JSON.stringify({
+          version: 1, session_id: parsed.sessionId, document_id: 'own-doc', account: 'test-2', package_path: parsed.packagePath,
+          status: 'BLOCKED', reason: this.f.failedDraftBlocked, package_closed: false, logged_out: false, unsaved_changes_discarded: false,
+        })}]};
+      }
+      return {content: [{type: 'text', text: JSON.stringify(parsed.checkOnly
+        ? {version: 1, session_id: parsed.sessionId, document_id: 'own-doc', account: 'test-2', package_path: parsed.packagePath,
+            status: 'READY', reason: null, package_closed: false, logged_out: false, unsaved_changes_discarded: false}
+        : {version: 1, session_id: parsed.sessionId, document_id: 'own-doc', account: 'test-2', package_path: parsed.packagePath,
+            status: 'SUCCEEDED', reason: null, package_closed: true, logged_out: true, unsaved_changes_discarded: false,
+            packages_before: 1, packages_after: 0})}]};
     }
     if (code.includes('async function closeOwnedPackage')) {
       const [options] = JSON.parse('[' + code.slice(code.lastIndexOf(')(page,') + 7, -1) + ']');
@@ -232,4 +262,26 @@ test('interactive retry after reopened Save close + logout failure reuses verifi
   assert.deepEqual(await closeManagedResources(state, [], {prepareOnly: true}), {ready: true});
   assert.equal(f.cleanupOptions.tabTid, f.reopenedTab);
   assert.equal(f.events.filter(e => e === 'bind-open-only').length, 1);
+});
+
+test('interactive failedDraft checkOnly runs full preflight check instead of assuming READY after bind', async t => {
+  const {f, state, client} = await makeFixture(t);
+  f.failedDraft = true;
+  f.failedDraftBlocked = 'UNSAVED_CHANGES';
+  await client.callTool({name: 'dock_prepare', arguments: {intent: 'new_draft'}});
+  assert.deepEqual(await closeManagedResources(state, [], {prepareOnly: true, checkOnly: true}),
+    {ready: false, reason: 'UNSAVED_CHANGES'});
+  assert.deepEqual(f.events.filter(e => e.startsWith('failed-open-')), ['failed-open-bind', 'failed-open-check']);
+  f.failedDraftBlocked = null;
+  assert.deepEqual(await closeManagedResources(state, [], {prepareOnly: true, checkOnly: true}), {ready: true});
+  assert.deepEqual(f.events.filter(e => e.startsWith('failed-open-')),
+    ['failed-open-bind', 'failed-open-check', 'failed-open-bind', 'failed-open-check']);
+});
+
+test('interactive unprepared prepareExit returns closed:false and does not latch bridge shutdown', async t => {
+  const {state, client} = await makeFixture(t);
+  assert.deepEqual(await closeManagedResources(state, [], {prepareOnly: true}), {ready: true, closed: false});
+  // Unprepared chat must remain usable for subsequent preparation after a sibling refuses exit.
+  const prepared = await client.callTool({name: 'dock_prepare', arguments: {}});
+  assert.notEqual(prepared.isError, true, JSON.stringify(prepared));
 });

@@ -27,7 +27,6 @@ export function makeFailedOpenCleanupCode(options) {
     documentId:'unbound',tabTid:'unbound',diagnosticDiscard:false,diagnosticWaitForIdle:false});
   if(typeof options.operationId!=='string'||!/^[a-zA-Z0-9_.:-]{1,128}$/.test(options.operationId))throw Error('Exact Open operation required');
   if(options.checkOnly!==undefined&&typeof options.checkOnly!=='boolean')throw Error('Invalid cleanup checkOnly');
-  if(options.checkOnly===true&&options.bindOnly!==true)throw Error('Failed open checkOnly requires bindOnly');
   const o={sessionId:options.sessionId,account:options.account,documentId:options.documentId,
     bindOnly:options.bindOnly===true,packagePath:options.packagePath,
     ...(options.unsavedDraft===true?{unsavedDraft:true}:{}),
@@ -277,8 +276,10 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       if (!m.FServerConnection.Connected) return {reason:'CONNECTION_DISCONNECTED'};
       // Retain the original native handles before any idle-wait. A replacement
       // session with the same account/package is not this cleanup's owner.
-      const state=previous??(globalThis.__loginomDockCleanupV1={identity,document,
-        connection:m.FServerConnection,serverSession:m.FServerConnection.Session,close_started:false,done:false,closed:false,close_confirmed:false,logged_out:false});
+      const state=previous??(o.checkOnly===true
+        ? {identity,document,connection:m.FServerConnection,serverSession:m.FServerConnection.Session,close_started:false,done:false,closed:false,close_confirmed:false,logged_out:false}
+        : (globalThis.__loginomDockCleanupV1={identity,document,
+          connection:m.FServerConnection,serverSession:m.FServerConnection.Session,close_started:false,done:false,closed:false,close_confirmed:false,logged_out:false}));
       const ownerBound=()=>state.connection===m.FServerConnection&&state.serverSession
         &&state.serverSession===m.FServerConnection.Session;
       if(!ownerBound())return {reason:'CLEANUP_SESSION_CHANGED'};
@@ -300,21 +301,44 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
         if([...document.querySelectorAll('[role="dialog"],.x-window,.bg-dialog,.x-message-box,.bg-mask-message,.x-mask-msg')].some(visible))
           return {reason:'DIALOG_OR_OPERATION_OPEN'};
         if(Date.now()>=deadline)return {reason:'CLEANUP_DEADLINE_EXCEEDED'};
+        if(o.checkOnly===true)return {checked:true,packages_before:1,modified:false,already_absent:true};
         state.tab=prepared.tab;state.close_started=true;state.done=true;state.closed=true;state.result='absent';
         return {started:true,packages_before:1,modified:false,already_absent:true};
       }
       if (m.PackageNodes?.Count !== 1) return {reason:'PACKAGE_INVENTORY_CHANGED'};
       const node = m.PackageNodes.Items(0), normalized = value => typeof value === 'string' && value ? '/'+value.replaceAll('\\','/').replace(/^\/+/, '') : null;
       if (normalized(node.PackageFileName) !== o.packagePath || node.ReadOnly !== o.diagnosticReadOnly) return {reason:'PACKAGE_IDENTITY_CHANGED'};
-      const prepared = [...prep.receipts.values()].find(r => {
-        try { return JSON.parse(r.request).session === o.sessionId && r.packageNode === node && r.tab?.getAttribute('data-tid') === o.tabTid; }
-        catch { return false; }
-      });
-      const tabBound = () => prepared?.packageNode === node && prepared.tab?.getAttribute('data-tid') === o.tabTid && document.contains(prepared.tab);
+      const failedOpenCheck = o.checkOnly === true && Boolean(o.failedOpenOperation);
+      const prepared = failedOpenCheck
+        ? (() => {
+            const r = prep.receipts.get(o.failedOpenOperation);
+            if (!r || !Array.isArray(r.before)) return undefined;
+            try { if (JSON.parse(r.request).session !== o.sessionId) return undefined; } catch { return undefined; }
+            if (r.packageNode && r.packageNode !== node || r.tab && r.tab.getAttribute('data-tid') !== o.tabTid) return undefined;
+            return r;
+          })()
+        : [...prep.receipts.values()].find(r => {
+            try { return JSON.parse(r.request).session === o.sessionId && r.packageNode === node && r.tab?.getAttribute('data-tid') === o.tabTid; }
+            catch { return false; }
+          });
+      const tabBound = () => {
+        if (!prepared) return false;
+        if (prepared.tab || prepared.packageNode)
+          return prepared.packageNode === node && prepared.tab?.getAttribute('data-tid') === o.tabTid && document.contains(prepared.tab);
+        if (!failedOpenCheck) return false;
+        const tabs = [...document.querySelectorAll('[data-tid^="MF;cntMain;cntWorkspace;Workspace;t.br;tb"]')]
+          .filter(t => /^MF;cntMain;cntWorkspace;Workspace;t\.br;tb(?:-\d+)?$/.test(t.getAttribute('data-tid')));
+        const active = tabs.filter(t => t.classList.contains('x-tab-active')), added = tabs.filter(t => !prepared.before.includes(t));
+        const tab = active.length === 1 && active[0];
+        if (!tab || added.length !== 1 || added[0] !== tab || !document.contains(tab) || tab.getAttribute('data-tid') !== o.tabTid) return false;
+        let n = f.Items?.Workspace?.getActiveTab()?.Controller?.Node?.data?.node; const seen = new Set();
+        for (let i = 0; n && n !== node && i < 32 && !seen.has(n); i++) { seen.add(n); n = n.ParentNode; }
+        return n === node;
+      };
       if (!tabBound()) return {reason:'TAB_IDENTITY_CHANGED'};
       if(o.failedOpenOperation){
         if(state.failed_open_receipt&&state.failed_open_receipt!==prepared)return {reason:'FAILED_OPEN_OWNER_CHANGED'};
-        state.failed_open_receipt=prepared;
+        if(!o.checkOnly)state.failed_open_receipt=prepared;
       }
       const navigatedDraft = o.unsavedDraft && prepared.phase==='superseded' && [...prep.receipts.values()].some(r=>{
         if(r.phase!=='verified'||r.packageNode!==node||r.tab!==prepared.tab||!r.navigationResult)return false;
@@ -331,7 +355,7 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
         || prepared.packageInventoryBefore!==0))return {reason:'DRAFT_OWNER_UNCONFIRMED'};
       if(o.failedOpenOperation&&(dismissOpenError||[...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')].some(visible)
         ||state.open_error_dismiss_started)) {
-        if(prep.receipts.get(o.failedOpenOperation)!==prepared||prepared.failedOpenCleanup!==true
+        if(prep.receipts.get(o.failedOpenOperation)!==prepared||(!failedOpenCheck&&prepared.failedOpenCleanup!==true)
           ||prepared.phase!=='effect_possible'||(o.unsavedDraft?prepared.draftSubmitted:prepared.openSubmitted)!==true||prepared.packageInventoryBefore!==0
           ||prepared.openAccount!==o.account||prepared.openConnection!==m.FServerConnection
           ||prepared.openServerSession!==m.FServerConnection.Session)return {reason:'FAILED_OPEN_OWNER_CHANGED'};
@@ -386,8 +410,8 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
             control.disabled,b.x,b.y,b.width,b.height]);
           const target=state.open_error_target;
           if(!dismissOpenError) {
-            if(!target)state.open_error_target={button,control,signature};
-            else if(target.button!==button||target.control!==control||target.signature!==signature)
+            if(!target&&!o.checkOnly)state.open_error_target={button,control,signature};
+            else if(target&&(target.button!==button||target.control!==control||target.signature!==signature))
               return {reason:'FAILED_OPEN_ERROR_UNCONFIRMED'};
             return {reason:'OWNED_OPEN_ERROR',dismiss:{tid:tid+';tlb;ok'}};
           }
@@ -417,7 +441,7 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
         if(dismissOpenError)return {reason:'OWNED_OPEN_ERROR_ABSENT'};
       }
       const openOwnerBound=()=>{
-        if(prepared?.failedOpenCleanup!==true)return true;
+        if(prepared?.failedOpenCleanup!==true&&!failedOpenCheck)return true;
         if(prepared.openConnection!==m.FServerConnection||prepared.openServerSession!==m.FServerConnection.Session)return false;
         return ![...document.querySelectorAll('[role="dialog"],.x-window,.bg-dialog,.x-message-box,.bg-mask-message,.x-mask-msg')].some(e=>{
           const picker=e.closest?.('[data-tid="OpenDialogForm"]')??e,component=globalThis.Ext?.getCmp?.(picker.id);

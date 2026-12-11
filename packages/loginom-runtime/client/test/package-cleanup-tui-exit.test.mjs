@@ -17,6 +17,6 @@ test('interactive TUI exit preserves bridge and read-only preflight contract', a
   } catch (error) {
     assert.fail(String(error.stdout) + '\n' + String(error.stderr));
   }
-  assert.match(result.stdout, /pass 3\b/);
+  assert.match(result.stdout, /pass 5\b/);
   assert.match(result.stdout, /fail 0/);
 });

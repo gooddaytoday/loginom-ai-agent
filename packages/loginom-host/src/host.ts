@@ -697,7 +697,8 @@ export async function createLoginomHost(options: {
           await Promise.allSettled(entries.map(async (entry, index) => {
             const result = results[index]
             const value = result?.status === "fulfilled" ? result.value : undefined
-            if (!(value && typeof value === "object" && "ready" in value && value.ready === true)) return
+            if (!(value && typeof value === "object" && "ready" in value && value.ready === true
+              && (!("closed" in value) || value.closed !== false))) return
             const resolved = await entry.child
             if (entry.generation.children.get(entry.chat) === entry.child) entry.generation.children.delete(entry.chat)
             lost.delete(entry.chat)

@@ -303,7 +303,7 @@ async function handle(message) {
       try {
         result = await attempt
       } finally {
-        if (!result?.ready && state.exitPreparation === attempt) state.exitPreparation = undefined
+        if ((!result?.ready || result.closed === false) && state.exitPreparation === attempt) state.exitPreparation = undefined
       }
       send({ id: message.id, result })
       return
