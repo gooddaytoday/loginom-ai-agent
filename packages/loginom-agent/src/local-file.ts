@@ -33,6 +33,10 @@ const sampleReceipt = Schema.decodeUnknownOption(
 const receiptKey = (sessionID: string, messageID: string, uri: string) =>
   `attachment-receipt:${sessionID}:${messageID}:${uri}`
 const carriedKey = (sessionID: string, compactionID: string) => `compacted-attachments:${sessionID}:${compactionID}`
+// Owner decision attachment-upload-consent: a file the user attached is consent to deliver it to Loginom. Kept per
+// admitted artifact; another file still asks "Загрузить в Loginom".
+const uploadConsentKey = (sessionID: string, artifactId: string) => `upload-consent:${sessionID}:${artifactId}`
+const decodeArtifactId = Schema.decodeUnknownOption(Schema.Struct({ artifact_id: Schema.String }))
 const AttachmentReceipt = Schema.Struct({
   canonical_path: Schema.String,
   size: Schema.Number,
@@ -193,6 +197,21 @@ export async function localFiles(
 
   const admit = async (path: string, call: ToolContext, host: AdmitHost, userMessage: string) => {
     const source = await authorize(path, call)
+    const result = await admitAuthorized(source, path, call, host, userMessage)
+    const artifact = Option.getOrUndefined(decodeArtifactId(result.artifact))
+    if (source.attached && artifact) await plugin.storage.set(uploadConsentKey(call.sessionID, artifact.artifact_id), true)
+    return result
+  }
+  const uploadConsented = async (sessionID: string, artifactId: string) =>
+    (await plugin.storage.get(uploadConsentKey(sessionID, artifactId))) === true
+
+  const admitAuthorized = async (
+    source: Awaited<ReturnType<typeof authorize>>,
+    path: string,
+    call: ToolContext,
+    host: AdmitHost,
+    userMessage: string,
+  ) => {
     if (source.canonicalPath.toLowerCase().endsWith(".lgp"))
       throw Error("Use loginom_dock_prepare with local_package_path for a local .lgp: " + source.sourcePath)
     const identity = await inspectReferenceFile(source.canonicalPath).catch((error) => {
@@ -419,7 +438,7 @@ export async function localFiles(
         throw permissionFailure(sourcePath, error)
       })
 
-    return { sourcePath, canonicalPath, verifyAttachment }
+    return { sourcePath, canonicalPath, verifyAttachment, attached: attached.some(Boolean) }
   }
 
   // Model-facing name, description and input as in 0.4. Without a Host lease there is no Loginom run to admit into;
@@ -450,7 +469,7 @@ export async function localFiles(
     },
   })
 
-  return { ask, authorize, admit, admitReference, snapshot, attachedPackage, checkPackagePath, admitTool }
+  return { ask, authorize, admit, admitReference, snapshot, attachedPackage, checkPackagePath, admitTool, uploadConsented }
 }
 
 /**

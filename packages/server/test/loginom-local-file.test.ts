@@ -591,6 +591,37 @@ describe("loginom local file admission (B2.5a)", () => {
       timeout,
     )
 
+  // Owner decision attachment-upload-consent: admitting the file the user attached records consent to deliver its
+  // artifact, so the delivery does not ask "Загрузить в Loginom"; any other file keeps that question.
+  for (const attached of [true, false])
+    it.live(
+      `admitting an attached file is consent to deliver its artifact: ${attached}`,
+      () =>
+        Effect.gen(function* () {
+          const test = yield* boot
+          const file = path.join(test.dir, "test-companies (1).csv")
+          yield* Effect.promise(() => fs.writeFile(file, "inn\n7707083893\n"))
+          const ctx = yield* test.call()
+          yield* test.sessions
+            .prompt({
+              sessionID: ctx.sessionID,
+              text: script({ text: "attached" }),
+              ...(attached && { metadata: { attachments: [{ name: path.basename(file), mime: "text/csv", path: file }] } }),
+            })
+            .pipe(Effect.andThen(test.sessions.wait(ctx.sessionID)))
+          const host = {
+            reserveReference: () => Promise.reject(new Error("unexpected reference")),
+            discardReference: async () => {},
+            admitReference: () => Promise.reject(new Error("unexpected reference")),
+            admit: async () => [{ artifact_id: "attached-artifact", bytes: 17 }],
+          }
+          yield* Effect.promise(() => test.files.admit(file, ctx, host, "msg_original"))
+          expect(yield* Effect.promise(() => test.files.uploadConsented(ctx.sessionID, "attached-artifact"))).toBe(attached)
+          expect(yield* Effect.promise(() => test.files.uploadConsented(ctx.sessionID, "other-artifact"))).toBe(false)
+        }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+      timeout,
+    )
+
   for (const mode of ["completed", "reverted"] as const)
     it.live(
       `attachment authorization after compaction: ${mode}`,

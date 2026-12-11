@@ -86,7 +86,7 @@ export async function dockTools(input: {
     session: Pick<Plugin.Context["session"], "context" | "get">
     storage: Pick<Plugin.Context["storage"], "set">
   }
-  files: Pick<Files, "ask" | "snapshot">
+  files: Pick<Files, "ask" | "snapshot" | "uploadConsented">
   profiles: string
   /** The execution's Host lease (B2.3) and why it is missing, if acquiring it failed. */
   lease: (sessionID: string) => Promise<Lease | undefined>
@@ -316,7 +316,10 @@ export async function dockTools(input: {
     }
     const permission = copyPath ? serverPackageCopyPermission : localPackage ? localPackageUploadPermission : undefined
     const conversation = editCopy || packagePermission?.target.approvalScope === "conversation"
-    await input.files.ask(call, {
+    // A data file the user attached is consent to deliver it (owner decision attachment-upload-consent).
+    const attachedUpload = artifactTarget !== undefined && typeof args.artifact_id === "string" &&
+      (await input.files.uploadConsented(call.sessionID, args.artifact_id))
+    if (!attachedUpload) await input.files.ask(call, {
       action: permission?.action ?? key,
       resources: [resource],
       save: permission || uploadTarget ? [] : ["*"],
