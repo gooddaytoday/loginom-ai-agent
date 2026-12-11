@@ -32,10 +32,12 @@ const paletteTid='MF;TF;ModelForm;colVendors_Компоненты>Трансфо
 
 function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, failDownstream=false, lostReply=false,
   autolinkSubtypes=[1], nearbySourceX, promptReadFailures=0, dragProxy=false, gridSize, snapOffset=0,
-  paletteOffscreen=false}={}) {
+  paletteOffscreen=false, delayedDrop=false, droppedIcon='calcdata'}={}) {
   let now=Date.now();
   const clock={now:()=>now};
   const gestures=[];
+  const dropSteps=[];
+  let dropTicks=0;
   const point={x:0,y:0};
   const rect=(x,y,width,height)=>({x,y,width,height,right:x+width,bottom:y+height});
   const contains=(r,{x,y})=>x>=r.x && x<r.right && y>=r.y && y<r.bottom;
@@ -202,6 +204,10 @@ function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, fail
     waitForTimeout:async ms=>{
       now+=ms;
       if (paletteY===76) paletteY=60;
+      if (dropSteps.length) {
+        dropTicks++;
+        dropSteps.shift()();
+      }
     },
     keyboard:{
       down:async key=>{assert.equal(key,'Alt');alt=true;gestures.push('Alt down');},
@@ -237,7 +243,7 @@ function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, fail
           const step=gridSize??8;
           const x=Math.round(((point.x+root.scrollLeft)/view.scale-view.translate.x)/step)*step+snapOffset;
           const y=Math.round(((point.y+root.scrollTop)/view.scale-view.translate.y)/step)*step+snapOffset;
-          const created=addNode('new','calcdata',x,y,alt);
+          const created=addNode('new',droppedIcon,x,y,alt);
           if (!alt) for (const subtype of autolinkSubtypes) {
             const input=addPort(created,0,subtype);
             const target=input.GetCoordsForAutoLink();
@@ -248,6 +254,18 @@ function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, fail
             }).filter(p=>p.dx>0 && p.dx<192).sort((a,b)=>a.distance-b.distance);
             if (candidates.length && Math.abs(candidates[0].dy)<64)
               addLink('auto-'+subtype,candidates[0].port,input);
+          }
+          if (delayedDrop) {
+            const {FIconCls:icon,FPorts:ports}=created;
+            const geometry=created.FCell.geometry;
+            if (droppedIcon==='calcdata') created.FIconCls=alt?'':undefined;
+            created.FCell.geometry=undefined;
+            created.FPorts=undefined;
+            dropSteps.push(
+              ()=>{created.FCell.geometry=geometry;created.FPorts=[];},
+              ()=>{created.FIconCls=icon;created.FPorts=alt&&direct?ports.slice(0,1):[];},
+              ()=>{created.FPorts=ports;},
+            );
           }
         } else if (handler.first && handler.marker.validState) {
           const from=linkPorts().find(port=>port.FCell===held);
@@ -280,7 +298,8 @@ function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, fail
   };
   const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},now:clock.now,execute,
     studioWorkspace:{metadata,loginomUrl:origin+'/app/'}});
-  return {runtime,metadata,execute,gestures,links:()=>allLinks.map(l=>[l.FSourcePort.parent.FGuid,l.FTargetPort.parent.FGuid]),
+  return {runtime,metadata,execute,gestures,dropTicks:()=>dropTicks,
+    links:()=>allLinks.map(l=>[l.FSourcePort.parent.FGuid,l.FTargetPort.parent.FGuid]),
     viewport:()=>[view.scale,view.translate.x,view.translate.y,root.scrollLeft,root.scrollTop]};
 }
 
@@ -305,6 +324,31 @@ for (const autolink of [true,false]) test('SCN-27 verifies '+(autolink?'one nati
   assert.equal(result.output.package_saved,false);
   assert.deepEqual(f.links(),autolink?[['sorting','new']]:[]);
   assert.deepEqual(f.gestures,autolink?['drop with autolinking']:['Alt down','drop with Alt','Alt up']);
+});
+
+for (const [label,request,expectedLinks] of [
+  ['SCN-04 insert',insert,[['sorting','new'],['new','filter']]],
+  ['SCN-27 native autolink',{...base,mode:'add',autolink:true,source_node_id:'sorting'},[['sorting','new']]],
+  ['SCN-27 add with Alt',{...base,mode:'add',autolink:false},[]],
+]) test(label+' waits for the dropped node to materialize',async ()=>{
+  const f=studio({direct:request.mode==='insert',delayedDrop:true});
+  const result=await f.runtime.runStudioOp(op,request);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(f.dropTicks(),3);
+  assert.deepEqual(result.output.node_ids,['new']);
+  assert.deepEqual(f.links(),expectedLinks);
+  assert.equal(result.output.package_saved,false);
+});
+
+test('SCN-04 immediately refuses a different materializing palette node',async ()=>{
+  const f=studio({delayedDrop:true,droppedIcon:'sorting'});
+  const result=await f.runtime.runStudioOp(op,insert);
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.phase,'add_node');
+  assert.equal(result.error.code,'SCENARIO_UNEXPECTED_NODE_OR_LINK_DELTA');
+  assert.equal(f.dropTicks(),0);
+  assert.deepEqual(f.links(),[['sorting','filter']]);
+  assert.deepEqual(f.gestures,['Alt down','drop with Alt','Alt up']);
 });
 
 test('SCN-27 drops on the canvas beneath the native palette drag proxy',async ()=>{

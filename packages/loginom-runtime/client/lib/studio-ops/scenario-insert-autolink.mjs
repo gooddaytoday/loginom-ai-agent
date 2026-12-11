@@ -343,8 +343,29 @@ async function inspectStudio({task,command,parameters}) {
     require(typeof id==='string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(id),'SCENARIO_GRAPH_IDENTITY_UNAVAILABLE');
     return id;
   };
+  const priorIds=new Set(original?.nodeFacts.map(node=>node.id));
+  const priorLinks=new Map(original?.linkFacts.map(edge=>[edge.link_guid,edge]));
+  const grid=Number.isFinite(graph.gridSize) && graph.gridSize>0 ? graph.gridSize : 8;
+  const position={x:Math.round(p.position.x/grid)*grid,y:Math.round(p.position.y/grid)*grid};
+  const atPosition=({x,y})=>Math.abs(x-position.x)<0.1 && Math.abs(y-position.y)<0.1;
+  const unexpectedDelta='SCENARIO_UNEXPECTED_NODE_OR_LINK_DELTA';
+  let pendingDrop;
+  if (command==='added') {
+    const dropped=nodes.filter(node=>!priorIds.has(guid(node)));
+    require(dropped.length<=1 && (p.autolink || links.every(link=>priorLinks.has(guid(link)))),unexpectedDelta);
+    const node=dropped[0];
+    if (node) {
+      const g=node.FCell?.geometry, icon=node.FIconCls;
+      const hasIcon=typeof icon==='string' && !!icon;
+      const hasPosition=Number.isFinite(g?.x) && Number.isFinite(g?.y);
+      require(!hasIcon || (icon===task.icon && (!hasPosition || atPosition(g))),unexpectedDelta);
+      // Studio can publish the GUID before the palette node is ready to use.
+      if (!hasIcon || !hasPosition || !Number.isFinite(g.width) || !Number.isFinite(g.height) || !node.FPorts?.length)
+        pendingDrop=node;
+    }
+  }
   const nativeNodes=new Map(), nativePorts=new Map(), nativeLinks=new Map();
-  const nodeFacts=nodes.map(node=>{
+  const nodeFacts=nodes.filter(node=>node!==pendingDrop).map(node=>{
     const id=guid(node), g=node.FCell?.geometry;
     require(!nativeNodes.has(id) && g && [g.x,g.y,g.width,g.height].every(Number.isFinite),'SCENARIO_NODE_IDENTITY_UNAVAILABLE');
     nativeNodes.set(id,node);
@@ -356,7 +377,10 @@ async function inspectStudio({task,command,parameters}) {
     }
     return {id,x:g.x,y:g.y,width:g.width,height:g.height,icon:node.FIconCls};
   }).sort((a,b)=>a.id.localeCompare(b.id));
-  const linkFacts=links.map(link=>{
+  // A native autolink can already point at the dropped node before its ports are indexed.
+  const observableLinks=pendingDrop ? links.filter(link=>
+    priorLinks.has(guid(link)) || link.FTargetPort?.parent!==pendingDrop) : links;
+  const linkFacts=observableLinks.map(link=>{
     const from=link.FSourcePort, to=link.FTargetPort, cell=link.FCell, id=guid(link);
     require(!nativeLinks.has(id) && nativePorts.get(guid(from))===from && nativePorts.get(guid(to))===to
       && cell?.source===from.FCell && cell?.target===to.FCell
@@ -369,8 +393,6 @@ async function inspectStudio({task,command,parameters}) {
   const table=(port,direction)=>port?.FType===direction && port.FSubType===1 && port.parent.FLocked!==true;
   const tablePort=(node,direction,i=0)=>node?.FPorts.flatMap(group=>group.FCollection)
     .filter(port=>table(port,direction))[i];
-  const grid=Number.isFinite(graph.gridSize) && graph.gridSize>0 ? graph.gridSize : 8;
-  const position={x:Math.round(p.position.x/grid)*grid,y:Math.round(p.position.y/grid)*grid};
   const checkAutolink=()=>{
     const sourceNode=nativeNodes.get(p.source_node_id);
     const initialScale=diagram.FInitialScale;
@@ -423,8 +445,6 @@ async function inspectStudio({task,command,parameters}) {
     records.set(task.operationId,{source,model,graph,view,viewport:originalView,direct,nodeFacts,linkFacts});
     return {direct};
   }
-  const priorIds=new Set(original.nodeFacts.map(node=>node.id));
-  const priorLinks=new Map(original.linkFacts.map(edge=>[edge.link_guid,edge]));
   const direct=original.direct;
   const newNodes=nodeFacts.filter(node=>!priorIds.has(node.id));
   const newLinks=linkFacts.filter(edge=>!priorLinks.has(edge.link_guid));
@@ -432,8 +452,7 @@ async function inspectStudio({task,command,parameters}) {
   const missing=original.linkFacts.filter(edge=>!equal(currentLinks.get(edge.link_guid),edge));
   const unchangedNodes=equal(original.nodeFacts,nodeFacts.filter(node=>priorIds.has(node.id)));
   const directPresent=direct?linkFacts.some(edge=>edge.source_node_id===direct.source_node_id && edge.target_node_id===direct.target_node_id):null;
-  const added=newNodes.length===1 && newNodes[0].icon===task.icon
-    && Math.abs(newNodes[0].x-position.x)<0.1 && Math.abs(newNodes[0].y-position.y)<0.1
+  const added=newNodes.length===1 && newNodes[0].icon===task.icon && atPosition(newNodes[0])
       ? nativeNodes.get(newNodes[0].id) : null;
   const newInput=tablePort(added,0)?.FGuid, newOutput=tablePort(added,1)?.FGuid;
   const hasEdge=(from,to)=>newLinks.some(edge=>edge.source_port_guid===from && edge.target_port_guid===to);
@@ -448,9 +467,10 @@ async function inspectStudio({task,command,parameters}) {
       missing_link_guids:missing.map(edge=>edge.link_guid),direct_link_present:directPresent};
   }
   if (command==='added') {
-    if (unchangedNodes && !missing.length && !newNodes.length && !newLinks.length) return null;
-    require(added && unchangedNodes && !missing.length && (p.autolink || !newLinks.length)
-      && (!direct || newInput && newOutput),'SCENARIO_UNEXPECTED_NODE_OR_LINK_DELTA');
+    require(unchangedNodes && !missing.length,unexpectedDelta);
+    if (pendingDrop || (!newNodes.length && !newLinks.length)) return null;
+    require(added,unexpectedDelta);
+    if (direct && (!newInput || !newOutput)) return null;
     let timer;
     try {
       await Promise.race([Promise.resolve(added.GetNodeName?.()),new Promise((_,reject)=>{
