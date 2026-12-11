@@ -21,9 +21,9 @@ export const scenarioLinkRetargetOp={
   connectionGuard:'in-receipt',
   prepare(request,{studioWorkspace}) {
     const {metadata,loginomUrl}=studioWorkspace;
-    const prepared=metadata.workspacePreparation,state=prepared?.state,ref=state?.workflow_ref;
+    const prepared=metadata.workspacePreparation,state=prepared?.state,workflowRef=state?.workflow_ref;
     if (!metadata.workspaceReady || state?.status!=='READY' || state.document_id!==request.document_id
-      || ref?.workflow_id!==request.workflow_id || metadata.workflowRef?.workflow_id!==request.workflow_id
+      || workflowRef?.workflow_id!==request.workflow_id || metadata.workflowRef?.workflow_id!==request.workflow_id
       || !state.loginom_account || state.package_ref?.read_only!==false)
       throw Error('A matching editable prepared scenario is required');
     const {operation_id,link_guid,source_node_guid,source_port,current_target_node_guid,current_target_port,
@@ -37,10 +37,11 @@ export const scenarioLinkRetargetOp={
       target_port:target_port??port_index,port_name};
     const url=new URL(loginomUrl);
     const checkpoint={sourceOperation:prepared.operation_id,sessionId:metadata.sessionId,account:state.loginom_account,
-      origin:url.origin,pathname:url.pathname,build:state.target.loginom_build,ref};
+      origin:url.origin,pathname:url.pathname,build:state.target.loginom_build,workflowRef};
     return {parameters,checkpoint,browserTask:{...checkpoint,parameters}};
   },
   browserCode:task=>`(${retargetLink.toString()})(page,${JSON.stringify(task)},${bindRetarget.toString()},${JSON.stringify(actionKey)})`,
+  verifyCode:task=>`async page=>(${verifyRetarget.toString()})(page,${JSON.stringify(task)},${JSON.stringify(actionKey)})`,
   validateReceipt(operation,outcome) {
     if (outcome.status!=='SUCCEEDED') return;
     const p=operation.parameters;
@@ -52,11 +53,23 @@ export const scenarioLinkRetargetOp={
       throw Error('The retarget receipt differs from the admitted endpoints');
   },
   uncertainCode:'SCENARIO_LINK_RETARGET_UNCONFIRMED',
-  inspectInstruction:'Read the active graph and inspect the original retarget operation before making another change.',
+  inspectInstruction:'Inspect the original retarget operation. If offered, observe the same scenario and use accept_observed_state to verify the transfer without repeating it.',
 };
 
 function explicitGuid(selector) {
   return typeof selector==='string' && !/^(?:Input|Output)_/.test(selector)?selector:undefined;
+}
+
+async function verifyRetarget(page,task,actionKey) {
+  const proof=await page.evaluate(({sourceOperation,operationId,deadline})=>{
+    const retained=globalThis.__loginomDockPreparationV1?.receipts?.get(sourceOperation)?.linkRetarget;
+    return retained?.operationId===operationId ? retained.inspect(deadline) : null;
+  },task).catch(()=>null);
+  const status=proof?.status??'AMBIGUOUS';
+  return {status,action_key:actionKey,action_revision:'1',operation_id:task.operationId,
+    phase:status==='AMBIGUOUS'?'unverified':'verified',effect_possible:status!=='NOT_APPLIED',
+    cleanup_complete:status!=='AMBIGUOUS',output:proof?.output??{},trace:[],
+    error:status==='AMBIGUOUS'?{code:'SCENARIO_LINK_RETARGET_UNCONFIRMED',message:'The original graph and viewport could not be verified.'}:null};
 }
 
 async function retargetLink(page,task,bind,actionKey) {
@@ -124,6 +137,10 @@ async function retargetLink(page,task,bind,actionKey) {
         cleanupComplete=false;
         error={code:'SCENARIO_RETARGET_VIEW_UNCONFIRMED',message:'The original Studio viewport could not be restored.'};
       }
+      if (error && effectPossible && cleanupComplete) {
+        const proof=await binding.evaluate(original=>original.inspect()).catch(()=>null);
+        if (proof?.status==='NOT_APPLIED') effectPossible=false;
+      }
       await binding.dispose().catch(()=>{});
     }
   }
@@ -134,8 +151,9 @@ async function retargetLink(page,task,bind,actionKey) {
 }
 
 async function bindRetarget(task) {
-  const {parameters:p,ref}=task, prep=globalThis.__loginomDockPreparationV1,app=globalThis.bg?.app;
+  const {parameters:p,workflowRef:ref}=task, prep=globalThis.__loginomDockPreparationV1,app=globalThis.bg?.app;
   const receipt=prep?.receipts?.get(task.sourceOperation),owner=receipt?.stepSession;
+  const pkg=receipt?.packageNode;
   const workflow=receipt?.nodeTargetWorkflowNode??receipt?.stepWorkflowNode;
   const main=app?.Application?.FInstance?.FMainForm,conn=main?.FMapTree?.FServerConnection,workspace=main?.Items?.Workspace;
   const tab=workspace?.getActiveTab(),model=tab?.Controller?.FController,diagram=model?.FDiagram,graph=diagram?.FmxGraph;
@@ -146,15 +164,15 @@ async function bindRetarget(task) {
   const masked='.bg-mask-message,.x-mask-msg';
   const sameDiagram=()=>root?.isConnected && root.ownerDocument===document && tab.Controller?.FController===model
     && model.FDiagram===diagram && diagram.FmxGraph===graph && graph.container===root && graph.view===view;
-  function context({dragging=false,reading=false}={}) {
+  function context({dragging=false,reading=false,deadline=task.deadline}={}) {
     const activeTab=exact(ref.tab_tid).filter(visible),roots=exact(ref.prefix+';ModelForm;cmpDiagram').filter(visible);
     const crumbs=[...document.querySelectorAll('[data-tid^='+JSON.stringify(ref.prefix+';cnrNaviMode;b.s_')+']')].filter(visible);
-    if (Date.now()>=task.deadline || app?.Version!==task.build || location.origin!==task.origin || location.pathname!==task.pathname
+    if (Date.now()>=deadline || app?.Version!==task.build || location.origin!==task.origin || location.pathname!==task.pathname
       || prep!==globalThis.__loginomDockPreparationV1 || prep?.document!==document || prep.id!==p.document_id
       || prep.stepActivation || prep.connectionGuard?.get(task.sessionId)?.pending
       || [...prep.receipts.values()].some(entry=>entry.restore?.pending || entry.restore?.replaced)
       || receipt!==prep.receipts.get(task.sourceOperation) || receipt?.phase!=='verified' || receipt.workflowId!==p.workflow_id
-      || JSON.parse(receipt.request).session!==task.sessionId || receipt.packageNode?.ReadOnly!==false
+      || JSON.parse(receipt.request).session!==task.sessionId || receipt.packageNode!==pkg || pkg?.ReadOnly!==false
       || !owner || main.FMapTree?.FServerConnection!==conn || conn?.Connected!==true || !conn.Session || main.FReconnecting===true
       || owner.connection!==conn || owner.nativeSession!==conn.Session || owner.remote!==conn.FRemoteSession
       || owner.local!==conn.FSession || owner.account!==task.account || conn.UserName!==task.account
@@ -281,6 +299,21 @@ async function bindRetarget(task) {
   const {scale,translate}=view;
   const x=translate?.x,y=translate?.y,scrollX=root.scrollLeft,scrollY=root.scrollTop;
   if (![scale,x,y,scrollX,scrollY].every(Number.isFinite) || scale<=0) throw Error('SCENARIO_RETARGET_VIEW_UNAVAILABLE');
+  const viewportRestored=()=>view.scale===scale && view.translate.x===x && view.translate.y===y
+    && root.scrollLeft===scrollX && root.scrollTop===scrollY;
+  const output={document_id:p.document_id,workflow_id:p.workflow_id,link_guid:link.FGuid,
+    source_node_guid:from.parent.FGuid,source_port_guid:from.FGuid,previous_target_node_guid:old.parent.FGuid,
+    previous_target_port_guid:old.FGuid,target_node_guid:targetNode.FGuid,target_port_guid:target.FGuid,package_saved:false};
+  function readback(deadline) {
+    if (!context({reading:true,deadline})) return null;
+    const {nodeState,linkState}=snapshot();
+    if (serialize([nodeState,linkState])===before) return {status:'NOT_APPLIED'};
+    if (serialize([comparableNodes(nodeState),linkState])!==expected) throw Error('SCENARIO_RETARGET_UNEXPECTED_DELTA');
+    return {status:'SUCCEEDED',output};
+  }
+  const inspect=deadline=>viewportRestored() ? readback(deadline) : null;
+  // The pending operation owns the latest graph snapshot for this prepared tab.
+  receipt.linkRetarget={operationId:task.operationId,inspect};
   const bound={};
   let handler;
   function validateBefore(dragging=false) {
@@ -382,14 +415,9 @@ async function bindRetarget(task) {
       return handler.error==null && handler.marker?.validState?.cell===target.FCell;
     },
     verify() {
-      if (!context({reading:true})) return null;
-      const {nodeState,linkState}=snapshot();
-      if (serialize([nodeState,linkState])===before) return null;
-      if (serialize([comparableNodes(nodeState),linkState])!==expected) throw Error('SCENARIO_RETARGET_UNEXPECTED_DELTA');
-      return {document_id:p.document_id,workflow_id:p.workflow_id,link_guid:link.FGuid,
-        source_node_guid:from.parent.FGuid,source_port_guid:from.FGuid,previous_target_node_guid:old.parent.FGuid,
-        previous_target_port_guid:old.FGuid,target_node_guid:targetNode.FGuid,target_port_guid:target.FGuid,package_saved:false};
+      return readback()?.output??null;
     },
+    inspect,
     unchanged,
     cancel() {
       if (!sameDiagram()) throw Error('SCENARIO_RETARGET_GESTURE_CHANGED');
@@ -413,8 +441,7 @@ async function bindRetarget(task) {
       if (view.scale!==scale || view.translate.x!==x || view.translate.y!==y) view.scaleAndTranslate(scale,x,y);
       root.scrollLeft=scrollX;
       root.scrollTop=scrollY;
-      return view.scale===scale && view.translate.x===x && view.translate.y===y
-        && root.scrollLeft===scrollX && root.scrollTop===scrollY;
+      return viewportRestored();
     },
   });
 }

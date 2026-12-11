@@ -28,3 +28,7 @@
 `package_saved:false` подтверждает работу без сохранения пакета. Автометка
 «Слияния» может измениться. При `AMBIGUOUS` перечитай граф и вызови
 `loginom_dock_operation_inspect` с исходным `operation_id` до новых изменений.
+Если инспекция предлагает `accept_observed_state`, получи свежий
+`observation_id` в той же вкладке и вызови `loginom_dock_operation_recover`
+с исходным `operation_id` и новым `recovery_operation_id`. Dock сверяет GUID
+связи, входы, остальной граф и исходный вид без повторного переноса.

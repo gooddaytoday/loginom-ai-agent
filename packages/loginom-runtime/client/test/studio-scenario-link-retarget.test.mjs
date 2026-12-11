@@ -1,8 +1,18 @@
 import assert from 'node:assert/strict';
+import {readFile,mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import test from 'node:test';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
+import {Server} from '@modelcontextprotocol/sdk/server/index.js';
+import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
 import {chromium} from 'playwright-core';
+import {createArtifactStore} from '../lib/artifacts.mjs';
+import {createBridge} from '../lib/bridge.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {createBundledSkillFixture} from './support/bundled-skill-fixture.mjs';
 
 const origin='http://scenario.test';
 const prefix='MF;TF-1';
@@ -37,7 +47,7 @@ async function fixture(t,variant) {
         GetNodeName(){return {then:resolve=>resolve(this.FLabel.FRawValue)};},
         FCell:{geometry:{x,y}},FPorts:[{FCollection:[]}]};
     }
-    const distant=['offscreen','hidden-bend','invalid-drop'].includes(variant);
+    const distant=['offscreen','hidden-bend','invalid-drop','lost-reply','lost-mouse-up','ignored-mouse-up'].includes(variant);
     const nodes=[node('source','Source',400,55),node('old','Left join',550,55),
       node('new','Union',distant?1540:515,145),node('other','Other',385,98)];
     const states=new Map(),ports=[];
@@ -102,7 +112,8 @@ async function fixture(t,variant) {
       events.push('select');
       selection=[original.FCell];
       if (variant==='hidden-bend') return;
-      bend=draw('rect',{x:546.5,y:51.5,width:7,height:7,
+      const {x,y}=original.FTargetPort.parent.FCell.geometry;
+      bend=draw('rect',{x:x-3.5,y:y-3.5,width:7,height:7,
         'data-tid':drawing.getAttribute('data-tid')+';TargetBend'});
       bend.addEventListener('mousedown',event=>{
         if (!event.isTrusted) return;
@@ -123,12 +134,15 @@ async function fixture(t,variant) {
       if (!handler.isTarget) return;
       graph.isMouseDown=false;
       handler.reset();
-      if (event.target!==states.get(target.FCell).shape.node) return;
+      const destination=ports.find(port=>port.FCell===handler.marker.validState?.cell);
+      if (!destination || event.target!==states.get(destination.FCell).shape.node || variant==='ignored-mouse-up') return;
       events.push('drop');
-      old.FCell.edges=[];
-      target.FCell.edges.push(original.FCell);
-      original.FTargetPort=target;
-      original.FCell.target=target.FCell;
+      original.FTargetPort.FCell.edges=[];
+      destination.FCell.edges.push(original.FCell);
+      original.FTargetPort=destination;
+      original.FCell.target=destination.FCell;
+      const {x,y}=destination.parent.FCell.geometry;
+      drawing.setAttribute('d',`M 400,55 L ${x},${y}`);
       nodes[1].FLabel.FRawValue='Join';
       if (variant==='recreated-link') original.FGuid='replacement-link';
       if (variant==='unrelated-change') links[1].FGuid='different-unrelated-link';
@@ -150,15 +164,141 @@ async function fixture(t,variant) {
     globalThis.fixtureState=()=>({events,links:links.map(link=>[link.FGuid,link.FSourcePort.FGuid,link.FTargetPort.FGuid]),
       nodes:nodes.map(n=>n.FGuid),view:[view.scale,view.translate.x,view.translate.y,root.scrollLeft,root.scrollTop]});
   },{workflow,request,variant});
+  if (['lost-mouse-up','ignored-mouse-up'].includes(variant)) {
+    const up=page.mouse.up.bind(page.mouse);
+    let lost=false;
+    page.mouse.up=async()=>{
+      await up();
+      if (lost) return;
+      lost=true;
+      throw Error('Fixture lost the mouse-up reply');
+    };
+  }
   const metadata={workspaceReady:true,sessionId:'session',workflowRef:workflow,
     workspacePreparation:{operation_id:'prepared',state:{status:'READY',document_id:request.document_id,
       workflow_ref:workflow,loginom_account:'worker',package_ref:{read_only:false},target:{loginom_build:'7.4.2'}}}};
   const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},
     studioWorkspace:{metadata,loginomUrl:origin+'/app/'},
-    execute:code=>new Function('page','return ('+code+')(page)')(page)});
-  return {runtime,run:args=>runtime.runStudioOp(findStudioOp('dock_scenario_link_retarget'),args),
+    execute:code=>code.includes('function workspaceUiCapability(')
+      ? {action_key:'workspace.observe',action_revision:'1',operation_id:'read-ui',phase:'observed',
+        status:'SUCCEEDED',effect_possible:false,error:null,trace:[],
+        output:{origin,loginom_build:'7.4.2',authenticated:true,workflow_ref:workflow,ui:{elements:[]}}}
+      : new Function('page','return ('+code+')(page)')(page)});
+  return {page,runtime,run:args=>runtime.runStudioOp(findStudioOp('dock_scenario_link_retarget'),args),
     state:()=>page.evaluate(()=>globalThis.fixtureState())};
 }
+
+test('SCN-29 inspects the original operation after a lost drop reply and closes the draft without saving',async t=>{
+  const {page,state}=await fixture(t,'lost-reply');
+  await page.evaluate(() => {
+    const {FMapTree:map}=bg.app.Application.FInstance.FMainForm;
+    const receipt=__loginomDockPreparationV1.receipts.get('prepared');
+    const node=Object.assign(receipt.packageNode,{Package:{},HasRunningNodes:()=>false});
+    receipt.request=JSON.stringify({session:'session',intent:'new_draft'});
+    receipt.packageInventoryBefore=0;
+    map.PackageNodes={Count:1,Items:()=>node};
+    map.HasRunningNodes=()=>false;
+    map.FServerConnection.Session.IsPackageModified=async()=>false;
+    map.ClosePackage=async()=>{
+      map.PackageNodes.Count=0;
+      receipt.tab.remove();
+      return true;
+    };
+    document.body.insertAdjacentHTML('beforeend',`
+      <button data-tid="MF;cntMain;tlbMainToolbar;btnAvatar">worker</button>
+      <div data-tid="MF;AppMenuForm" hidden>
+        <span data-tid="MF;AppMenuForm;p.h;p.t">worker</span>
+        <button data-tid="MF;AppMenuForm;btnLogOut">Log out</button>
+      </div>
+      <div data-tid="LoginForm;Login;edtUsername" hidden><input></div>`);
+    const at=tid=>document.querySelector('[data-tid='+JSON.stringify(tid)+']');
+    const avatar=at('MF;cntMain;tlbMainToolbar;btnAvatar'),menu=at('MF;AppMenuForm');
+    avatar.onclick=()=>{menu.hidden=false;};
+    at('MF;AppMenuForm;btnLogOut').onclick=()=>{
+      avatar.hidden=true;
+      menu.hidden=true;
+      at('LoginForm;Login;edtUsername').hidden=false;
+    };
+  });
+  const directory=await mkdtemp(join(tmpdir(),'studio-retarget-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const {resources}=await createBundledSkillFixture(t);
+  const release=JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
+  const browser=new Server({name:'retarget-browser',version:'1'},{capabilities:{tools:{}}});
+  t.after(()=>browser.close());
+  browser.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[{name:'browser_run_code_unsafe',inputSchema:{type:'object'}}]}));
+  browser.setRequestHandler(CallToolRequestSchema,async({params})=>{
+    const {code}=params.arguments;
+    let value;
+    if (code.includes('async function prepareWorkspace(')) {
+      const {expectedBuild,profileId,platform}=JSON.parse(code.slice(code.lastIndexOf(')(page, ')+8,-1));
+      value={status:'READY',authenticated:true,target_verified:true,created_draft:true,ownership_verified:true,effect_possible:true,
+        target:{loginom_build:expectedBuild,profile_id:profileId,platform,browser:'chromium'},loginom_account:'worker',
+        operation_id:'prepared',document_id:request.document_id,workflow_ref:workflow,
+        package_ref:{path:null,persisted:false,read_only:false}};
+    } else {
+      value=await Function('return ('+code+')')()(page);
+      if (value.action_key==='scenario.link.retarget' && value.operation_id===request.operation_id && value.status==='SUCCEEDED'
+        && code.includes('function browserReceipt(')) throw Error('Fixture lost the browser reply after drop');
+    }
+    return {content:[{type:'text',text:JSON.stringify(value)}]};
+  });
+  const [browserTransport,serverTransport]=InMemoryTransport.createLinkedPair();
+  await browser.connect(serverTransport);
+  const metadata={sessionId:'session',client:'test',clientRevision:'d'.repeat(64),workspaceReady:false};
+  const bridge=await createBridge({mode:'executor-replay',resultProfile:'user-v1',bundledCatalog:true,resources,
+    closeSavedPackageOnShutdown:true,loginomUrl:origin+'/app/',stateDir:directory,
+    storageDirectories:{inputs:'/user',packages:'/user',exports:'/user'},
+    actionManifestUri:release.actionManifestUri,actionManifestSha256:release.actionManifestSha256},
+  {directory,metadata,artifactStore:await createArtifactStore({directory:join(directory,'input')}),save:async()=>{}},{browserTransport});
+  t.after(()=>bridge.close());
+  const client=new Client({name:'retarget-agent',version:'1'});
+  t.after(()=>client.close());
+  const [agentTransport,bridgeTransport]=InMemoryTransport.createLinkedPair();
+  await Promise.all([bridge.server.connect(bridgeTransport),client.connect(agentTransport)]);
+  const call=(name,args)=>client.callTool({name,arguments:args});
+  const tool='dock_scenario_link_retarget';
+  const prepared=await call('dock_prepare',{intent:'new_draft',operation_id:'prepared'});
+  assert.equal(metadata.workspaceReady,true,prepared.content[0].text);
+  const before=await state();
+  const outcome=(await call(tool,request)).structuredContent;
+  assert.equal(outcome?.status,'AMBIGUOUS',JSON.stringify(outcome));
+  assert.equal(bridge.hasUnsettledWork(),true);
+
+  const inspect=async()=>JSON.parse((await call('dock_operation_inspect',{operation_id:request.operation_id})).content[0].text).output;
+  const setScroll=scroll=>page.evaluate(scroll=>{document.querySelector('[data-tid$=";cmpDiagram"]').scrollLeft=scroll;},scroll);
+  await setScroll(0);
+  assert.equal((await inspect()).state,'pending','A changed viewport must prevent settlement');
+  assert.equal(bridge.hasUnsettledWork(),true);
+  await setScroll(before.view[3]);
+  const renameOtherLink=guid=>page.evaluate(guid=>{
+    const {Items}=bg.app.Application.FInstance.FMainForm;
+    Items.Workspace.getActiveTab().Controller.FController.FDiagram.FLinks.FCollection[1].FGuid=guid;
+  },guid);
+  await renameOtherLink('changed-other-link');
+  assert.equal((await inspect()).state,'pending','A changed unrelated link must prevent settlement');
+  await renameOtherLink(before.links[1][0]);
+  const inspected=await inspect();
+  assert.equal(inspected.state,'resolved',JSON.stringify(inspected));
+  assert.equal(inspected.outcome.status,'SUCCEEDED');
+  assert.equal(inspected.outcome.output.link_guid,request.link_guid);
+  assert.equal(inspected.outcome.output.previous_target_port_guid,'old-in');
+  assert.equal(inspected.outcome.output.target_port_guid,'new-in');
+  assert.equal(bridge.hasUnsettledWork(),false);
+  const after=await state();
+  assert.ok(after.events[0][1]<before.view[0]);
+  assert.deepEqual(after,{...before,links:[['original-link','out','new-in'],before.links[1]],
+    events:[after.events[0],'select','bend-down','drop',['scale',1]]});
+
+  const next=await call(tool,{...request,operation_id:'next',target_node_guid:'old',port_index:1});
+  assert.equal(next.structuredContent?.status,'SUCCEEDED',JSON.stringify(next));
+  assert.deepEqual((await state()).links,before.links);
+  const completed=await bridge.close();
+  assert.equal(completed.package_cleanup?.status,'SUCCEEDED',JSON.stringify(completed));
+  assert.equal(completed.package_cleanup.package_closed,true);
+  assert.equal(completed.package_cleanup.logged_out,true);
+  assert.deepEqual((await state()).events.filter(event=>event==='Save'||event==='Save As'),[]);
+});
 
 test('SCN-29 drags the selected TargetBend and preserves the link GUID, source, and rest of the graph',async t=>{
   const op=findStudioOp('dock_scenario_link_retarget');
@@ -187,6 +327,35 @@ test('SCN-29 accepts current endpoints and a named input, zooms and scrolls, and
   assert.deepEqual(after.links,[['original-link','out','new-in'],before.links[1]]);
   assert.ok(after.events[0][1]<before.view[0]);
   assert.deepEqual(after.events.slice(1),['select','bend-down','drop',['scale',1]]);
+});
+
+test('SCN-29 offers observation-based recovery when the browser returns an ambiguous drop receipt',async t=>{
+  const {runtime,run,state}=await fixture(t,'lost-mouse-up');
+  const before=await state();
+  assert.equal((await run(request)).status,'AMBIGUOUS');
+  const {output}=await runtime.inspect({operationId:request.operation_id});
+  assert.equal(output.state,'pending');
+  assert.deepEqual(output.recovery_options,['accept_observed_state']);
+  const observation=await runtime.observe({scope:'all'});
+  const recovered=await runtime.recover(request.operation_id,{strategy:'accept_observed_state',
+    recoveryOperationId:'verified-retarget',observationId:observation.output.observation_id});
+  assert.equal(recovered.status,'SUCCEEDED');
+  assert.equal(recovered.output.link_guid,request.link_guid);
+  assert.equal(runtime.hasUnsettledWork(),false);
+  const after=await state();
+  assert.deepEqual(after,{...before,links:[['original-link','out','new-in'],before.links[1]],
+    events:[after.events[0],'select','bend-down','drop',['scale',1]]});
+});
+
+test('SCN-29 settles a lost mouse-up with the original link and restored viewport as NOT_APPLIED',async t=>{
+  const {runtime,run,state}=await fixture(t,'ignored-mouse-up');
+  const before=await state();
+  const outcome=await run(request);
+  assert.equal(outcome.status,'NOT_APPLIED',JSON.stringify(outcome));
+  assert.equal(outcome.effect_possible,false);
+  assert.equal(runtime.hasUnsettledWork(),false);
+  const after=await state();
+  assert.deepEqual(after,{...before,events:[after.events[0],'select','bend-down',['scale',1]]});
 });
 
 for (const [variant,overrides,code] of [
