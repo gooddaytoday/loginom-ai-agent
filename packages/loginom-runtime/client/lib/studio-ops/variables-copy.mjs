@@ -4,6 +4,8 @@ const id = {type:'string',pattern:'^[A-Za-z0-9_.:{}-]{1,128}$'};
 const variableName = {type:'string',pattern:'^[A-Za-z_][A-Za-z_0-9]{0,127}$'};
 const shape = (properties,required=Object.keys(properties)) => ({type:'object',additionalProperties:false,properties,required});
 const names = {type:'array',items:variableName,maxItems:128,uniqueItems:true};
+const copyOutput = {document_id:id,workflow_id:id,copy_applied:{type:'boolean'}};
+const nameCount = {type:'integer',minimum:0,maximum:128};
 const port = shape({node_id:id,port_guid:id,submodel_path:{type:'array',items:id,maxItems:8}},['node_id','port_guid']);
 const identity = {document_id:id,workflow_id:id,source:port,target:port};
 const tool = 'dock_variables_copy';
@@ -20,7 +22,10 @@ export const variablesCopyOp = {
     annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:true,openWorldHint:false},
   },
   action:{action_key:actionKey,revision:'1',capability:actionKey,timeout_ms:60_000,
-    output_schema:shape({document_id:id,workflow_id:id,copied_names:names,conflicting_names:names,copy_applied:{type:'boolean'}})},
+    output_schema:{oneOf:[
+      shape({...copyOutput,copied_names:names,conflicting_names:names}),
+      shape({...copyOutput,truncated:{const:true},copied_count:nameCount,conflicting_count:nameCount}),
+    ]}},
   enabled:({userProfile,config})=>userProfile && config?.closeSavedPackageOnShutdown===true,
   connectionGuard:'in-receipt',
   prepare(request,context) {
@@ -131,9 +136,13 @@ async function copyVariables(page,task,surface) {
     'Both ports must be active and have a compatible local variables editor. Deactivation requires separate authorization.');
   const success = proof => {
     pastePossible=proof.changed===true;
-    return result('SUCCEEDED',null,null,{
-      document_id,workflow_id,copied_names:proof.copied,conflicting_names:proof.conflicts,copy_applied:proof.applied,
-    });
+    const output={document_id,workflow_id,copy_applied:proof.applied};
+    const lists={copied_names:proof.copied,conflicting_names:proof.conflicts};
+    // Names are ASCII. Leave room for JSON escaping and both copies of the receipt in the MCP reply.
+    if (JSON.stringify(lists).length<=20_000) return result('SUCCEEDED',null,null,{...output,...lists});
+    return {...result('SUCCEEDED',null,null,{
+      ...output,truncated:true,copied_count:proof.copied.length,conflicting_count:proof.conflicts.length,
+    }),trace:[{event:'variables_copy_full_names',...lists}]};
   };
 
   try {
@@ -521,6 +530,7 @@ async function variableSurface({task,stage,side,handle,recover,guid}) {
     need(header==='Name\tDataType\tValue' && names.length===op.source.length
       && new Set(names).size===names.length && op.source.every(row=>names.includes(row.name)),'Unexpected variable clipboard format');
     op.clipboardText=value;
+    op.clipboardOrder=names.map(nameKey);
     return true;
   }
   if (stage==='check-target'||stage==='paste') {
@@ -595,14 +605,20 @@ async function variableSurface({task,stage,side,handle,recover,guid}) {
       unused.delete(actual);
       copied.push(actual.name);
     }
-    for (const original of op.source) {
-      if (policy!=='unique'||!conflicts.has(rowKey(original))) continue;
-      const key=rowKey(original);
-      const renamed=[...unused].filter(row=>rowKey(row).startsWith(key)
-        && /^\d+$/.test(rowKey(row).slice(key.length)) && Number(rowKey(row).slice(key.length))>=2 && payload(row,original));
-      if (renamed.length!==1) return null;
-      unused.delete(renamed[0]);
-      copied.push(renamed[0].name);
+    if (policy==='unique') {
+      // Studio allocates the first free decimal suffix from 2 in paste order.
+      const occupied=new Set([...oldKeys,...copied.map(nameKey)]);
+      const sourceByName=new Map(op.source.map(row=>[rowKey(row),row]));
+      for (const key of op.clipboardOrder) {
+        if (!conflicts.has(key)) continue;
+        let suffix=2;
+        while (occupied.has(key+suffix)) suffix++;
+        const actual=byName.get(key+suffix);
+        if (!unused.has(actual)||!payload(actual,sourceByName.get(key))) return null;
+        occupied.add(key+suffix);
+        unused.delete(actual);
+        copied.push(actual.name);
+      }
     }
     return unused.size?null:{copied,conflicts:op.conflicts,applied:true,changed:!same(rows,op.baseline)};
   };

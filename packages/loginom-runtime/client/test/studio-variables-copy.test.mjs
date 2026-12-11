@@ -39,7 +39,7 @@ test('clipboard tool admission requires both isolated CLI configuration and head
   assert.equal(op.prepare(input,{studioWorkspace:workspace('headless')}).browserTask.origin,'https://studio.example');
 });
 
-function fixture({deactivation=false,sourceActive=true,submodels=false,workflow}) {
+function fixture({deactivation=false,sourceActive=true,submodels=false,portValues,workflow}) {
   const {prefix,tab_tid,navigation_path}=workflow, tab=document.createElement('button');
   tab.className='x-tab-active';
   tab.dataset.tid=tab_tid;
@@ -85,7 +85,10 @@ function fixture({deactivation=false,sourceActive=true,submodels=false,workflow}
     stepSession:{account:'worker',connection:conn,nativeSession:conn.Session},request:JSON.stringify({session:'session',intent:'new_draft'}),
   }]])};
   const variable=(Name,DisplayValue,DataType=5)=>({Name,DisplayName:Name,DataType,DisplayValue,ValueIsNull:DisplayValue===null,OriginType:1});
-  const values={
+  const values=portValues ? {
+    'source-port':portValues.source.map(([name,value])=>variable(name,value)),
+    'target-port':portValues.target.map(([name,value])=>variable(name,value)),
+  } : {
     'source-port':[variable('AreaTag','synthetic-east'),variable('Limit',11,4),variable('Added','synthetic-new')],
     'target-port':[variable('areatag','synthetic-west'),variable('Limit','two'),variable('Keep','synthetic-neighbor')],
   };
@@ -364,6 +367,18 @@ for (const [policy,applyAll,choices,expected] of [
   });
 }
 
+test('unique verifies equal-valued conflicts with overlapping name prefixes',async t=>{
+  const rows=[['X','same'],['X2','same']];
+  const f=await browserFixture(t,{portValues:{source:rows,target:rows}});
+  const result=await f.run({conflict_policy:'unique'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['X3','X22']);
+  const after=await f.read();
+  assert.deepEqual(after.values['target-port'].map(row=>[row.Name,row.DisplayValue]),[...rows,['X3','same'],['X22','same']]);
+  assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[['unique',true]]});
+  assert.equal(after.wizard||after.dialog,false);
+});
+
 test('copy without overlap accepts exact variable_names ignoring case',async t=>{
   const f=await browserFixture(t);
   const result=await f.run({variable_names:['added']});
@@ -415,8 +430,47 @@ async function startDock(t,f,{cli=true,mode='headless'}={}) {
   t.after(()=>client.close());
   const [agentTransport,bridgeTransport]=InMemoryTransport.createLinkedPair();
   await Promise.all([bridge.server.connect(bridgeTransport),client.connect(agentTransport)]);
-  return {bridge,client};
+  return {bridge,client,directory};
 }
+
+test('large replace fits the full MCP reply and retains every name in the local receipt',async t=>{
+  const names=Array.from({length:128},(_,i)=>'V'+String(i).padStart(127,'0'));
+  const f=await browserFixture(t,{portValues:{
+    source:names.map(name=>[name,'new']),
+    target:names.map(name=>[name,'old']),
+  }});
+  const {bridge,client,directory}=await startDock(t,f);
+  const reply=await client.callTool({name:toolName,arguments:{...input,conflict_policy:'replace'}});
+  assert.equal(reply.structuredContent?.status,'SUCCEEDED',reply.content[0]?.text.slice(0,800));
+  const replyBytes=Buffer.byteLength(JSON.stringify(reply));
+  assert.ok(replyBytes<=46000,`MCP reply is ${replyBytes} bytes`);
+  t.diagnostic(`Full MCP reply: ${replyBytes} bytes`);
+  assert.deepEqual(JSON.parse(reply.content[0].text),reply.structuredContent);
+  const summary=reply.structuredContent.output;
+  assert.equal(summary.truncated,true);
+  assert.equal(summary.copied_count,128);
+  assert.equal(summary.conflicting_count,128);
+  assert.equal(summary.copy_applied,true);
+
+  const journal=await readFile(join(directory,'execution-events.jsonl'),'utf8');
+  const receipt=journal.trimEnd().split('\n').map(line=>JSON.parse(line))
+    .find(record=>record.phase==='studio_op_completed'&&record.operation_id==='copy').outcome;
+  const full=receipt.trace.find(entry=>entry.event==='variables_copy_full_names');
+  assert.deepEqual(full.copied_names,names);
+  assert.deepEqual(full.conflicting_names,names);
+  const inspection=await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'copy'}});
+  assert.ok(Buffer.byteLength(JSON.stringify(inspection))<=46000);
+  assert.equal(JSON.parse(inspection.content[0].text).output.state,'resolved');
+
+  const after=await f.read();
+  assert.deepEqual(after.values['target-port'].map(row=>[row.Name,row.DisplayValue]),names.map(name=>[name,'new']));
+  assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[['replace',true]]});
+  const shutdown=await bridge.close();
+  assert.equal(shutdown.package_cleanup.status,'SUCCEEDED',JSON.stringify(shutdown));
+  assert.equal(shutdown.package_cleanup.logged_out,true);
+  assert.equal(shutdown.browser_transport_closed,true);
+  assert.equal((await f.read()).counters.save+(await f.read()).counters.saveAs,0);
+});
 
 test('Desktop does not advertise the clipboard tool, and a headed session refuses before opening a port',async t=>{
   const f=await browserFixture(t);
