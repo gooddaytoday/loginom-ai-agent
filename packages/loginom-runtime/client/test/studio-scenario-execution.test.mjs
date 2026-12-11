@@ -20,7 +20,7 @@ function fixture({loseReply=false,origin='https://studio.example',poll}={}) {
     const node={FGuid:id,FIconCls:'bg-vendor-icon-'+icon,FRunning:false,FLabel:{FRawValue:label},data:{
       Guid:id,DisplayName:Promise.resolve(label),Status:Promise.resolve(status),Locked:false,
       Activate:async(mode,timing)=>{
-        assert.deepEqual([mode,timing],[0,1]);
+        assert.deepEqual([mode,timing],[0,2]);
         calls.push(['activate',id]);
         node.FRunning=true;
         node.data.Status=Promise.resolve(4);
@@ -64,7 +64,7 @@ function fixture({loseReply=false,origin='https://studio.example',poll}={}) {
   let time=Date.now();
   const browser={Date:{now:()=>time},document,location:{origin,pathname:'/app/'},getComputedStyle:()=>({visibility:'visible'}),
     Out:class {},TextEncoder,URL,Map,crypto:globalThis.crypto,bg:{
-    app,TBGNodeActivateMode:{namSynchronous:1},TBGProcessingMode:{pmExecute:0},
+    app,TBGNodeActivateMode:{namSynchronous:1,namAsynchronous:2},TBGProcessingMode:{pmExecute:0},
   },__loginomDockPreparationV1:{document,id:ids.document_id,receipts:new Map([['open',receipt]])},
   clearTimeout,setTimeout:(resolve,ms)=>{
     if (ms!==100) return setTimeout(resolve,ms);
@@ -92,7 +92,7 @@ function fixture({loseReply=false,origin='https://studio.example',poll}={}) {
   return {run,runtime,calls,addNode,addLink,nativeWorkflow,diagram,browser,main,packageNode,tab,page};
 }
 
-test('SCN-13 executes existing Calculator and JavaScript nodes and waits for server status',async()=>{
+test('SCN-13 activates existing Calculator and JavaScript nodes asynchronously and waits for server status',async()=>{
   assert.ok(op()?.enabled({userProfile:true}), 'Studio execution tool is missing from the user profile');
   const {run,addNode,calls}=fixture();
   for(const [id,icon,label] of [['calc','calcdata','Калькулятор'],['js','javascript','JavaScript']]){
@@ -153,13 +153,14 @@ test('SCN-42 checks side branches and previously active REST nodes before activa
   const side=addNode('side','exportnative','Экспорт');
   addLink(target,rest);
   addLink(side,rest);
-  target.data.DeactivateNode=async()=>{
+  target.data.DeactivateNode=async timing=>{
+    assert.equal(timing,1);
     calls.push(['deactivate branch']);
     target.data.Status=rest.data.Status=Promise.resolve(2);
   };
   nativeWorkflow.ActivateFrom=async(data,mode,timing)=>{
     assert.equal(data,target.data);
-    assert.deepEqual([mode,timing],[0,1]);
+    assert.deepEqual([mode,timing],[0,2]);
     calls.push(['activate from']);
     for (const n of [target,rest,side]) n.data.Status=Promise.resolve(4);
   };
@@ -176,7 +177,7 @@ test('SCN-42 executes the canvas and reports a stable server error rather than s
   const {run,addNode,calls,nativeWorkflow}=fixture();
   const calc=addNode('calc','calcdata'),ml=addNode('ml','neuralnet');
   nativeWorkflow.ActivateAll=async(mode,timing)=>{
-    assert.deepEqual([mode,timing],[0,1]);
+    assert.deepEqual([mode,timing],[0,2]);
     calls.push(['activate all']);
     calc.data.Status=Promise.resolve(4);
     ml.FRunning=true;
@@ -263,6 +264,77 @@ function installProcesses(main,childNodes) {
   main.FConsolePanel=panel;
   return progress;
 }
+
+test('SCN-35 waits for the async process row and cancels it with the console collapsed',async()=>{
+  let elapsed=0;
+  const rows=[];
+  const {run,addNode,calls,main}=fixture({poll:()=>{
+    elapsed+=100;
+    if (elapsed===200) node.FRunning=true;
+    if (elapsed===700) rows.push({data,isModel:true,childNodes:[]});
+    return 100;
+  }});
+  const node=addNode('script','javascript');
+  node.data.Activate=async()=>{calls.push(['activate','script']);};
+  const data={id:'9.1',ModelNode:node.data,Status:1,CanCancelProcess:true,Process:{
+    GetState:()=>({Number:data.id,Status:data.Status}),
+    Cancel:()=>{
+      calls.push(['cancel',data.id]);
+      data.Status=4;
+      node.FRunning=false;
+    },
+  }};
+  installProcesses(main,rows);
+  main.FConsolePanel.isVisible=()=>false;
+
+  const started=await run('activate_node',{node_id:'script',confirm_external_effects:true,wait_ms:0});
+  assert.equal(started.status,'SUCCEEDED',JSON.stringify(started));
+  assert.equal(started.output.result,'running');
+  assert.equal(started.output.process_id,'9.1');
+  assert.equal(started.output.process_node_id,'script');
+  assert.ok(elapsed>=700 && elapsed<5_000);
+  const stopped=await run('cancel_process',{process_id:started.output.process_id,node_id:started.output.process_node_id});
+  assert.equal(stopped.output.result,'cancelled',JSON.stringify(stopped));
+  assert.deepEqual(calls,[['activate','script'],['cancel','9.1']]);
+});
+
+for (const [status,result] of [[4,'completed'],[3,'failed']]) {
+  test('SCN-35 waits for the new '+result+' result when retrying a failed node',async()=>{
+    let elapsed=0;
+    const {run,addNode}=fixture({poll:()=>{
+      elapsed+=100;
+      if (elapsed===200) node.FRunning=true;
+      if (elapsed===400) node.data.Status=status;
+      if (elapsed===700) node.FRunning=false;
+      return 100;
+    }});
+    const node=addNode('calc','calcdata','Calculator',3);
+    node.data.Activate=async()=>{};
+
+    const receipt=await run('activate_node',{node_id:'calc',wait_ms:0});
+    assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
+    assert.equal(receipt.output.result,result);
+    assert.deepEqual(receipt.output.nodes,[{node_id:'calc',status}]);
+    assert.ok(elapsed>=700);
+  });
+}
+
+test('SCN-35 bounds the wait when Studio reports running without a cancellable row',async()=>{
+  let elapsed=0;
+  const {run,addNode,main}=fixture({poll:()=>{
+    elapsed+=100;
+    return 100;
+  }});
+  const node=addNode('calc','calcdata');
+  installProcesses(main,[]);
+  node.data.Activate=async()=>{node.FRunning=true;};
+
+  const receipt=await run('activate_node',{node_id:'calc',wait_ms:0});
+  assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
+  assert.equal(receipt.output.result,'running');
+  assert.equal(receipt.output.process_id,undefined);
+  assert.ok(elapsed>=5_000 && elapsed<5_200);
+});
 
 for (const [processStatus,nodeStatus,outcome] of [[3,4,'completed'],[5,3,'failed'],[7,3,'failed']]) {
   test('SCN-43 returns the actual '+outcome+' outcome when the exact process stops during cancellation ('+processStatus+')',async()=>{

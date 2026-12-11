@@ -261,7 +261,7 @@ async function executeScenario(task,redactText) {
         }
       };
     };
-    const timing=bg.TBGNodeActivateMode?.namSynchronous,data=target?.data;
+    const deactivationTiming=bg.TBGNodeActivateMode?.namSynchronous,data=target?.data;
     if (mode==='read_error'){
       const errorNodes=await readStatuses([target]);
       assertDispatch([target]);
@@ -304,7 +304,7 @@ async function executeScenario(task,redactText) {
       const store=progress?.FTreeStore,root=store?.getRoot?.();
       const findProcess=()=>{
         assertGraph();
-        need(main.FConsolePanel===panel && panel?.isVisible?.(true) && consoleForm?.View===panel && panel.Controller===consoleForm
+        need(panel && main.FConsolePanel===panel && consoleForm?.View===panel && panel.Controller===consoleForm
           && consoleForm.FProgressForm===progress && progress?.Items?.trpProgress?.getStore?.()===store
           && progress.FTreeStore===store && !store?.isLoading?.() && store?.getRoot?.()===root && Array.isArray(root?.childNodes),
         'Open the Processes panel and expand the exact running node process');
@@ -450,7 +450,7 @@ async function executeScenario(task,redactText) {
       if (all ? before.every(e=>e.status!==4) : prior.get(node_id)!==4)
         return finish({...ids,result:'unchanged',nodes:before});
       need(all ? typeof workflow.DeactivateAllAsync==='function' :
-        Number.isInteger(timing) && typeof data.Deactivate==='function' && await data.Locked===false,
+        Number.isInteger(deactivationTiming) && typeof data.Deactivate==='function' && await data.Locked===false,
       'The native deactivation command is unavailable');
       await assertUnchanged();
       need(JSON.stringify(await readStatuses(observed))===JSON.stringify(before),'The server activation states changed before dispatch');
@@ -464,7 +464,7 @@ async function executeScenario(task,redactText) {
         return recovering && native?.settled?{result:'observed'}:null;
       },verifyGraph);
       // The canvas command targets FWorkFlow only, keeping module connections intact.
-      start(()=>all?workflow.DeactivateAllAsync():data.Deactivate(timing));
+      start(()=>all?workflow.DeactivateAllAsync():data.Deactivate(deactivationTiming));
       return await observe(false);
     }
     const goals=mode==='activate_all'?graph.regularIds:mode==='activate_from'?[...walk([node_id],false)]:[node_id];
@@ -511,10 +511,11 @@ async function executeScenario(task,redactText) {
         message:'Confirm the listed nodes and start a new operation with confirm_external_effects: true only after explicit user approval.',
       });
 
-    const execute=bg.TBGProcessingMode?.pmExecute;
+    const execute=bg.TBGProcessingMode?.pmExecute,activationTiming=bg.TBGNodeActivateMode?.namAsynchronous;
     const command=mode==='activate_all'?workflow.ActivateAll:mode==='activate_from'?workflow.ActivateFrom:data.Activate;
-    need(Number.isInteger(timing) && Number.isInteger(execute) && typeof command==='function'
-      && (!reactivating || typeof data.DeactivateNode==='function'),'Native Studio execution is unavailable');
+    need(Number.isInteger(activationTiming) && Number.isInteger(execute) && typeof command==='function'
+      && (!reactivating || Number.isInteger(deactivationTiming) && typeof data.DeactivateNode==='function'),
+    'Native Studio execution is unavailable');
     if (data) need(await data.Locked===false,'The selected node cannot be activated');
     const verifyRiskPlan=async ()=>{
       const fresh=await riskPlan();
@@ -526,7 +527,8 @@ async function executeScenario(task,redactText) {
     await verifyRiskPlan();
     need(JSON.stringify(await readStatuses(affected))===JSON.stringify(before),'The server activation states changed before launch');
     assertDispatch(affected);
-    let activationIssued=false,waitUntil;
+    let activationIssued=false,waitUntil,processUntil;
+    const priorErrors=new Set(before.filter(e=>e.status===3).map(e=>e.node_id));
     const activeNodes=()=>affected.filter(e=>e.view.FRunning===true);
     const observeRunning=recovering=>{
       if (!activationIssued || (!recovering && Date.now()<waitUntil)) return null;
@@ -534,15 +536,19 @@ async function executeScenario(task,redactText) {
       if (!running.length) return null;
       const panel=main.FConsolePanel,consoleForm=panel?.Controller,progress=consoleForm?.FProgressForm;
       const store=progress?.FTreeStore;
-      const currentRows=()=>store?.isLoading?.()?[]:processRows(store?.getRoot?.())??[];
+      const currentRows=()=>consoleForm?.View===panel && typeof progress?.DoActionStop==='function'
+        && progress.Items?.trpProgress?.getStore?.()===store && !store?.isLoading?.()
+        ? processRows(store?.getRoot?.())??[] : [];
       const rows=currentRows(),targets=[];
       for (const row of rows){
         const record=row.data,number=String(record?.id),process=record?.Process;
-        if (!runningStatus(record?.Status) || record.CanCancelProcess!==true || !processNumber(number)
+        if (!runningStatus(record?.Status) || record.CanCancelProcess!==true || typeof process?.GetState!=='function'
+          || !processNumber(number)
           || rows.some(other=>other!==row && String(other.data?.id)===number)) continue;
         const owners=running.filter(e=>sameNode(row,e));
         if (owners.length===1) targets.push({row,record,number,process,node:owners[0]});
       }
+      if (!recovering && targets.length===0 && Date.now()<processUntil) return null;
       // Releasing the Dock operation makes exact in-session cancellation possible.
       // Keep native ownership separately so other operations cannot overwrite it.
       const launches=prep.scenarioRunningLaunches??=new Map();
@@ -574,18 +580,25 @@ async function executeScenario(task,redactText) {
         {process_id:targets[0].number,process_node_id:targets[0].node.id}:{})};
     };
     watch(affected,(nodes,recovering)=>{
-      if (!native?.settled || !idle(affected)) return null;
-      if (activationIssued){
-        const failed=nodes.some(e=>e.status===3 && (restarts.has(e.node_id) ||
-          (native.failed?prior.get(e.node_id)!==3:prior.get(e.node_id)!==4)));
-        const complete=nodes.every(e=>!goals.includes(e.node_id) || e.status===4 || (mode==='activate_all' && e.status<2));
-        if (failed) return {result:'failed'};
-        if (complete && !native.failed) return {result:'completed'};
+      if (activationIssued) {
+        // An async launch can acknowledge before Studio clears a previous activation error.
+        for (const e of nodes) if (e.status!==3 || byId.get(e.node_id).view.FRunning===true) priorErrors.delete(e.node_id);
       }
-      return recovering?{result:'observed'}:null;
+      if (native?.settled && idle(affected)){
+        if (activationIssued){
+          const failed=nodes.some(e=>e.status===3 && !priorErrors.has(e.node_id) &&
+            (restarts.has(e.node_id) || native.failed || prior.get(e.node_id)!==4));
+          const complete=nodes.every(e=>!goals.includes(e.node_id) || e.status===4 || (mode==='activate_all' && e.status<2));
+          if (failed) return {result:'failed'};
+          if (complete && !native.failed) return {result:'completed'};
+        }
+        if (recovering) return {result:'observed'};
+      }
+      need(recovering || Date.now()<processUntil,'The activation could not be verified in the wait window');
+      return null;
     },verifyGraph,observeRunning);
     if (reactivating){
-      start(()=>data.DeactivateNode(timing));
+      start(()=>data.DeactivateNode(deactivationTiming));
       await awaitNative();
       await bounded(async()=>{
         await assertUnchanged();
@@ -593,13 +606,15 @@ async function executeScenario(task,redactText) {
         const current=await readStatuses(affected);
         need(current.every(e=>restarts.has(e.node_id) || e.status===prior.get(e.node_id)) &&
           current.find(e=>e.node_id===node_id)?.status===2,'The branch did not settle with its dependencies unchanged');
+        for (const e of current) if (e.status!==3) priorErrors.delete(e.node_id);
       });
       assertDispatch(affected);
     }
     activationIssued=true;
     waitUntil=Math.min(deadline-1000,Date.now()+wait_ms);
-    // A native synchronous-mode command can outlive the Dock wait window.
-    start(()=>mode==='activate_from'?command.call(workflow,data,execute,timing):command.call(target?data:workflow,execute,timing));
+    processUntil=Math.min(deadline-500,waitUntil+5000);
+    start(()=>mode==='activate_from'?command.call(workflow,data,execute,activationTiming):
+      command.call(target?data:workflow,execute,activationTiming));
     return await observe(false);
   } catch {
     return result(effect?'AMBIGUOUS':'NOT_APPLIED',{}, {
