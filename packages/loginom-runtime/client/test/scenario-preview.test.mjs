@@ -13,7 +13,7 @@ const nodeTid=prefix+';Graph;Filter';
 const ref={prefix,tab_tid:tabTid,workflow_id:'workflow',navigation_path:[]};
 const args={operation_id:'preview',document_id:'document',workflow_id:'workflow',node_id:'node',port_kind:'table',port_index:1};
 
-function fixture({kind='table',values=[17],allowClose=true,startForm=false}={}) {
+function fixture({kind='table',values=[17],dataType=typeof values[0]==='string'?5:4,treeValues=[42],allowClose=true,startForm=false}={}) {
   const effects=[];
   const elements=[];
   const components=new Map();
@@ -55,7 +55,7 @@ function fixture({kind='table',values=[17],allowClose=true,startForm=false}={}) 
   element(dataset.id+';btnForm',dataset,()=>stage==='preview'&&kind==='table',()=>{stage='form';effects.push('form');});
   const formGrid=element(dataset.id+';grdDataForm',dataset,()=>stage==='form');
   element(view.id+';btnDown',view,preview,()=>{stage='pinned';effects.push('pin');});
-  const schema=[{isModel:true,data:{Name:'Id',DisplayName:'ID',DataType:typeof values[0]==='string'?5:4}}];
+  const schema=[{isModel:true,data:{Name:'Id',DisplayName:'ID',DataType:dataType}}];
   const source={IsNull:async row=>values[row]===null,AsVariant:async row=>values[row]};
   const data={FView:{el:{dom:dataset}},FModelNode:node.data,FColumnInfosStore:{isLoading:()=>false,getCount:()=>1,getData:()=>({items:schema})},
     FDataSource:source,FDataTable:{FDataSource:source,FTotalRowCount:values.length}};
@@ -74,12 +74,14 @@ function fixture({kind='table',values=[17],allowClose=true,startForm=false}={}) 
   const rpcSession={};
   const proxy=(name,methods={})=>({...methods,$S:rpcSession,dispose:async()=>resources.push(name)});
   const resources=[];
-  const child=proxy('leaf',{get_Name:async()=>'count',get_DisplayName:async()=>'Count',get_IsContainer:async()=>false,
-    get_IsArray:async()=>false,get_DataType:async()=>4});
-  const children=proxy('children',{get_Count:async()=>1,getItem:async()=>child});
+  const leaves=treeValues.map((value,index)=>proxy('leaf',{
+    get_Name:async()=>index===0?'count':'field'+index,get_DisplayName:async()=>index===0?'Count':'Field '+index,
+    get_IsContainer:async()=>false,get_IsArray:async()=>false,get_DataType:async()=>typeof value==='string'?5:4,
+  }));
+  const children=proxy('children',{get_Count:async()=>leaves.length,getItem:async index=>leaves[index]});
   const treeRoot=proxy('root',{get_Name:async()=>'Root',get_DisplayName:async()=>'Root',get_IsContainer:async()=>true,
     get_IsArray:async()=>false,get_SubNodes:async()=>children});
-  const reader=proxy('reader',{GetRowCount:async()=>1,AsVariant:async()=>42});
+  const reader=proxy('reader',{GetRowCount:async()=>1,AsVariant:async index=>treeValues[index-1]});
   const sourceTree=proxy('tree',{$:{ $I:101 },get_RootNodeDef:async()=>treeRoot,GetReader:async()=>reader});
   port.data.$S=rpcSession;
   port.data.get_Output=async()=>proxy('output',{QueryInterface:async()=>sourceTree});
@@ -111,7 +113,7 @@ function fixture({kind='table',values=[17],allowClose=true,startForm=false}={}) 
       else assert.equal(key,'Alt+ArrowUp');
       effects.push(key);
     }},waitForTimeout:async()=>{elapsed+=10000;}};
-  context.Date={now:()=>Date.now()+elapsed};
+  vm.runInContext('Date',context).now=()=>Date.now()+elapsed;
   hit=portEl;
   const workspace={loginomUrl:'https://example.test/',metadata:{workspaceReady:true,sessionId:'session',workflowRef:ref,
     workspacePreparation:{operation_id:'prep',state:{status:'READY',document_id:'document',workflow_ref:ref,
@@ -126,6 +128,7 @@ async function run(f,request=args) {
     studioWorkspace:f.workspace,execute:async code=>vm.runInThisContext(code)(f.page)});
   const outcome=await runtime.runStudioOp(op,request);
   assert.equal(runtime.hasUnsettledWork(),outcome.status==='AMBIGUOUS');
+  if(outcome.status==='SUCCEEDED')runtime.assertPreparationAllowed();
   return outcome;
 }
 
@@ -149,6 +152,27 @@ test('first-row form returns just the selected record, and an empty table return
     assert.equal(result.output.completeness,'complete');
     assert.deepEqual(f.effects,values.length?['hover','contextmenu','preview','select first row','form','close']:['hover','contextmenu','preview','close']);
   }
+});
+
+test('table grid and first-row form read displayable Variant values',async t=>{
+  for(const view of ['grid','first_row'])await t.test(view,async()=>{
+    const f=fixture({values:[10,false,'',null],dataType:6});
+    const result=await run(f,{...args,view});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(result.output.completeness,'complete');
+    const [port]=result.output.ports;
+    assert.equal(port.schema[0].type,'variant');
+    const displayed=['10','false',''].map(display_text=>({
+      type:'variant',is_null:false,display_text,representation:'formatted_display',precision:'unverified',
+    }));
+    assert.deepEqual(port.sample.map(([cell])=>cell),view==='grid'
+      ?[...displayed,{type:'variant',is_null:true,value:null,precision:'exact_null'}]
+      :displayed.slice(0,1));
+    assert.deepEqual(f.effects,view==='grid'
+      ?['hover','contextmenu','preview','close']
+      :['hover','contextmenu','preview','select first row','form','close']);
+  });
 });
 
 test('explicit pin leaves the same preview docked and never dispatches close',async()=>{
@@ -181,6 +205,31 @@ test('tree preview returns typed hierarchy, releases its proxies and closes',asy
   assert.equal(result.output.completeness,'complete');
   assert.deepEqual(f.resources,['reader','leaf','children','root','tree','output']);
   assert.deepEqual(f.effects,['hover','contextmenu','preview','close']);
+});
+
+test('budget-truncated tree previews settle with a valid receipt',async t=>{
+  for(const [label,treeValues] of [
+    ['40 nodes',Array(39).fill('a'.repeat(1000))],
+    ['24,000-character leaf',[42,'a'.repeat(24_000)]],
+  ]){
+    for(const pin of [false,true])await t.test(label+' with pin='+pin,async()=>{
+      const f=fixture({kind:'tree',treeValues});
+      const result=await run(f,{...args,port_kind:'tree',pin});
+      assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+      assert.equal(result.cleanup_complete,true);
+      assert.equal(result.output.completeness,'truncated');
+      assert.equal(result.output.pinned,pin);
+      const [port]=result.output.ports;
+      assert.equal(port.sample_complete,false);
+      assert.equal(port.tree.complete,false);
+      assert.equal(port.tree.instances.length,port.tree.node_count);
+      assert.ok(port.tree.node_count>=1&&port.tree.node_count<treeValues.length+1);
+      assert.deepEqual(port.tree.instances[0].children,port.tree.instances.slice(1).map(node=>node.index));
+      const wire={content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result};
+      assert.ok(Buffer.byteLength(JSON.stringify(wire))<=46000);
+      assert.deepEqual(f.effects,['hover','contextmenu','preview',pin?'pin':'close']);
+    });
+  }
 });
 
 test('readiness requires both server statuses and a nonrunning node before any gesture',async()=>{

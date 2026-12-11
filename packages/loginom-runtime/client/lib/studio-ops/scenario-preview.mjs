@@ -113,7 +113,8 @@ async function previewScenarioPort(page,task,inspect,budget,wireBudget,cacheNote
         content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result,
       })).length+2000;
     };
-    budget({output:result.output,limitations:result.output.limitations},{wireSize,allowCompleteTreePreview:true});
+    // Keep the budget helper's legacy output.status outside the Dock receipt.
+    budget({output:{ports:[port]},limitations:result.output.limitations},{wireSize,allowCompleteTreePreview:true});
     while(wireSize()>wireBudget&&port.variables?.length){
       port.variables.pop();
       port.sample_complete=false;
@@ -323,7 +324,7 @@ async function inspectPreview({task,mode,readers,portGuid,wireBudget}) {
         stable();
         need(isNull||raw!=null);
         const value=decode(raw,field.type);
-        need(value.limitations.length===0);
+        need(value.limitations.length===0||field.type==='variant'&&typeof value.cell.display_text==='string');
         row.push(value.cell);
       }
       bytes+=encoder.encode(JSON.stringify(row)).length;
