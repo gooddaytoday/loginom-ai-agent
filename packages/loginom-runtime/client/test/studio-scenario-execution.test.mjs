@@ -265,6 +265,33 @@ function installProcesses(main,childNodes) {
   return progress;
 }
 
+function installCollapsedProcesses(main,rows) {
+  const children=[];
+  const progress=installProcesses(main,children);
+  const panel=main.FConsolePanel;
+  const group={data:{id:'9',Status:0,CanCancelProcess:true,ProgressBarCls:'bg-progress-ptpsProcessing',leaf:false,loaded:false},
+    isModel:true,childNodes:[],isExpanded:()=>group.data.loaded,
+    expand:()=>{
+      group.data.loaded=true;
+      group.childNodes=rows;
+    }};
+  panel.collapsed=true;
+  panel.Controller.FProgressForm=null;
+  panel.expand=()=>{
+    panel.collapsed=false;
+    panel.Controller.FProgressForm=progress;
+    children.push(group);
+  };
+  panel.collapse=()=>{
+    panel.collapsed=true;
+    panel.Controller.FProgressForm=null;
+    children.pop();
+    group.data.loaded=false;
+    group.childNodes=[];
+  };
+  return group;
+}
+
 test('SCN-35 waits for the async process row and cancels it with the console collapsed',async()=>{
   let elapsed=0;
   const rows=[];
@@ -276,7 +303,7 @@ test('SCN-35 waits for the async process row and cancels it with the console col
   }});
   const node=addNode('script','javascript');
   node.data.Activate=async()=>{calls.push(['activate','script']);};
-  const data={id:'9.1',ModelNode:node.data,Status:1,CanCancelProcess:true,Process:{
+  const data={id:'9.1',ModelNode:node.data,Status:0,CanCancelProcess:true,ProgressBarCls:'bg-progress-ptpsProcessing',Process:{
     GetState:()=>({Number:data.id,Status:data.Status}),
     Cancel:()=>{
       calls.push(['cancel',data.id]);
@@ -284,8 +311,7 @@ test('SCN-35 waits for the async process row and cancels it with the console col
       node.FRunning=false;
     },
   }};
-  installProcesses(main,rows);
-  main.FConsolePanel.isVisible=()=>false;
+  installCollapsedProcesses(main,rows);
 
   const started=await run('activate_node',{node_id:'script',confirm_external_effects:true,wait_ms:0});
   assert.equal(started.status,'SUCCEEDED',JSON.stringify(started));
@@ -293,8 +319,13 @@ test('SCN-35 waits for the async process row and cancels it with the console col
   assert.equal(started.output.process_id,'9.1');
   assert.equal(started.output.process_node_id,'script');
   assert.ok(elapsed>=700 && elapsed<5_000);
+  assert.equal(main.FConsolePanel.collapsed,true);
+  const missing=await run('cancel_process',{operation_id:'missing-process',process_id:'987654321'});
+  assert.equal(missing.status,'NOT_APPLIED');
+  assert.equal(missing.effect_possible,false);
   const stopped=await run('cancel_process',{process_id:started.output.process_id,node_id:started.output.process_node_id});
   assert.equal(stopped.output.result,'cancelled',JSON.stringify(stopped));
+  assert.equal(main.FConsolePanel.collapsed,true);
   assert.deepEqual(calls,[['activate','script'],['cancel','9.1']]);
 });
 
@@ -380,6 +411,8 @@ test('SCN-35 bounds the wait when Studio reports running without a cancellable r
   assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
   assert.equal(receipt.output.result,'running');
   assert.equal(receipt.output.process_id,undefined);
+  assert.deepEqual(receipt.trace,[{event:'running_process_row_unavailable',
+    panel_found:true,progress_found:true,row_count:0,group_count:0,running_statuses:[]}]);
   assert.ok(elapsed>=5_000 && elapsed<5_200);
 });
 
@@ -464,10 +497,16 @@ for (const wait_ms of [0,undefined]) {
   });
 }
 
-for (const cancelAt of ['shutdown','in session','replaced process','first Stop fails'])
+for (const cancelAt of ['shutdown','late process','in session','replaced process','first Stop fails'])
 test('CLI shutdown handles a released scenario launch with cancellation '+cancelAt,async()=>{
-  const {run,addNode,calls,main,nativeWorkflow,packageNode,tab,page,browser}=fixture({poll:()=>5_000});
   const firstStopFails=cancelAt==='first Stop fails';
+  const lateProcess=cancelAt==='late process';
+  const lateRows=[];
+  let cleanupStarted=false;
+  const {run,addNode,calls,main,nativeWorkflow,packageNode,tab,page,browser}=fixture({poll:()=>{
+    if (lateProcess && cleanupStarted && !lateRows.length) lateRows.push(...rows);
+    return 5_000;
+  }});
   const nodes=[addNode('calc','calcdata')];
   if (firstStopFails) nodes.push(addNode('calc2','calcdata'));
   let finishLaunch;
@@ -488,7 +527,11 @@ test('CLI shutdown handles a released scenario launch with cancellation '+cancel
     return {data,isModel:true,childNodes:[]};
   });
   const [{data}]=rows;
-  installProcesses(main,rows);
+  if (lateProcess) {
+    data.Status=0;
+    data.ProgressBarCls='bg-progress-ptpsNotResponding';
+    installCollapsedProcesses(main,lateRows);
+  } else installProcesses(main,rows);
   const activate=()=>{
     calls.push(firstStopFails?['activate all']:['activate','calc']);
     for (const node of nodes) node.FRunning=true;
@@ -498,7 +541,7 @@ test('CLI shutdown handles a released scenario launch with cancellation '+cancel
   const started=firstStopFails?await run('activate_all',{wait_ms:0}):await run('activate_node',{node_id:'calc',wait_ms:0});
   assert.equal(started.output.result,'running');
   if (firstStopFails) assert.deepEqual(started.output.nodes.filter(node=>node.running).map(node=>node.node_id),['calc','calc2']);
-  else assert.equal(started.output.process_id,data.id);
+  else assert.equal(started.output.process_id,lateProcess?undefined:data.id);
   if (cancelAt==='in session') {
     const stopped=await run('cancel_process',{process_id:data.id,node_id:'calc'});
     assert.equal(stopped.output.outcome,'canceled',JSON.stringify(stopped));
@@ -538,6 +581,7 @@ test('CLI shutdown handles a released scenario launch with cancellation '+cancel
   browser.Date=Date;
   const cleanupCode=makePackageCleanupCode(options);
   let cleanup;
+  cleanupStarted=true;
   const shutdown=closeManagedResources({bridge:{close:async()=>{
     const raw=await runInNewContext('('+cleanupCode+')')(page);
     cleanup=parsePackageCleanupResult({content:[{type:'text',text:JSON.stringify(raw)}]},options);

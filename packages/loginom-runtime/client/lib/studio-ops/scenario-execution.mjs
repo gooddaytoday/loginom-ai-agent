@@ -79,10 +79,17 @@ async function executeScenario(task,redactText) {
   const {document_id,workflow_id,mode,node_id,process_id,confirm_external_effects,wait_ms=85_000,error_offset=0,error_ref}=task.parameters;
   const ids={document_id,workflow_id,mode,...(node_id?{node_id}:{}),...(process_id?{process_id}:{})};
   let effect=false,refusal,deadline=task.deadline;
+  const trace=[],restoreConsole=[];
+  const restoreProcesses=(actions=restoreConsole)=>{
+    for (const restore of actions.splice(0).reverse()){
+      try { restore(); }
+      catch { /* The console can disappear during workspace cleanup. */ }
+    }
+  };
   const result=(status,output={},error=null)=>({
     status,action_key:'scenario.execution',action_revision:'1',operation_id:task.operationId,
     phase:status==='SUCCEEDED'?'verified':effect?'unverified':'preconditions',
-    effect_possible:effect,cleanup_complete:status!=='AMBIGUOUS',output,error,trace:[],
+    effect_possible:effect,cleanup_complete:status!=='AMBIGUOUS',output,error,trace:[...trace],
   });
   const need=(condition,message)=>{
     if (!condition) {refusal=message;throw Error(message);}
@@ -90,9 +97,10 @@ async function executeScenario(task,redactText) {
   const exact=tid=>[...document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']')];
   const visible=e=>e?.isConnected && e.getBoundingClientRect().width>0 && e.getBoundingClientRect().height>0
     && getComputedStyle(e).visibility==='visible';
-  const assertUnblocked=()=>need(![...document.querySelectorAll(
+  const blocked=()=>[...document.querySelectorAll(
     '[role="dialog"],[role="alertdialog"],.x-message-box,.bg-mask-message,.x-mask-msg,[data-tid$=";WizrdMCF"]',
-  )].some(visible),'The scenario is blocked by a Studio window');
+  )].some(visible);
+  const assertUnblocked=()=>need(!blocked(),'The scenario is blocked by a Studio window');
   const prep=globalThis.__loginomDockPreparationV1,app=globalThis.bg?.app;
   const receipt=prep?.receipts?.get(task.sourceOperation),owner=receipt?.stepSession;
   const main=app?.Application?.FInstance?.FMainForm,conn=main?.FMapTree?.FServerConnection;
@@ -190,7 +198,8 @@ async function executeScenario(task,redactText) {
     prep.scenarioExecutionReceipt={operationId:task.operationId,verify:async verificationDeadline=>{
       deadline=verificationDeadline;
       assertGraph();
-      return completed??await observe?.(true);
+      try { return completed??await observe?.(true); }
+      finally { restoreProcesses(); }
     }};
     const bounded=async read=>{
       const remaining=deadline-Date.now();
@@ -222,7 +231,10 @@ async function executeScenario(task,redactText) {
       assertUnblocked();
       need(idle(list),'A node in the requested execution graph is already running');
     };
-    const runningStatus=status=>status===1 || status===2;
+    const runningStatus=(status,row)=>status===1 || status===2 || (status===0
+      && String(row?.ProgressBarCls??'').split(/\s+/).some(cls=>
+        cls==='bg-progress-ptpsProcessing' || cls==='bg-progress-ptpsNotResponding'));
+    const cancellable=row=>row?.CanCancelProcess===true && runningStatus(row.Status,row);
     const processRows=root=>{
       if (!Array.isArray(root?.childNodes)) return null;
       const rows=[...root.childNodes];
@@ -231,6 +243,44 @@ async function executeScenario(task,redactText) {
         rows.push(...row.childNodes);
       }
       return rows;
+    };
+    const processTree=()=>{
+      const panel=main.FConsolePanel,form=panel?.Controller,progress=form?.FProgressForm;
+      const store=progress?.FTreeStore,root=store?.getRoot?.();
+      const rows=panel && form?.View===panel && store && progress.Items?.trpProgress?.getStore?.()===store
+        && !store.isLoading?.() && !root?.data?.loading ? processRows(root) : null;
+      return {panel,progress,store,root,rows};
+    };
+    const revealProcesses=(matches,restore=restoreConsole)=>{
+      if (blocked()) return processTree();
+      const panel=main.FConsolePanel;
+      const panelBound=()=>main.FConsolePanel===panel;
+      if (!restore.length && panel && panel.Controller?.View===panel){
+        if (panel.isVisible?.()===false && typeof panel.show==='function' && typeof panel.hide==='function'){
+          restore.push(()=>{if (panelBound()) panel.hide();});
+          panel.show();
+        }
+        if (panel.collapsed && typeof panel.expand==='function' && typeof panel.collapse==='function'){
+          restore.push(()=>{if (panelBound()) panel.collapse();});
+          panel.expand();
+        }
+      }
+      const consoleTids=['ConsoleForm','MF;ConsoleForm'];
+      if (!restore.length && (!panel || panel.isVisible?.()===false || panel.collapsed
+        || !panel.Controller?.FProgressForm && !consoleTids.flatMap(exact).some(visible))){
+        const buttons=exact('MF;cntMain;tlbMainToolbar;btnProgress').filter(visible);
+        if (buttons.length===1 && typeof buttons[0].click==='function'){
+          restore.push(()=>{
+            const close=consoleTids.flatMap(tid=>exact(tid+';btnClose')).filter(visible);
+            if (close.length===1) close[0].click();
+          });
+          buttons[0].click();
+        }
+      }
+      const groups=processTree().rows?.filter(row=>!row.data?.ModelNode && row.data?.leaf!==true
+        && matches(row.data) && row.isExpanded?.()===false && !row.data?.loading);
+      for (const group of groups??[]) group.expand?.();
+      return processTree();
     };
     const sameNode=(row,entry)=>{
       const remote=row.data?.ModelNode;
@@ -300,16 +350,26 @@ async function executeScenario(task,redactText) {
     }
 
     if (mode==='cancel_process'){
-      const panel=main.FConsolePanel,consoleForm=panel?.Controller,progress=consoleForm?.FProgressForm;
-      const store=progress?.FTreeStore,root=store?.getRoot?.();
+      const relevant=row=>{
+        const number=String(row?.id);
+        return number===process_id || process_id.startsWith(number+'.') || number.startsWith(process_id+'.');
+      };
+      const until=Math.min(deadline-500,Date.now()+5000);
+      let tree;
+      do {
+        assertGraph();
+        tree=revealProcesses(relevant);
+        if (tree.rows && !tree.rows.some(row=>!row.data?.ModelNode && relevant(row.data)
+          && (row.data.loading || row.data.loaded===false))) break;
+        if (Date.now()>=until) break;
+        await paused();
+      } while (true);
+      const {panel,progress,store,root}=tree;
       const findProcess=()=>{
         assertGraph();
-        need(panel && main.FConsolePanel===panel && consoleForm?.View===panel && panel.Controller===consoleForm
-          && consoleForm.FProgressForm===progress && progress?.Items?.trpProgress?.getStore?.()===store
-          && progress.FTreeStore===store && !store?.isLoading?.() && store?.getRoot?.()===root && Array.isArray(root?.childNodes),
-        'Open the Processes panel and expand the exact running node process');
-        const rows=processRows(root);
-        need(rows,'The Process tree inventory is unavailable');
+        const current=processTree(),rows=current.rows;
+        need(rows && current.panel===panel && current.progress===progress && current.store===store && current.root===root,
+          'The Process tree inventory is unavailable or changed');
         const matches=rows.filter(row=>String(row.data?.id)===process_id);
         need(matches.length===1,'The process number did not identify one loaded row');
         return matches[0];
@@ -322,7 +382,7 @@ async function executeScenario(task,redactText) {
       };
       const cancellableTargets=()=>{
         need(findProcess()===record && record.data===recordData && recordData.Process===process
-          && runningStatus(recordData.Status) && recordData.CanCancelProcess===true,'The exact process is no longer cancellable');
+          && cancellable(recordData),'The exact process is no longer cancellable');
         if (recordData.ModelNode){
           const owner=ownerOf(record);
           need((!target || owner===target) && owner.view.FRunning===true,'The process is not running for the requested node');
@@ -333,7 +393,7 @@ async function executeScenario(task,redactText) {
         for (const row of queue){
           if (row.data.ModelNode){
             const owner=ownerOf(row);
-            if (runningStatus(row.data.Status) && owner.view.FRunning===true) running.add(owner);
+            if (cancellable(row.data) && owner.view.FRunning===true) running.add(owner);
           } else {
             need(row.data.loaded===true,'Expand the requested process group before cancelling it');
             queue.push(...row.childNodes);
@@ -358,11 +418,11 @@ async function executeScenario(task,redactText) {
         const state=await process.GetState();
         const verdict=terminal(state,nodes);
         if (verdict && idle(touched)) return verdict;
-        if (recovering && native?.settled && runningStatus(state.Status) && !idle(touched))
+        if (recovering && native?.settled && runningStatus(state.Status,recordData) && !idle(touched))
           return {result:'running',runningIds:touched.filter(e=>e.view.FRunning===true).map(e=>e.id)};
         return null;
       });
-      if (runningStatus(before.Status)){
+      if (runningStatus(before.Status,recordData)){
         try {
           const fresh=cancellableTargets();
           need(fresh.length===touched.length && fresh.every((e,i)=>e===touched[i]),'The active node processes changed');
@@ -530,50 +590,71 @@ async function executeScenario(task,redactText) {
     let activationIssued=false,waitUntil,processUntil;
     const priorErrors=new Set(before.filter(e=>e.status===3).map(e=>e.node_id));
     const activeNodes=()=>affected.filter(e=>e.view.FRunning===true);
+    const activeTree=restore=>revealProcesses(row=>processNumber(row?.id) && runningStatus(row.Status,row),restore);
+    const processTargets=(tree,running)=>{
+      if (typeof tree.progress?.DoActionStop!=='function') return [];
+      const rows=tree.rows??[],matches=[];
+      for (const row of rows){
+        const record=row.data,number=String(record?.id),process=record?.Process;
+        if (!cancellable(record) || typeof process?.GetState!=='function'
+          || !processNumber(number)
+          || rows.some(other=>other!==row && String(other.data?.id)===number)) continue;
+        const owners=running.filter(e=>sameNode(row,e));
+        if (owners.length===1) matches.push({row,record,number,process,node:owners[0]});
+      }
+      return matches;
+    };
+    const launches=prep.scenarioRunningLaunches??=new Map();
     const observeRunning=recovering=>{
       if (!activationIssued || (!recovering && Date.now()<waitUntil)) return null;
       const running=activeNodes();
       if (!running.length) return null;
-      const panel=main.FConsolePanel,consoleForm=panel?.Controller,progress=consoleForm?.FProgressForm;
-      const store=progress?.FTreeStore;
-      const currentRows=()=>consoleForm?.View===panel && typeof progress?.DoActionStop==='function'
-        && progress.Items?.trpProgress?.getStore?.()===store && !store?.isLoading?.()
-        ? processRows(store?.getRoot?.())??[] : [];
-      const rows=currentRows(),targets=[];
-      for (const row of rows){
-        const record=row.data,number=String(record?.id),process=record?.Process;
-        if (!runningStatus(record?.Status) || record.CanCancelProcess!==true || typeof process?.GetState!=='function'
-          || !processNumber(number)
-          || rows.some(other=>other!==row && String(other.data?.id)===number)) continue;
-        const owners=running.filter(e=>sameNode(row,e));
-        if (owners.length===1) targets.push({row,record,number,process,node:owners[0]});
-      }
+      const tree=activeTree(),rows=tree.rows??[],targets=processTargets(tree,running);
       if (!recovering && targets.length!==1 && Date.now()<processUntil) return null;
+      if (!targets.length) trace.push({event:'running_process_row_unavailable',
+        panel_found:!!tree.panel,progress_found:!!tree.progress,row_count:rows.length,
+        group_count:rows.filter(row=>!row.data?.ModelNode).length,
+        running_statuses:[...new Set(rows.filter(row=>runningStatus(row.data?.Status,row.data)).map(row=>row.data.Status))].sort()});
       // Releasing the Dock operation makes exact in-session cancellation possible.
       // Keep native ownership separately so other operations cannot overwrite it.
-      const launches=prep.scenarioRunningLaunches??=new Map();
-      for (const [id,launch] of launches) if (!launch.isRunning()) launches.delete(id);
       if (!launches.has(task.operationId)) launches.set(task.operationId,{
         packageNode:receipt.packageNode,sessionId:task.sessionId,connection:conn,serverSession:owner.nativeSession,
         isRunning:()=>activeNodes().length>0,
         async stop(canStop){
-          for (const {row,record,number,process,node} of targets){
-            const bound=()=>{
-              if (!canStop() || main.FReconnecting || conn.FRemoteSession!==owner.remote || conn.FSession!==owner.local
-                || main.FConsolePanel!==panel || panel.Controller!==consoleForm || consoleForm.View!==panel
-                || consoleForm.FProgressForm!==progress || progress.FTreeStore!==store || progress.Items?.trpProgress?.getStore?.()!==store
-                || row.data!==record || record.Process!==process || node.view.FRunning!==true || !sameNode(row,node)
-                || String(record.id)!==number || !runningStatus(record.Status) || record.CanCancelProcess!==true) return false;
-              const matches=currentRows().filter(candidate=>String(candidate.data?.id)===number);
-              return matches.length===1 && matches[0]===row;
-            };
-            if (typeof process?.GetState!=='function' || typeof progress?.DoActionStop!=='function' || !bound()) continue;
-            const state=await process.GetState();
-            if (String(state?.Number)===number && runningStatus(state.Status) && bound()) {
-              try { await progress.DoActionStop(row); }
-              catch { /* Cleanup checks for idle even if this process finished before Stop. */ }
+          const canRead=()=>canStop() && !main.FReconnecting && conn.FRemoteSession===owner.remote && conn.FSession===owner.local;
+          const restore=[],attempted=new Set();
+          try {
+            while (canRead()){
+              const pending=activeNodes().filter(node=>!attempted.has(node));
+              if (!pending.length) break;
+              const tree=activeTree(restore),fresh=processTargets(tree,pending);
+              for (const {row,record,number,process,node} of fresh){
+                const known=targets.filter(t=>t.node===node);
+                // A late row must uniquely identify the node. Never substitute a different native process for a known one.
+                if (known.length ? !known.some(t=>t.number===number && t.process===process)
+                  : fresh.filter(t=>t.node===node).length!==1) continue;
+                const bound=()=>{
+                  if (!canRead() || row.data!==record || record.Process!==process || node.view.FRunning!==true
+                    || node.view.data!==node.data || !sameNode(row,node) || String(record.id)!==number || !cancellable(record))
+                    return false;
+                  const current=processTree();
+                  if (current.panel!==tree.panel || current.progress!==tree.progress || current.store!==tree.store
+                    || current.root!==tree.root) return false;
+                  const matches=current.rows?.filter(candidate=>String(candidate.data?.id)===number)??[];
+                  return matches.length===1 && matches[0]===row;
+                };
+                if (!bound()) continue;
+                attempted.add(node);
+                try {
+                  const state=await process.GetState();
+                  if (String(state?.Number)===number && runningStatus(state.Status,record) && bound())
+                    await tree.progress.DoActionStop(row);
+                } catch { /* Cleanup checks the actual idle state after Stop. */ }
+              }
+              if (activeNodes().every(node=>attempted.has(node))) break;
+              await paused();
             }
-          }
+          } finally { restoreProcesses(restore); }
         },
       });
       return {result:'running',runningIds:running.map(e=>e.id),...(targets.length===1?
@@ -610,6 +691,7 @@ async function executeScenario(task,redactText) {
       });
       assertDispatch(affected);
     }
+    for (const [id,launch] of launches) if (!launch.isRunning()) launches.delete(id);
     activationIssued=true;
     waitUntil=Math.min(deadline-1000,Date.now()+wait_ms);
     processUntil=Math.min(deadline-500,waitUntil+5000);
@@ -622,5 +704,5 @@ async function executeScenario(task,redactText) {
       message:effect?'Inspect the original operation and observe the scenario before accepting the observed state.':
         refusal??'The original scenario or node preconditions could not be verified.',
     });
-  }
+  } finally { restoreProcesses(); }
 }
