@@ -1,0 +1,503 @@
+import assert from 'node:assert/strict';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import test from 'node:test';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
+import {Server} from '@modelcontextprotocol/sdk/server/index.js';
+import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
+import {createArtifactStore} from '../lib/artifacts.mjs';
+import {createBridge} from '../lib/bridge.mjs';
+import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+
+const toolName = 'dock_variables_copy';
+const prefix='MF;TF-1';
+const workflow = {workflow_id:'flow',prefix,tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',
+  navigation_path:[{tid:prefix+';cnrNaviMode;b.s_Draft',label:'Draft'},{tid:prefix+';cnrNaviMode;b.s_Draft>Scenario',label:'Сценарий'}]};
+const source = {node_id:'from',port_guid:'source-port'};
+const target = {node_id:'to',port_guid:'target-port'};
+const input = {operation_id:'copy',document_id:'doc',workflow_id:'flow',source,target};
+const workspace = browserWindowMode => ({
+  loginomUrl:'https://studio.example/studio/',
+  metadata:{browserWindowMode,sessionId:'session',workspaceReady:true,workflowRef:workflow,workspacePreparation:{
+    operation_id:'prepare',state:{status:'READY',document_id:'doc',workflow_ref:workflow,loginom_account:'worker',
+      target:{loginom_build:'7.4.2'},package_ref:{path:null,read_only:false,persisted:false},created_draft:true},
+  }},
+});
+
+test('clipboard tool admission requires both isolated CLI configuration and headless metadata', () => {
+  const op = findStudioOp(toolName);
+  assert.ok(op, 'variables-copy operation is registered');
+  assert.equal(op.enabled({userProfile:true}),false);
+  assert.equal(op.enabled({userProfile:true,config:{closeSavedPackageOnShutdown:false}}),false);
+  assert.equal(op.enabled({userProfile:false,config:{closeSavedPackageOnShutdown:true}}),false);
+  assert.equal(op.enabled({userProfile:true,config:{closeSavedPackageOnShutdown:true}}),true);
+  for (const mode of [undefined,'headed']) {
+    assert.throws(() => op.prepare(input,{studioWorkspace:workspace(mode)}), /headless/);
+  }
+  assert.equal(op.prepare(input,{studioWorkspace:workspace('headless')}).browserTask.origin,'https://studio.example');
+});
+
+function fixture({deactivation=false,sourceActive=true,submodels=false,workflow}) {
+  const {prefix,tab_tid,navigation_path}=workflow, tab=document.createElement('button');
+  tab.className='x-tab-active';
+  tab.dataset.tid=tab_tid;
+  tab.textContent='Draft';
+  document.body.append(tab);
+  const surface=document.body.appendChild(document.createElement('main'));
+  const overlay=document.body.appendChild(document.createElement('aside'));
+  const components=new Map();
+  let nextId=0;
+  const make=(parent,tag,tid,label='',fields={})=>{
+    const el=parent.appendChild(document.createElement(tag));
+    el.id='component-'+(++nextId);
+    el.dataset.tid=tid;
+    el.textContent=label;
+    const cmp={el:{dom:el},...fields};
+    components.set(el.id,cmp);
+    return cmp;
+  };
+  const button=(parent,tid,label,click)=>{
+    const el=make(parent,'button',tid,label).el.dom;
+    el.onclick=click;
+    return el;
+  };
+  window.Ext={getCmp:id=>components.get(id)};
+  class PackageTreeNode {}
+  class WorkFlowTreeNode {}
+  class ModelForm {}
+  class WizardTreeNode {}
+  class WizardModelComponentForm {}
+  const pkg=Object.assign(new PackageTreeNode(),{ReadOnly:false,PackageFileName:null,DisplayName:'Draft',
+    Package:{},HasRunningNodes:()=>false});
+  const scenario=Object.assign(new WorkFlowTreeNode(),{ParentNode:pkg});
+  for (const [i,{tid,label}] of navigation_path.entries())
+    make(document.body,'button',tid,label,{_node:{data:{node:i===0?pkg:scenario}}});
+  const controller={Node:{data:{node:scenario}}};
+  const card={Controller:controller};
+  const conn={Connected:true,UserName:'worker',Session:{}};
+  const main={Items:{Workspace:{getActiveTab:()=>card}},FMapTree:{FServerConnection:conn}};
+  window.bg={app:{Version:'7.4.2',Application:{FInstance:{FMainForm:main}},PackageTreeNode,WorkFlowTreeNode,ModelForm,WizardTreeNode}};
+  window.__loginomDockPreparationV1={id:'doc',document,receipts:new Map([['prepare',{
+    phase:'verified',workflowId:'flow',tab,packageNode:pkg,boundPackagePath:null,nodeTargetWorkflowNode:scenario,
+    packageInventoryBefore:0,crumbs:navigation_path,
+    stepSession:{account:'worker',connection:conn,nativeSession:conn.Session},request:JSON.stringify({session:'session',intent:'new_draft'}),
+  }]])};
+  const variable=(Name,DisplayValue,DataType=5)=>({Name,DisplayName:Name,DataType,DisplayValue,ValueIsNull:DisplayValue===null,OriginType:1});
+  const values={
+    'source-port':[variable('AreaTag','synthetic-east'),variable('Limit',11,4),variable('Added','synthetic-new')],
+    'target-port':[variable('areatag','synthetic-west'),variable('Limit','two'),variable('Keep','synthetic-neighbor')],
+  };
+  const counters={copy:0,paste:0,done:0,save:0,saveAs:0,deactivate:0,dialogChoices:[]};
+  const state=window.state={values,counters,tsv:null};
+  const avatar=button(document.body,'MF;cntMain;tlbMainToolbar;btnAvatar','worker',()=>{
+    const menu=make(overlay,'div','MF;AppMenuForm').el.dom;
+    make(menu,'header','MF;AppMenuForm;p.h;p.t','worker');
+    button(menu,'MF;AppMenuForm;btnLogOut','Выйти',()=>{
+      document.body.replaceChildren();
+      make(document.body,'div','LoginForm;Login;edtUsername').el.dom.append(document.createElement('input'));
+    });
+  });
+  Object.assign(main.FMapTree,{
+    PackageNodes:{Count:1,Items:()=>pkg},
+    HasRunningNodes:()=>false,
+    ClosePackage:async(closeTarget,skipGuard,processAfterCall)=>{
+      if (closeTarget!==pkg||skipGuard||!processAfterCall) throw Error('Wrong cleanup owner');
+      return new Promise(resolve=>{
+        const close=()=>{
+          main.FMapTree.PackageNodes.Count=0;
+          tab.remove();
+          surface.replaceChildren();
+          overlay.replaceChildren();
+          avatar.focus();
+          resolve(true);
+        };
+        if (!counters.done) return close();
+        const dialog=make(overlay,'div','msgbox').el.dom;
+        dialog.className='x-message-box';
+        make(dialog,'div','msgbox;cnt;cnt;cmp','Сохранить изменения в пакете Draft?');
+        button(dialog,'msgbox;tlb;yes','Да',()=>counters.save++);
+        button(dialog,'msgbox;tlb;no','Нет',close);
+      });
+    },
+  });
+  conn.Session.IsPackageModified=async()=>counters.done>0;
+  const node=(id,guid,active)=> {
+    const n={FGuid:id,FCell:{},FLocked:false,data:{}};
+    const port={FGuid:guid, FType:1,FSubType:3,FStatus:active?1:0,FPortIndex:4,
+      FCell:{parent:n.FCell},parent:n,data:{}};
+    n.FPorts=[{FCollection:[port]}];
+    return n;
+  };
+  const [from,to]=[node('from','source-port',sourceActive),node('to','target-port',true)];
+  const scopes=new Map([[scenario,{model:new ModelForm(),nodes:[from,to]}]]);
+  if (submodels) {
+    const parents=['sub-source','sub-target'].map((FGuid,index)=>{
+      const owner={FGuid,FIconCls:'bg-vendor-icon-modelgeneric',FCell:{},data:{}};
+      owner.FEnterLabel={parent:owner,FCell:{parent:owner.FCell}};
+      const treeNode={ParentNode:scenario,FGuid,FModelNode:owner.data};
+      owner.workflow=Object.assign(new WorkFlowTreeNode(),{ParentNode:treeNode});
+      scopes.set(owner.workflow,{model:new ModelForm(),nodes:[index?to:from]});
+      return owner;
+    });
+    scopes.get(scenario).nodes=parents;
+  }
+  let graphWorkflow=scenario;
+  function showGraph() {
+    surface.replaceChildren();
+    overlay.replaceChildren();
+    const {model,nodes}=scopes.get(graphWorkflow);
+    controller.Node.data.node=graphWorkflow;
+    controller.FController=model;
+    const graph=make(surface,'section',prefix+';ModelForm;cmpDiagram').el.dom;
+    const states=new Map();
+    model.FDiagram={FNodes:{FCollection:nodes},FmxGraph:{container:graph,view:{getState:cell=>states.get(cell)},
+      getCellAt:(x,y)=>{
+        const root=graph.getBoundingClientRect();
+        return nodes.flatMap(n=>n.FPorts?.[0].FCollection??[]).find(p=>{
+          const el=states.get(p.FCell).shape.node;
+          const box=el.getBoundingClientRect();
+          return x>=box.left-root.left&&x<=box.right-root.left&&y>=box.top-root.top&&y<=box.bottom-root.top;
+        })?.FCell;
+      }}};
+    for (const n of nodes) {
+      const tid=prefix+';Graph;'+n.FGuid;
+      const body=make(graph,'div',tid,n.FGuid).el.dom;
+      states.set(n.FCell,{shape:{node:body}});
+      if (n.workflow) {
+        const label=button(graph,tid+';GenericEnterLabel;Label','Открыть подмодель',()=>{
+          graphWorkflow=n.workflow;
+          showGraph();
+        });
+        states.set(n.FEnterLabel.FCell,{text:{node:label}});
+        continue;
+      }
+      const port=n.FPorts[0].FCollection[0];
+      const element=button(graph,tid+';Output_Var-4','Variables',()=>{});
+      states.set(port.FCell,{shape:{node:element}});
+      element.oncontextmenu=event=>{
+        event.preventDefault();
+        model.FCurrentPortMenu=port;
+        const menu=make(overlay,'div','mn','',{hide:()=>overlay.replaceChildren()});
+        menu.el.dom.className='x-menu';
+        model.FPortContextMenu=menu;
+        button(menu.el.dom,'mn;mniConfigurePort','Настроить',()=>{
+          overlay.replaceChildren();
+          if (!deactivation) return open(port);
+          const dialog=make(overlay,'div','msgbox').el.dom;
+          dialog.className='x-message-box';
+          dialog.textContent='Настройка порта приведет к деактивации узла. Вы действительно хотите начать настраивать порт?';
+          button(dialog,'msgbox;tlb;yes','Да',()=>counters.deactivate++);
+          button(dialog,'msgbox;tlb;cancel','Нет',()=>overlay.replaceChildren());
+        });
+      };
+    }
+    if (graphWorkflow!==scenario) button(graph,prefix+';Graph;LeaveSubmodelLabel;Label','Выйти из подмодели',()=>{
+      graphWorkflow=scenario;
+      showGraph();
+    });
+  }
+
+  function open(port) {
+    surface.replaceChildren();
+    const base=prefix+';WizrdMCF';
+    const root=make(surface,'section',base).el.dom;
+    const wiz=base+';VariablesEditValuesWizard;';
+    const rows=structuredClone(values[port.FGuid]).map((data,Index)=>({data:{...data,Index},isModel:true}));
+    let selected=[];
+    const store={getData:()=>({items:rows}),getCount:()=>rows.length,isLoading:()=>false,isFiltered:()=>false};
+    const selection={select:records=>{selected=records;},getSelection:()=>selected};
+    make(root,'div',wiz+'grdTargetColumns','Variables',{getStore:()=>store,getSelectionModel:()=>selection});
+    const nodeTree={ParentNode:graphWorkflow,FGuid:port.parent.FGuid,FModelNode:port.parent.data};
+    const portTree={FModelNodePort:port.data,FIndex:4,ParentNode:{ParentNode:nodeTree}};
+    controller.Node.data.node=Object.assign(new WizardTreeNode(),{ParentNode:portTree});
+    controller.FController=Object.assign(new WizardModelComponentForm(),{FView:{el:{dom:root}},FModelSocket:{}});
+    button(root,wiz+'btnCopy','Копировать',async()=>{
+      counters.copy++;
+      state.tsv='Name\tDataType\tValue\r\n'+selected.map(({data})=>[
+        data.Name,{4:'integer',5:'string'}[data.DataType],JSON.stringify(data.DisplayValue),
+      ].join('\t')).join('\r\n');
+      await navigator.clipboard.writeText(state.tsv);
+    });
+    button(root,wiz+'btnPaste','Вставить',async()=>{
+      counters.paste++;
+      const incoming=(await navigator.clipboard.readText()).split(/\r?\n/).slice(1).map(line=>{
+        const [name,type,value]=line.split('\t');
+        return variable(name,JSON.parse(value),type==='integer'?4:5);
+      });
+      const apply=(data,policy)=>{
+        const old=rows.find(row=>row.data.Name.toUpperCase()===data.Name.toUpperCase());
+        if (!old || policy==='unique') {
+          if (old) {
+            let suffix=2;
+            while (rows.some(row=>row.data.Name.toUpperCase()===(data.Name+suffix).toUpperCase())) suffix++;
+            data={...data,Name:data.Name+suffix};
+          }
+          rows.push({data:{...data,Index:rows.length},isModel:true});
+        } else if (policy==='replace') Object.assign(old.data,data);
+      };
+      const conflicts=incoming.filter(data=>rows.some(row=>row.data.Name.toUpperCase()===data.Name.toUpperCase()));
+      const display=(index)=>{
+        if (index===conflicts.length) {
+          for (const data of incoming.filter(data=>!conflicts.includes(data))) apply(data);
+          return;
+        }
+        const data=conflicts[index];
+        const dialog=make(overlay,'div','msgbox').el.dom;
+        dialog.className='x-message-box';
+        make(dialog,'header','msgbox;p.h;p.t','Конфликт переменных с одинаковыми именами');
+        make(dialog,'div','msgbox;cnt;cnt;cmp',
+          'Переменная с именем '+data.Name+' уже существует. Всего конфликтов: '+conflicts.length+'. Осталось решить: '+(conflicts.length-index)+'.');
+        const base='msgbox;cnt;cnt;cnt;';
+        let policy='unique',applyAll=false;
+        for (const [i,[choice,label]] of Object.entries([
+          ['unique','Добавить как новую запись с уникальным именем.'],
+          ['replace','Изменить существующую запись.'],
+          ['skip','Пропустить вставку записи.'],
+        ])) {
+          const radio=make(dialog,'button',base+'radiogroup;radiofield'+(i==='0'?'':'-'+i),label,{getValue:()=>choice===policy});
+          radio.el.dom.onclick=()=>{policy=choice;};
+        }
+        const check=make(dialog,'button',base+'chb','Применить ко всем конфликтам',{getValue:()=>applyAll});
+        check.el.dom.onclick=()=>{applyAll=!applyAll;};
+        button(dialog,'msgbox;tlb;cancel','Прервать',()=>overlay.replaceChildren());
+        button(dialog,'msgbox;tlb;ok','Разрешить конфликт',()=>{
+          counters.dialogChoices.push([policy,applyAll]);
+          overlay.replaceChildren();
+          const affected=applyAll?conflicts.slice(index):[data];
+          for (const conflict of affected) apply(conflict,policy);
+          display(index+affected.length);
+        });
+      };
+      display(0);
+    });
+    button(root,base+';btnClose','Закрыть',showGraph);
+    button(root,base+';btnDone','Готово',()=>{
+      counters.done++;
+      values[port.FGuid]=rows.map(({data:{Index,...value}})=>value);
+      showGraph();
+    });
+    button(root,base+';btnSave','Сохранить',()=>counters.save++);
+    button(root,base+';btnSaveAs','Сохранить как',()=>counters.saveAs++);
+  }
+  showGraph();
+}
+
+async function browserFixture(t,options={}) {
+  const {chromium}=await import('playwright');
+  const browser=await chromium.launch({chromiumSandbox:true,executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER});
+  t.after(()=>browser.close());
+  const context=await browser.newContext();
+  const grants=[];
+  const grant=context.grantPermissions.bind(context);
+  context.grantPermissions=async (...args)=>{grants.push(args);return grant(...args);};
+  const page=await context.newPage();
+  const url=workspace('headless').loginomUrl;
+  await page.route(url,route=>route.fulfill({contentType:'text/html',body:'<body></body>'}));
+  await page.goto(url);
+  await page.evaluate(fixture,{...options,workflow});
+  const op=findStudioOp(toolName);
+  const run=request=>{
+    const {browserTask}=op.prepare({...input,...request},{studioWorkspace:workspace('headless')});
+    return new Function('page','return '+op.browserCode({...browserTask,operationId:'copy',deadline:Date.now()+4000}))(page);
+  };
+  const read=()=>page.evaluate(()=>({
+    ...window.state, wizard:!!document.querySelector('[data-tid="MF;TF-1;WizrdMCF"]'),
+    dialog:!!document.querySelector('.x-message-box'),
+    inSubmodel:!!document.querySelector('[data-tid="MF;TF-1;Graph;LeaveSubmodelLabel;Label"]'),
+  }));
+  return {page,context,grants,run,read};
+}
+
+test('overlapping names without a policy refuse before clipboard access or writes',async t=>{
+  const f=await browserFixture(t);
+  const before=await f.read();
+  const result=await f.run();
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(result.effect_possible,false);
+  assert.deepEqual(result.output.conflicting_names,['AreaTag','Limit']);
+  assert.match(result.error.message,/unique.*replace.*skip/);
+  assert.deepEqual(f.grants,[]);
+  assert.deepEqual(await f.read(),before);
+});
+
+for (const [policy,applyAll,choices,expected] of [
+  ['skip',false,[['skip',false],['skip',false]],[['areatag','synthetic-west'],['Limit','two'],['Keep','synthetic-neighbor'],['Added','synthetic-new']]],
+  ['replace',undefined,[['replace',true]],[['AreaTag','synthetic-east'],['Limit',11],['Keep','synthetic-neighbor'],['Added','synthetic-new']]],
+  ['unique',true,[['unique',true]],[['areatag','synthetic-west'],['Limit','two'],['Keep','synthetic-neighbor'],['AreaTag2','synthetic-east'],['Limit2',11],['Added','synthetic-new']]],
+]) {
+  test('native variable copy with '+policy,async t=>{
+    const f=await browserFixture(t);
+    const before=await f.read();
+    const result=await f.run({conflict_policy:policy,...(applyAll===undefined?{}:{apply_all:applyAll})});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(result.output.conflicting_names,['AreaTag','Limit']);
+    const after=await f.read();
+    assert.deepEqual(after.values['source-port'],before.values['source-port']);
+    assert.deepEqual(after.values['target-port'].map(row=>[row.Name,row.DisplayValue]),expected);
+    assert.deepEqual(after.values['target-port'][2],before.values['target-port'][2]);
+    assert.deepEqual(f.grants,[[['clipboard-read','clipboard-write'],{origin:'https://studio.example'}]]);
+    assert.equal(after.tsv,'Name\tDataType\tValue\r\nAreaTag\tstring\t"synthetic-east"\r\nLimit\tinteger\t11\r\nAdded\tstring\t"synthetic-new"');
+    assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:choices});
+    assert.equal(after.wizard||after.dialog,false);
+    assert.equal(JSON.stringify(result).includes('synthetic-'),false);
+  });
+}
+
+test('copy without overlap accepts exact variable_names ignoring case',async t=>{
+  const f=await browserFixture(t);
+  const result=await f.run({variable_names:['added']});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['Added']);
+  assert.deepEqual(result.output.conflicting_names,[]);
+  const after=await f.read();
+  assert.equal(after.tsv,'Name\tDataType\tValue\r\nAdded\tstring\t"synthetic-new"');
+  assert.equal(after.counters.save+after.counters.saveAs,0);
+});
+
+for (const options of [{deactivation:true},{sourceActive:false}]) {
+  test('refuses port when '+Object.keys(options)[0]+' prevents editing',async t=>{
+    const f=await browserFixture(t,options);
+    const before=await f.read();
+    const result=await f.run({conflict_policy:'replace'});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.cleanup_complete,true);
+    assert.deepEqual(f.grants,[]);
+    assert.deepEqual(await f.read(),before);
+  });
+}
+
+async function startDock(t,f,{cli=true,mode='headless'}={}) {
+  const directory=await mkdtemp(join(tmpdir(),'studio-variables-copy-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const browser=new Server({name:'studio-fixture',version:'1'},{capabilities:{tools:{}}});
+  browser.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[{name:'browser_run_code_unsafe',inputSchema:{type:'object'}}]}));
+  browser.setRequestHandler(CallToolRequestSchema,async({params})=>{
+    const value=await Function('return ('+params.arguments.code+')')()(f.page);
+    return {content:[{type:'text',text:JSON.stringify(value)}]};
+  });
+  const [browserTransport,serverTransport]=InMemoryTransport.createLinkedPair();
+  await browser.connect(serverTransport);
+  t.after(()=>browser.close());
+  const release=JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
+  const {metadata,loginomUrl}=workspace(mode);
+  Object.assign(metadata,{client:'test',clientRevision:'d'.repeat(64),skillRevision:'a'.repeat(64),
+    targetIdentity:{loginom_build:'7.4.2'}});
+  Object.assign(metadata.workspacePreparation,{attempted:true,identity:JSON.stringify({intent:'new_draft',operation_id:'prepare'})});
+  const bridge=await createBridge({mode:'executor-replay',resultProfile:'user-v1',bundledCatalog:true,
+    closeSavedPackageOnShutdown:cli,loginomUrl,stateDir:directory,
+    actionManifestUri:release.actionManifestUri,actionManifestSha256:release.actionManifestSha256},
+  {directory,metadata,artifactStore:await createArtifactStore({directory:join(directory,'inputs')}),save:async()=>{}},
+  {browserTransport});
+  t.after(()=>bridge.close());
+  const client=new Client({name:'studio-agent',version:'1'});
+  t.after(()=>client.close());
+  const [agentTransport,bridgeTransport]=InMemoryTransport.createLinkedPair();
+  await Promise.all([bridge.server.connect(bridgeTransport),client.connect(agentTransport)]);
+  return {bridge,client};
+}
+
+test('Desktop does not advertise the clipboard tool, and a headed session refuses before opening a port',async t=>{
+  const f=await browserFixture(t);
+  const before=await f.read();
+  const desktop=await startDock(t,f,{cli:false,mode:'headed'});
+  assert.equal((await desktop.client.listTools()).tools.some(tool=>tool.name===toolName),false);
+  await assert.rejects(desktop.client.callTool({name:toolName,arguments:input}),/Unknown Dock tool/);
+  const cli=await startDock(t,f,{mode:'headed'});
+  assert.equal((await cli.client.listTools()).tools.some(tool=>tool.name===toolName),true);
+  assert.match((await cli.client.callTool({name:toolName,arguments:input})).content[0].text,/isolated headless CLI/);
+  assert.deepEqual(f.grants,[]);
+  assert.deepEqual(await f.read(),before);
+});
+
+test('after an unconfirmed Done, inspect and observe recover from destination readback and CLI closes without saving',async t=>{
+  const f=await browserFixture(t);
+  const {bridge,client}=await startDock(t,f);
+  const evaluateHandle=f.page.evaluateHandle.bind(f.page);
+  f.page.evaluateHandle=async(fn,arg)=>{
+    const handle=await evaluateHandle(fn,arg);
+    if (arg?.stage==='done') {
+      const click=handle.click.bind(handle);
+      handle.click=async options=>{
+        await click(options);
+        throw Error('Lost the reply to the native Done click');
+      };
+    }
+    return handle;
+  };
+  const initial=await client.callTool({name:toolName,arguments:{...input,conflict_policy:'replace'}});
+  assert.equal(initial.structuredContent?.status,'AMBIGUOUS',JSON.stringify(initial));
+  const pending=JSON.parse((await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'copy'}})).content[0].text).output;
+  assert.equal(pending.state,'pending');
+  assert.deepEqual(pending.recovery_options,['accept_observed_state']);
+  const observed=JSON.parse((await client.callTool({name:'dock_workspace_observe',arguments:{}})).content[0].text);
+  assert.equal(observed.status,'SUCCEEDED',JSON.stringify(observed));
+  assert.equal(observed.output.operation.operation_id,'copy');
+  const recovered=JSON.parse((await client.callTool({name:'dock_operation_recover',arguments:{
+    operation_id:'copy',recovery_operation_id:'recover-copy',strategy:'accept_observed_state',observation_id:observed.output.observation_id,
+  }})).content[0].text);
+  assert.equal(recovered.status,'SUCCEEDED',JSON.stringify(recovered));
+  assert.equal(recovered.output.copy_applied,true);
+  assert.deepEqual((await f.read()).counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[['replace',true]]});
+  assert.equal(bridge.hasUnsettledWork(),false);
+  const shutdown=await bridge.close();
+  assert.equal(shutdown.package_cleanup.status,'SUCCEEDED',JSON.stringify(shutdown));
+  assert.equal(shutdown.package_cleanup.logged_out,true);
+  assert.equal(shutdown.package_cleanup.unsaved_mutations_discarded,true);
+  assert.equal(shutdown.browser_transport_closed,true);
+  assert.equal(shutdown.clipboard_leases_retained,0);
+  assert.equal((await f.read()).counters.save+(await f.read()).counters.saveAs,0);
+});
+
+test('copy between variable ports in sibling submodels returns to the original graph',async t=>{
+  const f=await browserFixture(t,{submodels:true});
+  const result=await f.run({
+    source:{...source,submodel_path:['sub-source']},target:{...target,submodel_path:['sub-target']},
+    variable_names:['Limit'],conflict_policy:'replace',
+  });
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['Limit']);
+  const after=await f.read();
+  const limit=after.values['target-port'].find(row=>row.Name==='Limit');
+  assert.equal(limit.DisplayValue,11);
+  assert.equal(limit.DataType,4);
+  assert.equal(after.inSubmodel||after.wizard||after.dialog,false);
+});
+
+test('accept_observed_state aborts an owned pending conflict and checks the unchanged port',async t=>{
+  const f=await browserFixture(t);
+  const {client}=await startDock(t,f);
+  const before=await f.read();
+  const evaluateHandle=f.page.evaluateHandle.bind(f.page);
+  f.page.evaluateHandle=async(fn,arg)=>{
+    const handle=await evaluateHandle(fn,arg);
+    if (arg?.stage==='paste') {
+      const click=handle.click.bind(handle);
+      handle.click=async options=>{
+        await click(options);
+        await f.page.locator('.x-message-box').waitFor();
+        throw Error('Lost the Paste reply before resolving the conflict');
+      };
+    }
+    return handle;
+  };
+  const initial=await client.callTool({name:toolName,arguments:{...input,conflict_policy:'unique'}});
+  assert.equal(initial.structuredContent?.status,'AMBIGUOUS',JSON.stringify(initial));
+  const pending=JSON.parse((await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'copy'}})).content[0].text).output;
+  assert.equal(pending.state,'pending');
+  assert.equal((await f.read()).dialog,true);
+  const observed=JSON.parse((await client.callTool({name:'dock_workspace_observe',arguments:{}})).content[0].text);
+  assert.equal(observed.status,'SUCCEEDED',JSON.stringify(observed));
+  const recovered=JSON.parse((await client.callTool({name:'dock_operation_recover',arguments:{
+    operation_id:'copy',recovery_operation_id:'recover-abort',strategy:'accept_observed_state',observation_id:observed.output.observation_id,
+  }})).content[0].text);
+  const after=await f.read();
+  assert.equal(recovered.status,'SUCCEEDED',JSON.stringify(recovered));
+  assert.equal(recovered.output.copy_applied,false);
+  assert.deepEqual(after.values,before.values);
+  assert.equal(after.wizard||after.dialog,false);
+  assert.deepEqual(after.counters,{copy:1,paste:1,done:0,save:0,saveAs:0,deactivate:0,dialogChoices:[]});
+});

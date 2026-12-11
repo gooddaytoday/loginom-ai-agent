@@ -1,0 +1,628 @@
+import {scenarioCloneNodeOp} from './scenario-clone-node.mjs';
+
+const id = {type:'string',pattern:'^[A-Za-z0-9_.:{}-]{1,128}$'};
+const variableName = {type:'string',pattern:'^[A-Za-z_][A-Za-z_0-9]{0,127}$'};
+const shape = (properties,required=Object.keys(properties)) => ({type:'object',additionalProperties:false,properties,required});
+const names = {type:'array',items:variableName,maxItems:128,uniqueItems:true};
+const port = shape({node_id:id,port_guid:id,submodel_path:{type:'array',items:id,maxItems:8}},['node_id','port_guid']);
+const identity = {document_id:id,workflow_id:id,source:port,target:port};
+const tool = 'dock_variables_copy';
+const actionKey = 'variables.copy';
+const uncertainCode = 'VARIABLES_COPY_UNCONFIRMED';
+const inspectInstruction = 'Inspect the original operation, observe the same workspace, then use accept_observed_state to verify the copy.';
+
+export const variablesCopyOp = {
+  tool:{
+    name:tool,
+    description:'Copy local variables between two distinct editable variable ports in the prepared writable package. Use node IDs and port GUIDs from workspace observations. An optional submodel_path lists the owning submodel node IDs relative to the prepared scenario. Pass variable_names to select exact names case-insensitively or omit them to copy the current selection (all rows if none are selected). Set conflict_policy to unique, replace or skip when names overlap. Saving the package is a separate operation. '+inspectInstruction,
+    inputSchema:shape({operation_id:id,...identity,variable_names:{...names,minItems:1},
+      conflict_policy:{enum:['unique','replace','skip']},apply_all:{type:'boolean'}},['operation_id',...Object.keys(identity)]),
+    annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:true,openWorldHint:false},
+  },
+  action:{action_key:actionKey,revision:'1',capability:actionKey,timeout_ms:60_000,
+    output_schema:shape({document_id:id,workflow_id:id,copied_names:names,conflicting_names:names,copy_applied:{type:'boolean'}})},
+  enabled:({userProfile,config})=>userProfile && config?.closeSavedPackageOnShutdown===true,
+  connectionGuard:'in-receipt',
+  prepare(request,context) {
+    if (context.studioWorkspace.metadata.browserWindowMode!=='headless')
+      throw Error('Copying variables requires an isolated headless CLI browser');
+    const {parameters,checkpoint} = scenarioCloneNodeOp.prepare(request,context);
+    if (request.variable_names && new Set(request.variable_names.map(name=>name.toUpperCase())).size!==request.variable_names.length)
+      throw Error('Variable names must be distinct ignoring case');
+    if (request.source.node_id===request.target.node_id && request.source.port_guid===request.target.port_guid
+      && (request.source.submodel_path??[]).join('/')===(request.target.submodel_path??[]).join('/'))
+      throw Error('Choose two distinct variable ports');
+    return {parameters,checkpoint:{...checkpoint,workflowRef:checkpoint.request.workflow_ref},
+      browserTask:{...checkpoint,parameters,actionKey,uncertainCode,inspectInstruction}};
+  },
+  browserCode:task=>`(${copyVariables})(page,${JSON.stringify(task)},${variableSurface})`,
+  verifyCode(task) {
+    return `async page=>${this.browserCode({...task,verifyOnly:true})}`;
+  },
+  validateReceipt({parameters},{status,output}) {
+    if (status==='SUCCEEDED' && (output.document_id!==parameters.document_id || output.workflow_id!==parameters.workflow_id))
+      throw Error('Verified variables copy belongs to a different workspace');
+  },
+  uncertainCode,
+  inspectInstruction,
+};
+
+async function copyVariables(page,task,surface) {
+  const {document_id,workflow_id,conflict_policy} = task.parameters;
+  let ownsSurface=false, clipboardUsed=false, pastePossible=false, conflictingNames=[];
+  const result = (status,code,message,output={},cleanup=status!=='AMBIGUOUS') => ({
+    action_key:task.actionKey,action_revision:'1',operation_id:task.operationId,status,
+    phase:status==='SUCCEEDED'?'verified':status==='NOT_APPLIED'?'preconditions':'verification',
+    effect_possible:pastePossible,cleanup_complete:cleanup,trace:[],output,error:code?{code,message}:null,
+  });
+  const inspect = (stage,extra={}) => page.evaluate(surface,{task,stage,...extra});
+  const remaining = () => {
+    const ms=task.deadline-Date.now();
+    if (ms<=0) throw Error('Variable copy deadline');
+    return ms;
+  };
+  const wait = async (stage,extra={}) => {
+    for (;;) {
+      remaining();
+      const value=await inspect(stage,extra);
+      if (value!==null) return value;
+      await page.waitForTimeout(Math.min(60,remaining()));
+    }
+  };
+  const click = async (stage,extra={}) => {
+    const handle=await page.evaluateHandle(surface,{task,stage,handle:true,...extra});
+    try {
+      const element=handle.asElement();
+      if (!element && stage==='apply-all' && await handle.jsonValue()===null) return;
+      if (!element) throw Error('Owned variable control unavailable');
+      if (stage==='paste') pastePossible=true;
+      await element.click({timeout:remaining()});
+    } finally { await handle.dispose(); }
+  };
+  const returnToScenario = async () => {
+    await wait('arrive');
+    while (await inspect('depth')) {
+      await click('leave');
+      if (await wait('arrive')==='parent-card') {
+        await click('parent-scenario');
+        await wait('arrive');
+      }
+    }
+  };
+  const open = async side => {
+    for (const guid of task.parameters[side].submodel_path??[]) {
+      if (await wait('enter-control',{guid})==='select') await click('select-submodel',{guid});
+      await click('enter',{guid});
+      await wait('arrive');
+    }
+    const point=await wait('port',{side});
+    await page.mouse.click(point.x,point.y,{button:'right'});
+    await wait('port-menu');
+    await click('configure');
+    const opened=await wait('opened');
+    if (opened==='deactivation') {
+      await click('refuse-deactivation');
+      await wait('closed');
+      await returnToScenario();
+      return false;
+    }
+    await wait('grid');
+    return true;
+  };
+  const close = async () => {
+    if (await wait('arrive')==='parent-card') {
+      await click('parent-scenario');
+      await wait('arrive');
+    }
+    const state=await wait('surface');
+    if (state==='conflict') await click('abort-conflict');
+    if (state==='deactivation') await click('refuse-deactivation');
+    if (state==='confirm-close') await click('confirm-close');
+    if (state==='menu') await inspect('hide-menu');
+    if (state==='wizard'||state==='conflict') {
+      await wait('opened');
+      await click('close');
+      if (await wait('closing')==='confirm-close') await click('confirm-close');
+    }
+    await wait('closed');
+    await returnToScenario();
+  };
+  const unavailable = () => result('NOT_APPLIED','VARIABLES_COPY_PORT_UNAVAILABLE',
+    'Both ports must be active and have a compatible local variables editor. Deactivation requires separate authorization.');
+  const success = proof => {
+    pastePossible=proof.changed===true;
+    return result('SUCCEEDED',null,null,{
+      document_id,workflow_id,copied_names:proof.copied,conflicting_names:proof.conflicts,copy_applied:proof.applied,
+    });
+  };
+
+  try {
+    if (task.verifyOnly) {
+      const retained=await inspect('resume');
+      ownsSurface=true;
+      pastePossible=retained.paste;
+      await close();
+      if (retained.clipboard) await inspect('clear-clipboard');
+      if (!retained.baseline) return success({copied:[],conflicts:[],applied:false});
+      if (!await open('target')) throw Error('Destination cannot be rechecked');
+      const proof=await inspect('readback',{recover:true});
+      await close();
+      return success(proof);
+    }
+
+    await inspect('start');
+    ownsSurface=true;
+    if (!await open('target')) return unavailable();
+    await inspect('baseline');
+    await close();
+    if (!await open('source')) return unavailable();
+    const planned=await inspect('plan');
+    if (!planned.conflicts) {
+      await close();
+      return result('NOT_APPLIED','VARIABLES_COPY_SELECTION_UNAVAILABLE',
+        'The source selection is empty or the port does not contain every requested variable.');
+    }
+    conflictingNames=planned.conflicts;
+    if (conflictingNames.length&&!conflict_policy) {
+      await close();
+      return result('NOT_APPLIED','VARIABLES_COPY_CONFLICT',
+        'Matching names at the destination. Specify conflict_policy (unique / replace / skip).',
+        {conflicting_names:conflictingNames});
+    }
+
+    await page.context().grantPermissions(['clipboard-read','clipboard-write'],{origin:task.origin});
+    clipboardUsed=true;
+    await inspect('clear-clipboard');
+    await click('copy');
+    await wait('clipboard');
+    await close();
+
+    if (!await open('target')) {
+      await inspect('clear-clipboard');
+      return unavailable();
+    }
+    await inspect('check-target');
+    await click('paste');
+    for (;;) {
+      const state=await wait('paste-result');
+      if (state==='ready') break;
+      await click('choose-policy');
+      await click('apply-all');
+      await click('resolve-conflict');
+    }
+    await inspect('clear-clipboard');
+    clipboardUsed=false;
+    if (await inspect('no-change')) await close();
+    else {
+      await click('done');
+      await wait('closed');
+      await returnToScenario();
+    }
+    if (!await open('target')) throw Error('Destination cannot be reopened');
+    const proof=await inspect('readback');
+    await close();
+    return success(proof);
+  } catch {
+    let cleanup=!ownsSurface;
+    if (ownsSurface && (!pastePossible || task.verifyOnly)) {
+      try {
+        await close();
+        if (clipboardUsed) await inspect('clear-clipboard');
+        cleanup=true;
+      } catch {}
+    }
+    if (!pastePossible && cleanup && !task.verifyOnly) return unavailable();
+    return result('AMBIGUOUS',task.uncertainCode,task.inspectInstruction,{},cleanup);
+  }
+}
+
+// Values, row records and browser object identities stay inside the document.
+async function variableSurface({task,stage,side,handle,recover,guid}) {
+  const {request:binding,parameters} = task;
+  const {prefix,tab_tid} = binding.workflow_ref;
+  const base=prefix+';WizrdMCF';
+  const need=(condition,message)=>{if (!condition) throw Error(message);};
+  const prep=globalThis.__loginomDockPreparationV1, app=globalThis.bg?.app;
+  const prepare=prep?.receipts?.get(task.sourceOperation), owner=prepare?.stepSession;
+  const pkg=prepare?.packageNode, file=pkg?.PackageFileName;
+  const path=file?'/'+file.replaceAll('\\','/').replace(/^\/+/, ''):null;
+  const original=prepare?.nodeTargetWorkflowNode??prepare?.stepWorkflowNode;
+  const main=app?.Application?.FInstance?.FMainForm, conn=main?.FMapTree?.FServerConnection;
+  const card=main?.Items?.Workspace?.getActiveTab(), controller=card?.Controller;
+  const active=controller?.Node?.data?.node, model=controller?.FController;
+  const visible=e=>e?.checkVisibility({checkVisibilityCSS:true});
+  const all=selector=>[...document.querySelectorAll(selector)].filter(visible);
+  const exact=tid=>all('[data-tid='+JSON.stringify(tid)+']');
+  const one=list=>{need(list.length<=1,'Ambiguous variable control');return list[0];};
+  const native=e=>{
+    const cmp=e&&globalThis.Ext?.getCmp?.(e.id);
+    return cmp?.el?.dom===e?cmp:null;
+  };
+  const control=(root,tid,label)=>{
+    const el=one(exact(tid));
+    need(el && root.contains(el) && native(el) && !native(el).disabled
+      && !el.closest('.x-item-disabled,.x-btn-disabled,.x-menu-item-disabled') && (!label||text(el)===label),
+    'Owned variable control unavailable');
+    return el;
+  };
+  const text=e=>e?.textContent?.replace(/\s+/g,' ').trim();
+  const tab=one(exact(tab_tid));
+  need(Date.now()<task.deadline && location.origin===task.origin && location.pathname===task.pathname
+    && app?.Version===task.build && prep?.document===document && prep.id===binding.document_id
+    && prepare?.phase==='verified' && prepare.workflowId===binding.workflow_ref.workflow_id
+    && JSON.parse(prepare.request).session===task.sessionId && !prep.stepActivation
+    && !prep.connectionGuard?.get(task.sessionId)?.pending
+    && ![...prep.receipts.values()].some(entry=>entry.restore?.pending||entry.restore?.replaced)
+    && owner && conn?.Connected===true && conn.Session && main.FReconnecting!==true
+    && owner.account===task.account && conn.UserName===task.account && owner.connection===conn
+    && owner.nativeSession===conn.Session && owner.local===conn.FSession && owner.remote===conn.FRemoteSession
+    && pkg instanceof app.PackageTreeNode && pkg.ReadOnly===false && path===task.packagePath
+    && path===prepare.boundPackagePath && original instanceof app.WorkFlowTreeNode
+    && tab && tab===prepare.tab && tab.classList.contains('x-tab-active'),'Original writable workspace changed');
+  let ancestor=original;
+  for (let depth=0;ancestor && ancestor!==pkg && depth<32;depth++) ancestor=ancestor.ParentNode;
+  need(ancestor===pkg,'Prepared workflow is outside the package');
+
+  const dialogs=all('[role="dialog"],.x-window,.bg-dialog,.x-message-box').filter(e=>{
+    const picker=e.closest('[data-tid="OpenDialogForm"]');
+    return !(picker && [...prep.receipts.values()].some(r=>r.openDialogElement===picker && r.openDialog===native(picker) && r.openDialog?.hidden===true));
+  });
+  const dialog=one(dialogs);
+  const menu=one(all('.x-menu,[data-tid="mn"]'));
+  const root=one(exact(base));
+  const graph=model?.FDiagram?.FmxGraph;
+  const canvas=exact(prefix+';ModelForm;cmpDiagram').find(el=>el===graph?.container);
+  const graphVisible=model instanceof app.ModelForm && canvas && graph?.container===canvas;
+  const blocked=all('.x-mask-msg,.bg-mask-message').some(e=>!e.closest('[data-tid="OpenDialogForm"]'));
+  const key=Symbol.for('loginom-dock.variables-copy.v1');
+  if (stage==='start') {
+    need(active===original&&graphVisible&&!dialog&&!menu&&!root&&!blocked,'Quiet variable graph required');
+    prep[key]={id:task.operationId,prepare,pkg,tab,original,ports:{},decisions:0,scopes:[{workflow:original}]};
+    return true;
+  }
+  const op=prep[key];
+  need(op?.id===task.operationId && op.prepare===prepare && op.pkg===pkg && op.tab===tab && op.original===original,
+    'Original variables copy proof unavailable');
+  if (stage==='resume') return {baseline:!!op.baseline,paste:op.paste===true,clipboard:op.clipboard===true};
+
+  const opening=op.opening;
+  const scope=op.scopes.at(-1), transition=op.transition;
+  const graphReady=active===scope.workflow && graphVisible;
+  const crumb=workflow=>one(all('[data-tid^='+JSON.stringify(prefix+';cnrNaviMode;b.s_')+']')
+    .filter(el=>native(el)?._node?.data?.node===workflow));
+  if (stage==='depth') return op.scopes.length-1;
+  if (stage==='arrive') {
+    if (!transition) return true;
+    need(!dialog&&!root&&!menu,'Submodel navigation blocked');
+    if (blocked || active===scope.workflow) return null;
+    if (transition.enter) {
+      let ownerTree=active;
+      for (let depth=0;ownerTree && ownerTree.ParentNode!==scope.workflow && depth<16;depth++)
+        ownerTree=ownerTree.ParentNode;
+      need(ownerTree?.ParentNode===scope.workflow && ownerTree.FGuid===transition.guid
+        && ownerTree.FModelNode===transition.data,'Submodel navigation changed owner');
+      if (!graphVisible) return null;
+      need(active instanceof app.WorkFlowTreeNode && active!==ownerTree,'Expected the submodel scenario');
+      op.scopes.push({workflow:active,ownerTree});
+    } else {
+      const parent=op.scopes.at(-2).workflow;
+      if (active===scope.ownerTree && active.ParentNode===parent && !transition.returned) return 'parent-card';
+      if (transition.returned && active===scope.ownerTree) return null;
+      need(active===parent && graphVisible,'Submodel return changed owner');
+      op.scopes.pop();
+    }
+    op.transition=null;
+    return true;
+  }
+  if (stage==='parent-scenario') {
+    const parent=op.scopes.at(-2)?.workflow;
+    const element=parent&&crumb(parent);
+    need(transition&&!transition.enter&&!transition.returned && active===scope.ownerTree && active.ParentNode===parent
+      && !blocked&&!dialog&&!menu&&!root && element,'Parent scenario breadcrumb unavailable');
+    op.transition.returned=true;
+    return element;
+  }
+  if (stage==='enter-control'||stage==='select-submodel'||stage==='enter'||stage==='leave') {
+    if (blocked && stage==='enter-control') return null;
+    need(graphReady&&!opening&&!transition&&!dialog&&!root&&!menu&&!blocked,'Submodel navigation requires a quiet graph');
+    if (stage==='leave') {
+      const element=one(exact(prefix+';Graph;LeaveSubmodelLabel;Label'));
+      need(op.scopes.length>1&&element&&canvas.contains(element),'Submodel leave control unavailable');
+      op.transition={enter:false};
+      return element;
+    }
+    const owner=one(model.FDiagram.FNodes.FCollection.filter(node=>node.FGuid===guid));
+    const body=owner&&graph.view.getState(owner.FCell)?.shape?.node;
+    const tid=body?.getAttribute('data-tid'), enter=owner?.FEnterLabel;
+    need(owner?.FIconCls==='bg-vendor-icon-modelgeneric' && owner.data && tid && canvas.contains(body)
+      && enter?.parent===owner && enter.FCell?.parent===owner.FCell,'Unbound submodel entry');
+    const entry=one(exact(tid+';GenericEnterLabel;Label'));
+    if (entry && canvas.contains(entry) && graph.view.getState(enter.FCell)?.text?.node===entry) {
+      if (stage==='enter-control') return 'enter';
+      need(stage==='enter','Submodel is already selected');
+      op.transition={enter:true,guid,data:owner.data};
+      return entry;
+    }
+    const select=owner.FControls, element=one(exact(tid+';NodesControls'));
+    need(stage!=='enter' && enter.FCell.visible===false && !entry && graph.view.getState(enter.FCell)?.text?.node==null
+      && select?.parent===owner && select.FCell?.parent===owner.FCell && element
+      && graph.view.getState(select.FCell)?.shape?.node===element && canvas.contains(element),'Submodel selection unavailable');
+    return handle?element:'select';
+  }
+  const configureDialog=dialog && opening?.configure && !root && graphReady && model.FCurrentPortMenu===opening.port
+    && text(dialog).includes('Настройка порта приведет к деактивации узла. Вы действительно хотите начать настраивать порт?');
+  const closeDialog=dialog && opening?.closing && text(dialog).includes('Вы действительно хотите закрыть мастер настройки?');
+  const conflictTitle=one(exact('msgbox;p.h;p.t'));
+  const conflictDialog=dialog && root && op.paste && opening?.side==='target'
+    && conflictTitle && dialog.contains(conflictTitle) && text(conflictTitle)==='Конфликт переменных с одинаковыми именами';
+  if (dialog) need(configureDialog || closeDialog || conflictDialog,'Foreign dialog in variables copy');
+  if (menu) need(opening && graphReady && model.FCurrentPortMenu===opening.port && native(menu)===model.FPortContextMenu,
+    'Foreign menu in variables copy');
+  if (stage==='surface') {
+    if (closeDialog) return 'confirm-close';
+    if (configureDialog) return 'deactivation';
+    if (conflictDialog) return 'conflict';
+    if (menu) return 'menu';
+    if (root) return 'wizard';
+    return graphReady&&!blocked?'graph':null;
+  }
+  if (stage==='refuse-deactivation') {
+    need(configureDialog,'Original deactivation prompt unavailable');
+    const el=control(dialog,'msgbox;tlb;cancel','Нет');
+    opening.refused=true;
+    return el;
+  }
+  if (stage==='hide-menu') {
+    need(menu && typeof native(menu).hide==='function','Original port menu unavailable');
+    native(menu).hide();
+    return true;
+  }
+  if (stage==='closed'||stage==='closing') {
+    if (stage==='closing'&&closeDialog) return 'confirm-close';
+    if (root||menu||dialog||blocked||!graphReady||opening?.configure&&!opening.wizard&&!opening.refused) return null;
+    op.opening=null;
+    return 'graph';
+  }
+  if (stage==='confirm-close') {
+    need(closeDialog,'Original wizard Close confirmation unavailable');
+    return control(dialog,'msgbox;tlb;yes','Да');
+  }
+  if (stage==='clear-clipboard') {
+    op.clipboard=true;
+    await navigator.clipboard.writeText('');
+    delete op.clipboardText;
+    op.clipboard=false;
+    return true;
+  }
+  if (stage==='port') {
+    if (blocked||!graphReady) return null;
+    need(!root&&!dialog&&!menu&&!opening,'Quiet variable graph required');
+    const endpoint=parameters[side];
+    const nodes=model.FDiagram.FNodes.FCollection;
+    const node=one(nodes.filter(n=>n.FGuid===endpoint.node_id));
+    const port=node&&one(node.FPorts.flatMap(group=>group.FCollection).filter(p=>p.FGuid===endpoint.port_guid));
+    need(node?.FLocked===false&&port?.data&&port.FStatus===1&&port.FSubType===3&&[0,1].includes(port.FType)
+      &&port.parent===node&&port.FCell?.parent===node.FCell,'Active local variables port required');
+    const old=op.ports[side];
+    const other=op.ports[side==='source'?'target':'source'];
+    need((!old||old.port===port&&old.node===node&&old.data===port.data&&old.cell===port.FCell)
+      && other?.port!==port,'Variable port identity changed');
+    const nodeTid=graph.view.getState(node.FCell)?.shape?.node?.getAttribute('data-tid');
+    const dom=graph.view.getState(port.FCell)?.shape?.node, tid=dom?.getAttribute('data-tid');
+    const suffix=tid?.slice((nodeTid??'').length+1);
+    const match=/^(Input|Output)_Var-(\d{1,2})$/.exec(suffix??'');
+    need(nodeTid&&tid.startsWith(nodeTid+';')&&match&&(port.FType===1)===(match[1]==='Output')
+      &&(port.FPortIndex===undefined||port.FPortIndex===Number(match[2]))
+      &&visible(dom)&&canvas.contains(dom)&&one(exact(tid).filter(e=>canvas.contains(e)))===dom,'Unbound variable port');
+    const box=dom.getBoundingClientRect(), bounds=canvas.getBoundingClientRect();
+    const x=box.x+box.width/2,y=box.y+box.height/2,hit=document.elementFromPoint(x,y);
+    need((hit===dom||dom.contains(hit))&&graph.getCellAt(x-bounds.x+canvas.scrollLeft,y-bounds.y+canvas.scrollTop)===port.FCell,
+      'Variable port has no native hit point');
+    op.ports[side]??={port,node,data:port.data,cell:port.FCell};
+    op.opening={...op.ports[side],side,index:Number(match[2]),model,workflow:active};
+    return {x,y};
+  }
+  if (stage==='port-menu'||stage==='configure') {
+    if (!menu && stage==='port-menu') return null;
+    need(menu && opening?.model===model && !opening.configure,'Original variable port menu unavailable');
+    const el=control(menu,'mn;mniConfigurePort');
+    if (handle) opening.configure=true;
+    return handle?el:true;
+  }
+  if (stage==='opened'&&configureDialog) return 'deactivation';
+  if (blocked || !root) return null;
+  const portTree=active?.ParentNode, nodeTree=portTree?.ParentNode?.ParentNode;
+  const index=portTree?.FIndex??portTree?.FCollection?.FItems?.indexOf(portTree);
+  need(opening?.configure && active instanceof app.WizardTreeNode && model?.constructor?.name==='WizardModelComponentForm'
+    && model.FView?.el?.dom===root && (model.FModelSocket||model.FModelEnginePort) && !model.FModelNode
+    && nodeTree?.ParentNode===opening.workflow && nodeTree.FGuid===opening.node.FGuid && nodeTree.FModelNode===opening.node.data
+    && portTree.FModelNodePort===opening.data && index===opening.index
+    && (!opening.wizard||opening.wizard===model),'Opened variable editor owner differs');
+  opening.wizard=model;
+  const editor=base+';VariablesEditValuesWizard;';
+  if (stage==='opened') return 'wizard';
+  if (stage==='close') {
+    need(!dialog,'Variables Close is blocked');
+    opening.closing=true;
+    return control(root,base+';btnClose');
+  }
+  if (stage==='abort-conflict') {
+    need(conflictDialog,'Owned variable conflict unavailable');
+    return control(dialog,'msgbox;tlb;cancel','Прервать');
+  }
+  const gridElement=one(exact(editor+'grdTargetColumns'));
+  const grid=native(gridElement), store=grid?.getStore?.(), collection=store?.getData?.(), items=collection?.items;
+  if (store?.isLoading?.()===true) return null;
+  need(grid && root.contains(gridElement) && store?.isLoading?.()===false && store.isFiltered?.()!==true
+    && !collection.getSource?.() && Array.isArray(items) && items.length===store.getCount() && items.length<=128,
+    'Complete variable inventory required');
+  if (stage==='grid') return true;
+
+  const nameKey=name=>name.toUpperCase();
+  const rowKey=row=>nameKey(row.name);
+  const scalar=value=>{
+    if (value instanceof Date && Number.isFinite(value.getTime())) return ['date',value.getTime()];
+    if (typeof value==='bigint'||['Int64','UInt64'].includes(value?.constructor?.name)) return ['integer',String(value)];
+    if (typeof value==='number') return ['number',Object.is(value,-0)?'-0':String(value)];
+    if (value===null||typeof value==='boolean'||typeof value==='string'&&value.length<=65536) return value;
+    throw Error('Unverifiable variable value');
+  };
+  const rows=items.map((record,i)=>{
+    const d=record.data;
+    need(record.isModel===true && /^[A-Za-z_][A-Za-z_0-9]{0,127}$/.test(d.Name)
+      && Number.isInteger(d.DataType) && d.DataType>=1 && d.DataType<=6 && d.OriginType===1 && typeof d.ValueIsNull==='boolean'
+      && Number.isSafeInteger(d.Index) && d.Index>=i && typeof d.DisplayName==='string','Unsupported variable record');
+    const value=scalar(d.ValueIsNull?null:(Object.hasOwn(d,'ValueVariant')?d.ValueVariant:d.DisplayValue));
+    const metadata=['DisplayName','Description','Hidden','Readonly','UsageType'].filter(k=>Object.hasOwn(d,k))
+      .map(k=>[k,scalar(d[k])]);
+    return {name:d.Name,type:d.DataType,value,metadata};
+  });
+  need(new Set(rows.map(rowKey)).size===rows.length,'Duplicate local variable names');
+  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+  const payload=(a,b)=>a?.type===b.type&&same(a.value,b.value);
+  const byName=new Map(rows.map(row=>[rowKey(row),row]));
+
+  if (stage==='baseline') {
+    op.baseline=rows;
+    return true;
+  }
+  if (stage==='plan') {
+    const selection=grid.getSelectionModel?.();
+    const selected=selection?.getSelection?.();
+    need(Array.isArray(selected)&&selected.every(row=>items.includes(row)),'Native selection unavailable');
+    const requested=parameters.variable_names?.map(nameKey);
+    const picked=rows.filter((row,i)=>requested?requested.includes(rowKey(row)):!selected.length||selected.includes(items[i]));
+    if (!picked.length || requested&&picked.length!==requested.length) return {conflicts:null};
+    op.source=picked;
+    const existing=new Set(op.baseline.map(rowKey));
+    op.conflicts=picked.filter(row=>existing.has(rowKey(row))).map(row=>row.name);
+    return {conflicts:op.conflicts};
+  }
+  if (stage==='copy') {
+    const wanted=new Map(op.source.map(row=>[rowKey(row),row]));
+    const chosen=items.filter((record,i)=>wanted.has(rowKey(rows[i])));
+    need(!dialog && opening.side==='source' && chosen.length===wanted.size
+      && rows.filter(row=>wanted.has(rowKey(row))).every(row=>same(row,wanted.get(rowKey(row)))),'Source inventory changed');
+    const selection=grid.getSelectionModel();
+    selection.select(chosen,false);
+    const selected=selection.getSelection();
+    need(selected.length===chosen.length && chosen.every(record=>selected.includes(record)),'Selection could not be verified');
+    op.clipboard=true;
+    return control(root,editor+'btnCopy');
+  }
+  if (stage==='clipboard') {
+    const value=await navigator.clipboard.readText();
+    if (!value) return null;
+    need(value.length<=1048576,'Variables clipboard exceeds the bound');
+    const [header,...lines]=value.replace(/\r?\n$/,'').split(/\r?\n/);
+    const names=lines.filter(line=>/^[A-Za-z_][A-Za-z_0-9]{0,127}\t[^\t]+\t/.test(line)).map(line=>line.split('\t',1)[0]);
+    need(header==='Name\tDataType\tValue' && names.length===op.source.length
+      && new Set(names).size===names.length && op.source.every(row=>names.includes(row.name)),'Unexpected variable clipboard format');
+    op.clipboardText=value;
+    return true;
+  }
+  if (stage==='check-target'||stage==='paste') {
+    need(!dialog && opening.side==='target' && same(rows,op.baseline) && !op.paste,'Target variable inventory changed');
+    if (stage==='check-target') {
+      need(op.clipboardText && await navigator.clipboard.readText()===op.clipboardText,'Variable clipboard changed before Paste');
+      return true;
+    }
+    const el=control(root,editor+'btnPaste');
+    op.paste=true;
+    return el;
+  }
+  const policy=parameters.conflict_policy;
+  const conflicts=new Set((op.conflicts??[]).map(nameKey));
+  const appliedAll=(parameters.apply_all??true)&&conflicts.size>1;
+  if (conflictDialog) {
+    const detail=one(exact('msgbox;cnt;cnt;cmp')), message=text(detail);
+    const match=/^Переменная с именем ([A-Za-z_][A-Za-z_0-9]*) уже существует\.(?: Всего конфликтов: (\d+)\. Осталось решить: (\d+)\.)?$/.exec(message??'');
+    need(detail && dialog.contains(detail) && match && conflicts.has(nameKey(match[1])) && Number(match[2]??1)===conflicts.size,
+      'Unproved conflict identity');
+    const remaining=Number(match[3]??1);
+    if (stage==='paste-result') {
+      if (op.lastConflict===remaining) return null;
+      need(policy && remaining===conflicts.size-op.decisions,'Unplanned variable conflict');
+      return 'conflict';
+    }
+    const group='msgbox;cnt;cnt;cnt;';
+    const [suffix,label]={
+      unique:['','Добавить как новую запись с уникальным именем.'],
+      replace:['-1','Изменить существующую запись.'],
+      skip:['-2','Пропустить вставку записи.'],
+    }[policy]??[];
+    need(label && remaining===conflicts.size-op.decisions,'Conflict no longer matches the plan');
+    const fieldTarget=(field,tid)=>{
+      const display=one(exact(tid+';DisplayEl'));
+      need(!display||field.contains(display),'Conflict field layout changed');
+      return display??field;
+    };
+    const radioTid=group+'radiogroup;radiofield'+suffix, checkTid=group+'chb';
+    const radio=control(dialog,radioTid,label);
+    if (stage==='choose-policy') return fieldTarget(radio,radioTid);
+    const checkbox=conflicts.size>1?control(dialog,checkTid,'Применить ко всем конфликтам'):null;
+    const checked=checkbox?native(checkbox).getValue():false;
+    if (stage==='apply-all') {
+      need(typeof checked==='boolean','Unknown conflict checkbox state');
+      return checked===appliedAll?null:fieldTarget(checkbox,checkTid);
+    }
+    if (stage==='resolve-conflict') {
+      need(native(radio).getValue()===true&&checked===appliedAll,'Requested conflict choice was not selected');
+      const el=control(dialog,'msgbox;tlb;ok','Разрешить конфликт');
+      op.lastConflict=remaining;
+      op.decisions+=appliedAll?remaining:1;
+      return el;
+    }
+  }
+
+  const checkPaste=()=>{
+    if (op.decisions!==conflicts.size) return null;
+    const oldKeys=new Set(op.baseline.map(rowKey));
+    if (!same(rows.filter(row=>oldKeys.has(rowKey(row))).map(rowKey),[...oldKeys])) return null;
+    const kept=op.baseline.filter(row=>policy!=='replace'||!conflicts.has(rowKey(row)));
+    const keptKeys=new Set(kept.map(rowKey));
+    if (!same(rows.filter(row=>keptKeys.has(rowKey(row))),kept)) return null;
+    const unused=new Set(rows.filter(row=>!oldKeys.has(rowKey(row))));
+    const copied=[];
+    for (const original of op.source) {
+      const key=rowKey(original);
+      if (conflicts.has(key)&&policy==='skip') continue;
+      if (conflicts.has(key)&&policy==='unique') continue;
+      const actual=byName.get(key);
+      if (!actual||!payload(actual,original)) return null;
+      unused.delete(actual);
+      copied.push(actual.name);
+    }
+    for (const original of op.source) {
+      if (policy!=='unique'||!conflicts.has(rowKey(original))) continue;
+      const key=rowKey(original);
+      const renamed=[...unused].filter(row=>rowKey(row).startsWith(key)
+        && /^\d+$/.test(rowKey(row).slice(key.length)) && Number(rowKey(row).slice(key.length))>=2 && payload(row,original));
+      if (renamed.length!==1) return null;
+      unused.delete(renamed[0]);
+      copied.push(renamed[0].name);
+    }
+    return unused.size?null:{copied,conflicts:op.conflicts,applied:true,changed:!same(rows,op.baseline)};
+  };
+  if (stage==='paste-result') {
+    const proof=checkPaste();
+    if (!proof) return null;
+    op.expected=rows;
+    op.proof=proof;
+    return 'ready';
+  }
+  if (stage==='no-change') return same(op.expected,op.baseline);
+  if (stage==='done') {
+    need(!dialog && opening.side==='target' && op.expected && !op.done && same(rows,op.expected),'Unverified Paste draft');
+    const el=control(root,base+';btnDone');
+    op.done=true;
+    return el;
+  }
+  if (stage==='readback') {
+    need(!dialog && opening.side==='target','Readback editor unavailable');
+    if (op.expected && same(rows,op.expected)) return op.proof;
+    if (recover && same(rows,op.baseline)) return {copied:[],conflicts:op.conflicts??[],applied:false};
+    throw Error('Target variable readback differs');
+  }
+  throw Error('Unsupported variable editor stage');
+}
