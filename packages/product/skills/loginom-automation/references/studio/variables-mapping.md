@@ -37,10 +37,18 @@ produces a refusal before any value is written.
 
 For VAR-19, pass the native index from the observed `Input_Var-N` drawing, or
 `"control"` for a visible `Input_ControlVar`. The output rows are the right
-side of `TuneVariablesMappingWizard` for this input port. Linking uses «Связи»
-(`rbLinks`). On removal, verify the returned `autosync: false`. After
-`clear_links`, check `requested_state_reached`. Studio can reattach same-name
-variables when the wizard reopens. In that case the result shows
+side of `TuneVariablesMappingWizard` for this input port. When Studio hides
+«Связи» (`rbLinks`) on a port without a source, `add`, `remove`, and the
+control `default` still use the right-side grid. `link` and `clear_links`
+return `NOT_APPLIED` after closing the wizard. On removal, verify the returned
+`autosync: false`.
+
+Linking uses «Связи». Studio must show the source as free before it can be
+linked to a different output. `link` refuses a source already linked to
+another output. `clear_links` uses «Удалить все связи» (`btnTargetClearLinks`),
+confirms Studio's clear-links prompt if shown, and refuses an unavailable or
+disabled control. After `clear_links`, check `requested_state_reached`.
+Studio can reattach same-name variables when the wizard reopens. In that case the result shows
 `auto_relinked: true`, `requested_state_reached: false`, and the actual
 `link_count` with up to 12 observed links.
 

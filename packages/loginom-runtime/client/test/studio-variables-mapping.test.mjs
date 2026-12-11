@@ -14,6 +14,8 @@ import {createArtifactStore} from '../lib/artifacts.mjs';
 import {createBridge} from '../lib/bridge.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {closeManagedResources} from '../../src/managed-resources-close.mjs';
+import {createBundledSkillFixture} from './support/bundled-skill-fixture.mjs';
 
 const request = {operation_id:'edit', document_id:'doc', workflow_id:'flow', node_id:'node'};
 const studioWorkspace = {
@@ -96,6 +98,7 @@ function variablePage({rows=[],sources=[],auto=false,hidden=false,relinks={},loc
           return control('link_start');
         case 'link_end': return control('link_end',()=>{wizard.find(r=>r.name===detail.name).source=start.name;});
         case 'clear_links': return control('clear_links',()=>{for(const r of wizard)r.source=null;});
+        case 'clear_links_state': return wizard.every(r=>!r.source)?'cleared':null;
         case 'remove': return control('remove',()=>{
           wizard=wizard.filter(r=>r.name!==detail.name);
           auto=false;
@@ -388,6 +391,166 @@ test('the native browser guard rejects parent scope and cancels an x-item-disabl
     ['open','edit','apply','done','open','close wizard']);
 });
 
+test('VAR-19 edits the target grid and promptly refuses links on a control port without a source', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t);
+  assert.equal((await runBrowser({kind:'control',change:'show'},page)).status,'SUCCEEDED');
+  await page.evaluate(()=>{globalThis.testLockEditor=false;globalThis.testHiddenLinks=true;});
+  const mapping = {kind:'mapping',port:'control'};
+  for (const input of [
+    {kind:'control',change:'default',name:'Threshold',type:'integer',value:25},
+    {...mapping,change:'remove',name:'Threshold'},
+    {...mapping,change:'add',name:'ToC',type:'integer',value:3},
+  ]) {
+    const result = await runBrowser(input,page);
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  }
+  for (const input of [
+    {...mapping,change:'link',name:'ToC',source:'SrcC'},
+    {...mapping,change:'clear_links'},
+  ]) {
+    const result = await runBrowser(input,page);
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.match(result.error.message,/no connected variable source/i);
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(await page.locator('[data-tid="MF;TF-1;WizrdMCF"]').count(),0);
+    await page.evaluate(()=>{globalThis.testHiddenLinks=false;});
+  }
+  assert.deepEqual(await page.evaluate(()=>globalThis.testGestures.filter(action=>action==='done')),['done','done','done']);
+});
+
+test('VAR-19 clears connected sources through the target toolbar, then links to a different output', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t);
+  assert.equal((await runBrowser({kind:'control',change:'show'},page)).status,'SUCCEEDED');
+  await page.evaluate(()=>{globalThis.testConnectedSource=true;});
+  const base = {kind:'mapping',port:'control'};
+  const link = {...base,change:'link',name:'ToC',source:'SrcC'};
+  const clear = {...base,change:'clear_links'};
+  const occupied = await runBrowser(link,page);
+  assert.equal(occupied.status,'NOT_APPLIED',JSON.stringify(occupied));
+  assert.match(occupied.error.message,/already linked/);
+
+  for (const toolbar of ['missing','disabled']) {
+    await page.evaluate(value=>{globalThis.testClearButton=value;},toolbar);
+    const refused = await runBrowser(clear,page);
+    assert.equal(refused.status,'NOT_APPLIED',JSON.stringify(refused));
+    assert.match(refused.error.message,/clear.*(unavailable|disabled)/i);
+    assert.equal(refused.cleanup_complete,true);
+  }
+  await page.evaluate(()=>{globalThis.testClearButton='confirmation';});
+  const cleared = await runBrowser(clear,page);
+  assert.equal(cleared.status,'SUCCEEDED',JSON.stringify(cleared));
+  assert.equal(cleared.output.requested_state_reached,true);
+  assert.equal(cleared.output.autosync,true);
+  assert.deepEqual(cleared.output.links,[]);
+
+  const linked = await runBrowser(link,page);
+  assert.equal(linked.status,'SUCCEEDED',JSON.stringify(linked));
+  assert.deepEqual(linked.output.links,[{name:'ToC',source:'SrcC'}]);
+  const locked = await runBrowser({kind:'control',change:'default',name:'ToC',type:'integer',value:25},page);
+  assert.equal(locked.status,'NOT_APPLIED',JSON.stringify(locked));
+  assert.equal(locked.cleanup_complete,true);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testGestures.filter(action=>/clear|drag|apply|done|save/i.test(action))),
+    ['clear links','confirm clear','done','drag link','done']);
+});
+
+test('VAR-19 cleans up a timed-out editor and its modal mask before managed CLI closes an opened saved package', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t);
+  const packagePath = '/test-account/result.lgp';
+  await page.evaluate(path=>{
+    globalThis.testLockEditor=false;
+    globalThis.testTimeoutEditor=true;
+    const {FMapTree:map} = bg.app.Application.FInstance.FMainForm;
+    const receipt = __loginomDockPreparationV1.receipts.get('prepare');
+    const pkg = Object.assign(receipt.packageNode,{PackageFileName:path,Package:{},HasRunningNodes:()=>false});
+    map.PackageNodes = {Count:1,Items:()=>pkg};
+    map.HasRunningNodes = ()=>false;
+    map.FServerConnection.Session.IsPackageModified = ()=>false;
+    map.ClosePackage = (target,force,check)=> {
+      if (target!==pkg || force!==false || check!==true || document.querySelector('.x-mask,[role="dialog"],[role="alertdialog"]'))
+        return false;
+      globalThis.testGestures.push('close package');
+      receipt.tab.remove();
+      map.PackageNodes.Count=0;
+      return true;
+    };
+    document.body.insertAdjacentHTML('beforeend',`
+      <button data-tid="MF;cntMain;tlbMainToolbar;btnAvatar">test</button>
+      <div data-tid="MF;AppMenuForm" hidden>
+        <span data-tid="MF;AppMenuForm;p.h;p.t">test</span>
+        <button data-tid="MF;AppMenuForm;btnLogOut">Log out</button>
+      </div>
+      <div data-tid="LoginForm;Login;edtUsername" hidden><input></div>`);
+    const at = tid => document.querySelector('[data-tid='+JSON.stringify(tid)+']');
+    const avatar = at('MF;cntMain;tlbMainToolbar;btnAvatar'), menu = at('MF;AppMenuForm');
+    avatar.onclick = ()=>{menu.hidden=false;};
+    at('MF;AppMenuForm;btnLogOut').onclick = ()=>{
+      avatar.hidden=true;
+      menu.hidden=true;
+      at('LoginForm;Login;edtUsername').hidden=false;
+    };
+  },packagePath);
+  const directory = await mkdtemp(join(tmpdir(),'studio-mapping-timeout-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const {resources} = await createBundledSkillFixture(t);
+  const release = JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
+  const browser = new Server({name:'studio-timeout-fixture',version:'1'},{capabilities:{tools:{}}});
+  t.after(()=>browser.close());
+  browser.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[{name:'browser_run_code_unsafe',inputSchema:{type:'object'}}]}));
+  browser.setRequestHandler(CallToolRequestSchema,async({params})=>{
+    const {code} = params.arguments;
+    let value;
+    if (code.includes('async function prepareWorkspace(')) {
+      const {expectedBuild,profileId,platform} = JSON.parse(code.slice(code.lastIndexOf(')(page, ')+8,-1));
+      const state = studioWorkspace.metadata.workspacePreparation.state;
+      value = {...state,authenticated:true,target_verified:true,created_draft:false,ownership_verified:true,effect_possible:true,
+        operation_id:'prepare',session_id:'session',target:{loginom_build:expectedBuild,profile_id:profileId,platform,browser:'chromium'},
+        workflow_ref:{...state.workflow_ref,navigation_path:[]},package_ref:{path:packagePath,persisted:true,read_only:false}};
+    } else if (code.includes('async function observeGeometry')) {
+      value = {version:1,source:'prepare_same_browser_page',observed:{document_id:'doc'}};
+    } else {
+      const script = code.includes('function runVariablesMapping(') && code.includes('"operationId":"edit"')
+        ? code.replace(/"deadline":\d+/, `"deadline":${Date.now()+2400}`) : code;
+      value = await runInNewContext(script)(page);
+    }
+    return {content:[{type:'text',text:JSON.stringify(value)}]};
+  });
+  const [browserTransport,serverTransport] = InMemoryTransport.createLinkedPair();
+  await browser.connect(serverTransport);
+  const {loginomUrl} = studioWorkspace;
+  const metadata = {sessionId:'session',client:'test',clientRevision:'d'.repeat(64),workspaceReady:false};
+  const bridge = await createBridge({mode:'executor-replay',resultProfile:'user-v1',bundledCatalog:true,resources,
+    loginomUrl,stateDir:directory,closeSavedPackageOnShutdown:true,
+    actionManifestUri:release.actionManifestUri,actionManifestSha256:release.actionManifestSha256},
+  {directory,metadata,artifactStore:await createArtifactStore({directory:join(directory,'input')}),save:async()=>{}},{browserTransport});
+  t.after(()=>bridge.close());
+  const client = new Client({name:'studio-agent',version:'1'});
+  t.after(()=>client.close());
+  const [agentTransport,bridgeTransport] = InMemoryTransport.createLinkedPair();
+  await Promise.all([bridge.server.connect(bridgeTransport),client.connect(agentTransport)]);
+  const call = (name,args) => client.callTool({name,arguments:args});
+  const ready = await call('dock_prepare',{intent:'open_package',package_path:packagePath,operation_id:'prepare'});
+  assert.equal(metadata.workspaceReady,true,JSON.stringify(ready));
+  const shown = await call('dock_variables_mapping',{...request,operation_id:'show',kind:'control',change:'show'});
+  assert.equal(shown.structuredContent?.status,'SUCCEEDED',JSON.stringify(shown));
+  const failed = await call('dock_variables_mapping',{...request,kind:'control',change:'default',name:'Threshold',type:'integer',value:25});
+  const closed = await bridge.close();
+  assert.equal(closed.package_cleanup?.status,'SUCCEEDED',JSON.stringify({failed,closed}));
+  await closeManagedResources({bridge},[]);
+  assert.equal(failed.structuredContent?.status,'NOT_APPLIED',JSON.stringify(failed));
+  assert.equal(failed.structuredContent?.cleanup_complete,true);
+  assert.match(failed.structuredContent?.error.message,/Timed out waiting for value/);
+  assert.equal(closed.package_cleanup.package_closed,true);
+  assert.equal(closed.package_cleanup.logged_out,true);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),
+    ['show','open','edit','cancel editor','close wizard','confirm close','close package']);
+});
+
 test('VAR-17 uses the rendered port 4 of the entered submodel across create, edit and delete', {
   skip:!existsSync(browserPath),
 }, async t => {
@@ -450,13 +613,17 @@ function nativeVariablesFixture(submodel) {
   const wizardTid = prefix+';WizrdMCF';
   const formTid = wizardTid+';'+(submodel?'VariablesEditValuesWizard':'TuneVariablesMappingWizard');
   const editorTid = submodel?'EditVariableForm':'EditTuneVariableForm';
+  document.body.dataset.tid = 'MF';
   const components = new Map();
   const gestures = globalThis.testGestures = [];
   globalThis.testLockEditor = !submodel;
   globalThis.testLocalRows = [];
   globalThis.testParentRows = [['ParentOnly',5,'parent']];
   const type = submodel?5:4;
-  let stored = submodel?null:{ID:0,Name:'Threshold',DisplayName:'Threshold',DataType:type,DisplayValue:10,ValueIsNull:false};
+  const variable = (Name,ID,DisplayValue) => ({ID,Name,DisplayName:Name,DataType:type,DisplayValue,ValueIsNull:false,OriginType:1});
+  let stored = submodel?[]:[variable('Threshold',0,10)];
+  const src = {isModel:true,data:variable('SrcC',0,20)};
+  let connected = false;
   const make = (parent,tid,text='',tag='div') => {
     const element = document.createElement(tag);
     element.id = 'fixture-'+components.size;
@@ -468,6 +635,12 @@ function nativeVariablesFixture(submodel) {
     return element;
   };
   const native = (element,implementation) => Object.assign(components.get(element.id),implementation);
+  const backdrop = () => {
+    const mask = make(document.body,'');
+    mask.className = 'x-mask';
+    mask.style.cssText = 'position:fixed;inset:0;z-index:10';
+    return () => setTimeout(()=>mask.remove(),160);
+  };
   const button = (parent,tid,text,click) => {
     const element = make(parent,tid,text,'button');
     element.onclick = click;
@@ -587,32 +760,89 @@ function nativeVariablesFixture(submodel) {
     const portTree = Object.assign(new ModelPortTreeNode(),{ParentNode:group,FModelNodePort:endpoint.data});
     controller.Node.data.node = Object.assign(new WizardTreeNode(),{ParentNode:portTree});
     if (submodel) make(make(form,formTid+';colTargetDelete'),'').classList.add('x-mask');
+    if (globalThis.testHiddenLinks) {
+      const radio = make(form,formTid+';rbLinks');
+      native(radio,{getValue:()=>false});
+      radio.hidden = true;
+      radio.style.display = 'none';
+      make(form,formTid+';grdSourceColumns').style.display = 'none';
+    }
+    if (globalThis.testConnectedSource && !connected) {
+      connected = true;
+      stored = [{...src.data,ConnectedRecord:src},variable('ToC',1,10)];
+    }
+    let linksMode = false, dragged = false, sourceGrid, sourceRow;
+    if (connected) {
+      const radio = make(form,formTid+';rbLinks');
+      native(radio,{getValue:()=>linksMode});
+      button(radio,formTid+';rbLinks;DisplayEl','Связи',()=>{
+        linksMode = true;
+        sourceGrid.style.display = 'block';
+      });
+      native(make(form,formTid+';btnAutoSyncThroughColumns'),{pressed:true});
+      sourceGrid = make(form,formTid+';grdSourceColumns');
+      sourceGrid.style.display = 'none';
+      sourceRow = make(sourceGrid,formTid+';source_row','SrcC');
+      make(sourceRow,formTid+';colSourceName_SrcC','SrcC').onpointerdown = ()=>{dragged=true;};
+      native(sourceGrid,{
+        getStore:()=>({isLoading:()=>false,getCount:()=>1,getData:()=>({items:[src]})}),
+        getView:()=>({getNode:()=>sourceRow,getRecord:()=>src}),
+      });
+    }
     const grid = make(form,formTid+';grdTargetColumns');
-    let record, rowElement, selected = [];
+    const rendered = new Map();
+    let selected = [];
     const renderRow = data => {
-      rowElement?.remove();
-      record = {isModel:true,data};
-      rowElement = make(grid,formTid+';row_'+data.Name,data.Name);
-      rowElement.onclick = ()=>{selected=[record];};
-      if (submodel) {
-        const cell = make(rowElement,formTid+';colTargetDelete_'+data.Name);
-        make(cell,formTid+';deleteIcon','','img').onclick = () => {
-          gestures.push('remove');
-          rowElement.remove();
-          record = null;
-        };
+      for (const [element,record] of rendered) if (record.data.ID===data.ID) {
+        rendered.delete(element);
+        element.remove();
       }
+      const record = {isModel:true,data};
+      const rowElement = make(grid,formTid+';row_'+data.Name,data.Name);
+      rendered.set(rowElement,record);
+      rowElement.onclick = ()=>{selected=[record];};
+      make(rowElement,formTid+';colDisplayName_'+data.Name,data.Name).onpointerup = ()=>{
+        if (!dragged) return;
+        dragged = false;
+        record.data.ConnectedRecord = src;
+        gestures.push('drag link');
+      };
+      const cell = make(rowElement,formTid+';colTargetDelete_'+data.Name);
+      make(cell,formTid+';deleteIcon','','img').onclick = () => {
+        gestures.push('remove');
+        rendered.delete(rowElement);
+        rowElement.remove();
+      };
     };
-    if (stored) renderRow({...stored});
+    for (const data of stored) renderRow({...data});
     native(grid,{
-      getStore:()=>({isLoading:()=>false,getCount:()=>Number(!!record),getData:()=>({items:record?[record]:[]})}),
-      getView:()=>({getNode:()=>rowElement,getRecord:()=>record}),
+      getStore:()=>({isLoading:()=>false,getCount:()=>rendered.size,getData:()=>({items:[...rendered.values()]})}),
+      getView:()=>({getNode:record=>[...rendered].find(([,candidate])=>candidate===record)?.[0],getRecord:element=>rendered.get(element)}),
       getSelectionModel:()=>({getSelection:()=>selected}),
     });
+    if (connected && globalThis.testClearButton!=='missing') {
+      const toolbarTid = formTid+';tlbTarget';
+      const toolbar = make(form,toolbarTid);
+      const clear = button(toolbar,toolbarTid+';btnTargetClearLinks','Удалить все связи',()=>{
+        gestures.push('clear links');
+        const dialog = make(document.body,'msgbox','Подтвердить Вы действительно хотите удалить все связи?');
+        dialog.setAttribute('role','alertdialog');
+        button(dialog,'msgbox;tlb;yes','Да',()=>{
+          for (const {data} of rendered.values()) data.ConnectedRecord = null;
+          gestures.push('confirm clear');
+          dialog.remove();
+        });
+        button(dialog,'msgbox;tlb;no','Нет',()=>dialog.remove());
+      });
+      clear.disabled = globalThis.testClearButton==='disabled';
+    }
     const openEditor = edit => {
+      const record = selected[0];
       gestures.push(edit?'edit':'add');
+      const clearMask = globalThis.testTimeoutEditor ? backdrop() : null;
       const modal = make(document.body,editorTid);
       modal.setAttribute('role','dialog');
+      if (clearMask) modal.style.cssText += ';position:relative;z-index:11';
       native(modal,{$className:'bg.wizards.variables.view.EditVariableForm',Controller:{}});
       const field = (name,value)=>native(make(modal,editorTid+';'+name),{getValue:()=>value});
       const inputField = (parent,key,value) => {
@@ -627,29 +857,44 @@ function nativeVariablesFixture(submodel) {
       field('cbxNullValue',false);
       const name = inputField(modal,'edtName',edit?record.data.Name:'');
       const label = inputField(modal,'edtDisplayName',edit?record.data.DisplayName:'');
-      button(modal,editorTid+';btnCancel','Отмена',()=>{gestures.push('cancel editor');modal.remove();});
+      button(modal,editorTid+';btnCancel','Отмена',()=>{gestures.push('cancel editor');modal.remove();clearMask?.();});
       const panel = make(modal,editorTid+';pgcValue');
       const input = inputField(panel,'pgcValue;'+(submodel?'txt':'Int64Field'),edit?String(record.data.DisplayValue):'');
+      if (clearMask) input.style.display='none';
       button(modal,editorTid+';btnApply','Применить',()=>{
         gestures.push('apply');
-        renderRow({ID:0,Name:name.value,DisplayName:label.value,DataType:type,
-          DisplayValue:submodel?input.value:Number(input.value),ValueIsNull:false,OriginType:1});
+        const id = edit ? record.data.ID : Math.max(-1,...[...rendered.values()].map(({data})=>data.ID))+1;
+        renderRow({...variable(name.value,id,submodel?input.value:Number(input.value)),DisplayName:label.value});
         modal.remove();
       });
     };
     button(form,formTid+';btnEditMappingColumn','Изменить',()=>openEditor(true));
-    if (submodel) button(form,formTid+';btnAddMappingColumn','Добавить',()=>openEditor(false));
+    button(form,formTid+';btnAddMappingColumn','Добавить',()=>openEditor(false));
     const returnToGraph = () => {
       root.remove();
       canvas.style.display='block';
       controller.FController=model;
       controller.Node.data.node=workflow;
     };
-    button(root,wizardTid+';btnClose','Закрыть',()=>{gestures.push('close wizard');returnToGraph();});
+    button(root,wizardTid+';btnClose','Закрыть',()=>{
+      gestures.push('close wizard');
+      if (!globalThis.testTimeoutEditor) return returnToGraph();
+      const clearMask = backdrop();
+      const dialog = make(document.body,'msgbox','Подтвердить Вы действительно хотите закрыть мастер настройки?');
+      dialog.setAttribute('role','alertdialog');
+      dialog.style.cssText += ';position:relative;z-index:11';
+      button(dialog,'msgbox;tlb;yes','Да',()=>{
+        gestures.push('confirm close');
+        dialog.remove();
+        returnToGraph();
+        clearMask();
+      });
+      button(dialog,'msgbox;tlb;no','Нет',()=>{dialog.remove();clearMask();});
+    });
     button(root,wizardTid+';btnDone','Готово',()=>{
       gestures.push('done');
-      stored=record?.data;
-      if (submodel) globalThis.testLocalRows=stored?[[stored.Name,stored.DataType,stored.DisplayValue]]:[];
+      stored=[...rendered.values()].map(({data})=>data);
+      if (submodel) globalThis.testLocalRows=stored.map(data=>[data.Name,data.DataType,data.DisplayValue]);
       returnToGraph();
     });
     button(root,'Save','Save',()=>gestures.push('unexpected save'));

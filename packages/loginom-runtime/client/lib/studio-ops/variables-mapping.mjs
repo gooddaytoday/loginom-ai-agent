@@ -102,17 +102,20 @@ async function runVariablesMapping(page,task,inspect) {
   let portGuid;
   let before;
   let donePending = false;
+  // Keep time for closing owned surfaces inside the original browser deadline.
+  let deadline = task.deadline-Math.min(5000,Math.floor((task.deadline-Date.now())/2));
+  const surfaces = ['graph','editor','node','port','deactivate','confirm_remove','confirm_clear_links','wizard','cancel_wizard'];
   const captureProof = changed => {
     page[proofKey] = {operationId:task.operationId,sessionId:task.sessionId,portGuid,before,changed};
   };
   const observe = (step,detail) => page.evaluate(inspect,{task,step,detail});
   const wait = async (step,detail) => {
-    const end = Math.min(task.deadline,Date.now()+4000);
-    do {
+    const end = Math.min(deadline,Date.now()+4000);
+    while (Date.now()<end) {
       const result = await observe(step,detail);
       if (result!==null) return result;
       await page.waitForTimeout(60);
-    } while (Date.now()<end);
+    }
     throw Error('Timed out waiting for '+step);
   };
   const require = (condition,message) => {if (!condition) throw Error(message);};
@@ -125,24 +128,24 @@ async function runVariablesMapping(page,task,inspect) {
     if (step==='done') donePending = true;
     await page.mouse.click(point.x,point.y,options);
   };
-  const untilSurface = async expected => {
-    const end = Math.min(task.deadline,Date.now()+4000);
-    do {
+  const untilSurface = async (expected,limit=4000) => {
+    const end = Math.min(deadline,Date.now()+limit);
+    while (Date.now()<end) {
       const surface = await observe('surface');
       if (expected.includes(surface)) return surface;
       await page.waitForTimeout(60);
-    } while (Date.now()<end);
+    }
     throw Error('The expected Studio surface did not appear');
   };
   const inventory = async () => {
-    const end = Math.min(task.deadline,Date.now()+4000);
+    const end = Math.min(deadline,Date.now()+4000);
     let previous;
-    do {
+    while (Date.now()<end) {
       const next = await observe('inventory');
       if (next && JSON.stringify(next)===JSON.stringify(previous)) return next;
       previous = next;
       await page.waitForTimeout(60);
-    } while (Date.now()<end);
+    }
     throw Error('The variable inventory did not settle');
   };
   const open = async () => {
@@ -152,23 +155,29 @@ async function runVariablesMapping(page,task,inspect) {
     await click('port_menu',null,{button:'right'});
     await click('open');
     require(await untilSurface(['wizard','deactivate'])==='wizard','Studio requires deactivating the node before editing this port');
-    if (kind==='mapping' && !await wait('links_mode_active')) await click('links_mode');
+    if (kind==='mapping') {
+      const linksMode = await wait('links_mode_active');
+      if (linksMode==='unavailable') {
+        require(change!=='link' && change!=='clear_links','There is no connected variable source to configure links');
+      } else if (!linksMode) await click('links_mode');
+    }
     return inventory();
   };
   const close = async () => {
-    let surface = await observe('surface');
+    deadline = task.deadline;
+    let surface = await untilSurface(surfaces);
     if (surface==='editor') {
       const cancel = await wait('escape_editor');
       if (cancel===true) await page.keyboard.press('Escape');
       else await page.mouse.click(cancel.x,cancel.y);
-      surface = await untilSurface(['wizard']);
+      surface = await untilSurface(['wizard','graph']);
     }
     if (surface==='node' || surface==='port') {
       await wait('escape_menu');
       await page.keyboard.press('Escape');
       surface = await untilSurface(['graph']);
     }
-    if (surface==='deactivate' || surface==='confirm_remove') {
+    if (['deactivate','confirm_remove','confirm_clear_links'].includes(surface)) {
       await click('decline');
       surface = await untilSurface(['graph','wizard']);
     }
@@ -230,8 +239,12 @@ async function runVariablesMapping(page,task,inspect) {
       const {field} = await wait(key,options);
       const input = page.locator(field);
       require(await input.count()===1,'The variable editor field is not unique');
-      await input.fill(text,{timeout:1500});
-      await input.press('Tab',{timeout:1500});
+      const fieldTimeout = () => {
+        require(Date.now()<deadline,'The variable editor deadline expired');
+        return Math.min(1500,Math.max(1,deadline-Date.now()));
+      };
+      await input.fill(text,{timeout:fieldTimeout()});
+      await input.press('Tab',{timeout:fieldTimeout()});
     };
     if (!edit) {
       await fill('name',name);
@@ -352,7 +365,8 @@ async function runVariablesMapping(page,task,inspect) {
     if (change==='add') require(!old,'An output variable already uses this Name');
     if (change==='link') {
       require(old && before.sources.some(row=>row.name===source),'A unique source and target are required');
-      require(!before.rows.some(row=>row.id!==old.id && row.source===source),'The source is already linked to another output');
+      require(!before.rows.some(row=>row.id!==old.id && row.source===source),
+        'The source is already linked to another output. Clear the existing link before linking again.');
     }
     const unchanged = change==='remove'&&!old || change==='clear_links'&&!links(before).length
       || change==='link'&&old.source===source
@@ -379,6 +393,10 @@ async function runVariablesMapping(page,task,inspect) {
       } finally {await page.mouse.up();}
     } else if (change==='clear_links') {
       await click('clear_links');
+      if (await wait('clear_links_state')==='confirm_clear_links') {
+        await click('confirm_clear_links');
+        await untilSurface(['wizard']);
+      }
     } else {
       await setValue(old);
     }
@@ -397,8 +415,9 @@ async function runVariablesMapping(page,task,inspect) {
   } catch (error) {
     if (started) {
       try {
-        if (donePending) await untilSurface(['graph']);
-        else await close();
+        deadline = task.deadline;
+        if (donePending) await untilSurface(['graph'],1000).catch(()=>{});
+        await close();
       } catch {cleanup=false;}
     }
     return result(effect || !cleanup?'AMBIGUOUS':'NOT_APPLIED',{
@@ -487,8 +506,9 @@ function inspectVariablesMapping({task,step,detail}) {
   const owner = receipts?.get(task.operationId);
 
   const closed = () => !all('.x-mask-msg,.bg-mask-message').length;
+  const unmasked = () => closed() && !all('[data-tid="MF"] > .x-mask').length;
   if (step==='start') {
-    owned(!owner && graph && !dialog && !menu && !wrapper && closed(),'A quiet prepared diagram is required');
+    owned(!owner && graph && !dialog && !menu && !wrapper && unmasked(),'A quiet prepared diagram is required');
     const map = prep.variablesMappingReceipts??=new Map();
     map.set(task.operationId,{workflow,package:receipt.packageNode,guid:detail});
     return true;
@@ -515,6 +535,7 @@ function inspectVariablesMapping({task,step,detail}) {
     if (graph && owner.open && model.FCurrentPortMenu===owner.port
       && text==='Loginom '+task.build+' Настройка порта приведет к деактивации узла. Вы действительно хотите начать настраивать порт? Да Да, больше не спрашивать Нет') return 'deactivate';
     if (wrapper && owner.removing && /^Подтвердить .*удал.* Да Нет$/iu.test(text)) return 'confirm_remove';
+    if (wrapper && owner.clearing && /^Подтвердить .*удалить все связи\? Да Нет$/iu.test(text)) return 'confirm_clear_links';
     if (wrapper && owner.closing && text==='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет') return 'cancel_wizard';
     return null;
   };
@@ -522,10 +543,10 @@ function inspectVariablesMapping({task,step,detail}) {
     if (step==='surface') {
       if (dialog) return messageKind();
       if (menu) return menuKind();
-      return !wrapper && closed()?'graph':null;
+      return !wrapper && unmasked()?'graph':null;
     }
     if (step==='decline' && dialog && messageKind()==='deactivate') return button(dialog,'msgbox;tlb;cancel');
-    if (!closed() || dialog || wrapper) return null;
+    if (!unmasked() || dialog || wrapper) return null;
     if (step==='escape_menu' && menu) return !!menuKind();
     const nodes = model.FDiagram.FNodes.FCollection;
     owned(Array.isArray(nodes) && nodes.length<=200,'The prepared graph exceeds the node inventory bound');
@@ -574,7 +595,7 @@ function inspectVariablesMapping({task,step,detail}) {
         ===(bodyMenu?node.FCell:endpoint.FCell) && (!bodyMenu || hit.closest('[data-tid]')===body));
       if (!p) return null;
       Object.assign(owner,{node,port:endpoint,guid:endpoint.FGuid,nodeData:node.data,portData:endpoint.data,menu:bodyMenu?'node':'port',
-        open:false,wizard:null,editor:null,closing:false,removing:false});
+        open:false,wizard:null,editor:null,closing:false,removing:false,clearing:false});
       return p;
     }
     if (!menu) return null;
@@ -616,34 +637,37 @@ function inspectVariablesMapping({task,step,detail}) {
   if (editor) owner.editor = dialog;
   if (step==='surface') {
     if (dialog) return editor?'editor':messageKind();
-    return menu || !closed()?null:'wizard';
+    return menu || !unmasked()?null:'wizard';
   }
   if (dialog && !editor) {
     const message = messageKind();
-    if (step==='decline' && message==='confirm_remove') return button(dialog,'msgbox;tlb;no');
-    if (step==='confirm_remove' && message==='confirm_remove' || step==='confirm_close' && message==='cancel_wizard')
+    if (step==='clear_links_state' && message==='confirm_clear_links') return message;
+    if (step==='decline' && ['confirm_remove','confirm_clear_links'].includes(message)) return button(dialog,'msgbox;tlb;no');
+    if (step===message && ['confirm_remove','confirm_clear_links'].includes(message)
+      || step==='confirm_close' && message==='cancel_wizard')
       return button(dialog,'msgbox;tlb;yes');
     return null;
   }
   if (!dialog && step==='close') {
+    if (!unmasked()) return null;
     const p = button(wrapper,wizardRoot+';btnClose');
     if (p) owner.closing = true;
     return p;
   }
-  if (!dialog && step==='done') return button(wrapper,wizardRoot+';btnDone');
-  if (!closed()) return null;
+  if (!dialog && step==='done') return unmasked()?button(wrapper,wizardRoot+';btnDone'):null;
 
   if (editor) {
     const editorElement = key => inside(dialog,editorTid+';'+key);
-    const combo = native(editorElement('cbxDataType'));
-    const nullBox = native(editorElement('cbxNullValue'));
-    const nameField = native(editorElement('edtName'));
     if (step==='escape_editor') {
       const cancel = ['btnCancel','btnClose'].flatMap(key=>exact(editorTid+';'+key)).filter(el=>dialog.contains(el));
       const el = unique(cancel);
       if (el) return point(el);
       return true;
     }
+    if (!closed()) return null;
+    const combo = native(editorElement('cbxDataType'));
+    const nullBox = native(editorElement('cbxNullValue'));
+    const nameField = native(editorElement('edtName'));
     if (!combo || !nullBox || !nameField) return null;
     const api = editor.FVariantEditor;
     const sub = api?.FVariantEditor;
@@ -704,11 +728,17 @@ function inspectVariablesMapping({task,step,detail}) {
     return {field:'[id='+JSON.stringify(input.id)+']:visible'};
   }
 
-  const radio = native(formControl('rbLinks'));
-  if (step==='links_mode_active') return radio?.getValue()??null;
-  if (step==='links_mode') return point(formControl('rbLinks;DisplayEl'));
+  if (!unmasked()) return null;
   const grid = localGrid('grdTargetColumns');
-  const sourceGrid = localGrid('grdSourceColumns');
+  const radioElement = formControl('rbLinks');
+  const radio = native(radioElement);
+  if (step==='links_mode_active') {
+    if (!radioElement && visible(grid?.el?.dom)) return 'unavailable';
+    return radio?.getValue()??null;
+  }
+  if (step==='links_mode') return point(formControl('rbLinks;DisplayEl'));
+  const hasLinksMode = kind==='mapping' && !!radioElement;
+  const sourceGrid = hasLinksMode ? localGrid('grdSourceColumns') : null;
   const records = component => {
     const store = component?.getStore();
     if (!store || store.isLoading()) return null;
@@ -726,7 +756,7 @@ function inspectVariablesMapping({task,step,detail}) {
   };
   const rows = records(grid);
   if (!rows) return null;
-  const sources = kind==='mapping' ? records(sourceGrid) : [];
+  const sources = hasLinksMode ? records(sourceGrid) : [];
   if (!sources) return null;
   const encode = (raw,type) => {
     if (type===6) {
@@ -762,13 +792,21 @@ function inspectVariablesMapping({task,step,detail}) {
       value:data.ValueIsNull || connected!=null?null:encode(data.DisplayValue,data.DataType),source:connected?.data.Name??null,
       metadata:[data.Description,data.UsageType,data.Required,data.IsDerived,data.Hidden,data.Readonly]};
   };
+  const auto = native(formControl('btnAutoSyncThroughColumns'));
   if (step==='inventory') {
-    const auto = native(formControl('btnAutoSyncThroughColumns'));
-    if (kind==='mapping' && (typeof auto?.pressed!=='boolean' || radio?.getValue()!==true)) return null;
+    if (hasLinksMode && (typeof auto?.pressed!=='boolean' || radio?.getValue()!==true)) return null;
     return {rows:rows.map(target),sources:sources.map(({data})=>({name:data.Name,type:data.DataType})),
       autosync:auto?.pressed??false};
   }
-  if (step==='clear_links') return button(form,formTid+';btnTargetClearLinks');
+  if (step==='clear_links_state') return rows.every(row=>row.data.ConnectedRecord==null)?'cleared':null;
+  if (step==='clear_links') {
+    const el = unique(all('[data-tid$=";btnTargetClearLinks"]').filter(el=>form.contains(el)));
+    owned(native(el),'The clear links button is unavailable');
+    owned(!disabled(el),auto?.pressed?'The clear links button is disabled with autosync on':'The clear links button is disabled');
+    const p = point(el);
+    if (p) owner.clearing = true;
+    return p;
+  }
   if (step==='add' || step==='edit') {
     if (step==='edit') {
       const selected = grid.getSelectionModel().getSelection();
