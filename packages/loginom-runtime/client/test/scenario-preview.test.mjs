@@ -13,12 +13,13 @@ const nodeTid=prefix+';Graph;Filter';
 const ref={prefix,tab_tid:tabTid,workflow_id:'workflow',navigation_path:[]};
 const args={operation_id:'preview',document_id:'document',workflow_id:'workflow',node_id:'node',port_kind:'table',port_index:1};
 
-function fixture({kind='table',values=[17],dataType=typeof values[0]==='string'?5:4,treeValues=[42],allowClose=true,startForm=false}={}) {
+function fixture({kind='table',values=[17],dataType=typeof values[0]==='string'?5:4,treeValues=[42],allowClose=true,startForm=false,hoverTarget}={}) {
   const effects=[];
   const elements=[];
   const components=new Map();
   const element=(tid,parent=null,shown=()=>true,onClick)=>{
-    const el={id:tid,checkVisibility:shown,getAttribute:()=>tid,
+    let dataTid=tid;
+    const el={id:tid,checkVisibility:shown,getAttribute:()=>dataTid,removeAttribute:()=>{dataTid=null;},
       getBoundingClientRect:()=>({x:1,y:1,width:10,height:10}),contains:e=>e===el||!!e&&el.contains(e.parent),
       matches:()=>false,closest:()=>null,classList:{contains:c=>c==='x-tab-active'&&tid===tabTid},
       parent,click:onClick,querySelectorAll:selector=>query(selector).filter(e=>e!==el&&el.contains(e))};
@@ -29,13 +30,19 @@ function fixture({kind='table',values=[17],dataType=typeof values[0]==='string'?
     const [,operator,json]=/^\[data-tid([\^$]?)=(.+)\]$/.exec(selector)??[];
     if(!json)return [];
     const key=JSON.parse(json);
-    return elements.filter(e=>operator==='^'?e.id.startsWith(key):operator==='$'?e.id.endsWith(key):e.id===key);
+    return elements.filter(e=>{
+      const tid=e.getAttribute('data-tid');
+      return operator==='^'?tid?.startsWith(key):operator==='$'?tid?.endsWith(key):tid===key;
+    });
   };
   let stage='graph',hit;
   const preview=()=>['preview','form','pinned'].includes(stage);
   const tab=element(tabTid),root=element(diagramTid),body=element(nodeTid,root);
   const suffix={table:'Data',variables:'Var',tree:'DataTree'}[kind];
-  const portEl=element(nodeTid+';Output_'+suffix+'-1',root),otherEl=element(nodeTid+';Output_'+suffix+'-0',root);
+  const svg=element(null,root);
+  const portEl=element(nodeTid+';Output_'+suffix+'-1',svg),otherEl=element(nodeTid+';Output_'+suffix+'-0',svg);
+  const highlight=element(null,svg);
+  for(const shape of [portEl,otherEl,highlight])shape.ownerSVGElement=svg;
   const menu=element('mn',null,()=>stage==='menu');
   element('mn;mniShowDataPreview',menu,()=>stage==='menu',()=>{stage=startForm?'form':'preview';effects.push('preview');});
   const window=element(windowTid,null,()=>preview()&&stage!=='pinned');
@@ -46,7 +53,8 @@ function fixture({kind='table',values=[17],dataType=typeof values[0]==='string'?
     FCell:{el,parent:node.FCell},data:{Socket:{Status:3}}});
   const other=output(otherEl,0),port=output(portEl,1);
   node.FPorts=[{FCollection:[other,port]}];
-  const graph={container:root,getCellAt:()=>port.FCell,view:{getState:cell=>({shape:{node:cell.el}})}};
+  const graph={container:root,getCellAt:()=>hit===otherEl?other.FCell:port.FCell,
+    view:{getState:cell=>({shape:{node:cell.el}})}};
 
   const view=element(windowTid+';PreviewForm',window,preview);
   const dataset=element(view.id+';DataSetForm',view,()=>preview()&&kind==='table');
@@ -104,7 +112,14 @@ function fixture({kind='table',values=[17],dataType=typeof values[0]==='string'?
     __loginomDockPreparationV1:{document,id:'document',receipts:new Map([['prep',receipt]])}});
   let elapsed=0;
   const page={evaluate:(fn,input)=>vm.runInContext('('+fn.toString()+')',context)(input),
-    mouse:{move:async()=>effects.push('hover'),click:async(_x,_y,{button}={})=>{
+    mouse:{move:async()=>{
+      effects.push('hover');
+      if(hoverTarget){
+        portEl.removeAttribute('data-tid');
+        if(hoverTarget==='highlight')hit=highlight;
+        if(hoverTarget==='other-port')hit=otherEl;
+      }
+    },click:async(_x,_y,{button}={})=>{
       if(button==='right'){stage='menu';effects.push('contextmenu');}
       else{assert.equal(stage,'preview');effects.push('select first row');}
     }},keyboard:{press:async key=>{
@@ -140,6 +155,33 @@ test('reads the second active table output of a manually executed node and close
   assert.equal(result.output.ports[0].sample[0][0].value,'17');
   assert.equal(result.output.completeness,'complete');
   assert.deepEqual(f.effects,['hover','contextmenu','preview','close']);
+});
+
+test('reads an active output after hover removes its SVG data-tid',async t=>{
+  for(const [label,request,steps] of [
+    ['table grid',{},['close']],
+    ['first row',{view:'first_row'},['select first row','form','close']],
+    ['variables',{port_kind:'variables'},['close']],
+    ['tree',{port_kind:'tree'},['close']],
+    ['pin',{pin:true},['pin']],
+  ])await t.test(label,async()=>{
+    const f=fixture({kind:request.port_kind,hoverTarget:label==='table grid'?'port':'highlight'});
+    const result=await run(f,{...args,...request});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+    assert.equal(result.output.ports[0].port_guid,'port1');
+    assert.equal(result.output.pinned,request.pin??false);
+    assert.equal(result.output.package_saved,false);
+    assert.equal(result.output.execution_started,false);
+    assert.deepEqual(f.effects,['hover','contextmenu','preview',...steps]);
+  });
+});
+
+test('refuses the context click when hover moves the hit to another graph port',async()=>{
+  const f=fixture({hoverTarget:'other-port'});
+  const result=await run(f);
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.error.code,'SCENARIO_PREVIEW_UNAVAILABLE');
+  assert.deepEqual(f.effects,['hover']);
 });
 
 test('first-row form returns just the selected record, and an empty table returns no record',async()=>{

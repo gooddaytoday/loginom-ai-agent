@@ -199,16 +199,19 @@ async function inspectPreview({task,mode,readers,portGuid,wireBudget}) {
   need(tid?.includes(';Graph;')&&graph.container.contains(drawing(node.FCell))&&Array.isArray(node.FPorts)
     &&node.FPorts.length<=16&&node.FPorts.every(p=>Array.isArray(p.FCollection)&&p.FCollection.length<=100));
   const ports=node.FPorts.flatMap(p=>p.FCollection);
-  const drawn=one(exact(portTID).filter(el=>graph.container.contains(el)));
-  const port=one(ports.filter(p=>drawn&&drawing(p.FCell)===drawn));
+  // Studio can remove the port's data-tid on hover without changing its cell.
+  const marked=portGuid?null:one(exact(portTID).filter(el=>graph.container.contains(el)));
+  const port=one(ports.filter(p=>portGuid?p.FGuid===portGuid:marked&&drawing(p.FCell)===marked));
   need(port?.data&&port.FGuid&&port.parent===node&&port.FCell.parent===node.FCell&&port.FType===1
     &&(port_kind==='tree'?Number.isInteger(port.FSubType):port.FSubType===(port_kind==='table'?1:3))
-    &&(!portGuid||port.FGuid===portGuid)&&(port.FPortIndex===undefined||port.FPortIndex===port_index));
+    &&(port.FPortIndex===undefined||port.FPortIndex===port_index));
+  const drawn=drawing(port.FCell);
+  need(drawn&&graph.container.contains(drawn));
   const ownsPreview=()=>form.FCurrentPreviewNode===node&&form.FCurrentPreviewPort===port;
-  const point=element=>{
+  const point=(element,acceptHit=hit=>element.contains(hit))=>{
     need(visible(element)&&!element.matches(':disabled,[aria-disabled="true"],.x-btn-disabled,.x-menu-item-disabled'));
     const {x,y,width,height}=element.getBoundingClientRect(),px=x+width/2,py=y+height/2;
-    need(element.contains(document.elementFromPoint(px,py))&&px>=0&&py>=0&&px<innerWidth&&py<innerHeight);
+    need(px>=0&&py>=0&&px<innerWidth&&py<innerHeight&&acceptHit(document.elementFromPoint(px,py)));
     return {x:px,y:py};
   };
 
@@ -228,7 +231,9 @@ async function inspectPreview({task,mode,readers,portGuid,wireBudget}) {
       need(visible(window)&&ownsPreview());
       return true;
     }
-    const p=point(drawn),box=graph.container.getBoundingClientRect();
+    const p=point(drawn,hit=>drawn.contains(hit)||mode==='port'&&drawn.ownerSVGElement
+      &&hit?.ownerSVGElement===drawn.ownerSVGElement&&graph.container.contains(hit));
+    const box=graph.container.getBoundingClientRect();
     need(graph.getCellAt(p.x-box.x+(graph.container.scrollLeft??0),p.y-box.y+(graph.container.scrollTop??0))===port.FCell);
     return {...p,portGuid:port.FGuid};
   }
