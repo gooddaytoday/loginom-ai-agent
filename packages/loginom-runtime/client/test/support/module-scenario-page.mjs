@@ -99,7 +99,7 @@ export function modulePage({lostClick=false,duplicate=false,changeOwner=false,fo
       contains(child){return child?.parentElement===this;},
       querySelectorAll(selector){return document.querySelectorAll(selector).filter(child=>this.contains(child));},classList:{contains:()=>active}};
   }
-  const document={querySelectorAll(selector){
+  const document={contains:e=>e?.isConnected===true,querySelectorAll(selector){
     if(selector.includes('.x-window'))return blockers;
     const elems=[tabEl,...controls];
     if(selector.startsWith('[data-tid^='))return elems.filter(e=>e.tid.startsWith(JSON.parse(selector.slice(11,-1))));

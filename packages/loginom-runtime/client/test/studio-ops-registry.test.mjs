@@ -14,10 +14,125 @@ import {createActionRuntime} from '../lib/executor.mjs';
 import {STUDIO_OPS, findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createUserWorkflowBindings} from '../lib/user-workflow.mjs';
 import {modulePage,targetModuleGuid} from './support/module-scenario-page.mjs';
+import {createBundledSkillFixture} from './support/bundled-skill-fixture.mjs';
 
 const op = findStudioOp('dock_module_scenario_open');
 const request = {operation_id:'switch',module_label:'Контроль'};
 const thenableName=ids=>({then:resolve=>resolve(ids)});
+
+for(const [scenario,reason] of [
+  ['different tab',null],
+  ['redrawn tab',null],
+  ['different package node','TAB_IDENTITY_CHANGED'],
+  ['different preparation session','CONFIRMED_SAVE_REQUIRED'],
+  ['different tab receipt session','TAB_IDENTITY_CHANGED'],
+  ['detached tab','TAB_IDENTITY_CHANGED'],
+  ['unsettled module operation','AMBIGUOUS_OPERATION'],
+])test('CLI shutdown after module navigation: '+scenario,async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'studio-module-cleanup-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const resources=await createBundledSkillFixture(t);
+  const redraw=scenario==='redrawn tab';
+  const ui=modulePage({depth:2,tabChange:redraw?'navigator':'package'});
+  const {receipt:open}=ui.retainPackagePicker();
+  const prepared=ui.metadata.workspacePreparation.state;
+  const packagePath=prepared.package_ref.path;
+  const node=open.packageNode;
+  const events=[];
+  Object.assign(node,{Package:{},ReadOnly:false,HasRunningNodes:()=>false});
+  ui.page.evaluate(()=>{
+    const m=bg.app.Application.FInstance.FMainForm.FMapTree;
+    const prep=__loginomDockPreparationV1;
+    prep.receipts=new Map(prep.receipts);
+    const {packageNode,stepSession}=prep.receipts.get('open');
+    m.PackageNodes={Count:1,Items:()=>packageNode};
+    m.HasRunningNodes=()=>false;
+    stepSession.nativeSession.IsPackageModified=()=>false;
+  });
+  const map=await ui.page.evaluate(()=>bg.app.Application.FInstance.FMainForm.FMapTree);
+  map.ClosePackage=(target,...args)=>{
+    assert.equal(target,node);
+    assert.deepEqual(args,[false,true]);
+    events.push('close');
+    map.PackageNodes.Count=0;
+    ui.state.receipts.get('switch').tab.isConnected=false;
+    return true;
+  };
+  const page={...ui.page,waitForFunction:async fn=>assert.ok(await ui.page.evaluate(fn)),locator(selector){
+    const tid=JSON.parse(selector.slice(10,-1));
+    if(tid.includes(';t.br;tb'))return {waitFor:async({state})=>{
+      assert.equal(state,'detached');
+      assert.equal(ui.state.receipts.get('switch').tab.getAttribute('data-tid'),tid);
+      assert.equal(ui.state.receipts.get('switch').tab.isConnected,false);
+    }};
+    if(tid==='MF;cntMain;tlbMainToolbar;btnAvatar')return {click:async()=>events.push('avatar'),isVisible:async()=>!events.includes('logout')};
+    if(tid==='MF;AppMenuForm;p.h;p.t')return {innerText:async()=>map.FServerConnection.UserName};
+    if(tid==='MF;AppMenuForm;btnLogOut')return {click:async()=>events.push('logout')};
+    if(tid==='LoginForm;Login;edtUsername')return {locator:()=>({waitFor:async()=>assert.ok(events.includes('logout'))})};
+    return ui.page.locator(selector);
+  }};
+  const browser=new Server({name:'studio-fixture',version:'1'},{capabilities:{tools:{}}});
+  browser.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[{name:'browser_run_code_unsafe',inputSchema:{type:'object'}}]}));
+  browser.setRequestHandler(CallToolRequestSchema,async({params})=>{
+    const code=params.arguments.code;
+    let value;
+    if(code.includes('async function prepareWorkspace')){
+      const options=JSON.parse(code.slice(code.lastIndexOf('(page, ')+7,-1));
+      assert.equal(options.intent,'open_package');
+      assert.equal(options.packagePath,packagePath);
+      value={...prepared,authenticated:true,target_verified:true,session_id:options.sessionId,
+        target:{profile_id:options.profileId,loginom_build:options.expectedBuild,platform:options.platform,browser:'chromium'}};
+    }
+    else if(code.includes('async function observeGeometry'))value={version:1,source:'prepare_same_browser_page',observed:{document_id:'doc'}};
+    else {
+      value=await runInNewContext(code)(page);
+      if(scenario==='unsettled module operation'&&value.operation_id===request.operation_id)throw Error('Studio reply was lost');
+    }
+    return {content:[{type:'text',text:JSON.stringify(value)}]};
+  });
+  const [browserTransport,serverTransport]=InMemoryTransport.createLinkedPair();
+  const client=new Client({name:'module-agent',version:'1'});
+  const metadata={client:'test',clientRevision:'d'.repeat(64),sessionId:'session'};
+  const catalogs=JSON.parse(await readFile(new URL('../../../product/loginom-catalogs.json',import.meta.url),'utf8'));
+  const release=Object.entries(catalogs).find(([key])=>key.startsWith(process.platform+'-'))?.[1];
+  let bridge;
+  try{
+    await browser.connect(serverTransport);
+    bridge=await createBridge({mode:'executor-replay',resultProfile:'user-v1',bundledCatalog:true,
+      loginomUrl:ui.origin+'/app/',stateDir:directory,resources:resources.resources,closeSavedPackageOnShutdown:true,
+      actionManifestUri:release.actionManifestUri,actionManifestSha256:release.actionManifestSha256},
+      {directory,metadata,artifactStore:await createArtifactStore({directory:join(directory,'input')}),save:async()=>{}},{browserTransport});
+    const [agentTransport,bridgeTransport]=InMemoryTransport.createLinkedPair();
+    await Promise.all([bridge.server.connect(bridgeTransport),client.connect(agentTransport)]);
+    const ready=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',package_path:packagePath,operation_id:'open'}});
+    assert.equal(ready.isError,undefined,JSON.stringify(ready));
+    assert.equal(JSON.parse(ready.content[0].text).workspace?.status,'READY');
+    assert.match(metadata.workflowRef.tab_tid,/;tb-1$/);
+    const switched=await client.callTool({name:op.tool.name,arguments:request});
+    const unsettled=scenario==='unsettled module operation';
+    assert.equal(switched.structuredContent?.status,unsettled?'AMBIGUOUS':'SUCCEEDED',JSON.stringify(switched));
+    assert.equal(bridge.hasUnsettledWork(),unsettled);
+    assert.match(metadata.workflowRef.tab_tid,redraw||unsettled?/;tb-1$/:/;tb-2$/);
+    const navigation=ui.state.receipts.get('switch');
+    assert.equal(open.tab.isConnected,false);
+    assert.equal(navigation.tab.isConnected,true);
+    if(scenario==='different package node'){
+      const replacement={...node};
+      map.PackageNodes.Items=()=>replacement;
+    }
+    if(scenario==='different preparation session')metadata.workspacePreparation.state.session_id='another-session';
+    if(scenario==='different tab receipt session')navigation.request=JSON.stringify({...JSON.parse(navigation.request),session:'another-session'});
+    if(scenario==='detached tab')navigation.tab.isConnected=false;
+    const {package_cleanup:cleanup}=await bridge.close();
+    assert.equal(cleanup.status,reason?'BLOCKED':'SUCCEEDED',JSON.stringify(cleanup));
+    assert.equal(cleanup.reason,reason);
+    assert.equal(cleanup.package_closed??false,!reason);
+    assert.equal(cleanup.save_operation_id,null);
+    assert.equal(map.PackageNodes.Count,reason?1:0);
+    assert.deepEqual(events,reason?[]:['close','avatar','logout']);
+    assert.deepEqual(ui.gestures,ui.expectedGestures);
+  }finally{await client.close();await bridge?.close();await browser.close();}
+});
 
 test('the local catalog exposes a unique module operation in the user profile without storage directories', () => {
   assert.equal(new Set(STUDIO_OPS.map(op=>op.tool.name)).size, STUDIO_OPS.length);

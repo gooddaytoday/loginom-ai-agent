@@ -1107,7 +1107,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         const openedPackage = normalCleanup && !lastSavedPackage && session.metadata.workspaceReady === true
           && ownedOpenedPackage && prepared.state?.status === 'READY' && prepared.state.package_ref?.persisted === true
           && ownedOpenedPackage.document_id===prepared.state.document_id && ownedOpenedPackage.loginom_account===prepared.state.loginom_account
-          && ownedOpenedPackage.workflow_ref?.tab_tid===prepared.state.workflow_ref?.tab_tid
+          && ownedOpenedPackage.session_id===session.metadata.sessionId && prepared.state.session_id===session.metadata.sessionId
           && ownedOpenedPackage.package_ref.path===prepared.state.package_ref.path ? prepared.state.package_ref.path : null;
         const failedOpen = normalCleanup && !lastSavedPackage
           && preparationRequest?.intent === 'open_package' && prepared?.operation_id === preparationRequest.operation_id

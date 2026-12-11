@@ -277,7 +277,10 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       const node = m.PackageNodes.Items(0), normalized = value => typeof value === 'string' && value ? '/'+value.replaceAll('\\','/').replace(/^\/+/, '') : null;
       if (normalized(node.PackageFileName) !== o.packagePath || node.ReadOnly !== o.diagnosticReadOnly) return {reason:'PACKAGE_IDENTITY_CHANGED'};
       const prepared = [...prep.receipts.values()].find(r => {
-        try { return JSON.parse(r.request).session === o.sessionId && r.packageNode === node && r.tab?.getAttribute('data-tid') === o.tabTid; }
+        try {
+          return JSON.parse(r.request).session === o.sessionId && r.packageNode === node
+            && r.tab?.getAttribute('data-tid') === o.tabTid && document.contains(r.tab);
+        }
         catch { return false; }
       });
       const tabBound = () => prepared?.packageNode === node && prepared.tab?.getAttribute('data-tid') === o.tabTid && document.contains(prepared.tab);
