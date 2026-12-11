@@ -86,20 +86,32 @@ test('a covered hover source settles as a refusal before the link gesture',async
  assert.equal(gesture,false);
 });
 
-// Live Mac lab run (1280x800, minimum zoom): the source is revealed alone; the
-// target centre sits at 1397px, the canvas ends at 1274px, so the held drag
-// scrolls 139px — the delta the live run used to create the link.
+// Live Mac lab run (1280x800, minimum zoom): the source is revealed alone and
+// the target centre sits at 1397px, beyond the 324..1274px canvas. Classic
+// scrollbars shrink the client box to 935x679; the drop keeps 32px clear of it.
 const held={ready:false,source_reachable:true,scale:0.3855432894295314,canvas:{x:324,y:100,width:950,height:694},
  ports:[{x:371,y:169,width:6,height:9},{x:1394,y:166,width:6,height:9}]};
-test('a pair wider than the canvas plans the smallest in-range drag scroll',()=>{
- assert.deepEqual(planLinkDragScroll(held,{left:0,top:0,max_left:400,max_top:0}),{x:139,y:0});
- assert.deepEqual(planLinkDragScroll({...held,ports:[held.ports[0],{x:200,y:900,width:6,height:9}]},{left:300,top:0,max_left:400,max_top:200}),{x:-137,y:127});
+const client={x:324,y:100,width:935,height:679};
+test('a pair wider than the canvas plans the smallest in-range drag scroll inside the client box',()=>{
+ const plan=planLinkDragScroll(held,{left:0,top:0,max_left:400,max_top:0,client});
+ assert.deepEqual(plan,{x:170,y:0});
+ const drop=held.ports[1].x+held.ports[1].width/2-plan.x;
+ assert.ok(drop<=client.x+client.width-32,'drop clears the vertical scrollbar');
+ assert.deepEqual(planLinkDragScroll({...held,ports:[held.ports[0],{x:200,y:900,width:6,height:9}]},{left:300,top:0,max_left:400,max_top:200,client}),{x:-153,y:158});
+});
+// Live Mac down layout: the target port sits at the content's bottom edge, so
+// the full 159px scroll leaves it 22px above the client bottom, not 32px.
+test('a target at the content edge accepts less than the preferred clearance',()=>{
+ const edge={...held,ports:[held.ports[0],{x:343,y:926,width:6,height:9}]};
+ assert.deepEqual(planLinkDragScroll(edge,{left:0,top:0,max_left:0,max_top:159,client:{x:324,y:100,width:950,height:694}}),{x:0,y:159});
+ assert.equal(planLinkDragScroll(edge,{left:0,top:0,max_left:0,max_top:120,client:{x:324,y:100,width:950,height:694}}),null);
 });
 for(const [name,geometry,scroll] of [
- ['scroll range too short',held,{left:0,top:0,max_left:100,max_top:0}],
- ['source not hit-testable',{...held,source_reachable:false},{left:0,top:0,max_left:400,max_top:0}],
- ['target already inside',{...held,ports:[held.ports[0],{x:900,y:300,width:6,height:9}]},{left:0,top:0,max_left:400,max_top:0}],
- ['unknown scroll',held,{left:0,top:0}],
+ ['scroll range too short',held,{left:0,top:0,max_left:100,max_top:0,client}],
+ ['source not hit-testable',{...held,source_reachable:false},{left:0,top:0,max_left:400,max_top:0,client}],
+ ['target already inside',{...held,ports:[held.ports[0],{x:900,y:300,width:6,height:9}]},{left:0,top:0,max_left:400,max_top:0,client}],
+ ['unknown scroll',held,{left:0,top:0,client}],
+ ['unknown client box',held,{left:0,top:0,max_left:400,max_top:0}],
 ])test('no drag scroll plan: '+name,()=>assert.equal(planLinkDragScroll(geometry,scroll),null));
 
 for(const entry of ['mutate','probeLink'])test('an unreachable pair with a drag scroll plan proceeds to the held drag: '+entry,async()=>{
@@ -110,7 +122,7 @@ for(const entry of ['mutate','probeLink'])test('an unreachable pair with a drag 
  const adapter=createNodeTargetBrowserAdapter({origin:'http://test',build:'7.4.2',pinned:{actions:new Map([['link.create',actions.get('link.create')]]),selectors},execute:async code=>{
   if(code.includes('const guard=async()=>{remaining();const graph=')){
    const page={evaluate:async fn=>fn.toString().includes("source_tid,target_tid,request")?structuredClone(held):structuredClone(before),
-    locator:()=>({evaluate:async fn=>fn.toString().includes('scrollWidth')?{left:0,top:0,max_left:400,max_top:0}:structuredClone(view)})};
+    locator:()=>({evaluate:async fn=>fn.toString().includes('scrollWidth')?{left:0,top:0,max_left:400,max_top:0,client}:structuredClone(view)})};
    return vm.runInNewContext('('+code+')')(page);
   }
   if(code.startsWith('async page=>(async function prepareLinkHover'))return structuredClone(before);
@@ -123,5 +135,5 @@ for(const entry of ['mutate','probeLink'])test('an unreachable pair with a drag 
  const effect={id:'connect',kind:'connect',before,parameters:{edge:{source:'s',output:0,target:'t',input:0}}};
  if(entry==='probeLink')return assert.deepEqual(await adapter.probeLink(effect,Date.now()+10000),{reachable:true});
  await assert.rejects(adapter.mutate(effect,Date.now()+10000),/Captured link gesture/);
- assert.match(linkCode,/"drag_scroll":\{"x":139,"y":0\}/);
+ assert.match(linkCode,/"drag_scroll":\{"x":170,"y":0\}/);
 });

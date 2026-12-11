@@ -922,19 +922,23 @@ async function linkPortGeometry(page,task) {
 
 // A pair wider than the canvas at minimum zoom: keep the source hit-testable
 // and scroll the held drag by the smallest delta that brings the target inside
-// the canvas inset, within the native scroll range. Null when impossible.
+// the canvas client box (scrollbars excluded), aiming 32px clear of its edges,
+// within the native scroll range. A target at the content edge cannot get that
+// clearance; 8px still keeps its centre inside. Null when impossible.
 export function planLinkDragScroll(geometry,scroll){
-  const source=geometry?.ports?.[0],target=geometry?.ports?.[1],canvas=geometry?.canvas;
-  if(geometry?.source_reachable!==true||!source||!target||!canvas
+  const source=geometry?.ports?.[0],target=geometry?.ports?.[1],box=scroll?.client;
+  if(geometry?.source_reachable!==true||!source||!target||![box?.x,box?.y,box?.width,box?.height].every(Number.isFinite)
     ||![scroll?.left,scroll?.top,scroll?.max_left,scroll?.max_top].every(Number.isFinite))return null;
   const axis=(center,start,size,position,max)=>{
-    const low=start+16,high=start+size-16;
+    // The bottom also hosts the console resize strip (LAB-736).
+    const low=start+32,high=start+size-32;
     if(high<=low)return null;
-    const delta=Math.round(center<low?center-low:center>high?center-high:0);
-    return position+delta>=0&&position+delta<=max?delta:null;
+    const wanted=Math.round(center<low?center-low:center>high?center-high:0);
+    const delta=Math.min(Math.max(wanted,0-position),max-position),landed=center-delta;
+    return landed>=start+8&&landed<=start+size-8?delta:null;
   };
-  const x=axis(target.x+target.width/2,canvas.x,canvas.width,scroll.left,scroll.max_left);
-  const y=axis(target.y+target.height/2,canvas.y,canvas.height,scroll.top,scroll.max_top);
+  const x=axis(target.x+target.width/2,box.x,box.width,scroll.left,scroll.max_left);
+  const y=axis(target.y+target.height/2,box.y,box.height,scroll.top,scroll.max_top);
   return x===null||y===null||x===0&&y===0?null:{x,y};
 }
 
@@ -1194,7 +1198,8 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
         position:${JSON.stringify(source.position)},prefix:t.request.workflow_ref.prefix,scrollNode:true,
         remaining,guard,readViewport:${nodePlacementViewport.toString()},project:${nodePlacementPoint.toString()}});
       await guard();const held=await (${linkPortGeometry.toString()})(page,t);
-      const scroll=await root.evaluate(e=>({left:e.scrollLeft,top:e.scrollTop,max_left:e.scrollWidth-e.clientWidth,max_top:e.scrollHeight-e.clientHeight}));
+      const scroll=await root.evaluate(e=>{const b=e.getBoundingClientRect();return {left:e.scrollLeft,top:e.scrollTop,max_left:e.scrollWidth-e.clientWidth,
+        max_top:e.scrollHeight-e.clientHeight,client:{x:b.x+e.clientLeft,y:b.y+e.clientTop,width:e.clientWidth,height:e.clientHeight}};});
       const drag_scroll=(${planLinkDragScroll.toString()})(held,scroll);
       if(!drag_scroll)return {unreachable:'Link endpoint ports are unreachable: '+JSON.stringify({...after,zoom_steps:navigation.zoom_steps,held_source:held.source_reachable,scroll})};
       return {...navigation,drag_scroll};
