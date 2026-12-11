@@ -155,6 +155,16 @@ test('the local catalog exposes a unique module operation in the user profile wi
   assert.equal(findStudioOp('browser_run_code_unsafe'),null);
 });
 
+test('the user catalog registers the Share URL operation within the tool budgets',()=>{
+  const share=findStudioOp('dock_package_open_url');
+  assert.equal(share.action.action_key,'package.open_url');
+  assert.deepEqual(share.tool.inputSchema.required,['operation_id','url']);
+  assert.equal(share.enabled({userProfile:true}),true);
+  assert.equal(share.enabled({userProfile:false}),false);
+  assert.ok(share.tool.description.length<=500);
+  assert.ok(Buffer.byteLength(JSON.stringify(share.tool.inputSchema))<=20_000);
+});
+
 function fixture(options={}) {
   const ui=modulePage(options);
   const records=[], bindings=createUserWorkflowBindings();

@@ -1,0 +1,197 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {chromium} from 'playwright';
+import {createActionRuntime} from '../lib/executor.mjs';
+import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {createUserWorkflowBindings} from '../lib/user-workflow.mjs';
+
+const op = findStudioOp('dock_package_open_url');
+const origin = 'https://studio.example.test';
+const loginomUrl = origin + '/app/';
+const submodelGuid = '00000000-0000-4000-8000-000000000001';
+const reportGuid = '00000000-0000-4000-8000-000000000002';
+
+test('foreign origins, unsupported schemes and malformed share paths receive no-effect receipts', async () => {
+  const runtime = createActionRuntime({
+    pinned:{actions:new Map(),selectors:new Map()},
+    studioWorkspace:{metadata:{},loginomUrl},
+    execute:async code=>Function('return (' + code + ')')()({evaluate:()=>assert.fail('Refusal reached Studio')}),
+  });
+  const hash='#packages/./sales.lgp/Unit2/workflow';
+  const links=[
+    'https://other.studio.example.test/app/'+hash,origin+':8443/app/'+hash,'blob:'+loginomUrl+hash,
+    hash,loginomUrl+'#packages/%2e%2e/sales.lgp/Unit2',loginomUrl+'#packages/./a%2fb.lgp/Unit2',
+    loginomUrl+'#packages/./sales%zz.lgp/Unit2',loginomUrl+'#packages/./sales.lgp/Unit2/workflow/extra',
+  ];
+  for(const [index,url] of links.entries()){
+    const result=await runtime.runStudioOp(op,{operation_id:'invalid-'+index,url});
+    assert.equal(result.status,'NOT_APPLIED');
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.error.code,'INVALID_SHARE_URL');
+  }
+});
+
+async function browserFixture(t,{loseReply=false}={}) {
+  const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,chromiumSandbox:true,args:['--no-proxy-server']});
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:1280,height:800}});
+  await page.route('**/*',route=>route.fulfill({contentType:'text/html',body:'<main></main>'}));
+  await page.goto(loginomUrl);
+  let documentNavigations=0;
+  page.on('framenavigated',frame=>{if(frame===page.mainFrame())documentNavigations++;});
+  await page.evaluate(({submodelGuid,reportGuid})=>{
+    const calls=globalThis.studioCalls={opened:[],shown:[],saves:0};
+    class PackageTreeNode {}
+    class WorkFlowTreeNode {}
+    class ModelForm {}
+    const packages=[];
+    const connection={Connected:true,UserName:'worker',Session:{},FRemoteSession:{},FSession:{}};
+    const stepSession={connection,nativeSession:connection.Session,remote:connection.FRemoteSession,
+      local:connection.FSession,account:connection.UserName};
+    const tab={Controller:{}};
+    const prefix='MF;TF', tabTid='MF;cntMain;cntWorkspace;Workspace;t.br;tb';
+    const tabElement=document.createElement('button');
+    tabElement.dataset.tid=tabTid;
+    tabElement.className='x-tab-active';
+    document.body.append(tabElement);
+    const area=document.querySelector('main');
+    const packageRecords=new Map();
+    const node=(name,parent,Class=Object)=>Object.assign(new Class(),{name,ParentNode:parent,GetNodeName:()=>name});
+    const record=(native,children=[],expanded=true)=>({data:{node:native},childNodes:expanded?children:[],
+      isExpanded:()=>expanded,async expandAsync(){this.childNodes=children;expanded=true;}});
+    const buildPackage=path=>{
+      const pkg=Object.assign(new PackageTreeNode(),{PackageFileName:path,PackageName:'Sales',ReadOnly:path?.startsWith('/worker/')===true});
+      const unit1=node('Unit1',pkg),unit2=node('Unit2',pkg);
+      unit2.GetNodeName=()=>({then(resolve){setTimeout(()=>resolve(['Unit2']),10);}});
+      unit1.GetNodeName=async()=>['Unit1'];
+      const workflow1=node('workflow',unit1,WorkFlowTreeNode),workflow2=node('workflow',unit2,WorkFlowTreeNode);
+      const submodel=node(submodelGuid,workflow1),innerUnit=node('unit',submodel),innerWorkflow=node('workflow',innerUnit,WorkFlowTreeNode);
+      const reports=node('reports',pkg),report=node(reportGuid,reports);
+      report.GetNodeName=async()=>[reportGuid];
+      packageRecords.set(pkg,record(pkg,[record(unit1,[record(workflow1,[record(submodel,[record(innerUnit,[record(innerWorkflow)])])])]),
+        record(unit2,[record(workflow2)],false),record(reports,[record(report)])]));
+      packages.push(pkg);
+      return pkg;
+    };
+    const draft=buildPackage(null);
+    const main={
+      FMapTree:{FServerConnection:connection,PackageNodes:{get Count(){return packages.length;},Items:i=>packages[i]}},
+      FMapStore:{GetNodeByRef:pkg=>packageRecords.get(pkg)},
+      Items:{Workspace:{getActiveTab:()=>tab}},
+      async DoOpenPackageFile(path) {
+        calls.opened.push(path);
+        const pkg=buildPackage(path);
+        return {Node:packageRecords.get(pkg),Tab:null};
+      },
+      async ShowNode(target) {
+        calls.shown.push(target.data.node.name);
+        tab.Controller.Node=target;
+        const graph=target.data.node instanceof WorkFlowTreeNode;
+        tab.Controller.FController=graph?new ModelForm():{};
+        area.replaceChildren();
+        if(graph){
+          const canvas=document.createElement('section');
+          canvas.dataset.tid=prefix+';ModelForm;cmpDiagram';
+          area.append(canvas);
+          tab.Controller.FController.FDiagram={FmxGraph:{container:canvas}};
+          // A narrow window can omit the end of the breadcrumb trail.
+          for(const [index,label] of ['','Пакеты','Sales'].entries()){
+            const crumb=document.createElement('span');
+            crumb.dataset.tid=prefix+';cnrNaviMode;b.s_'+index;
+            crumb.textContent=label;
+            area.append(crumb);
+          }
+        }
+      },
+      DoSavePackage(){calls.saves++;},
+      DoSavePackageAs(){calls.saves++;},
+    };
+    tab.Controller.Node=packageRecords.get(draft);
+    globalThis.bg={app:{Version:'7.4.2',Application:{FInstance:{FMainForm:main}},PackageTreeNode,WorkFlowTreeNode,ModelForm}};
+    globalThis.__loginomDockPreparationV1={id:'doc',document,receipts:new Map([['prepare',{
+      phase:'verified',workflowId:'old-workflow',request:JSON.stringify({session:'session'}),
+      stepSession,tab:tabElement,packageNode:draft,
+    }]])};
+  },{submodelGuid,reportGuid});
+  const state={status:'READY',document_id:'doc',loginom_account:'worker',target:{loginom_build:'7.4.2'},
+    workflow_ref:{workflow_id:'old-workflow'},package_ref:{path:null}};
+  const metadata={workspaceReady:true,sessionId:'session',workflowRef:state.workflow_ref,
+    workspacePreparation:{operation_id:'prepare',state}};
+  const bindings=createUserWorkflowBindings();
+  const runtime=createActionRuntime({
+    pinned:{actions:new Map(),selectors:new Map()},
+    studioWorkspace:{metadata,loginomUrl,remember:value=>bindings.remember(value),save:async()=>{}},
+    execute:async code=>{
+      const outcome=await Function('return (' + code + ')')()(page);
+      if(loseReply && code.includes('function browserReceipt(') && !code.includes('"receipt_read":true'))
+        throw Error('MCP reply lost');
+      return outcome;
+    },
+  });
+  return {page,runtime,metadata,bindings,documentNavigations:()=>documentNavigations};
+}
+
+test('a personal scenario link resolves the account folder and awaits the native Unit2 thenable',async t=>{
+  const f=await browserFixture(t);
+  const request={operation_id:'open-scenario',url:loginomUrl+'#packages/./sales.lgp/Unit2/workflow'};
+  const result=await f.runtime.runStudioOp(op,request);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.target_kind,'workflow');
+  assert.deepEqual(result.output.package_ref,{path:'/worker/sales.lgp',persisted:true,read_only:true});
+  const ref=result.output.workflow_ref;
+  assert.notEqual(ref.workflow_id,'old-workflow');
+  assert.deepEqual(f.metadata.workflowRef,ref);
+  assert.deepEqual(f.bindings.expandNodeDelete({document_id:'doc',workflow_ref:ref}).workflow_ref,ref);
+  assert.deepEqual(await f.runtime.runStudioOp(op,request),result);
+  assert.deepEqual(await f.page.evaluate(()=>studioCalls),{opened:['/worker/sales.lgp'],shown:['workflow'],saves:0});
+  assert.equal(f.documentNavigations(),0);
+});
+
+test('both share formats open the six exact target kinds and reuse each open package',async t=>{
+  const f=await browserFixture(t);
+  const targets=[
+    ['Unit2','module'],['Unit2/workflow','workflow'],['Unit1/workflow/'+submodelGuid,'submodel'],
+    ['Unit1/workflow/'+submodelGuid+'/unit/workflow','submodel_workflow'],['reports','reports'],['reports/'+reportGuid,'report'],
+  ];
+  const preserved=await f.page.evaluate(()=>bg.app.Application.FInstance.FMainForm.FMapTree.PackageNodes.Items(0).PackageFileName);
+  for(const folder of ['shared','.']){
+    for(const [tail,kind] of targets){
+      const url=loginomUrl+'#packages/'+folder+'/Sales%20Demo.lgp/'+tail;
+      const result=await f.runtime.runStudioOp(op,{operation_id:'open-'+folder+'-'+kind,url});
+      assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+      assert.equal(result.output.target_kind,kind);
+      assert.equal(result.output.target_path,tail);
+      assert.equal(result.output.package_ref.path,(folder==='.'?'/worker':'/shared')+'/Sales Demo.lgp');
+      assert.equal(result.output.package_ref.read_only,folder==='.');
+      if(['workflow','submodel_workflow'].includes(kind))assert.deepEqual(f.metadata.workflowRef,result.output.workflow_ref);
+      else {
+        assert.equal(result.output.workflow_ref,undefined);
+        assert.equal(f.metadata.workflowRef,null);
+      }
+    }
+  }
+  const calls=await f.page.evaluate(()=>studioCalls);
+  assert.deepEqual(calls.opened,['/shared/Sales Demo.lgp','/worker/Sales Demo.lgp']);
+  const shown=['Unit2','workflow',submodelGuid,'workflow','reports',reportGuid];
+  assert.deepEqual(calls.shown,[...shown,...shown]);
+  assert.equal(calls.saves,0);
+  assert.deepEqual(await f.page.evaluate(()=>{
+    const nodes=bg.app.Application.FInstance.FMainForm.FMapTree.PackageNodes;
+    return {count:nodes.Count,first:nodes.Items(0).PackageFileName};
+  }),{count:3,first:preserved});
+  assert.equal(f.documentNavigations(),0);
+  assert.equal(f.page.url(),loginomUrl);
+});
+
+test('inspection publishes a lost successful reply after checking the active native target',async t=>{
+  const f=await browserFixture(t,{loseReply:true});
+  const operationId='inspect-original';
+  const result=await f.runtime.runStudioOp(op,{operation_id:operationId,url:loginomUrl+'#packages/./sales.lgp/Unit2/workflow'});
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.equal(f.metadata.workflowRef.workflow_id,'old-workflow');
+  const inspected=await f.runtime.inspect({operationId});
+  assert.equal(inspected.output.state,'resolved',JSON.stringify(inspected));
+  assert.deepEqual(f.metadata.workflowRef,inspected.output.outcome.output.workflow_ref);
+  assert.deepEqual(await f.page.evaluate(()=>studioCalls),{opened:['/worker/sales.lgp'],shown:['workflow'],saves:0});
+  assert.equal(f.documentNavigations(),0);
+});
