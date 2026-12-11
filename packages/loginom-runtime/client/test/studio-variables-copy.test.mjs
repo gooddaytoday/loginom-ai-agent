@@ -10,6 +10,7 @@ import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotoco
 import {createArtifactStore} from '../lib/artifacts.mjs';
 import {createBridge} from '../lib/bridge.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {createBundledSkillFixture} from './support/bundled-skill-fixture.mjs';
 
 const toolName = 'dock_variables_copy';
 const prefix='MF;TF-1';
@@ -18,11 +19,11 @@ const workflow = {workflow_id:'flow',prefix,tab_tid:'MF;cntMain;cntWorkspace;Wor
 const source = {node_id:'from',port_guid:'source-port'};
 const target = {node_id:'to',port_guid:'target-port'};
 const input = {operation_id:'copy',document_id:'doc',workflow_id:'flow',source,target};
-const workspace = browserWindowMode => ({
+const workspace = (browserWindowMode,packagePath=null) => ({
   loginomUrl:'https://studio.example/studio/',
   metadata:{browserWindowMode,sessionId:'session',workspaceReady:true,workflowRef:workflow,workspacePreparation:{
     operation_id:'prepare',state:{status:'READY',document_id:'doc',workflow_ref:workflow,loginom_account:'worker',
-      target:{loginom_build:'7.4.2'},package_ref:{path:null,read_only:false,persisted:false},created_draft:true},
+      target:{loginom_build:'7.4.2'},package_ref:{path:packagePath,read_only:false,persisted:!!packagePath},created_draft:!packagePath},
   }},
 });
 
@@ -39,7 +40,7 @@ test('clipboard tool admission requires both isolated CLI configuration and head
   assert.equal(op.prepare(input,{studioWorkspace:workspace('headless')}).browserTask.origin,'https://studio.example');
 });
 
-function fixture({deactivation=false,sourceActive=true,submodels=false,portValues,workflow}) {
+function fixture({deactivation=false,closeConfirmation=false,sourceStatus=1,targetStatus=1,submodels=false,portValues,workflow,packagePath=null}) {
   const {prefix,tab_tid,navigation_path}=workflow, tab=document.createElement('button');
   tab.className='x-tab-active';
   tab.dataset.tid=tab_tid;
@@ -47,6 +48,7 @@ function fixture({deactivation=false,sourceActive=true,submodels=false,portValue
   document.body.append(tab);
   const surface=document.body.appendChild(document.createElement('main'));
   const overlay=document.body.appendChild(document.createElement('aside'));
+  overlay.dataset.tid='MF';
   const components=new Map();
   let nextId=0;
   const make=(parent,tag,tid,label='',fields={})=>{
@@ -63,26 +65,38 @@ function fixture({deactivation=false,sourceActive=true,submodels=false,portValue
     el.onclick=click;
     return el;
   };
+  const messageBox=()=>{
+    const mask=overlay.appendChild(document.createElement('div'));
+    mask.className='x-mask';
+    mask.style.height='1px';
+    const dialog=make(overlay,'div','msgbox').el.dom;
+    dialog.className='x-message-box';
+    dialog.setAttribute('role','dialog');
+    return dialog;
+  };
   window.Ext={getCmp:id=>components.get(id)};
   class PackageTreeNode {}
   class WorkFlowTreeNode {}
   class ModelForm {}
   class WizardTreeNode {}
   class WizardModelComponentForm {}
-  const pkg=Object.assign(new PackageTreeNode(),{ReadOnly:false,PackageFileName:null,DisplayName:'Draft',
+  const pkg=Object.assign(new PackageTreeNode(),{ReadOnly:false,PackageFileName:packagePath,DisplayName:'Draft',
     Package:{},HasRunningNodes:()=>false});
   const scenario=Object.assign(new WorkFlowTreeNode(),{ParentNode:pkg});
-  for (const [i,{tid,label}] of navigation_path.entries())
-    make(document.body,'button',tid,label,{_node:{data:{node:i===0?pkg:scenario}}});
+  for (const [i,{tid,label}] of navigation_path.entries()) {
+    const crumb=make(document.body,'button',tid,label,{_node:{data:{node:i===0?pkg:scenario}}});
+    if (i===1) crumb.el.dom.onclick=()=>showGraph();
+  }
   const controller={Node:{data:{node:scenario}}};
   const card={Controller:controller};
   const conn={Connected:true,UserName:'worker',Session:{}};
   const main={Items:{Workspace:{getActiveTab:()=>card}},FMapTree:{FServerConnection:conn}};
   window.bg={app:{Version:'7.4.2',Application:{FInstance:{FMainForm:main}},PackageTreeNode,WorkFlowTreeNode,ModelForm,WizardTreeNode}};
   window.__loginomDockPreparationV1={id:'doc',document,receipts:new Map([['prepare',{
-    phase:'verified',workflowId:'flow',tab,packageNode:pkg,boundPackagePath:null,nodeTargetWorkflowNode:scenario,
+    phase:'verified',workflowId:'flow',tab,packageNode:pkg,boundPackagePath:packagePath,nodeTargetWorkflowNode:scenario,
     packageInventoryBefore:0,crumbs:navigation_path,
-    stepSession:{account:'worker',connection:conn,nativeSession:conn.Session},request:JSON.stringify({session:'session',intent:'new_draft'}),
+    stepSession:{account:'worker',connection:conn,nativeSession:conn.Session},
+    request:JSON.stringify({session:'session',intent:packagePath?'open_package':'new_draft',packagePath}),
   }]])};
   const variable=(Name,DisplayValue,DataType=5)=>({Name,DisplayName:Name,DataType,DisplayValue,ValueIsNull:DisplayValue===null,OriginType:1});
   const values=portValues ? {
@@ -93,7 +107,7 @@ function fixture({deactivation=false,sourceActive=true,submodels=false,portValue
     'target-port':[variable('areatag','synthetic-west'),variable('Limit','two'),variable('Keep','synthetic-neighbor')],
   };
   const counters={copy:0,paste:0,done:0,save:0,saveAs:0,deactivate:0,dialogChoices:[]};
-  const state=window.state={values,counters,tsv:null};
+  const state=window.state={values,counters,tsv:null,refusals:0};
   const avatar=button(document.body,'MF;cntMain;tlbMainToolbar;btnAvatar','worker',()=>{
     const menu=make(overlay,'div','MF;AppMenuForm').el.dom;
     make(menu,'header','MF;AppMenuForm;p.h;p.t','worker');
@@ -126,25 +140,27 @@ function fixture({deactivation=false,sourceActive=true,submodels=false,portValue
     },
   });
   conn.Session.IsPackageModified=async()=>counters.done>0;
-  const node=(id,guid,active)=> {
-    const n={FGuid:id,FCell:{},FLocked:false,data:{}};
-    const port={FGuid:guid, FType:1,FSubType:3,FStatus:active?1:0,FPortIndex:4,
+  const sameIds=submodels==='nested';
+  const node=(id,guid,status)=> {
+    const n={FGuid:sameIds?'variables':id,FIconCls:'bg-vendor-icon-modelvariables',FCell:{},FLocked:false,data:{}};
+    const port={FGuid:sameIds?'variables-port':guid,FType:1,FSubType:3,FStatus:status,FPortIndex:4,
       FCell:{parent:n.FCell},parent:n,data:{}};
     n.FPorts=[{FCollection:[port]}];
     return n;
   };
-  const [from,to]=[node('from','source-port',sourceActive),node('to','target-port',true)];
+  const [from,to]=[node('from','source-port',sourceStatus),node('to','target-port',targetStatus)];
   const scopes=new Map([[scenario,{model:new ModelForm(),nodes:[from,to]}]]);
   if (submodels) {
-    const parents=['sub-source','sub-target'].map((FGuid,index)=>{
+    const paths=sameIds?['sub-target']:['sub-source','sub-target'];
+    const parents=paths.map(FGuid=>{
       const owner={FGuid,FIconCls:'bg-vendor-icon-modelgeneric',FCell:{},data:{}};
       owner.FEnterLabel={parent:owner,FCell:{parent:owner.FCell}};
       const treeNode={ParentNode:scenario,FGuid,FModelNode:owner.data};
       owner.workflow=Object.assign(new WorkFlowTreeNode(),{ParentNode:treeNode});
-      scopes.set(owner.workflow,{model:new ModelForm(),nodes:[index?to:from]});
+      scopes.set(owner.workflow,{model:new ModelForm(),nodes:[FGuid==='sub-target'?to:from]});
       return owner;
     });
-    scopes.get(scenario).nodes=parents;
+    scopes.get(scenario).nodes=sameIds?[from,...parents]:parents;
   }
   let graphWorkflow=scenario;
   function showGraph() {
@@ -188,16 +204,30 @@ function fixture({deactivation=false,sourceActive=true,submodels=false,portValue
         button(menu.el.dom,'mn;mniConfigurePort','Настроить',()=>{
           overlay.replaceChildren();
           if (!deactivation) return open(port);
-          const dialog=make(overlay,'div','msgbox').el.dom;
-          dialog.className='x-message-box';
-          dialog.textContent='Настройка порта приведет к деактивации узла. Вы действительно хотите начать настраивать порт?';
+          model.FPortContextMenu=null;
+          model.FCurrentPortMenu=null;
+          const dialog=messageBox();
+          make(dialog,'header','msgbox;p.h;p.t','Loginom 7.4.2');
+          make(dialog,'div','msgbox;cnt;cnt;cmp',
+            'Настройка порта приведет к деактивации узла. Вы действительно хотите начать настраивать порт?');
           button(dialog,'msgbox;tlb;yes','Да',()=>counters.deactivate++);
-          button(dialog,'msgbox;tlb;cancel','Нет',()=>overlay.replaceChildren());
+          button(dialog,'msgbox;tlb;no','Да, больше не спрашивать',()=>counters.deactivate++);
+          button(dialog,'msgbox;tlb;cancel','Нет',()=>{
+            state.refusals++;
+            overlay.replaceChildren();
+          });
         });
       };
     }
     if (graphWorkflow!==scenario) button(graph,prefix+';Graph;LeaveSubmodelLabel;Label','Выйти из подмодели',()=>{
+      const ownerTree=graphWorkflow.ParentNode;
       graphWorkflow=scenario;
+      if (sameIds) {
+        surface.replaceChildren();
+        controller.Node.data.node=ownerTree;
+        controller.FController=null;
+        return;
+      }
       showGraph();
     });
   }
@@ -207,7 +237,8 @@ function fixture({deactivation=false,sourceActive=true,submodels=false,portValue
     const base=prefix+';WizrdMCF';
     const root=make(surface,'section',base).el.dom;
     const wiz=base+';VariablesEditValuesWizard;';
-    const rows=structuredClone(values[port.FGuid]).map((data,Index)=>({data:{...data,Index},isModel:true}));
+    const key=port.parent===from?'source-port':'target-port';
+    const rows=structuredClone(values[key]).map((data,Index)=>({data:{...data,Index},isModel:true}));
     let selected=[];
     const store={getData:()=>({items:rows}),getCount:()=>rows.length,isLoading:()=>false,isFiltered:()=>false};
     const selection={select:records=>{selected=records;},getSelection:()=>selected};
@@ -247,8 +278,7 @@ function fixture({deactivation=false,sourceActive=true,submodels=false,portValue
           return;
         }
         const data=conflicts[index];
-        const dialog=make(overlay,'div','msgbox').el.dom;
-        dialog.className='x-message-box';
+        const dialog=messageBox();
         make(dialog,'header','msgbox;p.h;p.t','Конфликт переменных с одинаковыми именами');
         make(dialog,'div','msgbox;cnt;cnt;cmp',
           'Переменная с именем '+data.Name+' уже существует. Всего конфликтов: '+conflicts.length+'. Осталось решить: '+(conflicts.length-index)+'.');
@@ -275,10 +305,16 @@ function fixture({deactivation=false,sourceActive=true,submodels=false,portValue
       };
       display(0);
     });
-    button(root,base+';btnClose','Закрыть',showGraph);
+    button(root,base+';btnClose','Закрыть',()=>{
+      if (!closeConfirmation) return showGraph();
+      const dialog=messageBox();
+      make(dialog,'div','msgbox;cnt;cnt;cmp','Вы действительно хотите закрыть мастер настройки?');
+      button(dialog,'msgbox;tlb;yes','Да',showGraph);
+      button(dialog,'msgbox;tlb;no','Нет',()=>overlay.replaceChildren());
+    });
     button(root,base+';btnDone','Готово',()=>{
       counters.done++;
-      values[port.FGuid]=rows.map(({data:{Index,...value}})=>value);
+      values[key]=rows.map(({data:{Index,...value}})=>value);
       showGraph();
     });
     button(root,base+';btnSave','Сохранить',()=>counters.save++);
@@ -296,7 +332,7 @@ async function browserFixture(t,options={}) {
   const grant=context.grantPermissions.bind(context);
   context.grantPermissions=async (...args)=>{grants.push(args);return grant(...args);};
   const page=await context.newPage();
-  const session=workspace('headless');
+  const session=workspace('headless',options.packagePath);
   if (options.loginomUrl) session.loginomUrl=options.loginomUrl;
   const url=session.loginomUrl;
   await page.route(url,route=>route.fulfill({contentType:'text/html',body:'<body></body>'}));
@@ -310,6 +346,7 @@ async function browserFixture(t,options={}) {
   const read=()=>page.evaluate(()=>({
     ...window.state, wizard:!!document.querySelector('[data-tid="MF;TF-1;WizrdMCF"]'),
     dialog:!!document.querySelector('.x-message-box'),
+    masked:!!document.querySelector('[data-tid="MF"] > .x-mask'),
     inSubmodel:!!document.querySelector('[data-tid="MF;TF-1;Graph;LeaveSubmodelLabel;Label"]'),
   }));
   return {page,context,grants,run,read};
@@ -390,38 +427,74 @@ test('copy without overlap accepts exact variable_names ignoring case',async t=>
   assert.equal(after.counters.save+after.counters.saveAs,0);
 });
 
-for (const options of [{deactivation:true},{sourceActive:false}]) {
-  test('refuses port when '+Object.keys(options)[0]+' prevents editing',async t=>{
-    const f=await browserFixture(t,options);
+test('refuses a port with an unsupported status',async t=>{
+  const f=await browserFixture(t,{sourceStatus:3});
+  const before=await f.read();
+  const result=await f.run({conflict_policy:'replace'});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.deepEqual(f.grants,[]);
+  assert.deepEqual(await f.read(),before);
+});
+
+test('editable variable ports with statuses 0 and 2 can copy without activation',async t=>{
+  const f=await browserFixture(t,{sourceStatus:0,targetStatus:2});
+  const result=await f.run({variable_names:['Added']});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['Added']);
+  const after=await f.read();
+  assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[]});
+  assert.equal(after.wizard||after.dialog,false);
+});
+
+for (const [nestedStatus,reverse] of [[0,false],[2,true]]) {
+  test(`root and submodel variable ports with identical GUIDs can copy (nested status ${nestedStatus})`,async t=>{
+    const f=await browserFixture(t,{submodels:'nested',sourceStatus:0,targetStatus:nestedStatus});
     const before=await f.read();
-    const result=await f.run({conflict_policy:'replace'});
-    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
-    assert.equal(result.effect_possible,false);
-    assert.equal(result.cleanup_complete,true);
-    assert.deepEqual(f.grants,[]);
-    assert.deepEqual(await f.read(),before);
+    const root={node_id:'variables',port_guid:'variables-port'};
+    const nested={...root,submodel_path:['sub-target']};
+    const name=reverse?'Keep':'Added';
+    const result=await f.run({source:reverse?nested:root,target:reverse?root:nested,variable_names:[name]});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(result.output.copied_names,[name]);
+    const after=await f.read();
+    const [from,to]=reverse?['target-port','source-port']:['source-port','target-port'];
+    assert.deepEqual(after.values[from],before.values[from]);
+    assert.deepEqual(after.values[to],[...before.values[to],before.values[from].find(row=>row.Name===name)]);
+    assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[]});
+    assert.equal(after.wizard||after.dialog||after.inSubmodel,false);
   });
 }
 
-async function startDock(t,f,{cli=true,mode='headless'}={}) {
+async function startDock(t,f,{cli=true,mode='headless',packagePath=null}={}) {
   const directory=await mkdtemp(join(tmpdir(),'studio-variables-copy-'));
   t.after(()=>rm(directory,{recursive:true,force:true}));
+  const release=JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
+  const {metadata,loginomUrl}=workspace(mode,packagePath);
+  const resources=packagePath?(await createBundledSkillFixture(t)).resources:undefined;
+  const version=release.actionManifestUri.split('/').at(-2);
+  const prepared=packagePath?{
+    ...metadata.workspacePreparation.state,authenticated:true,target_verified:true,effect_possible:true,operation_id:'prepare',
+    target:JSON.parse(await readFile(new URL(`../../executor/catalog-releases/${version}/manifest.json`,import.meta.url),'utf8')).compatibility,
+  }:null;
   const browser=new Server({name:'studio-fixture',version:'1'},{capabilities:{tools:{}}});
   browser.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[{name:'browser_run_code_unsafe',inputSchema:{type:'object'}}]}));
   browser.setRequestHandler(CallToolRequestSchema,async({params})=>{
-    const value=await Function('return ('+params.arguments.code+')')()(f.page);
+    const {code}=params.arguments;
+    const value=prepared&&code.includes('async function prepareWorkspace')?prepared:await Function('return ('+code+')')()(f.page);
     return {content:[{type:'text',text:JSON.stringify(value)}]};
   });
   const [browserTransport,serverTransport]=InMemoryTransport.createLinkedPair();
   await browser.connect(serverTransport);
   t.after(()=>browser.close());
-  const release=JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
-  const {metadata,loginomUrl}=workspace(mode);
   Object.assign(metadata,{client:'test',clientRevision:'d'.repeat(64),skillRevision:'a'.repeat(64),
     targetIdentity:{loginom_build:'7.4.2'}});
-  Object.assign(metadata.workspacePreparation,{attempted:true,identity:JSON.stringify({intent:'new_draft',operation_id:'prepare'})});
+  Object.assign(metadata.workspacePreparation,{attempted:true,identity:JSON.stringify({
+    intent:packagePath?'open_package':'new_draft',operation_id:'prepare',package_path:packagePath,workflow_ref:null,
+  })});
   const bridge=await createBridge({mode:'executor-replay',resultProfile:'user-v1',bundledCatalog:true,
-    closeSavedPackageOnShutdown:cli,loginomUrl,stateDir:directory,
+    closeSavedPackageOnShutdown:cli,loginomUrl,stateDir:directory,resources,
     actionManifestUri:release.actionManifestUri,actionManifestSha256:release.actionManifestSha256},
   {directory,metadata,artifactStore:await createArtifactStore({directory:join(directory,'inputs')}),save:async()=>{}},
   {browserTransport});
@@ -430,7 +503,58 @@ async function startDock(t,f,{cli=true,mode='headless'}={}) {
   t.after(()=>client.close());
   const [agentTransport,bridgeTransport]=InMemoryTransport.createLinkedPair();
   await Promise.all([bridge.server.connect(bridgeTransport),client.connect(agentTransport)]);
+  if (packagePath) {
+    const reply=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',package_path:packagePath}});
+    assert.equal(metadata.workspaceReady,true,reply.content[0]?.text.slice(0,800));
+  }
   return {bridge,client,directory};
+}
+
+test('refuses the masked deactivation prompt and CLI closes the saved package cleanly',async t=>{
+  const packagePath='/fixtures/Variables.lgp';
+  const f=await browserFixture(t,{deactivation:true,packagePath});
+  const {bridge,client}=await startDock(t,f,{packagePath});
+  const before=await f.read();
+  const reply=await client.callTool({name:toolName,arguments:{...input,conflict_policy:'replace'}});
+  const result=reply.structuredContent;
+  assert.equal(result?.status,'NOT_APPLIED',JSON.stringify(reply));
+  assert.equal(result.error.code,'VARIABLES_COPY_PORT_UNAVAILABLE');
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.deepEqual(f.grants,[]);
+  assert.deepEqual(await f.read(),{...before,refusals:1});
+  const shutdown=await bridge.close();
+  assert.equal(shutdown.package_cleanup.status,'SUCCEEDED',JSON.stringify(shutdown));
+  assert.equal(shutdown.package_cleanup.package_closed,true);
+  assert.equal(shutdown.package_cleanup.logged_out,true);
+  assert.equal((await f.read()).counters.save+(await f.read()).counters.saveAs,0);
+});
+
+for (const [stage,options,refusals] of [
+  ['configure',{deactivation:true},1],
+  ['close',{closeConfirmation:true},0],
+]) {
+  test(`cleans up the owned masked dialog if the ${stage} click reply is lost`,async t=>{
+    const f=await browserFixture(t,options);
+    const before=await f.read();
+    const evaluateHandle=f.page.evaluateHandle.bind(f.page);
+    f.page.evaluateHandle=async(fn,arg)=>{
+      const handle=await evaluateHandle(fn,arg);
+      if (arg?.stage===stage) {
+        const click=handle.click.bind(handle);
+        handle.click=async options=>{
+          await click(options);
+          throw Error('Lost the reply after opening the prompt');
+        };
+      }
+      return handle;
+    };
+    const result=await f.run({conflict_policy:'replace'});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(result.effect_possible,false);
+    assert.deepEqual(await f.read(),{...before,refusals});
+  });
 }
 
 test('large replace fits the full MCP reply and retains every name in the local receipt',async t=>{
@@ -539,7 +663,7 @@ test('copy between variable ports in sibling submodels returns to the original g
   assert.equal(after.inSubmodel||after.wizard||after.dialog,false);
 });
 
-test('accept_observed_state aborts an owned pending conflict and checks the unchanged port',async t=>{
+test('a failed Paste closes the masked conflict and recovery checks the unchanged port',async t=>{
   const f=await browserFixture(t);
   const {client}=await startDock(t,f);
   const before=await f.read();
@@ -558,11 +682,13 @@ test('accept_observed_state aborts an owned pending conflict and checks the unch
   };
   const initial=await client.callTool({name:toolName,arguments:{...input,conflict_policy:'unique'}});
   assert.equal(initial.structuredContent?.status,'AMBIGUOUS',JSON.stringify(initial));
+  assert.equal(initial.structuredContent.cleanup_complete,true);
   assert.equal(await f.page.evaluate(()=>navigator.clipboard.readText()),'');
   await f.page.evaluate(()=>navigator.clipboard.writeText('isolated-check'));
   const pending=JSON.parse((await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'copy'}})).content[0].text).output;
   assert.equal(pending.state,'pending');
-  assert.equal((await f.read()).dialog,true);
+  const interrupted=await f.read();
+  assert.equal(interrupted.wizard||interrupted.dialog||interrupted.masked,false);
   const observed=JSON.parse((await client.callTool({name:'dock_workspace_observe',arguments:{}})).content[0].text);
   assert.equal(observed.status,'SUCCEEDED',JSON.stringify(observed));
   const recovered=JSON.parse((await client.callTool({name:'dock_operation_recover',arguments:{

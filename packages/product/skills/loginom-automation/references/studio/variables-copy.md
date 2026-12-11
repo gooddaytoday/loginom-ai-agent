@@ -1,6 +1,6 @@
 # Copy variables between ports (isolated CLI)
 
-Use `dock_variables_copy` for two distinct active ports with a compatible local variable values editor in the prepared writable package. Pass a fresh `operation_id`, the current `document_id` and `workflow_id`, and the exact `node_id` and `port_guid` from `dock_workspace_observe` for each of `source` and `target`. For a nested submodel, add `submodel_path` to that endpoint with the observed submodel node IDs in order, starting at the prepared scenario. Obtain the port GUID in the graph that owns the port. The tool returns to the prepared scenario.
+Use `dock_variables_copy` for two distinct editable local variable ports in the prepared writable package. Prefer ports on inactive nodes so Studio can open their editors directly. Pass a fresh `operation_id`, the current `document_id` and `workflow_id`, and the exact `node_id` and `port_guid` from `dock_workspace_observe` for each of `source` and `target`. For a nested submodel, add `submodel_path` to that endpoint with the observed submodel node IDs in order, starting at the prepared scenario. Obtain the port GUID in the graph that owns the port. The path distinguishes ports with the same IDs in different graphs. The tool returns to the prepared scenario.
 
 Set `variable_names` to copy only the listed technical names. The tool matches names case-insensitively. Omit the list to use the native selection, or all source rows if the editor has no selection. The native clipboard requires HTTPS or localhost and carries `Name / DataType / Value` TSV. The receipt contains names and status.
 
@@ -13,6 +13,6 @@ The tool reads both inventories before Paste. If any names overlap and the reque
 - `skip` keeps conflicting destination rows and imports the other selected variables.
 - For multiple conflicts `apply_all` defaults to true. Set it to false to confirm the same chosen policy individually.
 
-Inactive or incompatible ports and requests to deactivate a node are refused. The operation works on the open package in memory. Save and Save As require separate user intent.
+If Studio asks to deactivate a node, the tool declines the prompt and refuses the copy. The operation works on the open package in memory. Save and Save As require separate user intent.
 
 For `AMBIGUOUS`, call `dock_operation_inspect` with the original operation ID, then `dock_workspace_observe` and `dock_operation_recover` with `strategy:"accept_observed_state"`, that observation ID, and a fresh recovery ID. Recovery can discard an owned unfinished editor. It reopens the destination for verification. `copy_applied:true` confirms the requested result, including a verified skip. `copy_applied:false` confirms the copy was discarded or never applied. Keep the original operation pending if recovery cannot verify either state.

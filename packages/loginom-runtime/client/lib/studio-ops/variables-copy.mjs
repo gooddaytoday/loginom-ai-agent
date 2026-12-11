@@ -133,7 +133,7 @@ async function copyVariables(page,task,surface) {
     await returnToScenario();
   };
   const unavailable = () => result('NOT_APPLIED','VARIABLES_COPY_PORT_UNAVAILABLE',
-    'Both ports must be active and have a compatible local variables editor. Deactivation requires separate authorization.');
+    'Both ports must be editable local variable ports. Prefer inactive nodes to avoid deactivation.');
   const success = proof => {
     pastePossible=proof.changed===true;
     const output={document_id,workflow_id,copy_applied:proof.applied};
@@ -212,7 +212,9 @@ async function copyVariables(page,task,surface) {
     return success(proof);
   } catch {
     let cleanup=!ownsSurface;
-    if (ownsSurface && (!pastePossible || task.verifyOnly)) {
+    if (ownsSurface) {
+      // The action runtime allows five extra seconds for the browser receipt.
+      if (!task.verifyOnly) task.deadline=Math.min(task.deadline+2000,Date.now()+5000);
       try {
         await close();
         cleanup=true;
@@ -284,7 +286,8 @@ async function variableSurface({task,stage,side,handle,recover,guid}) {
   const graph=model?.FDiagram?.FmxGraph;
   const canvas=exact(prefix+';ModelForm;cmpDiagram').find(el=>el===graph?.container);
   const graphVisible=model instanceof app.ModelForm && canvas && graph?.container===canvas;
-  const blocked=all('.x-mask-msg,.bg-mask-message').some(e=>!e.closest('[data-tid="OpenDialogForm"]'));
+  const masks=all('.x-mask,.x-mask-msg,.bg-mask-message').filter(e=>!e.closest('[data-tid="OpenDialogForm"]'));
+  const blocked=masks.length>0;
   const key=Symbol.for('loginom-dock.variables-copy.v1');
   if (stage==='start') {
     if (!globalThis.isSecureContext || !navigator.clipboard?.readText || !navigator.clipboard?.writeText)
@@ -362,22 +365,31 @@ async function variableSurface({task,stage,side,handle,recover,guid}) {
       && graph.view.getState(select.FCell)?.shape?.node===element && canvas.contains(element),'Submodel selection unavailable');
     return handle?element:'select';
   }
-  const configureDialog=dialog && opening?.configure && !root && graphReady && model.FCurrentPortMenu===opening.port
+  const configureDialog=dialog && opening?.configure && !root && graphReady && opening.model===model
+    && opening.workflow===active && (model.FCurrentPortMenu==null||model.FCurrentPortMenu===opening.port)
     && text(dialog).includes('Настройка порта приведет к деактивации узла. Вы действительно хотите начать настраивать порт?');
   const closeDialog=dialog && opening?.closing && text(dialog).includes('Вы действительно хотите закрыть мастер настройки?');
   const conflictTitle=one(exact('msgbox;p.h;p.t'));
   const conflictDialog=dialog && root && op.paste && opening?.side==='target'
     && conflictTitle && dialog.contains(conflictTitle) && text(conflictTitle)==='Конфликт переменных с одинаковыми именами';
-  if (dialog) need(configureDialog || closeDialog || conflictDialog,'Foreign dialog in variables copy');
+  if (dialog) {
+    need(native(dialog) && (configureDialog || closeDialog || conflictDialog),'Foreign dialog in variables copy');
+    const modalMask=e=>e.classList.contains('x-mask')&&!e.classList.contains('x-mask-msg')&&!text(e)
+      && e.parentElement?.getAttribute('data-tid')==='MF';
+    const graphMask=e=>configureDialog&&e.classList.contains('bg-mask-message')&&!e.matches('.x-mask,.x-mask-msg')
+      && (e.getAttribute('data-tid')===prefix || e===model.FView?.el?.dom) && e.contains(canvas);
+    need(masks.every(e=>modalMask(e)||graphMask(e)),'Foreign mask in variables copy');
+  }
   if (menu) need(opening && graphReady && model.FCurrentPortMenu===opening.port && native(menu)===model.FPortContextMenu,
     'Foreign menu in variables copy');
+  const pendingOpen=opening?.configure&&!opening.wizard&&!opening.refused;
   if (stage==='surface') {
     if (closeDialog) return 'confirm-close';
     if (configureDialog) return 'deactivation';
     if (conflictDialog) return 'conflict';
     if (menu) return 'menu';
     if (root) return 'wizard';
-    return graphReady&&!blocked?'graph':null;
+    return graphReady&&!blocked&&!pendingOpen?'graph':null;
   }
   if (stage==='refuse-deactivation') {
     need(configureDialog,'Original deactivation prompt unavailable');
@@ -392,7 +404,7 @@ async function variableSurface({task,stage,side,handle,recover,guid}) {
   }
   if (stage==='closed'||stage==='closing') {
     if (stage==='closing'&&closeDialog) return 'confirm-close';
-    if (root||menu||dialog||blocked||!graphReady||opening?.configure&&!opening.wizard&&!opening.refused) return null;
+    if (root||menu||dialog||blocked||!graphReady||pendingOpen) return null;
     op.opening=null;
     return 'graph';
   }
@@ -413,8 +425,8 @@ async function variableSurface({task,stage,side,handle,recover,guid}) {
     const nodes=model.FDiagram.FNodes.FCollection;
     const node=one(nodes.filter(n=>n.FGuid===endpoint.node_id));
     const port=node&&one(node.FPorts.flatMap(group=>group.FCollection).filter(p=>p.FGuid===endpoint.port_guid));
-    need(node?.FLocked===false&&port?.data&&port.FStatus===1&&port.FSubType===3&&[0,1].includes(port.FType)
-      &&port.parent===node&&port.FCell?.parent===node.FCell,'Active local variables port required');
+    need(node?.FLocked===false&&port?.data&&[0,1,2].includes(port.FStatus)&&port.FSubType===3&&[0,1].includes(port.FType)
+      &&port.parent===node&&port.FCell?.parent===node.FCell,'Editable local variables port required');
     const old=op.ports[side];
     const other=op.ports[side==='source'?'target':'source'];
     need((!old||old.port===port&&old.node===node&&old.data===port.data&&old.cell===port.FCell)
@@ -442,7 +454,7 @@ async function variableSurface({task,stage,side,handle,recover,guid}) {
     return handle?el:true;
   }
   if (stage==='opened'&&configureDialog) return 'deactivation';
-  if (blocked || !root) return null;
+  if ((stage==='opened'&&dialog) || (blocked&&!dialog) || !root) return null;
   const portTree=active?.ParentNode, nodeTree=portTree?.ParentNode?.ParentNode;
   const index=portTree?.FIndex??portTree?.FCollection?.FItems?.indexOf(portTree);
   need(opening?.configure && active instanceof app.WizardTreeNode && model?.constructor?.name==='WizardModelComponentForm'
