@@ -3,6 +3,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {validateActionParameters} from '../lib/action-catalog.mjs';
+import {makePackageCleanupCode} from '../lib/package-cleanup.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 
 const prefix='MF;TF';
@@ -10,10 +11,12 @@ const diagramTid=prefix+';ModelForm;cmpDiagram';
 const windowTid=prefix+';ModelForm;PreviewWindow';
 const tabTid=prefix+';tab';
 const nodeTid=prefix+';Graph;Filter';
+const packagePath='/analyst/preview.lgp';
 const ref={prefix,tab_tid:tabTid,workflow_id:'workflow',navigation_path:[]};
 const args={operation_id:'preview',document_id:'document',workflow_id:'workflow',node_id:'node',port_kind:'table',port_index:1};
 
-function fixture({kind='table',values=[17],dataType=typeof values[0]==='string'?5:4,treeValues=[42],allowClose=true,startForm=false,hoverTarget,cold=false}={}) {
+function fixture({kind='table',values=[17],dataType=typeof values[0]==='string'?5:4,treeValues=[42],allowClose=true,startForm=false,
+  hoverTarget,cold=false,selectionOverlay=false,untaggedPort=false,portIndex=1}={}) {
   const effects=[];
   const elements=[];
   const components=new Map();
@@ -40,7 +43,7 @@ function fixture({kind='table',values=[17],dataType=typeof values[0]==='string'?
   const tab=element(tabTid),root=element(diagramTid),body=element(nodeTid,root);
   const suffix={table:'Data',variables:'Var',tree:'DataTree'}[kind];
   const svg=element(null,root);
-  const portEl=element(nodeTid+';Output_'+suffix+'-1',svg),otherEl=element(nodeTid+';Output_'+suffix+'-0',svg);
+  const portEl=element(nodeTid+';Output_'+suffix+'-'+portIndex,svg),otherEl=element(nodeTid+';Output_'+suffix+'-'+(1-portIndex),svg);
   const highlight=element(null,svg);
   for(const shape of [portEl,otherEl,highlight])shape.ownerSVGElement=svg;
   const menu=element('mn',null,()=>stage==='menu');
@@ -55,8 +58,10 @@ function fixture({kind='table',values=[17],dataType=typeof values[0]==='string'?
   const node={FGuid:'node',data:{Status:4},FRunning:false,FStatus:0,FIconCls:'bg-vendor-icon-filter',FCell:{el:body}};
   const output=(el,index)=>({FGuid:'port'+index,FType:1,FSubType:{table:1,variables:3,tree:5}[kind],FPortIndex:index,parent:node,
     FCell:{el,parent:node.FCell},data:{Socket:{Status:3}}});
-  const other=output(otherEl,0),port=output(portEl,1);
+  const other=output(otherEl,1-portIndex),port=output(portEl,portIndex);
   node.FPorts=[{FCollection:[other,port]}];
+  const nativeTids=new Map([other,port].map(p=>[p.FCell,p.FCell.el.getAttribute('data-tid')]));
+  if(untaggedPort)portEl.removeAttribute('data-tid');
   const graph={container:root,getCellAt:()=>hit===otherEl?other.FCell:port.FCell,
     view:{getState:cell=>({shape:{node:cell.el}})}};
 
@@ -99,21 +104,35 @@ function fixture({kind='table',values=[17],dataType=typeof values[0]==='string'?
   port.data.get_Output=async()=>proxy('output',{QueryInterface:async()=>sourceTree});
   const form={FCurrentPreviewNode:node,FCurrentPreviewPort:port,FFormCache:{data,varForm},FView:{el:{dom:view}}};
   const manager={get FPreviewVisible(){return preview();},FPreviewWindow:{FView:{el:{dom:window}}},FPreviewForm:cold?null:form};
-  const model=Object.assign(new (class ModelForm {})(),{FDiagram:{FmxGraph:graph,FNodes:{FCollection:[node]}},
+  const model=Object.assign(new (class ModelForm {})(),{FDiagram:{FmxGraph:graph,FNodes:{FCollection:[node]},TestIdentifier:{GetId:cell=>nativeTids.get(cell)}},
     FPreviewManager:cold?null:manager,FPortContextMenu:{el:{dom:menu}},FCurrentPortMenu:port});
   components.set(menu.id,model.FPortContextMenu);
-  const packageNode={},workflow={ParentNode:packageNode},session={};
+  let packageOpen=true,loggedOut=false;
+  const packageNode={PackageFileName:packagePath,ReadOnly:false,Package:{},HasRunningNodes:()=>false};
+  const workflow={ParentNode:packageNode},session={IsPackageModified:async()=>false};
   const connection={Connected:true,UserName:'analyst',Session:session};
   const receipt={phase:'verified',workflowId:ref.workflow_id,tab,packageNode,stepWorkflowNode:workflow,
     request:JSON.stringify({session:'session'}),stepSession:{account:'analyst',connection,nativeSession:session}};
   const card={Controller:{Node:{data:{node:workflow}},FController:model}};
-  const main={Items:{Workspace:{getActiveTab:()=>card}},FMapTree:{FServerConnection:connection}};
-  const document={querySelectorAll:query,get activeElement(){return stage==='form'?formGrid:null;},elementFromPoint:()=>stage==='preview'?firstCell:hit};
+  const main={Items:{Workspace:{getActiveTab:()=>card}},FMapTree:{FServerConnection:connection,HasRunningNodes:()=>false,
+    PackageNodes:{get Count(){return Number(packageOpen);},Items:()=>packageNode},
+    ClosePackage:async (target,suppressEvents,processAfterCall)=>{
+      assert.equal(target,packageNode);
+      assert.equal(target.ReadOnly,false);
+      assert.deepEqual([suppressEvents,processAfterCall],[false,true]);
+      effects.push('close package');
+      packageOpen=false;
+      stage='graph';
+      return true;
+    }}};
+  const document={querySelectorAll:query,contains:el=>el===tab&&packageOpen,
+    get activeElement(){return stage==='form'?formGrid:null;},elementFromPoint:()=>stage==='preview'?firstCell:hit};
   const location={origin:'https://example.test',pathname:'/'};
   const context=vm.createContext({document,location,Ext:{getCmp:id=>components.get(id)},innerWidth:100,innerHeight:100,TextEncoder,
     bg:{app:{Version:'7.4.2',ModelForm:model.constructor,Application:{FInstance:{FMainForm:main}}},
-      IBGDataTree:{__riid:101},select:value=>value,selectAsync:async value=>callback=>{callback(value);}},
-    __loginomDockPreparationV1:{document,id:'document',receipts:new Map([['prep',receipt]])}});
+      IBGDataTree:{__riid:101},select:value=>value,selectAsync:async value=>callback=>{callback(value);}}});
+  const BrowserMap=vm.runInContext('Map',context);
+  context.__loginomDockPreparationV1={document,id:'document',receipts:new BrowserMap([['prep',receipt]])};
   let elapsed=0;
   const page={evaluate:(fn,input)=>vm.runInContext('('+fn.toString()+')',context)(input),
     mouse:{move:async()=>{
@@ -132,13 +151,28 @@ function fixture({kind='table',values=[17],dataType=typeof values[0]==='string'?
       if(key==='Alt+1')stage='preview';
       else assert.equal(key,'Alt+ArrowUp');
       effects.push(key);
-    }},waitForTimeout:async()=>{elapsed+=10000;}};
+    }},waitForTimeout:async()=>{elapsed+=10000;},
+    async waitForFunction(fn,input){
+      for(let attempt=0;attempt<5;attempt++)if(await this.evaluate(fn,input))return;
+      assert.fail('Expected package close readback');
+    },
+    locator(selector){
+      return {locator:()=>({waitFor:async()=>assert.equal(loggedOut,true)}),
+        waitFor:async({state})=>{assert.equal(state,'detached');assert.equal(document.contains(tab),false);},
+        innerText:async()=>connection.UserName,isVisible:async()=>!loggedOut,
+        click:async()=>{
+          if(selector.includes('btnAvatar'))return;
+          assert.match(selector,/MF;AppMenuForm;btnLogOut/);
+          effects.push('logout');
+          loggedOut=true;
+        }};
+    }};
   vm.runInContext('Date',context).now=()=>Date.now()+elapsed;
-  hit=portEl;
+  hit=selectionOverlay?highlight:portEl;
   const workspace={loginomUrl:'https://example.test/',metadata:{workspaceReady:true,sessionId:'session',workflowRef:ref,
     workspacePreparation:{operation_id:'prep',state:{status:'READY',document_id:'document',workflow_ref:ref,
       loginom_account:'analyst',target:{loginom_build:'7.4.2'}}}}};
-  return {effects,resources,node,port,workspace,page};
+  return {effects,resources,node,port,workspace,page,nativeTids};
 }
 
 async function run(f,request=args) {
@@ -160,6 +194,36 @@ test('reads the second active table output of a manually executed node and close
   assert.equal(result.output.ports[0].sample[0][0].value,'17');
   assert.equal(result.output.completeness,'complete');
   assert.deepEqual(f.effects,['hover','contextmenu','preview','close']);
+});
+
+test('reads an active port under the mxGraph selection overlay before hover',async()=>{
+  const f=fixture({selectionOverlay:true});
+  const result=await run(f);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.equal(result.output.ports[0].sample[0][0].value,'17');
+  assert.deepEqual(f.effects,['hover','contextmenu','preview','close']);
+});
+
+test('reads the requested active output when its drawing lost data-tid before hover',async t=>{
+  for(const [label,request,steps] of [
+    ['table grid',{port_index:0},[]],
+    ['first row',{view:'first_row',port_index:0},['select first row','form']],
+    ['second Filter output',{port_index:1},[]],
+    ['variables',{port_kind:'variables',port_index:0},[]],
+    ['tree',{port_kind:'tree',port_index:0},[]],
+  ])await t.test(label,async()=>{
+    const f=fixture({kind:request.port_kind,portIndex:request.port_index,untaggedPort:true,selectionOverlay:true});
+    const result=await run(f,{...args,...request});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+    const [port]=result.output.ports;
+    assert.equal(port.port_guid,'port'+request.port_index);
+    assert.equal(port.port_kind,request.port_kind??'table');
+    assert.equal(port.sample_complete,true);
+    if(port.port_kind==='table')assert.equal(port.sample[0][0].value,'17');
+    if(port.port_kind==='variables')assert.equal(port.variable_count,2);
+    if(port.port_kind==='tree')assert.equal(port.tree.node_count,2);
+    assert.deepEqual(f.effects,['hover','contextmenu','preview',...steps,'close']);
+  });
 });
 
 test('reads the first Quick Preview of a fresh session with AsVariant-only table data',async t=>{
@@ -207,7 +271,31 @@ test('refuses the context click when hover moves the hit to another graph port',
   const result=await run(f);
   assert.equal(result.status,'NOT_APPLIED');
   assert.equal(result.error.code,'SCENARIO_PREVIEW_UNAVAILABLE');
+  assert.match(result.error.message,/\[port\/graph_cell_mismatch\]$/);
   assert.deepEqual(f.effects,['hover']);
+});
+
+test('refuses ambiguous native IDs for a lost SVG tag before any gesture',async()=>{
+  const f=fixture({untaggedPort:true});
+  const other=f.node.FPorts[0].FCollection[0];
+  other.FCell.el.removeAttribute('data-tid');
+  f.nativeTids.set(other.FCell,f.nativeTids.get(f.port.FCell));
+  const result=await run(f);
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.error.code,'SCENARIO_PREVIEW_UNAVAILABLE');
+  assert.match(result.error.message,/\[ready\/port_tid_ambiguous\]$/);
+  assert.deepEqual(f.effects,[]);
+});
+
+test('reports the current stage without exposing an upstream exception',async()=>{
+  const f=fixture();
+  f.page.evaluate=async()=>{throw Error('SCENARIO_PORT_INACTIVE private upstream data');};
+  const result=await run(f);
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.error.code,'SCENARIO_PREVIEW_UNAVAILABLE');
+  assert.match(result.error.message,/\[ready\/unexpected_error\]$/);
+  assert.doesNotMatch(result.error.message,/private upstream data/);
+  assert.deepEqual(f.effects,[]);
 });
 
 test('first-row form returns just the selected record, and an empty table returns no record',async()=>{
@@ -273,13 +361,35 @@ test('table grid and first-row form flag potentially truncated AsVariant text',a
 });
 
 test('explicit pin leaves the same preview docked and never dispatches close',async()=>{
-  const f=fixture();
+  const f=fixture({selectionOverlay:true,untaggedPort:true});
   const result=await run(f,{...args,pin:true});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
   assert.equal(result.output.pinned,true);
   assert.equal(result.output.package_saved,false);
   assert.equal(result.output.execution_started,false);
+  const next=await run(f,{...args,operation_id:'next-preview'});
+  assert.equal(next.status,'NOT_APPLIED');
+  assert.equal(next.error.code,'SCENARIO_PREVIEW_UNAVAILABLE');
+  assert.match(next.error.message,/\[ready\/preview_already_open\]$/);
   assert.deepEqual(f.effects,['hover','contextmenu','preview','pin']);
+});
+
+test('CLI cleanup closes a writable package without Save after a pinned or temporary preview',async t=>{
+  for(const pin of [true,false])await t.test('pin='+pin,async()=>{
+    const f=fixture({selectionOverlay:true,untaggedPort:true});
+    const result=await run(f,{...args,pin});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+    assert.equal(result.output.package_saved,false);
+    assert.equal(result.output.execution_started,false);
+    const code=makePackageCleanupCode({sessionId:'session',documentId:'document',account:'analyst',packagePath,
+      loginomUrl:f.workspace.loginomUrl,loginomBuild:'7.4.2',tabTid,cliDiscard:'no_mutations'});
+    const cleanup=await vm.runInThisContext(code)(f.page);
+    assert.equal(cleanup.status,'SUCCEEDED',JSON.stringify(cleanup));
+    assert.equal(cleanup.package_closed,true);
+    assert.equal(cleanup.packages_after,0);
+    assert.equal(cleanup.unsaved_changes_discarded,false);
+    assert.deepEqual(f.effects,['hover','contextmenu','preview',pin?'pin':'close','close package','logout']);
+  });
 });
 
 test('variable preview preserves typed zero and explicit NULL',async()=>{
