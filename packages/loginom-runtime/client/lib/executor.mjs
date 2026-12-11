@@ -1653,14 +1653,18 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     if (initial.status !== 'NOT_APPLIED') return initial;
     const graph = await resolve('workflow.graph', {}, { stable: false });
     const viewportState = await graph.evaluate(element => ({ scrollLeft: element.scrollLeft, scrollTop: element.scrollTop }));
-    restoreViewport = () => graph.evaluate((element, state) => { element.scrollLeft = state.scrollLeft; element.scrollTop = state.scrollTop; }, viewportState);
+    const restoreStart = () => graph.evaluate((element, state) => { element.scrollLeft = state.scrollLeft; element.scrollTop = state.scrollTop; }, viewportState);
+    // A scrolled drag ends at its target: keep that view, as an unscrolled link
+    // keeps both ends visible. The source view would hide the target (e.g.
+    // under the palette) from the following node steps.
+    restoreViewport = task.node_target_context?.drag_scroll ? null : restoreStart;
     const { source_node: sourceNode, target_node: targetNode, source_port: sourcePort, target_port: targetPort } = task.parameters;
     for (let attempt = 0; attempt <= task.action.retry_budget; attempt++) {
       // Any partial port/link mutation stops retries, even a single unlinked port.
       const prior = await reconcileLink(before, { stage: 'before_drag', attempt: attempt + 1 });
       if (prior.status !== 'NOT_APPLIED') return prior;
       // A scrolled attempt left the source off the canvas; start again from it.
-      if (attempt > 0 && task.node_target_context?.drag_scroll) await restoreViewport();
+      if (attempt > 0 && task.node_target_context?.drag_scroll) await restoreStart();
       const freshSource = await resolve(portSymbol('output', sourcePort), portBindings(sourceNode, sourcePort));
       // A planned drag scroll reaches the target only while the drag is held;
       // the stable in-viewport check then runs on the scrolled target.

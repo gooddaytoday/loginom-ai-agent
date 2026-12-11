@@ -24,12 +24,16 @@ const manifest = JSON.parse(await readFile(join(resources, "resource-manifest.js
 const layout = process.env.LONG_LINK_LAYOUT ?? "right"
 assert.ok(["right", "left", "down"].includes(layout), "LONG_LINK_LAYOUT: right, left or down")
 const axis = layout === "down" ? "y" : "x"
+// LONG_LINK_TARGET: export (default) or join (right/down layouts only).
+const joinTarget = process.env.LONG_LINK_TARGET === "join"
+assert.ok(!joinTarget || layout !== "left", "LONG_LINK_TARGET=join supports right and down layouts")
 // At 1280x800 the canvas is about 950x694px: beyond these model distances the
 // pair cannot share it at 38.55%. Raise for wider headed windows.
 const reach = Number(process.env.LONG_LINK_REACH ?? (axis === "y" ? 2000 : 2700))
 const headless = process.env.LONG_LINK_HEADED !== "1"
 const directory = await mkdtemp(join(tmpdir(), "loginom-long-link-"))
 const csv = "Item,Qty\nA,5\nA,10\nB,25\n"
+const stock = "Item,Amount\nA,1\nB,2\n"
 const chat = `long-link-${layout}-${randomUUID()}`
 const packagePath = `/${login.username}/${chat}.lgp`
 console.log(`Private acceptance evidence: ${directory}`)
@@ -92,31 +96,44 @@ const outcome = await (async () => {
     const files = await inputStore(join(directory, "inputs")).admit(
       chat,
       "original-attachment",
-      [{ name: "sales.csv", data: Buffer.from(csv).toString("base64") }],
+      [
+        { name: "sales.csv", data: Buffer.from(csv).toString("base64") },
+        // The Join's right input needs non-key names distinct from the left.
+        ...(joinTarget ? [{ name: "stock.csv", data: Buffer.from(stock).toString("base64") }] : []),
+      ],
       `/${login.username}`,
     )
     await child.request("admit", { userMessage: "original-attachment", files })
     const prepared = await call("dock_prepare", { intent: "new_draft", operation_id: "prepare" })
     assert.equal(prepared.prepared, true)
-    const artifact = prepared.input_artifacts[0]
-    let delivery = await call("dock_artifact_deliver", {
-      operation_id: "deliver",
-      artifact_id: artifact.artifact_id,
-      upload_grant_id: artifact.upload.grant_id,
-      budget_ms: 120000,
-    })
-    while (delivery.state === "running") {
-      await new Promise((done) => setTimeout(done, 250))
-      delivery = await call("dock_artifact_delivery_status", { operation_id: "deliver" })
+    const sources = new Map<string, { artifact: string; upload: string }>()
+    for (const [index, artifact] of prepared.input_artifacts.entries()) {
+      const operation = `deliver-${index}`
+      let delivery = await call("dock_artifact_deliver", {
+        operation_id: operation,
+        artifact_id: artifact.artifact_id,
+        upload_grant_id: artifact.upload.grant_id,
+        budget_ms: 120000,
+      })
+      while (delivery.state === "running") {
+        await new Promise((done) => setTimeout(done, 250))
+        delivery = await call("dock_artifact_delivery_status", { operation_id: operation })
+      }
+      assert.equal(delivery.status, "SUCCEEDED", JSON.stringify(delivery))
+      // Artifact names carry a digest prefix before the original file name.
+      sources.set(artifact.name.endsWith("stock.csv") ? "stock.csv" : "sales.csv", {
+        artifact: artifact.artifact_id,
+        upload: delivery.output.upload_operation_id,
+      })
     }
-    assert.equal(delivery.status, "SUCCEEDED", JSON.stringify(delivery))
     const identity = {
       contract_revision: "1.0.0",
       document_id: prepared.workspace.document_id,
       workflow_ref: { workflow_id: prepared.workspace.workflow_ref.workflow_id },
     }
     await call("dock_action_describe", { node_types: ["imports.text", "exports.text"], modes: ["delimited"] })
-    const importAt = (label: string, position: { x: number; y: number }) =>
+    if (joinTarget) await call("dock_action_describe", { node_types: ["transform.join_data"], modes: ["left"] })
+    const importAt = (label: string, position: { x: number; y: number }, file = "sales.csv") =>
       placed(
         {
           ...identity,
@@ -124,10 +141,16 @@ const outcome = await (async () => {
           target: { kind: "new", type: "imports.text", label },
           inputs: [],
           mode: "delimited",
-          finish: "done",
+          // Join preflight reads its executed sources' outputs.
+          finish: joinTarget ? "execute" : "done",
           parameters: {
-            source: { artifact_id: artifact.artifact_id, upload_operation_id: delivery.output.upload_operation_id },
-            settings: { columns: [{ name: "Item", type: "string" }, { name: "Qty", type: "integer" }] },
+            source: { artifact_id: sources.get(file)!.artifact, upload_operation_id: sources.get(file)!.upload },
+            settings: {
+              columns: [
+                { name: "Item", type: "string" },
+                { name: file === "stock.csv" ? "Amount" : "Qty", type: "integer" },
+              ],
+            },
           },
         },
         position,
@@ -154,21 +177,48 @@ const outcome = await (async () => {
       pad = await importAt(`Pad ${pads.length}`, axis === "y" ? { x: 400, y: 6000 } : { x: 6000, y: 400 })
       pads.push(pad.position)
     }
-    // right/down: the far Export is fed by the last pad, then by Origin.
+    const far = axis === "y" ? { x: 64, y: 6000 } : { x: 6000, y: 160 }
+    const right = joinTarget ? await importAt("Right", axis === "y" ? { x: 576, y: 6000 } : { x: 6000, y: 576 }, "stock.csv") : null
+    // Owner chat D7a9ad: a left Join whose input 0 is rewired to a far source.
+    const joinOptions = { keys: [{ left: "Item", right: "Item" }], case_sensitive: true, include_joined_keys: false }
+    const joined = joinTarget
+      ? await placed(
+          {
+            ...identity,
+            operation_id: "join",
+            target: { kind: "new", type: "transform.join_data", label: "Join" },
+            inputs: [
+              { source: pad.node, output: 0, input: 0 },
+              { source: right!.node, output: 0, input: 1 },
+            ],
+            mode: "left",
+            finish: "done",
+            parameters: joinOptions,
+          },
+          far,
+        )
+      : null
+    // right/down: the far Export (or Join) is fed by the last pad, then by Origin.
     // left: the near Export is fed by Near, then by the last (far) pad.
-    const exported = left ?? (await exportAt(pad.node, axis === "y" ? { x: 64, y: 6000 } : { x: 6000, y: 160 }))
+    const exported = joined ?? left ?? (await exportAt(pad.node, far))
     const replacement = layout === "left" ? pad.node : origin.node
     const relinked = await node({
       ...identity,
       operation_id: "relink",
-      target: { kind: "existing", type: "exports.text", ref: exported.node },
       inputs: [{ source: replacement, output: 0, input: 0, replace_existing: true }],
-      mode: "delimited",
       finish: "execute",
-      parameters: { destination: `/${login.username}/${chat}.csv`, delimiter: "," },
+      ...(joinTarget
+        ? { target: { kind: "existing", type: "transform.join_data", ref: exported.node }, mode: "left", parameters: joinOptions, read: { ports: [0] } }
+        : {
+            target: { kind: "existing", type: "exports.text", ref: exported.node },
+            mode: "delimited",
+            parameters: { destination: `/${login.username}/${chat}.csv`, delimiter: "," },
+          }),
     })
     assert.equal(relinked.status, "SUCCEEDED", JSON.stringify(relinked))
-    assert.equal(relinked.output?.file_artifacts?.[0]?.bytes, Buffer.byteLength(csv))
+    // A left join of Origin (A,A,B) with stock (A,B) on Item yields three rows.
+    if (joinTarget) assert.equal(relinked.output?.ports?.[0]?.row_count, 3, JSON.stringify(relinked.output?.ports))
+    else assert.equal(relinked.output?.file_artifacts?.[0]?.bytes, Buffer.byteLength(csv))
     const saved = await call("dock_action_run", {
       action_key: "package.save_checkpoint",
       operation_id: "save",

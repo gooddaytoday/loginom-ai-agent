@@ -244,6 +244,8 @@ for(const planned of [true,false])test('held link drag scrolls to an offscreen t
  assert.ok(page.edges.includes('Источник|Output_Data-0|Приёмник|Input_Data-0'));
  const scrolled=result.trace.find(e=>e.event==='port_drag_scrolled');
  assert.deepEqual(scrolled.delta,{x:500,y:0});assert.ok(scrolled.target_point.x<page.viewportSize().width);
- assert.deepEqual([page.graph.scrollLeft,page.graph.scrollTop],[12,15]);
+ // The source view (12,15) is not restored: the native post-drop view at the
+ // target stays for the following node steps.
+ assert.deepEqual([page.graph.scrollLeft,page.graph.scrollTop],[77,88]);
  assert.equal(page.drops,1);assert.equal(page.down,false);
 });

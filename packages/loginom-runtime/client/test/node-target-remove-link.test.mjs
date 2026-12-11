@@ -4,12 +4,12 @@ import vm from 'node:vm';
 import {createNodeTargetBrowserAdapter} from '../lib/node-target-browser.mjs';
 import {verifyNodeTargetEffect} from '../lib/node-target.mjs';
 
-function fixture({budget=180000,bend=true,duplicate=false,wrongSelection=false,contextLost=false,inputPort=0,outputPort=0,bindingsFault=null,selectionChange=null,selectionGuidChanged=false,service=false,selectionMasks=0,maskSelectionChanged=false}={}) {
-  const start=Date.now();let clock=start,clicked=0,deleted=0,contextChecks=0,masked=0;
+function fixture({budget=180000,bend=true,duplicate=false,wrongSelection=false,contextLost=false,inputPort=0,outputPort=0,bindingsFault=null,selectionChange=null,selectionGuidChanged=false,service=false,selectionMasks=0,maskSelectionChanged=false,miss=null}={}) {
+  const start=Date.now();let clock=start,clicked=0,deleted=0,contextChecks=0,masked=0,hitTests=0,reveals=0;
   const request={document_id:'doc',workflow_ref:{workflow_id:'wf',prefix:'MF;TF-1'}};
   const edge={source:'source',output:0,target:'target',input:0};
   const graph={complete:true,document_id:'doc',workflow_ref:request.workflow_ref,dom_epoch:1,interaction_ready:true,
-    nodes:['source','target'].map(id=>({ref:{document_id:'doc',workflow_id:'wf',node_id:id},label:id,dom_epoch:1})),links:[edge],foreign_links:[]};
+    nodes:['source','target'].map(id=>({ref:{document_id:'doc',workflow_id:'wf',node_id:id},label:id,dom_epoch:1,...(miss?{position:{x:64,y:64}}:{})})),links:[edge],foreign_links:[]};
   const tid=service?'MF;TF-1;Graph;source|Output_Connection-0|target|Input_Connection-0':'MF;TF-1;Graph;source|Output_Data-'+outputPort+'|target|Input_Data-'+inputPort;
   if(service){
     Object.assign(edge,{tid,output:'connection:0',input:'connection:0'});
@@ -42,7 +42,14 @@ function fixture({budget=180000,bend=true,duplicate=false,wrongSelection=false,c
       count:async()=>selector.includes(';Graph;source|')&&!selector.includes(tid)?0:selector.includes('TargetBend')&&duplicate?2:1,
       isVisible:async()=>selector.includes('TargetBend')?bend:true,
       isEnabled:async()=>true,
-      evaluate:async()=>({x:100,y:100}),
+      evaluate:async()=>{
+        // Native canvas viewport for link navigation: both ports already fit.
+        if(selector.includes(';ModelForm;cmpDiagram')){reveals++;return {x:324,y:100,width:950,height:694,viewportWidth:1280,viewportHeight:800,scale:1,
+          translate:{x:0,y:0},scroll:{x:0,y:0},node_bounds:{x:400,y:200,width:100,height:100}};}
+        if(selector.includes(tid)&&!selector.includes('TargetBend')&&miss&&(++hitTests===1||miss==='always'))
+          throw Error('Owned link has no reachable curve point');
+        return {x:100,y:100};
+      },
       waitFor:async()=>{},
       textContent:async()=> 'Удалить выделенную связь?',
       click:async()=>{if(selector.includes('msgbox;tlb;yes')){deleted++;graph.links=[];if(service){graph.foreign_links=[];graph.rest_connection_links=[];}}},
@@ -52,7 +59,7 @@ function fixture({budget=180000,bend=true,duplicate=false,wrongSelection=false,c
   };
   class Clock extends Date {static now(){return clock;}}
   const adapter=createNodeTargetBrowserAdapter({origin:'http://example.test',build:'7.4.2',execute:code=>vm.runInNewContext('('+code+')',{Date:Clock})(page)});
-  return {adapter,request,edge,graph,page,start,deadline:start+budget,stats:()=>({clicked,deleted,contextChecks,masked,elapsed:clock-start})};
+  return {adapter,request,edge,graph,page,start,deadline:start+budget,stats:()=>({clicked,deleted,contextChecks,masked,reveals,elapsed:clock-start})};
 }
 async function run(options) {
   const f=fixture(options);const before=await f.adapter.observe(f.request,f.deadline);
@@ -88,6 +95,15 @@ test('visible bend cannot authorize deleting another selected object',async()=>{
 test('unique selected owned link deletes once and passes full graph verification',async()=>{
   const f=await run({});assert.equal(f.receipt.status,'SUCCEEDED');assert.equal(f.receipt.cleanup_complete,true);
   assert.equal(f.stats().clicked,1);assert.equal(f.stats().deleted,1);assert.ok(verifyNodeTargetEffect(f.effect,f.graph));
+});
+// Live Mac lab: a drag-scroll probe left the replaced link off the view.
+test('a link out of view is revealed once, then deleted with one click',async()=>{
+  const f=await run({miss:'once'});assert.equal(f.receipt.status,'SUCCEEDED',f.receipt.error);
+  assert.ok(f.stats().reveals>0);assert.equal(f.stats().clicked,1);assert.equal(f.stats().deleted,1);assert.ok(verifyNodeTargetEffect(f.effect,f.graph));
+});
+test('a link that stays unreachable after navigation is refused before any click',async()=>{
+  const f=await run({miss:'always'});assert.equal(f.receipt.status,'NOT_APPLIED',f.receipt.error);assert.equal(f.receipt.effect_possible,false);
+  assert.match(f.receipt.error,/no reachable curve point/);assert.ok(f.stats().reveals>0);assert.equal(f.stats().clicked,0);assert.equal(f.stats().deleted,0);
 });
 test('D31 native removal resolves the typed service edge rather than tabular port 0',async()=>{
   const f=await run({service:true});assert.equal(f.receipt.status,'SUCCEEDED',f.receipt.error);
