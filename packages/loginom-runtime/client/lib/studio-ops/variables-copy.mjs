@@ -55,18 +55,23 @@ export const variablesCopyOp = {
 async function copyVariables(page,task,surface) {
   const {document_id,workflow_id,conflict_policy} = task.parameters;
   let ownsSurface=false, clipboardUsed=false, pastePossible=false, conflictingNames=[];
+  let failureStage='start';
   const result = (status,code,message,output={},cleanup=status!=='AMBIGUOUS') => ({
     action_key:task.actionKey,action_revision:'1',operation_id:task.operationId,status,
     phase:status==='SUCCEEDED'?'verified':status==='NOT_APPLIED'?'preconditions':'verification',
     effect_possible:pastePossible,cleanup_complete:cleanup,trace:[],output,error:code?{code,message}:null,
   });
-  const inspect = (stage,extra={}) => page.evaluate(surface,{task,stage,...extra});
+  const inspect = (stage,extra={}) => {
+    failureStage=stage;
+    return page.evaluate(surface,{task,stage,...extra});
+  };
   const remaining = () => {
     const ms=task.deadline-Date.now();
     if (ms<=0) throw Error('Variable copy deadline');
     return ms;
   };
   const wait = async (stage,extra={}) => {
+    failureStage=stage;
     for (;;) {
       remaining();
       const value=await inspect(stage,extra);
@@ -75,6 +80,7 @@ async function copyVariables(page,task,surface) {
     }
   };
   const click = async (stage,extra={}) => {
+    failureStage=stage;
     const handle=await page.evaluateHandle(surface,{task,stage,handle:true,...extra});
     try {
       const element=handle.asElement();
@@ -114,7 +120,7 @@ async function copyVariables(page,task,surface) {
     await wait('grid');
     return true;
   };
-  const close = async () => {
+  const close = async (emergency=false) => {
     if (await wait('arrive')==='parent-card') {
       await click('parent-scenario');
       await wait('arrive');
@@ -125,15 +131,15 @@ async function copyVariables(page,task,surface) {
     if (state==='confirm-close') await click('confirm-close');
     if (state==='menu') await inspect('hide-menu');
     if (state==='wizard'||state==='conflict') {
-      await wait('opened');
-      await click('close');
+      if (!emergency) await wait('opened');
+      await click('close',{emergency});
       if (await wait('closing')==='confirm-close') await click('confirm-close');
     }
     await wait('closed');
     await returnToScenario();
   };
-  const unavailable = () => result('NOT_APPLIED','VARIABLES_COPY_PORT_UNAVAILABLE',
-    'Both ports must be editable local variable ports. Prefer inactive nodes to avoid deactivation.');
+  const unavailable = (diagnostic='') => result('NOT_APPLIED','VARIABLES_COPY_PORT_UNAVAILABLE',
+    'Both ports must be editable local variable ports. Prefer inactive nodes to avoid deactivation.'+diagnostic);
   const success = proof => {
     pastePossible=proof.changed===true;
     const output={document_id,workflow_id,copy_applied:proof.applied};
@@ -181,6 +187,7 @@ async function copyVariables(page,task,surface) {
         {conflicting_names:conflictingNames});
     }
 
+    failureStage='clipboard-permission';
     await page.context().grantPermissions(['clipboard-read','clipboard-write'],{origin:task.origin});
     clipboardUsed=true;
     await inspect('clear-clipboard');
@@ -210,18 +217,21 @@ async function copyVariables(page,task,surface) {
     const proof=await inspect('readback');
     await close();
     return success(proof);
-  } catch {
+  } catch (error) {
+    const reason=error?.message==='Variable copy deadline'||error?.name==='TimeoutError'?'DEADLINE'
+      :error?.message==='Owned variable control unavailable'?'CONTROL_UNAVAILABLE':'STAGE_FAILED';
+    const diagnostic=' (stage='+failureStage+' reason='+reason+')';
     let cleanup=!ownsSurface;
     if (ownsSurface) {
       // The action runtime allows five extra seconds for the browser receipt.
       if (!task.verifyOnly) task.deadline=Math.min(task.deadline+2000,Date.now()+5000);
       try {
-        await close();
+        await close(true);
         cleanup=true;
       } catch {}
     }
-    if (!pastePossible && cleanup && !task.verifyOnly) return unavailable();
-    return result('AMBIGUOUS',task.uncertainCode,task.inspectInstruction,{},cleanup);
+    if (!pastePossible && cleanup && !task.verifyOnly) return unavailable(diagnostic);
+    return result('AMBIGUOUS',task.uncertainCode,task.inspectInstruction+diagnostic,{},cleanup);
   } finally {
     if (clipboardUsed) {
       try { await inspect('clear-clipboard'); } catch {}
@@ -230,10 +240,11 @@ async function copyVariables(page,task,surface) {
 }
 
 // Values, row records and browser object identities stay inside the document.
-async function variableSurface({task,stage,side,handle,recover,guid}) {
+async function variableSurface({task,stage,side,handle,recover,guid,emergency}) {
   const {request:binding,parameters} = task;
   const {prefix,tab_tid} = binding.workflow_ref;
   const base=prefix+';WizrdMCF';
+  const editor=base+';VariablesEditValuesWizard;';
   const need=(condition,message)=>{if (!condition) throw Error(message);};
   const prep=globalThis.__loginomDockPreparationV1, app=globalThis.bg?.app;
   const prepare=prep?.receipts?.get(task.sourceOperation), owner=prepare?.stepSession;
@@ -286,7 +297,14 @@ async function variableSurface({task,stage,side,handle,recover,guid}) {
   const graph=model?.FDiagram?.FmxGraph;
   const canvas=exact(prefix+';ModelForm;cmpDiagram').find(el=>el===graph?.container);
   const graphVisible=model instanceof app.ModelForm && canvas && graph?.container===canvas;
-  const masks=all('.x-mask,.x-mask-msg,.bg-mask-message').filter(e=>!e.closest('[data-tid="OpenDialogForm"]'));
+  const blockers=all('.x-mask,.x-mask-msg,.bg-mask-message').filter(e=>!e.closest('[data-tid="OpenDialogForm"]'));
+  const deleteColumns=exact(editor+'colTargetDelete');
+  const deleteColumn=deleteColumns.length===1 && deleteColumns[0];
+  // Ext masks the disabled delete column even while the wizard is idle.
+  const masks=blockers.filter(e=>!(root && model?.FView?.el?.dom===root && deleteColumn
+    && root.contains(deleteColumn) && e.parentElement===deleteColumn && native(deleteColumn)?.disabled===true
+    && e.classList.contains('x-mask') && !e.matches('.x-mask-msg,.bg-mask-message,[role="dialog"]') && !text(e)
+    && blockers.filter(mask=>mask.parentElement===deleteColumn).length===1));
   const blocked=masks.length>0;
   const key=Symbol.for('loginom-dock.variables-copy.v1');
   if (stage==='start') {
@@ -439,12 +457,18 @@ async function variableSurface({task,stage,side,handle,recover,guid}) {
       &&(port.FPortIndex===undefined||port.FPortIndex===Number(match[2]))
       &&visible(dom)&&canvas.contains(dom)&&one(exact(tid).filter(e=>canvas.contains(e)))===dom,'Unbound variable port');
     const box=dom.getBoundingClientRect(), bounds=canvas.getBoundingClientRect();
-    const x=box.x+box.width/2,y=box.y+box.height/2,hit=document.elementFromPoint(x,y);
-    need((hit===dom||dom.contains(hit))&&graph.getCellAt(x-bounds.x+canvas.scrollLeft,y-bounds.y+canvas.scrollTop)===port.FCell,
-      'Variable port has no native hit point');
+    let point;
+    for (const dy of [.5,.25,.75]) for (const dx of [.5,.25,.75]) {
+      if (point) break;
+      const x=box.x+box.width*dx,y=box.y+box.height*dy,hit=document.elementFromPoint(x,y);
+      const sameSvg=dom.ownerSVGElement && hit?.ownerSVGElement===dom.ownerSVGElement && canvas.contains(hit);
+      if ((hit===dom||dom.contains(hit)||sameSvg)
+        && graph.getCellAt(x-bounds.x+canvas.scrollLeft,y-bounds.y+canvas.scrollTop)===port.FCell) point={x,y};
+    }
+    need(point,'Variable port has no native hit point');
     op.ports[side]??={port,node,data:port.data,cell:port.FCell};
     op.opening={...op.ports[side],side,index:Number(match[2]),model,workflow:active};
-    return {x,y};
+    return point;
   }
   if (stage==='port-menu'||stage==='configure') {
     if (!menu && stage==='port-menu') return null;
@@ -454,21 +478,23 @@ async function variableSurface({task,stage,side,handle,recover,guid}) {
     return handle?el:true;
   }
   if (stage==='opened'&&configureDialog) return 'deactivation';
-  if ((stage==='opened'&&dialog) || (blocked&&!dialog) || !root) return null;
-  const portTree=active?.ParentNode, nodeTree=portTree?.ParentNode?.ParentNode;
-  const index=portTree?.FIndex??portTree?.FCollection?.FItems?.indexOf(portTree);
+  const emergencyClose=stage==='close'&&emergency===true;
+  if ((stage==='opened'&&dialog) || (blocked&&!dialog&&!emergencyClose) || !root) return null;
+  const portTree=active?.ParentNode, group=portTree?.ParentNode, nodeTree=group?.ParentNode;
+  const itemsInGroup=group?.FSubNodes?.FItems??portTree?.FCollection?.FItems;
+  const index=portTree?.FIndex??(Array.isArray(itemsInGroup)?itemsInGroup.indexOf(portTree):-1);
   need(opening?.configure && active instanceof app.WizardTreeNode && model?.constructor?.name==='WizardModelComponentForm'
     && model.FView?.el?.dom===root && (model.FModelSocket||model.FModelEnginePort) && !model.FModelNode
     && nodeTree?.ParentNode===opening.workflow && nodeTree.FGuid===opening.node.FGuid && nodeTree.FModelNode===opening.node.data
-    && portTree.FModelNodePort===opening.data && index===opening.index
+    && portTree.FModelNodePort===opening.data && (emergencyClose || index===opening.index)
     && (!opening.wizard||opening.wizard===model),'Opened variable editor owner differs');
   opening.wizard=model;
-  const editor=base+';VariablesEditValuesWizard;';
   if (stage==='opened') return 'wizard';
   if (stage==='close') {
     need(!dialog,'Variables Close is blocked');
+    const el=control(root,base+';btnClose');
     opening.closing=true;
-    return control(root,base+';btnClose');
+    return el;
   }
   if (stage==='abort-conflict') {
     need(conflictDialog,'Owned variable conflict unavailable');

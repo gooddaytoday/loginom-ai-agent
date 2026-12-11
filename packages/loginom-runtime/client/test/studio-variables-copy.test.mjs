@@ -40,7 +40,8 @@ test('clipboard tool admission requires both isolated CLI configuration and head
   assert.equal(op.prepare(input,{studioWorkspace:workspace('headless')}).browserTask.origin,'https://studio.example');
 });
 
-function fixture({deactivation=false,closeConfirmation=false,sourceStatus=1,targetStatus=1,submodels=false,portValues,workflow,packagePath=null}) {
+function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false,sourceStatus=1,targetStatus=1,
+  submodels=false,portValues,workflow,packagePath=null,loadingWizard=false,svgOverlay=false}) {
   const {prefix,tab_tid,navigation_path}=workflow, tab=document.createElement('button');
   tab.className='x-tab-active';
   tab.dataset.tid=tab_tid;
@@ -193,9 +194,26 @@ function fixture({deactivation=false,closeConfirmation=false,sourceStatus=1,targ
         continue;
       }
       const port=n.FPorts[0].FCollection[0];
-      const element=button(graph,tid+';Output_Var-4','Variables',()=>{});
+      let element,gestureTarget;
+      if (svgOverlay) {
+        const svgChild=(parent,tag,attributes)=>{
+          const el=parent.appendChild(document.createElementNS('http://www.w3.org/2000/svg',tag));
+          for (const [key,value] of Object.entries(attributes)) el.setAttribute(key,value);
+          return el;
+        };
+        const svg=svgChild(graph,'svg',{width:48,height:24});
+        element=svgChild(svg,'rect',{width:48,height:24,'data-tid':tid+';Output_Var-4'});
+        svgChild(svg,'rect',{width:48,height:24,fill:'gray'});
+        // The centre is covered by HTML, while off-centre points hit the sibling SVG overlay.
+        const centre=svgChild(svg,'foreignObject',{x:20,y:8,width:8,height:8});
+        centre.appendChild(document.createElement('div')).style.height='8px';
+        gestureTarget=svg;
+      } else {
+        element=button(graph,tid+';Output_Var-4','Variables',()=>{});
+        gestureTarget=element;
+      }
       states.set(port.FCell,{shape:{node:element}});
-      element.oncontextmenu=event=>{
+      gestureTarget.oncontextmenu=event=>{
         event.preventDefault();
         model.FCurrentPortMenu=port;
         const menu=make(overlay,'div','mn','',{hide:()=>overlay.replaceChildren()});
@@ -243,8 +261,16 @@ function fixture({deactivation=false,closeConfirmation=false,sourceStatus=1,targ
     const store={getData:()=>({items:rows}),getCount:()=>rows.length,isLoading:()=>false,isFiltered:()=>false};
     const selection={select:records=>{selected=records;},getSelection:()=>selected};
     make(root,'div',wiz+'grdTargetColumns','Variables',{getStore:()=>store,getSelectionModel:()=>selection});
+    const deleteColumn=make(root,'div',wiz+'colTargetDelete','',{disabled:true,$className:'Ext.grid.column.Action'});
+    const deleteMask=deleteColumn.el.dom.appendChild(document.createElement('div'));
+    deleteMask.className='x-mask';
+    deleteMask.style.height='1px';
+    const loadingMask=loadingWizard?make(root,'div',wiz+'loading','Loading').el.dom:null;
+    if (loadingMask) loadingMask.className='x-mask-msg';
     const nodeTree={ParentNode:graphWorkflow,FGuid:port.parent.FGuid,FModelNode:port.parent.data};
-    const portTree={FModelNodePort:port.data,FIndex:4,ParentNode:{ParentNode:nodeTree}};
+    const group={ParentNode:nodeTree};
+    const portTree={FModelNodePort:port.data,FIndex:lazyPortIndex?null:4,ParentNode:group};
+    if (lazyPortIndex) group.FSubNodes={FItems:[{},{},{},{},portTree]};
     controller.Node.data.node=Object.assign(new WizardTreeNode(),{ParentNode:portTree});
     controller.FController=Object.assign(new WizardModelComponentForm(),{FView:{el:{dom:root}},FModelSocket:{}});
     button(root,wiz+'btnCopy','Копировать',async()=>{
@@ -306,6 +332,7 @@ function fixture({deactivation=false,closeConfirmation=false,sourceStatus=1,targ
       display(0);
     });
     button(root,base+';btnClose','Закрыть',()=>{
+      loadingMask?.remove();
       if (!closeConfirmation) return showGraph();
       const dialog=messageBox();
       make(dialog,'div','msgbox;cnt;cnt;cmp','Вы действительно хотите закрыть мастер настройки?');
@@ -353,16 +380,23 @@ async function browserFixture(t,options={}) {
 }
 
 test('overlapping names without a policy refuse before clipboard access or writes',async t=>{
-  const f=await browserFixture(t);
+  const packagePath='/fixtures/Variables.lgp';
+  const f=await browserFixture(t,{packagePath});
+  const {bridge,client}=await startDock(t,f,{packagePath});
   const before=await f.read();
-  const result=await f.run();
-  assert.equal(result.status,'NOT_APPLIED');
+  const {structuredContent:result}=await client.callTool({name:toolName,arguments:input});
+  assert.equal(result?.status,'NOT_APPLIED',JSON.stringify({result,wizard:(await f.read()).wizard}));
+  assert.equal(result.error.code,'VARIABLES_COPY_CONFLICT');
   assert.equal(result.cleanup_complete,true);
   assert.equal(result.effect_possible,false);
   assert.deepEqual(result.output.conflicting_names,['AreaTag','Limit']);
   assert.match(result.error.message,/unique.*replace.*skip/);
   assert.deepEqual(f.grants,[]);
   assert.deepEqual(await f.read(),before);
+  const shutdown=await bridge.close();
+  assert.equal(shutdown.package_cleanup.status,'SUCCEEDED',JSON.stringify(shutdown));
+  assert.equal(shutdown.package_cleanup.package_closed,true);
+  assert.equal(shutdown.package_cleanup.logged_out,true);
 });
 
 test('ordinary HTTP refuses before a port gesture or clipboard permission',async t=>{
@@ -387,10 +421,15 @@ for (const [policy,applyAll,choices,expected] of [
   ['unique',true,[['unique',true]],[['areatag','synthetic-west'],['Limit','two'],['Keep','synthetic-neighbor'],['AreaTag2','synthetic-east'],['Limit2',11],['Added','synthetic-new']]],
 ]) {
   test('native variable copy with '+policy,async t=>{
-    const f=await browserFixture(t);
+    const packagePath='/fixtures/Variables.lgp';
+    const f=await browserFixture(t,{packagePath});
+    const {bridge,client}=await startDock(t,f,{packagePath});
     const before=await f.read();
-    const result=await f.run({conflict_policy:policy,...(applyAll===undefined?{}:{apply_all:applyAll})});
-    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    const {structuredContent:result}=await client.callTool({name:toolName,arguments:{
+      ...input,conflict_policy:policy,...(applyAll===undefined?{}:{apply_all:applyAll}),
+    }});
+    assert.equal(result?.status,'SUCCEEDED',JSON.stringify({result,wizard:(await f.read()).wizard}));
+    assert.equal(result.cleanup_complete,true);
     assert.deepEqual(result.output.conflicting_names,['AreaTag','Limit']);
     const after=await f.read();
     assert.deepEqual(after.values['source-port'],before.values['source-port']);
@@ -401,6 +440,13 @@ for (const [policy,applyAll,choices,expected] of [
     assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:choices});
     assert.equal(after.wizard||after.dialog,false);
     assert.equal(JSON.stringify(result).includes('synthetic-'),false);
+    assert.equal(await f.page.evaluate(()=>navigator.clipboard.readText()),'');
+    const shutdown=await bridge.close();
+    assert.equal(shutdown.package_cleanup.status,'SUCCEEDED',JSON.stringify(shutdown));
+    assert.equal(shutdown.package_cleanup.package_closed,true);
+    assert.equal(shutdown.package_cleanup.logged_out,true);
+    assert.equal(shutdown.clipboard_leases_retained,0);
+    assert.equal((await f.read()).counters.save+(await f.read()).counters.saveAs,0);
   });
 }
 
@@ -446,6 +492,23 @@ test('editable variable ports with statuses 0 and 2 can copy without activation'
   const after=await f.read();
   assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[]});
   assert.equal(after.wizard||after.dialog,false);
+});
+
+test('a variable wizard with a lazy port index binds to its slot in the parent collection',async t=>{
+  const f=await browserFixture(t,{lazyPortIndex:true});
+  const result=await f.run({variable_names:['Added']});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['Added']);
+  assert.equal(result.cleanup_complete,true);
+  assert.equal((await f.read()).wizard,false);
+});
+
+test('a sibling SVG overlay permits an off-centre hit on the same variable cell',async t=>{
+  const f=await browserFixture(t,{svgOverlay:true});
+  const result=await f.run({variable_names:['Added']});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['Added']);
+  assert.equal((await f.read()).wizard,false);
 });
 
 for (const [nestedStatus,reverse] of [[0,false],[2,true]]) {
@@ -559,6 +622,32 @@ for (const [stage,options,refusals] of [
     assert.deepEqual(await f.read(),{...before,refusals});
   });
 }
+
+test('emergency Close discards the masked wizard and reports only a safe failure tag',async t=>{
+  const packagePath='/fixtures/Variables.lgp';
+  const f=await browserFixture(t,{packagePath,loadingWizard:true,closeConfirmation:true});
+  const {bridge,client}=await startDock(t,f,{packagePath});
+  const rawError='AreaTag synthetic-west /fixtures/Variables.lgp';
+  const evaluate=f.page.evaluate.bind(f.page);
+  f.page.evaluate=async(fn,arg)=>{
+    const value=await evaluate(fn,arg);
+    if (arg?.stage==='opened' && value===null) throw Error(rawError);
+    return value;
+  };
+  const before=await f.read();
+  const {structuredContent:result}=await client.callTool({name:toolName,arguments:{...input,conflict_policy:'replace'}});
+  assert.equal(result?.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.match(result.error.message,/stage=opened reason=STAGE_FAILED/);
+  assert.doesNotMatch(JSON.stringify(result),/AreaTag|synthetic-west|Variables\.lgp/);
+  assert.deepEqual(f.grants,[]);
+  assert.deepEqual(await f.read(),before);
+  const shutdown=await bridge.close();
+  assert.equal(shutdown.package_cleanup.status,'SUCCEEDED',JSON.stringify(shutdown));
+  assert.equal(shutdown.package_cleanup.package_closed,true);
+  assert.equal(shutdown.package_cleanup.logged_out,true);
+});
 
 test('large replace fits the full MCP reply and retains every name in the local receipt',async t=>{
   const names=Array.from({length:128},(_,i)=>'V'+String(i).padStart(127,'0'));
@@ -686,6 +775,7 @@ test('a failed Paste closes the masked conflict and recovery checks the unchange
   const initial=await client.callTool({name:toolName,arguments:{...input,conflict_policy:'unique'}});
   assert.equal(initial.structuredContent?.status,'AMBIGUOUS',JSON.stringify(initial));
   assert.equal(initial.structuredContent.cleanup_complete,true);
+  assert.match(initial.structuredContent.error.message,/stage=paste reason=STAGE_FAILED/);
   assert.equal(await f.page.evaluate(()=>navigator.clipboard.readText()),'');
   await f.page.evaluate(()=>navigator.clipboard.writeText('isolated-check'));
   const pending=JSON.parse((await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'copy'}})).content[0].text).output;
