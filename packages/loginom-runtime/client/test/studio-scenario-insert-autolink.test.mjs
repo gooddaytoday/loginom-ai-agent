@@ -1,0 +1,428 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {runInNewContext} from 'node:vm';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {Server} from '@modelcontextprotocol/sdk/server/index.js';
+import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
+import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
+import {createArtifactStore} from '../lib/artifacts.mjs';
+import {createBridge} from '../lib/bridge.mjs';
+import {createBundledSkillFixture} from './support/bundled-skill-fixture.mjs';
+import {createActionRuntime} from '../lib/executor.mjs';
+import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+
+test('SCN-27 exposes an explicit Alt drop through the Studio registry', () => {
+  const operation = findStudioOp('dock_scenario_insert_autolink');
+  assert.ok(operation?.enabled({userProfile:true}), 'Studio cannot add a node with explicit autolinking');
+  assert.ok(operation.tool.description.length <= 500);
+  assert.ok(Buffer.byteLength(JSON.stringify(operation.tool.inputSchema)) <= 20_000);
+  assert.equal(typeof operation.verifyCode, 'function');
+});
+
+const op=findStudioOp('dock_scenario_insert_autolink');
+const origin='https://studio.example';
+const workflowRef={workflow_id:'workflow',prefix:'MF;TF',tab_tid:'tab',navigation_path:[]};
+const base={operation_id:'edit',document_id:'document',workflow_id:'workflow',
+  node_type:'transform.calculator',position:{x:256,y:96}};
+const insert={...base,mode:'insert',link_guid:'direct'};
+const paletteTid='MF;TF;ModelForm;colVendors_Компоненты>Трансформация>Калькулятор;TreeText';
+
+function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, failDownstream=false, lostReply=false}={}) {
+  let now=Date.now();
+  const clock={now:()=>now};
+  const gestures=[];
+  const point={x:0,y:0};
+  const rect=(x,y,width,height)=>({x,y,width,height,right:x+width,bottom:y+height});
+  const contains=(r,{x,y})=>x>=r.x && x<r.right && y>=r.y && y<r.bottom;
+  const element=(tid,getBoundingClientRect,parent)=>({
+    isConnected:true,tid,parent,getBoundingClientRect,getAttribute:key=>key==='data-tid'?tid:null,
+    contains(child){return child===this || !!child && this.contains(child.parent);},
+    matches:()=>false,closest(selector){
+      return selector==='[data-tid='+JSON.stringify(parent?.tid)+']' ? parent : null;
+    },
+  });
+  const canvas='MF;TF;ModelForm;cmpDiagram';
+  const root=element(canvas,()=>rect(0,0,350,240));
+  root.scrollLeft=16;
+  root.scrollTop=0;
+  const tab=element('tab',()=>rect(10,0,100,20));
+  tab.classList={contains:cls=>cls==='x-tab-active'};
+  const palette=element(paletteTid,()=>rect(400,60,130,16));
+  const toolbar=element('MF;TF;ModelForm;tlbModel',()=>rect(0,244,300,30));
+  const remove=element('MF;TF;ModelForm;btnRemoveSelected',()=>rect(30,248,20,20),toolbar);
+  const dialog=element('dialog',()=>rect(30,32,220,150));
+  const message=element('msgbox;cnt;cnt;cmp',()=>rect(60,40,120,18),dialog);
+  message.textContent='Удалить выделенную связь?';
+  message.closest=selector=>selector.includes('.x-window')?dialog:null;
+  const yes=element('msgbox;tlb;yes',()=>rect(62,70,30,30),dialog);
+  const no=element('msgbox;tlb;no',()=>rect(94,70,30,30),dialog);
+  let popup=false, selection=[], alt=false, held=null, pointerCell=null;
+  const drawings=new Map();
+  const project=(x,y)=>({x:(x+view.translate.x)*view.scale-root.scrollLeft,y:(y+view.translate.y)*view.scale-root.scrollTop});
+  const view={scale:1,translate:{x:0,y:0}, getState:cell=>({shape:{node:drawings.get(cell)}}),
+    setScale(scale){this.scale=scale;},
+    scaleAndTranslate(scale,x,y){this.scale=scale;this.translate={x,y};}};
+  const handler={marker:{},reset(){this.first=null;this.previous=null;}};
+  const delegation={FMouseDown:false};
+  const graph={container:root,view,connectionHandler:handler,getSelectionCells:()=>selection,
+    getCellAt:(x,y)=>hitTest({x:x-root.scrollLeft,y:y-root.scrollTop})?.cell??null};
+  const allNodes=[], allLinks=[];
+  const addNode=(id,icon,x,y,input=true,output=true)=>{
+    const g={x,y,width:56,height:56};
+    const node={FGuid:id,FIconCls:'bg-vendor-icon-'+icon,FCell:{geometry:g},FPorts:[], GetNodeName:async()=>id};
+    const body=element(id,()=>{const p=project(x,y);return rect(p.x,p.y,56*view.scale,56*view.scale);},root);
+    body.cell=node.FCell;
+    drawings.set(node.FCell,body);
+    for (const [direction,exists] of [input,output].entries()) if (exists) {
+      const cell={id:id+'-'+direction,parent:node.FCell,edges:[]};
+      const port={FGuid:cell.id,FCell:cell,FType:direction,FSubType:1,parent:node};
+      // Model hover redraws the ports without retaining a data-tid.
+      const svg=element(null,()=>{const p=project(x+direction*56-4,y+12);return rect(p.x,p.y,8*view.scale,12*view.scale);},root);
+      svg.cell=cell;
+      drawings.set(cell,svg);
+      node.FPorts.push({FCollection:[port]});
+    }
+    allNodes.push(node);
+    return node;
+  };
+  const port=(node,direction)=>node.FPorts.flatMap(group=>group.FCollection).find(port=>port.FType===direction);
+  const addLink=(id,from,to)=>{
+    const cell={edge:true,source:from.FCell,target:to.FCell};
+    const mid=()=>{const a=drawings.get(from.FCell).getBoundingClientRect(), b=drawings.get(to.FCell).getBoundingClientRect();
+      return {x:(a.x+a.width/2+b.x+b.width/2)/2,y:(a.y+b.y)/2+5};};
+    const edge=element(id,()=>{const p=mid();return rect(p.x-3,p.y-3,6,6);},root);
+    Object.assign(edge,{cell,querySelectorAll:()=>[],getTotalLength:()=>1,getPointAtLength:mid,getScreenCTM:()=>({})});
+    drawings.set(cell,edge);
+    from.FCell.edges.push(cell);
+    to.FCell.edges.push(cell);
+    allLinks.push({FGuid:id,FCell:cell,FSourcePort:from,FTargetPort:to});
+  };
+  const sorting=addNode('sorting','sorting',96,96);
+  const filter=addNode('filter','filterdata',560,96);
+  if (direct) addLink('direct',port(sorting,1),port(filter,0));
+  for (let i=2;i<nodes;i++) addNode('filler-'+i,'sorting',800+i*70,650);
+  if (links>allLinks.length) {
+    const filler=allNodes.length>2?allNodes.at(-1):addNode('filler','sorting',800,650);
+    for (let i=allLinks.length;i<links;i++) addLink('link-'+i,port(filler,1),port(filler,0));
+  }
+  const linkPorts=()=>allNodes.flatMap(node=>node.FPorts.flatMap(group=>group.FCollection));
+  const hitTest=p=>{
+    const candidates=[...(popup?[yes,no,message,dialog]:[]),remove,palette,
+      ...linkPorts().map(port=>drawings.get(port.FCell)),...allNodes.map(node=>drawings.get(node.FCell)),
+      ...allLinks.map(link=>drawings.get(link.FCell)),root];
+    return candidates.find(e=>(e.parent!==root || contains(root.getBoundingClientRect(),p)) && contains(e.getBoundingClientRect(),p))??null;
+  };
+  remove.click=()=>{assert.equal(selection.length,1);gestures.push('remove');popup=true;};
+  yes.click=()=>{
+    gestures.push('confirm');
+    const [cell]=selection;
+    for (const terminal of [cell.source,cell.target]) terminal.edges.splice(terminal.edges.indexOf(cell),1);
+    allLinks.splice(allLinks.findIndex(link=>link.FCell===cell),1);
+    popup=false;
+  };
+  no.click=()=>{gestures.push('cancel');popup=false;};
+
+  class ModelForm {}
+  const model=new ModelForm();
+  model.FDiagram={FmxGraph:graph,FNodes:{FCollection:allNodes},FLinks:{FCollection:allLinks},
+    FHandlers:{FConnectionHandler:{FDelegationHandler:delegation}},FValidatedConnectionsCache:{FCache:{}}};
+  const workflow={}, connection={Connected:true,UserName:'worker',Session:{}};
+  const card={Controller:{FController:model,Node:{data:{node:workflow}}}};
+  const document={querySelectorAll(query){
+    if (query.startsWith('[data-tid^=')) return [];
+    if (!query.startsWith('[data-tid=')) return popup?[dialog]:[];
+    const tid=JSON.parse(query.slice(10,-1));
+    return [tab,root,palette,remove,...(popup?[message,yes,no]:[])].filter(el=>el.tid===tid);
+  },elementFromPoint:(x,y)=>hitTest({x,y})};
+  const receipt={phase:'verified', workflowId:'workflow',tab,request:JSON.stringify({session:'session'}),
+    stepWorkflowNode:workflow,packageNode:{ReadOnly:false},stepSession:{account:'worker',connection,nativeSession:connection.Session}};
+  const prep={id:'document',document,receipts:new Map([['open',receipt]])};
+  const main={Items:{Workspace:{getActiveTab:()=>card}},FMapTree:{FServerConnection:connection}};
+  const pageEnv={Date:clock,setTimeout,clearTimeout,document,location:{origin,pathname:'/app/'},innerWidth:600,innerHeight:300,
+    DOMPoint:class {constructor(x,y){this.x=x;this.y=y;}matrixTransform(){return this;}},
+    getComputedStyle:()=>({visibility:'visible'}),window:{addEventListener(){},removeEventListener(){}},
+    bg:{app:{Version:'7.4.2',ModelForm,Application:{FInstance:{FMainForm:main}}}},
+    __loginomDockPreparationV1:prep};
+  const page={
+    evaluate:async (fn,args)=>{
+      if (args?.command==='restore' && restoreFailures>0) {
+        restoreFailures--;
+        throw Error('viewport restore interrupted');
+      }
+      return runInNewContext('('+fn+')',pageEnv)(structuredClone(args));
+    },
+    waitForTimeout:async ms=>{now+=ms;},
+    keyboard:{
+      down:async key=>{assert.equal(key,'Alt');alt=true;gestures.push('Alt down');},
+      up:async key=>{assert.equal(key,'Alt');alt=false;gestures.push('Alt up');},
+    },
+    mouse:{
+      move:async (x,y)=>{
+        Object.assign(point,{x,y});
+        pointerCell=hitTest(point)?.cell;
+        if (held===palette) model.FDraggingOverGraph=contains(root.getBoundingClientRect(),point);
+        if (held?.edges && handler.first && pointerCell?.edges && pointerCell!==held) {
+          const value=!(failDownstream && held.id==='new-1');
+          model.FDiagram.FValidatedConnectionsCache.FCache[held.id]={[pointerCell.id]:value};
+          handler.marker.validState={cell:pointerCell};
+        }
+      },
+      down:async ()=>{
+        const hit=hitTest(point);
+        held=hit===palette?palette:hit?.cell;
+        if (held===palette) {
+          model.FCreateDraggedNodeStarted=true;
+        } else {
+          assert.ok(held?.edges,'pressed exact port');
+          graph.isMouseDown=delegation.FMouseDown=true;
+          handler.previous={cell:held};
+          handler.first={};
+        }
+      },
+      up:async ()=>{
+        if (held===palette && model.FDraggingOverGraph) {
+          gestures.push(alt?'drop with Alt':'drop with autolinking');
+          const x=Math.round(((point.x+root.scrollLeft)/view.scale-view.translate.x)/8)*8;
+          const y=Math.round(((point.y+root.scrollTop)/view.scale-view.translate.y)/8)*8;
+          const created=addNode('new','calcdata',x,y);
+          if (!alt) addLink('auto',port(sorting,1),port(created,0));
+        } else if (handler.first && handler.marker.validState) {
+          const from=linkPorts().find(port=>port.FCell===held);
+          const to=linkPorts().find(port=>port.FCell===pointerCell);
+          gestures.push('link '+from.parent.FGuid+' to '+to.parent.FGuid);
+          addLink('rewire-'+gestures.length,from,to);
+        }
+        model.FCreateDraggedNodeStarted=model.FDraggingOverGraph=graph.isMouseDown=delegation.FMouseDown=false;
+        handler.reset();
+        held=null;
+      },
+      click:async (x,y)=>{selection=[hitTest({x,y}).cell];gestures.push('select direct');},
+    },
+  };
+  const metadata={workspaceReady:true,sessionId:'session',workflowRef,workspacePreparation:{operation_id:'open',
+    state:{status:'READY',document_id:'document',workflow_ref:workflowRef,loginom_account:'worker',
+      package_ref:{read_only:false},target:{loginom_build:'7.4.2'}}}};
+  const observation={action_key:'workspace.observe',action_revision:'1',operation_id:'read-ui',phase:'observed',
+    status:'SUCCEEDED',effect_possible:false,error:null,trace:[],output:{origin,loginom_build:'7.4.2',authenticated:true,
+      workflow_ref:workflowRef,ui:{elements:[]}}};
+  let lose=lostReply;
+  const execute=async code=>{
+    if (code.includes('function workspaceUiCapability(')) return observation;
+    const value=structuredClone(await runInNewContext(code,{Date:clock})(page));
+    if (lose && code.includes('function browserReceipt(') && !code.includes('"receipt_read":true')) {
+      lose=false;
+      throw Error('MCP reply lost');
+    }
+    return value;
+  };
+  const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},now:clock.now,execute,
+    studioWorkspace:{metadata,loginomUrl:origin+'/app/'}});
+  return {runtime,metadata,execute,gestures,links:()=>allLinks.map(l=>[l.FSourcePort.parent.FGuid,l.FTargetPort.parent.FGuid]),
+    viewport:()=>[view.scale,view.translate.x,view.translate.y,root.scrollLeft,root.scrollTop]};
+}
+
+test('SCN-04 inserts the node and removes only the original direct link',async ()=>{
+  const f=studio({links:2});
+  const result=await f.runtime.runStudioOp(op,insert);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.requested_state_verified,true);
+  assert.equal(result.output.direct_link_present,false);
+  assert.deepEqual(result.output.missing_link_guids,['direct']);
+  assert.deepEqual(f.links(),[['filler','filler'],['sorting','new'],['new','filter']]);
+  assert.deepEqual(await f.runtime.runStudioOp(op,insert),result);
+  assert.deepEqual(f.gestures,['Alt down','drop with Alt','Alt up','link sorting to new','select direct','remove','confirm','link new to filter']);
+  assert.deepEqual(f.viewport(),[1,0,0,16,0]);
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+});
+
+for (const autolink of [true,false]) test('SCN-27 verifies '+(autolink?'one native autolink':'zero links with Alt'),async ()=>{
+  const f=studio({direct:false});
+  const result=await f.runtime.runStudioOp(op,{...base,mode:'add',autolink,...(autolink?{source_node_id:'sorting'}:{})});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.package_saved,false);
+  assert.deepEqual(f.links(),autolink?[['sorting','new']]:[]);
+  assert.deepEqual(f.gestures,autolink?['drop with autolinking']:['Alt down','drop with Alt','Alt up']);
+});
+
+test('SCN-04 can address the unique table edge by endpoints',async ()=>{
+  const f=studio();
+  const result=await f.runtime.runStudioOp(op,{...base,mode:'insert',source_node_id:'sorting',target_node_id:'filter',
+    output_port:0,input_port:0});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(f.links(),[['sorting','new'],['new','filter']]);
+});
+
+for (const [label,options,request,code] of [
+  ['node limit',{nodes:200},insert,'SCENARIO_GRAPH_LIMIT'],
+  ['net link limit',{links:400},insert,'SCENARIO_GRAPH_LIMIT'],
+  ['autolink limit',{direct:false,links:400},{...base,mode:'add',autolink:true,source_node_id:'sorting'},'SCENARIO_GRAPH_LIMIT'],
+  ['missing link',{direct:false},insert,'SCENARIO_DIRECT_TABLE_LINK_REQUIRED'],
+  ['occupied position',{}, {...insert,position:{x:96,y:96}},'SCENARIO_POSITION_OCCUPIED'],
+  ['outside autolink zone',{direct:false},{...base,mode:'add',autolink:true,source_node_id:'sorting',position:{x:312,y:96}},
+    'SCENARIO_AUTOLINK_ZONE_REQUIRED'],
+]) test('preflight refuses '+label+' before any gesture',async ()=>{
+  const f=studio(options);
+  const linksBefore=f.links();
+  const result=await f.runtime.runStudioOp(op,request);
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,code);
+  assert.deepEqual(f.gestures,[]);
+  assert.deepEqual(f.links(),linksBefore);
+  assert.deepEqual(f.viewport(),[1,0,0,16,0]);
+});
+
+test('preflight refuses an insert node without a table input',async ()=>{
+  const f=studio();
+  await assert.rejects(f.runtime.runStudioOp(op,{...insert,node_type:'imports.text'}),/required table ports/);
+  assert.deepEqual(f.gestures,[]);
+});
+
+test('Alt permits adding a node at 400 existing links',async ()=>{
+  const f=studio({links:400});
+  const result=await f.runtime.runStudioOp(op,{...base,mode:'add',autolink:false});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(f.links().length,400);
+  assert.deepEqual(f.gestures,['Alt down','drop with Alt','Alt up']);
+});
+
+async function recover(f,operationId) {
+  const inspected=await f.runtime.inspect({operationId});
+  assert.equal(inspected.output.state,'pending');
+  assert.deepEqual(inspected.output.recovery_options,['accept_observed_state']);
+  const observation=await f.runtime.observe({});
+  return f.runtime.recover(operationId,{strategy:'accept_observed_state',recoveryOperationId:'reconcile',
+    observationId:observation.output.observation_id});
+}
+
+test('recovery retries viewport restoration and releases the pending operation without repeating a mutation',async ()=>{
+  const f=studio({restoreFailures:1});
+  const result=await f.runtime.runStudioOp(op,insert);
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.error.code,'SCENARIO_VIEWPORT_UNCONFIRMED');
+  assert.equal(result.output.requested_state_verified,true);
+  assert.equal(result.output.viewport_restored,false);
+  assert.notDeepEqual(f.viewport(),[1,0,0,16,0]);
+  const gestures=f.gestures.slice();
+  const recovered=await recover(f,insert.operation_id);
+  assert.equal(recovered.status,'SUCCEEDED',JSON.stringify(recovered));
+  assert.equal(recovered.output.requested_state_verified,true);
+  assert.equal(recovered.output.viewport_restored,true);
+  assert.deepEqual(f.viewport(),[1,0,0,16,0]);
+  assert.deepEqual(f.gestures,gestures);
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+});
+
+test('a rejected downstream gesture reports the actual partial splice and can be acknowledged',async ()=>{
+  const f=studio({failDownstream:true});
+  const result=await f.runtime.runStudioOp(op,insert);
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.phase,'connect_downstream');
+  assert.equal(result.error.code,'SCENARIO_PORTS_REJECTED');
+  assert.equal(result.output.requested_state_verified,false);
+  assert.deepEqual(result.output.node_ids,['new']);
+  assert.deepEqual(result.output.missing_link_guids,['direct']);
+  assert.equal(result.output.direct_link_present,false);
+  assert.deepEqual(f.links(),[['sorting','new']]);
+  const gestures=f.gestures.slice();
+  const accepted=await recover(f,insert.operation_id);
+  assert.equal(accepted.status,'SUCCEEDED',JSON.stringify(accepted));
+  assert.equal(accepted.phase,'observed_state_accepted');
+  assert.equal(accepted.output.requested_state_verified,false);
+  assert.equal(accepted.output.package_saved,false);
+  assert.deepEqual(f.gestures,gestures);
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+});
+
+test('inspection of a lost successful reply independently verifies the same topology',async ()=>{
+  const f=studio({lostReply:true});
+  assert.equal((await f.runtime.runStudioOp(op,insert)).status,'AMBIGUOUS');
+  const gestures=f.gestures.slice();
+  const inspected=await f.runtime.inspect({operationId:insert.operation_id});
+  assert.equal(inspected.output.state,'resolved',JSON.stringify(inspected));
+  assert.equal(inspected.output.outcome.output.requested_state_verified,true);
+  assert.deepEqual(f.gestures,gestures);
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+});
+
+test('the CLI bridge can discard and close an owned draft after recovery, with zero saves',{timeout:10_000},async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'insert-autolink-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const resources=await createBundledSkillFixture(t);
+  const release=JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
+  const f=studio({restoreFailures:1});
+  const browser=new Server({name:'studio-fixture',version:'1'},{capabilities:{tools:{}}});
+  browser.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[{name:'browser_run_code_unsafe',inputSchema:{type:'object'}}]}));
+  let saved=0, cleanupCalls=0;
+  browser.setRequestHandler(CallToolRequestSchema,async({params})=>{
+    const code=params.arguments.code;
+    let value;
+    if (code.includes('async function prepareWorkspace')) {
+      const options=JSON.parse(code.slice(code.lastIndexOf('(page, ')+7,-1));
+      value={...f.metadata.workspacePreparation.state, status:'READY',authenticated:true,target_verified:true,
+        loginom_account:'worker',created_draft:true,ownership_verified:true,effect_possible:true,operation_id:'open',
+        target:{profile_id:options.profileId,loginom_build:'7.4.2',platform:options.platform,browser:'chromium'},
+        package_ref:{path:null,persisted:false,read_only:false}};
+    } else if (code.includes('async function observeGeometry')) {
+      value={version:1,source:'prepare_same_browser_page',observed:{document_id:'document'}};
+    } else if (code.includes('async function closeOwnedPackage')) {
+      const [options]=JSON.parse('['+code.slice(code.lastIndexOf(')(page,')+7,-1)+']');
+      cleanupCalls++;
+      assert.equal(options.cliDiscard,'unsaved_mutations');
+      assert.equal(options.unsavedDraft,true);
+      value={version:1,status:'SUCCEEDED',session_id:'session',document_id:'document',account:'worker',
+        package_path:null,unsaved_changes_discarded:true,unsaved_mutations_discarded:true,reason:null,
+        package_closed:true,logged_out:true,packages_before:1,packages_after:0};
+    } else if (code.includes('__loginomConnectionTimelineV1') && !code.includes('async function editScenario')) {
+      value={status:'SUCCEEDED',action_key:'connection.timeline',action_revision:'1',phase:'observed',
+        effect_possible:false,trace:[],error:null,output:{timeline:null}};
+    } else {
+      if (/"action_key":"package\.save(?:_as|_checkpoint)?"/.test(code)) saved++;
+      value=await f.execute(code);
+    }
+    return {content:[{type:'text',text:JSON.stringify(value)}]};
+  });
+  const [browserTransport,serverTransport]=InMemoryTransport.createLinkedPair();
+  const client=new Client({name:'insert-autolink-agent',version:'1'});
+  const metadata={client:'test',clientRevision:'d'.repeat(64),sessionId:'session'};
+  let bridge;
+  try {
+    await browser.connect(serverTransport);
+    bridge=await createBridge({mode:'executor-replay',resultProfile:'user-v1',bundledCatalog:true,
+      resources:resources.resources,loginomUrl:origin+'/app/',stateDir:directory,closeSavedPackageOnShutdown:true,
+      storageDirectories:{inputs:'/user',packages:'/user',exports:'/user'},
+      actionManifestUri:release.actionManifestUri,actionManifestSha256:release.actionManifestSha256},
+    {directory,metadata,artifactStore:await createArtifactStore({directory:join(directory,'input')}),save:async()=>{}},{browserTransport});
+    const [agentTransport,bridgeTransport]=InMemoryTransport.createLinkedPair();
+    await Promise.all([bridge.server.connect(bridgeTransport),client.connect(agentTransport)]);
+    const call=async(name,args)=>{
+      const result=await client.callTool({name,arguments:args});
+      assert.ok(!result.isError,JSON.stringify(result));
+      return JSON.parse(result.content[0].text);
+    };
+    const prepared=await call('dock_prepare',{intent:'new_draft',operation_id:'open'});
+    assert.equal(prepared.workspace.status,'READY',JSON.stringify(prepared));
+    assert.equal((await call(op.tool.name,insert)).status,'AMBIGUOUS');
+    assert.equal(bridge.hasUnsettledWork(),true);
+    const inspected=await call('dock_operation_inspect',{operation_id:'edit'});
+    assert.deepEqual(inspected.output.recovery_options,['accept_observed_state']);
+    const observed=await call('dock_workspace_observe',{scope:'all'});
+    const recovered=await call('dock_operation_recover',{operation_id:'edit',observation_id:observed.output.observation_id,
+      strategy:'accept_observed_state',recovery_operation_id:'reconcile'});
+    assert.equal(recovered.status,'SUCCEEDED',JSON.stringify(recovered));
+    assert.equal(bridge.hasUnsettledWork(),false);
+    assert.deepEqual(f.viewport(),[1,0,0,16,0]);
+    const closed=await bridge.close();
+    assert.equal(closed.browser_transport_closed,true);
+    assert.equal(closed.package_cleanup.status,'SUCCEEDED',JSON.stringify(closed));
+    assert.equal(cleanupCalls,1);
+    assert.equal(saved,0);
+    assert.equal(f.gestures.filter(gesture=>gesture.startsWith('drop')).length,1);
+  } finally {
+    await client.close();
+    await bridge?.close();
+    await browser.close();
+  }
+});

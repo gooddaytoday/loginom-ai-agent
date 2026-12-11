@@ -1,0 +1,556 @@
+import {NODE_POSITION_MIN, NODE_TYPES} from '../node-contracts.mjs';
+
+const actionKey = 'scenario.insert_autolink';
+const id = {type:'string', pattern:'^[A-Za-z0-9_.:-]{1,128}$'};
+const index = {type:'integer', minimum:0, maximum:Number.MAX_SAFE_INTEGER};
+const coordinate = {type:'integer', minimum:NODE_POSITION_MIN, maximum:10000};
+const shape = (properties, required=Object.keys(properties)) => ({type:'object', additionalProperties:false, properties, required});
+const linkProof = shape({link_guid:id, source_node_id:id, source_port_guid:id, target_node_id:id, target_port_guid:id});
+const identities = {document_id:id, workflow_id:id};
+const mode = {enum:['add','insert']};
+const input = {operation_id:id, ...identities, mode, node_type:{enum:Object.keys(NODE_TYPES)},
+  position:shape({x:coordinate,y:coordinate}), autolink:{type:'boolean'}, link_guid:id,
+  source_node_id:id, target_node_id:id, output_port:index, input_port:index};
+const output = shape({...identities, mode, requested_state_verified:{type:'boolean'},
+  node_ids:{type:'array', maxItems:200, items:id}, new_links:{type:'array', maxItems:400, items:linkProof},
+  missing_link_guids:{type:'array', maxItems:400, items:id},
+  direct_link_present:{enum:[true,false,null]}, viewport_restored:{const:true}, package_saved:{const:false}});
+
+export const scenarioInsertAutolinkOp = {
+  tool:{
+    name:'dock_scenario_insert_autolink',
+    description:'Add one palette node in a prepared editable scenario. In add mode explicitly choose autolink:true (give source_node_id) or false (Alt). In insert mode replace a table link identified by link_guid or exact source/target node IDs and logical ports. Use free model coordinates. Inspect and recover the original operation if uncertain.',
+    inputSchema:shape(input,['operation_id','document_id','workflow_id','mode','node_type','position']),
+    annotations:{readOnlyHint:false, destructiveHint:true, idempotentHint:true, openWorldHint:false},
+  },
+  action:{action_key:actionKey, revision:'1', capability:actionKey, timeout_ms:30_000, output_schema:output},
+  enabled:({userProfile})=>userProfile,
+  connectionGuard:'in-receipt',
+  prepare(request,{studioWorkspace}) {
+    const {metadata,loginomUrl}=studioWorkspace;
+    const prepared=metadata.workspacePreparation;
+    const state=prepared?.state;
+    const workflowRef=state?.workflow_ref;
+    if (!metadata.workspaceReady || state?.status!=='READY' || state.document_id!==request.document_id
+      || workflowRef?.workflow_id!==request.workflow_id || metadata.workflowRef?.workflow_id!==request.workflow_id
+      || !state.loginom_account || state.package_ref?.read_only!==false)
+      throw Error('A matching editable prepared scenario is required');
+    const {operation_id,...parameters}=request;
+    const {mode,autolink,link_guid,source_node_id,target_node_id,output_port,input_port}=parameters;
+    if (mode==='add' && (typeof autolink!=='boolean' || !!source_node_id!==autolink
+      || link_guid || target_node_id || output_port!==undefined || input_port!==undefined))
+      throw Error('Add requires explicit autolink and a source_node_id only when autolink is true');
+    if (mode==='insert' && (autolink!==undefined || (link_guid
+      ? source_node_id || target_node_id || output_port!==undefined || input_port!==undefined
+      : !source_node_id || !target_node_id || source_node_id===target_node_id)))
+      throw Error('Insert requires link_guid or distinct source and target node IDs with optional logical ports');
+    const type=NODE_TYPES[request.node_type];
+    if (type.target_modes?.includes('new')===false
+      || ((mode==='insert'||autolink) && !type.tabular_inputs) || (mode==='insert' && !type.tabular_outputs))
+      throw Error('The palette type does not have the required table ports');
+    const url=new URL(loginomUrl);
+    const checkpoint={sourceOperation:prepared.operation_id, documentId:state.document_id, workflowRef,
+      sessionId:metadata.sessionId, account:state.loginom_account, build:state.target.loginom_build,
+      origin:url.origin, pathname:url.pathname};
+    const palette=workflowRef.prefix+';ModelForm;colVendors_Компоненты>'+type.palette_group+'>'+type.title.replace(/\s/g,'_')+';TreeText';
+    return {parameters,checkpoint,browserTask:{...checkpoint,parameters,palette,icon:type.icon_class,actionKey}};
+  },
+  browserCode:task=>browserCode(task,false),
+  verifyCode:task=>'async page=>'+browserCode(task,true),
+  validateReceipt(operation,outcome) {
+    if (outcome.status!=='SUCCEEDED') return;
+    if (!outcome.effect_possible || ['document_id','workflow_id','mode'].some(key=>outcome.output[key]!==operation.parameters[key])
+      || (!outcome.output.requested_state_verified && outcome.phase!=='observed_state_accepted'))
+      throw Error('The insert/autolink receipt differs from the admitted operation');
+  },
+  uncertainCode:'SCENARIO_INSERT_AUTOLINK_UNCONFIRMED',
+  inspectInstruction:'Inspect the original operation, observe the same scenario, and recover with accept_observed_state. Review the observed graph before making further changes.',
+};
+
+function browserCode(task,verifyOnly) {
+  return `(${editScenario})(page,${JSON.stringify(task)},${inspectStudio},${verifyOnly})`;
+}
+
+async function editScenario(page,task,inspectStudio,verifyOnly) {
+  let phase='preflight', effectPossible=verifyOnly, opened=false, state, failure;
+  const inspect=(command,parameters)=>page.evaluate(inspectStudio,{task,command,parameters});
+  const wait=async (probe,deadline=task.deadline-700)=>{
+    do {
+      const result=await probe();
+      if (result) return result;
+      await page.waitForTimeout(80);
+    } while (Date.now()<deadline);
+    throw Error('SCENARIO_OBSERVATION_TIMEOUT');
+  };
+  const require=(condition,code)=>{if (!condition) throw Error(code);};
+  const link=async (source,target)=>{
+    const from=await inspect('reveal_ports',{source,target});
+    await page.mouse.move(from.x,from.y);
+    const points=await inspect('bind_ports',{source,target});
+    let held=true;
+    try {
+      await page.mouse.down();
+      await inspect('check_press');
+      await page.mouse.move(points.target.x,points.target.y,{steps:16});
+      const to=await wait(()=>inspect('link_target'));
+      await page.mouse.move(to.x,to.y);
+      await wait(()=>inspect('link_target',to));
+      await page.mouse.up();
+      held=false;
+    } finally {
+      try {
+        if (held) {
+          await inspect('cancel_link');
+          await page.mouse.up();
+        }
+      } finally {
+        await inspect('release_link');
+      }
+    }
+    await wait(async()=>{
+      const snapshot=await inspect('state');
+      return snapshot?.new_links.some(edge=>edge.source_port_guid===source && edge.target_port_guid===target);
+    });
+  };
+  try {
+    if (verifyOnly) {
+      // The recovery path may restore the view or cancel an owned prompt, but
+      // cannot dispatch the palette drop, a port gesture, or a delete confirmation.
+      await inspect('cancel_remove');
+      await wait(()=>inspect('state'));
+    } else {
+      const plan=await inspect('preflight');
+      opened=true;
+      const placement=await inspect('placement');
+      const {palette,point}=placement;
+      const suppressAutolink=task.parameters.autolink!==true;
+      phase='add_node';
+      await page.mouse.move(palette.x,palette.y);
+      await inspect('check_drop_start',placement);
+      effectPossible=true;
+      let down=false, alt=false;
+      try {
+        down=true;
+        await page.mouse.down();
+        if (suppressAutolink) {
+          alt=true;
+          await page.keyboard.down('Alt');
+        }
+        await page.mouse.move(point.x,point.y,{steps:24});
+        await inspect('check_drop',point);
+        await page.mouse.up();
+        down=false;
+      } finally {
+        try {
+          if (down) {
+            // Release outside the canvas on an aborted drop.
+            await page.mouse.move(palette.x,palette.y);
+            await page.mouse.up();
+          }
+        } finally {
+          if (alt) await page.keyboard.up('Alt');
+        }
+      }
+      const added=await wait(()=>inspect('added'));
+      if (plan.direct) {
+        phase='connect_upstream';
+        await link(plan.direct.source_port_guid,added.input);
+        phase='remove_direct';
+        const point=await inspect('reveal_direct');
+        await page.mouse.click(point.x,point.y);
+        await inspect('remove');
+        await wait(()=>inspect('confirm_remove'));
+        await wait(async()=> (await inspect('state'))?.direct_link_present===false);
+        phase='connect_downstream';
+        await link(added.output,plan.direct.target_port_guid);
+      }
+      phase='verify_topology';
+      state=await wait(async()=>{
+        const snapshot=await inspect('state');
+        return snapshot?.requested_state_verified ? snapshot : null;
+      });
+    }
+  } catch (error) {
+    failure=String(error?.message??'').match(/^SCENARIO_[A-Z_]+$/)?.[0]??'SCENARIO_INSERT_AUTOLINK_UNCONFIRMED';
+  }
+  let restored=!opened && !verifyOnly;
+  if (opened || verifyOnly) {
+    if (failure) await inspect('cancel_remove').catch(()=>{});
+    restored=await wait(()=>inspect('restore'),task.deadline).then(()=>true,()=>false);
+    state=await inspect('state').catch(()=>null)??(verifyOnly?null:state);
+  }
+  const succeeded=restored && state && (verifyOnly ? !failure : !failure && state.requested_state_verified);
+  const status=succeeded?'SUCCEEDED':effectPossible||!restored?'AMBIGUOUS':'NOT_APPLIED';
+  return {status,action_key:task.actionKey,action_revision:'1',operation_id:task.operationId,
+    phase:succeeded?(state.requested_state_verified?'verified':'observed_state_accepted'):phase,
+    effect_possible:effectPossible||!restored, cleanup_complete:status!=='AMBIGUOUS', trace:[],
+    output:state?{document_id:task.documentId,workflow_id:task.workflowRef.workflow_id,mode:task.parameters.mode,
+      ...state,viewport_restored:restored,package_saved:false}:{viewport_restored:restored,package_saved:false},
+    error:succeeded?null:{code:!restored?'SCENARIO_VIEWPORT_UNCONFIRMED':failure??'SCENARIO_TOPOLOGY_UNCONFIRMED',
+      message:status==='AMBIGUOUS'
+        ?'Inspect the original operation and verify the graph before continuing. Some steps may have applied.'
+        :'The requested add or insert was refused before changing the graph.'}};
+}
+
+async function inspectStudio({task,command,parameters}) {
+  const require=(condition,code)=>{if (!condition) throw Error(code);};
+  const prep=globalThis.__loginomDockPreparationV1, app=globalThis.bg?.app;
+  const source=prep?.receipts?.get(task.sourceOperation), owner=source?.stepSession;
+  const main=app?.Application?.FInstance?.FMainForm, conn=main?.FMapTree?.FServerConnection;
+  const tab=main?.Items?.Workspace?.getActiveTab(), controller=tab?.Controller, model=controller?.FController;
+  const diagram=model?.FDiagram, graph=diagram?.FmxGraph, root=graph?.container, view=graph?.view;
+  const ref=task.workflowRef, prefix=ref.prefix+';ModelForm', p=task.parameters;
+  const exact=tid=>[...document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']')];
+  const visible=e=>e?.isConnected && e.getBoundingClientRect().width>0 && e.getBoundingClientRect().height>0
+    && getComputedStyle(e).visibility!=='hidden';
+  const tabs=exact(ref.tab_tid), roots=exact(prefix+';cmpDiagram');
+  const crumbs=[...document.querySelectorAll('[data-tid^='+JSON.stringify(ref.prefix+';cnrNaviMode;b.s_')+']')];
+  require(location.origin===task.origin && location.pathname===task.pathname && app?.Version===task.build
+    && prep?.document===document && prep.id===task.documentId && !prep.stepActivation
+    && !prep.connectionGuard?.get(task.sessionId)?.pending
+    && ![...prep.receipts.values()].some(entry=>entry.restore?.pending || entry.restore?.replaced)
+    && source?.phase==='verified' && source.workflowId===ref.workflow_id && JSON.parse(source.request).session===task.sessionId
+    && owner && conn?.Connected===true && !!conn.Session && main.FReconnecting!==true && conn.UserName===task.account
+    && owner.account===task.account && owner.connection===conn && owner.nativeSession===conn.Session
+    && owner.remote===conn.FRemoteSession && owner.local===conn.FSession && source.packageNode?.ReadOnly===false
+    && controller?.Node?.data?.node && controller.Node.data.node===(source.nodeTargetWorkflowNode??source.stepWorkflowNode)
+    && tabs.length===1 && tabs[0]===source.tab && tabs[0].classList.contains('x-tab-active')
+    && crumbs.length===ref.navigation_path.length && crumbs.every((e,i)=>e.getAttribute('data-tid')===ref.navigation_path[i].tid
+      && e.textContent.trim()===ref.navigation_path[i].label)
+    && model instanceof app.ModelForm && roots.length===1 && roots[0]===root && visible(root),
+  'SCENARIO_WORKFLOW_CHANGED');
+
+  const records=prep.scenarioInsertAutolink??=new Map();
+  const original=records.get(task.operationId);
+  if (command==='preflight') require(!original,'SCENARIO_ALREADY_ATTEMPTED');
+  else require(original?.graph===graph && original.model===model && original.source===source && original.view===view,
+    'SCENARIO_ORIGINAL_VIEW_UNAVAILABLE');
+  const viewport=()=>[view.scale,view.translate?.x,view.translate?.y,root.scrollLeft,root.scrollTop];
+  const idle=()=>!graph.isMouseDown && !graph.connectionHandler?.first
+    && !model.FCreateDraggedNodeStarted && !model.FDraggingOverGraph && !model.FDraggedNode;
+  if (command==='restore') {
+    if (!idle()) return false;
+    const [scale,x,y,left,top]=original.viewport;
+    const current=viewport();
+    if (current[0]!==scale || current[1]!==x || current[2]!==y) view.scaleAndTranslate(scale,x,y);
+    root.scrollLeft=left;
+    root.scrollTop=top;
+    return viewport().every((value,i)=>value===original.viewport[i]);
+  }
+
+  const modalSelector='[role="dialog"],[role="alertdialog"],[aria-modal="true"],.x-window,.bg-dialog,.x-message-box';
+  const blockers=[...document.querySelectorAll(modalSelector+',.bg-mask-message,.x-mask-msg,[data-tid$=";WizrdMCF"]')].filter(e=>{
+    if (!visible(e)) return false;
+    const picker=e.closest('[data-tid="OpenDialogForm"]');
+    const native=picker&&globalThis.Ext?.getCmp?.(picker.id);
+    return !(native?.el?.dom===picker && native.hidden===true
+      && [...prep.receipts.values()].some(entry=>entry.openDialogElement===picker && entry.openDialog===native));
+  });
+  const point=e=>{
+    if (!visible(e)) return null;
+    const b=e.getBoundingClientRect();
+    return {x:b.x+b.width/2,y:b.y+b.height/2};
+  };
+  const hit=({x,y})=>document.elementFromPoint(x,y);
+  const reach=e=>{
+    const there=point(e);
+    return there && e.contains(hit(there)) ? there : null;
+  };
+  const shape=cell=>view.getState(cell)?.shape?.node;
+  const cellAt=({x,y})=>{
+    const b=root.getBoundingClientRect();
+    return graph.getCellAt(x-b.x+root.scrollLeft,y-b.y+root.scrollTop);
+  };
+  const inCanvas=({x,y})=>{
+    const b=root.getBoundingClientRect();
+    return x>=Math.max(0,b.x)+2 && x<=Math.min(innerWidth,b.right)-2
+      && y>=Math.max(0,b.y)+2 && y<=Math.min(innerHeight,b.bottom)-2;
+  };
+  const selection=cell=>{
+    const selected=graph.getSelectionCells();
+    return selected.length===1 && selected[0]===cell;
+  };
+  const cancelOrConfirm=command==='confirm_remove' || command==='cancel_remove';
+  if (cancelOrConfirm) {
+    const attempt=original.remove;
+    if (!attempt || attempt.confirmed || !blockers.length) return false;
+    const message=exact('msgbox;cnt;cnt;cmp').filter(visible);
+    const dialog=message[0]?.closest(modalSelector);
+    const buttons=exact(command==='confirm_remove'?'msgbox;tlb;yes':'msgbox;tlb;no').filter(visible);
+    const box=globalThis.Ext?.Msg;
+    if (!dialog || message.length!==1 || buttons.length!==1 || !dialog.contains(buttons[0])
+      || message[0].textContent.trim()!=='Удалить выделенную связь?' || !selection(attempt.cell)
+      || (box && (box.el?.dom!==dialog || !box.cfg || box.cfg===attempt.previousConfig))
+      || blockers.some(e=>!dialog.contains(e) && !e.contains(dialog))) return false;
+    if (!reach(buttons[0]) || buttons[0].matches(':disabled,[aria-disabled="true"],.x-btn-disabled')) return false;
+    attempt.confirmed=true;
+    buttons[0].click();
+    return true;
+  }
+  if (command==='release_link') {
+    original.link?.clearRelease?.();
+    original.link=null;
+    return;
+  }
+  const handler=graph.connectionHandler, delegation=diagram.FHandlers?.FConnectionHandler?.FDelegationHandler;
+  if (command==='cancel_link') {
+    const drag=original.link;
+    if (!drag) return;
+    if (graph.isMouseDown || handler?.first) {
+      require(drag.handler===handler && handler.previous?.cell===drag.from.FCell
+        && (!drag.first || handler.first===drag.first) && typeof handler.reset==='function',
+      'SCENARIO_LINK_DRAG_CHANGED');
+      handler.reset();
+      graph.isMouseDown=false;
+      if (delegation) delegation.FMouseDown=false;
+    }
+    const types=['pointerup','mouseup','click'];
+    const suppress=event=>{
+      if (event.button!==0) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    for (const type of types) window.addEventListener(type,suppress,true);
+    drag.clearRelease=()=>{ for (const type of types) window.removeEventListener(type,suppress,true); };
+    return true;
+  }
+  const mutatingGesture=['check_drop_start','check_drop','bind_ports','check_press','link_target','remove'].includes(command);
+  if (mutatingGesture) require(Date.now()<task.deadline-700,'SCENARIO_OBSERVATION_TIMEOUT');
+  if (blockers.length) {
+    if (['state','added','link_target'].includes(command)) return null;
+    throw Error('SCENARIO_GRAPH_BLOCKED');
+  }
+  if (['state','added'].includes(command) && !idle()) return null;
+
+  const nodes=diagram.FNodes?.FCollection, links=diagram.FLinks?.FCollection;
+  require(Array.isArray(nodes) && nodes.length<=201 && Array.isArray(links) && links.length<=512,'SCENARIO_GRAPH_UNAVAILABLE');
+  const guid=value=>{
+    const id=value?.FGuid;
+    require(typeof id==='string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(id),'SCENARIO_GRAPH_IDENTITY_UNAVAILABLE');
+    return id;
+  };
+  const nativeNodes=new Map(), nativePorts=new Map(), nativeLinks=new Map();
+  const nodeFacts=nodes.map(node=>{
+    const id=guid(node), g=node.FCell?.geometry;
+    require(!nativeNodes.has(id) && g && [g.x,g.y,g.width,g.height].every(Number.isFinite),'SCENARIO_NODE_IDENTITY_UNAVAILABLE');
+    nativeNodes.set(id,node);
+    for (const port of node.FPorts.flatMap(group=>group.FCollection)) {
+      if (port.FSubType===10 && !port.FGuid) continue;
+      const portId=guid(port);
+      require(!nativePorts.has(portId) && port.parent===node && port.FCell?.parent===node.FCell,'SCENARIO_PORT_IDENTITY_UNAVAILABLE');
+      nativePorts.set(portId,port);
+    }
+    return {id,x:g.x,y:g.y,width:g.width,height:g.height,icon:node.FIconCls};
+  }).sort((a,b)=>a.id.localeCompare(b.id));
+  const linkFacts=links.map(link=>{
+    const from=link.FSourcePort, to=link.FTargetPort, cell=link.FCell, id=guid(link);
+    require(!nativeLinks.has(id) && nativePorts.get(guid(from))===from && nativePorts.get(guid(to))===to
+      && cell?.source===from.FCell && cell?.target===to.FCell
+      && from.FCell.edges?.includes(cell) && to.FCell.edges?.includes(cell),'SCENARIO_LINK_IDENTITY_UNAVAILABLE');
+    nativeLinks.set(id,link);
+    return {link_guid:id,source_node_id:guid(from.parent),source_port_guid:guid(from),
+      target_node_id:guid(to.parent),target_port_guid:guid(to)};
+  }).sort((a,b)=>a.link_guid.localeCompare(b.link_guid));
+  const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+  const table=(port,direction)=>port?.FType===direction && port.FSubType===1 && port.parent.FLocked!==true;
+  const tablePort=(node,direction,i=0)=>node?.FPorts.flatMap(group=>group.FCollection)
+    .filter(port=>table(port,direction))[i];
+  const position={x:Math.round(p.position.x/8)*8,y:Math.round(p.position.y/8)*8};
+  if (command==='preflight') {
+    require(idle(),'SCENARIO_GRAPH_BUSY');
+    require(nodes.length+1<=200 && links.length+(p.mode==='insert'||p.autolink?1:0)<=400,'SCENARIO_GRAPH_LIMIT');
+    // Reserve room for the node body at the native snapped position.
+    require(!nodeFacts.some(g=>position.x<g.x+g.width && position.x+56>g.x
+      && position.y<g.y+g.height && position.y+56>g.y),'SCENARIO_POSITION_OCCUPIED');
+    const candidates=p.mode==='insert' && !p.link_guid ? linkFacts.filter(edge=>
+      edge.source_node_id===p.source_node_id && edge.target_node_id===p.target_node_id
+      && (p.output_port===undefined || edge.source_port_guid===tablePort(nativeNodes.get(p.source_node_id),1,p.output_port)?.FGuid)
+      && (p.input_port===undefined || edge.target_port_guid===tablePort(nativeNodes.get(p.target_node_id),0,p.input_port)?.FGuid)) : [];
+    const direct=p.mode==='insert'?(p.link_guid?linkFacts.find(edge=>edge.link_guid===p.link_guid)
+      :candidates.length===1?candidates[0]:null):null;
+    if (p.mode==='insert') require(direct && table(nativePorts.get(direct.source_port_guid),1)
+      && table(nativePorts.get(direct.target_port_guid),0)
+      && linkFacts.filter(edge=>edge.target_port_guid===direct.target_port_guid).length===1
+      && linkFacts.filter(edge=>edge.source_node_id===direct.source_node_id && edge.target_node_id===direct.target_node_id).length===1
+      && direct.source_node_id!==direct.target_node_id,'SCENARIO_DIRECT_TABLE_LINK_REQUIRED');
+    if (p.autolink) {
+      const anchor=nodeFacts.find(node=>node.id===p.source_node_id);
+      require(anchor && tablePort(nativeNodes.get(anchor.id),1) && position.x>=anchor.x+anchor.width
+        && position.x<=anchor.x+192 && Math.abs(position.y-anchor.y)<=anchor.height,'SCENARIO_AUTOLINK_ZONE_REQUIRED');
+    }
+    const originalView=viewport();
+    require(originalView.every(Number.isFinite) && originalView[0]>0 && typeof view.scaleAndTranslate==='function',
+      'SCENARIO_VIEWPORT_UNAVAILABLE');
+    records.set(task.operationId,{source,model,graph,view,viewport:originalView,direct,nodeFacts,linkFacts});
+    return {direct};
+  }
+  const priorIds=new Set(original.nodeFacts.map(node=>node.id));
+  const priorLinks=new Map(original.linkFacts.map(edge=>[edge.link_guid,edge]));
+  const direct=original.direct;
+  const newNodes=nodeFacts.filter(node=>!priorIds.has(node.id));
+  const newLinks=linkFacts.filter(edge=>!priorLinks.has(edge.link_guid));
+  const currentLinks=new Map(linkFacts.map(edge=>[edge.link_guid,edge]));
+  const missing=original.linkFacts.filter(edge=>!equal(currentLinks.get(edge.link_guid),edge));
+  const unchangedNodes=equal(original.nodeFacts,nodeFacts.filter(node=>priorIds.has(node.id)));
+  const directPresent=direct?linkFacts.some(edge=>edge.source_node_id===direct.source_node_id && edge.target_node_id===direct.target_node_id):null;
+  const added=newNodes.length===1 && newNodes[0].icon===task.icon
+    && newNodes[0].x===position.x && newNodes[0].y===position.y ? nativeNodes.get(newNodes[0].id) : null;
+  const newInput=tablePort(added,0)?.FGuid, newOutput=tablePort(added,1)?.FGuid;
+  const hasEdge=(from,to)=>newLinks.some(edge=>edge.source_port_guid===from && edge.target_port_guid===to);
+  if (command==='state') {
+    const verified=!!added && unchangedNodes && (direct
+      ? !directPresent && missing.length===1 && missing[0].link_guid===direct.link_guid && newLinks.length===2
+        && hasEdge(direct.source_port_guid,newInput) && hasEdge(newOutput,direct.target_port_guid)
+      : !missing.length && (p.autolink?newLinks.length===1 && newLinks[0].source_node_id===p.source_node_id
+        && table(nativePorts.get(newLinks[0].source_port_guid),1) && newLinks[0].target_node_id===added.FGuid
+        && table(nativePorts.get(newLinks[0].target_port_guid),0):newLinks.length===0));
+    return {requested_state_verified:verified,node_ids:newNodes.map(node=>node.id),new_links:newLinks,
+      missing_link_guids:missing.map(edge=>edge.link_guid),direct_link_present:directPresent};
+  }
+  if (command==='added') {
+    if (unchangedNodes && !missing.length && !newNodes.length && !newLinks.length) return null;
+    require(added && unchangedNodes && !missing.length && (p.autolink || !newLinks.length)
+      && (!direct || newInput && newOutput),'SCENARIO_UNEXPECTED_NODE_OR_LINK_DELTA');
+    let timer;
+    try {
+      await Promise.race([Promise.resolve(added.GetNodeName?.()),new Promise((_,reject)=>{
+        const timeout=Math.max(0,Math.min(1000,task.deadline-Date.now()-700));
+        timer=setTimeout(()=>reject(Error('SCENARIO_NEW_NODE_NAME_UNAVAILABLE')),timeout);
+      })]);
+    } finally { clearTimeout(timer); }
+    return {input:newInput,output:newOutput};
+  }
+
+  // Scroll and zoom the already bound canvas only. The original transform is
+  // kept in the preparation receipt, including across verification retries.
+  const reveal=measure=>{
+    const b=root.getBoundingClientRect();
+    const left=Math.max(b.x,0)+8, right=Math.min(b.right,innerWidth)-8;
+    const top=Math.max(b.y,0)+8, bottom=Math.min(b.bottom,innerHeight)-8;
+    let points=measure();
+    const span=(axis,edge)=>Math[edge](...points.map(p=>p[axis]));
+    if ((span('x','max')-span('x','min')>right-left || span('y','max')-span('y','min')>bottom-top)
+      && view.scale>0.3855432894295314) {
+      view.setScale(0.3855432894295314);
+      points=measure();
+    }
+    root.scrollLeft+=Math.max(0,span('x','max')-right)+Math.min(0,span('x','min')-left);
+    root.scrollTop+=Math.max(0,span('y','max')-bottom)+Math.min(0,span('y','min')-top);
+  };
+  const project=()=>{
+    const b=root.getBoundingClientRect();
+    return {x:b.x+(position.x+view.translate.x)*view.scale-root.scrollLeft,
+      y:b.y+(position.y+view.translate.y)*view.scale-root.scrollTop};
+  };
+  const palette=()=> {
+    const rows=exact(task.palette);
+    require(rows.length===1 && reach(rows[0]),'SCENARIO_PALETTE_ITEM_UNREACHABLE');
+    return reach(rows[0]);
+  };
+  if (['placement','check_drop_start','check_drop'].includes(command)) {
+    require(unchangedNodes && !newNodes.length && !newLinks.length && !missing.length
+      && (command==='check_drop' || idle()),'SCENARIO_GRAPH_CHANGED_BEFORE_DROP');
+    if (command==='placement') {
+      reveal(()=>[project()]);
+      if (!inCanvas(project()) && view.scale>0.3855432894295314) {
+        view.setScale(0.3855432894295314);
+        reveal(()=>[project()]);
+      }
+    }
+    const destination=project();
+    const selected=command==='check_drop'?parameters:destination;
+    require(inCanvas(selected) && root.contains(hit(selected)) && !cellAt(selected),'SCENARIO_DROP_NOT_FREE');
+    if (command==='check_drop') {
+      require((model.FCreateDraggedNodeStarted || model.FDraggingOverGraph)
+        && Math.abs(destination.x-selected.x)<1 && Math.abs(destination.y-selected.y)<1,'SCENARIO_PALETTE_DRAG_CHANGED');
+      return true;
+    }
+    const plan={point:destination,palette:palette()};
+    if (command==='check_drop_start') require(equal(plan.point,parameters.point)
+      && equal(plan.palette,parameters.palette),'SCENARIO_PALETTE_POSITION_CHANGED');
+    return plan;
+  }
+
+  const upstreamReady=direct && added && unchangedNodes && newLinks.length===1 && hasEdge(direct.source_port_guid,newInput);
+  const directCell=direct && nativeLinks.get(direct.link_guid)?.FCell;
+  if (command==='reveal_direct' || command==='remove') {
+    require(idle() && upstreamReady && !missing.length && directCell?.edge===true,'SCENARIO_DIRECT_LINK_CHANGED');
+    if (command==='remove') {
+      const buttons=exact(prefix+';btnRemoveSelected');
+      const button=buttons[0];
+      require(!original.remove && selection(directCell) && buttons.length===1
+        && button.closest('[data-tid='+JSON.stringify(prefix+';tlbModel')+']') && reach(button)
+        && !button.matches(':disabled,[aria-disabled="true"],.x-btn-disabled'),'SCENARIO_DELETE_CONTROL_UNREACHABLE');
+      original.remove={cell:directCell,previousConfig:globalThis.Ext?.Msg?.cfg};
+      button.click();
+      return true;
+    }
+    const edge=shape(directCell);
+    const curvePoint=()=>{
+      const drawing=shape(directCell);
+      const curves=[drawing,...(drawing?.querySelectorAll('path')??[])].filter(e=>e && typeof e.getTotalLength==='function');
+      return curves.flatMap(curve=>{
+        const matrix=curve.getScreenCTM();
+        if (!matrix) return [];
+        const length=curve.getTotalLength();
+        return [.5,.25,.75].map(fraction=>{
+          const p=curve.getPointAtLength(length*fraction);
+          return new DOMPoint(p.x,p.y).matrixTransform(matrix);
+        });
+      });
+    };
+    const reachable=()=>curvePoint().find(point=>inCanvas(point) && shape(directCell)?.contains(hit(point)));
+    if (!reachable()) {
+      require(edge && curvePoint().length,'SCENARIO_LINK_DRAWING_UNAVAILABLE');
+      reveal(()=>curvePoint().slice(0,1));
+    }
+    const target=reachable();
+    require(target,'SCENARIO_LINK_DRAWING_UNREACHABLE');
+    return {x:target.x,y:target.y};
+  }
+
+  const drag=original.link;
+  const from=nativePorts.get(parameters?.source??drag?.from.FGuid);
+  const to=nativePorts.get(parameters?.target??drag?.to.FGuid);
+  const upstream=from?.FGuid===direct?.source_port_guid && to?.FGuid===newInput
+    && !missing.length && !newLinks.length;
+  const downstream=upstreamReady && !directPresent && missing.length===1 && missing[0].link_guid===direct.link_guid
+    && from?.FGuid===newOutput && to?.FGuid===direct.target_port_guid;
+  require(added && unchangedNodes && (upstream||downstream) && table(from,1) && table(to,0)
+    && !to.FCell.edges?.length,'SCENARIO_REWIRE_ENDPOINTS_CHANGED');
+  const portPoint=port=>point(shape(port.FCell));
+  const portReach=(port,there)=>{
+    if (!there || !inCanvas(there)) return false;
+    const dom=shape(port.FCell), top=hit(there);
+    return root.contains(top) && (dom?.contains(top) || cellAt(there)===port.FCell);
+  };
+  if (command==='reveal_ports' || command==='bind_ports') {
+    require(idle(),'SCENARIO_GRAPH_BUSY');
+    if (command==='reveal_ports' && ![from,to].every(port=>portReach(port,portPoint(port)))) {
+      reveal(()=>{
+        const points=[portPoint(from),portPoint(to)];
+        require(points.every(Boolean),'SCENARIO_TABLE_PORT_UNREACHABLE');
+        return points;
+      });
+    }
+    const points={source:portPoint(from),target:portPoint(to)};
+    require(portReach(from,points.source) && portReach(to,points.target),'SCENARIO_TABLE_PORT_UNREACHABLE');
+    if (command==='reveal_ports') return points.source;
+    original.link={from,to,handler};
+    return points;
+  }
+  require(drag?.from===from && drag.to===to && drag.handler===handler
+    && graph.isMouseDown && handler.first && handler.previous?.cell===from.FCell && delegation?.FMouseDown===true,
+  'SCENARIO_LINK_DRAG_CHANGED');
+  if (command==='check_press') {
+    drag.first=handler.first;
+    drag.delegation=delegation;
+    return true;
+  }
+  require(command==='link_target' && drag.first===handler.first && drag.delegation===delegation,'SCENARIO_LINK_DRAG_CHANGED');
+  const validated=diagram.FValidatedConnectionsCache?.FCache?.[from.FCell.id]?.[to.FCell.id];
+  require(validated!==false,'SCENARIO_PORTS_REJECTED');
+  if (validated!==true || handler.error!=null || handler.marker?.validState?.cell!==to.FCell) return null;
+  const target=portPoint(to);
+  return portReach(to,target) && (!parameters || equal(target,parameters)) ? target : null;
+}
