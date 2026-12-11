@@ -338,7 +338,14 @@ export async function createBridge(config, session, { browserTransport: managedB
         ...(replay?createCandidateNodeSupport({targetOrigin:config.loginomUrl?new URL(config.loginomUrl).origin:undefined,targetBuild:pinned.compatibility?.loginom_build,storageDirectories:config.storageDirectories,redactor}):{}),
         getStorageBinding: () => session.metadata.storageBinding ?? null,
         studioWorkspace: {metadata:session.metadata, loginomUrl:config.loginomUrl, requireStorageBinding:!!config.storageDirectories,
-          remember:state=>userWorkflows.remember(state), save:()=>session.save(catalog)},
+          remember:state=>userWorkflows.remember(state), save:()=>session.save(catalog),
+          onDraftPackageReplaced:state=>{
+            if(!normalCleanup)return;
+            ownedOpenedPackage=structuredClone(state);
+            ownedUnsavedDraft=null;
+            lastSavedPackage=null;
+            reopenedSave=null;
+          }},
         getPreparationReceipt: operationId => {
           const preparation=session.metadata.workspacePreparation;
           return operationId===preparation?.operation_id&&session.metadata.workspaceReady===true
