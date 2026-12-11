@@ -26,6 +26,24 @@ REGISTRY = STUDIO_OPS + "registry.mjs"
 SKILL = "packages/product/skills/loginom-automation/SKILL.md"
 
 
+SAMPLE_REGISTRY = """import {storageCopyOp} from './storage-copy.mjs';
+import {moduleScenarioOp} from './module-scenario.mjs';
+import {scenarioLinkOp} from './scenario-link.mjs';
+import {packageVariableOp} from './package-variable.mjs';
+import {scenarioLinkRemoveOp} from './scenario-link-remove.mjs';
+import {scenarioCloneNodeOp} from './scenario-clone-node.mjs';
+import {scenarioRenameOp} from './scenario-rename.mjs';
+
+export const STUDIO_OPS = Object.freeze([storageCopyOp, moduleScenarioOp, scenarioLinkOp, packageVariableOp, scenarioLinkRemoveOp, scenarioCloneNodeOp, scenarioRenameOp]);
+const byTool = new Map(STUDIO_OPS.map(op => [op.tool.name, op]));
+export const findStudioOp = name => byTool.get(name) ?? null;
+
+export function withConnectedStudio(code,binding) {
+  return `async page=>({code,binding})`;
+}
+"""
+
+
 class MergeGateTest(unittest.TestCase):
     def pr_status(self, **changes):
         return {
@@ -326,7 +344,7 @@ class MergeGateTest(unittest.TestCase):
 
     def test_new_studio_operation_with_only_additive_registration(self):
         _, git, commit = self.git_fixture()
-        before = (gate.ROOT / REGISTRY).read_text(encoding="utf-8")
+        before = SAMPLE_REGISTRY
         after = self.append_studio_op(before)
         base = commit({REGISTRY: before})
         module = STUDIO_OPS + "foo.mjs"
@@ -346,7 +364,7 @@ class MergeGateTest(unittest.TestCase):
 
     def test_trivial_rebase_only_reuses_two_passes_for_the_previous_head(self):
         _, git, commit = self.git_fixture()
-        before = (gate.ROOT / REGISTRY).read_text(encoding="utf-8")
+        before = SAMPLE_REGISTRY
         after = self.append_studio_op(before)
         module = STUDIO_OPS + "foo.mjs"
         original_base = commit({REGISTRY: before, module: "export const fooOp = {};"})
@@ -391,11 +409,10 @@ class MergeGateTest(unittest.TestCase):
 
     def test_trivial_rebase_preserves_the_current_base_and_reviewed_changes(self):
         _, git, commit = self.git_fixture()
-        original = (gate.ROOT / REGISTRY).read_text(encoding="utf-8")
+        original = SAMPLE_REGISTRY
 
         def add_op(registry, name):
-            return (f"import {{{name}Op}} from './{name}.mjs';\n"
-                    + registry.replace("]);", f", {name}Op]);", 1))
+            return self.append_studio_op(registry, f"{name}Op", f"./{name}.mjs")
 
         original_base = commit({REGISTRY: original, SKILL: "original", "shared.txt": "original"})
         reviewed = add_op(original, "foo")
