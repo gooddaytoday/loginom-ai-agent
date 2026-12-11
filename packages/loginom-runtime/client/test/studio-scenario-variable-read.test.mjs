@@ -19,10 +19,11 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
  await page.route(origin+'/**',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><body></body>'}));
  await page.goto(origin);
  const journal=[],receipts=[];
+ const packageRef={read_only:true};
  const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},studioWorkspace:{
   loginomUrl:origin+'/',metadata:{workspaceReady:true,sessionId:'session',workflowRef:ref,workspacePreparation:{
    operation_id:'prepare',state:{status:'READY',document_id:'doc',workflow_ref:ref,loginom_account:'test-user',
-    target:{loginom_build:'7.4.2'},package_ref:{read_only:true}},
+    target:{loginom_build:'7.4.2'},package_ref:packageRef},
   }},
  },execute:async code=>{
   const result=await Function('return ('+code+')')()(page);
@@ -33,26 +34,33 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
  const run=(port,names)=>runtime.runStudioOp(op,{operation_id:'read-'+(++sequence),document_id:'doc',workflow_id:'wf',port,...(names?{names}:{})});
  const read=async(port,names)=>{const result=await run(port,names);assert.equal(result.status,'SUCCEEDED',JSON.stringify({result,raw:receipts.at(-1)}));return result.output.variables;};
 
- await page.evaluate(fixture,{ref});
- assert.deepEqual((await read(0,['areatag','PackageName'])).map(v=>[v.name,v.source_port,v.cell.value]),
-  [['AreaTag',4,'local'],['PackageName',3,'Example']]);
- assert.equal((await read(3,['AreaTag']))[0].cell.value,'pkg');
- assert.equal((await read(4,['AreaTag']))[0].cell.value,'local');
- assert.equal((await read(0,['Nullable']))[0].cell.value,null);
+ const values=async(port,names)=>(await read(port,names)).map(v=>[v.name,v.source_port,v.cell.value]);
+ packageRef.read_only=false;
+ await page.evaluate(fixture,{ref,overlay:true,shadowed:true,readOnly:false});
+ assert.deepEqual(await values(0,['shared','NullOverride','PkgOnly','LocalOnly','USERNAME']),
+  [['Shared',4,'local'],['NullOverride',4,null],['PkgOnly',3,'Example'],['LocalOnly',4,'42'],['USERNAME',4,'local-user']]);
+ assert.deepEqual(await values(3,['Shared','USERNAME']),[['Shared',3,'pkg'],['USERNAME',3,'package-user']]);
+ assert.deepEqual(await values(4,['Shared','Enabled','Day']),[['Shared',4,'local'],['Enabled',4,true],['Day',4,'2026-12-11T12:00:00.000']]);
+ assert.deepEqual(await values(3,['Shared']),[['Shared',3,'pkg']]);
  const first=await page.evaluate(()=>globalThis.audit);
- assert.deepEqual(first.previews,[4,3,3,4,4]);
+ assert.deepEqual(first.previews,[4,3,3,4,3]);
  assert.equal(first.saves,0);
+ assert.equal(first.readOnly,false);
+ assert.equal(first.dirty,true);
  assert.equal(first.openPreviews,0);
  assert.equal(first.valueReads.includes('Unrequested'),false);
- await page.evaluate(fixture,{ref,second:true});
- assert.equal((await read(0,['AreaTag']))[0].cell.value,'pkg');
- assert.equal((await run(4,['AreaTag'])).status,'NOT_APPLIED');
+ packageRef.read_only=true;
+ await page.evaluate(fixture,{ref,second:true,overlay:true});
+ assert.deepEqual(await values(0,['Shared','PkgOnly']),[['Shared',3,'pkg'],['PkgOnly',3,'Example']]);
+ assert.deepEqual(await values(3,['Shared']),[['Shared',3,'pkg']]);
+ assert.equal((await run(4,['Shared'])).error.code,'SCENARIO_VARIABLE_UNAVAILABLE');
  const readAudit=()=>page.evaluate(()=>globalThis.audit);
  const beforeRefusals=await readAudit();
  for(const [port,names] of [[0,undefined],[1,undefined],[2,undefined],[1,['USERNAME']],[2,['SessionGuid']]]){
   const outcome=await run(port,names);
   assert.equal(outcome.status,'NOT_APPLIED',JSON.stringify(outcome));
   assert.equal(outcome.error.code,'SCENARIO_VARIABLE_SCOPE_REFUSED');
+  assert.equal(outcome.effect_possible,false);
   assert.deepEqual(outcome.output,{});
  }
  assert.deepEqual(await readAudit(),beforeRefusals);
@@ -68,7 +76,7 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
    assert.deepEqual(after.valueReads,before.valueReads);
   }
  }
- for(const names of [['AreaTag','FixtureEnv'],['FixtureEnv']]){
+ for(const names of [['Shared','FixtureEnv'],['FixtureEnv']]){
   const outcome=await run(0,names);
   assert.equal(outcome.status,'NOT_APPLIED',JSON.stringify(outcome));
   assert.deepEqual(outcome.output,{});
@@ -83,15 +91,42 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
  assert.equal(state.openPreviews,0);
  assert.doesNotMatch(JSON.stringify({journal,receipts,first,state}),/FIXTURE_ENV_VALUE|FIXTURE_SESSION_VALUE|UNREQUESTED_VALUE/);
  await page.evaluate(fixture,{ref,oversized:true});
- const oversized=await run(3,['AreaTag']);
+ const oversized=await run(3,['Shared']);
  assert.equal(oversized.status,'NOT_APPLIED');
  assert.equal(oversized.error.code,'SCENARIO_VARIABLE_BYTE_LIMIT');
  assert.deepEqual(oversized.output,{});
  await page.evaluate(fixture,{ref,stalePreview:true});
  const stale=await run(3,['USERNAME']);
  assert.equal(stale.status,'NOT_APPLIED');
+ assert.equal(stale.error.code,'SCENARIO_VARIABLE_UNAVAILABLE');
  assert.deepEqual(stale.output,{});
  assert.doesNotMatch(JSON.stringify({journal,receipts}),/FIXTURE_ENV_VALUE|FIXTURE_SESSION_VALUE/);
+
+ await page.evaluate(fixture,{ref,overlay:true,wrongCell:true});
+ const covered=await run(3,['Unrequested']);
+ assert.equal(covered.status,'NOT_APPLIED');
+ assert.equal(covered.effect_possible,false);
+ assert.deepEqual(covered.output,{});
+ assert.deepEqual(covered.error,{code:'SCENARIO_VARIABLE_READ_REFUSED',
+  message:'The original scenario and variable read could not be verified (stage=port, reason=port_hit_test).'});
+ assert.doesNotMatch(JSON.stringify(covered),/Unrequested|UNREQUESTED_VALUE/);
+ assert.deepEqual(await readAudit(),{activations:0,saves:0,previews:[],openPreviews:0,valueReads:[],readOnly:true,dirty:true});
+
+ await page.evaluate(fixture,{ref,brokenValue:true});
+ const broken=await run(3,['Unrequested']);
+ assert.equal(broken.status,'NOT_APPLIED');
+ assert.match(broken.error.message,/stage=read, reason=unexpected/);
+ assert.doesNotMatch(JSON.stringify({journal,receipts,broken}),/UNREQUESTED_VALUE/);
+ assert.equal((await readAudit()).openPreviews,0);
+
+ await t.test('activates the built-in node without mxGraph selection',async()=>{
+  await page.evaluate(fixture,{ref,second:true,overlay:true,unselectable:true});
+  assert.deepEqual(await values(0,['Shared']),[['Shared',3,'pkg']]);
+  const native=await readAudit();
+  assert.equal(native.activations,1);
+  assert.deepEqual(native.previews,[4,3]);
+  assert.equal(native.saves,0);
+ });
 
  for(const [port,source,value,previews] of [
   [4,4,'local-user',[4]], [3,3,'package-user',[3]],
@@ -108,37 +143,46 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
  });
 });
 
-function fixture({ref,second=false,oversized=false,stalePreview=false,shadowed=false}){
+function fixture({ref,second=false,oversized=false,stalePreview=false,shadowed=false,overlay=false,wrongCell=false,readOnly=true,brokenValue=false,unselectable=false}){
  document.body.replaceChildren();
  const make=(tid,parent=document.body,tag='div')=>{
   const el=document.createElement(tag);el.dataset.tid=tid;el.id=tid;parent.append(el);return el;
  };
+ const svgNS='http://www.w3.org/2000/svg';
  const tab=make(ref.tab_tid);tab.className='x-tab-active';
- const crumb=make(ref.navigation_path[0].tid);crumb.textContent='Сценарий';
+ const crumbs=document.createElementNS(svgNS,'svg');crumbs.style='width:0;height:0';document.body.append(crumbs);
+ const crumb=document.createElementNS(svgNS,'text');crumb.setAttribute('data-tid',ref.navigation_path[0].tid);
+ crumb.textContent='Сценарий';crumbs.append(crumb);
  const graph=make(ref.prefix+';ModelForm;cmpDiagram');graph.style='position:relative;width:600px;height:300px';
- const nodeTid=ref.prefix+';Graph;Variables',body=make(nodeTid,graph);
- body.style='position:absolute;left:100px;top:80px;width:180px;height:40px';
+ const canvas=document.createElementNS(svgNS,'svg');canvas.setAttribute('width',600);canvas.setAttribute('height',300);graph.append(canvas);
+ const rect=(x,y,width,height)=>{
+  const el=document.createElementNS(svgNS,'rect');
+  for(const [key,value] of Object.entries({x,y,width,height}))el.setAttribute(key,value);
+  canvas.append(el);return el;
+ };
+ const body=rect(100,80,180,40);
  const node={FGuid:'variables',FIconCls:'bg-vendor-icon-modelvariables',FRunning:false,FCell:{},data:{}};
- const audit=globalThis.audit={activations:0,saves:0,previews:[],openPreviews:0,valueReads:[],readOnly:true,dirty:true};
+ const audit=globalThis.audit={activations:0,saves:0,previews:[],openPreviews:0,valueReads:[],readOnly,dirty:true};
  for(const key of ['btnSave','btnSaveAs'])make(key,document.body,'button').onclick=()=>audit.saves++;
+ class Int64{toString(){return '42';}}
  const records=[
   [['FixtureEnv','FIXTURE_ENV_VALUE'],['SessionGuid','FIXTURE_SESSION_VALUE']],
   [['FixtureEnv','FIXTURE_ENV_VALUE'],['USERNAME','FIXTURE_ENV_VALUE'],['PATH','FIXTURE_ENV_VALUE']],
   [['SessionGuid','FIXTURE_SESSION_VALUE']],
-  [['PackageName','Example'],['AreaTag',oversized?String.fromCharCode(92).repeat(7650):'pkg'],['Unrequested','UNREQUESTED_VALUE'],['Nullable','fallback']],
-  second?[]:[['AreaTag','local'],['Nullable',null]],
+  [['PkgOnly','Example'],['Shared',oversized?String.fromCharCode(92).repeat(7650):'pkg'],['Unrequested','UNREQUESTED_VALUE'],['NullOverride','fallback']],
+  second?[]:[['Shared','local'],['NullOverride',null],['LocalOnly',new Int64(),4],['Enabled',true,1],['Day',new Date(2026,11,11,12),2]],
  ];
  if(shadowed){
   records[3].push(['USERNAME','package-user']);
   if(!second)records[4].push(['USERNAME','local-user']);
  }
  const cells=new Map([[node.FCell,body]]),ports=records.map((_,i)=>{
-  const el=make(nodeTid+';Output_Var-'+i,graph);
-  el.style='position:absolute;left:'+(100+36*i)+'px;top:150px;width:24px;height:20px';
+  const el=rect(100+36*i,150,24,20);
+  if(i===4)el.setAttribute('data-tid','hover-port');
   const p={FGuid:'port'+i,FType:1,FSubType:3,FPortIndex:i,FStatus:second?0:1,FCell:{parent:node.FCell},parent:node,data:{}};
   cells.set(p.FCell,el);return p;
  });
- node.FPorts=[{FCollection:[]},{FCollection:ports}];
+ node.FPorts=[{FCollection:ports}];
  let selection=[],menu,preview;
  const cmps=new Map();
  globalThis.Ext={getCmp:id=>cmps.get(id)};
@@ -148,10 +192,13 @@ function fixture({ref,second=false,oversized=false,stalePreview=false,shadowed=f
  class ModelUnitItemTreeNode{}
  const pack={Package:{},get ReadOnly(){return audit.readOnly;},HasRunningNodes:()=>false};
  const workflow=new WorkFlowTreeNode();workflow.ParentNode=new ModelUnitItemTreeNode();
- const session={IsPackageModified:async()=>audit.dirty},conn={Connected:true,Session:session,UserName:'test-user'};
+ const session={$S:{},IsPackageModified:async()=>audit.dirty},conn={Connected:true,Session:session,UserName:'test-user'};
  const model=Object.assign(new ModelForm(),{FDiagram:{FNodes:{FCollection:[node]},FmxGraph:{
   container:graph,getSelectionCells:()=>selection,view:{getState:cell=>({shape:{node:cells.get(cell)}})},
-  getCellAt:(x,y)=>[...cells].find(([,el])=>{const r=el.getBoundingClientRect(),g=graph.getBoundingClientRect();return x>=r.left-g.left&&x<r.right-g.left&&y>=r.top-g.top&&y<r.bottom-g.top;})?.[0],
+  getCellAt:(x,y)=>{
+   const cell=[...cells].find(([,el])=>{const r=el.getBoundingClientRect(),g=graph.getBoundingClientRect();return x>=r.left-g.left&&x<r.right-g.left&&y>=r.top-g.top&&y<r.bottom-g.top;})?.[0];
+   return wrongCell&&cell===ports[3].FCell?node.FCell:cell;
+  },
  }},FPreviewManager:{}});
  const card={Controller:{FController:model,Node:{data:{node:workflow}}}};
  globalThis.bg={app:{Version:'7.4.2',ModelForm,WorkFlowTreeNode,ModelUnitItemTreeNode,Application:{FInstance:{FMainForm:{
@@ -160,23 +207,41 @@ function fixture({ref,second=false,oversized=false,stalePreview=false,shadowed=f
  const receipt={phase:'verified',workflowId:ref.workflow_id,tab,packageNode:pack,stepWorkflowNode:workflow,request:JSON.stringify({session:'session'}),
   stepSession:{connection:conn,nativeSession:session,account:conn.UserName}};
  globalThis.__loginomDockPreparationV1={id:'doc',document,receipts:new Map([['prepare',receipt]])};
- const rows=index=>records[index].map(([name,value],i)=>({isModel:true,data:{ID:i,Index:i,Name:name,DisplayName:name,DataType:5,
-  get ValueVariant(){audit.valueReads.push(name);return value;},
+ const rows=index=>records[index].map(([name,value,type=5],i)=>({isModel:true,data:{ID:100+i,Index:i,Name:name,DisplayName:name,DataType:type,
+  ValueIsNull:value===null,
+  get ValueVariant(){
+   audit.valueReads.push(name);
+   if(brokenValue&&name==='Unrequested')throw Error(value);
+   return value===null?undefined:value;
+  },
  }}));
  const makeStore=items=>({items,complete:true,loadCount:1,getData(){return {items:this.items};},
   getCount(){return this.items.length;},getTotalCount(){return this.items.length;},isLoading:()=>false});
- const staleStore=stalePreview?makeStore(rows(1)):null;
- if(staleStore)model.FPreviewManager.FPreviewForm={FFormCache:{variables:Object.assign(new VariablesForm(),{FVariablesStore:staleStore})}};
+ let store=stalePreview?makeStore(rows(1)):null;
+ if(store)model.FPreviewManager.FPreviewForm={FFormCache:{variables:Object.assign(new VariablesForm(),{FVariablesStore:store})}};
  const setMenu=(key,action,owner)=>{
   menu=make('mn');menu.style='position:absolute;left:340px;top:80px';
   cmps.set(menu.id,owner);owner.el={dom:menu};
   const cmd=make('mn;'+key,menu,'button');cmd.textContent=key;
   cmd.onclick=()=>{menu.remove();action();};
  };
+ const activate=()=>{audit.activations++;for(const port of ports)port.FStatus=1;};
+ if(unselectable){
+  node.data.$S=session.$S;
+  node.data.ActivateCancellable=async function(mode,cancellation,asyncMode){
+   if(this!==node.data||mode!==1||!(cancellation instanceof Out)||asyncMode!==2)throw Error('Incorrect activation target or mode');
+   activate();
+  };
+  globalThis.Out=class {};
+  globalThis.ReleaseObject=()=>{};
+  Object.assign(bg,{TBGProcessingMode:{pmExecute:1},TBGNodeActivateMode:{namAsynchronous:2},
+   AsyncInvoker:(owner,method,context)=>method.bind(owner)});
+ }
  body.oncontextmenu=e=>{
-  e.preventDefault();selection=[node.FCell];model.FNodeContextMenu={};
-  setMenu('mniActivateNode',()=>{audit.activations++;for(const port of ports)port.FStatus=1;},model.FNodeContextMenu);
+  e.preventDefault();model.FNodeContextMenu={};
+  setMenu('mniActivateNode',activate,model.FNodeContextMenu);
  };
+ body.onclick=()=>{if(!unselectable)selection=[node.FCell];};
  for(const [index,port] of ports.entries())cells.get(port.FCell).oncontextmenu=e=>{
   e.preventDefault();model.FCurrentPortMenu=port;model.FPortContextMenu={};
   setMenu('mniShowDataPreview',()=>{
@@ -187,12 +252,17 @@ function fixture({ref,second=false,oversized=false,stalePreview=false,shadowed=f
    const close=make(root+';p.h;close',preview,'button');close.textContent='Close';
    close.onclick=()=>{audit.openPreviews--;preview.remove();};
    const formEl=make(root+';PreviewForm;VariablesForm',preview),grid=make(formEl.dataset.tid+';grdValuePreview',formEl);
-   const store=staleStore??makeStore(rows(index));
-   if(staleStore)setTimeout(()=>{store.items=rows(index);store.loadCount++;},600);
+   if(store)setTimeout(()=>{store.items=rows(index);store.loadCount++;},160);
+   else store=makeStore(rows(index));
    const form=Object.assign(new VariablesForm(),{FView:{el:{dom:formEl}},FModelNode:node.data,FVariablesStore:store});
    cmps.set(formEl.id,{Controller:form});cmps.set(grid.id,{el:{dom:grid},getStore:()=>store});
    model.FPreviewManager={FPreviewWindow:{FView:{el:{dom:preview}},},
     FPreviewForm:{FCurrentPreviewNode:node,FCurrentPreviewPort:port,FFormCache:{variables:form}}};
   },model.FPortContextMenu);
  };
+ if(overlay)for(const el of cells.values()){
+  const hit=el.cloneNode();hit.removeAttribute('data-tid');canvas.append(hit);
+  hit.onclick=el.onclick;
+  hit.oncontextmenu=el.oncontextmenu;
+ }
 }

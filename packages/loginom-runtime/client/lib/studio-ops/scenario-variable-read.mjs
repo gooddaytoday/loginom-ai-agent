@@ -64,18 +64,26 @@ async function readScenarioVariables(page,task,bind,codecs){
  });
  if(!task.plan)return result('NOT_APPLIED',{},'SCENARIO_VARIABLE_SCOPE_REFUSED','Choose exact variable names in port 0, 3 or 4.');
  let owner,baseline,surface,activePort,activationPending=false,nativePending=false;
- const inspect=(mode,extra={})=>owner.evaluate((bound,args)=>bound.inspect(args),{mode,...extra});
+ let stage='bind',reason='unexpected';
+ const fail=tag=>{reason=tag;throw Error('Scenario variable read refused');};
+ const inspect=async(mode,extra={})=>{
+  stage=mode;
+  const observation=await owner.evaluate((bound,args)=>bound.inspect(args),{mode,...extra});
+  if(observation.reason)fail(observation.reason);
+  return observation.value;
+ };
  const wait=async(mode,extra)=>{
   while(Date.now()<task.deadline){
    const state=await inspect(mode,extra);
    if(state!==null)return state;
    await page.waitForTimeout(80);
   }
-  throw Error('Scenario variable read deadline');
+  fail('deadline');
  };
  const closePreview=async()=>{
   const {x,y}=await inspect('close',{port:activePort});
   surface='closing';
+  stage='close_click';
   await page.mouse.click(x,y);
   await wait('closed');
   surface=null;
@@ -89,29 +97,44 @@ async function readScenarioVariables(page,task,bind,codecs){
    const names=task.plan.names.filter(name=>!found.has(name));
    if(!names.length)break;
    if(!await ready(port)){
-    const body=await inspect('node');
-    surface='node_menu';
-    await page.mouse.click(body.x,body.y,{button:'right'});
-    const command=await wait('activate',{port});
-    activationPending=true;
-    await page.mouse.click(command.x,command.y);
-    surface=null;
+    if(await inspect('native_available',{port})){
+     activationPending=true;
+     await inspect('native_activate',{port});
+    }else{
+     let body=await inspect('node');
+     if(!body.selected){
+      stage='node_select';
+      await page.mouse.click(body.x,body.y);
+      body=await inspect('node');
+      if(!body.selected)fail('node_selection');
+     }
+     surface='node_menu';
+     stage='node_menu_click';
+     await page.mouse.click(body.x,body.y,{button:'right'});
+     const command=await wait('activate',{port});
+     activationPending=true;
+     stage='activate_click';
+     await page.mouse.click(command.x,command.y);
+     surface=null;
+    }
     await wait('ready',{port});
     activationPending=false;
    }
    const point=await inspect('port',{port});
    activePort=port;surface='port_menu';
+   stage='port_menu_click';
    await page.mouse.click(point.x,point.y,{button:'right'});
    const command=await wait('preview',{port});
    surface='preview';
+   stage='preview_click';
    await page.mouse.click(command.x,command.y);
    const rows=await wait('read',{port,names,codecs});
    nativePending=rows.pending===true;
-   if(rows.failed)throw Error('Scenario variable preview unavailable');
+   if(rows.failed)fail('native_read');
    await closePreview();
    for(const row of rows.variables)found.set(row.name.toLowerCase(),row);
   }
-  if(await inspect('package')!==baseline)throw Error('Scenario package changed');
+  if(await inspect('package')!==baseline)fail('package_changed');
   if(found.size!==task.plan.names.length)
    return result('NOT_APPLIED',{},'SCENARIO_VARIABLE_UNAVAILABLE','A requested variable is unavailable in this scope.');
   const variables=task.plan.names.map(name=>found.get(name));
@@ -121,6 +144,7 @@ async function readScenarioVariables(page,task,bind,codecs){
    return result('NOT_APPLIED',{},'SCENARIO_VARIABLE_BYTE_LIMIT','The requested values exceed the read limit.');
   return outcome;
  }catch{
+  const diagnostic='stage='+stage+', reason='+reason;
   let clean=!surface&&!activationPending&&!nativePending&&baseline===undefined;
   if(owner&&!activationPending&&!nativePending&&baseline!==undefined)try{
    if(surface==='preview')await closePreview();
@@ -131,14 +155,16 @@ async function readScenarioVariables(page,task,bind,codecs){
    }
    clean=await inspect('package')===baseline;
   }catch{clean=false;}
-  return result(clean?'NOT_APPLIED':'AMBIGUOUS',{},'SCENARIO_VARIABLE_READ_REFUSED','The original scenario and variable read could not be verified.');
+  return result(clean?'NOT_APPLIED':'AMBIGUOUS',{},'SCENARIO_VARIABLE_READ_REFUSED',
+   'The original scenario and variable read could not be verified ('+diagnostic+').');
  }finally{
   await owner?.dispose().catch(()=>{});
  }
 }
 
 function bindScenarioVariables(task){
- const fail=()=>{throw Error('Scenario variable owner or preview changed');};
+ class Refusal extends Error {}
+ const fail=reason=>{throw new Refusal(reason);};
  const app=globalThis.bg?.app,prep=globalThis.__loginomDockPreparationV1,ref=task.workflowRef;
  const receipt=prep?.receipts?.get(task.sourceOperation),session=receipt?.stepSession,pack=receipt?.packageNode;
  const workflow=receipt?.nodeTargetWorkflowNode??receipt?.stepWorkflowNode,packageData=pack?.Package;
@@ -147,13 +173,14 @@ function bindScenarioVariables(task){
  const diagram=model?.FDiagram,graph=diagram?.FmxGraph;
  const nodes=diagram?.FNodes?.FCollection?.filter(n=>n.FIconCls==='bg-vendor-icon-modelvariables')??[];
  const [node]=nodes,nodeCell=node?.FCell,nodeData=node?.data,nodeGuid=node?.FGuid;
- const collection=node?.FPorts?.[1]?.FCollection;
+ const outputPorts=()=>node?.FPorts?.flatMap(group=>group.FCollection).filter(port=>port.FType===1&&port.FSubType===3);
+ const collection=outputPorts();
  const ports=new Map([3,4].map(i=>[i,{port:collection?.[i],guid:collection?.[i]?.FGuid,cell:collection?.[i]?.FCell}]));
  const exact=tid=>[...document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']')];
  const visible=e=>e.checkVisibility({checkVisibilityCSS:true});
- const one=(tid,shown=false)=>{
+ const one=(tid,reason,shown=false)=>{
   const es=shown?exact(tid).filter(visible):exact(tid);
-  if(es.length!==1)fail();
+  if(es.length!==1)fail(reason);
   return es[0];
  };
  const root=ref.prefix+';ModelForm;PreviewWindow',formTid=root+';PreviewForm;VariablesForm',gridTid=formTid+';grdValuePreview';
@@ -162,42 +189,48 @@ function bindScenarioVariables(task){
  const blocked=allowed=>[...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')]
   .some(e=>visible(e)&&!(allowed?.contains(e)));
  const check=()=>{
-  const tab=one(ref.tab_tid,true),crumbs=[...document.querySelectorAll('[data-tid^='+JSON.stringify(ref.prefix+';cnrNaviMode;b.s_')+']')];
-  if(Date.now()>=task.deadline||location.origin!==task.origin||location.pathname!==task.pathname||app?.Version!=='7.4.2'
+  if(Date.now()>=task.deadline)fail('deadline');
+  if(location.origin!==task.origin||location.pathname!==task.pathname||app?.Version!=='7.4.2'
    ||prep!==globalThis.__loginomDockPreparationV1||prep.document!==document||prep.id!==task.documentId||prep.stepActivation
    ||prep.connectionGuard?.get(task.sessionId)?.pending||receipt!==prep.receipts.get(task.sourceOperation)
-   ||receipt?.phase!=='verified'||receipt.workflowId!==ref.workflow_id||JSON.parse(receipt.request).session!==task.sessionId
-   ||!session||session.connection!==conn||session.nativeSession!==conn?.Session||session.remote!==conn.FRemoteSession
+   ||receipt?.phase!=='verified'||receipt.workflowId!==ref.workflow_id||JSON.parse(receipt.request).session!==task.sessionId)fail('preparation_owner');
+  if(!conn||!session||session.connection!==conn||session.nativeSession!==conn.Session||session.remote!==conn.FRemoteSession
    ||session.local!==conn.FSession||session.account!==task.account||conn.Connected!==true||conn.UserName!==task.account||main.FReconnecting===true
-   ||!packageData||pack.Package!==packageData||pack.ReadOnly!==task.readOnly
-   ||main.FMapTree.FServerConnection!==conn||main.Items.Workspace.getActiveTab()!==card
+   ||main.FMapTree.FServerConnection!==conn)fail('session_owner');
+  if(!packageData||pack.Package!==packageData||pack.ReadOnly!==task.readOnly)fail('package_owner');
+  const tab=one(ref.tab_tid,'workflow_owner',true);
+  if(!card||main.Items.Workspace.getActiveTab()!==card
    ||card.Controller.FController!==model||!workflow||card.Controller.Node.data.node!==workflow
-   ||tab!==receipt.tab||!tab.classList.contains('x-tab-active')
-   ||crumbs.length!==ref.navigation_path.length||crumbs.some((el,i)=>el.dataset.tid!==ref.navigation_path[i].tid||el.textContent.trim()!==ref.navigation_path[i].label)
-   ||!(model instanceof app.ModelForm)||model.FDiagram!==diagram||diagram.FmxGraph!==graph
-   ||graph?.container!==one(ref.prefix+';ModelForm;cmpDiagram',true)
-   ||nodes.length!==1||!nodeGuid||!nodeCell||!nodeData||node.FGuid!==nodeGuid||node.FCell!==nodeCell||node.data!==nodeData
+   ||tab!==receipt.tab||!tab.classList.contains('x-tab-active'))fail('workflow_owner');
+  const crumbs=[...document.querySelectorAll('[data-tid^='+JSON.stringify(ref.prefix+';cnrNaviMode;b.s_')+']')];
+  if(crumbs.length!==ref.navigation_path.length||crumbs.some((el,i)=>el.getAttribute('data-tid')!==ref.navigation_path[i].tid
+   ||el.textContent.trim()!==ref.navigation_path[i].label))fail('crumb_mismatch');
+  if(!(model instanceof app.ModelForm)||!graph||model.FDiagram!==diagram||diagram.FmxGraph!==graph
+   ||graph.container!==one(ref.prefix+';ModelForm;cmpDiagram','graph_owner',true))fail('graph_owner');
+  if(nodes.length!==1||!nodeGuid||!nodeCell||!nodeData||node.FGuid!==nodeGuid||node.FCell!==nodeCell||node.data!==nodeData
    ||diagram.FNodes.FCollection.filter(n=>n.FIconCls==='bg-vendor-icon-modelvariables').some(n=>n!==node)
-   ||!diagram.FNodes.FCollection.includes(node)||node.FIconCls!=='bg-vendor-icon-modelvariables')fail();
+   ||!diagram.FNodes.FCollection.includes(node)||node.FIconCls!=='bg-vendor-icon-modelvariables')fail('node_owner');
  };
  const bindPort=i=>{
-  const entry=ports.get(i),port=entry?.port,group=node.FPorts[1]?.FCollection;
-  if(!port||!entry.guid||!entry.cell||group?.length!==5||group[i]!==port||port.FGuid!==entry.guid
+  const entry=ports.get(i),port=entry?.port,group=outputPorts();
+  if(group?.length!==5)fail('ports_group');
+  if(!port||!entry.guid||!entry.cell||group[i]!==port||port.FGuid!==entry.guid
    ||port.FCell!==entry.cell||port.parent!==node||port.FCell.parent!==nodeCell||!port.data
    ||port.FType!==1||port.FSubType!==3||(port.FPortIndex??i)!==i
-   ||node.FPorts.flatMap(g=>g.FCollection).filter(p=>p.FGuid===entry.guid).length!==1)fail();
+   ||node.FPorts.flatMap(g=>g.FCollection).filter(p=>p.FGuid===entry.guid).length!==1)fail('port_owner');
   return port;
  };
  const idle=allowed=>pack.HasRunningNodes()===false&&!node.FRunning&&!blocked(allowed);
- const point=(el,cell)=>{
-  if(!el||!visible(el))fail();
+ const point=(el,reason,cell)=>{
+  if(!el||!visible(el))fail(reason);
   const b=el.getBoundingClientRect(),g=graph.container.getBoundingClientRect();
   for(const [dx,dy] of [[.5,.5],[.25,.25],[.75,.75]]){
    const x=b.x+b.width*dx,y=b.y+b.height*dy,hit=document.elementFromPoint(x,y);
-   if(hit&&(el===hit||el.contains(hit))&&(!cell||graph.getCellAt(x-g.x+graph.container.scrollLeft,y-g.y+graph.container.scrollTop)===cell))
+   const sameSvg=cell&&el.ownerSVGElement&&hit?.ownerSVGElement===el.ownerSVGElement&&graph.container.contains(hit);
+   if(hit&&(el===hit||el.contains(hit)||sameSvg)&&(!cell||graph.getCellAt(x-g.x+graph.container.scrollLeft,y-g.y+graph.container.scrollTop)===cell))
     return {x,y};
   }
-  fail();
+  fail(reason);
  };
  const nodeMenuOwned=()=>{
   const selected=graph.getSelectionCells();
@@ -206,58 +239,74 @@ function bindScenarioVariables(task){
  const menuOwned=(component,owned)=>{
   const [el,...others]=menu();
   if(!el)return false;
-  if(others.length||el!==component?.el.dom||Ext.getCmp(el.id)!==component||!owned)fail();
+  if(others.length||el!==component?.el?.dom||Ext.getCmp(el.id)!==component||!owned)fail('menu_owner');
   return true;
  };
- const command=(name,component,owned)=>{
+ const command=(name,component,owned,reason)=>{
   if(!menuOwned(component,owned))return null;
-  const el=one('mn;'+name,true);
-  if(!component.el.dom.contains(el)||el.closest('.x-item-disabled,.x-menu-item-disabled,[aria-disabled="true"],:disabled'))fail();
-  return point(el);
+  const el=one('mn;'+name,reason,true);
+  if(!component.el.dom.contains(el)||el.closest('.x-item-disabled,.x-menu-item-disabled,[aria-disabled="true"],:disabled'))fail(reason);
+  return point(el,reason);
  };
  const portBindings=new Map(),priorStores=new Map();
  const previewOwner=i=>{
-  const port=bindPort(i),manager=model.FPreviewManager,pf=manager?.FPreviewForm,window=one(root,true);
+  const port=bindPort(i),manager=model.FPreviewManager,pf=manager?.FPreviewForm,window=one(root,'preview_owner',true);
   if(port.FStatus!==1||port.data!==portBindings.get(i)||manager.FPreviewWindow?.FView.el.dom!==window
-   ||pf?.FCurrentPreviewNode!==node||pf.FCurrentPreviewPort!==port||!idle(window))fail();
+   ||pf?.FCurrentPreviewNode!==node||pf.FCurrentPreviewPort!==port||!idle(window))fail('preview_owner');
   return {port,pf,window};
  };
  const inspect=async({mode,port:i,names,codecs,surface})=>{
   check();
   if(mode==='closed')return !menu().length&&!previews().length&&idle()?true:null;
   if(mode==='ready'){
-   if(previews().length||menu().length)fail();
+   if(previews().length||menu().length)fail('surface_open');
    return idle()&&bindPort(i).FStatus===1?true:null;
   }
   if(mode==='package'){
-   if(!idle()||previews().length||menu().length)fail();
+   if(!idle()||previews().length||menu().length)fail('surface_busy');
    const dirty=await conn.Session.IsPackageModified(packageData);
-   check();if(!idle()||typeof dirty!=='boolean'||previews().length||menu().length)fail();
+   check();if(!idle()||typeof dirty!=='boolean'||previews().length||menu().length)fail('package_state');
    return dirty;
   }
   if(mode==='own_menu')return surface==='node_menu'?menuOwned(model.FNodeContextMenu,nodeMenuOwned())
    :menuOwned(model.FPortContextMenu,model.FCurrentPortMenu===bindPort(i));
+  // The built-in Variables node need not be selectable. Activate its bound
+  // model node through the same asynchronous call as the Dashboard adapter.
+  if(mode==='native_available'||mode==='native_activate'){
+   if(!idle()||previews().length||menu().length)fail('surface_busy');
+   if(node.FLocked===true)fail('node_locked');
+   const port=bindPort(i),bg=globalThis.bg,{Out,ReleaseObject}=globalThis;
+   const execute=bg.TBGProcessingMode?.pmExecute,asynchronous=bg.TBGNodeActivateMode?.namAsynchronous;
+   const available=!!conn.Session.$S&&nodeData.$S===conn.Session.$S&&execute!=null&&asynchronous!=null
+    &&[bg.AsyncInvoker,nodeData.ActivateCancellable,Out,ReleaseObject].every(fn=>typeof fn==='function');
+   if(mode==='native_available')return available;
+   if(!available)fail('activation_unavailable');
+   if(port.FStatus===1)return true;
+   const cancellation=new Out();
+   try{await bg.AsyncInvoker(nodeData,nodeData.ActivateCancellable,null)(execute,cancellation,asynchronous);}
+   finally{ReleaseObject(cancellation.value);}
+   return true;
+  }
   const nodeDom=graph.view.getState(nodeCell)?.shape?.node;
-  if(!graph.container.contains(nodeDom))fail();
+  if(!graph.container.contains(nodeDom))fail('node_drawing');
   if(mode==='node'||mode==='port'){
-   if(!idle()||previews().length||menu().length)fail();
-   if(mode==='node')return point(nodeDom,nodeCell);
+   if(!idle()||previews().length||menu().length)fail('surface_busy');
+   if(mode==='node')return {...point(nodeDom,'node_hit_test',nodeCell),selected:nodeMenuOwned()};
    const port=bindPort(i),el=graph.view.getState(port.FCell)?.shape?.node;
-   const tid=el?.getAttribute('data-tid'),nodeTid=nodeDom.getAttribute('data-tid');
-   if(port.FStatus!==1||!nodeTid||!graph.container.contains(el)||tid!==null&&tid!==nodeTid+';Output_Var-'+i)fail();
+   if(port.FStatus!==1||!graph.container.contains(el))fail('port_drawing');
    portBindings.set(i,port.data);
-   return point(el,port.FCell);
+   return point(el,'port_hit_test',port.FCell);
   }
   if(mode==='activate'){
-   if(!idle()||previews().length)fail();
+   if(!idle()||previews().length)fail('surface_busy');
    bindPort(i);
-   return command('mniActivateNode',model.FNodeContextMenu,nodeMenuOwned());
+   return command('mniActivateNode',model.FNodeContextMenu,nodeMenuOwned(),'menu_activate_missing');
   }
   if(mode==='preview'){
-   if(!idle()||previews().length)fail();
+   if(!idle()||previews().length)fail('surface_busy');
    const port=bindPort(i);
-   if(port.FStatus!==1||port.data!==portBindings.get(i))fail();
-   const target=command('mniShowDataPreview',model.FPortContextMenu,model.FCurrentPortMenu===port);
+   if(port.FStatus!==1||port.data!==portBindings.get(i))fail('port_owner');
+   const target=command('mniShowDataPreview',model.FPortContextMenu,model.FCurrentPortMenu===port,'menu_preview_missing');
    if(target){
     priorStores.clear();
     for(const form of Object.values(model.FPreviewManager?.FPreviewForm?.FFormCache??{})){
@@ -268,31 +317,31 @@ function bindScenarioVariables(task){
    return target;
   }
   if(mode==='close'){
-   const {window}=previewOwner(i),close=one(root+';p.h;close',true);
-   if(!window.contains(close))fail();
-   return point(close);
+   const {window}=previewOwner(i),close=one(root+';p.h;close','preview_close',true);
+   if(!window.contains(close))fail('preview_close');
+   return point(close,'preview_close');
   }
-  if(mode!=='read')fail();
+  if(mode!=='read')fail('inspect_mode');
   if(!previews().length||!exact(formTid).length||!exact(gridTid).length)return null;
-  const {port,pf,window}=previewOwner(i),formEl=one(formTid,true),gridEl=one(gridTid),form=Ext.getCmp(formEl.id)?.Controller,grid=Ext.getCmp(gridEl.id);
+  const {port,pf,window}=previewOwner(i),formEl=one(formTid,'form_mismatch',true),gridEl=one(gridTid,'form_mismatch'),form=Ext.getCmp(formEl.id)?.Controller,grid=Ext.getCmp(gridEl.id);
   const store=grid?.getStore();
   if(!window.contains(formEl)||form?.constructor?.name!=='VariablesForm'||form.FView.el.dom!==formEl
    ||form.FModelNode!==nodeData||Object.values(pf.FFormCache).filter(v=>v===form).length!==1
-   ||grid?.el.dom!==gridEl||!formEl.contains(gridEl)||store!==form.FVariablesStore)fail();
+   ||grid?.el?.dom!==gridEl||!formEl.contains(gridEl)||!store||store!==form.FVariablesStore)fail('form_mismatch');
   // Studio may rebind the shared VariablesForm while it still shows a previous port's rows.
   const loadCount=store.loadCount;
   if(store.isLoading()!==false||store.complete!==true||!Number.isSafeInteger(loadCount)||loadCount<1
    ||loadCount<=(priorStores.get(store)??0))return null;
   const items=store.getData().items,count=store.getCount();
-  if(!Array.isArray(items)||!Number.isInteger(count)||count<0||count>128||count!==items.length||store.getTotalCount()!==count)fail();
+  if(!Array.isArray(items)||!Number.isInteger(count)||count<0||count>128||count!==items.length||store.getTotalCount()!==count)fail('store_count');
   const types={1:'boolean',2:'datetime',3:'real',4:'integer',5:'string',6:'variant'},wanted=new Set(names),seen=new Set(),selected=[];
   for(const [index,record] of items.entries()){
    const d=record?.data;
-   if(record?.isModel!==true||typeof d?.Name!=='string'||d.Index!==index)fail();
+   if(record?.isModel!==true||typeof d?.Name!=='string'||d.Index!==index)fail('record_index');
    const key=d.Name.toLowerCase();
    if(!wanted.has(key))continue;
    const type=types[d.DataType];
-   if(!type||seen.has(key))fail();
+   if(!type||seen.has(key))fail('record_type_or_duplicate');
    seen.add(key);selected.push({id:d.ID,index,name:d.Name,type,label:d.DisplayName});
   }
   const decode=eval('('+codecs.decode+')'),variant=codecs.variant;
@@ -303,21 +352,26 @@ function bindScenarioVariables(task){
     check();
     if(previewOwner(i).port!==port||grid.getStore()!==store||store.getData().items!==items
      ||store.isLoading()!==false||store.complete!==true||store.loadCount!==loadCount||store.getCount()!==count||store.getTotalCount()!==count
-     ||selected.some(row=>items[row.index]?.data.Name!==row.name||items[row.index].data.ID!==row.id))fail();
+     ||selected.some(row=>items[row.index]?.data.Name!==row.name||items[row.index].data.ID!==row.id))fail('store_changed');
    };
    const native=await readNative(port,{count,complete:true,variables:selected},{deadline:task.deadline,stable},variant);
    if(native.error)return {failed:true,pending:native.pending};
    variantCells=native.cells;
   }
   return {variables:selected.map(row=>{
-   const raw=row.type==='variant'?null:items[row.index].data.ValueVariant;
-   if(raw===undefined)fail();
-   const decoded=row.type==='variant'?{cell:variantCells[row.index],limitations:[]}:decode(raw,row.type);
-   if(!decoded.cell||decoded.limitations.length)fail();
+   const data=items[row.index].data;
+   const raw=row.type==='variant'||data.ValueIsNull===true?null:data.ValueVariant;
+   if(raw===undefined)fail('value_undefined');
+   let decoded;
+   try{decoded=row.type==='variant'?{cell:variantCells[row.index],limitations:[]}:decode(raw,row.type);}
+   catch{fail('value_decode');}
+   if(!decoded.cell||decoded.limitations.length)fail('value_decode');
    const {native, ...cell}=decoded.cell;
    return {name:row.name,source_port:i,cell};
   })};
  };
- check();
- return {inspect};
+ return {inspect:async args=>{
+  try{return {value:await inspect(args)};}
+  catch(error){return {reason:error instanceof Refusal?error.message:'unexpected'};}
+ }};
 }
