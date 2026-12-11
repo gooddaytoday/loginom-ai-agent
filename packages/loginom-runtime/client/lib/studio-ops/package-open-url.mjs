@@ -18,7 +18,7 @@ export const packageOpenUrlOp = {
       properties:{document_id:string,target_kind:{enum:kinds},target_path:string,
         package_ref:{type:'object',additionalProperties:false,required:['path','persisted','read_only'],
           properties:{path:string,persisted:{type:'boolean'},read_only:{type:'boolean'}}},
-        workflow_ref:workflow}}},
+        workflow_ref:workflow,tab_tid:string}}},
   enabled:({userProfile})=>userProfile,
   connectionGuard:'in-receipt',
   prepare(request,{studioWorkspace,getStorageBinding}) {
@@ -52,10 +52,11 @@ export const packageOpenUrlOp = {
   },
   validateReceipt(operation,outcome) {
     if(outcome.status!=='SUCCEEDED')return;
-    const {target_kind,target_path,package_ref,document_id,workflow_ref}=outcome.output;
+    const {target_kind,target_path,package_ref,document_id,workflow_ref,tab_tid}=outcome.output;
     if(document_id!==operation.checkpoint.documentId || target_kind!==operation.parameters.target_kind
       || target_path!==operation.parameters.target_path || package_ref.path!==operation.parameters.package_path
-      || package_ref.persisted!==true || (['workflow','submodel_workflow'].includes(target_kind)!==!!workflow_ref))
+      || package_ref.persisted!==true || (['workflow','submodel_workflow'].includes(target_kind)!==!!workflow_ref)
+      || (!workflow_ref && !tab_tid))
       throw Error('Share URL receipt differs from the admitted target');
   },
   async publish(operation,outcome,{metadata,remember,save}) {
@@ -63,8 +64,9 @@ export const packageOpenUrlOp = {
     if(previous?.operation_id!==operation.checkpoint.sourceOperation
       || previous.state.document_id!==operation.checkpoint.documentId)
       throw Error('The prepared Share URL workspace changed');
-    const {workflow_ref=null,package_ref}=outcome.output;
-    const state={...previous.state,operation_id:operation.id,workflow_ref,package_ref,created_draft:false,ownership_verified:false,
+    const {workflow_ref=null,package_ref,tab_tid=null}=outcome.output;
+    const state={...previous.state,operation_id:operation.id,workflow_ref,package_ref,package_tab_tid:tab_tid,
+      created_draft:false,ownership_verified:false,
       preserved_workflows:[],effect_possible:true,replayed:false,native_step_owner:!!workflow_ref};
     const identity=JSON.stringify({intent:'package_open_url',operation_id:operation.id});
     const previousRef=metadata.workflowRef;
@@ -169,13 +171,14 @@ async function openShareTarget(page,task) {
       const controller=active();
       if(inventory()!==packageNode || controller?.Node?.data?.node!==targetNode || typeof packageNode.ReadOnly!=='boolean')
         throw Error('SHARE_TARGET_UNVERIFIED');
+      const tabs=[...document.querySelectorAll('[data-tid^="MF;cntMain;cntWorkspace;Workspace;t.br;tb"].x-tab-active')]
+        .filter(e=>/^MF;cntMain;cntWorkspace;Workspace;t\.br;tb(?:-\d+)?$/.test(e.getAttribute('data-tid')));
+      const tab=tabs[0];
+      if(tabs.length!==1 || (record.phase==='verified' && record.tab!==tab))throw Error('SHARE_TARGET_UNVERIFIED');
+      const tab_tid=tab.getAttribute('data-tid');
       const output={document_id:prep.id,target_kind:task.target_kind,target_path:task.target_path,
         package_ref:{path:task.package_path,persisted:true,read_only:packageNode.ReadOnly}};
       if(task.target_kind==='workflow'||task.target_kind==='submodel_workflow'){
-        const tabs=[...document.querySelectorAll('[data-tid^="MF;cntMain;cntWorkspace;Workspace;t.br;tb"].x-tab-active')]
-          .filter(e=>/^MF;cntMain;cntWorkspace;Workspace;t\.br;tb(?:-\d+)?$/.test(e.getAttribute('data-tid')));
-        if(tabs.length!==1)throw Error('SHARE_TARGET_UNVERIFIED');
-        const tab=tabs[0], tab_tid=tab.getAttribute('data-tid');
         const prefix='MF;TF'+(tab_tid.match(/;tb(-\d+)?$/)[1]??'');
         const canvas=[...document.querySelectorAll('[data-tid='+JSON.stringify(prefix+';ModelForm;cmpDiagram')+']')];
         const model=controller.FController;
@@ -187,12 +190,13 @@ async function openShareTarget(page,task) {
           .map(e=>({tid:e.getAttribute('data-tid'),label:e.textContent.trim()}));
         if(crumbs.length<3||crumbs.length>32||crumbs.some(c=>c.tid.length>2048||c.label.length>240))
           throw Error('SHARE_TARGET_UNVERIFIED');
-        if(record.phase==='verified' && (record.tab!==tab || JSON.stringify(record.crumbs)!==JSON.stringify(crumbs)))
+        if(record.phase==='verified' && JSON.stringify(record.crumbs)!==JSON.stringify(crumbs))
           throw Error('SHARE_TARGET_UNVERIFIED');
         const workflowId=record.workflowId??prep.id+'-'+(prep.sequence=(prep.sequence??0)+1);
-        Object.assign(record,{tab,crumbs,workflowId,nodeTargetWorkflowNode:targetNode,stepWorkflowNode:targetNode});
+        Object.assign(record,{crumbs,workflowId,nodeTargetWorkflowNode:targetNode,stepWorkflowNode:targetNode});
         output.workflow_ref={tab_tid,prefix,navigation_path:crumbs,workflow_id:workflowId};
-      }
+      }else output.tab_tid=tab_tid;
+      record.tab=tab;
       if(source.workflowId)for(const r of prep.receipts.values())if(r!==record && r.workflowId===source.workflowId)r.phase='superseded';
       record.phase='verified';
       return output;

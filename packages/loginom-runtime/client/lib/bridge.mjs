@@ -1104,7 +1104,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           await browserGate(async () => {});
         const prepared = session.metadata.workspacePreparation;
         const preparationRequest = prepared?.identity ? JSON.parse(prepared.identity) : null;
-        // A verified workflow navigation can retain the original Open's
+        // A verified Studio navigation can retain the original Open's
         // package binding. Native cleanup still proves the exact node and tab.
         const openedPackage = normalCleanup && !lastSavedPackage && session.metadata.workspaceReady === true
           && ownedOpenedPackage && prepared.state?.status === 'READY' && prepared.state.package_ref?.persisted === true
@@ -1189,7 +1189,8 @@ export async function createBridge(config, session, { browserTransport: managedB
                     arguments:{code:makeFailedOpenCleanupCode(cleanupOptions)}}, undefined, {timeout:30000});
                   return parsePackageCleanupResult(response, cleanupOptions);
                 }
-                let tabTid = cleanupState.workflow_ref.tab_tid;
+                let tabTid = cleanupState.workflow_ref?.tab_tid;
+                if (!tabTid && cleanupState.package_ref?.path === packagePath) tabTid = cleanupState.package_tab_tid;
                 // The reopened package is a new node in a new tab. Bind it like
                 // open_package to an already active package: no gesture, same
                 // document/account/path. The native tab guard stays unchanged.
@@ -1212,6 +1213,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                   if (!accepted) return {status:'BLOCKED', reason:'REOPENED_PACKAGE_UNBOUND'};
                   tabTid = bound.workflow_ref.tab_tid;
                 }
+                if (!tabTid) return {status:'BLOCKED', reason:'TAB_IDENTITY_CHANGED'};
                 const cleanupOptions = {
                   sessionId:session.metadata.sessionId, documentId:cleanupState.document_id,
                   // Managed runtimes have no replay login account; the cleanup

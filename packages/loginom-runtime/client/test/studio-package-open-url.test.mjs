@@ -196,6 +196,15 @@ test('both share formats open the six exact target kinds and reuse each open pac
       else {
         assert.equal(result.output.workflow_ref,undefined);
         assert.equal(f.metadata.workflowRef,null);
+        const state=f.metadata.workspacePreparation.state;
+        const receipt=await f.page.evaluate(id=>{
+          const receipt=__loginomDockPreparationV1.receipts.get(id);
+          return {tab_tid:receipt.tab?.getAttribute('data-tid'),path:receipt.packageNode.PackageFileName};
+        },result.operation_id);
+        assert.equal(receipt.tab_tid,'MF;cntMain;cntWorkspace;Workspace;t.br;tb');
+        assert.equal(state.package_tab_tid,receipt.tab_tid);
+        assert.equal(state.document_id,result.output.document_id);
+        assert.equal(state.package_ref.path,receipt.path);
       }
     }
   }

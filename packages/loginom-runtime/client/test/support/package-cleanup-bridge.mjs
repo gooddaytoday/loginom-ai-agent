@@ -56,6 +56,7 @@ class ExternalClient {
       target,loginom_account:'test-2',document_id:'own-doc',created_draft:!this.f.scenario.startsWith('opened-'),ownership_verified:!this.f.scenario.startsWith('opened-'),effect_possible:true,workflow_ref:{tab_tid:'own-tab',prefix:'own',workflow_id:'own-workflow',navigation_path:[]},package_ref:this.f.scenario.startsWith('opened-')?{path,persisted:true}:{path:null,...(this.f.finishPreparation?{persisted:false}:{})}};
       value.session_id='own-session';
       if(this.f.scenario==='opened-read-only')value.package_ref.read_only=true;
+      if(this.f.share)value.package_ref={path:this.f.path,persisted:true,read_only:false};
       if(this.f.scenario.includes('edited'))value.workflow_ref.navigation_path=[{tid:'own-scenario',label:'Scenario'}];
       if(['draft-navigated','draft-nav-refused','draft-nav-exit'].some(p=>this.f.scenario.startsWith(p)))value.package_ref={path:null,persisted:false};
       if(this.f.native)value={status:'NOT_READY',reason:'PACKAGE_OPEN_REJECTED',phase:'exact_workflow_ready',
@@ -83,6 +84,8 @@ class ExternalClient {
       }
     }
     else if(code.includes('async function observeGeometry'))value={version:1,source:'prepare_same_browser_page',observed:{document_id:'own-doc'}};
+    else if(this.f.share && code.includes('function openShareTarget'))
+      value=await Function('return ('+code+')')()(this.f.page);
     else if(code.includes('function readSavedPackageState')){
       this.f.events.push('saved-state');
       if(this.f.scenario==='state-unavailable')throw Error('Read response lost');
@@ -165,7 +168,9 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
     return f.runtime;
   }
   f.recordAction=options.onRecord;
+  const studioRuntime=f.share?executor.createActionRuntime(options):null;
   return {tools:[...executor.executorTools,...nodeApiTools.filter(tool=>tool.name==='dock_node_delete'),...(f.storageReturn?serverDownloadTools:[])],
+    runStudioOp:studioRuntime?.runStudioOp,
     serverDownload:async(_args,_name,{onWorkflowReturn})=>{onWorkflowReturn?.(f.storageReturn);return f.storageReceipt;},
     describe:()=>({available_node_types:[],actions:[],node_types:[],available_node_types:[]}),assertPreparationAllowed(){if(f.busy)throw Error('busy');},hasUnsettledWork:()=>f.unsettled || (f.scenario==='product-gate-unsettled' && ++f.workChecks>1),async cleanupServerCache(){},closeArtifactDeliveries:async()=>{},
     requestFailure:error=>{
@@ -213,7 +218,11 @@ const {createBridge}=await import('../../lib/bridge.mjs');
 if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
   ['slow18',18000],['slow22',22000],['disconnect',9000],['session',9000],
   ['account',9000],['mask',9000],['expired',32000],
-])test('Chromium managed cleanup with lazy menu: '+fault,{timeout:45000},async t=>{
+  ['share-clean:Unit2',0],['share-clean:reports',0],['share-dirty:Unit2',0],['share-dirty:reports',0],
+])test('Chromium managed cleanup: '+fault,{timeout:45000},async t=>{
+  const [,share]=fault.split(':');
+  const dirty=fault.startsWith('share-dirty');
+  const packagePath=share?'/test-2/result.lgp':path;
   const directory=await mkdtemp(join(tmpdir(),'cleanup-chromium-'));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
   let timer;
@@ -232,13 +241,31 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
       <script>
         const fault=${JSON.stringify(fault)},at=tid=>document.querySelector('[data-tid="'+tid+'"]');
         window.gestures={close:0,avatar:0,logout:0};
-        const tab=at('own-tab'),node={PackageFileName:${JSON.stringify(path)},ReadOnly:false,Package:{},HasRunningNodes:()=>false};
+        let tab=at('own-tab');
+        class PackageTreeNode {}
+        const node=Object.assign(new PackageTreeNode(),{PackageFileName:${JSON.stringify(packagePath)},ReadOnly:false,Package:{},HasRunningNodes:()=>false});
         const map={PackageNodes:{Count:1,Items:()=>node},HasRunningNodes:()=>false,
-          FServerConnection:{UserName:'test-2',Connected:true,Session:{IsPackageModified:async()=>false}},
+          FServerConnection:{UserName:'test-2',Connected:true,Session:{IsPackageModified:async()=>window.modified===true}},
           ClosePackage:async()=>{gestures.close++;map.PackageNodes.Count=0;tab.remove();return true;}};
-        window.bg={app:{Version:'7.4.2',Application:{FInstance:{FMainForm:{FMapTree:map}}}}};
+        const activeTab={Controller:{}};
+        const children=['Unit2','reports'].map(name=>({data:{node:{ParentNode:node,GetNodeName:()=>name}}}));
+        const main={FMapTree:map,FMapStore:{GetNodeByRef:()=>({data:{node},isExpanded:()=>true,childNodes:children})},
+          Items:{Workspace:{getActiveTab:()=>activeTab}},
+          DoOpenPackageFile(){throw Error('The saved package is already open');},
+          DoSavePackage(){throw Error('Unexpected Save');},
+          DoSavePackageAs(){throw Error('Unexpected Save As');},
+          ShowNode(record){
+            activeTab.Controller.Node=record;
+            const next=document.createElement('button');
+            next.dataset.tid='MF;cntMain;cntWorkspace;Workspace;t.br;tb-2';
+            next.className='x-tab-active';
+            tab.replaceWith(next);tab=next;
+          }};
+        window.bg={app:{Version:'7.4.2',PackageTreeNode,Application:{FInstance:{FMainForm:main}}}};
+        const connection=map.FServerConnection;
         window.__loginomDockPreparationV1={document,id:'own-doc',receipts:new Map([
-          ['prepare',{request:JSON.stringify({session:'own-session'}),packageNode:node,tab}]])};
+          ['prepare',{phase:'verified',workflowId:'own-workflow',request:JSON.stringify({session:'own-session'}),
+            packageNode:node,tab,stepSession:{connection,nativeSession:connection.Session,account:connection.UserName}}]])};
         at('MF;cntMain;tlbMainToolbar;btnAvatar').onclick=()=>{
           gestures.avatar++;
           const xhr=new XMLHttpRequest();xhr.open('GET','/menu',false);xhr.send();
@@ -269,7 +296,7 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
     await rm(directory,{recursive:true,force:true});
   });
   const page=await browser.newPage();await page.goto(url);
-  const f=current={scenario:'opened-clean',events:[],saves:0,path,catalog,page};
+  const f=current={scenario:'opened-clean',events:[],saves:0,path:packagePath,catalog,page,share,receipts:new Map()};
   const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
     metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
     artifactStore:{list:()=>[],async releaseUploads(){}}};
@@ -278,8 +305,34 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
     stateDir:directory,loginomUrl:url,replayBootstrap:false,replayLoginUser:null,closeSavedPackageOnShutdown:true},session);
   client=new AgentClient({name:'chromium-cleanup',version:'1'});
   const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
-  const prepared=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',package_path:path}});
+  const prepared=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',package_path:packagePath}});
   assert.notEqual(prepared.isError,true,JSON.stringify(prepared));
+  if(share){
+    if(dirty){
+      const saved=await client.callTool({name:'dock_action_run',arguments:{operation_id:'own-save',
+        action_key:'package.save_checkpoint',parameters:{path:packagePath}}});
+      assert.equal(JSON.parse(saved.content[0].text).status,'SUCCEEDED',JSON.stringify(saved));
+      await page.evaluate(()=>{window.modified=true;});
+    }
+    const opened=await client.callTool({name:'dock_package_open_url',arguments:{operation_id:'follow-share',
+      url:url+'#packages'+packagePath+'/'+share}});
+    assert.equal(opened.structuredContent?.status,'SUCCEEDED',JSON.stringify(opened));
+    assert.equal(opened.structuredContent.output.package_ref.read_only,false);
+    assert.equal(session.metadata.workspacePreparation.operation_id,'follow-share');
+    assert.equal(session.metadata.workspacePreparation.state.workflow_ref,null);
+    const error=await closeManagedResources({bridge,session},[]).then(()=>null,error=>error);
+    const cleanup=JSON.parse(await readFile(join(directory,'saved-package-cleanup.json'),'utf8'));
+    assert.equal(cleanup.status,dirty?'BLOCKED':'SUCCEEDED',JSON.stringify(cleanup));
+    assert.equal(cleanup.reason,dirty?'UNSAVED_CHANGES':null,JSON.stringify(cleanup));
+    assert.equal(cleanup.package_closed,!dirty);
+    assert.equal(cleanup.logged_out,!dirty);
+    assert.equal(cleanup.unsaved_changes_discarded,false);
+    assert.equal(f.saves,Number(dirty));
+    assert.deepEqual(await page.evaluate(()=>gestures),dirty?{close:0,avatar:0,logout:0}:{close:1,avatar:1,logout:1});
+    if(dirty)assert.match(error?.message??'',/LOGINOM_RUNTIME_CLEANUP_FAILED/);
+    else assert.ifError(error);
+    return;
+  }
   let ackAt;
   const closing=closeManagedResources({bridge},[]).then(()=>{ackAt=Date.now();return null;},error=>error);
   const error=await closing;
