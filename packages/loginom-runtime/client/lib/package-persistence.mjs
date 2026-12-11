@@ -1,9 +1,10 @@
+import { isSupportedStudioBuild } from './studio-version.mjs';
 // Read-only follow-up to a confirmed save. Never alters the save receipt or
 // discards changes; a reopened package can already be dirty in Loginom.
 export function makeSavedPackageStateCode(options) {
  const {sessionId,documentId,account,packagePath,loginomUrl,loginomBuild}=options;
  if(![sessionId,documentId,account].every(v=>typeof v==='string'&&v.length>0&&v.length<=200)
-  ||!['7.4.2','7.5.0-beta+build.8672'].includes(loginomBuild)||typeof packagePath!=='string'||!/^\/(?:[^/\\\x00-\x1f]+\/)*[^/\\\x00-\x1f]+\.lgp$/.test(packagePath)
+  ||!isSupportedStudioBuild(loginomBuild)||typeof packagePath!=='string'||!/^\/(?:[^/\\\x00-\x1f]+\/)*[^/\\\x00-\x1f]+\.lgp$/.test(packagePath)
   ||packagePath.split('/').some(p=>p==='.'||p==='..'))throw Error('Exact saved package identity required');
  const url=new URL(loginomUrl);if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw Error('Invalid saved package origin');
  return `async page=>page.evaluate(${readSavedPackageState.toString()},${JSON.stringify({sessionId,documentId,account,packagePath,origin:url.origin,loginomBuild})})`;

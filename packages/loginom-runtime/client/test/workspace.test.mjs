@@ -5,7 +5,7 @@ import { makeWorkspacePrepareCode, makeWorkspaceBootstrapCode, makeWorkspaceStep
 import {prepareTool} from '../lib/skill.mjs';
 import {validateActionParameters} from '../lib/action-catalog.mjs';
 import { createSerialGate } from '../lib/clipboard.mjs';
-import { loginomAddress, loginPage } from '../../src/connection-check.mjs';
+import { loginomAddress, loginPage, reauthenticateReloadedPage } from '../../src/connection-check.mjs';
 
 const build = '7.5.0-alpha+build.49202';
 
@@ -182,6 +182,52 @@ test('normal preparation opens Loginom and asks for login without assuming test 
   const state = await execute(fixture);
   assert.equal(state.status, 'LOGIN_REQUIRED');
   assert.deepEqual(fixture.events, ['navigate']);
+});
+
+test('a prepared alpha workspace cannot replay its Open on another 7.5.0 build', async () => {
+  const fixture = pageFixture({ authenticated: true });
+  const options = { intent: 'open_package', packagePath: '/test-account/result.lgp', operationId: 'original-open' };
+  const opened = await execute(fixture, options);
+  assert.equal(opened.status, 'READY');
+  assert.equal(opened.target.loginom_build, build);
+  const events = [...fixture.events];
+  fixture.context.bg.app.Version = '7.5.0-beta+build.9002';
+  const refused = await execute(fixture, { ...options, recoverOnly: true });
+  assert.equal(refused.reason, 'UI_BUILD_MISMATCH');
+  assert.equal(refused.effect_possible, true, 'the earlier Open still has a recorded effect');
+  assert.deepEqual(fixture.events, events);
+  fixture.context.bg.app.Version = build;
+  assert.equal((await execute(fixture, { ...options, recoverOnly: true })).status, 'READY');
+  assert.equal(fixture.events.filter(event => event === 'open_package').length, 1);
+});
+
+test('browser reload authenticates only the exact alpha and account held by the session', async () => {
+  const origin = 'http://loginom.example', account = 'test-account';
+  const connection = { Connected: true, UserName: account };
+  const app = { Version: build, Application: { FInstance: { FMainForm: {
+    FMapTree: { FServerConnection: connection, PackageNodes: { Count: 0 } },
+  } } } };
+  const evaluate = async (fn, args) => runInNewContext('(' + fn.toString() + ')(args)', {
+    args, location: { origin, pathname: '/app' }, bg: { app },
+    document: { querySelector: () => null }, performance: { timeOrigin: 1, getEntriesByType: () => [{ type: 'reload' }] },
+  });
+  let waits = 0;
+  const page = { isClosed: () => false, evaluate, async waitForFunction(fn, args) {
+    waits++;
+    assert.equal(await evaluate(fn, args), true);
+    return { async dispose() {} };
+  } };
+  const run = () => reauthenticateReloadedPage({ pages: () => [page] }, { url: origin + '/app', username: account },
+    { origin, account, build, packagePath: '/test-account/result.lgp', deadline: Date.now() + 1000 });
+  app.Version = '7.5.0-beta+build.9002';
+  assert.equal(await run(), false);
+  app.Version = build;
+  connection.UserName = 'foreign-account';
+  assert.equal(await run(), false);
+  assert.equal(waits, 0);
+  connection.UserName = account;
+  assert.equal(await run(), true);
+  assert.equal(waits, 1);
 });
 
 test('private identity observation binds the real preparation document without a draft, receipt or READY',async()=>{

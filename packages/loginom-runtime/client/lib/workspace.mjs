@@ -192,6 +192,8 @@ async function prepareWorkspace(page, options) {
     return value;
   };
   const inspectPage = async mode => page.evaluate(async ({ mode, options, deadline }) => {
+    if (location.origin !== options.origin || location.pathname !== options.pathname
+      || globalThis.bg?.app?.Version !== options.expectedBuild) return {error:'UI_BUILD_MISMATCH'};
     const key = '__loginomDockPreparationV1';
     let state = globalThis[key];
     if (!state || state.document !== document) state = globalThis[key] = {

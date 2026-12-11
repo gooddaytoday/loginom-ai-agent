@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Page} from './support/workspace-ui-fixture.mjs';
-function fixture({build,optionBase}={}){
+function fixture({build='7.4.2',optionBase}={}){
  const page=new Page(),form=page.add('div','MF;TF-1;WizrdMCF'),wizardBase='MF;TF-1;WizrdMCF;SortingWizard',base=wizardBase+';SortingColumnCollection';
- if(build)page.app.Version=build;
- const optBase=optionBase??(build==='7.5.0-beta+build.8672'?wizardBase:base);
+ page.app.Version=build;
+ const execute=page.execute.bind(page);
+ page.execute=options=>execute({expected_build:build,...options});
+ const optBase=optionBase??(build==='7.4.2'?base:wizardBase);
  page.add('div',base+';grdSorting;tbl','',undefined,form);
  const root=page.add('div',base,'',undefined,form),fields={};
  for(const [key,value] of [['cbxMaxThreadCount','Автоопределение']]){
@@ -64,8 +66,8 @@ test('sorting Auto confirms the observed native numeric editor value zero',async
  const result=await page.act({verb:'select_wizard_option',ref:option.ref},snapshot);
  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));assert.equal(fields.cbxMaxThreadCount.input.value,'0');
 });
-test('sorting maximum picker and FormatDataTid field cells bind on Studio 7.5 while rejecting cross-version option prefixes',async()=>{
- const {page,fields,list}=fixture({build:'7.5.0-beta+build.8672'});
+for (const build of ['7.5.0-beta+build.8672','7.5.0-alpha+build.9001','7.5.0']) test('sorting picker and FormatDataTid on '+build,async()=>{
+ const {page,fields,list}=fixture({build});
  const form=page.document.querySelectorAll('[data-tid="MF;TF-1;WizrdMCF"]')[0];
  const grid=page.add('div','MF;TF-1;WizrdMCF;SortingWizard;SortingColumnCollection;grdFields;tbl','',{x:10,y:50,width:120,height:40},form);
  grid.id='grid-fields-75';grid.attrs.id='grid-fields-75';
@@ -94,9 +96,9 @@ test('sorting maximum picker and FormatDataTid field cells bind on Studio 7.5 wh
  const boundVar=snapshot.ui.elements.find(e=>e.boolean_binding?.name==='Flag');assert.ok(boundVar);
  assert.equal(boundVar.boolean_binding.record_id,'var-1');
  const click=page.mouse.click;page.mouse.click=async(...args)=>{await click(...args);fields.cbxMaxThreadCount.input.value='2';list.remove();};
- const result=await page.execute({mode:'act',operation_id:'test-primitive',expected_build:'7.5.0-beta+build.8672',action:{verb:'select_wizard_option',ref:option.ref},snapshot});
+ const result=await page.execute({mode:'act',operation_id:'test-primitive',action:{verb:'select_wizard_option',ref:option.ref},snapshot});
  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
- const stale75=await fixture({build:'7.5.0-beta+build.8672',optionBase:'MF;TF-1;WizrdMCF;SortingWizard;SortingColumnCollection'}).page.observe();
+ const stale75=await fixture({build,optionBase:'MF;TF-1;WizrdMCF;SortingWizard;SortingColumnCollection'}).page.observe();
  assert.equal(stale75.wizard.settings,undefined);
  assert.equal(stale75.ui.elements.some(e=>e.wizard_combo?.kind==='option'),false);
  const stale74=await fixture({build:'7.4.2',optionBase:'MF;TF-1;WizrdMCF;SortingWizard'}).page.observe();

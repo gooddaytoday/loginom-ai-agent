@@ -1,3 +1,4 @@
+import { isStudio75 } from './studio-version.mjs';
 // The node adapter supplies an owned editor, row identity and exact picker
 // predicate. Every gesture stays in the original procedure channel/receipt.
 export async function configureVariableBinding({channel,observe,state,base,identity,option,committed,ready}){
@@ -33,7 +34,7 @@ export async function configureBooleanBinding(channel,{type,bindings,bindingSour
   if(vs[0].type!=='boolean'||vs[0].cell?.type!=='boolean')throw Error('BINDING_TYPE_MISMATCH');
   if(vs[0].cell.is_null!==false)throw Error('BINDING_NULL_UNSUPPORTED');
  }else if(f.is_null!==false)throw Error('BINDING_NULL_UNSUPPORTED');
- const base=s.wizard.root_tid+';'+(grouping?'GroupDataWizard;':s.loginom_build==='7.5.0-beta+build.8672'?'SortingWizard;':'SortingWizard;SortingColumnCollection;')+field;
+ const base=s.wizard.root_tid+';'+(grouping?'GroupDataWizard;':isStudio75(s.loginom_build)?'SortingWizard;':'SortingWizard;SortingColumnCollection;')+field;
  s=await configureVariableBinding({channel,observe,ready,state:s,base,identity:x=>({node:x.prepared_node_context,parameter:b.parameter,variable_id:f.id}),
   option:e=>e.boolean_binding?.name===f.name&&e.boolean_binding.index===f.index&&e.boolean_binding.type==='boolean',
   committed:s=>{const o=s[key].options[field];return o.switch_pressed&&o.binding?.name===f.name&&o.binding.index===f.index;}});

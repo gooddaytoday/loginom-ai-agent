@@ -93,13 +93,15 @@ export function browserProcessEnvironment(browserRoot, { platform = process.plat
   return inherited;
 }
 
-export async function createBridge(config, session, { browserTransport: managedBrowserTransport, startup: startupOptions, reauthenticateReload } = {}) {
+export async function createBridge(config, session, { browserTransport: managedBrowserTransport, startup: startupOptions, reauthenticateReload, studio } = {}) {
   if (config.closeSavedPackageOnShutdown !== undefined && typeof config.closeSavedPackageOnShutdown !== 'boolean'
       || config.closeSavedPackageOnShutdown === true && config.acceptanceCleanupPackage)
     throw Error('Invalid private saved-package cleanup policy');
   if (config.bundledCatalog !== undefined && typeof config.bundledCatalog !== 'boolean'
       || config.bundledCatalog === true && config.mode !== 'executor-replay')
     throw Error('Invalid bundled action catalog policy');
+  if (studio && (config.bundledCatalog !== true || !managedBrowserTransport))
+    throw Error('Managed Studio identity requires a bundled catalog and browser');
   // Browser recovery leases the managed user-v1 page only; other modes keep their own browser contract.
   if (config.browserRecovery !== undefined && typeof config.browserRecovery !== 'boolean'
       || config.browserRecovery === true && (config.mode !== 'executor-replay' || config.resultProfile !== 'user-v1'
@@ -163,6 +165,12 @@ export async function createBridge(config, session, { browserTransport: managedB
   let clipboardUncertain = false;
   let actionRuntime = null;
   let pinnedActions = null;
+  let workspaceCompatibility;
+  const assertWorkspaceTarget = target => {
+    assertCatalogTarget(pinnedActions, target, studio ? studio.channel ?? null : undefined);
+    if (studio && target.loginom_build !== workspaceCompatibility.loginom_build)
+      throw Error('Loginom session build changed');
+  };
   let recoveryContext = null;
   const redactor=createRedactor([config.apiKey]);
   const recordExecution = createExecutionJournal({ directory: session.directory,
@@ -182,13 +190,13 @@ export async function createBridge(config, session, { browserTransport: managedB
       :previous.package_ref?.persisted===true?previous.package_ref.path:null;
     if(!path)return {reason:'ORIGINAL_SAVED_PATH_UNVERIFIED'};
     requireStorageDestination(path,config.storageDirectories,'packages');
-    const authenticated=await reauthenticateReload({origin:binding.origin,account:binding.loginom_account,
+    const authenticated=await reauthenticateReload({origin:binding.origin,account:binding.loginom_account,build:binding.loginom_build,
       packagePath:path,signal,deadline,reload}).catch(error=>{signal?.throwIfAborted();return false;});
     if(!authenticated)return {reason:'RELOAD_LOGIN_UNVERIFIED'};
     signal?.throwIfAborted();
     const request={operation_id:reload.openOperationId??='reload-'+randomUUID(),intent:'open_package',package_path:path,workflow_ref:null};
     const remaining=()=>Math.max(1,deadline-Date.now());
-    const prepare=makeWorkspacePrepareCode({loginomUrl:config.loginomUrl,compatibility:pinnedActions.compatibility,
+    const prepare=makeWorkspacePrepareCode({loginomUrl:config.loginomUrl,compatibility:workspaceCompatibility,
       operationId:request.operation_id,sessionId:session.metadata.sessionId,intent:request.intent,packagePath:path,
       recoveryAccount:binding.loginom_account,recoverOnly:reload.openDispatched===true,timeoutMs:remaining()});
     reload.openDispatched=true;
@@ -198,7 +206,7 @@ export async function createBridge(config, session, { browserTransport: managedB
     if(opened.status!=='READY'||opened.document_id===documentId||opened.loginom_account!==binding.loginom_account
       ||opened.package_ref?.path!==path||typeof opened.package_ref.read_only!=='boolean')
       return {reloaded:true,reason:'ORIGINAL_SAVED_PACKAGE_OPEN_UNVERIFIED'};
-    assertCatalogTarget(pinnedActions,opened.target);
+    assertWorkspaceTarget(opened.target);
     const ref={document_id:opened.document_id,workflow_ref:opened.workflow_ref};
     const graphOptions={request:ref,origin:binding.origin,build:binding.loginom_build,types:NODE_TYPES,
       reopened:{path,account:binding.loginom_account,read_only:opened.package_ref.read_only}};
@@ -266,18 +274,24 @@ export async function createBridge(config, session, { browserTransport: managedB
         ...(config.bundledCatalog === true ? { releases: BUNDLED_CATALOG_RELEASES } : {}),
       } : {}) });
       pinnedActions = pinned;
+      // Resolve family admission once. Every subsequent browser operation uses
+      // that exact build, including rebinds and recovery after a page reload.
+      workspaceCompatibility = studio
+        ? assertCatalogTarget(pinned, { ...pinned.compatibility, loginom_build: studio.build }, studio.channel ?? null)
+        : pinned.compatibility;
       recoveryContext = createRecoveryContext({ remote, pinned, knownSecrets: [config.apiKey] });
       Object.assign(session.metadata, pinned.pins);
       actionRuntime = createActionRuntime({ pinned,
+        targetBuild: workspaceCompatibility.loginom_build,
         cacheDirectory:join(session.directory,'server-cache'),
-        ...(replay?createCandidateNodeSupport({targetOrigin:config.loginomUrl?new URL(config.loginomUrl).origin:undefined,targetBuild:pinned.compatibility?.loginom_build,storageDirectories:config.storageDirectories,redactor}):{}),
+        ...(replay?createCandidateNodeSupport({targetOrigin:config.loginomUrl?new URL(config.loginomUrl).origin:undefined,targetBuild:workspaceCompatibility.loginom_build,storageDirectories:config.storageDirectories,redactor}):{}),
         getStorageBinding: () => session.metadata.storageBinding ?? null,
         getPreparationReceipt: operationId => {
           const preparation=session.metadata.workspacePreparation;
           return operationId===preparation?.operation_id&&session.metadata.workspaceReady===true
             &&preparation.state?.status==='READY'&&preparation.state.operation_id===operationId?preparation.state:null;
         },
-        getNodeContractPins: () => ({...pinned.pins, skillRevision:session.metadata.skillRevision, loginomProfile:session.metadata.targetIdentity ?? pinned.compatibility}),
+        getNodeContractPins: () => ({...pinned.pins, skillRevision:session.metadata.skillRevision, loginomProfile:session.metadata.targetIdentity ?? workspaceCompatibility}),
         artifactStore:session.artifactStore, allowCandidate: replay, onRecord:recordExecution, redactor,
         browserRecovery: config.browserRecovery === true && userProfile,
         ...(userProfile ? { probePreparedPage } : {}),
@@ -462,7 +476,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           const workspaceOptions = ({
             operation_id: operationId, intent, package_path: packagePath, workflow_ref: workflowRef, graph_navigation: graphNavigation,
           }) => ({ loginomUrl: config.loginomUrl,
-            compatibility: pinnedActions.compatibility, sessionId: session.metadata.sessionId,
+            compatibility: workspaceCompatibility, sessionId: session.metadata.sessionId,
             operationId, intent, packagePath, workflowRef, graphNavigation, timeoutMs: args.timeout_ms ?? 120000,
             allowTestLogin: config.mode === 'executor-replay' && config.replayBootstrap, testLoginUser: config.replayLoginUser });
           if (actionRuntime) makeWorkspacePrepareCode(workspaceOptions(preparationRequest));
@@ -536,7 +550,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                 }
                 return state;
               },
-              assertTarget: target => assertCatalogTarget(pinnedActions, target), record: recordExecution,
+              assertTarget: assertWorkspaceTarget, record: recordExecution,
               save: () => session.save(catalog),
               });
               if(state.status==='READY'&&preparationRequest.intent==='new_draft'&&state.created_draft===true
@@ -833,7 +847,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                 normalizedWorkspace = await prepareWorkspaceSession({metadata:session.metadata,request:bindingRequest,signal:extra.signal,
                   assertAllowed:() => actionRuntime.assertPreparationAllowed(),
                   prepare:async () => {
-                    const code = makeWorkspacePrepareCode({loginomUrl:config.loginomUrl,compatibility:pinnedActions.compatibility,
+                    const code = makeWorkspacePrepareCode({loginomUrl:config.loginomUrl,compatibility:workspaceCompatibility,
                       sessionId:session.metadata.sessionId,operationId:bindingRequest.operation_id,intent:'open_package',
                       packagePath:bindingRequest.package_path,bindOpenOnly:true,timeoutMs:5000});
                     const state = parseWorkspacePreparation(await browser.callTool({name:'browser_run_code_unsafe',arguments:{code}},undefined,{timeout:6000}));
@@ -842,7 +856,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                       ||state.workflow_ref.workflow_id!==previous.workflow_ref.workflow_id)
                       throw Error('Save succeeded, but its reopened workspace could not be bound');
                     return state;
-                  },assertTarget:target=>assertCatalogTarget(pinnedActions,target),record:recordExecution,save:()=>session.save(catalog)});
+                  },assertTarget:assertWorkspaceTarget,record:recordExecution,save:()=>session.save(catalog)});
                 if(userProfile)userWorkflows.remember({...normalizedWorkspace,previous_workflow_ref:previous.workflow_ref});
               } catch {
                 // The bind is read-only. Keep the prior preparation so an
@@ -1122,7 +1136,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                     && !unsavedDraft && !openedPackage) {
                   let bound = null;
                   try {
-                    const code = makeWorkspacePrepareCode({loginomUrl:config.loginomUrl, compatibility:pinnedActions.compatibility,
+                    const code = makeWorkspacePrepareCode({loginomUrl:config.loginomUrl, compatibility:workspaceCompatibility,
                       sessionId:session.metadata.sessionId, operationId:'cleanup-rebind-'+randomUUID(), intent:'open_package',
                       packagePath, timeoutMs:5000, bindOpenOnly:true});
                     bound = structuredClone(redactor.redact(parseWorkspacePreparation(await browser.callTool({name:'browser_run_code_unsafe',

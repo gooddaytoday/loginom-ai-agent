@@ -2,6 +2,7 @@ import { NODE_TYPES } from './node-contracts.mjs';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { ACTION_KEYS, CAPABILITIES, requireCapability } from './capability-registry.mjs';
+import { isStudio75 } from './studio-version.mjs';
 
 export const ACTION_CATALOG_ROOT = 'viking://resources/loginom-dock/catalogs/executor-preview';
 // Pinned release bytes shipped with the client, laid out as <catalog_version>/<file>.
@@ -301,11 +302,16 @@ export function validateReplayAcceptance(acceptance, { manifest, manifestSha256,
   return acceptance;
 }
 
-export function assertCatalogTarget(pinned, targetIdentity) {
+export function assertCatalogTarget(pinned, targetIdentity, channel) {
   const expected = validateCompatibility(pinned.manifest.compatibility);
   validateCompatibility(targetIdentity, { requireBuild: true });
   for (const key of ['profile_id', 'platform', 'browser']) if (targetIdentity[key] !== expected[key]) fail(`Loginom target ${key} mismatch`);
-  if (expected.loginom_build !== null && targetIdentity.loginom_build !== expected.loginom_build) fail('Loginom target build mismatch');
+  if (channel !== undefined && !['dev', 'beta', 'prod'].includes(channel)) fail('Unknown Loginom agent channel');
+  const exact = targetIdentity.loginom_build === expected.loginom_build;
+  const compatible = channel === undefined
+    ? exact || expected.loginom_build === null
+    : isStudio75(expected.loginom_build) && (channel === 'dev' ? isStudio75(targetIdentity.loginom_build) : exact);
+  if (!compatible) fail('Loginom target build mismatch');
   return targetIdentity;
 }
 

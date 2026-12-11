@@ -45,7 +45,7 @@ test("actual managed entry reads live bridge work and dispatching over private I
     }`,
     "runtime/src/connection-check.mjs": `
       export { loginomAddress } from ${JSON.stringify(new URL("../../loginom-runtime/src/connection-check.mjs", import.meta.url).href)};
-      export const loginBrowser = async () => ({ context: { close: async () => {} } });
+      export const loginBrowser = async () => ({ context: { pages: () => [{ isClosed: () => false, evaluate: async () => "7.5.0-beta+build.8672" }], close: async () => {} } });
       export const reauthenticateReloadedPage = async () => { throw Error('work state fixture does not log in again'); };`,
     "runtime/client/package.json": JSON.stringify({ type: "module" }),
     "runtime/client/lib/execution-journal.mjs": await readFile(

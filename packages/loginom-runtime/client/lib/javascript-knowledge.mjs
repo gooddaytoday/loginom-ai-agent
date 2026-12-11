@@ -1,3 +1,4 @@
+import { isSupportedStudioBuild } from './studio-version.mjs';
 import {createHash} from 'node:crypto';
 import {JAVASCRIPT_DECLARED_TYPES,JAVASCRIPT_DECLARED_COLUMN_LIMIT} from './javascript-column-types.mjs';
 
@@ -118,7 +119,7 @@ export const JAVASCRIPT_KNOWLEDGE_SHA256=createHash('sha256').update(JSON.string
 export const JAVASCRIPT_CARD_LIMITATIONS=current.limitations;
 
 export function describeJavascriptKnowledge(observedBuild,version=current.version) {
-  if(observedBuild!==knowledge.validated_for.loginom_build)throw Error('JavaScript knowledge is not validated for observed Loginom build');
+  if(!isSupportedStudioBuild(observedBuild))throw Error('JavaScript knowledge is not validated for observed Loginom build');
   const selected=version===knowledge.version?knowledge:version===previous.version?previous:version===declared.version?declared:version===dataOnly.version?dataOnly:version===current.version?current:null;
   if(!selected)throw Error('Unsupported JavaScript knowledge version');
   return structuredClone({...selected,knowledge_sha256:createHash('sha256').update(JSON.stringify(selected)).digest('hex')});

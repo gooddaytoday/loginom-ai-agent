@@ -14,7 +14,7 @@ export function inspectManagedJavascriptDeactivationPoint({held,task},inspect) {
   const visible=e=>!!e?.isConnected&&e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0&&getComputedStyle(e).visibility!=='hidden';
   const dialogs=[...document.querySelectorAll('[role="dialog"],.x-message-box')].filter(visible);
   const dialog=dialogs[0];
-  const question='Loginom 7.4.2 Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел? Да Да, больше не спрашивать Нет';
+  const question='Loginom '+task.targetBuild+' Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел? Да Да, больше не спрашивать Нет';
   if(dialogs.length!==1||String(dialog.innerText??'').replace(/\s+/g,' ').trim()!==question)
     throw Error('Managed JavaScript deactivation dialog changed');
   const buttons=[...dialog.querySelectorAll('[data-tid="msgbox;tlb;yes"]')].filter(visible);

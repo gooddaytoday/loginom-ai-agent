@@ -105,7 +105,7 @@ export async function readCollapseNativeOutput(channel,read,ctx,options,config,c
  const codes={boolean:1,datetime:2,real:3,integer:4,string:5,variant:6};
  const args={document_id:ctx.document_id,workflow_id:ctx.workflow_ref.workflow_id,package_id:ctx.document_id+':'+ctx.workflow_ref.workflow_id,
   node_id:ctx.node.node_id,port_guid:port.port_guid,execution:ctx.execution,tab_tid:ctx.workflow_ref.tab_tid,prefix:ctx.workflow_ref.prefix,
-  origin:config.targetOrigin,imports,...(crossSources?{cross_table:crossSources,execution_owner_verified:true}:{}),...(collapseChain?.collapses.length?{collapse_chain:collapseChain,execution_owner_verified:chainOwnerVerified}:{}),schema:preview.node_preview_schema.fields.map(f=>({name:f.name,label:f.label,type:codes[f.type]}))};
+  origin:config.targetOrigin,build:config.targetBuild,imports,...(crossSources?{cross_table:crossSources,execution_owner_verified:true}:{}),...(collapseChain?.collapses.length?{collapse_chain:collapseChain,execution_owner_verified:chainOwnerVerified}:{}),schema:preview.node_preview_schema.fields.map(f=>({name:f.name,label:f.label,type:codes[f.type]}))};
  const readId='native-'+createHash('sha256').update(operation.id+':'+ctx.execution.execution_id).digest('hex').slice(0,48);
  const binding=await execute(`async page=>(${bindCollapseNative.toString()})(page,${JSON.stringify(args)})`,{timeout:10000});
  if(binding.refusal){

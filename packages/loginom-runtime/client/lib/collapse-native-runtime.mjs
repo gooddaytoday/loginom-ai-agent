@@ -36,14 +36,15 @@ export async function bindLoadedNativeRuntime(page,args,collect=collectNativeRun
  return page.evaluate(({a,code})=>{
   const need=(x,m)=>{if(!x)throw Error('Loaded native runtime: '+m);};
   const prep=globalThis.__loginomDockPreparationV1;
-  need(prep?.document===document&&prep.id===a.document_id&&location.origin===a.origin&&bg.app.Version==='7.4.2','document mismatch');
+  need(prep?.document===document&&prep.id===a.document_id&&location.origin===a.origin&&bg.app.Version===(a.build??'7.4.2'),'document mismatch');
   const model=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController;
   const node=model.FDiagram.FNodes.FCollection.find(n=>n.FGuid===a.node_id),session=node?.data?.$S;
   need(session,'owned node session missing');
   const capture=eval('('+code+')'),initial=capture(session),stringify=Function.prototype.toString;
   const sources=Object.fromEntries(Object.entries(initial.functions).map(([k,f])=>[k,stringify.call(f)]));
   const check=(s,message)=>{
-   need(document===prep.document&&globalThis.__loginomDockPreparationV1===prep&&s===session,'session/document changed');
+   need(document===prep.document&&globalThis.__loginomDockPreparationV1===prep&&s===session
+    &&location.origin===a.origin&&bg.app.Version===(a.build??'7.4.2'),'session/document changed');
    need(session.$FDisposed===false&&session.$FPendingDisconnect===false&&session.$FTransportStatus===0
     &&session.$T.FFinished===false&&session.$T.FDisconnected===false&&session.$T.$FSocket?.readyState===1,'session transport not live');
    const current=capture(s);

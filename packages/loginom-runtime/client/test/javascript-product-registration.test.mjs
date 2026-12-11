@@ -50,7 +50,7 @@ for(const targetBuild of [undefined,'7.4.1','7.4.3'])test('another or unpinned b
   assert.equal(support.nodeApplyHandlers.has('transform.cross_table'),true);
   assert.equal(support.nodeApplyHandlers.has('programming.javascript'),false);
   assert.throws(()=>validateNodeApplyRequest(request,support.nodeApplyHandlers));
-  assert.throws(()=>support.nodeApplyDriverFactory({operation:{id:request.operation_id,parameters:request}}),/validated 7.4.2/);
+  assert.throws(()=>support.nodeApplyDriverFactory({operation:{id:request.operation_id,parameters:request}}),/supported target build/);
 });
 
 test('missing target origin and invalid redactor fail before a browser effect',()=>{

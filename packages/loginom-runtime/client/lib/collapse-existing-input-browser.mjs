@@ -1,9 +1,9 @@
 // Bounded metadata-only read of the actual retained input mapping. No wizard,
 // activation, configuration, synchronization or value access is permitted here.
-export async function readCollapseInputBrowser({binding,sources,budgetMs,runtimeBinding}) {
+export async function readCollapseInputBrowser({binding,sources,budgetMs,runtimeBinding,build='7.4.2'}) {
  const need=(v,m)=>{if(!v)throw Error('Collapse input snapshot: '+m);};
  const prep=globalThis.__loginomDockPreparationV1,started=Date.now(),owned=[],released=[];
- need(prep?.document===document&&prep.id===binding.document_id&&bg.app.Version==='7.4.2','document/build');
+ need(prep?.document===document&&prep.id===binding.document_id&&bg.app.Version===build,'document/build');
  const workspace=bg.app.Application.FInstance.FMainForm.Items.Workspace,card=workspace.getActiveTab(),model=card.Controller.FController;
  const diagram=model.FDiagram,nodes=diagram?.FNodes?.FCollection;
  need(Array.isArray(nodes)&&nodes.length<=200,'bounded native graph');
@@ -64,7 +64,7 @@ export async function readCollapseInputBrowser({binding,sources,budgetMs,runtime
   need(JSON.stringify(fields)===JSON.stringify(again)&&JSON.stringify(hashBefore)===JSON.stringify(hashAfter),'schema changed while reading');
   need(await call(columns,'get_Count','TIBGColumns_Proxy')===count&&await call(defs,'get_Count','TIBGTuneColumnDefs_Proxy')===count&&await call(ds,'get_Active','TIBGTuneDataSource_Proxy')===active,'schema count/activity changed');
   need(await call(columns,'get_PresentUsageTypes','TIBGColumns_Proxy')===usage&&await call(defs,'get_PresentUsageTypes','TIBGTuneColumnDefs_Proxy')===definitionUsage,'usage masks changed');
-  result={verified:true,document_id:binding.document_id,workflow_id:binding.workflow_ref.workflow_id,node_id:node.FGuid,build:'7.4.2',binding:before,
+  result={verified:true,document_id:binding.document_id,workflow_id:binding.workflow_ref.workflow_id,node_id:node.FGuid,build:bg.app.Version,binding:before,
    fields,native_schema_bytes:hashBefore,usage_types:{columns:usage,definitions:definitionUsage,hashed:hashedUsage},active,complete:true,source:'retained_tune_input_columns_and_definitions',atomic_snapshot:false,
    native_objects:{socket:{...socket.$},datasource:{...ds.$}},mutation_calls:0};
  } catch(e){error=e;}

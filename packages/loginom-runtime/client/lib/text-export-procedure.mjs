@@ -1,3 +1,4 @@
+import { readExportOverwriteQuestion } from './export-overwrite.mjs';
 import {makeTextExportContextCode,readTextExportContext,readTextExportBrowser} from './text-export-context.mjs';
 import {readPreparedNodeContext} from './node-context.mjs';
 import {EXPORT_FIELDS,nativeExportValue,requireTextExportBindingSource,validateExportDestination,validateNativeExportFormat,validateNativeExportParams} from './text-export-parameters.mjs';
@@ -8,9 +9,9 @@ const need=(v,m)=>{if(!v)throw Error(m);},same=(a,b)=>JSON.stringify(a)===JSON.s
 // Loginom may ask an exact-path overwrite question instead of advancing.
 export function makeExportNextCode(task){
  need(Number.isSafeInteger(task.deadline)&&task.deadline>0,'Bounded export Next deadline required');
- return `async page=>(${exportNext.toString()})(page,${JSON.stringify(task)},${readPreparedNodeContext.toString()},${readTextExportContext.toString()},${readTextExportBrowser.toString()},${JSON.stringify(EXPORT_FIELDS)})`;
+ return `async page=>(${exportNext.toString()})(page,${JSON.stringify(task)},${readPreparedNodeContext.toString()},${readTextExportContext.toString()},${readTextExportBrowser.toString()},${JSON.stringify(EXPORT_FIELDS)},${readExportOverwriteQuestion.toString()})`;
 }
-export async function exportNext(page,task,readNode,readContext,readBrowser,fields){
+export async function exportNext(page,task,readNode,readContext,readBrowser,fields,readQuestion=readExportOverwriteQuestion){
  const started=Date.now(),trace=[];
  const record=(event,details={})=>{if(trace.length===24)trace.splice(2,1);trace.push({event,elapsed_ms:Date.now()-started,...details});};
  let effect=false;const result=(status,code,output={},cleanup=false)=>({status,action_key:'node.export.next',action_revision:'1',operation_id:task.operation_id,phase:'export_next',effect_possible:effect,cleanup_complete:cleanup,output,error:code?{code,message:code}:null,trace});
@@ -19,7 +20,8 @@ export async function exportNext(page,task,readNode,readContext,readBrowser,fiel
  const read=async()=>{remaining();const r=await readContext(page,task.binding,readNode,readBrowser,fields,task.variableMapping??null);remaining();return r;};
  try{
   remaining();
-  if(!task.change_binding&&!['reject','replace'].includes(task.overwrite)||!await page.evaluate(origin=>location.origin===new URL(origin).origin,task.origin))return result('NOT_APPLIED','EXPORT_NEXT_SCOPE',{},true);
+  if(!task.change_binding&&!['reject','replace'].includes(task.overwrite)||!await page.evaluate(({origin,build})=>location.origin===new URL(origin).origin
+    &&(build===undefined||globalThis.bg?.app?.Version===build),{origin:task.origin,build:task.build}))return result('NOT_APPLIED','EXPORT_NEXT_SCOPE',{},true);
   remaining();
   const before=await read();if(!before.verified||before.stage!=='text_export_params'||!same(before,task.before)||!task.change_binding&&before.values.destination.value!==task.destination)return result('NOT_APPLIED','EXPORT_NEXT_CONTEXT',{},true);
   const click=async(tid,label)=>{
@@ -58,12 +60,7 @@ export async function exportNext(page,task,readNode,readContext,readBrowser,fiel
   while(remaining()>0){
    const owner=await readNode(page,task.binding);if(!owner.verified||owner.surface!=='wizard'||owner.node_id!==task.binding.node.node_id)throw Error('owner changed');
    remaining();
-   const question=await page.evaluate(destination=>{
-    const windows=[...document.querySelectorAll('.x-window')].filter(e=>e.checkVisibility({checkVisibilityCSS:true}));
-    if(!windows.length)return {present:false};if(windows.length!==1)return {present:true,exact:false};
-    const w=windows[0],q=w.querySelector('[data-tid="msgbox;cnt;cnt;cmp"]'),title=w.querySelector('[data-tid="msgbox;p.h;p.t"]');
-    return {present:true,exact:title?.textContent.trim()==='Loginom 7.4.2'&&q?.textContent.trim()==='Файл с именем '+destination+' существует. Записать поверх?'};
-   },task.destination);
+   const question=await page.evaluate(readQuestion,{destination:task.destination,build:task.build});
    remaining();
    if(question.present){
     if(!question.exact||answered)throw Error('unexpected export dialog');
@@ -125,7 +122,7 @@ export async function configureTextExport(channel,p,ctx,options){
     const e=Error(error.message);e.nodePhaseRefusal={phase:'configure',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification:'text_export_unsupported_retained'};throw e;
    }
    if(current.values.destination.variable!==(wanted!==null)||wanted!==null&&current.values.destination.variable_name!==wanted){
-    const result=await runExportNext({binding,before:current,variableMapping:options.variableMapping??null,change_binding:{key:'destination',variable:wanted},origin:options.targetOrigin,operation_id:operation.id+':export-bind',deadline:Math.min(ctx.deadline,Date.now()+15000)},ctx,options);
+    const result=await runExportNext({binding,before:current,variableMapping:options.variableMapping??null,change_binding:{key:'destination',variable:wanted},origin:options.targetOrigin,build:options.targetBuild,operation_id:operation.id+':export-bind',deadline:Math.min(ctx.deadline,Date.now()+15000)},ctx,options);
     need(result.status==='SUCCEEDED'&&result.cleanup_complete,'Export filename binding unconfirmed');
     current=await native();need(current.stage===stage&&current.values.destination.variable===(wanted!==null),'Export filename binding differs');
    }
@@ -190,7 +187,7 @@ export async function configureTextExport(channel,p,ctx,options){
   }
   if(stage==='text_export_params'){
    const destination=validateExportDestination(current.values.destination.value,options.storageDirectories);
-   const id=operation.id+':export-next',task={binding,before:current,...(current.values.destination.variable?{variableMapping:options.variableMapping}:{}),destination,overwrite:p.overwrite??'reject',origin:options.targetOrigin,operation_id:id,deadline:Math.min(ctx.deadline,Date.now()+15000)};
+   const id=operation.id+':export-next',task={binding,before:current,...(current.values.destination.variable?{variableMapping:options.variableMapping}:{}),destination,overwrite:p.overwrite??'reject',origin:options.targetOrigin,build:options.targetBuild,operation_id:id,deadline:Math.min(ctx.deadline,Date.now()+15000)};
    const result=await runExportNext(task,ctx,options);
    need(result.status==='SUCCEEDED'&&result.cleanup_complete,'Export Next or overwrite decision uncertain');
    if(result.output.rejected){const closed=await options.close(channel);const e=Error('Export destination exists; reject policy preserved it');e.nodePhaseRefusal={phase:'configure',status:'FAILED',effect_possible:true,cleanup_complete:closed.cleanup_complete,settings_unchanged:true,verification:'text_export_conflict_rejected'};throw e;}

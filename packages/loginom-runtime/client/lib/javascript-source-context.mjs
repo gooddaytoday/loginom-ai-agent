@@ -1,18 +1,20 @@
 import {readPreparedNodeContext,validatePreparedNodeContext} from './node-context.mjs';
+import {isSupportedStudioBuild} from './studio-version.mjs';
 
 // Keep the full text inside the trusted host boundary. Callers must run the
 // source reader's redaction and chunk admission before publishing any content.
-export function makeJavascriptSourceContextCode(binding,account) {
+export function makeJavascriptSourceContextCode(binding,account,targetBuild='7.4.2') {
   validatePreparedNodeContext(binding);
   if(typeof account!=='string'||!account||account.length>200)throw Error('JavaScript account required');
-  return `async page=>(${readJavascriptSourceContext.toString()})(page,${JSON.stringify(binding)},${JSON.stringify(account)},${readPreparedNodeContext.toString()},${readJavascriptSourceBrowser.toString()})`;
+  if(!isSupportedStudioBuild(targetBuild))throw Error('JavaScript build required');
+  return `async page=>(${readJavascriptSourceContext.toString()})(page,${JSON.stringify(binding)},${JSON.stringify(account)},${readPreparedNodeContext.toString()},${readJavascriptSourceBrowser.toString()},${JSON.stringify(targetBuild)})`;
 }
 
-export async function readJavascriptSourceContext(page,binding,account,readNode=readPreparedNodeContext,readBrowser=readJavascriptSourceBrowser) {
+export async function readJavascriptSourceContext(page,binding,account,readNode=readPreparedNodeContext,readBrowser=readJavascriptSourceBrowser,targetBuild='7.4.2') {
   const before=await readNode(page,binding);
   if(before.verified!==true||before.surface!=='wizard'||before.input_port||before.output_port)
     return {verified:false,reason:'javascript_source_surface'};
-  const result=await page.evaluate(readBrowser,{prepared:binding,account});
+  const result=await page.evaluate(readBrowser,{prepared:binding,account,targetBuild});
   const after=await readNode(page,binding);
   if(JSON.stringify(before)!==JSON.stringify(after))return {verified:false,reason:'javascript_source_owner_changed'};
   return {...result,node_context:after};
@@ -20,7 +22,7 @@ export async function readJavascriptSourceContext(page,binding,account,readNode=
 
 // A single read of the active CodeMirror document. No editor setter, proxy,
 // script evaluation, preview or wizard step is reachable from this function.
-export function readJavascriptSourceBrowser({prepared,account}) {
+export function readJavascriptSourceBrowser({prepared,account,targetBuild='7.4.2'}) {
   const refuse=reason=>({verified:false,reason});
   const visible=element=>!!element?.isConnected&&element.getBoundingClientRect().width>0
     &&element.getBoundingClientRect().height>0&&getComputedStyle(element).visibility!=='hidden';
@@ -35,7 +37,7 @@ export function readJavascriptSourceBrowser({prepared,account}) {
   const tabs=exact(prepared.workflow_ref.tab_tid);
   const roots=exact(prepared.workflow_ref.prefix+';WizrdMCF');
   if(preparation?.document!==document||preparation.id!==prepared.document_id
-    ||app?.Version!=='7.4.2'||form?.FMapTree?.FServerConnection?.UserName!==account
+    ||app?.Version!==targetBuild||form?.FMapTree?.FServerConnection?.UserName!==account
     ||!receipt||receipts.some(entry=>entry.tab!==receipt.tab||entry.packageNode!==receipt.packageNode)
     ||tabs.length!==1||tabs[0]!==receipt.tab||!tabs[0].classList.contains('x-tab-active')
     ||roots.length!==1||roots[0]!==root

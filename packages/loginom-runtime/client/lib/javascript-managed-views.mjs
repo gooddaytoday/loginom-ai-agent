@@ -104,10 +104,10 @@ export function makeJavascriptManagedViewsCode(task) {
   return `async page=>(${runManagedJavascriptViewsRead.toString()})(page,${JSON.stringify(task)},${inspect},${settle})`;
 }
 
-export async function openManagedJavascriptOutputViews({prepared,node,output,deadline,targetOrigin,execute,record,receiptOptions,wrapMutation}) {
+export async function openManagedJavascriptOutputViews({prepared,node,output,deadline,targetOrigin,targetBuild='7.4.2',execute,record,receiptOptions,wrapMutation}) {
   const task={operation_id:'managed-js-views-'+randomUUID(),owner:node,
     workflow_ref:{tab_tid:prepared.workflow_ref.tab_tid,prefix:prepared.workflow_ref.prefix},
-    targetOrigin,targetBuild:'7.4.2',deadline};
+    targetOrigin,targetBuild,deadline};
   const before=await execute(makeJavascriptManagedSelectionReadCode({...task,mode:'capture'}));
   need(before.blocked!==true,'Managed JavaScript Views selection blocked');
   if(before.ready!==true)await dispatchManagedJavascriptBody({task,before,execute,record,receiptOptions});

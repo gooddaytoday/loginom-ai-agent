@@ -1,3 +1,4 @@
+import { isSupportedStudioBuild } from './studio-version.mjs';
 import {createLoopNodeSupport} from './loop-node.mjs';
 import {createSupernodeNodeSupport,createSupernodeOutputNodeSupport} from './supernode-node.mjs';
 import {createDatabaseImportNodeSupport} from './imports-database-node.mjs';
@@ -95,7 +96,7 @@ export function createCandidateNodeSupport(config) {
  const sampling=createSamplingNodeSupport(config),partition=createDataPartitionNodeSupport(config);
  const excel=createExcelImportNodeSupport(config),rest=createRestRequestNodeSupport(config);
  const redactor=config.redactor??createRedactor();
- const javascript=config.targetBuild==='7.4.2'&&typeof config.targetOrigin==='string'&&config.targetOrigin.length>0
+ const javascript=isSupportedStudioBuild(config.targetBuild)&&typeof config.targetOrigin==='string'&&config.targetOrigin.length>0
   ?createJavascriptCodeNodeSupport({targetOrigin:config.targetOrigin,targetBuild:config.targetBuild,redactor}):null;
  const python=createPythonNodeSupport(config);
  const nodeApplyHandlers=new Map([...loop.nodeApplyHandlers,...supernode.nodeApplyHandlers,...supernodeOutput.nodeApplyHandlers,...python.nodeApplyHandlers,...databaseImport.nodeApplyHandlers,...condition.nodeApplyHandlers,...variablesReplace.nodeApplyHandlers,...variablesColumnUnion.nodeApplyHandlers,...variablesCalculator.nodeApplyHandlers,...dataToVar.nodeApplyHandlers,...variablesToTable.nodeApplyHandlers,...userVariables.nodeApplyHandlers,...quality.nodeApplyHandlers,...colUnion.nodeApplyHandlers,...lgdImport.nodeApplyHandlers,...lgdExport.nodeApplyHandlers,...coarseClasses.nodeApplyHandlers,...factorAnalysis.nodeApplyHandlers,...tableTree.nodeApplyHandlers,...treeJson.nodeApplyHandlers,...assnRules.nodeApplyHandlers,...enrich.nodeApplyHandlers,...ungroup.nodeApplyHandlers,...smoothing.nodeApplyHandlers,...binning.nodeApplyHandlers,...autoCorrelation.nodeApplyHandlers,...excelExport.nodeApplyHandlers,...jsonTree.nodeApplyHandlers,...treeTable.nodeApplyHandlers,...elimOutlier.nodeApplyHandlers,...logregression.nodeApplyHandlers,...correlation.nodeApplyHandlers,...sampling.nodeApplyHandlers,...partition.nodeApplyHandlers,...excel.nodeApplyHandlers,...linregression.nodeApplyHandlers,...clustering.nodeApplyHandlers,...rest.nodeApplyHandlers,...crosstable.nodeApplyHandlers,...exports.nodeApplyHandlers,...collapse.nodeApplyHandlers,...missingValues.nodeApplyHandlers,...dateTime.nodeApplyHandlers,...slidingWindow.nodeApplyHandlers,...duplicates.nodeApplyHandlers,...replacement.nodeApplyHandlers,...imports.nodeApplyHandlers,...calculator.nodeApplyHandlers,...grouping.nodeApplyHandlers,...sorting.nodeApplyHandlers,...reform.nodeApplyHandlers,...filter.nodeApplyHandlers,...join.nodeApplyHandlers,...union.nodeApplyHandlers,...(javascript?.nodeApplyHandlers??[])]);
@@ -183,7 +184,7 @@ export function createCandidateNodeSupport(config) {
   if(type==='transform.cross_table')return crosstable.nodeApplyDriverFactory(options);
   if(type==='transform.calculator')return calculator.nodeApplyDriverFactory(options);
   if(type==='programming.javascript'){
-   if(!javascript)throw Error('JavaScript requires the validated 7.4.2 target and origin');
+   if(!javascript)throw Error('JavaScript requires a supported target build and exact origin');
    return javascript.nodeApplyDriverFactory(options);
   }
   throw Error('No candidate driver for '+type);

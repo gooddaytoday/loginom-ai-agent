@@ -2,9 +2,24 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {exportNext,runExportNext,configureTextExport} from '../lib/text-export-procedure.mjs';
 import {validateNativeExportParams} from '../lib/text-export-parameters.mjs';
+import {readExportOverwriteQuestion} from '../lib/export-overwrite.mjs';
+import {runInNewContext} from 'node:vm';
 const binding={document_id:'doc',workflow_ref:{workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'navigation',label:'Workflow'}]},node:{document_id:'doc',workflow_id:'wf',node_id:'node'}};
 const before={verified:true,stage:'text_export_params',values:{destination:{value:'/test-2/a.csv'}}};
 const task=()=>({binding,before,destination:'/test-2/a.csv',overwrite:'replace',origin:'http://logi-test-plan.bg.local',operation_id:'next',deadline:Date.now()+10000});
+test('overwrite prompt requires the exact Studio build and destination', () => {
+ const args={destination:'/test-2/a.csv',build:'7.5.0-alpha+build.9001'};
+ const caption='Loginom '+args.build, question='Файл с именем '+args.destination+' существует. Записать поверх?';
+ const check=(build,title=caption,text=question)=>runInNewContext('('+readExportOverwriteQuestion.toString()+')(args)',{
+  args,bg:{app:{Version:build}},document:{querySelectorAll:()=>[{
+   checkVisibility:()=>true,querySelector:selector=>({textContent:selector.includes('p.h;p.t')?title:text}),
+  }]},
+ }).exact;
+ assert.equal(check(args.build),true);
+ assert.equal(check('7.5.0-beta+build.8672'),false);
+ assert.equal(check(args.build,'Loginom 7.4.2'),false);
+ assert.equal(check(args.build,caption,question.replace('a.csv','b.csv')),false);
+});
 function fixture({exists=false,interrupt,expire=false,pending=false}={}){
  let stage='params',waits=0;const clicks=[],t=task(),page={};
  const hit=at=>{if(at===interrupt){if(expire)t.deadline=Date.now()-1;else page[Symbol.for('loginom-dock.text-export-cancel')]=new Set([t.operation_id]);}};

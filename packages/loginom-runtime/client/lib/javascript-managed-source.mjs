@@ -75,7 +75,8 @@ export function inspectManagedJavascriptSourceEditor({held, editor, task, captur
 
 // The source stays in the trusted host response. A caller must pass it through
 // the owned source reader's full redaction and chunk admission before delivery.
-export async function readManagedJavascriptSource(page, task, readSource = readJavascriptSourceContext,
+export async function readManagedJavascriptSource(page, task,
+  readSource = (p, prepared, account, targetBuild) => readJavascriptSourceContext(p, prepared, account, readPreparedNodeContext, readJavascriptSourceBrowser, targetBuild),
   inspectEditor = inspectManagedJavascriptSourceEditor) {
   const lease = page[Symbol.for('loginom-dock.javascript-owned-selection-v1')]?.get(task.operation_id);
   const identity = JSON.stringify([task.owner, task.workflow_ref, task.targetOrigin, task.targetBuild, task.deadline]);
@@ -99,7 +100,7 @@ export async function readManagedJavascriptSource(page, task, readSource = readJ
   const before = await page.evaluate(inspectEditor,
     {held: lease.handle, editor: lease.sourceEditorCaptured, task,
       requireInputFocus: lease.sourceWriteAttempted === true});
-  const result = await readSource(page, task.prepared, held.account);
+  const result = await readSource(page, task.prepared, held.account, task.targetBuild);
   if (result.verified !== true || result.node_context?.verified !== true
     || result.node_context.surface !== 'wizard'
     || !['document_id', 'workflow_id', 'node_id'].every(key => result.node_context[key] === task.owner[key])
@@ -118,7 +119,7 @@ export async function readManagedJavascriptSource(page, task, readSource = readJ
 export function makeJavascriptManagedSourceCode(task) {
   makeJavascriptManagedWizardSettlementCode(task);
   return `async page=>(${readManagedJavascriptSource.toString()})(page,${JSON.stringify(task)},`+
-    `async (page,prepared,account)=>(${readJavascriptSourceContext.toString()})(page,prepared,account,`+
-    `${readPreparedNodeContext.toString()},${readJavascriptSourceBrowser.toString()}),`+
+    `async (page,prepared,account,targetBuild)=>(${readJavascriptSourceContext.toString()})(page,prepared,account,`+
+    `${readPreparedNodeContext.toString()},${readJavascriptSourceBrowser.toString()},targetBuild),`+
     `${inspectManagedJavascriptSourceEditor.toString()})`;
 }

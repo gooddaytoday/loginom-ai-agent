@@ -1,3 +1,4 @@
+import { readExportOverwriteQuestion } from './export-overwrite.mjs';
 import {makeExcelExportContextCode,readExcelExportContext,readExcelExportBrowser} from './exports-excel-context.mjs';
 import {readPreparedNodeContext} from './node-context.mjs';
 import {EXCEL_EXPORT_FIELDS,validateExcelExportDestination,validateExcelSheetName,validateNativeExcelExport} from './exports-excel-parameters.mjs';
@@ -52,7 +53,7 @@ export async function configureExcelExport(channel,p,ctx,options){
   const wanted=p.bindings?.[key]?.variable;
   if(wanted===undefined&&p[key]===undefined)continue;
   if(wanted!==undefined&&(current.values[key].variable!==true||current.values[key].variable_name!==wanted)||wanted===undefined&&current.values[key].variable){
-   const result=await runExcelExportNext({binding,before:current,variableMapping:options.variableMapping,change_binding:{key,variable:wanted??null},origin:options.targetOrigin,operation_id:options.operation.id+':excel-bind-'+key,deadline:Math.min(ctx.deadline,Date.now()+15000)},ctx,options);
+   const result=await runExcelExportNext({binding,before:current,variableMapping:options.variableMapping,change_binding:{key,variable:wanted??null},origin:options.targetOrigin,build:options.targetBuild,operation_id:options.operation.id+':excel-bind-'+key,deadline:Math.min(ctx.deadline,Date.now()+15000)},ctx,options);
    need(result.status==='SUCCEEDED'&&result.cleanup_complete,'Excel binding unconfirmed: '+key);current=await native();
   }
  }
@@ -86,7 +87,7 @@ export async function configureExcelExport(channel,p,ctx,options){
  try{validateNativeExcelExport(current.values,options.storageDirectories,mode);}
  catch(error){await refuse(error);}
  const destination=validateExcelExportDestination(current.values.destination.value,options.storageDirectories);
- const result=await runExcelExportNext({binding,before:current,variableMapping:options.variableMapping,destination,overwrite:p.overwrite??'reject',origin:options.targetOrigin,operation_id:options.operation.id+':excel-next',deadline:Math.min(ctx.deadline,Date.now()+15000)},ctx,options);
+ const result=await runExcelExportNext({binding,before:current,variableMapping:options.variableMapping,destination,overwrite:p.overwrite??'reject',origin:options.targetOrigin,build:options.targetBuild,operation_id:options.operation.id+':excel-next',deadline:Math.min(ctx.deadline,Date.now()+15000)},ctx,options);
  need(result.status==='SUCCEEDED'&&result.cleanup_complete,'Excel export Next uncertain');
  if(result.output.rejected){const closed=await options.close(channel);const e=destinationConflict(destination);e.nodePhaseRefusal={phase:'configure',status:'FAILED',effect_possible:true,cleanup_complete:closed.cleanup_complete,settings_unchanged:true,verification:'text_export_conflict_rejected'};throw e;}
  configured.destination_check=result.output;
@@ -96,9 +97,9 @@ export async function configureExcelExport(channel,p,ctx,options){
 // Loginom may ask an exact-path overwrite question instead of advancing.
 export function makeExcelExportNextCode(task){
  need(Number.isSafeInteger(task.deadline)&&task.deadline>0,'Bounded export Next deadline required');
- return `async page=>(${excelExportNext.toString()})(page,${JSON.stringify(task)},${readPreparedNodeContext.toString()},${readExcelExportContext.toString()},${readExcelExportBrowser.toString()},${JSON.stringify(EXCEL_EXPORT_FIELDS)})`;
+ return `async page=>(${excelExportNext.toString()})(page,${JSON.stringify(task)},${readPreparedNodeContext.toString()},${readExcelExportContext.toString()},${readExcelExportBrowser.toString()},${JSON.stringify(EXCEL_EXPORT_FIELDS)},${readExportOverwriteQuestion.toString()})`;
 }
-export async function excelExportNext(page,task,readNode,readContext,readBrowser,fields){
+export async function excelExportNext(page,task,readNode,readContext,readBrowser,fields,readQuestion=readExportOverwriteQuestion){
  const started=Date.now(),trace=[];
  const record=(event,details={})=>{if(trace.length===24)trace.splice(2,1);trace.push({event,elapsed_ms:Date.now()-started,...details});};
  let effect=false;const result=(status,code,output={},cleanup=false)=>({status,action_key:'node.export.next',action_revision:'1',operation_id:task.operation_id,phase:'export_next',effect_possible:effect,cleanup_complete:cleanup,output,error:code?{code,message:code}:null,trace});
@@ -107,7 +108,8 @@ export async function excelExportNext(page,task,readNode,readContext,readBrowser
  const read=async()=>{remaining();const r=await readContext(page,task.binding,readNode,readBrowser,fields,task.variableMapping);remaining();return r;};
  try{
   remaining();
-  if(!task.change_binding&&!['reject','replace'].includes(task.overwrite)||!await page.evaluate(origin=>location.origin===new URL(origin).origin,task.origin))return result('NOT_APPLIED','EXPORT_NEXT_SCOPE',{},true);
+  if(!task.change_binding&&!['reject','replace'].includes(task.overwrite)||!await page.evaluate(({origin,build})=>location.origin===new URL(origin).origin
+    &&(build===undefined||globalThis.bg?.app?.Version===build),{origin:task.origin,build:task.build}))return result('NOT_APPLIED','EXPORT_NEXT_SCOPE',{},true);
   remaining();
   const before=await read();if(!before.verified||before.stage!=='excel_export'||!same(before,task.before)||!task.change_binding&&before.values.destination.value!==task.destination)return result('NOT_APPLIED','EXPORT_NEXT_CONTEXT',{},true);
   const click=async(tid,label)=>{
@@ -151,12 +153,7 @@ export async function excelExportNext(page,task,readNode,readContext,readBrowser
   while(remaining()>0){
    const owner=await readNode(page,task.binding);if(!owner.verified||owner.surface!=='wizard'||owner.node_id!==task.binding.node.node_id)throw Error('owner changed');
    remaining();
-   const question=await page.evaluate(destination=>{
-    const windows=[...document.querySelectorAll('.x-window')].filter(e=>e.checkVisibility({checkVisibilityCSS:true}));
-    if(!windows.length)return {present:false};if(windows.length!==1)return {present:true,exact:false};
-    const w=windows[0],q=w.querySelector('[data-tid="msgbox;cnt;cnt;cmp"]'),title=w.querySelector('[data-tid="msgbox;p.h;p.t"]');
-    return {present:true,exact:title?.textContent.trim()==='Loginom 7.4.2'&&q?.textContent.trim()==='Файл с именем '+destination+' существует. Записать поверх?'};
-   },task.destination);
+   const question=await page.evaluate(readQuestion,{destination:task.destination,build:task.build});
    remaining();
    if(question.present){
     if(!question.exact||answered)throw Error('unexpected export dialog');

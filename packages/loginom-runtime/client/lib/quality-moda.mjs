@@ -8,7 +8,7 @@ import {makeNodePortOutputCode} from './node-port-output.mjs';
 export async function readQualityPortOutput(execute,binding,request,options){
  if(request.port!==4||request.rowOffset!==undefined)throw Error('Quality Moda requires output 4 without a private row window');
  const binding_id='quality-'+randomUUID();
- const args={document_id:binding.document_id,node_id:binding.node.node_id,origin:options.origin,binding_id};
+ const args={document_id:binding.document_id,node_id:binding.node.node_id,origin:options.origin,build:options.build,binding_id};
  const proof=await execute(`async page=>(${bindLoadedNativeRuntime.toString()})(page,${JSON.stringify(args)},${collectNativeRuntime.toString()})`,{timeout:10000});
  verifyLoadedNativeRuntime(proof,{binding_id,document_id:binding.document_id});
  return execute(makeNodePortOutputCode(binding,request,options,{binding_id,read:readQualityModa,decode:decodeVariantFrame}),{timeout:Math.max(5000,options.deadline-Date.now()+5000)});

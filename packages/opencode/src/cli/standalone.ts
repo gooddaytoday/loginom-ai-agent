@@ -1,6 +1,6 @@
 import fs from "node:fs/promises"
 import path from "node:path"
-import { Product, productChannel } from "@loginom-ai-agent/product"
+import { Product } from "@loginom-ai-agent/product"
 import { cliProfile } from "@loginom-ai-agent/product/cli-profile"
 import { InstallationChannel, InstallationVersion } from "@opencode-ai/core/installation/version"
 import { withStandaloneCancellation } from "./standalone-cancellation"
@@ -49,9 +49,9 @@ export async function standalone(
 const HEADLESS_FLAGS = ["--headless", "--no-headless"]
 
 function cliChannel() {
-  return productChannel(
-    process.env.LOGINOM_AI_AGENT_CHANNEL ?? (InstallationChannel === "local" ? "dev" : InstallationChannel),
-  )
+  const channel = InstallationChannel === "local" ? process.env.LOGINOM_AI_AGENT_CHANNEL ?? "dev" : InstallationChannel
+  if (channel !== "dev" && channel !== "beta" && channel !== "prod") throw Error("LOGINOM_AGENT_CHANNEL_INVALID")
+  return channel
 }
 
 async function executeProfile(

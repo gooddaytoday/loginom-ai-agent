@@ -1,3 +1,4 @@
+import { isSupportedStudioBuild } from './studio-version.mjs';
 import {captureJavascriptSelection,inspectJavascriptSelection} from './javascript-owned-selection.mjs';
 import {withBrowserReceipt} from './executor.mjs';
 import {createHash} from 'node:crypto';
@@ -146,7 +147,7 @@ export function makeJavascriptManagedSelectionReadCode(task) {
     ||!/^MF;cntMain;cntWorkspace;Workspace;t\.br;tb(?:-\d+)?$/.test(task.workflow_ref.tab_tid)
     ||task.workflow_ref.prefix!=='MF;TF'+(task.workflow_ref.tab_tid.match(/;tb(-\d+)?$/)?.[1]??'')
     ||typeof task.targetOrigin!=='string'||!/^https?:\/\//.test(task.targetOrigin)
-    ||task.targetBuild!=='7.4.2'||!Number.isSafeInteger(task.deadline)
+    ||!isSupportedStudioBuild(task.targetBuild)||!Number.isSafeInteger(task.deadline)
     ||task.mode==='capture'&&task.deadline<=Date.now()
     ||task.inspectPhase!==undefined&&(typeof task.inspectPhase!=='string'||task.inspectPhase.length>64)
     ||Object.keys(task).some(key=>!['mode','operation_id','owner','workflow_ref','targetOrigin','targetBuild','deadline','inspectPhase'].includes(key)))

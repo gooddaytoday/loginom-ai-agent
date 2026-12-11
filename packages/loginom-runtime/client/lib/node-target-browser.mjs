@@ -1,3 +1,4 @@
+import { isSupportedStudioBuild } from './studio-version.mjs';
 import { createHash } from 'node:crypto';
 import { withBrowserReceipt, makeCapabilityCode } from './executor.mjs';
 import { NODE_TYPES, NODE_POSITION_MIN } from './node-contracts.mjs';
@@ -917,7 +918,7 @@ export async function prepareLinkHover(page,task,read,sameGraph,reveal,readViewp
 }
 
 export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,record=async()=>{},requireNoNativeWindow=false}) {
-  if(!['7.4.2','7.5.0-beta+build.8672'].includes(build))throw new Error('Node target browser profile is not verified for this Loginom build');
+  if(!isSupportedStudioBuild(build))throw new Error('Node target browser profile is not verified for this Loginom build');
   let request;
   const graphBlockers='[role="dialog"],.bg-mask-message,.x-mask-msg';
   const nativeWindowBlockers='[role="dialog"],.x-window,[role="alertdialog"],[aria-modal="true"],[data-tid$=";WizrdMCF"]';

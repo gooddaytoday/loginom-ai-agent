@@ -1,3 +1,4 @@
+import { isStudio75, isSupportedStudioBuild } from './studio-version.mjs';
 // Host-selected Loginom directories. These are server paths, never OS homes
 // or paths inferred from the authenticated account's name.
 import {guardLoginomConnection} from './connection-recovery.mjs';
@@ -40,7 +41,7 @@ export function storageTidSuffix(name, build = null) {
   // The matching visible label and object kind must also be checked: the
   // native TID conversion is not injective (spaces/underscores, commas, and
   // Studio 7.5 FormatDataTid delimiters/hyphens).
-  if (build === '7.5.0-beta+build.8672') {
+  if (isStudio75(build)) {
     return name.replace(/[&"'\\\s\x00-\x1F\x7F;-]/g, '_').replaceAll(',', '') || '_';
   }
   return name.replace(/\s/g, '_').replaceAll(',', '');
@@ -49,7 +50,7 @@ export function storageTidSuffix(name, build = null) {
 export function createStorageBinding({ sessionId, origin, build, documentId, account, directories }) {
   if (!['http:', 'https:'].includes(new URL(origin).protocol)) throw Error('Observed Loginom origin is required');
   if (![sessionId, documentId, account].every(v => typeof v === 'string' && v.trim() && v.length <= 200)
-      || !['7.4.2', '7.5.0-beta+build.8672'].includes(build) || new URL(origin).origin !== origin) throw Error('Observed Loginom identity is required');
+      || !isSupportedStudioBuild(build) || new URL(origin).origin !== origin) throw Error('Observed Loginom identity is required');
   return Object.freeze({ version: 1, session_id: sessionId, origin, loginom_build: build,
     document_id: documentId, loginom_account: account, directories: storageDirectories(directories) });
 }

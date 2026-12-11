@@ -5,6 +5,15 @@ test("runtime forwards the fixed acceptance viewport to its own browser launcher
   expect(runtimeEnvironment({ LOGINOM_AI_AGENT_ACCEPTANCE_VIEWPORT: "1920x945" }, "linux").LOGINOM_AI_AGENT_ACCEPTANCE_VIEWPORT).toBe("1920x945")
 })
 
+test("the installed host environment forwards the exact agent channel to the shared runtime", () => {
+  for (const platform of ["linux", "win32", "darwin"] as const) {
+    for (const channel of ["dev", "prod", "unknown"]) {
+      expect(runtimeEnvironment({ LOGINOM_AI_AGENT_CHANNEL: channel }, platform).LOGINOM_AI_AGENT_CHANNEL).toBe(channel)
+    }
+    expect(runtimeEnvironment({}, platform).LOGINOM_AI_AGENT_CHANNEL).toBeUndefined()
+  }
+})
+
 test("runtime inherits proxy routes and Linux system settings without provider credentials", () => {
   const env = runtimeEnvironment(
     {

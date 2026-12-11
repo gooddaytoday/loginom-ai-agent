@@ -6,7 +6,9 @@ export const inspectJavascriptWizardSettlement=withJavascriptWizardMasks(functio
   const card=app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab?.();
   const records=[...(p?.receipts?.values()??[])].filter(r=>r.phase==='verified'&&r.workflowId===prepared.workflow_ref.workflow_id);
   if(document!==b.document||p?.document!==document||p.id!==prepared.document_id||location.origin!==targetOrigin||app?.Version!==targetBuild
-    ||records.length!==1||records[0].nodeTargetWorkflowNode!==b.workflow||card!==b.tab
+    ||!records.length||records.some(r=>r.tab!==records[0].tab||r.packageNode!==records[0].packageNode
+      ||r.nodeTargetWorkflowNode&&r.nodeTargetWorkflowNode!==b.workflow)
+    ||!records.some(r=>r.nodeTargetWorkflowNode===b.workflow)||card!==b.tab
     ||b.native.FGuid!==prepared.node.node_id||b.native.data!==b.nodeData||b.native.FCell!==b.cell)
     throw Error('Wizard settlement original native owner changed');
   const exact=tid=>[...document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']')];
@@ -61,7 +63,7 @@ export const inspectJavascriptWizardSettlement=withJavascriptWizardMasks(functio
   }
   if(dialogs.length){
     const text=String(dialogs[0].innerText??'').replace(/\s+/g,' ').trim();
-    const expected='Loginom 7.4.2 Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел? Да Да, больше не спрашивать Нет';
+    const expected='Loginom '+targetBuild+' Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел? Да Да, больше не спрашивать Нет';
     if(dialogs.length!==1||!graph||!pendingOwner||text!==expected)throw Error('Wizard settlement foreign dialog');
     surface='deactivation';
   }

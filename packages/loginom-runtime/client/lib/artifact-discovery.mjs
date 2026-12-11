@@ -1,3 +1,4 @@
+import { withStudio75 } from './studio-version.mjs';
 import {workspaceUiCapability} from './workspace-ui.mjs';
 import {storageTidSuffix} from './storage-policy.mjs';
 
@@ -74,7 +75,7 @@ export async function completePackageUpload(page,task,upload,waitReady=waitArtif
 // Upload submission can settle before its file grid reload does. Wait on the
 // same native directory/view/store before discovery or scrolling, without
 // refreshing, downloading, or resubmitting anything while it is covered.
-export async function waitArtifactDiscoveryReady(page,task,deadline,trace,minimumLoadCount=null,refresh=null,expectedGrid=null) {
+export const waitArtifactDiscoveryReady = withStudio75(async function waitArtifactDiscoveryReady(page,task,deadline,trace,minimumLoadCount=null,refresh=null,expectedGrid=null) {
  const binding=await page.evaluateHandle(({snapshot,origin,build,expectedGrid})=>{
   const prefix=snapshot.workflow_ref.prefix,gridTid=prefix+';FileStorageForm;pnlFileStorage;tbl';
   const elements=[...document.querySelectorAll('[data-tid='+JSON.stringify(gridTid)+']')];
@@ -88,6 +89,7 @@ export async function waitArtifactDiscoveryReady(page,task,deadline,trace,minimu
     throw Error('DISCOVERY_READY_BINDING_UNAVAILABLE');
   return {document,element,view,store,tab:tabs[0],card,controller:card.Controller,directoryNode:card.Controller.Node.data.node,gridTid};
  },{snapshot:task.snapshot,origin:task.expected_origin,build:task.expected_build,expectedGrid});
+ task={...task,studio75:isStudio75(task.expected_build)};
  const inspect=({binding:b,task:t,minimumLoadCount,poll=false,busyOnly=false})=>{
   const state=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
   const card=globalThis.bg?.app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab?.();
@@ -101,7 +103,7 @@ export async function waitArtifactDiscoveryReady(page,task,deadline,trace,minimu
   const masks=[...document.querySelectorAll('.x-mask,.x-mask-msg,.bg-mask-message')].filter(visible);
   const dialogs=[...document.querySelectorAll('[role="dialog"],.x-message-box')].filter(visible);
   const rect=b.element.getBoundingClientRect(),x=rect.x+Math.min(rect.width/2,300),y=rect.y+Math.min(rect.height/2,200),hit=document.elementFromPoint(x,y);
-  const fileSuffix=t.expected_build==='7.5.0-beta+build.8672'?(t.artifact.name.replace(/[&"'\\\s\x00-\x1F\x7F;-]/g,'_').replace(/,/g,'')||'_'):t.artifact.name.replace(/\s/g,'_').replace(/,/g,'');
+  const fileSuffix=t.studio75?(t.artifact.name.replace(/[&"'\\\s\x00-\x1F\x7F;-]/g,'_').replace(/,/g,'')||'_'):t.artifact.name.replace(/\s/g,'_').replace(/,/g,'');
   const fileTid=t.snapshot.workflow_ref.prefix+';FileStorageForm;colName_'+fileSuffix;
   const files=[...b.element.querySelectorAll('[data-tid='+JSON.stringify(fileTid)+']')].filter(visible);
   const fileReady=files.length===1&&files[0].textContent.trim()===t.artifact.name&&(()=>{
@@ -207,11 +209,12 @@ export async function waitArtifactDiscoveryReady(page,task,deadline,trace,minimu
   try{trace.push({event:'artifact_discovery_readiness_terminal',...await page.evaluate(inspect,{binding,task,minimumLoadCount})});}catch{}
   throw error;
  }finally{await binding.dispose();}
-}
+});
 
 // Serialized, private extension of artifact.download. It only reveals the
 // authorized file in the already verified directory, then reuses its downloader.
-export async function discoverArtifactAndDownload(page,task,ui,download,reveal,waitReady=waitArtifactDiscoveryReady) {
+export async function discoverArtifactAndDownload(page,task,ui,download,reveal,waitReady=waitArtifactDiscoveryReady,
+ suffix=storageTidSuffix(task.artifact.name,task.expected_build)) {
  const trace=[];let moved=false,owner,uncertain=false;
  const result=(code)=>({status:moved||uncertain?'AMBIGUOUS':'NOT_APPLIED',action_key:'artifact.download',action_revision:'1',
   operation_id:task.operation_id,phase:'discovery',effect_possible:moved||uncertain,cleanup_complete:!uncertain,output:{},error:{code,message:code},trace});
@@ -233,7 +236,7 @@ export async function discoverArtifactAndDownload(page,task,ui,download,reveal,w
    dialogs:(s.ui?.dialogs??[]).slice(0,8).map(e=>({ref:e.ref??null,title:String(e.title??'').slice(0,160)}))};
  };
  const readDirectory=()=>ui(page,{...base,mode:'observe',root_ref:task.snapshot.observation_root.ref});
- const suffix=task.expected_build==='7.5.0-beta+build.8672'?(task.artifact.name.replace(/[&"'\\\s\x00-\x1F\x7F;-]/g,'_').replace(/,/g,'')||'_'):task.artifact.name.replace(/\s/g,'_').replace(/,/g,''),prefix=task.snapshot.workflow_ref.prefix;
+ const prefix=task.snapshot.workflow_ref.prefix;
  const tid=prefix+';FileStorageForm;colName_'+suffix,gridTid=prefix+';FileStorageForm;pnlFileStorage;tbl';
  // Artifact verification already owns a 60-second browser budget. Leave a
  // small transport margin, but allow slow Windows/Loginom uploads to publish
@@ -378,7 +381,8 @@ export function makeArtifactDiscoveryDownloadCode(options,{download,reveal}) {
  if(!options?.artifact?.upload||!options.snapshot?.observation_root?.ref||options.snapshot.file_storage?.status!=='observed'
    ||options.snapshot.file_storage.directory!==options.artifact.upload.directory||!/^MF;TF(?:-\d+)?$/.test(options.snapshot.workflow_ref?.prefix)
    ||!(/\.(csv|tsv|txt|xlsx|lgd|db|json)$/i.test(options.artifact.name)))throw Error('Discovery requires the exact observed authorized storage');
- return `async page=>(${discoverArtifactAndDownload.toString()})(page,${JSON.stringify(options)},${workspaceUiCapability.toString()},${download.toString()},${reveal.toString()},${waitArtifactDiscoveryReady.toString()})`;
+ const suffix=storageTidSuffix(options.artifact.name,options.expected_build);
+ return `async page=>(${discoverArtifactAndDownload.toString()})(page,${JSON.stringify(options)},${workspaceUiCapability.toString()},${download.toString()},${reveal.toString()},${waitArtifactDiscoveryReady.toString()},${JSON.stringify(suffix)})`;
 }
 
 // The discovered reference did not exist at lease preparation. Accept it only
@@ -396,7 +400,7 @@ export function verifiedDiscoveryReference(artifact,binding,raw,build=binding?.l
 // Private native upload lifecycle. Only reads Loginom objects; all mutations
 // below are Playwright gestures on the observed data-tid of the owned control.
 // The binding holds original object identities across short MCP calls.
-export async function largeUploadNative(page, task) {
+export const largeUploadNative = withStudio75(async function largeUploadNative(page, task) {
  const read=await page.evaluate(t=>{
   const fail=()=>{throw Error('LOGINOM_UPLOAD_UNCERTAIN');};
   const key=Symbol.for('loginom-dock.large-upload.v1');
@@ -525,7 +529,7 @@ export async function largeUploadNative(page, task) {
    if(own.length===0)return {clean:true};
    if(own.length!==1||own[0].Type!==0||own[0].FilePath!==t.artifact.upload.destination||own[0].FileName!==t.artifact.name||own[0].id!==t.artifact.upload.destination)fail();
    if(b.deleteClicked)fail();
-   const suffix=t.expected_build==='7.5.0-beta+build.8672'?(t.artifact.name.replace(/[&"'\\\s\x00-\x1F\x7F;-]/g,'_').replace(/,/g,'')||'_'):t.artifact.name.replace(/\s/g,'_').replace(/,/g,'');
+   const suffix=t.studio75?(t.artifact.name.replace(/[&"'\\\s\x00-\x1F\x7F;-]/g,'_').replace(/,/g,'')||'_'):t.artifact.name.replace(/\s/g,'_').replace(/,/g,'');
    const tid=prefix+';FileStorageForm;colName_'+suffix,els=all(tid);
    const ownRecords=(store.getRange?.()??[]).filter(r=>matches(r.data));
    const rowEl=els[0]?.closest?.('.x-grid-item')??null;
@@ -552,7 +556,7 @@ export async function largeUploadNative(page, task) {
    b.confirmClicked=true;return {gesture:gesture(tid,'confirm_delete')};
   }
   fail();
- },task);
+ },{...task,studio75:isStudio75(task.expected_build)});
  if(read.gesture){
   const target=page.locator('[data-tid='+JSON.stringify(read.gesture.tid)+']');
   if(await target.count()!==1||!await target.isVisible()||!await target.isEnabled()){
@@ -592,7 +596,7 @@ export async function largeUploadNative(page, task) {
   }finally{await handle?.dispose();}
  }
  return read;
-}
+});
 
 // A 7.4.2 toast layout assertion asks whether to enter the debugger. Dismiss
 // only this observed confirm while our upload owns the page; do not patch Debug

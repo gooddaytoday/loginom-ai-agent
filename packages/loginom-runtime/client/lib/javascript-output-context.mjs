@@ -62,7 +62,9 @@ export function inspectJavascriptViewsSettlement({binding:b,held,prepared,output
   const card=app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab?.();
   const records=[...(p?.receipts?.values()??[])].filter(r=>r.phase==='verified'&&r.workflowId===prepared.workflow_ref.workflow_id);
   if(document!==b.document||p?.document!==document||p.id!==prepared.document_id||location.origin!==targetOrigin||app?.Version!==targetBuild
-    ||records.length!==1||records[0].nodeTargetWorkflowNode!==b.workflow
+    ||!records.length||records.some(r=>r.tab!==records[0].tab||r.packageNode!==records[0].packageNode
+      ||r.nodeTargetWorkflowNode&&r.nodeTargetWorkflowNode!==b.workflow)
+    ||!records.some(r=>r.nodeTargetWorkflowNode===b.workflow)
     ||b.native.data!==b.nodeData||b.native.FCell!==b.cell||b.native.FGuid!==prepared.node.node_id
     ||!Array.isArray(b.native.FPorts)||b.native.FPorts.length>16||b.native.FPorts.some(list=>!Array.isArray(list.FCollection)||list.FCollection.length>100)
     ||b.native.FPorts.flatMap(list=>list.FCollection).filter(port=>port===held.port).length!==1||held.port.FCell?.parent!==b.cell

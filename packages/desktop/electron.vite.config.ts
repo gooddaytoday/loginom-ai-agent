@@ -43,8 +43,9 @@ const source = (() => {
 const channel = (() => {
   const raw = process.env.LOGINOM_AI_AGENT_CHANNEL
   if (raw === "dev" || raw === "beta" || raw === "prod") return raw
-  if (process.env.LOGINOM_AI_AGENT_CHANNEL === "latest") return "prod"
-  return "dev"
+  if (raw === "latest") return "prod"
+  if (raw === undefined) return "dev"
+  throw Error("LOGINOM_AGENT_CHANNEL_INVALID")
 })()
 
 const nodePtyPkg = `@lydell/node-pty-${process.platform}-${process.arch}`

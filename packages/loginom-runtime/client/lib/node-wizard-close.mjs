@@ -1,3 +1,4 @@
+import { isSupportedStudioBuild } from './studio-version.mjs';
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const requireValue=(value,message)=>{if(!value)throw Error(message);};
 
@@ -43,8 +44,9 @@ export function boundInputMappingConflict(state,binding,requireControls=true) {
   &&!state.prepared_node_context?.input_port&&!state.prepared_node_context?.output_port;
  if(!(binding?.owner?.input_port||nodeInput)||!wizardCloseDialogOwner(state,binding))return false;
  const ui=state.ui,dialog=ui.dialogs[0];
- if(state.loginom_build!=='7.4.2'||dialog.title!=='Loginom 7.4.2'
-  ||dialog.text!=='Loginom 7.4.2 Обнаружены связи с несуществующими объектами. Вы хотите удалить все потерянные связи и продолжить? Удалить и продолжить Не удалять и продолжить Отмена')return false;
+ const title='Loginom '+state.loginom_build;
+ if(!isSupportedStudioBuild(state.loginom_build)||dialog.title!==title
+  ||dialog.text!==title+' Обнаружены связи с несуществующими объектами. Вы хотите удалить все потерянные связи и продолжить? Удалить и продолжить Не удалять и продолжить Отмена')return false;
  if(!requireControls)return true;
  return Object.entries({yes:'Удалить и продолжить',no:'Не удалять и продолжить',cancel:'Отмена'}).every(([name,label])=>
   ui.elements.filter(e=>e.tid==='msgbox;tlb;'+name&&e.label===label&&e.signature?.dialog_ref===dialog.ref&&e.allowed_actions?.includes('click')).length===1);

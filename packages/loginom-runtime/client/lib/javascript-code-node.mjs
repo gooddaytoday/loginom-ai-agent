@@ -1,3 +1,4 @@
+import { isSupportedStudioBuild } from './studio-version.mjs';
 import {verifyJavascriptMappingGraph,verifyJavascriptUnconnectedInput,javascriptUnconnectedInputMapping,javascriptUnconnectedInputVerified} from './javascript-graph-preservation.mjs';
 import {retainedJavascriptWizardRefusal} from './javascript-wizard-recovery.mjs';
 export {verifyJavascriptMappingGraph} from './javascript-graph-preservation.mjs';
@@ -108,7 +109,7 @@ export function javascriptCodeReadback({node,phases}) {
 }
 
 export function createJavascriptCodeNodeSupport({targetOrigin,targetBuild,redactor,requireWizardErrorDetails=false}) {
-  need(targetBuild==='7.4.2'&&typeof targetOrigin==='string'&&typeof redactor?.text==='function'
+  need(isSupportedStudioBuild(targetBuild)&&typeof targetOrigin==='string'&&typeof redactor?.text==='function'
     &&typeof redactor?.redact==='function'&&typeof requireWizardErrorDetails==='boolean','JavaScript Code runtime dependencies unavailable');
   const nodeApplyHandlers=new Map([['programming.javascript',{revision:'javascript-script-lifecycle-v7',modes:['script'],variable_inputs:{variables:[0]},
     parameter_schema:javascriptParametersSchema,output_wizard:'separate',materialize_output:true,fullUiOutput:true,
@@ -141,7 +142,7 @@ export function createJavascriptCodeNodeSupport({targetOrigin,targetBuild,redact
       need(owner&&same(boundOwner,owner),'JavaScript source admission owner changed');
       const selected=createJavascriptManagedSourceAdapter({page:{},
         prepared:{document_id:owner.document_id,workflow_ref:request.workflow_ref,node:nodeRef(owner)},node:nodeRef(owner),
-        uiEpoch:owner.ui_epoch,deadline,targetOrigin,execute,record:onRecord,receiptOptions,redactor,
+        uiEpoch:owner.ui_epoch,deadline,targetOrigin,targetBuild,execute,record:onRecord,receiptOptions,redactor,
         channel:remaining=>{operation.deadline=remaining;return channel;},openingBudgetMs:180000,requireErrorDetails:requireWizardErrorDetails});
       const open=selected.open.bind(selected);
       selected.open=async input=>{
