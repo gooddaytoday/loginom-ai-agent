@@ -63,9 +63,14 @@ test('builtin lifecycle never executes; clean and dirty snapshots bypass values 
   assert.deepEqual(calls,snapshot?['read']:['configure']);
  }
 });
-test('a port 4 Done edit delivers its unchanged 8,000-character Variant neighbor within the MCP budget',async t=>{
+for(const [label,value,truncateWait,truncateInspect] of [
+ ['ordinary text','Keep "this" text',false,false],
+ ['8,000 ASCII characters','abCD012?'.repeat(1000),false,false],
+ ['8,000 quotes','"'.repeat(8000),true,false],
+ ['8,000 U+001B characters','\u001b'.repeat(8000),true,true],
+])test('a port 4 Done edit delivers its Variant neighbor within the MCP budget: '+label,async t=>{
  const r=request(),operation={id:r.operation_id};
- const value='abCD012?'.repeat(1000),utf8_hex=Buffer.from(value,'utf8').toString('hex');
+ const utf8_hex=Buffer.from(value,'utf8').toString('hex');
  const cell={type:'variant',cell_type:'string',is_null:false,value,precision:'exact_native',representation:'native_string',
   native:{tag:8,encoding:'utf8',utf8_hex}};
  const variables=[{id:0,index:0,name:'limit',label:'Limit',type:'integer',cell:{type:'integer',is_null:false,value:'3',precision:'exact'}},
@@ -87,27 +92,39 @@ test('a port 4 Done edit delivers its unchanged 8,000-character Variant neighbor
   cleanup_complete:local.cleanup_complete,effect_possible:local.effect_possible,output:local};
  const job={operation_id:r.operation_id,state:'settled',outcome};
  const wireSize=reply=>Buffer.byteLength(JSON.stringify(reply),'utf8');
- const check=(reply,readOutcome,subtest)=>{
+ const check=(reply,readOutcome,truncated,subtest)=>{
   const delivered=JSON.parse(reply.content[0].text);
   assert.equal(delivered.error?.code,undefined);
+  if(reply.structuredContent)assert.deepEqual(reply.structuredContent.configuration,delivered.configuration);
   assert.ok(!JSON.stringify(reply).includes('"utf8_hex"'),'Public reply includes native string hex');
   const {status,configuration}=readOutcome(delivered);
   assert.equal(status,'SUCCEEDED');
   assert.deepEqual(configuration.readback.changed,['limit']);
   assert.equal(configuration.readback.variables[0].cell.value,'3');
-  assert.deepEqual(configuration.readback.variables[1].cell,{...cell,native:{tag:8,encoding:'utf8'}});
+  const publicCell=configuration.readback.variables[1].cell;
+  assert.deepEqual(publicCell.native,{tag:8,encoding:'utf8'});
+  if(truncated){
+   assert.equal(publicCell.type,'variant');
+   assert.equal(publicCell.subtype,'string');
+   assert.equal(publicCell.length,value.length);
+   assert.equal(publicCell.truncated,true);
+   assert.equal(publicCell.value,undefined);
+  }else assert.deepEqual(publicCell,{...cell,native:{tag:8,encoding:'utf8'}});
   assert.ok(wireSize(reply)<46_000);
-  assert.equal(local.configuration.readback.variables[1].cell.native.utf8_hex,utf8_hex);
+  const localCell=local.configuration.readback.variables[1].cell;
+  assert.equal(localCell.value,value);
+  assert.equal(localCell.native.utf8_hex,utf8_hex);
+  assert.equal(localCell.truncated,undefined);
   subtest.diagnostic(`Serialized MCP reply: ${wireSize(reply)} bytes`);
  };
  await t.test('dock_node_wait',subtest=>{
-  check(nodeResultReply(job,{userProfile:true,tool:'dock_node_wait'}),value=>value,subtest);
+  check(nodeResultReply(job,{userProfile:true,tool:'dock_node_wait'}),value=>value,truncateWait,subtest);
  });
  await t.test('dock_operation_inspect',subtest=>{
   const inspection={operation_id:r.operation_id,status:'SUCCEEDED',action_key:'operation.inspect',output:{state:'resolved',outcome}};
   const wireReply=result=>actionReply(result,{userProfile:true});
   const compact=compactActionResult(inspection,{wireSize:result=>wireSize(wireReply(result))});
-  check(boundedUserToolReply(wireReply(compact)),value=>value.output.outcome.output,subtest);
+  check(boundedUserToolReply(wireReply(compact)),value=>value.output.outcome.output,truncateInspect,subtest);
  });
 });
 test('read-only builtin snapshot cancels without editing and requires unchanged package modification state',async()=>{

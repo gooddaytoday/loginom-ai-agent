@@ -30,11 +30,11 @@ test('compact dirty port 4 snapshot retains the exact Variant subtype',()=>{
  assert.equal(validate(result).valid,true);
 });
 
-for(const [source,native_source,port,execution_id] of [
- ['execution','VariablesForm',0,'run-1'],
- ['snapshot','VariablesEditValuesWizard',4,null],
-])test(`dock_node_read delivers an exact 8,000-character Variant string from ${native_source}`,()=>{
- const value='abCD012?'.repeat(1000);
+for(const [source,native_source,port,execution_id,value,truncated] of [
+ ['execution','VariablesForm',0,'run-1','abCD012?'.repeat(1000),false],
+ ['snapshot','VariablesEditValuesWizard',4,null,'abCD012?'.repeat(1000),false],
+ ['snapshot','VariablesEditValuesWizard',4,null,'"'.repeat(8000),true],
+])test(`dock_node_read delivers an 8,000-character Variant string from ${native_source} (truncated=${truncated})`,()=>{
  const utf8_hex=Buffer.from(value,'utf8').toString('hex');
  const cell={type:'variant',cell_type:'string',is_null:false,value,precision:'exact_native',representation:'native_string',
   native:{tag:8,encoding:'utf8',utf8_hex}};
@@ -48,7 +48,11 @@ for(const [source,native_source,port,execution_id] of [
  assert.equal(delivered.result_delivery,undefined,delivered.error?.code);
  assert.equal(validate(delivered).valid,true);
  assert.deepEqual(reply.structuredContent,delivered);
- assert.deepEqual(delivered.output.variable_ports[0].variables[0].cell,{...cell,native:{tag:8,encoding:'utf8'}});
+ const publicCell=delivered.output.variable_ports[0].variables[0].cell;
+ if(truncated)assert.deepEqual(publicCell,{type:'variant',cell_type:'string',is_null:false,native:{tag:8,encoding:'utf8'},
+  subtype:'string',length:8000,truncated:true});
+ else assert.deepEqual(publicCell,{...cell,native:{tag:8,encoding:'utf8'}});
+ assert.equal(variablePort.variables[0].cell.value,value);
  assert.equal(cell.native.utf8_hex,utf8_hex);
  assert.ok(Buffer.byteLength(JSON.stringify(reply),'utf8')<20_000);
 });

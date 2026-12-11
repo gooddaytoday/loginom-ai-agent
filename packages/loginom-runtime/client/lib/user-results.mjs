@@ -12,6 +12,27 @@ function publicNodeConfiguration(configuration) {
   return {...configuration,readback:{...readback,variables}};
 }
 
+function budgetVariableStrings(node,reply,wireSize) {
+  const readback=node.configuration?.readback;
+  const variables=readback?.kind==='user_variables'&&Array.isArray(readback.variables)?readback.variables:[];
+  const ports=node.output?.variable_ports??[];
+  if(!(variables.length||ports.length)||wireSize(reply)<=USER_PREVIEW_WIRE_BUDGET)return;
+
+  const candidates=[];
+  for(const variable of [...variables,...ports.flatMap(port=>port.variables)]){
+    const {cell}=variable;
+    if((cell.cell_type??cell.type)==='string'&&typeof cell.value==='string'&&cell.value.length>1024)
+      candidates.push({variable,bytes:wireSize({value:cell.value})});
+  }
+  // Change only public rows, starting with the strings that cost the most on the wire.
+  for(const {variable} of candidates.sort((a,b)=>b.bytes-a.bytes)){
+    const {cell}=variable;
+    variable.cell={...pick(cell,['type','cell_type','is_null','native']),
+      subtype:'string',length:cell.value.length,truncated:true};
+    if(wireSize(reply)<=USER_PREVIEW_WIRE_BUDGET)return;
+  }
+}
+
 export const userResultSchema = {
   type: 'object', required: ['result_version', 'operation_id'], additionalProperties: false,
   properties: {
@@ -137,6 +158,7 @@ export function compactNodeResult(result,{wireSize=previewWireSize}={}) {
      preserveConfiguration:node?.configuration?.readback?.kind==='javascript'||node?.configuration?.bindings!==undefined||data?.javascript_source?.policy==='javascript-module-v1',
       wireSize:value=>wireSize({...value,limitations:[...value.limitations,...previewLimitations(value.output)]})});
   limitations.push(...previewLimitations(output));
+  budgetVariableStrings(reply,reply,wireSize);
   return reply;
 }
 
@@ -192,7 +214,9 @@ export function compactActionResult(result,{wireSize=previewWireSize}={}) {
     copy.output.reporting_constraints = ['Сохранение подтверждает пакет, но не правильность итогового текста. Для каждого численного вывода используй прочитанное поле результата узла. Разности, изменения в п.п. и темпы роста тоже должны быть вычислены в узлах; не вычитай округлённые проценты. Если нужного показателя нет, вычисли его или не добавляй необязательное число.', 'Ноль и отсутствие наблюдения различаются. Не объявляй нули пропусками или будущими периодами без явного признака в исходных данных либо условия задания. Интерпретацию, не подтверждённую данными, обозначай как гипотезу.'];
     if (copy.output.workflow_continuations) copy.output.workflow_continuations = copy.output.workflow_continuations.map(item => pick(item, ['document_id', 'workflow_ref']));
   }
-  return { ...copy, result_version: 'user-v1' };
+  const reply={...copy,result_version:'user-v1'};
+  if(node)budgetVariableStrings(node,reply,wireSize);
+  return reply;
 }
 
 export function compactKnowledgeBundle(description) {
