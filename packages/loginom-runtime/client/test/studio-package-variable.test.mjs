@@ -398,7 +398,7 @@ const browserTest = {
   timeout: 40_000, skip:!process.env.LOGINOM_DOCK_TEST_BROWSER && 'Pinned Chromium is required',
 };
 
-async function openDraft(t,{path=null,readOnly=false,delayGridAfterApply=false,nested=false}={}) {
+async function openDraft(t,{path=null,readOnly=false,delayGridAfterApply=false,nested=false,closeOnShutdown=false}={}) {
   const ref = nested ? nestedWorkflowRef : workflowRef;
   const directory = await mkdtemp(join(tmpdir(),'studio-package-variable-'));
   t.after(() => rm(directory,{recursive:true,force:true}));
@@ -434,7 +434,11 @@ async function openDraft(t,{path=null,readOnly=false,delayGridAfterApply=false,n
       package_ref:{path,persisted:path!==null,read_only:readOnly}}},
     storageBinding:{origin,session_id:'session',document_id:'doc',loginom_build:'7.4.2',loginom_account:'worker'},
   };
+  if (closeOnShutdown) Object.assign(metadata.workspacePreparation,{
+    attempted:true,identity:JSON.stringify({intent:'new_draft'}),
+  });
   const bridge = await createBridge({mode:'executor-replay',resultProfile:'user-v1',bundledCatalog:true,
+    closeSavedPackageOnShutdown:closeOnShutdown,
     loginomUrl:origin+'/app/',stateDir:directory,storageDirectories:{inputs:'/user',packages:'/user',exports:'/user'},
     actionManifestUri:release.actionManifestUri,actionManifestSha256:release.actionManifestSha256},
     {directory,metadata,artifactStore:await createArtifactStore({directory:join(directory,'input')}),save:async()=>{}},
@@ -472,6 +476,76 @@ test('VAR-05/06/07 return to the prepared submodel when Studio hides its trailin
   }
   assert.deepEqual(await readRows(),before);
   assert.deepEqual(await readActions(),{add:1,apply:2,save:0,filteredReads:0});
+  assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
+});
+
+test('VAR-06 recovers from a loading mask before editing and lets the CLI close the draft', {...browserTest,timeout:60_000}, async t => {
+  const {page,client,bridge,readRows,readActions} = await openDraft(t,{closeOnShutdown:true});
+  const before = await readRows();
+  await page.locator('#crumb2').click();
+  await page.locator('#variables').evaluate(tile=>tile.addEventListener('dblclick',()=>{
+    document.body.insertAdjacentHTML('beforeend','<div class="x-mask-msg">Loading</div>');
+  },{once:true}));
+  const operation_id = 'update-with-loading-mask';
+  const reply = (await client.callTool({name:'dock_package_variable_update',arguments:{
+    operation_id,document_id:'doc',name:'Keep',value:8,
+  }})).structuredContent;
+  assert.equal(reply?.status,'NOT_APPLIED',JSON.stringify(reply));
+  assert.equal(reply.effect_possible,false);
+  assert.equal(reply.cleanup_complete,false);
+  assert.equal(bridge.hasUnsettledWork(),true);
+  assert.equal(await page.locator('#grid').count(),1);
+  await page.locator('.x-mask-msg').evaluate(mask=>mask.remove());
+
+  const read = async (name,args)=>JSON.parse((await client.callTool({name,arguments:args})).content[0].text);
+  assert.equal((await read('dock_operation_inspect',{operation_id})).output.state,'pending');
+  const observation = await read('dock_workspace_observe',{});
+  const recovered = await read('dock_operation_recover',{
+    operation_id,recovery_operation_id:'return-after-mask',observation_id:observation.output.observation_id,
+    strategy:'accept_observed_state',
+  });
+  assert.equal(recovered.status,'NOT_APPLIED',JSON.stringify(recovered));
+  assert.equal(recovered.effect_possible,false);
+  assert.equal(recovered.cleanup_complete,true);
+  assert.equal(bridge.hasUnsettledWork(),false);
+  assert.equal((await read('dock_operation_inspect',{operation_id})).output.state,'resolved');
+  assert.equal(await page.locator('#graph').count(),1);
+  assert.deepEqual(await readRows(),before);
+  assert.equal(await page.evaluate(()=>window.packageVariableEdits??0),0);
+
+  await page.evaluate(()=>{
+    const prepared = window.__loginomDockPreparationV1.receipts.get('prepare');
+    prepared.packageInventoryBefore = 0;
+    const pkg = prepared.packageNode;
+    pkg.HasRunningNodes = ()=>false;
+    const map = window.bg.app.Application.FInstance.FMainForm.FMapTree;
+    map.HasRunningNodes = ()=>false;
+    map.FServerConnection.Session.IsPackageModified = async ()=>false;
+    map.PackageNodes = {Count:1,Items:()=>pkg};
+    map.ClosePackage = async node=>{
+      if (node!==pkg) throw Error('Wrong package');
+      map.PackageNodes.Count = 0;
+      prepared.tab.remove();
+      return true;
+    };
+    const avatar = document.querySelector('[data-tid="MF;cntMain;tlbMainToolbar;btnAvatar"]');
+    avatar.onclick = ()=>{
+      document.body.insertAdjacentHTML('beforeend',`
+        <div data-tid="MF;AppMenuForm">
+          <div data-tid="MF;AppMenuForm;p.h;p.t">worker</div>
+          <button data-tid="MF;AppMenuForm;btnLogOut">Log out</button>
+        </div>`);
+      document.querySelector('[data-tid="MF;AppMenuForm;btnLogOut"]').onclick = ()=>{
+        avatar.remove();
+        document.body.insertAdjacentHTML('beforeend','<div data-tid="LoginForm;Login;edtUsername"><input></div>');
+      };
+    };
+  });
+  const {package_cleanup:cleanup} = await bridge.close();
+  assert.equal(cleanup.status,'SUCCEEDED',JSON.stringify(cleanup));
+  assert.equal(cleanup.package_closed,true);
+  assert.equal(cleanup.logged_out,true);
+  assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
   assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
 });
 

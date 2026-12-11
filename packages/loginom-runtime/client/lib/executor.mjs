@@ -2457,10 +2457,13 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     operation.studioOp.validateReceipt(operation, outcome);
   };
   const verifyStudioTarget = async (operation,signal,verifyNoOp=false) => {
+    const verifyCleanupOnly = operation.outcome?.status==='NOT_APPLIED' && operation.outcome.effect_possible===false;
     const proof=assertActionOutcome(await execute(operation.studioOp.verifyCode({...operation.browserTask,
-      operationId:operation.id,deadline:now()+5000,verifyNoOp}),{signal,timeout:6000,studioConnection:'observe'}));
+      operationId:operation.id,deadline:now()+5000,verifyNoOp,verifyCleanupOnly}),{signal,timeout:6000,studioConnection:'observe'}));
     validateStudioReceipt(operation,proof);
-    if (proof.status!=='SUCCEEDED') throw Error('The active graph does not prove the requested module scenario');
+    if (proof.status!=='SUCCEEDED' && !(verifyCleanupOnly && proof.status==='NOT_APPLIED'
+      && proof.effect_possible===false && proof.cleanup_complete===true))
+      throw Error('The active graph does not prove the requested module scenario');
     return proof;
   };
   const settleStudioOp = async (operation, outcome, phase) => {

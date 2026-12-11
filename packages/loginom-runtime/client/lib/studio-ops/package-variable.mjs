@@ -61,7 +61,7 @@ export const packageVariableOp = {
       throw Error('The confirmed package variable differs from the request');
   },
   uncertainCode:'PACKAGE_VARIABLE_UNCONFIRMED',
-  inspectInstruction:'Inspect the original operation before making another package variable change.',
+  inspectInstruction:'Inspect the original operation before another package variable change. If it is NOT_APPLIED with cleanup incomplete, wait for loading to finish, observe the original tab, and use dock_operation_recover with accept_observed_state.',
 };
 
 const editFields = {document_id:id,name};
@@ -145,7 +145,7 @@ function prepareVariable(request,{studioWorkspace},mode) {
 
 async function changeVariable(page,task,inspect) {
   const proofKey = Symbol.for('loginom-dock.package-variable-proof.v1');
-  let editorDispatched = task.verifyOnly===true;
+  let editorDispatched = task.verifyOnly===true && !task.verifyCleanupOnly;
   let returnRequired = false;
   let cleanupComplete = true;
   let lastStage = 'start';
@@ -259,7 +259,13 @@ async function changeVariable(page,task,inspect) {
     if (task.verifyOnly) {
       lastStage = 'verify';
       const proof = page[proofKey];
-      if (task.verifyNoOp || proof?.operationId!==task.operationId || proof.sessionId!==task.sessionId)
+      const originalProof = proof?.operationId===task.operationId && proof.sessionId===task.sessionId;
+      if (task.verifyCleanupOnly) {
+        if (originalProof) throw Error('Unexpected package variable Apply proof');
+        await returnToScenario();
+        return result('NOT_APPLIED','PACKAGE_VARIABLE_UNAVAILABLE','Studio confirmed the return to the prepared scenario. The variable change was not applied.');
+      }
+      if (task.verifyNoOp || !originalProof)
         throw Error('Package variable Apply proof unavailable');
       ownership = proof.ownership;
       output = await observe('verify');
@@ -334,7 +340,7 @@ async function changeVariable(page,task,inspect) {
     return result('SUCCEEDED');
   } catch (error) {
     let details = diagnostic(error);
-    if (!editorDispatched && lastStage!=='return' && lastStage!=='returned') {
+    if (!task.verifyOnly && !editorDispatched && lastStage!=='return' && lastStage!=='returned') {
       try { await returnToScenario(); } catch (cleanupError) {
         cleanupComplete = !returnRequired;
         details += ' '+diagnostic(cleanupError,'cleanup_');
