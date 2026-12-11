@@ -155,6 +155,185 @@ test('read API accepts only local operation identity and bounded reading options
  }
  assert.equal(calls.length,1);
 });
+function conditionSource(active){
+ const s=source(),operation_id='condition-execute',execution_id='doc:root:1';
+ const sample=[1,2,3,4].map(value=>[{type:'real',is_null:false,value,precision:'17_significant_digits',decimal:String(value)}]);
+ Object.assign(s.parameters,{operation_id,document_id:node.document_id,mode:'variable_branch',finish:'execute',
+  target:{kind:'existing',type:'control.condition',ref:{...node}},read:{ports:[active]}});
+ const receipt=phase=>operation_id+':'+phase;
+ Object.assign(s.outcome.output,{operation_id,execution:{status:'completed',execution_id},
+  configuration:{status:'applied',readback:{kind:'control_condition',mode:'variable_branch',node:{...node},
+   scope:'observed_before_verified_finish',values_are:'observed_ui_values',receipt_ids:['configure','finish'].map(receipt)}},
+  phases:['configure','output_mapping','finish','execute','read'].map(phase=>({phase,receipt_id:receipt(phase),status:'verified'})),
+  output:{status:'complete',evidence_ref:receipt('read'),execution_id,
+   ports:[{port:active,port_guid:'table-'+active,schema,fresh:true,execution_id,row_count:4,sample_complete:true,sample}],
+   branch_activity:['Detailed','Иначе'].map((label,port)=>({port,label,executed:port===active}))}});
+ return s;
+}
+for(const active of [0,1])test('Condition public existing read distinguishes both branch ports from one execution: '+active,async t=>{
+ const prior=conditionSource(active),calls=[];
+ const runtime={tools:nodeApiTools,startNodeRead(args){
+  const request=buildNodeReadRequest(args,args.source_operation_id===prior.parameters.operation_id?prior:undefined);
+  validateNodeApplyRequest(request,new Map([['control.condition',{modes:['variable_branch'],revision:'test'}]]));
+  calls.push(request);
+  return request;
+ }};
+ const bindings=createUserWorkflowBindings();
+ const read=(port,source_operation_id=prior.parameters.operation_id)=>dispatchNodeApi(runtime,'dock_node_read',bindings.expandNodeRead({
+  operation_id:'read-'+port,source_operation_id,execution:'existing',read:{ports:[port]}}));
+ await t.test('blocked port refuses before queue',async()=>{
+  await assert.rejects(read(1-active),new RegExp('Condition output '+(1-active)+' did not execute:.*blocked'));
+  assert.deepEqual(calls,[]);
+ });
+ await t.test('foreign identities refuse before queue',async()=>{
+  await assert.rejects(read(active,'other-execute'),/completed local table node/);
+  await assert.rejects(read(2),/Invalid parameters.read.ports/);
+  for(const key of ['document_id','workflow_id','node_id']){
+   const owner=prior.outcome.output.configuration.readback.node;
+   owner[key]='foreign';
+   await assert.rejects(read(active),/ownership or receipts differ/);
+   owner[key]=node[key];
+  }
+  const output=prior.outcome.output.output;
+  output.evidence_ref='other-execute:read';
+  await assert.rejects(read(1-active),/Condition branch ownership or receipts differ/);
+  output.evidence_ref=prior.parameters.operation_id+':read';
+  assert.deepEqual(calls,[]);
+ });
+ await t.test('active port reads the original execution once without Execute',async()=>{
+  const request=await read(active);
+  assert.deepEqual(request.target.ref,node);
+  assert.equal(request.finish,'done');
+  const output=prior.outcome.output.output.ports[0];
+  const f=portReadFixture(request,structuredClone(output),[nativeExecution()]);
+  const result=await f.run();
+  assert.equal(result.execution_id,output.execution_id);
+  assert.deepEqual(structuredClone(result.ports),[output]);
+  assert.equal(f.calls.length,1);
+  assert.equal(f.calls[0].expectedPortGuid,output.port_guid);
+  assert.equal(f.calls[0].port,active);
+  assert.equal(f.launches,0);
+  assert.equal(f.tableActions,0);
+  assert.equal(calls.length,1);
+ });
+ await t.test('a different native execution refuses before reading',async()=>{
+  const request=await read(active),snapshot=nativeExecution();
+  snapshot.root_id='new-root';
+  const f=portReadFixture(request,prior.outcome.output.output.ports[0],[snapshot]);
+  await assert.rejects(f.run(),error=>error.code==='NODE_OUTPUT_NOT_FRESH'&&/original Condition execution/.test(error.message));
+  assert.deepEqual(f.calls,[]);
+  assert.equal(f.launches,0);
+ });
+ await t.test('a chained existing read from the first read receipt preserves execution and port binding',async()=>{
+  const firstRequest=await read(active);
+  const output=prior.outcome.output.output.ports[0];
+  const firstFixture=portReadFixture(firstRequest,structuredClone(output),[nativeExecution()]);
+  delete firstFixture.operation.nodeApply;
+  const conditionHandlers=new Map([['control.condition',{modes:['variable_branch'],revision:'test',validate(){throw Error('Configuration validation must not run');},configure(){throw Error('Configuration must not run');}}]]);
+  const firstOutcome=await applyNode({request:firstRequest,operation:{id:firstRequest.operation_id},handlers:conditionHandlers,drivers:{...firstFixture.driver,
+   prepareTarget:async(_,ctx)=>{await firstFixture.driver.beforeTarget(ctx);return {verified:true,cleanup_complete:true,node};}},
+   record:async e=>structuredClone(e),now:()=>1});
+  assert.equal(firstOutcome.status,'SUCCEEDED');
+  const firstReceipt={parameters:firstRequest,outcome:{status:'SUCCEEDED',cleanup_complete:true,output:firstOutcome}};
+  const secondCalls=[];
+  const secondRuntime={tools:nodeApiTools,startNodeRead(args){
+   const request=buildNodeReadRequest(args,args.source_operation_id===firstRequest.operation_id?firstReceipt:undefined);
+   validateNodeApplyRequest(request,conditionHandlers);
+   secondCalls.push(request);
+   return request;
+  }};
+  const readAgain=(port,id='reread-'+port)=>dispatchNodeApi(secondRuntime,'dock_node_read',bindings.expandNodeRead({
+   operation_id:id,source_operation_id:firstRequest.operation_id,execution:'existing',read:{ports:[port]}}));
+  // Blocked port refuses before queue even when chaining from a Read receipt.
+  await assert.rejects(readAgain(1-active),new RegExp('Condition output '+(1-active)+' did not execute:.*blocked'));
+  assert.deepEqual(secondCalls,[]);
+  // Active port keeps exact condition_source and reads original execution once.
+  const secondRequest=await readAgain(active,'reread-same');
+  assert.deepEqual(secondRequest.parameters.condition_source,{execution_id:output.execution_id,port_guid:output.port_guid});
+  const sameRun=portReadFixture(secondRequest,structuredClone(output),[nativeExecution()]);
+  const sameResult=await sameRun.run();
+  assert.equal(sameResult.execution_id,output.execution_id);
+  assert.equal(sameRun.calls.length,1);
+  assert.equal(sameRun.calls[0].expectedPortGuid,output.port_guid);
+  assert.equal(sameRun.launches,0);
+  // A newer native execution refuses before touching output data.
+  const changedSnapshot=nativeExecution();
+  changedSnapshot.root_id='new-root';
+  const staleRun=portReadFixture(secondRequest,structuredClone(output),[changedSnapshot]);
+  await assert.rejects(staleRun.run(),error=>error.code==='NODE_OUTPUT_NOT_FRESH'&&/original Condition execution/.test(error.message));
+  assert.deepEqual(staleRun.calls,[]);
+  assert.equal(staleRun.launches,0);
+  // Mutated read receipts and requests without condition_source refuse before queue.
+  for(const mutate of [
+   r=>{delete r.parameters.parameters.condition_source;},
+   r=>{r.parameters.parameters.condition_source.execution_id='doc:root:2';},
+   r=>{r.parameters.parameters.condition_source.port_guid='foreign-guid';},
+   r=>{r.outcome.output.output.evidence_ref='other:read';},
+   r=>{r.outcome.output.configuration={status:'applied'};},
+  ]){
+   const bad=structuredClone(firstReceipt);mutate(bad);
+   assert.throws(()=>buildNodeReadRequest({operation_id:'bad',source_operation_id:firstRequest.operation_id,execution:'existing',read:{ports:[active]}},bad),/ownership or receipts differ/);
+  }
+  const stripped=structuredClone(secondRequest);
+  delete stripped.parameters.condition_source;
+  assert.throws(()=>validateNodeApplyRequest(stripped,conditionHandlers),/Verified local output schemas required/);
+  const nullBound=structuredClone(secondRequest);
+  nullBound.parameters.condition_source=null;
+  assert.throws(()=>validateNodeApplyRequest(nullBound,conditionHandlers),/retained execution and port identity/);
+ });
+ await t.test('a chained existing read from a browser-recovery read receipt succeeds and binds execution and port',async()=>{
+  const output=prior.outcome.output.output.ports[0];
+  const conditionHandlers=new Map([['control.condition',{modes:['variable_branch'],revision:'test',validate(){throw Error('Configuration validation must not run');},configure(){throw Error('Configuration must not run');}}]]);
+  const recoverySource={kind:'browser_recovery',status:'continuable',facts:['node_released_on_quiet_graph'],node:{...node},
+   request:{contract_revision:prior.parameters.contract_revision,workflow_ref:structuredClone(prior.parameters.workflow_ref),
+    target:{kind:'existing',type:'control.condition',ref:{...node}}}};
+  const recoveryRequest=buildNodeReadRequest(bindings.expandNodeRead({
+   operation_id:'rec-read-'+active,source_operation_id:'rec-source',execution:'existing',read:{ports:[active]}}),recoverySource);
+  assert.equal(recoveryRequest.parameters.observed_schema,true);
+  assert.equal(recoveryRequest.parameters.condition_source,undefined);
+  validateNodeApplyRequest(recoveryRequest,conditionHandlers);
+  const recFixture=portReadFixture(recoveryRequest,structuredClone(output),[nativeExecution()]);
+  delete recFixture.operation.nodeApply;
+  const recOutcome=await applyNode({request:recoveryRequest,operation:{id:recoveryRequest.operation_id},handlers:conditionHandlers,drivers:{...recFixture.driver,
+   prepareTarget:async(_,ctx)=>{await recFixture.driver.beforeTarget(ctx);return {verified:true,cleanup_complete:true,node};}},
+   record:async e=>structuredClone(e),now:()=>1});
+  assert.equal(recOutcome.status,'SUCCEEDED');
+  const recReceipt={parameters:recoveryRequest,outcome:{status:'SUCCEEDED',cleanup_complete:true,output:recOutcome}};
+  const chainCalls=[];
+  const chainRuntime={tools:nodeApiTools,startNodeRead(args){
+   const request=buildNodeReadRequest(args,args.source_operation_id===recoveryRequest.operation_id?recReceipt:undefined);
+   validateNodeApplyRequest(request,conditionHandlers);
+   chainCalls.push(request);
+   return request;
+  }};
+  const readAfterRecovery=(port,id='post-rec-'+port)=>dispatchNodeApi(chainRuntime,'dock_node_read',bindings.expandNodeRead({
+   operation_id:id,source_operation_id:recoveryRequest.operation_id,execution:'existing',read:{ports:[port]}}));
+  await assert.rejects(readAfterRecovery(1-active),new RegExp('Condition output '+(1-active)+' did not execute:.*blocked'));
+  assert.deepEqual(chainCalls,[]);
+  const chainedRequest=await readAfterRecovery(active,'post-rec-same');
+  assert.deepEqual(chainedRequest.parameters.condition_source,{execution_id:output.execution_id,port_guid:output.port_guid});
+  const sameRun=portReadFixture(chainedRequest,structuredClone(output),[nativeExecution()]);
+  const sameResult=await sameRun.run();
+  assert.equal(sameResult.execution_id,output.execution_id);
+  assert.equal(sameRun.calls.length,1);
+  assert.equal(sameRun.calls[0].expectedPortGuid,output.port_guid);
+  assert.equal(sameRun.launches,0);
+  const changedSnapshot=nativeExecution();
+  changedSnapshot.root_id='new-root';
+  const staleRun=portReadFixture(chainedRequest,structuredClone(output),[changedSnapshot]);
+  await assert.rejects(staleRun.run(),error=>error.code==='NODE_OUTPUT_NOT_FRESH'&&/original Condition execution/.test(error.message));
+  assert.deepEqual(staleRun.calls,[]);
+  assert.equal(staleRun.launches,0);
+  for(const mutate of [
+   r=>{r.parameters.parameters.schemas=[{port:active,schema}];},
+   r=>{r.parameters.parameters.condition_source={execution_id:output.execution_id,port_guid:output.port_guid};},
+   r=>{r.parameters.parameters.observed_schema=false;},
+  ]){
+   const bad=structuredClone(recReceipt);mutate(bad);
+   assert.throws(()=>buildNodeReadRequest({operation_id:'bad-rec',source_operation_id:recoveryRequest.operation_id,execution:'existing',read:{ports:[active]}},bad),/ownership or receipts differ/);
+  }
+ });
+});
 test('unknown, failed, unsettled, file-only and absent-port sources refuse before execution',()=>{
  for(const mutate of [s=>s.outcome.status='FAILED',s=>s.outcome.cleanup_complete=false,s=>s.outcome.output.execution.status='pending',s=>s.parameters.target.type='exports.text',s=>s.outcome.output.output.ports=[]]){
   const s=source();mutate(s);assert.throws(()=>buildNodeReadRequest(args,s));
