@@ -46,7 +46,7 @@ export const scenarioInsertAutolinkOp = {
       throw Error('Insert requires link_guid or distinct source and target node IDs with optional logical ports');
     const type=NODE_TYPES[request.node_type];
     if (type.target_modes?.includes('new')===false
-      || ((mode==='insert'||autolink) && !type.tabular_inputs) || (mode==='insert' && !type.tabular_outputs))
+      || (mode==='insert' && (!type.tabular_inputs || !type.tabular_outputs || type.type==='control.condition')))
       throw Error('The palette type does not have the required table ports');
     const url=new URL(loginomUrl);
     const checkpoint={sourceOperation:prepared.operation_id, documentId:state.document_id, workflowRef,
@@ -375,8 +375,10 @@ async function inspectStudio({task,command,parameters}) {
       && direct.source_node_id!==direct.target_node_id,'SCENARIO_DIRECT_TABLE_LINK_REQUIRED');
     if (p.autolink) {
       const anchor=nodeFacts.find(node=>node.id===p.source_node_id);
-      require(anchor && tablePort(nativeNodes.get(anchor.id),1) && position.x>=anchor.x+anchor.width
-        && position.x<=anchor.x+192 && Math.abs(position.y-anchor.y)<=anchor.height,'SCENARIO_AUTOLINK_ZONE_REQUIRED');
+      const sourceNode=nativeNodes.get(p.source_node_id);
+      require(anchor && sourceNode.FLocked!==true && [...nativePorts.values()].some(port=>port.parent===sourceNode && port.FType===1)
+        && position.x>=anchor.x+anchor.width && position.x<=anchor.x+192
+        && Math.abs(position.y-anchor.y)<=anchor.height,'SCENARIO_AUTOLINK_ZONE_REQUIRED');
     }
     const originalView=viewport();
     require(originalView.every(Number.isFinite) && originalView[0]>0 && typeof view.scaleAndTranslate==='function',
@@ -402,8 +404,8 @@ async function inspectStudio({task,command,parameters}) {
       ? !directPresent && missing.length===1 && missing[0].link_guid===direct.link_guid && newLinks.length===2
         && hasEdge(direct.source_port_guid,newInput) && hasEdge(newOutput,direct.target_port_guid)
       : !missing.length && (p.autolink?newLinks.length===1 && newLinks[0].source_node_id===p.source_node_id
-        && table(nativePorts.get(newLinks[0].source_port_guid),1) && newLinks[0].target_node_id===added.FGuid
-        && table(nativePorts.get(newLinks[0].target_port_guid),0):newLinks.length===0));
+        && nativePorts.get(newLinks[0].source_port_guid).FType===1 && newLinks[0].target_node_id===added.FGuid
+        && nativePorts.get(newLinks[0].target_port_guid).FType===0:newLinks.length===0));
     return {requested_state_verified:verified,node_ids:newNodes.map(node=>node.id),new_links:newLinks,
       missing_link_guids:missing.map(edge=>edge.link_guid),direct_link_present:directPresent};
   }

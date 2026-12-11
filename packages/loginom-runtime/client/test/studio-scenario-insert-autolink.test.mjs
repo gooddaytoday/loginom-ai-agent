@@ -30,7 +30,7 @@ const base={operation_id:'edit',document_id:'document',workflow_id:'workflow',
 const insert={...base,mode:'insert',link_guid:'direct'};
 const paletteTid='MF;TF;ModelForm;colVendors_Компоненты>Трансформация>Калькулятор;TreeText';
 
-function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, failDownstream=false, lostReply=false}={}) {
+function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, failDownstream=false, lostReply=false, autolinkSubtype=1}={}) {
   let now=Date.now();
   const clock={now:()=>now};
   const gestures=[];
@@ -101,6 +101,7 @@ function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, fail
     allLinks.push({FGuid:id,FCell:cell,FSourcePort:from,FTargetPort:to});
   };
   const sorting=addNode('sorting','sorting',96,96);
+  port(sorting,1).FSubType=autolinkSubtype;
   const filter=addNode('filter','filterdata',560,96);
   if (direct) addLink('direct',port(sorting,1),port(filter,0));
   for (let i=2;i<nodes;i++) addNode('filler-'+i,'sorting',800+i*70,650);
@@ -188,7 +189,10 @@ function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, fail
           const x=Math.round(((point.x+root.scrollLeft)/view.scale-view.translate.x)/8)*8;
           const y=Math.round(((point.y+root.scrollTop)/view.scale-view.translate.y)/8)*8;
           const created=addNode('new','calcdata',x,y);
-          if (!alt) addLink('auto',port(sorting,1),port(created,0));
+          if (!alt) {
+            port(created,0).FSubType=autolinkSubtype;
+            addLink('auto',port(sorting,1),port(created,0));
+          }
         } else if (handler.first && handler.marker.validState) {
           const from=linkPorts().find(port=>port.FCell===held);
           const to=linkPorts().find(port=>port.FCell===pointerCell);
@@ -247,6 +251,13 @@ for (const autolink of [true,false]) test('SCN-27 verifies '+(autolink?'one nati
   assert.deepEqual(f.gestures,autolink?['drop with autolinking']:['Alt down','drop with Alt','Alt up']);
 });
 
+test('SCN-27 counts a native non-table autolink to the new node',async ()=>{
+  const f=studio({direct:false,autolinkSubtype:3});
+  const result=await f.runtime.runStudioOp(op,{...base,mode:'add',autolink:true,source_node_id:'sorting'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(f.links(),[['sorting','new']]);
+});
+
 test('SCN-04 can address the unique table edge by endpoints',async ()=>{
   const f=studio();
   const result=await f.runtime.runStudioOp(op,{...base,mode:'insert',source_node_id:'sorting',target_node_id:'filter',
@@ -276,7 +287,8 @@ for (const [label,options,request,code] of [
 
 test('preflight refuses an insert node without a table input',async ()=>{
   const f=studio();
-  await assert.rejects(f.runtime.runStudioOp(op,{...insert,node_type:'imports.text'}),/required table ports/);
+  for (const node_type of ['imports.text','control.condition'])
+    await assert.rejects(f.runtime.runStudioOp(op,{...insert,node_type}),/required table ports/);
   assert.deepEqual(f.gestures,[]);
 });
 
