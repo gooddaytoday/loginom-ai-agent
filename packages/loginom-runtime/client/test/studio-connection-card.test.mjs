@@ -426,3 +426,23 @@ test('a lost transport reply is inspected without replaying the card mutation',a
   assert.equal((await f.run(args)).status,'SUCCEEDED');
   assert.deepEqual(f.gestures,['toggle']);
 });
+
+test('creation and reference addition refuse before mutating at their verification limit',async()=>{
+  const initial=Array.from({length:200},(_,i)=>({id:'10000000-0000-4000-8000-'+String(i+10).padStart(12,'0')}));
+  const fullList=fixture({initial});
+  const create=await fullList.run({action:'create',label:'New card',mode:'memory',database:'new-db'});
+  assert.equal(create.status,'NOT_APPLIED',JSON.stringify(create));
+  assert.equal(create.error.code,'CONNECTION_CAPACITY');
+  assert.equal(fullList.current(),true);
+  assert.equal(fullList.cards.length,200);
+  assert.deepEqual(fullList.gestures,[]);
+
+  const fullGraph=fixture({initial:[{}],neighbor:true});
+  const [neighbor]=fullGraph.nodes;
+  for (let i=1;i<200;i++) fullGraph.nodes.push({...neighbor,FGuid:'neighbor-'+i});
+  const add=await fullGraph.run({action:'add_reference',label:'Cache'});
+  assert.equal(add.status,'NOT_APPLIED',JSON.stringify(add));
+  assert.equal(add.error.code,'CONNECTION_CAPACITY');
+  assert.equal(fullGraph.nodes.length,200);
+  assert.deepEqual(fullGraph.gestures,[]);
+});

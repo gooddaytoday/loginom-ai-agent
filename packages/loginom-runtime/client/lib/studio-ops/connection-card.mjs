@@ -14,6 +14,7 @@ const fields = {
   add_reference:['connection_id','label'],
 };
 const actionKey = 'connection.card';
+const limits = {cards:200,nodes:200,links:400};
 
 // SQLite values are plain IDs or Studio storage paths, never connection URIs.
 function sqliteValue(value, mode) {
@@ -78,7 +79,7 @@ export const connectionCardOp = {
     }
     return {parameters:recordParameters,checkpoint,browserTask:{...checkpoint,parameters}};
   },
-  browserCode:task=>`(${operateConnection.toString()})(page,${JSON.stringify(task)},${connectionSurface.toString()},${connectionGuid.toString()},${sqliteValue.toString()})`,
+  browserCode:task=>`(${operateConnection.toString()})(page,${JSON.stringify(task)},${connectionSurface.toString()},${connectionGuid.toString()},${sqliteValue.toString()},${JSON.stringify(limits)})`,
   validateReceipt(operation,outcome) {
     if (outcome.status!=='SUCCEEDED') return;
     const p=operation.parameters, o=outcome.output;
@@ -94,11 +95,11 @@ export const connectionCardOp = {
   inspectInstruction:'Inspect the original operation_id and the prepared module before making another change.',
 };
 
-async function operateConnection(page, task, surface, guid, safeDatabase) {
+async function operateConnection(page, task, surface, guid, safeDatabase, limits) {
   const {document_id,workflow_id,action,label,mode,database,active}=task.parameters;
   let effect=false, leftScenario=false, cleanWizard=false, target;
   const inspect=(phase,args={})=>page.evaluate(
-    `(${surface.toString()})({task:${JSON.stringify(task)},phase:${JSON.stringify(phase)},args:${JSON.stringify(args)},guid:${guid.toString()},safeDatabase:${safeDatabase.toString()}})`,
+    `(${surface.toString()})({task:${JSON.stringify(task)},phase:${JSON.stringify(phase)},args:${JSON.stringify(args)},guid:${guid.toString()},safeDatabase:${safeDatabase.toString()},limits:${JSON.stringify(limits)}})`,
   );
   const remaining=()=>{
     const ms=task.deadline-Date.now();
@@ -171,6 +172,8 @@ async function operateConnection(page, task, surface, guid, safeDatabase) {
       error=fail('CONNECTION_LABEL_AMBIGUOUS','The label is already used or ambiguous in this module. Select an existing card by connection_id or choose an unused label.');
     else if (action!=='create' && !matches.length)
       error=fail('CONNECTION_NOT_FOUND','The connection was not found in the complete inventory of the prepared module.');
+    else if (action==='create' && before.length>=limits.cards)
+      error=fail('CONNECTION_CAPACITY','The module connection list is at the verification limit.');
     if (error) {
       await restore();
       return receipt('NOT_APPLIED');
@@ -253,6 +256,10 @@ async function operateConnection(page, task, surface, guid, safeDatabase) {
     output={document_id,workflow_id,action,connection_id:resolvedId,provider};
     if (action==='add_reference') {
       const graph=await inspect('graph');
+      if (graph.nodes.length>=limits.nodes) {
+        error=fail('CONNECTION_CAPACITY','The scenario is at the graph verification limit.');
+        return receipt('NOT_APPLIED');
+      }
       if (!await inspect('paletteGroup')) await gesture('paletteHeader');
       await wait(()=>inspect('paletteGroup'));
       if (await inspect('paletteCollapsed')) await gesture('paletteGroup');
@@ -294,7 +301,7 @@ async function operateConnection(page, task, surface, guid, safeDatabase) {
   }
 }
 
-async function connectionSurface({task,phase,args,guid,safeDatabase}) {
+async function connectionSurface({task,phase,args,guid,safeDatabase,limits}) {
   const {workflow,parameters}=task;
   const prep=globalThis.__loginomDockPreparationV1, app=globalThis.bg?.app;
   const receipt=prep?.receipts?.get(task.sourceOperation), owner=receipt?.stepSession;
@@ -389,7 +396,7 @@ async function connectionSurface({task,phase,args,guid,safeDatabase}) {
     if (where!=='list' || !visible(root)) return null;
     const store=globalThis.bg.ext.GetStoreSource?.(view.Store);
     const records=store?.getRange?.();
-    if (!Array.isArray(records) || records.length>200 || records.length!==store.getCount?.()
+    if (!Array.isArray(records) || records.length>limits.cards || records.length!==store.getCount?.()
       || store.isBufferedStore || store.getTotalCount?.()>records.length || view.Store.isLoading?.() || store.isLoading?.()) return null;
     const list=view.ListView, render=list.getView?.()??list;
     const statuses=globalThis.bg.wizards?.connection?.ConnectionStatus;
@@ -421,6 +428,7 @@ async function connectionSurface({task,phase,args,guid,safeDatabase}) {
     if (latest.length!==records.length || latest.some((record,i)=>record!==records[i])) return null;
     if (phase==='list') return rows;
     if (phase==='sqliteVendor') {
+      if (rows.length>=limits.cards) return null;
       const tid=';pnlConnectionsTree;headercontainer;text_Источники_данных>Базы_данных>SQLite;TreeText';
       const vendors=[...root.querySelectorAll('[data-tid$='+JSON.stringify(tid)+']')].filter(visible);
       return vendors.length===1?selector(vendors[0]):null;
@@ -485,6 +493,7 @@ async function connectionSurface({task,phase,args,guid,safeDatabase}) {
     requireOwnership();
     if (rows.length!==1) return null;
     if (phase==='paletteRow') return selector(rows[0].element,false)??selector(rows[0].item,false);
+    if (view.FDiagram.FNodes?.FCollection?.length>=limits.nodes) return null;
     const menu=exact('mn;mniAddConnectionReferenceNode'), button=native(menu);
     const selected=component?.getSelectionModel?.().getSelection?.()??component?.getView?.().getSelectionModel?.().getSelection?.();
     return selected?.length===1 && selected[0]===rows[0].record && button?.el?.dom===menu && !button.disabled
@@ -493,7 +502,7 @@ async function connectionSurface({task,phase,args,guid,safeDatabase}) {
 
   const diagram=view.FDiagram, before=args.graph;
   const nodes=diagram.FNodes?.FCollection, links=diagram.FLinks?.FCollection;
-  if (!Array.isArray(nodes) || !Array.isArray(links) || nodes.length>200 || links.length>400) throw Error('unbounded graph');
+  if (!Array.isArray(nodes) || !Array.isArray(links) || nodes.length>limits.nodes || links.length>limits.links) throw Error('unbounded graph');
   const geometry=node=>{
     const {x,y,width,height}=node.FCell.geometry;
     if (![x,y,width,height].every(Number.isFinite) || width<=0 || height<=0) throw Error('invalid node geometry');
