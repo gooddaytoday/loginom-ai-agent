@@ -78,8 +78,18 @@ async function runSubmodelAccess(page,task,accessStep) {
     if (!task.verifyOnly) {
       const start=await inspect('start');
       if (start.noChange) return receipt('SUCCEEDED');
+      let point;
+      try {
+        point=await wait('point');
+      } catch (error) {
+        try {
+          await wait('restore');
+        } catch (restoreError) {
+          return receipt('AMBIGUOUS',{code:'SUBMODEL_ACCESS_UNCONFIRMED',message:String(restoreError.message).slice(0,240)});
+        }
+        return receipt('NOT_APPLIED',{code:'SUBMODEL_ACCESS_PREFLIGHT',message:String(error.message).slice(0,240)});
+      }
       opened=true;
-      const point=await wait('point');
       await page.mouse.click(point.x,point.y,{button:'right'});
       await wait('menu');
       if (visibility) {
@@ -88,8 +98,10 @@ async function runSubmodelAccess(page,task,accessStep) {
         const picked=await wait('pick');
         const advance=picked.error?picked:await wait('apply');
         if (advance.error) {
+          const affected=await inspect('affected');
           await wait('dismiss');
           await wait('restore');
+          if (affected) return receipt('AMBIGUOUS',{code:'SUBMODEL_ACCESS_UNCONFIRMED',message:String(advance.error.message??'').slice(0,240)});
           return receipt('NOT_APPLIED',advance.error);
         }
         if (advance.next) await wait('done');
@@ -98,6 +110,10 @@ async function runSubmodelAccess(page,task,accessStep) {
       await wait('dismiss');
     }
     await wait('restore');
+    if (await inspect('declined')) {
+      opened=false;
+      return receipt('NOT_APPLIED',{code:'SUBMODEL_ACCESS_PREFLIGHT',message:'The node setup dialog was closed without changes.'});
+    }
     const proof=await wait('proof');
     changed=proof.changed;
     ports=proof.ports;
@@ -155,7 +171,13 @@ async function accessStep({task,step}) {
     || component(e)?.Controller?.constructor?.name==='SelectVisibilityForm'));
   const closePrompt=record?.closeRequested && one(dialogs.filter(e=>
     e.innerText?.replace(/\s+/g,' ').trim()==='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет'));
-  require(dialogs.every(e=>e===popup || e===closePrompt), 'An unrelated Studio dialog is open.');
+  const buttonIn=(dialog,tid)=>one(byTid(tid).filter(e=>dialog.contains(e)));
+  const deactivationPrompt=!mod && record?.openRequested && one(dialogs.filter(e=>{
+    const text=(e.innerText??'').replace(/\s+/g,' ').trim();
+    return text.includes('Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел?')
+      && buttonIn(e,'msgbox;tlb;yes') && buttonIn(e,'msgbox;tlb;no');
+  }));
+  require(dialogs.every(e=>e===popup || e===closePrompt || e===deactivationPrompt), 'An unrelated Studio dialog is open.');
 
   const sameProxy=(a,c)=>a===c || a!=null && c!=null && b.ObjectEqualsCached?.(a,c)===true;
   const enabled=e=>visible(e) && !e.closest(':disabled,[aria-disabled="true"],.x-item-disabled,.x-btn-disabled');
@@ -167,6 +189,19 @@ async function accessStep({task,step}) {
   };
   const view=()=>[graph.view.scale,graph.view.translate.x,graph.view.translate.y,canvas.scrollLeft,canvas.scrollTop];
   const sameView=expected=>view().every((value,i)=>value===expected[i]);
+  if (step==='affected') return record?.deactivationConfirmed===true;
+  if (step==='declined') return record?.deactivationDeclined===true && record.modified!==true;
+  if (deactivationPrompt) {
+    if (step==='pick' && !record.deactivationConfirmed) {
+      record.deactivationConfirmed=true;
+      click(buttonIn(deactivationPrompt,'msgbox;tlb;yes'));
+    } else if (step==='dismiss' && !record.deactivationDeclined) {
+      record.deactivationDeclined=true;
+      click(buttonIn(deactivationPrompt,'msgbox;tlb;no'));
+    }
+    return null;
+  }
+
   const wizardTid=ref.prefix+';WizrdMCF';
   const wizardRoot=one(byTid(wizardTid));
   const masked=()=>find('.bg-mask-message,.x-mask-msg').length>0;
