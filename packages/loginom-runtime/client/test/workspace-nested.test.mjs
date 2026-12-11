@@ -10,10 +10,10 @@ import {nestedWorkspacePage} from './support/nested-workspace-page.mjs';
 function fixture(options) {
   const browser=nestedWorkspacePage(options);
   const adapter=createNodeTargetBrowserAdapter({origin:'https://app.loginom.ai',build:'7.4.2',pinned:{},execute:browser.execute});
-  const navigate=(wf,direction='enter',operationId='enter',{timeoutMs=120000,recoverOnly=false}={})=>browser.execute(makeWorkspacePrepareCode({
+  const navigate=(wf,direction='enter',operationId='enter',{timeoutMs=120000,recoverOnly=false,nodeId='supernode'}={})=>browser.execute(makeWorkspacePrepareCode({
     loginomUrl:'https://app.loginom.ai/app/?testable=true',compatibility:{profile_id:'native',loginom_build:'7.4.2',platform:'linux',browser:'chromium'},
     intent:'existing_workflow',workflowRef:{...wf,document_id:'doc'},operationId,timeoutMs,recoverOnly,
-    graphNavigation:{direction,...(direction==='enter'?{node_ref:{document_id:'doc',workflow_id:wf.workflow_id,node_id:'supernode'}}:{})},
+    graphNavigation:{direction,...(direction==='enter'?{node_ref:{document_id:'doc',workflow_id:wf.workflow_id,node_id:nodeId}}:{})},
   }));
   return {...browser,navigate,read:wf=>adapter.observe({document_id:'doc',workflow_ref:wf},Date.now()+2000),
     context:wf=>readPreparedNodeContext(browser.page,{document_id:'doc',workflow_ref:wf,node:{document_id:'doc',workflow_id:wf.workflow_id,node_id:'calc'}})};
@@ -124,6 +124,29 @@ test('NW1 real adapter enters, reads nested Calculator, leaves and issues fresh 
   await assert.rejects(f.read(entered.workflow_ref));
   await assert.rejects(f.read(f.ref));
   assert.equal(f.clicks(),3);
+});
+
+test('SCN-33 enters and leaves a second-level submodel when 1280px overflow exposes the same breadcrumbs',async()=>{
+  const f=fixture({secondLevel:true});
+  const first=await f.navigate(f.ref);
+  assert.equal(first.status,'READY',first.reason);
+  const second=await f.navigate(first.workflow_ref,'enter','enter-nested',{nodeId:'nested-supernode'});
+  assert.equal(second.status,'READY',second.reason);
+  assert.deepEqual(second.workflow_ref.navigation_path,first.workflow_ref.navigation_path);
+  assert.notEqual(second.workflow_ref.workflow_id,first.workflow_ref.workflow_id);
+  const left=await f.navigate(second.workflow_ref,'leave','leave-nested');
+  assert.equal(left.status,'READY',left.reason);
+  assert.ok((await f.read(left.workflow_ref)).nodes.some(n=>n.ref.node_id==='nested-supernode'));
+  const root=await f.navigate(left.workflow_ref,'leave','leave-root');
+  assert.equal(root.status,'READY',root.reason);
+  assert.ok((await f.read(root.workflow_ref)).nodes.some(n=>n.ref.node_id==='supernode'));
+});
+
+test('SCN-33 scopes the entry gesture to the active graph when an inactive graph reuses its control tid',async()=>{
+  const f=fixture({inactiveControl:true});
+  const result=await f.navigate(f.ref);
+  assert.equal(result.status,'READY',result.reason);
+  assert.equal(f.clicks(),1);
 });
 
 test('NW1 uncertain click is reconciled read-only under the same operation ID',async()=>{

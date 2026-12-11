@@ -719,7 +719,7 @@ async function navigatePreparedGraph(page, options) {
   const trace=[];
   let effectPossible=options.recoverOnly===true;
   const remaining=()=>{const ms=deadline-Date.now();if(ms<=0)throw Error('DEADLINE');return ms;};
-  const inspect=mode=>page.evaluate(({options,mode,deadline})=>{
+  const inspect=mode=>page.evaluate(async ({options,mode,deadline})=>{
     const fail=message=>{throw Error(message);};
     const p=globalThis.__loginomDockPreparationV1,app=globalThis.bg?.app,ref=options.workflowRef;
     if(location.origin!==options.origin||app?.Version!==options.expectedBuild||p?.document!==document||p.id!==ref.document_id)fail('Prepared graph document changed');
@@ -743,20 +743,25 @@ async function navigatePreparedGraph(page, options) {
       if(mode==='settle'&&existing?.navigationStarted&&blockers.every(e=>e.matches('.bg-mask-message,.x-mask-msg'))&&Date.now()<deadline)return {pending:true};
       fail('Graph is blocked');
     }
-    const card=app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab(),model=card.Controller.FController;
+    const main=app.Application.FInstance.FMainForm,connection=main.FMapTree?.FServerConnection,owned=source.stepSession;
+    if(owned&&(main.FReconnecting===true||connection?.Connected!==true||connection!==owned.connection
+      ||connection.Session!==owned.nativeSession||connection.FRemoteSession!==owned.remote||connection.FSession!==owned.local
+      ||connection.UserName!==owned.account||p.connectionGuard?.get(options.sessionId)?.pending))fail('Prepared graph session changed');
+    const card=main.Items.Workspace.getActiveTab(),model=card.Controller.FController,activeNode=card.Controller.Node?.data?.node;
+    const title=document.title;
     const roots=exact(ref.prefix+';ModelForm;cmpDiagram'),graph=model?.FDiagram?.FmxGraph;
     if(!(model instanceof app.ModelForm)||roots.length!==1||graph?.container!==roots[0]||!visible(roots[0]))fail('Graph model/DOM binding unavailable');
+    const graphControls=tid=>exact(tid).filter(element=>roots[0].contains(element));
     const ancestors=[];let workflow,packageNode;
-    for(let n=card.Controller.Node?.data?.node;n&&ancestors.length<32&&!ancestors.includes(n);n=n.ParentNode){
+    for(let n=activeNode;n&&ancestors.length<32&&!ancestors.includes(n);n=n.ParentNode){
       ancestors.push(n);
       if(!workflow&&app.WorkFlowTreeNode&&n instanceof app.WorkFlowTreeNode)workflow=n;
       if(n instanceof app.PackageTreeNode){packageNode=n;break;}
     }
     if(!workflow||packageNode!==source.packageNode)fail('Prepared package/workflow identity changed');
     const crumbs=[...document.querySelectorAll('[data-tid^='+JSON.stringify(ref.prefix+';cnrNaviMode;b.s_')+']')].map(e=>({tid:e.getAttribute('data-tid'),label:e.textContent.trim()}));
-    const samePath=JSON.stringify(crumbs)===JSON.stringify(ref.navigation_path);
     if(mode==='replay'){
-      if(existing?.phase!=='verified'||existing.nodeTargetWorkflowNode!==workflow||JSON.stringify(existing.crumbs)!==JSON.stringify(crumbs))fail('Navigation receipt is no longer current');
+      if(existing?.phase!=='verified'||existing.nodeTargetWorkflowNode!==activeNode||existing.navigationTitle!==title)fail('Navigation receipt is no longer current');
       return existing.navigationResult;
     }
     if(mode==='settle'||mode==='return_dispatch'){
@@ -766,30 +771,52 @@ async function navigatePreparedGraph(page, options) {
         return {pending:true};
       }
       const direction=options.graphNavigation.direction;
-      if(direction==='enter'&&!ancestors.includes(source.nodeTargetWorkflowNode)
+      const parentWorkflow=ancestors.slice(ancestors.indexOf(workflow)+1).find(n=>n instanceof app.WorkFlowTreeNode);
+      if(direction==='enter'&&parentWorkflow!==source.nodeTargetWorkflowNode
         ||direction==='leave'&&workflow!==source.navigationParentWorkflow)fail('Navigation reached a foreign workflow');
       if(direction==='enter'&&!ancestors.some(n=>n.FGuid===existing.navigationOwnerGuid&&n.FModelNode===existing.navigationOwnerData))fail('Navigation entered a different submodel');
       if(direction==='enter'&&source.navigationParentWorkflow===workflow)fail('Navigation direction changed');
       // Leave may select the composite's node card. Finish at the attested
       // parent scenario before binding a new workflow ref to its breadcrumbs.
       const parent=source.navigationParentReceipt?.crumbs;
-      if(direction==='leave'&&parent?.length&&JSON.stringify(crumbs)!==JSON.stringify(parent)){
+      if(direction==='leave'&&activeNode!==workflow&&parent?.length){
         const owner=ancestors.find(n=>n.FGuid===source.navigationOwnerGuid&&n.FModelNode===source.navigationOwnerData),targets=exact(parent.at(-1).tid);
-        if(crumbs.length!==parent.length+1||!parent.every((c,i)=>c.tid===crumbs[i].tid&&c.label===crumbs[i].label)
-          ||!owner||owner.ParentNode!==workflow||targets.length!==1||!visible(targets[0])||targets[0].querySelectorAll('.maptree-icon-workflow').length!==1)fail('Parent workflow return binding changed');
+        if(activeNode!==owner||owner.ParentNode!==workflow)fail('Parent workflow return binding changed');
+        const tabController=card.Controller;
+        const native=app.TabForm&&tabController instanceof app.TabForm&&typeof tabController.SetNode==='function'
+          &&tabController.SetNode===app.TabForm.prototype.SetNode;
+        const target=targets[0],component=target&&globalThis.Ext?.getCmp?.(target.id);
+        if(native){
+          const record=tabController.FMapStore?.GetNodeByRef(workflow);
+          if(record?.data?.node!==workflow)fail('Parent workflow tree record changed');
+          if(mode==='return_dispatch'){
+            if(existing.navigationReturnStarted)fail('Parent workflow return already dispatched');
+            existing.navigationReturnStarted=true;
+            await tabController.SetNode(record);
+            return {pending:true};
+          }
+          return {pending:true,return_native:!existing.navigationReturnStarted};
+        }
+        if(targets.length!==1||!visible(target)||(component ? component.el?.dom!==target||component._node?.data?.node!==workflow
+          :target.querySelectorAll('.maptree-icon-workflow').length!==1))fail('Parent workflow return binding changed');
         if(mode==='return_dispatch'){if(existing.navigationReturnStarted)fail('Parent workflow return already dispatched');existing.navigationReturnStarted=true;}
         return {pending:true,...(!existing.navigationReturnStarted||mode==='return_dispatch'?{return_tid:parent.at(-1).tid}:{})};
       }
       if(mode==='return_dispatch')fail('Parent workflow return changed before gesture');
-      if(!crumbs.length||crumbs.length>32||samePath)fail('Navigation breadcrumbs did not change or exceeded the bound');
+      if(activeNode!==workflow)fail('Navigation did not reach the scenario canvas');
+      if(!crumbs.length||crumbs.length>32)fail('Navigation reference is unavailable or exceeded the bound');
       // Invalidate every receipt for the departed scope, including an earlier
       // prepare of that same workflow. Returning always receives a fresh ID.
       for(const r of p.receipts.values())if(r!==existing&&r.workflowId===source.workflowId)r.phase='superseded';
       existing.phase='verified';existing.workflowId=p.id+'-'+(p.sequence=(p.sequence??0)+1);
       existing.tab=source.tab;existing.packageNode=packageNode;existing.crumbs=crumbs;existing.nodeTargetWorkflowNode=workflow;
-      existing.stepSession=source.stepSession;
+      existing.stepSession=source.stepSession;existing.navigationTitle=title;
       existing.navigationParentWorkflow=direction==='enter'?source.nodeTargetWorkflowNode:source.navigationParentReceipt?.navigationParentWorkflow;
       existing.navigationParentReceipt=direction==='enter'?source:source.navigationParentReceipt?.navigationParentReceipt;
+      if(direction==='leave'){
+        existing.navigationOwnerGuid=source.navigationParentReceipt?.navigationOwnerGuid;
+        existing.navigationOwnerData=source.navigationParentReceipt?.navigationOwnerData;
+      }
       const path=typeof packageNode.PackageFileName==='string'&&packageNode.PackageFileName?'/'+packageNode.PackageFileName.replaceAll('\\','/').replace(/^\/+/, ''):null;
       existing.boundPackagePath=path;
       existing.navigationResult={document_id:p.id,loginom_account:app.Application.FInstance.FMainForm.FMapTree?.FServerConnection?.UserName??null,
@@ -798,7 +825,9 @@ async function navigatePreparedGraph(page, options) {
         ...(typeof packageNode.ReadOnly==='boolean'?{read_only:packageNode.ReadOnly}:{})},target_verified:true,ownership_verified:false,preserved_workflows:[]};
       return existing.navigationResult;
     }
-    if(source.phase!=='verified'||!samePath||source.nodeTargetWorkflowNode&&source.nodeTargetWorkflowNode!==workflow)fail('Prepared workflow navigation changed');
+    const sourceWorkflow=source.nodeTargetWorkflowNode??source.stepWorkflowNode;
+    if(source.phase!=='verified'||(sourceWorkflow ? sourceWorkflow!==activeNode
+      :activeNode!==workflow||JSON.stringify(crumbs)!==JSON.stringify(ref.navigation_path)))fail('Prepared workflow navigation changed');
     const direction=options.graphNavigation.direction,nodes=model.FDiagram.FNodes?.FCollection;
     if(!Array.isArray(nodes)||nodes.length>200)fail('Graph node bound exceeded');
     let controlTid,owner=null,nativeControl=null;
@@ -811,13 +840,13 @@ async function navigatePreparedGraph(page, options) {
       if(nativeControl?.parent!==owner||nativeControl.FCell?.parent!==owner.FCell)fail('Submodel entry label owner changed');
       if(mode==='lookup')return {exists:false};
       if(mode==='selection'){
-        const entry=exact(controlTid),rendered=graph.view.getState(nativeControl.FCell)?.text?.node;
+        const entry=graphControls(controlTid),rendered=graph.view.getState(nativeControl.FCell)?.text?.node;
         if(entry.length===1&&entry[0]===rendered&&visible(entry[0]))return {};
         // Live fresh Supernodes have no rendered entry until selected. Bind
         // the native selection overlay, never an arbitrary covering element.
         if(entry.length||nativeControl.FCell.visible!==false||rendered)fail('Graph navigation control unavailable');
         const selection=owner.FControls,element=selection&&graph.view.getState(selection.FCell)?.shape?.node;
-        const selectionTid=tid+';NodesControls',matches=exact(selectionTid);
+        const selectionTid=tid+';NodesControls',matches=graphControls(selectionTid);
         if(selection?.parent!==owner||selection.FCell?.parent!==owner.FCell||matches.length!==1
           ||matches[0]!==element||!roots[0].contains(element)||!visible(element))fail('Submodel selection control unavailable');
         return {control_tid:selectionTid};
@@ -826,7 +855,7 @@ async function navigatePreparedGraph(page, options) {
       if(!source.navigationParentWorkflow)fail('Prepared graph has no bound parent');
       controlTid=ref.prefix+';Graph;LeaveSubmodelLabel;Label';
     }
-    const controls=exact(controlTid);
+    const controls=graphControls(controlTid);
     if(controls.length!==1||!visible(controls[0]))fail('Graph navigation control unavailable');
     if(direction==='enter'&&graph.view.getState(nativeControl.FCell)?.text?.node!==controls[0])fail('Submodel entry label DOM changed');
     if(Date.now()>=deadline)fail('DEADLINE');
@@ -847,6 +876,7 @@ async function navigatePreparedGraph(page, options) {
   },{options,mode,deadline});
   const result=(status,reason,extra={})=>({status,reason,phase:'graph_navigation',target:{profile_id:options.profileId,loginom_build:options.expectedBuild,platform:options.platform,browser:'chromium'},
     authenticated:true,created_draft:false,effect_possible:effectPossible,operation_id:options.operationId,session_id:options.sessionId,trace,...extra});
+  const graphControl=tid=>page.locator('[data-tid='+JSON.stringify(options.workflowRef.prefix+';ModelForm;cmpDiagram')+'] [data-tid='+JSON.stringify(tid)+']');
   try{
     remaining();const old=await inspect('lookup');effectPossible=old.effect_possible===true;
     if(old.exists&&old.phase==='verified')return result('READY',null,{...await inspect('replay'),replayed:true});
@@ -856,7 +886,7 @@ async function navigatePreparedGraph(page, options) {
       if(options.graphNavigation.direction==='enter'){
         const selection=await inspect('selection');
         if(selection.control_tid){
-          const control=page.locator('[data-tid='+JSON.stringify(selection.control_tid)+']');
+          const control=graphControl(selection.control_tid);
           await control.click({trial:true,timeout:remaining()});remaining();
           const fresh=await inspect('selection');
           if(fresh.control_tid){
@@ -867,7 +897,7 @@ async function navigatePreparedGraph(page, options) {
         }
       }
       const before=await inspect('reserve');trace.push({event:'graph_navigation_prepared',direction:options.graphNavigation.direction,control_tid:before.control_tid});
-      const control=page.locator('[data-tid='+JSON.stringify(before.control_tid)+']');
+      const control=graphControl(before.control_tid);
       await control.click({trial:true,timeout:remaining()});remaining();
       try{await inspect('dispatch');}
       catch(error){
@@ -881,6 +911,11 @@ async function navigatePreparedGraph(page, options) {
     while(remaining()){
       const state=await inspect('settle');
       if(!state.pending){trace.push({event:'graph_navigation_verified',workflow_ref:state.workflow_ref});return result('READY',null,state);}
+      if(state.return_native){
+        if(options.recoverOnly)throw Error('Parent workflow return has not been dispatched');
+        await inspect('return_dispatch');
+        trace.push({event:'graph_navigation_parent_returned'});
+      }
       if(state.return_tid){
         if(options.recoverOnly)throw Error('Parent workflow return has not been dispatched');
         const control=page.locator('[data-tid='+JSON.stringify(state.return_tid)+']');await control.click({trial:true,timeout:remaining()});remaining();

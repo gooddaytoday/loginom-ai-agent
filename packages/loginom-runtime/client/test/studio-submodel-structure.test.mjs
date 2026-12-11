@@ -1,0 +1,399 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {runInNewContext,runInContext} from 'node:vm';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
+import {Server} from '@modelcontextprotocol/sdk/server/index.js';
+import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
+import {createBridge} from '../lib/bridge.mjs';
+import {createArtifactStore} from '../lib/artifacts.mjs';
+import {closeManagedResources} from '../../src/managed-resources-close.mjs';
+import {createActionRuntime} from '../lib/executor.mjs';
+import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {origin,Page} from './support/workspace-ui-fixture.mjs';
+import {createBundledSkillFixture} from './support/bundled-skill-fixture.mjs';
+
+const op=()=>findStudioOp('dock_submodel_structure');
+const prefix='MF;TF-1', wizardTid=prefix+';WizrdMCF', form=wizardTid+';GenericModelComponentWizard', grid=form+';grdModelPorts';
+const scope={document_id:'doc',workflow_id:'wf'};
+const portRequest={...scope,operation_id:'port',mode:'configure_port',node_id:'submodel',direction:'input',port_kind:'table',name:'Sales'};
+function fixture(t,{loseStructure=false,loseDone=false,failRestore=false,rejectNext=false,initialPorts=[]}={}) {
+  const page=new Page(), app=page.app, gestures=[], handlers=new Map(), ext=new Map();
+  const add=(parent,tid,handler,text='',klass='')=>{
+    const e=page.add(handler?'button':'div',tid,text,{x:40+handlers.size*24,y:110,width:20,height:20},parent);
+    e.attrs.class=klass;
+    Object.defineProperty(e,'innerText',{get:()=>e.textContent});
+    if (handler) handlers.set(e,handler);
+    return e;
+  };
+  const makeNode=(id,generic=false,offscreen=false)=>{
+    const shape=page.add('g',prefix+';Graph;'+id,'',{
+      x:offscreen?1400:200,y:300,left:offscreen?1400:200,right:offscreen?1420:220,top:300,bottom:320,width:20,height:20});
+    const {model,byTid}=page.graphModels.values().next().value;
+    const node=byTid.get(shape.getAttribute('data-tid'));
+    node.FGuid=id;
+    node.data={key:id};
+    node.FIconCls=generic?'bg-vendor-icon-modelgeneric':'bg-vendor-icon-groupdata';
+    return {shape,node,model};
+  };
+  const {node:submodel,model}=makeNode('submodel',true);
+  const {node:sourceNode}=makeNode('source');
+  const root=model.FDiagram.FmxGraph.container, diagram=model.FDiagram, graph=diagram.FmxGraph;
+  Object.assign(root.box,{left:0,right:1000,top:50,bottom:750});
+  root.scrollLeft=16;
+  root.scrollTop=20;
+  const view=graph.view;
+  Object.assign(view,{scale:1,translate:{x:12,y:14},scaleAndTranslate(scale,x,y){
+    gestures.push('restore');
+    if (failRestore) {failRestore=false;throw Error('viewport restore reply lost');}
+    view.scale=scale;
+    view.translate={x,y};
+  }});
+  diagram.ScrollObjToVisible=()=>{gestures.push('reveal');graph.view.scale=.7;root.scrollLeft=350;};
+  let selected=[];
+  diagram.SelectItems=(nodes,notes)=>{assert.deepEqual([...notes],[]);selected=[...nodes];};
+  diagram.GetSelectedNodes=()=>selected;
+  diagram.GetSelectedAnnotations=()=>[];
+  const nodes=diagram.FNodes.FCollection, links=diagram.FLinks.FCollection;
+  app.Version='7.4.2';
+  app.PackageTreeNode=class PackageTreeNode {};
+  app.WorkFlowTreeNode=class WorkFlowTreeNode {};
+  app.ModelGenericNodeTreeNode=class ModelGenericNodeTreeNode {};
+  app.WizardTreeNode=class WizardTreeNode {};
+  const pkg=Object.assign(new app.PackageTreeNode(),{ReadOnly:false});
+  const workflow=Object.assign(new app.WorkFlowTreeNode(),{ParentNode:pkg});
+  const subtrees=new Map();
+  const collection=values=>({Count:values.length,Items:i=>values[i]});
+  const attach=(node,innerIds,innerLinks=0)=>{
+    const tree=Object.assign(new app.ModelGenericNodeTreeNode(),{FGuid:node.FGuid,FModelNode:node.data,ParentNode:workflow});
+    const inner=Object.assign(new app.WorkFlowTreeNode(),{ParentNode:{ParentNode:tree},
+      FWorkFlow:{Nodes:collection(innerIds.map(Guid=>({Guid}))),ServiceNodes:collection([{},{}]),
+        Links:collection(Array(innerLinks)),ServiceLinks:collection([]),Annotations:collection([])}});
+    tree.UnitTreeNode={WorkflowNode:inner};
+    subtrees.set(node.data,tree);
+    return tree;
+  };
+  const nodeTree=attach(submodel,['inside']);
+  const controller={Node:{data:{node:workflow}},FController:model};
+  const card={Controller:controller};
+  const conn={Connected:true,UserName:'worker',Session:{}};
+  const main=app.Application.FInstance.FMainForm;
+  main.Items.Workspace.getActiveTab=()=>card;
+  main.FMapTree={FServerConnection:conn,FindInNodesLocator:value=>subtrees.get(value)};
+  model.FView={el:{dom:page.document.body}};
+  model.Items={};
+  let action='expand';
+  let committed=structuredClone(initialPorts), draft=[], selectedRow, wizard, wizardForm, gridElement, menu, nameField, labelField;
+  let error;
+  const resetGraph=()=>{
+    wizard.remove();
+    controller.FController=model;
+    controller.Node.data.node=workflow;
+  };
+  const addControl=(name,handler)=>{
+    const el=add(page.document.body,prefix+';ModelForm;'+name,handler);
+    model.Items[name]={el:{dom:el},disabled:false};
+  };
+  const connect=(from,to,id='link')=>{
+    const port=(node,FType)=>({parent:node,FType,FSubType:1,FGuid:node.FGuid+'-'+FType});
+    const source=port(from,1),target=port(to,0);
+    from.FPorts[1].FCollection.push(source);
+    to.FPorts[0].FCollection.push(target);
+    links.push({FGuid:id,FSourcePort:source,FTargetPort:target});
+  };
+  addControl('btnComposeExpandGenericModel',()=>{
+    gestures.push(action);
+    if (action==='collapse') {
+      const moved=selected.map(n=>n.FGuid);
+      const shell=makeNode('new-submodel',true).node;
+      attach(shell,moved);
+      const incoming=links.find(l=>moved.includes(l.FTargetPort.parent.FGuid));
+      if (incoming) {
+        links.splice(links.indexOf(incoming),1);
+        connect(incoming.FSourcePort.parent,shell,'new-link');
+      }
+      nodes.splice(0,nodes.length,...nodes.filter(n=>!moved.includes(n.FGuid)));
+    } else {
+      const {shape}=makeNode('inside');
+      shape.attrs['data-tid']=prefix+';Graph;source';
+      nodes.splice(nodes.indexOf(submodel),1);
+    }
+    if (loseStructure) {loseStructure=false;throw Error('lost structure gesture reply');}
+  });
+  const labels=['Таблица','Переменные','Дерево данных'];
+  const renderPorts=()=>{
+    gridElement.children.slice().filter(e=>e.portRow).forEach(e=>e.remove());
+    for (const [index,d] of draft.entries()) {
+      if (!d.internalId) d.internalId='row-'+index;
+      const row=add(gridElement,null,null);
+      row.portRow=true;
+      d.element=row;
+      add(row,form+';colName_'+index,()=>{
+        selectedRow=d;
+        nameField=add(gridElement,grid+';roweditor;colName_cbx',null);
+        page.add('input',null,'',undefined,nameField);
+        labelField=add(gridElement,grid+';roweditor;colDisplayName_txt',null);
+        page.add('input',null,'',undefined,labelField);
+        add(wizard,'roweditorbuttons;update',()=>{
+          d.Name=nameField.children[0].value;
+          d.DisplayName=labelField.children[0].value||d.DisplayName;
+          nameField.remove();labelField.remove();
+        });
+      });
+      add(row,form+';colOptional_'+index,()=>{assert.equal(d.Caption,'Таблица');d.Optional=!d.Optional;},
+        '',d.Caption==='Переменные'?'x-item-disabled':'');
+    }
+  };
+  addControl('btnSetup',()=>{
+    gestures.push('setup');
+    wizard=add(page.document.body,wizardTid,null);
+    wizardForm=add(wizard,form,null);
+    gridElement=add(wizardForm,grid,null);
+    gridElement.id='ports-grid';
+    draft=structuredClone(committed);
+    const store={isLoading:()=>false,getCount:()=>draft.length,getData:()=>({items:draft.map(d=>({data:d,isModel:true,internalId:d.internalId,element:d.element}))})};
+    let readRows;
+    store.getData=()=>({items:readRows=draft.map(d=>({data:d,isModel:true,internalId:d.internalId,element:d.element}))});
+    ext.set(gridElement.id,{el:{dom:gridElement},getStore:()=>store,getView:()=>({
+      getNode:r=>r.element,getRecord:e=>readRows.find(r=>r.element===e)})});
+    const close=()=>{gestures.push('close');resetGraph();};
+    add(wizard,wizardTid+';btnClose',close);
+    add(wizard,wizardTid+';btnNext',()=>{
+      gestures.push('next');
+      if (rejectNext) {
+        error=add(page.document.body,'validation',null,'Переход запрещен','x-window');
+        const ok=add(error,'validation-ok',()=>error.remove());
+        page.context.bg.ext={errormessage:{ErrorMsg:{FInstance:{FMessageBox:{el:{dom:error},getButton:()=>({el:{dom:ok}})}}}}};
+        return;
+      }
+      wizardForm.remove();
+      add(wizard,wizardTid+';btnDone',()=>{
+        gestures.push('done');
+        committed=draft.map(({element,internalId,...d})=>d);
+        resetGraph();
+        if (loseDone) {loseDone=false;throw Error('lost Done response');}
+      });
+    });
+    for (const direction of [0,1]) add(gridElement,grid+';tbl;GroupHeader;'+direction+';AddButton',()=>{
+      menu=add(page.document.body,form+';mnAddSocket',null);
+      for (const label of labels) add(menu,form+';mnAddSocket;'+label,()=>{
+        gestures.push('add');
+        draft.push({SocketType:direction,Caption:label,Name:'Default',DisplayName:'Default',Optional:label!=='Таблица'});
+        menu.remove();renderPorts();
+      },label);
+    });
+    renderPorts();
+    controller.Node.data.node=Object.assign(new app.WizardTreeNode(),{ParentNode:nodeTree});
+    controller.FController={FModelNode:nodeTree.FModelNode,FView:{el:{dom:wizard}}};
+  });
+  page.mouse.click=async(x,y)=>{
+    const target=page.document.elementFromPoint(x,y);
+    assert.ok(handlers.has(target),target?.getAttribute('data-tid'));
+    return handlers.get(target)();
+  };
+  page.locator=selector=>({fill:async value=>{
+    const tid=JSON.parse(selector.match(/\[data-tid=(.*?)\]/)[1]);
+    const field=page.document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']')[0];
+    assert.ok(selectedRow);
+    field.children[0].value=value;
+  }});
+  for (const name of ['Save','Save As']) addControl(name,()=>gestures.push(name));
+  t.after(()=>assert.ok(!gestures.some(g=>g.startsWith('Save'))));
+  const workflow_ref={workflow_id:'wf',prefix,tab_tid:page.tab.getAttribute('data-tid'),navigation_path:[]};
+  const source={phase:'verified',workflowId:'wf',tab:page.tab,packageNode:pkg,boundPackagePath:null,
+    request:JSON.stringify({session:'session'}),nodeTargetWorkflowNode:workflow,stepSession:{account:'worker',connection:conn,nativeSession:conn.Session}};
+  const prep={id:'doc',document:page.document,receipts:new Map([['open',source]])};
+  page.context.__loginomDockPreparationV1=prep;
+  page.context.bg.selectAll=()=>null;
+  page.context.bg.selectAsyncValue=async(value,_selector,read)=>read(value);
+  page.context.Ext={getCmp:id=>ext.get(id)};
+  page.location.pathname='/app/';
+  let time=Date.now();
+  page.context.Date={now:()=>time};
+  page.evaluate=async(fn,arg)=>typeof fn==='string'?runInContext(fn,page.context):runInContext('('+fn+')',page.context)(arg);
+  page.waitForTimeout=async ms=>{time+=ms;};
+  const state={status:'READY',document_id:'doc',workflow_ref,loginom_account:'worker',
+    target:{loginom_build:'7.4.2'},package_ref:{path:null,read_only:false}};
+  const runBrowser=async code=>{
+    if (code.includes('function workspaceUiCapability(')) return {
+      action_key:'workspace.observe',action_revision:'1',operation_id:'observe',phase:'observed',status:'SUCCEEDED',effect_possible:false,error:null,trace:[],
+      output:{origin,loginom_build:'7.4.2',authenticated:true,workflow_ref,ui:{elements:[]}},
+    };
+    return structuredClone(await runInNewContext(code,{Date:{now:()=>time}})(page));
+  };
+  const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},now:()=>time,
+    studioWorkspace:{metadata:{workspaceReady:true,sessionId:'session',workflowRef:workflow_ref,
+      workspacePreparation:{operation_id:'open',state}},loginomUrl:origin+'/app/'},execute:runBrowser});
+  return {runtime,gestures,nodes,links,graph,nodeTree,connect,sourceNode,submodel,makeNode,prep,state,runBrowser,
+    useCollapse:()=>{action='collapse';},ports:()=>committed};
+}
+
+test('SCN-09 collapses the requested selection and verifies only occupied boundary ports',async t=>{
+  assert.ok(op()?.enabled({userProfile:true}));
+  const f=fixture(t);
+  const moved=f.makeNode('group').node;
+  f.connect(f.sourceNode,moved);
+  f.useCollapse();
+  const result=await f.runtime.runStudioOp(op(),{...scope,operation_id:'collapse',mode:'collapse',node_ids:['group']});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.submodel_id,'new-submodel');
+  assert.deepEqual(result.output.node_ids,['group']);
+  assert.deepEqual(f.gestures,['collapse']);
+});
+
+test('SCN-10 verifies expanded nodes by GUID despite a shared drawing tid',async t=>{
+  const f=fixture(t);
+  const result=await f.runtime.runStudioOp(op(),{...scope,operation_id:'expand',mode:'expand',node_id:'submodel'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.node_ids,['inside']);
+  assert.deepEqual(f.nodes.map(n=>n.FGuid),['source','inside']);
+});
+
+for (const optional of [true,false]) test('SCN-34 commits and rereads a table input with Optional='+optional,async t=>{
+  const f=fixture(t);
+  const result=await f.runtime.runStudioOp(op(),{...portRequest,display_name:'Sales Input',optional});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.port,{name:'Sales',display_name:'Sales Input',direction:'input',port_kind:'table',optional});
+  assert.deepEqual(f.gestures,['setup','add','next','done','setup','close']);
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+});
+
+test('SCN-34 rejects required Variables before opening a wizard',async t=>{
+  const f=fixture(t);
+  const result=await f.runtime.runStudioOp(op(),{...portRequest,port_kind:'variables',optional:false});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.match(result.error.message,/always optional/);
+  assert.deepEqual(f.gestures,[]);
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+});
+
+for (const rejectNext of [false,true]) test('SCN-34 closes and proves the input count after '+(rejectNext?'native Next rejection':'duplicate input'),async t=>{
+  const initialPorts=[{SocketType:0,Caption:'Таблица',Name:rejectNext?'Existing':'Sales',DisplayName:'Original',Optional:false}];
+  const f=fixture(t,{initialPorts,rejectNext});
+  const result=await f.runtime.runStudioOp(op(),{...portRequest,optional:true});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.match(result.error.message,rejectNext?/rejected.*Next/:/already exists/);
+  assert.equal(result.output.input_count,1);
+  assert.deepEqual(f.ports(),initialPorts);
+  assert.ok(!f.gestures.includes('done'));
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+});
+
+test('recovery rechecks the structure and retries viewport restoration without dispatching collapse again',async t=>{
+  const f=fixture(t,{failRestore:true,loseStructure:true});
+  f.makeNode('group',false,true);
+  f.useCollapse();
+  const request={...scope,operation_id:'collapse',mode:'collapse',node_ids:['group']};
+  const ambiguous=await f.runtime.runStudioOp(op(),request);
+  assert.equal(ambiguous.status,'AMBIGUOUS',JSON.stringify(ambiguous));
+  const inspected=await f.runtime.inspect({operationId:'collapse'});
+  assert.equal(inspected.output.state,'pending');
+  const observed=await f.runtime.observe({scope:'all'});
+  const recovered=await f.runtime.recover('collapse',{recoveryOperationId:'reconcile',strategy:'accept_observed_state',
+    observationId:observed.output.observation_id});
+  assert.equal(recovered.status,'SUCCEEDED');
+  assert.deepEqual(f.gestures,['reveal','collapse','restore','restore']);
+  assert.equal(f.graph.view.scale,1);
+  assert.equal(f.graph.container.scrollLeft,16);
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+});
+
+test('recovery reads committed ports and closes the temporary readback wizard with no second Done',async t=>{
+  const f=fixture(t,{loseDone:true});
+  assert.equal((await f.runtime.runStudioOp(op(),{...portRequest,optional:true})).status,'AMBIGUOUS');
+  assert.equal((await f.runtime.inspect({operationId:'port'})).output.state,'pending');
+  const observed=await f.runtime.observe({scope:'all'});
+  const recovered=await f.runtime.recover('port',{recoveryOperationId:'reconcile',strategy:'accept_observed_state',
+    observationId:observed.output.observation_id});
+  assert.equal(recovered.status,'SUCCEEDED');
+  assert.equal(recovered.output.port.optional,true);
+  assert.deepEqual(f.gestures,['setup','add','next','done','setup','close']);
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+});
+
+test('SCN-10 refuses a projected link count over 400 before selection or mutation',async t=>{
+  const f=fixture(t);
+  f.nodeTree.UnitTreeNode.WorkflowNode.FWorkFlow.Links.Count=401;
+  const result=await f.runtime.runStudioOp(op(),{...scope,operation_id:'expand',mode:'expand',node_id:'submodel'});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.match(result.error.message,/graph limits/);
+  assert.deepEqual(f.gestures,[]);
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+});
+
+test('SCN-34 edits an existing port and retains an unrelated output',async t=>{
+  const output={SocketType:1,Caption:'Таблица',Name:'Result',DisplayName:'Existing output',Optional:false};
+  const f=fixture(t,{initialPorts:[{SocketType:0,Caption:'Таблица',Name:'Old',DisplayName:'Old label',Optional:false},output]});
+  const result=await f.runtime.runStudioOp(op(),{...portRequest,existing_name:'Old',optional:true});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.input_count,1);
+  assert.deepEqual(f.ports(),[{SocketType:0,Caption:'Таблица',Name:'Sales',DisplayName:'Old label',Optional:true},output]);
+  assert.ok(!f.gestures.includes('add'));
+});
+
+test('the CLI bridge closes the owned draft after recovery and requests no Save',async t=>{
+  const f=fixture(t,{loseDone:true});
+  const directory=await mkdtemp(join(tmpdir(),'submodel-bridge-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const release=JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
+  const {resources}=await createBundledSkillFixture(t);
+  const browser=new Server({name:'studio-fixture',version:'1'},{capabilities:{tools:{}}});
+  browser.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[{name:'browser_run_code_unsafe',inputSchema:{type:'object'}}]}));
+  let cleanup;
+  browser.setRequestHandler(CallToolRequestSchema,async({params})=>{
+    const code=params.arguments.code;
+    let value;
+    if (code.includes('async function prepareWorkspace')) {
+      const o=JSON.parse(code.slice(code.lastIndexOf('(page, ')+7,-1));
+      value={...f.state,authenticated:true,operation_id:o.operationId,session_id:o.sessionId,effect_possible:true,
+        created_draft:true,ownership_verified:true,target_verified:true,
+        target:{...f.state.target,profile_id:o.profileId,platform:o.platform,browser:'chromium'},package_ref:{...f.state.package_ref,persisted:false}};
+    }
+    else if (code.includes('async function observeGeometry')) value={version:1,source:'prepare_same_browser_page',observed:{document_id:'doc'}};
+    else if (code.includes('async function closeOwnedPackage')) {
+      [cleanup]=JSON.parse('['+code.slice(code.lastIndexOf(')(page,')+7,-1)+']');
+      value={version:1,session_id:'session',document_id:'doc',account:'worker',package_path:null,stage:'complete',
+        status:'SUCCEEDED',reason:null,package_closed:true,logged_out:true,packages_before:1,packages_after:0,
+        unsaved_changes_discarded:true,unsaved_mutations_discarded:cleanup.cliDiscard==='unsaved_mutations'};
+    } else value=await f.runBrowser(code);
+    return {content:[{type:'text',text:JSON.stringify(value)}]};
+  });
+  const [browserTransport,serverTransport]=InMemoryTransport.createLinkedPair();
+  const client=new Client({name:'submodel-agent',version:'1'});
+  const metadata={client:'test',clientRevision:'a'.repeat(64),sessionId:'session'};
+  let bridge;
+  try {
+    await browser.connect(serverTransport);
+    bridge=await createBridge({resources,mode:'executor-replay',resultProfile:'user-v1',bundledCatalog:true,closeSavedPackageOnShutdown:true,
+      loginomUrl:origin+'/app/',stateDir:directory,actionManifestUri:release.actionManifestUri,actionManifestSha256:release.actionManifestSha256},
+    {directory,metadata,artifactStore:await createArtifactStore({directory:join(directory,'input')}),save:async()=>{}},{browserTransport});
+    const [agentTransport,bridgeTransport]=InMemoryTransport.createLinkedPair();
+    await Promise.all([bridge.server.connect(bridgeTransport),client.connect(agentTransport)]);
+    const call=(name,args)=>client.callTool({name,arguments:args});
+    const prepared=await call('dock_prepare',{intent:'new_draft',operation_id:'open'});
+    assert.equal(prepared.isError,undefined,JSON.stringify(prepared));
+    assert.equal(metadata.workspaceReady,true);
+    const changed=await call(op().tool.name,{...portRequest,optional:true});
+    assert.equal(changed.structuredContent?.status,'AMBIGUOUS',JSON.stringify(changed));
+    const inspected=await call('dock_operation_inspect',{operation_id:'port'});
+    assert.equal(JSON.parse(inspected.content[0].text).output.state,'pending');
+    const observed=await call('dock_workspace_observe',{scope:'all'});
+    const observation=JSON.parse(observed.content[0].text);
+    const recovered=await call('dock_operation_recover',{operation_id:'port',recovery_operation_id:'reconcile',
+      strategy:'accept_observed_state',observation_id:observation.output?.observation_id??observation.observation_id});
+    assert.equal(JSON.parse(recovered.content[0].text).status,'SUCCEEDED',JSON.stringify(recovered));
+    assert.equal(bridge.hasUnsettledWork(),false);
+    await closeManagedResources({client,bridge},[]);
+    assert.equal(cleanup?.unsavedDraft,true);
+    assert.equal(cleanup?.cliDiscard,'unsaved_mutations');
+    assert.equal(cleanup?.tabTid,f.state.workflow_ref.tab_tid);
+    assert.deepEqual(f.gestures,['setup','add','next','done','setup','close']);
+  } finally {
+    await client.close();
+    await bridge?.close();
+    await browser.close();
+  }
+});
