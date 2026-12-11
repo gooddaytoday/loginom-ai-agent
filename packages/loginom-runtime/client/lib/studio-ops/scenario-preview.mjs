@@ -323,13 +323,19 @@ async function inspectPreview({task,mode,readers,portGuid,wireBudget}) {
       &&data.FDataTable===table&&table.FTotalRowCount===rowCount&&store.getData().items===records&&Date.now()<task.deadline-4000);
     const sample=[],limit=view==='first_row'?1:Math.min(task.sampleRows,Math.floor(1000/schema.length));
     const encoder=new TextEncoder();
-    let bytes=0;
+    let bytes=0,textMayBeTruncated=false;
     for(let i=0;i<Math.min(limit,rowCount);i++){
       const row=[];
       for(const field of schema){
         stable();
         const raw=await awaitTask(source.AsVariant(i,field.index));
         stable();
+        // Match the full-text reread guard in node-port-output: the cache cannot confirm completeness.
+        if((field.type==='string'||field.type==='variant')&&typeof raw==='string'&&(raw.length>=5000||raw.endsWith('…'))){
+          textMayBeTruncated=true;
+          row.push({type:field.type,is_null:false,display_text:raw,representation:'cached_display_text',precision:'unverified',truncated:true});
+          continue;
+        }
         const value=decode(raw,field.type);
         need(value.limitations.length===0||field.type==='variant'&&typeof value.cell.display_text==='string');
         row.push(value.cell);
@@ -339,7 +345,7 @@ async function inspectPreview({task,mode,readers,portGuid,wireBudget}) {
       sample.push(row);
     }
     return {...base,row_count:rowCount,schema,sample,sample_rows:sample.length,
-      sample_complete:sample.length===(view==='first_row'?Math.min(1,rowCount):rowCount)};
+      sample_complete:!textMayBeTruncated&&sample.length===(view==='first_row'?Math.min(1,rowCount):rowCount)};
   }
   if(!dataGrid)return null;
   if(port_kind==='variables'){

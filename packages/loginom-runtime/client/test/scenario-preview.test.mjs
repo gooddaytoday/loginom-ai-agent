@@ -243,6 +243,35 @@ test('table grid and first-row form read displayable Variant values',async t=>{
   });
 });
 
+test('table grid and first-row form flag potentially truncated AsVariant text',async t=>{
+  const original='x'.repeat(10_001);
+  for(const view of ['grid','first_row'])await t.test(view,async viewTest=>{
+    for(const ellipsis of ['...','…'])await viewTest.test(ellipsis,async()=>{
+      const cached=original.slice(0,5000-ellipsis.length)+ellipsis;
+      const result=await run(fixture({values:[cached]}),{...args,view});
+      assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+      const [port]=result.output.ports;
+      const [[cell]]=port.sample;
+      assert.equal(result.output.completeness,'truncated');
+      assert.equal(port.sample_complete,false);
+      assert.equal(cell.truncated,true);
+      assert.notEqual(cell.precision,'source_text');
+      assert.equal(cell.display_text,cached);
+    });
+    for(const [raw,value,precision] of [['short...','short...','source_text'],[0,'0','exact_integer'],[null,null,'exact_null']]){
+      const result=await run(fixture({values:[raw]}),{...args,view});
+      assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+      const [port]=result.output.ports;
+      const [[cell]]=port.sample;
+      assert.equal(result.output.completeness,'complete');
+      assert.equal(port.sample_complete,true);
+      assert.equal(cell.truncated,undefined);
+      assert.equal(cell.precision,precision);
+      assert.equal(cell.value,value);
+    }
+  });
+});
+
 test('explicit pin leaves the same preview docked and never dispatches close',async()=>{
   const f=fixture();
   const result=await run(f,{...args,pin:true});
