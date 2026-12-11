@@ -1,0 +1,751 @@
+const actionKey = 'studio.variables.mapping';
+const id = {type:'string',pattern:'^[A-Za-z0-9_.:-]{1,128}$'};
+const name = {type:'string',pattern:'^[A-Za-z_][A-Za-z0-9_]{0,127}$'};
+const types = {boolean:1, datetime:2, real:3, integer:4, string:5, variant:6};
+const shape = (properties, required=Object.keys(properties)) => ({type:'object',additionalProperties:false,properties,required});
+const scalar = [{type:'boolean'},{type:'number'},{type:'string',maxLength:4096}];
+const valueSchema = {oneOf:[...scalar,{const:null},shape({type:{enum:Object.keys(types).slice(0,5)},value:{oneOf:scalar}})]};
+const identity = {document_id:id,workflow_id:id,node_id:id};
+const kind = {enum:['submodel','control','mapping']};
+const change = {enum:['upsert','show','default','add','remove','link','clear_links']};
+const port = {oneOf:[{type:'integer',minimum:0,maximum:99},{const:'control'}]};
+const observedName = {type:'string',minLength:1,maxLength:128};
+const maxReportedLinks = 12;
+const fields = {
+  submodel:{upsert:['name','type','value'],remove:['name']},
+  control:{show:[],default:['name','type','value']},
+  mapping:{add:['port','name','type','value'],remove:['port','name'],link:['port','name','source'],clear_links:['port']},
+};
+
+export const variablesMappingOp = {
+  tool:{
+    name:'dock_variables_mapping',
+    description:'Edit submodel-local user variables, reveal a control port, set an unlinked control default, or edit the output rows and links of a variable input mapping wizard. Use IDs from dock_prepare and dock_workspace_observe. For mapping, pass the native Input_Var index or control. Inspect the original operation_id when the result is uncertain.',
+    inputSchema:shape({operation_id:id,...identity,kind,change,port,name,source:name,type:{enum:Object.keys(types)},value:valueSchema},
+      ['operation_id',...Object.keys(identity),'kind','change']),
+    annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:true,openWorldHint:false},
+  },
+  action:{
+    action_key:actionKey,revision:'1',capability:actionKey,timeout_ms:30_000,
+    output_schema:shape({...identity,kind,change,port_guid:id,changed:{type:'boolean'},name,source:{oneOf:[name,{const:null}]},
+      autosync:{type:'boolean'},links:{type:'array',maxItems:maxReportedLinks,items:shape({name:observedName,source:observedName})}, link_count:{type:'integer',minimum:0,maximum:128},
+      auto_relinked:{type:'boolean'},requested_state_reached:{type:'boolean'}},
+      [...Object.keys(identity),'kind','change','port_guid','changed']),
+  },
+  enabled:({userProfile})=>userProfile,
+  connectionGuard:'in-receipt',
+  prepare(request,{studioWorkspace}) {
+    const {metadata,loginomUrl} = studioWorkspace;
+    const source = metadata.workspacePreparation;
+    const state = source?.state;
+    if (!metadata.workspaceReady || state?.status!=='READY' || state.document_id!==request.document_id
+      || state.workflow_ref?.workflow_id!==request.workflow_id || metadata.workflowRef?.workflow_id!==request.workflow_id
+      || state.package_ref?.read_only!==false || !state.loginom_account)
+      throw Error('The active writable workflow must match the identities from dock_prepare');
+
+    const allowed = Object.hasOwn(fields,request.kind) && Object.hasOwn(fields[request.kind],request.change)
+      ? fields[request.kind][request.change] : null;
+    const {operation_id,...parameters} = request;
+    if (!allowed || Object.keys(parameters).some(key=>!Object.hasOwn(identity,key) && !['kind','change',...allowed].includes(key))
+      || allowed.some(key=>!Object.hasOwn(parameters,key)))
+      throw Error('Supply the fields required for the selected variable change. Use explicit null for NULL.');
+    if (['name','source'].some(key=>Object.hasOwn(parameters,key) && !/^[A-Za-z_][A-Za-z0-9_]{0,127}(?![\s\S])/.test(parameters[key])))
+      throw Error('Use a Latin variable Name starting with a letter or underscore');
+    if (allowed.includes('value') && (!Object.hasOwn(types,parameters.type) || !matchesValue(parameters.type,parameters.value)))
+      throw Error('The value must match the declared variable type');
+    // JSON serializes negative zero as zero. Keep the requested value canonical.
+    if (Object.is(parameters.value,-0)) parameters.value = 0;
+    if (parameters.type==='variant' && Object.is(parameters.value?.value,-0))
+      parameters.value = {...parameters.value,value:0};
+    const {origin,pathname} = new URL(loginomUrl);
+    const checkpoint = {source:source.operation_id, sessionId:metadata.sessionId, account:state.loginom_account,
+      workflow:state.workflow_ref, origin, pathname, build:state.target.loginom_build};
+    return {parameters,checkpoint,browserTask:{...checkpoint,parameters,types,actionKey,maxReportedLinks}};
+  },
+  browserCode: task => `(${runVariablesMapping.toString()})(page,${JSON.stringify(task)},${inspectVariablesMapping.toString()})`,
+  validateReceipt({parameters},outcome) {
+    if (outcome.status==='SUCCEEDED' && [...Object.keys(identity),'kind','change','name'].some(key=>outcome.output[key]!==parameters[key]))
+      throw Error('The verified variable operation differs from the admitted request');
+  },
+  uncertainCode:'VARIABLE_MAPPING_UNCONFIRMED',
+  inspectInstruction:'Inspect the original operation_id and the prepared port before making another variable change.',
+};
+
+function matchesValue(type,value) {
+  if (value===null) return true;
+  switch (type) {
+    case 'boolean': return typeof value==='boolean';
+    case 'string': return typeof value==='string' && value.length<=4096;
+    case 'integer': return Number.isSafeInteger(value) || typeof value==='string' && /^-?(?:0|[1-9]\d{0,18})(?![\s\S])/.test(value)
+      && value!=='-0' && BigInt(value)>=-(2n**63n) && BigInt(value)<2n**63n;
+    case 'real': return Number.isFinite(value);
+    case 'datetime': {
+      if (typeof value!=='string' || !/^(?!0000)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?(?![\s\S])/.test(value)) return false;
+      const d = new Date(value+'Z');
+      return Number.isFinite(+d) && d.toISOString()===(value.length===19?value+'.000Z':value+'Z');
+    }
+    case 'variant': return value && Object.hasOwn(types,value.type) && value.type!=='variant' && value.value!==null
+      && matchesValue(value.type,value.value);
+    default: return false;
+  }
+}
+
+async function runVariablesMapping(page,task,inspect) {
+  const {kind,change,name,source,type,value,document_id,workflow_id,node_id} = task.parameters;
+  let effect = false;
+  let started = false;
+  let cleanup = true;
+  let portGuid;
+  let donePending = false;
+  const observe = (step,detail) => page.evaluate(inspect,{task,step,detail});
+  const wait = async (step,detail) => {
+    const end = Math.min(task.deadline,Date.now()+4000);
+    do {
+      const result = await observe(step,detail);
+      if (result!==null) return result;
+      await page.waitForTimeout(60);
+    } while (Date.now()<end);
+    throw Error('Timed out waiting for '+step);
+  };
+  const require = (condition,message) => {if (!condition) throw Error(message);};
+  const click = async (step,detail,options={}) => {
+    const point = await wait(step,detail);
+    if (step==='show' || step==='done') effect = true;
+    if (step==='done') donePending = true;
+    await page.mouse.click(point.x,point.y,options);
+  };
+  const untilSurface = async expected => {
+    const end = Math.min(task.deadline,Date.now()+4000);
+    do {
+      const surface = await observe('surface');
+      if (expected.includes(surface)) return surface;
+      await page.waitForTimeout(60);
+    } while (Date.now()<end);
+    throw Error('The expected Studio surface did not appear');
+  };
+  const inventory = async () => {
+    const end = Math.min(task.deadline,Date.now()+4000);
+    let previous;
+    do {
+      const next = await observe('inventory');
+      if (next && JSON.stringify(next)===JSON.stringify(previous)) return next;
+      previous = next;
+      await page.waitForTimeout(60);
+    } while (Date.now()<end);
+    throw Error('The variable inventory did not settle');
+  };
+  const open = async () => {
+    const target = await wait('target');
+    require(target.visible && (!portGuid || target.guid===portGuid),'The requested variable port is unavailable');
+    portGuid = target.guid;
+    await click('port_menu',null,{button:'right'});
+    await click('open');
+    require(await untilSurface(['wizard','deactivate'])==='wizard','Studio requires deactivating the node before editing this port');
+    if (kind==='mapping' && !await wait('links_mode_active')) await click('links_mode');
+    return inventory();
+  };
+  const close = async () => {
+    let surface = await observe('surface');
+    if (surface==='editor') {
+      const cancel = await wait('escape_editor');
+      if (cancel===true) await page.keyboard.press('Escape');
+      else await page.mouse.click(cancel.x,cancel.y);
+      surface = await untilSurface(['wizard']);
+    }
+    if (surface==='node' || surface==='port') {
+      await wait('escape_menu');
+      await page.keyboard.press('Escape');
+      surface = await untilSurface(['graph']);
+    }
+    if (surface==='deactivate' || surface==='confirm_remove') {
+      await click('decline');
+      surface = await untilSurface(['graph','wizard']);
+    }
+    if (surface==='wizard') {
+      await click('close');
+      surface = await untilSurface(['graph','cancel_wizard']);
+    }
+    if (surface==='cancel_wizard') {
+      await click('confirm_close');
+      surface = await untilSurface(['graph']);
+    }
+    require(surface==='graph','The original prepared graph could not be confirmed');
+  };
+  const result = (status,error,output={}) => ({
+    action_key:task.actionKey,action_revision:'1',operation_id:task.operationId,
+    status,phase:status==='SUCCEEDED'?'verified':effect?'unverified':'preconditions',
+    effect_possible:effect || !cleanup,cleanup_complete:cleanup,trace:[],output,error,
+  });
+  const success = (changed,details={}) => result('SUCCEEDED',null,{
+    document_id,workflow_id,node_id,kind,change,port_guid:portGuid,changed,...(name?{name}:{}),...details,
+  });
+  const same = (left,right) => JSON.stringify(left)===JSON.stringify(right);
+  const targetRow = state => state.rows.find(row=>row.name.toUpperCase()===name?.toUpperCase());
+  const links = state => state.rows.flatMap(row=>row.source?[{name:row.name,source:row.source}]:[]);
+  const mappingOutput = state => {
+    const actual = links(state);
+    return {autosync:state.autosync,links:actual.slice(0,task.maxReportedLinks),link_count:actual.length};
+  };
+  const civil = text => text.length===19?text+'.000':text;
+  const canonical = (type,value) => {
+    if (value===null) return null;
+    if (type==='variant') return [task.types[value.type],canonical(value.type,value.value)];
+    if (type==='integer') return String(BigInt(value));
+    if (type==='datetime') return civil(value);
+    return value;
+  };
+  const setValue = async old => {
+    const edit = Boolean(old);
+    if (edit) await click('row',{name:old.name});
+    await click(edit?'edit':'add',old?.name);
+    const editor = await wait('editor',old?.name);
+    require(!editor.disabled,'The type or value of this variable is locked');
+    const fill = async (key,text,options) => {
+      const {field} = await wait(key,options);
+      const input = page.locator(field);
+      require(await input.count()===1,'The variable editor field is not unique');
+      await input.fill(text,{timeout:1500});
+      await input.press('Tab',{timeout:1500});
+    };
+    if (!edit) {
+      await fill('name',name);
+      await fill('label',name);
+    }
+    if (editor.type!==task.types[type]) {
+      await click('type_picker');
+      await click('type_choice',task.types[type]);
+    }
+    const selected = await wait('editor');
+    require(selected.type===task.types[type] && !selected.disabled,'The variable type was not selected');
+    if (selected.isNull!==(value===null)) await click('toggle_null');
+    if (value!==null) {
+      const scalar = type==='variant'?value:{type,value};
+      if (type==='variant') {
+        await click('variant_picker');
+        await click('variant_choice',task.types[scalar.type]);
+      }
+      if (scalar.type==='boolean') {
+        if (type==='variant') {
+          await click('boolean_picker');
+          await click('boolean_choice',scalar.value);
+        } else await click('boolean',scalar.value);
+      } else {
+        const text = scalar.type==='real'?scalar.value.toLocaleString('en-US',{useGrouping:false,maximumSignificantDigits:21})
+          : scalar.type==='datetime'?civil(scalar.value).replace(/\.000$/,''):String(scalar.value);
+        await fill('value',text,{type:scalar.type,variant:type==='variant'});
+      }
+    }
+    await click('apply',old?.name??name);
+    await untilSurface(['wizard']);
+  };
+  try {
+    await wait('start');
+    started = true;
+    if (change==='show') {
+      const before = await wait('target');
+      portGuid = before.guid;
+      if (!before.visible) {
+        const label = await observe('dismiss_hover');
+        if (label) await page.mouse.click(label.x,label.y);
+        await click('node_menu',null,{button:'right'});
+        await click('show');
+        await untilSurface(['graph']);
+        const after = await wait('target');
+        require(after.visible && after.guid===portGuid,'The control port did not become visible');
+      }
+      return success(!before.visible);
+    }
+    const before = await open();
+    const old = targetRow(before);
+    const isMapping = kind==='mapping';
+    const wanted = type===undefined ? undefined : canonical(type,value);
+    if (change==='default') {
+      require(old && old.source===null && old.type===task.types[type],
+        'An existing unlinked control variable of the requested type is required');
+    }
+    if (change==='add') require(!old,'An output variable already uses this Name');
+    if (change==='link') {
+      require(old && before.sources.some(row=>row.name===source),'A unique source and target are required');
+      require(!before.rows.some(row=>row.id!==old.id && row.source===source),'The source is already linked to another output');
+    }
+    const unchanged = change==='remove'&&!old || change==='clear_links'&&!links(before).length
+      || change==='link'&&old.source===source
+      || ['upsert','default'].includes(change) && old?.type===task.types[type] && same(old.value,wanted);
+    if (unchanged) {
+      await close();
+      return success(false,isMapping?{...mappingOutput(before),...(change==='link'?{source:old.source}:{}),
+        ...(change==='clear_links'?{auto_relinked:false,requested_state_reached:true}:{})}:{});
+    }
+    if (change==='remove') {
+      await click('row',{name:old.name});
+      await click('remove',{name:old.name});
+      if (await untilSurface(['wizard','confirm_remove'])==='confirm_remove') {
+        await click('confirm_remove');
+        await untilSurface(['wizard']);
+      }
+    } else if (change==='link') {
+      const from = await wait('link_start',{name:source});
+      await page.mouse.move(from.x,from.y);
+      try {
+        await page.mouse.down();
+        const to = await wait('link_end',{name:old.name});
+        await page.mouse.move(to.x,to.y,{steps:10});
+      } finally {await page.mouse.up();}
+    } else if (change==='clear_links') {
+      await click('clear_links');
+    } else {
+      await setValue(old);
+    }
+
+    const draft = await inventory();
+    const check = (snapshot,readback) => {
+      // Studio can compact numeric IDs when reopening the port. Name is the
+      // persistent identity, while ID is useful within a single wizard.
+      const identity = ({id,...row}) => readback?row:{id,...row};
+      const current = targetRow(snapshot);
+      const comparable = row => {
+        const {source,value,...definition} = identity(row);
+        return definition;
+      };
+      if (change==='clear_links') {
+        require(same(snapshot.rows.map(comparable),before.rows.map(comparable)),
+          'The output inventory changed beyond its links');
+        for (const [index,row] of snapshot.rows.entries()) {
+          const previous = before.rows[index];
+          if (!previous.source && !row.source)
+            require(same(row.value,previous.value),'An unlinked variable value changed');
+        }
+        if (!readback) require(!links(snapshot).length,'Studio did not clear the links in the wizard');
+        return;
+      }
+      const survivors = rows => rows.filter(row=>row.name!==(old?.name??name)).map(identity);
+      require(same(survivors(snapshot.rows),survivors(before.rows)),'A neighboring variable changed');
+      if (change==='remove') {
+        require(!current && (!isMapping || snapshot.autosync===false),'Variable deletion or autosync was not verified');
+      } else if (change==='link') {
+        require(current?.source===source && same(comparable(current),comparable(old)),
+          'The requested mapping link was not verified');
+      } else {
+        require(current?.name===(old?.name??name) && current.type===task.types[type] && same(current.value,wanted)
+          && current.label===(old?.label??name)
+          && (!old || (readback || current.id===old.id) && same(current.metadata,old.metadata))
+          && current.source===null,'The typed variable or its metadata did not match');
+      }
+    };
+    check(draft,false);
+    await click('done');
+    await untilSurface(['graph']);
+    donePending = false;
+    const after = await open();
+    check(after,true);
+    await close();
+    if (!isMapping) return success(true);
+    const details = mappingOutput(after);
+    if (change==='link') details.source = targetRow(after).source;
+    if (change==='clear_links') {
+      details.auto_relinked = details.link_count>0;
+      details.requested_state_reached = !details.auto_relinked;
+    }
+    return success(true,details);
+  } catch (error) {
+    if (started) {
+      try {
+        if (donePending) await untilSurface(['graph']);
+        else await close();
+      } catch {cleanup=false;}
+    }
+    return result(effect || !cleanup?'AMBIGUOUS':'NOT_APPLIED',{
+      code:effect || !cleanup?'VARIABLE_MAPPING_UNCONFIRMED':'VARIABLE_MAPPING_REFUSED',
+      message: String(error.message).split('\n')[0].slice(0,240),
+    });
+  } finally {
+    if (started) await observe('release').catch(()=>{});
+  }
+}
+
+function inspectVariablesMapping({task,step,detail}) {
+  const {kind,port:ordinal,document_id,node_id,workflow_id} = task.parameters;
+  const {prefix,tab_tid} = task.workflow;
+  const bg = globalThis.bg;
+  const app = bg?.app;
+  const prep = globalThis.__loginomDockPreparationV1;
+  const receipt = prep?.receipts?.get(task.source);
+  const receipts = prep?.variablesMappingReceipts;
+  if (step==='release') return receipts?.delete(task.operationId);
+  const owned = (ok,message) => {if (!ok) throw Error(message);};
+  const source = receipt?.stepSession;
+  const workflow = receipt?.nodeTargetWorkflowNode??receipt?.stepWorkflowNode;
+  const main = app?.Application?.FInstance?.FMainForm;
+  const connection = main?.FMapTree?.FServerConnection;
+  const visible = el => el?.isConnected && el.checkVisibility({checkVisibilityCSS:true});
+  const all = selector => [...document.querySelectorAll(selector)].filter(visible);
+  const exact = tid => all('[data-tid='+JSON.stringify(tid)+']');
+  const unique = matches => {
+    owned(matches.length<=1,'Several matching Studio controls are visible');
+    return matches[0];
+  };
+  const native = el => {
+    const component = el && globalThis.Ext?.getCmp(el.id);
+    return component?.el?.dom===el?component:null;
+  };
+  const disabled = el => el?.disabled || el?.readOnly || el?.getAttribute('aria-disabled')==='true'
+    || !!el?.closest('.x-item-disabled,.x-btn-disabled,.x-menu-item-disabled') || native(el)?.disabled===true;
+  const point = (el,hitTest=()=>true) => {
+    if (!visible(el)) return null;
+    owned(!disabled(el),'The owned Studio control is disabled');
+    const box = el.getBoundingClientRect();
+    for (const dy of [.5,.25,.75]) for (const dx of [.5,.25,.75,.1,.9]) {
+      const x = box.left+box.width*dx, y = box.top+box.height*dy;
+      const hit = document.elementFromPoint(x,y);
+      if (hit && (hit===el || el.contains(hit)) && hitTest(x,y,hit)) return {x,y};
+    }
+    return null;
+  };
+  owned(Date.now()<task.deadline && prep?.document===document && prep.id===document_id
+    && location.origin===task.origin && location.pathname===task.pathname && app?.Version===task.build
+    && receipt?.phase==='verified' && receipt.workflowId===workflow_id && JSON.parse(receipt.request).session===task.sessionId
+    && workflow && receipt.packageNode?.ReadOnly===false && !prep.stepActivation
+    && ![...prep.receipts.values()].some(entry=>entry.restore?.pending || entry.restore?.replaced)
+    && !prep.connectionGuard?.get(task.sessionId)?.pending && connection?.Connected===true && connection.Session
+    && main.FReconnecting!==true && connection.UserName===task.account
+    && source?.account===task.account && source.connection===connection && source.nativeSession===connection.Session
+    && source.remote===connection.FRemoteSession && source.local===connection.FSession,
+    'The original prepared writable Studio session is unavailable');
+  const activeTab = unique(exact(tab_tid));
+  owned(activeTab && activeTab===receipt.tab && activeTab.classList.contains('x-tab-active'),'The prepared Studio tab changed');
+  const card = main.Items.Workspace.getActiveTab();
+  const model = card?.Controller?.FController;
+  const active = card?.Controller?.Node?.data?.node;
+  const local = kind==='submodel';
+  const control = kind==='control' || ordinal==='control';
+  const belongsTo = (candidate,ancestor) => {
+    for (let n=candidate,depth=0;n && depth<32;n=n.ParentNode,depth++) if (n===ancestor) return true;
+    return false;
+  };
+  owned(belongsTo(workflow,receipt.packageNode),'The workflow no longer belongs to the prepared package');
+  if (local) {
+    // Overflow can suppress breadcrumbs. Native ancestry and the enter receipt
+    // pin the child even when its builtin shares the parent's GUID and label.
+    owned(receipt.navigationParentWorkflow && receipt.navigationParentWorkflow!==workflow
+      && belongsTo(workflow.ParentNode,receipt.navigationParentWorkflow),'Enter the submodel with dock_prepare first');
+  }
+  const graph = model instanceof app.ModelForm && active===workflow ? model.FDiagram.FmxGraph : null;
+  const canvas = graph?.container;
+  if (graph && unique(exact(prefix+';ModelForm;cmpDiagram'))!==canvas) return null;
+  const wizardRoot = prefix+';WizrdMCF';
+  const formTid = wizardRoot+';'+(local?'VariablesEditValuesWizard':'TuneVariablesMappingWizard');
+  const dialog = unique(all('[role="dialog"],[role="alertdialog"],.x-window,.bg-dialog,.x-message-box'));
+  const menu = unique(exact('mn'));
+  const wrapper = unique(exact(wizardRoot));
+  const owner = receipts?.get(task.operationId);
+
+  const closed = () => !all('.x-mask-msg,.bg-mask-message').length;
+  if (step==='start') {
+    owned(!owner && graph && !dialog && !menu && !wrapper && closed(),'A quiet prepared diagram is required');
+    const map = prep.variablesMappingReceipts??=new Map();
+    map.set(task.operationId,{workflow,package:receipt.packageNode});
+    return true;
+  }
+  owned(owner?.workflow===workflow && owner.package===receipt.packageNode,'The original variable operation was lost');
+
+  const inside = (root,tid) => unique(exact(tid).filter(el=>root?.contains(el)));
+  const button = (root,tid) => {
+    const el = inside(root,tid);
+    if (!el) return null;
+    owned(native(el),'The button has no owned Studio component');
+    return point(el);
+  };
+  const menuKind = () => {
+    if (owner.menu==='node' && native(menu)===model.FNodeContextMenu) {
+      const cells = graph.getSelectionCells();
+      if (cells.length===1 && [owner.node.FCell,owner.node.FLabel?.FCell].includes(cells[0])) return 'node';
+    }
+    if (owner.menu==='port' && native(menu)===model.FPortContextMenu && model.FCurrentPortMenu===owner.port) return 'port';
+    throw Error('A different Studio context menu is open');
+  };
+  const messageKind = () => {
+    const text = dialog.innerText.replace(/\s+/g,' ').trim();
+    if (graph && owner.open && model.FCurrentPortMenu===owner.port
+      && text==='Loginom '+task.build+' Настройка порта приведет к деактивации узла. Вы действительно хотите начать настраивать порт? Да Да, больше не спрашивать Нет') return 'deactivate';
+    if (wrapper && owner.removing && /^Подтвердить .*удал.* Да Нет$/iu.test(text)) return 'confirm_remove';
+    if (wrapper && owner.closing && text==='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет') return 'cancel_wizard';
+    return null;
+  };
+  if (graph) {
+    if (step==='surface') {
+      if (dialog) return messageKind();
+      if (menu) return menuKind();
+      return !wrapper && closed()?'graph':null;
+    }
+    if (step==='decline' && dialog && messageKind()==='deactivate') return button(dialog,'msgbox;tlb;cancel');
+    if (!closed() || dialog || wrapper) return null;
+    const nodes = model.FDiagram.FNodes.FCollection;
+    owned(Array.isArray(nodes) && nodes.length<=200,'The prepared graph exceeds the node inventory bound');
+    const node = unique(nodes.filter(node=>node.FGuid===node_id));
+    owned(node && node.FLocked===false && node.FRunning!==true && (!local || node.FIconCls==='bg-vendor-icon-modelvariables'),
+      'The requested unlocked native variable node is unavailable');
+    const state = cell => graph.view.getState(cell)?.shape?.node;
+    const body = state(node.FCell);
+    const nodeTid = body?.getAttribute('data-tid');
+    if (!nodeTid || !canvas.contains(body)) return null;
+    const suffix = local?'Output_Var-4':control?'Input_ControlVar':'Input_Var-'+ordinal;
+    const portTid = nodeTid+';'+suffix;
+    const drawing = inside(canvas,portTid);
+    owned(Array.isArray(node.FPorts) && node.FPorts.length<=16 && node.FPorts.every(group=>
+      Array.isArray(group.FCollection) && group.FCollection.length<=100),'The prepared node exceeds the port inventory bound');
+    const endpoint = unique(node.FPorts.flatMap(group=>group.FCollection).filter(p=>p.parent===node && p.data
+      && p.FType===(local?1:0) && p.FSubType===(control?4:3)
+      && (control || (drawing && state(p.FCell)===drawing))));
+    owned(endpoint && typeof endpoint.FGuid==='string' && endpoint.FGuid.length>0
+      && (!local || endpoint.FPortIndex===undefined || endpoint.FPortIndex===4),'The native variable port is unavailable');
+    owned(!drawing || state(endpoint.FCell)===drawing,'The rendered variable port has another owner');
+    if (owner.guid) owned(owner.guid===endpoint.FGuid,'The native variable port identity changed');
+
+    if (step==='target') {
+      owned(!menu,'A Studio context menu is already open');
+      if (owner.showIssued && !drawing) return null;
+      return {visible:!!drawing,guid:endpoint.FGuid};
+    }
+    if (step==='dismiss_hover') {
+      owned(!menu,'A Studio context menu is already open');
+      const label = node.FLabel;
+      const el = label && graph.view.getState(label.FCell)?.text?.node;
+      return label?.parent===node && label.FCell?.parent===node.FCell && el===inside(canvas,nodeTid+';Label;Label')
+        ? point(el) : null;
+    }
+    if (step==='node_menu' || step==='port_menu') {
+      owned(!menu,'A Studio context menu is already open');
+      const bodyMenu = step==='node_menu';
+      owned(!bodyMenu || control && !drawing,'The hidden control port is already visible');
+      const box = canvas.getBoundingClientRect();
+      const p = point(bodyMenu?body:drawing,(x,y,hit)=>graph.getCellAt(x-box.left+canvas.scrollLeft,y-box.top+canvas.scrollTop)
+        ===(bodyMenu?node.FCell:endpoint.FCell) && (!bodyMenu || hit.closest('[data-tid]')===body));
+      if (!p) return null;
+      Object.assign(owner,{node,port:endpoint,guid:endpoint.FGuid,nodeData:node.data,portData:endpoint.data,menu:bodyMenu?'node':'port',
+        open:false,wizard:null,editor:null,closing:false,removing:false});
+      return p;
+    }
+    if (!menu) return null;
+    owned(node===owner.node && node.data===owner.nodeData && endpoint===owner.port && endpoint.data===owner.portData,
+      'The context menu target changed');
+    const actual = menuKind();
+    if (step==='escape_menu') return true;
+    if (step==='open' && actual==='port') {
+      const p = point(inside(menu,'mn;mniConfigurePort'));
+      if (p) owner.open = true;
+      return p;
+    }
+    if (step==='show' && actual==='node') {
+      const p = point(inside(menu,'mn;mniShowControlVariablesPort'));
+      if (p) owner.showIssued = true;
+      return p;
+    }
+    throw Error('Unexpected variable port menu action');
+  }
+
+  if (!wrapper) return null;
+  const form = inside(wrapper,formTid);
+  const portTree = active?.ParentNode;
+  const group = portTree?.ParentNode;
+  const nodeTree = group?.ParentNode;
+  owned(owner.open && model?.constructor?.name==='WizardModelComponentForm'
+    && model.FView?.el?.dom===wrapper && model.FModelSocket && !model.FModelNode
+    && active instanceof app.WizardTreeNode && portTree instanceof app.ModelPortTreeNode
+    && group instanceof (local?app.ModelOutputPortsTreeNode:app.ModelInputPortsTreeNode)
+    && nodeTree instanceof (local?app.ModelServiceNodeTreeNode:app.ModelNodeTreeNode)
+    && nodeTree.ParentNode===workflow && nodeTree.FGuid===node_id && nodeTree.FModelNode===owner.nodeData
+    && portTree.FModelNodePort===owner.portData && owner.port.parent===owner.node && owner.port.data===owner.portData && owner.port.FGuid===owner.guid
+    && (!owner.wizard || owner.wizard===model),'The opened wizard belongs to another port');
+  owner.wizard = model;
+  if (!form) return null;
+  const formControl = key => inside(form,formTid+';'+key);
+  const localGrid = key => native(unique([...form.querySelectorAll('[data-tid='+JSON.stringify(formTid+';'+key)+']')]));
+  const editorTid = local?'EditVariableForm':'EditTuneVariableForm';
+  const editor = dialog?.getAttribute('data-tid')===editorTid && native(dialog)?.$className==='bg.wizards.variables.view.EditVariableForm'
+    && owner.editing!==undefined && (!owner.editor || owner.editor===dialog) ? native(dialog).Controller : null;
+  if (editor) owner.editor = dialog;
+  if (step==='surface') {
+    if (dialog) return editor?'editor':messageKind();
+    return menu || !closed()?null:'wizard';
+  }
+  if (dialog && !editor) {
+    const message = messageKind();
+    if (step==='decline' && message==='confirm_remove') return button(dialog,'msgbox;tlb;no');
+    if (step==='confirm_remove' && message==='confirm_remove' || step==='confirm_close' && message==='cancel_wizard')
+      return button(dialog,'msgbox;tlb;yes');
+    return null;
+  }
+  if (!dialog && step==='close') {
+    const p = button(wrapper,wizardRoot+';btnClose');
+    if (p) owner.closing = true;
+    return p;
+  }
+  if (!dialog && step==='done') return button(wrapper,wizardRoot+';btnDone');
+  if (!closed()) return null;
+
+  if (editor) {
+    const editorElement = key => inside(dialog,editorTid+';'+key);
+    const combo = native(editorElement('cbxDataType'));
+    const nullBox = native(editorElement('cbxNullValue'));
+    const nameField = native(editorElement('edtName'));
+    if (step==='escape_editor') {
+      const cancel = ['btnCancel','btnClose'].flatMap(key=>exact(editorTid+';'+key)).filter(el=>dialog.contains(el));
+      const el = unique(cancel);
+      if (el) return point(el);
+      return true;
+    }
+    if (!combo || !nullBox || !nameField) return null;
+    const api = editor.FVariantEditor;
+    const sub = api?.FVariantEditor;
+    const current = api?.CurrentEditor;
+    const valuePanel = editorElement('pgcValue');
+    const locked = () => disabled(combo.el.dom) || disabled(nullBox.el.dom)
+      || (nullBox.getValue()===false && (disabled(valuePanel) || disabled(current?.el?.dom)));
+    const pickerOption = (picker,value,field='Value') => {
+      if (!visible(picker?.el?.dom)) return null;
+      const record = unique(picker.getStore().getData().items.filter(record=>record.data[field]===value));
+      const el = record && picker.getNode(record);
+      return el && picker.el.dom.contains(el) && picker.getRecord(el)===record?point(el):null;
+    };
+    if (step==='editor') {
+      owned(!detail || nameField.getValue()===detail,'The variable editor selected a different Name');
+      return {type:combo.getValue(),isNull:nullBox.getValue(),disabled:locked()};
+    }
+    owned(!locked(),'The type or value of this variable is locked');
+    if (step==='type_picker') return point(editorElement('cbxDataType;trg_picker'));
+    if (step==='type_choice') return pickerOption(combo.picker,detail,combo.valueField);
+    if (step==='toggle_null') return point(nullBox.displayEl?.dom);
+    if (step==='variant_picker') {
+      const trigger = sub?.GetDataTypeTrigger?.()?.el?.dom;
+      return dialog.contains(trigger??null)?point(trigger):null;
+    }
+    if (step==='variant_choice') return sub?.FDataTypeList?.pickerField===current
+      ? pickerOption(sub.FDataTypeList,detail):null;
+    if (step==='boolean_picker') {
+      const trigger = current?.getTrigger?.('picker')?.el?.dom;
+      return dialog.contains(trigger??null)?point(trigger):null;
+    }
+    if (step==='boolean_choice') return pickerOption(current?.picker,detail,current?.valueField);
+    if (step==='boolean') {
+      const key = 'pgcValue;radiogroup;radiofield'+(detail?'-1':'');
+      const radio = native(editorElement(key));
+      return radio?.$className==='Ext.form.field.Radio' && radio.el.dom.textContent===String(detail)
+        ? point(editorElement(key+';DisplayEl')) : null;
+    }
+    if (step==='apply') {
+      owned(nameField.getValue()===detail && combo.getValue()===task.types[task.parameters.type]
+        && nullBox.getValue()===(task.parameters.value===null),'The variable editor changed before Apply');
+      return button(dialog,editorTid+';btnApply');
+    }
+    const fieldInput = key => {
+      const field = editorElement(key);
+      return native(field)?.inputEl?.dom ?? unique([...field?.querySelectorAll('input')??[]].filter(visible));
+    };
+    const input = {
+      name:()=>fieldInput('edtName'),
+      label:()=>fieldInput('edtDisplayName'),
+      value:()=>detail.variant?current?.inputEl?.dom:fieldInput('pgcValue;'+({
+        integer:'Int64Field',datetime:'datetimefield',real:'num',string:'txt',
+      })[detail.type]),
+    }[step]?.();
+    if (!input || !dialog.contains(input) || !point(input)) return null;
+    // The editor is unique and the input ID came from its native component.
+    owned(typeof input.id==='string' && input.id.length>0,'The variable input identity is unavailable');
+    return {field:'[id='+JSON.stringify(input.id)+']:visible'};
+  }
+
+  const radio = native(formControl('rbLinks'));
+  if (step==='links_mode_active') return radio?.getValue()??null;
+  if (step==='links_mode') return point(formControl('rbLinks;DisplayEl'));
+  const grid = localGrid('grdTargetColumns');
+  const sourceGrid = localGrid('grdSourceColumns');
+  const records = component => {
+    const store = component?.getStore();
+    if (!store || store.isLoading()) return null;
+    const data = store.getData();
+    const rows = data.items;
+    const full = data.getSource?.()?.items;
+    owned(!store.isBufferedStore && Array.isArray(rows) && rows.length===store.getCount() && rows.length<=128
+      && (!full || full.length===rows.length && full.every(row=>rows.includes(row))),'A complete unfiltered variable inventory is required');
+    owned(rows.every(r=>r.isModel && (Number.isSafeInteger(r.data.ID) || typeof r.data.ID==='string' && r.data.ID.length<=128)
+      && typeof r.data.Name==='string' && r.data.Name.length>0 && r.data.Name.length<=128
+      && [1,2,3,4,5,6].includes(r.data.DataType))
+      && new Set(rows.map(r=>r.data.ID)).size===rows.length
+      && new Set(rows.map(r=>r.data.Name.toUpperCase())).size===rows.length,'The variable inventory has ambiguous Names or IDs');
+    return rows;
+  };
+  const rows = records(grid);
+  if (!rows) return null;
+  const sources = kind==='mapping' ? records(sourceGrid) : [];
+  if (!sources) return null;
+  const encode = (raw,type) => {
+    if (type===6) {
+      const scalar = bg.GetValueType(raw);
+      owned([1,2,3,4,5].includes(scalar),'The Variant subtype is unavailable');
+      return [scalar,encode(raw,scalar)];
+    }
+    if (type===4) {
+      const integer = ['Int64','UInt64'].includes(raw?.constructor?.name)?raw.toString():raw;
+      if (typeof integer==='bigint' || Number.isSafeInteger(integer) || typeof integer==='string' && /^-?\d+$/.test(integer))
+        return String(BigInt(integer));
+    }
+    if (type===2 && raw instanceof Date && Number.isFinite(+raw)) {
+      const pad = (n,length=2)=>String(n).padStart(length,'0');
+      return [pad(raw.getFullYear(),4),pad(raw.getMonth()+1),pad(raw.getDate())].join('-')
+        +'T'+[pad(raw.getHours()),pad(raw.getMinutes()),pad(raw.getSeconds())].join(':')+'.'+pad(raw.getMilliseconds(),3);
+    }
+    if (type===2 && typeof raw==='string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?$/.test(raw))
+      return raw.length===19?raw+'.000':raw;
+    if (type===1 && typeof raw==='boolean' || type===5 && typeof raw==='string') return raw;
+    if (type===3 && typeof raw==='number') return Object.is(raw,-0)?'-0':Number.isFinite(raw)?raw:String(raw);
+    throw Error('A variable value cannot be verified without losing precision');
+  };
+  const target = record => {
+    const data = record.data;
+    const connected = data.ConnectedRecord;
+    owned(typeof data.DisplayName==='string' && typeof data.ValueIsNull==='boolean'
+      && (!local || data.OriginType===1 && connected==null)
+      && (connected==null || typeof connected.data?.Name==='string' && connected.data.Name.length>0 && connected.data.Name.length<=128
+        && (kind!=='mapping' || sources.includes(connected))),
+      'The native variable row or its link is unavailable');
+    return {id:data.ID,name:data.Name,label:data.DisplayName,type:data.DataType,
+      value:data.ValueIsNull || connected!=null?null:encode(data.DisplayValue,data.DataType),source:connected?.data.Name??null,
+      metadata:[data.Description,data.UsageType,data.Required,data.IsDerived,data.Hidden,data.Readonly]};
+  };
+  if (step==='inventory') {
+    const auto = native(formControl('btnAutoSyncThroughColumns'));
+    if (kind==='mapping' && (typeof auto?.pressed!=='boolean' || radio?.getValue()!==true)) return null;
+    return {rows:rows.map(target),sources:sources.map(({data})=>({name:data.Name,type:data.DataType})),
+      autosync:auto?.pressed??false};
+  }
+  if (step==='clear_links') return button(form,formTid+';btnTargetClearLinks');
+  if (step==='add' || step==='edit') {
+    if (step==='edit') {
+      const selected = grid.getSelectionModel().getSelection();
+      owned(selected.length===1 && rows.includes(selected[0]) && selected[0].data.Name===detail
+        && selected[0].data.ConnectedRecord==null,'The selected variable is not the requested unlinked row');
+    }
+    const p = button(form,formTid+';'+(step==='edit'?'btnEditMappingColumn':'btnAddMappingColumn'));
+    if (p) {owner.editing=detail??null;owner.editor=null;}
+    return p;
+  }
+  const from = step==='link_start';
+  const view = (from?sourceGrid:grid).getView();
+  const record = (from?sources:rows).find(row=>row.data.Name===detail?.name);
+  owned(record,'The exact variable row is unavailable');
+  const row = view.getNode(record);
+  if (!row) return null;
+  owned(form.contains(row) && view.getRecord(row)===record,'The visible row no longer owns the variable');
+  if (step==='row') return point(row);
+  if (step==='remove') {
+    owned(!record.data.Required,'The requested output is required');
+    const column = '[data-tid^='+JSON.stringify(formTid+';colTargetDelete')+']';
+    const icon = unique([...row.querySelectorAll(column+' img')].filter(visible));
+    const p = point(icon);
+    if (p) owner.removing = true;
+    return p;
+  }
+  owned((from || step==='link_end') && radio?.getValue()===true,'The wizard is outside Links mode');
+  const column = formTid+';'+(from?'colSourceName_':'colDisplayName_');
+  return point(unique([...row.querySelectorAll('[data-tid]')].filter(el=>el.getAttribute('data-tid').startsWith(column))));
+}
