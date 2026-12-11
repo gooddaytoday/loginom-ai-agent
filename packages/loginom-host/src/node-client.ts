@@ -77,8 +77,21 @@ export async function launchNodeHost(
     state.closed = true
     events.emit("close")
   }
+  let cleanupWarning: Promise<void> | undefined
   child.on("disconnect", closePort)
-  child.on("message", (data) => events.emit("message", { data }))
+  child.on("message", (data) => {
+    if (input.closeSavedPackageOnShutdown === true && data && typeof data === "object"
+      && "event" in data && data.event === "package_unsaved_mutations_discarded") {
+      cleanupWarning = new Promise((resolve) => {
+        process.stderr.write(
+          "Warning: Unsaved Loginom changes were discarded. No changes were written to an .lgp file during shutdown.\n",
+          () => resolve(),
+        )
+      })
+      return
+    }
+    events.emit("message", { data })
+  })
   const port: Port = {
     postMessage(value) {
       if (state.closed || !child.connected) throw new Error("LOGINOM_HOST_CLOSED")
@@ -152,6 +165,7 @@ export async function launchNodeHost(
           throw new Error("LOGINOM_HOST_CLEANUP_FAILED")
       } finally {
         client.close()
+        await cleanupWarning
       }
     })()
     return state.closing

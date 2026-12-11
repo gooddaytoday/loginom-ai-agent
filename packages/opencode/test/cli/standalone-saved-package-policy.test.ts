@@ -29,7 +29,10 @@ test.each(["run", "tui", "status"])("actual standalone entry enables package tea
         if(m.method==='connection.status') process.send(${mode === "tui"
           ? "{id:m.id,error:'LOGINOM_NOT_READY'}"
           : "{id:m.id,result:{state:'unconfigured',hasPassword:false,generation:0,revision:0,url:'http://example.test/app',username:'user',folder:'/user'}}"});
-        if(m.method==='close') process.send({id:m.id,result:{closed:true}},()=>process.disconnect());
+        if(m.method==='close') {
+          process.send({event:'package_unsaved_mutations_discarded'});
+          process.send({id:m.id,result:{closed:true}},()=>process.disconnect());
+        }
       });
     `)
     // Only an explicit automation command requires Loginom preflight before model admission.
@@ -49,6 +52,9 @@ test.each(["run", "tui", "status"])("actual standalone entry enables package tea
       const stdout = await output
       const stderr = await errors
       if (mode === "run") expect(stdout).toContain("LOGINOM_CONFIG_REQUIRED")
+      expect(stdout).not.toContain("Unsaved Loginom changes were discarded")
+      if (mode === "run") expect(stderr).toContain("Unsaved Loginom changes were discarded")
+      else expect(stderr).not.toContain("Unsaved Loginom changes were discarded")
       if (mode === "tui") expect(stderr).toContain("CLI_RUN_FAILED")
       expect(JSON.parse(await readFile(join(directory, "policy.json"), "utf8")))
         .toEqual({

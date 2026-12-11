@@ -10,6 +10,7 @@ import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
 import * as executor from '../../lib/executor.mjs';
 import * as workspace from '../../lib/workspace.mjs';
 import {serverDownloadTools} from '../../lib/storage-policy.mjs';
+import {nodeApiTools} from '../../lib/node-api.mjs';
 import {createBundledSkillFixture} from './bundled-skill-fixture.mjs';
 import {createActionCatalogFixture} from './action-catalog-fixture.mjs';
 import {Page,runtime} from './executor-fixture.mjs';
@@ -54,6 +55,7 @@ class ExternalClient {
       value={status:'READY',authenticated:true,target_verified:true,
       target,loginom_account:'test-2',document_id:'own-doc',created_draft:!this.f.scenario.startsWith('opened-'),ownership_verified:!this.f.scenario.startsWith('opened-'),effect_possible:true,workflow_ref:{tab_tid:'own-tab',prefix:'own',workflow_id:'own-workflow',navigation_path:[]},package_ref:this.f.scenario.startsWith('opened-')?{path,persisted:true}:{path:null,...(this.f.finishPreparation?{persisted:false}:{})}};
       if(this.f.scenario==='opened-read-only')value.package_ref.read_only=true;
+      if(this.f.scenario.includes('edited'))value.workflow_ref.navigation_path=[{tid:'own-scenario',label:'Scenario'}];
       if(['draft-navigated','draft-nav-refused','draft-nav-exit'].some(p=>this.f.scenario.startsWith(p)))value.package_ref={path:null,persisted:false};
       if(this.f.native)value={status:'NOT_READY',reason:'PACKAGE_OPEN_REJECTED',phase:'exact_workflow_ready',
         target,authenticated:true,created_draft:false,effect_possible:true,operation_id:'prepare',session_id:'own-session'};
@@ -105,7 +107,14 @@ class ExternalClient {
       if(this.f.scenario==='foreign-path')value.package_path=secondPath;
       if(this.f.scenario==='foreign-account')value.account='foreign';
       if(this.f.scenario==='discard-receipt')value.unsaved_changes_discarded=true;
-      if(['mutated-after-save','opened-dirty','draft-dirty','draft-nav-refused-dirty'].includes(this.f.scenario))value={...value,status:'BLOCKED',package_closed:false,logged_out:false,reason:'UNSAVED_CHANGES'};
+      if(options.cliDiscard)value.unsaved_mutations_discarded=false;
+      if(['mutated-after-save','opened-dirty','opened-edited','opened-saved-edited','opened-export-unknown','draft-dirty','draft-edited','draft-nav-refused-dirty'].includes(this.f.scenario)){
+        value.modified_before_close=true;
+        if(['no_mutations','unsaved_mutations'].includes(options.cliDiscard)){
+          value.unsaved_changes_discarded=true;
+          value.unsaved_mutations_discarded=options.cliDiscard==='unsaved_mutations';
+        }else value={...value,status:'BLOCKED',package_closed:false,logged_out:false,reason:'UNSAVED_CHANGES'};
+      }
       // Mirrors the native close guard (package-cleanup.mjs: PackageNodes.Count !== 1).
       if(this.f.drafts&&this.f.drafts.size!==1)value={...value,status:'BLOCKED',package_closed:false,logged_out:false,
         packages_before:this.f.drafts.size,packages_after:this.f.drafts.size,reason:'PACKAGE_INVENTORY_CHANGED'};
@@ -121,20 +130,22 @@ mock.module(new URL('../../lib/workspace.mjs',import.meta.url).href,{namedExport
   makeWorkspacePrepareCode:options=>workspace.makeWorkspacePrepareCode({...options,platform:'darwin'})}});
 mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports:{...executor,createActionRuntime:options=>{
   const f=current;
-  if(f.stoppedImport){
+  if(f.stoppedNodeType){
+    const type=f.stoppedNodeType, imported=type==='imports.text';
     const node={document_id:'own-doc',workflow_id:'own-workflow',node_id:'source'};
-    const graph={complete:true,document_id:'own-doc',nodes:[],links:[],foreign_links:[]};
+    const graph={complete:true,document_id:'own-doc',nodes:imported?[]:[{ref:node,type,label:'Source',inputs:[0],outputs:[]}],links:[],foreign_links:[]};
     const adapter={observe:async request=>({...structuredClone(graph),workflow_ref:request.workflow_ref}),preflight:async()=>{},
       positionMatches:(n,p)=>JSON.stringify(n.position)===JSON.stringify(p),reconcile:async()=>({verified:true,cleanup_complete:true}),
       mutate:async e=>{assert.equal(e.kind,'create');graph.nodes.push({ref:node,type:'imports.text',label:'Source',position:e.parameters.position,inputs:[],outputs:[0]});return {status:'SUCCEEDED',cleanup_complete:true};}};
     f.runtime=executor.createActionRuntime({...options,nodeTargetAdapterFactory:()=>adapter,
-      nodeApplyHandlers:new Map([['imports.text',{revision:'1',modes:['delimited'],validate(){},configure(){throw Error('Late configure');}}]]),
+      nodeApplyHandlers:new Map([[type,{revision:'1',modes:['delimited'],validate(){},configure(){throw Error('Late configure');}}]]),
       nodeApplyDriverFactory:({operation})=>({verifySource:async()=>({verified:true,cleanup_complete:true}),
         finish:async()=>{throw Error('Late finish');},waitExecution:async()=>{throw Error('Late execute');},
         readOutput:async()=>{throw Error('Late read');},verifyContinuation:async()=>true,
         mapPorts:async()=>({verified:true,cleanup_complete:true}),openWizard:async()=>{
-          f.opening=stoppedImportOpen(operation);throw Error('WIZARD_CONTEXT_CHANGED');
-        },releasePending:()=>f.opening.run()})});
+          if(imported)f.opening=stoppedImportOpen(operation);
+          throw Error('WIZARD_CONTEXT_CHANGED');
+        },releasePending:()=>imported?f.opening.run():{verified:true,cleanup_complete:true,node_context:node,cleanup:{}}})});
     return f.runtime;
   }
   if(f.realExecutor){
@@ -151,12 +162,19 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
       }})});
     return f.runtime;
   }
-  return {tools:f.storageReturn?[...executor.executorTools,...serverDownloadTools]:executor.executorTools,
+  f.recordAction=options.onRecord;
+  return {tools:[...executor.executorTools,...nodeApiTools.filter(tool=>tool.name==='dock_node_delete'),...(f.storageReturn?serverDownloadTools:[])],
     serverDownload:async(_args,_name,{onWorkflowReturn})=>{onWorkflowReturn?.(f.storageReturn);return f.storageReceipt;},
     describe:()=>({available_node_types:[],actions:[],node_types:[],available_node_types:[]}),assertPreparationAllowed(){if(f.busy)throw Error('busy');},hasUnsettledWork:()=>f.unsettled || (f.scenario==='product-gate-unsettled' && ++f.workChecks>1),async cleanupServerCache(){},closeArtifactDeliveries:async()=>{},
     requestFailure:error=>{
       f.failureMessages??=[];f.failureMessages.push(error.message);
-      return {status:'NOT_APPLIED',operation_id:'refused-save',effect_possible:false,cleanup_complete:true};
+      return {status:'NOT_APPLIED',operation_id:'refused-save',effect_possible:false,cleanup_complete:true,output:{}};
+    },
+    async deleteNode(args){
+      const outcome={status:'SUCCEEDED',action_key:'node.delete',operation_id:args.operation_id,
+        effect_possible:true,cleanup_complete:true,output:{}};
+      await options.onRecord({action_key:'node.delete',operation_id:args.operation_id,phase:'completed',parameters:args,outcome});
+      return {state:'settled',operation_id:args.operation_id,outcome};
     },
     run:async(key,parameters,{operationId})=>{
       // Keep the real executor's explicit-null validation authoritative.
@@ -283,34 +301,49 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
   assert.equal(f.events.filter(e=>e==='package-cleanup').length,1);
 });
 
-test('LAB-666 stopped Import opening releases before package close/logout and managed ACK',async t=>{
- const directory=await mkdtemp(join(tmpdir(),'cleanup-import-open-'));
+for(const imported of [true,false])
+test(imported?'LAB-666 stopped Import opening releases before package close/logout and managed ACK':
+ 'CLI shutdown blocks discard after abandoning a text export with unknown effects',async t=>{
+ const directory=await mkdtemp(join(tmpdir(),'cleanup-stopped-node-'));
  const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
- const f=current={scenario:'opened-clean',stoppedImport:true,events:[],saves:0,path,catalog};
+ const type=imported?'imports.text':'exports.text';
+ const f=current={scenario:imported?'opened-edited':'opened-export-unknown',stoppedNodeType:type,events:[],saves:0,path,catalog};
  const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
   metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
   artifactStore:{list:()=>[],async releaseUploads(){}}};
  const bridge=await createBridge({resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
   mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
   loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2',closeSavedPackageOnShutdown:true},session);
- const client=new AgentClient({name:'stopped-import-cleanup',version:'1'});
+ const client=new AgentClient({name:'stopped-node-cleanup',version:'1'});
  try{
   const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
   assert.notEqual((await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',package_path:path}})).isError,true);
-  f.runtime.startNodeApply({operation_id:'import-update',contract_revision:'1.0.0',document_id:'own-doc',
+  f.runtime.startNodeApply({operation_id:'stopped-node',contract_revision:'1.0.0',document_id:'own-doc',
    workflow_ref:{workflow_id:'own-workflow',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',navigation_path:[{tid:'path',label:'Scenario'}]},
-   target:{kind:'new',type:'imports.text',label:'Source',position:{x:320,y:280}},inputs:[],mode:'delimited',parameters:{},mappings:[],
+   target:imported?{kind:'new',type,label:'Source',position:{x:320,y:280}}:{kind:'existing',type,
+    ref:{document_id:'own-doc',workflow_id:'own-workflow',node_id:'source'}},inputs:[],mode:'delimited',parameters:{},mappings:[],
    finish:'done',read:{ports:[],sample_rows:0,require_exact_numbers:false},budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000}});
-  const stopped=await f.runtime.waitNodeApply('import-update',{timeoutMs:1000});
+  const stopped=await f.runtime.waitNodeApply('stopped-node',{timeoutMs:1000});
   assert.ok(stopped.outcome,JSON.stringify(stopped));
   assert.equal(stopped.outcome.error.code,'NODE_APPLY_STOPPED');assert.equal(stopped.outcome.output.pending_phase,'open');
   assert.equal(f.runtime.hasUnsettledWork(),true);
-  const released=await f.runtime.recover('import-update',{strategy:'abandon_operation',recoveryOperationId:'release-import-update'});
-  const closed=await closeManagedResources({bridge,session},[]).then(()=>({ok:true}),error=>({ok:false,error:error.message}));
-  assert.equal(closed.ok,true,JSON.stringify({released,closed}));
+  const released=await f.runtime.recover('stopped-node',{strategy:'abandon_operation',recoveryOperationId:'release-stopped-node'});
   assert.equal(released.status,'SUCCEEDED',JSON.stringify(released));assert.equal(f.runtime.hasUnsettledWork(),false);
+  const closed=await closeManagedResources({bridge,session},[]).then(()=>({ok:true}),error=>({ok:false,error:error.message}));
   const cleanup=JSON.parse(await readFile(join(directory,'saved-package-cleanup.json'),'utf8'));
+  if(!imported){
+    const original=released.output.original_outcome;
+    assert.equal(original.effect_possible,true);
+    assert.equal(original.output.configuration.status,'unknown');assert.equal(original.output.execution.status,'unknown');
+    assert.equal(cleanup.status,'BLOCKED');assert.equal(cleanup.reason,'AMBIGUOUS_OPERATION');
+    assert.match(closed.error,/LOGINOM_RUNTIME_CLEANUP_FAILED/);
+    assert.equal(f.events.includes('package-cleanup'),false);
+    assert.equal(f.events.includes('browser-close'),true);
+    return;
+  }
+  assert.equal(closed.ok,true,JSON.stringify({released,closed}));
   assert.equal(cleanup.status,'SUCCEEDED');assert.equal(cleanup.package_closed,true);assert.equal(cleanup.logged_out,true);
+  assert.equal(cleanup.unsaved_mutations_discarded,true);
   const stages=(await readFile(join(directory,'resource-close.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line));
   assert.equal(stages.at(-1).stage,'complete');assert.equal(stages.at(-1).status,'fulfilled');
   await new Promise(resolve=>setImmediate(resolve));
@@ -358,15 +391,17 @@ for(const scenario of ['opened-clean','opened-dirty','opened-uncertain'])
     const cleanup=JSON.parse(await readFile(join(directory,'saved-package-cleanup.json'),'utf8'));
     assert.equal(f.runtime.nodeApplyStatus('apply').state,'settled');
     assert.equal(closed.value.browser_transport_closed,true);
-    assert.equal(cleanup.status,scenario==='opened-clean'?'SUCCEEDED':'BLOCKED');
+    assert.equal(cleanup.status,scenario==='opened-uncertain'?'BLOCKED':'SUCCEEDED');
     assert.equal(f.events.filter(e=>e==='package-cleanup').length,scenario==='opened-uncertain'?0:1);
-    if(scenario==='opened-clean'){
+    if(scenario!=='opened-uncertain'){
       assert.equal(cleanup.package_closed,true);assert.equal(cleanup.logged_out,true);
+      assert.equal(cleanup.unsaved_changes_discarded,scenario==='opened-dirty');
+      assert.equal(cleanup.unsaved_mutations_discarded,false);
       assert.ok(f.events.indexOf('node-drained')<f.events.indexOf('package-cleanup'));
       await closeManagedResources({bridge},[]);
     }else{
       assert.notEqual(cleanup.package_closed,true);assert.notEqual(cleanup.logged_out,true);
-      assert.equal(cleanup.reason,scenario==='opened-dirty'?'UNSAVED_CHANGES':'CLEANUP_OR_OPERATION_UNCONFIRMED');
+      assert.equal(cleanup.reason,'AMBIGUOUS_OPERATION');
       await assert.rejects(closeManagedResources({bridge},[]),/LOGINOM_RUNTIME_CLEANUP_FAILED/);
     }
   }finally{
@@ -397,7 +432,16 @@ test('managed shutdown records the native connection timeline before closing the
  }finally{await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
 
-for(const scenario of ['opened-clean','opened-read-only','opened-dirty','opened-path-mismatch','opened-busy','opened-unsettled','opened-not-persisted'])
+async function deletePreparedNode(client, session, failures, operation_id='delete-node') {
+  const {document_id,workflow_ref:{workflow_id}}=session.metadata.workspacePreparation.state;
+  const reply=await client.callTool({name:'dock_node_delete',arguments:{operation_id,document_id,
+    workflow_ref:{workflow_id},node:{document_id,workflow_id,node_id:'owned-node'}}});
+  assert.equal(reply.structuredContent?.status,'SUCCEEDED',JSON.stringify({reply,failures}));
+}
+
+for(const scenario of ['opened-clean','opened-read-only','opened-dirty','opened-edited','opened-edited-saved','opened-saved-edited','opened-js-mapping-read',
+  'opened-uncertain-saved','opened-saved-uncertain',
+  'opened-path-mismatch','opened-busy','opened-unsettled','opened-not-persisted','opened-desktop'])
  test('normal shutdown of an opened package without Save: '+scenario,async t=>{
   const directory=await mkdtemp(join(tmpdir(),'cleanup-opened-'));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
@@ -407,25 +451,60 @@ for(const scenario of ['opened-clean','opened-read-only','opened-dirty','opened-
     artifactStore:{list:()=>[],async releaseUploads(){}}};
   const bridge=await createBridge({resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
     mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
-    loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2',closeSavedPackageOnShutdown:true},session);
+    loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2',closeSavedPackageOnShutdown:scenario!=='opened-desktop'},session);
   const client=new AgentClient({name:'opened-cleanup',version:'1'});
   try{
     const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
     const prepared=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',package_path:scenario==='opened-path-mismatch'?secondPath:path}});
     assert.notEqual(prepared.isError,true,JSON.stringify(prepared));
+    if(scenario==='opened-js-mapping-read'){
+      const operation_id='read-js-mapping';
+      await f.recordAction({phase:'node_phase_completed',action_key:'node.apply',operation_id,
+        receipt:{phase:'input_mapping',status:'verified',effect_possible:true,receipt_id:operation_id+':input_mapping',value:{mapping_changes:0}}});
+      await f.recordAction({phase:'completed',action_key:'node.apply',operation_id,
+        parameters:{document_id:'own-doc',target:{kind:'existing',type:'programming.javascript'},finish:'close'},
+        outcome:{status:'SUCCEEDED',action_key:'node.apply',operation_id,effect_possible:true,cleanup_complete:true,
+          output:{configuration:{status:'discarded'},execution:{status:'not_requested'}}}});
+    }
+    const edit = operationId => deletePreparedNode(client,session,f.failureMessages,operationId);
+    if(scenario.startsWith('opened-edited')||scenario==='opened-saved-edited')await edit();
+    const recordUnconfirmedDelete=()=>f.recordAction({phase:'completed',action_key:'node.delete',operation_id:'unconfirmed-delete',
+      parameters:{document_id:'own-doc'},outcome:{status:'FAILED',action_key:'node.delete',operation_id:'unconfirmed-delete',
+        effect_possible:true,cleanup_complete:true}});
+    if(scenario==='opened-uncertain-saved')await recordUnconfirmedDelete();
+    const saved=['opened-saved-edited','opened-edited-saved','opened-uncertain-saved','opened-saved-uncertain'].includes(scenario);
+    if(saved){
+      const reply=await client.callTool({name:'dock_action_run',arguments:{operation_id:'own-save',
+        action_key:'package.save_checkpoint',parameters:{path}}});
+      assert.notEqual(reply.isError,true,JSON.stringify(reply));
+      // Only a new operation after Save counts as a new edit.
+      if(scenario==='opened-saved-edited')await edit('delete-node-after-save');
+      if(scenario==='opened-edited-saved')await edit();
+    }
+    if(scenario==='opened-saved-uncertain')await recordUnconfirmedDelete();
     if(scenario==='opened-not-persisted')session.metadata.workspacePreparation.state.package_ref.persisted=false;
     f.busy=scenario==='opened-busy';f.unsettled=scenario==='opened-unsettled';
     const result=await bridge.close();
+    if(scenario==='opened-desktop'){
+      assert.equal(result.package_cleanup,undefined);
+      assert.equal(f.events.includes('package-cleanup'),false);
+      return;
+    }
     const cleanup=JSON.parse(await readFile(join(directory,'saved-package-cleanup.json'),'utf8'));
-    assert.equal(result.browser_transport_closed,true);assert.equal(f.saves,0);
-    assert.equal(cleanup.save_operation_id,null);
-    const closed=['opened-clean','opened-read-only'].includes(scenario);
+    assert.equal(result.browser_transport_closed,true);assert.equal(f.saves,Number(saved));
+    assert.equal(cleanup.save_operation_id,saved?'own-save':null);
+    const dirty=['opened-dirty','opened-edited','opened-saved-edited'].includes(scenario);
+    const warned=['opened-edited','opened-saved-edited'].includes(scenario);
+    const closed=dirty||saved&&scenario!=='opened-saved-uncertain'||['opened-clean','opened-read-only','opened-js-mapping-read'].includes(scenario);
     assert.equal(cleanup.status,closed?'SUCCEEDED':'BLOCKED');
+    if(scenario==='opened-saved-uncertain')assert.equal(cleanup.reason,'AMBIGUOUS_OPERATION');
     assert.equal(f.events.includes('package-cleanup'),closed||scenario==='opened-dirty');
-    if(scenario==='opened-dirty')assert.equal(cleanup.reason,'UNSAVED_CHANGES');
     if(closed){
       assert.equal(cleanup.package_closed,true);assert.equal(cleanup.logged_out,true);
-      assert.equal(cleanup.policy,'opened_saved_package');assert.equal(cleanup.package_path,path);
+      assert.equal(cleanup.policy,saved?'last_confirmed_own_save':'opened_saved_package');assert.equal(cleanup.package_path,path);
+      assert.equal(cleanup.unsaved_changes_discarded,dirty);
+      assert.equal(cleanup.unsaved_mutations_discarded??false,warned);
+      if(scenario==='opened-js-mapping-read')assert.equal(f.cleanupOptions.cliDiscard,'no_mutations');
       assert.equal(f.cleanupOptions.diagnosticDiscard,false);assert.equal(f.cleanupOptions.diagnosticReadOnly,scenario==='opened-read-only');
       assert.equal(f.cleanupOptions.documentId,'own-doc');assert.equal(f.cleanupOptions.tabTid,'own-tab');
     }
@@ -830,7 +909,7 @@ for(const scenario of ['generated-id','reconciled-own','reconciled-older','recon
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
  });
 
-for(const scenario of ['draft-clean','draft-navigated','draft-navigated-ordinary','draft-nav-exit','draft-nav-exit-foreign','draft-navigated-foreign','draft-nav-refused','draft-nav-refused-effect','draft-nav-refused-foreign','draft-nav-refused-dirty','draft-dirty','draft-busy','draft-unsettled','draft-not-owned','draft-persisted','draft-cancelled-unverified','draft-cancelled-not-owned','draft-cancelled-no-tab','draft-cancelled-persisted'])
+for(const scenario of ['draft-clean','draft-navigated','draft-navigated-ordinary','draft-nav-exit','draft-nav-exit-foreign','draft-navigated-foreign','draft-nav-refused','draft-nav-refused-effect','draft-nav-refused-foreign','draft-nav-refused-dirty','draft-dirty','draft-edited','draft-busy','draft-unsettled','draft-not-owned','draft-persisted','draft-cancelled-unverified','draft-cancelled-not-owned','draft-cancelled-no-tab','draft-cancelled-persisted'])
  test('normal shutdown of an unsaved draft without Save: '+scenario,async t=>{
   const directory=await mkdtemp(join(tmpdir(),'cleanup-draft-'));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
@@ -847,6 +926,7 @@ for(const scenario of ['draft-clean','draft-navigated','draft-navigated-ordinary
     await client.callTool({name:'dock_prepare',arguments:{intent:'new_draft'}});
     const state=session.metadata.workspacePreparation.state;
     state.package_ref={path:null,persisted:scenario==='draft-persisted'};
+    if(scenario==='draft-edited')await deletePreparedNode(client,session,f.failureMessages);
     if(scenario.startsWith('draft-navigated')){
       session.metadata.workspacePreparation.identity=JSON.stringify({operation_id:'navigation',intent:'existing_workflow',workflow_ref:state.workflow_ref,
         ...(scenario==='draft-navigated-ordinary'?{}:{graph_navigation:{direction:'leave'}})});
@@ -881,12 +961,15 @@ for(const scenario of ['draft-clean','draft-navigated','draft-navigated-ordinary
     f.busy=scenario==='draft-busy';f.unsettled=scenario==='draft-unsettled';
     const result=await bridge.close();
     assert.equal(result.browser_transport_closed,true);assert.equal(f.saves,0);
-    assert.equal(result.package_cleanup.status,['draft-clean','draft-navigated','draft-nav-refused','draft-nav-exit'].includes(scenario)?'SUCCEEDED':'BLOCKED');
-    assert.equal(f.events.includes('package-cleanup'),['draft-clean','draft-navigated','draft-dirty','draft-nav-refused','draft-nav-refused-dirty','draft-nav-exit'].includes(scenario));
+    const closed=['draft-clean','draft-navigated','draft-nav-refused','draft-nav-exit','draft-dirty','draft-edited','draft-nav-refused-dirty'].includes(scenario);
+    assert.equal(result.package_cleanup.status,closed?'SUCCEEDED':'BLOCKED');
+    assert.equal(f.events.includes('package-cleanup'),closed);
     if(scenario==='draft-navigated-ordinary')assert.equal(result.package_cleanup.reason,'CONFIRMED_SAVE_REQUIRED');
     if(f.cleanupOptions){
       assert.equal(f.cleanupOptions.unsavedDraft,true);assert.equal(f.cleanupOptions.packagePath,null);
       assert.equal(f.cleanupOptions.diagnosticDiscard,false);
+      assert.equal(result.package_cleanup.unsaved_mutations_discarded,scenario==='draft-edited');
+      assert.equal(result.package_cleanup.unsaved_changes_discarded,['draft-dirty','draft-edited','draft-nav-refused-dirty'].includes(scenario));
     }
     if(scenario==='draft-clean'){
       assert.equal(result.package_cleanup.package_closed,true);assert.equal(result.package_cleanup.logged_out,true);

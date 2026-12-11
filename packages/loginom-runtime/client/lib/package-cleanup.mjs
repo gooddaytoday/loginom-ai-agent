@@ -1,22 +1,23 @@
 import {withBrowserReceipt} from './executor.mjs';
 
 // Explicit isolated-run teardown. Never save, stop nodes, or close a package
-// in another Loginom session. The CLI never opts into diagnostic discard.
+// in another Loginom session. CLI discard is separate from diagnostic discard.
 // Loginom's own close guard remains
 // enabled: CloseAllPackages(true, false) from E2E would bypass that guard.
 export function makePackageCleanupCode(options) {
-  const {sessionId, documentId, account, packagePath, loginomUrl, loginomBuild, tabTid, timeoutMs = 8000, diagnosticDiscard = false, diagnosticReadOnly = false, diagnosticWaitForIdle = false, unsavedDraft = false} = options;
+  const {sessionId, documentId, account, packagePath, loginomUrl, loginomBuild, tabTid, timeoutMs = 8000, diagnosticDiscard = false, diagnosticReadOnly = false, diagnosticWaitForIdle = false, unsavedDraft = false, cliDiscard} = options;
   if (![sessionId, documentId, account, tabTid].every(v => typeof v === 'string' && v.length > 0 && v.length <= 200)
       || (unsavedDraft ? packagePath !== null : typeof packagePath !== 'string' || !/^\/(?:[^/\\\x00-\x1f]+\/)*[^/\\\x00-\x1f]+\.lgp$/.test(packagePath)
       || packagePath.split('/').some(p => p === '.' || p === '..')) || loginomBuild !== '7.4.2'
       || typeof unsavedDraft !== 'boolean' || unsavedDraft && (diagnosticDiscard || diagnosticReadOnly || diagnosticWaitForIdle)
       || typeof diagnosticReadOnly !== 'boolean' || typeof diagnosticDiscard !== 'boolean'
+      || cliDiscard !== undefined && (diagnosticDiscard || !['require_clean','no_mutations','unsaved_mutations'].includes(cliDiscard))
       || typeof diagnosticWaitForIdle !== 'boolean' || diagnosticWaitForIdle && !diagnosticDiscard
       || !Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 15000) throw Error('Exact isolated cleanup identity required');
   const url = new URL(loginomUrl);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw Error('Invalid cleanup origin');
   // Match the existing bridge cleanup call's 30000 ms budget, including dispatch.
-  return `async page=>(${closeOwnedPackage.toString()})(page,${JSON.stringify({sessionId, documentId, account, packagePath, origin:url.origin, loginomBuild, tabTid, timeoutMs, diagnosticDiscard, diagnosticReadOnly, diagnosticWaitForIdle, unsavedDraft})},${Date.now()+30000})`;
+  return `async page=>(${closeOwnedPackage.toString()})(page,${JSON.stringify({sessionId, documentId, account, packagePath, origin:url.origin, loginomBuild, tabTid, timeoutMs, diagnosticDiscard, diagnosticReadOnly, diagnosticWaitForIdle, unsavedDraft, cliDiscard})},${Date.now()+30000})`;
 }
 
 // Reconcile an unsuccessful Open or new draft without promoting prepare to
@@ -138,7 +139,11 @@ export function parsePackageCleanupResult(response, expected) {
         || value.session_id !== expected.sessionId || value.document_id !== expected.documentId
         || value.account !== expected.account || value.package_path !== expected.packagePath
         || typeof value.unsaved_changes_discarded !== 'boolean'
-        || (value.unsaved_changes_discarded && expected.diagnosticDiscard !== true)) continue;
+        || (value.unsaved_changes_discarded && expected.diagnosticDiscard !== true
+          && !['no_mutations','unsaved_mutations'].includes(expected.cliDiscard))
+        || (expected.cliDiscard !== undefined
+          ? value.unsaved_mutations_discarded !== (value.unsaved_changes_discarded && expected.cliDiscard === 'unsaved_mutations')
+          : value.unsaved_mutations_discarded === true)) continue;
     if (value.status === 'SUCCEEDED' && (value.package_closed !== true || value.logged_out !== true
         || value.packages_before !== 1 || value.packages_after !== 0 || value.reason !== null)) continue;
     return value;
@@ -150,6 +155,7 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
   const {sessionId, documentId, account, packagePath, tabTid, timeoutMs} = options;
   const receipt = {version:1, session_id:sessionId, document_id:documentId, account, package_path:packagePath,
     package_closed:false, logged_out:false, unsaved_changes_discarded:false, stage:'close_request', started_at:new Date().toISOString(),
+    ...(options.cliDiscard ? {unsaved_mutations_discarded:false} : {}),
     deadline_at:new Date(deadline).toISOString()};
   let closeStarted=false;
   // Preserve useful native errors without persisting arbitrary upstream text,
@@ -397,21 +403,45 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       if(!ownerBound())return {reason:'CLEANUP_SESSION_CHANGED'};
       const modified = await m.FServerConnection.Session.IsPackageModified(node.Package);
       if(!ownerBound())return {reason:'CLEANUP_SESSION_CHANGED'};
-      if (modified !== false && !(modified === true && o.diagnosticDiscard === true)) return {reason:'UNSAVED_CHANGES'};
+      if (modified !== false && !(modified === true && (o.diagnosticDiscard || o.cliDiscard && o.cliDiscard !== 'require_clean')))
+        return {reason:'UNSAVED_CHANGES'};
       // Recheck identity after the server read. The native BeforeClose handler
-      // repeats lock/dirty checks and may show a prompt. Normal shutdown never
-      // answers it; independent QA can explicitly discard its temporary views.
+      // repeats lock/dirty checks and may show a prompt.
+      if (o.cliDiscard && (node.HasRunningNodes() !== false || m.HasRunningNodes() !== false))
+        return {reason:'RUNNING_NODES'};
       if (m.PackageNodes.Count !== 1 || m.PackageNodes.Items(0) !== node || normalized(node.PackageFileName) !== o.packagePath
           || node.ReadOnly !== o.diagnosticReadOnly || m.FServerConnection.UserName !== o.account || node.HasRunningNodes() !== false) return {reason:'PACKAGE_CHANGED_DURING_CHECK'};
       if (!tabBound()) return {reason:'TAB_IDENTITY_CHANGED'};
       if(!openOwnerBound())return {reason:'FAILED_OPEN_OWNER_CHANGED'};
-      if (o.diagnosticWaitForIdle) {
+      if (o.diagnosticWaitForIdle || o.cliDiscard) {
         if (Date.now() >= deadline) return {reason:'CLEANUP_DEADLINE_EXCEEDED'};
         if ([...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')].some(visible)) return {reason:'DIALOG_OR_OPERATION_OPEN'};
       }
       if(Date.now()>=deadline)return {reason:'CLEANUP_DEADLINE_EXCEEDED'};
       if(!ownerBound())return {reason:'CLEANUP_SESSION_CHANGED'};
       state.tab=prepared.tab;state.close_started=true;
+      if (o.cliDiscard && modified === true) state.confirmDiscard = () => {
+        if (!ownerBound() || globalThis.__loginomDockPreparationV1 !== prep || prep.id !== o.documentId
+            || m.FServerConnection.UserName !== o.account || m.FServerConnection.Connected !== true
+            || m.PackageNodes.Count !== 1 || m.PackageNodes.Items(0) !== node || !tabBound()
+            || normalized(node.PackageFileName) !== o.packagePath || node.ReadOnly !== o.diagnosticReadOnly)
+          return 'PACKAGE_CHANGED_DURING_CHECK';
+        if (node.HasRunningNodes() !== false || m.HasRunningNodes() !== false) return 'RUNNING_NODES';
+        const messages=[...document.querySelectorAll('[data-tid^="msgbox"][data-tid$="cnt;cnt;cmp"]')].filter(visible);
+        const buttons=[...document.querySelectorAll('[data-tid^="msgbox"][data-tid$="tlb;no"]')].filter(visible);
+        if(messages.length!==1||buttons.length!==1)return 'CLI_SAVE_PROMPT_MISSING';
+        const [message]=messages,[button]=buttons;
+        const text=message.innerText.trim();
+        if(message.getAttribute('data-tid').replace(/;cnt;cnt;cmp$/,'')!==button.getAttribute('data-tid').replace(/;tlb;no$/,'')
+          || !/сохранить изменения в пакете/i.test(text) || typeof node.DisplayName!=='string' || !node.DisplayName
+          || !text.includes(node.DisplayName) || /заблокирован|отменить активные процессы/i.test(text)
+          || button.disabled || button.getAttribute('aria-disabled')==='true')return 'CLI_SAVE_PROMPT_CHANGED';
+        if (Date.now() >= deadline) return 'CLEANUP_DEADLINE_EXCEEDED';
+        // Check the current owner, both running states and this exact prompt in
+        // the same browser turn as the sole No click.
+        button.click();
+        return null;
+      };
       Promise.resolve().then(() => {
         if(!ownerBound())throw Error('Cleanup session changed before Close');
         return m.ClosePackage(node, false, true);
@@ -445,7 +475,7 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
     // A known running state of the exact owned package may also settle within
     // this cleanup call's original deadline. Unknown/foreign states cannot.
     while (options.diagnosticWaitForIdle && before.reason === 'DIALOG_OR_OPERATION_OPEN'
-      ||before.reason==='RUNNING_NODES'&&before.own_running===true
+      ||!options.cliDiscard&&before.reason==='RUNNING_NODES'&&before.own_running===true
       ||options.failedOpenOperation&&['OWNED_OPEN_LOADING','OWNED_OPEN_ERROR_CLOSING'].includes(before.reason)) {
       if(before.loading)receipt.failed_open_loading=before.loading;
       receipt.stage = 'idle_wait';
@@ -465,7 +495,23 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       const visible = e => !!e.getBoundingClientRect().width && !!e.getBoundingClientRect().height && getComputedStyle(e).visibility !== 'hidden';
       return state?.done || [...document.querySelectorAll('[role="dialog"],.x-message-box')].some(visible);
     }, undefined, {timeout:remaining()});
-    if (options.diagnosticDiscard === true && before.modified === true) {
+    const cliDirty = !!options.cliDiscard && before.modified === true;
+    if (cliDirty) {
+      receipt.stage = 'discard_prompt';
+      const confirmation = await page.evaluate(() => {
+        const state = globalThis.__loginomDockCleanupV1;
+        if (state?.done === true) return {clicked:false};
+        const reason = state?.confirmDiscard ? state.confirmDiscard() : 'PACKAGE_CHANGED_DURING_CHECK';
+        return {clicked:reason===null,reason};
+      });
+      if (confirmation.reason) return finish('BLOCKED',confirmation.reason);
+      if (confirmation.clicked) {
+        receipt.unsaved_changes_discarded = true;
+        receipt.unsaved_mutations_discarded = options.cliDiscard === 'unsaved_mutations';
+        receipt.stage = 'discard_close_wait';
+        await page.waitForFunction(() => globalThis.__loginomDockCleanupV1?.done === true, undefined, {timeout:remaining()});
+      }
+    } else if (options.diagnosticDiscard === true && before.modified === true) {
       receipt.stage = 'discard_prompt';
       const message = page.locator('[data-tid^="msgbox"][data-tid$="cnt;cnt;cmp"]:visible');
       const no = page.locator('[data-tid^="msgbox"][data-tid$="tlb;no"]:visible');
@@ -499,6 +545,10 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
     },options);
     receipt.native_close_readback={...closed.diagnostic,packages_after:closed.remaining??null};
     if (!closed.done || !closed.closed || closed.remaining !== 0) return finish('BLOCKED', 'NATIVE_CLOSE_UNCONFIRMED');
+    if (cliDirty) {
+      receipt.unsaved_changes_discarded = true;
+      receipt.unsaved_mutations_discarded = options.cliDiscard === 'unsaved_mutations';
+    }
     receipt.stage = 'tab_detach';
     await at(tabTid).waitFor({state:'detached', timeout:remaining()});
     receipt.package_closed = true;

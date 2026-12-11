@@ -14,9 +14,11 @@ import {randomUUID} from 'node:crypto';
 import { openArchive } from './archive.mjs';
 import { diagnoseConnection } from './diagnostics.mjs';
 import { actionDescribeTool, pinActionCatalog, assertCatalogTarget, validateActionParameters, BUNDLED_CATALOG_RELEASES } from './action-catalog.mjs';
+import { ACTION_KEYS } from './capability-registry.mjs';
 import { createActionRuntime, parseCapabilityResult } from './executor.mjs';
 import {createCandidateNodeSupport} from './node-support.mjs';
 import {NODE_ADD_ONLY_MODE,NODE_TYPES} from './node-contracts.mjs';
+import {NODE_READ_MODE} from './node-read-contract.mjs';
 import {readGraph} from './node-target-browser.mjs';
 import {isNodeApiTool,dispatchNodeApi} from './node-api.mjs';
 import { makeWorkspacePrepareCode, makeWorkspaceStepCode, parseWorkspacePreparation, prepareWorkspaceSession, requirePreparedWorkspace, workspaceObserveTool, packageReadOnlyAdvice } from './workspace.mjs';
@@ -37,6 +39,31 @@ import { createStorageBinding, requireStorageDestination, withStorageIdentity,is
 import {STUDIO_OPS, findStudioOp, withConnectedStudio} from './studio-ops/registry.mjs';
 import { createBrowserRecovery, makeRecoveryPageProbeCode, parseRecoveryPageProbe } from './browser-recovery.mjs';
 import {runtimeCallTimeout} from '../../src/call-timeout.mjs';
+
+const packageMutationActions = new Set([
+  ...ACTION_KEYS.filter(key=>!userActionKeys.includes(key)),
+  ...STUDIO_OPS.map(op=>op.action.action_key).filter(key=>!['module.scenario.open','storage.copy'].includes(key)),
+  'node.delete','ui.act',
+]);
+
+function packageMutationReceipt(event) {
+  if(event.phase==='node_target_checkpoint'){
+    const graph=event.target_state;
+    return graph?.move_mismatch?.id??graph?.receipts?.at(-1)?.id;
+  }
+  const {receipt,outcome,parameters}=event;
+  if(event.action_key==='node.apply' && receipt?.status==='verified' && receipt.effect_possible===true
+    && ((['input_mapping','output_mapping'].includes(receipt.phase)
+      &&(receipt.value?.mapping_changes!==0||receipt.value?.variable_mappings?.length>0))||receipt.value?.settings_applied===true
+      || (['node_finish','finish','materialization_start'].includes(receipt.phase)
+        &&receipt.value?.execution_id&&receipt.value?.execution_started!==false)))
+    return receipt.receipt_id;
+  if(!outcome||outcome.operation_id!==event.operation_id||outcome.status!=='SUCCEEDED'
+    ||outcome.effect_possible!==true||outcome.cleanup_complete!==true)return;
+  if(packageMutationActions.has(event.action_key))return outcome.operation_id;
+  if(event.action_key==='node.apply'&&parameters?.finish&&parameters.finish!=='close'
+    &&(parameters.mode!==NODE_READ_MODE||parameters.finish==='execute'))return outcome.operation_id;
+}
 
 // Keep the runtime receipt byte-for-byte meaningful to reconciliation/journal
 // consumers; recovery advice is a separate MCP content block, never an effect.
@@ -98,6 +125,7 @@ export async function createBridge(config, session, { browserTransport: managedB
   if (config.closeSavedPackageOnShutdown !== undefined && typeof config.closeSavedPackageOnShutdown !== 'boolean'
       || config.closeSavedPackageOnShutdown === true && config.acceptanceCleanupPackage)
     throw Error('Invalid private saved-package cleanup policy');
+  const normalCleanup = config.closeSavedPackageOnShutdown === true;
   if (config.bundledCatalog !== undefined && typeof config.bundledCatalog !== 'boolean'
       || config.bundledCatalog === true && config.mode !== 'executor-replay')
     throw Error('Invalid bundled action catalog policy');
@@ -152,8 +180,11 @@ export async function createBridge(config, session, { browserTransport: managedB
   const heldLeases = new Set();
   const savedPackages = new Map();
   const saveAdmissions = new Map();
-  let saveSequence=0;
+  let packageSequence=0;
   let lastSavedPackage = null;
+  const mutationOrder = new Map(), mutationReceipts = new Set();
+  const uncertainOperations = new Map();
+  let ownedOpenedPackage = null;
   let ownedUnsavedDraft = null;
   // Save As closes the package and reopens it in a new tab. Until a new
   // preparation, the original receipt no longer owns that tab for cleanup.
@@ -167,6 +198,37 @@ export async function createBridge(config, session, { browserTransport: managedB
   const redactor=createRedactor([config.apiKey]);
   const recordExecution = createExecutionJournal({ directory: session.directory,
     metadata: session.metadata, redactor });
+  // Node jobs can complete during shutdown after their tool call has returned.
+  // Count each verified effect once, including effects recovered by inspection.
+  const recordActionExecution = normalCleanup ? async event => {
+    const recorded=await recordExecution(event);
+    const receipt=packageMutationReceipt(event);
+    const documentId=event.target_state?.last_graph?.document_id ?? event.parameters?.document_id
+      ?? event.checkpoint?.documentId ?? event.checkpoint?.document_id ?? session.metadata.workspacePreparation?.state?.document_id;
+    if(receipt&&documentId&&!mutationReceipts.has(receipt)){
+      mutationReceipts.add(receipt);
+      mutationOrder.set(documentId,packageSequence++);
+    }
+    const {outcome}=event;
+    const operationId=event.phase==='recovery_completed'?event.parameters?.original_operation_id:event.operation_id;
+    if(documentId&&operationId&&outcome?.operation_id===operationId&&outcome.action_key===event.action_key){
+      const {configuration,execution,pending_phase,released_phase}=outcome.output??{};
+      // Releasing an interrupted wizard opening verifies its cleanup before
+      // configuration or execution ran. The retained settings were never read.
+      const openingReleased=outcome.phase==='node_released'&&released_phase==='open'&&execution?.status==='not_requested';
+      const unknown=outcome.status==='AMBIGUOUS'||['unknown','pending'].includes(execution?.status)
+        ||configuration?.status==='unknown'&&!openingReleased;
+      const verifiedNodeFailure=event.action_key==='node.apply'&&outcome.status==='FAILED'
+        &&(pending_phase===null||execution?.failure_verified===true||execution?.stop_verified===true);
+      const confirmed=outcome.cleanup_complete===true&&(outcome.status==='SUCCEEDED'||outcome.effect_possible===false
+        ||verifiedNodeFailure);
+      if(unknown||outcome.effect_possible===true&&!confirmed){
+        if(!uncertainOperations.has(operationId))
+          uncertainOperations.set(operationId,{documentId,sequence:packageSequence++});
+      }else if(confirmed)uncertainOperations.delete(operationId);
+    }
+    return recorded;
+  } : recordExecution;
   const startup = catalogStartup(startupOptions);
   const probePreparedPage = async (binding, { signal } = {}) => {
     const response = await browser.callTool({ name: 'browser_run_code_unsafe',
@@ -244,6 +306,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         throw error;
       }
       lastSavedPackage=null;
+      ownedOpenedPackage=opened;
       reopenedSave=null;
       ownedUnsavedDraft=null;
       nativeStepDocument=reopenedNativeStepDocument;
@@ -280,7 +343,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             &&preparation.state?.status==='READY'&&preparation.state.operation_id===operationId?preparation.state:null;
         },
         getNodeContractPins: () => ({...pinned.pins, skillRevision:session.metadata.skillRevision, loginomProfile:session.metadata.targetIdentity ?? pinned.compatibility}),
-        artifactStore:session.artifactStore, allowCandidate: replay, onRecord:recordExecution, redactor,
+        artifactStore:session.artifactStore, allowCandidate: replay, onRecord:recordActionExecution, redactor,
         browserRecovery: config.browserRecovery === true && userProfile,
         ...(userProfile ? { probePreparedPage } : {}),
         ...(userProfile && config.storageDirectories && reauthenticateReload ? {
@@ -540,6 +603,9 @@ export async function createBridge(config, session, { browserTransport: managedB
               assertTarget: target => assertCatalogTarget(pinnedActions, target), record: recordExecution,
               save: () => session.save(catalog),
               });
+              if(normalCleanup&&state.status==='READY'&&preparationRequest.intent==='open_package'
+                &&state.created_draft===false&&state.package_ref?.persisted===true
+                &&state.package_ref.path===preparationRequest.package_path)ownedOpenedPackage=structuredClone(state);
               if(state.status==='READY'&&preparationRequest.intent==='new_draft'&&state.created_draft===true
                 &&state.package_ref?.persisted===false&&state.package_ref.path===null)
                 ownedUnsavedDraft={document_id:state.document_id,tab_tid:state.workflow_ref?.tab_tid,account:state.loginom_account};
@@ -784,7 +850,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             const operationId=saveRequest&&args.operation_id===undefined?randomUUID():args.operation_id;
             const newSave=saveRequest&&!saveAdmissions.has(operationId);
             const saveAdmission=newSave?{
-              sequence:saveSequence++,action_key:args.action_key,path:args.parameters?.path,
+              sequence:packageSequence++,action_key:args.action_key,path:args.parameters?.path,
               document_id:session.metadata.workspacePreparation?.state?.document_id}:null;
             const outcome = request.params.name === 'dock_workspace_observe' ? await actionRuntime.observe({ signal: extra.signal, scope: args.scope, cursor: args.cursor, rootRef: args.root_ref, observationId: args.observation_id, storageName: args.storage_name })
               : request.params.name === 'dock_operation_inspect' ? await actionRuntime.inspect({ operationId: args.operation_id, signal: extra.signal })
@@ -1029,7 +1095,6 @@ export async function createBridge(config, session, { browserTransport: managedB
             if(timeline)await recordExecution({phase:'native_connection_timeline',timeline});
           }catch{ /* Diagnostic availability cannot change shutdown. */ }
         }
-        const normalCleanup = config.closeSavedPackageOnShutdown === true;
         // MCP cancellation settles the caller before the admitted browser task.
         // Read its final receipt only after that task has left the shared gate.
         if (normalCleanup && session.metadata.workspaceReady !== true
@@ -1037,13 +1102,13 @@ export async function createBridge(config, session, { browserTransport: managedB
           await browserGate(async () => {});
         const prepared = session.metadata.workspacePreparation;
         const preparationRequest = prepared?.identity ? JSON.parse(prepared.identity) : null;
-        // A refusal in a fresh continuation has no Save receipt. Its confirmed
-        // Open can still identify the package; native cleanup must prove it clean
-        // and retain every account/node/tab guard before closing without Save.
+        // A verified workflow navigation can retain the original Open's
+        // package binding. Native cleanup still proves the exact node and tab.
         const openedPackage = normalCleanup && !lastSavedPackage && session.metadata.workspaceReady === true
-          && preparationRequest?.intent === 'open_package' && prepared.state?.status === 'READY'
-          && prepared.state.created_draft === false && prepared.state.package_ref?.persisted === true
-          && prepared.state.package_ref.path === preparationRequest.package_path ? prepared.state.package_ref.path : null;
+          && ownedOpenedPackage && prepared.state?.status === 'READY' && prepared.state.package_ref?.persisted === true
+          && ownedOpenedPackage.document_id===prepared.state.document_id && ownedOpenedPackage.loginom_account===prepared.state.loginom_account
+          && ownedOpenedPackage.workflow_ref?.tab_tid===prepared.state.workflow_ref?.tab_tid
+          && ownedOpenedPackage.package_ref.path===prepared.state.package_ref.path ? prepared.state.package_ref.path : null;
         const failedOpen = normalCleanup && !lastSavedPackage
           && preparationRequest?.intent === 'open_package' && prepared?.operation_id === preparationRequest.operation_id
           && prepared.state?.status === 'NOT_READY' && prepared.state.reason === 'PACKAGE_OPEN_REJECTED'
@@ -1085,22 +1150,30 @@ export async function createBridge(config, session, { browserTransport: managedB
           && cleanupState.package_ref.path === null;
         const packagePath = config.acceptanceCleanupPackage ?? (normalCleanup ? lastSavedPackage?.path ?? openedPackage ?? (failedOpen ? preparationRequest.package_path : null) : userProfile && savedPackages.size === 1 ? savedPackages.keys().next().value : null);
         const saveOperationId = normalCleanup ? lastSavedPackage?.operation_id : savedPackages.get(packagePath);
+        const checkCleanupAdmission = () => {
+          // Draining a cancelled worker does not resolve an unknown effect.
+          const unsettled = actionRuntime.hasUnsettledWork() || recovery.unsettled();
+          const documentId=cleanupState?.document_id;
+          const saveSequence=lastSavedPackage?.document_id===documentId?lastSavedPackage?.sequence??-1:-1;
+          const uncertain=[...uncertainOperations.values()].some(entry=>entry.documentId===documentId&&entry.sequence>saveSequence);
+          if (normalCleanup && (unsettled || uncertain)) return {status:'BLOCKED',reason:'AMBIGUOUS_OPERATION'};
+          actionRuntime.assertPreparationAllowed();
+          if (unsettled || clipboardUncertain || heldLeases.size > 0) throw Error('Unsettled work prevents package cleanup');
+        };
         let cleanup;
         if (packagePath || normalCleanup) {
           if (lifecycleCleanupFailed) cleanup = {status:'BLOCKED', reason:'CLEANUP_OR_OPERATION_UNCONFIRMED'};
           else if (!prepared?.attempted) cleanup = {status:'SKIPPED_UNPREPARED', session_id:session.metadata.sessionId};
           else {
             try {
-              // Draining a locally cancelled worker does not resolve an unknown
-              // effect. Keep every unsettled-work and native dirty-state guard.
-              actionRuntime.assertPreparationAllowed();
-              if (actionRuntime.hasUnsettledWork() || recovery.unsettled() || clipboardUncertain || heldLeases.size > 0) throw Error('Unsettled work prevents package cleanup');
-              if (session.metadata.workspaceReady !== true && !unsavedDraft && !failedOpen || !packagePath && !unsavedDraft || !saveOperationId && !openedPackage && !unsavedDraft && !failedOpen
+              const blocked = checkCleanupAdmission();
+              if (blocked) cleanup = blocked;
+              else if (session.metadata.workspaceReady !== true && !unsavedDraft && !failedOpen || !packagePath && !unsavedDraft || !saveOperationId && !openedPackage && !unsavedDraft && !failedOpen
                   || normalCleanup && lastSavedPackage && lastSavedPackage.document_id !== prepared.state?.document_id) {
                 cleanup = {status:'BLOCKED', reason:'CONFIRMED_SAVE_REQUIRED'};
               } else cleanup = await browserGate(async () => {
-                actionRuntime.assertPreparationAllowed();
-                if (actionRuntime.hasUnsettledWork() || recovery.unsettled() || clipboardUncertain || heldLeases.size > 0) throw Error('Unsettled work prevents package cleanup');
+                const blocked = checkCleanupAdmission();
+                if (blocked) return blocked;
                 if (failedOpen || failedDraft) {
                   const options = {sessionId:session.metadata.sessionId, operationId:preparationRequest.operation_id,
                     packagePath, ...(failedDraft ? {unsavedDraft:true} : {}),
@@ -1147,6 +1220,13 @@ export async function createBridge(config, session, { browserTransport: managedB
                   diagnosticReadOnly: !!openedPackage && cleanupState.package_ref.read_only === true,
                   loginomBuild:session.metadata.targetIdentity?.loginom_build ?? cleanupState.target?.loginom_build,
                 };
+                if(normalCleanup){
+                  const edited=(mutationOrder.get(cleanupState.document_id)??-1)>(lastSavedPackage?.sequence??-1);
+                  // A fresh draft is the baseline. An unexpected dirty read
+                  // after our Save still requires positive mutation evidence.
+                  cleanupOptions.cliDiscard=cleanupState.status!=='READY'||(!edited&&lastSavedPackage)?'require_clean':
+                    edited?'unsaved_mutations':'no_mutations';
+                }
                 const response = await browser.callTool({name:'browser_run_code_unsafe', arguments:{code:makePackageCleanupCode(cleanupOptions)}}, undefined, {timeout:30000});
                 return parsePackageCleanupResult(response, cleanupOptions);
               });
@@ -1155,6 +1235,8 @@ export async function createBridge(config, session, { browserTransport: managedB
           cleanup = {...cleanup, session_id:session.metadata.sessionId,
             save_operation_id:saveOperationId ?? null,
             ...(normalCleanup ? {package_path:packagePath ?? null, policy:unsavedDraft?'unsaved_draft':openedPackage||failedOpen?'opened_saved_package':'last_confirmed_own_save'} : {})};
+          if(normalCleanup&&cleanup.unsaved_mutations_discarded===true&&process.connected)
+            await new Promise(resolve=>process.send({event:'package_unsaved_mutations_discarded'},resolve));
           try {
             await writeFile(join(session.directory,normalCleanup?'saved-package-cleanup.json':'package-cleanup.json'), JSON.stringify(cleanup,null,2)+'\n', {mode:0o600});
             await recordExecution({event:normalCleanup?'managed_saved_package_cleanup':config.acceptanceCleanupPackage?'isolated_package_cleanup':'saved_package_cleanup', cleanup});
