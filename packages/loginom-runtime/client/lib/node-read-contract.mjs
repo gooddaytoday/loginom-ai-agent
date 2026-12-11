@@ -4,13 +4,12 @@ import {retainCrossTableReadPolicy} from './crosstable-schema.mjs';
 export const NODE_READ_MODE='read_existing_output';
 const need=(ok,message)=>{if(!ok)throw Error(message);};
 
-const scenarioReservedNames=new Set(['sessionguid','username','requestid','productversion','productedition']);
 export function scenarioVariableReadPlan(port,names){
  const ports=port===0?[4,3]:[3,4].includes(port)?[port]:null;
  if(!ports||!Array.isArray(names)||names.length<1||names.length>16
   ||!names.every(name=>typeof name==='string'&&/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(name)))return null;
  const keys=names.map(name=>name.toLowerCase());
- if(new Set(keys).size!==keys.length||keys.some(key=>scenarioReservedNames.has(key)))return null;
+ if(new Set(keys).size!==keys.length)return null;
  return {ports,names:keys};
 }
 

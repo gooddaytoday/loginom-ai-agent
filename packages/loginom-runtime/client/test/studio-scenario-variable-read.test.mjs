@@ -49,13 +49,25 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
  assert.equal((await run(4,['AreaTag'])).status,'NOT_APPLIED');
  const readAudit=()=>page.evaluate(()=>globalThis.audit);
  const beforeRefusals=await readAudit();
- for(const [port,names] of [[0,undefined],[1,undefined],[2,undefined],[1,['FixtureEnv']],[2,['SessionGuid']],
-  [0,['SessionGuid']],[0,['ProductEdition']],[0,['UserName']]]){
+ for(const [port,names] of [[0,undefined],[1,undefined],[2,undefined],[1,['USERNAME']],[2,['SessionGuid']]]){
   const outcome=await run(port,names);
   assert.equal(outcome.status,'NOT_APPLIED',JSON.stringify(outcome));
+  assert.equal(outcome.error.code,'SCENARIO_VARIABLE_SCOPE_REFUSED');
   assert.deepEqual(outcome.output,{});
  }
  assert.deepEqual(await readAudit(),beforeRefusals);
+ for(const [port,previews] of [[0,[4,3]],[3,[3]],[4,[4]]]){
+  for(const name of ['USERNAME','SessionGuid','PATH']){
+   const before=await readAudit();
+   const outcome=await run(port,[name]);
+   assert.equal(outcome.status,'NOT_APPLIED',JSON.stringify(outcome));
+   assert.equal(outcome.error.code,'SCENARIO_VARIABLE_UNAVAILABLE');
+   assert.deepEqual(outcome.output,{});
+   const after=await readAudit();
+   assert.deepEqual(after.previews.slice(before.previews.length),previews);
+   assert.deepEqual(after.valueReads,before.valueReads);
+  }
+ }
  for(const names of [['AreaTag','FixtureEnv'],['FixtureEnv']]){
   const outcome=await run(0,names);
   assert.equal(outcome.status,'NOT_APPLIED',JSON.stringify(outcome));
@@ -76,13 +88,27 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
  assert.equal(oversized.error.code,'SCENARIO_VARIABLE_BYTE_LIMIT');
  assert.deepEqual(oversized.output,{});
  await page.evaluate(fixture,{ref,stalePreview:true});
- const stale=await run(3,['FixtureEnv']);
+ const stale=await run(3,['USERNAME']);
  assert.equal(stale.status,'NOT_APPLIED');
  assert.deepEqual(stale.output,{});
  assert.doesNotMatch(JSON.stringify({journal,receipts}),/FIXTURE_ENV_VALUE|FIXTURE_SESSION_VALUE/);
+
+ for(const [port,source,value,previews] of [
+  [4,4,'local-user',[4]], [3,3,'package-user',[3]],
+  [0,4,'local-user',[4]], [0,3,'package-user',[4,3]],
+ ])await t.test(`port ${port} reads user-defined USERNAME from port ${source}`,async()=>{
+  await page.evaluate(fixture,{ref,second:port===0&&source===3,shadowed:true});
+  const [variable]=await read(port,['USERNAME']);
+  assert.equal(variable.name,'USERNAME');
+  assert.equal(variable.source_port,source);
+  assert.equal(variable.cell.value,value);
+  const audit=await readAudit();
+  assert.deepEqual(audit.previews,previews);
+  assert.equal(audit.openPreviews,0);
+ });
 });
 
-function fixture({ref,second=false,oversized=false,stalePreview=false}){
+function fixture({ref,second=false,oversized=false,stalePreview=false,shadowed=false}){
  document.body.replaceChildren();
  const make=(tid,parent=document.body,tag='div')=>{
   const el=document.createElement(tag);el.dataset.tid=tid;el.id=tid;parent.append(el);return el;
@@ -97,11 +123,15 @@ function fixture({ref,second=false,oversized=false,stalePreview=false}){
  for(const key of ['btnSave','btnSaveAs'])make(key,document.body,'button').onclick=()=>audit.saves++;
  const records=[
   [['FixtureEnv','FIXTURE_ENV_VALUE'],['SessionGuid','FIXTURE_SESSION_VALUE']],
-  [['FixtureEnv','FIXTURE_ENV_VALUE']],
+  [['FixtureEnv','FIXTURE_ENV_VALUE'],['USERNAME','FIXTURE_ENV_VALUE'],['PATH','FIXTURE_ENV_VALUE']],
   [['SessionGuid','FIXTURE_SESSION_VALUE']],
   [['PackageName','Example'],['AreaTag',oversized?String.fromCharCode(92).repeat(7650):'pkg'],['Unrequested','UNREQUESTED_VALUE'],['Nullable','fallback']],
   second?[]:[['AreaTag','local'],['Nullable',null]],
  ];
+ if(shadowed){
+  records[3].push(['USERNAME','package-user']);
+  if(!second)records[4].push(['USERNAME','local-user']);
+ }
  const cells=new Map([[node.FCell,body]]),ports=records.map((_,i)=>{
   const el=make(nodeTid+';Output_Var-'+i,graph);
   el.style='position:absolute;left:'+(100+36*i)+'px;top:150px;width:24px;height:20px';
