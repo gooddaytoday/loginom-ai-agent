@@ -2,6 +2,16 @@ import {nodeOutputPortSchema,replacedLinksSchema} from './node-result-schema.mjs
 import {budgetUserPreview,previewWireSize,USER_PREVIEW_WIRE_BUDGET} from './user-preview-budget.mjs';
 import {calculatorPrecisionWarnings} from './calculator-precision-warning.mjs';
 const pick = (value, keys) => Object.fromEntries(keys.filter(key => value?.[key] !== undefined).map(key => [key, value[key]]));
+// The decoded value already carries the exact string in public variable results.
+const publicVariableCell = cell => cell.native?.encoding==='utf8'
+  ? {...cell,native:pick(cell.native,['tag','encoding'])}:cell;
+function publicNodeConfiguration(configuration) {
+  const readback=configuration?.readback;
+  if(readback?.kind!=='user_variables'||!Array.isArray(readback.variables))return configuration;
+  const variables=readback.variables.map(variable=>({...variable,cell:publicVariableCell(variable.cell)}));
+  return {...configuration,readback:{...readback,variables}};
+}
+
 export const userResultSchema = {
   type: 'object', required: ['result_version', 'operation_id'], additionalProperties: false,
   properties: {
@@ -69,8 +79,7 @@ export function compactNodeResult(result,{wireSize=previewWireSize}={}) {
     output.variable_ports=data.variable_ports.map(port=>({...pick(port,['port','kind','port_guid','fresh','source','native_source','read_id','execution_id','complete','count','completeness','package_modified']),
       variables:port.variables.map(variable=>{
         const cell=pick(variable.cell,['type','cell_type','value','decimal','representation','precision','is_null','non_finite','timezone','native']);
-        if(cell.native?.encoding==='utf8')cell.native=pick(cell.native,['tag','encoding']);
-        return {...pick(variable,['id','index','name','label','type']),cell};
+        return {...pick(variable,['id','index','name','label','type']),cell:publicVariableCell(cell)};
       })}));
   }
   if (data?.ports) output.ports = data.ports.map(port => {
@@ -115,7 +124,8 @@ export function compactNodeResult(result,{wireSize=previewWireSize}={}) {
     result_version: 'user-v1', ...pick(result, ['operation_id', 'attempt', 'state', 'cancel_requested', 'server_stop_requested']),
     ...(result.progress&&(result.state === 'running'||result.outcome==null) ? { progress: result.progress } : {}),
     ...pick(outcome, ['status', 'action_key', 'phase', 'effect_possible', 'cleanup_complete']),
-    ...pick(node, ['node', 'execution', 'package_saved', 'configuration', 'browser_recovery', 'replaced_links']), output,
+    ...pick(node, ['node', 'execution', 'package_saved', 'browser_recovery', 'replaced_links']),
+    ...(node?.configuration!==undefined?{configuration:publicNodeConfiguration(node.configuration)}:{}),output,
     error: result.error ?? outcome?.error ?? null,
     limitations,
     ...(next?{next_step:next}:{}),
@@ -167,6 +177,9 @@ export function compactActionResult(result,{wireSize=previewWireSize}={}) {
   // could not be delivered. Preserve every effect/phase/configuration receipt.
   const node=copy.action_key==='operation.inspect'&&copy.output?.outcome?.action_key==='node.apply'
     ?copy.output.outcome.output:null;
+  if(node?.configuration)node.configuration=publicNodeConfiguration(node.configuration);
+  for(const port of node?.output?.variable_ports??[])
+    for(const variable of port.variables)variable.cell=publicVariableCell(variable.cell);
   if(node?.output?.ports&&wireSize({...copy,result_version:'user-v1'})>USER_PREVIEW_WIRE_BUDGET){
     const preview={output:node.output,limitations:node.warnings??[]};
     node.warnings=preview.limitations;

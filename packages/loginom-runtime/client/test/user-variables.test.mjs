@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import {applyNode,validateNodeApplyRequest} from '../lib/node-apply.mjs';
 import {createUserVariablesNodeSupport,validateUserVariablesParameters,readUserVariablesSnapshot,makeUserVariablesSnapshotCode,makeUserVariablesConfigureCode} from '../lib/crosstable-variables.mjs';
 import {nodeReadHandler,NODE_READ_MODE} from '../lib/node-read-contract.mjs';
+import {nodeResultReply} from '../lib/node-result-reply.mjs';
+import {compactActionResult} from '../lib/user-results.mjs';
+import {actionReply} from '../lib/bridge.mjs';
+import {boundedUserToolReply} from '../lib/user-response-budget.mjs';
 
 const node={document_id:'doc',workflow_id:'wf',node_id:'user'};
 const binding={document_id:'doc',workflow_ref:{workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'MF;TF-1;cnrNaviMode;b.s_Сервер',label:''}]},node};
@@ -58,6 +62,53 @@ test('builtin lifecycle never executes; clean and dirty snapshots bypass values 
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));assert.deepEqual(result.execution,{status:'not_requested',execution_id:null});
   assert.deepEqual(calls,snapshot?['read']:['configure']);
  }
+});
+test('a port 4 Done edit delivers its unchanged 8,000-character Variant neighbor within the MCP budget',async t=>{
+ const r=request(),operation={id:r.operation_id};
+ const value='abCD012?'.repeat(1000),utf8_hex=Buffer.from(value,'utf8').toString('hex');
+ const cell={type:'variant',cell_type:'string',is_null:false,value,precision:'exact_native',representation:'native_string',
+  native:{tag:8,encoding:'utf8',utf8_hex}};
+ const variables=[{id:0,index:0,name:'limit',label:'Limit',type:'integer',cell:{type:'integer',is_null:false,value:'3',precision:'exact'}},
+  {id:1,index:1,name:'LongText',label:'Long text',type:'variant',cell}];
+ const verified=value=>({verified:true,cleanup_complete:true,effect_possible:false,...value});
+ const drivers={verifySource:async()=>verified({}),prepareTarget:async()=>verified({node}),mapPorts:async()=>verified({}),openWizard:async()=>verified({}),
+  configureValues:async parameters=>{
+   assert.deepEqual(parameters.variables,[{name:'limit',type:'integer',value:3}]);
+   return verified({effect_possible:true,independent_readback:true,variables,changed:['limit']});
+  },
+  finish:async mode=>{
+   assert.equal(mode,'done');
+   return verified({mode,execution_id:null,execution_started:false,settings_applied:true,draft_discarded:false});
+  }};
+ const local=await applyNode({request:r,operation,handlers:support.nodeApplyHandlers,drivers,record:async event=>event});
+ assert.equal(local.status,'SUCCEEDED',JSON.stringify(local.error));
+ assert.equal(local.package_saved,false);
+ const outcome={operation_id:r.operation_id,status:local.status,action_key:'node.apply',phase:'node_ready',
+  cleanup_complete:local.cleanup_complete,effect_possible:local.effect_possible,output:local};
+ const job={operation_id:r.operation_id,state:'settled',outcome};
+ const wireSize=reply=>Buffer.byteLength(JSON.stringify(reply),'utf8');
+ const check=(reply,readOutcome,subtest)=>{
+  const delivered=JSON.parse(reply.content[0].text);
+  assert.equal(delivered.error?.code,undefined);
+  assert.ok(!JSON.stringify(reply).includes('"utf8_hex"'),'Public reply includes native string hex');
+  const {status,configuration}=readOutcome(delivered);
+  assert.equal(status,'SUCCEEDED');
+  assert.deepEqual(configuration.readback.changed,['limit']);
+  assert.equal(configuration.readback.variables[0].cell.value,'3');
+  assert.deepEqual(configuration.readback.variables[1].cell,{...cell,native:{tag:8,encoding:'utf8'}});
+  assert.ok(wireSize(reply)<46_000);
+  assert.equal(local.configuration.readback.variables[1].cell.native.utf8_hex,utf8_hex);
+  subtest.diagnostic(`Serialized MCP reply: ${wireSize(reply)} bytes`);
+ };
+ await t.test('dock_node_wait',subtest=>{
+  check(nodeResultReply(job,{userProfile:true,tool:'dock_node_wait'}),value=>value,subtest);
+ });
+ await t.test('dock_operation_inspect',subtest=>{
+  const inspection={operation_id:r.operation_id,status:'SUCCEEDED',action_key:'operation.inspect',output:{state:'resolved',outcome}};
+  const wireReply=result=>actionReply(result,{userProfile:true});
+  const compact=compactActionResult(inspection,{wireSize:result=>wireSize(wireReply(result))});
+  check(boundedUserToolReply(wireReply(compact)),value=>value.output.outcome.output,subtest);
+ });
 });
 test('read-only builtin snapshot cancels without editing and requires unchanged package modification state',async()=>{
  for(const [before,after] of [[false,false],[true,true],[false,true],[true,false]]){
