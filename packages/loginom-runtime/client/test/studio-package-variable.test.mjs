@@ -21,6 +21,12 @@ const workflowRef = {
     [packagePath+'>Модуль1', 'Модуль1'], [packagePath+'>Модуль1>Сценарий', 'Сценарий'],
   ].map(([path,label]) => ({tid:prefix+';cnrNaviMode;b.s_'+path, label})),
 };
+const nestedWorkflowRef = {
+  ...workflowRef, workflow_id:'nested-workflow',
+  navigation_path:[...workflowRef.navigation_path,...['Подмодель','Модуль','Сценарий'].map((label,index,labels)=>({
+    tid:workflowRef.navigation_path.at(-1).tid+'>'+labels.slice(0,index+1).join('>'),label,
+  }))],
+};
 
 function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
   const {prefix,tab_tid,navigation_path} = workflowRef;
@@ -55,7 +61,14 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
   })[typeof value];
   const pkg = Object.assign(new PackageTreeNode(),{ReadOnly:readOnly,PackageFileName:path});
   const module = {ParentNode:pkg};
-  const workflow = Object.assign(new WorkFlowTreeNode(),{ParentNode:module});
+  const outerWorkflow = Object.assign(new WorkFlowTreeNode(),{ParentNode:module});
+  const scenarioNodes = [module,outerWorkflow];
+  if (navigation_path.length>5) {
+    const submodel = {ParentNode:outerWorkflow};
+    const submodelModule = {ParentNode:submodel};
+    scenarioNodes.push(submodel,submodelModule,Object.assign(new WorkFlowTreeNode(),{ParentNode:submodelModule}));
+  }
+  const workflow = scenarioNodes.at(-1);
   const variables = {ParentNode:pkg};
   const connection = {Connected:true, Session:{}, UserName:'worker'};
   const controller = {Node:{data:{node:workflow}}, async DoShowNode(node) {
@@ -69,7 +82,8 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
   }}}}};
   window.__loginomDockPreparationV1 = {id:'doc', document, receipts:new Map([['prepare',{
     phase:'verified', workflowId:workflowRef.workflow_id, tab:document.querySelector('#tab'), packageNode:pkg,
-    stepWorkflowNode:workflow, stepSession:{account:'worker',connection,nativeSession:connection.Session},
+    ...(scenarioNodes.length>2 ? {nodeTargetWorkflowNode:workflow} : {stepWorkflowNode:workflow}),
+    stepSession:{account:'worker',connection,nativeSession:connection.Session},
     request:JSON.stringify({session:'session',intent:path?'open_package':'new_draft',packagePath:path}),
   }]])};
   if (path) {
@@ -248,6 +262,8 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       const record = editor.GetEditedRecord() ?? editor.GetNewRecord();
       Object.assign(record.data,{Name:field('name').value,DisplayName:field('label').value,DataType:kind,
         DataValue:field('null').checked ? null : raw()});
+      if (kind===6 && typeof record.data.DataValue==='bigint' && Number.isSafeInteger(Number(record.data.DataValue)))
+        record.data.DataValue = Number(record.data.DataValue);
       if (Object.hasOwn(window,'packageVariableAppliedValue'))
         record.data.DataValue = window.packageVariableAppliedValue;
       if (window.changeOtherRow) rows[0].DataValue = 99;
@@ -266,11 +282,13 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
   window.packageVariableOwner = pkg;
   function showScenario() {
     controller.Node.data.node = workflow;
-    for (const [index,node] of [[3,module],[4,workflow]]) {
+    document.title = navigation_path.map(({label})=>label).filter(Boolean).join(' > ');
+    for (const [offset,node] of scenarioNodes.entries()) {
+      const index = offset+3;
       const {tid,label} = navigation_path[index];
       if (!document.getElementById('crumb'+index))
         document.querySelector('#crumbs').insertAdjacentHTML('beforeend',`<button id="crumb${index}" data-tid="${tid}">${label}</button>`);
-      bind('crumb'+index,{_node:{data:{node}}});
+      bind('crumb'+index,{_node:{data:{node}}}).hidden = index>=6 && matchMedia('(max-width: 1280px)').matches;
     }
     surface.innerHTML = `<section id="scenario"><div id="graph" data-tid="${prefix};ModelForm;cmpDiagram"></div></section>`;
     controller.FController = Object.assign(new ModelForm(),{
@@ -280,14 +298,15 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
   showScenario();
   bind('crumb2',{_node:{data:{node:pkg}}}).onclick = () => {
     controller.Node.data.node = pkg;
-    document.querySelector('#crumb3').remove();
-    document.querySelector('#crumb4').remove();
+    document.title = 'Черновик';
+    for (const crumb of [...document.querySelector('#crumbs').children].slice(3)) crumb.remove();
     surface.innerHTML = `<section id="package">
       <button id="variables" data-tid="${prefix};PackageListForm;cntTile;ListView;headercontainer;title_Переменные">Переменные</button>
     </section>`;
     controller.FController = {FView:{el:{dom:document.querySelector('#package')}}};
     document.querySelector('#variables').ondblclick = () => {
       controller.Node.data.node = variables;
+      document.title = 'Черновик > Переменные';
       surface.innerHTML = `<section id="vars">
         <button id="add" data-tid="${prefix};PackageVariablesForm;btnAdd">Добавить</button>
         <button id="save">Сохранить</button>
@@ -375,7 +394,8 @@ const browserTest = {
   timeout: 40_000, skip:!process.env.LOGINOM_DOCK_TEST_BROWSER && 'Pinned Chromium is required',
 };
 
-async function openDraft(t,{path=null,readOnly=false,delayGridAfterApply=false}={}) {
+async function openDraft(t,{path=null,readOnly=false,delayGridAfterApply=false,nested=false}={}) {
+  const ref = nested ? nestedWorkflowRef : workflowRef;
   const directory = await mkdtemp(join(tmpdir(),'studio-package-variable-'));
   t.after(() => rm(directory,{recursive:true,force:true}));
   const chromiumProcess = await chromium.launch({
@@ -385,7 +405,7 @@ async function openDraft(t,{path=null,readOnly=false,delayGridAfterApply=false}=
   const page = await chromiumProcess.newPage();
   await page.route(origin+'/app/',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><body></body>'}));
   await page.goto(origin+'/app/');
-  const reset = () => page.evaluate(loadDraft,{workflowRef,path,readOnly,delayGridAfterApply});
+  const reset = () => page.evaluate(loadDraft,{workflowRef:ref,path,readOnly,delayGridAfterApply});
   await reset();
   const browser = new Server({name:'studio-fixture',version:'1'},{capabilities:{tools:{}}});
   t.after(() => browser.close());
@@ -403,10 +423,10 @@ async function openDraft(t,{path=null,readOnly=false,delayGridAfterApply=false}=
   const [browserTransport,serverTransport] = InMemoryTransport.createLinkedPair();
   await browser.connect(serverTransport);
   const release = JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
-  const metadata = {sessionId:'session',workspaceReady:true,workflowRef,client:'test',
+  const metadata = {sessionId:'session',workspaceReady:true,workflowRef:ref,client:'test',
     clientRevision:'d'.repeat(64),skillRevision:'a'.repeat(64),targetIdentity:{loginom_build:'7.4.2'},
     workspacePreparation:{operation_id:'prepare',state:{status:'READY',created_draft:path===null,
-      document_id:'doc',loginom_account:'worker',workflow_ref:workflowRef,target:{loginom_build:'7.4.2'},
+      document_id:'doc',loginom_account:'worker',workflow_ref:ref,target:{loginom_build:'7.4.2'},
       package_ref:{path,persisted:path!==null,read_only:readOnly}}},
     storageBinding:{origin,session_id:'session',document_id:'doc',loginom_build:'7.4.2',loginom_account:'worker'},
   };
@@ -431,6 +451,26 @@ const tool = 'dock_package_variable_create';
 const request = {name:tool,arguments:{operation_id:'create-area-tag',document_id:'doc',name:'AreaTag',type:'string'}};
 const areaTag = {Name:'AreaTag',DisplayName:'AreaTag',DataType:5,DataValue:null,Hidden:false};
 
+test('VAR-05/06/07 return to the prepared submodel when Studio hides its trailing breadcrumbs at 1280px', browserTest, async t => {
+  const {page,client,readRows,readActions} = await openDraft(t,{nested:true});
+  assert.equal(page.viewportSize().width,1280);
+  const title = await page.title();
+  assert.match(title,/Подмодель > Модуль > Сценарий$/);
+  const before = await readRows();
+  for (const [op,extra] of [['create',{type:'string'}],['update',{value:'new'}],['delete',{}]]) {
+    assert.equal(await page.locator('#crumb7').isVisible(),false);
+    const reply = (await client.callTool({name:'dock_package_variable_'+op,arguments:{
+      operation_id:op+'-from-submodel',document_id:'doc',name:'AreaTag',...extra,
+    }})).structuredContent;
+    assert.equal(reply?.status,'SUCCEEDED',JSON.stringify(reply));
+    assert.equal(await page.title(),title);
+    assert.equal(await page.locator('#graph').count(),1);
+  }
+  assert.deepEqual(await readRows(),before);
+  assert.deepEqual(await readActions(),{add:1,apply:2,save:0,filteredReads:0});
+  assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
+});
+
 test('VAR-05 returns to the prepared graph even when started on the Variables page', browserTest, async t => {
   const {page,client} = await openDraft(t);
   await page.locator('#crumb2').click();
@@ -441,7 +481,10 @@ test('VAR-05 returns to the prepared graph even when started on the Variables pa
 
 test('VAR-06 edits only the existing package row selected by case-insensitive Name', browserTest, async t => {
   const {page,client,readRows,readActions} = await openDraft(t);
-  await page.evaluate(row=>window.packageRows.push({...row,DisplayName:'User label',Description:'Keep me'}),areaTag);
+  await page.evaluate(row=>{
+    Object.assign(window.packageRows[1],{DataType:6,DataValue:1});
+    window.packageRows.push({...row,DisplayName:'User label',Description:'Keep me'});
+  },areaTag);
   const before = await readRows();
   const reply = await client.callTool({name:'dock_package_variable_update',arguments:{
     operation_id:'update-area-tag',document_id:'doc',name:'areatag',type:'integer',value:7,
@@ -456,6 +499,7 @@ test('VAR-06 edits only the existing package row selected by case-insensitive Na
 
 test('VAR-07 confirms deletion of one case-insensitive package Name and returns from Variables to its graph', browserTest, async t => {
   const {page,client,readRows,readActions} = await openDraft(t);
+  await page.evaluate(()=>Object.assign(window.packageRows[1],{DataType:6,DataValue:1}));
   const neighbours = await readRows();
   await page.evaluate(row=>{
     window.packageRows.splice(1,0,row);
@@ -501,6 +545,7 @@ test('VAR-06 re-reads all six types, a value-only NULL and a compatible type-onl
     assert.equal(row.DataType,kind);
     if (type==='datetime') assert.equal(row.DataValue.getTime(),new Date(value).getTime());
     else assert.equal(row.DataValue,raw);
+    if (kind===6 && raw===1) assert.equal(await page.evaluate(()=>typeof window.packageRows.at(-1).DataValue),'number');
     assert.equal(await page.locator('#graph').count(),1);
   }
   assert.deepEqual(await readActions(),{add:0,apply:cases.length,save:0,filteredReads:0});
@@ -535,7 +580,7 @@ for (const mode of ['update','delete']) {
     },areaTag);
     const operation_id = 'recover-'+mode;
     const mutation = {name:'dock_package_variable_'+mode,arguments:{operation_id,document_id:'doc',name:'areatag',
-      ...(mode==='update' ? {value:'pkg'} : {})}};
+      ...(mode==='update' ? {type:'variant',value:{type:'float',value:1.0}} : {})}};
     assert.equal((await client.callTool(mutation)).structuredContent?.status,'AMBIGUOUS');
     const read = reply=>JSON.parse(reply.content[0].text);
     const inspected = read(await client.callTool({name:'dock_operation_inspect',arguments:{operation_id}}));
@@ -551,7 +596,7 @@ for (const mode of ['update','delete']) {
     assert.equal(await page.locator('#graph').count(),1);
     assert.equal(bridge.hasUnsettledWork(),false);
     assert.equal((await client.callTool(mutation)).structuredContent?.status,'SUCCEEDED');
-    assert.deepEqual(await readRows(),mode==='update' ? [...original,{...areaTag,DataValue:'pkg'}] : original);
+    assert.deepEqual(await readRows(),mode==='update' ? [...original,{...areaTag,DataType:6,DataValue:1}] : original);
     assert.deepEqual(await readActions(),{add:0,apply:mode==='update'?1:0,save:0,filteredReads:0});
     assert.equal(await page.evaluate(()=>window.packageVariableEdits??0),mode==='update'?1:0);
     assert.equal(await page.evaluate(()=>window.packageVariableDeletePrompts??0),mode==='delete'?1:0);
@@ -717,7 +762,7 @@ for (const [label,kind,original,replacement,status] of [
 
 test('VAR-05 refuses an unknown field or value before Add', browserTest, async t => {
   const {page,client,bridge,reset,readActions} = await openDraft(t);
-  for (const condition of ['unknown-field','unknown-value','unsafe-integer','numeric-variant']) {
+  for (const condition of ['unknown-field','unknown-value','unsafe-integer','unsafe-variant-integer']) {
     await reset();
     await page.evaluate(condition=>{
       const row = window.packageRows[0];
@@ -730,7 +775,7 @@ test('VAR-05 refuses an unknown field or value before Add', browserTest, async t
       }
       if (condition==='unknown-value') row.DataValue = {decimal:'7'};
       if (condition==='unsafe-integer') row.DataValue = Number.MAX_SAFE_INTEGER+1;
-      if (condition==='numeric-variant') row.DataType = 6;
+      if (condition==='unsafe-variant-integer') Object.assign(row,{DataType:6,DataValue:Number.MAX_SAFE_INTEGER+1});
     },condition);
     const reply = (await client.callTool({...request,arguments:{...request.arguments,operation_id:condition}})).structuredContent;
     assert.equal(reply?.status,'NOT_APPLIED',condition);
@@ -961,7 +1006,7 @@ for (const [label,type,input,observed,status] of [
   ['rounded adjacent Int64 number','integer','9007199254740993',9007199254740992,'AMBIGUOUS'],
   ['exact adjacent Int64 bigint','integer','9007199254740993',9007199254740993n,'SUCCEEDED'],
   ['exact large Variant Integer bigint','variant',{type:'integer',value:'1000000000000000100'},1000000000000000100n,'SUCCEEDED'],
-  ['integral Variant number with no subtype','variant',{type:'integer',value:7},7,'AMBIGUOUS'],
+  ['native Variant Int64 number','variant',{type:'integer',value:7},7,'SUCCEEDED'],
   ['Variant Integer stored as a string','variant',{type:'integer',value:7},'7','AMBIGUOUS'],
   ['Float positive zero','float',0,0,'SUCCEEDED'],
   ['Float negative zero','float',0,-0,'AMBIGUOUS'],

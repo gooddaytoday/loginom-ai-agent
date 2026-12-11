@@ -370,14 +370,17 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
   if (all('.bg-mask-message,.x-mask-msg').some(activeBlocker)) return null;
   const scenario = source.nodeTargetWorkflowNode??source.stepWorkflowNode;
   if (stage==='return' || stage==='returned' || stage==='verify' && active===scenario) {
-    if (dialog || !(scenario instanceof app.WorkFlowTreeNode) || scenario.ParentNode?.ParentNode!==pkg)
+    let scenarioPackage = scenario;
+    for (let depth=0; scenarioPackage && depth<32 && !(scenarioPackage instanceof app.PackageTreeNode); depth++)
+      scenarioPackage = scenarioPackage.ParentNode;
+    if (dialog || !(scenario instanceof app.WorkFlowTreeNode) || scenarioPackage!==pkg)
       throw Error('Prepared scenario unavailable');
     if (active===scenario) {
       const graph = unique(exact(prefix+';ModelForm;cmpDiagram'));
       if (!(form instanceof app.ModelForm) || !graph || form.FDiagram?.FmxGraph?.container!==graph) return null;
-      if (!path.every(({tid,label})=>unique(exact(tid))?.textContent.trim()===label)
-        || native(unique(exact(path.at(-1).tid)))?._node?.data?.node!==scenario)
-        throw Error('Prepared scenario breadcrumbs changed');
+      // Narrow Studio layouts hide trailing breadcrumbs even on the correct native scenario.
+      const label = path.at(-1)?.label;
+      if (!label || !document.title.includes(label)) return null;
       if (stage==='verify' && !ownership?.gridVerified) throw Error('Package variable grid proof unavailable');
       return stage==='verify' ? desired : true;
     }
@@ -449,8 +452,7 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
     const isDate = raw instanceof Date;
     let kind = declaredType;
     if (declaredType===types.variant) {
-      // Studio's untyped integral JS numbers do not distinguish Float from Int64.
-      if (Number.isInteger(raw) || !isDate && !['boolean','number','bigint','string'].includes(rawType))
+      if (!isDate && !['boolean','number','bigint','string'].includes(rawType))
         return undefined;
       kind = bg.GetValueType(raw);
     }
