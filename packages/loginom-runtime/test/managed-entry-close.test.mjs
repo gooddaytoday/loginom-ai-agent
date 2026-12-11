@@ -7,7 +7,8 @@ import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node
 import { dirname, join } from "node:path"
 import { tmpdir } from "node:os"
 
-for (const heldSocket of [true, false]) test(`checked managed close ${heldSocket ? "falls back for a foreign socket" : "exits naturally without fallback"}`, async (t) => {
+for (const scenario of ["foreign socket", "natural exit", "interactive retry", "unprepared sibling"]) test(`checked managed close: ${scenario}`, async (t) => {
+  const heldSocket = scenario === "foreign socket"
   const directory = await mkdtemp(join(tmpdir(), "managed-exit-fallback-"))
   // Entry, input validation and resource closure remain byte-identical. Only
   // external browser/MCP boundaries are fixtures, as in managed-work-entry.
@@ -27,11 +28,24 @@ for (const heldSocket of [true, false]) test(`checked managed close ${heldSocket
     "client/lib/execution-journal.mjs": "export const createExecutionJournal=()=>async()=>{}",
     "client/lib/catalog.mjs": "export const startupDiagnostic=()=>undefined",
     "client/lib/artifacts.mjs": "export const admitStartupArtifacts=async()=>[]; export const artifactFailure=()=>undefined",
-    "client/lib/bridge.mjs": `export async function createBridge(){return {
-      server:{connect:async()=>{}},close:async()=>({browser_transport_closed:true,
-      browser_process_terminated:true,clipboard_leases_retained:0})}}`,
+    "client/lib/bridge.mjs": `import { existsSync } from 'node:fs';
+    export async function createBridge(){
+      return {server:{connect:async()=>{}},close:async({prepareOnly=false,checkOnly=false}={})=>{
+        if(prepareOnly){
+          if(${JSON.stringify(scenario === "unprepared sibling")}){
+            return {package_cleanup:{status:'SKIPPED_UNPREPARED',session_id:'fixture'}};
+          }
+          const dirty=!existsSync(new URL('../../saved',import.meta.url));
+          const package_cleanup=dirty?{status:'BLOCKED',reason:'UNSAVED_CHANGES',package_closed:false,logged_out:false}:
+            checkOnly?{status:'READY',package_closed:false,logged_out:false,unsaved_changes_discarded:false}:
+            {status:'SUCCEEDED',package_closed:true,logged_out:true,unsaved_changes_discarded:false};
+          return {package_cleanup};
+        }
+        return {browser_transport_closed:true,browser_process_terminated:true,clipboard_leases_retained:0};
+      }};
+    }`,
     "client/node_modules/@modelcontextprotocol/sdk/package.json": '{"type":"commonjs"}',
-    "client/node_modules/@modelcontextprotocol/sdk/client/index.js": "exports.Client=class {async connect(){} async close(){}}",
+    "client/node_modules/@modelcontextprotocol/sdk/client/index.js": "exports.Client=class {async connect(){} async listTools(){return {tools:[]}} async close(){}}",
     "client/node_modules/@modelcontextprotocol/sdk/inMemory.js": "exports.InMemoryTransport={createLinkedPair:()=>[{},{}]}",
     "client/node_modules/@playwright/mcp/package.json": '{"type":"commonjs","main":"index.js"}',
     "client/node_modules/@playwright/mcp/index.js": "exports.createConnection=async()=>({connect:async()=>{},close:async()=>{}})",
@@ -59,6 +73,46 @@ for (const heldSocket of [true, false]) test(`checked managed close ${heldSocket
     stateDir: join(directory, "state"), resources: directory, endpoint: "http://example.test",
     connection: { url: "http://example.test", username: "fixture", password: "", apiKey: "fixture" } } })
   assert.equal((await ready)[0].result?.ready, true)
+  if (scenario === "unprepared sibling") {
+    const request = async (id, operation) => {
+      const reply = once(child, "message", { signal: AbortSignal.timeout(5000) })
+      child.send({ id, operation })
+      return (await reply)[0]
+    }
+    assert.deepEqual(await request("prep-unprepared", "prepareExit"), {
+      id: "prep-unprepared", result: { ready: true, closed: false },
+    })
+    assert.deepEqual(await request("still-usable", "list"), {
+      id: "still-usable", result: { tools: [], prepared: false },
+    })
+  }
+  if (scenario === "interactive retry") {
+    const request = async (id, operation) => {
+      const reply = once(child, "message", { signal: AbortSignal.timeout(5000) })
+      child.send({ id, operation })
+      return (await reply)[0]
+    }
+    assert.deepEqual(await request("check-dirty", "checkExit"), {
+      id: "check-dirty", result: { ready: false, reason: "UNSAVED_CHANGES" },
+    })
+    assert.deepEqual(await request("refused", "prepareExit"), {
+      id: "refused", result: { ready: false, reason: "UNSAVED_CHANGES" },
+    })
+    assert.equal(child.connected, true)
+    assert.equal(child.exitCode, null)
+    assert.deepEqual(await request("another-operation", "list"), {
+      id: "another-operation", result: { tools: [], prepared: false },
+    })
+    await writeFile(join(directory, "saved"), "")
+    assert.deepEqual(await request("check-clean", "checkExit"), { id: "check-clean", result: { ready: true } })
+    assert.deepEqual(await request("still-open", "list"), {
+      id: "still-open", result: { tools: [], prepared: false },
+    })
+    assert.deepEqual(await request("confirmed", "prepareExit"), { id: "confirmed", result: { ready: true } })
+    assert.equal(child.connected, true)
+    assert.equal(child.exitCode, null)
+    assert.deepEqual(await request("too-late", "list"), { id: "too-late", error: "LOGINOM_RUNTIME_CLOSING" })
+  }
   const reply = once(child, "message", { signal: AbortSignal.timeout(5000) })
   const exited = once(child, "exit", { signal: AbortSignal.timeout(4500) })
   const started = performance.now()

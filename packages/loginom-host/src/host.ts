@@ -587,7 +587,9 @@ export async function createLoginomHost(options: {
     journal,
   )
   const dashboardOperations = new Map<AbortController, Promise<unknown>>()
+  let exitPreparation: Promise<{ ready: boolean; reason?: string }> | undefined
   function dashboardOperation(operation: DashboardStorageOperation, input: DashboardRead | DashboardPublish | DashboardDelete, signal?: AbortSignal) {
+    if (exitPreparation) throw Error("LOGINOM_CALL_BUSY")
     const controller = new AbortController()
     const pending = performDashboard(operation, input, signal ? AbortSignal.any([signal, controller.signal]) : controller.signal)
     dashboardOperations.set(controller, pending)
@@ -643,6 +645,72 @@ export async function createLoginomHost(options: {
   return {
     ...service,
     beginClose,
+    acquire(run: string) {
+      if (!exitPreparation) return service.acquire(run)
+    },
+    prepareExit() {
+      if (exitPreparation) return exitPreparation
+      const unavailable = { ready: false, reason: "CLEANUP_OR_OPERATION_UNCONFIRMED" }
+      const work = service.updateWorkState()
+      if (dashboardOperations.size || work.activeWork || work.unsettledWork) return Promise.resolve(unavailable)
+      const refusalFrom = (results: PromiseSettledResult<unknown>[]) => {
+        let refusal: string | undefined
+        for (const result of results) {
+          const value = result.status === "fulfilled" ? result.value : undefined
+          if (value && typeof value === "object" && "ready" in value) {
+            if (value.ready === true) continue
+            if (value.ready === false && "reason" in value && typeof value.reason === "string" &&
+              /^[A-Z][A-Z_]{0,63}$/.test(value.reason)) {
+              refusal = value.reason
+              if (refusal === "UNSAVED_CHANGES") break
+              continue
+            }
+          }
+          refusal ??= unavailable.reason
+        }
+        return refusal
+      }
+      exitPreparation = (async () => {
+        const entries = [...generations.values()].flatMap((generation) =>
+          [...generation.children.entries()].map(([chat, child]) => ({ generation, chat, child })),
+        )
+        // Verify all chats read-only before closing any chat so one dirty chat
+        // never closes or wedges a clean sibling chat.
+        if (entries.length > 1) {
+          const checked = await Promise.allSettled(
+            entries.map(async (entry) => (await entry.child).request("checkExit", undefined, 75_000)),
+          )
+          const refusal = refusalFrom(checked)
+          if (refusal) {
+            exitPreparation = undefined
+            return { ready: false, reason: refusal }
+          }
+        }
+        const results = await Promise.allSettled(
+          entries.map(async (entry) => (await entry.child).request("prepareExit", undefined, 75_000)),
+        )
+        const refusal = refusalFrom(results)
+        if (refusal) {
+          // If a sibling chat already completed Close+Logout before another
+          // chat failed unexpectedly, retire that finished runtime so the chat
+          // can spawn cleanly on its next request instead of staying wedged.
+          await Promise.allSettled(entries.map(async (entry, index) => {
+            const result = results[index]
+            const value = result?.status === "fulfilled" ? result.value : undefined
+            if (!(value && typeof value === "object" && "ready" in value && value.ready === true
+              && (!("closed" in value) || value.closed !== false))) return
+            const resolved = await entry.child
+            if (entry.generation.children.get(entry.chat) === entry.child) entry.generation.children.delete(entry.chat)
+            lost.delete(entry.chat)
+            await resolved.close().catch(() => { shutdown.failed = true })
+          }))
+          exitPreparation = undefined
+          return { ready: false, reason: refusal }
+        }
+        return { ready: true }
+      })()
+      return exitPreparation
+    },
     async updateWorkState() {
       if (lost.size || stale.size || startupCleanup.failed || shutdown.failed)
         throw Error("LOGINOM_RUNTIME_UNAVAILABLE")
@@ -828,6 +896,7 @@ export async function createLoginomHost(options: {
       return { activeWork: result.activeWork, unsettledWork: result.unsettledWork, dispatching: result.dispatching }
     },
     async runtime(generation: number, chat: string, startup?: { deadline: number; signal: AbortSignal }) {
+      if (exitPreparation) throw Error("LOGINOM_CALL_BUSY")
       const current = generations.get(generation)
       if (!current) throw new Error("LOGINOM_GENERATION_UNAVAILABLE")
       const previous = current.children.get(chat)

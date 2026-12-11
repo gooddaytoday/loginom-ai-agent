@@ -215,7 +215,18 @@ export async function standaloneRun(args: string[], paths: ReturnType<typeof cli
       await parser.command(RunCommand).parseAsync(target ? ["--dir", target.directory, ...filtered] : filtered)
     } else {
       const { TuiThreadCommand, setTuiLoginomHost, setTuiStartupWarning } = await import("./cmd/tui")
-      setTuiLoginomHost(host.port)
+      setTuiLoginomHost(host.port, async () => {
+        const reply = await host.request("tui.prepareExit", {})
+        if (reply && typeof reply === "object" && "ready" in reply) {
+          if (reply.ready === true) return
+          if ("reason" in reply && typeof reply.reason === "string" && /^[A-Z][A-Z_]{0,63}$/.test(reply.reason)) {
+            if (reply.reason === "UNSAVED_CHANGES")
+              return "UNSAVED_CHANGES. Сохраните пакет и повторите выход."
+            return `Выход приостановлен (${reply.reason}).`
+          }
+        }
+        throw Error("LOGINOM_REPLY_INVALID")
+      })
       setTuiStartupWarning(systemProxyNoticeLine(systemProxy))
       cleanup.detach = () => {
         setTuiLoginomHost()

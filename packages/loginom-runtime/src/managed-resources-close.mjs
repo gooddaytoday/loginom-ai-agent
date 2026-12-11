@@ -1,12 +1,32 @@
 import { appendFile, rm } from "node:fs/promises"
 import { join } from "node:path"
 
+function packageClosed(cleanup) {
+  return cleanup?.status === "SUCCEEDED" && cleanup.package_closed === true && cleanup.logged_out === true
+}
+
 // A fulfilled bridge reply can still report retained resources. It must not
 // become a successful private close ACK or erase the profile used for recovery.
-export async function closeManagedResources(state, requests) {
+export async function closeManagedResources(state, requests, { prepareOnly = false, checkOnly = false } = {}) {
   // Snapshot synchronously: the caller registers the close request itself only
   // after this function yields. It must never become part of its own drain.
   const admitted = [...requests]
+  if (prepareOnly) {
+    const unavailable = { ready: false, reason: "CLEANUP_OR_OPERATION_UNCONFIRMED" }
+    if (admitted.length || !state.bridge || state.bridge.hasActiveWork?.() || state.bridge.hasUnsettledWork?.())
+      return unavailable
+    // Keep requests, transports and the profile available until native close
+    // has been confirmed. A receipt without a policy still carries a refusal.
+    const { package_cleanup: cleanup } = await state.bridge.close({ prepareOnly: true, checkOnly })
+    if (checkOnly && cleanup?.status === "READY" && cleanup.package_closed === false && cleanup.logged_out === false
+      || packageClosed(cleanup) && cleanup.unsaved_changes_discarded === false)
+      return { ready: true }
+    if (cleanup?.status === "SKIPPED_UNPREPARED")
+      return { ready: true, closed: false }
+    if (cleanup?.status === "BLOCKED" && typeof cleanup.reason === "string" && /^[A-Z][A-Z_]{0,63}$/.test(cleanup.reason))
+      return { ready: false, reason: cleanup.reason }
+    return unavailable
+  }
   // Private stage evidence only; a diagnostic write cannot certify or prevent
   // cleanup. Never persist exception messages or browser/credential contents.
   const record = async (stage, status) => {
@@ -35,7 +55,7 @@ export async function closeManagedResources(state, requests) {
     const cleanup = bridge[0].value.package_cleanup
     packageCleanupFailed = ["last_confirmed_own_save", "opened_saved_package", "unsaved_draft"].includes(cleanup?.policy)
       && !(cleanup.status === "SKIPPED_UNPREPARED" && cleanup.policy === "last_confirmed_own_save"
-        || cleanup.status === "SUCCEEDED" && cleanup.package_closed === true && cleanup.logged_out === true)
+        || packageClosed(cleanup))
   }
   for (const [stage, handle] of [["browser_server", state.browserServer], ["browser", state.browser]]) {
     await record(stage, "started")

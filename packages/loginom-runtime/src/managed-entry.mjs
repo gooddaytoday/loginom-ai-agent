@@ -27,6 +27,8 @@ const state = {
   startupStarted: performance.now(),
   startupStateDir: undefined,
   closing: undefined,
+  checkingExit: undefined,
+  exitPreparation: undefined,
   bridge: undefined,
   client: undefined,
   controller: undefined,
@@ -285,6 +287,36 @@ async function handle(message) {
     }
     if (state.closing) throw Error("LOGINOM_RUNTIME_CLOSING")
     if (!state.client) throw Error("LOGINOM_NOT_READY")
+    if (message.operation === "checkExit") {
+      if (state.exitPreparation) {
+        send({ id: message.id, result: await state.exitPreparation })
+        return
+      }
+      const attempt = (state.checkingExit ??= closeManagedResources(state, requests, { prepareOnly: true, checkOnly: true }))
+      let result
+      try {
+        result = await attempt
+      } finally {
+        if (state.checkingExit === attempt) state.checkingExit = undefined
+      }
+      send({ id: message.id, result })
+      return
+    }
+    if (message.operation === "prepareExit") {
+      if (state.checkingExit) await state.checkingExit.catch(() => undefined)
+      state.exitPreparation ??= closeManagedResources(state, requests, { prepareOnly: true })
+      const attempt = state.exitPreparation
+      let result
+      try {
+        result = await attempt
+      } finally {
+        if ((!result?.ready || result.closed === false) && state.exitPreparation === attempt) state.exitPreparation = undefined
+      }
+      send({ id: message.id, result })
+      return
+    }
+    if ((state.checkingExit || state.exitPreparation) && message.operation !== "work" && message.operation !== "interrupt")
+      throw Error("LOGINOM_RUNTIME_CLOSING")
     if (["dashboardRead", "dashboardPublish", "dashboardVersions", "dashboardDelete"].includes(message.operation)) {
       if (message.operation === "dashboardVersions" || message.operation === "dashboardDelete") {
         if (message.input?.generation !== state.owner.generation) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
@@ -355,8 +387,10 @@ async function handle(message) {
       return
     }
     if (message.operation === "interrupt") {
-      state.bridge?.cancelArtifactDeliveries?.()
-      state.controller?.abort()
+      if (!state.checkingExit && !state.exitPreparation) {
+        state.bridge?.cancelArtifactDeliveries?.()
+        state.controller?.abort()
+      }
       send({ id: message.id, result: { interrupted: true } })
       return
     }

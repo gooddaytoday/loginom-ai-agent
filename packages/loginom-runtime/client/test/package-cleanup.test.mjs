@@ -139,6 +139,78 @@ for (const loginomBuild of ['7.4.2', '7.5.0-beta+build.8672']) test('saved owned
   const again=await f.run({loginomBuild});assert.equal(again.reason,'CLEANUP_ALREADY_ATTEMPTED');assert.equal(f.events.filter(e=>e==='close').length,1);
 });
 
+test('native dirty refusal preserves the tab and permits close after an explicit same-package Save', async () => {
+  const f=fixture({modified:true});
+  const refused=await f.run();
+  assert.deepEqual([refused.status,refused.reason,refused.package_closed,refused.logged_out,refused.unsaved_changes_discarded],
+    ['BLOCKED','UNSAVED_CHANGES',false,false,false]);
+  assert.deepEqual(f.events,['modified-read']);
+  assert.equal(f.state.tab,true);
+  assert.equal(f.state.count,1);
+  // The fixture's external Studio Save clears the native dirty bit.
+  f.state.modified=false;
+  const confirmed=await f.run();
+  assert.deepEqual([confirmed.status,confirmed.package_closed,confirmed.logged_out,confirmed.unsaved_changes_discarded],
+    ['SUCCEEDED',true,true,false]);
+  assert.deepEqual(f.events,['modified-read','modified-read','close','tab-detached','avatar','logout','login-visible']);
+});
+
+test('checkOnly verifies clean or dirty state without closing the package', async () => {
+  const f=fixture({modified:true});
+  const dirty=await f.run({checkOnly:true});
+  assert.deepEqual([dirty.status,dirty.reason,dirty.package_closed,dirty.logged_out],
+    ['BLOCKED','UNSAVED_CHANGES',false,false]);
+  assert.deepEqual(f.events,['modified-read']);
+  f.state.modified=false;
+  const ready=await f.run({checkOnly:true});
+  assert.deepEqual([ready.status,ready.reason,ready.package_closed,ready.logged_out],
+    ['READY',null,false,false]);
+  assert.deepEqual(f.events,['modified-read','modified-read']);
+  assert.equal(f.state.tab,true);
+  assert.equal(f.state.count,1);
+  const closed=await f.run();
+  assert.deepEqual([closed.status,closed.package_closed,closed.logged_out],['SUCCEEDED',true,true]);
+  assert.equal(f.events.filter(e=>e==='close').length,1);
+});
+
+for(const failStage of ['logout_click','logout_menu_open'])
+test('retry resumes logout after confirmed close failed at '+failStage, async () => {
+  const f=fixture({failStage});
+  const blocked=await f.run();
+  assert.deepEqual([blocked.status,blocked.reason,blocked.stage,blocked.package_closed,blocked.logged_out],
+    ['BLOCKED','CLEANUP_UNCONFIRMED',failStage,true,false]);
+  assert.equal(f.events.filter(e=>e==='close').length,1);
+  f.state.failStage=null;
+  const ready=await f.run({checkOnly:true});
+  assert.deepEqual([ready.status,ready.reason,ready.package_closed,ready.logged_out],['READY',null,false,false]);
+  const confirmed=await f.run();
+  assert.deepEqual([confirmed.status,confirmed.package_closed,confirmed.logged_out,confirmed.unsaved_changes_discarded],
+    ['SUCCEEDED',true,true,false]);
+  assert.equal(f.events.filter(e=>e==='close').length,1);
+  assert.equal(f.events.filter(e=>e==='logout').length,1);
+  if(failStage==='logout_click')assert.equal(f.state.avatarClicks,1);
+  const again=await f.run();
+  assert.equal(again.reason,'CLEANUP_ALREADY_ATTEMPTED');
+});
+
+for(const [label,mutate,expected] of [
+  ['session change',f=>{f.context.bg.app.Application.FInstance.FMainForm.FMapTree.FServerConnection.Session={foreign:true};},'CLEANUP_SESSION_CHANGED'],
+  ['disconnect',f=>{f.context.bg.app.Application.FInstance.FMainForm.FMapTree.FServerConnection.Connected=false;},'CONNECTION_DISCONNECTED'],
+  ['new package',f=>{f.state.count=1;},'PACKAGE_INVENTORY_CHANGED'],
+  ['open dialog',f=>{f.state.dialog=true;},'DIALOG_OR_OPERATION_OPEN'],
+])
+test('logout resume after confirmed close refuses '+label, async () => {
+  const f=fixture({failStage:'logout_click'});
+  const blocked=await f.run();
+  assert.equal(blocked.package_closed,true);
+  assert.equal(blocked.logged_out,false);
+  f.state.failStage=null;
+  mutate(f);
+  const retry=await f.run();
+  assert.deepEqual([retry.status,retry.reason,retry.package_closed,retry.logged_out],['BLOCKED',expected,false,false]);
+  assert.equal(f.events.filter(e=>e==='logout').length,0);
+});
+
 for(const mode of ['saved','readonly','diagnostic discard'])for(const changedAt of ['native Close','logout account readback'])
 test('cleanup refuses a replacement server session after '+changedAt+' for '+mode,async()=>{
  const f=fixture({readonly:mode==='readonly',modified:mode==='diagnostic discard'});
@@ -1053,4 +1125,162 @@ for(const change of ['session','receipt','tab'])test('D78 absent package retains
  };
  const r=await f.runFailed();
  assert.equal(r.status,'BLOCKED');assert.equal(f.events.includes('close'),false);assert.equal(f.events.includes('logout'),false);
+});
+
+test('failed-open checkOnly verifies binding without starting the 30s cleanup deadline', async () => {
+  const {makeFailedOpenCleanupCode} = await import('../lib/package-cleanup.mjs');
+  const f = failedOpenFixture('unclosable tab');
+  const receipt = f.context.__loginomDockPreparationV1.receipts.get('prepare');
+  // Simulate an aborted exit 60s earlier whose checkOnly window would already be expired now.
+  const now = Date.now();
+  f.state.clock = now - 60000;
+  f.context.Date = class extends Date { static now() { return f.state.clock; } };
+  const checkCode = makeFailedOpenCleanupCode({...options, operationId: 'prepare', bindOnly: true, checkOnly: true})
+    .replace(/deadline=\d+/, 'deadline=' + (now - 30000));
+  const bound = await vm.runInContext('(' + checkCode + ')', f.context)(f.page);
+  assert.equal(bound.document_id, options.documentId);
+  assert.equal(bound.account, options.account);
+  assert.equal(receipt.failedOpenCleanupDeadline, undefined);
+  assert.equal(receipt.failedOpenCleanup, undefined);
+  assert.equal(receipt.tab, undefined);
+  assert.equal(receipt.packageNode, undefined);
+  // 60s later (past the earlier 30s window), actual cleanup starts a fresh deadline and succeeds.
+  f.state.clock = now;
+  const realCode = makeFailedOpenCleanupCode({...options, operationId: 'prepare', bindOnly: true});
+  const realBound = await vm.runInContext('(' + realCode + ')', f.context)(f.page);
+  assert.equal(realBound.document_id, options.documentId);
+  assert.equal(typeof receipt.failedOpenCleanupDeadline, 'number');
+  assert.ok(receipt.failedOpenCleanupDeadline > now);
+  assert.equal(receipt.failedOpenCleanup, true);
+});
+
+for (const unsavedDraft of [false, true])
+test('failed-open retry resumes logout after confirmed close failed at logout_click (draft=' + unsavedDraft + ')', async () => {
+  const {makeFailedOpenCleanupCode} = await import('../lib/package-cleanup.mjs');
+  const f = failedOpenFixture('unclosable tab');
+  f.state.failStage = 'logout_click';
+  f.state.timeoutMs = 8000;
+  const receipt = f.context.__loginomDockPreparationV1.receipts.get('prepare');
+  if (unsavedDraft) {
+    f.state.path = null;
+    receipt.draftSubmitted = true;
+    receipt.openSubmitted = false;
+    receipt.request = JSON.stringify({session: options.sessionId, intent: 'new_draft', packagePath: null});
+  }
+  const baseOpts = {...options, operationId: 'prepare', packagePath: unsavedDraft ? null : options.packagePath,
+    ...(unsavedDraft ? {unsavedDraft: true} : {})};
+  const runCode = async code => {
+    const deadline = code.match(/deadline=(\d+)/)?.[1];
+    if (deadline) { f.state.deadline = Number(deadline); f.state.clock = f.state.deadline - 30000; }
+    f.context.Date = class extends Date { static now() { return f.state.clock; } };
+    return vm.runInContext('(' + code + ')', f.context)(f.page);
+  };
+  const bound1 = await runCode(makeFailedOpenCleanupCode({...baseOpts, bindOnly: true}));
+  assert.equal(bound1.document_id, options.documentId);
+  const first = await runCode(makeFailedOpenCleanupCode({...baseOpts, documentId: bound1.document_id, account: bound1.account}));
+  assert.deepEqual([first.status, first.reason, first.stage, first.package_closed, first.logged_out],
+    ['BLOCKED', 'CLEANUP_UNCONFIRMED', 'logout_click', true, false]);
+  assert.equal(f.events.filter(e => e === 'close').length, 1);
+  // Clear transient logout failure; checkOnly + actual retry must both bind cleanly and finish logout without second close.
+  f.state.failStage = null;
+  const checkBound = await runCode(makeFailedOpenCleanupCode({...baseOpts, bindOnly: true, checkOnly: true}));
+  assert.equal(checkBound.document_id, options.documentId);
+  const bound2 = await runCode(makeFailedOpenCleanupCode({...baseOpts, bindOnly: true}));
+  assert.equal(bound2.document_id, options.documentId);
+  const second = await runCode(makeFailedOpenCleanupCode({...baseOpts, documentId: bound2.document_id, account: bound2.account}));
+  assert.deepEqual([second.status, second.package_closed, second.logged_out, second.unsaved_changes_discarded],
+    ['SUCCEEDED', true, true, false]);
+  assert.equal(f.events.filter(e => e === 'close').length, 1);
+  assert.equal(f.events.filter(e => e === 'logout').length, 1);
+  // After logout succeeds, another bind attempt must fail closed.
+  const afterLogout = await runCode(makeFailedOpenCleanupCode({...baseOpts, bindOnly: true}));
+  assert.equal(afterLogout.status, 'BLOCKED');
+});
+
+for (const unsavedDraft of [false, true])
+test('failed-open checkOnly evaluates dirty and dialog guards without mutating receipt or cleanup state (draft=' + unsavedDraft + ')', async () => {
+  const {makeFailedOpenCleanupCode} = await import('../lib/package-cleanup.mjs');
+  const f = failedOpenFixture('unclosable tab');
+  const receipt = f.context.__loginomDockPreparationV1.receipts.get('prepare');
+  if (unsavedDraft) {
+    f.state.path = null;
+    receipt.draftSubmitted = true;
+    receipt.openSubmitted = false;
+    receipt.request = JSON.stringify({session: options.sessionId, intent: 'new_draft', packagePath: null});
+  }
+  const baseOpts = {...options, operationId: 'prepare', packagePath: unsavedDraft ? null : options.packagePath,
+    ...(unsavedDraft ? {unsavedDraft: true} : {})};
+  const runCode = async code => {
+    const deadline = code.match(/deadline=(\d+)/)?.[1];
+    if (deadline) { f.state.deadline = Number(deadline); f.state.clock = f.state.deadline - 30000; }
+    f.context.Date = class extends Date { static now() { return f.state.clock; } };
+    return vm.runInContext('(' + code + ')', f.context)(f.page);
+  };
+  // 1. Owned open error dialog refuses checkOnly without mutating receipt or __loginomDockCleanupV1.
+  const openErr = await runCode(makeFailedOpenCleanupCode({...baseOpts, checkOnly: true}));
+  assert.deepEqual([openErr.status, openErr.reason, openErr.package_closed, openErr.logged_out],
+    ['BLOCKED', 'OWNED_OPEN_ERROR', false, false]);
+  assert.equal(receipt.failedOpenCleanup, undefined);
+  assert.equal(receipt.failedOpenCleanupDeadline, undefined);
+  assert.equal(receipt.tab, undefined);
+  assert.equal(receipt.packageNode, undefined);
+  assert.equal(f.context.__loginomDockCleanupV1, undefined);
+  assert.deepEqual(f.events.filter(e => e !== 'modified-read'), []);
+  // 2. Loading mask alone refuses checkOnly with OWNED_OPEN_LOADING.
+  f.state.openError = false;
+  const loading = await runCode(makeFailedOpenCleanupCode({...baseOpts, checkOnly: true}));
+  assert.deepEqual([loading.status, loading.reason, loading.package_closed, loading.logged_out],
+    ['BLOCKED', 'OWNED_OPEN_LOADING', false, false]);
+  assert.equal(receipt.failedOpenCleanup, undefined);
+  assert.equal(f.context.__loginomDockCleanupV1, undefined);
+  // 3. Dirty package refuses checkOnly with UNSAVED_CHANGES once error/mask settle.
+  f.state.mask = false;
+  f.state.modified = true;
+  const dirty = await runCode(makeFailedOpenCleanupCode({...baseOpts, checkOnly: true}));
+  assert.deepEqual([dirty.status, dirty.reason, dirty.package_closed, dirty.logged_out],
+    ['BLOCKED', 'UNSAVED_CHANGES', false, false]);
+  assert.equal(receipt.failedOpenCleanup, undefined);
+  assert.equal(f.context.__loginomDockCleanupV1, undefined);
+  // 4. Clean package without dialogs returns READY still without mutating receipt or __loginomDockCleanupV1.
+  f.state.modified = false;
+  const ready = await runCode(makeFailedOpenCleanupCode({...baseOpts, checkOnly: true}));
+  assert.deepEqual([ready.status, ready.reason, ready.package_closed, ready.logged_out],
+    ['READY', null, false, false]);
+  assert.equal(receipt.failedOpenCleanup, undefined);
+  assert.equal(receipt.failedOpenCleanupDeadline, undefined);
+  assert.equal(f.context.__loginomDockCleanupV1, undefined);
+  assert.deepEqual(f.events.filter(e => e !== 'modified-read'), []);
+  // 5. Foreign dialog refuses checkOnly with DIALOG_OR_OPERATION_OPEN.
+  const fd = failedOpenFixture('foreign dialog');
+  fd.state.openError = false;
+  fd.state.mask = false;
+  const fdReceipt = fd.context.__loginomDockPreparationV1.receipts.get('prepare');
+  if (unsavedDraft) {
+    fd.state.path = null;
+    fdReceipt.draftSubmitted = true;
+    fdReceipt.openSubmitted = false;
+    fdReceipt.request = JSON.stringify({session: options.sessionId, intent: 'new_draft', packagePath: null});
+  }
+  const fdCode = makeFailedOpenCleanupCode({...baseOpts, checkOnly: true});
+  const fdDeadline = Number(fdCode.match(/deadline=(\d+)/)[1]);
+  fd.state.deadline = fdDeadline; fd.state.clock = fdDeadline - 30000;
+  fd.context.Date = class extends Date { static now() { return fd.state.clock; } };
+  const foreign = await vm.runInContext('(' + fdCode + ')', fd.context)(fd.page);
+  assert.deepEqual([foreign.status, foreign.reason, foreign.package_closed, foreign.logged_out],
+    ['BLOCKED', 'DIALOG_OR_OPERATION_OPEN', false, false]);
+  assert.equal(fdReceipt.failedOpenCleanup, undefined);
+  assert.equal(fd.context.__loginomDockCleanupV1, undefined);
+});
+
+test('normal package checkOnly does not persist __loginomDockCleanupV1 so subsequent path change succeeds', async () => {
+  const f = fixture();
+  const checked = await f.run({checkOnly: true});
+  assert.deepEqual([checked.status, checked.reason, checked.package_closed, checked.logged_out],
+    ['READY', null, false, false]);
+  assert.equal(f.context.__loginomDockCleanupV1, undefined);
+  // Package path changes after aborted exit; actual cleanup must not fail with CLEANUP_IDENTITY_CHANGED.
+  const nextPath = '/test-2/packages/saved-v2.lgp';
+  f.state.path = nextPath;
+  const closed = await f.run({packagePath: nextPath});
+  assert.deepEqual([closed.status, closed.package_closed, closed.logged_out], ['SUCCEEDED', true, true]);
 });

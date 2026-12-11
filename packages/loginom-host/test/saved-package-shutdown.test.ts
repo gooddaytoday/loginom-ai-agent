@@ -348,3 +348,223 @@ test.each(["success", "slow-6s", "slow-8s", "missing-ack-6s", "refused", "privat
     expect(result.exit_signal).toBeNull()
   }, 20_000,
 )
+
+test("multi-chat prepareExit checks every chat before closing any sibling chat", async () => {
+  const directory = await mkdtemp(join(fixture.directory, "multi-chat-exit-"))
+  const savedMarker = join(directory, "saved-b")
+  const logFile = join(directory, "events.log")
+  const configured = await configuredRuntime(
+    directory,
+    `
+    import { appendFileSync, existsSync } from 'node:fs';
+    let chat, closing = false;
+    process.on('message', m => {
+      if (m.operation === 'start') {
+        chat = m.input.chat;
+        process.send({ id: m.id, result: { protocol: 1, generation: m.input.generation, chat, ready: true } });
+        return;
+      }
+      if (m.operation === 'close') {
+        appendFileSync(${JSON.stringify(logFile)}, chat + ':close\\n');
+        process.send({ id: m.id, result: { closed: true } }, () => process.disconnect());
+        return;
+      }
+      appendFileSync(${JSON.stringify(logFile)}, chat + ':' + m.operation + '\\n');
+      if (m.operation === 'work') {
+        process.send({ id: m.id, result: { activeWork: false, unsettledWork: false } });
+        return;
+      }
+      if (m.operation === 'checkExit') {
+        const dirty = chat === 'chat-b' && !existsSync(${JSON.stringify(savedMarker)});
+        process.send({ id: m.id, result: dirty ? { ready: false, reason: 'UNSAVED_CHANGES' } : { ready: true } });
+        return;
+      }
+      if (m.operation === 'prepareExit') {
+        const dirty = chat === 'chat-b' && !existsSync(${JSON.stringify(savedMarker)});
+        if (dirty) {
+          process.send({ id: m.id, result: { ready: false, reason: 'UNSAVED_CHANGES' } });
+          return;
+        }
+        closing = true;
+        process.send({ id: m.id, result: { ready: true } });
+        return;
+      }
+      if (closing) {
+        process.send({ id: m.id, error: 'LOGINOM_RUNTIME_CLOSING' });
+        return;
+      }
+      if (m.operation === 'list') {
+        process.send({ id: m.id, result: { tools: [chat] } });
+      }
+    });
+  `,
+  )
+  const host = await createLoginomHost({
+    ...configured,
+    codec: cliCredentials(process.platform, configured),
+    environment: {},
+  })
+  try {
+    await host.settled()
+    const a = await host.runtime(1, "chat-a")
+    await host.runtime(1, "chat-b")
+    expect(await host.prepareExit()).toEqual({ ready: false, reason: "UNSAVED_CHANGES" })
+    const beforeSave = (await readFile(logFile, "utf8")).trim().split("\n")
+    expect(beforeSave).toContain("chat-a:checkExit")
+    expect(beforeSave).toContain("chat-b:checkExit")
+    expect(beforeSave).not.toContain("chat-a:prepareExit")
+    expect(beforeSave).not.toContain("chat-b:prepareExit")
+    expect(await a.request("list")).toEqual({ tools: ["chat-a"] })
+    await Bun.write(savedMarker, "saved")
+    expect(await host.prepareExit()).toEqual({ ready: true })
+    const afterSave = (await readFile(logFile, "utf8")).trim().split("\n")
+    expect(afterSave).toContain("chat-a:prepareExit")
+    expect(afterSave).toContain("chat-b:prepareExit")
+  } finally {
+    await host.close().catch(() => undefined)
+  }
+}, 20_000)
+
+test("multi-chat prepareExit retires an already-closed sibling if another chat fails in phase 2", async () => {
+  const directory = await mkdtemp(join(fixture.directory, "multi-chat-phase2-"))
+  const failMarker = join(directory, "fail-b-once")
+  await Bun.write(failMarker, "1")
+  const configured = await configuredRuntime(
+    directory,
+    `
+    import { existsSync, unlinkSync } from 'node:fs';
+    let chat, closing = false;
+    process.on('message', m => {
+      if (m.operation === 'start') {
+        chat = m.input.chat;
+        process.send({ id: m.id, result: { protocol: 1, generation: m.input.generation, chat, ready: true } });
+        return;
+      }
+      if (m.operation === 'close') {
+        process.send({ id: m.id, result: { closed: true } }, () => process.disconnect());
+        return;
+      }
+      if (m.operation === 'work') {
+        process.send({ id: m.id, result: { activeWork: false, unsettledWork: false } });
+        return;
+      }
+      if (m.operation === 'checkExit') {
+        process.send({ id: m.id, result: { ready: true } });
+        return;
+      }
+      if (m.operation === 'prepareExit') {
+        if (chat === 'chat-b' && existsSync(${JSON.stringify(failMarker)})) {
+          unlinkSync(${JSON.stringify(failMarker)});
+          process.send({ id: m.id, result: { ready: false, reason: 'CLEANUP_UNCONFIRMED' } });
+          return;
+        }
+        closing = true;
+        process.send({ id: m.id, result: { ready: true } });
+        return;
+      }
+      if (closing) {
+        process.send({ id: m.id, error: 'LOGINOM_RUNTIME_CLOSING' });
+        return;
+      }
+      if (m.operation === 'list') {
+        process.send({ id: m.id, result: { pid: process.pid, chat } });
+      }
+    });
+  `,
+  )
+  const host = await createLoginomHost({
+    ...configured,
+    codec: cliCredentials(process.platform, configured),
+    environment: {},
+  })
+  try {
+    await host.settled()
+    const firstA = await host.runtime(1, "chat-a")
+    const beforeA = await firstA.request("list") as { pid: number }
+    const firstB = await host.runtime(1, "chat-b")
+    const beforeB = await firstB.request("list") as { pid: number }
+    expect(await host.prepareExit()).toEqual({ ready: false, reason: "CLEANUP_UNCONFIRMED" })
+    const nextA = await host.runtime(1, "chat-a")
+    const afterA = await nextA.request("list") as { pid: number }
+    expect(afterA.pid).not.toBe(beforeA.pid)
+    const sameB = await host.runtime(1, "chat-b")
+    const afterB = await sameB.request("list") as { pid: number }
+    expect(afterB.pid).toBe(beforeB.pid)
+    expect(await host.prepareExit()).toEqual({ ready: true })
+  } finally {
+    await host.close().catch(() => undefined)
+  }
+}, 20_000)
+
+test("multi-chat prepareExit keeps an unprepared sibling alive without closing when another chat fails phase 2", async () => {
+  const directory = await mkdtemp(join(fixture.directory, "multi-chat-unprepared-"))
+  const failMarker = join(directory, "fail-phase-2")
+  await Bun.write(failMarker, "1")
+  const configured = await configuredRuntime(
+    directory,
+    `
+    import { existsSync, unlinkSync } from 'node:fs';
+    let chat, closeCalls = 0;
+    process.on('message', m => {
+      if (m.operation === 'start') {
+        chat = m.input.chat;
+        process.send({ id: m.id, result: { protocol: 1, generation: m.input.generation, chat, ready: true } });
+        return;
+      }
+      if (m.operation === 'close') {
+        closeCalls++;
+        process.send({ id: m.id, result: { closed: true } }, () => process.disconnect());
+        return;
+      }
+      if (m.operation === 'work') {
+        process.send({ id: m.id, result: { activeWork: false, unsettledWork: false } });
+        return;
+      }
+      if (m.operation === 'checkExit') {
+        process.send({ id: m.id, result: { ready: true, ...(chat === 'chat-unprepared' ? { closed: false } : {}) } });
+        return;
+      }
+      if (m.operation === 'prepareExit') {
+        if (chat === 'chat-unprepared') {
+          process.send({ id: m.id, result: { ready: true, closed: false } });
+          return;
+        }
+        if (existsSync(${JSON.stringify(failMarker)})) {
+          unlinkSync(${JSON.stringify(failMarker)});
+          process.send({ id: m.id, result: { ready: false, reason: 'CLEANUP_UNCONFIRMED' } });
+          return;
+        }
+        process.send({ id: m.id, result: { ready: true } });
+        return;
+      }
+      if (m.operation === 'list') {
+        process.send({ id: m.id, result: { pid: process.pid, chat, closeCalls } });
+      }
+    });
+  `,
+  )
+  const host = await createLoginomHost({
+    ...configured,
+    codec: cliCredentials(process.platform, configured),
+    environment: {},
+  })
+  try {
+    await host.settled()
+    const unpreparedA = await host.runtime(1, "chat-unprepared")
+    const beforeA = await unpreparedA.request("list") as { pid: number; closeCalls: number }
+    const preparedB = await host.runtime(1, "chat-prepared")
+    const beforeB = await preparedB.request("list") as { pid: number }
+    expect(await host.prepareExit()).toEqual({ ready: false, reason: "CLEANUP_UNCONFIRMED" })
+    // Unprepared sibling must remain the exact same live process and never have close() called.
+    const sameA = await host.runtime(1, "chat-unprepared")
+    const afterA = await sameA.request("list") as { pid: number; closeCalls: number }
+    expect(afterA.pid).toBe(beforeA.pid)
+    expect(afterA.closeCalls).toBe(0)
+    const sameB = await host.runtime(1, "chat-prepared")
+    const afterB = await sameB.request("list") as { pid: number }
+    expect(afterB.pid).toBe(beforeB.pid)
+    expect(await host.prepareExit()).toEqual({ ready: true })
+  } finally {
+    await host.close().catch(() => undefined)
+  }
+}, 20_000)
