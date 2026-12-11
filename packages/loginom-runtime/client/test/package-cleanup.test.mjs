@@ -1122,3 +1122,30 @@ for(const change of ['session','receipt','tab'])test('D78 absent package retains
  const r=await f.runFailed();
  assert.equal(r.status,'BLOCKED');assert.equal(f.events.includes('close'),false);assert.equal(f.events.includes('logout'),false);
 });
+
+test('failed-open checkOnly verifies binding without starting the 30s cleanup deadline', async () => {
+  const {makeFailedOpenCleanupCode} = await import('../lib/package-cleanup.mjs');
+  const f = failedOpenFixture('unclosable tab');
+  const receipt = f.context.__loginomDockPreparationV1.receipts.get('prepare');
+  // Simulate an aborted exit 60s earlier whose checkOnly window would already be expired now.
+  const now = Date.now();
+  f.state.clock = now - 60000;
+  f.context.Date = class extends Date { static now() { return f.state.clock; } };
+  const checkCode = makeFailedOpenCleanupCode({...options, operationId: 'prepare', bindOnly: true, checkOnly: true})
+    .replace(/deadline=\d+/, 'deadline=' + (now - 30000));
+  const bound = await vm.runInContext('(' + checkCode + ')', f.context)(f.page);
+  assert.equal(bound.document_id, options.documentId);
+  assert.equal(bound.account, options.account);
+  assert.equal(receipt.failedOpenCleanupDeadline, undefined);
+  assert.equal(receipt.failedOpenCleanup, undefined);
+  assert.equal(receipt.tab, undefined);
+  assert.equal(receipt.packageNode, undefined);
+  // 60s later (past the earlier 30s window), actual cleanup starts a fresh deadline and succeeds.
+  f.state.clock = now;
+  const realCode = makeFailedOpenCleanupCode({...options, operationId: 'prepare', bindOnly: true});
+  const realBound = await vm.runInContext('(' + realCode + ')', f.context)(f.page);
+  assert.equal(realBound.document_id, options.documentId);
+  assert.equal(typeof receipt.failedOpenCleanupDeadline, 'number');
+  assert.ok(receipt.failedOpenCleanupDeadline > now);
+  assert.equal(receipt.failedOpenCleanup, true);
+});

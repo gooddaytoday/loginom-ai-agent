@@ -26,9 +26,12 @@ export function makeFailedOpenCleanupCode(options) {
   makePackageCleanupCode({...options,account:options.bindOnly===true?'unbound':options.account,
     documentId:'unbound',tabTid:'unbound',diagnosticDiscard:false,diagnosticWaitForIdle:false});
   if(typeof options.operationId!=='string'||!/^[a-zA-Z0-9_.:-]{1,128}$/.test(options.operationId))throw Error('Exact Open operation required');
+  if(options.checkOnly!==undefined&&typeof options.checkOnly!=='boolean')throw Error('Invalid cleanup checkOnly');
+  if(options.checkOnly===true&&options.bindOnly!==true)throw Error('Failed open checkOnly requires bindOnly');
   const o={sessionId:options.sessionId,account:options.account,documentId:options.documentId,
     bindOnly:options.bindOnly===true,packagePath:options.packagePath,
     ...(options.unsavedDraft===true?{unsavedDraft:true}:{}),
+    ...(options.checkOnly===true?{checkOnly:true}:{}),
     origin:new URL(options.loginomUrl).origin,loginomBuild:options.loginomBuild,operationId:options.operationId,
     timeoutMs:options.timeoutMs??8000,diagnosticDiscard:false,diagnosticWaitForIdle:false};
   const gesture=withBrowserReceipt('perform()',{
@@ -93,6 +96,10 @@ function bindFailedOpen(o) {
   let n=f.Items?.Workspace?.getActiveTab()?.Controller?.Node?.data?.node;const seen=new Set();
   for(let i=0;n&&n!==node&&i<32&&!seen.has(n);i++){seen.add(n);n=n.ParentNode;}
   if(n!==node||Date.now()>=o.deadline)return null;
+  if(o.checkOnly===true) {
+    if(r.failedOpenCleanupDeadline&&Date.now()>=r.failedOpenCleanupDeadline)return null;
+    return {document_id:prep.id,account,tab_tid:tab.getAttribute('data-tid'),read_only:node.ReadOnly,cleanup_deadline:r.failedOpenCleanupDeadline??o.deadline};
+  }
   r.failedOpenCleanupDeadline=Math.min(r.failedOpenCleanupDeadline??o.deadline,o.deadline);
   if(Date.now()>=r.failedOpenCleanupDeadline)return null;
   r.tab=tab;r.packageNode=node;r.failedOpenCleanup=true;

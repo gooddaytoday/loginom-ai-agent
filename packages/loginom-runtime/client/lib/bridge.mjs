@@ -968,6 +968,7 @@ export async function createBridge(config, session, { browserTransport: managedB
     const shutdown = {
       preparingExit: undefined,
       confirmedExitCleanup: undefined,
+      closedAwaitingLogout: undefined,
       async cleanupPackage(interactive, lifecycleCleanupFailed, checkOnly = false) {
         const runCleanup = config.closeSavedPackageOnShutdown === true;
         const normalCleanup = interactive || runCleanup;
@@ -1049,7 +1050,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                   // NOT_READY has no account/document. Bind them inside the same
                   // browser gate to the original preparation and server session.
                   const binding = parseFailedOpenBinding(await browser.callTool({name:'browser_run_code_unsafe',
-                    arguments:{code:makeFailedOpenCleanupCode({...options, bindOnly:true})}}, undefined, {timeout:30000}), options);
+                    arguments:{code:makeFailedOpenCleanupCode({...options, bindOnly:true, ...(checkOnly ? {checkOnly:true} : {})})}}, undefined, {timeout:30000}), options);
                   if (checkOnly) return {version:1, session_id:options.sessionId, document_id:binding.document_id,
                     account:binding.account, package_path:options.packagePath, status:'READY', reason:null,
                     package_closed:false, logged_out:false, unsaved_changes_discarded:false};
@@ -1058,14 +1059,18 @@ export async function createBridge(config, session, { browserTransport: managedB
                     arguments:{code:makeFailedOpenCleanupCode(cleanupOptions)}}, undefined, {timeout:30000});
                   return parsePackageCleanupResult(response, cleanupOptions);
                 }
-                let tabTid = cleanupState.workflow_ref.tab_tid;
+                const reused = shutdown.closedAwaitingLogout;
+                const usedReopenedSave = Boolean(reopenedSave && reopenedSave.path === packagePath
+                  && reopenedSave.preparation === prepared && !unsavedDraft && !openedPackage);
+                const reuseReopenedTab = usedReopenedSave && reused?.reopenedSave === reopenedSave
+                  && reused.path === packagePath && reused.preparation === prepared;
+                let tabTid = reuseReopenedTab ? reused.tabTid : cleanupState.workflow_ref.tab_tid;
                 // The reopened package is a new node in a new tab. Bind it like
                 // open_package to an already active package: no gesture, same
                 // document/account/path. The native tab guard stays unchanged.
                 // Nothing to wait for on an active package: keep binding plus
                 // cleanup (30 s) inside the host close budget (45 s).
-                if (reopenedSave && reopenedSave.path === packagePath && reopenedSave.preparation === prepared
-                    && !unsavedDraft && !openedPackage) {
+                if (usedReopenedSave && !reuseReopenedTab) {
                   let bound = null;
                   try {
                     const code = makeWorkspacePrepareCode({loginomUrl:config.loginomUrl, compatibility:pinnedActions.compatibility,
@@ -1093,7 +1098,15 @@ export async function createBridge(config, session, { browserTransport: managedB
                   ...(checkOnly ? {checkOnly: true} : {}),
                 };
                 const response = await browser.callTool({name:'browser_run_code_unsafe', arguments:{code:makePackageCleanupCode(cleanupOptions)}}, undefined, {timeout:30000});
-                return parsePackageCleanupResult(response, cleanupOptions);
+                const parsed = parsePackageCleanupResult(response, cleanupOptions);
+                if (!checkOnly) {
+                  if (usedReopenedSave && parsed.package_closed === true && parsed.logged_out !== true) {
+                    shutdown.closedAwaitingLogout = {reopenedSave, path:packagePath, preparation:prepared, tabTid};
+                  } else if (parsed.logged_out === true) {
+                    shutdown.closedAwaitingLogout = undefined;
+                  }
+                }
+                return parsed;
               });
             } catch { cleanup = {status:'BLOCKED', reason:'CLEANUP_OR_OPERATION_UNCONFIRMED'}; }
           }

@@ -36,6 +36,23 @@ class ExternalClient {
     }
     const code = request.arguments.code;
     if (code.includes('async function prepareWorkspace')) {
+      const arg = code.slice(code.lastIndexOf('(page, ') + 7, -1);
+      const parsed = arg.startsWith('{') ? JSON.parse(arg) : {};
+      if (parsed.bindOpenOnly) {
+        this.f.events.push('bind-open-only');
+        if (this.f.packageClosed) {
+          return {content: [{type: 'text', text: JSON.stringify({
+            status: 'NOT_READY', reason: 'NO_ACTIVE_PACKAGE', authenticated: true, target_verified: true,
+            target, loginom_account: 'test-2', document_id: 'own-doc', created_draft: false, effect_possible: false,
+          })}]};
+        }
+        return {content: [{type: 'text', text: JSON.stringify({
+          status: 'READY', authenticated: true, target_verified: true, target,
+          loginom_account: 'test-2', document_id: 'own-doc', created_draft: false, ownership_verified: false,
+          effect_possible: false, workflow_ref: {tab_tid: this.f.reopenedTab, prefix: 'MF;TF-5', workflow_id: 'own-workflow', navigation_path: []},
+          package_ref: {path, persisted: true},
+        })}]};
+      }
       return {content: [{type: 'text', text: JSON.stringify({
         status: 'READY', authenticated: true, target_verified: true, target,
         loginom_account: 'test-2', document_id: 'own-doc', created_draft: true, ownership_verified: true,
@@ -50,18 +67,28 @@ class ExternalClient {
       const [options] = JSON.parse('[' + code.slice(code.lastIndexOf(')(page,') + 7, -1) + ']');
       this.f.cleanupOptions = options;
       this.f.events.push(options.checkOnly ? 'package-check' : 'package-cleanup');
-      const dirty = this.f.saves === 1;
-      const value = dirty
-        ? {version: 1, session_id: 'own-session', document_id: 'own-doc', status: 'BLOCKED', package_closed: false,
-           logged_out: false, account: 'test-2', package_path: path, unsaved_changes_discarded: false, packages_before: 1,
-           packages_after: 1, reason: 'UNSAVED_CHANGES'}
-        : options.checkOnly
-          ? {version: 1, session_id: 'own-session', document_id: 'own-doc', status: 'READY', package_closed: false,
-             logged_out: false, account: 'test-2', package_path: path, unsaved_changes_discarded: false, packages_before: 1,
-             reason: null}
-          : {version: 1, session_id: 'own-session', document_id: 'own-doc', status: 'SUCCEEDED', package_closed: true,
-             logged_out: true, account: 'test-2', package_path: path, unsaved_changes_discarded: false, packages_before: 1,
-             packages_after: 0, reason: null};
+      const dirty = this.f.saves === 1 && !this.f.reopen;
+      let value;
+      if (dirty) {
+        value = {version: 1, session_id: 'own-session', document_id: 'own-doc', status: 'BLOCKED', package_closed: false,
+          logged_out: false, account: 'test-2', package_path: path, unsaved_changes_discarded: false, packages_before: 1,
+          packages_after: 1, reason: 'UNSAVED_CHANGES'};
+      } else if (options.checkOnly) {
+        value = {version: 1, session_id: 'own-session', document_id: 'own-doc', status: 'READY', package_closed: false,
+          logged_out: false, account: 'test-2', package_path: path, unsaved_changes_discarded: false, packages_before: this.f.packageClosed ? 0 : 1,
+          reason: null};
+      } else if (this.f.failLogoutOnce) {
+        this.f.failLogoutOnce = false;
+        this.f.packageClosed = true;
+        value = {version: 1, session_id: 'own-session', document_id: 'own-doc', status: 'BLOCKED', package_closed: true,
+          logged_out: false, account: 'test-2', package_path: path, unsaved_changes_discarded: false, packages_before: 1,
+          packages_after: 0, reason: 'CLEANUP_UNCONFIRMED', stage: 'logout_click'};
+      } else {
+        this.f.packageClosed = true;
+        value = {version: 1, session_id: 'own-session', document_id: 'own-doc', status: 'SUCCEEDED', package_closed: true,
+          logged_out: true, account: 'test-2', package_path: path, unsaved_changes_discarded: false, packages_before: 1,
+          packages_after: 0, reason: null};
+      }
       return {content: [{type: 'text', text: JSON.stringify(value)}]};
     }
     throw Error('Unexpected browser code');
@@ -92,9 +119,11 @@ mock.module(new URL('../../lib/executor.mjs', import.meta.url).href, {namedExpor
       closeArtifactDeliveries: async () => {},
       requestFailure: error => ({status: 'NOT_APPLIED', operation_id: 'refused', effect_possible: false, cleanup_complete: true, error: error.message}),
       async run(key, parameters, {operationId}) {
-        if (key === 'package.save_checkpoint') {
+        if (key === 'package.save_checkpoint' || key === 'package.save_as') {
           f.saves++;
-          return {status: 'SUCCEEDED', operation_id: operationId, action_key: key, output: {package_ref: {path: parameters.path}}};
+          const output = {package_ref: {path: parameters.path}};
+          if (f.reopen) output.reopened = true;
+          return {status: 'SUCCEEDED', operation_id: operationId, action_key: key, output};
         }
         throw Error('Unexpected action ' + key);
       },
@@ -184,4 +213,23 @@ test('interactive checkOnly verifies clean readiness without closing the bridge 
     f.events.filter(e => e === 'package-check' || e === 'package-cleanup'),
     ['package-check', 'package-check', 'package-cleanup'],
   );
+});
+
+test('interactive retry after reopened Save close + logout failure reuses verified tab binding', async t => {
+  const {f, state, client, save} = await makeFixture(t);
+  f.reopen = true;
+  f.reopenedTab = 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-5';
+  f.failLogoutOnce = true;
+  await client.callTool({name: 'dock_prepare', arguments: {}});
+  await save('reopened-save');
+  assert.deepEqual(await closeManagedResources(state, [], {prepareOnly: true}),
+    {ready: false, reason: 'CLEANUP_UNCONFIRMED'});
+  assert.equal(f.cleanupOptions.tabTid, f.reopenedTab);
+  assert.equal(f.events.filter(e => e === 'bind-open-only').length, 1);
+  // Package is now closed; bindOpenOnly would fail if retried.
+  assert.deepEqual(await closeManagedResources(state, [], {prepareOnly: true, checkOnly: true}), {ready: true});
+  assert.equal(f.cleanupOptions.tabTid, f.reopenedTab);
+  assert.deepEqual(await closeManagedResources(state, [], {prepareOnly: true}), {ready: true});
+  assert.equal(f.cleanupOptions.tabTid, f.reopenedTab);
+  assert.equal(f.events.filter(e => e === 'bind-open-only').length, 1);
 });
