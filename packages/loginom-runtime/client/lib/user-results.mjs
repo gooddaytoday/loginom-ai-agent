@@ -21,14 +21,15 @@ function budgetVariableStrings(node,reply,wireSize) {
   const candidates=[];
   for(const variable of [...variables,...ports.flatMap(port=>port.variables)]){
     const {cell}=variable;
-    if((cell.cell_type??cell.type)==='string'&&typeof cell.value==='string'&&cell.value.length>1024)
-      candidates.push({variable,bytes:wireSize({value:cell.value})});
-  }
-  // Change only public rows, starting with the strings that cost the most on the wire.
-  for(const {variable} of candidates.sort((a,b)=>b.bytes-a.bytes)){
-    const {cell}=variable;
-    variable.cell={...pick(cell,['type','cell_type','is_null','native']),
+    if((cell.cell_type??cell.type)!=='string'||typeof cell.value!=='string')continue;
+    const truncated={...pick(cell,['type','cell_type','is_null','native']),
       subtype:'string',length:cell.value.length,truncated:true};
+    const savedBytes=wireSize({cell})-wireSize({cell:truncated});
+    if(savedBytes>0)candidates.push({variable,truncated,savedBytes});
+  }
+  // Replace whole public values, starting with the largest serialized savings.
+  for(const {variable,truncated} of candidates.sort((a,b)=>b.savedBytes-a.savedBytes)){
+    variable.cell=truncated;
     if(wireSize(reply)<=USER_PREVIEW_WIRE_BUDGET)return;
   }
 }
