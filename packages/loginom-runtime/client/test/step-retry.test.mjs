@@ -295,3 +295,20 @@ test('a mismatching Save retains the unknown outcome and refuses a new write',as
   assert.equal((await f.retry.check('save',signal)).retryAvailable,false);
   assert.equal(f.retry.admit(save,{operation_id:'new',action_key:'package.save_checkpoint'}).blocked.operationId,'save');
 });
+
+// Beta chat ses_d9ae15: Loginom named a header-less CSV column COL1, not Column1. node.apply discarded the
+// import wizard draft, kept the SAME node and named that node as the continuation. The step was left
+// check_required, and the Desktop write gate then refused that continuation (LOGINOM_CALL_UNCERTAIN).
+const node={document_id:'page',workflow_id:'workflow',node_id:'import'};
+const refusal=(continuation)=>({operation_id:'write',action_key:'node.apply',status:'FAILED',effect_possible:true,cleanup_complete:true,
+  output:{node,...(continuation&&{next_step:{tool:'dock_node_apply',original_operation_id:continuation,
+    instruction:'The import wizard draft was discarded and the SAME node is back in the graph.'}})}});
+for(const [name,continuation,expected] of [
+  ['naming its own same-node continuation','write',{outcome:'released',retryAvailable:false,reason:'partial_effect',persistence:'unknown',save:null}],
+  ['without a continuation',undefined,{outcome:'check_required',retryAvailable:false,reason:'partial_effect',persistence:'unknown',save:null}],
+  ['naming another operation','other',{outcome:'check_required',retryAvailable:false,reason:'partial_effect',persistence:'unknown',save:null}],
+])test('a settled node refusal '+name,async()=>{
+  const f=fixture();
+  assert.deepEqual(await f.finish(apply,'write',refusal(continuation)),expected);
+  assert.ok(f.retry.admit(apply,{operation_id:'retry'})?.step);
+});
