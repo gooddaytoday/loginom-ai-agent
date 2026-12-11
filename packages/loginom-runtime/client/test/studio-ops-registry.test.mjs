@@ -13,7 +13,7 @@ import {createArtifactStore} from '../lib/artifacts.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {STUDIO_OPS, findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createUserWorkflowBindings} from '../lib/user-workflow.mjs';
-import {modulePage} from './support/module-scenario-page.mjs';
+import {modulePage,targetModuleGuid} from './support/module-scenario-page.mjs';
 
 const op = findStudioOp('dock_module_scenario_open');
 const request = {operation_id:'switch',module_label:'Контроль'};
@@ -24,6 +24,8 @@ test('the local catalog exposes a unique module operation in the user profile wi
   assert.equal(op.action.action_key,'module.scenario.open');
   assert.equal(op.enabled({userProfile:true,config:{}}),true);
   assert.equal(op.enabled({userProfile:false,config:{}}),false);
+  assert.ok(op.tool.description.length<=500);
+  assert.ok(Buffer.byteLength(JSON.stringify(op.tool.inputSchema))<=20_000);
   assert.equal(findStudioOp('dock_storage_copy').enabled({userProfile:true,config:{}}),false);
   assert.equal(findStudioOp('browser_run_code_unsafe'),null);
 });
@@ -61,6 +63,79 @@ test('MOD-05 opens the exact module, publishes its new workflow and supersedes t
   assert.throws(()=>f.bindings.expandNodeDelete({document_id:'doc',workflow_ref:{workflow_id:'old'}}),/UNKNOWN_PREPARED_WORKFLOW/);
   assert.deepEqual(f.records.map(r=>r.phase),['studio_op_admitted','studio_op_completed']);
   assert.equal(f.runtime.hasUnsettledWork(),false);
+});
+
+for(const depth of [1,3])test(`MOD-05 opens a module from a submodel at depth ${depth} with overflowed breadcrumbs`,async()=>{
+  const f=fixture({depth});
+  const result=await f.runtime.runStudioOp(op,request);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(f.gestures,f.expectedGestures);
+  assert.deepEqual(result.output.workflow_ref.navigation_path.map(c=>c.label),['','Пакеты','Пакет','Контроль','Сценарий']);
+});
+
+test('MOD-05 opens a module from the package page without an active graph',async()=>{
+  const f=fixture({fromPackage:true});
+  const result=await f.runtime.runStudioOp(op,request);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(f.gestures,f.expectedGestures);
+  assert.deepEqual(result.output.workflow_ref.navigation_path.map(c=>c.label),['','Пакеты','Пакет','Контроль','Сценарий']);
+});
+
+test('equal module labels require clarification before any navigation',async()=>{
+  const f=fixture({sameLabel:true}),before=f.metadata.workflowRef;
+  const result=await f.runtime.runStudioOp(op,{...request,module_label:'Модуль1'});
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.error.code,'MODULE_LABEL_AMBIGUOUS');
+  assert.deepEqual(result.output.candidates,[{module_id:'Unit1',module_label:'Модуль1'},{module_id:'Unit2',module_label:'Модуль1'}]);
+  assert.equal(f.metadata.workflowRef,before);
+  assert.deepEqual(f.gestures,[]);
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+});
+
+for(const moduleId of ['Unit2',targetModuleGuid.toUpperCase()])test(`MOD-05 selects the exact duplicate by ${moduleId}`,async()=>{
+  const f=fixture({sameLabel:true,fromPackage:true});
+  const result=await f.runtime.runStudioOp(op,{...request,module_label:'Модуль1',module_id:moduleId});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.module_id,moduleId.includes('-')?moduleId.toLowerCase():moduleId);
+  assert.notEqual(result.output.workflow_ref.workflow_id,'old');
+  assert.match(result.output.workflow_ref.navigation_path.at(-1).tid,/>Модуль1-4>Сценарий$/);
+  assert.deepEqual(f.metadata.workflowRef,result.output.workflow_ref);
+  assert.deepEqual(f.gestures,f.expectedGestures);
+});
+
+test('verification after a lost gesture must observe the requested native duplicate',async()=>{
+  const f=fixture({sameLabel:true,lostClick:true,depth:3});
+  const requested={...request,module_label:'Модуль1',module_id:'Unit2'};
+  assert.equal((await f.runtime.runStudioOp(op,requested)).status,'AMBIGUOUS');
+  const target=f.tabController.Node.data.node;
+  const original=f.state.receipts.get('open').packageNode.FSubNodes.FItems[0].FWorkflowNode;
+  f.tabController.Node.data.node=original;
+  const recover=async recoveryOperationId=>{
+    const observed=await f.runtime.observe({});
+    return f.runtime.recover('switch',{strategy:'accept_observed_state',recoveryOperationId,
+      observationId:observed.output.observation_id});
+  };
+  await assert.rejects(()=>recover('wrong-duplicate'),/does not prove/);
+  assert.equal(f.metadata.workflowRef.workflow_id,'old');
+  f.tabController.Node.data.node=target;
+  const verified=await recover('correct-duplicate');
+  assert.equal(verified.status,'SUCCEEDED',JSON.stringify(verified));
+  assert.equal(verified.output.module_id,'Unit2');
+  assert.deepEqual(f.gestures,f.expectedGestures);
+});
+
+test('the published receipt must match the admitted module ID and package',async()=>{
+  const f=fixture({sameLabel:true,fromPackage:true});
+  const requested={...request,module_label:'Модуль1',module_id:'Unit2'};
+  const {parameters,checkpoint}=op.prepare(requested,{studioWorkspace:{metadata:f.metadata,loginomUrl:f.origin+'/app/'}});
+  const result=await f.runtime.runStudioOp(op,requested);
+  assert.doesNotThrow(()=>op.validateReceipt({parameters,checkpoint},result));
+  const wrongId=structuredClone(result);
+  wrongId.output.module_id='Unit1';
+  assert.throws(()=>op.validateReceipt({parameters,checkpoint},wrongId),/receipt differs/);
+  const wrongPackage=structuredClone(result);
+  wrongPackage.output.workflow_ref.navigation_path[2].label='Другой пакет';
+  assert.throws(()=>op.validateReceipt({parameters,checkpoint},wrongPackage),/receipt differs/);
 });
 
 test('inspection reconciles a lost MCP reply, publishes once, and an older replay cannot change the active workflow', async()=>{
