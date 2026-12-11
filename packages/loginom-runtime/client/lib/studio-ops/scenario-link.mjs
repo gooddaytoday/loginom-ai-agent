@@ -10,15 +10,18 @@ const portIndex = {type:'integer', minimum:0, maximum:Number.MAX_SAFE_INTEGER};
 const ports = {output_port:portIndex, input_port:portIndex};
 const output = {...identity, ...ports};
 const objectShape = properties => ({type:'object', additionalProperties:false, properties, required:Object.keys(properties)});
+const portAddedCode = 'SCENARIO_LINK_INPUT_ADDED';
+const portAddedOutput = {...output,code:{const:portAddedCode},port_added:{const:true},link_created:{const:false}};
 
 export const scenarioLinkOp = {
   tool:{
     name:'dock_scenario_link',
-    description:'Connect table ports in the prepared scenario. Use exact node IDs and zero-based logical output_port and input_port from the graph (default 0). The target input must be free. Set add_input:true with the next input_port to allow one Input_Add click. Re-read the graph after the action and inspect the original operation_id if the outcome is uncertain.',
+    description:'Connect table ports in the prepared scenario. Use exact node IDs and zero-based logical output_port and input_port from the graph (default 0). The target input must be free. Set add_input:true with the next input_port to allow one Input_Add click. A port_added receipt with link_created:false confirms only the new port. Re-read the graph after the action and inspect the original operation_id if the outcome is uncertain.',
     inputSchema:{...objectShape(input), properties:{...input,...ports,add_input:{type:'boolean'}}},
     annotations:{readOnlyHint:false, destructiveHint:false, idempotentHint:true, openWorldHint:false},
   },
-  action:{action_key:'scenario.link', revision:'1', capability:'scenario.link', timeout_ms:30_000, output_schema:objectShape(output)},
+  action:{action_key:'scenario.link', revision:'1', capability:'scenario.link', timeout_ms:30_000,
+    output_schema:{oneOf:[objectShape(output),objectShape(portAddedOutput)]}},
   enabled:({userProfile})=>userProfile,
   connectionGuard:'in-receipt',
   prepare(request,{studioWorkspace}) {
@@ -39,19 +42,22 @@ export const scenarioLinkOp = {
       request:{document_id:request.document_id, workflow_ref:state.workflow_ref}};
     return {parameters,checkpoint,browserTask:{...checkpoint,parameters}};
   },
-  browserCode: task => `(${connectScenarioPorts.toString()})(page,${JSON.stringify(task)},${readGraph.toString()},${samePlacementGraph.toString()},${readNodeTargetLinkValidation.toString()},${inspectScenarioPorts.toString()},${JSON.stringify(NODE_TYPES)})`,
+  browserCode: task => `(${connectScenarioPorts.toString()})(page,${JSON.stringify(task)},${readGraph.toString()},${samePlacementGraph.toString()},${readNodeTargetLinkValidation.toString()},${inspectScenarioPorts.toString()},${JSON.stringify(NODE_TYPES)},${JSON.stringify(portAddedCode)})`,
   validateReceipt(operation,outcome) {
+    if (outcome.status!=='SUCCEEDED') return;
     const {add_input,...expected}=operation.parameters;
-    if (outcome.status==='SUCCEEDED' && Object.entries(expected).some(([key,value])=>outcome.output[key]!==value))
+    if (Object.entries(expected).some(([key,value])=>outcome.output[key]!==value))
       throw Error('The verified link differs from the admitted endpoints');
+    if (outcome.output.code===portAddedCode && (!add_input || !outcome.effect_possible || outcome.phase!=='port_added'))
+      throw Error('The added input differs from the admitted operation');
   },
   uncertainCode:'SCENARIO_LINK_UNCONFIRMED',
   inspectInstruction:'Read the active scenario graph again and inspect the original operation before making another link change.',
 };
 
-async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation,inspectPorts,types) {
+async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation,inspectPorts,types,portAddedCode) {
   let effectPossible=false, held=false, binding, viewport, before, nodes;
-  let inputAdded=false, dragStarted=false, dropStarted=false, rejected=false;
+  let inputAdded=false, dropStarted=false, rejected=false;
   const {add_input,...output}=task.parameters;
   const {source_node_id:source,target_node_id:target,output_port,input_port}=output;
   const remaining=()=>{
@@ -71,11 +77,12 @@ async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation
       return snapshot();
     }
   };
-  const result=(status,error=null,linkAbsent=false)=>({
+  const result=(status,error=null,portOnly=false)=>({
     status, action_key:'scenario.link', action_revision:'1', operation_id:task.operationId,
-    phase:status==='SUCCEEDED'?'verified':inputAdded?'port_added':effectPossible?'unverified':rejected?'rejected':'preconditions',
-    effect_possible:effectPossible, cleanup_complete:status!=='AMBIGUOUS' || linkAbsent, error, trace:[],
-    output:status==='SUCCEEDED'?output:inputAdded?{input_port,port_added:true,...(linkAbsent?{link_created:false}:{})}:{},
+    phase:status==='SUCCEEDED' && !portOnly?'verified':inputAdded?'port_added':effectPossible?'unverified':rejected?'rejected':'preconditions',
+    effect_possible:effectPossible, cleanup_complete:status!=='AMBIGUOUS', error, trace:[],
+    output:status==='SUCCEEDED'?(portOnly?{...output,code:portAddedCode,port_added:true,link_created:false}:output)
+      :inputAdded?{input_port,port_added:true}:{},
   });
   const endpoint=(snapshot,id,ports,index)=>{
     const node=snapshot.nodes.find(node=>node.ref.node_id===id);
@@ -95,7 +102,7 @@ async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation
       return outcome;
     } catch {
       return {...result('AMBIGUOUS',{code:'SCENARIO_LINK_VIEW_UNCONFIRMED',message:'The original viewport could not be restored'}),
-        output:outcome.status==='SUCCEEDED'?{...outcome.output,link_created:true,...(inputAdded?{port_added:true}:{})}:outcome.output};
+        output:outcome.phase==='verified'?{...outcome.output,link_created:true,...(inputAdded?{port_added:true}:{})}:outcome.output};
     } finally {
       await viewport.dispose().catch(()=>{});
     }
@@ -143,9 +150,24 @@ async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation
         const after=await read();
         const grown=after.native_bindings.find(node=>node.node_id===target);
         if (grown?.inputs.length===input_port+1) {
+          const grownNode=after.nodes.find(node=>node.ref.node_id===target);
+          const byIndex=(a,b)=>a.localeCompare(b,'en',{numeric:true});
+          const previousPorts=targetNode.other_ports.toSorted(byIndex);
+          const currentPorts=[...new Set([...grownNode.other_ports,'Input_Add'])].sort(byIndex);
+          // Input_Add can move numbered service inputs one slot while retaining their native identities.
+          const shiftedPorts=new Map();
+          for (const [i,port] of previousPorts.entries()) {
+            const numberedInput=/^(Input_\w+-)(\d+)$/.exec(port);
+            if (!numberedInput) continue;
+            const shifted=numberedInput[1]+(Number(numberedInput[2])+1);
+            if (currentPorts[i]===shifted) shiftedPorts.set(shifted,port);
+          }
+          const restoreVariableIndexes=node=>node.variable_inputs?{variable_inputs:node.variable_inputs.map(port=>
+            port.kind==='variables' && shiftedPorts.has('Input_Var-'+port.native_index)
+              ?{...port,native_index:port.native_index-1}:port)}:{};
           const trimmed={...after,nodes:after.nodes.map(node=>node.ref.node_id===target?{...node,inputs:node.inputs.slice(0,-1),
-            other_ports:[...new Set([...node.other_ports,'Input_Add'])].sort()}:node),
-            native_bindings:after.native_bindings.map(node=>node.node_id===target?{...node,inputs:node.inputs.slice(0,-1)}:node)};
+            other_ports:currentPorts.map(port=>shiftedPorts.get(port)??port).sort(),...restoreVariableIndexes(node)}:node),
+            native_bindings:after.native_bindings.map(node=>node.node_id===target?{...node,inputs:node.inputs.slice(0,-1),...restoreVariableIndexes(node)}:node)};
           if (!sameGraph(before,trimmed)) throw Error('The diagram changed beyond the requested added input');
           const endpoints=nodesFor(after);
           const added=await inspect({nodes:endpoints});
@@ -177,7 +199,6 @@ async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation
     const parameters={source_port:{kind:'data',index:nodes[0].index},target_port:{kind:'data',index:nodes[1].index}};
     remaining();
     effectPossible=true;
-    dragStarted=true;
     held=true;
     await page.mouse.down();
     await binding.evaluate(value=>value.stopObservingPress?.());
@@ -291,10 +312,9 @@ async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation
     }
     const message=String(error.message).slice(0,200);
     const noDrop=!held && !dropStarted && (rejected || inputAdded);
-    const unchanged=noDrop && dragStarted && await read().then(async after=>
-      sameGraph(before,after) && !(await inspect()).incoming.length).catch(()=>false);
-    if (inputAdded && (!dragStarted || unchanged))
-      return await finish(result('AMBIGUOUS',{code:'SCENARIO_LINK_INPUT_ADDED',message:'Input added; link not created. '+message},true));
+    const unchanged=noDrop && await read().then(async after=>
+      sameGraph(before,after) && !(await inspect({nodes:nodesFor(after)})).incoming.length).catch(()=>false);
+    if (inputAdded && unchanged) return await finish(result('SUCCEEDED',null,true));
     if (rejected && unchanged) effectPossible=false;
     return await finish(result(effectPossible?'AMBIGUOUS':'NOT_APPLIED',{
       code:effectPossible?'SCENARIO_LINK_UNCONFIRMED':rejected?'SCENARIO_LINK_REJECTED':'SCENARIO_LINK_PREFLIGHT',message,

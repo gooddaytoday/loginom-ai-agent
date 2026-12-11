@@ -48,12 +48,18 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
     return {node,drawing,cell};
   };
   const tablePortsFor=()=>{
-    const target=appendInput?add('filter','Объединение','bg-vendor-icon-uniondata'):add('filter','Фильтр строк','bg-vendor-icon-filterdata');
+    const javascript=typeof appendInput==='string';
+    const target=javascript?add('filter','JavaScript','bg-vendor-icon-javascript')
+      :appendInput?add('filter','Объединение','bg-vendor-icon-uniondata'):add('filter','Фильтр строк','bg-vendor-icon-filterdata');
     return [
       {node:add('sorting','Сортировка','bg-vendor-icon-sorting'),direction:'Output',x:10},
       {node:target,direction:'Input',x:50},
       {node:add('other-filter','Другой фильтр','bg-vendor-icon-filterdata'),direction:'Input',x:90},
       ...(appendInput?[{node:target,direction:'Input',x:150,suffix:'Input_Add',subtype:10}]:[]),
+      ...(javascript?[
+        {node:target,direction:'Input',x:180,suffix:'Input_Var-1',subtype:3},
+        {node:target,direction:'Output',x:210},
+      ]:[]),
     ].map(addPort);
   };
   const outerPorts=tablePorts?tablePortsFor():[],innerPorts=tablePorts?tablePortsFor():[];
@@ -259,8 +265,15 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
         assert.ok(appendInput);
         assert.equal(document.elementFromPoint(x,y),ports()[3].drawing);
         clicks++;
-        const node=ports()[3].node;
-        ports().push(addPort({node,direction:'Input',x:120,suffix:'Input_Data-2'},4));
+        const activePorts=ports(), node=activePorts[3].node;
+        const variables=activePorts[4];
+        activePorts.splice(4,0,addPort({node,direction:'Input',x:120,suffix:'Input_Data-2'},activePorts.length));
+        if (variables) {
+          variables.drawing.tid=variables.drawing.tid.replace(/-1$/,'-2');
+          variables.drawing.getAttribute=()=>variables.drawing.tid;
+          if (appendInput==='javascript-replaced-variable')
+            node.FPorts.find(group=>group.FCollection[0].FCell===variables.cell).FCollection[0].FGuid='replacement-variable';
+        }
       },
       move:async(...point)=>{moves.push(point);},
       down:async()=>{
@@ -306,5 +319,5 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
       linkMasked=false;
       const index=windows.indexOf(foreignDialog);
       if(index!==-1)windows.splice(index,1);
-    },clicks:()=>clicks,selections:()=>selections};
+    },allowLink:()=>{rejectLink=false;},clicks:()=>clicks,selections:()=>selections};
 }

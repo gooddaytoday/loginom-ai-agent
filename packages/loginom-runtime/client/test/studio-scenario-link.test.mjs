@@ -218,6 +218,7 @@ const disconnects=['press','ready','press with replacement','ready with replacem
 for (const direction of ['enter','leave']) for (const windowState of [
   'hidden picker','temporary ModelForm mask','owned target icon','foreign target icon',...disconnects,...Object.keys(maskFailures),
   'scrolled','zoomed','zoomed with foreign target icon','rejected link','appended input','appended input with rejected link',
+  'appended JavaScript input','appended JavaScript input with replaced variable port',
   'open picker','unowned picker','.x-window','[role="alertdialog"]','[aria-modal="true"]','.bg-dialog',
 ]) {
   test('linking after '+direction+' on a package opened through the file picker ('+windowState+')', async ()=>{
@@ -227,7 +228,9 @@ for (const direction of ['enter','leave']) for (const windowState of [
     const replaceDrag = foreignStart==='replacement';
     const targetIcon=windowState.endsWith('target icon')?windowState.split(' ').at(-3):null;
     const linkViewport=windowState==='scrolled'?'scroll':windowState.startsWith('zoomed')?'zoom':null;
-    const appendInput=windowState.startsWith('appended input');
+    const javascriptInput=windowState.startsWith('appended JavaScript input');
+    const replacedVariable=windowState.endsWith('replaced variable port');
+    const appendInput=javascriptInput?(replacedVariable?'javascript-replaced-variable':'javascript'):windowState.startsWith('appended input');
     const rejectLink=windowState.endsWith('rejected link');
     const browser = nestedWorkspacePage({tablePorts:true,linkMask,disconnectAt,replaceDrag,
       dragStart:replaceDrag?undefined:foreignStart,targetIcon,linkViewport,appendInput,rejectLink});
@@ -300,23 +303,57 @@ for (const direction of ['enter','leave']) for (const windowState of [
     }
     if (maskFailures[windowState]) browser.clearLinkBlockers();
     const after = structuredClone(await read());
-    assert.equal(browser.clicks(),clicks+Number(appendInput));
+    assert.equal(browser.clicks(),clicks+Number(Boolean(appendInput)));
+    if (javascriptInput) {
+      const oldTarget=before.nodes.find(node=>node.ref.node_id==='filter');
+      const newTarget=after.nodes.find(node=>node.ref.node_id==='filter');
+      assert.equal(newTarget.label,'JavaScript');
+      assert.ok(oldTarget.other_ports.includes('Input_Var-1'));
+      assert.ok(newTarget.other_ports.includes('Input_Var-2'));
+      assert.deepEqual(newTarget.variable_inputs,[{...oldTarget.variable_inputs[0],native_index:2,
+        ...(replacedVariable?{port_guid:'replacement-variable'}:{})}]);
+      if (replacedVariable) {
+        assert.equal(result.status,'AMBIGUOUS');
+        assert.equal(result.error.code,'SCENARIO_LINK_UNCONFIRMED');
+        assert.match(result.error.message,/changed beyond the requested added input/);
+        assert.equal(runtime.hasUnsettledWork(),true);
+        assert.deepEqual(browser.gestures,[]);
+        assert.deepEqual(after.links,before.links);
+        return;
+      }
+    }
     if (appendInput || rejectLink) {
       const target=after.nodes.find(node=>node.ref.node_id==='filter');
       assert.deepEqual(target.inputs,appendInput?[0,1]:[0]);
+      assert.equal(result.status,rejectLink&&!appendInput?'NOT_APPLIED':'SUCCEEDED',JSON.stringify(result));
       assert.deepEqual(browser.gestures,rejectLink?['down','cancel','up']:['down','up']);
-      assert.equal(result.status,rejectLink?appendInput?'AMBIGUOUS':'NOT_APPLIED':'SUCCEEDED',JSON.stringify(result));
-      assert.equal(result.effect_possible,appendInput);
+      assert.equal(result.effect_possible,Boolean(appendInput));
       if (rejectLink) {
         assert.deepEqual(after.links,before.links);
         assert.equal(result.cleanup_complete,true);
-        assert.match(result.error.message,/Studio rejected/);
         if (appendInput) {
-          assert.equal(result.error.code,'SCENARIO_LINK_INPUT_ADDED');
-          assert.deepEqual(result.output,{input_port:1,port_added:true,link_created:false});
-          assert.equal((await runtime.inspect({operationId:request.operation_id})).output.state,'pending');
-          await assert.rejects(runtime.runStudioOp(op,{...linkRequest(state),operation_id:'retry-link'}),/pending Dock operation/);
-        }
+          assert.equal(result.error,null);
+          assert.equal(result.output.code,'SCENARIO_LINK_INPUT_ADDED');
+          assert.equal(result.output.input_port,1);
+          assert.equal(result.output.port_added,true);
+          assert.equal(result.output.link_created,false);
+          assert.equal((await runtime.inspect({operationId:request.operation_id})).output.state,'resolved');
+          assert.equal(runtime.hasUnsettledWork(),false);
+          assert.deepEqual(await runtime.runStudioOp(op,linkRequest(state)),result);
+          assert.equal(browser.clicks(),clicks+1);
+
+          browser.allowLink();
+          const {add_input,...reusePort}=linkRequest(state);
+          const retried=await runtime.runStudioOp(op,{...reusePort,operation_id:'link-created-port'});
+          assert.equal(retried.status,'SUCCEEDED',JSON.stringify(retried));
+          assert.equal(retried.output.input_port,1);
+          const guid=direction==='enter'?'link-inner':'link-outer';
+          const linked=structuredClone(await read());
+          assert.deepEqual(linked.links.find(link=>link.native_link_guid===guid),{...edge,input:1,native_link_guid:guid});
+          assert.deepEqual(linked.links.filter(link=>link.native_link_guid!==guid),before.links);
+          assert.deepEqual(browser.gestures,['down','cancel','up','down','up']);
+          assert.equal(runtime.hasUnsettledWork(),false);
+        } else assert.match(result.error.message,/Studio rejected/);
       } else {
         assert.equal(result.output.input_port,1);
         const guid=direction==='enter'?'link-inner':'link-outer';
@@ -325,7 +362,7 @@ for (const direction of ['enter','leave']) for (const windowState of [
         assert.equal((await runtime.runStudioOp(op,{...linkRequest(state),operation_id:'existing-link'})).status,'SUCCEEDED');
       }
       assert.deepEqual(await runtime.runStudioOp(op,linkRequest(state)),result);
-      assert.equal(browser.clicks(),clicks+Number(appendInput));
+      assert.equal(browser.clicks(),clicks+Number(Boolean(appendInput)));
       return;
     }
     if (maskFailures[windowState] || targetIcon==='foreign') {
