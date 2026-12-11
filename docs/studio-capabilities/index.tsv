@@ -139,7 +139,7 @@ CONN-05	connections	Подтверждённый пробел	1	0	-	-	-	-	-	-
 CONN-06	connections	Подтверждённый пробел	2	0	-	-	-	-	-	-
 CONN-07	connections	Подтверждённый пробел	2	0	-	-	-	-	-	-
 CONN-08	connections	Подтверждённый пробел	1	0	-	-	-	-	-	-
-CONN-09	connections	Поддержано	1	0	-	-	-	-	-	-
+CONN-09	connections	Принято	1	0	2020	1efca11d33b2a30156335adde19a49cb8c21fafc	-	-	LAB-4577	-
 CONN-10	connections	Подтверждённый пробел	1	0	-	-	-	-	-	-
 CONN-11	connections	Подтверждённый пробел	1	0	-	-	-	-	-	-
 CONN-12	connections	Поддержано	1	0	-	-	-	-	-	-
