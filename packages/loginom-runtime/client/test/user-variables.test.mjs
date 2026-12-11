@@ -7,6 +7,7 @@ import {nodeResultReply} from '../lib/node-result-reply.mjs';
 import {compactActionResult} from '../lib/user-results.mjs';
 import {actionReply} from '../lib/bridge.mjs';
 import {boundedUserToolReply} from '../lib/user-response-budget.mjs';
+import {NodeProcedureStepError} from '../lib/node-procedure.mjs';
 
 const node={document_id:'doc',workflow_id:'wf',node_id:'user'};
 const binding={document_id:'doc',workflow_ref:{workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'MF;TF-1;cnrNaviMode;b.s_Сервер',label:''}]},node};
@@ -50,6 +51,7 @@ test('builtin lifecycle never executes; clean and dirty snapshots bypass values 
   const r=request(),calls=[],operation={id:'values'};
   const handler=snapshot?nodeReadHandler(support.nodeApplyHandlers.get('variables.user')):support.nodeApplyHandlers.get('variables.user');
   if(snapshot){r.mode=NODE_READ_MODE;r.parameters={source_operation_id:'prior'};r.read.variable_ports=[4];}else r.finish=mode;
+  if(mode==='close')r.parameters={variables:[]};
   const verified=value=>({verified:true,cleanup_complete:true,effect_possible:false,...value});
   const drivers={verifySource:async()=>verified({}),prepareTarget:async()=>verified({node}),mapPorts:async()=>verified({}),openWizard:async()=>verified({}),
    configureValues:async()=>{calls.push('configure');return verified({independent_readback:true,variables:[],changed:[]});},
@@ -61,7 +63,42 @@ test('builtin lifecycle never executes; clean and dirty snapshots bypass values 
   const result=await applyNode({request:r,operation,handlers:new Map([['variables.user',handler]]),drivers,record:async e=>e});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));assert.deepEqual(result.execution,{status:'not_requested',execution_id:null});
   assert.deepEqual(calls,snapshot?['read']:['configure']);
+  if(mode==='close'){
+   const snapshotRequest=buildNodeReadRequest({operation_id:'read',source_operation_id:r.operation_id,read:{ports:[],variable_ports:[4]}},
+    {parameters:r,outcome:{status:result.status,cleanup_complete:result.cleanup_complete,output:result}});
+   assert.equal(snapshotRequest.mode,NODE_READ_MODE);
+   assert.deepEqual(snapshotRequest.target.ref,node);
+  }
  }
+});
+test('builtin node releases the stopped phase after an owned Cancel receipt',async(t)=>{
+ for(const phase of ['configure','read'])await t.test(phase,async()=>{
+  const r=request(),operation={id:r.operation_id,cleanupConfirmed:true},steps=[];
+  let handler=support.nodeApplyHandlers.get('variables.user');
+  if(phase==='read'){
+   r.mode=NODE_READ_MODE;r.parameters={source_operation_id:'prior'};r.read.variable_ports=[4];
+   handler=nodeReadHandler(handler);
+  }
+  const browserPhase=phase==='read'?'user_snapshot':'user_values';
+  const receipt={operation_id:r.operation_id+':n1',action_key:'node.variables.'+browserPhase+'.internal',
+   phase:browserPhase,status:'FAILED',effect_possible:true,cleanup_complete:true,
+   output:{status:'FAILED',verified:false,cleanup_complete:true,draft_discarded:true,settings_applied:false,
+    node_context:{...node,verified:true,surface:'graph',locked:false}},
+   error:{code:'CROSSTABLE_VARIABLE_STEP_UNCONFIRMED',message:'Variable value unavailable'}};
+  operation.lastReceipt={operation_id:receipt.operation_id,action_key:receipt.action_key};
+  const reject=async()=>{throw new NodeProcedureStepError(receipt);};
+  const quiet=async(extra={})=>({verified:true,cleanup_complete:true,effect_possible:false,...extra});
+  const drivers={verifySource:()=>quiet(),prepareTarget:()=>quiet({node}),mapPorts:()=>quiet(),openWizard:()=>quiet(),
+   configureValues:reject,readOutput:reject,finish:()=>assert.fail('Unexpected Done'),finishGraph:mode=>quiet({mode,settings_applied:false,execution_started:false,execution_id:null})};
+  const result=await applyNode({request:r,operation,handlers:new Map([['variables.user',handler]]),drivers,
+   record:async e=>{steps.push(e);return e;}});
+  assert.equal(result.status,'FAILED',JSON.stringify(result.error));
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(result.pending_phase,null);
+  assert.equal(result.package_saved,false);
+  assert.match(result.error.message,/Variable value unavailable/);
+  assert.ok(steps.some(e=>e.phase==='node_phase_refused'&&e.receipt.phase===phase));
+ });
 });
 for(const [label,value,truncateWait,truncateInspect,count=1] of [
  ['ordinary text','Keep "this" text',false,false],

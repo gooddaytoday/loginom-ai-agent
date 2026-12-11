@@ -89,7 +89,7 @@ function userVariableValues(rows){
 }
 
 // Read the wizard's draft value with the same native decoder as port previews.
-async function readWizardVariantCells(rows,metadata,{session,deadline,stable},capability){
+async function readWizardVariantCells(rows,metadata,{session,deadline,stable,rpc},capability){
  const read=eval('('+capability.read+')'),decode=eval('('+capability.decode+')');
  const collect=eval('('+capability.collect+')'),adapt=eval('('+capability.adapt+')');
  const cells=Array(metadata.count);
@@ -109,17 +109,26 @@ async function readWizardVariantCells(rows,metadata,{session,deadline,stable},ca
   try{
    stable();
    if(value?.$S!==session||typeof value.get_AsVariant!=='function')throw Error('Owned user variable value proxy required');
-   const getter=value.get_AsVariant;
-   const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(Function.prototype.toString.call(getter))))).map(n=>n.toString(16).padStart(2,'0')).join('');
-   if(hash!==capability.variablePins.as_variant)throw Error('User variable RPC getter implementation changed');
-   const check=()=>{stable();if(value.get_AsVariant!==getter)throw Error('User variable RPC getter changed');};
-   reader=await read(value,{deadline,stable:check,variableValue:true},decode,collect,capability.pins);
+   const getter=value.get_AsVariant,editableValue=value.$?.$I===205;
+   const baseGetter=()=>bg.rpc?.TIBGValue_Proxy?.prototype?.get_AsVariant;
+   const base=editableValue?baseGetter():null;
+   const hash=async fn=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(Function.prototype.toString.call(fn))))).map(n=>n.toString(16).padStart(2,'0')).join('');
+   const pins=capability.variablePins;
+   if(await hash(getter)!==(editableValue?pins.editable_as_variant:pins.as_variant)
+    ||editableValue&&(typeof base!=='function'||await hash(base)!==pins.compact_as_variant))
+    throw Error('User variable RPC getter implementation changed');
+   const check=()=>{stable();if(value.get_AsVariant!==getter||editableValue&&baseGetter()!==base)throw Error('User variable RPC getter changed');};
+   reader=await read(value,{deadline,stable:check,variableValue:!editableValue,editableValue},decode,collect,capability.pins);
    const raw=await reader.read(0,0);
    bytes+=raw.frame_size;
    if(bytes>512*1024)throw Error('User variable RPC byte bound');
    cells[index]=adapt(raw,{type:'variant'},{variableValue:true,dateProfile:'loginom-7.4.2-native-oadate',civilTime:raw.civilTime},decode);
   }finally{
-   if(!reader?.unsettled&&value?.$S===session)await value.dispose();
+   rpc.unsettled=true;
+   if(!reader?.unsettled&&value?.$S===session){
+    await value.dispose();
+    rpc.unsettled=false;
+   }
   }
  }
  return cells;
@@ -173,28 +182,45 @@ export async function readUserVariablesSnapshot(page,task,readNode,openPort,read
   if(recs.length!==1||!(tree instanceof a.WizardTreeNode)||tree.ParentNode!==o.portTree||o.portTree.ParentNode.ParentNode!==o.nodeTree
    ||o.nodeTree.FModelNode!==o.nodeData||o.portTree.FModelNodePort!==o.portData||o.portGuid!==o.port.FGuid||o.port.parent!==o.node
    ||roots.length!==1||m.FView?.el.dom!==roots[0]||!visible(roots[0])||!grid||grid.el.dom!==es[0]||!roots[0].contains(es[0]))throw Error('Owned user value wizard required');
+  if(mode==='cancel_untouched'){
+   const buttons=exact(b.workflow_ref.prefix+';WizrdMCF;btnClose').filter(visible),button=buttons[0],cmp=button&&Ext.getCmp(button.id);
+   if(buttons.length!==1||!roots[0].contains(button)||cmp?.el?.dom!==button||cmp.disabled
+    ||[...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')].some(visible))
+    throw Error('Owned quiet user wizard Cancel required');
+   return true;
+  }
   if(mode==='inventory'){
    const store=grid.getStore(),records=eval('('+recordsCode+')'),decode=eval('('+decoderCode+')'),allowGaps=task.remove?.length>0;
    const items=store.getData().items;
-   let variantCells;
-   if(items.some(row=>row.data?.DataType===6)){
-    const metadata=records(store,'values',decode,allowGaps,{metadataOnly:true});
-    const session=a.Application.FInstance.FMainForm.FMapTree.FServerConnection.Session;
-    const original=items.map(row=>({row,data:row.data,proxy:row.data.$self,name:row.data.Name,type:row.data.DataType,isNull:row.data.ValueIsNull}));
-    const stable=()=>{
-     const active=a.Application.FInstance.FMainForm.Items.Workspace.getActiveTab(),current=store.getData().items;
-     if(Date.now()>=task.deadline||active!==card||card.Controller.FController!==m||card.Controller.Node.data.node!==tree||m.FModelSocket!==o.enginePort
-      ||globalThis.__loginomDockPreparationV1!==p||p.document!==document||p.outputPortOpenReceipts?.get(o.operation_id)!==o
-      ||o.phase!=='verified'||o.port.FGuid!==o.portGuid
-      ||a.Application.FInstance.FMainForm.FMapTree.FServerConnection.Session!==session
-      ||!visible(roots[0])||grid.el.dom!==es[0]||!roots[0].contains(es[0])||grid.getStore()!==store||store.isLoading()!==false
-      ||current.length!==original.length||original.some(({row,data,proxy,name,type,isNull},i)=>current[i]!==row||row.data!==data
-       ||data.$self!==proxy||data.Name!==name||data.DataType!==type||data.ValueIsNull!==isNull))throw Error('User variable wizard changed during RPC read');
-    };
-    variantCells=await eval('('+readVariantsCode+')')(original,metadata,{session,deadline:task.deadline,stable},variant);
-    stable();
+   const rpc={unsettled:false};
+   try{
+    let variantCells;
+    if(items.some(row=>row.data?.DataType===6)){
+     const metadata=records(store,'values',decode,allowGaps,{metadataOnly:true});
+     const mapTree=a.Application.FInstance.FMainForm.FMapTree,connection=mapTree.FServerConnection;
+     // Session is the server session proxy. Its $S owns the wizard's RPC proxies.
+     const sessionProxy=connection.Session,session=sessionProxy?.$S;
+     if(!session)throw Error('User variable RPC session required');
+     const original=items.map(row=>({row,data:row.data,proxy:row.data.$self,name:row.data.Name,type:row.data.DataType,isNull:row.data.ValueIsNull}));
+     const stable=()=>{
+      const active=a.Application.FInstance.FMainForm.Items.Workspace.getActiveTab(),current=store.getData().items;
+      if(Date.now()>=task.deadline||active!==card||card.Controller.FController!==m||card.Controller.Node.data.node!==tree||m.FModelSocket!==o.enginePort
+       ||globalThis.__loginomDockPreparationV1!==p||p.document!==document||p.outputPortOpenReceipts?.get(o.operation_id)!==o
+       ||o.phase!=='verified'||o.port.FGuid!==o.portGuid
+       ||a.Application.FInstance.FMainForm.FMapTree!==mapTree||mapTree.FServerConnection!==connection
+       ||connection.Session!==sessionProxy||sessionProxy.$S!==session
+       ||!visible(roots[0])||grid.el.dom!==es[0]||!roots[0].contains(es[0])||grid.getStore()!==store||store.isLoading()!==false
+       ||current.length!==original.length||original.some(({row,data,proxy,name,type,isNull},i)=>current[i]!==row||row.data!==data
+        ||data.$self!==proxy||data.Name!==name||data.DataType!==type||data.ValueIsNull!==isNull))throw Error('User variable wizard changed during RPC read');
+     };
+     variantCells=await eval('('+readVariantsCode+')')(original,metadata,{session,deadline:task.deadline,stable,rpc},variant);
+     stable();
+    }
+    return {port_guid:o.portGuid,...records(store,'values',decode,allowGaps,{variantCells})};
+   }catch(error){
+    if(extra.initial&&!rpc.unsettled)return {read_error:String(error.message).slice(0,500)};
+    throw error;
    }
-   return {port_guid:o.portGuid,...records(store,'values',decode,allowGaps,{variantCells})};
   }
   const point=e=>{const box=e.getBoundingClientRect(),x=box.x+box.width/2,y=box.y+box.height/2,hit=document.elementFromPoint(x,y);if(!visible(e)||x<0||y<0||x>=innerWidth||y>=innerHeight||!(hit===e||e.contains(hit)))throw Error('User variable control covered: '+JSON.stringify({target:e.getAttribute('data-tid'),x,y,width:box.width,height:box.height,covering:hit?.closest('[data-tid]')?.getAttribute('data-tid')}));return {x,y};};
   const matchingRows=name=>grid.getStore().getData().items.filter(v=>v.data.Name?.toLowerCase()===name.toLowerCase());
@@ -239,6 +265,23 @@ export async function readUserVariablesSnapshot(page,task,readNode,openPort,read
   throw Error('Unknown user snapshot inspection');
  },{task,mode,extra,recordsCode:readRecords.toString(),decoderCode:decode.toString(),readVariantsCode:readVariants.toString(),variant});
  const inspect=async(mode,extra={})=>{for(;;){try{return await inspectOnce(mode,extra);}catch(error){if(!String(error.message).includes('User variable control covered'))throw error;await page.waitForTimeout(Math.min(80,remaining()));}}};
+ const finishWizard=async done=>{
+  await at(root+(done?';btnDone':';btnClose')).click({timeout:remaining()});
+  await page.waitForFunction(t=>!document.querySelector('[data-tid='+JSON.stringify(t)+']')?.checkVisibility({checkVisibilityCSS:true})
+   ||[...document.querySelectorAll('[role="dialog"],.x-message-box')].some(e=>e.checkVisibility({checkVisibilityCSS:true})),root,{timeout:remaining()});
+  if(!done&&await at(root).count()){
+   const yes=await page.evaluate(()=>{const visible=e=>e.checkVisibility({checkVisibilityCSS:true}),ds=[...document.querySelectorAll('[role="dialog"],.x-message-box')].filter(visible),es=[...document.querySelectorAll('[data-tid="msgbox;tlb;yes"]')].filter(visible);
+    if(ds.length!==1||ds[0].innerText.replace(/\s+/g,' ').trim()!=='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет'||es.length!==1||!ds[0].contains(es[0]))throw Error('Owned untouched wizard cancellation confirmation required');return true;});
+   if(yes)await at('msgbox;tlb;yes').click({timeout:remaining()});
+  }
+  await page.waitForFunction(t=>{const a=bg.app,m=a.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController;return m instanceof a.ModelForm
+   &&!document.querySelector('[data-tid='+JSON.stringify(t)+']')?.checkVisibility({checkVisibilityCSS:true})
+   &&![...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')].some(e=>e.checkVisibility({checkVisibilityCSS:true}));},root,{timeout:remaining()});
+  opened=false;let after=await readNode(page,b);
+  while(after.surface_pending||after.verified&&after.surface==='graph'&&after.locked){await page.waitForTimeout(Math.min(80,remaining()));after=await readNode(page,b);}
+  if(!after.verified||after.surface!=='graph')throw Error('User snapshot graph return unconfirmed: '+JSON.stringify(after));
+  return after;
+ };
  try{
   let before=await readNode(page,b);
   while(before.surface_pending||before.verified&&before.surface==='graph'&&before.locked){await page.waitForTimeout(Math.min(80,remaining()));before=await readNode(page,b);}
@@ -248,7 +291,19 @@ export async function readUserVariablesSnapshot(page,task,readNode,openPort,read
   const result=await openPort(page,{...task,direction:'output',kind:'variables',port:4,operation_id:task.operation_id+':port'},readNode);
   effect=result.effect_possible===true;opened=result.status==='SUCCEEDED';if(!opened)throw Error(result.error??'User snapshot opening unconfirmed');
   await page.waitForFunction(t=>{const e=document.querySelector('[data-tid='+JSON.stringify(t)+']'),g=e&&Ext.getCmp(e.id);return typeof g?.getStore==='function'&&g.getStore().isLoading()===false;},root+';VariablesEditValuesWizard;grdTargetColumns',{timeout:remaining()});
-  inventory=await inspect('inventory');portGuid=inventory.port_guid;
+  inventory=await inspect('inventory',{initial:true});
+  if(Object.hasOwn(inventory,'read_error')){
+   const error=inventory.read_error;
+   try{
+    await inspect('cancel_untouched');
+    const after=await finishWizard(false);
+    if(after.locked!==false||!['document_id','workflow_id','node_id'].every(k=>after[k]===b.node[k])
+     ||await inspect('dirty')!==dirty)throw Error('Original graph or package modification state changed');
+    return {status:'FAILED',verified:false,effect_possible:effect,cleanup_complete:true,node_context:after,
+     settings_applied:false,draft_discarded:true,error};
+   }catch(cause){throw Error(error+'; user wizard cleanup unconfirmed: '+String(cause.message).slice(0,240));}
+  }
+  portGuid=inventory.port_guid;
   baseline=inventory.variables;
   const removals=task.remove??[],removed=[];
   if(writing){
@@ -304,20 +359,7 @@ export async function readUserVariablesSnapshot(page,task,readNode,openPort,read
    const untouched=inventory.variables.filter(v=>!find(task.variables,v.name));
    if(values(untouched)!==values(kept))throw Error('Unrequested user variable value, type, metadata or order changed');
   }
-  const done=writing&&task.finish==='done';await at(root+(done?';btnDone':';btnClose')).click({timeout:remaining()});
-  await page.waitForFunction(t=>!document.querySelector('[data-tid='+JSON.stringify(t)+']')?.checkVisibility({checkVisibilityCSS:true})
-   ||[...document.querySelectorAll('[role="dialog"],.x-message-box')].some(e=>e.checkVisibility({checkVisibilityCSS:true})),root,{timeout:remaining()});
-  if(!done&&await at(root).count()){
-   const yes=await page.evaluate(()=>{const visible=e=>e.checkVisibility({checkVisibilityCSS:true}),ds=[...document.querySelectorAll('[role="dialog"],.x-message-box')].filter(visible),es=[...document.querySelectorAll('[data-tid="msgbox;tlb;yes"]')].filter(visible);
-    if(ds.length!==1||ds[0].innerText.replace(/\s+/g,' ').trim()!=='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет'||es.length!==1||!ds[0].contains(es[0]))throw Error('Owned untouched wizard cancellation confirmation required');return true;});
-   if(yes)await at('msgbox;tlb;yes').click({timeout:remaining()});
-  }
-  await page.waitForFunction(t=>{const a=bg.app,m=a.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController;return m instanceof a.ModelForm
-   &&!document.querySelector('[data-tid='+JSON.stringify(t)+']')?.checkVisibility({checkVisibilityCSS:true})
-   &&![...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')].some(e=>e.checkVisibility({checkVisibilityCSS:true}));},root,{timeout:remaining()});
-  opened=false;let after=await readNode(page,b);
-  while(after.surface_pending||after.verified&&after.surface==='graph'&&after.locked){await page.waitForTimeout(Math.min(80,remaining()));after=await readNode(page,b);}
-  if(!after.verified||after.surface!=='graph')throw Error('User snapshot graph return unconfirmed: '+JSON.stringify(after));
+  const done=writing&&task.finish==='done',after=await finishWizard(done);
   if(writing)return {status:'SUCCEEDED',verified:true,effect_possible:effect,cleanup_complete:true,node_context:after,variables:inventory.variables,before_variables:baseline,changed,removed,settings_applied:done,draft_discarded:!done};
   if(await inspect('dirty')!==dirty)return {status:'NOT_APPLIED',verified:false,effect_possible:true,cleanup_complete:true,node_context:after,error:'USER_SNAPSHOT_CHANGED_MODIFIED_STATE: untouched VariablesEditValuesWizard changed package modification state'};
   return {status:'SUCCEEDED',verified:true,effect_possible:effect,cleanup_complete:true,node_context:after,output:{...inventory,port:4,kind:'variables',port_guid:portGuid,

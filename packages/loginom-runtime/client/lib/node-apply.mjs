@@ -297,6 +297,21 @@ export async function applyNode({request, operation, handlers, drivers, record,
       // Explicit trusted-driver proof is required: a transport exception alone
       // never clears uncertainty, even in a nominally non-mutating phase.
       const refusal=error.nodePhaseRefusal;
+      const userReceipt=error.receipt,userClosed=userReceipt?.output,userGraph=userClosed?.node_context;
+      const userPhase=name==='read'?'user_snapshot':'user_values';
+      if(request.target.type==='variables.user'&&['configure','read'].includes(name)
+        &&operation.cleanupConfirmed===true&&!operation.transportUncertain
+        &&userReceipt?.phase===userPhase&&userReceipt.action_key==='node.variables.'+userPhase+'.internal'
+        &&userReceipt.operation_id===operation.lastReceipt?.operation_id&&userReceipt.action_key===operation.lastReceipt?.action_key
+        &&userReceipt.status==='FAILED'&&userReceipt.cleanup_complete===true
+        &&userClosed?.status==='FAILED'&&userClosed.cleanup_complete===true
+        &&userClosed.draft_discarded===true&&userClosed.settings_applied===false
+        &&userGraph?.verified===true&&userGraph.surface==='graph'&&userGraph.locked===false
+        &&['document_id','workflow_id','node_id'].every(k=>userGraph[k]===state.node?.[k])){
+        await acknowledge({phase:'node_phase_refused',signature,receipt:{...pending,status:'FAILED',
+          effect_possible:true,cleanup_complete:true,node_context:userGraph}});
+        state.pending=null;state.cleanup_complete=true;state.verified_refusal=true;
+      }
       if(['source','target','read'].includes(name)&&request.mode===NODE_READ_MODE&&request.parameters.execution_policy==='existing'
         &&refusal?.verification==='existing_output_read_only'&&refusal.phase===name
         &&refusal.effect_possible===false&&refusal.cleanup_complete===true
@@ -734,7 +749,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
          :'Current output freshness could not be proved. No Execute was sent. Explain the reason and ask whether to execute; only an explicit request permits execution:"execute".'}}:{}),
       ...(state.javascript_wizard_refusal&&state.verified_refusal?{configuration:{status:'discarded'},
         checkpoint_kind:'local_node_failed',persisted_package_verified:false}:{}),
-      ...(state.verified_refusal&&state.cleanup_complete&&!state.pending&&state.node
+      ...(state.verified_refusal&&state.cleanup_complete&&!state.pending&&state.node&&request.target.type!=='variables.user'
         ?{next_step:state.javascript_wizard_refusal?{tool:'dock_node_apply',original_operation_id:operation.id,
           instruction:'Loginom rejected the JavaScript draft. Its dialog and draft were closed; the committed source, native settings and complete graph were independently rechecked unchanged. Correct source_text and submit a NEW operation_id on the SAME existing target '+JSON.stringify(state.node)
             +' with expected_source_sha256:'+state.javascript_wizard_refusal.retained_source.source_sha256

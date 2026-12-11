@@ -50,9 +50,9 @@ test('civil datetime is additive; the legacy scalar envelope remains unchanged',
  for(const bad of [{...cell,timezone:''},{...cell,value:'2026-01-02'}, {...cell,native:{...cell.native,civil_time_verified:false}}])assert.equal(validate(bad).valid,false);
 });
 
-function transportFixture({deferred=false,foreign=false,changed=false,unpinned=false,variableValue=false,treeValue=false,directSource=false,build=directSource?'compact':'canonical'}={}){
+function transportFixture({deferred=false,foreign=false,changed=false,unpinned=false,variableValue=false,editableValue=false,treeValue=false,directSource=false,build=directSource||editableValue?'compact':'canonical'}={}){
  const environment={crypto:webcrypto,TextEncoder,TextDecoder,Uint8Array,DataView,setTimeout,clearTimeout,decode:decodeVariantFrame,
-  frames:observedRows,pins:{},deferred,foreign,changed,unpinned,variableValue,treeValue,directSource,build};
+  frames:observedRows,pins:{},deferred,foreign,changed,unpinned,variableValue,editableValue,treeValue,directSource,build};
  const context=vm.createContext(environment);
  // Exact observed frontend implementations, pinned by the production reader.
  vm.runInContext(`Date.FromOADate=function (d) {
@@ -68,8 +68,8 @@ function transportFixture({deferred=false,foreign=false,changed=false,unpinned=f
         return result;
     };
  var counters={requests:0,releasedRequests:0,releasedResponses:0},next;
- var source={$:{$I:treeValue?166:variableValue?427:directSource?71:116,$OW:0,$O:9},$S:{$FDisposed:false,$FPendingDisconnect:false,$FTransportStatus:0,$T:{FFinished:false,FDisconnected:false,$FSocket:{readyState:1}},$M:{GetDynamicData(){
-  counters.requests++;return {row:0,column:0,set_StaticDataSize(size){if(size!==(variableValue?20:32))throw Error('variable parameter size');},InitializeMethodCallMessage(owner,object,method,flag){if(owner!==0||object!==9||method!==(treeValue?7230:variableValue?1141:directSource?166:321)||flag!==0)throw Error('wrong method');},
+ var source={$:{$I:treeValue?166:editableValue?205:variableValue?427:directSource?71:116,$OW:0,$O:9},$S:{$FDisposed:false,$FPendingDisconnect:false,$FTransportStatus:0,$T:{FFinished:false,FDisconnected:false,$FSocket:{readyState:1}},$M:{GetDynamicData(){
+  counters.requests++;return {row:0,column:0,set_StaticDataSize(size){if(size!==(variableValue||editableValue?20:32))throw Error('variable parameter size');},InitializeMethodCallMessage(owner,object,method,flag){if(owner!==0||object!==9||method!==(treeValue?7230:editableValue?522:variableValue?1141:directSource?166:321)||flag!==0)throw Error('wrong method');},
    WriteParameter(offset,row){if(offset!==(treeValue?4:0))throw Error('row offset');this.row=row;},WriteParameter$a(offset,column){if(offset!==(treeValue?0:8))throw Error('column offset');this.column=column;},get_MessageID(){return 101;},Release(){counters.releasedRequests++;}};
  }},DispatchMessageAsync(request,exceptions){
   if(exceptions!==false)throw Error('exception unmarshalling');
@@ -283,15 +283,15 @@ test('generic fixed321 reader reads observed frames and releases every request a
  assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(counters)',f.context)),{requests:8,releasedRequests:8,releasedResponses:8});
 });
 
-test('builtin port 4 reads, edits and deletes alongside exact Variant neighbors in a dirty package',async()=>{
- const f=transportFixture({variableValue:true});
+function userPortFixture(){
+ const f=transportFixture({editableValue:true});
  const binding={document_id:'doc',workflow_ref:{workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',
   navigation_path:[{tid:'MF;TF-1;cnrNaviMode.b.s_Сервер',label:''}]},node:{document_id:'doc',workflow_id:'wf',node_id:'builtin'}};
  f.environment.binding=binding;
  vm.runInContext(`
  const prefix=binding.workflow_ref.prefix+';WizrdMCF', gridTid=prefix+';VariablesEditValuesWizard;grdTargetColumns';
  const session=source.$S, pkg={}, actions=[];
- session.IsPackageModified=async p=>{if(p!==pkg)throw Error('wrong package');return true;};
+ const nativeSession={$S:session,async IsPackageModified(p){if(p!==pkg)throw Error('wrong package');return true;}};
  const makeFrame=(tag,payload)=>({tag,payload:[tag,0,...payload],frame_size:60});
  const rows=[
   ['AreaTag',null,'east'],['VariantInt',makeFrame(20,[1,0,0,0,0,0,32,0])],
@@ -299,11 +299,13 @@ test('builtin port 4 reads, edits and deletes alongside exact Variant neighbors 
   ['VariantDate',frames[3]],['VariantBool',frames[1]],['VariantNull',frames[4]],['CoercedOne',makeFrame(3,[1,0,0,0,0,0,0,0])]
  ].map(([name,frame,display],Index)=>({isModel:true,data:{Name:name,DisplayName:name,DataType:frame?6:5,
   ID:2*Index+1,Index,OriginType:1,ValueIsNull:frame?.tag===1,DisplayValue:frame?'localized display':display,
-  $self:{$S:session,async get_Name(){return name.toUpperCase();},async get_DataType(){return frame?6:5;},
+  $self:{$S:session,$:{$I:304},async get_Name(){return name.toUpperCase();},async get_DataType(){return frame?6:5;},
    async get_Value(){frames=[frame];return source;}}
  }}));
  let disposed=0,editValue,selected,wizardOpen=false;
- source.get_AsVariant=function(){};source.dispose=async()=>{disposed++;};
+ bg.rpc.TIBGValue_Proxy={prototype:{get_AsVariant:function(){}}};
+ bg.rpc.TIBGEditableValue_Proxy={prototype:{get_AsVariant:function(){return bg.rpc.TIBGValue_Proxy.prototype.get_AsVariant.call(this);}}};
+ source.get_AsVariant=bg.rpc.TIBGEditableValue_Proxy.prototype.get_AsVariant;source.dispose=async()=>{disposed++;};
  const elements=new Map(),components=new Map();
  const element=(tid,x,children=[])=>{
   const el={id:tid,checkVisibility:()=>true,classList:{contains:()=>false},getBoundingClientRect:()=>({x,y:0,width:2,height:2}),
@@ -312,7 +314,10 @@ test('builtin port 4 reads, edits and deletes alongside exact Variant neighbors 
  };
  const tab=element(binding.workflow_ref.tab_tid,0);tab.classList.contains=c=>c==='x-tab-active';
  const gridEl=element(gridTid,0),editButton=element(prefix+';VariablesEditValuesWizard;btnEditMappingColumn',10);
- const root=element(prefix,0,[gridEl,editButton]);
+ const closeButton=element(prefix+';btnClose',11);
+ const root=element(prefix,0,[gridEl,editButton,closeButton]);
+ root.checkVisibility=()=>wizardOpen;
+ components.set(closeButton.id,{el:{dom:closeButton},disabled:false});
  const store={getData:()=>({items:rows}),getCount:()=>rows.length,isLoading:()=>false};
  const nodes=new Map();
  for(const [i,row] of rows.entries()){
@@ -328,7 +333,8 @@ test('builtin port 4 reads, edits and deletes alongside exact Variant neighbors 
  const wizardTree=new WizardTreeNode();wizardTree.ParentNode=portTree;
  const wizard={FView:{el:{dom:root}},FModelSocket:{}};
  const card={Controller:{FController:graph,Node:{data:{node:workflow}}}};
- const main={Items:{Workspace:{getActiveTab:()=>card}},FMapTree:{FServerConnection:{Session:session}}};
+ const main={Items:{Workspace:{getActiveTab:()=>card}},FMapTree:{FServerConnection:{
+  Session:nativeSession,FSession:nativeSession,FRemoteSession:nativeSession}}};
  bg.app={Version:'7.4.2',Application:{FInstance:{FMainForm:main}},ModelForm,ModelUnitItemTreeNode,WizardTreeNode};
  var Ext={getCmp:id=>components.get(id)},location={origin:'https://studio.invalid'},innerWidth=200,innerHeight=200;
  var document={querySelectorAll(s){
@@ -338,7 +344,7 @@ test('builtin port 4 reads, edits and deletes alongside exact Variant neighbors 
  var __loginomDockPreparationV1={id:'doc',document,receipts:new Map([['prep',{phase:'verified',workflowId:'wf',tab,nodeTargetWorkflowNode:workflow,
   packageNode:{Package:pkg,HasRunningNodes:()=>false}}]]),outputPortOpenReceipts:new Map()};
  var testPage={
-  async readNode(){return {verified:true,surface:'graph',locked:false};},
+  async readNode(){return {...binding.node,verified:true,surface:wizardOpen?'wizard':'graph',locked:false};},
   async openPort(task){
    if(task.port!==4||task.kind!=='variables'||wizardOpen)throw Error('unexpected port open');
    wizardOpen=true;card.Controller.FController=wizard;card.Controller.Node.data.node=wizardTree;
@@ -376,13 +382,19 @@ test('builtin port 4 reads, edits and deletes alongside exact Variant neighbors 
    }
   };}
  };`,f.context);
+ const digest=expr=>createHash('sha256').update(vm.runInContext(expr+'.toString()',f.context)).digest('hex');
  const cap={...variantCapability,collect:vm.runInContext('collect.toString()',f.context),pins:f.environment.pins,
-  variablePins:{as_variant:createHash('sha256').update(vm.runInContext('source.get_AsVariant.toString()',f.context)).digest('hex')}};
+  variablePins:{editable_as_variant:digest('source.get_AsVariant'),compact_as_variant:digest('bg.rpc.TIBGValue_Proxy.prototype.get_AsVariant')}};
  const run=async code=>JSON.parse(JSON.stringify(await vm.runInContext('('+code
   .replace(readPreparedNodeContext.toString(),'((page)=>page.readNode())')
   .replace(openPreparedOutputPort.toString(),'((page,task)=>page.openPort(task))')
   .replace(JSON.stringify(variantCapability),JSON.stringify(cap))+')(testPage)',f.context)));
  const options={origin:'https://studio.invalid',build:'7.4.2',deadline:Date.now()+10000};
+ return {run,f,binding,options};
+}
+
+test('builtin port 4 reads, edits and deletes alongside exact Variant neighbors in a dirty package',async()=>{
+ const {run,f,binding,options}=userPortFixture();
  const first=await run(makeUserVariablesSnapshotCode(binding,{...options,operation_id:'read-before'}));
  assert.equal(first.status,'SUCCEEDED',first.error);
  assert.equal(first.output.package_modified,true);
@@ -403,6 +415,28 @@ test('builtin port 4 reads, edits and deletes alongside exact Variant neighbors 
  assert.deepEqual(variants(result.variables),variants(first.output.variables));
  assert.deepEqual(Array.from(vm.runInContext('actions',f.context)),['close','remove','edit','done','close']);
  assert.ok(vm.runInContext('disposed===counters.requests&&disposed===counters.releasedRequests&&disposed===counters.releasedResponses',f.context));
+});
+
+test('builtin port 4 cancels its untouched wizard when initial Variant reading fails',async(t)=>{
+ for(const writing of [false,true])await t.test(writing?'apply':'read',async()=>{
+  const {run,f,binding,options}=userPortFixture();
+  vm.runInContext(writing?'rows[1].data.$self.$S={}':'rows[1].data.$self.get_Value=async()=>{throw Error("Variable value unavailable");}',f.context);
+  const result=await run(writing
+   ?makeUserVariablesConfigureCode(binding,{...options,operation_id:'failed-apply',finish:'done',
+    variables:[{name:'AreaTag',type:'string',value:'west'}],remove:['TmpDel']})
+   :makeUserVariablesSnapshotCode(binding,{...options,operation_id:'failed-read'}));
+  assert.match(result.error,writing?/Owned user variable RPC proxy required/:/Variable value unavailable/);
+  assert.deepEqual(Array.from(vm.runInContext('actions',f.context)),['close']);
+  assert.equal(vm.runInContext('wizardOpen',f.context),false);
+  assert.equal(result.status,'FAILED');
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(result.draft_discarded,true);
+  assert.equal(result.settings_applied,false);
+  assert.equal(result.node_context.surface,'graph');
+  assert.equal(result.output,undefined);
+  assert.equal(vm.runInContext('rows[0].data.DisplayValue',f.context),'east');
+  assert.ok(vm.runInContext('rows.some(row=>row.data.Name==="TmpDel")',f.context));
+ });
 });
 for(const mode of ['foreign','changed','unpinned'])test('generic fixed321 refuses '+mode+' without publishing a cell',async()=>{
  const f=transportFixture({[mode]:true});
