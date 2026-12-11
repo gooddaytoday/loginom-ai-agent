@@ -561,6 +561,36 @@ describe("loginom local file admission (B2.5a)", () => {
       timeout,
     )
 
+  // The 0.5 composer sends a path attachment as a text line and `metadata.attachments`, not as a file part. Beta chat
+  // ses_d9ae15: a CSV attached from Downloads still asked "external directory" on every file tool call.
+  for (const attached of [true, false])
+    it.live(
+      `path attachment in prompt metadata authorizes without asking: ${attached}`,
+      () =>
+        Effect.gen(function* () {
+          const test = yield* boot
+          const outside = path.join(path.dirname(test.dir), `attached-${randomUUID()}`)
+          const file = path.join(outside, "test-companies (1).csv")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(outside)
+            await fs.writeFile(file, "inn\n7707083893\n")
+          })
+          const ctx = yield* test.call()
+          yield* test.sessions
+            .prompt({
+              sessionID: ctx.sessionID,
+              text: script({ text: "attached" }),
+              ...(attached && { metadata: { attachments: [{ name: path.basename(file), mime: "text/csv", path: file }] } }),
+            })
+            .pipe(Effect.andThen(test.sessions.wait(ctx.sessionID)))
+          const authorized = yield* Effect.promise(() => test.files.authorize(file, ctx))
+          expect(authorized.canonicalPath).toBe(yield* Effect.promise(() => fs.realpath(file)))
+          expect(test.asked(ctx.sessionID)).toEqual(attached ? [] : ["external_directory", "read"])
+          yield* Effect.promise(() => fs.rm(outside, { recursive: true, force: true }))
+        }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+      timeout,
+    )
+
   for (const mode of ["completed", "reverted"] as const)
     it.live(
       `attachment authorization after compaction: ${mode}`,

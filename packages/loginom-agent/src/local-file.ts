@@ -5,8 +5,8 @@
 import { createHash, randomUUID } from "node:crypto"
 import { constants } from "node:fs"
 import { access, realpath, stat } from "node:fs/promises"
-import { basename, dirname, join, parse, relative, resolve } from "node:path"
-import { fileURLToPath } from "node:url"
+import { basename, dirname, isAbsolute, join, parse, relative, resolve } from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { fileError, hostErrorText } from "@loginom-ai-agent/loginom-host/errors"
 import {
   inspectReferenceFile,
@@ -51,6 +51,15 @@ const decodePackageReceipt = Schema.decodeUnknownOption(
 const decodeCarried = Schema.decodeUnknownOption(
   Schema.Array(Schema.Struct({ message: Schema.String, uri: Schema.String })),
 )
+// The 0.5 composer sends a path attachment as a text line and `metadata.attachments`, not as a file of the message.
+const decodePathAttachments = Schema.decodeUnknownOption(
+  Schema.Struct({ attachments: Schema.Array(Schema.Struct({ path: Schema.String })) }),
+)
+const pathAttachments = (metadata: unknown) =>
+  Option.match(decodePathAttachments(metadata), {
+    onNone: () => [],
+    onSome: (value) => value.attachments.flatMap((file) => (isAbsolute(file.path) ? [pathToFileURL(file.path).href] : [])),
+  })
 
 const attachmentHint = ". Для CLI передайте файл через --file; в Desktop/TUI приложите файл к сообщению."
 // Metadata key of a rules-only check (0.4 `checkDeny`): this module's `permission.evaluate` hook settles it without
@@ -94,13 +103,15 @@ export async function localFiles(
   // taken when the prompt is admitted and kept with its message. The attachment then authorizes that file only while it
   // is unchanged, and is checked again before the file is admitted.
   await plugin.session.hook("prompt", async (event) => {
-    const references = (event.prompt.files ?? []).flatMap((file) => {
-      const path = attachedPath(file.uri)
-      return path ? [{ file, path, text: referenceText(path) }] : []
-    })
+    const references = [...(event.prompt.files ?? []).map((file) => file.uri), ...pathAttachments(event.metadata)].flatMap(
+      (uri) => {
+        const path = attachedPath(uri)
+        return path ? [{ uri, path, text: referenceText(path) }] : []
+      },
+    )
     await Promise.all(
-      references.map(async ({ file, path }) => {
-        const key = receiptKey(event.sessionID, event.messageID, file.uri)
+      references.map(async ({ uri, path }) => {
+        const key = receiptKey(event.sessionID, event.messageID, uri)
         if (event.operation === "edit" && (await plugin.storage.get(key)) !== undefined) return
         const identity = await inspectReferenceFile(path).catch(() => undefined)
         if (identity) await plugin.storage.set(key, identity)
@@ -133,9 +144,12 @@ export async function localFiles(
       ...history.flatMap((message) =>
         message.type !== "user"
           ? []
-          : (message.files ?? []).flatMap((file) =>
-              file.source.type === "uri" ? [{ message: message.id, uri: file.source.uri }] : [],
-            ),
+          : [
+              ...(message.files ?? []).flatMap((file) =>
+                file.source.type === "uri" ? [{ message: message.id, uri: file.source.uri }] : [],
+              ),
+              ...pathAttachments(message.metadata).map((uri) => ({ message: message.id, uri })),
+            ],
       ),
     ]
   }
