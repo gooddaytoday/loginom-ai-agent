@@ -1,7 +1,7 @@
 id	area	status	priority	fail_count	pr	sha	regression_sha	prev_status	issue_id	defect_class
 PKG-01	packages-modules	Поддержано	1	0	-	-	-	-	-	-
 PKG-02	packages-modules	Поддержано	2	0	-	-	-	-	-	-
-PKG-03	packages-modules	Поддержано	1	0	-	-	-	-	-	-
+PKG-03	packages-modules	Принято	1	0	2021	5fb0531860a2633b1986374f45e2231286123090	-	-	LAB-4520	-
 PKG-04	packages-modules	Поддержано	1	0	-	-	-	-	-	-
 PKG-05	packages-modules	Поддержано	1	0	-	-	-	-	-	-
 PKG-06	packages-modules	Поддержано	2	0	-	-	-	-	-	-
@@ -23,7 +23,7 @@ REF-02	packages-modules	Подтверждённый пробел	2	0	-	-	-	-	-	
 REF-03	packages-modules	Подтверждённый пробел	2	0	-	-	-	-	-	-
 PKG-14	packages-modules	В очереди	2	0	-	-	-	-	-	-
 PKG-15	packages-modules	В очереди	2	0	-	-	-	-	-	-
-SYS-01	packages-modules	Отложено	1	0	-	-	-	-	-	DEFECT_SYSTEM
+SYS-01	packages-modules	Принято	1	0	2021	5fb0531860a2633b1986374f45e2231286123090	-	-	LAB-4520	-
 FILES-01	storage	Принято	2	0	1709	b306c6eb9c269aac7234d032509158a06acc21c2	-	-	LAB-3152	-
 FILES-02	storage	Поддержано	2	0	-	-	-	-	-	-
 FILES-03	storage	Подтверждённый пробел	2	0	-	-	-	-	-	-
