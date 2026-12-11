@@ -45,6 +45,8 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
     return element;
   };
   class PackageTreeNode {}
+  class WorkFlowTreeNode {}
+  class ModelForm {}
   class PackageVariablesForm {}
   class PackageVariableEditForm {}
   class CollectionProxy { enablePaging = false; }
@@ -53,13 +55,16 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
   })[typeof value];
   const pkg = Object.assign(new PackageTreeNode(),{ReadOnly:readOnly,PackageFileName:path});
   const module = {ParentNode:pkg};
-  const workflow = {ParentNode:module};
+  const workflow = Object.assign(new WorkFlowTreeNode(),{ParentNode:module});
   const variables = {ParentNode:pkg};
   const connection = {Connected:true, Session:{}, UserName:'worker'};
-  const controller = {Node:{data:{node:workflow}}};
+  const controller = {Node:{data:{node:workflow}}, async DoShowNode(node) {
+    if (node!==workflow) throw Error('Wrong workflow');
+    showScenario();
+  }};
   window.Ext = {getCmp:id=>components.get(id)};
   window.bg = {GetValueType:getValueType,BooleanToString:String,ext:{CollectionProxy},
-    app:{Version:'7.4.2',PackageTreeNode,PackageVariablesForm,PackageVariableEditForm,Application:{FInstance:{FMainForm:{
+    app:{Version:'7.4.2',PackageTreeNode,WorkFlowTreeNode,ModelForm,PackageVariablesForm,PackageVariableEditForm,Application:{FInstance:{FMainForm:{
     FMapTree:{FServerConnection:connection},Items:{Workspace:{getActiveTab:()=>({Controller:controller})}},
   }}}}};
   window.__loginomDockPreparationV1 = {id:'doc', document, receipts:new Map([['prepare',{
@@ -107,8 +112,9 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
     item.textContent = row.Name;
     return item;
   }));
-  function openEditor(form, manual = false) {
-    actions.add++;
+  function openEditor(form, manual = false, existing) {
+    if (!existing) actions.add++;
+    else window.packageVariableEdits = (window.packageVariableEdits ?? 0)+1;
     dialogs.innerHTML = `<div id="editor" role="dialog" data-tid="PackageVariableEditForm">
       <label id="name" data-tid="PackageVariableEditForm;edtName">Имя<input></label>
       <label id="label" data-tid="PackageVariableEditForm;edtDisplayName">Метка<input></label>
@@ -121,14 +127,16 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       <label id="value" data-tid="PackageVariableEditForm;pgcValue;txt">Значение<input></label>
       <button id="apply" data-tid="PackageVariableEditForm;btnApply">OK</button>
     </div>`;
-    const pending = {Name:'Variable1',DisplayName:'Variable1',DataType:4,DataValue:null,Hidden:false};
-    rows.push(pending);
-    records.set(pending,{data:pending});
-    for (const listener of collectionListeners) {
-      collectionListeners.delete(listener);
-      listener(null,{items:[records.get(pending)]});
+    const pending = existing?.data ?? {Name:'Variable1',DisplayName:'Variable1',DataType:4,DataValue:null,Hidden:false};
+    if (!existing) {
+      rows.push(pending);
+      records.set(pending,{data:pending});
+      for (const listener of collectionListeners) {
+        collectionListeners.delete(listener);
+        listener(null,{items:[records.get(pending)]});
+      }
     }
-    let kind = 4, subtype = 5, current;
+    let kind = pending.DataType, subtype = getValueType(pending.DataValue) ?? 5, current;
     const field = id => document.querySelector('#'+id+' input');
     const labels = ['Логический','Дата/Время','Вещественный','Целый','Строковый','Переменный'];
     const choiceList = (choices,select) => {
@@ -190,8 +198,10 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
     }
     const editorElement = bind('editor');
     const editor = Object.assign(new PackageVariableEditForm(),{
-      FView:components.get('editor'),FOwner:form,AddMode:true,GetNewRecord:()=>records.get(pending),
-      FVariantEditor:variant,
+      FView:components.get('editor'),FOwner:form,AddMode:!existing,
+      GetNewRecord:()=>existing ? null : records.get(pending),GetEditedRecord:()=>existing,
+      FVariantEditor:variant,Items:{edtDescription:{getValue:()=>pending.Description ?? ''}},
+      FHiddenEditor:{getValue:()=>pending.Hidden},FReadonlyEditor:{getValue:()=>pending.Readonly},
     });
     components.get('editor').Controller = editor;
     for (const id of ['name','label']) bind(id,{getValue:()=>field(id).value});
@@ -221,6 +231,12 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
     }
     if (window.mismatchTypePicker) picker.getNode(types[4]).textContent = 'Другой тип';
     renderValue();
+    if (existing) {
+      field('name').value = pending.Name;
+      field('label').value = pending.DisplayName;
+      field('null').checked = pending.DataValue===null;
+      if (pending.DataValue!==null) field('value').value = String(pending.DataValue);
+    }
     if (manual) {
       field('name').value = 'ManualDraft';
       picker.el.dom.hidden = false;
@@ -229,10 +245,11 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       actions.apply++;
       gridLoading = delayGridAfterApply;
       delayGridAfterApply = false;
-      Object.assign(editor.GetNewRecord().data,{Name:field('name').value,DisplayName:field('label').value,DataType:kind,
+      const record = editor.GetEditedRecord() ?? editor.GetNewRecord();
+      Object.assign(record.data,{Name:field('name').value,DisplayName:field('label').value,DataType:kind,
         DataValue:field('null').checked ? null : raw()});
       if (Object.hasOwn(window,'packageVariableAppliedValue'))
-        editor.GetNewRecord().data.DataValue = window.packageVariableAppliedValue;
+        record.data.DataValue = window.packageVariableAppliedValue;
       if (window.changeOtherRow) rows[0].DataValue = 99;
       if (window.replaceKeepNegativeZero) rows[0].DataValue = 0;
       if (window.replaceKeepDateWithString) rows[0].DataValue = rows[0].DataValue.toISOString();
@@ -247,6 +264,20 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
   }
 
   window.packageVariableOwner = pkg;
+  function showScenario() {
+    controller.Node.data.node = workflow;
+    for (const [index,node] of [[3,module],[4,workflow]]) {
+      const {tid,label} = navigation_path[index];
+      if (!document.getElementById('crumb'+index))
+        document.querySelector('#crumbs').insertAdjacentHTML('beforeend',`<button id="crumb${index}" data-tid="${tid}">${label}</button>`);
+      bind('crumb'+index,{_node:{data:{node}}});
+    }
+    surface.innerHTML = `<section id="scenario"><div id="graph" data-tid="${prefix};ModelForm;cmpDiagram"></div></section>`;
+    controller.FController = Object.assign(new ModelForm(),{
+      FView:{el:{dom:document.querySelector('#scenario')}},FDiagram:{FmxGraph:{container:document.querySelector('#graph')}},
+    });
+  }
+  showScenario();
   bind('crumb2',{_node:{data:{node:pkg}}}).onclick = () => {
     controller.Node.data.node = pkg;
     document.querySelector('#crumb3').remove();
@@ -265,6 +296,32 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       </section>`;
       const form = controller.FController = Object.assign(new PackageVariablesForm(),{
         FView:{el:{dom:document.querySelector('#vars')}},FRestricted:false,Items:{},
+        StartVariableEdit([record],addMode) {
+          if (addMode) throw Error('Expected to edit an existing record');
+          openEditor(this,false,record);
+        },
+        async DoDeleteVariables(targets) {
+          if (targets.length!==1) throw Error('Expected one package variable');
+          window.packageVariableDeletePrompts = (window.packageVariableDeletePrompts ?? 0)+1;
+          dialogs.innerHTML = `<div id="delete-dialog" class="x-message-box" role="dialog">
+            <p id="delete-message">Вы действительно хотите удалить переменные?</p>
+            <button id="delete-yes">Удалить</button><button id="delete-no">Нет</button>
+          </div>`;
+          const confirm = bind('delete-yes',{getText:()=> 'Удалить'});
+          const choice = new Promise(resolve=>{
+            window.Ext.Msg = {el:{dom:document.querySelector('#delete-dialog')},msg:{el:{dom:document.querySelector('#delete-message')}},
+              cfg:{title:'Удаление переменных',fn:resolve},msgButtons:{yes:components.get('delete-yes')}};
+            confirm.onclick = () => resolve('yes');
+            document.querySelector('#delete-no').onclick = () => resolve('no');
+          });
+          if (await choice==='yes') {
+            window.packageVariableDeletes = (window.packageVariableDeletes ?? 0)+1;
+            rows.splice(rows.indexOf(targets[0].data),1);
+            if (window.changeOtherRow) rows[0].DataValue = 99;
+          }
+          dialogs.replaceChildren();
+          render();
+        },
       });
       const proxy = new CollectionProxy();
       const visibleRecords = () => {
@@ -373,6 +430,135 @@ async function openDraft(t,{path=null,readOnly=false,delayGridAfterApply=false}=
 const tool = 'dock_package_variable_create';
 const request = {name:tool,arguments:{operation_id:'create-area-tag',document_id:'doc',name:'AreaTag',type:'string'}};
 const areaTag = {Name:'AreaTag',DisplayName:'AreaTag',DataType:5,DataValue:null,Hidden:false};
+
+test('VAR-05 returns to the prepared graph even when started on the Variables page', browserTest, async t => {
+  const {page,client} = await openDraft(t);
+  await page.locator('#crumb2').click();
+  await page.locator('#variables').dblclick();
+  assert.equal((await client.callTool(request)).structuredContent?.status,'SUCCEEDED');
+  assert.equal(await page.locator('#graph').count(),1);
+});
+
+test('VAR-06 edits only the existing package row selected by case-insensitive Name', browserTest, async t => {
+  const {page,client,readRows,readActions} = await openDraft(t);
+  await page.evaluate(row=>window.packageRows.push({...row,DisplayName:'User label',Description:'Keep me'}),areaTag);
+  const before = await readRows();
+  const reply = await client.callTool({name:'dock_package_variable_update',arguments:{
+    operation_id:'update-area-tag',document_id:'doc',name:'areatag',type:'integer',value:7,
+  }});
+  assert.equal(reply.structuredContent?.status,'SUCCEEDED',JSON.stringify(reply.content));
+  assert.deepEqual(reply.structuredContent.output,{document_id:'doc',name:'AreaTag',type:'integer',value:7});
+  assert.deepEqual(await readRows(),[...before.slice(0,-1),{...before.at(-1),DataType:4,DataValue:7}]);
+  assert.equal(await page.locator('#graph').count(),1);
+  assert.deepEqual(await readActions(),{add:0,apply:1,save:0,filteredReads:0});
+  assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
+});
+
+test('VAR-07 confirms deletion of one case-insensitive package Name and returns from Variables to its graph', browserTest, async t => {
+  const {page,client,readRows,readActions} = await openDraft(t);
+  const neighbours = await readRows();
+  await page.evaluate(row=>{
+    window.packageRows.splice(1,0,row);
+    window.moduleUserVariables = {AreaTag:'local'};
+  },areaTag);
+  await page.locator('#crumb2').click();
+  await page.locator('#variables').dblclick();
+  const reply = await client.callTool({name:'dock_package_variable_delete',arguments:{
+    operation_id:'delete-area-tag',document_id:'doc',name:'AREATAG',
+  }});
+  assert.equal(reply.structuredContent?.status,'SUCCEEDED',JSON.stringify(reply.content));
+  assert.deepEqual(reply.structuredContent.output,{document_id:'doc',name:'AreaTag'});
+  assert.deepEqual(await readRows(),neighbours);
+  assert.deepEqual(await page.evaluate(()=>window.moduleUserVariables),{AreaTag:'local'});
+  assert.equal(await page.locator('#graph').count(),1);
+  assert.equal(await page.evaluate(()=>window.packageVariableDeletes),1);
+  assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
+  assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
+});
+
+test('VAR-06 re-reads all six types, a value-only NULL and a compatible type-only change', browserTest, async t => {
+  const {page,client,readRows,readActions} = await openDraft(t);
+  await page.evaluate(row=>window.packageRows.push(row),areaTag);
+  const cases = [
+    [{type:'boolean',value:true},'boolean',true,1,true],
+    [{type:'datetime',value:'2026-03-04T05:06:07.008'},'datetime','2026-03-04T05:06:07.008',2],
+    [{type:'float',value:1.75},'float',1.75,3,1.75],
+    [{type:'integer',value:7},'integer',7,4,7],
+    [{type:'float'},'float',7,3,7],
+    [{type:'string',value:''},'string','',5,''],
+    [{type:'variant',value:{type:'float',value:1.0}},'variant',{type:'integer',value:1},6,1],
+    [{value:null},'variant',null,6,null],
+  ];
+  await page.locator('#crumb2').click();
+  await page.locator('#variables').dblclick();
+  for (const [i,[args,type,value,kind,raw]] of cases.entries()) {
+    const reply = (await client.callTool({name:'dock_package_variable_update',arguments:{
+      operation_id:'typed-update-'+i,document_id:'doc',name:'areatag',...args,
+    }})).structuredContent;
+    assert.equal(reply?.status,'SUCCEEDED',JSON.stringify(reply));
+    assert.deepEqual(reply.output,{document_id:'doc',name:'AreaTag',type,value});
+    const row = (await readRows()).at(-1);
+    assert.equal(row.DataType,kind);
+    if (type==='datetime') assert.equal(row.DataValue.getTime(),new Date(value).getTime());
+    else assert.equal(row.DataValue,raw);
+    assert.equal(await page.locator('#graph').count(),1);
+  }
+  assert.deepEqual(await readActions(),{add:0,apply:cases.length,save:0,filteredReads:0});
+  assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
+});
+
+test('VAR-06 and VAR-07 report a missing package Name and leave the graph active', browserTest, async t => {
+  const {page,client,readRows,readActions} = await openDraft(t);
+  const before = await readRows();
+  await page.locator('#crumb2').click();
+  await page.locator('#variables').dblclick();
+  for (const [mode,extra] of [['update',{value:'new'}],['delete',{}]]) {
+    const arguments_ = {operation_id:'missing-'+mode,document_id:'doc',name:'AreaTag',...extra};
+    const reply = (await client.callTool({name:'dock_package_variable_'+mode,arguments:arguments_})).structuredContent;
+    assert.equal(reply?.status,'NOT_APPLIED',JSON.stringify(reply));
+    assert.equal(reply.error.code,'PACKAGE_VARIABLE_NOT_FOUND');
+    assert.equal(reply.effect_possible,false);
+    assert.equal(await page.locator('#graph').count(),1);
+  }
+  assert.deepEqual(await readRows(),before);
+  assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
+  assert.equal(await page.evaluate(()=>window.packageVariableDeletePrompts??0),0);
+});
+
+for (const mode of ['update','delete']) {
+  test(`VAR-06/07 recovers a confirmed ${mode} from the original grid without replaying it`, browserTest, async t => {
+    const {page,client,bridge,readRows,readActions} = await openDraft(t);
+    const original = await readRows();
+    await page.evaluate(row=>{
+      window.packageRows.push(row);
+      window.changeOtherRow = true;
+    },areaTag);
+    const operation_id = 'recover-'+mode;
+    const mutation = {name:'dock_package_variable_'+mode,arguments:{operation_id,document_id:'doc',name:'areatag',
+      ...(mode==='update' ? {value:'pkg'} : {})}};
+    assert.equal((await client.callTool(mutation)).structuredContent?.status,'AMBIGUOUS');
+    const read = reply=>JSON.parse(reply.content[0].text);
+    const inspected = read(await client.callTool({name:'dock_operation_inspect',arguments:{operation_id}}));
+    assert.equal(inspected.output.state,'pending');
+    assert.deepEqual(inspected.output.recovery_options,['accept_observed_state']);
+    await page.evaluate(()=>{window.packageRows[0].DataValue = 7;});
+    const observation = read(await client.callTool({name:'dock_workspace_observe',arguments:{}}));
+    const recovered = read(await client.callTool({name:'dock_operation_recover',arguments:{
+      operation_id,recovery_operation_id:'verified-'+mode,observation_id:observation.output.observation_id,
+      strategy:'accept_observed_state',
+    }}));
+    assert.equal(recovered.status,'SUCCEEDED',JSON.stringify(recovered));
+    assert.equal(await page.locator('#graph').count(),1);
+    assert.equal(bridge.hasUnsettledWork(),false);
+    assert.equal((await client.callTool(mutation)).structuredContent?.status,'SUCCEEDED');
+    assert.deepEqual(await readRows(),mode==='update' ? [...original,{...areaTag,DataValue:'pkg'}] : original);
+    assert.deepEqual(await readActions(),{add:0,apply:mode==='update'?1:0,save:0,filteredReads:0});
+    assert.equal(await page.evaluate(()=>window.packageVariableEdits??0),mode==='update'?1:0);
+    assert.equal(await page.evaluate(()=>window.packageVariableDeletePrompts??0),mode==='delete'?1:0);
+    assert.equal(await page.evaluate(()=>window.packageVariableDeletes??0),mode==='delete'?1:0);
+    assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
+  });
+}
 
 for (const replacement of ['early-editor','editor','record']) {
   test('VAR-05 preserves ManualDraft after '+replacement+' replacement', browserTest, async t => {
@@ -620,7 +806,7 @@ test('VAR-05 handles new requests on the open package variables page', browserTe
   assert.deepEqual(after, [...before,areaTag]);
   assert.equal(exposed,true);
   assert.equal(reply.structuredContent?.status,'SUCCEEDED');
-  assert.deepEqual(await page.locator('#grid > div').allTextContents(),['Keep','Another','AreaTag']);
+  assert.equal(await page.locator('#graph').count(),1);
   assert.equal((await client.callTool(request)).structuredContent.status,'SUCCEEDED');
   assert.deepEqual(await readRows(),after);
 
@@ -1116,6 +1302,7 @@ test('VAR-05 checks input, native write access and saved package path before Add
   const {page,client,readRows,readActions} = await openDraft(t,{path:saved});
   const before = await readRows();
   for (const [i,args] of [
+    {name:'Область'},
     {type:'unknown'}, {type:'integer',value:7.5}, {type:'integer',value:'9223372036854775808'},
     {type:'boolean',value:'false'}, {type:'datetime',value:'2026-02-31T12:00:00'},
     {type:'variant',value:{type:'string',value:false}},
