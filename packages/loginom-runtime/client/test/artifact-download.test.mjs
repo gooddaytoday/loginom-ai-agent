@@ -13,7 +13,7 @@ import {makeArtifactDownloadCode,makeNativeOutputDownloadCode,makeServerSourceDo
 
 function fixture(name = 'sales.csv') {
   const page=new Page(),elements=page.elements.bind(page),snapshot=page.uiSnapshot.bind(page);
-  const tid=page.prefix+';FileStorageForm;colName_'+name;
+  const tid=page.prefix+';FileStorageForm;colName_'+name.replaceAll('-', '_');
   page.elements=()=>[...elements(),page.element(tid,{label:name,kind:'file'})];
   page.directory='/test';
   page.uiSnapshot=()=>({...snapshot(),file_storage:{status:'observed',directory:page.directory,listing_complete:false}});

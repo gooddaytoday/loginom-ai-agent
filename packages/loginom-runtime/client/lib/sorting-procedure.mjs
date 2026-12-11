@@ -1,3 +1,4 @@
+import { isStudio75 } from './studio-version.mjs';
 import {resolveSortingParameters} from './sorting-parameters.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);},same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 export async function advanceSortingInputColumns(channel,request){
@@ -65,7 +66,7 @@ export async function configureSorting(channel,p,{newNode=false,bound=false}={})
    }
   }
  }
- const optionBase=s=>s.wizard.root_tid+';SortingWizard;'+(s.loginom_build==='7.5.0-beta+build.8672'?'':'SortingColumnCollection;');
+ const optionBase=s=>s.wizard.root_tid+';SortingWizard;'+(isStudio75(s.loginom_build)?'':'SortingColumnCollection;');
  const locale=p.compare_with_locale??(newNode?true:baseline.options.chkLocaleAware.value);
  let s=await observe('sorting locale before change');need(bound||!s.node_sorting.options.chkLocaleAware.switch_pressed,'Variable-driven sorting locale unsupported');
  if(!bound&&s.node_sorting.options.chkLocaleAware.value!==locale){

@@ -1,3 +1,4 @@
+import { withStudio75 } from './studio-version.mjs';
 import {readBooleanBindingBrowser} from './variable-binding-readback.mjs';
 import {readPreparedNodeContext,validatePreparedNodeContext} from './node-context.mjs';
 export function makeSortingContextCode(binding){validatePreparedNodeContext(binding);return `async page=>(${readSortingContext.toString()})(page,${JSON.stringify(binding)},${readPreparedNodeContext.toString()},prefix=>(${readSortingBrowser.toString()})(prefix,${readBooleanBindingBrowser.toString()}))`;}
@@ -10,9 +11,9 @@ export async function readSortingContext(page,binding,readNode=readPreparedNodeC
 }
 // Cached local stores only. The input chain retains all source fields; the
 // sorting store's item order is priority (its Index/totalCount are stale).
-export function readSortingBrowser(prefix,readBinding){
+export const readSortingBrowser = withStudio75(function readSortingBrowser(prefix,readBinding){
  const fail=reason=>({verified:false,reason}),wizardBase=prefix+';WizrdMCF;SortingWizard;',base=wizardBase+'SortingColumnCollection;';
- const optionBase=globalThis.bg?.app?.Version==='7.5.0-beta+build.8672'?wizardBase:base;
+ const optionBase=isStudio75(globalThis.bg?.app?.Version)?wizardBase:base;
  const exact=t=>[...document.querySelectorAll('[data-tid='+JSON.stringify(t)+']')];
  const roots=exact(base.slice(0,-1));if(roots.length!==1||!roots[0].checkVisibility({checkVisibilityCSS:true}))return fail('sorting_root');
  const cmp=(k,rootBase=base)=>{const es=exact(rootBase+k);if(es.length!==1||!roots[0].contains(es[0]))return null;const c=globalThis.Ext?.getCmp?.(es[0].id);return c?.el?.dom===es[0]?c:null;};
@@ -50,4 +51,4 @@ export function readSortingBrowser(prefix,readBinding){
  return {verified:true,inventory_complete:true,state_source:'cached_sorting_stores',input_fields:fields,keys:ordered,selections,options,
   comparison:{mode:options.chkLocaleAware.value?'user_locale':'binary',locale:null,locale_verified:false,
    case_insensitivity:options.chkLocaleAware.value?'locale_dependent':'latin_only'},settings_applied:false};
-}
+});

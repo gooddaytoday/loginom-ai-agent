@@ -3,7 +3,8 @@ import vm from 'node:vm';
 import {makeWorkspaceUiCode} from '../../lib/workspace-ui.mjs';
 import {assertActionOutcome} from '../../lib/action-catalog.mjs';
 
-export const build = '7.5.0-alpha+build.49202', origin = 'https://loginom.test';
+// This synthetic DOM uses the legacy TIDs unless a case supplies a Studio 7.5 layout.
+export const build = '7.4.2', origin = 'https://loginom.test';
 export const clone = value => JSON.parse(JSON.stringify(value));
 
 // Fake DOM traversal measures ownership/geometry, not selector speed under load.

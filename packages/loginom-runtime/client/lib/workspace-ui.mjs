@@ -1,3 +1,4 @@
+import { withStudio75 } from './studio-version.mjs';
 import {readPreparedNodeContext, validatePreparedNodeContext} from './node-context.mjs';
 import {captureProcessNodeFocus,restoreProcessNodeFocus} from './process-node-focus.mjs';
 import {NODE_TYPES} from './node-contracts.mjs';
@@ -127,7 +128,7 @@ export function validateNodeUiAction(action, snapshot, preparedNodeContext) {
   return action;
 }
 
-export function workspaceUiCapability(page, task, readNodeContext, captureProcessFocus, restoreProcessFocus) {
+export const workspaceUiCapability = withStudio75(function workspaceUiCapability(page, task, readNodeContext, captureProcessFocus, restoreProcessFocus) {
   // Dispatch time consumes the bound node budget; it cannot restart in the browser.
   const started = Date.now(), deadline = Math.min(task.deadline??Infinity,task.deadline_at??Infinity,
     started + (task.output_settlement_read?.timeout_ms??task.settlement_timeout_ms??task.opening_timeout_ms??15000));
@@ -223,7 +224,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       &&['document_id','workflow_id','node_id'].every(k=>typeof previousNode[k]==='string'&&previousNode[k]===nodeContext[k])
       &&typeof previousPort?.port_guid==='string'&&previousPort.port_guid.length>0
       &&typeof previousPort?.opening_operation_id==='string'&&previousPort.opening_operation_id.length>0;
-    const observed = await page.evaluate(({rootRef,discoverRoots,downloadToastObservation,nodeErrorToastObservation,quietGraphObservation,storageName,columnPage,mappingPage,tableFormatPage,cacheReadPredicates,definitionPrefix,preparedWorkflowPath,preparedNodeId,preparedNativeNodeId,preparedGraphTid,preparedPendingWizardNode,preparedNavigationNode,preparedOutputPort,preparedInputPort,preparedNodeWizard,preparedPortReturn,inventoryTypes}) => {
+    const observed = await page.evaluate(({rootRef,discoverRoots,downloadToastObservation,nodeErrorToastObservation,quietGraphObservation,storageName,columnPage,mappingPage,tableFormatPage,cacheReadPredicates,definitionPrefix,preparedWorkflowPath,preparedNodeId,preparedNativeNodeId,preparedGraphTid,preparedPendingWizardNode,preparedNavigationNode,preparedOutputPort,preparedInputPort,preparedNodeWizard,preparedPortReturn,inventoryTypes,studio75Classifier}) => {
     try {
     const scanStarted = Date.now(), maxElements = 6000, maxWork = 250000;
     let maxMs = 500;
@@ -306,7 +307,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
     // Studio 7.4.2 maps whitespace -> underscore and removes commas;
     // Studio 7.5.0-beta+build.8672 (bg/ext/tid/Data.js) also normalizes
     // FormatDataTid ([&"'\\\s\x00-\x1F\x7F;-]) and FormatTreeDataTid (+ '>') to '_'.
-    const studio75Tid=globalThis.bg?.app?.Version==='7.5.0-beta+build.8672';
+    const studio75Tid=eval('('+studio75Classifier+')')(globalThis.bg?.app?.Version);
     const formatDataTid=value=>studio75Tid?(value.replace(/[&"'\\\s\x00-\x1F\x7F;-]/g,'_').replace(/,/g,'')||'_'):value.replace(/\s/g,'_').replace(/,/g,'');
     const formatTreeDataTid=value=>studio75Tid?(value.replace(/[&"'\\\s\x00-\x1F\x7F;>-]/g,'_').replace(/,/g,'')||'_'):value.replace(/\s/g,'_').replace(/,/g,'');
     // This finds candidates, not filesystem identity or absence. CSS hex escapes
@@ -4240,7 +4241,7 @@ function readRenderedInputMapping(observation) {
               ...(coverage?{rendered_row_count:coverage.rows.length,grid_ref:coverage.grid_ref,container_ref:coverage.container_ref}:{})};
           } else {
             // Studio 8672 paints one-based ordinals while its Ext store retains zero-based indexes.
-            const sourceIndexBase=globalThis.bg?.app?.Version==='7.5.0-beta+build.8672'?1:0;
+            const sourceIndexBase=studio75Tid?1:0;
             const labelCells=all.filter(e=>{charge();return (getTid(e)??'').startsWith(base+'colDisplayName_') && modal.contains(e);});
             const labelRows=new Set(labelCells.map(e=>e.closest('table')));
             const grid=unique(base+'grdFields;tbl');
@@ -4443,7 +4444,7 @@ function readRenderedInputMapping(observation) {
       return {ui_read_failure:{code,...(code==='UI_SCAN_LIMIT' && ['work','time','elements','traversal'].includes(error?.limit_kind)?{limit_kind:error.limit_kind}:{})
         ,...(['collect','metadata','output_definitions','import_definitions','controls','data_views'].includes(error?.scan_stage)?{scan_stage:error.scan_stage}:{})}};
     }
-  },{downloadToastObservation:task.download_toast_observation===true,nodeErrorToastObservation:task.node_error_toast_observation===true,
+  },{studio75Classifier:isStudio75.toString(),downloadToastObservation:task.download_toast_observation===true,nodeErrorToastObservation:task.node_error_toast_observation===true,
     inventoryTypes:!task.prepared_node_context?task.node_types_by_icon:null,
     quietGraphObservation:task.quiet_graph_observation===true,
     rootRef:rediscover ? null : postActionRoot ?? task.root_ref ?? task.snapshot?.observation_root?.ref ?? null,discoverRoots:rediscover || task.discover_roots===true,storageName:task.storage_name ?? null,
@@ -5361,7 +5362,7 @@ function readRenderedInputMapping(observation) {
         if(task.action.verb==='confirm_wizard_close') {
           const confirmation=current.ui.elements.find(e=>e.ref===task.action.ref).wizard_close_confirmation;
           const path=(confirmation.input_port?confirmation.owner.node_path.slice(0,-1):confirmation.output_port?confirmation.owner.path.slice(0,-4):confirmation.owner.path.slice(0,-2)).map(({tid,label})=>({tid,label}));
-          const formatNodeLabel=(value,build)=>build==='7.5.0-beta+build.8672'?(value.replace(/[&"'\\\s\x00-\x1F\x7F;@]/g,'_').replace(/,/g,'')||'_'):value.replace(/\s/g,'_').replace(/,/g,'');
+          const formatNodeLabel=(value,build)=>isStudio75(build)?(value.replace(/[&"'\\\s\x00-\x1F\x7F;@]/g,'_').replace(/,/g,'')||'_'):value.replace(/\s/g,'_').replace(/,/g,'');
           const key=formatNodeLabel(confirmation.owner.node.label,current.loginom_build);
           const returnedNode=s=>{
             const before=current.prepared_node_context,after=s.prepared_node_context;
@@ -5406,7 +5407,7 @@ function readRenderedInputMapping(observation) {
             const boundKey=bound?.verified===true&&bound.surface==='graph'
               &&bound.node_id===task.prepared_node_context?.node.node_id&&bound.tid?.startsWith(graphPrefix)
               ?bound.tid.slice(graphPrefix.length):null;
-            const studio75=fresh.loginom_build==='7.5.0-beta+build.8672';
+            const studio75=isStudio75(fresh.loginom_build);
             const key=boundKey??(port&&finishOwner.node.tid?.startsWith(nodePrefix)&&(!studio75||!/[-@>]/.test(expected))
               ?finishOwner.node.tid.slice(nodePrefix.length)
               :studio75?(expected.replace(/[&"'\\\s\x00-\x1F\x7F;@]/g,'_').replace(/,/g,'')||'_'):expected.replace(/\s/g,'_').replace(/,/g,''));
@@ -5701,7 +5702,7 @@ function readRenderedInputMapping(observation) {
           const continueSavedJoin=async observed=>{
           if(task.preserve_join_mapping===true&&!savedJoinQuestionAnswered&&observed.ui.dialogs.length===1){
             const dialog=observed.ui.dialogs[0],wizardRoot=postActionRoot;
-            const owned=s=>s.authenticated&&s.origin===current.origin&&s.loginom_build==='7.4.2'
+            const owned=s=>s.authenticated&&s.origin===current.origin&&s.loginom_build===current.loginom_build
               &&same(s.workflow_ref,current.workflow_ref)&&same(s.package_identity,current.package_identity)
               &&s.active_tab_ref===current.active_tab_ref&&same(s.active_identity,current.active_identity)
               &&s.dom_epoch.document===current.dom_epoch.document&&s.wizard.status==='observed'
@@ -5713,7 +5714,7 @@ function readRenderedInputMapping(observation) {
             if(owned(observed)){
               postActionRoot=dialog.ref;
               try{
-                const prompt=await readUi(),title='Loginom 7.4.2';
+                const prompt=await readUi(),title='Loginom '+current.loginom_build;
                 const buttons=Object.entries({yes:'Удалить и продолжить',no:'Не удалять и продолжить',cancel:'Отмена'}).map(([name,label])=>
                   prompt.ui.elements.filter(e=>e.tid==='msgbox;tlb;'+name&&e.label===label&&e.signature?.dialog_ref===dialog.ref&&e.allowed_actions.includes('click')));
                 if(owned(prompt)&&prompt.ui.dialogs[0].title===title&&buttons.every(b=>b.length===1)
@@ -5913,7 +5914,7 @@ function readRenderedInputMapping(observation) {
     }
     return { ...outcome, cleanup_complete: cleanupComplete };
   })();
-}
+});
 
 export function makeWorkspaceUiCode(options, { snapshotArgument = false, downloadToastObservation = false } = {}) {
   if (!options || !['observe', 'act'].includes(options.mode)) throw new Error('Workspace UI mode must be observe or act');

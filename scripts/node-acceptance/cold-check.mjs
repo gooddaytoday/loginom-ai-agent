@@ -558,7 +558,7 @@ page = context.pages()[0]
   const {openManagedJavascriptOutputViews}=target.type==='programming.javascript'?await load('client/lib/javascript-managed-views.mjs'):{};
   const opened = await openNewOutputTable(channel, outputPort,{openViews:args=>target.type==='programming.javascript'
    ?openManagedJavascriptOutputViews({prepared:{document_id:prepared.document_id,workflow_ref:prepared.workflow_ref},node,output:args.output,
-     deadline:operation.deadline,targetOrigin:origin,execute,record,receiptOptions:(id,action_key,signature)=>({receipt_namespace:session,
+     deadline:operation.deadline,targetOrigin:origin,targetBuild:build,execute,record,receiptOptions:(id,action_key,signature)=>({receipt_namespace:session,
       receipt_id:id,receipt_signature:signature,operation_id:id}),wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{
       receipt_namespace:session,receipt_id:r.id,receipt_signature:r.signature,operation_id:r.id})})
    :openColdOutputViews(channel,args,{node,operation,readReceipt,record})})

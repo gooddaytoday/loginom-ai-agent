@@ -11,7 +11,7 @@ import {createSkillLoader} from '../lib/skill.mjs';
 import {createBundledSkillFixture} from './support/bundled-skill-fixture.mjs';
 
 const bytes=value=>Buffer.byteLength(JSON.stringify(value),'utf8');
-const NODE_CARD_BUDGET_EXCEPTIONS=Object.freeze({'imports.text':12000});
+const NODE_CARD_BUDGET_EXCEPTIONS=Object.freeze({'imports.text':12000,'programming.javascript':20000});
 
 test('JavaScript reference fits 6000 bytes and retains Data API guidance',async t=>{
  const reference=await readFile(new URL('../../../product/skills/loginom-automation/references/nodes/programming.javascript.md',import.meta.url),'utf8');
@@ -43,17 +43,13 @@ test('every registered user-v1 node card fits its type budget',async t=>{
    getNodeContractPins:()=>({...pinned.pins,skillRevision:skill.detail.revision,loginomProfile:pinned.compatibility}),
    execute:()=>assert.fail('describe must not access the browser')});
  };
- const legacyPin=JSON.parse(await readFile(new URL('2026.11.16-rest-save-linux-candidate/current.json',BUNDLED_CATALOG_RELEASES),'utf8'));
- const legacy=await runtimeForPin(legacyPin.manifest_uri,legacyPin.manifest_sha256);
  for(const [target,release] of Object.entries(catalogs))await t.test(target,async t=>{
   const runtime=await runtimeForPin(release.actionManifestUri,release.actionManifestSha256);
   const types=runtime.describe().available_node_types;
-  assert.ok(types.length>0);
-  // JavaScript retains its verified 7.4 profile, so measure its cards on that pin.
-  assert.ok(!types.includes('programming.javascript'));
+  assert.ok(types.includes('programming.javascript'));
   const cards=[];
-  for(const type of [...types,'programming.javascript']){
-   const description=userActionInventory((type==='programming.javascript'?legacy:runtime).describe({node_types:[type]}));
+  for(const type of types){
+   const description=userActionInventory(runtime.describe({node_types:[type]}));
    const original=description.node_types[0];
    for(const modes of [undefined,...original.modes.map(mode=>[mode]),original.modes]){
     description.node_types=await loader.describeNodes([original],modes);

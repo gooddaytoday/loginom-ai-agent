@@ -167,7 +167,7 @@ function trackPageNetwork(page) {
 
 // This function is reachable only from the private host channel, never from model tools.
 // It performs login and identity read-back only; no file panel or folder permission probe.
-export async function loginPage(page, candidate, { deadline = Infinity, themeState = { reloaded: false }, onThemeReload, onPhase, reload, signal } = {}) {
+export async function loginPage(page, candidate, { deadline = Infinity, themeState = { reloaded: false }, onThemeReload, onPhase, reload, signal, build } = {}) {
   const started = performance.now()
   let phase = "goto", phaseStarted = started, original
   const emit = async event => { try { await onPhase?.(event) } catch { /* Diagnostics cannot change login. */ } }
@@ -250,7 +250,7 @@ export async function loginPage(page, candidate, { deadline = Infinity, themeSta
     phase = "form"; phaseStarted = performance.now()
     let alreadyAuthenticated = false
     if (reload) {
-      const fresh = await observeReloadedLoginPage(page, candidate.url, reload)
+      const fresh = await observeReloadedLoginPage(page, candidate.url, reload, build)
       if (!fresh || fresh.account && fresh.account !== candidate.username
         || !fresh.account && (!fresh.formVisible || fresh.interacted)) throw Error("LOGINOM_LOGIN_UNAVAILABLE")
       alreadyAuthenticated = fresh.account === candidate.username
@@ -311,10 +311,11 @@ export async function loginPage(page, candidate, { deadline = Infinity, themeSta
   }
 }
 
-async function observeReloadedLoginPage(page, url, reload) {
+async function observeReloadedLoginPage(page, url, reload, build) {
   const { origin, pathname } = new URL(loginomAddress(url))
-  return page.evaluate(({ origin, pathname, timeOrigin, openDispatched }) => {
+  return page.evaluate(({ origin, pathname, timeOrigin, openDispatched, build }) => {
     if (location.origin !== origin || location.pathname !== pathname
+      || build !== undefined && globalThis.bg?.app?.Version !== build
       || performance.getEntriesByType("navigation")[0]?.type !== "reload"
       || !Number.isFinite(performance.timeOrigin) || timeOrigin !== undefined && performance.timeOrigin !== timeOrigin
       || globalThis.__loginomDockPreparationV1?.document === document && !openDispatched) return null
@@ -323,10 +324,10 @@ async function observeReloadedLoginPage(page, url, reload) {
       account: globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree?.FServerConnection?.UserName || null,
       interacted: globalThis.__loginomThemeStartupInteracted === true,
       formVisible: !!element && element.getBoundingClientRect().width > 0 && getComputedStyle(element).visibility !== "hidden" }
-  }, { origin, pathname, timeOrigin: reload.timeOrigin, openDispatched: reload.openDispatched })
+  }, { origin, pathname, timeOrigin: reload.timeOrigin, openDispatched: reload.openDispatched, build })
 }
 
-export async function reauthenticateReloadedPage(context, candidate, { origin, account, packagePath, deadline, signal, reload = {} }) {
+export async function reauthenticateReloadedPage(context, candidate, { origin, account, packagePath, deadline, signal, reload = {}, build }) {
   const target = new URL(loginomAddress(candidate.url))
   signal?.throwIfAborted()
   if (target.origin !== origin || candidate.username !== account) return false
@@ -335,23 +336,24 @@ export async function reauthenticateReloadedPage(context, candidate, { origin, a
   const page = pages[0]
   // The old call can fail as soon as the new document commits. loginPage
   // waits for the new form and checks it again immediately before filling it.
-  const observed = await observeReloadedLoginPage(page, candidate.url, reload)
+  const observed = await observeReloadedLoginPage(page, candidate.url, reload, build)
   if (!observed) return false
   reload.timeOrigin = observed.timeOrigin
   signal?.throwIfAborted()
   if (observed.account && observed.account !== account) return false
   if (!observed.account && !observed.interacted && !reload.loginSubmitted)
-    await loginPage(page, candidate, { deadline, reload, signal })
+    await loginPage(page, candidate, { deadline, reload, signal, build })
   signal?.throwIfAborted()
-  const receipt = await page.waitForFunction(({ origin, pathname, account, packagePath, timeOrigin }) => {
+  const receipt = await page.waitForFunction(({ origin, pathname, account, packagePath, timeOrigin, build }) => {
     const form = globalThis.bg?.app?.Application?.FInstance?.FMainForm, map = form?.FMapTree
     if (location.origin !== origin || location.pathname !== pathname || performance.timeOrigin !== timeOrigin
+      || build !== undefined && globalThis.bg?.app?.Version !== build
       || map?.FServerConnection?.Connected !== true || form.FReconnecting === true
       || map.FServerConnection.UserName !== account) return false
     if (map.PackageNodes?.Count === 0) return true
     const file = map.PackageNodes?.Count === 1 && map.PackageNodes.Items?.(0)?.PackageFileName
     return typeof file === "string" && "/" + file.replaceAll("\\", "/").replace(/^\/+/, "") === packagePath
-  }, { origin, pathname: target.pathname, account, packagePath, timeOrigin: reload.timeOrigin },
+  }, { origin, pathname: target.pathname, account, packagePath, timeOrigin: reload.timeOrigin, build },
   { timeout: Math.max(1, Math.min(8000, deadline - Date.now())) })
   await receipt.dispose()
   signal?.throwIfAborted()

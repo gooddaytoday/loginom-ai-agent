@@ -118,7 +118,7 @@ export function createLgdExportNodeSupport({targetOrigin,targetBuild,storageDire
      resolve:s=>({verb:'wizard_step',ref:one(s.ui.elements.filter(e=>e.tid===s.wizard.root_tid+';btnNext'&&e.allowed_actions.includes('wizard_step'))).ref,expected_stage:'lgd_export'})});
     return verified({effect_possible:true});
    },
-   async configureExport(ctx,p){enter(ctx);const r=await configureLgdExport(channel,p,{...ctx,finish:operation.nodeApply.request.finish},{...options,targetOrigin,storageDirectories,variableMapping,close:closePreparedWizard});configuration=r.configuration;return r;},
+   async configureExport(ctx,p){enter(ctx);const r=await configureLgdExport(channel,p,{...ctx,finish:operation.nodeApply.request.finish},{...options,targetOrigin,targetBuild,storageDirectories,variableMapping,close:closePreparedWizard});configuration=r.configuration;return r;},
    finish,
    async waitExecution(ctx){enter(ctx);need(driver,'Export execution baseline missing');
     try{execution=await driver.waitCompleted({signal:ctx.signal,stopSignal:ctx.stopSignal});}

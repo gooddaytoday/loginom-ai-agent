@@ -1,3 +1,4 @@
+import { readExportOverwriteQuestion } from './export-overwrite.mjs';
 import {makeLgdExportContextCode,readLgdExportContext,readLgdExportBrowser} from './lgd-export-context.mjs';
 import {readPreparedNodeContext} from './node-context.mjs';
 import {LGD_EXPORT_FIELDS,validateLgdExportDestination,validateNativeLgdExport} from './lgd-parameters.mjs';
@@ -28,7 +29,7 @@ export async function configureLgdExport(channel,p,ctx,options){
  }
  if(wanted!==undefined&&(current.values.destination.variable!==true||current.values.destination.variable_name!==wanted)
   ||p.destination!==undefined&&current.values.destination.variable){
-  const result=await runLgdExportNext({binding,before:current,variableMapping:options.variableMapping,change_binding:{variable:wanted??null},origin:options.targetOrigin,operation_id:options.operation.id+':lgd-bind',deadline:Math.min(ctx.deadline,Date.now()+15000)},ctx,options);
+  const result=await runLgdExportNext({binding,before:current,variableMapping:options.variableMapping,change_binding:{variable:wanted??null},origin:options.targetOrigin,build:options.targetBuild,operation_id:options.operation.id+':lgd-bind',deadline:Math.min(ctx.deadline,Date.now()+15000)},ctx,options);
   need(result.status==='SUCCEEDED'&&result.cleanup_complete,'LGD destination binding unconfirmed');
   current=await native();
  }
@@ -69,7 +70,7 @@ export async function configureLgdExport(channel,p,ctx,options){
  try{validateNativeLgdExport(current.values,options.storageDirectories);}
  catch(error){await refuse(error);}
  const destination=validateLgdExportDestination(current.values.destination.value,options.storageDirectories);
- const result=await runLgdExportNext({binding,before:current,variableMapping:options.variableMapping,destination,overwrite:p.overwrite??'reject',origin:options.targetOrigin,operation_id:options.operation.id+':lgd-next',deadline:Math.min(ctx.deadline,Date.now()+15000)},ctx,options);
+ const result=await runLgdExportNext({binding,before:current,variableMapping:options.variableMapping,destination,overwrite:p.overwrite??'reject',origin:options.targetOrigin,build:options.targetBuild,operation_id:options.operation.id+':lgd-next',deadline:Math.min(ctx.deadline,Date.now()+15000)},ctx,options);
  need(result.status==='SUCCEEDED'&&result.cleanup_complete,'LGD export Next uncertain');
  if(result.output.rejected){const closed=await options.close(channel);const e=Error('LGD destination exists; reject policy preserved it');e.nodePhaseRefusal={phase:'configure',status:'FAILED',effect_possible:true,cleanup_complete:closed.cleanup_complete,settings_unchanged:true,verification:'text_export_conflict_rejected'};throw e;}
  configured.destination_check=result.output;
@@ -79,9 +80,9 @@ export async function configureLgdExport(channel,p,ctx,options){
 // Loginom may ask an exact-path overwrite question instead of advancing.
 export function makeLgdExportNextCode(task){
  need(Number.isSafeInteger(task.deadline)&&task.deadline>0,'Bounded export Next deadline required');
- return `async page=>(${lgdExportNext.toString()})(page,${JSON.stringify(task)},${readPreparedNodeContext.toString()},${readLgdExportContext.toString()},${readLgdExportBrowser.toString()},${JSON.stringify(LGD_EXPORT_FIELDS)})`;
+ return `async page=>(${lgdExportNext.toString()})(page,${JSON.stringify(task)},${readPreparedNodeContext.toString()},${readLgdExportContext.toString()},${readLgdExportBrowser.toString()},${JSON.stringify(LGD_EXPORT_FIELDS)},${readExportOverwriteQuestion.toString()})`;
 }
-export async function lgdExportNext(page,task,readNode,readContext,readBrowser,fields){
+export async function lgdExportNext(page,task,readNode,readContext,readBrowser,fields,readQuestion=readExportOverwriteQuestion){
  const started=Date.now(),trace=[];
  const record=(event,details={})=>{if(trace.length===24)trace.splice(2,1);trace.push({event,elapsed_ms:Date.now()-started,...details});};
  let effect=false;const result=(status,code,output={},cleanup=false)=>({status,action_key:'node.export.next',action_revision:'1',operation_id:task.operation_id,phase:'export_next',effect_possible:effect,cleanup_complete:cleanup,output,error:code?{code,message:code}:null,trace});
@@ -90,7 +91,8 @@ export async function lgdExportNext(page,task,readNode,readContext,readBrowser,f
  const read=async()=>{remaining();const r=await readContext(page,task.binding,readNode,readBrowser,fields,task.variableMapping);remaining();return r;};
  try{
   remaining();
-  if(!task.change_binding&&!['reject','replace'].includes(task.overwrite)||!await page.evaluate(origin=>location.origin===new URL(origin).origin,task.origin))return result('NOT_APPLIED','EXPORT_NEXT_SCOPE',{},true);
+  if(!task.change_binding&&!['reject','replace'].includes(task.overwrite)||!await page.evaluate(({origin,build})=>location.origin===new URL(origin).origin
+    &&(build===undefined||globalThis.bg?.app?.Version===build),{origin:task.origin,build:task.build}))return result('NOT_APPLIED','EXPORT_NEXT_SCOPE',{},true);
   remaining();
   const before=await read();if(!before.verified||before.stage!=='lgd_export'||!same(before,task.before)||!task.change_binding&&before.values.destination.value!==task.destination)return result('NOT_APPLIED','EXPORT_NEXT_CONTEXT',{},true);
   const click=async(tid,label)=>{
@@ -131,12 +133,7 @@ export async function lgdExportNext(page,task,readNode,readContext,readBrowser,f
   while(remaining()>0){
    const owner=await readNode(page,task.binding);if(!owner.verified||owner.surface!=='wizard'||owner.node_id!==task.binding.node.node_id)throw Error('owner changed');
    remaining();
-   const question=await page.evaluate(destination=>{
-    const windows=[...document.querySelectorAll('.x-window')].filter(e=>e.checkVisibility({checkVisibilityCSS:true}));
-    if(!windows.length)return {present:false};if(windows.length!==1)return {present:true,exact:false};
-    const w=windows[0],q=w.querySelector('[data-tid="msgbox;cnt;cnt;cmp"]'),title=w.querySelector('[data-tid="msgbox;p.h;p.t"]');
-    return {present:true,exact:title?.textContent.trim()==='Loginom 7.4.2'&&q?.textContent.trim()==='Файл с именем '+destination+' существует. Записать поверх?'};
-   },task.destination);
+   const question=await page.evaluate(readQuestion,{destination:task.destination,build:task.build});
    remaining();
    if(question.present){
     if(!question.exact||answered)throw Error('unexpected export dialog');

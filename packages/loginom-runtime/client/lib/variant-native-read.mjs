@@ -99,10 +99,11 @@ export async function readNativeVariant(page,b,decode,options={}) {
   const prep=globalThis.__loginomDockPreparationV1;
   const runtime=globalThis.__loginomDockCollapseRuntimeV1;
   need(runtime?.document===document&&runtime.binding_id===b.runtime_binding_id&&typeof b.runtime_binding_id==='string','loaded runtime proof required');
-  need(prep?.document===document&&prep.id===b.document_id&&bg.app.Version==='7.4.2'&&location.origin===b.origin,'document/build');
+  need(prep?.document===document&&prep.id===b.document_id&&bg.app.Version===(b.build??'7.4.2')&&location.origin===b.origin,'document/build');
   const receipt=[...prep.receipts.values()].find(r=>r.phase==='verified'&&r.workflowId===b.workflow_id&&r.nodeTargetWorkflowNode);
   need(receipt&&receipt.tab===document.querySelector('[data-tid='+JSON.stringify(b.tab_tid)+']')&&receipt.tab.classList.contains('x-tab-active'),'workflow receipt');
   const snapshot=()=>{
+   need(bg.app.Version===(b.build??'7.4.2')&&location.origin===b.origin,'document/build');
    const card=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab(),model=card.Controller.FController;
    let treeNode=card.Controller.Node?.data?.node,workflow,packageNode;for(let i=0;treeNode&&i<32;i++,treeNode=treeNode.ParentNode){if(!workflow&&treeNode instanceof bg.app.WorkFlowTreeNode)workflow=treeNode;if(treeNode instanceof bg.app.PackageTreeNode){packageNode=treeNode;break;}}
    need(workflow===receipt.nodeTargetWorkflowNode&&packageNode===receipt.packageNode,'workflow/package owner');

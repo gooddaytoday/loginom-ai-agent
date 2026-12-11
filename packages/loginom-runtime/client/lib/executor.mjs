@@ -1,3 +1,4 @@
+import { isSupportedStudioBuild } from './studio-version.mjs';
 import {browserFailureCategory,browserFailureDetails,operationFailureDiagnostic,downloadFailureDiagnostic} from './browser-failure.mjs';
 import {createRedactor} from './redact.mjs';
 import {browserDownloadsPath} from './browser-downloads.mjs';
@@ -3345,7 +3346,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       throw Error('JavaScript source read host dependencies unavailable');
     if(operations.has(request.operation_id)||auxiliary.has(request.operation_id)||nodeJobs.has(request.operation_id))
       throw Error('JavaScript source operation ID conflicts with another operation');
-    if(request.kind==='context'&&targetBuild!=='7.4.2')throw Error('JavaScript context is not validated for observed Loginom build');
+    if(!isSupportedStudioBuild(targetBuild))throw Error('JavaScript read is not validated for observed Loginom build');
     const deadline=Date.now()+(request.budget_ms??(request.kind==='context'?600000:300000));
     const uiEpoch=Date.now();
     const operation={id:request.operation_id,action:{action_key:request.kind==='context'?'node.context':'node.source',revision:'1'},
@@ -3360,7 +3361,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       return response.output.value;
     };
     const adapter=javascriptSourceAdapterFactory({page:{},prepared,node:request.node,
-      uiEpoch,deadline,targetOrigin,execute:executeSourceScript,record:onRecord,
+      uiEpoch,deadline,targetOrigin,targetBuild,execute:executeSourceScript,record:onRecord,
       receiptOptions:(id,key,signature)=>receiptOptions(operation,id,key,signature),
       channel:()=>createNodeProcedure({operation,execute:executeSourceScript,record:onRecord,
         targetOrigin,targetBuild,preparedNodeContext:prepared,

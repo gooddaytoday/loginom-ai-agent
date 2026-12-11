@@ -63,7 +63,7 @@ export async function bindCollapseNative(page,args) {
  return page.evaluate(a=>{
   const need=(x,m)=>{if(!x)throw Error(m);};
   const prep=globalThis.__loginomDockPreparationV1;
-  need(prep?.document===document&&prep.id===a.document_id&&location.origin===a.origin&&bg.app.Version==='7.4.2','native prepared document');
+  need(prep?.document===document&&prep.id===a.document_id&&location.origin===a.origin&&bg.app.Version===(a.build??'7.4.2'),'native prepared document');
   const model=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController;
   const manager=model.FPreviewManager,form=manager?.FPreviewForm,node=form?.FCurrentPreviewNode,port=form?.FCurrentPreviewPort;
   need(manager?.FPreviewVisible===true&&node?.FGuid===a.node_id&&port?.FGuid===a.port_guid,'native preview owner');
@@ -142,7 +142,7 @@ export async function bindCollapseNative(page,args) {
   const count_loader_sources={PrepareColumnInfoAndRowCount:d.PrepareColumnInfoAndRowCount.toString(),InitOutput:d.InitOutput.toString(),DataSourceProxyRead:dt.FDataSourceStore.proxy.read.toString()};
   return {count_loader_sources,port:0,method:321,interface:116,offset:0,rows:count,columns:schema.map((_,i)=>i),row_count:count,schema,
    source:{owner:ds.$.$OW,object:ds.$.$O},document_id:a.document_id,workflow_id:a.workflow_id,package_id:a.package_id,
-   node_id:a.node_id,port_guid:a.port_guid,execution:a.execution,tab_tid:a.tab_tid,prefix:a.prefix,origin:a.origin,
+   node_id:a.node_id,port_guid:a.port_guid,execution:a.execution,tab_tid:a.tab_tid,prefix:a.prefix,origin:a.origin,build:bg.app.Version,
    static_source:imports[0],...(static_chain?{static_chain}:{})};
  },args);
 }

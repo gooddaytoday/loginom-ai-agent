@@ -37,7 +37,7 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
   expectedSource:request.parameters.javascript_source,expectedSettings:sourceReceipt?.settings_sha256,redactor,record:onRecord,
   sourceAdapter:()=>createJavascriptManagedSourceAdapter({page:{},prepared:{document_id:request.document_id,
    workflow_ref:request.workflow_ref,node:request.target.ref},node:request.target.ref,uiEpoch:owner.ui_epoch,
-   deadline:ctx.deadline,targetOrigin,execute,record:onRecord,receiptOptions,redactor,
+   deadline:ctx.deadline,targetOrigin,targetBuild,execute,record:onRecord,receiptOptions,redactor,
    channel:remaining=>{operation.deadline=remaining;return channel;},openingBudgetMs:180000})});
  const waitExisting=async(ctx,initial)=>{
    enter({...ctx,node:request.target.ref});

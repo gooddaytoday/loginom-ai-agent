@@ -204,7 +204,13 @@ async function handle(message) {
       const authenticated = await loginBrowser({ ...login, keepOpen: true, downloadsPath:browserDownloadsPath(directory),
         onContextCreated: context => { state.browser = context } })
       state.browser = authenticated.context
-      state.owner.origin = new URL(input.connection.url).origin
+      const { origin, pathname } = new URL(loginomAddress(input.connection.url))
+      state.owner.origin = origin
+      const pages = authenticated.context.pages().filter(page => !page.isClosed())
+      if (pages.length !== 1) throw Error("LOGINOM_STUDIO_IDENTITY_UNAVAILABLE")
+      const build = await pages[0].evaluate(({ origin, pathname }) =>
+        location.origin === origin && location.pathname === pathname ? globalThis.bg?.app?.Version ?? null : null,
+      { origin, pathname })
       const config = {
         resources: input.resources,
         // Preparation must bind to the same canonical path used by private login.
@@ -247,6 +253,7 @@ async function handle(message) {
       const [browserClientTransport, browserServerTransport] = InMemoryTransport.createLinkedPair()
       await state.browserServer.connect(browserServerTransport)
       state.bridge = await createBridge(config, session, { browserTransport: browserClientTransport,
+        studio: { channel: process.env.LOGINOM_AI_AGENT_CHANNEL ?? null, build },
         reauthenticateReload: binding => reauthenticateReloadedPage(authenticated.context, input.connection, binding),
         startup: { deadline, signal: state.startupController.signal, onFailure: (error, detail) => {
           state.startupDiagnostics.push({ ...detail, error: startupDiagnostic(error,

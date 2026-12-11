@@ -7,7 +7,7 @@ import {dispatchManagedJavascriptDeactivation} from './javascript-managed-deacti
 // Host-only entry into an existing JavaScript node. The caller owns workflow
 // activation and the enclosing operation gate. Keep the lease until source
 // delivery has completed and the wizard has been explicitly discarded.
-export async function openManagedJavascriptExistingWizard({prepared, node, deadline, targetOrigin, execute, record, receiptOptions, channel,
+export async function openManagedJavascriptExistingWizard({prepared, node, deadline, targetOrigin, targetBuild='7.4.2', execute, record, receiptOptions, channel,
   onSettingPrepared = async () => {}}) {
   if (node?.document_id !== prepared?.document_id || node.workflow_id !== prepared.workflow_ref?.workflow_id
     || !Number.isSafeInteger(deadline) || deadline <= Date.now())
@@ -15,7 +15,7 @@ export async function openManagedJavascriptExistingWizard({prepared, node, deadl
   const task = {operation_id: 'managed-js-' + randomUUID(),
     owner: {document_id: node.document_id, workflow_id: node.workflow_id, node_id: node.node_id},
     workflow_ref: {tab_tid: prepared.workflow_ref.tab_tid, prefix: prepared.workflow_ref.prefix},
-    targetOrigin, targetBuild: '7.4.2', deadline};
+    targetOrigin, targetBuild, deadline};
   // Viewport navigation is a gesture: once it ran, no later refusal of this
   // opening can claim that it had no effect.
   let navigated = false;

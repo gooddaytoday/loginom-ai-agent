@@ -1,3 +1,4 @@
+import { isSupportedStudioBuild } from './studio-version.mjs';
 import {openManagedJavascriptExistingWizard} from './javascript-managed-existing.mjs';
 import {dispatchManagedJavascriptNext, dispatchManagedJavascriptGeneration} from './javascript-managed-next.mjs';
 import {makeJavascriptManagedPageCode} from './javascript-managed-page.mjs';
@@ -92,7 +93,7 @@ export function javascriptManagedSourceSettings(schema) {
 // Host-only adapter for createJavascriptSourceReader/Admission. The caller owns
 // the graph/workflow gate, and supplies trusted browser execution and journaling.
 // No model-provided script, navigation target, or executable callback enters it.
-export function createJavascriptManagedSourceAdapter({page, prepared, node, uiEpoch, deadline, targetOrigin,
+export function createJavascriptManagedSourceAdapter({page, prepared, node, uiEpoch, deadline, targetOrigin, targetBuild='7.4.2',
   execute, record, receiptOptions, channel, wait = ms => new Promise(resolve => setTimeout(resolve, ms)),
   redactor=createRedactor(),requireErrorDetails=false,
   openingBudgetMs = 90000,
@@ -106,7 +107,7 @@ export function createJavascriptManagedSourceAdapter({page, prepared, node, uiEp
     && prepared.workflow_ref?.workflow_id === node.workflow_id && node.node_id
     && Number.isSafeInteger(uiEpoch) && uiEpoch >= 0
     && Number.isSafeInteger(deadline) && deadline > Date.now()
-    && typeof targetOrigin === 'string' && targetOrigin.length > 0
+    && typeof targetOrigin === 'string' && targetOrigin.length > 0 && isSupportedStudioBuild(targetBuild)
     && typeof execute === 'function' && typeof record === 'function'
     && typeof receiptOptions === 'function' && typeof channel === 'function'&&typeof requireErrorDetails==='boolean',
   'Managed JavaScript source adapter dependencies unavailable');
@@ -197,7 +198,7 @@ export function createJavascriptManagedSourceAdapter({page, prepared, node, uiEp
       const openingDeadline = Math.min(deadline, Date.now() + openingBudgetMs);
       let opened;
       try { opened = await driver.openManagedJavascriptExistingWizard({prepared, node, deadline: openingDeadline,
-        targetOrigin, execute, record, receiptOptions, channel: channel(openingDeadline)}); }
+        targetOrigin, targetBuild, execute, record, receiptOptions, channel: channel(openingDeadline)}); }
       catch(error) {
         const refusal=error.nodePhaseRefusal;
         if(refusal?.phase==='open'&&refusal.status==='NOT_APPLIED'&&refusal.effect_possible===false

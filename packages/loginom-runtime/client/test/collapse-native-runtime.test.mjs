@@ -29,6 +29,16 @@ test('document guard binds actual session, socket, functions and message methods
  f.s.$T.$FSocket={readyState:1};assert.throws(()=>g.check(f.s),/objects/);
 });
 
+test('native Collapse keeps verified implementation pins and refuses a build change', async () => {
+ const f=fixture(),build='7.5.0-alpha+build.9001';
+ f.ctx.bg.app.Version=build;
+ const binding={binding_id:'binding_id',document_id:'doc',origin:'http://test',node_id:'node',build};
+ verifyLoadedNativeRuntime(await bindLoadedNativeRuntime(f.page,binding),binding);
+ f.ctx.bg.app.Version='7.5.0-beta+build.9002';
+ assert.throws(()=>f.ctx.__loginomDockCollapseRuntimeV1.check(f.s),/session\/document/);
+ await assert.rejects(bindLoadedNativeRuntime(f.page,binding),/document mismatch/);
+});
+
 test('compact build is detected from the loaded runtime: all 53 canonical keys bind to its own slots and actual socket',()=>{
  const f=fixture();f.ctx.session=f.s;
  const read=()=>vm.runInContext('('+collectNativeRuntime.toString()+')(session)',f.ctx);

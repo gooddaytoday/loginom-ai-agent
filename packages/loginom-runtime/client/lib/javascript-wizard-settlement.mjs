@@ -61,7 +61,7 @@ export const inspectJavascriptWizardSettlement=withJavascriptWizardMasks(functio
   }
   if(dialogs.length){
     const text=String(dialogs[0].innerText??'').replace(/\s+/g,' ').trim();
-    const expected='Loginom 7.4.2 Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел? Да Да, больше не спрашивать Нет';
+    const expected='Loginom '+targetBuild+' Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел? Да Да, больше не спрашивать Нет';
     if(dialogs.length!==1||!graph||!pendingOwner||text!==expected)throw Error('Wizard settlement foreign dialog');
     surface='deactivation';
   }
