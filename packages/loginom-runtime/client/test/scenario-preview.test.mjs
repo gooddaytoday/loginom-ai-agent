@@ -13,7 +13,7 @@ const nodeTid=prefix+';Graph;Filter';
 const ref={prefix,tab_tid:tabTid,workflow_id:'workflow',navigation_path:[]};
 const args={operation_id:'preview',document_id:'document',workflow_id:'workflow',node_id:'node',port_kind:'table',port_index:1};
 
-function fixture({kind='table',values=[17],dataType=typeof values[0]==='string'?5:4,treeValues=[42],allowClose=true,startForm=false,hoverTarget}={}) {
+function fixture({kind='table',values=[17],dataType=typeof values[0]==='string'?5:4,treeValues=[42],allowClose=true,startForm=false,hoverTarget,cold=false}={}) {
   const effects=[];
   const elements=[];
   const components=new Map();
@@ -44,7 +44,11 @@ function fixture({kind='table',values=[17],dataType=typeof values[0]==='string'?
   const highlight=element(null,svg);
   for(const shape of [portEl,otherEl,highlight])shape.ownerSVGElement=svg;
   const menu=element('mn',null,()=>stage==='menu');
-  element('mn;mniShowDataPreview',menu,()=>stage==='menu',()=>{stage=startForm?'form':'preview';effects.push('preview');});
+  element('mn;mniShowDataPreview',menu,()=>stage==='menu',()=>{
+    manager.FPreviewForm=form;
+    stage=startForm?'form':'preview';
+    effects.push('preview');
+  });
   const window=element(windowTid,null,()=>preview()&&stage!=='pinned');
   element(windowTid+';p.h;close',window,()=>preview()&&stage!=='pinned',()=>{if(allowClose)stage='graph';effects.push('close');});
 
@@ -64,7 +68,7 @@ function fixture({kind='table',values=[17],dataType=typeof values[0]==='string'?
   const formGrid=element(dataset.id+';grdDataForm',dataset,()=>stage==='form');
   element(view.id+';btnDown',view,preview,()=>{stage='pinned';effects.push('pin');});
   const schema=[{isModel:true,data:{Name:'Id',DisplayName:'ID',DataType:dataType}}];
-  const source={IsNull:async row=>values[row]===null,AsVariant:async row=>values[row]};
+  const source={AsVariant:async row=>values[row]};
   const data={FView:{el:{dom:dataset}},FModelNode:node.data,FColumnInfosStore:{isLoading:()=>false,getCount:()=>1,getData:()=>({items:schema})},
     FDataSource:source,FDataTable:{FDataSource:source,FTotalRowCount:values.length}};
   components.set(dataset.id,{el:{dom:dataset},Controller:data});
@@ -94,9 +98,9 @@ function fixture({kind='table',values=[17],dataType=typeof values[0]==='string'?
   port.data.$S=rpcSession;
   port.data.get_Output=async()=>proxy('output',{QueryInterface:async()=>sourceTree});
   const form={FCurrentPreviewNode:node,FCurrentPreviewPort:port,FFormCache:{data,varForm},FView:{el:{dom:view}}};
-  const manager={get FPreviewVisible(){return preview();},FPreviewWindow:{FView:{el:{dom:window}}},FPreviewForm:form};
+  const manager={get FPreviewVisible(){return preview();},FPreviewWindow:{FView:{el:{dom:window}}},FPreviewForm:cold?null:form};
   const model=Object.assign(new (class ModelForm {})(),{FDiagram:{FmxGraph:graph,FNodes:{FCollection:[node]}},
-    FPreviewManager:manager,FPortContextMenu:{el:{dom:menu}},FCurrentPortMenu:port});
+    FPreviewManager:cold?null:manager,FPortContextMenu:{el:{dom:menu}},FCurrentPortMenu:port});
   components.set(menu.id,model.FPortContextMenu);
   const packageNode={},workflow={ParentNode:packageNode},session={};
   const connection={Connected:true,UserName:'analyst',Session:session};
@@ -113,6 +117,7 @@ function fixture({kind='table',values=[17],dataType=typeof values[0]==='string'?
   let elapsed=0;
   const page={evaluate:(fn,input)=>vm.runInContext('('+fn.toString()+')',context)(input),
     mouse:{move:async()=>{
+      if(cold)model.FPreviewManager=manager;
       effects.push('hover');
       if(hoverTarget){
         portEl.removeAttribute('data-tid');
@@ -155,6 +160,27 @@ test('reads the second active table output of a manually executed node and close
   assert.equal(result.output.ports[0].sample[0][0].value,'17');
   assert.equal(result.output.completeness,'complete');
   assert.deepEqual(f.effects,['hover','contextmenu','preview','close']);
+});
+
+test('reads the first Quick Preview of a fresh session with AsVariant-only table data',async t=>{
+  for(const view of ['grid','first_row'])await t.test(view,async()=>{
+    const f=fixture({cold:true,values:[0,null,undefined,17]});
+    const result=await run(f,{...args,view});
+    assert.deepEqual(f.effects.slice(0,3),['hover','contextmenu','preview']);
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(result.output.completeness,'complete');
+    assert.equal(result.output.package_saved,false);
+    assert.equal(result.output.execution_started,false);
+    const [port]=result.output.ports;
+    assert.equal(port.row_count,4);
+    assert.deepEqual(port.sample.map(([cell])=>[cell.type,cell.value,cell.is_null]),view==='grid'
+      ?[['integer','0',false],['integer',null,true],['integer',null,true],['integer','17',false]]
+      :[['integer','0',false]]);
+    assert.deepEqual(f.effects,view==='grid'
+      ?['hover','contextmenu','preview','close']
+      :['hover','contextmenu','preview','select first row','form','close']);
+  });
 });
 
 test('reads an active output after hover removes its SVG data-tid',async t=>{

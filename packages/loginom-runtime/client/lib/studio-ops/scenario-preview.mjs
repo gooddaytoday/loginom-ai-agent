@@ -179,14 +179,17 @@ async function inspectPreview({task,mode,readers,portGuid,wireBudget}) {
       e.getAttribute('data-tid')===task.ref.navigation_path[i].tid&&e.textContent.trim()===task.ref.navigation_path[i].label)
     &&model instanceof app.ModelForm&&graph?.container===one(exact(prefix+';ModelForm;cmpDiagram')));
 
+  // Studio creates the manager and form lazily during the first preview.
   const manager=model.FPreviewManager,form=manager?.FPreviewForm;
-  const window=manager?.FPreviewWindow?.FView?.el?.dom;
+  const nativeWindow=manager?.FPreviewWindow?.FView?.el?.dom;
+  const windows=exact(prefix+';ModelForm;PreviewWindow'),window=one(windows);
+  const previewClosed=!windows.length&&!visible(nativeWindow)&&!manager?.FPreviewVisible;
   const menus=exact('mn'),menu=one(menus);
   const dialogs=find('.x-window,.bg-dialog,.x-message-box,[role="dialog"],.bg-mask-message,.x-mask-msg');
-  need(manager&&form&&!dialogs.some(el=>el!==window&&!window?.contains(el)));
+  need(!dialogs.some(el=>el!==window&&!window?.contains(el)));
   const ownedMenu=port=>menu&&model.FPortContextMenu?.el?.dom===menu&&Ext.getCmp(menu.id)===model.FPortContextMenu
     &&model.FCurrentPortMenu===port;
-  if(mode==='closed')return !visible(window)&&!manager.FPreviewVisible&&!menus.length?true:null;
+  if(mode==='closed')return previewClosed&&!menus.length?true:null;
   const nodes=model.FDiagram.FNodes?.FCollection;
   need(Array.isArray(nodes)&&nodes.length<=200);
   const node=one(nodes.filter(n=>n.FGuid===node_id));
@@ -207,7 +210,9 @@ async function inspectPreview({task,mode,readers,portGuid,wireBudget}) {
     &&(port.FPortIndex===undefined||port.FPortIndex===port_index));
   const drawn=drawing(port.FCell);
   need(drawn&&graph.container.contains(drawn));
-  const ownsPreview=()=>form.FCurrentPreviewNode===node&&form.FCurrentPreviewPort===port;
+  const ownsPreview=()=>model.FPreviewManager===manager&&manager?.FPreviewForm===form
+    &&form?.FCurrentPreviewNode===node&&form.FCurrentPreviewPort===port;
+  const ownsWindow=()=>visible(window)&&window===nativeWindow&&ownsPreview();
   const point=(element,acceptHit=hit=>element.contains(hit))=>{
     need(visible(element)&&!element.matches(':disabled,[aria-disabled="true"],.x-btn-disabled,.x-menu-item-disabled'));
     const {x,y,width,height}=element.getBoundingClientRect(),px=x+width/2,py=y+height/2;
@@ -217,7 +222,7 @@ async function inspectPreview({task,mode,readers,portGuid,wireBudget}) {
 
   if(mode==='ready'||mode==='port'||mode==='confirm'){
     const confirming=mode==='confirm';
-    need(confirming?visible(window)&&ownsPreview():!visible(window)&&!manager.FPreviewVisible&&!menus.length
+    need(confirming?ownsWindow():previewClosed&&!menus.length
       &&!model.FCreateDraggedNodeStarted&&!model.FDraggingOverGraph&&!graph.isMouseDown);
     need(!node.FRunning,'SCENARIO_PORT_INACTIVE');
     if(mode!=='port'){
@@ -228,7 +233,7 @@ async function inspectPreview({task,mode,readers,portGuid,wireBudget}) {
       need(node.data===nodeData&&port.data===portData&&!node.FRunning&&nodeStatus===4&&socketStatus===3,'SCENARIO_PORT_INACTIVE');
     }
     if(confirming){
-      need(visible(window)&&ownsPreview());
+      need(ownsWindow());
       return true;
     }
     const p=point(drawn,hit=>drawn.contains(hit)||mode==='port'&&drawn.ownerSVGElement
@@ -240,7 +245,7 @@ async function inspectPreview({task,mode,readers,portGuid,wireBudget}) {
   if(mode==='owned_menu')return !!ownedMenu(port);
   if(mode==='menu'||mode==='open'){
     if(!menu)return null;
-    need(ownedMenu(port)&&!manager.FPreviewVisible&&!visible(window)&&!node.FRunning);
+    need(ownedMenu(port)&&previewClosed&&!node.FRunning);
     const item=one(exact('mn;mniShowDataPreview'));
     if(!item)return null;
     need(menu.contains(item)&&!item.closest('.x-item-disabled,.x-menu-item-disabled'));
@@ -248,16 +253,16 @@ async function inspectPreview({task,mode,readers,portGuid,wireBudget}) {
     return true;
   }
   if(mode==='close'){
-    if(!visible(window))return null;
-    need(ownsPreview());
+    if(!windows.length&&!visible(nativeWindow))return null;
+    need(ownsWindow());
     const close=inside(window,'p.h;close');
     need(close);
     close.click();
     return true;
   }
-  if(!manager.FPreviewVisible||!ownsPreview())return null;
-  if(mode==='pinned')return !visible(window)&&visible(form.FView?.el?.dom)?true:null;
-  if(!visible(window))return null;
+  if(!manager?.FPreviewVisible||!ownsPreview())return null;
+  if(mode==='pinned')return !windows.length&&!visible(nativeWindow)&&visible(form.FView?.el?.dom)?true:null;
+  if(!ownsWindow())return null;
   need(!node.FRunning);
   if(mode==='pin'){
     const button=inside(window,'btnDown');
@@ -314,7 +319,7 @@ async function inspectPreview({task,mode,readers,portGuid,wireBudget}) {
     need(new Set(schema.map(c=>c.name.toLowerCase())).size===schema.length);
     const awaitTask=async value=>typeof value?.continueWith==='function'
       ?new Promise((resolve,reject)=>value.continueWith(t=>{try{resolve(t.getAwaitedResult());}catch(e){reject(e);}})):await value;
-    const stable=()=>need(ownsPreview()&&visible(window)&&!node.FRunning&&data.FDataSource===source
+    const stable=()=>need(ownsWindow()&&!node.FRunning&&data.FDataSource===source
       &&data.FDataTable===table&&table.FTotalRowCount===rowCount&&store.getData().items===records&&Date.now()<task.deadline-4000);
     const sample=[],limit=view==='first_row'?1:Math.min(task.sampleRows,Math.floor(1000/schema.length));
     const encoder=new TextEncoder();
@@ -323,11 +328,8 @@ async function inspectPreview({task,mode,readers,portGuid,wireBudget}) {
       const row=[];
       for(const field of schema){
         stable();
-        const isNull=await awaitTask(source.IsNull(i,field.index));
-        need(typeof isNull==='boolean');
-        const raw=isNull?null:await awaitTask(source.AsVariant(i,field.index));
+        const raw=await awaitTask(source.AsVariant(i,field.index));
         stable();
-        need(isNull||raw!=null);
         const value=decode(raw,field.type);
         need(value.limitations.length===0||field.type==='variant'&&typeof value.cell.display_text==='string');
         row.push(value.cell);
