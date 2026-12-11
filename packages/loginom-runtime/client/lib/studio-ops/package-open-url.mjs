@@ -132,6 +132,7 @@ async function openShareTarget(page,task) {
     const conn=map?.FServerConnection, source=prep?.receipts?.get(task.sourceOperation), owner=source?.stepSession;
     const attempt=prep?.receipts?.get(task.operationId);
     let effect=task.verifyOnly===true;
+    let rollback, blocker;
     const timeLeft=()=>{
       const ms=task.deadline-Date.now();
       if(ms<=0)throw Error('SHARE_TIMEOUT');
@@ -161,12 +162,55 @@ async function openShareTarget(page,task) {
       return !(component?.el?.dom===picker && component?.hidden===true
         && [...prep.receipts.values()].some(r=>r.openDialogElement===picker && r.openDialog===component));
     };
-    const waitUnblocked=async()=>{
+    const blockingWindows=()=>[...document.querySelectorAll('[role="dialog"],.x-window,.bg-dialog,.x-message-box')].filter(isBlocking);
+    const uiBlocked=box=>{
+      const className=['x-message-box','x-window','bg-dialog'].find(name=>box.classList.contains(name));
+      const tid=box.getAttribute('data-tid');
+      const safeTid=/^[A-Za-z][A-Za-z0-9;_.-]{0,95}$/.test(tid??'') && !/\.lgp\b/i.test(tid);
+      blocker??=(className?'.'+className:'[role="dialog"]')+(safeTid?' data-tid='+tid:'');
+      return Error('SHARE_UI_BLOCKED');
+    };
+    const dismissOpenWarning=box=>{
+      const component=globalThis.Ext?.getCmp?.(box.id);
+      if(!box.matches('.x-message-box') || component?.$className!=='Ext.window.MessageBox' || component.el?.dom!==box)
+        return false;
+      const message=component.msg?.el?.dom??box.querySelector('.x-window-text,.x-message-box-text,.bg-error-messages')
+        ??component.body?.dom;
+      if(!message || !box.contains(message) || !visible(message))return false;
+      const text=message.innerText.replace(/\s+/g,' ').trim();
+      const readOnly=/только\s+(?:(?:для|на)\s+)?чтени[ея]|\bread[ -]?only\b/i.test(text);
+      const locked=/заблокирован|занят|открыт\s+другим|\blocked\b/i.test(text);
+      if(!/пакет|\bpackage\b/i.test(text) || !readOnly && !locked || /сохран|\bsav(?:e|ing)\b/i.test(box.innerText)
+        || [...box.querySelectorAll('input,textarea,select')].some(visible))return false;
+      const buttons=[...box.querySelectorAll('button,[role="button"],.x-btn,[data-tid^="msgbox;tlb;"]')]
+        .filter(button=>visible(button) && !button.closest('.x-tool'));
+      const ok='msgbox;tlb;ok', cancel='msgbox;tlb;cancel';
+      const question=text.endsWith('?');
+      const tid=question?cancel:ok;
+      const button=buttons.find(button=>button.getAttribute('data-tid')===tid);
+      if(!button || button.matches(':disabled,[aria-disabled="true"],.x-item-disabled,.x-btn-disabled'))return false;
+      const otherButtons=buttons.filter(other=>other!==button);
+      if(question ? !readOnly || otherButtons.length>1 || otherButtons.some(other=>other.getAttribute('data-tid')!==ok)
+        : otherButtons.length>0)return false;
+      const dismissal={box,component,config:component.cfg,cancelled:question};
+      button.click();
+      return dismissal;
+    };
+    const waitUnblocked=async(opening)=>{
       while(true){
         guard();
-        if([...document.querySelectorAll('[role="dialog"],.x-window,.bg-dialog,.x-message-box')].some(isBlocking))
-          throw Error('SHARE_UI_BLOCKED');
-        if(![...document.querySelectorAll('.bg-mask-message,.x-mask-msg')].some(isBlocking))return;
+        const windows=blockingWindows();
+        if(windows.length){
+          const [box]=windows;
+          if(!opening || windows.length!==1)throw uiBlocked(box);
+          const dismissed=opening.dismissed;
+          if(dismissed){
+            if(box!==dismissed.box || dismissed.component.cfg!==dismissed.config)throw uiBlocked(box);
+          }else{
+            opening.dismissed=dismissOpenWarning(box);
+            if(!opening.dismissed)throw uiBlocked(box);
+          }
+        }else if(!opening?.pending && ![...document.querySelectorAll('.bg-mask-message,.x-mask-msg')].some(isBlocking))return;
         await new Promise(resolve=>setTimeout(resolve,Math.min(25,timeLeft())));
       }
     };
@@ -246,6 +290,7 @@ async function openShareTarget(page,task) {
         && currentTab?.Controller===current && current?.Node?.data?.node===currentNode;
       const packagesBefore=packageNodes();
       let pkg=inventory(packagesBefore);
+      let nativePackage=pkg?.Package;
       const openedByUs=!pkg;
       const draft=source.packageNode, nativeDraft=draft?.Package;
       const draftIsSafe=()=>{
@@ -259,6 +304,38 @@ async function openShareTarget(page,task) {
           && Array.isArray(links) && links.length===0
           && draft.HasRunningNodes?.()===false && map.HasRunningNodes?.()===false;
       };
+      const openedInventoryMatches=()=>{
+        const packages=packageNodes();
+        return packages.length===2 && packages.includes(draft) && inventory(packages)===pkg;
+      };
+      const inventoryRestored=()=>{
+        const remaining=packageNodes();
+        return remaining.length===1 && remaining[0]===draft && draft.Package===nativeDraft && pathOf(draft)===null;
+      };
+      const closeOpenedPackage=async()=>{
+        rollback=null;
+        await waitUnblocked();
+        const canClose=()=>nativePackage && !packagesBefore.includes(pkg) && pkg.Package===nativePackage
+          && openedInventoryMatches() && main.Items.Workspace===workspace
+          && draft.Package===nativeDraft && pathOf(draft)===null
+          && pkg.HasRunningNodes?.()===false && map.HasRunningNodes?.()===false;
+        if(!canClose() || await bounded(()=>conn.Session.IsPackageModified(nativePackage))!==false)
+          throw Error('SHARE_CLOSE_UNCONFIRMED');
+        await waitUnblocked();
+        if(!canClose())throw Error('SHARE_CLOSE_UNCONFIRMED');
+        // Keep the native BeforeClose hook and its dirty/lock checks enabled.
+        const closed=await bounded(()=>map.ClosePackage(pkg,false,true));
+        await waitUnblocked();
+        if(closed!==true || !inventoryRestored())throw Error('SHARE_CLOSE_UNCONFIRMED');
+        if(!currentIsActive()){
+          if(main.Items.Workspace!==workspace || !currentTab || !workspace.items?.contains?.(currentTab)
+            || currentTab.Controller!==current || current?.Node?.data?.node!==currentNode)
+            throw Error('SHARE_CLOSE_UNCONFIRMED');
+          workspace.setActiveTab(currentTab);
+          await waitUnblocked();
+        }
+        if(!currentIsActive() || !inventoryRestored())throw Error('SHARE_CLOSE_UNCONFIRMED');
+      };
       if(openedByUs){
         if(!task.draftTabTid || JSON.parse(source.request).intent!=='new_draft' || source.packageInventoryBefore!==0
           || packagesBefore.length!==1 || packagesBefore[0]!==draft || !draftIsSafe() || typeof map.ClosePackage!=='function'
@@ -269,43 +346,31 @@ async function openShareTarget(page,task) {
         if(packages.length!==1 || packages[0]!==draft || !currentIsActive() || !draftIsSafe())
           throw Error('SHARE_PACKAGE_SWITCH_REFUSED');
         effect=true;
-        const opened=await bounded(()=>main.DoOpenPackageFile(task.package_path));
-        await waitUnblocked();
-        const openedPackages=packageNodes();
-        pkg=inventory(openedPackages);
-        if(!pkg || opened?.Node?.data?.node!==pkg || openedPackages.length!==2 || !openedPackages.includes(draft))
-          throw Error('SHARE_PACKAGE_UNVERIFIED');
-      }else if(pkg!==draft)throw Error('SHARE_PACKAGE_SWITCH_REFUSED');
-      const nativePackage=pkg.Package;
-      const openedInventoryMatches=()=>{
-        const packages=packageNodes();
-        return packages.length===2 && packages.includes(draft) && inventory(packages)===pkg;
-      };
-      const closeOpenedPackage=async()=>{
-        const canClose=()=>nativePackage && !packagesBefore.includes(pkg) && pkg.Package===nativePackage
-          && openedInventoryMatches() && main.Items.Workspace===workspace
-          && pkg.HasRunningNodes?.()===false && map.HasRunningNodes?.()===false;
-        if(!canClose() || await bounded(()=>conn.Session.IsPackageModified(nativePackage))!==false)
-          throw Error('SHARE_CLOSE_UNCONFIRMED');
-        await waitUnblocked();
-        if(!canClose())throw Error('SHARE_CLOSE_UNCONFIRMED');
-        // Keep the native BeforeClose hook and its dirty/lock checks enabled.
-        const closed=await bounded(()=>map.ClosePackage(pkg,false,true));
-        await waitUnblocked();
-        const inventoryRestored=()=>{
-          const remaining=packageNodes();
-          return remaining.length===1 && remaining[0]===draft && !inventory(remaining);
-        };
-        if(closed!==true || !inventoryRestored())throw Error('SHARE_CLOSE_UNCONFIRMED');
-        if(!currentIsActive()){
-          if(main.Items.Workspace!==workspace || !currentTab || !workspace.items?.contains?.(currentTab)
-            || currentTab.Controller!==current || current?.Node?.data?.node!==currentNode)
-            throw Error('SHARE_CLOSE_UNCONFIRMED');
-          workspace.setActiveTab(currentTab);
-          await waitUnblocked();
-          if(!currentIsActive() || !inventoryRestored())throw Error('SHARE_CLOSE_UNCONFIRMED');
+        // Native Open can wait for an answer before settling its promise.
+        const opening={pending:true};
+        Promise.resolve().then(()=>main.DoOpenPackageFile(task.package_path)).then(
+          opened=>Object.assign(opening,{pending:false,opened}),
+          error=>Object.assign(opening,{pending:false,error}),
+        );
+        try {
+          await waitUnblocked(opening);
+        } finally {
+          if(opening.opened?.Node?.data?.node){
+            pkg=inventory();
+            if(pkg && opening.opened.Node.data.node===pkg && openedInventoryMatches()){
+              nativePackage=pkg.Package;
+              rollback=closeOpenedPackage;
+            }
+          }
         }
-      };
+        if(opening.dismissed?.cancelled){
+          if(rollback)await rollback();
+          if(inventoryRestored() && currentIsActive())
+            return {effect:false,code:'SHARE_OPEN_CANCELLED'};
+        }
+        if(opening.error)throw opening.error;
+        if(!rollback)throw Error('SHARE_PACKAGE_UNVERIFIED');
+      }else if(pkg!==draft)throw Error('SHARE_PACKAGE_SWITCH_REFUSED');
       let target=store.GetNodeByRef(pkg);
       if(target?.data?.node!==pkg)throw Error('SHARE_PACKAGE_UNVERIFIED');
       let targetMissing=false;
@@ -354,6 +419,7 @@ async function openShareTarget(page,task) {
         }
         if(!nativePackage || pkg.Package!==nativePackage || !openedInventoryMatches())throw Error('SHARE_CLOSE_UNCONFIRMED');
         snapshot(record);
+        rollback=null;
         const closed=await bounded(()=>map.ClosePackage(draft,false,true));
         await waitUnblocked();
         if(closed!==true)throw Error('SHARE_CLOSE_UNCONFIRMED');
@@ -364,7 +430,15 @@ async function openShareTarget(page,task) {
       record.phase='verified';
       return {output,effect,draftReplaced:record.draftReplaced};
     } catch(error) {
-      return {effect,code:/^SHARE_[A-Z_]+$/.test(error?.message)?error.message:'SHARE_OPEN_UNCONFIRMED'};
+      if(rollback){
+        try {
+          await rollback();
+          prep.receipts.delete(task.operationId);
+          effect=false;
+        } catch { /* Cleanup is still unconfirmed. */ }
+      }
+      const code=blocker?'SHARE_UI_BLOCKED':/^SHARE_[A-Z_]+$/.test(error?.message)?error.message:'SHARE_OPEN_UNCONFIRMED';
+      return {effect,code,blocker};
     }
   },task);
   if(result.output)return receipt('SUCCEEDED',result.output,null,result.effect,
@@ -373,7 +447,9 @@ async function openShareTarget(page,task) {
     code:'SHARE_TARGET_NOT_FOUND',message:'The requested target does not exist in the opened package.',
   });
   return receipt(result.effect?'AMBIGUOUS':'NOT_APPLIED',{}, {code:result.code,
-    message:result.effect?'Inspect the original Share URL operation before further navigation.'
+    message:result.blocker?'Studio UI is blocked by '+result.blocker+'.'
+      :result.effect?'Inspect the original Share URL operation before further navigation.'
       :result.code==='SHARE_PACKAGE_SWITCH_REFUSED'?'Open the target package directly or close the current package after preserving your changes.'
+      :result.code==='SHARE_OPEN_CANCELLED'?'Studio asked whether to open the package read-only. The prompt was cancelled.'
       : 'The requested target could not be verified in the prepared Studio session.'},result.effect);
 }

@@ -41,7 +41,7 @@ test('foreign origins, unsupported schemes and malformed share paths receive no-
 
 async function browserFixture(t,{loseReply=false,nativeBackslashes=false,dirty=false,retainOnClose=false,
   loseFocusOnClose=false,transientMask=false,initialPath=null,draftDirty=false,draftNotEmpty=false,draftRunning=false,
-  draftEditedDuringOpen=false,draftHasLinks=false,packageDirectory=null}={}) {
+  draftEditedDuringOpen=false,draftHasLinks=false,packageDirectory=null,openMessage=null,rejectTargetLookup=false}={}) {
   const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,chromiumSandbox:true,args:['--no-proxy-server']});
   t.after(()=>browser.close());
   const page=await browser.newPage({viewport:{width:1280,height:800}});
@@ -50,8 +50,33 @@ async function browserFixture(t,{loseReply=false,nativeBackslashes=false,dirty=f
   let documentNavigations=0;
   page.on('framenavigated',frame=>{if(frame===page.mainFrame())documentNavigations++;});
   await page.evaluate(({submodelGuid,reportGuid,nativeBackslashes,dirty,retainOnClose,loseFocusOnClose,transientMask,
-    initialPath,draftDirty,draftNotEmpty,draftRunning,draftEditedDuringOpen,draftHasLinks})=>{
+    initialPath,draftDirty,draftNotEmpty,draftRunning,draftEditedDuringOpen,draftHasLinks,openMessage,rejectTargetLookup})=>{
     const calls=globalThis.studioCalls={opened:[],shown:[],saves:0,closeRequests:[]};
+    const showMessage=({text,buttons=['ok'],hideDelay=0})=>new Promise(resolve=>{
+      const box=document.createElement('div'), message=document.createElement('div');
+      box.id='native-msgbox';
+      box.dataset.tid='msgbox';
+      box.className='x-window x-message-box';
+      box.setAttribute('role','dialog');
+      message.className='x-window-text';
+      message.textContent=text;
+      box.append(message);
+      const component={$className:'Ext.window.MessageBox',el:{dom:box}};
+      globalThis.Ext={getCmp:id=>id===box.id?component:null};
+      for(const name of buttons){
+        const button=document.createElement('button');
+        button.dataset.tid='msgbox;tlb;'+name;
+        button.textContent=name;
+        button.addEventListener('click',()=>{
+          (calls.messageClicks??=[]).push(name);
+          if(hideDelay)setTimeout(()=>box.remove(),hideDelay);
+          else box.remove();
+          resolve(name);
+        });
+        box.append(button);
+      }
+      document.body.append(box);
+    });
     class PackageTreeNode {}
     class WorkFlowTreeNode {}
     class ModelForm {}
@@ -89,7 +114,10 @@ async function browserFixture(t,{loseReply=false,nativeBackslashes=false,dirty=f
         }
         setTimeout(()=>resolve(['Unit2']),10);
       }});
-      unit1.GetNodeName=async()=>['Unit1'];
+      unit1.GetNodeName=async()=>{
+        if(rejectTargetLookup)throw Error('Target name lookup rejected');
+        return ['Unit1'];
+      };
       const workflow1=node('workflow',unit1,WorkFlowTreeNode),workflow2=node('workflow',unit2,WorkFlowTreeNode);
       const submodel=node(submodelGuid,workflow1),innerUnit=node('unit',submodel),innerWorkflow=node('workflow',innerUnit,WorkFlowTreeNode);
       const reports=node('reports',pkg),report=node(reportGuid,reports);
@@ -118,10 +146,12 @@ async function browserFixture(t,{loseReply=false,nativeBackslashes=false,dirty=f
       Items:{Workspace:{getActiveTab:()=>activeTab,items:{contains:card=>card===tab},setActiveTab:card=>{activeTab=card;}}},
       async DoOpenPackageFile(path) {
         calls.opened.push(path);
+        if(openMessage?.awaitAnswer && await showMessage(openMessage)==='cancel')return null;
         const pkg=buildPackage(path);
         if(nativeBackslashes)pkg.PackageFileName=path.slice(1).replaceAll('/','\\');
         const opened=packageRecords.get(pkg);
         if(loseFocusOnClose){targetTab.Controller.Node=opened;activeTab=targetTab;}
+        if(openMessage && !openMessage.awaitAnswer)void showMessage(openMessage);
         return {Node:opened,Tab:loseFocusOnClose?activeTab:null};
       },
       async ShowNode(target) {
@@ -163,7 +193,7 @@ async function browserFixture(t,{loseReply=false,nativeBackslashes=false,dirty=f
       stepSession,tab:originalElement,packageNode:draft,packageInventoryBefore:0,stepWorkflowNode:draftWorkflow,
     }]])};
   },{submodelGuid,reportGuid,nativeBackslashes,dirty,retainOnClose,loseFocusOnClose,transientMask,
-    initialPath,draftDirty,draftNotEmpty,draftRunning,draftEditedDuringOpen,draftHasLinks});
+    initialPath,draftDirty,draftNotEmpty,draftRunning,draftEditedDuringOpen,draftHasLinks,openMessage,rejectTargetLookup});
   const state={status:'READY',document_id:'doc',loginom_account:'worker',target:{loginom_build:'7.4.2'},
     created_draft:!initialPath,ownership_verified:!initialPath,
     workflow_ref:{workflow_id:'old-workflow',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1'},
@@ -287,6 +317,72 @@ test('a stale nested Share URL closes its new package, restores focus and leaves
   assert.deepEqual(prepared.workflow_ref,opened.output.workflow_ref);
   assert.deepEqual(await f.page.evaluate(()=>studioCalls),{opened:[path,path],shown:['workflow'],saves:0,closeRequests:[path,null]});
   assert.equal(f.documentNavigations(),0);
+});
+
+const readOnlyWarning={text:'Пакет открыт только для чтения, так как он заблокирован другим пользователем.',hideDelay:50};
+
+test('a read-only warning during Open is dismissed and the Share target opens',async t=>{
+  const f=await browserFixture(t,{openMessage:readOnlyWarning});
+  const result=await f.runtime.runStudioOp(op,{operation_id:'open-read-only',url:loginomUrl+'#packages/./sales.lgp/Unit2/workflow'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.package_ref.read_only,true);
+  assert.equal(result.output.target_path,'Unit2/workflow');
+  assert.equal(await f.page.locator('.x-message-box').count(),0);
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+  assert.deepEqual(await f.page.evaluate(()=>studioCalls),{
+    opened:['/worker/sales.lgp'],shown:['workflow'],saves:0,closeRequests:[null],messageClicks:['ok'],
+  });
+});
+
+for(const [rejectTargetLookup,code] of [[false,'SHARE_TARGET_NOT_FOUND'],[true,'SHARE_OPEN_UNCONFIRMED']]){
+  test('a read-only Share open restores the draft after '+code,async t=>{
+    const f=await browserFixture(t,{openMessage:readOnlyWarning,loseFocusOnClose:true,rejectTargetLookup});
+    const path='/worker/sales.lgp';
+    const result=await f.runtime.runStudioOp(op,{operation_id:'open-stale-read-only',url:loginomUrl+'#packages/./sales.lgp/Unit999/workflow'});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.error.code,code);
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(f.runtime.hasUnsettledWork(),false);
+    assert.equal(await f.page.locator('.x-message-box').count(),0);
+    assert.deepEqual(await f.page.evaluate(()=>{
+      const main=bg.app.Application.FInstance.FMainForm;
+      const packages=main.FMapTree.PackageNodes;
+      const active=main.Items.Workspace.getActiveTab()?.Controller.Node.data.node;
+      return {count:packages.Count,activeDraft:active?.ParentNode===packages.Items(0)&&packages.Items(0).PackageFileName===null};
+    }),{count:1,activeDraft:true});
+    assert.deepEqual(await f.page.evaluate(()=>studioCalls),{
+      opened:[path],shown:[],saves:0,closeRequests:[path],messageClicks:['ok'],
+    });
+  });
+}
+
+test('a save dialog during Open is left for the user and reported without its message text',async t=>{
+  const prompt='Сохранить изменения в пакете «данные клиента», который открыт только для чтения?';
+  const f=await browserFixture(t,{openMessage:{text:prompt,buttons:['yes','no','cancel']}});
+  const result=await f.runtime.runStudioOp(op,{operation_id:'open-blocked',url:loginomUrl+'#packages/./sales.lgp/Unit2/workflow'});
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.error.code,'SHARE_UI_BLOCKED');
+  assert.equal(result.cleanup_complete,false);
+  assert.equal(await f.page.locator('.x-message-box').count(),1);
+  assert.deepEqual(await f.page.evaluate(()=>studioCalls),{
+    opened:['/worker/sales.lgp'],shown:[],saves:0,closeRequests:[],
+  });
+  assert.match(result.error.message,/\.x-message-box.*data-tid=msgbox/);
+  assert.doesNotMatch(result.error.message,/Сохранить|данные клиента|sales\.lgp/);
+});
+
+test('a read-only question is cancelled while native Open waits for an answer',async t=>{
+  const f=await browserFixture(t,{openMessage:{
+    text:'Пакет заблокирован. Открыть пакет только для чтения?',buttons:['ok','cancel'],awaitAnswer:true,
+  }});
+  const result=await f.runtime.runStudioOp(op,{operation_id:'cancel-read-only',url:loginomUrl+'#packages/./sales.lgp/Unit2/workflow'});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'SHARE_OPEN_CANCELLED');
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(await f.page.locator('.x-message-box').count(),0);
+  assert.deepEqual(await f.page.evaluate(()=>studioCalls),{
+    opened:['/worker/sales.lgp'],shown:[],saves:0,closeRequests:[],messageClicks:['cancel'],
+  });
 });
 
 for(const [fault,options,closeRequests] of [
