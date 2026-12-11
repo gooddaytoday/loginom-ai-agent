@@ -13,7 +13,7 @@ const navigatorPackageTid='MF;MapTreeForm;colNavigation_'+base+';TreeText';
 export const targetModuleGuid='00000000-0000-4000-8000-00000000000a';
 
 export function modulePage({lostClick=false,duplicate=false,changeOwner=false,foreignControl=null,depth=0,fromPackage=false,sameLabel=false,
-  getNodeName=ids=>ids}={}) {
+  getNodeName=ids=>ids,tabChange=null,foreignPackage=false}={}) {
   class PackageTreeNode {}
   class WorkFlowTreeNode {}
   class ModelForm {}
@@ -32,7 +32,15 @@ export function modulePage({lostClick=false,duplicate=false,changeOwner=false,fo
   pkg.FSubNodes={FItems:[module,targetModule]};
   const connection={Connected:true, Session:{}, UserName:'worker',FRemoteSession:{}};
   const tabController={Node:{data:{node:source}},FController:new ModelForm()};
-  const tabEl=element(tabTid,'',true);
+  let activePrefix=prefix,tabEl=element(tabTid,'',true);
+  let card={tab:{el:{dom:tabEl}},Controller:tabController};
+  function replaceTab(newCard) {
+    tabEl.isConnected=false;
+    if(newCard)activePrefix='MF;TF-2';
+    tabEl=element(newCard?tabTid.replace(/-1$/,'-2'):tabTid,'',true);
+    card=newCard?{tab:{el:{dom:tabEl}},Controller:{...card.Controller}}
+      :Object.assign(card,{tab:{el:{dom:tabEl}}});
+  }
   const pkgCrumb=element(crumbTid(base),'Пакет',false,pkg);
   const originalCard=element(tilePrefix+'Модуль1','Модуль1',false,module);
   const moduleCard=element(moduleTid,moduleLabel,false,targetModule);
@@ -86,7 +94,8 @@ export function modulePage({lostClick=false,duplicate=false,changeOwner=false,fo
   for(const root of [navigatorTree,packageRoot])components.set(root.id,{el:{dom:root},
     findItemByChild:child=>root.contains(child)?child:null,getRecord:item=>({data:{node:item.node}})});
   function element(tid,textContent='',active=false,node=null) {
-    return {tid,id:tid,textContent,node,isConnected:true,getAttribute:()=>tid, getBoundingClientRect:()=>({width:20,height:20}),
+    return {get tid(){return tid.startsWith(prefix+';')?activePrefix+tid.slice(prefix.length):tid;},
+      id:tid,textContent,node,isConnected:true,getAttribute(){return this.tid;},getBoundingClientRect:()=>({width:20,height:20}),
       contains(child){return child?.parentElement===this;},
       querySelectorAll(selector){return document.querySelectorAll(selector).filter(child=>this.contains(child));},classList:{contains:()=>active}};
   }
@@ -108,32 +117,37 @@ export function modulePage({lostClick=false,duplicate=false,changeOwner=false,fo
       const e=[tabEl,...controls].find(item=>item.id===id);
       return e&&{el:{dom:e},_node:{data:{node:e.node}}};
     }},bg:{app:{Version:'7.4.2',PackageTreeNode,WorkFlowTreeNode,ModelForm,
-      Application:{FInstance:{FMainForm:{FMapTree:{FServerConnection:connection},Items:{Workspace:{getActiveTab:()=>({Controller:tabController})}}}}}
+      Application:{FInstance:{FMainForm:{FMapTree:{FServerConnection:connection},Items:{Workspace:{getActiveTab:()=>card}}}}}
     }}});
-  const setNode=node=>{tabController.Node.data.node=node;};
-  const gesture=(tid,options)=>{
+  if(tabChange==='entry')replaceTab(true);
+  const setNode=node=>{card.Controller.Node.data.node=node;};
+  const gesture=(control,options)=>{
+    const tid=control.id;
     if(options.trial){
       if(changeOwner&&tid===moduleTid)connection.UserName='changed';
       if(foreignControl==='module'&&tid===moduleTid)moduleCard.parentElement=element('other-package-form');
       if(foreignControl==='scenario'&&tid===targetTid)scenarioRow.parentElement=element('other-module-form');
       return;
     }
-    gestures.push(tid);
+    gestures.push(control.tid);
     switch(tid){
       case navigatorTid:
         controls.push(navigatorTree,navigatorPackage);
+        if(tabChange==='navigator')replaceTab(false);
         break;
       case navigatorPackageTid:
-      case pkgCrumb.tid:
-        setNode(pkg);tabController.FController=packageForm;
+      case pkgCrumb.id:
+        if(tabChange==='package')replaceTab(true);
+        setNode(foreignPackage?new PackageTreeNode():pkg);
+        card.Controller.FController=packageForm;
         controls=[...fixedCrumbs,...packageControls,...(duplicate?[Object.assign(element(moduleTid,moduleCard.textContent),{parentElement:packageRoot})]:[])];
         break;
       case moduleTid:
-        setNode(targetModule);tabController.FController=moduleForm;
+        setNode(targetModule);card.Controller.FController=moduleForm;
         controls=[...fixedCrumbs,targetCrumb,scenarioRow];
         break;
       case targetTid:
-        setNode(target);tabController.FController=graphForm;
+        setNode(target);card.Controller.FController=graphForm;
         controls=[...fixedCrumbs,targetCrumb,element(crumbTid(base+'>'+moduleKey+'>Сценарий'),'Сценарий',false,target),graph];
         if(lostClick)throw Error('Click acknowledgement lost');
         break;
@@ -145,7 +159,7 @@ export function modulePage({lostClick=false,duplicate=false,changeOwner=false,fo
     locator:selector=>{
       const tid=JSON.parse(selector.slice(10,-1));
       const e=[tabEl,...controls].find(item=>item.tid===tid);
-      return {elementHandle:async()=>Object.assign(e,{click:async options=>gesture(tid,options),dblclick:async options=>gesture(tid,options),dispose:async()=>{}})};
+      return {elementHandle:async()=>Object.assign(e,{click:async options=>gesture(e,options),dblclick:async options=>gesture(e,options),dispose:async()=>{}})};
     },waitForTimeout:async()=>{}};
   const prepared={status:'READY',target:{loginom_build:'7.4.2'},operation_id:'open',document_id:'doc',loginom_account:'worker',
     workflow_ref:workflowRef,package_ref:{path:null,persisted:false},created_draft:true};
@@ -169,5 +183,7 @@ export function modulePage({lostClick=false,duplicate=false,changeOwner=false,fo
     return {native,picker,child,receipt};
   }
   const packageGestures=fromPackage?[]:depth?[navigatorTid,navigatorPackageTid]:[pkgCrumb.tid];
-  return {page,metadata,state,gestures,origin,tabController,retainPackagePicker,expectedGestures:[...packageGestures,moduleTid,targetTid]};
+  const targetGestures=[moduleTid,targetTid].map(tid=>tabChange==='package'||tabChange==='entry'
+    ?'MF;TF-2'+tid.slice(prefix.length):tid);
+  return {page,metadata,state,gestures,origin,tabController,retainPackagePicker,expectedGestures:[...packageGestures,...targetGestures]};
 }

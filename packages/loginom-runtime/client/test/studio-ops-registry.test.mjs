@@ -74,6 +74,31 @@ for(const depth of [1,3])test(`MOD-05 opens a module with a thenable native name
   assert.deepEqual(result.output.workflow_ref.navigation_path.map(c=>c.label),['','Пакеты','Пакет','Контроль','Сценарий']);
 });
 
+for(const [depth,tabChange,suffix] of [[1,'navigator',1],[2,'package',2],[1,'entry',2]])test(
+  `MOD-05 opens a module from a depth-${depth} submodel when Studio changes the tab at ${tabChange}`,async()=>{
+    const f=fixture({depth,tabChange,getNodeName:thenableName});
+    const result=await f.runtime.runStudioOp(op,request);
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    const ref=result.output.workflow_ref;
+    assert.equal(ref.tab_tid,`MF;cntMain;cntWorkspace;Workspace;t.br;tb-${suffix}`);
+    assert.equal(ref.prefix,`MF;TF-${suffix}`);
+    assert.deepEqual(ref.navigation_path.map(c=>c.label),['','Пакеты','Пакет','Контроль','Сценарий']);
+    assert.ok(ref.navigation_path.every(c=>c.tid.startsWith(ref.prefix+';cnrNaviMode;b.s_')));
+    assert.equal(f.state.receipts.get('switch').tab.getAttribute('data-tid'),ref.tab_tid);
+    assert.deepEqual(f.metadata.workflowRef,ref);
+    assert.deepEqual(f.gestures,f.expectedGestures);
+  });
+
+test('MOD-05 refuses to select a module after the Navigator activates a foreign package',async()=>{
+  const f=fixture({depth:2,tabChange:'package',foreignPackage:true});
+  const before=f.metadata.workflowRef;
+  const result=await f.runtime.runStudioOp(op,request);
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.equal(result.error.code,'MODULE_PACKAGE_CHANGED');
+  assert.equal(f.metadata.workflowRef,before);
+  assert.deepEqual(f.gestures,f.expectedGestures.slice(0,2));
+});
+
 test('MOD-05 opens a module with a promised native name from the package page without an active graph',async()=>{
   const f=fixture({fromPackage:true,getNodeName:([unit])=>Promise.resolve([unit])});
   const result=await f.runtime.runStudioOp(op,request);
@@ -141,9 +166,9 @@ test('the published receipt must match the admitted module ID and package',async
   assert.throws(()=>op.validateReceipt({parameters,checkpoint},wrongPackage),/receipt differs/);
 });
 
-test('inspection resolves a thenable native name after a lost MCP reply and publishes once', async()=>{
+test('inspection resolves a thenable native name after a lost MCP reply and publishes the switched tab once', async()=>{
   let getNodeName=ids=>ids;
-  const f=fixture({lostReply:true,getNodeName:ids=>getNodeName(ids)});
+  const f=fixture({lostReply:true,depth:2,tabChange:'package',getNodeName:ids=>getNodeName(ids)});
   const first=await f.runtime.runStudioOp(op,request);
   getNodeName=thenableName;
   assert.equal(first.status,'AMBIGUOUS');
@@ -160,6 +185,7 @@ test('inspection resolves a thenable native name after a lost MCP reply and publ
   assert.equal(inspected.output.outcome.status,'SUCCEEDED');
   const current=inspected.output.outcome.output.workflow_ref.workflow_id;
   assert.equal(f.metadata.workflowRef.workflow_id,current);
+  assert.equal(f.metadata.workflowRef.tab_tid,'MF;cntMain;cntWorkspace;Workspace;t.br;tb-2');
   for(const name of ['inspect','retry']){
     const replay=name==='inspect'?await f.runtime.inspect({operationId:request.operation_id}):await f.runtime.runStudioOp(op,request);
     assert.equal(replay.status,'SUCCEEDED');

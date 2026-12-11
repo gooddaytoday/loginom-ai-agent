@@ -10,7 +10,7 @@ const workflow = {type:'object',additionalProperties:false,required:['tab_tid','
 export const moduleScenarioOp = {
   tool: {
     name: 'dock_module_scenario_open',
-    description: 'Open a top-level module scenario from the prepared package page, a scenario or a submodel. Match the exact module label. Use module_id (UnitN or GUID) to distinguish equal labels. Continue with the returned document_id and workflow_ref. Inspect the original operation_id if navigation is uncertain.',
+    description: 'Open a top-level module scenario from the prepared package page, a scenario or a submodel. Always call this tool when asked to open a module by exact label, even if the current module has that label. It checks the entire package and returns MODULE_LABEL_AMBIGUOUS with UnitN candidates for duplicates. Use module_id (UnitN or GUID) to select one. Use the returned document_id and workflow_ref. Inspect the original operation_id if navigation is uncertain.',
     inputSchema:{type:'object',additionalProperties:false,required:['operation_id','module_label'],properties:{operation_id:id,module_label:name,module_id:moduleId}},
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
   },
@@ -54,14 +54,16 @@ export const moduleScenarioOp = {
     if (outcome.status !== 'SUCCEEDED') return;
     const {documentId,workflowRef:source}=operation.checkpoint;
     const ref=outcome.output.workflow_ref, path=ref.navigation_path;
-    if (outcome.output.document_id !== documentId || ref.prefix !== source.prefix || ref.tab_tid !== source.tab_tid
+    const tabSuffix=ref.tab_tid.match(/^MF;cntMain;cntWorkspace;Workspace;t\.br;tb(-\d+)?$/);
+    if (outcome.output.document_id !== documentId || !tabSuffix || ref.prefix !== 'MF;TF'+(tabSuffix[1]??'')
       || outcome.output.module_id !== operation.parameters.module_id
       || path.length !== 5 || path.at(-1).label !== 'Сценарий'
       || path.at(-2).label !== operation.parameters.module_label
-      || !path.slice(0,3).every((c,i)=>c.tid===source.navigation_path[i]?.tid && c.label===source.navigation_path[i]?.label)
+      || !path.slice(0,3).every((c,i)=>c.tid.startsWith(ref.prefix+';cnrNaviMode;b.s_')
+        && source.prefix+c.tid.slice(ref.prefix.length)===source.navigation_path[i]?.tid && c.label===source.navigation_path[i]?.label)
       || !path[3].tid.startsWith(path[2].tid+'>') || !path[4].tid.startsWith(path[3].tid+'>')
       || (outcome.effect_possible ? ref.workflow_id===source.workflow_id
-        : ref.workflow_id!==source.workflow_id || source.navigation_path.length!==path.length
+        : ref.workflow_id!==source.workflow_id || ref.tab_tid!==source.tab_tid || source.navigation_path.length!==path.length
           || !source.navigation_path.every((c,i)=>c.tid===path[i].tid && c.label===path[i].label)))
       throw Error('Module receipt differs from the admitted package, module or workflow');
   },
@@ -86,8 +88,8 @@ export const moduleScenarioOp = {
   inspectInstruction: 'Inspect the original module operation. Further navigation waits for proof of the requested scenario.',
 };
 
-// Navigation changes the active graph. Bind every gesture to the original native
-// package/tab and record its stage before dispatch. Verification never clicks.
+// Bind every gesture to the original native package and record its stage before
+// dispatch. Studio may remount or switch tabs while navigating within that package.
 async function openModuleScenario(page, task) {
   let effectPossible=task.verifyOnly===true && !task.verifyNoOp;
   const remaining=()=>{
@@ -134,8 +136,6 @@ async function openModuleScenario(page, task) {
         || (attempt && (attempt.navigationSource!==source || attempt.moduleLabel!==task.moduleLabel || attempt.moduleId!==task.moduleId
           || (phase==='package' && attempt.stage!=='navigator'))))
         throw Error('MODULE_WORKSPACE_CHANGED');
-      const tabs=exact(ref.tab_tid);
-      if(tabs.length!==1 || tabs[0]!==source.tab || !tabs[0].classList.contains('x-tab-active'))throw Error('MODULE_TAB_CHANGED');
       const blockers=elements('[role="dialog"],.x-window,.bg-dialog,.x-message-box,.bg-mask-message,.x-mask-msg,.x-form-invalid-under').filter(e=>{
         // open_package retains its native-hidden picker (including children with layout).
         const picker=e.closest?.('[data-tid="OpenDialogForm"]')??e;
@@ -161,25 +161,32 @@ async function openModuleScenario(page, task) {
     const nodes=matchingNodes();
     let timer;
     const matching=await Promise.race([
-      Promise.all(nodes.map(async node=>({node,ids:await node.GetNodeName?.()}))),
+      Promise.all(nodes.map(async node=>({node,ids:await Promise.resolve(node.GetNodeName?.())}))),
       new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('MODULE_SCENARIO_TIMEOUT')),Math.max(0,task.deadline-Date.now()));}),
     ]).finally(()=>clearTimeout(timer));
     if(!workspaceReady())return null;
     const currentNodes=matchingNodes();
     if(source.packageNode!==pkg || currentNodes.length!==nodes.length || currentNodes.some((node,i)=>node!==nodes[i]))
       throw Error('MODULE_INVENTORY_UNVERIFIED');
-    const crumbPrefix=ref.prefix+';cnrNaviMode;b.s_';
+    const card=main.Items.Workspace.getActiveTab(), tab=card?.tab?.el?.dom;
+    const tabTid=tab?.getAttribute('data-tid');
+    const tabSuffix=tabTid?.match(/^MF;cntMain;cntWorkspace;Workspace;t\.br;tb(-\d+)?$/);
+    const tabs=tabSuffix?exact(tabTid):[];
+    if(tabs.length!==1 || tabs[0]!==tab || !tab.classList.contains('x-tab-active'))throw Error('MODULE_TAB_CHANGED');
+    const prefix='MF;TF'+(tabSuffix[1]??'');
+    const crumbPrefix=prefix+';cnrNaviMode;b.s_';
     const crumbs=[...document.querySelectorAll('[data-tid^='+JSON.stringify(crumbPrefix)+']')];
     const path=crumbs.map(e=>({tid:e.getAttribute('data-tid'),label:e.textContent.trim()}));
     const same=(c,d)=>c?.tid===d?.tid && c?.label===d?.label;
     const original=source.nodeTargetWorkflowNode??source.stepWorkflowNode;
     const packageIndex=2, packageCrumb=ref.navigation_path[packageIndex];
-    const prefixMatches=()=>ref.navigation_path.slice(0,3).every((c,i)=>same(c,path[i])) && native(crumbs[packageIndex])===pkg;
+    const prefixMatches=()=>ref.navigation_path.slice(0,3).every((c,i)=>path[i]
+      && c.tid===ref.prefix+path[i].tid.slice(prefix.length) && c.label===path[i].label) && native(crumbs[packageIndex])===pkg;
     if(!(original instanceof app.WorkFlowTreeNode)
-      || !packageCrumb?.tid.startsWith(crumbPrefix) || ref.navigation_path.length!==source.crumbs?.length
+      || !packageCrumb?.tid.startsWith(ref.prefix+';cnrNaviMode;b.s_') || ref.navigation_path.length!==source.crumbs?.length
       || !ref.navigation_path.every((c,i)=>same(c,source.crumbs[i])))
       throw Error('MODULE_PACKAGE_CHANGED');
-    const controller=main.Items.Workspace.getActiveTab()?.Controller, active=controller?.Node?.data?.node;
+    const controller=card.Controller, active=controller?.Node?.data?.node;
     const ancestorsOf=node=>{
       const ancestors=new Set();
       for(;node&&!ancestors.has(node);node=node.ParentNode){
@@ -190,8 +197,11 @@ async function openModuleScenario(page, task) {
     };
     const ancestors=ancestorsOf(active);
     if(!ancestors.has(pkg) || !ancestorsOf(original).has(pkg))throw Error('MODULE_PACKAGE_CHANGED');
+    if(!attempt && (tab!==source.tab || tabTid!==ref.tab_tid)
+      && (!(active instanceof app.WorkFlowTreeNode) || active.ParentNode?.ParentNode===pkg || !ancestors.has(original)))
+      throw Error('MODULE_TAB_CHANGED');
     const graph=()=>{
-      const roots=exact(ref.prefix+';ModelForm;cmpDiagram');
+      const roots=exact(prefix+';ModelForm;cmpDiagram');
       return controller?.FController instanceof app.ModelForm && roots.length===1 && controller.FController.FDiagram?.FmxGraph?.container===roots[0];
     };
     const view=controller?.FController,root=view?.FView?.el?.dom;
@@ -248,7 +258,7 @@ async function openModuleScenario(page, task) {
       if(attempt && attempt.stage!=='package')throw Error('MODULE_STAGE_CHANGED');
       if(attempt && active===attempt.start)return null;
       if(active!==pkg || !prefixMatches() || path.length!==packageIndex+1)throw Error('MODULE_PACKAGE_UNVERIFIED');
-      controls=inActiveForm('[data-tid^='+JSON.stringify(ref.prefix+';PackageListForm;cntTile;ListView;headercontainer;title_')+']',task.moduleLabel);
+      controls=inActiveForm('[data-tid^='+JSON.stringify(prefix+';PackageListForm;cntTile;ListView;headercontainer;title_')+']',task.moduleLabel);
       controls=controls.filter(e=>{
         const node=rowNode(e,root);
         return node?node===target:matching.length===1&&controls.length===1;
@@ -259,8 +269,8 @@ async function openModuleScenario(page, task) {
       if(active!==target || !prefixMatches() || active.FWorkflowNode.ParentNode!==active
         || path.length!==packageIndex+2 || native(crumbs.at(-1))!==active || path.at(-1).label!==task.moduleLabel)
         throw Error('MODULE_TARGET_UNVERIFIED');
-      const branch=path.at(-1).tid.slice((ref.prefix+';cnrNaviMode;b.s_').length);
-      controls=inActiveForm('[data-tid='+JSON.stringify(ref.prefix+';ListViewForm;MapTreeForm;colNavigation_'+branch+'>Сценарий')+']','Сценарий');
+      const branch=path.at(-1).tid.slice(crumbPrefix.length);
+      controls=inActiveForm('[data-tid='+JSON.stringify(prefix+';ListViewForm;MapTreeForm;colNavigation_'+branch+'>Сценарий')+']','Сценарий');
     }else{
       if(attempt?.stage!=='scenario')throw Error('MODULE_STAGE_CHANGED');
       if(active===attempt.module || !graph())return null;
@@ -270,13 +280,14 @@ async function openModuleScenario(page, task) {
         || path.at(-2).label!==task.moduleLabel || path.at(-1).label!=='Сценарий')
         throw Error('MODULE_RESULT_UNVERIFIED');
       if(attempt.phase==='verified'){
-        if(!path.every((c,i)=>same(c,attempt.crumbs[i])))throw Error('MODULE_RESULT_UNVERIFIED');
+        if(tab!==attempt.tab || tabTid!==attempt.navigationResult.workflow_ref.tab_tid || !path.every((c,i)=>same(c,attempt.crumbs[i])))
+          throw Error('MODULE_RESULT_UNVERIFIED');
         return attempt.navigationResult;
       }
       const workflowId=prep.id+'-'+(prep.sequence=(prep.sequence??0)+1);
-      const verified=result({...ref,workflow_id:workflowId,navigation_path:path});
+      const verified=result({tab_tid:tabTid,prefix,workflow_id:workflowId,navigation_path:path});
       for(const r of prep.receipts.values())if(r.workflowId===ref.workflow_id)r.phase='superseded';
-      Object.assign(attempt,{phase:'verified',workflowId,tab:source.tab,packageNode:pkg,boundPackagePath:source.boundPackagePath,crumbs:path,
+      Object.assign(attempt,{phase:'verified',workflowId,tab,packageNode:pkg,boundPackagePath:source.boundPackagePath,crumbs:path,
         nodeTargetWorkflowNode:active,stepWorkflowNode:active,stepSession:owned,navigationResult:verified});
       return verified;
     }
@@ -287,10 +298,10 @@ async function openModuleScenario(page, task) {
     if(phase!=='package' && attempt){
       if(control){
         const owner=attempt.controlOwner;
-        if(owner?.controller!==controller || owner.view!==view || owner.root!==root || owner.active!==active
+        if(owner?.tab!==tab || owner.controller!==controller || owner.view!==view || owner.root!==root || owner.active!==active
           || owner.element!==control || !root.contains(control))throw Error('MODULE_CONTROL_CHANGED');
         delete attempt.controlOwner;
-      }else attempt.controlOwner={controller,view,root,active,element:controls[0]};
+      }else attempt.controlOwner={tab,controller,view,root,active,element:controls[0]};
     }
     if(control){
       if(control!==controls[0])throw Error('MODULE_CONTROL_CHANGED');
