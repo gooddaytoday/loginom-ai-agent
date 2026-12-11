@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {validateDatabaseImportParameters,databaseImportParametersSchema,readOnlySelect} from '../lib/imports-database-parameters.mjs';
+import {validateDatabaseImportPath,validateDatabaseImportParameters,databaseImportParametersSchema,readOnlySelect} from '../lib/imports-database-parameters.mjs';
 import {databaseImportReadback,createDatabaseImportNodeSupport} from '../lib/imports-database-node.mjs';
 import {databaseConnectionCapability} from '../lib/imports-database-connection.mjs';
 import {NODE_TYPES,describeNodeTypes} from '../lib/node-contracts.mjs';
@@ -32,6 +32,27 @@ test('table and sql modes accept exact settings',()=>{
  validateDatabaseImportParameters(table,'table',request({finish:'done',read:{ports:[]}}));
 });
 
+for(const extension of ['.db','.sqlite','.SQLITE3','.db3','.S3DB','.sl3','.sl2']){
+ test(`accepts SQLite storage paths ending in ${extension}`,()=>{
+  const path=`/own/people${extension}`;
+  assert.equal(validateDatabaseImportPath(path),path);
+  validateDatabaseImportParameters({database:{...table.database,database_path:path}},'table',request());
+ });
+}
+
+test('refuses unsupported SQLite extensions and invalid storage paths',()=>{
+ const invalidPaths=[
+  '/own/people.dat','/own/people.csv','/own/people.txt','/own/people.sdb',
+  '/own/people.db.bak','/own/people','/own/people.',
+  '/own/../people.sqlite','own/people.db','/own/people?.sqlite','/own/people.sqlite\n',
+ ];
+ const message=/database_path must be one absolute storage path/;
+ for(const path of invalidPaths){
+  assert.throws(()=>validateDatabaseImportPath(path),message,JSON.stringify(path));
+  assert.throws(()=>validateDatabaseImportParameters({database:{...table.database,database_path:path}},'table',request()),message,JSON.stringify(path));
+ }
+});
+
 test('refuses non-SELECT or compound SQL before any gesture',()=>{
  for(const q of ['DELETE FROM People','INSERT INTO People VALUES (7)','SELECT 1; DROP TABLE People','WITH x AS (SELECT 1) DELETE FROM People',
   'ATTACH DATABASE \'/x.db\' AS x','PRAGMA table_info(People)','SELECT * FROM People -- comment','SELECT /* c */ 1','UPDATE People SET Id=1',
@@ -41,11 +62,8 @@ test('refuses non-SELECT or compound SQL before any gesture',()=>{
  assert.equal(readOnlySelect('SELECT Id FROM People ORDER BY Id;'),true);
 });
 
-test('refuses paths, mode mixes and unsupported request shapes',()=>{
+test('refuses mode mixes and unsupported request shapes',()=>{
  const bad=[
-  [{database:{database_path:'own/people.db',table:'People'}},'table'],
-  [{database:{database_path:'/own/../people.db',table:'People'}},'table'],
-  [{database:{database_path:'/own/people.csv',table:'People'}},'table'],
   [{database:{database_path:'/own/people.db',table:'People',sql:'SELECT 1'}},'table'],
   [{database:{database_path:'/own/people.db',sql:'SELECT 1'}},'table'],
   [{database:{database_path:'/own/people.db',table:'People'}},'sql'],

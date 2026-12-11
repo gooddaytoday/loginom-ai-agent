@@ -1,8 +1,9 @@
 const need=(v,m)=>{if(!v)throw Error('Database import: '+m);};
 const text=(maxLength,description)=>({type:'string',minLength:1,maxLength,description});
+const sqliteExtensions='.db, .sqlite, .sqlite3, .db3, .s3db, .sl3, .sl2';
 export const databaseImportParametersSchema={type:'object',additionalProperties:false,properties:{
  database:{type:'object',additionalProperties:false,required:['database_path'],properties:{
-  database_path:text(512,'Exact storage path of the SQLite .db file, e.g. /folder/people.db. Connection created or reused by this path.'),
+  database_path:text(512,`Exact storage path of a SQLite file (${sqliteExtensions}), e.g. /folder/people.db. Connection created or reused by this path.`),
   table:text(128,'mode=table: exact table or view name; whole object, all fields in source order.'),
   sql:text(8000,'mode=sql: one read-only SELECT; ORDER BY fixes row order; select/rename/reorder fields here.'),
  },description:'New import: database_path and table (mode table) or sql (mode sql). Existing {} keeps saved settings.'},
@@ -26,8 +27,9 @@ export function sqlRefusal(sql){
  return 'sql must be exactly one read-only SELECT without comments, parameters, macros or a second statement';
 }
 export function validateDatabaseImportPath(path){
- need(typeof path==='string'&&path.length<=512&&/^\/(?!\/)/.test(path)&&/\.db$/i.test(path)&&!/[|*?%\\\x00-\x1f]/.test(path)
-  &&path.split('/').slice(1).every(s=>s&&s!=='.'&&s!=='..'),'database_path must be one absolute storage path of a .db file');
+ need(typeof path==='string'&&path.length<=512&&/^\/(?!\/)/.test(path)&&/\.(?:db|sqlite|sqlite3|db3|s3db|sl3|sl2)$/i.test(path)
+  &&!/[|*?%\\\x00-\x1f]/.test(path)&&path.split('/').slice(1).every(s=>s&&s!=='.'&&s!=='..'),
+  `database_path must be one absolute storage path of a SQLite file with an allowed extension (${sqliteExtensions})`);
  return path;
 }
 export function validateDatabaseImportParameters(p,mode,r){
