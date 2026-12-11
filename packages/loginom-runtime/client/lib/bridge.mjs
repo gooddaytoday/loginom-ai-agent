@@ -42,7 +42,7 @@ import {runtimeCallTimeout} from '../../src/call-timeout.mjs';
 
 const packageMutationActions = new Set([
   ...ACTION_KEYS.filter(key=>!userActionKeys.includes(key)),
-  ...STUDIO_OPS.map(op=>op.action.action_key).filter(key=>!['module.scenario.open','storage.copy'].includes(key)),
+  ...STUDIO_OPS.map(op=>op.action.action_key).filter(key=>!['module.scenario.open','package.open_url','storage.copy'].includes(key)),
   'node.delete','ui.act',
 ]);
 
@@ -220,8 +220,10 @@ export async function createBridge(config, session, { browserTransport: managedB
         ||configuration?.status==='unknown'&&!openingReleased;
       const verifiedNodeFailure=event.action_key==='node.apply'&&outcome.status==='FAILED'
         &&(pending_phase===null||execution?.failure_verified===true||execution?.stop_verified===true);
+      const verifiedMissingShareTarget=event.action_key==='package.open_url'&&outcome.status==='FAILED'
+        &&outcome.error?.code==='SHARE_TARGET_NOT_FOUND';
       const confirmed=outcome.cleanup_complete===true&&(outcome.status==='SUCCEEDED'||outcome.effect_possible===false
-        ||verifiedNodeFailure);
+        ||verifiedNodeFailure||verifiedMissingShareTarget);
       if(unknown||outcome.effect_possible===true&&!confirmed){
         if(!uncertainOperations.has(operationId))
           uncertainOperations.set(operationId,{documentId,sequence:packageSequence++});

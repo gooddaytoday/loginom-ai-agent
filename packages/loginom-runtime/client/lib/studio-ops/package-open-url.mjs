@@ -218,6 +218,7 @@ async function openShareTarget(page,task) {
       }
       let target=store.GetNodeByRef(pkg);
       if(target?.data?.node!==pkg)throw Error('SHARE_PACKAGE_UNVERIFIED');
+      let targetMissing=false;
       for(const segment of task.target_path.split('/')){
         if(!target.isExpanded()){
           effect=true;
@@ -232,11 +233,16 @@ async function openShareTarget(page,task) {
         })));
         guard();
         const matches=named.filter(({names})=>names.some(name=>typeof name==='string' && name.toLowerCase()===segment.toLowerCase()));
+        if(matches.length===0){
+          targetMissing=true;
+          break;
+        }
         if(matches.length!==1 || !target.childNodes.includes(matches[0].child))throw Error('SHARE_TARGET_NOT_FOUND');
         target=matches[0].child;
       }
       assertUnblocked();
       if(inventory()!==pkg || active()!==current || current?.Node?.data?.node!==currentNode)throw Error('SHARE_WORKSPACE_CHANGED');
+      if(targetMissing)return {effect,targetMissing};
       const record={source,path:task.target_path,phase:'effect_possible',targetNode:target.data.node,packageNode:pkg,
         boundPackagePath:task.package_path,stepSession:owner,request:JSON.stringify({session:task.sessionId})};
       prep.receipts.set(task.operationId,record);
@@ -249,6 +255,9 @@ async function openShareTarget(page,task) {
     }
   },task);
   if(result.output)return receipt('SUCCEEDED',result.output,null,result.effect);
+  if(result.targetMissing)return receipt(result.effect?'FAILED':'NOT_APPLIED',{}, {
+    code:'SHARE_TARGET_NOT_FOUND',message:'The requested target does not exist in the opened package.',
+  },result.effect);
   return receipt(result.effect?'AMBIGUOUS':'NOT_APPLIED',{}, {code:result.code,
     message:result.effect?'Inspect the original Share URL operation before further navigation.'
       : 'The requested target could not be verified in the prepared Studio session.'},result.effect);

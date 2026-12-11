@@ -109,7 +109,8 @@ class ExternalClient {
       if(this.f.scenario==='foreign-account')value.account='foreign';
       if(this.f.scenario==='discard-receipt')value.unsaved_changes_discarded=true;
       if(options.cliDiscard)value.unsaved_mutations_discarded=false;
-      if(['mutated-after-save','opened-dirty','opened-edited','opened-saved-edited','opened-export-unknown','draft-dirty','draft-edited','draft-nav-refused-dirty'].includes(this.f.scenario)){
+      if(['mutated-after-save','opened-dirty','opened-edited','opened-saved-edited','opened-saved-manual-edit-share-url',
+        'opened-export-unknown','draft-dirty','draft-edited','draft-nav-refused-dirty'].includes(this.f.scenario)){
         value.modified_before_close=true;
         if(['no_mutations','unsaved_mutations'].includes(options.cliDiscard)){
           value.unsaved_changes_discarded=true;
@@ -441,7 +442,7 @@ async function deletePreparedNode(client, session, failures, operation_id='delet
 }
 
 for(const scenario of ['opened-clean','opened-read-only','opened-dirty','opened-edited','opened-edited-saved','opened-saved-edited','opened-js-mapping-read',
-  'opened-uncertain-saved','opened-saved-uncertain',
+  'opened-uncertain-saved','opened-saved-uncertain','opened-saved-manual-edit-share-url',
   'opened-path-mismatch','opened-busy','opened-unsettled','opened-not-persisted','opened-desktop'])
  test('normal shutdown of an opened package without Save: '+scenario,async t=>{
   const directory=await mkdtemp(join(tmpdir(),'cleanup-opened-'));
@@ -473,7 +474,8 @@ for(const scenario of ['opened-clean','opened-read-only','opened-dirty','opened-
       parameters:{document_id:'own-doc'},outcome:{status:'FAILED',action_key:'node.delete',operation_id:'unconfirmed-delete',
         effect_possible:true,cleanup_complete:true}});
     if(scenario==='opened-uncertain-saved')await recordUnconfirmedDelete();
-    const saved=['opened-saved-edited','opened-edited-saved','opened-uncertain-saved','opened-saved-uncertain'].includes(scenario);
+    const saved=['opened-saved-edited','opened-edited-saved','opened-uncertain-saved','opened-saved-uncertain',
+      'opened-saved-manual-edit-share-url'].includes(scenario);
     if(saved){
       const reply=await client.callTool({name:'dock_action_run',arguments:{operation_id:'own-save',
         action_key:'package.save_checkpoint',parameters:{path}}});
@@ -483,6 +485,16 @@ for(const scenario of ['opened-clean','opened-read-only','opened-dirty','opened-
       if(scenario==='opened-edited-saved')await edit();
     }
     if(scenario==='opened-saved-uncertain')await recordUnconfirmedDelete();
+    if(scenario==='opened-saved-manual-edit-share-url'){
+      const staleId='stale-share-url';
+      await f.recordAction({phase:'studio_op_completed',action_key:'package.open_url',operation_id:staleId,
+        checkpoint:{documentId:'own-doc'},outcome:{status:'FAILED',action_key:'package.open_url',operation_id:staleId,
+          effect_possible:true,cleanup_complete:true,output:{},error:{code:'SHARE_TARGET_NOT_FOUND'}}});
+      const operation_id='follow-share-url';
+      await f.recordAction({phase:'studio_op_completed',action_key:'package.open_url',operation_id,
+        checkpoint:{documentId:'own-doc'},outcome:{status:'SUCCEEDED',action_key:'package.open_url',operation_id,
+          effect_possible:true,cleanup_complete:true,output:{}}});
+    }
     if(scenario==='opened-not-persisted')session.metadata.workspacePreparation.state.package_ref.persisted=false;
     f.busy=scenario==='opened-busy';f.unsettled=scenario==='opened-unsettled';
     const result=await bridge.close();
@@ -494,6 +506,15 @@ for(const scenario of ['opened-clean','opened-read-only','opened-dirty','opened-
     const cleanup=JSON.parse(await readFile(join(directory,'saved-package-cleanup.json'),'utf8'));
     assert.equal(result.browser_transport_closed,true);assert.equal(f.saves,Number(saved));
     assert.equal(cleanup.save_operation_id,saved?'own-save':null);
+    if(scenario==='opened-saved-manual-edit-share-url'){
+      assert.equal(f.cleanupOptions.cliDiscard,'require_clean');
+      assert.equal(cleanup.status,'BLOCKED');
+      assert.equal(cleanup.reason,'UNSAVED_CHANGES');
+      assert.equal(cleanup.package_closed,false);
+      assert.equal(cleanup.unsaved_changes_discarded,false);
+      assert.equal(cleanup.unsaved_mutations_discarded,false);
+      return;
+    }
     const dirty=['opened-dirty','opened-edited','opened-saved-edited'].includes(scenario);
     const warned=['opened-edited','opened-saved-edited'].includes(scenario);
     const closed=dirty||saved&&scenario!=='opened-saved-uncertain'||['opened-clean','opened-read-only','opened-js-mapping-read'].includes(scenario);

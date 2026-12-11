@@ -4,6 +4,7 @@ import {chromium} from 'playwright';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createUserWorkflowBindings} from '../lib/user-workflow.mjs';
+import {prepareWorkspaceSession} from '../lib/workspace.mjs';
 
 const op = findStudioOp('dock_package_open_url');
 const origin = 'https://studio.example.test';
@@ -143,6 +144,34 @@ test('a personal scenario link resolves the account folder and awaits the native
   assert.deepEqual(f.metadata.workflowRef,ref);
   assert.deepEqual(f.bindings.expandNodeDelete({document_id:'doc',workflow_ref:ref}).workflow_ref,ref);
   assert.deepEqual(await f.runtime.runStudioOp(op,request),result);
+  assert.deepEqual(await f.page.evaluate(()=>studioCalls),{opened:['/worker/sales.lgp'],shown:['workflow'],saves:0});
+  assert.equal(f.documentNavigations(),0);
+});
+
+test('a stale Share URL settles and permits the next link and workspace preparation',async t=>{
+  const f=await browserFixture(t);
+  const base=loginomUrl+'#packages/./sales.lgp/';
+  const operationId='open-stale-scenario';
+  const refused=await f.runtime.runStudioOp(op,{operation_id:operationId,url:base+'Unit99/workflow'});
+  assert.equal(refused.status,'FAILED',JSON.stringify(refused));
+  assert.equal(refused.error.code,'SHARE_TARGET_NOT_FOUND');
+  assert.equal(refused.effect_possible,true);
+  assert.equal(refused.cleanup_complete,true);
+  assert.doesNotThrow(()=>f.runtime.assertPreparationAllowed());
+  const inspected=await f.runtime.inspect({operationId});
+  assert.equal(inspected.output.state,'resolved');
+  assert.deepEqual(inspected.output.outcome,refused);
+
+  const opened=await f.runtime.runStudioOp(op,{operation_id:'open-next-scenario',url:base+'Unit2/workflow'});
+  assert.equal(opened.status,'SUCCEEDED',JSON.stringify(opened));
+  const request={operation_id:'prepare-next',intent:'existing_workflow',workflow_ref:opened.output.workflow_ref};
+  const prepared=await prepareWorkspaceSession({
+    metadata:f.metadata,request,assertAllowed:()=>f.runtime.assertPreparationAllowed(),
+    prepare:async()=>({status:'READY',workflow_ref:opened.output.workflow_ref,effect_possible:false}),
+    assertTarget:()=>{},record:async()=>{},save:async()=>{},
+  });
+  assert.equal(prepared.status,'READY');
+  assert.deepEqual(prepared.workflow_ref,opened.output.workflow_ref);
   assert.deepEqual(await f.page.evaluate(()=>studioCalls),{opened:['/worker/sales.lgp'],shown:['workflow'],saves:0});
   assert.equal(f.documentNavigations(),0);
 });

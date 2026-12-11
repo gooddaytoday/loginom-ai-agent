@@ -2448,7 +2448,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   const validateStudioReceipt = (operation, outcome) => {
     if (outcome.operation_id !== operation.id || outcome.action_key !== operation.action.action_key
       || outcome.action_revision !== operation.action.revision || typeof outcome.cleanup_complete !== 'boolean'
-      || !['SUCCEEDED','NOT_APPLIED','AMBIGUOUS'].includes(outcome.status)
+      || !['SUCCEEDED','NOT_APPLIED','AMBIGUOUS','FAILED'].includes(outcome.status)
+      || (outcome.status === 'FAILED' && !outcome.cleanup_complete)
       || (outcome.status === 'NOT_APPLIED' && outcome.effect_possible)) throw Error('Studio operation receipt differs');
     if (outcome.status === 'SUCCEEDED') {
       validateActionParameters(operation.action.output_schema, outcome.output, 'output');
