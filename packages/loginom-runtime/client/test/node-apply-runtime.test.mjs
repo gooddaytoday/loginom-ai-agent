@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createActionRuntime,parseCapabilityResult} from '../lib/executor.mjs';
 import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
+import {createUserVariablesNodeSupport} from '../lib/crosstable-variables.mjs';
 import vm from 'node:vm';
 import {AjvJsonSchemaValidator} from '@modelcontextprotocol/sdk/validation/ajv';
 import {nodeJobResultSchema,nodeApplyResultSchema} from '../lib/node-result-schema.mjs';
@@ -143,6 +144,31 @@ test('read-only target refusal is NOT_APPLIED with confirmed cleanup and no grap
  assert.equal(result.output.node,null);assert.deepEqual(f.calls,['source']);
  assert.ok(f.events.some(e=>e.phase==='node_phase_refused'&&e.receipt.phase==='target'&&e.receipt.effect_possible===false));
  const count=f.calls.length;await f.runtime.runNodeApply(request());assert.equal(f.calls.length,count);
+});
+
+for(const activate of [false,true])test('builtin source graph refusal settles before shutdown, activate='+activate,async()=>{
+ const user=createUserVariablesNodeSupport({}),node={document_id:'doc',workflow_id:'wf',node_id:'builtin'};
+ const f=fixture({wrapDrivers:context=>user.nodeApplyDriverFactory(context)});
+ f.handlers.set('variables.user',user.nodeApplyHandlers.get('variables.user'));
+ f.adapter.observe=async()=>{f.calls.push('observe');throw Error('Variable port native identity changed');};
+ f.adapter.needsWorkflowActivation=async()=>activate;
+ f.adapter.activateWorkflow=async()=>{
+  f.calls.push('activate');
+  return {status:'SUCCEEDED',verified:true,cleanup_complete:true,effect_possible:true,document_id:'doc',workflow_ref:workflow};
+ };
+ const r={...request(),target:{kind:'existing',type:'variables.user',ref:node},mode:'values',
+  parameters:{variables:[{name:'Limit',type:'integer',value:3}]}};
+ const result=await f.runtime.runNodeApply(r);
+ assert.equal(result.status,activate?'FAILED':'NOT_APPLIED');
+ assert.equal(result.effect_possible,activate);
+ assert.equal(result.cleanup_complete,true);
+ assert.equal(result.output.pending_phase,null);
+ assert.equal(result.output.package_saved,false);
+ assert.match(result.error.message,/Variable port native identity changed/);
+ assert.ok(f.events.some(e=>e.phase==='node_phase_refused'&&e.receipt.phase==='source'));
+ assert.equal((await f.runtime.inspect({operationId:r.operation_id})).output.state,'resolved');
+ assert.equal(f.runtime.hasUnsettledWork(),false);
+ assert.deepEqual(f.calls,activate?['activate','observe']:['observe']);
 });
 test('occupied existing export explains upstream recovery without duplicating the export or replacing its input',async()=>{
  for(const variant of ['different source','different output','same connection','preserve input']){
