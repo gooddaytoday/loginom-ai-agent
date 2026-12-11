@@ -59,8 +59,9 @@ async function runSubmodelAccess(page,task,accessStep) {
   let opened=task.verifyOnly, changed=false, ports;
   const visibility=task.parameters.kind==='visibility';
   const inspect=step=>page.evaluate(accessStep,{task,step});
-  const wait=async step=>{
-    while (Date.now()<task.deadline) {
+  const preflightDeadline=task.deadline-2000;
+  const wait=async (step,deadline=task.deadline)=>{
+    while (Date.now()<deadline) {
       const result=await inspect(step);
       if (result) return result;
       await page.waitForTimeout(80);
@@ -80,7 +81,7 @@ async function runSubmodelAccess(page,task,accessStep) {
       if (start.noChange) return receipt('SUCCEEDED');
       let point;
       try {
-        point=await wait('point');
+        point=await wait('point',preflightDeadline);
       } catch (error) {
         try {
           await wait('restore');
@@ -95,7 +96,7 @@ async function runSubmodelAccess(page,task,accessStep) {
       if (visibility) {
         await wait('visibility');
       } else {
-        const picked=await wait('pick');
+        const picked=await wait('pick',preflightDeadline);
         const advance=picked.error?picked:await wait('apply');
         if (advance.error) {
           const affected=await inspect('affected');
@@ -119,6 +120,16 @@ async function runSubmodelAccess(page,task,accessStep) {
     ports=proof.ports;
     return receipt('SUCCEEDED');
   } catch (error) {
+    if (opened && !task.verifyOnly && !visibility) {
+      try {
+        if (await inspect('decline')) {
+          await wait('restore');
+          opened=false;
+        }
+      } catch {
+        // Keep the operation pending when dismissal or viewport cleanup is unconfirmed.
+      }
+    }
     return receipt(opened?'AMBIGUOUS':'NOT_APPLIED',{code:opened?'SUBMODEL_ACCESS_UNCONFIRMED':'SUBMODEL_ACCESS_PREFLIGHT',
       message:String(error.message).slice(0,240)});
   }
@@ -192,15 +203,25 @@ async function accessStep({task,step}) {
   if (step==='affected') return record?.deactivationConfirmed===true;
   if (step==='declined') return record?.deactivationDeclined===true && record.modified!==true;
   if (deactivationPrompt) {
-    if (step==='pick' && !record.deactivationConfirmed) {
-      record.deactivationConfirmed=true;
-      click(buttonIn(deactivationPrompt,'msgbox;tlb;yes'));
-    } else if (step==='dismiss' && !record.deactivationDeclined) {
-      record.deactivationDeclined=true;
-      click(buttonIn(deactivationPrompt,'msgbox;tlb;no'));
+    if (!record.deactivationConfirmed && !record.modified && !record.deactivationDeclined) {
+      if (step==='pick') {
+        const yes=buttonIn(deactivationPrompt,'msgbox;tlb;yes');
+        if (enabled(yes)) {
+          record.deactivationConfirmed=true;
+          click(yes);
+        }
+      } else if (step==='dismiss' || step==='decline') {
+        const no=buttonIn(deactivationPrompt,'msgbox;tlb;no');
+        if (enabled(no)) {
+          record.deactivationDeclined=true;
+          click(no);
+          if (step==='decline') return true;
+        }
+      }
     }
     return null;
   }
+  if (step==='decline') return false;
 
   const wizardTid=ref.prefix+';WizrdMCF';
   const wizardRoot=one(byTid(wizardTid));
@@ -321,9 +342,13 @@ async function accessStep({task,step}) {
     const x=(box.left+box.right)/2, y=(box.top+box.bottom)/2;
     const left=Math.max(0,bounds.left), right=Math.min(innerWidth,bounds.right);
     const top=Math.max(0,bounds.top), bottom=Math.min(innerHeight,bounds.bottom);
-    if (x<=left || x>=right || y<=top || y>=bottom) {
-      canvas.scrollLeft+=x-(left+right)/2;
-      canvas.scrollTop+=y-(top+bottom)/2;
+    const outsideX=x<=left || x>=right, outsideY=y<=top || y>=bottom;
+    if (outsideX || outsideY) {
+      const {scrollLeft,scrollTop}=canvas;
+      if (outsideX) canvas.scrollLeft=scrollLeft+x-(left+right)/2;
+      if (outsideY) canvas.scrollTop=scrollTop+y-(top+bottom)/2;
+      require((!outsideX || canvas.scrollLeft!==scrollLeft) && (!outsideY || canvas.scrollTop!==scrollTop),
+        'The native node shape is outside the scrollable canvas.');
       return null;
     }
     require(body.contains(document.elementFromPoint(x,y)), 'The native node shape is obscured.');

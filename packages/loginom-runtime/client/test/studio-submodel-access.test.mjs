@@ -18,7 +18,7 @@ const workflowRef = {workflow_id:'workflow',prefix:'MF;TF-1',tab_tid:'tab',navig
 const request = {document_id:'doc',workflow_id:'workflow',node_id:'node'};
 const tool = 'dock_submodel_access';
 
-function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=false}={}) {
+function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=false, beforeConfirm}={}) {
   const gestures = [];
   let mouseClicks = 0;
   let surface = 'graph';
@@ -40,6 +40,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   let left=0, failedRestore=false, restoreAttempts=0, revealNode=false;
   Object.defineProperty(canvas,'scrollLeft',{
     get:()=>left, set:value=>{
+      if (pointFault==='clamped' || pointFault==='timeout') return;
       if (pointFault && value!==left) revealNode=true;
       if (value===0 && left!==0) {
         restoreAttempts++;
@@ -53,10 +54,12 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   });
   const canvasNode = add(workflowRef.prefix+';Graph;Узел',{parent:canvas});
   if (pointFault) {
+    const left=pointFault==='timeout'?380:-200;
+    const top=pointFault===true?280:620;
     canvas.getBoundingClientRect=()=>({x:0,y:0,width:800,height:600,left:0,top:0,right:800,bottom:600});
     canvasNode.getBoundingClientRect=()=>revealNode
       ? {x:380,y:280,width:40,height:40,left:380,top:280,right:420,bottom:320}
-      : {x:-200,y:280,width:40,height:40,left:-200,top:280,right:-160,bottom:320};
+      : {left,right:left+40,width:40,top,bottom:top+40};
   }
   const node = {FGuid:'node',FCell:{},FLocked:false,data:{Visibility:0},FPorts:[]};
   const graph = {container:canvas,view:{getState:()=>({shape:{node:canvasNode}}),scale:1,translate:{x:0,y:0}},
@@ -115,7 +118,15 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     card.Controller={Node:{data:{node:{ParentNode:{FGuid:'node',FModelNode:node.data,ParentNode:workflow}}}},FController:form};
   };
   add('mn;mniSetupNode',{parent:menu,when:menu.when,click:()=>{
-    if (deactivate) {surface='deactivate';return;}
+    if (deactivate) {
+      surface='deactivate';
+      if (beforeConfirm) {
+        canvas.scrollLeft=50;
+        canvas.scrollTop=25;
+      }
+      if (beforeConfirm==='error') throw Error('Fixture interrupted the setup menu after opening the prompt');
+      return;
+    }
     showWizard();
   }});
   const checkbox=add('colText_Root>Узлы_в_текущем_модуле>Очистка;TreeCheckbox',
@@ -135,19 +146,22 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   add(wizardTid+';btnClose',{parent:wizardRoot,when:wizardRoot.when,click:()=>{surface='confirm';}});
   const yes=add('msgbox;tlb;yes',{parent:confirm,when:confirm.when,click:close});
   let deactivateDialog=null;
+  let noBlocked=beforeConfirm==='pending';
   if (deactivate) {
     deactivateDialog=add('msgbox-deactivate',{when:()=>surface==='deactivate'});
     deactivateDialog.innerText='Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел? Да Да, больше не спрашивать Нет';
     const confirmClick=yes.click.bind(yes);
     const answerVisible=()=>surface==='confirm'||surface==='deactivate';
     yes.when=yes.checkVisibility=answerVisible;
+    yes.closest=()=>surface==='deactivate' && (beforeConfirm==='timeout' || beforeConfirm==='pending')?yes:null;
     yes.click=function(){
       if (surface!=='deactivate') return confirmClick();
       gestures.push(yes.tid);
       showWizard();
     };
     Object.defineProperty(yes,'parent',{configurable:true,get:()=>surface==='deactivate'?deactivateDialog:confirm});
-    add('msgbox;tlb;no',{parent:deactivateDialog,when:()=>surface==='deactivate',click:()=>{surface='graph';}});
+    const no=add('msgbox;tlb;no',{parent:deactivateDialog,when:()=>surface==='deactivate',click:()=>{surface='graph';}});
+    no.closest=()=>noBlocked?no:null;
   }
   const document = {
     querySelectorAll(selector){
@@ -172,6 +186,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   const browser = {document,cast:value=>value,location:{origin,pathname:'/app/'},bg:{app,TBGMemberVisibility:{mvPrivate:0,mvProtected:1,mvInternal:2}},Ext:{getCmp:id=>components.get(id)},
     innerWidth:1000,innerHeight:1000,getComputedStyle:()=>({display:'block',visibility:'visible'}),
     Date:{now:()=>clock},__loginomDockPreparationV1:preparation};
+  let waitedMs=0;
   const page = {
     evaluate:async(fn,args)=>runInNewContext('('+fn.toString()+')',browser)(args),
     mouse:{click:async(_x,_y,options)=>{
@@ -180,9 +195,10 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
       gestures.push('context menu');
       surface='menu';
     }},
-    waitForTimeout:async ms=>{clock+=ms;},
+    waitForTimeout:async ms=>{clock+=ms; waitedMs+=ms;},
   };
   const execute=async code=>{
+    clock=Date.now();
     if (code.includes('function workspaceUiCapability(')) return {
       action_key:'workspace.observe',action_revision:'1',operation_id:'observed',phase:'observed',
       status:'SUCCEEDED',effect_possible:false,error:null,trace:[],
@@ -193,18 +209,12 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   const runtime = createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},
     studioWorkspace:{metadata,loginomUrl:origin+'/app/'},execute});
   return {runtime,gestures,node,targetPath,canvas,metadata,execute,getSurface:()=>surface,
-    mouseClicks:()=>mouseClicks,restoreAttempts:()=>restoreAttempts,
-    prepareDeactivation(operationId){
-      surface='deactivate';
-      preparation.submodelAccessReceipts=new Map([[operationId,{source:receipt,nodeData:node.data,
-        viewport:[1,0,0,0,0],modified:false,openRequested:true}]]);
-      canvas.scrollLeft=50;
-      canvas.scrollTop=25;
-    },
+    mouseClicks:()=>mouseClicks,restoreAttempts:()=>restoreAttempts,waitedMs:()=>waitedMs,
+    enableDeactivationNo:()=>{noBlocked=false;},
     run:parameters=>runtime.runStudioOp(findStudioOp(tool),{...request,...parameters})};
 }
 
-async function withCli(t, ui, body) {
+async function withCli(t, ui, body, {expectPending=false}={}) {
   const directory=await mkdtemp(join(tmpdir(),'studio-submodel-access-'));
   t.after(()=>rm(directory,{recursive:true,force:true}));
   const release=JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
@@ -243,11 +253,17 @@ async function withCli(t, ui, body) {
   await Promise.all([bridge.server.connect(bridgeTransport),client.connect(agentTransport)]);
   const call=(name,args)=>client.callTool({name,arguments:args});
   await body({call,bridge});
-  assert.equal(bridge.hasUnsettledWork(),false);
+  assert.equal(bridge.hasUnsettledWork(),expectPending);
   const closed=await bridge.close();
-  assert.equal(closed.package_cleanup.status,'SUCCEEDED',JSON.stringify(closed));
   assert.equal(closed.browser_transport_closed,true);
-  assert.equal(packageCloseCount,1);
+  if (expectPending) {
+    assert.equal(closed.package_cleanup.status,'BLOCKED');
+    assert.equal(closed.package_cleanup.reason,'AMBIGUOUS_OPERATION');
+    assert.equal(packageCloseCount,0);
+  } else {
+    assert.equal(closed.package_cleanup.status,'SUCCEEDED',JSON.stringify(closed));
+    assert.equal(packageCloseCount,1);
+  }
 }
 
 test('SCN-40 changes the native local access modifier through the node menu', async () => {
@@ -293,8 +309,8 @@ test('SCN-41 closes Exec when its tree omits the parent node and settles NOT_APP
   assert.ok(gestures.every(tid=>!/btnNext|btnDone|btnExecute|save/i.test(tid)));
 });
 
-test('SCN-41 recovers on the original tab, repeats viewport restore and permits ordinary CLI close', async t => {
-  const ui=fixture({kind:'reference',afterNext:()=>{throw Error('Next reply interrupted after the native change');}});
+test('SCN-41 recovers the applied target after deactivation, then permits ordinary CLI close', async t => {
+  const ui=fixture({kind:'reference',deactivate:true,afterNext:()=>{throw Error('Next reply interrupted after the native change');}});
   const directory=await mkdtemp(join(tmpdir(),'studio-submodel-access-'));
   t.after(()=>rm(directory,{recursive:true,force:true}));
   const release=JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
@@ -337,6 +353,7 @@ test('SCN-41 recovers on the original tab, repeats viewport restore and permits 
   const first=(await call(tool,{...request,operation_id,kind:'reference',target_path:ui.targetPath})).structuredContent;
   assert.equal(first.status,'AMBIGUOUS',JSON.stringify(first));
   assert.equal(ui.getSurface(),'done');
+  assert.equal(ui.gestures.filter(tid=>tid==='msgbox;tlb;yes').length,1);
   const held=read(await call('dock_operation_inspect',{operation_id}));
   assert.deepEqual(held.output.recovery_options,['accept_observed_state']);
   const observe=async()=>read(await call('dock_workspace_observe',{})).output.observation_id;
@@ -347,6 +364,7 @@ test('SCN-41 recovers on the original tab, repeats viewport restore and permits 
   assert.equal(ui.canvas.scrollLeft,400);
   const recovered=read(await recover('second-recovery',await observe()));
   assert.equal(recovered.status,'SUCCEEDED',JSON.stringify(recovered));
+  assert.deepEqual(recovered.output.ports,{inputs:0,outputs:2});
   assert.equal(bridge.hasUnsettledWork(),false);
   assert.equal(ui.canvas.scrollLeft,0);
   assert.equal(ui.restoreAttempts(),2);
@@ -380,6 +398,28 @@ test('a point refusal before the first click restores the view and settles NOT_A
   });
 });
 
+for (const pointFault of ['clamped','timeout']) {
+  test('an offscreen point with '+pointFault+' scrolling settles and permits CLI close', async t => {
+    const ui=fixture({kind:'execute',pointFault});
+    await withCli(t,ui,async ({call,bridge})=>{
+      const result=(await call(tool,{...request,operation_id:pointFault,kind:'execute',target_path:ui.targetPath})).structuredContent;
+      assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+      assert.equal(result.effect_possible,false);
+      assert.equal(result.cleanup_complete,true);
+      assert.equal(result.error.code,'SUBMODEL_ACCESS_PREFLIGHT');
+      if (pointFault==='timeout') {
+        assert.match(result.error.message,/in time/);
+        assert.ok(ui.waitedMs()>=20_000 && ui.waitedMs()<29_000);
+      } else {
+        assert.ok(ui.waitedMs()<500);
+      }
+      assert.deepEqual(ui.gestures,[]);
+      assert.equal(ui.mouseClicks(),0);
+      assert.equal(bridge.hasUnsettledWork(),false);
+    });
+  });
+}
+
 test('SCN-41 confirms an active node deactivation and finishes without saving', async t => {
   const ui=fixture({kind:'execute',deactivate:true});
   await withCli(t,ui,async ({call,bridge})=>{
@@ -399,25 +439,41 @@ test('SCN-41 confirms an active node deactivation and finishes without saving', 
   });
 });
 
-test('verifyOnly closes an open deactivation dialog with No and settles without a pending effect', async () => {
-  const operationId='deactivate-no';
-  const ui=fixture({kind:'execute',deactivate:true});
-  ui.prepareDeactivation(operationId);
-  const op=findStudioOp(tool);
-  const prepared=op.prepare({...request,operation_id:operationId,kind:'execute',target_path:ui.targetPath},
-    {studioWorkspace:{metadata:ui.metadata,loginomUrl:origin+'/app/'}});
-  const result=await ui.execute(op.verifyCode({...prepared.browserTask,operationId,deadline:Date.now()+60_000}));
-  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
-  assert.equal(result.effect_possible,false);
-  assert.equal(result.cleanup_complete,true);
-  assert.equal(result.error.code,'SUBMODEL_ACCESS_PREFLIGHT');
-  assert.deepEqual(result.output,{});
-  assert.equal(ui.gestures.filter(tid=>tid==='msgbox;tlb;no').length,1);
-  assert.equal(ui.gestures.filter(tid=>tid==='msgbox;tlb;yes').length,0);
-  assert.equal(ui.mouseClicks(),0);
-  assert.equal(ui.canvas.scrollLeft,0);
-  assert.equal(ui.canvas.scrollTop,0);
-  assert.equal(ui.getSurface(),'graph');
-  assert.equal(ui.runtime.hasUnsettledWork(),false);
-  assert.equal(ui.gestures.filter(tid=>/save|btnNext|btnDone|btnExecute/i.test(tid)).length,0);
+for (const beforeConfirm of ['error','timeout']) {
+  test('SCN-41 declines deactivation and permits CLI close after a pre-confirmation '+beforeConfirm, async t => {
+    const ui=fixture({kind:'execute',deactivate:true,beforeConfirm});
+    await withCli(t,ui,async ({call})=>{
+      const result=(await call(tool,{...request,operation_id:'deactivate-no',kind:'execute',target_path:ui.targetPath})).structuredContent;
+      assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+      assert.equal(result.effect_possible,false);
+      assert.equal(result.cleanup_complete,true);
+      assert.equal(result.error.code,'SUBMODEL_ACCESS_PREFLIGHT');
+      if (beforeConfirm==='timeout') assert.match(result.error.message,/in time/);
+      assert.deepEqual(ui.gestures,['context menu','mn;mniSetupNode','msgbox;tlb;no']);
+    });
+  });
+}
+
+test('SCN-41 recovery dismisses a pending deactivation prompt and refuses an unproved target', async t => {
+  const ui=fixture({kind:'execute',deactivate:true,beforeConfirm:'pending'});
+  const operation_id='pending-deactivation';
+  const read=reply=>JSON.parse(reply.content[0].text);
+  await withCli(t,ui,async ({call})=>{
+    const first=(await call(tool,{...request,operation_id,kind:'execute',target_path:ui.targetPath})).structuredContent;
+    assert.equal(first.status,'AMBIGUOUS',JSON.stringify(first));
+    assert.equal(ui.getSurface(),'deactivate');
+    const held=read(await call('dock_operation_inspect',{operation_id}));
+    assert.equal(held.output.state,'pending');
+    assert.deepEqual(held.output.recovery_options,['accept_observed_state']);
+    ui.enableDeactivationNo();
+    const {observation_id}=read(await call('dock_workspace_observe',{})).output;
+    const recovered=read(await call('dock_operation_recover',
+      {operation_id,recovery_operation_id:'recover-prompt',observation_id,strategy:'accept_observed_state'}));
+    assert.equal(recovered.error.code,'REQUEST_REJECTED');
+    assert.match(recovered.error.message,/does not prove/);
+    assert.equal(ui.getSurface(),'graph');
+    assert.equal(ui.canvas.scrollLeft,0);
+    assert.equal(ui.canvas.scrollTop,0);
+    assert.deepEqual(ui.gestures,['context menu','mn;mniSetupNode','msgbox;tlb;no']);
+  },{expectPending:true});
 });
