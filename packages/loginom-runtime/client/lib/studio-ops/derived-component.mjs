@@ -17,7 +17,7 @@ const variants = {
     ['kind','direction']),
 };
 const output = shape({document_id:id,workflow_id:id,kind:{enum:Object.keys(variants)},applied:bool,package_saved:{const:false},
-  node_id:id,vendor_id:id,mode:{enum:modes},allow_execute:bool,allow_derived:bool,
+  node_id:id,vendor_id:id,mode:{enum:modes},allow_execute:bool,allow_derived:bool,configuration_verified:{const:false},
   restored_nodes:{type:'array',items:shape({node_id:id,global_node_id:id}),maxItems:200}},
 ['document_id','workflow_id','kind','applied','package_saved']);
 
@@ -51,7 +51,8 @@ export const derivedComponentOp = {
     const {change,document_id,workflow_id}=parameters, out=outcome.output;
     if (out.document_id!==document_id || out.workflow_id!==workflow_id || out.kind!==change.kind
       || out.applied!==outcome.effect_possible || ['node_id','vendor_id','mode','allow_execute','allow_derived']
-        .some(field=>Object.hasOwn(change,field) && out[field]!==change[field]))
+        .some(field=>Object.hasOwn(change,field) && out[field]!==change[field])
+      || out.configuration_verified===false && (change.kind!=='update' || !out.applied))
       throw Error('Derived component receipt differs from the admitted request');
   },
   uncertainCode:'DERIVED_COMPONENT_UNCONFIRMED',
@@ -69,9 +70,10 @@ async function run(page,task,inStudio) {
     throw Error('DERIVED_READBACK_TIMEOUT');
   };
   const change=task.parameters.change;
-  const receipt=(status,effect,clean,output={},code)=>({status,output,action_key:'scenario.derived_component',action_revision:'1',
-    operation_id:task.operationId,phase:status==='SUCCEEDED'?'verified':effect?'unverified':'preconditions',
-    effect_possible:effect,cleanup_complete:clean,trace:[],error:code?{code,message:({
+  const receipt=(status,effect,clean,output={},code,detail='')=>({status,output,action_key:'scenario.derived_component',action_revision:'1',
+    operation_id:task.operationId,phase:status==='SUCCEEDED'?(output.configuration_verified===false?'observed':'verified')
+      :effect?'unverified':'preconditions',
+    effect_possible:effect,cleanup_complete:clean,trace:[],error:code?{code,message:(({
       DERIVED_SOURCE_UNSUPPORTED:'Studio cannot create a derived component from this node type.',
       DERIVED_SOCKET_PROTECTED:'Studio does not allow inherited sockets to be deleted (IsDerived: true).',
       DERIVED_NODE_LIMIT:'Adding a node would exceed the 200-node scenario limit.',
@@ -79,12 +81,14 @@ async function run(page,task,inStudio) {
       DERIVED_SOCKET_NOT_PROVEN:'The requested inherited socket was not uniquely verified in the ports editor.',
       DERIVED_TARGET_DISABLED:'The component does not allow the requested node kind.',
       DERIVED_ALREADY_EXISTS:'The submodel already has a referring component.',
-    })[code]??'The original Studio state could not be verified and cleaned up.'}:null});
+      DERIVED_BASE_DELETIONS_REQUIRED:'Provide base_deleted_node_ids to distinguish children deleted from the base from local additions.',
+      DERIVED_LINK_DELETIONS_REQUIRED:'Provide locally_deleted_links to distinguish local deletions from links added in the base.',
+    })[code]??'The original Studio state could not be verified and cleaned up.')+detail}:null});
   let began=task.verifyOnly===true;
   try {
     if (!task.verifyOnly) {
       const ready=await phase('begin');
-      if (ready.refusal) return receipt('NOT_APPLIED',false,true,{},ready.refusal);
+      if (ready.refusal) return receipt('NOT_APPLIED',false,true,{},ready.refusal,ready.detail);
       began=true;
       if (change.kind==='instantiate') {
         const {from,to}=await wait('drag');
@@ -263,6 +267,20 @@ async function inStudio({task,name}) {
       const deletedLinks=new Set((change.locally_deleted_links??[]).map(link=>JSON.stringify([
         link.source_node_id,link.source_port_id,link.target_node_id,link.target_port_id,
       ].map(normalized))));
+      if (change.kind==='update') {
+        // Current native snapshots have no history to distinguish the two origins of each difference.
+        if (change.base_deleted_node_ids===undefined) {
+          const candidate=[...instance.nodes.keys()].find(id=>!expected.nodes.has(id));
+          if (candidate) return {refusal:'DERIVED_BASE_DELETIONS_REQUIRED',detail:' Example child GUID: '+candidate+'.'};
+        }
+        if (change.locally_deleted_links===undefined) {
+          const candidate=expected.edges.find(edge=>{
+            const [from,,to]=JSON.parse(edge);
+            return instance.nodes.has(from) && instance.nodes.has(to) && !instance.edges.includes(edge);
+          });
+          if (candidate) return {refusal:'DERIVED_LINK_DELETIONS_REQUIRED',detail:' Example link (source node, source port, target node, target port): '+candidate+'.'};
+        }
+      }
       const removed=change.removed_nodes??[];
       const missing=id=>expected.nodes.has(id) && !instance.nodes.has(id);
       if (deleted.some(id=>!missing(id)) || removed.some(n=>!missing(normalized(n.node_id)))
@@ -474,37 +492,52 @@ async function inStudio({task,name}) {
     return {applied:true,node_id:added[0].FGuid,vendor_id:change.vendor_id,mode:change.mode};
   }
 
-  const node=nodes.find(n=>n.FGuid===change.node_id)?.GetData();
+  const found=nodes.find(n=>n.FGuid===change.node_id), node=found?.GetData();
   const {base,expected,instance,deleted,baseDeleted,deletedLinks,removed,global}=entry.readback;
   if (!entry.commandDone || !node || normalized(await node.GlobalNodeID)!==global || await node.VendorModified!==false) return null;
   const currentBase=await nativeSnapshot(base), actual=await nativeSnapshot(await node.Component);
   assertOwner();
   const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-  if (!same([...expected.nodes].sort(),[...currentBase.nodes].sort()) || !same(expected.edges,currentBase.edges)) return null;
-  const resetting=change.kind==='reset', previousGlobals=new Set([...instance.nodes.values()].map(n=>n.global));
-  const restored_nodes=[];
-  for (const [id,n] of expected.nodes) {
-    const current=actual.nodes.get(id), previous=instance.nodes.get(id);
-    if (deleted.includes(id)) {
-      if (current) return null;
-      continue;
+  const sameSnapshot=(a,b)=>same([...a.nodes].sort(),[...b.nodes].sort()) && same(a.edges,b.edges);
+  const resetting=change.kind==='reset';
+  const verifyConfiguration=()=>{
+    if (!sameSnapshot(expected,currentBase)) return null;
+    const previousGlobals=new Set([...instance.nodes.values()].map(n=>n.global));
+    const restored_nodes=[];
+    for (const [id,n] of expected.nodes) {
+      const current=actual.nodes.get(id), previous=instance.nodes.get(id);
+      if (deleted.includes(id)) {
+        if (current) return null;
+        continue;
+      }
+      if (!current || current.label!==n.label || previous && !resetting && current.global!==previous.global) return null;
+      if (resetting && !previous) {
+        const prior=removed.find(r=>normalized(r.node_id)===id);
+        if (previousGlobals.has(current.global) || current.global===n.global
+          || current.global===normalized(prior?.previous_global_node_id)) return null;
+        restored_nodes.push({node_id:id,global_node_id:current.global});
+      }
     }
-    if (!current || current.label!==n.label || previous && !resetting && current.global!==previous.global) return null;
-    if (resetting && !previous) {
-      const prior=removed.find(r=>normalized(r.node_id)===id);
-      if (previousGlobals.has(current.global) || current.global===n.global
-        || current.global===normalized(prior?.previous_global_node_id)) return null;
-      restored_nodes.push({node_id:id,global_node_id:current.global});
-    }
-  }
-  for (const [id,n] of actual.nodes) if (!expected.nodes.has(id)
-    && (resetting || baseDeleted.has(id) || !same(n,instance.nodes.get(id)))) return null;
-  if (!resetting && [...instance.nodes.keys()].some(id=>!expected.nodes.has(id) && !baseDeleted.has(id) && !actual.nodes.has(id))) return null;
-  const expectedEdges=expected.edges.filter(edge=>{
-    const [from,,to]=JSON.parse(edge);
-    return !deleted.includes(from) && !deleted.includes(to) && !deletedLinks.has(edge);
-  });
-  if (resetting ? !same(actual.edges,expectedEdges) : expectedEdges.some(edge=>!actual.edges.includes(edge))
-    || actual.edges.some(edge=>deletedLinks.has(edge))) return null;
-  return {applied:true,node_id:change.node_id,...(resetting?{restored_nodes}:{})};
+    for (const [id,n] of actual.nodes) if (!expected.nodes.has(id)
+      && (resetting || baseDeleted.has(id) || !same(n,instance.nodes.get(id)))) return null;
+    if (!resetting && [...instance.nodes.keys()].some(id=>!expected.nodes.has(id) && !baseDeleted.has(id) && !actual.nodes.has(id))) return null;
+    const expectedEdges=expected.edges.filter(edge=>{
+      const [from,,to]=JSON.parse(edge);
+      return !deleted.includes(from) && !deleted.includes(to) && !deletedLinks.has(edge);
+    });
+    if (resetting ? !same(actual.edges,expectedEdges) : expectedEdges.some(edge=>!actual.edges.includes(edge))
+      || actual.edges.some(edge=>deletedLinks.has(edge))) return null;
+    return {applied:true,node_id:change.node_id,...(resetting?{restored_nodes}:{})};
+  };
+  const verified=verifyConfiguration();
+  if (verified || !task.verifyOnly || task.verifyNoOp || resetting || !entry.effect) return verified;
+
+  const observed=await nativeSnapshot(await node.Component);
+  if (normalized(await node.GlobalNodeID)!==global || await node.VendorModified!==false) return null;
+  assertOwner();
+  const current=inventory();
+  if (busy() || dialogs().length || found.GetData()!==node || !current.nodes.includes(found)
+    || !same(current.nodes.map(n=>n.FGuid).sort(),[...entry.ids].sort()) || !same(current.links,entry.links)
+    || !sameSnapshot(actual,observed)) return null;
+  return {applied:true,node_id:change.node_id,configuration_verified:false};
 }

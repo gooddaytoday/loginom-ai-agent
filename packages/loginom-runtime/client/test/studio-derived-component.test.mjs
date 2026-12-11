@@ -452,6 +452,27 @@ test('Update preserves a locally deleted inherited link between surviving nodes'
   assert.equal(f.runtime.hasUnsettledWork(),false);
 });
 
+for (const [options,code,field,details] of [
+  [{baseDeletedNode:true},'DERIVED_BASE_DELETIONS_REQUIRED','base_deleted_node_ids','removed-in-base'],
+  [{localLinkDeleted:true},'DERIVED_LINK_DELETIONS_REQUIRED','locally_deleted_links','filter'],
+]) {
+  test('Update requests '+field+' before changing the graph when the deletion cannot be inferred',async()=>{
+    const f=fixture({linked:true,...options});
+    const before=f.scenario;
+    f.page.waitForTimeout=async()=>{throw Error('test verification deadline');};
+    const result=await f.runtime.runStudioOp(op,request(update));
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(result.error.code,code);
+    assert.ok(result.error.message.includes(field));
+    assert.ok(result.error.message.includes(details));
+    assert.equal(f.scenario,before);
+    assert.deepEqual(f.gestures,[]);
+    assert.equal(f.runtime.hasUnsettledWork(),false);
+  });
+}
+
 for (const [scenario,options,change] of [
   ['Update left the old label',{badUpdate:true},update],
   ['Update lost a local node',{baseDeletedNode:true,loseLocalNode:true},{...update,base_deleted_node_ids:['removed-in-base']}],
@@ -529,6 +550,30 @@ test('the MCP route inspects, observes and recovers after view restoration fails
   const closed=await bridge.close();
   assert.equal(closed.browser_transport_closed,true);
   assert.equal(closed.clipboard_leases_retained,0);
+});
+
+test('accept_observed_state releases a completed Update with a stable mismatching graph',async t=>{
+  const f=fixture({linked:true,localLinkDeleted:true,restoreLocalLink:true});
+  f.page.waitForTimeout=async()=>{throw Error('test verification deadline');};
+  const {bridge,call}=await connectMcp(t,f);
+  const pending=await call(op.tool.name,request(updateWithDeletedLink));
+  assert.equal(pending.status,'AMBIGUOUS',JSON.stringify(pending));
+  assert.equal(f.scenario.Links.Count,1);
+  assert.equal(bridge.hasUnsettledWork(),true);
+  const inspected=await call('dock_operation_inspect',{operation_id:'lifecycle'});
+  assert.deepEqual(inspected.output.recovery_options,['accept_observed_state']);
+  const observed=await call('dock_workspace_observe',{scope:'all'});
+  const proof=await call('dock_operation_recover',{operation_id:'lifecycle',strategy:'accept_observed_state',
+    recovery_operation_id:'recovery',observation_id:observed.output.observation_id});
+  assert.equal(proof.status,'SUCCEEDED',JSON.stringify(proof));
+  assert.equal(proof.cleanup_complete,true);
+  assert.equal(proof.phase,'observed');
+  assert.equal(proof.output.configuration_verified,false);
+  assert.equal(proof.output.package_saved,false);
+  assert.equal(bridge.hasUnsettledWork(),false);
+  assert.deepEqual(f.gestures,['select','mniUpdateConfiguration']);
+  const next=await call(op.tool.name,request(reset,'next-edit'));
+  assert.equal(next.status,'SUCCEEDED',JSON.stringify(next));
 });
 
 test('managed CLI closes the dirty draft after DOM Apply with zero Save and Save As calls',async t=>{

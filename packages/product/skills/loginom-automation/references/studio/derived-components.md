@@ -47,16 +47,21 @@ Pass `{kind:"update",node_id,locally_deleted_node_ids:[...]}` for
 `mniUpdateConfiguration`. List the exact base child GUIDs deleted locally.
 Use an empty list when no inherited children were deleted locally.
 
-- When the base edit removed an inherited child that is still in the
-  instance, include its GUID in `base_deleted_node_ids`. Use GUIDs observed
-  in the base before the edit. The adapter verifies that those children are
-  gone and that other instance-only children are preserved.
-- When an inherited link was deleted locally and both ends remain in the
-  instance, include its endpoints in `locally_deleted_links`. Each item
-  contains `source_node_id`, `source_port_id`, `target_node_id` and
-  `target_port_id`. Use the native node and port GUIDs from the base link.
-  The adapter checks that the link exists in the current base, is already
-  absent from the instance before Update and remains absent afterwards.
+If the current graphs leave the origin of a difference unclear, Update
+returns `NOT_APPLIED` before invoking the command. Confirm the relevant
+history before using a fresh `operation_id` with the requested list.
+
+- `DERIVED_BASE_DELETIONS_REQUIRED` asks for `base_deleted_node_ids` when
+  the instance has children absent from the base. List the GUIDs of children
+  deleted from the base that still exist in the instance. Use `[]` if all
+  these children are local additions. Update checks that the listed children
+  are removed and the other instance-only children are preserved.
+- `DERIVED_LINK_DELETIONS_REQUIRED` asks for `locally_deleted_links` when
+  the current base has a link absent from the instance between two surviving
+  children. List the locally deleted links using native base GUIDs in
+  `source_node_id`, `source_port_id`, `target_node_id` and `target_port_id`.
+  Use `[]` if all such links are base additions. Update checks that the
+  listed links remain absent.
 
 Update checks current base nodes, labels and links in the resulting graph.
 
@@ -90,6 +95,11 @@ the deletion request.
    observation ID and a fresh `recovery_operation_id`.
 
 Recovery reads the original result, dismisses any owned temporary dialog
-that can safely be cancelled, and repeats view restoration. Keep the original
-document open until verified. A pending action must be reconciled before
-issuing another edit.
+that can safely be cancelled, and restores the original view. For a completed
+Update with a stable native graph that differs from the expected configuration,
+recovery releases the pending operation and returns
+`configuration_verified:false`. Inspect the actual graph before continuing.
+Keep the original document and instance open. If the tab is busy, wait for
+Studio to settle, observe the same tab again, and use a fresh recovery ID.
+If the original instance cannot be re-observed, stop and ask the user to
+inspect the open package. Recovery never repeats Update or saves the package.
