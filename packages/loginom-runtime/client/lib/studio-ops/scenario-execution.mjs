@@ -548,7 +548,7 @@ async function executeScenario(task,redactText) {
         const owners=running.filter(e=>sameNode(row,e));
         if (owners.length===1) targets.push({row,record,number,process,node:owners[0]});
       }
-      if (!recovering && targets.length===0 && Date.now()<processUntil) return null;
+      if (!recovering && targets.length!==1 && Date.now()<processUntil) return null;
       // Releasing the Dock operation makes exact in-session cancellation possible.
       // Keep native ownership separately so other operations cannot overwrite it.
       const launches=prep.scenarioRunningLaunches??=new Map();

@@ -298,6 +298,53 @@ test('SCN-35 waits for the async process row and cancels it with the console col
   assert.deepEqual(calls,[['activate','script'],['cancel','9.1']]);
 });
 
+for (const mode of ['activate_all','activate_from']) {
+  test('SCN-35 waits for one cancellable row after '+mode+' with wait_ms=0',async()=>{
+    let elapsed=0;
+    const rows=[];
+    const {run,addNode,addLink,calls,main,nativeWorkflow}=fixture({poll:()=>{
+      elapsed+=100;
+      if (elapsed===200){
+        first.FRunning=remaining.FRunning=true;
+        rows.push(...processRows);
+      }
+      if (elapsed===400){
+        first.FRunning=false;
+        first.data.Status=Promise.resolve(4);
+        rows.shift();
+      }
+      return 100;
+    }});
+    const first=addNode('first','calcdata'),remaining=addNode('remaining','calcdata');
+    addLink(first,remaining);
+    const processRows=[first,remaining].map((node,index)=>{
+      const data={id:'9.'+(index+1),ModelNode:node.data,Status:1,CanCancelProcess:true,Process:{
+        GetState:()=>({Number:data.id,Status:data.Status}),
+        Cancel:()=>{
+          calls.push(['cancel',data.id]);
+          data.Status=4;
+          node.FRunning=false;
+        },
+      }};
+      return {data,isModel:true,childNodes:[]};
+    });
+    installProcesses(main,rows);
+    nativeWorkflow.ActivateAll=()=>calls.push(['activate all']);
+    nativeWorkflow.ActivateFrom=()=>calls.push(['activate from']);
+
+    const started=await run(mode,{wait_ms:0,...(mode==='activate_from'?{node_id:'first'}:{})});
+    assert.equal(started.status,'SUCCEEDED',JSON.stringify(started));
+    assert.equal(started.output.result,'running');
+    assert.equal(started.output.process_id,'9.2');
+    assert.equal(started.output.process_node_id,'remaining');
+    assert.equal(elapsed,400);
+    const stopped=await run('cancel_process',{process_id:started.output.process_id,node_id:started.output.process_node_id});
+    assert.equal(stopped.output.outcome,'canceled',JSON.stringify(stopped));
+    assert.deepEqual(calls,[[mode==='activate_from'?'activate from':'activate all'],['cancel','9.2']]);
+    assert.equal(remaining.FRunning,false);
+  });
+}
+
 for (const [status,result] of [[4,'completed'],[3,'failed']]) {
   test('SCN-35 waits for the new '+result+' result when retrying a failed node',async()=>{
     let elapsed=0;
@@ -419,7 +466,7 @@ for (const wait_ms of [0,undefined]) {
 
 for (const cancelAt of ['shutdown','in session','replaced process','first Stop fails'])
 test('CLI shutdown handles a released scenario launch with cancellation '+cancelAt,async()=>{
-  const {run,addNode,calls,main,nativeWorkflow,packageNode,tab,page}=fixture({poll:()=>5_000});
+  const {run,addNode,calls,main,nativeWorkflow,packageNode,tab,page,browser}=fixture({poll:()=>5_000});
   const firstStopFails=cancelAt==='first Stop fails';
   const nodes=[addNode('calc','calcdata')];
   if (firstStopFails) nodes.push(addNode('calc2','calcdata'));
@@ -487,6 +534,8 @@ test('CLI shutdown handles a released scenario launch with cancellation '+cancel
   const options={sessionId:'session',documentId:ids.document_id,account:map.FServerConnection.UserName,
     packagePath:null,loginomUrl:'https://studio.example/app/',loginomBuild:'7.4.2',tabTid:workflow_ref.tab_tid,
     unsavedDraft:true,cliDiscard:'no_mutations',timeoutMs:cancelAt==='replaced process'?100:firstStopFails?1000:8000};
+  // Cleanup shares a wall-clock deadline between the runner and browser.
+  browser.Date=Date;
   const cleanupCode=makePackageCleanupCode(options);
   let cleanup;
   const shutdown=closeManagedResources({bridge:{close:async()=>{
