@@ -11,7 +11,7 @@ const workflow_ref={workflow_id:ids.workflow_id,prefix:'MF;TF',tab_tid:'scenario
 const op=()=>findStudioOp('dock_scenario_execution');
 const collection=items=>({get Count(){return items.length;},Items:index=>items[index]});
 
-function fixture({loseReply=false}={}) {
+function fixture({loseReply=false,origin='https://studio.example',poll}={}) {
   const calls=[];
   const nodes=[],links=[],serverLinks=[];
   const addNode=(id,icon,label=id,status=2)=>{
@@ -57,22 +57,31 @@ function fixture({loseReply=false}={}) {
   const receipt={phase:'verified',workflowId:ids.workflow_id,tab,packageNode,stepWorkflowNode:tree,
     request:JSON.stringify({session:'session'}),stepSession:{connection:conn,nativeSession:conn.Session,account:conn.UserName}};
   const app={Version:'7.4.2',ModelForm,WorkFlowTreeNode,PackageTreeNode,Application:{FInstance:{FMainForm:main}}};
-  const origin='https://studio.example';
   let time=Date.now();
   const browser={Date:{now:()=>time},document,location:{origin,pathname:'/app/'},getComputedStyle:()=>({visibility:'visible'}),
     Out:class {},TextEncoder,crypto:globalThis.crypto,bg:{
     app,TBGNodeActivateMode:{namSynchronous:1},TBGProcessingMode:{pmExecute:0},
   },__loginomDockPreparationV1:{document,id:ids.document_id,receipts:new Map([['open',receipt]])},
-  setTimeout:(resolve,ms)=>{time+=ms;for(const node of nodes)node.FRunning=false;resolve();}};
+  clearTimeout,setTimeout:(resolve,ms)=>{
+    if (ms!==100) return setTimeout(resolve,ms);
+    time+=poll?.()??ms;
+    if (!poll) for(const node of nodes)node.FRunning=false;
+    resolve();
+  }};
   const page={evaluate:(fn,args)=>runInNewContext('('+fn.toString()+')',browser)(args)};
   const metadata={workspaceReady:true,sessionId:'session',workflowRef:workflow_ref,
     workspacePreparation:{operation_id:'open',state:{...ids,status:'READY',workflow_ref,loginom_account:conn.UserName,
       package_ref:{read_only:false},target:{loginom_build:'7.4.2'}}}};
-  const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},
+  const runtime=createActionRuntime({now:()=>time,pinned:{actions:new Map(),selectors:new Map()},
     studioWorkspace:{metadata,loginomUrl:origin+'/app/'},
     execute:async code=>{
+      if (code.includes('function workspaceUiCapability(')) return {
+        status:'SUCCEEDED',action_key:'workspace.observe',action_revision:'1',operation_id:'observe',
+        phase:'observed',effect_possible:false,error:null,trace:[],
+        output:{origin,loginom_build:'7.4.2',authenticated:true,workflow_ref,ui:{elements:[]}},
+      };
       const result=await runInNewContext(code,{Date:{now:()=>time}})(page);
-      if (loseReply && !code.includes('"receipt_read":true')) throw Error('Native operation reply was lost');
+      if (loseReply && code.includes('function browserReceipt(') && !code.includes('"receipt_read":true')) throw Error('Native operation reply was lost');
       return structuredClone(result);
     }});
   const run=(mode,params={})=>runtime.runStudioOp(op(),{...ids,operation_id:mode,mode,...params});
@@ -84,7 +93,7 @@ test('SCN-13 executes existing Calculator and JavaScript nodes and waits for ser
   const {run,addNode,calls}=fixture();
   for(const [id,icon,label] of [['calc','calcdata','Калькулятор'],['js','javascript','JavaScript']]){
     const node=addNode(id,icon,label);
-    const outcome=await run('activate_node',{operation_id:id,node_id:id});
+    const outcome=await run('activate_node',{operation_id:id,node_id:id,...(id==='js'?{confirm_external_effects:true}:{})});
     assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
     assert.equal(outcome.output.nodes.find(n=>n.node_id===id)?.status,4);
     assert.equal(node.FRunning,false);
@@ -111,6 +120,27 @@ test('SCN-13 names a hidden export ancestor before execution and requires a new 
   assert.equal(confirmed.status,'SUCCEEDED',JSON.stringify(confirmed));
   assert.deepEqual(calls,[['activate','calc']]);
 });
+
+for (const icon of ['javascript','custom-derived','unknown']) {
+  test('SCN-13 requires confirmation for an inactive '+icon+' ancestor',async()=>{
+    const {run,addNode,addLink,calls}=fixture();
+    const ancestor=addNode('ancestor',icon);
+    if (icon==='custom-derived') ancestor.data.VendorMetadata={IsDerivedVendor:true};
+    const target=addNode('calc','calcdata');
+    addLink(ancestor,target);
+
+    const denied=await run('activate_node',{node_id:'calc'});
+    assert.equal(denied.status,'NOT_APPLIED',JSON.stringify(denied));
+    assert.equal(denied.effect_possible,false);
+    assert.equal(denied.error.code,'EXTERNAL_EFFECTS_CONFIRMATION_REQUIRED');
+    assert.deepEqual(denied.output.risky_node_ids,['ancestor']);
+    assert.deepEqual(calls,[]);
+
+    const confirmed=await run('activate_node',{operation_id:'confirmed',node_id:'calc',confirm_external_effects:true});
+    assert.equal(confirmed.status,'SUCCEEDED',JSON.stringify(confirmed));
+    assert.deepEqual(calls,[['activate','calc']]);
+  });
+}
 
 test('SCN-42 checks side branches and previously active REST nodes before activating subsequent nodes',async()=>{
   const {run,addNode,addLink,calls,nativeWorkflow}=fixture();
@@ -218,6 +248,99 @@ test('SCN-35 deactivates subnodes and then the canvas using only their own scope
   assert.deepEqual(calls,[['inner connections'],['inner workflow'],['canvas']]);
 });
 
+function installProcesses(main,childNodes) {
+  const root={childNodes};
+  const store={getRoot:()=>root};
+  const progress={FTreeStore:store,FShowCompletedProcesses:false,
+    Items:{trpProgress:{getStore:()=>store},mniCancelAllProcesses:{handler:()=>assert.fail('cancelled all processes')}},
+    DoActionStop:record=>record.data.Process.Cancel()};
+  const panel={isVisible:()=>true};
+  panel.Controller={View:panel,FProgressForm:progress};
+  main.FConsolePanel=panel;
+  return progress;
+}
+
+for (const [processStatus,nodeStatus,outcome] of [[3,4,'completed'],[5,3,'failed'],[7,3,'failed']]) {
+  test('SCN-43 returns the actual '+outcome+' outcome when the exact process stops during cancellation ('+processStatus+')',async()=>{
+    const {run,addNode,runtime,main}=fixture();
+    const node=addNode('calc','calcdata');
+    node.FRunning=true;
+    const data={id:'8.1',ModelNode:node.data,Status:1,CanCancelProcess:true};
+    data.Process={
+      GetState:()=>({Number:data.id,Status:data.Status}),
+      Cancel:()=>{
+        data.Status=processStatus;
+        node.FRunning=false;
+        node.data.Status=Promise.resolve(nodeStatus);
+        throw Error('Process already stopped');
+      },
+    };
+    installProcesses(main,[{data,isModel:true,childNodes:[]}]);
+    const receipt=await run('cancel_process',{process_id:data.id,node_id:'calc'});
+    assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
+    assert.equal(receipt.output.outcome,outcome);
+    assert.equal(receipt.output.process_status,processStatus);
+    assert.deepEqual(receipt.output.nodes,[{node_id:'calc',status:nodeStatus}]);
+    assert.equal(runtime.hasUnsettledWork(),false);
+  });
+}
+
+test('SCN-43 observes completion before dispatch without stopping a finished process',async()=>{
+  const {run,addNode,main}=fixture();
+  const node=addNode('calc','calcdata');
+  node.FRunning=true;
+  const data={id:'8.1',ModelNode:node.data,Status:1,CanCancelProcess:true};
+  data.Process={
+    GetState:()=>{
+      data.Status=3;
+      node.FRunning=false;
+      node.data.Status=4;
+      return {Number:data.id,Status:data.Status};
+    },
+    Cancel:()=>assert.fail('stopped a finished process'),
+  };
+  installProcesses(main,[{data,isModel:true,childNodes:[]}]);
+  const receipt=await run('cancel_process',{process_id:data.id,node_id:'calc'});
+  assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
+  assert.equal(receipt.effect_possible,false);
+  assert.equal(receipt.output.outcome,'completed');
+});
+
+for (const wait_ms of [0,undefined]) {
+  test('SCN-42 releases a long native launch for exact cancellation with '+(wait_ms??'default')+' wait',async()=>{
+    const {run,addNode,calls,runtime,main}=fixture({poll:()=>5_000});
+    const node=addNode('calc','calcdata');
+    const data={id:'9.1',ModelNode:node.data,Status:1,CanCancelProcess:true};
+    let finishLaunch;
+    data.Process={
+      GetState:()=>({Number:data.id,Status:data.Status}),
+      Cancel:()=>{
+        calls.push(['cancel',data.id]);
+        data.Status=4;
+        node.FRunning=false;
+        finishLaunch();
+      },
+    };
+    installProcesses(main,[{data,isModel:true,childNodes:[]}]);
+    node.data.Activate=()=>{
+      calls.push(['activate','calc']);
+      node.FRunning=true;
+      return new Promise(resolve=>{finishLaunch=resolve;});
+    };
+
+    const started=await run('activate_node',{node_id:'calc',...(wait_ms===undefined?{}:{wait_ms})});
+    assert.equal(started.status,'SUCCEEDED',JSON.stringify(started));
+    assert.equal(started.output.result,'running');
+    assert.equal(started.output.process_id,'9.1');
+    assert.deepEqual(started.output.nodes,[{node_id:'calc',status:2,running:true}]);
+    assert.equal(started.cleanup_complete,true);
+    assert.equal(runtime.hasUnsettledWork(),false);
+    const stopped=await run('cancel_process',{process_id:started.output.process_id,node_id:'calc'});
+    assert.equal(stopped.output.outcome,'canceled',JSON.stringify(stopped));
+    assert.deepEqual(calls,[['activate','calc'],['cancel','9.1']]);
+  });
+}
+
 test('SCN-43 cancels only the exact running node process and verifies native cancellation',async()=>{
   const {run,addNode,calls,main}=fixture();
   const target=addNode('target','javascript','Duplicate'),other=addNode('other','javascript','Duplicate');
@@ -241,14 +364,7 @@ test('SCN-43 cancels only the exact running node process and verifies native can
   group.childNodes=[chosen,sibling];
   const groupCancel=group.data.Process.Cancel;
   group.data.Process.Cancel=async()=>{await groupCancel();other.FRunning=false;sibling.data.Status=4;};
-  const root={childNodes:[group]};
-  const store={getRoot:()=>root};
-  const progress={FTreeStore:store,FShowCompletedProcesses:false,
-    Items:{trpProgress:{getStore:()=>store},mniCancelAllProcesses:{handler:()=>calls.push(['cancel all'])}},
-    DoActionStop:record=>record.data.Process.Cancel()};
-  const panel={isVisible:()=>true};
-  panel.Controller={View:panel,FProgressForm:progress};
-  main.FConsolePanel=panel;
+  const progress=installProcesses(main,[group]);
   const mismatch=await run('cancel_process',{operation_id:'mismatch',node_id:'other',process_id:'7.1'});
   assert.equal(mismatch.status,'NOT_APPLIED',JSON.stringify(mismatch));
   assert.deepEqual(calls,[]);
@@ -268,7 +384,8 @@ test('SCN-43 cancels only the exact running node process and verifies native can
 
 test('SCN-43 reads the full server error without a filter change or opening a MessageBox',async()=>{
   for (const checked of [false,true]){
-    const {run,addNode,calls,main}=fixture();
+    const {run,addNode,calls,main,browser}=fixture({origin:checked?'https://studio.example':'http://studio.example'});
+    if (!checked) browser.crypto={};
     const node=addNode('js','javascript','JavaScript',3);
     const message='Error: bad input',stack='at <main>\n'+'\u0000😀'.repeat(1200)+'\n at module';
     const progress={FShowCompletedProcesses:checked};
@@ -297,10 +414,69 @@ test('SCN-43 reads the full server error without a filter change or opening a Me
   }
 });
 
+for (const mode of ['activate_node','deactivate_node','cancel_process']) {
+  test('inspect and recover verify an ambiguous '+mode+' without repeating the mutation',async()=>{
+    const {run,runtime,addNode,calls,main}=fixture();
+    const node=addNode('calc','calcdata','Calculator',mode==='deactivate_node'?4:2);
+    const params={operation_id:'original',node_id:'calc'};
+    let status=await node.data.Status,failRead=false;
+    Object.defineProperty(node.data,'Status',{get(){
+      if (failRead) {failRead=false;throw Error('Temporary native status failure');}
+      return status;
+    }});
+    node.data.Activate=()=>{calls.push(mode);status=4;failRead=true;};
+    node.data.Deactivate=()=>{calls.push(mode);status=2;failRead=true;};
+    if (mode==='cancel_process'){
+      node.FRunning=true;
+      const data={id:'8.1',Status:1,ModelNode:node.data,CanCancelProcess:true};
+      data.Process={
+        GetState:()=>({Number:data.id,Status:data.Status}),
+        Cancel:()=>{calls.push(mode);data.Status=4;node.FRunning=false;failRead=true;},
+      };
+      installProcesses(main,[{data,isModel:true,childNodes:[]}]);
+      params.process_id=data.id;
+    }
+
+    const original=await run(mode,params);
+    assert.equal(original.status,'AMBIGUOUS',JSON.stringify(original));
+    const inspection=await runtime.inspect({operationId:'original'});
+    assert.equal(inspection.output.state,'pending');
+    assert.deepEqual(inspection.output.recovery_options,['accept_observed_state']);
+    await assert.rejects(run('read_error',{node_id:'calc'}),/pending Dock operation/);
+
+    const observed=await runtime.observe({scope:'all'});
+    const proof=await runtime.recover('original',{strategy:'accept_observed_state',
+      recoveryOperationId:'recovery',observationId:observed.output.observation_id});
+    assert.equal(proof.status,'SUCCEEDED',JSON.stringify(proof));
+    assert.deepEqual(proof.output.nodes,[{node_id:'calc',status}]);
+    if (mode==='cancel_process') assert.equal(proof.output.outcome,'canceled');
+    const {recovery_operation_id,...originalProof}=proof;
+    assert.deepEqual(await run(mode,params),originalProof);
+    assert.deepEqual(calls,[mode]);
+    assert.equal(runtime.hasUnsettledWork(),false);
+  });
+}
+
+test('recovery releases an expired deactivation with the observed state when its postcondition is unproven',async()=>{
+  const {run,runtime,addNode,calls}=fixture({poll:()=>3_000});
+  const node=addNode('calc','calcdata','Calculator',4);
+  node.data.Deactivate=()=>{calls.push('deactivate');throw Error('Native command interrupted');};
+  const receipt=await run('deactivate_node',{operation_id:'original',node_id:'calc'});
+  assert.equal(receipt.status,'AMBIGUOUS');
+  assert.equal((await runtime.inspect({operationId:'original'})).output.state,'pending');
+  const observed=await runtime.observe({scope:'all'});
+  const proof=await runtime.recover('original',{strategy:'accept_observed_state',
+    recoveryOperationId:'recovery',observationId:observed.output.observation_id});
+  assert.equal(proof.output.result,'observed');
+  assert.deepEqual(proof.output.nodes,[{node_id:'calc',status:4}]);
+  assert.deepEqual(calls,['deactivate']);
+  assert.equal(runtime.hasUnsettledWork(),false);
+});
+
 test('an uncertain reply is retained and cannot start another execution',async()=>{
   const {run,runtime,addNode,calls}=fixture({loseReply:true});
   addNode('js','javascript');
-  const args={operation_id:'original',node_id:'js'};
+  const args={operation_id:'original',node_id:'js',confirm_external_effects:true};
   const original=await run('activate_node',args);
   assert.equal(original.status,'AMBIGUOUS',JSON.stringify(original));
   assert.deepEqual(await run('activate_node',args),original);

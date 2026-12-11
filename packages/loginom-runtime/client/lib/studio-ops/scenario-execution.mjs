@@ -4,13 +4,17 @@ const modes = ['activate_node','activate_from','activate_all','deactivate_node',
   'cancel_process','read_error'];
 const mode = {type:'string', enum:modes};
 const processId = {type:'string', maxLength:128, pattern:'^[1-9][0-9]*(?:[.][1-9][0-9]*)*$'};
-const errorRef = {type:'string', pattern:'^[0-9a-f]{64}$'};
+const errorRef = {type:'string', pattern:'^[0-9a-f]{16}$'};
+const waitMs = {type:'integer',minimum:0,maximum:85_000};
 const offset = {type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER};
 const shape = (properties,required=Object.keys(properties)) => ({type:'object',additionalProperties:false,properties,required});
 const output = shape({...identity,mode,node_id:id,
-  result:{type:'string',enum:['completed','failed','unchanged','cancelled','error_read']},
-  nodes:{type:'array',maxItems:200,items:shape({node_id:id,status:{type:'integer',minimum:0,maximum:4}})},
-  process_id:processId,process_status:{type:'integer',enum:[4]},
+  result:{type:'string',enum:['completed','failed','unchanged','cancelled','error_read','running','observed']},
+  nodes:{type:'array',maxItems:200,items:shape({node_id:id,status:{type:'integer',minimum:0,maximum:4},running:{type:'boolean'}},
+    ['node_id','status'])},
+  process_node_id:id,
+  process_id:processId,process_status:{type:'integer',enum:[3,4,5,6,7]},
+  outcome:{type:'string',enum:['canceled','completed','failed']},
   exception_class:{type:'string',maxLength:200},diagnostic:{type:'string',maxLength:2600},
   next_error_offset:offset,error_ref:errorRef,
 },['document_id','workflow_id','mode','result','nodes']);
@@ -20,7 +24,7 @@ export const scenarioExecutionOp = {
     name:'dock_scenario_execution',
     description:'Run or deactivate existing scenario nodes and inspect or cancel an exact process in Studio. Use prepared document and workflow IDs and the observed node ID. Confirm external effects only after explicit user approval. Inspect the original operation_id if the outcome is uncertain.',
     inputSchema:shape({operation_id:id,...identity,mode,node_id:id,process_id:processId,confirm_external_effects:{type:'boolean'},
-      error_offset:offset,error_ref:errorRef},
+      wait_ms:waitMs,error_offset:offset,error_ref:errorRef},
       ['operation_id','document_id','workflow_id','mode']),
     annotations:{readOnlyHint:false, destructiveHint:true, idempotentHint:true, openWorldHint:true},
   },
@@ -36,8 +40,8 @@ export const scenarioExecutionOp = {
       throw Error('The active workflow must match dock_prepare and be writable for execution changes');
     if (request.mode!=='cancel_process' && Boolean(request.node_id)===request.mode.endsWith('_all'))
       throw Error('Supply an observed node_id only for a node mode');
-    if (request.confirm_external_effects!==undefined && !request.mode.startsWith('activate_'))
-      throw Error('External-effect confirmation is only valid for activation');
+    if ((request.confirm_external_effects!==undefined || request.wait_ms!==undefined) && !request.mode.startsWith('activate_'))
+      throw Error('External-effect confirmation and wait_ms are only valid for activation');
     if (Boolean(request.process_id)!==(request.mode==='cancel_process'))
       throw Error('Supply the exact node process number only for cancel_process');
     if (Boolean(request.error_offset)!==Boolean(request.error_ref)
@@ -46,24 +50,32 @@ export const scenarioExecutionOp = {
     const {operation_id,...parameters}=request;
     const {origin,pathname}=new URL(loginomUrl);
     const checkpoint={sourceOperation:prepared.operation_id,sessionId:metadata.sessionId,
-      account:state.loginom_account,origin,pathname,build:state.target.loginom_build,workflow:state.workflow_ref,
+      account:state.loginom_account,origin,pathname,build:state.target.loginom_build,workflowRef:state.workflow_ref,
       packagePath:state.package_ref?.path??null};
     return {parameters,checkpoint,browserTask:{...checkpoint,parameters}};
   },
   browserCode:task=>`page.evaluate(${executeScenario.toString()},${JSON.stringify(task)})`,
+  verifyCode:task=>`async page=>page.evaluate(({operationId,deadline})=>{
+    const receipt=globalThis.__loginomDockPreparationV1?.scenarioExecutionReceipt;
+    return receipt?.operationId===operationId ? receipt.verify(deadline) : null;
+  },${JSON.stringify({operationId:task.operationId,deadline:task.deadline})})`,
   validateReceipt(operation,outcome) {
-    if (outcome.status==='SUCCEEDED' && ['document_id','workflow_id','mode','node_id','process_id'].some(key=>
-      outcome.output[key]!==operation.parameters[key]))
-      throw Error('The verified execution differs from the admitted request');
+    if (outcome.status==='SUCCEEDED'){
+      const {output}=outcome;
+      const keys=['document_id','workflow_id','mode','node_id'];
+      if (output.result!=='running' || operation.parameters.mode==='cancel_process') keys.push('process_id');
+      if (keys.some(key=>output[key]!==operation.parameters[key]))
+        throw Error('The verified execution differs from the admitted request');
+    }
   },
   uncertainCode:'SCENARIO_EXECUTION_UNCONFIRMED',
-  inspectInstruction:'Read the active scenario and Processes and inspect the original operation before acting again.',
+  inspectInstruction:'Inspect the original operation, observe the same scenario, and recover with accept_observed_state when offered.',
 };
 
 async function executeScenario(task) {
-  const {document_id,workflow_id,mode,node_id,process_id,confirm_external_effects,error_offset=0,error_ref}=task.parameters;
+  const {document_id,workflow_id,mode,node_id,process_id,confirm_external_effects,wait_ms=85_000,error_offset=0,error_ref}=task.parameters;
   const ids={document_id,workflow_id,mode,...(node_id?{node_id}:{}),...(process_id?{process_id}:{})};
-  let effect=false,refusal;
+  let effect=false,refusal,deadline=task.deadline;
   const result=(status,output={},error=null)=>({
     status,action_key:'scenario.execution',action_revision:'1',operation_id:task.operationId,
     phase:status==='SUCCEEDED'?'verified':effect?'unverified':'preconditions',
@@ -84,8 +96,8 @@ async function executeScenario(task) {
   const card=main?.Items?.Workspace?.getActiveTab(),model=card?.Controller?.FController;
   const diagram=model?.FDiagram,workflow=model?.FWorkFlow;
   const assertContext=()=>{
-    const tabs=exact(task.workflow.tab_tid),canvases=exact(task.workflow.prefix+';ModelForm;cmpDiagram');
-    const crumbs=[...document.querySelectorAll('[data-tid^='+JSON.stringify(task.workflow.prefix+';cnrNaviMode;b.s_')+']')];
+    const tabs=exact(task.workflowRef.tab_tid),canvases=exact(task.workflowRef.prefix+';ModelForm;cmpDiagram');
+    const crumbs=[...document.querySelectorAll('[data-tid^='+JSON.stringify(task.workflowRef.prefix+';cnrNaviMode;b.s_')+']')];
     let tree=card?.Controller?.Node?.data?.node,packageNode,workflowNode;
     for(let depth=0;tree && depth<32;tree=tree.ParentNode,depth++){
       if (!workflowNode && tree instanceof app.WorkFlowTreeNode) workflowNode=tree;
@@ -93,7 +105,7 @@ async function executeScenario(task) {
     }
     const file=packageNode?.PackageFileName;
     const packagePath=typeof file==='string' && file?'/'+file.replaceAll('\\','/').replace(/^\/+/, ''):null;
-    need(Date.now()<task.deadline && location.origin===task.origin && location.pathname===task.pathname
+    need(Date.now()<deadline && location.origin===task.origin && location.pathname===task.pathname
       && globalThis.bg?.app===app && app?.Version===task.build && globalThis.__loginomDockPreparationV1===prep
       && prep?.document===document && prep.id===document_id && prep.receipts.get(task.sourceOperation)===receipt
       && !prep.stepActivation && !prep.connectionGuard?.get(task.sessionId)?.pending
@@ -109,8 +121,8 @@ async function executeScenario(task) {
       && packagePath===task.packagePath
       && tabs.length===1 && tabs[0]===receipt.tab && tabs[0].isConnected && tabs[0].classList.contains('x-tab-active')
       && canvases.length===1 && canvases[0]===diagram.FmxGraph.container && visible(canvases[0])
-      && crumbs.length===task.workflow.navigation_path.length && crumbs.every((e,i)=>
-        e.getAttribute('data-tid')===task.workflow.navigation_path[i].tid && e.textContent.trim()===task.workflow.navigation_path[i].label),
+      && crumbs.length===task.workflowRef.navigation_path.length && crumbs.every((e,i)=>
+        e.getAttribute('data-tid')===task.workflowRef.navigation_path[i].tid && e.textContent.trim()===task.workflowRef.navigation_path[i].label),
     'The original writable Studio diagram is unavailable');
   };
   const items=async (promise,limit)=>{
@@ -144,12 +156,14 @@ async function executeScenario(task) {
     return app.IconsRegistry?.GetVendorInfoIconCls({Guid:key},true);
   };
   const vendorKind=type=>String(type??'').toLowerCase().replace(/^bg-vendor-icon-/,'');
-  const riskyVendor=/^(?:exports[.]|integration[.]rest|.*(?:export|publish|dbwrite|writedb)|restclient(?!connection$)|sqlscript$|wsdlclient$|execcmd$|execnode$|loop$|referencenode$)/;
+  const localVendors=new Set(['calcdata','calcvariables','modelvariables','datatovariables','variablestodata',
+    'groupdata','filterdata','sorting','uniondata','coluniondata','reformcolumns','joindata','neuralnet']);
   const readStatuses=async entries=>{
     const statuses=await Promise.all(entries.map(async e=>({node_id:e.id,status:await e.data.Status})));
     need(statuses.every(e=>Number.isInteger(e.status) && e.status>=0 && e.status<=4),'A server node status is unavailable');
     return statuses;
   };
+  const processNumber=value=>String(value).length<=128 && /^[1-9][0-9]*(?:[.][1-9][0-9]*)*$/.test(String(value));
   const paused=()=>new Promise(resolve=>setTimeout(resolve,100));
   try {
     assertContext();
@@ -167,26 +181,82 @@ async function executeScenario(task) {
       need(current?.length===entries.length && entries.every((e,i)=>e.view===current[i] && e.data===e.view.data
         && e.id===e.view.FGuid && e.kind===vendorKind(e.view.FIconCls)), 'The scenario node inventory changed');
     };
+    let observe,completed,native;
+    // The caller can only reconcile the latest admitted execution in this prepared document.
+    const finish=output=>completed=result('SUCCEEDED',output);
+    prep.scenarioExecutionReceipt={operationId:task.operationId,verify:async verificationDeadline=>{
+      deadline=verificationDeadline;
+      assertGraph();
+      return completed??await observe?.(true);
+    }};
+    const bounded=async read=>{
+      const remaining=deadline-Date.now();
+      need(remaining>0,'The scenario observation deadline elapsed');
+      let timer;
+      try {
+        return await Promise.race([read(),new Promise((_,reject)=>{
+          timer=setTimeout(()=>reject(Error('The scenario observation deadline elapsed')),remaining);
+        })]);
+      } finally {clearTimeout(timer);}
+    };
+    const start=call=>{
+      effect=true;
+      const attempt={settled:false,failed:false,error:null};
+      native=attempt;
+      attempt.done=(async()=>{
+        try {await call();}
+        catch (error) {attempt.failed=true;attempt.error=error;}
+        finally {attempt.settled=true;}
+      })();
+    };
+    const awaitNative=async ()=>{
+      await bounded(()=>native.done);
+      if (native.failed) throw native.error;
+    };
     const idle=list=>list.every(e=>!e.view || e.view.FRunning===false);
     const assertDispatch=list=>{
       assertGraph();
       assertUnblocked();
       need(idle(list),'A node in the requested execution graph is already running');
     };
-    const settle=async (list,check,guard=assertGraph,extra={})=>{
-      let previous;
-      for(;;){
-        const nodes=await readStatuses(list);
-        await guard();
-        const verdict=idle(list)?await check(nodes):null;
-        const key=verdict && JSON.stringify(nodes);
-        if (key && key===previous) {
-          assertGraph();
-          return result('SUCCEEDED',{...ids,result:verdict,nodes,...extra});
-        }
-        previous=key;
-        await paused();
+    const runningStatus=status=>status===1 || status===2;
+    const processRows=root=>{
+      if (!Array.isArray(root?.childNodes)) return null;
+      const rows=[...root.childNodes];
+      for (const row of rows){
+        if (rows.length>2000 || !row?.isModel || !Array.isArray(row.childNodes)) return null;
+        rows.push(...row.childNodes);
       }
+      return rows;
+    };
+    const sameNode=(row,entry)=>{
+      const remote=row.data?.ModelNode;
+      return remote && (remote===entry.data || bg.ObjectEqualsCached?.(remote,entry.data)===true);
+    };
+    const watch=(list,check,guard=assertGraph,observeRunning)=>{
+      observe=async recovering=>{
+        let previous;
+        for(;;){
+          const sample=await bounded(async()=>{
+            assertGraph();
+            const nodes=await readStatuses(list);
+            await guard(recovering);
+            const running=await observeRunning?.(recovering);
+            const verdict=running??await check(nodes,recovering);
+            assertGraph();
+            return {nodes,verdict};
+          });
+          const {nodes,verdict}=sample;
+          const key=verdict && JSON.stringify(sample);
+          if (key && (verdict.result==='running' || key===previous)){
+            const {runningIds,...output}=verdict;
+            return finish({...ids,nodes:runningIds?nodes.map(node=>
+              runningIds.includes(node.node_id)?{...node,running:true}:node):nodes,...output});
+          }
+          previous=key;
+          await paused();
+        }
+      };
     };
     const timing=bg.TBGNodeActivateMode?.namSynchronous,data=target?.data;
     if (mode==='read_error'){
@@ -213,15 +283,16 @@ async function executeScenario(task) {
       let continuation={};
       if (error_ref || end<whole.length){
         const bytes=new TextEncoder().encode(JSON.stringify([String(time.value??time.$),exceptionClass,whole]));
-        const digest=await crypto.subtle.digest('SHA-256',bytes);
-        const ref=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+        let hash=0xcbf29ce484222325n;
+        for (const byte of bytes) hash=BigInt.asUintN(64,(hash^BigInt(byte))*0x100000001b3n);
+        const ref=hash.toString(16).padStart(16,'0');
         need(!error_ref || ref===error_ref,'The error changed between pages. Read it again from the beginning.');
         if (end<whole.length) continuation={next_error_offset:end,error_ref:ref};
       }
       need(await data.Status===3,'The node changed during the error read');
       assertGraph();
       need(idle([target]),'The node started running during the error read');
-      return result('SUCCEEDED',{...ids,result:'error_read',nodes:errorNodes,exception_class:exceptionClass.slice(0,200),
+      return finish({...ids,result:'error_read',nodes:errorNodes,exception_class:exceptionClass.slice(0,200),
         diagnostic:whole.slice(error_offset,end),...continuation});
     }
 
@@ -234,20 +305,15 @@ async function executeScenario(task) {
           && consoleForm.FProgressForm===progress && progress?.Items?.trpProgress?.getStore?.()===store
           && progress.FTreeStore===store && !store?.isLoading?.() && store?.getRoot?.()===root && Array.isArray(root?.childNodes),
         'Open the Processes panel and expand the exact running node process');
-        const list=[...root.childNodes],matches=[];
-        for (const row of list){
-          need(list.length<=2000 && row?.isModel && Array.isArray(row.childNodes),'The Process tree inventory is unavailable');
-          if (String(row.data?.id)===process_id) matches.push(row);
-          list.push(...row.childNodes);
-        }
+        const rows=processRows(root);
+        need(rows,'The Process tree inventory is unavailable');
+        const matches=rows.filter(row=>String(row.data?.id)===process_id);
         need(matches.length===1,'The process number did not identify one loaded row');
         return matches[0];
       };
       const record=findProcess(),recordData=record.data,process=recordData.Process;
-      const runningStatus=status=>status===1 || status===2;
       const ownerOf=row=>{
-        const remote=row.data.ModelNode;
-        const owners=entries.filter(e=>remote===e.data || bg.ObjectEqualsCached?.(remote,e.data)===true);
+        const owners=entries.filter(e=>sameNode(row,e));
         need(owners.length===1,'The process tree includes a node outside this scenario');
         return owners[0];
       };
@@ -275,19 +341,39 @@ async function executeScenario(task) {
       };
       const touched=cancellableTargets();
       need(typeof process?.GetState==='function' && typeof progress.DoActionStop==='function','Native process cancellation is unavailable');
-      const before=await process.GetState();
-      need(String(before?.Number)===process_id && runningStatus(before.Status),'The native process stopped or changed');
-      const fresh=cancellableTargets();
-      need(fresh.length===touched.length && fresh.every((e,i)=>e===touched[i]),'The active node processes changed');
-      assertUnblocked();
-      effect=true;
-      // This is the shared handler for mniCancel and the stop icon on one process row.
-      await progress.DoActionStop(record);
-      return await settle(touched,async nodes=>{
-        const state=await process.GetState();
+      const terminal=(state,nodes)=>{
         need(String(state?.Number)===process_id,'The native process changed');
-        return state.Status===4 && nodes.every(e=>e.status===2)?'cancelled':null;
-      },assertGraph,{process_status:4});
+        const status=state.Status;
+        const outcome=status===4 || status===6?'canceled':
+          status===5 || status===7 || (status===3 && nodes.some(e=>e.status===3))?'failed':
+          status===3?'completed':null;
+        return outcome && {result:outcome==='canceled'?'cancelled':outcome,outcome,process_status:status};
+      };
+      const before=await process.GetState();
+      need(String(before?.Number)===process_id,'The native process changed');
+      watch(touched,async (nodes,recovering)=>{
+        const state=await process.GetState();
+        const verdict=terminal(state,nodes);
+        if (verdict && idle(touched)) return verdict;
+        if (recovering && native?.settled && runningStatus(state.Status) && !idle(touched))
+          return {result:'running',runningIds:touched.filter(e=>e.view.FRunning===true).map(e=>e.id)};
+        return null;
+      });
+      if (runningStatus(before.Status)){
+        try {
+          const fresh=cancellableTargets();
+          need(fresh.length===touched.length && fresh.every((e,i)=>e===touched[i]),'The active node processes changed');
+        } catch (error) {
+          if (!terminal(await bounded(()=>process.GetState()),[])) throw error;
+          return await observe(false);
+        }
+        assertUnblocked();
+        // Keep reading the exact native process if it finishes while the handler runs.
+        start(()=>progress.DoActionStop(record));
+      } else {
+        need(terminal(before,[]),'The native process stopped or changed');
+      }
+      return await observe(false);
     }
 
     if (mode==='deactivate_subnodes'){
@@ -299,16 +385,29 @@ async function executeScenario(task) {
       const outer=JSON.stringify(await readStatuses(entries));
       need(typeof connections?.DeactivateAllAsync==='function' && typeof flow?.DeactivateAllAsync==='function',
         'The submodel deactivation command is unavailable');
-      assertDispatch(entries);
-      effect=true;
-      // The subnode menu scopes both commands to this submodel.
-      await connections.DeactivateAllAsync();
-      assertDispatch(entries);
-      await flow.DeactivateAllAsync();
-      return await settle(inner,nodes=>nodes.every(e=>!active.has(e.node_id) || e.status===2)?'completed':null,async ()=>{
+      watch(inner,async (nodes,recovering)=>{
+        if (!native?.settled || !idle(entries)) return null;
+        const outerUnchanged=JSON.stringify(await readStatuses(entries))===outer;
+        if (outerUnchanged && workflowIssued && nodes.every(e=>!active.has(e.node_id) || e.status===2))
+          return {result:'completed'};
+        return recovering?{result:'observed'}:null;
+      },async recovering=>{
         assertGraph();
-        need(JSON.stringify(await readStatuses(entries))===outer,'The outer scenario changed during subnode deactivation');
+        if (recovering){
+          const current=await inventory(await (await children(data)).WorkFlow);
+          need(JSON.stringify(await Promise.all(current.all.map(guid)))===JSON.stringify(inner.map(e=>e.id)),
+            'The original subnode inventory changed');
+        }
       });
+      let workflowIssued=false;
+      assertDispatch(entries);
+      // The subnode menu scopes both commands to this submodel.
+      start(()=>connections.DeactivateAllAsync());
+      await awaitNative();
+      assertDispatch(entries);
+      workflowIssued=true;
+      start(()=>flow.DeactivateAllAsync());
+      return await observe(false);
     }
 
     const readGraph=async()=>{
@@ -337,6 +436,7 @@ async function executeScenario(task) {
       need(JSON.stringify(await readGraph())===JSON.stringify(graph),'The server execution graph changed before dispatch');
       assertGraph();
     };
+    const verifyGraph=recovering=>recovering?assertUnchanged():assertGraph();
     if (mode==='deactivate_node' || mode==='deactivate_all'){
       const all=mode==='deactivate_all',affected=all?entries:[...walk([node_id],false)].map(key=>byId.get(key));
       const ancestors=all?[]:[...walk([node_id],true)].filter(key=>key!==node_id).map(key=>byId.get(key));
@@ -345,23 +445,24 @@ async function executeScenario(task) {
       const prior=new Map(before.map(e=>[e.node_id,e.status]));
       assertDispatch(observed);
       if (all ? before.every(e=>e.status!==4) : prior.get(node_id)!==4)
-        return result('SUCCEEDED',{...ids,result:'unchanged',nodes:before});
+        return finish({...ids,result:'unchanged',nodes:before});
       need(all ? typeof workflow.DeactivateAllAsync==='function' :
         Number.isInteger(timing) && typeof data.Deactivate==='function' && await data.Locked===false,
       'The native deactivation command is unavailable');
       await assertUnchanged();
       need(JSON.stringify(await readStatuses(observed))===JSON.stringify(before),'The server activation states changed before dispatch');
       assertDispatch(observed);
-      effect=true;
-      // The canvas command targets FWorkFlow only, keeping module connections intact.
-      if (all) await workflow.DeactivateAllAsync();
-      else await data.Deactivate(timing);
       const mustDeactivate=all?before.filter(e=>e.status===4).map(e=>e.node_id):[node_id];
-      return await settle(observed,nodes=>{
+      watch(observed,(nodes,recovering)=>{
+        if (!idle(observed) || (!recovering && !native?.settled)) return null;
         const state=new Map(nodes.map(e=>[e.node_id,e.status]));
-        need(ancestors.every(e=>state.get(e.id)===prior.get(e.id)),'An ancestor changed during deactivation');
-        return mustDeactivate.every(key=>state.get(key)===2)?'completed':null;
-      });
+        if (ancestors.every(e=>state.get(e.id)===prior.get(e.id)) && mustDeactivate.every(key=>state.get(key)===2))
+          return {result:'completed'};
+        return recovering && native?.settled?{result:'observed'}:null;
+      },verifyGraph);
+      // The canvas command targets FWorkFlow only, keeping module connections intact.
+      start(()=>all?workflow.DeactivateAllAsync():data.Deactivate(timing));
+      return await observe(false);
     }
     const goals=mode==='activate_all'?graph.regularIds:mode==='activate_from'?[...walk([node_id],false)]:[node_id];
     const affected=mode==='activate_all'?entries:[...walk(goals,true)].map(key=>byId.get(key));
@@ -373,14 +474,15 @@ async function executeScenario(task) {
     assertDispatch(affected);
     if (target) need(prior.get(node_id)>=2,'The selected node cannot be activated');
     if (!candidates.length || (mode==='activate_node' && prior.get(node_id)===4))
-      return result('SUCCEEDED',{...ids,result:'unchanged',nodes:before});
+      return finish({...ids,result:'unchanged',nodes:before});
 
     const riskPlan=async ()=>{
       const risky=new Map(),manifest=[];
       let remaining=200-entries.length;
       const scan=async ({data,id,kind,view},depth,regular)=>{
-        manifest.push([depth,id,kind]);
-        if (kind==='modelgeneric'){
+        const derived=await (await data.VendorMetadata)?.IsDerivedVendor;
+        manifest.push([depth,id,kind,derived]);
+        if (kind==='modelgeneric' && !derived){
           need(depth<16,'The submodel graph exceeds the supported depth');
           const unit=await children(data);
           const {all,regular}=await inventory(await unit.WorkFlow);
@@ -388,7 +490,7 @@ async function executeScenario(task) {
           need(remaining>=0,'The combined node inventory exceeds 200 nodes');
           for (const child of all) await scan({data:child,id:await guid(child),kind:vendorKind(await nativeIcon(child))},
             depth+1,regular.includes(child));
-        } else if (riskyVendor.test(kind) || (regular && (!kind || kind==='nullvendor'))){
+        } else if (derived || !(localVendors.has(kind) || (!regular && kind==='nullvendor'))){
           const global=depth?await data.GlobalNodeID:null;
           const key=global && /^[A-Za-z0-9_.:-]{1,64}$/.test(String(global))?String(global):id;
           const label=risky.size<6?view?.FLabel?.FRawValue??await data.DisplayName:null;
@@ -412,43 +514,63 @@ async function executeScenario(task) {
       && (!reactivating || typeof data.DeactivateNode==='function'),'Native Studio execution is unavailable');
     if (data) need(await data.Locked===false,'The selected node cannot be activated');
     const verifyRiskPlan=async ()=>{
-      if (manifest.some(([depth])=>depth>0) || candidates.some(e=>e.kind==='modelgeneric')){
-        const fresh=await riskPlan();
-        need(JSON.stringify(fresh.manifest)===JSON.stringify(manifest)
-          && JSON.stringify([...fresh.risky.keys()])===JSON.stringify([...risky.keys()]),
-        'The nested execution graph changed before launch');
-      }
+      const fresh=await riskPlan();
+      need(JSON.stringify(fresh.manifest)===JSON.stringify(manifest)
+        && JSON.stringify([...fresh.risky.keys()])===JSON.stringify([...risky.keys()]),
+      'The execution components changed before launch');
     };
     await assertUnchanged();
     await verifyRiskPlan();
     need(JSON.stringify(await readStatuses(affected))===JSON.stringify(before),'The server activation states changed before launch');
     assertDispatch(affected);
-    effect=true;
+    let activationIssued=false,waitUntil;
+    const observeRunning=recovering=>{
+      if (!activationIssued || (!recovering && Date.now()<waitUntil)) return null;
+      const running=affected.filter(e=>e.view.FRunning===true);
+      if (!running.length) return null;
+      const progress=main.FConsolePanel?.Controller?.FProgressForm;
+      const store=progress?.FTreeStore;
+      const rows=store?.isLoading?.()?[]:processRows(store?.getRoot?.())??[];
+      const matches=rows.filter(row=>runningStatus(row.data?.Status) && row.data.CanCancelProcess===true &&
+        processNumber(row.data.id) && running.some(e=>sameNode(row,e)));
+      const row=matches.length===1 && rows.filter(row=>String(row.data?.id)===String(matches[0].data.id)).length===1
+        ? matches[0]:null;
+      const owners=row?running.filter(e=>sameNode(row,e)):[];
+      return {result:'running',runningIds:running.map(e=>e.id),...(owners.length===1?
+        {process_id:String(row.data.id),process_node_id:owners[0].id}:{})};
+    };
+    watch(affected,(nodes,recovering)=>{
+      if (!native?.settled || !idle(affected)) return null;
+      if (activationIssued){
+        const failed=nodes.some(e=>e.status===3 && (restarts.has(e.node_id) ||
+          (native.failed?prior.get(e.node_id)!==3:prior.get(e.node_id)!==4)));
+        const complete=nodes.every(e=>!goals.includes(e.node_id) || e.status===4 || (mode==='activate_all' && e.status<2));
+        if (failed) return {result:'failed'};
+        if (complete && !native.failed) return {result:'completed'};
+      }
+      return recovering?{result:'observed'}:null;
+    },verifyGraph,observeRunning);
     if (reactivating){
-      await data.DeactivateNode(timing);
-      await assertUnchanged();
-      await verifyRiskPlan();
-      const current=await readStatuses(affected);
-      need(current.every(e=>restarts.has(e.node_id) || e.status===prior.get(e.node_id)) &&
-        current.find(e=>e.node_id===node_id)?.status===2,'The branch did not settle with its dependencies unchanged');
+      start(()=>data.DeactivateNode(timing));
+      await awaitNative();
+      await bounded(async()=>{
+        await assertUnchanged();
+        await verifyRiskPlan();
+        const current=await readStatuses(affected);
+        need(current.every(e=>restarts.has(e.node_id) || e.status===prior.get(e.node_id)) &&
+          current.find(e=>e.node_id===node_id)?.status===2,'The branch did not settle with its dependencies unchanged');
+      });
       assertDispatch(affected);
     }
-    let launchError=false;
-    try {
-      if (mode==='activate_from') await command.call(workflow,data,execute,timing);
-      else await command.call(target?data:workflow,execute,timing);
-    } catch {launchError=true;}
-    return await settle(affected,nodes=>{
-      const failed=nodes.some(e=>e.status===3 && (restarts.has(e.node_id) ||
-        (launchError?prior.get(e.node_id)!==3:prior.get(e.node_id)!==4)));
-      const complete=nodes.every(e=>!goals.includes(e.node_id) || e.status===4 || (mode==='activate_all' && e.status<2));
-      if (launchError && !failed) return null;
-      return failed?'failed':complete?'completed':null;
-    });
+    activationIssued=true;
+    waitUntil=Math.min(deadline-1000,Date.now()+wait_ms);
+    // A native synchronous-mode command can outlive the Dock wait window.
+    start(()=>mode==='activate_from'?command.call(workflow,data,execute,timing):command.call(target?data:workflow,execute,timing));
+    return await observe(false);
   } catch {
     return result(effect?'AMBIGUOUS':'NOT_APPLIED',{}, {
       code:effect?'SCENARIO_EXECUTION_UNCONFIRMED':'SCENARIO_EXECUTION_PREFLIGHT',
-      message:effect?'Inspect the original scenario and Processes before any further execution.':
+      message:effect?'Inspect the original operation and observe the scenario before accepting the observed state.':
         refusal??'The original scenario or node preconditions could not be verified.',
     });
   }
