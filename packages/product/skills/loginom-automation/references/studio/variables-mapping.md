@@ -43,9 +43,11 @@ control `default` still use the right-side grid. `link` and `clear_links`
 return `NOT_APPLIED` after closing the wizard. On removal, verify the returned
 `autosync: false`.
 
-Linking uses «Связи». Studio must show the source as free before it can be
-linked to a different output. `link` refuses a source already linked to
-another output. `clear_links` uses «Удалить все связи» (`btnTargetClearLinks`),
+Linking uses «Связи». Use `link` directly to reassign an occupied source or
+target. In one wizard opening, Dock clears the links, restores unrelated
+links and sets the requested link. Dock checks the draft before Done and
+verifies the resulting links and previously unlinked neighboring values
+after reopening. `clear_links` uses «Удалить все связи» (`btnTargetClearLinks`),
 confirms Studio's clear-links prompt if shown, and refuses an unavailable or
 disabled control. After `clear_links`, check `requested_state_reached`.
 Studio can reattach same-name variables when the wizard reopens. In that case the result shows

@@ -429,10 +429,6 @@ test('VAR-19 clears connected sources through the target toolbar, then links to 
   const base = {kind:'mapping',port:'control'};
   const link = {...base,change:'link',name:'ToC',source:'SrcC'};
   const clear = {...base,change:'clear_links'};
-  const occupied = await runBrowser(link,page);
-  assert.equal(occupied.status,'NOT_APPLIED',JSON.stringify(occupied));
-  assert.match(occupied.error.message,/already linked/);
-
   for (const toolbar of ['missing','disabled']) {
     await page.evaluate(value=>{globalThis.testClearButton=value;},toolbar);
     const refused = await runBrowser(clear,page);
@@ -455,6 +451,75 @@ test('VAR-19 clears connected sources through the target toolbar, then links to 
   assert.equal(locked.cleanup_complete,true);
   assert.deepEqual(await page.evaluate(()=>globalThis.testGestures.filter(action=>/clear|drag|apply|done|save/i.test(action))),
     ['clear links','confirm clear','done','drag link','done']);
+});
+
+test('VAR-19 reassigns an automatically restored link in one wizard opening and preserves its neighbors', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t);
+  await page.setViewportSize({width:1280,height:1000});
+  assert.equal((await runBrowser({kind:'control',change:'show'},page)).status,'SUCCEEDED');
+  await page.evaluate(()=>{
+    globalThis.testConnectedSource=true;
+    globalThis.testAutoRelink=true;
+  });
+  const mapping = {kind:'mapping',port:'control'};
+  const cleared = await runBrowser({...mapping,change:'clear_links'},page);
+  assert.equal(cleared.status,'SUCCEEDED',JSON.stringify(cleared));
+  assert.equal(cleared.output.requested_state_reached,false);
+  assert.deepEqual(cleared.output.links,[{name:'SrcC',source:'SrcC'},{name:'Keep',source:'Keep'}]);
+
+  const link = {...mapping,change:'link',name:'ToC',source:'SrcC'};
+  await page.evaluate(()=>{globalThis.testGestures.length=0;});
+  const reassigned = await runBrowser(link,page);
+  assert.equal(reassigned.status,'SUCCEEDED',JSON.stringify(reassigned));
+  assert.deepEqual(reassigned.output.links,[{name:'ToC',source:'SrcC'},{name:'Keep',source:'Keep'}]);
+  assert.equal(reassigned.output.autosync,true);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),[
+    'open','clear links','confirm clear','drag link','drag link','done','open','close wizard',
+  ]);
+  const unchanged = await runBrowser(link,page);
+  assert.equal(unchanged.status,'SUCCEEDED',JSON.stringify(unchanged));
+  assert.equal(unchanged.output.changed,false);
+  const defaultValue = {kind:'control',change:'default',type:'integer'};
+  const locked = await runBrowser({...defaultValue,name:'ToC',value:25},page);
+  assert.equal(locked.status,'NOT_APPLIED',JSON.stringify(locked));
+  assert.equal(locked.cleanup_complete,true);
+  const neighbor = await runBrowser({...defaultValue,name:'Unlinked',value:42},page);
+  assert.equal(neighbor.status,'SUCCEEDED',JSON.stringify(neighbor));
+  assert.equal(neighbor.output.changed,false);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testGestures.filter(action=>/done|save|apply/i.test(action))),['done']);
+});
+
+test('VAR-19 replaces a link on the requested target when the new source is free', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t);
+  await page.setViewportSize({width:1280,height:1000});
+  assert.equal((await runBrowser({kind:'control',change:'show'},page)).status,'SUCCEEDED');
+  await page.evaluate(()=>{
+    globalThis.testConnectedSource=true;
+    globalThis.testExtraSource=true;
+    globalThis.testIgnoreDrop='SrcC';
+  });
+  const link = {kind:'mapping',port:'control',change:'link',name:'SrcC',source:'Keep'};
+  const refused = await runBrowser(link,page);
+  assert.equal(refused.status,'NOT_APPLIED',JSON.stringify(refused));
+  assert.match(refused.error.message,/requested mapping link was not verified/);
+  assert.equal(refused.cleanup_complete,true);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),[
+    'show','open','clear links','confirm clear','close wizard',
+  ]);
+  await page.evaluate(()=>{
+    globalThis.testGestures.length=0;
+    globalThis.testIgnoreDrop=null;
+  });
+  const replaced = await runBrowser(link,page);
+  assert.equal(replaced.status,'SUCCEEDED',JSON.stringify(replaced));
+  assert.deepEqual(replaced.output.links,[{name:'SrcC',source:'Keep'}]);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),[
+    'open','clear links','confirm clear','drag link','done','open','close wizard',
+  ]);
 });
 
 test('VAR-19 cleans up a timed-out editor and its modal mask before managed CLI closes an opened saved package', {
@@ -623,6 +688,7 @@ function nativeVariablesFixture(submodel) {
   const variable = (Name,ID,DisplayValue) => ({ID,Name,DisplayName:Name,DataType:type,DisplayValue,ValueIsNull:false,OriginType:1});
   let stored = submodel?[]:[variable('Threshold',0,10)];
   const src = {isModel:true,data:variable('SrcC',0,20)};
+  const keep = {isModel:true,data:variable('Keep',1,30)};
   let connected = false;
   const make = (parent,tid,text='',tag='div') => {
     const element = document.createElement(tag);
@@ -770,8 +836,10 @@ function nativeVariablesFixture(submodel) {
     if (globalThis.testConnectedSource && !connected) {
       connected = true;
       stored = [{...src.data,ConnectedRecord:src},variable('ToC',1,10)];
+      if (globalThis.testAutoRelink) stored.push({...variable('Keep',2,31),ConnectedRecord:keep},variable('Unlinked',3,42));
     }
-    let linksMode = false, dragged = false, sourceGrid, sourceRow;
+    const sources = globalThis.testAutoRelink || globalThis.testExtraSource?[src,keep]:[src];
+    let linksMode = false, dragged, sourceGrid;
     if (connected) {
       const radio = make(form,formTid+';rbLinks');
       native(radio,{getValue:()=>linksMode});
@@ -782,11 +850,16 @@ function nativeVariablesFixture(submodel) {
       native(make(form,formTid+';btnAutoSyncThroughColumns'),{pressed:true});
       sourceGrid = make(form,formTid+';grdSourceColumns');
       sourceGrid.style.display = 'none';
-      sourceRow = make(sourceGrid,formTid+';source_row','SrcC');
-      make(sourceRow,formTid+';colSourceName_SrcC','SrcC').onpointerdown = ()=>{dragged=true;};
+      const sourceRows = new Map();
+      for (const record of sources) {
+        const name = record.data.Name;
+        const sourceRow = make(sourceGrid,formTid+';source_row_'+name,name);
+        sourceRows.set(record,sourceRow);
+        make(sourceRow,formTid+';colSourceName_'+name,name).onpointerdown = ()=>{dragged=record;};
+      }
       native(sourceGrid,{
-        getStore:()=>({isLoading:()=>false,getCount:()=>1,getData:()=>({items:[src]})}),
-        getView:()=>({getNode:()=>sourceRow,getRecord:()=>src}),
+        getStore:()=>({isLoading:()=>false,getCount:()=>sources.length,getData:()=>({items:sources})}),
+        getView:()=>({getNode:record=>sourceRows.get(record),getRecord:element=>sources.find(record=>sourceRows.get(record)===element)}),
       });
     }
     const grid = make(form,formTid+';grdTargetColumns');
@@ -802,9 +875,11 @@ function nativeVariablesFixture(submodel) {
       rendered.set(rowElement,record);
       rowElement.onclick = ()=>{selected=[record];};
       make(rowElement,formTid+';colDisplayName_'+data.Name,data.Name).onpointerup = ()=>{
-        if (!dragged) return;
-        dragged = false;
-        record.data.ConnectedRecord = src;
+        const source = dragged;
+        dragged = null;
+        if (globalThis.testIgnoreDrop===data.Name) return;
+        if (!source || record.data.ConnectedRecord || [...rendered.values()].some(row=>row.data.ConnectedRecord===source)) return;
+        record.data.ConnectedRecord = source;
         gestures.push('drag link');
       };
       const cell = make(rowElement,formTid+';colTargetDelete_'+data.Name);
@@ -814,7 +889,11 @@ function nativeVariablesFixture(submodel) {
         rowElement.remove();
       };
     };
-    for (const data of stored) renderRow({...data});
+    for (const data of stored) {
+      const restored = globalThis.testAutoRelink && sources.find(record=>record.data.Name===data.Name
+        && !stored.some(row=>row.ConnectedRecord===record));
+      renderRow({...data,ConnectedRecord:data.ConnectedRecord??(restored || null)});
+    }
     native(grid,{
       getStore:()=>({isLoading:()=>false,getCount:()=>rendered.size,getData:()=>({items:[...rendered.values()]})}),
       getView:()=>({getNode:record=>[...rendered].find(([,candidate])=>candidate===record)?.[0],getRecord:element=>rendered.get(element)}),

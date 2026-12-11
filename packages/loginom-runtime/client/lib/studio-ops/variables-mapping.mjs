@@ -277,6 +277,23 @@ async function runVariablesMapping(page,task,inspect) {
     await click('apply',old?.name??name);
     await untilSurface(['wizard']);
   };
+  const clearLinks = async () => {
+    await click('clear_links');
+    if (await wait('clear_links_state')==='confirm_clear_links') {
+      await click('confirm_clear_links');
+      await untilSurface(['wizard']);
+      await wait('clear_links_state');
+    }
+  };
+  const dragLink = async (fromName,toName) => {
+    const from = await wait('link_start',{name:fromName});
+    await page.mouse.move(from.x,from.y);
+    try {
+      await page.mouse.down();
+      const to = await wait('link_end',{name:toName});
+      await page.mouse.move(to.x,to.y,{steps:10});
+    } finally {await page.mouse.up();}
+  };
   const check = (before,snapshot,readback) => {
     const old = targetRow(before);
     // Studio can compact numeric IDs when reopening the port. Name is the
@@ -287,24 +304,30 @@ async function runVariablesMapping(page,task,inspect) {
       const {source,value,...definition} = identity(row);
       return definition;
     };
-    if (change==='clear_links') {
+    if (change==='clear_links' || change==='link') {
       require(same(snapshot.rows.map(comparable),before.rows.map(comparable)),
         'The output inventory changed beyond its links');
+      if (change==='link') {
+        require(current.source===source,'The requested mapping link was not verified');
+        require(snapshot.autosync===before.autosync,'The automatic synchronization setting changed');
+      }
       for (const [index,row] of snapshot.rows.entries()) {
         const previous = before.rows[index];
+        if (change==='link' && previous!==old) {
+          const expected = previous.source===source?null:previous.source;
+          require(row.source===expected,'A displaced or neighboring mapping link did not match');
+        }
         if (!previous.source && !row.source)
           require(same(row.value,previous.value),'An unlinked variable value changed');
       }
-      if (!readback) require(!links(snapshot).length,'Studio did not clear the links in the wizard');
+      if (change==='clear_links' && !readback)
+        require(!links(snapshot).length,'Studio did not clear the links in the wizard');
       return;
     }
     const survivors = rows => rows.filter(row=>row.name!==(old?.name??name)).map(identity);
     require(same(survivors(snapshot.rows),survivors(before.rows)),'A neighboring variable changed');
     if (change==='remove') {
       require(!current && (!isMapping || snapshot.autosync===false),'Variable deletion or autosync was not verified');
-    } else if (change==='link') {
-      require(current?.source===source && same(comparable(current),comparable(old)),
-        'The requested mapping link was not verified');
     } else {
       require(current?.name===(old?.name??name) && current.type===task.types[type] && same(current.value,wanted)
         && current.label===(old?.label??name)
@@ -363,11 +386,8 @@ async function runVariablesMapping(page,task,inspect) {
         'An existing unlinked control variable of the requested type is required');
     }
     if (change==='add') require(!old,'An output variable already uses this Name');
-    if (change==='link') {
+    if (change==='link')
       require(old && before.sources.some(row=>row.name===source),'A unique source and target are required');
-      require(!before.rows.some(row=>row.id!==old.id && row.source===source),
-        'The source is already linked to another output. Clear the existing link before linking again.');
-    }
     const unchanged = change==='remove'&&!old || change==='clear_links'&&!links(before).length
       || change==='link'&&old.source===source
       || ['upsert','default'].includes(change) && old?.type===task.types[type] && same(old.value,wanted);
@@ -384,19 +404,15 @@ async function runVariablesMapping(page,task,inspect) {
         await untilSurface(['wizard']);
       }
     } else if (change==='link') {
-      const from = await wait('link_start',{name:source});
-      await page.mouse.move(from.x,from.y);
-      try {
-        await page.mouse.down();
-        const to = await wait('link_end',{name:old.name});
-        await page.mouse.move(to.x,to.y,{steps:10});
-      } finally {await page.mouse.up();}
-    } else if (change==='clear_links') {
-      await click('clear_links');
-      if (await wait('clear_links_state')==='confirm_clear_links') {
-        await click('confirm_clear_links');
-        await untilSurface(['wizard']);
+      if (old.source || before.rows.some(row=>row.source===source)) {
+        await clearLinks();
+        for (const row of before.rows) {
+          if (row!==old && row.source && row.source!==source) await dragLink(row.source,row.name);
+        }
       }
+      await dragLink(source,old.name);
+    } else if (change==='clear_links') {
+      await clearLinks();
     } else {
       await setValue(old);
     }
