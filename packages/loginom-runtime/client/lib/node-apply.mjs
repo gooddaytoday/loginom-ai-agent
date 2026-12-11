@@ -458,14 +458,17 @@ export async function applyNode({request, operation, handlers, drivers, record,
         state.effect_possible=true;state.pending=null;state.cleanup_complete=true;state.verified_refusal=true;
       }
       const effectsOutputRefusal=name==='source'&&verifiedJavascriptEffectsSourceRefusal(refusal,request);
-      if((name==='target'||name==='source'&&state.phases.length===0&&!previousEffect||effectsOutputRefusal)
+      const userSourceRefusal=name==='source'&&request.target.type==='variables.user'&&!operation.transportUncertain
+        &&refusal?.verification==='builtin_user_source_refused'&&state.phases.every(p=>p.phase==='workflow');
+      if((name==='target'||name==='source'&&state.phases.length===0&&!previousEffect||effectsOutputRefusal||userSourceRefusal)
         && refusal?.phase===name && refusal.status==='NOT_APPLIED'
         && refusal.effect_possible===false && refusal.cleanup_complete===true){
         await acknowledge({phase:'node_phase_refused',signature,receipt:{...pending,...refusal}});
         state.effect_possible=previousEffect;state.cleanup_complete=true;
         // A preceding gesture can leave the operation ambiguous even though
         // this phase was refused. Keep its boundary available for release.
-        if(!previousEffect)state.pending=null;
+        if(!previousEffect||userSourceRefusal)state.pending=null;
+        if(userSourceRefusal&&previousEffect)state.verified_refusal=true;
         if(effectsOutputRefusal)state.javascript_declared_output_required=true;
       }
       const pause=error.nodeExecutionWaitPause;

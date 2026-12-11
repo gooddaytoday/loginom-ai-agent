@@ -26,14 +26,25 @@ export function createUserVariablesNodeSupport(config){
   const quiet=async ctx=>{enter(ctx);const result=await execute(`async page=>(${readPreparedNodeContext.toString()})(page,${JSON.stringify(binding)})`);
    if(!result.verified||result.surface!=='graph'||result.locked)throw Error('Owned quiet user variable graph required');return verified({node_context:result});};
   return {
-   async verifySource(p,ctx){enter(ctx);try{
-    const graph=await operation.nodeTargetAdapter.observe({document_id:request.document_id,workflow_ref:request.workflow_ref},ctx.deadline,ctx.signal);
-    if(graph?.complete!==true||graph.document_id!==request.document_id||JSON.stringify(graph.workflow_ref)!==JSON.stringify(request.workflow_ref)
-      ||graph.nodes.filter(n=>n.ref.node_id===binding.node.node_id&&n.type==='variables.user').length!==1)throw Error('Complete owned builtin source graph required');
-    return await channel.probeUserVariables();
-   }catch(error){
-    const r=error.receipt;if(r?.status==='NOT_APPLIED'&&r.effect_possible===false&&r.cleanup_complete===true)error.nodePhaseRefusal={phase:'source',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
-   }},
+   async verifySource(p,ctx){
+    enter(ctx);
+    const refuse=error=>{
+     if(!operation.transportUncertain)error.nodePhaseRefusal={phase:'source',status:'NOT_APPLIED',effect_possible:false,
+      cleanup_complete:true,verification:'builtin_user_source_refused'};
+     throw error;
+    };
+    try{
+     const graph=await operation.nodeTargetAdapter.observe({document_id:request.document_id,workflow_ref:request.workflow_ref},ctx.deadline,ctx.signal);
+     if(graph?.complete!==true||graph.document_id!==request.document_id||JSON.stringify(graph.workflow_ref)!==JSON.stringify(request.workflow_ref)
+       ||graph.nodes.filter(n=>n.ref.node_id===binding.node.node_id&&n.type==='variables.user').length!==1)throw Error('Complete owned builtin source graph required');
+    }catch(error){refuse(error);}
+    try{return await channel.probeUserVariables();}
+    catch(error){
+     const r=error.receipt;
+     if(r?.status==='NOT_APPLIED'&&r.effect_possible===false&&r.cleanup_complete===true)refuse(error);
+     throw error;
+    }
+   },
    mapPorts:async(mappings,ctx)=>{if(mappings.length)throw Error('Builtin user mappings are unsupported');return quiet(ctx);},openWizard:quiet,
    async configureValues(p,ctx){enter(ctx);return channel.configureUserVariables(p.variables??[],request.finish,p.remove);},
    async finish(mode,ctx){return {...await quiet(ctx),mode,execution_id:null,execution_started:false,settings_applied:mode==='done',draft_discarded:mode==='close'};},
@@ -89,7 +100,7 @@ function userVariableValues(rows){
 }
 
 // Read the wizard's draft value with the same native decoder as port previews.
-async function readWizardVariantCells(rows,metadata,{session,deadline,stable,rpc},capability){
+async function readWizardVariantCells(rows,metadata,{session,deadline,stable,settlement},capability){
  const read=eval('('+capability.read+')'),decode=eval('('+capability.decode+')');
  const collect=eval('('+capability.collect+')'),adapt=eval('('+capability.adapt+')');
  const cells=Array(metadata.count);
@@ -124,10 +135,10 @@ async function readWizardVariantCells(rows,metadata,{session,deadline,stable,rpc
    if(bytes>512*1024)throw Error('User variable RPC byte bound');
    cells[index]=adapt(raw,{type:'variant'},{variableValue:true,dateProfile:'loginom-7.4.2-native-oadate',civilTime:raw.civilTime},decode);
   }finally{
-   rpc.unsettled=true;
+   settlement.unsettled=true;
    if(!reader?.unsettled&&value?.$S===session){
     await value.dispose();
-    rpc.unsettled=false;
+    settlement.unsettled=false;
    }
   }
  }
@@ -192,7 +203,8 @@ export async function readUserVariablesSnapshot(page,task,readNode,openPort,read
   if(mode==='inventory'){
    const store=grid.getStore(),records=eval('('+recordsCode+')'),decode=eval('('+decoderCode+')'),allowGaps=task.remove?.length>0;
    const items=store.getData().items;
-   const rpc={unsettled:false};
+   // The serialized collector resolves Studio's global rpc in this scope.
+   const settlement={unsettled:false};
    try{
     let variantCells;
     if(items.some(row=>row.data?.DataType===6)){
@@ -213,12 +225,12 @@ export async function readUserVariablesSnapshot(page,task,readNode,openPort,read
        ||current.length!==original.length||original.some(({row,data,proxy,name,type,isNull},i)=>current[i]!==row||row.data!==data
         ||data.$self!==proxy||data.Name!==name||data.DataType!==type||data.ValueIsNull!==isNull))throw Error('User variable wizard changed during RPC read');
      };
-     variantCells=await eval('('+readVariantsCode+')')(original,metadata,{session,deadline:task.deadline,stable,rpc},variant);
+     variantCells=await eval('('+readVariantsCode+')')(original,metadata,{session,deadline:task.deadline,stable,settlement},variant);
      stable();
     }
     return {port_guid:o.portGuid,...records(store,'values',decode,allowGaps,{variantCells})};
    }catch(error){
-    if(extra.initial&&!rpc.unsettled)return {read_error:String(error.message).slice(0,500)};
+    if(extra.initial&&!settlement.unsettled)return {read_error:String(error.message).slice(0,500)};
     throw error;
    }
   }
