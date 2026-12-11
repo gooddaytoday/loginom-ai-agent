@@ -388,6 +388,8 @@ async function runVariablesMapping(page,task,inspect) {
     await click('done');
     await untilSurface(['graph']);
     donePending = false;
+    // Studio may reattach same-name links as soon as the wizard reopens.
+    if (change==='clear_links') page[proofKey].confirmed = true;
     const after = await open();
     check(before,after,true);
     await close();
@@ -524,6 +526,7 @@ function inspectVariablesMapping({task,step,detail}) {
     }
     if (step==='decline' && dialog && messageKind()==='deactivate') return button(dialog,'msgbox;tlb;cancel');
     if (!closed() || dialog || wrapper) return null;
+    if (step==='escape_menu' && menu) return !!menuKind();
     const nodes = model.FDiagram.FNodes.FCollection;
     owned(Array.isArray(nodes) && nodes.length<=200,'The prepared graph exceeds the node inventory bound');
     const node = unique(nodes.filter(node=>node.FGuid===node_id));
@@ -536,14 +539,19 @@ function inspectVariablesMapping({task,step,detail}) {
     const suffix = local?'Output_Var-4':control?'Input_ControlVar':'Input_Var-'+ordinal;
     const portTid = nodeTid+';'+suffix;
     const drawing = inside(canvas,portTid);
+    const canvasBox = canvas.getBoundingClientRect();
+    const cellAt = (x,y) => graph.getCellAt(x-canvasBox.left+canvas.scrollLeft,y-canvasBox.top+canvas.scrollTop);
+    // The submodel renderer can retain the TID on a different SVG than mxGraph's shape.
+    const drawingBox = local && drawing?.getBoundingClientRect();
+    const localCell = drawingBox && cellAt(drawingBox.left+drawingBox.width/2,drawingBox.top+drawingBox.height/2);
     owned(Array.isArray(node.FPorts) && node.FPorts.length<=16 && node.FPorts.every(group=>
       Array.isArray(group.FCollection) && group.FCollection.length<=100),'The prepared node exceeds the port inventory bound');
     const endpoint = unique(node.FPorts.flatMap(group=>group.FCollection).filter(p=>p.parent===node && p.data
       && p.FType===(local?1:0) && p.FSubType===(control?4:3)
-      && (control || (drawing && state(p.FCell)===drawing))));
+      && (local ? p.FCell?.parent===node.FCell && p.FCell===localCell : control || (drawing && state(p.FCell)===drawing))));
     owned(endpoint && typeof endpoint.FGuid==='string' && endpoint.FGuid.length>0
       && (!local || endpoint.FPortIndex===undefined || endpoint.FPortIndex===4),'The native variable port is unavailable');
-    owned(!drawing || state(endpoint.FCell)===drawing,'The rendered variable port has another owner');
+    owned(local || !drawing || state(endpoint.FCell)===drawing,'The rendered variable port has another owner');
     if (owner.guid) owned(owner.guid===endpoint.FGuid,'The native variable port identity changed');
 
     if (step==='target') {
@@ -562,8 +570,7 @@ function inspectVariablesMapping({task,step,detail}) {
       owned(!menu,'A Studio context menu is already open');
       const bodyMenu = step==='node_menu';
       owned(!bodyMenu || control && !drawing,'The hidden control port is already visible');
-      const box = canvas.getBoundingClientRect();
-      const p = point(bodyMenu?body:drawing,(x,y,hit)=>graph.getCellAt(x-box.left+canvas.scrollLeft,y-box.top+canvas.scrollTop)
+      const p = point(bodyMenu?body:drawing,(x,y,hit)=>cellAt(x,y)
         ===(bodyMenu?node.FCell:endpoint.FCell) && (!bodyMenu || hit.closest('[data-tid]')===body));
       if (!p) return null;
       Object.assign(owner,{node,port:endpoint,guid:endpoint.FGuid,nodeData:node.data,portData:endpoint.data,menu:bodyMenu?'node':'port',
@@ -574,7 +581,6 @@ function inspectVariablesMapping({task,step,detail}) {
     owned(node===owner.node && node.data===owner.nodeData && endpoint===owner.port && endpoint.data===owner.portData,
       'The context menu target changed');
     const actual = menuKind();
-    if (step==='escape_menu') return true;
     if (step==='open' && actual==='port') {
       const p = point(inside(menu,'mn;mniConfigurePort'));
       if (p) owner.open = true;
@@ -588,8 +594,8 @@ function inspectVariablesMapping({task,step,detail}) {
     throw Error('Unexpected variable port menu action');
   }
 
-  if (!wrapper) return null;
   const form = inside(wrapper,formTid);
+  if (!form) return null;
   const portTree = active?.ParentNode;
   const group = portTree?.ParentNode;
   const nodeTree = group?.ParentNode;
@@ -602,7 +608,6 @@ function inspectVariablesMapping({task,step,detail}) {
     && portTree.FModelNodePort===owner.portData && owner.port.parent===owner.node && owner.port.data===owner.portData && owner.port.FGuid===owner.guid
     && (!owner.wizard || owner.wizard===model),'The opened wizard belongs to another port');
   owner.wizard = model;
-  if (!form) return null;
   const formControl = key => inside(form,formTid+';'+key);
   const localGrid = key => native(unique([...form.querySelectorAll('[data-tid='+JSON.stringify(formTid+';'+key)+']')]));
   const editorTid = local?'EditVariableForm':'EditTuneVariableForm';

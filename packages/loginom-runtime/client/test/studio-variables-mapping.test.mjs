@@ -255,8 +255,11 @@ test('actionRuntime revalidates a lost reply for '+scenario+' and blocks a new w
   assert.equal(ui.gestures.some(action=>/save/i.test(action)),false);
 });
 
-test('a failed post-Done readback can be recovered on the original port before another operation and CLI cleanup', async t => {
-  const ui = variablePage({rows:[row('Threshold',4,'10')]});
+for (const clear of [false,true])
+test('CLI recovers interrupted readback after '+(clear?'clearing links that Studio reattaches':'setting the control default'), async t => {
+  const ui = variablePage(clear
+    ? {rows:[row('Same',4,'10','Same')],sources:[{name:'Same',type:4}],relinks:{Same:'Same'}}
+    : {rows:[row('Threshold',4,'10')]});
   const evaluate = ui.page.evaluate;
   let failedReadback = false;
   let foreignPort = false;
@@ -315,10 +318,12 @@ test('a failed post-Done readback can be recovered on the original port before a
   try {
     await Promise.all([bridge.server.connect(bridgeTransport),client.connect(agentTransport)]);
     const call = (name,args) => client.callTool({name,arguments:args});
-    const edit = {...request,kind:'control',change:'default',name:'Threshold',type:'integer',value:25};
+    const edit = {...request,...(clear
+      ? {kind:'mapping',change:'clear_links',port:'control'}
+      : {kind:'control',change:'default',name:'Threshold',type:'integer',value:25})};
     const outcome = await call('dock_variables_mapping',edit);
     assert.equal(outcome.structuredContent?.status,'AMBIGUOUS',JSON.stringify(outcome));
-    assert.deepEqual(ui.rows,[row('Threshold',4,'25')]);
+    assert.deepEqual(ui.rows,clear?[row('Same',4,'10')]:[row('Threshold',4,'25')]);
     assert.equal(bridge.hasUnsettledWork(),true);
     const blocked = await call('dock_variables_mapping',{...edit,operation_id:'next'});
     assert.match(blocked.content[0].text,/pending Dock operation/);
@@ -335,11 +340,17 @@ test('a failed post-Done readback can be recovered on the original port before a
     assert.equal(bridge.hasUnsettledWork(),true);
     assert.equal(ui.gestures.filter(action=>action==='open').length,2);
     foreignPort = false;
-    const recovered = await call('dock_operation_recover',recovery);
-    assert.equal(JSON.parse(recovered.content[0].text).status,'SUCCEEDED',JSON.stringify(recovered));
+    const recovered = JSON.parse((await call('dock_operation_recover',recovery)).content[0].text);
+    assert.equal(recovered.status,'SUCCEEDED',JSON.stringify(recovered));
+    assert.equal(recovered.cleanup_complete,true);
+    if (clear) {
+      assert.equal(recovered.output.auto_relinked,true);
+      assert.equal(recovered.output.requested_state_reached,false);
+      assert.deepEqual(recovered.output.links,[{name:'Same',source:'Same'}]);
+    }
     assert.equal(bridge.hasUnsettledWork(),false);
     assert.equal(ui.gestures.filter(action=>action==='open').length,3);
-    assert.equal((await call('dock_variables_mapping',{...edit,operation_id:'next'})).structuredContent?.status,'SUCCEEDED');
+    if (!clear) assert.equal((await call('dock_variables_mapping',{...edit,operation_id:'next'})).structuredContent?.status,'SUCCEEDED');
     const closed = await bridge.close();
     assert.equal(closed.package_cleanup?.status,'SUCCEEDED',JSON.stringify(closed));
     assert.equal(closed.package_cleanup.package_closed,true);
@@ -356,46 +367,96 @@ const browserPath = process.env.LOGINOM_DOCK_TEST_BROWSER || chromium.executable
 
 test('the native browser guard rejects parent scope and cancels an x-item-disabled control editor', {
   skip:!existsSync(browserPath),
-}, async () => {
-  const browser = await chromium.launch({executablePath:browserPath,headless:true});
-  try {
-    const page = await browser.newPage({viewport:{width:1280,height:720}});
-    await page.route(studioWorkspace.loginomUrl,route=>route.fulfill({
-      contentType:'text/html',
-      body:'<!doctype html><meta charset="UTF-8"><body></body>',
-    }));
-    await page.goto(studioWorkspace.loginomUrl);
-    await page.evaluate(nativeControlFixture);
+}, async t => {
+  const page = await openNativeVariablesPage(t);
+  const root = await runBrowser({kind:'submodel',change:'upsert',name:'SubOnly',type:'integer',value:1},page);
+  assert.equal(root.status,'NOT_APPLIED',JSON.stringify(root));
+  assert.match(root.error.message,/Enter the submodel/);
+  const show = await runBrowser({kind:'control',change:'show'},page);
+  assert.equal(show.status,'SUCCEEDED',JSON.stringify(show));
+  const locked = await runBrowser({kind:'control',change:'default',name:'Threshold',type:'integer',value:25},page);
+  assert.equal(locked.status,'NOT_APPLIED',JSON.stringify(locked));
+  assert.match(locked.error.message,/locked/);
+  assert.equal(locked.cleanup_complete,true);
+  assert.equal(await page.locator('[role="dialog"]').count(),0);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),['show','open','edit','cancel editor','close wizard']);
 
-    const root = await runBrowser({kind:'submodel',change:'upsert',name:'SubOnly',type:'integer',value:1},page);
-    assert.equal(root.status,'NOT_APPLIED',JSON.stringify(root));
-    assert.match(root.error.message,/Enter the submodel/);
-    const show = await runBrowser({kind:'control',change:'show'},page);
-    assert.equal(show.status,'SUCCEEDED',JSON.stringify(show));
-    const locked = await runBrowser({kind:'control',change:'default',name:'Threshold',type:'integer',value:25},page);
-    assert.equal(locked.status,'NOT_APPLIED',JSON.stringify(locked));
-    assert.match(locked.error.message,/locked/);
-    assert.equal(locked.cleanup_complete,true);
-    assert.equal(await page.locator('[role="dialog"]').count(),0);
-    assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),['show','open','edit','cancel editor','close wizard']);
-
-    await page.evaluate(()=>{globalThis.testLockEditor=false;});
-    const updated = await runBrowser({kind:'control',change:'default',name:'Threshold',type:'integer',value:25},page);
-    assert.equal(updated.status,'SUCCEEDED',JSON.stringify(updated));
-    assert.deepEqual(await page.evaluate(()=>globalThis.testGestures.slice(5)),
-      ['open','edit','apply','done','open','close wizard']);
-  } finally {await browser.close();}
+  await page.evaluate(()=>{globalThis.testLockEditor=false;});
+  const updated = await runBrowser({kind:'control',change:'default',name:'Threshold',type:'integer',value:25},page);
+  assert.equal(updated.status,'SUCCEEDED',JSON.stringify(updated));
+  assert.deepEqual(await page.evaluate(()=>globalThis.testGestures.slice(5)),
+    ['open','edit','apply','done','open','close wizard']);
 });
 
-function nativeControlFixture() {
+test('VAR-17 uses the rendered port 4 of the entered submodel across create, edit and delete', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t,true);
+  const variable = {kind:'submodel',change:'upsert',name:'SubOnly',type:'string',value:'sub-ok'};
+  for (const [input,rows] of [
+    [variable,[['SubOnly',5,'sub-ok']]],
+    [{...variable,value:'sub-edited'},[['SubOnly',5,'sub-edited']]],
+    [{kind:'submodel',change:'remove',name:'SubOnly'},[]],
+  ]) {
+    const result = await runBrowser(input,page);
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.port_guid,'submodel-port-4');
+    assert.equal(result.cleanup_complete,true);
+    assert.deepEqual(await page.evaluate(()=>globalThis.testLocalRows),rows);
+    assert.deepEqual(await page.evaluate(()=>globalThis.testParentRows),[['ParentOnly',5,'parent']]);
+  }
+  assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),[
+    'open','add','apply','done','open','close wizard',
+    'open','edit','apply','done','open','close wizard',
+    'open','remove','done','open','close wizard',
+  ]);
+});
+
+test('VAR-17 dismisses its port menu when port 4 disappears before the wizard opens', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t,true);
+  await page.evaluate(()=>{globalThis.testHidePortInMenu=true;});
+  const op = findStudioOp('dock_variables_mapping');
+  const runtime = createActionRuntime({
+    pinned:{actions:new Map(),selectors:new Map()},
+    studioWorkspace,
+    execute:code=>runInNewContext(code)(page),
+  });
+  const result = await runtime.runStudioOp(op,{...request,kind:'submodel',change:'upsert',name:'SubOnly',type:'string',value:'sub-ok'});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.match(result.error.message,/native variable port is unavailable/);
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(result.effect_possible,false);
+  assert.equal(runtime.hasUnsettledWork(),false);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),['dismiss menu']);
+});
+
+async function openNativeVariablesPage(t,submodel=false) {
+  const browser = await chromium.launch({executablePath:browserPath,headless:true});
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1280,height:720}});
+  await page.route(studioWorkspace.loginomUrl,route=>route.fulfill({
+    contentType:'text/html',
+    body:'<!doctype html><meta charset="UTF-8"><body></body>',
+  }));
+  await page.goto(studioWorkspace.loginomUrl);
+  await page.evaluate(nativeVariablesFixture,submodel);
+  return page;
+}
+
+function nativeVariablesFixture(submodel) {
   const prefix = 'MF;TF-1';
   const wizardTid = prefix+';WizrdMCF';
-  const formTid = wizardTid+';TuneVariablesMappingWizard';
-  const editorTid = 'EditTuneVariableForm';
+  const formTid = wizardTid+';'+(submodel?'VariablesEditValuesWizard':'TuneVariablesMappingWizard');
+  const editorTid = submodel?'EditVariableForm':'EditTuneVariableForm';
   const components = new Map();
   const gestures = globalThis.testGestures = [];
-  globalThis.testLockEditor = true;
-  let savedValue = 10;
+  globalThis.testLockEditor = !submodel;
+  globalThis.testLocalRows = [];
+  globalThis.testParentRows = [['ParentOnly',5,'parent']];
+  const type = submodel?5:4;
+  let stored = submodel?null:{ID:0,Name:'Threshold',DisplayName:'Threshold',DataType:type,DisplayValue:10,ValueIsNull:false};
   const make = (parent,tid,text='',tag='div') => {
     const element = document.createElement(tag);
     element.id = 'fixture-'+components.size;
@@ -417,23 +478,40 @@ function nativeControlFixture() {
   class WizardTreeNode {}
   class ModelNodeTreeNode {}
   class ModelInputPortsTreeNode {}
+  class ModelOutputPortsTreeNode {}
+  class ModelServiceNodeTreeNode {}
   class ModelPortTreeNode {}
 
   const connection = {Connected:true,UserName:'test',Session:{}};
   const pkg = {ReadOnly:false};
-  const workflow = {ParentNode:pkg};
+  const parentWorkflow = {ParentNode:pkg};
+  const workflow = submodel?{ParentNode:{ParentNode:{ParentNode:parentWorkflow}}}:parentWorkflow;
   const tab = make(document.body,'tab');
   tab.classList.add('x-tab-active');
   const canvas = make(document.body,prefix+';ModelForm;cmpDiagram');
-  const bodyTid = prefix+';Graph;Filter';
-  const body = make(canvas,bodyTid,'Filter','button');
-  const node = {FGuid:'node',FLocked:false,data:{},FCell:{},FIconCls:'bg-vendor-icon-filter'};
-  const endpoint = {FGuid:'control-port',FCell:{},FType:0,FSubType:4,parent:node,data:{}};
+  const bodyTid = prefix+';Graph;'+(submodel?'Переменные_сценария':'Filter');
+  const body = make(canvas,bodyTid,submodel?'Переменные сценария':'Filter','button');
+  const node = {FGuid:'node',FLocked:false,data:{},FCell:{},FIconCls:submodel?'bg-vendor-icon-modelvariables':'bg-vendor-icon-filter'};
+  const endpoint = {FGuid:submodel?'submodel-port-4':'control-port',FCell:{parent:node.FCell},FType:submodel?1:0,
+    FSubType:submodel?3:4,FPortIndex:submodel?4:0,parent:node,data:{}};
   node.FPorts = [{FCollection:[endpoint]}];
-  let port;
+  let port, alternateShape;
+  if (submodel) {
+    const portTid = bodyTid+';Output_Var-4';
+    const parentGraph = make(document.body,prefix+';ParentGraph');
+    make(make(parentGraph,bodyTid),portTid,'Parent port').oncontextmenu = event => {
+      event.preventDefault();
+      gestures.push('parent port');
+      globalThis.testParentRows = [];
+    };
+    port = make(canvas,portTid,'Переменные пользователя','button');
+    // mxGraph can retain the TID on a different SVG than the current shape.
+    alternateShape = make(canvas,'', 'Alternate renderer');
+    port.oncontextmenu = openMenu;
+  }
   const graph = {
     container:canvas,
-    view:{getState:cell=>({shape:{node:cell===node.FCell?body:port}})},
+    view:{getState:cell=>({shape:{node:cell===node.FCell?body:alternateShape??port}})},
     getCellAt(x,y) {
       const bounds = canvas.getBoundingClientRect();
       const el = document.elementFromPoint(x+bounds.left,y+bounds.top);
@@ -441,10 +519,10 @@ function nativeControlFixture() {
     },
     getSelectionCells:()=>[node.FCell],
   };
-  const model = Object.assign(new ModelForm(),{FDiagram:{FNodes:{FCollection:[node]},FmxGraph:graph}});
+  const model = Object.assign(new ModelForm(),{FDiagram:{FIsSubmodel:submodel,FNodes:{FCollection:[node]},FmxGraph:graph}});
   const controller = {FController:model,Node:{data:{node:workflow}}};
   const app = {
-    Version:'7.4.2',ModelForm,WizardTreeNode,ModelNodeTreeNode,ModelInputPortsTreeNode,ModelPortTreeNode,
+    Version:'7.4.2',ModelForm,WizardTreeNode,ModelNodeTreeNode,ModelInputPortsTreeNode,ModelOutputPortsTreeNode,ModelServiceNodeTreeNode,ModelPortTreeNode,
     Application:{FInstance:{FMainForm:{FMapTree:{FServerConnection:connection},Items:{Workspace:{getActiveTab:()=>({Controller:controller})}}}}},
   };
   globalThis.bg = {app};
@@ -452,6 +530,7 @@ function nativeControlFixture() {
   globalThis.__loginomDockPreparationV1 = {document,id:'doc',receipts:new Map([['prepare',{
     phase:'verified', workflowId:'flow', request:'{"session":"session"}', tab, packageNode:pkg, nodeTargetWorkflowNode:workflow,
     stepSession:{account:'test',connection,nativeSession:connection.Session},
+    ...(submodel?{navigationParentWorkflow:parentWorkflow}:{}),
   }]])};
 
   body.oncontextmenu = event => {
@@ -470,6 +549,15 @@ function nativeControlFixture() {
     const menu = make(document.body,'mn');
     model.FPortContextMenu = native(menu,{});
     model.FCurrentPortMenu = endpoint;
+    if (globalThis.testHidePortInMenu) {
+      port.style.visibility = 'hidden';
+      document.addEventListener('keydown',event=>{
+        if (event.key!=='Escape') return;
+        gestures.push('dismiss menu');
+        menu.remove();
+        port.style.visibility = '';
+      },{once:true});
+    }
     button(menu,'mn;mniConfigurePort','Настроить порт',()=>{
       gestures.push('open');
       menu.remove();
@@ -479,43 +567,78 @@ function nativeControlFixture() {
   function openWizard() {
     canvas.style.display='none';
     const root = make(document.body,wizardTid);
+    controller.FController = Object.assign(new WizardModelComponentForm(),{FView:{el:{dom:root}},FModelSocket:{}});
+    if (submodel) {
+      const loading = make(root,wizardTid+';loading','Загрузка');
+      loading.classList.add('x-mask-msg');
+      setTimeout(()=>{
+        loading.remove();
+        renderWizard(root);
+      },150);
+      return;
+    }
+    renderWizard(root);
+  }
+  function renderWizard(root) {
     const form = make(root,formTid);
-    const nodeTree = Object.assign(new ModelNodeTreeNode(),{ParentNode:workflow,FGuid:node.FGuid,FModelNode:node.data});
-    const group = Object.assign(new ModelInputPortsTreeNode(),{ParentNode:nodeTree});
+    const nodeTree = Object.assign(submodel?new ModelServiceNodeTreeNode():new ModelNodeTreeNode(),
+      {ParentNode:workflow,FGuid:node.FGuid,FModelNode:node.data});
+    const group = Object.assign(submodel?new ModelOutputPortsTreeNode():new ModelInputPortsTreeNode(),{ParentNode:nodeTree});
     const portTree = Object.assign(new ModelPortTreeNode(),{ParentNode:group,FModelNodePort:endpoint.data});
     controller.Node.data.node = Object.assign(new WizardTreeNode(),{ParentNode:portTree});
-    controller.FController = Object.assign(new WizardModelComponentForm(),{FView:{el:{dom:root}},FModelSocket:{}});
+    if (submodel) make(make(form,formTid+';colTargetDelete'),'').classList.add('x-mask');
     const grid = make(form,formTid+';grdTargetColumns');
-    const record = {isModel:true,data:{ID:0,Name:'Threshold',DisplayName:'Threshold',DataType:4,DisplayValue:savedValue,ValueIsNull:false}};
-    let selected = [];
-    const el = button(grid,formTid+';colDisplayName_Threshold','Threshold',()=>{selected=[record];});
+    let record, rowElement, selected = [];
+    const renderRow = data => {
+      rowElement?.remove();
+      record = {isModel:true,data};
+      rowElement = make(grid,formTid+';row_'+data.Name,data.Name);
+      rowElement.onclick = ()=>{selected=[record];};
+      if (submodel) {
+        const cell = make(rowElement,formTid+';colTargetDelete_'+data.Name);
+        make(cell,formTid+';deleteIcon','','img').onclick = () => {
+          gestures.push('remove');
+          rowElement.remove();
+          record = null;
+        };
+      }
+    };
+    if (stored) renderRow({...stored});
     native(grid,{
-      getStore:()=>({isLoading:()=>false,getCount:()=>1,getData:()=>({items:[record]})}),
-      getView:()=>({getNode:()=>el,getRecord:()=>record}),
+      getStore:()=>({isLoading:()=>false,getCount:()=>Number(!!record),getData:()=>({items:record?[record]:[]})}),
+      getView:()=>({getNode:()=>rowElement,getRecord:()=>record}),
       getSelectionModel:()=>({getSelection:()=>selected}),
     });
-    button(form,formTid+';btnEditMappingColumn','Изменить',()=>{
-      gestures.push('edit');
+    const openEditor = edit => {
+      gestures.push(edit?'edit':'add');
       const modal = make(document.body,editorTid);
       modal.setAttribute('role','dialog');
       native(modal,{$className:'bg.wizards.variables.view.EditVariableForm',Controller:{}});
       const field = (name,value)=>native(make(modal,editorTid+';'+name),{getValue:()=>value});
-      const type = field('cbxDataType',4);
-      if (globalThis.testLockEditor) type.el.dom.classList.add('x-item-disabled');
+      const inputField = (parent,key,value) => {
+        const wrapper = make(parent,editorTid+';'+key);
+        const input = make(wrapper,editorTid+';'+key+';InputEl','','input');
+        input.value = value;
+        native(wrapper,{inputEl:{dom:input},getValue:()=>input.value});
+        return input;
+      };
+      const typeField = field('cbxDataType',type);
+      if (globalThis.testLockEditor) typeField.el.dom.classList.add('x-item-disabled');
       field('cbxNullValue',false);
-      field('edtName','Threshold');
+      const name = inputField(modal,'edtName',edit?record.data.Name:'');
+      const label = inputField(modal,'edtDisplayName',edit?record.data.DisplayName:'');
       button(modal,editorTid+';btnCancel','Отмена',()=>{gestures.push('cancel editor');modal.remove();});
       const panel = make(modal,editorTid+';pgcValue');
-      const wrapper = make(panel,editorTid+';pgcValue;Int64Field');
-      const input = make(wrapper,editorTid+';pgcValue;Int64Field;InputEl','','input');
-      input.value = String(record.data.DisplayValue);
-      native(wrapper,{inputEl:{dom:input}});
+      const input = inputField(panel,'pgcValue;'+(submodel?'txt':'Int64Field'),edit?String(record.data.DisplayValue):'');
       button(modal,editorTid+';btnApply','Применить',()=>{
         gestures.push('apply');
-        record.data.DisplayValue=Number(input.value);
+        renderRow({ID:0,Name:name.value,DisplayName:label.value,DataType:type,
+          DisplayValue:submodel?input.value:Number(input.value),ValueIsNull:false,OriginType:1});
         modal.remove();
       });
-    });
+    };
+    button(form,formTid+';btnEditMappingColumn','Изменить',()=>openEditor(true));
+    if (submodel) button(form,formTid+';btnAddMappingColumn','Добавить',()=>openEditor(false));
     const returnToGraph = () => {
       root.remove();
       canvas.style.display='block';
@@ -525,7 +648,8 @@ function nativeControlFixture() {
     button(root,wizardTid+';btnClose','Закрыть',()=>{gestures.push('close wizard');returnToGraph();});
     button(root,wizardTid+';btnDone','Готово',()=>{
       gestures.push('done');
-      savedValue=record.data.DisplayValue;
+      stored=record?.data;
+      if (submodel) globalThis.testLocalRows=stored?[[stored.Name,stored.DataType,stored.DisplayValue]]:[];
       returnToGraph();
     });
     button(root,'Save','Save',()=>gestures.push('unexpected save'));

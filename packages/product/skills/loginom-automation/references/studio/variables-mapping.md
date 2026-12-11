@@ -51,5 +51,7 @@ On `AMBIGUOUS`, call `dock_operation_inspect` with the original
 workflow with `dock_workspace_observe`, then call `dock_operation_recover`
 with that strategy, the original `operation_id`, the fresh `observation_id`,
 and a new `recovery_operation_id`. Dock rereads the original port and clears
-the pending operation when it confirms the result. Wait for confirmation
+the pending operation when it confirms the result. For `clear_links`, if
+Done was confirmed before readback was interrupted, recovery reports any
+auto-relinked variables without pressing Done again. Wait for confirmation
 before attempting another change.
