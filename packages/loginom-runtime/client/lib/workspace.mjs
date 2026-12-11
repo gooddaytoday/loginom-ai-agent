@@ -751,7 +751,11 @@ async function navigatePreparedGraph(page, options) {
     const title=document.title;
     const roots=exact(ref.prefix+';ModelForm;cmpDiagram'),graph=model?.FDiagram?.FmxGraph;
     if(!(model instanceof app.ModelForm)||roots.length!==1||graph?.container!==roots[0]||!visible(roots[0]))fail('Graph model/DOM binding unavailable');
+    const cardRoot=card.el?.dom;
+    const cardScope=cardRoot?.getAttribute('data-tid');
+    if(cardRoot&&(!cardRoot.contains(roots[0])||cardScope!==ref.prefix||exact(cardScope).length!==1))fail('Graph is outside the active tab');
     const graphControls=tid=>exact(tid).filter(element=>roots[0].contains(element));
+    const tabControls=tid=>exact(tid).filter(element=>!cardRoot||cardRoot.contains(element));
     const ancestors=[];let workflow,packageNode;
     for(let n=activeNode;n&&ancestors.length<32&&!ancestors.includes(n);n=n.ParentNode){
       ancestors.push(n);
@@ -780,7 +784,7 @@ async function navigatePreparedGraph(page, options) {
       // parent scenario before binding a new workflow ref to its breadcrumbs.
       const parent=source.navigationParentReceipt?.crumbs;
       if(direction==='leave'&&activeNode!==workflow&&parent?.length){
-        const owner=ancestors.find(n=>n.FGuid===source.navigationOwnerGuid&&n.FModelNode===source.navigationOwnerData),targets=exact(parent.at(-1).tid);
+        const owner=ancestors.find(n=>n.FGuid===source.navigationOwnerGuid&&n.FModelNode===source.navigationOwnerData),targets=tabControls(parent.at(-1).tid);
         if(activeNode!==owner||owner.ParentNode!==workflow)fail('Parent workflow return binding changed');
         const tabController=card.Controller;
         const native=app.TabForm&&tabController instanceof app.TabForm&&typeof tabController.SetNode==='function'
@@ -797,10 +801,11 @@ async function navigatePreparedGraph(page, options) {
           }
           return {pending:true,return_native:!existing.navigationReturnStarted};
         }
-        if(targets.length!==1||!visible(target)||(component ? component.el?.dom!==target||component._node?.data?.node!==workflow
+        if(crumbs.length!==parent.length+1||!parent.every((c,i)=>c.tid===crumbs[i].tid&&c.label===crumbs[i].label)
+          ||targets.length!==1||!visible(target)||(component ? component.el?.dom!==target||component._node?.data?.node!==workflow
           :target.querySelectorAll('.maptree-icon-workflow').length!==1))fail('Parent workflow return binding changed');
         if(mode==='return_dispatch'){if(existing.navigationReturnStarted)fail('Parent workflow return already dispatched');existing.navigationReturnStarted=true;}
-        return {pending:true,...(!existing.navigationReturnStarted||mode==='return_dispatch'?{return_tid:parent.at(-1).tid}:{})};
+        return {pending:true,...(!existing.navigationReturnStarted||mode==='return_dispatch'?{return_tid:parent.at(-1).tid,control_scope:cardScope}:{})};
       }
       if(mode==='return_dispatch')fail('Parent workflow return changed before gesture');
       if(activeNode!==workflow)fail('Navigation did not reach the scenario canvas');
@@ -855,7 +860,7 @@ async function navigatePreparedGraph(page, options) {
       if(!source.navigationParentWorkflow)fail('Prepared graph has no bound parent');
       controlTid=ref.prefix+';Graph;LeaveSubmodelLabel;Label';
     }
-    const controls=graphControls(controlTid);
+    const controls=direction==='enter'?graphControls(controlTid):tabControls(controlTid);
     if(controls.length!==1||!visible(controls[0]))fail('Graph navigation control unavailable');
     if(direction==='enter'&&graph.view.getState(nativeControl.FCell)?.text?.node!==controls[0])fail('Submodel entry label DOM changed');
     if(Date.now()>=deadline)fail('DEADLINE');
@@ -872,11 +877,11 @@ async function navigatePreparedGraph(page, options) {
       if(existing?.phase!=='reserved'||existing.navigationOwner!==owner||existing.navigationControl!==(nativeControl??controls[0])||existing.navigationGraph!==graph)fail('Navigation owner changed before gesture');
       existing.navigationStarted=true;existing.phase='effect_possible';
     }
-    return {control_tid:controlTid,exists:false};
+    return {control_tid:controlTid,control_scope:direction==='enter'?ref.prefix+';ModelForm;cmpDiagram':cardScope,exists:false};
   },{options,mode,deadline});
   const result=(status,reason,extra={})=>({status,reason,phase:'graph_navigation',target:{profile_id:options.profileId,loginom_build:options.expectedBuild,platform:options.platform,browser:'chromium'},
     authenticated:true,created_draft:false,effect_possible:effectPossible,operation_id:options.operationId,session_id:options.sessionId,trace,...extra});
-  const graphControl=tid=>page.locator('[data-tid='+JSON.stringify(options.workflowRef.prefix+';ModelForm;cmpDiagram')+'] [data-tid='+JSON.stringify(tid)+']');
+  const locator=(tid,scope)=>page.locator((scope?'[data-tid='+JSON.stringify(scope)+'] ':'')+'[data-tid='+JSON.stringify(tid)+']');
   try{
     remaining();const old=await inspect('lookup');effectPossible=old.effect_possible===true;
     if(old.exists&&old.phase==='verified')return result('READY',null,{...await inspect('replay'),replayed:true});
@@ -886,7 +891,7 @@ async function navigatePreparedGraph(page, options) {
       if(options.graphNavigation.direction==='enter'){
         const selection=await inspect('selection');
         if(selection.control_tid){
-          const control=graphControl(selection.control_tid);
+          const control=locator(selection.control_tid,options.workflowRef.prefix+';ModelForm;cmpDiagram');
           await control.click({trial:true,timeout:remaining()});remaining();
           const fresh=await inspect('selection');
           if(fresh.control_tid){
@@ -897,7 +902,7 @@ async function navigatePreparedGraph(page, options) {
         }
       }
       const before=await inspect('reserve');trace.push({event:'graph_navigation_prepared',direction:options.graphNavigation.direction,control_tid:before.control_tid});
-      const control=graphControl(before.control_tid);
+      const control=locator(before.control_tid,before.control_scope);
       await control.click({trial:true,timeout:remaining()});remaining();
       try{await inspect('dispatch');}
       catch(error){
@@ -918,7 +923,7 @@ async function navigatePreparedGraph(page, options) {
       }
       if(state.return_tid){
         if(options.recoverOnly)throw Error('Parent workflow return has not been dispatched');
-        const control=page.locator('[data-tid='+JSON.stringify(state.return_tid)+']');await control.click({trial:true,timeout:remaining()});remaining();
+        const control=locator(state.return_tid,state.control_scope);await control.click({trial:true,timeout:remaining()});remaining();
         const fresh=await inspect('return_dispatch');if(fresh.return_tid!==state.return_tid)throw Error('Parent workflow return control changed');
         await control.click({timeout:remaining()});trace.push({event:'graph_navigation_parent_returned',control_tid:state.return_tid});
       }
