@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "catalog_version": "2026.12.04-studio-75-windows-candidate",
+  "status": "candidate",
+  "capability_abi": 1,
+  "min_executor_revision": "1.3.0",
+  "e2e_commit": "2cad5602158fd2e4836d821d644a2b8d92f571a2",
+  "compatibility": {
+    "profile_id": "loginom-7.5.0-beta-build.8672-windows-chromium-ru",
+    "loginom_build": "7.5.0-beta+build.8672",
+    "platform": "windows",
+    "browser": "chromium"
+  },
+  "created_at": "2026-12-04T00:00:00Z",
+  "files": {
+    "actions.json": "a76de600fa4e2fd85957bb15a1ff8bcf5b3e55ebd55a2ec368e466eb71efb1fc",
+    "selectors.json": "a84a193ff9b7f1a05867803b28666aa3ebba9e0a51a5060b775076d0d15154b5",
+    "source-index.json": "171996c8c062245bfc2c91515c7556a2662bc4183c9a0755fe58ee070ce6d4b1"
+  }
+}

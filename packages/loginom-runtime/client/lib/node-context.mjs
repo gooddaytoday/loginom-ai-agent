@@ -11,8 +11,8 @@ export function validatePreparedNodeContext(binding) {
 
 // Serialized together with workspaceUiCapability. Only cached UI tree objects
 // and rendered graph nodes are read; data proxies are never dereferenced.
-export async function readPreparedNodeContext(page, binding) {
-  return page.evaluate(b => {
+export async function readPreparedNodeContext(page, binding, readInBrowser) {
+  const inspect = (b, includeNative) => {
     const reject = reason => ({verified:false,reason});
     const pending = () => ({verified:false,surface_pending:true});
     const p=globalThis.__loginomDockPreparationV1, app=globalThis.bg?.app;
@@ -124,10 +124,14 @@ export async function readPreparedNodeContext(page, binding) {
     if(elements.length!==1)return reject('surface_ambiguous');
     if(elements[0].getBoundingClientRect().width<=0 || elements[0].getBoundingClientRect().height<=0
       || getComputedStyle(elements[0]).visibility==='hidden')return pending();
-    return {verified:true,document_id:b.document_id,workflow_id:b.workflow_ref.workflow_id,node_id:b.node.node_id,surface,tid,
+    const nodeContext={verified:true,document_id:b.document_id,workflow_id:b.workflow_ref.workflow_id,node_id:b.node.node_id,surface,tid,
       ...(outputPort?{[outputPort.direction==='input'?'input_port':'output_port']:outputPort}:{}),
       ...(inputNavigationNode?{navigation_node:inputNavigationNode}:{}),
       ...(surface==='graph'?{locked,...(nodeTree&&crumbs.length===b.workflow_ref.navigation_path.length+1?{navigation_node:crumbs.at(-1)}:{}),
         ...(pendingWizardNode?{pending_wizard_node:pendingWizardNode}:{})}:{} )};
-  },binding);
+    return includeNative ? {nodeContext, model, root:elements[0]} : nodeContext;
+  };
+  // Only runtime-generated readers consume native objects in this evaluation.
+  if(readInBrowser)return page.evaluate(`(${readInBrowser})(${JSON.stringify(binding)},${inspect.toString()})`);
+  return page.evaluate(inspect,binding);
 }

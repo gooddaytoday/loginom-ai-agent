@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "status": "candidate",
+  "catalog_version": "2026.12.04-studio-75-macos-candidate",
+  "manifest_uri": "viking://resources/loginom-dock/catalogs/executor-preview/releases/2026.12.04-studio-75-macos-candidate/manifest.json",
+  "manifest_sha256": "7ff7d501985bbe84a6e953e3c6b9debbb53df9cd6494575de179bbd0822e14e0"
+}

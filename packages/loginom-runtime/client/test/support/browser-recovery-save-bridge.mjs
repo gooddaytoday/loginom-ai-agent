@@ -12,7 +12,7 @@ import {createActionCatalogFixture} from './action-catalog-fixture.mjs';
 
 // T4 for saves: the action executor and external services are fixtures; the
 // bridge owns the save-state reread, the lease and the recovery receipt.
-const target={profile_id:'test',loginom_build:'7.4.2',platform:'macos',browser:'chromium'};
+const target={profile_id:'test',loginom_build:'7.5.0-beta+build.8672',platform:'macos',browser:'chromium'};
 const path='/test-2/packages/result.lgp';
 const f={stateReads:0,modified:false};
 class ExternalClient {
@@ -30,6 +30,7 @@ class ExternalClient {
     else if(code.includes('browser_recovery_page'))
       return {content:[{type:'text',text:JSON.stringify(JSON.stringify({kind:'browser_recovery_page',pages:1,origin:'http://loginom.invalid',document_id:'own-doc',tab_present:true}))}]};
     else if(code.includes('function readSavedPackageState')){
+      assert.ok(code.includes(JSON.stringify(target.loginom_build)));
       // The first read after Save is lost; the recovery reread succeeds.
       if(f.stateReads++===0)throw Error('Read response lost');
       value={version:1,session_id:'own-session',document_id:'own-doc',account:'test-2',package_path:path,
@@ -58,6 +59,7 @@ const {createBridge}=await import('../../lib/bridge.mjs');
 
 for(const modified of [false,true])
 test('a confirmed Save with an unreadable package state is recovered by a runtime reread: modified='+modified,async t=>{
+  const action_key=modified?'package.save_checkpoint':'package.save_as';
   f.stateReads=0;f.modified=modified;f.lost=false;
   const directory=await mkdtemp(join(tmpdir(),'recovery-save-bridge-'));
   const resources=await createBundledSkillFixture(t);f.catalog=await createActionCatalogFixture(target);
@@ -71,7 +73,7 @@ test('a confirmed Save with an unreadable package state is recovered by a runtim
   try{
     const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
     await client.callTool({name:'dock_prepare',arguments:{}});
-    const saved=await client.callTool({name:'dock_action_run',arguments:{action_key:'package.save_checkpoint',parameters:{path,conflict_policy:'replace'},operation_id:'own-save'}});
+    const saved=await client.callTool({name:'dock_action_run',arguments:{action_key,parameters:{path,conflict_policy:'replace'},operation_id:'own-save'}});
     const advice=saved.content.map(c=>{try{return JSON.parse(c.text);}catch{return {};}}).find(v=>v.kind==='dock_saved_package_state');
     assert.equal(advice.state,'unavailable');
     assert.deepEqual(advice.next_step.arguments,{action:'start',operation_id:'own-save'});

@@ -952,7 +952,7 @@ test("Help and diagnostics never use a browser runtime, including after chat pre
   await store.stage({
     generation: 1,
     revision: 1,
-    url: "http://example.test",
+    url: "http://example.test/?TeStAbLe=true&AGENT=false&lang=ru",
     username: "user",
     apiKey: "fixture",
     password: "",
@@ -993,7 +993,9 @@ test("Help and diagnostics never use a browser runtime, including after chat pre
     await waitForKnowledge(host)
     expect(await client.request("acquire", { run: "one", session: "chat" })).toEqual({ generation: 1 })
     expect(await call("find")).toEqual({ name: "find" })
-    expect(await call("dock_diagnostics")).toMatchObject({ structuredContent: { generation: 1, state: "ready" } })
+    expect(await call("dock_diagnostics")).toMatchObject({
+      structuredContent: { generation: 1, revision: 1, state: "ready", url: "http://example.test/?lang=ru" },
+    })
     expect(await client.request("interrupt", { run: "one" })).toBe(true)
     expect(await chatStarts()).toEqual([])
     for (const method of ["dashboardRead", "dashboardPublish"])
@@ -1010,7 +1012,9 @@ test("Help and diagnostics never use a browser runtime, including after chat pre
     await client.request("tools", { run: "one" })
     expect(await call("dock_action_describe")).toEqual({ name: "dock_action_describe" })
     expect(await call("find")).toEqual({ name: "find" })
-    expect(await call("dock_diagnostics")).toMatchObject({ structuredContent: { generation: 1, state: "ready" } })
+    expect(await call("dock_diagnostics")).toMatchObject({
+      structuredContent: { generation: 1, revision: 1, state: "ready", url: "http://example.test/?lang=ru" },
+    })
     expect(await chatStarts()).toEqual(opened)
     const chat = createHash("sha256").update("chat").digest("hex")
     expect(

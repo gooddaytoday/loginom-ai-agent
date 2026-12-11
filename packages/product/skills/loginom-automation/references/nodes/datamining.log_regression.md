@@ -1,13 +1,13 @@
 # Logistic regression
 
 <!-- mode: enter forward backward stepwise apply -->
-## Training and predictions
+## Train and predict
 
 `loginom_dock_node_apply`, `target.type:"datamining.log_regression"`,
 `mode:"enter"`, `parameters:{logistic:{input_fields:[...],target_field:"...",event:"...",threshold:...}}`.
-Two String target classes; numeric input_fields, other fields pass through.
+Binary String target, numeric input_fields; other fields pass through.
 Event iff p >= threshold. finish:"execute" trains/predicts; read.ports:[0].
-Intercept, epsilon=1e-10; no bindings. Request parameter_schema.
+Intercept; epsilon=1e-10; no bindings. Request parameter_schema.
 
 ## K-fold validation
 
@@ -64,18 +64,18 @@ Coefficients: normalized units. Existing omission preserves; apply verifies, no 
 <!-- /mode -->
 
 <!-- mode: ridge lasso elastic_net -->
-## Ridge / LASSO / Elastic Net
+## Ridge, LASSO, Elastic Net
 
 ridge: `logistic.regularization:{lambda_ridge:1}`;
 lasso: `{lambda_lasso:1}`; elastic_net: `{lambda_lasso:1,lambda_ridge:1}`.
-Manual lambdas >0; no alpha, automatic tuning or selection.
+Set lambdas >0 manually; no alpha, tuning or selection.
 input_fields, target_field, event, threshold remain required; read.ports:[0]
 reads all predictions. normalization none/standardize affects predictors;
 omission on existing preserves it. Intercept is unpenalized.
-Execute trains and predicts. Repeat on the same existing target/ref with inputs:[]
-and saved parameters. Refresh graph refs after reopen.
-Apply supports Enter only. After reopen use the saved ridge/lasso/elastic_net
+Execute trains/predicts. Repeat on the same ref with inputs:[] and saved
+parameters. Refresh refs after reopen.
+Apply: Enter only. After reopen use saved ridge/lasso/elastic_net
 mode and parameters on the same node, inputs:[], mappings:[], finish:"done",
-read.ports:[], without Teach. For reopened CSV create a new exports.text from
-output:0, Execute with technical names and saved order; check the requested CSV.
+read.ports:[], without Teach. After reopen: new exports.text from output:0; Execute with technical names
+and saved order. Check the requested CSV.
 <!-- /mode -->

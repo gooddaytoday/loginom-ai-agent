@@ -331,14 +331,23 @@ test('cancellation at the durable pre-gesture boundary does not start a gesture'
  assert.equal(result.status,'NOT_APPLIED');assert.equal(result.pending,null);assert.equal(f.calls.length,0);
 });
 
-test('native adapter waits out a transient mask without sending a mutation',async()=>{
+for(const build of ['7.4.2','7.5.0-beta+build.8672'])test('native adapter waits out a transient mask without sending a mutation: '+build,async()=>{
  const {createNodeTargetBrowserAdapter}=await import('../lib/node-target-browser.mjs');let reads=0,waits=0;
- const adapter=createNodeTargetBrowserAdapter({origin:'http://example.test',build:'7.4.2',execute:async code=>{
+ const adapter=createNodeTargetBrowserAdapter({origin:'http://example.test',build,execute:async code=>{
   assert.ok(!code.includes('async function mutateGraph'));
   if(code.includes('waitForFunction')){waits++;return true;}
   if(++reads===1)throw new Error('Graph is blocked');return {complete:true};
  }});
  assert.deepEqual(await adapter.observe(request(),Date.now()+1000),{complete:true});assert.equal(reads,2);assert.equal(waits,1);
+});
+test('native adapter checks the exact 7.5 browser version before reading the graph',async()=>{
+ const {createNodeTargetBrowserAdapter}=await import('../lib/node-target-browser.mjs');
+ const {runInNewContext}=await import('node:vm');
+ const context={location:{origin:'http://example.test'},bg:{app:{Version:'7.5.0-beta+build.8673'}},document:{}};
+ const page={evaluate:(fn,args)=>runInNewContext('('+fn.toString()+')(args)',{...context,args})};
+ const adapter=createNodeTargetBrowserAdapter({origin:context.location.origin,build:'7.5.0-beta+build.8672',
+  execute:code=>runInNewContext('('+code+')')(page)});
+ await assert.rejects(adapter.observe(request(),Date.now()+1000),/Prepared graph document changed/);
 });
 test('native adapter never retries a foreign-workflow read error',async()=>{
  const {createNodeTargetBrowserAdapter}=await import('../lib/node-target-browser.mjs');let calls=0;

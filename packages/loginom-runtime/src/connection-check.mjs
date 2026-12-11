@@ -32,7 +32,10 @@ export function loginomAddress(value) {
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw Error("LOGINOM_URL_INVALID")
   // Public root and /app redirect to /app/; keep login and preparation on that exact path.
   if (url.origin === "https://app.loginom.ai" && ["/", "/app"].includes(url.pathname)) url.pathname = "/app/"
-  url.searchParams.set("testable", "true")
+  for (const name of [...url.searchParams.keys()]) {
+    if (["agent", "testable"].includes(name.toLowerCase())) url.searchParams.delete(name)
+  }
+  url.searchParams.set("agent", "true")
   return url.href
 }
 

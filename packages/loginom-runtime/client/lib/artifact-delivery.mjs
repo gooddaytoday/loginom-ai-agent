@@ -221,7 +221,7 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
     requireValue(artifact.upload.directory.startsWith(current+'/'),'Files root did not open');
     for(const part of artifact.upload.directory.slice(current.length).split('/').filter(Boolean)) {
      for(let attempt=0;;attempt++) {
-      check();const rowRead=await readRow(part,s),folder=one(rowRead.ui.elements.filter(e=>e.tid===rowRead.workflow_ref.prefix+';FileStorageForm;colName_'+storageTidSuffix(part)&&e.label===part
+      check();const rowRead=await readRow(part,s),folder=one(rowRead.ui.elements.filter(e=>e.tid===rowRead.workflow_ref.prefix+';FileStorageForm;colName_'+storageTidSuffix(part,rowRead.loginom_build)&&e.label===part
         &&e.storage_entry?.kind==='folder'&&e.allowed_actions.includes('double_click')),'Destination segment is not a verified folder');
       requireValue(rowRead.file_storage?.directory===(current||'/'),'Storage parent changed');
       if(await click(rowRead,folder,'double_click',{},true))break;

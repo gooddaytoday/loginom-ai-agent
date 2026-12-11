@@ -17,7 +17,7 @@ test('cold inspects saved export mapping after execution restores the complete d
  // incomplete until cold execution. The mapping observer itself is tested below.
  const body=source.slice(source.indexOf('  const types=new Set'),source.indexOf('  const matched=correspondence.map'));
  const run=new (Object.getPrototypeOf(async function(){}).constructor)('f',
-  `const {${['expectedOutputs','expected','graph','load','channelFor','execute','record','saved','prepared','origin','multiple',
+  `const {${['expectedOutputs','expected','graph','load','channelFor','execute','record','saved','prepared','origin','build','multiple',
    'createNodeProcedure','withBrowserReceipt','session','createNodeExecutionProcedure','performColdNodeAction',
    'runColdExecution','coldProcessObservation','staticSources','openNewOutputTable','configureTablePrecision','prepareTableRead',
    'readTableOutputPages','decodeTableOutput','returnFromOutputTable','writeFile','join','args','config',
@@ -31,7 +31,7 @@ test('cold inspects saved export mapping after execution restores the complete d
   let restored=false;const calls=[];
   const result=run({expectedOutputs:[{...want,header}],expected:{nodes:[]},graph:graph(),load:async()=>({}),
    channelFor:()=>({}),execute:async()=>({}),record:async()=>{},saved:{path:'/own/export.lgp'},
-   prepared:{document_id:'doc',workflow_ref:{}},origin:'https://app.loginom.ai',multiple:false,createNodeProcedure:()=>({}),withBrowserReceipt:()=>'',session:'cold',
+   prepared:{document_id:'doc',workflow_ref:{}},origin:'https://app.loginom.ai',build:'7.5.0-beta+build.8672',multiple:false,createNodeProcedure:()=>({}),withBrowserReceipt:()=>'',session:'cold',
    createNodeExecutionProcedure:()=>({}),performColdNodeAction:async()=>{},staticSources:undefined,
    runColdExecution:async()=>{calls.push('execute');restored=completeAfterExecution;return {status:'completed',verified:true,owner_verified:true};},
    openNewOutputTable:async()=>({table:{}}),configureTablePrecision:async()=>({fields:data.schema.map(f=>({...f,key:f.name}))}),

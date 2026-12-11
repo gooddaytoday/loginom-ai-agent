@@ -280,7 +280,11 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
     },
     async readOutputPort(request) {
       checkBudget();
-      const readType=(operation.nodeApply?.request??operation.parameters)?.target?.type;
+      const readOperation=operation.nodeApply?.request??operation.parameters,readType=readOperation?.target?.type;
+      if(readOperation?.mode==='read_existing_output'&&request.expectedPortGuid===undefined){
+        const guid=readOperation.parameters.schemas?.find(s=>s.port===request.port)?.port_guid;
+        if(guid!==undefined)request={...request,expectedPortGuid:guid};
+      }
       if(readType==='trees.from_json')request={...request,treePreview:true};
       if(['variables.to_table','imports.lgd','imports.text'].includes(readType))request={...request,typedVariants:true};
       // Exact reads of these ports refused Variant cells as unverified_precision; ordinary reads keep their envelope.

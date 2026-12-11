@@ -130,10 +130,32 @@ export function buildNodeReadRequest(args,source,{saves=[]}={}){
  need((ports.length>0||variablePorts.length>0)&&ports.every(p=>schemas.some(s=>s.port===p)),
   'Invalid parameters.read.ports: choose ports present in the completed source result');
  const budget=args.budget_ms??300000;
+ const sourceId=args.source_operation_id,{execution,output}=node;
+ const ownedOutput=args.execution!=='execute'&&request.operation_id===sourceId&&node.operation_id===sourceId
+  &&request.document_id===node.node.document_id&&request.workflow_ref?.workflow_id===node.node.workflow_id
+  &&(request.target.kind!=='existing'||['document_id','workflow_id','node_id'].every(key=>request.target.ref?.[key]===node.node[key]))
+  &&output?.evidence_ref===sourceId+':read'&&typeof execution.execution_id==='string'&&execution.execution_id.length>0
+  &&output.execution_id===execution.execution_id&&Array.isArray(output.ports);
+ const readSchemas=schemas.filter(p=>ports.includes(p.port)).map(entry=>{
+  const proofs=ownedOutput?output.ports.filter(p=>p.port===entry.port):[];
+  const proof=proofs[0];
+  const fullNative=proofs.length===1&&proof.freshness_basis===undefined&&proof.port===0
+   &&proof.exact_table?.complete===true&&proof.read_coverage?.table_complete===true
+   &&proof.cell_precision?.cells==='exact_native'&&proof.cell_precision.temporal==='native_serial_only'
+   &&proof.read_consistency?.kind==='observed_local'&&proof.read_consistency.changed===false
+   &&proof.read_consistency.exclusive_operation===true&&proof.read_consistency.stability_basis==='owned_static_completed_fixture'
+   &&proof.binding?.document_id===node.node.document_id&&proof.binding.workflow_id===node.node.workflow_id
+   &&proof.binding.node_id===node.node.node_id&&proof.binding.port_guid===proof.port_guid
+   &&proof.binding.execution?.status==='completed'&&proof.binding.execution.execution_id===execution.execution_id;
+  return proofs.length===1&&proof.fresh===true
+    &&(proof.freshness_basis==='completed_execution_port_source'||fullNative)
+    &&proof.execution_id===execution.execution_id&&typeof proof.port_guid==='string'&&proof.port_guid.length>0
+   ?{...entry,port_guid:proof.port_guid}:entry;
+ });
  return {operation_id:args.operation_id,contract_revision:request.contract_revision,
   document_id:node.node.document_id,workflow_ref:structuredClone(request.workflow_ref),
   target:{kind:'existing',type:request.target.type,...(args.execution==='execute'&&request.target.label!==undefined?{label:request.target.label}:{}),ref:structuredClone(node.node)},inputs:[],
-  mode:NODE_READ_MODE,parameters:{source_operation_id:args.source_operation_id,execution_policy:args.execution??'existing',schemas:structuredClone(schemas.filter(p=>ports.includes(p.port))),
+  mode:NODE_READ_MODE,parameters:{source_operation_id:sourceId,execution_policy:args.execution??'existing',schemas:structuredClone(readSchemas),
    ...(crossPolicy?{cross_table_policy:crossPolicy}:{}),
    ...(javascript?{javascript_source:javascriptReadSourceBinding(readback.source)}:{})},
   mappings:[],finish:args.execution==='execute'?'execute':'done',read:{ports:structuredClone(ports),...(variablePorts.length?{variable_ports:structuredClone(variablePorts)}:{}),sample_rows:args.read?.sample_rows??10,require_exact_numbers:args.read?.require_exact_numbers??false},

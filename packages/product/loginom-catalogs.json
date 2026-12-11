@@ -1,14 +1,14 @@
 {
   "linux-x64": {
-    "actionManifestUri": "viking://resources/loginom-dock/catalogs/executor-preview/releases/2026.11.16-rest-save-linux-candidate/manifest.json",
-    "actionManifestSha256": "118ee37cccf1a80fafa628b370786da9f9e753308c064ac460f83b40f98e8716"
+    "actionManifestUri": "viking://resources/loginom-dock/catalogs/executor-preview/releases/2026.12.04-studio-75-linux-candidate/manifest.json",
+    "actionManifestSha256": "c425c1be60f35b8b0950a897e9dfd259c73c5ec2829663f0ef69d959fe8b8c9c"
   },
   "win32-x64": {
-    "actionManifestUri": "viking://resources/loginom-dock/catalogs/executor-preview/releases/2026.11.16-rest-save-windows-candidate/manifest.json",
-    "actionManifestSha256": "0ac3ebe8ca6036012c521f2c4e70661c65ee3d073dfd2cd8d26f418a77e1c05d"
+    "actionManifestUri": "viking://resources/loginom-dock/catalogs/executor-preview/releases/2026.12.04-studio-75-windows-candidate/manifest.json",
+    "actionManifestSha256": "f2ad661d9ff718b37a8d1e22fc0bbaa6fb6d36f89488a5b55b12d1936723d6fa"
   },
   "darwin-arm64": {
-    "actionManifestUri": "viking://resources/loginom-dock/catalogs/executor-preview/releases/2026.11.16-rest-save-macos-candidate/manifest.json",
-    "actionManifestSha256": "da96c141cdf7df26680ff5a3ef026b6fc6d7b3473e684e26d4b083ba197c4b09"
+    "actionManifestUri": "viking://resources/loginom-dock/catalogs/executor-preview/releases/2026.12.04-studio-75-macos-candidate/manifest.json",
+    "actionManifestSha256": "7ff7d501985bbe84a6e953e3c6b9debbb53df9cd6494575de179bbd0822e14e0"
   }
 }

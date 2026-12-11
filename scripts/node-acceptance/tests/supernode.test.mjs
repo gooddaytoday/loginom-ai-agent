@@ -4,11 +4,58 @@ import {execFileSync} from 'node:child_process';
 import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {checkSupernodeGraph,checkSupernodeRun,checkLoopForRun} from '../supernode-audit.mjs';
+import {checkSupernodeGraph,checkSupernodeRun,checkLoopForRun,observeSupernodeSaved,observeLoopForSaved} from '../supernode-audit.mjs';
 import {createHash} from 'node:crypto';
 
 const graph={nodes:[{ref:{node_id:'input'},boundary_role:'input'},{ref:{node_id:'calc'},type:'transform.calculator'},
  {ref:{node_id:'output'},boundary_role:'output'}],links:[{source:'input',output:0,target:'calc',input:0},{source:'calc',output:0,target:'output',input:0}]};
+const build='7.5.0-beta+build.8672',origin='https://studio.example';
+const preparedWorkflow=()=>({document_id:'doc',workflow_ref:{workflow_id:'wf',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',
+ prefix:'MF;TF-1',navigation_path:[{tid:'home',label:'Workflow'}]}});
+const savedNode=(type,node_id)=>({type,ref:{document_id:'doc',workflow_id:'wf',node_id}});
+const body=savedNode('control.supernode','body'),loop=savedNode('control.loop','loop');
+
+for(const readVariables of [false,true])test('cold Supernode uses the exact build for '+(readVariables?'variables':'enter and leave'),async()=>{
+ const prepared=preparedWorkflow(),outer={nodes:[body],links:[]},calls=[];
+ let direction;
+ const result=await observeSupernodeSaved({prepared,origin,build,session:'cold',platform:'linux',
+  adapter:{observe:async()=>direction==='enter'?graph:outer},makeWorkspacePrepareCode:options=>options,
+  record:async()=>{},expected:readVariables?{supernode_variables:[{name:'Page',type:'integer',value:99}]}:{},
+  execute:async request=>{
+   if(typeof request==='string'){
+    assert.ok(request.includes('"build":'+JSON.stringify(build)),'variable reader did not receive the exact build');
+    calls.push('variables');
+    return {status:'SUCCEEDED',cleanup_complete:true,variable_boundary:{port_guid:'port'}};
+   }
+   assert.equal(request.compatibility.loginom_build,build);
+   direction=request.graphNavigation.direction;calls.push(direction);
+   return {status:'READY',created_draft:false,workflow_ref:prepared.workflow_ref};
+  }});
+ assert.deepEqual(calls,readVariables?['variables','enter','leave']:['enter','leave']);
+ assert.deepEqual(result.nodes,outer.nodes);
+});
+
+for(const stage of ['source','vendor'])test('cold Loop uses the exact build for '+stage,async()=>{
+ const prepared=preparedWorkflow(),checked=Error('pin checked');
+ const workflowPath=prepared.workflow_ref.navigation_path;
+ const graphContext={...loop.ref,verified:true,tid:'loop-shape',surface:'graph'};
+ const graphState={prepared_node_context:graphContext,wizard:{status:'absent'},ui:{masks:[],dialogs:[],elements:[
+  {tid:'loop-shape;Setting',allowed_actions:['begin_wizard'],wizard_open:{node:{node_label:'Loop'},workflow_path:workflowPath}}]}};
+ const wizardState={prepared_node_context:{...graphContext,surface:'wizard'},wizard:{status:'observed',stage:'loop_node',
+  owner_context:{status:'observed',node:{tid:'home>Loop'},path:[...workflowPath,{},{}]}}};
+ const channel={observe:async ({ready})=>[graphState,wizardState].find(ready),perform:async()=>({})};
+ const saved={nodes:[body,loop],supernode_variable_boundary:{port_guid:'port',definitions:[{name:'Page',type:'integer',id:'page'}]}};
+ let calls=0;
+ await assert.rejects(observeLoopForSaved({graph:saved,prepared,origin,build,channelFor:()=>channel,record:async()=>{},
+  execute:async code=>{
+   calls++;
+   if(calls===1&&stage==='vendor')return {mode:'for'};
+   assert.ok(code.includes('"build":'+JSON.stringify(build)),stage+' reader did not receive the exact build');
+   throw checked;
+  }}),error=>error===checked);
+ assert.equal(calls,stage==='source'?1:2);
+});
+
 test('supernode audit requires both native boundaries and both local links',()=>{
  assert.deepEqual(checkSupernodeGraph(graph),{input:'input',calculator:'calc',output:'output'});
  assert.throws(()=>checkSupernodeGraph({...graph,links:graph.links.slice(0,1)}),/LOCAL_LINKS/);

@@ -783,3 +783,20 @@ test('C8 JSON download uses the same owned file gesture and byte verification le
  assert.equal(result.status,'SUCCEEDED');assert.equal(result.output.bytes_verification_required,true);
  assert.deepEqual(f.calls,['listen','click','save']);
 });
+
+test('Studio 7.5 download builders validate FormatDataTid hyphenated filenames and refuse build mismatch',()=>{
+ const studio='7.5.0-beta+build.8672',name='lab3763-r5-cli-a.csv',tid='MF;TF-2;FileStorageForm;colName_lab3763_r5_cli_a.csv';
+ const snapshot={workflow_ref:{prefix:'MF;TF-2'},file_storage:{status:'observed',directory:'/tid75-local-b'},
+  ui:{elements:[{ref:'ui-file',tid,label:name,allowed_actions:['double_click'],storage_entry:{kind:'file',path:'/tid75-local-b/'+name,bytes:23,mtime:'t',bytes_source:'native_file_store'}}]}};
+ const artifact={artifact_id:'a',name,bytes:23,sha256:'a'.repeat(64),upload:{grant_id:'g',directory:'/tid75-local-b',destination:'/tid75-local-b/'+name}};
+ const base={artifact,snapshot,file_ref:'ui-file',observation_id:'obs',operation_id:'dl',expected_origin:'https://loginom.invalid',expected_build:studio,download_path:'/tmp/out.csv'};
+ assert.equal(typeof makeArtifactDownloadCode(base),'string');
+ assert.throws(()=>makeArtifactDownloadCode({...base,expected_build:'7.4.2'}),/Download requires/);
+ const serverOpts={...base,deadline_at:Date.now()+10000,server_source_binding:{directory:'/tid75-local-b',destination:'/tid75-local-b/'+name,bytes:23,mtime:'t'}};
+ assert.equal(typeof makeServerSourceDownloadCode(serverOpts),'string');
+ assert.throws(()=>makeServerSourceDownloadCode({...serverOpts,expected_build:'7.4.2'}),/exact native file row/);
+ const exportOpts={...base,expected_bytes:23,storage_directories:{packages:'/tid75-local-b',inputs:'/tid75-local-b',exports:'/tid75-local-b'},
+  output_binding:{execution_id:'e',node_id:'n',session_id:'s',directory:'/tid75-local-b',destination:'/tid75-local-b/'+name}};
+ assert.equal(typeof makeNativeOutputDownloadCode(exportOpts),'string');
+ assert.throws(()=>makeNativeOutputDownloadCode({...exportOpts,expected_build:'7.4.2'}),/binding differs/);
+});

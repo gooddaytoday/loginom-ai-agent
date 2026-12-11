@@ -11,10 +11,11 @@ export async function readSortingContext(page,binding,readNode=readPreparedNodeC
 // Cached local stores only. The input chain retains all source fields; the
 // sorting store's item order is priority (its Index/totalCount are stale).
 export function readSortingBrowser(prefix,readBinding){
- const fail=reason=>({verified:false,reason}),base=prefix+';WizrdMCF;SortingWizard;SortingColumnCollection;';
+ const fail=reason=>({verified:false,reason}),wizardBase=prefix+';WizrdMCF;SortingWizard;',base=wizardBase+'SortingColumnCollection;';
+ const optionBase=globalThis.bg?.app?.Version==='7.5.0-beta+build.8672'?wizardBase:base;
  const exact=t=>[...document.querySelectorAll('[data-tid='+JSON.stringify(t)+']')];
  const roots=exact(base.slice(0,-1));if(roots.length!==1||!roots[0].checkVisibility({checkVisibilityCSS:true}))return fail('sorting_root');
- const cmp=k=>{const es=exact(base+k);if(es.length!==1||!roots[0].contains(es[0]))return null;const c=globalThis.Ext?.getCmp?.(es[0].id);return c?.el?.dom===es[0]?c:null;};
+ const cmp=(k,rootBase=base)=>{const es=exact(rootBase+k);if(es.length!==1||!roots[0].contains(es[0]))return null;const c=globalThis.Ext?.getCmp?.(es[0].id);return c?.el?.dom===es[0]?c:null;};
  const available=cmp('grdFields'),selected=cmp('grdSorting'),chain=available?.getStore?.(),input=chain?.getSource?.(),used=selected?.getStore?.();
  if(chain?.$className!=='Ext.data.ChainedStore'||chain.isLoading?.())return fail('sorting_input_chain');
  const complete=s=>{const d=s?.getData?.(),items=d?.items,source=d?.getSource?.()?.items;
@@ -41,10 +42,10 @@ export function readSortingBrowser(prefix,readBinding){
   const selection=c.getSelectionModel?.().getSelection?.();if(!Array.isArray(selection)||selection.some(r=>!rs.includes(r)))return fail('sorting_selection');selections[name]=selection.map(r=>String(r.internalId));
  }
  const options={};for(const k of ['chkLocaleAware','chkBufferWhole','cbxMaxThreadCount']){
-  const c=cmp(k+';ValueControl'),sw=cmp(k+';SwitchButton'),v=c?.getValue?.();
+  const c=cmp(k+';ValueControl',optionBase),sw=cmp(k+';SwitchButton',optionBase),v=c?.getValue?.();
   if(!c||!sw||typeof sw.pressed!=='boolean'||(k==='cbxMaxThreadCount'?!Number.isSafeInteger(v)||v<0:typeof v!=='boolean'))return fail('sorting_option');
   options[k]={value:v,switch_pressed:sw.pressed};
-  if(k==='chkLocaleAware'&&options[k].switch_pressed){const binding=readBinding?.(base+k,roots[0]);if(!binding)return fail('sorting_binding');options[k].binding=binding;}
+  if(k==='chkLocaleAware'&&options[k].switch_pressed){const binding=readBinding?.(optionBase+k,roots[0]);if(!binding)return fail('sorting_binding');options[k].binding=binding;}
  }
  return {verified:true,inventory_complete:true,state_source:'cached_sorting_stores',input_fields:fields,keys:ordered,selections,options,
   comparison:{mode:options.chkLocaleAware.value?'user_locale':'binary',locale:null,locale_verified:false,

@@ -450,8 +450,9 @@ export async function connectionService(
 // The browser adds its automation flag privately; old saved URLs may contain it.
 function settingsAddress(value: string) {
   const url = new URL(value)
-  if (!url.searchParams.has("testable")) return value
-  url.searchParams.delete("testable")
+  const names = [...url.searchParams.keys()].filter((name) => ["agent", "testable"].includes(name.toLowerCase()))
+  if (!names.length) return value
+  for (const name of names) url.searchParams.delete(name)
   return url.href
 }
 

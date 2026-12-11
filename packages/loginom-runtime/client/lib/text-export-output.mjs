@@ -40,7 +40,7 @@ export async function navigateExportDirectory({directory,inDirectory,row,act}){
   const identity=JSON.stringify([workflow,current]);need(!visited.has(identity),'Export storage navigation cycle');visited.add(identity);
   const part=parts[index];s=await row(part);
   need(s.file_storage?.directory===current&&JSON.stringify(s.workflow_ref)===workflow,'Export storage parent differs');
-  const e=one(s.ui.elements.filter(e=>e.tid===s.workflow_ref.prefix+';FileStorageForm;colName_'+storageTidSuffix(part)&&e.label===part&&e.storage_entry?.kind==='folder'));
+  const e=one(s.ui.elements.filter(e=>e.tid===s.workflow_ref.prefix+';FileStorageForm;colName_'+storageTidSuffix(part,s.loginom_build)&&e.label===part&&e.storage_entry?.kind==='folder'));
   await act(s,e,'double_click');s=await inDirectory(undefined,s);
   // Native folder reuse can restore a preview tab below the destination.
   // Return only that confirmed descendant to Files; unrelated folders refuse.
@@ -99,7 +99,7 @@ const exportSearchBudget=scroll=>Math.min(EXPORT_SEARCH_SCROLLS,3*Math.ceil(Math
 // absence still needs both directions from the kept scroll position.
 const NATIVE_FILE_ORDER=new Intl.Collator('ru',{numeric:true});
 export async function findNativeStorageRow({name,read,roots,ready,act,guard}) {
- const suffix=';FileStorageForm;colName_'+storageTidSuffix(name);
+ const rowTid=s=>s.workflow_ref?.prefix+';FileStorageForm;colName_'+storageTidSuffix(name,s.loginom_build);
  let binding=null,owner=null,lastTop=null,direction=null,reversed=false,budget=null;
  const exhausted=()=>Object.assign(Error('Export file search scroll budget exhausted'),{code:'EXPORT_SEARCH_BUDGET_EXHAUSTED'});
  const unavailable=(s,reason)=>Object.assign(new Error('Storage entry is unavailable in the observed folder: '+JSON.stringify(name)+' in '+JSON.stringify(s.file_storage.directory)),
@@ -110,10 +110,20 @@ export async function findNativeStorageRow({name,read,roots,ready,act,guard}) {
   if(binding===null)binding=value;else need(value===binding,'Export search folder changed');
  };
  const table=()=>ready(async()=>{const r=await roots();const es=r.ui.elements.filter(e=>e.tid===r.workflow_ref?.prefix+';FileStorageForm;pnlFileStorage;tbl');need(es.length<=1,'Export table ambiguous');return es.length?read({root_ref:es[0].ref}):r;},s=>s.file_storage?.status==='observed');
+ const issuedRow=s=>{
+  const matches=s.ui.elements.filter(e=>e.tid===rowTid(s));
+  need(matches.length<=1,'Export file row is ambiguous');
+  return matches[0];
+ };
+ const readRow=async row=>{
+  const found=await read({root_ref:row.ref,storage_name:name});
+  bind(found);
+  need(issuedRow(found)?.label===name,'Export file name changed');
+  return found;
+ };
  guard();
- const initial=await read({discover_roots:true,storage_name:name});
- const issued=initial.ui.elements.filter(e=>e.tid===initial.workflow_ref?.prefix+suffix);need(issued.length<=1,'Export file row is ambiguous');
- if(issued.length){const found=await read({root_ref:issued[0].ref,storage_name:name});bind(found);need(found.ui.elements.filter(e=>e.tid===found.workflow_ref.prefix+suffix&&e.label===name).length===1,'Export file name changed');return found;}
+ const initial=issuedRow(await read({discover_roots:true,storage_name:name}));
+ if(initial)return readRow(initial);
  let s=await table();bind(s);
  // Loginom 7.4.2 Files has no name filter (LAB-1872). Approach the target's
  // native place without the per-step row lookup: each gesture is issued from
@@ -125,7 +135,7 @@ export async function findNativeStorageRow({name,read,roots,ready,act,guard}) {
  for(let j=s,dir=null,top=null;jumps<EXPORT_SEARCH_SCROLLS;){
   guard();
   // The target already rendered in this observation: inspect it below.
-  if(j.ui.elements.some(e=>e.tid===j.workflow_ref?.prefix+suffix))break;
+  if(j.ui.elements.some(e=>e.tid===rowTid(j)))break;
   const anchors=j.ui.elements.filter(e=>e.tid?.startsWith(j.workflow_ref.prefix+';FileStorageForm;colName_')&&e.scroll&&e.allowed_actions?.includes('scroll')&&e.interaction?.state==='point_observed');
   const files=j.ui.elements.filter(r=>r.tid?.startsWith(j.workflow_ref.prefix+';FileStorageForm;colName_')&&r.storage_entry?.kind==='file'&&typeof r.label==='string');
   if(!anchors.length||!files.length)break;
@@ -148,11 +158,12 @@ export async function findNativeStorageRow({name,read,roots,ready,act,guard}) {
  // The operation deadline still bounds the whole search through guard().
  for(let step=jumps;step<=EXPORT_SEARCH_SCROLLS;step++){
   guard();
-  const r=await read({discover_roots:true,storage_name:name});
-  const matches=r.ui.elements.filter(e=>e.tid===r.workflow_ref?.prefix+suffix);
-  need(matches.length<=1,'Export file row is ambiguous');
-  if(matches.length){const found=await read({root_ref:matches[0].ref,storage_name:name});bind(found);need(found.ui.elements.filter(e=>e.tid===found.workflow_ref.prefix+suffix&&e.label===name).length===1,'Export file name changed');return found;}
+  const row=issuedRow(await read({discover_roots:true,storage_name:name}));
+  if(row)return readRow(row);
   s=await table();bind(s);
+  // The target can render between discovery and the table read.
+  const rendered=issuedRow(s);
+  if(rendered?.interaction?.state==='point_observed')return readRow(rendered);
   const anchors=s.ui.elements.filter(e=>e.tid?.startsWith(s.workflow_ref.prefix+';FileStorageForm;colName_')&&e.scroll&&e.allowed_actions.includes('scroll')&&e.interaction?.state==='point_observed');
   if(!anchors.length)throw unavailable(s,'no_scroll_owner');
   const e=anchors[0],scroll=e.scroll;
@@ -362,7 +373,7 @@ export async function readNativeExportFile(options,ctx,configuration,execution){
   }else await act(details,refresh);
   await inDirectory(directory);
   s=await row(name);need(s.file_storage?.directory===directory,'Export file directory differs');
-  const e=one(s.ui.elements.filter(e=>e.tid===s.workflow_ref.prefix+';FileStorageForm;colName_'+storageTidSuffix(name)&&e.label===name)),bytes=e.storage_entry?.bytes;
+  const e=one(s.ui.elements.filter(e=>e.tid===s.workflow_ref.prefix+';FileStorageForm;colName_'+storageTidSuffix(name,s.loginom_build)&&e.label===name)),bytes=e.storage_entry?.bytes;
   need(Number.isSafeInteger(bytes)&&bytes>=0&&bytes<=16*1024*1024,'Export output size is unavailable or exceeds limit');
   let id;
   readStep='download';

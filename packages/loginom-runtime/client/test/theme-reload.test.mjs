@@ -47,7 +47,7 @@ test('production login theme stylesheet: '+mode,{skip:!browserPath,timeout:20000
             return route.fulfill({contentType:'text/css',body:theme&&mode==='empty'&&documents===1?'':'.theme-probe { color: red; }'});
           }
           documents++;
-          assert.equal(new URL(route.request().url()).searchParams.get('testable'),'true');
+          assert.deepEqual([...new URL(route.request().url()).searchParams],[['agent','true']]);
           return route.fulfill({contentType:'text/html',body:`<!doctype html>
 <link rel="stylesheet" href="/app/packages/deductor-theme/build/resources/deductor-theme-all-debug.css">
 <link rel="stylesheet" href="/unrelated.css">

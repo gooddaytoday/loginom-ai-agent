@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import { createObservationPages } from '../lib/observation-pages.mjs';
 import { makeWorkspaceUiCode, validateUiAction, validateNodeUiAction, workspaceUiCapability, makeBlockingWindowDiagnosticCode } from '../lib/workspace-ui.mjs';
 import { assertActionOutcome } from '../lib/action-catalog.mjs';
+import { createActionRuntime } from '../lib/executor.mjs';
 import { NODE_TYPES } from '../lib/node-contracts.mjs';
 
 import {Page,Element,Document,build,origin,clone,fixtureClock,scriptGraphFixture} from './support/workspace-ui-fixture.mjs';
@@ -1425,6 +1426,54 @@ test('storage-name discovery uses escaped fixed lookup and no table traversal', 
   const detail=await page.execute({mode:'observe',root_ref:ref});
   assert.equal(detail.status,'SUCCEEDED');assert.equal(walks,1);
   assert.equal(detail.output.ui.elements[0].label,name);
+});
+
+test('Studio 7.5 storage-name discovery, readonly storage guard and combo options follow FormatDataTid', async () => {
+  const studio='7.5.0-beta+build.8672';
+  const page=new Page({ clock: fixtureClock().Date });
+  page.context.bg.app.Version=studio;
+  const grid=page.add('div','MF;TF-1;FileStorageForm;pnlFileStorage;tbl','');
+  const row=page.add('table',null,'',undefined,grid);row.attrs.class='x-grid-item';
+  const folderCell=page.add('td','MF;TF-1;FileStorageForm;colName_tid75_local_b','tid75-local-b',undefined,row);
+  const pyRow=page.add('table',null,'',undefined,grid);pyRow.attrs.class='x-grid-item';
+  const pyCell=page.add('td','MF;TF-1;FileStorageForm;colName_python_script.csv','python-script.csv',undefined,pyRow);
+  let lookup='';
+  const qsa=page.document.querySelectorAll.bind(page.document);
+  page.document.querySelectorAll=selector=>{
+    if(selector.startsWith('[data-tid$="\\')) {
+      lookup=selector;
+      const decoded=selector.replace(/\\([a-f0-9]+) /g,(_,hex)=>String.fromCodePoint(parseInt(hex,16)));
+      const suffix=decoded.slice('[data-tid$="'.length,-2);
+      return [folderCell,pyCell].filter(c=>c.attrs['data-tid'].endsWith(suffix));
+    }
+    return qsa(selector);
+  };
+  const roots=await page.execute({mode:'observe',discover_roots:true,storage_name:'tid75-local-b',expected_build:studio});
+  assert.equal(roots.status,'SUCCEEDED',JSON.stringify(roots.error));
+  assert.equal(lookup.replace(/\\([a-f0-9]+) /g,(_,hex)=>String.fromCodePoint(parseInt(hex,16))),
+    '[data-tid$=";FileStorageForm;colName_tid75_local_b"]');
+  const folderRef=roots.output.ui.elements.find(e=>e.tid===folderCell.attrs['data-tid'])?.ref;
+  assert.ok(folderRef);
+  const pyRoots=await page.execute({mode:'observe',discover_roots:true,storage_name:'python-script.csv',expected_build:studio});
+  const pyRef=pyRoots.output.ui.elements.find(e=>e.tid===pyCell.attrs['data-tid'])?.ref;
+  assert.ok(pyRef);
+  const pyDetail=await page.execute({mode:'observe',root_ref:pyRef,expected_build:studio});
+  assert.equal(pyDetail.status,'SUCCEEDED',JSON.stringify(pyDetail.error));
+  const pyElem=pyDetail.output.ui.elements.find(e=>e.tid===pyCell.attrs['data-tid']);
+  assert.equal(pyElem?.label,'python-script.csv');
+  assert.ok(pyElem.allowed_actions.includes('double_click'));
+  // Text Import encoding combobox option on Studio 7.5 formats UTF-8 -> UTF_8 via FormatDataTid.
+  const comboPage=new Page({ clock: fixtureClock().Date });
+  comboPage.context.bg.app.Version=studio;
+  const src=importSourceFixture(comboPage);
+  const ownerTid=src.base+'edtCodePage;ValueControl';
+  comboPage.add('div',ownerTid+';trg_picker','',undefined,src.owners.encoding);
+  const list=comboPage.add('div',ownerTid+';boundlist','');
+  comboPage.add('li',ownerTid+';boundlist;UTF_8_(65001)','UTF-8 (65001)',undefined,list);
+  const obs=await comboPage.execute({mode:'observe',expected_build:studio});
+  const opt=obs.output.ui.elements.find(e=>e.tid===ownerTid+';boundlist;UTF_8_(65001)');
+  assert.equal(opt?.wizard_combo?.kind,'option');
+  assert.equal(opt?.wizard_combo?.label,'UTF-8 (65001)');
 });
 
 test('nested breadcrumb button parts are one segment and incomplete paths explain refusal', async () => {
@@ -5117,6 +5166,71 @@ test('candidate Table format reads full small list including invisible field and
   assert.equal(s.settings_applied,false);assert.equal(s.result_complete,false);assert.equal(s.execution_verified,false);
 });
 
+for(const [version,indexBase] of [['7.4.2',0],['7.5.0-beta+build.8672',1]])
+ test(`ordinary Observe reads the owned Table format on ${version}`,async()=>{
+  const {page,viewKey,base,modal,rows}=candidateTableFixture();
+  page.app.Version=version;
+  for(const [i,row] of rows.entries())row.children[0].ownText=String(i+indexBase);
+  const foreign=page.add('div','MF;TF-2;ViewsForm;BrowseView-1','',{x:1020,y:210,width:240,height:80});
+  page.add('td','MF;TF-2;ViewsForm;BrowseView-1;ModalWindow_BrowseFormat;BrowseFormat;colDisplayName_Amount',
+    'Foreign Amount',{x:1030,y:220,width:180,height:24},foreign);
+  const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map(),compatibility:{loginom_build:version}},
+    targetOrigin:origin,execute:async code=>clone(await vm.runInContext(`(${code})`,page.context)(page))});
+  const observe=async()=>{
+   const first=await runtime.observe();
+   assert.equal(first.status,'SUCCEEDED');
+   const refs=first.output.ui.elements.filter(e=>e.table_field);
+   for(let cursor=first.output.page.next_cursor;cursor;){
+    const next=await runtime.observe({cursor});
+    assert.equal(next.status,'SUCCEEDED');
+    refs.push(...next.output.ui.elements.filter(e=>e.table_field));
+    cursor=next.output.page.next_cursor;
+   }
+   return {settings:first.output.table_settings,refs};
+  };
+  const {settings,refs}=await observe(),{format}=settings;
+  assert.equal(settings.view_key,viewKey);
+  assert.equal(format.page,undefined);
+  assert.deepEqual({indices:format.fields.map(f=>f.source_index),complete:format.fieldlist_complete,
+    selected:format.selected_numeric?.source_index,refs:refs.length},{indices:[0,1],complete:true,selected:1,refs:2});
+  assert.equal(format.selected_numeric.name_key,'Amount');
+  assert.equal(format.selected_numeric.format_string.value,'0.00');
+  assert.equal(format.selected_numeric.losslessness_verified,false);
+  assert.equal(format.source_identity_verified,false);
+  assert.equal(settings.settings_applied,false);
+  assert.deepEqual(refs.map(e=>[e.tid,e.ref,e.label,e.table_field]),format.fields.map(f=>[
+    base+'colDisplayName_'+f.name_key,f.label_ref,f.label,{view_key:viewKey,view_ref:settings.view_ref,modal_ref:settings.modal_ref,
+      name_key:f.name_key,source_index:f.source_index,type:f.type,row_ref:f.row_ref}]));
+  assert.deepEqual(refs.map(e=>e.table_field.type),['string','real']);
+
+  if(indexBase===1){
+   rows[0].children[0].ownText='0';
+   const invalidOrdinal=await observe();
+   assert.equal(invalidOrdinal.settings.format.fieldlist_complete,false);
+   assert.equal(invalidOrdinal.refs.length,0);
+   rows[0].children[0].ownText='1';
+  }
+  rows[0].attrs['data-boundview']='foreign-grid';
+  const foreignRow=await observe();
+  assert.equal(foreignRow.settings.format.fieldlist_complete,false);
+  assert.equal(foreignRow.settings.format.selected_numeric,undefined);
+  assert.equal(foreignRow.refs.length,0);
+
+  rows[0].attrs['data-boundview']='view-table';
+  const outsideRow=page.add('table',null,'',rows[1].box,modal);
+  outsideRow.attrs={...rows[1].attrs,'data-boundview':'foreign-grid'};
+  for(const cell of [...rows[1].children]) {
+   cell.remove();
+   outsideRow.append(cell);
+  }
+  const outsideGrid=await observe();
+  assert.deepEqual({
+   complete:outsideGrid.settings.format.fieldlist_complete,
+   selected:outsideGrid.settings.format.selected_numeric?.name_key,
+   refs:outsideGrid.refs.map(e=>e.table_field.name_key),
+  },{complete:false,selected:undefined,refs:[]});
+ });
+
 test('candidate Table format refuses hidden extra rows, filtered lists, duplicate selections and clipping',async()=>{
   for(const mode of ['hidden_extra','filter','selection','clip','foreign','other_dialog','other_view','hidden_grid_payload','translated']) {
     const f=candidateTableFixture();
@@ -6819,6 +6933,31 @@ test('typed input-port finish uses one gesture and quiet exact graph return with
   }
 });
 
+test('Studio 7.5 port-wizard finish resolves hyphenated graph node via FormatNodeLabel without GUID binding',async()=>{
+  const studio='7.5.0-beta+build.8672';
+  for(const wrongGraphKey of [false,true]){
+    const {page,crumbs}=await inputPortFinishFixture('valid');
+    page.context.bg.app.Version=studio;
+    for(const c of crumbs.slice(5))c.attrs['data-tid']=c.attrs['data-tid'].replace('Revenue','Revenue_2026');
+    crumbs[5].ownText='Revenue-2026';
+    const baseClick=page.mouse.click;
+    page.mouse.click=async(...args)=>{
+      await baseClick(...args);
+      const graph=page.document.querySelectorAll('[data-tid="MF;TF-5;ModelForm;cmpDiagram"]')[0];
+      const key=wrongGraphKey?'Revenue_2026':'Revenue-2026';
+      for(const old of [...graph.children])old.remove();
+      const node=page.add('g','MF;TF-5;Graph;'+key,'',{x:100,y:200,width:150,height:80},graph);
+      page.add('span','MF;TF-5;Graph;'+key+';Label;Label','Revenue-2026',{x:110,y:220,width:120,height:30},node);
+    };
+    const snapshot=await page.execute({mode:'observe',expected_build:studio});
+    const done=snapshot.output.ui.elements.find(e=>e.wizard_finish?.mode==='input_port');
+    assert.ok(done,'input_port done control observed on Studio 7.5');
+    const result=await page.execute({mode:'act',expected_build:studio,snapshot:snapshot.output,action:{verb:'finish_wizard',ref:done.ref}});
+    assert.equal(result.status,wrongGraphKey?'AMBIGUOUS':'SUCCEEDED',String(wrongGraphKey)+JSON.stringify(result.error));
+    assert.equal(result.trace.some(e=>e.event==='input_port_finish_verified'),!wrongGraphKey);
+  }
+});
+
 for(const fault of ['none','foreign node','foreign workflow','other component','other title']){
   test('LAB-2082 opens the bound Join wizard from its automatic graph caption: '+fault,async()=>{
     const icon=fault==='other component'?'bg-vendor-icon-calcdata':'bg-vendor-icon-joindata';
@@ -8012,6 +8151,24 @@ test('Table format page separates full cached metadata from painted editable row
  f.records[65].data.Name='Renamed';
  const schemaChange=(await f.page.execute({mode:'observe',table_format_page:{offset:0,limit:8}})).output;
  assert.notEqual(schemaChange.table_settings.format.page.schema_id,first.table_settings.format.page.schema_id);
+});
+test('Studio 8672 Table format verifies painted ordinals against zero-based native indexes',async()=>{
+ const f=pagedTableFixture(),studio='7.5.0-beta+build.8672';
+ f.page.app.Version=studio;
+ const cells=f.rows.map(row=>row.querySelectorAll('td[data-tid]').find(cell=>cell.attrs['data-tid'].includes(';colSourceColumnIndex_')));
+ cells.forEach((cell,i)=>{cell.ownText=String(i+1);});
+ const observe=async()=>{
+  const result=await f.page.execute({mode:'observe',expected_build:studio,table_format_page:{offset:0,limit:8}});
+  assert.equal(result.status,'SUCCEEDED');
+  return result.output.table_settings.format;
+ };
+ const format=await observe();
+ assert.equal(format.page.status,'rendered_definition_window');
+ assert.ok(format.page.schema_id);
+ assert.deepEqual(format.fields.map(field=>field.source_index),[0,1]);
+ assert.deepEqual(format.metadata_fields.map(field=>field.source_index),[0,1,2,3,4,5,6,7]);
+ cells[1].ownText='1';
+ assert.equal((await observe()).page.schema_id,undefined);
 });
 for(const mode of ['foreign_record','type_mismatch','label_mismatch','loading','duplicate_source','duplicate_name','accessor'])
  test('Table format cached page refuses '+mode,async()=>{

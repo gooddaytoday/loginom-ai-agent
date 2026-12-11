@@ -5,7 +5,7 @@ export function verifyLgdFields(fields,expected){
   &&f.data_kind===({discrete:'Дискретный',continuous:'Непрерывный'}[expected[i].data_kind]??expected[i].data_kind)))throw Error('LGD_COLD_FIELD_PROPERTIES');
  return true;
 }
-export async function inspectSavedLgd({load,graph,channelFor,execute,expected,origin,outputProperties=false}){
+export async function inspectSavedLgd({load,graph,channelFor,execute,expected,origin,build,outputProperties=false}){
  const {openPreparedWizard}=await load('client/lib/node-wizard-open.mjs');
  const {closePreparedWizard}=await load('client/lib/node-wizard-close.mjs');
  const {selectPreparedGraphNode}=await load('client/lib/node-graph-selection.mjs');
@@ -31,7 +31,7 @@ export async function inspectSavedLgd({load,graph,channelFor,execute,expected,or
    const {configureVariablePortMapping}=await load('client/lib/variable-port-mapping.mjs');
    const {openPreparedOutputPort}=await load('client/lib/node-port-open.mjs');
    const {decodePortCell}=await load('client/lib/node-port-output.mjs');
-   const task={binding,mapping:{direction:'input',kind:'variables',port:0},read_only:true,origin,build:'7.4.2',operation_id:'lgd-cold-variable-'+target.ref.node_id,deadline:Date.now()+300000};
+   const task={binding,mapping:{direction:'input',kind:'variables',port:0},read_only:true,origin,build,operation_id:'lgd-cold-variable-'+target.ref.node_id,deadline:Date.now()+300000};
    const result=await execute(`async page=>(${configureVariablePortMapping.toString()})(page,${JSON.stringify(task)},${readPreparedNodeContext.toString()},${openPreparedOutputPort.toString()},${decodePortCell.toString()})`);
    if(!result.verified||!result.cleanup_complete)throw Error('LGD_COLD_VARIABLE_MAPPING');
    variables=result.mapping.fields.filter(v=>v.type===5&&!v.is_null&&v.source?.type===5);
@@ -72,13 +72,13 @@ export async function inspectSavedLgd({load,graph,channelFor,execute,expected,or
  }
  if(!outputProperties&&expected.lgd.kind==='roundtrip'){
   const {observeExportDestinations}=await import('./static-source-proof.mjs');
-  const ds=await observeExportDestinations({load,graph:{...graph,nodes:graph.nodes.filter(n=>n.type==='exports.lgd')},channelFor,execute});
+  const ds=await observeExportDestinations({load,graph:{...graph,nodes:graph.nodes.filter(n=>n.type==='exports.lgd')},channelFor,execute,build});
   if(ds.length!==1||ds[0].destination!==expected.lgd.destination||ds[0].lgd_settings?.compression!==2||ds[0].lgd_settings?.checksum!==1)throw Error('LGD_COLD_EXPORT_SETTINGS');
   if(expected.lgd.binding&&ds[0].lgd_binding!==expected.lgd.binding)throw Error('LGD_COLD_DESTINATION_BINDING');
  }
  if(!outputProperties&&formats){
   const {observeExportDestinations}=await import('./static-source-proof.mjs');
-  const ds=await observeExportDestinations({load,graph:{...graph,nodes:graph.nodes.filter(n=>n.type==='exports.lgd')},channelFor,execute});
+  const ds=await observeExportDestinations({load,graph:{...graph,nodes:graph.nodes.filter(n=>n.type==='exports.lgd')},channelFor,execute,build});
   if(ds.length!==formats.length||!formats.every(f=>ds.filter(d=>d.destination===f.destination&&d.lgd_settings?.compression===f.native_compression&&d.lgd_settings?.checksum===f.native_checksum).length===1))throw Error('LGD_COLD_EXPORT_SETTINGS');
  }
  return true;

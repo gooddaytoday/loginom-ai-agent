@@ -303,10 +303,15 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       seenElements.add(element);dom.push(element);
     };
     const regionSelector='[data-tid$=";FileStorageForm;btnRefresh"],[data-tid$=";btnProduceType;mn"],[data-tid$=";ReplaceColumnsWizard;btnTypeChange;mn"],[data-tid$=";CalcDataWizard;btnCalcMode;mn"],[data-tid="mn"],[data-tid="mnUnionGrid"],[data-tid="mnContextData"],[data-tid="ConsoleForm"],[data-tid="MF;ConsoleForm"],[data-tid$=";FileStorageForm;pnlFileStorage;tbl"],[data-tid$=";PreviewForm;DataSetForm"],[data-tid$=";ViewsForm;BrowseView"],[data-tid$=";ViewsForm"],[data-tid="MF;cntMain;tlbMainToolbar"],[data-tid="MF;MainMenuForm"],[data-tid="MF;cntMain;cntWorkspace;Workspace;t.br"],[role="dialog"],.x-window,.bg-dialog,[role="grid"],table,[role="form"],[data-tid$=";WizrdMCF"],[data-tid$=";boundlist"],[data-tid*=";WizrdMCF;ReformColumnsWizard;pedDataSourceCachingMethod;ValueControl;boundlist-"],[data-tid$=";MapTreeForm;tree"],[data-tid$=";cmpDiagram"],[data-tid$=";pnlWorkarea"],[data-tid$="NavigationBar;NavigationPanel"]';
-    // E2E utils/selectors.Format: whitespace -> underscore, comma removed.
+    // Studio 7.4.2 maps whitespace -> underscore and removes commas;
+    // Studio 7.5.0-beta+build.8672 (bg/ext/tid/Data.js) also normalizes
+    // FormatDataTid ([&"'\\\s\x00-\x1F\x7F;-]) and FormatTreeDataTid (+ '>') to '_'.
+    const studio75Tid=globalThis.bg?.app?.Version==='7.5.0-beta+build.8672';
+    const formatDataTid=value=>studio75Tid?(value.replace(/[&"'\\\s\x00-\x1F\x7F;-]/g,'_').replace(/,/g,'')||'_'):value.replace(/\s/g,'_').replace(/,/g,'');
+    const formatTreeDataTid=value=>studio75Tid?(value.replace(/[&"'\\\s\x00-\x1F\x7F;>-]/g,'_').replace(/,/g,'')||'_'):value.replace(/\s/g,'_').replace(/,/g,'');
     // This finds candidates, not filesystem identity or absence. CSS hex escapes
     // keep arbitrary filename characters data rather than selector syntax.
-    const storageSuffix=storageName===null ? null : ';FileStorageForm;colName_'+storageName.replace(/\s/g,'_').replace(/,/g,'');
+    const storageSuffix=storageName===null ? null : ';FileStorageForm;colName_'+formatDataTid(storageName);
     const storageSelector=storageSuffix===null ? null : '[data-tid$="'+Array.from(storageSuffix,char=>'\\'+char.codePointAt(0).toString(16)+' ').join('')+'"]';
     // Indexed Table roots use the same E2E IdSuffix convention as the first
     // view. The candidate selector also finds descendants: admit only exact
@@ -416,7 +421,8 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       '[data-tid$=";WizrdMCF;ImportTextFileParamsWizard;ColumnDefsTuning;seReadRowCount"]','[data-tid$=";WizrdMCF;ImportTextFileParamsWizard;ColumnDefsTuning;seReadRowCount"] input',
       ...['edtMultipleDelimiters;ValueControl','edtMultipleDelimiters;ValueControl;InputEl','edtMultipleDelimiters;ValueControl;DisplayEl'].map(name=>'[data-tid$=";WizrdMCF;ImportTextFileParamsWizard;'+name+'"]'),
       ...['SwitchButton','VariableControl','VariableControl;trg_picker','VariableControl;boundlist'].flatMap(name=>{const owner='[data-tid$=";WizrdMCF;ImportTextFilePreviewWizard;edtFileName;'+name+'"]';return [owner,owner+' input',owner+' [data-recordid]'];}),
-      ...['GroupDataWizard;pedSortResult','SortingWizard;SortingColumnCollection;chkLocaleAware'].flatMap(base=>['SwitchButton','VariableControl','VariableControl;trg_picker','VariableControl;boundlist'].flatMap(part=>{const owner='[data-tid$=";WizrdMCF;'+base+';'+part+'"]';return [owner,owner+' input',owner+' [data-recordid]'];})),
+      ...['GroupDataWizard;pedSortResult',studio75Tid?'SortingWizard;chkLocaleAware':'SortingWizard;SortingColumnCollection;chkLocaleAware'].flatMap(base=>['SwitchButton','VariableControl','VariableControl;trg_picker','VariableControl;boundlist'].flatMap(part=>{const owner='[data-tid$=";WizrdMCF;'+base+';'+part+'"]';return [owner,owner+' input',owner+' [data-recordid]'];})),
+      '[data-tid$=";WizrdMCF;SortingWizard;SortingColumnCollection"]',
       ...['edtConnection','edtFileName;ValueControl','edtCodePage;ValueControl','edtRowsToSkip;ValueControl','cbbFileInfoColumnsType;ValueControl','cbbMaxThreadCount;ValueControl'].flatMap(name=>{
         const owner='[data-tid$=";WizrdMCF;ImportTextFilePreviewWizard;'+name+'"]';return [owner,owner+' input',owner+' textarea'];}),
       '[data-tid$=";WizrdMCF;ImportTextFilePreviewWizard;cntConnection"]',
@@ -666,7 +672,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           :preparedNodeWizard&&['','Настройка'].includes(suffix);
         if(bound&&app?.ModelNodeTreeNode&&native instanceof app.ModelNodeTreeNode&&native.FGuid===preparedNodeId
           &&component.el?.dom===node&&node.querySelectorAll('.bg-vendor-icon-calcdata').length===1
-          &&parts[5]===node.textContent.trim().replace(/\s/g,'_').replace(/,/g,'')
+          &&parts[5]===formatTreeDataTid(node.textContent.trim())
           &&!node.isContentEditable&&!node.closest('[contenteditable="true"],a[href]'))
           return stem+[...parts.slice(0,5),parts[5].replace(/token|токен/gi,'caption'),...parts.slice(6)].join('>');
       }
@@ -807,7 +813,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
         const row=element.closest('.x-grid-item'),label=element.textContent?.trim();
         if(grids.length===1&&row&&grids[0].contains(row)&&row.contains(element)
           &&typeof label==='string'&&label.length>0&&label.length<=240
-          &&tid===stem+label.replace(/\s/g,'_').replace(/,/g,''))controlTid=stem;
+          &&tid===stem+formatDataTid(label))controlTid=stem;
       }
       // A native-bound process caption may contain the node's name, including
       // "JavaScript". Only its data suffix is exempt: editor/name/id/link and
@@ -1151,7 +1157,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       &&getComputedStyle(e).opacity!=='0'&&!e.hasAttribute('hidden')&&!sensitive(e)
       &&(tids.get(getTid(e))??[]).length===1
       &&e.querySelectorAll('[class*="bg-vendor-icon-"]').length===1
-      &&e.textContent.trim().length>0&&(getTid(e)??'').endsWith('>'+e.textContent.trim().replace(/\s/g,'_').replace(/,/g,''));
+      &&e.textContent.trim().length>0&&(getTid(e)??'').endsWith('>'+formatTreeDataTid(e.textContent.trim()));
     if(workflow) {
       // E2E navigation.GetCurrentTabPath: inspect the current tab's visible
       // breadcrumb buttons, not document.title. This is observed context only;
@@ -1273,7 +1279,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           const unique=new Set(items.map(i=>i.tid)).size===items.length;
           const bounded=items.every(i=>i.tid.length<=2048&&i.label.length<240)&&items.reduce((n,i)=>n+i.tid.length+i.label.length,0)<=4096;
           const chain=items.every((i,n)=>i.tid.slice(prefix.length).split('>').length===n+1&&(!n||i.tid.startsWith(items[n-1].tid+'>')));
-          const format=s=>s.replace(/\s/g,'_').replace(/,/g,'');
+          const format=formatTreeDataTid;
           const node=items[workflowDepth];
           const graphPrefix=workflow.prefix+';Graph;';
           const nativeKey=preparedNodeId&&preparedGraphTid?.startsWith(graphPrefix)?preparedGraphTid.slice(graphPrefix.length):null;
@@ -1314,7 +1320,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           &&getComputedStyle(e).display==='none'&&getComputedStyle(e).visibility==='visible'&&getComputedStyle(e).opacity!=='0'
           &&!e.hasAttribute('hidden')&&!sensitive(e)&&(tids.get(getTid(e))??[]).length===1
           &&e.querySelectorAll('[class*="bg-vendor-icon-"]').length===1
-          &&e.textContent.trim().length>0&&(getTid(e)??'').endsWith('>'+e.textContent.trim().replace(/\s/g,'_').replace(/,/g,''));
+          &&e.textContent.trim().length>0&&(getTid(e)??'').endsWith('>'+formatTreeDataTid(e.textContent.trim()));
         const joinInputOverflow=preparedInputPort?.direction==='input'&&[0,1].includes(preparedInputPort.port)
           &&preparedInputPort.native_index===preparedInputPort.port&&['bg-vendor-icon-joindata','bg-vendor-icon-ungroupdata'].includes(preparedInputPort.node_icon_class)
           &&crumbs.length===workflowDepth+4&&crumbs[workflowDepth].querySelectorAll('.bg-vendor-icon-joindata,.bg-vendor-icon-ungroupdata').length===1;
@@ -1363,7 +1369,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           const unique=new Set(items.map(i=>i.tid)).size===items.length;
           const bounded=items.every(i=>i.tid.length<=2048&&i.label.length<240)&&items.reduce((n,i)=>n+i.tid.length+i.label.length,0)<=4096;
           const chain=items.every((i,n)=>i.tid.slice(prefix.length).split('>').length===n+1&&(!n||i.tid.startsWith(items[n-1].tid+'>')));
-          const format=s=>s.replace(/\s/g,'_').replace(/,/g,'');
+          const format=formatTreeDataTid;
           const node=items[workflowDepth],folder=items[workflowDepth+1],port=items[workflowDepth+2],last=items[workflowDepth+3];
           const exact=items[0].tid===prefix+'Сервер'&&items[1].label==='Пакеты'
             &&node.label&&folder.label==='Входные порты'&&port.label&&last.label==='Настройка'
@@ -2389,14 +2395,18 @@ function readRenderedInputMapping(observation) {
         }
       }
     }
+    const sortingComboOwners=new Map();
     if(wizard.status==='observed'&&wizard.stage==='sorting'){
-      const ownerTid=wizard.root_tid+';SortingWizard;SortingColumnCollection;cbxMaxThreadCount;ValueControl';
+      const collectionTid=wizard.root_tid+';SortingWizard;SortingColumnCollection';
+      const collections=[...document.querySelectorAll('[data-tid='+JSON.stringify(collectionTid)+']')].filter(e=>wizardForms[0].contains(e)&&visible(e));
+      const ownerTid=wizard.root_tid+';SortingWizard;'+(studio75Tid?'':'SortingColumnCollection;')+'cbxMaxThreadCount;ValueControl';
       // The boundlist is an observation root; its exact native owner is outside that subtree.
-      const owners=[...document.querySelectorAll('[data-tid='+JSON.stringify(ownerTid)+']')],inputs=owners.length===1?[...owners[0].querySelectorAll('input')].filter(visible):[];
-      if(owners.length===1&&inputs.length===1&&wizardForms[0].contains(owners[0])&&enabled(inputs[0])&&!sensitive(owners[0])&&!sensitive(inputs[0])){
+      const owners=collections.length===1?[...document.querySelectorAll('[data-tid='+JSON.stringify(ownerTid)+']')]:[],inputs=owners.length===1?[...owners[0].querySelectorAll('input')].filter(visible):[];
+      if(collections.length===1&&owners.length===1&&inputs.length===1&&collections[0].contains(owners[0])&&enabled(inputs[0])&&!sensitive(owners[0])&&!sensitive(inputs[0])){
         const value=String(inputs[0].value??'');
         if(value.length<=256){
           const owner_ref=refOf(owners[0]),input_ref=refOf(inputs[0]);
+          sortingComboOwners.set(ownerTid,owners[0]);
           wizardCombos.set(ownerTid,{name:'max_threads',scope:'sorting',owner_ref,input_ref,root_ref:wizard.root_ref,value});
           wizard.settings={status:'draft_ui_values',applied_verified:false,fields:{max_threads:{status:'observed',value,value_length_utf16:value.length,truncated:false,owner_ref,input_ref,enabled:true,read_only:inputs[0].readOnly===true}}};
         }
@@ -2915,8 +2925,11 @@ function readRenderedInputMapping(observation) {
     const comboPart=element=>{
       const tid=getTid(element)??'';
       for(const [ownerTid,field] of wizardCombos) {
-        if(tid===ownerTid+';trg_picker')return field.scope!=='import_column' || wizard.import_column_editor?.picker_status==='observed' && wizard.import_column_editor.picker_ref===state.ids.get(element)
-          ? {kind:'picker',field}:null;
+        if(tid===ownerTid+';trg_picker'){
+          if(field.scope==='sorting'&&!sortingComboOwners.get(ownerTid)?.contains(element))return null;
+          return field.scope!=='import_column' || wizard.import_column_editor?.picker_status==='observed' && wizard.import_column_editor.picker_ref===state.ids.get(element)
+            ? {kind:'picker',field}:null;
+        }
         const cacheList=field.scope==='reform_node'?/^(boundlist(?:-\d+)?);[^;]+$/.exec(tid.slice(ownerTid.length+1)):null;
         const prefix=ownerTid+';'+(cacheList?.[1]??'boundlist')+';';
         if(!tid.startsWith(prefix) || !tid.slice(prefix.length) || tid.slice(prefix.length).includes(';'))continue;
@@ -2924,7 +2937,7 @@ function readRenderedInputMapping(observation) {
           const t=getTid(e)??'';return t.startsWith(ownerTid+';')&&/^boundlist(?:-\d+)?$/.test(t.slice(ownerTid.length+1));
         }):tids.get(ownerTid+';boundlist')??[]).filter(visible);
         if(lists.length!==1 || !lists[0].contains(element) || sensitive(lists[0]))return null;
-        const displayed=textOf(element,true),label=field.scope==='sorting'&&field.name==='max_threads'&&displayed==='Автоопределение (0)'?'Автоопределение':displayed,formatted=label.replace(/\s/g,'_').replace(/,/g,'');
+        const displayed=textOf(element,true),label=field.scope==='sorting'&&field.name==='max_threads'&&displayed==='Автоопределение (0)'?'Автоопределение':displayed,formatted=formatDataTid(label);
         if(!label || label.length>=240 || tid!==prefix+formatted)return null;
         if(field.scope==='import_column' && !(field.name==='type'
           ? ['Целый','Вещественный','Строковый','Логический','Дата/Время','Переменный']
@@ -2936,11 +2949,14 @@ function readRenderedInputMapping(observation) {
     // Filter rows and their child delete/check icons retain the native record
     // identity in their signature, even when Loginom reuses a cell test ID.
     const booleanBindingCells=new Map();
-    const booleanBindingBase=wizard.stage==='grouping'?wizard.root_tid+';GroupDataWizard;pedSortResult':wizard.stage==='sorting'?wizard.root_tid+';SortingWizard;SortingColumnCollection;chkLocaleAware':null;
-    if(booleanBindingBase){
-      const es=(tids.get(booleanBindingBase+';VariableControl')??[]).filter(e=>wizardForms[0].contains(e)&&visible(e));
-      const c=es.length===1?globalThis.Ext?.getCmp?.(es[0].id):null,picker=c?.picker,store=c?.getStore?.(),rows=store?.getData?.()?.items;
-      if(c?.el?.dom===es[0]&&picker?.pickerField===c&&!store.isLoading?.()&&Array.isArray(rows)&&rows.length<=1000)for(const e of picker.el?.dom?.querySelectorAll('[data-recordid]')??[]){
+    const booleanBindingBase=wizard.stage==='grouping'?wizard.root_tid+';GroupDataWizard;pedSortResult':wizard.stage==='sorting'?wizard.root_tid+';SortingWizard;'+(studio75Tid?'':'SortingColumnCollection;')+'chkLocaleAware':null;
+    const booleanBindingOwners=booleanBindingBase?(wizard.stage==='sorting'?(tids.get(wizard.root_tid+';SortingWizard;SortingColumnCollection')??[]).filter(e=>wizardForms[0].contains(e)&&visible(e)):[wizardForms[0]]):[];
+    const booleanBindingOwner=booleanBindingOwners.length===1?booleanBindingOwners[0]:null;
+    const booleanBindingControls=booleanBindingBase&&booleanBindingOwner?(tids.get(booleanBindingBase+';VariableControl')??[]).filter(e=>booleanBindingOwner.contains(e)&&visible(e)):[];
+    const booleanBindingControl=booleanBindingControls.length===1?booleanBindingControls[0]:null;
+    if(booleanBindingControl){
+      const c=globalThis.Ext?.getCmp?.(booleanBindingControl.id),picker=c?.picker,store=c?.getStore?.(),rows=store?.getData?.()?.items;
+      if(c?.el?.dom===booleanBindingControl&&picker?.pickerField===c&&!store.isLoading?.()&&Array.isArray(rows)&&rows.length<=1000)for(const e of picker.el?.dom?.querySelectorAll('[data-recordid]')??[]){
         const r=rows.find(r=>String(r.internalId)===e.getAttribute('data-recordid')),v=r?.get?.(r.getFields?.()[2]?.getName?.());
         if(r&&picker.getRecord(e)===r&&v?.DataType===1&&typeof v.DisplayName==='string'&&Number.isSafeInteger(v.Index))booleanBindingCells.set(refOf(e),{name:v.DisplayName,index:v.Index,type:'boolean',record_id:String(r.internalId)});
       }
@@ -3092,7 +3108,7 @@ function readRenderedInputMapping(observation) {
           ||row.getAttribute('data-recordid')!==String(record.internalId)||row.getAttribute('data-boundview')!==grid.id
           ||d.IsCountCase!==false||typeof d.DisplayName!=='string'||!d.DisplayName||!Number.isSafeInteger(d.Index)
           ||![0,1,2,3].includes(d.Disposition)||available&&d.Disposition!==0)continue;
-        const key=d.DisplayName.replace(/\s/g,'_').replace(/,/g,'');
+        const key=formatDataTid(d.DisplayName);
         const cells=[...row.querySelectorAll('[data-tid]')].filter(e=>getTid(e)===base+column+key&&!e.closest('.x-grid-row-summary'));
         if(cells.length!==1||!visible(cells[0])||sensitive(cells[0]))continue;
         crossTableCells.set(refOf(cells[0]),{input_index:d.Index,record_id:String(record.internalId),label:d.DisplayName,
@@ -3383,7 +3399,7 @@ function readRenderedInputMapping(observation) {
       for(const row of rows){const index=Number(row.getAttribute('data-recordindex')),r=records[index],d=r?.data;
         if(!Number.isSafeInteger(index)||index<0||!r?.isModel||typeof d?.Name!=='string'||!d.Name||row.getAttribute('data-recordid')!==String(r.internalId)||row.getAttribute('data-boundview')!==grid.id)continue;
         for(const [column,part] of role==='available'?[['colFieldDisplayName_','field']]:[['colSortDisplayName_','field'],['colSortDirection_','direction'],['colCaseSensitive_','case'],['colActionDelete_','delete']]){
-          const cells=[...row.querySelectorAll('[data-tid]')].filter(e=>getTid(e)===base+column+d.Name);
+          const cells=[...row.querySelectorAll('[data-tid]')].filter(e=>getTid(e)===base+column+(studio75Tid?formatDataTid(d.Name):d.Name));
           if(cells.length!==1||!visible(cells[0])||sensitive(cells[0]))continue;
           if(part==='case'&&![5,6].includes(d.DataType))continue;
           const targets=part==='field'?[cells[0]]:[...cells[0].querySelectorAll('img[role="button"]')];
@@ -3464,7 +3480,7 @@ function readRenderedInputMapping(observation) {
     };
     const binningControl=element=>wizard.stage==='binning'&&((getTid(element)??'').startsWith(wizard.root_tid+';MethodSettingsWizard-1;')&&/;(?:colDisplayName_\d+|colMethodType_\d+|colLowerBoundValue_\d+|colUpperBoundValue_\d+|colBinLabel_\d+|trg_picker|boundlist;[^;]+)$/.test(getTid(element))||(getTid(element)??'').startsWith('MethodSettingFrame;')&&/;(?:DisplayEl|trg_picker|boundlist;[^;]+)$/.test(getTid(element)));
     const coarseClassesControl=element=>wizard.stage==='coarse_classes'&&(getTid(element)??'').startsWith(wizard.root_tid+';CoarseClassesWizard-1;')&&/;(?:colColumnDisplayName_[^;]+|colColumnPurpose_[^;]+|trg_picker|boundlist;[^;]+|DisplayEl)$/.test(getTid(element)??'') || wizard.stage==='coarse_classes_model'&&(getTid(element)??'').startsWith(wizard.root_tid+';CoarseClassesWizard-2;CoarseClassesEditor;')&&/;(?:colColumnUsePrevBinning_[^;]+|colCoarseClassIndex_[0-9]+|colCoarseClassHighBorder_[0-9]+)$/.test(getTid(element)??'');
-    const interesting = element => wizard.stage==='learn_partition'&&['pedSamplingMethod','ByColumnMethodForm;pedPartitionColumn','ValidationSettings;pedLearnValidationMethod','ValidationSettings;pedKFoldsSamplingMethod'].some(key=>(getTid(element)??'').startsWith(wizard.root_tid+';LearnPartitionWizard;'+key+';ValueControl;'))&&/;(?:trg_picker|boundlist;[^;]+)$/.test(getTid(element)??'') || booleanBindingCells.has(state.ids.get(element)) || !!booleanBindingBase&&(getTid(element)===booleanBindingBase+';SwitchButton'||getTid(element)===booleanBindingBase+';VariableControl;trg_picker') || importBindingCells.has(state.ids.get(element)) || wizard.stage==='text_import_file'&&(getTid(element)??'').startsWith(wizard.root_tid+';ImportTextFilePreviewWizard;edtFileName;')&&/;(?:SwitchButton|trg_picker)$/.test(getTid(element)??'') || ['lin_regression','lin_regression_details'].includes(wizard.stage)&&/;WizrdMCF;LinRegressionWizard(?:-1)?;ped(?:RegressionMethod|RegSelQuality|RidgeSetupMethod|LassoSetupMethod);ValueControl;(?:trg_picker|boundlist;[^;]+)$/.test(getTid(element)??'') || coarseClassesControl(element) || wizard.stage==='table_tree'&&(/;DataToTreeWizard;(?:colNodes_|colFields_|colDelete_)/.test(getTid(element)??'')|| (getTid(element)??'').startsWith('EditDataTreeNodeDefForm;')) || nodeErrorToastObservation&&getTid(element)==='toast;p.h;close'&&errorToast(element.closest('[data-tid="toast"]')) || binningControl(element) || ['table_tree','tree_json','json_tree','tree_table'].includes(wizard.stage)&&/;(?:TreeCheckbox|TreeExpander|trg_picker)$/.test(getTid(element)??'') || /;WizrdMCF;LogRegressionWizard(?:-1)?;ped(?:EventType|EventId|RegressionMethod|RegSelQuality|RidgeSetupMethod|LassoSetupMethod);ValueControl;(?:trg_picker|boundlist;[^;]+)$/.test(getTid(element)??'') || ['sampling','data_partition'].includes(wizard.stage)
+    const interesting = element => wizard.stage==='learn_partition'&&['pedSamplingMethod','ByColumnMethodForm;pedPartitionColumn','ValidationSettings;pedLearnValidationMethod','ValidationSettings;pedKFoldsSamplingMethod'].some(key=>(getTid(element)??'').startsWith(wizard.root_tid+';LearnPartitionWizard;'+key+';ValueControl;'))&&/;(?:trg_picker|boundlist;[^;]+)$/.test(getTid(element)??'') || booleanBindingCells.has(state.ids.get(element)) || !!booleanBindingBase&&!!booleanBindingOwner&&booleanBindingOwner.contains(element)&&(getTid(element)===booleanBindingBase+';SwitchButton'||getTid(element)===booleanBindingBase+';VariableControl;trg_picker'&&booleanBindingControl?.contains(element)) || importBindingCells.has(state.ids.get(element)) || wizard.stage==='text_import_file'&&(getTid(element)??'').startsWith(wizard.root_tid+';ImportTextFilePreviewWizard;edtFileName;')&&/;(?:SwitchButton|trg_picker)$/.test(getTid(element)??'') || ['lin_regression','lin_regression_details'].includes(wizard.stage)&&/;WizrdMCF;LinRegressionWizard(?:-1)?;ped(?:RegressionMethod|RegSelQuality|RidgeSetupMethod|LassoSetupMethod);ValueControl;(?:trg_picker|boundlist;[^;]+)$/.test(getTid(element)??'') || coarseClassesControl(element) || wizard.stage==='table_tree'&&(/;DataToTreeWizard;(?:colNodes_|colFields_|colDelete_)/.test(getTid(element)??'')|| (getTid(element)??'').startsWith('EditDataTreeNodeDefForm;')) || nodeErrorToastObservation&&getTid(element)==='toast;p.h;close'&&errorToast(element.closest('[data-tid="toast"]')) || binningControl(element) || ['table_tree','tree_json','json_tree','tree_table'].includes(wizard.stage)&&/;(?:TreeCheckbox|TreeExpander|trg_picker)$/.test(getTid(element)??'') || /;WizrdMCF;LogRegressionWizard(?:-1)?;ped(?:EventType|EventId|RegressionMethod|RegSelQuality|RidgeSetupMethod|LassoSetupMethod);ValueControl;(?:trg_picker|boundlist;[^;]+)$/.test(getTid(element)??'') || ['sampling','data_partition'].includes(wizard.stage)
       &&(getTid(element)??'').startsWith(wizard.root_tid+';')
       &&(/;(?:pedSamplingMethod|pedTestPriorityPosition);ValueControl;(?:trg_picker|boundlist;[^;]+)$/.test(getTid(element)??'')
         || /;(?:StratifiedMethodForm;grdStratifiedGrid;headercontainer;UsageFlag_[^;]+|BiasedMethodForm;colDisplayName_[^;]+|BiasedMethodForm;colBiasedValue_[^;]+)$/.test(getTid(element)??'')
@@ -3572,11 +3588,13 @@ function readRenderedInputMapping(observation) {
       // E2E wizard.ts:425-455 and app_consts.ts:245: exact owner tid and
       // x-form-cb-checked are Loginom's Ext checkbox state, not input.value.
       const tid=getTid(element),ownerTid=tid?.replace(/;(?:Display|Input)El$/,'');
+      const sortingLocaleCheck=wizard.stage==='sorting'&&studio75Tid&&ownerTid===wizard.root_tid+';SortingWizard;chkLocaleAware;ValueControl';
       if (ownerTid!==tid && element.matches('.x-form-checkbox,.x-form-radio')) {
         const owners=tids.get(ownerTid)??[];
-        if (owners.length===1 && owners[0].contains(element)) return {kind:element.matches('.x-form-radio')?'radio':'checkbox',
+        if (owners.length===1 && (!sortingLocaleCheck || !!booleanBindingOwner?.contains(owners[0])) && owners[0].contains(element)) return {kind:element.matches('.x-form-radio')?'radio':'checkbox',
           checked:owners[0].classList.contains('x-form-cb-checked'),indeterminate:false,source:'loginom_ext',owner_ref:refOf(owners[0])};
       }
+      if (sortingLocaleCheck) return null;
       const value=element.getAttribute('aria-checked');
       if (['checkbox','radio'].includes(role) && ['true','false','mixed'].includes(value)) return {kind:role,checked:value==='mixed'?null:value==='true',indeterminate:value==='mixed',source:'aria'};
       return null;
@@ -4221,8 +4239,10 @@ function readRenderedInputMapping(observation) {
               predicates_complete:coverage?.rows.length===0,effective_filter_verified:false,
               ...(coverage?{rendered_row_count:coverage.rows.length,grid_ref:coverage.grid_ref,container_ref:coverage.container_ref}:{})};
           } else {
+            // Studio 8672 paints one-based ordinals while its Ext store retains zero-based indexes.
+            const sourceIndexBase=globalThis.bg?.app?.Version==='7.5.0-beta+build.8672'?1:0;
             const labelCells=all.filter(e=>{charge();return (getTid(e)??'').startsWith(base+'colDisplayName_') && modal.contains(e);});
-            const rows=[...new Set(labelCells.map(e=>e.closest('table')).filter(Boolean))];
+            const labelRows=new Set(labelCells.map(e=>e.closest('table')));
             const grid=unique(base+'grdFields;tbl');
             const coverage=bounds(grid),filter=input('txtColumnsFilterField');
             let fields=labelCells.slice(0,16).map(cell=>{
@@ -4232,19 +4252,20 @@ function readRenderedInputMapping(observation) {
               const types=Object.entries({String:'string',Integer:'integer',Float:'real',Boolean:'boolean',DateTime:'datetime',Variant:'variant'})
                 .filter(([name])=>icons.length===1 && icons[0].classList.contains('bg-TBGDataType-dt'+name));
               const eye=visibility?dom.filter(e=>{charge();return visibility.contains(e) && (e.classList.contains('bg-icon-visible')||e.classList.contains('bg-icon-invisible'));}):[];
-              const value=index?textOf(index,true):'',label=textOf(cell,true);
+              const value=index?textOf(index,true):'',ordinal=Number(value),label=textOf(cell,true);
               if(!row || !onScreen(cell) || !index || !visibility || !onScreen(index) || !onScreen(visibility) || index.closest('table')!==row || visibility.closest('table')!==row
-                || !/^\d+$/.test(value) || Number(value)>100000 || !key || key.length>=240 || label.length>=240 || types.length!==1
+                || !/^\d+$/.test(value) || ordinal<sourceIndexBase || ordinal>100000 || !key || key.length>=240 || label.length>=240 || types.length!==1
                 || !visible(icons[0]))return {status:'ambiguous'};
               // Ext hides nonselected eye icons with opacity:0. That leaves
               // schema observable, but supplies no painted visibility state.
               const visibilityObserved=eye.length===1 && onScreen(eye[0])
                 && eye[0].classList.contains('bg-icon-visible')!==eye[0].classList.contains('bg-icon-invisible');
-              return {status:'observed',name_key:key,source_index:Number(value),label,type:types[0][1],visible:visibilityObserved?eye[0].classList.contains('bg-icon-visible'):null,
+              return {status:'observed',name_key:key,source_index:ordinal-sourceIndexBase,label,type:types[0][1],visible:visibilityObserved?eye[0].classList.contains('bg-icon-visible'):null,
                 visibility_status:visibilityObserved?'observed':'unobserved',visibility_cell_ref:refOf(visibility),
                 ...(visibilityObserved?{visibility_icon_ref:refOf(eye[0])}:{}),selected:row.classList.contains('x-grid-item-selected'),row_ref:refOf(row),label_ref:refOf(cell)};
             });
             let valid=coverage && coverage.rows.length>0 && fields.length===coverage.rows.length && labelCells.length===fields.length
+              && coverage.rows.every(row=>labelRows.has(row))
               && fields.every(f=>f.status==='observed') && new Set(fields.map(f=>f.name_key)).size===fields.length
               && new Set(fields.map(f=>f.source_index)).size===fields.length && fields.every(f=>f.source_index<fields.length)
               && filter.status==='observed' && filter.value===''
@@ -4283,7 +4304,7 @@ function readRenderedInputMapping(observation) {
                   const cells=[...row.querySelectorAll('td[data-tid]')],labels=cells.filter(e=>(getTid(e)??'').startsWith(base+'colDisplayName_'));
                   const sources=cells.filter(e=>(getTid(e)??'').startsWith(base+'colSourceColumnIndex_'));
                   if(labels.length!==1||sources.length!==1||!insideGrid(labels[0])||!insideGrid(sources[0])
-                    ||textOf(labels[0],true)!==short(f.label)||textOf(sources[0],true)!==String(f.source_index)){cacheValid=false;break;}
+                    ||textOf(labels[0],true)!==short(f.label)||textOf(sources[0],true)!==String(f.source_index+sourceIndexBase)){cacheValid=false;break;}
                   const icons=[...labels[0].querySelectorAll('[class*="bg-TBGDataType-dt"]')];charge();
                   const nativeTypes={boolean:'Boolean',datetime:'DateTime',real:'Float',integer:'Integer',string:'String',variant:'Variant'};
                   if(icons.length!==1||!icons[0].classList.contains('bg-TBGDataType-dt'+nativeTypes[f.type])){cacheValid=false;break;}
@@ -5340,7 +5361,8 @@ function readRenderedInputMapping(observation) {
         if(task.action.verb==='confirm_wizard_close') {
           const confirmation=current.ui.elements.find(e=>e.ref===task.action.ref).wizard_close_confirmation;
           const path=(confirmation.input_port?confirmation.owner.node_path.slice(0,-1):confirmation.output_port?confirmation.owner.path.slice(0,-4):confirmation.owner.path.slice(0,-2)).map(({tid,label})=>({tid,label}));
-          const key=confirmation.owner.node.label.replace(/\s/g,'_').replace(/,/g,'');
+          const formatNodeLabel=(value,build)=>build==='7.5.0-beta+build.8672'?(value.replace(/[&"'\\\s\x00-\x1F\x7F;@]/g,'_').replace(/,/g,'')||'_'):value.replace(/\s/g,'_').replace(/,/g,'');
+          const key=formatNodeLabel(confirmation.owner.node.label,current.loginom_build);
           const returnedNode=s=>{
             const before=current.prepared_node_context,after=s.prepared_node_context;
             if(task.prepared_node_context)return before?.verified===true&&after?.verified===true
@@ -5384,9 +5406,10 @@ function readRenderedInputMapping(observation) {
             const boundKey=bound?.verified===true&&bound.surface==='graph'
               &&bound.node_id===task.prepared_node_context?.node.node_id&&bound.tid?.startsWith(graphPrefix)
               ?bound.tid.slice(graphPrefix.length):null;
-            const key=boundKey??(port&&finishOwner.node.tid?.startsWith(nodePrefix)
+            const studio75=fresh.loginom_build==='7.5.0-beta+build.8672';
+            const key=boundKey??(port&&finishOwner.node.tid?.startsWith(nodePrefix)&&(!studio75||!/[-@>]/.test(expected))
               ?finishOwner.node.tid.slice(nodePrefix.length)
-              :expected.replace(/\s/g,'_').replace(/,/g,''));
+              :studio75?(expected.replace(/[&"'\\\s\x00-\x1F\x7F;@]/g,'_').replace(/,/g,'')||'_'):expected.replace(/\s/g,'_').replace(/,/g,''));
             const exactBodies=fresh.ui.elements.filter(e=>e.graph_node?.part==='body'&&e.graph_node.node_label===key);
             const nativeBody=fresh.prepared_node_context?.verified===true&&fresh.prepared_node_context.surface==='graph'
               &&exactBodies.length===1&&exactBodies[0].tid===fresh.prepared_node_context.tid;

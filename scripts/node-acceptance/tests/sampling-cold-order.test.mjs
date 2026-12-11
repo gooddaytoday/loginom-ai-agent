@@ -10,7 +10,7 @@ for(const partition of [false,true])test(`${partition?'partition':'sampling'} co
  const columns=[{name:'RowID',label:'RowID',type:'integer'}],calls=[],ports=partition?[0,1,2]:[0];let active=false,selected=false,materialized=false,sequence=0;
  const result=await run({sampling:{sample_rows:20},samplingBaseline:{},expectedOutputs:ports.map(output_port=>({output_node_type:target.type,output_port,rows:[]})),
   expected:{nodes:[{type:target.type}]},graph:{nodes:[target]},saved:{path:'/own/sample.lgp'},prepared:{document_id:'doc',workflow_ref:{}},
-  origin:'https://app.loginom.ai',multiple:true,load:async()=>({}),channelFor:()=>({}),execute:async()=>({}),record:async()=>{},
+  origin:'https://app.loginom.ai',build:'7.5.0-beta+build.8672',multiple:true,load:async()=>({}),channelFor:()=>({}),execute:async()=>({}),record:async()=>{},
   session:'cold',createNodeProcedure:()=>({}),createNodeExecutionProcedure:()=>({}),withBrowserReceipt:()=>'',performColdNodeAction:async()=>{},
   coldProcessObservation:()=>({execute:async()=>{},observe:async()=>{}}),staticSources:undefined,
   selectColdOutputReads:()=>[{node:target,ports:ports.map(port=>({port}))}],

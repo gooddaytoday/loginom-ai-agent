@@ -160,6 +160,34 @@ test('host accepts a discovered reference only for the prepared document tab wor
   const changed=structuredClone(raw);changed.trace[0][key]='foreign';assert.throws(()=>verifiedDiscoveryReference(artifact,binding,changed),/not bound/);
  }
  const duplicate=structuredClone(raw);duplicate.trace.push(duplicate.trace[0]);assert.throws(()=>verifiedDiscoveryReference(artifact,binding,duplicate));
+ const hyphenArtifact={name:'lab3763-r5-cli-a.csv',upload:{directory:'/tid75-local-b'}};
+ const hyphenRaw={output:{file_ref:'ui-file'},trace:[{event:'artifact_file_discovered',file_ref:'ui-file',file_tid:'MF;TF-2;FileStorageForm;colName_lab3763_r5_cli_a.csv',
+  directory:'/tid75-local-b',...binding}]};
+ assert.equal(verifiedDiscoveryReference(hyphenArtifact,binding,hyphenRaw,'7.5.0-beta+build.8672'),'ui-file');
+ assert.throws(()=>verifiedDiscoveryReference(hyphenArtifact,binding,hyphenRaw,'7.4.2'),/not bound/);
+ const raw74=structuredClone(hyphenRaw);raw74.trace[0].file_tid='MF;TF-2;FileStorageForm;colName_lab3763-r5-cli-a.csv';
+ assert.equal(verifiedDiscoveryReference(hyphenArtifact,binding,raw74,'7.4.2'),'ui-file');
+ assert.throws(()=>verifiedDiscoveryReference(hyphenArtifact,binding,raw74,'7.5.0-beta+build.8672'),/not bound/);
+});
+
+test('Studio 7.5 discovery matches FormatDataTid hyphenated filename and records exact file_tid',async()=>{
+ const prefix='MF;TF-2',name='lab3763-r5-cli-a.csv',fileTid=prefix+';FileStorageForm;colName_lab3763_r5_cli_a.csv',studio='7.5.0-beta+build.8672';
+ const snapshot={authenticated:true,origin:'https://test',loginom_build:studio,workflow_ref:{prefix},dom_epoch:{document:'doc',revision:1},
+  active_tab_ref:'tab',package_identity:null,file_storage:{status:'observed',directory:'/tid75-local-b'},observation_root:{ref:'nav'},ui:{elements:[],masks:[],dialogs:[]}};
+ const task={snapshot,artifact:{name,bytes:42,upload:{directory:'/tid75-local-b'}},expected_origin:'https://test',expected_build:studio,operation_id:'verify'};
+ const ui=async(p,options)=>{
+  const s=structuredClone(snapshot);
+  if(options.discover_roots)s.ui.elements=[{tid:fileTid,ref:'file'}];
+  if(options.root_ref==='file')s.ui.elements=[{tid:fileTid,ref:'file',label:name,storage_entry:{bytes:42}}];
+  return {status:'SUCCEEDED',output:s};
+ };
+ let downloads=0;
+ const download=async(p,t)=>{downloads++;assert.equal(t.file_ref,'file');return {status:'SUCCEEDED',effect_possible:true,cleanup_complete:true,trace:[{event:'download_saved'}]};};
+ const ready=async()=>({load_count:1,complete:true,empty_native_store:false});
+ const r=await discoverArtifactAndDownload({},task,ui,download,()=>{},ready);
+ assert.equal(r.status,'SUCCEEDED',JSON.stringify(r));
+ assert.equal(downloads,1);
+ assert.equal(r.trace.find(e=>e.event==='artifact_file_discovered')?.file_tid,fileTid);
 });
 
 test('discovery preflight accepts TXT CSV TSV XLSX and keeps storage ownership and format refusals',async()=>{
@@ -624,4 +652,47 @@ test('upload dialog guard leaves other confirms untouched and removes only its o
  assert.equal((await guardUploadDebugDialog(page,task,'release')).dismissed,1);
  assert.equal(dismissed,1);assert.equal(removed,1);
  assert.equal(page[Symbol.for('loginom-dock.upload-debug-dialog.v1')],undefined);
+});
+
+for(const fault of ['none','colliding_label','foreign_record','foreign_node','wrong_recordid','late_label','late_record'])test('large upload cleanup verifies exact filename and native row record before selecting: '+fault,async()=>{
+ const {largeUploadNative}=await import('../lib/artifact-discovery.mjs');
+ const f=largeNativeFixture(),studio='7.5.0-beta+build.8672';
+ const ownName='own-part.csv',ownDest='/user/'+ownName,otherName='own_part.csv',otherDest='/user/'+otherName;
+ f.realm.bg.app.Version=studio;f.task.expected_build=studio;
+ f.task.artifact.name=ownName;f.task.artifact.upload.destination=ownDest;
+ const otherRecord={internalId:1,data:{Type:0,FileName:otherName,FilePath:otherDest,id:otherDest,Size:10,Time:'2026-10-28T00:00:00Z'}};
+ const ownRecord={internalId:2,data:{Type:0,FileName:ownName,FilePath:ownDest,id:ownDest,Size:f.task.artifact.bytes,Time:'2026-10-28T00:00:00Z'}};
+ f.records.push(otherRecord);
+ const call=mode=>largeUploadNative(f.page,{...f.task,mode});
+ await call('bind');
+ f.records.push(ownRecord);f.store.loadCount++;
+ await call('refresh');
+ const tid='MF;TF-2;FileStorageForm;colName_own_part.csv';
+ const renderedText=fault==='colliding_label'?otherName:ownName;
+ const rowDom={isConnected:true,getAttribute:k=>k==='data-recordid'?String(fault==='wrong_recordid'?otherRecord.internalId:ownRecord.internalId):null};
+ const cell=f.element(tid,renderedText);
+ cell.closest=sel=>sel==='.x-grid-item'?rowDom:null;
+ const gridComponent=f.realm.Ext.getCmp();
+ gridComponent.getRecord=el=>el===rowDom?(fault==='colliding_label'||fault==='foreign_record'?otherRecord:ownRecord):null;
+ gridComponent.getNode=rec=>rec===ownRecord?(fault==='foreign_node'?{}:rowDom):null;
+ if(fault.startsWith('late_')){
+  const locate=f.page.locator;
+  f.page.locator=selector=>{
+   const locator=locate(selector),elementHandle=locator.elementHandle;
+   locator.elementHandle=async()=>{
+    if(fault==='late_label')cell.textContent=otherName;
+    else gridComponent.getRecord=()=>otherRecord;
+    return elementHandle();
+   };
+   return locator;
+  };
+ }
+ if(fault==='none'){
+  const res=await call('cleanup');
+  assert.equal(res.clean,false);
+  assert.deepEqual(f.clicks,['MF;TF-2;FileStorageForm;btnRefresh',tid]);
+ }else{
+  await assert.rejects(()=>call('cleanup'),/LOGINOM_UPLOAD_UNCERTAIN/);
+  assert.deepEqual(f.clicks,['MF;TF-2;FileStorageForm;btnRefresh']);
+ }
 });

@@ -115,13 +115,17 @@ export async function readOutputContext(page,binding,readNode=readPreparedNodeCo
         if(!Array.isArray(list.FCollection)||list.FCollection.length>100)return fail('port_bound');
         for(const p of list.FCollection) {
           const el=d.FmxGraph.view.getState(p.FCell)?.shape?.node,tid=el?.getAttribute('data-tid');
-          const variable=tid?.startsWith(context.tid+';')&&/^Output_Var-(\d+)$/.exec(tid.slice(context.tid.length+1));
+          const suffix=tid?.startsWith(context.tid+';')?tid.slice(context.tid.length+1):null;
+          const match=/^Output_Data(Tree)?-(\d+)$/.exec(suffix);
+          // A redraw can strip the TID from a visible table or tree output.
+          // Skipping it would promote a later port into its public index.
+          if(!match&&p.FCell?.visible!==false&&p.FType===1&&[1,2,4].includes(p.FSubType))return fail('port_identity');
+          const variable=/^Output_Var-(\d+)$/.exec(suffix);
           if(variable){
             if(!guid(p.FGuid)||p.parent!==node[0]||p.FCell.parent!==node[0].FCell||p.FType!==1||p.FSubType!==3
               ||!d.FmxGraph.container.contains(el)||[...exact(tid)].filter(e=>d.FmxGraph.container.contains(e)).length!==1)return fail('variable_port_identity');
             variablePorts.push({native_index:Number(variable[1]),port_guid:p.FGuid,tid,active:p.FStatus===1,kind:'variables'});continue;
           }
-          const match=tid?.startsWith(context.tid+';')&&/^Output_Data(Tree)?-(\d+)$/.exec(tid.slice(context.tid.length+1));
           if(!match)continue;
           const tree=!!match[1],index=match[2];
           if(!/^[0-9]{1,2}$/.test(index) || !guid(p.FGuid) || [...exact(tid)].filter(candidate=>d.FmxGraph.container.contains(candidate)).length!==1 || !d.FmxGraph.container.contains(el))return fail('port_identity');

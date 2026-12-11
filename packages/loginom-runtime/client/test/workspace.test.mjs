@@ -148,7 +148,7 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
   } };
 }
 const execute = async (fixture, options = {}, clock = Date) => runInNewContext(makeWorkspacePrepareCode({
-  loginomUrl: 'http://loginom.example/app?testable=true',
+  loginomUrl: 'http://loginom.example/app?agent=true',
   compatibility: { profile_id: 'tested-ui', loginom_build: build, platform: 'macos', browser: 'chromium' }, platform: 'darwin', ...options,
 }), {Date:clock})(fixture.page);
 
@@ -256,7 +256,7 @@ test('server-path opening from the exact native Files directory preserves the ex
 // may only adopt that already active package; it never opens, logs in or navigates.
 test('bindOpenOnly binds the active saved package without any package gesture',async()=>{
   const fixture=pageFixture({authenticated:true,workflow:true});
-  await fixture.page.goto('http://loginom.example/app?testable=true');
+  await fixture.page.goto('http://loginom.example/app?agent=true');
   fixture.context.bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.Node.data.node.PackageFileName='/user/B.lgp';
   const state=await execute(fixture,{intent:'open_package',operationId:'cleanup-rebind-1',packagePath:'/user/B.lgp',timeoutMs:500,bindOpenOnly:true});
   assert.equal(state.status,'READY',JSON.stringify(state));assert.equal(state.effect_possible,false);assert.equal(state.created_draft,false);
@@ -299,7 +299,7 @@ test('reload opens the exact saved path with its native read-only state in the a
 
 test('reload binds the exact package already opened by the user without opening it again',async()=>{
   const fixture=pageFixture({authenticated:true,workflow:true});
-  await fixture.page.goto('http://loginom.example/app?testable=true');
+  await fixture.page.goto('http://loginom.example/app?agent=true');
   const active=fixture.context.bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab();
   Object.assign(active.Controller.Node.data.node,{PackageFileName:'/user/B.lgp',ReadOnly:true});
   const request={intent:'open_package',operationId:'manual-package',packagePath:'/user/B.lgp',
@@ -330,7 +330,7 @@ test('interrupted reload Open uses the exact receipt with no second gesture',asy
 });
 
 test('bindOpenOnly retains an already rebound logical workflow identity',async()=>{
- const f=pageFixture({authenticated:true,workflow:true});await f.page.goto('http://loginom.example/app?testable=true');
+ const f=pageFixture({authenticated:true,workflow:true});await f.page.goto('http://loginom.example/app?agent=true');
  f.context.bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.Node.data.node.PackageFileName='/user/B.lgp';
  const first=await execute(f,{intent:'open_package',operationId:'save-rebound',packagePath:'/user/B.lgp',bindOpenOnly:true});
  const second=await execute(f,{intent:'open_package',operationId:'bridge-rebound',packagePath:'/user/B.lgp',bindOpenOnly:true});
@@ -341,7 +341,7 @@ test('bindOpenOnly retains an already rebound logical workflow identity',async()
 
 for(const situation of ['home','other-package','blank-page'])test('bindOpenOnly refuses without a package gesture: '+situation,async()=>{
   const fixture=pageFixture({authenticated:true,workflow:situation!=='home'});
-  if(situation!=='blank-page')await fixture.page.goto('http://loginom.example/app?testable=true');
+  if(situation!=='blank-page')await fixture.page.goto('http://loginom.example/app?agent=true');
   if(situation==='other-package')fixture.context.bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.Node.data.node.PackageFileName='/user/A.lgp';
   const before=[...fixture.events];
   const state=await execute(fixture,{intent:'open_package',operationId:'cleanup-rebind-2',packagePath:'/user/B.lgp',timeoutMs:500,bindOpenOnly:true});
@@ -437,7 +437,7 @@ test('an uncertain preparation reply cannot restart opening from a reserved brow
   assert.equal(metadata.workspaceReady,false);assert.deepEqual(fixture.events,events);
 });
 
-for (const address of ['https://app.loginom.ai', 'https://app.loginom.ai/app/', 'https://app.loginom.ai/?lang=ru&testable=false', 'https://private.example/custom/?lang=ru', 'https://private.example/app']) {
+for (const address of ['https://app.loginom.ai', 'https://app.loginom.ai/app/', 'https://app.loginom.ai/?TeStAbLe=true&AGENT=false&lang=ru', 'https://private.example/custom/?lang=ru', 'https://private.example/app']) {
   test('private login and preparation share the canonical address: '+address, async () => {
     const fixture=pageFixture();
     await loginPage(fixture.page,{url:address,username:'test-account',password:''});
@@ -447,9 +447,23 @@ for (const address of ['https://app.loginom.ai', 'https://app.loginom.ai/app/', 
     assert.equal(fixture.events.filter(event=>event==='navigate').length,1);
     assert.equal(fixture.events.filter(event=>event==='login').length,1);
     assert.equal(fixture.events.filter(event=>event==='create_draft').length,1);
-    assert.equal(new URL(fixture.page.url()).searchParams.get('testable'),'true');
+    assert.equal(fixture.page.url(),loginomAddress(address));
+    assert.deepEqual([...new URL(fixture.page.url()).searchParams],address.includes('lang=ru')
+      ? [['lang','ru'],['agent','true']] : [['agent','true']]);
   });
 }
+
+test('workspace falls back to one canonical navigation from about:blank', async () => {
+  const fixture=pageFixture();
+  const address='https://private.example/app/?TeStAbLe=true&AGENT=false&lang=ru';
+  assert.equal(fixture.page.url(),'about:blank');
+  const state=await execute(fixture,{
+    loginomUrl:loginomAddress(address),allowTestLogin:true,testLoginUser:'test-account',
+  });
+  assert.equal(state.status,'READY');
+  assert.equal(fixture.page.url(),'https://private.example/app/?lang=ru&agent=true');
+  assert.equal(fixture.events.filter(event=>event==='navigate').length,1);
+});
 
 test('public /app preparation accepts the page after its trailing-slash redirect', async () => {
   const fixture=pageFixture();
@@ -466,8 +480,8 @@ test('public /app preparation accepts the page after its trailing-slash redirect
   assert.equal(state.authenticated,true);
   assert.equal(fixture.events.filter(event=>event==='create_draft').length,1);
   assert.equal(new URL(fixture.page.url()).searchParams.get('lang'),'ru');
-  assert.equal(new URL(fixture.page.url()).searchParams.get('testable'),'true');
-  assert.equal(loginomAddress('https://private.example/app'),'https://private.example/app?testable=true');
+  assert.equal(new URL(fixture.page.url()).searchParams.get('agent'),'true');
+  assert.equal(loginomAddress('https://private.example/app'),'https://private.example/app?agent=true');
 });
 
 test('prepared login rejects a foreign path or origin before creating a draft', async () => {

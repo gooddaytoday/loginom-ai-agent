@@ -19,7 +19,7 @@ test('managed user preparation returns local pins and dynamic knowledge without 
   const directory = await mkdtemp(join(tmpdir(), 'loginom-user-bridge-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const platform = { darwin: 'macos', win32: 'windows', linux: 'linux' }[process.platform];
-  const compatibility = { profile_id: `unit-${platform}-chromium`, loginom_build: '7.4.2', platform, browser: 'chromium' };
+  const compatibility = { profile_id: `unit-${platform}-chromium`, loginom_build: '7.5.0-beta+build.8672', platform, browser: 'chromium' };
   const catalog = await createActionCatalogFixture(compatibility);
   const browserCalls=[];
   let reopenSaved, nativeReloadReply, loseReloadOpenReply=false;
@@ -160,7 +160,7 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     const packageNode={PackageFileName:''};
     const form={FReconnecting:false,FMapTree:{FServerConnection:connection,PackageNodes:{Count:1,Items:()=>packageNode}}};
     const native={document:{},location:{origin:'https://loginom.invalid',pathname:'/'},
-      bg:{app:{Version:'7.4.2',Application:{FInstance:{FMainForm:form}}}},__loginomDockPreparationV1:{id:'fixture-document'},
+      bg:{app:{Version:compatibility.loginom_build,Application:{FInstance:{FMainForm:form}}}},__loginomDockPreparationV1:{id:'fixture-document'},
       innerWidth:1280,innerHeight:800,outerWidth:1280,outerHeight:800,screenX:0,screenY:0,screen:{}};
     let restores=0,deliveryReads=0;
     connectionPage={viewportSize:()=>({width:1280,height:800}),
@@ -467,6 +467,21 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     // #1272 waits for a settled Home/Files/workflow before binding identity.
     // A loading mask is pending; an unknown dialog must still refuse before upload.
     identityPage.add('button','MF;TF-1;HomePage;btnCreateUnsavedPackage');
+    const beforeMismatch=browserCalls.length;
+    identityPage.app.Version='7.5.0-beta+build.8673';
+    const mismatched=await bridge.prepareLocalPackage({intent:'open_package',operation_id:expectedOperation},
+      {artifactID:artifact.artifact_id,uploadGrantID:artifact.upload.grant_id},{signal:new AbortController().signal});
+    assert.notEqual(mismatched.isError,true,JSON.stringify(mismatched));
+    const mismatch=JSON.parse(mismatched.content[0].text);
+    assert.equal(mismatch.workspace.status,'INCOMPATIBLE');
+    assert.equal(mismatch.workspace.reason,'UI_BUILD_MISMATCH');
+    assert.equal(mismatch.workspace.effect_possible,false);
+    assert.equal(session.metadata.workspacePreparation.effect_possible,false);
+    assert.equal(packageDeliveries.length,0);
+    const mismatchCalls=browserCalls.slice(beforeMismatch);
+    assert.equal(mismatchCalls.length,1);
+    assert.match(mismatchCalls[0].arguments.code,/"identityOnly":true/);
+    identityPage.app.Version=compatibility.loginom_build;
     const mask=identityPage.add('div','preparation-blocker');mask.attrs.class='x-window';
     const refused=await bridge.prepareLocalPackage({intent:'open_package',operation_id:expectedOperation},
       {artifactID:artifact.artifact_id,uploadGrantID:artifact.upload.grant_id},{signal:new AbortController().signal});

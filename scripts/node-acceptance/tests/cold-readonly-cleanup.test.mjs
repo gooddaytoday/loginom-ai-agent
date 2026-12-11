@@ -8,7 +8,7 @@ import {makePackageCleanupCode} from '../../../packages/loginom-runtime/client/l
 const source=await readFile(new URL('../cold-check.mjs',import.meta.url),'utf8');
 const body=source.slice(source.indexOf('} finally {\n  // Cold teardown:')+11,source.indexOf('\nasync function loadSaved'));
 const run=new (Object.getPrototypeOf(async function(){}).constructor)('f',
- `const {state,saved,session,config,makePackageCleanupCode,makeFailedOpenCleanupCode,makeColdOpenDiagnosticCode,rawExecute,record,page,writeFile,join,args,context}=f;const signals=[],handlers=[];const process={off(){}};${body.slice(0,body.lastIndexOf('}'))}`);
+ `const {state,saved,session,config,build="7.5.0-beta+build.8672",makePackageCleanupCode,makeFailedOpenCleanupCode,makeColdOpenDiagnosticCode,rawExecute,record,page,writeFile,join,args,context}=f;const signals=[],handlers=[];const process={off(){}};${body.slice(0,body.lastIndexOf('}'))}`);
 const path='/own/saved.lgp';
 
 const catchStart=source.indexOf('} catch(error) {\n  state.failure=');
@@ -49,7 +49,7 @@ for(const scenario of ['readonly','foreign path','dirty readonly','writable','di
   makePackageCleanupCode,rawExecute:async code=>{
    const [options]=JSON.parse('['+code.slice(code.lastIndexOf(')(page,')+7,-1)+']');
    calls.push(options);
-   assert.equal(options.documentId,'own-document');assert.equal(options.tabTid,'own-tab');assert.equal(options.packagePath,path);
+   assert.equal(options.loginomBuild,'7.5.0-beta+build.8672');assert.equal(options.documentId,'own-document');assert.equal(options.tabTid,'own-tab');assert.equal(options.packagePath,path);
    const readonly=!scenario.endsWith('writable');
    const reason=options.diagnosticReadOnly!==readonly?'PACKAGE_IDENTITY_CHANGED':scenario.startsWith('dirty ')?'UNSAVED_CHANGES':null;
    return {status:reason?'BLOCKED':'SUCCEEDED',reason,package_closed:!reason,logged_out:!reason,unsaved_changes_discarded:false};

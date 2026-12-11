@@ -44,7 +44,7 @@ test("actual managed entry reads live bridge work and dispatching over private I
       return { manifestHash: 'fixture', manifest: { actionManifestSha256: 'fixture' } };
     }`,
     "runtime/src/connection-check.mjs": `
-      export const loginomAddress = value => value;
+      export { loginomAddress } from ${JSON.stringify(new URL("../../loginom-runtime/src/connection-check.mjs", import.meta.url).href)};
       export const loginBrowser = async () => ({ context: { close: async () => {} } });
       export const reauthenticateReloadedPage = async () => { throw Error('work state fixture does not log in again'); };`,
     "runtime/client/package.json": JSON.stringify({ type: "module" }),
@@ -65,9 +65,10 @@ test("actual managed entry reads live bridge work and dispatching over private I
       "utf8",
     ),
     "runtime/client/lib/session.mjs": `
-      import { readFileSync } from 'node:fs';
+      import { readFileSync, writeFileSync } from 'node:fs';
       import { createArtifactStore } from ${JSON.stringify(new URL("../../loginom-runtime/client/lib/artifacts.mjs", import.meta.url).href)};
       export async function createSession(config, {managed}) {
+        writeFileSync(${JSON.stringify(join(directory, "session-url"))}, config.loginomUrl);
         return { artifactStore: await createArtifactStore({directory:managed.directory+'/artifacts'}),
           browserConfig: ${JSON.stringify(work)}, metadata: {
           clientRevision: 'fixture',
@@ -122,13 +123,14 @@ test("actual managed entry reads live bridge work and dispatching over private I
     stateDir: join(directory, "state"),
     generation: 1,
     chat: "chat",
-    connection: { url: "http://example.test", username: "user", apiKey: "fixture", password: "" },
+    connection: { url: "http://example.test/?TeStAbLe=true&AGENT=false&lang=ru", username: "user", apiKey: "fixture", password: "" },
     environment: {},
   })
   try {
     expect(await readFile(join(src, "managed-entry.mjs"), "utf8")).toBe(
       await readFile(new URL("../../loginom-runtime/src/managed-entry.mjs", import.meta.url), "utf8"),
     )
+    expect(await readFile(join(directory, "session-url"), "utf8")).toBe("http://example.test/?lang=ru&agent=true")
     for (const prepared of [false, true, false]) {
       await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, prepared }))
       expect(await runtime.request("list")).toEqual({

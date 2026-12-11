@@ -128,13 +128,15 @@ function fixture(overrides = {}) {
   }};
 }
 
-test('saved owned package closes with native guards, tabs disappear, then logout', async () => {
-  const f=fixture(), result=await f.run();
+for (const loginomBuild of ['7.4.2', '7.5.0-beta+build.8672']) test('saved owned package closes with native guards, tabs disappear, then logout: '+loginomBuild, async () => {
+  const f=fixture();
+  f.context.bg.app.Version=loginomBuild;
+  const result=await f.run({loginomBuild});
   assert.equal(result.status,'SUCCEEDED'); assert.equal(result.package_closed,true); assert.equal(result.logged_out,true);
   assert.equal(result.stage,'complete');
   assert.equal(result.unsaved_changes_discarded,false);
   assert.deepEqual(f.events,['modified-read','close','tab-detached','avatar','logout','login-visible']);
-  const again=await f.run();assert.equal(again.reason,'CLEANUP_ALREADY_ATTEMPTED');assert.equal(f.events.filter(e=>e==='close').length,1);
+  const again=await f.run({loginomBuild});assert.equal(again.reason,'CLEANUP_ALREADY_ATTEMPTED');assert.equal(f.events.filter(e=>e==='close').length,1);
 });
 
 for(const mode of ['saved','readonly','diagnostic discard'])for(const changedAt of ['native Close','logout account readback'])
@@ -1007,14 +1009,16 @@ test('D78 cold helper runs the production post-OK settlement without changing th
  const source=await readFile(new URL('../../../../scripts/node-acceptance/cold-check.mjs',import.meta.url),'utf8');
  const body=source.slice(source.indexOf('} finally {\n  // Cold teardown:')+11,source.indexOf('\nasync function loadSaved'));
  const run=new (Object.getPrototypeOf(async function(){}).constructor)('f',
-  `const {state,saved,session,config,makePackageCleanupCode,makeFailedOpenCleanupCode,makeColdOpenDiagnosticCode,rawExecute,record,page,writeFile,join,args,context}=f;const signals=[],handlers=[];const process={off(){}};${body.slice(0,body.lastIndexOf('}'))}`);
+  `const {state,saved,session,config,build,makePackageCleanupCode,makeFailedOpenCleanupCode,makeColdOpenDiagnosticCode,rawExecute,record,page,writeFile,join,args,context}=f;const signals=[],handlers=[];const process={off(){}};${body.slice(0,body.lastIndexOf('}'))}`);
  const {makeFailedOpenCleanupCode,makeColdOpenDiagnosticCode}=await import('../lib/package-cleanup.mjs');
  const f=failedOpenFixture('unclosable tab'),prep=f.context.__loginomDockPreparationV1;
+ const build='7.5.0-beta+build.8672';
+ f.context.bg.app.Version=build;
  f.state.timeoutMs=8000;
  prep.receipts.set('cold-open',prep.receipts.get('prepare'));prep.receipts.delete('prepare');
  const writes=new Map(),state={prepared:{status:'NOT_READY',reason:'PACKAGE_OPEN_REJECTED',effect_possible:true},
   openFailure:{status:'NOT_READY',reason:'PACKAGE_OPEN_REJECTED'},failure:'COLD_PACKAGE_OPEN_NOT_READY'};
- await run({state,saved:{path:options.packagePath},session:options.sessionId,config:{loginom_url:options.loginomUrl,workflow_profile:{loginom_user:options.account}},
+ await run({state,build,saved:{path:options.packagePath},session:options.sessionId,config:{loginom_url:options.loginomUrl,workflow_profile:{loginom_user:options.account}},
   makePackageCleanupCode,makeFailedOpenCleanupCode,makeColdOpenDiagnosticCode,page:f.page,
   rawExecute:async code=>{
    const deadline=code.match(/deadline=(\d+)/)?.[1];

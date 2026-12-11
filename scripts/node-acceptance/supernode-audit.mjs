@@ -36,11 +36,11 @@ export function checkSupernodeGraph(graph,calculatorId,converterId,restId,encode
  return {input:id(input[0]),calculator:id(calculator[0]),output:id(output[0])};
 }
 
-export async function observeSupernodeSaved({execute,adapter,prepared,origin,session,platform,makeWorkspacePrepareCode,record,expected,loopFor=false}){
+export async function observeSupernodeSaved({execute,adapter,prepared,origin,build,session,platform,makeWorkspacePrepareCode,record,expected,loopFor=false}){
  const outer=await adapter.observe({document_id:prepared.document_id,workflow_ref:prepared.workflow_ref},Date.now()+30000);
  const nodes=outer.nodes.filter(n=>n.type==='control.supernode');need(nodes.length===1,'ONE_SAVED_CONTAINER');
  const navigate=async(direction,node)=>{
-  const result=await execute(makeWorkspacePrepareCode({loginomUrl:origin+'/app/',compatibility:{profile_id:'supernode-cold',loginom_build:'7.4.2',platform,browser:'chromium'},
+  const result=await execute(makeWorkspacePrepareCode({loginomUrl:origin+'/app/',compatibility:{profile_id:'supernode-cold',loginom_build:build,platform,browser:'chromium'},
    sessionId:session,operationId:'cold-supernode-'+direction,intent:'existing_workflow',workflowRef:{document_id:prepared.document_id,...prepared.workflow_ref},
    graphNavigation:{direction,...(node?{node_ref:node}:{})},timeoutMs:120000}));
   need(result.status==='READY'&&result.created_draft===false,'COLD_NAVIGATION_'+direction);
@@ -49,7 +49,7 @@ export async function observeSupernodeSaved({execute,adapter,prepared,origin,ses
  };
  let variables;
  if(expected?.supernode_variables){
-  const result=await execute(makeSupernodeConfigureCode({document_id:prepared.document_id,workflow_ref:prepared.workflow_ref,node:nodes[0].ref},{origin,build:'7.4.2',operation_id:'cold-supernode-vars',deadline:Date.now()+60000,parameters:{definitions:expected.supernode_variables,read_only:true}}));
+  const result=await execute(makeSupernodeConfigureCode({document_id:prepared.document_id,workflow_ref:prepared.workflow_ref,node:nodes[0].ref},{origin,build,operation_id:'cold-supernode-vars',deadline:Date.now()+60000,parameters:{definitions:expected.supernode_variables,read_only:true}}));
   need(result.status==='SUCCEEDED'&&result.cleanup_complete===true,'COLD_SAVED_VARIABLE_DEFINITIONS');
   variables=result.variable_boundary;await record({phase:'supernode_saved_definitions',node:nodes[0].ref,variables,settings_applied:false});
  }
@@ -123,19 +123,19 @@ export async function checkSupernodeRun(eventsFile,expectedDirectory,journalFile
  }
  return {status:'PASS',container,calculator,topology,tables,...(definitions?{variable_boundary:definitions}:{})};
 }
-export async function observeLoopForSaved({graph,prepared,execute,origin,channelFor,record}){
+export async function observeLoopForSaved({graph,prepared,execute,origin,build,channelFor,record}){
  const bodies=graph.nodes.filter(n=>n.type==='control.supernode'),loops=graph.nodes.filter(n=>n.type==='control.loop');
  need(bodies.length===1&&loops.length===1,'COLD_LOOP_BODY_IDENTITY');
  const variables=graph.supernode_variable_boundary,definition=variables?.definitions.filter(d=>d.name==='Page'&&d.type==='integer');
  need(definition?.length===1,'COLD_LOOP_PAGE_IDENTITY');
  const parameters={body:bodies[0].ref,count:3,iteration_identifiers:true,variable:{port_guid:variables.port_guid,definition_id:definition[0].id}};
  const binding={document_id:prepared.document_id,workflow_ref:prepared.workflow_ref,node:loops[0].ref};
- const source=await execute(makeLoopSourceCode({document_id:prepared.document_id,workflow_ref:prepared.workflow_ref,body:bodies[0].ref,loop:loops[0].ref,mode:'for',variables,origin,build:'7.4.2'}));
+ const source=await execute(makeLoopSourceCode({document_id:prepared.document_id,workflow_ref:prepared.workflow_ref,body:bodies[0].ref,loop:loops[0].ref,mode:'for',variables,origin,build}));
  const channel=channelFor(loops[0].ref,'cold-loop-for');
  const before=await channel.observe({condition:'saved FOR on quiet graph',ready:s=>s.prepared_node_context?.surface==='graph'});
  await selectPreparedGraphNode(channel,before,'select saved FOR');await openPreparedWizard(channel);
  await channel.observe({condition:'saved FOR selection page',ready:s=>s.wizard?.stage==='loop_node'});
- const result=await execute(makeLoopVendorCode(binding,{origin,build:'7.4.2',source,parameters,deadline:Date.now()+60000}));
+ const result=await execute(makeLoopVendorCode(binding,{origin,build,source,parameters,deadline:Date.now()+60000}));
  need(result.status==='SUCCEEDED'&&result.saved_configuration?.mode==='for','COLD_LOOP_SAVED_CONFIGURATION');
  await closePreparedWizard(channel);
  await record({phase:'loop_saved_for',configuration:result.saved_configuration,settings_applied:false});
