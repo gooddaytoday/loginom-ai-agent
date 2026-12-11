@@ -440,7 +440,7 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       if(Date.now()>=deadline)return {reason:'CLEANUP_DEADLINE_EXCEEDED'};
       if(!ownerBound())return {reason:'CLEANUP_SESSION_CHANGED'};
       state.tab=prepared.tab;state.close_started=true;
-      state.hasCloseDialog=()=>blockingDialog('[role="dialog"],.x-message-box',node);
+      state.hasBlockingDialog=selector=>blockingDialog(selector,node);
       if (o.cliDiscard && modified === true) state.confirmDiscard = () => {
         if (!ownerBound() || globalThis.__loginomDockPreparationV1 !== prep || prep.id !== o.documentId
             || m.FServerConnection.UserName !== o.account || m.FServerConnection.Connected !== true
@@ -513,7 +513,7 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
     receipt.stage = 'close_wait';
     await page.waitForFunction(() => {
       const state = globalThis.__loginomDockCleanupV1;
-      return state?.done || state?.hasCloseDialog?.();
+      return state?.done || state?.hasBlockingDialog?.('[role="dialog"],.x-message-box');
     }, undefined, {timeout:remaining()});
     const cliDirty = !!options.cliDiscard && before.modified === true;
     if (cliDirty) {
@@ -586,16 +586,20 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       const observed = await page.waitForFunction(o => {
         const prep = globalThis.__loginomDockPreparationV1, app = globalThis.bg?.app;
         const m = app?.Application?.FInstance?.FMainForm?.FMapTree;
+        const cleanup = globalThis.__loginomDockCleanupV1;
         if (location.origin !== o.origin || app?.Version !== o.loginomBuild || prep?.document !== document
             || prep.id !== o.documentId || m?.FServerConnection?.UserName !== o.account
-            || m.FServerConnection.Connected !== true || m.PackageNodes?.Count !== 0) return {safe:false};
+            || m.FServerConnection.Connected !== true || m.PackageNodes?.Count !== 0
+            || cleanup?.document !== document || cleanup.identity !== JSON.stringify(o)
+            || cleanup.connection !== m.FServerConnection || cleanup.serverSession !== m.FServerConnection.Session) return {safe:false};
         const visible = e => !!e.getBoundingClientRect().width && !!e.getBoundingClientRect().height && getComputedStyle(e).visibility !== 'hidden';
-        if ([...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')].some(visible)) return false;
+        const hasBlocker = selector => cleanup.hasBlockingDialog?.(selector) ?? [...document.querySelectorAll(selector)].some(visible);
+        if (hasBlocker('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')) return false;
         const menu = [...document.querySelectorAll('[data-tid="MF;AppMenuForm"]')].filter(visible);
         if (menu.length > 1) return {safe:false};
         if (menu.length === 1) return {safe:true, menu:true};
         // The opened menu has its own backdrop; only wait for masks if closed.
-        if ([...document.querySelectorAll('.x-mask')].some(visible)) return false;
+        if (hasBlocker('.x-mask')) return false;
         const avatar = [...document.querySelectorAll('[data-tid="MF;cntMain;tlbMainToolbar;btnAvatar"]')].filter(visible);
         return avatar.length === 1 ? {safe:true, menu:false} : false;
       }, options, {timeout:remaining(30000)});

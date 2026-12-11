@@ -323,6 +323,32 @@ test('avatar timeout observes cleared masks and retries once before confirmed lo
   assert.deepEqual(f.events,['modified-read','close','tab-detached','avatar','logout-observe','avatar','logout','login-visible']);
 });
 
+for(const pickerState of ['own hidden','own active','foreign component','foreign package','foreign session'])
+test('avatar retry after Close with a retained Open picker mask: '+pickerState,async()=>{
+  const f=fixture({avatarTimeouts:1});
+  const connection=f.context.bg.app.Application.FInstance.FMainForm.FMapTree.FServerConnection;
+  const picker={id:'open-picker',getAttribute:()=> 'OpenDialogForm'};
+  const component={$className:'bg.filedialog.view.OpenDialogForm',el:{dom:picker},hidden:pickerState!=='own active'};
+  const mask={closest:()=>picker,getAttribute:()=>null,getBoundingClientRect:()=>({x:0,y:0,width:10,height:10})};
+  const prepared=f.context.__loginomDockPreparationV1.receipts.get('prepare');
+  f.context.Ext={getCmp:()=>component};
+  f.context.__loginomDockPreparationV1.receipts.set('open',{
+    ...prepared,packageNode:pickerState==='foreign package'?{}:prepared.packageNode,openDialogElement:picker,
+    openDialog:pickerState==='foreign component'?{...component}:component,
+    stepSession:{connection,nativeSession:pickerState==='foreign session'?{}:connection.Session},
+  });
+  const queryAll=f.context.document.querySelectorAll;
+  f.context.document.querySelectorAll=selector=>f.state.avatarClicks&&/\.x-mask(?:-msg)?(?:,|$)/.test(selector)
+    ?[mask]:queryAll(selector);
+  const result=await f.run({cliDiscard:'require_clean'}),succeeded=pickerState==='own hidden';
+  assert.equal(result.status,succeeded?'SUCCEEDED':'BLOCKED');
+  assert.equal(result.reason,succeeded?null:'CLEANUP_UNCONFIRMED');
+  assert.equal(result.package_closed,true);
+  assert.equal(result.logged_out,succeeded);
+  assert.deepEqual(f.events,['modified-read','close','tab-detached','avatar','logout-observe',
+    ...(succeeded?['avatar','logout','login-visible']:[])]);
+});
+
 test('second avatar timeout keeps the original unconfirmed cleanup refusal',async()=>{
   const f=fixture({avatarTimeouts:2,timeoutMs:8000}),r=await f.run();
   assert.equal(r.status,'BLOCKED');assert.equal(r.reason,'CLEANUP_UNCONFIRMED');assert.equal(r.stage,'logout_menu_open');
