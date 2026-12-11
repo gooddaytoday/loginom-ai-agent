@@ -968,7 +968,7 @@ export async function createBridge(config, session, { browserTransport: managedB
     const shutdown = {
       preparingExit: undefined,
       confirmedExitCleanup: undefined,
-      async cleanupPackage(interactive, lifecycleCleanupFailed) {
+      async cleanupPackage(interactive, lifecycleCleanupFailed, checkOnly = false) {
         const runCleanup = config.closeSavedPackageOnShutdown === true;
         const normalCleanup = interactive || runCleanup;
         // MCP cancellation settles the caller before the admitted browser task.
@@ -1050,6 +1050,9 @@ export async function createBridge(config, session, { browserTransport: managedB
                   // browser gate to the original preparation and server session.
                   const binding = parseFailedOpenBinding(await browser.callTool({name:'browser_run_code_unsafe',
                     arguments:{code:makeFailedOpenCleanupCode({...options, bindOnly:true})}}, undefined, {timeout:30000}), options);
+                  if (checkOnly) return {version:1, session_id:options.sessionId, document_id:binding.document_id,
+                    account:binding.account, package_path:options.packagePath, status:'READY', reason:null,
+                    package_closed:false, logged_out:false, unsaved_changes_discarded:false};
                   const cleanupOptions = {...options, documentId:binding.document_id, account:binding.account};
                   const response = await browser.callTool({name:'browser_run_code_unsafe',
                     arguments:{code:makeFailedOpenCleanupCode(cleanupOptions)}}, undefined, {timeout:30000});
@@ -1087,6 +1090,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                   // Reuse the last confirmed mode for this document and workflow (Open or dock_node_apply).
                   diagnosticReadOnly: !!openedPackage && cleanupState.package_ref.read_only === true,
                   loginomBuild:session.metadata.targetIdentity?.loginom_build ?? cleanupState.target?.loginom_build,
+                  ...(checkOnly ? {checkOnly: true} : {}),
                 };
                 const response = await browser.callTool({name:'browser_run_code_unsafe', arguments:{code:makePackageCleanupCode(cleanupOptions)}}, undefined, {timeout:30000});
                 return parsePackageCleanupResult(response, cleanupOptions);
@@ -1096,12 +1100,14 @@ export async function createBridge(config, session, { browserTransport: managedB
           cleanup = {...cleanup, session_id:session.metadata.sessionId,
             save_operation_id:saveOperationId ?? null,
             ...(runCleanup ? {package_path:packagePath ?? null, policy:unsavedDraft?'unsaved_draft':openedPackage||failedOpen?'opened_saved_package':'last_confirmed_own_save'} : {})};
-          try {
-            await writeFile(join(session.directory,runCleanup?'saved-package-cleanup.json':'package-cleanup.json'), JSON.stringify(cleanup,null,2)+'\n', {mode:0o600});
-            await recordExecution({event:runCleanup?'managed_saved_package_cleanup':config.acceptanceCleanupPackage?'isolated_package_cleanup':'saved_package_cleanup', cleanup});
-          } catch (error) {
-            if (config.acceptanceCleanupPackage) throw error;
-            if (!interactive) cleanup = {...cleanup, status:'BLOCKED', reason:'CLEANUP_EVIDENCE_UNCONFIRMED'};
+          if (!checkOnly || cleanup.status === 'BLOCKED') {
+            try {
+              await writeFile(join(session.directory,runCleanup?'saved-package-cleanup.json':'package-cleanup.json'), JSON.stringify(cleanup,null,2)+'\n', {mode:0o600});
+              await recordExecution({event:runCleanup?'managed_saved_package_cleanup':config.acceptanceCleanupPackage?'isolated_package_cleanup':'saved_package_cleanup', cleanup});
+            } catch (error) {
+              if (config.acceptanceCleanupPackage) throw error;
+              if (!interactive) cleanup = {...cleanup, status:'BLOCKED', reason:'CLEANUP_EVIDENCE_UNCONFIRMED'};
+            }
           }
         }
         return cleanup;
@@ -1124,19 +1130,21 @@ export async function createBridge(config, session, { browserTransport: managedB
       hasActiveWork: () => !clipboardUncertain && (!!actionRuntime?.hasActiveWork() || recovery.unsettled()),
       cancelArtifactDeliveries: () => actionRuntime?.cancelArtifactDeliveries(),
       hasUnsettledWork: () => !!actionRuntime?.hasUnsettledWork() || recovery.unsettled() || clipboardUncertain || heldLeases.size > 0,
-    close({prepareOnly = false} = {}) {
+    close({prepareOnly = false, checkOnly = false} = {}) {
       if (prepareOnly) {
         if (closing) throw Error('Runtime shutdown already started');
         if (shutdown.confirmedExitCleanup) return Promise.resolve({package_cleanup:shutdown.confirmedExitCleanup});
+        if (shutdown.preparingExit) return shutdown.preparingExit;
         shutdownStarted = true;
-        shutdown.preparingExit ??= shutdown.cleanupPackage(true, false).then(cleanup => {
-          if (['SUCCEEDED','SKIPPED_UNPREPARED'].includes(cleanup.status)) shutdown.confirmedExitCleanup = cleanup;
+        const attempt = shutdown.cleanupPackage(true, false, checkOnly).then(cleanup => {
+          if (!checkOnly && ['SUCCEEDED','SKIPPED_UNPREPARED'].includes(cleanup.status)) shutdown.confirmedExitCleanup = cleanup;
           return {package_cleanup:cleanup};
         }).finally(() => {
-          shutdown.preparingExit = undefined;
+          if (shutdown.preparingExit === attempt) shutdown.preparingExit = undefined;
           shutdownStarted = !!(closing || shutdown.confirmedExitCleanup);
         });
-        return shutdown.preparingExit;
+        shutdown.preparingExit = attempt;
+        return attempt;
       }
       shutdownStarted = true;
       closing ??= (async () => {

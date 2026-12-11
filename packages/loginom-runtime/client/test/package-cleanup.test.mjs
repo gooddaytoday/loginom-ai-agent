@@ -153,6 +153,62 @@ test('native dirty refusal preserves the tab and permits close after an explicit
   assert.deepEqual(f.events,['modified-read','modified-read','close','tab-detached','avatar','logout','login-visible']);
 });
 
+test('checkOnly verifies clean or dirty state without closing the package', async () => {
+  const f=fixture({modified:true});
+  const dirty=await f.run({checkOnly:true});
+  assert.deepEqual([dirty.status,dirty.reason,dirty.package_closed,dirty.logged_out],
+    ['BLOCKED','UNSAVED_CHANGES',false,false]);
+  assert.deepEqual(f.events,['modified-read']);
+  f.state.modified=false;
+  const ready=await f.run({checkOnly:true});
+  assert.deepEqual([ready.status,ready.reason,ready.package_closed,ready.logged_out],
+    ['READY',null,false,false]);
+  assert.deepEqual(f.events,['modified-read','modified-read']);
+  assert.equal(f.state.tab,true);
+  assert.equal(f.state.count,1);
+  const closed=await f.run();
+  assert.deepEqual([closed.status,closed.package_closed,closed.logged_out],['SUCCEEDED',true,true]);
+  assert.equal(f.events.filter(e=>e==='close').length,1);
+});
+
+for(const failStage of ['logout_click','logout_menu_open'])
+test('retry resumes logout after confirmed close failed at '+failStage, async () => {
+  const f=fixture({failStage});
+  const blocked=await f.run();
+  assert.deepEqual([blocked.status,blocked.reason,blocked.stage,blocked.package_closed,blocked.logged_out],
+    ['BLOCKED','CLEANUP_UNCONFIRMED',failStage,true,false]);
+  assert.equal(f.events.filter(e=>e==='close').length,1);
+  f.state.failStage=null;
+  const ready=await f.run({checkOnly:true});
+  assert.deepEqual([ready.status,ready.reason,ready.package_closed,ready.logged_out],['READY',null,false,false]);
+  const confirmed=await f.run();
+  assert.deepEqual([confirmed.status,confirmed.package_closed,confirmed.logged_out,confirmed.unsaved_changes_discarded],
+    ['SUCCEEDED',true,true,false]);
+  assert.equal(f.events.filter(e=>e==='close').length,1);
+  assert.equal(f.events.filter(e=>e==='logout').length,1);
+  if(failStage==='logout_click')assert.equal(f.state.avatarClicks,1);
+  const again=await f.run();
+  assert.equal(again.reason,'CLEANUP_ALREADY_ATTEMPTED');
+});
+
+for(const [label,mutate,expected] of [
+  ['session change',f=>{f.context.bg.app.Application.FInstance.FMainForm.FMapTree.FServerConnection.Session={foreign:true};},'CLEANUP_SESSION_CHANGED'],
+  ['disconnect',f=>{f.context.bg.app.Application.FInstance.FMainForm.FMapTree.FServerConnection.Connected=false;},'CONNECTION_DISCONNECTED'],
+  ['new package',f=>{f.state.count=1;},'PACKAGE_INVENTORY_CHANGED'],
+  ['open dialog',f=>{f.state.dialog=true;},'DIALOG_OR_OPERATION_OPEN'],
+])
+test('logout resume after confirmed close refuses '+label, async () => {
+  const f=fixture({failStage:'logout_click'});
+  const blocked=await f.run();
+  assert.equal(blocked.package_closed,true);
+  assert.equal(blocked.logged_out,false);
+  f.state.failStage=null;
+  mutate(f);
+  const retry=await f.run();
+  assert.deepEqual([retry.status,retry.reason,retry.package_closed,retry.logged_out],['BLOCKED',expected,false,false]);
+  assert.equal(f.events.filter(e=>e==='logout').length,0);
+});
+
 for(const mode of ['saved','readonly','diagnostic discard'])for(const changedAt of ['native Close','logout account readback'])
 test('cleanup refuses a replacement server session after '+changedAt+' for '+mode,async()=>{
  const f=fixture({readonly:mode==='readonly',modified:mode==='diagnostic discard'});

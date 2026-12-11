@@ -30,10 +30,11 @@ for (const scenario of ["foreign socket", "natural exit", "interactive retry"]) 
     "client/lib/artifacts.mjs": "export const admitStartupArtifacts=async()=>[]; export const artifactFailure=()=>undefined",
     "client/lib/bridge.mjs": `import { existsSync } from 'node:fs';
     export async function createBridge(){
-      return {server:{connect:async()=>{}},close:async({prepareOnly=false}={})=>{
+      return {server:{connect:async()=>{}},close:async({prepareOnly=false,checkOnly=false}={})=>{
         if(prepareOnly){
           const dirty=!existsSync(new URL('../../saved',import.meta.url));
           const package_cleanup=dirty?{status:'BLOCKED',reason:'UNSAVED_CHANGES',package_closed:false,logged_out:false}:
+            checkOnly?{status:'READY',package_closed:false,logged_out:false,unsaved_changes_discarded:false}:
             {status:'SUCCEEDED',package_closed:true,logged_out:true,unsaved_changes_discarded:false};
           return {package_cleanup};
         }
@@ -75,6 +76,9 @@ for (const scenario of ["foreign socket", "natural exit", "interactive retry"]) 
       child.send({ id, operation })
       return (await reply)[0]
     }
+    assert.deepEqual(await request("check-dirty", "checkExit"), {
+      id: "check-dirty", result: { ready: false, reason: "UNSAVED_CHANGES" },
+    })
     assert.deepEqual(await request("refused", "prepareExit"), {
       id: "refused", result: { ready: false, reason: "UNSAVED_CHANGES" },
     })
@@ -84,6 +88,10 @@ for (const scenario of ["foreign socket", "natural exit", "interactive retry"]) 
       id: "another-operation", result: { tools: [], prepared: false },
     })
     await writeFile(join(directory, "saved"), "")
+    assert.deepEqual(await request("check-clean", "checkExit"), { id: "check-clean", result: { ready: true } })
+    assert.deepEqual(await request("still-open", "list"), {
+      id: "still-open", result: { tools: [], prepared: false },
+    })
     assert.deepEqual(await request("confirmed", "prepareExit"), { id: "confirmed", result: { ready: true } })
     assert.equal(child.connected, true)
     assert.equal(child.exitCode, null)

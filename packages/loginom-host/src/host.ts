@@ -653,11 +653,7 @@ export async function createLoginomHost(options: {
       const unavailable = { ready: false, reason: "CLEANUP_OR_OPERATION_UNCONFIRMED" }
       const work = service.updateWorkState()
       if (dashboardOperations.size || work.activeWork || work.unsettledWork) return Promise.resolve(unavailable)
-      exitPreparation = (async () => {
-        const children = [...generations.values()].flatMap((generation) => [...generation.children.values()])
-        const results = await Promise.allSettled(
-          children.map(async (child) => (await child).request("prepareExit", undefined, 75_000)),
-        )
+      const refusalFrom = (results: PromiseSettledResult<unknown>[]) => {
         let refusal: string | undefined
         for (const result of results) {
           const value = result.status === "fulfilled" ? result.value : undefined
@@ -672,7 +668,41 @@ export async function createLoginomHost(options: {
           }
           refusal ??= unavailable.reason
         }
+        return refusal
+      }
+      exitPreparation = (async () => {
+        const entries = [...generations.values()].flatMap((generation) =>
+          [...generation.children.entries()].map(([chat, child]) => ({ generation, chat, child })),
+        )
+        // Verify all chats read-only before closing any chat so one dirty chat
+        // never closes or wedges a clean sibling chat.
+        if (entries.length > 1) {
+          const checked = await Promise.allSettled(
+            entries.map(async (entry) => (await entry.child).request("checkExit", undefined, 75_000)),
+          )
+          const refusal = refusalFrom(checked)
+          if (refusal) {
+            exitPreparation = undefined
+            return { ready: false, reason: refusal }
+          }
+        }
+        const results = await Promise.allSettled(
+          entries.map(async (entry) => (await entry.child).request("prepareExit", undefined, 75_000)),
+        )
+        const refusal = refusalFrom(results)
         if (refusal) {
+          // If a sibling chat already completed Close+Logout before another
+          // chat failed unexpectedly, retire that finished runtime so the chat
+          // can spawn cleanly on its next request instead of staying wedged.
+          await Promise.allSettled(entries.map(async (entry, index) => {
+            const result = results[index]
+            const value = result?.status === "fulfilled" ? result.value : undefined
+            if (!(value && typeof value === "object" && "ready" in value && value.ready === true)) return
+            const resolved = await entry.child
+            if (entry.generation.children.get(entry.chat) === entry.child) entry.generation.children.delete(entry.chat)
+            lost.delete(entry.chat)
+            await resolved.close().catch(() => { shutdown.failed = true })
+          }))
           exitPreparation = undefined
           return { ready: false, reason: refusal }
         }

@@ -7,7 +7,7 @@ function packageClosed(cleanup) {
 
 // A fulfilled bridge reply can still report retained resources. It must not
 // become a successful private close ACK or erase the profile used for recovery.
-export async function closeManagedResources(state, requests, { prepareOnly = false } = {}) {
+export async function closeManagedResources(state, requests, { prepareOnly = false, checkOnly = false } = {}) {
   // Snapshot synchronously: the caller registers the close request itself only
   // after this function yields. It must never become part of its own drain.
   const admitted = [...requests]
@@ -17,8 +17,10 @@ export async function closeManagedResources(state, requests, { prepareOnly = fal
       return unavailable
     // Keep requests, transports and the profile available until native close
     // has been confirmed. A receipt without a policy still carries a refusal.
-    const { package_cleanup: cleanup } = await state.bridge.close({ prepareOnly: true })
-    if (packageClosed(cleanup) && cleanup.unsaved_changes_discarded === false || cleanup?.status === "SKIPPED_UNPREPARED")
+    const { package_cleanup: cleanup } = await state.bridge.close({ prepareOnly: true, checkOnly })
+    if (checkOnly && cleanup?.status === "READY" && cleanup.package_closed === false && cleanup.logged_out === false
+      || packageClosed(cleanup) && cleanup.unsaved_changes_discarded === false
+      || cleanup?.status === "SKIPPED_UNPREPARED")
       return { ready: true }
     if (cleanup?.status === "BLOCKED" && typeof cleanup.reason === "string" && /^[A-Z][A-Z_]{0,63}$/.test(cleanup.reason))
       return { ready: false, reason: cleanup.reason }
