@@ -1,0 +1,11 @@
+# Local node access and target selection
+
+Use `dock_submodel_access` on an existing node in a writable prepared Studio scenario. Pass a new `operation_id`, the current `document_id` and `workflow_id` from preparation, and the exact `node_id` from a fresh graph observation. Open the scenario or submodel containing the node you are changing first.
+
+- **SCN-40.** Use `kind: "visibility"` and one of `modifier: "private"` (Закрытый, current module), `"protected"` (Защищенный, module and its submodels), or `"internal"` (Внутренний, whole package). An enclosing submodel must also be accessible. The operation reads the native node modifier after the dialog closes. Открытый and Опубликованный belong to SCN-48.
+- **SCN-41, Execute Node.** Use `kind: "execute"` on «Выполнение узла». Set `target_path` to the exact visible labels from the wizard tree, from the first named branch through the target, omitting the hidden root. For example, `["Узлы в текущем модуле", "Очистка"]`. Execute Node inherits the target's inputs and outputs. Its execution does not activate the base node.
+- **SCN-41, Reference Node.** Use `kind: "reference"` on «Узел-ссылка», with `target_path` from its own tree. Reference Node inherits outputs only. Executing it activates the source and the reference. Configuring either wizard only changes the configuration in memory. Execution and package saving each require a separate request.
+
+An ordinary protected or internal node in the parent module can be visible in Reference Node and absent in Execute Node. For Execute Node across that boundary select an available derived component if the user requested it. If the requested tree path is absent, the operation closes its wizard without applying wizard settings and returns terminal `NOT_APPLIED` with `cleanup_complete: true`. Read the reason before choosing another target.
+
+For `AMBIGUOUS`, inspect the original `operation_id`, observe the same tab, and pass the new `observation_id` to `dock_operation_recover` with `strategy: "accept_observed_state"` and a fresh `recovery_operation_id`. Recovery can close the original wizard and restore the viewport. It checks the native modifier or selected target and inherited ports without repeating the configuration. If native proof remains unavailable, keep the operation pending for inspection.

@@ -1,0 +1,373 @@
+import {isDeepStrictEqual} from 'node:util';
+
+const id = {type:'string', pattern:'^[A-Za-z0-9_.:-]{1,128}$'};
+const identity = {document_id:id, workflow_id:id, node_id:id};
+const modifiers = {private:['mvPrivate','rdoPrivate'], protected:['mvProtected','rdoPrivateEx'], internal:['mvInternal','rdoInternal']};
+const modifier = {enum:Object.keys(modifiers)};
+const wizards = {execute:'ExecNodeComponentWizard', reference:'ReferenceNodeComponentWizard'};
+const kind = {enum:['visibility',...Object.keys(wizards)]};
+const target_path = {type:'array', minItems:1, maxItems:24, items:{type:'string',minLength:1,maxLength:240}};
+const portCount = {type:'integer', minimum:0};
+const shape = (properties, required=Object.keys(properties)) => ({type:'object', additionalProperties:false, properties, required});
+const actionKey = 'scenario.submodel.access';
+
+export const submodelAccessOp = {
+  tool:{
+    name:'dock_submodel_access',
+    description:'Change a local access modifier or configure an existing Execute Node or Reference Node in the prepared scenario. For kind=visibility use modifier=private, protected or internal. Public and published belong to SCN-48. For kind=execute or reference, give target_path as the exact sequence of row labels in the respective wizard tree, excluding the hidden root. Does not execute nodes or save the package. Inspect the original operation if uncertain.',
+    inputSchema:shape({operation_id:id,...identity,kind,modifier,target_path},['operation_id',...Object.keys(identity),'kind']),
+    annotations:{readOnlyHint:false, destructiveHint:false, idempotentHint:true, openWorldHint:false},
+  },
+  action:{action_key:actionKey, revision:'1', capability:actionKey, timeout_ms:30_000,
+    output_schema:shape({...identity,kind,modifier,target_path,ports:shape({inputs:portCount,outputs:portCount}),
+      package_saved:{const:false}},[...Object.keys(identity),'kind','package_saved'])},
+  enabled:({userProfile})=>userProfile,
+  connectionGuard:'in-receipt',
+  prepare(request,{studioWorkspace}) {
+    if (request.kind==='visibility' ? !request.modifier || request.target_path!==undefined
+      : request.modifier!==undefined || !request.target_path?.every(label=>label.trim()===label && !/[\x00-\x1f]/.test(label)))
+      throw Error('Use modifier for visibility, or an exact target_path for execute or reference.');
+    const {metadata,loginomUrl}=studioWorkspace;
+    const source=metadata.workspacePreparation;
+    const state=source?.state;
+    if (!metadata.workspaceReady || state?.status!=='READY' || state.document_id!==request.document_id
+      || state.workflow_ref?.workflow_id!==request.workflow_id || metadata.workflowRef?.workflow_id!==request.workflow_id
+      || state.package_ref?.read_only!==false || !state.loginom_account)
+      throw Error('Use the active writable scenario and identities from dock_prepare.');
+    const {operation_id,...parameters}=request;
+    const {origin,pathname}=new URL(loginomUrl);
+    const checkpoint={sourceOperation:source.operation_id, sessionId:metadata.sessionId, account:state.loginom_account,
+      origin, pathname, build:state.target.loginom_build, workflowRef:state.workflow_ref};
+    return {parameters,checkpoint,browserTask:{...checkpoint,parameters,actionKey,modifiers,wizards}};
+  },
+  browserCode:task=>`(${runSubmodelAccess.toString()})(page,${JSON.stringify(task)},${accessStep.toString()})`,
+  verifyCode(task) {
+    return `async page=>${this.browserCode({...task,verifyOnly:true})}`;
+  },
+  validateReceipt({parameters},outcome) {
+    if (outcome.status==='SUCCEEDED') {
+      const {package_saved,ports,...actual}=outcome.output;
+      if (!isDeepStrictEqual(actual,parameters) || (parameters.kind==='visibility')!==(ports===undefined)
+        || (parameters.kind==='reference' && ports.inputs!==0)) throw Error('Submodel access receipt differs from the request');
+    }
+  },
+  uncertainCode:'SUBMODEL_ACCESS_UNCONFIRMED',
+  inspectInstruction:'Inspect the operation, observe the original scenario tab and use accept_observed_state to verify the result.',
+};
+
+async function runSubmodelAccess(page,task,accessStep) {
+  let opened=task.verifyOnly, changed=false, ports;
+  const visibility=task.parameters.kind==='visibility';
+  const inspect=step=>page.evaluate(accessStep,{task,step});
+  const wait=async step=>{
+    while (Date.now()<task.deadline) {
+      const result=await inspect(step);
+      if (result) return result;
+      await page.waitForTimeout(80);
+    }
+    throw Error('Studio did not confirm the requested state or cleanup in time.');
+  };
+  const receipt=(status,error=null)=>({
+    status, action_key:task.actionKey, action_revision:'1', operation_id:task.operationId,
+    phase:status==='SUCCEEDED'?'verified':opened?'verification':'preconditions',
+    effect_possible:status==='AMBIGUOUS' || status==='SUCCEEDED' && changed,
+    cleanup_complete:status!=='AMBIGUOUS', error, trace:[],
+    output:status==='SUCCEEDED'?{...task.parameters,...(ports?{ports}:{}),package_saved:false}:{},
+  });
+  try {
+    if (!task.verifyOnly) {
+      const start=await inspect('start');
+      if (start.noChange) return receipt('SUCCEEDED');
+      opened=true;
+      const point=await wait('point');
+      await page.mouse.click(point.x,point.y,{button:'right'});
+      await wait('menu');
+      if (visibility) {
+        await wait('visibility');
+      } else {
+        const picked=await wait('pick');
+        const advance=picked.error?picked:await wait('apply');
+        if (advance.error) {
+          await wait('dismiss');
+          await wait('restore');
+          return receipt('NOT_APPLIED',advance.error);
+        }
+        if (advance.next) await wait('done');
+      }
+    } else {
+      await wait('dismiss');
+    }
+    await wait('restore');
+    const proof=await wait('proof');
+    changed=proof.changed;
+    ports=proof.ports;
+    return receipt('SUCCEEDED');
+  } catch (error) {
+    return receipt(opened?'AMBIGUOUS':'NOT_APPLIED',{code:opened?'SUBMODEL_ACCESS_UNCONFIRMED':'SUBMODEL_ACCESS_PREFLIGHT',
+      message:String(error.message).slice(0,240)});
+  }
+}
+
+async function accessStep({task,step}) {
+  const b=globalThis.bg, app=b?.app, prep=globalThis.__loginomDockPreparationV1, ref=task.workflowRef;
+  const source=prep?.receipts?.get(task.sourceOperation), owner=source?.stepSession;
+  const main=app?.Application?.FInstance?.FMainForm, conn=main?.FMapTree?.FServerConnection;
+  const card=main?.Items?.Workspace?.getActiveTab(), controller=card?.Controller, model=controller?.FController;
+  const visible=e=>e?.isConnected && e.checkVisibility({checkVisibilityCSS:true}) && e.getBoundingClientRect().width>0;
+  const find=selector=>[...document.querySelectorAll(selector)].filter(visible);
+  const byTid=tid=>find('[data-tid='+JSON.stringify(tid)+']');
+  const one=xs=>xs.length===1?xs[0]:null;
+  const require=(condition,message)=>{if (!condition) throw Error(message);};
+  const tab=one(byTid(ref.tab_tid));
+  require(Date.now()<task.deadline && location.origin===task.origin && location.pathname===task.pathname
+    && app?.Version===task.build && prep?.document===document && prep.id===task.parameters.document_id
+    && !prep.stepActivation && !prep.connectionGuard?.get(task.sessionId)?.pending
+    && ![...prep.receipts.values()].some(entry=>entry.restore?.pending || entry.restore?.replaced)
+    && source?.phase==='verified' && source.workflowId===ref.workflow_id && JSON.parse(source.request).session===task.sessionId
+    && owner && conn?.Connected===true && conn.Session && !main.FReconnecting
+    && owner.connection===conn && owner.nativeSession===conn.Session && owner.local===conn.FSession
+    && owner.remote===conn.FRemoteSession && owner.account===task.account && conn.UserName===task.account
+    && source.packageNode?.ReadOnly===false && tab && tab===source.tab && tab.classList.contains('x-tab-active'),
+    'The original writable Studio session or tab changed.');
+
+  const records=prep.submodelAccessReceipts??=new Map();
+  let record=records.get(task.operationId);
+  const workflow=source.nodeTargetWorkflowNode??source.stepWorkflowNode;
+  let ancestor=controller?.Node?.data?.node;
+  const trail=[];
+  for (let depth=0;ancestor && depth<32;depth++,ancestor=ancestor.ParentNode) trail.push(ancestor);
+  require(workflow && trail.includes(workflow) && trail.includes(source.packageNode), 'The native workflow changed.');
+  const {kind,modifier,target_path}=task.parameters;
+  const mod=task.modifiers[modifier];
+  const desired=mod && b.TBGMemberVisibility?.[mod[0]];
+  if (mod) require(Number.isInteger(desired), 'Studio has no matching local access modifier.');
+  const diagram=model?.FDiagram, graph=diagram?.FmxGraph;
+  const canvas=one(byTid(ref.prefix+';ModelForm;cmpDiagram'));
+  const component=e=>e && globalThis.Ext?.getCmp(e.id);
+  const dialogs=find('[role="dialog"],.x-window,.bg-dialog,.x-message-box').filter(e=>{
+    const picker=e.closest('[data-tid="OpenDialogForm"]');
+    const native=component(picker);
+    return !(picker && native?.el?.dom===picker && native.hidden===true
+      && [...prep.receipts.values()].some(entry=>entry.openDialogElement===picker && entry.openDialog===native));
+  });
+  const menus=byTid('mn');
+  const popup=one(dialogs.filter(e=>['frmSelectVisibilityForm','SelectVisibilityForm'].includes(e.getAttribute('data-tid'))
+    || component(e)?.Controller?.constructor?.name==='SelectVisibilityForm'));
+  const closePrompt=record?.closeRequested && one(dialogs.filter(e=>
+    e.innerText?.replace(/\s+/g,' ').trim()==='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет'));
+  require(dialogs.every(e=>e===popup || e===closePrompt), 'An unrelated Studio dialog is open.');
+
+  const sameProxy=(a,c)=>a===c || a!=null && c!=null && b.ObjectEqualsCached?.(a,c)===true;
+  const enabled=e=>visible(e) && !e.closest(':disabled,[aria-disabled="true"],.x-item-disabled,.x-btn-disabled');
+  const click=e=>{
+    require(enabled(e),
+      'The bound Studio control is unavailable.');
+    e.click();
+    return true;
+  };
+  const view=()=>[graph.view.scale,graph.view.translate.x,graph.view.translate.y,canvas.scrollLeft,canvas.scrollTop];
+  const sameView=expected=>view().every((value,i)=>value===expected[i]);
+  const wizardTid=ref.prefix+';WizrdMCF';
+  const wizardRoot=one(byTid(wizardTid));
+  const masked=()=>find('.bg-mask-message,.x-mask-msg').length>0;
+  if (wizardRoot) {
+    require(!mod && record?.openRequested && model?.constructor?.name==='WizardModelComponentForm'
+      && model.FView?.el?.dom===wizardRoot && sameProxy(model.FModelNode,record.nodeData)
+      && trail.some(n=>n.FGuid===task.parameters.node_id && sameProxy(n.FModelNode,record.nodeData)),
+      'The open wizard is not bound to the requested native node.');
+    require(!record.wizard || record.wizard===model, 'The original node wizard was replaced.');
+    record.wizard=model;
+    const button=name=>one(byTid(wizardTid+';'+name).filter(e=>wizardRoot.contains(e)));
+    if (step==='dismiss') {
+      if (closePrompt) {
+        const yes=one(byTid('msgbox;tlb;yes').filter(e=>closePrompt.contains(e)));
+        if (!record.closeConfirmed && enabled(yes)) {
+          record.closeConfirmed=true;
+          click(yes);
+        }
+        return null;
+      }
+      if (!masked() && !record.closeRequested && enabled(button('btnClose'))) {
+        record.closeRequested=true;
+        click(button('btnClose'));
+      }
+      return null;
+    }
+    if (masked() || closePrompt) return null;
+    const wizard=one(model.FWizardItems?.FItems?.map(item=>item.FWizard)
+      .filter(w=>w?.constructor?.name===task.wizards[kind])??[]);
+    if (step==='done') {
+      if (wizard && !visible(wizard.Items.pnlNodesTree?.el?.dom)) {
+        const done=button('btnDone');
+        if (enabled(done)) return click(done);
+      }
+      return null;
+    }
+    if (step!=='pick' && step!=='apply') return null;
+    if (!wizard) return {error:{code:'SUBMODEL_WIZARD_TYPE_MISMATCH',message:'The node does not have the requested configuration wizard.'}};
+    const grid=wizard.Items.pnlNodesTree, pane=grid?.el?.dom, store=grid?.getStore();
+    if (!wizard.FTreeViewPrepared || !visible(pane) || !wizardRoot.contains(pane) || !store || store.isLoading()) return null;
+    require(!store.isFiltered?.(), 'Clear the wizard tree filter before configuring the node.');
+    let row=store.getRoot();
+    for (const label of target_path) {
+      if (!row?.isLoaded() && row?.data?.remoteNode) {
+        if (!row.isExpanded()) grid.expandNode(row);
+        return null;
+      }
+      if (!row.isExpanded() && row.childNodes.length) {
+        grid.expandNode(row);
+        return null;
+      }
+      const matches=row.childNodes.filter(child=>child.data.text===label);
+      if (matches.length!==1) return {error:{
+        code:matches.length?'SUBMODEL_TARGET_AMBIGUOUS':'SUBMODEL_TARGET_NOT_VISIBLE',
+        message:matches.length?'The path names more than one row in the wizard tree.':kind==='execute'
+          ? 'Target absent from ExecNodeComponentWizard. A parent-module node needs an available derived component.'
+          : 'Target absent from ReferenceNodeComponentWizard. Check the path and access of the target and enclosing submodels.',
+      }};
+      [row]=matches;
+    }
+    const vendor=kind==='execute'?row.data.vendor:null;
+    const target=kind==='execute'?vendor??row.data.target:row.data.modelNode;
+    if (!target || typeof row.data.checked!=='boolean') return {error:{code:'SUBMODEL_TARGET_NOT_SELECTABLE',
+      message:'The exact wizard row exists but is not a selectable target.'}};
+    if (step==='pick') {
+      const rowDom=grid.getView().getNode(row);
+      if (!rowDom) {
+        grid.ensureVisible(row,{select:false,focus:false});
+        return null;
+      }
+      const checkbox=one([...rowDom.querySelectorAll('[data-tid$=";TreeCheckbox"]')].filter(visible));
+      require(pane.contains(rowDom) && grid.getView().getRecord(rowDom)===row && checkbox,
+        'The target row is not bound to its rendered TreeCheckbox.');
+      record.target=target;
+      record.vendor=Boolean(vendor);
+      if (!row.data.checked) click(checkbox);
+      return true;
+    }
+    require(sameProxy(target,record.target), 'The selected target changed.');
+    const checked=grid.getChecked();
+    if (checked.length!==1 || checked[0]!==row || row.data.checked!==true) return null;
+    const next=button('btnNext'), done=button('btnDone');
+    const control=enabled(next)?next:done;
+    if (!enabled(control)) return null;
+    record.modified=true;
+    click(control);
+    return {next:control===next};
+  }
+
+  if (!(model instanceof app.ModelForm) || !canvas || canvas!==graph?.container) {
+    if (record && !mod) return null;
+    throw Error('The native graph is unavailable.');
+  }
+  const crumbs=[...document.querySelectorAll('[data-tid^='+JSON.stringify(ref.prefix+';cnrNaviMode;b.s_')+']')];
+  require(crumbs.length===ref.navigation_path.length && ref.navigation_path.every((item,i)=>
+    crumbs[i].getAttribute('data-tid')===item.tid && crumbs[i].textContent.trim()===item.label),
+    'The scenario navigation changed.');
+  const node=one(diagram.FNodes.FCollection.filter(n=>n.FGuid===task.parameters.node_id));
+  require(node?.data && !node.FLocked && !node.FRunning && !graph.cellEditor?.editingCell,
+    'The requested editable node is unavailable.');
+  if (step==='start') {
+    require(!record && !dialogs.length && !menus.length
+      && !find('.bg-mask-message,.x-mask-msg,[data-tid$=";WizrdMCF"]').length, 'The graph is blocked.');
+    const current=mod?await node.data.Visibility:undefined;
+    if (mod) require(Number.isInteger(current), 'The native access modifier could not be read.');
+    record={source,nodeData:node.data,viewport:view(),modified:false};
+    records.set(task.operationId,record);
+    return {noChange:Boolean(mod) && current===desired};
+  }
+  require(record?.source===source && sameProxy(record.nodeData,node.data), 'The original node could not be rebound.');
+
+  if (step==='point') {
+    require(!dialogs.length && !menus.length && !masked(), 'The graph is blocked.');
+    const body=graph.view.getState(node.FCell)?.shape?.node;
+    require(visible(body) && canvas.contains(body), 'The native node shape is unavailable.');
+    const box=body.getBoundingClientRect(), bounds=canvas.getBoundingClientRect();
+    const x=(box.left+box.right)/2, y=(box.top+box.bottom)/2;
+    const left=Math.max(0,bounds.left), right=Math.min(innerWidth,bounds.right);
+    const top=Math.max(0,bounds.top), bottom=Math.min(innerHeight,bounds.bottom);
+    if (x<=left || x>=right || y<=top || y>=bottom) {
+      canvas.scrollLeft+=x-(left+right)/2;
+      canvas.scrollTop+=y-(top+bottom)/2;
+      return null;
+    }
+    require(body.contains(document.elementFromPoint(x,y)), 'The native node shape is obscured.');
+    return {x,y};
+  }
+  if (step==='menu') {
+    if (!menus.length) return null;
+    const menu=one(menus);
+    require(!popup && menu && model.FNodeContextMenu?.el?.dom===menu && model.GetOneSelectedNode(false)===node,
+      'The context menu does not belong to the requested node.');
+    const item=one(byTid(mod?'mn;mniNodeVisiblity':'mn;mniSetupNode'));
+    require(item && menu.contains(item), 'The requested node menu item is unavailable.');
+    record.openRequested=true;
+    return click(item);
+  }
+  if (popup) {
+    const component=globalThis.Ext?.getCmp(popup.id);
+    const dialog=component?.Controller;
+    require(record.openRequested && component?.el?.dom===popup && sameProxy(dialog?.FNode,record.nodeData),
+      'The access modifier dialog belongs to another node.');
+    require(!record.dialog || record.dialog===popup, 'The access modifier dialog was replaced.');
+    record.dialog=popup;
+    const control=tid=>one(find('[data-tid$='+JSON.stringify(';'+tid)+']').filter(e=>popup.contains(e)));
+    if (step==='visibility') {
+      const wantsModifier=()=>String(dialog.Items.RadioGroup.getValue().Visibility)===String(desired);
+      if (!wantsModifier()) {
+        const radio=control(mod[1]), input=dialog.Items[mod[1]]?.inputEl?.dom;
+        require(radio && input && radio.contains(input), 'The native radio input is unavailable.');
+        click(input);
+      }
+      require(wantsModifier(), 'The requested local modifier was not selected.');
+      record.modified=true;
+      return click(control('btnApply'));
+    }
+    if (step==='dismiss') return click(control('btnCancel'));
+    return null;
+  }
+  if (step==='dismiss' || step==='done') return !menus.length && !dialogs.length && !masked();
+  if (step==='proof') {
+    if (menus.length || masked()) return null;
+    if (mod) return await node.data.Visibility===desired ? {changed:record.modified} : null;
+    if (!record.modified || !record.target) return null;
+    const lookup=async (proxy,type)=>await cast(proxy,type);
+    const component=await node.data.Component;
+    let inputs=0, outputs;
+    if (kind==='execute') {
+      const exec=await lookup(component,b.IBGExecNodeComponent);
+      const vendor=await exec.ReferencedVendor;
+      if (!vendor) return null;
+      if (record.vendor) {
+        if (!sameProxy(vendor,record.target)) return null;
+        const derived=await lookup(vendor,b.IBGDerivedModelComponentVendor);
+        inputs=await (await derived.InputSocketDefs).Count;
+        outputs=await (await derived.OutputSocketDefs).Count;
+      } else {
+        const derived=await lookup(vendor,b.IBGDerivedModelComponentVendor);
+        if (!sameProxy(await derived.BaseComponent,await record.target.Component)) return null;
+        inputs=await (await record.target.InputPorts).Count;
+        outputs=await (await record.target.OutputPorts).Count;
+      }
+    } else {
+      const engine=await lookup(await component.Engine,b.IBGReferenceNodeComponentEngine);
+      if (!sameProxy(await engine.ReferencedNode,record.target)) return null;
+      outputs=await (await record.target.OutputPorts).Count;
+    }
+    const ports=node.FPorts.flatMap(group=>group.FCollection).filter(port=>port.FSubType!==10);
+    if (!Number.isInteger(inputs) || !Number.isInteger(outputs)
+      || ports.filter(p=>p.FType===0).length!==inputs || ports.filter(p=>p.FType===1).length!==outputs) return null;
+    return {changed:true,ports:{inputs,outputs}};
+  }
+  if (step==='restore') {
+    if (menus.length || dialogs.length || masked()) return null;
+    if (!sameView(record.viewport)) {
+      const [scale,x,y,left,top]=record.viewport;
+      if (graph.view.scale!==scale || graph.view.translate.x!==x || graph.view.translate.y!==y) graph.view.scaleAndTranslate(scale,x,y);
+      canvas.scrollLeft=left;
+      canvas.scrollTop=top;
+    }
+    return sameView(record.viewport);
+  }
+  return null;
+}
