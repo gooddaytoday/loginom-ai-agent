@@ -123,3 +123,32 @@ test('owned selection disposal releases the retained editor before wizard and gr
   assert.deepEqual(disposed, ['editor', 'wizard', 'graph']);
   assert.equal(leases.size, 0);
 });
+
+test('serialized managed source reader propagates admitted Studio 7.5 build to browser source check', async () => {
+  const s75Task = {...task, targetBuild: '7.5.0-alpha+build.9001'};
+  const observedBuilds = [];
+  const lease = {
+    identity: JSON.stringify([s75Task.owner, s75Task.workflow_ref, s75Task.targetOrigin, s75Task.targetBuild, s75Task.deadline]),
+    settingAttempted: true,
+    handle: {preparation: {document: null, id: 'doc', receipts: new Map()}, receipt: null, account: 'owner',
+      binding: {workflow: {}, tab: {}}, wizard: {}, wizardRoot: {}},
+    sourceEditorCaptured: {captured: true},
+  };
+  const page = {
+    [Symbol.for('loginom-dock.javascript-owned-selection-v1')]: new Map([[s75Task.operation_id, lease]]),
+    evaluate: async (fn, arg) => {
+      if (arg?.request) return {account: 'owner'};
+      if (arg?.editor) return {source: '// 7.5', source_utf8_bytes: 6, source_lf_lines: 1};
+      if (arg?.prepared) {
+        observedBuilds.push(arg.targetBuild);
+        return {verified: arg.targetBuild === s75Task.targetBuild, source: '// 7.5', source_utf8_bytes: 6, source_lf_lines: 1};
+      }
+      return {verified: true, document_id: 'doc', workflow_id: 'flow', node_id: 'node', surface: 'wizard'};
+    },
+  };
+  const code = makeJavascriptManagedSourceCode(s75Task);
+  const result = await vm.runInNewContext('(' + code + ')', {})(page);
+  assert.equal(result.verified, true);
+  assert.equal(result.source, '// 7.5');
+  assert.deepEqual(observedBuilds, ['7.5.0-alpha+build.9001']);
+});

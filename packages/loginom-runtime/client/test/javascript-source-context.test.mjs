@@ -74,5 +74,23 @@ test('serialized source context validates input and preserves both prepared-owne
   assert.equal(result.source,'// owned');
   assert.equal(calls.length,3);
   assert.equal(calls[1].arg.account,'jsteach');
+  assert.equal(calls[1].arg.targetBuild,'7.4.2');
   assert.equal(calls[0].fn,calls[2].fn);
+  assert.throws(()=>makeJavascriptSourceContextCode(binding,'jsteach','7.6.0'));
+  const s75=await vm.runInNewContext('('+makeJavascriptSourceContextCode(binding,'jsteach','7.5.0-alpha+build.9001')+')',{})(page);
+  assert.equal(s75.source,'// owned');
+  assert.equal(calls[4].arg.targetBuild,'7.5.0-alpha+build.9001');
+});
+
+test('prepared JavaScript source reader validates exact admitted Studio 7.5 build',()=>{
+  for(const targetBuild of ['7.5.0-beta+build.8672','7.5.0-alpha+build.9001','7.5.0']){
+    const f=fixture('export default 1;');
+    f.context.bg.app.Version=targetBuild;
+    const ok=vm.runInNewContext('('+readJavascriptSourceBrowser.toString()+')({prepared:binding,account:"jsteach",targetBuild:'+JSON.stringify(targetBuild)+'})',f.context);
+    assert.equal(ok.verified,true);
+    assert.equal(ok.source,'export default 1;');
+    const wrong=vm.runInNewContext('('+readJavascriptSourceBrowser.toString()+')({prepared:binding,account:"jsteach",targetBuild:"7.4.2"})',f.context);
+    assert.equal(wrong.verified,false);
+    assert.equal(wrong.reason,'javascript_source_owner');
+  }
 });
