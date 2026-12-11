@@ -1,0 +1,312 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {runInNewContext} from 'node:vm';
+import {actionReply} from '../lib/bridge.mjs';
+import {createActionRuntime} from '../lib/executor.mjs';
+import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {compactActionResult} from '../lib/user-results.mjs';
+
+const ids={document_id:'document',workflow_id:'scenario'};
+const workflow_ref={workflow_id:ids.workflow_id,prefix:'MF;TF',tab_tid:'scenario-tab',navigation_path:[]};
+const op=()=>findStudioOp('dock_scenario_execution');
+const collection=items=>({get Count(){return items.length;},Items:index=>items[index]});
+
+function fixture({loseReply=false}={}) {
+  const calls=[];
+  const nodes=[],links=[],serverLinks=[];
+  const addNode=(id,icon,label=id,status=2)=>{
+    const node={FGuid:id,FIconCls:'bg-vendor-icon-'+icon,FRunning:false,FLabel:{FRawValue:label},data:{
+      Guid:id,DisplayName:Promise.resolve(label),Status:Promise.resolve(status),Locked:false,
+      Activate:async(mode,timing)=>{
+        assert.deepEqual([mode,timing],[0,1]);
+        calls.push(['activate',id]);
+        node.FRunning=true;
+        node.data.Status=Promise.resolve(4);
+      },
+    }};
+    nodes.push(node);
+    return node;
+  };
+  const addLink=(from,to)=>{
+    const port=(node,type)=>({parent:node,FType:type});
+    links.push({FGuid:'link-'+links.length,FSourcePort:port(from,1),FTargetPort:port(to,0)});
+    const nativePort=node=>({Parent:{ParentNode:node.data}});
+    serverLinks.push({SourcePort:nativePort(from),TargetPort:nativePort(to)});
+  };
+  const tab={isConnected:true,classList:{contains:cls=>cls==='x-tab-active'}};
+  const canvas={isConnected:true,getBoundingClientRect:()=>({width:800,height:580})};
+  class ModelForm {}
+  class WorkFlowTreeNode {}
+  class PackageTreeNode {}
+  const packageNode=Object.assign(new PackageTreeNode(),{ReadOnly:false});
+  const tree=Object.assign(new WorkFlowTreeNode(),{ParentNode:packageNode});
+  const nativeWorkflow={
+    Nodes:{get Count(){return nodes.length;},Items:index=>nodes[index].data},
+    ServiceNodes:collection([]),
+    Links:collection(serverLinks),ServiceLinks:collection([]),
+  };
+  const diagram={FNodes:{FCollection:nodes},FLinks:{FCollection:links},FmxGraph:{container:canvas},data:nativeWorkflow};
+  const model=Object.assign(new ModelForm(),{FWorkFlow:nativeWorkflow,FDiagram:diagram});
+  const card={Controller:{Node:{data:{node:tree}},FController:model}};
+  const conn={Connected:true,UserName:'test-user',Session:{}};
+  const main={Items:{Workspace:{getActiveTab:()=>card}},FMapTree:{FServerConnection:conn},
+    Save:()=>calls.push(['save']),SaveAs:()=>calls.push(['save as'])};
+  const tabSelector='[data-tid="scenario-tab"]';
+  const canvasSelector='[data-tid="MF;TF;ModelForm;cmpDiagram"]';
+  const document={querySelectorAll:selector=>selector===tabSelector?[tab]:selector===canvasSelector?[canvas]:[]};
+  const receipt={phase:'verified',workflowId:ids.workflow_id,tab,packageNode,stepWorkflowNode:tree,
+    request:JSON.stringify({session:'session'}),stepSession:{connection:conn,nativeSession:conn.Session,account:conn.UserName}};
+  const app={Version:'7.4.2',ModelForm,WorkFlowTreeNode,PackageTreeNode,Application:{FInstance:{FMainForm:main}}};
+  const origin='https://studio.example';
+  let time=Date.now();
+  const browser={Date:{now:()=>time},document,location:{origin,pathname:'/app/'},getComputedStyle:()=>({visibility:'visible'}),
+    Out:class {},TextEncoder,crypto:globalThis.crypto,bg:{
+    app,TBGNodeActivateMode:{namSynchronous:1},TBGProcessingMode:{pmExecute:0},
+  },__loginomDockPreparationV1:{document,id:ids.document_id,receipts:new Map([['open',receipt]])},
+  setTimeout:(resolve,ms)=>{time+=ms;for(const node of nodes)node.FRunning=false;resolve();}};
+  const page={evaluate:(fn,args)=>runInNewContext('('+fn.toString()+')',browser)(args)};
+  const metadata={workspaceReady:true,sessionId:'session',workflowRef:workflow_ref,
+    workspacePreparation:{operation_id:'open',state:{...ids,status:'READY',workflow_ref,loginom_account:conn.UserName,
+      package_ref:{read_only:false},target:{loginom_build:'7.4.2'}}}};
+  const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},
+    studioWorkspace:{metadata,loginomUrl:origin+'/app/'},
+    execute:async code=>{
+      const result=await runInNewContext(code,{Date:{now:()=>time}})(page);
+      if (loseReply && !code.includes('"receipt_read":true')) throw Error('Native operation reply was lost');
+      return structuredClone(result);
+    }});
+  const run=(mode,params={})=>runtime.runStudioOp(op(),{...ids,operation_id:mode,mode,...params});
+  return {run,runtime,calls,addNode,addLink,nativeWorkflow,diagram,browser,main};
+}
+
+test('SCN-13 executes existing Calculator and JavaScript nodes and waits for server status',async()=>{
+  assert.ok(op()?.enabled({userProfile:true}), 'Studio execution tool is missing from the user profile');
+  const {run,addNode,calls}=fixture();
+  for(const [id,icon,label] of [['calc','calcdata','Калькулятор'],['js','javascript','JavaScript']]){
+    const node=addNode(id,icon,label);
+    const outcome=await run('activate_node',{operation_id:id,node_id:id});
+    assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
+    assert.equal(outcome.output.nodes.find(n=>n.node_id===id)?.status,4);
+    assert.equal(node.FRunning,false);
+  }
+  assert.deepEqual(calls,[['activate','calc'],['activate','js']]);
+});
+
+test('SCN-13 names a hidden export ancestor before execution and requires a new confirmed operation',async()=>{
+  const {run,addNode,addLink,calls,diagram}=fixture();
+  const sink=addNode('export','dbexport','Запись в БД');
+  const intermediate=addNode('mid','groupdata');
+  const target=addNode('calc','calcdata');
+  addLink(sink,intermediate);
+  addLink(intermediate,target);
+  diagram.FLinks.FCollection.shift();
+  const result=await run('activate_node',{node_id:'calc'});
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.error.code,'EXTERNAL_EFFECTS_CONFIRMATION_REQUIRED');
+  assert.deepEqual(result.output.risky_node_ids,['export']);
+  assert.deepEqual(calls,[]);
+  await assert.rejects(run('activate_node',{node_id:'calc',confirm_external_effects:true}),/ID conflicts/);
+  const confirmed=await run('activate_node',{operation_id:'confirmed',node_id:'calc',confirm_external_effects:true});
+  assert.equal(confirmed.status,'SUCCEEDED',JSON.stringify(confirmed));
+  assert.deepEqual(calls,[['activate','calc']]);
+});
+
+test('SCN-42 checks side branches and previously active REST nodes before activating subsequent nodes',async()=>{
+  const {run,addNode,addLink,calls,nativeWorkflow}=fixture();
+  const target=addNode('calc','calcdata','Калькулятор',4);
+  const rest=addNode('rest','restclient','REST',4);
+  const side=addNode('side','exportnative','Экспорт');
+  addLink(target,rest);
+  addLink(side,rest);
+  target.data.DeactivateNode=async()=>{
+    calls.push(['deactivate branch']);
+    target.data.Status=rest.data.Status=Promise.resolve(2);
+  };
+  nativeWorkflow.ActivateFrom=async(data,mode,timing)=>{
+    assert.equal(data,target.data);
+    assert.deepEqual([mode,timing],[0,1]);
+    calls.push(['activate from']);
+    for (const n of [target,rest,side]) n.data.Status=Promise.resolve(4);
+  };
+  const refusal=await run('activate_from',{node_id:'calc'});
+  assert.equal(refusal.error?.code,'EXTERNAL_EFFECTS_CONFIRMATION_REQUIRED');
+  assert.deepEqual(new Set(refusal.output.risky_node_ids),new Set(['rest','side']));
+  assert.deepEqual(calls,[]);
+  const accepted=await run('activate_from',{operation_id:'confirmed-from',node_id:'calc',confirm_external_effects:true});
+  assert.equal(accepted.status,'SUCCEEDED',JSON.stringify(accepted));
+  assert.deepEqual(calls,[['deactivate branch'],['activate from']]);
+});
+
+test('SCN-42 executes the canvas and reports a stable server error rather than success',async()=>{
+  const {run,addNode,calls,nativeWorkflow}=fixture();
+  const calc=addNode('calc','calcdata'),ml=addNode('ml','neuralnet');
+  nativeWorkflow.ActivateAll=async(mode,timing)=>{
+    assert.deepEqual([mode,timing],[0,1]);
+    calls.push(['activate all']);
+    calc.data.Status=Promise.resolve(4);
+    ml.FRunning=true;
+    ml.data.Status=Promise.resolve(3);
+  };
+  const result=await run('activate_all');
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.result,'failed');
+  assert.deepEqual(result.output.nodes,[{node_id:'calc',status:4},{node_id:'ml',status:3}]);
+  assert.equal(ml.FRunning,false);
+  assert.deepEqual(calls,[['activate all']]);
+});
+
+test('SCN-42 detects external effects inside a closed submodel before canvas execution',async()=>{
+  const {run,addNode,calls,nativeWorkflow,browser}=fixture();
+  const submodel=addNode('sub','modelgeneric','Подмодель');
+  const rest={Guid:'inside',GlobalNodeID:'nested-rest',DisplayName:'REST',Vendor:{Guid:'restclient'}};
+  submodel.data.Component={Engine:{Model:{WorkFlow:{Nodes:collection([rest]),ServiceNodes:collection([])}}}};
+  browser.bg.app.IconsRegistry={GetVendorInfoIconCls:vendor=>'bg-vendor-icon-'+vendor.Guid};
+  nativeWorkflow.ActivateAll=()=>calls.push(['activate all']);
+  const result=await run('activate_all');
+  assert.equal(result.error?.code,'EXTERNAL_EFFECTS_CONFIRMATION_REQUIRED');
+  assert.deepEqual(result.output.risky_node_ids,['nested-rest']);
+  assert.deepEqual(result.output.risky_node_preview,[{node_id:'nested-rest',label:'REST'}]);
+  assert.deepEqual(calls,[]);
+});
+
+test('SCN-15 deactivates the selected branch while preserving its active ancestor',async()=>{
+  const {run,addNode,addLink,calls}=fixture();
+  const ancestor=addNode('source','importtextfile','Источник',4);
+  const target=addNode('calc','calcdata','Калькулятор',4);
+  const descendant=addNode('js','javascript','JavaScript',4);
+  addLink(ancestor,target);
+  addLink(target,descendant);
+  target.data.Deactivate=async timing=>{
+    assert.equal(timing,1);
+    calls.push(['deactivate calc']);
+    target.data.Status=descendant.data.Status=Promise.resolve(2);
+  };
+  const result=await run('deactivate_node',{node_id:'calc'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(await ancestor.data.Status,4);
+  assert.equal(await target.data.Status,2);
+  assert.equal(await descendant.data.Status,2);
+  assert.deepEqual(calls,[['deactivate calc']]);
+});
+
+test('SCN-35 deactivates subnodes and then the canvas using only their own scopes',async()=>{
+  const {run,addNode,calls,nativeWorkflow}=fixture();
+  const submodel=addNode('sub','modelgeneric','Подмодель',4);
+  const reference=addNode('connection-ref','modelconnectionreference','Ссылка SQLite',4);
+  const child={Guid:'inside',Status:Promise.resolve(4)};
+  const connection={Status:1}, parentConnection={Status:1};
+  const innerFlow={Nodes:collection([child]),ServiceNodes:collection([]),
+    DeactivateAllAsync:async()=>{calls.push(['inner workflow']);child.Status=Promise.resolve(2);}};
+  submodel.data.Component=Promise.resolve({Engine:Promise.resolve({Model:Promise.resolve({
+    WorkFlow:innerFlow,Connections:{DeactivateAllAsync:async()=>{calls.push(['inner connections']);}},
+  })})});
+  nativeWorkflow.DeactivateAllAsync=async()=>{
+    calls.push(['canvas']);
+    submodel.data.Status=reference.data.Status=Promise.resolve(2);
+  };
+  const nested=await run('deactivate_subnodes',{node_id:'sub'});
+  assert.equal(nested.status,'SUCCEEDED',JSON.stringify(nested));
+  assert.deepEqual(nested.output.nodes,[{node_id:'inside',status:2}]);
+  assert.equal(await submodel.data.Status,4);
+  assert.equal(await reference.data.Status,4);
+  const all=await run('deactivate_all');
+  assert.equal(all.status,'SUCCEEDED',JSON.stringify(all));
+  assert.equal(await reference.data.Status,2);
+  assert.equal(connection.Status,1);
+  assert.equal(parentConnection.Status,1);
+  assert.deepEqual(calls,[['inner connections'],['inner workflow'],['canvas']]);
+});
+
+test('SCN-43 cancels only the exact running node process and verifies native cancellation',async()=>{
+  const {run,addNode,calls,main}=fixture();
+  const target=addNode('target','javascript','Duplicate'),other=addNode('other','javascript','Duplicate');
+  target.FRunning=other.FRunning=true;
+  const row=(id,node)=>{
+    const data={id,ModelNode:node.data,Status:1,CanCancelProcess:true};
+    data.Process={
+      GetState:()=>Promise.resolve({Number:id,Status:data.Status}),
+      Cancel:async()=>{
+        calls.push(['cancel',id]);
+        data.Status=4;
+        data.CanCancelProcess=false;
+        node.FRunning=false;
+      },
+    };
+    return {data,isModel:true,childNodes:[]};
+  };
+  const chosen=row('7.1',target),sibling=row('7.2',other);
+  const group=row('7',{data:null,FRunning:true});
+  group.data.loaded=true;
+  group.childNodes=[chosen,sibling];
+  const groupCancel=group.data.Process.Cancel;
+  group.data.Process.Cancel=async()=>{await groupCancel();other.FRunning=false;sibling.data.Status=4;};
+  const root={childNodes:[group]};
+  const store={getRoot:()=>root};
+  const progress={FTreeStore:store,FShowCompletedProcesses:false,
+    Items:{trpProgress:{getStore:()=>store},mniCancelAllProcesses:{handler:()=>calls.push(['cancel all'])}},
+    DoActionStop:record=>record.data.Process.Cancel()};
+  const panel={isVisible:()=>true};
+  panel.Controller={View:panel,FProgressForm:progress};
+  main.FConsolePanel=panel;
+  const mismatch=await run('cancel_process',{operation_id:'mismatch',node_id:'other',process_id:'7.1'});
+  assert.equal(mismatch.status,'NOT_APPLIED',JSON.stringify(mismatch));
+  assert.deepEqual(calls,[]);
+  const result=await run('cancel_process',{node_id:'target',process_id:'7.1'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.process_status,4);
+  assert.deepEqual(result.output.nodes,[{node_id:'target',status:2}]);
+  assert.equal(sibling.data.Status,1);
+  assert.equal(progress.FShowCompletedProcesses,false);
+  assert.deepEqual(calls,[['cancel','7.1']]);
+  other.FRunning=true;
+  const groupResult=await run('cancel_process',{operation_id:'group',process_id:'7'});
+  assert.equal(groupResult.status,'SUCCEEDED',JSON.stringify(groupResult));
+  assert.deepEqual(groupResult.output.nodes,[{node_id:'other',status:2}]);
+  assert.deepEqual(calls,[['cancel','7.1'],['cancel','7']]);
+});
+
+test('SCN-43 reads the full server error without a filter change or opening a MessageBox',async()=>{
+  for (const checked of [false,true]){
+    const {run,addNode,calls,main}=fixture();
+    const node=addNode('js','javascript','JavaScript',3);
+    const message='Error: bad input',stack='at <main>\n'+'\u0000😀'.repeat(1200)+'\n at module';
+    const progress={FShowCompletedProcesses:checked};
+    main.FConsolePanel={Controller:{FProgressForm:progress}};
+    node.data.GetLastActivateExceptionInfo=async (ref,time)=>{
+      ref.$={ExceptionClass:'ScriptException',Message:message,StackTrace:stack,InnerExceptions:[]};
+      time.$=1;
+      return true;
+    };
+    let diagnostic='',next={};
+    for (let i=0;i<5;i++){
+      const receipt=await run('read_error',{operation_id:'error-'+i,node_id:'js',...next});
+      assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
+      assert.equal(receipt.effect_possible,false);
+      assert.equal(receipt.cleanup_complete,true);
+      assert.equal(receipt.output.exception_class,'ScriptException');
+      const reply=compactActionResult(receipt);
+      assert.ok(Buffer.byteLength(JSON.stringify({...actionReply(reply,{userProfile:true}),structuredContent:reply}))<46000);
+      diagnostic+=receipt.output.diagnostic;
+      if (receipt.output.next_error_offset===undefined) break;
+      next={error_offset:receipt.output.next_error_offset,error_ref:receipt.output.error_ref};
+    }
+    assert.equal(diagnostic,message+'\n'+stack);
+    assert.equal(progress.FShowCompletedProcesses,checked);
+    assert.deepEqual(calls,[]);
+  }
+});
+
+test('an uncertain reply is retained and cannot start another execution',async()=>{
+  const {run,runtime,addNode,calls}=fixture({loseReply:true});
+  addNode('js','javascript');
+  const args={operation_id:'original',node_id:'js'};
+  const original=await run('activate_node',args);
+  assert.equal(original.status,'AMBIGUOUS',JSON.stringify(original));
+  assert.deepEqual(await run('activate_node',args),original);
+  await assert.rejects(run('activate_node',{...args,operation_id:'another'}),/pending Dock operation/);
+  assert.deepEqual(calls,[['activate','js']]);
+  const inspection=await runtime.inspect({operationId:'original'});
+  assert.equal(inspection.output.state,'resolved');
+  assert.deepEqual(calls,[['activate','js']]);
+});
