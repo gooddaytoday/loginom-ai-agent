@@ -563,7 +563,10 @@ async function executeScenario(task,redactText) {
             };
             if (typeof process?.GetState!=='function' || typeof progress?.DoActionStop!=='function' || !bound()) continue;
             const state=await process.GetState();
-            if (String(state?.Number)===number && runningStatus(state.Status) && bound()) await progress.DoActionStop(row);
+            if (String(state?.Number)===number && runningStatus(state.Status) && bound()) {
+              try { await progress.DoActionStop(row); }
+              catch { /* Cleanup checks for idle even if this process finished before Stop. */ }
+            }
           }
         },
       });

@@ -8,6 +8,18 @@ export function createTextRedactor(known = new Set()) {
   const marker = '[redacted]';
   const sensitiveKey = /(?:^|[_-])(?:api[_-]?key|access[_-]?key|secret|password|passwd|token|cookie|authorization|private[_-]?key)(?:$|[_-])/i;
   const secretField = key => sensitiveKey.test(key.replace(/([a-z])([A-Z])/g, '$1_$2'));
+  // Match the REST validator's credential headers and the AWS signing fields.
+  const httpToken = /[!#$%&'*+.^_`|~\w-]/.source;
+  const headerName = `(?:proxy-)?authorization|(?:set-)?cookie|api[_-]?key|x-amz-(?:credential|signature)|` +
+    `(?:${httpToken}{0,127}-)?(?:api-?key|token|secret|password|auth)(?:-${httpToken}{0,127})?`;
+  const sensitiveHeader = new RegExp(`^(?:${headerName})$`, 'i');
+  const header = String.raw`(?<!${httpToken})(?:${headerName})[ \t]*:[ \t]*[^\r\n]+`;
+  // Treat URLs as units so a free-text replacement cannot split their query.
+  const url = /https?:\/\/[^\s<>"'`]+/i;
+  const labeledHeader = String.raw`(?:(?<!${httpToken})|(?<=[&']))(?:${headerName})["']?`;
+  const credential = String.raw`(?:${labeledHeader}|пароль|токен|секретный ключ|\b(?:[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)|passwd|access[_-]?token|refresh[_-]?token|client[_-]?secret)\b["']?)\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}&]+)`;
+  const binary = /data:(?:image|audio|video|application)\/[^\s"']+/i;
+  const diagnosticParts = new RegExp(`(${url.source})|(${header}|${credential})|${binary.source}`, 'gi');
   function text(raw) {
     let value = raw;
     for (const secret of [...known].sort((a, b) => b.length - a.length)) {
@@ -17,21 +29,15 @@ export function createTextRedactor(known = new Set()) {
     }
     value = value.replace(/-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z ]+ )?PRIVATE KEY-----/g, marker)
       .replace(/\b(?:sk-(?:or-v1-|proj-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_-]{12,})\b/g, marker)
-      .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9+/_=.-]+/gi, marker)
-      .replace(/\b(?:Cookie|Set-Cookie|Authorization|Api[_-]?Key)[ \t]*:[ \t]*[^\r\n]+/gi,
-        match => match.split(':', 1)[0] + ': ' + marker);
-    // Treat URLs as units so a free-text replacement cannot split their query.
-    const url=/https?:\/\/[^\s<>"'`]+/i;
-    const credential=/(?:пароль|токен|секретный ключ|\b(?:[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)|api[_-]?key|password|passwd|access[_-]?token|refresh[_-]?token|client[_-]?secret|cookie|authorization)\b["']?)\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}&]+)/i;
-    const binary=/data:(?:image|audio|video|application)\/[^\s"']+/i;
-    return value.replace(new RegExp(`(${url.source})|(${credential.source})|${binary.source}`,'gi'), (match,urlText,field)=>{
+      .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9+/_=.-]+/gi, marker);
+    return value.replace(diagnosticParts, (match,urlText,field)=>{
       if (field) return match.replace(/([:=])\s*[\s\S]*$/, '$1 ' + marker);
       if (!urlText) return '[binary omitted]';
       try {
         const url = new URL(urlText);
         if (url.username || url.password) { url.username = ''; url.password = ''; }
         for (const key of [...url.searchParams.keys()]) {
-          if (secretField(key) || /^(?:key|sig|signature|auth|credential)$/i.test(key)) url.searchParams.set(key, marker);
+          if (secretField(key) || sensitiveHeader.test(key) || /^(?:key|sig|signature|credential)$/i.test(key)) url.searchParams.set(key, marker);
         }
         if (url.hash && /token|password|secret|key|auth/i.test(url.hash)) url.hash = marker;
         return url.href;

@@ -345,30 +345,41 @@ for (const wait_ms of [0,undefined]) {
   });
 }
 
-for (const cancelAt of ['shutdown','in session','replaced process'])
+for (const cancelAt of ['shutdown','in session','replaced process','first Stop fails'])
 test('CLI shutdown handles a released scenario launch with cancellation '+cancelAt,async()=>{
-  const {run,addNode,calls,main,packageNode,tab,page}=fixture({poll:()=>5_000});
-  const node=addNode('calc','calcdata');
-  const data={id:'9.1',ModelNode:node.data,Status:1,CanCancelProcess:true};
+  const {run,addNode,calls,main,nativeWorkflow,packageNode,tab,page}=fixture({poll:()=>5_000});
+  const firstStopFails=cancelAt==='first Stop fails';
+  const nodes=[addNode('calc','calcdata')];
+  if (firstStopFails) nodes.push(addNode('calc2','calcdata'));
   let finishLaunch;
-  data.Process={
-    GetState:()=>({Number:data.id,Status:data.Status}),
-    Cancel:()=>{
-      calls.push(['cancel',data.id]);
-      data.Status=4;
-      node.FRunning=false;
-      finishLaunch();
-    },
-  };
-  installProcesses(main,[{data,isModel:true,childNodes:[]}]);
-  node.data.Activate=()=>{
-    calls.push(['activate','calc']);
-    node.FRunning=true;
+  const running=()=>nodes.some(node=>node.FRunning);
+  const rows=nodes.map((node,index)=>{
+    const data={id:'9.'+(index+1),ModelNode:node.data,Status:1,CanCancelProcess:true};
+    data.Process={
+      GetState:()=>({Number:data.id,Status:data.Status}),
+      Cancel:async()=>{
+        calls.push(['cancel',data.id]);
+        const alreadyCompleted=firstStopFails && index===0;
+        data.Status=alreadyCompleted?3:4;
+        node.FRunning=false;
+        if (!running()) finishLaunch();
+        if (alreadyCompleted) throw Error('Process already completed');
+      },
+    };
+    return {data,isModel:true,childNodes:[]};
+  });
+  const [{data}]=rows;
+  installProcesses(main,rows);
+  const activate=()=>{
+    calls.push(firstStopFails?['activate all']:['activate','calc']);
+    for (const node of nodes) node.FRunning=true;
     return new Promise(resolve=>{finishLaunch=resolve;});
   };
-  const started=await run('activate_node',{node_id:'calc',wait_ms:0});
+  nodes[0].data.Activate=nativeWorkflow.ActivateAll=activate;
+  const started=firstStopFails?await run('activate_all',{wait_ms:0}):await run('activate_node',{node_id:'calc',wait_ms:0});
   assert.equal(started.output.result,'running');
-  assert.equal(started.output.process_id,data.id);
+  if (firstStopFails) assert.deepEqual(started.output.nodes.filter(node=>node.running).map(node=>node.node_id),['calc','calc2']);
+  else assert.equal(started.output.process_id,data.id);
   if (cancelAt==='in session') {
     const stopped=await run('cancel_process',{process_id:data.id,node_id:'calc'});
     assert.equal(stopped.output.outcome,'canceled',JSON.stringify(stopped));
@@ -378,12 +389,12 @@ test('CLI shutdown handles a released scenario launch with cancellation '+cancel
 
   const map=main.FMapTree;
   packageNode.Package={};
-  packageNode.HasRunningNodes=map.HasRunningNodes=()=>node.FRunning;
+  packageNode.HasRunningNodes=map.HasRunningNodes=running;
   map.PackageNodes={get Count(){return tab.isConnected?1:0;},Items:()=>packageNode};
   map.FServerConnection.Session.IsPackageModified=async()=>false;
   map.ClosePackage=async target=>{
     assert.equal(target,packageNode);
-    assert.equal(node.FRunning,false,'native package close ran before the process stopped');
+    assert.equal(running(),false,'native package close ran before all processes stopped');
     calls.push(['close']);
     tab.isConnected=false;
     return true;
@@ -403,7 +414,7 @@ test('CLI shutdown handles a released scenario launch with cancellation '+cancel
   };
   const options={sessionId:'session',documentId:ids.document_id,account:map.FServerConnection.UserName,
     packagePath:null,loginomUrl:'https://studio.example/app/',loginomBuild:'7.4.2',tabTid:workflow_ref.tab_tid,
-    unsavedDraft:true,cliDiscard:'no_mutations',timeoutMs:cancelAt==='replaced process'?100:8000};
+    unsavedDraft:true,cliDiscard:'no_mutations',timeoutMs:cancelAt==='replaced process'?100:firstStopFails?1000:8000};
   const cleanupCode=makePackageCleanupCode(options);
   let cleanup;
   const shutdown=closeManagedResources({bridge:{close:async()=>{
@@ -418,8 +429,10 @@ test('CLI shutdown handles a released scenario launch with cancellation '+cancel
     assert.deepEqual(calls,[['activate','calc']]);
     return;
   }
-  await shutdown.catch(error=>assert.fail(JSON.stringify({message:error.message,cleanup})));
-  assert.deepEqual(calls,[['activate','calc'],['cancel','9.1'],['close'],['logout']]);
+  await shutdown.catch(error=>assert.fail(JSON.stringify({message:error.message,cleanup,calls})));
+  assert.equal(cleanup.status,'SUCCEEDED');
+  assert.deepEqual(calls,firstStopFails?[['activate all'],['cancel','9.1'],['cancel','9.2'],['close'],['logout']]:
+    [['activate','calc'],['cancel','9.1'],['close'],['logout']]);
 });
 
 test('SCN-43 cancels only the exact running node process and verifies native cancellation',async()=>{
@@ -498,14 +511,19 @@ test('SCN-43 reads the full server error without a filter change or opening a Me
 test('SCN-43 redacts server credentials before splitting the diagnostic into pages',async()=>{
   const {run,addNode}=fixture();
   const node=addNode('rest','restrequest','REST',3);
-  const querySecret='fake-query-value';
-  const url='https://fake-user:fake-password@example.test/path?keep=42&access_token='+querySecret+'&sig=fake-signature';
-  const bearer='fake-bearer-value',apiKey='fake-api-value with suffix',cookie='fake-cookie-value';
-  const prefix='x'.repeat(2600-url.indexOf(querySecret)-3);
+  const signature='fake-presigned-request-signature';
+  const url='https://fake-user:fake-password@example.test/path?keep=42&X-Amz-Signature='+signature+
+    '&X-Amz-Credential=fake-signing-credential%2Fscope&X-Amz-Security-Token=fake-session-token'+
+    '&X-Auth-Token=fake-query-token&access_token=fake-access-token&sig=fake-short-signature';
+  const headers=['Proxy-Authorization','Set-Cookie','X-Api-Key','Api-Key',
+    'X-Auth-Token','x-access-token','X-CSRF-Token','X-Amz-Signature','X-Amz-Credential','X-Amz-Security-Token',
+    'X-Auth-Service.Id','X-Recovery-Secret','X-Server-Password','Service-ApiKey-Id'];
+  const prefix='x'.repeat(2600-url.indexOf(signature)-3)+' ';
   node.data.GetLastActivateExceptionInfo=async ref=>{
     ref.$={ExceptionClass:'RestException',Message:prefix+url,
-      StackTrace:['at request','Authorization: Bearer '+bearer,'X-Api-Key: '+apiKey,
-        'Cookie: name='+cookie,'at scenario'].join('\n')};
+      StackTrace:['at request','Authorization: Bearer fake-bearer-value','Cookie: name=fake-cookie-value',
+        ...headers.map(name=>name+': fake-value with suffix'),
+        'status=500&X-Amz-Signature=fake-fragment-signature&keep=42','at scenario'].join('\n')};
     return true;
   };
 
@@ -517,8 +535,10 @@ test('SCN-43 redacts server credentials before splitting the diagnostic into pag
   assert.equal(second.status,'SUCCEEDED',JSON.stringify(second));
   assert.equal(second.output.next_error_offset,undefined);
   assert.equal(first.output.diagnostic+second.output.diagnostic,
-    prefix+'https://example.test/path?keep=42&access_token=%5Bredacted%5D&sig=%5Bredacted%5D\nat request\n'+
-    'Authorization: [redacted]\nX-Api-Key: [redacted]\nCookie: [redacted]\nat scenario');
+    prefix+'https://example.test/path?keep=42&X-Amz-Signature=%5Bredacted%5D&X-Amz-Credential=%5Bredacted%5D'+
+    '&X-Amz-Security-Token=%5Bredacted%5D&X-Auth-Token=%5Bredacted%5D&access_token=%5Bredacted%5D&sig=%5Bredacted%5D\n'+
+    ['at request','Authorization: [redacted]','Cookie: [redacted]',...headers.map(name=>name+': [redacted]'),
+      'status=500&X-Amz-Signature= [redacted]&keep=42','at scenario'].join('\n'));
 });
 
 for (const mode of ['activate_node','deactivate_node','cancel_process']) {
