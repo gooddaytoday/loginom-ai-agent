@@ -51,6 +51,11 @@ export const scenarioVariableReadOp={
    ||actual.variables.some((row,i)=>row.name.toLowerCase()!==plan.names[i]||!plan.ports.includes(row.source_port)))
    throw Error('Scenario variable receipt differs from the admitted read');
  },
+ redactForLog(outcome){
+  if(outcome.status!=='SUCCEEDED')return {...outcome,output:{}};
+  const {document_id,workflow_id,port,package_saved,variables}=outcome.output;
+  return {...outcome,output:{document_id,workflow_id,port,package_saved,variable_count:variables.length}};
+ },
  uncertainCode:'SCENARIO_VARIABLE_READ_UNCONFIRMED',
  inspectInstruction:'Inspect the original scenario variable read for confirmed cleanup.',
 };

@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdtemp,readFile,readdir,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
+import {Server} from '@modelcontextprotocol/sdk/server/index.js';
+import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
 import {chromium} from 'playwright-core';
+import {createArtifactStore} from '../lib/artifacts.mjs';
+import {createBridge} from '../lib/bridge.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 
@@ -8,6 +17,78 @@ const browserPath=process.env.LOGINOM_DOCK_TEST_BROWSER;
 const origin='http://scenario-variables.test';
 const prefix='MF;TF';
 const ref={workflow_id:'wf',tab_tid:'scenario',prefix,navigation_path:[{tid:prefix+';cnrNaviMode;b.s_scenario',label:'Сценарий'}]};
+
+test('port 3 returns the variable while diagnostics and the execution journal omit it',async t=>{
+ const directory=await mkdtemp(join(tmpdir(),'loginom-scenario-read-'));
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ const value='SYNTH_SECRET_VALUE_42';
+ const variable={name:'Example',source_port:3,cell:{type:'string',is_null:false,value,precision:'exact'}};
+ const outcome={status:'SUCCEEDED',action_key:'scenario.variable.read',action_revision:'1',operation_id:'read-3',
+  phase:'completed',effect_possible:false,cleanup_complete:true,trace:[],error:null,
+  output:{document_id:'doc',workflow_id:'wf',port:3,package_saved:false,variables:[variable]}};
+ const browser=new Server({name:'fixture-browser',version:'1'},{capabilities:{tools:{}}});
+ browser.setRequestHandler(ListToolsRequestSchema,()=>({tools:[{name:'browser_run_code_unsafe',inputSchema:{type:'object'}}]}));
+ let browserResult=outcome;
+ browser.setRequestHandler(CallToolRequestSchema,()=>browserResult
+  ?{content:[{type:'text',text:JSON.stringify(browserResult)}]}
+  :{isError:true,content:[{type:'text',text:'Fixture transport interrupted after completion'}]});
+ const [browserTransport,browserServerTransport]=InMemoryTransport.createLinkedPair();
+ await browser.connect(browserServerTransport);
+ const release=JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
+ const target={loginom_build:'7.4.2'};
+ const session={directory,artifactStore:await createArtifactStore({directory:join(directory,'input')}),
+  metadata:{client:'fixture',sessionId:'fixture-session',skillRevision:'fixture',
+  workspaceReady:true,targetIdentity:target,workflowRef:ref,workspacePreparation:{operation_id:'prepare',
+   state:{status:'READY',document_id:'doc',workflow_ref:ref,loginom_account:'test-user',target,package_ref:{read_only:true}},
+  }},async save(){}};
+ const bridge=await createBridge({stateDir:directory,loginomUrl:origin+'/',mode:'executor-replay',resultProfile:'user-v1',
+  bundledCatalog:true,actionManifestUri:release.actionManifestUri,actionManifestSha256:release.actionManifestSha256},
+  session,{browserTransport});
+ const agent=new Client({name:'fixture-agent',version:'1'});
+ try{
+  const [agentTransport,serverTransport]=InMemoryTransport.createLinkedPair();
+  await Promise.all([bridge.server.connect(serverTransport),agent.connect(agentTransport)]);
+  const read=operation_id=>agent.callTool({name:'dock_scenario_variable_read',arguments:{
+   operation_id,document_id:'doc',workflow_id:'wf',port:3,names:['example'],
+  }});
+  const result=await read(outcome.operation_id);
+  assert.deepEqual(result.structuredContent?.output.variables,[variable],JSON.stringify(result));
+  assert.deepEqual(JSON.parse(result.content[0].text).output.variables,[variable]);
+
+  const recovered={...outcome,operation_id:'read-recovered'};
+  browserResult=null;
+  const interrupted=await read(recovered.operation_id);
+  assert.equal(interrupted.structuredContent?.status,'AMBIGUOUS');
+  browserResult={...recovered,action_key:'operation.inspect',phase:'observed',output:{state:'completed',receipt:recovered}};
+  const inspected=await agent.callTool({name:'dock_operation_inspect',arguments:{operation_id:recovered.operation_id}});
+  const inspection=JSON.parse(inspected.content[0].text);
+  assert.equal(inspection.output?.state,'resolved',JSON.stringify(inspected));
+  assert.deepEqual(inspection.output.outcome.output.variables,[variable]);
+
+  const readEvents=async path=>(await readFile(path,'utf8')).trim().split('\n').map(line=>JSON.parse(line));
+  const [diagnosticDir]=await readdir(join(directory,'diagnostics'));
+  const diagnostics=await readEvents(join(directory,'diagnostics',diagnosticDir,'events.jsonl'));
+  const journal=await readEvents(join(directory,'execution-events.jsonl'));
+  const diagnostic=diagnostics.find(event=>event.event==='tool.full_result'&&event.tool_name==='dock_scenario_variable_read');
+  const inspectLog=diagnostics.find(event=>event.event==='tool.full_result'&&event.tool_name==='dock_operation_inspect');
+  const completed=journal.find(event=>event.phase==='studio_op_completed'&&event.operation_id===outcome.operation_id);
+  const recoveredLog=journal.find(event=>event.phase==='receipt_recovered'&&event.operation_id===recovered.operation_id);
+  assert.ok(diagnostic);
+  assert.ok(inspectLog);
+  assert.ok(completed);
+  assert.ok(recoveredLog);
+  const metadata={document_id:'doc',workflow_id:'wf',port:3,package_saved:false,variable_count:1};
+  assert.deepEqual(completed.outcome.output,metadata);
+  assert.deepEqual(diagnostic.result.output,metadata);
+  assert.deepEqual(recoveredLog.outcome.output,metadata);
+  assert.deepEqual(inspectLog.result.output.outcome.output,metadata);
+  assert.ok(!JSON.stringify({diagnostics,journal}).includes(value));
+ }finally{
+  await agent.close();
+  await bridge.close();
+  await browser.close();
+ }
+});
 
 test('addressed scenario reads preserve scope and exclude sensitive values from browser replies and journals',
  {skip:!browserPath&&'Set LOGINOM_DOCK_TEST_BROWSER to pinned Chromium',timeout:30000},async t=>{
