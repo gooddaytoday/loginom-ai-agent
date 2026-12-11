@@ -121,7 +121,19 @@ async function editScenario(page,task,inspectStudio,verifyOnly) {
     } else {
       const plan=await inspect('preflight');
       opened=true;
-      const placement=await inspect('placement');
+      try {
+        await page.locator('[data-tid='+JSON.stringify(task.palette)+']')
+          .scrollIntoViewIfNeeded({timeout:Math.max(1,Math.min(15_000,task.deadline-Date.now()-700))});
+      } catch {
+        throw Error('SCENARIO_PALETTE_ITEM_UNREACHABLE');
+      }
+      let previousPalette;
+      const placement=await wait(async()=>{
+        const next=await inspect('placement');
+        const stable=next && previousPalette?.x===next.palette.x && previousPalette.y===next.palette.y;
+        previousPalette=next?.palette;
+        return stable ? next : null;
+      });
       const {palette,point}=placement;
       const suppressAutolink=task.parameters.autolink!==true;
       phase='add_node';
@@ -171,7 +183,7 @@ async function editScenario(page,task,inspectStudio,verifyOnly) {
       });
     }
   } catch (error) {
-    failure=String(error?.message??'').match(/^SCENARIO_[A-Z_]+$/)?.[0]??'SCENARIO_INSERT_AUTOLINK_UNCONFIRMED';
+    failure=String(error?.message??'').match(/\bSCENARIO_[A-Z_]+\b/)?.[0]??'SCENARIO_INSERT_AUTOLINK_UNCONFIRMED';
   }
   let restored=!opened && !verifyOnly;
   if (opened || verifyOnly) {
@@ -357,7 +369,8 @@ async function inspectStudio({task,command,parameters}) {
   const table=(port,direction)=>port?.FType===direction && port.FSubType===1 && port.parent.FLocked!==true;
   const tablePort=(node,direction,i=0)=>node?.FPorts.flatMap(group=>group.FCollection)
     .filter(port=>table(port,direction))[i];
-  const position={x:Math.round(p.position.x/8)*8,y:Math.round(p.position.y/8)*8};
+  const grid=Number.isFinite(graph.gridSize) && graph.gridSize>0 ? graph.gridSize : 8;
+  const position={x:Math.round(p.position.x/grid)*grid,y:Math.round(p.position.y/grid)*grid};
   const checkAutolink=()=>{
     const sourceNode=nativeNodes.get(p.source_node_id);
     const initialScale=diagram.FInitialScale;
@@ -420,7 +433,8 @@ async function inspectStudio({task,command,parameters}) {
   const unchangedNodes=equal(original.nodeFacts,nodeFacts.filter(node=>priorIds.has(node.id)));
   const directPresent=direct?linkFacts.some(edge=>edge.source_node_id===direct.source_node_id && edge.target_node_id===direct.target_node_id):null;
   const added=newNodes.length===1 && newNodes[0].icon===task.icon
-    && newNodes[0].x===position.x && newNodes[0].y===position.y ? nativeNodes.get(newNodes[0].id) : null;
+    && Math.abs(newNodes[0].x-position.x)<0.1 && Math.abs(newNodes[0].y-position.y)<0.1
+      ? nativeNodes.get(newNodes[0].id) : null;
   const newInput=tablePort(added,0)?.FGuid, newOutput=tablePort(added,1)?.FGuid;
   const hasEdge=(from,to)=>newLinks.some(edge=>edge.source_port_guid===from && edge.target_port_guid===to);
   if (command==='state') {
@@ -468,11 +482,6 @@ async function inspectStudio({task,command,parameters}) {
     return {x:b.x+(position.x+view.translate.x)*view.scale-root.scrollLeft,
       y:b.y+(position.y+view.translate.y)*view.scale-root.scrollTop};
   };
-  const palette=()=> {
-    const rows=exact(task.palette);
-    require(rows.length===1 && reach(rows[0]),'SCENARIO_PALETTE_ITEM_UNREACHABLE');
-    return reach(rows[0]);
-  };
   if (['placement','check_drop_start','check_drop'].includes(command)) {
     require(unchangedNodes && !newNodes.length && !newLinks.length && !missing.length
       && (command==='check_drop' || idle()),'SCENARIO_GRAPH_CHANGED_BEFORE_DROP');
@@ -485,13 +494,21 @@ async function inspectStudio({task,command,parameters}) {
     }
     const destination=project();
     const selected=command==='check_drop'?parameters:destination;
-    require(inCanvas(selected) && root.contains(hit(selected)) && !cellAt(selected),'SCENARIO_DROP_NOT_FREE');
+    const top=hit(selected);
+    require(inCanvas(selected) && !cellAt(selected) && (root.contains(top)
+      || (command==='check_drop' && top?.closest('.x-dd-drag-proxy,.x-dd-drag-ghost,.bg-drag-proxy'))),
+    'SCENARIO_DROP_NOT_FREE');
     if (command==='check_drop') {
       require((model.FCreateDraggedNodeStarted || model.FDraggingOverGraph)
         && Math.abs(destination.x-selected.x)<1 && Math.abs(destination.y-selected.y)<1,'SCENARIO_PALETTE_DRAG_CHANGED');
       return true;
     }
-    const plan={point:destination,palette:palette()};
+    const rows=exact(task.palette);
+    require(rows.length===1,'SCENARIO_PALETTE_ITEM_UNREACHABLE');
+    const source=reach(rows[0]);
+    if (command==='placement' && !source) return null;
+    require(source,'SCENARIO_PALETTE_ITEM_UNREACHABLE');
+    const plan={point:destination,palette:source};
     if (command==='check_drop_start') {
       require(equal(plan.point,parameters.point) && equal(plan.palette,parameters.palette),'SCENARIO_PALETTE_POSITION_CHANGED');
       if (p.autolink) checkAutolink();

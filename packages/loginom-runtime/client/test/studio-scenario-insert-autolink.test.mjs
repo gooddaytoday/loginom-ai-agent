@@ -31,7 +31,8 @@ const insert={...base,mode:'insert',link_guid:'direct'};
 const paletteTid='MF;TF;ModelForm;colVendors_Компоненты>Трансформация>Калькулятор;TreeText';
 
 function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, failDownstream=false, lostReply=false,
-  autolinkSubtypes=[1], nearbySourceX, promptReadFailures=0}={}) {
+  autolinkSubtypes=[1], nearbySourceX, promptReadFailures=0, dragProxy=false, gridSize, snapOffset=0,
+  paletteOffscreen=false}={}) {
   let now=Date.now();
   const clock={now:()=>now};
   const gestures=[];
@@ -52,7 +53,10 @@ function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, fail
   root.scrollTop=0;
   const tab=element('tab',()=>rect(10,0,100,20));
   tab.classList={contains:cls=>cls==='x-tab-active'};
-  const palette=element(paletteTid,()=>rect(400,60,130,16));
+  let paletteY=paletteOffscreen?350:60;
+  const palette=element(paletteTid,()=>rect(400,paletteY,130,16));
+  const proxy=element(null,()=>rect(point.x-2,point.y-2,16,16));
+  proxy.closest=selector=>selector.split(',').includes('.x-dd-drag-proxy')?proxy:null;
   const toolbar=element('MF;TF;ModelForm;tlbModel',()=>rect(0,244,300,30));
   const remove=element('MF;TF;ModelForm;btnRemoveSelected',()=>rect(30,248,20,20),toolbar);
   const dialog=element('dialog',()=>rect(30,32,220,150));
@@ -69,7 +73,7 @@ function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, fail
     scaleAndTranslate(scale,x,y){this.scale=scale;this.translate={x,y};}};
   const handler={marker:{},reset(){this.first=null;this.previous=null;}};
   const delegation={FMouseDown:false};
-  const graph={container:root,view,connectionHandler:handler,getSelectionCells:()=>selection,
+  const graph={container:root,view,gridSize,connectionHandler:handler,getSelectionCells:()=>selection,
     getCellAt:(x,y)=>hitTest({x:x-root.scrollLeft,y:y-root.scrollTop})?.cell??null};
   const allNodes=[], allLinks=[];
   const addPort=(node,direction,subtype=1)=>{
@@ -156,7 +160,11 @@ function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, fail
     if (!query.startsWith('[data-tid=')) return popup?[dialog,form]:[];
     const tid=JSON.parse(query.slice(10,-1));
     return [tab,form,root,palette,remove,...(popup?[message,yes,no]:[])].filter(el=>el.tid===tid);
-  },elementFromPoint:(x,y)=>hitTest({x,y})};
+  },elementFromPoint(x,y){
+    if (x<0 || x>=600 || y<0 || y>=300) return null;
+    if (dragProxy && held===palette && contains(proxy.getBoundingClientRect(),{x,y})) return proxy;
+    return hitTest({x,y});
+  }};
   const receipt={phase:'verified', workflowId:'workflow',tab,request:JSON.stringify({session:'session'}),
     stepWorkflowNode:workflow,packageNode:{ReadOnly:false},stepSession:{account:'worker',connection,nativeSession:connection.Session}};
   const prep={id:'document',document,receipts:new Map([['open',receipt]])};
@@ -167,6 +175,15 @@ function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, fail
     bg:{app:{Version:'7.4.2',ModelForm,Application:{FInstance:{FMainForm:main}}}},
     __loginomDockPreparationV1:prep};
   const page={
+    locator(selector) {
+      assert.equal(selector,'[data-tid='+JSON.stringify(paletteTid)+']');
+      return {scrollIntoViewIfNeeded:async()=>{
+        if (paletteOffscreen) {
+          gestures.push('scroll palette row');
+          paletteY=76;
+        }
+      }};
+    },
     evaluate:async (fn,args)=>{
       if (args?.command==='restore' && restoreFailures>0) {
         restoreFailures--;
@@ -176,15 +193,23 @@ function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, fail
         promptReadFailures--;
         throw Error('confirmation read interrupted');
       }
-      return runInNewContext('('+fn+')',pageEnv)(structuredClone(args));
+      try {
+        return await runInNewContext('('+fn+')',pageEnv)(structuredClone(args));
+      } catch (error) {
+        throw Error('page.evaluate: Error: '+error.message+'\n    at private-page-script:42:1');
+      }
     },
-    waitForTimeout:async ms=>{now+=ms;},
+    waitForTimeout:async ms=>{
+      now+=ms;
+      if (paletteY===76) paletteY=60;
+    },
     keyboard:{
       down:async key=>{assert.equal(key,'Alt');alt=true;gestures.push('Alt down');},
       up:async key=>{assert.equal(key,'Alt');alt=false;gestures.push('Alt up');},
     },
     mouse:{
       move:async (x,y)=>{
+        if (paletteY===76 && contains(palette.getBoundingClientRect(),{x,y})) paletteY=60;
         Object.assign(point,{x,y});
         pointerCell=hitTest(point)?.cell;
         if (held===palette) model.FDraggingOverGraph=contains(root.getBoundingClientRect(),point);
@@ -209,8 +234,9 @@ function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, fail
       up:async ()=>{
         if (held===palette && model.FDraggingOverGraph) {
           gestures.push(alt?'drop with Alt':'drop with autolinking');
-          const x=Math.round(((point.x+root.scrollLeft)/view.scale-view.translate.x)/8)*8;
-          const y=Math.round(((point.y+root.scrollTop)/view.scale-view.translate.y)/8)*8;
+          const step=gridSize??8;
+          const x=Math.round(((point.x+root.scrollLeft)/view.scale-view.translate.x)/step)*step+snapOffset;
+          const y=Math.round(((point.y+root.scrollTop)/view.scale-view.translate.y)/step)*step+snapOffset;
           const created=addNode('new','calcdata',x,y,alt);
           if (!alt) for (const subtype of autolinkSubtypes) {
             const input=addPort(created,0,subtype);
@@ -279,6 +305,43 @@ for (const autolink of [true,false]) test('SCN-27 verifies '+(autolink?'one nati
   assert.equal(result.output.package_saved,false);
   assert.deepEqual(f.links(),autolink?[['sorting','new']]:[]);
   assert.deepEqual(f.gestures,autolink?['drop with autolinking']:['Alt down','drop with Alt','Alt up']);
+});
+
+test('SCN-27 drops on the canvas beneath the native palette drag proxy',async ()=>{
+  const f=studio({direct:false,dragProxy:true});
+  const result=await f.runtime.runStudioOp(op,{...base,mode:'add',autolink:false});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.node_ids,['new']);
+  assert.deepEqual(result.output.new_links,[]);
+  assert.deepEqual(f.gestures,['Alt down','drop with Alt','Alt up']);
+  assert.deepEqual(f.viewport(),[1,0,0,16,0]);
+});
+
+test('SCN-27 preserves the refusal code and phase from a wrapped Playwright error',async ()=>{
+  const f=studio({direct:false});
+  const result=await f.runtime.runStudioOp(op,{...base,mode:'add',autolink:false,position:{x:96,y:96}});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.phase,'preflight');
+  assert.equal(result.error.code,'SCENARIO_POSITION_OCCUPIED');
+  assert.doesNotMatch(JSON.stringify(result),/private-page-script/);
+  assert.deepEqual(f.gestures,[]);
+});
+
+for (const gridSize of [undefined,16]) test(`SCN-27 verifies (200, 100) on the ${gridSize??8}px grid`,async ()=>{
+  const f=studio({direct:false,gridSize,snapOffset:gridSize===undefined?0.0625:0});
+  const result=await f.runtime.runStudioOp(op,{...base,mode:'add',autolink:false,position:{x:200,y:100}});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.node_ids,['new']);
+  assert.equal(result.output.requested_state_verified,true);
+});
+
+test('SCN-27 scrolls a clipped palette row into view and waits for it to settle before dragging',async ()=>{
+  const f=studio({direct:false,paletteOffscreen:true});
+  const result=await f.runtime.runStudioOp(op,{...base,mode:'add',autolink:false});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.node_ids,['new']);
+  assert.deepEqual(f.gestures,['scroll palette row','Alt down','drop with Alt','Alt up']);
+  assert.deepEqual(f.viewport(),[1,0,0,16,0]);
 });
 
 for (const [offset,status] of [
