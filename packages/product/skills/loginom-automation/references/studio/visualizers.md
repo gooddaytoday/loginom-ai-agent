@@ -10,7 +10,7 @@ Choose `kind: "table"`, `"statistics"` or `"quality"`. Dock uses a single
 matching card on the requested port, or adds one if the port has none of that
 kind. With multiple matching cards, use the exact `view_guid` of the intended
 card. The receipt returns the port GUID, card GUID and whether a card was added.
-The successful operation leaves that visualizer open.
+A verified preview leaves that visualizer open.
 
 - **Table:** Returns up to six columns and eight rows from the Table's current
   page, with row and column counts and the page's starting row offset. Cell text
@@ -28,6 +28,11 @@ The successful operation leaves that visualizer open.
 - **Data Quality:** Clicks «Рассчитать статистики» in QualityView and waits for
   its summary. The receipt includes column count, row count, filled fields,
   complete records, usable columns and RPV in the format shown by Studio.
+  If the summary is unavailable and Dock verifies the return to the scenario,
+  it reports `VISUALIZER_QUALITY_UNAVAILABLE`. For a newly added card, the
+  `card_created` phase confirms creation and `output.quality_error` reports
+  the calculation failure. Use the same card with a new `operation_id` to
+  retry the calculation.
 
 Use an already active node and output. Dock stops if the node is running or
 the node or output is inactive. Studio hides variable outputs in visualizers.
