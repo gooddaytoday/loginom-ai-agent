@@ -159,11 +159,14 @@ async function openShareTarget(page,task) {
     };
     const pathOf=pkg=>typeof pkg?.PackageFileName==='string' && pkg.PackageFileName
       ? '/'+pkg.PackageFileName.replaceAll('\\','/').replace(/^\/+/, '') : null;
-    const inventory=()=>{
+    const packageNodes=()=>{
       const nodes=map.PackageNodes;
       if(!Number.isSafeInteger(nodes?.Count) || nodes.Count<0 || typeof nodes.Items!=='function')
         throw Error('SHARE_PACKAGE_UNVERIFIED');
-      const matches=Array.from({length:nodes.Count},(_,i)=>nodes.Items(i))
+      return Array.from({length:nodes.Count},(_,i)=>nodes.Items(i));
+    };
+    const inventory=(nodes=packageNodes())=>{
+      const matches=nodes
         .filter(pkg=>pkg instanceof app.PackageTreeNode && pathOf(pkg)===task.package_path);
       if(matches.length>1)throw Error('SHARE_PACKAGE_UNVERIFIED');
       return matches[0];
@@ -213,10 +216,16 @@ async function openShareTarget(page,task) {
       }
       if(attempt || typeof main.DoOpenPackageFile!=='function' || typeof main.ShowNode!=='function')
         throw Error('SHARE_WORKSPACE_CHANGED');
-      const current=active();
+      const workspace=main.Items.Workspace;
+      const currentTab=workspace.getActiveTab();
+      const current=currentTab?.Controller;
       const currentNode=current?.Node?.data?.node;
-      let pkg=inventory();
-      if(!pkg){
+      const currentIsActive=()=>main.Items.Workspace===workspace && workspace.getActiveTab()===currentTab
+        && currentTab?.Controller===current && current?.Node?.data?.node===currentNode;
+      const packagesBefore=packageNodes();
+      let pkg=inventory(packagesBefore);
+      const openedByUs=!pkg;
+      if(openedByUs){
         effect=true;
         const opened=await bounded(()=>main.DoOpenPackageFile(task.package_path));
         guard();
@@ -248,8 +257,41 @@ async function openShareTarget(page,task) {
         target=matches[0].child;
       }
       assertUnblocked();
-      if(inventory()!==pkg || active()!==current || current?.Node?.data?.node!==currentNode)throw Error('SHARE_WORKSPACE_CHANGED');
-      if(targetMissing)return {effect,targetMissing};
+      if(inventory()!==pkg || !currentIsActive())throw Error('SHARE_WORKSPACE_CHANGED');
+      if(targetMissing){
+        if(openedByUs){
+          const nativePackage=pkg.Package;
+          const canClose=()=>nativePackage && !packagesBefore.includes(pkg) && pkg.Package===nativePackage
+            && inventory()===pkg && currentIsActive()
+            && pkg.HasRunningNodes?.()===false && map.HasRunningNodes?.()===false;
+          if(!canClose() || typeof map.ClosePackage!=='function'
+            || await bounded(()=>conn.Session.IsPackageModified(nativePackage))!==false)
+            throw Error('SHARE_CLOSE_UNCONFIRMED');
+          guard();
+          assertUnblocked();
+          if(!canClose())throw Error('SHARE_CLOSE_UNCONFIRMED');
+          // Keep the native BeforeClose hook and its dirty/lock checks enabled.
+          const closed=await bounded(()=>map.ClosePackage(pkg,false,true));
+          guard();
+          assertUnblocked();
+          const inventoryRestored=()=>{
+            const remaining=packageNodes();
+            return !inventory(remaining) && remaining.length===packagesBefore.length
+              && packagesBefore.every(node=>remaining.includes(node));
+          };
+          if(closed!==true || !inventoryRestored())throw Error('SHARE_CLOSE_UNCONFIRMED');
+          if(!currentIsActive()){
+            if(main.Items.Workspace!==workspace || !currentTab || !workspace.items?.contains?.(currentTab)
+              || currentTab.Controller!==current || current?.Node?.data?.node!==currentNode)
+              throw Error('SHARE_CLOSE_UNCONFIRMED');
+            workspace.setActiveTab(currentTab);
+            guard();
+            assertUnblocked();
+            if(!currentIsActive() || !inventoryRestored())throw Error('SHARE_CLOSE_UNCONFIRMED');
+          }
+        }
+        return {targetMissing};
+      }
       const record={source,path:task.target_path,phase:'effect_possible',targetNode:target.data.node,packageNode:pkg,
         boundPackagePath:task.package_path,stepSession:owner,request:JSON.stringify({session:task.sessionId})};
       prep.receipts.set(task.operationId,record);
@@ -262,9 +304,9 @@ async function openShareTarget(page,task) {
     }
   },task);
   if(result.output)return receipt('SUCCEEDED',result.output,null,result.effect);
-  if(result.targetMissing)return receipt(result.effect?'FAILED':'NOT_APPLIED',{}, {
+  if(result.targetMissing)return receipt('NOT_APPLIED',{}, {
     code:'SHARE_TARGET_NOT_FOUND',message:'The requested target does not exist in the opened package.',
-  },result.effect);
+  });
   return receipt(result.effect?'AMBIGUOUS':'NOT_APPLIED',{}, {code:result.code,
     message:result.effect?'Inspect the original Share URL operation before further navigation.'
       : 'The requested target could not be verified in the prepared Studio session.'},result.effect);

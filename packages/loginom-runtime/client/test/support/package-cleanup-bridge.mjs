@@ -56,7 +56,10 @@ class ExternalClient {
       target,loginom_account:'test-2',document_id:'own-doc',created_draft:!this.f.scenario.startsWith('opened-'),ownership_verified:!this.f.scenario.startsWith('opened-'),effect_possible:true,workflow_ref:{tab_tid:'own-tab',prefix:'own',workflow_id:'own-workflow',navigation_path:[]},package_ref:this.f.scenario.startsWith('opened-')?{path,persisted:true}:{path:null,...(this.f.finishPreparation?{persisted:false}:{})}};
       value.session_id='own-session';
       if(this.f.scenario==='opened-read-only')value.package_ref.read_only=true;
-      if(this.f.share)value.package_ref={path:this.f.path,persisted:true,read_only:false};
+      if(this.f.draftShare){
+        await this.f.page.evaluate(()=>createDraft());
+        value.package_ref={path:null,persisted:false};
+      }else if(this.f.share)value.package_ref={path:this.f.path,persisted:true,read_only:false};
       if(this.f.scenario.includes('edited'))value.workflow_ref.navigation_path=[{tid:'own-scenario',label:'Scenario'}];
       if(['draft-navigated','draft-nav-refused','draft-nav-exit'].some(p=>this.f.scenario.startsWith(p)))value.package_ref={path:null,persisted:false};
       if(this.f.native)value={status:'NOT_READY',reason:'PACKAGE_OPEN_REJECTED',phase:'exact_workflow_ready',
@@ -219,10 +222,12 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
   ['slow18',18000],['slow22',22000],['disconnect',9000],['session',9000],
   ['account',9000],['mask',9000],['expired',32000],
   ['share-clean:Unit2',0],['share-clean:reports',0],['share-dirty:Unit2',0],['share-dirty:reports',0],
+  ['share-missing:Unit999/workflow',0],
 ])test('Chromium managed cleanup: '+fault,{timeout:45000},async t=>{
   const [,share]=fault.split(':');
   const dirty=fault.startsWith('share-dirty');
-  const packagePath=share?'/test-2/result.lgp':path;
+  const draftShare=fault.startsWith('share-missing');
+  const packagePath=draftShare?'/test-2/team/result.lgp':share?'/test-2/result.lgp':path;
   const directory=await mkdtemp(join(tmpdir(),'cleanup-chromium-'));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
   let timer;
@@ -241,19 +246,36 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
       <script>
         const fault=${JSON.stringify(fault)},at=tid=>document.querySelector('[data-tid="'+tid+'"]');
         window.gestures={close:0,avatar:0,logout:0};
+        window.shareCalls={opened:[],closed:[],save:0,saveAs:0};
         let tab=at('own-tab');
         class PackageTreeNode {}
-        const node=Object.assign(new PackageTreeNode(),{PackageFileName:${JSON.stringify(packagePath)},ReadOnly:false,Package:{},HasRunningNodes:()=>false});
-        const map={PackageNodes:{Count:1,Items:()=>node},HasRunningNodes:()=>false,
+        const makeNode=PackageFileName=>Object.assign(new PackageTreeNode(),{PackageFileName,ReadOnly:false,Package:{},HasRunningNodes:()=>false});
+        const draftShare=${draftShare},node=makeNode(draftShare?null:${JSON.stringify(packagePath)});
+        const packages=draftShare?[]:[node];
+        const map={PackageNodes:{get Count(){return packages.length;},Items:i=>packages[i]},HasRunningNodes:()=>false,
           FServerConnection:{UserName:'test-2',Connected:true,Session:{IsPackageModified:async()=>window.modified===true}},
-          ClosePackage:async()=>{gestures.close++;map.PackageNodes.Count=0;tab.remove();return true;}};
+          async ClosePackage(target,suppressEvents,processAfterCall){
+            if(!packages.includes(target)||suppressEvents!==false||processAfterCall!==true)return false;
+            gestures.close++;
+            shareCalls.closed.push(target.PackageFileName);
+            packages.splice(packages.indexOf(target),1);
+            if(target===node)tab.remove();
+            return true;
+          }};
         const activeTab={Controller:{}};
-        const children=['Unit2','reports'].map(name=>({data:{node:{ParentNode:node,GetNodeName:()=>name}}}));
-        const main={FMapTree:map,FMapStore:{GetNodeByRef:()=>({data:{node},isExpanded:()=>true,childNodes:children})},
+        const record=pkg=>({data:{node:pkg},isExpanded:()=>true,
+          childNodes:['Unit2','reports'].map(name=>({data:{node:{ParentNode:pkg,GetNodeName:()=>name}}}))});
+        const main={FMapTree:map,FMapStore:{GetNodeByRef:record},
           Items:{Workspace:{getActiveTab:()=>activeTab}},
-          DoOpenPackageFile(){throw Error('The saved package is already open');},
-          DoSavePackage(){throw Error('Unexpected Save');},
-          DoSavePackageAs(){throw Error('Unexpected Save As');},
+          DoOpenPackageFile(path){
+            if(!draftShare||path!==${JSON.stringify(packagePath)})throw Error('Unexpected Open');
+            shareCalls.opened.push(path);
+            const pkg=makeNode(path);
+            packages.push(pkg);
+            return {Node:record(pkg),Tab:null};
+          },
+          DoSavePackage(){shareCalls.save++;throw Error('Unexpected Save');},
+          DoSavePackageAs(){shareCalls.saveAs++;throw Error('Unexpected Save As');},
           ShowNode(record){
             activeTab.Controller.Node=record;
             const next=document.createElement('button');
@@ -263,9 +285,17 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
           }};
         window.bg={app:{Version:'7.4.2',PackageTreeNode,Application:{FInstance:{FMainForm:main}}}};
         const connection=map.FServerConnection;
-        window.__loginomDockPreparationV1={document,id:'own-doc',receipts:new Map([
-          ['prepare',{phase:'verified',workflowId:'own-workflow',request:JSON.stringify({session:'own-session'}),
-            packageNode:node,tab,stepSession:{connection,nativeSession:connection.Session,account:connection.UserName}}]])};
+        window.__loginomDockPreparationV1={document,id:'own-doc',receipts:new Map()};
+        const prepare=(intent,packageInventoryBefore)=>__loginomDockPreparationV1.receipts.set('prepare',{
+          phase:'verified',workflowId:'own-workflow',request:JSON.stringify({session:'own-session',intent}),
+          packageNode:node,tab,packageInventoryBefore,stepSession:{connection,nativeSession:connection.Session,account:connection.UserName}});
+        if(!draftShare)prepare('open_package',1);
+        window.createDraft=()=>{
+          const before=packages.length;
+          packages.push(node);
+          activeTab.Controller.Node=record(node);
+          prepare('new_draft',before);
+        };
         at('MF;cntMain;tlbMainToolbar;btnAvatar').onclick=()=>{
           gestures.avatar++;
           const xhr=new XMLHttpRequest();xhr.open('GET','/menu',false);xhr.send();
@@ -296,7 +326,7 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
     await rm(directory,{recursive:true,force:true});
   });
   const page=await browser.newPage();await page.goto(url);
-  const f=current={scenario:'opened-clean',events:[],saves:0,path:packagePath,catalog,page,share,receipts:new Map()};
+  const f=current={scenario:draftShare?'draft-clean':'opened-clean',events:[],saves:0,path:packagePath,catalog,page,share,draftShare,receipts:new Map()};
   const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
     metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
     artifactStore:{list:()=>[],async releaseUploads(){}}};
@@ -305,8 +335,28 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
     stateDir:directory,loginomUrl:url,replayBootstrap:false,replayLoginUser:null,closeSavedPackageOnShutdown:true},session);
   client=new AgentClient({name:'chromium-cleanup',version:'1'});
   const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
-  const prepared=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',package_path:packagePath}});
+  const prepared=await client.callTool({name:'dock_prepare',arguments:draftShare
+    ?{intent:'new_draft'}:{intent:'open_package',package_path:packagePath}});
   assert.notEqual(prepared.isError,true,JSON.stringify(prepared));
+  if(draftShare){
+    assert.equal(session.metadata.workspacePreparation.state.created_draft,true);
+    const refused=await client.callTool({name:'dock_package_open_url',arguments:{operation_id:'follow-share',
+      url:url+'#packages'+packagePath+'/'+share}});
+    assert.equal(refused.structuredContent?.error?.code,'SHARE_TARGET_NOT_FOUND',JSON.stringify(refused));
+    const error=await closeManagedResources({bridge,session,client},[]).then(()=>null,error=>error);
+    const cleanup=JSON.parse(await readFile(join(directory,'saved-package-cleanup.json'),'utf8'));
+    assert.equal(cleanup.reason,null,JSON.stringify({shutdown_error:error?.message,cleanup}));
+    assert.ifError(error);
+    assert.equal(refused.structuredContent.status,'NOT_APPLIED');
+    assert.equal(refused.structuredContent.cleanup_complete,true);
+    assert.equal(cleanup.status,'SUCCEEDED');
+    assert.equal(cleanup.policy,'unsaved_draft');
+    assert.equal(cleanup.package_closed,true);
+    assert.equal(cleanup.logged_out,true);
+    assert.deepEqual(await page.evaluate(()=>shareCalls),{opened:[packagePath],closed:[packagePath,null],save:0,saveAs:0});
+    assert.equal(f.saves,0);
+    return;
+  }
   if(share){
     if(dirty){
       const saved=await client.callTool({name:'dock_action_run',arguments:{operation_id:'own-save',
