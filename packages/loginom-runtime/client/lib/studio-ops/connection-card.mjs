@@ -19,8 +19,9 @@ const limits = {cards:200,nodes:200,links:400};
 // SQLite values are plain IDs or Studio storage paths, never connection URIs.
 function sqliteValue(value, mode) {
   if (typeof value!=='string' || value.length>512 || value.trim()!==value || !value) return false;
+  if ((mode??(value.startsWith('/')?'file':'memory'))==='memory') return /^[A-Za-z0-9/_.]+$/.test(value);
   const segment = part => /^[\p{L}\p{N}_. -]+$/u.test(part) && part!=='.' && part!=='..' && part.trim()===part;
-  return mode==='file' ? value.startsWith('/') && value.slice(1).split('/').every(segment) : segment(value);
+  return value.startsWith('/') && value.slice(1).split('/').every(segment);
 }
 
 function connectionGuid(value) {
@@ -43,7 +44,7 @@ export const connectionCardOp = {
     output_schema:shape({
       document_id:id, workflow_id:id, action:{enum:actions}, connection_id:guid,
       provider:{enum:['sqlite','rest','xsd','other']}, active:{type:'boolean'}, database,
-      node_id:id, port:{const:'Output_Connection-0'},
+      node_id:id, node_label:{const:'REST connection reference'}, port:{const:'Output_Connection-0'},
     },['document_id','workflow_id','action','connection_id','provider']),
   },
   enabled:({userProfile})=>userProfile,
@@ -88,7 +89,7 @@ export const connectionCardOp = {
       || (p.database!==undefined && (o.provider!=='sqlite' || o.database!==p.database))
       || (p.active!==undefined && o.active!==p.active)
       || (p.action==='add_reference' && (!o.node_id || o.port!=='Output_Connection-0'))
-      || (o.database!==undefined && (o.provider!=='sqlite' || !sqliteValue(o.database,o.database.startsWith('/')?'file':'memory'))))
+      || (o.database!==undefined && (o.provider!=='sqlite' || !sqliteValue(o.database,p.mode??(p.action==='update'?'memory':undefined)))))
       throw Error('The connection receipt differs from the admitted request');
   },
   uncertainCode:'CONNECTION_CARD_UNCONFIRMED',
@@ -97,10 +98,13 @@ export const connectionCardOp = {
 
 async function operateConnection(page, task, surface, guid, safeDatabase, limits) {
   const {document_id,workflow_id,action,label,mode,database,active}=task.parameters;
-  let effect=false, leftScenario=false, cleanWizard=false, target;
-  const inspect=(phase,args={})=>page.evaluate(
-    `(${surface.toString()})({task:${JSON.stringify(task)},phase:${JSON.stringify(phase)},args:${JSON.stringify(args)},guid:${guid.toString()},safeDatabase:${safeDatabase.toString()},limits:${JSON.stringify(limits)}})`,
-  );
+  let effect=false, leftScenario=false, cleanWizard=false, target, connectionsOpening, connectionsOpened=false;
+  const surfaceCode=(phase,args,opening='null')=>
+    `(${surface.toString()})({task:${JSON.stringify(task)},phase:${JSON.stringify(phase)},args:${JSON.stringify(args)},guid:${guid.toString()},safeDatabase:${safeDatabase.toString()},limits:${JSON.stringify(limits)},opening:${opening}})`;
+  const readConnectionsError=Function('opening', 'return '+surfaceCode('connectionsError',{},'opening'));
+  const inspect=(phase,args={})=>phase==='connectionsError'
+    ? connectionsOpening.evaluate(readConnectionsError)
+    : page.evaluate(surfaceCode(phase,args));
   const remaining=()=>{
     const ms=task.deadline-Date.now();
     if (ms<=0) throw Error('deadline');
@@ -126,6 +130,8 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
     const locator=page.locator(selector);
     await locator[method]({...options,trial:true,timeout:remaining()});
     if (await inspect(phase,args)!==selector) throw Error('control changed');
+    if (phase==='moduleTile' && args.entry==='connections')
+      connectionsOpening=await page.evaluateHandle(surfaceCode('connectionsOpening',{selector}));
     if (mutation) effect=true;
     await locator[method]({...options,timeout:remaining()});
   };
@@ -139,6 +145,11 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
   };
   const restore=async()=>{
     let where=await location();
+    if (!where && connectionsOpening && !connectionsOpened && await inspect('connectionsError')) {
+      await gesture('connectionsError');
+      await wait(async()=>await location()==='module');
+      where='module';
+    }
     if (where==='wizard' && cleanWizard && target) {
       await gesture('wizardControl',{target,field:'btnClose'});
       await wait(async()=>await location()==='list');
@@ -166,7 +177,12 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
     leftScenario=true;
     await openModule();
     await gesture('moduleTile',{entry:'connections'},{method:'dblclick'});
-    const before=await wait(readList);
+    const before=await wait(async()=>{
+      const rows=await readList();
+      if (!rows && await inspect('connectionsError')) throw Error('Connections navigation failed');
+      return rows;
+    });
+    connectionsOpened=true;
     const matches=before.filter(row=>row.match);
     if (matches.length>1 || (action==='create' && matches.length))
       error=fail('CONNECTION_LABEL_AMBIGUOUS','The label is already used or ambiguous in this module. Select an existing card by connection_id or choose an unused label.');
@@ -223,7 +239,7 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
           await gesture('wizardControl',{target,field:'btnDone'},{mutation:true});
           const expectedIds=action==='create'?[...before,target]:before;
           target=await wait(async()=>{
-            const rows=await readList();
+            const rows=await readList({verifiedDatabaseMode:{id:target.connection_id,mode:memory?'memory':'file'}});
             const saved=rows?.find(row=>row.connection_id===target.connection_id);
             if (!saved || saved.database!==database || (action==='create' && !saved.match)) return null;
             if (otherIds(rows)!==otherIds(expectedIds)) throw Error('connection inventory changed');
@@ -275,7 +291,7 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
           return placed?.node_id ? placed : null;
         });
       }
-      output={...output,...node};
+      output={...output,...node,...(provider==='rest'?{node_label:'REST connection reference'}:{})};
     } else {
       if (target.active!==undefined) output.active=target.active;
       if (target.database!==undefined) output.database=target.database;
@@ -290,6 +306,8 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
       ? fail('CONNECTION_CARD_UNCONFIRMED','The connection change requires inspection before any retry.')
       : fail('CONNECTION_CARD_PREFLIGHT','The original module, complete inventory or required Studio control could not be verified.');
     return receipt(effect||leftScenario?'AMBIGUOUS':'NOT_APPLIED');
+  } finally {
+    try { await connectionsOpening?.dispose(); } catch {}
   }
   function receipt(status) {
     return {
@@ -301,7 +319,7 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
   }
 }
 
-async function connectionSurface({task,phase,args,guid,safeDatabase,limits}) {
+async function connectionSurface({task,phase,args,guid,safeDatabase,limits,opening}) {
   const {workflow,parameters}=task;
   const prep=globalThis.__loginomDockPreparationV1, app=globalThis.bg?.app;
   const receipt=prep?.receipts?.get(task.sourceOperation), owner=receipt?.stepSession;
@@ -351,10 +369,31 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits}) {
     : current===module && view?.constructor?.name==='ListViewForm' ? 'module'
     : current===connections && ['ConnectionsViewWizard','ListViewForm'].includes(view?.constructor?.name) ? 'list'
     : isWizard ? 'wizard' : null;
-  if (all('.x-window,[role="dialog"],[role="alertdialog"],.x-mask-msg,.bg-mask-message').some(visible)) return null;
+  const root=view?.FView?.el?.dom;
+  const windows=all('.x-window,[role="dialog"],[role="alertdialog"]').filter(visible);
+  const errorBox=()=>globalThis.bg.ext?.errormessage?.ErrorMsg?.FInstance?.FMessageBox;
+  if (phase==='connectionsError') {
+    const [dialog]=windows, box=errorBox(), message=box?.msg?.el?.dom, button=box?.msgButtons?.ok, ok=button?.el?.dom;
+    const tid=/^(msgbox(?:-\d+)?);tlb;ok$/.exec(ok?.getAttribute('data-tid')??'')?.[1];
+    const title=tid && exact(tid+';p.h;p.t');
+    const expected='При переходе на "'+workflow.navigation_path.at(-2)?.label+'.Подключения" возникла ошибка.';
+    return opening && where==='module' && controller===opening.controller && view===opening.view
+      && root===opening.root && root?.isConnected && opening.tile.isConnected && root.contains(opening.tile)
+      && windows.length===1 && box?.el?.dom===dialog && native(dialog)===box && box.cfg && box.cfg!==opening.previousError
+      && title && dialog.contains(title) && title.textContent.trim()==='Loginom '+task.build
+      && message && dialog.contains(message) && message.innerText.trim()===expected
+      && ok && dialog.contains(ok) && native(ok)===button && button.disabled===false && ok.textContent.trim()==='OK'
+      ? selector(ok) : null;
+  }
+  if (windows.length || all('.x-mask-msg,.bg-mask-message').some(visible)) return null;
   if (phase==='location') return where;
   if (!where) return null;
-  const root=view.FView?.el?.dom;
+  if (phase==='connectionsOpening') {
+    const tile=document.querySelector(args.selector);
+    if (where!=='module' || !visible(root) || !visible(tile) || !root.contains(tile)
+      || tile.textContent.trim()!=='Подключения') throw Error('Connections entry changed');
+    return {controller,view,root,tile,previousError:errorBox()?.cfg};
+  }
   const rowOf=(element,container)=>{
     if (!container?.contains(element)) return null;
     for (let e=element;e&&container.contains(e);e=e.parentElement) {
@@ -412,6 +451,7 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits}) {
         : row.ConnectionStatus===(statuses?.Untested??0)?'untested'
         : typeof statuses?.Error==='number' && row.ConnectionStatus===statuses.Error?'error':null;
       const database=provider==='sqlite'?row.ConnectionPath:undefined;
+      const mode=args.verifiedDatabaseMode?.id===connection_id?args.verifiedDatabaseMode.mode:undefined;
       const match=parameters.connection_id?connection_id===guid(parameters.connection_id):row.Title===parameters.label;
       let iconMatches;
       if (args.checkIcon===connection_id && (status==='on' || status==='off')) {
@@ -421,7 +461,7 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits}) {
       }
       rows.push({connection_id,provider,status,match,iconMatches,
         ...(status?{active:status==='on'}:{}),
-        ...(safeDatabase(database,database?.startsWith?.('/')?'file':'memory')?{database}:{})});
+        ...(safeDatabase(database,mode)?{database}:{})});
     }
     requireOwnership();
     const latest=store.getRange();
