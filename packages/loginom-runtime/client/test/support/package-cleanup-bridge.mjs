@@ -230,7 +230,7 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
   ['share-clean:Unit2',0],['share-clean:reports',0],['share-dirty:Unit2',0],['share-dirty:reports',0],
   ['share-missing:Unit999/workflow',0],
   ['share-draft:absolute',0],['share-draft:personal',0],['ctrl-enter',0],['ctrl-enter-draft',0],
-  ['ctrl-enter-draft-reprepare',0],
+  ['ctrl-enter-draft-reprepare',0],['ctrl-enter-draft-reprepare-replay',0],
 ])test('Chromium managed cleanup: '+fault,{timeout:45000},async t=>{
   const [,share]=fault.split(':');
   const dirty=fault.startsWith('share-dirty');
@@ -469,7 +469,7 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
       assert.notEqual(replayed.isError,true,JSON.stringify(replayed));
       assert.equal(session.metadata.workspacePreparation.state.workflow_ref.workflow_id,ref.workflow_id);
     }
-    if(fault==='ctrl-enter-draft-reprepare'){
+    if(fault.startsWith('ctrl-enter-draft-reprepare')){
       const current={intent:'existing_workflow',workflow_ref:ref,timeout_ms:5000};
       const refused=await client.callTool({name:'dock_prepare',arguments:{...current,operation_id:'refused-entry',
         graph_navigation:{direction:'enter',open_in_new_tab:true,node_ref:{
@@ -481,12 +481,22 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
       assert.equal(refusal.phase,'graph_navigation');
       assert.equal(refusal.effect_possible,false);
       assert.deepEqual(refusal.trace,[]);
-      const reprepared=await client.callTool({name:'dock_prepare',arguments:{...current,operation_id:'reprepare-child'}});
+      const request={...current,operation_id:'reprepare-child'};
+      const reprepared=await client.callTool({name:'dock_prepare',arguments:request});
       assert.notEqual(reprepared.isError,true,JSON.stringify(reprepared));
       const state=session.metadata.workspacePreparation.state;
       assert.equal(state.status,'READY',JSON.stringify(state));
       assert.deepEqual(state.workflow_ref,{tab_tid:ref.tab_tid,prefix:ref.prefix,
         workflow_id:ref.workflow_id,navigation_path:ref.navigation_path});
+      if(fault==='ctrl-enter-draft-reprepare-replay'){
+        // The first preparation completed, but its reply never reached the caller.
+        const replay=await client.callTool({name:'dock_prepare',arguments:request});
+        assert.notEqual(replay.isError,true,JSON.stringify(replay));
+        const {workspace}=JSON.parse(replay.content[0].text);
+        assert.equal(workspace.status,'READY',workspace.reason);
+        assert.equal(workspace.replayed,true);
+        assert.deepEqual(workspace.workflow_ref,state.workflow_ref);
+      }
     }
     assert.equal(await page.evaluate(()=>navigationKeys),2);
     const error=await closeManagedResources({bridge,session,client},[]).then(()=>null,error=>error);

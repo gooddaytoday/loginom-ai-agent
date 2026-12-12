@@ -1146,11 +1146,14 @@ export async function prepareWorkspaceSession({ metadata, assertAllowed, prepare
   // refusal or a lost reply. The browser still verifies it or reconciles its
   // recorded activation before accepting the new state.
   const refreshVerified=previous?.refreshVerified===true||wasReady&&previous?.state?.status==='READY';
+  // Only an identical request can carry forward the draft cleanup binding.
+  afterRefusedNavigation ||= previous?.after_refused_navigation === true;
   metadata.workspaceReady = false;
   try {
     if (request) {
       metadata.workspacePreparation = { identity: previous?.identity ?? identity, operation_id: request.operation_id, attempted: true,
-        effect_possible: true, ...(refreshVerified?{refreshVerified:true}:{}) };
+        effect_possible: true, ...(refreshVerified?{refreshVerified:true}:{}),
+        ...(afterRefusedNavigation?{after_refused_navigation:true}:{}) };
       await save();
     }
     // Browser receipts keep the original serialized request. Send the original
@@ -1158,8 +1161,6 @@ export async function prepareWorkspaceSession({ metadata, assertAllowed, prepare
     const state = await prepare({ recoverOnly: previous?.effect_possible === true, refreshVerified,
       request: request && previous ? held : request });
     if (request) metadata.workspacePreparation = { ...metadata.workspacePreparation, effect_possible: state.effect_possible, state };
-    // The refused navigation's owned-draft cleanup carries to its exit (LAB-2054).
-    if (request && afterRefusedNavigation) metadata.workspacePreparation.after_refused_navigation = true;
     if (signal?.aborted) {
       state.status = 'NOT_READY'; state.reason = 'CANCELLED';
       state.verification_required = state.effect_possible;
