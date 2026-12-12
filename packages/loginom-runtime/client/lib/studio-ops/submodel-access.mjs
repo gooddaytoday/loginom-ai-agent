@@ -56,7 +56,7 @@ export const submodelAccessOp = {
 };
 
 async function runSubmodelAccess(page,task,accessStep) {
-  let opened=task.verifyOnly, changed=false, ports, stage;
+  let opened=task.verifyOnly, changed=false, ports, stage, pickReason;
   const visibility=task.parameters.kind==='visibility';
   const inspect=step=>{
     stage=step;
@@ -67,16 +67,17 @@ async function runSubmodelAccess(page,task,accessStep) {
   const wait=async (step,deadline=task.deadline)=>{
     while (Date.now()<deadline) {
       const result=await inspect(step);
-      if (result) return result;
+      if (result?.pending) pickReason=result.pending;
+      else if (result) return result;
       await page.waitForTimeout(80);
     }
     throw Error(timeoutMessage);
   };
-  const receipt=(status,error=null)=>({
+  const receipt=(status,error=null,cleanupComplete=status!=='AMBIGUOUS')=>({
     status, action_key:task.actionKey, action_revision:'1', operation_id:task.operationId,
     phase:status==='SUCCEEDED'?'verified':opened?'verification':'preconditions',
     effect_possible:status==='AMBIGUOUS' || status==='SUCCEEDED' && changed,
-    cleanup_complete:status!=='AMBIGUOUS', error, trace:[],
+    cleanup_complete:cleanupComplete, error, trace:[],
     output:status==='SUCCEEDED'?{...task.parameters,...(ports?{ports}:{}),package_saved:false}:{},
   });
   try {
@@ -107,7 +108,7 @@ async function runSubmodelAccess(page,task,accessStep) {
           const affected=await inspect('affected');
           await wait('dismiss');
           await wait('restore');
-          if (affected) return receipt('AMBIGUOUS',{code:'SUBMODEL_ACCESS_UNCONFIRMED',message:String(advance.error.message??'').slice(0,240)});
+          if (affected) return receipt('AMBIGUOUS',{code:'SUBMODEL_ACCESS_UNCONFIRMED',message:String(advance.error.message??'').slice(0,240)},true);
           return receipt('NOT_APPLIED',advance.error);
         }
         if (advance.next) await wait('done');
@@ -125,15 +126,18 @@ async function runSubmodelAccess(page,task,accessStep) {
     ports=proof.ports;
     return receipt('SUCCEEDED');
   } catch (error) {
+    const failedStep=stage;
     const message=error?.message===timeoutMessage
-      ? timeoutMessage+' Step '+stage+'.'
-      : 'Studio submodel access failed at the '+stage+' step.';
+      ? timeoutMessage+' Step '+failedStep+'.'+(failedStep==='pick'?' '+(pickReason??'pick_wizard_missing')+'.':'')
+      : 'Studio submodel access failed at the '+failedStep+' step.';
+    let cleanupComplete=!opened;
     if (opened && !task.verifyOnly) {
       try {
         const affected=await inspect('affected');
-        if (!affected || visibility) {
+        if (!affected || visibility || failedStep==='pick') {
           await wait('dismiss');
           await wait('restore');
+          cleanupComplete=true;
           if (!affected) opened=false;
         }
       } catch {
@@ -141,7 +145,7 @@ async function runSubmodelAccess(page,task,accessStep) {
       }
     }
     return receipt(opened?'AMBIGUOUS':'NOT_APPLIED',{code:opened?'SUBMODEL_ACCESS_UNCONFIRMED':'SUBMODEL_ACCESS_PREFLIGHT',
-      message});
+      message},cleanupComplete);
   }
 }
 
@@ -196,16 +200,18 @@ async function accessStep({task,step}) {
       && (/(?:^|;)(?:frm)?SelectVisibilityForm$/.test(e.getAttribute('data-tid')??'')
         || dialog.constructor?.name==='SelectVisibilityForm');
   }));
-  const closePrompt=record?.closeRequested && one(dialogs.filter(e=>
-    e.innerText?.replace(/\s+/g,' ').trim()==='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет'));
   const buttonIn=(dialog,tid)=>one(byTid(tid).filter(e=>dialog.contains(e)));
+  const closePrompt=record?.closeRequested && one(dialogs.filter(e=>
+    e.innerText?.replace(/\s+/g,' ').includes('Вы действительно хотите закрыть мастер настройки?')
+    && buttonIn(e,'msgbox;tlb;yes')?.innerText?.trim()==='Да'));
   const deactivationPrompt=!mod && record?.openRequested && one(dialogs.filter(e=>{
     const text=(e.innerText??'').replace(/\s+/g,' ').trim();
     return text.includes('Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел?')
       && buttonIn(e,'msgbox;tlb;yes')?.innerText?.trim()==='Да'
       && buttonIn(e,'msgbox;tlb;cancel')?.innerText?.trim()==='Нет';
   }));
-  require(dialogs.every(e=>e===popup || e===closePrompt || e===deactivationPrompt), 'An unrelated Studio dialog is open.');
+  require(dialogs.every(e=>e===popup || e===closePrompt || e===deactivationPrompt),
+    step==='point'?'The native node shape is obscured.':'An unrelated Studio dialog is open.');
 
   const enabled=e=>visible(e) && !e.closest(':disabled,[aria-disabled="true"],.x-item-disabled,.x-btn-disabled');
   const click=e=>{
@@ -238,32 +244,40 @@ async function accessStep({task,step}) {
   }
 
   const wizardTid=ref.prefix+';WizrdMCF';
-  const wizardRoot=one(byTid(wizardTid));
+  const wizardRoots=byTid(wizardTid);
+  require(wizardRoots.length<2, 'The open wizard could not be identified.');
+  const [wizardRoot]=wizardRoots;
   const masked=()=>find('.bg-mask-message,.x-mask-msg').length>0;
+  const pickPending=reason=>step==='pick'?{pending:reason}:null;
   if (wizardRoot) {
-    require(!mod && record?.openRequested && model?.constructor?.name==='WizardModelComponentForm'
-      && model.FView?.el?.dom===wizardRoot && sameProxy(model.FModelNode,record.nodeData)
-      && trail.some(n=>n.FGuid===task.parameters.node_id && sameProxy(n.FModelNode,record.nodeData)),
-      'The open wizard is not bound to the requested native node.');
-    require(!record.wizard || record.wizard===model, 'The original node wizard was replaced.');
+    require(!mod && record?.source===source && record.openRequested && model?.constructor?.name==='WizardModelComponentForm'
+      && model.FView?.el?.dom===wizardRoot, 'The open wizard does not belong to this operation.');
+    require(!record.wizard || record.wizard===model && record.wizardRoot===wizardRoot, 'The original node wizard was replaced.');
     record.wizard=model;
+    record.wizardRoot=wizardRoot;
+  }
+  if (step==='dismiss' && closePrompt) {
+    const yes=buttonIn(closePrompt,'msgbox;tlb;yes');
+    if (!record.closeConfirmed && enabled(yes)) {
+      record.closeConfirmed=true;
+      click(yes);
+    }
+    return null;
+  }
+  if (wizardRoot) {
     const button=name=>one(byTid(wizardTid+';'+name).filter(e=>wizardRoot.contains(e)));
     if (step==='dismiss') {
-      if (closePrompt) {
-        const yes=one(byTid('msgbox;tlb;yes').filter(e=>closePrompt.contains(e)));
-        if (!record.closeConfirmed && enabled(yes)) {
-          record.closeConfirmed=true;
-          click(yes);
-        }
-        return null;
-      }
       if (!masked() && !record.closeRequested && enabled(button('btnClose'))) {
         record.closeRequested=true;
         click(button('btnClose'));
       }
       return null;
     }
-    if (masked() || closePrompt) return null;
+    // Applying changes additionally requires the native node proxies to agree.
+    require(sameProxy(model.FModelNode,record.nodeData)
+      && trail.some(n=>n.FGuid===task.parameters.node_id && sameProxy(n.FModelNode,record.nodeData)),
+      'The open wizard is not bound to the requested native node.');
+    if (masked() || closePrompt) return pickPending('pick_tree_loading');
     const wizard=one(model.FWizardItems?.FItems?.map(item=>item.FWizard)
       .filter(w=>w?.constructor?.name===task.wizards[kind])??[]);
     if (step==='done') {
@@ -275,20 +289,23 @@ async function accessStep({task,step}) {
     }
     if (step!=='pick' && step!=='apply') return null;
     if (!wizard) return {error:{code:'SUBMODEL_WIZARD_TYPE_MISMATCH',message:'The node does not have the requested configuration wizard.'}};
-    const grid=wizard.Items.pnlNodesTree, pane=grid?.el?.dom, store=grid?.getStore();
-    if (!wizard.FTreeViewPrepared || !visible(pane) || !wizardRoot.contains(pane) || !store || store.isLoading()) return null;
+    const grid=wizard.Items?.pnlNodesTree, pane=grid?.el?.dom, store=grid?.getStore();
+    const root=store?.getRoot();
+    if (!visible(pane) || !wizardRoot.contains(pane) || !root || store.isLoading()
+      || wizard.FTreeViewPrepared===false && !root.childNodes?.length) return pickPending('pick_tree_loading');
     require(!store.isFiltered?.(), 'Clear the wizard tree filter before configuring the node.');
-    let row=store.getRoot();
+    const wrapper=one(root.childNodes??[]);
+    let row=wrapper && (wrapper.data?.hidden===true || wrapper.data?.root===true
+      || sameProxy(wrapper.data?.node,source.packageNode)) ? wrapper : root;
     for (const label of target_path) {
-      if (!row?.isLoaded() && row?.data?.remoteNode) {
-        if (!row.isExpanded()) grid.expandNode(row);
-        return null;
-      }
-      if (!row.isExpanded() && row.childNodes.length) {
+      if (row.isLoading?.()) return pickPending('pick_tree_loading');
+      if (!row.isExpanded() && (row.isLoaded()===false || row.childNodes.length)) {
         grid.expandNode(row);
-        return null;
+        return pickPending('pick_tree_loading');
       }
-      const matches=row.childNodes.filter(child=>child.data.text===label);
+      if (row.isLoaded()===false) return pickPending('pick_tree_loading');
+      const matches=row.childNodes.filter(child=>[child.data.text,child.data.DisplayName]
+        .some(value=>typeof value==='string' && value.trim()===label));
       if (matches.length!==1) return {error:{
         code:matches.length?'SUBMODEL_TARGET_AMBIGUOUS':'SUBMODEL_TARGET_NOT_VISIBLE',
         message:matches.length?'The path names more than one row in the wizard tree.':kind==='execute'
@@ -302,18 +319,24 @@ async function accessStep({task,step}) {
     if (!target || typeof row.data.checked!=='boolean') return {error:{code:'SUBMODEL_TARGET_NOT_SELECTABLE',
       message:'The exact wizard row exists but is not a selectable target.'}};
     if (step==='pick') {
-      const rowDom=grid.getView().getNode(row);
+      const view=grid.getView(), rowDom=view.getNode(row);
       if (!rowDom) {
         grid.ensureVisible(row,{select:false,focus:false});
-        return null;
+        return pickPending('pick_row_pending');
       }
-      const checkbox=one([...rowDom.querySelectorAll('[data-tid$=";TreeCheckbox"]')].filter(visible));
-      require(pane.contains(rowDom) && grid.getView().getRecord(rowDom)===row && checkbox,
-        'The target row is not bound to its rendered TreeCheckbox.');
+      require(pane.contains(rowDom) && view.getRecord(rowDom)===row, 'The target row is not bound to the wizard tree.');
+      const tagged=[...rowDom.querySelectorAll('[data-tid$=";TreeCheckbox"]')].filter(visible);
+      const checkbox=one(tagged.length?tagged:[...rowDom.querySelectorAll('.x-tree-checkbox')].filter(visible));
+      if (!enabled(checkbox)) return pickPending('pick_checkbox_missing');
+      if (record.checkboxClicked) require(sameProxy(target,record.target), 'The selected target changed.');
       record.target=target;
       record.vendor=Boolean(vendor);
-      if (!row.data.checked) click(checkbox);
-      return true;
+      if (row.data.checked) return true;
+      if (!record.checkboxClicked) {
+        record.checkboxClicked=true;
+        click(checkbox);
+      }
+      return pickPending('pick_checked_not_updated');
     }
     require(sameProxy(target,record.target), 'The selected target changed.');
     const checked=grid.getChecked();
@@ -349,13 +372,20 @@ async function accessStep({task,step}) {
   require(record?.source===source && sameProxy(record.nodeData,node.data), 'The original node could not be rebound.');
 
   if (step==='point') {
-    require(!dialogs.length && !menus.length && !masked(), 'The graph is blocked.');
+    require(!dialogs.length && !menus.length && !masked(), 'The native node shape is obscured.');
     const body=graph.view.getState(node.FCell)?.shape?.node;
     require(visible(body) && canvas.contains(body), 'The native node shape is unavailable.');
+    const clearSelection=()=>{
+      if (typeof graph.clearSelection==='function') graph.clearSelection();
+      else diagram.SelectItems([],[]);
+      return null;
+    };
+    if (graph.getSelectionCells().includes(node.FCell)) return clearSelection();
     const controls=node.FControls;
     const controlsValid=controls?.parent===node && controls.FCell?.parent===node.FCell;
     const controlsEl=controlsValid ? graph.view.getState(controls.FCell)?.shape?.node : null;
-    const blockedHit=dialogSelector+',.x-menu,.bg-mask-message,.x-mask-msg,'
+    const blockedHit=dialogSelector+',.x-menu,.bg-mask-message,.x-mask,.x-mask-msg';
+    const controlHit='[data-tid$=";NodesControls"],'
       +'[data-tid$=";Launch"],[data-tid$=";Setting"],[data-tid$=";GenericEnterLabel"]';
     const box=body.getBoundingClientRect(), bounds=canvas.getBoundingClientRect();
     const left=Math.max(0,bounds.left), right=Math.min(innerWidth,bounds.right);
@@ -365,11 +395,10 @@ async function accessStep({task,step}) {
       if (!(x>left && x<right && y>top && y<bottom)) continue;
       const hit=document.elementFromPoint(x,y);
       if (!hit || !canvas.contains(hit) || hit.closest(blockedHit)) continue;
-      if (body.contains(hit) || controlsEl?.contains(hit)) return {x,y};
-      if (body.ownerSVGElement && hit.ownerSVGElement===body.ownerSVGElement) {
-        const cellAt=graph.getCellAt(x-bounds.left+canvas.scrollLeft,y-bounds.top+canvas.scrollTop);
-        if (cellAt===node.FCell || controlsValid && cellAt===controls.FCell) return {x,y};
-      }
+      const cellAt=body.ownerSVGElement && hit.ownerSVGElement===body.ownerSVGElement
+        ? graph.getCellAt(x-bounds.left+canvas.scrollLeft,y-bounds.top+canvas.scrollTop) : null;
+      if (controlsEl?.contains(hit) || controlsValid && cellAt===controls.FCell) return clearSelection();
+      if (!hit.closest(controlHit) && (body.contains(hit) || cellAt===node.FCell)) return {x,y};
     }
     const x=(box.left+box.right)/2, y=(box.top+box.bottom)/2;
     const outsideX=x<=left || x>=right, outsideY=y<=top || y>=bottom;

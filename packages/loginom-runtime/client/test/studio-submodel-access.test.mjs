@@ -20,7 +20,7 @@ const tool = 'dock_submodel_access';
 
 function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=false, beforeConfirm,
   svgOverlay=false, selectionOverlay=false, overlayAction, initiallySelected=true, popupTid='frmSelectVisibilityForm',
-  delayedRadio=false, visibilityFailure}={}) {
+  delayedRadio=false, visibilityFailure, nativeWizardTree=false, pickFailure}={}) {
   const gestures = [];
   const clickPoints = [];
   let surface = 'graph';
@@ -69,6 +69,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   }
   const node = {FGuid:'node',FCell:{},FLocked:false,data:{Visibility:0},FPorts:[]};
   let selected=initiallySelected?node:null;
+  let paintedSelection=selected;
   const controlsOwner=selectionOverlay==='foreign' ? {FCell:{}} : node;
   const controlsEl=add((controlsOwner===node?canvasNode.tid:'other-node')+';NodesControls',{parent:svg});
   controlsEl.ownerSVGElement=svg;
@@ -79,7 +80,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     actionIcon.closest=selector=>selector.split(',').includes('[data-tid$=";'+overlayAction+'"]')?actionButton:null;
   }
   if (selectionOverlay) node.FControls={parent:controlsOwner,FCell:{parent:controlsOwner.FCell}};
-  const controlsVisible=()=>selectionOverlay && selected===node;
+  const controlsVisible=()=>selectionOverlay && (paintedSelection===node || selectionOverlay==='foreign');
   const graph = {container:canvas,view:{
     getState:cell=>({shape:{node:cell===node.FControls?.FCell?controlsEl:canvasNode}}),
     scale:1,translate:{x:0,y:0}},
@@ -87,7 +88,8 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
       if (controlsVisible()) return node.FControls.FCell;
       return x===25 && y===10 && svgOverlay!=='foreign-cell'?node.FCell:null;
     },
-    getSelectionCells:()=>[node.FCell]};
+    getSelectionCells:()=>selected?[selected.FCell]:[],
+    clearSelection:()=>{selected=null;}};
   canvas.scrollLeft = 0;
   canvas.scrollTop = 0;
   class ModelForm {}
@@ -135,29 +137,37 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     surface='graph';
   }});
   add(popupTid+';Toolbar;btnCancel',{parent:popup,when:popup.when,click:()=>{surface='graph';}});
-  const targetPath = [kind==='reference'?'Родительский модуль':'Узлы в текущем модуле','Очистка'];
+  const targetPath = [kind==='reference'?'Родительский модуль':'Узлы в текущем модуле',nativeWizardTree?'Подмодель':'Очистка'];
   const wizardTid = workflowRef.prefix+';WizrdMCF';
-  const wizardRoot = add(wizardTid,{when:()=>surface==='wizard' || surface==='done' || surface==='confirm'});
+  const wizardRoot = add(wizardTid,{when:()=>surface==='wizard' || surface==='done' || surface==='confirm' && !pickFailure});
   const confirm = add('msgbox',{when:()=>surface==='confirm'});
   confirm.innerText='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет';
   const target = {Component:{},InputPorts:{Count:1},OutputPorts:{Count:2}};
   node.data.Component=kind==='reference'?{Engine:{}}:{};
   const formClass = class WizardModelComponentForm {};
   const wizardClass = kind==='execute'?class ExecNodeComponentWizard {}:class ReferenceNodeComponentWizard {};
-  const wizard = Object.assign(new wizardClass(),{FTreeViewPrepared:true, Items:{}});
+  const wizard = Object.assign(new wizardClass(),{FTreeViewPrepared:nativeWizardTree?undefined:true, Items:{}});
   const form = Object.assign(new formClass(),{FModelNode:node.data,FView:{el:{dom:wizardRoot}},
     FWizardItems:{FItems:[{FWizard:wizard}]}});
   const pane = add(wizardTid+';'+wizardClass.name+';pnlNodesTree',{parent:wizardRoot,when:()=>surface==='wizard'});
   const row = add('row',{parent:pane});
-  const record = {data:{text:'Очистка',checked:false,target,modelNode:target},childNodes:[],isLoaded:()=>true,isExpanded:()=>true};
-  const root = {childNodes:[{data:{text:targetPath[0]},childNodes:absent?[]:[record],isLoaded:()=>true,isExpanded:()=>true}],
-    isLoaded:()=>true,isExpanded:()=>true};
+  const record = {data:{text:nativeWizardTree?' <span>Подмодель</span> ':targetPath[1],DisplayName:targetPath[1],
+    checked:false,target,modelNode:target},childNodes:[],isLoaded:()=>true,isExpanded:()=>true};
+  let expanded=!nativeWizardTree, loaded=!nativeWizardTree, rowRendered=!nativeWizardTree;
+  let renderRequested=false, checkRequested=false;
+  const branch = {data:{text:targetPath[0]},childNodes:absent||!loaded?[]:[record],
+    isLoaded:()=>loaded,isExpanded:()=>expanded,isLoading:()=>expanded&&!loaded};
+  const packageRoot = {data:{root:true},childNodes:[branch],isLoaded:()=>true,isExpanded:()=>true};
+  const root = {childNodes:nativeWizardTree?[packageRoot]:[branch],isLoaded:()=>true,isExpanded:()=>true};
   const grid = {el:{dom:pane}, getStore:()=>({getRoot:()=>root,isLoading:()=>false,isFiltered:()=>false}),
-    getView:()=>({getNode:r=>r===record?row:null,getRecord:()=>record}),getChecked:()=>record.data.checked?[record]:[]};
+    getView:()=>({getNode:r=>r===record&&rowRendered?row:null,getRecord:()=>record}),getChecked:()=>record.data.checked?[record]:[],
+    expandNode:()=>{expanded=true;},
+    ensureVisible:()=>{renderRequested=true;}};
   wizard.Items.pnlNodesTree=grid;
   const showWizard=()=>{
     surface='wizard';
-    card.Controller={Node:{data:{node:{ParentNode:{FGuid:'node',FModelNode:node.data,ParentNode:workflow}}}},FController:form};
+    const nodeOwner={ParentNode:{FGuid:'node',FModelNode:node.data,ParentNode:workflow}};
+    card.Controller={Node:{data:{node:pickFailure==='wizard_binding'?workflow:nodeOwner}},FController:form};
   };
   add('mn;mniSetupNode',{parent:menu,when:menu.when,click:()=>{
     if (deactivate) {
@@ -171,9 +181,13 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     }
     showWizard();
   }});
-  const checkbox=add('colText_Root>Узлы_в_текущем_модуле>Очистка;TreeCheckbox',
-    {parent:row,when:pane.when,click:()=>{record.data.checked=true;}});
-  row.querySelectorAll=()=>[checkbox];
+  const checkbox=add(nativeWizardTree?'checkbox-by-class':'colText_Root>Узлы_в_текущем_модуле>Очистка;TreeCheckbox',
+    {parent:row,when:pane.when,click:()=>{
+      if (pickFailure==='checked_not_updated') return;
+      if (nativeWizardTree) checkRequested=true;
+      else record.data.checked=true;
+    }});
+  row.querySelectorAll=selector=>selector===(nativeWizardTree?'.x-tree-checkbox':'[data-tid$=";TreeCheckbox"]')?[checkbox]:[];
   const close=()=>{surface='graph'; card.Controller={Node:{data:{node:workflow}},FController:model};};
   const ports=(count,direction)=>Array.from({length:count},()=>({FType:direction,FSubType:1}));
   add(wizardTid+';btnNext',{parent:wizardRoot,when:pane.when,click:()=>{
@@ -246,6 +260,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
       clickPoints.push([x,y]);
       assert.equal(options?.button,'right');
       gestures.push('context menu');
+      if (controlsVisible()) return;
       surface='menu';
       if (svgOverlay) assert.deepEqual([x,y],[35,20]);
     }},
@@ -253,6 +268,13 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
       clock+=ms;
       waitedMs+=ms;
       if (surface==='menu') selected=node;
+      paintedSelection=selected;
+      if (expanded && !loaded) {
+        loaded=true;
+        if (!absent) branch.childNodes.push(record);
+      }
+      if (renderRequested) rowRendered=true;
+      if (checkRequested) record.data.checked=true;
       if (pendingVisibility!==undefined) {
         selectedVisibility=pendingVisibility;
         pendingVisibility=undefined;
@@ -355,6 +377,7 @@ test('SCN-40 changes the modifier again with native NodesControls covering the s
   }
   assert.equal(gestures.filter(tid=>tid==='context menu').length,2);
   assert.equal(gestures.filter(tid=>tid==='mn;mniNodeVisiblity').length,2);
+  assert.equal(gestures.filter(tid=>/save/i.test(tid)).length,0);
 });
 
 for (const overlayAction of ['Launch','Setting','GenericEnterLabel']) {
@@ -362,12 +385,12 @@ for (const overlayAction of ['Launch','Setting','GenericEnterLabel']) {
     const {clickPoints,node,run}=fixture({selectionOverlay:true,overlayAction});
     const result=await run({operation_id:'skip-action',kind:'visibility',modifier:'protected'});
     assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
-    assert.deepEqual(clickPoints,[[35,20]]);
+    assert.deepEqual(clickPoints,[[60,20]]);
     assert.equal(node.data.Visibility,1);
   });
 }
 
-test('SCN-40 can identify its NodesControls cell through a sibling SVG shape', async () => {
+test('SCN-40 clears its NodesControls cell when hit-testing a sibling SVG shape', async () => {
   const {node,run}=fixture({selectionOverlay:'sibling-svg'});
   const result=await run({operation_id:'overlay-cell',kind:'visibility',modifier:'protected'});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
@@ -384,6 +407,18 @@ for (const [kind,inputCount] of [['execute',1],['reference',0]]) {
     assert.equal(gestures.filter(tid=>tid.endsWith(';TreeCheckbox')).length,1);
     assert.equal(gestures.filter(tid=>tid.endsWith(';btnDone')).length,1);
     assert.equal(gestures.filter(tid=>/save|btnExecute/.test(tid)).length,0);
+  });
+
+  test('SCN-41 selects and applies Подмодель in '+kind+' with an asynchronously loaded Studio tree', async () => {
+    const {gestures,targetPath,getSurface,run}=fixture({kind,nativeWizardTree:true});
+    const result=await run({operation_id:kind,kind,target_path:targetPath});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(result.output.package_saved,false);
+    assert.deepEqual(result.output.ports,{inputs:inputCount,outputs:2});
+    assert.equal(getSurface(),'graph');
+    assert.equal(gestures.filter(tid=>tid==='checkbox-by-class').length,1);
+    assert.equal(gestures.filter(tid=>/save|btnExecute/i.test(tid)).length,0);
   });
 }
 
@@ -444,6 +479,35 @@ test('SCN-41 closes Exec when its tree omits the parent node and settles NOT_APP
   assert.equal(runtime.hasUnsettledWork(),false);
   assert.ok(gestures.some(tid=>tid.endsWith(';btnClose')));
   assert.ok(gestures.every(tid=>!/btnNext|btnDone|btnExecute|save/i.test(tid)));
+});
+
+for (const [pickFailure,message] of [
+  ['wizard_binding',/failed at the pick step/],
+  ['checked_not_updated',/pick_checked_not_updated/],
+]) {
+  test('SCN-41 dismisses its wizard and permits CLI close after '+pickFailure, async t => {
+    const ui=fixture({kind:'reference',pickFailure});
+    await withCli(t,ui,async ({call})=>{
+      const result=(await call(tool,{...request,operation_id:pickFailure,kind:'reference',target_path:ui.targetPath})).structuredContent;
+      assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+      assert.equal(result.cleanup_complete,true);
+      assert.equal(result.effect_possible,false);
+      assert.match(result.error.message,message);
+      assert.deepEqual(ui.gestures.slice(-2),[workflowRef.prefix+';WizrdMCF;btnClose','msgbox;tlb;yes']);
+      assert.equal(ui.gestures.filter(tid=>tid.endsWith(';TreeCheckbox')).length,pickFailure==='checked_not_updated'?1:0);
+      assert.equal(ui.gestures.filter(tid=>/btnNext|btnDone|btnExecute|save/i.test(tid)).length,0);
+    });
+  });
+}
+
+test('SCN-41 closes the failed wizard even after confirmed deactivation', async () => {
+  const ui=fixture({kind:'reference',deactivate:true,pickFailure:'checked_not_updated'});
+  const result=await ui.run({operation_id:'deactivated',kind:'reference',target_path:ui.targetPath});
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(ui.getSurface(),'graph');
+  assert.equal(ui.runtime.hasUnsettledWork(),true);
+  assert.equal(ui.gestures.filter(tid=>/btnNext|btnDone|btnExecute|save/i.test(tid)).length,0);
 });
 
 test('SCN-41 recovers the applied target after deactivation, then permits ordinary CLI close', async t => {
