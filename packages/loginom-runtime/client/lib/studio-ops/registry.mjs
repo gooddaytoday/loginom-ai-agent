@@ -8,8 +8,9 @@ import {scenarioRenameOp} from './scenario-rename.mjs';
 import {scenarioClipboardOp} from './scenario-clipboard.mjs';
 import {scenarioLinkRetargetOp} from './scenario-link-retarget.mjs';
 import {connectionCardOp} from './connection-card.mjs';
+import {variablesMappingOp} from './variables-mapping.mjs';
 
-export const STUDIO_OPS = Object.freeze([storageCopyOp, moduleScenarioOp, scenarioLinkOp, packageVariableOp, scenarioLinkRemoveOp, scenarioCloneNodeOp, connectionCardOp, scenarioRenameOp, scenarioClipboardOp, scenarioLinkRetargetOp]);
+export const STUDIO_OPS = Object.freeze([storageCopyOp, moduleScenarioOp, scenarioLinkOp, packageVariableOp, scenarioLinkRemoveOp, scenarioCloneNodeOp, connectionCardOp, scenarioRenameOp, scenarioClipboardOp, scenarioLinkRetargetOp, variablesMappingOp]);
 const byTool = new Map(STUDIO_OPS.map(op => [op.tool.name, op]));
 export const findStudioOp = name => byTool.get(name) ?? null;
 

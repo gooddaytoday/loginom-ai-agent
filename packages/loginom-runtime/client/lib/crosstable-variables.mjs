@@ -1,7 +1,7 @@
 import {readPreparedNodeContext,validatePreparedNodeContext} from './node-context.mjs';
 import {openPreparedOutputPort} from './node-port-open.mjs';
 import {readVariableRecords} from './node-output-context.mjs';
-import {decodePortCell} from './node-port-output.mjs';
+import {decodePortCell,variantCapability} from './node-port-output.mjs';
 import {createNodeProcedure} from './node-procedure.mjs';
 import {withBrowserReceipt} from './executor.mjs';
 import {userVariablesParametersSchema} from './node-api.mjs';
@@ -26,14 +26,25 @@ export function createUserVariablesNodeSupport(config){
   const quiet=async ctx=>{enter(ctx);const result=await execute(`async page=>(${readPreparedNodeContext.toString()})(page,${JSON.stringify(binding)})`);
    if(!result.verified||result.surface!=='graph'||result.locked)throw Error('Owned quiet user variable graph required');return verified({node_context:result});};
   return {
-   async verifySource(p,ctx){enter(ctx);try{
-    const graph=await operation.nodeTargetAdapter.observe({document_id:request.document_id,workflow_ref:request.workflow_ref},ctx.deadline,ctx.signal);
-    if(graph?.complete!==true||graph.document_id!==request.document_id||JSON.stringify(graph.workflow_ref)!==JSON.stringify(request.workflow_ref)
-      ||graph.nodes.filter(n=>n.ref.node_id===binding.node.node_id&&n.type==='variables.user').length!==1)throw Error('Complete owned builtin source graph required');
-    return await channel.probeUserVariables({allowDirty:request.mode==='values'});
-   }catch(error){
-    const r=error.receipt;if(r?.status==='NOT_APPLIED'&&r.effect_possible===false&&r.cleanup_complete===true)error.nodePhaseRefusal={phase:'source',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
-   }},
+   async verifySource(p,ctx){
+    enter(ctx);
+    const refuse=error=>{
+     if(!operation.transportUncertain)error.nodePhaseRefusal={phase:'source',status:'NOT_APPLIED',effect_possible:false,
+      cleanup_complete:true,verification:'builtin_user_source_refused'};
+     throw error;
+    };
+    try{
+     const graph=await operation.nodeTargetAdapter.observe({document_id:request.document_id,workflow_ref:request.workflow_ref},ctx.deadline,ctx.signal);
+     if(graph?.complete!==true||graph.document_id!==request.document_id||JSON.stringify(graph.workflow_ref)!==JSON.stringify(request.workflow_ref)
+       ||graph.nodes.filter(n=>n.ref.node_id===binding.node.node_id&&n.type==='variables.user').length!==1)throw Error('Complete owned builtin source graph required');
+    }catch(error){refuse(error);}
+    try{return await channel.probeUserVariables();}
+    catch(error){
+     const r=error.receipt;
+     if(r?.status==='NOT_APPLIED'&&r.effect_possible===false&&r.cleanup_complete===true)refuse(error);
+     throw error;
+    }
+   },
    mapPorts:async(mappings,ctx)=>{if(mappings.length)throw Error('Builtin user mappings are unsupported');return quiet(ctx);},openWizard:quiet,
    async configureValues(p,ctx){enter(ctx);return channel.configureUserVariables(p.variables??[],request.finish,p.remove);},
    async finish(mode,ctx){return {...await quiet(ctx),mode,execution_id:null,execution_started:false,settings_applied:mode==='done',draft_discarded:mode==='close'};},
@@ -51,7 +62,7 @@ export function createUserVariablesNodeSupport(config){
 export function makeUserVariablesSnapshotCode(binding,options){
  validatePreparedNodeContext(binding);
  if(Object.hasOwn(options,'variables')||Object.hasOwn(options,'remove'))throw Error('A snapshot cannot edit variables');
- return `async page=>(${readUserVariablesSnapshot.toString()})(page,${JSON.stringify({binding,...options})},${readPreparedNodeContext.toString()},${openPreparedOutputPort.toString()},${readVariableRecords.toString()},${decodePortCell.toString()})`;
+ return `async page=>(${readUserVariablesSnapshot.toString()})(page,${JSON.stringify({binding,...options})},${readPreparedNodeContext.toString()},${openPreparedOutputPort.toString()},${readVariableRecords.toString()},${decodePortCell.toString()},${userVariableValues.toString()},${readWizardVariantCells.toString()},${JSON.stringify(variantCapability)})`;
 }
 
 export function validateUserVariablesParameters(parameters,mode,request){
@@ -60,12 +71,14 @@ export function validateUserVariablesParameters(parameters,mode,request){
  need(keys.length>0&&keys.every(k=>['variables','remove'].includes(k))&&(keys.includes('variables')||keys.includes('remove')),'variables and/or remove required');
  if(parameters.variables===undefined)parameters={...parameters,variables:[]};
  need(Array.isArray(parameters.variables)&&parameters.variables.length<=128,'bounded variables patch required');
- need(new Set(parameters.variables.map(v=>v?.name)).size===parameters.variables.length,'duplicate variable name');
+ const names=parameters.variables.map(v=>typeof v?.name==='string'?v.name.toLowerCase():undefined);
+ need(new Set(names).size===names.length,'duplicate variable name');
  if(parameters.remove!==undefined){
   const r=parameters.remove;
   need(Array.isArray(r)&&r.length>=1&&r.length<=128&&r.every(n=>typeof n==='string'&&/^[_A-Za-z][_A-Za-z0-9]{0,127}$/.test(n)),'remove must list 1-128 exact variable names');
-  need(new Set(r).size===r.length,'duplicate name in remove');
-  need(!r.some(n=>parameters.variables.some(v=>v?.name===n)),'remove overlaps variables');
+  const removed=r.map(n=>n.toLowerCase());
+  need(new Set(removed).size===r.length,'duplicate name in remove');
+  need(!removed.some(n=>names.includes(n)),'remove overlaps variables');
  }
  const civil=value=>{
   if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.000)?$/.test(value))return false;
@@ -78,32 +91,85 @@ export function validateUserVariablesParameters(parameters,mode,request){
    ||v.type==='datetime'&&civil(v.value)),'safe integer, finite real, Boolean, string, civil whole-second datetime (optional .000, no timezone), or explicit NULL required');
  if(request)need(mode==='values'&&request.target.kind==='existing'&&request.target.label===undefined&&request.target.position===undefined
   &&request.inputs.length===0&&!(request.variable_inputs?.length)&&request.mappings.length===0&&['done','close'].includes(request.finish)
-  &&request.read.ports.length===0&&!(request.read.variable_ports?.length),'existing root builtin only; Done/Close, no links/mappings or preview. Save then dock_node_read for a snapshot');
+  &&request.read.ports.length===0&&!(request.read.variable_ports?.length),'existing root builtin only; Done/Close, no links/mappings or preview. Use dock_node_read for a snapshot');
+}
+
+// Native IDs and indices can be compacted by Studio. Array order still matters.
+function userVariableValues(rows){
+ return JSON.stringify(rows.map(({name,label,type,cell})=>({name:name.toLowerCase(),label,type,cell})));
+}
+
+// Read the wizard's draft value with the same native decoder as port previews.
+async function readWizardVariantCells(rows,metadata,{session,deadline,stable,settlement},capability){
+ const read=eval('('+capability.read+')'),decode=eval('('+capability.decode+')');
+ const collect=eval('('+capability.collect+')'),adapt=eval('('+capability.adapt+')');
+ const cells=Array(metadata.count);
+ let bytes=0;
+ for(const [index,row] of metadata.variables.entries()){
+  if(row.type!=='variant')continue;
+  const {proxy}=rows[index];
+  stable();
+  if(proxy?.$S!==session||typeof proxy.get_Value!=='function')throw Error('Owned user variable RPC proxy required');
+  const name=await proxy.get_Name();
+  stable();
+  if(typeof name!=='string'||name.toLowerCase()!==row.name.toLowerCase()||await proxy.get_DataType()!==6)
+   throw Error('User variable RPC name or type differs');
+  stable();
+  const value=await proxy.get_Value();
+  let reader;
+  try{
+   stable();
+   if(value?.$S!==session||typeof value.get_AsVariant!=='function')throw Error('Owned user variable value proxy required');
+   const getter=value.get_AsVariant,editableValue=value.$?.$I===205;
+   const baseGetter=()=>bg.rpc?.TIBGValue_Proxy?.prototype?.get_AsVariant;
+   const base=editableValue?baseGetter():null;
+   const hash=async fn=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(Function.prototype.toString.call(fn))))).map(n=>n.toString(16).padStart(2,'0')).join('');
+   const pins=capability.variablePins;
+   if(await hash(getter)!==(editableValue?pins.editable_as_variant:pins.as_variant)
+    ||editableValue&&(typeof base!=='function'||await hash(base)!==pins.compact_as_variant))
+    throw Error('User variable RPC getter implementation changed');
+   const check=()=>{stable();if(value.get_AsVariant!==getter||editableValue&&baseGetter()!==base)throw Error('User variable RPC getter changed');};
+   reader=await read(value,{deadline,stable:check,variableValue:!editableValue,editableValue},decode,collect,capability.pins);
+   const raw=await reader.read(0,0);
+   bytes+=raw.frame_size;
+   if(bytes>512*1024)throw Error('User variable RPC byte bound');
+   cells[index]=adapt(raw,{type:'variant'},{variableValue:true,dateProfile:'loginom-7.4.2-native-oadate',civilTime:raw.civilTime},decode);
+  }finally{
+   settlement.unsettled=true;
+   if(!reader?.unsettled&&value?.$S===session){
+    await value.dispose();
+    settlement.unsettled=false;
+   }
+  }
+ }
+ return cells;
 }
 
 export function makeUserVariablesConfigureCode(binding,options){
  validatePreparedNodeContext(binding);validateUserVariablesParameters({variables:options.variables,...(options.remove?{remove:options.remove}:{})});
  return `async page=>{
   const run=${readUserVariablesSnapshot.toString()},readNode=${readPreparedNodeContext.toString()},openPort=${openPreparedOutputPort.toString()},records=${readVariableRecords.toString()},decode=${decodePortCell.toString()};
+  const values=${userVariableValues.toString()},readVariants=${readWizardVariantCells.toString()},variant=${JSON.stringify(variantCapability)};
   const task=${JSON.stringify({binding,...options})};
   ${options.variables.flatMap((v,i)=>Object.is(v.value,-0)?['task.variables['+i+'].value=-0;']:[]).join('')}
-  const configured=await run(page,task,readNode,openPort,records,decode);
+  const configured=await run(page,task,readNode,openPort,records,decode,values,readVariants,variant);
   if(configured.status!=='SUCCEEDED')return configured;
-  const observed=await run(page,{...task,variables:[],remove:[],finish:'close',operation_id:task.operation_id+':readback'},readNode,openPort,records,decode);
+  const observed=await run(page,{...task,variables:[],remove:[],finish:'close',operation_id:task.operation_id+':readback'},readNode,openPort,records,decode,values,readVariants,variant);
   const expected=task.finish==='close'?configured.before_variables:configured.variables;
   if(observed.status!=='SUCCEEDED')return {...observed,status:'AMBIGUOUS',effect_possible:true,error:'Independent user readback after finish failed: '+observed.error};
-  if(JSON.stringify(observed.variables)!==JSON.stringify(expected))return {...observed,status:'AMBIGUOUS',verified:false,error:'Independent user variable readback differs after finish'};
+  if(values(observed.variables)!==values(expected))return {...observed,status:'AMBIGUOUS',verified:false,error:'Independent user variable readback differs after finish'};
   return {...configured,node_context:observed.node_context,variables:observed.variables,independent_readback:true};
  }`;
 }
 
 // A builtin snapshot opens only its user port and cancels the untouched wizard.
 // Package modification reads use the same native API as package persistence.
-export async function readUserVariablesSnapshot(page,task,readNode,openPort,readRecords,decode){
+export async function readUserVariablesSnapshot(page,task,readNode,openPort,readRecords,decode,
+ values=userVariableValues,readVariants=readWizardVariantCells,variant=variantCapability){
  const b=task.binding,root=b.workflow_ref.prefix+';WizrdMCF',writing=Array.isArray(task.variables);let effect=false,opened=false,inventory,portGuid,baseline;const changed=[];
  const remaining=()=>{const n=task.deadline-Date.now();if(n<=0)throw Error('User variables snapshot deadline');return n;};
  const at=t=>page.locator('[data-tid='+JSON.stringify(t)+']:visible');
- const inspectOnce=(mode,extra={})=>page.evaluate(async({task,mode,extra,recordsCode,decoderCode})=>{
+ const inspectOnce=(mode,extra={})=>page.evaluate(async({task,mode,extra,recordsCode,decoderCode,readVariantsCode,variant})=>{
   const b=task.binding,p=globalThis.__loginomDockPreparationV1,a=bg.app,card=a.Application.FInstance.FMainForm.Items.Workspace.getActiveTab(),m=card.Controller.FController;
   const exact=t=>[...document.querySelectorAll('[data-tid='+JSON.stringify(t)+']')],visible=e=>e.checkVisibility({checkVisibilityCSS:true});
   const rs=[...(p?.receipts?.values()??[])].filter(r=>r.phase==='verified'&&r.workflowId===b.workflow_ref.workflow_id&&r.nodeTargetWorkflowNode),r=rs[0];
@@ -127,20 +193,61 @@ export async function readUserVariablesSnapshot(page,task,readNode,openPort,read
   if(recs.length!==1||!(tree instanceof a.WizardTreeNode)||tree.ParentNode!==o.portTree||o.portTree.ParentNode.ParentNode!==o.nodeTree
    ||o.nodeTree.FModelNode!==o.nodeData||o.portTree.FModelNodePort!==o.portData||o.portGuid!==o.port.FGuid||o.port.parent!==o.node
    ||roots.length!==1||m.FView?.el.dom!==roots[0]||!visible(roots[0])||!grid||grid.el.dom!==es[0]||!roots[0].contains(es[0]))throw Error('Owned user value wizard required');
-  if(mode==='inventory')return {port_guid:o.portGuid,...eval('('+recordsCode+')')(grid.getStore(),'values',eval('('+decoderCode+')'),task.remove?.length>0)};
-  const point=e=>{const box=e.getBoundingClientRect(),x=box.x+box.width/2,y=box.y+box.height/2,hit=document.elementFromPoint(x,y);if(!visible(e)||x<0||y<0||x>=innerWidth||y>=innerHeight||!(hit===e||e.contains(hit)))throw Error('User variable control covered: '+JSON.stringify({target:e.getAttribute('data-tid'),x,y,width:box.width,height:box.height,covering:hit?.closest('[data-tid]')?.getAttribute('data-tid')}));return {x,y};};
-  if(mode==='row'){
-   const matches=grid.getStore().getData().items.filter(v=>v.data.ID===extra.id&&v.data.Name===extra.name),view=grid.getView();
-   if(matches.length!==1)throw Error('Exact user variable row required');const el=view.getNode(matches[0]);if(!el||view.getRecord(el)!==matches[0])throw Error('Bound variable row required');return point(el);
+  if(mode==='cancel_untouched'){
+   const buttons=exact(b.workflow_ref.prefix+';WizrdMCF;btnClose').filter(visible),button=buttons[0],cmp=button&&Ext.getCmp(button.id);
+   if(buttons.length!==1||!roots[0].contains(button)||cmp?.el?.dom!==button||cmp.disabled
+    ||[...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')].some(visible))
+    throw Error('Owned quiet user wizard Cancel required');
+   return true;
   }
+  if(mode==='inventory'){
+   const store=grid.getStore(),records=eval('('+recordsCode+')'),decode=eval('('+decoderCode+')'),allowGaps=task.remove?.length>0;
+   const items=store.getData().items;
+   // The serialized collector resolves Studio's global rpc in this scope.
+   const settlement={unsettled:false};
+   try{
+    let variantCells;
+    if(items.some(row=>row.data?.DataType===6)){
+     const metadata=records(store,'values',decode,allowGaps,{metadataOnly:true});
+     const mapTree=a.Application.FInstance.FMainForm.FMapTree,connection=mapTree.FServerConnection;
+     // Session is the server session proxy. Its $S owns the wizard's RPC proxies.
+     const sessionProxy=connection.Session,session=sessionProxy?.$S;
+     if(!session)throw Error('User variable RPC session required');
+     const original=items.map(row=>({row,data:row.data,proxy:row.data.$self,name:row.data.Name,type:row.data.DataType,isNull:row.data.ValueIsNull}));
+     const stable=()=>{
+      const active=a.Application.FInstance.FMainForm.Items.Workspace.getActiveTab(),current=store.getData().items;
+      if(Date.now()>=task.deadline||active!==card||card.Controller.FController!==m||card.Controller.Node.data.node!==tree||m.FModelSocket!==o.enginePort
+       ||globalThis.__loginomDockPreparationV1!==p||p.document!==document||p.outputPortOpenReceipts?.get(o.operation_id)!==o
+       ||o.phase!=='verified'||o.port.FGuid!==o.portGuid
+       ||a.Application.FInstance.FMainForm.FMapTree!==mapTree||mapTree.FServerConnection!==connection
+       ||connection.Session!==sessionProxy||sessionProxy.$S!==session
+       ||!visible(roots[0])||grid.el.dom!==es[0]||!roots[0].contains(es[0])||grid.getStore()!==store||store.isLoading()!==false
+       ||current.length!==original.length||original.some(({row,data,proxy,name,type,isNull},i)=>current[i]!==row||row.data!==data
+        ||data.$self!==proxy||data.Name!==name||data.DataType!==type||data.ValueIsNull!==isNull))throw Error('User variable wizard changed during RPC read');
+     };
+     variantCells=await eval('('+readVariantsCode+')')(original,metadata,{session,deadline:task.deadline,stable,settlement},variant);
+     stable();
+    }
+    return {port_guid:o.portGuid,...records(store,'values',decode,allowGaps,{variantCells})};
+   }catch(error){
+    if(extra.initial&&!settlement.unsettled)return {read_error:String(error.message).slice(0,500)};
+    throw error;
+   }
+  }
+  const point=e=>{const box=e.getBoundingClientRect(),x=box.x+box.width/2,y=box.y+box.height/2,hit=document.elementFromPoint(x,y);if(!visible(e)||x<0||y<0||x>=innerWidth||y>=innerHeight||!(hit===e||e.contains(hit)))throw Error('User variable control covered: '+JSON.stringify({target:e.getAttribute('data-tid'),x,y,width:box.width,height:box.height,covering:hit?.closest('[data-tid]')?.getAttribute('data-tid')}));return {x,y};};
+  const matchingRows=name=>grid.getStore().getData().items.filter(v=>v.data.Name?.toLowerCase()===name.toLowerCase());
+  const boundRow=name=>{
+   const matches=matchingRows(name),view=grid.getView();
+   if(matches.length!==1)throw Error('Exact user variable row required');
+   const el=view.getNode(matches[0]);if(!el||view.getRecord(el)!==matches[0])throw Error('Bound variable row required');return el;
+  };
+  if(mode==='row')return point(boundRow(extra.name));
   if(mode==='button'){
    const es=exact(b.workflow_ref.prefix+';WizrdMCF;VariablesEditValuesWizard;'+extra.name).filter(visible),c=es.length===1&&Ext.getCmp(es[0].id);
    if(es.length!==1||!roots[0].contains(es[0])||c?.el.dom!==es[0]||c.disabled)throw Error('Owned user variable button required');return point(es[0]);
   }
   if(mode==='delete'){
-   const matches=grid.getStore().getData().items.filter(v=>v.data.ID===extra.id&&v.data.Name===extra.name),view=grid.getView();
-   if(matches.length!==1)throw Error('Exact user variable row required');const rowEl=view.getNode(matches[0]);
-   if(!rowEl||view.getRecord(rowEl)!==matches[0])throw Error('Bound variable row required');
+   const rowEl=boundRow(extra.name);
    const base=b.workflow_ref.prefix+';WizrdMCF;VariablesEditValuesWizard;',short=e=>(e.getAttribute('data-tid')||'').replace(base,'');
    const cells=[...rowEl.querySelectorAll('[data-tid]')],imgs=cells.filter(e=>/colTargetDelete/.test(e.getAttribute('data-tid'))).flatMap(c=>[...c.querySelectorAll('img')]).filter(e=>visible(e)&&!e.classList.contains('x-item-disabled'));
    if(imgs.length===1)return point(imgs[0]);
@@ -149,14 +256,14 @@ export async function readUserVariablesSnapshot(page,task,readNode,openPort,read
    throw Error('Native user variable delete control unresolved; row='+cells.map(short).join('|').slice(0,160)+'; buttons='+[...roots[0].querySelectorAll('[data-tid]')].map(short).filter(t=>/^btn|Delete|Remove/.test(t)).join('|').slice(0,200));
   }
   if(mode==='confirm'){
-   const gone=!grid.getStore().getData().items.some(v=>v.data.ID===extra.id),ds=[...document.querySelectorAll('[role="dialog"],.x-message-box')].filter(visible),yes=exact('msgbox;tlb;yes').filter(visible);
+   const gone=matchingRows(extra.name).length===0,ds=[...document.querySelectorAll('[role="dialog"],.x-message-box')].filter(visible),yes=exact('msgbox;tlb;yes').filter(visible);
    if(ds.length>1)throw Error('Several dialogs after user variable delete');
    return {gone,present:ds.length===1,text:ds.length?ds[0].innerText.replace(/\s+/g,' ').trim().slice(0,200):'',yes:ds.length===1&&yes.length===1&&ds[0].contains(yes[0])};
   }
   const ds=exact('EditVariableForm').filter(visible),dialogs=[...document.querySelectorAll('[role="dialog"],.x-window,.bg-dialog')].filter(visible);
   const cmp=t=>{const es=exact('EditVariableForm;'+t);return es.length===1&&Ext.getCmp(es[0].id)?.el.dom===es[0]?Ext.getCmp(es[0].id):null;};
   if(ds.length!==1||dialogs.length!==1||dialogs[0]!==ds[0]||Ext.getCmp(ds[0].id)?.$className!=='bg.wizards.variables.view.EditVariableForm'
-   ||extra.variable!==undefined&&cmp('edtName')?.getValue()!==extra.variable||extra.type!==undefined&&cmp('cbxDataType')?.getValue()!==extra.type)throw Error('Owned user variable editor required');
+   ||extra.variable!==undefined&&cmp('edtName')?.getValue()?.toLowerCase()!==extra.variable.toLowerCase()||extra.type!==undefined&&cmp('cbxDataType')?.getValue()!==extra.type)throw Error('Owned user variable editor required');
   if(mode==='dialog')return true;
   if(mode==='type'){
    const combo=cmp('cbxDataType'),picker=combo?.picker,matches=combo?.getStore().getData().items.filter(v=>v.data.Value===extra.value&&v.data.DisplayText===({1:'Логический',2:'Дата/Время',3:'Вещественный',4:'Целый',5:'Строковый'})[extra.value]);
@@ -168,30 +275,59 @@ export async function readUserVariablesSnapshot(page,task,readNode,openPort,read
    if(c?.$className!=='Ext.form.field.Radio'||c.el.dom.textContent!==String(extra.value)||es.length!==1)throw Error('Owned Boolean radio required');return point(es[0]);
   }
   throw Error('Unknown user snapshot inspection');
- },{task,mode,extra,recordsCode:readRecords.toString(),decoderCode:decode.toString()});
+ },{task,mode,extra,recordsCode:readRecords.toString(),decoderCode:decode.toString(),readVariantsCode:readVariants.toString(),variant});
  const inspect=async(mode,extra={})=>{for(;;){try{return await inspectOnce(mode,extra);}catch(error){if(!String(error.message).includes('User variable control covered'))throw error;await page.waitForTimeout(Math.min(80,remaining()));}}};
+ const finishWizard=async done=>{
+  await at(root+(done?';btnDone':';btnClose')).click({timeout:remaining()});
+  await page.waitForFunction(t=>!document.querySelector('[data-tid='+JSON.stringify(t)+']')?.checkVisibility({checkVisibilityCSS:true})
+   ||[...document.querySelectorAll('[role="dialog"],.x-message-box')].some(e=>e.checkVisibility({checkVisibilityCSS:true})),root,{timeout:remaining()});
+  if(!done&&await at(root).count()){
+   const yes=await page.evaluate(()=>{const visible=e=>e.checkVisibility({checkVisibilityCSS:true}),ds=[...document.querySelectorAll('[role="dialog"],.x-message-box')].filter(visible),es=[...document.querySelectorAll('[data-tid="msgbox;tlb;yes"]')].filter(visible);
+    if(ds.length!==1||ds[0].innerText.replace(/\s+/g,' ').trim()!=='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет'||es.length!==1||!ds[0].contains(es[0]))throw Error('Owned untouched wizard cancellation confirmation required');return true;});
+   if(yes)await at('msgbox;tlb;yes').click({timeout:remaining()});
+  }
+  await page.waitForFunction(t=>{const a=bg.app,m=a.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController;return m instanceof a.ModelForm
+   &&!document.querySelector('[data-tid='+JSON.stringify(t)+']')?.checkVisibility({checkVisibilityCSS:true})
+   &&![...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')].some(e=>e.checkVisibility({checkVisibilityCSS:true}));},root,{timeout:remaining()});
+  opened=false;let after=await readNode(page,b);
+  while(after.surface_pending||after.verified&&after.surface==='graph'&&after.locked){await page.waitForTimeout(Math.min(80,remaining()));after=await readNode(page,b);}
+  if(!after.verified||after.surface!=='graph')throw Error('User snapshot graph return unconfirmed: '+JSON.stringify(after));
+  return after;
+ };
  try{
   let before=await readNode(page,b);
   while(before.surface_pending||before.verified&&before.surface==='graph'&&before.locked){await page.waitForTimeout(Math.min(80,remaining()));before=await readNode(page,b);}
   if(!before.verified||before.surface!=='graph'||before.locked)throw Error('User snapshot graph unavailable: '+JSON.stringify(before));
   const dirty=await inspect('dirty');
-  if(!writing&&!task.allow_dirty&&dirty)return {status:'NOT_APPLIED',verified:false,effect_possible:false,cleanup_complete:true,error:'User snapshot requires a clean package: save this owned package, then use a NEW dock_node_read operation_id'};
   if(task.probe_only)return {status:'SUCCEEDED',verified:true,effect_possible:false,cleanup_complete:true,node_context:before,package_modified:dirty};
   const result=await openPort(page,{...task,direction:'output',kind:'variables',port:4,operation_id:task.operation_id+':port'},readNode);
   effect=result.effect_possible===true;opened=result.status==='SUCCEEDED';if(!opened)throw Error(result.error??'User snapshot opening unconfirmed');
   await page.waitForFunction(t=>{const e=document.querySelector('[data-tid='+JSON.stringify(t)+']'),g=e&&Ext.getCmp(e.id);return typeof g?.getStore==='function'&&g.getStore().isLoading()===false;},root+';VariablesEditValuesWizard;grdTargetColumns',{timeout:remaining()});
-  inventory=await inspect('inventory');portGuid=inventory.port_guid;
+  inventory=await inspect('inventory',{initial:true});
+  if(Object.hasOwn(inventory,'read_error')){
+   const error=inventory.read_error;
+   try{
+    await inspect('cancel_untouched');
+    const after=await finishWizard(false);
+    if(after.locked!==false||!['document_id','workflow_id','node_id'].every(k=>after[k]===b.node[k])
+     ||await inspect('dirty')!==dirty)throw Error('Original graph or package modification state changed');
+    return {status:'FAILED',verified:false,effect_possible:effect,cleanup_complete:true,node_context:after,
+     settings_applied:false,draft_discarded:true,error};
+   }catch(cause){throw Error(error+'; user wizard cleanup unconfirmed: '+String(cause.message).slice(0,240));}
+  }
+  portGuid=inventory.port_guid;
   baseline=inventory.variables;
   const removals=task.remove??[],removed=[];
   if(writing){
-   for(const n of removals)if(!baseline.some(x=>x.name===n))throw Error('User variable to remove not found; no edits applied: '+n);
-   if(removals.some(n=>task.variables.some(v=>v.name===n)))throw Error('remove overlaps variables; no edits applied');
-   for(const v of task.variables){const old=baseline.find(x=>x.name===v.name);if(old&&old.type!==v.type)throw Error('Existing user variable type differs; no edits applied');}
+   const find=(rows,name)=>rows.find(x=>x.name.toLowerCase()===name.toLowerCase());
+   for(const n of removals)if(!find(baseline,n))throw Error('User variable to remove not found; no edits applied: '+n);
+   if(removals.some(n=>find(task.variables,n)))throw Error('remove overlaps variables; no edits applied');
+   for(const v of task.variables){const old=find(baseline,v.name);if(old&&old.type!==v.type)throw Error('Existing user variable type differs; no edits applied');}
    for(const n of removals){
-    const old=inventory.variables.find(x=>x.name===n),row=await inspect('row',{id:old.id,name:old.name});await page.mouse.click(row.x,row.y);
-    const control=await inspect('delete',{id:old.id,name:old.name});await page.mouse.click(control.x,control.y);
+    const row=await inspect('row',{name:n});await page.mouse.click(row.x,row.y);
+    const control=await inspect('delete',{name:n});await page.mouse.click(control.x,control.y);
     for(let confirmed=false;;){
-     const state=await inspect('confirm',{id:old.id});
+     const state=await inspect('confirm',{name:n});
      if(state.gone&&!state.present)break;
      if(state.present&&!confirmed){
       if(!state.yes||!/удал/i.test(state.text))throw Error('Unexpected user variable delete dialog: '+state.text);
@@ -200,13 +336,13 @@ export async function readUserVariablesSnapshot(page,task,readNode,openPort,read
      await page.waitForTimeout(Math.min(100,remaining()));
     }
     await page.waitForFunction(t=>{const e=document.querySelector('[data-tid='+JSON.stringify(t)+']'),grid=e&&Ext.getCmp(e.id);return typeof grid?.getStore==='function'&&grid.getStore().isLoading()===false;},root+';VariablesEditValuesWizard;grdTargetColumns',{timeout:remaining()});
-    inventory=await inspect('inventory');if(inventory.variables.some(v=>v.id===old.id||v.name===n))throw Error('User variable delete readback differs');removed.push(n);
+    inventory=await inspect('inventory');if(find(inventory.variables,n))throw Error('User variable delete readback differs');removed.push(n);
    }
    const equal=(v,a)=>a&&a.type===v.type&&a.cell.is_null===(v.value===null)&&(v.value===null?a.cell.value===null:
     Object.is(a.cell.value,v.type==='integer'?String(v.value):v.type==='datetime'?v.value.slice(0,19)+'.000':v.value));
    for(const v of task.variables){
-    const old=inventory.variables.find(x=>x.name===v.name),type={integer:4,boolean:1,string:5,real:3,datetime:2}[v.type];if(equal(v,old))continue;
-    if(old){const point=await inspect('row',{id:old.id,name:old.name});await page.mouse.click(point.x,point.y);}
+    const old=find(inventory.variables,v.name),type={integer:4,boolean:1,string:5,real:3,datetime:2}[v.type];if(equal(v,old))continue;
+    if(old){const point=await inspect('row',{name:v.name});await page.mouse.click(point.x,point.y);}
     const button=await inspect('button',{name:old?'btnEditMappingColumn':'btnAddMappingColumn'});await page.mouse.click(button.x,button.y);
     await at('EditVariableForm').waitFor({state:'visible',timeout:remaining()});await inspect('dialog',old?{variable:v.name,type}:{});
     if(!old){await at('EditVariableForm;cbxDataType;trg_picker').click({timeout:remaining()});const point=await inspect('type',{value:type});await page.mouse.click(point.x,point.y);}
@@ -226,30 +362,20 @@ export async function readUserVariablesSnapshot(page,task,readNode,openPort,read
     }
     await inspect('dialog',{variable:v.name,type});await at('EditVariableForm;btnApply').click({timeout:remaining()});await page.locator('[data-tid="EditVariableForm"]').waitFor({state:'hidden',timeout:remaining()});
     await page.waitForFunction(t=>{const e=document.querySelector('[data-tid='+JSON.stringify(t)+']'),grid=e&&Ext.getCmp(e.id);return typeof grid?.getStore==='function'&&grid.getStore().isLoading()===false;},root+';VariablesEditValuesWizard;grdTargetColumns',{timeout:remaining()});
-    inventory=await inspect('inventory');const now=inventory.variables.find(a=>a.name===v.name);if(!equal(v,now)||old&&(old.id!==now.id||old.label!==now.label||old.index!==now.index))throw Error('User variable exact value/ID/label/order readback differs');changed.push(v.name);
+    const position=inventory.variables.indexOf(old);
+    inventory=await inspect('inventory');const now=find(inventory.variables,v.name);
+    if(!equal(v,now)||old&&(old.label!==now.label||position!==inventory.variables.indexOf(now)))throw Error('User variable exact value/label/order readback differs');
+    changed.push(v.name);
    }
-   const kept=baseline.filter(v=>!task.variables.some(x=>x.name===v.name)&&!removals.includes(v.name)),same=v=>JSON.stringify(removals.length?{...v,index:undefined}:v);
-   for(const old of kept)if(same(inventory.variables.find(v=>v.id===old.id)??{})!==same(old))throw Error('Unrequested user variable changed');
-   if(removals.length&&JSON.stringify(inventory.variables.filter(v=>kept.some(k=>k.id===v.id)).map(v=>v.id))!==JSON.stringify(kept.map(v=>v.id)))throw Error('Unrequested user variable order changed');
+   const kept=baseline.filter(v=>!find(task.variables,v.name)&&!removals.some(n=>v.name.toLowerCase()===n.toLowerCase()));
+   const untouched=inventory.variables.filter(v=>!find(task.variables,v.name));
+   if(values(untouched)!==values(kept))throw Error('Unrequested user variable value, type, metadata or order changed');
   }
-  const done=writing&&task.finish==='done';await at(root+(done?';btnDone':';btnClose')).click({timeout:remaining()});
-  await page.waitForFunction(t=>!document.querySelector('[data-tid='+JSON.stringify(t)+']')?.checkVisibility({checkVisibilityCSS:true})
-   ||[...document.querySelectorAll('[role="dialog"],.x-message-box')].some(e=>e.checkVisibility({checkVisibilityCSS:true})),root,{timeout:remaining()});
-  if(!done&&await at(root).count()){
-   const yes=await page.evaluate(()=>{const visible=e=>e.checkVisibility({checkVisibilityCSS:true}),ds=[...document.querySelectorAll('[role="dialog"],.x-message-box')].filter(visible),es=[...document.querySelectorAll('[data-tid="msgbox;tlb;yes"]')].filter(visible);
-    if(ds.length!==1||ds[0].innerText.replace(/\s+/g,' ').trim()!=='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет'||es.length!==1||!ds[0].contains(es[0]))throw Error('Owned untouched wizard cancellation confirmation required');return true;});
-   if(yes)await at('msgbox;tlb;yes').click({timeout:remaining()});
-  }
-  await page.waitForFunction(t=>{const a=bg.app,m=a.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController;return m instanceof a.ModelForm
-   &&!document.querySelector('[data-tid='+JSON.stringify(t)+']')?.checkVisibility({checkVisibilityCSS:true})
-   &&![...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')].some(e=>e.checkVisibility({checkVisibilityCSS:true}));},root,{timeout:remaining()});
-  opened=false;let after=await readNode(page,b);
-  while(after.surface_pending||after.verified&&after.surface==='graph'&&after.locked){await page.waitForTimeout(Math.min(80,remaining()));after=await readNode(page,b);}
-  if(!after.verified||after.surface!=='graph')throw Error('User snapshot graph return unconfirmed: '+JSON.stringify(after));
+  const done=writing&&task.finish==='done',after=await finishWizard(done);
   if(writing)return {status:'SUCCEEDED',verified:true,effect_possible:effect,cleanup_complete:true,node_context:after,variables:inventory.variables,before_variables:baseline,changed,removed,settings_applied:done,draft_discarded:!done};
-  if(await inspect('dirty'))return {status:'NOT_APPLIED',verified:false,effect_possible:true,cleanup_complete:true,node_context:after,error:'USER_SNAPSHOT_MARKED_PACKAGE_MODIFIED: untouched VariablesEditValuesWizard changed the clean package'};
+  if(await inspect('dirty')!==dirty)return {status:'NOT_APPLIED',verified:false,effect_possible:true,cleanup_complete:true,node_context:after,error:'USER_SNAPSHOT_CHANGED_MODIFIED_STATE: untouched VariablesEditValuesWizard changed package modification state'};
   return {status:'SUCCEEDED',verified:true,effect_possible:effect,cleanup_complete:true,node_context:after,output:{...inventory,port:4,kind:'variables',port_guid:portGuid,
-   read_id:task.operation_id,execution_id:null,source:'snapshot',native_source:'VariablesEditValuesWizard',fresh:true,package_modified:false}};
+   read_id:task.operation_id,execution_id:null,source:'snapshot',native_source:'VariablesEditValuesWizard',fresh:true,package_modified:dirty}};
  }catch(error){return {status:effect?'AMBIGUOUS':'NOT_APPLIED',verified:false,effect_possible:effect,cleanup_complete:!effect&&!opened,error:String(error.message).slice(0,500)};}
 }
 
