@@ -72,7 +72,7 @@ function browserCode(task,verifyOnly) {
 }
 
 async function editScenario(page,task,inspectStudio,verifyOnly) {
-  let phase='preflight', effectPossible=verifyOnly, opened=false, state, failure;
+  let phase='preflight', effectPossible=verifyOnly, opened=false, abortedDrop=false, state, failure;
   const inspect=(command,parameters)=>page.evaluate(inspectStudio,{task,command,parameters});
   const wait=async (probe,deadline=task.deadline-700)=>{
     do {
@@ -141,7 +141,7 @@ async function editScenario(page,task,inspectStudio,verifyOnly) {
       await page.mouse.move(palette.x,palette.y);
       await inspect('check_drop_start',placement);
       effectPossible=true;
-      let down=false, alt=false;
+      let down=false, alt=false, checkingDrop=false;
       try {
         down=true;
         await page.mouse.down();
@@ -150,7 +150,9 @@ async function editScenario(page,task,inspectStudio,verifyOnly) {
           await page.keyboard.down('Alt');
         }
         await page.mouse.move(point.x,point.y,{steps:24});
+        checkingDrop=true;
         await inspect('check_drop',point);
+        checkingDrop=false;
         await page.mouse.up();
         down=false;
       } finally {
@@ -163,6 +165,7 @@ async function editScenario(page,task,inspectStudio,verifyOnly) {
         } finally {
           if (alt) await page.keyboard.up('Alt');
         }
+        abortedDrop=checkingDrop;
       }
       const added=await wait(()=>inspect('added'));
       if (plan.direct) {
@@ -194,13 +197,15 @@ async function editScenario(page,task,inspectStudio,verifyOnly) {
     restored=await wait(()=>inspect('restore'),task.deadline).then(()=>true,()=>false);
     state=await inspect('state').catch(()=>null)??(verifyOnly?null:state);
   }
+  const {graphUnchanged,...observedState}=state??{};
+  if (abortedDrop && restored && graphUnchanged) effectPossible=false;
   const succeeded=restored && state && (verifyOnly ? !failure : !failure && state.requested_state_verified);
   const status=succeeded?'SUCCEEDED':effectPossible||!restored?'AMBIGUOUS':'NOT_APPLIED';
   return {status,action_key:task.actionKey,action_revision:'1',operation_id:task.operationId,
     phase:succeeded?(state.requested_state_verified?'verified':'observed_state_accepted'):phase,
     effect_possible:effectPossible||!restored, cleanup_complete:status!=='AMBIGUOUS', trace:[],
     output:state?{document_id:task.documentId,workflow_id:task.workflowRef.workflow_id,mode:task.parameters.mode,
-      ...state,viewport_restored:restored,package_saved:false}:{viewport_restored:restored,package_saved:false},
+      ...observedState,viewport_restored:restored,package_saved:false}:{viewport_restored:restored,package_saved:false},
     error:succeeded?null:{code:!restored?'SCENARIO_VIEWPORT_UNCONFIRMED':failure??'SCENARIO_TOPOLOGY_UNCONFIRMED',
       message:status==='AMBIGUOUS'
         ?'Inspect the original operation and verify the graph before continuing. Some steps may have applied.'
@@ -354,6 +359,17 @@ async function inspectStudio({task,command,parameters}) {
   const portKey=(nodeId,portId)=>`${encodeURIComponent(nodeId)}:${portId}`;
   const priorIds=new Set(original?.nodeFacts.map(node=>node.id));
   const priorLinks=new Map(original?.linkFacts.map(edge=>[edge.link_guid,edge]));
+  const checkingDrag=command==='check_drop' && paletteDragActive;
+  const previews=checkingDrag ? nodes.filter(node=>!priorIds.has(node?.FGuid)) : [];
+  const previewNode=previews[0];
+  require(previews.length===0 || (previews.length===1 && previewNode
+    && (!previewNode.FIconCls || previewNode.FIconCls===task.icon)),'SCENARIO_GRAPH_CHANGED_BEFORE_DROP');
+  const previewLinks=new Set(checkingDrag && p.autolink===true ? links.filter(link=>{
+    if (!link || priorLinks.has(link.FGuid)) return false;
+    const from=link.FSourcePort?.parent, to=link.FTargetPort?.parent;
+    if (priorIds.has(from?.FGuid) && priorIds.has(to?.FGuid)) return false;
+    return (previewNode && (from===previewNode || to===previewNode)) || link.FGuid==null || link.FGuid==='';
+  }) : []);
   const grid=Number.isFinite(graph.gridSize) && graph.gridSize>0 ? graph.gridSize : 8;
   const position={x:Math.round(p.position.x/grid)*grid,y:Math.round(p.position.y/grid)*grid};
   const atPosition=({x,y})=>Math.abs(x-position.x)<0.1 && Math.abs(y-position.y)<0.1;
@@ -374,7 +390,7 @@ async function inspectStudio({task,command,parameters}) {
     }
   }
   const nativeNodes=new Map(), nativePorts=new Map(), nativeLinks=new Map();
-  const nodeFacts=nodes.filter(node=>node!==pendingDrop).map(node=>{
+  const nodeFacts=nodes.filter(node=>node!==pendingDrop && node!==previewNode).map(node=>{
     const id=guid(node), g=node.FCell?.geometry;
     require(!nativeNodes.has(id) && g && [g.x,g.y,g.width,g.height].every(Number.isFinite),'SCENARIO_NODE_IDENTITY_UNAVAILABLE');
     nativeNodes.set(id,node);
@@ -390,7 +406,7 @@ async function inspectStudio({task,command,parameters}) {
   // A native autolink can already point at the dropped node before its ports are indexed.
   const observableLinks=pendingDrop ? links.filter(link=>
     priorLinks.has(guid(link)) || link.FTargetPort?.parent!==pendingDrop) : links;
-  const linkFacts=observableLinks.map(link=>{
+  const linkFacts=observableLinks.filter(link=>!previewLinks.has(link)).map(link=>{
     const from=link.FSourcePort, to=link.FTargetPort, cell=link.FCell, id=guid(link);
     const sourcePortId=guid(from), targetPortId=guid(to);
     const sourceNodeId=guid(from.parent), targetNodeId=guid(to.parent);
@@ -486,7 +502,8 @@ async function inspectStudio({task,command,parameters}) {
         && nativePorts.get(portKey(newLinks[0].source_node_id,newLinks[0].source_port_guid)).FType===1
         && newLinks[0].target_node_id===added.FGuid
         && nativePorts.get(portKey(newLinks[0].target_node_id,newLinks[0].target_port_guid)).FType===0:newLinks.length===0));
-    return {requested_state_verified:verified,node_ids:newNodes.map(node=>node.id),new_links:newLinks,
+    return {graphUnchanged:unchangedNodes && !newNodes.length && !newLinks.length && !missing.length,
+      requested_state_verified:verified,node_ids:newNodes.map(node=>node.id),new_links:newLinks,
       missing_link_guids:missing.map(edge=>edge.link_guid),direct_link_present:directPresent};
   }
   if (command==='added') {
@@ -538,8 +555,12 @@ async function inspectStudio({task,command,parameters}) {
     const destination=project();
     const selected=command==='check_drop'?parameters:destination;
     const top=hit(selected);
-    require(inCanvas(selected) && !cellAt(selected) && (root.contains(top)
-      || (command==='check_drop' && top?.closest('.x-dd-drag-proxy,.x-dd-drag-ghost,.bg-drag-proxy'))),
+    const inside=inCanvas(selected);
+    const cell=inside?cellAt(selected):null;
+    const overPreview=cell && (cell===previewNode?.FCell || [...previewLinks].some(link=>link.FCell===cell))
+      && ![...nativeNodes.values(),...nativeLinks.values()].some(entry=>entry.FCell===cell);
+    require(inside && (!cell || overPreview) && (root.contains(top)
+      || (checkingDrag && top?.closest('.x-dd-drag-proxy,.x-dd-drag-ghost,.bg-drag-proxy'))),
     'SCENARIO_DROP_NOT_FREE');
     if (command==='check_drop') {
       require(paletteDragActive
