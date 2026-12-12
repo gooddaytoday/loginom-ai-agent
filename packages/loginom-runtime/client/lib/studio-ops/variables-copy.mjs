@@ -92,7 +92,7 @@ async function copyVariables(page,task,surface) {
     const handle=await page.evaluateHandle(surface,{task,stage,handle:true,...extra});
     try {
       const element=handle.asElement();
-      if (!element && stage==='apply-all' && await handle.jsonValue()===null) return;
+      if (!element && (stage==='apply-all'||stage==='grid-links-mode') && await handle.jsonValue()===null) return;
       if (!element) throw Error('Owned variable control unavailable');
       if (stage==='paste') pastePossible=true;
       await element.click({timeout:remaining()});
@@ -128,21 +128,25 @@ async function copyVariables(page,task,surface) {
       await returnToScenario();
       return false;
     }
-    await wait('grid');
+    if (await wait('grid',{offerLinksMode:true})==='links-mode') {
+      await click('grid-links-mode');
+      await wait('grid');
+    }
     return true;
   };
   const close = async (emergency=false) => {
     if (!emergency) await arrive();
-    const state=await wait('surface',{emergency});
+    let state=await wait('surface',{emergency});
     if (state==='conflict') await click('abort-conflict',{emergency});
     if (state==='deactivation') await click('refuse-deactivation');
-    if (state==='confirm-close') await click('confirm-close');
     if (state==='menu') await inspect('hide-menu');
     if (state==='wizard'||state==='conflict') {
       if (!emergency) await wait('opened');
       await click('close',{emergency});
-      if (await wait('closing',{emergency})==='confirm-close') await click('confirm-close');
+      state='closing';
     }
+    if (state==='closing') state=await wait('closing',{emergency});
+    if (state==='confirm-close') await click('confirm-close',{emergency});
     await wait('closed',{emergency});
     await returnToScenario(emergency);
   };
@@ -226,7 +230,7 @@ async function copyVariables(page,task,surface) {
     await close();
     return success(proof);
   } catch (error) {
-    const reason=error?.message==='Variable copy deadline'||error?.name==='TimeoutError'?'DEADLINE'
+    const reason=Date.now()>=task.deadline||error?.message==='Variable copy deadline'||error?.name==='TimeoutError'?'DEADLINE'
       :error?.message==='Owned variable control unavailable'?'CONTROL_UNAVAILABLE':'STAGE_FAILED';
     const diagnostic=' (stage='+failureStage+(failureDetail?' detail='+failureDetail:'')+' reason='+reason+')';
     let cleanup=!ownsSurface;
@@ -247,11 +251,10 @@ async function copyVariables(page,task,surface) {
 }
 
 // Values, row records and browser object identities stay inside the document.
-async function variableSurface({task,stage,side,handle,recover,guid,emergency}) {
+async function variableSurface({task,stage,side,handle,recover,guid,emergency,offerLinksMode}) {
   const {request:binding,parameters} = task;
   const {prefix,tab_tid} = binding.workflow_ref;
   const base=prefix+';WizrdMCF';
-  const editor=base+';VariablesEditValuesWizard;';
   const need=(condition,message)=>{if (!condition) throw Error(message);};
   const prep=globalThis.__loginomDockPreparationV1, app=globalThis.bg?.app;
   const prepare=prep?.receipts?.get(task.sourceOperation), owner=prepare?.stepSession;
@@ -269,9 +272,10 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency}) 
     const cmp=e&&globalThis.Ext?.getCmp?.(e.id);
     return cmp?.el?.dom===e?cmp:null;
   };
+  const inside=(root,tid)=>one(exact(tid).filter(e=>root.contains(e)));
   const control=(root,tid,label)=>{
-    const el=one(exact(tid));
-    need(el && root.contains(el) && native(el) && !native(el).disabled
+    const el=inside(root,tid);
+    need(el && native(el) && !native(el).disabled
       && !el.closest('.x-item-disabled,.x-btn-disabled,.x-menu-item-disabled') && (!label||text(el)===label),
     'Owned variable control unavailable');
     return el;
@@ -305,7 +309,7 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency}) 
   const canvas=exact(prefix+';ModelForm;cmpDiagram').find(el=>el===graph?.container);
   const graphVisible=model instanceof app.ModelForm && canvas && graph?.container===canvas;
   // Ext also uses bare masks on disabled controls within the wizard.
-  const maskOwners=[root,tab,card?.el?.dom,canvas];
+  const maskOwners=[document.body,root,tab,card?.el?.dom,canvas];
   const masks=all('.x-mask,.x-mask-msg,.bg-mask-message').filter(e=>!e.closest('[data-tid="OpenDialogForm"]')
     && (e.matches('.x-mask-msg,.bg-mask-message,[data-tid="MF"] > .x-mask') || maskOwners.includes(e.parentElement)));
   const blocked=masks.length>0;
@@ -403,7 +407,7 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency}) 
   if (dialog) {
     need(native(dialog) && (configureDialog || closeDialog || conflictDialog),'Foreign dialog in variables copy');
     const modalMask=e=>e.classList.contains('x-mask')&&!e.classList.contains('x-mask-msg')&&!text(e)
-      && e.parentElement?.getAttribute('data-tid')==='MF';
+      && (e.parentElement===document.body || e.parentElement===root || e.parentElement?.getAttribute('data-tid')==='MF');
     const graphMask=e=>configureDialog&&e.classList.contains('bg-mask-message')&&!e.matches('.x-mask,.x-mask-msg')
       && (e.getAttribute('data-tid')===prefix || e===model.FView?.el?.dom) && e.contains(canvas);
     need(masks.every(e=>modalMask(e)||graphMask(e)),'Foreign mask in variables copy');
@@ -416,7 +420,7 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency}) 
     if (configureDialog) return 'deactivation';
     if (conflictDialog) return 'conflict';
     if (menu) return 'menu';
-    if (root) return 'wizard';
+    if (root) return opening?.closing?'closing':'wizard';
     return (emergency||graphReady)&&!blocked&&!pendingOpen?'graph':null;
   }
   if (stage==='refuse-deactivation') {
@@ -453,32 +457,63 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency}) 
     const nodes=model.FDiagram.FNodes.FCollection;
     const node=one(nodes.filter(n=>n.FGuid===endpoint.node_id));
     const port=node&&one(node.FPorts.flatMap(group=>group.FCollection).filter(p=>p.FGuid===endpoint.port_guid));
+    if (node?.FLocked===true) return {detail:'port_locked',refused:true};
     need(node?.FLocked===false&&port?.data&&[0,1,2].includes(port.FStatus)&&port.FSubType===3&&[0,1].includes(port.FType)
       &&port.parent===node&&port.FCell?.parent===node.FCell,'Editable local variables port required');
     const old=op.ports[side];
     const other=op.ports[side==='source'?'target':'source'];
     need((!old||old.port===port&&old.node===node&&old.data===port.data&&old.cell===port.FCell)
       && other?.port!==port,'Variable port identity changed');
-    const nodeTid=graph.view.getState(node.FCell)?.shape?.node?.getAttribute('data-tid');
-    const dom=graph.view.getState(port.FCell)?.shape?.node, tid=dom?.getAttribute('data-tid');
-    const suffix=tid?.slice((nodeTid??'').length+1);
-    const match=/^(Input|Output)_Var-(\d{1,2})$/.exec(suffix??'');
-    need(nodeTid&&tid.startsWith(nodeTid+';')&&match&&(port.FType===1)===(match[1]==='Output')
-      &&(port.FPortIndex===undefined||port.FPortIndex===Number(match[2]))
-      &&visible(dom)&&canvas.contains(dom)&&one(exact(tid).filter(e=>canvas.contains(e)))===dom,'Unbound variable port');
-    const box=dom.getBoundingClientRect(), bounds=canvas.getBoundingClientRect();
-    let point;
-    for (const dy of [.5,.25,.75]) for (const dx of [.5,.25,.75]) {
-      if (point) break;
-      const x=box.x+box.width*dx,y=box.y+box.height*dy,hit=document.elementFromPoint(x,y);
-      const sameSvg=dom.ownerSVGElement && hit?.ownerSVGElement===dom.ownerSVGElement && canvas.contains(hit);
-      if ((hit===dom||dom.contains(hit)||sameSvg)
-        && graph.getCellAt(x-bounds.x+canvas.scrollLeft,y-bounds.y+canvas.scrollTop)===port.FCell) point={x,y};
+
+    const locate = () => {
+      const nodeDom=graph.view.getState(node.FCell)?.shape?.node;
+      const nodeTid=nodeDom?.getAttribute('data-tid');
+      if (!nodeTid||!canvas.contains(nodeDom)) return {detail:'port_tid_missing'};
+      const prefix=nodeTid+';'+(port.FType===1?'Output':'Input')+'_Var-';
+      const indexOf=e=>{
+        const tid=e?.getAttribute('data-tid');
+        if (!tid?.startsWith(prefix)) return;
+        const suffix=tid.slice(prefix.length), index=Number(suffix);
+        if (/^\d{1,2}$/.test(suffix) && (port.FPortIndex===undefined||port.FPortIndex===index)) return index;
+      };
+      const bounds=canvas.getBoundingClientRect();
+      const cellAt=(x,y)=>graph.getCellAt(x-bounds.left+canvas.scrollLeft,y-bounds.top+canvas.scrollTop);
+      const shape=graph.view.getState(port.FCell)?.shape?.node;
+      const shapeTid=shape?.getAttribute('data-tid');
+      const matches=indexOf(shape)!==undefined?exact(shapeTid).filter(e=>canvas.contains(e)):[];
+      let drawing=matches.length===1 && matches[0]===shape?shape:null;
+      if (!drawing) {
+        // The submodel renderer can retain the TID on a different SVG than mxGraph's shape.
+        drawing=one([...canvas.querySelectorAll('[data-tid^='+JSON.stringify(prefix)+']')].filter(e=>{
+          if (!visible(e)||indexOf(e)===undefined) return false;
+          const box=e.getBoundingClientRect();
+          return cellAt(box.left+box.width/2,box.top+box.height/2)===port.FCell;
+        }));
+      }
+      if (!drawing) return {detail:'port_tid_missing'};
+      const box=drawing.getBoundingClientRect();
+      for (const dy of [.5,.25,.75]) for (const dx of [.5,.25,.75]) {
+        const x=box.left+box.width*dx,y=box.top+box.height*dy,hit=document.elementFromPoint(x,y);
+        const sameSvg=drawing.ownerSVGElement && hit?.ownerSVGElement===drawing.ownerSVGElement && canvas.contains(hit);
+        if (!hit?.closest('[data-tid$=";NodesControls"]') && (hit===drawing||drawing.contains(hit)||sameSvg)
+          && cellAt(x,y)===port.FCell)
+          return {point:{x,y},index:indexOf(drawing)};
+      }
+      return {detail:'port_hit_missing'};
+    };
+    let portTarget=locate();
+    if (!portTarget.point && graph.getSelectionCells?.().length) {
+      graph.clearSelection?.();
+      portTarget=locate();
     }
-    need(point,'Variable port has no native hit point');
+    if (!portTarget.point && graph.scrollCellToVisible) {
+      graph.scrollCellToVisible(port.FCell);
+      portTarget=locate();
+    }
+    if (!portTarget.point) return {detail:portTarget.detail,refused:true};
     op.ports[side]??={port,node,data:port.data,cell:port.FCell};
-    op.opening={...op.ports[side],side,index:Number(match[2]),model,workflow:active};
-    return point;
+    op.opening={...op.ports[side],side,index:portTarget.index,model,workflow:active};
+    return portTarget.point;
   }
   if (stage==='port-menu'||stage==='configure') {
     if (!menu && stage==='port-menu') return null;
@@ -519,10 +554,28 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency}) 
     need(conflictDialog,'Owned variable conflict unavailable');
     return control(dialog,'msgbox;tlb;cancel','Прервать');
   }
-  const gridElement=one(exact(editor+'grdTargetColumns'));
+  const editTid=base+';VariablesEditValuesWizard', tuneTid=base+';TuneVariablesMappingWizard';
+  const gridElement=one([...root.querySelectorAll('[data-tid$=";grdTargetColumns"]')]
+    .filter(e=>e.getAttribute('data-tid').startsWith(base+';')&&visible(e)&&native(e)));
+  const form=one([inside(root,editTid),inside(root,tuneTid)].filter(e=>e&&(!gridElement||e.contains(gridElement))));
+  const formTid=form?.getAttribute('data-tid');
+  const editor=formTid?formTid+';':gridElement?.getAttribute('data-tid').slice(0,-'grdTargetColumns'.length);
+  if (!gridElement && !dialog && formTid===tuneTid
+    && ((stage==='grid'&&offerLinksMode)||stage==='grid-links-mode')) {
+    const radio=inside(form,tuneTid+';rbLinks');
+    const display=radio&&inside(radio,tuneTid+';rbLinks;DisplayEl');
+    if (display && native(radio)?.getValue?.()===false) {
+      if (stage==='grid') return 'links-mode';
+      control(form,tuneTid+';rbLinks');
+      return display;
+    }
+  }
+  if (stage==='grid-links-mode') return null;
   const grid=native(gridElement), store=grid?.getStore?.();
-  if (!grid || !store || store.isLoading?.()===true)
-    return stage==='grid'?{detail:!grid?'grid_missing':!store?'store_missing':'store_loading'}:null;
+  if (!grid || !store || store.isLoading?.()===true) {
+    const missingGrid=formTid===editTid?'grid_missing_edit':formTid===tuneTid?'grid_missing_tune':'wizard_form_missing';
+    return stage==='grid'?{detail:!grid?missingGrid:!store?'store_missing':'store_loading'}:null;
+  }
   const collection=store.getData?.(), items=collection?.items, full=collection?.getSource?.()?.items;
   const filtered=store.isFiltered?.()===true || (Array.isArray(items) && full!=null
     && (!Array.isArray(full) || full.length!==items.length || !full.every(row=>items.includes(row))));
@@ -580,7 +633,7 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency}) 
     selection.select(chosen,false);
     const selected=selection.getSelection();
     need(selected.length===chosen.length && chosen.every(record=>selected.includes(record)),'Selection could not be verified');
-    return control(root,editor+'btnCopy');
+    return control(form??root,editor+'btnCopy');
   }
   if (stage==='clipboard') {
     const value=await navigator.clipboard.readText();
@@ -600,7 +653,7 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency}) 
       need(op.clipboardText && await navigator.clipboard.readText()===op.clipboardText,'Variable clipboard changed before Paste');
       return true;
     }
-    const el=control(root,editor+'btnPaste');
+    const el=control(form??root,editor+'btnPaste');
     op.paste=true;
     return el;
   }

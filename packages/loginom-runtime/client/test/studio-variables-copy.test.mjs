@@ -41,8 +41,8 @@ test('clipboard tool admission requires both isolated CLI configuration and head
 });
 
 function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false,sourceStatus=1,targetStatus=1,
-  submodels=false,portValues,workflow,packagePath=null,loadingWizard=false,svgOverlay=false,sourceInput=false,
-  staggeredGrid=false,filteredGrid=false,staggeredNavigation=false,stalledEntry=null,stalledGrid=false,closeDelay=0}) {
+  submodels=false,portValues,workflow,packagePath=null,loadingWizard=false,svgOverlay=false,separatePortSvg=false,sourceInput=false,
+  staggeredGrid=false,filteredGrid=false,wizardKind='VariablesEditValuesWizard',nestedGrid=false,linksMode=false,staggeredNavigation=false,stalledEntry=null,stalledGrid=false,closeDelay=0,closeBodyMask=false}) {
   const {prefix,tab_tid,navigation_path}=workflow, tab=document.createElement('button');
   tab.className='x-tab-active';
   tab.dataset.tid=tab_tid;
@@ -67,10 +67,14 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
     el.onclick=click;
     return el;
   };
-  const messageBox=()=>{
-    const mask=overlay.appendChild(document.createElement('div'));
+  const modalMask=parent=>{
+    const mask=parent.appendChild(document.createElement('div'));
     mask.className='x-mask';
     mask.style.height='1px';
+    return mask;
+  };
+  const messageBox=(maskOwner=overlay)=>{
+    modalMask(maskOwner);
     const dialog=make(overlay,'div','msgbox').el.dom;
     dialog.className='x-message-box';
     dialog.setAttribute('role','dialog');
@@ -213,8 +217,9 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
       }
       const port=n.FPorts[0].FCollection[0];
       const portTid=tid+';'+(port.FType===0?'Input':'Output')+'_Var-'+port.FPortIndex;
-      let element,gestureTarget;
-      if (svgOverlay) {
+      let element,gestureTarget,shapeNode;
+      const splitSvg=separatePortSvg&&graphWorkflow!==scenario;
+      if (svgOverlay||splitSvg) {
         const svgChild=(parent,tag,attributes)=>{
           const el=parent.appendChild(document.createElementNS('http://www.w3.org/2000/svg',tag));
           for (const [key,value] of Object.entries(attributes)) el.setAttribute(key,value);
@@ -222,7 +227,7 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
         };
         const svg=svgChild(graph,'svg',{width:48,height:24});
         element=svgChild(svg,'rect',{width:48,height:24,'data-tid':portTid});
-        svgChild(svg,'rect',{width:48,height:24,fill:'gray'});
+        shapeNode=svgChild(svg,'rect',{width:48,height:24,fill:'gray'});
         // The centre is covered by HTML, while off-centre points hit the sibling SVG overlay.
         const centre=svgChild(svg,'foreignObject',{x:20,y:8,width:8,height:8});
         centre.appendChild(document.createElement('div')).style.height='8px';
@@ -231,7 +236,7 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
         element=button(graph,portTid,'Variables',()=>{});
         gestureTarget=element;
       }
-      states.set(port.FCell,{shape:{node:element}});
+      states.set(port.FCell,{shape:{node:splitSvg?shapeNode:element}});
       gestureTarget.oncontextmenu=event=>{
         event.preventDefault();
         model.FCurrentPortMenu=port;
@@ -279,7 +284,10 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
     surface.replaceChildren();
     const base=prefix+';WizrdMCF';
     const root=make(surface,'section',base).el.dom;
-    const wiz=base+';VariablesEditValuesWizard;';
+    const formTid=base+';'+wizardKind;
+    const form=make(root,'div',formTid).el.dom;
+    const wiz=formTid+';';
+    const gridTid=wiz+(nestedGrid?'GridPanel;':'')+'grdTargetColumns';
     const key=port.parent===from?'source-port':'target-port';
     const rows=structuredClone(values[key]).map((data,Index)=>({data:staggeredGrid?data:{...data,Index},isModel:true}));
     let selected=[];
@@ -287,7 +295,7 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
       :staggeredGrid?{items:[...rows]}:undefined}),
       getCount:()=>rows.length,isLoading:()=>false,isFiltered:()=>false};
     const selection={select:records=>{selected=records;},getSelection:()=>selected};
-    const mountGrid=()=>make(root,'div',wiz+'grdTargetColumns','Variables',{getStore:()=>store,getSelectionModel:()=>selection});
+    const mountGrid=()=>make(form,'div',gridTid,'Variables',{getStore:()=>store,getSelectionModel:()=>selection});
     if (staggeredGrid) {
       setTimeout(mountGrid,200);
       const disabled=button(root,wiz+'btnDisabled','Disabled',()=>{});
@@ -296,6 +304,14 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
       localMask.className='x-mask';
       localMask.textContent=' ';
       localMask.style.cssText='display:block;width:1px;height:1px';
+    } else if (linksMode) {
+      let enabled=false;
+      const radio=make(form,'div',wiz+'rbLinks','',{getValue:()=>enabled}).el.dom;
+      button(radio,wiz+'rbLinks;DisplayEl','Связи',()=>{
+        if (enabled) throw Error('Links mode already active');
+        enabled=true;
+        mountGrid();
+      });
     } else if (!stalledGrid) mountGrid();
     const deleteColumn=make(root,'div',wiz+'colTargetDelete','',{disabled:true,$className:'Ext.grid.column.Action'});
     const deleteMask=deleteColumn.el.dom.appendChild(document.createElement('div'));
@@ -315,14 +331,14 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
     }
     controller.Node.data.node=Object.assign(new WizardTreeNode(),{ParentNode:portTree});
     controller.FController=Object.assign(new WizardModelComponentForm(),{FView:{el:{dom:root}},FModelSocket:{}});
-    button(root,wiz+'btnCopy','Копировать',async()=>{
+    button(form,wiz+'btnCopy','Копировать',async()=>{
       counters.copy++;
       state.tsv='Name\tDataType\tValue\r\n'+selected.map(({data})=>[
         data.Name,{4:'integer',5:'string'}[data.DataType],JSON.stringify(data.DisplayValue),
       ].join('\t')).join('\r\n');
       await navigator.clipboard.writeText(state.tsv);
     });
-    button(root,wiz+'btnPaste','Вставить',async()=>{
+    button(form,wiz+'btnPaste','Вставить',async()=>{
       counters.paste++;
       const incoming=(await navigator.clipboard.readText()).split(/\r?\n/).slice(1).map(line=>{
         const [name,type,value]=line.split('\t');
@@ -377,9 +393,13 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
       loadingMask?.remove();
       if (!closeConfirmation) return showGraph();
       const confirm=()=>{
-        const dialog=messageBox();
+        const bodyMask=closeBodyMask?modalMask(document.body):null;
+        const dialog=messageBox(closeBodyMask?root:overlay);
         make(dialog,'div','msgbox;cnt;cnt;cmp','Вы действительно хотите закрыть мастер настройки?');
-        button(dialog,'msgbox;tlb;yes','Да',showGraph);
+        button(dialog,'msgbox;tlb;yes','Да',()=>{
+          bodyMask?.remove();
+          showGraph();
+        });
         button(dialog,'msgbox;tlb;no','Нет',()=>overlay.replaceChildren());
       };
       if (closeDelay) setTimeout(confirm,closeDelay);
@@ -419,7 +439,7 @@ async function browserFixture(t,options={}) {
   const read=()=>page.evaluate(()=>({
     ...window.state, wizard:!!document.querySelector('[data-tid="MF;TF-1;WizrdMCF"]'),
     dialog:!!document.querySelector('.x-message-box'),
-    masked:!!document.querySelector('[data-tid="MF"] > .x-mask'),
+    masked:!!document.querySelector('body > .x-mask, [data-tid="MF"] > .x-mask, [data-tid$=";WizrdMCF"] > .x-mask'),
     inSubmodel:!!document.querySelector('[data-tid="MF;TF-1;Graph;LeaveSubmodelLabel;Label"]'),
   }));
   return {page,context,grants,run,read};
@@ -559,6 +579,22 @@ test('copy waits for the variable grid, accepts its full source and ignores a di
   assert.equal(after.counters.done,1);
 });
 
+for (const [label,options] of [
+  ['edit values',{}],
+  ['tune mapping with a nested grid',{wizardKind:'TuneVariablesMappingWizard',nestedGrid:true}],
+  ['tune mapping with a links switch',{wizardKind:'TuneVariablesMappingWizard',linksMode:true}],
+]) {
+  test(`copies variables through the ${label} wizard`,async t=>{
+    const f=await browserFixture(t,options);
+    const result=await f.run({variable_names:['Added']},12_000);
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(result.output.copied_names,['Added']);
+    const after=await f.read();
+    assert.equal(after.wizard||after.dialog,false);
+    assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[]});
+  });
+}
+
 test('copy refuses an incomplete variable inventory before clipboard access',async t=>{
   const f=await browserFixture(t,{filteredGrid:true});
   const before=await f.read();
@@ -594,6 +630,17 @@ test('a sibling SVG overlay permits an off-centre hit on the same variable cell'
   assert.equal((await f.read()).wizard,false);
 });
 
+test('copies to a submodel port whose TID is on a different SVG element from the mxGraph shape',async t=>{
+  const f=await browserFixture(t,{submodels:'nested',separatePortSvg:true});
+  const root={node_id:'variables',port_guid:'variables-port'};
+  const result=await f.run({source:root,target:{...root,submodel_path:['sub-target']},variable_names:['Added']});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['Added']);
+  const after=await f.read();
+  assert.equal(after.inSubmodel||after.wizard||after.dialog,false);
+  assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[]});
+});
+
 for (const [nestedStatus,reverse] of [[0,false],[2,true]]) {
   test(`root and submodel variable ports with identical GUIDs can copy (nested status ${nestedStatus})`,async t=>{
     const f=await browserFixture(t,{submodels:'nested',sourceStatus:0,targetStatus:nestedStatus});
@@ -627,9 +674,9 @@ test('copy waits for the submodel and parent diagrams during navigation',async t
 for (const [stage,detail,options] of [
   ['arrive','arrive_enter_owner',{stalledEntry:'graph'}],
   ['arrive','arrive_enter_owner',{stalledEntry:'owner'}],
-  ['grid','grid_missing',{stalledGrid:true,closeConfirmation:true,closeDelay:2300}],
+  ['grid','grid_missing_edit',{stalledGrid:true,closeConfirmation:true,closeDelay:2300,closeBodyMask:true}],
 ]) {
-  test(`deadline during ${stage}${options.stalledEntry?' at the '+options.stalledEntry:''} discards owned UI and confirms no Paste from the root graph`,async t=>{
+  test(`deadline during ${stage}${options.stalledEntry?' at the '+options.stalledEntry:' with a body mask during Close'} discards owned UI and confirms no Paste from the root graph`,async t=>{
     const f=await browserFixture(t,{submodels:'nested',...options});
     const before=await f.read();
     const root={node_id:'variables',port_guid:'variables-port'};
@@ -711,7 +758,7 @@ test('refuses the masked deactivation prompt and CLI closes the saved package cl
 
 for (const [stage,options,refusals] of [
   ['configure',{deactivation:true},1],
-  ['close',{closeConfirmation:true},0],
+  ['close',{closeConfirmation:true,closeBodyMask:true},0],
 ]) {
   test(`cleans up the owned masked dialog if the ${stage} click reply is lost`,async t=>{
     const f=await browserFixture(t,options);
