@@ -100,7 +100,7 @@ async function executeScenario(task,redact,consolePageSize,consoleLineLength) {
         // Keep the conservative redaction for filenames containing Unicode line separators.
         let filenameEnd;
         if (!/[\u2028\u2029]/.test(filename)){
-          for (const extension of filename.matchAll(/\.[\p{L}\d_-]+(?=[ \t]|\.(?=[ \t]|$)|\)+(?=[ \t.]|$)|$)/gu)){
+          for (const extension of filename.matchAll(/\.[\p{L}\d_-]+(?=[ \t]|\.(?=[ \t]|$)(?![ \t]+\([^()]*\)\.[\p{L}\d_-])|\)+(?=[ \t.]|$)|$)/gu)){
             filenameEnd=extension.index+extension[0].length;
             if (filename[filenameEnd]==='.') break;
           }
