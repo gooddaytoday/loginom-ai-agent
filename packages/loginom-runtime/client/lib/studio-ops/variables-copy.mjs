@@ -4,7 +4,7 @@ const id = {type:'string',pattern:'^[A-Za-z0-9_.:{}-]{1,128}$'};
 const variableName = {type:'string',pattern:'^[A-Za-z_][A-Za-z_0-9]{0,127}$'};
 const shape = (properties,required=Object.keys(properties)) => ({type:'object',additionalProperties:false,properties,required});
 const names = {type:'array',items:variableName,maxItems:128,uniqueItems:true};
-const copyOutput = {document_id:id,workflow_id:id,copy_applied:{type:'boolean'}};
+const copyOutput = {document_id:id,workflow_id:id,copy_applied:{type:'boolean'},package_saved:{const:false}};
 const nameCount = {type:'integer',minimum:0,maximum:128};
 const port = shape({node_id:id,port_guid:id,submodel_path:{type:'array',items:id,maxItems:8}},['node_id','port_guid']);
 const identity = {document_id:id,workflow_id:id,source:port,target:port};
@@ -154,7 +154,7 @@ async function copyVariables(page,task,surface) {
     'Both ports must be editable local variable ports. Prefer inactive nodes to avoid deactivation.'+diagnostic);
   const success = proof => {
     pastePossible=proof.changed===true;
-    const output={document_id,workflow_id,copy_applied:proof.applied};
+    const output={document_id,workflow_id,copy_applied:proof.applied,package_saved:false};
     const lists={copied_names:proof.copied,conflicting_names:proof.conflicts};
     // Names are ASCII. Leave room for JSON escaping and both copies of the receipt in the MCP reply.
     if (JSON.stringify(lists).length<=20_000) return result('SUCCEEDED',null,null,{...output,...lists});

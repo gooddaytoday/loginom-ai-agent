@@ -496,6 +496,7 @@ for (const [policy,applyAll,choices,expected] of [
     }});
     assert.equal(result?.status,'SUCCEEDED',JSON.stringify({result,wizard:(await f.read()).wizard}));
     assert.equal(result.cleanup_complete,true);
+    assert.equal(result.output.package_saved,false);
     assert.deepEqual(result.output.conflicting_names,['AreaTag','Limit']);
     const after=await f.read();
     assert.deepEqual(after.values['source-port'],before.values['source-port']);
@@ -827,6 +828,7 @@ test('large replace fits the full MCP reply and retains every name in the local 
   assert.equal(summary.copied_count,128);
   assert.equal(summary.conflicting_count,128);
   assert.equal(summary.copy_applied,true);
+  assert.equal(summary.package_saved,false);
 
   const journal=await readFile(join(directory,'execution-events.jsonl'),'utf8');
   const receipt=journal.trimEnd().split('\n').map(line=>JSON.parse(line))
@@ -889,6 +891,7 @@ test('after an unconfirmed Done, inspect and observe recover from destination re
   }})).content[0].text);
   assert.equal(recovered.status,'SUCCEEDED',JSON.stringify(recovered));
   assert.equal(recovered.output.copy_applied,true);
+  assert.equal(recovered.output.package_saved,false);
   assert.deepEqual((await f.read()).counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[['replace',true]]});
   assert.equal(bridge.hasUnsettledWork(),false);
   const shutdown=await bridge.close();
@@ -950,6 +953,7 @@ test('a failed Paste closes the masked conflict and recovery checks the unchange
   const after=await f.read();
   assert.equal(recovered.status,'SUCCEEDED',JSON.stringify(recovered));
   assert.equal(recovered.output.copy_applied,false);
+  assert.equal(recovered.output.package_saved,false);
   assert.equal(await f.page.evaluate(()=>navigator.clipboard.readText()),'isolated-check');
   assert.deepEqual(after.values,before.values);
   assert.equal(after.wizard||after.dialog,false);
