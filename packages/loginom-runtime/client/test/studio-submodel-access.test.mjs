@@ -1,0 +1,746 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
+import {Server} from '@modelcontextprotocol/sdk/server/index.js';
+import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
+import {createArtifactStore} from '../lib/artifacts.mjs';
+import {createBridge} from '../lib/bridge.mjs';
+import {runInNewContext} from 'node:vm';
+import {createActionRuntime} from '../lib/executor.mjs';
+import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+
+const origin = 'https://studio.example';
+const workflowRef = {workflow_id:'workflow',prefix:'MF;TF-1',tab_tid:'tab',navigation_path:[]};
+const request = {document_id:'doc',workflow_id:'workflow',node_id:'node'};
+const tool = 'dock_submodel_access';
+const emptyTreeFilters = [
+  {getProperty:()=>'text',getValue:()=>''},
+  {getId:()=>'description',_value:''},
+];
+
+function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=false, beforeConfirm,
+  svgOverlay=false, selectionOverlay=false, overlayAction, initiallySelected=true, popupTid='frmSelectVisibilityForm',
+  delayedRadio=false, visibilityFailure, nativeWizardTree=false, treeFilters, searchText='', pickFailure,
+  closeDelayMs=0, wizardOpenDelay=0, interruptOpening=false}={}) {
+  const gestures = [];
+  const clickPoints = [];
+  let surface = 'graph';
+  let selectedVisibility = 0;
+  let pendingVisibility;
+  let clock = Date.now();
+  const elements = new Map(), components = new Map();
+  const add = (tid,{parent,when=()=>true,click=()=>{}}={}) => {
+    const element = {id:tid,tid,parent,when,classList:{contains:cls=>cls==='x-tab-active'},
+      isConnected:true, checkVisibility:when, getAttribute:()=>tid, querySelectorAll:()=>[],
+      contains(e){for (;e;e=e.parent) if (e===this) return true;return false;},
+      getBoundingClientRect:()=>({x:10,y:10,width:100,height:20,left:10,top:10,right:110,bottom:30}),
+      matches:()=>false, closest:()=>null,
+      click(){gestures.push(tid);return click();}};
+    elements.set(tid,element);
+    return element;
+  };
+  const tab = add('tab');
+  const canvas = add(workflowRef.prefix+';ModelForm;cmpDiagram');
+  let left=0, failedRestore=false, restoreAttempts=0, revealNode=false;
+  Object.defineProperty(canvas,'scrollLeft',{
+    get:()=>left, set:value=>{
+      if (pointFault==='clamped' || pointFault==='timeout') return;
+      if (pointFault && value!==left) revealNode=true;
+      if (value===0 && left!==0) {
+        restoreAttempts++;
+        if (afterNext && !failedRestore) {
+          failedRestore=true;
+          throw Error('Fixture lost the first viewport restore');
+        }
+      }
+      left=value;
+    },
+  });
+  const svg=add('graph-svg',{parent:canvas});
+  const canvasNode = add(workflowRef.prefix+';Graph;Узел',{parent:svg});
+  const overlay=add('node-state-icon',{parent:svg});
+  canvasNode.ownerSVGElement=overlay.ownerSVGElement=svg;
+  if (pointFault) {
+    const left=pointFault==='timeout'?380:-200;
+    const top=pointFault===true?280:620;
+    canvas.getBoundingClientRect=()=>({x:0,y:0,width:800,height:600,left:0,top:0,right:800,bottom:600});
+    canvasNode.getBoundingClientRect=()=>revealNode
+      ? {x:380,y:280,width:40,height:40,left:380,top:280,right:420,bottom:320}
+      : {left,right:left+40,width:40,top,bottom:top+40,height:40};
+  }
+  const node = {FGuid:'node',FCell:{},FLocked:false,data:{Visibility:0},FPorts:[]};
+  let selected=initiallySelected?node:null;
+  let paintedSelection=selected;
+  const controlsOwner=selectionOverlay==='foreign' ? {FCell:{}} : node;
+  const controlsEl=add((controlsOwner===node?canvasNode.tid:'other-node')+';NodesControls',{parent:svg});
+  controlsEl.ownerSVGElement=svg;
+  const actionButton=overlayAction && add(canvasNode.tid+';'+overlayAction,{parent:controlsEl});
+  const actionIcon=actionButton && add(actionButton.tid+';Icon',{parent:actionButton});
+  if (actionIcon) {
+    actionIcon.ownerSVGElement=svg;
+    actionIcon.closest=selector=>selector.split(',').includes('[data-tid$=";'+overlayAction+'"]')?actionButton:null;
+  }
+  if (selectionOverlay) node.FControls={parent:controlsOwner,FCell:{parent:controlsOwner.FCell}};
+  const controlsVisible=()=>selectionOverlay && (paintedSelection===node || selectionOverlay==='foreign');
+  const graph = {container:canvas,view:{
+    getState:cell=>({shape:{node:cell===node.FControls?.FCell?controlsEl:canvasNode}}),
+    scale:1,translate:{x:0,y:0}},
+    getCellAt:(x,y)=>{
+      if (controlsVisible()) return node.FControls.FCell;
+      return x===25 && y===10 && svgOverlay!=='foreign-cell'?node.FCell:null;
+    },
+    getSelectionCells:()=>selected?[selected.FCell]:[],
+    clearSelection:()=>{selected=null;}};
+  canvas.scrollLeft = 0;
+  canvas.scrollTop = 0;
+  class ModelForm {}
+  const model = Object.assign(new ModelForm(),{FDiagram:{FNodes:{FCollection:[node]},FmxGraph:graph},
+    GetOneSelectedNode:()=>selected});
+  const pkg = {ReadOnly:false}, workflow = {ParentNode:pkg};
+  const card = {Controller:{Node:{data:{node:workflow}},FController:model}};
+  const connection = {Connected:true,Session:{},UserName:'worker'};
+  const app = {Version:'7.4.2',ModelForm,Application:{FInstance:{FMainForm:{
+    Items:{Workspace:{getActiveTab:()=>card}}, FMapTree:{FServerConnection:connection}}}}};
+  const menu = add('mn',{when:()=>surface==='menu'});
+  model.FNodeContextMenu = {el:{dom:menu},hide:()=>{
+    gestures.push('hide context menu');
+    surface='graph';
+  }};
+  const popup = add(popupTid,{when:()=>surface==='visibility'});
+  const visibilityController = {FNode:node.data,Items:{RadioGroup:{
+    getValue:()=>delayedRadio?{memberVisibility:String(selectedVisibility)}:{Visibility:String(selectedVisibility)},
+  }}};
+  components.set(popup.id,{el:{dom:popup},Controller:visibilityController});
+  add('mn;mniNodeVisiblity',{parent:menu,when:menu.when,click:()=>{
+    assert.equal(selected,node);
+    if (visibilityFailure==='menu') throw Error('Fixture details must stay private');
+    surface='visibility';
+    selectedVisibility=node.data.Visibility;
+  }});
+  for (const [index,radio] of ['rdoPrivate','rdoPrivateEx','rdoInternal'].entries()) {
+    const field=add(popupTid+';RadioGroup;'+radio,{parent:popup,when:popup.when});
+    const input=add(field.tid+';Input',{parent:field,when:popup.when,click:()=>{
+      if (visibilityFailure) {
+        canvas.scrollLeft=50;
+        canvas.scrollTop=25;
+        if (visibilityFailure==='error') throw Error('Fixture details must stay private');
+        return;
+      }
+      if (delayedRadio) pendingVisibility=index;
+      else selectedVisibility=index;
+    }});
+    Object.defineProperty(input,'checked',{get:()=>selectedVisibility===index});
+    visibilityController.Items[radio]={inputEl:{dom:input}};
+  }
+  add(popupTid+';Toolbar;btnApply',{parent:popup,when:popup.when,click:()=>{
+    assert.equal(pendingVisibility,undefined);
+    node.data.Visibility=selectedVisibility;
+    surface='graph';
+  }});
+  add(popupTid+';Toolbar;btnCancel',{parent:popup,when:popup.when,click:()=>{surface='graph';}});
+  const targetPath = [kind==='reference'?'Родительский модуль':'Узлы в текущем модуле',nativeWizardTree?'Подмодель':'Очистка'];
+  const wizardTid = workflowRef.prefix+';WizrdMCF';
+  const wizardRoot = add(wizardTid,{when:()=>surface==='wizard' || surface==='done' || surface==='confirm' && (!pickFailure || closeDelayMs>0)});
+  let confirmAt;
+  const confirm = add('msgbox',{when:()=>surface==='confirm' && clock>=confirmAt});
+  confirm.innerText='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет';
+  const target = {Component:{},InputPorts:{Count:1},OutputPorts:{Count:2}};
+  node.data.Component=kind==='reference'?{Engine:{}}:{};
+  const formClass = class WizardModelComponentForm {};
+  const wizardClass = kind==='execute'?class ExecNodeComponentWizard {}:class ReferenceNodeComponentWizard {};
+  const wizard = Object.assign(new wizardClass(),{FTreeViewPrepared:nativeWizardTree?undefined:true, Items:{}});
+  const form = Object.assign(new formClass(),{FModelNode:node.data,FView:{el:{dom:wizardRoot}},
+    FWizardItems:{FItems:[{FWizard:wizard}]}});
+  const pane = add(wizardTid+';'+wizardClass.name+';pnlNodesTree',{parent:wizardRoot,when:()=>surface==='wizard'});
+  const searchFields=[
+    Object.assign(add('search-text',{parent:pane,when:pane.when}),{type:'text',value:''}),
+    Object.assign(add('search-description',{parent:pane,when:pane.when}),{type:'search',value:searchText}),
+  ];
+  wizardRoot.querySelectorAll=selector=>selector==='input'?searchFields:[];
+  const treeElement=nativeWizardTree?add('tree-panel',{parent:pane,when:pane.when}):pane;
+  const row = add('row',{parent:treeElement});
+  const record = {data:{text:nativeWizardTree?' <span>Подмодель</span> ':targetPath[1],DisplayName:targetPath[1],
+    checked:false,target,modelNode:target},childNodes:[],isLoaded:()=>true,isExpanded:()=>true};
+  let expanded=!nativeWizardTree, loaded=!nativeWizardTree, rowRendered=!nativeWizardTree;
+  let renderRequested=false, checkRequested=false;
+  const branch = {data:{text:targetPath[0]},childNodes:absent||!loaded?[]:[record],
+    isLoaded:()=>loaded,isExpanded:()=>expanded,isLoading:()=>expanded&&!loaded};
+  const packageRoot = {data:{root:true},childNodes:[branch],isLoaded:()=>true,isExpanded:()=>true};
+  const root = {childNodes:nativeWizardTree?[packageRoot]:[branch],isLoaded:()=>true,isExpanded:()=>true};
+  const grid = {el:{dom:treeElement}, getStore:()=>({getRoot:()=>root,isLoading:()=>false,
+    isFiltered:()=>Boolean(treeFilters?.length),getFilters:()=>({items:treeFilters})}),
+    getView:()=>({getNode:r=>r===record&&rowRendered?row:null,getRecord:()=>record}),getChecked:()=>record.data.checked?[record]:[],
+    expandNode:()=>{expanded=true;},
+    ensureVisible:()=>{renderRequested=true;}};
+  wizard.Items.pnlNodesTree=nativeWizardTree?{el:{dom:pane},query:selector=>selector==='treepanel'?[grid]:[]}:grid;
+  components.set(pane.id,wizard.Items.pnlNodesTree);
+  let wizardOpensAt;
+  const showWizard=()=>{
+    wizardOpensAt=undefined;
+    surface='wizard';
+    const nodeOwner={ParentNode:{FGuid:'node',FModelNode:node.data,ParentNode:workflow}};
+    card.Controller={Node:{data:{node:pickFailure==='wizard_binding'?workflow:nodeOwner}},FController:form};
+  };
+  add('mn;mniSetupNode',{parent:menu,when:menu.when,click:()=>{
+    if (deactivate) {
+      surface='deactivate';
+      if (beforeConfirm) {
+        canvas.scrollLeft=50;
+        canvas.scrollTop=25;
+      }
+      if (beforeConfirm==='error') throw Error('Fixture interrupted the setup menu after opening the prompt');
+      return;
+    }
+    if (wizardOpenDelay) {
+      surface='graph';
+      wizardOpensAt=clock+wizardOpenDelay;
+      if (interruptOpening) throw Error('Fixture interrupted the setup click');
+    } else showWizard();
+  }});
+  const checkbox=add('colText_Root>'+targetPath.join('>')+';TreeCheckbox',
+    {parent:row,when:pane.when,click:()=>{
+      if (pickFailure==='checked_not_updated') return;
+      if (nativeWizardTree) checkRequested=true;
+      else record.data.checked=true;
+    }});
+  row.querySelectorAll=selector=>selector==='[data-tid$=";TreeCheckbox"]'?[checkbox]:[];
+  const close=()=>{node.FLocked=false; surface='graph'; card.Controller={Node:{data:{node:workflow}},FController:model};};
+  const ports=(count,direction)=>Array.from({length:count},()=>({FType:direction,FSubType:1}));
+  add(wizardTid+';btnNext',{parent:wizardRoot,when:pane.when,click:()=>{
+    assert.equal(record.data.checked,true);
+    if (kind==='execute') node.data.Component.ReferencedVendor={BaseComponent:target.Component};
+    else node.data.Component.Engine.ReferencedNode=target;
+    node.FPorts=[{FCollection:[...ports(kind==='reference'?0:1,0),...ports(2,1)]}];
+    surface='done';
+    if (afterNext) {canvas.scrollLeft=400; afterNext();}
+  }});
+  add(wizardTid+';btnDone',{parent:wizardRoot,when:()=>surface==='done',click:close});
+  add(wizardTid+';btnClose',{parent:wizardRoot,when:wizardRoot.when,click:()=>{
+    confirmAt=clock+closeDelayMs;
+    surface='confirm';
+  }});
+  const yes=add('msgbox;tlb;yes',{parent:confirm,when:confirm.when,click:close});
+  yes.innerText='Да';
+  let deactivateDialog=null;
+  let cancelBlocked=beforeConfirm==='pending';
+  if (deactivate) {
+    deactivateDialog=add('msgbox-deactivate',{when:()=>surface==='deactivate'});
+    deactivateDialog.innerText='Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел? Да Да, больше не спрашивать Нет';
+    const confirmClick=yes.click.bind(yes);
+    const answerVisible=()=>surface==='confirm'||surface==='deactivate';
+    yes.when=yes.checkVisibility=answerVisible;
+    yes.closest=()=>surface==='deactivate' && (beforeConfirm==='timeout' || beforeConfirm==='pending')?yes:null;
+    yes.click=function(){
+      if (surface!=='deactivate') return confirmClick();
+      gestures.push(yes.tid);
+      showWizard();
+    };
+    Object.defineProperty(yes,'parent',{configurable:true,get:()=>surface==='deactivate'?deactivateDialog:confirm});
+    const no=add('msgbox;tlb;no',{parent:deactivateDialog,when:()=>surface==='deactivate',click:()=>{
+      throw Error('Clicked «Да, больше не спрашивать», which confirms deactivation and disables future warnings');
+    }});
+    no.innerText='Да, больше не спрашивать';
+    const cancel=add('msgbox;tlb;cancel',{parent:deactivateDialog,when:()=>surface==='deactivate',click:close});
+    cancel.innerText='Нет';
+    cancel.closest=()=>cancelBlocked?cancel:null;
+  }
+  const document = {
+    querySelectorAll(selector){
+      const visible=[...elements.values()].filter(e=>e.when());
+      if (selector.includes('[role="dialog"]')) return [
+        ...(nativeWizardTree && wizardRoot.when()?[wizardRoot]:[]),
+        ...(surface==='visibility'?[popup]:surface==='confirm'?[confirm]:surface==='deactivate'&&deactivateDialog?[deactivateDialog]:[]),
+      ];
+      const match = selector.match(/^\[data-tid(\^|\$)?=(.*)\]$/);
+      if (!match) return [];
+      const value = JSON.parse(match[2]);
+      return visible.filter(e=>match[1]==='^'?e.tid.startsWith(value):match[1]==='$'?e.tid.endsWith(value):e.tid===value);
+    },
+    elementFromPoint:(x,y)=>{
+      if (pointFault && revealNode) return canvas;
+      if (controlsVisible() && actionIcon && x===60 && y===20) return actionIcon;
+      if (controlsVisible()) return selectionOverlay==='sibling-svg'?overlay:controlsEl;
+      return svgOverlay?overlay:canvasNode;
+    },
+  };
+  const receipt = {phase:'verified', workflowId:'workflow', tab, packageNode:pkg,
+    request:JSON.stringify({session:'session'}), stepWorkflowNode:workflow,
+    stepSession:{account:'worker',connection,nativeSession:connection.Session}};
+  const preparation = {id:'doc',document,receipts:new Map([['prepare',receipt]])};
+  const metadata={sessionId:'session',workspaceReady:true,workflowRef,client:'test',
+    clientRevision:'d'.repeat(64),skillRevision:'a'.repeat(64),targetIdentity:{loginom_build:'7.4.2'},
+    workspacePreparation:{operation_id:'prepare',attempted:true,identity:'{"intent":"new_draft"}',
+      state:{status:'READY',document_id:'doc',workflow_ref:workflowRef,created_draft:true,
+        loginom_account:'worker',package_ref:{read_only:false,persisted:false,path:null},target:{loginom_build:'7.4.2'}}}};
+  const browser = {document,cast:value=>value,location:{origin,pathname:'/app/'},bg:{app,TBGMemberVisibility:{mvPrivate:0,mvProtected:1,mvInternal:2}},Ext:{getCmp:id=>components.get(id)},
+    innerWidth:1000,innerHeight:1000,getComputedStyle:()=>({display:'block',visibility:'visible'}),
+    Date:{now:()=>clock},__loginomDockPreparationV1:preparation};
+  let waitedMs=0;
+  const page = {
+    evaluate:async(fn,args)=>runInNewContext('('+fn.toString()+')',browser)(args),
+    mouse:{click:async(x,y,options)=>{
+      clickPoints.push([x,y]);
+      assert.equal(options?.button,'right');
+      gestures.push('context menu');
+      if (controlsVisible()) return;
+      surface='menu';
+      if (svgOverlay) assert.deepEqual([x,y],[35,20]);
+    }},
+    waitForTimeout:async ms=>{
+      clock+=ms;
+      waitedMs+=ms;
+      if (wizardOpensAt!==undefined) {
+        node.FLocked=true;
+        if (clock>=wizardOpensAt) showWizard();
+      }
+      if (surface==='menu') selected=node;
+      paintedSelection=selected;
+      if (expanded && !loaded) {
+        loaded=true;
+        if (!absent) branch.childNodes.push(record);
+      }
+      if (renderRequested) rowRendered=true;
+      if (checkRequested) record.data.checked=true;
+      if (pendingVisibility!==undefined) {
+        selectedVisibility=pendingVisibility;
+        pendingVisibility=undefined;
+      }
+    },
+  };
+  const execute=async code=>{
+    clock=Date.now();
+    if (code.includes('function workspaceUiCapability(')) return {
+      action_key:'workspace.observe',action_revision:'1',operation_id:'observed',phase:'observed',
+      status:'SUCCEEDED',effect_possible:false,error:null,trace:[],
+      output:{origin,loginom_build:'7.4.2',authenticated:true,workflow_ref:workflowRef,ui:{elements:[]}},
+    };
+    return structuredClone(await runInNewContext(code,{Date:{now:()=>clock}})(page));
+  };
+  const runtime = createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},
+    studioWorkspace:{metadata,loginomUrl:origin+'/app/'},execute});
+  return {runtime,gestures,node,targetPath,canvas,metadata,execute,clickPoints,getSurface:()=>surface,
+    mouseClicks:()=>clickPoints.length,restoreAttempts:()=>restoreAttempts,waitedMs:()=>waitedMs,
+    enableDeactivationCancel:()=>{cancelBlocked=false;},
+    run:parameters=>runtime.runStudioOp(findStudioOp(tool),{...request,...parameters})};
+}
+
+async function withCli(t, ui, body, {expectPending=false}={}) {
+  const directory=await mkdtemp(join(tmpdir(),'studio-submodel-access-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const release=JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
+  const browser=new Server({name:'studio-fixture',version:'1'},{capabilities:{tools:{}}});
+  browser.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[{name:'browser_run_code_unsafe',inputSchema:{type:'object'}}]}));
+  let packageCloseCount=0;
+  browser.setRequestHandler(CallToolRequestSchema,async ({params})=>{
+    const code=params.arguments.code;
+    assert.doesNotMatch(code,/"action_key":"package\.save_(checkpoint|as)"/);
+    let value;
+    if (code.includes('function closeOwnedPackage(')) {
+      assert.equal(ui.getSurface(),'graph');
+      assert.equal(ui.canvas.scrollLeft,0);
+      assert.equal(ui.canvas.scrollTop,0);
+      assert.match(code,/"unsavedDraft":true/);
+      const discard=code.match(/"cliDiscard":"(require_clean|no_mutations|unsaved_mutations)"/)?.[1];
+      packageCloseCount++;
+      value={version:1,session_id:'session',document_id:'doc',account:'worker',package_path:null,
+        status:'SUCCEEDED',reason:null,package_closed:true,logged_out:true,packages_before:1,packages_after:0,
+        unsaved_changes_discarded:discard!=='require_clean',
+        unsaved_mutations_discarded:discard==='unsaved_mutations'};
+    } else value=await ui.execute(code);
+    return {content:[{type:'text',text:JSON.stringify(value)}]};
+  });
+  const [browserTransport,serverTransport]=InMemoryTransport.createLinkedPair();
+  await browser.connect(serverTransport);
+  const bridge=await createBridge({mode:'executor-replay',resultProfile:'user-v1',bundledCatalog:true,
+    loginomUrl:origin+'/app/',stateDir:directory,closeSavedPackageOnShutdown:true,
+    actionManifestUri:release.actionManifestUri,actionManifestSha256:release.actionManifestSha256},
+    {directory,metadata:ui.metadata,artifactStore:await createArtifactStore({directory:join(directory,'input')}),save:async()=>{}},
+    {browserTransport});
+  t.after(()=>bridge.close());
+  const client=new Client({name:'studio-agent',version:'1'});
+  t.after(()=>client.close());
+  const [agentTransport,bridgeTransport]=InMemoryTransport.createLinkedPair();
+  await Promise.all([bridge.server.connect(bridgeTransport),client.connect(agentTransport)]);
+  const call=(name,args)=>client.callTool({name,arguments:args});
+  await body({call,bridge});
+  assert.equal(bridge.hasUnsettledWork(),expectPending);
+  const closed=await bridge.close();
+  assert.equal(closed.browser_transport_closed,true);
+  if (expectPending) {
+    assert.equal(closed.package_cleanup.status,'BLOCKED');
+    assert.equal(closed.package_cleanup.reason,'AMBIGUOUS_OPERATION');
+    assert.equal(packageCloseCount,0);
+  } else {
+    assert.equal(closed.package_cleanup.status,'SUCCEEDED',JSON.stringify(closed));
+    assert.equal(packageCloseCount,1);
+  }
+}
+
+test('SCN-40 changes the native modifier through the menu under a sibling SVG overlay', async () => {
+  const {gestures,node,run}=fixture({svgOverlay:true});
+  for (const [modifier,native] of [['protected',1],['internal',2],['private',0]]) {
+    const result=await run({operation_id:modifier,kind:'visibility',modifier});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.modifier,modifier);
+    assert.equal(result.output.package_saved,false);
+    assert.equal(node.data.Visibility,native);
+  }
+  assert.equal(gestures.filter(tid=>tid==='mn;mniNodeVisiblity').length,3);
+  assert.equal(gestures.filter(tid=>/save/i.test(tid)).length,0);
+  const count=gestures.length;
+  for (const modifier of ['public','published','Открытый','Опубликованный'])
+    await assert.rejects(run({operation_id:'out-of-scope',kind:'visibility',modifier}),/modifier/);
+  assert.equal(gestures.length,count);
+});
+
+test('SCN-40 changes the modifier again with native NodesControls covering the selected node', async () => {
+  const {gestures,node,run}=fixture({selectionOverlay:true,initiallySelected:false});
+  for (const [modifier,native] of [['internal',2],['private',0]]) {
+    const result=await run({operation_id:modifier,kind:'visibility',modifier});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(node.data.Visibility,native);
+    assert.equal(result.output.package_saved,false);
+  }
+  assert.equal(gestures.filter(tid=>tid==='context menu').length,2);
+  assert.equal(gestures.filter(tid=>tid==='mn;mniNodeVisiblity').length,2);
+  assert.equal(gestures.filter(tid=>/save/i.test(tid)).length,0);
+});
+
+for (const overlayAction of ['Launch','Setting','GenericEnterLabel']) {
+  test('SCN-40 skips a click inside the '+overlayAction+' button on NodesControls', async () => {
+    const {clickPoints,node,run}=fixture({selectionOverlay:true,overlayAction});
+    const result=await run({operation_id:'skip-action',kind:'visibility',modifier:'protected'});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(clickPoints,[[60,20]]);
+    assert.equal(node.data.Visibility,1);
+  });
+}
+
+test('SCN-40 clears its NodesControls cell when hit-testing a sibling SVG shape', async () => {
+  const {node,run}=fixture({selectionOverlay:'sibling-svg'});
+  const result=await run({operation_id:'overlay-cell',kind:'visibility',modifier:'protected'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(node.data.Visibility,1);
+});
+
+for (const [kind,inputCount] of [['execute',1],['reference',0]]) {
+  test('SCN-41 opens '+kind+' under a sibling SVG overlay, closes the wizard and verifies native ports', async () => {
+    const {gestures,targetPath,getSurface,run}=fixture({kind,svgOverlay:true,initiallySelected:kind==='execute'});
+    const result=await run({operation_id:kind,kind,target_path:targetPath});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(result.output.ports,{inputs:inputCount,outputs:2});
+    assert.equal(getSurface(),'graph');
+    assert.equal(gestures.filter(tid=>tid.endsWith(';TreeCheckbox')).length,1);
+    assert.equal(gestures.filter(tid=>tid.endsWith(';btnDone')).length,1);
+    assert.equal(gestures.filter(tid=>/save|btnExecute/.test(tid)).length,0);
+  });
+
+  test('SCN-41 selects and applies Подмодель in '+kind+' with empty Studio search filters and asynchronous tree loading', async () => {
+    const {gestures,targetPath,getSurface,run}=fixture({kind,nativeWizardTree:true,wizardOpenDelay:160,treeFilters:emptyTreeFilters});
+    const result=await run({operation_id:kind,kind,target_path:targetPath});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(result.output.package_saved,false);
+    assert.deepEqual(result.output.ports,{inputs:inputCount,outputs:2});
+    assert.equal(getSurface(),'graph');
+    assert.equal(gestures.filter(tid=>tid.endsWith('>Подмодель;TreeCheckbox')).length,1);
+    assert.equal(gestures.filter(tid=>/save|btnExecute/i.test(tid)).length,0);
+  });
+}
+
+for (const [label,options] of [
+  ['another native cell',{svgOverlay:'foreign-cell'}],
+  ['another node\'s NodesControls',{selectionOverlay:'foreign'}],
+]) {
+  test('SCN-40 refuses to click '+label, async () => {
+    const {gestures,node,run}=fixture(options);
+    const result=await run({operation_id:'foreign-cell',kind:'visibility',modifier:'protected'});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.error.code,'SUBMODEL_ACCESS_PREFLIGHT');
+    assert.equal(result.error.message,'The native node shape is obscured.');
+    assert.deepEqual(gestures,[]);
+    assert.equal(node.data.Visibility,0);
+  });
+}
+
+for (const popupTid of ['frmSelectVisibilityForm','MF;SelectVisibilityForm']) {
+  test('SCN-40 waits for the selected radio in '+popupTid+' before applying', async () => {
+    const {gestures,node,getSurface,run}=fixture({popupTid,delayedRadio:true});
+    const result=await run({operation_id:'delayed-radio',kind:'visibility',modifier:'protected'});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(node.data.Visibility,1);
+    assert.equal(getSurface(),'graph');
+    assert.deepEqual(gestures,['context menu','mn;mniNodeVisiblity',
+      popupTid+';RadioGroup;rdoPrivateEx;Input',popupTid+';Toolbar;btnApply']);
+  });
+}
+
+for (const visibilityFailure of ['error','timeout','menu']) {
+  test('SCN-40 settles NOT_APPLIED and permits CLI close after a pre-Apply '+visibilityFailure, async t => {
+    const popupTid='MF;SelectVisibilityForm';
+    const ui=fixture({popupTid,delayedRadio:true,visibilityFailure});
+    await withCli(t,ui,async ({call})=>{
+      const result=(await call(tool,{...request,operation_id:visibilityFailure,kind:'visibility',modifier:'protected'})).structuredContent;
+      assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+      assert.equal(result.cleanup_complete,true);
+      assert.equal(result.effect_possible,false);
+      assert.equal(result.error.code,'SUBMODEL_ACCESS_PREFLIGHT');
+      assert.match(result.error.message,visibilityFailure==='menu'?/menu/:/visibility/);
+      assert.doesNotMatch(result.error.message,/Fixture details/);
+      assert.equal(ui.node.data.Visibility,0);
+      assert.deepEqual(ui.gestures,['context menu','mn;mniNodeVisiblity',...(visibilityFailure==='menu'
+        ? ['hide context menu'] : [popupTid+';RadioGroup;rdoPrivateEx;Input',popupTid+';Toolbar;btnCancel'])]);
+    });
+  });
+}
+
+test('SCN-41 closes Exec when its loaded tree with empty search filters has no target', async () => {
+  const {gestures,getSurface,runtime,run,targetPath}=fixture({kind:'execute',absent:true,nativeWizardTree:true,wizardOpenDelay:160,treeFilters:emptyTreeFilters});
+  const result=await run({operation_id:'absent',kind:'execute',target_path:targetPath});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.error.code,'SUBMODEL_TARGET_NOT_VISIBLE');
+  assert.match(result.error.message,/pick_target_not_visible/);
+  assert.equal(getSurface(),'graph');
+  assert.equal(runtime.hasUnsettledWork(),false);
+  assert.deepEqual(gestures.slice(-2),[workflowRef.prefix+';WizrdMCF;btnClose','msgbox;tlb;yes']);
+  assert.ok(gestures.every(tid=>!/btnNext|btnDone|btnExecute|save/i.test(tid)));
+});
+
+for (const [label,options] of [
+  ['a nonempty search field', {searchText:' Подмодель '}],
+  ['an active text filter', {treeFilters:[{getProperty:()=>'text',getValue:()=>'Подмодель'}]}],
+  ['an active description filter', {treeFilters:[{_property:'description',_value:'Подмодель'}]}],
+  ['an unknown active filter', {treeFilters:[{getProperty:()=>'unexpected',getValue:()=>''}]}],
+]) {
+  test('SCN-41 closes the wizard without applying changes with '+label, async () => {
+    const {gestures,getSurface,runtime,run,targetPath}=fixture({
+      kind:'reference',nativeWizardTree:true,treeFilters:emptyTreeFilters,...options,
+    });
+    const result=await run({operation_id:'filtered',kind:'reference',target_path:targetPath});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.error.code,'SUBMODEL_ACCESS_PREFLIGHT');
+    assert.match(result.error.message,/pick_tree_filtered/);
+    assert.equal(getSurface(),'graph');
+    assert.equal(runtime.hasUnsettledWork(),false);
+    assert.deepEqual(gestures,['context menu','mn;mniSetupNode',workflowRef.prefix+';WizrdMCF;btnClose','msgbox;tlb;yes']);
+  });
+}
+
+test('SCN-41 dismisses a wizard that mounts after the setup click fails', async t => {
+  const ui=fixture({kind:'reference',wizardOpenDelay:800,interruptOpening:true});
+  await withCli(t,ui,async ({call})=>{
+    const result=(await call(tool,{...request,operation_id:'opening',kind:'reference',target_path:ui.targetPath})).structuredContent;
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(ui.getSurface(),'graph');
+    assert.deepEqual(ui.gestures,['context menu','mn;mniSetupNode',workflowRef.prefix+';WizrdMCF;btnClose','msgbox;tlb;yes']);
+  });
+});
+
+for (const [pickFailure,message] of [
+  ['wizard_binding',/pick_wizard_binding/],
+  ['checked_not_updated',/pick_checked_not_updated/],
+]) {
+  test('SCN-41 dismisses its wizard and permits CLI close after '+pickFailure, async t => {
+    const ui=fixture({kind:'reference',pickFailure,closeDelayMs:pickFailure==='checked_not_updated'?2500:0});
+    await withCli(t,ui,async ({call})=>{
+      const result=(await call(tool,{...request,operation_id:pickFailure,kind:'reference',target_path:ui.targetPath})).structuredContent;
+      assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+      assert.equal(result.cleanup_complete,true);
+      assert.equal(result.effect_possible,false);
+      assert.match(result.error.message,message);
+      if (pickFailure==='checked_not_updated') assert.ok(ui.waitedMs()>=30_000);
+      assert.deepEqual(ui.gestures.slice(-2),[workflowRef.prefix+';WizrdMCF;btnClose','msgbox;tlb;yes']);
+      assert.equal(ui.gestures.filter(tid=>tid.endsWith(';TreeCheckbox')).length,pickFailure==='checked_not_updated'?1:0);
+      assert.equal(ui.gestures.filter(tid=>/btnNext|btnDone|btnExecute|save/i.test(tid)).length,0);
+    });
+  });
+}
+
+test('SCN-41 closes the failed wizard even after confirmed deactivation', async () => {
+  const ui=fixture({kind:'reference',deactivate:true,pickFailure:'checked_not_updated'});
+  const result=await ui.run({operation_id:'deactivated',kind:'reference',target_path:ui.targetPath});
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(ui.getSurface(),'graph');
+  assert.equal(ui.runtime.hasUnsettledWork(),true);
+  assert.equal(ui.gestures.filter(tid=>/btnNext|btnDone|btnExecute|save/i.test(tid)).length,0);
+});
+
+test('SCN-41 recovers the applied target after deactivation, then permits ordinary CLI close', async t => {
+  const ui=fixture({kind:'reference',deactivate:true,afterNext:()=>{throw Error('Next reply interrupted after the native change');}});
+  const directory=await mkdtemp(join(tmpdir(),'studio-submodel-access-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const release=JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
+  const browser=new Server({name:'studio-fixture',version:'1'},{capabilities:{tools:{}}});
+  browser.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[{name:'browser_run_code_unsafe',inputSchema:{type:'object'}}]}));
+  let packageCloseCount=0;
+  browser.setRequestHandler(CallToolRequestSchema,async ({params})=>{
+    const code=params.arguments.code;
+    assert.doesNotMatch(code,/"action_key":"package\.save_(checkpoint|as)"/);
+    let value;
+    if (code.includes('function closeOwnedPackage(')) {
+      // The fixture owns the native cleanup reply. Exercise admission through
+      // the same bridge close path the CLI invokes and check its discard mode.
+      assert.equal(ui.getSurface(),'graph');
+      assert.equal(ui.canvas.scrollLeft,0);
+      assert.match(code,/"unsavedDraft":true/);
+      assert.match(code,/"cliDiscard":"unsaved_mutations"/);
+      packageCloseCount++;
+      value={version:1,session_id:'session',document_id:'doc',account:'worker',package_path:null,
+        status:'SUCCEEDED',reason:null,package_closed:true,logged_out:true,packages_before:1,packages_after:0,
+        unsaved_changes_discarded:true,unsaved_mutations_discarded:true};
+    } else value=await ui.execute(code);
+    return {content:[{type:'text',text:JSON.stringify(value)}]};
+  });
+  const [browserTransport,serverTransport]=InMemoryTransport.createLinkedPair();
+  await browser.connect(serverTransport);
+  const bridge=await createBridge({mode:'executor-replay',resultProfile:'user-v1',bundledCatalog:true,
+    loginomUrl:origin+'/app/',stateDir:directory,closeSavedPackageOnShutdown:true,
+    actionManifestUri:release.actionManifestUri,actionManifestSha256:release.actionManifestSha256},
+    {directory,metadata:ui.metadata,artifactStore:await createArtifactStore({directory:join(directory,'input')}),save:async()=>{}},
+    {browserTransport});
+  t.after(()=>bridge.close());
+  const client=new Client({name:'studio-agent',version:'1'});
+  t.after(()=>client.close());
+  const [agentTransport,bridgeTransport]=InMemoryTransport.createLinkedPair();
+  await Promise.all([bridge.server.connect(bridgeTransport),client.connect(agentTransport)]);
+  const call=(name,args)=>client.callTool({name,arguments:args});
+  const read=reply=>JSON.parse(reply.content[0].text);
+  const operation_id='interrupted';
+  const first=(await call(tool,{...request,operation_id,kind:'reference',target_path:ui.targetPath})).structuredContent;
+  assert.equal(first.status,'AMBIGUOUS',JSON.stringify(first));
+  assert.equal(ui.getSurface(),'done');
+  assert.equal(ui.gestures.filter(tid=>tid==='msgbox;tlb;yes').length,1);
+  const held=read(await call('dock_operation_inspect',{operation_id}));
+  assert.deepEqual(held.output.recovery_options,['accept_observed_state']);
+  const observe=async()=>read(await call('dock_workspace_observe',{})).output.observation_id;
+  const recover=(recovery_operation_id,observation_id)=>call('dock_operation_recover',
+    {operation_id,recovery_operation_id,observation_id,strategy:'accept_observed_state'});
+  assert.equal(read(await recover('first-recovery',await observe())).error.code,'REQUEST_REJECTED');
+  assert.equal(ui.getSurface(),'graph');
+  assert.equal(ui.canvas.scrollLeft,400);
+  const recovered=read(await recover('second-recovery',await observe()));
+  assert.equal(recovered.status,'SUCCEEDED',JSON.stringify(recovered));
+  assert.deepEqual(recovered.output.ports,{inputs:0,outputs:2});
+  assert.equal(bridge.hasUnsettledWork(),false);
+  assert.equal(ui.canvas.scrollLeft,0);
+  assert.equal(ui.restoreAttempts(),2);
+  assert.equal(ui.gestures.filter(tid=>tid.endsWith(';TreeCheckbox')).length,1);
+  assert.equal(ui.gestures.filter(tid=>tid.endsWith(';btnNext')).length,1);
+  assert.equal(ui.gestures.filter(tid=>tid.endsWith(';btnClose')).length,1);
+  assert.equal(ui.gestures.filter(tid=>/save|btnDone|btnExecute/i.test(tid)).length,0);
+  const closed=await bridge.close();
+  assert.equal(closed.package_cleanup.status,'SUCCEEDED',JSON.stringify(closed));
+  assert.equal(closed.browser_transport_closed,true);
+  assert.equal(packageCloseCount,1);
+});
+
+test('a point refusal before the first click restores the view and settles NOT_APPLIED', async t => {
+  const ui=fixture({kind:'execute',pointFault:true});
+  await withCli(t,ui,async ({call,bridge})=>{
+    const result=(await call(tool,{...request,operation_id:'preflight',kind:'execute',target_path:ui.targetPath})).structuredContent;
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.phase,'preconditions');
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(result.error.code,'SUBMODEL_ACCESS_PREFLIGHT');
+    assert.deepEqual(result.output,{});
+    assert.equal(ui.mouseClicks(),0);
+    assert.equal(ui.canvas.scrollLeft,0);
+    assert.equal(ui.canvas.scrollTop,0);
+    assert.ok(ui.restoreAttempts()>=1);
+    assert.equal(ui.getSurface(),'graph');
+    assert.equal(bridge.hasUnsettledWork(),false);
+    assert.equal(ui.gestures.filter(tid=>/save|btnNext|btnDone|btnExecute/i.test(tid)).length,0);
+  });
+});
+
+for (const pointFault of ['clamped','timeout']) {
+  test('an offscreen point with '+pointFault+' scrolling settles and permits CLI close', async t => {
+    const ui=fixture({kind:'execute',pointFault});
+    await withCli(t,ui,async ({call,bridge})=>{
+      const result=(await call(tool,{...request,operation_id:pointFault,kind:'execute',target_path:ui.targetPath})).structuredContent;
+      assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+      assert.equal(result.effect_possible,false);
+      assert.equal(result.cleanup_complete,true);
+      assert.equal(result.error.code,'SUBMODEL_ACCESS_PREFLIGHT');
+      if (pointFault==='timeout') {
+        assert.match(result.error.message,/in time/);
+        assert.ok(ui.waitedMs()>=20_000 && ui.waitedMs()<29_000);
+      } else {
+        assert.ok(ui.waitedMs()<500);
+      }
+      assert.deepEqual(ui.gestures,[]);
+      assert.equal(ui.mouseClicks(),0);
+      assert.equal(bridge.hasUnsettledWork(),false);
+    });
+  });
+}
+
+test('SCN-41 confirms an active node deactivation and finishes without saving', async t => {
+  const ui=fixture({kind:'execute',deactivate:true});
+  await withCli(t,ui,async ({call,bridge})=>{
+    const result=(await call(tool,{...request,operation_id:'deactivate-yes',kind:'execute',target_path:ui.targetPath})).structuredContent;
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.phase,'verified');
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(result.output.package_saved,false);
+    assert.deepEqual(result.output.ports,{inputs:1,outputs:2});
+    assert.equal(ui.gestures.filter(tid=>tid==='msgbox;tlb;yes').length,1);
+    assert.equal(ui.gestures.filter(tid=>tid==='msgbox;tlb;no').length,0);
+    assert.equal(ui.gestures.filter(tid=>tid.endsWith(';TreeCheckbox')).length,1);
+    assert.equal(ui.gestures.filter(tid=>tid.endsWith(';btnDone')).length,1);
+    assert.equal(ui.getSurface(),'graph');
+    assert.equal(bridge.hasUnsettledWork(),false);
+    assert.equal(ui.gestures.filter(tid=>/save|btnExecute/i.test(tid)).length,0);
+  });
+});
+
+for (const beforeConfirm of ['error','timeout']) {
+  test('SCN-41 declines deactivation and permits CLI close after a pre-confirmation '+beforeConfirm, async t => {
+    const ui=fixture({kind:'execute',deactivate:true,beforeConfirm});
+    await withCli(t,ui,async ({call})=>{
+      const result=(await call(tool,{...request,operation_id:'deactivate-no',kind:'execute',target_path:ui.targetPath})).structuredContent;
+      assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+      assert.equal(result.effect_possible,false);
+      assert.equal(result.cleanup_complete,true);
+      assert.equal(result.error.code,'SUBMODEL_ACCESS_PREFLIGHT');
+      if (beforeConfirm==='timeout') assert.match(result.error.message,/in time/);
+      assert.deepEqual(ui.gestures,['context menu','mn;mniSetupNode','msgbox;tlb;cancel']);
+    });
+  });
+}
+
+test('SCN-41 recovery dismisses a pending deactivation prompt and refuses an unproved target', async t => {
+  const ui=fixture({kind:'execute',deactivate:true,beforeConfirm:'pending'});
+  const operation_id='pending-deactivation';
+  const read=reply=>JSON.parse(reply.content[0].text);
+  await withCli(t,ui,async ({call})=>{
+    const first=(await call(tool,{...request,operation_id,kind:'execute',target_path:ui.targetPath})).structuredContent;
+    assert.equal(first.status,'AMBIGUOUS',JSON.stringify(first));
+    assert.equal(ui.getSurface(),'deactivate');
+    const held=read(await call('dock_operation_inspect',{operation_id}));
+    assert.equal(held.output.state,'pending');
+    assert.deepEqual(held.output.recovery_options,['accept_observed_state']);
+    ui.enableDeactivationCancel();
+    const {observation_id}=read(await call('dock_workspace_observe',{})).output;
+    const recovered=read(await call('dock_operation_recover',
+      {operation_id,recovery_operation_id:'recover-prompt',observation_id,strategy:'accept_observed_state'}));
+    assert.equal(recovered.error.code,'REQUEST_REJECTED');
+    assert.match(recovered.error.message,/does not prove/);
+    assert.equal(ui.getSurface(),'graph');
+    assert.equal(ui.canvas.scrollLeft,0);
+    assert.equal(ui.canvas.scrollTop,0);
+    assert.deepEqual(ui.gestures,['context menu','mn;mniSetupNode','msgbox;tlb;cancel']);
+  },{expectPending:true});
+});
