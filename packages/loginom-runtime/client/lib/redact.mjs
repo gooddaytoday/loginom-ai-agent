@@ -30,6 +30,8 @@ export function createTextRedactor(known = new Set()) {
     value = value.replace(/-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z ]+ )?PRIVATE KEY-----/g, marker)
       .replace(/\b(?:sk-(?:or-v1-|proj-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_-]{12,})\b/g, marker)
       .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9+/_=.-]+/gi, marker);
+    // Every diagnosticParts alternative requires a colon or equals sign.
+    if (!value.includes(':') && !value.includes('=')) return value;
     return value.replace(diagnosticParts, (match,urlText,field)=>{
       if (field) return match.replace(/([:=])\s*[\s\S]*$/, '$1 ' + marker);
       if (!urlText) return '[binary omitted]';
