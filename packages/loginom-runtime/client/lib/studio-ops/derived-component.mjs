@@ -119,7 +119,8 @@ async function run(page,task,inStudio) {
     const proof=task.verifyOnly && socketCheck
       ? {applied:false,...(change.node_id===undefined?{}:{node_id:change.node_id})}
       : await wait('proof',socketCheck?5_000:0);
-    await wait('restore');
+    const restored=await wait('restore');
+    if (socketCheck && restored.effect===true) return receipt('AMBIGUOUS',true,false,{},'DERIVED_GRAPH_CHANGED');
     if (proof.refusal && !task.verifyOnly) return receipt('NOT_APPLIED',false,true,{},proof.refusal);
     return receipt('SUCCEEDED',proof.applied,true,{document_id:task.parameters.document_id,workflow_id:task.parameters.workflow_id,
       kind:change.kind,package_saved:false,...proof});
@@ -130,7 +131,7 @@ async function run(page,task,inStudio) {
       try {
         const state=socketCheck ? await wait('cleanup') : await phase('cleanup');
         clean=state?.restored===true;
-        if (!socketCheck) effect=state?.effect!==false;
+        effect=socketCheck ? state?.effect===true : state?.effect!==false;
       } catch {
         clean=false;
       }
@@ -285,6 +286,8 @@ async function inStudio({task,name}) {
       // The native setup route can offer deactivation or refresh a malfunctioning vendor.
       if (status===undefined || status===mnsActive || status===mnsVendorMalfunction || await entry.node.Locked===true)
         return notProven;
+      // Opening the wizard can apply pending base configuration changes.
+      if (await entry.node.VendorModified!==false) return notProven;
       assertOwner();
       if (entry.opened || !onCanvas() || busy() || wizardRoots().length || dialogs().length
         || entry.record.data?.node!==entry.ownerTree || entry.ownerTree.FModelNode!==entry.node
@@ -307,7 +310,7 @@ async function inStudio({task,name}) {
     }
     if (name==='restore' || name==='cleanup') {
       if (onCanvas() && !root && !gridEl && !blockers.length && !busy()) {
-        if (snapshot(inventory())!==entry.before) return 'ports_graph_changed';
+        if (snapshot(inventory())!==entry.before) return {restored:false,effect:true};
         const selected=graph.getSelectionCells();
         if (selected.length!==entry.selection.length || selected.some((cell,i)=>cell!==entry.selection[i]))
           graph.setSelectionCells(entry.selection.filter(cell=>graph.model.contains(cell)));

@@ -44,7 +44,7 @@ function fixture({
   scale=1,translate={x:0,y:0},stickyDrag=false,dropWindows=[],clampRestore=false,stalePalette=false,
   wrapDroppedNode=false,droppedNodeClass,dropLinkChange,wrongVendor=false,inheritanceLinks=false,exportInheritanceLink=true,
   viewport=[1060,740],canvasBounds=[260,30,800,700],canvasScroll=[13,27],nodeBounds={},
-  socketCanvas,ignoreWizardClose=false,
+  socketCanvas,vendorModified=socketCanvas===undefined,ignoreWizardClose=false,socketGraphChange,
 }={}) {
   const gestures=[], dom=new Map(), components=new Map(), keyState=new Set();
   const box=(x=0,y=0,width=800,height=700)=>({x,y,left:x,top:y,width,height,right:x+width,bottom:y+height});
@@ -117,7 +117,7 @@ function fixture({
   const localNode=node('local-only','local-only-global','Local addition');
   const instanceGroup=node('group','local-group','Group');
   const oldNodes=[instanceFilter,...(baseDeletedNode?[formerBaseNode,localNode]:[]),...(localLinkDeleted?[instanceGroup]:[])];
-  original.data={GlobalNodeID:'instance-global',Guid:'base',VendorModified:true,Vendor:derivedVendor,
+  original.data={GlobalNodeID:'instance-global',Guid:'base',VendorModified:vendorModified,Vendor:derivedVendor,
     Component:component(workflow(oldNodes,[]))};
   if (socketCanvas) {
     original.data.Status=0;
@@ -304,6 +304,7 @@ function fixture({
       assert.equal(type,wizardType);
       gestures.push('open-ports');
       finishPortLoad=openPorts(true);
+      if (socketGraphChange==='after-open') nodes.push(new GraphNode('added'));
     },
   };
   const context={
@@ -340,6 +341,7 @@ function fixture({
   const page={
     evaluate:async (fn,data)=>{
       phase=data?.name;
+      if (phase==='command' && socketGraphChange==='before-open') nodes.push(new GraphNode('added'));
       return structuredClone(await vm.eval('('+fn.toString()+')')(structuredClone(data)));
     },
     waitForTimeout:async ()=>{
@@ -645,8 +647,22 @@ test('SCN-36 protects the uniquely identified native IsDerived socket',async()=>
 
 const portGestures=['open-ports','close-ports','confirm-close-ports'];
 
+test('delete_socket leaves the parent canvas untouched unless the vendor is current',async()=>{
+  for (const vendorModified of [true,undefined]) {
+    const f=fixture({linked:true,socketCanvas:'parent',vendorModified:Promise.resolve(vendorModified)});
+    const result=await f.runtime.runStudioOp(op,request({kind:'delete_socket',node_id:'base',direction:'input',name:'Sales'}));
+    assert.deepEqual(f.gestures,[]);
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.error.code,'DERIVED_SOCKET_NOT_PROVEN');
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(f.onCanvas,true);
+    assert.deepEqual(f.saves,{save:0,saveAs:0});
+  }
+});
+
 test('delete_socket reads inheritance in the target node wizard and returns to the parent canvas',async()=>{
-  const f=fixture({linked:true,socketCanvas:'parent'});
+  const f=fixture({linked:true,socketCanvas:'parent',vendorModified:Promise.resolve(false)});
   const change={kind:'delete_socket',node_id:'base',direction:'input',name:'Выручка'};
   const before=f.scenario;
   const inherited=await f.runtime.runStudioOp(op,request(change));
@@ -709,6 +725,20 @@ test('delete_socket reports an unclosed wizard as ambiguous',async()=>{
   assert.deepEqual(f.gestures,portGestures);
   assert.deepEqual(f.saves,{save:0,saveAs:0});
 });
+
+for (const [socketGraphChange,expectedGestures] of [['before-open',[]],['after-open',portGestures]]) {
+  test(`delete_socket reports a possible effect when the canvas changes ${socketGraphChange}`,async()=>{
+    const f=fixture({linked:true,socketCanvas:'parent',socketGraphChange});
+    f.expireWaitAfter('cleanup');
+    const result=await f.runtime.runStudioOp(op,request({kind:'delete_socket',node_id:'base',direction:'input',name:'Sales'}));
+    assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+    assert.equal(result.effect_possible,true);
+    assert.equal(result.cleanup_complete,false);
+    assert.equal(f.onCanvas,true);
+    assert.deepEqual(f.gestures,expectedGestures);
+    assert.deepEqual(f.saves,{save:0,saveAs:0});
+  });
+}
 
 const update={kind:'update',node_id:'base',locally_deleted_node_ids:['sort']};
 const reset={kind:'reset',node_id:'base',removed_nodes:[{node_id:'sort',previous_global_node_id:'deleted-global'}]};
