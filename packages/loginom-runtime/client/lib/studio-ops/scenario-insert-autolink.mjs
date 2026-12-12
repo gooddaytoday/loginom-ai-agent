@@ -251,10 +251,14 @@ async function inspectStudio({task,command,parameters}) {
   }
 
   const modalSelector='[role="dialog"],[role="alertdialog"],[aria-modal="true"],.x-window,.bg-dialog,.x-message-box';
+  const paletteDragActive=model.FCreateDraggedNodeStarted || model.FDraggingOverGraph;
+  const ext=globalThis.Ext;
   const blockers=[...document.querySelectorAll(modalSelector+',.bg-mask-message,.x-mask-msg,[data-tid$=";WizrdMCF"]')].filter(e=>{
-    if (!visible(e)) return false;
+    if (!visible(e) || (command==='check_drop' && paletteDragActive && e.closest('.x-dd-drag-proxy'))) return false;
+    const component=e.id && ext?.getCmp?.(e.id);
+    if (component?.el?.dom===e && component.hidden===true) return false;
     const picker=e.closest('[data-tid="OpenDialogForm"]');
-    const native=picker&&globalThis.Ext?.getCmp?.(picker.id);
+    const native=picker&&ext?.getCmp?.(picker.id);
     return !(native?.el?.dom===picker && native.hidden===true
       && [...prep.receipts.values()].some(entry=>entry.openDialogElement===picker && entry.openDialog===native));
   });
@@ -370,9 +374,10 @@ async function inspectStudio({task,command,parameters}) {
     require(!nativeNodes.has(id) && g && [g.x,g.y,g.width,g.height].every(Number.isFinite),'SCENARIO_NODE_IDENTITY_UNAVAILABLE');
     nativeNodes.set(id,node);
     for (const port of node.FPorts.flatMap(group=>group.FCollection)) {
-      if (port.FSubType===10 && !port.FGuid) continue;
+      require(port.parent===node,'SCENARIO_PORT_IDENTITY_UNAVAILABLE');
+      if (port.FCell==null || (port.FSubType===10 && !port.FGuid)) continue;
       const portId=guid(port);
-      require(!nativePorts.has(portId) && port.parent===node && port.FCell?.parent===node.FCell,'SCENARIO_PORT_IDENTITY_UNAVAILABLE');
+      require(!nativePorts.has(portId) && port.FCell.parent===node.FCell,'SCENARIO_PORT_IDENTITY_UNAVAILABLE');
       nativePorts.set(portId,port);
     }
     return {id,x:g.x,y:g.y,width:g.width,height:g.height,icon:node.FIconCls};
@@ -450,7 +455,13 @@ async function inspectStudio({task,command,parameters}) {
   const newLinks=linkFacts.filter(edge=>!priorLinks.has(edge.link_guid));
   const currentLinks=new Map(linkFacts.map(edge=>[edge.link_guid,edge]));
   const missing=original.linkFacts.filter(edge=>!equal(currentLinks.get(edge.link_guid),edge));
-  const unchangedNodes=equal(original.nodeFacts,nodeFacts.filter(node=>priorIds.has(node.id)));
+  const withinPixel=(a,b)=>Math.abs(a-b)<1;
+  const existingNodes=nodeFacts.filter(node=>priorIds.has(node.id));
+  const unchangedNodes=existingNodes.length===original.nodeFacts.length && existingNodes.every((node,i)=>{
+    const prior=original.nodeFacts[i];
+    return node.id===prior.id && node.icon===prior.icon
+      && ['x','y','width','height'].every(key=>withinPixel(node[key],prior[key]));
+  });
   const directPresent=direct?linkFacts.some(edge=>edge.source_node_id===direct.source_node_id && edge.target_node_id===direct.target_node_id):null;
   const added=newNodes.length===1 && newNodes[0].icon===task.icon && atPosition(newNodes[0])
       ? nativeNodes.get(newNodes[0].id) : null;
@@ -503,8 +514,8 @@ async function inspectStudio({task,command,parameters}) {
       y:b.y+(position.y+view.translate.y)*view.scale-root.scrollTop};
   };
   if (['placement','check_drop_start','check_drop'].includes(command)) {
-    require(unchangedNodes && !newNodes.length && !newLinks.length && !missing.length
-      && (command==='check_drop' || idle()),'SCENARIO_GRAPH_CHANGED_BEFORE_DROP');
+    require(unchangedNodes && !newNodes.length && !newLinks.length && !missing.length,'SCENARIO_GRAPH_CHANGED_BEFORE_DROP');
+    if (command!=='check_drop') require(idle(),'SCENARIO_GRAPH_BUSY');
     if (command==='placement') {
       reveal(()=>[project()]);
       if (!inCanvas(project()) && view.scale>0.3855432894295314) {
@@ -519,8 +530,8 @@ async function inspectStudio({task,command,parameters}) {
       || (command==='check_drop' && top?.closest('.x-dd-drag-proxy,.x-dd-drag-ghost,.bg-drag-proxy'))),
     'SCENARIO_DROP_NOT_FREE');
     if (command==='check_drop') {
-      require((model.FCreateDraggedNodeStarted || model.FDraggingOverGraph)
-        && Math.abs(destination.x-selected.x)<1 && Math.abs(destination.y-selected.y)<1,'SCENARIO_PALETTE_DRAG_CHANGED');
+      require(paletteDragActive
+        && withinPixel(destination.x,selected.x) && withinPixel(destination.y,selected.y),'SCENARIO_PALETTE_DRAG_CHANGED');
       return true;
     }
     const rows=exact(task.palette);
@@ -530,7 +541,8 @@ async function inspectStudio({task,command,parameters}) {
     require(source,'SCENARIO_PALETTE_ITEM_UNREACHABLE');
     const plan={point:destination,palette:source};
     if (command==='check_drop_start') {
-      require(equal(plan.point,parameters.point) && equal(plan.palette,parameters.palette),'SCENARIO_PALETTE_POSITION_CHANGED');
+      require(withinPixel(plan.point.x,parameters.point.x) && withinPixel(plan.point.y,parameters.point.y)
+        && equal(plan.palette,parameters.palette),'SCENARIO_PALETTE_POSITION_CHANGED');
       if (p.autolink) checkAutolink();
     }
     return plan;

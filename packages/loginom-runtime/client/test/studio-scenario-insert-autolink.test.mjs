@@ -31,8 +31,9 @@ const insert={...base,mode:'insert',link_guid:'direct'};
 const paletteTid='MF;TF;ModelForm;colVendors_Компоненты>Трансформация>Калькулятор;TreeText';
 
 function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, failDownstream=false, lostReply=false,
-  autolinkSubtypes=[1], nearbySourceX, promptReadFailures=0, dragProxy=false, gridSize, snapOffset=0,
-  paletteOffscreen=false, delayedDrop=false, droppedIcon='calcdata'}={}) {
+  autolinkSubtypes=[1], nearbySourceX, promptReadFailures=0, dragProxy, dragOverlay, gridSize, snapOffset=0,
+  paletteOffscreen=false, delayedDrop=false, droppedIcon='calcdata', hiddenControlPort=false,
+  invalidPortCell=false, linkedPortWithoutCell=false, beforeDrop}={}) {
   let now=Date.now();
   const clock={now:()=>now};
   const gestures=[];
@@ -59,6 +60,11 @@ function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, fail
   const palette=element(paletteTid,()=>rect(400,paletteY,130,16));
   const proxy=element(null,()=>rect(point.x-2,point.y-2,16,16));
   proxy.closest=selector=>selector.split(',').includes('.x-dd-drag-proxy')?proxy:null;
+  const proxyChild=element(null,proxy.getBoundingClientRect,proxy);
+  proxyChild.closest=proxy.closest;
+  const overlay=element(null,()=>rect(30,32,220,150));
+  overlay.id='drag-overlay';
+  const overlaySelector={dialog:'.x-window',hidden:'.x-window',mask:'.x-mask-msg',wizard:'WizrdMCF'}[dragOverlay];
   const toolbar=element('MF;TF;ModelForm;tlbModel',()=>rect(0,244,300,30));
   const remove=element('MF;TF;ModelForm;btnRemoveSelected',()=>rect(30,248,20,20),toolbar);
   const dialog=element('dialog',()=>rect(30,32,220,150));
@@ -101,6 +107,9 @@ function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, fail
     drawings.set(node.FCell,body);
     if (input) addPort(node,0);
     if (output) addPort(node,1);
+    if (hiddenControlPort) node.FPorts.push({FCollection:[
+      {FGuid:id+'-control',FCell:null,FType:0,FSubType:3,FVisible:false,parent:node},
+    ]});
     allNodes.push(node);
     return node;
   };
@@ -121,6 +130,8 @@ function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, fail
   const filter=addNode('filter','filterdata',560,96);
   if (nearbySourceX!==undefined) addNode('other','sorting',nearbySourceX,96);
   if (direct) addLink('direct',port(sorting,1),port(filter,0));
+  if (invalidPortCell) port(sorting,1).FCell.parent=filter.FCell;
+  if (linkedPortWithoutCell) port(sorting,1).FCell=null;
   for (let i=2;i<nodes;i++) addNode('filler-'+i,'sorting',800+i*70,650);
   if (links>allLinks.length) {
     const filler=allNodes.length>2?allNodes.at(-1):addNode('filler','sorting',800,650);
@@ -129,7 +140,7 @@ function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, fail
   const linkPorts=()=>allNodes.flatMap(node=>node.FPorts.flatMap(group=>group.FCollection));
   const hitTest=p=>{
     const candidates=[...(popup?[yes,no,message,dialog]:[]),remove,palette,
-      ...linkPorts().map(port=>drawings.get(port.FCell)),...allNodes.map(node=>drawings.get(node.FCell)),
+      ...linkPorts().filter(port=>port.FCell).map(port=>drawings.get(port.FCell)),...allNodes.map(node=>drawings.get(node.FCell)),
       ...allLinks.map(link=>drawings.get(link.FCell)),root];
     return candidates.find(e=>(e.parent!==root || contains(root.getBoundingClientRect(),p)) && contains(e.getBoundingClientRect(),p))??null;
   };
@@ -159,12 +170,18 @@ function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, fail
   const card={Controller:{FController:model,Node:{data:{node:workflow}}}};
   const document={querySelectorAll(query){
     if (query.startsWith('[data-tid^=')) return [];
-    if (!query.startsWith('[data-tid=')) return popup?[dialog,form]:[];
+    if (!query.startsWith('[data-tid=')) {
+      if (popup) return [dialog,form];
+      if (held!==palette) return [];
+      return [...(dragProxy && query.includes('.x-window')?[dragProxy==='child'?proxyChild:proxy]:[]),
+        ...(overlaySelector && query.includes(overlaySelector)?[overlay]:[])];
+    }
     const tid=JSON.parse(query.slice(10,-1));
     return [tab,form,root,palette,remove,...(popup?[message,yes,no]:[])].filter(el=>el.tid===tid);
   },elementFromPoint(x,y){
     if (x<0 || x>=600 || y<0 || y>=300) return null;
-    if (dragProxy && held===palette && contains(proxy.getBoundingClientRect(),{x,y})) return proxy;
+    if (dragProxy && held===palette && contains(proxy.getBoundingClientRect(),{x,y}))
+      return dragProxy==='child'?proxyChild:proxy;
     return hitTest({x,y});
   }};
   const receipt={phase:'verified', workflowId:'workflow',tab,request:JSON.stringify({session:'session'}),
@@ -174,6 +191,7 @@ function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, fail
   const pageEnv={Date:clock,setTimeout,clearTimeout,document,location:{origin,pathname:'/app/'},innerWidth:600,innerHeight:300,
     DOMPoint:class {constructor(x,y){this.x=x;this.y=y;}matrixTransform(){return this;}},
     getComputedStyle:()=>({visibility:'visible'}),window:{addEventListener(){},removeEventListener(){}},
+    Ext:{getCmp:id=>dragOverlay==='hidden' && id===overlay.id ? {el:{dom:overlay},hidden:true} : undefined},
     bg:{app:{Version:'7.4.2',ModelForm,Application:{FInstance:{FMainForm:main}}}},
     __loginomDockPreparationV1:prep};
   const page={
@@ -195,6 +213,9 @@ function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, fail
         promptReadFailures--;
         throw Error('confirmation read interrupted');
       }
+      if (['check_drop_start','check_drop'].includes(args?.command))
+        beforeDrop?.({command:args.command,root,sorting,allNodes,allLinks,addNode,addLink,port,
+          select:cell=>{selection=[cell];}});
       try {
         return await runInNewContext('('+fn+')',pageEnv)(structuredClone(args));
       } catch (error) {
@@ -303,11 +324,12 @@ function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, fail
     viewport:()=>[view.scale,view.translate.x,view.translate.y,root.scrollLeft,root.scrollTop]};
 }
 
-test('SCN-04 inserts the node and removes only the original direct link',async ()=>{
-  const f=studio({links:2});
+test('SCN-04 splices only the original link with hidden control ports on all nodes',async ()=>{
+  const f=studio({links:2,hiddenControlPort:true});
   const result=await f.runtime.runStudioOp(op,insert);
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.equal(result.output.requested_state_verified,true);
+  assert.equal(result.output.package_saved,false);
   assert.equal(result.output.direct_link_present,false);
   assert.deepEqual(result.output.missing_link_guids,['direct']);
   assert.deepEqual(f.links(),[['filler','filler'],['sorting','new'],['new','filter']]);
@@ -317,13 +339,25 @@ test('SCN-04 inserts the node and removes only the original direct link',async (
   assert.equal(f.runtime.hasUnsettledWork(),false);
 });
 
-for (const autolink of [true,false]) test('SCN-27 verifies '+(autolink?'one native autolink':'zero links with Alt'),async ()=>{
-  const f=studio({direct:false});
+for (const autolink of [true,false]) test('SCN-27 with hidden control ports verifies '+(autolink?'one native autolink':'zero links with Alt'),async ()=>{
+  const f=studio({direct:false,hiddenControlPort:true});
   const result=await f.runtime.runStudioOp(op,{...base,mode:'add',autolink,...(autolink?{source_node_id:'sorting'}:{})});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.equal(result.output.package_saved,false);
   assert.deepEqual(f.links(),autolink?[['sorting','new']]:[]);
   assert.deepEqual(f.gestures,autolink?['drop with autolinking']:['Alt down','drop with Alt','Alt up']);
+});
+
+for (const [label,options,code] of [
+  ['a port cell owned by another node',{invalidPortCell:true},'SCENARIO_PORT_IDENTITY_UNAVAILABLE'],
+  ['a link whose endpoint has no cell',{linkedPortWithoutCell:true},'SCENARIO_LINK_IDENTITY_UNAVAILABLE'],
+]) test('SCN-04 refuses '+label,async ()=>{
+  const f=studio(options);
+  const result=await f.runtime.runStudioOp(op,insert);
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,code);
+  assert.deepEqual(f.gestures,[]);
+  assert.deepEqual(f.links(),[['sorting','filter']]);
 });
 
 for (const [label,request,expectedLinks] of [
@@ -351,14 +385,64 @@ test('SCN-04 immediately refuses a different materializing palette node',async (
   assert.deepEqual(f.gestures,['Alt down','drop with Alt','Alt up']);
 });
 
-test('SCN-27 drops on the canvas beneath the native palette drag proxy',async ()=>{
-  const f=studio({direct:false,dragProxy:true});
+for (const [label,options] of [
+  ['native palette drag proxy with .x-window',{dragProxy:'window'}],
+  ['.x-window inside the native palette drag proxy',{dragProxy:'child'}],
+  ['hidden ExtJS window',{dragOverlay:'hidden'}],
+]) test('SCN-27 drops despite a '+label,async ()=>{
+  const f=studio({direct:false,...options});
   const result=await f.runtime.runStudioOp(op,{...base,mode:'add',autolink:false});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.deepEqual(result.output.node_ids,['new']);
   assert.deepEqual(result.output.new_links,[]);
+  assert.equal(result.output.package_saved,false);
   assert.deepEqual(f.gestures,['Alt down','drop with Alt','Alt up']);
   assert.deepEqual(f.viewport(),[1,0,0,16,0]);
+});
+
+for (const dragOverlay of ['dialog','mask','wizard']) test('SCN-27 blocks an active drag when a '+dragOverlay+' appears',async ()=>{
+  const f=studio({direct:false,dragProxy:'window',dragOverlay});
+  const result=await f.runtime.runStudioOp(op,{...base,mode:'add',autolink:false});
+  assert.equal(result.error.code,'SCENARIO_GRAPH_BLOCKED');
+  assert.equal(result.phase,'add_node');
+  assert.deepEqual(result.output.node_ids,[]);
+  assert.equal(result.output.package_saved,false);
+  assert.deepEqual(f.gestures,['Alt down','Alt up']);
+});
+
+test('SCN-04 tolerates selection and subpixel geometry and scroll changes before drop',async ()=>{
+  const f=studio({hiddenControlPort:true,beforeDrop({root,sorting,select}){
+    sorting.FCell.geometry.x+=0.25;
+    root.scrollLeft+=0.25;
+    select(sorting.FCell);
+  }});
+  const result=await f.runtime.runStudioOp(op,insert);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.package_saved,false);
+  assert.deepEqual(f.links(),[['sorting','new'],['new','filter']]);
+  assert.deepEqual(f.viewport(),[1,0,0,16,0]);
+});
+
+for (const [label,stage,change] of [
+  ['a node appears','check_drop_start',({addNode})=>addNode('other','sorting',800,700)],
+  ['a node disappears','check_drop',({allNodes})=>allNodes.pop()],
+  ['a node icon changes','check_drop_start',({sorting})=>{sorting.FIconCls='bg-vendor-icon-filterdata';}],
+  ['a node moves','check_drop_start',({sorting})=>{sorting.FCell.geometry.x+=8;}],
+  ['a link appears','check_drop',({allNodes,sorting,addLink,port})=>
+    addLink('other',port(allNodes.at(-1),1),port(sorting,0))],
+  ['a link disappears','check_drop_start',({allLinks})=>{
+    const link=allLinks.pop();
+    link.FCell.source.edges.pop();
+    link.FCell.target.edges.pop();
+  }],
+]) test('SCN-04 refuses a drop when '+label,async ()=>{
+  const f=studio({nodes:3,beforeDrop({command,...graph}){
+    if (command===stage) change(graph);
+  }});
+  const result=await f.runtime.runStudioOp(op,insert);
+  assert.equal(result.error.code,'SCENARIO_GRAPH_CHANGED_BEFORE_DROP');
+  assert.equal(result.output.package_saved,false);
+  assert.deepEqual(f.gestures,stage==='check_drop'?['Alt down','Alt up']:[]);
 });
 
 test('SCN-27 preserves the refusal code and phase from a wrapped Playwright error',async ()=>{
