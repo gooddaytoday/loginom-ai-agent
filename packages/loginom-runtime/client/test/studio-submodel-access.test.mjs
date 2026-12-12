@@ -20,7 +20,7 @@ const tool = 'dock_submodel_access';
 
 function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=false, beforeConfirm,
   svgOverlay=false, selectionOverlay=false, overlayAction, initiallySelected=true, popupTid='frmSelectVisibilityForm',
-  delayedRadio=false, visibilityFailure, nativeWizardTree=false, pickFailure}={}) {
+  delayedRadio=false, visibilityFailure, nativeWizardTree=false, pickFailure, closeDelayMs=0}={}) {
   const gestures = [];
   const clickPoints = [];
   let surface = 'graph';
@@ -139,8 +139,9 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   add(popupTid+';Toolbar;btnCancel',{parent:popup,when:popup.when,click:()=>{surface='graph';}});
   const targetPath = [kind==='reference'?'Родительский модуль':'Узлы в текущем модуле',nativeWizardTree?'Подмодель':'Очистка'];
   const wizardTid = workflowRef.prefix+';WizrdMCF';
-  const wizardRoot = add(wizardTid,{when:()=>surface==='wizard' || surface==='done' || surface==='confirm' && !pickFailure});
-  const confirm = add('msgbox',{when:()=>surface==='confirm'});
+  const wizardRoot = add(wizardTid,{when:()=>surface==='wizard' || surface==='done' || surface==='confirm' && (!pickFailure || closeDelayMs>0)});
+  let confirmAt;
+  const confirm = add('msgbox',{when:()=>surface==='confirm' && clock>=confirmAt});
   confirm.innerText='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет';
   const target = {Component:{},InputPorts:{Count:1},OutputPorts:{Count:2}};
   node.data.Component=kind==='reference'?{Engine:{}}:{};
@@ -150,7 +151,8 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   const form = Object.assign(new formClass(),{FModelNode:node.data,FView:{el:{dom:wizardRoot}},
     FWizardItems:{FItems:[{FWizard:wizard}]}});
   const pane = add(wizardTid+';'+wizardClass.name+';pnlNodesTree',{parent:wizardRoot,when:()=>surface==='wizard'});
-  const row = add('row',{parent:pane});
+  const treeElement=nativeWizardTree?add('tree-panel',{parent:pane,when:pane.when}):pane;
+  const row = add('row',{parent:treeElement});
   const record = {data:{text:nativeWizardTree?' <span>Подмодель</span> ':targetPath[1],DisplayName:targetPath[1],
     checked:false,target,modelNode:target},childNodes:[],isLoaded:()=>true,isExpanded:()=>true};
   let expanded=!nativeWizardTree, loaded=!nativeWizardTree, rowRendered=!nativeWizardTree;
@@ -159,11 +161,12 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     isLoaded:()=>loaded,isExpanded:()=>expanded,isLoading:()=>expanded&&!loaded};
   const packageRoot = {data:{root:true},childNodes:[branch],isLoaded:()=>true,isExpanded:()=>true};
   const root = {childNodes:nativeWizardTree?[packageRoot]:[branch],isLoaded:()=>true,isExpanded:()=>true};
-  const grid = {el:{dom:pane}, getStore:()=>({getRoot:()=>root,isLoading:()=>false,isFiltered:()=>false}),
+  const grid = {el:{dom:treeElement}, getStore:()=>({getRoot:()=>root,isLoading:()=>false,isFiltered:()=>false}),
     getView:()=>({getNode:r=>r===record&&rowRendered?row:null,getRecord:()=>record}),getChecked:()=>record.data.checked?[record]:[],
     expandNode:()=>{expanded=true;},
     ensureVisible:()=>{renderRequested=true;}};
-  wizard.Items.pnlNodesTree=grid;
+  wizard.Items.pnlNodesTree=nativeWizardTree?{el:{dom:pane},query:selector=>selector==='treepanel'?[grid]:[]}:grid;
+  components.set(pane.id,wizard.Items.pnlNodesTree);
   const showWizard=()=>{
     surface='wizard';
     const nodeOwner={ParentNode:{FGuid:'node',FModelNode:node.data,ParentNode:workflow}};
@@ -181,13 +184,13 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     }
     showWizard();
   }});
-  const checkbox=add(nativeWizardTree?'checkbox-by-class':'colText_Root>Узлы_в_текущем_модуле>Очистка;TreeCheckbox',
+  const checkbox=add('colText_Root>'+targetPath.join('>')+';TreeCheckbox',
     {parent:row,when:pane.when,click:()=>{
       if (pickFailure==='checked_not_updated') return;
       if (nativeWizardTree) checkRequested=true;
       else record.data.checked=true;
     }});
-  row.querySelectorAll=selector=>selector===(nativeWizardTree?'.x-tree-checkbox':'[data-tid$=";TreeCheckbox"]')?[checkbox]:[];
+  row.querySelectorAll=selector=>selector==='[data-tid$=";TreeCheckbox"]'?[checkbox]:[];
   const close=()=>{surface='graph'; card.Controller={Node:{data:{node:workflow}},FController:model};};
   const ports=(count,direction)=>Array.from({length:count},()=>({FType:direction,FSubType:1}));
   add(wizardTid+';btnNext',{parent:wizardRoot,when:pane.when,click:()=>{
@@ -199,7 +202,10 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     if (afterNext) {canvas.scrollLeft=400; afterNext();}
   }});
   add(wizardTid+';btnDone',{parent:wizardRoot,when:()=>surface==='done',click:close});
-  add(wizardTid+';btnClose',{parent:wizardRoot,when:wizardRoot.when,click:()=>{surface='confirm';}});
+  add(wizardTid+';btnClose',{parent:wizardRoot,when:wizardRoot.when,click:()=>{
+    confirmAt=clock+closeDelayMs;
+    surface='confirm';
+  }});
   const yes=add('msgbox;tlb;yes',{parent:confirm,when:confirm.when,click:close});
   yes.innerText='Да';
   let deactivateDialog=null;
@@ -228,7 +234,10 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   const document = {
     querySelectorAll(selector){
       const visible=[...elements.values()].filter(e=>e.when());
-      if (selector.includes('[role="dialog"]')) return surface==='visibility'?[popup]:surface==='confirm'?[confirm]:surface==='deactivate'&&deactivateDialog?[deactivateDialog]:[];
+      if (selector.includes('[role="dialog"]')) return [
+        ...(nativeWizardTree && wizardRoot.when()?[wizardRoot]:[]),
+        ...(surface==='visibility'?[popup]:surface==='confirm'?[confirm]:surface==='deactivate'&&deactivateDialog?[deactivateDialog]:[]),
+      ];
       const match = selector.match(/^\[data-tid(\^|\$)?=(.*)\]$/);
       if (!match) return [];
       const value = JSON.parse(match[2]);
@@ -417,7 +426,7 @@ for (const [kind,inputCount] of [['execute',1],['reference',0]]) {
     assert.equal(result.output.package_saved,false);
     assert.deepEqual(result.output.ports,{inputs:inputCount,outputs:2});
     assert.equal(getSurface(),'graph');
-    assert.equal(gestures.filter(tid=>tid==='checkbox-by-class').length,1);
+    assert.equal(gestures.filter(tid=>tid.endsWith('>Подмодель;TreeCheckbox')).length,1);
     assert.equal(gestures.filter(tid=>/save|btnExecute/i.test(tid)).length,0);
   });
 }
@@ -468,31 +477,33 @@ for (const visibilityFailure of ['error','timeout','menu']) {
   });
 }
 
-test('SCN-41 closes Exec when its tree omits the parent node and settles NOT_APPLIED', async () => {
-  const {gestures,getSurface,runtime,run}=fixture({kind:'execute',absent:true});
-  const result=await run({operation_id:'absent',kind:'execute',target_path:['Родительский модуль','Очистка']});
+test('SCN-41 closes Exec when its loaded tree omits the target and settles NOT_APPLIED', async () => {
+  const {gestures,getSurface,runtime,run,targetPath}=fixture({kind:'execute',absent:true,nativeWizardTree:true});
+  const result=await run({operation_id:'absent',kind:'execute',target_path:targetPath});
   assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
   assert.equal(result.cleanup_complete,true);
   assert.equal(result.effect_possible,false);
-  assert.match(result.error.message,/derived component/);
+  assert.equal(result.error.code,'SUBMODEL_TARGET_NOT_VISIBLE');
+  assert.match(result.error.message,/pick_target_not_visible/);
   assert.equal(getSurface(),'graph');
   assert.equal(runtime.hasUnsettledWork(),false);
-  assert.ok(gestures.some(tid=>tid.endsWith(';btnClose')));
+  assert.deepEqual(gestures.slice(-2),[workflowRef.prefix+';WizrdMCF;btnClose','msgbox;tlb;yes']);
   assert.ok(gestures.every(tid=>!/btnNext|btnDone|btnExecute|save/i.test(tid)));
 });
 
 for (const [pickFailure,message] of [
-  ['wizard_binding',/failed at the pick step/],
+  ['wizard_binding',/pick_wizard_binding/],
   ['checked_not_updated',/pick_checked_not_updated/],
 ]) {
   test('SCN-41 dismisses its wizard and permits CLI close after '+pickFailure, async t => {
-    const ui=fixture({kind:'reference',pickFailure});
+    const ui=fixture({kind:'reference',pickFailure,closeDelayMs:pickFailure==='checked_not_updated'?2500:0});
     await withCli(t,ui,async ({call})=>{
       const result=(await call(tool,{...request,operation_id:pickFailure,kind:'reference',target_path:ui.targetPath})).structuredContent;
       assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
       assert.equal(result.cleanup_complete,true);
       assert.equal(result.effect_possible,false);
       assert.match(result.error.message,message);
+      if (pickFailure==='checked_not_updated') assert.ok(ui.waitedMs()>=30_000);
       assert.deepEqual(ui.gestures.slice(-2),[workflowRef.prefix+';WizrdMCF;btnClose','msgbox;tlb;yes']);
       assert.equal(ui.gestures.filter(tid=>tid.endsWith(';TreeCheckbox')).length,pickFailure==='checked_not_updated'?1:0);
       assert.equal(ui.gestures.filter(tid=>/btnNext|btnDone|btnExecute|save/i.test(tid)).length,0);
