@@ -10,11 +10,17 @@ Choose `kind: "table"`, `"statistics"` or `"quality"`. Dock uses a single
 matching card on the requested port, or adds one if the port has none of that
 kind. With multiple matching cards, use the exact `view_guid` of the intended
 card. The receipt returns the port GUID, card GUID and whether a card was added.
-A verified preview leaves that visualizer open.
+A verified preview leaves the visualizer open by default. Pass
+`return_to_scenario: true` to return to the same prepared scenario after reading.
+The receipt confirms the return with `output.returned_to_scenario: true`.
 
-- **Table:** Returns up to six columns and eight rows from the Table's current
-  page, with row and column counts and the page's starting row offset. Cell text
-  is limited to 96 characters. Use `sort: {"column":"Value","direction":"desc"}`
+- **Table:** Pass `page` as a positive, 1-based integer (default `1`). Dock uses
+  the Table's native page size and returns row and column counts, the zero-based
+  `row_offset`, up to six columns and up to eight rows. Cell text is limited
+  to 96 characters. An empty table has one empty page. An out-of-range page
+  returns `VISUALIZER_PAGE_OUT_OF_RANGE`.
+  For a newly added card, the code appears in `output.table_error.code` and the
+  phase is `card_created`. Use `sort: {"column":"Value","direction":"desc"}`
   or `"asc"` to apply a single-column sort in the Table and read the resulting
   row order. Prefer the actual column name. A unique displayed label also
   works. A sort can replace the existing sort in that card.
@@ -26,8 +32,9 @@ A verified preview leaves that visualizer open.
   The native indicators include min, max, mean, null count and unique count.
   A null indicator means the value was unavailable in the visualizer.
 - **Data Quality:** Clicks «Рассчитать статистики» in QualityView and waits for
-  its summary. The receipt includes column count, row count, filled fields,
-  complete records, usable columns and RPV in the format shown by Studio.
+  all six computed metrics to stabilize. The receipt includes column count, row
+  count, filled fields, complete records, usable columns and RPV in the format
+  shown by Studio.
   If the summary is unavailable and Dock verifies the return to the scenario,
   it reports `VISUALIZER_QUALITY_UNAVAILABLE`. For a newly added card, the
   `card_created` phase confirms creation and `output.quality_error` reports

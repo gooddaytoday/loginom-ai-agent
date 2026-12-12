@@ -22,8 +22,8 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
   lostReply=false,lostAdd=false,existing=false,qualityReady=false,sortingStalls=false,largeCells=false,escapedCells=false,
   delayedLaunch=false, selectedBeforeLaunch=false, redrawnVariable=false, loseOutputTid=false,
   selectionClickRequired=false, redrawLaunch=false, launchOverlay=null, bodyOverlay=false, replaceOutput=false, socketError=null,
-  outputTidMissing=false, nestedTable=false, reuseRows=false, alternateCache=false, missingRows=false,
-  qualityInnerTarget=false, qualityStalls=false, nestedQuality=false}={}) {
+  outputTidMissing=false, nestedTable=false, reuseRows=false, alternateCache=false, missingRows=false, pagedTable=false,
+  qualityInnerTarget=false, qualityStalls=false, nestedQuality=false, lateQuality=false, statisticsVariant='native'}={}) {
   const gestures=[];
   const origin='https://studio.example';
   const prefix='MF;TF-1', viewTid=prefix+';ViewsForm';
@@ -112,7 +112,7 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
   gesture(crumb,()=>{gestures.push('scenario');views.FActiveViewGuid=null;tab.Controller.FController=scenario;tab.Controller.Node.data.node=workflow;});
   gesture(vendorEl,()=>{gestures.push('vendor');selected[0]={data:{text:caption,vendor:{}}};});
 
-  let calculationPolls=0, qualityMaskPolls=0, qualityButton, qualityTarget, qualityMetricPolls=0, finishSort;
+  let calculationPolls=0, qualityMaskPolls=0, qualityButton, qualityTarget, qualityMetricPolls=0, finishSort, finishPage;
   function addCard() {
     const card=element(viewTid+';ViewerCard',panel);
     const base=Object.assign(new View(),{FStatus:4});
@@ -125,13 +125,15 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
       if (qualityInnerTarget) qualityMaskPolls=2;
     },'dblclick');
     if (kind==='table') {
-      const rowValues=[3,1,2], order=[];
-      const rowCount=largeCells?12:rowValues.length;
+      const rowValues=pagedTable?Array.from({length:8},(_,i)=>i):[3,1,2], order=[];
+      const rowCount=pagedTable?1_000_013:largeCells?12:rowValues.length;
+      const pageValues=(offset,direction)=>rowValues.map(index=>direction==='DESC'?rowCount-1-offset-index:offset+index);
       const columnNames=largeCells?['Value','Label','A','B','C','D','E']:['Value','Label'];
-      const makeRows=values=>values.map((n,index)=>({isModel:true,data:{$RowIndex:index,
+      const makeRows=(values,offset=0)=>values.map((n,index)=>({isModel:true,data:{$RowIndex:offset+index,
         ...Object.fromEntries(columnNames.map(name=>[name,{ValueText:name==='Value'?String(n):largeCells?(escapedCells?'\x00':'x').repeat(120):'row '+n}]))}}));
-      const proxy={FRequiredPrepareViewData:false,FViewDataInvalid:false,FTotalRowCount:rowCount,FPageIndex:0,FPageSize:100};
-      const store={$className:'Ext.data.BufferedStore', totalCount:rowCount,
+      const proxy={FRequiredPrepareViewData:false,FViewDataInvalid:false,FTotalRowCount:rowCount,FPageIndex:0,
+        FPageSize:pagedTable?50_000:100};
+      const store={$className:'Ext.data.BufferedStore', totalCount:Math.min(proxy.FPageSize,rowCount),
         data:{_pageSize:100,map:{1:{value:makeRows(largeCells?Array.from({length:rowCount},(_,i)=>i):rowValues)}}},
         isLoading:()=>false,getSorters:()=>({getRange:()=>order})};
       if (missingRows) delete store.data.map['1'];
@@ -145,6 +147,12 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
           gestures.push(name+' '+direction);
           order[0]={getProperty:()=>name,getDirection:()=>nestedTable?direction.toLowerCase():direction};
           if (sortingStalls) return;
+          if (pagedTable) {
+            proxy.FPageIndex=0;
+            store.totalCount=proxy.FPageSize;
+            store.data.map['1'].value=makeRows(pageValues(0,direction));
+            return;
+          }
           const values=direction==='ASC'?[1,2,3]:[3,2,1];
           if (!reuseRows) store.data.map['1'].value=makeRows(values);
           else {
@@ -169,11 +177,46 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
       Object.assign(base,{
         FBrowseViewDataProxyController:proxy,FBrowseViewDataSourceController:{FDataStore:store},
         FBrowseViewColumnsController:{FColumnNames:columns.map(c=>c.dataIndex)}});
+      if (pagedTable) {
+        base.FBrowseViewPagingPanel={Owner:base,SetPageIndex(index){
+          gestures.push('page '+(index+1));
+          proxy.FPageIndex=index;
+          proxy.FRequiredPrepareViewData=true;
+          proxy.FViewDataInvalid=true;
+          store.isLoading=()=>true;
+          finishPage=()=>{
+            proxy.FRequiredPrepareViewData=false;
+            proxy.FViewDataInvalid=false;
+            store.isLoading=()=>false;
+            finishPage=()=>{
+              const offset=index*proxy.FPageSize;
+              store.totalCount=Math.min(proxy.FPageSize,rowCount-offset);
+              store.data.map['1'].value=makeRows(pageValues(offset,order[0]?.getDirection()),offset);
+            };
+          };
+        }};
+      }
     }
     if (kind==='statistics') {
       const items=[{data:{Name:'Value',DisplayName:'Value',Min:1,Max:3,Mean:2,NullCount:0,UniqueCount:3,Statuses:[0,0,0,0,0]}}];
       Object.assign(base,{Items:{lblRowCount:dom(element('lblRowCount',body))},FRowCount:3,
         FStatisticsStore:{getData:()=>({items}),isLoading:()=>false}});
+      const {data}=items[0];
+      if (statisticsVariant!=='native') delete data.UniqueCount;
+      if (statisticsVariant==='alternate') data.DistinctCount=3;
+      if (statisticsVariant==='direct') data.UniqueValuesCount=3;
+      if (statisticsVariant==='nan') data.UniqueCount=NaN;
+      if (statisticsVariant==='formatted') data.Strings=[null,null,null,null,'3'];
+      if (['grid','uncomputed','blank'].includes(statisticsVariant)) {
+        const grid=element(body.tid+';grdStatisticsInColumns',body);
+        const column={...dom(element(grid.tid+';svitUniqueCount',grid)),dataIndex:'svitUniqueCount'};
+        const row={data:{Statistics:items[0]}};
+        const cell=element(null,grid,{text:statisticsVariant==='blank'?' ':'3'});
+        base.Items.grdStatisticsInColumns={...dom(grid),getStore:()=>({getData:()=>({items:[row]})}),
+          getVisibleColumnManager:()=>({getColumns:()=>[column]}),
+          getView:()=>({getCell:(record,header)=>record===row && header===column?cell:null})};
+        if (statisticsVariant==='uncomputed') Object.assign(data,{UniqueCount:3,Statuses:[0,0,0,0,2]});
+      }
     }
     if (kind==='quality') {
       const toolbar=nestedQuality?element(body.tid+';toolbar',body):body;
@@ -203,6 +246,17 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
         components.set(button.id,buttonCmp);
       } else Object.assign(base,{FReadyFlag:qualityReady,FCalculating:false,FDataSetQualityStore:store,FColumnsStatsStore:{isLoading:()=>false},
         Items:{grdDataSetQuality:{getStore:()=>store},btnCalculateQualityStatistics:buttonCmp}});
+      if (lateQuality) {
+        store.isLoading=()=>false;
+        store.getById=()=>null;
+        store.getData=()=>({items:!base.FReadyFlag || qualityMetricPolls>=4?[]:[
+          ...Object.keys(report).reverse().map(key=>({data:{ParamId:key,ProgressValue:{
+            Text:qualityMetricPolls===3 && key==='rpv'?'Не вычислено':
+              qualityMetricPolls===2 && key==='rpv'?'1,0':report[key],
+          }}})),
+          {data:{ParamId:'other',ProgressValue:{Text:'0'}}},
+        ]});
+      }
       base.SetReadyFlag=function(value){gestures.push('clear quality readiness');this.FReadyFlag=value;};
       if (inner) gesture(button,()=>{});
       gesture(qualityTarget,()=>{
@@ -255,7 +309,8 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
     innerWidth:800,innerHeight:600,getComputedStyle:el=>({visibility:el.checkVisibility()?'visible':'hidden'}),
     bg:{app,ext:{IsInitialOrderSorter:()=>false,IsStubSorterConfig:()=>false,
       grid:{column:nestedTable?{}:{Sort:(column,direction)=>column.sort(direction)}}},
-      TBGStatViewIndicatorType:{svitMin:0,svitMax:1,svitMean:2,svitNullCount:3,svitUniqueCount:4},
+      TBGStatViewIndicatorType:{svitMin:0,svitMax:1,svitMean:2,svitNullCount:3,
+        ...(statisticsVariant==='alternate'?{svitDistinctCount:4}:statisticsVariant==='direct'?{}:{svitUniqueCount:4})},
       TBGDataSetQuality:{dsqColCount:'columns',dsqRowCount:'rows',dsqFullColumns:'filled',dsqFullRecords:'complete',
         dsqUsefulColumns:'useful',dsqIndexRPV:'rpv'}},
     Ext:{getCmp:id=>id===crumb.id?{...dom(crumb),_node:{data:{node:workflow}}}:components.get(id)},
@@ -314,6 +369,11 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
         finishSort();
         finishSort=null;
       }
+      if (finishPage) {
+        const update=finishPage;
+        finishPage=null;
+        update();
+      }
       if (launchPolls) launchPolls--;
       if (qualityMaskPolls) qualityMaskPolls--;
       if (qualityMetricPolls) qualityMetricPolls--;
@@ -321,7 +381,7 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
         const base=views.FViewDescList[cardGuid].BaseView;
         base.FReadyFlag=true;
         base.FCalculating=nestedQuality?undefined:false;
-        if (nestedQuality) qualityMetricPolls=2;
+        if (lateQuality || nestedQuality) qualityMetricPolls=lateQuality?5:2;
       }
     },
   };
@@ -475,6 +535,41 @@ test('VIEW-02 reads the locked Table via getAt when the cache lacks the native p
   assert.deepEqual(result.output.table.rows,[['3','row 3'],['1','row 1'],['2','row 2']]);
 });
 
+test('VIEW-02 reads pages 2 and 21 and returns to the prepared scenario when requested',async()=>{
+  const f=fixture({pagedTable:true,existing:true});
+  for (const [page,offset] of [[2,50_000],[21,1_000_000],[1,0]]) {
+    const result=await f.run({operation_id:'read-page-'+page,...(page===1?{}:{page}),return_to_scenario:true});
+    assert.equal(result.phase,'verified',JSON.stringify(result));
+    assert.equal(result.output.table.row_offset,offset);
+    if (offset) assert.equal(result.output.table.rows[0][0],String(offset));
+    assert.equal(result.output.returned_to_scenario,true);
+    assert.equal(f.views.FActiveViewGuid,null);
+  }
+  assert.deepEqual(f.gestures,[2,21,1].flatMap(page=>['ViewsForm','open card','page '+page,'scenario']));
+  await f.shutdown();
+});
+
+test('VIEW-03 reads the requested page after a sort resets the native Table to page 1',async()=>{
+  const f=fixture({pagedTable:true,existing:true});
+  assert.equal((await f.run({page:21})).output.table.row_offset,1_000_000);
+  const sort={column:'Value',direction:'desc'};
+  const result=await f.run({operation_id:'sort-page-21',page:21,sort});
+  assert.equal(result.phase,'verified',JSON.stringify(result));
+  assert.equal(result.output.table.row_offset,1_000_000);
+  assert.deepEqual(result.output.table.rows.map(row=>row[0]),['12','11','10','9','8','7','6','5']);
+  assert.deepEqual(result.output.sort,sort);
+  assert.deepEqual(f.gestures.slice(-2),['Value DESC','page 21']);
+});
+
+for (const existing of [true,false]) test('VIEW-02 refuses a page beyond the native row count on an '+
+  (existing?'existing':'added')+' Table',async()=>{
+  const f=fixture({pagedTable:true,existing});
+  const result=await f.run({page:22,return_to_scenario:true});
+  assert.equal(result.status,existing?'NOT_APPLIED':'SUCCEEDED',JSON.stringify(result));
+  assert.equal((existing?result.error:result.output.table_error).code,'VISUALIZER_PAGE_OUT_OF_RANGE');
+  assert.deepEqual(f.gestures,['ViewsForm',...(existing?[]:['vendor','Add']),'open card','scenario']);
+});
+
 test('VIEW-03 lets a corrected sort reuse the Table created for an unavailable column',async()=>{
   const f=fixture();
   const unavailable=await f.run({sort:{column:'Missing',direction:'asc'}});
@@ -538,6 +633,14 @@ test('VIEW-05 reads min, max and mean from StatView',async()=>{
   assert.deepEqual(f.gestures,['ViewsForm','vendor','Add','open card']);
 });
 
+for (const [statisticsVariant,expected] of [
+  ['alternate',3],['direct',3],['formatted',3],['grid',3],['uncomputed',null],['blank',null],['nan',null],
+]) test('VIEW-05 reads the native unique count for '+statisticsVariant,async()=>{
+  const result=await fixture({kind:'statistics',statisticsVariant}).run();
+  assert.equal(result.phase,'verified',JSON.stringify(result));
+  assert.equal(result.output.statistics.fields[0].unique_count,expected);
+});
+
 for (const existing of [false,true]) test('VIEW-06 clicks Calculate and waits for QualityView'+(existing?' on an existing card':''),async()=>{
   const f=fixture({kind:'quality',existing,qualityReady:existing,qualityInnerTarget:true});
   const result=await f.run();
@@ -553,6 +656,15 @@ test('VIEW-06 calculates six metrics through nested QualityView controls with un
   assert.equal(result.phase,'verified',JSON.stringify(result));
   assert.deepEqual(result.output.quality,{columns:'2',rows:'3',full_columns:'100,00%',full_records:'100,00%',useful_columns:'2 из 2',rpv:'1,5'});
   assert.deepEqual(f.gestures,['ViewsForm','vendor','Add','open card','btnCalculateQualityStatistics']);
+});
+
+test('VIEW-06 waits for all six late metrics to stabilize on the first calculation',async()=>{
+  const f=fixture({kind:'quality',lateQuality:true});
+  const result=await f.run({return_to_scenario:true});
+  assert.equal(result.phase,'verified',JSON.stringify(result));
+  assert.deepEqual(result.output.quality,{columns:'2',rows:'3',full_columns:'100,00%',full_records:'100,00%',useful_columns:'2 из 2',rpv:'1,5'});
+  assert.equal(result.output.returned_to_scenario,true);
+  assert.deepEqual(f.gestures,['ViewsForm','vendor','Add','open card','btnCalculateQualityStatistics','scenario']);
 });
 
 for (const existing of [true,false]) test('VIEW-06 allows teardown after stalled calculation on an '+(existing?'existing':'added')+' card',async()=>{
