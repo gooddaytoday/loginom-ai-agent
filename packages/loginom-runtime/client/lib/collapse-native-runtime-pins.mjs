@@ -76,6 +76,9 @@ export const nativeVariablePins=Object.freeze({
  item:'6a8359d22200fff6ad65f01b613df1cd5f19be9ff2873cdae4858f84fc611271',
  value:'0ce6df6e9853a87dc5e889bb44a12db70667e4aecbb721791b0bb0beb4a6cc6e',
  as_variant:'5ff1769d77da67f4be54cf8f51de8e17e85a55a4f0aa24db6da8f8434d958b8d',
+ // Compact 7.4.2 wizard: editable value205 delegates to the value259 getter (method522).
+ editable_as_variant:'f5e916995fdf5d78ef360cb1f7383d91021af9616fa3b411f8f37734f3ac4068',
+ compact_as_variant:'acffb834d7737e1f6d05c86701195cb2202398652f53ea7bc5ed26fcba9d6ef8',
 });
 
 // LAB-1668 / R3: tree141 -> reader166, internal2178 GetAsVariant7230.

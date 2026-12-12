@@ -12,6 +12,43 @@ import {withStorageIdentity} from '../lib/storage-policy.mjs';
 import {readPreparedNodeContext} from '../lib/node-context.mjs';
 import {readUserVariablesSnapshot} from '../lib/crosstable-variables.mjs';
 import {makePackageCleanupCode} from '../lib/package-cleanup.mjs';
+import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+
+for (const [label,status,effect_possible,proofOverrides,refusal] of [
+ ['possible effect','AMBIGUOUS',true,{},/does not prove/],
+ ['uncertain status','AMBIGUOUS',false,{},/does not prove/],
+ ['unfinished cleanup','NOT_APPLIED',false,{cleanup_complete:false},/does not prove/],
+ ['wrong receipt identity','NOT_APPLIED',false,{operation_id:'other-operation'},/receipt differs/],
+]) {
+ test('Studio recovery rejects a NOT_APPLIED proof with '+label,async()=>{
+  const origin='https://loginom.invalid';
+  const workflowRef={workflow_id:'wf',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',
+   navigation_path:[{tid:'path',label:'Scenario'}]};
+  const operation_id='update-variable';
+  const op=findStudioOp('dock_package_variable_update');
+  const original={status,effect_possible,cleanup_complete:false,operation_id,
+   action_key:op.action.action_key,action_revision:op.action.revision,phase:'verification',trace:[],output:{},error:null};
+  const proof={...original,status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,...proofOverrides};
+  const engine=runtime(new Page(),{
+   studioWorkspace:{loginomUrl:origin+'/app/',metadata:{sessionId:'session',workspaceReady:true,workflowRef,
+    workspacePreparation:{operation_id:'prepare',state:{status:'READY',document_id:'doc',loginom_account:'test',
+     workflow_ref:workflowRef,created_draft:true,package_ref:{path:null,persisted:false,read_only:false},
+     target:{loginom_build:build}}}}},
+   execute:async (code,options)=>{
+    if (code.includes('function workspaceUiCapability(')) return {
+     status:'SUCCEEDED',trace:[],output:{origin,loginom_build:build,authenticated:true,workflow_ref:workflowRef,ui:{elements:[]}},
+    };
+    return options.studioConnection==='observe' ? proof : original;
+   },
+  });
+  assert.deepEqual(await engine.runStudioOp(op,{operation_id,document_id:'doc',name:'Keep',value:8}),original);
+  const observation=await engine.observe();
+  await assert.rejects(engine.recover(operation_id,{strategy:'accept_observed_state',
+   observationId:observation.output.observation_id,recoveryOperationId:'recover-variable'}),refusal);
+  assert.deepEqual((await engine.inspect({operationId:operation_id})).output.outcome,original);
+  assert.equal(engine.hasUnsettledWork(),true);
+ });
+}
 
 test('a retained preparation cannot mask a settled node worker using the same ID',async()=>{
  const page=new Page(),receipt={status:'READY',operation_id:'shared'};
@@ -159,7 +196,7 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
   page.locator=s=>s.includes(';btnClose"')?{click:async()=>{page.canonicalSavedNavigation=true;page.userWizardOpen=false;}}
    :s.includes(';WizrdMCF"')?{count:async()=>0}:locate(s);
   page.waitForFunction=async()=>{};
-  const snapshot=await page.execute(`async page=>(${readUserVariablesSnapshot.toString()})(page,${JSON.stringify({binding:nodeBinding,operation_id:'next-user-snapshot',deadline:10000})},${readPreparedNodeContext.toString()},async page=>{page.userWizardOpen=true;return {status:'SUCCEEDED',effect_possible:true}},()=>{},()=>{})`);
+  const snapshot=await page.execute(`async page=>(${readUserVariablesSnapshot.toString()})(page,${JSON.stringify({binding:nodeBinding,operation_id:'next-user-snapshot',deadline:10000})},${readPreparedNodeContext.toString()},async page=>{page.userWizardOpen=true;return {status:'SUCCEEDED',effect_possible:true}},()=>{},()=>{},()=>{},()=>{},null)`);
   assert.equal(snapshot.status,'SUCCEEDED',JSON.stringify(snapshot));
   assert.equal(snapshot.cleanup_complete,true);assert.equal(page.userWizardOpen,false);
   assert.equal(engine.hasUnsettledWork(),false);assert.equal(page.saveWrites,1);
