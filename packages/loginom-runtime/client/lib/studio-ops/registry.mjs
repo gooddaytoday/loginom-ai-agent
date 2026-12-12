@@ -11,6 +11,8 @@ import {connectionCardOp} from './connection-card.mjs';
 import {scenarioPortsOrderOp} from './scenario-ports-order.mjs';
 import {variablesMappingOp} from './variables-mapping.mjs';
 import {packageOpenUrlOp} from './package-open-url.mjs';
+import {visualizerCardOp} from './visualizer-card.mjs';
+import {scenarioInsertAutolinkOp} from './scenario-insert-autolink.mjs';
 
 export const STUDIO_OPS = Object.freeze([
   storageCopyOp, moduleScenarioOp, scenarioLinkOp, packageVariableOp, scenarioLinkRemoveOp, scenarioCloneNodeOp, connectionCardOp, scenarioRenameOp, scenarioClipboardOp, scenarioLinkRetargetOp,
@@ -19,6 +21,8 @@ export const STUDIO_OPS = Object.freeze([
   scenarioPortsOrderOp,
   variablesMappingOp,
   packageOpenUrlOp,
+  visualizerCardOp,
+  scenarioInsertAutolinkOp,
 ]);
 const byTool = new Map(STUDIO_OPS.map(op => [op.tool.name, op]));
 export const findStudioOp = name => byTool.get(name) ?? null;

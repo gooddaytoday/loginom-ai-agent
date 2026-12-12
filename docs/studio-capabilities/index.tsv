@@ -61,7 +61,7 @@ FILES-34	storage	Не проверено	2	0	-	-	-	-	-	-
 SCN-01	scenario-canvas	Поддержано	1	0	-	-	-	-	-	-
 SCN-02	scenario-canvas	Принято	1	0	2025	425ffb6a3ac74a648752311b3e982175666646a9	-	-	LAB-4551	-
 SCN-03	scenario-canvas	Принято	1	0	1945	b6048f1bc3d2ad8adb63c5501c0fa3907550cc5d	-	-	LAB-4468	-
-SCN-04	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
+SCN-04	scenario-canvas	Принято	1	0	2038	399ac45b30102c7f5606ec6296ff719c34cf330e	-	-	LAB-5042	-
 SCN-05	scenario-canvas	Принято	1	0	1995	826013ffe5fe49bc27dba6ad7872cff3b7eb8250	-	-	LAB-4474	-
 SCN-06	scenario-canvas	Принято	1	0	2019	1ef6d12443cd7871c9ce69fad19d43eb6c79a977	-	-	LAB-4503	-
 SCN-25	scenario-canvas	Принято	1	0	2019	1ef6d12443cd7871c9ce69fad19d43eb6c79a977	-	-	LAB-4503	-
@@ -84,7 +84,7 @@ SCN-21	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
 SCN-22	scenario-canvas	Не проверено	1	0	-	-	-	-	-	-
 SCN-23	scenario-canvas	Не проверено	2	0	-	-	-	-	-	-
 SCN-24	scenario-canvas	Не проверено	2	0	-	-	-	-	-	-
-SCN-27	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
+SCN-27	scenario-canvas	Принято	1	0	2038	399ac45b30102c7f5606ec6296ff719c34cf330e	-	-	LAB-5042	-
 SCN-28	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
 SCN-29	scenario-canvas	Принято	1	0	2035	6617bddff99cc1f683c75d03e780f1dfcf1b4579	-	Подтверждённый пробел	LAB-4602	-
 SCN-30	scenario-canvas	Принято	1	0	2037	d07e9b535d076297bbcd688e582161c8950952b3	-	В очереди	LAB-5001	-
@@ -164,11 +164,11 @@ CONN-30	connections	Не проверено	2	0	-	-	-	-	-	-
 CONN-31	connections	Не проверено	2	0	-	-	-	-	-	-
 CONN-32	connections	Не проверено	2	0	-	-	-	-	-	-
 VIEW-01	visualizers	Поддержано	1	0	-	-	-	-	-	-
-VIEW-02	visualizers	Подтверждённый пробел	1	0	-	-	-	-	-	-
-VIEW-03	visualizers	Подтверждённый пробел	1	0	-	-	-	-	-	-
+VIEW-02	visualizers	Принято	1	0	2029	d33e9ba441fdbf75c27079ad230e70611cd97bff	-	-	LAB-5024	-
+VIEW-03	visualizers	Принято	1	0	2029	d33e9ba441fdbf75c27079ad230e70611cd97bff	-	-	LAB-5024	-
 VIEW-04	visualizers	Подтверждённый пробел	2	0	-	-	-	-	-	-
-VIEW-05	visualizers	Подтверждённый пробел	1	0	-	-	-	-	-	-
-VIEW-06	visualizers	Подтверждённый пробел	1	0	-	-	-	-	-	-
+VIEW-05	visualizers	Принято	1	0	2029	d33e9ba441fdbf75c27079ad230e70611cd97bff	-	-	LAB-5024	-
+VIEW-06	visualizers	Принято	1	0	2029	d33e9ba441fdbf75c27079ad230e70611cd97bff	-	-	LAB-5024	-
 VIEW-07	visualizers	Подтверждённый пробел	1	0	-	-	-	-	-	-
 VIEW-08	visualizers	Подтверждённый пробел	1	0	-	-	-	-	-	-
 VIEW-09	visualizers	Подтверждённый пробел	1	0	-	-	-	-	-	-
