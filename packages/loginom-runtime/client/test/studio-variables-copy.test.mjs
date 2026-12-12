@@ -1,0 +1,957 @@
+import assert from 'node:assert/strict';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import test from 'node:test';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
+import {Server} from '@modelcontextprotocol/sdk/server/index.js';
+import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
+import {createArtifactStore} from '../lib/artifacts.mjs';
+import {createBridge} from '../lib/bridge.mjs';
+import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {createBundledSkillFixture} from './support/bundled-skill-fixture.mjs';
+
+const toolName = 'dock_variables_copy';
+const prefix='MF;TF-1';
+const workflow = {workflow_id:'flow',prefix,tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',
+  navigation_path:[{tid:prefix+';cnrNaviMode;b.s_Draft',label:'Draft'},{tid:prefix+';cnrNaviMode;b.s_Draft>Scenario',label:'Сценарий'}]};
+const source = {node_id:'from',port_guid:'source-port'};
+const target = {node_id:'to',port_guid:'target-port'};
+const input = {operation_id:'copy',document_id:'doc',workflow_id:'flow',source,target};
+const workspace = (browserWindowMode,packagePath=null) => ({
+  loginomUrl:'https://studio.example/studio/',
+  metadata:{browserWindowMode,sessionId:'session',workspaceReady:true,workflowRef:workflow,workspacePreparation:{
+    operation_id:'prepare',state:{status:'READY',document_id:'doc',workflow_ref:workflow,loginom_account:'worker',
+      target:{loginom_build:'7.4.2'},package_ref:{path:packagePath,read_only:false,persisted:!!packagePath},created_draft:!packagePath},
+  }},
+});
+
+test('clipboard tool admission requires both isolated CLI configuration and headless metadata', () => {
+  const op = findStudioOp(toolName);
+  assert.ok(op, 'variables-copy operation is registered');
+  assert.equal(op.enabled({userProfile:true}),false);
+  assert.equal(op.enabled({userProfile:true,config:{closeSavedPackageOnShutdown:false}}),false);
+  assert.equal(op.enabled({userProfile:false,config:{closeSavedPackageOnShutdown:true}}),false);
+  assert.equal(op.enabled({userProfile:true,config:{closeSavedPackageOnShutdown:true}}),true);
+  for (const mode of [undefined,'headed']) {
+    assert.throws(() => op.prepare(input,{studioWorkspace:workspace(mode)}), /headless/);
+  }
+  assert.equal(op.prepare(input,{studioWorkspace:workspace('headless')}).browserTask.origin,'https://studio.example');
+});
+
+function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false,sourceStatus=1,targetStatus=1,
+  submodels=false,portValues,workflow,packagePath=null,loadingWizard=false,svgOverlay=false,separatePortSvg=false,sourceInput=false,
+  staggeredGrid=false,filteredGrid=false,wizardKind='VariablesEditValuesWizard',nestedGrid=false,linksMode=false,staggeredNavigation=false,stalledEntry=null,stalledGrid=false,closeDelay=0,closeBodyMask=false}) {
+  const {prefix,tab_tid,navigation_path}=workflow, tab=document.createElement('button');
+  tab.className='x-tab-active';
+  tab.dataset.tid=tab_tid;
+  tab.textContent='Draft';
+  document.body.append(tab);
+  const surface=document.body.appendChild(document.createElement('main'));
+  const overlay=document.body.appendChild(document.createElement('aside'));
+  overlay.dataset.tid='MF';
+  const components=new Map();
+  let nextId=0;
+  const make=(parent,tag,tid,label='',fields={})=>{
+    const el=parent.appendChild(document.createElement(tag));
+    el.id='component-'+(++nextId);
+    el.dataset.tid=tid;
+    el.textContent=label;
+    const cmp={el:{dom:el},...fields};
+    components.set(el.id,cmp);
+    return cmp;
+  };
+  const button=(parent,tid,label,click)=>{
+    const el=make(parent,'button',tid,label).el.dom;
+    el.onclick=click;
+    return el;
+  };
+  const modalMask=parent=>{
+    const mask=parent.appendChild(document.createElement('div'));
+    mask.className='x-mask';
+    mask.style.height='1px';
+    return mask;
+  };
+  const messageBox=(maskOwner=overlay)=>{
+    modalMask(maskOwner);
+    const dialog=make(overlay,'div','msgbox').el.dom;
+    dialog.className='x-message-box';
+    dialog.setAttribute('role','dialog');
+    return dialog;
+  };
+  window.Ext={getCmp:id=>components.get(id)};
+  class PackageTreeNode {}
+  class WorkFlowTreeNode {}
+  class ModelForm {}
+  class WizardTreeNode {}
+  class WizardModelComponentForm {}
+  const pkg=Object.assign(new PackageTreeNode(),{ReadOnly:false,PackageFileName:packagePath,DisplayName:'Draft',
+    Package:{},HasRunningNodes:()=>false});
+  const scenario=Object.assign(new WorkFlowTreeNode(),{ParentNode:pkg});
+  for (const [i,{tid,label}] of navigation_path.entries()) {
+    const crumb=make(document.body,'button',tid,label,{_node:{data:{node:i===0?pkg:scenario}}});
+    if (i===1) crumb.el.dom.onclick=()=>showGraph();
+  }
+  const controller={Node:{data:{node:scenario}}};
+  const card={Controller:controller};
+  const conn={Connected:true,UserName:'worker',Session:{}};
+  const main={Items:{Workspace:{getActiveTab:()=>card}},FMapTree:{FServerConnection:conn}};
+  window.bg={app:{Version:'7.4.2',Application:{FInstance:{FMainForm:main}},PackageTreeNode,WorkFlowTreeNode,ModelForm,WizardTreeNode}};
+  window.__loginomDockPreparationV1={id:'doc',document,receipts:new Map([['prepare',{
+    phase:'verified',workflowId:'flow',tab,packageNode:pkg,boundPackagePath:packagePath,nodeTargetWorkflowNode:scenario,
+    packageInventoryBefore:0,crumbs:navigation_path,
+    stepSession:{account:'worker',connection:conn,nativeSession:conn.Session},
+    request:JSON.stringify({session:'session',intent:packagePath?'open_package':'new_draft',packagePath}),
+  }]])};
+  const variable=(Name,DisplayValue,DataType=5)=>({Name,DisplayName:Name,DataType,DisplayValue,ValueIsNull:DisplayValue===null,OriginType:1});
+  const values=portValues ? {
+    'source-port':portValues.source.map(([name,value])=>variable(name,value)),
+    'target-port':portValues.target.map(([name,value])=>variable(name,value)),
+  } : {
+    'source-port':[variable('AreaTag','synthetic-east'),variable('Limit',11,4),variable('Added','synthetic-new')],
+    'target-port':[variable('areatag','synthetic-west'),variable('Limit','two'),variable('Keep','synthetic-neighbor')],
+  };
+  const counters={copy:0,paste:0,done:0,save:0,saveAs:0,deactivate:0,dialogChoices:[]};
+  const state=window.state={values,counters,tsv:null,refusals:0};
+  const avatar=button(document.body,'MF;cntMain;tlbMainToolbar;btnAvatar','worker',()=>{
+    const menu=make(overlay,'div','MF;AppMenuForm').el.dom;
+    make(menu,'header','MF;AppMenuForm;p.h;p.t','worker');
+    button(menu,'MF;AppMenuForm;btnLogOut','Выйти',()=>{
+      document.body.replaceChildren();
+      make(document.body,'div','LoginForm;Login;edtUsername').el.dom.append(document.createElement('input'));
+    });
+  });
+  Object.assign(main.FMapTree,{
+    PackageNodes:{Count:1,Items:()=>pkg},
+    HasRunningNodes:()=>false,
+    ClosePackage:async(closeTarget,skipGuard,processAfterCall)=>{
+      if (closeTarget!==pkg||skipGuard||!processAfterCall) throw Error('Wrong cleanup owner');
+      return new Promise(resolve=>{
+        const close=()=>{
+          main.FMapTree.PackageNodes.Count=0;
+          tab.remove();
+          surface.replaceChildren();
+          overlay.replaceChildren();
+          avatar.focus();
+          resolve(true);
+        };
+        if (!counters.done) return close();
+        const dialog=make(overlay,'div','msgbox').el.dom;
+        dialog.className='x-message-box';
+        make(dialog,'div','msgbox;cnt;cnt;cmp','Сохранить изменения в пакете Draft?');
+        button(dialog,'msgbox;tlb;yes','Да',()=>counters.save++);
+        button(dialog,'msgbox;tlb;no','Нет',close);
+      });
+    },
+  });
+  conn.Session.IsPackageModified=async()=>counters.done>0;
+  const sameIds=submodels==='nested';
+  const node=(id,guid,status)=> {
+    const n={FGuid:sameIds?'variables':id,FIconCls:'bg-vendor-icon-modelvariables',FCell:{},FLocked:false,data:{}};
+    const port={FGuid:sameIds?'variables-port':guid,FType:1,FSubType:3,FStatus:status,FPortIndex:4,
+      FCell:{parent:n.FCell},parent:n,data:{}};
+    n.FPorts=[{FCollection:[port]}];
+    return n;
+  };
+  const [from,to]=[node('from','source-port',sourceStatus),node('to','target-port',targetStatus)];
+  if (sourceInput) Object.assign(from.FPorts[0].FCollection[0],{FType:0,FPortIndex:1});
+  const scopes=new Map([[scenario,{model:new ModelForm(),nodes:[from,to]}]]);
+  if (submodels) {
+    const paths=sameIds?['sub-target']:['sub-source','sub-target'];
+    const parents=paths.map(FGuid=>{
+      const owner={FGuid,FIconCls:'bg-vendor-icon-modelgeneric',FCell:{},data:{}};
+      owner.FEnterLabel={parent:owner,FCell:{parent:owner.FCell}};
+      const treeNode={ParentNode:scenario,FGuid,FModelNode:owner.data};
+      owner.workflow=Object.assign(new WorkFlowTreeNode(),{ParentNode:treeNode});
+      scopes.set(owner.workflow,{model:new ModelForm(),nodes:[FGuid==='sub-target'?to:from]});
+      return owner;
+    });
+    scopes.get(scenario).nodes=sameIds?[from,...parents]:parents;
+  }
+  let graphWorkflow=scenario;
+  function showGraph() {
+    surface.replaceChildren();
+    overlay.replaceChildren();
+    const {model,nodes}=scopes.get(graphWorkflow);
+    controller.Node.data.node=graphWorkflow;
+    controller.FController=model;
+    const graph=make(surface,'section',prefix+';ModelForm;cmpDiagram').el.dom;
+    const states=new Map();
+    model.FDiagram={FNodes:{FCollection:nodes},FmxGraph:{container:graph,view:{getState:cell=>states.get(cell)},
+      getCellAt:(x,y)=>{
+        const root=graph.getBoundingClientRect();
+        return nodes.flatMap(n=>n.FPorts?.[0].FCollection??[]).find(p=>{
+          const el=states.get(p.FCell).shape.node;
+          const box=el.getBoundingClientRect();
+          return x>=box.left-root.left&&x<=box.right-root.left&&y>=box.top-root.top&&y<=box.bottom-root.top;
+        })?.FCell;
+      }}};
+    for (const n of nodes) {
+      const tid=prefix+';Graph;'+n.FGuid;
+      const body=make(graph,'div',tid,n.FGuid).el.dom;
+      states.set(n.FCell,{shape:{node:body}});
+      if (n.workflow) {
+        const label=button(graph,tid+';GenericEnterLabel;Label','Открыть подмодель',()=>{
+          if (stalledEntry==='owner') {
+            surface.replaceChildren();
+            controller.Node.data.node=n.workflow.ParentNode;
+            controller.FController=null;
+          }
+          if (stalledEntry) return;
+          if (staggeredNavigation) {
+            controller.Node.data.node=n.workflow.ParentNode;
+            graphWorkflow=n.workflow;
+            setTimeout(()=>{
+              surface.replaceChildren();
+              controller.Node.data.node=graphWorkflow;
+              setTimeout(showGraph,150);
+            },150);
+            return;
+          }
+          graphWorkflow=n.workflow;
+          showGraph();
+        });
+        states.set(n.FEnterLabel.FCell,{text:{node:label}});
+        continue;
+      }
+      const port=n.FPorts[0].FCollection[0];
+      const portTid=tid+';'+(port.FType===0?'Input':'Output')+'_Var-'+port.FPortIndex;
+      let element,gestureTarget,shapeNode;
+      const splitSvg=separatePortSvg&&graphWorkflow!==scenario;
+      if (svgOverlay||splitSvg) {
+        const svgChild=(parent,tag,attributes)=>{
+          const el=parent.appendChild(document.createElementNS('http://www.w3.org/2000/svg',tag));
+          for (const [key,value] of Object.entries(attributes)) el.setAttribute(key,value);
+          return el;
+        };
+        const svg=svgChild(graph,'svg',{width:48,height:24});
+        element=svgChild(svg,'rect',{width:48,height:24,'data-tid':portTid});
+        shapeNode=svgChild(svg,'rect',{width:48,height:24,fill:'gray'});
+        // The centre is covered by HTML, while off-centre points hit the sibling SVG overlay.
+        const centre=svgChild(svg,'foreignObject',{x:20,y:8,width:8,height:8});
+        centre.appendChild(document.createElement('div')).style.height='8px';
+        gestureTarget=svg;
+      } else {
+        element=button(graph,portTid,'Variables',()=>{});
+        gestureTarget=element;
+      }
+      states.set(port.FCell,{shape:{node:splitSvg?shapeNode:element}});
+      gestureTarget.oncontextmenu=event=>{
+        event.preventDefault();
+        model.FCurrentPortMenu=port;
+        const menu=make(overlay,'div','mn','',{hide:()=>overlay.replaceChildren()});
+        menu.el.dom.className='x-menu';
+        model.FPortContextMenu=menu;
+        button(menu.el.dom,'mn;mniConfigurePort','Настроить',()=>{
+          overlay.replaceChildren();
+          if (!deactivation) return open(port);
+          model.FPortContextMenu=null;
+          model.FCurrentPortMenu=null;
+          const dialog=messageBox();
+          make(dialog,'header','msgbox;p.h;p.t','Loginom 7.4.2');
+          make(dialog,'div','msgbox;cnt;cnt;cmp',
+            'Настройка порта приведет к деактивации узла. Вы действительно хотите начать настраивать порт?');
+          button(dialog,'msgbox;tlb;yes','Да',()=>counters.deactivate++);
+          button(dialog,'msgbox;tlb;no','Да, больше не спрашивать',()=>counters.deactivate++);
+          button(dialog,'msgbox;tlb;cancel','Нет',()=>{
+            state.refusals++;
+            overlay.replaceChildren();
+          });
+        });
+      };
+    }
+    if (graphWorkflow!==scenario) button(graph,prefix+';Graph;LeaveSubmodelLabel;Label','Выйти из подмодели',()=>{
+      const ownerTree=graphWorkflow.ParentNode;
+      graphWorkflow=scenario;
+      if (staggeredNavigation) {
+        surface.replaceChildren();
+        controller.Node.data.node=scenario;
+        setTimeout(showGraph,150);
+        return;
+      }
+      if (sameIds) {
+        surface.replaceChildren();
+        controller.Node.data.node=ownerTree;
+        controller.FController=null;
+        return;
+      }
+      showGraph();
+    });
+  }
+
+  function open(port) {
+    surface.replaceChildren();
+    const base=prefix+';WizrdMCF';
+    const root=make(surface,'section',base).el.dom;
+    const formTid=base+';'+wizardKind;
+    const form=make(root,'div',formTid).el.dom;
+    const wiz=formTid+';';
+    const gridTid=wiz+(nestedGrid?'GridPanel;':'')+'grdTargetColumns';
+    const key=port.parent===from?'source-port':'target-port';
+    const rows=structuredClone(values[key]).map((data,Index)=>({data:staggeredGrid?data:{...data,Index},isModel:true}));
+    let selected=[];
+    const store={getData:()=>({items:rows,getSource:()=>filteredGrid?{items:[...rows,{}]}
+      :staggeredGrid?{items:[...rows]}:undefined}),
+      getCount:()=>rows.length,isLoading:()=>false,isFiltered:()=>false};
+    const selection={select:records=>{selected=records;},getSelection:()=>selected};
+    const mountGrid=()=>make(form,'div',gridTid,'Variables',{getStore:()=>store,getSelectionModel:()=>selection});
+    if (staggeredGrid) {
+      setTimeout(mountGrid,200);
+      const disabled=button(root,wiz+'btnDisabled','Disabled',()=>{});
+      disabled.disabled=true;
+      const localMask=disabled.appendChild(document.createElement('span'));
+      localMask.className='x-mask';
+      localMask.textContent=' ';
+      localMask.style.cssText='display:block;width:1px;height:1px';
+    } else if (linksMode) {
+      let enabled=false;
+      const radio=make(form,'div',wiz+'rbLinks','',{getValue:()=>enabled}).el.dom;
+      button(radio,wiz+'rbLinks;DisplayEl','Связи',()=>{
+        if (enabled) throw Error('Links mode already active');
+        enabled=true;
+        mountGrid();
+      });
+    } else if (!stalledGrid) mountGrid();
+    const deleteColumn=make(root,'div',wiz+'colTargetDelete','',{disabled:true,$className:'Ext.grid.column.Action'});
+    const deleteMask=deleteColumn.el.dom.appendChild(document.createElement('div'));
+    deleteMask.className='x-mask';
+    deleteMask.style.height='1px';
+    const loadingMask=loadingWizard?make(root,'div',wiz+'loading','Loading').el.dom:null;
+    if (loadingMask) loadingMask.className='x-mask-msg';
+    const nodeTree={ParentNode:graphWorkflow,FGuid:port.parent.FGuid,FModelNode:port.parent.data};
+    const group={ParentNode:nodeTree};
+    const portTree={FModelNodePort:port.data,FIndex:lazyPortIndex?null:port.FPortIndex,ParentNode:group};
+    if (lazyPortIndex) group.FSubNodes={FItems:[{},{},{},{},portTree]};
+    if (port.FType===0) {
+      nodeTree.FInputPortsRootNode=group;
+      group.FSubNodes={FParentNode:group,FItems:[portTree]};
+      portTree.FCollection=group.FSubNodes;
+      portTree.FIndex=null;
+    }
+    controller.Node.data.node=Object.assign(new WizardTreeNode(),{ParentNode:portTree});
+    controller.FController=Object.assign(new WizardModelComponentForm(),{FView:{el:{dom:root}},FModelSocket:{}});
+    button(form,wiz+'btnCopy','Копировать',async()=>{
+      counters.copy++;
+      state.tsv='Name\tDataType\tValue\r\n'+selected.map(({data})=>[
+        data.Name,{4:'integer',5:'string'}[data.DataType],JSON.stringify(data.DisplayValue),
+      ].join('\t')).join('\r\n');
+      await navigator.clipboard.writeText(state.tsv);
+    });
+    button(form,wiz+'btnPaste','Вставить',async()=>{
+      counters.paste++;
+      const incoming=(await navigator.clipboard.readText()).split(/\r?\n/).slice(1).map(line=>{
+        const [name,type,value]=line.split('\t');
+        return variable(name,JSON.parse(value),type==='integer'?4:5);
+      });
+      const apply=(data,policy)=>{
+        const old=rows.find(row=>row.data.Name.toUpperCase()===data.Name.toUpperCase());
+        if (!old || policy==='unique') {
+          if (old) {
+            let suffix=2;
+            while (rows.some(row=>row.data.Name.toUpperCase()===(data.Name+suffix).toUpperCase())) suffix++;
+            data={...data,Name:data.Name+suffix};
+          }
+          rows.push({data:{...data,Index:rows.length},isModel:true});
+        } else if (policy==='replace') Object.assign(old.data,data);
+      };
+      const conflicts=incoming.filter(data=>rows.some(row=>row.data.Name.toUpperCase()===data.Name.toUpperCase()));
+      const display=(index)=>{
+        if (index===conflicts.length) {
+          for (const data of incoming.filter(data=>!conflicts.includes(data))) apply(data);
+          return;
+        }
+        const data=conflicts[index];
+        const dialog=messageBox();
+        make(dialog,'header','msgbox;p.h;p.t','Конфликт переменных с одинаковыми именами');
+        make(dialog,'div','msgbox;cnt;cnt;cmp',
+          'Переменная с именем '+data.Name+' уже существует. Всего конфликтов: '+conflicts.length+'. Осталось решить: '+(conflicts.length-index)+'.');
+        const base='msgbox;cnt;cnt;cnt;';
+        let policy='unique',applyAll=false;
+        for (const [i,[choice,label]] of Object.entries([
+          ['unique','Добавить как новую запись с уникальным именем.'],
+          ['replace','Изменить существующую запись.'],
+          ['skip','Пропустить вставку записи.'],
+        ])) {
+          const radio=make(dialog,'button',base+'radiogroup;radiofield'+(i==='0'?'':'-'+i),label,{getValue:()=>choice===policy});
+          radio.el.dom.onclick=()=>{policy=choice;};
+        }
+        const check=make(dialog,'button',base+'chb','Применить ко всем конфликтам',{getValue:()=>applyAll});
+        check.el.dom.onclick=()=>{applyAll=!applyAll;};
+        button(dialog,'msgbox;tlb;cancel','Прервать',()=>overlay.replaceChildren());
+        button(dialog,'msgbox;tlb;ok','Разрешить конфликт',()=>{
+          counters.dialogChoices.push([policy,applyAll]);
+          overlay.replaceChildren();
+          const affected=applyAll?conflicts.slice(index):[data];
+          for (const conflict of affected) apply(conflict,policy);
+          display(index+affected.length);
+        });
+      };
+      display(0);
+    });
+    button(root,base+';btnClose','Закрыть',()=>{
+      loadingMask?.remove();
+      if (!closeConfirmation) return showGraph();
+      const confirm=()=>{
+        const bodyMask=closeBodyMask?modalMask(document.body):null;
+        const dialog=messageBox(closeBodyMask?root:overlay);
+        make(dialog,'div','msgbox;cnt;cnt;cmp','Вы действительно хотите закрыть мастер настройки?');
+        button(dialog,'msgbox;tlb;yes','Да',()=>{
+          bodyMask?.remove();
+          showGraph();
+        });
+        button(dialog,'msgbox;tlb;no','Нет',()=>overlay.replaceChildren());
+      };
+      if (closeDelay) setTimeout(confirm,closeDelay);
+      else confirm();
+    });
+    button(root,base+';btnDone','Готово',()=>{
+      counters.done++;
+      values[key]=rows.map(({data:{Index,...value}})=>value);
+      showGraph();
+    });
+    button(root,base+';btnSave','Сохранить',()=>counters.save++);
+    button(root,base+';btnSaveAs','Сохранить как',()=>counters.saveAs++);
+  }
+  showGraph();
+}
+
+async function browserFixture(t,options={}) {
+  const {chromium}=await import('playwright');
+  const browser=await chromium.launch({chromiumSandbox:true,executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER});
+  t.after(()=>browser.close());
+  const context=await browser.newContext();
+  const grants=[];
+  const grant=context.grantPermissions.bind(context);
+  context.grantPermissions=async (...args)=>{grants.push(args);return grant(...args);};
+  const page=await context.newPage();
+  const session=workspace('headless',options.packagePath);
+  if (options.loginomUrl) session.loginomUrl=options.loginomUrl;
+  const url=session.loginomUrl;
+  await page.route(url,route=>route.fulfill({contentType:'text/html',body:'<body></body>'}));
+  await page.goto(url);
+  await page.evaluate(fixture,{...options,workflow});
+  const op=findStudioOp(toolName);
+  const run=(request,timeout=14_000)=>{
+    const {browserTask}=op.prepare({...input,...request},{studioWorkspace:session});
+    return new Function('page','return '+op.browserCode({...browserTask,operationId:'copy',deadline:Date.now()+timeout}))(page);
+  };
+  const read=()=>page.evaluate(()=>({
+    ...window.state, wizard:!!document.querySelector('[data-tid="MF;TF-1;WizrdMCF"]'),
+    dialog:!!document.querySelector('.x-message-box'),
+    masked:!!document.querySelector('body > .x-mask, [data-tid="MF"] > .x-mask, [data-tid$=";WizrdMCF"] > .x-mask'),
+    inSubmodel:!!document.querySelector('[data-tid="MF;TF-1;Graph;LeaveSubmodelLabel;Label"]'),
+  }));
+  return {page,context,grants,run,read};
+}
+
+test('overlapping names without a policy refuse before clipboard access or writes',async t=>{
+  const packagePath='/fixtures/Variables.lgp';
+  const f=await browserFixture(t,{packagePath});
+  const {bridge,client}=await startDock(t,f,{packagePath});
+  const before=await f.read();
+  const {structuredContent:result}=await client.callTool({name:toolName,arguments:input});
+  assert.equal(result?.status,'NOT_APPLIED',JSON.stringify({result,wizard:(await f.read()).wizard}));
+  assert.equal(result.error.code,'VARIABLES_COPY_CONFLICT');
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(result.effect_possible,false);
+  assert.deepEqual(result.output.conflicting_names,['AreaTag','Limit']);
+  assert.match(result.error.message,/unique.*replace.*skip/);
+  assert.deepEqual(f.grants,[]);
+  assert.deepEqual(await f.read(),before);
+  const shutdown=await bridge.close();
+  assert.equal(shutdown.package_cleanup.status,'SUCCEEDED',JSON.stringify(shutdown));
+  assert.equal(shutdown.package_cleanup.package_closed,true);
+  assert.equal(shutdown.package_cleanup.logged_out,true);
+});
+
+test('ordinary HTTP refuses before a port gesture or clipboard permission',async t=>{
+  const f=await browserFixture(t,{loginomUrl:'http://studio.example/studio/'});
+  const before=await f.read();
+  let gestures=0;
+  const click=f.page.mouse.click.bind(f.page.mouse);
+  f.page.mouse.click=async(...args)=>{gestures++;return click(...args);};
+  const result=await f.run({conflict_policy:'replace'});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'VARIABLES_COPY_CLIPBOARD_UNAVAILABLE');
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(gestures,0);
+  assert.deepEqual(f.grants,[]);
+  assert.deepEqual(await f.read(),before);
+});
+
+for (const [policy,applyAll,choices,expected] of [
+  ['skip',false,[['skip',false],['skip',false]],[['areatag','synthetic-west'],['Limit','two'],['Keep','synthetic-neighbor'],['Added','synthetic-new']]],
+  ['replace',undefined,[['replace',true]],[['AreaTag','synthetic-east'],['Limit',11],['Keep','synthetic-neighbor'],['Added','synthetic-new']]],
+  ['unique',true,[['unique',true]],[['areatag','synthetic-west'],['Limit','two'],['Keep','synthetic-neighbor'],['AreaTag2','synthetic-east'],['Limit2',11],['Added','synthetic-new']]],
+]) {
+  test('native variable copy with '+policy,async t=>{
+    const packagePath='/fixtures/Variables.lgp';
+    const f=await browserFixture(t,{packagePath});
+    const {bridge,client}=await startDock(t,f,{packagePath});
+    const before=await f.read();
+    const {structuredContent:result}=await client.callTool({name:toolName,arguments:{
+      ...input,conflict_policy:policy,...(applyAll===undefined?{}:{apply_all:applyAll}),
+    }});
+    assert.equal(result?.status,'SUCCEEDED',JSON.stringify({result,wizard:(await f.read()).wizard}));
+    assert.equal(result.cleanup_complete,true);
+    assert.deepEqual(result.output.conflicting_names,['AreaTag','Limit']);
+    const after=await f.read();
+    assert.deepEqual(after.values['source-port'],before.values['source-port']);
+    assert.deepEqual(after.values['target-port'].map(row=>[row.Name,row.DisplayValue]),expected);
+    assert.deepEqual(after.values['target-port'][2],before.values['target-port'][2]);
+    assert.deepEqual(f.grants,[[['clipboard-read','clipboard-write'],{origin:'https://studio.example'}]]);
+    assert.equal(after.tsv,'Name\tDataType\tValue\r\nAreaTag\tstring\t"synthetic-east"\r\nLimit\tinteger\t11\r\nAdded\tstring\t"synthetic-new"');
+    assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:choices});
+    assert.equal(after.wizard||after.dialog,false);
+    assert.equal(JSON.stringify(result).includes('synthetic-'),false);
+    assert.equal(await f.page.evaluate(()=>navigator.clipboard.readText()),'');
+    const shutdown=await bridge.close();
+    assert.equal(shutdown.package_cleanup.status,'SUCCEEDED',JSON.stringify(shutdown));
+    assert.equal(shutdown.package_cleanup.package_closed,true);
+    assert.equal(shutdown.package_cleanup.logged_out,true);
+    assert.equal(shutdown.clipboard_leases_retained,0);
+    assert.equal((await f.read()).counters.save+(await f.read()).counters.saveAs,0);
+  });
+}
+
+test('unique verifies equal-valued conflicts with overlapping name prefixes',async t=>{
+  const rows=[['X','same'],['X2','same']];
+  const f=await browserFixture(t,{portValues:{source:rows,target:rows}});
+  const result=await f.run({conflict_policy:'unique'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['X3','X22']);
+  const after=await f.read();
+  assert.deepEqual(after.values['target-port'].map(row=>[row.Name,row.DisplayValue]),[...rows,['X3','same'],['X22','same']]);
+  assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[['unique',true]]});
+  assert.equal(after.wizard||after.dialog,false);
+});
+
+test('copy without overlap accepts exact variable_names ignoring case',async t=>{
+  const f=await browserFixture(t);
+  const result=await f.run({variable_names:['added']});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['Added']);
+  assert.deepEqual(result.output.conflicting_names,[]);
+  const after=await f.read();
+  assert.equal(after.tsv,'Name\tDataType\tValue\r\nAdded\tstring\t"synthetic-new"');
+  assert.equal(after.counters.save+after.counters.saveAs,0);
+});
+
+test('refuses a port with an unsupported status',async t=>{
+  const f=await browserFixture(t,{sourceStatus:3});
+  const before=await f.read();
+  const result=await f.run({conflict_policy:'replace'});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.deepEqual(f.grants,[]);
+  assert.deepEqual(await f.read(),before);
+});
+
+test('editable variable ports with statuses 0 and 2 can copy without activation',async t=>{
+  const f=await browserFixture(t,{sourceStatus:0,targetStatus:2});
+  const result=await f.run({variable_names:['Added']});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['Added']);
+  const after=await f.read();
+  assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[]});
+  assert.equal(after.wizard||after.dialog,false);
+});
+
+test('a variable wizard with a lazy port index binds to its slot in the parent collection',async t=>{
+  const f=await browserFixture(t,{lazyPortIndex:true});
+  const result=await f.run({variable_names:['Added']});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['Added']);
+  assert.equal(result.cleanup_complete,true);
+  assert.equal((await f.read()).wizard,false);
+});
+
+test('copy waits for the variable grid, accepts its full source and ignores a disabled button mask',async t=>{
+  const f=await browserFixture(t,{staggeredGrid:true});
+  const result=await f.run({variable_names:['Added']});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['Added']);
+  const after=await f.read();
+  assert.equal(after.wizard||after.dialog,false);
+  assert.equal(after.counters.done,1);
+});
+
+for (const [label,options] of [
+  ['edit values',{}],
+  ['tune mapping with a nested grid',{wizardKind:'TuneVariablesMappingWizard',nestedGrid:true}],
+  ['tune mapping with a links switch',{wizardKind:'TuneVariablesMappingWizard',linksMode:true}],
+]) {
+  test(`copies variables through the ${label} wizard`,async t=>{
+    const f=await browserFixture(t,options);
+    const result=await f.run({variable_names:['Added']},12_000);
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(result.output.copied_names,['Added']);
+    const after=await f.read();
+    assert.equal(after.wizard||after.dialog,false);
+    assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[]});
+  });
+}
+
+test('copy refuses an incomplete variable inventory before clipboard access',async t=>{
+  const f=await browserFixture(t,{filteredGrid:true});
+  const before=await f.read();
+  const result=await f.run({variable_names:['Added']});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.match(result.error.message,/stage=grid detail=source_filtered/);
+  assert.deepEqual(f.grants,[]);
+  assert.deepEqual(await f.read(),before);
+});
+
+test('Input_Var-1 with a lazy port index copies from slot zero and clears the clipboard',async t=>{
+  const f=await browserFixture(t,{sourceInput:true});
+  const before=await f.read();
+  const result=await f.run({variable_names:['Added']});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['Added']);
+  assert.equal(result.cleanup_complete,true);
+  const after=await f.read();
+  assert.deepEqual(after.values['source-port'],before.values['source-port']);
+  assert.deepEqual(after.values['target-port'],[
+    ...before.values['target-port'],before.values['source-port'].find(row=>row.Name==='Added'),
+  ]);
+  assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[]});
+  assert.equal(after.wizard||after.dialog,false);
+  assert.equal(await f.page.evaluate(()=>navigator.clipboard.readText()),'');
+});
+
+test('a sibling SVG overlay permits an off-centre hit on the same variable cell',async t=>{
+  const f=await browserFixture(t,{svgOverlay:true});
+  const result=await f.run({variable_names:['Added']});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['Added']);
+  assert.equal((await f.read()).wizard,false);
+});
+
+test('copies to a submodel port whose TID is on a different SVG element from the mxGraph shape',async t=>{
+  const f=await browserFixture(t,{submodels:'nested',separatePortSvg:true});
+  const root={node_id:'variables',port_guid:'variables-port'};
+  const result=await f.run({source:root,target:{...root,submodel_path:['sub-target']},variable_names:['Added']});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['Added']);
+  const after=await f.read();
+  assert.equal(after.inSubmodel||after.wizard||after.dialog,false);
+  assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[]});
+});
+
+for (const [nestedStatus,reverse] of [[0,false],[2,true]]) {
+  test(`root and submodel variable ports with identical GUIDs can copy (nested status ${nestedStatus})`,async t=>{
+    const f=await browserFixture(t,{submodels:'nested',sourceStatus:0,targetStatus:nestedStatus});
+    const before=await f.read();
+    const root={node_id:'variables',port_guid:'variables-port'};
+    const nested={...root,submodel_path:['sub-target']};
+    const name=reverse?'Keep':'Added';
+    const result=await f.run({source:reverse?nested:root,target:reverse?root:nested,variable_names:[name]});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(result.output.copied_names,[name]);
+    const after=await f.read();
+    const [from,to]=reverse?['target-port','source-port']:['source-port','target-port'];
+    assert.deepEqual(after.values[from],before.values[from]);
+    assert.deepEqual(after.values[to],[...before.values[to],before.values[from].find(row=>row.Name===name)]);
+    assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[]});
+    assert.equal(after.wizard||after.dialog||after.inSubmodel,false);
+  });
+}
+
+test('copy waits for the submodel and parent diagrams during navigation',async t=>{
+  const f=await browserFixture(t,{submodels:'nested',staggeredNavigation:true});
+  const root={node_id:'variables',port_guid:'variables-port'};
+  const result=await f.run({source:root,target:{...root,submodel_path:['sub-target']},variable_names:['Added']});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['Added']);
+  const after=await f.read();
+  assert.equal(after.inSubmodel||after.wizard||after.dialog,false);
+  assert.equal(after.counters.done,1);
+});
+
+for (const [stage,detail,options] of [
+  ['arrive','arrive_enter_owner',{stalledEntry:'graph'}],
+  ['arrive','arrive_enter_owner',{stalledEntry:'owner'}],
+  ['grid','grid_missing_edit',{stalledGrid:true,closeConfirmation:true,closeDelay:2300,closeBodyMask:true}],
+]) {
+  test(`deadline during ${stage}${options.stalledEntry?' at the '+options.stalledEntry:' with a body mask during Close'} discards owned UI and confirms no Paste from the root graph`,async t=>{
+    const f=await browserFixture(t,{submodels:'nested',...options});
+    const before=await f.read();
+    const root={node_id:'variables',port_guid:'variables-port'};
+    const result=await f.run({source:root,target:{...root,submodel_path:['sub-target']},variable_names:['Added']},12_000);
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.cleanup_complete,true);
+    assert.match(result.error.message,new RegExp(`stage=${stage} detail=${detail} reason=DEADLINE`));
+    assert.deepEqual(await f.read(),before);
+    await f.page.locator('[data-tid="MF;TF-1;ModelForm;cmpDiagram"]').waitFor();
+  });
+}
+
+async function startDock(t,f,{cli=true,mode='headless',packagePath=null}={}) {
+  const directory=await mkdtemp(join(tmpdir(),'studio-variables-copy-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const release=JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
+  const {metadata,loginomUrl}=workspace(mode,packagePath);
+  const resources=packagePath?(await createBundledSkillFixture(t)).resources:undefined;
+  const version=release.actionManifestUri.split('/').at(-2);
+  const prepared=packagePath?{
+    ...metadata.workspacePreparation.state,authenticated:true,target_verified:true,effect_possible:true,operation_id:'prepare',
+    session_id:metadata.sessionId,
+    target:JSON.parse(await readFile(new URL(`../../executor/catalog-releases/${version}/manifest.json`,import.meta.url),'utf8')).compatibility,
+  }:null;
+  const browser=new Server({name:'studio-fixture',version:'1'},{capabilities:{tools:{}}});
+  browser.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[{name:'browser_run_code_unsafe',inputSchema:{type:'object'}}]}));
+  browser.setRequestHandler(CallToolRequestSchema,async({params})=>{
+    const {code}=params.arguments;
+    const value=prepared&&code.includes('async function prepareWorkspace')?prepared:await Function('return ('+code+')')()(f.page);
+    return {content:[{type:'text',text:JSON.stringify(value)}]};
+  });
+  const [browserTransport,serverTransport]=InMemoryTransport.createLinkedPair();
+  await browser.connect(serverTransport);
+  t.after(()=>browser.close());
+  Object.assign(metadata,{client:'test',clientRevision:'d'.repeat(64),skillRevision:'a'.repeat(64),
+    targetIdentity:{loginom_build:'7.4.2'}});
+  Object.assign(metadata.workspacePreparation,{attempted:true,identity:JSON.stringify({
+    intent:packagePath?'open_package':'new_draft',operation_id:'prepare',package_path:packagePath,workflow_ref:null,
+  })});
+  const bridge=await createBridge({mode:'executor-replay',resultProfile:'user-v1',bundledCatalog:true,
+    closeSavedPackageOnShutdown:cli,loginomUrl,stateDir:directory,resources,
+    actionManifestUri:release.actionManifestUri,actionManifestSha256:release.actionManifestSha256},
+  {directory,metadata,artifactStore:await createArtifactStore({directory:join(directory,'inputs')}),save:async()=>{}},
+  {browserTransport});
+  t.after(()=>bridge.close());
+  const client=new Client({name:'studio-agent',version:'1'});
+  t.after(()=>client.close());
+  const [agentTransport,bridgeTransport]=InMemoryTransport.createLinkedPair();
+  await Promise.all([bridge.server.connect(bridgeTransport),client.connect(agentTransport)]);
+  if (packagePath) {
+    const reply=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',package_path:packagePath}});
+    assert.equal(metadata.workspaceReady,true,reply.content[0]?.text.slice(0,800));
+  }
+  return {bridge,client,directory};
+}
+
+test('refuses the masked deactivation prompt and CLI closes the saved package cleanly',async t=>{
+  const packagePath='/fixtures/Variables.lgp';
+  const f=await browserFixture(t,{deactivation:true,packagePath});
+  const {bridge,client}=await startDock(t,f,{packagePath});
+  const before=await f.read();
+  const reply=await client.callTool({name:toolName,arguments:{...input,conflict_policy:'replace'}});
+  const result=reply.structuredContent;
+  assert.equal(result?.status,'NOT_APPLIED',JSON.stringify(reply));
+  assert.equal(result.error.code,'VARIABLES_COPY_PORT_UNAVAILABLE');
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.deepEqual(f.grants,[]);
+  assert.deepEqual(await f.read(),{...before,refusals:1});
+  const shutdown=await bridge.close();
+  assert.equal(shutdown.package_cleanup.status,'SUCCEEDED',JSON.stringify(shutdown));
+  assert.equal(shutdown.package_cleanup.policy,'opened_saved_package');
+  assert.equal(shutdown.package_cleanup.package_path,packagePath);
+  assert.equal(shutdown.package_cleanup.package_closed,true);
+  assert.equal(shutdown.package_cleanup.logged_out,true);
+  assert.equal((await f.read()).counters.save+(await f.read()).counters.saveAs,0);
+});
+
+for (const [stage,options,refusals] of [
+  ['configure',{deactivation:true},1],
+  ['close',{closeConfirmation:true,closeBodyMask:true},0],
+]) {
+  test(`cleans up the owned masked dialog if the ${stage} click reply is lost`,async t=>{
+    const f=await browserFixture(t,options);
+    const before=await f.read();
+    const evaluateHandle=f.page.evaluateHandle.bind(f.page);
+    f.page.evaluateHandle=async(fn,arg)=>{
+      const handle=await evaluateHandle(fn,arg);
+      if (arg?.stage===stage) {
+        const click=handle.click.bind(handle);
+        handle.click=async options=>{
+          await click(options);
+          throw Error('Lost the reply after opening the prompt');
+        };
+      }
+      return handle;
+    };
+    const result=await f.run({conflict_policy:'replace'});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(result.effect_possible,false);
+    assert.deepEqual(await f.read(),{...before,refusals});
+  });
+}
+
+test('emergency Close discards the masked wizard and reports only a safe failure tag',async t=>{
+  const packagePath='/fixtures/Variables.lgp';
+  const f=await browserFixture(t,{packagePath,loadingWizard:true,closeConfirmation:true});
+  const {bridge,client}=await startDock(t,f,{packagePath});
+  const rawError='AreaTag synthetic-west /fixtures/Variables.lgp';
+  const evaluate=f.page.evaluate.bind(f.page);
+  f.page.evaluate=async(fn,arg)=>{
+    const value=await evaluate(fn,arg);
+    if (arg?.stage==='opened' && value===null) throw Error(rawError);
+    return value;
+  };
+  const before=await f.read();
+  const {structuredContent:result}=await client.callTool({name:toolName,arguments:{...input,conflict_policy:'replace'}});
+  assert.equal(result?.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.match(result.error.message,/stage=opened reason=STAGE_FAILED/);
+  assert.doesNotMatch(JSON.stringify(result),/AreaTag|synthetic-west|Variables\.lgp/);
+  assert.deepEqual(f.grants,[]);
+  assert.deepEqual(await f.read(),before);
+  const shutdown=await bridge.close();
+  assert.equal(shutdown.package_cleanup.status,'SUCCEEDED',JSON.stringify(shutdown));
+  assert.equal(shutdown.package_cleanup.package_closed,true);
+  assert.equal(shutdown.package_cleanup.logged_out,true);
+});
+
+test('large replace fits the full MCP reply and retains every name in the local receipt',async t=>{
+  const names=Array.from({length:128},(_,i)=>'V'+String(i).padStart(127,'0'));
+  const f=await browserFixture(t,{portValues:{
+    source:names.map(name=>[name,'new']),
+    target:names.map(name=>[name,'old']),
+  }});
+  const {bridge,client,directory}=await startDock(t,f);
+  const reply=await client.callTool({name:toolName,arguments:{...input,conflict_policy:'replace'}});
+  assert.equal(reply.structuredContent?.status,'SUCCEEDED',reply.content[0]?.text.slice(0,800));
+  const replyBytes=Buffer.byteLength(JSON.stringify(reply));
+  assert.ok(replyBytes<=46000,`MCP reply is ${replyBytes} bytes`);
+  t.diagnostic(`Full MCP reply: ${replyBytes} bytes`);
+  assert.deepEqual(JSON.parse(reply.content[0].text),reply.structuredContent);
+  const summary=reply.structuredContent.output;
+  assert.equal(summary.truncated,true);
+  assert.equal(summary.copied_count,128);
+  assert.equal(summary.conflicting_count,128);
+  assert.equal(summary.copy_applied,true);
+
+  const journal=await readFile(join(directory,'execution-events.jsonl'),'utf8');
+  const receipt=journal.trimEnd().split('\n').map(line=>JSON.parse(line))
+    .find(record=>record.phase==='studio_op_completed'&&record.operation_id==='copy').outcome;
+  const full=receipt.trace.find(entry=>entry.event==='variables_copy_full_names');
+  assert.deepEqual(full.copied_names,names);
+  assert.deepEqual(full.conflicting_names,names);
+  const inspection=await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'copy'}});
+  assert.ok(Buffer.byteLength(JSON.stringify(inspection))<=46000);
+  assert.equal(JSON.parse(inspection.content[0].text).output.state,'resolved');
+
+  const after=await f.read();
+  assert.deepEqual(after.values['target-port'].map(row=>[row.Name,row.DisplayValue]),names.map(name=>[name,'new']));
+  assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[['replace',true]]});
+  const shutdown=await bridge.close();
+  assert.equal(shutdown.package_cleanup.status,'SUCCEEDED',JSON.stringify(shutdown));
+  assert.equal(shutdown.package_cleanup.logged_out,true);
+  assert.equal(shutdown.browser_transport_closed,true);
+  assert.equal((await f.read()).counters.save+(await f.read()).counters.saveAs,0);
+});
+
+test('Desktop does not advertise the clipboard tool, and a headed session refuses before opening a port',async t=>{
+  const f=await browserFixture(t);
+  const before=await f.read();
+  const desktop=await startDock(t,f,{cli:false,mode:'headed'});
+  assert.equal((await desktop.client.listTools()).tools.some(tool=>tool.name===toolName),false);
+  await assert.rejects(desktop.client.callTool({name:toolName,arguments:input}),/Unknown Dock tool/);
+  const cli=await startDock(t,f,{mode:'headed'});
+  assert.equal((await cli.client.listTools()).tools.some(tool=>tool.name===toolName),true);
+  assert.match((await cli.client.callTool({name:toolName,arguments:input})).content[0].text,/isolated headless CLI/);
+  assert.deepEqual(f.grants,[]);
+  assert.deepEqual(await f.read(),before);
+});
+
+test('after an unconfirmed Done, inspect and observe recover from destination readback and CLI closes without saving',async t=>{
+  const f=await browserFixture(t);
+  const {bridge,client}=await startDock(t,f);
+  const evaluateHandle=f.page.evaluateHandle.bind(f.page);
+  f.page.evaluateHandle=async(fn,arg)=>{
+    const handle=await evaluateHandle(fn,arg);
+    if (arg?.stage==='done') {
+      const click=handle.click.bind(handle);
+      handle.click=async options=>{
+        await click(options);
+        throw Error('Lost the reply to the native Done click');
+      };
+    }
+    return handle;
+  };
+  const initial=await client.callTool({name:toolName,arguments:{...input,conflict_policy:'replace'}});
+  assert.equal(initial.structuredContent?.status,'AMBIGUOUS',JSON.stringify(initial));
+  const pending=JSON.parse((await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'copy'}})).content[0].text).output;
+  assert.equal(pending.state,'pending');
+  assert.deepEqual(pending.recovery_options,['accept_observed_state']);
+  const observed=JSON.parse((await client.callTool({name:'dock_workspace_observe',arguments:{}})).content[0].text);
+  assert.equal(observed.status,'SUCCEEDED',JSON.stringify(observed));
+  assert.equal(observed.output.operation.operation_id,'copy');
+  const recovered=JSON.parse((await client.callTool({name:'dock_operation_recover',arguments:{
+    operation_id:'copy',recovery_operation_id:'recover-copy',strategy:'accept_observed_state',observation_id:observed.output.observation_id,
+  }})).content[0].text);
+  assert.equal(recovered.status,'SUCCEEDED',JSON.stringify(recovered));
+  assert.equal(recovered.output.copy_applied,true);
+  assert.deepEqual((await f.read()).counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[['replace',true]]});
+  assert.equal(bridge.hasUnsettledWork(),false);
+  const shutdown=await bridge.close();
+  assert.equal(shutdown.package_cleanup.status,'SUCCEEDED',JSON.stringify(shutdown));
+  assert.equal(shutdown.package_cleanup.logged_out,true);
+  assert.equal(shutdown.package_cleanup.unsaved_mutations_discarded,true);
+  assert.equal(shutdown.browser_transport_closed,true);
+  assert.equal(shutdown.clipboard_leases_retained,0);
+  assert.equal((await f.read()).counters.save+(await f.read()).counters.saveAs,0);
+});
+
+test('copy between variable ports in sibling submodels returns to the original graph',async t=>{
+  const f=await browserFixture(t,{submodels:true});
+  const result=await f.run({
+    source:{...source,submodel_path:['sub-source']},target:{...target,submodel_path:['sub-target']},
+    variable_names:['Limit'],conflict_policy:'replace',
+  });
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['Limit']);
+  const after=await f.read();
+  const limit=after.values['target-port'].find(row=>row.Name==='Limit');
+  assert.equal(limit.DisplayValue,11);
+  assert.equal(limit.DataType,4);
+  assert.equal(after.inSubmodel||after.wizard||after.dialog,false);
+});
+
+test('a failed Paste closes the masked conflict and recovery checks the unchanged port',async t=>{
+  const f=await browserFixture(t);
+  const {client}=await startDock(t,f);
+  const before=await f.read();
+  const evaluateHandle=f.page.evaluateHandle.bind(f.page);
+  f.page.evaluateHandle=async(fn,arg)=>{
+    const handle=await evaluateHandle(fn,arg);
+    if (arg?.stage==='paste') {
+      const click=handle.click.bind(handle);
+      handle.click=async options=>{
+        await click(options);
+        await f.page.locator('.x-message-box').waitFor();
+        throw Error('Lost the Paste reply before resolving the conflict');
+      };
+    }
+    return handle;
+  };
+  const initial=await client.callTool({name:toolName,arguments:{...input,conflict_policy:'unique'}});
+  assert.equal(initial.structuredContent?.status,'AMBIGUOUS',JSON.stringify(initial));
+  assert.equal(initial.structuredContent.cleanup_complete,true);
+  assert.match(initial.structuredContent.error.message,/stage=paste reason=STAGE_FAILED/);
+  assert.equal(await f.page.evaluate(()=>navigator.clipboard.readText()),'');
+  await f.page.evaluate(()=>navigator.clipboard.writeText('isolated-check'));
+  const pending=JSON.parse((await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'copy'}})).content[0].text).output;
+  assert.equal(pending.state,'pending');
+  const interrupted=await f.read();
+  assert.equal(interrupted.wizard||interrupted.dialog||interrupted.masked,false);
+  const observed=JSON.parse((await client.callTool({name:'dock_workspace_observe',arguments:{}})).content[0].text);
+  assert.equal(observed.status,'SUCCEEDED',JSON.stringify(observed));
+  const recovered=JSON.parse((await client.callTool({name:'dock_operation_recover',arguments:{
+    operation_id:'copy',recovery_operation_id:'recover-abort',strategy:'accept_observed_state',observation_id:observed.output.observation_id,
+  }})).content[0].text);
+  const after=await f.read();
+  assert.equal(recovered.status,'SUCCEEDED',JSON.stringify(recovered));
+  assert.equal(recovered.output.copy_applied,false);
+  assert.equal(await f.page.evaluate(()=>navigator.clipboard.readText()),'isolated-check');
+  assert.deepEqual(after.values,before.values);
+  assert.equal(after.wizard||after.dialog,false);
+  assert.deepEqual(after.counters,{copy:1,paste:1,done:0,save:0,saveAs:0,deactivate:0,dialogChoices:[]});
+});
