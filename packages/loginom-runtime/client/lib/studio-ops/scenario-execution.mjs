@@ -9,6 +9,8 @@ const processId = {type:'string', maxLength:128, pattern:'^[1-9][0-9]*(?:[.][1-9
 const errorRef = {type:'string', pattern:'^[0-9a-f]{16}$'};
 const waitMs = {type:'integer',minimum:0,maximum:85_000};
 const offset = {type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER};
+const pageStart = {...offset,minimum:0};
+const consolePageSize = 5, consoleLineLength = 320;
 const shape = (properties,required=Object.keys(properties)) => ({type:'object',additionalProperties:false,properties,required});
 const output = shape({...identity,mode,node_id:id,
   result:{type:'string',enum:['completed','failed','unchanged','cancelled','error_read','running','observed']},
@@ -19,14 +21,17 @@ const output = shape({...identity,mode,node_id:id,
   outcome:{type:'string',enum:['canceled','completed','failed']},
   exception_class:{type:'string',maxLength:200},diagnostic:{type:'string',maxLength:2600},
   next_error_offset:offset,error_ref:errorRef,
+  console:shape({status:{type:'string',enum:['observed','unobserved']},
+    rows:{type:'array',maxItems:consolePageSize,items:{type:'string',maxLength:consoleLineLength}},next_offset:offset},
+  ['status','rows']),
 },['document_id','workflow_id','mode','result','nodes']);
 
 export const scenarioExecutionOp = {
   tool:{
     name:'dock_scenario_execution',
-    description:'Run or deactivate existing scenario nodes and inspect or cancel an exact process in Studio. Use prepared document and workflow IDs and the observed node ID. Confirm external effects only after explicit user approval. Inspect the original operation_id if the outcome is uncertain.',
+    description:'Run or deactivate scenario nodes, read their last activation error and console, or cancel an exact process in Studio. Continue console rows with console_offset from console.next_offset and a new operation_id. Use prepared document and workflow IDs and the observed node ID. Confirm external effects only after explicit user approval. Inspect the original operation_id if the outcome is uncertain.',
     inputSchema:shape({operation_id:id,...identity,mode,node_id:id,process_id:processId,confirm_external_effects:{type:'boolean'},
-      wait_ms:waitMs,error_offset:offset,error_ref:errorRef},
+      wait_ms:waitMs,error_offset:pageStart,error_ref:errorRef,console_offset:pageStart},
       ['operation_id','document_id','workflow_id','mode']),
     annotations:{readOnlyHint:false, destructiveHint:true, idempotentHint:true, openWorldHint:true},
   },
@@ -47,8 +52,10 @@ export const scenarioExecutionOp = {
     if (Boolean(request.process_id)!==(request.mode==='cancel_process'))
       throw Error('Supply the exact node process number only for cancel_process');
     if (Boolean(request.error_offset)!==Boolean(request.error_ref)
-      || (request.error_ref && request.mode!=='read_error'))
+      || (request.error_offset!==undefined && request.mode!=='read_error'))
       throw Error('Use error_offset and error_ref together to continue read_error');
+    if (request.console_offset!==undefined && request.mode!=='read_error')
+      throw Error('Use console_offset only with read_error');
     const {operation_id,...parameters}=request;
     const {origin,pathname}=new URL(loginomUrl);
     const checkpoint={sourceOperation:prepared.operation_id,sessionId:metadata.sessionId,
@@ -56,7 +63,8 @@ export const scenarioExecutionOp = {
       packagePath:state.package_ref?.path??null};
     return {parameters,checkpoint,browserTask:{...checkpoint,parameters}};
   },
-  browserCode:task=>`page.evaluate(task=> (${executeScenario.toString()})(task,(${createTextRedactor.toString()})().text),
+  browserCode:task=>`page.evaluate(task=> (${executeScenario.toString()})(task,(${createTextRedactor.toString()})().text,
+    ${consolePageSize},${consoleLineLength}),
     ${JSON.stringify(task)})`,
   verifyCode:task=>`async page=>page.evaluate(({operationId,deadline})=>{
     const receipt=globalThis.__loginomDockPreparationV1?.scenarioExecutionReceipt;
@@ -75,11 +83,17 @@ export const scenarioExecutionOp = {
   inspectInstruction:'Inspect the original operation, observe the same scenario, and recover with accept_observed_state when offered.',
 };
 
-async function executeScenario(task,redactText) {
-  const {document_id,workflow_id,mode,node_id,process_id,confirm_external_effects,wait_ms=85_000,error_offset=0,error_ref}=task.parameters;
+async function executeScenario(task,redact,consolePageSize,consoleLineLength) {
+  const {document_id,workflow_id,mode,node_id,process_id,confirm_external_effects,wait_ms=85_000,
+    error_offset=0,error_ref,console_offset}=task.parameters;
   const ids={document_id,workflow_id,mode,...(node_id?{node_id}:{}),...(process_id?{process_id}:{})};
   let effect=false,refusal,deadline=task.deadline;
   const trace=[],restoreConsole=[];
+  const redactText=raw=>redact(raw.replace(/\bBearer\s+(?:\[redacted\]|[^\s"'&,;)}\]]+)/gi,'[redacted]'))
+    .replace(/(?<![\w-])(password|passwd|pwd|secret|token|api[_-]?key|authorization)(["']?[ \t]*[:=])(?![ \t]*%5Bredacted%5D)[ \t]*(?:\[redacted\]|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s"'&,;)}\]]+)/gi,
+      '$1$2 [redacted]')
+    .replace(/(["'])(?:file:\/\/|\/(?!\/)|[a-z]:[\\/]|\\\\)(?:(?!\1)[^\r\n])+\1/gi,'$1[redacted-path]$1')
+    .replace(/(?<![\w./\\%-])(?:file:\/\/|\/(?!\/)|[a-z]:[\\/]|\\\\)[^\s"'<>|)\],;]+/gi,'[redacted-path]');
   const restoreProcesses=(actions=restoreConsole)=>{
     for (const restore of actions.splice(0).reverse()){
       try { restore(); }
@@ -251,23 +265,23 @@ async function executeScenario(task,redactText) {
         && !store.isLoading?.() && !root?.data?.loading ? processRows(root) : null;
       return {panel,progress,store,root,rows};
     };
-    const revealProcesses=(matches,restore=restoreConsole)=>{
-      if (blocked()) return processTree();
+    const revealConsole=(hasForm,restore)=>{
       const panel=main.FConsolePanel;
       const panelBound=()=>main.FConsolePanel===panel;
       if (!restore.length && panel && panel.Controller?.View===panel){
+        const collapsed=panel.collapsed;
         if (panel.isVisible?.()===false && typeof panel.show==='function' && typeof panel.hide==='function'){
           restore.push(()=>{if (panelBound()) panel.hide();});
           panel.show();
         }
-        if (panel.collapsed && typeof panel.expand==='function' && typeof panel.collapse==='function'){
+        if (collapsed && typeof panel.expand==='function' && typeof panel.collapse==='function'){
           restore.push(()=>{if (panelBound()) panel.collapse();});
-          panel.expand();
+          if (panel.collapsed) panel.expand();
         }
       }
       const consoleTids=['ConsoleForm','MF;ConsoleForm'];
       if (!restore.length && (!panel || panel.isVisible?.()===false || panel.collapsed
-        || !panel.Controller?.FProgressForm && !consoleTids.flatMap(exact).some(visible))){
+        || !hasForm(panel.Controller) && !consoleTids.flatMap(exact).some(visible))){
         const buttons=exact('MF;cntMain;tlbMainToolbar;btnProgress').filter(visible);
         if (buttons.length===1 && typeof buttons[0].click==='function'){
           restore.push(()=>{
@@ -277,6 +291,10 @@ async function executeScenario(task,redactText) {
           buttons[0].click();
         }
       }
+    };
+    const revealProcesses=(matches,restore=restoreConsole)=>{
+      if (blocked()) return processTree();
+      revealConsole(form=>form?.FProgressForm,restore);
       const groups=processTree().rows?.filter(row=>!row.data?.ModelNode && row.data?.leaf!==true
         && matches(row.data) && row.isExpanded?.()===false && !row.data?.loading);
       for (const group of groups??[]) group.expand?.();
@@ -285,6 +303,68 @@ async function executeScenario(task,redactText) {
     const sameNode=(row,entry)=>{
       const remote=row.data?.ModelNode;
       return remote && (remote===entry.data || bg.ObjectEqualsCached?.(remote,entry.data)===true);
+    };
+    const consoleGrid=form=>form?.Items?.grdConsole??form?.Items?.trpConsole
+      ??form?.FConsoleForm?.Items?.grdConsole??form?.FConsoleForm?.Items?.trpConsole;
+    const readConsole=async ()=>{
+      const start=console_offset??0,until=Math.min(deadline-500,Date.now()+1500);
+      const page=text=>{
+        const messages=text.filter(value=>typeof value==='string' && value.trim()).map(value=>
+          redactText(value.replace(/[\u0000-\u0008\u000b-\u001f]/g,'')).trim());
+        const rows=messages.slice(start,start+consolePageSize).map(value=>value.length<=consoleLineLength?
+          value:value.slice(0,consoleLineLength-1).replace(/[\uD800-\uDBFF]$/,'')+'…');
+        const next=start+rows.length;
+        return {status:'observed',rows,...(messages.length>next?{next_offset:next}:{})};
+      };
+      do {
+        assertGraph();
+        if (blocked()) break;
+        revealConsole(form=>consoleGrid(form)??form?.FProgressForm,restoreConsole);
+        const panel=main.FConsolePanel,form=panel?.Controller;
+        if (panel && form?.View===panel && !panel.collapsed && panel.isVisible?.()!==false){
+          const grid=consoleGrid(form);
+          let tab=form.Items?.tabConsole??form.FConsoleForm?.View??grid;
+          while (tab && tab!==panel && tab.ownerCt && typeof tab.ownerCt.getActiveTab!=='function')
+            tab=tab.ownerCt;
+          const tabs=tab===panel?null:tab?.ownerCt,previous=tabs?.getActiveTab?.();
+          if (previous && previous!==tab && typeof tabs.setActiveTab==='function'){
+            restoreConsole.push(()=>{
+              if (main.FConsolePanel===panel && tabs.getActiveTab()===tab) tabs.setActiveTab(previous);
+            });
+            tabs.setActiveTab(tab);
+          }
+          const store=consoleGrid(form)?.getStore?.();
+          if (store && !store.isLoading?.()){
+            const root=store.getRoot?.();
+            const records=root ? !root.data?.loading && processRows(root) : store.getRange?.();
+            if (Array.isArray(records))
+              return page(records.map(record=>{
+                const data=record?.data;
+                return data?.Message??data?.message??data?.Text??data?.ErrorDetails??data?.text;
+              }));
+          }
+          if (!grid && (!tab || tab===panel)){
+            // Studio can expose the error on its native process record.
+            const rows=processTree().rows;
+            if (rows){
+              const errors=rows.filter(row=>sameNode(row,target)).map(row=>row.data.ErrorDetails);
+              const pending=rows.filter(row=>!row.data?.ModelNode && row.data?.leaf!==true
+                && (row.data?.loaded===false || row.data?.loading));
+              if (!pending.length) return page(errors);
+              for (const row of pending){
+                if (!row.data.loading && row.isExpanded?.()===false
+                  && typeof row.expand==='function' && typeof row.collapse==='function'){
+                  restoreConsole.push(()=>{if (main.FConsolePanel===panel) row.collapse();});
+                  row.expand();
+                }
+              }
+            }
+          }
+        } else if (!restoreConsole.length) break;
+        if (Date.now()>=until) break;
+        await paused();
+      } while (true);
+      return {status:'unobserved',rows:[]};
     };
     const watch=(list,check,guard=assertGraph,observeRunning)=>{
       observe=async recovering=>{
@@ -317,7 +397,6 @@ async function executeScenario(task,redactText) {
       assertDispatch([target]);
       need(errorNodes[0].status===3 && typeof data.GetLastActivateExceptionInfo==='function',
         'The node has no current server activation error');
-      // Reading the native error directly leaves the Processes filter and dialogs untouched.
       const ref=new Out(),time=new Out();
       const found=await data.GetLastActivateExceptionInfo(ref,time);
       const info=ref.value??ref.$;
@@ -342,11 +421,17 @@ async function executeScenario(task,redactText) {
         need(!error_ref || ref===error_ref,'The error changed between pages. Read it again from the beginning.');
         if (end<whole.length) continuation={next_error_offset:end,error_ref:ref};
       }
+      let console;
+      if (!error_offset || console_offset!==undefined){
+        try { console=await readConsole(); }
+        catch { console={status:'unobserved',rows:[]}; }
+        finally { restoreProcesses(); }
+      }
       need(await data.Status===3,'The node changed during the error read');
       assertGraph();
       need(idle([target]),'The node started running during the error read');
       return finish({...ids,result:'error_read',nodes:errorNodes,exception_class:exceptionClass.slice(0,200),
-        diagnostic:whole.slice(error_offset,end),...continuation});
+        diagnostic:whole.slice(error_offset,end),...continuation,...(console?{console}:{})});
     }
 
     if (mode==='cancel_process'){

@@ -673,6 +673,33 @@ test('SCN-43 reads the full server error without a filter change or opening a Me
   }
 });
 
+test('SCN-42 redacts filesystem paths and inline secrets before paging and computing error_ref',async()=>{
+  const {run,addNode,calls}=fixture();
+  const node=addNode('js','javascript','JavaScript',3);
+  const paths=[['','home','analyst','secret','data.csv'].join('/'),
+    ['C:','Users','analyst','report.xlsx'].join('\\'),String.raw`\\test-server\share\fixture.csv`];
+  const prefix='x'.repeat(2590)+' ';
+  node.data.GetLastActivateExceptionInfo=async (ref,time)=>{
+    ref.$={ExceptionClass:'ScriptException',Message:`${prefix}Failed to open "${paths[0]}"`,
+      StackTrace:`at "${paths[1]}" from "${paths[2]}"`,
+      InnerExceptions:[{Message:'options password='+'topsecret'+' pwd="fake value" Bearer fake~token'}]};
+    time.$=1;
+    return true;
+  };
+  const first=await run('read_error',{node_id:'js',error_offset:0});
+  assert.equal(first.status,'SUCCEEDED',JSON.stringify(first));
+  assert.ok(first.output.next_error_offset);
+  paths[0]=paths[0].replace('data.csv','different.csv');
+  const second=await run('read_error',{operation_id:'next-error-page',node_id:'js',
+    error_offset:first.output.next_error_offset,error_ref:first.output.error_ref});
+  assert.equal(second.status,'SUCCEEDED',JSON.stringify(second));
+  assert.equal(second.output.next_error_offset,undefined);
+  assert.equal(first.output.diagnostic+second.output.diagnostic,
+    prefix+'Failed to open "[redacted-path]"\nat "[redacted-path]" from "[redacted-path]"\n'+
+    'options password= [redacted] pwd= [redacted] [redacted]');
+  assert.deepEqual(calls,[]);
+});
+
 test('SCN-43 redacts server credentials before splitting the diagnostic into pages',async()=>{
   const {run,addNode}=fixture();
   const node=addNode('rest','restrequest','REST',3);
@@ -704,6 +731,101 @@ test('SCN-43 redacts server credentials before splitting the diagnostic into pag
     '&X-Amz-Security-Token=%5Bredacted%5D&X-Auth-Token=%5Bredacted%5D&access_token=%5Bredacted%5D&sig=%5Bredacted%5D\n'+
     ['at request','Authorization: [redacted]','Cookie: [redacted]',...headers.map(name=>name+': [redacted]'),
       'status=500&X-Amz-Signature= [redacted]&keep=42','at scenario'].join('\n'));
+});
+
+test('SCN-43 reads and paginates a loading console, then restores its collapsed panel and Processes tab',async()=>{
+  let loading=false,polls=0,storeFailed=false;
+  const {run,addNode,calls,main}=fixture({poll:()=>{
+    assert.equal(active,consoleTab);
+    assert.equal(panel.collapsed,false);
+    loading=false;
+    polls++;
+    return 100;
+  }});
+  const node=addNode('js','javascript','JavaScript',3);
+  node.data.GetLastActivateExceptionInfo=async ref=>{
+    ref.$={ExceptionClass:'ScriptException',Message:'script failed'};
+    return true;
+  };
+  const path=['','home','analyst','failed.csv'].join('/');
+  const rows=Array.from({length:6},(_,i)=>({data:{Message:i+' could not open '+path+' pwd='+'fake-value'}}));
+  const store={isLoading:()=>loading,getRange:()=>{
+    assert.equal(panel.collapsed,false);
+    assert.equal(active,consoleTab);
+    assert.equal(loading,false);
+    if (storeFailed) throw Error('Store read failed');
+    return rows;
+  }};
+  const processesTab={},tabs={getActiveTab:()=>active,setActiveTab:tab=>{
+    active=tab;
+    if (tab===consoleTab) loading=true;
+  }};
+  let active=processesTab;
+  const consoleTab={ownerCt:tabs},grid={ownerCt:consoleTab,getStore:()=>store};
+  const panel={collapsed:true,isVisible:()=>true,expand:()=>{
+    panel.collapsed=false;
+    panel.Controller.Items.grdConsole=grid;
+  },collapse:()=>{
+    assert.equal(active,processesTab);
+    panel.collapsed=true;
+    delete panel.Controller.Items.grdConsole;
+  }};
+  panel.Controller={View:panel,Items:{}};
+  main.FConsolePanel=panel;
+
+  const first=await run('read_error',{node_id:'js'});
+  assert.equal(first.status,'SUCCEEDED',JSON.stringify(first));
+  assert.equal(first.effect_possible,false);
+  assert.deepEqual(first.output.console,{status:'observed',
+    rows:Array.from({length:5},(_,i)=>i+' could not open [redacted-path] pwd= [redacted]'),next_offset:5});
+  assert.equal(panel.collapsed,true);
+  assert.equal(active,processesTab);
+  const second=await run('read_error',{operation_id:'next-console-page',node_id:'js',
+    console_offset:first.output.console.next_offset});
+  assert.equal(second.status,'SUCCEEDED',JSON.stringify(second));
+  assert.deepEqual(second.output.console,{status:'observed',rows:['5 could not open [redacted-path] pwd= [redacted]']});
+  assert.equal(panel.collapsed,true);
+  assert.equal(active,processesTab);
+  storeFailed=true;
+  const failed=await run('read_error',{operation_id:'console-store-failed',node_id:'js'});
+  assert.equal(failed.status,'SUCCEEDED',JSON.stringify(failed));
+  assert.equal(failed.output.diagnostic,'script failed');
+  assert.deepEqual(failed.output.console,{status:'unobserved',rows:[]});
+  assert.equal(panel.collapsed,true);
+  assert.equal(active,processesTab);
+  assert.equal(polls,3);
+  assert.deepEqual(calls,[]);
+});
+
+test('SCN-43 reads the matching native process error and restores the hidden panel',async()=>{
+  const {run,addNode,calls,main}=fixture();
+  const node=addNode('js','javascript','JavaScript',3);
+  const unrelated=addNode('other','javascript','Other',3);
+  node.data.GetLastActivateExceptionInfo=async ref=>{
+    ref.$={Message:'script failed'};
+    return true;
+  };
+  const file=['C:','Users','analyst','fixture.txt'].join('\\');
+  const row={isModel:true,childNodes:[],data:{ModelNode:node.data,ErrorDetails:'Cannot read '+file}};
+  const other={isModel:true,childNodes:[],data:{ModelNode:unrelated.data,ErrorDetails:'Unrelated error'}};
+  const group=installCollapsedProcesses(main,[row,other]);
+  const panel=main.FConsolePanel;
+  let visible=false;
+  panel.isVisible=()=>visible;
+  panel.show=()=>{visible=true;};
+  panel.hide=()=>{visible=false;};
+  group.collapse=()=>{
+    assert.equal(panel.collapsed,false);
+    group.data.loaded=false;
+    group.childNodes=[];
+  };
+
+  const receipt=await run('read_error',{node_id:'js'});
+  assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
+  assert.deepEqual(receipt.output.console,{status:'observed',rows:['Cannot read [redacted-path]']});
+  assert.equal(panel.collapsed,true);
+  assert.equal(visible,false);
+  assert.deepEqual(calls,[]);
 });
 
 for (const mode of ['activate_node','deactivate_node','cancel_process']) {
