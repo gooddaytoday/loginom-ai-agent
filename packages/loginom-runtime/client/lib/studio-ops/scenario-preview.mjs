@@ -48,6 +48,8 @@ export const scenarioPreviewOp={
   },
   browserCode:task=>`(()=>{
     const USER_PREVIEW_WIRE_BUDGET=${USER_PREVIEW_WIRE_BUDGET};
+    // The MCP VM has no structuredClone. Preview trees contain JSON data.
+    const structuredClone=value=>JSON.parse(JSON.stringify(value));
     const inspect=async input=>{
       let failure;
       const need=(condition,reason,code='SCENARIO_PREVIEW_UNAVAILABLE')=>{
@@ -122,13 +124,23 @@ async function previewScenarioPort(page,task,inspect,budget,wireBudget,cacheNote
     }
     const port=await wait('read',until);
     await phase('confirm');
+    stage='budget';
     result=receipt('SUCCEEDED',{...ids,pinned:pin,package_saved:false,execution_started:false,
       completeness:'truncated',ports:[port],limitations:[cacheNote]});
     const wireSize=()=>{
       result.output.completeness=port.sample_complete?'complete':'truncated';
-      return new TextEncoder().encode(JSON.stringify({
+      const wire=JSON.stringify({
         content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result,
-      })).length+2000;
+      });
+      let bytes=0;
+      for(const char of wire){
+        const code=char.codePointAt(0);
+        if(code<=0x7f)bytes+=1;
+        else if(code<=0x7ff)bytes+=2;
+        else if(code<=0xffff)bytes+=3;
+        else bytes+=4;
+      }
+      return bytes+2000;
     };
     // Keep the budget helper's legacy output.status outside the Dock receipt.
     budget({output:{ports:[port]},limitations:result.output.limitations},{wireSize,allowCompleteTreePreview:true});

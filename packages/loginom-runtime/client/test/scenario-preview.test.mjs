@@ -179,7 +179,7 @@ async function run(f,request=args) {
   const op=findStudioOp('dock_scenario_preview');
   assert.ok(op,'registered scenario preview');
   const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},
-    studioWorkspace:f.workspace,execute:async code=>vm.runInThisContext(code)(f.page)});
+    studioWorkspace:f.workspace,execute:async code=>vm.runInNewContext(`(${code})(page)`,{page:f.page,console:undefined})});
   const outcome=await runtime.runStudioOp(op,request);
   assert.equal(runtime.hasUnsettledWork(),outcome.status==='AMBIGUOUS');
   if(outcome.status==='SUCCEEDED')runtime.assertPreparationAllowed();
@@ -418,6 +418,7 @@ test('budget-truncated tree previews settle with a valid receipt',async t=>{
   for(const [label,treeValues] of [
     ['40 nodes',Array(39).fill('a'.repeat(1000))],
     ['24,000-character leaf',[42,'a'.repeat(24_000)]],
+    ['mixed UTF-8 widths',Array(39).fill('aé€🙂\ud800'.repeat(100))],
   ]){
     for(const pin of [false,true])await t.test(label+' with pin='+pin,async()=>{
       const f=fixture({kind:'tree',treeValues});
@@ -426,6 +427,8 @@ test('budget-truncated tree previews settle with a valid receipt',async t=>{
       assert.equal(result.cleanup_complete,true);
       assert.equal(result.output.completeness,'truncated');
       assert.equal(result.output.pinned,pin);
+      assert.equal(result.output.package_saved,false);
+      assert.equal(result.output.execution_started,false);
       const [port]=result.output.ports;
       assert.equal(port.sample_complete,false);
       assert.equal(port.tree.complete,false);
@@ -433,7 +436,7 @@ test('budget-truncated tree previews settle with a valid receipt',async t=>{
       assert.ok(port.tree.node_count>=1&&port.tree.node_count<treeValues.length+1);
       assert.deepEqual(port.tree.instances[0].children,port.tree.instances.slice(1).map(node=>node.index));
       const wire={content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result};
-      assert.ok(Buffer.byteLength(JSON.stringify(wire))<=46000);
+      assert.ok(Buffer.byteLength(JSON.stringify(wire))+2000<=46000);
       assert.deepEqual(f.effects,['hover','contextmenu','preview',pin?'pin':'close']);
     });
   }
