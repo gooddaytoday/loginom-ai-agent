@@ -100,12 +100,12 @@ export const connectionCardOp = {
 
 async function operateConnection(page, task, surface, guid, safeDatabase, limits) {
   const {document_id,workflow_id,action,label,mode,database,active}=task.parameters;
-  let effect=false, leftScenario=false, cleanWizard=false, target, connectionsOpening, connectionsOpened=false;
+  let effect=false, leftScenario=false, restoring=false, canCancelWizard=false;
+  let before, target, provisional, connectionsOpening, connectionsOpened=false;
   const surfaceCode=(phase,args,opening='null')=>
     `(${surface.toString()})({task:${JSON.stringify(task)},phase:${JSON.stringify(phase)},args:${JSON.stringify(args)},guid:${guid.toString()},safeDatabase:${safeDatabase.toString()},limits:${JSON.stringify(limits)},opening:${opening}})`;
-  const readConnectionsError=Function('opening', 'return '+surfaceCode('connectionsError',{},'opening'));
-  const inspect=(phase,args={})=>phase==='connectionsError'
-    ? connectionsOpening.evaluate(readConnectionsError)
+  const inspect=(phase,args={},opening=phase==='connectionsError'?connectionsOpening:null)=>opening
+    ? opening.evaluate(Function('opening','return '+surfaceCode(phase,args,'opening')))
     : page.evaluate(surfaceCode(phase,args));
   const remaining=()=>{
     const ms=task.deadline-Date.now();
@@ -127,15 +127,30 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
     const selector=await wait(()=>inspect(phase,args));
     return page.locator(selector);
   };
-  const gesture=async (phase,args={}, {method='click', options={}, mutation=false}={})=>{
-    const selector=await wait(()=>inspect(phase,args));
+  const gesture=async (phase,args={}, {method='click', options={}, mutation=false, opening, beforeClick}={})=>{
+    const selector=await wait(()=>inspect(phase,args,opening));
     const locator=page.locator(selector);
     await locator[method]({...options,trial:true,timeout:remaining()});
-    if (await inspect(phase,args)!==selector) throw Error('control changed');
+    if (await inspect(phase,args,opening)!==selector) throw Error('control changed');
     if (phase==='moduleTile' && args.entry==='connections')
       connectionsOpening=await page.evaluateHandle(surfaceCode('connectionsOpening',{selector}));
+    await beforeClick?.(selector);
     if (mutation) effect=true;
     await locator[method]({...options,timeout:remaining()});
+  };
+  const confirm=async (phase,args,{allowDirectClose=false}={})=>{
+    let opening;
+    try {
+      await gesture(phase,args,{beforeClick:async selector=>{
+        opening=await page.evaluateHandle(surfaceCode(phase,{...args,captureConfirmation:selector}));
+        if (!await opening.evaluate(value=>!!value)) throw Error('confirmation owner changed');
+      }});
+      const result=await wait(async()=>allowDirectClose && await location()==='list'
+        ? 'closed' : inspect('confirm',{},opening));
+      if (result!=='closed') await gesture('confirm',{}, {opening});
+    } finally {
+      await opening?.dispose();
+    }
   };
   const openModule=async()=>{
     if (await inspect('moduleCrumb')) {
@@ -145,19 +160,43 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
     if (await inspect('navigatorToggle')) await gesture('navigatorToggle');
     await gesture('navigatorModule');
   };
+  const readList=args=>inspect('list',args);
+  const otherIds=rows=>rows.map(row=>row.connection_id).sort().join(',');
+  const originalInventory=rows=>rows && rows.length===before.length && before.every(old=>{
+    const current=rows.find(row=>row.connection_id===old.connection_id);
+    return current?.provider===old.provider && current.status===old.status
+      && current.database===old.database && current.match===old.match;
+  });
   const restore=async()=>{
+    restoring=true;
     let where=await location();
     if (!where && connectionsOpening && !connectionsOpened && await inspect('connectionsError')) {
       await gesture('connectionsError');
       await wait(async()=>await location()==='module');
       where='module';
     }
-    if (where==='wizard' && cleanWizard && target) {
-      await gesture('wizardControl',{target,field:'btnClose'});
+    if (where==='wizard' && canCancelWizard) {
+      await confirm('wizardControl',{target,field:'btnClose'},{allowDirectClose:true});
       await wait(async()=>await location()==='list');
       where='list';
     }
     if (where==='list') {
+      if (provisional) {
+        // The vendor gesture adds a blank tile before the settings wizard opens.
+        // Delete only that proven addition, then verify the original inventory.
+        const rows=await wait(()=>readList());
+        if (rows.some(row=>row.connection_id===provisional.connection_id)) {
+          if (!originalInventory(rows.filter(row=>row.connection_id!==provisional.connection_id)))
+            throw Error('connection inventory changed');
+          await gesture('cardRow',{target:provisional});
+          await confirm('listButton',{target:provisional,name:'btnDeleteConnection',rollbackIds:otherIds(rows)});
+        }
+        await wait(async()=>originalInventory(await readList()));
+        provisional=null;
+        effect=false;
+      } else if (canCancelWizard) {
+        await wait(async()=>originalInventory(await readList()));
+      }
       await openModule();
       await wait(async()=>await location()==='module');
       where='module';
@@ -170,7 +209,6 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
     if (where!=='scenario') throw Error('workspace not restored');
     leftScenario=false;
   };
-  const readList=args=>inspect('list',args);
   const fail=(code,message)=>({code,message});
   let error, output;
   try {
@@ -179,7 +217,7 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
     leftScenario=true;
     await openModule();
     await gesture('moduleTile',{entry:'connections'},{method:'dblclick'});
-    const before=await wait(async()=>{
+    before=await wait(async()=>{
       const rows=await readList();
       if (!rows && await inspect('connectionsError')) throw Error('Connections navigation failed');
       return rows;
@@ -197,7 +235,6 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
       return receipt('NOT_APPLIED');
     }
     target=matches[0];
-    const otherIds=rows=>rows.map(row=>row.connection_id).sort().join(',');
     if (action==='create') {
       await gesture('sqliteVendor',{}, {method:'dblclick',mutation:true});
       target=await wait(async()=>{
@@ -209,36 +246,37 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
           || otherIds(rows.filter(row=>row!==added[0]))!==otherIds(before)) throw Error('unexpected connection addition');
         return added[0];
       });
+      provisional=target;
     }
     if (['create','update'].includes(action)) {
       if (target.provider!=='sqlite' || target.active!==false) {
         error=fail('CONNECTION_EDIT_UNAVAILABLE','SQLite settings can be edited on an inactive card.');
       } else {
         await gesture('cardRow',{target});
+        canCancelWizard=true;
         await gesture('listButton',{target,name:'btnConfigConnection'});
-        cleanWizard=true;
         const current=await wait(()=>inspect('sqliteFields',{target}));
         if (action==='update' && !current.memory) {
           error=fail('CONNECTION_MODE_UNSUPPORTED','Updating a database ID requires a SQLite in-memory card.');
         } else {
           const memory=action==='update'||mode==='memory';
-          if (current.memory!==memory) {
-            cleanWizard=false;
-            await gesture('wizardControl',{target,field:'pedInMemoryDB;ValueControl'},{mutation:true});
-          }
+          if (current.memory!==memory)
+            await gesture('wizardControl',{target,field:'pedInMemoryDB;ValueControl',expectedChecked:current.memory});
+          await wait(async()=>{
+            const fields=await inspect('sqliteFields',{target});
+            return fields?.memory===memory && fields.databaseEditable;
+          });
           for (const [field,value] of [
             ['pedDatabasePath;ValueControl',database], ...(action==='create'?[['fldLabel',label]]:[]),
           ]) {
             const input=await control('wizardControl',{target,field,input:true});
-            cleanWizard=false;
-            effect=true;
             await input.fill(value,{timeout:remaining()});
             await input.press('Tab',{timeout:remaining()});
           }
-          const configured=await wait(()=>inspect('sqliteFields',{target}));
-          if (configured.memory!==memory || !configured.databaseMatches || (action==='create' && !configured.labelMatches))
-            throw Error('settings did not settle');
-          await gesture('wizardControl',{target,field:'btnDone'},{mutation:true});
+          await gesture('wizardControl',{target,field:'btnDone',verifiedMode:memory},{mutation:true,beforeClick:()=>{
+            canCancelWizard=false;
+            provisional=null;
+          }});
           const expectedIds=action==='create'?[...before,target]:before;
           target=await wait(async()=>{
             const rows=await readList({verifiedDatabaseMode:{id:target.connection_id,mode:memory?'memory':'file'}});
@@ -301,10 +339,10 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
     return receipt('SUCCEEDED');
   } catch {
     // Native errors may contain connection strings, URLs or credentials.
-    if (leftScenario) {
+    if (leftScenario && !restoring) {
       try { await restore(); } catch {}
     }
-    error??=effect
+    error??=(effect||leftScenario)
       ? fail('CONNECTION_CARD_UNCONFIRMED','The connection change requires inspection before any retry.')
       : fail('CONNECTION_CARD_PREFLIGHT','The original module, complete inventory or required Studio control could not be verified.');
     return receipt(effect||leftScenario?'AMBIGUOUS':'NOT_APPLIED');
@@ -374,6 +412,33 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
   const root=view?.FView?.el?.dom;
   const windows=all('.x-window,[role="dialog"],[role="alertdialog"]').filter(visible);
   const errorBox=()=>globalThis.bg.ext?.errormessage?.ErrorMsg?.FInstance?.FMessageBox;
+  const sqliteIcon='bg-vendor-icon-sqliteunidacdbconnection';
+  const blankTile=row=>row?.IconCls===sqliteIcon && row.ConnectionPath==='' && row.Deletable===true
+    && row.ConnectionStatus!==1;
+  const confirmationOpening=(control,details)=>control && control===args.captureConfirmation
+    ? {controller,view,current,root,prior:globalThis.Ext?.Msg?.cfg,...details} : null;
+  if (phase==='confirm') {
+    const [dialog]=windows, box=globalThis.Ext?.Msg;
+    const message=box?.msg?.el?.dom, yes=box?.msgButtons?.yes, button=yes?.el?.dom;
+    if (!opening || opening.controller!==controller || opening.view!==view || opening.current!==current
+      || opening.root!==root || (opening.wizard && !visible(opening.wizard))
+      || windows.length!==1 || box?.el?.dom!==dialog || native(dialog)!==box
+      || !box.cfg || box.cfg===opening.prior || box.cfg.title!==opening.title
+      || !dialog.contains(message) || message.textContent.trim()!==opening.message
+      || !dialog.contains(button) || native(button)!==yes || yes.disabled!==false
+      || !/^msgbox(?:-\d+)?;tlb;yes$/.test(button.getAttribute('data-tid')) || button.textContent.trim()!==opening.caption)
+      return null;
+    if (opening.record) {
+      const selected=globalThis.bg.ext.GetSelectedGridRecords(view.ListView);
+      const currentRecords=opening.store.getRange();
+      if (selected?.length!==1 || selected[0]!==opening.record || opening.record.data.Data!==opening.nativeCard
+        || globalThis.bg.ext.GetStoreSource?.(view.Store)!==opening.store || opening.store.isLoading?.()
+        || currentRecords?.length!==opening.records.length || currentRecords.some((record,i)=>record!==opening.records[i])
+        || !blankTile(opening.record.data)
+        || 'Действительно удалить подключение '+opening.record.data.Title+'?'!==opening.message) return null;
+    }
+    return selector(button);
+  }
   if (phase==='connectionsError') {
     const [dialog]=windows, box=errorBox(), message=box?.msg?.el?.dom, button=box?.msgButtons?.ok, ok=button?.el?.dom;
     const tid=/^(msgbox(?:-\d+)?);tlb;ok$/.exec(ok?.getAttribute('data-tid')??'')?.[1];
@@ -432,7 +497,6 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
       .filter(e=>visible(e) && e.textContent.trim()===expected);
     return matches.length===1?selector(matches[0]):null;
   }
-  const sqliteIcon='bg-vendor-icon-sqliteunidacdbconnection';
   if (['list','cardRow','listButton','sqliteVendor'].includes(phase)) {
     if (where!=='list' || !visible(root)) return null;
     const store=globalThis.bg.ext.GetStoreSource?.(view.Store);
@@ -482,10 +546,17 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
       const element=render.getNode?.(record);
       return element && root.contains(element) && render.getRecord?.(element)===record?selector(element,false):null;
     }
+    if (args.name==='btnDeleteConnection' && (!blankTile(record.data)
+      || rows.map(entry=>entry.connection_id).sort().join(',')!==args.rollbackIds)) return null;
     const selected=globalThis.bg.ext.GetSelectedGridRecords(list);
     const button=view.FCustomItems?.[args.name], element=button?.el?.dom;
-    return selected?.length===1 && selected[0]===record && button?.disabled===false
+    const control=selected?.length===1 && selected[0]===record && button?.disabled===false
       && native(element)===button && root.contains(element) ? selector(element):null;
+    if (args.captureConfirmation) return confirmationOpening(control,{
+      record,nativeCard:record.data.Data,store,records:[...records],
+      title:'Удаление подключения',message:'Действительно удалить подключение '+record.data.Title+'?',caption:'Удалить',
+    });
+    return control;
   }
   if (phase==='sqliteFields' || phase==='wizardControl') {
     const card=current?.ParentNode;
@@ -498,17 +569,33 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
       const matches=[...wizard.querySelectorAll('[data-tid$='+JSON.stringify(';'+suffix)+']')].filter(visible);
       return matches.length===1?matches[0]:null;
     };
-    const mode=field('pedInMemoryDB;ValueControl');
+    const element=args.field && field(args.field);
+    if (args.field==='btnClose') {
+      const control=selector(element);
+      if (args.captureConfirmation) return confirmationOpening(control,{
+        wizard,title:'Подтвердить',message:'Вы действительно хотите закрыть мастер настройки?',caption:'Да',
+      });
+      return control;
+    }
+    const mode=field('pedInMemoryDB;ValueControl'), checkbox=native(mode);
+    const checked=checkbox?.checked;
+    if (checkbox?.el?.dom!==mode || typeof checked!=='boolean'
+      || checked!==mode.classList.contains('x-form-cb-checked')) return null;
+    if (args.field==='pedInMemoryDB;ValueControl') {
+      if (checkbox.disabled===true || checked!==args.expectedChecked) return null;
+      const display=field('pedInMemoryDB;ValueControl;DisplayEl'), input=checkbox.inputEl?.dom;
+      const painted=display && mode.contains(display) && display.matches('.x-form-checkbox') ? selector(display) : null;
+      return painted ?? (input && mode.contains(input) && input.matches('input.x-form-checkbox,input[type="checkbox"]')
+        && !input.disabled ? selector(input) : null);
+    }
     const path=field('pedDatabasePath;ValueControl')?.querySelector('input');
     const label=field('fldLabel')?.querySelector('input');
-    if (!mode || !visible(path) || !visible(label)) return null;
-    if (phase==='sqliteFields') return {
-      memory:mode.classList.contains('x-form-cb-checked'),
-      databaseMatches:path.value===parameters.database,
-      labelMatches:label.value===parameters.label,
-    };
-    const element=field(args.field);
-    return selector(args.input?element?.querySelector('input'):element);
+    const databaseEditable=!!selector(path) && !path.disabled && !path.readOnly;
+    if (phase==='sqliteFields') return {memory:checked,databaseEditable};
+    if (args.field==='btnDone' && (checked!==args.verifiedMode || !databaseEditable
+      || path.value!==parameters.database || (parameters.action==='create' && label?.value!==parameters.label))) return null;
+    const input=element?.querySelector('input');
+    return args.input ? (!input?.disabled && !input?.readOnly ? selector(input) : null) : selector(element);
   }
   if (where!=='scenario' || !visible(canvas)) return null;
   if (phase==='paletteHeader') {

@@ -51,7 +51,8 @@ const restIcon='bg-vendor-icon-restclientconnection';
 const secret='fixture confidential data';
 
 function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false,failedConnect=false,
-  wrongSource=false,loseReply=false,neighbor=false,existingLink=false,connectionsError,onRecord}={}) {
+  wrongSource=false,loseReply=false,neighbor=false,existingLink=false,connectionsError,memoryFailure,
+  foreignDeletion=false,displayHidden=false,loseApplyReply=false,onRecord}={}) {
   let clock=Date.now(), navigatorOpen=false, selected, paletteRecord, wizard, draft, groupOpen=false, paletteOpen=false, menuOpen=false;
   let errorVisible=false;
   const gestures=[];
@@ -180,6 +181,21 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     gestures.push('close connections error');
   }}));
   const errorBox=bind(dialog,{cfg:{},msg:{el:{dom:message}},msgButtons:{ok}});
+  let confirmAction;
+  const prompt=element('msgbox-1',{when:()=>!!confirmAction,classes:['x-window']});
+  const promptText=element(null,{parent:prompt,when:()=>prompt.isConnected});
+  const yes=element('msgbox-1;tlb;yes',{parent:prompt,when:()=>prompt.isConnected,click:()=>{
+    const accept=confirmAction;
+    confirmAction=null;
+    accept();
+  }});
+  const msg=bind(prompt,{msg:{el:{dom:promptText}},msgButtons:{yes:bind(yes)}});
+  function confirm(title,text,caption,accept) {
+    msg.cfg={title};
+    promptText.caption=text;
+    yes.caption=caption;
+    confirmAction=accept;
+  }
   let attempts=0;
   element('tab1;ListViewForm;cntTile;ListView;headercontainer;title_connections',{
     parent:moduleRoot,when:at(module),caption:'Подключения',click:()=>{
@@ -213,12 +229,12 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
 
   function card({id=sqliteId,label='Cache',IconCls=sqliteIcon,value='old_db',memory=true,status=2}={}) {
     const Data={Guid:Promise.resolve(id),Password:secret,headers:{Authorization:secret}};
-    const record={data:{Title:label,IconCls,ConnectionPath:value,ConnectionStatus:status,Data},memory};
-    const row=element('row:'+id,{parent:listRoot,when:at(connections),click:()=>{selected=record;}});
+    const record={data:{Title:label,IconCls,ConnectionPath:value,ConnectionStatus:status,Data,Deletable:true},memory};
+    const row=element('row:'+id,{parent:listRoot,when:()=>at(connections)()&&cards.includes(record),click:()=>{selected=record;}});
     row.record=record;
     row.matches=selector=>selector===(record.data.ConnectionStatus===1?'.bg-icon-connection_on':'.bg-icon-connection_off');
     record.row=row;
-    const leaf=element(null,{parent:treeElement,when:()=>at(scenario)()&&paletteOpen&&groupOpen});
+    const leaf=element(null,{parent:treeElement,when:()=>at(scenario)()&&paletteOpen&&groupOpen&&cards.includes(record)});
     leaf.record={data:{card:record,node:{Guid:id,GetNodeName:()=>Promise.resolve(record.data.Title)}}};
     element(group+'>'+id+';TreeText',{parent:leaf,when:()=>leaf.isConnected,click:button=>{
       paletteRecord=leaf.record;
@@ -231,6 +247,16 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     parent:listRoot,when:at(connections),click:()=>{gestures.push('create card');card({id:newId,label:'SQLite',value:'',memory:false,status:0});},
   });
   const toolbar=(name,click)=>bind(element('tab1;ConnectionsViewWizard;tbrActions;'+name,{parent:listRoot,when:at(connections),click}));
+  listView.FCustomItems.btnDeleteConnection=toolbar('btnDeleteConnection',()=>{
+    const removed=selected;
+    gestures.push('open delete');
+    confirm(foreignDeletion?'Другой запрос':'Удаление подключения',
+      'Действительно удалить подключение '+removed.data.Title+'?','Удалить',()=>{
+        gestures.push('delete card');
+        cards.splice(cards.indexOf(removed),1);
+        selected=null;
+      });
+  });
   listView.FCustomItems.btnConnect=toolbar('btnConnect',()=>{
     gestures.push('toggle');
     if (failedConnect) throw Error(secret);
@@ -247,13 +273,30 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   const setting=(suffix,click)=>element('tab1;WizardModelConnectionForm;'+suffix,{
     parent:wizardRoot,when:()=>wizardRoot.isConnected,click,
   });
-  const mode=setting('pedInMemoryDB;ValueControl',()=>{draft.memory=!draft.memory;gestures.push('toggle memory');});
+  const mode=setting('pedInMemoryDB;ValueControl',()=>{});
   mode.classList.contains=cls=>cls==='x-form-cb-checked' && draft.memory;
+  const checkbox=element(mode.tid+';InputEl',{parent:mode,when:()=>mode.isConnected});
+  const display=element(mode.tid+';DisplayEl',{parent:mode,when:()=>mode.isConnected,hidden:displayHidden,click:()=>{
+    if (memoryFailure!=='ignored') draft.memory=!draft.memory;
+    gestures.push('toggle memory');
+  }});
+  display.matches=selector=>selector==='.x-form-checkbox';
+  checkbox.input=true;
+  checkbox.matches=selector=>selector.split(',').includes('input.x-form-checkbox');
+  checkbox.click=display.click;
+  const checkboxComponent=bind(mode,{inputEl:{dom:checkbox},displayEl:{dom:display}});
+  Object.defineProperty(checkboxComponent,'checked',{get:()=>draft.memory});
   for (const [suffix,key] of [['pedDatabasePath;ValueControl','path'],['fldLabel','label']]) {
     const parent=setting(suffix), input=element(null,{parent,when:()=>parent.isConnected});
     input.input=true;
     input.fill=value=>{draft[key]=value;gestures.push('fill '+key);};
-    Object.defineProperty(input,'value',{get:()=>draft[key]});
+    input.press=()=>{
+      if (key==='path' && memoryFailure==='reset-on-blur') draft.memory=false;
+    };
+    Object.defineProperties(input,{
+      value:{get:()=>draft[key]},
+      disabled:{get:()=>key==='path' && draft.memory && memoryFailure==='path-disabled'},
+    });
   }
   setting('btnDone',()=>{
     selected.data.Title=draft.label;
@@ -261,8 +304,18 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     selected.memory=draft.memory;
     gestures.push('finish card');
     open(connections,listView);
+    if (loseApplyReply) throw Error(secret);
   });
-  setting('btnClose',()=>open(connections,listView));
+  setting('btnClose',()=>{
+    const close=()=>open(connections,listView);
+    if (memoryFailure) {
+      gestures.push('cancel wizard');
+      confirm('Подтвердить','Вы действительно хотите закрыть мастер настройки?','Да',()=>{
+        gestures.push('confirm cancel');
+        close();
+      });
+    } else close();
+  });
   element('btnSave',{click:()=>assert.fail('Package Save was called')});
   element('btnSaveAs',{click:()=>assert.fail('Package Save As was called')});
 
@@ -275,7 +328,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   const globals={
     Date:{now:()=>clock}, document:doc, location:{origin,pathname:'/app/'}, CSS:{escape:key=>key},
     __loginomDockPreparationV1:preparation,
-    Ext:{getCmp:key=>components.get(key)},
+    Ext:{getCmp:key=>components.get(key),Msg:msg},
     bg:{
       ext:{GetStoreSource:store=>store,GetSelectedGridRecords:()=>selected?[selected]:[],
         errormessage:{ErrorMsg:{FInstance:{FMessageBox:errorBox}}}},
@@ -300,7 +353,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     locator:selector=>{
       const el=doc.querySelector(selector);
       const click=async ({trial,button}={})=>{if (!trial) await el.click(button);};
-      return {click,dblclick:click,fill:async value=>el.fill(value),press:async()=>{}};
+      return {click,dblclick:click,fill:async value=>el.fill(value),press:async()=>el.press?.()};
     },
   };
   const runtime=createActionRuntime({
@@ -333,8 +386,10 @@ test('CONN-03 reads a slash-containing SQLite ID in both writable and read-only 
 });
 
 test('CONN-01 creates only a SQLite card in the chosen mode and replays its verified receipt', async()=>{
-  for (const [mode,database] of [['memory','cache/tenant'],['file','/workspace/sample.sqlite']]) {
-    const f=fixture({initial:[{label:'Keep'}]});
+  for (const [mode,database,displayHidden] of [
+    ['memory','cache/tenant',false],['memory','cache/tenant',true],['file','/workspace/sample.sqlite',false],
+  ]) {
+    const f=fixture({initial:[{label:'Keep'}],displayHidden});
     const args={action:'create',label:'New card',mode,database};
     const result=await f.run(args);
     assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
@@ -347,6 +402,40 @@ test('CONN-01 creates only a SQLite card in the chosen mode and replays its veri
     assert.equal(f.nodes.length,0);
     assert.deepEqual(await f.run(args),result);
     assert.equal(f.gestures.filter(action=>action==='create card').length,1);
+  }
+});
+
+test('CONN-01 refuses an unrelated deletion prompt and retains an uncertain Apply', async()=>{
+  const f=fixture({initial:[{label:'SQLite'}],memoryFailure:'ignored',foreignDeletion:true});
+  const request={action:'create',label:'New card',mode:'memory',database:'cache/tenant'};
+  const blocked=await f.run(request);
+  assert.equal(blocked.status,'AMBIGUOUS',JSON.stringify(blocked));
+  assert.deepEqual(f.gestures,['create card','toggle memory','cancel wizard','confirm cancel','open delete']);
+  assert.equal(f.cards.length,2);
+
+  const lost=fixture({loseApplyReply:true});
+  const uncertain=await lost.run(request);
+  assert.equal(uncertain.status,'AMBIGUOUS',JSON.stringify(uncertain));
+  assert.equal(JSON.stringify(uncertain).includes(secret),false);
+  assert.deepEqual(lost.gestures,['create card','toggle memory','fill path','fill label','finish card']);
+  assert.equal(lost.cards[0].data.Title,request.label);
+});
+
+test('CONN-01 cancels and removes its provisional card when the memory mode cannot be verified', async()=>{
+  for (const memoryFailure of ['ignored','path-disabled','reset-on-blur']) {
+    const f=fixture({initial:[{label:'SQLite'}],memoryFailure});
+    const original=[...f.cards];
+    const result=await f.run({action:'create',label:'New card',mode:'memory',database:'cache/tenant'});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify({memoryFailure,result}));
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(f.current(),true);
+    assert.deepEqual(f.cards,original);
+    assert.deepEqual(f.gestures,['create card','toggle memory',
+      ...(memoryFailure==='reset-on-blur'?['fill path','fill label']:[]),
+      'cancel wizard','confirm cancel','open delete','delete card']);
+    const next=await f.run({action:'read',connection_id:sqliteId,operation_id:'read-after-cancel'});
+    assert.equal(next.status,'SUCCEEDED',JSON.stringify(next));
   }
 });
 
@@ -395,6 +484,18 @@ test('CONN-02 refuses a file-mode card and returns to the scenario', async()=>{
   assert.equal(result.error.code,'CONNECTION_MODE_UNSUPPORTED');
   assert.equal(f.current(),true);
   assert.deepEqual(f.gestures,[]);
+});
+
+test('CONN-02 cancels before Apply when leaving the ID input clears the memory mode', async()=>{
+  const f=fixture({initial:[{}],memoryFailure:'reset-on-blur'});
+  const result=await f.run({action:'update',connection_id:sqliteId,database:'different_db'});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(f.cards[0].data.ConnectionPath,'old_db');
+  assert.equal(f.cards[0].memory,true);
+  assert.equal(f.current(),true);
+  assert.deepEqual(f.gestures,['fill path','cancel wizard','confirm cancel']);
 });
 
 test('CONN-05 sets activation with one toggle and verifies the state of the selected card', async()=>{
