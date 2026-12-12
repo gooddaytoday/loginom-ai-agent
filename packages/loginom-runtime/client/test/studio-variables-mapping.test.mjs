@@ -66,7 +66,8 @@ function row(name,type,value,source=null) {
   return {id:name,name,label:name,type,value,source,metadata:[null,false]};
 }
 
-function variablePage({rows=[],sources=[],auto=false,hidden=false,relinks={},lockedEditor=false,compactIds=false}={}) {
+function variablePage({rows=[],sources=[],auto=false,hidden=false,relinks={},lockedEditor=false,compactIds=false,
+  linkRemoves,linkDisablesAutosync=false}={}) {
   const parent = [row('ParentOnly',4,'7')], gestures = [];
   let wizard, editor, dialog, menu, linksMode, mode, start, pending;
   let stored = structuredClone(rows);
@@ -96,7 +97,11 @@ function variablePage({rows=[],sources=[],auto=false,hidden=false,relinks={},loc
         case 'link_start':
           start = detail;
           return control('link_start');
-        case 'link_end': return control('link_end',()=>{wizard.find(r=>r.name===detail.name).source=start.name;});
+        case 'link_end': return control('link_end',()=>{
+          wizard.find(r=>r.name===detail.name).source=start.name;
+          if (linkRemoves) wizard=wizard.filter(r=>r.name!==linkRemoves);
+          if (linkDisablesAutosync) auto=false;
+        });
         case 'clear_links': return control('clear_links',()=>{for(const r of wizard)r.source=null;});
         case 'clear_links_state': return wizard.every(r=>!r.source)?'cleared':null;
         case 'remove': return control('remove',()=>{
@@ -206,6 +211,63 @@ test('VAR-19 adds an output, links in rbLinks and reads back deletion with autos
   assert.deepEqual(removed.output.links,[{name:'Wanted',source:'Input'}]);
   assert.deepEqual(ui.rows,[row('Wanted',4,'42','Input')]);
   assert.equal(ui.gestures.some(action=>/save/i.test(action)),false);
+});
+
+test('VAR-19 links with autosync and removes a separate output after Studio drops the passthrough', async () => {
+  const extra = row('ExtraQa',4,'10');
+  const target = row('TargetQa',4,'42');
+  const ui = variablePage({rows:[row('SourceQa',4,'1','SourceQa'),extra,target],
+    sources:[{name:'SourceQa',type:4}],auto:true,compactIds:true,
+    linkRemoves:'SourceQa',linkDisablesAutosync:true});
+  const base = {kind:'mapping',port:0};
+  const link = {...base,change:'link',name:'TargetQa',source:'SourceQa'};
+  const linked = await runBrowser(link,ui.page);
+  assert.equal(linked.status,'SUCCEEDED',JSON.stringify(linked));
+  assert.equal(linked.output.autosync,false);
+  assert.deepEqual(linked.output.links,[{name:'TargetQa',source:'SourceQa'}]);
+  assert.deepEqual(ui.rows.map(({name,value})=>({name,value})),[
+    {name:'ExtraQa',value:'10'},{name:'TargetQa',value:'42'},
+  ]);
+  const operation = findStudioOp('dock_variables_mapping');
+  const {browserTask} = operation.prepare({...request,...link},{studioWorkspace});
+  const verify = operation.verifyCode({...browserTask,operationId:request.operation_id,deadline:Date.now()+2000});
+  const verified = await runInNewContext(verify)(ui.page);
+  assert.equal(verified.status,'SUCCEEDED',JSON.stringify(verified));
+  assert.deepEqual(structuredClone(verified.output),linked.output);
+
+  const removed = await runBrowser({...base,change:'remove',name:'ExtraQa'},ui.page);
+  assert.equal(removed.status,'SUCCEEDED',JSON.stringify(removed));
+  assert.deepEqual(removed.output.links,[{name:'TargetQa',source:'SourceQa'}]);
+  assert.deepEqual(ui.rows.map(r=>r.name),['TargetQa']);
+  assert.equal(ui.gestures.filter(action=>action==='open').length,5);
+  assert.equal(ui.gestures.filter(action=>action==='done').length,2);
+  assert.equal(ui.gestures.filter(action=>/save/i.test(action)).length,0);
+});
+
+test('VAR-19 removes the extra output first and then links with autosync off', async () => {
+  const ui = variablePage({rows:[row('SourceQa',4,'1','SourceQa'),row('ExtraQa',4,'10'),row('TargetQa',4,'42')],
+    sources:[{name:'SourceQa',type:4}],auto:true});
+  const base = {kind:'mapping',port:0};
+  const removed = await runBrowser({...base,change:'remove',name:'ExtraQa'},ui.page);
+  assert.equal(removed.status,'SUCCEEDED',JSON.stringify(removed));
+  assert.equal(removed.output.autosync,false);
+  const linked = await runBrowser({...base,change:'link',name:'TargetQa',source:'SourceQa'},ui.page);
+  assert.equal(linked.status,'SUCCEEDED',JSON.stringify(linked));
+  assert.equal(linked.output.autosync,false);
+  assert.deepEqual(linked.output.links,[{name:'TargetQa',source:'SourceQa'}]);
+  assert.deepEqual(ui.rows,[row('SourceQa',4,'1'),row('TargetQa',4,'42','SourceQa')]);
+  assert.equal(ui.gestures.filter(action=>/save/i.test(action)).length,0);
+});
+
+for (const [linkRemoves,auto] of [['ExtraQa',true],['SourceQa',false]])
+test(`VAR-19 refuses to link when ${linkRemoves} disappears with autosync ${auto?'on':'off'}`, async () => {
+  const original = [row('SourceQa',4,'1','SourceQa'),row('ExtraQa',4,'10'),row('TargetQa',4,'42')];
+  const ui = variablePage({rows:original,sources:[{name:'SourceQa',type:4}],auto,linkRemoves});
+  const result = await runBrowser({kind:'mapping',port:0,change:'link',name:'TargetQa',source:'SourceQa'},ui.page);
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.message,'The output inventory changed beyond its links');
+  assert.deepEqual(ui.rows,original);
+  assert.equal(ui.gestures.filter(action=>/done|save/i.test(action)).length,0);
 });
 
 test('VAR-19 reports when Studio restores a cleared link on reopen', async () => {

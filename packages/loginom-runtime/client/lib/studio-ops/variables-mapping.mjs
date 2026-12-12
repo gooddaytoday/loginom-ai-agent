@@ -305,23 +305,42 @@ async function runVariablesMapping(page,task,inspect) {
       const {source,value,...definition} = identity(row);
       return definition;
     };
-    if (change==='clear_links' || change==='link') {
-      require(same(snapshot.rows.map(comparable),before.rows.map(comparable)),
-        'The output inventory changed beyond its links');
-      if (change==='link') {
-        require(current.source===source,'The requested mapping link was not verified');
-        require(snapshot.autosync===before.autosync,'The automatic synchronization setting changed');
+    const inventoryChanged = 'The output inventory changed beyond its links';
+    if (change==='link') {
+      const remaining = new Map(snapshot.rows.map(row=>[row.name.toUpperCase(),row]));
+      for (const previous of before.rows) {
+        const key = previous.name.toUpperCase();
+        const row = remaining.get(key);
+        if (!row) {
+          // Studio removes the same-name passthrough when its source is reassigned with autosync on.
+          require(before.autosync===true && previous!==old && previous.source===source
+            && key===source.toUpperCase(),inventoryChanged);
+          continue;
+        }
+        remaining.delete(key);
+        require(same(comparable(row),comparable(previous)),inventoryChanged);
+        if (previous===old) {
+          require(row.source===source,'The requested mapping link was not verified');
+          continue;
+        }
+        const expected = previous.source===source?null:previous.source;
+        require(row.source===expected,inventoryChanged);
+        if (!previous.source && !row.source)
+          require(same(row.value,previous.value),inventoryChanged);
       }
+      require(remaining.size===0,inventoryChanged);
+      require(before.autosync!==false || snapshot.autosync===false,'The automatic synchronization setting changed');
+      return;
+    }
+    if (change==='clear_links') {
+      require(same(snapshot.rows.map(comparable),before.rows.map(comparable)),
+        inventoryChanged);
       for (const [index,row] of snapshot.rows.entries()) {
         const previous = before.rows[index];
-        if (change==='link' && previous!==old) {
-          const expected = previous.source===source?null:previous.source;
-          require(row.source===expected,'A displaced or neighboring mapping link did not match');
-        }
         if (!previous.source && !row.source)
           require(same(row.value,previous.value),'An unlinked variable value changed');
       }
-      if (change==='clear_links' && !readback)
+      if (!readback)
         require(!links(snapshot).length,'Studio did not clear the links in the wizard');
       return;
     }
