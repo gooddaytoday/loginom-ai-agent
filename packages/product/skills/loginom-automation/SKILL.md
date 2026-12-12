@@ -73,7 +73,9 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | Collaboration | [Open a Studio Share link](references/studio/collaboration.md) |
 | Scenario canvas | [Connect, unlink, clone, copy/paste, or rename existing nodes](references/studio/scenario-canvas.md) |
 | Scenario links | [Retarget a link](references/studio/scenario-links.md) |
+| Scenario placement | [Insert a node or control autolinking](references/studio/scenario-insert-autolink.md) |
 | Scenario ports | [Port labels, output counts, and execution order](references/studio/scenario-ports-order.md) |
+| Visualizers | [Open or add a Table, Statistics or Data Quality card](references/studio/visualizers.md) |
 | Package variables | [Create a variable on the package Variables page](references/studio/variables.md) |
 | Submodels | [Navigate, collapse, expand, and configure ports](references/studio/submodels.md) |
 | Submodel and port variables | [Edit local variables, control defaults, and port mappings](references/studio/variables-mapping.md) |
