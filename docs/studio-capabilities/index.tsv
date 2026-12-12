@@ -235,8 +235,8 @@ SCHED-26	scheduler	Не проверено	2	0	-	-	-	-	-	-
 SCHED-27	scheduler	В очереди	2	0	-	-	-	-	-	-
 SCHED-28	scheduler	Не проверено	2	0	-	-	-	-	-	-
 COL-01	collaboration	Подтверждённый пробел	2	0	-	-	-	-	-	-
-COL-02	collaboration	Частично	1	0	-	-	-	-	-	-
-COL-03	collaboration	Подтверждённый пробел	1	0	-	-	-	-	-	-
+COL-02	collaboration	Принято	1	0	2027	d59598fbc137e4016145376b65910fa97c8c2368	-	-	LAB-5023	-
+COL-03	collaboration	Принято	1	0	2027	d59598fbc137e4016145376b65910fa97c8c2368	-	-	LAB-5023	-
 COL-04	collaboration	Подтверждённый пробел	2	0	-	-	-	-	-	-
 COL-05	collaboration	Частично	2	0	-	-	-	-	-	-
 COL-06	collaboration	Подтверждённый пробел	2	0	-	-	-	-	-	-
