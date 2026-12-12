@@ -481,12 +481,20 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency}) 
   const emergencyClose=stage==='close'&&emergency===true;
   if ((stage==='opened'&&dialog) || (blocked&&!dialog&&!emergencyClose) || !root) return null;
   const portTree=active?.ParentNode, group=portTree?.ParentNode, nodeTree=group?.ParentNode;
-  const itemsInGroup=group?.FSubNodes?.FItems??portTree?.FCollection?.FItems;
+  const portCollection=group?.FSubNodes, portItems=portCollection?.FItems;
+  const itemsInGroup=portItems??portTree?.FCollection?.FItems;
   const index=portTree?.FIndex??(Array.isArray(itemsInGroup)?itemsInGroup.indexOf(portTree):-1);
+  // A lazy input index uses the owned tree slot, which can differ from its SVG suffix.
+  const lazyInput=opening?.port.FType===0&&portTree?.FIndex==null;
+  const indexOwned=emergencyClose || (lazyInput
+    ? group===nodeTree?.FInputPortsRootNode && portCollection?.FParentNode===group && portTree?.FCollection===portCollection
+      && Array.isArray(portItems) && portItems.length<=100 && index>=0 && portItems[index]===portTree
+      && portItems.filter(p=>p===portTree||p?.FModelNodePort===opening.data).length===1
+    : index===opening?.index);
   need(opening?.configure && active instanceof app.WizardTreeNode && model?.constructor?.name==='WizardModelComponentForm'
     && model.FView?.el?.dom===root && (model.FModelSocket||model.FModelEnginePort) && !model.FModelNode
     && nodeTree?.ParentNode===opening.workflow && nodeTree.FGuid===opening.node.FGuid && nodeTree.FModelNode===opening.node.data
-    && portTree.FModelNodePort===opening.data && (emergencyClose || index===opening.index)
+    && portTree.FModelNodePort===opening.data && indexOwned
     && (!opening.wizard||opening.wizard===model),'Opened variable editor owner differs');
   opening.wizard=model;
   if (stage==='opened') return 'wizard';

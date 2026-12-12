@@ -41,7 +41,7 @@ test('clipboard tool admission requires both isolated CLI configuration and head
 });
 
 function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false,sourceStatus=1,targetStatus=1,
-  submodels=false,portValues,workflow,packagePath=null,loadingWizard=false,svgOverlay=false}) {
+  submodels=false,portValues,workflow,packagePath=null,loadingWizard=false,svgOverlay=false,sourceInput=false}) {
   const {prefix,tab_tid,navigation_path}=workflow, tab=document.createElement('button');
   tab.className='x-tab-active';
   tab.dataset.tid=tab_tid;
@@ -150,6 +150,7 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
     return n;
   };
   const [from,to]=[node('from','source-port',sourceStatus),node('to','target-port',targetStatus)];
+  if (sourceInput) Object.assign(from.FPorts[0].FCollection[0],{FType:0,FPortIndex:1});
   const scopes=new Map([[scenario,{model:new ModelForm(),nodes:[from,to]}]]);
   if (submodels) {
     const paths=sameIds?['sub-target']:['sub-source','sub-target'];
@@ -194,6 +195,7 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
         continue;
       }
       const port=n.FPorts[0].FCollection[0];
+      const portTid=tid+';'+(port.FType===0?'Input':'Output')+'_Var-'+port.FPortIndex;
       let element,gestureTarget;
       if (svgOverlay) {
         const svgChild=(parent,tag,attributes)=>{
@@ -202,14 +204,14 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
           return el;
         };
         const svg=svgChild(graph,'svg',{width:48,height:24});
-        element=svgChild(svg,'rect',{width:48,height:24,'data-tid':tid+';Output_Var-4'});
+        element=svgChild(svg,'rect',{width:48,height:24,'data-tid':portTid});
         svgChild(svg,'rect',{width:48,height:24,fill:'gray'});
         // The centre is covered by HTML, while off-centre points hit the sibling SVG overlay.
         const centre=svgChild(svg,'foreignObject',{x:20,y:8,width:8,height:8});
         centre.appendChild(document.createElement('div')).style.height='8px';
         gestureTarget=svg;
       } else {
-        element=button(graph,tid+';Output_Var-4','Variables',()=>{});
+        element=button(graph,portTid,'Variables',()=>{});
         gestureTarget=element;
       }
       states.set(port.FCell,{shape:{node:element}});
@@ -269,8 +271,14 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
     if (loadingMask) loadingMask.className='x-mask-msg';
     const nodeTree={ParentNode:graphWorkflow,FGuid:port.parent.FGuid,FModelNode:port.parent.data};
     const group={ParentNode:nodeTree};
-    const portTree={FModelNodePort:port.data,FIndex:lazyPortIndex?null:4,ParentNode:group};
+    const portTree={FModelNodePort:port.data,FIndex:lazyPortIndex?null:port.FPortIndex,ParentNode:group};
     if (lazyPortIndex) group.FSubNodes={FItems:[{},{},{},{},portTree]};
+    if (port.FType===0) {
+      nodeTree.FInputPortsRootNode=group;
+      group.FSubNodes={FParentNode:group,FItems:[portTree]};
+      portTree.FCollection=group.FSubNodes;
+      portTree.FIndex=null;
+    }
     controller.Node.data.node=Object.assign(new WizardTreeNode(),{ParentNode:portTree});
     controller.FController=Object.assign(new WizardModelComponentForm(),{FView:{el:{dom:root}},FModelSocket:{}});
     button(root,wiz+'btnCopy','Копировать',async()=>{
@@ -501,6 +509,23 @@ test('a variable wizard with a lazy port index binds to its slot in the parent c
   assert.deepEqual(result.output.copied_names,['Added']);
   assert.equal(result.cleanup_complete,true);
   assert.equal((await f.read()).wizard,false);
+});
+
+test('Input_Var-1 with a lazy port index copies from slot zero and clears the clipboard',async t=>{
+  const f=await browserFixture(t,{sourceInput:true});
+  const before=await f.read();
+  const result=await f.run({variable_names:['Added']});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['Added']);
+  assert.equal(result.cleanup_complete,true);
+  const after=await f.read();
+  assert.deepEqual(after.values['source-port'],before.values['source-port']);
+  assert.deepEqual(after.values['target-port'],[
+    ...before.values['target-port'],before.values['source-port'].find(row=>row.Name==='Added'),
+  ]);
+  assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[]});
+  assert.equal(after.wizard||after.dialog,false);
+  assert.equal(await f.page.evaluate(()=>navigator.clipboard.readText()),'');
 });
 
 test('a sibling SVG overlay permits an off-centre hit on the same variable cell',async t=>{
