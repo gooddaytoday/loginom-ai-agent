@@ -63,6 +63,27 @@ test('Calculator mapping admits two native REST service edges to different unloc
   assert.throws(()=>inputMappingGraph(bad,node),/complete prepared graph/);
  }
 });
+test('downstream mapping admits SQLite connection links to unlocked imports.database nodes and refuses mismatched pairs',()=>{
+ const graph={complete:true,document_id:'d',workflow_ref:{workflow_id:'w'},foreign_links:['db-edge'],
+  rest_connection_links:[{tid:'db-edge',source:'db-conn',target:'db-imp',output:'connection:0',input:'connection:0'}],
+  links:[{source:'db-imp',output:0,target:'n',input:0}],
+  nodes:[['n','transform.filter_data'],['db-imp','imports.database'],['db-conn','bg-vendor-icon-sqliteunidacdbconnection']]
+   .map(([id,type])=>({ref:{...node,node_id:id},type,label:'Same',inputs:[0],outputs:[0],locked:false}))};
+ const before=inputMappingGraph(graph,node);
+ assert.equal(before.rest_connection_links[0].source,'db-conn');
+ const vendorIcon=structuredClone(graph);vendorIcon.nodes[1].type='bg-vendor-icon-dbimport';
+ assert.equal(inputMappingGraph(vendorIcon,node).rest_connection_links[0].target,'db-imp');
+ for(const change of [
+  g=>g.nodes[1].type='integration.rest_request',
+  g=>g.nodes[2].type='bg-vendor-icon-restclientconnection',
+  g=>g.nodes[1].locked=true,
+  g=>g.nodes[2].locked=true,
+  g=>g.rest_connection_links[0].target='n',
+ ]){
+  const bad=structuredClone(graph);change(bad);
+  assert.throws(()=>inputMappingGraph(bad,node),/complete prepared graph/);
+ }
+});
 test('reconciliation accepts the phase only after durable proof, retaining original ID and no execution',async()=>{
  const op=operation();op.nodeApplyDrivers={recoverInputMapping:async()=>({verified:true,cleanup_complete:true,finish:{settings_applied:true,execution_started:false},recovery:{verified:true}})};
  const events=[];await reconcileInputMappingPhase({operation:op,now:()=>1,record:async e=>{events.push(e);return structuredClone(e);}});

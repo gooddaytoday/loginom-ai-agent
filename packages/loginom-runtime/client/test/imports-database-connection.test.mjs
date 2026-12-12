@@ -296,3 +296,27 @@ for(const [fault,message,opens] of [
  assert.equal(calls.includes('open deletion'),opens);
  assert.ok(!calls.includes('confirm deletion'));
 });
+
+test('database connection waits for ExtJS ancestor animation to finish before clicking',async()=>{
+ const root={},panel={id:'db-panel-anim'},calls=[];
+ let animRemaining=2;
+ const el={getBoundingClientRect:()=>({x:100,y:200,left:100,top:200,right:260,bottom:220,width:160,height:20}),parentElement:panel,
+  closest:s=>s==='[data-tid]'?el:null,getAttribute:()=>moduleTid,contains:n=>n===el};
+ panel.parentElement=root;
+ panel.getBoundingClientRect=()=>({x:0,y:100,left:0,top:100,right:320,bottom:700,width:320,height:600});
+ const saved={document:globalThis.document,innerWidth:globalThis.innerWidth,innerHeight:globalThis.innerHeight,getComputedStyle:globalThis.getComputedStyle,Ext:globalThis.Ext};
+ Object.assign(globalThis,{document:{documentElement:root,elementFromPoint:(x,y)=>x>=100&&x<260&&y>=200&&y<220?el:null},innerWidth:1280,innerHeight:800,
+  getComputedStyle:()=>({overflowX:'hidden',overflowY:'auto'}),
+  Ext:{getCmp:id=>id==='db-panel-anim'?{getActiveAnimation:()=>animRemaining>0?Boolean(animRemaining--):null}:null}});
+ const locator=sel=>({count:async()=>sel.includes('x-mask')?0:1,evaluate:async fn=>fn(el),evaluateAll:async()=>[],isVisible:async()=>false,locator});
+ const page={evaluateHandle:async()=>({dispose(){}}),evaluate:async()=>true,locator,waitForTimeout:ms=>new Promise(r=>setTimeout(r,Math.min(ms,5))),
+  mouse:{click:async(x,y)=>{calls.push({x,y});throw Error('stop after first click');}}};
+ try{
+  const result=await databaseConnectionCapability(page,{deadline:Date.now()+300,document_id,workflow_ref:flow,connection},async()=>graph);
+  assert.equal(animRemaining,0);
+  assert.equal(calls.length,1,JSON.stringify(result));
+  assert.match(result.error,/stop after first click/);
+ }finally{
+  for(const [key,value]of Object.entries(saved))if(value===undefined)delete globalThis[key];else globalThis[key]=value;
+ }
+});

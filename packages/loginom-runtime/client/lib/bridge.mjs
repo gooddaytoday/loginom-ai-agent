@@ -298,9 +298,9 @@ export async function createBridge(config, session, { browserTransport: managedB
         ...(userProfile && config.storageDirectories && reauthenticateReload ? {
           reopenNodePackage: input => reopenNodePackage({...input,saveWorkspace:()=>session.save(catalog)}),
         } : {}),
-        targetOrigin: config.loginomUrl ? new URL(config.loginomUrl).origin : undefined, execute: async (code, { onPendingReconnect, ...options } = {}) => {
+        targetOrigin: config.loginomUrl ? new URL(config.loginomUrl).origin : undefined, execute: async (code, { onPendingReconnect, bootstrapReadOnly = false, ...options } = {}) => {
         const response = await browser.callTool({ name: 'browser_run_code_unsafe', arguments: {
-          code: config.storageDirectories ? withStorageIdentity(code, session.metadata.storageBinding, options.storageSession, onPendingReconnect) : code,
+          code: config.storageDirectories && !(bootstrapReadOnly && !session.metadata.storageBinding) ? withStorageIdentity(code, session.metadata.storageBinding, options.storageSession, onPendingReconnect) : code,
         } }, undefined, options);
         try{return parseCapabilityResult(response,{redactor});}
         catch(error){

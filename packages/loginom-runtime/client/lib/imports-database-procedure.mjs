@@ -49,6 +49,12 @@ export async function configureDatabaseImportBrowser(page,t,readContext){
   await wait('database import page',async()=>await find(wiz+'btnConnect').count()===1&&await find(wiz+'edtConnection').isVisible());
   let s=await state();
   need(t.database_path===null?!!s.connection:s.connection===t.database_path,'linked connection differs: wizard shows '+JSON.stringify(s.connection)+', requested '+JSON.stringify(t.database_path));
+  // Saved table-mode imports reopen disconnected after a cold package open,
+  // leaving DataSetOutputSocketWizard empty until the connection is activated.
+  if(!t.mode&&t.expected_mode==='table'&&!s.sql_mode&&s.table&&!s.connected){
+   await click(find(wiz+'btnConnect'));
+   s=await wait('connection activation',async()=>{const v=await state();return v.connected?v:null;});
+  }
   if(t.mode){
    if(!s.connected){await click(find(wiz+'btnConnect'));s=await wait('connection activation',async()=>{const v=await state();return v.connected?v:null;});}
    if(s.sql_mode!==(t.mode==='sql')){await click(find(wiz+(t.mode==='sql'?'rbSQL':'rbTable')+';DisplayEl'));s=await wait('import mode',async()=>{const v=await state();return v.sql_mode===(t.mode==='sql')?v:null;});}

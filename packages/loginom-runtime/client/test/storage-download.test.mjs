@@ -1135,3 +1135,14 @@ test('an Excel destination lookup refuses when its Files click receipt cannot be
  assert.equal(clicks(),before);
  assert.deepEqual(steps,[]);
 });
+
+test('server download preserves LOGINOM_FILE_CHANGED code when inspect throws with detail suffix',async t=>{
+ const f=await fixture(t);
+ const registry=createServerDownloadRegistry({directory:join(f.root,'stale-inspect'),
+  inspect:async()=>{throw Error('LOGINOM_FILE_CHANGED: native storage size/mtime or path changed; observe the file again');},
+  download:async()=>assert.fail('must not download after stale inspect')});
+ registry.start(f.request);const result=await settled(registry);
+ assert.equal(result.status,'FAILED',JSON.stringify(result));
+ assert.equal(result.error.code,'LOGINOM_FILE_CHANGED');
+ assert.equal(result.cleanup_complete,true);
+});
