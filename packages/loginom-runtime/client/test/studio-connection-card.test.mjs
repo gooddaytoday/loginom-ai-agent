@@ -55,9 +55,12 @@ const secret='fixture confidential data';
 function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false,failedConnect=false,
   wrongSource=false,loseReply=false,neighbor=false,existingLink=false,connectionsError,memoryFailure,
   foreignDeletion=false,displayHidden=false,loseApplyReply=false,onRecord,
-  collapsedPalette=false,unpaintedPalette=false,staleCheckboxPaint=false,checkboxError=false}={}) {
+  collapsedPalette=false,unpaintedPalette=false,staleCheckboxPaint=false,checkboxError=false,
+  slowWizard=false,applyFailure,idlessPaletteRow=false,delayedPaletteLayout=false,paletteRowTimeout=false}={}) {
   let clock=Date.now(), navigatorOpen=false, selected, paletteRecord, wizard, draft, groupOpen=false, paletteOpen=false, menuOpen=false;
   let errorVisible=false;
+  let maskUntil=0, commitUntil=0, labelCommitted=false;
+  const failsApply=reason=>labelCommitted && applyFailure===reason;
   const gestures=[];
   const pkg={ReadOnly:readOnly}, module={ParentNode:pkg}, connections={ParentNode:module};
   const scenario={ParentNode:module};
@@ -69,6 +72,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     if (selector.startsWith('#')) return candidates.filter(e=>e.id===selector.slice(1));
     if (selector==='[data-recordid]') return candidates.filter(e=>e.record);
     if (selector.startsWith('.x-window')) return candidates.filter(e=>e.classes.includes('x-window'));
+    if (selector.startsWith('.x-mask')) return candidates.filter(e=>selector.split(',').some(cls=>e.classes.includes(cls.slice(1))));
     const filters=[...selector.matchAll(/\[data-tid([\^*\$]?=)("(?:[^"\\]|\\.)*")\]/g)];
     if (!filters.length) return [];
     return candidates.filter(e=>filters.every(([,op,encoded])=>{
@@ -210,13 +214,17 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   });
   const group='tab1;ModelForm;pnlConnections;headercontainer;text_Root>Текущий_модуль';
   let accordionOpen=!collapsedPalette, palettePainted=!unpaintedPalette;
+  let paletteOpenedAt;
+  const layoutReady=ms=>!delayedPaletteLayout || clock>=paletteOpenedAt+ms;
   const treeElement=element(collapsedPalette?'alternate-tree':'tab1;ModelForm;pnlConnections;tree',{
     parent:modelRoot,when:()=>at(scenario)()&&accordionOpen&&paletteOpen,
   });
+  treeElement.getBoundingClientRect=()=>layoutReady(160)?{width:100,height:30}:{width:0,height:0};
   const groupRecord={
     isExpanded:()=>groupOpen, expand:()=>{groupOpen=true;}, collapse:()=>{groupOpen=false;},
   };
-  const treeRoot={isExpanded:()=>true,cascadeBy:visit=>{
+  const treeRoot={data:{get loaded(){return layoutReady(240);},get expanded(){return layoutReady(320);}},
+    get childNodes(){return layoutReady(400)?[groupRecord]:[];},isExpanded:()=>true,cascadeBy:visit=>{
     visit(treeRoot);
     visit(groupRecord);
     cards.forEach(card=>visit(card.leaf.record));
@@ -226,9 +234,9 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     findItemByChild:e=>e.parent,getRecord:e=>e.record,
     getSelectionModel:()=>({getSelection:()=>paletteRecord?[paletteRecord]:[]}),
     getStore:()=>({getRoot:()=>treeRoot}),
-    getView:()=>tree, getNode:record=>palettePainted?record.data.card.leaf:null,
+    getView:()=>tree, getNode:record=>palettePainted&&!paletteRowTimeout?record.data.card.leaf:null,
     refresh:()=>{
-      assert.ok(treeElement.isConnected && groupOpen);
+      assert.ok(treeElement.isConnected && groupOpen && layoutReady(400));
       palettePainted=true;
       gestures.push('refresh palette');
     },
@@ -241,7 +249,11 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     },
     pnlConnectionsContainer:{
       get collapsed(){return !paletteOpen;},
-      expand:()=>{paletteOpen=true;}, collapse:()=>{paletteOpen=false;},
+      expand:()=>{
+        paletteOpen=true;
+        if (paletteRowTimeout) clock+=29_800;
+        paletteOpenedAt=clock;
+      }, collapse:()=>{paletteOpen=false;},
     },
   };
   element('tab1;ModelForm;pnlConnectionsContainer;p.h;p.t',{
@@ -279,7 +291,8 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
       paletteRecord=leaf.record;
       if (button==='right') menuOpen=true;
     };
-    element(renderedGroup+'>'+id+';TreeText',{parent:leaf,when:()=>leaf.isConnected,click:leaf.click});
+    const text=element(renderedGroup+'>'+id+';TreeText',{parent:leaf,when:()=>leaf.isConnected,click:leaf.click});
+    if (idlessPaletteRow) leaf.id=text.id='';
     cards.push(record);
   }
   initial.forEach(card);
@@ -306,10 +319,12 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     const cardNode={ParentNode:connections,FConnectionNode:selected.data.Data};
     wizard={ParentNode:cardNode};
     draft={label:selected.data.Title,path:selected.data.ConnectionPath,memory:selected.memory};
+    if (slowWizard) maskUntil=clock+80;
     open(wizard,{FModelNode:selected.data.Data});
   });
 
   const wizardRoot=element('tab1;WizardModelConnectionForm',{when:()=>wizard&&at(wizard)()});
+  element(null,{when:()=>wizardRoot.isConnected && clock<maskUntil,classes:['x-mask']});
   const setting=(suffix,click)=>element('tab1;WizardModelConnectionForm;'+suffix,{
     parent:wizardRoot,when:()=>wizardRoot.isConnected,click,
   });
@@ -318,28 +333,47 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   const checkbox=element(mode.tid+';InputEl',{parent:mode,when:()=>mode.isConnected});
   const display=element(mode.tid+';DisplayEl',{parent:mode,when:()=>mode.isConnected,hidden:displayHidden,click:()=>{
     if (checkboxError) throw Error(secret);
+    assert.ok(clock>=maskUntil);
     if (memoryFailure!=='ignored') draft.memory=!draft.memory;
+    if (slowWizard) maskUntil=clock+160;
     gestures.push('toggle memory');
   }});
   display.matches=selector=>selector==='.x-form-checkbox';
   checkbox.input=true;
   checkbox.matches=selector=>selector.split(',').includes('input.x-form-checkbox');
   checkbox.click=display.click;
-  const checkboxComponent=bind(mode,{inputEl:{dom:checkbox},displayEl:{dom:display},getValue:()=>draft.memory});
+  const checkboxComponent=bind(mode,{inputEl:{dom:checkbox},displayEl:{dom:display},
+    getValue:()=>!failsApply('mode') && draft.memory});
   Object.defineProperty(checkboxComponent,'checked',{get:()=>draft.memory});
   for (const [suffix,key] of [['pedDatabasePath;ValueControl','path'],['fldLabel','label']]) {
     const parent=setting(suffix), input=element(null,{parent,when:()=>parent.isConnected});
+    let committed;
+    bind(parent,{getValue:()=>{
+      if (failsApply(key) || (clock<commitUntil && committed!==undefined)) return committed;
+      if (key==='label') labelCommitted=true;
+      return draft[key];
+    }});
     input.input=true;
-    input.fill=value=>{draft[key]=value;gestures.push('fill '+key);};
+    input.fill=value=>{
+      assert.ok(clock>=maskUntil && clock>=commitUntil);
+      committed=draft[key];
+      draft[key]=value;
+      gestures.push('fill '+key);
+    };
     input.press=()=>{
       if (key==='path' && memoryFailure==='reset-on-blur') draft.memory=false;
+      if (slowWizard) {
+        maskUntil=clock+80;
+        commitUntil=clock+240;
+      }
     };
     Object.defineProperties(input,{
       value:{get:()=>draft[key]},
-      disabled:{get:()=>key==='path' && draft.memory && memoryFailure==='path-disabled'},
+      disabled:{get:()=>key==='path' && (failsApply('editable') || (draft.memory && memoryFailure==='path-disabled'))},
     });
   }
-  setting('btnDone',()=>{
+  const applyButton=setting('btnDone',()=>{
+    assert.ok(clock>=maskUntil && clock>=commitUntil);
     selected.data.Title=draft.label;
     selected.data.ConnectionPath=draft.path;
     selected.memory=draft.memory;
@@ -347,6 +381,8 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     open(connections,listView);
     if (loseApplyReply) throw Error(secret);
   });
+  Object.defineProperty(bind(applyButton),'disabled',{get:()=>failsApply('btn_disabled')});
+  if (applyFailure==='btn_missing') Object.defineProperty(applyButton,'isConnected',{get:()=>false});
   setting('btnClose',()=>{
     const close=()=>open(connections,listView);
     if (memoryFailure) {
@@ -399,6 +435,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   };
   const runtime=createActionRuntime({
     pinned:{actions:new Map(),selectors:new Map()},
+    now:()=>clock,
     studioWorkspace:{metadata:metadata(readOnly), loginomUrl:origin+'/app/'},
     onRecord,
     execute:async code=>{
@@ -470,6 +507,31 @@ test('CONN-01 creates the card when SQLite checkbox paint lags behind its native
   assert.equal(result.output.database,'cache/tenant');
   assert.equal(f.cards[0].memory,true);
   assert.deepEqual(f.gestures,['create card','toggle memory','fill path','fill label','finish card']);
+});
+
+test('CONN-01 waits for SQLite masks and native commits even when the input already shows the new value', async()=>{
+  const f=fixture({slowWizard:true});
+  const result=await f.run({action:'create',label:'New card',mode:'memory',database:'cache/tenant'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(f.cards[0].data.Title,'New card');
+  assert.equal(f.cards[0].data.ConnectionPath,'cache/tenant');
+  assert.deepEqual(f.gestures,['create card','toggle memory','fill path','fill label','finish card']);
+});
+
+test('CONN-01 reports precise static Apply blockers and rolls back its provisional card',async()=>{
+  const label='Private fixture label', database='private_fixture_db';
+  for (const applyFailure of ['mode','editable','path','label','btn_missing','btn_disabled']) {
+    const f=fixture({applyFailure});
+    const result=await f.run({action:'create',label,mode:'memory',database});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.cleanup_complete,true);
+    assert.ok(result.error.message.endsWith(`[stage=sqlite_apply_${applyFailure}]`),result.error.message);
+    assert.ok(!JSON.stringify(result).includes(label) && !JSON.stringify(result).includes(database));
+    assert.equal(f.current(),true);
+    assert.equal(f.cards.length,0);
+    assert.ok(!f.gestures.includes('finish card'));
+  }
 });
 
 test('CONN-01 reports a static preflight stage and strips the native error', async()=>{
@@ -615,6 +677,31 @@ test('CONN-08 refuses an unprepared module and does not accept a mismatched nati
   assert.deepEqual(wrong.gestures,['add reference']);
 });
 
+test('CONN-08 uses the bound TreeText when the native row has no id',async()=>{
+  const f=fixture({initial:[{}],idlessPaletteRow:true});
+  const originalPalette=f.palette();
+  const result=await f.run({action:'add_reference',connection_id:sqliteId});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(f.nodes[0].data.SourceNode,sqliteId);
+  assert.deepEqual(f.gestures,['add reference']);
+  assert.deepEqual(f.palette(),originalPalette);
+});
+
+test('CONN-08 restores the palette after the row wait exhausts the action deadline before any graph change',async()=>{
+  const f=fixture({initial:[{}],collapsedPalette:true,paletteRowTimeout:true,neighbor:true});
+  const originalPalette=f.palette(), originalGraph=[...f.nodes];
+  const result=await f.run({action:'add_reference',connection_id:sqliteId});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.match(result.error.message,/\[stage=palette_row\]$/u);
+  assert.deepEqual(f.palette(),originalPalette);
+  assert.deepEqual(f.nodes,originalGraph);
+  assert.deepEqual(f.gestures,['refresh palette']);
+  const read=await f.run({action:'read',connection_id:sqliteId,operation_id:'read-after-palette-timeout'});
+  assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
+});
+
 for (const [provider,id,IconCls] of [['sqlite',sqliteId,sqliteIcon],['xsd',xsdId,xsdIcon]]) {
   test(`CONN-08 finds the ${provider} reference by GUID in a collapsed palette with different row selectors`,async()=>{
     const f=fixture({collapsedPalette:true,initial:[{id:restId,IconCls:restIcon},{id,IconCls}]});
@@ -633,8 +720,8 @@ for (const [provider,id,IconCls] of [['sqlite',sqliteId,sqliteIcon],['xsd',xsdId
 }
 
 for (const [provider,id,IconCls] of [['sqlite',sqliteId,sqliteIcon],['rest',restId,restIcon],['xsd',xsdId,xsdIcon]]) {
-  test(`CONN-08 refreshes a loaded unpainted palette once to add the ${provider} reference`,async()=>{
-    const f=fixture({collapsedPalette:true,unpaintedPalette:true,initial:[{id,IconCls}]});
+  test(`CONN-08 waits for a loaded unpainted palette to lay out and refreshes once to add the ${provider} reference`,async()=>{
+    const f=fixture({collapsedPalette:true,unpaintedPalette:true,delayedPaletteLayout:true,initial:[{id,IconCls}]});
     const originalPalette=f.palette();
     const result=await f.run({action:'add_reference',connection_id:id});
     assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
