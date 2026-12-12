@@ -66,7 +66,7 @@ async function fixture(t, options={}) {
   await page.evaluate(({document_id,workflowRef,build,options})=>{
     const el=id=>document.getElementById(id), root=el('canvas'), svg=el('drawing');
     const events=[], matched=new Map(), selections=[], links=[], labels=[];
-    let counts=false, showing=options.orderMode??false, currentState=null, selectedPort=null;
+    let counts=options.initialCounts??false, showing=options.orderMode??false, currentState=null, selectedPort=null;
     const record=value=>events.push(value);
     const drawPane=document.createElementNS(svg.namespaceURI,'g');
     svg.append(drawPane);
@@ -87,7 +87,7 @@ async function fixture(t, options={}) {
         const id=n.FGuid+'-'+type+'-'+kind;
         const FCell={id,visible,parent:n.FCell};
         const p={FGuid:id,FCell,FType:type,FSubType:subtype,parent:n,data:{},FDisplayName:'Ordinary port',
-          IsSource:type===1,IsTarget:type===0,FStatus:1};
+          IsSource:type===1,IsTarget:type===0,FStatus:options.inactive?0:1};
         const portTid=tid+';'+(type?'Output_':'Input_')+kind;
         const shape=addDrawing('circle',{cx:px,cy:y,r:6,'data-tid':portTid,fill:'green'},FCell);
         p.show=value=>{p.FCell.visible=value; shape.style.display=value?'':'none';};
@@ -98,10 +98,10 @@ async function fixture(t, options={}) {
         }
         n.FPorts[0].FCollection.push(p);
         if (type===1) {
-          const labelCell={visible:false};
-          const text=addDrawing('text',{x:px+10,y,'data-tid':portTid+';PortLabel;Label',visibility:'hidden'},labelCell);
-          text.textContent='24';
-          p.Label={FCell:labelCell};
+          const labelCell={visible:counts};
+          const text=addDrawing('text',{x:px+10,y,'data-tid':portTid+';PortLabel;Label',visibility:counts?'visible':'hidden'},labelCell);
+          text.textContent=options.counterText??'24';
+          if (!options.noNativeLabel) p.Label={FCell:labelCell};
           labels.push({labelCell,text});
         }
         shape.addEventListener('contextmenu',event=>{
@@ -328,7 +328,7 @@ async function fixture(t, options={}) {
 }
 
 test('SCN-30 edits each direction, verifies the native label, and enables and disables rendered counts', {skip}, async t=>{
-  const f=await fixture(t);
+  const f=await fixture(t,{noNativeLabel:true,counterText:'0'});
   for (const port of ['Input_Data-0','Output_Data-0']) {
     const result=await f.run(port,'set_port_label',label({port}));
     assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
@@ -339,10 +339,30 @@ test('SCN-30 edits each direction, verifies the native label, and enables and di
   for (const enabled of [true,false]) {
     const result=await f.run('counts-'+enabled,'set_output_counts',{enabled});
     assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(result.output.counters,enabled?['a','b','c'].map(node_id=>({
+      node_id,tid:prefix+';Graph;'+node_id+';Output_Data-0;PortLabel;Label',count:0,
+    })):[]);
     assert.equal((await f.state()).counts,enabled?3:0);
   }
+  assert.deepEqual((await f.state()).labels,['Продажи','Продажи']);
   assert.equal((await f.run('counts-noop','set_output_counts',{enabled:false})).effect_possible,false);
   assert.equal((await f.state()).events.includes('Save'),false);
+});
+
+test('SCN-30 refuses to enable counts without an active output', {skip}, async t=>{
+  const f=await fixture(t,{inactive:true});
+  const result=await f.run('no-active-output','set_output_counts',{enabled:true});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.effect_possible,false);
+  assert.deepEqual((await f.state()).events,[]);
+});
+
+test('SCN-30 does not attest a pressed toggle with only nonnumeric port text', {skip}, async t=>{
+  const f=await fixture(t,{initialCounts:true,counterText:'Продажи'});
+  const result=await f.run('missing-count','set_output_counts',{enabled:true});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.effect_possible,false);
+  assert.deepEqual((await f.state()).events,[]);
 });
 
 test('SCN-31 binds redrawn ports through native cells, restores the view and hides the unlinked ports', {skip}, async t=>{
@@ -425,13 +445,14 @@ test('lost browser transport confirmation is inspected without repeating the mut
 });
 
 for (const {interrupted,mode,fields,options,editEvents} of [
-  {mode:'add_order_link',fields:pair(),options:{hoverOverlay:true,orderMode:true},
-    editEvents:['hover output','hover input','link','remove']},
+  {mode:'add_order_link',fields:pair(),options:{hoverOverlay:true},
+    editEvents:['order','hover output','hover input','link','remove','order','await node','label','counts','counts']},
   {interrupted:'postcondition',mode:'add_order_link',fields:pair(),options:{failProof:true,orderMode:true},editEvents:['link']},
+  {interrupted:'counter readback',mode:'set_output_counts',fields:{enabled:true},options:{failProof:true},editEvents:['counts']},
   {interrupted:'viewport restore',mode:'set_port_label',fields:label(),options:{failRestore:true,initialScroll:260},
     editEvents:['await node','label']},
 ]) test(interrupted?'MCP accept_observed_state settles an interrupted '+interrupted+' and permits managed CLI shutdown'
-  :'SCN-31 creates and removes an order link under hover overlays and shuts down without saving', {skip}, async t=>{
+  :'SCN-30/31 run all modes and discard the unsaved draft on managed CLI shutdown', {skip}, async t=>{
   const f=await fixture(t,options), before=await f.state();
   const directory=await mkdtemp(join(tmpdir(),'studio-ports-order-'));
   t.after(()=>rm(directory,{recursive:true,force:true}));
@@ -461,16 +482,26 @@ for (const {interrupted,mode,fields,options,editEvents} of [
     const [agentTransport,bridgeTransport]=InMemoryTransport.createLinkedPair();
     await Promise.all([bridge.server.connect(bridgeTransport),client.connect(agentTransport)]);
     const call=async (name,args)=>JSON.parse((await client.callTool({name,arguments:args})).content[0].text);
+    const change=async (id,mode,fields)=>{
+      const result=await call(op.tool.name,request(id,mode,fields));
+      assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+      assert.equal(result.output.package_saved,false);
+      return result.output;
+    };
+    if (!interrupted) await change('show-order','set_order_ports',{enabled:true});
     const operation_id='edit';
     const first=await call(op.tool.name,request(operation_id,mode,fields));
     if (!interrupted) {
       assert.equal(first.status,'SUCCEEDED',JSON.stringify(first));
       assert.equal(first.output.package_saved,false);
       assert.deepEqual((await f.state()).links,[['order-link','a-1-Order','b-0-Order']]);
-      const removed=await call(op.tool.name,request('delete-hovered','remove_order_link',pair()));
-      assert.equal(removed.status,'SUCCEEDED',JSON.stringify(removed));
-      assert.equal(removed.output.package_saved,false);
+      await change('delete-hovered','remove_order_link',pair());
       assert.deepEqual((await f.state()).links,[]);
+      await change('hide-order','set_order_ports',{enabled:false});
+      await change('label-data','set_port_label',label());
+      const shown=await change('show-counts','set_output_counts',{enabled:true});
+      assert.deepEqual(shown.counters.map(({count})=>count),[24,24,24]);
+      await change('hide-counts','set_output_counts',{enabled:false});
     } else {
       assert.equal(first.status,'AMBIGUOUS',JSON.stringify(first));
       assert.equal(bridge.hasUnsettledWork(),true);
@@ -487,6 +518,7 @@ for (const {interrupted,mode,fields,options,editEvents} of [
         recovery_operation_id:'prove-edit',observation_id:observed.output.observation_id});
       assert.equal(settled.status,'SUCCEEDED',JSON.stringify(settled));
       assert.equal(settled.cleanup_complete,true);
+      if (mode==='set_output_counts') assert.deepEqual(settled.output.counters.map(({count})=>count),[24,24,24]);
       const recovered=await f.state();
       assert.deepEqual(recovered.viewport,before.viewport);
       assert.deepEqual(recovered.labels,applied.labels);

@@ -14,6 +14,7 @@ const modes = {
   remove_order_link:endpoints,
 };
 const shape = properties => ({type:'object', additionalProperties:false, properties, required:Object.keys(properties)});
+const counters = {type:'array',items:shape({node_id:id,tid:{type:'string'},count:{type:'integer',minimum:0}})};
 const mode = {type:'string', enum:Object.keys(modes)};
 const input = shape({operation_id:id, ...identity, mode});
 const variant = (mode,fields) => ({...identity, mode:{const:mode}, ...fields});
@@ -26,7 +27,8 @@ export const scenarioPortsOrderOp = {
     annotations:{readOnlyHint:false, destructiveHint:true, idempotentHint:true, openWorldHint:false},
   },
   action:{action_key:key, revision:'1', capability:key, timeout_ms:30_000,
-    output_schema:{oneOf:Object.entries(modes).map(([name,fields])=>shape({...variant(name,fields),package_saved:{const:false}}))}},
+    output_schema:{oneOf:Object.entries(modes).map(([name,fields])=>shape({...variant(name,fields),
+      ...(name==='set_output_counts'?{counters}:{}),package_saved:{const:false}}))}},
   enabled:({userProfile})=>userProfile,
   connectionGuard:'in-receipt',
   prepare(request,{studioWorkspace}) {
@@ -59,7 +61,8 @@ async function runPortsOrder(page,task,surface) {
   let held=false, attempted=false, cleanupRequired=false;
   const wait=async phase=>{
     for (;;) {
-      if (Date.now()>=task.deadline) throw Error('Timed out observing the original scenario');
+      if (Date.now()>=task.deadline) throw Error(mode==='set_output_counts' && phase==='verify'
+        ?'Studio did not confirm the requested count display on the canvas':'Timed out observing the original scenario');
       const value=await inspect(phase);
       if (value) return value;
       await page.waitForTimeout(60);
@@ -70,11 +73,11 @@ async function runPortsOrder(page,task,surface) {
     attempted=true;
     if (!await inspect(phase+'_commit')) throw Error('The Studio confirmation changed before the click');
   };
-  const receipt=(status,changed,error=null)=>({
+  const receipt=(status,changed,error=null,output={})=>({
     action_key:'scenario.ports.order', action_revision:'1', operation_id:task.operationId,
     phase:status==='SUCCEEDED'?'verified':changed?'verification':'preconditions',
     status, effect_possible:changed, cleanup_complete:status!=='AMBIGUOUS', error, trace:[],
-    output:status==='SUCCEEDED'?{...task.parameters,package_saved:false}:{},
+    output:status==='SUCCEEDED'?{...task.parameters,...output,package_saved:false}:{},
   });
   let failure;
   try {
@@ -130,7 +133,7 @@ async function runPortsOrder(page,task,surface) {
   if (!failure || attempted) {
     try {
       const proof=await wait('verify');
-      return receipt('SUCCEEDED',proof.changed);
+      return receipt('SUCCEEDED',proof.changed,null,proof.output);
     } catch (error) {
       failure??=error;
     }
@@ -298,8 +301,9 @@ async function portsOrderSurface({task,phase,point}) {
     link.FSourcePort?.FCell?.id,link.FTargetPort?.FCell?.id];
   const sameLink=(a,b)=>a.every((field,i)=>field===b[i]);
   const orderLink=(link,from,to)=>link.FSourcePort===from && link.FTargetPort===to;
-  const toggleName=p.mode==='set_output_counts'?'btnSocketItemCountToggle':'btnExecutionOrder';
-  const toggle=p.mode==='set_output_counts' || p.mode==='set_order_ports';
+  const countsMode=p.mode==='set_output_counts';
+  const toggleName=countsMode?'btnSocketItemCountToggle':'btnExecutionOrder';
+  const toggle=countsMode || p.mode==='set_order_ports';
   const graphSame=(before,current)=>before.length===current.length && before.every((row,i)=>sameLink(row,current[i]));
   const occupied=(from,to)=>from.FCell.edges?.length || to.FCell.edges?.length
     || links.some(link=>link.FSourcePort===from || link.FTargetPort===to);
@@ -309,19 +313,29 @@ async function portsOrderSurface({task,phase,point}) {
       || new Set(state.map(row=>row[0])).size!==state.length) return null;
     return state.sort((a,b)=>a[0].localeCompare(b[0]));
   };
-  const counterState=()=>{
-    if ((bg.UserStorage.getItem('ShowItemCount')==='true')!==p.enabled) return false;
-    return nodes.flatMap(ports).filter(port=>port.FType===1 && [1,3].includes(port.FSubType) && port.Label)
-      .every(port=>{
-        const count=port.Label.FCell, shown=count?.visible===true;
-        if (!p.enabled) return !shown;
-        if (port.FStatus!==1 || port.FCell.visible!==true) return true;
-        const text=view.getState(count)?.text?.node, tid=text?.getAttribute('data-tid');
-        return shown && (!tid || tid.endsWith(';PortLabel;Label'));
-      });
+  const activeCountPorts=()=>nodes.flatMap(ports).filter(port=>port.FType===1
+    && [1,3].includes(port.FSubType) && port.FStatus===1 && port.FCell?.visible===true);
+  const toggleProof=()=>{
+    if (toolbar(toggleName).pressed!==p.enabled) return null;
+    if (!countsMode) return diagram.IsShowingOrderPorts?.()===p.enabled?{}:null;
+    if ((bg.UserStorage.getItem('ShowItemCount')==='true')!==p.enabled) return null;
+    const labels=[...root.querySelectorAll('[data-tid$=";PortLabel;Label"]')].filter(visible);
+    if (!p.enabled) return labels.length===0?{counters:[]}:null;
+    const counters=[];
+    for (const port of activeCountPorts()) {
+      const owner=drawing(port.FCell);
+      const portTid=owner?.getAttribute('data-tid');
+      if (!portTid || !root.contains(owner)) return null;
+      const tid=portTid+';PortLabel;Label';
+      const matches=labels.filter(label=>label.getAttribute('data-tid')===tid);
+      const text=matches[0]?.textContent.trim();
+      if (matches.length!==1 || !/^(?:[0-9]+|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+)$/.test(text)) return null;
+      const count=Number(text.replace(/\s/g,''));
+      if (!Number.isSafeInteger(count)) return null;
+      counters.push({node_id:port.parent.FGuid,tid,count});
+    }
+    return counters.length?{counters}:null;
   };
-  const toggleVerified=()=>toolbar(toggleName).pressed===p.enabled && (p.mode==='set_output_counts'
-    ?counterState():diagram.IsShowingOrderPorts?.()===p.enabled);
 
   if (phase==='prepare') {
     if (original) fail('The operation ID has already been attempted');
@@ -329,8 +343,11 @@ async function portsOrderSurface({task,phase,point}) {
     if (!before || links.length>400) fail('The native link inventory is unavailable');
     const state={graph,view,receipt,model,signature:JSON.stringify(p),before,committed:false,noop:false};
     if (toggle) {
-      state.noop=toggleVerified();
-      if (!state.noop && toolbar(toggleName).pressed===p.enabled) fail('The requested toggle is still settling');
+      if (countsMode && p.enabled && !activeCountPorts().length)
+        fail('Execute a node with a visible table or variable output before enabling counts');
+      state.noop=!!toggleProof();
+      if (!state.noop && toolbar(toggleName).pressed===p.enabled)
+        fail(countsMode?'The requested count display is not verified on the canvas':'The requested toggle is still settling');
     } else if (p.mode==='set_port_label') {
       const owner=node(p.node_id), type=p.port.startsWith('Output_')?1:0;
       await Promise.resolve(owner.GetNodeName?.());
@@ -393,7 +410,8 @@ async function portsOrderSurface({task,phase,point}) {
   if (phase==='verify') {
     if ((!task.verifyOnly && !sameView()) || (!original.committed && !original.noop)) return null;
     let ignored=null, expected=original.before;
-    if (toggle && !toggleVerified()) return null;
+    const output=toggle?toggleProof():{};
+    if (!output) return null;
     if (p.mode==='set_port_label' && from.FDisplayName!==p.label) return null;
     if (p.mode==='add_order_link') {
       const matching=links.filter(link=>orderLink(link,from,to));
@@ -412,7 +430,7 @@ async function portsOrderSurface({task,phase,point}) {
     if (!current) return null;
     if (!graphSame(expected,current)) fail('The diagram changed beyond the requested edit');
     if (task.verifyOnly) restoreViewport();
-    return {changed:original.committed};
+    return {changed:original.committed,output};
   }
 
   const before=snapshot();
