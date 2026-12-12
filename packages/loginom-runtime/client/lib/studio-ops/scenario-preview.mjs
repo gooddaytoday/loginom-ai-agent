@@ -46,7 +46,7 @@ export const scenarioPreviewOp={
       build:state.target.loginom_build,ref,origin,pathname};
     return {parameters,checkpoint,browserTask:{...checkpoint,parameters,sampleRows:sample_rows}};
   },
-  browserCode:task=>`(()=>{
+  browserCode:task=>`(async()=>{
     const USER_PREVIEW_WIRE_BUDGET=${USER_PREVIEW_WIRE_BUDGET};
     // The MCP VM has no structuredClone. Preview trees contain JSON data.
     const structuredClone=value=>JSON.parse(JSON.stringify(value));
@@ -58,9 +58,14 @@ export const scenarioPreviewOp={
       try{return await (${inspectPreview.toString()})(input,need);}
       catch(cause){if(!failure||cause!==failure)throw cause;return {failure};}
     };
-    return (${previewScenarioPort.toString()})(page,${JSON.stringify(task)},inspect,
-      ${budgetUserPreview.toString()},USER_PREVIEW_WIRE_BUDGET,${JSON.stringify(cacheNote)},${JSON.stringify(actionKey)},
-      ${JSON.stringify({decode:decodePortCell.toString(),variables:readVariableRecords.toString(),variableCells:readNativeVariableCells.toString(),tree:readTreePortSource.toString(),variant:variantCapability})});
+    const binding=await page.evaluateHandle(()=>({}));
+    try{
+      return await (${previewScenarioPort.toString()})(page,${JSON.stringify(task)},inspect,binding,
+        ${budgetUserPreview.toString()},USER_PREVIEW_WIRE_BUDGET,${JSON.stringify(cacheNote)},${JSON.stringify(actionKey)},
+        ${JSON.stringify({decode:decodePortCell.toString(),variables:readVariableRecords.toString(),variableCells:readNativeVariableCells.toString(),tree:readTreePortSource.toString(),variant:variantCapability})});
+    }finally{
+      await binding.dispose().catch(()=>{});
+    }
   })()`,
   validateReceipt(operation,outcome) {
     if(outcome.status==='SUCCEEDED'&&(
@@ -75,13 +80,13 @@ export const scenarioPreviewOp={
   inspectInstruction:'Inspect the original operation and Quick Preview before another action.',
 };
 
-async function previewScenarioPort(page,task,inspect,budget,wireBudget,cacheNote,actionKey,readers) {
+async function previewScenarioPort(page,task,inspect,binding,budget,wireBudget,cacheNote,actionKey,readers) {
   const {pin,...ids}=task.parameters;
-  let menuAttempted=false,openAttempted=false,clean=true,result,error,portGuid,stage,failure,pending;
+  let menuAttempted=false,openAttempted=false,clean=true,result,error,stage,failure,pending;
   const fail=(code,reason)=>{failure={code,reason};throw failure;};
   const phase=async mode=>{
     stage=mode;
-    const value=await page.evaluate(inspect,{task,mode,readers,portGuid,wireBudget});
+    const value=await page.evaluate(inspect,{task,mode,readers,binding,wireBudget});
     if(value?.failure)fail(value.failure.code,value.failure.reason);
     pending=value?.pending;
     return pending?null:value;
@@ -101,10 +106,9 @@ async function previewScenarioPort(page,task,inspect,budget,wireBudget,cacheNote
     effect_possible:!clean||status==='SUCCEEDED'&&pin,cleanup_complete:clean,trace:[]});
   try{
     const until=task.deadline-4000;
-    const point=await phase('ready');
-    portGuid=point.portGuid;
+    const point=await wait('ready',until);
     await page.mouse.move(point.x,point.y);
-    const target=await phase('port');
+    const target=await wait('port',until);
     menuAttempted=true;
     await page.mouse.click(target.x,target.y,{button:'right'});
     await wait('menu',until);
@@ -188,7 +192,7 @@ async function previewScenarioPort(page,task,inspect,budget,wireBudget,cacheNote
   return error?receipt('NOT_APPLIED',{},error):result;
 }
 
-async function inspectPreview({task,mode,readers,portGuid,wireBudget},need) {
+async function inspectPreview({task,mode,readers,binding,wireBudget},need) {
   const {node_id,port_kind,port_index,view}=task.parameters;
   const {prefix}=task.ref;
   const app=globalThis.bg?.app, prep=globalThis.__loginomDockPreparationV1;
@@ -235,47 +239,66 @@ async function inspectPreview({task,mode,readers,portGuid,wireBudget},need) {
   need(!['bg-vendor-icon-exporttextfile','bg-vendor-icon-exportexcelfile','bg-vendor-icon-exportnative'].includes(node.FIconCls),
     'export_node','SCENARIO_EXPORT_PREVIEW_FORBIDDEN');
   const drawing=cell=>graph.view.getState(cell)?.shape?.node;
-  const body=drawing(node.FCell),tid=body?.getAttribute('data-tid');
-  need(body&&graph.container.contains(body)&&(!tid||tid.includes(';Graph;'))&&Array.isArray(node.FPorts)
+  const nodeCell=node.FCell;
+  const body=drawing(nodeCell),tid=body?.getAttribute('data-tid');
+  const portGuid=binding.guid;
+  const resolving=mode==='ready';
+  need(!portGuid||binding.graph===graph&&binding.node===node&&binding.nodeCell===nodeCell&&binding.nodeData===node.data
+    &&binding.port.FCell===binding.portCell&&binding.port.data===binding.portData&&binding.port.FGuid===portGuid,
+    'port_identity_mismatch');
+  need(Array.isArray(node.FPorts)
     &&node.FPorts.length<=16&&node.FPorts.every(p=>Array.isArray(p.FCollection)&&p.FCollection.length<=100),'port_inventory');
+  if(resolving){
+    need((!body?.isConnected||graph.container.contains(body))&&(!tid||tid.startsWith(prefix+';Graph;')),'port_inventory');
+    if(!body||!graph.container.contains(body))return {pending:'port_drawing_missing'};
+  }
   const portSuffix=';Output_'+{table:'Data',variables:'Var',tree:'DataTree'}[port_kind]+'-'+port_index;
   const portTID=tid?tid+portSuffix:null;
   const ports=node.FPorts.flatMap(p=>p.FCollection);
   // Studio can remove the port's data-tid on selection or hover without changing its cell.
-  const marked=portGuid||!portTID?[]:exact(portTID).filter(el=>graph.container.contains(el));
+  const marked=resolving&&portTID?exact(portTID).filter(el=>graph.container.contains(el)):[];
   need(marked.length<=1,'port_tid_ambiguous');
-  const untagged=shape=>visible(shape)&&graph.container.contains(shape)&&!shape.getAttribute('data-tid');
+  const graphCellAt=(x,y)=>{
+    const box=graph.container.getBoundingClientRect();
+    return graph.getCellAt(x-box.x+(graph.container.scrollLeft??0),y-box.y+(graph.container.scrollTop??0));
+  };
+  const marker=marked[0];
   const ownedOutput=p=>p.parent===node&&p.FCell?.parent===node.FCell&&p.FType===1;
   const matchesKind=p=>port_kind==='tree'?Number.isInteger(p.FSubType):p.FSubType===(port_kind==='table'?1:3);
-  let matches=ports.filter(p=>{
-    if(portGuid)return p.FGuid===portGuid;
-    const shape=drawing(p.FCell);
-    if(marked.length)return shape===marked[0];
-    return portTID&&untagged(shape)&&model.FDiagram.TestIdentifier?.GetId?.(p.FCell)===portTID;
-  });
-  if(!portGuid&&!marked.length&&!matches.length){
-    const outputs=ports.filter(p=>ownedOutput(p)&&matchesKind(p)&&(port_kind!=='tree'||![1,3,10].includes(p.FSubType)));
-    // Count all same-kind outputs so hidden or tagged siblings do not shift the ordinal.
-    matches=outputs.some(p=>p.FPortIndex!==undefined)
-      ?outputs.filter(p=>p.FPortIndex===port_index)
-      :outputs.slice(port_index,port_index+1);
-    if(matches.length===1){
-      const shape=drawing(matches[0].FCell),shapeTid=shape?.getAttribute('data-tid');
-      if(!visible(shape)||!graph.container.contains(shape)||(shapeTid!==null&&!shapeTid.endsWith(portSuffix)))matches=[];
+  let matches=ports.filter(p=>resolving?marker&&drawing(p.FCell)===marker:p.FGuid===portGuid);
+  if(resolving&&!matches.length){
+    matches=ports.filter(p=>portTID&&!drawing(p.FCell)?.getAttribute('data-tid')
+      &&model.FDiagram.TestIdentifier?.GetId?.(p.FCell)===portTID);
+    if(!matches.length){
+      const outputs=ports.filter(p=>ownedOutput(p)&&matchesKind(p)&&(port_kind!=='tree'||![1,3,10].includes(p.FSubType)));
+      // Count all same-kind outputs so hidden or tagged siblings do not shift the ordinal.
+      matches=outputs.some(p=>p.FPortIndex!==undefined)
+        ?outputs.filter(p=>p.FPortIndex===port_index)
+        :outputs.slice(port_index,port_index+1);
+      if(matches.length===1){
+        const shapeTid=drawing(matches[0].FCell)?.getAttribute('data-tid');
+        if(shapeTid&&(portTID?shapeTid!==portTID:!shapeTid.endsWith(portSuffix)))matches=[];
+      }
+    }
+    if(marker&&matches.length===1){
+      // An old SVG tag must agree with the independently resolved native cell.
+      const {x,y,width,height}=marker.getBoundingClientRect();
+      if(width<=0||height<=0||graphCellAt(x+width/2,y+height/2)!==matches[0].FCell)matches=[];
     }
   }
-  need(matches.length===1,matches.length?'port_tid_ambiguous':portGuid?'port_guid_missing':'port_tid_missing');
+  need(matches.length===1,matches.length?'port_tid_ambiguous':resolving?'port_tid_missing':'port_guid_missing');
   const [port]=matches;
+  const portCell=port.FCell;
   need(port.data&&port.FGuid&&ownedOutput(port)&&matchesKind(port)
+    &&(!portGuid||binding.port===port)
     &&(port.FPortIndex===undefined||port.FPortIndex===port_index),'port_identity_mismatch');
-  const drawn=drawing(port.FCell);
-  need(drawn&&graph.container.contains(drawn),'port_drawing_missing');
+  if(!portGuid)Object.assign(binding,{graph,node,nodeCell,nodeData:node.data,port,portCell,portData:port.data,guid:port.FGuid});
   const ownsPreview=()=>model.FPreviewManager===manager&&manager?.FPreviewForm===form
     &&form?.FCurrentPreviewNode===node&&form.FCurrentPreviewPort===port;
   const ownsWindow=()=>visible(window)&&window===nativeWindow&&ownsPreview();
-  const point=(element,hitReason,acceptHit=hit=>element.contains(hit))=>{
+  const point=(element,hitReason,acceptHit=hit=>element.contains(hit),bounds)=>{
     need(visible(element)&&!element.matches(':disabled,[aria-disabled="true"],.x-btn-disabled,.x-menu-item-disabled'),'target_unavailable');
-    const {x,y,width,height}=element.getBoundingClientRect(),px=x+width/2,py=y+height/2;
+    const {x,y,width,height}=bounds??element.getBoundingClientRect(),px=x+width/2,py=y+height/2;
     need(px>=0&&py>=0&&px<innerWidth&&py<innerHeight&&acceptHit(document.elementFromPoint(px,py)),hitReason);
     return {x:px,y:py};
   };
@@ -295,16 +318,21 @@ async function inspectPreview({task,mode,readers,portGuid,wireBudget},need) {
       (await bg.selectAsync(nodeData,n=>[n,n.Status]))(n=>{nodeStatus=n.Status;});
       (await bg.selectAsync(portData,p=>[p,bg.select(p.Socket,s=>[s,s.Status])]))(p=>{socketStatus=p.Socket?.Status;});
       need(node.data===nodeData&&port.data===portData&&!node.FRunning&&nodeStatus===4&&socketStatus===3,'output_inactive','SCENARIO_PORT_INACTIVE');
+      need(node.FCell===nodeCell&&port.FCell===portCell&&ownedOutput(port),'port_identity_mismatch');
     }
     if(confirming){
       need(ownsWindow(),'preview_owner_mismatch');
       return true;
     }
+    const drawn=drawing(portCell);
+    need(!drawn?.isConnected||graph.container.contains(drawn),'port_identity_mismatch');
+    if(!visible(drawn)||!graph.container.contains(drawn))return {pending:'port_drawing_missing'};
+    const bounds=drawn.getBoundingClientRect();
+    if(!(bounds.width>0&&bounds.height>0))return {pending:'port_drawing_missing'};
     const p=point(drawn,'svg_hit_test',hit=>drawn.contains(hit)||drawn.ownerSVGElement
-      &&hit?.ownerSVGElement===drawn.ownerSVGElement&&graph.container.contains(hit));
-    const box=graph.container.getBoundingClientRect();
-    need(graph.getCellAt(p.x-box.x+(graph.container.scrollLeft??0),p.y-box.y+(graph.container.scrollTop??0))===port.FCell,'graph_cell_mismatch');
-    return {...p,portGuid:port.FGuid};
+      &&hit?.ownerSVGElement===drawn.ownerSVGElement&&graph.container.contains(hit),bounds);
+    need(graphCellAt(p.x,p.y)===portCell,'graph_cell_mismatch');
+    return p;
   }
   if(mode==='owned_menu')return !!ownedMenu(port);
   if(mode==='menu'||mode==='open'){

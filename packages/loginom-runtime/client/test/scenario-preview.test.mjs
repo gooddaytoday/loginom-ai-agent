@@ -135,7 +135,9 @@ function fixture({kind='table',values=[17],dataType=typeof values[0]==='string'?
   const BrowserMap=vm.runInContext('Map',context);
   context.__loginomDockPreparationV1={document,id:'document',receipts:new BrowserMap([['prep',receipt]])};
   let elapsed=0;
-  const page={evaluate:(fn,input)=>vm.runInContext('('+fn.toString()+')',context)(input),
+  const evaluate=(fn,input)=>vm.runInContext('('+fn.toString()+')',context)(input);
+  const page={evaluate:(fn,input)=>evaluate(fn,input?.binding?{...input,binding:input.binding.value}:input),
+    evaluateHandle:async fn=>({value:evaluate(fn),dispose:async()=>{}}),
     mouse:{move:async()=>{
       if(cold)model.FPreviewManager=manager;
       effects.push('hover');
@@ -173,7 +175,13 @@ function fixture({kind='table',values=[17],dataType=typeof values[0]==='string'?
   const workspace={loginomUrl:'https://example.test/',metadata:{workspaceReady:true,sessionId:'session',workflowRef:ref,
     workspacePreparation:{operation_id:'prep',state:{status:'READY',document_id:'document',workflow_ref:ref,
       loginom_account:'analyst',target:{loginom_build:'7.4.2'}}}}};
-  return {effects,resources,node,port,workspace,page,nativeTids};
+  const redrawPort=()=>{
+    const shape=element(null,svg);
+    shape.ownerSVGElement=svg;
+    port.FCell.el=shape;
+    hit=shape;
+  };
+  return {effects,resources,node,port,workspace,page,nativeTids,redrawPort,graph};
 }
 
 async function run(f,request=args) {
@@ -236,6 +244,81 @@ test('reads the first row after a grid preview when only the node body loses dat
   assert.equal(result.output.package_saved,false);
   assert.equal(result.output.execution_started,false);
   assert.deepEqual(f.effects,['hover','contextmenu','preview','close','hover','contextmenu','preview','select first row','form','close']);
+});
+
+test('reads the first row when the live SVG and the tagged SVG differ after closing the grid',async()=>{
+  const f=fixture({portIndex:0,values:[17,18]});
+  const request={...args,port_index:0};
+  const grid=await run(f,request);
+  assert.equal(grid.status,'SUCCEEDED',JSON.stringify(grid.error));
+
+  f.nativeTids.delete(f.port.FCell);
+  f.redrawPort();
+  const form=await run(f,{...request,operation_id:'preview-first-row',view:'first_row'});
+  assert.equal(form.status,'SUCCEEDED',JSON.stringify(form.error));
+  assert.equal(form.output.ports[0].port_guid,grid.output.ports[0].port_guid);
+  assert.deepEqual(form.output.ports[0].sample.map(([cell])=>cell.value),['17']);
+  assert.equal(form.output.execution_started,false);
+  assert.equal(form.cleanup_complete,true);
+  assert.deepEqual(f.effects,['hover','contextmenu','preview','close','hover','contextmenu','preview','select first row','form','close']);
+});
+
+test('waits for the same output to render when only its hidden old SVG remains after closing the grid',async()=>{
+  const f=fixture({portIndex:0,values:[17,18]});
+  const request={...args,port_index:0};
+  const grid=await run(f,request);
+  assert.equal(grid.status,'SUCCEEDED',JSON.stringify(grid.error));
+
+  f.port.FCell.el.checkVisibility=()=>false;
+  f.port.FCell.el=undefined;
+  let waits=0;
+  f.page.waitForTimeout=async()=>{
+    assert.deepEqual(f.effects,['hover','contextmenu','preview','close']);
+    waits++;
+    if(waits===1){
+      f.redrawPort();
+      f.port.FCell.el.getBoundingClientRect=()=>({x:1,y:1,width:0,height:0});
+    }else{
+      f.port.FCell.el.getBoundingClientRect=()=>({x:1,y:1,width:10,height:10});
+    }
+  };
+  const form=await run(f,{...request,operation_id:'preview-first-row',view:'first_row'});
+  assert.equal(form.status,'SUCCEEDED',JSON.stringify(form.error));
+  assert.equal(waits,2);
+  assert.equal(form.output.ports[0].port_guid,grid.output.ports[0].port_guid);
+  assert.deepEqual(form.output.ports[0].sample.map(([cell])=>cell.value),['17']);
+  assert.deepEqual(f.effects,['hover','contextmenu','preview','close','hover','contextmenu','preview','select first row','form','close']);
+});
+
+test('refuses a replacement native cell while waiting for the output to render',async()=>{
+  const f=fixture();
+  f.port.FCell.el.checkVisibility=()=>false;
+  f.page.waitForTimeout=async()=>{
+    assert.deepEqual(f.effects,[]);
+    f.port.FCell={...f.port.FCell};
+    f.redrawPort();
+  };
+  const form=await run(f,{...args,view:'first_row'});
+  assert.equal(form.status,'NOT_APPLIED');
+  assert.match(form.error.message,/\[ready\/port_identity_mismatch\]$/);
+  assert.deepEqual(f.effects,[]);
+});
+
+test('refuses an old tag over a different untagged output before hover',async()=>{
+  const f=fixture();
+  const [other]=f.node.FPorts[0].FCollection;
+  const stale=f.port.FCell.el;
+  f.redrawPort();
+  other.FCell.el.removeAttribute('data-tid');
+  f.nativeTids.clear();
+  delete f.port.FPortIndex;
+  delete other.FPortIndex;
+  stale.getBoundingClientRect=other.FCell.el.getBoundingClientRect=()=>({x:31,y:1,width:10,height:10});
+  f.graph.getCellAt=x=>x>20?other.FCell:f.port.FCell;
+  const form=await run(f,{...args,view:'first_row'});
+  assert.equal(form.status,'NOT_APPLIED');
+  assert.match(form.error.message,/\[ready\/port_tid_missing\]$/);
+  assert.deepEqual(f.effects,[]);
 });
 
 test('reads an active output when both the node and the port lost data-tid',async t=>{
@@ -330,6 +413,20 @@ test('refuses the context click when hover moves the hit to another graph port',
   assert.equal(result.status,'NOT_APPLIED');
   assert.equal(result.error.code,'SCENARIO_PREVIEW_UNAVAILABLE');
   assert.match(result.error.message,/\[port\/graph_cell_mismatch\]$/);
+  assert.deepEqual(f.effects,['hover']);
+});
+
+test('refuses a replacement native cell after hover even when it keeps the same port GUID',async()=>{
+  const f=fixture();
+  const hover=f.page.mouse.move;
+  f.page.mouse.move=async(...point)=>{
+    await hover(...point);
+    f.port.FCell={...f.port.FCell};
+  };
+  const result=await run(f);
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.error.code,'SCENARIO_PREVIEW_UNAVAILABLE');
+  assert.match(result.error.message,/\[port\/port_identity_mismatch\]$/);
   assert.deepEqual(f.effects,['hover']);
 });
 
