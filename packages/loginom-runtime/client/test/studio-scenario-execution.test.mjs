@@ -225,14 +225,19 @@ test('SCN-15 deactivates the selected branch while preserving its active ancesto
   assert.deepEqual(calls,[['deactivate calc']]);
 });
 
-test('SCN-35 deactivates subnodes and then the canvas using only their own scopes',async()=>{
-  const {run,addNode,calls,nativeWorkflow}=fixture();
-  const submodel=addNode('sub','modelgeneric','Подмодель',4);
+function submodelDeactivationFixture({initialSubmodelStatus=4,submodelStatus=initialSubmodelStatus,neighborStatus=4}={}){
+  const {run,runtime,addNode,calls,nativeWorkflow}=fixture();
+  const submodel=addNode('sub','modelgeneric','Подмодель',initialSubmodelStatus);
   const reference=addNode('connection-ref','modelconnectionreference','Ссылка SQLite',4);
   const child={Guid:'inside',Status:Promise.resolve(4)};
   const connection={Status:1}, parentConnection={Status:1};
   const innerFlow={Nodes:collection([child]),ServiceNodes:collection([]),
-    DeactivateAllAsync:async()=>{calls.push(['inner workflow']);child.Status=Promise.resolve(2);}};
+    DeactivateAllAsync:async()=>{
+      calls.push(['inner workflow']);
+      child.Status=Promise.resolve(2);
+      if (submodelStatus!==initialSubmodelStatus) submodel.data.Status=Promise.resolve(submodelStatus);
+      if (neighborStatus!==4) reference.data.Status=Promise.resolve(neighborStatus);
+    }};
   submodel.data.Component=Promise.resolve({Engine:Promise.resolve({Model:Promise.resolve({
     WorkFlow:innerFlow,Connections:{DeactivateAllAsync:async()=>{calls.push(['inner connections']);}},
   })})});
@@ -240,17 +245,44 @@ test('SCN-35 deactivates subnodes and then the canvas using only their own scope
     calls.push(['canvas']);
     submodel.data.Status=reference.data.Status=Promise.resolve(2);
   };
-  const nested=await run('deactivate_subnodes',{node_id:'sub'});
-  assert.equal(nested.status,'SUCCEEDED',JSON.stringify(nested));
-  assert.deepEqual(nested.output.nodes,[{node_id:'inside',status:2}]);
-  assert.equal(await submodel.data.Status,4);
-  assert.equal(await reference.data.Status,4);
-  const all=await run('deactivate_all');
-  assert.equal(all.status,'SUCCEEDED',JSON.stringify(all));
-  assert.equal(await reference.data.Status,2);
-  assert.equal(connection.Status,1);
-  assert.equal(parentConnection.Status,1);
-  assert.deepEqual(calls,[['inner connections'],['inner workflow'],['canvas']]);
+  return {run,runtime,calls,submodel,reference,connection,parentConnection};
+}
+
+test('SCN-35 deactivates subnodes and then the canvas using only their own scopes',async t=>{
+  for (const submodelStatus of [4,2]) await t.test(`submodel status 4 → ${submodelStatus}`,async()=>{
+    const {run,calls,submodel,reference,connection,parentConnection}=submodelDeactivationFixture({submodelStatus});
+    const nested=await run('deactivate_subnodes',{node_id:'sub'});
+    assert.equal(nested.status,'SUCCEEDED',JSON.stringify(nested));
+    assert.equal(nested.output.result,'completed');
+    assert.deepEqual(nested.output.nodes,[{node_id:'inside',status:2}]);
+    assert.equal(await submodel.data.Status,submodelStatus);
+    assert.equal(await reference.data.Status,4);
+    const all=await run('deactivate_all');
+    assert.equal(all.status,'SUCCEEDED',JSON.stringify(all));
+    assert.equal(await reference.data.Status,2);
+    assert.equal(connection.Status,1);
+    assert.equal(parentConnection.Status,1);
+    assert.deepEqual(calls,[['inner connections'],['inner workflow'],['canvas']]);
+  });
+});
+
+test('SCN-35 leaves unexpected outer status changes unconfirmed',async t=>{
+  const cases=[
+    ['neighbor 4 → 2 along with the submodel', {submodelStatus:2,neighborStatus:2}],
+    ['submodel 4 → 3', {submodelStatus:3}],
+    ['submodel 3 → 2', {initialSubmodelStatus:3,submodelStatus:2}],
+  ];
+  for (const [name,options] of cases) await t.test(name,async()=>{
+    const {run,runtime,calls}=submodelDeactivationFixture(options);
+    const result=await run('deactivate_subnodes',{node_id:'sub'});
+    assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+    assert.equal(result.error.code,'SCENARIO_EXECUTION_UNCONFIRMED');
+    const observed=await runtime.observe({scope:'all'});
+    const proof=await runtime.recover('deactivate_subnodes',{strategy:'accept_observed_state',
+      recoveryOperationId:'recovery',observationId:observed.output.observation_id});
+    assert.equal(proof.output.result,'observed');
+    assert.deepEqual(calls,[['inner connections'],['inner workflow']]);
+  });
 });
 
 function installProcesses(main,childNodes) {

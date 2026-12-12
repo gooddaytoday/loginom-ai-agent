@@ -556,13 +556,17 @@ async function executeScenario(task,redact,consolePageSize,consoleLineLength) {
       const {all}=await inventory(flow);
       const inner=await Promise.all(all.map(async data=>({data,id:await guid(data)})));
       const active=new Set((await readStatuses(inner)).filter(e=>e.status===4).map(e=>e.node_id));
-      const outer=JSON.stringify(await readStatuses(entries));
+      const outerBefore=new Map((await readStatuses(entries)).map(e=>[e.node_id,e.status]));
       need(typeof connections?.DeactivateAllAsync==='function' && typeof flow?.DeactivateAllAsync==='function',
         'The submodel deactivation command is unavailable');
       watch(inner,async (nodes,recovering)=>{
         if (!native?.settled || !idle(entries)) return null;
-        const outerUnchanged=JSON.stringify(await readStatuses(entries))===outer;
-        if (outerUnchanged && workflowIssued && nodes.every(e=>!active.has(e.node_id) || e.status===2))
+        const outerConfirmed=(await readStatuses(entries)).every(e=>{
+          const before=outerBefore.get(e.node_id);
+          // Studio may deactivate the selected submodel shell along with its subnodes.
+          return e.status===before || (e.node_id===node_id && before===4 && e.status===2);
+        });
+        if (outerConfirmed && workflowIssued && nodes.every(e=>!active.has(e.node_id) || e.status===2))
           return {result:'completed'};
         return recovering?{result:'observed'}:null;
       },async recovering=>{
