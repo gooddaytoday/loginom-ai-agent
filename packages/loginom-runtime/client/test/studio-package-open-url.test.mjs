@@ -41,7 +41,7 @@ test('foreign origins, unsupported schemes and malformed share paths receive no-
 
 async function browserFixture(t,{loseReply=false,nativeBackslashes=false,dirty=false,retainOnClose=false,
   loseFocusOnClose=false,transientMask=false,initialPath=null,draftDirty=false,draftNotEmpty=false,draftRunning=false,
-  draftEditedDuringOpen=false,draftHasLinks=false,packageDirectory=null,openMessage=null,rejectTargetLookup=false}={}) {
+  draftEditedDuringOpen=false,draftHasLinks=false,packageDirectory=null,openMessage=null,openToast=null,rejectTargetLookup=false}={}) {
   const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,chromiumSandbox:true,args:['--no-proxy-server']});
   t.after(()=>browser.close());
   const page=await browser.newPage({viewport:{width:1280,height:800}});
@@ -50,7 +50,7 @@ async function browserFixture(t,{loseReply=false,nativeBackslashes=false,dirty=f
   let documentNavigations=0;
   page.on('framenavigated',frame=>{if(frame===page.mainFrame())documentNavigations++;});
   await page.evaluate(({submodelGuid,reportGuid,nativeBackslashes,dirty,retainOnClose,loseFocusOnClose,transientMask,
-    initialPath,draftDirty,draftNotEmpty,draftRunning,draftEditedDuringOpen,draftHasLinks,openMessage,rejectTargetLookup})=>{
+    initialPath,draftDirty,draftNotEmpty,draftRunning,draftEditedDuringOpen,draftHasLinks,openMessage,openToast,rejectTargetLookup})=>{
     const calls=globalThis.studioCalls={opened:[],shown:[],saves:0,closeRequests:[]};
     const showMessage=({text,buttons=['ok'],hideDelay=0})=>new Promise(resolve=>{
       const box=document.createElement('div'), message=document.createElement('div');
@@ -77,6 +77,26 @@ async function browserFixture(t,{loseReply=false,nativeBackslashes=false,dirty=f
       }
       document.body.append(box);
     });
+    const showToast=({text,hideDelay=0,className='x-window x-toast',extraControl})=>{
+      const box=document.createElement('div'), message=document.createElement('div'), close=document.createElement('button');
+      box.id='native-toast';
+      box.dataset.tid='toast';
+      box.className=className;
+      message.textContent=text;
+      close.dataset.tid='toast;p.h;close';
+      close.className='x-tool';
+      close.setAttribute('aria-label','Close');
+      close.addEventListener('click',()=>{
+        (calls.messageClicks??=[]).push(close.dataset.tid);
+        if(hideDelay)setTimeout(()=>box.remove(),hideDelay);
+        else box.remove();
+      });
+      box.append(message,close);
+      if(extraControl)box.append(document.createElement(extraControl));
+      const component={$className:'Ext.window.Toast',el:{dom:box}};
+      globalThis.Ext={getCmp:id=>id===box.id?component:null};
+      document.body.append(box);
+    };
     class PackageTreeNode {}
     class WorkFlowTreeNode {}
     class ModelForm {}
@@ -152,6 +172,7 @@ async function browserFixture(t,{loseReply=false,nativeBackslashes=false,dirty=f
         const opened=packageRecords.get(pkg);
         if(loseFocusOnClose){targetTab.Controller.Node=opened;activeTab=targetTab;}
         if(openMessage && !openMessage.awaitAnswer)void showMessage(openMessage);
+        if(openToast)showToast(openToast);
         return {Node:opened,Tab:loseFocusOnClose?activeTab:null};
       },
       async ShowNode(target) {
@@ -193,7 +214,7 @@ async function browserFixture(t,{loseReply=false,nativeBackslashes=false,dirty=f
       stepSession,tab:originalElement,packageNode:draft,packageInventoryBefore:0,stepWorkflowNode:draftWorkflow,
     }]])};
   },{submodelGuid,reportGuid,nativeBackslashes,dirty,retainOnClose,loseFocusOnClose,transientMask,
-    initialPath,draftDirty,draftNotEmpty,draftRunning,draftEditedDuringOpen,draftHasLinks,openMessage,rejectTargetLookup});
+    initialPath,draftDirty,draftNotEmpty,draftRunning,draftEditedDuringOpen,draftHasLinks,openMessage,openToast,rejectTargetLookup});
   const state={status:'READY',document_id:'doc',loginom_account:'worker',target:{loginom_build:'7.4.2'},
     created_draft:!initialPath,ownership_verified:!initialPath,
     workflow_ref:{workflow_id:'old-workflow',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1'},
@@ -321,6 +342,19 @@ test('a stale nested Share URL closes its new package, restores focus and leaves
 
 const readOnlyWarning={text:'Пакет открыт только для чтения, так как он заблокирован другим пользователем.',hideDelay:50};
 
+test('a Studio 7.4.2 read-only toast is closed and the Share target opens without saving',async t=>{
+  const f=await browserFixture(t,{openToast:readOnlyWarning});
+  const result=await f.runtime.runStudioOp(op,{operation_id:'open-read-only-toast',url:loginomUrl+'#packages/./sales.lgp/Unit2/workflow'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.package_ref.read_only,true);
+  assert.equal(result.output.target_path,'Unit2/workflow');
+  assert.equal(await f.page.locator('[data-tid="toast"]').count(),0);
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+  assert.deepEqual(await f.page.evaluate(()=>studioCalls),{
+    opened:['/worker/sales.lgp'],shown:['workflow'],saves:0,closeRequests:[null],messageClicks:['toast;p.h;close'],
+  });
+});
+
 test('a read-only warning during Open is dismissed and the Share target opens',async t=>{
   const f=await browserFixture(t,{openMessage:readOnlyWarning});
   const result=await f.runtime.runStudioOp(op,{operation_id:'open-read-only',url:loginomUrl+'#packages/./sales.lgp/Unit2/workflow'});
@@ -334,16 +368,20 @@ test('a read-only warning during Open is dismissed and the Share target opens',a
   });
 });
 
-for(const [rejectTargetLookup,code] of [[false,'SHARE_TARGET_NOT_FOUND'],[true,'SHARE_OPEN_UNCONFIRMED']]){
-  test('a read-only Share open restores the draft after '+code,async t=>{
-    const f=await browserFixture(t,{openMessage:readOnlyWarning,loseFocusOnClose:true,rejectTargetLookup});
+for(const [warning,clicked,rejectTargetLookup,code] of [
+  ['openMessage','ok',false,'SHARE_TARGET_NOT_FOUND'],
+  ['openMessage','ok',true,'SHARE_OPEN_UNCONFIRMED'],
+  ['openToast','toast;p.h;close',false,'SHARE_TARGET_NOT_FOUND'],
+]){
+  test('a read-only Share open restores the draft after '+code+' with '+(warning==='openToast'?'a toast':'a message box'),async t=>{
+    const f=await browserFixture(t,{[warning]:readOnlyWarning,loseFocusOnClose:true,rejectTargetLookup});
     const path='/worker/sales.lgp';
     const result=await f.runtime.runStudioOp(op,{operation_id:'open-stale-read-only',url:loginomUrl+'#packages/./sales.lgp/Unit999/workflow'});
     assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
     assert.equal(result.error.code,code);
     assert.equal(result.cleanup_complete,true);
     assert.equal(f.runtime.hasUnsettledWork(),false);
-    assert.equal(await f.page.locator('.x-message-box').count(),0);
+    assert.equal(await f.page.locator('.x-message-box,[data-tid="toast"]').count(),0);
     assert.deepEqual(await f.page.evaluate(()=>{
       const main=bg.app.Application.FInstance.FMainForm;
       const packages=main.FMapTree.PackageNodes;
@@ -351,10 +389,28 @@ for(const [rejectTargetLookup,code] of [[false,'SHARE_TARGET_NOT_FOUND'],[true,'
       return {count:packages.Count,activeDraft:active?.ParentNode===packages.Items(0)&&packages.Items(0).PackageFileName===null};
     }),{count:1,activeDraft:true});
     assert.deepEqual(await f.page.evaluate(()=>studioCalls),{
-      opened:[path],shown:[],saves:0,closeRequests:[path],messageClicks:['ok'],
+      opened:[path],shown:[],saves:0,closeRequests:[path],messageClicks:[clicked],
     });
   });
 }
+
+for(const [label,openToast] of [
+  ['an unknown toast',{text:'Операция завершена.',className:''}],
+  ['a toast that mentions saving',{text:'Пакет открыт только для чтения. Сохраните изменения в копии.'}],
+  ['a read-only toast with an input',{...readOnlyWarning,extraControl:'input'}],
+  ['a read-only toast with another button',{...readOnlyWarning,extraControl:'button'}],
+  ['an error toast',{...readOnlyWarning,className:'x-window x-toast bg-notify-msg-color-error'}],
+])test(label+' stays open and blocks Share URL opening',async t=>{
+  const f=await browserFixture(t,{openToast});
+  const result=await f.runtime.runStudioOp(op,{operation_id:'open-blocked-toast',url:loginomUrl+'#packages/./sales.lgp/Unit2/workflow'});
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.error.code,'SHARE_UI_BLOCKED');
+  assert.equal(result.cleanup_complete,false);
+  assert.equal(await f.page.locator('[data-tid="toast"]').count(),1);
+  assert.deepEqual(await f.page.evaluate(()=>studioCalls),{
+    opened:['/worker/sales.lgp'],shown:[],saves:0,closeRequests:[],
+  });
+});
 
 test('a save dialog during Open is left for the user and reported without its message text',async t=>{
   const prompt='Сохранить изменения в пакете «данные клиента», который открыт только для чтения?';

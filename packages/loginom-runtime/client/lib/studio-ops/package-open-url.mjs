@@ -162,9 +162,9 @@ async function openShareTarget(page,task) {
       return !(component?.el?.dom===picker && component?.hidden===true
         && [...prep.receipts.values()].some(r=>r.openDialogElement===picker && r.openDialog===component));
     };
-    const blockingWindows=()=>[...document.querySelectorAll('[role="dialog"],.x-window,.bg-dialog,.x-message-box')].filter(isBlocking);
+    const blockingWindows=()=>[...document.querySelectorAll('[role="dialog"],.x-window,.bg-dialog,.x-message-box,.x-toast,[data-tid="toast"]')].filter(isBlocking);
     const uiBlocked=box=>{
-      const className=['x-message-box','x-window','bg-dialog'].find(name=>box.classList.contains(name));
+      const className=['x-message-box','x-window','bg-dialog','x-toast'].find(name=>box.classList.contains(name));
       const tid=box.getAttribute('data-tid');
       const safeTid=/^[A-Za-z][A-Za-z0-9;_.-]{0,95}$/.test(tid??'') && !/\.lgp\b/i.test(tid);
       blocker??=(className?'.'+className:'[role="dialog"]')+(safeTid?' data-tid='+tid:'');
@@ -172,20 +172,33 @@ async function openShareTarget(page,task) {
     };
     const dismissOpenWarning=box=>{
       const component=globalThis.Ext?.getCmp?.(box.id);
-      if(!box.matches('.x-message-box') || component?.$className!=='Ext.window.MessageBox' || component.el?.dom!==box)
-        return false;
-      const message=component.msg?.el?.dom??box.querySelector('.x-window-text,.x-message-box-text,.bg-error-messages')
+      if(component?.el?.dom!==box)return false;
+      const toast=box.matches('[data-tid="toast"]');
+      if(toast ? component.$className!=='Ext.window.Toast' || box.matches('.bg-notify-msg-color-error')
+        : !box.matches('.x-message-box') || component.$className!=='Ext.window.MessageBox')return false;
+      const message=toast?box:component.msg?.el?.dom??box.querySelector('.x-window-text,.x-message-box-text,.bg-error-messages')
         ??component.body?.dom;
       if(!message || !box.contains(message) || !visible(message))return false;
       const text=message.innerText.replace(/\s+/g,' ').trim();
       const readOnly=/только\s+(?:(?:для|на)\s+)?чтени[ея]|\bread[ -]?only\b/i.test(text);
       const locked=/заблокирован|занят|открыт\s+другим|\blocked\b/i.test(text);
-      if(!/пакет|\bpackage\b/i.test(text) || !readOnly && !locked || /сохран|\bsav(?:e|ing)\b/i.test(box.innerText)
-        || [...box.querySelectorAll('input,textarea,select')].some(visible))return false;
+      if(!/пакет|\bpackage\b/i.test(text) || !readOnly && !locked || /сохран|\bsav(?:e|ing)\b/i.test(box.innerText))return false;
+      const fields=[...box.querySelectorAll('input,textarea,select')];
+      const question=text.endsWith('?');
+      if(toast){
+        if(question || fields.length)return false;
+        const [close,...duplicates]=box.querySelectorAll('[data-tid="toast;p.h;close"]');
+        if(!close || duplicates.length || !visible(close)
+          || close.closest(':disabled,[aria-disabled="true"],.x-item-disabled,.x-btn-disabled,.x-tool-disabled'))return false;
+        if([...box.querySelectorAll('button,[role="button"],a[href],.x-btn,.x-tool')].some(control=>control!==close))return false;
+        const dismissal={box,component,config:component.cfg,cancelled:false};
+        close.click();
+        return dismissal;
+      }
+      if(fields.some(visible))return false;
       const buttons=[...box.querySelectorAll('button,[role="button"],.x-btn,[data-tid^="msgbox;tlb;"]')]
         .filter(button=>visible(button) && !button.closest('.x-tool'));
       const ok='msgbox;tlb;ok', cancel='msgbox;tlb;cancel';
-      const question=text.endsWith('?');
       const tid=question?cancel:ok;
       const button=buttons.find(button=>button.getAttribute('data-tid')===tid);
       if(!button || button.matches(':disabled,[aria-disabled="true"],.x-item-disabled,.x-btn-disabled'))return false;
