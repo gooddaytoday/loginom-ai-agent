@@ -102,7 +102,7 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
   const {document_id,workflow_id,action,label,mode,database,active}=task.parameters;
   let effect=false, leftScenario=false, restoring=false, canCancelWizard=false;
   let before, target, provisional, connectionsOpening, connectionsOpened=false;
-  let palettePending=false, stage='scenario';
+  let palettePending=false, stage='scenario', paletteDetail;
   const surfaceCode=(phase,args,opening='null')=>
     `(${surface.toString()})({task:${JSON.stringify(task)},phase:${JSON.stringify(phase)},args:${JSON.stringify(args)},guid:${guid.toString()},safeDatabase:${safeDatabase.toString()},limits:${JSON.stringify(limits)},opening:${opening}})`;
   const inspect=(phase,args={},opening=phase==='connectionsError'?connectionsOpening:null)=>opening
@@ -127,8 +127,14 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
     const selector=await wait(()=>inspect(phase,args));
     return page.locator(selector);
   };
+  const inspectPalette=async (phase,args,opening)=>{
+    const result=await inspect(phase,args,opening);
+    paletteDetail=result?.detail;
+    return paletteDetail?null:result;
+  };
   const gesture=async (phase,args={}, {method='click', options={}, mutation=false, opening, beforeClick}={})=>{
     const read=async()=>{
+      if (phase.startsWith('palette') || phase==='referenceMenu') return inspectPalette(phase,args,opening);
       const result=await inspect(phase,args,opening);
       if (phase!=='sqliteApply') return result;
       if (result?.stage) stage=result.stage;
@@ -335,15 +341,15 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
         return receipt('NOT_APPLIED');
       }
       stage='palette_group';
-      await wait(()=>inspect('paletteReady'));
+      await wait(()=>inspectPalette('paletteReady'));
       const palette=await page.evaluateHandle(surfaceCode('paletteOpening',{}));
       try {
         if (!await palette.evaluate(value=>!!value)) throw Error('palette changed');
         palettePending=true;
-        await wait(()=>inspect('paletteExpand',{},palette));
+        const {needsHeader}=await wait(()=>inspectPalette('paletteExpand',{},palette));
+        if (needsHeader) await gesture('paletteHeader',{}, {opening:palette});
         stage='palette_row';
         const args={target};
-        await wait(()=>inspect('paletteReveal',args,palette));
         await gesture('paletteRow',args,{opening:palette});
         await gesture('paletteRow',args,{opening:palette,options:{button:'right'}});
         stage='reference_menu';
@@ -363,10 +369,24 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
         if (palettePending) {
           try {
             // The browser transport keeps five seconds beyond the action deadline.
-            const deadline=effect?task.deadline:Math.min(Date.now()+2000,task.deadline+2000);
-            await wait(()=>inspect('paletteRestore',{deadline},palette),deadline);
+            const deadline=Math.min(Date.now()+2500,task.deadline+2500);
+            const restorePalette=()=>inspect('paletteRestore',{deadline},palette);
+            const restoreControl=await wait(async()=>{
+              const next=await restorePalette();
+              return next===true || typeof next==='string' ? next:null;
+            },deadline);
+            if (restoreControl!==true) {
+              const header=page.locator(restoreControl);
+              await header.click({trial:true,timeout:remaining(deadline)});
+              const current=await restorePalette();
+              if (current!==true) {
+                if (current!==restoreControl) throw Error('palette restore control changed');
+                await header.click({timeout:remaining(deadline)});
+              }
+              await wait(async()=>await restorePalette()===true,deadline);
+            }
             palettePending=false;
-          } catch {}
+          } catch { paletteDetail='palette_restore_failed'; }
         }
         try { await palette.dispose(); } catch {}
       }
@@ -385,9 +405,10 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
       try { await restore(); } catch {}
     }
     const unconfirmed=effect||leftScenario||palettePending;
+    const diagnostic=`[stage=${stage}]${paletteDetail?` [detail=${paletteDetail}]`:''}`;
     error??=unconfirmed
-      ? fail('CONNECTION_CARD_UNCONFIRMED',`The connection change requires inspection before any retry. [stage=${stage}]`)
-      : fail('CONNECTION_CARD_PREFLIGHT',`The original module, complete inventory or required Studio control could not be verified. [stage=${stage}]`);
+      ? fail('CONNECTION_CARD_UNCONFIRMED',`The connection change requires inspection before any retry. ${diagnostic}`)
+      : fail('CONNECTION_CARD_PREFLIGHT',`The original module, complete inventory or required Studio control could not be verified. ${diagnostic}`);
     return receipt(unconfirmed?'AMBIGUOUS':'NOT_APPLIED');
   } finally {
     try { await connectionsOpening?.dispose(); } catch {}
@@ -572,6 +593,8 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
           && (card.matches(icon) || card.querySelector(icon)));
       }
       rows.push({connection_id,provider,status,match,iconMatches,
+        ...(phase==='list' && parameters.action==='add_reference' && match
+          && records.filter(entry=>entry.data?.Title===row.Title).length===1?{title:row.Title}:{}),
         ...(status?{active:status==='on'}:{}),
         ...(safeDatabase(database,mode)?{database}:{})});
     }
@@ -669,73 +692,101 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
   if (phase.startsWith('palette') || phase==='referenceMenu') {
     const items=view.Items;
     const tree=items?.pnlConnections, accordion=items?.pnlVendorsAccordeon, section=items?.pnlConnectionsContainer;
-    if (!tree?.getStore || typeof accordion?.collapsed!=='boolean' || typeof section?.collapsed!=='boolean') return null;
+    if (!tree?.getStore || typeof accordion?.collapsed!=='boolean' || typeof section?.collapsed!=='boolean')
+      return {detail:'palette_accordion'};
+    const headerSelector=name=>{
+      const model=workflow.prefix+';ModelForm';
+      const header=exact(model+';'+name+';p.h;p.t');
+      return exact(model)?.contains(header)?selector(header):null;
+    };
     if (phase==='paletteReady') return true;
     if (phase==='paletteOpening') {
-      const activeSection=[items.pnlVendorsContainer,items.pnlDerivedVendorsContainer,section].find(panel=>panel?.collapsed===false);
-      return {tree,accordion,section,activeSection,accordionCollapsed:accordion.collapsed,
+      const activeKey=['pnlVendorsContainer','pnlDerivedVendorsContainer','pnlConnectionsContainer']
+        .find(key=>items[key]?.collapsed===false);
+      return {tree,accordion,section,activeKey,activeSection:items[activeKey],accordionCollapsed:accordion.collapsed,
         sectionCollapsed:section.collapsed,parents:[]};
     }
     if (!opening || opening.tree!==tree || opening.accordion!==accordion || opening.section!==section) return null;
     if (phase==='paletteExpand') {
       if (accordion.collapsed) accordion.expand(false);
-      if (section.collapsed) section.expand(false);
-      return !accordion.collapsed && !section.collapsed;
+      return accordion.collapsed ? {detail:'palette_accordion'} : {needsHeader:section.collapsed};
+    }
+    if (phase==='paletteHeader') {
+      return (section.collapsed && headerSelector('pnlConnectionsContainer')) || {detail:'palette_selector_missing'};
     }
     if (phase==='paletteRestore') {
       for (const parent of opening.parents.toReversed()) {
         if (parent.isExpanded()) parent.collapse(false);
       }
-      if (opening.activeSection?.collapsed) opening.activeSection.expand(false);
-      else if (opening.sectionCollapsed && !section.collapsed) section.collapse(null,false);
+      if (opening.activeSection && items[opening.activeKey]!==opening.activeSection) return null;
+      if (opening.activeSection?.collapsed) return headerSelector(opening.activeKey);
+      if (opening.sectionCollapsed && !section.collapsed) section.collapse(null,false);
       if (opening.accordionCollapsed && !accordion.collapsed) accordion.collapse(null,false);
       return accordion.collapsed===opening.accordionCollapsed && section.collapsed===opening.sectionCollapsed
         && (!opening.activeSection || !opening.activeSection.collapsed) && opening.parents.every(parent=>!parent.isExpanded());
     }
-    const store=tree.getStore(), root=store?.getRoot?.(), render=tree.getView?.();
-    if (!root || !render || store.isLoading?.()) return null;
-    const recordId=async record=>{
-      const data=record?.data;
-      return await cardGuid(data?.node??data?.Data)??await cardGuid(data);
+    const treeElement=tree.el?.dom;
+    if (accordion.collapsed || section.collapsed || !visible(treeElement)) return {detail:'palette_tree_hidden'};
+    const store=tree.getStore(), treeRoot=store?.getRoot?.(), render=tree.getView?.();
+    if (!treeRoot?.data?.loaded || !treeRoot.data.expanded || !treeRoot.childNodes || !render || store.isLoading?.() || masked())
+      return {detail:'palette_store_loading'};
+    const rowFor=record=>{
+      const row=render.getNode(record);
+      return visible(row) && treeElement.contains(row) && render.getRecord(row)===record ? row:null;
     };
-    if (phase==='paletteReveal') {
-      if (!visible(tree.el?.dom)) return null;
-      const candidates=[];
-      root.cascadeBy(record=>{if (record.data) candidates.push(record);});
-      const ids=await Promise.all(candidates.map(recordId));
-      requireOwnership();
-      if (tree.getStore()?.getRoot?.()!==root) return null;
-      const matches=candidates.filter((_,index)=>ids[index]===args.target.connection_id);
-      if (matches.length!==1) return null;
-      opening.record=matches[0];
-      opening.root=root;
+    const groupTid=workflow.prefix+';ModelForm;pnlConnections;headercontainer;text_Root>Текущий_модуль;TreeText';
+    const groups=treeRoot.childNodes.filter(record=>record.data?.text==='Текущий модуль'
+      || record.data?.Title==='Текущий модуль' || rowFor(record)?.querySelector(byTid(groupTid)));
+    const group=groups.length===1 ? groups[0]:null;
+    const expandParents=first=>{
       const parents=[];
-      for (let parent=opening.record.parentNode;parent;parent=parent.parentNode) parents.unshift(parent);
+      for (let parent=first;parent;parent=parent.parentNode) parents.unshift(parent);
       for (const parent of parents) {
         if (parent.isExpanded() || opening.parents.includes(parent)) continue;
         opening.parents.push(parent);
         parent.expand(false);
       }
-      if (parents.some(parent=>!parent.isExpanded())) return null;
-      if (!render.getNode(opening.record) && !opening.refreshed) {
-        if (!visible(tree.el?.dom) || !root.data?.loaded || !root.data.expanded || !root.childNodes?.length
-          || masked()) return null;
-        opening.refreshed=true;
-        render.refresh();
-      }
-      tree.ensureVisible?.(opening.record,{animate:false});
-      return true;
-    }
-    const record=opening.record;
-    if (root!==opening.root || await recordId(record)!==args.target.connection_id) return null;
+      return parents.every(parent=>parent.isExpanded());
+    };
+    if (phase==='paletteRow' && group && !expandParents(group)) return {detail:'palette_store_loading'};
+    const candidates=[];
+    treeRoot.cascadeBy(record=>{if (record!==treeRoot && record.data) candidates.push(record);});
+    const ids=await Promise.all(candidates.map(async ({data})=>
+      await cardGuid(data.node)??await cardGuid(data.Data)??await cardGuid(data)
+      ??[data.node,data.Data,data.guid,data.FGuid,data.connectionGuid,data.ConnectionGuid,
+        data.objectGuid,data.nodeGuid,data.id].map(guid).find(Boolean)));
     requireOwnership();
-    const row=render.getNode(record);
-    if (!visible(row) || !tree.el?.dom?.contains(row) || render.getRecord(row)!==record) return null;
-    if (phase==='paletteRow') {
-      const texts=[...row.querySelectorAll('[data-tid$=";TreeText"]')].filter(visible);
-      return (texts.length===1 && selector(texts[0])) || selector(row);
+    if (tree.getStore()?.getRoot?.()!==treeRoot || store.isLoading?.()) return {detail:'palette_store_loading'};
+    const treeText='[data-tid$=";TreeText"]';
+    let matches=candidates.filter((_,index)=>ids[index]===args.target.connection_id);
+    if (!matches.length && group && args.target.title!==undefined) {
+      matches=candidates.filter(record=>record.parentNode===group
+        && (record.data.text===args.target.title || record.data.Title===args.target.title
+          || rowFor(record)?.querySelector(treeText)?.textContent.trim()===args.target.title));
+      if (matches.length===1 && ids[candidates.indexOf(matches[0])]) return {detail:'palette_record_0'};
     }
-    if (view.FDiagram.FNodes?.FCollection?.length>=limits.nodes) return null;
+    const record=matches.length===1 ? matches[0]:null;
+    if (phase==='paletteRow' && record && !expandParents(record.parentNode)) return {detail:'palette_store_loading'};
+    if (phase==='paletteRow' && !opening.refreshed && treeRoot.childNodes.length
+      && (!treeElement.querySelector(treeText) || (record && !rowFor(record)))) {
+      opening.refreshed=true;
+      render.refresh();
+      return {detail:'palette_row_missing'};
+    }
+    if (!record) return {detail:matches.length?'palette_record_multi':'palette_record_0'};
+    if (opening.record && (record!==opening.record || treeRoot!==opening.root)) return {detail:'palette_record_0'};
+    const row=rowFor(record);
+    if (phase==='paletteRow') {
+      if (!opening.record) {
+        opening.record=record;
+        opening.root=treeRoot;
+        tree.ensureVisible?.(record,{animate:false});
+      }
+      if (!row) return {detail:'palette_row_missing'};
+      const texts=[...row.querySelectorAll(treeText)].filter(visible);
+      return (texts.length===1 && selector(texts[0])) || selector(row) || {detail:'palette_selector_missing'};
+    }
+    if (!opening.record || !row || view.FDiagram.FNodes?.FCollection?.length>=limits.nodes) return null;
     const menu=exact('mn;mniAddConnectionReferenceNode'), button=native(menu);
     const selected=tree.getSelectionModel?.().getSelection?.()??render.getSelectionModel?.().getSelection?.();
     return selected?.length===1 && selected[0]===record && button?.el?.dom===menu && !button.disabled
