@@ -480,17 +480,27 @@ async function inStudio({task,name}) {
     if (footprints.some(box=>!box) || !Number.isFinite(scale) || scale<=0
       || ![translate?.x,translate?.y,canvas.scrollLeft,canvas.scrollTop].every(Number.isFinite))
       throw Error('DERIVED_GRAPH_UNAVAILABLE');
-    // Keep the drop outside Studio 7.4.2's 192 px autolink zone at any zoom.
-    const clearance=240*Math.max(1,scale);
-    for (let y=Math.max(0,area.top)+64;y<Math.min(area.bottom,innerHeight)-85;y+=32) {
-      for (let x=Math.max(0,area.left)+80;x<Math.min(area.right,innerWidth)-120;x+=40) {
-        const hit=document.elementFromPoint(x,y), localX=x-area.left+canvas.scrollLeft, localY=y-area.top+canvas.scrollTop;
-        const modelX=localX/scale-translate.x, modelY=localY/scale-translate.y;
-        if (modelX<64 || modelX>10000 || modelY<64 || modelY>10000 || !canvas.contains(hit) || hit.closest('[data-tid*=";Graph;"]') || graph.getCellAt(localX,localY)
-          || footprints.some(b=>localX>b.x-clearance && localX<b.x+b.width+clearance
-            && localY>b.y-clearance && localY<b.y+b.height+clearance)) continue;
-        entry.dragReady=true;
-        return {from,to:{x,y}};
+    const zoom=Math.max(1,scale);
+    const autolinkWidth=192*zoom, autolinkHeight=135*zoom;
+    // Prefer extra clearance, with a final pass outside node bodies and Studio's right-side autolink zone.
+    for (const [horizontal,vertical] of [[240,240],[200,135],[0,0]]) {
+      const clearanceX=horizontal*zoom, clearanceY=vertical*zoom;
+      for (let y=Math.max(0,area.top)+64;y<Math.min(area.bottom,innerHeight)-85;y+=32) {
+        for (let x=Math.max(0,area.left)+80;x<Math.min(area.right,innerWidth)-120;x+=40) {
+          const hit=document.elementFromPoint(x,y), localX=x-area.left+canvas.scrollLeft, localY=y-area.top+canvas.scrollTop;
+          const modelX=localX/scale-translate.x, modelY=localY/scale-translate.y;
+          if (modelX<64 || modelX>10000 || modelY<64 || modelY>10000 || !canvas.contains(hit) || hit.closest('[data-tid*=";Graph;"]') || graph.getCellAt(localX,localY)
+            || footprints.some((b,i)=>{
+              const right=b.x+b.width, bottom=b.y+b.height;
+              const withinClearance=localX>=b.x-clearanceX && localX<=right+clearanceX
+                && localY>=b.y-clearanceY && localY<=bottom+clearanceY;
+              const inAutolinkZone=i<nodes.length && localX>=right && localX<=right+autolinkWidth
+                && localY>=b.y-autolinkHeight && localY<=bottom+autolinkHeight;
+              return withinClearance || inAutolinkZone;
+            })) continue;
+          entry.dragReady=true;
+          return {from,to:{x,y}};
+        }
       }
     }
     throw Error('DERIVED_NO_FREE_POINT');

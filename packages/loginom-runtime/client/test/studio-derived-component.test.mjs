@@ -35,6 +35,7 @@ function fixture({
   baseDeletedNode=false,loseLocalNode=false,localLinkDeleted=false,restoreLocalLink=false,cliDraft=false,
   scale=1,translate={x:0,y:0},stickyDrag=false,dropWindows=[],clampRestore=false,stalePalette=false,
   wrapDroppedNode=false,droppedNodeClass,dropLinkChange,wrongVendor=false,
+  viewport=[1060,740],canvasBounds=[260,30,800,700],canvasScroll=[13,27],nodeBounds={},
 }={}) {
   const gestures=[], dom=new Map(), components=new Map(), keyState=new Set();
   const box=(x=0,y=0,width=800,height=700)=>({x,y,left:x,top:y,width,height,right:x+width,bottom:y+height});
@@ -43,14 +44,14 @@ function fixture({
   tab.classList={contains:name=>name==='x-tab-active'};
   tab.getAttribute=name=>name==='data-tid'?workflowRef.tab_tid:null;
   dom.set('tab',tab);
-  const canvas=el('canvas',box(260,30));
-  Object.assign(canvas,{clientWidth:800,clientHeight:700,scrollWidth:1000,scrollHeight:1000});
-  let scroll=27, restoreFails=ignoreRestore;
+  const canvasRect=box(...canvasBounds), canvas=el('canvas',canvasRect);
+  Object.assign(canvas,{clientWidth:canvasRect.width,clientHeight:canvasRect.height,scrollWidth:1000,scrollHeight:1000});
+  let scroll=canvasScroll[1], restoreFails=ignoreRestore;
   Object.defineProperty(canvas,'scrollTop',{get:()=>scroll,set:value=>{
-    if (restoreFails && value===27) return;
+    if (restoreFails && value===canvasScroll[1]) return;
     scroll=value;
   }});
-  canvas.scrollLeft=13;
+  canvas.scrollLeft=canvasScroll[0];
   if (clampRestore) {
     let left=13.5;
     Object.defineProperty(canvas,'scrollLeft',{get:()=>left,set:value=>{left=Math.round(value);}});
@@ -110,7 +111,8 @@ function fixture({
   original.data={GlobalNodeID:'instance-global',Guid:'base',VendorModified:true,Vendor:derivedVendor,
     Component:component(workflow(oldNodes,[]))};
   const graph={
-    model:{updateLevel:0,contains:()=>true},view:{scale,translate,getState:()=>({x:10,y:15,width:32,height:32})},
+    model:{updateLevel:0,contains:()=>true},
+    view:{scale,translate,getState:cell=>nodeBounds[cell.id]??{x:10,y:15,width:32,height:32}},
     container:canvas,getSelectionCells:()=>selection,setSelectionCells:cells=>{selection=cells;},getCellAt:()=>null,
   };
   let selection=[];
@@ -237,9 +239,12 @@ function fixture({
         if (selector.endsWith('tlb;no"]')) return [dom.get('cli-discard')].filter(Boolean);
         return [dom.get(formTid),dom.get('msgbox'),dom.get('cli-save-prompt'),...dropWindows.map(id=>dom.get(id))].filter(Boolean);
       },
-      elementFromPoint:x=>x<260?row:canvas,
+      elementFromPoint:(x,y)=>[row,canvas].find(element=>{
+        const {left,top,right,bottom}=element.getBoundingClientRect();
+        return x>=left && x<right && y>=top && y<bottom;
+      })??null,
     },
-    location:{origin,pathname:'/app/'},getComputedStyle:()=>({visibility:'visible'}),innerWidth:1060,innerHeight:740,
+    location:{origin,pathname:'/app/'},getComputedStyle:()=>({visibility:'visible'}),innerWidth:viewport[0],innerHeight:viewport[1],
     mx:{node:classes},Ext:{getCmp:id=>components.get(id)},SetOf:{in:(bit,mask)=>Boolean((1<<bit)&mask)},
     safeCast:async value=>value,
     bg:{app:{Version:'7.4.2',ModelForm,Application:{FInstance:{FMainForm:{FMapTree:map,
@@ -265,7 +270,7 @@ function fixture({
     },
     keyboard:{down:async key=>keyState.add(key),up:async key=>keyState.delete(key)},
     mouse:{down:async()=>{dragging=true;dropped=false;},up:async()=>{dragging=false;},move:async (x,y)=>{
-      if (!dragging || x<260) return;
+      if (!dragging || context.document.elementFromPoint(x,y)!==canvas) return;
       dropPoint={x,y};
       if (dropped) return;
       dropped=true;
@@ -449,6 +454,24 @@ test('palette placement leaves a buffer beyond the native autolink radius',async
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   const {x,y}=f.dropPoint;
   assert.ok(x-260+13-(10+32)>=240 || y-30+27-(15+32)>=240,JSON.stringify(f.dropPoint));
+});
+
+test('instantiate finds the free point on a 1024x633 viewport at 100% zoom',async()=>{
+  const f=fixture({numberOfNodes:2,scale:1,viewport:[1024,633],canvasBounds:[0,0,800,633],canvasScroll:[0,0],
+    nodeBounds:{base:{x:315,y:299,width:40,height:40},'other-0':{x:535,y:299,width:40,height:40}}});
+  const result=await f.runtime.runStudioOp(op,request({kind:'instantiate',mode:'derived',vendor_id:'vendor'}));
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(f.dropPoint,{x:80,y:64});
+  assert.deepEqual(f.saves,{save:0,saveAs:0});
+});
+
+test('instantiate can drop just left of a node and beyond the autolink zone of the node to its left',async()=>{
+  const f=fixture({numberOfNodes:2,canvasBounds:[0,0,420,300],canvasScroll:[0,0],
+    nodeBounds:{base:{x:0,y:64,width:40,height:40},'other-0':{x:274,y:64,width:40,height:40}}});
+  const result=await f.runtime.runStudioOp(op,request({kind:'instantiate',mode:'derived',vendor_id:'vendor'}));
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(f.dropPoint,{x:240,y:64});
+  assert.deepEqual(f.saves,{save:0,saveAs:0});
 });
 
 for (const [dropLinkChange,status] of [['autolink','SUCCEEDED'],['retarget','AMBIGUOUS']]) {
