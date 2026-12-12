@@ -15,7 +15,7 @@ import { openArchive } from './archive.mjs';
 import { diagnoseConnection } from './diagnostics.mjs';
 import { actionDescribeTool, pinActionCatalog, assertCatalogTarget, validateActionParameters, BUNDLED_CATALOG_RELEASES } from './action-catalog.mjs';
 import { ACTION_KEYS } from './capability-registry.mjs';
-import { createActionRuntime, parseCapabilityResult } from './executor.mjs';
+import { createActionRuntime, parseCapabilityResult, redactStudioForLog } from './executor.mjs';
 import {createCandidateNodeSupport} from './node-support.mjs';
 import {NODE_ADD_ONLY_MODE,NODE_TYPES} from './node-contracts.mjs';
 import {NODE_READ_MODE} from './node-read-contract.mjs';
@@ -147,7 +147,8 @@ export async function createBridge(config, session, { browserTransport: managedB
     // would retain exact executable text outside the owned source-read record.
     if(tool==='dock_node_read'&&['source','context'].includes(result?.kind))return;
     try { await recordLocalDiagnostics(config.stateDir, 'dock:' + session.metadata.sessionId,
-      [{ event: 'tool.full_result', tool_name: tool, dock_session_id: session.metadata.sessionId, host_pid: process.pid, result }],
+      [{ event: 'tool.full_result', tool_name: tool, dock_session_id: session.metadata.sessionId, host_pid: process.pid,
+        result: redactStudioForLog(result) }],
       { knownSecrets: [config.apiKey] }); }
     catch { session.metadata.localDiagnosticsIncomplete = true; }
   };
