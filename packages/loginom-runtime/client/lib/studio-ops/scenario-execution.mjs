@@ -362,29 +362,27 @@ async function executeScenario(task,redact,consolePageSize,consoleLineLength) {
             const root=store.getRoot?.();
             const records=root ? !root.data?.loading && processRows(root) : store.getRange?.()??store.data?.items;
             if (Array.isArray(records)){
-              const rows=page(records.filter(row=>(!root && !row?.data?.ModelNode) || sameNode(row,target)).map(record=>{
+              const rows=page(records.filter(row=>sameNode(row,target)).map(record=>{
                 const data=record?.data;
                 return data?.Message??data?.message??data?.Text??data?.ErrorDetails??data?.text;
               }));
               if (rows) return rows;
             }
           }
-          if (!store){
-            // Studio can expose the error on its native process record.
-            const {root,rows}=processTree();
-            if (rows && root.data?.loaded!==false){
-              const pending=rows.filter(row=>!row.data?.ModelNode && row.data?.leaf!==true
-                && (row.data?.loaded===false || row.data?.loading));
-              if (!pending.length){
-                const errors=page(rows.filter(row=>sameNode(row,target)).map(row=>row.data.ErrorDetails));
-                if (errors) return errors;
-              }
-              for (const row of pending){
-                if (!row.data.loading && row.isExpanded?.()===false
-                  && typeof row.expand==='function' && typeof row.collapse==='function'){
-                  restoreConsole.push(()=>{if (main.FConsolePanel===panel) row.collapse();});
-                  row.expand();
-                }
+          // Studio can expose the error on its native process record.
+          const {root,rows}=processTree();
+          if (rows && root.data?.loaded!==false){
+            const pending=rows.filter(row=>!row.data?.ModelNode && row.data?.leaf!==true
+              && (row.data?.loaded===false || row.data?.loading));
+            if (!pending.length){
+              const errors=page(rows.filter(row=>sameNode(row,target)).map(row=>row.data.ErrorDetails));
+              if (errors) return errors;
+            }
+            for (const row of pending){
+              if (!row.data.loading && row.isExpanded?.()===false
+                && typeof row.expand==='function' && typeof row.collapse==='function'){
+                restoreConsole.push(()=>{if (main.FConsolePanel===panel) row.collapse();});
+                row.expand();
               }
             }
           }

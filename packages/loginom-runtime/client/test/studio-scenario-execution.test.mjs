@@ -721,7 +721,7 @@ test('SCN-42 redacts unquoted paths with spaces and parentheses before paging er
     return true;
   };
   const panel={collapsed:false};
-  const store={getRange:()=>lines(renamed).map(Message=>({data:{Message}}))};
+  const store={getRange:()=>lines(renamed).map(Message=>({data:{ModelNode:node.data,Message}}))};
   panel.Controller={View:panel,Items:{grdConsole:{getStore:()=>store}}};
   main.FConsolePanel=panel;
 
@@ -833,7 +833,8 @@ test('SCN-43 reads and paginates a loading console, then restores its collapsed 
     return true;
   };
   const path=['','home','analyst','failed.csv'].join('/');
-  const rows=Array.from({length:6},(_,i)=>({data:{Message:i+' could not open '+path+' pwd='+'fake-value'}}));
+  const rows=Array.from({length:6},(_,i)=>({data:{ModelNode:node.data,
+    Message:i+' could not open '+path+' pwd='+'fake-value'}}));
   const store={isLoading:()=>loading,getRange:()=>{
     assert.equal(panel.collapsed,false);
     assert.equal(active,consoleTab);
@@ -939,6 +940,59 @@ test('SCN-43 waits for rows in an initially empty nested console and restores th
   assert.deepEqual(transitions,Array.from({length:3},()=>[['expand',false],['collapse',null,false]]).flat());
   assert.deepEqual(calls,[]);
 });
+
+for (const [gridState,gridRows] of [
+  ['contains an unattributed message',[{data:{Message:'Node B failed'}}]],
+  ['is empty',[]],
+]) {
+  test('SCN-43 pages matching process errors when the flat console '+gridState,async()=>{
+    const processRows=[];
+    const {run,addNode,calls,main}=fixture({poll:()=>{
+      assert.equal(panel.collapsed,false);
+      assert.equal(active,consoleTab);
+      if (!processRows.length) processRows.push(...loadedRows);
+      return 100;
+    }});
+    const node=addNode('a','javascript','Node A',3);
+    const other=addNode('b','javascript','Node B',3);
+    node.data.GetLastActivateExceptionInfo=async ref=>{
+      ref.$={Message:'Node A failed'};
+      return true;
+    };
+    const errors=Array.from({length:6},(_,i)=>'Node A process error '+i);
+    const loadedRows=['Node B failed',...errors].map((ErrorDetails,index)=>({
+      isModel:true,childNodes:[],data:{ModelNode:index===0?other.data:node.data,ErrorDetails},
+    }));
+    installProcesses(main,processRows);
+    const panel=main.FConsolePanel;
+    const processesTab={};
+    let active=processesTab;
+    const tabs={getActiveTab:()=>active,setActiveTab:tab=>{active=tab;}};
+    const consoleTab={ownerCt:tabs};
+    const store={getRange:()=>gridRows};
+    panel.Controller.FConsoleForm={View:consoleTab,FLogGrid:{getStore:()=>store}};
+    panel.collapsed=true;
+    panel.expand=()=>{panel.collapsed=false;};
+    panel.collapse=()=>{
+      assert.equal(active,processesTab);
+      panel.collapsed=true;
+      processRows.length=0;
+    };
+
+    const first=await run('read_error',{node_id:'a'});
+    assert.equal(first.status,'SUCCEEDED',JSON.stringify(first));
+    assert.deepEqual(first.output.console,{status:'observed',rows:errors.slice(0,5),next_offset:5});
+    assert.equal(panel.collapsed,true);
+    assert.equal(active,processesTab);
+    const second=await run('read_error',{operation_id:'next-process-error-page',node_id:'a',
+      console_offset:first.output.console.next_offset});
+    assert.equal(second.status,'SUCCEEDED',JSON.stringify(second));
+    assert.deepEqual(second.output.console,{status:'observed',rows:errors.slice(5)});
+    assert.equal(panel.collapsed,true);
+    assert.equal(active,processesTab);
+    assert.deepEqual(calls,[]);
+  });
+}
 
 test('SCN-43 waits for the matching native process error and restores the hidden panel',async()=>{
   let pendingRoot;
