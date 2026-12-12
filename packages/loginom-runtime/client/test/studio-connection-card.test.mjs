@@ -55,7 +55,7 @@ const secret='fixture confidential data';
 function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false,failedConnect=false,
   wrongSource=false,loseReply=false,neighbor=false,existingLink=false,connectionsError,memoryFailure,
   foreignDeletion=false,displayHidden=false,loseApplyReply=false,onRecord,
-  collapsedPalette=false,staleCheckboxPaint=false,checkboxError=false}={}) {
+  collapsedPalette=false,unpaintedPalette=false,staleCheckboxPaint=false,checkboxError=false}={}) {
   let clock=Date.now(), navigatorOpen=false, selected, paletteRecord, wizard, draft, groupOpen=false, paletteOpen=false, menuOpen=false;
   let errorVisible=false;
   const gestures=[];
@@ -209,7 +209,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     },
   });
   const group='tab1;ModelForm;pnlConnections;headercontainer;text_Root>Текущий_модуль';
-  let accordionOpen=!collapsedPalette;
+  let accordionOpen=!collapsedPalette, palettePainted=!unpaintedPalette;
   const treeElement=element(collapsedPalette?'alternate-tree':'tab1;ModelForm;pnlConnections;tree',{
     parent:modelRoot,when:()=>at(scenario)()&&accordionOpen&&paletteOpen,
   });
@@ -226,7 +226,12 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     findItemByChild:e=>e.parent,getRecord:e=>e.record,
     getSelectionModel:()=>({getSelection:()=>paletteRecord?[paletteRecord]:[]}),
     getStore:()=>({getRoot:()=>treeRoot}),
-    getView:()=>tree, getNode:record=>record.data.card.leaf,
+    getView:()=>tree, getNode:record=>palettePainted?record.data.card.leaf:null,
+    refresh:()=>{
+      assert.ok(treeElement.isConnected && groupOpen);
+      palettePainted=true;
+      gestures.push('refresh palette');
+    },
   });
   modelView.Items={
     pnlConnections:tree,
@@ -243,9 +248,9 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     parent:modelRoot,when:()=>at(scenario)()&&accordionOpen,click:()=>{paletteOpen=!paletteOpen;},
   });
   const renderedGroup=collapsedPalette?'tree;custom-group':group;
-  element(renderedGroup+';TreeText',{parent:treeElement,when:()=>treeElement.isConnected});
+  element(renderedGroup+';TreeText',{parent:treeElement,when:()=>treeElement.isConnected&&palettePainted});
   element(renderedGroup+';TreeExpander',{
-    parent:treeElement,when:()=>treeElement.isConnected,click:()=>{groupOpen=true;},
+    parent:treeElement,when:()=>treeElement.isConnected&&palettePainted,click:()=>{groupOpen=true;},
   });
   bind(element('mn;mniAddConnectionReferenceNode',{when:()=>at(scenario)()&&menuOpen,click:()=>{
     menuOpen=false;
@@ -267,7 +272,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     row.record=record;
     row.matches=selector=>selector===(record.data.ConnectionStatus===1?'.bg-icon-connection_on':'.bg-icon-connection_off');
     record.row=row;
-    const leaf=element(null,{parent:treeElement,when:()=>treeElement.isConnected&&groupOpen&&cards.includes(record)});
+    const leaf=element(null,{parent:treeElement,when:()=>treeElement.isConnected&&palettePainted&&groupOpen&&cards.includes(record)});
     record.leaf=leaf;
     leaf.record={parentNode:groupRecord,data:{card:record,node:{Guid:id,GetNodeName:()=>Promise.resolve(record.data.Title)}}};
     leaf.click=button=>{
@@ -624,6 +629,22 @@ for (const [provider,id,IconCls] of [['sqlite',sqliteId,sqliteIcon],['xsd',xsdId
     assert.equal(f.links.length,0);
     assert.deepEqual(f.palette(),originalPalette);
     assert.deepEqual(f.gestures,['add reference']);
+  });
+}
+
+for (const [provider,id,IconCls] of [['sqlite',sqliteId,sqliteIcon],['rest',restId,restIcon],['xsd',xsdId,xsdIcon]]) {
+  test(`CONN-08 refreshes a loaded unpainted palette once to add the ${provider} reference`,async()=>{
+    const f=fixture({collapsedPalette:true,unpaintedPalette:true,initial:[{id,IconCls}]});
+    const originalPalette=f.palette();
+    const result=await f.run({action:'add_reference',connection_id:id});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.provider,provider);
+    assert.equal(result.output.connection_id,id);
+    assert.equal(result.output.port,'Output_Connection-0');
+    assert.equal(f.nodes.length,1);
+    assert.equal(await (await f.nodes[0].GetData().SourceNode).Guid,id);
+    assert.deepEqual(f.palette(),originalPalette);
+    assert.deepEqual(f.gestures,['refresh palette','add reference']);
   });
 }
 

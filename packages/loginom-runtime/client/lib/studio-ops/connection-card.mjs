@@ -685,6 +685,7 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
         parent.expand(false);
       }
       tree.ensureVisible?.(opening.record,{animate:false});
+      if (parents.every(parent=>parent.isExpanded()) && !render.getNode(opening.record)) render.refresh();
       return true;
     }
     const record=opening.record;
