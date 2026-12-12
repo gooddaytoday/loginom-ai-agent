@@ -72,6 +72,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | Packages and modules | [Open a module's scenario](references/studio/modules.md) |
 | Scenario canvas | [Connect, unlink, clone, copy/paste, or rename existing nodes](references/studio/scenario-canvas.md) |
 | Scenario links | [Retarget a link](references/studio/scenario-links.md) |
+| Scenario ports | [Port labels, output counts, and execution order](references/studio/scenario-ports-order.md) |
 | Package variables | [Create a variable on the package Variables page](references/studio/variables.md) |
 | Connections | [Manage module connection cards and add a reference to the scenario](references/studio/connections.md) |
 | Submodel and port variables | [Edit local variables, control defaults, and port mappings](references/studio/variables-mapping.md) |
