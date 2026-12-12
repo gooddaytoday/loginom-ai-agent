@@ -87,8 +87,8 @@ SCN-24	scenario-canvas	Не проверено	2	0	-	-	-	-	-	-
 SCN-27	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
 SCN-28	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
 SCN-29	scenario-canvas	Принято	1	0	2035	6617bddff99cc1f683c75d03e780f1dfcf1b4579	-	Подтверждённый пробел	LAB-4602	-
-SCN-30	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
-SCN-31	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
+SCN-30	scenario-canvas	Принято	1	0	2037	d07e9b535d076297bbcd688e582161c8950952b3	-	В очереди	LAB-5001	-
+SCN-31	scenario-canvas	Принято	1	0	2037	d07e9b535d076297bbcd688e582161c8950952b3	-	В очереди	LAB-5001	-
 SCN-32	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
 SCN-33	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
 SCN-34	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
