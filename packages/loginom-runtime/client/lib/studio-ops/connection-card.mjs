@@ -102,6 +102,7 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
   const {document_id,workflow_id,action,label,mode,database,active}=task.parameters;
   let effect=false, leftScenario=false, restoring=false, canCancelWizard=false;
   let before, target, provisional, connectionsOpening, connectionsOpened=false;
+  let palettePending=false, stage='scenario';
   const surfaceCode=(phase,args,opening='null')=>
     `(${surface.toString()})({task:${JSON.stringify(task)},phase:${JSON.stringify(phase)},args:${JSON.stringify(args)},guid:${guid.toString()},safeDatabase:${safeDatabase.toString()},limits:${JSON.stringify(limits)},opening:${opening}})`;
   const inspect=(phase,args={},opening=phase==='connectionsError'?connectionsOpening:null)=>opening
@@ -215,8 +216,11 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
     if (await location()!=='scenario') throw Error('wrong scenario');
     // Resolve against the unfiltered module inventory, including for links.
     leftScenario=true;
+    stage='module';
     await openModule();
+    stage='connections_entry';
     await gesture('moduleTile',{entry:'connections'},{method:'dblclick'});
+    stage='connections_inventory';
     before=await wait(async()=>{
       const rows=await readList();
       if (!rows && await inspect('connectionsError')) throw Error('Connections navigation failed');
@@ -236,7 +240,9 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
     }
     target=matches[0];
     if (action==='create') {
+      stage='sqlite_vendor';
       await gesture('sqliteVendor',{}, {method:'dblclick',mutation:true});
+      stage='sqlite_new_card';
       target=await wait(async()=>{
         const rows=await readList();
         if (!rows) return null;
@@ -252,9 +258,11 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
       if (target.provider!=='sqlite' || target.active!==false) {
         error=fail('CONNECTION_EDIT_UNAVAILABLE','SQLite settings can be edited on an inactive card.');
       } else {
+        stage='sqlite_settings';
         await gesture('cardRow',{target});
         canCancelWizard=true;
         await gesture('listButton',{target,name:'btnConfigConnection'});
+        stage='sqlite_checkbox';
         const current=await wait(()=>inspect('sqliteFields',{target}));
         if (action==='update' && !current.memory) {
           error=fail('CONNECTION_MODE_UNSUPPORTED','Updating a database ID requires a SQLite in-memory card.');
@@ -262,21 +270,21 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
           const memory=action==='update'||mode==='memory';
           if (current.memory!==memory)
             await gesture('wizardControl',{target,field:'pedInMemoryDB;ValueControl',expectedChecked:current.memory});
-          await wait(async()=>{
-            const fields=await inspect('sqliteFields',{target});
-            return fields?.memory===memory && fields.databaseEditable;
-          });
+          await wait(async()=>(await inspect('sqliteFields',{target}))?.memory===memory);
           for (const [field,value] of [
             ['pedDatabasePath;ValueControl',database], ...(action==='create'?[['fldLabel',label]]:[]),
           ]) {
-            const input=await control('wizardControl',{target,field,input:true});
+            stage=field==='fldLabel'?'label_field':'database_field';
+            const input=await control('wizardControl',{target,field,input:true,verifiedMode:memory});
             await input.fill(value,{timeout:remaining()});
             await input.press('Tab',{timeout:remaining()});
           }
+          stage='sqlite_apply';
           await gesture('wizardControl',{target,field:'btnDone',verifiedMode:memory},{mutation:true,beforeClick:()=>{
             canCancelWizard=false;
             provisional=null;
           }});
+          stage='sqlite_readback';
           const expectedIds=action==='create'?[...before,target]:before;
           target=await wait(async()=>{
             const rows=await readList({verifiedDatabaseMode:{id:target.connection_id,mode:memory?'memory':'file'}});
@@ -289,6 +297,7 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
       }
     }
     if (action==='set_active' && target.active!==active) {
+      stage='activation';
       // Activating a network provider can ask the Studio server to contact it.
       if (target.active===undefined) {
         error=fail('CONNECTION_STATUS_UNAVAILABLE','Studio did not report a known activation state for this card.');
@@ -306,32 +315,56 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
         });
       }
     }
+    stage='restore_scenario';
     await restore();
     if (error) return receipt(effect?'AMBIGUOUS':'NOT_APPLIED');
     const {connection_id:resolvedId,provider}=target;
     output={document_id,workflow_id,action,connection_id:resolvedId,provider};
     if (action==='add_reference') {
+      stage='reference_graph';
       const graph=await inspect('graph');
       if (graph.nodes.length>=limits.nodes) {
         error=fail('CONNECTION_CAPACITY','The scenario is at the graph verification limit.');
         return receipt('NOT_APPLIED');
       }
-      if (!await inspect('paletteGroup')) await gesture('paletteHeader');
-      await wait(()=>inspect('paletteGroup'));
-      if (await inspect('paletteCollapsed')) await gesture('paletteGroup');
-      await gesture('paletteRow',{target});
-      await gesture('paletteRow',{target},{options:{button:'right'}});
-      await gesture('referenceMenu',{target},{mutation:true});
-      const reference=()=>inspect('reference',{target,graph});
-      let node=await wait(reference);
-      if (node.needsPlacement) {
-        if (!await inspect('placeReference',{target,graph})) throw Error('reference move unconfirmed');
-        node=await wait(async()=>{
-          const placed=await reference();
-          return placed?.node_id ? placed : null;
-        });
+      stage='palette_group';
+      await wait(()=>inspect('paletteReady'));
+      const palette=await page.evaluateHandle(surfaceCode('paletteOpening',{}));
+      try {
+        if (!await palette.evaluate(value=>!!value)) throw Error('palette changed');
+        palettePending=true;
+        await wait(()=>inspect('paletteExpand',{},palette));
+        stage='palette_row';
+        const args={target};
+        await wait(()=>inspect('paletteReveal',args,palette));
+        await gesture('paletteRow',args,{opening:palette});
+        await gesture('paletteRow',args,{opening:palette,options:{button:'right'}});
+        stage='reference_menu';
+        await gesture('referenceMenu',args,{opening:palette,mutation:true});
+        stage='reference_verify';
+        const reference=()=>inspect('reference',{target,graph});
+        let node=await wait(reference);
+        if (node.needsPlacement) {
+          if (!await inspect('placeReference',{target,graph})) throw Error('reference move unconfirmed');
+          node=await wait(async()=>{
+            const placed=await reference();
+            return placed?.node_id ? placed : null;
+          });
+        }
+        output={...output,...node,...(provider==='rest'?{node_label:'REST connection reference'}:{})};
+      } finally {
+        if (palettePending) {
+          try {
+            await wait(()=>inspect('paletteRestore',{},palette));
+            palettePending=false;
+          } catch {}
+        }
+        try { await palette.dispose(); } catch {}
       }
-      output={...output,...node,...(provider==='rest'?{node_label:'REST connection reference'}:{})};
+      if (palettePending) {
+        stage='palette_cleanup';
+        throw Error('palette not restored');
+      }
     } else {
       if (target.active!==undefined) output.active=target.active;
       if (target.database!==undefined) output.database=target.database;
@@ -342,18 +375,20 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
     if (leftScenario && !restoring) {
       try { await restore(); } catch {}
     }
-    error??=(effect||leftScenario)
-      ? fail('CONNECTION_CARD_UNCONFIRMED','The connection change requires inspection before any retry.')
-      : fail('CONNECTION_CARD_PREFLIGHT','The original module, complete inventory or required Studio control could not be verified.');
-    return receipt(effect||leftScenario?'AMBIGUOUS':'NOT_APPLIED');
+    const unconfirmed=effect||leftScenario||palettePending;
+    error??=unconfirmed
+      ? fail('CONNECTION_CARD_UNCONFIRMED',`The connection change requires inspection before any retry. [stage=${stage}]`)
+      : fail('CONNECTION_CARD_PREFLIGHT',`The original module, complete inventory or required Studio control could not be verified. [stage=${stage}]`);
+    return receipt(unconfirmed?'AMBIGUOUS':'NOT_APPLIED');
   } finally {
     try { await connectionsOpening?.dispose(); } catch {}
   }
   function receipt(status) {
+    const unconfirmed=effect||leftScenario||palettePending;
     return {
       status, action_key:'connection.card', action_revision:'1', operation_id:task.operationId,
-      phase:status==='SUCCEEDED'?'verified':effect||leftScenario?'unverified':'preconditions',
-      effect_possible:effect||leftScenario, cleanup_complete:!leftScenario && status!=='AMBIGUOUS',
+      phase:status==='SUCCEEDED'?'verified':unconfirmed?'unverified':'preconditions',
+      effect_possible:unconfirmed, cleanup_complete:!leftScenario && !palettePending && status!=='AMBIGUOUS',
       error:error??null, output:status==='SUCCEEDED'?output:{}, trace:[],
     };
   }
@@ -578,12 +613,13 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
       return control;
     }
     const mode=field('pedInMemoryDB;ValueControl'), checkbox=native(mode);
-    const checked=checkbox?.checked;
-    if (checkbox?.el?.dom!==mode || typeof checked!=='boolean'
-      || checked!==mode.classList.contains('x-form-cb-checked')) return null;
+    // The checkbox's CSS class can lag the value used by the wizard.
+    const checked=checkbox?.getValue?.()??checkbox?.checked;
+    if (checkbox?.el?.dom!==mode || typeof checked!=='boolean') return null;
     if (args.field==='pedInMemoryDB;ValueControl') {
       if (checkbox.disabled===true || checked!==args.expectedChecked) return null;
-      const display=field('pedInMemoryDB;ValueControl;DisplayEl'), input=checkbox.inputEl?.dom;
+      const display=checkbox.displayEl?.dom??field('pedInMemoryDB;ValueControl;DisplayEl');
+      const input=checkbox.inputEl?.dom;
       const painted=display && mode.contains(display) && display.matches('.x-form-checkbox') ? selector(display) : null;
       return painted ?? (input && mode.contains(input) && input.matches('input.x-form-checkbox,input[type="checkbox"]')
         && !input.disabled ? selector(input) : null);
@@ -591,41 +627,76 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
     const path=field('pedDatabasePath;ValueControl')?.querySelector('input');
     const label=field('fldLabel')?.querySelector('input');
     const databaseEditable=!!selector(path) && !path.disabled && !path.readOnly;
-    if (phase==='sqliteFields') return {memory:checked,databaseEditable};
-    if (args.field==='btnDone' && (checked!==args.verifiedMode || !databaseEditable
-      || path.value!==parameters.database || (parameters.action==='create' && label?.value!==parameters.label))) return null;
+    if (phase==='sqliteFields') return {memory:checked};
+    if (checked!==args.verifiedMode || !databaseEditable) return null;
+    if (args.field==='btnDone' && (path.value!==parameters.database
+      || (parameters.action==='create' && label?.value!==parameters.label) || native(element)?.disabled===true)) return null;
     const input=element?.querySelector('input');
     return args.input ? (!input?.disabled && !input?.readOnly ? selector(input) : null) : selector(element);
   }
   if (where!=='scenario' || !visible(canvas)) return null;
-  if (phase==='paletteHeader') {
-    return selector(exact(workflow.prefix+';ModelForm;pnlConnectionsContainer;p.h;p.t'));
-  }
-  const groupPrefix=workflow.prefix+';ModelForm;pnlConnections;headercontainer;text_Root>Текущий_модуль';
-  const group=exact(groupPrefix+';TreeText');
-  const leaves=()=>all('[data-tid^='+JSON.stringify(groupPrefix+'>')+'][data-tid$=";TreeText"]').filter(visible);
-  if (phase==='paletteGroup') return visible(group) && selector(exact(groupPrefix+';TreeExpander'));
-  if (phase==='paletteCollapsed') return leaves().length===0;
-  if (phase==='paletteRow' || phase==='referenceMenu') {
-    const tree=exact(workflow.prefix+';ModelForm;pnlConnections;tree');
-    const component=native(tree);
-    if (!visible(tree) || !visible(group)) return null;
-    const rows=[];
-    for (const element of leaves()) {
-      if (!tree.contains(element)) continue;
-      const binding=rowOf(element,tree);
-      const data=binding?.record.data;
-      const node=data?.node??data?.Data;
-      const connectionId=await cardGuid(node)??await cardGuid(data);
-      if (connectionId===args.target.connection_id) rows.push({element,...binding});
+  if (phase.startsWith('palette') || phase==='referenceMenu') {
+    const items=view.Items;
+    const tree=items?.pnlConnections, accordion=items?.pnlVendorsAccordeon, section=items?.pnlConnectionsContainer;
+    if (!tree?.getStore || typeof accordion?.collapsed!=='boolean' || typeof section?.collapsed!=='boolean') return null;
+    if (phase==='paletteReady') return true;
+    if (phase==='paletteOpening') {
+      const activeSection=[items.pnlVendorsContainer,items.pnlDerivedVendorsContainer,section].find(panel=>panel?.collapsed===false);
+      return {tree,accordion,section,activeSection,accordionCollapsed:accordion.collapsed,
+        sectionCollapsed:section.collapsed,parents:[]};
     }
+    if (!opening || opening.tree!==tree || opening.accordion!==accordion || opening.section!==section) return null;
+    if (phase==='paletteExpand') {
+      if (accordion.collapsed) accordion.expand(false);
+      if (section.collapsed) section.expand(false);
+      return !accordion.collapsed && !section.collapsed;
+    }
+    if (phase==='paletteRestore') {
+      for (const parent of opening.parents.toReversed()) {
+        if (parent.isExpanded()) parent.collapse(false);
+      }
+      if (opening.activeSection?.collapsed) opening.activeSection.expand(false);
+      else if (opening.sectionCollapsed && !section.collapsed) section.collapse(null,false);
+      if (opening.accordionCollapsed && !accordion.collapsed) accordion.collapse(null,false);
+      return accordion.collapsed===opening.accordionCollapsed && section.collapsed===opening.sectionCollapsed
+        && (!opening.activeSection || !opening.activeSection.collapsed) && opening.parents.every(parent=>!parent.isExpanded());
+    }
+    const store=tree.getStore(), root=store?.getRoot?.(), render=tree.getView?.();
+    if (!root || !render || store.isLoading?.()) return null;
+    const recordId=async record=>{
+      const data=record?.data;
+      return await cardGuid(data?.node??data?.Data)??await cardGuid(data);
+    };
+    if (phase==='paletteReveal') {
+      const candidates=[];
+      root.cascadeBy(record=>{if (record.data) candidates.push(record);});
+      const ids=await Promise.all(candidates.map(recordId));
+      requireOwnership();
+      if (tree.getStore()?.getRoot?.()!==root) return null;
+      const matches=candidates.filter((_,index)=>ids[index]===args.target.connection_id);
+      if (matches.length!==1) return null;
+      opening.record=matches[0];
+      opening.root=root;
+      const parents=[];
+      for (let parent=opening.record.parentNode;parent;parent=parent.parentNode) parents.unshift(parent);
+      for (const parent of parents) {
+        if (parent.isExpanded()) continue;
+        if (!opening.parents.includes(parent)) opening.parents.push(parent);
+        parent.expand(false);
+      }
+      tree.ensureVisible?.(opening.record,{animate:false});
+      return true;
+    }
+    const record=opening.record;
+    if (root!==opening.root || await recordId(record)!==args.target.connection_id) return null;
     requireOwnership();
-    if (rows.length!==1) return null;
-    if (phase==='paletteRow') return selector(rows[0].element,false)??selector(rows[0].item,false);
+    const row=render.getNode(record);
+    if (!visible(row) || !tree.el?.dom?.contains(row) || render.getRecord(row)!==record) return null;
+    if (phase==='paletteRow') return selector(row,false);
     if (view.FDiagram.FNodes?.FCollection?.length>=limits.nodes) return null;
     const menu=exact('mn;mniAddConnectionReferenceNode'), button=native(menu);
-    const selected=component?.getSelectionModel?.().getSelection?.()??component?.getView?.().getSelectionModel?.().getSelection?.();
-    return selected?.length===1 && selected[0]===rows[0].record && button?.el?.dom===menu && !button.disabled
+    const selected=tree.getSelectionModel?.().getSelection?.()??render.getSelectionModel?.().getSelection?.();
+    return selected?.length===1 && selected[0]===record && button?.el?.dom===menu && !button.disabled
       ?selector(menu):null;
   }
 
@@ -649,10 +720,11 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
   if (!added.length) return null;
   if (added.length!==1) throw Error('unexpected graph additions');
   const [node]=added;
-  const data=node.data;
-  const source=await Promise.resolve(data?.SourceNode??node.SourceNode);
+  const data=await node.GetData?.();
+  const source=await Promise.resolve(data?.SourceNode??node.data?.SourceNode??node.SourceNode);
   const sourceId=guid(source)??await cardGuid(source);
   requireOwnership();
+  if (source==null) return null;
   if (sourceId!==args.target.connection_id) throw Error('reference source changed');
   const ports=(node.FPorts??[]).flatMap(group=>group.FCollection??[]);
   const [port]=ports;
