@@ -81,11 +81,16 @@ needed to inspect processor-specific settings.
 
 ## Guard inherited sockets · SCN-36
 
-For an attempted inherited socket deletion in the model ports editor, pass
-`{kind:"delete_socket",direction:"input"|"output",name}` with the
-native socket Name, or use `rank` from the exact record. `IsDerived: true`
-returns `DERIVED_SOCKET_PROTECTED` with no effect. This action only guards
-the deletion request.
+Call `{kind:"delete_socket",direction:"input"|"output",node_id?,name?}`
+on the prepared canvas. Pass the derived node's GUID as `node_id` on its
+parent canvas. Inside the prepared derived submodel, omit `node_id`.
+Use the native Name, DisplayName, or exact `rank`. Omit both selectors
+when the direction has a single inherited socket. Keep the ports wizard
+closed and leave no dialogs open. If the ports wizard is already open for
+the target, the same request without `node_id` can read its records.
+Confirmed `IsDerived: true` returns `NOT_APPLIED / DERIVED_SOCKET_PROTECTED`
+with `effect_possible:false` and `cleanup_complete:true`. The check never
+deletes a socket or saves the package.
 
 ## Recover an ambiguous result
 

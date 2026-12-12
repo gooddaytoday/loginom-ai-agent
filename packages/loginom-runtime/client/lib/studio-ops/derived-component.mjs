@@ -13,7 +13,7 @@ const variants = {
   update:shape({kind:{const:'update'},node_id:id,locally_deleted_node_ids:ids,base_deleted_node_ids:ids,
     locally_deleted_links:{type:'array',items:linkIds,maxItems:400}},['kind','node_id','locally_deleted_node_ids']),
   reset:shape({kind:{const:'reset'},node_id:id,removed_nodes:removed},['kind','node_id']),
-  delete_socket:shape({kind:{const:'delete_socket'},direction:{enum:['input','output']},name:text,rank:{type:'integer',minimum:0}},
+  delete_socket:shape({kind:{const:'delete_socket'},node_id:id,direction:{enum:['input','output']},name:text,rank:{type:'integer',minimum:0}},
     ['kind','direction']),
 };
 const output = shape({document_id:id,workflow_id:id,kind:{enum:Object.keys(variants)},applied:bool,package_saved:{const:false},
@@ -23,7 +23,7 @@ const output = shape({document_id:id,workflow_id:id,kind:{enum:Object.keys(varia
 
 export const derivedComponentOp = {
   tool:{name:'dock_derived_component',
-    description:'Create a derived component from a submodel, drag an instance from the derived palette, or update/reset an inherited submodel in the active writable scenario. Treat inherited sockets as protected. Use observed native GUIDs. See references/studio/derived-components.md.',
+    description:'Create a derived component from a submodel, drag an instance from the derived palette, or update/reset an inherited submodel in the active writable scenario. Check inherited socket protection directly on the canvas or inside the derived submodel. Use observed native GUIDs. See references/studio/derived-components.md.',
     inputSchema:shape({operation_id:id,document_id:id,workflow_id:id,change:{oneOf:Object.values(variants)}}),
     annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:false}},
   action:{action_key:key,capability:key,revision:'1',timeout_ms:30_000,output_schema:output},
@@ -37,8 +37,6 @@ export const derivedComponentOp = {
       throw Error('A matching writable Studio 7.4.2 scenario is required');
     if (parameters.change.kind==='create' && !parameters.change.allow_execute && !parameters.change.allow_derived)
       throw Error('The component must allow at least one target kind');
-    if (parameters.change.kind==='delete_socket' && parameters.change.name===undefined && parameters.change.rank===undefined)
-      throw Error('Identify the socket by its native Name or Rank');
     const {origin,pathname}=new URL(loginomUrl);
     const checkpoint={sourceOperation:source.operation_id,workflowRef,sessionId:metadata.sessionId,
       account:state.loginom_account,packagePath:state.package_ref.path,build:state.target.loginom_build,origin,pathname};
@@ -82,7 +80,7 @@ async function run(page,task,inStudio) {
       DERIVED_SOCKET_PROTECTED:'Studio does not allow inherited sockets to be deleted (IsDerived: true).',
       DERIVED_NODE_LIMIT:'Adding a node would exceed the 200-node scenario limit.',
       DERIVED_NO_FREE_POINT:'No reachable free point was found on the active canvas.',
-      DERIVED_SOCKET_NOT_PROVEN:'The requested inherited socket was not uniquely verified in the ports editor.',
+      DERIVED_SOCKET_NOT_PROVEN:'The requested inherited socket was not uniquely verified in the active model.',
       DERIVED_TARGET_DISABLED:'The component does not allow the requested node kind.',
       DERIVED_ALREADY_EXISTS:'The submodel already has a referring component.',
       DERIVED_BASE_DELETIONS_REQUIRED:'Provide base_deleted_node_ids to distinguish children deleted from the base from local additions.',
@@ -166,20 +164,79 @@ async function inStudio({task,name}) {
   };
   assertOwner();
 
+  const prefix=ref.prefix+';ModelForm;', diagram=model?.FDiagram, graph=diagram?.FmxGraph, canvas=graph?.container;
+  const sameGraph=()=>tree===(source.nodeTargetWorkflowNode??source.stepWorkflowNode) && model instanceof app.ModelForm
+    && controller.Node?.data?.node===tree && model.FDiagram===diagram && diagram?.FmxGraph===graph
+    && visible(canvas) && exact(prefix+'cmpDiagram').includes(canvas);
   if (change.kind==='delete_socket') {
+    const socketType=change.direction==='input'?0:1;
+    const notProven={refusal:'DERIVED_SOCKET_NOT_PROVEN'};
+    const identify=async sockets=>{
+      const matches=[];
+      for (const socket of sockets) {
+        if (change.name!==undefined && await socket?.Name!==change.name && await socket?.DisplayName!==change.name) continue;
+        if (change.rank!==undefined && await socket?.Rank!==change.rank) continue;
+        const inherited=await socket?.IsDerived===true;
+        if (change.name!==undefined || change.rank!==undefined || inherited) matches.push(inherited);
+      }
+      return matches.length===1 && matches[0]?{refusal:'DERIVED_SOCKET_PROTECTED'}:notProven;
+    };
     // The local port editor can replace the workflow view within the same tab.
     const gridTid=ref.prefix+';WizrdMCF;GenericModelComponentWizard;grdModelPorts';
     const grids=exact(gridTid).filter(visible);
-    const grid=grids.length===1 && Ext.getCmp(grids[0].id);
-    const wizard=model?.FWizardItems?.FItems?.find(i=>i.FWizard?.Items?.grdModelPorts===grid)?.FWizard;
-    const matches=wizard?.FSocketStore?.getRange().filter(({data})=>data.SocketType===(change.direction==='input'?0:1)
-      && (change.name===undefined || data.Name===change.name) && (change.rank===undefined || data.Rank===change.rank))??[];
-    return {refusal:matches.length===1 && matches[0].data.IsDerived===true?'DERIVED_SOCKET_PROTECTED':'DERIVED_SOCKET_NOT_PROVEN'};
+    if (grids.length && change.node_id===undefined) {
+      const grid=grids.length===1 && Ext.getCmp(grids[0].id);
+      const wizard=grid && model?.FWizardItems?.FItems?.find(i=>i.FWizard?.Items?.grdModelPorts===grid)?.FWizard;
+      const records=wizard?.FSocketStore?.getRange()??[];
+      const result=await identify(records.map(record=>record.data).filter(data=>data?.SocketType===socketType));
+      assertOwner();
+      return visible(grids[0])?result:notProven;
+    }
+
+    if (!sameGraph()) return notProven;
+    const direction=socketType===0?'InputSockets':'OutputSockets';
+    const readSockets=async owner=>{
+      const directional=await owner?.[direction];
+      const list=directional??await owner?.Sockets??await owner?.Ports;
+      if (list==null) return;
+      const array=Array.isArray(list);
+      const count=array?list.length:await list.Count;
+      if (!Number.isSafeInteger(count) || count<0 || !array && typeof list.Items!=='function') return;
+      const sockets=[];
+      for (let i=0;i<count;i++) {
+        assertOwner();
+        const socket=await (array?list[i]:list.Items(i));
+        if (socket && (directional!=null || await socket.SocketType===socketType)) sockets.push(socket);
+      }
+      return sockets;
+    };
+    const readComponentSockets=async node=>{
+      const component=await node?.Component;
+      const sockets=await readSockets(component);
+      if (sockets) return sockets;
+      const engine=await component?.Engine??await node?.Engine;
+      const generic=engine && await globalThis.safeCast(engine,bg.IBGModelGenericComponentEngine);
+      return await readSockets(generic??engine)??await readSockets(await generic?.Model);
+    };
+    if (change.node_id===undefined) {
+      if (diagram.FIsSubmodel!==true) return notProven;
+      const unit=await model.FModelUnit;
+      const sockets=await readSockets(unit)??await readComponentSockets(await tree.ParentNode?.ParentNode?.FModelNode);
+      const result=await identify(sockets??[]);
+      assertOwner();
+      return sameGraph() && diagram.FIsSubmodel===true && await model.FModelUnit===unit?result:notProven;
+    }
+
+    const nodes=diagram.FNodes?.FCollection;
+    const targets=Array.isArray(nodes)?nodes.filter(node=>node.FGuid===change.node_id):[];
+    const [target]=targets;
+    if (targets.length!==1 || !(target instanceof mx.node.GenericInheritedNode)) return notProven;
+    const result=await identify(await readComponentSockets(await target.GetData())??[]);
+    assertOwner();
+    return sameGraph() && diagram.FNodes?.FCollection?.includes(target)?result:notProven;
   }
 
-  const prefix=ref.prefix+';ModelForm;', diagram=model?.FDiagram, graph=diagram?.FmxGraph, canvas=graph?.container;
-  if (tree!==(source.nodeTargetWorkflowNode??source.stepWorkflowNode) || !(model instanceof app.ModelForm)
-    || !visible(canvas) || !exact(prefix+'cmpDiagram').includes(canvas)) throw Error('DERIVED_WORKFLOW_CHANGED');
+  if (!sameGraph()) throw Error('DERIVED_WORKFLOW_CHANGED');
   const native=model.Items, panel=native.pnlDerivedVendors, accordion=native.pnlVendorsAccordeon;
   const panelSection=native.pnlDerivedVendorsContainer;
   const dialogs=()=>[...document.querySelectorAll('.x-window,[role="dialog"],[role="alertdialog"]')].filter(e=>{
