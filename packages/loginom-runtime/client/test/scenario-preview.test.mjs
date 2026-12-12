@@ -16,7 +16,7 @@ const ref={prefix,tab_tid:tabTid,workflow_id:'workflow',navigation_path:[]};
 const args={operation_id:'preview',document_id:'document',workflow_id:'workflow',node_id:'node',port_kind:'table',port_index:1};
 
 function fixture({kind='table',values=[17],dataType=typeof values[0]==='string'?5:4,treeValues=[42],allowClose=true,startForm=false,
-  hoverTarget,cold=false,selectionOverlay=false,untaggedPort=false,portIndex=1}={}) {
+  hoverTarget,cold=false,selectionOverlay=false,untaggedPort=false,portIndex=1,treeArray=false}={}) {
   const effects=[];
   const elements=[];
   const components=new Map();
@@ -91,14 +91,15 @@ function fixture({kind='table',values=[17],dataType=typeof values[0]==='string'?
   const rpcSession={};
   const proxy=(name,methods={})=>({...methods,$S:rpcSession,dispose:async()=>resources.push(name)});
   const resources=[];
-  const leaves=treeValues.map((value,index)=>proxy('leaf',{
+  const leaves=(treeArray?[]:treeValues).map((value,index)=>proxy('leaf',{
     get_Name:async()=>index===0?'count':'field'+index,get_DisplayName:async()=>index===0?'Count':'Field '+index,
     get_IsContainer:async()=>false,get_IsArray:async()=>false,get_DataType:async()=>typeof value==='string'?5:4,
   }));
   const children=proxy('children',{get_Count:async()=>leaves.length,getItem:async index=>leaves[index]});
-  const treeRoot=proxy('root',{get_Name:async()=>'Root',get_DisplayName:async()=>'Root',get_IsContainer:async()=>true,
-    get_IsArray:async()=>false,get_SubNodes:async()=>children});
-  const reader=proxy('reader',{GetRowCount:async()=>1,AsVariant:async index=>treeValues[index-1]});
+  const treeRoot=proxy('root',{get_Name:async()=>'Root',get_DisplayName:async()=>'Root',get_IsContainer:async()=>!treeArray,
+    get_IsArray:async()=>treeArray,get_SubNodes:async()=>children,get_DataType:async()=>5});
+  const reader=proxy('reader',{GetRowCount:async()=>treeArray?treeValues.length:1,
+    AsVariant:async(index,row)=>treeValues[treeArray?row:index-1]});
   const sourceTree=proxy('tree',{$:{ $I:101 },get_RootNodeDef:async()=>treeRoot,GetReader:async()=>reader});
   port.data.$S=rpcSession;
   port.data.get_Output=async()=>proxy('output',{QueryInterface:async()=>sourceTree});
@@ -440,6 +441,23 @@ test('budget-truncated tree previews settle with a valid receipt',async t=>{
       assert.deepEqual(f.effects,['hover','contextmenu','preview',pin?'pin':'close']);
     });
   }
+});
+
+test('trims a near-megabyte, 256-node tree and closes Quick Preview within 500 ms',{timeout:500},async t=>{
+  const f=fixture({kind:'tree',treeArray:true,treeValues:Array(255).fill('a'.repeat(3800))});
+  const started=performance.now();
+  const result=await run(f,{...args,port_kind:'tree'});
+  const elapsed=performance.now()-started;
+  t.diagnostic(`Strict VM preview: ${elapsed.toFixed(1)} ms`);
+  assert.ok(elapsed<500,`Expected preview to settle within 500 ms, took ${elapsed.toFixed(1)} ms`);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(result.output.completeness,'truncated');
+  assert.equal(result.output.package_saved,false);
+  const {instances,node_count}=result.output.ports[0].tree;
+  assert.ok(node_count>1&&node_count<256);
+  assert.equal(instances.length,node_count);
+  assert.deepEqual(f.effects,['hover','contextmenu','preview','close']);
 });
 
 test('readiness requires both server statuses and a nonrunning node before any gesture',async()=>{

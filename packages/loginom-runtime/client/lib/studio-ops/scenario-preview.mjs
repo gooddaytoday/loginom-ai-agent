@@ -129,9 +129,18 @@ async function previewScenarioPort(page,task,inspect,budget,wireBudget,cacheNote
       completeness:'truncated',ports:[port],limitations:[cacheNote]});
     const wireSize=()=>{
       result.output.completeness=port.sample_complete?'complete':'truncated';
+      const reserve=2000,limit=wireBudget-reserve;
+      // The envelope includes each value twice, at a minimum of one byte per UTF-16 code unit.
+      let minimum=0;
+      for(const node of port.tree?.instances??[]){
+        if(typeof node.value!=='string')continue;
+        minimum+=2*node.value.length;
+        if(minimum>limit)return minimum+reserve;
+      }
       const wire=JSON.stringify({
         content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result,
       });
+      if(wire.length>limit)return wire.length+reserve;
       let bytes=0;
       for(const char of wire){
         const code=char.codePointAt(0);
@@ -139,8 +148,9 @@ async function previewScenarioPort(page,task,inspect,budget,wireBudget,cacheNote
         else if(code<=0x7ff)bytes+=2;
         else if(code<=0xffff)bytes+=3;
         else bytes+=4;
+        if(bytes>limit)return bytes+reserve;
       }
-      return bytes+2000;
+      return bytes+reserve;
     };
     // Keep the budget helper's legacy output.status outside the Dock receipt.
     budget({output:{ports:[port]},limitations:result.output.limitations},{wireSize,allowCompleteTreePreview:true});
