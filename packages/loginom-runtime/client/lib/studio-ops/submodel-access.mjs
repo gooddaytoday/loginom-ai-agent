@@ -352,6 +352,11 @@ async function accessStep({task,step}) {
     require(!dialogs.length && !menus.length && !masked(), 'The graph is blocked.');
     const body=graph.view.getState(node.FCell)?.shape?.node;
     require(visible(body) && canvas.contains(body), 'The native node shape is unavailable.');
+    const controls=node.FControls;
+    const controlsValid=controls?.parent===node && controls.FCell?.parent===node.FCell;
+    const controlsEl=controlsValid ? graph.view.getState(controls.FCell)?.shape?.node : null;
+    const blockedHit=dialogSelector+',.x-menu,.bg-mask-message,.x-mask-msg,'
+      +'[data-tid$=";Launch"],[data-tid$=";Setting"],[data-tid$=";GenericEnterLabel"]';
     const box=body.getBoundingClientRect(), bounds=canvas.getBoundingClientRect();
     const left=Math.max(0,bounds.left), right=Math.min(innerWidth,bounds.right);
     const top=Math.max(0,bounds.top), bottom=Math.min(innerHeight,bounds.bottom);
@@ -359,9 +364,12 @@ async function accessStep({task,step}) {
       const x=box.left+box.width*dx, y=box.top+box.height*dy;
       if (!(x>left && x<right && y>top && y<bottom)) continue;
       const hit=document.elementFromPoint(x,y);
-      if (hit && canvas.contains(hit) && !hit.closest(dialogSelector+',.x-menu,.bg-mask-message,.x-mask-msg')
-        && (body.contains(hit) || body.ownerSVGElement && hit.ownerSVGElement===body.ownerSVGElement
-          && graph.getCellAt(x-bounds.left+canvas.scrollLeft,y-bounds.top+canvas.scrollTop)===node.FCell)) return {x,y};
+      if (!hit || !canvas.contains(hit) || hit.closest(blockedHit)) continue;
+      if (body.contains(hit) || controlsEl?.contains(hit)) return {x,y};
+      if (body.ownerSVGElement && hit.ownerSVGElement===body.ownerSVGElement) {
+        const cellAt=graph.getCellAt(x-bounds.left+canvas.scrollLeft,y-bounds.top+canvas.scrollTop);
+        if (cellAt===node.FCell || controlsValid && cellAt===controls.FCell) return {x,y};
+      }
     }
     const x=(box.left+box.right)/2, y=(box.top+box.bottom)/2;
     const outsideX=x<=left || x>=right, outsideY=y<=top || y>=bottom;

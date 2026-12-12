@@ -19,9 +19,10 @@ const request = {document_id:'doc',workflow_id:'workflow',node_id:'node'};
 const tool = 'dock_submodel_access';
 
 function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=false, beforeConfirm,
-  svgOverlay=false, initiallySelected=true, popupTid='frmSelectVisibilityForm', delayedRadio=false, visibilityFailure}={}) {
+  svgOverlay=false, selectionOverlay=false, overlayAction, initiallySelected=true, popupTid='frmSelectVisibilityForm',
+  delayedRadio=false, visibilityFailure}={}) {
   const gestures = [];
-  let mouseClicks = 0;
+  const clickPoints = [];
   let surface = 'graph';
   let selectedVisibility = 0;
   let pendingVisibility;
@@ -67,13 +68,29 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
       : {left,right:left+40,width:40,top,bottom:top+40,height:40};
   }
   const node = {FGuid:'node',FCell:{},FLocked:false,data:{Visibility:0},FPorts:[]};
-  const graph = {container:canvas,view:{getState:()=>({shape:{node:canvasNode}}),scale:1,translate:{x:0,y:0}},
-    getCellAt:(x,y)=>x===25 && y===10 && svgOverlay!=='foreign-cell'?node.FCell:null,
+  let selected=initiallySelected?node:null;
+  const controlsOwner=selectionOverlay==='foreign' ? {FCell:{}} : node;
+  const controlsEl=add((controlsOwner===node?canvasNode.tid:'other-node')+';NodesControls',{parent:svg});
+  controlsEl.ownerSVGElement=svg;
+  const actionButton=overlayAction && add(canvasNode.tid+';'+overlayAction,{parent:controlsEl});
+  const actionIcon=actionButton && add(actionButton.tid+';Icon',{parent:actionButton});
+  if (actionIcon) {
+    actionIcon.ownerSVGElement=svg;
+    actionIcon.closest=selector=>selector.split(',').includes('[data-tid$=";'+overlayAction+'"]')?actionButton:null;
+  }
+  if (selectionOverlay) node.FControls={parent:controlsOwner,FCell:{parent:controlsOwner.FCell}};
+  const controlsVisible=()=>selectionOverlay && selected===node;
+  const graph = {container:canvas,view:{
+    getState:cell=>({shape:{node:cell===node.FControls?.FCell?controlsEl:canvasNode}}),
+    scale:1,translate:{x:0,y:0}},
+    getCellAt:(x,y)=>{
+      if (controlsVisible()) return node.FControls.FCell;
+      return x===25 && y===10 && svgOverlay!=='foreign-cell'?node.FCell:null;
+    },
     getSelectionCells:()=>[node.FCell]};
   canvas.scrollLeft = 0;
   canvas.scrollTop = 0;
   class ModelForm {}
-  let selected=initiallySelected?node:null;
   const model = Object.assign(new ModelForm(),{FDiagram:{FNodes:{FCollection:[node]},FmxGraph:graph},
     GetOneSelectedNode:()=>selected});
   const pkg = {ReadOnly:false}, workflow = {ParentNode:pkg};
@@ -92,6 +109,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   }}};
   components.set(popup.id,{el:{dom:popup},Controller:visibilityController});
   add('mn;mniNodeVisiblity',{parent:menu,when:menu.when,click:()=>{
+    assert.equal(selected,node);
     if (visibilityFailure==='menu') throw Error('Fixture details must stay private');
     surface='visibility';
     selectedVisibility=node.data.Visibility;
@@ -202,7 +220,12 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
       const value = JSON.parse(match[2]);
       return visible.filter(e=>match[1]==='^'?e.tid.startsWith(value):match[1]==='$'?e.tid.endsWith(value):e.tid===value);
     },
-    elementFromPoint:()=>pointFault&&revealNode?canvas:svgOverlay?overlay:canvasNode,
+    elementFromPoint:(x,y)=>{
+      if (pointFault && revealNode) return canvas;
+      if (controlsVisible() && actionIcon && x===60 && y===20) return actionIcon;
+      if (controlsVisible()) return selectionOverlay==='sibling-svg'?overlay:controlsEl;
+      return svgOverlay?overlay:canvasNode;
+    },
   };
   const receipt = {phase:'verified', workflowId:'workflow', tab, packageNode:pkg,
     request:JSON.stringify({session:'session'}), stepWorkflowNode:workflow,
@@ -219,12 +242,12 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   let waitedMs=0;
   const page = {
     evaluate:async(fn,args)=>runInNewContext('('+fn.toString()+')',browser)(args),
-    mouse:{click:async(_x,_y,options)=>{
-      mouseClicks++;
+    mouse:{click:async(x,y,options)=>{
+      clickPoints.push([x,y]);
       assert.equal(options?.button,'right');
       gestures.push('context menu');
       surface='menu';
-      if (svgOverlay) assert.deepEqual([_x,_y],[35,20]);
+      if (svgOverlay) assert.deepEqual([x,y],[35,20]);
     }},
     waitForTimeout:async ms=>{
       clock+=ms;
@@ -247,8 +270,8 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   };
   const runtime = createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},
     studioWorkspace:{metadata,loginomUrl:origin+'/app/'},execute});
-  return {runtime,gestures,node,targetPath,canvas,metadata,execute,getSurface:()=>surface,
-    mouseClicks:()=>mouseClicks,restoreAttempts:()=>restoreAttempts,waitedMs:()=>waitedMs,
+  return {runtime,gestures,node,targetPath,canvas,metadata,execute,clickPoints,getSurface:()=>surface,
+    mouseClicks:()=>clickPoints.length,restoreAttempts:()=>restoreAttempts,waitedMs:()=>waitedMs,
     enableDeactivationCancel:()=>{cancelBlocked=false;},
     run:parameters=>runtime.runStudioOp(findStudioOp(tool),{...request,...parameters})};
 }
@@ -322,6 +345,35 @@ test('SCN-40 changes the native modifier through the menu under a sibling SVG ov
   assert.equal(gestures.length,count);
 });
 
+test('SCN-40 changes the modifier again with native NodesControls covering the selected node', async () => {
+  const {gestures,node,run}=fixture({selectionOverlay:true,initiallySelected:false});
+  for (const [modifier,native] of [['internal',2],['private',0]]) {
+    const result=await run({operation_id:modifier,kind:'visibility',modifier});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(node.data.Visibility,native);
+    assert.equal(result.output.package_saved,false);
+  }
+  assert.equal(gestures.filter(tid=>tid==='context menu').length,2);
+  assert.equal(gestures.filter(tid=>tid==='mn;mniNodeVisiblity').length,2);
+});
+
+for (const overlayAction of ['Launch','Setting','GenericEnterLabel']) {
+  test('SCN-40 skips a click inside the '+overlayAction+' button on NodesControls', async () => {
+    const {clickPoints,node,run}=fixture({selectionOverlay:true,overlayAction});
+    const result=await run({operation_id:'skip-action',kind:'visibility',modifier:'protected'});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(clickPoints,[[35,20]]);
+    assert.equal(node.data.Visibility,1);
+  });
+}
+
+test('SCN-40 can identify its NodesControls cell through a sibling SVG shape', async () => {
+  const {node,run}=fixture({selectionOverlay:'sibling-svg'});
+  const result=await run({operation_id:'overlay-cell',kind:'visibility',modifier:'protected'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(node.data.Visibility,1);
+});
+
 for (const [kind,inputCount] of [['execute',1],['reference',0]]) {
   test('SCN-41 opens '+kind+' under a sibling SVG overlay, closes the wizard and verifies native ports', async () => {
     const {gestures,targetPath,getSurface,run}=fixture({kind,svgOverlay:true,initiallySelected:kind==='execute'});
@@ -335,13 +387,20 @@ for (const [kind,inputCount] of [['execute',1],['reference',0]]) {
   });
 }
 
-test('a sibling SVG overlay over another native cell does not receive a node gesture', async () => {
-  const {gestures,run}=fixture({svgOverlay:'foreign-cell'});
-  const result=await run({operation_id:'foreign-cell',kind:'visibility',modifier:'protected'});
-  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
-  assert.match(result.error.message,/obscured/);
-  assert.deepEqual(gestures,[]);
-});
+for (const [label,options] of [
+  ['another native cell',{svgOverlay:'foreign-cell'}],
+  ['another node\'s NodesControls',{selectionOverlay:'foreign'}],
+]) {
+  test('SCN-40 refuses to click '+label, async () => {
+    const {gestures,node,run}=fixture(options);
+    const result=await run({operation_id:'foreign-cell',kind:'visibility',modifier:'protected'});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.error.code,'SUBMODEL_ACCESS_PREFLIGHT');
+    assert.equal(result.error.message,'The native node shape is obscured.');
+    assert.deepEqual(gestures,[]);
+    assert.equal(node.data.Visibility,0);
+  });
+}
 
 for (const popupTid of ['frmSelectVisibilityForm','MF;SelectVisibilityForm']) {
   test('SCN-40 waits for the selected radio in '+popupTid+' before applying', async () => {
