@@ -27,7 +27,14 @@ const origin='https://studio.example';
 const workflowRef={workflow_id:'wf',prefix:'MF;TF',tab_tid:'tab',navigation_path:[]};
 const formTid='MF;TF;ModelForm;ConfigureDerivedVendorForm';
 const canvasTid='MF;TF;ModelForm;cmpDiagram';
-const portsTid='MF;TF;WizrdMCF;GenericModelComponentWizard;grdModelPorts';
+const wizardTid='MF;TF;WizrdMCF';
+const portsTid=wizardTid+';GenericModelComponentWizard;grdModelPorts';
+const socketRows=[
+  {Name:'Sales',DisplayName:'Выручка',Rank:0,SocketType:0,IsDerived:true},
+  {Name:'Local',Rank:1,SocketType:0,IsDerived:false},
+  {Name:'Results',Rank:0,SocketType:1,IsDerived:true},
+  {Name:'Errors',Rank:1,SocketType:1,IsDerived:true},
+];
 const create={kind:'create',node_id:'base',allow_execute:false,allow_derived:true};
 const request=(change,operation_id='lifecycle')=>({operation_id,document_id:'doc',workflow_id:'wf',change});
 
@@ -36,7 +43,8 @@ function fixture({
   baseDeletedNode=false,loseLocalNode=false,localLinkDeleted=false,restoreLocalLink=false,cliDraft=false,
   scale=1,translate={x:0,y:0},stickyDrag=false,dropWindows=[],clampRestore=false,stalePalette=false,
   wrapDroppedNode=false,droppedNodeClass,dropLinkChange,wrongVendor=false,inheritanceLinks=false,exportInheritanceLink=true,
-  viewport=[1060,740],canvasBounds=[260,30,800,700],canvasScroll=[13,27],nodeBounds={},nodeSockets,activeSockets,
+  viewport=[1060,740],canvasBounds=[260,30,800,700],canvasScroll=[13,27],nodeBounds={},
+  socketCanvas,ignoreWizardClose=false,
 }={}) {
   const gestures=[], dom=new Map(), components=new Map(), keyState=new Set();
   const box=(x=0,y=0,width=800,height=700)=>({x,y,left:x,top:y,width,height,right:x+width,bottom:y+height});
@@ -111,7 +119,10 @@ function fixture({
   const oldNodes=[instanceFilter,...(baseDeletedNode?[formerBaseNode,localNode]:[]),...(localLinkDeleted?[instanceGroup]:[])];
   original.data={GlobalNodeID:'instance-global',Guid:'base',VendorModified:true,Vendor:derivedVendor,
     Component:component(workflow(oldNodes,[]))};
-  if (nodeSockets) original.data.Component.InputSockets=Promise.resolve(collection(nodeSockets));
+  if (socketCanvas) {
+    original.data.Status=0;
+    original.data.Component.InputSockets=Promise.resolve(collection([{Name:'Sales',DisplayName:'Выручка',Rank:0}]));
+  }
   const graph={
     model:{updateLevel:0,contains:()=>true},
     view:{scale,translate,getState:cell=>nodeBounds[cell.id]??{x:10,y:15,width:32,height:32}},
@@ -195,23 +206,59 @@ function fixture({
     mniResetConfiguration:model.OnResetConfiguration}[name])};
   model.FModelUnit={FindReferringVendor:async data=>data===original.data?referring:null,
     GetReferringVendorItem:async vendor=>vendor===derivedVendor?vendorItem:null};
-  if (activeSockets) {
+  if (socketCanvas==='inside') {
     diagram.FIsSubmodel=true;
-    model.FModelUnit.Sockets=collection(activeSockets);
+    model.FModelUnit.Sockets=collection([{Name:'Sales',SocketType:0,Rank:0}]);
   }
-  // This port editor is a separate surface in the same prepared tab.
-  function openPorts() {
+  class ModelGenericNodeTreeNode {
+    GetNodesByNodeType() {return [];}
+  }
+  class WizardTreeNode {}
+  const wizardType=12, msgBox={$className:'Ext.window.MessageBox'};
+  function openPorts(owned=false) {
+    const root=el('wizard'), close=el('close-wizard');
     const grid=el('grid');
+    root.contains=child=>child===grid || child===close;
+    dom.set(wizardTid,root);
     dom.set(portsTid,grid);
+    dom.set(wizardTid+';btnClose',close);
     components.set(grid.id,grid);
-    model.FWizardItems={FItems:[{FWizard:{Items:{grdModelPorts:grid},FSocketStore:{getRange:()=>[
-      {data:{Name:'Sales',DisplayName:'Выручка',Rank:0,SocketType:0,IsDerived:true}},
-      {data:{Name:'Local',Rank:1,SocketType:0,IsDerived:false}},
-    ]}}}]};
+    components.set(close.id,{el:{dom:close}});
+    const wizardTree=Object.assign(new WizardTreeNode(),{ParentNode:ownerTree});
+    const form={FModelNode:original.data,FView:{el:{dom:root}},FWizardItems:{FItems:[{FWizard:{
+      Items:{grdModelPorts:grid},FSocketStore:{isLoading:()=>loading,getRange:()=>socketRows.map(data=>({data}))},
+    }}]}};
+    let loading=owned;
+    controller.Node={data:{node:wizardTree}};
+    controller.FController=form;
+    canvas.isConnected=false;
+    close.click=()=>{
+      gestures.push('close-ports');
+      const dialog=el('close-confirmation'), yes=el('yes'), msg=el('message');
+      msg.textContent='Вы действительно хотите закрыть мастер настройки?';
+      msg.closest=()=>dialog;
+      dialog.contains=child=>child===msg || child===yes;
+      Object.assign(msgBox,{el:{dom:dialog},cfg:{fn(){}}});
+      components.set(dialog.id,msgBox);
+      dom.set('msgbox',dialog);dom.set('msgbox;cnt;cnt;cmp',msg);dom.set('msgbox;tlb;yes',yes);
+      yes.click=()=>{
+        gestures.push('confirm-close-ports');
+        for (const id of ['msgbox','msgbox;cnt;cnt;cmp','msgbox;tlb;yes']) dom.delete(id);
+        if (ignoreWizardClose) return;
+        for (const id of [wizardTid,portsTid,wizardTid+';btnClose']) dom.delete(id);
+        controller.Node={data:{node:tree}};
+        controller.FController=model;
+        canvas.isConnected=true;
+      };
+    };
+    return ()=>{loading=false;};
   }
 
   const conn={Connected:true,Session:{},FRemoteSession:{},FSession:{},UserName:'worker'};
   const pkg={PackageFileName:null,ReadOnly:false}, tree={ParentNode:pkg};
+  const parentWorkflow=socketCanvas==='inside'?{ParentNode:pkg}:tree;
+  const ownerTree=Object.assign(new ModelGenericNodeTreeNode(),{FGuid:'base',FModelNode:original.data,ParentNode:parentWorkflow});
+  if (socketCanvas==='inside') tree.ParentNode={ParentNode:ownerTree};
   const stepSession={connection:conn,nativeSession:conn.Session,remote:conn.FRemoteSession,local:conn.FSession,account:'worker'};
   const receipt={phase:'verified',workflowId:'wf',request:'{"session":"session"}',stepSession,tab,
     packageNode:pkg,boundPackagePath:null,nodeTargetWorkflowNode:tree};
@@ -245,7 +292,20 @@ function fixture({
       },
     });
   }
-  const controller={Node:{data:{node:tree}},FController:model};
+  let finishPortLoad;
+  const ownerRecord={data:{node:ownerTree}};
+  const controller={Node:{data:{node:tree}},FController:model,
+    async NodeMapping(node){
+      assert.equal(node,original.data);
+      return {Node:ownerRecord,MapNode:ownerTree};
+    },
+    async SetNode(record,type){
+      assert.equal(record,ownerRecord);
+      assert.equal(type,wizardType);
+      gestures.push('open-ports');
+      finishPortLoad=openPorts(true);
+    },
+  };
   const context={
     Map,
     document:{
@@ -263,25 +323,28 @@ function fixture({
     },
     location:{origin,pathname:'/app/'},getComputedStyle:()=>({visibility:'visible'}),innerWidth:viewport[0],innerHeight:viewport[1],
     mx:{node:classes,link:exportInheritanceLink?{InheritanceLink}:{}},
-    Ext:{getCmp:id=>components.get(id)},SetOf:{in:(bit,mask)=>Boolean((1<<bit)&mask)},
+    Ext:{getCmp:id=>components.get(id),Msg:msgBox},SetOf:{in:(bit,mask)=>Boolean((1<<bit)&mask)},
     safeCast:async value=>value,
-    bg:{app:{Version:'7.4.2',ModelForm,Application:{FInstance:{FMainForm:{FMapTree:map,
+    bg:{app:{Version:'7.4.2',ModelForm,ModelGenericNodeTreeNode,WizardTreeNode,MapTreeNodeType:{Wizard:wizardType},
+      Application:{FInstance:{FMainForm:{FMapTree:map,
       Items:{Workspace:{getActiveTab:()=>({Controller:controller})}}}}}},
-      IBGModelGenericComponentEngine:{},IBGDerivedModelComponentVendor:{},TBGDerivedModelComponentTarget:{ctExecNode:0,ctDerivedNode:1},
+      IBGModelGenericComponentEngine:{},IBGDerivedModelComponentVendor:{},TBGModelNodeStatus:{mnsActive:1},
+      TBGDerivedModelComponentTarget:{ctExecNode:0,ctDerivedNode:1},
       select:(value,fn)=>value && fn(value),selectAll:(value,fn)=>Array.from({length:value.Count},(_,i)=>fn(value.Items(i))),
       selectAsync:async (value,fn)=>{fn(value);return callback=>callback(value);}},
     __loginomDockPreparationV1:state,
   };
   state.document=context.document;
   const vm=runInNewContext('globalThis',context);
-  let dragging=false, dropped=false, dropPoint, phase, expirePhase, clockOffset=0;
+  let dragging=false, dropped=false, dropPoint, phase, expirePhase, expireGesture, clockOffset=0;
   const page={
     evaluate:async (fn,data)=>{
       phase=data?.name;
       return structuredClone(await vm.eval('('+fn.toString()+')')(structuredClone(data)));
     },
     waitForTimeout:async ()=>{
-      if (expirePhase && phase===expirePhase) {
+      finishPortLoad?.();
+      if (expirePhase && phase===expirePhase && (!expireGesture || gestures.includes(expireGesture))) {
         expirePhase=undefined;
         clockOffset=60_000;
       }
@@ -346,7 +409,9 @@ function fixture({
     return runInNewContext(code,{Date:class extends Date {static now(){return Date.now()+clockOffset;}}})(page);
   };
   return {metadata,gestures,page,openPorts,execute,shutdown,saves,
-    expireWaitAfter:name=>{expirePhase=name;},hideWindow:id=>dom.delete(id),
+    expireWaitAfter:(name,gesture)=>{expirePhase=name;expireGesture=gesture;},hideWindow:id=>dom.delete(id),
+    get onCanvas(){return controller.FController===model && canvas.isConnected;},
+    get packageReadOnly(){return pkg.ReadOnly;},
     get dropPoint(){return dropPoint;},get view(){return [canvas.scrollTop,canvas.scrollLeft,offset.y,accordion.collapsed,
     panelSection.collapsed,folderCollapsed,vendorSelection[0]?.data.vendorGuid];},allowRestore:()=>{restoreFails=false;},
     get mask(){return derivedVendor.Targets;},get scenario(){return original.data.Component.Engine.Model.WorkFlow;},
@@ -575,35 +640,31 @@ test('SCN-36 protects the uniquely identified native IsDerived socket',async()=>
   assert.equal((await run('Выручка','sales-display')).error.code,'DERIVED_SOCKET_PROTECTED');
   assert.equal((await run('Local')).error.code,'DERIVED_SOCKET_NOT_PROVEN');
   assert.deepEqual(f.gestures,[]);
+  assert.equal(f.onCanvas,false);
 });
 
-test('delete_socket protects an inherited node socket by display name without the ports wizard',async()=>{
-  const f=fixture({linked:true,nodeSockets:[
-    {Name:'Sales',DisplayName:'Выручка',Rank:0,IsDerived:Promise.resolve(true)},
-    {Name:'Local',DisplayName:'Локальный',Rank:1,IsDerived:false},
-  ]});
+const portGestures=['open-ports','close-ports','confirm-close-ports'];
+
+test('delete_socket reads inheritance in the target node wizard and returns to the parent canvas',async()=>{
+  const f=fixture({linked:true,socketCanvas:'parent'});
   const change={kind:'delete_socket',node_id:'base',direction:'input',name:'Выручка'};
+  const before=f.scenario;
   const inherited=await f.runtime.runStudioOp(op,request(change));
   assert.equal(inherited.status,'NOT_APPLIED',JSON.stringify(inherited));
   assert.equal(inherited.error.code,'DERIVED_SOCKET_PROTECTED');
   assert.equal(inherited.effect_possible,false);
   assert.equal(inherited.cleanup_complete,true);
-  const local=await f.runtime.runStudioOp(op,request({...change,name:'Локальный'},'local'));
-  assert.equal(local.error.code,'DERIVED_SOCKET_NOT_PROVEN');
   const wrongNode=await f.runtime.runStudioOp(op,request({...change,node_id:'missing'},'wrong-node'));
   assert.equal(wrongNode.error.code,'DERIVED_SOCKET_NOT_PROVEN');
-  assert.deepEqual(f.gestures,[]);
+  assert.equal(f.onCanvas,true);
+  assert.equal(f.scenario,before);
+  assert.deepEqual(f.gestures,portGestures);
   assert.deepEqual(f.saves,{save:0,saveAs:0});
   assert.equal(f.runtime.hasUnsettledWork(),false);
 });
 
-test('delete_socket reads the active submodel sockets and allows clean CLI shutdown',async t=>{
-  const f=fixture({cliDraft:true,activeSockets:[
-    {Name:'Sales',SocketType:0,Rank:0,IsDerived:true},
-    {Name:'Local',SocketType:0,Rank:1,IsDerived:false},
-    {Name:'Results',SocketType:1,Rank:0,IsDerived:true},
-    {Name:'Errors',SocketType:1,Rank:1,IsDerived:true},
-  ]});
+test('delete_socket opens the current submodel wizard, restores its canvas and allows clean CLI shutdown',async t=>{
+  const f=fixture({linked:true,cliDraft:true,socketCanvas:'inside'});
   const {bridge,call}=await connectMcp(t,f,{cliDraft:true});
   for (const [operationId,direction,selector,code] of [
     ['input','input',{},'DERIVED_SOCKET_PROTECTED'],
@@ -615,16 +676,66 @@ test('delete_socket reads the active submodel sockets and allows clean CLI shutd
     assert.equal(result.error.code,code,JSON.stringify(result));
     assert.equal(result.effect_possible,false);
     assert.equal(result.cleanup_complete,true);
+    assert.equal(f.onCanvas,true);
   }
   assert.equal(bridge.hasUnsettledWork(),false);
   await closeManagedResources({bridge},[]);
   assert.deepEqual(f.shutdown,['close','discard','avatar','logout']);
-  assert.deepEqual(f.gestures,[]);
+  assert.deepEqual(f.gestures,[...portGestures,...portGestures,...portGestures]);
+  assert.deepEqual(f.saves,{save:0,saveAs:0});
+});
+
+test('delete_socket closes the wizard before refusing an explicitly local socket',async()=>{
+  const f=fixture({linked:true,socketCanvas:'parent'});
+  const result=await f.runtime.runStudioOp(op,request({kind:'delete_socket',node_id:'base',direction:'input',name:'Local'}));
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'DERIVED_SOCKET_NOT_PROVEN');
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(f.onCanvas,true);
+  assert.deepEqual(f.gestures,portGestures);
+  assert.deepEqual(f.saves,{save:0,saveAs:0});
+});
+
+test('delete_socket reports an unclosed wizard as ambiguous',async()=>{
+  const f=fixture({linked:true,socketCanvas:'parent',ignoreWizardClose:true});
+  f.expireWaitAfter('restore','confirm-close-ports');
+  const result=await f.runtime.runStudioOp(op,request({kind:'delete_socket',node_id:'base',direction:'input',name:'Sales'}));
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,false);
+  assert.equal(f.onCanvas,false);
+  assert.equal(f.runtime.hasUnsettledWork(),true);
+  assert.deepEqual(f.gestures,portGestures);
   assert.deepEqual(f.saves,{save:0,saveAs:0});
 });
 
 const update={kind:'update',node_id:'base',locally_deleted_node_ids:['sort']};
 const reset={kind:'reset',node_id:'base',removed_nodes:[{node_id:'sort',previous_global_node_id:'deleted-global'}]};
+
+test('derived command refusals leave the draft writable and allow CLI shutdown',async t=>{
+  const f=fixture({cliDraft:true,studioError:true});
+  const {bridge,call}=await connectMcp(t,f,{cliDraft:true});
+  for (const [change,code] of [
+    [create,'DERIVED_SOURCE_UNSUPPORTED'],
+    [{kind:'instantiate',mode:'loop',vendor_id:'missing'},'DERIVED_PALETTE_ITEM_UNAVAILABLE'],
+    [update,'DERIVED_SOURCE_UNSUPPORTED'],
+    [reset,'DERIVED_SOURCE_UNSUPPORTED'],
+  ]) {
+    const result=await call(op.tool.name,request(change,change.kind));
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.error.code,code);
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(result.effect_possible,false);
+    assert.equal(f.onCanvas,true);
+    assert.equal(f.packageReadOnly,false);
+  }
+  assert.equal(bridge.hasUnsettledWork(),false);
+  await closeManagedResources({bridge},[]);
+  assert.deepEqual(f.shutdown,['close','discard','avatar','logout']);
+  assert.deepEqual(f.gestures,['select','derive','dismiss']);
+  assert.deepEqual(f.saves,{save:0,saveAs:0});
+});
 
 test('instantiate, update and reset work on the same canvas with Studio inheritance links',async t=>{
   const f=fixture({linked:true,inheritanceLinks:true,cliDraft:true});

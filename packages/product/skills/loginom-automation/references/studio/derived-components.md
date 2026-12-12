@@ -81,16 +81,19 @@ needed to inspect processor-specific settings.
 
 ## Guard inherited sockets · SCN-36
 
-Call `{kind:"delete_socket",direction:"input"|"output",node_id?,name?}`
+Call `{kind:"delete_socket",direction:"input"|"output",node_id?,name?,rank?}`
 on the prepared canvas. Pass the derived node's GUID as `node_id` on its
 parent canvas. Inside the prepared derived submodel, omit `node_id`.
 Use the native Name, DisplayName, or exact `rank`. Omit both selectors
-when the direction has a single inherited socket. Keep the ports wizard
-closed and leave no dialogs open. If the ports wizard is already open for
-the target, the same request without `node_id` can read its records.
-Confirmed `IsDerived: true` returns `NOT_APPLIED / DERIVED_SOCKET_PROTECTED`
-with `effect_possible:false` and `cleanup_complete:true`. The check never
-deletes a socket or saves the package.
+when the direction has a single inherited socket. From the canvas, the tool
+opens the target's ports wizard, reads its socket store, cancels the wizard,
+and verifies the original canvas and graph. A wizard already open for the
+target stays open. A unique match with `IsDerived: true` returns
+`NOT_APPLIED / DERIVED_SOCKET_PROTECTED` with `effect_possible:false` and
+`cleanup_complete:true`. A local, absent or ambiguous match returns
+`DERIVED_SOCKET_NOT_PROVEN`. If return to the original canvas cannot be
+confirmed, the result is `AMBIGUOUS` with `cleanup_complete:false`. The tool
+uses only the wizard's Close path and leaves sockets and package contents intact.
 
 ## Recover an ambiguous result
 

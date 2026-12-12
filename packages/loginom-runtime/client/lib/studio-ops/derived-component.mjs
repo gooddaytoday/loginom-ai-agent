@@ -60,9 +60,9 @@ export const derivedComponentOp = {
 async function run(page,task,inStudio) {
   const phase=(name)=>page.evaluate(inStudio,{task,name});
   let timeoutDetail='';
-  const wait=async name=>{
+  const wait=async (name,reserve=0)=>{
     let reason='not_ready';
-    while (Date.now()+150<task.deadline) {
+    while (Date.now()+150+reserve<task.deadline) {
       const result=await phase(name);
       if (typeof result==='string') reason=result;
       else if (result) return result;
@@ -72,6 +72,7 @@ async function run(page,task,inStudio) {
     throw Error('DERIVED_READBACK_TIMEOUT');
   };
   const change=task.parameters.change;
+  const socketCheck=change.kind==='delete_socket';
   const receipt=(status,effect,clean,output={},code,detail='')=>({status,output,action_key:'scenario.derived_component',action_revision:'1',
     operation_id:task.operationId,phase:status==='SUCCEEDED'?(output.configuration_verified===false?'observed':'verified')
       :effect?'unverified':'preconditions',
@@ -80,7 +81,7 @@ async function run(page,task,inStudio) {
       DERIVED_SOCKET_PROTECTED:'Studio does not allow inherited sockets to be deleted (IsDerived: true).',
       DERIVED_NODE_LIMIT:'Adding a node would exceed the 200-node scenario limit.',
       DERIVED_NO_FREE_POINT:'No reachable free point was found on the active canvas.',
-      DERIVED_SOCKET_NOT_PROVEN:'The requested inherited socket was not uniquely verified in the active model.',
+      DERIVED_SOCKET_NOT_PROVEN:'The requested inherited socket was not uniquely verified in the ports wizard.',
       DERIVED_TARGET_DISABLED:'The component does not allow the requested node kind.',
       DERIVED_ALREADY_EXISTS:'The submodel already has a referring component.',
       DERIVED_BASE_DELETIONS_REQUIRED:'Provide base_deleted_node_ids to distinguish children deleted from the base from local additions.',
@@ -115,24 +116,27 @@ async function run(page,task,inStudio) {
         if (change.kind==='create') await wait('apply');
       }
     }
-    const proof=await wait('proof');
+    const proof=task.verifyOnly && socketCheck
+      ? {applied:false,...(change.node_id===undefined?{}:{node_id:change.node_id})}
+      : await wait('proof',socketCheck?5_000:0);
     await wait('restore');
     if (proof.refusal && !task.verifyOnly) return receipt('NOT_APPLIED',false,true,{},proof.refusal);
     return receipt('SUCCEEDED',proof.applied,true,{document_id:task.parameters.document_id,workflow_id:task.parameters.workflow_id,
       kind:change.kind,package_saved:false,...proof});
   } catch (error) {
-    let clean=!began, effect=began;
+    const detail=timeoutDetail;
+    let clean=!began, effect=began && !socketCheck;
     if (began) {
       try {
-        const state=await phase('cleanup');
+        const state=socketCheck ? await wait('cleanup') : await phase('cleanup');
         clean=state?.restored===true;
-        effect=state?.effect!==false;
+        if (!socketCheck) effect=state?.effect!==false;
       } catch {
         clean=false;
       }
     }
     const code=String(error?.message).match(/\bDERIVED_[A-Z_]+\b/)?.[0]??'DERIVED_COMPONENT_UNCONFIRMED';
-    return receipt(!effect && clean && !task.verifyOnly?'NOT_APPLIED':'AMBIGUOUS',effect,clean,{},code,timeoutDetail);
+    return receipt(!effect && clean && !task.verifyOnly?'NOT_APPLIED':'AMBIGUOUS',effect,clean,{},code,detail||timeoutDetail);
   }
 }
 
@@ -168,77 +172,6 @@ async function inStudio({task,name}) {
   const sameGraph=()=>tree===(source.nodeTargetWorkflowNode??source.stepWorkflowNode) && model instanceof app.ModelForm
     && controller.Node?.data?.node===tree && model.FDiagram===diagram && diagram?.FmxGraph===graph
     && visible(canvas) && exact(prefix+'cmpDiagram').includes(canvas);
-  if (change.kind==='delete_socket') {
-    const socketType=change.direction==='input'?0:1;
-    const notProven={refusal:'DERIVED_SOCKET_NOT_PROVEN'};
-    const identify=async sockets=>{
-      const matches=[];
-      for (const socket of sockets) {
-        if (change.name!==undefined && await socket?.Name!==change.name && await socket?.DisplayName!==change.name) continue;
-        if (change.rank!==undefined && await socket?.Rank!==change.rank) continue;
-        const inherited=await socket?.IsDerived===true;
-        if (change.name!==undefined || change.rank!==undefined || inherited) matches.push(inherited);
-      }
-      return matches.length===1 && matches[0]?{refusal:'DERIVED_SOCKET_PROTECTED'}:notProven;
-    };
-    // The local port editor can replace the workflow view within the same tab.
-    const gridTid=ref.prefix+';WizrdMCF;GenericModelComponentWizard;grdModelPorts';
-    const grids=exact(gridTid).filter(visible);
-    if (grids.length && change.node_id===undefined) {
-      const grid=grids.length===1 && Ext.getCmp(grids[0].id);
-      const wizard=grid && model?.FWizardItems?.FItems?.find(i=>i.FWizard?.Items?.grdModelPorts===grid)?.FWizard;
-      const records=wizard?.FSocketStore?.getRange()??[];
-      const result=await identify(records.map(record=>record.data).filter(data=>data?.SocketType===socketType));
-      assertOwner();
-      return visible(grids[0])?result:notProven;
-    }
-
-    if (!sameGraph()) return notProven;
-    const direction=socketType===0?'InputSockets':'OutputSockets';
-    const readSockets=async owner=>{
-      const directional=await owner?.[direction];
-      const list=directional??await owner?.Sockets??await owner?.Ports;
-      if (list==null) return;
-      const array=Array.isArray(list);
-      const count=array?list.length:await list.Count;
-      if (!Number.isSafeInteger(count) || count<0 || !array && typeof list.Items!=='function') return;
-      const sockets=[];
-      for (let i=0;i<count;i++) {
-        assertOwner();
-        const socket=await (array?list[i]:list.Items(i));
-        if (socket && (directional!=null || await socket.SocketType===socketType)) sockets.push(socket);
-      }
-      return sockets;
-    };
-    const readComponentSockets=async node=>{
-      const component=await node?.Component;
-      const sockets=await readSockets(component);
-      if (sockets) return sockets;
-      const engine=await component?.Engine??await node?.Engine;
-      const generic=engine && await globalThis.safeCast(engine,bg.IBGModelGenericComponentEngine);
-      return await readSockets(generic??engine)??await readSockets(await generic?.Model);
-    };
-    if (change.node_id===undefined) {
-      if (diagram.FIsSubmodel!==true) return notProven;
-      const unit=await model.FModelUnit;
-      const sockets=await readSockets(unit)??await readComponentSockets(await tree.ParentNode?.ParentNode?.FModelNode);
-      const result=await identify(sockets??[]);
-      assertOwner();
-      return sameGraph() && diagram.FIsSubmodel===true && await model.FModelUnit===unit?result:notProven;
-    }
-
-    const nodes=diagram.FNodes?.FCollection;
-    const targets=Array.isArray(nodes)?nodes.filter(node=>node.FGuid===change.node_id):[];
-    const [target]=targets;
-    if (targets.length!==1 || !(target instanceof mx.node.GenericInheritedNode)) return notProven;
-    const result=await identify(await readComponentSockets(await target.GetData())??[]);
-    assertOwner();
-    return sameGraph() && diagram.FNodes?.FCollection?.includes(target)?result:notProven;
-  }
-
-  if (!sameGraph()) throw Error('DERIVED_WORKFLOW_CHANGED');
-  const native=model.Items, panel=native.pnlDerivedVendors, accordion=native.pnlVendorsAccordeon;
-  const panelSection=native.pnlDerivedVendorsContainer;
   const dialogs=()=>[...document.querySelectorAll('.x-window,[role="dialog"],[role="alertdialog"]')].filter(e=>{
     if (!visible(e) || e.closest?.('.x-dd-drag-proxy,.x-tip')) return false;
     const rootId=e.closest?.('.x-window')?.id;
@@ -280,6 +213,141 @@ async function inStudio({task,name}) {
   const target=bg.TBGDerivedModelComponentTarget, flags=globalThis.SetOf;
   const allows=(mask,kind)=>flags.in(kind==='derived'?target.ctDerivedNode:target.ctExecNode,mask);
 
+  const operations=prep.derivedComponents??=new Map();
+  let entry=operations.get(task.operationId);
+  const wizardTid=ref.prefix+';WizrdMCF';
+  const wizardRoots=()=>exact(wizardTid).filter(visible);
+  if (change.kind==='delete_socket') {
+    const gridTid=wizardTid+';GenericModelComponentWizard;grdModelPorts';
+    const notProven={refusal:'DERIVED_SOCKET_NOT_PROVEN'};
+    const identify=records=>{
+      const socketType=change.direction==='input'?0:1;
+      const matches=records.filter(record=>!bg.ext?.fakegrouping?.IsFakeRecord(record)).map(record=>record.data)
+        .filter(socket=>socket?.SocketType===socketType
+          && (change.name===undefined || socket.Name===change.name || socket.DisplayName===change.name)
+          && (change.rank===undefined || socket.Rank===change.rank)
+          && (change.name!==undefined || change.rank!==undefined || socket.IsDerived===true));
+      return matches.length===1 && matches[0].IsDerived===true?{refusal:'DERIVED_SOCKET_PROTECTED'}:notProven;
+    };
+    const [root,...otherRoots]=wizardRoots();
+    const [gridEl,...otherGrids]=exact(gridTid).filter(visible);
+    const wizardTree=app.WizardTreeNode && tree instanceof app.WizardTreeNode?tree.ParentNode:null;
+    const workflow=source.nodeTargetWorkflowNode??source.stepWorkflowNode;
+    const wizardRoot=root && !otherRoots.length && wizardTree && model?.FView?.el?.dom===root ? root:null;
+    const read=()=>{
+      if (!gridEl || otherGrids.length || !wizardRoot?.contains(gridEl)) return;
+      const grid=Ext.getCmp(gridEl.id);
+      if (!grid) return;
+      const wizard=model.FWizardItems?.FItems?.find(i=>i.FWizard?.Items?.grdModelPorts===grid)?.FWizard;
+      const store=wizard?.FSocketStore;
+      if (store && !store.isLoading?.() && store.isLoaded?.()!==false) return identify(store.getRange());
+    };
+    const snapshot=({nodes,links})=>JSON.stringify([nodes.map(node=>{
+      const g=node.FCell?.geometry;
+      const ports=node.FPorts?.flatMap(group=>group.FCollection.map(port=>[port.FGuid,port.FType,port.FSubType]));
+      return [node.FGuid,node.FLabel?.FRawValue,g?.x,g?.y,g?.width,g?.height,ports];
+    }),links]);
+
+    if (name==='begin') {
+      if (root || gridEl) {
+        const requested=change.node_id===undefined || wizardTree?.FGuid===change.node_id && wizardTree.ParentNode===workflow;
+        return requested?read()??notProven:notProven;
+      }
+      if (!sameGraph() || busy() || dialogs().length || entry) return notProven;
+      const original=inventory();
+      const target=original.nodes.find(node=>node.FGuid===change.node_id);
+      const enclosing=tree.ParentNode?.ParentNode;
+      const inside=change.node_id===undefined;
+      const node=inside
+        ? app.ModelGenericNodeTreeNode && enclosing instanceof app.ModelGenericNodeTreeNode
+          && enclosing.FModelNode
+        : target instanceof mx.node.GenericInheritedNode && target.GetData();
+      if (!node || (inside && !(await globalThis.safeCast(await node.Vendor,bg.IBGDerivedModelComponentVendor)))) return notProven;
+      const {Node:record,MapNode:ownerTree}=await controller.NodeMapping(node);
+      const wizardType=app.MapTreeNodeType.Wizard;
+      if (record?.data?.node!==ownerTree || ownerTree?.FModelNode!==node
+        || (inside?ownerTree!==enclosing:ownerTree.ParentNode!==tree || ownerTree.FGuid!==change.node_id)
+        || ownerTree.GetNodesByNodeType(wizardType).some(wizard=>wizard.WizardForm)) return notProven;
+      assertOwner();
+      if (!sameGraph() || busy() || dialogs().length || wizardRoots().length) return notProven;
+      operations.set(task.operationId,{source,controller,model,graph,tree,node,change,ownerTree,record,wizardType,
+        before:snapshot(original),selection:[...graph.getSelectionCells()],x:canvas.scrollLeft,y:canvas.scrollTop});
+      return {ready:true};
+    }
+    if (!entry || entry.source!==source || entry.controller!==controller
+      || JSON.stringify(entry.change)!==JSON.stringify(change)) throw Error('DERIVED_CHECKPOINT_UNAVAILABLE');
+    const onCanvas=()=>sameGraph() && entry.model===model && entry.graph===graph && entry.tree===tree;
+    const ownedWizard=wizardRoot && model.FModelNode===entry.node && wizardTree===entry.ownerTree
+      && wizardTree.FModelNode===entry.node;
+    if (name==='command') {
+      const status=await entry.node.Status;
+      const {mnsActive,mnsVendorMalfunction}=bg.TBGModelNodeStatus;
+      // The native setup route can offer deactivation or refresh a malfunctioning vendor.
+      if (status===undefined || status===mnsActive || status===mnsVendorMalfunction || await entry.node.Locked===true)
+        return notProven;
+      assertOwner();
+      if (entry.opened || !onCanvas() || busy() || wizardRoots().length || dialogs().length
+        || entry.record.data?.node!==entry.ownerTree || entry.ownerTree.FModelNode!==entry.node
+        || entry.ownerTree.GetNodesByNodeType(entry.wizardType).some(wizard=>wizard.WizardForm)
+        || snapshot(inventory())!==entry.before)
+        throw Error('DERIVED_GRAPH_CHANGED');
+      entry.opened=true;
+      entry.openPending=true;
+      // SetNode is the same tab route as Settings and preserves the prior workflow for Close.
+      Promise.resolve().then(()=>controller.SetNode(entry.record,entry.wizardType))
+        .catch(()=>{}).finally(()=>{entry.openPending=false;});
+      return true;
+    }
+    if (entry.openPending) return 'ports_open_pending';
+    const blockers=dialogs().filter(dialog=>!wizardRoot || dialog!==wizardRoot && !dialog.contains(wizardRoot));
+    if (name==='proof') {
+      if (ownedWizard && !blockers.length) return read()??'ports_loading';
+      if (onCanvas() && !root && !gridEl && !blockers.length && !busy()) return notProven;
+      return 'ports_wizard_unverified';
+    }
+    if (name==='restore' || name==='cleanup') {
+      if (onCanvas() && !root && !gridEl && !blockers.length && !busy()) {
+        if (snapshot(inventory())!==entry.before) return 'ports_graph_changed';
+        const selected=graph.getSelectionCells();
+        if (selected.length!==entry.selection.length || selected.some((cell,i)=>cell!==entry.selection[i]))
+          graph.setSelectionCells(entry.selection.filter(cell=>graph.model.contains(cell)));
+        canvas.scrollLeft=entry.x;
+        canvas.scrollTop=entry.y;
+        const restored=graph.getSelectionCells();
+        return restored.length===entry.selection.length && restored.every((cell,i)=>cell===entry.selection[i])
+          && Math.abs(canvas.scrollLeft-entry.x)<=2 && Math.abs(canvas.scrollTop-entry.y)<=2
+          ? {restored:true,effect:false}:'ports_view_changed';
+      }
+      if (!entry.opened || !ownedWizard) return 'ports_wizard_unverified';
+      if (!entry.closeSent && !blockers.length) {
+        const [button,...others]=exact(wizardTid+';btnClose').filter(el=>visible(el) && wizardRoot.contains(el));
+        const cmp=button && Ext.getCmp(button.id);
+        if (!cmp || cmp.el?.dom!==button || cmp.disabled || others.length) return 'ports_close_unavailable';
+        entry.closeSent=true;
+        entry.messageConfig=Ext.Msg?.cfg;
+        button.click();
+      } else if (entry.closeSent && !entry.confirmSent && blockers.length) {
+        const [message,...otherMessages]=exact('msgbox;cnt;cnt;cmp').filter(visible);
+        const dialog=message?.closest('.x-window');
+        const [yes,...otherButtons]=exact('msgbox;tlb;yes').filter(visible);
+        const box=Ext.Msg;
+        if (!dialog || blockers.some(window=>window!==dialog && !dialog.contains(window))
+          || !blockers.includes(dialog) || otherMessages.length || otherButtons.length || !yes || !dialog.contains(yes)
+          || !box || Ext.getCmp(dialog.id)!==box || box.el?.dom!==dialog || box.cfg===entry.messageConfig
+          || typeof box.cfg?.fn!=='function' || message.textContent.trim()!=='Вы действительно хотите закрыть мастер настройки?')
+          return 'ports_close_dialog_unverified';
+        entry.confirmSent=true;
+        yes.click();
+      }
+      return 'ports_close_pending';
+    }
+    throw Error('DERIVED_CHECKPOINT_UNAVAILABLE');
+  }
+
+  if (!sameGraph()) throw Error('DERIVED_WORKFLOW_CHANGED');
+  const native=model.Items, panel=native.pnlDerivedVendors, accordion=native.pnlVendorsAccordeon;
+  const panelSection=native.pnlDerivedVendorsContainer;
+
   // The graph uses the model's component engine to open the generic model's Workflow.
   const nested=async component=>{
     const engine=await globalThis.safeCast(await component?.Engine,bg.IBGModelGenericComponentEngine);
@@ -316,10 +384,8 @@ async function inStudio({task,name}) {
     return {nodes:new Map(result.nodes),edges:result.edges};
   };
 
-  const operations=prep.derivedComponents??=new Map();
-  let entry=operations.get(task.operationId);
   if (name==='begin') {
-    if (entry || busy() || dialogs().length || model.ReadOnly===true) throw Error('DERIVED_GRAPH_BUSY');
+    if (entry || busy() || dialogs().length || wizardRoots().length || model.ReadOnly===true) throw Error('DERIVED_GRAPH_BUSY');
     const before=inventory();
     const found=before.nodes.find(n=>n.FGuid===change.node_id), node=found?.GetData();
     const ids=before.nodes.map(n=>n.FGuid);
@@ -422,13 +488,14 @@ async function inStudio({task,name}) {
 
   const readbackBlocker=()=>{
     if (busy()) return 'busy';
-    if (dialogs().length) return 'dialog_open';
+    if (dialogs().length || wizardRoots().length) return 'dialog_open';
     if (entry.commandPending) return 'command_pending';
   };
   const restore=()=>{
     const blocker=readbackBlocker();
     if (blocker) return blocker;
-    graph.setSelectionCells(entry.selection.filter(cell=>graph.model.contains(cell)));
+    const selection=entry.selection.filter(cell=>graph.model.contains(cell));
+    graph.setSelectionCells(selection);
     if (entry.palette) {
       const view=entry.palette;
       try {
@@ -453,6 +520,8 @@ async function inStudio({task,name}) {
     const top=Math.max(0,Math.min(entry.y,canvas.scrollHeight-canvas.clientHeight));
     canvas.scrollLeft=left;
     canvas.scrollTop=top;
+    const restored=graph.getSelectionCells();
+    if (restored.length!==selection.length || !restored.every(cell=>selection.includes(cell))) return 'restore_selection';
     return Math.abs(canvas.scrollLeft-left)<=2 && Math.abs(canvas.scrollTop-top)<=2
       ? {restored:true,effect:entry.effect} : 'restore_scroll';
   };
@@ -464,7 +533,7 @@ async function inStudio({task,name}) {
   }
 
   if (name==='command') {
-    if (entry.commandStarted || busy() || dialogs().length || !inventory().nodes.includes(entry.found))
+    if (entry.commandStarted || busy() || dialogs().length || wizardRoots().length || !inventory().nodes.includes(entry.found))
       throw Error('DERIVED_GRAPH_CHANGED');
     diagram.SelectItems([entry.found],[]);
     if (model.GetOneSelectedNode(false)!==entry.found) throw Error('DERIVED_NODE_SELECTION_CHANGED');
