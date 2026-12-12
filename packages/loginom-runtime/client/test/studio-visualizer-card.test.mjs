@@ -23,6 +23,7 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
   delayedLaunch=false, selectedBeforeLaunch=false, redrawnVariable=false, loseOutputTid=false,
   selectionClickRequired=false, redrawLaunch=false, launchOverlay=null, bodyOverlay=false, replaceOutput=false, socketError=null,
   outputTidMissing=false, nestedTable=false, reuseRows=false, alternateCache=false, missingRows=false, pagedTable=false,
+  pageRowIndex=(index,offset)=>offset+index,
   qualityInnerTarget=false, qualityStalls=false, nestedQuality=false, lateQuality=false, statisticsVariant='native'}={}) {
   const gestures=[];
   const origin='https://studio.example';
@@ -129,7 +130,7 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
       const rowCount=pagedTable?1_000_013:largeCells?12:rowValues.length;
       const pageValues=(offset,direction)=>rowValues.map(index=>direction==='DESC'?rowCount-1-offset-index:offset+index);
       const columnNames=largeCells?['Value','Label','A','B','C','D','E']:['Value','Label'];
-      const makeRows=(values,offset=0)=>values.map((n,index)=>({isModel:true,data:{$RowIndex:offset+index,
+      const makeRows=(values,offset=0)=>values.map((n,index)=>({isModel:true,data:{$RowIndex:pageRowIndex(index,offset),
         ...Object.fromEntries(columnNames.map(name=>[name,{ValueText:name==='Value'?String(n):largeCells?(escapedCells?'\x00':'x').repeat(120):'row '+n}]))}}));
       const proxy={FRequiredPrepareViewData:false,FViewDataInvalid:false,FTotalRowCount:rowCount,FPageIndex:0,
         FPageSize:pagedTable?50_000:100};
@@ -535,17 +536,38 @@ test('VIEW-02 reads the locked Table via getAt when the cache lacks the native p
   assert.deepEqual(result.output.table.rows,[['3','row 3'],['1','row 1'],['2','row 2']]);
 });
 
-test('VIEW-02 reads pages 2 and 21 and returns to the prepared scenario when requested',async()=>{
+test('VIEW-02 reads pages 2 and 21 with absolute row indexes and returns to the scenario',async()=>{
   const f=fixture({pagedTable:true,existing:true});
   for (const [page,offset] of [[2,50_000],[21,1_000_000],[1,0]]) {
     const result=await f.run({operation_id:'read-page-'+page,...(page===1?{}:{page}),return_to_scenario:true});
     assert.equal(result.phase,'verified',JSON.stringify(result));
     assert.equal(result.output.table.row_offset,offset);
-    if (offset) assert.equal(result.output.table.rows[0][0],String(offset));
+    assert.deepEqual(result.output.table.rows.map(row=>row[0]),Array.from({length:8},(_,index)=>String(offset+index)));
     assert.equal(result.output.returned_to_scenario,true);
     assert.equal(f.views.FActiveViewGuid,null);
   }
   assert.deepEqual(f.gestures,[2,21,1].flatMap(page=>['ViewsForm','open card','page '+page,'scenario']));
+  await f.shutdown();
+});
+
+for (const [page,offset] of [[2,50_000],[21,1_000_000]]) test('VIEW-02 reads page '+page+' with page-relative row indexes',async()=>{
+  const f=fixture({pagedTable:true,existing:true,pageRowIndex:index=>index});
+  const result=await f.run({page});
+  assert.equal(result.phase,'verified',JSON.stringify(result));
+  assert.equal(result.output.table.row_offset,offset);
+  assert.deepEqual(result.output.table.rows.map(row=>row[0]),Array.from({length:8},(_,index)=>String(offset+index)));
+});
+
+for (const [indexMode,pageRowIndex] of [
+  ['absolute then page-relative',(index,offset)=>offset && index<4?offset+index:index],
+  ['page-relative then absolute',(index,offset)=>offset && index>=4?offset+index:index],
+  ['foreign',(index,offset)=>offset && index===7?offset-1:offset+index],
+]) test('VIEW-02 refuses page 2 with '+indexMode+' row indexes and allows shutdown without saving',async()=>{
+  const f=fixture({pagedTable:true,existing:true,pageRowIndex});
+  const result=await f.run({page:2});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.output.table,undefined);
+  assert.equal(result.error.code,'VISUALIZER_TABLE_UNAVAILABLE');
   await f.shutdown();
 });
 

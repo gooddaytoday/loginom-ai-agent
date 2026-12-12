@@ -313,7 +313,7 @@ function visualizerSession(task) {
     return element.contains(hit) && hit.closest('[data-tid]')===element && (!interactive || interactive===element);
   },ys);
   let graphBinding, graphNode, nodeData, nodeCell, nodeTid, port, viewsForm, portPanel, openedCard;
-  let addAttempted=false, calcDispatched=false, recalculating=false, sortBefore, lastQuality;
+  let addAttempted=false, calcDispatched=false, recalculating=false, sortBefore, pageBefore, lastQuality;
 
   function surface() {
     const conn=main?.FMapTree?.FServerConnection, controller=tab?.Controller;
@@ -412,6 +412,9 @@ function visualizerSession(task) {
     if (sortColumn && !indexes.includes(sortColumn)) indexes[5]=sortColumn;
     const records=firstRecords(state);
     if (!records) return unready('rows_unavailable');
+    // Page-relative indexes can also match the previous page while its rows are still cached.
+    if (pageBefore?.store===store && records.length && records.every((record,index)=>record===pageBefore.records[index])
+      && !(Number.isSafeInteger(pageBefore.loadCount) && store.loadCount>pageBefore.loadCount)) return unready('page_refresh');
     if (sortBefore) {
       if (store!==sortBefore.store) return unready('store_changed');
       const loaded=Number.isSafeInteger(sortBefore.loadCount) && store.loadCount>sortBefore.loadCount;
@@ -438,7 +441,8 @@ function visualizerSession(task) {
       const page=Number.isSafeInteger(size) && size>0?cache.map?.[String(Math.floor(index/size)+1)]?.value:null;
       return page?.[index%size]??store.getAt?.(index);
     });
-    const complete=records.every((record,index)=>record?.isModel===true && record.data?.$RowIndex===offset+index);
+    const firstIndex=records[0]?.data?.$RowIndex===0?0:offset;
+    const complete=records.every((record,index)=>record?.isModel===true && record.data?.$RowIndex===firstIndex+index);
     diagnostics.card.has_records=complete && records.length>0;
     return complete?records:null;
   }
@@ -795,6 +799,8 @@ function visualizerSession(task) {
       if (pageIndex!==requestedIndex) {
         const pager=base.FBrowseViewPagingPanel;
         require(pager?.Owner===base && typeof pager.SetPageIndex==='function','paging_unavailable');
+        const {store}=table, records=firstRecords(table);
+        if (records?.length) pageBefore={store,loadCount:store.loadCount,records};
         pager.SetPageIndex(requestedIndex);
       }
       return true;
