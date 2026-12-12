@@ -398,7 +398,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       return {verified:true,port_guid:port.port_guid,execution_started:false};
     },
     async readVariablePort({port,execution}) {return crossTableOwnedStep('variable_output',{port,execution},makeNodeVariableOutputCode);},
-    async probeUserVariables({allowDirty=false}={}) {return crossTableOwnedStep('user_probe',{probe_only:true,allow_dirty:allowDirty},makeUserVariablesSnapshotCode);},
+    async probeUserVariables() {return crossTableOwnedStep('user_probe',{probe_only:true},makeUserVariablesSnapshotCode);},
     async configureUserVariables(variables,finish,remove) {return crossTableOwnedStep('user_values',{variables,finish,...(remove?.length?{remove}:{})},makeUserVariablesConfigureCode);},
     async mapVariablePort(mapping){return crossTableOwnedStep('variable_mapping',{mapping},makeVariablePortMappingCode);},
     async readVariablePortMapping(mapping){return crossTableOwnedStep('variable_mapping_read',{mapping,read_only:true},makeVariablePortMappingCode);},

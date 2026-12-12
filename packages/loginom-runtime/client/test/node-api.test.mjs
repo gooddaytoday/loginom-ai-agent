@@ -13,8 +13,9 @@ test('model schema inventory pins W1 variable inputs and excludes private cold w
  // LAB-2021 adds the graph-only mode and its empty request constraints.
  // #1383 expands composite_names guidance (+112 full, 0 compact).
  // LAB-4493 lists the supported SQLite extensions (+88 full, 0 compact).
+ // LAB-4523 updates port 4 name matching and deletion guidance (+2 full, 0 compact).
  for(const [tools,bytes,hash] of [
-  [nodeApiTools,205267,'e08073fbf09479f7f1d213836535520647e31550b4aab6fb6502692972d093cf'],
+  [nodeApiTools,205269,'b29c7d9741207aa9437576456e1330881d6b3e39cbdca721883514d7a2d9210b'],
   [nodeApiTools.map(userNodeTool),14839,'6d59bccb09e8d3fd7d56aa2711c7ccfc2bef03461ab1fd6273177cb3f75763a0'],
  ]){
   const json=JSON.stringify(tools.map(t=>t.inputSchema));

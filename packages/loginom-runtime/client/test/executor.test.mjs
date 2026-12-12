@@ -159,7 +159,7 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
   page.locator=s=>s.includes(';btnClose"')?{click:async()=>{page.canonicalSavedNavigation=true;page.userWizardOpen=false;}}
    :s.includes(';WizrdMCF"')?{count:async()=>0}:locate(s);
   page.waitForFunction=async()=>{};
-  const snapshot=await page.execute(`async page=>(${readUserVariablesSnapshot.toString()})(page,${JSON.stringify({binding:nodeBinding,operation_id:'next-user-snapshot',deadline:10000})},${readPreparedNodeContext.toString()},async page=>{page.userWizardOpen=true;return {status:'SUCCEEDED',effect_possible:true}},()=>{},()=>{})`);
+  const snapshot=await page.execute(`async page=>(${readUserVariablesSnapshot.toString()})(page,${JSON.stringify({binding:nodeBinding,operation_id:'next-user-snapshot',deadline:10000})},${readPreparedNodeContext.toString()},async page=>{page.userWizardOpen=true;return {status:'SUCCEEDED',effect_possible:true}},()=>{},()=>{},()=>{},()=>{},null)`);
   assert.equal(snapshot.status,'SUCCEEDED',JSON.stringify(snapshot));
   assert.equal(snapshot.cleanup_complete,true);assert.equal(page.userWizardOpen,false);
   assert.equal(engine.hasUnsettledWork(),false);assert.equal(page.saveWrites,1);
