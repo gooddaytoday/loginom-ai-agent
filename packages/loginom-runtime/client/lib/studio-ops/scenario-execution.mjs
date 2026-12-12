@@ -561,12 +561,13 @@ async function executeScenario(task,redact,consolePageSize,consoleLineLength) {
         'The submodel deactivation command is unavailable');
       watch(inner,async (nodes,recovering)=>{
         if (!native?.settled || !idle(entries)) return null;
+        if (!recovering && native.failed) throw native.error;
         const outerConfirmed=(await readStatuses(entries)).every(e=>{
           const before=outerBefore.get(e.node_id);
           // Studio may deactivate the selected submodel shell along with its subnodes.
           return e.status===before || (e.node_id===node_id && before===4 && e.status===2);
         });
-        if (outerConfirmed && workflowIssued && nodes.every(e=>!active.has(e.node_id) || e.status===2))
+        if (!native.failed && outerConfirmed && workflowIssued && nodes.every(e=>!active.has(e.node_id) || e.status===2))
           return {result:'completed'};
         return recovering?{result:'observed'}:null;
       },async recovering=>{

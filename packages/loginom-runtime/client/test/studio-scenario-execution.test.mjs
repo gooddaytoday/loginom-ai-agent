@@ -225,7 +225,7 @@ test('SCN-15 deactivates the selected branch while preserving its active ancesto
   assert.deepEqual(calls,[['deactivate calc']]);
 });
 
-function submodelDeactivationFixture({initialSubmodelStatus=4,submodelStatus=initialSubmodelStatus,neighborStatus=4}={}){
+function submodelDeactivationFixture({initialSubmodelStatus=4,submodelStatus=initialSubmodelStatus,neighborStatus=4,rejectWorkflow=false}={}){
   const {run,runtime,addNode,calls,nativeWorkflow}=fixture();
   const submodel=addNode('sub','modelgeneric','Подмодель',initialSubmodelStatus);
   const reference=addNode('connection-ref','modelconnectionreference','Ссылка SQLite',4);
@@ -237,6 +237,7 @@ function submodelDeactivationFixture({initialSubmodelStatus=4,submodelStatus=ini
       child.Status=Promise.resolve(2);
       if (submodelStatus!==initialSubmodelStatus) submodel.data.Status=Promise.resolve(submodelStatus);
       if (neighborStatus!==4) reference.data.Status=Promise.resolve(neighborStatus);
+      if (rejectWorkflow) throw Error('Studio rejected submodel deactivation');
     }};
   submodel.data.Component=Promise.resolve({Engine:Promise.resolve({Model:Promise.resolve({
     WorkFlow:innerFlow,Connections:{DeactivateAllAsync:async()=>{calls.push(['inner connections']);}},
@@ -245,7 +246,7 @@ function submodelDeactivationFixture({initialSubmodelStatus=4,submodelStatus=ini
     calls.push(['canvas']);
     submodel.data.Status=reference.data.Status=Promise.resolve(2);
   };
-  return {run,runtime,calls,submodel,reference,connection,parentConnection};
+  return {run,runtime,calls,child,submodel,reference,connection,parentConnection};
 }
 
 test('SCN-35 deactivates subnodes and then the canvas using only their own scopes',async t=>{
@@ -283,6 +284,23 @@ test('SCN-35 leaves unexpected outer status changes unconfirmed',async t=>{
     assert.equal(proof.output.result,'observed');
     assert.deepEqual(calls,[['inner connections'],['inner workflow']]);
   });
+});
+
+test('SCN-35 recovers a rejected submodel deactivation as observed after partial effects',async()=>{
+  const {run,runtime,calls,child,submodel,reference}=submodelDeactivationFixture({submodelStatus:2,rejectWorkflow:true});
+  const result=await run('deactivate_subnodes',{node_id:'sub'});
+  assert.equal(await child.Status,2);
+  assert.equal(await submodel.data.Status,2);
+  assert.equal(await reference.data.Status,4);
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.error.code,'SCENARIO_EXECUTION_UNCONFIRMED');
+  const observed=await runtime.observe({scope:'all'});
+  const proof=await runtime.recover('deactivate_subnodes',{strategy:'accept_observed_state',
+    recoveryOperationId:'recovery',observationId:observed.output.observation_id});
+  assert.equal(proof.status,'SUCCEEDED',JSON.stringify(proof));
+  assert.equal(proof.output.result,'observed');
+  assert.deepEqual(proof.output.nodes,[{node_id:'inside',status:2}]);
+  assert.deepEqual(calls,[['inner connections'],['inner workflow']]);
 });
 
 function installProcesses(main,childNodes) {
