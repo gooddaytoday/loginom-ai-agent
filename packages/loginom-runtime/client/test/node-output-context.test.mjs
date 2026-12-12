@@ -102,7 +102,8 @@ test('W1 Variant requires native cells for the full inventory and never falls ba
  assert.equal(readVariableRecords(s,'preview',decodePortCell,false,{variantCells:cells}).variables[1].cell,cell);
  for(const bad of [[],[cell],Array(s.items.length).fill({...cell,precision:'unverified'}),Array(s.items.length).fill({...cell,cell_type:undefined})])
   assert.throws(()=>readVariableRecords(s,'preview',decodePortCell,false,{variantCells:bad}),/native Variant/);
- assert.throws(()=>readVariableRecords(s,'values',decodePortCell,false,{variantCells:cells}),/metadata/);
+ assert.equal(readVariableRecords(s,'values',decodePortCell,false,{variantCells:cells}).variables[1].cell,cell);
+ assert.throws(()=>readVariableRecords(s,'values',decodePortCell),/metadata/);
  s.items[1].data.ValueVariant=undefined;
  assert.throws(()=>readVariableRecords(s,'preview',decodePortCell,false,{variantCells:cells}),/not loaded/);
 });

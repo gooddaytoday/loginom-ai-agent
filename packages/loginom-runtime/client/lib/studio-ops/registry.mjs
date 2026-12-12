@@ -1,14 +1,26 @@
 import {storageCopyOp} from './storage-copy.mjs';
 import {moduleScenarioOp} from './module-scenario.mjs';
 import {scenarioLinkOp} from './scenario-link.mjs';
-import {packageVariableOp} from './package-variable.mjs';
+import {packageVariableOp, packageVariableUpdateOp, packageVariableDeleteOp} from './package-variable.mjs';
 import {scenarioLinkRemoveOp} from './scenario-link-remove.mjs';
 import {scenarioCloneNodeOp} from './scenario-clone-node.mjs';
 import {scenarioRenameOp} from './scenario-rename.mjs';
 import {scenarioClipboardOp} from './scenario-clipboard.mjs';
 import {submodelStructureOp} from './submodel-structure.mjs';
+import {scenarioLinkRetargetOp} from './scenario-link-retarget.mjs';
+import {scenarioPortsOrderOp} from './scenario-ports-order.mjs';
+import {variablesMappingOp} from './variables-mapping.mjs';
+import {packageOpenUrlOp} from './package-open-url.mjs';
 
-export const STUDIO_OPS = Object.freeze([storageCopyOp, moduleScenarioOp, scenarioLinkOp, packageVariableOp, scenarioLinkRemoveOp, scenarioCloneNodeOp, scenarioRenameOp, scenarioClipboardOp, submodelStructureOp]);
+export const STUDIO_OPS = Object.freeze([
+  storageCopyOp, moduleScenarioOp, scenarioLinkOp, packageVariableOp, scenarioLinkRemoveOp, scenarioCloneNodeOp, scenarioRenameOp, scenarioClipboardOp, scenarioLinkRetargetOp,
+  packageVariableUpdateOp,
+  packageVariableDeleteOp,
+  scenarioPortsOrderOp,
+  variablesMappingOp,
+  packageOpenUrlOp,
+  submodelStructureOp,
+]);
 const byTool = new Map(STUDIO_OPS.map(op => [op.tool.name, op]));
 export const findStudioOp = name => byTool.get(name) ?? null;
 

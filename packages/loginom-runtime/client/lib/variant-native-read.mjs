@@ -4,15 +4,19 @@
 // profiles: {canonical|compact:{functions,constants,datetime}}. The loaded build,
 // reported by collect, selects its complete pin set; the interface selects only
 // the method id and its getter pin.
-export async function createNativeVariantReader(source,{deadline,stable,variableValue=false,treeValue=false,directSource=false},decode,collect,profiles,treePins,sourcePins) {
+export async function createNativeVariantReader(source,{deadline,stable,variableValue=false,editableValue=false,treeValue=false,directSource=false},decode,collect,profiles,treePins,sourcePins) {
  const need=(ok,message)=>{if(!ok)throw Error('Variant read: '+message);};
  const session=source.$S,identity=source.$,owner=identity?.$OW,object=identity?.$O;
- const interfaceId=treeValue?166:variableValue?427:directSource?71:116;
- need([variableValue,treeValue,directSource].every(v=>typeof v==='boolean')&&Number(variableValue)+Number(treeValue)+Number(directSource)<=1
+ const scalarValue=variableValue||editableValue;
+ const interfaceId=treeValue?166:editableValue?205:variableValue?427:directSource?71:116;
+ const methodId=treeValue?7230:editableValue?522:variableValue?1141:directSource?166:321;
+ const modes=[variableValue,editableValue,treeValue,directSource];
+ need(modes.every(v=>typeof v==='boolean')&&modes.filter(Boolean).length<=1
   &&identity?.$I===interfaceId&&Number.isInteger(owner)&&Number.isInteger(object),'interface'+interfaceId+' source required');
  const initial=collect(session),from=Date.FromOADate,bias=Date.AddBias,profile=initial.profile,slots=initial.slots;
  const pins=Object.hasOwn(profiles??{},profile)?profiles[profile]:null;
  need(pins&&slots&&pins.datetime,'unsupported runtime build: '+profile);
+ if(editableValue)need(profile==='compact','unsupported editable value runtime build');
  const treeHelper=treeValue?source.$FHelper:null,treeGetter=treeValue?bg.rpc.TIBGDataTreeReaderRpcCachedInternal_Proxy.GetAsVariant:null;
  const sourceGetter=directSource?bg.rpc?.TIBGDataSource_Proxy?.prototype?.AsVariant:null;
  const hash=async fn=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(Function.prototype.toString.call(fn))))).map(n=>n.toString(16).padStart(2,'0')).join('');
@@ -45,14 +49,14 @@ export async function createNativeVariantReader(source,{deadline,stable,variable
   get unsettled(){return pending>0||uncertain;},
   async read(row,column){
    need(Number.isSafeInteger(row)&&row>=0&&Number.isInteger(column)&&column>=0&&column<10000,'cell bounds');
-   need(!variableValue||row===0&&column===0,'single variable value bounds');
+   need(!scalarValue||row===0&&column===0,'single variable value bounds');
    check();need(bytes<512*1024,'native byte budget');
    let request;
    try{
-    request=session.$M.GetDynamicData();check(request);request.set_StaticDataSize(variableValue?20:32);
-    request.InitializeMethodCallMessage(owner,object,treeValue?7230:variableValue?1141:directSource?166:321,0);
+    request=session.$M.GetDynamicData();check(request);request.set_StaticDataSize(scalarValue?20:32);
+    request.InitializeMethodCallMessage(owner,object,methodId,0);
     if(treeValue){request.WriteParameter$a(0,column);request.WriteParameter(4,row);}
-    else if(!variableValue){request.WriteParameter(0,row);request.WriteParameter$a(8,column);}
+    else if(!scalarValue){request.WriteParameter(0,row);request.WriteParameter$a(8,column);}
    }catch(error){try{request?.Release();}catch{uncertain=true;}throw error;}
    const cell=await new Promise((resolve,reject)=>{
     pending++;

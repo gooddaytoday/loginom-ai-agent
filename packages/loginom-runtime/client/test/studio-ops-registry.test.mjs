@@ -8,15 +8,140 @@ import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
 import {Server} from '@modelcontextprotocol/sdk/server/index.js';
 import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
+import {closeManagedResources} from '../../src/managed-resources-close.mjs';
 import {createBridge} from '../lib/bridge.mjs';
 import {createArtifactStore} from '../lib/artifacts.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {STUDIO_OPS, findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createUserWorkflowBindings} from '../lib/user-workflow.mjs';
-import {modulePage} from './support/module-scenario-page.mjs';
+import {modulePage,targetModuleGuid} from './support/module-scenario-page.mjs';
+import {createBundledSkillFixture} from './support/bundled-skill-fixture.mjs';
 
 const op = findStudioOp('dock_module_scenario_open');
 const request = {operation_id:'switch',module_label:'Контроль'};
+const thenableName=ids=>({then:resolve=>resolve(ids)});
+
+for(const [scenario,reason] of [
+  ['different tab',null],
+  ['redrawn tab',null],
+  ['different package node','TAB_IDENTITY_CHANGED'],
+  ['different preparation session','CONFIRMED_SAVE_REQUIRED'],
+  ['different tab receipt session','TAB_IDENTITY_CHANGED'],
+  ['detached tab','TAB_IDENTITY_CHANGED'],
+  ['unsettled module operation','AMBIGUOUS_OPERATION'],
+  ['package page with inactive picker',null],
+  ['package page with active picker at exit','DIALOG_OR_OPERATION_OPEN'],
+  ['package page with remounted tab',null],
+])test('CLI shutdown after module navigation: '+scenario,async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'studio-module-cleanup-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const resources=await createBundledSkillFixture(t);
+  const redraw=scenario==='redrawn tab';
+  const fromPackage=scenario.startsWith('package page');
+  const remounted=scenario==='package page with remounted tab';
+  const ui=modulePage({depth:fromPackage?0:2,fromPackage,tabChange:fromPackage?(remounted?'entry':null):redraw?'navigator':'package'});
+  const {receipt:open,native:picker}=ui.retainPackagePicker({mask:fromPackage&&!remounted});
+  const prepared=ui.metadata.workspacePreparation.state;
+  const packagePath=prepared.package_ref.path;
+  const node=open.packageNode;
+  const events=[];
+  Object.assign(node,{Package:{},ReadOnly:false,HasRunningNodes:()=>false});
+  ui.page.evaluate(()=>{
+    const m=bg.app.Application.FInstance.FMainForm.FMapTree;
+    const prep=__loginomDockPreparationV1;
+    prep.receipts=new Map(prep.receipts);
+    const {packageNode,stepSession}=prep.receipts.get('open');
+    m.PackageNodes={Count:1,Items:()=>packageNode};
+    m.HasRunningNodes=()=>false;
+    stepSession.nativeSession.IsPackageModified=()=>false;
+  });
+  const map=await ui.page.evaluate(()=>bg.app.Application.FInstance.FMainForm.FMapTree);
+  map.ClosePackage=(target,...args)=>{
+    assert.equal(target,node);
+    assert.deepEqual(args,[false,true]);
+    events.push('close');
+    map.PackageNodes.Count=0;
+    ui.state.receipts.get('switch').tab.isConnected=false;
+    return true;
+  };
+  const page={...ui.page,waitForFunction:async fn=>assert.ok(await ui.page.evaluate(fn)),locator(selector){
+    const tid=JSON.parse(selector.slice(10,-1));
+    if(tid.includes(';t.br;tb'))return {waitFor:async({state})=>{
+      assert.equal(state,'detached');
+      assert.equal(ui.state.receipts.get('switch').tab.getAttribute('data-tid'),tid);
+      assert.equal(ui.state.receipts.get('switch').tab.isConnected,false);
+    }};
+    if(tid==='MF;cntMain;tlbMainToolbar;btnAvatar')return {click:async()=>events.push('avatar'),isVisible:async()=>!events.includes('logout')};
+    if(tid==='MF;AppMenuForm;p.h;p.t')return {innerText:async()=>map.FServerConnection.UserName};
+    if(tid==='MF;AppMenuForm;btnLogOut')return {click:async()=>events.push('logout')};
+    if(tid==='LoginForm;Login;edtUsername')return {locator:()=>({waitFor:async()=>assert.ok(events.includes('logout'))})};
+    return ui.page.locator(selector);
+  }};
+  const browser=new Server({name:'studio-fixture',version:'1'},{capabilities:{tools:{}}});
+  browser.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[{name:'browser_run_code_unsafe',inputSchema:{type:'object'}}]}));
+  browser.setRequestHandler(CallToolRequestSchema,async({params})=>{
+    const code=params.arguments.code;
+    let value;
+    if(code.includes('async function prepareWorkspace')){
+      const options=JSON.parse(code.slice(code.lastIndexOf('(page, ')+7,-1));
+      assert.equal(options.intent,'open_package');
+      assert.equal(options.packagePath,packagePath);
+      value={...prepared,authenticated:true,target_verified:true,session_id:options.sessionId,
+        target:{profile_id:options.profileId,loginom_build:options.expectedBuild,platform:options.platform,browser:'chromium'}};
+    }
+    else if(code.includes('async function observeGeometry'))value={version:1,source:'prepare_same_browser_page',observed:{document_id:'doc'}};
+    else {
+      value=await runInNewContext(code)(page);
+      if(scenario==='unsettled module operation'&&value.operation_id===request.operation_id)throw Error('Studio reply was lost');
+    }
+    return {content:[{type:'text',text:JSON.stringify(value)}]};
+  });
+  const [browserTransport,serverTransport]=InMemoryTransport.createLinkedPair();
+  const client=new Client({name:'module-agent',version:'1'});
+  const metadata={client:'test',clientRevision:'d'.repeat(64),sessionId:'session'};
+  const catalogs=JSON.parse(await readFile(new URL('../../../product/loginom-catalogs.json',import.meta.url),'utf8'));
+  const release=Object.entries(catalogs).find(([key])=>key.startsWith(process.platform+'-'))?.[1];
+  let bridge;
+  try{
+    await browser.connect(serverTransport);
+    bridge=await createBridge({mode:'executor-replay',resultProfile:'user-v1',bundledCatalog:true,
+      loginomUrl:ui.origin+'/app/',stateDir:directory,resources:resources.resources,closeSavedPackageOnShutdown:true,
+      actionManifestUri:release.actionManifestUri,actionManifestSha256:release.actionManifestSha256},
+      {directory,metadata,artifactStore:await createArtifactStore({directory:join(directory,'input')}),save:async()=>{}},{browserTransport});
+    const [agentTransport,bridgeTransport]=InMemoryTransport.createLinkedPair();
+    await Promise.all([bridge.server.connect(bridgeTransport),client.connect(agentTransport)]);
+    const ready=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',package_path:packagePath,operation_id:'open'}});
+    assert.equal(ready.isError,undefined,JSON.stringify(ready));
+    assert.equal(JSON.parse(ready.content[0].text).workspace?.status,'READY');
+    assert.match(metadata.workflowRef.tab_tid,/;tb-1$/);
+    const switched=await client.callTool({name:op.tool.name,arguments:request});
+    const unsettled=scenario==='unsettled module operation';
+    assert.equal(switched.structuredContent?.status,unsettled?'AMBIGUOUS':'SUCCEEDED',JSON.stringify(switched));
+    assert.equal(bridge.hasUnsettledWork(),unsettled);
+    assert.match(metadata.workflowRef.tab_tid,redraw||unsettled||fromPackage&&!remounted?/;tb-1$/:/;tb-2$/);
+    const navigation=ui.state.receipts.get('switch');
+    assert.equal(open.tab.isConnected,fromPackage&&!remounted);
+    assert.equal(navigation.tab.isConnected,true);
+    if(scenario==='different package node'){
+      const replacement={...node};
+      map.PackageNodes.Items=()=>replacement;
+    }
+    if(scenario==='different preparation session')metadata.workspacePreparation.state.session_id='another-session';
+    if(scenario==='different tab receipt session')navigation.request=JSON.stringify({...JSON.parse(navigation.request),session:'another-session'});
+    if(scenario==='detached tab')navigation.tab.isConnected=false;
+    if(scenario==='package page with active picker at exit')picker.hidden=false;
+    if(reason)await assert.rejects(closeManagedResources({bridge},[]),/LOGINOM_RUNTIME_CLEANUP_FAILED/);
+    else await closeManagedResources({bridge},[]);
+    const {package_cleanup:cleanup}=await bridge.close();
+    assert.equal(cleanup.status,reason?'BLOCKED':'SUCCEEDED',JSON.stringify(cleanup));
+    assert.equal(cleanup.reason,reason);
+    assert.equal(cleanup.package_closed??false,!reason);
+    assert.equal(cleanup.save_operation_id,null);
+    assert.equal(map.PackageNodes.Count,reason?1:0);
+    assert.deepEqual(events,reason?[]:['close','avatar','logout']);
+    assert.deepEqual(ui.gestures,ui.expectedGestures);
+  }finally{await client.close();await bridge?.close();await browser.close();}
+});
 
 test('the local catalog exposes a unique module operation in the user profile without storage directories', () => {
   assert.equal(new Set(STUDIO_OPS.map(op=>op.tool.name)).size, STUDIO_OPS.length);
@@ -24,8 +149,32 @@ test('the local catalog exposes a unique module operation in the user profile wi
   assert.equal(op.action.action_key,'module.scenario.open');
   assert.equal(op.enabled({userProfile:true,config:{}}),true);
   assert.equal(op.enabled({userProfile:false,config:{}}),false);
+  assert.ok(op.tool.description.length<=500);
+  assert.ok(Buffer.byteLength(JSON.stringify(op.tool.inputSchema))<=20_000);
   assert.equal(findStudioOp('dock_storage_copy').enabled({userProfile:true,config:{}}),false);
   assert.equal(findStudioOp('browser_run_code_unsafe'),null);
+});
+
+test('the user catalog registers the Share URL operation within the tool budgets',()=>{
+  const share=findStudioOp('dock_package_open_url');
+  assert.equal(share.action.action_key,'package.open_url');
+  assert.deepEqual(share.tool.inputSchema.required,['operation_id','url']);
+  assert.equal(share.enabled({userProfile:true}),true);
+  assert.equal(share.enabled({userProfile:false}),false);
+  assert.ok(share.tool.description.length<=500);
+  assert.ok(Buffer.byteLength(JSON.stringify(share.tool.inputSchema))<=20_000);
+});
+
+test('package variable tools fit the MCP budgets and indicate which operation deletes a row', () => {
+  for (const mode of ['create','update','delete']) {
+    const op = findStudioOp('dock_package_variable_'+mode);
+    assert.equal(op.action.action_key,'package.variable.'+mode);
+    assert.ok(op.tool.description.length<=500);
+    assert.ok(Buffer.byteLength(JSON.stringify(op.tool.inputSchema))<=20_000);
+    assert.ok(Buffer.byteLength(JSON.stringify(op.action.output_schema))<=20_000);
+    assert.equal(op.tool.annotations.destructiveHint,mode==='delete');
+    assert.equal(typeof op.verifyCode,'function');
+  }
 });
 
 function fixture(options={}) {
@@ -46,8 +195,8 @@ function fixture(options={}) {
   return {...ui,runtime,records,bindings};
 }
 
-test('MOD-05 opens the exact module, publishes its new workflow and supersedes the source',async()=>{
-  const f=fixture();
+test('MOD-05 opens the exact module with a thenable native name, publishes its new workflow and supersedes the source',async()=>{
+  const f=fixture({getNodeName:([unit])=>thenableName([unit])});
   const result=await f.runtime.runStudioOp(op,request);
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.deepEqual(f.gestures,f.expectedGestures);
@@ -63,9 +212,123 @@ test('MOD-05 opens the exact module, publishes its new workflow and supersedes t
   assert.equal(f.runtime.hasUnsettledWork(),false);
 });
 
-test('inspection reconciles a lost MCP reply, publishes once, and an older replay cannot change the active workflow', async()=>{
-  const f=fixture({lostReply:true});
+for(const depth of [1,3])test(`MOD-05 opens a module with a thenable native name from a submodel at depth ${depth} with overflowed breadcrumbs`,async()=>{
+  const f=fixture({depth,getNodeName:thenableName});
+  const result=await f.runtime.runStudioOp(op,request);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(f.gestures,f.expectedGestures);
+  assert.deepEqual(result.output.workflow_ref.navigation_path.map(c=>c.label),['','Пакеты','Пакет','Контроль','Сценарий']);
+});
+
+for(const [depth,tabChange,suffix] of [[1,'navigator',1],[2,'package',2],[1,'entry',2]])test(
+  `MOD-05 opens a module from a depth-${depth} submodel when Studio changes the tab at ${tabChange}`,async()=>{
+    const f=fixture({depth,tabChange,getNodeName:thenableName});
+    const result=await f.runtime.runStudioOp(op,request);
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    const ref=result.output.workflow_ref;
+    assert.equal(ref.tab_tid,`MF;cntMain;cntWorkspace;Workspace;t.br;tb-${suffix}`);
+    assert.equal(ref.prefix,`MF;TF-${suffix}`);
+    assert.deepEqual(ref.navigation_path.map(c=>c.label),['','Пакеты','Пакет','Контроль','Сценарий']);
+    assert.ok(ref.navigation_path.every(c=>c.tid.startsWith(ref.prefix+';cnrNaviMode;b.s_')));
+    assert.equal(f.state.receipts.get('switch').tab.getAttribute('data-tid'),ref.tab_tid);
+    assert.deepEqual(f.metadata.workflowRef,ref);
+    assert.deepEqual(f.gestures,f.expectedGestures);
+  });
+
+test('MOD-05 refuses to select a module after the Navigator activates a foreign package',async()=>{
+  const f=fixture({depth:2,tabChange:'package',foreignPackage:true});
+  const before=f.metadata.workflowRef;
+  const result=await f.runtime.runStudioOp(op,request);
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.equal(result.error.code,'MODULE_PACKAGE_CHANGED');
+  assert.equal(f.metadata.workflowRef,before);
+  assert.deepEqual(f.gestures,f.expectedGestures.slice(0,2));
+});
+
+test('MOD-05 opens a module with a promised native name from the package page without an active graph',async()=>{
+  const f=fixture({fromPackage:true,getNodeName:([unit])=>Promise.resolve([unit])});
+  const result=await f.runtime.runStudioOp(op,request);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(f.gestures,f.expectedGestures);
+  assert.deepEqual(result.output.workflow_ref.navigation_path.map(c=>c.label),['','Пакеты','Пакет','Контроль','Сценарий']);
+});
+
+test('equal module labels with thenable native names require clarification before any navigation',async()=>{
+  const f=fixture({sameLabel:true,getNodeName:thenableName}),before=f.metadata.workflowRef;
+  const result=await f.runtime.runStudioOp(op,{...request,module_label:'Модуль1'});
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.error.code,'MODULE_LABEL_AMBIGUOUS');
+  assert.deepEqual(result.output.candidates,[{module_id:'Unit1',module_label:'Модуль1'},{module_id:'Unit2',module_label:'Модуль1'}]);
+  assert.equal(f.metadata.workflowRef,before);
+  assert.deepEqual(f.gestures,[]);
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+});
+
+for(const moduleId of ['Unit2',targetModuleGuid.toUpperCase()])test(`MOD-05 selects the exact duplicate with a thenable native name by ${moduleId}`,async()=>{
+  const f=fixture({sameLabel:true,fromPackage:true,getNodeName:thenableName});
+  const result=await f.runtime.runStudioOp(op,{...request,module_label:'Модуль1',module_id:moduleId});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.module_id,moduleId.includes('-')?moduleId.toLowerCase():moduleId);
+  assert.notEqual(result.output.workflow_ref.workflow_id,'old');
+  assert.match(result.output.workflow_ref.navigation_path.at(-1).tid,/>Модуль1-4>Сценарий$/);
+  assert.deepEqual(f.metadata.workflowRef,result.output.workflow_ref);
+  assert.deepEqual(f.gestures,f.expectedGestures);
+});
+
+test('verification after a lost gesture must resolve the requested native duplicate',async()=>{
+  let getNodeName=ids=>ids;
+  const f=fixture({sameLabel:true,lostClick:true,depth:3,getNodeName:ids=>getNodeName(ids)});
+  const requested={...request,module_label:'Модуль1',module_id:'Unit2'};
+  assert.equal((await f.runtime.runStudioOp(op,requested)).status,'AMBIGUOUS');
+  getNodeName=thenableName;
+  const target=f.tabController.Node.data.node;
+  const original=f.state.receipts.get('open').packageNode.FSubNodes.FItems[0].FWorkflowNode;
+  f.tabController.Node.data.node=original;
+  const recover=async recoveryOperationId=>{
+    const observed=await f.runtime.observe({});
+    return f.runtime.recover('switch',{strategy:'accept_observed_state',recoveryOperationId,
+      observationId:observed.output.observation_id});
+  };
+  await assert.rejects(()=>recover('wrong-duplicate'),/does not prove/);
+  assert.equal(f.metadata.workflowRef.workflow_id,'old');
+  f.tabController.Node.data.node=target;
+  const verified=await recover('correct-duplicate');
+  assert.equal(verified.status,'SUCCEEDED',JSON.stringify(verified));
+  assert.equal(verified.output.module_id,'Unit2');
+  assert.deepEqual(f.gestures,f.expectedGestures);
+});
+
+for(const depth of [0,2])test(`MOD-05 selects Unit2 via Navigator with unbound duplicate tiles (depth ${depth})`,async()=>{
+  const f=modulePage({sameLabel:true,unboundTiles:true,fromPackage:depth===0,depth,getNodeName:thenableName});
+  const options={...request,module_label:'Модуль1',module_id:'Unit2'};
+  const {browserTask}=op.prepare(options,{studioWorkspace:{metadata:f.metadata,loginomUrl:f.origin+'/app/'}});
+  const code=op.browserCode({...browserTask,operationId:options.operation_id,deadline:Date.now()+500});
+  const result=await runInNewContext('page=>'+code)(f.page);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.module_id,'Unit2');
+  assert.match(result.output.workflow_ref.navigation_path.at(-1).tid,/>Модуль1-4>Сценарий$/);
+  assert.deepEqual(f.gestures,f.expectedGestures);
+});
+
+test('the published receipt must match the admitted module ID and package',async()=>{
+  const f=fixture({sameLabel:true,fromPackage:true});
+  const requested={...request,module_label:'Модуль1',module_id:'Unit2'};
+  const {parameters,checkpoint}=op.prepare(requested,{studioWorkspace:{metadata:f.metadata,loginomUrl:f.origin+'/app/'}});
+  const result=await f.runtime.runStudioOp(op,requested);
+  assert.doesNotThrow(()=>op.validateReceipt({parameters,checkpoint},result));
+  const wrongId=structuredClone(result);
+  wrongId.output.module_id='Unit1';
+  assert.throws(()=>op.validateReceipt({parameters,checkpoint},wrongId),/receipt differs/);
+  const wrongPackage=structuredClone(result);
+  wrongPackage.output.workflow_ref.navigation_path[2].label='Другой пакет';
+  assert.throws(()=>op.validateReceipt({parameters,checkpoint},wrongPackage),/receipt differs/);
+});
+
+test('inspection resolves a thenable native name after a lost MCP reply and publishes the switched tab once', async()=>{
+  let getNodeName=ids=>ids;
+  const f=fixture({lostReply:true,depth:2,tabChange:'package',getNodeName:ids=>getNodeName(ids)});
   const first=await f.runtime.runStudioOp(op,request);
+  getNodeName=thenableName;
   assert.equal(first.status,'AMBIGUOUS');
   assert.equal(first.cleanup_complete,false);
   assert.ok(f.records.some(e=>e.phase==='studio_op_unconfirmed' && e.operation_id==='switch' && e.outcome.status==='AMBIGUOUS'));
@@ -80,11 +343,34 @@ test('inspection reconciles a lost MCP reply, publishes once, and an older repla
   assert.equal(inspected.output.outcome.status,'SUCCEEDED');
   const current=inspected.output.outcome.output.workflow_ref.workflow_id;
   assert.equal(f.metadata.workflowRef.workflow_id,current);
+  assert.equal(f.metadata.workflowRef.tab_tid,'MF;cntMain;cntWorkspace;Workspace;t.br;tb-2');
   for(const name of ['inspect','retry']){
     const replay=name==='inspect'?await f.runtime.inspect({operationId:request.operation_id}):await f.runtime.runStudioOp(op,request);
     assert.equal(replay.status,'SUCCEEDED');
   }
   assert.deepEqual(f.gestures,f.expectedGestures);
+});
+
+test('a pending native name read respects the navigation deadline', {timeout:2000}, async()=>{
+  const f=fixture({getNodeName:()=>({then(){}})});
+  const {browserTask}=op.prepare(request,{studioWorkspace:{metadata:f.metadata,loginomUrl:f.origin+'/app/'}});
+  const code=op.browserCode({...browserTask,operationId:request.operation_id,deadline:Date.now()+100});
+  const result=await runInNewContext('page=>'+code)(f.page);
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.error.code,'MODULE_SCENARIO_TIMEOUT');
+  assert.equal(result.effect_possible,false);
+  assert.deepEqual(f.gestures,[]);
+});
+
+test('navigation refuses a changed account while a native name is resolving',async()=>{
+  const f=fixture({getNodeName:ids=>({then(resolve){
+    f.state.receipts.get('open').stepSession.connection.UserName='changed';
+    resolve(ids);
+  }})});
+  const result=await f.runtime.runStudioOp(op,request);
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.error.code,'MODULE_WORKSPACE_CHANGED');
+  assert.deepEqual(f.gestures,[]);
 });
 
 test('a lost final gesture stays pending until explicit recovery observes the exact target; no gesture is repeated', async()=>{
