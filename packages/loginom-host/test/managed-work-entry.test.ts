@@ -671,7 +671,11 @@ async function managedDock(
       session: { context: async () => [], get: async () => { throw Error("Unexpected session lookup") } },
       storage: { set: async () => undefined },
     },
-    files: { ask: async () => undefined, snapshot: async () => { throw Error("Unexpected file snapshot") } },
+    files: {
+      ask: async () => undefined,
+      snapshot: async () => { throw Error("Unexpected file snapshot") },
+      uploadConsented: async () => false,
+    },
     profiles: directory,
     ready: () => true,
     lease,
