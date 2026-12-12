@@ -1,7 +1,7 @@
 import {storageCopyOp} from './storage-copy.mjs';
 import {moduleScenarioOp} from './module-scenario.mjs';
 import {scenarioLinkOp} from './scenario-link.mjs';
-import {packageVariableOp} from './package-variable.mjs';
+import {packageVariableOp, packageVariableUpdateOp, packageVariableDeleteOp} from './package-variable.mjs';
 import {scenarioLinkRemoveOp} from './scenario-link-remove.mjs';
 import {scenarioCloneNodeOp} from './scenario-clone-node.mjs';
 import {scenarioRenameOp} from './scenario-rename.mjs';
@@ -9,7 +9,12 @@ import {scenarioClipboardOp} from './scenario-clipboard.mjs';
 import {scenarioLinkRetargetOp} from './scenario-link-retarget.mjs';
 import {variablesMappingOp} from './variables-mapping.mjs';
 
-export const STUDIO_OPS = Object.freeze([storageCopyOp, moduleScenarioOp, scenarioLinkOp, packageVariableOp, scenarioLinkRemoveOp, scenarioCloneNodeOp, scenarioRenameOp, scenarioClipboardOp, scenarioLinkRetargetOp, variablesMappingOp]);
+export const STUDIO_OPS = Object.freeze([
+  storageCopyOp, moduleScenarioOp, scenarioLinkOp, packageVariableOp, scenarioLinkRemoveOp, scenarioCloneNodeOp, scenarioRenameOp, scenarioClipboardOp, scenarioLinkRetargetOp,
+  packageVariableUpdateOp,
+  packageVariableDeleteOp,
+  variablesMappingOp,
+]);
 const byTool = new Map(STUDIO_OPS.map(op => [op.tool.name, op]));
 export const findStudioOp = name => byTool.get(name) ?? null;
 
