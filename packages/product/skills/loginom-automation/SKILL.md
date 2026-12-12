@@ -77,6 +77,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | Scenario ports | [Port labels, output counts, and execution order](references/studio/scenario-ports-order.md) |
 | Visualizers | [Open or add a Table, Statistics or Data Quality card](references/studio/visualizers.md) |
 | Package variables | [Create a variable on the package Variables page](references/studio/variables.md) |
+| Submodels | [Navigate, collapse, expand, and configure ports](references/studio/submodels.md) |
 | Submodel and port variables | [Edit local variables, control defaults, and port mappings](references/studio/variables-mapping.md) |
 
 Use exact Studio labels in the references and in observed identities. In the Russian UI, «Сценарий» is the scenario view, «Модуль1» is an example module label, «Контроль» labels the Control group, and «Переменные сценария» labels scenario variables. Use these labels as observed when referring to the UI in any reply language.

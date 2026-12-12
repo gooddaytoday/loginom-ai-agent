@@ -49,6 +49,8 @@ class ExternalClient {
       this.f.events.push('failed-open-browser');
       value=await this.f.native.runCode(code);
     }
+    else if(this.f.ctrlEnter&&code.includes('async function prepareWorkspace')&&code.includes('"intent":"existing_workflow"'))
+      value=await Function('return ('+code+')')()(this.f.page);
     else if(code.includes('async function prepareWorkspace')){
       this.f.preparing?.resolve();
       await this.f.finishPreparation?.promise;
@@ -61,6 +63,7 @@ class ExternalClient {
         value.package_ref={path:null,persisted:false};
         value.workflow_ref.tab_tid='own-tab';
       }else if(this.f.share)value.package_ref={path:this.f.path,persisted:true,read_only:false};
+      if(this.f.ctrlEnter)value.workflow_ref=await this.f.page.evaluate(()=>initialWorkflow);
       if(this.f.scenario.includes('edited'))value.workflow_ref.navigation_path=[{tid:'own-scenario',label:'Scenario'}];
       if(['draft-navigated','draft-nav-refused','draft-nav-exit'].some(p=>this.f.scenario.startsWith(p)))value.package_ref={path:null,persisted:false};
       if(this.f.native)value={status:'NOT_READY',reason:'PACKAGE_OPEN_REJECTED',phase:'exact_workflow_ready',
@@ -88,6 +91,8 @@ class ExternalClient {
       }
     }
     else if(code.includes('async function observeGeometry'))value={version:1,source:'prepare_same_browser_page',observed:{document_id:'own-doc'}};
+    else if(this.f.ctrlEnter&&code.includes('async function navigatePreparedGraph'))
+      value=await Function('return ('+code+')')()(this.f.page);
     else if(this.f.share && code.includes('function openShareTarget'))
       value=await Function('return ('+code+')')()(this.f.page);
     else if(code.includes('function readSavedPackageState')){
@@ -224,12 +229,15 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
   ['account',9000],['mask',9000],['expired',32000],
   ['share-clean:Unit2',0],['share-clean:reports',0],['share-dirty:Unit2',0],['share-dirty:reports',0],
   ['share-missing:Unit999/workflow',0],
-  ['share-draft:absolute',0],['share-draft:personal',0],
+  ['share-draft:absolute',0],['share-draft:personal',0],['ctrl-enter',0],['ctrl-enter-draft',0],
+  ['ctrl-enter-draft-reprepare',0],
 ])test('Chromium managed cleanup: '+fault,{timeout:45000},async t=>{
   const [,share]=fault.split(':');
   const dirty=fault.startsWith('share-dirty');
   const replaceDraft=fault.startsWith('share-draft');
-  const draftShare=replaceDraft||fault.startsWith('share-missing');
+  const ctrlEnter=fault.startsWith('ctrl-enter');
+  const ctrlEnterDraft=fault.startsWith('ctrl-enter-draft');
+  const draftShare=ctrlEnterDraft||replaceDraft||fault.startsWith('share-missing');
   const packagePath=draftShare?'/test-2/team/result.lgp':share?'/test-2/result.lgp':path;
   const directory=await mkdtemp(join(tmpdir(),'cleanup-chromium-'));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
@@ -255,7 +263,7 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
         class WorkFlowTreeNode {}
         class ModelForm {}
         const makeNode=PackageFileName=>Object.assign(new PackageTreeNode(),{PackageFileName,ReadOnly:false,Package:{},HasRunningNodes:()=>false});
-        const draftShare=${draftShare},node=makeNode(draftShare?null:${JSON.stringify(packagePath)});
+        const draftShare=${draftShare},ctrlEnter=${ctrlEnter},node=makeNode(draftShare?null:${JSON.stringify(packagePath)});
         const packages=draftShare?[]:[node];
         const map={PackageNodes:{get Count(){return packages.length;},Items:i=>packages[i]},HasRunningNodes:()=>false,
           FServerConnection:{UserName:'test-2',Connected:true,Session:{IsPackageModified:async()=>window.modified===true}},
@@ -264,7 +272,10 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
             gestures.close++;
             shareCalls.closed.push(target.PackageFileName);
             packages.splice(packages.indexOf(target),1);
-            if(target===node)originalTab.remove();
+            if(target===node){
+              originalTab.remove();
+              if(ctrlEnter)for(const el of navigationTabs)el.remove();
+            }
             if(target!==node||!draftShare){locked=false;if(tab!==originalTab||!draftShare)tab.remove();}
             if(target===activeTab?.Controller.packageNode)activeTab=null;
             return true;
@@ -289,7 +300,7 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
           Items:{Workspace:{getActiveTab:()=>activeTab,items:{contains:card=>card===draftCard&&originalTab.isConnected},
             setActiveTab:card=>{activeTab=card;}}},
           DoOpenPackageFile(path){
-            if(!draftShare||path!==${JSON.stringify(packagePath)})throw Error('Unexpected Open');
+            if((!draftShare&&!ctrlEnter)||path!==${JSON.stringify(packagePath)})throw Error('Unexpected Open');
             shareCalls.opened.push(path);
             const pkg=makeNode(path);
             pkg.ReadOnly=locked;locked=true;
@@ -326,11 +337,70 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
         const prepare=(intent,packageInventoryBefore)=>__loginomDockPreparationV1.receipts.set('prepare',{
           phase:'verified',workflowId:'own-workflow',request:JSON.stringify({session:'own-session',intent}),
           packageNode:node,tab,packageInventoryBefore,stepWorkflowNode:intent==='new_draft'?activeTab.Controller.Node.data.node:null,
+          ...(ctrlEnter?{nodeTargetWorkflowNode:activeTab.Controller.Node.data.node,crumbs:initialWorkflow.navigation_path}:{}),
           stepSession:{connection,nativeSession:connection.Session,account:connection.UserName}});
+        const navigationTabs=[];
+        if(ctrlEnter){
+          locked=!draftShare;
+          window.navigationKeys=0;
+          const tabBase='MF;cntMain;cntWorkspace;Workspace;t.br;tb-';
+          const tid=(parent,name,tag='div')=>{
+            const el=document.createElement(tag);el.dataset.tid=name;parent.append(el);return el;
+          };
+          const render=(header,workflow,level)=>{
+            const prefix='MF;TF-'+level;
+            header.dataset.tid=tabBase+level;
+            header.classList.add('x-tab-active');
+            const card=tid(document.querySelector('main'),prefix);
+            navigationTabs.push(card);
+            const workarea=tid(card,prefix+';ModelForm;pnlWorkarea');
+            const canvas=tid(workarea,prefix+';ModelForm;cmpDiagram','section');
+            canvas.tabIndex=0;
+            const crumbs=['Packages','Result','Workflow'].map((label,i)=>{
+              const el=tid(card,prefix+';cnrNaviMode;b.s_'+i);el.textContent=label;
+              return {tid:el.dataset.tid,label};
+            });
+            const model=new ModelForm();
+            const nodes=[],states=new Map();
+            let selected=[];
+            model.FDiagram={FNodes:{FCollection:nodes},FmxGraph:{container:canvas,getSelectionCells:()=>selected,
+              view:{getState:cell=>states.get(cell)}}};
+            activeTab={el:{dom:card},Controller:{Node:{data:{node:workflow}},FController:model,packageNode:node}};
+            document.title='Scenario '+level;
+            if(level<3){
+              const body=tid(canvas,prefix+';Graph;Submodel','button');
+              body.textContent='Submodel';
+              const shape={FGuid:'submodel-'+level,FIconCls:'bg-vendor-icon-modelgeneric',FCell:{},data:{}};
+              nodes.push(shape);states.set(shape.FCell,{shape:{node:body}});
+              body.onclick=()=>{selected=[shape.FCell];canvas.focus();};
+              const enter=tid(canvas,body.dataset.tid+';GenericEnterLabel;Label');
+              const entryCell={parent:shape.FCell};
+              shape.FEnterLabel={parent:shape,FCell:entryCell};
+              states.set(entryCell,{text:{node:enter}});
+              // An unrelated inactive card can contain a duplicate node data-tid.
+              tid(document.body,body.dataset.tid,'button');
+              canvas.onkeydown=event=>{
+                if(!event.isTrusted||event.key!=='Enter'||!event.ctrlKey||selected[0]!==shape.FCell)return;
+                event.preventDefault();
+                navigationKeys++;
+                header.classList.remove('x-tab-active');
+                card.hidden=true;
+                const next=tid(document.body,tabBase+(level+1),'button');
+                navigationTabs.push(next);
+                const owner={FGuid:shape.FGuid,FModelNode:shape.data,ParentNode:workflow};
+                render(next,Object.assign(new WorkFlowTreeNode(),{ParentNode:owner}),level+1);
+              };
+            }
+            return {tab_tid:header.dataset.tid,prefix,navigation_path:crumbs};
+          };
+          const workflow=Object.assign(new WorkFlowTreeNode(),{ParentNode:node});
+          window.initialWorkflow={workflow_id:'own-workflow',...render(originalTab,workflow,1)};
+        }
         if(!draftShare)prepare('open_package',1);
         window.createDraft=()=>{
           const before=packages.length;
           packages.push(node);
+          if(ctrlEnter){prepare('new_draft',before);return;}
           activeTab.Controller.Node=tree('workflow',node,WorkFlowTreeNode);
           const model=activeTab.Controller.FController=new ModelForm();
           model.FDiagram={FNodes:{FCollection:[{FIconCls:'bg-vendor-icon-modelvariables',FRunning:false}]},
@@ -367,7 +437,7 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
     await rm(directory,{recursive:true,force:true});
   });
   const page=await browser.newPage();await page.goto(url);
-  const f=current={scenario:draftShare?'draft-clean':'opened-clean',events:[],saves:0,path:packagePath,catalog,page,share,draftShare,receipts:new Map()};
+  const f=current={scenario:draftShare?'draft-clean':'opened-clean',events:[],saves:0,path:packagePath,catalog,page,share,draftShare,ctrlEnter,receipts:new Map()};
   const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
     metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
     artifactStore:{list:()=>[],async releaseUploads(){}}};
@@ -379,6 +449,63 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
   const prepared=await client.callTool({name:'dock_prepare',arguments:draftShare
     ?{intent:'new_draft'}:{intent:'open_package',package_path:packagePath}});
   assert.notEqual(prepared.isError,true,JSON.stringify(prepared));
+  if(ctrlEnter){
+    let ref={document_id:'own-doc',...session.metadata.workspacePreparation.state.workflow_ref};
+    const openingTab=ref.tab_tid;
+    for(let depth=1;depth<=2;depth++){
+      const request={operation_id:'ctrl-enter-'+depth,intent:'existing_workflow',workflow_ref:ref,timeout_ms:5000,
+        graph_navigation:{direction:'enter',open_in_new_tab:true,node_ref:{
+          document_id:ref.document_id,workflow_id:ref.workflow_id,node_id:'submodel-'+depth,
+        }}};
+      const entered=await client.callTool({name:'dock_prepare',arguments:request});
+      assert.notEqual(entered.isError,true,JSON.stringify(entered));
+      const state=session.metadata.workspacePreparation.state;
+      assert.equal(state.status,'READY',state.reason);
+      assert.equal(state.workflow_ref.tab_tid,'MF;cntMain;cntWorkspace;Workspace;t.br;tb-'+(depth+1));
+      assert.notEqual(state.workflow_ref.workflow_id,ref.workflow_id);
+      assert.deepEqual(state.workflow_ref.navigation_path.map(part=>part.label),ref.navigation_path.map(part=>part.label));
+      ref={document_id:state.document_id,...state.workflow_ref};
+      const replayed=await client.callTool({name:'dock_prepare',arguments:request});
+      assert.notEqual(replayed.isError,true,JSON.stringify(replayed));
+      assert.equal(session.metadata.workspacePreparation.state.workflow_ref.workflow_id,ref.workflow_id);
+    }
+    if(fault==='ctrl-enter-draft-reprepare'){
+      const current={intent:'existing_workflow',workflow_ref:ref,timeout_ms:5000};
+      const refused=await client.callTool({name:'dock_prepare',arguments:{...current,operation_id:'refused-entry',
+        graph_navigation:{direction:'enter',open_in_new_tab:true,node_ref:{
+          document_id:ref.document_id,workflow_id:ref.workflow_id,node_id:'missing-submodel',
+        }}}});
+      assert.notEqual(refused.isError,true,JSON.stringify(refused));
+      const refusal=session.metadata.workspacePreparation.state;
+      assert.equal(refusal.status,'NOT_READY');
+      assert.equal(refusal.phase,'graph_navigation');
+      assert.equal(refusal.effect_possible,false);
+      assert.deepEqual(refusal.trace,[]);
+      const reprepared=await client.callTool({name:'dock_prepare',arguments:{...current,operation_id:'reprepare-child'}});
+      assert.notEqual(reprepared.isError,true,JSON.stringify(reprepared));
+      const state=session.metadata.workspacePreparation.state;
+      assert.equal(state.status,'READY',JSON.stringify(state));
+      assert.deepEqual(state.workflow_ref,{tab_tid:ref.tab_tid,prefix:ref.prefix,
+        workflow_id:ref.workflow_id,navigation_path:ref.navigation_path});
+    }
+    assert.equal(await page.evaluate(()=>navigationKeys),2);
+    const error=await closeManagedResources({bridge,session,client},[]).then(()=>null,error=>error);
+    const cleanup=JSON.parse(await readFile(join(directory,'saved-package-cleanup.json'),'utf8'));
+    assert.equal(cleanup.status,'SUCCEEDED',JSON.stringify({error:error?.message,cleanup,native:f.cleanup,events:f.events}));
+    assert.ifError(error);
+    assert.equal(cleanup.package_closed,true);
+    assert.equal(cleanup.logged_out,true);
+    assert.equal(await page.evaluate(()=>__loginomDockCleanupV1.tab.dataset.tid),openingTab);
+    assert.equal(cleanup.policy,ctrlEnterDraft?'unsaved_draft':'opened_saved_package');
+    assert.deepEqual(await page.evaluate(()=>shareCalls),{opened:[],closed:[ctrlEnterDraft?null:packagePath],save:0,saveAs:0});
+    assert.equal(f.saves,0);
+    assert.equal(await page.evaluate(()=>packageCount()),0);
+    if(!ctrlEnterDraft){
+      const reopened=await page.evaluate(path=>bg.app.Application.FInstance.FMainForm.DoOpenPackageFile(path).Node.data.node.ReadOnly,packagePath);
+      assert.equal(reopened,false);
+    }
+    return;
+  }
   if(replaceDraft){
     const submodel='00000000-0000-4000-8000-000000000001',report='00000000-0000-4000-8000-000000000002';
     const hash=share==='personal'?'#packages/./team/result.lgp':'#packages'+packagePath;

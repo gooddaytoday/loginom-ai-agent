@@ -620,7 +620,8 @@ export async function createBridge(config, session, { browserTransport: managedB
                 &&state.package_ref?.persisted===false&&state.package_ref.path===null)
                 ownedUnsavedDraft={document_id:state.document_id,tab_tid:state.workflow_ref?.tab_tid,account:state.loginom_account};
               if(state.status==='READY'&&ownedUnsavedDraft?.document_id===state.document_id
-                &&ownedUnsavedDraft.tab_tid===state.workflow_ref?.tab_tid&&ownedUnsavedDraft.account===state.loginom_account
+                &&ownedUnsavedDraft.tab_tid===(state.navigation_origin_tab_tid??state.workflow_ref?.tab_tid)
+                &&ownedUnsavedDraft.account===state.loginom_account
                 &&state.package_ref?.persisted===false&&state.package_ref.path===null)
                 ownedUnsavedDraft.state=structuredClone(state);
               if (userProfile && session.metadata.workspaceReady === true) userWorkflows.remember(state);
@@ -1149,8 +1150,8 @@ export async function createBridge(config, session, { browserTransport: managedB
         const unsavedDraft = failedDraft || normalCleanup && !lastSavedPackage
           && (preparationRequest?.intent === 'new_draft'&&cleanupState?.created_draft === true
             || preparationRequest?.intent === 'existing_workflow'&&(preparationRequest.graph_navigation||prepared?.after_refused_navigation===true)&&cleanupState?.status==='READY'
-              &&ownedUnsavedDraft&&ownedUnsavedDraft.document_id===cleanupState.document_id
-              &&ownedUnsavedDraft.tab_tid===cleanupState.workflow_ref?.tab_tid
+              &&!!ownedUnsavedDraft&&ownedUnsavedDraft.document_id===cleanupState.document_id
+              &&ownedUnsavedDraft.tab_tid===(cleanupState.navigation_origin_tab_tid??cleanupState.workflow_ref?.tab_tid)
               &&ownedUnsavedDraft.account===cleanupState.loginom_account)
           && (refusedDraftNavigation || session.metadata.workspaceReady === true && cleanupState?.status === 'READY'
             || cleanupState?.status === 'NOT_READY' && cleanupState.reason === 'CANCELLED'
@@ -1198,6 +1199,9 @@ export async function createBridge(config, session, { browserTransport: managedB
                   return parsePackageCleanupResult(response, cleanupOptions);
                 }
                 let tabTid = cleanupState.workflow_ref?.tab_tid;
+                if(unsavedDraft&&ownedUnsavedDraft)tabTid=ownedUnsavedDraft.tab_tid;
+                if(openedPackage&&cleanupState.navigation_origin_tab_tid)
+                  tabTid=ownedOpenedPackage.package_tab_tid??ownedOpenedPackage.workflow_ref?.tab_tid;
                 if (!tabTid && cleanupState.package_ref?.path === packagePath) tabTid = cleanupState.package_tab_tid;
                 // The reopened package is a new node in a new tab. Bind it like
                 // open_package to an already active package: no gesture, same
