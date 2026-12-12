@@ -93,7 +93,14 @@ async function executeScenario(task,redact,consolePageSize,consoleLineLength) {
     .replace(/(?<![\w-])(password|passwd|pwd|secret|token|api[_-]?key|authorization)(["']?[ \t]*[:=])(?![ \t]*%5Bredacted%5D)[ \t]*(?:\[redacted\]|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s"'&,;)}\]]+)/gi,
       '$1$2 [redacted]')
     .replace(/(["'])(?:file:\/\/|\/(?!\/)|[a-z]:[\\/]|\\\\)(?:(?!\1)[^\r\n])+\1/gi,'$1[redacted-path]$1')
-    .replace(/(?<![\w./\\%-])(?:file:\/\/|\/(?!\/)|[a-z]:[\\/]|\\\\)[^\s"'<>|)\],;]+/gi,'[redacted-path]');
+    .replace(/(?<![\w./\\%-])(?:file:\/\/(?:\/[a-z]:)?|\/(?!\/)|[a-z]:[\\/]|\\\\(?:\?\\[a-z]:)?)(?!\s)([^\r\n"'<>|\],;:]+)/gi,
+      (_,tail)=>{
+        // Only the final segment can have a filename followed by inline diagnostic text.
+        const filename=tail.slice(Math.max(tail.lastIndexOf('/'),tail.lastIndexOf('\\'))+1);
+        const suffix=filename.match(/^.*\.[\p{L}\d_-]+((?:[ \t]|\)+(?=[ \t.]|$)).*)$/u)?.[1]
+          ??tail.slice(tail.trimEnd().length);
+        return '[redacted-path]'+suffix;
+      });
   const restoreProcesses=(actions=restoreConsole)=>{
     for (const restore of actions.splice(0).reverse()){
       try { restore(); }

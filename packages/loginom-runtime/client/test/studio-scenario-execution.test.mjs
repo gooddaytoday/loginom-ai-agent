@@ -700,6 +700,50 @@ test('SCN-42 redacts filesystem paths and inline secrets before paging and compu
   assert.deepEqual(calls,[]);
 });
 
+test('SCN-42 redacts unquoted paths with spaces and parentheses before paging errors and console rows',async()=>{
+  const {run,addNode,calls,main}=fixture();
+  const node=addNode('js','javascript','JavaScript',3);
+  const messages=[
+    ['Failed to open ',['C:','Program Files (x86)','Loginom'],'\\','client.lgp',': access denied'],
+    ['Cannot read ',['','','fileserver','Project Files'],'\\','secret.csv','; read failed'],
+    ['could not open ',['','home','Anna Maria'],'/','secret.csv','\nStack:'],
+    ['Cannot open ',['','home','example','Project Files'],'/','private.csv',', check permissions'],
+  ];
+  const lines=renamed=>messages.map(([before,directory,separator,file,after])=>
+    before+directory.join(separator)+separator+(renamed?'renamed-'+file:file)+after);
+  const expected=messages.map(([before,,,,after])=>before+'[redacted-path]'+after);
+  const prefix='x'.repeat(2590)+' ';
+  let renamed=false;
+  node.data.GetLastActivateExceptionInfo=async (ref,time)=>{
+    ref.$={ExceptionClass:'ScriptException',Message:prefix+lines(renamed).join('\n')};
+    time.$=1;
+    return true;
+  };
+  const panel={collapsed:false};
+  const store={getRange:()=>lines(renamed).map(Message=>({data:{Message}}))};
+  panel.Controller={View:panel,Items:{grdConsole:{getStore:()=>store}}};
+  main.FConsolePanel=panel;
+
+  const first=await run('read_error',{node_id:'js'});
+  assert.equal(first.status,'SUCCEEDED',JSON.stringify(first));
+  assert.equal(first.output.next_error_offset,2600);
+  assert.match(first.output.error_ref,/^[0-9a-f]{16}$/);
+  const next=await run('read_error',{operation_id:'same-error-next-page',node_id:'js',
+    error_offset:first.output.next_error_offset,error_ref:first.output.error_ref});
+  assert.equal(next.status,'SUCCEEDED',JSON.stringify(next));
+  assert.equal(next.output.next_error_offset,undefined);
+  assert.equal(first.output.diagnostic+next.output.diagnostic,prefix+expected.join('\n'));
+  assert.deepEqual(first.output.console,{status:'observed',rows:expected});
+
+  renamed=true;
+  const renamedNext=await run('read_error',{operation_id:'renamed-error-next-page',node_id:'js',
+    error_offset:first.output.next_error_offset,error_ref:first.output.error_ref,console_offset:0});
+  assert.equal(renamedNext.status,'SUCCEEDED',JSON.stringify(renamedNext));
+  assert.equal(renamedNext.output.diagnostic,next.output.diagnostic);
+  assert.deepEqual(renamedNext.output.console,first.output.console);
+  assert.deepEqual(calls,[]);
+});
+
 test('SCN-43 redacts server credentials before splitting the diagnostic into pages',async()=>{
   const {run,addNode}=fixture();
   const node=addNode('rest','restrequest','REST',3);
