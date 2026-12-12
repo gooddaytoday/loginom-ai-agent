@@ -205,6 +205,45 @@ test('reads an active port under the mxGraph selection overlay before hover',asy
   assert.deepEqual(f.effects,['hover','contextmenu','preview','close']);
 });
 
+test('reads the first row after a grid preview leaves the same port untagged without a native test ID',async()=>{
+  const f=fixture({hoverTarget:'highlight',values:[17,18]});
+  f.nativeTids.delete(f.port.FCell);
+  const grid=await run(f);
+  assert.equal(grid.status,'SUCCEEDED',JSON.stringify(grid.error));
+  assert.equal(f.port.FCell.el.getAttribute('data-tid'),null);
+  const result=await run(f,{...args,operation_id:'preview-first-row',view:'first_row'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.equal(result.output.ports[0].port_guid,grid.output.ports[0].port_guid);
+  assert.deepEqual(result.output.ports[0].sample.map(([cell])=>cell.value),['17']);
+  assert.equal(result.output.package_saved,false);
+  assert.equal(result.output.execution_started,false);
+  assert.deepEqual(f.effects,['hover','contextmenu','preview','close','hover','contextmenu','preview','select first row','form','close']);
+});
+
+test('reads an active output when both the node and the port lost data-tid',async t=>{
+  for(const kind of ['table','variables','tree'])await t.test(kind,async()=>{
+    const f=fixture({kind,untaggedPort:true,selectionOverlay:true});
+    f.node.FCell.el.removeAttribute('data-tid');
+    const [other]=f.node.FPorts[0].FCollection;
+    if(kind==='variables'){
+      delete other.FPortIndex;
+      delete f.port.FPortIndex;
+    }
+    if(kind==='tree'){
+      other.FSubType=10;
+      other.FPortIndex=f.port.FPortIndex;
+      other.FCell.el.removeAttribute('data-tid');
+    }
+    const result=await run(f,{...args,port_kind:kind});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+    assert.equal(result.output.ports[0].port_guid,'port1');
+    assert.equal(result.output.ports[0].port_kind,kind);
+    assert.equal(result.output.package_saved,false);
+    assert.equal(result.output.execution_started,false);
+    assert.deepEqual(f.effects,['hover','contextmenu','preview','close']);
+  });
+});
+
 test('reads the requested active output when its drawing lost data-tid before hover',async t=>{
   for(const [label,request,steps] of [
     ['table grid',{port_index:0},[]],
@@ -286,6 +325,25 @@ test('refuses ambiguous native IDs for a lost SVG tag before any gesture',async(
   assert.equal(result.error.code,'SCENARIO_PREVIEW_UNAVAILABLE');
   assert.match(result.error.message,/\[ready\/port_tid_ambiguous\]$/);
   assert.deepEqual(f.effects,[]);
+});
+
+test('refuses conflicting or missing native output indexes before any gesture',async t=>{
+  for(const [label,indexes,port_index,reason] of [
+    ['conflicting indexes',[1,1],1,'port_tid_ambiguous'],
+    ['missing explicit index',[0,2],1,'port_tid_missing'],
+    ['ordinal out of range',[undefined,undefined],2,'port_tid_missing'],
+  ])await t.test(label,async()=>{
+    const f=fixture({untaggedPort:true});
+    const [other]=f.node.FPorts[0].FCollection;
+    other.FCell.el.removeAttribute('data-tid');
+    [other.FPortIndex,f.port.FPortIndex]=indexes;
+    f.nativeTids.clear();
+    const result=await run(f,{...args,port_index});
+    assert.equal(result.status,'NOT_APPLIED');
+    assert.equal(result.error.code,'SCENARIO_PREVIEW_UNAVAILABLE');
+    assert.ok(result.error.message.endsWith('[ready/'+reason+']'));
+    assert.deepEqual(f.effects,[]);
+  });
 });
 
 test('reports the current stage without exposing an upstream exception',async()=>{

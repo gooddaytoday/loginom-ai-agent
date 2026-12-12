@@ -235,25 +235,34 @@ async function inspectPreview({task,mode,readers,portGuid,wireBudget},need) {
   need(!['bg-vendor-icon-exporttextfile','bg-vendor-icon-exportexcelfile','bg-vendor-icon-exportnative'].includes(node.FIconCls),
     'export_node','SCENARIO_EXPORT_PREVIEW_FORBIDDEN');
   const drawing=cell=>graph.view.getState(cell)?.shape?.node;
-  const tid=drawing(node.FCell)?.getAttribute('data-tid');
-  const portTID=tid+';Output_'+{table:'Data',variables:'Var',tree:'DataTree'}[port_kind]+'-'+port_index;
-  need(tid?.includes(';Graph;')&&graph.container.contains(drawing(node.FCell))&&Array.isArray(node.FPorts)
+  const body=drawing(node.FCell),tid=body?.getAttribute('data-tid');
+  need(body&&graph.container.contains(body)&&(!tid||tid.includes(';Graph;'))&&Array.isArray(node.FPorts)
     &&node.FPorts.length<=16&&node.FPorts.every(p=>Array.isArray(p.FCollection)&&p.FCollection.length<=100),'port_inventory');
+  const portTID=tid?tid+';Output_'+{table:'Data',variables:'Var',tree:'DataTree'}[port_kind]+'-'+port_index:null;
   const ports=node.FPorts.flatMap(p=>p.FCollection);
   // Studio can remove the port's data-tid on selection or hover without changing its cell.
-  const marked=portGuid?[]:exact(portTID).filter(el=>graph.container.contains(el));
+  const marked=portGuid||!portTID?[]:exact(portTID).filter(el=>graph.container.contains(el));
   need(marked.length<=1,'port_tid_ambiguous');
-  const matches=ports.filter(p=>{
+  const untagged=shape=>visible(shape)&&graph.container.contains(shape)&&!shape.getAttribute('data-tid');
+  const ownedOutput=p=>p.parent===node&&p.FCell?.parent===node.FCell&&p.FType===1;
+  const matchesKind=p=>port_kind==='tree'?Number.isInteger(p.FSubType):p.FSubType===(port_kind==='table'?1:3);
+  let matches=ports.filter(p=>{
     if(portGuid)return p.FGuid===portGuid;
     const shape=drawing(p.FCell);
     if(marked.length)return shape===marked[0];
-    return visible(shape)&&graph.container.contains(shape)&&!shape.getAttribute('data-tid')
-      &&model.FDiagram.TestIdentifier?.GetId?.(p.FCell)===portTID;
+    return portTID&&untagged(shape)&&model.FDiagram.TestIdentifier?.GetId?.(p.FCell)===portTID;
   });
+  if(!portGuid&&!marked.length&&!matches.length){
+    const outputs=ports.filter(p=>ownedOutput(p)&&matchesKind(p)&&(port_kind!=='tree'||![1,3,10].includes(p.FSubType)));
+    // Count all same-kind outputs so hidden or tagged siblings do not shift the ordinal.
+    matches=outputs.some(p=>p.FPortIndex!==undefined)
+      ?outputs.filter(p=>p.FPortIndex===port_index)
+      :outputs.slice(port_index,port_index+1);
+    if(matches.length===1&&!untagged(drawing(matches[0].FCell)))matches=[];
+  }
   need(matches.length===1,matches.length?'port_tid_ambiguous':portGuid?'port_guid_missing':'port_tid_missing');
   const [port]=matches;
-  need(port.data&&port.FGuid&&port.parent===node&&port.FCell?.parent===node.FCell&&port.FType===1
-    &&(port_kind==='tree'?Number.isInteger(port.FSubType):port.FSubType===(port_kind==='table'?1:3))
+  need(port.data&&port.FGuid&&ownedOutput(port)&&matchesKind(port)
     &&(port.FPortIndex===undefined||port.FPortIndex===port_index),'port_identity_mismatch');
   const drawn=drawing(port.FCell);
   need(drawn&&graph.container.contains(drawn),'port_drawing_missing');
