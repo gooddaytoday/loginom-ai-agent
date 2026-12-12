@@ -57,7 +57,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   foreignDeletion=false,displayHidden=false,loseApplyReply=false,onRecord,
   collapsedPalette=false,unpaintedPalette=false,staleCheckboxPaint=false,checkboxError=false,
   slowWizard=false,applyFailure,idlessPaletteRow=false,delayedPaletteLayout=false,paletteRowTimeout=false,
-  labelOnlyPalette=false,activeVendors=false}={}) {
+  labelOnlyPalette=false,activeVendors=false,sectionCollapseDirection,accordionCollapseDirection}={}) {
   let clock=Date.now(), navigatorOpen=false, selected, paletteRecord, wizard, draft, groupOpen=false, paletteOpen=false, menuOpen=false;
   let errorVisible=false;
   let maskUntil=0, commitUntil=0, labelCommitted=false;
@@ -216,6 +216,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   });
   const group='tab1;ModelForm;pnlConnections;headercontainer;text_Root>Текущий_модуль';
   let accordionOpen=!collapsedPalette, palettePainted=!unpaintedPalette, vendorsOpen=activeVendors;
+  let accordionCollapsed=true, sectionCollapsed=true;
   let paletteOpenedAt;
   const layoutReady=ms=>!delayedPaletteLayout || clock>=paletteOpenedAt+ms;
   const treeElement=element(collapsedPalette?'alternate-tree':'tab1;ModelForm;pnlConnections;tree',{
@@ -250,6 +251,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   });
   const openPalette=()=>{
     paletteOpen=true;
+    sectionCollapsed=sectionCollapseDirection??true;
     vendorsOpen=false;
     if (paletteRowTimeout) clock+=29_800;
     paletteOpenedAt=clock;
@@ -257,15 +259,16 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   modelView.Items={
     pnlConnections:tree,
     pnlVendorsAccordeon:{
-      get collapsed(){return !accordionOpen;},
-      expand:()=>{accordionOpen=true;}, collapse:()=>{accordionOpen=false;},
+      get collapsed(){return accordionOpen?false:accordionCollapsed;},
+      expand:()=>{accordionOpen=true;},
+      collapse:()=>{accordionOpen=false;accordionCollapsed=accordionCollapseDirection??true;},
     },
     pnlConnectionsContainer:{
-      get collapsed(){return !paletteOpen;},
+      get collapsed(){return paletteOpen?false:sectionCollapsed;},
       expand:()=>{if (!labelOnlyPalette) openPalette();}, collapse:()=>{paletteOpen=false;},
     },
     ...(activeVendors?{pnlVendorsContainer:{
-      get collapsed(){return !vendorsOpen;},
+      get collapsed(){return vendorsOpen?false:sectionCollapseDirection??true;},
       expand:()=>{},
     }}:{}),
   };
@@ -411,8 +414,9 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
       });
     } else close();
   });
-  element('btnSave',{click:()=>assert.fail('Package Save was called')});
-  element('btnSaveAs',{click:()=>assert.fail('Package Save As was called')});
+  for (const [button,action] of [['btnSave','Save'],['btnSaveAs','Save As']]) {
+    element(button,{click:()=>{gestures.push(action);assert.fail(`Package ${action} was called`);}});
+  }
 
   open(otherScenario?{ParentNode:{ParentNode:pkg}}:scenario,modelView);
   const preparation={document:doc,id:'doc',receipts:new Map([['prepare',{
@@ -722,6 +726,26 @@ test('CONN-08 opens the Connections header and binds label-only SQLite and XSD r
     assert.deepEqual(f.palette(),originalPalette);
   }
 });
+
+for (const accordionCollapseDirection of [undefined,'left','right']) {
+  test(`CONN-08 restores the Components palette with ExtJS collapse directions (${accordionCollapseDirection??'section only'})`,async()=>{
+    const f=fixture({initial:[{}],labelOnlyPalette:true,activeVendors:true,sectionCollapseDirection:'top',
+      collapsedPalette:!!accordionCollapseDirection,accordionCollapseDirection});
+    const originalPalette=f.palette();
+    const result=await f.run({action:'add_reference',connection_id:sqliteId});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.port,'Output_Connection-0');
+    assert.equal(result.output.node_id,'reference');
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(f.nodes.length,1);
+    const ref=f.nodes[0];
+    const source=await (ref.GetData?.()??ref.data).SourceNode;
+    assert.equal(await (source.Guid??source),sqliteId);
+    assert.equal(f.links.length,0);
+    assert.deepEqual(f.palette(),originalPalette);
+    assert.deepEqual(f.gestures,['add reference','restore vendors']);
+  });
+}
 
 test('CONN-08 prefers a string GUID and refuses duplicate palette labels before changing the graph',async()=>{
   const sameTitle={id:restId,IconCls:restIcon,label:'Other',paletteData:{text:'Cache'}};

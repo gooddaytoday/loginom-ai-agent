@@ -692,7 +692,10 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
   if (phase.startsWith('palette') || phase==='referenceMenu') {
     const items=view.Items;
     const tree=items?.pnlConnections, accordion=items?.pnlVendorsAccordeon, section=items?.pnlConnectionsContainer;
-    if (!tree?.getStore || typeof accordion?.collapsed!=='boolean' || typeof section?.collapsed!=='boolean')
+    // ExtJS can report the collapse direction instead of true.
+    const isCollapsed=value=>value===true || (typeof value==='string' && value.length>0);
+    const validCollapsed=value=>value===false || isCollapsed(value);
+    if (!tree?.getStore || !validCollapsed(accordion?.collapsed) || !validCollapsed(section?.collapsed))
       return {detail:'palette_accordion'};
     const headerSelector=name=>{
       const model=workflow.prefix+';ModelForm';
@@ -708,25 +711,31 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
     }
     if (!opening || opening.tree!==tree || opening.accordion!==accordion || opening.section!==section) return null;
     if (phase==='paletteExpand') {
-      if (accordion.collapsed) accordion.expand(false);
-      return accordion.collapsed ? {detail:'palette_accordion'} : {needsHeader:section.collapsed};
+      if (isCollapsed(accordion.collapsed)) accordion.expand(false);
+      if (accordion.collapsed!==false || !validCollapsed(section.collapsed)) return {detail:'palette_accordion'};
+      return {needsHeader:isCollapsed(section.collapsed)};
     }
     if (phase==='paletteHeader') {
-      return (section.collapsed && headerSelector('pnlConnectionsContainer')) || {detail:'palette_selector_missing'};
+      return (isCollapsed(section.collapsed) && headerSelector('pnlConnectionsContainer')) || {detail:'palette_selector_missing'};
     }
     if (phase==='paletteRestore') {
       for (const parent of opening.parents.toReversed()) {
         if (parent.isExpanded()) parent.collapse(false);
       }
-      if (opening.activeSection && items[opening.activeKey]!==opening.activeSection) return null;
-      if (opening.activeSection?.collapsed) return headerSelector(opening.activeKey);
-      if (opening.sectionCollapsed && !section.collapsed) section.collapse(null,false);
-      if (opening.accordionCollapsed && !accordion.collapsed) accordion.collapse(null,false);
-      return accordion.collapsed===opening.accordionCollapsed && section.collapsed===opening.sectionCollapsed
-        && (!opening.activeSection || !opening.activeSection.collapsed) && opening.parents.every(parent=>!parent.isExpanded());
+      if (opening.activeSection) {
+        if (items[opening.activeKey]!==opening.activeSection || !validCollapsed(opening.activeSection.collapsed)) return null;
+        if (isCollapsed(opening.activeSection.collapsed)) return headerSelector(opening.activeKey);
+      }
+      if (isCollapsed(opening.sectionCollapsed) && section.collapsed===false) section.collapse(null,false);
+      if (isCollapsed(opening.accordionCollapsed) && accordion.collapsed===false) accordion.collapse(null,false);
+      return validCollapsed(accordion.collapsed) && validCollapsed(section.collapsed)
+        && isCollapsed(accordion.collapsed)===isCollapsed(opening.accordionCollapsed)
+        && isCollapsed(section.collapsed)===isCollapsed(opening.sectionCollapsed)
+        && (!opening.activeSection || opening.activeSection.collapsed===false)
+        && opening.parents.every(parent=>!parent.isExpanded());
     }
     const treeElement=tree.el?.dom;
-    if (accordion.collapsed || section.collapsed || !visible(treeElement)) return {detail:'palette_tree_hidden'};
+    if (isCollapsed(accordion.collapsed) || isCollapsed(section.collapsed) || !visible(treeElement)) return {detail:'palette_tree_hidden'};
     const store=tree.getStore(), treeRoot=store?.getRoot?.(), render=tree.getView?.();
     if (!treeRoot?.data?.loaded || !treeRoot.data.expanded || !treeRoot.childNodes || !render || store.isLoading?.() || masked())
       return {detail:'palette_store_loading'};
