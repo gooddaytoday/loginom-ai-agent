@@ -278,7 +278,7 @@ async function executeScenario(task,redact,consolePageSize,consoleLineLength) {
         && !store.isLoading?.() && !root?.data?.loading ? processRows(root) : null;
       return {panel,progress,store,root,rows};
     };
-    const revealConsole=(hasForm,restore)=>{
+    const revealConsole=(hasContent,restore)=>{
       const panel=main.FConsolePanel;
       const panelBound=()=>main.FConsolePanel===panel;
       if (!restore.length && panel && panel.Controller?.View===panel){
@@ -288,13 +288,13 @@ async function executeScenario(task,redact,consolePageSize,consoleLineLength) {
           panel.show();
         }
         if (collapsed && typeof panel.expand==='function' && typeof panel.collapse==='function'){
-          restore.push(()=>{if (panelBound()) panel.collapse();});
-          if (panel.collapsed) panel.expand();
+          restore.push(()=>{if (panelBound()) panel.collapse(null,false);});
+          if (panel.collapsed) panel.expand(false);
         }
       }
       const consoleTids=['ConsoleForm','MF;ConsoleForm'];
       if (!restore.length && (!panel || panel.isVisible?.()===false || panel.collapsed
-        || !hasForm(panel.Controller) && !consoleTids.flatMap(exact).some(visible))){
+        || !hasContent(panel) && !consoleTids.flatMap(exact).some(visible))){
         const buttons=exact('MF;cntMain;tlbMainToolbar;btnProgress').filter(visible);
         if (buttons.length===1 && typeof buttons[0].click==='function'){
           restore.push(()=>{
@@ -307,7 +307,7 @@ async function executeScenario(task,redact,consolePageSize,consoleLineLength) {
     };
     const revealProcesses=(matches,restore=restoreConsole)=>{
       if (blocked()) return processTree();
-      revealConsole(form=>form?.FProgressForm,restore);
+      revealConsole(panel=>panel.Controller?.FProgressForm,restore);
       const groups=processTree().rows?.filter(row=>!row.data?.ModelNode && row.data?.leaf!==true
         && matches(row.data) && row.isExpanded?.()===false && !row.data?.loading);
       for (const group of groups??[]) group.expand?.();
@@ -317,26 +317,36 @@ async function executeScenario(task,redact,consolePageSize,consoleLineLength) {
       const remote=row.data?.ModelNode;
       return remote && (remote===entry.data || bg.ObjectEqualsCached?.(remote,entry.data)===true);
     };
-    const consoleGrid=form=>form?.Items?.grdConsole??form?.Items?.trpConsole
-      ??form?.FConsoleForm?.Items?.grdConsole??form?.FConsoleForm?.Items?.trpConsole;
+    const consoleForm=panel=>panel?.Controller?.FConsoleForm??panel?.FConsoleForm;
+    const consoleGrid=panel=>{
+      const items=panel?.Controller?.Items,nested=consoleForm(panel);
+      return items?.grdConsole??items?.trpConsole??nested?.Items?.grdConsole??nested?.Items?.trpConsole??nested?.FLogGrid;
+    };
     const readConsole=async ()=>{
       const start=console_offset??0,until=Math.min(deadline-500,Date.now()+1500);
       const page=text=>{
-        const messages=text.filter(value=>typeof value==='string' && value.trim()).map(value=>
-          redactText(value.replace(/[\u0000-\u0008\u000b-\u001f]/g,'')).trim());
-        const rows=messages.slice(start,start+consolePageSize).map(value=>value.length<=consoleLineLength?
-          value:value.slice(0,consoleLineLength-1).replace(/[\uD800-\uDBFF]$/,'')+'…');
+        const messages=text.filter(value=>typeof value==='string' && value.trim());
+        if (!messages.length) return null;
+        const rows=messages.slice(start,start+consolePageSize).map(raw=>{
+          const value=redactText(raw.replace(/[\u0000-\u0008\u000b-\u001f]/g,'')).trim();
+          return value.length<=consoleLineLength?
+            value:value.slice(0,consoleLineLength-1).replace(/[\uD800-\uDBFF]$/,'')+'…';
+        });
         const next=start+rows.length;
         return {status:'observed',rows,...(messages.length>next?{next_offset:next}:{})};
       };
       do {
         assertGraph();
-        if (blocked()) break;
-        revealConsole(form=>consoleGrid(form)??form?.FProgressForm,restoreConsole);
+        if (blocked()){
+          if (!restoreConsole.length || Date.now()>=until) break;
+          await paused();
+          continue;
+        }
+        revealConsole(panel=>consoleGrid(panel)??consoleForm(panel)??panel.Controller?.FProgressForm,restoreConsole);
         const panel=main.FConsolePanel,form=panel?.Controller;
         if (panel && form?.View===panel && !panel.collapsed && panel.isVisible?.()!==false){
-          const grid=consoleGrid(form);
-          let tab=form.Items?.tabConsole??form.FConsoleForm?.View??grid;
+          const grid=consoleGrid(panel);
+          let tab=form.Items?.tabConsole??consoleForm(panel)?.View??grid;
           while (tab && tab!==panel && tab.ownerCt && typeof tab.ownerCt.getActiveTab!=='function')
             tab=tab.ownerCt;
           const tabs=tab===panel?null:tab?.ownerCt,previous=tabs?.getActiveTab?.();
@@ -346,24 +356,29 @@ async function executeScenario(task,redact,consolePageSize,consoleLineLength) {
             });
             tabs.setActiveTab(tab);
           }
-          const store=consoleGrid(form)?.getStore?.();
+          const activeGrid=consoleGrid(panel);
+          const store=activeGrid?.getStore?.()??activeGrid?.Store??consoleForm(panel)?.FLogStore;
           if (store && !store.isLoading?.()){
             const root=store.getRoot?.();
-            const records=root ? !root.data?.loading && processRows(root) : store.getRange?.();
-            if (Array.isArray(records))
-              return page(records.map(record=>{
+            const records=root ? !root.data?.loading && processRows(root) : store.getRange?.()??store.data?.items;
+            if (Array.isArray(records)){
+              const rows=page(records.filter(row=>(!root && !row?.data?.ModelNode) || sameNode(row,target)).map(record=>{
                 const data=record?.data;
                 return data?.Message??data?.message??data?.Text??data?.ErrorDetails??data?.text;
               }));
+              if (rows) return rows;
+            }
           }
-          if (!grid && (!tab || tab===panel)){
+          if (!store){
             // Studio can expose the error on its native process record.
-            const rows=processTree().rows;
-            if (rows){
-              const errors=rows.filter(row=>sameNode(row,target)).map(row=>row.data.ErrorDetails);
+            const {root,rows}=processTree();
+            if (rows && root.data?.loaded!==false){
               const pending=rows.filter(row=>!row.data?.ModelNode && row.data?.leaf!==true
                 && (row.data?.loaded===false || row.data?.loading));
-              if (!pending.length) return page(errors);
+              if (!pending.length){
+                const errors=page(rows.filter(row=>sameNode(row,target)).map(row=>row.data.ErrorDetails));
+                if (errors) return errors;
+              }
               for (const row of pending){
                 if (!row.data.loading && row.isExpanded?.()===false
                   && typeof row.expand==='function' && typeof row.collapse==='function'){

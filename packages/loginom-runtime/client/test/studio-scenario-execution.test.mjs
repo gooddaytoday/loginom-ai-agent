@@ -882,8 +882,73 @@ test('SCN-43 reads and paginates a loading console, then restores its collapsed 
   assert.deepEqual(calls,[]);
 });
 
-test('SCN-43 reads the matching native process error and restores the hidden panel',async()=>{
-  const {run,addNode,calls,main}=fixture();
+test('SCN-43 waits for rows in an initially empty nested console and restores the panel after each page',async()=>{
+  let polls=0,loadRows=true;
+  const {run,addNode,calls,main,browser}=fixture({poll:()=>{
+    assert.equal(panel.collapsed,false);
+    if (++polls===2 && loadRows) store.data.items=records;
+    return 100;
+  }});
+  const node=addNode('js','javascript','JavaScript',3);
+  const other=addNode('other','javascript','Other',3);
+  node.data.GetLastActivateExceptionInfo=async ref=>{
+    ref.$={Message:'script failed'};
+    return true;
+  };
+  const path=['','srv','input.csv'].join('/');
+  const records=Array.from({length:7},(_,i)=>({data:{ModelNode:node.data,
+    Message:i+' failed to open '+path+': pwd=fake-example'}}));
+  records.splice(2,0,{data:{ModelNode:other.data,Message:'Unrelated error'}});
+  const store={data:{items:[]},isLoading:()=>false,getRange:()=>store.data.items};
+  const query=browser.document.querySelectorAll;
+  const mask={isConnected:true,getBoundingClientRect:()=>({width:10,height:10})};
+  browser.document.querySelectorAll=selector=>panel.collapsed===false && polls===1 && selector.includes('.x-mask-msg')
+    ?[mask]:query(selector);
+  const transitions=[];
+  const panel={collapsed:true,expand:animate=>{
+    transitions.push(['expand',animate]);
+    panel.collapsed=false;
+    polls=0;
+  },collapse:(direction,animate)=>{
+    transitions.push(['collapse',direction,animate]);
+    panel.collapsed=true;
+    store.data.items=[];
+  }};
+  panel.Controller={View:panel,FConsoleForm:{Items:{grdConsole:{getStore:()=>store}}}};
+  main.FConsolePanel=panel;
+
+  const expected=Array.from({length:7},(_,i)=>i+' failed to open [redacted-path]: pwd= [redacted]');
+  const first=await run('read_error',{node_id:'js'});
+  assert.equal(first.status,'SUCCEEDED',JSON.stringify(first));
+  assert.equal(first.effect_possible,false);
+  assert.deepEqual(first.output.console,{status:'observed',rows:expected.slice(0,5),next_offset:5});
+  assert.equal(panel.collapsed,true);
+  panel.FConsoleForm={FLogGrid:{Store:store}};
+  delete panel.Controller.FConsoleForm;
+  delete store.getRange;
+  const second=await run('read_error',{operation_id:'next-nested-console-page',node_id:'js',
+    console_offset:first.output.console.next_offset});
+  assert.equal(second.status,'SUCCEEDED',JSON.stringify(second));
+  assert.deepEqual(second.output.console,{status:'observed',rows:expected.slice(5)});
+  assert.equal(panel.collapsed,true);
+  loadRows=false;
+  const empty=await run('read_error',{operation_id:'empty-nested-console',node_id:'js'});
+  assert.equal(empty.status,'SUCCEEDED',JSON.stringify(empty));
+  assert.deepEqual(empty.output.console,{status:'unobserved',rows:[]});
+  assert.equal(panel.collapsed,true);
+  assert.deepEqual(transitions,Array.from({length:3},()=>[['expand',false],['collapse',null,false]]).flat());
+  assert.deepEqual(calls,[]);
+});
+
+test('SCN-43 waits for the matching native process error and restores the hidden panel',async()=>{
+  let pendingRoot;
+  const {run,addNode,calls,main}=fixture({poll:()=>{
+    if (pendingRoot) {
+      pendingRoot.childNodes.push(group);
+      pendingRoot=null;
+    }
+    return 100;
+  }});
   const node=addNode('js','javascript','JavaScript',3);
   const unrelated=addNode('other','javascript','Other',3);
   node.data.GetLastActivateExceptionInfo=async ref=>{
@@ -895,6 +960,12 @@ test('SCN-43 reads the matching native process error and restores the hidden pan
   const other={isModel:true,childNodes:[],data:{ModelNode:unrelated.data,ErrorDetails:'Unrelated error'}};
   const group=installCollapsedProcesses(main,[row,other]);
   const panel=main.FConsolePanel;
+  const expand=panel.expand;
+  panel.expand=()=>{
+    expand();
+    pendingRoot=panel.Controller.FProgressForm.FTreeStore.getRoot();
+    pendingRoot.childNodes.pop();
+  };
   let visible=false;
   panel.isVisible=()=>visible;
   panel.show=()=>{visible=true;};
