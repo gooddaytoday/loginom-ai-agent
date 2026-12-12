@@ -167,7 +167,7 @@ export async function configureVariablePortMapping(page,task,readNode,openPort,d
   if(!task.read_only){
    const requested=mapping.fields??mapping.changes??[],all=mapping.fields!==undefined;
    const selected=requested.map(f=>{const xs=before.fields.filter(row=>row.source?.name===f.source.name);if(xs.length!==1)throw Error('Unique connected variable source required: '+f.source.name);return {...xs[0],name:f.name??xs[0].name,label:f.label??xs[0].label};});
-   if(all&&(selected.length!==before.fields.length||selected.some(row=>!row.source)))throw Error('Complete connected field layout required; fields lists '+selected.length+' of '+before.fields.length+' connected variables. List every connected variable in fields, or send only the renamed ones in changes');
+   if(all&&(selected.length!==before.fields.length||selected.some(row=>!row.source)))throw Error('Complete connected field layout required; fields lists '+selected.length+' of '+before.fields.length+' connected variables. List every connected variable in fields, send only renamed ones in changes, or omit this mapping to keep every connected variable');
    const expected=before.fields.map(row=>selected.find(v=>v.id===row.id)??row);
    if(new Set(expected.map(row=>row.name)).size!==expected.length)throw Error('Requested variable names collide');
    for(const want of selected){

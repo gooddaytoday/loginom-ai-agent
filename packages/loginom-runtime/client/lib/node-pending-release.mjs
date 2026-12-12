@@ -165,6 +165,14 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
  };
  if(operation.portReadCleanupComplete!==undefined)requireValue(operation.portReadCleanupComplete===true,
   'The last output-port read has no confirmed settled cleanup');
+ // A wizard cancel is an owned step that replaces the last receipt. Once that
+ // step settled, the refused mapping it served is again the one to release.
+ if(operation.variableMappingRelease&&operation.lastReceipt?.action_key==='node.variables.variable_mapping_cancel.internal'){
+  const cancel=await readReceipt(operation.lastReceipt);
+  requireValue(cancel?.state==='completed'&&cancel.receipt?.operation_id===operation.lastReceipt.operation_id,
+   'The variable mapping wizard cancel has not confirmed completion');
+  operation.lastReceipt=operation.variableMappingRelease;
+ }
  if(operation.lastReceipt){
   const response=await readReceipt(operation.lastReceipt);
   const r=response?.receipt;
@@ -262,6 +270,7 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
  // Close it through the mapping's own Close/confirm sequence, or accept that the
  // user already closed it.
  if(variableDraft){
+  operation.variableMappingRelease??=structuredClone(operation.lastReceipt);
   const opening=operation.lastReceipt.operation_id+':port';
   const mappings=(state.request.mappings??[]).filter(m=>m.direction==='input'&&m.kind==='variables');
   const draft=await channel.observe({condition:'refused Calculator variable mapping surface',

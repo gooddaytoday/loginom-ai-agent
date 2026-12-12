@@ -158,6 +158,31 @@ for(const fault of [null,'closed','pending','transport','identity','action','pha
  }
 });
 
+test('a failed Calculator variable wizard cancel keeps the refusal releasable once the user closes the wizard',async()=>{
+ const s=surface({wizard:true,variableMapping:true}),operation=stopped();
+ operation.nodeApply.pending.phase='input_mapping';operation.nodeApply.request.target={type:'transform.calculator'};
+ operation.nodeApply.request.mappings=[{direction:'input',kind:'variables',port:0,fields:[{source:{kind:'configured_field',name:'AsOf'}}]}];
+ operation.lastReceipt={id:'apply:n7',operation_id:'apply:n7',action_key:'node.variables.variable_mapping.internal'};
+ operation.receipt={state:'completed',receipt:{operation_id:'apply:n7',action_key:'node.variables.variable_mapping.internal',phase:'variable_mapping',status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false,output:{verified:false,cleanup_complete:false},error:{code:'CROSSTABLE_VARIABLE_STEP_UNCONFIRMED',message:'Complete connected field layout required; fields lists 1 of 15 connected variables'}}};
+ const observe=s.channel.observe;
+ s.channel.observe=async options=>{const state=await observe(options);
+  if(state.wizard.status==='observed')Object.assign(state.wizard,{stage:null,stage_status:'unrecognized',owner_context:{status:'unobserved',opening_verified:false}});
+  return state;};
+ // The cancel is an owned step of its own: wrapMutation records it as the last receipt.
+ const cancel={id:'apply:n9',operation_id:'apply:n9',action_key:'node.variables.variable_mapping_cancel.internal'};
+ s.channel.cancelVariablePortMapping=async()=>{operation.lastReceipt=cancel;throw Error('Variable mapping control covered');};
+ let cancelState='completed';
+ const readReceipt=async ref=>ref.operation_id===cancel.operation_id?{state:cancelState,receipt:{...cancel,action_revision:'1',phase:'variable_mapping_cancel',
+  status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false,output:{verified:false,cleanup_complete:false},
+  error:{code:'CROSSTABLE_VARIABLE_STEP_UNCONFIRMED',message:'Variable mapping control covered'}}}:operation.receipt;
+ await assert.rejects(releasePendingNode({operation,channel:s.channel,readReceipt}),NodeReleaseBlocked);
+ s.close();cancelState='running';
+ await assert.rejects(releasePendingNode({operation,channel:s.channel,readReceipt}),/cancel has not confirmed completion/);
+ cancelState='completed';
+ const proof=await releasePendingNode({operation,channel:s.channel,readReceipt});
+ assert.equal(proof.cleanup_complete,true);assert.equal(proof.cleanup.wizard_closed,false);assert.deepEqual(s.gestures,[]);
+});
+
 test('release proves a quiet unchanged graph without a gesture',async()=>{
  const s=surface(),proof=await release(stopped(),s.channel);
  assert.equal(proof.verified,true);assert.equal(proof.cleanup_complete,true);assert.equal(proof.effect_possible,false);
