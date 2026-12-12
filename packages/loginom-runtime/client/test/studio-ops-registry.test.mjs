@@ -165,6 +165,18 @@ test('the user catalog registers the Share URL operation within the tool budgets
   assert.ok(Buffer.byteLength(JSON.stringify(share.tool.inputSchema))<=20_000);
 });
 
+test('package variable tools fit the MCP budgets and indicate which operation deletes a row', () => {
+  for (const mode of ['create','update','delete']) {
+    const op = findStudioOp('dock_package_variable_'+mode);
+    assert.equal(op.action.action_key,'package.variable.'+mode);
+    assert.ok(op.tool.description.length<=500);
+    assert.ok(Buffer.byteLength(JSON.stringify(op.tool.inputSchema))<=20_000);
+    assert.ok(Buffer.byteLength(JSON.stringify(op.action.output_schema))<=20_000);
+    assert.equal(op.tool.annotations.destructiveHint,mode==='delete');
+    assert.equal(typeof op.verifyCode,'function');
+  }
+});
+
 function fixture(options={}) {
   const ui=modulePage(options);
   const records=[], bindings=createUserWorkflowBindings();
