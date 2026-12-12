@@ -304,7 +304,7 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
       if(stopPromise)return stopPromise;
       requireValue(execution,'An identified execution is required');
       stopPromise=(async()=>{
-        let s=await openConsole();
+        let s=await openConsole('process console visible',processes);
         requireValue(processes(s)&&s.node_processes.root_id===execution.root_id,'Stop process root changed');
         const group=one(s.node_processes.processes.filter(p=>p.parent_id===null&&p.process_id===execution.group_id
           &&p.record_id===execution.group_record_id),'Stop execution group replaced');
@@ -328,7 +328,8 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
           resolve:s=>({verb:'cancel_process',ref:one(cancel(s),'Native stop control changed').ref}),
           identity:()=>({node,...proof})});
         s=await observe('same node execution terminal after cancel',s=>{
-          requireValue(processes(s)&&s.node_processes.root_id===execution.root_id,'Stop process root changed');
+          if(!processes(s))return false;
+          requireValue(s.node_processes.root_id===execution.root_id,'Stop process root changed');
           const group=s.node_processes.processes.find(p=>p.process_id===execution.group_id&&p.record_id===execution.group_record_id);
           const child=s.node_processes.processes.find(p=>p.process_id===proof.process_id&&p.record_id===proof.record_id);
           requireValue(group&&child,'Stopped process records replaced');

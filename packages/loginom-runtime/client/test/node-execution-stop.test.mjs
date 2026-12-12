@@ -212,3 +212,30 @@ test('waiting for dependencies does not invent a requested-child pause or reject
  await assert.rejects(f.driver.waitCompleted({signal:controller.signal}),e=>e===controller.signal.reason&&!e.nodeExecutionWaitPause);
  assert.deepEqual(f.actions,[]);
 });
+
+test('stop waits for verified process inventory when opening console and during cancel repaint',async()=>{
+ const f=await fixture(),original=f.channel.observe;
+ let openChecked=false,terminalChecked=false;
+ f.channel.observe=async options=>{
+  if(options.condition==='process console visible'&&options.readProcesses!==false){
+   const unverified=await original({...options,ready:()=>true});
+   unverified.node_processes.verified=false;
+   assert.equal(options.ready(unverified),false);
+   openChecked=true;
+  }
+  if(options.condition==='same node execution terminal after cancel'){
+   const transient=await original({...options,ready:()=>true});
+   transient.node_processes.verified=false;
+   assert.equal(options.ready(transient),false);
+   const foreign=await original({...options,ready:()=>true});
+   foreign.node_processes.root_id='other-root';
+   assert.throws(()=>options.ready(foreign),/Stop process root changed/);
+   terminalChecked=true;
+  }
+  return original(options);
+ };
+ const stopped=await f.driver.stop();
+ assert.equal(stopped.stop_verified,true);
+ assert.equal(openChecked,true);
+ assert.equal(terminalChecked,true);
+});

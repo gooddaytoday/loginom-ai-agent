@@ -87,6 +87,13 @@ test('managed user preparation returns local pins and dynamic knowledge without 
           trace:[{blocking_windows:{windows:[{message_box:{title:'Loginom',text:'UNIT-NONSECRET',buttons:[]}}]}}],
           created_draft:false,target:compatibility,effect_possible:failure.effect_possible,operation_id:expectedOperation})}]};
       }
+      if(code.includes('function bootstrapWorkspace(')){
+        assert.equal(code.includes('Prepare Loginom before using the selected directories'),false,'pre-prepare bootstrap observe must not fail on missing storageBinding');
+        return {content:[{type:'text',text:JSON.stringify({status:'SUCCEEDED',action_key:'workspace.observe',action_revision:'1',
+          operation_id:null,phase:'observed',effect_possible:false,cleanup_complete:true,error:null,trace:[],
+          output:{bootstrap:true,origin:'https://loginom.invalid',loginom_build:compatibility.loginom_build,
+            target_state:'ready_for_prepare',authenticated:true,login_required:false,compatible_build:true,observation_only:true}})}]};
+      }
       let output = code.includes('"identityOnly":true')
         ? {status:'BOUND',target:compatibility,authenticated:true,created_draft:false,effect_possible:false,
           document_id:'fixture-document',loginom_account:'user',target_verified:true}
@@ -170,6 +177,14 @@ test('managed user preparation returns local pins and dynamic knowledge without 
         click:async()=>{restores++;connection.Connected=true;form.FReconnecting=false;}}),
       waitForFunction:async fn=>assert.equal(await connectionPage.evaluate(fn),true),
       deliveryRead:()=>++deliveryReads};
+    const bootstrapReply = await client.callTool({ name: 'dock_workspace_observe', arguments: { scope: 'bootstrap' } });
+    assert.notEqual(bootstrapReply.isError, true, JSON.stringify(bootstrapReply));
+    const bootstrapResult = JSON.parse(bootstrapReply.content[0].text);
+    assert.equal(bootstrapResult.status, 'SUCCEEDED');
+    const prePrepareRoots = await client.callTool({ name: 'dock_workspace_observe', arguments: { scope: 'roots' } });
+    const prePrepareRootsResult = JSON.parse(prePrepareRoots.content[0].text);
+    assert.equal(prePrepareRootsResult.status, 'FAILED');
+    assert.match(prePrepareRootsResult.error?.message ?? '', /prepare/i);
     const reply = await client.callTool({ name: 'dock_prepare', arguments: {} });
     assert.notEqual(reply.isError, true, JSON.stringify(reply));
     assert.equal(reply.content.length, 1);

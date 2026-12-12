@@ -46,9 +46,9 @@ export async function databaseConnectionCapability(page,t,readPlacementGraph=rea
    // A long tree label can be wider than its clipping panel: aim at the centre
    // of the part visible in the viewport and every clipping ancestor. A fully
    // visible control keeps its own centre; the hit-test below is unchanged.
-   return locator.evaluate(e=>{if(e.closest('.x-tree-animator-wrap'))throw Error('SQLite tree row is still animating');const r=e.getBoundingClientRect();
+   return locator.evaluate(e=>{if(e.closest('.x-tree-animator-wrap'))throw Error('SQLite tree row is still animating');if(e.id&&globalThis.Ext?.getCmp?.(e.id)?.getActiveAnimation?.())throw Error('SQLite control is still animating');const r=e.getBoundingClientRect();
     let left=Math.max(r.left,0),top=Math.max(r.top,0),right=Math.min(r.right,innerWidth),bottom=Math.min(r.bottom,innerHeight);
-    for(let a=e.parentElement;a&&a!==document.documentElement;a=a.parentElement){const s=getComputedStyle(a);if(s.overflowX==='visible'&&s.overflowY==='visible')continue;
+    for(let a=e.parentElement;a&&a!==document.documentElement;a=a.parentElement){if(a.id&&globalThis.Ext?.getCmp?.(a.id)?.getActiveAnimation?.())throw Error('SQLite panel is still animating');const s=getComputedStyle(a);if(s.overflowX==='visible'&&s.overflowY==='visible')continue;
      const c=a.getBoundingClientRect();if(s.overflowX!=='visible'){left=Math.max(left,c.left);right=Math.min(right,c.right);}if(s.overflowY!=='visible'){top=Math.max(top,c.top);bottom=Math.min(bottom,c.bottom);}}
     const x=(left+right)/2,y=(top+bottom)/2,hit=right>left&&bottom>top?document.elementFromPoint(x,y):null;
     if(r.width<=0||r.height<=0||right<=left||bottom<=top||x<0||y<0||x>=innerWidth||y>=innerHeight||!hit||!(hit===e||e.contains(hit))||e.closest('.x-item-disabled,.x-btn-disabled'))throw Error('SQLite control is not reachable: '+e.closest('[data-tid]')?.getAttribute('data-tid'));return {x,y};});

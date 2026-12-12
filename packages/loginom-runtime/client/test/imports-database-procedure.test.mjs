@@ -72,3 +72,44 @@ test('database SQL configuration waits for its editor on the first mode switch',
   assert.match(result.error,fault==='absent'?/SQL editor.*did not settle/:fault==='native_error'?/Connection lost/:/owned node wizard changed/);
  });
 });
+
+test('cold-reopened table import activates disconnected SQLite connection when parameters are empty',async t=>{
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true,args:['--no-proxy-server']});
+ t.after(()=>browser.close());
+ const page=await browser.newPage();t.after(()=>page.close());
+ await page.route('http://database.test/**',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><body></body>'}));
+ await page.goto('http://database.test/');
+ await page.evaluate(()=>{
+  const root='MF;TF-1;WizrdMCF',wiz=root+';DBImportWizard;';
+  const make=(tid,tag='div')=>{const e=document.createElement(tag);e.dataset.tid=tid;document.body.append(e);return e;};
+  const card=make(root+';DBImportWizard'),done=make(root+';DoneWizard');
+  const connection=make(wiz+'edtConnection');connection.append(document.createElement('input'));connection.firstChild.value='/own/people.db';
+  const tbl=make(wiz+'pedTableName;ValueControl');tbl.append(document.createElement('input'));tbl.firstChild.value='items';
+  const connect=make(wiz+'btnConnect','button');connect.textContent='Activate';
+  const error=make(root+';btnError','button');error.style.display='none';
+  const next=make(root+';btnNext','button');next.textContent='Next';
+  const audit={connects:0,nexts:0};window.audit=audit;
+  let active=card;
+  const wizard={Connected:false,IsNowSQLImportMode:false,Items:{},constructor:{name:'DBImportWizard'}};
+  connect.onclick=()=>{audit.connects++;wizard.Connected=true;};
+  next.onclick=()=>{audit.nexts++;active=done;};
+  const controller={FWizardItems:[{FWizard:wizard}],FCardLayout:{getActiveItem:()=>({el:{dom:active}})}};
+  const workspace={getActiveTab:()=>({Controller:{FController:controller}})};
+  window.bg={app:{Version:'7.5.0-beta+build.9609',Application:{FInstance:{FMainForm:{Items:{Workspace:workspace}}}}}};
+ });
+ const task={document_id:'doc',workflow_ref:{workflow_id:'flow',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',navigation_path:[{tid:'path',label:'Scenario'}]},
+  node:{document_id:'doc',workflow_id:'flow',node_id:'node'},origin:'http://database.test',build:'7.5.0-beta+build.9609',deadline:Date.now()+2000};
+ const boundPage={locator:selector=>page.locator(selector),mouse:page.mouse,keyboard:page.keyboard,waitForTimeout:ms=>page.waitForTimeout(ms),
+  evaluate:async(fn,arg)=>arg&&Object.keys(arg).sort().join(',')==='document_id,node,workflow_ref'?{verified:true,surface:'wizard'}:page.evaluate(fn,arg)};
+ const records=[],request={document_id:task.document_id,workflow_ref:task.workflow_ref,target:{kind:'existing',ref:task.node},mode:'table',parameters:{}};
+ const operation={id:'configure-reopen',parameters:request,deadline:task.deadline,nodeApply:{request,node:task.node,phases:[]}};
+ const support=createDatabaseImportNodeSupport({targetOrigin:task.origin,targetBuild:task.build});
+ const drivers=support.nodeApplyDriverFactory({operation,execute:code=>new Function('page','return ('+code+')(page)')(boundPage),
+  onRecord:async r=>{records.push(r);return r;},now:Date.now,receiptOptions:()=>({})});
+ const res=await drivers.configureCalculator(task,request.parameters);
+ const audit=await page.evaluate(()=>window.audit);
+ assert.equal(res.verified,true);
+ assert.equal(res.configuration.table,'items');
+ assert.equal(audit.connects,1);
+ assert.equal(audit.nexts,1);
+});

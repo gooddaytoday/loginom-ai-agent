@@ -1065,6 +1065,23 @@ test('ordinary Save As rebinds preparation before the next workflow activation',
  assert.equal(saved.trace.some(e=>e.event==='rest_package_normalization'),false);
 });
 
+test('keep-open Save checkpoint to a new path updates browser receipt crumbs for subsequent activation',async()=>{
+ const page=await restSavePage([false],false);
+ const original=page.context.__loginomDockPreparationV1.receipts.get('prepared');
+ const oldTab=original.tab,oldPackage=original.packageNode;
+ const saved=await run(page,'package.save_checkpoint',{path:'/user/data/packages/renamed.lgp',conflict_policy:'fail'});
+ assert.equal(saved.status,'SUCCEEDED',JSON.stringify(saved));
+ assert.equal(saved.output.reopened,false);
+ const continuation=saved.trace.find(e=>e.event==='save_continuations_observed')?.continuations[0];
+ assert.ok(continuation,'keep-open save must issue updated workflow continuation');
+ assert.equal(original.tab,oldTab);assert.equal(original.packageNode,oldPackage);
+ assert.equal(JSON.stringify(original.crumbs),JSON.stringify(continuation.workflow_ref.navigation_path));
+ original.tab.isConnected=true;original.tab.getBoundingClientRect=()=>({width:100,height:25});original.tab.visible=true;
+ const task={request:{document_id:'doc',workflow_ref:continuation.workflow_ref},origin:'https://loginom.invalid',build,deadline:Date.now()+10000};
+ const activated=await page.execute(`async page=>(${activatePreparedWorkflow.toString()})(page,${JSON.stringify(task)})`);
+ assert.equal(activated.verified,true,JSON.stringify(activated));
+});
+
 for(const detached of [true,false])test('Save As with a reused native tab ID requires the old tab to be detached: '+detached,async()=>{
  const page=await restSavePage([false],false),reopen=page.onReopen;
  const original=page.context.__loginomDockPreparationV1.receipts.get('prepared');

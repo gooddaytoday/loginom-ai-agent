@@ -1507,7 +1507,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     value = value.replaceAll('\\', '/').replace(/\/+/g, '/');
     return value.startsWith('/') ? value : '/' + value;
   };
-  const packageContinuations = async binding => page.evaluate(binding => {
+  const packageContinuations = async (binding, { commitCrumbs = false, expectedWorkflowIds = null } = {}) => page.evaluate(({binding, commitCrumbs, expectedWorkflowIds}) => {
     const preparation=globalThis.__loginomDockPreparationV1, app=globalThis.bg?.app;
     if(!preparation || preparation.document!==document)return [];
     const exact=tid=>document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']');
@@ -1528,7 +1528,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       return component?.el?.dom===element&&component?._node?.data?.node===workflowNode;
     });
     const crumbs=elements.slice(0,elements.indexOf(workflowCrumbs[0])+1).map(e=>({tid:e.getAttribute('data-tid'),label:e.textContent.trim()}));
-    const result=new Map();
+    const result=new Map(), updates=[];
     for(const record of preparation.receipts.values()) {
       if(record.phase!=='verified'||record.tab!==tabs[0]||typeof record.workflowId!=='string')continue;
       // An opened package may be copied before any node read populates this
@@ -1541,11 +1541,18 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       }
       if(record.packageNode!==packageNode||record.nodeTargetWorkflowNode!==workflowNode)throw Error('Saved continuation native identity changed');
       if(workflowCrumbs.length!==1||crumbs.length<3)throw Error('Saved continuation workflow breadcrumb unavailable');
+      if(commitCrumbs)updates.push(record);
       result.set(record.workflowId,{document_id:preparation.id,workflow_ref:{...binding,workflow_id:record.workflowId,navigation_path:crumbs}});
       if(result.size>32)throw Error('Saved continuation bound exceeded');
     }
+    if(expectedWorkflowIds){
+      const actual=[...result.keys()];
+      if(actual.length!==expectedWorkflowIds.length||actual.some((id,i)=>id!==expectedWorkflowIds[i]))
+        throw Error('Saved continuation identities changed');
+    }
+    for(const record of updates)record.crumbs=crumbs;
     return [...result.values()];
-  },binding);
+  },{binding,commitCrumbs,expectedWorkflowIds});
   const bindSavedContinuations = async (before, previous, mode) => page.evaluate(({previous,current,path,nativeNodes,binding,mode})=>{
       const prep=globalThis.__loginomDockPreparationV1,app=globalThis.bg?.app;
       if(!binding)return {continuations:[],reopened:false};
@@ -1856,6 +1863,10 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       const identity = value => ({document_id:value.document_id,workflow_id:value.workflow_ref.workflow_id,
         tab_tid:value.workflow_ref.tab_tid,prefix:value.workflow_ref.prefix});
       if(!recovered.length&&!same(continuationsBefore.map(identity),continuationsAfter.map(identity)))throw new Error('Saved continuation identities changed');
+      if(!recovered.length&&continuationsAfter.length) {
+        continuationsAfter=await packageContinuations(before.workflow_ref,{commitCrumbs:true,expectedWorkflowIds:continuationsBefore.map(v=>v.workflow_ref.workflow_id)});
+        if(!same(continuationsBefore.map(identity),continuationsAfter.map(identity)))throw new Error('Saved continuation identities changed');
+      }
       const continuations=recovered.length?recovered:continuationsAfter.map((value,i)=>({...value,previous_workflow_ref:continuationsBefore[i].workflow_ref}));
       record('save_continuations_observed', { continuations,...(recovered.length?{recovered_reopen:true,native_identity_verified:true}:{}) });
       transientDialog = false; phase = 'verified';
@@ -3951,7 +3962,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           || !storageName || storageName.length>200 || /[\\/\x00-\x1f\x7f]/.test(storageName))) throw new Error('storage_name requires roots scope and one filename');
       const selectedStorageName=cursor===undefined ? storageName : observations.filterForCursor(cursor)?.storage_name;
       let selectedRoot = cursor===undefined ? rootRef : observations.rootForCursor(cursor);
-      if (scope === 'bootstrap') return execute(makeWorkspaceBootstrapCode({ origin: targetOrigin, build: targetBuild }), browserOptions(5000));
+      if (scope === 'bootstrap') return execute(makeWorkspaceBootstrapCode({ origin: targetOrigin, build: targetBuild }), { ...browserOptions(5000), bootstrapReadOnly: true });
       const observationOperationId=randomUUID();
       let outcome,deliveredScope=scope,selection;
       if(scope==='wizard') {

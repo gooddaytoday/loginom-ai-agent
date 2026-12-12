@@ -110,7 +110,7 @@ export function createDatabaseImportNodeSupport(config){
     const ctx={document_id:request.document_id,workflow_ref:request.workflow_ref,node:options.operation.nodeApply.node,deadline:options.operation.deadline};
     const d=p.database;
     const result=await runDatabaseStep(options,ctx,'configure',makeDatabaseImportConfigureCode,
-     d?{database_path:d.database_path,mode:request.mode,...(request.mode==='sql'?{sql:d.sql}:{table:d.table})}:{database_path:null},config);
+     d?{database_path:d.database_path,mode:request.mode,...(request.mode==='sql'?{sql:d.sql}:{table:d.table})}:{database_path:null,expected_mode:request.mode},config);
     const c=result.configuration;
     need(!d||c.database_path===d.database_path,'configured source differs');
     // An existing node with {} keeps its saved source: it must match the requested
