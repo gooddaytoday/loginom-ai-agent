@@ -9,6 +9,7 @@ import { readSamplingBrowser } from '../lib/sampling-context.mjs';
 import { makeRestConnectionCode } from '../lib/rest-connection.mjs';
 import { makeRestRequestCode } from '../lib/rest-request.mjs';
 import { makeWorkspacePrepareCode } from '../lib/workspace.mjs';
+import { configureCrossTable } from '../lib/crosstable-procedure.mjs';
 
 function makeGroupingDom(records) {
   const prefix = 'MF;TF-1';
@@ -783,4 +784,104 @@ test('workspace graph_navigation enters Studio 7.5 Supernode without NodesContro
   });
   assert.equal(left.status, 'READY', JSON.stringify(left));
   assert.equal(leaveClicks, 1);
+});
+
+test('configureCrossTable admits both legacy boundlist;-> and Studio 7.5 boundlist;_> separators', async () => {
+  for (const sepSuffix of ['->', '_>']) {
+    const base = 'MF;TF-1;WizrdMCF';
+    const nodeCtx = { document_id: 'd', workflow_id: 'w', node_id: 'n' };
+    const inputFields = [
+      { index: 0, record_id: 'r0', label: 'Grp', type: 'string', data_kind: 'Дискретный', disposition: 0, order: 0, functions: 0, available_functions: 1, min_values: 0, include_null: false, include_other: false },
+      { index: 1, record_id: 'r1', label: 'Cat', type: 'string', data_kind: 'Дискретный', disposition: 0, order: 0, functions: 0, available_functions: 1, min_values: 0, include_null: false, include_other: false },
+      { index: 2, record_id: 'r2', label: 'Val', type: 'real', data_kind: 'Непрерывный', disposition: 0, order: 0, functions: 1, available_functions: 1, min_values: 0, include_null: false, include_other: false },
+    ];
+    const inputMapping = {
+      verified: true,
+      inventory_complete: true,
+      node_context: { ...nodeCtx, input_port: { port: 0 } },
+      target_fields: [
+        { index: 0, name: 'Grp', label: 'Grp', type: 'string', data_kind: 'Дискретный', excluded: false },
+        { index: 1, name: 'Cat', label: 'Cat', type: 'string', data_kind: 'Дискретный', excluded: false },
+        { index: 2, name: 'Val', label: 'Val', type: 'real', data_kind: 'Непрерывный', excluded: false },
+      ],
+    };
+    const opts = {
+      pedSlidingUniqueValues: { value: true, variable: null },
+      pedUniqueValueNames: { value: false, variable: null },
+      pedSlidingUniqueValuesLimit: { value: 0, variable: null },
+      pedDisplayNameSeparator: { value: '|', variable: null },
+    };
+    let sepOpen = false;
+    let selectedAvail = [];
+    let selectedUsed = [];
+    let activeDialog = null;
+    let sepClicked = false;
+    const ct = base + ';ColumnEditDialog;';
+    const buildState = () => ({
+      wizard: { stage: 'crosstable', root_tid: base },
+      node_crosstable: {
+        verified: true,
+        inventory_complete: true,
+        node_context: nodeCtx,
+        dialogs: activeDialog ? [{
+          name: activeDialog,
+          controls: [
+            { tid: ct + 'fldSlidingUniqueValuesMinCount', value: 0, disabled: false },
+            { tid: ct + 'cbNullGroup', value: false, disabled: false },
+            { tid: ct + 'cbOtherGroup', value: false, disabled: false },
+          ],
+        }] : [],
+        service_fields: [],
+        input_fields: structuredClone(inputFields),
+        options: structuredClone(opts),
+        selected_available: [...selectedAvail],
+        selected_used: [...selectedUsed],
+      },
+      ui: {
+        elements: [
+          { ref: 'sliding-box', tid: base + ';CrossTabWizard;pedSlidingUniqueValues;ValueControl;DisplayEl', allowed_actions: ['click'] },
+          { ref: 'sep-picker', tid: base + ';CrossTabWizard;pedDisplayNameSeparator;ValueControl;trg_picker', allowed_actions: ['click'] },
+          ...(sepOpen ? [
+            { ref: 'sep-arrow', tid: base + ';CrossTabWizard;pedDisplayNameSeparator;ValueControl;boundlist;' + sepSuffix, allowed_actions: ['click'] },
+          ] : []),
+          ...inputFields.map((f) => ({ ref: 'row-' + f.index, crosstable_field: { input_index: f.index, record_id: f.record_id, role: f.disposition > 0 ? 'used' : 'available' }, allowed_actions: ['click', 'press', 'double_click'] })),
+          { ref: 'move-0', tid: base + ';CrossTabWizard;frmMoveButtons;btnMove0', allowed_actions: ['click'] },
+          { ref: 'move-1', tid: base + ';CrossTabWizard;frmMoveButtons;btnMove1', allowed_actions: ['click'] },
+          { ref: 'move-2', tid: base + ';CrossTabWizard;frmMoveButtons;btnMove2', allowed_actions: ['click'] },
+          { ref: 'col-apply', tid: ct + 'btnApply', allowed_actions: ['click'] },
+        ],
+      },
+    });
+    const channel = {
+      observe: async () => buildState(),
+      perform: async (op) => {
+        const a = op.resolve(buildState());
+        if (a.ref === 'sliding-box') opts.pedSlidingUniqueValues.value = !opts.pedSlidingUniqueValues.value;
+        else if (a.ref === 'sep-picker') sepOpen = true;
+        else if (a.ref === 'sep-arrow') { opts.pedDisplayNameSeparator.value = '->'; sepOpen = false; sepClicked = true; }
+        else if (a.ref.startsWith('row-')) {
+          const f = inputFields[Number(a.ref.slice(4))];
+          if (a.verb === 'double_click') { activeDialog = 'ColumnEditDialog'; selectedUsed = [f.record_id]; }
+          else if (f.disposition > 0) { selectedUsed = [f.record_id]; selectedAvail = []; }
+          else { selectedAvail = [f.record_id]; selectedUsed = []; }
+        } else if (a.ref.startsWith('move-')) {
+          const role = Number(a.ref.slice(5)) + 1;
+          const f = inputFields.find((x) => x.record_id === selectedAvail[0]);
+          f.disposition = role;
+          f.order = 0;
+        } else if (a.ref === 'col-apply') {
+          activeDialog = null;
+        }
+      },
+    };
+    const res = await configureCrossTable(channel, {
+      row_keys: [{ kind: 'input_field', name: 'Grp' }],
+      column: { kind: 'input_field', name: 'Cat' },
+      facts: [{ field: { kind: 'input_field', name: 'Val' }, functions: ['sum'] }],
+      category_mode: 'sliding',
+      separator: '->',
+    }, { inputMapping });
+    assert.equal(sepClicked, true, sepSuffix);
+    assert.equal(res.configuration.options.separator, '->', sepSuffix);
+  }
 });

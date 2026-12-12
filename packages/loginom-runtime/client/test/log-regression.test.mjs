@@ -47,7 +47,7 @@ test('logistic roles keep identifiers and comments and require a discrete string
 });
 
 const globalFields=fields;
-function fixture({classes=[{index:7,label:'no'},{index:2,label:'yes'}],optionLabels=['7 (no)','2 (yes)'],mode='enter',selection,regularization,needsScroll=false,initialCriterion=1,validation,corruptValidation=false,partition,initialPartition,corruptPartition=false,partitionUnactivated=false,inputUnactivated=false,sequence=[0,1,2],normalization,initialNorm=0,existing=false,corruptTarget=false,weightType}={}){
+function fixture({classes=[{index:7,label:'no'},{index:2,label:'yes'}],optionLabels=['7 (no)','2 (yes)'],mode='enter',selection,regularization,needsScroll=false,initialCriterion=1,validation,corruptValidation=false,partition,initialPartition,corruptPartition=false,partitionUnactivated=false,inputUnactivated=false,sequence=[0,1,2],normalization,initialNorm=0,existing=false,corruptTarget=false,weightType,studio75Tid=false}={}){
  const fields=[...(weightType?[...globalFields,{name:"Weight",label:"Weight",type:weightType,data_kind:"Непрерывный",usage_type:7,index:4,field_id:"4",record_id:"role-4"}]:globalFields),...(partition?.method==='column'?[{...globalFields[0],name:'Split',label:'Split',type:'boolean',data_kind:'Дискретный',usage_type:0,index:4,field_id:'4',record_id:'flag'}]:[])];
  const source_fields=fields.map(f=>({record_id:'source-'+f.index,field_id:f.field_id,name:f.name,label:f.label,type:f.type}));
  const inputMapping={verified:true,inventory_complete:true,source_identity_verified:true,mapping_wizard:'TuneDataSourceMappingWizard',node_context:{...node,verified:true,input_port:{port:0}},source_fields,target_fields:fields.map((f,i)=>({...f,source:source_fields[i]}))};
@@ -67,7 +67,7 @@ function fixture({classes=[{index:7,label:'no'},{index:2,label:'yes'}],optionLab
   if(stage==='learn_partition'){
    s.ui.elements.push({ref:'partition-activate',tid:s.wizard.root_tid+';LearnPartitionWizard;btnActivationPort',allowed_actions:inputUnactivated&&inputActive?[]:['click']});
    for(const [key,tid] of [['train','SizeGridForm;colRelativeSize;FloatPropEdit;PropContainer;ValueContainer;ValueControl'],['test','SizeGridForm;colRelativeSize;FloatPropEdit-1;PropContainer;ValueContainer;ValueControl'],['field','ByColumnMethodForm;pedPartitionColumn;ValueControl;trg_picker'],['sampling','pedSamplingMethod;ValueControl;trg_picker'],['validation','ValidationSettings;pedLearnValidationMethod;ValueControl;trg_picker'],['folds','ValidationSettings;pedFolds;ValueControl'],['fold_sampling','ValidationSettings;pedKFoldsSamplingMethod;ValueControl;trg_picker']])s.ui.elements.push({ref:'partition-'+key,tid:s.wizard.root_tid+';LearnPartitionWizard;'+tid,allowed_actions:['click','fill','press']});
-   if(picker==='validation')s.ui.elements.push({ref:'kfold-option',label:'K-fold кросс-валидация',tid:s.wizard.root_tid+';LearnPartitionWizard;ValidationSettings;pedLearnValidationMethod;ValueControl;boundlist;K-fold_кросс-валидация',allowed_actions:['click']});
+   if(picker==='validation')s.ui.elements.push({ref:'kfold-option',label:'K-fold кросс-валидация',tid:s.wizard.root_tid+';LearnPartitionWizard;ValidationSettings;pedLearnValidationMethod;ValueControl;boundlist;'+(studio75Tid?'K_fold_кросс_валидация':'K-fold_кросс-валидация'),allowed_actions:['click']});
    if(picker==='fold_sampling')s.ui.elements.push({ref:'fold-sequential',label:'Последовательный',tid:s.wizard.root_tid+';LearnPartitionWizard;ValidationSettings;pedKFoldsSamplingMethod;ValueControl;boundlist;Последовательный',allowed_actions:['click']});
    if(picker==='field')s.ui.elements.push({ref:'split-option',label:'Split',tid:s.wizard.root_tid+';LearnPartitionWizard;ByColumnMethodForm;pedPartitionColumn;ValueControl;boundlist;Split',allowed_actions:['click']});
    if(picker==='sampling')s.ui.elements.push({ref:'column-option',label:'По столбцу',tid:s.wizard.root_tid+';LearnPartitionWizard;pedSamplingMethod;ValueControl;boundlist;По_столбцу',allowed_actions:['click']});
@@ -446,6 +446,8 @@ test('K-fold selects the native method and independent fold sampling, commits fo
  const f=fixture({validation:kfold}),r=await f.run();
  assert.equal(r.configuration.partition.validation,1);assert.equal(r.configuration.partition.folds,3);assert.equal(r.configuration.partition.fold_sampling,1);
  assert.deepEqual(f.actions.filter(a=>a.ref==='partition-folds'&&a.verb==='fill').map(a=>a.text),['3']);
+ const r75=await fixture({validation:kfold,studio75Tid:true}).run();
+ assert.equal(r75.configuration.partition.validation,1);assert.equal(r75.configuration.partition.folds,3);
  await assert.rejects(fixture({validation:kfold,corruptValidation:true}).run(),/sampling|differs/);
  await assert.rejects(fixture({initialPartition:{validation:1}}).run(),/validation/);
 });

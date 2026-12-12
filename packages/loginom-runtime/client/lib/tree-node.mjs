@@ -204,11 +204,12 @@ export function createTreeNodeSupport(config,{json}){
     if(p.label_separator!==undefined&&s.node_tree.label_separator!==p.label_separator){
      // The native separator combo is enabled only with composite labels; option tids replace spaces with _ (LAB-1815 probe).
      const names={'.':'Точка (.)','|':'Вертикальная черта (|)',' ':'Пробел ( )','-':'Дефис (-)','_':'Подчёркивание (_)'};
-     const control=s.node_tree.base+'pedCompositeDisplayNameSeparator;ValueControl',option=control+';boundlist;'+names[p.label_separator].replaceAll(' ','_');
+     const control=s.node_tree.base+'pedCompositeDisplayNameSeparator;ValueControl',rawLabel=names[p.label_separator];
+     const options=new Set([control+';boundlist;'+rawLabel.replaceAll(' ','_'),control+';boundlist;'+(rawLabel.replace(/[&"'\\\s\x00-\x1F\x7F;-]/g,'_').replace(/,/g,'')||'_')]);
      await click(control+';trg_picker','open tree label separator');
-     s=await channel.observe({condition:'tree label separator option',readTrees:true,ready:s=>ready(s)&&s.ui.elements.some(e=>e.tid===option&&e.allowed_actions.includes('click'))});
+     s=await channel.observe({condition:'tree label separator option',readTrees:true,ready:s=>ready(s)&&s.ui.elements.some(e=>options.has(e.tid)&&e.allowed_actions.includes('click'))});
      await channel.perform({condition:'choose tree label separator',initialObservation:s,ready,identity:s=>s.prepared_node_context,
-      resolve:s=>({verb:'click',ref:one(s,e=>e.tid===option&&e.allowed_actions.includes('click'),'Unique tree label separator option required').ref})});
+      resolve:s=>({verb:'click',ref:one(s,e=>options.has(e.tid)&&e.allowed_actions.includes('click'),'Unique tree label separator option required').ref})});
     }
     s=await observe('complete tree-to-table settings');
     need(['composite_names','composite_labels','label_separator'].every(k=>p[k]===undefined||s.node_tree[k]===p[k])
