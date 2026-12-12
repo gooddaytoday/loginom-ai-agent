@@ -15,7 +15,7 @@ import { Page, nodeParameters } from './executor-fixture.mjs';
 import { createBundledSkillFixture } from './bundled-skill-fixture.mjs';
 import { createActionCatalogFixture } from './action-catalog-fixture.mjs';
 import {createActionRuntime,executorTools,makeArtifactUploadCode,makeNativeOutputDownloadCode,makeArtifactDownloadCode,
-  rebindNodeTargetLinkEpochs,readNodeTargetLinkValidation,makeCapabilityCode,withBrowserReceipt,parseCapabilityResult} from '../../lib/executor.mjs';
+  rebindNodeTargetLinkEpochs,readNodeTargetLinkValidation,makeCapabilityCode,withBrowserReceipt,parseCapabilityResult,redactStudioForLog} from '../../lib/executor.mjs';
 
 // The SDK client compiles every advertised outputSchema on each listTools().
 // The bridge advertises several identical large schemas, so compile each
@@ -90,7 +90,7 @@ test('MCP application refusals remain typed normal content and the same connecti
   } });
   mock.module(new URL('../../lib/executor.mjs', import.meta.url).href, { namedExports: {
     executorTools,makeArtifactUploadCode,makeNativeOutputDownloadCode,makeArtifactDownloadCode,
-    rebindNodeTargetLinkEpochs,readNodeTargetLinkValidation,makeCapabilityCode,withBrowserReceipt,parseCapabilityResult,
+    rebindNodeTargetLinkEpochs,readNodeTargetLinkValidation,makeCapabilityCode,withBrowserReceipt,parseCapabilityResult,redactStudioForLog,
     createActionRuntime: options => actionRuntime=createActionRuntime({...options,
       nodeApplyHandlers:nodeHandlers=new Map(options.nodeApplyHandlers),
       nodeApplyDriverFactory:input=>input.operation.id==='bridge-background'

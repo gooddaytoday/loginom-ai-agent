@@ -52,9 +52,10 @@ export const scenarioVariableReadOp={
    throw Error('Scenario variable receipt differs from the admitted read');
  },
  redactForLog(outcome){
+  if(!outcome.status)return outcome;
   if(outcome.status!=='SUCCEEDED')return {...outcome,output:{}};
-  const {document_id,workflow_id,port,package_saved,variables}=outcome.output;
-  return {...outcome,output:{document_id,workflow_id,port,package_saved,variable_count:variables.length}};
+  const {document_id,workflow_id,port,package_saved,variables,variable_count}=outcome.output;
+  return {...outcome,output:{document_id,workflow_id,port,package_saved,variable_count:variables?.length??variable_count}};
  },
  uncertainCode:'SCENARIO_VARIABLE_READ_UNCONFIRMED',
  inspectInstruction:'Inspect the original scenario variable read for confirmed cleanup.',
@@ -129,6 +130,7 @@ async function readScenarioVariables(page,task,bind,codecs){
     }
     await wait('ready',{port});
     activationPending=false;
+    if(await inspect('package')!==baseline)fail('package_changed');
    }
    const point=await inspect('port',{port});
    activePort=port;surface='port_menu';
@@ -177,7 +179,7 @@ function bindScenarioVariables(task){
  const fail=reason=>{throw new Refusal(reason);};
  const app=globalThis.bg?.app,prep=globalThis.__loginomDockPreparationV1,ref=task.workflowRef;
  const receipt=prep?.receipts?.get(task.sourceOperation),session=receipt?.stepSession,pack=receipt?.packageNode;
- const workflow=receipt?.nodeTargetWorkflowNode??receipt?.stepWorkflowNode,packageData=pack?.Package;
+ const workflow=receipt?.nodeTargetWorkflowNode??receipt?.stepWorkflowNode,packageData=pack?.Package,nativeSession=session?.nativeSession;
  const main=app?.Application?.FInstance?.FMainForm,conn=main?.FMapTree?.FServerConnection;
  const card=main?.Items.Workspace.getActiveTab(),model=card?.Controller?.FController;
  const diagram=model?.FDiagram,graph=diagram?.FmxGraph;
@@ -200,17 +202,19 @@ function bindScenarioVariables(task){
   .some(e=>visible(e)&&!(allowed?.contains(e)));
  const check=()=>{
   if(Date.now()>=task.deadline)fail('deadline');
-  if(location.origin!==task.origin||location.pathname!==task.pathname||app?.Version!=='7.4.2'
+  if(location.origin!==task.origin||location.pathname!==task.pathname||app?.Version!=='7.4.2'||globalThis.bg?.app!==app
    ||prep!==globalThis.__loginomDockPreparationV1||prep.document!==document||prep.id!==task.documentId||prep.stepActivation
    ||prep.connectionGuard?.get(task.sessionId)?.pending||receipt!==prep.receipts.get(task.sourceOperation)
    ||receipt?.phase!=='verified'||receipt.workflowId!==ref.workflow_id||JSON.parse(receipt.request).session!==task.sessionId)fail('preparation_owner');
-  if(!conn||!session||session.connection!==conn||session.nativeSession!==conn.Session||session.remote!==conn.FRemoteSession
+  if(!conn||!nativeSession||receipt.stepSession!==session||session.connection!==conn||session.nativeSession!==nativeSession
+   ||conn.Session!==nativeSession||session.remote!==conn.FRemoteSession
    ||session.local!==conn.FSession||session.account!==task.account||conn.Connected!==true||conn.UserName!==task.account||main.FReconnecting===true
-   ||main.FMapTree.FServerConnection!==conn)fail('session_owner');
-  if(!packageData||pack.Package!==packageData||pack.ReadOnly!==task.readOnly)fail('package_owner');
+   ||app.Application.FInstance.FMainForm!==main||main.FMapTree.FServerConnection!==conn)fail('session_owner');
+  if(!packageData||receipt.packageNode!==pack||pack.Package!==packageData||pack.ReadOnly!==task.readOnly)fail('package_owner');
   const tab=one(ref.tab_tid,'workflow_owner',true);
   if(!card||main.Items.Workspace.getActiveTab()!==card
    ||card.Controller.FController!==model||!workflow||card.Controller.Node.data.node!==workflow
+   ||(receipt.nodeTargetWorkflowNode??receipt.stepWorkflowNode)!==workflow
    ||tab!==receipt.tab||!tab.classList.contains('x-tab-active'))fail('workflow_owner');
   const crumbs=[...document.querySelectorAll('[data-tid^='+JSON.stringify(ref.prefix+';cnrNaviMode;b.s_')+']')];
   if(crumbs.length!==ref.navigation_path.length||crumbs.some((el,i)=>el.getAttribute('data-tid')!==ref.navigation_path[i].tid
@@ -236,6 +240,7 @@ function bindScenarioVariables(task){
   const cache=pf?.FFormCache;
   return cache instanceof Map?[...cache.values()]:Object.values(cache??{});
  };
+ const storeBusy=store=>store.isLoading()!==false||store.hasPendingLoad?.()===true;
  const point=(el,reason,cell)=>{
   if(!el||!visible(el))fail(reason);
   const b=el.getBoundingClientRect(),g=graph.container.getBoundingClientRect();
@@ -263,22 +268,27 @@ function bindScenarioVariables(task){
   if(!component.el.dom.contains(el)||el.closest('.x-item-disabled,.x-menu-item-disabled,[aria-disabled="true"],:disabled'))fail(reason);
   return point(el,reason);
  };
- const portBindings=new Map(),priorStores=new Map();
+ const portBindings=new Map(),priorStores=new Map(),priorRecords=new Set();
+ let priorShowCall;
  const previewOwner=i=>{
   const port=bindPort(i),manager=model.FPreviewManager,pf=manager?.FPreviewForm,[window,...others]=previews();
+  const showCall=manager?.FShowDataLastCall;
   if(!window||others.length)return {pendingReason:'preview_visibility'};
   if(manager?.FPreviewWindow?.FView?.el?.dom!==window)return {pendingReason:'preview_window_mismatch'};
   if(pf?.FCurrentPreviewNode!==node)return {pendingReason:'preview_node_switching'};
-  if(pf.FCurrentPreviewPort!==port||port.FStatus!==1||port.data!==portBindings.get(i))return {pendingReason:'preview_port_switching'};
+  if(pf.FCurrentPreviewPort!==port||port.FStatus!==1||port.data!==portBindings.get(i)
+   ||showCall&&(showCall.Node!==node||showCall.Port!==port))return {pendingReason:'preview_port_switching'};
   if(!idle(window))return {pendingReason:'preview_busy'};
-  return {port,pf,window};
+  return {port,pf,window,showCall};
  };
  const inspect=async({mode,port:i,names,codecs,surface})=>{
   check();
   if(mode==='closed')return !menu().length&&!previews().length&&idle()?true:null;
   if(mode==='close'){
    const window=one(root,'preview_close',true),[close,...others]=visibleIn(root+';p.h;close',window);
-   if(!close||others.length)fail('preview_close');
+   const manager=model.FPreviewManager,previewNode=manager?.FPreviewForm?.FCurrentPreviewNode;
+   if(manager?.FPreviewWindow?.FView?.el?.dom!==window||previewNode&&previewNode!==node||!close||others.length)
+    fail('preview_close');
    return point(close,'preview_close');
   }
   if(mode==='ready'){
@@ -287,8 +297,13 @@ function bindScenarioVariables(task){
   }
   if(mode==='package'){
    if(!idle()||previews().length||menu().length)fail('surface_busy');
-   const dirty=await conn.Session.IsPackageModified(packageData);
-   check();if(!idle()||typeof dirty!=='boolean'||previews().length||menu().length)fail('package_state');
+   if(typeof nativeSession.IsPackageModified!=='function')fail('package_modified_unavailable');
+   let dirty;
+   try{dirty=await nativeSession.IsPackageModified(packageData);}
+   catch{fail('package_modified_rejected');}
+   check();
+   if(typeof dirty!=='boolean')fail('package_modified_type');
+   if(!idle()||previews().length||menu().length)fail('surface_busy');
    return dirty;
   }
   if(mode==='own_menu')return surface==='node_menu'?menuOwned(model.FNodeContextMenu,nodeMenuOwned())
@@ -331,16 +346,24 @@ function bindScenarioVariables(task){
    if(port.FStatus!==1||port.data!==portBindings.get(i))fail('port_owner');
    const target=command('mniShowDataPreview',model.FPortContextMenu,model.FCurrentPortMenu===port,'menu_preview_missing');
    if(target){
+    const manager=model.FPreviewManager;
+    const stores=cachedForms(manager?.FPreviewForm).map(form=>form?.FVariablesStore).filter(Boolean);
+    if(stores.some(storeBusy))return {pendingReason:'previous_store_loading'};
+    priorShowCall=manager?.FShowDataLastCall;
     priorStores.clear();
-    for(const form of cachedForms(model.FPreviewManager?.FPreviewForm)){
-     const store=form?.FVariablesStore;
-     if(store)priorStores.set(store,store.loadCount??0);
+    priorRecords.clear();
+    for(const store of stores){
+     priorStores.set(store,store.loadCount??0);
+     const items=store.getData()?.items;
+     if(items===undefined&&priorStores.get(store)===0)continue;
+     if(!Array.isArray(items))fail('store_snapshot');
+     for(const record of items)priorRecords.add(record);
     }
    }
    return target;
   }
   if(mode!=='read')fail('inspect_mode');
-  const {port,pf,window,pendingReason}=previewOwner(i);
+  const {port,pf,window,showCall,pendingReason}=previewOwner(i);
   if(pendingReason)return {pendingReason};
   const [formEl,...otherForms]=visibleIn(formTid,window),[gridEl,...otherGrids]=visibleIn(gridTid,window);
   if(!formEl||otherForms.length)return {pendingReason:'form_visibility'};
@@ -353,12 +376,14 @@ function bindScenarioVariables(task){
   if(cachedForms(pf).filter(v=>v===form).length!==1)return {pendingReason:'form_cache_mismatch'};
   const store=grid?.getStore?.();
   if(grid?.el?.dom!==gridEl||!store||store!==form.FVariablesStore)return {pendingReason:'grid_store_mismatch'};
-  // Studio may rebind the shared VariablesForm while it still shows a previous port's rows.
   const loadCount=store.loadCount;
-  if(store.isLoading()!==false||store.complete!==true||!Number.isSafeInteger(loadCount)||loadCount<1
-   ||loadCount<=(priorStores.get(store)??0))return {pendingReason:'store_loading'};
-  const items=store.getData().items,count=store.getCount();
+  if(storeBusy(store)||store.complete!==true||!Number.isSafeInteger(loadCount)||loadCount<1)return {pendingReason:'store_loading'};
+  const items=store.getData().items,count=store.getCount(),previousLoad=priorStores.get(store)??0;
   if(!Array.isArray(items)||!Number.isInteger(count)||count<0||count>128||count!==items.length||store.getTotalCount()!==count)fail('store_count');
+  // The shared form can change ports before it replaces its records.
+  if(items.some(record=>priorRecords.has(record))||loadCount<previousLoad
+   ||loadCount===previousLoad&&(count===0||!showCall||showCall===priorShowCall))
+   return {pendingReason:'store_refresh_pending'};
   const types={1:'boolean',2:'datetime',3:'real',4:'integer',5:'string',6:'variant'},wanted=new Set(names),seen=new Set(),selected=[];
   for(const [index,record] of items.entries()){
    const d=record?.data;
@@ -373,10 +398,15 @@ function bindScenarioVariables(task){
   let variantCells=[];
   if(selected.some(row=>row.type==='variant')){
    const readNative=eval('('+variant.variables+')');
+   const records=items.map(record=>({record,data:record.data,generation:record.generation}));
    const stable=()=>{
     check();
-    if(previewOwner(i).window!==window||grid.getStore()!==store||store.getData().items!==items
-     ||store.isLoading()!==false||store.complete!==true||store.loadCount!==loadCount||store.getCount()!==count||store.getTotalCount()!==count
+    const current=previewOwner(i);
+    if(current.window!==window||current.pf!==pf||current.showCall!==showCall
+     ||cachedForms(pf).filter(v=>v===form).length!==1||!visible(formEl)||!visible(gridEl)||!formEl.contains(gridEl)
+     ||form.FVariablesStore!==store||grid.getStore()!==store||store.getData().items!==items
+     ||storeBusy(store)||store.complete!==true||store.loadCount!==loadCount||store.getCount()!==count||store.getTotalCount()!==count
+     ||records.some(({record,data,generation},index)=>items[index]!==record||record.data!==data||record.generation!==generation)
      ||selected.some(row=>items[row.index]?.data.Name!==row.name||items[row.index].data.ID!==row.id))fail('store_changed');
    };
    const native=await readNative(port,{count,complete:true,variables:selected},{deadline:task.readDeadline,stable},variant);

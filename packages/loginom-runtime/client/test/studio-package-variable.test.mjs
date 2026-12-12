@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -20,6 +21,12 @@ const workflowRef = {
     ['Сервер', ''], ['Сервер>Пакеты', 'Пакеты'], [packagePath, 'Черновик'],
     [packagePath+'>Модуль1', 'Модуль1'], [packagePath+'>Модуль1>Сценарий', 'Сценарий'],
   ].map(([path,label]) => ({tid:prefix+';cnrNaviMode;b.s_'+path, label})),
+};
+const nestedWorkflowRef = {
+  ...workflowRef, workflow_id:'nested-workflow',
+  navigation_path:[...workflowRef.navigation_path,...['Подмодель','Модуль','Сценарий'].map((label,index,labels)=>({
+    tid:workflowRef.navigation_path.at(-1).tid+'>'+labels.slice(0,index+1).join('>'),label,
+  }))],
 };
 
 function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
@@ -45,6 +52,9 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
     return element;
   };
   class PackageTreeNode {}
+  class WorkFlowTreeNode {}
+  class ModelForm {}
+  class PackageListForm {}
   class PackageVariablesForm {}
   class PackageVariableEditForm {}
   class CollectionProxy { enablePaging = false; }
@@ -53,18 +63,37 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
   })[typeof value];
   const pkg = Object.assign(new PackageTreeNode(),{ReadOnly:readOnly,PackageFileName:path});
   const module = {ParentNode:pkg};
-  const workflow = {ParentNode:module};
+  const outerWorkflow = Object.assign(new WorkFlowTreeNode(),{ParentNode:module});
+  const scenarioNodes = [module,outerWorkflow];
+  if (navigation_path.length>5) {
+    const submodel = {ParentNode:outerWorkflow};
+    const submodelModule = {ParentNode:submodel};
+    scenarioNodes.push(submodel,submodelModule,Object.assign(new WorkFlowTreeNode(),{ParentNode:submodelModule}));
+  }
+  const workflow = scenarioNodes.at(-1);
   const variables = {ParentNode:pkg};
   const connection = {Connected:true, Session:{}, UserName:'worker'};
-  const controller = {Node:{data:{node:workflow}}};
+  const treeRecords = new Map([pkg,...scenarioNodes,variables].map(node=>[node,{data:{node}}]));
+  const controller = {Node:treeRecords.get(workflow), FMapStore:{GetNodeByRef:node=>treeRecords.get(node)}, async DoShowNode(record) {
+    // Studio resolves the Ext tree record before changing the view.
+    if (!record?.data) {
+      dialogs.innerHTML = `<div role="dialog" class="x-message-box">Cannot read properties of undefined (reading 'node')</div>`;
+      return;
+    }
+    const node = record.data.node;
+    if (node===pkg) return showPackage();
+    if (node!==workflow) throw Error('Wrong workflow');
+    showScenario();
+  }};
   window.Ext = {getCmp:id=>components.get(id)};
   window.bg = {GetValueType:getValueType,BooleanToString:String,ext:{CollectionProxy},
-    app:{Version:'7.4.2',PackageTreeNode,PackageVariablesForm,PackageVariableEditForm,Application:{FInstance:{FMainForm:{
+    app:{Version:'7.4.2',PackageTreeNode,WorkFlowTreeNode,ModelForm,PackageListForm,PackageVariablesForm,PackageVariableEditForm,Application:{FInstance:{FMainForm:{
     FMapTree:{FServerConnection:connection},Items:{Workspace:{getActiveTab:()=>({Controller:controller})}},
   }}}}};
   window.__loginomDockPreparationV1 = {id:'doc', document, receipts:new Map([['prepare',{
     phase:'verified', workflowId:workflowRef.workflow_id, tab:document.querySelector('#tab'), packageNode:pkg,
-    stepWorkflowNode:workflow, stepSession:{account:'worker',connection,nativeSession:connection.Session},
+    ...(scenarioNodes.length>2 ? {nodeTargetWorkflowNode:workflow} : {stepWorkflowNode:workflow}),
+    stepSession:{account:'worker',connection,nativeSession:connection.Session},
     request:JSON.stringify({session:'session',intent:path?'open_package':'new_draft',packagePath:path}),
   }]])};
   if (path) {
@@ -79,6 +108,7 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
   }
   const actions = window.packageVariableActions = {add:0,apply:0,save:0,filteredReads:0};
   window.packageVariableTableReads = 0;
+  window.packageVariableLoadChecks = 0;
   window.packageVariableSaveAs = 0;
   window.packageVariableFilters = [];
   window.packageVariableFilterUnknown = false;
@@ -107,8 +137,9 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
     item.textContent = row.Name;
     return item;
   }));
-  function openEditor(form, manual = false) {
-    actions.add++;
+  function openEditor(form, manual = false, existing) {
+    if (!existing) actions.add++;
+    else window.packageVariableEdits = (window.packageVariableEdits ?? 0)+1;
     dialogs.innerHTML = `<div id="editor" role="dialog" data-tid="PackageVariableEditForm">
       <label id="name" data-tid="PackageVariableEditForm;edtName">Имя<input></label>
       <label id="label" data-tid="PackageVariableEditForm;edtDisplayName">Метка<input></label>
@@ -121,14 +152,16 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       <label id="value" data-tid="PackageVariableEditForm;pgcValue;txt">Значение<input></label>
       <button id="apply" data-tid="PackageVariableEditForm;btnApply">OK</button>
     </div>`;
-    const pending = {Name:'Variable1',DisplayName:'Variable1',DataType:4,DataValue:null,Hidden:false};
-    rows.push(pending);
-    records.set(pending,{data:pending});
-    for (const listener of collectionListeners) {
-      collectionListeners.delete(listener);
-      listener(null,{items:[records.get(pending)]});
+    const pending = existing?.data ?? {Name:'Variable1',DisplayName:'Variable1',DataType:4,DataValue:null,Hidden:false};
+    if (!existing) {
+      rows.push(pending);
+      records.set(pending,{data:pending});
+      for (const listener of collectionListeners) {
+        collectionListeners.delete(listener);
+        listener(null,{items:[records.get(pending)]});
+      }
     }
-    let kind = 4, subtype = 5, current;
+    let kind = pending.DataType, subtype = getValueType(pending.DataValue) ?? 5, current;
     const field = id => document.querySelector('#'+id+' input');
     const labels = ['Логический','Дата/Время','Вещественный','Целый','Строковый','Переменный'];
     const choiceList = (choices,select) => {
@@ -190,8 +223,10 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
     }
     const editorElement = bind('editor');
     const editor = Object.assign(new PackageVariableEditForm(),{
-      FView:components.get('editor'),FOwner:form,AddMode:true,GetNewRecord:()=>records.get(pending),
-      FVariantEditor:variant,
+      FView:components.get('editor'),FOwner:form,AddMode:!existing,
+      GetNewRecord:()=>existing ? null : records.get(pending),GetEditedRecord:()=>existing,
+      FVariantEditor:variant,Items:{edtDescription:{getValue:()=>pending.Description ?? ''}},
+      FHiddenEditor:{getValue:()=>pending.Hidden},FReadonlyEditor:{getValue:()=>pending.Readonly},
     });
     components.get('editor').Controller = editor;
     for (const id of ['name','label']) bind(id,{getValue:()=>field(id).value});
@@ -221,6 +256,12 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
     }
     if (window.mismatchTypePicker) picker.getNode(types[4]).textContent = 'Другой тип';
     renderValue();
+    if (existing) {
+      field('name').value = pending.Name;
+      field('label').value = pending.DisplayName;
+      field('null').checked = pending.DataValue===null;
+      if (pending.DataValue!==null) field('value').value = String(pending.DataValue);
+    }
     if (manual) {
       field('name').value = 'ManualDraft';
       picker.el.dom.hidden = false;
@@ -229,10 +270,13 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       actions.apply++;
       gridLoading = delayGridAfterApply;
       delayGridAfterApply = false;
-      Object.assign(editor.GetNewRecord().data,{Name:field('name').value,DisplayName:field('label').value,DataType:kind,
+      const record = editor.GetEditedRecord() ?? editor.GetNewRecord();
+      Object.assign(record.data,{Name:field('name').value,DisplayName:field('label').value,DataType:kind,
         DataValue:field('null').checked ? null : raw()});
+      if (kind===6 && typeof record.data.DataValue==='bigint' && Number.isSafeInteger(Number(record.data.DataValue)))
+        record.data.DataValue = Number(record.data.DataValue);
       if (Object.hasOwn(window,'packageVariableAppliedValue'))
-        editor.GetNewRecord().data.DataValue = window.packageVariableAppliedValue;
+        record.data.DataValue = window.packageVariableAppliedValue;
       if (window.changeOtherRow) rows[0].DataValue = 99;
       if (window.replaceKeepNegativeZero) rows[0].DataValue = 0;
       if (window.replaceKeepDateWithString) rows[0].DataValue = rows[0].DataValue.toISOString();
@@ -247,16 +291,34 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
   }
 
   window.packageVariableOwner = pkg;
-  bind('crumb2',{_node:{data:{node:pkg}}}).onclick = () => {
-    controller.Node.data.node = pkg;
-    document.querySelector('#crumb3').remove();
-    document.querySelector('#crumb4').remove();
+  function showScenario() {
+    controller.Node = treeRecords.get(workflow);
+    document.title = 'pkg.lgp — Loginom';
+    for (const [offset,node] of scenarioNodes.entries()) {
+      const index = offset+3;
+      const {tid,label} = navigation_path[index];
+      if (!document.getElementById('crumb'+index))
+        document.querySelector('#crumbs').insertAdjacentHTML('beforeend',`<button id="crumb${index}" data-tid="${tid}">${label}</button>`);
+      bind('crumb'+index,{_node:treeRecords.get(node)}).hidden = index>=6 && matchMedia('(max-width: 1280px)').matches;
+    }
+    surface.innerHTML = `<section id="scenario"><div id="graph" style="height:1px" data-tid="${prefix};ModelForm;cmpDiagram"></div></section>`;
+    controller.FController = Object.assign(new ModelForm(),{
+      FView:{el:{dom:document.querySelector('#scenario')}},FDiagram:{FmxGraph:{container:document.querySelector('#graph')}},
+    });
+  }
+  showScenario();
+  bind('crumb2',{_node:treeRecords.get(pkg)}).onclick = showPackage;
+  function showPackage() {
+    controller.Node = treeRecords.get(pkg);
+    document.title = 'Черновик';
+    for (const crumb of [...document.querySelector('#crumbs').children].slice(3)) crumb.remove();
     surface.innerHTML = `<section id="package">
       <button id="variables" data-tid="${prefix};PackageListForm;cntTile;ListView;headercontainer;title_Переменные">Переменные</button>
     </section>`;
-    controller.FController = {FView:{el:{dom:document.querySelector('#package')}}};
+    controller.FController = Object.assign(new PackageListForm(),{FView:{el:{dom:document.querySelector('#package')}}});
     document.querySelector('#variables').ondblclick = () => {
-      controller.Node.data.node = variables;
+      controller.Node = treeRecords.get(variables);
+      document.title = 'Черновик > Переменные';
       surface.innerHTML = `<section id="vars">
         <button id="add" data-tid="${prefix};PackageVariablesForm;btnAdd">Добавить</button>
         <button id="save">Сохранить</button>
@@ -265,6 +327,32 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       </section>`;
       const form = controller.FController = Object.assign(new PackageVariablesForm(),{
         FView:{el:{dom:document.querySelector('#vars')}},FRestricted:false,Items:{},
+        StartVariableEdit([record],addMode) {
+          if (addMode) throw Error('Expected to edit an existing record');
+          openEditor(this,false,record);
+        },
+        async DoDeleteVariables(targets) {
+          if (targets.length!==1) throw Error('Expected one package variable');
+          window.packageVariableDeletePrompts = (window.packageVariableDeletePrompts ?? 0)+1;
+          dialogs.innerHTML = `<div id="delete-dialog" class="x-message-box" role="dialog">
+            <p id="delete-message">Вы действительно хотите удалить переменные?</p>
+            <button id="delete-yes">Удалить</button><button id="delete-no">Нет</button>
+          </div>`;
+          const confirm = bind('delete-yes',{getText:()=> 'Удалить'});
+          const choice = new Promise(resolve=>{
+            window.Ext.Msg = {el:{dom:document.querySelector('#delete-dialog')},msg:{el:{dom:document.querySelector('#delete-message')}},
+              cfg:{title:'Удаление переменных',fn:resolve},msgButtons:{yes:components.get('delete-yes')}};
+            confirm.onclick = () => resolve('yes');
+            document.querySelector('#delete-no').onclick = () => resolve('no');
+          });
+          if (await choice==='yes') {
+            window.packageVariableDeletes = (window.packageVariableDeletes ?? 0)+1;
+            rows.splice(rows.indexOf(targets[0].data),1);
+            if (window.changeOtherRow) rows[0].DataValue = 99;
+          }
+          dialogs.replaceChildren();
+          render();
+        },
       });
       const proxy = new CollectionProxy();
       const visibleRecords = () => {
@@ -279,7 +367,7 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       const store = form.FVariablesStore = {
         getProxy:()=>proxy,
         isLoading:()=>gridLoading,
-        isLoaded:()=>true,
+        isLoaded:()=>++window.packageVariableLoadChecks>(window.packageVariableInitialLoadChecks??0),
         getRemoteFilter:()=>false,
         isFiltered:()=>{
           if (window.packageVariableFilters.length) actions.filteredReads++;
@@ -311,14 +399,15 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       document.querySelector('#save-as').onclick = () => { window.packageVariableSaveAs++; };
       render();
     };
-  };
+  }
 }
 
 const browserTest = {
   timeout: 40_000, skip:!process.env.LOGINOM_DOCK_TEST_BROWSER && 'Pinned Chromium is required',
 };
 
-async function openDraft(t,{path=null,readOnly=false,delayGridAfterApply=false}={}) {
+async function openDraft(t,{path=null,readOnly=false,delayGridAfterApply=false,nested=false,closeOnShutdown=false}={}) {
+  const ref = nested ? nestedWorkflowRef : workflowRef;
   const directory = await mkdtemp(join(tmpdir(),'studio-package-variable-'));
   t.after(() => rm(directory,{recursive:true,force:true}));
   const chromiumProcess = await chromium.launch({
@@ -328,7 +417,7 @@ async function openDraft(t,{path=null,readOnly=false,delayGridAfterApply=false}=
   const page = await chromiumProcess.newPage();
   await page.route(origin+'/app/',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><body></body>'}));
   await page.goto(origin+'/app/');
-  const reset = () => page.evaluate(loadDraft,{workflowRef,path,readOnly,delayGridAfterApply});
+  const reset = () => page.evaluate(loadDraft,{workflowRef:ref,path,readOnly,delayGridAfterApply});
   await reset();
   const browser = new Server({name:'studio-fixture',version:'1'},{capabilities:{tools:{}}});
   t.after(() => browser.close());
@@ -346,14 +435,18 @@ async function openDraft(t,{path=null,readOnly=false,delayGridAfterApply=false}=
   const [browserTransport,serverTransport] = InMemoryTransport.createLinkedPair();
   await browser.connect(serverTransport);
   const release = JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
-  const metadata = {sessionId:'session',workspaceReady:true,workflowRef,client:'test',
+  const metadata = {sessionId:'session',workspaceReady:true,workflowRef:ref,client:'test',
     clientRevision:'d'.repeat(64),skillRevision:'a'.repeat(64),targetIdentity:{loginom_build:'7.4.2'},
     workspacePreparation:{operation_id:'prepare',state:{status:'READY',created_draft:path===null,
-      document_id:'doc',loginom_account:'worker',workflow_ref:workflowRef,target:{loginom_build:'7.4.2'},
+      document_id:'doc',loginom_account:'worker',workflow_ref:ref,target:{loginom_build:'7.4.2'},
       package_ref:{path,persisted:path!==null,read_only:readOnly}}},
     storageBinding:{origin,session_id:'session',document_id:'doc',loginom_build:'7.4.2',loginom_account:'worker'},
   };
+  if (closeOnShutdown) Object.assign(metadata.workspacePreparation,{
+    attempted:true,identity:JSON.stringify({intent:'new_draft'}),
+  });
   const bridge = await createBridge({mode:'executor-replay',resultProfile:'user-v1',bundledCatalog:true,
+    closeSavedPackageOnShutdown:closeOnShutdown,
     loginomUrl:origin+'/app/',stateDir:directory,storageDirectories:{inputs:'/user',packages:'/user',exports:'/user'},
     actionManifestUri:release.actionManifestUri,actionManifestSha256:release.actionManifestSha256},
     {directory,metadata,artifactStore:await createArtifactStore({directory:join(directory,'input')}),save:async()=>{}},
@@ -364,7 +457,7 @@ async function openDraft(t,{path=null,readOnly=false,delayGridAfterApply=false}=
   const [agentTransport,bridgeTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([bridge.server.connect(bridgeTransport),client.connect(agentTransport)]);
 
-  return {page,client,bridge,reset,
+  return {page,client,bridge,reset,directory,
     readRows:()=>page.evaluate(()=>window.packageRows.map(row=>({...row,DataValue:typeof row.DataValue==='bigint'
       ? Number.isSafeInteger(Number(row.DataValue)) ? Number(row.DataValue) : String(row.DataValue) : row.DataValue}))),
     readActions:()=>page.evaluate(()=>window.packageVariableActions)};
@@ -373,6 +466,406 @@ async function openDraft(t,{path=null,readOnly=false,delayGridAfterApply=false}=
 const tool = 'dock_package_variable_create';
 const request = {name:tool,arguments:{operation_id:'create-area-tag',document_id:'doc',name:'AreaTag',type:'string'}};
 const areaTag = {Name:'AreaTag',DisplayName:'AreaTag',DataType:5,DataValue:null,Hidden:false};
+
+test('VAR-05/06/07 return to the prepared submodel when Studio hides its trailing breadcrumbs at 1280px', browserTest, async t => {
+  const {page,client,readRows,readActions} = await openDraft(t,{nested:true});
+  assert.equal(page.viewportSize().width,1280);
+  const title = await page.title();
+  assert.equal(title,'pkg.lgp — Loginom');
+  const before = await readRows();
+  for (const [op,extra] of [['create',{type:'string'}],['update',{value:'new'}],['delete',{}]]) {
+    assert.equal(await page.locator('#crumb7').isVisible(),false);
+    const reply = (await client.callTool({name:'dock_package_variable_'+op,arguments:{
+      operation_id:op+'-from-submodel',document_id:'doc',name:'AreaTag',...extra,
+    }})).structuredContent;
+    assert.equal(reply?.status,'SUCCEEDED',JSON.stringify(reply));
+    assert.equal(await page.title(),title);
+    assert.equal(await page.locator('#graph').count(),1);
+  }
+  assert.deepEqual(await readRows(),before);
+  assert.deepEqual(await readActions(),{add:1,apply:2,save:0,filteredReads:0});
+  assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
+});
+
+test('VAR-06 recovers from a loading mask before editing and lets the CLI close the draft', {...browserTest,timeout:60_000}, async t => {
+  const {page,client,bridge,readRows,readActions} = await openDraft(t,{closeOnShutdown:true});
+  const before = await readRows();
+  await page.locator('#crumb2').click();
+  await page.locator('#variables').evaluate(tile=>tile.addEventListener('dblclick',()=>{
+    document.body.insertAdjacentHTML('beforeend','<div class="x-mask-msg">Loading</div>');
+  },{once:true}));
+  const operation_id = 'update-with-loading-mask';
+  const reply = (await client.callTool({name:'dock_package_variable_update',arguments:{
+    operation_id,document_id:'doc',name:'Keep',value:8,
+  }})).structuredContent;
+  assert.equal(reply?.status,'NOT_APPLIED',JSON.stringify(reply));
+  assert.equal(reply.effect_possible,false);
+  assert.equal(reply.cleanup_complete,false);
+  assert.equal(bridge.hasUnsettledWork(),true);
+  assert.equal(await page.locator('#grid').count(),1);
+  await page.locator('.x-mask-msg').evaluate(mask=>mask.remove());
+
+  const read = async (name,args)=>JSON.parse((await client.callTool({name,arguments:args})).content[0].text);
+  assert.equal((await read('dock_operation_inspect',{operation_id})).output.state,'pending');
+  const observation = await read('dock_workspace_observe',{});
+  const recovered = await read('dock_operation_recover',{
+    operation_id,recovery_operation_id:'return-after-mask',observation_id:observation.output.observation_id,
+    strategy:'accept_observed_state',
+  });
+  assert.equal(recovered.status,'NOT_APPLIED',JSON.stringify(recovered));
+  assert.equal(recovered.effect_possible,false);
+  assert.equal(recovered.cleanup_complete,true);
+  assert.equal(bridge.hasUnsettledWork(),false);
+  assert.equal((await read('dock_operation_inspect',{operation_id})).output.state,'resolved');
+  assert.equal(await page.locator('#graph').count(),1);
+  assert.deepEqual(await readRows(),before);
+  assert.equal(await page.evaluate(()=>window.packageVariableEdits??0),0);
+
+  const cleanup = await shutdownDraft(page,bridge);
+  assert.equal(cleanup.status,'SUCCEEDED',JSON.stringify(cleanup));
+  assert.equal(cleanup.package_closed,true);
+  assert.equal(cleanup.logged_out,true);
+  assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
+  assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
+});
+
+async function shutdownDraft(page,bridge) {
+  await page.evaluate(()=>{
+    const prepared = window.__loginomDockPreparationV1.receipts.get('prepare');
+    prepared.packageInventoryBefore = 0;
+    const pkg = prepared.packageNode;
+    pkg.HasRunningNodes = ()=>false;
+    const map = window.bg.app.Application.FInstance.FMainForm.FMapTree;
+    map.HasRunningNodes = ()=>false;
+    map.FServerConnection.Session.IsPackageModified = async ()=>false;
+    map.PackageNodes = {Count:1,Items:()=>pkg};
+    map.ClosePackage = async node=>{
+      if (node!==pkg) throw Error('Wrong package');
+      map.PackageNodes.Count = 0;
+      prepared.tab.remove();
+      return true;
+    };
+    const avatar = document.querySelector('[data-tid="MF;cntMain;tlbMainToolbar;btnAvatar"]');
+    avatar.onclick = ()=>{
+      document.body.insertAdjacentHTML('beforeend',`
+        <div data-tid="MF;AppMenuForm">
+          <div data-tid="MF;AppMenuForm;p.h;p.t">worker</div>
+          <button data-tid="MF;AppMenuForm;btnLogOut">Log out</button>
+        </div>`);
+      document.querySelector('[data-tid="MF;AppMenuForm;btnLogOut"]').onclick = ()=>{
+        avatar.remove();
+        document.body.insertAdjacentHTML('beforeend','<div data-tid="LoginForm;Login;edtUsername"><input></div>');
+      };
+    };
+  });
+  return (await bridge.close()).package_cleanup;
+}
+
+test('VAR-05 returns to the prepared graph even when started on the Variables page', browserTest, async t => {
+  const {page,client} = await openDraft(t);
+  await page.locator('#crumb2').click();
+  await page.locator('#variables').dblclick();
+  assert.equal((await client.callTool(request)).structuredContent?.status,'SUCCEEDED');
+  assert.equal(await page.locator('#graph').count(),1);
+});
+
+test('VAR-05 uses native package navigation when the package breadcrumb is hidden at 1280px', browserTest, async t => {
+  const {page,client,readRows} = await openDraft(t,{nested:true});
+  assert.equal(page.viewportSize().width,1280);
+  const breadcrumb = page.locator('#crumb2');
+  await breadcrumb.evaluate(element=>{ element.style.display = 'none'; });
+  assert.equal(await breadcrumb.isVisible(),false);
+  const reply = (await client.callTool(request)).structuredContent;
+  assert.equal(reply?.status,'SUCCEEDED',JSON.stringify(reply));
+  assert.deepEqual((await readRows()).at(-1),areaTag);
+  assert.equal(await page.locator('#graph').isVisible(),true);
+});
+
+test('VAR-05 waits for the package variable store before reading rows', browserTest, async t => {
+  const {page,client,readRows} = await openDraft(t,{path:'/packages/pkg.lgp'});
+  await page.evaluate(()=>{ window.packageVariableInitialLoadChecks = 2; });
+  const reply = (await client.callTool(request)).structuredContent;
+  assert.equal(reply?.status,'SUCCEEDED',JSON.stringify(reply));
+  assert.deepEqual((await readRows()).at(-1),areaTag);
+  assert.equal(await page.locator('#graph').isVisible(),true);
+});
+
+test('VAR-05/06/07 preserve saved package rows with ExtJS IDs and an Integer Variant neighbour', browserTest, async t => {
+  const {page,client,reset,readRows,readActions} = await openDraft(t,{path:'/packages/pkg.lgp'});
+  for (const rawVariant of [1,1n]) {
+    await reset();
+    await page.evaluate(raw=>{
+      window.packageRows.splice(0,window.packageRows.length,
+        {id:'record-1',Index:0,Name:'AreaTag',DisplayName:'AreaTag',DataType:5,DataValue:'pkg_old'},
+        {id:'record-2',Index:1,Name:'KeepNote',DisplayName:'KeepNote',DataType:5,DataValue:'keep'},
+        {id:'record-3',Index:2,Name:'KeepVariant',DisplayName:'KeepVariant',DataType:6,DataValue:raw},
+      );
+      window.bg.GetValueType = typeof raw==='number' ? undefined : ()=>-1;
+    },rawVariant);
+    const [target,...neighbours] = await readRows();
+    for (const [mode,name,args,expectedRows] of [
+      ['update','AreaTag',{value:'pkg_new'},[{...target,DataValue:'pkg_new'},...neighbours]],
+      ['delete','AreaTag',{},neighbours],
+      ['create','SubCheck',{type:'string'},[...neighbours,{...areaTag,Name:'SubCheck',DisplayName:'SubCheck'}]],
+    ]) {
+      const reply = (await client.callTool({name:'dock_package_variable_'+mode,arguments:{
+        operation_id:mode+'-saved-'+typeof rawVariant,document_id:'doc',name,...args,
+      }})).structuredContent;
+      assert.equal(reply?.status,'SUCCEEDED',JSON.stringify(reply));
+      assert.deepEqual(await readRows(),expectedRows);
+      assert.equal(await page.locator('#graph').isVisible(),true);
+    }
+    assert.equal((await readActions()).save,0);
+    assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
+  }
+});
+
+test('VAR-05 requires the native subtype to confirm the changed Variant', browserTest, async t => {
+  const {page,client,readActions} = await openDraft(t);
+  await page.evaluate(()=>{ delete window.bg.GetValueType; });
+  const reply = (await client.callTool({name:tool,arguments:{
+    ...request.arguments,type:'variant',value:{type:'integer',value:1},
+  }})).structuredContent;
+  assert.equal(reply?.status,'AMBIGUOUS',JSON.stringify(reply));
+  assert.match(reply.error.message,/stage=verify reason=inventory_changed/);
+  assert.deepEqual(await readActions(),{add:1,apply:1,save:0,filteredReads:0});
+});
+
+test('VAR-06 edits only the existing package row selected by case-insensitive Name', browserTest, async t => {
+  const {page,client,readRows,readActions} = await openDraft(t);
+  await page.evaluate(row=>{
+    Object.assign(window.packageRows[1],{DataType:6,DataValue:1});
+    window.packageRows.push({...row,DisplayName:'User label',Description:'Keep me'});
+  },areaTag);
+  const before = await readRows();
+  const reply = await client.callTool({name:'dock_package_variable_update',arguments:{
+    operation_id:'update-area-tag',document_id:'doc',name:'areatag',type:'integer',value:7,
+  }});
+  assert.equal(reply.structuredContent?.status,'SUCCEEDED',JSON.stringify(reply.content));
+  assert.deepEqual(reply.structuredContent.output,{document_id:'doc',name:'AreaTag',type:'integer',value:7});
+  assert.deepEqual(await readRows(),[...before.slice(0,-1),{...before.at(-1),DataType:4,DataValue:7}]);
+  assert.equal(await page.locator('#graph').count(),1);
+  assert.deepEqual(await readActions(),{add:0,apply:1,save:0,filteredReads:0});
+  assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
+});
+
+test('VAR-06 delivers the variable value through MCP and omits it from both journals', browserTest, async t => {
+  const {page,client,directory,readActions} = await openDraft(t);
+  await page.evaluate(row=>window.packageRows.push(row),areaTag);
+  const operation_id = 'update-private-value';
+  const scalar = 'secret-var-value-4893';
+  const value = {type:'string',value:scalar};
+  const updated = await client.callTool({name:'dock_package_variable_update',arguments:{
+    operation_id,document_id:'doc',name:'AreaTag',type:'variant',value,
+  }});
+  assert.equal(updated.structuredContent?.status,'SUCCEEDED',JSON.stringify(updated.content));
+  assert.deepEqual(updated.structuredContent.output.value,value);
+  const inspected = await client.callTool({name:'dock_operation_inspect',arguments:{operation_id}});
+  const inspection = JSON.parse(inspected.content[0].text);
+  assert.equal(inspection.output.state,'resolved');
+  assert.deepEqual(inspection.output.outcome.output.value,value);
+  assert.deepEqual(await readActions(),{add:0,apply:1,save:0,filteredReads:0});
+  assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
+
+  const diagnosticId = createHash('sha256').update('dock:session').digest('hex');
+  const execution = await readFile(join(directory,'execution-events.jsonl'),'utf8');
+  const diagnostics = await readFile(join(directory,'diagnostics',diagnosticId,'events.jsonl'),'utf8');
+  const entries = source=>source.trim().split('\n').map(line=>JSON.parse(line));
+  const journal = entries(execution).filter(entry=>entry.operation_id===operation_id);
+  assert.ok(journal.some(entry=>entry.phase==='studio_op_admitted'));
+  assert.ok(journal.some(entry=>entry.phase==='studio_op_completed'));
+  const results = entries(diagnostics).filter(entry=>entry.result?.operation_id===operation_id);
+  assert.ok(results.some(entry=>entry.tool_name==='dock_package_variable_update'));
+  const inspectionLog = results.find(entry=>entry.tool_name==='dock_operation_inspect');
+  assert.equal(inspectionLog?.result.output.outcome.status,'SUCCEEDED');
+  assert.deepEqual({
+    execution:execution.includes(scalar),diagnostics:diagnostics.includes(scalar),
+    inspection:JSON.stringify(inspectionLog).includes(scalar),
+  },{execution:false,diagnostics:false,inspection:false});
+});
+
+test('VAR-06 exposes optional type and value properties and refuses an update without either', browserTest, async t => {
+  const {client,readActions} = await openDraft(t);
+  const name = 'dock_package_variable_update';
+  const reply = await client.callTool({name,arguments:{operation_id:'empty-update',document_id:'doc',name:'AreaTag'}});
+  assert.equal(reply.isError,true);
+  assert.match(reply.content[0].text,/Specify a package variable type and\/or value/);
+  assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
+
+  const {tools} = await client.listTools();
+  const {inputSchema} = tools.find(tool=>tool.name===name);
+  assert.ok(inputSchema.properties.type);
+  assert.ok(inputSchema.properties.value);
+  assert.deepEqual(inputSchema.required,['operation_id','document_id','name']);
+  assert.equal(Object.hasOwn(inputSchema,'anyOf'),false);
+});
+
+test('VAR-07 confirms deletion of one case-insensitive package Name and returns from Variables to its graph', browserTest, async t => {
+  const {page,client,readRows,readActions} = await openDraft(t);
+  await page.evaluate(()=>Object.assign(window.packageRows[1],{DataType:6,DataValue:1}));
+  const neighbours = await readRows();
+  await page.evaluate(row=>{
+    window.packageRows.splice(1,0,row);
+    window.moduleUserVariables = {AreaTag:'local'};
+  },areaTag);
+  await page.locator('#crumb2').click();
+  await page.locator('#variables').dblclick();
+  const reply = await client.callTool({name:'dock_package_variable_delete',arguments:{
+    operation_id:'delete-area-tag',document_id:'doc',name:'AREATAG',
+  }});
+  assert.equal(reply.structuredContent?.status,'SUCCEEDED',JSON.stringify(reply.content));
+  assert.deepEqual(reply.structuredContent.output,{document_id:'doc',name:'AreaTag'});
+  assert.deepEqual(await readRows(),neighbours);
+  assert.deepEqual(await page.evaluate(()=>window.moduleUserVariables),{AreaTag:'local'});
+  assert.equal(await page.locator('#graph').count(),1);
+  assert.equal(await page.evaluate(()=>window.packageVariableDeletes),1);
+  assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
+  assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
+});
+
+test('VAR-06 re-reads all six types, a value-only NULL and a compatible type-only change', browserTest, async t => {
+  const {page,client,readRows,readActions} = await openDraft(t);
+  await page.evaluate(row=>window.packageRows.push(row),areaTag);
+  const cases = [
+    [{type:'boolean',value:true},'boolean',true,1,true],
+    [{type:'datetime',value:'2026-03-04T05:06:07.008'},'datetime','2026-03-04T05:06:07.008',2],
+    [{type:'float',value:1.75},'float',1.75,3,1.75],
+    [{type:'integer',value:7},'integer',7,4,7],
+    [{type:'float'},'float',7,3,7],
+    [{type:'string',value:''},'string','',5,''],
+    [{type:'variant',value:{type:'float',value:1.0}},'variant',{type:'integer',value:1},6,1],
+    [{value:null},'variant',null,6,null],
+  ];
+  await page.locator('#crumb2').click();
+  await page.locator('#variables').dblclick();
+  for (const [i,[args,type,value,kind,raw]] of cases.entries()) {
+    const reply = (await client.callTool({name:'dock_package_variable_update',arguments:{
+      operation_id:'typed-update-'+i,document_id:'doc',name:'areatag',...args,
+    }})).structuredContent;
+    assert.equal(reply?.status,'SUCCEEDED',JSON.stringify(reply));
+    assert.deepEqual(reply.output,{document_id:'doc',name:'AreaTag',type,value});
+    const row = (await readRows()).at(-1);
+    assert.equal(row.DataType,kind);
+    if (type==='datetime') assert.equal(row.DataValue.getTime(),new Date(value).getTime());
+    else assert.equal(row.DataValue,raw);
+    if (kind===6 && raw===1) assert.equal(await page.evaluate(()=>typeof window.packageRows.at(-1).DataValue),'number');
+    assert.equal(await page.locator('#graph').count(),1);
+  }
+  assert.deepEqual(await readActions(),{add:0,apply:cases.length,save:0,filteredReads:0});
+  assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
+});
+
+for (const value of [1,7]) {
+  test('VAR-06 preserves a type-only Variant update from an integral Float '+value, browserTest, async t => {
+    const {page,client,bridge,readRows,readActions} = await openDraft(t);
+    await page.evaluate(row=>{
+      window.packageRows.push(row);
+      window.moduleUserVariables = {AreaTag:'local'};
+    },{...areaTag,DataType:3,DataValue:value});
+    const before = await readRows();
+    const reply = (await client.callTool({name:'dock_package_variable_update',arguments:{
+      operation_id:'type-only-variant',document_id:'doc',name:'areatag',type:'variant',
+    }})).structuredContent;
+    assert.equal(reply?.status,'SUCCEEDED',JSON.stringify(reply));
+    assert.deepEqual(reply.output,{document_id:'doc',name:'AreaTag',type:'variant',value:{type:'integer',value}});
+    assert.deepEqual(await readRows(),[...before.slice(0,-1),{...before.at(-1),DataType:6}]);
+    assert.deepEqual(await page.evaluate(()=>window.moduleUserVariables),{AreaTag:'local'});
+    assert.equal(await page.locator('#graph').count(),1);
+    assert.equal(bridge.hasUnsettledWork(),false);
+    assert.deepEqual(await readActions(),{add:0,apply:1,save:0,filteredReads:0});
+    assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
+  });
+}
+
+for (const [label,value] of [
+  ['outside Int64',2**63],['unclassified fraction',1.25],['non-finite',Infinity],
+]) {
+  test('VAR-06 refuses a type-only Variant update before the editor for a Float '+label, browserTest, async t => {
+    const {page,client,bridge,readRows,readActions} = await openDraft(t);
+    await page.evaluate(({row,unclassified})=>{
+      window.packageRows.push(row);
+      if (unclassified) {
+        const getValueType = window.bg.GetValueType;
+        window.bg.GetValueType = raw=>raw===row.DataValue ? undefined : getValueType(raw);
+      }
+    },{row:{...areaTag,DataType:3,DataValue:value},unclassified:label==='unclassified fraction'});
+    const before = await readRows();
+    const reply = (await client.callTool({name:'dock_package_variable_update',arguments:{
+      operation_id:'incompatible-type-only-variant',document_id:'doc',name:'areatag',type:'variant',
+    }})).structuredContent;
+    assert.equal(reply?.status,'NOT_APPLIED',JSON.stringify(reply));
+    assert.equal(reply.effect_possible,false);
+    assert.equal(reply.cleanup_complete,true);
+    assert.deepEqual(await readRows(),before);
+    assert.equal(await page.locator('#graph').count(),1);
+    assert.equal(bridge.hasUnsettledWork(),false);
+    assert.equal(await page.evaluate(()=>window.packageVariableEdits??0),0);
+    assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
+    assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
+  });
+}
+
+test('VAR-06 and VAR-07 resolve a missing package Name and let the CLI close the draft', browserTest, async t => {
+  const {page,client,bridge,readRows,readActions} = await openDraft(t,{closeOnShutdown:true});
+  const before = await readRows();
+  await page.locator('#crumb2').click();
+  await page.locator('#variables').dblclick();
+  for (const [mode,extra] of [['delete',{}],['update',{value:'new'}]]) {
+    const arguments_ = {operation_id:'missing-'+mode,document_id:'doc',name:'AreaTag',...extra};
+    const reply = (await client.callTool({name:'dock_package_variable_'+mode,arguments:arguments_})).structuredContent;
+    assert.equal(reply?.status,'NOT_APPLIED',JSON.stringify(reply));
+    assert.equal(reply.effect_possible,false);
+    assert.equal(reply.cleanup_complete,true,JSON.stringify(reply));
+    assert.equal(reply.error.code,'PACKAGE_VARIABLE_NOT_FOUND');
+    assert.equal(bridge.hasUnsettledWork(),false);
+    const inspection = await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:arguments_.operation_id}});
+    assert.equal(JSON.parse(inspection.content[0].text).output.state,'resolved');
+    assert.equal(await page.locator('#graph').count(),1);
+  }
+  const cleanup = await shutdownDraft(page,bridge);
+  assert.equal(cleanup.status,'SUCCEEDED',JSON.stringify(cleanup));
+  assert.equal(cleanup.package_closed,true);
+  assert.equal(cleanup.logged_out,true);
+  assert.deepEqual(await readRows(),before);
+  assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
+  assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
+  assert.equal(await page.evaluate(()=>window.packageVariableDeletePrompts??0),0);
+});
+
+for (const mode of ['update','delete']) {
+  test(`VAR-06/07 recovers a confirmed ${mode} from the original grid without replaying it`, browserTest, async t => {
+    const {page,client,bridge,readRows,readActions} = await openDraft(t);
+    const original = await readRows();
+    await page.evaluate(row=>{
+      window.packageRows.push(row);
+      window.changeOtherRow = true;
+    },areaTag);
+    const operation_id = 'recover-'+mode;
+    const mutation = {name:'dock_package_variable_'+mode,arguments:{operation_id,document_id:'doc',name:'areatag',
+      ...(mode==='update' ? {type:'variant',value:{type:'float',value:1.0}} : {})}};
+    assert.equal((await client.callTool(mutation)).structuredContent?.status,'AMBIGUOUS');
+    const read = reply=>JSON.parse(reply.content[0].text);
+    const inspected = read(await client.callTool({name:'dock_operation_inspect',arguments:{operation_id}}));
+    assert.equal(inspected.output.state,'pending');
+    assert.deepEqual(inspected.output.recovery_options,['accept_observed_state']);
+    await page.evaluate(()=>{window.packageRows[0].DataValue = 7;});
+    const observation = read(await client.callTool({name:'dock_workspace_observe',arguments:{}}));
+    const recovered = read(await client.callTool({name:'dock_operation_recover',arguments:{
+      operation_id,recovery_operation_id:'verified-'+mode,observation_id:observation.output.observation_id,
+      strategy:'accept_observed_state',
+    }}));
+    assert.equal(recovered.status,'SUCCEEDED',JSON.stringify(recovered));
+    assert.equal(await page.locator('#graph').count(),1);
+    assert.equal(bridge.hasUnsettledWork(),false);
+    assert.equal((await client.callTool(mutation)).structuredContent?.status,'SUCCEEDED');
+    assert.deepEqual(await readRows(),mode==='update' ? [...original,{...areaTag,DataType:6,DataValue:1}] : original);
+    assert.deepEqual(await readActions(),{add:0,apply:mode==='update'?1:0,save:0,filteredReads:0});
+    assert.equal(await page.evaluate(()=>window.packageVariableEdits??0),mode==='update'?1:0);
+    assert.equal(await page.evaluate(()=>window.packageVariableDeletePrompts??0),mode==='delete'?1:0);
+    assert.equal(await page.evaluate(()=>window.packageVariableDeletes??0),mode==='delete'?1:0);
+    assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
+  });
+}
 
 for (const replacement of ['early-editor','editor','record']) {
   test('VAR-05 preserves ManualDraft after '+replacement+' replacement', browserTest, async t => {
@@ -531,7 +1024,7 @@ for (const [label,kind,original,replacement,status] of [
 
 test('VAR-05 refuses an unknown field or value before Add', browserTest, async t => {
   const {page,client,bridge,reset,readActions} = await openDraft(t);
-  for (const condition of ['unknown-field','unknown-value','unsafe-integer','numeric-variant']) {
+  for (const condition of ['unknown-field','unknown-value','unsafe-integer','unsafe-variant-integer']) {
     await reset();
     await page.evaluate(condition=>{
       const row = window.packageRows[0];
@@ -544,16 +1037,34 @@ test('VAR-05 refuses an unknown field or value before Add', browserTest, async t
       }
       if (condition==='unknown-value') row.DataValue = {decimal:'7'};
       if (condition==='unsafe-integer') row.DataValue = Number.MAX_SAFE_INTEGER+1;
-      if (condition==='numeric-variant') row.DataType = 6;
+      if (condition==='unsafe-variant-integer') Object.assign(row,{DataType:6,DataValue:Number.MAX_SAFE_INTEGER+1});
     },condition);
     const reply = (await client.callTool({...request,arguments:{...request.arguments,operation_id:condition}})).structuredContent;
     assert.equal(reply?.status,'NOT_APPLIED',condition);
     assert.equal(reply.error.code,'PACKAGE_VARIABLE_UNAVAILABLE',condition);
+    assert.match(reply.error.message,condition==='unknown-field'
+      ? /stage=rows reason=unexpected_field/ : /stage=rows reason=value_representation_unavailable/,condition);
     assert.equal(reply.effect_possible,false,condition);
     assert.equal(bridge.hasUnsettledWork(),false,condition);
     assert.equal(await page.evaluate(()=>window.unknownReads),0,condition);
     assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0},condition);
   }
+});
+
+test('VAR-05 reports the failed stage without including native error text', browserTest, async t => {
+  const {page,client,readActions} = await openDraft(t);
+  const privateValue = 'fixture package variable value';
+  await page.evaluate(value=>{
+    Object.defineProperty(window,'packageVariableVisibleCount',{get() { throw Error(value); }});
+  },privateValue);
+  const reply = (await client.callTool(request)).structuredContent;
+  assert.equal(reply?.error.code,'PACKAGE_VARIABLE_UNAVAILABLE');
+  assert.match(reply.error.message,/stage=rows reason=native_error/);
+  assert.equal(reply.error.message.includes(privateValue),false);
+  assert.equal(reply.effect_possible,false);
+  assert.equal(reply.cleanup_complete,true);
+  assert.equal(await page.locator('#graph').isVisible(),true);
+  assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
 });
 
 test('VAR-05 leaves an unknown value after Apply pending', browserTest, async t => {
@@ -620,7 +1131,7 @@ test('VAR-05 handles new requests on the open package variables page', browserTe
   assert.deepEqual(after, [...before,areaTag]);
   assert.equal(exposed,true);
   assert.equal(reply.structuredContent?.status,'SUCCEEDED');
-  assert.deepEqual(await page.locator('#grid > div').allTextContents(),['Keep','Another','AreaTag']);
+  assert.equal(await page.locator('#graph').count(),1);
   assert.equal((await client.callTool(request)).structuredContent.status,'SUCCEEDED');
   assert.deepEqual(await readRows(),after);
 
@@ -775,7 +1286,7 @@ for (const [label,type,input,observed,status] of [
   ['rounded adjacent Int64 number','integer','9007199254740993',9007199254740992,'AMBIGUOUS'],
   ['exact adjacent Int64 bigint','integer','9007199254740993',9007199254740993n,'SUCCEEDED'],
   ['exact large Variant Integer bigint','variant',{type:'integer',value:'1000000000000000100'},1000000000000000100n,'SUCCEEDED'],
-  ['integral Variant number with no subtype','variant',{type:'integer',value:7},7,'AMBIGUOUS'],
+  ['native Variant Int64 number','variant',{type:'integer',value:7},7,'SUCCEEDED'],
   ['Variant Integer stored as a string','variant',{type:'integer',value:7},'7','AMBIGUOUS'],
   ['Float positive zero','float',0,0,'SUCCEEDED'],
   ['Float negative zero','float',0,-0,'AMBIGUOUS'],
@@ -1116,6 +1627,7 @@ test('VAR-05 checks input, native write access and saved package path before Add
   const {page,client,readRows,readActions} = await openDraft(t,{path:saved});
   const before = await readRows();
   for (const [i,args] of [
+    {name:'Область'},
     {type:'unknown'}, {type:'integer',value:7.5}, {type:'integer',value:'9223372036854775808'},
     {type:'boolean',value:'false'}, {type:'datetime',value:'2026-02-31T12:00:00'},
     {type:'variant',value:{type:'string',value:false}},

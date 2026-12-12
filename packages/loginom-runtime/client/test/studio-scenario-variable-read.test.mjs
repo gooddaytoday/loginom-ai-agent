@@ -230,11 +230,55 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
  });
 
  const shortRuntime=makeRuntime(()=>Date.now()-op.action.timeout_ms+3000);
+ await t.test('reads replaced rows in the shared store even when its load counter stays fixed',async()=>{
+  await page.evaluate(fixture,{ref,replaceRowsWithoutLoad:true});
+  for(const [port,source,value] of [[0,4,'local'],[4,4,'local'],[3,3,'pkg'],[0,4,'local']]){
+   const outcome=await run(port,['Shared'],shortRuntime);
+   assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
+   assert.deepEqual(outcome.output.variables.map(v=>[v.source_port,v.cell.value]),[[source,value]]);
+  }
+  const {previews,saves,openPreviews}=await readAudit();
+  assert.deepEqual(previews,[4,4,3,4]);
+  assert.equal(openPreviews,0);
+  assert.equal(saves,0);
+ });
+
+ await t.test('does not read rows from a previous preview with a queued load',async()=>{
+  await page.evaluate(fixture,{ref,replaceRowsWithoutLoad:true,previousPreviewPending:true});
+  const outcome=await run(4,['Shared'],shortRuntime);
+  assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
+  assert.equal(outcome.output.variables[0].cell.value,'local');
+ });
+
  await t.test('reads a VariablesForm whose model is an equivalent native proxy',async()=>{
   await page.evaluate(fixture,{ref,proxyModel:true});
   const outcome=await run(3,['Shared'],shortRuntime);
   assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
   assert.equal(outcome.output.variables[0].cell.value,'pkg');
+ });
+
+ await t.test('refuses before opening a preview without a boolean server package state',async()=>{
+  for(const [dirtyFailure,reason] of [['reject','package_modified_rejected'],['non_boolean','package_modified_type']]){
+   await page.evaluate(fixture,{ref,dirtyFailure});
+   const outcome=await run(4,['Shared']);
+   assert.equal(outcome.status,'NOT_APPLIED',JSON.stringify(outcome));
+   assert.match(outcome.error.message,new RegExp('stage=package, reason='+reason));
+   assert.deepEqual(outcome.output,{});
+   assert.equal(outcome.cleanup_complete,true);
+   assert.deepEqual((await readAudit()).previews,[]);
+   assert.doesNotMatch(JSON.stringify({journal,receipts}),/FIXTURE_RPC_DETAIL/);
+  }
+ });
+
+ await t.test('refuses before reading rows if activation changes the server package state',async()=>{
+  await page.evaluate(fixture,{ref,second:true,unselectable:true,dirtyAfterActivation:true});
+  const outcome=await run(0,['Shared'],makeRuntime());
+  assert.equal(outcome.status,'AMBIGUOUS',JSON.stringify(outcome));
+  assert.match(outcome.error.message,/stage=package, reason=package_changed/);
+  assert.deepEqual(outcome.output,{});
+  assert.deepEqual(await readAudit(),{
+   activations:1,saves:0,previews:[],openPreviews:0,valueReads:[],readOnly:true,dirty:true,
+  });
  });
 
  await t.test('closes the preview after a read times out waiting for the current port',async()=>{
@@ -272,7 +316,8 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
 });
 
 function fixture({ref,second=false,oversized=false,stalePreview=false,shadowed=false,overlay=false,wrongCell=false,readOnly=true,
- brokenValue=false,unselectable=false,hiddenForm=false,stagedPreview=false,wrongPreviewPort=false,proxyModel=false}){
+ brokenValue=false,unselectable=false,hiddenForm=false,stagedPreview=false,wrongPreviewPort=false,proxyModel=false,
+ replaceRowsWithoutLoad=false,previousPreviewPending=false,dirtyAfterActivation=false,dirtyFailure}){
  document.body.replaceChildren();
  const make=(tid,parent=document.body,tag='div')=>{
   const el=document.createElement(tag);el.dataset.tid=tid;el.id=tid;parent.append(el);return el;
@@ -291,7 +336,7 @@ function fixture({ref,second=false,oversized=false,stalePreview=false,shadowed=f
  };
  const body=rect(100,80,180,40);
  const node={FGuid:'variables',FIconCls:'bg-vendor-icon-modelvariables',FRunning:false,FCell:{},data:{}};
- const audit=globalThis.audit={activations:0,saves:0,previews:[],openPreviews:0,valueReads:[],readOnly,dirty:true};
+ const audit=globalThis.audit={activations:0,saves:0,previews:[],openPreviews:0,valueReads:[],readOnly,dirty:!dirtyAfterActivation};
  for(const key of ['btnSave','btnSaveAs'])make(key,document.body,'button').onclick=()=>audit.saves++;
  class Int64{toString(){return '42';}}
  const records=[
@@ -321,7 +366,10 @@ function fixture({ref,second=false,oversized=false,stalePreview=false,shadowed=f
  class ModelUnitItemTreeNode{}
  const pack={Package:{},get ReadOnly(){return audit.readOnly;},HasRunningNodes:()=>false};
  const workflow=new WorkFlowTreeNode();workflow.ParentNode=new ModelUnitItemTreeNode();
- const session={$S:{},IsPackageModified:async()=>audit.dirty},conn={Connected:true,Session:session,UserName:'test-user'};
+ const session={$S:{},async IsPackageModified(packageData){
+  if(this!==session||packageData!==pack.Package||dirtyFailure==='reject')throw Error('FIXTURE_RPC_DETAIL');
+  return dirtyFailure==='non_boolean'?'false':audit.dirty;
+ }},conn={Connected:true,Session:session,UserName:'test-user'};
  const model=Object.assign(new ModelForm(),{FDiagram:{FNodes:{FCollection:[node]},FmxGraph:{
   container:graph,getSelectionCells:()=>selection,view:{getState:cell=>({shape:{node:cells.get(cell)}})},
   getCellAt:(x,y)=>{
@@ -346,9 +394,10 @@ function fixture({ref,second=false,oversized=false,stalePreview=false,shadowed=f
    return value===null?undefined:value;
   },
  }}));
+ let previousLoading=previousPreviewPending;
  const makeStore=items=>({items,complete:true,loadCount:1,getData(){return {items:this.items};},
-  getCount(){return this.items.length;},getTotalCount(){return this.items.length;},isLoading:()=>false});
- let store=stalePreview?makeStore(rows(1)):null;
+  getCount(){return this.items.length;},getTotalCount(){return this.items.length;},isLoading:()=>false,hasPendingLoad:()=>previousLoading});
+ let store=stalePreview||replaceRowsWithoutLoad?makeStore(rows(stalePreview?1:3)):null;
  if(store)model.FPreviewManager.FPreviewForm={FFormCache:new Map([['variables',Object.assign(new VariablesForm(),{FVariablesStore:store})]])};
  const setMenu=(key,action,owner)=>{
   menu=make('mn');menu.style='position:absolute;left:340px;top:80px';
@@ -356,7 +405,11 @@ function fixture({ref,second=false,oversized=false,stalePreview=false,shadowed=f
   const cmd=make('mn;'+key,menu,'button');cmd.textContent=key;
   cmd.onclick=()=>{menu.remove();action();};
  };
- const activate=()=>{audit.activations++;for(const port of ports)port.FStatus=1;};
+ const activate=()=>{
+  audit.activations++;
+  for(const port of ports)port.FStatus=1;
+  if(dirtyAfterActivation)audit.dirty=true;
+ };
  if(unselectable){
   node.data.$S=session.$S;
   node.data.ActivateCancellable=async function(mode,cancellation,asyncMode){
@@ -375,6 +428,7 @@ function fixture({ref,second=false,oversized=false,stalePreview=false,shadowed=f
  body.onclick=()=>{if(!unselectable)selection=[node.FCell];};
  for(const [index,port] of ports.entries())cells.get(port.FCell).oncontextmenu=e=>{
   e.preventDefault();model.FCurrentPortMenu=port;model.FPortContextMenu={};
+  if(previousLoading)setTimeout(()=>{store.items=rows(3);previousLoading=false;},160);
   setMenu('mniShowDataPreview',()=>{
    audit.previews.push(index);audit.openPreviews++;
    const root=ref.prefix+';ModelForm;PreviewWindow';preview=make(root);
@@ -387,11 +441,11 @@ function fixture({ref,second=false,oversized=false,stalePreview=false,shadowed=f
     formEl.style.visibility='hidden';
     setTimeout(()=>{formEl.style.visibility='visible';},240);
    }
-   if(store)setTimeout(()=>{store.items=rows(index);store.loadCount++;},160);
+   if(store)setTimeout(()=>{store.items=rows(index);if(!replaceRowsWithoutLoad)store.loadCount++;},previousPreviewPending?320:160);
    else store=makeStore(rows(index));
    const form=Object.assign(new VariablesForm(),{FView:{el:{dom:formEl}},FModelNode:formModel,FVariablesStore:store});
    const gridCmp={el:{dom:grid},getStore:()=>store};
-   model.FPreviewManager={FPreviewWindow:{FView:{el:{dom:preview}},},
+   model.FPreviewManager={FPreviewWindow:{FView:{el:{dom:preview}},},FShowDataLastCall:{Node:node,Port:port},
     FPreviewForm:{FCurrentPreviewNode:node,FCurrentPreviewPort:wrongPreviewPort?ports[4]:port,FFormCache:{variables:form}}};
    const pf=model.FPreviewManager.FPreviewForm;
    if(stagedPreview){
