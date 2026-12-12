@@ -190,15 +190,23 @@ async function inStudio({task,name}) {
   // Studio can retain FDraggedNode after a completed drop.
   const busy=()=>graph.isMouseDown || graph.model.updateLevel>0 || graph.cellEditor?.editingCell
     || model.FSynchronizeCount>0 || model.FCreateDraggedNodeStarted || model.FDraggingOverGraph;
+  const InheritanceLink=mx.link?.InheritanceLink;
+  const nativeType=value=>value && Object.getPrototypeOf(value)?.constructor?.name;
+  // Studio draws ancestry with ports that have no parent node GUID.
+  const isInheritanceLink=link=>typeof InheritanceLink==='function' ? link instanceof InheritanceLink
+    : nativeType(link)==='InheritanceLink' && nativeType(link.FSourcePort)==='InheritancePort'
+      && nativeType(link.FTargetPort)==='InheritancePort';
   const inventory=()=>{
     const nodes=diagram.FNodes?.FCollection, links=diagram.FLinks?.FCollection;
     if (!Array.isArray(nodes) || !Array.isArray(links) || nodes.length>200 || links.length>400
-      || nodes.some(n=>typeof n.FGuid!=='string') || new Set(nodes.map(n=>n.FGuid)).size!==nodes.length
-      || links.some(l=>typeof l.FGuid!=='string') || new Set(links.map(l=>l.FGuid)).size!==links.length)
+      || nodes.some(n=>typeof n.FGuid!=='string') || new Set(nodes.map(n=>n.FGuid)).size!==nodes.length)
       throw Error('DERIVED_GRAPH_UNAVAILABLE');
-    const linkState=links.map(({FGuid,FSourcePort:from,FTargetPort:to})=>
-      [FGuid,from?.parent?.FGuid,from?.FGuid,to?.parent?.FGuid,to?.FGuid]);
-    if (linkState.some(link=>link.some(id=>typeof id!=='string' || !id))) throw Error('DERIVED_GRAPH_UNAVAILABLE');
+    const linkState=links.filter(link=>!isInheritanceLink(link)).map(link=>{
+      const from=link?.FSourcePort, to=link?.FTargetPort;
+      return [link?.FGuid,from?.parent?.FGuid,from?.FGuid,to?.parent?.FGuid,to?.FGuid];
+    });
+    if (linkState.some(link=>link.some(id=>typeof id!=='string' || !id))
+      || new Set(linkState.map(([id])=>id)).size!==linkState.length) throw Error('DERIVED_GRAPH_UNAVAILABLE');
     return {nodes,links:linkState.sort((a,b)=>a[0].localeCompare(b[0]))};
   };
   const normalized=value=>String(value??'').replace(/^\{|\}$/g,'').toLowerCase();
@@ -543,7 +551,7 @@ async function inStudio({task,name}) {
     const originalLinks=new Set(entry.links.map(([id])=>id));
     const preserved=links.filter(([id])=>originalLinks.has(id));
     const nodeId=instance.FGuid;
-    // Studio may autolink the dropped node. Existing endpoints must still match.
+    // Studio may autolink the dropped node. Existing user links must still match.
     if (JSON.stringify(preserved)!==JSON.stringify(entry.links) || links.some(([id,from,,to])=>!originalLinks.has(id)
       && !(from===nodeId && entry.ids.includes(to) || to===nodeId && entry.ids.includes(from)))) return 'links_changed';
     return {applied:true,node_id:nodeId,vendor_id:change.vendor_id,mode:change.mode};

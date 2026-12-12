@@ -34,7 +34,7 @@ function fixture({
   sourceClass,numberOfNodes=1,studioError=false,linked=false,ignoreRestore=false,badUpdate=false,badReset=false,
   baseDeletedNode=false,loseLocalNode=false,localLinkDeleted=false,restoreLocalLink=false,cliDraft=false,
   scale=1,translate={x:0,y:0},stickyDrag=false,dropWindows=[],clampRestore=false,stalePalette=false,
-  wrapDroppedNode=false,droppedNodeClass,dropLinkChange,wrongVendor=false,
+  wrapDroppedNode=false,droppedNodeClass,dropLinkChange,wrongVendor=false,inheritanceLinks=false,exportInheritanceLink=true,
   viewport=[1060,740],canvasBounds=[260,30,800,700],canvasScroll=[13,27],nodeBounds={},
 }={}) {
   const gestures=[], dom=new Map(), components=new Map(), keyState=new Set();
@@ -118,6 +118,16 @@ function fixture({
   let selection=[];
   const nodes=[original,...Array.from({length:numberOfNodes-1},(_,i)=>new GraphNode('other-'+i))];
   const graphLink=(id,from,to)=>({FGuid:id,FSourcePort:{parent:from,FGuid:'out'},FTargetPort:{parent:to,FGuid:'in'}});
+  class InheritancePort {
+    constructor(id) { this.FGuid=id; this.parent={}; }
+  }
+  class InheritanceLink {
+    constructor(id) {
+      this.FGuid=id;
+      this.FSourcePort=new InheritancePort('inheritance-source');
+      this.FTargetPort=new InheritancePort('inheritance-target');
+    }
+  }
   const graphLinks=dropLinkChange && nodes.length>1 ? [graphLink('existing',original,nodes[1])] : [];
   const diagram={FmxGraph:graph,FNodes:{FCollection:nodes},FLinks:{FCollection:graphLinks},FAnnotation:{FCollection:[]},
     SelectItems:chosen=>{gestures.push('select');selection=chosen.map(n=>n.FCell);}};
@@ -245,7 +255,8 @@ function fixture({
       })??null,
     },
     location:{origin,pathname:'/app/'},getComputedStyle:()=>({visibility:'visible'}),innerWidth:viewport[0],innerHeight:viewport[1],
-    mx:{node:classes},Ext:{getCmp:id=>components.get(id)},SetOf:{in:(bit,mask)=>Boolean((1<<bit)&mask)},
+    mx:{node:classes,link:exportInheritanceLink?{InheritanceLink}:{}},
+    Ext:{getCmp:id=>components.get(id)},SetOf:{in:(bit,mask)=>Boolean((1<<bit)&mask)},
     safeCast:async value=>value,
     bg:{app:{Version:'7.4.2',ModelForm,Application:{FInstance:{FMainForm:{FMapTree:map,
       Items:{Workspace:{getActiveTab:()=>({Controller:controller})}}}}}},
@@ -278,11 +289,14 @@ function fixture({
       gestures.push('drag:'+mode);
       const Type=classes[droppedNodeClass]??{derived:GenericInheritedNode,execute:ExecuteNode,loop:LoopNode}[mode];
       const Instance=wrapDroppedNode?class extends Type {}:Type;
-      const added=new Instance('new-node',{Vendor:wrongVendor?{}:derivedVendor});
+      const id=nodes.some(n=>n.FGuid==='new-node')?'new-node-'+nodes.length:'new-node';
+      const added=new Instance(id,{Vendor:wrongVendor?{}:derivedVendor});
       nodes.push(added);
+      if (inheritanceLinks) graphLinks.push(new InheritanceLink('inheritance-'+id));
       if (stickyDrag) model.FDraggedNode=added;
       if (dropLinkChange==='autolink') graphLinks.push(graphLink('native-autolink',original,added));
       if (dropLinkChange==='retarget') graphLinks[0].FTargetPort={parent:added,FGuid:'in'};
+      if (dropLinkChange==='malformed') graphLinks[0].FSourcePort.parent={};
       for (const id of dropWindows) {
         const dialog=el(id);
         dialog.checkVisibility=options=>!(id==='css-hidden' && options.checkVisibilityCSS);
@@ -485,6 +499,16 @@ for (const [dropLinkChange,status] of [['autolink','SUCCEEDED'],['retarget','AMB
   });
 }
 
+test('instantiate refuses a broken user link even alongside a Studio inheritance link',async()=>{
+  const f=fixture({numberOfNodes:2,dropLinkChange:'malformed',inheritanceLinks:true,exportInheritanceLink:false});
+  const result=await f.runtime.runStudioOp(op,request({kind:'instantiate',mode:'derived',vendor_id:'vendor'}));
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.error.code,'DERIVED_GRAPH_UNAVAILABLE');
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(f.runtime.hasUnsettledWork(),true);
+  assert.deepEqual(f.saves,{save:0,saveAs:0});
+});
+
 for (const droppedNodeClass of ['LoopNode','GenericInheritedNode']) {
   test('execute does not accept '+droppedNodeClass+' as the dropped node',async()=>{
     const f=fixture({droppedNodeClass});
@@ -547,6 +571,27 @@ test('SCN-36 protects the uniquely identified native IsDerived socket',async()=>
 
 const update={kind:'update',node_id:'base',locally_deleted_node_ids:['sort']};
 const reset={kind:'reset',node_id:'base',removed_nodes:[{node_id:'sort',previous_global_node_id:'deleted-global'}]};
+
+test('instantiate, update and reset work on the same canvas with Studio inheritance links',async t=>{
+  const f=fixture({linked:true,inheritanceLinks:true,cliDraft:true});
+  const {bridge,call}=await connectMcp(t,f,{cliDraft:true});
+  for (const mode of ['derived','execute','loop']) {
+    const result=await call(op.tool.name,request({kind:'instantiate',mode,vendor_id:'vendor'},'drop-'+mode));
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.mode,mode);
+    assert.equal(result.output.package_saved,false);
+  }
+  const updated=await call(op.tool.name,request(update,'update'));
+  assert.equal(updated.status,'SUCCEEDED',JSON.stringify(updated));
+  assert.equal(f.scenario.Nodes.Count,2);
+  const restored=await call(op.tool.name,request(reset,'reset'));
+  assert.equal(restored.status,'SUCCEEDED',JSON.stringify(restored));
+  assert.deepEqual(restored.output.restored_nodes,[{node_id:'sort',global_node_id:'new-global'}]);
+  assert.equal(bridge.hasUnsettledWork(),false);
+  await closeManagedResources({bridge},[]);
+  assert.deepEqual(f.shutdown,['close','discard','avatar','logout']);
+  assert.deepEqual(f.saves,{save:0,saveAs:0});
+});
 
 test('SCN-36 and SCN-39 preserve the deletion on Update and restore its FGuid with a new GlobalNodeID on Reset',async()=>{
   const f=fixture({linked:true});
@@ -695,9 +740,10 @@ test('the MCP route inspects, observes and recovers after view restoration fails
 
 for (const mode of ['execute','derived']) {
   test('MCP recovery verifies an already dropped '+mode+' instance after a proof timeout',async t=>{
-    const f=fixture({stickyDrag:true,wrapDroppedNode:true,dropWindows:['blocking-dialog']});
+    const f=fixture({stickyDrag:true,wrapDroppedNode:true,dropWindows:['blocking-dialog'],inheritanceLinks:true,
+      exportInheritanceLink:mode==='derived',cliDraft:true});
     f.expireWaitAfter('proof');
-    const {bridge,call}=await connectMcp(t,f);
+    const {bridge,call}=await connectMcp(t,f,{cliDraft:true});
     const pending=await call(op.tool.name,request({kind:'instantiate',mode,vendor_id:'vendor'}));
     assert.equal(pending.status,'AMBIGUOUS',JSON.stringify(pending));
     assert.equal(pending.error.code,'DERIVED_READBACK_TIMEOUT');
@@ -718,6 +764,8 @@ for (const mode of ['execute','derived']) {
     assert.equal(proof.output.package_saved,false);
     assert.equal(bridge.hasUnsettledWork(),false);
     assert.deepEqual(f.gestures,['drag:'+mode]);
+    await closeManagedResources({bridge},[]);
+    assert.deepEqual(f.shutdown,['close','discard','avatar','logout']);
     assert.deepEqual(f.saves,{save:0,saveAs:0});
   });
 }
