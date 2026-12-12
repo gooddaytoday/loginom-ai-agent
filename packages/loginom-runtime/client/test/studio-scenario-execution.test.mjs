@@ -708,9 +708,10 @@ test('SCN-42 redacts unquoted paths with spaces and parentheses before paging er
     ['Cannot read ',['','','fileserver','Project Files'],'\\','secret.csv','; read failed'],
     ['could not open ',['','home','Anna Maria'],'/','secret.csv','\nStack:'],
     ['Cannot open ',['','home','example','Project Files'],'/','private.csv',', check permissions'],
+    ['Failed to open ',['C:','Program Files (x86)','Loginom'],'\\','report.v1 (draft).csv','','report.v1 (final).csv'],
   ];
-  const lines=renamed=>messages.map(([before,directory,separator,file,after])=>
-    before+directory.join(separator)+separator+(renamed?'renamed-'+file:file)+after);
+  const lines=renamed=>messages.map(([before,directory,separator,file,after,renamedFile='renamed-'+file])=>
+    before+directory.join(separator)+separator+(renamed?renamedFile:file)+after);
   const expected=messages.map(([before,,,,after])=>before+'[redacted-path]'+after);
   const prefix='x'.repeat(2590)+' ';
   let renamed=false;
@@ -732,15 +733,46 @@ test('SCN-42 redacts unquoted paths with spaces and parentheses before paging er
     error_offset:first.output.next_error_offset,error_ref:first.output.error_ref});
   assert.equal(next.status,'SUCCEEDED',JSON.stringify(next));
   assert.equal(next.output.next_error_offset,undefined);
-  assert.equal(first.output.diagnostic+next.output.diagnostic,prefix+expected.join('\n'));
-  assert.deepEqual(first.output.console,{status:'observed',rows:expected});
-
   renamed=true;
   const renamedNext=await run('read_error',{operation_id:'renamed-error-next-page',node_id:'js',
     error_offset:first.output.next_error_offset,error_ref:first.output.error_ref,console_offset:0});
   assert.equal(renamedNext.status,'SUCCEEDED',JSON.stringify(renamedNext));
+  assert.equal(first.output.diagnostic+next.output.diagnostic,prefix+expected.join('\n'));
+  assert.deepEqual(first.output.console,{status:'observed',rows:expected});
   assert.equal(renamedNext.output.diagnostic,next.output.diagnostic);
   assert.deepEqual(renamedNext.output.console,first.output.console);
+  assert.deepEqual(calls,[]);
+});
+
+test('SCN-42 preserves the sentence after an unquoted path',async()=>{
+  const {run,addNode,calls}=fixture();
+  const node=addNode('js','javascript','JavaScript',3);
+  node.data.GetLastActivateExceptionInfo=async ref=>{
+    ref.$={ExceptionClass:'ScriptException',Message:'Open /srv/input.csv. Check permissions.'};
+    return true;
+  };
+  const receipt=await run('read_error',{node_id:'js'});
+  assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
+  assert.equal(receipt.output.diagnostic,'Open [redacted-path]. Check permissions.');
+  assert.deepEqual(calls,[]);
+});
+
+test('SCN-42 redacts a 60,000-character path with Unicode line separators in under 50 ms',async t=>{
+  const {run,addNode,calls}=fixture();
+  const node=addNode('js','javascript','JavaScript',3);
+  const message='/srv/'+'x.csv '.repeat(9_998)+'abcde\u2028\u2029';
+  let start;
+  node.data.GetLastActivateExceptionInfo=async ref=>{
+    ref.$={ExceptionClass:'ScriptException',Message:message};
+    start=performance.now();
+    return true;
+  };
+  const receipt=await run('read_error',{node_id:'js'});
+  const elapsed=performance.now()-start;
+  t.diagnostic(`read_error completed in ${elapsed.toFixed(2)} ms after receiving the diagnostic`);
+  assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
+  assert.equal(receipt.output.diagnostic,'[redacted-path]\u2028\u2029');
+  assert.ok(elapsed<50,`expected under 50 ms, took ${elapsed.toFixed(2)} ms`);
   assert.deepEqual(calls,[]);
 });
 

@@ -97,9 +97,15 @@ async function executeScenario(task,redact,consolePageSize,consoleLineLength) {
       (_,tail)=>{
         // Only the final segment can have a filename followed by inline diagnostic text.
         const filename=tail.slice(Math.max(tail.lastIndexOf('/'),tail.lastIndexOf('\\'))+1);
-        const suffix=filename.match(/^.*\.[\p{L}\d_-]+((?:[ \t]|\)+(?=[ \t.]|$)).*)$/u)?.[1]
-          ??tail.slice(tail.trimEnd().length);
-        return '[redacted-path]'+suffix;
+        // Keep the conservative redaction for filenames containing Unicode line separators.
+        let filenameEnd;
+        if (!/[\u2028\u2029]/.test(filename)){
+          for (const extension of filename.matchAll(/\.[\p{L}\d_-]+(?=[ \t]|\.(?=[ \t]|$)|\)+(?=[ \t.]|$)|$)/gu)){
+            filenameEnd=extension.index+extension[0].length;
+            if (filename[filenameEnd]==='.') break;
+          }
+        }
+        return '[redacted-path]'+(filenameEnd===undefined?tail.slice(tail.trimEnd().length):filename.slice(filenameEnd));
       });
   const restoreProcesses=(actions=restoreConsole)=>{
     for (const restore of actions.splice(0).reverse()){
