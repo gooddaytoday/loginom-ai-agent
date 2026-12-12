@@ -20,7 +20,7 @@ const op=()=>findStudioOp('dock_submodel_structure');
 const prefix='MF;TF-1', wizardTid=prefix+';WizrdMCF', form=wizardTid+';GenericModelComponentWizard', grid=form+';grdModelPorts';
 const scope={document_id:'doc',workflow_id:'wf'};
 const portRequest={...scope,operation_id:'port',mode:'configure_port',node_id:'submodel',direction:'input',port_kind:'table',name:'Sales'};
-function fixture(t,{loseStructure=false,loseDone=false,failRestore=false,rejectNext=false,initialPorts=[]}={}) {
+function fixture(t,{loseStructure=false,loseDone=false,loseClose=false,failRestore=false,rejectNext=false,initialPorts=[]}={}) {
   const page=new Page(), app=page.app, gestures=[], handlers=new Map(), ext=new Map();
   const add=(parent,tid,handler,text='',klass='')=>{
     const e=page.add(handler?'button':'div',tid,text,{x:40+handlers.size*24,y:110,width:20,height:20},parent);
@@ -147,6 +147,7 @@ function fixture(t,{loseStructure=false,loseDone=false,failRestore=false,rejectN
         '',d.Caption==='Переменные'?'x-item-disabled':'');
     }
   };
+  let closeReplyLost=false;
   addControl('btnSetup',()=>{
     gestures.push('setup');
     wizard=add(page.document.body,wizardTid,null);
@@ -159,7 +160,20 @@ function fixture(t,{loseStructure=false,loseDone=false,failRestore=false,rejectN
     store.getData=()=>({items:readRows=draft.map(d=>({data:d,isModel:true,internalId:d.internalId,element:d.element}))});
     ext.set(gridElement.id,{el:{dom:gridElement},getStore:()=>store,getView:()=>({
       getNode:r=>r.element,getRecord:e=>readRows.find(r=>r.element===e)})});
-    const close=()=>{gestures.push('close');resetGraph();};
+    const close=()=>{
+      gestures.push('close');
+      if (!loseClose) return resetGraph();
+      loseClose=false;
+      const dialog=add(page.document.body,'msgbox',null,'','x-window');
+      add(dialog,'msgbox;cnt;cnt',null,'Вы действительно хотите закрыть мастер настройки?');
+      add(dialog,'msgbox;tlb;yes',()=>{
+        gestures.push('confirm-close');
+        dialog.remove();
+        resetGraph();
+      });
+      closeReplyLost=true;
+      throw Error('lost Close response');
+    };
     add(wizard,wizardTid+';btnClose',close);
     add(wizard,wizardTid+';btnNext',()=>{
       gestures.push('next');
@@ -213,7 +227,10 @@ function fixture(t,{loseStructure=false,loseDone=false,failRestore=false,rejectN
   page.location.pathname='/app/';
   let time=Date.now();
   page.context.Date={now:()=>time};
-  page.evaluate=async(fn,arg)=>typeof fn==='string'?runInContext(fn,page.context):runInContext('('+fn+')',page.context)(arg);
+  page.evaluate=async(fn,arg)=>{
+    if (closeReplyLost) throw Error('Original browser call disconnected');
+    return typeof fn==='string'?runInContext(fn,page.context):runInContext('('+fn+')',page.context)(arg);
+  };
   page.waitForTimeout=async ms=>{time+=ms;};
   const state={status:'READY',document_id:'doc',workflow_ref,loginom_account:'worker',
     target:{loginom_build:'7.4.2'},package_ref:{path:null,read_only:false}};
@@ -222,6 +239,7 @@ function fixture(t,{loseStructure=false,loseDone=false,failRestore=false,rejectN
       action_key:'workspace.observe',action_revision:'1',operation_id:'observe',phase:'observed',status:'SUCCEEDED',effect_possible:false,error:null,trace:[],
       output:{origin,loginom_build:'7.4.2',authenticated:true,workflow_ref,ui:{elements:[]}},
     };
+    closeReplyLost=false;
     return structuredClone(await runInNewContext(code,{Date:{now:()=>time}})(page));
   };
   const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},now:()=>time,
@@ -311,6 +329,22 @@ test('recovery reads committed ports and closes the temporary readback wizard wi
   assert.equal(recovered.status,'SUCCEEDED');
   assert.equal(recovered.output.port.optional,true);
   assert.deepEqual(f.gestures,['setup','add','next','done','setup','close']);
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+});
+
+test('recovery answers the open wizard confirmation after a lost Close response',async t=>{
+  const f=fixture(t,{loseClose:true});
+  const initial=await f.runtime.runStudioOp(op(),{...portRequest,optional:true});
+  assert.equal(initial.status,'AMBIGUOUS');
+  assert.match(initial.error.message,/lost Close response/);
+  assert.equal((await f.runtime.inspect({operationId:'port'})).output.state,'pending');
+  assert.deepEqual(f.gestures,['setup','add','next','done','setup','close']);
+  const observed=await f.runtime.observe({scope:'all'});
+  const recovered=await f.runtime.recover('port',{recoveryOperationId:'reconcile',strategy:'accept_observed_state',
+    observationId:observed.output.observation_id});
+  assert.equal(recovered.status,'SUCCEEDED',JSON.stringify(recovered));
+  assert.equal(recovered.output.port.optional,true);
+  assert.deepEqual(f.gestures,['setup','add','next','done','setup','close','confirm-close','setup','close']);
   assert.equal(f.runtime.hasUnsettledWork(),false);
 });
 

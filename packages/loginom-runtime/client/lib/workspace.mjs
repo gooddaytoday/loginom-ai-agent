@@ -108,13 +108,14 @@ async function captureWorkspaceStep(page, options) {
       if(state.receipts.has(prepareId))return refused('OPERATION_CONFLICT');
       state.receipts.set(prepareId,{request,
         phase:'verified',stepRefresh:true,workflowId,tab:source.tab,packageNode,boundPackagePath:path,nodeTargetWorkflowNode:source.nodeTargetWorkflowNode,
-        stepWorkflowNode:owner,crumbs,stepSession:session,
+        stepWorkflowNode:owner,crumbs,stepSession:session,navigationOriginTabTid:source.navigationOriginTabTid,
         navigationParentWorkflow:source.navigationParentWorkflow,navigationParentReceipt:source.navigationParentReceipt});
     }
     if(prepareId||replayId)for(const record of records)record.crumbs=crumbs;
     if(activation)delete state.stepActivation;
     return {status:'READY',document_id:state.id,loginom_account:connection.UserName,refresh_ports:!!source.nodeTargetPortIdentities,
       workflow_ref:{tab_tid:tabTid,prefix,navigation_path:crumbs,workflow_id:workflowId},
+      ...(source.navigationOriginTabTid?{navigation_origin_tab_tid:source.navigationOriginTabTid}:{}),
       package_ref:{path,name:packageNode.PackageName??null,persisted:path!==null,
         ...(typeof packageNode.ReadOnly==='boolean'?{read_only:packageNode.ReadOnly}:{})}};
   },options);
@@ -527,9 +528,19 @@ async function prepareWorkspace(page, options) {
         current.stepSession??={connection:serverConnection,nativeSession:serverConnection.Session,
           remote:serverConnection.FRemoteSession,local:serverConnection.FSession,account:serverConnection.UserName};
       }
+      // Reuse the opening tab only after verifying the same native session.
+      const originSession=knownWorkflow?.stepSession;
+      const originTab=options.intent==='existing_workflow'&&knownWorkflow?.navigationOriginTabTid
+        &&current.stepSession&&JSON.parse(knownWorkflow.request).session===options.sessionId
+        &&serverConnection?.Connected===true&&originSession?.connection===serverConnection&&mainForm.FReconnecting!==true
+        &&originSession.nativeSession===serverConnection.Session&&originSession.remote===serverConnection.FRemoteSession
+        &&originSession.local===serverConnection.FSession&&originSession.account===serverConnection.UserName
+        ?knownWorkflow.navigationOriginTabTid:null;
+      if(originTab)current.navigationOriginTabTid=originTab;
       current.workflowId ??= knownWorkflow?.workflowId ?? state.id+'-'+(state.sequence=(state.sequence??0)+1);
       return {document_id:state.id,loginom_account:app?.Application?.FInstance?.FMainForm?.FMapTree?.FServerConnection?.UserName ?? null,
         workflow_ref:{tab_tid:tabTid,prefix,navigation_path:crumbs,workflow_id:current.workflowId},
+        ...(originTab?{navigation_origin_tab_tid:originTab}:{}),
         package_ref:{path,name:packageNode.PackageName??null,persisted:path!==null,
           ...(typeof packageNode.ReadOnly==='boolean'?{read_only:packageNode.ReadOnly}:{})},preserved_workflows:preserved,
         ownership_verified:options.intent==='new_draft',target_verified:true,
@@ -843,7 +854,8 @@ async function navigatePreparedGraph(page, options) {
       }
       const path=typeof packageNode.PackageFileName==='string'&&packageNode.PackageFileName?'/'+packageNode.PackageFileName.replaceAll('\\','/').replace(/^\/+/, ''):null;
       existing.boundPackagePath=path;
-      const originTab=source.navigationResult?.navigation_origin_tab_tid??(newTab?ref.tab_tid:null);
+      const originTab=source.navigationOriginTabTid??(newTab?ref.tab_tid:null);
+      existing.navigationOriginTabTid=originTab;
       existing.navigationResult={document_id:p.id,loginom_account:app.Application.FInstance.FMainForm.FMapTree?.FServerConnection?.UserName??null,
         workflow_ref:{workflow_id:existing.workflowId,tab_tid:tabTid,prefix,navigation_path:crumbs},
         ...(originTab?{navigation_origin_tab_tid:originTab}:{}),

@@ -95,10 +95,8 @@ async function changeSubmodel(page,task,inspect) {
   const close=async ()=>{
     const state=await until('close_state');
     if (state.error) await click('dismiss_next_error');
-    if (state.open) {
-      await control(base+';btnClose');
-      await confirmClosed();
-    }
+    if (state.open) await control(base+';btnClose');
+    if (state.open || state.confirm) await confirmClosed();
   };
   const ports=()=>until('ports');
   const outcome=(status,error,output={},effect=status==='AMBIGUOUS')=>({
@@ -382,8 +380,10 @@ async function inspectSubmodel({task,phase,tid,record,column,observed}) {
       && !diagram.GetSelectedAnnotations().length,'Studio selected different objects');
     const button=toolbar(opening?'btnSetup':'btnComposeExpandGenericModel');
     need(button,'The native submodel toolbar command is unavailable');
-    if (opening) r.wizardOpened=true;
-    else {
+    if (opening) {
+      r.wizardOpened=true;
+      r.closeSent=false;
+    } else {
       need(!r.structureSent,'The structure command was already dispatched');
       r.structureSent=true;
     }
@@ -435,7 +435,7 @@ async function inspectSubmodel({task,phase,tid,record,column,observed}) {
   if (phase==='closed' || phase==='closed_or_confirm' || phase==='close_state') {
     if (busy) return null;
     if (phase==='close_state' && nextRejected) return {open:true,error:true};
-    if (closeConfirmed) return phase==='closed_or_confirm'?{confirm:true}:null;
+    if (closeConfirmed) return phase==='closed'?null:{confirm:true};
     noForeignModal();
     if (phase==='close_state' && wizard) return {open:true};
     if (unique(wizardTid) && !wizard) throw Error('A different wizard is open');
