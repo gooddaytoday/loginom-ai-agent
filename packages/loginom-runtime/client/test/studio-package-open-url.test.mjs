@@ -77,11 +77,15 @@ async function browserFixture(t,{loseReply=false,nativeBackslashes=false,dirty=f
       }
       document.body.append(box);
     });
-    const showToast=({text,hideDelay=0,className='x-window x-toast',extraControl})=>{
+    const showToast=({text,title='Предупреждение',hideDelay=0,className='x-window x-toast',extraControl})=>{
       const box=document.createElement('div'), message=document.createElement('div'), close=document.createElement('button');
+      const heading=document.createElement('div');
       box.id='native-toast';
       box.dataset.tid='toast';
       box.className=className;
+      heading.dataset.tid='toast;p.h;p.t';
+      heading.textContent=title;
+      message.dataset.tid='toast;cnt;cnt;cmp';
       message.textContent=text;
       close.dataset.tid='toast;p.h;close';
       close.className='x-tool';
@@ -91,7 +95,7 @@ async function browserFixture(t,{loseReply=false,nativeBackslashes=false,dirty=f
         if(hideDelay)setTimeout(()=>box.remove(),hideDelay);
         else box.remove();
       });
-      box.append(message,close);
+      box.append(heading,message,close);
       if(extraControl)box.append(document.createElement(extraControl));
       const component={$className:'Ext.window.Toast',el:{dom:box}};
       globalThis.Ext={getCmp:id=>id===box.id?component:null};
@@ -341,9 +345,18 @@ test('a stale nested Share URL closes its new package, restores focus and leaves
 });
 
 const readOnlyWarning={text:'Пакет открыт только для чтения, так как он заблокирован другим пользователем.',hideDelay:50};
+const readOnlyToast={
+  text:'Пакет "/worker/sales.lgp" открыт только на чтение, потому что он уже открыт другим пользователем, либо к файлу есть доступ только на чтение. Сохранение возможно только под другим именем.',
+  hideDelay:50,
+};
+const englishReadOnlyToast={
+  title:'Warning',
+  text:'Package "/worker/sales.lgp" was opened as read-only because it is already open by another user or the file is read-only. Saving is only possible under a different name.',
+};
 
-test('a Studio 7.4.2 read-only toast is closed and the Share target opens without saving',async t=>{
-  const f=await browserFixture(t,{openToast:readOnlyWarning});
+for(const [language,openToast] of [['Russian',readOnlyToast],['English',englishReadOnlyToast]])
+test(`a Studio 7.4.2 read-only toast in ${language} is closed and the Share target opens without saving`,async t=>{
+  const f=await browserFixture(t,{openToast});
   const result=await f.runtime.runStudioOp(op,{operation_id:'open-read-only-toast',url:loginomUrl+'#packages/./sales.lgp/Unit2/workflow'});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.equal(result.output.package_ref.read_only,true);
@@ -374,7 +387,7 @@ for(const [warning,clicked,rejectTargetLookup,code] of [
   ['openToast','toast;p.h;close',false,'SHARE_TARGET_NOT_FOUND'],
 ]){
   test('a read-only Share open restores the draft after '+code+' with '+(warning==='openToast'?'a toast':'a message box'),async t=>{
-    const f=await browserFixture(t,{[warning]:readOnlyWarning,loseFocusOnClose:true,rejectTargetLookup});
+    const f=await browserFixture(t,{[warning]:warning==='openToast'?readOnlyToast:readOnlyWarning,loseFocusOnClose:true,rejectTargetLookup});
     const path='/worker/sales.lgp';
     const result=await f.runtime.runStudioOp(op,{operation_id:'open-stale-read-only',url:loginomUrl+'#packages/./sales.lgp/Unit999/workflow'});
     assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
@@ -396,10 +409,13 @@ for(const [warning,clicked,rejectTargetLookup,code] of [
 
 for(const [label,openToast] of [
   ['an unknown toast',{text:'Операция завершена.',className:''}],
+  ['an unknown toast that mentions read-only',readOnlyWarning],
   ['a toast that mentions saving',{text:'Пакет открыт только для чтения. Сохраните изменения в копии.'}],
-  ['a read-only toast with an input',{...readOnlyWarning,extraControl:'input'}],
-  ['a read-only toast with another button',{...readOnlyWarning,extraControl:'button'}],
-  ['an error toast',{...readOnlyWarning,className:'x-window x-toast bg-notify-msg-color-error'}],
+  ['a read-only toast with a save prompt',{...englishReadOnlyToast,text:englishReadOnlyToast.text+' Save changes?'}],
+  ['a read-only toast for a different package',{...readOnlyToast,text:readOnlyToast.text.replace('sales.lgp','other.lgp')}],
+  ['a read-only toast with an input',{...readOnlyToast,extraControl:'input'}],
+  ['a read-only toast with another button',{...readOnlyToast,extraControl:'button'}],
+  ['an error toast',{...readOnlyToast,className:'x-window x-toast bg-notify-msg-color-error'}],
 ])test(label+' stays open and blocks Share URL opening',async t=>{
   const f=await browserFixture(t,{openToast});
   const result=await f.runtime.runStudioOp(op,{operation_id:'open-blocked-toast',url:loginomUrl+'#packages/./sales.lgp/Unit2/workflow'});

@@ -176,17 +176,17 @@ async function openShareTarget(page,task) {
       const toast=box.matches('[data-tid="toast"]');
       if(toast ? component.$className!=='Ext.window.Toast' || box.matches('.bg-notify-msg-color-error')
         : !box.matches('.x-message-box') || component.$className!=='Ext.window.MessageBox')return false;
-      const message=toast?box:component.msg?.el?.dom??box.querySelector('.x-window-text,.x-message-box-text,.bg-error-messages')
-        ??component.body?.dom;
-      if(!message || !box.contains(message) || !visible(message))return false;
-      const text=message.innerText.replace(/\s+/g,' ').trim();
-      const readOnly=/только\s+(?:(?:для|на)\s+)?чтени[ея]|\bread[ -]?only\b/i.test(text);
-      const locked=/заблокирован|занят|открыт\s+другим|\blocked\b/i.test(text);
-      if(!/пакет|\bpackage\b/i.test(text) || !readOnly && !locked || /сохран|\bsav(?:e|ing)\b/i.test(box.innerText))return false;
       const fields=[...box.querySelectorAll('input,textarea,select')];
-      const question=text.endsWith('?');
       if(toast){
-        if(question || fields.length)return false;
+        if(fields.length)return false;
+        const [title,...otherTitles]=box.querySelectorAll('[data-tid="toast;p.h;p.t"]');
+        const [body,...otherBodies]=box.querySelectorAll('[data-tid="toast;cnt;cnt;cmp"]');
+        if(!title || otherTitles.length || !visible(title) || !body || otherBodies.length || !visible(body))return false;
+        const heading=title.innerText.trim(), text=body.innerText.trim();
+        const russian=`Пакет "${task.package_path}" открыт только на чтение, потому что он уже открыт другим пользователем, либо к файлу есть доступ только на чтение. Сохранение возможно только под другим именем.`;
+        const english=`Package "${task.package_path}" was opened as read-only because it is already open by another user or the file is read-only. Saving is only possible under a different name.`;
+        if(!(heading==='Предупреждение' && text===russian || heading==='Warning' && text===english))return false;
+        if(box.innerText.replace(/\s+/g,' ').trim()!==`${heading} ${text}`.replace(/\s+/g,' '))return false;
         const [close,...duplicates]=box.querySelectorAll('[data-tid="toast;p.h;close"]');
         if(!close || duplicates.length || !visible(close)
           || close.closest(':disabled,[aria-disabled="true"],.x-item-disabled,.x-btn-disabled,.x-tool-disabled'))return false;
@@ -195,6 +195,14 @@ async function openShareTarget(page,task) {
         close.click();
         return dismissal;
       }
+      const message=component.msg?.el?.dom??box.querySelector('.x-window-text,.x-message-box-text,.bg-error-messages')
+        ??component.body?.dom;
+      if(!message || !box.contains(message) || !visible(message))return false;
+      const text=message.innerText.replace(/\s+/g,' ').trim();
+      const readOnly=/только\s+(?:(?:для|на)\s+)?чтени[ея]|\bread[ -]?only\b/i.test(text);
+      const locked=/заблокирован|занят|открыт\s+другим|\blocked\b/i.test(text);
+      if(!/пакет|\bpackage\b/i.test(text) || !readOnly && !locked || /сохран|\bsav(?:e|ing)\b/i.test(box.innerText))return false;
+      const question=text.endsWith('?');
       if(fields.some(visible))return false;
       const buttons=[...box.querySelectorAll('button,[role="button"],.x-btn,[data-tid^="msgbox;tlb;"]')]
         .filter(button=>visible(button) && !button.closest('.x-tool'));
