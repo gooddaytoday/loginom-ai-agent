@@ -238,7 +238,8 @@ async function inspectPreview({task,mode,readers,portGuid,wireBudget},need) {
   const body=drawing(node.FCell),tid=body?.getAttribute('data-tid');
   need(body&&graph.container.contains(body)&&(!tid||tid.includes(';Graph;'))&&Array.isArray(node.FPorts)
     &&node.FPorts.length<=16&&node.FPorts.every(p=>Array.isArray(p.FCollection)&&p.FCollection.length<=100),'port_inventory');
-  const portTID=tid?tid+';Output_'+{table:'Data',variables:'Var',tree:'DataTree'}[port_kind]+'-'+port_index:null;
+  const portSuffix=';Output_'+{table:'Data',variables:'Var',tree:'DataTree'}[port_kind]+'-'+port_index;
+  const portTID=tid?tid+portSuffix:null;
   const ports=node.FPorts.flatMap(p=>p.FCollection);
   // Studio can remove the port's data-tid on selection or hover without changing its cell.
   const marked=portGuid||!portTID?[]:exact(portTID).filter(el=>graph.container.contains(el));
@@ -258,7 +259,10 @@ async function inspectPreview({task,mode,readers,portGuid,wireBudget},need) {
     matches=outputs.some(p=>p.FPortIndex!==undefined)
       ?outputs.filter(p=>p.FPortIndex===port_index)
       :outputs.slice(port_index,port_index+1);
-    if(matches.length===1&&!untagged(drawing(matches[0].FCell)))matches=[];
+    if(matches.length===1){
+      const shape=drawing(matches[0].FCell),shapeTid=shape?.getAttribute('data-tid');
+      if(!visible(shape)||!graph.container.contains(shape)||(shapeTid!==null&&!shapeTid.endsWith(portSuffix)))matches=[];
+    }
   }
   need(matches.length===1,matches.length?'port_tid_ambiguous':portGuid?'port_guid_missing':'port_tid_missing');
   const [port]=matches;

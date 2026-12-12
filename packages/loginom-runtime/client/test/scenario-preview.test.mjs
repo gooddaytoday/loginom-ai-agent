@@ -220,6 +220,24 @@ test('reads the first row after a grid preview leaves the same port untagged wit
   assert.deepEqual(f.effects,['hover','contextmenu','preview','close','hover','contextmenu','preview','select first row','form','close']);
 });
 
+test('reads the first row after a grid preview when only the node body loses data-tid',async()=>{
+  const f=fixture({portIndex:0,values:[17,18]});
+  const request={...args,port_index:0};
+  const grid=await run(f,{...request,view:'grid'});
+  assert.equal(grid.status,'SUCCEEDED',JSON.stringify(grid.error));
+
+  f.node.FCell.el.removeAttribute('data-tid');
+  f.nativeTids.clear();
+  assert.equal(f.port.FCell.el.getAttribute('data-tid'),nodeTid+';Output_Data-0');
+  const result=await run(f,{...request,operation_id:'preview-first-row',view:'first_row'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.equal(result.output.ports[0].port_guid,grid.output.ports[0].port_guid);
+  assert.deepEqual(result.output.ports[0].sample.map(([cell])=>cell.value),['17']);
+  assert.equal(result.output.package_saved,false);
+  assert.equal(result.output.execution_started,false);
+  assert.deepEqual(f.effects,['hover','contextmenu','preview','close','hover','contextmenu','preview','select first row','form','close']);
+});
+
 test('reads an active output when both the node and the port lost data-tid',async t=>{
   for(const kind of ['table','variables','tree'])await t.test(kind,async()=>{
     const f=fixture({kind,untaggedPort:true,selectionOverlay:true});
