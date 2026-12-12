@@ -10,6 +10,7 @@ import {scenarioLinkRetargetOp} from './scenario-link-retarget.mjs';
 import {connectionCardOp} from './connection-card.mjs';
 import {scenarioPortsOrderOp} from './scenario-ports-order.mjs';
 import {variablesMappingOp} from './variables-mapping.mjs';
+import {packageOpenUrlOp} from './package-open-url.mjs';
 
 export const STUDIO_OPS = Object.freeze([
   storageCopyOp, moduleScenarioOp, scenarioLinkOp, packageVariableOp, scenarioLinkRemoveOp, scenarioCloneNodeOp, connectionCardOp, scenarioRenameOp, scenarioClipboardOp, scenarioLinkRetargetOp,
@@ -17,6 +18,7 @@ export const STUDIO_OPS = Object.freeze([
   packageVariableDeleteOp,
   scenarioPortsOrderOp,
   variablesMappingOp,
+  packageOpenUrlOp,
 ]);
 const byTool = new Map(STUDIO_OPS.map(op => [op.tool.name, op]));
 export const findStudioOp = name => byTool.get(name) ?? null;

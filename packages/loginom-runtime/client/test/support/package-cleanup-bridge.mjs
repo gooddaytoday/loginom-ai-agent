@@ -56,6 +56,11 @@ class ExternalClient {
       target,loginom_account:'test-2',document_id:'own-doc',created_draft:!this.f.scenario.startsWith('opened-'),ownership_verified:!this.f.scenario.startsWith('opened-'),effect_possible:true,workflow_ref:{tab_tid:'own-tab',prefix:'own',workflow_id:'own-workflow',navigation_path:[]},package_ref:this.f.scenario.startsWith('opened-')?{path,persisted:true}:{path:null,...(this.f.finishPreparation?{persisted:false}:{})}};
       value.session_id='own-session';
       if(this.f.scenario==='opened-read-only')value.package_ref.read_only=true;
+      if(this.f.draftShare){
+        await this.f.page.evaluate(()=>createDraft());
+        value.package_ref={path:null,persisted:false};
+        value.workflow_ref.tab_tid='own-tab';
+      }else if(this.f.share)value.package_ref={path:this.f.path,persisted:true,read_only:false};
       if(this.f.scenario.includes('edited'))value.workflow_ref.navigation_path=[{tid:'own-scenario',label:'Scenario'}];
       if(['draft-navigated','draft-nav-refused','draft-nav-exit'].some(p=>this.f.scenario.startsWith(p)))value.package_ref={path:null,persisted:false};
       if(this.f.native)value={status:'NOT_READY',reason:'PACKAGE_OPEN_REJECTED',phase:'exact_workflow_ready',
@@ -83,6 +88,8 @@ class ExternalClient {
       }
     }
     else if(code.includes('async function observeGeometry'))value={version:1,source:'prepare_same_browser_page',observed:{document_id:'own-doc'}};
+    else if(this.f.share && code.includes('function openShareTarget'))
+      value=await Function('return ('+code+')')()(this.f.page);
     else if(code.includes('function readSavedPackageState')){
       this.f.events.push('saved-state');
       if(this.f.scenario==='state-unavailable')throw Error('Read response lost');
@@ -109,7 +116,8 @@ class ExternalClient {
       if(this.f.scenario==='foreign-account')value.account='foreign';
       if(this.f.scenario==='discard-receipt')value.unsaved_changes_discarded=true;
       if(options.cliDiscard)value.unsaved_mutations_discarded=false;
-      if(['mutated-after-save','opened-dirty','opened-edited','opened-saved-edited','opened-export-unknown','draft-dirty','draft-edited','draft-nav-refused-dirty'].includes(this.f.scenario)){
+      if(['mutated-after-save','opened-dirty','opened-edited','opened-saved-edited','opened-saved-manual-edit-share-url',
+        'opened-export-unknown','draft-dirty','draft-edited','draft-nav-refused-dirty'].includes(this.f.scenario)){
         value.modified_before_close=true;
         if(['no_mutations','unsaved_mutations'].includes(options.cliDiscard)){
           value.unsaved_changes_discarded=true;
@@ -164,7 +172,9 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
     return f.runtime;
   }
   f.recordAction=options.onRecord;
+  const studioRuntime=f.share?executor.createActionRuntime(options):null;
   return {tools:[...executor.executorTools,...nodeApiTools.filter(tool=>tool.name==='dock_node_delete'),...(f.storageReturn?serverDownloadTools:[])],
+    runStudioOp:studioRuntime?.runStudioOp,
     serverDownload:async(_args,_name,{onWorkflowReturn})=>{onWorkflowReturn?.(f.storageReturn);return f.storageReceipt;},
     describe:()=>({available_node_types:[],actions:[],node_types:[],available_node_types:[]}),assertPreparationAllowed(){if(f.busy)throw Error('busy');},hasUnsettledWork:()=>f.unsettled || (f.scenario==='product-gate-unsettled' && ++f.workChecks>1),async cleanupServerCache(){},closeArtifactDeliveries:async()=>{},
     requestFailure:error=>{
@@ -212,7 +222,15 @@ const {createBridge}=await import('../../lib/bridge.mjs');
 if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
   ['slow18',18000],['slow22',22000],['disconnect',9000],['session',9000],
   ['account',9000],['mask',9000],['expired',32000],
-])test('Chromium managed cleanup with lazy menu: '+fault,{timeout:45000},async t=>{
+  ['share-clean:Unit2',0],['share-clean:reports',0],['share-dirty:Unit2',0],['share-dirty:reports',0],
+  ['share-missing:Unit999/workflow',0],
+  ['share-draft:absolute',0],['share-draft:personal',0],
+])test('Chromium managed cleanup: '+fault,{timeout:45000},async t=>{
+  const [,share]=fault.split(':');
+  const dirty=fault.startsWith('share-dirty');
+  const replaceDraft=fault.startsWith('share-draft');
+  const draftShare=replaceDraft||fault.startsWith('share-missing');
+  const packagePath=draftShare?'/test-2/team/result.lgp':share?'/test-2/result.lgp':path;
   const directory=await mkdtemp(join(tmpdir(),'cleanup-chromium-'));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
   let timer;
@@ -221,7 +239,7 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
       timer=setTimeout(()=>response.end('loaded'),delay);return;
     }
     response.end(`<!doctype html><style>[hidden]{display:none}button,section{width:160px;height:40px}</style>
-      <div data-tid="own-tab">owned</div>
+      <div data-tid="own-tab">owned</div><main></main>
       <button data-tid="MF;cntMain;tlbMainToolbar;btnAvatar">test-2</button>
       <section data-tid="MF;AppMenuForm" hidden>
         <span data-tid="MF;AppMenuForm;p.h;p.t">test-2</span>
@@ -231,13 +249,94 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
       <script>
         const fault=${JSON.stringify(fault)},at=tid=>document.querySelector('[data-tid="'+tid+'"]');
         window.gestures={close:0,avatar:0,logout:0};
-        const tab=at('own-tab'),node={PackageFileName:${JSON.stringify(path)},ReadOnly:false,Package:{},HasRunningNodes:()=>false};
-        const map={PackageNodes:{Count:1,Items:()=>node},HasRunningNodes:()=>false,
-          FServerConnection:{UserName:'test-2',Connected:true,Session:{IsPackageModified:async()=>false}},
-          ClosePackage:async()=>{gestures.close++;map.PackageNodes.Count=0;tab.remove();return true;}};
-        window.bg={app:{Version:'7.4.2',Application:{FInstance:{FMainForm:{FMapTree:map}}}}};
-        window.__loginomDockPreparationV1={document,id:'own-doc',receipts:new Map([
-          ['prepare',{request:JSON.stringify({session:'own-session'}),packageNode:node,tab}]])};
+        window.shareCalls={opened:[],closed:[],save:0,saveAs:0};
+        let tab=at('own-tab'),locked=false;
+        class PackageTreeNode {}
+        class WorkFlowTreeNode {}
+        class ModelForm {}
+        const makeNode=PackageFileName=>Object.assign(new PackageTreeNode(),{PackageFileName,ReadOnly:false,Package:{},HasRunningNodes:()=>false});
+        const draftShare=${draftShare},node=makeNode(draftShare?null:${JSON.stringify(packagePath)});
+        const packages=draftShare?[]:[node];
+        const map={PackageNodes:{get Count(){return packages.length;},Items:i=>packages[i]},HasRunningNodes:()=>false,
+          FServerConnection:{UserName:'test-2',Connected:true,Session:{IsPackageModified:async()=>window.modified===true}},
+          async ClosePackage(target,suppressEvents,processAfterCall){
+            if(!packages.includes(target)||suppressEvents!==false||processAfterCall!==true)return false;
+            gestures.close++;
+            shareCalls.closed.push(target.PackageFileName);
+            packages.splice(packages.indexOf(target),1);
+            if(target===node)originalTab.remove();
+            if(target!==node||!draftShare){locked=false;if(tab!==originalTab||!draftShare)tab.remove();}
+            if(target===activeTab?.Controller.packageNode)activeTab=null;
+            return true;
+          }};
+        const originalTab=tab,draftCard={Controller:{packageNode:node}};
+        let activeTab=draftCard;
+        const tree=(name,parent,Class=Object)=>{
+          const native=Object.assign(new Class(),{name,ParentNode:parent,GetNodeName:()=>name});
+          return {data:{node:native},isExpanded:()=>true,childNodes:[]};
+        };
+        const record=pkg=>{
+          const root={data:{node:pkg},isExpanded:()=>true};
+          const unit=tree('Unit2',pkg),workflow=tree('workflow',unit.data.node,WorkFlowTreeNode);
+          const submodel=tree('00000000-0000-4000-8000-000000000001',workflow.data.node);
+          const reports=tree('reports',pkg);
+          reports.childNodes.push(tree('00000000-0000-4000-8000-000000000002',reports.data.node));
+          workflow.childNodes.push(submodel);unit.childNodes.push(workflow);
+          root.childNodes=[unit,reports];
+          return root;
+        };
+        const main={FMapTree:map,FMapStore:{GetNodeByRef:record},
+          Items:{Workspace:{getActiveTab:()=>activeTab,items:{contains:card=>card===draftCard&&originalTab.isConnected},
+            setActiveTab:card=>{activeTab=card;}}},
+          DoOpenPackageFile(path){
+            if(!draftShare||path!==${JSON.stringify(packagePath)})throw Error('Unexpected Open');
+            shareCalls.opened.push(path);
+            const pkg=makeNode(path);
+            pkg.ReadOnly=locked;locked=true;
+            packages.push(pkg);
+            const opened=record(pkg);
+            activeTab={Controller:{Node:opened,packageNode:pkg}};
+            return {Node:opened,Tab:activeTab};
+          },
+          DoSavePackage(){shareCalls.save++;throw Error('Unexpected Save');},
+          DoSavePackageAs(){shareCalls.saveAs++;throw Error('Unexpected Save As');},
+          ShowNode(record){
+            activeTab.Controller.Node=record;
+            const next=document.createElement('button');
+            next.dataset.tid='MF;cntMain;cntWorkspace;Workspace;t.br;tb-2';
+            next.className='x-tab-active';
+            if(draftShare&&tab===originalTab)document.body.append(next);
+            else tab.replaceWith(next);
+            tab=next;
+            const area=document.querySelector('main');area.replaceChildren();
+            if(record.data.node instanceof WorkFlowTreeNode){
+              const model=activeTab.Controller.FController=new ModelForm();
+              const canvas=document.createElement('section');canvas.dataset.tid='MF;TF-2;ModelForm;cmpDiagram';area.append(canvas);
+              model.FDiagram={FmxGraph:{container:canvas}};
+              for(const [index,label] of ['Packages','Result','Unit2','Workflow'].entries()){
+                const crumb=document.createElement('span');crumb.dataset.tid='MF;TF-2;cnrNaviMode;b.s_'+index;
+                crumb.textContent=label;area.append(crumb);
+              }
+            }else activeTab.Controller.FController=null;
+          }};
+        window.bg={app:{Version:'7.4.2',PackageTreeNode,WorkFlowTreeNode,ModelForm,Application:{FInstance:{FMainForm:main}}}};
+        window.packageCount=()=>packages.length;
+        const connection=map.FServerConnection;
+        window.__loginomDockPreparationV1={document,id:'own-doc',receipts:new Map()};
+        const prepare=(intent,packageInventoryBefore)=>__loginomDockPreparationV1.receipts.set('prepare',{
+          phase:'verified',workflowId:'own-workflow',request:JSON.stringify({session:'own-session',intent}),
+          packageNode:node,tab,packageInventoryBefore,stepWorkflowNode:intent==='new_draft'?activeTab.Controller.Node.data.node:null,
+          stepSession:{connection,nativeSession:connection.Session,account:connection.UserName}});
+        if(!draftShare)prepare('open_package',1);
+        window.createDraft=()=>{
+          const before=packages.length;
+          packages.push(node);
+          activeTab.Controller.Node=tree('workflow',node,WorkFlowTreeNode);
+          const model=activeTab.Controller.FController=new ModelForm();
+          model.FDiagram={FNodes:{FCollection:[{FIconCls:'bg-vendor-icon-modelvariables',FRunning:false}]},
+            FLinks:{FCollection:[]}};
+          prepare('new_draft',before);
+        };
         at('MF;cntMain;tlbMainToolbar;btnAvatar').onclick=()=>{
           gestures.avatar++;
           const xhr=new XMLHttpRequest();xhr.open('GET','/menu',false);xhr.send();
@@ -268,7 +367,7 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
     await rm(directory,{recursive:true,force:true});
   });
   const page=await browser.newPage();await page.goto(url);
-  const f=current={scenario:'opened-clean',events:[],saves:0,path,catalog,page};
+  const f=current={scenario:draftShare?'draft-clean':'opened-clean',events:[],saves:0,path:packagePath,catalog,page,share,draftShare,receipts:new Map()};
   const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
     metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
     artifactStore:{list:()=>[],async releaseUploads(){}}};
@@ -277,8 +376,87 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
     stateDir:directory,loginomUrl:url,replayBootstrap:false,replayLoginUser:null,closeSavedPackageOnShutdown:true},session);
   client=new AgentClient({name:'chromium-cleanup',version:'1'});
   const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
-  const prepared=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',package_path:path}});
+  const prepared=await client.callTool({name:'dock_prepare',arguments:draftShare
+    ?{intent:'new_draft'}:{intent:'open_package',package_path:packagePath}});
   assert.notEqual(prepared.isError,true,JSON.stringify(prepared));
+  if(replaceDraft){
+    const submodel='00000000-0000-4000-8000-000000000001',report='00000000-0000-4000-8000-000000000002';
+    const hash=share==='personal'?'#packages/./team/result.lgp':'#packages'+packagePath;
+    for(const [index,tail] of ['Unit2/workflow','Unit2','reports/'+report,'Unit2/workflow/'+submodel].entries()){
+      const opened=await client.callTool({name:'dock_package_open_url',arguments:{operation_id:'follow-share-'+index,url:url+hash+'/'+tail}});
+      assert.equal(opened.structuredContent?.status,'SUCCEEDED',JSON.stringify(opened));
+      assert.equal(opened.structuredContent.output.target_path,tail);
+      assert.deepEqual(opened.structuredContent.output.package_ref,{path:packagePath,persisted:true,read_only:false});
+      assert.equal(session.metadata.workspacePreparation.state.package_tab_tid,'MF;cntMain;cntWorkspace;Workspace;t.br;tb-2');
+    }
+    const packagesBefore=await page.evaluate(()=>packageCount());
+    const error=await closeManagedResources({bridge,session,client},[]).then(()=>null,error=>error);
+    const cleanup=JSON.parse(await readFile(join(directory,'saved-package-cleanup.json'),'utf8'));
+    assert.equal(cleanup.status,'SUCCEEDED',JSON.stringify({shutdown_error:error?.message,cleanup,packagesBefore}));
+    assert.ifError(error);
+    assert.equal(packagesBefore,1);
+    assert.equal(cleanup.package_closed,true);
+    assert.equal(cleanup.logged_out,true);
+    assert.equal(cleanup.policy,'opened_saved_package');
+    assert.equal(cleanup.save_operation_id,null);
+    assert.deepEqual(await page.evaluate(()=>shareCalls),{opened:[packagePath],closed:[null,packagePath],save:0,saveAs:0});
+    assert.equal(await page.evaluate(()=>packageCount()),0);
+    const reopened=await page.evaluate(async path=>{
+      const main=bg.app.Application.FInstance.FMainForm;
+      const {Node:{data:{node}}}=main.DoOpenPackageFile(path);
+      const closed=await main.FMapTree.ClosePackage(node,false,true);
+      return {readOnly:node.ReadOnly,closed};
+    },packagePath);
+    assert.deepEqual(reopened,{readOnly:false,closed:true});
+    assert.equal(await page.evaluate(()=>packageCount()),0);
+    assert.equal(f.saves,0);
+    return;
+  }
+  if(draftShare){
+    assert.equal(session.metadata.workspacePreparation.state.created_draft,true);
+    const refused=await client.callTool({name:'dock_package_open_url',arguments:{operation_id:'follow-share',
+      url:url+'#packages'+packagePath+'/'+share}});
+    assert.equal(refused.structuredContent?.error?.code,'SHARE_TARGET_NOT_FOUND',JSON.stringify(refused));
+    const error=await closeManagedResources({bridge,session,client},[]).then(()=>null,error=>error);
+    const cleanup=JSON.parse(await readFile(join(directory,'saved-package-cleanup.json'),'utf8'));
+    assert.equal(cleanup.reason,null,JSON.stringify({shutdown_error:error?.message,cleanup}));
+    assert.ifError(error);
+    assert.equal(refused.structuredContent.status,'NOT_APPLIED');
+    assert.equal(refused.structuredContent.cleanup_complete,true);
+    assert.equal(cleanup.status,'SUCCEEDED');
+    assert.equal(cleanup.policy,'unsaved_draft');
+    assert.equal(cleanup.package_closed,true);
+    assert.equal(cleanup.logged_out,true);
+    assert.deepEqual(await page.evaluate(()=>shareCalls),{opened:[packagePath],closed:[packagePath,null],save:0,saveAs:0});
+    assert.equal(f.saves,0);
+    return;
+  }
+  if(share){
+    if(dirty){
+      const saved=await client.callTool({name:'dock_action_run',arguments:{operation_id:'own-save',
+        action_key:'package.save_checkpoint',parameters:{path:packagePath}}});
+      assert.equal(JSON.parse(saved.content[0].text).status,'SUCCEEDED',JSON.stringify(saved));
+      await page.evaluate(()=>{window.modified=true;});
+    }
+    const opened=await client.callTool({name:'dock_package_open_url',arguments:{operation_id:'follow-share',
+      url:url+'#packages'+packagePath+'/'+share}});
+    assert.equal(opened.structuredContent?.status,'SUCCEEDED',JSON.stringify(opened));
+    assert.equal(opened.structuredContent.output.package_ref.read_only,false);
+    assert.equal(session.metadata.workspacePreparation.operation_id,'follow-share');
+    assert.equal(session.metadata.workspacePreparation.state.workflow_ref,null);
+    const error=await closeManagedResources({bridge,session},[]).then(()=>null,error=>error);
+    const cleanup=JSON.parse(await readFile(join(directory,'saved-package-cleanup.json'),'utf8'));
+    assert.equal(cleanup.status,dirty?'BLOCKED':'SUCCEEDED',JSON.stringify(cleanup));
+    assert.equal(cleanup.reason,dirty?'UNSAVED_CHANGES':null,JSON.stringify(cleanup));
+    assert.equal(cleanup.package_closed,!dirty);
+    assert.equal(cleanup.logged_out,!dirty);
+    assert.equal(cleanup.unsaved_changes_discarded,false);
+    assert.equal(f.saves,Number(dirty));
+    assert.deepEqual(await page.evaluate(()=>gestures),dirty?{close:0,avatar:0,logout:0}:{close:1,avatar:1,logout:1});
+    if(dirty)assert.match(error?.message??'',/LOGINOM_RUNTIME_CLEANUP_FAILED/);
+    else assert.ifError(error);
+    return;
+  }
   let ackAt;
   const closing=closeManagedResources({bridge},[]).then(()=>{ackAt=Date.now();return null;},error=>error);
   const error=await closing;
@@ -441,7 +619,7 @@ async function deletePreparedNode(client, session, failures, operation_id='delet
 }
 
 for(const scenario of ['opened-clean','opened-read-only','opened-dirty','opened-edited','opened-edited-saved','opened-saved-edited','opened-js-mapping-read',
-  'opened-uncertain-saved','opened-saved-uncertain',
+  'opened-uncertain-saved','opened-saved-uncertain','opened-saved-manual-edit-share-url',
   'opened-path-mismatch','opened-busy','opened-unsettled','opened-not-persisted','opened-desktop'])
  test('normal shutdown of an opened package without Save: '+scenario,async t=>{
   const directory=await mkdtemp(join(tmpdir(),'cleanup-opened-'));
@@ -473,7 +651,8 @@ for(const scenario of ['opened-clean','opened-read-only','opened-dirty','opened-
       parameters:{document_id:'own-doc'},outcome:{status:'FAILED',action_key:'node.delete',operation_id:'unconfirmed-delete',
         effect_possible:true,cleanup_complete:true}});
     if(scenario==='opened-uncertain-saved')await recordUnconfirmedDelete();
-    const saved=['opened-saved-edited','opened-edited-saved','opened-uncertain-saved','opened-saved-uncertain'].includes(scenario);
+    const saved=['opened-saved-edited','opened-edited-saved','opened-uncertain-saved','opened-saved-uncertain',
+      'opened-saved-manual-edit-share-url'].includes(scenario);
     if(saved){
       const reply=await client.callTool({name:'dock_action_run',arguments:{operation_id:'own-save',
         action_key:'package.save_checkpoint',parameters:{path}}});
@@ -483,6 +662,16 @@ for(const scenario of ['opened-clean','opened-read-only','opened-dirty','opened-
       if(scenario==='opened-edited-saved')await edit();
     }
     if(scenario==='opened-saved-uncertain')await recordUnconfirmedDelete();
+    if(scenario==='opened-saved-manual-edit-share-url'){
+      const staleId='stale-share-url';
+      await f.recordAction({phase:'studio_op_completed',action_key:'package.open_url',operation_id:staleId,
+        checkpoint:{documentId:'own-doc'},outcome:{status:'FAILED',action_key:'package.open_url',operation_id:staleId,
+          effect_possible:true,cleanup_complete:true,output:{},error:{code:'SHARE_TARGET_NOT_FOUND'}}});
+      const operation_id='follow-share-url';
+      await f.recordAction({phase:'studio_op_completed',action_key:'package.open_url',operation_id,
+        checkpoint:{documentId:'own-doc'},outcome:{status:'SUCCEEDED',action_key:'package.open_url',operation_id,
+          effect_possible:true,cleanup_complete:true,output:{}}});
+    }
     if(scenario==='opened-not-persisted')session.metadata.workspacePreparation.state.package_ref.persisted=false;
     f.busy=scenario==='opened-busy';f.unsettled=scenario==='opened-unsettled';
     const result=await bridge.close();
@@ -494,6 +683,15 @@ for(const scenario of ['opened-clean','opened-read-only','opened-dirty','opened-
     const cleanup=JSON.parse(await readFile(join(directory,'saved-package-cleanup.json'),'utf8'));
     assert.equal(result.browser_transport_closed,true);assert.equal(f.saves,Number(saved));
     assert.equal(cleanup.save_operation_id,saved?'own-save':null);
+    if(scenario==='opened-saved-manual-edit-share-url'){
+      assert.equal(f.cleanupOptions.cliDiscard,'require_clean');
+      assert.equal(cleanup.status,'BLOCKED');
+      assert.equal(cleanup.reason,'UNSAVED_CHANGES');
+      assert.equal(cleanup.package_closed,false);
+      assert.equal(cleanup.unsaved_changes_discarded,false);
+      assert.equal(cleanup.unsaved_mutations_discarded,false);
+      return;
+    }
     const dirty=['opened-dirty','opened-edited','opened-saved-edited'].includes(scenario);
     const warned=['opened-edited','opened-saved-edited'].includes(scenario);
     const closed=dirty||saved&&scenario!=='opened-saved-uncertain'||['opened-clean','opened-read-only','opened-js-mapping-read'].includes(scenario);
