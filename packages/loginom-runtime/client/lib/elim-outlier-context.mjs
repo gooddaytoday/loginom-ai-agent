@@ -3,16 +3,25 @@ export function makeElimOutlierContextCode(binding){validatePreparedNodeContext(
 export async function readElimOutlierContext(page,binding,readNode=readPreparedNodeContext,readBrowser=readElimOutlierBrowser){
  const before=await readNode(page,binding);
  if(!before.verified||before.surface!=='wizard'||before.input_port||before.output_port)return {verified:false,reason:'elim_outlier_surface'};
- const result=await page.evaluate(readBrowser,binding.workflow_ref.prefix),after=await readNode(page,binding);
+ // The active wizard can switch between evaluations even when its TID stays the same.
+ const result=await readNode(page,binding,`(b,inspect)=>{
+  const {nodeContext,model,root}=inspect(b,true);
+  if(nodeContext?.surface!=='wizard'||nodeContext.input_port||nodeContext.output_port)return {verified:false,reason:'elim_outlier_surface'};
+  return (${readBrowser.toString()})(b.workflow_ref.prefix,model,root);
+ }`);
+ const after=await readNode(page,binding);
  if(JSON.stringify(before)!==JSON.stringify(after))return {verified:false,reason:'elim_outlier_owner_changed'};
  return {...result,node_context:after};
 }
 // Only the owned local field collection and rendered controls are read. No
 // engine/proxy getters, learned statistics or native mutations are invoked.
-export function readElimOutlierBrowser(prefix){
+export function readElimOutlierBrowser(prefix,wizard,wizardRoot){
  const fail=reason=>({verified:false,reason}),base=prefix+';WizrdMCF;ElimOutlierWizard;';
  const exact=t=>[...document.querySelectorAll('[data-tid='+JSON.stringify(t)+']')];
+ const wizardView=globalThis.Ext?.getCmp?.(wizardRoot?.id);
+ if(!wizardView||wizardView.el?.dom!==wizardRoot||wizardView.Controller!==wizard||wizard?.FView!==wizardView)return fail('elim_outlier_binding_owner');
  const roots=exact(base.slice(0,-1));if(roots.length!==1||!roots[0].checkVisibility({checkVisibilityCSS:true}))return fail('elim_outlier_root');
+ if(!wizardRoot.contains(roots[0]))return fail('elim_outlier_binding_owner');
  const cmp=k=>{const es=exact(base+k);if(es.length!==1||!roots[0].contains(es[0]))return null;const c=globalThis.Ext?.getCmp?.(es[0].id);return c?.el?.dom===es[0]?c:null;};
  const grid=cmp('grdColumnsSettings'),store=grid?.getStore?.(),data=store?.getData?.(),rs=data?.items,source=data?.getSource?.()?.items;
  if(store?.$className!=='Ext.data.Store'||store.isBufferedStore||store.isLoading?.()||store.getProxy?.()?.$className!=='bg.ext.CollectionProxy'
@@ -28,12 +37,11 @@ export function readElimOutlierBrowser(prefix){
  // Selection changes before PrepareViewAfterColumnSelect finishes saving the
  // previous field and initializing its editors. Next is ignored while the
  // shared native wizard queue is busy, even without a visible mask.
- const view=globalThis.Ext?.getCmp?.(roots[0].id),controller=view?.['@@TestCmpController'];
- const wizardRoots=exact(prefix+';WizrdMCF'),wizardView=wizardRoots.length===1?globalThis.Ext?.getCmp?.(wizardRoots[0].id):null;
- // Native JoinWizard moves the page out of the vendor FView; testable keeps
- // its controller on the rendered page through @@TestCmpController.
+ const view=globalThis.Ext?.getCmp?.(roots[0].id),controller=view?.GetController?.();
+ // Native wizard moves the page out of the vendor FView; Studio exposes its
+ // controller on the rendered page through GetController().
  if(view?.el?.dom!==roots[0]||controller?.constructor?.name!=='ElimOutlierWizard'||controller.FColumnsStore!==store
-  ||controller.FWizardForm?.FView!==wizardView||wizardView?.el?.dom!==wizardRoots[0])return fail('elim_outlier_binding_owner');
+  ||controller.FWizardForm!==wizard||controller.FWizardForm?.FView!==wizardView)return fail('elim_outlier_binding_owner');
  const queues=Object.getOwnPropertySymbols(wizardView).filter(s=>s.description==='LockQueue');
  if(queues.length!==1||wizardView[queues[0]]?.IsEmpty!==true
   ||(selection[0]??null)!==(controller.FCurrentRecord??null)

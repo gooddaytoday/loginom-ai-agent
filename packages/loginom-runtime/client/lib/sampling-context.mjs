@@ -53,7 +53,10 @@ export function readSamplingBrowser(prefix){
  const sizes=sizeGrid.rows,sequence=sequenceGrid?.rows??[],partition=kind==='PartitionComponentWizard';
  if(sizes.length<(partition?2:1)||sizes.length>(partition?3:2))return fail('sampling_size_count');
  const readUnits=sizeGrid=>Array.from({length:partition?2:1},(_,index)=>{
-  const cells=exact(sizeGrid.base+';colSizeType_'+index).filter(e=>shell.contains(e)&&e.querySelectorAll('img[role=button]').length===1);
+  const sizeRow=sizeGrid.rows[index];
+  const rowCellTids=sizeRow?sizeRow.tids.filter(t=>t.startsWith(sizeGrid.base+';colSizeType_')&&!t.endsWith('_SummaryRow')):[];
+  const candidateTids=rowCellTids.length?rowCellTids:[sizeGrid.base+';colSizeType_'+index];
+  const cells=candidateTids.flatMap(tid=>exact(tid)).filter(e=>shell.contains(e)&&e.querySelectorAll('img[role=button]').length===1&&(!sizeRow||e.closest('[data-recordid]')?.getAttribute('data-recordid')===sizeRow.record_id));
   if(cells.length!==1)return null;
   const icon=cells[0].querySelector('img[role=button]'),row=cells[0].closest('[data-recordid]');if(!row)return null;
   // Partition's summary repeats colSizeType_1. Reuse the reference already
@@ -61,7 +64,7 @@ export function readSamplingBrowser(prefix){
   // one here or infer it from the ambiguous cell's identity anchor.
   const observed=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')],iconRef=observed?.document===document?observed.ids?.get(icon):null;
   if(typeof iconRef!=='string'||observed.refs?.get(iconRef)?.deref()!==icon)return null;
-  const controls=role=>[...row.querySelectorAll('[data-tid]')].filter(e=>new RegExp(';col'+role+'Size;FloatPropEdit(?:-[0-9]+)?;PropContainer;ValueContainer;ValueControl$').test(e.getAttribute('data-tid')??''));
+  const controls=role=>[...row.querySelectorAll('[data-tid]')].filter(e=>new RegExp(';col'+role+'Size;FloatPropEdit(?:-[0-9]+)?;(?:PropContainer;ValueContainer;)?ValueControl$').test(e.getAttribute('data-tid')??''));
   const absolute=controls('Absolute'),relative=controls('Relative');
   if(absolute.length!==1||relative.length!==1)return null;
   const ac=component(absolute[0].getAttribute('data-tid')),rc=component(relative[0].getAttribute('data-tid'));

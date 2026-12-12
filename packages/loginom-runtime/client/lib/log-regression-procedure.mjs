@@ -300,7 +300,9 @@ async function configureLogRegressionPartition(channel,p){
  for(const [key,suffix] of [['train',''],['test','-1']]){
   const value=wanted[key+'_percent'];
   if(state.node_logregression.values[key]===value)continue;
-  const tid='SizeGridForm;colRelativeSize;FloatPropEdit'+suffix+';PropContainer;ValueContainer;ValueControl';
+  const fullTid='SizeGridForm;colRelativeSize;FloatPropEdit'+suffix+';PropContainer;ValueContainer;ValueControl';
+  const flatTid='SizeGridForm;colRelativeSize;FloatPropEdit'+suffix+';ValueControl';
+  const tid=state.ui.elements.some(e=>e.tid===state.wizard.root_tid+';LearnPartitionWizard;'+flatTid)?flatTid:fullTid;
   await act(tid,{verb:'fill',text:String(value)});state=await observe('logistic partition percentage input');
   await act(tid,{verb:'press',key:'Tab'});state=await observe('logistic partition percentage committed');
   need(state.node_logregression.values[key]===value,'partition percentage differs: '+key);

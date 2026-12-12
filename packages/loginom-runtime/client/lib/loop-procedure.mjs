@@ -39,7 +39,14 @@ export function readLoopSourceBrowser(t){
   return [0,1].map(direction=>{const p=one(ps.filter(p=>p.FType===direction));
    let zero=p.FPortIndex===0;
    if(p.FPortIndex===undefined){
-    const g=d.FmxGraph,e=g?.view?.getState(p.FCell)?.shape?.node,tid=e?.getAttribute('data-tid');
+    const g=d.FmxGraph,e=g?.view?.getState(p.FCell)?.shape?.node;
+    let tid=e?.getAttribute('data-tid')??null;
+    if(!tid&&e&&p.FCell?.FTidAttrDisabled===true&&g.connectionHandler?.iconState?.cell===p.FCell
+     &&(!d.FHandlers?.FConnectionHandler||d.FHandlers.FConnectionHandler.FDisabledTidPort===p.FCell)
+     &&Array.isArray(g.connectionHandler.icons)){
+     const iconNodes=g.connectionHandler.icons.map(i=>i?.node).filter(n=>n&&g.container.contains(n)&&n.getAttribute?.('data-tid'));
+     if(iconNodes.length===1)tid=iconNodes[0].getAttribute('data-tid');
+    }
     zero=typeof tid==='string'&&tid.startsWith(t.workflow_ref.prefix+';Graph;')
      &&tid.endsWith(';'+(direction===0?'Input':'Output')+(variable&&direction===0?'_Var-0':'_Data-0'))&&g.container.contains(e)
      &&g.container.querySelectorAll('[data-tid='+JSON.stringify(tid)+']').length===1;

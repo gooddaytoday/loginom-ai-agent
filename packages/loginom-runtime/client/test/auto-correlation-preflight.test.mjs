@@ -79,6 +79,11 @@ test('row count reads only the owned settled preview cache',()=>{
   dc.FDataSource.$FHelper.$FRowCount=8;assert.equal(readAutoCorrelationSourceRowCount(b).reason,'row_count_unsettled');
   dc.FDataSource.$FHelper.$FRowCount=0;dt.FDataSourceStore.loading=true;assert.equal(readAutoCorrelationSourceRowCount(b).reason,'row_count_loading');
   dt.FDataSourceStore.loading=false;assert.equal(readAutoCorrelationSourceRowCount({...b,port_guid:'other'}).reason,'row_count_preview_binding');
+  // Studio 7.5 minified $FHelper lacks $FRowCount: fall back to settled store/proxy totals, still failing closed on mismatch.
+  dc.FDataSource.$FHelper={$c:20};dt.FTotalRowCount=20;dt.FDataSourceStore={loading:false,getTotalCount:()=>20,proxy:{FTotalRowCount:20}};
+  assert.deepEqual(readAutoCorrelationSourceRowCount(b),{verified:true,row_count:20});
+  dt.FDataSourceStore={loading:false,getTotalCount:()=>19,proxy:{FTotalRowCount:20}};
+  assert.equal(readAutoCorrelationSourceRowCount(b).reason,'row_count_unsettled');
  }finally{Object.assign(globalThis,saved);}
 });
 

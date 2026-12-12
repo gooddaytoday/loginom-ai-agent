@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import {readBinningBrowser,readBinningContext} from '../lib/binning-context.mjs';
-function fixture(){
+import {makeBinningContextCode,readBinningBrowser,readBinningContext} from '../lib/binning-context.mjs';
+function fixture(form={}){
  const prefix='MF;TF-1',base=prefix+';WizrdMCF;MethodSettingsWizard-1',elements=[],components={};
- const element=(tid,parent)=>{const e={id:'e'+elements.length,tid,parent,checkVisibility:()=>true,contains(x){return x===this||x?.parent===this;}};elements.push(e);return e;};
- const root=element(base),view={el:{dom:root}},wizard=element(prefix+';WizrdMCF'),w={el:{dom:wizard},[Symbol('LockQueue')]:{IsEmpty:true}};
+ const element=(tid,parent)=>{const e={id:'e'+elements.length,tid,parent,checkVisibility:()=>true,contains(x){return x===this||!!x?.parent&&this.contains(x.parent);}};elements.push(e);return e;};
+ const wizard=element(prefix+';WizrdMCF'),root=element(base,wizard),view={el:{dom:root}},w={el:{dom:wizard},Controller:form,[Symbol('LockQueue')]:{IsEmpty:true}};
+ form.FView=w;
  const records=[{isModel:true,internalId:'row0',data:{Index:0,DisplayName:'RowID',DataType:4,MethodType:0,BinsCount:0,AlwaysDefaultSettings:false}},
   {isModel:true,internalId:'row1',data:{Index:1,DisplayName:'X',DataType:3,MethodType:3,BinsCount:2,AlwaysDefaultSettings:false}}];
  for(const r of records)Object.defineProperty(r.data,'Column',{get(){throw Error('RPC column must never be read');}});
@@ -15,9 +16,9 @@ function fixture(){
  const binStore={$className:'Ext.data.Store',getData:()=>({items:bins}),getCount:()=>bins.length,isLoading:()=>false};
  const binElement=element(base+';grdBins',root),binGrid={el:{dom:binElement},getStore:()=>binStore};
  class MethodSettingsWizard{};
- const controller=Object.assign(new MethodSettingsWizard(),{FView:{},FGrdColumns:grid,FInputColumnStore:store,FBinItemsStore:binStore,FBinsReloading:false,FWizardForm:{FView:w},FViewedColumnRecord:records[1],FMethodSettingFrames:{}});
- view['@@TestCmpController']=controller;Object.assign(components,{[root.id]:view,[wizard.id]:w,[gridElement.id]:grid,[binElement.id]:binGrid});
- const context={Ext:{getCmp:id=>components[id]},document:{querySelectorAll:q=>elements.filter(e=>e.tid===JSON.parse(q.slice(10,-1)))}};
+ const controller=Object.assign(new MethodSettingsWizard(),{FView:{},FGrdColumns:grid,FInputColumnStore:store,FBinItemsStore:binStore,FBinsReloading:false,FWizardForm:form,FViewedColumnRecord:records[1],FMethodSettingFrames:{}});
+ view.GetController=()=>controller;Object.assign(components,{[root.id]:view,[wizard.id]:w,[gridElement.id]:grid,[binElement.id]:binGrid});
+ const context={form,wizard,Ext:{getCmp:id=>components[id]},document:{querySelectorAll:q=>elements.filter(e=>e.tid===JSON.parse(q.slice(10,-1)))}};
  const settings=(method,extra)=>{
   records[1].data.MethodType=method;
   const frame=element('MethodSettingFrame',root);frame.getAttribute=()=> 'MethodSettingFrame';frame.querySelectorAll=()=>[];
@@ -28,10 +29,10 @@ function fixture(){
   }
   controller.FMethodSettingFrames={frequency:{FInputColumnRecord:records[1],FOwner:controller,FView:{el:{dom:frame}}}};
  };
- return {controller,store,binStore,records,bins,selection,grid,w,
+ return {elements,components,form,wizard,controller,store,binStore,records,bins,selection,grid,w,
   frequency:ties=>settings(4,{'cbbTileCount;ValueControl':2,'cbbMatchingObservationsMode;ValueControl':ties,'chkSummTile;ValueControl':false}),
   sd:code=>settings(5,{'cbbSDBinsMode;ValueControl':code,'chkLowerLimitOpen;ValueControl':true,'chkUpperLimitOpen;ValueControl':true}),
-  read:()=>JSON.parse(JSON.stringify(vm.runInNewContext('('+readBinningBrowser.toString()+')('+JSON.stringify(prefix)+')',context)))};
+  read:()=>JSON.parse(JSON.stringify(vm.runInNewContext('('+readBinningBrowser.toString()+')('+JSON.stringify(prefix)+',form,wizard)',context)))};
 }
 test('SD reads native zero-based coefficient and retains observed false open-tail inclusion',()=>{
  const f=fixture();f.sd(0);f.bins[0].data.BoundModes=0;f.bins[1].data.BoundModes=1;

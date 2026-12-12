@@ -3,20 +3,29 @@ export function makeCoarseClassesContextCode(binding){validatePreparedNodeContex
 export async function readCoarseClassesContext(page,binding,readNode=readPreparedNodeContext,readBrowser=readCoarseClassesBrowser){
  const before=await readNode(page,binding);
  if(!before.verified||before.surface!=='wizard'||before.input_port||before.output_port)return {verified:false,reason:'coarse_classes_surface'};
- const result=await page.evaluate(readBrowser,binding.workflow_ref.prefix),after=await readNode(page,binding);
+ // The active wizard can switch between evaluations even when its TID stays the same.
+ const result=await readNode(page,binding,`(b,inspect)=>{
+  const {nodeContext,model,root}=inspect(b,true);
+  if(nodeContext?.surface!=='wizard'||nodeContext.input_port||nodeContext.output_port)return {verified:false,reason:'coarse_classes_surface'};
+  return (${readBrowser.toString()})(b.workflow_ref.prefix,model,root);
+ }`);
+ const after=await readNode(page,binding);
  if(JSON.stringify(before)!==JSON.stringify(after))return {verified:false,reason:'coarse_classes_owner_changed'};
  return {...result,node_context:after};
 }
 // LAB-775: only rendered data-tid owners and complete local UI stores. No
 // Column/Engine getters or server methods are read, invoked or replaced.
-export function readCoarseClassesBrowser(prefix){
+export function readCoarseClassesBrowser(prefix,wizard,wizardRoot){
  const fail=reason=>({verified:false,reason}),base=prefix+';WizrdMCF;CoarseClassesWizard-1';
  const exact=t=>[...document.querySelectorAll('[data-tid='+JSON.stringify(t)+']')];
  const editors=exact(prefix+';WizrdMCF;CoarseClassesWizard-2;CoarseClassesEditor');
  const editorBox=editors.length===1?editors[0].getBoundingClientRect():null;
- if(editors.length===1&&editors[0].checkVisibility({checkVisibilityCSS:true})&&editorBox.width>0&&editorBox.height>0&&editorBox.right>0&&editorBox.bottom>0&&editorBox.left<innerWidth&&editorBox.top<innerHeight){
-  const editor=editors[0],owner=exact(prefix+';WizrdMCF'),w=owner.length===1&&globalThis.Ext?.getCmp?.(owner[0].id);
-  if(!w||w.el?.dom!==owner[0]||!owner[0].contains(editor))return fail('coarse_classes_model_owner');
+ const modelVisible=editors.length===1&&editors[0].checkVisibility({checkVisibilityCSS:true})&&editorBox.width>0&&editorBox.height>0&&editorBox.right>0&&editorBox.bottom>0&&editorBox.left<innerWidth&&editorBox.top<innerHeight;
+ const w=globalThis.Ext?.getCmp?.(wizardRoot?.id);
+ if(!w||w.el?.dom!==wizardRoot||w.Controller!==wizard||wizard?.FView!==w)return fail(modelVisible?'coarse_classes_model_owner':'coarse_classes_page_owner');
+ if(modelVisible){
+  const editor=editors[0];
+  if(!wizardRoot.contains(editor))return fail('coarse_classes_model_owner');
   const queues=Object.getOwnPropertySymbols(w).filter(s=>s.description==='LockQueue');
   if(queues.length!==1||w[queues[0]]?.IsEmpty!==true)return fail('coarse_classes_model_pending');
   const records=name=>{const es=exact(editor.getAttribute('data-tid')+';'+name),g=es.length===1&&globalThis.Ext?.getCmp?.(es[0].id),s=g?.getStore?.();
@@ -31,10 +40,10 @@ export function readCoarseClassesBrowser(prefix){
  }
  const roots=exact(base),root=roots[0];
  if(roots.length!==1||!root.checkVisibility({checkVisibilityCSS:true}))return fail('coarse_classes_root');
+ if(!wizardRoot.contains(root))return fail('coarse_classes_page_owner');
  const cmp=t=>{const es=exact(t),c=es.length===1&&globalThis.Ext?.getCmp?.(es[0].id);return c?.el?.dom===es[0]&&root.contains(es[0])?c:null;};
- const wizard=exact(prefix+';WizrdMCF'),w=wizard.length===1?globalThis.Ext?.getCmp?.(wizard[0].id):null;
- const view=globalThis.Ext?.getCmp?.(root.id),controller=view?.['@@TestCmpController'];
- if(view?.el?.dom!==root||!controller||controller.FWizardForm?.FView!==w)return fail('coarse_classes_page_owner');
+ const view=globalThis.Ext?.getCmp?.(root.id),controller=view?.GetController?.();
+ if(view?.el?.dom!==root||!controller||controller.FWizardForm!==wizard||controller.FWizardForm?.FView!==w)return fail('coarse_classes_page_owner');
  const queues=Object.getOwnPropertySymbols(w).filter(s=>s.description==='LockQueue');
  if(queues.length!==1||w[queues[0]]?.IsEmpty!==true)return fail('coarse_classes_pending');
  const g=cmp(base+';grdColumns'),store=g?.getStore?.(),data=store?.getData?.(),rs=data?.items,source=data?.getSource?.()?.items;

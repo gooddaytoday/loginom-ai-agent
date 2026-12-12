@@ -47,8 +47,8 @@ export async function configureSmoothing(channel,p,{inputMapping,mode='hodrick_p
     const cell=one(s,e=>e.smoothing_cell?.record_id===field.record_id&&e.smoothing_cell.part==='algorithm'&&e.allowed_actions.includes('double_click'),'exact algorithm cell unavailable');
     await channel.perform({condition:'open smoothing algorithm',initialObservation:s,ready,identity:()=>field,resolve:()=>({verb:'double_click',ref:cell.ref})});
     s=await observe(channel,'smoothing algorithm editor');
-    const label='Вейвлет-сглаживание';
-    const optionMatches=e=>e.tid===s.wizard.root_tid+';SmoothingWizard;grdColumnsSettings;tbl;celleditor;cbx;boundlist;'+label&&e.allowed_actions.includes('click');
+    const label='Вейвлет-сглаживание',optionBase=s.wizard.root_tid+';SmoothingWizard;grdColumnsSettings;tbl;celleditor;cbx;boundlist;';
+    const optionMatches=e=>(e.tid===optionBase+label||e.tid===optionBase+label.replaceAll('-','_'))&&e.allowed_actions.includes('click');
     // Native double click can open the list directly and occlude its picker.
     if(!s.ui.elements.some(optionMatches)){await act(s,'grdColumnsSettings;tbl;celleditor;cbx;trg_picker',{verb:'click'});s=await observe(channel,'smoothing algorithm options');}
     const option=one(s,optionMatches,'algorithm option unavailable: '+label);

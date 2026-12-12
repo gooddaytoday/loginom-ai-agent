@@ -27,13 +27,13 @@ export function readDataToVarBrowser(prefix){
  const chains=components.map(c=>c.getStore?.()),stores=chains.map(s=>s?.getSource?.());
  if(chains.some(s=>s?.$className!=='Ext.data.ChainedStore'||s.isLoading?.())||!stores[0]||stores[0]!==stores[1])return fail('datatovar_source_binding');
  const store=stores[0],data=store.getData?.(),records=data?.items,source=data?.getSource?.()?.items;
- if(store.$className!=='Ext.data.Store'||store.isBufferedStore||store.isLoading?.()||!Array.isArray(records)||records.length>1000
+ if(store.$className!=='Ext.data.Store'||store.isBufferedStore||store.isLoading?.()||!Array.isArray(records)||records.length>1002
   ||store.getCount?.()!==records.length||source&&(source.length!==records.length||source.some(r=>!records.includes(r))))return fail('datatovar_source_inventory');
  const partitions=chains.map(s=>s.getData?.()?.items);
  if(partitions.some(rs=>!Array.isArray(rs)||rs.some(r=>!records.includes(r))||new Set(rs).size!==rs.length)
   ||partitions[0].length+partitions[1].length!==records.length||partitions[0].some(r=>partitions[1].includes(r)))return fail('datatovar_partition');
  const types={1:'boolean',2:'datetime',3:'real',4:'integer',5:'string',6:'variant'},fields=[],ids=new Set(),names=new Set();
- let summary=null;
+ let summary=null,countField=null;
  for(const r of records){
   const d=r?.data,id=String(r?.internalId??'');
   // Native summary row observed in a2-diag:372. It belongs to the store and
@@ -41,6 +41,12 @@ export function readDataToVarBrowser(prefix){
   if(r?.isModel&&id&&!ids.has(id)&&d?.Name===undefined&&d.DataType===0&&d.DisplayName===''&&d.Disposition===3
    &&d.Order===0&&d.Index===0&&d.GroupFunctions===0&&d.Separator===''&&d.Wrapper===''&&d.UniqueOnly===false&&d.Sort===false&&d.SortDirection===0){
    if(summary)return fail('datatovar_duplicate_summary');summary=r;ids.add(id);continue;
+  }
+  // Studio 7.5 adds a synthetic available-only row-count record (CountField: true,
+  // Index: -1, no Name). Ignore it only while unused in grdDataFields; fail closed if used or duplicated.
+  if(r?.isModel&&id&&!ids.has(id)&&d?.CountField===true&&d.Name===undefined&&d.DataType===4&&d.Disposition===0
+   &&d.Index===-1&&partitions[0].includes(r)&&!partitions[1].includes(r)){
+   if(countField)return fail('datatovar_duplicate_count_field');countField=r;ids.add(id);continue;
   }
   if(!r?.isModel||!id||ids.has(id)||typeof d?.Name!=='string'||!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(d.Name)||names.has(d.Name.toLowerCase())
    ||typeof d.DisplayName!=='string'||d.DisplayName.length>256||!types[d.DataType]||!Number.isSafeInteger(d.GroupFunctions)||d.GroupFunctions<0||d.GroupFunctions>16383){
@@ -60,13 +66,13 @@ export function readDataToVarBrowser(prefix){
   const order=partitions[1].indexOf(r);
   fields.push({record_id:id,name:d.Name,label:d.DisplayName,type:types[d.DataType],role:order<0?'available':'selected',order,functions:d.GroupFunctions,settings});
  }
- const selectedFields=partitions[1].filter(r=>r!==summary);
+ const selectedFields=partitions[1].filter(r=>r!==summary&&r!==countField);
  for(const field of fields)field.order=selectedFields.findIndex(r=>String(r.internalId)===field.record_id);
  const selections={};
  for(const [i,role]of ['available','selected'].entries()){
   const selected=components[i].getSelectionModel?.().getSelection?.();
   if(!Array.isArray(selected)||new Set(selected).size!==selected.length||selected.some(r=>!records.includes(r)))return fail('datatovar_selection');
-  selections[role]=selected.filter(r=>r!==summary&&partitions[i].includes(r)).map(r=>String(r.internalId));
+  selections[role]=selected.filter(r=>r!==summary&&r!==countField&&partitions[i].includes(r)).map(r=>String(r.internalId));
  }
  return {verified:true,inventory_complete:true,state_source:'cached_datatovar_source_store',input_fields:fields,
   fields:fields.filter(f=>f.role==='selected').sort((a,b)=>a.order-b.order),selections,settings_applied:false};

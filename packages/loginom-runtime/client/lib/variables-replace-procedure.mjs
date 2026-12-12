@@ -51,7 +51,8 @@ export async function configureVariablesReplace(page,task,readNode=readPreparedN
    need(location.origin===origin&&globalThis.bg?.app?.Version===build,'origin/build changed');
    const roots=exact(root);need(roots.length===1&&visible(roots[0]),'one wizard');
    const dialogs=[...document.querySelectorAll('[role="dialog"],.x-window,.bg-dialog')].filter(visible);
-   need(dialog?dialogs.length===1&&dialogs[0].getAttribute('data-tid')===dialog:dialogs.length===0,'foreign dialog');
+   const dialogTids=Array.isArray(dialog)?dialog:dialog?[dialog]:[];
+   need(dialogTids.length?dialogs.length===1&&dialogTids.includes(dialogs[0].getAttribute('data-tid')):dialogs.length===0,'foreign dialog');
    const masks=[...document.querySelectorAll('.x-mask,.x-mask-msg,.bg-mask-message')].filter(visible);
    const ruleGrid=exact(base+';grdReplaceItems')[0],cmp=ruleGrid&&globalThis.Ext?.getCmp?.(ruleGrid.id);
    need(masks.every(m=>cmp?.disabled===true&&m.parentElement===ruleGrid&&m.classList.contains('x-mask')||dialog&&!m.contains(dialogs[0])&&!dialogs[0].contains(m)),'foreign mask');
@@ -69,7 +70,7 @@ export async function configureVariablesReplace(page,task,readNode=readPreparedN
    need(visible(e)&&box.width>0&&box.height>0&&!e.disabled&&!e.closest('.x-item-disabled')&&x>=0&&y>=0&&x<innerWidth&&y<innerHeight&&(hit===e||e.contains(hit)),'enabled hit target');return {x,y};
   },{tid,grid,row,dialog,input,root,base,origin:task.origin,build:task.build});
  };
- const click=async(tid,options={},double=false)=>{lastAction=tid;await owned();await reveal(page,tid,locate,remaining());const p=await inspect(tid,options);effect=true;await page.mouse.click(p.x,p.y,{clickCount:double?2:1});};
+ const click=async(tid,options={},double=false)=>{lastAction=tid;await owned();await reveal(page,tid,locate,Math.min(remaining(),15000));const p=await inspect(tid,options);effect=true;await page.mouse.click(p.x,p.y,{clickCount:double?2:1});};
  const fill=async(tid,text,options={})=>{lastAction=tid;await inspect(tid,{...options,input:true});const input=at(tid).locator('input:visible,textarea:visible');need(await input.count()===1,'unique input');effect=true;await input.fill(text,{timeout:remaining()});await input.press('Tab',{timeout:remaining()});};
  const mode=task.mode??'exact';
  const normalize=r=>({variable:{kind:'input_variable',name:r.selected},type:r.input_fields.find(f=>f.name===r.selected).type,pairs:r.pairs.filter(p=>p.collection_id!==1).map(p=>({from:p.from.value,to:p.to.value})),...(r.pairs.some(p=>p.collection_id===1)?{regex_pairs:r.pairs.filter(p=>p.collection_id===1).map(p=>({pattern:p.from.value,replacement:p.to.value}))}:{}),other:r.other.mode,
@@ -150,9 +151,9 @@ export async function configureVariablesReplace(page,task,readNode=readPreparedN
   for(const field of fields){
    const current=mapped.find(m=>m.name===field.name);if(current.label===field.label)continue;
    await click(mapping+';colDisplayName_'+field.name,{grid:mapping+';grdTargetColumns',row:current.record_id},true);
-   await at('EditVariableForm').waitFor({state:'visible',timeout:remaining()});
-   await fill('EditVariableForm;edtDisplayName',field.label,{dialog:'EditVariableForm'});
-   await click('EditVariableForm;btnApply',{dialog:'EditVariableForm'});mapped=await readMapping(rows=>rows.find(m=>m.name===field.name)?.label===field.label);
+   const editFormTid=await Promise.any(['EditVariableForm',root+';EditVariableForm'].map(t=>at(t).waitFor({state:'visible',timeout:Math.min(remaining(),15000)}).then(()=>t)));
+   await fill(editFormTid+';edtDisplayName',field.label,{dialog:editFormTid});
+   await click(editFormTid+';btnApply',{dialog:editFormTid});mapped=await readMapping(rows=>rows.find(m=>m.name===field.name)?.label===field.label);
    need(mapped.find(m=>m.name===field.name)?.label===field.label,'output label readback differs');
   }
   need(same(mapped.map(({name,label,type})=>({name,label,type})),configuration.input_fields),'output mapping differs');

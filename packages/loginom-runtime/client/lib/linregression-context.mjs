@@ -35,13 +35,27 @@ export function readLinRegressionBrowser(prefix) {
  }
  const partitionBase=prefix+';WizrdMCF;LearnPartitionWizard';
  if(active(partitionBase)){
-  const values={},names={train:'SizeGridForm;colRelativeSize;FloatPropEdit;PropContainer;ValueContainer',test:'SizeGridForm;colRelativeSize;FloatPropEdit-1;PropContainer;ValueContainer',sampling:'pedSamplingMethod',validation:'ValidationSettings;pedLearnValidationMethod'};
-  for(const [key,path] of Object.entries(names)){const c=exactValue(partitionBase+';'+path+';ValueControl');if(!c||!Number.isFinite(c.getValue()))return {verified:false,reason:'linregression_partition'};values[key]=c.getValue();}
+  const sizeValue=(role,suffix)=>{
+   const base=partitionBase+';SizeGridForm;'+role+';FloatPropEdit'+suffix;
+   for(const tid of [base+';PropContainer;ValueContainer;ValueControl',base+';ValueControl']){const c=exactValue(tid);if(c)return {c,tid};}
+   return {c:null,tid:base+';PropContainer;ValueContainer;ValueControl'};
+  };
+  const values={};
+  for(const [key,pair] of [['train',sizeValue('colRelativeSize','')],['test',sizeValue('colRelativeSize','-1')],['sampling',{c:exactValue(partitionBase+';pedSamplingMethod;ValueControl')}],['validation',{c:exactValue(partitionBase+';ValidationSettings;pedLearnValidationMethod;ValueControl')}]]){
+   if(!pair.c||!Number.isFinite(pair.c.getValue()))return {verified:false,reason:'linregression_partition'};
+   values[key]=pair.c.getValue();
+  }
   const sizes=[];
+  const sizeGridEl=[...document.querySelectorAll('[data-tid='+JSON.stringify(partitionBase+';SizeGridForm;grdDataSet')+']')][0]??null;
+  const sizeGridItems=sizeGridEl?globalThis.Ext?.getCmp?.(sizeGridEl.id)?.getStore?.()?.getData?.()?.items:null;
   for(const index of [0,1]){
-   const suffix=index?'-1':'',base=partitionBase+';SizeGridForm;',path=';FloatPropEdit'+suffix+';PropContainer;ValueContainer;ValueControl';
-   const absolute_control_tid=base+'colAbsoluteSize'+path,absolute=exactValue(absolute_control_tid),relative=exactValue(base+'colRelativeSize'+path);
-   const cells=[...document.querySelectorAll('[data-tid='+JSON.stringify(base+'colSizeType_'+index)+']')].filter(e=>e.querySelectorAll('img[role=button]').length===1),icons=cells.length===1?cells[0].querySelectorAll('img[role=button]'):[];
+   const suffix=index?'-1':'',base=partitionBase+';SizeGridForm;';
+   const abs=sizeValue('colAbsoluteSize',suffix),rel=sizeValue('colRelativeSize',suffix);
+   const absolute_control_tid=abs.tid,absolute=abs.c,relative=rel.c;
+   const rowId=Array.isArray(sizeGridItems)&&sizeGridItems[index]?String(sizeGridItems[index].internalId):null;
+   const rowEl=rowId&&sizeGridEl?[...sizeGridEl.querySelectorAll('[data-recordid]')].find(e=>e.getAttribute('data-recordid')===rowId):null;
+   const rowCells=rowEl?[...rowEl.querySelectorAll('[data-tid]')].filter(e=>(e.getAttribute('data-tid')??'').startsWith(base+'colSizeType_')&&e.querySelectorAll('img[role=button]').length===1):[];
+   const cells=rowCells.length===1?rowCells:[...document.querySelectorAll('[data-tid='+JSON.stringify(base+'colSizeType_'+index)+']')].filter(e=>e.querySelectorAll('img[role=button]').length===1),icons=cells.length===1?cells[0].querySelectorAll('img[role=button]'):[];
    const identity=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')],icon=icons[0],icon_ref=identity?.document===document?identity.ids?.get(icon):null;
    if(!absolute||!relative||typeof absolute.isDisabled!=='function'||typeof relative.isDisabled!=='function'||absolute.isDisabled()===relative.isDisabled()
     ||!Number.isSafeInteger(absolute.getValue())||absolute.getValue()<0||icons.length!==1||typeof icon_ref!=='string'||identity.refs?.get(icon_ref)?.deref()!==icon)return {verified:false,reason:'linregression_partition_units'};

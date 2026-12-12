@@ -116,12 +116,13 @@ export async function configureVariablePortMapping(page,task,readNode,openPort,d
    const es=exact(extra.tid).filter(visible),c=es.length===1&&Ext.getCmp(es[0].id);
    if(es.length!==1||!roots[0].contains(es[0])||c?.el.dom!==es[0]||c.disabled)throw Error('Owned variable mapping button required');return point(es[0]);
   }
-  const dialogs=exact('EditTuneVariableForm').filter(visible),dialog=dialogs[0];
-  const field=key=>{const es=exact('EditTuneVariableForm;'+key);return es.length===1&&Ext.getCmp(es[0].id)?.el.dom===es[0]?Ext.getCmp(es[0].id):null;};
+  const dialogs=[b.workflow_ref.prefix+';WizrdMCF;EditTuneVariableForm','EditTuneVariableForm'].flatMap(t=>exact(t)).filter(visible),dialog=dialogs[0];
+  const dialogTid=dialog?.getAttribute('data-tid')??'EditTuneVariableForm';
+  const field=key=>{const es=exact(dialogTid+';'+key);return es.length===1&&Ext.getCmp(es[0].id)?.el.dom===es[0]?Ext.getCmp(es[0].id):null;};
   if(dialogs.length!==1||Ext.getCmp(dialog.id)?.$className!=='bg.wizards.variables.view.EditVariableForm'
    ||[...document.querySelectorAll('[role="dialog"],.x-window,.bg-dialog')].filter(visible).some(e=>e!==dialog)
    ||field('cbxDataType')?.getValue()!==extra.type||field('cbxNullValue')?.getValue()!==extra.is_null)throw Error('Owned variable metadata editor required');
-  return true;
+  return dialogTid;
  },{task,mode,extra,decoderCode:decode.toString()});
  const settle=async(expected)=>{
   const end=Date.now()+Math.min(5000,remaining());let previous=null,matches=0;
@@ -161,13 +162,14 @@ export async function configureVariablePortMapping(page,task,readNode,openPort,d
    for(const want of selected){
     const old=current.fields.find(f=>f.id===want.id);if(old.name===want.name&&old.label===want.label)continue;
     const p=await point('row',{id:want.id});await page.mouse.click(p.x,p.y);await click(form+';btnEditMappingColumn');
-    await at('EditTuneVariableForm').waitFor({state:'visible',timeout:remaining()});
+    await page.waitForFunction(ts=>ts.some(t=>document.querySelector('[data-tid='+JSON.stringify(t)+']')?.checkVisibility({checkVisibilityCSS:true})),[root+';EditTuneVariableForm','EditTuneVariableForm'],{timeout:remaining()});
+    const dialogTid=await inspect('dialog',{type:want.type,is_null:want.is_null});
     for(const [key,value] of [['edtName',want.name],['edtDisplayName',want.label]]){
-     await inspect('dialog',{type:want.type,is_null:want.is_null});const input=at('EditTuneVariableForm;'+key).locator('input:visible');
+     await inspect('dialog',{type:want.type,is_null:want.is_null});const input=at(dialogTid+';'+key).locator('input:visible');
      if(await input.count()!==1)throw Error('Unique variable metadata input required');await input.fill(value,{timeout:remaining()});await input.press('Tab',{timeout:remaining()});
     }
-    await inspect('dialog',{type:want.type,is_null:want.is_null});await at('EditTuneVariableForm;btnApply').click({timeout:remaining()});
-    await page.locator('[data-tid="EditTuneVariableForm"]').waitFor({state:'hidden',timeout:remaining()});
+    await inspect('dialog',{type:want.type,is_null:want.is_null});await at(dialogTid+';btnApply').click({timeout:remaining()});
+    await page.locator('[data-tid='+JSON.stringify(dialogTid)+']').waitFor({state:'hidden',timeout:remaining()});
     current=await settle(value=>value.fields.some(row=>row.id===want.id&&row.name===want.name&&row.label===want.label));
    }
    if(all)for(let destination=0;destination<selected.length;destination++){

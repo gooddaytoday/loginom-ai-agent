@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import {readCoarseClassesBrowser,readCoarseClassesContext} from '../lib/coarse-classes-context.mjs';
-function fixture({savedEvent=false,manualModel=false,offscreenModel=false,inputBounds}={}){
+import {makeCoarseClassesContextCode,readCoarseClassesBrowser,readCoarseClassesContext} from '../lib/coarse-classes-context.mjs';
+function fixture({savedEvent=false,manualModel=false,offscreenModel=false,inputBounds,form={}}={}){
  const prefix='MF;TF-1',base=prefix+';WizrdMCF;CoarseClassesWizard-1',elements=[],components={};
- const el=(tid,parent)=>{const e={id:'e'+elements.length,tid,parent,getAttribute:()=>tid,getBoundingClientRect:()=>({left:0,top:0,right:100,bottom:100,width:100,height:100}),checkVisibility:()=>true,contains:x=>x===e||x?.parent===e,querySelectorAll:()=>elements.filter(x=>x.parent===e)};elements.push(e);return e;};
- const root=el(base),wizard=el(prefix+';WizrdMCF'),w={el:{dom:wizard},[Symbol('LockQueue')]:{IsEmpty:true}};
+ const el=(tid,parent)=>{const e={id:'e'+elements.length,tid,parent,getAttribute:()=>tid,getBoundingClientRect:()=>({left:0,top:0,right:100,bottom:100,width:100,height:100}),checkVisibility:()=>true,contains:x=>x===e||!!x?.parent&&e.contains(x.parent),querySelectorAll:()=>elements.filter(x=>x.parent===e)};elements.push(e);return e;};
+ const wizard=el(prefix+';WizrdMCF'),root=el(base,wizard),w={el:{dom:wizard},Controller:form,[Symbol('LockQueue')]:{IsEmpty:true}};
+ form.FView=w;
  const records=['X','Target'].map((name,index)=>({isModel:true,internalId:'row'+index,data:{Index:index,Name:name,DisplayName:name,DataType:5,DataKind:2,ColumnPurpose:0}}));
  for(const r of records)Object.defineProperty(r.data,'Column',{get(){throw Error('Column RPC must never be read');}});
  const store={$className:'Ext.data.Store',getData:()=>({items:records}),getCount:()=>records.length,isLoading:()=>false};
@@ -15,8 +16,8 @@ function fixture({savedEvent=false,manualModel=false,offscreenModel=false,inputB
  // Native Ext.grid.Panel and Ext.view.Table share this exact store and both
  // expose getSelectionModel. A descendant search counts the inventory twice.
  class CoarseClassesWizard{}
- const controller=Object.assign(new CoarseClassesWizard(),{FColumnsStore:store,FWizardForm:{FView:w}});
- Object.assign(components,{[root.id]:{el:{dom:root},'@@TestCmpController':controller},[wizard.id]:w,[gridEl.id]:g,[viewEl.id]:{...g,el:{dom:viewEl}}});
+ const controller=Object.assign(new CoarseClassesWizard(),{FColumnsStore:store,FWizardForm:form});
+ Object.assign(components,{[root.id]:{el:{dom:root},GetController:()=>controller},[wizard.id]:w,[gridEl.id]:g,[viewEl.id]:{...g,el:{dom:viewEl}}});
  const modelRows=[{data:{Index:0,LowBorder:-Infinity,HighBorder:7}},{data:{Index:1,LowBorder:7,HighBorder:Infinity}}];
  if(manualModel){
   root.checkVisibility=()=>offscreenModel;const editor=el(prefix+';WizrdMCF;CoarseClassesWizard-2;CoarseClassesEditor',wizard);
@@ -38,8 +39,8 @@ function fixture({savedEvent=false,manualModel=false,offscreenModel=false,inputB
    components[e.id]={el:{dom:e},getValue:()=>value};
   }
  }
- const context={innerWidth:1280,innerHeight:800,Ext:{getCmp:id=>components[id]},document:{querySelectorAll:q=>elements.filter(e=>e.tid===JSON.parse(q.slice(10,-1)))}};
- return {controller,store,records,modelRows,read:()=>JSON.parse(JSON.stringify(vm.runInNewContext('('+readCoarseClassesBrowser.toString()+')('+JSON.stringify(prefix)+')',context)))};
+ const context={form,wizard,innerWidth:1280,innerHeight:800,Ext:{getCmp:id=>components[id]},document:{querySelectorAll:q=>elements.filter(e=>e.tid===JSON.parse(q.slice(10,-1)))}};
+ return {elements,components,form,wizard,controller,store,records,modelRows,read:()=>JSON.parse(JSON.stringify(vm.runInNewContext('('+readCoarseClassesBrowser.toString()+')('+JSON.stringify(prefix)+',form,wizard)',context)))};
 }
 test('input interval membership reads its selected native checkbox independently of port flags',()=>{
  for(const checked of [false,true]){

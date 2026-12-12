@@ -20,15 +20,25 @@ export function readConditionWizard(prefix){
  if(!page)return fail('condition_wizard_page');
  const errorButton=exact(root+';btnError')[0],error=shown(errorButton)?errorButton.getAttribute('data-qtip')??'':null;
  const result={verified:true,page,error};
- const portRows=records(cmp(sockets+';grdSockets'),32);
+ const portsGrid=cmp(sockets+';grdSockets'),portRows=records(portsGrid,32);
  if(page==='ports'){
   if(!portRows)return fail('condition_port_inventory');
   const kinds={'Таблица':'table','Переменные':'variables','Дерево данных':'tree'};
   result.ports=[];
+  const rowCell=(grid,r,prefixTid,fallbackTid)=>{
+   const rowNode=grid?.getView?.()?.getNode?.(r);
+   if(rowNode){
+    const cs=[...rowNode.querySelectorAll('[data-tid]')].filter(e=>(e.getAttribute('data-tid')??'').startsWith(prefixTid));
+    if(cs.length===1)return cs;
+   }
+   return exact(fallbackTid);
+  };
   for(const [i,r] of portRows.entries()){
-   const d=r?.data,cell=exact(sockets+';colSocketType_'+i),kind=cell.length===1?kinds[cell[0].textContent.trim()]:undefined;
+   const d=r?.data,cell=rowCell(portsGrid,r,sockets+';colSocketType_',sockets+';colSocketType_'+i),kind=cell.length===1?kinds[cell[0].textContent.trim()]:undefined;
+   const passCell=rowCell(portsGrid,r,sockets+';colPassToOutput_',sockets+';colPassToOutput_'+i);
    if(!r?.isModel||d?.Index!==i||typeof d.Name!=='string'||typeof d.DisplayName!=='string'||typeof d.PassToOutput!=='boolean'||!kind)return fail('condition_port_record');
-   result.ports.push({index:i,record_id:String(r.internalId),kind,name:d.Name,label:d.DisplayName,pass_to_output:d.PassToOutput});
+   result.ports.push({index:i,record_id:String(r.internalId),kind,name:d.Name,label:d.DisplayName,pass_to_output:d.PassToOutput,
+    ...(passCell.length===1?{pass_to_output_tid:passCell[0].getAttribute('data-tid')}:{})});
   }
  }
  if(page==='branches'){
@@ -50,8 +60,15 @@ export function readConditionWizard(prefix){
   for(const [i,r] of conditions.entries()){const d=r?.data;
    if(!r?.isModel||d?.Index!==i)return fail('condition_record');
    const field=fields?.filter(f=>f.data.Value===d.Value)??[];
-   const v=d.CompareValue,cell=exact(params+';ConditionsView;colField_'+i);
+   const v=d.CompareValue,condRow=view?.getView?.()?.getNode?.(r);
+   const findCond=(col,fallback)=>{
+    if(condRow){const cs=[...condRow.querySelectorAll('[data-tid]')].filter(e=>(e.getAttribute('data-tid')??'').startsWith(params+';ConditionsView;'+col));if(cs.length===1)return cs;}
+    return exact(params+';ConditionsView;'+fallback);
+   };
+   const cell=findCond('colField_','colField_'+i),valCell=findCond('colCompareValue_','colCompareValue_'+i);
    result.conditions.push({index:i,record_id:String(r.internalId),field_text:cell.length===1?cell[0].textContent.trim():null,
+    ...(cell.length===1?{field_tid:cell[0].getAttribute('data-tid')}:{}),
+    ...(valCell.length===1?{compare_value_tid:valCell[0].getAttribute('data-tid')}:{}),
     field:field.length===1?{name:field[0].data.Name,variable:field[0].data.IsVariableField===true,socket_guid:field[0].data.SocketGuid,data_type:field[0].data.DataType}:null,
     data_type:d.DataType,aggregation:d.AggregationType,relation:relations[d.RelationType]??('native:'+d.RelationType),
     value:v===null||typeof v==='string'||Number.isSafeInteger(v)?v:'unsupported',or:d.ConcatenationType!==0,case_sensitive:d.CaseSensitive===true});}
@@ -109,7 +126,7 @@ export async function configureCondition(page,task,readNode=readPreparedNodeCont
     const count=s.ports.length+1;s=await state(x=>x.page==='ports'&&x.ports.length===count,'added '+kind+' port');
     need(s.ports.at(-1).kind===kind,'added port kind differs');
    }
-   for(const port of s.ports)if(!port.pass_to_output){await click(sockets+'colPassToOutput_'+port.index);s=await state(x=>x.ports[port.index]?.pass_to_output===true,'pass to output');}
+   for(const port of s.ports)if(!port.pass_to_output){await click(port.pass_to_output_tid??sockets+'colPassToOutput_'+port.index);s=await state(x=>x.ports[port.index]?.pass_to_output===true,'pass to output');}
   }
   need(s.ports.length===2&&s.ports[0].kind==='table'&&s.ports[1].kind==='variables'&&s.ports.every(p=>p.pass_to_output),
    'requires exactly table input 0 and variables input, both passed to output; other port layouts are not supported');
@@ -133,7 +150,7 @@ export async function configureCondition(page,task,readNode=readPreparedNodeCont
     // and the editor list: match the rendered field cell («Порт2.Mode»)
     // against the editor list, opened read-only and cancelled with Escape.
     const before=effect;
-    await click(cv+'colField_0');await focused(cv+'tbl;celleditor');await click(cv+'tbl;celleditor;cbx;trg_picker');
+    await click(c.field_tid??cv+'colField_0');await focused(cv+'tbl;celleditor');await click(cv+'tbl;celleditor;cbx;trg_picker');
     const list=await state(x=>x.field_options?.length>0,'saved condition field list').catch(async error=>{const x=await page.evaluate(readWizard,prefix);
      throw Error(error.message+'; field '+JSON.stringify(c.field_text)+', options '+JSON.stringify(x.field_options?.map(o=>[o.name,o.variable])??null));});
     await page.keyboard.press('Escape');await page.keyboard.press('Escape');
@@ -158,7 +175,7 @@ export async function configureCondition(page,task,readNode=readPreparedNodeCont
    phase='condition';
    if(s.conditions.length===0){await click(cv+'btnAdd');s=await state(x=>x.conditions.length===1,'condition row');}
    need(s.conditions.length===1,'supports one condition row; found '+s.conditions.length);
-   await click(cv+'colField_0');await focused(cv+'tbl;celleditor');await click(cv+'tbl;celleditor;cbx;trg_picker');
+   await click(s.conditions[0]?.field_tid??cv+'colField_0');await focused(cv+'tbl;celleditor');await click(cv+'tbl;celleditor;cbx;trg_picker');
    s=await state(x=>x.field_options?.length>0,'field list');
    const options=s.field_options.filter(f=>f.variable&&f.name===want.variable);
    need(options.length===1,'variable '+JSON.stringify(want.variable)+' is not an input variable; link variables to input 0 and use its exact name. Available: '
@@ -168,7 +185,7 @@ export async function configureCondition(page,task,readNode=readPreparedNodeCont
    await page.keyboard.press('Enter');
    s=await state(x=>x.conditions[0]?.field?.name===want.variable&&x.conditions[0].field.variable,'selected variable');
    need(s.conditions[0].aggregation!==1&&s.conditions[0].relation==='=','variable condition must have no aggregation and relation =');
-   await click(cv+'colCompareValue_0');await focused(cv+'tbl;celleditor');
+   await click(s.conditions[0]?.compare_value_tid??cv+'colCompareValue_0');await focused(cv+'tbl;celleditor');
    await typeValue(String(want.value));
    s=await state(x=>x.conditions[0]?.value===want.value,'compare value').catch(async error=>{
     if(!/did not settle/.test(error.message))throw error;return page.evaluate(readWizard,prefix);});

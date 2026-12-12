@@ -79,7 +79,7 @@ export function readMappingBrowser(request) {
       &&e.getAttribute('role')==='presentation'&&!e.textContent.trim()&&parent===document.body
       &&parent.getAttribute('data-tid')==='MF'&&wizard.length===1&&model?.FView?.el?.dom===wizard[0]
       &&wizard[0].contains(root)){
-      const forms=exact('EditTuneColumnDefForm').filter(f=>f.checkVisibility({checkVisibilityCSS:true}));
+      const forms=[...exact(prefix+';WizrdMCF;EditTuneColumnDefForm'),...exact('EditTuneColumnDefForm')].filter(f=>f.checkVisibility({checkVisibilityCSS:true}));
       const grids=exact(base+'grdTargetColumns;tbl').filter(g=>root.contains(g));
       const component=forms.length===1&&globalThis.Ext?.getCmp?.(forms[0].id),native=component?.Controller;
       const records=Object.getOwnPropertyDescriptor(native??{},'Records')?.value;

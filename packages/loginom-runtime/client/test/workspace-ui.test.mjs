@@ -9595,3 +9595,43 @@ test('a scroll outside Files does not wait for rows',async()=>{
  assert.equal(result.status,'SUCCEEDED');assert.equal(inner.scrollTop,500);
  assert.equal(result.trace.some(e=>e.event==='ui_storage_rows_settled'),false);assert.equal(waits,1);
 });
+
+test('wizard finish_wizard uses its freshly observed off-center painted point and refuses if newly covered',async()=>{
+ for(const covered of [false,true]){
+  const page=new Page(),base='MF;TF-1;',panel=page.add('div',base+'NavigationBar;NavigationPanel');
+  page.context.innerWidth=1280;page.context.innerHeight=800;page.viewportSize=()=>({width:1280,height:800});
+  page.waitForTimeout=async ms=>page.clock.advance(ms);
+  let path='';
+  const crumbs=[];
+  for(const label of ['Сервер','Пакеты','Package1','Модуль1','Сценарий','Old','Настройка']){
+   path+=(path?'>':'')+label;
+   const crumb=page.add('a',base+'cnrNaviMode;b.s_'+path,label,undefined,panel);crumbs.push(crumb);
+   if(label==='Сценарий')page.add('span',null,'',undefined,crumb).attrs.class='maptree-icon-workflow';
+   if(label==='Old')page.add('span',null,'',undefined,crumb).attrs.class='bg-vendor-icon-calcdata';
+   if(label==='Настройка')page.add('span',null,'',undefined,crumb).attrs.class='maptree-icon-wizard';
+  }
+  const wizard=page.add('div',base+'WizrdMCF');
+  for(const [key,value] of [['edtDisplayName','Сумма'],['cbxNodeTitleMode','Пользовательская метка']]){
+   const owner=page.add('div',base+'WizrdMCF;DoneWizard;'+key,'',undefined,wizard);
+   page.add('input',null,'',undefined,owner).value=value;
+  }
+  const btn=page.add('button',base+'WizrdMCF;btnDone','Finish',{x:1208,y:379.5,width:64,height:64},wizard);
+  const cover=page.add('div',null,'',{x:1208,y:405,width:64,height:38.5});
+  const snapshot=await page.observe(),button=snapshot.ui.elements.find(e=>e.wizard_finish);
+  assert.ok(button);
+  assert.equal(button.interaction.state,'point_observed');
+  assert.deepEqual(button.interaction.point,{x:1240,y:395.5});
+  if(covered)page.beforeHandleGeometry=target=>{if(target===btn){cover.box.y=379.5;cover.box.height=64;}};
+  const click=page.mouse.click;page.mouse.click=async(...args)=>{
+   await click(...args);
+   wizard.remove();crumbs.at(-1).remove();crumbs.at(-2).remove();
+   const graph=page.add('div',base+'ModelForm;cmpDiagram');
+   const node=page.add('g',base+'Graph;Сумма','',undefined,graph);
+   page.add('span',base+'Graph;Сумма;Label;Label','Сумма',undefined,node);
+  };
+  const result=await page.act({verb:'finish_wizard',ref:button.ref},snapshot);
+  assert.equal(result.status,covered?'NOT_APPLIED':'SUCCEEDED',JSON.stringify(result.error));
+  assert.deepEqual(page.clickedPoints,covered?[]:[{...button.interaction.point,clickCount:1}]);
+  if(covered){assert.equal(result.error.code,'UI_REFERENCE_OBSCURED');assert.equal(result.effect_possible,false);}
+ }
+});

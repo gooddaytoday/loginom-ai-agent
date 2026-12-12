@@ -133,7 +133,7 @@ async function configureSamplingMode(channel,p,{request,inputMapping,base,partit
   let state=await observe('sampling seed visibility');
   const control=s=>{const fields=s.ui.elements.filter(at(key,'fill'));need(fields.length===1,'unique seed control required');return fields[0];};
   const target=control(state);
-  if(target.interaction?.state==='point_not_observed'){
+  if(['point_not_observed','outside_viewport'].includes(target.interaction?.state)){
    // At 1280x800 the stratified form puts seed under rgpBottom.
    // Scroll through a visible control in the same owned pane before typing.
    const scroll=target.scroll;
@@ -196,7 +196,8 @@ async function configureSamplingMode(channel,p,{request,inputMapping,base,partit
    for(const wanted of p.bias_factors){
     const current=categories().find(r=>r.value===wanted.value);if(current.factor===wanted.factor)continue;
     const index=c.bias.rows.findIndex(r=>r.record_id===current.row.record_id);
-    await act('select exact bias category',at(c.bias.base+';colBiasedValue_'+index,'click'),{verb:'click'});
+    const cellTid=current.row.tids?.find(t=>t.startsWith(c.bias.base+';colBiasedValue_'))??c.bias.base+';colBiasedValue_'+index;
+    await act('select exact bias category',at(cellTid,'click'),{verb:'click'});
     c=(await observe('bias category selection')).node_sampling;
     need(c.bias.rows.filter(r=>r.selected).length===1&&c.bias.rows.find(r=>r.selected).record_id===current.row.record_id,'category selection differs');
     await act('edit owned bias factor',at(c.bias.base+';btnBiasedEdit','click'),{verb:'click'});

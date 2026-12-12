@@ -71,7 +71,7 @@ export async function configureVariablesColumnUnion(page,task,readNode=readPrepa
    const need=(v,m)=>{if(!v)throw Error('Variables union '+m);},visible=e=>e.checkVisibility({checkVisibilityCSS:true}),exact=t=>[...document.querySelectorAll('[data-tid='+JSON.stringify(t)+']')];
    need(location.origin===origin&&globalThis.bg?.app?.Version===build,'origin/build');
    const roots=exact(root),dialogs=[...document.querySelectorAll('[role="dialog"],.x-window,.bg-dialog')].filter(visible);
-   need(roots.length===1&&visible(roots[0])&&(dialog?dialogs.length===1&&dialogs[0].getAttribute('data-tid')==='EditVariableForm':dialogs.length===0),'wizard/modal owner');
+   need(roots.length===1&&visible(roots[0])&&(dialog?dialogs.length===1&&[root+';EditVariableForm','EditVariableForm'].includes(dialogs[0].getAttribute('data-tid')):dialogs.length===0),'wizard/modal owner');
    if(dialog){const c=Ext.getCmp(dialogs[0].id),native=c?.Controller,records=Object.getOwnPropertyDescriptor(native??{},'Records')?.value;
     need(c?.$className==='bg.wizards.variables.view.EditVariableForm'&&native?.FView?.el?.dom===dialogs[0]&&Array.isArray(records)&&records.length===1&&records[0].isModel&&Ext.WindowManager?.front===c,'native metadata editor owner');}
    let elements=exact(tid).filter(visible);
@@ -127,10 +127,11 @@ export async function configureVariablesColumnUnion(page,task,readNode=readPrepa
     state=await inventory(s=>!s.fields.some(x=>x.record_id===f.record_id));
    }
    for(const f of wanted){
-    await click(base+';btnAddMappingColumn');await at('EditVariableForm').waitFor({state:'visible',timeout:remaining()});
-    await fill('EditVariableForm;edtName',f.name);await fill('EditVariableForm;edtDisplayName',f.label);
-    await choose('EditVariableForm;cbxDataType',({integer:4,real:3,string:5,boolean:1})[f.type]);
-    await click('EditVariableForm;btnApply',{dialog:true});
+    await click(base+';btnAddMappingColumn');
+    const editFormTid=await Promise.any(['EditVariableForm',root+';EditVariableForm'].map(t=>at(t).waitFor({state:'visible',timeout:Math.min(remaining(),15000)}).then(()=>t)));
+    await fill(editFormTid+';edtName',f.name);await fill(editFormTid+';edtDisplayName',f.label);
+    await choose(editFormTid+';cbxDataType',({integer:4,real:3,string:5,boolean:1})[f.type]);
+    await click(editFormTid+';btnApply',{dialog:true});
     state=await inventory(s=>s.fields.length===wanted.indexOf(f)+1&&s.fields.at(-1)?.name===f.name&&s.fields.at(-1)?.type===f.type);
     const added=state.fields.at(-1);await click(base+';colSourceDisplayName_',{record:added.record_id,cell:'colSourceDisplayName_'});
     const editor=async source_index=>{const end=Math.min(task.deadline,Date.now()+15000);for(;;){await owned();const value=await page.evaluate(readSourceEditor,{base,record:added.record_id,source_index});if(value.verified)return value;need(Date.now()<end,'owned source editor did not settle');await page.waitForTimeout(Math.min(100,remaining()));}};

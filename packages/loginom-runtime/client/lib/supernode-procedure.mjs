@@ -110,7 +110,7 @@ export async function configureSupernodeVariablesBrowser(page,t,readNode,openPor
    draft.id??=values.definitions.at(-1).id;}
   if(await page.evaluate(({root,dialog})=>{
    const exact=t=>[...document.querySelectorAll('[data-tid='+JSON.stringify(t)+']')],visible=e=>e.checkVisibility({checkVisibilityCSS:true});
-   const roots=exact(root),ds=[...document.querySelectorAll('[role="dialog"],.x-window,.bg-dialog')].filter(visible),edit=exact('EditTuneVariableForm').filter(visible);
+   const roots=exact(root),ds=[...document.querySelectorAll('[role="dialog"],.x-window,.bg-dialog')].filter(visible),edit=[root+';EditTuneVariableForm','EditTuneVariableForm'].flatMap(t=>exact(t)).filter(visible);
    const active=edit.length===1&&Ext.getCmp(edit[0].id);
    const masks=[...document.querySelectorAll('.x-mask,.x-mask-msg,.bg-mask-message')].filter(visible).filter(e=>{
     if(dialog&&active?.modal===true&&Ext.WindowManager.getActive()===active&&active.zIndexManager?.mask?.dom===e)return false;
@@ -140,15 +140,15 @@ export async function configureSupernodeVariablesBrowser(page,t,readNode,openPor
     const previous=current;
     await click(form+';btnAddMappingColumn');
     retained=previous;draft={index:previous.definitions.length};
-    await at('EditTuneVariableForm').waitFor({state:'visible',timeout:remaining()});
-    await click('EditTuneVariableForm;cbxDataType;trg_picker',true);
-    await click('EditTuneVariableForm;cbxDataType;boundlist;Целый',true);
+    const editFormTid=await Promise.any(['EditTuneVariableForm',root+';EditTuneVariableForm'].map(tid=>at(tid).waitFor({state:'visible',timeout:Math.min(remaining(),15000)}).then(()=>tid)));
+    await click(editFormTid+';cbxDataType;trg_picker',true);
+    await click(editFormTid+';cbxDataType;boundlist;Целый',true);
     for(const [key,value] of [['edtName',v.name],['edtDisplayName',v.name],['pgcValue;Int64Field',String(v.value)]]){
-     await guard(true);const input=at('EditTuneVariableForm;'+key).locator('input:visible');need(await input.count()===1,'unique definition field required');
+     await guard(true);const input=at(editFormTid+';'+key).locator('input:visible');need(await input.count()===1,'unique definition field required');
      effect=true;await input.fill(value,{timeout:remaining()});await input.press('Tab',{timeout:remaining()});
     }
-    await click('EditTuneVariableForm;btnApply',true);
-    await page.locator('[data-tid="EditTuneVariableForm"]').waitFor({state:'hidden',timeout:remaining()});
+    await click(editFormTid+';btnApply',true);
+    await page.locator('[data-tid='+JSON.stringify(editFormTid)+']').waitFor({state:'hidden',timeout:remaining()});
     draft=null;await guard();current=await inspect();
     need(current.port_guid===previous.port_guid&&current.definitions.length===previous.definitions.length+1
      &&previous.definitions.every((d,i)=>JSON.stringify(d)===JSON.stringify(current.definitions[i])),'Add changed retained definitions');

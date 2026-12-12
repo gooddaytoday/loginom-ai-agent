@@ -409,8 +409,15 @@ export async function readNodePortOutput(page,binding,request,options,readNode=r
    for(const list of node.FPorts){need(Array.isArray(list.FCollection)&&list.FCollection.length<=100,'port_bound');candidates.push(...list.FCollection);}
    const ports=candidates.filter(p=>p.FGuid===target.port_guid);need(ports.length===1,'port_changed');
    const port=ports[0],dom=graph.view.getState(port.FCell)?.shape?.node,tid=before.tid+';Output_'+(target.kind==='tree'?'DataTree-':'Data-')+target.native_index;
+   let domTid=dom?.getAttribute('data-tid')??null;
+   if(!domTid&&dom&&port.FCell?.FTidAttrDisabled===true&&graph.connectionHandler?.iconState?.cell===port.FCell
+    &&(!diagram.FHandlers?.FConnectionHandler||diagram.FHandlers.FConnectionHandler.FDisabledTidPort===port.FCell)
+    &&Array.isArray(graph.connectionHandler.icons)){
+    const iconNodes=graph.connectionHandler.icons.map(i=>i?.node).filter(n=>n&&roots[0].contains(n)&&n.getAttribute?.('data-tid'));
+    if(iconNodes.length===1)domTid=iconNodes[0].getAttribute('data-tid');
+   }
    need(port.parent===node&&(target.kind!=='tree'||port.FCell.parent===node.FCell)&&port.data&&port.FType===1&&port.FSubType===(target.kind==='tree'?target.native_subtype:1)&&port.FStatus===1
-    &&(port.FPortIndex===undefined||port.FPortIndex===target.native_index)&&dom?.getAttribute('data-tid')===tid
+    &&(port.FPortIndex===undefined||port.FPortIndex===target.native_index)&&domTid===tid
     &&roots[0].contains(dom)&&exact(tid).filter(e=>roots[0].contains(e)).length===1,'port_binding_changed');
    const images=[...dom.querySelectorAll('image')],icon=images.length===1?(images[0].getAttribute('href')??images[0].getAttribute('xlink:href'))?.split('/').at(-1):null;
    need(target.kind==='tree'?images.length===1&&typeof icon==='string':['output_table_active.svg','output_table_active_no_automapping.svg'].includes(icon),'inactive_output');

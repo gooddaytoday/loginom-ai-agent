@@ -816,14 +816,33 @@ async function navigatePreparedGraph(page, options) {
         // the native selection overlay, never an arbitrary covering element.
         if(entry.length||nativeControl.FCell.visible!==false||rendered)fail('Graph navigation control unavailable');
         const selection=owner.FControls,element=selection&&graph.view.getState(selection.FCell)?.shape?.node;
+        if(selection?.parent!==owner||selection.FCell?.parent!==owner.FCell||!element||!roots[0].contains(element)||!visible(element))
+          fail('Submodel selection control unavailable');
         const selectionTid=tid+';NodesControls',matches=exact(selectionTid);
-        if(selection?.parent!==owner||selection.FCell?.parent!==owner.FCell||matches.length!==1
-          ||matches[0]!==element||!roots[0].contains(element)||!visible(element))fail('Submodel selection control unavailable');
-        return {control_tid:selectionTid};
+        if(matches.length===1&&matches[0]===element)return {control_tid:selectionTid};
+        // Studio 7.5 omits data-tid on NodesControls overlay; click the verified owned body center.
+        if(element.getAttribute('data-tid')===null){
+          const r=body.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+          const hit=r.width>0&&r.height>0&&x>=0&&y>=0&&x<innerWidth&&y<innerHeight?document.elementFromPoint(x,y):null;
+          if(!hit||!(body.contains(hit)||element.contains(hit)))fail('Submodel selection control unavailable');
+          return {control_point:{x,y},control_tid:tid};
+        }
+        fail('Submodel selection control unavailable');
       }
     }else{
       if(!source.navigationParentWorkflow)fail('Prepared graph has no bound parent');
-      controlTid=ref.prefix+';Graph;LeaveSubmodelLabel;Label';
+      const legacyTid=ref.prefix+';Graph;LeaveSubmodelLabel;Label';
+      const toolbarTid=ref.prefix+';ModelForm;btnLeaveSubmodel';
+      const legacy=exact(legacyTid),toolbar=exact(toolbarTid);
+      if(legacy.length===1&&visible(legacy[0])){
+        controlTid=legacyTid;
+      }else if(legacy.length===0&&toolbar.length===1&&visible(toolbar[0])){
+        const formRoot=model.FView?.el?.dom,cmp=globalThis.Ext?.getCmp?.(toolbar[0].id);
+        if(!formRoot||!formRoot.contains(toolbar[0])||cmp?.el?.dom!==toolbar[0]||cmp.disabled)fail('Graph navigation control unavailable');
+        controlTid=toolbarTid;
+      }else{
+        controlTid=legacyTid;
+      }
     }
     const controls=exact(controlTid);
     if(controls.length!==1||!visible(controls[0]))fail('Graph navigation control unavailable');
@@ -854,7 +873,15 @@ async function navigatePreparedGraph(page, options) {
       if(options.recoverOnly)throw Error('RECEIPT_LOST');
       if(options.graphNavigation.direction==='enter'){
         const selection=await inspect('selection');
-        if(selection.control_tid){
+        if(selection.control_point){
+          const fresh=await inspect('selection');
+          if(fresh.control_point){
+            if(fresh.control_tid!==selection.control_tid||fresh.control_point.x!==selection.control_point.x||fresh.control_point.y!==selection.control_point.y)
+              throw Error('Submodel selection changed before gesture');
+            await page.mouse.click(fresh.control_point.x,fresh.control_point.y);remaining();
+            trace.push({event:'graph_navigation_owner_selected',control_tid:selection.control_tid});
+          }
+        }else if(selection.control_tid){
           const control=page.locator('[data-tid='+JSON.stringify(selection.control_tid)+']');
           await control.click({trial:true,timeout:remaining()});remaining();
           const fresh=await inspect('selection');

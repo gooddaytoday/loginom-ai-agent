@@ -25,7 +25,12 @@ export function readAutoCorrelationSourceRowCount(b){
  const dc=roots.length===1&&globalThis.Ext?.getCmp?.(roots[0].id)?.Controller,dt=dc?.FDataTable,store=dt?.FDataSourceStore,helper=dc?.FDataSource?.$FHelper;
  if(!dc||dc.FModelNode!==node.data||!store||store.loading||store.isLoading?.())return fail('row_count_loading');
  const count=dt.FTotalRowCount;
- if(!Number.isSafeInteger(count)||count<0||count!==helper?.$FRowCount)return fail('row_count_unsettled');
+ const hasHelperCount=helper!=null&&Object.hasOwn(helper,'$FRowCount');
+ const storeTotal=typeof store.getTotalCount==='function'?store.getTotalCount():store.totalCount;
+ const proxyTotal=store.proxy?.FTotalRowCount;
+ const matched=hasHelperCount?count===helper.$FRowCount
+  :(helper&&typeof helper==='object'&&count===storeTotal&&(proxyTotal===undefined||count===proxyTotal));
+ if(!Number.isSafeInteger(count)||count<0||!matched)return fail('row_count_unsettled');
  return {verified:true,row_count:count};
 }
 export async function readAutoCorrelationRowCount({execute,binding,port,deadline,now=Date.now,delay=ms=>new Promise(r=>setTimeout(r,ms))}){

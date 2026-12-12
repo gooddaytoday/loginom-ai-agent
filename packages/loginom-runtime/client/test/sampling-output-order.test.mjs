@@ -47,9 +47,9 @@ test('frozen categorical output requires a complete exact input field set and th
  const m={verified:true,inventory_complete:true,source_identity_verified:false,autosync:false,source_fields:[],
   node_context:{output_port:{port:0}},target_fields:[{...c.input_fields[0],source:null,excluded:false,inherited:false}]};
  validateSamplingOutputMapping(c,m,0);
- for(const mode of ['biased','stratified'])validateSamplingOutputMapping({...c,mode},m,0);
+ for(const mode of ['biased','stratified','uniform'])for(const autosync of [false,true])validateSamplingOutputMapping({...c,mode},{...m,autosync},0);
  for(const mode of ['random','sequential'])assert.throws(()=>validateSamplingOutputMapping({...c,mode},m,0));
- for(const mutate of [m=>m.inventory_complete=false,m=>m.autosync=true,m=>m.source_fields.push({name:'foreign'}),
+ for(const mutate of [m=>m.inventory_complete=false,m=>m.autosync=null,m=>m.source_fields.push({name:'foreign'}),
   m=>m.node_context.output_port.port=1,m=>m.target_fields[0].type='string',m=>m.target_fields[0].name='foreign',
   m=>m.target_fields[0].label='foreign',m=>m.target_fields[0].inherited=true,m=>m.target_fields[0].excluded=true,
   m=>m.target_fields[0].source={name:'foreign'},m=>m.target_fields.push({...m.target_fields[0]})]){

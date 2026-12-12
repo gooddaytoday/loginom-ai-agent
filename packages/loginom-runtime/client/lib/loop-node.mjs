@@ -11,14 +11,14 @@ import {alignReadSchema} from './node-read-contract.mjs';
 const verified=v=>({verified:true,cleanup_complete:true,effect_possible:false,...v});
 export function createLoopNodeSupport(config){
  const support=createTabularTransformNodeSupport(config,{
-  type:'control.loop',modes:['group_rows','for'],revision:'loop-for-variable-v2',parameterSchema:loopParametersSchema,validate:validateLoopParameters,readback:loopConfigurationReadback,
+  type:'control.loop',modes:['group_rows','for'],revision:'loop-for-variable-v2',refreshGraphBodyAfterPortCommit:true,parameterSchema:loopParametersSchema,validate:validateLoopParameters,readback:loopConfigurationReadback,
   configurationObservation:{condition:'owned Loop selection',ready:s=>s.wizard?.stage==='loop_node'},
   configureInputs:async()=>verified({not_applicable:true,mappings:[]}),
   configure:(channel,p)=>channel.configureLoop(p),
   configureAllOutputs:async(channel,_c,p)=>{
    const graph=await channel.inspectLoop(p);
    const s=await channel.observe({condition:'saved Loop before derived component readback',ready:s=>s.prepared_node_context?.surface==='graph'});
-   await selectPreparedGraphNode(channel,s,'select saved Loop');await openPreparedWizard(channel);
+   await selectPreparedGraphNode(channel,s,'select saved Loop',{refreshReplacedBody:true});await openPreparedWizard(channel);
    await channel.observe({condition:'saved Loop selection readback',ready:s=>s.wizard?.stage==='loop_node'});
    const vendor=await channel.inspectLoopVendor(p);await closePreparedWizard(channel);
    const after=await channel.inspectLoop(p);

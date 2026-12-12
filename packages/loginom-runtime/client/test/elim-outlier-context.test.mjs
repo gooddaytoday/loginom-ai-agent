@@ -12,16 +12,17 @@ function fixture(change=()=>{}){
  const selection=[fields[1]],values={pedDetectOSko:1,pedDetectESko:3,pedDetectOKvartil:1.5,pedDetectEKvartil:3,pedActionOut:1,pedActionExtr:1,pedOrderedSample:false,pedUseQuality:false};
  add('grdColumnsSettings',{getStore:()=>store,getSelectionModel:()=>({getSelection:()=>selection})});
  for(const key of Object.keys(values)){add(key+';ValueControl',{getValue:()=>values[key]});add(key+';SwitchButton',{pressed:false});}
- const view={el:{dom:root}},wizardView={el:{dom:{}}},queue={IsEmpty:true};
+ const view={el:{dom:root}},wizardDom={id:'wizard',contains:e=>e===root||e===wizardDom||[...elements.values()].includes(e)},form={},wizardView={el:{dom:wizardDom},Controller:form},queue={IsEmpty:true};
+ form.FView=wizardView;
  wizardView[Symbol('LockQueue')]=queue;
- const controller={constructor:{name:'ElimOutlierWizard'},FView:{el:{dom:{}}},FWizardForm:{FView:wizardView},FColumnsStore:store,FCurrentRecord:fields[1],FColumnPropEditors:[{}]};
- view['@@TestCmpController']=controller;components.set('root',view);elements.set(prefix+';WizrdMCF',wizardView.el.dom);components.set('wizard',wizardView);wizardView.el.dom.id='wizard';root.id='root';
+ const controller={constructor:{name:'ElimOutlierWizard'},FView:{el:{dom:{}}},FWizardForm:form,FColumnsStore:store,FCurrentRecord:fields[1],FColumnPropEditors:[{}]};
+ view.GetController=()=>controller;components.set('root',view);elements.set(prefix+';WizrdMCF',wizardDom);components.set('wizard',wizardView);root.id='root';
  const radios=[true,false];for(const [i,key] of ['radiofield','radiofield-1'].entries())add('pedModeOE;ValueControl;'+key,{getValue:()=>radios[i]});
- change({fields,store,values,radios,selection,components,elements,controller,queue,wizardView,add});
+ change({fields,store,values,radios,selection,components,elements,controller,queue,wizardView,form,wizardDom,add});
  if(controller.FCurrentRecord===fields[1]&&selection.length===1){controller.FCurrentRecord=selection[0];controller.FColumnPropEditors=selection[0].data.ChkUsable?[{}]:null;}
  if(!selection.length)controller.FCurrentRecord=null;
  const context=vm.createContext({document:{querySelectorAll:s=>{const tid=JSON.parse(s.slice(10,-1));return tid===base.slice(0,-1)?[root]:elements.has(tid)?[elements.get(tid)]:[];}},Ext:{getCmp:id=>components.get(id)}});
- return JSON.parse(JSON.stringify(vm.runInContext('('+readElimOutlierBrowser.toString()+')',context)(prefix)));
+ return JSON.parse(JSON.stringify(vm.runInContext('('+readElimOutlierBrowser.toString()+')',context)(prefix,form,wizardDom)));
 }
 test('complete bound native store yields SD/IQR controls and separate field participation',()=>{
  const s=fixture();assert.equal(s.verified,true);assert.equal(s.binding_ready,true);assert.equal(s.fields.length,3);assert.equal(s.selected.name,'X');assert.deepEqual(s.settings,{method:'sd',outlier_factor:1,extreme_factor:3,outlier_policy:'keep',extreme_policy:'keep'});

@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import {readColUnionBrowser,readColUnionContext} from '../lib/col-union-context.mjs';
-function fixture(count=2){
+import {makeColUnionContextCode,readColUnionBrowser,readColUnionContext} from '../lib/col-union-context.mjs';
+function fixture(count=2,form={}){
  const elements=[],components={},base='MF;TF;WizrdMCF;ColUnionDataWizard';
  const el=(tid,parent)=>{const e={id:'e'+elements.length,tid,parent,checkVisibility:()=>true,contains(x){return x===this||!!x.parent&&this.contains(x.parent);}};elements.push(e);return e;};
- const wizard=el('MF;TF;WizrdMCF'),root=el(base,wizard),form={};components[wizard.id]={el:{dom:wizard},Controller:form};
+ const wizard=el('MF;TF;WizrdMCF'),root=el(base,wizard);components[wizard.id]={el:{dom:wizard},Controller:form};form.FView=components[wizard.id];
  const owner={constructor:{name:'ColUnionDataWizard'},FWizardForm:form,FCurDataSourceGuid:'00000000-0000-0000-0000-000000000000'};
- components[root.id]={el:{dom:root},'@@TestCmpController':owner};
+ components[root.id]={el:{dom:root},GetController:()=>owner};
  const add=(key,value)=>{const e=el(base+';'+key,root);components[e.id]={el:{dom:e},...value};};
  const properties=[];
  for(const [key,value] of [['pedRowsPaddingType',0],['pedTailsAlignType',1]]){
@@ -17,8 +17,8 @@ function fixture(count=2){
  const rows=Array.from({length:count},(_,i)=>i).map(i=>({internalId:'s'+i,data:{Value:'11111111-1111-1111-1111-11111111111'+i,DisplayText:'source '+i}}));
  const store={getData:()=>({items:rows}),getCount:()=>count,getTotalCount:()=>0,getRemoteFilter:()=>false,getRemoteSort:()=>false},selection=[];
  add('grdDataSources',{getStore:()=>store,getSelectionModel:()=>({getSelection:()=>selection})});add('grdDataSources;tbl',{getStore:()=>store});
- const context={Ext:{getCmp:id=>components[id]},document:{querySelectorAll:q=>elements.filter(e=>e.tid===JSON.parse(q.slice(10,-1)))}};
- return {owner,rows,store,properties,selection,read:()=>vm.runInNewContext('('+readColUnionBrowser.toString()+')("MF;TF")',context)};
+ const context={form,wizard,Ext:{getCmp:id=>components[id]},document:{querySelectorAll:q=>elements.filter(e=>e.tid===JSON.parse(q.slice(10,-1)))}};
+ return {elements,components,form,wizard,owner,rows,store,properties,selection,read:()=>vm.runInNewContext('('+readColUnionBrowser.toString()+')("MF;TF",form,wizard)',context)};
 }
 test('col union reads complete local source rows without treating remote total as a local inventory',()=>{const f=fixture();Object.defineProperty(f.owner,'FEngine',{get(){throw Error('RPC');}});const r=f.read();assert.equal(r.verified,true);assert.deepEqual(JSON.parse(JSON.stringify(r.settings)),{row_count:'maximum',padding:'null'});});
 test('col union refuses variables, filtered source inventories and foreign selected records',()=>{
