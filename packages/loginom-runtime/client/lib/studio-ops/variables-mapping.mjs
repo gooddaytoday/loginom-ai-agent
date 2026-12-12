@@ -116,7 +116,8 @@ async function runVariablesMapping(page,task,inspect) {
       if (result!==null) return result;
       await page.waitForTimeout(60);
     }
-    throw Error('Timed out waiting for '+step);
+    const buttons = step==='clear_links' ? await observe('clear_links_diagnostics').catch(()=>null) : null;
+    throw Error('Timed out waiting for '+step+(buttons ? ' (visible button TID suffixes: '+buttons+')' : ''));
   };
   const require = (condition,message) => {if (!condition) throw Error(message);};
   const click = async (step,detail,options={}) => {
@@ -551,7 +552,8 @@ function inspectVariablesMapping({task,step,detail}) {
     if (graph && owner.open && model.FCurrentPortMenu===owner.port
       && text==='Loginom '+task.build+' Настройка порта приведет к деактивации узла. Вы действительно хотите начать настраивать порт? Да Да, больше не спрашивать Нет') return 'deactivate';
     if (wrapper && owner.removing && /^Подтвердить .*удал.* Да Нет$/iu.test(text)) return 'confirm_remove';
-    if (wrapper && owner.clearing && /^Подтвердить .*удалить все связи\? Да Нет$/iu.test(text)) return 'confirm_clear_links';
+    if (wrapper && owner.wizard===model && owner.clearing && /удалить все связи/iu.test(text)
+      && native(inside(dialog,'msgbox;tlb;yes')) && native(inside(dialog,'msgbox;tlb;no'))) return 'confirm_clear_links';
     if (wrapper && owner.closing && text==='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет') return 'cancel_wizard';
     return null;
   };
@@ -815,9 +817,31 @@ function inspectVariablesMapping({task,step,detail}) {
       autosync:auto?.pressed??false};
   }
   if (step==='clear_links_state') return rows.every(row=>row.data.ConnectedRecord==null)?'cleared':null;
-  if (step==='clear_links') {
-    const el = unique(all('[data-tid$=";btnTargetClearLinks"]').filter(el=>form.contains(el)));
-    owned(native(el),'The clear links button is unavailable');
+  if (step==='clear_links' || step==='clear_links_diagnostics') {
+    const suffixes = ['btnTargetClearLinks','btnClearLinks','btnTargetClearAllLinks','btnRemoveAllLinks','btnDeleteAllLinks'];
+    if (step==='clear_links_diagnostics') {
+      // Unknown TIDs can contain user data, even in the suffix.
+      const safe = new Set([...suffixes,'btnAutoSyncThroughColumns','btnAutoLink','btnOrderLinks',
+        'btnShowLostLinks','btnAddMappingColumn','btnEditMappingColumn']);
+      const tids = [...form.querySelectorAll('.x-btn[data-tid],:scope .x-btn [data-tid]')].filter(visible)
+        .map(el=>el.getAttribute('data-tid').split(';').at(-1))
+        .map(suffix=>safe.has(suffix)?suffix:'[redacted]');
+      return [...new Set(tids)].slice(0,6).join(', ') || 'none';
+    }
+    if (radio?.getValue()!==true) return null;
+    const selector = suffixes.map(suffix=>'[data-tid$=";'+suffix+'"]').join(',');
+    const matches = [...form.querySelectorAll(selector)].filter(visible)
+      .map(el=>el.closest('.x-btn')??el)
+      .filter(el=>form.contains(el) && visible(el) && native(el));
+    const clearLabel = /^(?:Удалить все связи|Clear all links|Remove all links)$/iu;
+    const el = unique([...new Set(matches)]) ?? unique([...form.querySelectorAll('.x-btn')].filter(el=>{
+      if (!visible(el)) return false;
+      const component = native(el);
+      if (!component?.isXType?.('button')) return false;
+      return [el.innerText,el.getAttribute('aria-label'),el.getAttribute('title'),el.getAttribute('data-qtip'),component.tooltip]
+        .some(value=>typeof value==='string' && clearLabel.test(value.replace(/\s+/g,' ').trim()));
+    }));
+    if (!el) return null;
     owned(!disabled(el),auto?.pressed?'The clear links button is disabled with autosync on':'The clear links button is disabled');
     const p = point(el);
     if (p) owner.clearing = true;
@@ -851,5 +875,7 @@ function inspectVariablesMapping({task,step,detail}) {
   }
   owned((from || step==='link_end') && radio?.getValue()===true,'The wizard is outside Links mode');
   const column = formTid+';'+(from?'colSourceName_':'colDisplayName_');
-  return point(unique([...row.querySelectorAll('[data-tid]')].filter(el=>el.getAttribute('data-tid').startsWith(column))));
+  const cell = unique([...row.querySelectorAll('[data-tid^='+JSON.stringify(column)+']')].filter(visible))
+    ?? [...row.querySelectorAll('.x-grid-cell')].find(visible);
+  return point(cell);
 }

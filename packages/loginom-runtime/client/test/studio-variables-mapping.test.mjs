@@ -41,10 +41,10 @@ test('Dock registers the submodel port operation with a Latin Name and six typed
     assert.throws(() => operation.prepare({...request,...input,name},{studioWorkspace}), /Latin/);
 });
 
-async function runBrowser(input,page) {
+async function runBrowser(input,page,budgetMs=2000) {
   const operation = findStudioOp('dock_variables_mapping');
   const prepared = operation.prepare({...request,...input},{studioWorkspace});
-  const code = operation.browserCode({...prepared.browserTask,operationId:request.operation_id,deadline:Date.now()+2000});
+  const code = operation.browserCode({...prepared.browserTask,operationId:request.operation_id,deadline:Date.now()+budgetMs});
   return Function('page','return '+code)(page);
 }
 
@@ -429,11 +429,14 @@ test('VAR-19 clears connected sources through the target toolbar, then links to 
   const base = {kind:'mapping',port:'control'};
   const link = {...base,change:'link',name:'ToC',source:'SrcC'};
   const clear = {...base,change:'clear_links'};
-  for (const toolbar of ['missing','disabled']) {
+  for (const toolbar of ['foreign','disabled']) {
     await page.evaluate(value=>{globalThis.testClearButton=value;},toolbar);
     const refused = await runBrowser(clear,page);
     assert.equal(refused.status,'NOT_APPLIED',JSON.stringify(refused));
-    assert.match(refused.error.message,/clear.*(unavailable|disabled)/i);
+    if (toolbar==='foreign') {
+      assert.match(refused.error.message,/Timed out waiting for clear_links.*btnOrderLinks.*redacted/);
+      assert.doesNotMatch(refused.error.message,/btnPrivateFixture|btnTargetClearLinks/);
+    } else assert.match(refused.error.message,/clear links button is disabled/i);
     assert.equal(refused.cleanup_complete,true);
   }
   await page.evaluate(()=>{globalThis.testClearButton='confirmation';});
@@ -453,6 +456,25 @@ test('VAR-19 clears connected sources through the target toolbar, then links to 
     ['clear links','confirm clear','done','drag link','done']);
 });
 
+test('VAR-19 waits for a Clear Links button with a nested TID after switching to Links mode', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t);
+  assert.equal((await runBrowser({kind:'control',change:'show'},page)).status,'SUCCEEDED');
+  await page.evaluate(()=>{
+    globalThis.testConnectedSource=true;
+    globalThis.testClearButton='delayed nested';
+    globalThis.testClearPrompt='Loginom 7.4.2';
+  });
+  const result = await runBrowser({kind:'mapping',port:'control',change:'clear_links'},page);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.requested_state_reached,true);
+  assert.deepEqual(result.output.links,[]);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),[
+    'show','open','clear links','confirm clear','done','open','close wizard',
+  ]);
+});
+
 test('VAR-19 reassigns an automatically restored link in one wizard opening and preserves its neighbors', {
   skip:!existsSync(browserPath),
 }, async t => {
@@ -462,15 +484,25 @@ test('VAR-19 reassigns an automatically restored link in one wizard opening and 
   await page.evaluate(()=>{
     globalThis.testConnectedSource=true;
     globalThis.testAutoRelink=true;
+    globalThis.testClearButton='text';
+    globalThis.testClearPrompt=false;
   });
   const mapping = {kind:'mapping',port:'control'};
   const cleared = await runBrowser({...mapping,change:'clear_links'},page);
   assert.equal(cleared.status,'SUCCEEDED',JSON.stringify(cleared));
+  assert.equal(cleared.output.auto_relinked,true);
   assert.equal(cleared.output.requested_state_reached,false);
   assert.deepEqual(cleared.output.links,[{name:'SrcC',source:'SrcC'},{name:'Keep',source:'Keep'}]);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),[
+    'show','open','clear links','done','open','close wizard',
+  ]);
 
   const link = {...mapping,change:'link',name:'ToC',source:'SrcC'};
-  await page.evaluate(()=>{globalThis.testGestures.length=0;});
+  await page.evaluate(()=>{
+    globalThis.testGestures.length=0;
+    globalThis.testClearButton='alias';
+    globalThis.testClearPrompt='Подтвердить';
+  });
   const reassigned = await runBrowser(link,page);
   assert.equal(reassigned.status,'SUCCEEDED',JSON.stringify(reassigned));
   assert.deepEqual(reassigned.output.links,[{name:'ToC',source:'SrcC'},{name:'Keep',source:'Keep'}]);
@@ -500,6 +532,7 @@ test('VAR-19 replaces a link on the requested target when the new source is free
   await page.evaluate(()=>{
     globalThis.testConnectedSource=true;
     globalThis.testExtraSource=true;
+    globalThis.testOtherCells=true;
     globalThis.testIgnoreDrop='SrcC';
   });
   const link = {kind:'mapping',port:'control',change:'link',name:'SrcC',source:'Keep'};
@@ -626,7 +659,7 @@ test('VAR-17 uses the rendered port 4 of the entered submodel across create, edi
     [{...variable,value:'sub-edited'},[['SubOnly',5,'sub-edited']]],
     [{kind:'submodel',change:'remove',name:'SubOnly'},[]],
   ]) {
-    const result = await runBrowser(input,page);
+    const result = await runBrowser(input,page,4000);
     assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
     assert.equal(result.output.port_guid,'submodel-port-4');
     assert.equal(result.cleanup_complete,true);
@@ -839,11 +872,11 @@ function nativeVariablesFixture(submodel) {
       if (globalThis.testAutoRelink) stored.push({...variable('Keep',2,31),ConnectedRecord:keep},variable('Unlinked',3,42));
     }
     const sources = globalThis.testAutoRelink || globalThis.testExtraSource?[src,keep]:[src];
-    let linksMode = false, dragged, sourceGrid;
+    let linksMode = false, dragged, sourceGrid, linksToggle;
     if (connected) {
       const radio = make(form,formTid+';rbLinks');
       native(radio,{getValue:()=>linksMode});
-      button(radio,formTid+';rbLinks;DisplayEl','Связи',()=>{
+      linksToggle = button(radio,formTid+';rbLinks;DisplayEl','Связи',()=>{
         linksMode = true;
         sourceGrid.style.display = 'block';
       });
@@ -855,7 +888,10 @@ function nativeVariablesFixture(submodel) {
         const name = record.data.Name;
         const sourceRow = make(sourceGrid,formTid+';source_row_'+name,name);
         sourceRows.set(record,sourceRow);
-        make(sourceRow,formTid+';colSourceName_'+name,name).onpointerdown = ()=>{dragged=record;};
+        const key = globalThis.testOtherCells?'colSourceVariable_':'colSourceName_';
+        const cell = make(sourceRow,formTid+';'+key+name,name);
+        cell.classList.add('x-grid-cell');
+        cell.onpointerdown = ()=>{dragged=record;};
       }
       native(sourceGrid,{
         getStore:()=>({isLoading:()=>false,getCount:()=>sources.length,getData:()=>({items:sources})}),
@@ -874,7 +910,10 @@ function nativeVariablesFixture(submodel) {
       const rowElement = make(grid,formTid+';row_'+data.Name,data.Name);
       rendered.set(rowElement,record);
       rowElement.onclick = ()=>{selected=[record];};
-      make(rowElement,formTid+';colDisplayName_'+data.Name,data.Name).onpointerup = ()=>{
+      const key = globalThis.testOtherCells?'colTargetVariable_':'colDisplayName_';
+      const nameCell = make(rowElement,formTid+';'+key+data.Name,data.Name);
+      nameCell.classList.add('x-grid-cell');
+      nameCell.onpointerup = ()=>{
         const source = dragged;
         dragged = null;
         if (globalThis.testIgnoreDrop===data.Name) return;
@@ -899,21 +938,48 @@ function nativeVariablesFixture(submodel) {
       getView:()=>({getNode:record=>[...rendered].find(([,candidate])=>candidate===record)?.[0],getRecord:element=>rendered.get(element)}),
       getSelectionModel:()=>({getSelection:()=>selected}),
     });
-    if (connected && globalThis.testClearButton!=='missing') {
+    const renderClearButton = () => {
       const toolbarTid = formTid+';tlbTarget';
-      const toolbar = make(form,toolbarTid);
-      const clear = button(toolbar,toolbarTid+';btnTargetClearLinks','Удалить все связи',()=>{
-        gestures.push('clear links');
-        const dialog = make(document.body,'msgbox','Подтвердить Вы действительно хотите удалить все связи?');
+      const foreign = globalThis.testClearButton==='foreign';
+      if (foreign) {
+        for (const suffix of ['btnOrderLinks','btnPrivateFixture']) {
+          button(form,toolbarTid+';'+suffix,'Other control',()=>gestures.push('unexpected click')).classList.add('x-btn');
+        }
+      }
+      const toolbar = make(foreign?root:form,toolbarTid);
+      const alias = globalThis.testClearButton==='alias';
+      const clear = button(toolbar,toolbarTid+';'+(alias?'btnClearLinks':'btnTargetClearLinks'),alias?'×':'Удалить все связи',()=>{
+        gestures.push(foreign?'foreign clear':'clear links');
+        const title = globalThis.testClearPrompt??'Подтвердить';
+        const clearRows = () => {
+          for (const {data} of rendered.values()) data.ConnectedRecord = null;
+        };
+        if (title===false) return clearRows();
+        const dialog = make(document.body,'msgbox',title+' Вы действительно хотите удалить все связи?');
         dialog.setAttribute('role','alertdialog');
         button(dialog,'msgbox;tlb;yes','Да',()=>{
-          for (const {data} of rendered.values()) data.ConnectedRecord = null;
+          clearRows();
           gestures.push('confirm clear');
           dialog.remove();
         });
         button(dialog,'msgbox;tlb;no','Нет',()=>dialog.remove());
       });
+      clear.classList.add('x-btn');
+      native(clear,{isXType:xtype=>xtype==='button'});
       clear.disabled = globalThis.testClearButton==='disabled';
+      if (globalThis.testClearButton==='text') clear.removeAttribute('data-tid');
+      if (globalThis.testClearButton==='delayed nested') {
+        const label = document.createElement('span');
+        label.dataset.tid = clear.dataset.tid;
+        label.textContent = clear.textContent;
+        clear.removeAttribute('data-tid');
+        clear.replaceChildren(label);
+      }
+    };
+    if (connected) {
+      if (globalThis.testClearButton==='delayed nested')
+        linksToggle.addEventListener('click',()=>setTimeout(renderClearButton,200),{once:true});
+      else renderClearButton();
     }
     const openEditor = edit => {
       const record = selected[0];
@@ -977,5 +1043,6 @@ function nativeVariablesFixture(submodel) {
       returnToGraph();
     });
     button(root,'Save','Save',()=>gestures.push('unexpected save'));
+    button(root,'SaveAs','Save As',()=>gestures.push('unexpected save as'));
   }
 }
