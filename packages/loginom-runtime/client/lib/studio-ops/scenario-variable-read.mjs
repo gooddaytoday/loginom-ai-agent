@@ -69,24 +69,29 @@ async function readScenarioVariables(page,task,bind,codecs){
  });
  if(!task.plan)return result('NOT_APPLIED',{},'SCENARIO_VARIABLE_SCOPE_REFUSED','Choose exact variable names in port 0, 3 or 4.');
  let owner,baseline,surface,activePort,activationPending=false,nativePending=false;
- let stage='bind',reason='unexpected';
+ let stage='bind',reason='unexpected',pendingReason;
  const fail=tag=>{reason=tag;throw Error('Scenario variable read refused');};
  const inspect=async(mode,extra={})=>{
   stage=mode;
   const observation=await owner.evaluate((bound,args)=>bound.inspect(args),{mode,...extra});
   if(observation.reason)fail(observation.reason);
+  pendingReason=observation.pendingReason;
   return observation.value;
  };
- const wait=async(mode,extra)=>{
-  while(Date.now()<task.deadline){
+ const wait=async(mode,extra,deadline=task.deadline)=>{
+  stage=mode;
+  pendingReason=undefined;
+  while(Date.now()<deadline){
    const state=await inspect(mode,extra);
    if(state!==null)return state;
-   await page.waitForTimeout(80);
+   await page.waitForTimeout(Math.min(80,Math.max(0,deadline-Date.now())));
   }
-  fail('deadline');
+  fail(pendingReason??'deadline');
  };
+ // Leave time for the Close gesture, idle verification and package readback.
+ const readDeadline=task.deadline-2000;
  const closePreview=async()=>{
-  const {x,y}=await inspect('close',{port:activePort});
+  const {x,y}=await inspect('close');
   surface='closing';
   stage='close_click';
   await page.mouse.click(x,y);
@@ -94,7 +99,7 @@ async function readScenarioVariables(page,task,bind,codecs){
   surface=null;
  };
  try{
-  owner=await page.evaluateHandle(bind,task);
+  owner=await page.evaluateHandle(bind,{...task,readDeadline});
   baseline=await inspect('package');
   const ready=async port=>(await inspect('ready',{port}))===true;
   const found=new Map();
@@ -133,7 +138,7 @@ async function readScenarioVariables(page,task,bind,codecs){
    surface='preview';
    stage='preview_click';
    await page.mouse.click(command.x,command.y);
-   const rows=await wait('read',{port,names,codecs});
+   const rows=await wait('read',{port,names,codecs},readDeadline);
    nativePending=rows.pending===true;
    if(rows.failed)fail('native_read');
    await closePreview();
@@ -226,6 +231,11 @@ function bindScenarioVariables(task){
   return port;
  };
  const idle=allowed=>pack.HasRunningNodes()===false&&!node.FRunning&&!blocked(allowed);
+ const visibleIn=(tid,root)=>exact(tid).filter(el=>root.contains(el)&&visible(el));
+ const cachedForms=pf=>{
+  const cache=pf?.FFormCache;
+  return cache instanceof Map?[...cache.values()]:Object.values(cache??{});
+ };
  const point=(el,reason,cell)=>{
   if(!el||!visible(el))fail(reason);
   const b=el.getBoundingClientRect(),g=graph.container.getBoundingClientRect();
@@ -255,14 +265,22 @@ function bindScenarioVariables(task){
  };
  const portBindings=new Map(),priorStores=new Map();
  const previewOwner=i=>{
-  const port=bindPort(i),manager=model.FPreviewManager,pf=manager?.FPreviewForm,window=one(root,'preview_owner',true);
-  if(port.FStatus!==1||port.data!==portBindings.get(i)||manager.FPreviewWindow?.FView.el.dom!==window
-   ||pf?.FCurrentPreviewNode!==node||pf.FCurrentPreviewPort!==port||!idle(window))fail('preview_owner');
+  const port=bindPort(i),manager=model.FPreviewManager,pf=manager?.FPreviewForm,[window,...others]=previews();
+  if(!window||others.length)return {pendingReason:'preview_visibility'};
+  if(manager?.FPreviewWindow?.FView?.el?.dom!==window)return {pendingReason:'preview_window_mismatch'};
+  if(pf?.FCurrentPreviewNode!==node)return {pendingReason:'preview_node_switching'};
+  if(pf.FCurrentPreviewPort!==port||port.FStatus!==1||port.data!==portBindings.get(i))return {pendingReason:'preview_port_switching'};
+  if(!idle(window))return {pendingReason:'preview_busy'};
   return {port,pf,window};
  };
  const inspect=async({mode,port:i,names,codecs,surface})=>{
   check();
   if(mode==='closed')return !menu().length&&!previews().length&&idle()?true:null;
+  if(mode==='close'){
+   const window=one(root,'preview_close',true),[close,...others]=visibleIn(root+';p.h;close',window);
+   if(!close||others.length)fail('preview_close');
+   return point(close,'preview_close');
+  }
   if(mode==='ready'){
    if(previews().length||menu().length)fail('surface_open');
    return idle()&&bindPort(i).FStatus===1?true:null;
@@ -314,29 +332,31 @@ function bindScenarioVariables(task){
    const target=command('mniShowDataPreview',model.FPortContextMenu,model.FCurrentPortMenu===port,'menu_preview_missing');
    if(target){
     priorStores.clear();
-    for(const form of Object.values(model.FPreviewManager?.FPreviewForm?.FFormCache??{})){
+    for(const form of cachedForms(model.FPreviewManager?.FPreviewForm)){
      const store=form?.FVariablesStore;
      if(store)priorStores.set(store,store.loadCount??0);
     }
    }
    return target;
   }
-  if(mode==='close'){
-   const {window}=previewOwner(i),close=one(root+';p.h;close','preview_close',true);
-   if(!window.contains(close))fail('preview_close');
-   return point(close,'preview_close');
-  }
   if(mode!=='read')fail('inspect_mode');
-  if(!previews().length||!exact(formTid).length||!exact(gridTid).length)return null;
-  const {port,pf,window}=previewOwner(i),formEl=one(formTid,'form_mismatch',true),gridEl=one(gridTid,'form_mismatch'),form=Ext.getCmp(formEl.id)?.Controller,grid=Ext.getCmp(gridEl.id);
-  const store=grid?.getStore();
-  if(!window.contains(formEl)||form?.constructor?.name!=='VariablesForm'||form.FView.el.dom!==formEl
-   ||form.FModelNode!==nodeData||Object.values(pf.FFormCache).filter(v=>v===form).length!==1
-   ||grid?.el?.dom!==gridEl||!formEl.contains(gridEl)||!store||store!==form.FVariablesStore)fail('form_mismatch');
+  const {port,pf,window,pendingReason}=previewOwner(i);
+  if(pendingReason)return {pendingReason};
+  const [formEl,...otherForms]=visibleIn(formTid,window),[gridEl,...otherGrids]=visibleIn(gridTid,window);
+  if(!formEl||otherForms.length)return {pendingReason:'form_visibility'};
+  if(!gridEl||otherGrids.length||!formEl.contains(gridEl))return {pendingReason:'grid_visibility'};
+  const form=Ext.getCmp(formEl.id)?.Controller,grid=Ext.getCmp(gridEl.id);
+  if(form?.constructor?.name!=='VariablesForm'||form.FView?.el?.dom!==formEl)return {pendingReason:'form_controller'};
+  const formNode=form.FModelNode;
+  if(formNode!==nodeData&&(!formNode||globalThis.bg?.ObjectEqualsCached?.(formNode,nodeData)!==true))
+   return {pendingReason:'form_node_mismatch'};
+  if(cachedForms(pf).filter(v=>v===form).length!==1)return {pendingReason:'form_cache_mismatch'};
+  const store=grid?.getStore?.();
+  if(grid?.el?.dom!==gridEl||!store||store!==form.FVariablesStore)return {pendingReason:'grid_store_mismatch'};
   // Studio may rebind the shared VariablesForm while it still shows a previous port's rows.
   const loadCount=store.loadCount;
   if(store.isLoading()!==false||store.complete!==true||!Number.isSafeInteger(loadCount)||loadCount<1
-   ||loadCount<=(priorStores.get(store)??0))return null;
+   ||loadCount<=(priorStores.get(store)??0))return {pendingReason:'store_loading'};
   const items=store.getData().items,count=store.getCount();
   if(!Array.isArray(items)||!Number.isInteger(count)||count<0||count>128||count!==items.length||store.getTotalCount()!==count)fail('store_count');
   const types={1:'boolean',2:'datetime',3:'real',4:'integer',5:'string',6:'variant'},wanted=new Set(names),seen=new Set(),selected=[];
@@ -355,11 +375,11 @@ function bindScenarioVariables(task){
    const readNative=eval('('+variant.variables+')');
    const stable=()=>{
     check();
-    if(previewOwner(i).port!==port||grid.getStore()!==store||store.getData().items!==items
+    if(previewOwner(i).window!==window||grid.getStore()!==store||store.getData().items!==items
      ||store.isLoading()!==false||store.complete!==true||store.loadCount!==loadCount||store.getCount()!==count||store.getTotalCount()!==count
      ||selected.some(row=>items[row.index]?.data.Name!==row.name||items[row.index].data.ID!==row.id))fail('store_changed');
    };
-   const native=await readNative(port,{count,complete:true,variables:selected},{deadline:task.deadline,stable},variant);
+   const native=await readNative(port,{count,complete:true,variables:selected},{deadline:task.readDeadline,stable},variant);
    if(native.error)return {failed:true,pending:native.pending};
    variantCells=native.cells;
   }
@@ -376,7 +396,10 @@ function bindScenarioVariables(task){
   })};
  };
  return {inspect:async args=>{
-  try{return {value:await inspect(args)};}
+  try{
+   const value=await inspect(args);
+   return value?.pendingReason?{value:null,pendingReason:value.pendingReason}:{value};
+  }
   catch(error){return {reason:error instanceof Refusal?error.message:'unexpected'};}
  }};
 }

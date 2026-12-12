@@ -101,7 +101,7 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
  await page.goto(origin);
  const journal=[],receipts=[];
  const packageRef={read_only:true};
- const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},studioWorkspace:{
+ const makeRuntime=now=>createActionRuntime({now,pinned:{actions:new Map(),selectors:new Map()},studioWorkspace:{
   loginomUrl:origin+'/',metadata:{workspaceReady:true,sessionId:'session',workflowRef:ref,workspacePreparation:{
    operation_id:'prepare',state:{status:'READY',document_id:'doc',workflow_ref:ref,loginom_account:'test-user',
     target:{loginom_build:'7.4.2'},package_ref:packageRef},
@@ -112,7 +112,8 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
   return result;
  },onRecord:async event=>journal.push(event)});
  let sequence=0;
- const run=(port,names)=>runtime.runStudioOp(op,{operation_id:'read-'+(++sequence),document_id:'doc',workflow_id:'wf',port,...(names?{names}:{})});
+ const runtime=makeRuntime();
+ const run=(port,names,executor=runtime)=>executor.runStudioOp(op,{operation_id:'read-'+(++sequence),document_id:'doc',workflow_id:'wf',port,...(names?{names}:{})});
  const read=async(port,names)=>{const result=await run(port,names);assert.equal(result.status,'SUCCEEDED',JSON.stringify({result,raw:receipts.at(-1)}));return result.output.variables;};
 
  const values=async(port,names)=>(await read(port,names)).map(v=>[v.name,v.source_port,v.cell.value]);
@@ -209,6 +210,52 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
   assert.equal(native.saves,0);
  });
 
+ await t.test('waits for the mounted VariablesForm to become visible',async()=>{
+  await page.evaluate(fixture,{ref,hiddenForm:true});
+  assert.deepEqual(await values(3,['Shared']),[['Shared',3,'pkg']]);
+  assert.equal((await readAudit()).openPreviews,0);
+ });
+
+ for(const [port,names,expected,previews] of [
+  [0,['Shared','PkgOnly'],[['Shared',4,'local'],['PkgOnly',3,'Example']],[4,3]],
+  [3,['Shared'],[['Shared',3,'pkg']],[3]],
+  [4,['Shared'],[['Shared',4,'local']],[4]],
+ ])await t.test(`port ${port} waits for preview, form and grid bindings`,async()=>{
+  await page.evaluate(fixture,{ref,hiddenForm:true,stagedPreview:true});
+  assert.deepEqual(await values(port,names),expected);
+  const audit=await readAudit();
+  assert.deepEqual(audit.previews,previews);
+  assert.equal(audit.openPreviews,0);
+  assert.equal(audit.saves,0);
+ });
+
+ const shortRuntime=makeRuntime(()=>Date.now()-op.action.timeout_ms+3000);
+ await t.test('reads a VariablesForm whose model is an equivalent native proxy',async()=>{
+  await page.evaluate(fixture,{ref,proxyModel:true});
+  const outcome=await run(3,['Shared'],shortRuntime);
+  assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
+  assert.equal(outcome.output.variables[0].cell.value,'pkg');
+ });
+
+ await t.test('closes the preview after a read times out waiting for the current port',async()=>{
+  await page.evaluate(fixture,{ref,wrongPreviewPort:true,readOnly:false});
+  packageRef.read_only=false;
+  const started=performance.now();
+  const outcome=await run(3,['Shared'],shortRuntime);
+  assert.ok(performance.now()-started>=900,'read should poll until its deadline');
+  assert.equal(outcome.status,'NOT_APPLIED',JSON.stringify(outcome));
+  assert.equal(outcome.error.code,'SCENARIO_VARIABLE_READ_REFUSED');
+  assert.match(outcome.error.message,/stage=read, reason=preview_port_switching/);
+  assert.equal(outcome.cleanup_complete,true);
+  assert.equal(outcome.effect_possible,false);
+  assert.deepEqual(outcome.output,{});
+  assert.equal(shortRuntime.hasUnsettledWork(),false,'shutdown must see the operation as settled');
+  assert.deepEqual(await readAudit(),{
+   activations:0,saves:0,previews:[3],openPreviews:0,valueReads:[],readOnly:false,dirty:true,
+  });
+  packageRef.read_only=true;
+ });
+
  for(const [port,source,value,previews] of [
   [4,4,'local-user',[4]], [3,3,'package-user',[3]],
   [0,4,'local-user',[4]], [0,3,'package-user',[4,3]],
@@ -224,7 +271,8 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
  });
 });
 
-function fixture({ref,second=false,oversized=false,stalePreview=false,shadowed=false,overlay=false,wrongCell=false,readOnly=true,brokenValue=false,unselectable=false}){
+function fixture({ref,second=false,oversized=false,stalePreview=false,shadowed=false,overlay=false,wrongCell=false,readOnly=true,
+ brokenValue=false,unselectable=false,hiddenForm=false,stagedPreview=false,wrongPreviewPort=false,proxyModel=false}){
  document.body.replaceChildren();
  const make=(tid,parent=document.body,tag='div')=>{
   const el=document.createElement(tag);el.dataset.tid=tid;el.id=tid;parent.append(el);return el;
@@ -285,6 +333,8 @@ function fixture({ref,second=false,oversized=false,stalePreview=false,shadowed=f
  globalThis.bg={app:{Version:'7.4.2',ModelForm,WorkFlowTreeNode,ModelUnitItemTreeNode,Application:{FInstance:{FMainForm:{
   Items:{Workspace:{getActiveTab:()=>card}},FMapTree:{FServerConnection:conn},
  }}}}};
+ const formModel=proxyModel?new Proxy(node.data,{}):node.data;
+ if(proxyModel)bg.ObjectEqualsCached=(left,right)=>left===formModel&&right===node.data;
  const receipt={phase:'verified',workflowId:ref.workflow_id,tab,packageNode:pack,stepWorkflowNode:workflow,request:JSON.stringify({session:'session'}),
   stepSession:{connection:conn,nativeSession:session,account:conn.UserName}};
  globalThis.__loginomDockPreparationV1={id:'doc',document,receipts:new Map([['prepare',receipt]])};
@@ -299,7 +349,7 @@ function fixture({ref,second=false,oversized=false,stalePreview=false,shadowed=f
  const makeStore=items=>({items,complete:true,loadCount:1,getData(){return {items:this.items};},
   getCount(){return this.items.length;},getTotalCount(){return this.items.length;},isLoading:()=>false});
  let store=stalePreview?makeStore(rows(1)):null;
- if(store)model.FPreviewManager.FPreviewForm={FFormCache:{variables:Object.assign(new VariablesForm(),{FVariablesStore:store})}};
+ if(store)model.FPreviewManager.FPreviewForm={FFormCache:new Map([['variables',Object.assign(new VariablesForm(),{FVariablesStore:store})]])};
  const setMenu=(key,action,owner)=>{
   menu=make('mn');menu.style='position:absolute;left:340px;top:80px';
   cmps.set(menu.id,owner);owner.el={dom:menu};
@@ -333,12 +383,30 @@ function fixture({ref,second=false,oversized=false,stalePreview=false,shadowed=f
    const close=make(root+';p.h;close',preview,'button');close.textContent='Close';
    close.onclick=()=>{audit.openPreviews--;preview.remove();};
    const formEl=make(root+';PreviewForm;VariablesForm',preview),grid=make(formEl.dataset.tid+';grdValuePreview',formEl);
+   if(hiddenForm){
+    formEl.style.visibility='hidden';
+    setTimeout(()=>{formEl.style.visibility='visible';},240);
+   }
    if(store)setTimeout(()=>{store.items=rows(index);store.loadCount++;},160);
    else store=makeStore(rows(index));
-   const form=Object.assign(new VariablesForm(),{FView:{el:{dom:formEl}},FModelNode:node.data,FVariablesStore:store});
-   cmps.set(formEl.id,{Controller:form});cmps.set(grid.id,{el:{dom:grid},getStore:()=>store});
+   const form=Object.assign(new VariablesForm(),{FView:{el:{dom:formEl}},FModelNode:formModel,FVariablesStore:store});
+   const gridCmp={el:{dom:grid},getStore:()=>store};
    model.FPreviewManager={FPreviewWindow:{FView:{el:{dom:preview}},},
-    FPreviewForm:{FCurrentPreviewNode:node,FCurrentPreviewPort:port,FFormCache:{variables:form}}};
+    FPreviewForm:{FCurrentPreviewNode:node,FCurrentPreviewPort:wrongPreviewPort?ports[4]:port,FFormCache:{variables:form}}};
+   const pf=model.FPreviewManager.FPreviewForm;
+   if(stagedPreview){
+    pf.FCurrentPreviewPort=undefined;
+    pf.FFormCache=new Map();
+    const mask=make('fixture-loading-mask');mask.className='x-mask-msg';
+    setTimeout(()=>{pf.FCurrentPreviewPort=port;},160);
+    setTimeout(()=>mask.remove(),320);
+    setTimeout(()=>cmps.set(formEl.id,{Controller:form}),480);
+    setTimeout(()=>pf.FFormCache.set('variables',form),640);
+    setTimeout(()=>cmps.set(grid.id,gridCmp),800);
+   }else{
+    cmps.set(formEl.id,{Controller:form});
+    cmps.set(grid.id,gridCmp);
+   }
   },model.FPortContextMenu);
  };
  if(overlay)for(const el of cells.values()){
