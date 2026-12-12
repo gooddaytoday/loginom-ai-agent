@@ -33,6 +33,13 @@ test('journal JSON preservation does not change default source redaction',()=>{
  assert.equal(redactor.redact({value}).value,'[1,2]');
 });
 
+test('REST redaction consumes the full OData path including RFC 3986 sub-delimiters',()=>{
+ const redactor=createRedactor();
+ const url="https://example.invalid/odata/Items('sample-id',Region='test')/part;v=1";
+ assert.equal(redactor.redact({provider:'rest',label:url}).label,'https://example.invalid/');
+ assert.equal(redactor.text('REST connection-ref label: '+url),'REST connection-ref label: https://example.invalid/');
+});
+
 test('operation evidence is durable, ordered and redacted independently of transcripts', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'dock-execution-journal-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
