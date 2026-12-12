@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 272" role="img" aria-labelledby="title desc">
+  <title id="title">Loginom AI Agent</title>
+  <desc id="desc">The desktop app and terminal connect to the same agent, which builds and runs a workflow in Loginom.</desc>
+  <defs>
+    <linearGradient id="background" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#1b1d25"/>
+      <stop offset="1" stop-color="#33232b"/>
+    </linearGradient>
+    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#dec6c6" opacity=".18"/>
+    </pattern>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+      <path d="m2 1 6 4-6 4" fill="none" stroke="#f07e79" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+
+  <rect x="1" y="1" width="958" height="270" rx="24" fill="url(#background)" stroke="#59414a" stroke-width="2"/>
+  <rect x="2" y="2" width="956" height="268" rx="23" fill="url(#grid)"/>
+
+  <g fill="none" stroke="#f07e79" stroke-width="3" marker-end="url(#arrow)">
+    <path d="M244 86h34q24 0 24 24v2q0 24 24 24h47"/>
+    <path d="M244 186h34q24 0 24-24v-2q0-24 24-24h47" marker-end="none"/>
+    <path d="M592 136h77"/>
+  </g>
+
+  <g fill="#292a34" stroke="#61535d" stroke-width="2">
+    <rect x="42" y="51" width="202" height="70" rx="13"/>
+    <rect x="42" y="151" width="202" height="70" rx="13"/>
+    <rect x="676" y="51" width="242" height="170" rx="17"/>
+  </g>
+  <g fill="none" stroke="#ffaca4" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="61" y="72" width="42" height="24" rx="4"/>
+    <path d="M82 96v7m-9 0h18M67 79h30"/>
+    <rect x="61" y="173" width="42" height="27" rx="4"/>
+    <path d="m72 181 5 5-5 5m11 0h9"/>
+  </g>
+
+  <rect x="380" y="37" width="212" height="198" rx="18" fill="#302831" stroke="#d76b68" stroke-width="2"/>
+  <!-- Loginom AI Agent icon from packages/app/public/loginom-icon.svg -->
+  <g transform="translate(423 46) scale(.123)">
+      <g id="tile">
+        <rect x="88" y="96" width="848" height="840" rx="168" fill="#D9D5D1"/>
+        <rect x="88" y="88" width="848" height="840" rx="168" fill="#FAF9F7"/>
+      </g>
+    <g>
+      <defs>
+        <linearGradient id="mark-red" x1="298" y1="276" x2="800" y2="940" gradientUnits="userSpaceOnUse">
+          <stop stop-color="#F4514D"/><stop offset="1" stop-color="#E53A38"/>
+        </linearGradient>
+        <linearGradient id="mark-fold" x1="338" y1="883" x2="811" y2="811" gradientUnits="userSpaceOnUse">
+          <stop stop-color="#AB242A"/><stop offset="1" stop-color="#E33C3A"/>
+        </linearGradient>
+        <linearGradient id="mark-ink" x1="607" y1="465" x2="977" y2="745" gradientUnits="userSpaceOnUse">
+          <stop stop-color="#35383E"/><stop offset="1" stop-color="#414349"/>
+        </linearGradient>
+      </defs>
+      <g id="mark" transform="translate(-16 7) scale(.84)">
+        <path fill="url(#mark-red)" d="M450 347C450 301 424 268 379 268C316 268 262 331 262 399V751C262 869 332 947 450 947H786C827 947 859 914 859 873C859 835 826 805 784 805H511C468 805 450 783 450 738Z"/>
+        <path fill="url(#mark-fold)" d="M262 641V751C262 869 332 947 450 947H786C827 947 859 914 859 873C859 835 826 805 784 805H511C374 805 282 753 262 641Z"/>
+        <path fill="url(#mark-ink)" d="M577 752C556 746 543 727 554 702L657 481C666 460 687 445 712 445C740 445 763 461 773 485L873 701C884 725 874 748 852 754C829 762 811 750 801 727L735 562C727 541 702 541 694 562L624 727C615 750 596 762 577 752Z"/>
+        <path fill="none" stroke="url(#mark-ink)" stroke-width="80" stroke-linecap="round" d="M957 482V719"/>
+        <circle cx="714" cy="643" r="32" fill="#EB3F3D"/>
+      </g>
+    </g>
+  </g>
+
+  <g fill="none" stroke="#f07e79" stroke-width="3" marker-end="url(#arrow)">
+    <path d="M750 149h26"/>
+    <path d="M816 149h26"/>
+  </g>
+  <g fill="#402d38" stroke="#cd7977" stroke-width="2">
+    <rect x="710" y="129" width="40" height="40" rx="9"/>
+    <rect x="776" y="129" width="40" height="40" rx="9"/>
+    <rect x="842" y="129" width="40" height="40" rx="9"/>
+  </g>
+  <g fill="none" stroke="#ffded9" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M721 140h18v18h-18zm0 6h18m-12 0v12"/>
+    <path d="M787 140h18m-15 8h12m-9 8h6"/>
+    <path d="m854 150 5 5 11-12"/>
+  </g>
+  <g fill="#fff5f1" font-family="system-ui, sans-serif" font-size="25" font-weight="650">
+    <text x="118" y="95">Desktop</text>
+    <text x="118" y="195">CLI</text>
+    <text x="486" y="186" text-anchor="middle">Loginom<tspan x="486" dy="29">AI Agent</tspan></text>
+    <text x="797" y="100" text-anchor="middle">Loginom</text>
+  </g>
+</svg>
