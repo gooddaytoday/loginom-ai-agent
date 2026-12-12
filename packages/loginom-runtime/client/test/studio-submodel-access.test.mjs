@@ -25,7 +25,7 @@ const emptyTreeFilters = [
 function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=false, beforeConfirm,
   svgOverlay=false, selectionOverlay=false, overlayAction, initiallySelected=true, popupTid='frmSelectVisibilityForm',
   delayedRadio=false, visibilityFailure, nativeWizardTree=false, treeFilters, searchText='', pickFailure,
-  closeDelayMs=0, wizardOpenDelay=0, interruptOpening=false}={}) {
+  closeDelayMs=0, wizardOpenDelay=0, interruptOpening=false, targetProof}={}) {
   const gestures = [];
   const clickPoints = [];
   let surface = 'graph';
@@ -148,7 +148,16 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   let confirmAt;
   const confirm = add('msgbox',{when:()=>surface==='confirm' && clock>=confirmAt});
   confirm.innerText='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет';
-  const target = {Component:{},InputPorts:{Count:1},OutputPorts:{Count:2}};
+  const outputCount=nativeWizardTree?1:2;
+  const targetComponent=targetProof==='missing'?undefined:{nativeId:1};
+  const baseComponent=targetProof==='missing'?undefined:{nativeId:targetProof==='foreign'?2:1};
+  let targetComparisons=0;
+  const target = {Component:targetComponent,InputPorts:{Count:1},OutputPorts:{Count:outputCount}};
+  if (kind==='execute') Object.assign(target,{
+    Component:Promise.resolve(targetComponent),
+    InputPorts:Promise.resolve({Count:Promise.resolve(1)}),
+    OutputPorts:Promise.resolve({Count:Promise.resolve(outputCount)}),
+  });
   node.data.Component=kind==='reference'?{Engine:{}}:{};
   const formClass = class WizardModelComponentForm {};
   const wizardClass = kind==='execute'?class ExecNodeComponentWizard {}:class ReferenceNodeComponentWizard {};
@@ -209,12 +218,16 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     }});
   row.querySelectorAll=selector=>selector==='[data-tid$=";TreeCheckbox"]'?[checkbox]:[];
   const close=()=>{node.FLocked=false; surface='graph'; card.Controller={Node:{data:{node:workflow}},FController:model};};
-  const ports=(count,direction)=>Array.from({length:count},()=>({FType:direction,FSubType:1}));
+  const ports=(count,direction)=>Array.from({length:count},()=>({FType:direction,FSubType:nativeWizardTree?3:1}));
   add(wizardTid+';btnNext',{parent:wizardRoot,when:pane.when,click:()=>{
     assert.equal(record.data.checked,true);
-    if (kind==='execute') node.data.Component.ReferencedVendor={BaseComponent:target.Component};
+    if (kind==='execute') node.data.Component.ReferencedVendor=Promise.resolve({
+      BaseComponent:Promise.resolve(baseComponent),
+      InputSocketDefs:Promise.resolve({Count:Promise.resolve(1)}),
+      OutputSocketDefs:Promise.resolve({Count:Promise.resolve(0)}),
+    });
     else node.data.Component.Engine.ReferencedNode=target;
-    node.FPorts=[{FCollection:[...ports(kind==='reference'?0:1,0),...ports(2,1)]}];
+    node.FPorts=[{FCollection:[...ports(kind==='reference'?0:1,0),...ports(outputCount,1)]}];
     surface='done';
     if (afterNext) {canvas.scrollLeft=400; afterNext();}
   }});
@@ -279,6 +292,26 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   const browser = {document,cast:value=>value,location:{origin,pathname:'/app/'},bg:{app,TBGMemberVisibility:{mvPrivate:0,mvProtected:1,mvInternal:2}},Ext:{getCmp:id=>components.get(id)},
     innerWidth:1000,innerHeight:1000,getComputedStyle:()=>({display:'block',visibility:'visible'}),
     Date:{now:()=>clock},__loginomDockPreparationV1:preparation};
+  if (kind==='execute') {
+    const execType=Symbol('IBGExecNodeComponent'), vendorType=Symbol('IBGDerivedModelComponentVendor');
+    Object.assign(browser.bg,{
+      IBGExecNodeComponent:execType,
+      IBGDerivedModelComponentVendor:vendorType,
+      ObjectEqualsCached:()=>{throw Error('Studio cached comparison failed');},
+      async ObjectEquals(base,selected) {
+        targetComparisons++;
+        assert.equal(base,baseComponent);
+        assert.equal(selected,targetComponent);
+        if (targetProof==='unproved') return 1;
+        if (targetProof==='rejected' && targetComparisons===1) throw Error('Studio comparison failed');
+        return base?.nativeId===selected?.nativeId;
+      },
+    });
+    browser.cast=async (value,type)=>{
+      assert.equal(type,value===node.data.Component?execType:vendorType);
+      return value;
+    };
+  }
   let waitedMs=0;
   const page = {
     evaluate:async(fn,args)=>runInNewContext('('+fn.toString()+')',browser)(args),
@@ -324,6 +357,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     studioWorkspace:{metadata,loginomUrl:origin+'/app/'},execute});
   return {runtime,gestures,node,targetPath,canvas,metadata,execute,clickPoints,getSurface:()=>surface,
     mouseClicks:()=>clickPoints.length,restoreAttempts:()=>restoreAttempts,waitedMs:()=>waitedMs,
+    targetComparisons:()=>targetComparisons,
     enableDeactivationCancel:()=>{cancelBlocked=false;},
     run:parameters=>runtime.runStudioOp(findStudioOp(tool),{...request,...parameters})};
 }
@@ -445,12 +479,51 @@ for (const [kind,inputCount] of [['execute',1],['reference',0]]) {
     assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
     assert.equal(result.cleanup_complete,true);
     assert.equal(result.output.package_saved,false);
-    assert.deepEqual(result.output.ports,{inputs:inputCount,outputs:2});
+    assert.deepEqual(result.output.ports,{inputs:inputCount,outputs:1});
     assert.equal(getSurface(),'graph');
     assert.equal(gestures.filter(tid=>tid.endsWith('>Подмодель;TreeCheckbox')).length,1);
     assert.equal(gestures.filter(tid=>/save|btnExecute/i.test(tid)).length,0);
   });
 }
+
+for (const [targetProof,label] of [
+  ['missing','both native components are missing'],
+  ['foreign','the native component belongs to a different node with matching port counts'],
+  ['unproved','the comparison returns a truthy value other than true'],
+]) {
+  test('SCN-41 refuses to confirm Execute when '+label, async () => {
+    const ui=fixture({kind:'execute',nativeWizardTree:true,targetProof});
+    const result=await ui.run({operation_id:targetProof,kind:'execute',target_path:ui.targetPath});
+    assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+    assert.equal(result.error.code,'SUBMODEL_ACCESS_UNCONFIRMED');
+    assert.deepEqual(result.output,{});
+    assert.equal(ui.getSurface(),'graph');
+    if (targetProof==='missing') assert.equal(ui.targetComparisons(),0);
+    else assert.ok(ui.targetComparisons()>0);
+  });
+}
+
+test('SCN-41 recovers Execute after a rejected comparison without clicking again', async t => {
+  const kind='execute', operation_id='interrupted-comparison';
+  const ui=fixture({kind,nativeWizardTree:true,targetProof:'rejected'});
+  const read=reply=>JSON.parse(reply.content[0].text);
+  await withCli(t,ui,async ({call})=>{
+    const first=(await call(tool,{...request,operation_id,kind,target_path:ui.targetPath})).structuredContent;
+    assert.equal(first.status,'AMBIGUOUS',JSON.stringify(first));
+    assert.equal(first.error.code,'SUBMODEL_ACCESS_UNCONFIRMED');
+    assert.equal(ui.getSurface(),'graph');
+    const gestures=[...ui.gestures];
+    assert.equal(gestures.filter(tid=>tid.endsWith(';TreeCheckbox')).length,1);
+    assert.equal(gestures.filter(tid=>tid.endsWith(';btnNext')).length,1);
+    const {observation_id}=read(await call('dock_workspace_observe',{})).output;
+    const recovered=read(await call('dock_operation_recover',
+      {operation_id,recovery_operation_id:'recover-comparison',observation_id,strategy:'accept_observed_state'}));
+    assert.equal(recovered.status,'SUCCEEDED',JSON.stringify(recovered));
+    assert.deepEqual(recovered.output.ports,{inputs:1,outputs:1});
+    assert.equal(ui.targetComparisons(),2);
+    assert.deepEqual(ui.gestures,gestures);
+  });
+});
 
 for (const [label,options] of [
   ['another native cell',{svgOverlay:'foreign-cell'}],

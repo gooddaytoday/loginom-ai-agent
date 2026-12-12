@@ -518,7 +518,10 @@ async function accessStep({task,step,deadline}) {
         outputs=await (await derived.OutputSocketDefs).Count;
       } else {
         const derived=await lookup(vendor,b.IBGDerivedModelComponentVendor);
-        if (!sameProxy(await derived.BaseComponent,await record.target.Component)) return null;
+        const baseComponent=await derived.BaseComponent;
+        const targetComponent=await record.target.Component;
+        if (baseComponent==null || targetComponent==null) return null;
+        if (await b.ObjectEquals(baseComponent,targetComponent)!==true) return null;
         inputs=await (await record.target.InputPorts).Count;
         outputs=await (await record.target.OutputPorts).Count;
       }
