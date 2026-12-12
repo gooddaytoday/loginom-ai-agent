@@ -36,6 +36,10 @@ function matchesValue(type,value) {
   }
 }
 
+function withoutValue({value, ...fields}) {
+  return fields;
+}
+
 export const packageVariableOp = {
   tool: {
     name:'dock_package_variable_create',
@@ -60,6 +64,12 @@ export const packageVariableOp = {
     if (outcome.status==='SUCCEEDED' && !isDeepStrictEqual(outcome.output,parameters))
       throw Error('The confirmed package variable differs from the request');
   },
+  redactForLog(record) {
+    return {...record,
+      ...(record.parameters && {parameters:withoutValue(record.parameters)}),
+      ...(record.output && {output:withoutValue(record.output)}),
+    };
+  },
   uncertainCode:'PACKAGE_VARIABLE_UNCONFIRMED',
   inspectInstruction:'Inspect the original operation before another package variable change. If it is NOT_APPLIED with cleanup incomplete, wait for loading to finish, observe the original tab, and use dock_operation_recover with accept_observed_state.',
 };
@@ -70,8 +80,7 @@ export const packageVariableUpdateOp = {
   tool:{
     name:'dock_package_variable_update',
     description:'Update one variable in the prepared writable package by case-insensitive Name. Pass type and/or value. Use null to clear the value, or omit value to preserve it when compatible. For Variant pass {type,value}; an integral float can become an integer subtype. Checks the package grid and returns to the prepared scenario. If uncertain, inspect the original operation_id.',
-    inputSchema:{...shape({operation_id:id,...editFields,type,value:nullableValue},['operation_id','document_id','name']),
-      anyOf:[{required:['type']},{required:['value']}]},
+    inputSchema:shape({operation_id:id,...editFields,type,value:nullableValue},['operation_id','document_id','name']),
     annotations:packageVariableOp.tool.annotations,
   },
   action:{...packageVariableOp.action,action_key:'package.variable.update',capability:'package.variable.update'},

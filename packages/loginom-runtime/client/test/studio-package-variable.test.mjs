@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -456,7 +457,7 @@ async function openDraft(t,{path=null,readOnly=false,delayGridAfterApply=false,n
   const [agentTransport,bridgeTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([bridge.server.connect(bridgeTransport),client.connect(agentTransport)]);
 
-  return {page,client,bridge,reset,
+  return {page,client,bridge,reset,directory,
     readRows:()=>page.evaluate(()=>window.packageRows.map(row=>({...row,DataValue:typeof row.DataValue==='bigint'
       ? Number.isSafeInteger(Number(row.DataValue)) ? Number(row.DataValue) : String(row.DataValue) : row.DataValue}))),
     readActions:()=>page.evaluate(()=>window.packageVariableActions)};
@@ -646,6 +647,57 @@ test('VAR-06 edits only the existing package row selected by case-insensitive Na
   assert.equal(await page.locator('#graph').count(),1);
   assert.deepEqual(await readActions(),{add:0,apply:1,save:0,filteredReads:0});
   assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
+});
+
+test('VAR-06 delivers the variable value through MCP and omits it from both journals', browserTest, async t => {
+  const {page,client,directory,readActions} = await openDraft(t);
+  await page.evaluate(row=>window.packageRows.push(row),areaTag);
+  const operation_id = 'update-private-value';
+  const scalar = 'secret-var-value-4893';
+  const value = {type:'string',value:scalar};
+  const updated = await client.callTool({name:'dock_package_variable_update',arguments:{
+    operation_id,document_id:'doc',name:'AreaTag',type:'variant',value,
+  }});
+  assert.equal(updated.structuredContent?.status,'SUCCEEDED',JSON.stringify(updated.content));
+  assert.deepEqual(updated.structuredContent.output.value,value);
+  const inspected = await client.callTool({name:'dock_operation_inspect',arguments:{operation_id}});
+  const inspection = JSON.parse(inspected.content[0].text);
+  assert.equal(inspection.output.state,'resolved');
+  assert.deepEqual(inspection.output.outcome.output.value,value);
+  assert.deepEqual(await readActions(),{add:0,apply:1,save:0,filteredReads:0});
+  assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
+
+  const diagnosticId = createHash('sha256').update('dock:session').digest('hex');
+  const execution = await readFile(join(directory,'execution-events.jsonl'),'utf8');
+  const diagnostics = await readFile(join(directory,'diagnostics',diagnosticId,'events.jsonl'),'utf8');
+  const entries = source=>source.trim().split('\n').map(line=>JSON.parse(line));
+  const journal = entries(execution).filter(entry=>entry.operation_id===operation_id);
+  assert.ok(journal.some(entry=>entry.phase==='studio_op_admitted'));
+  assert.ok(journal.some(entry=>entry.phase==='studio_op_completed'));
+  const results = entries(diagnostics).filter(entry=>entry.result?.operation_id===operation_id);
+  assert.ok(results.some(entry=>entry.tool_name==='dock_package_variable_update'));
+  const inspectionLog = results.find(entry=>entry.tool_name==='dock_operation_inspect');
+  assert.equal(inspectionLog?.result.output.outcome.status,'SUCCEEDED');
+  assert.deepEqual({
+    execution:execution.includes(scalar),diagnostics:diagnostics.includes(scalar),
+    inspection:JSON.stringify(inspectionLog).includes(scalar),
+  },{execution:false,diagnostics:false,inspection:false});
+});
+
+test('VAR-06 exposes optional type and value properties and refuses an update without either', browserTest, async t => {
+  const {client,readActions} = await openDraft(t);
+  const name = 'dock_package_variable_update';
+  const reply = await client.callTool({name,arguments:{operation_id:'empty-update',document_id:'doc',name:'AreaTag'}});
+  assert.equal(reply.isError,true);
+  assert.match(reply.content[0].text,/Specify a package variable type and\/or value/);
+  assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
+
+  const {tools} = await client.listTools();
+  const {inputSchema} = tools.find(tool=>tool.name===name);
+  assert.ok(inputSchema.properties.type);
+  assert.ok(inputSchema.properties.value);
+  assert.deepEqual(inputSchema.required,['operation_id','document_id','name']);
+  assert.equal(Object.hasOwn(inputSchema,'anyOf'),false);
 });
 
 test('VAR-07 confirms deletion of one case-insensitive package Name and returns from Variables to its graph', browserTest, async t => {

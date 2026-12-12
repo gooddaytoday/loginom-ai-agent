@@ -2181,6 +2181,18 @@ export function parseCapabilityResult(response,{redactor}={}) {
   throw error;
 }
 
+export function redactStudioForLog(record) {
+  if (!record || typeof record !== 'object') return record;
+  const op = STUDIO_OPS.find(op => op.action.action_key === record.action_key);
+  let safe = op?.redactForLog?.(record) ?? record;
+  // Journal, inspection and recovery envelopes can contain the original receipt.
+  for (const key of ['outcome','output','operation','recovery']) {
+    const child = redactStudioForLog(safe[key]);
+    if (child !== safe[key]) safe = {...safe,[key]:child};
+  }
+  return safe;
+}
+
 export function createActionRuntime({ pinned, execute, artifactStore, allowCandidate = false, onRecord = async () => {}, redactor, now = Date.now, targetBuild = pinned?.compatibility?.loginom_build, targetOrigin, getNodeContractPins = () => pinned.pins, nodeTargetAdapterFactory = createNodeTargetBrowserAdapter,
   javascriptSourceAdapterFactory = createJavascriptManagedSourceAdapter,
   nodeApplyHandlers = new Map(), nodeApplyDriverFactory, getStorageBinding = () => null, getPreparationReceipt = () => null, studioWorkspace,
@@ -2441,9 +2453,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     return outcome;
   };
   const remember = async (operation, phase, outcome) => {
-    await onRecord({ operation_id: operation.id, action_key: operation.action.action_key, action_revision: operation.action.revision,
+    await onRecord(redactStudioForLog({ operation_id: operation.id, action_key: operation.action.action_key, action_revision: operation.action.revision,
       phase, parameters: structuredClone(operation.parameters), checkpoint: structuredClone(operation.checkpoint ?? null),
-      deadline_at: operation.deadline ?? null, ...(outcome ? { outcome: structuredClone(outcome) } : {}) });
+      deadline_at: operation.deadline ?? null, ...(outcome ? { outcome: structuredClone(outcome) } : {}) }));
   };
   const validateStudioReceipt = (operation, outcome) => {
     if (outcome.operation_id !== operation.id || outcome.action_key !== operation.action.action_key
