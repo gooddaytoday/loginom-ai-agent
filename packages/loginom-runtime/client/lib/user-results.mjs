@@ -2,6 +2,38 @@ import {nodeOutputPortSchema,replacedLinksSchema} from './node-result-schema.mjs
 import {budgetUserPreview,previewWireSize,USER_PREVIEW_WIRE_BUDGET} from './user-preview-budget.mjs';
 import {calculatorPrecisionWarnings} from './calculator-precision-warning.mjs';
 const pick = (value, keys) => Object.fromEntries(keys.filter(key => value?.[key] !== undefined).map(key => [key, value[key]]));
+// The decoded value already carries the exact string in public variable results.
+const publicVariableCell = cell => cell.native?.encoding==='utf8'
+  ? {...cell,native:pick(cell.native,['tag','encoding'])}:cell;
+function publicNodeConfiguration(configuration) {
+  const readback=configuration?.readback;
+  if(readback?.kind!=='user_variables'||!Array.isArray(readback.variables))return configuration;
+  const variables=readback.variables.map(variable=>({...variable,cell:publicVariableCell(variable.cell)}));
+  return {...configuration,readback:{...readback,variables}};
+}
+
+function budgetVariableStrings(node,reply,wireSize) {
+  const readback=node.configuration?.readback;
+  const variables=readback?.kind==='user_variables'&&Array.isArray(readback.variables)?readback.variables:[];
+  const ports=node.output?.variable_ports??[];
+  if(!(variables.length||ports.length)||wireSize(reply)<=USER_PREVIEW_WIRE_BUDGET)return;
+
+  const candidates=[];
+  for(const variable of [...variables,...ports.flatMap(port=>port.variables)]){
+    const {cell}=variable;
+    if((cell.cell_type??cell.type)!=='string'||typeof cell.value!=='string')continue;
+    const truncated={...pick(cell,['type','cell_type','is_null','native']),
+      subtype:'string',length:cell.value.length,truncated:true};
+    const savedBytes=wireSize({cell})-wireSize({cell:truncated});
+    if(savedBytes>0)candidates.push({variable,truncated,savedBytes});
+  }
+  // Replace whole public values, starting with the largest serialized savings.
+  for(const {variable,truncated} of candidates.sort((a,b)=>b.savedBytes-a.savedBytes)){
+    variable.cell=truncated;
+    if(wireSize(reply)<=USER_PREVIEW_WIRE_BUDGET)return;
+  }
+}
+
 export const userResultSchema = {
   type: 'object', required: ['result_version', 'operation_id'], additionalProperties: false,
   properties: {
@@ -67,8 +99,10 @@ export function compactNodeResult(result,{wireSize=previewWireSize}={}) {
   const output = data ? pick(data, ['status', 'evidence_ref', 'execution_id', 'no_output_requested', 'javascript_source','server_profile','full_import_verification']) : {};
   if(data?.variable_ports){
     output.variable_ports=data.variable_ports.map(port=>({...pick(port,['port','kind','port_guid','fresh','source','native_source','read_id','execution_id','complete','count','completeness','package_modified']),
-      variables:port.variables.map(variable=>({...pick(variable,['id','index','name','label','type']),
-        cell:pick(variable.cell,['type','value','decimal','representation','precision','is_null','non_finite'])}))}));
+      variables:port.variables.map(variable=>{
+        const cell=pick(variable.cell,['type','cell_type','value','decimal','representation','precision','is_null','non_finite','timezone','native']);
+        return {...pick(variable,['id','index','name','label','type']),cell:publicVariableCell(cell)};
+      })}));
   }
   if (data?.ports) output.ports = data.ports.map(port => {
     if(port.port_kind==='tree')return pick(port,['port','port_guid','port_kind','fresh','execution_id','freshness_basis','tree','sample_complete']);
@@ -112,7 +146,8 @@ export function compactNodeResult(result,{wireSize=previewWireSize}={}) {
     result_version: 'user-v1', ...pick(result, ['operation_id', 'attempt', 'state', 'cancel_requested', 'server_stop_requested']),
     ...(result.progress&&(result.state === 'running'||result.outcome==null) ? { progress: result.progress } : {}),
     ...pick(outcome, ['status', 'action_key', 'phase', 'effect_possible', 'cleanup_complete']),
-    ...pick(node, ['node', 'execution', 'package_saved', 'configuration', 'browser_recovery', 'replaced_links']), output,
+    ...pick(node, ['node', 'execution', 'package_saved', 'browser_recovery', 'replaced_links']),
+    ...(node?.configuration!==undefined?{configuration:publicNodeConfiguration(node.configuration)}:{}),output,
     error: result.error ?? outcome?.error ?? null,
     limitations,
     ...(next?{next_step:next}:{}),
@@ -124,6 +159,7 @@ export function compactNodeResult(result,{wireSize=previewWireSize}={}) {
      preserveConfiguration:node?.configuration?.readback?.kind==='javascript'||node?.configuration?.bindings!==undefined||data?.javascript_source?.policy==='javascript-module-v1',
       wireSize:value=>wireSize({...value,limitations:[...value.limitations,...previewLimitations(value.output)]})});
   limitations.push(...previewLimitations(output));
+  budgetVariableStrings(reply,reply,wireSize);
   return reply;
 }
 
@@ -164,6 +200,9 @@ export function compactActionResult(result,{wireSize=previewWireSize}={}) {
   // could not be delivered. Preserve every effect/phase/configuration receipt.
   const node=copy.action_key==='operation.inspect'&&copy.output?.outcome?.action_key==='node.apply'
     ?copy.output.outcome.output:null;
+  if(node?.configuration)node.configuration=publicNodeConfiguration(node.configuration);
+  for(const port of node?.output?.variable_ports??[])
+    for(const variable of port.variables)variable.cell=publicVariableCell(variable.cell);
   if(node?.output?.ports&&wireSize({...copy,result_version:'user-v1'})>USER_PREVIEW_WIRE_BUDGET){
     const preview={output:node.output,limitations:node.warnings??[]};
     node.warnings=preview.limitations;
@@ -176,7 +215,9 @@ export function compactActionResult(result,{wireSize=previewWireSize}={}) {
     copy.output.reporting_constraints = ['Сохранение подтверждает пакет, но не правильность итогового текста. Для каждого численного вывода используй прочитанное поле результата узла. Разности, изменения в п.п. и темпы роста тоже должны быть вычислены в узлах; не вычитай округлённые проценты. Если нужного показателя нет, вычисли его или не добавляй необязательное число.', 'Ноль и отсутствие наблюдения различаются. Не объявляй нули пропусками или будущими периодами без явного признака в исходных данных либо условия задания. Интерпретацию, не подтверждённую данными, обозначай как гипотезу.'];
     if (copy.output.workflow_continuations) copy.output.workflow_continuations = copy.output.workflow_continuations.map(item => pick(item, ['document_id', 'workflow_ref']));
   }
-  return { ...copy, result_version: 'user-v1' };
+  const reply={...copy,result_version:'user-v1'};
+  if(node)budgetVariableStrings(node,reply,wireSize);
+  return reply;
 }
 
 export function compactKnowledgeBundle(description) {

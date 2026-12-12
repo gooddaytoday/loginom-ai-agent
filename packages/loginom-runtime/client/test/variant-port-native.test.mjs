@@ -5,7 +5,10 @@ import {adaptCell,temporalProfile} from '../lib/variant-native-values.mjs';
 import {decodeVariantFrame} from '../lib/variant-native-decode.mjs';
 import {createNativeVariantReader} from '../lib/variant-native-read.mjs';
 import {collectNativeRuntime} from '../lib/collapse-native-runtime.mjs';
-import {readNativeVariableCells} from '../lib/node-port-output.mjs';
+import {readNativeVariableCells,variantCapability} from '../lib/node-port-output.mjs';
+import {makeUserVariablesConfigureCode,makeUserVariablesSnapshotCode} from '../lib/crosstable-variables.mjs';
+import {readPreparedNodeContext} from '../lib/node-context.mjs';
+import {openPreparedOutputPort} from '../lib/node-port-open.mjs';
 import {createHash,webcrypto} from 'node:crypto';
 import vm from 'node:vm';
 import {AjvJsonSchemaValidator} from '@modelcontextprotocol/sdk/validation/ajv';
@@ -47,9 +50,9 @@ test('civil datetime is additive; the legacy scalar envelope remains unchanged',
  for(const bad of [{...cell,timezone:''},{...cell,value:'2026-01-02'}, {...cell,native:{...cell.native,civil_time_verified:false}}])assert.equal(validate(bad).valid,false);
 });
 
-function transportFixture({deferred=false,foreign=false,changed=false,unpinned=false,variableValue=false,treeValue=false,directSource=false,build=directSource?'compact':'canonical'}={}){
+function transportFixture({deferred=false,foreign=false,changed=false,unpinned=false,variableValue=false,editableValue=false,treeValue=false,directSource=false,build=directSource||editableValue?'compact':'canonical'}={}){
  const environment={crypto:webcrypto,TextEncoder,TextDecoder,Uint8Array,DataView,setTimeout,clearTimeout,decode:decodeVariantFrame,
-  frames:observedRows,pins:{},deferred,foreign,changed,unpinned,variableValue,treeValue,directSource,build};
+  frames:observedRows,pins:{},deferred,foreign,changed,unpinned,variableValue,editableValue,treeValue,directSource,build};
  const context=vm.createContext(environment);
  // Exact observed frontend implementations, pinned by the production reader.
  vm.runInContext(`Date.FromOADate=function (d) {
@@ -65,8 +68,8 @@ function transportFixture({deferred=false,foreign=false,changed=false,unpinned=f
         return result;
     };
  var counters={requests:0,releasedRequests:0,releasedResponses:0},next;
- var source={$:{$I:treeValue?166:variableValue?427:directSource?71:116,$OW:0,$O:9},$S:{$FDisposed:false,$FPendingDisconnect:false,$FTransportStatus:0,$T:{FFinished:false,FDisconnected:false,$FSocket:{readyState:1}},$M:{GetDynamicData(){
-  counters.requests++;return {row:0,column:0,set_StaticDataSize(size){if(size!==(variableValue?20:32))throw Error('variable parameter size');},InitializeMethodCallMessage(owner,object,method,flag){if(owner!==0||object!==9||method!==(treeValue?7230:variableValue?1141:directSource?166:321)||flag!==0)throw Error('wrong method');},
+ var source={$:{$I:treeValue?166:editableValue?205:variableValue?427:directSource?71:116,$OW:0,$O:9},$S:{$FDisposed:false,$FPendingDisconnect:false,$FTransportStatus:0,$T:{FFinished:false,FDisconnected:false,$FSocket:{readyState:1}},$M:{GetDynamicData(){
+  counters.requests++;return {row:0,column:0,set_StaticDataSize(size){if(size!==(variableValue||editableValue?20:32))throw Error('variable parameter size');},InitializeMethodCallMessage(owner,object,method,flag){if(owner!==0||object!==9||method!==(treeValue?7230:editableValue?522:variableValue?1141:directSource?166:321)||flag!==0)throw Error('wrong method');},
    WriteParameter(offset,row){if(offset!==(treeValue?4:0))throw Error('row offset');this.row=row;},WriteParameter$a(offset,column){if(offset!==(treeValue?0:8))throw Error('column offset');this.column=column;},get_MessageID(){return 101;},Release(){counters.releasedRequests++;}};
  }},DispatchMessageAsync(request,exceptions){
   if(exceptions!==false)throw Error('exception unmarshalling');
@@ -161,8 +164,9 @@ function loadedRuntimeFixture({build,interfaceId}){
  var data=c?'$7':'$FData',size=c?'$8':'$FDataSize';
  session.DispatchMessageAsync=function(request,exceptions){
   if(exceptions!==false)throw Error('exceptions');
+  if(interfaceId===205&&(request.call.join(',')!=='0,9,522,0'||request.size!==20))throw Error('wrong editable value call');
   return {continueWith(callback){
-   const bytes=new Uint8Array(60);bytes.set(frames[request.row].payload,12);
+   const bytes=new Uint8Array(60);bytes.set(frames[request.row??0].payload,12);
    const response=Object.assign(new Klass(),{response:true,id:request.id,type:1,[data]:bytes,[size]:60});
    callback({getAwaitedResult:()=>response});
   }};
@@ -278,6 +282,185 @@ test('generic fixed321 reader reads observed frames and releases every request a
  }
  assert.equal(reader.pending,0);
  assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(counters)',f.context)),{requests:8,releasedRequests:8,releasedResponses:8});
+});
+
+function userPortFixture(){
+ const f=loadedRuntimeFixture({build:'compact',interfaceId:205});
+ const binding={document_id:'doc',workflow_ref:{workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',
+  navigation_path:[{tid:'MF;TF-1;cnrNaviMode.b.s_Сервер',label:''}]},node:{document_id:'doc',workflow_id:'wf',node_id:'builtin'}};
+ f.environment.binding=binding;
+ vm.runInContext(`
+ const prefix=binding.workflow_ref.prefix+';WizrdMCF', gridTid=prefix+';VariablesEditValuesWizard;grdTargetColumns';
+ const pkg={}, actions=[];
+ const nativeSession={$S:session,async IsPackageModified(p){if(p!==pkg)throw Error('wrong package');return true;}};
+ const makeFrame=(tag,payload)=>({tag,payload:[tag,0,...payload],frame_size:60});
+ const rows=[
+  ['AreaTag',null,'east'],['VariantInt',makeFrame(20,[1,0,0,0,0,0,32,0])],
+  ['VariantEmpty',frames[6]],['TmpDel',null,'delete-me'],['VariantReal',frames[5]],
+  ['VariantDate',frames[3]],['VariantBool',frames[1]],['VariantNull',frames[4]],['CoercedOne',makeFrame(3,[1,0,0,0,0,0,0,0])]
+ ].map(([name,frame,display],Index)=>({isModel:true,data:{Name:name,DisplayName:name,DataType:frame?6:5,
+  ID:2*Index+1,Index,OriginType:1,ValueIsNull:frame?.tag===1,DisplayValue:frame?'localized display':display,
+  $self:{$S:session,$:{$I:304},async get_Name(){return name.toUpperCase();},async get_DataType(){return frame?6:5;},
+   async get_Value(){frames=[frame];return source;}}
+ }}));
+ let disposed=0,editValue,editName,editLabel,selected,wizardOpen=false,creating=false;
+ // The Studio bundle exposes the generated value classes on bg.rpc and the
+ // message class on the separate global rpc. This delegator matches its pin.
+ function qQ(){}
+ qQ.prototype.get_AsVariant=function(){};
+ bg.rpc.TIBGValue_Proxy=qQ;
+ bg.rpc.TIBGEditableValue_Proxy={prototype:{get_AsVariant:function(){return qQ.prototype.get_AsVariant.call(this);}}};
+ source.get_AsVariant=bg.rpc.TIBGEditableValue_Proxy.prototype.get_AsVariant;source.dispose=async()=>{disposed++;};
+ const elements=new Map(),components=new Map();
+ const element=(tid,x,children=[])=>{
+  const el={id:tid,checkVisibility:()=>true,classList:{contains:()=>false},getBoundingClientRect:()=>({x,y:0,width:2,height:2}),
+   getAttribute:key=>key==='data-tid'?tid:null,contains:n=>children.includes(n),querySelectorAll:()=>children};
+  elements.set(tid,el);return el;
+ };
+ const tab=element(binding.workflow_ref.tab_tid,0);tab.classList.contains=c=>c==='x-tab-active';
+ const gridEl=element(gridTid,0),editButton=element(prefix+';VariablesEditValuesWizard;btnEditMappingColumn',10);
+ const addButton=element(prefix+';VariablesEditValuesWizard;btnAddMappingColumn',12);
+ const closeButton=element(prefix+';btnClose',11);
+ const root=element(prefix,0,[gridEl,editButton,addButton,closeButton]);
+ root.checkVisibility=()=>wizardOpen;
+ components.set(closeButton.id,{el:{dom:closeButton},disabled:false});
+ const store={getData:()=>({items:rows}),getCount:()=>rows.length,isLoading:()=>false};
+ const nodes=new Map();
+ for(const [i,row] of rows.entries()){
+  const delImg=element('delete-'+i,50+i),delCell=element('colTargetDelete_'+row.data.Name,0,[delImg]);
+  nodes.set(row,element('row-'+i,20+i,[delCell]));
+ }
+ const grid={el:{dom:gridEl},getStore:()=>store,getView:()=>({getNode:r=>nodes.get(r),getRecord:e=>[...nodes].find(([,el])=>el===e)?.[0]})};
+ components.set(gridTid,grid);components.set(editButton.id,{el:{dom:editButton}});components.set(addButton.id,{el:{dom:addButton}});
+ class ModelForm{};class ModelUnitItemTreeNode{};class WizardTreeNode{};
+ const graph=new ModelForm();graph.FDiagram={FNodes:{FCollection:[{FGuid:'builtin',FIconCls:'bg-vendor-icon-modelvariables',FStatus:1}]}};
+ const workflow={ParentNode:new ModelUnitItemTreeNode()},nodeData={},portData={},node={},port={FGuid:'port',parent:node};
+ const nodeTree={FModelNode:nodeData},portTree={ParentNode:{ParentNode:nodeTree},FModelNodePort:portData};
+ const wizardTree=new WizardTreeNode();wizardTree.ParentNode=portTree;
+ const wizard={FView:{el:{dom:root}},FModelSocket:{}};
+ const card={Controller:{FController:graph,Node:{data:{node:workflow}}}};
+ const main={Items:{Workspace:{getActiveTab:()=>card}},FMapTree:{FServerConnection:{
+  Session:nativeSession,FSession:nativeSession,FRemoteSession:nativeSession}}};
+ bg.app={Version:'7.4.2',Application:{FInstance:{FMainForm:main}},ModelForm,ModelUnitItemTreeNode,WizardTreeNode};
+ var Ext={getCmp:id=>components.get(id)},location={origin:'https://studio.invalid'},innerWidth=200,innerHeight=200;
+ var document={querySelectorAll(s){
+  if(!s.startsWith('[data-tid='))return [];
+  const tid=JSON.parse(s.slice(10,-1));return elements.has(tid)?[elements.get(tid)]:[];
+ },elementFromPoint(x){return [...elements.values()].find(e=>e.getBoundingClientRect().x===x-1);}};
+ var __loginomDockPreparationV1={id:'doc',document,receipts:new Map([['prep',{phase:'verified',workflowId:'wf',tab,nodeTargetWorkflowNode:workflow,
+  packageNode:{Package:pkg,HasRunningNodes:()=>false}}]]),outputPortOpenReceipts:new Map()};
+ var testPage={
+  async readNode(){return {...binding.node,verified:true,surface:wizardOpen?'wizard':'graph',locked:false};},
+  async openPort(task){
+   if(task.port!==4||task.kind!=='variables'||wizardOpen)throw Error('unexpected port open');
+   wizardOpen=true;card.Controller.FController=wizard;card.Controller.Node.data.node=wizardTree;
+   __loginomDockPreparationV1.outputPortOpenReceipts.set(task.operation_id,{phase:'verified',operation_id:task.operation_id,kind:'variables',
+    node_id:'builtin',workflow,wizard,enginePort:wizard.FModelSocket,node,port,portGuid:'port',nodeTree,portTree,nodeData,portData});
+   return {status:'SUCCEEDED',effect_possible:true};
+  },
+  async evaluate(fn,arg){
+   if(arg.mode==='type'&&creating&&arg.extra.value===5)return {x:14,y:1};
+   if(['dialog','null'].includes(arg.mode)){
+    if(creating)return arg.mode==='dialog';
+    if(selected?.data.Name!=='AreaTag'||arg.extra.variable.toLowerCase()!=='areatag')throw Error('wrong editor row');
+    return arg.mode==='dialog';
+   }
+   return fn(arg);
+  },
+  mouse:{async click(x){
+   if(x===11){creating=false;actions.push('edit');return;}
+   if(x===13){creating=true;actions.push('add');return;}
+   if(x===14&&creating)return;
+   if(x>=51){
+    if(selected?.data.Name!=='TmpDel'||x!==54)throw Error('wrong delete row');
+    rows.splice(rows.indexOf(selected),1);actions.push('remove');return;
+   }
+   selected=[...nodes].find(([,el])=>el.getBoundingClientRect().x===x-1)?.[0];
+   if(!selected)throw Error('missing selected row');
+  }},
+  async waitForFunction(){},
+  locator(s){return {count:async()=>s.includes('EditVariableForm')?1:0,waitFor:async()=>{},locator(){return this;},
+   async fill(v){
+    if(s.includes('edtName'))editName=v;
+    else if(s.includes('edtDisplayName'))editLabel=v;
+    else editValue=v;
+   },async press(){},
+   async click(){
+    if(s.includes('trg_picker')&&creating)return;
+    if(s.includes('btnApply')){
+     if(creating){
+      const last=rows.at(-1).data;
+      rows.push({isModel:true,data:{Name:editName,DisplayName:editLabel,DisplayValue:editValue,
+       DataType:5,ID:last.ID+1,Index:last.Index+1,OriginType:1,ValueIsNull:false}});
+     }else selected.data.DisplayValue=editValue;
+     return;
+    }
+    if(s.includes('btnDone')||s.includes('btnClose')){
+     actions.push(s.includes('btnDone')?'done':'close');
+     rows.forEach((row,index)=>{row.data.ID=index;row.data.Index=index;});
+     wizardOpen=false;card.Controller.FController=graph;card.Controller.Node.data.node=workflow;return;
+    }
+    throw Error('unexpected control '+s);
+   }
+  };}
+ };`,f.context);
+ const digest=expr=>createHash('sha256').update(vm.runInContext(expr+'.toString()',f.context)).digest('hex');
+ assert.equal(digest('source.get_AsVariant'),variantCapability.variablePins.editable_as_variant);
+ const cap={...variantCapability,pins:{compact:f.pins},
+  variablePins:{...variantCapability.variablePins,compact_as_variant:digest('bg.rpc.TIBGValue_Proxy.prototype.get_AsVariant')}};
+ const run=async code=>JSON.parse(JSON.stringify(await vm.runInContext('('+code
+  .replace(readPreparedNodeContext.toString(),'((page)=>page.readNode())')
+  .replace(openPreparedOutputPort.toString(),'((page,task)=>page.openPort(task))')
+  .replace(JSON.stringify(variantCapability),JSON.stringify(cap))+')(testPage)',f.context)));
+ const options={origin:'https://studio.invalid',build:'7.4.2',deadline:Date.now()+10000};
+ return {run,f,binding,options};
+}
+
+test('builtin port 4 reads, creates, edits and deletes alongside exact Variant neighbors in a dirty package',async()=>{
+ const {run,f,binding,options}=userPortFixture();
+ const first=await run(makeUserVariablesSnapshotCode(binding,{...options,operation_id:'read-before'}));
+ assert.equal(first.status,'SUCCEEDED',first.error);
+ assert.equal(first.output.package_modified,true);
+ const variants=rows=>rows.filter(r=>r.type==='variant').map(r=>[r.name,r.cell]);
+ assert.deepEqual(variants(first.output.variables).map(([name,cell])=>[name,cell.cell_type,cell.value]),[
+  ['VariantInt','integer','9007199254740993'],['VariantEmpty','string',''],['VariantReal','real','1.25'],
+  ['VariantDate','datetime','2026-01-02T03:04:05.006'],['VariantBool','boolean',false],
+  ['VariantNull','null',null],['CoercedOne','integer','1'],
+ ]);
+ const result=await run(makeUserVariablesConfigureCode(binding,{...options,operation_id:'change',finish:'done',
+  variables:[{name:'aReAtAg',type:'string',value:'west'},{name:'Added',type:'string',value:'new'}],remove:['TMPDEL']}));
+ assert.equal(result.status,'SUCCEEDED',result.error);
+ assert.equal(result.independent_readback,true);
+ assert.deepEqual(result.variables.map(r=>r.id),[0,1,2,3,4,5,6,7,8]);
+ assert.equal(result.variables[0].name,'AreaTag');
+ assert.equal(result.variables[0].cell.value,'west');
+ assert.equal(result.variables.some(r=>r.name==='TmpDel'),false);
+ assert.equal(result.variables.find(r=>r.name==='Added').cell.value,'new');
+ assert.deepEqual(variants(result.variables),variants(first.output.variables));
+ assert.deepEqual(Array.from(vm.runInContext('actions',f.context)),['close','remove','edit','add','done','close']);
+ assert.ok(vm.runInContext('disposed===counters.requests&&disposed===counters.releasedRequests&&disposed===counters.releasedResponses',f.context));
+});
+
+test('builtin port 4 cancels its untouched wizard when initial Variant reading fails',async(t)=>{
+ for(const writing of [false,true])await t.test(writing?'apply':'read',async()=>{
+  const {run,f,binding,options}=userPortFixture();
+  vm.runInContext(writing?'rows[1].data.$self.$S={}':'rows[1].data.$self.get_Value=async()=>{throw Error("Variable value unavailable");}',f.context);
+  const result=await run(writing
+   ?makeUserVariablesConfigureCode(binding,{...options,operation_id:'failed-apply',finish:'done',
+    variables:[{name:'AreaTag',type:'string',value:'west'}],remove:['TmpDel']})
+   :makeUserVariablesSnapshotCode(binding,{...options,operation_id:'failed-read'}));
+  assert.match(result.error,writing?/Owned user variable RPC proxy required/:/Variable value unavailable/);
+  assert.deepEqual(Array.from(vm.runInContext('actions',f.context)),['close']);
+  assert.equal(vm.runInContext('wizardOpen',f.context),false);
+  assert.equal(result.status,'FAILED');
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(result.draft_discarded,true);
+  assert.equal(result.settings_applied,false);
+  assert.equal(result.node_context.surface,'graph');
+  assert.equal(result.output,undefined);
+  assert.equal(vm.runInContext('rows[0].data.DisplayValue',f.context),'east');
+  assert.ok(vm.runInContext('rows.some(row=>row.data.Name==="TmpDel")',f.context));
+ });
 });
 for(const mode of ['foreign','changed','unpinned'])test('generic fixed321 refuses '+mode+' without publishing a cell',async()=>{
  const f=transportFixture({[mode]:true});

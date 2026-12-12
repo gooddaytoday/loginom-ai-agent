@@ -297,6 +297,21 @@ export async function applyNode({request, operation, handlers, drivers, record,
       // Explicit trusted-driver proof is required: a transport exception alone
       // never clears uncertainty, even in a nominally non-mutating phase.
       const refusal=error.nodePhaseRefusal;
+      const userReceipt=error.receipt,userClosed=userReceipt?.output,userGraph=userClosed?.node_context;
+      const userPhase=name==='read'?'user_snapshot':'user_values';
+      if(request.target.type==='variables.user'&&['configure','read'].includes(name)
+        &&operation.cleanupConfirmed===true&&!operation.transportUncertain
+        &&userReceipt?.phase===userPhase&&userReceipt.action_key==='node.variables.'+userPhase+'.internal'
+        &&userReceipt.operation_id===operation.lastReceipt?.operation_id&&userReceipt.action_key===operation.lastReceipt?.action_key
+        &&userReceipt.status==='FAILED'&&userReceipt.cleanup_complete===true
+        &&userClosed?.status==='FAILED'&&userClosed.cleanup_complete===true
+        &&userClosed.draft_discarded===true&&userClosed.settings_applied===false
+        &&userGraph?.verified===true&&userGraph.surface==='graph'&&userGraph.locked===false
+        &&['document_id','workflow_id','node_id'].every(k=>userGraph[k]===state.node?.[k])){
+        await acknowledge({phase:'node_phase_refused',signature,receipt:{...pending,status:'FAILED',
+          effect_possible:true,cleanup_complete:true,node_context:userGraph}});
+        state.pending=null;state.cleanup_complete=true;state.verified_refusal=true;
+      }
       if(['source','target','read'].includes(name)&&request.mode===NODE_READ_MODE&&request.parameters.execution_policy==='existing'
         &&refusal?.verification==='existing_output_read_only'&&refusal.phase===name
         &&refusal.effect_possible===false&&refusal.cleanup_complete===true
@@ -443,14 +458,17 @@ export async function applyNode({request, operation, handlers, drivers, record,
         state.effect_possible=true;state.pending=null;state.cleanup_complete=true;state.verified_refusal=true;
       }
       const effectsOutputRefusal=name==='source'&&verifiedJavascriptEffectsSourceRefusal(refusal,request);
-      if((name==='target'||name==='source'&&state.phases.length===0&&!previousEffect||effectsOutputRefusal)
+      const userSourceRefusal=name==='source'&&request.target.type==='variables.user'&&!operation.transportUncertain
+        &&refusal?.verification==='builtin_user_source_refused'&&state.phases.every(p=>p.phase==='workflow');
+      if((name==='target'||name==='source'&&state.phases.length===0&&!previousEffect||effectsOutputRefusal||userSourceRefusal)
         && refusal?.phase===name && refusal.status==='NOT_APPLIED'
         && refusal.effect_possible===false && refusal.cleanup_complete===true){
         await acknowledge({phase:'node_phase_refused',signature,receipt:{...pending,...refusal}});
         state.effect_possible=previousEffect;state.cleanup_complete=true;
         // A preceding gesture can leave the operation ambiguous even though
         // this phase was refused. Keep its boundary available for release.
-        if(!previousEffect)state.pending=null;
+        if(!previousEffect||userSourceRefusal)state.pending=null;
+        if(userSourceRefusal&&previousEffect)state.verified_refusal=true;
         if(effectsOutputRefusal)state.javascript_declared_output_required=true;
       }
       const pause=error.nodeExecutionWaitPause;
@@ -633,9 +651,9 @@ export async function applyNode({request, operation, handlers, drivers, record,
         &&typeof value.evidence_ref==='string'&&value.ports?.length===0&&value.variable_ports?.length===1
         &&value.variable_ports[0].port===4&&value.variable_ports[0].source==='snapshot'&&value.variable_ports[0].native_source==='VariablesEditValuesWizard'
         &&value.variable_ports[0].execution_id===null&&value.variable_ports[0].fresh===true&&value.variable_ports[0].complete===true
-        &&value.variable_ports[0].package_modified===false&&typeof value.variable_ports[0].read_id==='string'&&value.variable_ports[0].read_id.length>0
+        &&typeof value.variable_ports[0].package_modified==='boolean'&&typeof value.variable_ports[0].read_id==='string'&&value.variable_ports[0].read_id.length>0
         &&value.variable_ports[0].count===value.variable_ports[0].variables?.length&&value.variable_ports[0].completeness?.loaded===true
-        &&['count','store_count','unique_ids'].every(k=>value.variable_ports[0].completeness[k]===value.variable_ports[0].count),'Builtin snapshot is incomplete, modified or misidentified')});
+        &&['count','store_count','unique_ids'].every(k=>value.variable_ports[0].completeness[k]===value.variable_ports[0].count),'Builtin snapshot is incomplete or misidentified')});
       state.output=output;
     }
     check();
@@ -734,7 +752,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
          :'Current output freshness could not be proved. No Execute was sent. Explain the reason and ask whether to execute; only an explicit request permits execution:"execute".'}}:{}),
       ...(state.javascript_wizard_refusal&&state.verified_refusal?{configuration:{status:'discarded'},
         checkpoint_kind:'local_node_failed',persisted_package_verified:false}:{}),
-      ...(state.verified_refusal&&state.cleanup_complete&&!state.pending&&state.node
+      ...(state.verified_refusal&&state.cleanup_complete&&!state.pending&&state.node&&request.target.type!=='variables.user'
         ?{next_step:state.javascript_wizard_refusal?{tool:'dock_node_apply',original_operation_id:operation.id,
           instruction:'Loginom rejected the JavaScript draft. Its dialog and draft were closed; the committed source, native settings and complete graph were independently rechecked unchanged. Correct source_text and submit a NEW operation_id on the SAME existing target '+JSON.stringify(state.node)
             +' with expected_source_sha256:'+state.javascript_wizard_refusal.retained_source.source_sha256

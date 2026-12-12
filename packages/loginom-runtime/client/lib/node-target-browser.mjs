@@ -131,18 +131,24 @@ export async function readGraph(page, task, inspectClone) {
           && element && containers[0].contains(element) && (!ptid || ptid===tid+';Output_Add')
           && (p.FCell.edges==null || Array.isArray(p.FCell.edges) && p.FCell.edges.length===0)
           && (n.FPorts??[]).flatMap(group=>group.FCollection??[]).filter(port=>port.FType===1&&port.FSubType===10).length===1)continue;
-        const variableRedraw=previous&&[3,4].includes(p.FSubType)&&(ptid!==previous.tid||[...exact(ptid)].filter(e=>containers[0].contains(e)).length!==1);
+        // A draft can retain an SVG with the old suffix. Use the native port
+        // index, or the output collection index used by Studio's TestIdentifier.
+        const builtinPortTid=type==='variables.user'&&p.FType===1&&p.FSubType===3&&ports===n.FPorts[1]
+          ?tid+';Output_Var-'+(p.FPortIndex??ports.FCollection.indexOf(p)):null;
+        const variableTid=builtinPortTid??previous?.tid;
+        const variableRedraw=variableTid&&[3,4].includes(p.FSubType)&&(ptid!==variableTid||[...exact(ptid)].filter(e=>containers[0].contains(e)).length!==1);
         let nativeRebound=false;
         if((!ptid||variableRedraw) && element && containers[0].contains(element) && visible(element)
           && p.FGuid && p.data && p.parent===n && p.FCell.parent===n.FCell
           && (!previous || (previous.graph===graph && previous.node===n && previous.cell===p.FCell
-            && previous.guid===p.FGuid && previous.data===p.data && (previous.nodeTid===tid || renamedDataPort || renamedVariablePort || renamedExcelVariable || renamedBetweenSteps)
+            && previous.guid===p.FGuid && (previous.data===p.data||builtinPortTid!==null) && (previous.nodeTid===tid || renamedDataPort || renamedVariablePort || renamedExcelVariable || renamedBetweenSteps)
             && previous.type===p.FType && previous.subtype===p.FSubType))){
           const box=containers[0].getBoundingClientRect();
-          const rendered=(previous&&!renamedDataPort&&!renamedVariablePort&&!renamedExcelVariable&&!renamedBetweenSteps?[...exact(previous.tid)]:[...containers[0].querySelectorAll('[data-tid]')]).filter(e=>{
+          const retainedTid=renamedDataPort||renamedVariablePort||renamedExcelVariable||renamedBetweenSteps?null:variableRedraw?variableTid:previous?.tid;
+          const rendered=(retainedTid?[...exact(retainedTid)]:[...containers[0].querySelectorAll('[data-tid]')]).filter(e=>{
             const candidate=e.getAttribute('data-tid');
             if(!containers[0].contains(e) || !visible(e) || !candidate?.startsWith(tid+';')
-              || (!previous && !/^(Input|Output)_Data(?:Tree)?-\d+$/.test(candidate.slice(tid.length+1))))return false;
+              || (!previous && !variableRedraw && !/^(Input|Output)_Data(?:Tree)?-\d+$/.test(candidate.slice(tid.length+1))))return false;
             if(renamedBetweenSteps && (candidate.slice(tid.length+1)!==previous.tid.slice(previous.nodeTid.length+1)
               ||[...exact(candidate)].filter(e=>containers[0].contains(e)).length!==1))return false;
             if(renamedDataPort && (!/^(Input|Output)_Data-\d+$/.test(candidate.slice(tid.length+1)) || candidate.slice(tid.length+1)!==previous.tid.slice(previous.nodeTid.length+1)
@@ -168,6 +174,7 @@ export async function readGraph(page, task, inspectClone) {
           previous_tid:previous?.tid??null,type:p.FType,subtype:p.FSubType}));
         if (!ptid || !containers[0].contains(element)) continue; // Hidden service ports are outside tabular phase.
         if(!ptid.startsWith(tid+';'))fail('Port identity belongs to another node');
+        if(builtinPortTid&&ptid!==builtinPortTid)fail('Variable port native identity changed');
         if(renderedPort.getAttribute('data-tid')===ptid && p.FGuid && p.data && p.parent===n && p.FCell.parent===n.FCell
           && (nativeRebound||[...exact(ptid)].filter(e=>containers[0].contains(e)).length===1)){
           const identity={graph,node:n,cell:p.FCell,guid:p.FGuid,data:p.data,nodeTid:tid,type:p.FType,subtype:p.FSubType,tid:ptid};
