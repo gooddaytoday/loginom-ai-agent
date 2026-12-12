@@ -230,7 +230,8 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
     return ms;
   };
   try {
-    const beginClose = (dismissOpenError=false) => page.evaluate(async ({options:o, deadline,dismissOpenError}) => {
+    const cliIdleDeadline = Math.min(deadline, Date.now()+timeoutMs);
+    const beginClose = (dismissOpenError=false) => page.evaluate(async ({options:o, deadline,cliIdleDeadline,dismissOpenError}) => {
       const app = globalThis.bg?.app, f = app?.Application?.FInstance?.FMainForm, m = f?.FMapTree;
       const prep = globalThis.__loginomDockPreparationV1;
       const identity = JSON.stringify(o);
@@ -418,8 +419,29 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       };
       if(!openOwnerBound())return {reason:'FAILED_OPEN_OWNER_CHANGED'};
       const packageRunning=node.HasRunningNodes(),sessionRunning=m.HasRunningNodes();
-      if (packageRunning !== false || sessionRunning !== false)
-        return {reason:'RUNNING_NODES',own_running:packageRunning===true&&sessionRunning===true};
+      if (packageRunning !== false || sessionRunning !== false) {
+        const own_running=packageRunning===true&&sessionRunning===true;
+        const launches=o.cliDiscard && own_running ? [...(prep.scenarioRunningLaunches?.values()??[])].filter(launch=>
+          launch.sessionId===o.sessionId && launch.packageNode===node && launch.connection===state.connection
+          && launch.serverSession===state.serverSession && launch.isRunning()) : [];
+        if (launches.length) {
+          const canStop=()=>Date.now()<cliIdleDeadline && state.close_started===false && ownerBound()
+            && globalThis.bg?.app===app && app.Application?.FInstance?.FMainForm===f && f.FMapTree===m
+            && globalThis.__loginomDockPreparationV1===prep && prep.document===document && prep.id===o.documentId
+            && m.FServerConnection.Connected===true && m.FServerConnection.UserName===o.account
+            && m.PackageNodes.Count===1 && m.PackageNodes.Items(0)===node && tabBound()
+            && normalized(node.PackageFileName)===o.packagePath && node.ReadOnly===false
+            && node.HasRunningNodes()===true && m.HasRunningNodes()===true
+            && ![...document.querySelectorAll('[role="dialog"],[role="alertdialog"],.x-message-box,.bg-mask-message,.x-mask-msg,[data-tid$=";WizrdMCF"]')].some(visible);
+          const attempted=state.scenarioStops??=new Set();
+          for (const launch of launches) if (!attempted.has(launch) && canStop()) {
+            attempted.add(launch);
+            // Read back idle through the normal close gate even if Stop loses its reply.
+            void launch.stop(canStop).catch(()=>{});
+          }
+        }
+        return {reason:'RUNNING_NODES',own_running,own_scenario_running:!!state.scenarioStops?.size};
+      }
       if(!ownerBound())return {reason:'CLEANUP_SESSION_CHANGED'};
       const modified = await m.FServerConnection.Session.IsPackageModified(node.Package);
       if(!ownerBound())return {reason:'CLEANUP_SESSION_CHANGED'};
@@ -472,7 +494,7 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
         state.done = true;
       }, error => { state.done = true; state.failed = true; state.error={name:error?.name,code:error?.code,message:error?.message}; });
       return {started:true, packages_before:1, modified, display_name:node.DisplayName};
-    }, {options, deadline,dismissOpenError});
+    }, {options, deadline,cliIdleDeadline,dismissOpenError});
     let before = await beginClose();
     if(before.reason==='OWNED_OPEN_ERROR') {
       if(!guardedDismiss)return finish('BLOCKED','FAILED_OPEN_ERROR_UNCONFIRMED');
@@ -496,11 +518,12 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
     // A known running state of the exact owned package may also settle within
     // this cleanup call's original deadline. Unknown/foreign states cannot.
     while (options.diagnosticWaitForIdle && before.reason === 'DIALOG_OR_OPERATION_OPEN'
-      ||!options.cliDiscard&&before.reason==='RUNNING_NODES'&&before.own_running===true
+      ||before.reason==='RUNNING_NODES'&&(options.cliDiscard?before.own_scenario_running:before.own_running)
       ||options.failedOpenOperation&&['OWNED_OPEN_LOADING','OWNED_OPEN_ERROR_CLOSING'].includes(before.reason)) {
       if(before.loading)receipt.failed_open_loading=before.loading;
       receipt.stage = 'idle_wait';
-      const waitDeadline=before.reason==='RUNNING_NODES'||before.reason.startsWith('OWNED_OPEN_')?deadline:idleDeadline;
+      const waitDeadline=before.reason==='RUNNING_NODES'?(options.cliDiscard?cliIdleDeadline:deadline):
+        before.reason.startsWith('OWNED_OPEN_')?deadline:idleDeadline;
       const left = waitDeadline-Date.now();
       if (left <= 0) return finish('BLOCKED', before.reason);
       await page.waitForTimeout(Math.min(100, left));
