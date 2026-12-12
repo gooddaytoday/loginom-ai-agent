@@ -41,7 +41,8 @@ test('clipboard tool admission requires both isolated CLI configuration and head
 });
 
 function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false,sourceStatus=1,targetStatus=1,
-  submodels=false,portValues,workflow,packagePath=null,loadingWizard=false,svgOverlay=false,sourceInput=false}) {
+  submodels=false,portValues,workflow,packagePath=null,loadingWizard=false,svgOverlay=false,sourceInput=false,
+  staggeredGrid=false,filteredGrid=false,staggeredNavigation=false,stalledEntry=null,stalledGrid=false,closeDelay=0}) {
   const {prefix,tab_tid,navigation_path}=workflow, tab=document.createElement('button');
   tab.className='x-tab-active';
   tab.dataset.tid=tab_tid;
@@ -188,6 +189,22 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
       states.set(n.FCell,{shape:{node:body}});
       if (n.workflow) {
         const label=button(graph,tid+';GenericEnterLabel;Label','Открыть подмодель',()=>{
+          if (stalledEntry==='owner') {
+            surface.replaceChildren();
+            controller.Node.data.node=n.workflow.ParentNode;
+            controller.FController=null;
+          }
+          if (stalledEntry) return;
+          if (staggeredNavigation) {
+            controller.Node.data.node=n.workflow.ParentNode;
+            graphWorkflow=n.workflow;
+            setTimeout(()=>{
+              surface.replaceChildren();
+              controller.Node.data.node=graphWorkflow;
+              setTimeout(showGraph,150);
+            },150);
+            return;
+          }
           graphWorkflow=n.workflow;
           showGraph();
         });
@@ -242,6 +259,12 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
     if (graphWorkflow!==scenario) button(graph,prefix+';Graph;LeaveSubmodelLabel;Label','Выйти из подмодели',()=>{
       const ownerTree=graphWorkflow.ParentNode;
       graphWorkflow=scenario;
+      if (staggeredNavigation) {
+        surface.replaceChildren();
+        controller.Node.data.node=scenario;
+        setTimeout(showGraph,150);
+        return;
+      }
       if (sameIds) {
         surface.replaceChildren();
         controller.Node.data.node=ownerTree;
@@ -258,11 +281,22 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
     const root=make(surface,'section',base).el.dom;
     const wiz=base+';VariablesEditValuesWizard;';
     const key=port.parent===from?'source-port':'target-port';
-    const rows=structuredClone(values[key]).map((data,Index)=>({data:{...data,Index},isModel:true}));
+    const rows=structuredClone(values[key]).map((data,Index)=>({data:staggeredGrid?data:{...data,Index},isModel:true}));
     let selected=[];
-    const store={getData:()=>({items:rows}),getCount:()=>rows.length,isLoading:()=>false,isFiltered:()=>false};
+    const store={getData:()=>({items:rows,getSource:()=>filteredGrid?{items:[...rows,{}]}
+      :staggeredGrid?{items:[...rows]}:undefined}),
+      getCount:()=>rows.length,isLoading:()=>false,isFiltered:()=>false};
     const selection={select:records=>{selected=records;},getSelection:()=>selected};
-    make(root,'div',wiz+'grdTargetColumns','Variables',{getStore:()=>store,getSelectionModel:()=>selection});
+    const mountGrid=()=>make(root,'div',wiz+'grdTargetColumns','Variables',{getStore:()=>store,getSelectionModel:()=>selection});
+    if (staggeredGrid) {
+      setTimeout(mountGrid,200);
+      const disabled=button(root,wiz+'btnDisabled','Disabled',()=>{});
+      disabled.disabled=true;
+      const localMask=disabled.appendChild(document.createElement('span'));
+      localMask.className='x-mask';
+      localMask.textContent=' ';
+      localMask.style.cssText='display:block;width:1px;height:1px';
+    } else if (!stalledGrid) mountGrid();
     const deleteColumn=make(root,'div',wiz+'colTargetDelete','',{disabled:true,$className:'Ext.grid.column.Action'});
     const deleteMask=deleteColumn.el.dom.appendChild(document.createElement('div'));
     deleteMask.className='x-mask';
@@ -342,10 +376,14 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
     button(root,base+';btnClose','Закрыть',()=>{
       loadingMask?.remove();
       if (!closeConfirmation) return showGraph();
-      const dialog=messageBox();
-      make(dialog,'div','msgbox;cnt;cnt;cmp','Вы действительно хотите закрыть мастер настройки?');
-      button(dialog,'msgbox;tlb;yes','Да',showGraph);
-      button(dialog,'msgbox;tlb;no','Нет',()=>overlay.replaceChildren());
+      const confirm=()=>{
+        const dialog=messageBox();
+        make(dialog,'div','msgbox;cnt;cnt;cmp','Вы действительно хотите закрыть мастер настройки?');
+        button(dialog,'msgbox;tlb;yes','Да',showGraph);
+        button(dialog,'msgbox;tlb;no','Нет',()=>overlay.replaceChildren());
+      };
+      if (closeDelay) setTimeout(confirm,closeDelay);
+      else confirm();
     });
     button(root,base+';btnDone','Готово',()=>{
       counters.done++;
@@ -374,9 +412,9 @@ async function browserFixture(t,options={}) {
   await page.goto(url);
   await page.evaluate(fixture,{...options,workflow});
   const op=findStudioOp(toolName);
-  const run=request=>{
+  const run=(request,timeout=14_000)=>{
     const {browserTask}=op.prepare({...input,...request},{studioWorkspace:session});
-    return new Function('page','return '+op.browserCode({...browserTask,operationId:'copy',deadline:Date.now()+4000}))(page);
+    return new Function('page','return '+op.browserCode({...browserTask,operationId:'copy',deadline:Date.now()+timeout}))(page);
   };
   const read=()=>page.evaluate(()=>({
     ...window.state, wizard:!!document.querySelector('[data-tid="MF;TF-1;WizrdMCF"]'),
@@ -511,6 +549,26 @@ test('a variable wizard with a lazy port index binds to its slot in the parent c
   assert.equal((await f.read()).wizard,false);
 });
 
+test('copy waits for the variable grid, accepts its full source and ignores a disabled button mask',async t=>{
+  const f=await browserFixture(t,{staggeredGrid:true});
+  const result=await f.run({variable_names:['Added']});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['Added']);
+  const after=await f.read();
+  assert.equal(after.wizard||after.dialog,false);
+  assert.equal(after.counters.done,1);
+});
+
+test('copy refuses an incomplete variable inventory before clipboard access',async t=>{
+  const f=await browserFixture(t,{filteredGrid:true});
+  const before=await f.read();
+  const result=await f.run({variable_names:['Added']});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.match(result.error.message,/stage=grid detail=source_filtered/);
+  assert.deepEqual(f.grants,[]);
+  assert.deepEqual(await f.read(),before);
+});
+
 test('Input_Var-1 with a lazy port index copies from slot zero and clears the clipboard',async t=>{
   const f=await browserFixture(t,{sourceInput:true});
   const before=await f.read();
@@ -552,6 +610,36 @@ for (const [nestedStatus,reverse] of [[0,false],[2,true]]) {
     assert.deepEqual(after.values[to],[...before.values[to],before.values[from].find(row=>row.Name===name)]);
     assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[]});
     assert.equal(after.wizard||after.dialog||after.inSubmodel,false);
+  });
+}
+
+test('copy waits for the submodel and parent diagrams during navigation',async t=>{
+  const f=await browserFixture(t,{submodels:'nested',staggeredNavigation:true});
+  const root={node_id:'variables',port_guid:'variables-port'};
+  const result=await f.run({source:root,target:{...root,submodel_path:['sub-target']},variable_names:['Added']});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['Added']);
+  const after=await f.read();
+  assert.equal(after.inSubmodel||after.wizard||after.dialog,false);
+  assert.equal(after.counters.done,1);
+});
+
+for (const [stage,detail,options] of [
+  ['arrive','arrive_enter_owner',{stalledEntry:'graph'}],
+  ['arrive','arrive_enter_owner',{stalledEntry:'owner'}],
+  ['grid','grid_missing',{stalledGrid:true,closeConfirmation:true,closeDelay:2300}],
+]) {
+  test(`deadline during ${stage}${options.stalledEntry?' at the '+options.stalledEntry:''} discards owned UI and confirms no Paste from the root graph`,async t=>{
+    const f=await browserFixture(t,{submodels:'nested',...options});
+    const before=await f.read();
+    const root={node_id:'variables',port_guid:'variables-port'};
+    const result=await f.run({source:root,target:{...root,submodel_path:['sub-target']},variable_names:['Added']},12_000);
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.cleanup_complete,true);
+    assert.match(result.error.message,new RegExp(`stage=${stage} detail=${detail} reason=DEADLINE`));
+    assert.deepEqual(await f.read(),before);
+    await f.page.locator('[data-tid="MF;TF-1;ModelForm;cmpDiagram"]').waitFor();
   });
 }
 

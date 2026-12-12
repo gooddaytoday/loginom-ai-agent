@@ -15,4 +15,6 @@ The tool reads both inventories before Paste. If any names overlap and the reque
 
 If Studio asks to deactivate a node, the tool declines the prompt and refuses the copy. The operation works on the open package in memory. Save and Save As require separate user intent.
 
+A failure before Paste returns `NOT_APPLIED` with `effect_possible:false` and `cleanup_complete:true` when the tool has closed its prompts and wizard and confirmed the return to the prepared scenario. The error can include a diagnostic stage and detail without variable names or values.
+
 For `AMBIGUOUS`, call `dock_operation_inspect` with the original operation ID, then `dock_workspace_observe` and `dock_operation_recover` with `strategy:"accept_observed_state"`, that observation ID, and a fresh recovery ID. Recovery can discard an owned unfinished editor. It reopens the destination for verification. `copy_applied:true` confirms the requested result, including a verified skip. `copy_applied:false` confirms the copy was discarded or never applied. Keep the original operation pending if recovery cannot verify either state.

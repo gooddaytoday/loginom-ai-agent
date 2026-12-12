@@ -54,14 +54,17 @@ export const variablesCopyOp = {
 
 async function copyVariables(page,task,surface) {
   const {document_id,workflow_id,conflict_policy} = task.parameters;
+  const deadline=task.deadline, cleanupBudget=10_000;
+  if (!task.verifyOnly) task.deadline=deadline-cleanupBudget;
   let ownsSurface=false, clipboardUsed=false, pastePossible=false, conflictingNames=[];
-  let failureStage='start';
+  let failureStage='start', failureDetail;
   const result = (status,code,message,output={},cleanup=status!=='AMBIGUOUS') => ({
     action_key:task.actionKey,action_revision:'1',operation_id:task.operationId,status,
     phase:status==='SUCCEEDED'?'verified':status==='NOT_APPLIED'?'preconditions':'verification',
     effect_possible:pastePossible,cleanup_complete:cleanup,trace:[],output,error:code?{code,message}:null,
   });
   const inspect = (stage,extra={}) => {
+    if (failureStage!==stage) failureDetail=undefined;
     failureStage=stage;
     return page.evaluate(surface,{task,stage,...extra});
   };
@@ -71,15 +74,20 @@ async function copyVariables(page,task,surface) {
     return ms;
   };
   const wait = async (stage,extra={}) => {
+    failureDetail=undefined;
     failureStage=stage;
     for (;;) {
       remaining();
       const value=await inspect(stage,extra);
-      if (value!==null) return value;
+      if (value?.detail) {
+        failureDetail=value.detail;
+        if (value.refused) throw Error('Variable surface unavailable');
+      } else if (value!==null) return value;
       await page.waitForTimeout(Math.min(60,remaining()));
     }
   };
   const click = async (stage,extra={}) => {
+    failureDetail=undefined;
     failureStage=stage;
     const handle=await page.evaluateHandle(surface,{task,stage,handle:true,...extra});
     try {
@@ -90,14 +98,17 @@ async function copyVariables(page,task,surface) {
       await element.click({timeout:remaining()});
     } finally { await handle.dispose(); }
   };
-  const returnToScenario = async () => {
-    await wait('arrive');
+  const arrive = async (emergency=false) => {
+    if (await wait('arrive',{emergency})==='parent-card') {
+      await click('parent-scenario',{emergency});
+      await wait('arrive',{emergency});
+    }
+  };
+  const returnToScenario = async emergency => {
+    await arrive(emergency);
     while (await inspect('depth')) {
       await click('leave');
-      if (await wait('arrive')==='parent-card') {
-        await click('parent-scenario');
-        await wait('arrive');
-      }
+      await arrive();
     }
   };
   const open = async side => {
@@ -121,22 +132,19 @@ async function copyVariables(page,task,surface) {
     return true;
   };
   const close = async (emergency=false) => {
-    if (await wait('arrive')==='parent-card') {
-      await click('parent-scenario');
-      await wait('arrive');
-    }
-    const state=await wait('surface');
-    if (state==='conflict') await click('abort-conflict');
+    if (!emergency) await arrive();
+    const state=await wait('surface',{emergency});
+    if (state==='conflict') await click('abort-conflict',{emergency});
     if (state==='deactivation') await click('refuse-deactivation');
     if (state==='confirm-close') await click('confirm-close');
     if (state==='menu') await inspect('hide-menu');
     if (state==='wizard'||state==='conflict') {
       if (!emergency) await wait('opened');
       await click('close',{emergency});
-      if (await wait('closing')==='confirm-close') await click('confirm-close');
+      if (await wait('closing',{emergency})==='confirm-close') await click('confirm-close');
     }
-    await wait('closed');
-    await returnToScenario();
+    await wait('closed',{emergency});
+    await returnToScenario(emergency);
   };
   const unavailable = (diagnostic='') => result('NOT_APPLIED','VARIABLES_COPY_PORT_UNAVAILABLE',
     'Both ports must be editable local variable ports. Prefer inactive nodes to avoid deactivation.'+diagnostic);
@@ -156,7 +164,7 @@ async function copyVariables(page,task,surface) {
       const retained=await inspect('resume');
       ownsSurface=true;
       pastePossible=retained.paste;
-      await close();
+      await close(true);
       if (!retained.baseline) return success({copied:[],conflicts:[],applied:false});
       if (!await open('target')) throw Error('Destination cannot be rechecked');
       const proof=await inspect('readback',{recover:true});
@@ -220,11 +228,10 @@ async function copyVariables(page,task,surface) {
   } catch (error) {
     const reason=error?.message==='Variable copy deadline'||error?.name==='TimeoutError'?'DEADLINE'
       :error?.message==='Owned variable control unavailable'?'CONTROL_UNAVAILABLE':'STAGE_FAILED';
-    const diagnostic=' (stage='+failureStage+' reason='+reason+')';
+    const diagnostic=' (stage='+failureStage+(failureDetail?' detail='+failureDetail:'')+' reason='+reason+')';
     let cleanup=!ownsSurface;
     if (ownsSurface) {
-      // The action runtime allows five extra seconds for the browser receipt.
-      if (!task.verifyOnly) task.deadline=Math.min(task.deadline+2000,Date.now()+5000);
+      if (!task.verifyOnly) task.deadline=Math.min(deadline,Date.now()+cleanupBudget);
       try {
         await close(true);
         cleanup=true;
@@ -297,14 +304,10 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency}) 
   const graph=model?.FDiagram?.FmxGraph;
   const canvas=exact(prefix+';ModelForm;cmpDiagram').find(el=>el===graph?.container);
   const graphVisible=model instanceof app.ModelForm && canvas && graph?.container===canvas;
-  const blockers=all('.x-mask,.x-mask-msg,.bg-mask-message').filter(e=>!e.closest('[data-tid="OpenDialogForm"]'));
-  const deleteColumns=exact(editor+'colTargetDelete');
-  const deleteColumn=deleteColumns.length===1 && deleteColumns[0];
-  // Ext masks the disabled delete column even while the wizard is idle.
-  const masks=blockers.filter(e=>!(root && model?.FView?.el?.dom===root && deleteColumn
-    && root.contains(deleteColumn) && e.parentElement===deleteColumn && native(deleteColumn)?.disabled===true
-    && e.classList.contains('x-mask') && !e.matches('.x-mask-msg,.bg-mask-message,[role="dialog"]') && !text(e)
-    && blockers.filter(mask=>mask.parentElement===deleteColumn).length===1));
+  // Ext also uses bare masks on disabled controls within the wizard.
+  const maskOwners=[root,tab,card?.el?.dom,canvas];
+  const masks=all('.x-mask,.x-mask-msg,.bg-mask-message').filter(e=>!e.closest('[data-tid="OpenDialogForm"]')
+    && (e.matches('.x-mask-msg,.bg-mask-message,[data-tid="MF"] > .x-mask') || maskOwners.includes(e.parentElement)));
   const blocked=masks.length>0;
   const key=Symbol.for('loginom-dock.variables-copy.v1');
   if (stage==='start') {
@@ -324,34 +327,41 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency}) 
   const graphReady=active===scope.workflow && graphVisible;
   const crumb=workflow=>one(all('[data-tid^='+JSON.stringify(prefix+';cnrNaviMode;b.s_')+']')
     .filter(el=>native(el)?._node?.data?.node===workflow));
+  const parent=transition?.enter?scope.workflow:op.scopes.at(-2)?.workflow;
+  const atOwner=!!transition && active?.ParentNode===parent && (transition.enter
+    ? active?.FGuid===transition.guid && active.FModelNode===transition.data : active===scope.ownerTree);
   if (stage==='depth') return op.scopes.length-1;
   if (stage==='arrive') {
-    if (!transition) return true;
-    need(!dialog&&!root&&!menu,'Submodel navigation blocked');
-    if (blocked || active===scope.workflow) return null;
+    if (!transition && !emergency) return true;
+    if (blocked || dialog || root || menu) return {detail:'masked'};
+    if (!transition) return graphReady?true:{detail:'arrive_original_graph'};
+    if (emergency && graphReady) {
+      op.transition=null;
+      return true;
+    }
+    if (atOwner && (!transition.enter||emergency) && !transition.returned) return 'parent-card';
     if (transition.enter) {
+      if (active===scope.workflow || !(active instanceof app.WorkFlowTreeNode)) return {detail:'arrive_enter_owner'};
+      if (!graphVisible) return {detail:'arrive_enter_graph'};
       let ownerTree=active;
       for (let depth=0;ownerTree && ownerTree.ParentNode!==scope.workflow && depth<16;depth++)
         ownerTree=ownerTree.ParentNode;
+      if (active===ownerTree) return {detail:'arrive_enter_owner'};
       need(ownerTree?.ParentNode===scope.workflow && ownerTree.FGuid===transition.guid
         && ownerTree.FModelNode===transition.data,'Submodel navigation changed owner');
-      if (!graphVisible) return null;
-      need(active instanceof app.WorkFlowTreeNode && active!==ownerTree,'Expected the submodel scenario');
       op.scopes.push({workflow:active,ownerTree});
     } else {
-      const parent=op.scopes.at(-2).workflow;
-      if (active===scope.ownerTree && active.ParentNode===parent && !transition.returned) return 'parent-card';
-      if (transition.returned && active===scope.ownerTree) return null;
-      need(active===parent && graphVisible,'Submodel return changed owner');
+      if (active===scope.workflow || active===scope.ownerTree) return {detail:'arrive_leave_owner'};
+      if (!graphVisible) return {detail:'arrive_leave_graph'};
+      need(active===parent,'Submodel return changed owner');
       op.scopes.pop();
     }
     op.transition=null;
     return true;
   }
   if (stage==='parent-scenario') {
-    const parent=op.scopes.at(-2)?.workflow;
     const element=parent&&crumb(parent);
-    need(transition&&!transition.enter&&!transition.returned && active===scope.ownerTree && active.ParentNode===parent
+    need(atOwner && (!transition.enter||emergency) && !transition.returned
       && !blocked&&!dialog&&!menu&&!root && element,'Parent scenario breadcrumb unavailable');
     op.transition.returned=true;
     return element;
@@ -407,7 +417,7 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency}) 
     if (conflictDialog) return 'conflict';
     if (menu) return 'menu';
     if (root) return 'wizard';
-    return graphReady&&!blocked&&!pendingOpen?'graph':null;
+    return (emergency||graphReady)&&!blocked&&!pendingOpen?'graph':null;
   }
   if (stage==='refuse-deactivation') {
     need(configureDialog,'Original deactivation prompt unavailable');
@@ -422,7 +432,7 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency}) 
   }
   if (stage==='closed'||stage==='closing') {
     if (stage==='closing'&&closeDialog) return 'confirm-close';
-    if (root||menu||dialog||blocked||!graphReady||pendingOpen) return null;
+    if (root||menu||dialog||blocked||(!emergency&&!graphReady)||pendingOpen) return null;
     op.opening=null;
     return 'graph';
   }
@@ -478,8 +488,9 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency}) 
     return handle?el:true;
   }
   if (stage==='opened'&&configureDialog) return 'deactivation';
-  const emergencyClose=stage==='close'&&emergency===true;
-  if ((stage==='opened'&&dialog) || (blocked&&!dialog&&!emergencyClose) || !root) return null;
+  const emergencyClose=emergency&&(stage==='close'||stage==='abort-conflict');
+  if (blocked&&!dialog&&!emergencyClose) return stage==='grid'?{detail:'masked'}:null;
+  if ((stage==='opened'&&dialog) || !root) return null;
   const portTree=active?.ParentNode, group=portTree?.ParentNode, nodeTree=group?.ParentNode;
   const portCollection=group?.FSubNodes, portItems=portCollection?.FItems;
   const itemsInGroup=portItems??portTree?.FCollection?.FItems;
@@ -495,7 +506,7 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency}) 
     && model.FView?.el?.dom===root && (model.FModelSocket||model.FModelEnginePort) && !model.FModelNode
     && nodeTree?.ParentNode===opening.workflow && nodeTree.FGuid===opening.node.FGuid && nodeTree.FModelNode===opening.node.data
     && portTree.FModelNodePort===opening.data && indexOwned
-    && (!opening.wizard||opening.wizard===model),'Opened variable editor owner differs');
+    && (emergencyClose||!opening.wizard||opening.wizard===model),'Opened variable editor owner differs');
   opening.wizard=model;
   if (stage==='opened') return 'wizard';
   if (stage==='close') {
@@ -509,10 +520,14 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency}) 
     return control(dialog,'msgbox;tlb;cancel','Прервать');
   }
   const gridElement=one(exact(editor+'grdTargetColumns'));
-  const grid=native(gridElement), store=grid?.getStore?.(), collection=store?.getData?.(), items=collection?.items;
-  if (store?.isLoading?.()===true) return null;
-  need(grid && root.contains(gridElement) && store?.isLoading?.()===false && store.isFiltered?.()!==true
-    && !collection.getSource?.() && Array.isArray(items) && items.length===store.getCount() && items.length<=128,
+  const grid=native(gridElement), store=grid?.getStore?.();
+  if (!grid || !store || store.isLoading?.()===true)
+    return stage==='grid'?{detail:!grid?'grid_missing':!store?'store_missing':'store_loading'}:null;
+  const collection=store.getData?.(), items=collection?.items, full=collection?.getSource?.()?.items;
+  const filtered=store.isFiltered?.()===true || (Array.isArray(items) && full!=null
+    && (!Array.isArray(full) || full.length!==items.length || !full.every(row=>items.includes(row))));
+  if (stage==='grid' && filtered) return {detail:'source_filtered',refused:true};
+  need(root.contains(gridElement) && !filtered && Array.isArray(items) && items.length===store.getCount() && items.length<=128,
     'Complete variable inventory required');
   if (stage==='grid') return true;
 
@@ -525,11 +540,11 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency}) 
     if (value===null||typeof value==='boolean'||typeof value==='string'&&value.length<=65536) return value;
     throw Error('Unverifiable variable value');
   };
-  const rows=items.map((record,i)=>{
+  const rows=items.map(record=>{
     const d=record.data;
     need(record.isModel===true && /^[A-Za-z_][A-Za-z_0-9]{0,127}$/.test(d.Name)
       && Number.isInteger(d.DataType) && d.DataType>=1 && d.DataType<=6 && d.OriginType===1 && typeof d.ValueIsNull==='boolean'
-      && Number.isSafeInteger(d.Index) && d.Index>=i && typeof d.DisplayName==='string','Unsupported variable record');
+      && typeof d.DisplayName==='string','Unsupported variable record');
     const value=scalar(d.ValueIsNull?null:(Object.hasOwn(d,'ValueVariant')?d.ValueVariant:d.DisplayValue));
     const metadata=['DisplayName','Description','Hidden','Readonly','UsageType'].filter(k=>Object.hasOwn(d,k))
       .map(k=>[k,scalar(d[k])]);
