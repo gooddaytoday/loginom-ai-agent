@@ -31,7 +31,14 @@ export function readPreviewSchemaBrowser(binding){
   if(!nodeTid?.startsWith(prefix+';Graph;')||exact(nodeTid).filter(e=>graph.container.contains(e)).length!==1||!graph.container.contains(nodeRoot))return fail('preview_port_graph');
   const indexed=[];
   for(const p of outputs){
-   const root=graph.view.getState(p.FCell)?.shape?.node,tid=root?.getAttribute('data-tid'),base=nodeTid+';Output_Data-';
+   const root=graph.view.getState(p.FCell)?.shape?.node,base=nodeTid+';Output_Data-';
+   let tid=root?.getAttribute('data-tid')??null;
+   if(!tid&&root&&p.FCell?.FTidAttrDisabled===true&&graph.connectionHandler?.iconState?.cell===p.FCell
+    &&(!model.FDiagram?.FHandlers?.FConnectionHandler||model.FDiagram.FHandlers.FConnectionHandler.FDisabledTidPort===p.FCell)
+    &&Array.isArray(graph.connectionHandler.icons)){
+    const iconNodes=graph.connectionHandler.icons.map(i=>i?.node).filter(n=>n&&graph.container.contains(n)&&n.getAttribute?.('data-tid'));
+    if(iconNodes.length===1)tid=iconNodes[0].getAttribute('data-tid');
+   }
    if(!tid?.startsWith(base)||!/^\d{1,2}$/.test(tid.slice(base.length))||exact(tid).filter(e=>graph.container.contains(e)).length!==1||!graph.container.contains(root))return fail('preview_port_graph');
    const index=Number(tid.slice(base.length));
    if(p.FPortIndex!==undefined&&p.FPortIndex!==index)return fail('preview_port_graph');

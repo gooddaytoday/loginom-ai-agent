@@ -7,21 +7,29 @@ export function makeEnrichContextCode(binding){
 export async function readEnrichContext(page,binding,readNode=readPreparedNodeContext,readBrowser=readEnrichBrowser){
  const before=await readNode(page,binding);
  if(!before.verified||before.surface!=='wizard'||before.input_port||before.output_port)return {verified:false,reason:'enrich_node_surface'};
- const result=await page.evaluate(readBrowser,binding.workflow_ref.prefix),after=await readNode(page,binding);
+ // The active wizard can switch between evaluations even when its TID stays the same.
+ const result=await readNode(page,binding,`(b,inspect)=>{
+  const {nodeContext,model,root}=inspect(b,true);
+  if(nodeContext?.surface!=='wizard'||nodeContext.input_port||nodeContext.output_port)return {verified:false,reason:'enrich_node_surface'};
+  return (${readBrowser.toString()})(b.workflow_ref.prefix,model,root);
+ }`);
+ const after=await readNode(page,binding);
  if(JSON.stringify(before)!==JSON.stringify(after))return {verified:false,reason:'enrich_node_changed'};
  return {...result,node_context:after};
 }
 
 // Complete local wizard stores only. Never dereference FEngine, FLinks or
 // record.data.$self: those objects are RPC proxies, not observed UI evidence.
-export function readEnrichBrowser(prefix){
+export function readEnrichBrowser(prefix,wizard,wizardRoot){
  const fail=reason=>({verified:false,reason}),base=prefix+';WizrdMCF;EnrichDataWizard';
  const exact=t=>[...document.querySelectorAll('[data-tid='+JSON.stringify(t)+']')];
+ const wizardView=globalThis.Ext?.getCmp?.(wizardRoot?.id);
+ if(!wizardView||wizardView.el?.dom!==wizardRoot||wizardView.Controller!==wizard||wizard?.FView!==wizardView)return fail('enrich_owner_or_pending');
  const roots=exact(base);
  if(roots.length!==1||!roots[0].checkVisibility({checkVisibilityCSS:true}))return fail('enrich_root');
+ if(!wizardRoot.contains(roots[0]))return fail('enrich_owner_or_pending');
  const cmp=k=>{const es=exact(base+(k?';'+k:''));if(es.length!==1||!roots[0].contains(es[0]))return null;const c=globalThis.Ext?.getCmp?.(es[0].id);return c?.el?.dom===es[0]?c:null;};
- const owner=cmp('')?.['@@TestCmpController'],ws=exact(prefix+';WizrdMCF');
- const wizard=ws.length===1?globalThis.Ext?.getCmp?.(ws[0].id)?.Controller:null;
+ const owner=cmp('')?.GetController?.();
  if(owner?.constructor?.name!=='EnrichDataWizard'||!wizard||owner.FWizardForm!==wizard||owner.FColumnsPrepared!==true)return fail('enrich_owner_or_pending');
  const joined=owner.FJoinedColumnStores,main=owner.FMainColumnStore;
  if(!Array.isArray(joined)||joined.length<1||joined.length>14||new Set([main,...joined]).size!==joined.length+1

@@ -11,9 +11,27 @@ export async function selectCoarseClassesField(channel,baseline,name){
  need(JSON.stringify(inventory(s.node_coarse_classes))===JSON.stringify(inventory(baseline)),'field inventory changed');
  const field=baseline.fields.find(f=>f.name===name);need(field,'exact field disappeared');
  if(s.node_coarse_classes.selected?.record_id===field.record_id)return s;
- const tid=s.wizard.root_tid+';CoarseClassesWizard-1;colColumnDisplayName_'+name;
+ const prefix=s.wizard.root_tid+';CoarseClassesWizard-1;colColumnDisplayName_',tid=prefix+name;
+ const visibleCell=(obs,t)=>obs.ui.elements.filter(e=>e.tid===t&&e.allowed_actions.includes('click')&&!['point_not_observed','outside_viewport'].includes(e.interaction?.state));
+ for(let attempt=0;attempt<60;attempt++){
+  if(visibleCell(s,tid).length===1)break;
+  const fields=s.node_coarse_classes.fields,index=n=>fields.findIndex(f=>f.name===n),targetIndex=index(name);
+  const visible=s.ui.elements.filter(e=>e.tid?.startsWith(prefix)&&e.scroll&&e.allowed_actions.includes('scroll')&&!['point_not_observed','outside_viewport'].includes(e.interaction?.state))
+   .sort((a,b)=>index(a.tid.slice(prefix.length))-index(b.tid.slice(prefix.length)));
+  need(targetIndex>=0&&visible.length&&attempt<59,'visible coarse classes field required: '+name);
+  const firstIndex=index(visible[0].tid.slice(prefix.length)),lastIndex=index(visible.at(-1).tid.slice(prefix.length));
+  const direction=targetIndex<firstIndex?-1:targetIndex>lastIndex?1:0;
+  need(direction!==0,'coarse classes field obscured: '+name);
+  const anchor=visible[Math.floor(visible.length/2)],before=anchor.scroll;
+  await channel.perform({condition:'reveal coarse classes field',initialObservation:s,ready:coarseClassesReady,identity:()=>({field,scroll:before.ref}),
+   resolve:()=>({verb:'scroll',ref:anchor.ref,delta_y:direction*90})});
+  s=await observeCoarseClasses(channel,'coarse classes field list scrolled');
+  need(JSON.stringify(inventory(s.node_coarse_classes))===JSON.stringify(inventory(baseline)),'field inventory changed');
+  const after=s.ui.elements.find(e=>e.scroll?.ref===before.ref)?.scroll;
+  need(after&&direction*(after.top-before.top)>0,'coarse classes field grid did not scroll');
+ }
  await channel.perform({condition:'select exact coarse classes field',initialObservation:s,ready:coarseClassesReady,identity:()=>field,
-  resolve:s=>({verb:'click',ref:one(s,e=>e.tid===tid&&e.allowed_actions.includes('click'),'visible coarse classes field required: '+name).ref})});
+  resolve:s=>({verb:'click',ref:one(s,e=>e.tid===tid&&e.allowed_actions.includes('click')&&!['point_not_observed','outside_viewport'].includes(e.interaction?.state),'visible coarse classes field required: '+name).ref})});
  return observeCoarseClasses(channel,'coarse classes selected field settled',s=>s.node_coarse_classes.selected?.record_id===field.record_id);
 }
 export async function configureCoarseClasses(channel,parameters,{request,inputMapping,preconfiguration}){

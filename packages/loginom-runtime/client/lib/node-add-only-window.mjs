@@ -23,12 +23,12 @@ export function bindAddOnlyDrop({request,origin,build,effect,types}) {
   return {request,origin,build,app,preparation,receipt,card,controller,model,workflow,
     nodes:new Map(nodes.map(n=>[n.FGuid,n])),icon:types[effect.parameters.type].icon_class,
     linksBefore:new Set(Array.isArray(links)&&links.length<=400?links.map(link=>link.FGuid):[]),
-    created:null,createdLinkGuids:[],closing:new Set()};
+    created:null,createdLinkGuids:[],linksCaptured:false,closing:new Set()};
 }
 
 // Serialized into the authenticated browser. Return an exact DOM element only
 // for a native Cancel/Close control bound to the new node and current surface.
-export function readAddOnlyDrop({binding:b,expectedControl,claim=false,wizardCloseCompleted=false}) {
+export function readAddOnlyDrop({binding:b,expectedControl,claim=false,wizardCloseCompleted=false,captureLinks=false}) {
   const {request,app,preparation,receipt,card,controller,model,workflow}=b;
   const prefix=request.workflow_ref.prefix,ext=globalThis.Ext;
   const exact=tid=>[...document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']')];
@@ -52,8 +52,9 @@ export function readAddOnlyDrop({binding:b,expectedControl,claim=false,wizardClo
     throw Error('Native add-only node ownership changed');
   if(!added[0]?.FGuid)return {};
   const node=added[0],surface=controller.FController,tree=controller.Node?.data?.node;
-  if(!b.created){
-    b.created=node;
+  if(!b.created)b.created=node;
+  if(captureLinks&&!b.linksCaptured){
+    b.linksCaptured=true;
     const links=model.FDiagram?.FLinks?.FCollection;
     if(Array.isArray(links)&&links.length<=400)b.createdLinkGuids=links.filter(link=>
       typeof link.FGuid==='string'&&link.FGuid&&!b.linksBefore.has(link.FGuid)
@@ -136,7 +137,13 @@ export async function settleAddOnlyDrop(page,binding,{readSurface,readQuietGraph
     if(ms<=0)throw Error('Readiness timeout: add-only window settlement');
     return ms;
   };
-  let quietSince,quietGraph,wizardCloseCompleted=false;
+  let quietSince,quietGraph,wizardCloseCompleted=false,linksCaptured=false;
+  const captureOnce=async()=>{
+    if(linksCaptured)return;
+    linksCaptured=true;
+    const captured=await page.evaluateHandle(readSurface,{binding,wizardCloseCompleted,captureLinks:true});
+    await captured.dispose();
+  };
   for(;;){
     budget();
     const surface=await page.evaluateHandle(readSurface,{binding,wizardCloseCompleted});
@@ -149,6 +156,7 @@ export async function settleAddOnlyDrop(page,binding,{readSurface,readQuietGraph
           let gesture;
           try{gesture=await gestureHandle.jsonValue();}finally{await gestureHandle.dispose();}
           onOwnedWindow(gesture.node_id);
+          await captureOnce();
           const checked=await page.evaluateHandle(readSurface,{binding,wizardCloseCompleted,expectedControl:control,claim:true});
           try{
             const sameControl=await checked.getProperty('control');
@@ -161,12 +169,13 @@ export async function settleAddOnlyDrop(page,binding,{readSurface,readQuietGraph
           quietSince=undefined;
         }else{
           const state=await surface.jsonValue();
-          if(state?.owned_window)onOwnedWindow(state.node_id);
+          if(state?.owned_window){onOwnedWindow(state.node_id);await captureOnce();}
           const graph=state?.graph?await readQuietGraph():null;
           if(!graph?.interaction_ready||!graph.nodes.some(n=>n.ref.node_id===state.node_id)){
             quietSince=undefined;
           }else if(quietSince===undefined||JSON.stringify(quietGraph)!==JSON.stringify(graph)){
             quietSince=now();quietGraph=graph;
+            await captureOnce();
           }else if(now()-quietSince>=200){
             return graph;
           }

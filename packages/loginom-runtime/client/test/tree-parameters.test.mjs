@@ -414,8 +414,8 @@ function compositeState(){
   {tid:W+'pedCompositeDisplayNameSeparator;ValueControl;trg_picker',ref:'picker',allowed_actions:['click']});
  return state;
 }
-function compositeChannel(state,performed){
- const W='W;',options={'Вертикальная_черта_(|)':'|','Пробел_(_)':' ','Подчёркивание_(_)':'_','Точка_(.)':'.','Дефис_(-)':'-'};
+function compositeChannel(state,performed,{studio75=false}={}){
+ const W='W;',options={'Вертикальная_черта_(|)':'|','Пробел_(_)':' ','Подчёркивание_(_)':'_','Точка_(.)':'.',[studio75?'Дефис_(_)':'Дефис_(-)']:'-'};
  return {observe:async o=>{assert.ok(o.ready(state));return structuredClone(state);},perform:async o=>{
   const action=o.resolve(state);if(action.verb!=='click'){state.wizard.stage='done';return;}
   performed.push(action.ref);const t=state.node_tree;
@@ -426,10 +426,10 @@ function compositeChannel(state,performed){
   else if(action.ref.startsWith('option:')){t.label_separator=action.ref.slice(7);state.ui.elements=state.ui.elements.filter(e=>!e.tid.includes(';boundlist;'));}
  }};
 }
-for(const [label_separator,clicks] of [['|',['picker','option:|']],[' ',['picker','option: ']],['_',['picker','option:_']],['.',[]]])
- test('tree-to-table configure sets composite names, labels and separator '+JSON.stringify(label_separator),async()=>{
+for(const [label_separator,clicks,opts] of [['|',['picker','option:|'],{}],[' ',['picker','option: '],{}],['_',['picker','option:_'],{}],['-',['picker','option:-'],{}],['-',['picker','option:-'],{studio75:true}],['.',[],{}]])
+ test('tree-to-table configure sets composite names, labels and separator '+JSON.stringify(label_separator)+(opts.studio75?' (Studio 7.5)':''),async()=>{
   const state=compositeState(),performed=[];
-  const result=await tableImplementation().configure(compositeChannel(state,performed),
+  const result=await tableImplementation().configure(compositeChannel(state,performed,opts),
    {repeat_parents:true,composite_names:true,composite_labels:true,label_separator},{request:{finish:'execute',target:{kind:'new'}}});
   assert.deepEqual(performed,['pedCompositeColumnNames','pedCompositeColumnDisplayNames',...clicks]);
   assert.deepEqual([result.configuration.composite_names,result.configuration.composite_labels,result.configuration.label_separator],[true,true,label_separator]);

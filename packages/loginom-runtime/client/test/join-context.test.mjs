@@ -1,20 +1,20 @@
 import test from 'node:test';import assert from 'node:assert/strict';import vm from 'node:vm';
-import {readJoinBrowser,readJoinContext} from '../lib/join-context.mjs';
-function fixture(){
+import {makeJoinContextCode,readJoinBrowser,readJoinContext} from '../lib/join-context.mjs';
+function fixture(form={}){
  const all=[],components={},base='MF;TF;WizrdMCF;JoinDataWizard';
  const element=(tid,parent=null)=>{const e={id:'e'+all.length,tid,parent,checkVisibility:()=>true,contains(x){return x===this||!!x.parent&&this.contains(x.parent)}};all.push(e);return e;};
- const wizard=element('MF;TF;WizrdMCF'),root=element(base,wizard),form={};
+ const wizard=element('MF;TF;WizrdMCF'),root=element(base,wizard);
  const add=(key,value)=>{const e=element(base+';'+key,root);components[e.id]={el:{dom:e},...value};return components[e.id];};
  const records=[['Key','Part','LeftValue'],['Id','Section','RightValue']].map((names,side)=>names.map((Name,i)=>({isModel:true,internalId:'r'+side+i,data:{ID:i,Name,DisplayName:Name,DataType:i===1?4:5,Broken:false,GroupField:'',ConnectedRecord:null}})));
  for(const i of [0,1]){records[0][i].data.ConnectedRecord=records[1][i];records[1][i].data.ConnectedRecord=records[0][i];}
  const stores=records.map(items=>({$className:'Ext.data.Store',getProxy:()=>({$className:'bg.ext.CollectionProxy'}),getData:()=>({items}),getCount:()=>items.length,getTotalCount:()=>items.length}));
  const grids=stores.map((s,i)=>add(i?'grdTargetColumns':'grdSourceColumns',{getStore:()=>s}));
  const owner={constructor:{name:'JoinDataWizard'},FWizardForm:form,FSourceStore:stores[0],FTargetStore:stores[1],FMissingLinks:false,FRelationRefreshMode:false,FLinksUpdateMode:false};
- components[root.id]={el:{dom:root},'@@TestCmpController':owner};components[wizard.id]={el:{dom:wizard},Controller:form};
+ components[root.id]={el:{dom:root},GetController:()=>owner};components[wizard.id]={el:{dom:wizard},Controller:form};form.FView=components[wizard.id];
  add('LinkGrid',{LeftGrid:grids[0],RightGrid:grids[1]});const filters=[add('SourceFilter',{getValue:()=>''}),add('TargetFilter',{getValue:()=>''})];
  const properties=[];for(const [key,value] of [['pedJoinType',0],['chbCaseSensitive',true],['chbIncludeJoinedKeyFields',false]]){properties.push(add(key,{Controller:{FLastViewMode:0,FLastValue:value,FInitializing:false}}));add(key+';ValueControl',{getValue:()=>value});}
- const context={Ext:{getCmp:id=>components[id]},document:{querySelectorAll:q=>q.startsWith('[data-tid=')?all.filter(e=>e.tid===JSON.parse(q.slice(10,-1))):[]}};
- return {records,stores,owner,filters,properties,read:()=>vm.runInNewContext('('+readJoinBrowser.toString()+')("MF;TF")',context)};
+ const context={form,wizard,Ext:{getCmp:id=>components[id]},document:{querySelectorAll:q=>q.startsWith('[data-tid=')?all.filter(e=>e.tid===JSON.parse(q.slice(10,-1))):[]}};
+ return {all,components,form,wizard,records,stores,owner,filters,properties,read:()=>vm.runInNewContext('('+readJoinBrowser.toString()+')("MF;TF",form,wizard)',context)};
 }
 test('join reads both complete schemas and reciprocal composite keys',()=>{const r=fixture().read();assert.equal(r.verified,true);assert.equal(r.mode,'inner');assert.deepEqual(JSON.parse(JSON.stringify(r.keys.map(k=>[k.left,k.right,k.type]))),[['Key','Id','string'],['Part','Section','integer']]);assert.equal(r.settings_applied,false);});
 test('join never dereferences engine proxies',()=>{const f=fixture();for(const k of ['FLinks','FJoinedColumns','FJoinDataEngine'])Object.defineProperty(f.owner,k,{get(){throw Error('RPC access');}});assert.equal(f.read().verified,true);});

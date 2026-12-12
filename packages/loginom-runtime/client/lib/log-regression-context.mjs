@@ -53,7 +53,12 @@ export function readLogRegressionBrowser(prefix) {
  }
  const partitionBase=prefix+';WizrdMCF;LearnPartitionWizard';
  if(active(partitionBase)){
-  const values={},names={train:'SizeGridForm;colRelativeSize;FloatPropEdit;PropContainer;ValueContainer',test:'SizeGridForm;colRelativeSize;FloatPropEdit-1;PropContainer;ValueContainer',sampling:'pedSamplingMethod',validation:'ValidationSettings;pedLearnValidationMethod'};
+  const resolveValuePath=path=>{
+   if(exactValue(partitionBase+';'+path+';ValueControl'))return path;
+   const flat=path.replace(';PropContainer;ValueContainer','');
+   return flat!==path&&exactValue(partitionBase+';'+flat+';ValueControl')?flat:path;
+  };
+  const values={},names={train:resolveValuePath('SizeGridForm;colRelativeSize;FloatPropEdit;PropContainer;ValueContainer'),test:resolveValuePath('SizeGridForm;colRelativeSize;FloatPropEdit-1;PropContainer;ValueContainer'),sampling:'pedSamplingMethod',validation:'ValidationSettings;pedLearnValidationMethod'};
   for(const [key,path] of Object.entries(names)){const c=exactValue(partitionBase+';'+path+';ValueControl');if(!c||!Number.isFinite(c.getValue()))return {verified:false,reason:'logregression_partition'};values[key]=c.getValue();}
   if(values.validation===1){
    for(const [key,path] of Object.entries({folds:'ValidationSettings;pedFolds',fold_sampling:'ValidationSettings;pedKFoldsSamplingMethod'})){
@@ -91,7 +96,7 @@ export function readLogRegressionBrowser(prefix) {
   }
   const counts={};
   for(const [key,path] of Object.entries({train_count:'SizeGridForm;colAbsoluteSize;FloatPropEdit;PropContainer;ValueContainer;ValueControl',test_count:'SizeGridForm;colAbsoluteSize;FloatPropEdit-1;PropContainer;ValueContainer;ValueControl',total_count:'txtTotalRecords'})){
-   const c=exactValue(partitionBase+';'+path),value=c?.getValue();
+   const c=exactValue(partitionBase+';'+path)??exactValue(partitionBase+';'+path.replace(';PropContainer;ValueContainer','')),value=c?.getValue();
    if(value!==undefined&&value!==''&&Number.isSafeInteger(Number(value))&&Number(value)>=0)counts[key]=Number(value);
   }
   return {verified:true,kind:'partition',values,switches,disabled,sequence,...(column_choices?{column_choices}:{}),...counts,source_status:exactValue(partitionBase+';txtActivationPortStatus')?.getValue()??null};

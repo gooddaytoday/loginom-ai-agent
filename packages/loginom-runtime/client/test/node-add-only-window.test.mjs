@@ -5,7 +5,7 @@ import {bindAddOnlyDrop, readAddOnlyDrop, settleAddOnlyDrop} from '../lib/node-a
 
 function fixture({window='wizard',sticky=false,modelData=true,preexistingWindow=false,wrongIcon=false,
   foreignTree=false,foreignSurface=false,anotherNode=false,swapControl=false,deadline=800,
-  confirmation=false,foreignConfirmation=false,replaceConfirmation=false,staleConfirmation=false,foreignQuestion=false,disabledClose=false,links=false}={}){
+  confirmation=false,foreignConfirmation=false,replaceConfirmation=false,staleConfirmation=false,foreignQuestion=false,disabledClose=false,links=false,asyncLink=false}={}){
   const prefix='MF;TF-1',workflow={},nodeData={},components=new Map(),elements=[];
   const app={ModelForm:class ModelForm{},ModelNodeTreeNode:class ModelNodeTreeNode{},
     WizardTreeNode:class WizardTreeNode{},Version:'7.4.2'};
@@ -92,14 +92,21 @@ function fixture({window='wizard',sticky=false,modelData=true,preexistingWindow=
       }else dialog.isConnected=false;
     }}:null,
   });
+  let quietChecks=0;
   const page={
     evaluateHandle:async(fn,args)=>{
       if(replaceConfirmation&&args.claim&&args.expectedControl?.value===yes)messageBox.cfg={...messageBox.cfg};
       return wrap(local(fn)({...args,expectedControl:swapControl?{}:args.expectedControl?.value}));
     },
-    waitForTimeout:async ms=>{time+=ms;if(links&&nativeLinks.length===1)nativeLinks.push({FGuid:'after-drop',FTargetPort:{parent:node}});},
+    waitForTimeout:async ms=>{
+      time+=ms;
+      if(asyncLink&&quietChecks===1&&nativeLinks.length===0)nativeLinks.push({FGuid:'async-during-drop',FTargetPort:{parent:node}});
+      else if(asyncLink&&quietChecks>=2&&nativeLinks.length===1)nativeLinks.push({FGuid:'after-drop',FTargetPort:{parent:node}});
+      if(links&&nativeLinks.length===1)nativeLinks.push({FGuid:'after-drop',FTargetPort:{parent:node}});
+    },
   };
-  const run=()=>settleAddOnlyDrop(page,binding,{readSurface:readAddOnlyDrop,readQuietGraph:async()=>settledGraph,
+  const run=()=>settleAddOnlyDrop(page,binding,{readSurface:readAddOnlyDrop,
+    readQuietGraph:async()=>{quietChecks++;return asyncLink&&quietChecks===1?null:settledGraph;},
     onOwnedWindow:id=>ownership.push(id),now:()=>time,remaining:()=>{
       if(time>=deadline)throw Error('Graph deadline');
       return deadline-time;
@@ -177,4 +184,9 @@ test('add_only keeps link GUIDs from the first native drop observation',async()=
   const f=fixture({window:null,links:true});
   await f.run();
   assert.deepEqual(Array.from(f.linkGuids()),['during-drop']);
+});
+test('add_only captures Studio 7.5 async auto-link before first quiet graph and still excludes post-settle links',async()=>{
+  const f=fixture({window:null,asyncLink:true});
+  await f.run();
+  assert.deepEqual(Array.from(f.linkGuids()),['async-during-drop']);
 });

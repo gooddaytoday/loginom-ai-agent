@@ -34,15 +34,15 @@ export function readTreeConversionBrowser(prefix){
   };
   walk(nativeRoot.childNodes[0],null,'',0);
   const source_fields=sourceRecords.map(r=>{const d=r.data;need(typeof d.Name==='string'&&Number.isInteger(d.Value),'tree_conversion_field');return {name:d.Name,type:types[d.DataType]??'unsupported',tid:base+'colFields_'+d.Value};});
-  const selected=tree.getSelection().map(r=>String(r.internalId)),forms=exact('EditDataTreeNodeDefForm').filter(visible);
+  const selected=tree.getSelection().map(r=>String(r.internalId)),forms=[prefix+';WizrdMCF;EditDataTreeNodeDefForm','EditDataTreeNodeDefForm'].flatMap(t=>exact(t)).filter(visible);
   need(forms.length<=1,'tree_conversion_editor_count');let editor=null;
   if(forms.length){
-   const form=Ext.getCmp(forms[0].id),controller=form?.Controller;
+   const form=Ext.getCmp(forms[0].id),controller=form?.Controller,editorTid=forms[0].getAttribute('data-tid');
    need(form?.el?.dom===forms[0]&&form.$className==='bg.wizards.datatree.view.EditDataTreeNodeDefForm'&&controller?.FView===form
     &&records.has(controller.Record)&&selected.length===1&&nodes.some(n=>n.record_id===selected[0])
     &&['btnAddChild','btnAddSibling','btnEdit'].some(k=>form.previousFocus?.el?.dom===cmp(base+k).el.dom),'tree_conversion_editor_owner');
-   const field=k=>{const c=cmp('EditDataTreeNodeDefForm;'+k,forms[0]);return c.getValue();};
-   editor={root_tid:'EditDataTreeNodeDefForm',portal_bound:true,selected_record_id:selected[0],add:controller.FAddMode===true,
+   const field=k=>{const c=cmp(editorTid+';'+k,forms[0]);return c.getValue();};
+   editor={root_tid:editorTid,portal_bound:true,selected_record_id:selected[0],add:controller.FAddMode===true,
     name:field('edtName'),label:field('edtDisplayName'),type:types[field('cbxDataType')]??'unsupported',
     is_array:field('chbIsArray'),is_container:field('chbIsContainer')};
   }

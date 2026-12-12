@@ -21,11 +21,18 @@ export function inspectJavascriptVisualizers({binding:b,node,output,held=null,ca
     throw Error('Private output native ports incomplete');
   const ports=native.FPorts.flatMap(list=>list.FCollection).filter(p=>p.FGuid===output.port_guid),port=ports[0];
   const portElement=port&&graph.view.getState(port.FCell)?.shape?.node,portTid=node.tid+';Output_Data-'+output.native_index;
+  let portElementTid=portElement?.getAttribute('data-tid')??null;
+  if(!portElementTid&&portElement&&port.FCell?.FTidAttrDisabled===true&&graph.connectionHandler?.iconState?.cell===port.FCell
+    &&(!diagram.FHandlers?.FConnectionHandler||diagram.FHandlers.FConnectionHandler.FDisabledTidPort===port.FCell)
+    &&Array.isArray(graph.connectionHandler.icons)){
+    const iconNodes=graph.connectionHandler.icons.map(i=>i?.node).filter(n=>n&&container.contains(n)&&n.getAttribute?.('data-tid'));
+    if(iconNodes.length===1)portElementTid=iconNodes[0].getAttribute('data-tid');
+  }
   const images=portElement?[...portElement.querySelectorAll('image')]:[],image=images[0];
   const icon=(image?.getAttribute('href')??image?.getAttribute('xlink:href'))?.split('/').at(-1);
   if(output.active!==true||output.index!==0||!Number.isInteger(output.native_index)||ports.length!==1
     ||port.parent!==native||port.FCell?.parent!==native.FCell||!visible(portElement)||!container.contains(portElement)
-    ||portElement.getAttribute('data-tid')!==portTid||exact(portTid).length!==1||images.length!==1
+    ||portElementTid!==portTid||exact(portTid).length!==1||images.length!==1
     ||!['output_table_active.svg','output_table_active_no_automapping.svg'].includes(icon))throw Error('Private output is not the same active native port');
   const controls=exact(node.tid+';Visualizers');
   if(controls.length>1)throw Error('Private Visualizers control ambiguous');

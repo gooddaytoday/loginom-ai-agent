@@ -1,4 +1,4 @@
-import { isSupportedStudioBuild } from './studio-version.mjs';
+import { isStudio75, isSupportedStudioBuild } from './studio-version.mjs';
 import { createHash } from 'node:crypto';
 import { withBrowserReceipt, makeCapabilityCode } from './executor.mjs';
 import { NODE_TYPES, NODE_POSITION_MIN } from './node-contracts.mjs';
@@ -322,7 +322,8 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       if(!sameGraph(before,gestureBefore))throw Error('Graph changed after target navigation');
     }
     if(kind==='create'){
-      const title=task.types[p.type].title.replace(/\s/g,'_');
+      const rawTitle=task.types[p.type].title;
+      const title=task.studio75?(rawTitle.replace(/[&"'\\\s\x00-\x1F\x7F;>-]/g,'_').replace(/,/g,'')||'_'):rawTitle.replace(/\s/g,'_');
       const palette=task.request.workflow_ref.prefix+';ModelForm;colVendors_Компоненты>'+task.types[p.type].palette_group+'>'+title+';TreeText';
       const canvas=find(task.request.workflow_ref.prefix+';ModelForm;cmpDiagram');
       placementNavigation=await revealPosition({page,root:canvas,position:p.position,prefix:task.request.workflow_ref.prefix,scrollNode:true,
@@ -922,7 +923,7 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
   let request;
   const graphBlockers='[role="dialog"],.bg-mask-message,.x-mask-msg';
   const nativeWindowBlockers='[role="dialog"],.x-window,[role="alertdialog"],[aria-modal="true"],[data-tid$=";WizrdMCF"]';
-  const task = extra => ({request,types:NODE_TYPES,origin,build,
+  const task = extra => ({request,types:NODE_TYPES,origin,build,studio75:isStudio75(build),
     ...(requireNoNativeWindow?{window_blocker_selector:nativeWindowBlockers,track_link_guids:true}:{}),...extra});
   const readCode = t => `async page => (${readGraph.toString()})(page,${JSON.stringify(t)})`;
   const call = (code,deadline) => execute(code,{timeout:Math.max(1,deadline-Date.now())});
@@ -1039,7 +1040,8 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
       if((value.inputs.length||value.variable_inputs?.length) && !pinned?.actions?.get('link.create'))throw new Error('Pinned link.create primitive is required');
       if(!graph.interaction_ready)throw new Error('Drag surface is not ready');
       if(value.target.kind==='new'){
-        const title=NODE_TYPES[value.target.type].title.replace(/\s/g,'_');
+        const rawTitle=NODE_TYPES[value.target.type].title;
+        const title=isStudio75(build)?(rawTitle.replace(/[&"'\\\s\x00-\x1F\x7F;>-]/g,'_').replace(/,/g,'')||'_'):rawTitle.replace(/\s/g,'_');
         const tid=value.workflow_ref.prefix+';ModelForm;colVendors_Компоненты>'+NODE_TYPES[value.target.type].palette_group+'>'+title+';TreeText';
         const available=await call(`async page => page.locator('[data-tid='+${JSON.stringify(JSON.stringify(tid))}+']').evaluateAll(es=>es.length===1 && !!es[0].getBoundingClientRect().width && !es[0].closest('.x-item-disabled,.x-grid-row-disabled'))`,deadline);
         if(!available)throw new Error('Component unavailable in the observed platform/license or palette');

@@ -2,15 +2,24 @@ import {readPreparedNodeContext,validatePreparedNodeContext} from './node-contex
 export function makeSmoothingContextCode(binding){validatePreparedNodeContext(binding);return `async page=>(${readSmoothingContext.toString()})(page,${JSON.stringify(binding)},${readPreparedNodeContext.toString()},${readSmoothingBrowser.toString()})`;}
 export async function readSmoothingContext(page,binding,readNode=readPreparedNodeContext,readBrowser=readSmoothingBrowser){
  const before=await readNode(page,binding);if(!before.verified||before.surface!=='wizard'||before.input_port||before.output_port)return {verified:false,reason:'smoothing_node_surface'};
- const result=await page.evaluate(readBrowser,binding.workflow_ref.prefix),after=await readNode(page,binding);
+ // The active wizard can switch between evaluations even when its TID stays the same.
+ const result=await readNode(page,binding,`(b,inspect)=>{
+  const {nodeContext,model,root}=inspect(b,true);
+  if(nodeContext?.surface!=='wizard'||nodeContext.input_port||nodeContext.output_port)return {verified:false,reason:'smoothing_node_surface'};
+  return (${readBrowser.toString()})(b.workflow_ref.prefix,model,root);
+ }`);
+ const after=await readNode(page,binding);
  if(JSON.stringify(before)!==JSON.stringify(after))return {verified:false,reason:'smoothing_node_changed'};
  return {...result,node_context:after};
 }
 // Read only the owned rendered wizard and its complete cached local store.
-export function readSmoothingBrowser(prefix){
+export function readSmoothingBrowser(prefix,wizard,wizardRoot){
  const fail=reason=>({verified:false,reason}),base=prefix+';WizrdMCF;SmoothingWizard;';
  const exact=t=>[...document.querySelectorAll('[data-tid='+JSON.stringify(t)+']')];
+ const wizardView=globalThis.Ext?.getCmp?.(wizardRoot?.id);
+ if(!wizardView||wizardView.el?.dom!==wizardRoot||wizardView.Controller!==wizard||wizard?.FView!==wizardView)return fail('smoothing_owner');
  const roots=exact(base.slice(0,-1)),root=roots[0];if(roots.length!==1||!root.checkVisibility({checkVisibilityCSS:true}))return fail('smoothing_root');
+ if(!wizardRoot.contains(root))return fail('smoothing_owner');
  const cmp=k=>{const es=exact(base+k),e=es[0],c=es.length===1&&globalThis.Ext?.getCmp?.(e.id);return c?.el?.dom===e&&root.contains(e)?c:null;};
  const grid=cmp('grdColumnsSettings'),store=grid?.getStore?.(),data=store?.getData?.(),rs=data?.items,source=data?.getSource?.()?.items;
  const projection=Array.isArray(source)?source.filter(r=>[3,4].includes(r?.data?.DataType)&&r.data.DataKind===1):null;
@@ -24,10 +33,9 @@ export function readSmoothingBrowser(prefix){
  }
  const selection=grid.getSelectionModel?.().getSelection?.();
  if(!Array.isArray(selection)||selection.length>1||selection.length===1&&!rs.includes(selection[0]))return fail('smoothing_selection');
- const view=globalThis.Ext?.getCmp?.(root.id),controller=view?.['@@TestCmpController'];
- const wizardRoots=exact(prefix+';WizrdMCF'),wizardView=wizardRoots.length===1?globalThis.Ext?.getCmp?.(wizardRoots[0].id):null;
+ const view=globalThis.Ext?.getCmp?.(root.id),controller=view?.GetController?.();
  if(view?.el?.dom!==root||controller?.constructor?.name!=='SmoothingWizard'||controller.FColumnsStore!==store
-  ||controller.FWizardForm?.FView!==wizardView||wizardView?.el?.dom!==wizardRoots[0])return fail('smoothing_owner');
+  ||controller.FWizardForm!==wizard||controller.FWizardForm?.FView!==wizardView)return fail('smoothing_owner');
  const queues=Object.getOwnPropertySymbols(wizardView).filter(s=>s.description==='LockQueue');
  if(queues.length!==1||wizardView[queues[0]]?.IsEmpty!==true)return fail('smoothing_binding_pending');
  const selected=selection.length===1?fields[rs.indexOf(selection[0])]:null;

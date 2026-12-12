@@ -3,13 +3,19 @@ export function makeBinningContextCode(binding){validatePreparedNodeContext(bind
 export async function readBinningContext(page,binding,readNode=readPreparedNodeContext,readBrowser=readBinningBrowser){
  const before=await readNode(page,binding);
  if(!before.verified||before.surface!=='wizard'||before.input_port||before.output_port)return {verified:false,reason:'binning_surface'};
- const result=await page.evaluate(readBrowser,binding.workflow_ref.prefix),after=await readNode(page,binding);
+ // The active wizard can switch between evaluations even when its TID stays the same.
+ const result=await readNode(page,binding,`(b,inspect)=>{
+  const {nodeContext,model,root}=inspect(b,true);
+  if(nodeContext?.surface!=='wizard'||nodeContext.input_port||nodeContext.output_port)return {verified:false,reason:'binning_surface'};
+  return (${readBrowser.toString()})(b.workflow_ref.prefix,model,root);
+ }`);
+ const after=await readNode(page,binding);
  if(JSON.stringify(before)!==JSON.stringify(after))return {verified:false,reason:'binning_owner_changed'};
  return {...result,node_context:after};
 }
 // LAB-654 discovery: numeric rows carry Index/DisplayName, not Name. Bind them
 // to the complete input mapping in the procedure. Never read Column/Engine RPC.
-export function readBinningBrowser(prefix){
+export function readBinningBrowser(prefix,wizard,wizardRoot){
  const bound=v=>{
   if(Object.prototype.toString.call(v)!=='[object Date]')return v;
   if(!Number.isFinite(v.getTime()))return null;
@@ -18,14 +24,16 @@ export function readBinningBrowser(prefix){
  };
  const fail=reason=>({verified:false,reason}),base=prefix+';WizrdMCF;MethodSettingsWizard-1';
  const exact=tid=>[...document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']')];
+ const w=globalThis.Ext?.getCmp?.(wizardRoot?.id);
+ if(!w||w.el?.dom!==wizardRoot||w.Controller!==wizard||wizard?.FView!==w)return fail('binning_wizard_owner');
  const roots=exact(base);if(roots.length!==1||!roots[0].checkVisibility({checkVisibilityCSS:true}))return fail('binning_root');
- const root=roots[0],view=globalThis.Ext?.getCmp?.(root.id),c=view?.['@@TestCmpController'];
+ const root=roots[0],view=globalThis.Ext?.getCmp?.(root.id),c=view?.GetController?.();
+ if(!wizardRoot.contains(root))return fail('binning_wizard_owner');
  const cmp=(tid,owner=root)=>{const es=exact(tid).filter(e=>owner.contains(e));if(es.length!==1)return null;const v=globalThis.Ext?.getCmp?.(es[0].id);return v?.el?.dom===es[0]?v:null;};
  const rows=s=>{const d=s?.getData?.(),rs=d?.items,source=d?.getSource?.()?.items;return s?.$className==='Ext.data.Store'&&!s.isBufferedStore&&!s.isLoading?.()&&Array.isArray(rs)&&rs.length<=1000&&s.getCount?.()===rs.length&&(!source||source.length===rs.length&&source.every(r=>rs.includes(r)))?rs:null;};
  const grid=cmp(base+';grdColumns'),store=grid?.getStore?.(),rs=rows(store);
  if(!rs||view?.el?.dom!==root||c?.constructor?.name!=='MethodSettingsWizard'||c.FGrdColumns!==grid||c.FInputColumnStore!==store)return fail('binning_inventory_owner');
- const wizard=exact(prefix+';WizrdMCF'),w=wizard.length===1?globalThis.Ext?.getCmp?.(wizard[0].id):null;
- if(!w||c.FWizardForm?.FView!==w)return fail('binning_wizard_owner');
+ if(c.FWizardForm!==wizard||c.FWizardForm?.FView!==w)return fail('binning_wizard_owner');
  const queues=Object.getOwnPropertySymbols(w).filter(s=>s.description==='LockQueue');
  if(queues.length!==1||w[queues[0]]?.IsEmpty!==true||c.FBinsReloading===true)return fail('binning_pending');
  // Reopening after Train can expose the owned store before numeric rows arrive.

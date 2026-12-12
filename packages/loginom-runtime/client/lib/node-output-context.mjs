@@ -114,7 +114,14 @@ export async function readOutputContext(page,binding,readNode=readPreparedNodeCo
       for(const list of node[0].FPorts) {
         if(!Array.isArray(list.FCollection)||list.FCollection.length>100)return fail('port_bound');
         for(const p of list.FCollection) {
-          const el=d.FmxGraph.view.getState(p.FCell)?.shape?.node,tid=el?.getAttribute('data-tid');
+          const el=d.FmxGraph.view.getState(p.FCell)?.shape?.node;
+          let tid=el?.getAttribute('data-tid')??null;
+          if(!tid&&el&&p.FCell?.FTidAttrDisabled===true&&d.FmxGraph.connectionHandler?.iconState?.cell===p.FCell
+            &&(!d.FHandlers?.FConnectionHandler||d.FHandlers.FConnectionHandler.FDisabledTidPort===p.FCell)
+            &&Array.isArray(d.FmxGraph.connectionHandler.icons)){
+            const iconNodes=d.FmxGraph.connectionHandler.icons.map(i=>i?.node).filter(n=>n&&d.FmxGraph.container.contains(n)&&n.getAttribute?.('data-tid'));
+            if(iconNodes.length===1)tid=iconNodes[0].getAttribute('data-tid');
+          }
           const suffix=tid?.startsWith(context.tid+';')?tid.slice(context.tid.length+1):null;
           const match=/^Output_Data(Tree)?-(\d+)$/.exec(suffix);
           // A redraw can strip the TID from a visible table or tree output.

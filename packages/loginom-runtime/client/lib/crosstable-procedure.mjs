@@ -95,7 +95,14 @@ export async function configureCrossTable(channel,p,{inputMapping}){
  s=await observe('CrossTable separator');
  if(s.node_crosstable.options.pedDisplayNameSeparator.value!==(p.separator??'|')){
   await gesture(s,'open separator choices',base+';CrossTabWizard;pedDisplayNameSeparator;ValueControl;trg_picker');s=await observe('separator choices shown');
-  await gesture(s,'select supported separator',base+';CrossTabWizard;pedDisplayNameSeparator;ValueControl;boundlist;'+(p.separator===' '?'Пробел':p.separator??'|'));
+  const sep=p.separator===' '?'Пробел':p.separator??'|',sepPrefix=base+';CrossTabWizard;pedDisplayNameSeparator;ValueControl;boundlist;';
+  const sepTids=new Set([sepPrefix+sep,sepPrefix+sep.replace(/[&"'\\\s\x00-\x1F\x7F;-]/g,'_')]);
+  await channel.perform({condition:'select supported separator',initialObservation:s,ready,
+   identity:()=>({node:baseline.node_context,tid:sepPrefix+sep}),resolve:s=>{
+    const xs=s.ui.elements.filter(e=>e.allowed_actions.includes('click')&&sepTids.has(e.tid));
+    need(xs.length===1,'unique interactable control required: '+sepPrefix+sep);
+    return {verb:'click',ref:xs[0].ref};
+   }});
  }
  // Replace roles completely, then order them after native auto-insertion.
  // Native deletion retains the other records' Order. Remove each role from

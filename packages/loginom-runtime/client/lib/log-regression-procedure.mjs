@@ -245,10 +245,14 @@ async function configureLogRegressionPartition(channel,p){
    if(state.node_logregression.values[key]===value)return;
    const control=key==='validation'?'pedLearnValidationMethod':'pedKFoldsSamplingMethod';
    await act('ValidationSettings;'+control+';ValueControl;trg_picker',{verb:'click'});
-   const option='ValidationSettings;'+control+';ValueControl;boundlist;'+label.replaceAll(' ','_');
+   const optionPrefix='ValidationSettings;'+control+';ValueControl;boundlist;';
+   const optionTids=new Set([optionPrefix+label.replaceAll(' ','_'),optionPrefix+(label.replace(/[&"'\\\s\x00-\x1F\x7F;-]/g,'_').replace(/,/g,'')||'_')]);
+   const matchOption=(s,e)=>e.allowed_actions.includes('click')&&e.label===label&&optionTids.has(e.tid?.startsWith(s.wizard.root_tid+';LearnPartitionWizard;')?e.tid.slice((s.wizard.root_tid+';LearnPartitionWizard;').length):null);
    state=await channel.observe({condition:'observed logistic validation option '+label,readLogRegression:true,
-    ready:s=>ready(s)&&s.ui.elements.some(e=>e.tid===s.wizard.root_tid+';LearnPartitionWizard;'+option&&e.label===label&&e.allowed_actions.includes('click'))});
-   await act(option,{verb:'click'});state=await observe('logistic validation option readback');
+    ready:s=>ready(s)&&s.ui.elements.some(e=>matchOption(s,e))});
+   await channel.perform({condition:'configure logistic partition '+optionPrefix+label.replaceAll(' ','_'),initialObservation:state,ready,identity:s=>s.prepared_node_context,
+    resolve:s=>{const es=s.ui.elements.filter(e=>matchOption(s,e));need(es.length===1,'partition control unavailable: '+s.wizard.root_tid+';LearnPartitionWizard;'+optionPrefix+label.replaceAll(' ','_'));return {verb:'click',ref:es[0].ref};}});
+   state=await observe('logistic validation option readback');
    need(state.node_logregression.values[key]===value,'validation sampling/method differs');
   };
   need(state.node_logregression.disabled.validation===false,'validation method must be editable');
@@ -282,8 +286,11 @@ async function configureLogRegressionPartition(channel,p){
   if(state.node_logregression.values.field!==wanted.field){
    const field='ByColumnMethodForm;pedPartitionColumn;ValueControl';
    await act(field+';trg_picker',{verb:'click'});
-   state=await channel.observe({condition:'observed Boolean test flag option',readLogRegression:true,ready:s=>ready(s)&&s.ui.elements.some(e=>e.tid===s.wizard.root_tid+';LearnPartitionWizard;'+field+';boundlist;'+wanted.field.replaceAll(' ','_')&&e.allowed_actions.includes('click'))});
-   await act(field+';boundlist;'+wanted.field.replaceAll(' ','_'),{verb:'click'});
+   const fieldOptionTids=new Set([field+';boundlist;'+wanted.field.replaceAll(' ','_'),field+';boundlist;'+(wanted.field.replace(/[&"'\\\s\x00-\x1F\x7F;-]/g,'_').replace(/,/g,'')||'_')]);
+   const matchFieldOption=(s,e)=>e.allowed_actions.includes('click')&&fieldOptionTids.has(e.tid?.startsWith(s.wizard.root_tid+';LearnPartitionWizard;')?e.tid.slice((s.wizard.root_tid+';LearnPartitionWizard;').length):null);
+   state=await channel.observe({condition:'observed Boolean test flag option',readLogRegression:true,ready:s=>ready(s)&&s.ui.elements.some(e=>matchFieldOption(s,e))});
+   await channel.perform({condition:'configure logistic partition '+field+';boundlist;'+wanted.field.replaceAll(' ','_'),initialObservation:state,ready,identity:s=>s.prepared_node_context,
+    resolve:s=>{const es=s.ui.elements.filter(e=>matchFieldOption(s,e));need(es.length===1,'partition control unavailable: '+s.wizard.root_tid+';LearnPartitionWizard;'+field+';boundlist;'+wanted.field.replaceAll(' ','_'));return {verb:'click',ref:es[0].ref};}});
    state=await observe('Boolean test flag readback');
   }
   unchanged();const r=state.node_logregression;
@@ -300,7 +307,9 @@ async function configureLogRegressionPartition(channel,p){
  for(const [key,suffix] of [['train',''],['test','-1']]){
   const value=wanted[key+'_percent'];
   if(state.node_logregression.values[key]===value)continue;
-  const tid='SizeGridForm;colRelativeSize;FloatPropEdit'+suffix+';PropContainer;ValueContainer;ValueControl';
+  const fullTid='SizeGridForm;colRelativeSize;FloatPropEdit'+suffix+';PropContainer;ValueContainer;ValueControl';
+  const flatTid='SizeGridForm;colRelativeSize;FloatPropEdit'+suffix+';ValueControl';
+  const tid=state.ui.elements.some(e=>e.tid===state.wizard.root_tid+';LearnPartitionWizard;'+flatTid)?flatTid:fullTid;
   await act(tid,{verb:'fill',text:String(value)});state=await observe('logistic partition percentage input');
   await act(tid,{verb:'press',key:'Tab'});state=await observe('logistic partition percentage committed');
   need(state.node_logregression.values[key]===value,'partition percentage differs: '+key);

@@ -9,17 +9,17 @@ function fixture(change=()=>{}){
  const text={isModel:true,internalId:'tag',data:{Name:'Tag',DisplayName:'Tag',DataType:5,DataKind:2,Usable:false,Algorithm:0}};
  const records=[record],source=[record,text],store={$className:'Ext.data.Store',getData:()=>({items:records,getSource:()=>({items:source})}),getCount:()=>records.length,isLoading:()=>false};
  const grid=add('grdColumnsSettings',{getStore:()=>store,getSelectionModel:()=>({getSelection:()=>[record]})});
- const queue=Symbol('LockQueue'),wizard={el:{dom:{}}};wizard[queue]={IsEmpty:true};nodes.set('MF;TF-1;WizrdMCF',wizard.el.dom);wizard.el.dom.id='wizard';components.wizard=wizard;
+ const queue=Symbol('LockQueue'),form={},wizardDom={id:'wizard',contains:()=>true},wizard={el:{dom:wizardDom},Controller:form};form.FView=wizard;wizard[queue]={IsEmpty:true};nodes.set('MF;TF-1;WizrdMCF',wizardDom);components.wizard=wizard;
  class SmoothingWizard{};
- const controller=Object.assign(new SmoothingWizard(),{FColumnsStore:store,FWizardForm:{FView:wizard}});
- const root=add('',{'@@TestCmpController':controller});nodes.delete(base);nodes.set(base.slice(0,-1),root.el.dom);
+ const controller=Object.assign(new SmoothingWizard(),{FColumnsStore:store,FWizardForm:form});
+ const root=add('',{GetController:()=>controller});nodes.delete(base);nodes.set(base.slice(0,-1),root.el.dom);
  const controls={};
  for(const [key,value] of Object.entries({rbLambda:true,rbPeriod:false,edtLambda:1,edtPeriod:6})){
   controls[key]=add(key+';ValueControl',{getValue:()=>value});add(key+';SwitchButton',{pressed:false});
  }
- change({record,records,source,store,grid,queue,wizard,controls,components,add});
+ change({record,records,source,store,grid,queue,wizard,form,wizardDom,controls,components,add});
  const context=vm.createContext({document:{querySelectorAll:s=>{const t=JSON.parse(s.slice(10,-1));return nodes.has(t)?[nodes.get(t)]:[];}},Ext:{getCmp:id=>components[id]}});
- return JSON.parse(JSON.stringify(vm.runInContext('('+readSmoothingBrowser.toString()+')',context)('MF;TF-1')));
+ return JSON.parse(JSON.stringify(vm.runInContext('('+readSmoothingBrowser.toString()+')',context)('MF;TF-1',form,wizardDom)));
 }
 test('HP reader accepts numeric projection but refuses filtered, pending, variable and foreign UI',()=>{
  assert.equal(fixture().verified,true);

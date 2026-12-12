@@ -1,19 +1,19 @@
 import test from 'node:test';import assert from 'node:assert/strict';import vm from 'node:vm';
-import {readUnionBrowser,readUnionContext} from '../lib/union-context.mjs';
-function fixture(){
+import {makeUnionContextCode,readUnionBrowser,readUnionContext} from '../lib/union-context.mjs';
+function fixture(form={}){
  const all=[],components={},base='MF;TF;WizrdMCF;UnionDataWizard';
  const element=(tid,parent=null)=>{const e={id:'e'+all.length,tid,parent,getAttribute(name){return name==='data-tid'?this.tid:null;},checkVisibility:()=>true,contains(x){return x===this||!!x.parent&&this.contains(x.parent)}};all.push(e);return e;};
- const wizard=element('MF;TF;WizrdMCF'),root=element(base,wizard),form={};
+ const wizard=element('MF;TF;WizrdMCF'),root=element(base,wizard);
  const add=(key,value)=>{const e=element(base+';'+key,root);components[e.id]={el:{dom:e},...value};return components[e.id];};
  const records=[['A','B'],['Y','X'],['P','Q','Extra']].map((names,port)=>names.map((Name,Index)=>({isModel:true,internalId:port+'-'+Index,data:{Name,DisplayName:'Same label',DataType:5,Index,...(port?{Value:Index,Link:Index<2?1-Index:-1}:{chk1:true,col1:1-Index,chk2:true,col2:1-Index})}})));
  const stores=records.map(items=>({$className:'Ext.data.Store',getProxy:()=>({$className:'bg.ext.CollectionProxy'}),getData:()=>({items}),getCount:()=>items.length,getTotalCount:()=>items.length,getRemoteFilter:()=>false,getRemoteSort:()=>false}));
  for(const key of ['grdUnionData','grdUnionData;grd','grdUnionData;grd-1'])add(key,{getStore:()=>stores[0]});
  const owner={constructor:{name:'UnionDataWizard'},FWizardForm:form,FMainColumnStore:stores[0],FJoinedColumnStores:stores.slice(1),FColumnsPrepared:true,FLinkAssignedProps:['chk1','chk2'],FLinkValueProps:['col1','col2']};
- components[root.id]={el:{dom:root},'@@TestCmpController':owner};components[wizard.id]={el:{dom:wizard},Controller:form};
+ components[root.id]={el:{dom:root},GetController:()=>owner};components[wizard.id]={el:{dom:wizard},Controller:form};form.FView=components[wizard.id];
  add('cntUsePrefixes;cnt;chb',{getValue:()=>false});const properties=[];add('pedUsePrefixes',{Controller:{FLastViewMode:0,FLastValue:false,FInitializing:false}});add('pedUsePrefixes;ValueControl',{getValue:()=>false});
  for(const key of ['pedNamePrefix','pedDisplayNamePrefix']){properties.push(add(key,{Controller:{FLastViewMode:0,FLastValue:'Union',FInitializing:false}}));add(key+';ValueControl',{getValue:()=>'Union'});}
- const context={Ext:{getCmp:id=>components[id]},document:{querySelectorAll:q=>all.filter(e=>e.tid===JSON.parse(q.slice(10,-1)))}};
- return {records,stores,owner,properties,components,add,read:()=>vm.runInNewContext('('+readUnionBrowser.toString()+')("MF;TF")',context)};
+ const context={form,wizard,Ext:{getCmp:id=>components[id]},document:{querySelectorAll:q=>all.filter(e=>e.tid===JSON.parse(q.slice(10,-1)))}};
+ return {all,form,wizard,records,stores,owner,properties,components,add,read:()=>vm.runInNewContext('('+readUnionBrowser.toString()+')("MF;TF",form,wizard)',context)};
 }
 test('union reads three full inputs, reciprocal mappings and unmatched columns with duplicate labels',()=>{const r=fixture().read();assert.equal(r.verified,true);assert.equal(r.input_fields.length,3);assert.deepEqual(JSON.parse(JSON.stringify(r.mappings)),[{port:1,pairs:[{main:'A',source:'X',main_index:0,source_index:1},{main:'B',source:'Y',main_index:1,source_index:0}],unmatched:[]},{port:2,pairs:[{main:'A',source:'Q',main_index:0,source_index:1},{main:'B',source:'P',main_index:1,source_index:0}],unmatched:['Extra']}]);assert.equal(r.settings_applied,false);});
 test('union does not invoke any engine or record proxy',()=>{const f=fixture();for(const key of ['FEngine','FLinks'])Object.defineProperty(f.owner,key,{get(){throw Error('RPC');}});for(const rows of f.records)for(const r of rows)Object.defineProperty(r.data,'$self',{get(){throw Error('RPC');}});assert.equal(f.read().verified,true);});

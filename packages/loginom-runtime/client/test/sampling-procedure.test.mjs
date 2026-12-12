@@ -7,7 +7,7 @@ function fixture(partition=false,{clipped=false,scrollFault=null}={}){
  const labels={sample:'Выбранные',unused:'Неиспользуемые',train:'Обучающее множество',test:'Тестовое множество'};
  let top=0;
  const scroll=()=>({ref:'pane',top,max_top:47});
- const seed=()=>({ref:'seed',identity:{anchor_tid:base+'RandSeedEdit;edtRandSeed;ValueControl',path:[1,0,0,0]},allowed_actions:['fill','press'],enabled:true,scroll:scroll(),bounding_box:{x:338,y:760-top,width:136,height:21},interaction:clipped&&top<47?{state:'point_not_observed',point:null,covering:[{anchor_tid:'MF;TF-1;WizrdMCF;rgpBottom'}]}:{state:'point_observed',point:{x:406,y:770.5-top}}});
+ const seed=()=>({ref:'seed',identity:{anchor_tid:base+'RandSeedEdit;edtRandSeed;ValueControl',path:[1,0,0,0]},allowed_actions:['fill','press'],enabled:true,scroll:scroll(),bounding_box:{x:338,y:(clipped==='outside_viewport'?890:760)-top,width:136,height:21},interaction:clipped&&top<47?(clipped==='outside_viewport'?{state:'outside_viewport',point:null}:{state:'point_not_observed',point:null,covering:[{anchor_tid:'MF;TF-1;WizrdMCF;rgpBottom'}]}):{state:'point_observed',point:{x:406,y:770.5-top}}});
  const editor=i=>base+'SizeGridForm;colAbsoluteSize;FloatPropEdit'+(i?'-'+i:'')+';PropContainer;ValueContainer;ValueControl';
  const snapshot=()=>({geometry:{viewport:{width:1280,height:800}},prepared_node_context:owner,wizard:{stage:state.stage,root_tid:'W'},node_sampling:{verified:true,inventory_complete:true,node_context:owner,base,kind:partition?'data_partition':'sampling',method:state.method,seed:state.seed,test_priority:state.testPriority,test_priority_position:state.priorityPosition,groups_base:base+'RandomUniformMethodForm;SizeGridForm',group_units:state.groupCounts.map((n,i)=>({unit:'rows',absolute_size:n,absolute_control_tid:base+'RandomUniformMethodForm;SizeGridForm;colAbsoluteSize;editor'+i})),sequence_materialized:state.method==='Последовательный',
   strata:{base:base+'StratifiedMethodForm',rows:['RowID','X','Noise','Target','Note'].map(name=>({record_id:name,values:{Name:name,UsageFlag:name==='RowID'}}))},
@@ -62,10 +62,16 @@ test('stratified partition reveals seed below the footer at 1280x800 before fill
  assert.ok(f.actions.findIndex(a=>a.verb==='scroll')<f.actions.findIndex(a=>a.verb==='fill'&&a.ref==='seed'));
 });
 
-for(const scrollFault of ['missing','foreign','stuck'])test('clipped seed refuses '+scrollFault+' scroll without filling or switching method',async()=>{
- const f=fixture(true,{clipped:true,scrollFault});f.state.method='Стратифицированный';
+for(const clipped of [true,'outside_viewport'])for(const scrollFault of ['missing','foreign','stuck'])test('clipped ('+clipped+') seed refuses '+scrollFault+' scroll without filling or switching method',async()=>{
+ const f=fixture(true,{clipped,scrollFault});f.state.method='Стратифицированный';
  await assert.rejects(f.run({seed:42},'execute','stratified'));
  assert.equal(f.actions.some(a=>a.verb==='fill'),false);assert.equal(f.state.method,'Стратифицированный');
+});
+test('outside_viewport seed on Studio 7.5 scrolls its pane before filling',async()=>{
+ const f=fixture(true,{clipped:'outside_viewport'});f.state.method='Стратифицированный';
+ const r=await f.run({seed:42},'execute','stratified');
+ assert.equal(r.configuration.seed,42);
+ assert.deepEqual(f.actions.filter(a=>a.verb==='scroll'),[{verb:'scroll',ref:'anchor',delta_y:47}]);
 });
 test('partition edits train and test separately, verifies test-first allocation and retains source schema',async()=>{
  const f=fixture(true);f.state.units=['percent','percent'];

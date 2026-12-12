@@ -1,6 +1,7 @@
 import {readPreparedNodeContext} from './node-context.mjs';
 import {readNodeTargetLinkValidation} from './executor.mjs';
-export const makeRestRequestCode=t=>`async page=>(${restRequestCapability.toString()})(page,${JSON.stringify(t)},${readPreparedNodeContext.toString()})`;
+import {isStudio75} from './studio-version.mjs';
+export const makeRestRequestCode=t=>`async page=>(${restRequestCapability.toString()})(page,${JSON.stringify(t)},${readPreparedNodeContext.toString()},${isStudio75.toString()})`;
 export const makeRestLinkCode=t=>`async page=>(${restLinkCapability.toString()})(page,${JSON.stringify(t)},${readNodeTargetLinkValidation.toString()})`;
 
 export async function restLinkCapability(page,t,readValidation){
@@ -42,7 +43,15 @@ export async function restLinkCapability(page,t,readValidation){
   await page.mouse.up();held=false;
   while(await find(edgeTid).count()!==1){need(Date.now()<t.deadline,'connection edge did not settle');await page.waitForTimeout(Math.min(80,t.deadline-Date.now()));}
   need(await page.evaluate(t=>{const d=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController.FDiagram,g=d.FmxGraph;
-   const port=(id,tid)=>d.FNodes.FCollection.filter(n=>n.FGuid===id).flatMap(n=>n.FPorts.flatMap(p=>p.FCollection)).filter(p=>g.view.getState(p.FCell)?.shape?.node?.getAttribute('data-tid')===tid);
+   const port=(id,tid)=>d.FNodes.FCollection.filter(n=>n.FGuid===id).flatMap(n=>n.FPorts.flatMap(p=>p.FCollection)).filter(p=>{
+    const el=g.view.getState(p.FCell)?.shape?.node;
+    if(el?.getAttribute('data-tid')===tid)return true;
+    if(!el||el.getAttribute('data-tid')||p.FCell?.FTidAttrDisabled!==true||g.connectionHandler?.iconState?.cell!==p.FCell
+     ||(d.FHandlers?.FConnectionHandler&&d.FHandlers.FConnectionHandler.FDisabledTidPort!==p.FCell)
+     ||!Array.isArray(g.connectionHandler.icons))return false;
+    const iconNodes=g.connectionHandler.icons.map(i=>i?.node).filter(n=>n&&g.container.contains(n)&&n.getAttribute?.('data-tid'));
+    return iconNodes.length===1&&iconNodes[0].getAttribute('data-tid')===tid;
+   });
    const s=port(t.connection.reference_node_id,t.sourceTid),p=port(t.node.node_id,t.targetTid);
    return s.length===1&&p.length===1&&s[0].FCell.edges?.filter(e=>e.source===s[0].FCell&&e.target===p[0].FCell&&g.view.getState(e)?.shape?.node?.getAttribute('data-tid')===t.edgeTid).length===1;
   },{...t,edgeTid,sourceTid,targetTid}),'native connection edge is unavailable');
@@ -51,7 +60,7 @@ export async function restLinkCapability(page,t,readValidation){
  finally{if(held)await page.mouse.up();}
 }
 
-export async function restRequestCapability(page,t,readContext){
+export async function restRequestCapability(page,t,readContext,is75=isStudio75){
  const need=(v,m)=>{if(!v)throw Error('REST request: '+m);};
  const remaining=()=>{const ms=t.deadline-Date.now();need(ms>0,'operation deadline exceeded');return ms;};
  const binding={document_id:t.document_id,workflow_ref:t.workflow_ref,node:t.node},root=t.workflow_ref.prefix+';WizrdMCF',defaultBase=root+';RESTRequestWizard;ParamLinks;';
@@ -173,26 +182,33 @@ export async function restRequestCapability(page,t,readContext){
    need(allowed.includes(caption),'unexpected REST wizard page: '+caption);
    if(caption==='Настройка пользовательских заголовков'&&t.headers!==undefined){
     const headers=root+';RESTCustomHeadersWizard',grid=headers+';grdCustomHeaders;tbl';
-    const readHeaders=async()=>{
-     await guard();return find(grid).evaluate((table,{root,headers})=>{
+    // Studio 7.5 flattens StringPropEdit child TIDs (omitting PropContainer/ValueContainer/VariableContainer).
+    const studio75=is75(t.build);
+    const valueSuffix=studio75?';ValueControl':';PropContainer;ValueContainer;ValueControl';
+    const varSuffix=studio75?';VariableControl':';PropContainer;VariableContainer;VariableControl';
+    const readHeaders=async({settling=false}={})=>{
+     await guard();return find(grid).evaluate((table,{root,headers,valueSuffix,varSuffix,settling})=>{
       const exact=tid=>document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']'),c=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController;
       if(exact(root).length!==1||c.FView.el.dom!==exact(root)[0]||!c.FCardLayout.getActiveItem().el.dom.contains(table)||exact(headers+';grdCustomHeaders;tbl').length!==1)throw Error('Owned REST header grid changed');
-      const cells=key=>[...table.querySelectorAll('[data-tid^='+JSON.stringify(headers+';'+key+';StringPropEdit')+'][data-tid$=";PropContainer;ValueContainer;ValueControl"]')];
-      const names=cells('colName'),values=cells('colHeaderValue'),deletes=[...table.querySelectorAll('[data-tid^='+JSON.stringify(headers+';colDelete_')+']')];
+      const allCells=key=>[...table.querySelectorAll('[data-tid^='+JSON.stringify(headers+';'+key+';StringPropEdit')+'][data-tid$='+JSON.stringify(valueSuffix)+']')];
+      const settled=list=>valueSuffix!==';ValueControl'?list:list.filter(e=>!e.getAttribute('data-tid').includes(';PropContainer;'));
+      const rawNames=allCells('colName'),rawValues=allCells('colHeaderValue'),names=settled(rawNames),values=settled(rawValues);
+      const deletes=[...table.querySelectorAll('[data-tid^='+JSON.stringify(headers+';colDelete_')+']')];
+      if(settling&&valueSuffix===';ValueControl'&&(names.length<rawNames.length||values.length<rawValues.length)&&rawNames.length===deletes.length&&rawValues.length===deletes.length)return null;
       if(names.length>32||names.length!==values.length||names.length!==deletes.length)throw Error('REST literal header inventory is unavailable');
       const field=(e,visible=true)=>{const input=e.querySelector('input'),field=Ext.getCmp(e.id);
        if(!input||field?.el?.dom!==e||field.inputEl?.dom!==input||visible&&(input.disabled||input.readOnly||!e.getBoundingClientRect().width)||typeof field.getValue()!=='string')throw Error('REST header literal field unavailable');
        return {tid:e.getAttribute('data-tid'),value:field.getValue()};};
       return names.map((e,i)=>{
-       const literal=field(values[i],false),base=literal.tid.slice(0,-';PropContainer;ValueContainer;ValueControl'.length);
+       const literal=field(values[i],false),base=literal.tid.slice(0,-valueSuffix.length);
        const switches=exact(base+';SwitchButton'),sw=switches.length===1&&Ext.getCmp(switches[0].id);
        if(sw?.el?.dom!==switches[0]||typeof sw.pressed!=='boolean')throw Error('REST header mode switch is unavailable');
-       const vs=exact(base+';PropContainer;VariableContainer;VariableControl');
+       const vs=exact(base+varSuffix);
        if(sw.pressed&&vs.length!==1)throw Error('REST header variable control is ambiguous');
        const value=sw.pressed?{tid:vs[0].getAttribute('data-tid'),variable_mode:true}:field(values[i]);
        return {name:field(e),value,base,delete_tid:deletes[i].getAttribute('data-tid')};
       });
-     },{root,headers});
+     },{root,headers,valueSuffix,varSuffix,settling});
     };
     let rows=await readHeaders();
     if(JSON.stringify(rows.map(r=>r.name.value))!==JSON.stringify(t.headers.map(h=>h.name))){
@@ -202,7 +218,7 @@ export async function restRequestCapability(page,t,readContext){
      }
      for(const h of t.headers){
       const count=(await readHeaders()).length;await click(headers+';btnAddHeader');
-      rows=await wait('header added',async()=>{const r=await readHeaders();return r.length===count+1?r:null;});
+      rows=await wait('header added',async()=>{const r=await readHeaders({settling:true});return r?.length===count+1?r:null;});
       const row=rows.at(-1);await quiet();await guard();await point(row.name.tid);effect=true;
       await find(row.name.tid).locator('input').fill(h.name,{timeout:remaining()});await find(row.name.tid).locator('input').press('Tab',{timeout:remaining()});
       await wait('header name committed',async()=>(await readHeaders()).at(-1)?.name.value===h.name);
@@ -210,7 +226,7 @@ export async function restRequestCapability(page,t,readContext){
     }
     rows=await readHeaders();
     const readVariable=async row=>{
-     await guard();return find(row.base+';PropContainer;VariableContainer;VariableControl').evaluate((e,{root})=>{
+     await guard();return find(row.base+varSuffix).evaluate((e,{root})=>{
       const c=Ext.getCmp(e.id),store=c?.getStore?.(),records=store?.getData?.()?.items,owner=document.querySelectorAll('[data-tid='+JSON.stringify(root)+']');
       if(owner.length!==1||!owner[0].contains(e)||c?.el?.dom!==e||store?.isLoading?.()||!Array.isArray(records)||records.length>128)throw Error('REST header variable inventory unavailable');
       const variables=records.map(r=>{

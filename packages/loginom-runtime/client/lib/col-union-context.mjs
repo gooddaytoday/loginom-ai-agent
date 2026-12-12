@@ -6,19 +6,28 @@ export function makeColUnionContextCode(binding){
 export async function readColUnionContext(page,binding,readNode=readPreparedNodeContext,readBrowser=readColUnionBrowser){
  const before=await readNode(page,binding);
  if(!before.verified||before.surface!=='wizard'||before.input_port||before.output_port)return {verified:false,reason:'col_union_surface'};
- const result=await page.evaluate(readBrowser,binding.workflow_ref.prefix),after=await readNode(page,binding);
+ // The active wizard can switch between evaluations even when its TID stays the same.
+ const result=await readNode(page,binding,`(b,inspect)=>{
+  const {nodeContext,model,root}=inspect(b,true);
+  if(nodeContext?.surface!=='wizard'||nodeContext.input_port||nodeContext.output_port)return {verified:false,reason:'col_union_surface'};
+  return (${readBrowser.toString()})(b.workflow_ref.prefix,model,root);
+ }`);
+ const after=await readNode(page,binding);
  if(JSON.stringify(before)!==JSON.stringify(after))return {verified:false,reason:'col_union_owner_changed'};
  return {...result,node_context:after};
 }
 // Only local rendered property editors and the complete two- or three-row UI store.
 // FEngine and record proxies are never dereferenced.
-export function readColUnionBrowser(prefix){
+export function readColUnionBrowser(prefix,wizard,wizardRoot){
  const fail=reason=>({verified:false,reason}),base=prefix+';WizrdMCF;ColUnionDataWizard';
  const exact=t=>[...document.querySelectorAll('[data-tid='+JSON.stringify(t)+']')];
- const roots=exact(base),root=roots[0],ws=exact(prefix+';WizrdMCF');
- if(roots.length!==1||!root.checkVisibility({checkVisibilityCSS:true})||ws.length!==1)return fail('col_union_root');
- const cmp=key=>{const es=exact(base+(key?';'+key:'')),e=es[0],c=es.length===1&&Ext.getCmp(e.id);return c?.el?.dom===e&&root.contains(e)?c:null;};
- const owner=cmp('')?.['@@TestCmpController'],wizard=Ext.getCmp(ws[0].id)?.Controller;
+ const wizardView=globalThis.Ext?.getCmp?.(wizardRoot?.id);
+ if(!wizardView||wizardView.el?.dom!==wizardRoot||wizardView.Controller!==wizard||wizard?.FView!==wizardView)return fail('col_union_owner');
+ const roots=exact(base),root=roots[0];
+ if(roots.length!==1||!root.checkVisibility({checkVisibilityCSS:true}))return fail('col_union_root');
+ if(!wizardRoot.contains(root))return fail('col_union_owner');
+ const cmp=key=>{const es=exact(base+(key?';'+key:'')),e=es[0],c=es.length===1&&globalThis.Ext?.getCmp?.(e.id);return c?.el?.dom===e&&root.contains(e)?c:null;};
+ const owner=cmp('')?.GetController?.();
  if(owner?.constructor?.name!=='ColUnionDataWizard'||owner.FWizardForm!==wizard)return fail('col_union_owner');
  const values={};
  for(const key of ['pedRowsPaddingType','pedTailsAlignType']){

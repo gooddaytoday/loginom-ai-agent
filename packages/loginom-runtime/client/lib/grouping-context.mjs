@@ -23,14 +23,22 @@ export function readGroupingBrowser(prefix,readBinding){
  const chains=components.map(c=>c.getStore?.()),stores=chains.map(s=>s?.getSource?.());
  if(chains.some(s=>s?.$className!=='Ext.data.ChainedStore'||s.isLoading?.())||stores[0]!==stores[1])return fail('grouping_source_binding');
  const store=stores[0],data=store?.getData?.(),records=data?.items,source=data?.getSource?.()?.items;
- if(store?.$className!=='Ext.data.Store'||store.isBufferedStore||store.isLoading?.()||!Array.isArray(records)||records.length>1002
+ if(store?.$className!=='Ext.data.Store'||store.isBufferedStore||store.isLoading?.()||!Array.isArray(records)||records.length>1003
   ||store.getCount?.()!==records.length||source&&(source.length!==records.length||source.some(r=>!records.includes(r))))return fail('grouping_source_inventory');
  const types={1:'boolean',2:'datetime',3:'real',4:'integer',5:'string',6:'variant'},fields=[],ids=new Set(),names=new Set();
  const placeholders=[];
+ let countFieldSeen=false;
  for(const r of records){const d=r?.data,id=String(r?.internalId??'');
   if(r?.isModel&&d?.Name===undefined&&d.DataType===0&&d.DisplayName===''&&[6,7].includes(d.Disposition)
     &&d.Order===0&&d.Index===0&&d.GroupFunctions===0&&d.Separator===''&&d.Wrapper===''&&d.UniqueOnly===false&&d.Sort===false&&d.SortDirection===0){
    if(placeholders.includes(d.Disposition))return fail('grouping_duplicate_placeholder');placeholders.push(d.Disposition);continue;
+  }
+  // Studio 7.5 includes an available-only synthetic row-count record (CountField=true,
+  // Index=-1, no Name). Ignore it while unused; fail closed if moved into used fields.
+  if(r?.isModel&&d?.Name===undefined&&d.CountField===true&&d.DataType===4&&d.Disposition===0
+    &&d.Order===0&&d.Index===-1&&d.GroupFunctions===2&&d.Separator===''&&d.Wrapper===''
+    &&d.UniqueOnly===false&&d.Sort===false&&d.SortDirection===0){
+   if(countFieldSeen)return fail('grouping_duplicate_count_field');countFieldSeen=true;continue;
   }
   if(!r?.isModel||!id||ids.has(id)||typeof d?.Name!=='string'||!d.Name||d.Name.length>128||names.has(d.Name.toLowerCase())
    ||typeof d.DisplayName!=='string'||d.DisplayName.length>256||!types[d.DataType]||![0,6,7].includes(d.Disposition)

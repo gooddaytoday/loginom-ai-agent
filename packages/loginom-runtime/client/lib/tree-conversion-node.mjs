@@ -86,18 +86,19 @@ export function createTreeConversionNodeSupport(config,{table}){
      for(const node of p.nodes.slice(1)){
       await observe('conversion parent');const parent=s.node_tree.nodes.find(n=>n.path===node.path.slice(0,node.path.lastIndexOf('/')));need(parent?.tid,'Conversion parent not rendered');
       await act(parent.tid);await act(s.node_tree.base+'btnAddChild');await observe('conversion node editor',c=>c.editor?.add===true);
-      await fill('EditDataTreeNodeDefForm;edtName',node.name);
-      await observe('conversion node label');if(s.node_tree.editor.label!==node.label)await fill('EditDataTreeNodeDefForm;edtDisplayName',node.label);
+      const ed=s.node_tree.editor.root_tid??'EditDataTreeNodeDefForm';
+      await fill(ed+';edtName',node.name);
+      await observe('conversion node label');if(s.node_tree.editor.label!==node.label)await fill(ed+';edtDisplayName',node.label);
       if(node.type!=='object'){
-       await act('EditDataTreeNodeDefForm;cbxDataType;trg_picker');
-       await act('EditDataTreeNodeDefForm;cbxDataType;boundlist;'+{integer:'Целый',real:'Вещественный',string:'Строковый',boolean:'Логический',datetime:'Дата/Время',variant:'Переменный'}[node.type]);
+       await act(ed+';cbxDataType;trg_picker');
+       await act(ed+';cbxDataType;boundlist;'+{integer:'Целый',real:'Вещественный',string:'Строковый',boolean:'Логический',datetime:'Дата/Время',variant:'Переменный'}[node.type]);
       }
       for(const [key,wanted] of [['chbIsContainer',node.type==='object'],['chbIsArray',node.is_array]]){
        await observe('conversion node flags');const actual=key==='chbIsContainer'?s.node_tree.editor.is_container:s.node_tree.editor.is_array;
-       if(actual!==wanted)await act('EditDataTreeNodeDefForm;'+key+';DisplayEl');
+       if(actual!==wanted)await act(ed+';'+key+';DisplayEl');
       }
       await observe('conversion complete node definition',c=>c.editor?.name===node.name&&c.editor.label===node.label&&c.editor.is_container===(node.type==='object')&&c.editor.is_array===node.is_array&&(node.type==='object'||c.editor.type===node.type));
-      await act('EditDataTreeNodeDefForm;btnApply');await observe('conversion node inserted',c=>!c.editor&&c.nodes.some(n=>n.path===node.path));
+      await act(ed+';btnApply');await observe('conversion node inserted',c=>!c.editor&&c.nodes.some(n=>n.path===node.path));
      }
      await observe('conversion replacement leaves are unbound',c=>c.nodes.every(n=>n.type==='object'||n.source_field===''));
      for(const node of p.nodes.filter(n=>n.source_field)){

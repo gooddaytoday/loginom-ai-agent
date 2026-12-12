@@ -7,21 +7,29 @@ export function makeJoinContextCode(binding){
 export async function readJoinContext(page,binding,readNode=readPreparedNodeContext,readBrowser=readJoinBrowser){
  const before=await readNode(page,binding);
  if(!before.verified||before.surface!=='wizard'||before.input_port||before.output_port)return {verified:false,reason:'join_node_surface'};
- const result=await page.evaluate(readBrowser,binding.workflow_ref.prefix),after=await readNode(page,binding);
+ // The active wizard can switch between evaluations even when its TID stays the same.
+ const result=await readNode(page,binding,`(b,inspect)=>{
+  const {nodeContext,model,root}=inspect(b,true);
+  if(nodeContext?.surface!=='wizard'||nodeContext.input_port||nodeContext.output_port)return {verified:false,reason:'join_node_surface'};
+  return (${readBrowser.toString()})(b.workflow_ref.prefix,model,root);
+ }`);
+ const after=await readNode(page,binding);
  if(JSON.stringify(before)!==JSON.stringify(after))return {verified:false,reason:'join_node_changed'};
  return {...result,node_context:after};
 }
 
 // Read the two complete local UI stores and their reciprocal record links.
 // FLinks/FJoinedColumns are RPC proxies and must never be dereferenced here.
-export function readJoinBrowser(prefix){
+export function readJoinBrowser(prefix,wizard,wizardRoot){
  const fail=reason=>({verified:false,reason}),base=prefix+';WizrdMCF;JoinDataWizard';
  const exact=t=>[...document.querySelectorAll('[data-tid='+JSON.stringify(t)+']')];
+ const wizardView=globalThis.Ext?.getCmp?.(wizardRoot?.id);
+ if(!wizardView||wizardView.el?.dom!==wizardRoot||wizardView.Controller!==wizard||wizard?.FView!==wizardView)return fail('join_owner_or_pending');
  const roots=exact(base);
  if(roots.length!==1||!roots[0].checkVisibility({checkVisibilityCSS:true}))return fail('join_root');
+ if(!wizardRoot.contains(roots[0]))return fail('join_owner_or_pending');
  const cmp=k=>{const es=exact(base+(k?';'+k:''));if(es.length!==1||!roots[0].contains(es[0]))return null;const c=globalThis.Ext?.getCmp?.(es[0].id);return c?.el?.dom===es[0]?c:null;};
- const root=cmp(''),owner=root?.['@@TestCmpController'],wizardRoots=exact(prefix+';WizrdMCF');
- const wizard=wizardRoots.length===1?globalThis.Ext?.getCmp?.(wizardRoots[0].id)?.Controller:null;
+ const root=cmp(''),owner=root?.GetController?.();
  if(owner?.constructor?.name!=='JoinDataWizard'||owner.FWizardForm!==wizard||!wizard
   ||owner.FMissingLinks!==false||owner.FRelationRefreshMode!==false||owner.FLinksUpdateMode!==false)return fail('join_owner_or_pending');
  const grids=[cmp('grdSourceColumns'),cmp('grdTargetColumns')],stores=grids.map(c=>c?.getStore?.());

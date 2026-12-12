@@ -153,18 +153,20 @@ export async function readUserVariablesSnapshot(page,task,readNode,openPort,read
    if(ds.length>1)throw Error('Several dialogs after user variable delete');
    return {gone,present:ds.length===1,text:ds.length?ds[0].innerText.replace(/\s+/g,' ').trim().slice(0,200):'',yes:ds.length===1&&yes.length===1&&ds[0].contains(yes[0])};
   }
-  const ds=exact('EditVariableForm').filter(visible),dialogs=[...document.querySelectorAll('[role="dialog"],.x-window,.bg-dialog')].filter(visible);
-  const cmp=t=>{const es=exact('EditVariableForm;'+t);return es.length===1&&Ext.getCmp(es[0].id)?.el.dom===es[0]?Ext.getCmp(es[0].id):null;};
+  const formTids=[b.workflow_ref.prefix+';WizrdMCF;EditVariableForm','EditVariableForm'];
+  const ds=formTids.flatMap(t=>exact(t)).filter(visible),dialogs=[...document.querySelectorAll('[role="dialog"],.x-window,.bg-dialog')].filter(visible);
+  const formTid=ds[0]?.getAttribute('data-tid')??'EditVariableForm';
+  const cmp=t=>{const es=exact(formTid+';'+t);return es.length===1&&Ext.getCmp(es[0].id)?.el.dom===es[0]?Ext.getCmp(es[0].id):null;};
   if(ds.length!==1||dialogs.length!==1||dialogs[0]!==ds[0]||Ext.getCmp(ds[0].id)?.$className!=='bg.wizards.variables.view.EditVariableForm'
    ||extra.variable!==undefined&&cmp('edtName')?.getValue()!==extra.variable||extra.type!==undefined&&cmp('cbxDataType')?.getValue()!==extra.type)throw Error('Owned user variable editor required');
-  if(mode==='dialog')return true;
+  if(mode==='dialog')return formTid;
   if(mode==='type'){
    const combo=cmp('cbxDataType'),picker=combo?.picker,matches=combo?.getStore().getData().items.filter(v=>v.data.Value===extra.value&&v.data.DisplayText===({1:'Логический',2:'Дата/Время',3:'Вещественный',4:'Целый',5:'Строковый'})[extra.value]);
    if(matches?.length!==1||!picker?.el.dom||!visible(picker.el.dom))throw Error('Owned user variable type picker required');const el=picker.getNode(matches[0]);if(!el||picker.getRecord(el)!==matches[0])throw Error('Bound variable type required');return point(el);
   }
   if(mode==='null'){const c=cmp('cbxNullValue');if(typeof c?.getValue()!=='boolean')throw Error('Native NULL checkbox required');return c.getValue();}
   if(mode==='boolean'){
-   const key='pgcValue;radiogroup;radiofield'+(extra.value?'-1':''),c=cmp(key),es=exact('EditVariableForm;'+key+';DisplayEl');
+   const key='pgcValue;radiogroup;radiofield'+(extra.value?'-1':''),c=cmp(key),es=exact(formTid+';'+key+';DisplayEl');
    if(c?.$className!=='Ext.form.field.Radio'||c.el.dom.textContent!==String(extra.value)||es.length!==1)throw Error('Owned Boolean radio required');return point(es[0]);
   }
   throw Error('Unknown user snapshot inspection');
@@ -208,11 +210,11 @@ export async function readUserVariablesSnapshot(page,task,readNode,openPort,read
     const old=inventory.variables.find(x=>x.name===v.name),type={integer:4,boolean:1,string:5,real:3,datetime:2}[v.type];if(equal(v,old))continue;
     if(old){const point=await inspect('row',{id:old.id,name:old.name});await page.mouse.click(point.x,point.y);}
     const button=await inspect('button',{name:old?'btnEditMappingColumn':'btnAddMappingColumn'});await page.mouse.click(button.x,button.y);
-    await at('EditVariableForm').waitFor({state:'visible',timeout:remaining()});await inspect('dialog',old?{variable:v.name,type}:{});
-    if(!old){await at('EditVariableForm;cbxDataType;trg_picker').click({timeout:remaining()});const point=await inspect('type',{value:type});await page.mouse.click(point.x,point.y);}
-    const fill=async(key,value)=>{await inspect('dialog',old?{variable:v.name,type}:{type});const input=at('EditVariableForm;'+key).locator('input:visible');if(await input.count()!==1)throw Error('Unique user variable field required');await input.fill(value,{timeout:remaining()});await input.press('Tab',{timeout:remaining()});};
+    await page.waitForFunction(ts=>ts.some(t=>document.querySelector('[data-tid='+JSON.stringify(t)+']')?.checkVisibility({checkVisibilityCSS:true})),[root+';EditVariableForm','EditVariableForm'],{timeout:remaining()});const formTid=await inspect('dialog',old?{variable:v.name,type}:{});
+    if(!old){await at(formTid+';cbxDataType;trg_picker').click({timeout:remaining()});const point=await inspect('type',{value:type});await page.mouse.click(point.x,point.y);}
+    const fill=async(key,value)=>{await inspect('dialog',old?{variable:v.name,type}:{type});const input=at(formTid+';'+key).locator('input:visible');if(await input.count()!==1)throw Error('Unique user variable field required');await input.fill(value,{timeout:remaining()});await input.press('Tab',{timeout:remaining()});};
     if(!old){await fill('edtName',v.name);await fill('edtDisplayName',v.name);}
-    const isNull=v.value===null;if(await inspect('null',{variable:v.name,type})!==isNull)await at('EditVariableForm;cbxNullValue;DisplayEl').click({timeout:remaining()});
+    const isNull=v.value===null;if(await inspect('null',{variable:v.name,type})!==isNull)await at(formTid+';cbxNullValue;DisplayEl').click({timeout:remaining()});
     if(await inspect('null',{variable:v.name,type})!==isNull)throw Error('User NULL checkbox readback differs');
     if(!isNull){
      if(type===1){const point=await inspect('boolean',{variable:v.name,type,value:v.value});await page.mouse.click(point.x,point.y);}
@@ -224,7 +226,7 @@ export async function readUserVariablesSnapshot(page,task,readNode,openPort,read
       await fill(type===4?'pgcValue;Int64Field':type===3?'pgcValue;num':type===2?'pgcValue;datetimefield':'pgcValue;txt',type===2?v.value.slice(0,19):type===3?number:text);
      }
     }
-    await inspect('dialog',{variable:v.name,type});await at('EditVariableForm;btnApply').click({timeout:remaining()});await page.locator('[data-tid="EditVariableForm"]').waitFor({state:'hidden',timeout:remaining()});
+    await inspect('dialog',{variable:v.name,type});await at(formTid+';btnApply').click({timeout:remaining()});await page.locator('[data-tid='+JSON.stringify(formTid)+']').waitFor({state:'hidden',timeout:remaining()});
     await page.waitForFunction(t=>{const e=document.querySelector('[data-tid='+JSON.stringify(t)+']'),grid=e&&Ext.getCmp(e.id);return typeof grid?.getStore==='function'&&grid.getStore().isLoading()===false;},root+';VariablesEditValuesWizard;grdTargetColumns',{timeout:remaining()});
     inventory=await inspect('inventory');const now=inventory.variables.find(a=>a.name===v.name);if(!equal(v,now)||old&&(old.id!==now.id||old.label!==now.label||old.index!==now.index))throw Error('User variable exact value/ID/label/order readback differs');changed.push(v.name);
    }
@@ -378,16 +380,17 @@ export async function configureLocalVariables(page,task,readNode,openPort){
    if(dialogs.length!==1||dialogs[0].innerText.replace(/\s+/g,' ').trim()!=='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет')fail('cancel confirmation');
    const es=exact('msgbox;tlb;yes').filter(visible);if(es.length!==1||!dialogs[0].contains(es[0])||es[0].textContent!=='Да')fail('cancel yes');return point(es[0]);
   }
-  const dialogs=[...document.querySelectorAll('[role="dialog"],.x-window,.bg-dialog')].filter(visible),ds=exact('EditTuneVariableForm').filter(visible);
+  const dialogs=[...document.querySelectorAll('[role="dialog"],.x-window,.bg-dialog')].filter(visible),ds=[b.workflow_ref.prefix+';WizrdMCF;EditTuneVariableForm','EditTuneVariableForm'].flatMap(t=>exact(t)).filter(visible);
+  const tuneFormTid=ds[0]?.getAttribute('data-tid')??'EditTuneVariableForm';
   if(ds.length!==1||dialogs.length!==1||ds[0]!==dialogs[0]||Ext.getCmp(ds[0].id)?.$className!=='bg.wizards.variables.view.EditVariableForm')fail('nested editor');
-  if(extra.name!==undefined&&cmp('EditTuneVariableForm;edtName')?.getValue()!==extra.name||extra.type!==undefined&&cmp('EditTuneVariableForm;cbxDataType')?.getValue()!==extra.type)fail('editor identity');
-  if(mode==='dialog')return true;
+  if(extra.name!==undefined&&cmp(tuneFormTid+';edtName')?.getValue()!==extra.name||extra.type!==undefined&&cmp(tuneFormTid+';cbxDataType')?.getValue()!==extra.type)fail('editor identity');
+  if(mode==='dialog')return tuneFormTid;
   if(mode==='type'){
-   const combo=cmp('EditTuneVariableForm;cbxDataType'),picker=combo?.picker,matches=combo?.getStore().getData().items.filter(r=>r.data.Value===extra.value&&r.data.DisplayText===({1:'Логический',4:'Целый',5:'Строковый'})[extra.value]);
+   const combo=cmp(tuneFormTid+';cbxDataType'),picker=combo?.picker,matches=combo?.getStore().getData().items.filter(r=>r.data.Value===extra.value&&r.data.DisplayText===({1:'Логический',4:'Целый',5:'Строковый'})[extra.value]);
    if(matches?.length!==1||!picker?.el.dom||!visible(picker.el.dom))fail('type picker');const item=picker.getNode(matches[0]);if(!item||picker.getRecord(item)!==matches[0])fail('type record');return point(item);
   }
   if(mode==='boolean'){
-   const tid='EditTuneVariableForm;pgcValue;radiogroup;radiofield'+(extra.value?'-1':''),radio=cmp(tid),e=exact(tid+';DisplayEl');
+   const tid=tuneFormTid+';pgcValue;radiogroup;radiofield'+(extra.value?'-1':''),radio=cmp(tid),e=exact(tid+';DisplayEl');
    if(radio?.$className!=='Ext.form.field.Radio'||radio.el.dom.textContent!==String(extra.value)||e.length!==1)fail('boolean value');return point(e[0]);
   }
   fail('mode');
@@ -413,14 +416,14 @@ export async function configureLocalVariables(page,task,readNode,openPort){
    if(old&&!old.is_null&&old.value===v.value)continue;
    if(old){const point=await inspect('row',{id:old.id,name:old.name});await page.mouse.click(point.x,point.y);await inspect('row',{id:old.id,name:old.name,selected:true});await click('TuneVariablesMappingWizard;btnEditMappingColumn');}
    else await click('TuneVariablesMappingWizard;btnAddMappingColumn');
-   await at('EditTuneVariableForm').waitFor({state:'visible',timeout:remaining()});await inspect('dialog',old?{name:v.name,type}:{});
-   if(!old){await at('EditTuneVariableForm;cbxDataType;trg_picker').click({timeout:remaining()});const point=await inspect('type',{value:type});await page.mouse.click(point.x,point.y);}
-   const fill=async(tid,text)=>{await inspect('dialog',old?{name:v.name,type}:{type});const input=at('EditTuneVariableForm;'+tid).locator('input:visible');if(await input.count()!==1)throw Error('Unique local variable input required');await input.fill(text,{timeout:remaining()});await input.press('Tab',{timeout:remaining()});};
+   await page.waitForFunction(ts=>ts.some(t=>document.querySelector('[data-tid='+JSON.stringify(t)+']')?.checkVisibility({checkVisibilityCSS:true})),[root+';EditTuneVariableForm','EditTuneVariableForm'],{timeout:remaining()});const tuneFormTid=await inspect('dialog',old?{name:v.name,type}:{});
+   if(!old){await at(tuneFormTid+';cbxDataType;trg_picker').click({timeout:remaining()});const point=await inspect('type',{value:type});await page.mouse.click(point.x,point.y);}
+   const fill=async(tid,text)=>{await inspect('dialog',old?{name:v.name,type}:{type});const input=at(tuneFormTid+';'+tid).locator('input:visible');if(await input.count()!==1)throw Error('Unique local variable input required');await input.fill(text,{timeout:remaining()});await input.press('Tab',{timeout:remaining()});};
    if(!old){await fill('edtName',v.name);await fill('edtDisplayName',v.name);}
    if(type===1){const point=await inspect('boolean',{name:v.name,type,value:v.value});await page.mouse.click(point.x,point.y);}
    else await fill(type===4?'pgcValue;Int64Field':'pgcValue;txt',String(v.value));
-   await inspect('dialog',{name:v.name,type});await at('EditTuneVariableForm;btnApply').click({timeout:remaining()});
-   await page.locator('[data-tid="EditTuneVariableForm"]').waitFor({state:'hidden',timeout:remaining()});
+   await inspect('dialog',{name:v.name,type});await at(tuneFormTid+';btnApply').click({timeout:remaining()});
+   await page.locator('[data-tid='+JSON.stringify(tuneFormTid)+']').waitFor({state:'hidden',timeout:remaining()});
    await page.waitForFunction(({root,gridTid})=>{const e=document.querySelector('[data-tid='+JSON.stringify(root)+']'),g=document.querySelector('[data-tid='+JSON.stringify(gridTid)+']');return e?.checkVisibility({checkVisibilityCSS:true})&&!e.classList.contains('bg-mask-message')&&g&&Ext.getCmp(g.id).getStore().isLoading()===false;},{root,gridTid},{timeout:remaining()});
    values=await inspect('inventory');const now=values.find(x=>x.name===v.name);if(!now||now.type!==type||now.value!==v.value||now.is_null||old&&now.id!==old.id)throw Error('Local variable readback differs');changed.push(v.name);
   }
