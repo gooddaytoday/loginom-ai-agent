@@ -36,6 +36,13 @@ function matchesValue(type,value) {
   }
 }
 
+function normalizeVariantUpdateValue(value,matchesValue) {
+  if (value?.type!=='float' || !Number.isInteger(value.value)) return value;
+  const raw = Object.is(value.value,-0) ? 0 : value.value;
+  const integer = Number.isSafeInteger(raw) ? raw : String(BigInt(raw));
+  return matchesValue('integer',integer) ? {type:'integer',value:integer} : undefined;
+}
+
 function withoutValue({value, ...fields}) {
   return fields;
 }
@@ -56,7 +63,8 @@ export const packageVariableOp = {
   prepare(request,context) {
     return prepareVariable(request,context,'create');
   },
-  browserCode:task=>`(${changeVariable.toString()})(page,${JSON.stringify(task)},args=>(${inspectPackage.toString()})(args,${matchesValue.toString()}))`,
+  browserCode:task=>`(${changeVariable.toString()})(page,${JSON.stringify(task)},args=>(${inspectPackage.toString()})(
+    args,${matchesValue.toString()},${normalizeVariantUpdateValue.toString()}))`,
   verifyCode(task) {
     return `async page => ${this.browserCode({...task,verifyOnly:true})}`;
   },
@@ -140,10 +148,9 @@ function prepareVariable(request,{studioWorkspace},mode) {
   // JSON sends -0 as 0. Keep the receipt's expected value in the same form.
   if (Object.is(value,-0)) value = 0;
   if (Object.is(value?.value,-0)) value = {...value,value:0};
-  if (mode==='update' && value?.type==='float' && Number.isInteger(value.value)) {
-    const integer = Number.isSafeInteger(value.value) ? value.value : String(BigInt(value.value));
-    if (!matchesValue('integer',integer)) throw Error('Variant float is outside the native integer range');
-    value = {type:'integer',value:integer};
+  if (mode==='update' && value!==undefined) {
+    value = normalizeVariantUpdateValue(value,matchesValue);
+    if (value===undefined) throw Error('Variant float is outside the native integer range');
   }
   const parameters = {document_id:request.document_id, name:request.name,
     ...(request.type===undefined ? {} : {type:request.type}), ...(value===undefined ? {} : {value})};
@@ -363,7 +370,7 @@ async function changeVariable(page,task,inspect) {
   }
 }
 
-function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armApply,poll},matchesValue) {
+function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armApply,poll},matchesValue,normalizeVariantUpdateValue) {
   const {workflowRef:workflow,parameters,types,labels,mode} = task;
   const desired = ownership?.output ?? parameters;
   const {type,value} = desired;
@@ -374,6 +381,8 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
   const nativeVariantType = raw => {
     try { return bg.GetValueType?.(raw); } catch { return undefined; }
   };
+  const supportsVariantFloat = (type,value) =>
+    type!=='variant' || value?.type!=='float' || nativeVariantType(value.value)===types.float;
   const prep = globalThis.__loginomDockPreparationV1;
   const app = bg?.app;
   const main = app?.Application?.FInstance?.FMainForm;
@@ -482,7 +491,7 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
   }
   if (stage==='start') {
     if (dialog) throw Error('Prepared package page required');
-    if (type==='variant' && value?.type==='float' && nativeVariantType(value.value)!==types.float)
+    if (!supportsVariantFloat(type,value))
       throw Error('The native Variant editor cannot preserve this float subtype');
     if (active===scenario) return 'scenario';
     if (active===pkg) return 'package';
@@ -634,8 +643,10 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
       const preserved = raw instanceof Date ? localDate(raw) : typeof raw==='bigint'
         ? Number.isSafeInteger(Number(raw)) ? Number(raw) : String(raw) : raw;
       selectedValue = raw===null || selectedType!=='variant' ? preserved : {type:scalarType,value:preserved};
+      if (original.DataType===types.float && selectedType==='variant')
+        selectedValue = normalizeVariantUpdateValue(selectedValue,matchesValue);
     }
-    const output = selectedValue===null || matchesValue(selectedType,selectedValue)
+    const output = selectedValue===null || matchesValue(selectedType,selectedValue) && supportsVariantFloat(selectedType,selectedValue)
       ? {document_id:parameters.document_id,name:original.Name,type:selectedType,value:selectedValue} : null;
     return {...owner,output};
   }
@@ -657,7 +668,7 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
     const trackApply = event => {
       if (!event.isTrusted || !event.composedPath().includes(button)) return;
       try {
-        ownership.applyObserved = inspectPackage({task,stage,expected:button,ownership},matchesValue)===true;
+        ownership.applyObserved = inspectPackage({task,stage,expected:button,ownership},matchesValue,normalizeVariantUpdateValue)===true;
       } catch {
         ownership.applyObserved = false;
       }

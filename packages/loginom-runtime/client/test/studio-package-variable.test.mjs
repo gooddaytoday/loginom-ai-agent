@@ -755,6 +755,56 @@ test('VAR-06 re-reads all six types, a value-only NULL and a compatible type-onl
   assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
 });
 
+for (const value of [1,7]) {
+  test('VAR-06 preserves a type-only Variant update from an integral Float '+value, browserTest, async t => {
+    const {page,client,bridge,readRows,readActions} = await openDraft(t);
+    await page.evaluate(row=>{
+      window.packageRows.push(row);
+      window.moduleUserVariables = {AreaTag:'local'};
+    },{...areaTag,DataType:3,DataValue:value});
+    const before = await readRows();
+    const reply = (await client.callTool({name:'dock_package_variable_update',arguments:{
+      operation_id:'type-only-variant',document_id:'doc',name:'areatag',type:'variant',
+    }})).structuredContent;
+    assert.equal(reply?.status,'SUCCEEDED',JSON.stringify(reply));
+    assert.deepEqual(reply.output,{document_id:'doc',name:'AreaTag',type:'variant',value:{type:'integer',value}});
+    assert.deepEqual(await readRows(),[...before.slice(0,-1),{...before.at(-1),DataType:6}]);
+    assert.deepEqual(await page.evaluate(()=>window.moduleUserVariables),{AreaTag:'local'});
+    assert.equal(await page.locator('#graph').count(),1);
+    assert.equal(bridge.hasUnsettledWork(),false);
+    assert.deepEqual(await readActions(),{add:0,apply:1,save:0,filteredReads:0});
+    assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
+  });
+}
+
+for (const [label,value] of [
+  ['outside Int64',2**63],['unclassified fraction',1.25],['non-finite',Infinity],
+]) {
+  test('VAR-06 refuses a type-only Variant update before the editor for a Float '+label, browserTest, async t => {
+    const {page,client,bridge,readRows,readActions} = await openDraft(t);
+    await page.evaluate(({row,unclassified})=>{
+      window.packageRows.push(row);
+      if (unclassified) {
+        const getValueType = window.bg.GetValueType;
+        window.bg.GetValueType = raw=>raw===row.DataValue ? undefined : getValueType(raw);
+      }
+    },{row:{...areaTag,DataType:3,DataValue:value},unclassified:label==='unclassified fraction'});
+    const before = await readRows();
+    const reply = (await client.callTool({name:'dock_package_variable_update',arguments:{
+      operation_id:'incompatible-type-only-variant',document_id:'doc',name:'areatag',type:'variant',
+    }})).structuredContent;
+    assert.equal(reply?.status,'NOT_APPLIED',JSON.stringify(reply));
+    assert.equal(reply.effect_possible,false);
+    assert.equal(reply.cleanup_complete,true);
+    assert.deepEqual(await readRows(),before);
+    assert.equal(await page.locator('#graph').count(),1);
+    assert.equal(bridge.hasUnsettledWork(),false);
+    assert.equal(await page.evaluate(()=>window.packageVariableEdits??0),0);
+    assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
+    assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
+  });
+}
+
 test('VAR-06 and VAR-07 resolve a missing package Name and let the CLI close the draft', browserTest, async t => {
   const {page,client,bridge,readRows,readActions} = await openDraft(t,{closeOnShutdown:true});
   const before = await readRows();
