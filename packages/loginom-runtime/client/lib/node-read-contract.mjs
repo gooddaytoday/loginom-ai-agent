@@ -3,6 +3,16 @@ import {retainCrossTableReadPolicy} from './crosstable-schema.mjs';
 // formulas or arbitrary browser/node identities. Its runtime uses the same gate.
 export const NODE_READ_MODE='read_existing_output';
 const need=(ok,message)=>{if(!ok)throw Error(message);};
+
+export function scenarioVariableReadPlan(port,names){
+ const ports=port===0?[4,3]:[3,4].includes(port)?[port]:null;
+ if(!ports||!Array.isArray(names)||names.length<1||names.length>16
+  ||!names.every(name=>typeof name==='string'&&/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(name)))return null;
+ const keys=names.map(name=>name.toLowerCase());
+ if(new Set(keys).size!==keys.length)return null;
+ return {ports,names:keys};
+}
+
 // No input/configuration/mapping edit is requested. Execute the saved node
 // through the existing read lifecycle, rather than committing its wizards
 // after a preliminary execution (which would deactivate that result).

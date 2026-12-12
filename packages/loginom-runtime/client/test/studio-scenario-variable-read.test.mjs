@@ -1,0 +1,417 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,readFile,readdir,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
+import {Server} from '@modelcontextprotocol/sdk/server/index.js';
+import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
+import {chromium} from 'playwright-core';
+import {createArtifactStore} from '../lib/artifacts.mjs';
+import {createBridge} from '../lib/bridge.mjs';
+import {createActionRuntime} from '../lib/executor.mjs';
+import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+
+const browserPath=process.env.LOGINOM_DOCK_TEST_BROWSER;
+const origin='http://scenario-variables.test';
+const prefix='MF;TF';
+const ref={workflow_id:'wf',tab_tid:'scenario',prefix,navigation_path:[{tid:prefix+';cnrNaviMode;b.s_scenario',label:'Сценарий'}]};
+
+test('port 3 returns the variable while diagnostics and the execution journal omit it',async t=>{
+ const directory=await mkdtemp(join(tmpdir(),'loginom-scenario-read-'));
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ const value='SYNTH_SECRET_VALUE_42';
+ const variable={name:'Example',source_port:3,cell:{type:'string',is_null:false,value,precision:'exact'}};
+ const outcome={status:'SUCCEEDED',action_key:'scenario.variable.read',action_revision:'1',operation_id:'read-3',
+  phase:'completed',effect_possible:false,cleanup_complete:true,trace:[],error:null,
+  output:{document_id:'doc',workflow_id:'wf',port:3,package_saved:false,variables:[variable]}};
+ const browser=new Server({name:'fixture-browser',version:'1'},{capabilities:{tools:{}}});
+ browser.setRequestHandler(ListToolsRequestSchema,()=>({tools:[{name:'browser_run_code_unsafe',inputSchema:{type:'object'}}]}));
+ let browserResult=outcome;
+ browser.setRequestHandler(CallToolRequestSchema,()=>browserResult
+  ?{content:[{type:'text',text:JSON.stringify(browserResult)}]}
+  :{isError:true,content:[{type:'text',text:'Fixture transport interrupted after completion'}]});
+ const [browserTransport,browserServerTransport]=InMemoryTransport.createLinkedPair();
+ await browser.connect(browserServerTransport);
+ const release=JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
+ const target={loginom_build:'7.4.2'};
+ const session={directory,artifactStore:await createArtifactStore({directory:join(directory,'input')}),
+  metadata:{client:'fixture',sessionId:'fixture-session',skillRevision:'fixture',
+  workspaceReady:true,targetIdentity:target,workflowRef:ref,workspacePreparation:{operation_id:'prepare',
+   state:{status:'READY',document_id:'doc',workflow_ref:ref,loginom_account:'test-user',target,package_ref:{read_only:true}},
+  }},async save(){}};
+ const bridge=await createBridge({stateDir:directory,loginomUrl:origin+'/',mode:'executor-replay',resultProfile:'user-v1',
+  bundledCatalog:true,actionManifestUri:release.actionManifestUri,actionManifestSha256:release.actionManifestSha256},
+  session,{browserTransport});
+ const agent=new Client({name:'fixture-agent',version:'1'});
+ try{
+  const [agentTransport,serverTransport]=InMemoryTransport.createLinkedPair();
+  await Promise.all([bridge.server.connect(serverTransport),agent.connect(agentTransport)]);
+  const read=operation_id=>agent.callTool({name:'dock_scenario_variable_read',arguments:{
+   operation_id,document_id:'doc',workflow_id:'wf',port:3,names:['example'],
+  }});
+  const result=await read(outcome.operation_id);
+  assert.deepEqual(result.structuredContent?.output.variables,[variable],JSON.stringify(result));
+  assert.deepEqual(JSON.parse(result.content[0].text).output.variables,[variable]);
+
+  const recovered={...outcome,operation_id:'read-recovered'};
+  browserResult=null;
+  const interrupted=await read(recovered.operation_id);
+  assert.equal(interrupted.structuredContent?.status,'AMBIGUOUS');
+  browserResult={...recovered,action_key:'operation.inspect',phase:'observed',output:{state:'completed',receipt:recovered}};
+  const inspected=await agent.callTool({name:'dock_operation_inspect',arguments:{operation_id:recovered.operation_id}});
+  const inspection=JSON.parse(inspected.content[0].text);
+  assert.equal(inspection.output?.state,'resolved',JSON.stringify(inspected));
+  assert.deepEqual(inspection.output.outcome.output.variables,[variable]);
+
+  const readEvents=async path=>(await readFile(path,'utf8')).trim().split('\n').map(line=>JSON.parse(line));
+  const [diagnosticDir]=await readdir(join(directory,'diagnostics'));
+  const diagnostics=await readEvents(join(directory,'diagnostics',diagnosticDir,'events.jsonl'));
+  const journal=await readEvents(join(directory,'execution-events.jsonl'));
+  const diagnostic=diagnostics.find(event=>event.event==='tool.full_result'&&event.tool_name==='dock_scenario_variable_read');
+  const inspectLog=diagnostics.find(event=>event.event==='tool.full_result'&&event.tool_name==='dock_operation_inspect');
+  const completed=journal.find(event=>event.phase==='studio_op_completed'&&event.operation_id===outcome.operation_id);
+  const recoveredLog=journal.find(event=>event.phase==='receipt_recovered'&&event.operation_id===recovered.operation_id);
+  assert.ok(diagnostic);
+  assert.ok(inspectLog);
+  assert.ok(completed);
+  assert.ok(recoveredLog);
+  const metadata={document_id:'doc',workflow_id:'wf',port:3,package_saved:false,variable_count:1};
+  assert.deepEqual(completed.outcome.output,metadata);
+  assert.deepEqual(diagnostic.result.output,metadata);
+  assert.deepEqual(recoveredLog.outcome.output,metadata);
+  assert.deepEqual(inspectLog.result.output.outcome.output,metadata);
+  assert.ok(!JSON.stringify({diagnostics,journal}).includes(value));
+ }finally{
+  await agent.close();
+  await bridge.close();
+  await browser.close();
+ }
+});
+
+test('addressed scenario reads preserve scope and exclude sensitive values from browser replies and journals',
+ {skip:!browserPath&&'Set LOGINOM_DOCK_TEST_BROWSER to pinned Chromium',timeout:30000},async t=>{
+ const op=findStudioOp('dock_scenario_variable_read');
+ assert.ok(op,'addressed read must be registered through actionRuntime');
+ const browser=await chromium.launch({executablePath:browserPath,headless:true,chromiumSandbox:true,args:['--no-proxy-server']});
+ t.after(()=>browser.close());
+ const page=await browser.newPage();
+ await page.route(origin+'/**',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><body></body>'}));
+ await page.goto(origin);
+ const journal=[],receipts=[];
+ const packageRef={read_only:true};
+ const makeRuntime=now=>createActionRuntime({now,pinned:{actions:new Map(),selectors:new Map()},studioWorkspace:{
+  loginomUrl:origin+'/',metadata:{workspaceReady:true,sessionId:'session',workflowRef:ref,workspacePreparation:{
+   operation_id:'prepare',state:{status:'READY',document_id:'doc',workflow_ref:ref,loginom_account:'test-user',
+    target:{loginom_build:'7.4.2'},package_ref:packageRef},
+  }},
+ },execute:async code=>{
+  const result=await Function('return ('+code+')')()(page);
+  receipts.push(result);
+  return result;
+ },onRecord:async event=>journal.push(event)});
+ let sequence=0;
+ const runtime=makeRuntime();
+ const run=(port,names,executor=runtime)=>executor.runStudioOp(op,{operation_id:'read-'+(++sequence),document_id:'doc',workflow_id:'wf',port,...(names?{names}:{})});
+ const read=async(port,names)=>{const result=await run(port,names);assert.equal(result.status,'SUCCEEDED',JSON.stringify({result,raw:receipts.at(-1)}));return result.output.variables;};
+
+ const values=async(port,names)=>(await read(port,names)).map(v=>[v.name,v.source_port,v.cell.value]);
+ packageRef.read_only=false;
+ await page.evaluate(fixture,{ref,overlay:true,shadowed:true,readOnly:false});
+ assert.deepEqual(await values(0,['shared','NullOverride','PkgOnly','LocalOnly','USERNAME']),
+  [['Shared',4,'local'],['NullOverride',4,null],['PkgOnly',3,'Example'],['LocalOnly',4,'42'],['USERNAME',4,'local-user']]);
+ assert.deepEqual(await values(3,['Shared','USERNAME']),[['Shared',3,'pkg'],['USERNAME',3,'package-user']]);
+ assert.deepEqual(await values(4,['Shared','Enabled','Day']),[['Shared',4,'local'],['Enabled',4,true],['Day',4,'2026-12-11T12:00:00.000']]);
+ assert.deepEqual(await values(3,['Shared']),[['Shared',3,'pkg']]);
+ const first=await page.evaluate(()=>globalThis.audit);
+ assert.deepEqual(first.previews,[4,3,3,4,3]);
+ assert.equal(first.saves,0);
+ assert.equal(first.readOnly,false);
+ assert.equal(first.dirty,true);
+ assert.equal(first.openPreviews,0);
+ assert.equal(first.valueReads.includes('Unrequested'),false);
+ packageRef.read_only=true;
+ await page.evaluate(fixture,{ref,second:true,overlay:true});
+ assert.deepEqual(await values(0,['Shared','PkgOnly']),[['Shared',3,'pkg'],['PkgOnly',3,'Example']]);
+ assert.deepEqual(await values(3,['Shared']),[['Shared',3,'pkg']]);
+ assert.equal((await run(4,['Shared'])).error.code,'SCENARIO_VARIABLE_UNAVAILABLE');
+ const readAudit=()=>page.evaluate(()=>globalThis.audit);
+ const beforeRefusals=await readAudit();
+ for(const [port,names] of [[0,undefined],[1,undefined],[2,undefined],[1,['USERNAME']],[2,['SessionGuid']]]){
+  const outcome=await run(port,names);
+  assert.equal(outcome.status,'NOT_APPLIED',JSON.stringify(outcome));
+  assert.equal(outcome.error.code,'SCENARIO_VARIABLE_SCOPE_REFUSED');
+  assert.equal(outcome.effect_possible,false);
+  assert.deepEqual(outcome.output,{});
+ }
+ assert.deepEqual(await readAudit(),beforeRefusals);
+ for(const [port,previews] of [[0,[4,3]],[3,[3]],[4,[4]]]){
+  for(const name of ['USERNAME','SessionGuid','PATH']){
+   const before=await readAudit();
+   const outcome=await run(port,[name]);
+   assert.equal(outcome.status,'NOT_APPLIED',JSON.stringify(outcome));
+   assert.equal(outcome.error.code,'SCENARIO_VARIABLE_UNAVAILABLE');
+   assert.deepEqual(outcome.output,{});
+   const after=await readAudit();
+   assert.deepEqual(after.previews.slice(before.previews.length),previews);
+   assert.deepEqual(after.valueReads,before.valueReads);
+  }
+ }
+ for(const names of [['Shared','FixtureEnv'],['FixtureEnv']]){
+  const outcome=await run(0,names);
+  assert.equal(outcome.status,'NOT_APPLIED',JSON.stringify(outcome));
+  assert.deepEqual(outcome.output,{});
+ }
+ const state=await readAudit();
+ assert.ok(state.previews.every(port=>port===3||port===4));
+ assert.equal(state.valueReads.includes('Unrequested'),false);
+ assert.equal(state.activations,1);
+ assert.equal(state.saves,0);
+ assert.equal(state.readOnly,true);
+ assert.equal(state.dirty,true);
+ assert.equal(state.openPreviews,0);
+ assert.doesNotMatch(JSON.stringify({journal,receipts,first,state}),/FIXTURE_ENV_VALUE|FIXTURE_SESSION_VALUE|UNREQUESTED_VALUE/);
+ await page.evaluate(fixture,{ref,oversized:true});
+ const oversized=await run(3,['Shared']);
+ assert.equal(oversized.status,'NOT_APPLIED');
+ assert.equal(oversized.error.code,'SCENARIO_VARIABLE_BYTE_LIMIT');
+ assert.deepEqual(oversized.output,{});
+ await page.evaluate(fixture,{ref,stalePreview:true});
+ const stale=await run(3,['USERNAME']);
+ assert.equal(stale.status,'NOT_APPLIED');
+ assert.equal(stale.error.code,'SCENARIO_VARIABLE_UNAVAILABLE');
+ assert.deepEqual(stale.output,{});
+ assert.doesNotMatch(JSON.stringify({journal,receipts}),/FIXTURE_ENV_VALUE|FIXTURE_SESSION_VALUE/);
+
+ await page.evaluate(fixture,{ref,overlay:true,wrongCell:true});
+ const covered=await run(3,['Unrequested']);
+ assert.equal(covered.status,'NOT_APPLIED');
+ assert.equal(covered.effect_possible,false);
+ assert.deepEqual(covered.output,{});
+ assert.deepEqual(covered.error,{code:'SCENARIO_VARIABLE_READ_REFUSED',
+  message:'The original scenario and variable read could not be verified (stage=port, reason=port_hit_test).'});
+ assert.doesNotMatch(JSON.stringify(covered),/Unrequested|UNREQUESTED_VALUE/);
+ assert.deepEqual(await readAudit(),{activations:0,saves:0,previews:[],openPreviews:0,valueReads:[],readOnly:true,dirty:true});
+
+ await page.evaluate(fixture,{ref,brokenValue:true});
+ const broken=await run(3,['Unrequested']);
+ assert.equal(broken.status,'NOT_APPLIED');
+ assert.match(broken.error.message,/stage=read, reason=unexpected/);
+ assert.doesNotMatch(JSON.stringify({journal,receipts,broken}),/UNREQUESTED_VALUE/);
+ assert.equal((await readAudit()).openPreviews,0);
+
+ await t.test('activates the built-in node without mxGraph selection',async()=>{
+  await page.evaluate(fixture,{ref,second:true,overlay:true,unselectable:true});
+  assert.deepEqual(await values(0,['Shared']),[['Shared',3,'pkg']]);
+  const native=await readAudit();
+  assert.equal(native.activations,1);
+  assert.deepEqual(native.previews,[4,3]);
+  assert.equal(native.saves,0);
+ });
+
+ await t.test('waits for the mounted VariablesForm to become visible',async()=>{
+  await page.evaluate(fixture,{ref,hiddenForm:true});
+  assert.deepEqual(await values(3,['Shared']),[['Shared',3,'pkg']]);
+  assert.equal((await readAudit()).openPreviews,0);
+ });
+
+ for(const [port,names,expected,previews] of [
+  [0,['Shared','PkgOnly'],[['Shared',4,'local'],['PkgOnly',3,'Example']],[4,3]],
+  [3,['Shared'],[['Shared',3,'pkg']],[3]],
+  [4,['Shared'],[['Shared',4,'local']],[4]],
+ ])await t.test(`port ${port} waits for preview, form and grid bindings`,async()=>{
+  await page.evaluate(fixture,{ref,hiddenForm:true,stagedPreview:true});
+  assert.deepEqual(await values(port,names),expected);
+  const audit=await readAudit();
+  assert.deepEqual(audit.previews,previews);
+  assert.equal(audit.openPreviews,0);
+  assert.equal(audit.saves,0);
+ });
+
+ const shortRuntime=makeRuntime(()=>Date.now()-op.action.timeout_ms+3000);
+ await t.test('reads a VariablesForm whose model is an equivalent native proxy',async()=>{
+  await page.evaluate(fixture,{ref,proxyModel:true});
+  const outcome=await run(3,['Shared'],shortRuntime);
+  assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
+  assert.equal(outcome.output.variables[0].cell.value,'pkg');
+ });
+
+ await t.test('closes the preview after a read times out waiting for the current port',async()=>{
+  await page.evaluate(fixture,{ref,wrongPreviewPort:true,readOnly:false});
+  packageRef.read_only=false;
+  const started=performance.now();
+  const outcome=await run(3,['Shared'],shortRuntime);
+  assert.ok(performance.now()-started>=900,'read should poll until its deadline');
+  assert.equal(outcome.status,'NOT_APPLIED',JSON.stringify(outcome));
+  assert.equal(outcome.error.code,'SCENARIO_VARIABLE_READ_REFUSED');
+  assert.match(outcome.error.message,/stage=read, reason=preview_port_switching/);
+  assert.equal(outcome.cleanup_complete,true);
+  assert.equal(outcome.effect_possible,false);
+  assert.deepEqual(outcome.output,{});
+  assert.equal(shortRuntime.hasUnsettledWork(),false,'shutdown must see the operation as settled');
+  assert.deepEqual(await readAudit(),{
+   activations:0,saves:0,previews:[3],openPreviews:0,valueReads:[],readOnly:false,dirty:true,
+  });
+  packageRef.read_only=true;
+ });
+
+ for(const [port,source,value,previews] of [
+  [4,4,'local-user',[4]], [3,3,'package-user',[3]],
+  [0,4,'local-user',[4]], [0,3,'package-user',[4,3]],
+ ])await t.test(`port ${port} reads user-defined USERNAME from port ${source}`,async()=>{
+  await page.evaluate(fixture,{ref,second:port===0&&source===3,shadowed:true});
+  const [variable]=await read(port,['USERNAME']);
+  assert.equal(variable.name,'USERNAME');
+  assert.equal(variable.source_port,source);
+  assert.equal(variable.cell.value,value);
+  const audit=await readAudit();
+  assert.deepEqual(audit.previews,previews);
+  assert.equal(audit.openPreviews,0);
+ });
+});
+
+function fixture({ref,second=false,oversized=false,stalePreview=false,shadowed=false,overlay=false,wrongCell=false,readOnly=true,
+ brokenValue=false,unselectable=false,hiddenForm=false,stagedPreview=false,wrongPreviewPort=false,proxyModel=false}){
+ document.body.replaceChildren();
+ const make=(tid,parent=document.body,tag='div')=>{
+  const el=document.createElement(tag);el.dataset.tid=tid;el.id=tid;parent.append(el);return el;
+ };
+ const svgNS='http://www.w3.org/2000/svg';
+ const tab=make(ref.tab_tid);tab.className='x-tab-active';
+ const crumbs=document.createElementNS(svgNS,'svg');crumbs.style='width:0;height:0';document.body.append(crumbs);
+ const crumb=document.createElementNS(svgNS,'text');crumb.setAttribute('data-tid',ref.navigation_path[0].tid);
+ crumb.textContent='Сценарий';crumbs.append(crumb);
+ const graph=make(ref.prefix+';ModelForm;cmpDiagram');graph.style='position:relative;width:600px;height:300px';
+ const canvas=document.createElementNS(svgNS,'svg');canvas.setAttribute('width',600);canvas.setAttribute('height',300);graph.append(canvas);
+ const rect=(x,y,width,height)=>{
+  const el=document.createElementNS(svgNS,'rect');
+  for(const [key,value] of Object.entries({x,y,width,height}))el.setAttribute(key,value);
+  canvas.append(el);return el;
+ };
+ const body=rect(100,80,180,40);
+ const node={FGuid:'variables',FIconCls:'bg-vendor-icon-modelvariables',FRunning:false,FCell:{},data:{}};
+ const audit=globalThis.audit={activations:0,saves:0,previews:[],openPreviews:0,valueReads:[],readOnly,dirty:true};
+ for(const key of ['btnSave','btnSaveAs'])make(key,document.body,'button').onclick=()=>audit.saves++;
+ class Int64{toString(){return '42';}}
+ const records=[
+  [['FixtureEnv','FIXTURE_ENV_VALUE'],['SessionGuid','FIXTURE_SESSION_VALUE']],
+  [['FixtureEnv','FIXTURE_ENV_VALUE'],['USERNAME','FIXTURE_ENV_VALUE'],['PATH','FIXTURE_ENV_VALUE']],
+  [['SessionGuid','FIXTURE_SESSION_VALUE']],
+  [['PkgOnly','Example'],['Shared',oversized?String.fromCharCode(92).repeat(7650):'pkg'],['Unrequested','UNREQUESTED_VALUE'],['NullOverride','fallback']],
+  second?[]:[['Shared','local'],['NullOverride',null],['LocalOnly',new Int64(),4],['Enabled',true,1],['Day',new Date(2026,11,11,12),2]],
+ ];
+ if(shadowed){
+  records[3].push(['USERNAME','package-user']);
+  if(!second)records[4].push(['USERNAME','local-user']);
+ }
+ const cells=new Map([[node.FCell,body]]),ports=records.map((_,i)=>{
+  const el=rect(100+36*i,150,24,20);
+  if(i===4)el.setAttribute('data-tid','hover-port');
+  const p={FGuid:'port'+i,FType:1,FSubType:3,FPortIndex:i,FStatus:second?0:1,FCell:{parent:node.FCell},parent:node,data:{}};
+  cells.set(p.FCell,el);return p;
+ });
+ node.FPorts=[{FCollection:ports}];
+ let selection=[],menu,preview;
+ const cmps=new Map();
+ globalThis.Ext={getCmp:id=>cmps.get(id)};
+ class VariablesForm{}
+ class ModelForm{}
+ class WorkFlowTreeNode{}
+ class ModelUnitItemTreeNode{}
+ const pack={Package:{},get ReadOnly(){return audit.readOnly;},HasRunningNodes:()=>false};
+ const workflow=new WorkFlowTreeNode();workflow.ParentNode=new ModelUnitItemTreeNode();
+ const session={$S:{},IsPackageModified:async()=>audit.dirty},conn={Connected:true,Session:session,UserName:'test-user'};
+ const model=Object.assign(new ModelForm(),{FDiagram:{FNodes:{FCollection:[node]},FmxGraph:{
+  container:graph,getSelectionCells:()=>selection,view:{getState:cell=>({shape:{node:cells.get(cell)}})},
+  getCellAt:(x,y)=>{
+   const cell=[...cells].find(([,el])=>{const r=el.getBoundingClientRect(),g=graph.getBoundingClientRect();return x>=r.left-g.left&&x<r.right-g.left&&y>=r.top-g.top&&y<r.bottom-g.top;})?.[0];
+   return wrongCell&&cell===ports[3].FCell?node.FCell:cell;
+  },
+ }},FPreviewManager:{}});
+ const card={Controller:{FController:model,Node:{data:{node:workflow}}}};
+ globalThis.bg={app:{Version:'7.4.2',ModelForm,WorkFlowTreeNode,ModelUnitItemTreeNode,Application:{FInstance:{FMainForm:{
+  Items:{Workspace:{getActiveTab:()=>card}},FMapTree:{FServerConnection:conn},
+ }}}}};
+ const formModel=proxyModel?new Proxy(node.data,{}):node.data;
+ if(proxyModel)bg.ObjectEqualsCached=(left,right)=>left===formModel&&right===node.data;
+ const receipt={phase:'verified',workflowId:ref.workflow_id,tab,packageNode:pack,stepWorkflowNode:workflow,request:JSON.stringify({session:'session'}),
+  stepSession:{connection:conn,nativeSession:session,account:conn.UserName}};
+ globalThis.__loginomDockPreparationV1={id:'doc',document,receipts:new Map([['prepare',receipt]])};
+ const rows=index=>records[index].map(([name,value,type=5],i)=>({isModel:true,data:{ID:100+i,Index:i,Name:name,DisplayName:name,DataType:type,
+  ValueIsNull:value===null,
+  get ValueVariant(){
+   audit.valueReads.push(name);
+   if(brokenValue&&name==='Unrequested')throw Error(value);
+   return value===null?undefined:value;
+  },
+ }}));
+ const makeStore=items=>({items,complete:true,loadCount:1,getData(){return {items:this.items};},
+  getCount(){return this.items.length;},getTotalCount(){return this.items.length;},isLoading:()=>false});
+ let store=stalePreview?makeStore(rows(1)):null;
+ if(store)model.FPreviewManager.FPreviewForm={FFormCache:new Map([['variables',Object.assign(new VariablesForm(),{FVariablesStore:store})]])};
+ const setMenu=(key,action,owner)=>{
+  menu=make('mn');menu.style='position:absolute;left:340px;top:80px';
+  cmps.set(menu.id,owner);owner.el={dom:menu};
+  const cmd=make('mn;'+key,menu,'button');cmd.textContent=key;
+  cmd.onclick=()=>{menu.remove();action();};
+ };
+ const activate=()=>{audit.activations++;for(const port of ports)port.FStatus=1;};
+ if(unselectable){
+  node.data.$S=session.$S;
+  node.data.ActivateCancellable=async function(mode,cancellation,asyncMode){
+   if(this!==node.data||mode!==1||!(cancellation instanceof Out)||asyncMode!==2)throw Error('Incorrect activation target or mode');
+   activate();
+  };
+  globalThis.Out=class {};
+  globalThis.ReleaseObject=()=>{};
+  Object.assign(bg,{TBGProcessingMode:{pmExecute:1},TBGNodeActivateMode:{namAsynchronous:2},
+   AsyncInvoker:(owner,method,context)=>method.bind(owner)});
+ }
+ body.oncontextmenu=e=>{
+  e.preventDefault();model.FNodeContextMenu={};
+  setMenu('mniActivateNode',activate,model.FNodeContextMenu);
+ };
+ body.onclick=()=>{if(!unselectable)selection=[node.FCell];};
+ for(const [index,port] of ports.entries())cells.get(port.FCell).oncontextmenu=e=>{
+  e.preventDefault();model.FCurrentPortMenu=port;model.FPortContextMenu={};
+  setMenu('mniShowDataPreview',()=>{
+   audit.previews.push(index);audit.openPreviews++;
+   const root=ref.prefix+';ModelForm;PreviewWindow';preview=make(root);
+   preview.setAttribute('role','dialog');
+   preview.style='position:absolute;left:340px;top:80px;width:150px;height:100px';
+   const close=make(root+';p.h;close',preview,'button');close.textContent='Close';
+   close.onclick=()=>{audit.openPreviews--;preview.remove();};
+   const formEl=make(root+';PreviewForm;VariablesForm',preview),grid=make(formEl.dataset.tid+';grdValuePreview',formEl);
+   if(hiddenForm){
+    formEl.style.visibility='hidden';
+    setTimeout(()=>{formEl.style.visibility='visible';},240);
+   }
+   if(store)setTimeout(()=>{store.items=rows(index);store.loadCount++;},160);
+   else store=makeStore(rows(index));
+   const form=Object.assign(new VariablesForm(),{FView:{el:{dom:formEl}},FModelNode:formModel,FVariablesStore:store});
+   const gridCmp={el:{dom:grid},getStore:()=>store};
+   model.FPreviewManager={FPreviewWindow:{FView:{el:{dom:preview}},},
+    FPreviewForm:{FCurrentPreviewNode:node,FCurrentPreviewPort:wrongPreviewPort?ports[4]:port,FFormCache:{variables:form}}};
+   const pf=model.FPreviewManager.FPreviewForm;
+   if(stagedPreview){
+    pf.FCurrentPreviewPort=undefined;
+    pf.FFormCache=new Map();
+    const mask=make('fixture-loading-mask');mask.className='x-mask-msg';
+    setTimeout(()=>{pf.FCurrentPreviewPort=port;},160);
+    setTimeout(()=>mask.remove(),320);
+    setTimeout(()=>cmps.set(formEl.id,{Controller:form}),480);
+    setTimeout(()=>pf.FFormCache.set('variables',form),640);
+    setTimeout(()=>cmps.set(grid.id,gridCmp),800);
+   }else{
+    cmps.set(formEl.id,{Controller:form});
+    cmps.set(grid.id,gridCmp);
+   }
+  },model.FPortContextMenu);
+ };
+ if(overlay)for(const el of cells.values()){
+  const hit=el.cloneNode();hit.removeAttribute('data-tid');canvas.append(hit);
+  hit.onclick=el.onclick;
+  hit.oncontextmenu=el.oncontextmenu;
+ }
+}

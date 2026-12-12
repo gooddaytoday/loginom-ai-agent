@@ -2465,7 +2465,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   };
   const settleStudioOp = async (operation, outcome, phase) => {
     validateStudioReceipt(operation, outcome);
-    await remember(operation, phase, outcome);
+    await remember(operation, phase, operation.studioOp.redactForLog ? operation.studioOp.redactForLog(outcome) : outcome);
     if (outcome.status === 'SUCCEEDED' && outcome.effect_possible) {
       await operation.studioOp.publish?.(operation, outcome, studioWorkspace);
     }

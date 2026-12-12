@@ -676,7 +676,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             requirePreparedWorkspace(session.metadata);
             const args = request.params.arguments ?? {};
             const outcome = await actionRuntime.runStudioOp(studioOp, args, {signal: extra.signal});
-            await logResult(studioOp.tool.name, outcome);
+            await logResult(studioOp.tool.name, studioOp.redactForLog ? studioOp.redactForLog(outcome) : outcome);
             const result = compactActionResult(outcome);
             return {...actionReply(result, {userProfile}), structuredContent: result};
           });
