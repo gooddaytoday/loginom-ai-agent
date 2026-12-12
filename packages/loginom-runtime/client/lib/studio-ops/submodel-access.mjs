@@ -306,7 +306,18 @@ async function accessStep({task,step,deadline}) {
     const store=grid.getStore(), root=store?.getRoot?.();
     if (!root || store.isLoading?.()
       || wizard.FTreeViewPrepared===false && !root.childNodes?.length) return pickPending('pick_tree_loading');
-    require(!store.isFiltered?.(), 'Clear the wizard tree filter before configuring the node.','pick_tree_filtered');
+    // Studio 7.4.2 reports a filtered store even with its two empty search filters.
+    const filters=store.getFilters?.()?.items;
+    const filtered=Array.isArray(filters) && filters.length ? filters.some(filter=>{
+      if ((filter?.getDisabled?.() ?? filter?._disabled)===true) return false;
+      const property=filter?.getProperty?.() ?? filter?._property;
+      const name=property || filter?.getId?.() || filter?._id;
+      const value=filter?.getValue?.() ?? filter?._value;
+      return (name!=='text' && name!=='description') || (value!=null && value!=='');
+    }) : store.isFiltered?.();
+    const searchEntered=[...wizardRoot.querySelectorAll('input')].some(input=>
+      (input.type==='text' || input.type==='search') && visible(input) && input.value.trim().length>0);
+    require(!filtered && !searchEntered, 'Clear the wizard tree filter before configuring the node.','pick_tree_filtered');
     const children=row=>Array.isArray(row.childNodes)?row.childNodes:[];
     const wrapper=one(children(root));
     let row=wrapper && (wrapper.data?.hidden===true || wrapper.data?.root===true

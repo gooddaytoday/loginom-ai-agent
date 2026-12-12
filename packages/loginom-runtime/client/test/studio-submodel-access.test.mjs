@@ -17,10 +17,15 @@ const origin = 'https://studio.example';
 const workflowRef = {workflow_id:'workflow',prefix:'MF;TF-1',tab_tid:'tab',navigation_path:[]};
 const request = {document_id:'doc',workflow_id:'workflow',node_id:'node'};
 const tool = 'dock_submodel_access';
+const emptyTreeFilters = [
+  {getProperty:()=>'text',getValue:()=>''},
+  {getId:()=>'description',_value:''},
+];
 
 function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=false, beforeConfirm,
   svgOverlay=false, selectionOverlay=false, overlayAction, initiallySelected=true, popupTid='frmSelectVisibilityForm',
-  delayedRadio=false, visibilityFailure, nativeWizardTree=false, pickFailure, closeDelayMs=0, wizardOpenDelay=0, interruptOpening=false}={}) {
+  delayedRadio=false, visibilityFailure, nativeWizardTree=false, treeFilters, searchText='', pickFailure,
+  closeDelayMs=0, wizardOpenDelay=0, interruptOpening=false}={}) {
   const gestures = [];
   const clickPoints = [];
   let surface = 'graph';
@@ -151,6 +156,11 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   const form = Object.assign(new formClass(),{FModelNode:node.data,FView:{el:{dom:wizardRoot}},
     FWizardItems:{FItems:[{FWizard:wizard}]}});
   const pane = add(wizardTid+';'+wizardClass.name+';pnlNodesTree',{parent:wizardRoot,when:()=>surface==='wizard'});
+  const searchFields=[
+    Object.assign(add('search-text',{parent:pane,when:pane.when}),{type:'text',value:''}),
+    Object.assign(add('search-description',{parent:pane,when:pane.when}),{type:'search',value:searchText}),
+  ];
+  wizardRoot.querySelectorAll=selector=>selector==='input'?searchFields:[];
   const treeElement=nativeWizardTree?add('tree-panel',{parent:pane,when:pane.when}):pane;
   const row = add('row',{parent:treeElement});
   const record = {data:{text:nativeWizardTree?' <span>Подмодель</span> ':targetPath[1],DisplayName:targetPath[1],
@@ -161,7 +171,8 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     isLoaded:()=>loaded,isExpanded:()=>expanded,isLoading:()=>expanded&&!loaded};
   const packageRoot = {data:{root:true},childNodes:[branch],isLoaded:()=>true,isExpanded:()=>true};
   const root = {childNodes:nativeWizardTree?[packageRoot]:[branch],isLoaded:()=>true,isExpanded:()=>true};
-  const grid = {el:{dom:treeElement}, getStore:()=>({getRoot:()=>root,isLoading:()=>false,isFiltered:()=>false}),
+  const grid = {el:{dom:treeElement}, getStore:()=>({getRoot:()=>root,isLoading:()=>false,
+    isFiltered:()=>Boolean(treeFilters?.length),getFilters:()=>({items:treeFilters})}),
     getView:()=>({getNode:r=>r===record&&rowRendered?row:null,getRecord:()=>record}),getChecked:()=>record.data.checked?[record]:[],
     expandNode:()=>{expanded=true;},
     ensureVisible:()=>{renderRequested=true;}};
@@ -428,8 +439,8 @@ for (const [kind,inputCount] of [['execute',1],['reference',0]]) {
     assert.equal(gestures.filter(tid=>/save|btnExecute/.test(tid)).length,0);
   });
 
-  test('SCN-41 selects and applies Подмодель in '+kind+' after delayed mounting and asynchronous Studio tree loading', async () => {
-    const {gestures,targetPath,getSurface,run}=fixture({kind,nativeWizardTree:true,wizardOpenDelay:160});
+  test('SCN-41 selects and applies Подмодель in '+kind+' with empty Studio search filters and asynchronous tree loading', async () => {
+    const {gestures,targetPath,getSurface,run}=fixture({kind,nativeWizardTree:true,wizardOpenDelay:160,treeFilters:emptyTreeFilters});
     const result=await run({operation_id:kind,kind,target_path:targetPath});
     assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
     assert.equal(result.cleanup_complete,true);
@@ -487,8 +498,8 @@ for (const visibilityFailure of ['error','timeout','menu']) {
   });
 }
 
-test('SCN-41 closes Exec when its loaded tree omits the target and settles NOT_APPLIED', async () => {
-  const {gestures,getSurface,runtime,run,targetPath}=fixture({kind:'execute',absent:true,nativeWizardTree:true,wizardOpenDelay:160});
+test('SCN-41 closes Exec when its loaded tree with empty search filters has no target', async () => {
+  const {gestures,getSurface,runtime,run,targetPath}=fixture({kind:'execute',absent:true,nativeWizardTree:true,wizardOpenDelay:160,treeFilters:emptyTreeFilters});
   const result=await run({operation_id:'absent',kind:'execute',target_path:targetPath});
   assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
   assert.equal(result.cleanup_complete,true);
@@ -500,6 +511,28 @@ test('SCN-41 closes Exec when its loaded tree omits the target and settles NOT_A
   assert.deepEqual(gestures.slice(-2),[workflowRef.prefix+';WizrdMCF;btnClose','msgbox;tlb;yes']);
   assert.ok(gestures.every(tid=>!/btnNext|btnDone|btnExecute|save/i.test(tid)));
 });
+
+for (const [label,options] of [
+  ['a nonempty search field', {searchText:' Подмодель '}],
+  ['an active text filter', {treeFilters:[{getProperty:()=>'text',getValue:()=>'Подмодель'}]}],
+  ['an active description filter', {treeFilters:[{_property:'description',_value:'Подмодель'}]}],
+  ['an unknown active filter', {treeFilters:[{getProperty:()=>'unexpected',getValue:()=>''}]}],
+]) {
+  test('SCN-41 closes the wizard without applying changes with '+label, async () => {
+    const {gestures,getSurface,runtime,run,targetPath}=fixture({
+      kind:'reference',nativeWizardTree:true,treeFilters:emptyTreeFilters,...options,
+    });
+    const result=await run({operation_id:'filtered',kind:'reference',target_path:targetPath});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.error.code,'SUBMODEL_ACCESS_PREFLIGHT');
+    assert.match(result.error.message,/pick_tree_filtered/);
+    assert.equal(getSurface(),'graph');
+    assert.equal(runtime.hasUnsettledWork(),false);
+    assert.deepEqual(gestures,['context menu','mn;mniSetupNode',workflowRef.prefix+';WizrdMCF;btnClose','msgbox;tlb;yes']);
+  });
+}
 
 test('SCN-41 dismisses a wizard that mounts after the setup click fails', async t => {
   const ui=fixture({kind:'reference',wizardOpenDelay:800,interruptOpening:true});
