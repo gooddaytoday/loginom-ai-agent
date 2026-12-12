@@ -109,7 +109,8 @@ async function editScenario(page,task,inspectStudio,verifyOnly) {
     }
     await wait(async()=>{
       const snapshot=await inspect('state');
-      return snapshot?.new_links.some(edge=>edge.source_port_guid===source && edge.target_port_guid===target);
+      return snapshot?.new_links.some(edge=>edge.source_node_id===source.nodeId && edge.source_port_guid===source.portId
+        && edge.target_node_id===target.nodeId && edge.target_port_guid===target.portId);
     });
   };
   try {
@@ -166,7 +167,8 @@ async function editScenario(page,task,inspectStudio,verifyOnly) {
       const added=await wait(()=>inspect('added'));
       if (plan.direct) {
         phase='connect_upstream';
-        await link(plan.direct.source_port_guid,added.input);
+        await link({nodeId:plan.direct.source_node_id,portId:plan.direct.source_port_guid},
+          {nodeId:added.nodeId,portId:added.input});
         phase='remove_direct';
         const point=await inspect('reveal_direct');
         await page.mouse.click(point.x,point.y);
@@ -174,7 +176,8 @@ async function editScenario(page,task,inspectStudio,verifyOnly) {
         await wait(()=>inspect('confirm_remove'));
         await wait(async()=> (await inspect('state'))?.direct_link_present===false);
         phase='connect_downstream';
-        await link(added.output,plan.direct.target_port_guid);
+        await link({nodeId:added.nodeId,portId:added.output},
+          {nodeId:plan.direct.target_node_id,portId:plan.direct.target_port_guid});
       }
       phase='verify_topology';
       state=await wait(async()=>{
@@ -347,6 +350,8 @@ async function inspectStudio({task,command,parameters}) {
     require(typeof id==='string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(id),'SCENARIO_GRAPH_IDENTITY_UNAVAILABLE');
     return id;
   };
+  // Node IDs may contain the separator.
+  const portKey=(nodeId,portId)=>`${encodeURIComponent(nodeId)}:${portId}`;
   const priorIds=new Set(original?.nodeFacts.map(node=>node.id));
   const priorLinks=new Map(original?.linkFacts.map(edge=>[edge.link_guid,edge]));
   const grid=Number.isFinite(graph.gridSize) && graph.gridSize>0 ? graph.gridSize : 8;
@@ -376,9 +381,9 @@ async function inspectStudio({task,command,parameters}) {
     for (const port of node.FPorts.flatMap(group=>group.FCollection)) {
       require(port.parent===node,'SCENARIO_PORT_IDENTITY_UNAVAILABLE');
       if (port.FCell==null || (port.FSubType===10 && !port.FGuid)) continue;
-      const portId=guid(port);
-      require(!nativePorts.has(portId) && port.FCell.parent===node.FCell,'SCENARIO_PORT_IDENTITY_UNAVAILABLE');
-      nativePorts.set(portId,port);
+      const key=portKey(id,guid(port));
+      require(!nativePorts.has(key) && port.FCell.parent===node.FCell,'SCENARIO_PORT_IDENTITY_UNAVAILABLE');
+      nativePorts.set(key,port);
     }
     return {id,x:g.x,y:g.y,width:g.width,height:g.height,icon:node.FIconCls};
   }).sort((a,b)=>a.id.localeCompare(b.id));
@@ -387,12 +392,15 @@ async function inspectStudio({task,command,parameters}) {
     priorLinks.has(guid(link)) || link.FTargetPort?.parent!==pendingDrop) : links;
   const linkFacts=observableLinks.map(link=>{
     const from=link.FSourcePort, to=link.FTargetPort, cell=link.FCell, id=guid(link);
-    require(!nativeLinks.has(id) && nativePorts.get(guid(from))===from && nativePorts.get(guid(to))===to
+    const sourcePortId=guid(from), targetPortId=guid(to);
+    const sourceNodeId=guid(from.parent), targetNodeId=guid(to.parent);
+    require(!nativeLinks.has(id) && nativePorts.get(portKey(sourceNodeId,sourcePortId))===from
+      && nativePorts.get(portKey(targetNodeId,targetPortId))===to
       && cell?.source===from.FCell && cell?.target===to.FCell
       && from.FCell.edges?.includes(cell) && to.FCell.edges?.includes(cell),'SCENARIO_LINK_IDENTITY_UNAVAILABLE');
     nativeLinks.set(id,link);
-    return {link_guid:id,source_node_id:guid(from.parent),source_port_guid:guid(from),
-      target_node_id:guid(to.parent),target_port_guid:guid(to)};
+    return {link_guid:id,source_node_id:sourceNodeId,source_port_guid:sourcePortId,
+      target_node_id:targetNodeId,target_port_guid:targetPortId};
   }).sort((a,b)=>a.link_guid.localeCompare(b.link_guid));
   const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
   const table=(port,direction)=>port?.FType===direction && port.FSubType===1 && port.parent.FLocked!==true;
@@ -433,9 +441,9 @@ async function inspectStudio({task,command,parameters}) {
       && (p.input_port===undefined || edge.target_port_guid===tablePort(nativeNodes.get(p.target_node_id),0,p.input_port)?.FGuid)) : [];
     const direct=p.mode==='insert'?(p.link_guid?linkFacts.find(edge=>edge.link_guid===p.link_guid)
       :candidates.length===1?candidates[0]:null):null;
-    if (p.mode==='insert') require(direct && table(nativePorts.get(direct.source_port_guid),1)
-      && table(nativePorts.get(direct.target_port_guid),0)
-      && linkFacts.filter(edge=>edge.target_port_guid===direct.target_port_guid).length===1
+    if (p.mode==='insert') require(direct && table(nativePorts.get(portKey(direct.source_node_id,direct.source_port_guid)),1)
+      && table(nativePorts.get(portKey(direct.target_node_id,direct.target_port_guid)),0)
+      && linkFacts.filter(edge=>edge.target_node_id===direct.target_node_id && edge.target_port_guid===direct.target_port_guid).length===1
       && linkFacts.filter(edge=>edge.source_node_id===direct.source_node_id && edge.target_node_id===direct.target_node_id).length===1
       && direct.source_node_id!==direct.target_node_id,'SCENARIO_DIRECT_TABLE_LINK_REQUIRED');
     if (p.autolink) {
@@ -466,14 +474,18 @@ async function inspectStudio({task,command,parameters}) {
   const added=newNodes.length===1 && newNodes[0].icon===task.icon && atPosition(newNodes[0])
       ? nativeNodes.get(newNodes[0].id) : null;
   const newInput=tablePort(added,0)?.FGuid, newOutput=tablePort(added,1)?.FGuid;
-  const hasEdge=(from,to)=>newLinks.some(edge=>edge.source_port_guid===from && edge.target_port_guid===to);
+  const hasEdge=(fromNode,fromPort,toNode,toPort)=>newLinks.some(edge=>
+    edge.source_node_id===fromNode && edge.source_port_guid===fromPort
+    && edge.target_node_id===toNode && edge.target_port_guid===toPort);
   if (command==='state') {
     const verified=!!added && unchangedNodes && (direct
       ? !directPresent && missing.length===1 && missing[0].link_guid===direct.link_guid && newLinks.length===2
-        && hasEdge(direct.source_port_guid,newInput) && hasEdge(newOutput,direct.target_port_guid)
+        && hasEdge(direct.source_node_id,direct.source_port_guid,added.FGuid,newInput)
+        && hasEdge(added.FGuid,newOutput,direct.target_node_id,direct.target_port_guid)
       : !missing.length && (p.autolink?newLinks.length===1 && newLinks[0].source_node_id===p.source_node_id
-        && nativePorts.get(newLinks[0].source_port_guid).FType===1 && newLinks[0].target_node_id===added.FGuid
-        && nativePorts.get(newLinks[0].target_port_guid).FType===0:newLinks.length===0));
+        && nativePorts.get(portKey(newLinks[0].source_node_id,newLinks[0].source_port_guid)).FType===1
+        && newLinks[0].target_node_id===added.FGuid
+        && nativePorts.get(portKey(newLinks[0].target_node_id,newLinks[0].target_port_guid)).FType===0:newLinks.length===0));
     return {requested_state_verified:verified,node_ids:newNodes.map(node=>node.id),new_links:newLinks,
       missing_link_guids:missing.map(edge=>edge.link_guid),direct_link_present:directPresent};
   }
@@ -489,7 +501,7 @@ async function inspectStudio({task,command,parameters}) {
         timer=setTimeout(()=>reject(Error('SCENARIO_NEW_NODE_NAME_UNAVAILABLE')),timeout);
       })]);
     } finally { clearTimeout(timer); }
-    return {input:newInput,output:newOutput};
+    return {nodeId:added.FGuid,input:newInput,output:newOutput};
   }
 
   // Scroll and zoom the already bound canvas only. The original transform is
@@ -548,7 +560,8 @@ async function inspectStudio({task,command,parameters}) {
     return plan;
   }
 
-  const upstreamReady=direct && added && unchangedNodes && newLinks.length===1 && hasEdge(direct.source_port_guid,newInput);
+  const upstreamReady=direct && added && unchangedNodes && newLinks.length===1
+    && hasEdge(direct.source_node_id,direct.source_port_guid,added.FGuid,newInput);
   const directCell=direct && nativeLinks.get(direct.link_guid)?.FCell;
   if (command==='reveal_direct' || command==='remove') {
     require(idle() && upstreamReady && !missing.length && directCell?.edge===true,'SCENARIO_DIRECT_LINK_CHANGED');
@@ -587,12 +600,16 @@ async function inspectStudio({task,command,parameters}) {
   }
 
   const drag=original.link;
-  const from=nativePorts.get(parameters?.source??drag?.from.FGuid);
-  const to=nativePorts.get(parameters?.target??drag?.to.FGuid);
-  const upstream=from?.FGuid===direct?.source_port_guid && to?.FGuid===newInput
+  const from=nativePorts.get(parameters?.source ? portKey(parameters.source.nodeId,parameters.source.portId)
+    : portKey(drag?.from.parent?.FGuid,drag?.from.FGuid));
+  const to=nativePorts.get(parameters?.target ? portKey(parameters.target.nodeId,parameters.target.portId)
+    : portKey(drag?.to.parent?.FGuid,drag?.to.FGuid));
+  const upstream=from?.parent?.FGuid===direct?.source_node_id && from?.FGuid===direct?.source_port_guid
+    && to?.parent?.FGuid===added?.FGuid && to?.FGuid===newInput
     && !missing.length && !newLinks.length;
   const downstream=upstreamReady && !directPresent && missing.length===1 && missing[0].link_guid===direct.link_guid
-    && from?.FGuid===newOutput && to?.FGuid===direct.target_port_guid;
+    && from?.parent?.FGuid===added.FGuid && from?.FGuid===newOutput
+    && to?.parent?.FGuid===direct.target_node_id && to?.FGuid===direct.target_port_guid;
   require(added && unchangedNodes && (upstream||downstream) && table(from,1) && table(to,0)
     && !to.FCell.edges?.length,'SCENARIO_REWIRE_ENDPOINTS_CHANGED');
   const portPoint=port=>point(shape(port.FCell));

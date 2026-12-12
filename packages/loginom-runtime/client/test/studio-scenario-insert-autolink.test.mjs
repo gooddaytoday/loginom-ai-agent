@@ -29,11 +29,13 @@ const base={operation_id:'edit',document_id:'document',workflow_id:'workflow',
   node_type:'transform.calculator',position:{x:256,y:96}};
 const insert={...base,mode:'insert',link_guid:'direct'};
 const paletteTid='MF;TF;ModelForm;colVendors_Компоненты>Трансформация>Калькулятор;TreeText';
+const tableOutputGuid='4ba0e2c2-69ad-3a32-bbdc-75714efe7a51';
+const tableInputGuid='table-input-template';
 
 function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, failDownstream=false, lostReply=false,
   autolinkSubtypes=[1], nearbySourceX, promptReadFailures=0, dragProxy, dragOverlay, gridSize, snapOffset=0,
   paletteOffscreen=false, delayedDrop=false, droppedIcon='calcdata', hiddenControlPort=false,
-  invalidPortCell=false, linkedPortWithoutCell=false, beforeDrop}={}) {
+  invalidPortCell=false, linkedPortWithoutCell=false, sharedTablePortGuids=false, beforeDrop}={}) {
   let now=Date.now();
   const clock={now:()=>now};
   const gestures=[];
@@ -87,7 +89,8 @@ function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, fail
   const addPort=(node,direction,subtype=1)=>{
     const g=node.FCell.geometry;
     const cell={id:node.FGuid+'-'+direction+(subtype===1?'':'-'+subtype),parent:node.FCell,edges:[]};
-    const port={FGuid:cell.id,FCell:cell,FType:direction,FSubType:subtype,parent:node,
+    const portGuid=sharedTablePortGuids && subtype===1 ? (direction?tableOutputGuid:tableInputGuid) : cell.id;
+    const port={FGuid:portGuid,FCell:cell,FType:direction,FSubType:subtype,parent:node,
       GetCoordsForAutoLink:()=>({left:g.x+view.translate.x+(direction?57:-16)+7.5*view.scale,top:g.y+view.translate.y+18})};
     // Model hover redraws the ports without retaining a data-tid.
     const svg=element(null,()=>{
@@ -339,16 +342,40 @@ test('SCN-04 splices only the original link with hidden control ports on all nod
   assert.equal(f.runtime.hasUnsettledWork(),false);
 });
 
-for (const autolink of [true,false]) test('SCN-27 with hidden control ports verifies '+(autolink?'one native autolink':'zero links with Alt'),async ()=>{
-  const f=studio({direct:false,hiddenControlPort:true});
+test('SCN-04 inserts between the exact nodes when table port GUIDs repeat',async ()=>{
+  const f=studio({links:2,sharedTablePortGuids:true});
+  const result=await f.runtime.runStudioOp(op,insert);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.requested_state_verified,true);
+  assert.equal(result.output.package_saved,false);
+  assert.equal(result.output.direct_link_present,false);
+  assert.deepEqual(result.output.missing_link_guids,['direct']);
+  assert.deepEqual(result.output.new_links.map(edge=>[
+    edge.source_node_id,edge.source_port_guid,edge.target_node_id,edge.target_port_guid,
+  ]),[
+    ['sorting',tableOutputGuid,'new',tableInputGuid],
+    ['new',tableOutputGuid,'filter',tableInputGuid],
+  ]);
+  assert.deepEqual(f.links(),[['filler','filler'],['sorting','new'],['new','filter']]);
+  assert.deepEqual(f.gestures,['Alt down','drop with Alt','Alt up','link sorting to new','select direct','remove','confirm','link new to filter']);
+});
+
+for (const autolink of [true,false]) test('SCN-27 with shared table GUIDs and hidden control ports verifies '+(autolink?'one native autolink':'zero links with Alt'),async ()=>{
+  const f=studio({direct:false,hiddenControlPort:true,sharedTablePortGuids:true});
   const result=await f.runtime.runStudioOp(op,{...base,mode:'add',autolink,...(autolink?{source_node_id:'sorting'}:{})});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.requested_state_verified,true);
   assert.equal(result.output.package_saved,false);
+  assert.deepEqual(result.output.new_links,autolink?[{
+    link_guid:'auto-1',source_node_id:'sorting',source_port_guid:tableOutputGuid,
+    target_node_id:'new',target_port_guid:tableInputGuid,
+  }]:[]);
   assert.deepEqual(f.links(),autolink?[['sorting','new']]:[]);
   assert.deepEqual(f.gestures,autolink?['drop with autolinking']:['Alt down','drop with Alt','Alt up']);
 });
 
 for (const [label,options,code] of [
+  ['a repeated table port GUID on the same node',{sharedTablePortGuids:true,autolinkSubtypes:[1,1]},'SCENARIO_PORT_IDENTITY_UNAVAILABLE'],
   ['a port cell owned by another node',{invalidPortCell:true},'SCENARIO_PORT_IDENTITY_UNAVAILABLE'],
   ['a link whose endpoint has no cell',{linkedPortWithoutCell:true},'SCENARIO_LINK_IDENTITY_UNAVAILABLE'],
 ]) test('SCN-04 refuses '+label,async ()=>{
@@ -356,6 +383,7 @@ for (const [label,options,code] of [
   const result=await f.runtime.runStudioOp(op,insert);
   assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
   assert.equal(result.error.code,code);
+  assert.equal(result.output.package_saved,false);
   assert.deepEqual(f.gestures,[]);
   assert.deepEqual(f.links(),[['sorting','filter']]);
 });
@@ -475,11 +503,12 @@ test('SCN-27 scrolls a clipped palette row into view and waits for it to settle 
 for (const [offset,status] of [
   [56,'NOT_APPLIED'],[64,'NOT_APPLIED'],[72,'NOT_APPLIED'],
   [80,'SUCCEEDED'],[96,'SUCCEEDED'],[160,'SUCCEEDED'],
-]) test(`SCN-27 returns ${status} at source offset +${offset}`,async ()=>{
-  const f=studio({direct:false});
+]) test(`SCN-27 with shared table GUIDs returns ${status} at source offset +${offset}`,async ()=>{
+  const f=studio({direct:false,sharedTablePortGuids:true});
   const result=await f.runtime.runStudioOp(op,{...base,mode:'add',autolink:true,source_node_id:'sorting',
     position:{x:96+offset,y:96}});
   assert.equal(result.status,status,JSON.stringify(result));
+  assert.equal(result.output.package_saved,false);
   if (status==='NOT_APPLIED') {
     assert.equal(result.phase,'preflight');
     assert.equal(result.effect_possible,false);
@@ -487,7 +516,6 @@ for (const [offset,status] of [
     assert.deepEqual(f.gestures,[]);
     assert.deepEqual(f.links(),[]);
   } else {
-    assert.equal(result.output.package_saved,false);
     assert.deepEqual(f.gestures,['drop with autolinking']);
     assert.deepEqual(f.links(),[['sorting','new']]);
   }
@@ -655,12 +683,12 @@ test('inspection of a lost successful reply independently verifies the same topo
   assert.equal(f.runtime.hasUnsettledWork(),false);
 });
 
-test('the CLI bridge can discard and close an owned draft after recovery, with zero saves',{timeout:10_000},async t=>{
+test('the CLI bridge can discard and close an owned draft with shared table GUIDs after recovery, with zero saves',{timeout:10_000},async t=>{
   const directory=await mkdtemp(join(tmpdir(),'insert-autolink-'));
   t.after(()=>rm(directory,{recursive:true,force:true}));
   const resources=await createBundledSkillFixture(t);
   const release=JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
-  const f=studio({restoreFailures:1});
+  const f=studio({restoreFailures:1,sharedTablePortGuids:true});
   const browser=new Server({name:'studio-fixture',version:'1'},{capabilities:{tools:{}}});
   browser.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[{name:'browser_run_code_unsafe',inputSchema:{type:'object'}}]}));
   let saved=0, cleanupCalls=0;
