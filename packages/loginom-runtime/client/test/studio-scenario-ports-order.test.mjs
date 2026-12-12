@@ -228,7 +228,19 @@ async function fixture(t, options={}) {
       el('menu').hidden=true; field.value=selectedPort.FDisplayName;
       showDialog('Редактирование метки порта','Метка:',true);
     };
-    el('ok').onclick=()=>{record('label');selectedPort.FDisplayName=field.value;dialog.close();};
+    el('ok').onclick=()=>{
+      record('label');
+      selectedPort.FDisplayName=field.value;
+      if (options.labelRedraw && selectedPort.FType===1) {
+        matched.get(selectedPort.FCell).removeAttribute('data-tid');
+        if (options.labelRedraw==='both') {
+          const text=matched.get(selectedPort.Label.FCell);
+          text.removeAttribute('data-tid');
+          if (options.lingeringCount) text.setAttribute('visibility','visible');
+        }
+      }
+      dialog.close();
+    };
     el('counts').onclick=()=>{
       record('counts');counts=Items.btnSocketItemCountToggle.pressed=!counts;
       for(const {text,labelCell} of labels) {
@@ -328,7 +340,7 @@ async function fixture(t, options={}) {
 }
 
 test('SCN-30 edits each direction, verifies the native label, and enables and disables rendered counts', {skip}, async t=>{
-  const f=await fixture(t,{noNativeLabel:true,counterText:'0'});
+  const f=await fixture(t,{noNativeLabel:true,labelRedraw:'port',counterText:'0'});
   for (const port of ['Input_Data-0','Output_Data-0']) {
     const result=await f.run(port,'set_port_label',label({port}));
     assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
@@ -349,6 +361,27 @@ test('SCN-30 edits each direction, verifies the native label, and enables and di
   assert.equal((await f.state()).events.includes('Save'),false);
 });
 
+for (const labelRedraw of ['port','both']) {
+  test('SCN-30 verifies counts after editing a port label removes the TID from '+labelRedraw, {skip}, async t=>{
+    const f=await fixture(t,{labelRedraw,counterText:'3'});
+    const renamed=await f.run('rename','set_port_label',label());
+    assert.equal(renamed.status,'SUCCEEDED',JSON.stringify(renamed));
+    for (const enabled of [true,false]) {
+      const result=await f.run('counts-'+enabled,'set_output_counts',{enabled});
+      assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+      assert.deepEqual(result.output.counters,enabled?['a','b','c'].map(node_id=>({
+        node_id,tid:prefix+';Graph;'+node_id+';Output_Data-0;PortLabel;Label',count:3,
+      })):[]);
+      assert.equal(result.output.package_saved,false);
+      assert.equal((await f.state()).counts,enabled?3:0);
+    }
+    const renamedAgain=await f.run('rename-again','set_port_label',label({label:'Новые продажи'}));
+    assert.equal(renamedAgain.status,'SUCCEEDED',JSON.stringify(renamedAgain));
+    assert.equal((await f.state()).labels[1],'Новые продажи');
+    assert.equal((await f.state()).events.includes('Save'),false);
+  });
+}
+
 test('SCN-30 refuses to enable counts without an active output', {skip}, async t=>{
   const f=await fixture(t,{inactive:true});
   const result=await f.run('no-active-output','set_output_counts',{enabled:true});
@@ -357,12 +390,23 @@ test('SCN-30 refuses to enable counts without an active output', {skip}, async t
   assert.deepEqual((await f.state()).events,[]);
 });
 
-test('SCN-30 does not attest a pressed toggle with only nonnumeric port text', {skip}, async t=>{
-  const f=await fixture(t,{initialCounts:true,counterText:'Продажи'});
+test('SCN-30 does not attest disabled counts while native count text without a TID is visible', {skip}, async t=>{
+  const f=await fixture(t,{labelRedraw:'both',lingeringCount:true});
+  assert.equal((await f.run('rename','set_port_label',label())).status,'SUCCEEDED');
+  assert.equal((await f.state()).counts,1);
+  const result=await f.run('lingering-count','set_output_counts',{enabled:false});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.effect_possible,false);
+  assert.deepEqual((await f.state()).events,['await node','label']);
+});
+
+test('SCN-30 does not attest a pressed toggle with nonnumeric native port text after a redraw', {skip}, async t=>{
+  const f=await fixture(t,{initialCounts:true,labelRedraw:'both',counterText:'Продажи'});
+  assert.equal((await f.run('rename','set_port_label',label())).status,'SUCCEEDED');
   const result=await f.run('missing-count','set_output_counts',{enabled:true});
   assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
   assert.equal(result.effect_possible,false);
-  assert.deepEqual((await f.state()).events,[]);
+  assert.deepEqual((await f.state()).events,['await node','label']);
 });
 
 test('SCN-31 binds redrawn ports through native cells, restores the view and hides the unlinked ports', {skip}, async t=>{

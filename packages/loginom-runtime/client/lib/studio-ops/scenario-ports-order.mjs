@@ -290,6 +290,14 @@ async function portsOrderSurface({task,phase,point}) {
   };
   const ports=node=>node.FPorts?.flatMap(group=>group.FCollection)??[];
   const drawing=cell=>view.getState(cell)?.shape?.node;
+  const portTid=port=>{
+    const shape=drawing(port.FCell);
+    const tid=shape && root.contains(shape) && shape.getAttribute('data-tid');
+    if (tid) return tid;
+    const bound=receipt.nodeTargetPortIdentities?.get(port);
+    return bound?.graph===graph && bound.node===port.parent && bound.cell===port.FCell
+      && bound.guid===port.FGuid && bound.data===port.data?bound.tid:null;
+  };
   const cellIs=(port,owner,type)=>port?.parent===owner && port.FCell?.parent===owner.FCell && port.FType===type;
   const orderPort=(owner,type)=>{
     const port=type===1?owner.GetOrderOutputPort?.():owner.GetOrderInputPort?.();
@@ -315,19 +323,30 @@ async function portsOrderSurface({task,phase,point}) {
   };
   const activeCountPorts=()=>nodes.flatMap(ports).filter(port=>port.FType===1
     && [1,3].includes(port.FSubType) && port.FStatus===1 && port.FCell?.visible===true);
+  const visibleCountText=port=>{
+    const cell=port.Label?.FCell;
+    const text=cell && view.getState(cell)?.text?.node;
+    return visible(text) && root.contains(text)?text:null;
+  };
   const toggleProof=()=>{
     if (toolbar(toggleName).pressed!==p.enabled) return null;
     if (!countsMode) return diagram.IsShowingOrderPorts?.()===p.enabled?{}:null;
     if ((bg.UserStorage.getItem('ShowItemCount')==='true')!==p.enabled) return null;
-    const labels=[...root.querySelectorAll('[data-tid$=";PortLabel;Label"]')].filter(visible);
-    if (!p.enabled) return labels.length===0?{counters:[]}:null;
+    const suffix=';PortLabel;Label';
+    const labels=[...root.querySelectorAll('[data-tid$="'+suffix+'"]')].filter(visible);
+    const active=activeCountPorts();
+    if (!p.enabled) return !labels.length && !active.some(visibleCountText)?{counters:[]}:null;
     const counters=[];
-    for (const port of activeCountPorts()) {
-      const owner=drawing(port.FCell);
-      const portTid=owner?.getAttribute('data-tid');
-      if (!portTid || !root.contains(owner)) return null;
-      const tid=portTid+';PortLabel;Label';
-      const matches=labels.filter(label=>label.getAttribute('data-tid')===tid);
+    for (const port of active) {
+      const native=port.Label?.FCell?.visible===true?visibleCountText(port):null;
+      let tid=native?.getAttribute('data-tid');
+      if (tid==null) {
+        const bound=portTid(port);
+        if (!bound) return null;
+        tid=bound+suffix;
+      }
+      if (!tid.endsWith(suffix)) return null;
+      const matches=native?[native]:labels.filter(label=>label.getAttribute('data-tid')===tid);
       const text=matches[0]?.textContent.trim();
       if (matches.length!==1 || !/^(?:[0-9]+|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+)$/.test(text)) return null;
       const count=Number(text.replace(/\s/g,''));
@@ -354,17 +373,16 @@ async function portsOrderSurface({task,phase,point}) {
       if (nodes!==diagram.FNodes?.FCollection || !nodes.includes(owner) || !idle()
         || main.Items.Workspace.getActiveTab()!==tab) fail('The native port owner changed');
       const ownerTid=drawing(owner.FCell)?.getAttribute('data-tid');
-      const candidates=ports(owner).filter(port=>{
-        const tid=drawing(port.FCell)?.getAttribute('data-tid');
-        const cached=receipt.nodeTargetPortIdentities?.get(port);
-        const bound=cached?.graph===graph && cached.node===owner && cached.cell===port.FCell
-          && cached.guid===port.FGuid && cached.data===port.data?cached.tid:null;
-        return cellIs(port,owner,type) && port.FSubType!==10 && port.FGuid && port.data
-          && (tid??bound)===ownerTid+';'+p.port;
-      });
+      const tid=ownerTid+';'+p.port;
+      const candidates=ports(owner).filter(port=>cellIs(port,owner,type) && port.FSubType!==10 && port.FGuid && port.data
+        && portTid(port)===tid);
       if (!ownerTid?.includes(';Graph;') || candidates.length!==1 || typeof candidates[0].FDisplayName!=='string')
         fail('The observed port does not uniquely belong to the requested node');
       state.from=candidates[0];
+      const port=state.from;
+      // Studio can redraw the port and its count without TIDs after the label edit.
+      (receipt.nodeTargetPortIdentities??=new WeakMap()).set(port,{graph,node:owner,cell:port.FCell,
+        guid:port.FGuid,data:port.data,nodeTid:ownerTid,type,subtype:port.FSubType,tid});
       state.label=state.from.FDisplayName;
       state.noop=state.label===p.label;
     } else {
