@@ -20,7 +20,8 @@ const portGuid='11111111-1111-1111-1111-111111111111';
 const viewGuid='22222222-2222-2222-2222-222222222222';
 
 function fixture({kind='chart',existing=false,active=true,socketActive=true,outputPort=baseRequest.output_port,
-  values=[20,22,28],noSVG=false,wrongMeasure=false,lostReturn=false,lostReply=false,applyFails=false}={}) {
+  values=[20,22,28],noSVG=false,wrongMeasure=false,lostReturn=false,lostReply=false,applyFails=false,
+  afterApply='immediate',deferredChartCompletion=false,replaceSettings=false,foreignOnReturn=false}={}) {
   const events=[];
   const prefix='MF;TF-1', viewTid=prefix+';ViewsForm', origin='https://studio.example';
   const nodeTid=prefix+';Graph;Source';
@@ -93,6 +94,7 @@ function fixture({kind='chart',existing=false,active=true,socketActive=true,outp
   const body=element(viewTid+';'+View.name,root,()=>views.FActiveViewGuid===viewGuid);
   base.FView=dom(body);
   const selected=[];
+  let modalShown=false, foreignShown=false, render, waited=0;
   const views=Object.assign(new ViewsForm(),{FView:dom(root),FModelNode:node.data,
     FCardsContextMenu:{},FViewDescList:{},FPortList:{[portGuid]:{Type:0,Panel:portPanel}},
     Items:{pnlVendors:{...dom(vendorEl),getSelectionModel:()=>({getSelection:()=>selected})}}});
@@ -106,6 +108,10 @@ function fixture({kind='chart',existing=false,active=true,socketActive=true,outp
     events.push('Сценарий');
     delete views.FActiveViewGuid;
     tab.Controller.FController=scenario;tab.Controller.Node.data.node=workflow;
+    if (foreignOnReturn) {
+      foreignShown=true;
+      render=()=>{foreignShown=false;};
+    }
     if (lost) {lost=false;throw Error('Breadcrumb click reply lost');}
   });
   click(vendorEl,()=>{events.push(caption);selected[0]={data:{text:caption,vendor:{}}};});
@@ -113,12 +119,28 @@ function fixture({kind='chart',existing=false,active=true,socketActive=true,outp
   click(card,()=>{events.push('Open card');views.FActiveViewGuid=viewGuid;},'dblclick');
 
   const store={getRange:()=>fields,isLoading:()=>false};
-  let modalShown=false, render;
   const modal=element(null,null,()=>modalShown);
   modal.classes.add('x-window');
+  element(null,null,()=>foreignShown).classes.add('x-window');
   const apply=element('btnApply',modal), cancel=element('btnCancel',modal);
   const dialog={View:dom(modal),Items:{btnApply:dom(apply),btnCancel:dom(cancel)}};
   click(cancel,()=>{events.push('Cancel settings');modalShown=false;});
+  function finishApply(renderResult,resolve=()=>{}) {
+    const closeSettings=()=>{modalShown=false;if (!deferredChartCompletion) resolve();};
+    if (afterApply==='immediate') closeSettings();
+    render=()=>{
+      if (afterApply!=='stuck' && afterApply!=='immediate') closeSettings();
+      renderResult();
+      if (afterApply==='foreign') {
+        foreignShown=true;
+        render=()=>{foreignShown=false;};
+      }
+      if (afterApply==='replace-view') {
+        render=()=>{views.FViewDescList[viewGuid].BaseView=Object.assign(new View(),base);};
+      }
+      if (deferredChartCompletion) render=resolve;
+    };
+  }
   if (kind==='chart') {
     const plot=element('plot',body), svgTrace=element(null,plot,()=>!noSVG);
     svgTrace.classes.add('tracefixture');
@@ -150,9 +172,8 @@ function fixture({kind='chart',existing=false,active=true,socketActive=true,outp
     click(apply,()=>{
       events.push('Apply series');
       if (applyFails) throw Error('Apply did not confirm');
-      render=renderChart;
-      modalShown=false;
-      resolveChart();
+      if (afterApply==='released-form') delete base.FSerieCreator;
+      finishApply(renderChart,resolveChart);
     });
   } else {
     const zone=dom(element(viewTid+';CubeView;cntRowDropZone',body));
@@ -196,8 +217,7 @@ function fixture({kind='chart',existing=false,active=true,socketActive=true,outp
     click(apply,()=>{
       assert.ok(cases.childNodes[0].childNodes[0].childNodes[0].data.checked);
       events.push('Apply facts');
-      modalShown=false;
-      render=()=>{
+      finishApply(()=>{
         const measure={CaseName:'native-fact',DisplayFunctionType:wrongMeasure?1:0,Type:0};
         subFunctions.push(measure);
         const labels=cache.RowsDimensions[0].SourceName==='cat'?['A','B','Итого']:['1','2','3','Итого'];
@@ -210,8 +230,15 @@ function fixture({kind='chart',existing=false,active=true,socketActive=true,outp
           el.textContent=String(value);
           return [el];
         });
-      };
+      });
     });
+    if (replaceSettings) {
+      const clickApply=apply.click;
+      apply.click=async options=>{
+        await clickApply(options);
+        if (options?.trial) base.FCasesTunePanel={...dialog};
+      };
+    }
   }
   const connection={Connected:true,Session:{},UserName:'worker'};
   const main={FMapTree:{FServerConnection:connection},Items:{Workspace:{getActiveTab:()=>tab}}};
@@ -240,7 +267,13 @@ function fixture({kind='chart',existing=false,active=true,socketActive=true,outp
     evaluate:async(fn,arg)=>runInNewContext('('+fn.toString()+')',browser)(arg),
     evaluateHandle:async(fn,arg)=>handle(await runInNewContext('('+fn.toString()+')',browser)(arg)),
     mouse:{click:async()=>launch.click()},
-    waitForTimeout:async ms=>{clock+=ms;if (render) {render();render=null;}},
+    waitForTimeout:async ms=>{
+      clock+=ms;
+      waited+=ms;
+      const next=render;
+      render=null;
+      next?.();
+    },
   };
   const runtime=createActionRuntime({now:Date.now,pinned:{actions:new Map(),selectors:new Map()},
     studioWorkspace:{metadata,loginomUrl:origin+'/app/'},
@@ -260,11 +293,12 @@ function fixture({kind='chart',existing=false,active=true,socketActive=true,outp
     {...baseRequest,column:undefined,kind,output_port:outputPort,dimension:'RowID',fact:'Value'};
   if (kind==='cube') delete request.column;
   return {runtime,events,request,run:(override={})=>runtime.runStudioOp(findStudioOp('dock_visualizer_chart_cube'),{...request,...override}),
-    get atScenario(){return tab.Controller.FController===scenario;},get modalShown(){return modalShown;}};
+    get atScenario(){return tab.Controller.FController===scenario;},get modalShown(){return modalShown;},
+    get foreignShown(){return foreignShown;},get waited(){return waited;}};
 }
 
 test('VIEW-07 creates a Chart with the rendered row-index SVG series and returns to the scenario',async()=>{
-  const f=fixture();
+  const f=fixture({afterApply:'delayed'});
   const result=await f.run();
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.deepEqual(result.output.chart,{column:'Value',point_count:3,points:[{x:0,y:20},{x:1,y:22},{x:2,y:28}]});
@@ -287,11 +321,26 @@ test('VIEW-07 reuses an existing matching series without a mutation',async()=>{
   assert.deepEqual(f.events.slice(7),['ViewsForm','Open card','Сценарий']);
 });
 
+test('VIEW-07 verifies the chart when the native handler settles after the form closes',{timeout:1000},async()=>{
+  const f=fixture({afterApply:'delayed',deferredChartCompletion:true});
+  const result=await f.run();
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.chart.points,[{x:0,y:20},{x:1,y:22},{x:2,y:28}]);
+  assert.equal(f.atScenario,true);
+});
+
+test('VIEW-07 waits for the submitted form to disappear after native teardown starts',async()=>{
+  const f=fixture({afterApply:'released-form'});
+  const result=await f.run();
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(f.atScenario,true);
+});
+
 for (const [dimension,fact,groups] of [
   ['RowID','Value',[{label:'1',value:'20'},{label:'2',value:'22'},{label:'3',value:'28'}]],
   ['cat','val',[{label:'A',value:'42'},{label:'B',value:'28'}]],
 ]) test('VIEW-08 reads Cube groups for '+dimension+' and confirms the Sum total',async()=>{
-  const f=fixture({kind:'cube'});
+  const f=fixture({kind:'cube',afterApply:'delayed'});
   const result=await f.run({dimension,fact});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.deepEqual(result.output.cube,{dimension,fact,aggregation:'sum',groups,total:'70'});
@@ -409,5 +458,57 @@ test('an unconfirmed Apply keeps the original edit pending without retrying or s
   assert.equal(f.modalShown,true);
   assert.deepEqual(await f.run(),result);
   await assert.rejects(f.run({operation_id:'repeat-apply'}),/pending Dock operation/);
+  assert.deepEqual(f.events.slice(7),['ViewsForm','Диаграмма','Add card','Open card','Drop Value','Apply series']);
+});
+
+test('VIEW-08 withholds Apply when the native facts form changes after button validation',async()=>{
+  const f=fixture({kind:'cube',replaceSettings:true});
+  const result=await f.run();
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(f.atScenario,false);
+  assert.equal(f.modalShown,true);
+  assert.deepEqual(f.events.slice(7),['ViewsForm','Куб','Add card','Open card','Rows RowID',
+    'btnTuneCase','Add fact Value','Check sum']);
+});
+
+test('withholds success if another native view supplies the second snapshot sample',async()=>{
+  const f=fixture({afterApply:'replace-view'});
+  const result=await f.run();
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(f.atScenario,true);
+  assert.equal(f.runtime.hasUnsettledWork(),true);
+});
+
+test('a foreign dialog during the return leaves the operation pending',async()=>{
+  const f=fixture({foreignOnReturn:true});
+  const result=await f.run();
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(f.atScenario,true);
+  assert.equal(f.foreignShown,true);
+  assert.equal(f.runtime.hasUnsettledWork(),true);
+  assert.equal(f.events.filter(event=>event==='Сценарий').length,1);
+});
+
+test('a foreign dialog replacing the submitted form is left open without retrying',async()=>{
+  const f=fixture({kind:'cube',afterApply:'foreign'});
+  const result=await f.run();
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.deepEqual(result.output,{});
+  assert.equal(f.modalShown,false);
+  assert.equal(f.foreignShown,true);
+  assert.equal(f.atScenario,false);
+  assert.deepEqual(await f.run(),result);
+  assert.deepEqual(f.events.slice(7),['ViewsForm','Куб','Add card','Open card','Rows RowID',
+    'btnTuneCase','Add fact Value','Check sum','Apply facts']);
+});
+
+test('a submitted form still open at the deadline leaves the edit pending',async()=>{
+  const f=fixture({afterApply:'stuck'});
+  const result=await f.run();
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.cleanup_complete,false);
+  assert.equal(f.modalShown,true);
+  assert.equal(f.atScenario,false);
+  assert.ok(f.waited>=54_000 && f.waited<56_000,f.waited);
   assert.deepEqual(f.events.slice(7),['ViewsForm','Диаграмма','Add card','Open card','Drop Value','Apply series']);
 });

@@ -101,6 +101,10 @@ async function configureVisualizer(page,task,createSession) {
     }
     throw Error('control_changed');
   };
+  const apply=async()=>{
+    await gesture('apply',viewGuid,{mutates:true});
+    await wait('apply_closed',viewGuid);
+  };
   const returnToGraph=async()=>{
     returning=true;
     deadline=task.deadline;
@@ -154,7 +158,7 @@ async function configureVisualizer(page,task,createSession) {
     if (task.parameters.kind==='chart' && !plan.configured) {
       effect=true;
       await read('chart_drop',viewGuid);
-      await gesture('apply',viewGuid,{mutates:true});
+      await apply();
     }
     if (task.parameters.kind==='cube') {
       if (!plan.rowConfigured) {
@@ -171,7 +175,7 @@ async function configureVisualizer(page,task,createSession) {
         }
         await wait('sum_state',viewGuid);
         await read('set_sum',viewGuid);
-        await gesture('apply',viewGuid,{mutates:true});
+        await apply();
       }
     }
     const snapshot=await wait('snapshot',viewGuid);
@@ -248,7 +252,7 @@ function visualizerSession(task) {
   let graphBinding, graphNode, nodeData, nodeCell, nodeTid, port, viewsForm, portPanel, openedCard;
   let launchCommitted=false;
   const launchPending=()=>launchCommitted && !viewsForm;
-  let addAttempted=false, modalStarted=false, applying=false, chartOpening, initialGraph;
+  let addAttempted=false, modalStarted=false, appliedForm, chartOpening=false, initialGraph;
   let chartFailure=false, tunePanel, cubeRowStarted=false, caseAdded=false, verifiedSnapshot;
   const proofKey='visualizerConfigurationProof';
 
@@ -295,6 +299,7 @@ function visualizerSession(task) {
   }
 
   const masked=()=>[...document.querySelectorAll('.x-mask-msg,.bg-mask-message')].some(visible);
+  const nativeForm=base=>request.kind==='chart'?base.FSerieCreator:base.FCasesTunePanel;
 
   function cardTid(tid,name) {
     const base=viewTid+';'+name;
@@ -317,6 +322,16 @@ function visualizerSession(task) {
       return point??true;
     };
     const openDialogs=dialogs();
+    if (stage==='apply_closed') {
+      require(appliedForm && s?.kind==='views' && s.model===viewsForm && s.model.FActiveViewGuid===arg
+        && s.model.FViewDescList?.[arg]===openedCard && openedCard.BaseView===appliedForm.base,'card_changed');
+      const {base,modal,root}=appliedForm;
+      require(openDialogs.every(dialog=>dialog===root),'foreign_dialog');
+      if (!visible(root)) return true;
+      const currentForm=nativeForm(base);
+      require(!currentForm || currentForm===modal,'foreign_dialog');
+      return null;
+    }
     if (stage==='start') {
       require(s,'owner_changed');
       initialGraph=s.kind==='graph'?s.model:null;
@@ -337,7 +352,10 @@ function visualizerSession(task) {
       const cmp=element&&globalThis.Ext?.getCmp(element.id);
       return cmp?._node?.data?.node===workflow && cmp.el?.dom===element && matches(element,crumb.tid)?control(element):null;
     }
-    if (stage==='scenario_return') return s?.kind==='graph' && !openDialogs.length && !masked()?true:null;
+    if (stage==='scenario_return') {
+      require(!openDialogs.length,'dialog_open');
+      return s?.kind==='graph' && !masked()?true:null;
+    }
     if (stage==='fields') return await portFields(s);
     if (s?.kind==='graph') require(!openDialogs.length,'dialog_open');
     if (['port','node','visualizers'].includes(stage)) {
@@ -488,17 +506,22 @@ function visualizerSession(task) {
     const modalRoot=modal?.View?.el?.dom;
     const ownsModal=modalStarted && visible(modalRoot) && openDialogs.length===1 && openDialogs[0]===modalRoot;
     if (stage==='can_cancel') {
-      return !!(ownsModal && !applying && !caseAdded && buttonElement(modal.Items?.btnCancel,modalRoot));
+      return !!(ownsModal && !appliedForm && !caseAdded && buttonElement(modal.Items?.btnCancel,modalRoot));
     }
     if (['apply','cancel','case','add_case','sum_state','set_sum'].includes(stage)) {
       if (openDialogs.length) require(ownsModal,'foreign_dialog');
       if (!ownsModal) return null;
       if (stage==='apply' || stage==='cancel') {
-        if (stage==='cancel' && (applying || caseAdded)) return null;
-        if (expected) await verifyView(false);
+        if (stage==='cancel' && (appliedForm || caseAdded)) return null;
+        if (expected) {
+          await verifyView(false);
+          require(nativeForm(base)===modal && modal.View?.el?.dom===modalRoot,'foreign_dialog');
+        }
         if (chart && stage==='apply' && !chartSeries(base)) return null;
         const button=buttonElement(modal.Items?.[stage==='apply'?'btnApply':'btnCancel'],modalRoot);
-        return control(button,()=>{applying=stage==='apply';});
+        return control(button,()=>{
+          if (stage==='apply') appliedForm={base,modal,root:modalRoot};
+        });
       }
       require(!chart && tunePanel.FCachedCubeView===base.FCachedCubeView
         && tunePanel.Items?.pnlCases?.getStore()===tunePanel.FCaseStore,'case_panel_changed');
@@ -569,7 +592,8 @@ function visualizerSession(task) {
         && !base.FParametresLinks.XDataColumnName && !base.FParametres?.Data?.Inverted,'chart_changed');
       modalStarted=true;
       // This is the handler used by the Y-axis drop target. The promise settles when its modal closes.
-      chartOpening=Promise.resolve(base.OnDropSerie(field)).catch(()=>{chartFailure=true;});
+      chartOpening=true;
+      Promise.resolve(base.OnDropSerie(field)).catch(()=>{chartFailure=true;}).then(()=>{chartOpening=false;});
       return true;
     }
     if (stage==='cube_row') {
@@ -597,10 +621,7 @@ function visualizerSession(task) {
       return control(button,()=>{tunePanel=base.FCasesTunePanel;modalStarted=true;});
     }
     if (stage==='snapshot') {
-      if (chartOpening) {
-        await chartOpening;
-        if (chartFailure) throw Error('chart_series_dialog_failed');
-      }
+      if (chartOpening) return null;
       const result=chart?chartSnapshot(base,root):await cubeSnapshot(base,root);
       if (!result) return null;
       await verifyView();
@@ -615,6 +636,7 @@ function visualizerSession(task) {
       await requireBoundPort(model,noModal?undefined:modalRoot);
       require(model.FActiveViewGuid===id && model.FViewDescList[id]===openedCard && openedCard===view
         && view.BaseView===base && base.FView?.el?.dom===root && matches(root,tag(root),s.root)
+        && (!appliedForm || appliedForm.base===base)
         && !masked() && (noModal?!dialogs().length:dialogs().length===1 && dialogs()[0]===modalRoot),'card_changed');
     }
   }
