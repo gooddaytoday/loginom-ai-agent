@@ -42,7 +42,7 @@ import {runtimeCallTimeout} from '../../src/call-timeout.mjs';
 
 const packageMutationActions = new Set([
   ...ACTION_KEYS.filter(key=>!userActionKeys.includes(key)),
-  ...STUDIO_OPS.map(op=>op.action.action_key).filter(key=>!['module.scenario.open','storage.copy'].includes(key)),
+  ...STUDIO_OPS.map(op=>op.action.action_key).filter(key=>!['module.scenario.open','package.open_url','storage.copy'].includes(key)),
   'node.delete','ui.act',
 ]);
 
@@ -221,8 +221,10 @@ export async function createBridge(config, session, { browserTransport: managedB
         ||configuration?.status==='unknown'&&!openingReleased;
       const verifiedNodeFailure=event.action_key==='node.apply'&&outcome.status==='FAILED'
         &&(pending_phase===null||execution?.failure_verified===true||execution?.stop_verified===true);
+      const verifiedMissingShareTarget=event.action_key==='package.open_url'&&outcome.status==='FAILED'
+        &&outcome.error?.code==='SHARE_TARGET_NOT_FOUND';
       const confirmed=outcome.cleanup_complete===true&&(outcome.status==='SUCCEEDED'||outcome.effect_possible===false
-        ||verifiedNodeFailure);
+        ||verifiedNodeFailure||verifiedMissingShareTarget);
       if(unknown||outcome.effect_possible===true&&!confirmed){
         if(!uncertainOperations.has(operationId))
           uncertainOperations.set(operationId,{documentId,sequence:packageSequence++});
@@ -337,7 +339,14 @@ export async function createBridge(config, session, { browserTransport: managedB
         ...(replay?createCandidateNodeSupport({targetOrigin:config.loginomUrl?new URL(config.loginomUrl).origin:undefined,targetBuild:pinned.compatibility?.loginom_build,storageDirectories:config.storageDirectories,redactor}):{}),
         getStorageBinding: () => session.metadata.storageBinding ?? null,
         studioWorkspace: {metadata:session.metadata, loginomUrl:config.loginomUrl, requireStorageBinding:!!config.storageDirectories,
-          remember:state=>userWorkflows.remember(state), save:()=>session.save(catalog)},
+          remember:state=>userWorkflows.remember(state), save:()=>session.save(catalog),
+          onDraftPackageReplaced:state=>{
+            if(!normalCleanup)return;
+            ownedOpenedPackage=structuredClone(state);
+            ownedUnsavedDraft=null;
+            lastSavedPackage=null;
+            reopenedSave=null;
+          }},
         getPreparationReceipt: operationId => {
           const preparation=session.metadata.workspacePreparation;
           return operationId===preparation?.operation_id&&session.metadata.workspaceReady===true
@@ -1103,7 +1112,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           await browserGate(async () => {});
         const prepared = session.metadata.workspacePreparation;
         const preparationRequest = prepared?.identity ? JSON.parse(prepared.identity) : null;
-        // A verified workflow navigation can retain the original Open's
+        // A verified Studio navigation can retain the original Open's
         // package binding. Native cleanup still proves the exact node and tab.
         const openedPackage = normalCleanup && !lastSavedPackage && session.metadata.workspaceReady === true
           && ownedOpenedPackage && prepared.state?.status === 'READY' && prepared.state.package_ref?.persisted === true
@@ -1188,7 +1197,8 @@ export async function createBridge(config, session, { browserTransport: managedB
                     arguments:{code:makeFailedOpenCleanupCode(cleanupOptions)}}, undefined, {timeout:30000});
                   return parsePackageCleanupResult(response, cleanupOptions);
                 }
-                let tabTid = cleanupState.workflow_ref.tab_tid;
+                let tabTid = cleanupState.workflow_ref?.tab_tid;
+                if (!tabTid && cleanupState.package_ref?.path === packagePath) tabTid = cleanupState.package_tab_tid;
                 // The reopened package is a new node in a new tab. Bind it like
                 // open_package to an already active package: no gesture, same
                 // document/account/path. The native tab guard stays unchanged.
@@ -1211,6 +1221,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                   if (!accepted) return {status:'BLOCKED', reason:'REOPENED_PACKAGE_UNBOUND'};
                   tabTid = bound.workflow_ref.tab_tid;
                 }
+                if (!tabTid) return {status:'BLOCKED', reason:'TAB_IDENTITY_CHANGED'};
                 const cleanupOptions = {
                   sessionId:session.metadata.sessionId, documentId:cleanupState.document_id,
                   // Managed runtimes have no replay login account; the cleanup
