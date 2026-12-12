@@ -823,7 +823,17 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
   if (added.length!==1) throw Error('unexpected graph additions');
   const [node]=added;
   const data=await node.GetData?.();
-  const source=await Promise.resolve(data?.SourceNode??node.data?.SourceNode??node.SourceNode);
+  let source=await Promise.resolve(data?.SourceNode??node.data?.SourceNode??node.SourceNode);
+  if (source==null && globalThis.bg?.IBGReferenceNodeComponent && typeof globalThis.safeCast==='function') {
+    // Studio's "Go to reference source" resolves the source on the reference component engine.
+    const component=await (data??node.data)?.Component;
+    if (component) {
+      requireOwnership();
+      const reference=await globalThis.safeCast(component,globalThis.bg.IBGReferenceNodeComponent);
+      const engine=await reference?.Engine;
+      source=await engine?.ReferencedNode;
+    }
+  }
   const sourceId=guid(source)??await cardGuid(source);
   requireOwnership();
   if (source==null) return null;

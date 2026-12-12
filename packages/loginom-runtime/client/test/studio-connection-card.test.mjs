@@ -57,7 +57,8 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   foreignDeletion=false,displayHidden=false,loseApplyReply=false,onRecord,
   collapsedPalette=false,unpaintedPalette=false,staleCheckboxPaint=false,checkboxError=false,
   slowWizard=false,applyFailure,idlessPaletteRow=false,delayedPaletteLayout=false,paletteRowTimeout=false,
-  labelOnlyPalette=false,activeVendors=false,sectionCollapseDirection,accordionCollapseDirection}={}) {
+  labelOnlyPalette=false,activeVendors=false,sectionCollapseDirection,accordionCollapseDirection,
+  nativeReferenceSource}={}) {
   let clock=Date.now(), navigatorOpen=false, selected, paletteRecord, wizard, draft, groupOpen=false, paletteOpen=false, menuOpen=false;
   let errorVisible=false;
   let maskUntil=0, commitUntil=0, labelCommitted=false;
@@ -130,6 +131,11 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   const modelRoot=element('tab1;ModelForm',{when:at(scenario)});
   const drawings=new Map();
   const nodes=[], links=[];
+  class ReferenceNodeComponent {
+    constructor(source) {
+      this.Engine=Promise.resolve({ReferencedNode:Promise.resolve(source)});
+    }
+  }
   const graph={
     container:canvas,view:{getState:cell=>({shape:{node:drawings.get(cell)}})},
     isCellMovable:()=>true,
@@ -291,7 +297,10 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     const card=paletteRecord.card;
     const source=card.id;
     const added=node('reference',wrongSource?newId:source);
-    if (collapsedPalette) {
+    if (nativeReferenceSource) {
+      added.data={Component:Promise.resolve(new ReferenceNodeComponent(nativeReferenceSource(card,cards)))};
+      added.GetData=()=>added.data;
+    } else if (collapsedPalette) {
       delete added.data.SourceNode;
       added.GetData=()=>({SourceNode:Promise.resolve(card.data.Data)});
     }
@@ -426,9 +435,11 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   }]])};
   const globals={
     Date:{now:()=>clock}, document:doc, location:{origin,pathname:'/app/'}, CSS:{escape:key=>key},
+    safeCast:(value,type)=>value instanceof type ? value : null,
     __loginomDockPreparationV1:preparation,
     Ext:{getCmp:key=>components.get(key),Msg:msg},
     bg:{
+      IBGReferenceNodeComponent:ReferenceNodeComponent,
       ext:{GetStoreSource:store=>store,GetSelectedGridRecords:()=>selected?[selected]:[],
         errormessage:{ErrorMsg:{FInstance:{FMessageBox:errorBox}}}},
       app:{Version:'7.4.2',Application:{FInstance:{FMainForm:{
@@ -698,6 +709,60 @@ test('CONN-08 refuses an unprepared module and does not accept a mismatched nati
   assert.deepEqual(wrong.palette(),originalPalette);
   await assert.rejects(wrong.run({action:'add_reference',label:'Cache',operation_id:'retry'}),/pending Dock operation/u);
   assert.deepEqual(wrong.gestures,['add reference']);
+});
+
+test('CONN-08 verifies the GUID from the native reference component and restores the palette',async()=>{
+  for (const [id,IconCls] of [[sqliteId,sqliteIcon],[restId,restIcon]]) {
+    const f=fixture({initial:[{id,IconCls}],nativeReferenceSource:card=>card.data.Data,
+      activeVendors:true,sectionCollapseDirection:'top'});
+    const originalPalette=f.palette();
+    const args={action:'add_reference',connection_id:id};
+    const result=await f.run(args);
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.connection_id,id);
+    assert.equal(result.output.node_id,'reference');
+    assert.equal(result.output.port,'Output_Connection-0');
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(f.nodes.length,1);
+    assert.equal(f.links.length,0);
+    assert.equal(f.current(),true);
+    assert.deepEqual(f.palette(),originalPalette);
+    assert.deepEqual(await f.run(args),result);
+    assert.deepEqual(f.gestures,['add reference','restore vendors']);
+  }
+});
+
+test('CONN-08 inspects a lost reply after native source verification without adding another reference',async()=>{
+  const f=fixture({initial:[{}],nativeReferenceSource:card=>card.data.Data,loseReply:true});
+  const args={action:'add_reference',connection_id:sqliteId};
+  assert.equal((await f.run(args)).status,'AMBIGUOUS');
+  assert.equal((await f.inspect()).output.state,'resolved');
+  const recovered=await f.run(args);
+  assert.equal(recovered.status,'SUCCEEDED',JSON.stringify(recovered));
+  assert.equal(recovered.output.connection_id,sqliteId);
+  assert.equal(recovered.cleanup_complete,true);
+  assert.equal(f.nodes.length,1);
+  assert.deepEqual(f.gestures,['add reference']);
+});
+
+test('CONN-08 leaves an unknown or foreign native source pending without moving or reinserting the reference',async()=>{
+  for (const nativeReferenceSource of [()=>null,(_card,cards)=>cards[1].data.Data]) {
+    const f=fixture({initial:[{}, {id:restId,IconCls:restIcon}],nativeReferenceSource,neighbor:true,
+      activeVendors:true,sectionCollapseDirection:'top'});
+    const originalPalette=f.palette();
+    const args={action:'add_reference',connection_id:sqliteId};
+    const result=await f.run(args);
+    assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+    assert.equal(result.effect_possible,true);
+    assert.equal(result.cleanup_complete,false);
+    assert.equal((await f.inspect()).output.state,'pending');
+    await assert.rejects(f.run({...args,operation_id:'retry'}),/pending Dock operation/u);
+    assert.equal(f.nodes.length,2);
+    assert.equal(f.links.length,0);
+    assert.equal(f.current(),true);
+    assert.deepEqual(f.palette(),originalPalette);
+    assert.deepEqual(f.gestures,['add reference','restore vendors']);
+  }
 });
 
 test('CONN-08 uses the bound TreeText when the native row has no id',async()=>{
