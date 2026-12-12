@@ -10,6 +10,7 @@ import {scenarioLinkRetargetOp} from './scenario-link-retarget.mjs';
 import {scenarioPortsOrderOp} from './scenario-ports-order.mjs';
 import {variablesMappingOp} from './variables-mapping.mjs';
 import {packageOpenUrlOp} from './package-open-url.mjs';
+import {visualizerCardOp} from './visualizer-card.mjs';
 import {variablesCopyOp} from './variables-copy.mjs';
 
 export const STUDIO_OPS = Object.freeze([
@@ -19,6 +20,7 @@ export const STUDIO_OPS = Object.freeze([
   scenarioPortsOrderOp,
   variablesMappingOp,
   packageOpenUrlOp,
+  visualizerCardOp,
   variablesCopyOp,
 ]);
 const byTool = new Map(STUDIO_OPS.map(op => [op.tool.name, op]));

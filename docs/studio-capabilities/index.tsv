@@ -164,11 +164,11 @@ CONN-30	connections	Не проверено	2	0	-	-	-	-	-	-
 CONN-31	connections	Не проверено	2	0	-	-	-	-	-	-
 CONN-32	connections	Не проверено	2	0	-	-	-	-	-	-
 VIEW-01	visualizers	Поддержано	1	0	-	-	-	-	-	-
-VIEW-02	visualizers	Подтверждённый пробел	1	0	-	-	-	-	-	-
-VIEW-03	visualizers	Подтверждённый пробел	1	0	-	-	-	-	-	-
+VIEW-02	visualizers	Принято	1	0	2029	d33e9ba441fdbf75c27079ad230e70611cd97bff	-	-	LAB-5024	-
+VIEW-03	visualizers	Принято	1	0	2029	d33e9ba441fdbf75c27079ad230e70611cd97bff	-	-	LAB-5024	-
 VIEW-04	visualizers	Подтверждённый пробел	2	0	-	-	-	-	-	-
-VIEW-05	visualizers	Подтверждённый пробел	1	0	-	-	-	-	-	-
-VIEW-06	visualizers	Подтверждённый пробел	1	0	-	-	-	-	-	-
+VIEW-05	visualizers	Принято	1	0	2029	d33e9ba441fdbf75c27079ad230e70611cd97bff	-	-	LAB-5024	-
+VIEW-06	visualizers	Принято	1	0	2029	d33e9ba441fdbf75c27079ad230e70611cd97bff	-	-	LAB-5024	-
 VIEW-07	visualizers	Подтверждённый пробел	1	0	-	-	-	-	-	-
 VIEW-08	visualizers	Подтверждённый пробел	1	0	-	-	-	-	-	-
 VIEW-09	visualizers	Подтверждённый пробел	1	0	-	-	-	-	-	-
