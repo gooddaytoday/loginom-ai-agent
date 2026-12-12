@@ -7,9 +7,10 @@ import {scenarioCloneNodeOp} from './scenario-clone-node.mjs';
 import {scenarioRenameOp} from './scenario-rename.mjs';
 import {scenarioClipboardOp} from './scenario-clipboard.mjs';
 import {scenarioLinkRetargetOp} from './scenario-link-retarget.mjs';
+import {variablesMappingOp} from './variables-mapping.mjs';
 import {scenarioExecutionOp} from './scenario-execution.mjs';
 
-export const STUDIO_OPS = Object.freeze([storageCopyOp, moduleScenarioOp, scenarioLinkOp, packageVariableOp, scenarioLinkRemoveOp, scenarioCloneNodeOp, scenarioRenameOp, scenarioClipboardOp, scenarioLinkRetargetOp, scenarioExecutionOp]);
+export const STUDIO_OPS = Object.freeze([storageCopyOp, moduleScenarioOp, scenarioLinkOp, packageVariableOp, scenarioLinkRemoveOp, scenarioCloneNodeOp, scenarioRenameOp, scenarioClipboardOp, scenarioLinkRetargetOp, variablesMappingOp, scenarioExecutionOp]);
 const byTool = new Map(STUDIO_OPS.map(op => [op.tool.name, op]));
 export const findStudioOp = name => byTool.get(name) ?? null;
 
