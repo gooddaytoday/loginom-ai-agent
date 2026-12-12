@@ -257,6 +257,30 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
    const message='The Loginom workspace could not be observed for release: '+String(error.message).slice(0,300);
    throw inputRelease?.opening.surface==='wizard'?inputWizardBlocked(message):new NodeReleaseBlocked(message,
     'Warn the user that unsaved settings of the open wizard will be lost, ask them to close any open Loginom wizard or dialog with its Cancel button and return to this scenario graph.'+retry);});
+ // Loginom 7.4.2 shows a refused Calculator variable mapping in a wizard that the
+ // generic observer neither stages nor owns; only its opening receipt binds it.
+ // Close it through the mapping's own Close/confirm sequence, or accept that the
+ // user already closed it.
+ if(variableDraft){
+  const opening=operation.lastReceipt.operation_id+':port';
+  const mappings=(state.request.mappings??[]).filter(m=>m.direction==='input'&&m.kind==='variables');
+  const draft=await channel.observe({condition:'refused Calculator variable mapping surface',
+   ready:s=>['absent','observed'].includes(s.wizard?.status)}).catch(error=>{
+    throw new NodeReleaseBlocked('The Loginom workspace could not be observed for release: '+String(error.message).slice(0,300),
+     'Warn the user that unsaved settings of the open wizard will be lost, ask them to close any open Loginom wizard or dialog with its Cancel button and return to this scenario graph.'+retry);});
+  if(draft.wizard.status==='observed'){
+   requireValue(mappings.length===1&&sameNode(draft.prepared_node_context,node)&&draft.prepared_node_context.surface==='wizard'
+    &&draft.prepared_node_context.input_port?.node_icon_class==='bg-vendor-icon-calcdata'
+    &&draft.prepared_node_context.input_port.opening_operation_id===opening
+    &&draft.ui?.dialogs?.length===0&&draft.ui?.masks?.length===0,'The stopped Calculator variable port owner changed');
+   try{await channel.cancelVariablePortMapping({direction:'input',kind:'variables',port:mappings[0].port},opening);}
+   catch(error){
+    throw new NodeReleaseBlocked('The refused Calculator variable mapping wizard was not closed: '+String(error.message).slice(0,300),
+     'Warn the user that unsaved settings of the open wizard will be lost, ask them to close the Loginom wizard «Настройка соответствия между переменными» with its Cancel button and return to this scenario graph.'+retry);
+   }
+   cleanup.wizard_closed=true;
+  }
+ }
  let current=await observeSurface();
  if(inputRelease&&!portOpening
   &&!(current.wizard.status==='absent'&&current.prepared_node_context?.surface==='graph')){
@@ -273,10 +297,6 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
  }
  if(draftReceipt)requireValue(current.ui?.dialogs?.length===0&&current.ui?.masks?.length===0,
   'The stopped draft has a blocking dialog or mask');
- if(variableDraft)requireValue(current.wizard?.stage==='input_mapping'
-  &&current.prepared_node_context?.input_port?.node_icon_class==='bg-vendor-icon-calcdata'
-  &&current.prepared_node_context.input_port.opening_operation_id===operation.lastReceipt.operation_id+':port',
-  'The stopped Calculator variable port owner changed');
  if(portOpening?.surface==='graph')requireValue(current.wizard?.status==='absent'
   &&sameNode(current.prepared_node_context,node)&&current.prepared_node_context.surface==='graph'
   &&current.prepared_node_context.locked===false,'The stopped input port is no longer on its original graph');

@@ -6,7 +6,7 @@ import {makeSupernodeContextCode} from './supernode-context.mjs';
 import {makeSupernodeConfigureCode} from './supernode-procedure.mjs';
 import {makeVariablesCalculatorContextCode} from './variables-calculator-context.mjs';
 import {makeVariablesCalculatorConfigureCode} from './variables-calculator-procedure.mjs';
-import {makeVariablePortMappingCode} from './variable-port-mapping.mjs';
+import {makeVariablePortMappingCode,makeVariablePortCancelCode} from './variable-port-mapping.mjs';
 import {readQualityPortOutput} from './quality-moda.mjs';
 import {makeColUnionContextCode} from './col-union-context.mjs';
 import {makeCoarseClassesContextCode} from './coarse-classes-context.mjs';
@@ -417,6 +417,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
     async configureUserVariables(variables,finish,remove) {return crossTableOwnedStep('user_values',{variables,finish,...(remove?.length?{remove}:{})},makeUserVariablesConfigureCode);},
     async mapVariablePort(mapping){return crossTableOwnedStep('variable_mapping',{mapping},makeVariablePortMappingCode);},
     async readVariablePortMapping(mapping){return crossTableOwnedStep('variable_mapping_read',{mapping,read_only:true},makeVariablePortMappingCode);},
+    async cancelVariablePortMapping(mapping,opening_operation_id){return crossTableOwnedStep('variable_mapping_cancel',{mapping,opening_operation_id},makeVariablePortCancelCode);},
     async releaseImportMappingRead(opening){
       checkBudget();
       if(!preparedNodeContext||!['document_id','workflow_id','node_id'].every(k=>opening.node?.[k]===preparedNodeContext.node[k]))

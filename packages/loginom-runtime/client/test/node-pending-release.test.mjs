@@ -33,7 +33,7 @@ function surface({wizard=false,foreign=false,locked=false,dialog=false,mask=fals
    :[{tid:'W;btnClose',ref:'ui-close',allowed_actions:['click']}],dialogs:[],masks:[]}}
   :{wizard:{status:'absent'},prepared_node_context:{...context,verified:true,surface:'graph',locked},navigation_context:{status:'observed',path},
    ui:{elements:[],dialogs:dialog?[{ref:'ui-d'}]:[],masks:mask?[{ref:'ui-mask'}]:[]}};
- return {gestures,channel:{
+ return {gestures,close:()=>{open=false;},channel:{
   observe:async({ready,quietGraph})=>{const s=state();if(quietGraph&&menu)throw Error('A port context menu is visible');if(!ready(s))throw Error('Node procedure readiness timeout');return structuredClone(s);},
   perform:async({resolve,initialObservation})=>{const action=resolve(initialObservation);gestures.push(action);
    if(action.verb==='press'){list=false;return;}open=false;visualizers=false;}}};
@@ -124,15 +124,38 @@ for(const fault of [null,'loading','foreign','stage','transport','receipt','gest
  else {const proof=await release(operation,channel);assert.equal(proof.cleanup_complete,true);assert.equal(proof.cleanup.wizard_closed,true);assert.deepEqual(gestures,[{verb:'click',ref:'ui-close'}]);}
 });
 
-for(const fault of [null,'pending','transport','identity','action','phase','type','foreign','unknown','port-owner','mask'])test('Calculator variable mapping refusal cleanup retains exact receipt/native ownership: '+fault,async()=>{
- const s=surface({wizard:true,variableMapping:true,foreign:fault==='foreign'}),operation=stopped();
+for(const fault of [null,'closed','pending','transport','identity','action','phase','type','foreign','unknown','port-owner','mask','cancel'])test('Calculator variable mapping refusal cleanup retains exact receipt/native ownership: '+fault,async()=>{
+ const s=surface({wizard:fault!=='closed',variableMapping:true,foreign:fault==='foreign'}),operation=stopped(),cancels=[];
  operation.nodeApply.pending.phase=fault==='phase'?'configure':'input_mapping';operation.nodeApply.request.target={type:fault==='type'?'transform.filter_data':'transform.calculator'};
+ operation.nodeApply.request.mappings=[{direction:'input',kind:'variables',port:0,autosync:false,fields:[{source:{kind:'configured_field',name:'AsOf'}}]}];
  operation.lastReceipt={id:'apply:n7',operation_id:'apply:n7',action_key:'node.variables.variable_mapping.internal'};
  operation.transportUncertain=fault==='transport';
- operation.receipt={state:fault==='pending'?'pending':'completed',receipt:{operation_id:fault==='identity'?'other':'apply:n7',action_key:fault==='action'?'ui.act':'node.variables.variable_mapping.internal',phase:'variable_mapping',status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false,output:{verified:false,cleanup_complete:false},error:{code:'CROSSTABLE_VARIABLE_STEP_UNCONFIRMED',message:fault==='unknown'?'page.mouse.click: connection closed':'Unique connected variable source required: missing'}}};
- if(['port-owner','mask'].includes(fault)){const observe=s.channel.observe;s.channel.observe=async options=>{const state=await observe(options);if(fault==='mask')state.ui.masks=[{kind:'busy',ref:'foreign'}];else state.prepared_node_context.input_port.opening_operation_id='other:port';return state;};}
- if(fault){await assert.rejects(release(operation,s.channel));assert.deepEqual(s.gestures,[]);}
- else {const proof=await release(operation,s.channel);assert.equal(proof.cleanup_complete,true);assert.equal(proof.cleanup.wizard_closed,true);assert.deepEqual(s.gestures,[{verb:'click',ref:'ui-close'}]);}
+ operation.receipt={state:fault==='pending'?'pending':'completed',receipt:{operation_id:fault==='identity'?'other':'apply:n7',action_key:fault==='action'?'ui.act':'node.variables.variable_mapping.internal',phase:'variable_mapping',status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false,output:{verified:false,cleanup_complete:false},error:{code:'CROSSTABLE_VARIABLE_STEP_UNCONFIRMED',message:fault==='unknown'?'page.mouse.click: connection closed':'Complete connected field layout required; fields lists 1 of 15 connected variables'}}};
+ // Loginom 7.4.2 shows this variable wizard with no recognized stage or owner context;
+ // only the opening receipt on the prepared input port binds it to this node.
+ const observe=s.channel.observe;
+ s.channel.observe=async options=>{
+  const state=await observe(options);
+  if(state.wizard.status==='observed')Object.assign(state.wizard,{stage:null,stage_status:'unrecognized',
+   title:'Настройка соответствия между переменными',owner_context:{status:'unobserved',opening_verified:false}});
+  if(fault==='mask')state.ui.masks=[{kind:'busy',ref:'foreign'}];
+  if(fault==='port-owner'&&state.prepared_node_context.input_port)state.prepared_node_context.input_port.opening_operation_id='other:port';
+  return state;
+ };
+ s.channel.cancelVariablePortMapping=async(mapping,opening)=>{
+  cancels.push({mapping,opening});
+  if(fault==='cancel')throw Error('Owned complete variable mapping required');
+  s.close();return {verified:true,cleanup_complete:true};
+ };
+ const cancelled=[{mapping:{direction:'input',kind:'variables',port:0},opening:'apply:n7:port'}];
+ if(fault&&fault!=='closed'){
+  await assert.rejects(release(operation,s.channel));assert.deepEqual(s.gestures,[]);
+  assert.deepEqual(cancels,fault==='cancel'?cancelled:[]);
+ }
+ else {
+  const proof=await release(operation,s.channel);assert.equal(proof.cleanup_complete,true);
+  assert.equal(proof.cleanup.wizard_closed,!fault);assert.deepEqual(s.gestures,[]);assert.deepEqual(cancels,fault?[]:cancelled);
+ }
 });
 
 test('release proves a quiet unchanged graph without a gesture',async()=>{

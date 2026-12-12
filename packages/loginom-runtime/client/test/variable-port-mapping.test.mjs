@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {Document,Element,fixtureClock} from './support/workspace-ui-fixture.mjs';
 import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
-import {makeVariablePortMappingCode,configureVariablePortMapping} from '../lib/variable-port-mapping.mjs';
+import {makeVariablePortMappingCode,makeVariablePortCancelCode,configureVariablePortMapping} from '../lib/variable-port-mapping.mjs';
 import {decodePortCell} from '../lib/node-port-output.mjs';
 import {chromium} from 'playwright-core';
 import {chromiumSandbox} from './support/chromium-fixture.mjs';
@@ -27,7 +27,7 @@ test('W1 mapping kind has an independent ordinal namespace and table handlers re
 // Execute the serialized production reader against native UI records. The old
 // journals identify the two failures but contain no intermediate inventories;
 // delayed updates below are explicit timing hypotheses, not recorded snapshots.
-function mappingFixture({delay=240,cover=null,drift=false,readback=false,unstable=false,graphDelay=0,type=4,value=7,isNull=false,name='Amount'}={}){
+function mappingFixture({delay=240,cover=null,drift=false,readback=false,unstable=false,graphDelay=0,type=4,value=7,isNull=false,name='Amount',opened=false}={}){
  const clock=fixtureClock(),document=new Document(),components=new Map(),clicks=[];
  document.querySelector=selector=>document.querySelectorAll(selector)[0]??null;
  const root=workflow.prefix+';WizrdMCF',form=root+';TuneVariablesMappingWizard';
@@ -75,8 +75,10 @@ function mappingFixture({delay=240,cover=null,drift=false,readback=false,unstabl
    if(e===done||e===close){wizard.style.display='none';graphEl.style.display='';card.Controller.FController=graphModel;closed=clock.Date.now();}
   }}};
  const task={binding:{document_id:'doc',workflow_ref:workflow,node:ref},mapping:{direction:'input',kind:'variables',port:0,autosync:false},origin:'https://loginom.test',build:'7.4.2',operation_id:'map',deadline:10000,read_only:readback};
- const graph=async()=>({verified:true,surface:'graph',locked:false});
- const open=async()=>({status:'SUCCEEDED',effect_possible:true});
+ // opened: a refused mapping already holds this wizard open from its receipt map:port.
+ const graph=async()=>opened&&wizard.checkVisibility()?{verified:true,surface:'wizard',input_port:{opening_operation_id:'map:port'}}
+  :{verified:true,surface:'graph',locked:false};
+ const open=async()=>{if(opened)throw Error('A refused mapping is cancelled without another port opening');return {status:'SUCCEEDED',effect_possible:true};};
  const run=async()=>{context.page=page;context.task=task;context.read=graph;context.open=open;context.decode=decodePortCell;return vm.runInContext('('+configureVariablePortMapping.toString()+')(page,task,read,open,decode)',context);};
  return {run,clicks,task,clock,node,port,wizard,record,source,preparation,closed:()=>closed};
 }
@@ -222,4 +224,23 @@ test('serialized control W1 readback Cancels without Done or changing native val
  assert.equal(r.verified,true);assert.equal(r.cleanup_complete,true);
  assert.equal(r.mapping.kind,'control');assert.equal(r.mapping.port_guid,'port');
  assert.deepEqual(f.clicks,['MF;TF-1;WizrdMCF;btnClose']);assert.equal(JSON.stringify(f.record),before);assert.notEqual(f.closed(),null);
+});
+
+test('a refused mapping cancel closes only its own open wizard without another opening or edit',async()=>{
+ const binding={document_id:'doc',workflow_ref:workflow,node:ref},mapping={direction:'input',kind:'variables',port:0};
+ assert.match(makeVariablePortCancelCode(binding,{mapping,opening_operation_id:'map:port'}),/"cancel_open":true/);
+ assert.throws(()=>makeVariablePortCancelCode(binding,{mapping,opening_operation_id:'map'}),/Exact variable mapping opening required/);
+ for(const opening of ['map:port','other:port']){
+  const f=mappingFixture({opened:true}),before=JSON.stringify(f.record);
+  Object.assign(f.task,{operation_id:'map:n9',read_only:true,cancel_open:true,opening_operation_id:opening});
+  const r=await f.run();
+  if(opening==='map:port'){
+   assert.equal(r.status,'SUCCEEDED',r.error);assert.equal(r.verified,true);assert.equal(r.cleanup_complete,true);
+   assert.deepEqual(f.clicks,['MF;TF-1;WizrdMCF;btnClose']);assert.notEqual(f.closed(),null);
+  }else{
+   assert.equal(r.status,'NOT_APPLIED');assert.equal(r.cleanup_complete,true);assert.match(r.error,/Owned variable mapping wizard required/);
+   assert.deepEqual(f.clicks,[]);
+  }
+  assert.equal(JSON.stringify(f.record),before);
+ }
 });
