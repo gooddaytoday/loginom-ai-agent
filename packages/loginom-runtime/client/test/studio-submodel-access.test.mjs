@@ -20,7 +20,7 @@ const tool = 'dock_submodel_access';
 
 function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=false, beforeConfirm,
   svgOverlay=false, selectionOverlay=false, overlayAction, initiallySelected=true, popupTid='frmSelectVisibilityForm',
-  delayedRadio=false, visibilityFailure, nativeWizardTree=false, pickFailure, closeDelayMs=0}={}) {
+  delayedRadio=false, visibilityFailure, nativeWizardTree=false, pickFailure, closeDelayMs=0, wizardOpenDelay=0, interruptOpening=false}={}) {
   const gestures = [];
   const clickPoints = [];
   let surface = 'graph';
@@ -167,7 +167,9 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     ensureVisible:()=>{renderRequested=true;}};
   wizard.Items.pnlNodesTree=nativeWizardTree?{el:{dom:pane},query:selector=>selector==='treepanel'?[grid]:[]}:grid;
   components.set(pane.id,wizard.Items.pnlNodesTree);
+  let wizardOpensAt;
   const showWizard=()=>{
+    wizardOpensAt=undefined;
     surface='wizard';
     const nodeOwner={ParentNode:{FGuid:'node',FModelNode:node.data,ParentNode:workflow}};
     card.Controller={Node:{data:{node:pickFailure==='wizard_binding'?workflow:nodeOwner}},FController:form};
@@ -182,7 +184,11 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
       if (beforeConfirm==='error') throw Error('Fixture interrupted the setup menu after opening the prompt');
       return;
     }
-    showWizard();
+    if (wizardOpenDelay) {
+      surface='graph';
+      wizardOpensAt=clock+wizardOpenDelay;
+      if (interruptOpening) throw Error('Fixture interrupted the setup click');
+    } else showWizard();
   }});
   const checkbox=add('colText_Root>'+targetPath.join('>')+';TreeCheckbox',
     {parent:row,when:pane.when,click:()=>{
@@ -191,7 +197,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
       else record.data.checked=true;
     }});
   row.querySelectorAll=selector=>selector==='[data-tid$=";TreeCheckbox"]'?[checkbox]:[];
-  const close=()=>{surface='graph'; card.Controller={Node:{data:{node:workflow}},FController:model};};
+  const close=()=>{node.FLocked=false; surface='graph'; card.Controller={Node:{data:{node:workflow}},FController:model};};
   const ports=(count,direction)=>Array.from({length:count},()=>({FType:direction,FSubType:1}));
   add(wizardTid+';btnNext',{parent:wizardRoot,when:pane.when,click:()=>{
     assert.equal(record.data.checked,true);
@@ -276,6 +282,10 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     waitForTimeout:async ms=>{
       clock+=ms;
       waitedMs+=ms;
+      if (wizardOpensAt!==undefined) {
+        node.FLocked=true;
+        if (clock>=wizardOpensAt) showWizard();
+      }
       if (surface==='menu') selected=node;
       paintedSelection=selected;
       if (expanded && !loaded) {
@@ -418,8 +428,8 @@ for (const [kind,inputCount] of [['execute',1],['reference',0]]) {
     assert.equal(gestures.filter(tid=>/save|btnExecute/.test(tid)).length,0);
   });
 
-  test('SCN-41 selects and applies Подмодель in '+kind+' with an asynchronously loaded Studio tree', async () => {
-    const {gestures,targetPath,getSurface,run}=fixture({kind,nativeWizardTree:true});
+  test('SCN-41 selects and applies Подмодель in '+kind+' after delayed mounting and asynchronous Studio tree loading', async () => {
+    const {gestures,targetPath,getSurface,run}=fixture({kind,nativeWizardTree:true,wizardOpenDelay:160});
     const result=await run({operation_id:kind,kind,target_path:targetPath});
     assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
     assert.equal(result.cleanup_complete,true);
@@ -478,7 +488,7 @@ for (const visibilityFailure of ['error','timeout','menu']) {
 }
 
 test('SCN-41 closes Exec when its loaded tree omits the target and settles NOT_APPLIED', async () => {
-  const {gestures,getSurface,runtime,run,targetPath}=fixture({kind:'execute',absent:true,nativeWizardTree:true});
+  const {gestures,getSurface,runtime,run,targetPath}=fixture({kind:'execute',absent:true,nativeWizardTree:true,wizardOpenDelay:160});
   const result=await run({operation_id:'absent',kind:'execute',target_path:targetPath});
   assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
   assert.equal(result.cleanup_complete,true);
@@ -489,6 +499,18 @@ test('SCN-41 closes Exec when its loaded tree omits the target and settles NOT_A
   assert.equal(runtime.hasUnsettledWork(),false);
   assert.deepEqual(gestures.slice(-2),[workflowRef.prefix+';WizrdMCF;btnClose','msgbox;tlb;yes']);
   assert.ok(gestures.every(tid=>!/btnNext|btnDone|btnExecute|save/i.test(tid)));
+});
+
+test('SCN-41 dismisses a wizard that mounts after the setup click fails', async t => {
+  const ui=fixture({kind:'reference',wizardOpenDelay:800,interruptOpening:true});
+  await withCli(t,ui,async ({call})=>{
+    const result=(await call(tool,{...request,operation_id:'opening',kind:'reference',target_path:ui.targetPath})).structuredContent;
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(ui.getSurface(),'graph');
+    assert.deepEqual(ui.gestures,['context menu','mn;mniSetupNode',workflowRef.prefix+';WizrdMCF;btnClose','msgbox;tlb;yes']);
+  });
 });
 
 for (const [pickFailure,message] of [

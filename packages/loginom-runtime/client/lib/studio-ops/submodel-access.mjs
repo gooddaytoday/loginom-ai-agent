@@ -103,7 +103,8 @@ async function runSubmodelAccess(page,task,accessStep) {
         await wait('visibility',preflightDeadline);
       } else {
         const picked=await wait('pick',preflightDeadline);
-        const advance=picked.error?picked:await wait('apply',preflightDeadline);
+        const advance=typeof picked==='object' && picked!==null && picked.error
+          ?picked:await wait('apply',preflightDeadline);
         if (advance.error) {
           refusal=advance.error;
           throw Error('Studio refused the wizard target.');
@@ -126,14 +127,14 @@ async function runSubmodelAccess(page,task,accessStep) {
     const failedStep=stage;
     const timedOut=error?.message===timeoutMessage;
     const pickTag=timedOut?pickReason??'pick_wizard_missing':
-      String(error?.message??'').match(/\[(pick_(?:session_binding|workflow_binding|unexpected_dialog|wizard_root|wizard_owner|wizard_replaced|wizard_binding|tree_filtered|target_changed))\]/)?.[1]
+      String(error?.message??'').match(/\[(pick_(?:session_binding|workflow_binding|unexpected_dialog|wizard_root|wizard_owner|wizard_replaced|wizard_binding|tree_filtered|target_changed|control_unavailable))\]/)?.[1]
       ?? 'pick_native_read_failed';
     const message=(refusal?.message??((timedOut?timeoutMessage+' Step '+failedStep+'.':
       'Studio submodel access failed at the '+failedStep+' step.')+(failedStep==='pick'?' '+pickTag+'.':''))).slice(0,240);
     let cleanupComplete=!opened;
     if (opened && !task.verifyOnly) {
       try {
-        const wizardSelection=!visibility && (failedStep==='pick' || failedStep==='apply');
+        const wizardSelection=!visibility && ['menu','pick','apply'].includes(failedStep);
         // The browser call has 5 seconds of transport headroom beyond the action deadline.
         const deadline=wizardSelection?Math.min(Date.now()+5000,task.deadline+4000):task.deadline;
         const affected=await inspect('affected',deadline);
@@ -227,7 +228,7 @@ async function accessStep({task,step,deadline}) {
   const enabled=e=>visible(e) && !e.closest(':disabled,[aria-disabled="true"],.x-item-disabled,.x-btn-disabled');
   const click=e=>{
     require(enabled(e),
-      'The bound Studio control is unavailable.');
+      'The bound Studio control is unavailable.','pick_control_unavailable');
     e.click();
     return true;
   };
@@ -306,17 +307,21 @@ async function accessStep({task,step,deadline}) {
     if (!root || store.isLoading?.()
       || wizard.FTreeViewPrepared===false && !root.childNodes?.length) return pickPending('pick_tree_loading');
     require(!store.isFiltered?.(), 'Clear the wizard tree filter before configuring the node.','pick_tree_filtered');
-    const wrapper=one(root.childNodes??[]);
+    const children=row=>Array.isArray(row.childNodes)?row.childNodes:[];
+    const wrapper=one(children(root));
     let row=wrapper && (wrapper.data?.hidden===true || wrapper.data?.root===true
       || sameProxy(wrapper.data?.node,source.packageNode)) ? wrapper : root;
     for (const label of target_path) {
       if (row.isLoading?.()) return pickPending('pick_tree_loading');
-      if (!row.isExpanded() && (row.isLoaded()===false || row.childNodes.length)) {
-        grid.expandNode(row);
+      const loaded=row.isLoaded?.();
+      const rows=children(row);
+      if (row.isExpanded?.()===false && (loaded===false || rows.length)) {
+        if (typeof grid.expandNode==='function') grid.expandNode(row);
+        else row.expand?.(false);
         return pickPending('pick_tree_loading');
       }
-      if (row.isLoaded()===false) return pickPending('pick_tree_loading');
-      const matches=row.childNodes.filter(child=>[child.data.text,child.data.DisplayName]
+      if (loaded===false) return pickPending('pick_tree_loading');
+      const matches=rows.filter(child=>[child?.data?.text,child?.data?.DisplayName]
         .some(value=>typeof value==='string' && value.trim()===label));
       if (matches.length!==1) return {error:{
         code:matches.length?'SUBMODEL_TARGET_AMBIGUOUS':'SUBMODEL_TARGET_NOT_VISIBLE',
@@ -361,17 +366,25 @@ async function accessStep({task,step,deadline}) {
     return {next:control===next};
   }
 
+  if (step==='pick' || step==='apply' || step==='done') return pickPending('pick_wizard_missing');
+  if (step==='dismiss' && !mod && record?.openRequested && !record.wizard && !record.deactivationDeclined) {
+    // A setup click can open the wizard after its evaluation has already failed.
+    record.dismissAfter??=Date.now()+1000;
+    if (Date.now()<record.dismissAfter) return null;
+  }
+
   if (!(model instanceof app.ModelForm) || !canvas || canvas!==graph?.container) {
     if (record && !mod) return null;
     throw Error('The native graph is unavailable.');
   }
   const crumbs=[...document.querySelectorAll('[data-tid^='+JSON.stringify(ref.prefix+';cnrNaviMode;b.s_')+']')];
-  require(crumbs.length===ref.navigation_path.length && ref.navigation_path.every((item,i)=>
-    crumbs[i].getAttribute('data-tid')===item.tid && crumbs[i].textContent.trim()===item.label),
-    'The scenario navigation changed.');
+  const originalNavigation=crumbs.length===ref.navigation_path.length && ref.navigation_path.every((item,i)=>
+    crumbs[i].getAttribute('data-tid')===item.tid && crumbs[i].textContent.trim()===item.label);
   const node=one(diagram.FNodes.FCollection.filter(n=>n.FGuid===task.parameters.node_id));
-  require(node?.data && !node.FLocked && !node.FRunning && !graph.cellEditor?.editingCell,
-    'The requested editable node is unavailable.');
+  const editable=node?.data && !node.FLocked && !node.FRunning && !graph.cellEditor?.editingCell;
+  if (!mod && record?.openRequested && (step==='dismiss' || step==='restore') && (!originalNavigation || !editable)) return null;
+  require(originalNavigation, 'The scenario navigation changed.');
+  require(editable, 'The requested editable node is unavailable.');
   if (step==='start') {
     require(!record && !dialogs.length && !menus.length
       && !find('.bg-mask-message,.x-mask-msg,[data-tid$=";WizrdMCF"]').length, 'The graph is blocked.');
@@ -475,7 +488,7 @@ async function accessStep({task,step,deadline}) {
     }
     return null;
   }
-  if (step==='dismiss' || step==='done') return !menus.length && !dialogs.length && !masked() && !find('[data-tid$=";WizrdMCF"]').length;
+  if (step==='dismiss') return !menus.length && !dialogs.length && !masked() && !find('[data-tid$=";WizrdMCF"]').length;
   if (step==='proof') {
     if (menus.length || masked()) return null;
     if (mod) return await node.data.Visibility===desired ? {changed:record.modified} : null;
