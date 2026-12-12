@@ -61,12 +61,16 @@ export const derivedComponentOp = {
 
 async function run(page,task,inStudio) {
   const phase=(name)=>page.evaluate(inStudio,{task,name});
+  let timeoutDetail='';
   const wait=async name=>{
+    let reason='not_ready';
     while (Date.now()+150<task.deadline) {
       const result=await phase(name);
-      if (result) return result;
+      if (typeof result==='string') reason=result;
+      else if (result) return result;
       await page.waitForTimeout(80);
     }
+    timeoutDetail=' Readback timed out in '+name+' ('+reason+').';
     throw Error('DERIVED_READBACK_TIMEOUT');
   };
   const change=task.parameters.change;
@@ -130,7 +134,7 @@ async function run(page,task,inStudio) {
       }
     }
     const code=String(error?.message).match(/\bDERIVED_[A-Z_]+\b/)?.[0]??'DERIVED_COMPONENT_UNCONFIRMED';
-    return receipt(!effect && clean && !task.verifyOnly?'NOT_APPLIED':'AMBIGUOUS',effect,clean,{},code);
+    return receipt(!effect && clean && !task.verifyOnly?'NOT_APPLIED':'AMBIGUOUS',effect,clean,{},code,timeoutDetail);
   }
 }
 
@@ -142,7 +146,7 @@ async function inStudio({task,name}) {
   const controller=main?.Items?.Workspace?.getActiveTab()?.Controller, tree=controller?.Node?.data?.node, model=controller?.FController;
   const exact=tid=>[...document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']')];
   const visible=e=>e?.isConnected && e.getBoundingClientRect().width>0 && e.getBoundingClientRect().height>0
-    && getComputedStyle(e).visibility!=='hidden';
+    && e.checkVisibility?.({checkVisibilityCSS:true})!==false && getComputedStyle(e).visibility!=='hidden';
   const [tab,...otherTabs]=exact(ref.tab_tid);
   const pkg=source?.packageNode, file=pkg?.PackageFileName;
   const path=typeof file==='string' && file ? '/'+file.replaceAll('\\','/').replace(/^\/+/, '') : null;
@@ -178,16 +182,24 @@ async function inStudio({task,name}) {
     || !visible(canvas) || !exact(prefix+'cmpDiagram').includes(canvas)) throw Error('DERIVED_WORKFLOW_CHANGED');
   const native=model.Items, panel=native.pnlDerivedVendors, accordion=native.pnlVendorsAccordeon;
   const panelSection=native.pnlDerivedVendorsContainer;
-  const dialogs=()=>[...document.querySelectorAll('.x-window,[role="dialog"],[role="alertdialog"]')].filter(visible);
+  const dialogs=()=>[...document.querySelectorAll('.x-window,[role="dialog"],[role="alertdialog"]')].filter(e=>{
+    if (!visible(e) || e.closest?.('.x-dd-drag-proxy,.x-tip')) return false;
+    const rootId=e.closest?.('.x-window')?.id;
+    return (!e.id || Ext.getCmp(e.id)?.hidden!==true) && (!rootId || Ext.getCmp(rootId)?.hidden!==true);
+  });
+  // Studio can retain FDraggedNode after a completed drop.
   const busy=()=>graph.isMouseDown || graph.model.updateLevel>0 || graph.cellEditor?.editingCell
-    || model.FSynchronizeCount>0 || model.FCreateDraggedNodeStarted || model.FDraggingOverGraph || model.FDraggedNode;
+    || model.FSynchronizeCount>0 || model.FCreateDraggedNodeStarted || model.FDraggingOverGraph;
   const inventory=()=>{
     const nodes=diagram.FNodes?.FCollection, links=diagram.FLinks?.FCollection;
     if (!Array.isArray(nodes) || !Array.isArray(links) || nodes.length>200 || links.length>400
       || nodes.some(n=>typeof n.FGuid!=='string') || new Set(nodes.map(n=>n.FGuid)).size!==nodes.length
       || links.some(l=>typeof l.FGuid!=='string') || new Set(links.map(l=>l.FGuid)).size!==links.length)
       throw Error('DERIVED_GRAPH_UNAVAILABLE');
-    return {nodes, links:links.map(l=>l.FGuid).sort()};
+    const linkState=links.map(({FGuid,FSourcePort:from,FTargetPort:to})=>
+      [FGuid,from?.parent?.FGuid,from?.FGuid,to?.parent?.FGuid,to?.FGuid]);
+    if (linkState.some(link=>link.some(id=>typeof id!=='string' || !id))) throw Error('DERIVED_GRAPH_UNAVAILABLE');
+    return {nodes,links:linkState.sort((a,b)=>a[0].localeCompare(b[0]))};
   };
   const normalized=value=>String(value??'').replace(/^\{|\}$/g,'').toLowerCase();
   const valid=value=>typeof value==='string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(value);
@@ -343,23 +355,41 @@ async function inStudio({task,name}) {
     }
   };
 
+  const readbackBlocker=()=>{
+    if (busy()) return 'busy';
+    if (dialogs().length) return 'dialog_open';
+    if (entry.commandPending) return 'command_pending';
+  };
   const restore=()=>{
-    if (busy() || dialogs().length || entry.commandPending) return null;
+    const blocker=readbackBlocker();
+    if (blocker) return blocker;
     graph.setSelectionCells(entry.selection.filter(cell=>graph.model.contains(cell)));
     if (entry.palette) {
       const view=entry.palette;
-      const selection=panel.getSelectionModel();
-      selection.deselectAll();
-      selection.select(view.selection.filter(record=>record.getTreeStore()===panel.getStore()));
+      try {
+        const selection=panel.getSelectionModel?.();
+        const records=view.selection.filter(record=>record.getTreeStore?.()===panel.getStore());
+        selection?.deselectAll?.();
+        selection?.select?.(records);
+      } catch {
+        // Ext can replace the selected records while rebuilding the palette.
+      }
       for (const parent of view.collapsed) if (parent.isExpanded()) parent.collapse(false);
-      view.scroll?.scrollTo(view.position.x,view.position.y);
+      try {
+        if (view.position) view.scroll?.scrollTo?.(view.position.x,view.position.y);
+      } catch {
+        // The original scroller can be detached after a palette refresh.
+      }
       if (view.activeSection?.collapsed) view.activeSection.expand(false);
       else if (!view.activeSection && view.section && !panelSection.collapsed) panelSection.collapse(null,false);
       if (view.accordion && !accordion.collapsed) accordion.collapse(null,false);
     }
-    canvas.scrollLeft=entry.x;
-    canvas.scrollTop=entry.y;
-    return canvas.scrollLeft===entry.x && canvas.scrollTop===entry.y ? {restored:true,effect:entry.effect} : null;
+    const left=Math.max(0,Math.min(entry.x,canvas.scrollWidth-canvas.clientWidth));
+    const top=Math.max(0,Math.min(entry.y,canvas.scrollHeight-canvas.clientHeight));
+    canvas.scrollLeft=left;
+    canvas.scrollTop=top;
+    return Math.abs(canvas.scrollLeft-left)<=2 && Math.abs(canvas.scrollTop-top)<=2
+      ? {restored:true,effect:entry.effect} : 'restore_scroll';
   };
   if (name==='restore') return restore();
   if (name==='cleanup') {
@@ -450,12 +480,15 @@ async function inStudio({task,name}) {
     if (footprints.some(box=>!box) || !Number.isFinite(scale) || scale<=0
       || ![translate?.x,translate?.y,canvas.scrollLeft,canvas.scrollTop].every(Number.isFinite))
       throw Error('DERIVED_GRAPH_UNAVAILABLE');
+    // Keep the drop outside Studio 7.4.2's 192 px autolink zone at any zoom.
+    const clearance=240*Math.max(1,scale);
     for (let y=Math.max(0,area.top)+64;y<Math.min(area.bottom,innerHeight)-85;y+=32) {
       for (let x=Math.max(0,area.left)+80;x<Math.min(area.right,innerWidth)-120;x+=40) {
         const hit=document.elementFromPoint(x,y), localX=x-area.left+canvas.scrollLeft, localY=y-area.top+canvas.scrollTop;
         const modelX=localX/scale-translate.x, modelY=localY/scale-translate.y;
         if (modelX<64 || modelX>10000 || modelY<64 || modelY>10000 || !canvas.contains(hit) || hit.closest('[data-tid*=";Graph;"]') || graph.getCellAt(localX,localY)
-          || footprints.some(b=>localX>b.x-200 && localX<b.x+b.width+200 && localY>b.y-135 && localY<b.y+b.height+135)) continue;
+          || footprints.some(b=>localX>b.x-clearance && localX<b.x+b.width+clearance
+            && localY>b.y-clearance && localY<b.y+b.height+clearance)) continue;
         entry.dragReady=true;
         return {from,to:{x,y}};
       }
@@ -465,36 +498,51 @@ async function inStudio({task,name}) {
   if (name!=='proof') throw Error('DERIVED_PHASE_UNAVAILABLE');
   rejectDialog();
   if (task.verifyOnly) await cancelForm();
-  if (busy() || dialogs().length || entry.commandPending) return null;
+  const blocker=readbackBlocker();
+  if (blocker) return blocker;
   if (change.kind==='create') {
     const item=await model.FModelUnit.FindReferringVendor(entry.node);
     assertOwner();
     if ((entry.refusal || entry.cancelSent) && !item) return task.verifyOnly
       ? {applied:false,node_id:change.node_id,allow_execute:change.allow_execute,allow_derived:change.allow_derived}
       : {refusal:entry.refusal};
-    if (!entry.applySent || await vendorGuid(item)!==entry.vendorId) return null;
+    if (!entry.applySent) return 'apply_unconfirmed';
+    if (await vendorGuid(item)!==entry.vendorId) return 'vendor_mismatch';
     const vendor=await globalThis.safeCast(await item.Vendor,bg.IBGDerivedModelComponentVendor), mask=await vendor?.Targets;
     assertOwner();
-    if (mask==null || allows(mask,'execute')!==change.allow_execute || allows(mask,'derived')!==change.allow_derived) return null;
+    if (mask==null || allows(mask,'execute')!==change.allow_execute || allows(mask,'derived')!==change.allow_derived)
+      return 'vendor_flags_mismatch';
     return {applied:true,node_id:change.node_id,vendor_id:entry.vendorId,allow_execute:change.allow_execute,allow_derived:change.allow_derived};
   }
   const {nodes,links}=inventory();
   if (change.kind==='instantiate') {
     const added=nodes.filter(n=>!entry.ids.includes(n.FGuid));
-    const type={execute:mx.node.ExecuteNode,loop:mx.node.LoopNode,derived:mx.node.GenericInheritedNode}[change.mode];
-    if (!entry.effect || added.length!==1 || nodes.length!==entry.ids.length+1 || JSON.stringify(links)!==JSON.stringify(entry.links)
-      || added[0].constructor!==type) return null;
+    if (!entry.effect) return 'drag_unconfirmed';
+    if (added.length!==1 || nodes.length!==entry.ids.length+1) return 'added_count';
+    const [instance]=added;
+    const types=mx.node;
+    const type={execute:types.ExecuteNode,loop:types.LoopNode,derived:types.GenericInheritedNode}[change.mode];
+    if (!(instance instanceof type) || change.mode==='execute' && (instance instanceof types.LoopNode
+      || instance instanceof types.GenericInheritedNode)) return 'type_mismatch';
     if (change.mode==='derived') {
-      const linked=await model.FModelUnit.GetReferringVendorItem(await added[0].GetData().Vendor);
-      if (await vendorGuid(linked)!==normalized(change.vendor_id)) return null;
+      const vendor=await instance.GetData()?.Vendor;
+      const linked=vendor && await model.FModelUnit.GetReferringVendorItem(vendor);
+      if (await vendorGuid(linked)!==normalized(change.vendor_id)) return 'vendor_mismatch';
     }
     assertOwner();
-    return {applied:true,node_id:added[0].FGuid,vendor_id:change.vendor_id,mode:change.mode};
+    const originalLinks=new Set(entry.links.map(([id])=>id));
+    const preserved=links.filter(([id])=>originalLinks.has(id));
+    const nodeId=instance.FGuid;
+    // Studio may autolink the dropped node. Existing endpoints must still match.
+    if (JSON.stringify(preserved)!==JSON.stringify(entry.links) || links.some(([id,from,,to])=>!originalLinks.has(id)
+      && !(from===nodeId && entry.ids.includes(to) || to===nodeId && entry.ids.includes(from)))) return 'links_changed';
+    return {applied:true,node_id:nodeId,vendor_id:change.vendor_id,mode:change.mode};
   }
 
   const found=nodes.find(n=>n.FGuid===change.node_id), node=found?.GetData();
   const {base,expected,instance,deleted,baseDeleted,deletedLinks,removed,global}=entry.readback;
-  if (!entry.commandDone || !node || normalized(await node.GlobalNodeID)!==global || await node.VendorModified!==false) return null;
+  if (!entry.commandDone || !node || normalized(await node.GlobalNodeID)!==global || await node.VendorModified!==false)
+    return 'configuration_unconfirmed';
   const currentBase=await nativeSnapshot(base), actual=await nativeSnapshot(await node.Component);
   assertOwner();
   const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -530,14 +578,16 @@ async function inStudio({task,name}) {
     return {applied:true,node_id:change.node_id,...(resetting?{restored_nodes}:{})};
   };
   const verified=verifyConfiguration();
-  if (verified || !task.verifyOnly || task.verifyNoOp || resetting || !entry.effect) return verified;
+  if (verified || !task.verifyOnly || task.verifyNoOp || resetting || !entry.effect) return verified??'configuration_mismatch';
 
   const observed=await nativeSnapshot(await node.Component);
-  if (normalized(await node.GlobalNodeID)!==global || await node.VendorModified!==false) return null;
+  if (normalized(await node.GlobalNodeID)!==global || await node.VendorModified!==false) return 'configuration_unconfirmed';
   assertOwner();
   const current=inventory();
-  if (busy() || dialogs().length || found.GetData()!==node || !current.nodes.includes(found)
+  const recoveryBlocker=readbackBlocker();
+  if (recoveryBlocker) return recoveryBlocker;
+  if (found.GetData()!==node || !current.nodes.includes(found)
     || !same(current.nodes.map(n=>n.FGuid).sort(),[...entry.ids].sort()) || !same(current.links,entry.links)
-    || !sameSnapshot(actual,observed)) return null;
+    || !sameSnapshot(actual,observed)) return 'configuration_changed';
   return {applied:true,node_id:change.node_id,configuration_verified:false};
 }

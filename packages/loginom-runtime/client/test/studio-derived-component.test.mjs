@@ -33,7 +33,8 @@ const request=(change,operation_id='lifecycle')=>({operation_id,document_id:'doc
 function fixture({
   sourceClass,numberOfNodes=1,studioError=false,linked=false,ignoreRestore=false,badUpdate=false,badReset=false,
   baseDeletedNode=false,loseLocalNode=false,localLinkDeleted=false,restoreLocalLink=false,cliDraft=false,
-  scale=1,translate={x:0,y:0},
+  scale=1,translate={x:0,y:0},stickyDrag=false,dropWindows=[],clampRestore=false,stalePalette=false,
+  wrapDroppedNode=false,droppedNodeClass,dropLinkChange,wrongVendor=false,
 }={}) {
   const gestures=[], dom=new Map(), components=new Map(), keyState=new Set();
   const box=(x=0,y=0,width=800,height=700)=>({x,y,left:x,top:y,width,height,right:x+width,bottom:y+height});
@@ -43,12 +44,17 @@ function fixture({
   tab.getAttribute=name=>name==='data-tid'?workflowRef.tab_tid:null;
   dom.set('tab',tab);
   const canvas=el('canvas',box(260,30));
+  Object.assign(canvas,{clientWidth:800,clientHeight:700,scrollWidth:1000,scrollHeight:1000});
   let scroll=27, restoreFails=ignoreRestore;
   Object.defineProperty(canvas,'scrollTop',{get:()=>scroll,set:value=>{
-    if (restoreFails && value===27) throw Error('view temporarily unavailable');
+    if (restoreFails && value===27) return;
     scroll=value;
   }});
   canvas.scrollLeft=13;
+  if (clampRestore) {
+    let left=13.5;
+    Object.defineProperty(canvas,'scrollLeft',{get:()=>left,set:value=>{left=Math.round(value);}});
+  }
   dom.set(canvasTid,canvas);
   const row=el('row',box(20,25,200,30));
   row.closest=()=>null;
@@ -65,7 +71,10 @@ function fixture({
   const vendorItem={VendorGuid:'vendor',Vendor:derivedVendor};
   const items=[
     {data:{vendorGuid:'vendor',vendor:derivedVendor},getTreeStore:()=>store},
-    {data:{vendorGuid:'older'},getTreeStore:()=>store},
+    {data:{vendorGuid:'older'},getTreeStore:()=>{
+      if (stalePalette) throw Error('detached palette record');
+      return store;
+    }},
   ];
   items[0].parentNode={isExpanded:()=>!folderCollapsed,collapse:()=>{folderCollapsed=true;}};
   let folderCollapsed=true, vendorSelection=[items[1]], offset={x:0,y:5};
@@ -73,6 +82,7 @@ function fixture({
   const section=()=>({collapsed:true,expand(){this.collapsed=false;},collapse(){this.collapsed=true;}});
   const panelSection=section(), accordion=section();
   const scroller={getPosition:()=>offset,scrollTo:(x,y)=>{offset={x,y};}};
+  if (stalePalette) delete scroller.scrollTo;
   const panel={
     getStore:()=>store,getSelection:()=>vendorSelection,getSelectionModel:()=>({
       deselectAll:()=>{vendorSelection=[];},select:records=>{vendorSelection=records;},
@@ -105,7 +115,9 @@ function fixture({
   };
   let selection=[];
   const nodes=[original,...Array.from({length:numberOfNodes-1},(_,i)=>new GraphNode('other-'+i))];
-  const diagram={FmxGraph:graph,FNodes:{FCollection:nodes},FLinks:{FCollection:[]},FAnnotation:{FCollection:[]},
+  const graphLink=(id,from,to)=>({FGuid:id,FSourcePort:{parent:from,FGuid:'out'},FTargetPort:{parent:to,FGuid:'in'}});
+  const graphLinks=dropLinkChange && nodes.length>1 ? [graphLink('existing',original,nodes[1])] : [];
+  const diagram={FmxGraph:graph,FNodes:{FCollection:nodes},FLinks:{FCollection:graphLinks},FAnnotation:{FCollection:[]},
     SelectItems:chosen=>{gestures.push('select');selection=chosen.map(n=>n.FCell);}};
   const field=value=>({getValue:()=>value,setValue:v=>{value=v;}});
   const closeForm=()=>dom.delete(formTid);
@@ -187,7 +199,7 @@ function fixture({
     packageNode:pkg,boundPackagePath:null,nodeTargetWorkflowNode:tree};
   const state={id:'doc',receipts:new Map([['prepare',receipt]])};
   const shutdown=[], saves={save:0,saveAs:0};
-  const map={FServerConnection:conn};
+  const map={FServerConnection:conn,SavePackage:()=>{saves.save++;},SavePackageAs:()=>{saves.saveAs++;}};
   if (cliDraft) {
     receipt.request=JSON.stringify({session:'session',intent:'new_draft'});
     receipt.packageInventoryBefore=0;
@@ -195,7 +207,6 @@ function fixture({
     conn.Session.IsPackageModified=()=>true;
     Object.assign(map,{
       PackageNodes:{Count:1,Items:()=>pkg},HasRunningNodes:()=>false,
-      SavePackage:()=>{saves.save++;},SavePackageAs:()=>{saves.saveAs++;},
       ClosePackage(target,...flags){
         assert.equal(target,pkg);
         assert.deepEqual(flags,[false,true]);
@@ -224,7 +235,7 @@ function fixture({
         if (selector.startsWith('[data-tid=')) return [dom.get(JSON.parse(selector.slice(10,-1)))].filter(Boolean);
         if (selector.endsWith('cnt;cnt;cmp"]')) return [dom.get('cli-save-prompt')].filter(Boolean);
         if (selector.endsWith('tlb;no"]')) return [dom.get('cli-discard')].filter(Boolean);
-        return [dom.get(formTid),dom.get('msgbox'),dom.get('cli-save-prompt')].filter(Boolean);
+        return [dom.get(formTid),dom.get('msgbox'),dom.get('cli-save-prompt'),...dropWindows.map(id=>dom.get(id))].filter(Boolean);
       },
       elementFromPoint:x=>x<260?row:canvas,
     },
@@ -240,10 +251,18 @@ function fixture({
   };
   state.document=context.document;
   const vm=runInNewContext('globalThis',context);
-  let dragging=false, dropped=false, dropPoint;
+  let dragging=false, dropped=false, dropPoint, phase, expirePhase, clockOffset=0;
   const page={
-    evaluate:async (fn,data)=>structuredClone(await vm.eval('('+fn.toString()+')')(structuredClone(data))),
-    waitForTimeout:async ()=>{},
+    evaluate:async (fn,data)=>{
+      phase=data?.name;
+      return structuredClone(await vm.eval('('+fn.toString()+')')(structuredClone(data)));
+    },
+    waitForTimeout:async ()=>{
+      if (expirePhase && phase===expirePhase) {
+        expirePhase=undefined;
+        clockOffset=60_000;
+      }
+    },
     keyboard:{down:async key=>keyState.add(key),up:async key=>keyState.delete(key)},
     mouse:{down:async()=>{dragging=true;dropped=false;},up:async()=>{dragging=false;},move:async (x,y)=>{
       if (!dragging || x<260) return;
@@ -252,9 +271,23 @@ function fixture({
       dropped=true;
       const mode=keyState.has('Control')?'derived':keyState.has('Shift')?'loop':'execute';
       gestures.push('drag:'+mode);
-      const Type={derived:GenericInheritedNode,execute:ExecuteNode,loop:LoopNode}[mode];
-      nodes.push(new Type('new-node',{Vendor:derivedVendor}));
+      const Type=classes[droppedNodeClass]??{derived:GenericInheritedNode,execute:ExecuteNode,loop:LoopNode}[mode];
+      const Instance=wrapDroppedNode?class extends Type {}:Type;
+      const added=new Instance('new-node',{Vendor:wrongVendor?{}:derivedVendor});
+      nodes.push(added);
+      if (stickyDrag) model.FDraggedNode=added;
+      if (dropLinkChange==='autolink') graphLinks.push(graphLink('native-autolink',original,added));
+      if (dropLinkChange==='retarget') graphLinks[0].FTargetPort={parent:added,FGuid:'in'};
+      for (const id of dropWindows) {
+        const dialog=el(id);
+        dialog.checkVisibility=options=>!(id==='css-hidden' && options.checkVisibilityCSS);
+        dialog.closest=selector=>id==='drag-proxy' && selector.includes('.x-dd-drag-proxy')
+          || id==='tip' && selector.includes('.x-tip') ? dialog : null;
+        if (id==='OpenDialogForm') components.set(id,{hidden:true});
+        dom.set(id,dialog);
+      }
       scroll=120;
+      if (clampRestore) canvas.scrollHeight=724;
       vendorSelection=[items[0]];
     }},
   };
@@ -281,8 +314,14 @@ function fixture({
   }
   const observe={action_key:'workspace.observe',action_revision:'1',operation_id:'read-ui',phase:'observed',status:'SUCCEEDED',
     effect_possible:false,error:null,trace:[],output:{origin,loginom_build:'7.4.2',authenticated:true,workflow_ref:workflowRef,ui:{elements:[]}}};
-  const execute=async code=>code.includes('function workspaceUiCapability(')?observe:runInNewContext(code)(page);
-  return {metadata,gestures,page,openPorts,execute,shutdown,saves,get dropPoint(){return dropPoint;},get view(){return [canvas.scrollTop,canvas.scrollLeft,offset.y,accordion.collapsed,
+  const execute=async code=>{
+    if (code.includes('function workspaceUiCapability(')) return observe;
+    clockOffset=0;
+    return runInNewContext(code,{Date:class extends Date {static now(){return Date.now()+clockOffset;}}})(page);
+  };
+  return {metadata,gestures,page,openPorts,execute,shutdown,saves,
+    expireWaitAfter:name=>{expirePhase=name;},hideWindow:id=>dom.delete(id),
+    get dropPoint(){return dropPoint;},get view(){return [canvas.scrollTop,canvas.scrollLeft,offset.y,accordion.collapsed,
     panelSection.collapsed,folderCollapsed,vendorSelection[0]?.data.vendorGuid];},allowRestore:()=>{restoreFails=false;},
     get mask(){return derivedVendor.Targets;},get scenario(){return original.data.Component.Engine.Model.WorkFlow;},
     runtime:createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},
@@ -358,6 +397,43 @@ for (const mode of ['execute','loop','derived']) {
   });
 }
 
+for (const mode of ['execute','derived']) {
+  test('instantiate settles '+mode+' when Studio retains the dropped node reference',async()=>{
+    const f=fixture({stickyDrag:true});
+    f.expireWaitAfter('proof');
+    const result=await f.runtime.runStudioOp(op,request({kind:'instantiate',mode,vendor_id:'vendor'}));
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.node_id,'new-node');
+    assert.equal(result.output.applied,true);
+    assert.deepEqual(f.gestures,['drag:'+mode]);
+    assert.deepEqual(f.saves,{save:0,saveAs:0});
+  });
+}
+
+test('instantiate ignores hidden ExtJS windows and drag decorations left after drop',async()=>{
+  const f=fixture({dropWindows:['OpenDialogForm','css-hidden','drag-proxy','tip']});
+  f.expireWaitAfter('proof');
+  const result=await f.runtime.runStudioOp(op,request({kind:'instantiate',mode:'derived',vendor_id:'vendor'}));
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.node_id,'new-node');
+});
+
+test('instantiate restores the closest canvas scroll after rounding and shrinking',async()=>{
+  const f=fixture({clampRestore:true});
+  f.expireWaitAfter('restore');
+  const result=await f.runtime.runStudioOp(op,request({kind:'instantiate',mode:'execute',vendor_id:'vendor'}));
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(f.view.slice(0,2),[24,14]);
+});
+
+test('instantiate restores the canvas and palette layout when palette selection and scroll are unavailable',async()=>{
+  const f=fixture({stalePalette:true});
+  const result=await f.runtime.runStudioOp(op,request({kind:'instantiate',mode:'execute',vendor_id:'vendor'}));
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(f.view.slice(0,2),[27,13]);
+  assert.deepEqual(f.view.slice(3,6),[true,true,true]);
+});
+
 test('palette placement stays within model bounds when the canvas is zoomed, translated and scrolled',async()=>{
   const f=fixture({scale:2,translate:{x:5,y:5}});
   const result=await f.runtime.runStudioOp(op,request({kind:'instantiate',mode:'execute',vendor_id:'vendor'}));
@@ -365,6 +441,45 @@ test('palette placement stays within model bounds when the canvas is zoomed, tra
   const {x,y}=f.dropPoint;
   const modelX=(x-260+13)/2-5, modelY=(y-30+27)/2-5;
   assert.ok([modelX,modelY].every(value=>value>=64 && value<=10000),JSON.stringify({modelX,modelY}));
+});
+
+test('palette placement leaves a buffer beyond the native autolink radius',async()=>{
+  const f=fixture();
+  const result=await f.runtime.runStudioOp(op,request({kind:'instantiate',mode:'derived',vendor_id:'vendor'}));
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  const {x,y}=f.dropPoint;
+  assert.ok(x-260+13-(10+32)>=240 || y-30+27-(15+32)>=240,JSON.stringify(f.dropPoint));
+});
+
+for (const [dropLinkChange,status] of [['autolink','SUCCEEDED'],['retarget','AMBIGUOUS']]) {
+  test('instantiate checks preservation of existing endpoints when the drop causes '+dropLinkChange,async()=>{
+    const f=fixture({numberOfNodes:2,dropLinkChange});
+    f.expireWaitAfter('proof');
+    const result=await f.runtime.runStudioOp(op,request({kind:'instantiate',mode:'derived',vendor_id:'vendor'}));
+    assert.equal(result.status,status,JSON.stringify(result));
+    if (status==='AMBIGUOUS') assert.match(result.error.message,/proof \(links_changed\)/);
+    assert.deepEqual(f.saves,{save:0,saveAs:0});
+  });
+}
+
+for (const droppedNodeClass of ['LoopNode','GenericInheritedNode']) {
+  test('execute does not accept '+droppedNodeClass+' as the dropped node',async()=>{
+    const f=fixture({droppedNodeClass});
+    f.expireWaitAfter('proof');
+    const result=await f.runtime.runStudioOp(op,request({kind:'instantiate',mode:'execute',vendor_id:'vendor'}));
+    assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+    assert.equal(result.error.code,'DERIVED_READBACK_TIMEOUT');
+    assert.match(result.error.message,/proof \(type_mismatch\)/);
+  });
+}
+
+test('derived instantiate requires the dropped node to refer to the requested vendor',async()=>{
+  const f=fixture({wrongVendor:true});
+  f.expireWaitAfter('proof');
+  const result=await f.runtime.runStudioOp(op,request({kind:'instantiate',mode:'derived',vendor_id:'vendor'}));
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.error.code,'DERIVED_READBACK_TIMEOUT');
+  assert.match(result.error.message,/proof \(vendor_mismatch\)/);
 });
 
 test('a pointer failure before the drag leaves the graph untouched and restores the palette',async()=>{
@@ -529,9 +644,12 @@ async function connectMcp(t,f,{cliDraft=false}={}) {
 
 test('the MCP route inspects, observes and recovers after view restoration fails',async t=>{
   const f=fixture({linked:true,ignoreRestore:true});
+  f.expireWaitAfter('restore');
   const {bridge,call}=await connectMcp(t,f);
   const pending=await call(op.tool.name,request(update));
   assert.equal(pending.status,'AMBIGUOUS',JSON.stringify(pending));
+  assert.equal(pending.error.code,'DERIVED_READBACK_TIMEOUT');
+  assert.match(pending.error.message,/restore \(restore_scroll\)/);
   assert.equal(pending.cleanup_complete,false);
   assert.equal(f.view[0],140);
   assert.equal(bridge.hasUnsettledWork(),true);
@@ -551,6 +669,35 @@ test('the MCP route inspects, observes and recovers after view restoration fails
   assert.equal(closed.browser_transport_closed,true);
   assert.equal(closed.clipboard_leases_retained,0);
 });
+
+for (const mode of ['execute','derived']) {
+  test('MCP recovery verifies an already dropped '+mode+' instance after a proof timeout',async t=>{
+    const f=fixture({stickyDrag:true,wrapDroppedNode:true,dropWindows:['blocking-dialog']});
+    f.expireWaitAfter('proof');
+    const {bridge,call}=await connectMcp(t,f);
+    const pending=await call(op.tool.name,request({kind:'instantiate',mode,vendor_id:'vendor'}));
+    assert.equal(pending.status,'AMBIGUOUS',JSON.stringify(pending));
+    assert.equal(pending.error.code,'DERIVED_READBACK_TIMEOUT');
+    assert.match(pending.error.message,/proof \(dialog_open\)/);
+    const inspected=await call('dock_operation_inspect',{operation_id:'lifecycle'});
+    assert.deepEqual(inspected.output.recovery_options,['accept_observed_state']);
+    f.hideWindow('blocking-dialog');
+    const observed=await call('dock_workspace_observe',{scope:'all'});
+    f.expireWaitAfter('proof');
+    const proof=await call('dock_operation_recover',{operation_id:'lifecycle',strategy:'accept_observed_state',
+      recovery_operation_id:'recovery',observation_id:observed.output.observation_id});
+    assert.equal(proof.status,'SUCCEEDED',JSON.stringify(proof));
+    assert.equal(proof.cleanup_complete,true);
+    assert.equal(proof.effect_possible,true);
+    assert.equal(proof.output.applied,true);
+    assert.equal(proof.output.node_id,'new-node');
+    assert.equal(proof.output.mode,mode);
+    assert.equal(proof.output.package_saved,false);
+    assert.equal(bridge.hasUnsettledWork(),false);
+    assert.deepEqual(f.gestures,['drag:'+mode]);
+    assert.deepEqual(f.saves,{save:0,saveAs:0});
+  });
+}
 
 test('accept_observed_state releases a completed Update with a stable mismatching graph',async t=>{
   const f=fixture({linked:true,localLinkDeleted:true,restoreLocalLink:true});
