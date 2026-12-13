@@ -68,10 +68,11 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   slowWizard=false,applyFailure,idlessPaletteRow=false,delayedPaletteLayout=false,paletteRowTimeout=false,
   labelOnlyPalette=false,activeVendors=false,sectionCollapseDirection,accordionCollapseDirection,
   nativeReferenceSource,restReadbackMismatch=false,restFillError=false,restAuthFailure,
-  xsdExternalReference=false,xsdReadbackMismatch=false,xsdTestMismatch=false,xsdBrowser,createdXsdIcon=xsdIcon}={}) {
+  xsdExternalReference=false,xsdReadbackMismatch=false,xsdTestMismatch=false,xsdBrowser,createdXsdIcon=xsdIcon,
+  xsdMask,xsdPickerFailure}={}) {
   let clock=Date.now(), navigatorOpen=false, selected, paletteRecord, wizard, draft, groupOpen=false, paletteOpen=false, menuOpen=false;
   let errorVisible=false;
-  let pickerOpen=false, pickedPath='', xsdTestOpen=false, fixtureFile;
+  let pickerOpen=false, pickerCancelled=false, pickedPath='', xsdTestOpen=false, fixtureFile;
   let authOpen=false, authOptionsOpen=false, authChoice, authCancelAt=Infinity;
   let browserCalls=0;
   let maskUntil=0, commitUntil=0, labelCommitted=false;
@@ -87,6 +88,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   const elements=[], components=new Map();
   function find(candidates,selector) {
     if (selector.startsWith('#')) return candidates.filter(e=>e.id===selector.slice(1));
+    if (selector==='input') return candidates.filter(e=>e.input);
     if (selector==='[data-recordid]') return candidates.filter(e=>e.record);
     if (selector.startsWith('.x-window')) return candidates.filter(e=>e.classes.includes('x-window'));
     if (selector.startsWith('.x-mask')) return candidates.filter(e=>selector.split(',').some(cls=>e.classes.includes(cls.slice(1))));
@@ -385,7 +387,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
       gestures.push('open XSD settings');
     }
     if (slowWizard) maskUntil=clock+80;
-    open(wizard,{FModelNode:selected.data.Data});
+    open(wizard,{FModelNode:selected.data.Data,FView:{el:{dom:wizardRoot}}});
   });
 
   const wizardRoot=element('tab1;WizardModelConnectionForm',{when:()=>wizard&&at(wizard)()});
@@ -394,38 +396,49 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     parent:wizardRoot,when:()=>wizardRoot.isConnected,click,
   });
   bind(setting('btnAuth',()=>{authOpen=true;authChoice=draft.auth;gestures.push('open REST authentication');}));
-  const authDialog=element('AuthModalWindow',{when:()=>authOpen && clock<authCancelAt,classes:['x-window']});
-  bind(authDialog);
-  bind(element('AuthModalWindow;btnCancel',{parent:authDialog,when:()=>authOpen,caption:'Отмена',click:()=>{
+  const authTid=wizardRoot.tid+';AuthModalWindow';
+  const authDialog=element(restAuthFailure==='foreign-window'?'other;'+authTid:authTid,{
+    when:()=>authOpen && clock<authCancelAt,classes:['x-window'],
+  });
+  bind(authDialog,{$className:'bg.connections.webservice.view.AuthModalWindow'});
+  bind(element(authTid+';btnCancel',{parent:authDialog,when:()=>authOpen,caption:'Отмена',click:()=>{
     authCancelAt=clock+160;
     gestures.push('cancel authentication');
   }}));
-  const authMode=element('AuthModalWindow;AuthenticationForm;pedAuthMode;ValueControl',{
-    parent:authDialog,when:()=>authOpen,click:()=>{authOptionsOpen=true;},
+  const authMode=element(authTid+';AuthenticationForm;pedAuthMode;ValueControl',{
+    parent:authDialog,when:()=>authOpen,
   });
-  const authOptions=element(authMode.tid+';boundlist',{when:()=>authOptionsOpen});
+  element(authMode.tid+';trg_picker',{parent:authMode,when:()=>authOpen,click:()=>{authOptionsOpen=true;}});
+  const authOptions=element(authMode.tid+';boundlist',{
+    when:()=>authOptionsOpen || (authOpen && authChoice==='Basic' && restAuthFailure==='picker-stays-visible'),
+  });
   const basic=element(authOptions.tid+';Basic',{parent:authOptions,when:()=>authOptionsOpen,caption:'Basic',click:()=>{
     authChoice='Basic';
     authOptionsOpen=false;
     gestures.push('choose Basic');
   }});
   const authCombo=bind(authMode,{getValue:()=>authChoice,getPicker:()=>({el:{dom:authOptions},getNode:()=>basic})});
-  Object.defineProperty(authCombo,'disabled',{get:()=>restAuthFailure==='mode-disabled' && authChoice==='Basic'});
+  Object.defineProperties(authCombo,{
+    disabled:{get:()=>restAuthFailure==='mode-disabled' && authChoice==='Basic'},
+    isExpanded:{get:()=>authOptionsOpen},
+  });
   const authModeInput=element(null,{parent:authMode,when:()=>authOpen});
   authModeInput.input=true;
   Object.defineProperty(authModeInput,'value',{get:()=>authChoice});
   for (const key of ['pedUserName','pedPassword']) {
-    const field=element('AuthModalWindow;AuthenticationForm;'+key+';ValueControl',{parent:authDialog,when:()=>authOpen});
-    bind(field,{getValue:()=>''});
-    const input=element(null,{parent:field,when:()=>authOpen});
+    const field=element(authTid+';AuthenticationForm;'+key+';ValueControl',{parent:authDialog,when:()=>authOpen});
+    const input=element(null,{parent:field,when:()=>authOpen && authChoice==='Basic'
+      && !(key==='pedPassword' && restAuthFailure==='hidden-password')});
     input.input=true;
     input.value='';
+    bind(field,{inputEl:{dom:input},getValue:()=>key==='pedPassword' && restAuthFailure==='native-password'?secret:''});
   }
-  const authOk=element('AuthModalWindow;btnOK',{parent:authDialog,when:()=>authOpen,caption:'OK',click:()=>{
+  const authOk=element(authTid+';btnOK',{parent:authDialog,when:()=>authOpen,caption:'OK',click:()=>{
     gestures.push('apply authentication choice');
     if (restAuthFailure==='accept-reply') throw Error('button reply lost');
     draft.auth=authChoice;
     authOpen=false;
+    if (restAuthFailure==='accept-closed-reply') throw Error('button reply lost');
   }});
   bind(authOk);
   const schemas=setting('grdFiles;tbl');
@@ -433,20 +446,38 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     getColumnManager:()=>({getColumns:()=>[{text:'Имя файла',dataIndex:'FileName'}]}),
     getStore:()=>({getRange:()=>draft.schemas.map(FileName=>({data:{FileName}})),getCount:()=>draft.schemas.length}),
   });
-  bind(setting('btnAdd',()=>{pickerOpen=true;gestures.push('pick schema');}));
+  const setPickerOpen=open=>{
+    pickerOpen=open;
+    if (['wizard','wizard-plus-foreign','wizard-x-mask-msg'].includes(xsdMask)) {
+      if (open) wizardRoot.classes.push(xsdMask==='wizard-x-mask-msg'?'x-mask-msg':'bg-mask-message');
+      else wizardRoot.classes.pop();
+    }
+  };
+  bind(setting('btnAdd',()=>{setPickerOpen(true);gestures.push('pick schema');}));
+  element(null,{when:()=>pickerOpen && ['foreign','wizard-plus-foreign'].includes(xsdMask),classes:['bg-mask-message']});
+  element('other;OpenDialogForm',{when:()=>pickerOpen && xsdMask==='other-window',classes:['x-window']});
   const picker=element('OpenDialogForm',{when:()=>pickerOpen,classes:['x-window']});
   bind(picker,{$className:'bg.filedialog.view.OpenDialogForm'});
   const filename=element('OpenDialogForm;edtFileName',{parent:picker,when:()=>pickerOpen});
   const filenameInput=element(null,{parent:filename,when:()=>pickerOpen});
   filenameInput.input=true;
-  filenameInput.fill=value=>{pickedPath=value;};
+  filenameInput.fill=value=>{
+    if (xsdPickerFailure!=='blank-input') pickedPath=value;
+  };
   Object.defineProperty(filenameInput,'value',{get:()=>pickedPath});
-  bind(filename,{getValue:()=>pickedPath});
-  bind(element('OpenDialogForm;btnOpen',{parent:picker,when:()=>pickerOpen,click:()=>{
-    draft.schemas.push(pickedPath);
-    pickerOpen=false;
-    gestures.push('add schema');
+  bind(filename,{inputEl:{dom:filenameInput},getValue:()=>xsdPickerFailure==='native-value'?'':pickedPath});
+  bind(element('OpenDialogForm;btnCancel',{parent:picker,when:()=>pickerOpen,caption:'Отмена',click:()=>{
+    pickerCancelled=true;
+    setPickerOpen(false);
+    gestures.push('cancel schema picker');
   }}));
+  const pickerOpenButton=element('OpenDialogForm;btnOpen',{parent:picker,when:()=>pickerOpen,click:()=>{
+    draft.schemas.push(xsdPickerFailure==='wrong-row'?'other.xsd':pickedPath);
+    setPickerOpen(false);
+    gestures.push('add schema');
+    if (xsdPickerFailure==='open-closed-reply') throw Error('button reply lost');
+  }});
+  bind(pickerOpenButton);
   const testBox=element('msgbox-2',{when:()=>xsdTestOpen,classes:['x-window']});
   const testText=element(null,{parent:testBox,when:()=>xsdTestOpen,
     caption:xsdTestMismatch?'Cannot test '+schemaPath:'Тестирование соединения прошло успешно'});
@@ -529,7 +560,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   if (applyFailure==='btn_missing') Object.defineProperty(applyButton,'isConnected',{get:()=>false});
   setting('btnClose',()=>{
     const close=()=>open(connections,listView);
-    if (memoryFailure) {
+    if (memoryFailure || pickerCancelled) {
       gestures.push('cancel wizard');
       confirm('Подтвердить','Вы действительно хотите закрыть мастер настройки?','Да',()=>{
         gestures.push('confirm cancel');
@@ -578,7 +609,8 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     locator:selector=>{
       const el=doc.querySelector(selector);
       const click=async ({trial,button,timeout}={})=>{
-        if (trial && el===authOk && restAuthFailure==='accept-timeout') {
+        if (trial && ((el===authOk && restAuthFailure==='accept-timeout')
+          || (el===pickerOpenButton && xsdPickerFailure==='open-hit-timeout'))) {
           clock+=timeout;
           throw Error('button hit-test timeout');
         }
@@ -659,8 +691,8 @@ test('CONN-10 creates one inactive REST GET card and rereads its own settings', 
   assert.equal(f.cards.length,2);
 });
 
-test('CONN-11 sets up and rereads a card with the native Studio XSD icon', async()=>{
-  const f=fixture({initial:[{}],neighbor:true,existingLink:true,createdXsdIcon:'bg-vendor-icon-xsdfilesconnection'});
+test('CONN-11 sets up and rereads a native XSD card while the picker masks its own wizard', async()=>{
+  const f=fixture({initial:[{}],neighbor:true,existingLink:true,createdXsdIcon:'bg-vendor-icon-xsdfilesconnection',xsdMask:'wizard'});
   const result=await f.run({action:'create_xsd',label:'Demo XSD',xsd_path:f.schemaPath});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.deepEqual(result.output,{
@@ -676,6 +708,49 @@ test('CONN-11 sets up and rereads a card with the native Studio XSD icon', async
   assert.equal(f.links.length,1);
   assert.equal(f.current(),true);
   assert.equal(f.fileOpen(),false);
+});
+
+test('CONN-11 cancels its own picker and removes the provisional card on failure before Open is dispatched',async()=>{
+  for (const [xsdPickerFailure,stage] of [
+    ['blank-input','xsd_picker_binding'],['native-value','xsd_picker_binding'],['open-hit-timeout','xsd_picker_confirm'],
+  ]) {
+    const f=fixture({initial:[{}],xsdMask:'wizard',xsdPickerFailure});
+    const result=await f.run({action:'create_xsd',label:'Demo XSD',xsd_path:f.schemaPath});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.ok(result.error.message.includes(`[stage=${stage}]`));
+    assert.equal(result.cleanup_complete,true);
+    assert.deepEqual(f.gestures,['create XSD','open XSD settings','pick schema','cancel schema picker',
+      'cancel wizard','confirm cancel','open delete','delete card']);
+    assert.deepEqual(f.cards.map(({id})=>id),[sqliteId]);
+    assert.equal(f.current(),true);
+    assert.equal(f.fileOpen(),false);
+  }
+});
+
+test('CONN-11 leaves the picker alone under competing windows or unowned masks',async()=>{
+  for (const xsdMask of ['foreign','wizard-plus-foreign','wizard-x-mask-msg','other-window']) {
+    const f=fixture({initial:[{}],xsdMask});
+    const result=await f.run({action:'create_xsd',label:'Demo XSD',xsd_path:f.schemaPath});
+    assert.equal(result.status,'AMBIGUOUS',xsdMask);
+    assert.match(result.error.message,/\[stage=xsd_picker_input\]/u);
+    assert.deepEqual(f.gestures,['create XSD','open XSD settings','pick schema']);
+    assert.equal(f.fileOpen(),false);
+  }
+});
+
+test('CONN-11 leaves the wizard pending after an unconfirmed file selection',async()=>{
+  for (const [xsdPickerFailure,stage] of [['open-closed-reply','xsd_picker_confirm'],['wrong-row','xsd_picker_readback']]) {
+    const f=fixture({initial:[{}],xsdMask:'wizard',xsdPickerFailure});
+    const parameters={action:'create_xsd',label:'Demo XSD',xsd_path:f.schemaPath};
+    const result=await f.run(parameters);
+    assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+    assert.ok(result.error.message.includes(`[stage=${stage}]`));
+    assert.equal(result.cleanup_complete,false);
+    assert.deepEqual(await f.run(parameters),result);
+    assert.deepEqual(f.gestures,['create XSD','open XSD settings','pick schema','add schema']);
+    assert.deepEqual(f.cards.map(({id})=>id),[sqliteId,newId]);
+    assert.equal(f.fileOpen(),false);
+  }
 });
 
 const chromiumPath=process.env.LOGINOM_DOCK_TEST_BROWSER??chromium.executablePath();
@@ -802,6 +877,26 @@ test('CONN-10 cancels its own dialog when Basic can no longer be verified',async
   assert.equal(f.current(),true);
 });
 
+test('CONN-10 refuses Basic until both credential fields are visibly empty and the picker closes',async()=>{
+  for (const restAuthFailure of ['hidden-password','native-password','picker-stays-visible']) {
+    const f=fixture({initial:[{}],restAuthFailure});
+    const result=await f.run({action:'create_rest',label:'Demo REST',base_url:'https://example.invalid/demo',authentication:'basic'});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.match(result.error.message,/\[stage=rest_authentication_accept\]/u);
+    assert.deepEqual(f.gestures,['create REST','open REST settings','fill url','open REST authentication',
+      'choose Basic','cancel authentication','open delete','delete card']);
+    assert.deepEqual(f.cards.map(({id})=>id),[sqliteId]);
+  }
+});
+
+test('CONN-10 leaves a same-suffix authentication window from another wizard alone',async()=>{
+  const f=fixture({initial:[{}],restAuthFailure:'foreign-window'});
+  const result=await f.run({action:'create_rest',label:'Demo REST',base_url:'https://example.invalid/demo',authentication:'basic'});
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.match(result.error.message,/\[stage=rest_authentication_mode\]/u);
+  assert.deepEqual(f.gestures,['create REST','open REST settings','fill url','open REST authentication']);
+});
+
 test('CONN-10 leaves time for its delayed dialog closure and rollback when the OK hit-test times out',async()=>{
   const f=fixture({initial:[{}],restAuthFailure:'accept-timeout'});
   const result=await f.run({action:'create_rest',label:'Demo REST',base_url:'https://example.invalid/demo',authentication:'basic'});
@@ -823,6 +918,18 @@ test('CONN-10 leaves an unacknowledged Basic OK pending without another dialog g
   assert.deepEqual(await f.run(parameters),result);
   assert.deepEqual(f.gestures,['create REST','open REST settings','fill url','open REST authentication',
     'choose Basic','apply authentication choice']);
+});
+
+test('CONN-10 leaves the draft alone when Basic OK closes the window and loses its reply',async()=>{
+  const f=fixture({initial:[{}],restAuthFailure:'accept-closed-reply'});
+  const parameters={action:'create_rest',label:'Demo REST',base_url:'https://example.invalid/demo',authentication:'basic'};
+  const result=await f.run(parameters);
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.cleanup_complete,false);
+  assert.deepEqual(await f.run(parameters),result);
+  assert.deepEqual(f.gestures,['create REST','open REST settings','fill url','open REST authentication',
+    'choose Basic','apply authentication choice']);
+  assert.deepEqual(f.cards.map(({id})=>id),[sqliteId,newId]);
 });
 
 test('new providers refuse credentials, unsafe URLs and paths outside personal inputs before browser work', async()=>{

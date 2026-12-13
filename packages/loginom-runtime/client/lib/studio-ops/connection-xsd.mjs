@@ -8,14 +8,24 @@ export function validateXsdPath(path,binding,workspace) {
   if (!/\.xsd$/i.test(path) || /["'<>:;|*]/u.test(path)) throw Error('Use exactly one XSD file in the prepared inputs directory');
 }
 
-export async function configureXsd({target,parameters,wait,inspect,gesture,withDialog,stage,page,remaining}) {
-  stage('xsd_select_file');
-  await withDialog('picker',async(opening,dialog)=>{
-    const selector=await wait(()=>dialog('fileField'));
-    await page.locator(selector).fill(parameters.xsd_path,{timeout:remaining()});
-    await gesture('providerDialog',{target,kind:'picker',control:'openFile'},{opening});
-    await wait(()=>inspect('providerCheck',{target}));
-  });
+export async function configureXsd({parameters,wait,withDialog,stage,page,remaining}) {
+  const deadline=Date.now()+remaining()-5_000;
+  stage('xsd_picker_open');
+  await withDialog('picker',async({read,confirm,verify})=>{
+    stage('xsd_picker_input');
+    const selector=await wait(()=>read('fileField'),deadline);
+    const input=page.locator(selector);
+    await input.click({trial:true,timeout:remaining(deadline)});
+    if (await read('fileField')!==selector) throw Error('file field changed');
+    stage('xsd_picker_fill');
+    await input.fill(parameters.xsd_path,{timeout:remaining(deadline)});
+    stage('xsd_picker_binding');
+    await wait(async()=>await read('fileValue')===selector,deadline);
+    stage('xsd_picker_confirm');
+    await confirm('openFile');
+    stage('xsd_picker_readback');
+    await wait(verify);
+  },{deadline});
 }
 
 export async function xsdSurface({phase,args,parameters,field,committed,native,selector,visible,
@@ -68,14 +78,25 @@ export async function xsdSurface({phase,args,parameters,field,committed,native,s
     if (windows.length!==1 || !opening) return null;
     if (args.kind==='picker') {
       const picker=exact('OpenDialogForm'), component=native(picker);
-      if (window!==picker || component?.el?.dom!==picker || component.$className!=='bg.filedialog.view.OpenDialogForm') return null;
-      const field=exact('OpenDialogForm;edtFileName'), input=field?.querySelector('input');
-      if (!visible(input) || !picker.contains(field) || input.disabled || input.readOnly) return null;
+      if (!picker || window!==picker || component?.el?.dom!==picker || component.$className!=='bg.filedialog.view.OpenDialogForm'
+        || (opening.picker && (opening.picker!==picker || opening.pickerComponent!==component))) return null;
+      const button=(name,caption)=>{
+        const element=exact('OpenDialogForm;'+name), control=native(element);
+        return element && picker.contains(element) && control?.el?.dom===element && control.disabled===false
+          && (!caption || element.textContent.trim()===caption) ? selector(element):null;
+      };
+      if (args.control==='cancel') return opening.picker===picker ? button('btnCancel','Отмена'):null;
+      opening.picker=picker;
+      opening.pickerComponent=component;
+      const field=exact('OpenDialogForm;edtFileName'), control=native(field), input=control?.inputEl?.dom;
+      if (!field || !picker.contains(field) || control?.el?.dom!==field || control.disabled!==false
+        || !visible(input) || !field.contains(input) || field.querySelectorAll('input').length!==1
+        || input.disabled || input.readOnly || (opening.fileInput && opening.fileInput!==input)) return null;
+      opening.fileInput=input;
       if (args.control==='fileField') return selector(input);
-      const open=exact('OpenDialogForm;btnOpen');
-      const control=native(field), button=native(open);
-      return input.value===parameters.xsd_path && control?.el?.dom===field && control.getValue?.()===parameters.xsd_path
-        && picker.contains(open) && button?.el?.dom===open && button.disabled===false ? selector(open):null;
+      if (input.value!==parameters.xsd_path || control.getValue?.()!==parameters.xsd_path) return null;
+      if (args.control==='fileValue') return selector(input);
+      return args.control==='openFile' ? button('btnOpen'):null;
     }
     const box=globalThis.Ext?.Msg, message=box?.msg?.el?.dom, ok=box?.msgButtons?.ok, button=ok?.el?.dom;
     return args.kind==='test' && box?.el?.dom===window && native(window)===box && box.cfg && box.cfg!==opening.prior

@@ -8,38 +8,30 @@ export function validateRestUrl(value) {
 
 export const restVendor=';pnlConnectionsTree;headercontainer;text_Источники_данных>Веб-сервисы>REST-сервис;TreeText';
 
-export async function configureRest({target,parameters,fill,wait,inspect,gesture,withDialog,remaining,stage}) {
+export async function configureRest({target,parameters,fill,wait,inspect,withDialog,remaining,stage}) {
   stage('rest_url');
   await fill('pedURL;ValueControl',parameters.base_url);
   if (parameters.authentication==='basic') {
     // Reserve time within the action deadline to close the dialog and restore the module.
     const deadline=Date.now()+remaining()-5_000;
     stage('rest_authentication_open');
-    await withDialog('auth',async opening=>{
-      const click=(control,options)=>gesture('providerDialog',{target,kind:'auth',control},{opening,...options});
-      let okDispatched=false;
-      try {
-        stage('rest_authentication_mode');
-        await click('authMode',{deadline});
-        stage('rest_authentication_basic');
-        await click('basic',{deadline});
-        stage('rest_authentication_accept');
-        await click('accept',{deadline,beforeClick:()=>{okDispatched=true;}});
-      } catch (error) {
-        if (okDispatched) throw error;
-        try {
-          await click('cancel');
-          await wait(async()=>await inspect('location')==='wizard');
-        } catch {}
-        throw error;
-      }
+    await withDialog('auth',async({click,confirm,verify})=>{
+      stage('rest_authentication_mode');
+      await click('authMode');
+      stage('rest_authentication_basic');
+      await click('basic');
+      stage('rest_authentication_accept');
+      await confirm('accept');
+      stage('rest_method_authentication');
+      await wait(verify);
     },{deadline});
+    return;
   }
   stage('rest_method_authentication');
   await wait(()=>inspect('providerCheck',{target}));
 }
 
-export function restSurface({phase,args,field,committed,parameters,configured,native,selector,visible,exact,windows,opening}) {
+export function restSurface({phase,args,field,committed,parameters,configured,native,selector,visible,exact,wizard,windows,opening}) {
   const nativeButton=element=>element && native(element)?.el?.dom===element && native(element).disabled===false
     ? selector(element):null;
   const comboValue=(element,value)=>{
@@ -58,30 +50,43 @@ export function restSurface({phase,args,field,committed,parameters,configured,na
     return triggers.length===1 ? selector(triggers[0]):null;
   }
   if (phase==='providerDialog') {
-    const window=exact('AuthModalWindow');
+    const tid=wizard.getAttribute('data-tid')+';AuthModalWindow';
+    const window=exact(tid);
     const dialog=native(window);
     if (args.kind!=='auth' || !window || !opening || windows.length!==1 || windows[0]!==window || dialog?.el?.dom!==window
-      || (opening.authDialog && opening.authDialog!==dialog)) return null;
+      || dialog.$className!=='bg.connections.webservice.view.AuthModalWindow'
+      || (opening.authDialog && (opening.authDialog!==dialog || opening.authWindow!==window))) return null;
     if (args.control==='cancel') {
-      const button=exact('AuthModalWindow;btnCancel');
+      const button=exact(tid+';btnCancel');
       return opening.authDialog===dialog && window.contains(button)?nativeButton(button):null;
     }
     opening.authDialog=dialog;
-    const prefix='AuthModalWindow;AuthenticationForm;';
+    opening.authWindow=window;
     const item=name=>{
-      const control=exact(prefix+name+';ValueControl')??exact(prefix+name);
+      const control=exact(tid+';AuthenticationForm;'+name+';ValueControl');
       return window.contains(control)?control:null;
     };
     const mode=item('pedAuthMode'), combo=native(mode);
     if (combo?.el?.dom!==mode || !mode || combo.disabled===true) return null;
-    if (args.control==='authMode') return selector(mode);
+    if (args.control==='authMode') {
+      const trigger=combo.getTrigger?.('picker')?.el?.dom ?? exact(mode.getAttribute('data-tid')+';trg_picker');
+      return combo.isExpanded===false && mode.contains(trigger) ? selector(trigger):null;
+    }
     if (args.control==='basic') {
       const option=exact(mode.getAttribute('data-tid')+';boundlist;Basic');
-      return option && combo.getPicker?.()?.el?.dom?.contains(option) && option.textContent.trim()==='Basic' ? selector(option):null;
+      return combo.isExpanded===true && option && combo.getPicker?.()?.el?.dom?.contains(option)
+        && option.textContent.trim()==='Basic' ? selector(option):null;
     }
-    const ok=exact('AuthModalWindow;btnOK')??exact('AuthModalWindow;btnOk');
+    const emptyCredential=name=>{
+      const element=item(name), control=native(element), input=control?.inputEl?.dom;
+      return control?.el?.dom===element && element?.contains(input) && visible(input)
+        && element.querySelectorAll('input').length===1 && !input.disabled && !input.readOnly
+        && control.disabled===false && input.value==='' && control.getValue?.()==='';
+    };
+    const ok=exact(tid+';btnOK');
     return args.control==='accept' && window.contains(ok) && ['OK','ОК'].includes(ok.textContent.trim())
-      && comboValue(mode,'Basic') && committed(item('pedUserName'),'') && committed(item('pedPassword'),'') ? nativeButton(ok):null;
+      && combo.isExpanded===false && !visible(combo.getPicker?.()?.el?.dom) && comboValue(mode,'Basic')
+      && emptyCredential('pedUserName') && emptyCredential('pedPassword') ? nativeButton(ok):null;
   }
   const url=field('pedURL;ValueControl');
   const method=field('pedVerb;ValueControl');

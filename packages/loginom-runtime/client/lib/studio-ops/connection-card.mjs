@@ -129,6 +129,7 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
   const {document_id,workflow_id,action,label,mode,database,active,provider:creatingProvider}=task.parameters;
   const creating=action==='create' || !!adapter;
   let effect=false, leftScenario=false, restoring=false, canCancelWizard=false;
+  let providerDialogPending=false;
   let before, target, provisional, connectionsOpening, connectionsOpened=false, fileLease, fileCleanupPending=false;
   let palettePending=false, stage='scenario', paletteDetail;
   const surfaceCode=(phase,args,opening='null')=>
@@ -333,19 +334,37 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
       };
       const withDialog=async(kind,use,{deadline}={})=>{
         const args={target,kind};
-        let opening;
+        const inWizard=kind!=='test';
+        let opening, confirming=false;
+        const read=control=>inspect('providerDialog',{...args,control},opening);
+        const click=(control,options)=>gesture('providerDialog',{...args,control},{opening,deadline,...options});
         try {
           await gesture('providerButton',args,{deadline,beforeClick:async selector=>{
             opening=await page.evaluateHandle(surfaceCode('providerOpening',{...args,selector}));
             if (!await opening.evaluate(value=>!!value)) throw Error('dialog owner changed');
+            // Outer rollback needs a verified return from the child dialog.
+            if (inWizard) providerDialogPending=true;
           }});
-          await use(opening,control=>inspect('providerDialog',{...args,control},opening));
+          try {
+            await use({read,click,confirm:control=>click(control,{beforeClick:()=>{confirming=true;}}),
+              verify:()=>inspect('providerCheck',args,opening)});
+          } catch (error) {
+            if (inWizard && !confirming) {
+              try {
+                await click('cancel',{deadline:task.deadline});
+                await wait(()=>inspect('providerClosed',args,opening));
+                providerDialogPending=false;
+              } catch {}
+            }
+            throw error;
+          }
+          if (inWizard) providerDialogPending=false;
         } finally { await opening?.dispose(); }
       };
       stage='provider_settings';
       if (target.active!==false) throw Error('new card is not inactive');
       await openSettings();
-      await adapter.configure({target,parameters:task.parameters,fill,wait,inspect,gesture,withDialog,page,remaining,stage:value=>{stage=value;}});
+      await adapter.configure({target,parameters:task.parameters,fill,wait,inspect,withDialog,page,remaining,stage:value=>{stage=value;}});
       stage='provider_label';
       await fill('fldLabel',label);
       stage='provider_apply';
@@ -370,9 +389,7 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
       if (adapter.localFile) {
         stage='xsd_local_test';
         await gesture('cardRow',{target});
-        await withDialog('test',async opening=>{
-          await gesture('providerDialog',{target,kind:'test',control:'testOk'},{opening});
-        });
+        await withDialog('test',({click})=>click('testOk'));
         target=await wait(async()=>{
           const tested=await readSaved();
           return tested?.status==='off'?tested:null;
@@ -516,7 +533,7 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
     return receipt('SUCCEEDED');
   } catch {
     // Native errors may contain connection strings, URLs or credentials.
-    if (leftScenario && !restoring) {
+    if (leftScenario && !restoring && !providerDialogPending) {
       try { await restore(); } catch {}
     }
     try { await releaseFile(); } catch {}
@@ -593,7 +610,11 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
     : current===connections && ['ConnectionsViewWizard','ListViewForm'].includes(view?.constructor?.name) ? 'list'
     : isWizard ? 'wizard' : null;
   const root=view?.FView?.el?.dom;
-  const windows=all('.x-window,[role="dialog"],[role="alertdialog"]').filter(visible);
+  const childDialog=args.kind==='auth' || args.kind==='picker';
+  const readWindows=()=>all('.x-window,[role="dialog"],[role="alertdialog"]'
+    +(childDialog?',.bg-dialog,.x-message-box,[aria-modal="true"]':'')).filter(visible);
+  const windows=readWindows();
+  const xsdPicker=phase==='providerDialog' && parameters.provider==='xsd' && args.kind==='picker';
   const errorBox=()=>globalThis.bg.ext?.errormessage?.ErrorMsg?.FInstance?.FMessageBox;
   const sqliteIcon='bg-vendor-icon-sqliteunidacdbconnection';
   const providerOf=icon=>icon===sqliteIcon?'sqlite'
@@ -638,7 +659,7 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
       && ok && dialog.contains(ok) && native(ok)===button && button.disabled===false && ok.textContent.trim()==='OK'
       ? selector(ok) : null;
   }
-  if ((windows.length && phase!=='providerDialog') || all('.x-mask-msg,.bg-mask-message').some(visible)) return null;
+  if ((windows.length && phase!=='providerDialog') || (!xsdPicker && all('.x-mask-msg,.bg-mask-message').some(visible))) return null;
   if (phase==='location') return where;
   if (!where) return null;
   if (phase==='providerPreflight') return where==='scenario' && !masked()
@@ -780,7 +801,8 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
       || view.FModelNode!==card.FConnectionNode) return null;
     requireOwnership();
     if (phase!=='providerDialog' && masked()) return null;
-    const wizard=exact(workflow.prefix+';WizardModelConnectionForm');
+    const wizardTid=workflow.prefix+';WizardModelConnectionForm';
+    const wizard=exact(wizardTid);
     if (!visible(wizard)) return null;
     const field=suffix=>{
       const matches=[...wizard.querySelectorAll('[data-tid$='+JSON.stringify(';'+suffix)+']')].filter(visible);
@@ -809,14 +831,31 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
     }
     if (phase==='providerCommit') return committed(element,args.value);
     if (phase.startsWith('provider')) {
-      if (phase==='providerDialog' && (!opening || opening.controller!==controller || opening.view!==view
-        || opening.current!==current || opening.wizard!==wizard || opening.kind!==args.kind)) return null;
+      const dialogState=()=>{
+        if (opening.controller!==controller || opening.view!==view || opening.current!==current
+          || opening.root!==view?.FView?.el?.dom || opening.wizard!==wizard || opening.kind!==args.kind
+          || exact(wizardTid)!==wizard || !visible(wizard)) return false;
+        const currentWindows=readWindows();
+        if (phase!=='providerDialog') return currentWindows.length===0 && !masked();
+        if (currentWindows.length!==1 || currentWindows[0]!==windows[0]) return false;
+        const masks=all(xsdPicker?'.x-mask,.x-mask-msg,.bg-mask-message':'.x-mask-msg,.bg-mask-message').filter(visible);
+        if (!masks.length) return true;
+        const [mask]=masks;
+        // Only the underlying XSD wizard may be masked while its picker is active.
+        return xsdPicker && masks.length===1 && mask.classList.contains('bg-mask-message')
+          && !mask.classList.contains('x-mask-msg') && !mask.classList.contains('x-mask')
+          && (mask===wizard || (mask===root && root.contains(wizard))) && !mask.contains(windows[0]);
+      };
+      if ((phase==='providerDialog' && !opening) || (opening && !dialogState())) return null;
+      if (phase==='providerClosed') return true;
       const read=await providerSurface({phase:phase==='providerOpening'?'providerButton':phase,
         field,committed,parameters,configured:phase==='providerApply'||args.configured,
         args,native,selector,visible,exact,all,wizard,windows,opening});
       requireOwnership();
-      if (phase==='providerOpening') return read===args.selector
-        ? {controller,view,current,wizard,kind:args.kind,prior:globalThis.Ext?.Msg?.cfg}:null;
+      if (opening && !dialogState()) return null;
+      if (phase==='providerOpening') return read===args.selector && !readWindows().length && !masked()
+        && exact(wizardTid)===wizard && visible(wizard) && view?.FView?.el?.dom===root
+        ? {controller,view,current,root,wizard,kind:args.kind,prior:globalThis.Ext?.Msg?.cfg}:null;
       if (phase!=='providerApply') return read;
       const done=field('btnDone');
       return read && native(done)?.el?.dom===done && native(done).disabled===false ? selector(done) : null;
