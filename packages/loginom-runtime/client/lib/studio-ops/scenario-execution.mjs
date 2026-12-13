@@ -550,45 +550,6 @@ async function executeScenario(task,redact,consolePageSize,consoleLineLength) {
       return await observe(false);
     }
 
-    if (mode==='deactivate_subnodes'){
-      need(target.kind==='modelgeneric','The selected node is not a submodel');
-      const unit=await children(data),flow=await unit.WorkFlow,connections=await unit.Connections;
-      const {all}=await inventory(flow);
-      const inner=await Promise.all(all.map(async data=>({data,id:await guid(data)})));
-      const active=new Set((await readStatuses(inner)).filter(e=>e.status===4).map(e=>e.node_id));
-      const outerBefore=new Map((await readStatuses(entries)).map(e=>[e.node_id,e.status]));
-      need(typeof connections?.DeactivateAllAsync==='function' && typeof flow?.DeactivateAllAsync==='function',
-        'The submodel deactivation command is unavailable');
-      watch(inner,async (nodes,recovering)=>{
-        if (!native?.settled || !idle(entries)) return null;
-        if (!recovering && native.failed) throw native.error;
-        const outerConfirmed=(await readStatuses(entries)).every(e=>{
-          const before=outerBefore.get(e.node_id);
-          // Studio may deactivate the selected submodel shell along with its subnodes.
-          return e.status===before || (e.node_id===node_id && before===4 && e.status===2);
-        });
-        if (!native.failed && outerConfirmed && workflowIssued && nodes.every(e=>!active.has(e.node_id) || e.status===2))
-          return {result:'completed'};
-        return recovering?{result:'observed'}:null;
-      },async recovering=>{
-        assertGraph();
-        if (recovering){
-          const current=await inventory(await (await children(data)).WorkFlow);
-          need(JSON.stringify(await Promise.all(current.all.map(guid)))===JSON.stringify(inner.map(e=>e.id)),
-            'The original subnode inventory changed');
-        }
-      });
-      let workflowIssued=false;
-      assertDispatch(entries);
-      // The subnode menu scopes both commands to this submodel.
-      start(()=>connections.DeactivateAllAsync());
-      await awaitNative();
-      assertDispatch(entries);
-      workflowIssued=true;
-      start(()=>flow.DeactivateAllAsync());
-      return await observe(false);
-    }
-
     const readGraph=async()=>{
       const {regular,all}=await inventory(workflow);
       const regularIds=await Promise.all(regular.map(guid)),allIds=await Promise.all(all.map(guid));
@@ -600,7 +561,7 @@ async function executeScenario(task,redact,consolePageSize,consoleLineLength) {
       const edges=await Promise.all([...links,...serviceLinks].map(async link=>
         Promise.all([endpoint(link.SourcePort),endpoint(link.TargetPort)])));
       need(edges.every(pair=>pair.every(key=>byId.has(key))), 'The execution graph has an unresolved or cross-workflow link');
-      return {regularIds,edges};
+      return {regularIds,edges,...(mode==='deactivate_subnodes'?{dataLinkCount:links.length}:{})};
     };
     const graph=await readGraph();
     const walk=(seeds,reverse)=>{
@@ -616,6 +577,54 @@ async function executeScenario(task,redact,consolePageSize,consoleLineLength) {
       assertGraph();
     };
     const verifyGraph=recovering=>recovering?assertUnchanged():assertGraph();
+
+    if (mode==='deactivate_subnodes'){
+      need(target.kind==='modelgeneric','The selected node is not a submodel');
+      const ancestors=walk([node_id],true);
+      const consumers=new Set(graph.edges.slice(0,graph.dataLinkCount)
+        .filter(([from,to])=>from===node_id && !ancestors.has(to)).map(([,to])=>to));
+      const unit=await children(data),flow=await unit.WorkFlow,connections=await unit.Connections;
+      const {all}=await inventory(flow);
+      const inner=await Promise.all(all.map(async data=>({data,id:await guid(data)})));
+      const active=new Set((await readStatuses(inner)).filter(e=>e.status===4).map(e=>e.node_id));
+      const outerBefore=new Map((await readStatuses(entries)).map(e=>[e.node_id,e.status]));
+      need(typeof connections?.DeactivateAllAsync==='function' && typeof flow?.DeactivateAllAsync==='function',
+        'The submodel deactivation command is unavailable');
+      watch(inner,async (nodes,recovering)=>{
+        if (!native?.settled || !idle(entries)) return null;
+        if (!recovering && native.failed) throw native.error;
+        const outerAfter=await readStatuses(entries);
+        await assertUnchanged();
+        const shellDeactivated=outerBefore.get(node_id)===4 && outerAfter.find(e=>e.node_id===node_id).status===2;
+        const outerConfirmed=outerAfter.every(e=>{
+          const before=outerBefore.get(e.node_id);
+          return e.status===before || (shellDeactivated && before===4 && e.status===2
+            && (e.node_id===node_id || consumers.has(e.node_id)));
+        });
+        if (!native.failed && outerConfirmed && workflowIssued && nodes.every(e=>!active.has(e.node_id) || e.status===2))
+          return {result:'completed'};
+        return recovering?{result:'observed'}:null;
+      },async recovering=>{
+        assertGraph();
+        if (recovering){
+          const current=await inventory(await (await children(data)).WorkFlow);
+          need(JSON.stringify(await Promise.all(current.all.map(guid)))===JSON.stringify(inner.map(e=>e.id)),
+            'The original subnode inventory changed');
+        }
+      });
+      let workflowIssued=false;
+      await assertUnchanged();
+      assertDispatch(entries);
+      // The subnode menu scopes both commands to this submodel.
+      start(()=>connections.DeactivateAllAsync());
+      await awaitNative();
+      await assertUnchanged();
+      assertDispatch(entries);
+      workflowIssued=true;
+      start(()=>flow.DeactivateAllAsync());
+      return await observe(false);
+    }
+
     if (mode==='deactivate_node' || mode==='deactivate_all'){
       const all=mode==='deactivate_all',affected=all?entries:[...walk([node_id],false)].map(key=>byId.get(key));
       const ancestors=all?[]:[...walk([node_id],true)].filter(key=>key!==node_id).map(key=>byId.get(key));

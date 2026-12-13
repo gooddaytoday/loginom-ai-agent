@@ -226,7 +226,7 @@ test('SCN-15 deactivates the selected branch while preserving its active ancesto
 });
 
 function submodelDeactivationFixture({initialSubmodelStatus=4,submodelStatus=initialSubmodelStatus,neighborStatus=4,rejectWorkflow=false}={}){
-  const {run,runtime,addNode,calls,nativeWorkflow}=fixture();
+  const {run,runtime,addNode,addLink,calls,nativeWorkflow}=fixture();
   const submodel=addNode('sub','modelgeneric','Подмодель',initialSubmodelStatus);
   const reference=addNode('connection-ref','modelconnectionreference','Ссылка SQLite',4);
   const child={Guid:'inside',Status:Promise.resolve(4)};
@@ -246,7 +246,7 @@ function submodelDeactivationFixture({initialSubmodelStatus=4,submodelStatus=ini
     calls.push(['canvas']);
     submodel.data.Status=reference.data.Status=Promise.resolve(2);
   };
-  return {run,runtime,calls,child,submodel,reference,connection,parentConnection};
+  return {run,runtime,addNode,addLink,calls,child,submodel,reference,connection,parentConnection,innerFlow};
 }
 
 test('SCN-35 deactivates subnodes and then the canvas using only their own scopes',async t=>{
@@ -264,6 +264,59 @@ test('SCN-35 deactivates subnodes and then the canvas using only their own scope
     assert.equal(connection.Status,1);
     assert.equal(parentConnection.Status,1);
     assert.deepEqual(calls,[['inner connections'],['inner workflow'],['canvas']]);
+  });
+});
+
+function linkedSubmodelDeactivationFixture(submodelStatus=2){
+  const model=submodelDeactivationFixture({submodelStatus});
+  const {addNode,addLink,submodel,innerFlow}=model;
+  const source=addNode('source','importtextfile','Source',4);
+  const parent=addNode('parent','calcdata','Child',4);
+  const tail=addNode('tail','calcdata','Tail',4);
+  addLink(source,parent);
+  addLink(parent,submodel);
+  addLink(submodel,tail);
+  const deactivate=innerFlow.DeactivateAllAsync;
+  innerFlow.DeactivateAllAsync=async()=>{
+    await deactivate();
+    tail.data.Status=Promise.resolve(2);
+  };
+  return {...model,source,parent,tail};
+}
+
+test('SCN-35 confirms the submodel deactivation when its active consumer also becomes inactive',async()=>{
+  const {run,calls,submodel,reference,source,parent,tail}=linkedSubmodelDeactivationFixture();
+  const result=await run('deactivate_subnodes',{node_id:'sub'});
+  assert.equal(await submodel.data.Status,2);
+  assert.equal(await tail.data.Status,2);
+  for (const node of [source,parent,reference]) assert.equal(await node.data.Status,4);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.result,'completed');
+  assert.deepEqual(result.output.nodes,[{node_id:'inside',status:2}]);
+  assert.deepEqual(calls,[['inner connections'],['inner workflow']]);
+});
+
+test('SCN-35 keeps unexpected changes during a linked cascade unconfirmed',async t=>{
+  const makeInactive=node=>{node.data.Status=Promise.resolve(2);};
+  const cases=[
+    ['ancestor deactivation',({parent})=>makeInactive(parent)],
+    ['consumer enters an error state',({tail})=>{tail.data.Status=Promise.resolve(3);}],
+    ['active shell with deactivated consumer',()=>{},4],
+    ['an active subnode remains active',({child})=>{child.Status=Promise.resolve(4);}],
+    ['a native data link changed',({addLink,tail,reference})=>addLink(tail,reference)],
+  ];
+  for (const [name,afterDeactivate,shellStatus] of cases) await t.test(name,async()=>{
+    const model=linkedSubmodelDeactivationFixture(shellStatus);
+    const {run,innerFlow,calls}=model;
+    const deactivate=innerFlow.DeactivateAllAsync;
+    innerFlow.DeactivateAllAsync=async()=>{
+      await deactivate();
+      afterDeactivate(model);
+    };
+    const result=await run('deactivate_subnodes',{node_id:'sub'});
+    assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+    assert.equal(result.error.code,'SCENARIO_EXECUTION_UNCONFIRMED');
+    assert.deepEqual(calls,[['inner connections'],['inner workflow']]);
   });
 });
 
@@ -884,7 +937,7 @@ test('SCN-42 masks dotted response headers in the browser diagnostic',async()=>{
 });
 
 test('SCN-43 reads and paginates a loading console, then restores its collapsed panel and Processes tab',async()=>{
-  let loading=false,polls=0,storeFailed=false;
+  let loading=false,polls=0,storeFailed=false,visible=true;
   const {run,addNode,calls,main}=fixture({poll:()=>{
     assert.equal(active,consoleTab);
     assert.equal(panel.collapsed,false);
@@ -913,7 +966,8 @@ test('SCN-43 reads and paginates a loading console, then restores its collapsed 
   }};
   let active=processesTab;
   const consoleTab={ownerCt:tabs},grid={ownerCt:consoleTab,getStore:()=>store};
-  const panel={collapsed:true,isVisible:()=>true,expand:()=>{
+  const panel={collapsed:true,isVisible:()=>visible,show:()=>{visible=true;},hide:()=>{visible=false;},expand:()=>{
+    assert.equal(visible,true);
     panel.collapsed=false;
     panel.Controller.Items.grdConsole=grid;
   },collapse:()=>{
@@ -921,7 +975,9 @@ test('SCN-43 reads and paginates a loading console, then restores its collapsed 
     panel.collapsed=true;
     delete panel.Controller.Items.grdConsole;
   }};
-  panel.Controller={View:panel,Items:{}};
+  const menuItem={checked:true,setChecked:checked=>calls.push(['completed filter',checked])};
+  const progress={FShowCompletedProcesses:true,Items:{mniShowCompletedProcesses:menuItem}};
+  panel.Controller={View:panel,Items:{},FProgressForm:progress};
   main.FConsolePanel=panel;
 
   const first=await run('read_error',{node_id:'js'});
@@ -938,12 +994,16 @@ test('SCN-43 reads and paginates a loading console, then restores its collapsed 
   assert.equal(panel.collapsed,true);
   assert.equal(active,processesTab);
   storeFailed=true;
+  visible=false;
   const failed=await run('read_error',{operation_id:'console-store-failed',node_id:'js'});
   assert.equal(failed.status,'SUCCEEDED',JSON.stringify(failed));
   assert.equal(failed.output.diagnostic,'script failed');
   assert.deepEqual(failed.output.console,{status:'unobserved',rows:[]});
+  assert.equal(visible,false);
   assert.equal(panel.collapsed,true);
   assert.equal(active,processesTab);
+  assert.equal(progress.FShowCompletedProcesses,true);
+  assert.equal(menuItem.checked,true);
   assert.equal(polls,3);
   assert.deepEqual(calls,[]);
 });
