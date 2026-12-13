@@ -25,7 +25,13 @@ export async function runManagedJavascriptPageRead(page, task, inspect) {
   if (!lease || lease.identity !== identity || lease.settingAttempted !== true || Date.now() >= task.deadline)
     throw Error('Managed JavaScript page lease unavailable');
   const result = await page.evaluate(inspect, {held: lease.handle, task});
-  if (result.ready !== true || result.page?.visible_editors > 1) throw Error('Managed JavaScript page not ready');
+  if (result.ready !== true || result.page?.visible_editors > 1) {
+    // Check names only: a refusal after the opening deadline must say which readiness check held it.
+    // Check names travel in the message: the executor keeps only the message of a thrown error.
+    const failed = Array.isArray(result.failed) ? result.failed.filter(k => /^[a-z_]{1,64}$/.test(k)).slice(0, 16)
+      : result.page?.visible_editors > 1 ? ['single_visible_editor'] : [];
+    throw Error('Managed JavaScript page not ready' + (failed.length ? ' [' + failed.join(',') + ']' : ''));
+  }
   if (!lease.wizardCaptured) {
     const held = await page.evaluateHandle(({retained, request}) => {
       const tab = globalThis.bg?.app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab?.();
