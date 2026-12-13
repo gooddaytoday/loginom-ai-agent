@@ -12,6 +12,7 @@ import {scenarioPortsOrderOp} from './scenario-ports-order.mjs';
 import {variablesMappingOp} from './variables-mapping.mjs';
 import {variablesCopyOp} from './variables-copy.mjs';
 import {packageOpenUrlOp} from './package-open-url.mjs';
+import {visualizerRegressionReportOp} from './visualizer-regression-report.mjs';
 import {visualizerChartCubeOp} from './visualizer-chart-cube.mjs';
 import {visualizerCardOp} from './visualizer-card.mjs';
 import {submodelAccessOp} from './submodel-access.mjs';
@@ -26,6 +27,7 @@ export const STUDIO_OPS = Object.freeze([
   variablesMappingOp,
   variablesCopyOp,
   packageOpenUrlOp,
+  visualizerRegressionReportOp,
   visualizerChartCubeOp,
   visualizerCardOp,
   submodelAccessOp,
