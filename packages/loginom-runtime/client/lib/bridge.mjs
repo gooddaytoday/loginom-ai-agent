@@ -163,7 +163,24 @@ function reservedEntryForOpen(operationId, {id, request, controlTid}) {
     && controls.length === 1 && controls[0] === graph.view.getState(label.FCell)?.text?.node;
 }
 
-function withOriginalOpenSession(code, operationId, reservation = null) {
+function repreparedDraftSession({sessionId, account, tabTid}, operationId) {
+  const prep = globalThis.__loginomDockPreparationV1;
+  const receipt = prep?.receipts?.get(operationId);
+  const request = JSON.parse(receipt?.request ?? 'null');
+  const main = globalThis.bg?.app?.Application?.FInstance?.FMainForm;
+  const map = main?.FMapTree, connection = map?.FServerConnection, owner = receipt?.stepSession;
+  return receipt?.phase === 'verified' && request?.session === sessionId && request.intent === 'existing_workflow'
+    && !prep.stepActivation && !prep.connectionGuard?.get(sessionId)?.pending
+    && receipt.navigationOriginTabTid === tabTid && receipt.tab?.isConnected
+    && receipt.tab.getAttribute('data-tid') === request.workflowRef?.tab_tid
+    && map?.PackageNodes?.Count === 1 && receipt.packageNode === map.PackageNodes.Items(0)
+    && !!connection?.Session && connection.Connected === true && !main.FReconnecting
+    && owner?.account === account && connection.UserName === account
+    && owner.connection === connection && owner.nativeSession === connection.Session
+    && owner.remote === connection.FRemoteSession && owner.local === connection.FSession;
+}
+
+function withCleanupPreparation(code, operationId, checkSession, reason, reservation = null) {
   return `async page=>{
     let first=true;
     return (${code})({
@@ -171,14 +188,14 @@ function withOriginalOpenSession(code, operationId, reservation = null) {
       evaluate(callback, args){
         if(!first)return page.evaluate(callback,args);
         first=false;
-        // Check the original Open in the same page evaluation that captures the cleanup session.
-        const begin=Function('return ({args,operationId,reservation})=>{'
-          + 'if(!args?.options || !('+${JSON.stringify(originalOpenSession.toString())}+')(args.options,operationId))'
-          + 'return {reason:"ORIGINAL_OPEN_SESSION_UNCONFIRMED"};'
+        // Verify the preparation in the same evaluation that captures the cleanup session.
+        const begin=Function('return ({args,operationId,reason,reservation})=>{'
+          + 'if(!args?.options || !('+${JSON.stringify(checkSession.toString())}+')(args.options,operationId))'
+          + 'return {reason};'
           + 'if(reservation && !('+${JSON.stringify(reservedEntryForOpen.toString())}+')(operationId,reservation))'
           + 'return {reason:"NAVIGATION_RESERVATION_UNCONFIRMED"};'
           + 'return ('+callback.toString()+')(args);}')();
-        return page.evaluate(begin,{args,operationId:${JSON.stringify(operationId)},reservation:${JSON.stringify(reservation)}});
+        return page.evaluate(begin,{args,operationId:${JSON.stringify(operationId)},reason:${JSON.stringify(reason)},reservation:${JSON.stringify(reservation)}});
       },
     });
   }`;
@@ -1274,9 +1291,14 @@ export async function createBridge(config, session, { browserTransport: managedB
         // Native cleanup still verifies the exact package node, tab, account and server session.
         const openedPackage = normalCleanup && !lastSavedPackage && (session.metadata.workspaceReady === true || refusedOpenedState)
           && matchesOpenedPackage(ownedOpenedPackage, cleanupState, session.metadata.sessionId) ? cleanupState.package_ref.path : null;
+        const repreparedDraft = preparationRequest?.intent === 'existing_workflow' && !preparationRequest.graph_navigation
+          && prepared.after_refused_navigation !== true && !!ownedUnsavedDraft?.tab_tid && !!ownedUnsavedDraft.account
+          && cleanupState?.navigation_origin_tab_tid === ownedUnsavedDraft.tab_tid
+          && cleanupState.session_id === session.metadata.sessionId
+          && cleanupState.operation_id === preparationRequest.operation_id && prepared.operation_id === preparationRequest.operation_id;
         const unsavedDraft = failedDraft || normalCleanup && !lastSavedPackage
           && (preparationRequest?.intent === 'new_draft'&&cleanupState?.created_draft === true
-            || preparationRequest?.intent === 'existing_workflow'&&(preparationRequest.graph_navigation||prepared?.after_refused_navigation===true)&&cleanupState?.status==='READY'
+            || preparationRequest?.intent === 'existing_workflow'&&(preparationRequest.graph_navigation||prepared?.after_refused_navigation===true||repreparedDraft)&&cleanupState?.status==='READY'
               &&!!ownedUnsavedDraft&&ownedUnsavedDraft.document_id===cleanupState.document_id
               &&ownedUnsavedDraft.tab_tid===(cleanupState.navigation_origin_tab_tid??cleanupState.workflow_ref?.tab_tid)
               &&ownedUnsavedDraft.account===cleanupState.loginom_account)
@@ -1375,8 +1397,9 @@ export async function createBridge(config, session, { browserTransport: managedB
                   const {controlTid} = refusedOpenedNavigation;
                   const reservation = controlTid ? {id:preparationRequest.operation_id, controlTid,
                     request:{session:cleanupOptions.sessionId,ref:preparationRequest.workflow_ref,navigation:preparationRequest.graph_navigation}} : null;
-                  code=withOriginalOpenSession(code, ownedOpenedPackage.operation_id, reservation);
-                }
+                  code=withCleanupPreparation(code, ownedOpenedPackage.operation_id, originalOpenSession, 'ORIGINAL_OPEN_SESSION_UNCONFIRMED', reservation);
+                }else if(unsavedDraft&&repreparedDraft)
+                  code=withCleanupPreparation(code, prepared.operation_id, repreparedDraftSession, 'DRAFT_PREPARATION_UNCONFIRMED');
                 const response = await browser.callTool({name:'browser_run_code_unsafe', arguments:{code}}, undefined, {timeout:30000});
                 return parsePackageCleanupResult(response, cleanupOptions);
               });

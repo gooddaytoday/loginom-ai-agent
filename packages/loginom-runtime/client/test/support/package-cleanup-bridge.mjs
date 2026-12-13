@@ -319,7 +319,8 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
   ['share-clean:Unit2',0],['share-clean:reports',0],['share-dirty:Unit2',0],['share-dirty:reports',0],
   ['share-missing:Unit999/workflow',0],
   ['share-draft:absolute',0],['share-draft:personal',0],['ctrl-enter',0],['ctrl-enter-draft',0],
-  ['ctrl-enter-draft-reprepare',0],['ctrl-enter-draft-reprepare-replay',0],
+  ['ctrl-enter-draft-reprepare',0],['ctrl-enter-draft-reprepare-replay',0],['ctrl-enter-draft-reprepare-without-refusal',0],
+  ['ctrl-enter-draft-reprepare-without-refusal-session-changed',0],
   ['ctrl-enter-return',0],['ctrl-enter-draft-return',0],
   ['prepared-entry',0],['prepared-entry-repeated',0],['prepared-entry-downgrade',0],['prepared-entry-started',0],
   ['prepared-entry-other-pending',0],['prepared-entry-request',0],['prepared-entry-source',0],['prepared-entry-owner',0],
@@ -619,16 +620,19 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
     }
     if(fault.startsWith('ctrl-enter-draft-reprepare')){
       const current={intent:'existing_workflow',workflow_ref:ref,timeout_ms:5000};
-      const refused=await client.callTool({name:'dock_prepare',arguments:{...current,operation_id:'refused-entry',
-        graph_navigation:{direction:'enter',open_in_new_tab:true,node_ref:{
-          document_id:ref.document_id,workflow_id:ref.workflow_id,node_id:'missing-submodel',
-        }}}});
-      assert.notEqual(refused.isError,true,JSON.stringify(refused));
-      const refusal=session.metadata.workspacePreparation.state;
-      assert.equal(refusal.status,'NOT_READY');
-      assert.equal(refusal.phase,'graph_navigation');
-      assert.equal(refusal.effect_possible,false);
-      assert.deepEqual(refusal.trace,[]);
+      const withoutRefusal=fault.startsWith('ctrl-enter-draft-reprepare-without-refusal');
+      if(!withoutRefusal){
+        const refused=await client.callTool({name:'dock_prepare',arguments:{...current,operation_id:'refused-entry',
+          graph_navigation:{direction:'enter',open_in_new_tab:true,node_ref:{
+            document_id:ref.document_id,workflow_id:ref.workflow_id,node_id:'missing-submodel',
+          }}}});
+        assert.notEqual(refused.isError,true,JSON.stringify(refused));
+        const refusal=session.metadata.workspacePreparation.state;
+        assert.equal(refusal.status,'NOT_READY');
+        assert.equal(refusal.phase,'graph_navigation');
+        assert.equal(refusal.effect_possible,false);
+        assert.deepEqual(refusal.trace,[]);
+      }
       const request={...current,operation_id:'reprepare-child'};
       const reprepared=await client.callTool({name:'dock_prepare',arguments:request});
       assert.notEqual(reprepared.isError,true,JSON.stringify(reprepared));
@@ -636,7 +640,15 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
       assert.equal(state.status,'READY',JSON.stringify(state));
       assert.deepEqual(state.workflow_ref,{tab_tid:ref.tab_tid,prefix:ref.prefix,
         workflow_id:ref.workflow_id,navigation_path:ref.navigation_path});
-      if(fault==='ctrl-enter-draft-reprepare-replay'){
+      if(withoutRefusal){
+        assert.equal(state.navigation_origin_tab_tid,openingTab);
+        assert.notEqual(session.metadata.workspacePreparation.after_refused_navigation,true);
+        await page.evaluate(()=>{
+          window.replayGestures=[];
+          for(const event of ['click','keydown'])document.addEventListener(event,()=>replayGestures.push(event),true);
+        });
+      }
+      if(withoutRefusal||fault==='ctrl-enter-draft-reprepare-replay'){
         // The first preparation completed, but its reply never reached the caller.
         const replay=await client.callTool({name:'dock_prepare',arguments:request});
         assert.notEqual(replay.isError,true,JSON.stringify(replay));
@@ -644,11 +656,26 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
         assert.equal(workspace.status,'READY',workspace.reason);
         assert.equal(workspace.replayed,true);
         assert.deepEqual(workspace.workflow_ref,state.workflow_ref);
+        if(withoutRefusal)assert.deepEqual(await page.evaluate(()=>replayGestures),[]);
       }
     }
     assert.equal(await page.evaluate(()=>navigationKeys),2);
+    const sessionChanged=fault==='ctrl-enter-draft-reprepare-without-refusal-session-changed';
+    if(sessionChanged)await page.evaluate(()=>{
+      const connection=bg.app.Application.FInstance.FMainForm.FMapTree.FServerConnection;
+      connection.Session={...connection.Session};
+    });
     const error=await closeManagedResources({bridge,session,client},[]).then(()=>null,error=>error);
     const cleanup=JSON.parse(await readFile(join(directory,'saved-package-cleanup.json'),'utf8'));
+    if(sessionChanged){
+      assert.equal(cleanup.status,'BLOCKED',JSON.stringify(cleanup));
+      assert.equal(cleanup.reason,'DRAFT_PREPARATION_UNCONFIRMED');
+      assert.equal(error?.message,'LOGINOM_RUNTIME_CLEANUP_FAILED');
+      assert.deepEqual(await page.evaluate(()=>gestures),{close:0,avatar:0,logout:0});
+      assert.deepEqual(await page.evaluate(()=>shareCalls),{opened:[],closed:[],save:0,saveAs:0});
+      assert.equal(await page.evaluate(()=>packageCount()),1);
+      return;
+    }
     assert.equal(cleanup.status,'SUCCEEDED',JSON.stringify({error:error?.message,cleanup,native:f.cleanup,events:f.events}));
     assert.ifError(error);
     assert.equal(cleanup.package_closed,true);
