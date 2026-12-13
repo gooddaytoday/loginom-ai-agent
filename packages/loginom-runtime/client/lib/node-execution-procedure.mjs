@@ -40,7 +40,7 @@ export async function returnToExecutedWorkflow(channel,node) {
 // opaque UI references, pre-gesture epoch guards and durable step receipts.
 // A caller never supplies selectors or a sequence of browser instructions.
 export async function revealExecutionControl(channel,node,initial,process,tid,verb='click') {
-  let state=initial,reset=false;
+  let state=initial,reset=false,step=1000,lastDirection=0;
   const root=initial.node_processes?.root_id;
   const matches=s=>{const target=typeof tid==='function'?tid(s):tid;return typeof target==='string'&&target.length>0
     ?s.ui.elements.filter(e=>e.tid===target&&e.allowed_actions.includes(verb)):[];};
@@ -65,7 +65,18 @@ export async function revealExecutionControl(channel,node,initial,process,tid,ve
       e.tid===p.process_tid&&e.allowed_actions.some(a=>a==='click'||a==='right_click'))?[i]:[]);
     const direction=visibleIndices.length&&targetIndex>Math.max(...visibleIndices)?1
       :visibleIndices.length&&targetIndex<Math.min(...visibleIndices)?-1:reset?1:-1;
-    const delta=direction>0?Math.min(1000,owner.scroll.max_top-owner.scroll.top):-Math.min(1000,owner.scroll.top);
+    // A short console shows a few rows; a fixed 1000 px step can jump over the target row
+    // forever (live r03: 73 processes, six visible rows). Step by the estimated distance to
+    // the target row and halve the step whenever the direction reverses.
+    const shown=visibleIndices.length?[Math.min(...visibleIndices),Math.max(...visibleIndices)]:null;
+    const rowHeight=shown&&ordered.length>shown[1]-shown[0]+1&&owner.scroll.max_top>0
+      ?owner.scroll.max_top/(ordered.length-(shown[1]-shown[0]+1)):null;
+    if(lastDirection&&direction!==lastDirection)step=Math.max(1,Math.floor(step/2));
+    lastDirection=direction;
+    const distance=rowHeight&&targetIndex>=0
+      ?Math.ceil((Math.abs(targetIndex-(direction>0?shown[1]:shown[0]))+1)*rowHeight):step;
+    const magnitude=Math.max(1,Math.min(step,distance));
+    const delta=direction>0?Math.min(magnitude,owner.scroll.max_top-owner.scroll.top):-Math.min(magnitude,owner.scroll.top);
     requireValue(delta!==0,'Process control unavailable within complete scroll range');
     const previousTop=owner.scroll.top,gridId=owner.process_grid.grid_id;
     await channel.perform({condition:'reveal exact process control',initialObservation:state,

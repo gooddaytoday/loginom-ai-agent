@@ -35,6 +35,23 @@ test('offscreen process is revealed through its bound console owner without exec
  assert.deepEqual(calls,[{verb:'scroll',ref:'scroll',delta_y:87}]);assert.equal(result.ui.elements.at(-1).ref,'new-row');
 });
 
+// Live r03 (7.4.2): a long history (73 processes) in a console showing six rows. Fixed 1000 px steps
+// alternated between rows 25-30 and 67-72 and never reached row 50 within 32 steps.
+test('process reveal converges in a short console with a long process history',async()=>{
+ const {revealExecutionControl}=await import('../lib/node-execution-procedure.mjs');
+ const count=73,rows=6,rowHeight=1598/(count-rows),target=50;let top=0;
+ const processes=Array.from({length:count},(_,i)=>({process_id:String(i),record_id:'r'+i,process_tid:'p'+i}));
+ const state=()=>{const first=Math.min(count-rows,Math.floor(top/rowHeight+1e-9));
+  return {prepared_node_context:{...node,verified:true},node_processes:{verified:true,root_id:'root',processes},
+   ui:{elements:[{tid:'ConsoleForm;ProgressForm;trpProgress;treepanel;tree',ref:'scroll',process_grid:{grid_id:'tree'},
+     scroll:{ref:'scroll',top,max_top:1598},allowed_actions:['scroll']},
+    ...Array.from({length:rows},(_,i)=>({tid:'p'+(first+i),ref:'row'+(first+i),allowed_actions:['click','right_click']}))]}};};
+ const calls=[];const channel={perform:async o=>{assert.ok(o.ready(state()));const a=o.resolve(state());calls.push(a);top=Math.max(0,Math.min(1598,top+a.delta_y));},
+  observe:async o=>{assert.ok(o.ready(state()));return state();}};
+ const result=await revealExecutionControl(channel,node,state(),processes[target],'p'+target,'right_click');
+ assert.ok(result.ui.elements.some(e=>e.tid==='p'+target));assert.ok(calls.length<=4,JSON.stringify(calls));
+});
+
 test('process reveal refuses foreign process identity and an exhausted scroll range',async()=>{
  const {revealExecutionControl}=await import('../lib/node-execution-procedure.mjs');
  for(const foreign of [false,true]){
