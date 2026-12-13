@@ -19,6 +19,10 @@ const workflow = {workflow_id:'flow',prefix,tab_tid:'MF;cntMain;cntWorkspace;Wor
 const source = {node_id:'from',port_guid:'source-port'};
 const target = {node_id:'to',port_guid:'target-port'};
 const input = {operation_id:'copy',document_id:'doc',workflow_id:'flow',source,target};
+const studioSearches = {
+  wizardKind:'TuneVariablesMappingWizard',sourceWizardKind:'VariablesEditValuesWizard',
+  targetInput:true,sourceSearch:{studio:true},targetSearch:{studio:true},
+};
 const workspace = (browserWindowMode,packagePath=null) => ({
   loginomUrl:'https://studio.example/studio/',
   metadata:{browserWindowMode,sessionId:'session',workspaceReady:true,workflowRef:workflow,workspacePreparation:{
@@ -42,7 +46,9 @@ test('clipboard tool admission requires both isolated CLI configuration and head
 
 function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false,sourceStatus=1,targetStatus=1,
   submodels=false,portValues,workflow,packagePath=null,loadingWizard=false,svgOverlay=false,separatePortSvg=false,sourceInput=false,targetInput=false,
-  staggeredGrid=false,filteredGrid=false,targetSearch,wizardKind='VariablesEditValuesWizard',nestedGrid=false,linksMode=false,staggeredNavigation=false,stalledEntry=null,stalledGrid=false,closeDelay=0,closeBodyMask=false}) {
+  staggeredGrid=false,filteredGrid=false,sourceSearch,targetSearch,wizardKind='VariablesEditValuesWizard',sourceWizardKind=wizardKind,
+  nestedGrid=false,linksMode=false,staggeredNavigation=false,stalledEntry=null,stalledGrid=false,
+  closeDelay=0,closeBodyMask=false,closeMessageMask=null}) {
   const {prefix,tab_tid,navigation_path}=workflow, tab=document.createElement('button');
   tab.className='x-tab-active';
   tab.dataset.tid=tab_tid;
@@ -81,16 +87,18 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
     return dialog;
   };
   class Filter {
-    constructor({property='DisplayName',value='',custom=false}) {
+    constructor({property='DisplayName',value='',custom=false,studio=false,id}) {
+      this.id=id??(studio?'filterfield_gridcolumn-1024':property);
       this.property=property;
       this.value=value;
+      this.operator=studio?'like':null;
       if (custom) this._filterFn=()=>true;
     }
-    getId(){return this.property;}
+    getId(){return this.id;}
     getProperty(){return this.property;}
     getValue(){return this.value;}
     getRoot(){return 'data';}
-    getOperator(){return null;}
+    getOperator(){return this.operator;}
     getExactMatch(){return false;}
     getConvert(){return null;}
   }
@@ -299,15 +307,15 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
     surface.replaceChildren();
     const base=prefix+';WizrdMCF';
     const root=make(surface,'section',base).el.dom;
-    const formTid=base+';'+wizardKind;
+    const key=port.parent===from?'source-port':'target-port';
+    const formTid=base+';'+(key==='source-port'?sourceWizardKind:wizardKind);
     const form=make(root,'div',formTid).el.dom;
     const wiz=formTid+';';
     const gridTid=wiz+(nestedGrid?'GridPanel;':'')+'grdTargetColumns';
-    const key=port.parent===from?'source-port':'target-port';
     const rows=structuredClone(values[key]).map((data,Index)=>({data:staggeredGrid?data:{...data,Index},isModel:true}));
-    const search=key==='target-port'&&targetSearch;
+    const search=key==='source-port'?sourceSearch:targetSearch;
     const filters=search?[new Filter(search)]:[];
-    if (search && rows.length && !search.custom) {
+    if (search && rows.length && !search.custom && !search.studio) {
       filters[0]._filterFn=()=>true;
       filters[0].generatedFilterFn=true;
     }
@@ -426,6 +434,12 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
       const confirm=()=>{
         const bodyMask=closeBodyMask?modalMask(document.body):null;
         const dialog=messageBox(closeBodyMask?root:overlay);
+        if (closeMessageMask==='root') root.classList.add('bg-mask-message');
+        if (closeMessageMask==='foreign') {
+          const mask=overlay.appendChild(document.createElement('div'));
+          mask.className='bg-mask-message';
+          mask.style.height='1px';
+        }
         make(dialog,'div','msgbox;cnt;cnt;cmp','Вы действительно хотите закрыть мастер настройки?');
         button(dialog,'msgbox;tlb;yes','Да',()=>{
           bodyMask?.remove();
@@ -478,7 +492,7 @@ async function browserFixture(t,options={}) {
 
 test('overlapping names without a policy refuse before clipboard access or writes',async t=>{
   const packagePath='/fixtures/Variables.lgp';
-  const f=await browserFixture(t,{packagePath});
+  const f=await browserFixture(t,{packagePath,...studioSearches});
   const {bridge,client}=await startDock(t,f,{packagePath});
   const before=await f.read();
   const {structuredContent:result}=await client.callTool({name:toolName,arguments:input});
@@ -519,7 +533,7 @@ for (const [policy,applyAll,choices,expected] of [
 ]) {
   test('native variable copy with '+policy,async t=>{
     const packagePath='/fixtures/Variables.lgp';
-    const f=await browserFixture(t,{packagePath});
+    const f=await browserFixture(t,{packagePath,...studioSearches});
     const {bridge,client}=await startDock(t,f,{packagePath});
     const before=await f.read();
     const {structuredContent:result}=await client.callTool({name:toolName,arguments:{
@@ -646,8 +660,8 @@ test('copy refuses an incomplete variable inventory before clipboard access',asy
   assert.equal((await f.read()).counters.save+(await f.read()).counters.saveAs,0);
 });
 
-test('skip copies through an empty DisplayName search on Input_Var-1',async t=>{
-  const f=await browserFixture(t,{wizardKind:'TuneVariablesMappingWizard',nestedGrid:true,targetInput:true,targetSearch:{}});
+test('skip copies through both Studio 7.4.2 wizards with empty DisplayName searches',async t=>{
+  const f=await browserFixture(t,{...studioSearches,nestedGrid:true});
   const before=await f.read();
   const result=await f.run({conflict_policy:'skip'});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
@@ -675,8 +689,10 @@ test('empty DisplayName search accepts an explicitly empty destination inventory
   assert.equal(after.wizard||after.dialog,false);
 });
 
-for (const [label,targetSearch] of [
+for (const [label,search,side='targetSearch'] of [
   ['nonempty search that currently matches all rows',{value:'Area'}],
+  ['nonempty source search with hidden rows',{value:'Area',inventory:'hidden',custom:true},'sourceSearch'],
+  ['unknown search ID',{id:'other-filter'}],
   ['unknown search property',{property:'Name'}],
   ['custom predicate',{custom:true}],
   ['remote filter',{remote:true}],
@@ -686,7 +702,7 @@ for (const [label,targetSearch] of [
   ['missing source',{inventory:'missing'}],
 ]) {
   test(`refuses ${label} and discards the owned wizard without clipboard access`,async t=>{
-    const f=await browserFixture(t,{wizardKind:'TuneVariablesMappingWizard',targetInput:true,targetSearch,
+    const f=await browserFixture(t,{...studioSearches,[side]:{studio:true,...search},
       closeConfirmation:true,closeDelay:100,closeBodyMask:true});
     await f.page.evaluate(()=>{
       for (const method of ['readText','writeText']) navigator.clipboard[method]=()=>{
@@ -721,6 +737,25 @@ test('a refused inventory cannot close a replacement wizard for the same port',a
   assert.equal(result.cleanup_complete,false);
   assert.deepEqual(f.grants,[]);
   assert.deepEqual(await f.read(),{...before,wizard:true});
+});
+
+test('Close refuses unverified message backgrounds and reports where cleanup stopped',async t=>{
+  for (const [closeMessageMask,selector] of [
+    ['root','[data-tid$=";WizrdMCF"].bg-mask-message'],
+    ['foreign','[data-tid="MF"] > .bg-mask-message'],
+  ]) await t.test(closeMessageMask,async t=>{
+    const f=await browserFixture(t,{filteredGrid:true,closeConfirmation:true,closeMessageMask});
+    const before=await f.read();
+    const result=await f.run({conflict_policy:'skip'});
+    assert.equal(result.status,'AMBIGUOUS');
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.cleanup_complete,false);
+    assert.deepEqual(f.grants,[]);
+    assert.deepEqual(await f.read(),{...before,wizard:true,dialog:true,masked:true});
+    assert.equal(await f.page.locator(selector).count(),1);
+    assert.match(result.error.message,/stage=grid detail=source_filtered reason=STAGE_FAILED/);
+    assert.match(result.error.message,/cleanup_stage=closing\b/);
+  });
 });
 
 test('Input_Var-1 with a lazy port index copies from slot zero and clears the clipboard',async t=>{

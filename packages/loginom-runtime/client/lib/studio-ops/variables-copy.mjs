@@ -232,14 +232,16 @@ async function copyVariables(page,task,surface) {
   } catch (error) {
     const reason=Date.now()>=task.deadline||error?.message==='Variable copy deadline'||error?.name==='TimeoutError'?'DEADLINE'
       :error?.message==='Owned variable control unavailable'?'CONTROL_UNAVAILABLE':'STAGE_FAILED';
-    const diagnostic=' (stage='+failureStage+(failureDetail?' detail='+failureDetail:'')+' reason='+reason+')';
+    let diagnostic=' (stage='+failureStage+(failureDetail?' detail='+failureDetail:'')+' reason='+reason+')';
     let cleanup=!ownsSurface;
     if (ownsSurface) {
       if (!task.verifyOnly) task.deadline=Math.min(deadline,Date.now()+cleanupBudget);
       try {
         await close(true);
         cleanup=true;
-      } catch {}
+      } catch {
+        diagnostic+=' (cleanup_stage='+failureStage+')';
+      }
     }
     if (!pastePossible && cleanup && !task.verifyOnly) return unavailable(diagnostic);
     return result('AMBIGUOUS',task.uncertainCode,task.inspectInstruction+diagnostic,{},cleanup);
@@ -592,16 +594,22 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
   const filtered=store.isFiltered?.();
   const remoteFilter=store.getRemoteFilter?.();
   let completeInventory=filtered===false && remoteFilter!==true && (source==null || matchesSource);
-  if (filtered===true && formTid===tuneTid && matchesSource && source!==collection && source.getSource?.()===null
-    && remoteFilter===false) {
+  if (filtered===true && (formTid===tuneTid || formTid===editTid) && matchesSource
+    && source!==collection && source.getSource?.()===null && remoteFilter===false) {
     const filters=store.getFilters?.()?.items, filter=filters?.[0], Filter=globalThis.Ext?.util?.Filter;
-    // Ext caches its generated predicate. A custom predicate with the same search value is unverified.
-    completeInventory=Array.isArray(filters) && filters.length===1 && !!filter && typeof Filter==='function'
-      && Object.getPrototypeOf(filter)===Filter.prototype && filter.getId?.()==='DisplayName'
-      && filter.getProperty?.()==='DisplayName' && filter.getRoot?.()==='data' && filter.getValue?.()===''
-      && filter.getConvert?.()===null && (filter.getOperator?.()==='like'
-        || filter.getOperator?.()===null && filter.getExactMatch?.()===false)
-      && (filter._filterFn==null || filter.generatedFilterFn===true);
+    if (Array.isArray(filters) && filters.length===1 && !!filter && typeof Filter==='function'
+      && Object.getPrototypeOf(filter)===Filter.prototype && filter.getProperty?.()==='DisplayName'
+      && filter.getRoot?.()==='data' && filter.getValue?.()==='' && filter.getConvert?.()===null) {
+      const id=filter.getId?.(), operator=filter.getOperator?.();
+      const inexact=filter.getExactMatch?.()===false;
+      if (typeof id==='string' && /^filterfield_gridcolumn-\d+$/.test(id)) {
+        completeInventory=operator==='like' && inexact && filter._filterFn==null && filter.generatedFilterFn===undefined;
+      } else if (formTid===tuneTid && id==='DisplayName') {
+        // Ext can cache the generated predicate for the legacy filter.
+        completeInventory=(operator==='like' || operator===null && inexact)
+          && (filter._filterFn==null || filter.generatedFilterFn===true);
+      }
+    }
   }
   if (stage==='grid' && !completeInventory) return {detail:'source_filtered',refused:true};
   need(root.contains(gridElement) && completeInventory && complete,
