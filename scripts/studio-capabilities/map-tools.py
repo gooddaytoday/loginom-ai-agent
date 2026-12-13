@@ -189,8 +189,18 @@ def table(files, path, header):
     rows = []
     active = False
     separator = False
+    fence = ""
     for number, line in enumerate(files[path].splitlines(), 1):
-        if not line.startswith("|"):
+        boundary = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)", line)
+        if boundary:
+            marker, suffix = boundary.groups()
+            if fence:
+                if marker.startswith(fence) and not suffix.strip(" \t"):
+                    fence = ""
+                continue
+            if marker[0] == "~" or "`" not in suffix:
+                fence = marker
+        if fence or not line.startswith("|"):
             active = False
             continue
         text = line.rstrip()

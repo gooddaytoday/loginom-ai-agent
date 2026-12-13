@@ -168,6 +168,28 @@ test("component action requires evidence", (t) => {
   rejectEdit(t, "components/demo/actions.md", "E01, A01", "", /actions.md.*пустая/)
 })
 
+test("component tables inside fenced code do not count", (t) => {
+  const dir = componentFixture(t)
+  const path = join(dir, "components/demo/technical.md")
+  const table = readFileSync(path, "utf8")
+  for (const [opening, closing] of [
+    ["```markdown", "```"],
+    ["   ~~~~ markdown\n~~~\n````", "  ~~~~~  "],
+    ["```markdown", ""],
+  ]) {
+    const example = opening + "\n" + table + closing + "\n"
+    writeFileSync(path, example)
+    const rejected = run(dir, "lint", ".")
+    assert.equal(rejected.status, 1)
+    assert.match(rejected.stderr, /technical.md.*нет таблицы/)
+    if (closing) {
+      writeFileSync(path, example + "\n" + table)
+      const clean = run(dir, "lint", ".")
+      assert.equal(clean.status, 0, clean.stderr)
+    }
+  }
+})
+
 test("component requires the technical page", (t) => {
   const dir = componentFixture(t)
   const path = join(dir, "components/demo/technical.md")
