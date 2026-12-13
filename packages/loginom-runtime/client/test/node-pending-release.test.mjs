@@ -158,6 +158,31 @@ for(const fault of [null,'closed','pending','transport','identity','action','pha
  }
 });
 
+// 2.3 (13.12, verify-varmap): a Filter with an explicit control-port mapping naming a variable that is not
+// connected is refused inside the same native variable mapping wizard; release refused and the chat
+// stayed blocked. The refusal is released like the Calculator one, bound to the Filter's own icon and kind.
+for(const fault of [null,'icon','two-mappings','kind-other'])test('Filter control mapping refusal releases through its own wizard: '+(fault??'release'),async()=>{
+ const s=surface({wizard:true,variableMapping:true}),operation=stopped(),cancels=[];
+ operation.nodeApply.pending.phase='input_mapping';operation.nodeApply.request.target={type:'transform.filter_data'};
+ const control={direction:'input',kind:'control',port:0,autosync:false,fields:[{source:{kind:'configured_field',name:'absent_var'}}]};
+ operation.nodeApply.request.mappings=fault==='two-mappings'?[control,{...control,kind:'variables'}]
+  :fault==='kind-other'?[{...control,kind:'table'}]:[control];
+ operation.lastReceipt={id:'apply:n7',operation_id:'apply:n7',action_key:'node.variables.variable_mapping.internal'};
+ operation.receipt={state:'completed',receipt:{operation_id:'apply:n7',action_key:'node.variables.variable_mapping.internal',phase:'variable_mapping',
+  status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false,output:{verified:false,cleanup_complete:false},
+  error:{code:'CROSSTABLE_VARIABLE_STEP_UNCONFIRMED',message:'Unique connected variable source required: absent_var'}}};
+ const observe=s.channel.observe;
+ s.channel.observe=async options=>{const state=await observe(options);
+  if(state.wizard.status==='observed')Object.assign(state.wizard,{stage:null,stage_status:'unrecognized',owner_context:{status:'unobserved',opening_verified:false}});
+  if(state.prepared_node_context.input_port&&fault!=='icon')state.prepared_node_context.input_port.node_icon_class='bg-vendor-icon-filterdata';
+  return state;};
+ s.channel.cancelVariablePortMapping=async(mapping,opening)=>{cancels.push({mapping,opening});s.close();return {verified:true,cleanup_complete:true};};
+ if(fault){await assert.rejects(release(operation,s.channel));assert.deepEqual(cancels,[]);return;}
+ const proof=await release(operation,s.channel);
+ assert.equal(proof.cleanup_complete,true);assert.equal(proof.cleanup.wizard_closed,true);assert.deepEqual(s.gestures,[]);
+ assert.deepEqual(cancels,[{mapping:{direction:'input',kind:'control',port:0},opening:'apply:n7:port'}]);
+});
+
 test('a failed Calculator variable wizard cancel keeps the refusal releasable once the user closes the wizard',async()=>{
  const s=surface({wizard:true,variableMapping:true}),operation=stopped();
  operation.nodeApply.pending.phase='input_mapping';operation.nodeApply.request.target={type:'transform.calculator'};

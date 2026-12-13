@@ -1,6 +1,7 @@
 import {closePreparedWizard} from './node-wizard-close.mjs';
 import {returnFromNodeViews} from './node-output-procedure.mjs';
 import {boundWizardDeactivationConfirmation} from './node-wizard-open.mjs';
+import {NODE_TYPES} from './node-contracts.mjs';
 
 const requireValue=(value,message)=>{if(!value)throw new Error(message);};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -44,11 +45,17 @@ export function settledRecoverableInputOpening(operation,receipt) {
   ||!!completedInputOpening(operation,receipt)||isTextExportInputOpening(operation)&&refusedInputOpening(operation,receipt);
 }
 
-// Only completed, synchronous mapping refusals before Done are cancellable.
-// Transport/gesture uncertainty and every other node keep the existing gate.
+// Explicit input mappings of variable and control ports go through the same native wizard.
+const requestedVariableMappings=state=>(state?.request?.mappings??[]).filter(m=>m.direction==='input'&&['variables','control'].includes(m.kind));
+
+// Only completed, synchronous mapping refusals before Done are cancellable: the Calculator first,
+// then any node whose explicit variable or control mapping was refused in that wizard (a Filter, 2.3).
+// Transport/gesture uncertainty and every other receipt keep the existing gate.
 export function calculatorVariableMappingRefusal(operation,receipt){
  const state=operation.nodeApply,ref=operation.lastReceipt;
- return !operation.transportUncertain&&state?.request?.target?.type==='transform.calculator'&&state.pending?.phase==='input_mapping'
+ const type=state?.request?.target?.type;
+ return !operation.transportUncertain&&!!NODE_TYPES[type]?.icon_class
+  &&(type==='transform.calculator'||requestedVariableMappings(state).length>0)&&state.pending?.phase==='input_mapping'
   &&ref?.action_key==='node.variables.variable_mapping.internal'&&typeof ref.operation_id==='string'
   &&receipt?.operation_id===ref.operation_id&&receipt.action_key===ref.action_key&&receipt.phase==='variable_mapping'
   &&receipt.status==='AMBIGUOUS'&&receipt.effect_possible===true&&receipt.cleanup_complete===false
@@ -272,19 +279,19 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
  if(variableDraft){
   operation.variableMappingRelease??=structuredClone(operation.lastReceipt);
   const opening=operation.lastReceipt.operation_id+':port';
-  const mappings=(state.request.mappings??[]).filter(m=>m.direction==='input'&&m.kind==='variables');
-  const draft=await channel.observe({condition:'refused Calculator variable mapping surface',
+  const mappings=requestedVariableMappings(state),icon=NODE_TYPES[state.request.target?.type]?.icon_class;
+  const draft=await channel.observe({condition:'refused variable mapping surface',
    ready:s=>['absent','observed'].includes(s.wizard?.status)}).catch(error=>{
     throw new NodeReleaseBlocked('The Loginom workspace could not be observed for release: '+String(error.message).slice(0,300),
      'Warn the user that unsaved settings of the open wizard will be lost, ask them to close any open Loginom wizard or dialog with its Cancel button and return to this scenario graph.'+retry);});
   if(draft.wizard.status==='observed'){
-   requireValue(mappings.length===1&&sameNode(draft.prepared_node_context,node)&&draft.prepared_node_context.surface==='wizard'
-    &&draft.prepared_node_context.input_port?.node_icon_class==='bg-vendor-icon-calcdata'
+   requireValue(mappings.length===1&&icon&&sameNode(draft.prepared_node_context,node)&&draft.prepared_node_context.surface==='wizard'
+    &&draft.prepared_node_context.input_port?.node_icon_class===icon
     &&draft.prepared_node_context.input_port.opening_operation_id===opening
-    &&draft.ui?.dialogs?.length===0&&draft.ui?.masks?.length===0,'The stopped Calculator variable port owner changed');
-   try{await channel.cancelVariablePortMapping({direction:'input',kind:'variables',port:mappings[0].port},opening);}
+    &&draft.ui?.dialogs?.length===0&&draft.ui?.masks?.length===0,'The stopped variable port owner changed');
+   try{await channel.cancelVariablePortMapping({direction:'input',kind:mappings[0].kind,port:mappings[0].port},opening);}
    catch(error){
-    throw new NodeReleaseBlocked('The refused Calculator variable mapping wizard was not closed: '+String(error.message).slice(0,300),
+    throw new NodeReleaseBlocked('The refused variable mapping wizard was not closed: '+String(error.message).slice(0,300),
      'Warn the user that unsaved settings of the open wizard will be lost, ask them to close the Loginom wizard «Настройка соответствия между переменными» with its Cancel button and return to this scenario graph.'+retry);
    }
    cleanup.wizard_closed=true;
