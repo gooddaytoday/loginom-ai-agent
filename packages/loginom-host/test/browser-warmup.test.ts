@@ -116,17 +116,23 @@ test.skipIf(!process.env.LOGINOM_AI_AGENT_TEST_NODE)(
   async () => {
     await using f = await fixture(
       false,
-      `process.on('message', m => {
+      `import { writeFileSync } from 'node:fs';
+  process.on('message', m => {
     if(m.method==='start')process.send({id:m.id,result:{protocol:1,ready:true,pid:process.pid}});
+    if(m.method==='warm')writeFileSync(new URL('warm-request', import.meta.url), 'received');
     if(m.method==='close')process.send({id:m.id,result:{closed:true}},()=>process.disconnect());
   });`,
     )
     const verified = await verifyInstallationResources({ ...f, resourceVersion: "fixture" })
+    // macOS can spend the entire request budget assessing the freshly copied executable on first launch.
+    // Prime only Node, then time the real worker from launch through the deliberately unanswered warm request.
+    if (process.platform === "darwin") expect(Bun.spawnSync([verified.nodePath, "--version"]).exitCode).toBe(0)
     const started = performance.now()
     await expect(warmInstallationBrowser({ ...f, verified, timeoutMs: 1200 })).rejects.toThrow(
       "LOGINOM_BROWSER_WARMUP_FAILED",
     )
     expect(performance.now() - started).toBeLessThan(5000)
+    expect(await Bun.file(join(f.resources, "runtime/src/warm-request")).exists()).toBe(true)
     const receipt = JSON.parse(await readFile(join(f.root, "browser-warmup.json"), "utf8"))
     expect(receipt).toMatchObject({
       status: "failed",
