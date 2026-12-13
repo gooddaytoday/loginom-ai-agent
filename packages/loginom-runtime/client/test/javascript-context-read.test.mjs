@@ -501,3 +501,15 @@ test('JavaScript graph preservation matches node refs regardless of key order',a
  assert.throws(()=>verifyJavascriptMappingGraph(graph,graph,{...reordered,node_id:'other'}),/node disappeared/);
  assert.throws(()=>verifyJavascriptMappingGraph(graph,{...graph,nodes:[]},reordered),/node disappeared/);
 });
+
+// Live j03 (P2a): on a freshly opened copy the JavaScript ports had no materialized schema, and the
+// generic rejection told the model to correct its request. It stopped instead of running the node.
+test('unmaterialized context rejection tells the model to execute the node unchanged first',async()=>{
+  const {compactNodeRequestFailure}=await import('../lib/user-results.mjs');
+  const result=compactNodeRequestFailure({status:'NOT_APPLIED',effect_possible:false,action_key:'request.validate',
+    error:{code:'REQUEST_REJECTED',message:'JavaScript context: complete materialized port owner/schema unavailable'}},
+    {operation_id:'js-context-1',kind:'context'});
+  assert.match(result.error.message,/Execute this existing JavaScript node unchanged first/);
+  assert.match(result.next_step.instruction,/mode "script", parameters \{\}, finish "execute"/);
+  assert.match(result.next_step.instruction,/NEW operation_id/);
+});
