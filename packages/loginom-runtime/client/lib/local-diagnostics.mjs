@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { createRedactor } from './redact.mjs';
 import { summarizeDiagnosticUsage, formatCacheSummary } from './diagnostic-usage.mjs';
 import { privatePath, protectWindowsDirectory } from './platform.mjs';
+import { scenarioVariableReadOp } from './studio-ops/scenario-variable-read.mjs';
 
 const id = value => createHash('sha256').update(value).digest('hex');
 const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
@@ -37,9 +38,16 @@ export async function recordLocalDiagnostics(root, sessionId, events, { knownSec
   await privateDirectory(directory);
   const path = join(directory, 'events.jsonl');
   const redactor = createRedactor(knownSecrets);
-  redactor.prime(events);
+  const logEvents = events.map(event => {
+    const result = event?.result;
+    const outcome = result?.output?.outcome;
+    if (event?.event !== 'tool.full_result' || result?.action_key !== 'operation.inspect'
+      || outcome?.action_key !== scenarioVariableReadOp.action.action_key) return event;
+    return { ...event, result: { ...result, output: { ...result.output, outcome: scenarioVariableReadOp.redactForLog(outcome) } } };
+  });
+  redactor.prime(logEvents);
   let size = (await lstat(path).catch(e => { if (e.code === 'ENOENT') return { size: 0 }; throw e; })).size;
-  for (const event of events) {
+  for (const event of logEvents) {
     let line = JSON.stringify({ version: 1, recorded_at: new Date().toISOString(), ...redactor.redact(event) }) + '\n';
     if (Buffer.byteLength(line) > policy.eventBytes) line = JSON.stringify({ version: 1, event: 'diagnostic.truncated', original_event: event.event, reason: 'event_size_limit' }) + '\n';
     if (size + Buffer.byteLength(line) > policy.sessionBytes) {
