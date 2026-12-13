@@ -41,6 +41,7 @@ import { compactActionResult, compactNodeRequestFailure, userResultSchema, compa
 import { recordLocalDiagnostics } from './local-diagnostics.mjs';
 import { createUserWorkflowBindings, userNodeTool, userActionTool, userActionInventory, userActionKeys } from './user-workflow.mjs';
 import { makePackageCleanupCode, makeFailedOpenCleanupCode, parseFailedOpenBinding, parsePackageCleanupResult } from './package-cleanup.mjs';
+import { makePackageSwitchCloseCode, parsePackageSwitchCloseResult } from './package-switch-close.mjs';
 import { createPackageStateReader, ownsAllPages, packageQuitTarget, packageTarget, readPackageState as readOwnedPackage } from './package-state.mjs';
 import {makeSavedPackageStateCode,parseSavedPackageState,readSavedPackageState,savedPackageStateAdvice} from './package-persistence.mjs';
 import {compareSavedPackageGraph,makeSavedPackageGraphCode,makeSavedPackageReleaseCode,parseSavedPackageRead,readSavedPackageFacts,savedGraphMessage,savedNodeSettings,savedPackageReadRejected,savedPackageReleaseState} from './saved-package-graph.mjs';
@@ -787,12 +788,62 @@ export async function createBridge(config, session, { browserTransport: managedB
                   const path = preparationRequest.package_path ?? session.metadata.workspacePreparation?.state?.package_ref?.path;
                   const draft = await copies.guard(path, {readOnly});
                   if (draft && (preparationRequest.intent === 'new_draft' || path !== draft))
-                    throw Error('Prepare the existing agent copy for this conversation');
+                    throw Error('This conversation works on its agent copy '+draft+'. Other packages, including the original, '
+                      +'are not opened here: continue in the copy with dock_prepare(intent:"open_package", package_path:"'+draft
+                      +'"). The user saves the copy as a new version or replaces the original from the save card, or starts a new conversation.');
                 }
               }
               const recoverInterruptedRead = userProfile && managedBrowserTransport && readOnly && !copyAction
                 && preparationRequest.intent === 'open_package' && !actionRuntime.hasUnsettledWork()
                 && !clipboardUncertain && heldLeases.size === 0;
+              // One open package at a time (owner decision 13.12.2026). prepareWorkspaceSession resets
+              // readiness before prepare(), so capture the package this session holds now.
+              const switchFrom = session.metadata.workspaceReady === true
+                && session.metadata.workspacePreparation?.state?.status === 'READY'
+                ? structuredClone(session.metadata.workspacePreparation.state) : null;
+              const closePreviousPackage = async (options, recovering) => {
+                if (recovering || !switchFrom || !['open_package', 'new_draft'].includes(options.intent)) return null;
+                const persisted = switchFrom.package_ref?.persisted === true;
+                const currentPath = persisted ? switchFrom.package_ref.path : null;
+                // Reopening the package that is already open rebinds it without a second package.
+                if (options.intent === 'open_package' && currentPath && currentPath === options.packagePath) return null;
+                const refuse = (reason, message, effectPossible = false) => ({refusal: {status: 'NOT_READY', reason,
+                  effect_possible: effectPossible, created_draft: false, authenticated: true, operation_id: options.operationId,
+                  session_id: session.metadata.sessionId, previous_package: {path: currentPath, closed: false}, message}});
+                if (actionRuntime.hasUnsettledWork() || recovery.unsettled() || clipboardUncertain || heldLeases.size > 0)
+                  return refuse('PREVIOUS_PACKAGE_BUSY', 'Only one package is open at a time, and the open package still has '
+                    + 'unsettled work. Inspect or resolve that operation before opening another package.');
+                const closeOptions = {sessionId: session.metadata.sessionId, documentId: switchFrom.document_id,
+                  account: switchFrom.loginom_account, packagePath: currentPath, unsavedDraft: !persisted,
+                  tabTid: switchFrom.workflow_ref?.tab_tid, loginomUrl: config.loginomUrl,
+                  loginomBuild: session.metadata.targetIdentity?.loginom_build ?? switchFrom.target?.loginom_build};
+                let closed;
+                try {
+                  const response = await browser.callTool({name: 'browser_run_code_unsafe',
+                    arguments: {code: makePackageSwitchCloseCode(closeOptions)}}, undefined, {timeout: 30000});
+                  closed = parsePackageSwitchCloseResult(response, closeOptions);
+                } catch { closed = {closed: false, reason: 'SWITCH_CLOSE_UNCONFIRMED', effect_possible: true}; }
+                await recordExecution({phase: 'package_switch_close', operation_id: options.operationId,
+                  package_path: currentPath, unsaved_draft: !persisted, closed: closed.closed, reason: closed.reason ?? null,
+                  effect_possible: closed.effect_possible});
+                if (!closed.closed) {
+                  if (closed.reason === 'UNSAVED_CHANGES')
+                    return refuse('PREVIOUS_PACKAGE_UNSAVED', 'Only one package is open at a time, and the open package '
+                      + (currentPath ?? '(unsaved draft)') + ' has unsaved changes. Save them with dock_action_run '
+                      + 'package.save_checkpoint' + (currentPath ? ' to its path' : ' to a path in the user folder')
+                      + ', or ask the user whether to discard them; then call dock_prepare again.');
+                  if (closed.effect_possible)
+                    return refuse('PREVIOUS_PACKAGE_CLOSE_UNCONFIRMED', 'Closing the open package before the switch was not '
+                      + 'confirmed. Do not open another package: observe the workspace with dock_workspace_observe and report '
+                      + 'its state to the user.', true);
+                  return refuse('PREVIOUS_PACKAGE_OPEN', 'Only one package is open at a time, and the open package cannot be '
+                    + 'closed safely now (' + closed.reason + '). Finish its open dialog or running work, then call dock_prepare again.');
+                }
+                lastSavedPackage = null; openedPackage = null; ownedUnsavedDraft = null; deferredClose = null;
+                return {closed: {path: currentPath, unsaved_draft: !persisted, status: 'closed',
+                  instruction: 'Only one package is open at a time, so the previous package was closed. Its workflow refs are '
+                    + 'no longer valid; to return to it, open it again with dock_prepare(intent:"open_package", package_path).'}};
+              };
               const state = await prepareWorkspaceSession({ metadata: session.metadata,
               request: preparationRequest, signal: extra.signal, redactor,
               assertAllowed() {
@@ -826,6 +877,8 @@ export async function createBridge(config, session, { browserTransport: managedB
                     reason:extra.signal.aborted?'CANCELLED':'DEADLINE',effect_possible:false,created_draft:false,authenticated:true,
                     operation_id:preparationRequest.operation_id,target:identity.target};
                 }
+                const switched = await closePreviousPackage(options, recoverOnly || refreshVerified);
+                if (switched?.refusal) return switched.refusal;
                 const code = makeWorkspacePrepareCode({ ...options, recoverOnly, refreshVerified,
                   storageBinding:privatePackage?session.metadata.storageBinding??null:null,
                   ...(privatePackage?{timeoutMs:remaining()}:{}) });
@@ -835,6 +888,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                 const {preparation_error, ...parsed} = parseWorkspacePreparation(response, document=>{nativeStepDocument=document;});
                 const state = structuredClone(redactor.redact(parsed));
                 if (preparation_error) state.preparation_error = preparation_error;
+                if (switched?.closed) state.previous_package = switched.closed;
                 if (state.status === 'READY') {
                   if (config.storageDirectories) session.metadata.storageBinding = createStorageBinding({
                     sessionId: session.metadata.sessionId, origin: new URL(config.loginomUrl).origin,
@@ -877,7 +931,9 @@ export async function createBridge(config, session, { browserTransport: managedB
                 const draft = await copies.guard(path, {readOnly});
                 if (draft && path !== draft) {
                   session.metadata.workspaceReady = false;
-                  throw Error('Prepared workflow is outside the owned agent copy');
+                  throw Error('Prepared workflow is outside this conversation\'s agent copy '+draft+'. Other packages, including '
+                    +'the original, are not worked on here: continue in the copy with dock_prepare(intent:"open_package", package_path:"'
+                    +draft+'"). The user saves the copy or replaces the original from the save card, or starts a new conversation.');
                 }
                 if (edit && path === edit.path) preparedCopy = {request:requestedPreparation,draft:edit};
                 else if (path !== boundCopyPreparation?.package_path || !isDeepStrictEqual(requestedPreparation, boundCopyPreparation))
