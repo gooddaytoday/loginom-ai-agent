@@ -737,6 +737,20 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       &&!sensitivePattern.test(['name','id','data-tid','autocomplete','aria-label'].map(name=>name==='data-tid'?sensitivityTid(parent):parent.getAttribute(name)??'').join(' '))
       &&!(getTid(parent)??'').startsWith('LoginForm;'),document.body);
     const sensitive = memoRead(element => !safeAncestors(element));
+    const restCaption='REST connection reference', restGraphLabels=new Map();
+    const urlLabel=/https?(?::|%3a)(?:\/\/|%2f%2f)/i;
+    const rawReferenceLabel=/(?:^|\|Output_[^|]+\|)(?:REST[-_ :]+)?https?(?::|%3a)(?:\/\/|%2f%2f)/i;
+    const publicGraphTid=tid=>{
+      if(!tid?.includes(';Graph;'))return tid;
+      const start=tid.indexOf(';Graph;')+';Graph;'.length;
+      const key=tid.slice(start);
+      if(!restGraphLabels.size&&!rawReferenceLabel.test(key))return tid;
+      const alias=label=>restGraphLabels.get(label)??label;
+      const body=restGraphLabels.get(key)??key
+        .replace(/^(.*?)(\|Output_[^|]+\|)(.*)(\|Input_[^|]+)$/,(_,source,out,target,input)=>alias(source)+out+alias(target)+input)
+        .replace(/^(.*?)(;Label;Label|;[A-Za-z][A-Za-z0-9_]*(?:-\d+)?)$/,(_,label,part)=>alias(label)+part);
+      return tid.slice(0,start)+(rawReferenceLabel.test(body)?restCaption:body);
+    };
     const short = (value, limit = 240) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, limit);
     const textOf = (element, fixedContext=false, separator=' ') => {
       if (sensitive(element)) return '[REDACTED]';
@@ -749,7 +763,9 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
         charge();
         if (textNode.parentElement && !sensitive(textNode.parentElement) && visible(textNode.parentElement)
           && !textNode.parentElement.closest('script,style,noscript,textarea')) {
-          const value = textNode.textContent ?? ''; parts.push(value); length += value.length;
+          const tid=getTid(textNode.parentElement.closest('[data-tid]'));
+          const value=publicGraphTid(tid)!==tid?restCaption:textNode.textContent??'';
+          parts.push(value); length += value.length;
         }
       }
       return short(parts.join(separator));
@@ -759,7 +775,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       for (let parent = element, depth = 0; parent && depth < 64; depth++, parent = parent.parentElement) {
         charge();
         const tid = getTid(parent);
-        if (tid && tids.get(tid)?.length === 1) return { anchor_tid: tid, path };
+        if (tid && tids.get(tid)?.length === 1 && publicGraphTid(tid)===tid) return { anchor_tid: tid, path };
         if (parent === document.documentElement) return { anchor_tid: null, path };
         if (!parent.parentElement) break;
         path.unshift([...parent.parentElement.children].indexOf(parent));
@@ -883,7 +899,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
     const graphContainer=graphContainers.length===1 && activeGraphOwner(graphContainers[0])?graphContainers[0]:null;
     const graphQueryable=!discoverRoots && graphContainer && (!requestedRoot || requestedRoot===graphContainer || requestedRoot.contains(graphContainer));
     const nativeGraphElements=graphQueryable?all.filter(e=>{charge();return graphContainer.contains(e) && (getTid(e)??'').includes(';Graph;');}):[];
-    const namespaces=[...new Set(nativeGraphElements.filter(e=>{charge();return visible(e) && !sensitive(e);})
+    const namespaces=[...new Set(nativeGraphElements.filter(e=>{charge();return visible(e) && (!sensitive(e)||urlLabel.test(getTid(e)??''));})
       .map(e=>/^(MF;TF(?:-\d+)?;Graph;)/.exec(getTid(e)??'')?.[1]).filter(Boolean))];
     const graphPrefix=graphContainer && namespaces.length===1?namespaces[0]:null;
     const graphIdentity=graphPrefix?{status:'observed',container_ref:refOf(graphContainer),container_tid:getTid(graphContainer),native_prefix:graphPrefix}
@@ -923,10 +939,16 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           if(typeof guid!=='string'||!guid||guid.length>128||guids.get(guid)!==1||!cell||typeof cell!=='object'||cells.get(cell)!==1
             ||typeof icon!=='string'||!/^bg-vendor-icon-[a-z0-9_-]{1,128}$/.test(icon))continue;
           const rendered=getState.call(view,cell),shape=value(value(rendered,'shape'),'node'),tid=getTid(shape);
-          if(inventoryTypes&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(guid)){
-            const label=value(node,'FLabel'),labelCell=value(label,'FCell'),geometry=value(cell,'geometry');
-            const caption=value(label,'parent')===node&&value(labelCell,'parent')===cell?value(label,'FRawValue'):null;
-            const connected=unique(shape)&&tid?.startsWith(graphPrefix)&&!sensitive(shape);
+          const label=value(node,'FLabel'),labelCell=value(label,'FCell');
+          const caption=value(label,'parent')===node&&value(labelCell,'parent')===cell?value(label,'FRawValue'):null;
+          const restUrl=icon==='bg-vendor-icon-restclientconnection'
+            &&(urlLabel.test(tid??'')||typeof caption==='string'&&urlLabel.test(caption));
+          const validGuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(guid);
+          if(restUrl&&tid?.startsWith(graphPrefix))
+            restGraphLabels.set(tid.slice(graphPrefix.length),validGuid&&unique(shape)?restCaption+' '+guid:restCaption);
+          if(inventoryTypes&&validGuid){
+            const geometry=value(cell,'geometry');
+            const connected=unique(shape)&&tid?.startsWith(graphPrefix)&&(restUrl||!sensitive(shape));
             // A non-rendered native cell can be listed, but has no DOM refs.
             // Convert its model-space geometry to the canvas' viewport.
             const scale=value(view,'scale'),translate=value(view,'translate'),box=boxOf(graphContainer);
@@ -937,15 +959,14 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
               y:box.y+(geometry.y+translate.y)*scale-(graphContainer.scrollTop??0),
               width:geometry.width*scale,height:geometry.height*scale,
             }:null;
-            if(connected||!shape&&typeof caption==='string'&&caption&&!sensitivePattern.test(caption))
+            if(connected||restUrl||!shape&&typeof caption==='string'&&caption&&!sensitivePattern.test(caption))
               nativeInventory.set(guid,{key:connected?tid.slice(graphPrefix.length):null,
-                caption:typeof caption==='string'&&!sensitivePattern.test(caption)?caption.slice(0,240):null,bounds,icon});
+                caption:restUrl?restCaption:typeof caption==='string'&&!sensitivePattern.test(caption)?caption.slice(0,240):null,bounds,icon,restUrl});
           }
           if(!unique(shape)||!tid?.startsWith(graphPrefix))continue;
           const identity=[model,diagram,graph,view,node,cell];
           const data=value(node,'data');if(data&&typeof data==='object')identity.push(data);
           retain(shape,identity,icon,guid);
-          const label=value(node,'FLabel'),labelCell=value(label,'FCell');
           if(value(label,'parent')===node&&labelCell&&value(labelCell,'parent')===cell){
             const text=value(value(getState.call(view,labelCell),'text'),'node');
             if(getTid(text)===tid+';Label;Label')retain(text,[...identity,label,labelCell],icon);
@@ -3499,7 +3520,8 @@ function readRenderedInputMapping(observation) {
       // Loginom message-box buttons are anchors without an ARIA button role;
       // their pinned test identifiers end with tlb;yes / tlb;no, not btn*.
       || ((getTid(element) ?? '').startsWith('msgbox') && /;tlb;(?:yes|no|ok|cancel)$/.test(getTid(element)) && !!dialogRef(element));
-    const graphElements = graphPrefix ? all.filter(element=>ownedGraph(element) && visible(element) && !sensitive(element)) : [];
+    const graphElements = graphPrefix ? all.filter(element=>ownedGraph(element) && visible(element)
+      && (!sensitive(element) || publicGraphTid(getTid(element))!==getTid(element))) : [];
     // Uniqueness is fixed within this synchronous read. Control ranking asks
     // for the same node repeatedly; do not rescan the graph for each lookup.
     const graphElementCounts=new Map();
@@ -3518,7 +3540,8 @@ function readRenderedInputMapping(observation) {
       const label=matches[0],suffix=body.slice(label.length);
       if(graphElementCounts.get(graphPrefix+label)!==1)return null;
       const part=suffix===''?'body':suffix===';Label;Label'?'label':suffix===';Setting'?'settings':suffix===';Visualizers'?'visualizers':null;
-      return part?{node_label:label,part,...(part==='label'?{label_text:textOf(element,false,'')}: {})}:null;
+      const publicLabel=publicGraphTid(graphPrefix+label).slice(graphPrefix.length);
+      return part?{node_label:publicLabel,part,...(part==='label'?{label_text:publicLabel===label?textOf(element,false,''):restCaption}: {})}:null;
     };
     const priority = { graph_editor: 0, dialog: 1, graph: 2, workflow: 3, global: 4 };
     // A saved filter can contain 128 rows. Keep its visible controls ahead
@@ -3740,10 +3763,11 @@ function readRenderedInputMapping(observation) {
     const wideImport=preparedNodeWizard&&wizard.stage==='text_import_format'&&wizard.import_columns?.truncated===true;
     const elements = controls.filter(element=>retainedControls.has(element)).map(element => {
       const identity = identityOf(element), tag = element.tagName.toLowerCase(), tid = getTid(element);
+      const publicTid=publicGraphTid(tid);
       const editable = element.matches('textarea,input:not([type="button"]):not([type="submit"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),[contenteditable="true"]') && !element.readOnly;
       // Scrollers carry navigation identity. The wide mapping grid's label
       // would otherwise walk every buffered row.
-      const label = tableScrollers.has(state.ids.get(element))||importScroller(element)||element===wideTextOutputGrid?'':short(element.getAttribute('aria-label') || element.getAttribute('placeholder') || element.getAttribute('title') || textOf(element));
+      const label = publicTid!==tid?restCaption:tableScrollers.has(state.ids.get(element))||importScroller(element)||element===wideTextOutputGrid?'':short(element.getAttribute('aria-label') || element.getAttribute('placeholder') || element.getAttribute('title') || textOf(element));
       const role = element.getAttribute('role'), kind = /;(?:Input|Output)_/.test(tid ?? '') ? 'port' : editable ? 'field' : /;Graph;/.test(tid ?? '') ? 'graph' : 'control';
       const isEnabled = enabled(element), allowed = identity && isEnabled && !dangerous(element);
       const scroll = scrollOf(element);
@@ -3892,7 +3916,7 @@ function readRenderedInputMapping(observation) {
           }
         }
       }
-      return { ref: refOf(element), tid, identity, kind, role, label:label || (combo?.kind==='picker' && combo.field.scope==='import_column'
+      return { ref: refOf(element), tid:publicTid, identity, kind, role, label:label || (combo?.kind==='picker' && combo.field.scope==='import_column'
         ? 'Открыть список: '+(combo.field.name==='type'?'Тип данных':'Вид данных'):''), scope: scopeOf(element), ...fieldValue,
         ...(viewToggle?{view_toggle:viewToggle}:{}),...(viewerVendor?{viewer_vendor:viewerVendor}:{}),...(viewerControl?{viewer_card:viewerControl}:{}),...(tableScroller?{table_scroller:tableScroller}:{}),...(processGrid?{process_grid:processGrid}:{}),...(processExpander?{process_expander:processExpander}:{}),...(processRow?{process_row:processRow}:{}),...(processMenu?{process_menu:processMenu}:{}),
         ...(outputColumn?{output_column:outputColumn}:{}),...(reformColumnField?{reform_column:reformColumnField}:{}),...(importDefinitionCell?{import_definition_cell:importDefinitionCell}:{}),
@@ -3915,7 +3939,7 @@ function readRenderedInputMapping(observation) {
         ...(wizardFields.has(element) ? {wizard_field:wizardFields.get(element)} : {}),
         ...(horizontalScroll?{horizontal_scroll:horizontalScroll}:{}),
         ...(booleanBindingCells.has(state.ids.get(element))?{boolean_binding:booleanBindingCells.get(state.ids.get(element))}:{}),...(filterCell?{filter_cell:filterCell}:{}),...(importBindingCells.has(state.ids.get(element))?{import_binding:importBindingCells.get(state.ids.get(element))}:{}),
-        signature: { ...(booleanBindingCells.has(state.ids.get(element))?{boolean_binding:booleanBindingCells.get(state.ids.get(element))}:{}), ...(nativeGraphControl(element)?{native_graph:nativeGraphControl(element)}:{}), ...(crossTableField?{crosstable_field:crossTableField}:{}), ...(collapseField?{collapse_field:collapseField}:{}), ...(missingValuesField?{missing_values_field:missingValuesField}:{}), ...(dateTimeCell?{date_time_cell:dateTimeCell}:{}),...(smoothingCell?{smoothing_cell:smoothingCell}:{}),...(elimOutlierCell?{elim_outlier_cell:elimOutlierCell}:{}), ...(replacementField?{replacement_field:replacementField}:{}), ...(enrichField?{enrich_field:enrichField}:{}), ...(unionField?{union_field:unionField}:{}), ...(ungroupField?{ungroup_field:ungroupField}:{}), ...(joinField?{join_field:joinField}:{}), ...(filterCell?{filter_cell:filterCell}:{}),...(importBindingCells.has(state.ids.get(element))?{import_binding:importBindingCells.get(state.ids.get(element))}:{}),tag, tid, role, type: element.getAttribute('type'), name: element.getAttribute('name'), label, ...fieldValue, dialog_ref: dialogRef(element), scroll, check_state:checkState, ...(horizontalScroll?{horizontal_scroll:horizontalScroll}:{}),...(groupingField?{grouping_field:groupingField}:{}),...(datatovarField?{datatovar_field:datatovarField}:{}),...(sortingField?{sorting_field:sortingField}:{}),...(viewToggle?{view_toggle:viewToggle}:{}),...(viewerVendor?{viewer_vendor:viewerVendor}:{}),...(viewerControl?{viewer_card:viewerControl}:{}),...(tableScroller?{table_scroller:tableScroller}:{}),...(processGrid?{process_grid:processGrid}:{}),...(processExpander?{process_expander:processExpander}:{}),...(processRow?{process_row:processRow}:{}),...(processMenu?{process_menu:processMenu}:{}),...(outputColumn?{output_column:outputColumn}:{}),...(reformColumnField?{reform_column:reformColumnField}:{}),...(importDefinitionCell?{import_definition_cell:importDefinitionCell}:{}) },
+        signature: { ...(booleanBindingCells.has(state.ids.get(element))?{boolean_binding:booleanBindingCells.get(state.ids.get(element))}:{}), ...(nativeGraphControl(element)?{native_graph:nativeGraphControl(element)}:{}), ...(crossTableField?{crosstable_field:crossTableField}:{}), ...(collapseField?{collapse_field:collapseField}:{}), ...(missingValuesField?{missing_values_field:missingValuesField}:{}), ...(dateTimeCell?{date_time_cell:dateTimeCell}:{}),...(smoothingCell?{smoothing_cell:smoothingCell}:{}),...(elimOutlierCell?{elim_outlier_cell:elimOutlierCell}:{}), ...(replacementField?{replacement_field:replacementField}:{}), ...(enrichField?{enrich_field:enrichField}:{}), ...(unionField?{union_field:unionField}:{}), ...(ungroupField?{ungroup_field:ungroupField}:{}), ...(joinField?{join_field:joinField}:{}), ...(filterCell?{filter_cell:filterCell}:{}),...(importBindingCells.has(state.ids.get(element))?{import_binding:importBindingCells.get(state.ids.get(element))}:{}),tag, tid:publicTid, role, type: element.getAttribute('type'), name: element.getAttribute('name'), label, ...fieldValue, dialog_ref: dialogRef(element), scroll, check_state:checkState, ...(horizontalScroll?{horizontal_scroll:horizontalScroll}:{}),...(groupingField?{grouping_field:groupingField}:{}),...(datatovarField?{datatovar_field:datatovarField}:{}),...(sortingField?{sorting_field:sortingField}:{}),...(viewToggle?{view_toggle:viewToggle}:{}),...(viewerVendor?{viewer_vendor:viewerVendor}:{}),...(viewerControl?{viewer_card:viewerControl}:{}),...(tableScroller?{table_scroller:tableScroller}:{}),...(processGrid?{process_grid:processGrid}:{}),...(processExpander?{process_expander:processExpander}:{}),...(processRow?{process_row:processRow}:{}),...(processMenu?{process_menu:processMenu}:{}),...(outputColumn?{output_column:outputColumn}:{}),...(reformColumnField?{reform_column:reformColumnField}:{}),...(importDefinitionCell?{import_definition_cell:importDefinitionCell}:{}) },
         enabled: isEnabled, visible: true, interaction, bounding_box: boxOf(element),
         // A bounded prefix is not a sufficient value precondition. A dedicated
         // large-field driver must establish its own complete read/write contract.
@@ -3936,7 +3960,7 @@ function readRenderedInputMapping(observation) {
       const variablePorts=native?.node_id&&nativeVariablePorts.get(native.node_id);
       if(variablePorts)for(const ports of Object.values(variablePorts))for(const kind of ['variables','control'])
         ports.filter(p=>p.kind===kind).sort((a,b)=>a.native_index-b.native_index).forEach((p,i)=>{p.port=i;});
-      return { node_ref: { kind: 'node', node_label: label, workflow_ref: workflow }, bounding_box: node ? boxOf(node) : null,
+      return { node_ref: { kind: 'node', node_label: publicGraphTid(nodeTid).slice(graphPrefix.length), workflow_ref: workflow }, bounding_box: node ? boxOf(node) : null,
         ...(native?.node_id?{node_id:native.node_id}:{}),
         ...(inventory?{
           type:nativeBoundaryRoles.get(native.node_id)==='output'?'control.supernode_output':inventoryTypes[native.icon]??native.icon}:{}),
@@ -3945,17 +3969,18 @@ function readRenderedInputMapping(observation) {
         ...(native?.icon==='bg-vendor-icon-modelvariables'?{type:'variables.user',target_modes:['existing']}:{}),
         ...(variablePorts??{}),
         ports: graphElements.filter(element => (getTid(element) ?? '').startsWith(nodeTid + ';') && /;(?:Input|Output)_[^;]+$/.test(getTid(element)))
-          .slice(0, 100).map(element => ({ tid: getTid(element), bounding_box: boxOf(element), ui_ref: refOf(element) })) };
+          .slice(0, 100).map(element => ({ tid: publicGraphTid(getTid(element)), bounding_box: boxOf(element), ui_ref: refOf(element) })) };
     });
     const missingNodes=[...nativeInventory].filter(([id,entry])=>!observedNodeLabels.includes(entry.key)&&!nodes.some(n=>n.node_id===id));
     for(const [id,entry] of missingNodes.slice(0,200-nodes.length))nodes.push({
-      node_ref:{kind:'node',...(entry.key?{node_label:entry.key}:{}),workflow_ref:workflow},node_id:id,
+      node_ref:{kind:'node',...(entry.key?{node_label:publicGraphTid(graphPrefix+entry.key).slice(graphPrefix.length)}
+        :entry.restUrl?{node_label:restCaption+' '+id}:{}),workflow_ref:workflow},node_id:id,
       ...(entry.caption?{label_text:entry.caption}:{}),
       bounding_box:entry.bounds,type:nativeBoundaryRoles.get(id)==='output'?'control.supernode_output':inventoryTypes[entry.icon]??entry.icon,
       ports:[],
     });
     const links = [...new Set([...graphElements.map(getTid).filter(tid => { const body = tid.slice(graphPrefix.length); return /^[^|]+\|Output_[^;|]+\|[^|]+\|Input_[^;|]+$/.test(body); }),
-      ...nativeInventoryLinks])].sort();
+      ...nativeInventoryLinks].map(publicGraphTid))].sort();
     let packageIdentity = null;
     try {
       const app = globalThis.bg?.app;

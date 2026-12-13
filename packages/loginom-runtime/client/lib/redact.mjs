@@ -20,8 +20,16 @@ export function createTextRedactor(known = new Set()) {
   const credential = String.raw`(?:${labeledHeader}|пароль|токен|секретный ключ|\b(?:[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)|passwd|access[_-]?token|refresh[_-]?token|client[_-]?secret)\b["']?)\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}&]+)`;
   const binary = /data:(?:image|audio|video|application)\/[^\s"']+/i;
   const diagnosticParts = new RegExp(`(${url.source})|(${header}|${credential})|${binary.source}`, 'gi');
-  function text(raw) {
+  const connectionDiagnostic = /\bREST(?:[ _-]+(?:connection|reference|сервис)|\s*:)|\bconnection[._ -]ref(?:erence)?\b|;Graph;https?:\/\/|;pnlConnections[;_]/i;
+  function text(raw, connection = false) {
     let value = raw;
+    if (raw.includes('://') && (connection || connectionDiagnostic.test(raw))) {
+      // Consume the whole connection URL before credential patterns can split its path.
+      value = value.replace(/https?:\/\/[^\s<>"`]+/gi, rawUrl => {
+        try { return new URL(rawUrl).origin+'/'; }
+        catch { return '[URL omitted: invalid]'; }
+      });
+    }
     for (const secret of [...known].sort((a, b) => b.length - a.length)) {
       for (const variant of new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1)])) {
         value = value.replaceAll(variant, marker);
@@ -37,6 +45,7 @@ export function createTextRedactor(known = new Set()) {
       if (!urlText) return '[binary omitted]';
       try {
         const url = new URL(urlText);
+        if (url.pathname.split('/').some(part => secretField(decodeURIComponent(part)))) return url.origin+'/';
         if (url.username || url.password) { url.username = ''; url.password = ''; }
         for (const key of [...url.searchParams.keys()]) {
           if (secretField(key) || sensitiveHeader.test(key) || /^(?:key|sig|signature|credential)$/i.test(key)) url.searchParams.set(key, marker);
@@ -68,13 +77,13 @@ export function createRedactor(knownValues = []) {
       else if (!forbiddenKey.test(key)) collect(item, depth + 1);
     }
   }
-  function clean(value, seen = new Set(), depth = 0, preserveJsonText = false) {
+  function clean(value, seen = new Set(), depth = 0, preserveJsonText = false, connection = false) {
     if (depth > 40) throw new Error('Redaction nesting limit');
     if (typeof value === 'string') {
       if (/^[\s]*[\[{]/.test(value)) {
         try {
           const cleaned=JSON.stringify(clean(JSON.parse(value, (key, item, context) =>
-            typeof item === 'number' ? JSON.rawJSON(context.source) : item), seen, depth + 1, preserveJsonText));
+            typeof item === 'number' ? JSON.rawJSON(context.source) : item), seen, depth + 1, preserveJsonText, connection));
           // Keep lossless JSON text when only insignificant whitespace differs.
           // Duplicate keys, noncanonical escapes or any redaction still use the
           // cleaned serialization, so discarded input cannot escape redaction.
@@ -82,7 +91,7 @@ export function createRedactor(knownValues = []) {
         }
         catch (error) { if (!(error instanceof SyntaxError)) throw error; }
       }
-      return text(value);
+      return text(value, connection);
     }
     if (value == null || typeof value === 'number' || typeof value === 'boolean') return value;
     if (typeof value !== 'object' || seen.has(value)) throw new Error('Unsupported redaction input');
@@ -91,11 +100,13 @@ export function createRedactor(knownValues = []) {
     try {
       if (Buffer.isBuffer(value) || value instanceof Uint8Array) return '[binary omitted]';
       if (['system', 'developer'].includes(value.role) || ['analysis', 'summary'].includes(value.channel)) return { omitted: 'non-visible instructions or reasoning' };
-      if (Array.isArray(value)) return value.map(item => clean(item, seen, depth + 1, preserveJsonText));
+      if (Array.isArray(value)) return value.map(item => clean(item, seen, depth + 1, preserveJsonText, connection));
       if (['image', 'audio', 'video', 'image_url', 'input_image', 'resource'].includes(value.type)) return { type: 'text', text: '[binary artifact omitted]' };
       if ((/password|secret|token|api.key|пароль/i.test(String(scalar(value.element) || scalar(value.name) || '')))
           && ('text' in value || 'value' in value)) return { redacted: 'credential input' };
       const result = Object.create(null);
+      const connectionContext = connection || value.provider === 'rest'
+        || [value.type,value.icon].includes('bg-vendor-icon-restclientconnection');
       for (const [key, item] of Object.entries(value)) {
         if (forbiddenKey.test(key)) continue;
         if (usageCounters.has(key)) {
@@ -105,7 +116,7 @@ export function createRedactor(knownValues = []) {
         else if (secretField(key)) result[key] = marker;
         else if (['code', 'command', 'cmd'].includes(key) && typeof item === 'string'
             && /password|passwd|cookie|authorization|private.?key/i.test(item)) result[key] = '[credential operation omitted]';
-        else result[key] = clean(item, seen, depth + 1, preserveJsonText);
+        else result[key] = clean(item, seen, depth + 1, preserveJsonText, connectionContext);
       }
       return result;
     } finally { seen.delete(value); }
