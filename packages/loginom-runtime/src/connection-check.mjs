@@ -362,13 +362,38 @@ async function logoutVerifiedCheckSession(page, candidate, { deadline, signal, e
       const menuTitle = page.locator('[data-tid="MF;AppMenuForm;p.h;p.t"]')
       const logoutButton = page.locator('[data-tid="MF;AppMenuForm;btnLogOut"]')
       const loginInput = page.locator('[data-tid="LoginForm;Login;edtUsername"]').locator("input")
-      if ((await avatar.count()) !== 1) throw Error("LOGINOM_LOGOUT_AVATAR_MISSING")
-      await avatar.click({ timeout: remaining() })
-      await logoutButton.waitFor({ state: "visible", timeout: remaining() })
-      if ((await menuTitle.count()) !== 1 || (await menuTitle.innerText({ timeout: remaining() })).trim() !== candidate.username)
-        throw Error("LOGINOM_LOGOUT_ACCOUNT_CHANGED")
-      if ((await logoutButton.count()) !== 1 || !(await verifySession(false))) throw Error("LOGINOM_LOGOUT_INVENTORY_CHANGED")
-      await logoutButton.click({ timeout: remaining() })
+      let clicked = false
+      for (let i = 0; i < 3 && !clicked; i++) {
+        remaining()
+        if ((await avatar.count()) !== 1) throw Error("LOGINOM_LOGOUT_AVATAR_MISSING")
+        // Studio's async post-login ShowHomePage()/ShowAdminArea() calls
+        // HideControlPanel(), which can dismiss AppMenuForm mid-sequence.
+        if (i === 0 || !(await logoutButton.isVisible())) await avatar.click({ timeout: remaining() })
+        const opened = await logoutButton.waitFor({ state: "visible", timeout: Math.min(1500, remaining()) })
+          .then(() => true, () => false)
+        if (!opened) {
+          remaining()
+          if (!(await verifySession(false))) throw Error("LOGINOM_LOGOUT_INVENTORY_CHANGED")
+          continue
+        }
+        const title = (await menuTitle.count()) === 1
+          ? await menuTitle.innerText({ timeout: Math.min(1500, remaining()) }).catch(() => null)
+          : null
+        if (title === null || title.trim() !== candidate.username) {
+          remaining()
+          if (!(await logoutButton.isVisible()) && (await verifySession(false))) continue
+          throw Error("LOGINOM_LOGOUT_ACCOUNT_CHANGED")
+        }
+        if ((await logoutButton.count()) !== 1 || !(await verifySession(false)))
+          throw Error("LOGINOM_LOGOUT_INVENTORY_CHANGED")
+        clicked = await logoutButton.click({ timeout: Math.min(1500, remaining()) })
+          .then(() => true, () => false)
+        if (!clicked) {
+          remaining()
+          if (!(await verifySession(false))) throw Error("LOGINOM_LOGOUT_INVENTORY_CHANGED")
+        }
+      }
+      if (!clicked) throw Error("LOGINOM_LOGOUT_MENU_DISMISSED")
       await loginInput.waitFor({ state: "visible", timeout: remaining() })
       if (await avatar.isVisible()) throw Error("LOGINOM_LOGOUT_UNCONFIRMED")
       return "ready"

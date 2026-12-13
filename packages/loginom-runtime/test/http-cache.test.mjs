@@ -73,8 +73,11 @@ test('non-keepOpen validation logs out a verified empty Studio session before cl
           PackageNodes:{Count:0},
         }}}}}};
         const a=document.createElement('button');a.id='avatar';a.dataset.tid='MF;cntMain;tlbMainToolbar;btnAvatar';a.textContent='user';
+        let opens=0;
         a.onclick=()=>{
-          if(document.getElementById('app-menu'))return;
+          opens++;
+          const existing=document.getElementById('app-menu');
+          if(existing){existing.style.display='block';return;}
           const m=document.createElement('div');m.id='app-menu';m.dataset.tid='MF;AppMenuForm';
           m.innerHTML='<div data-tid="MF;AppMenuForm;p.h;p.t">user</div><button data-tid="MF;AppMenuForm;btnLogOut">Logout</button>';
           m.querySelector('button').onclick=async()=>{
@@ -84,6 +87,9 @@ test('non-keepOpen validation logs out a verified empty Studio session before cl
             document.getElementById('login-form').style.display='block';
           };
           document.body.append(m);
+          if(opens===1&&location.search.includes('dismissFirst=1')){
+            m.style.display='none';
+          }
         };
         document.body.append(a);
       }
@@ -98,10 +104,18 @@ test('non-keepOpen validation logs out a verified empty Studio session before cl
   assert.deepEqual(res,{authenticated:true});
   assert.equal(logouts,1);
   assert.deepEqual(phases,['starting','ready']);
+  // Also verify recovery when Studio's post-login HideControlPanel() dismisses the first menu open.
+  const phasesDismissed=[];
+  const resDismissed=await loginBrowser({browserPath:process.env.LOGINOM_DOCK_TEST_BROWSER,profile:join(root,'dismissed'),headless:true,keepOpen:false,
+    candidate:{url:`http://127.0.0.1:${http.address().port}/app/?dismissFirst=1`,username:'user',password:''},deadline:Date.now()+45000,
+    onPhase:ev=>{if(ev.phase==='login.logout')phasesDismissed.push(ev.status);}});
+  assert.deepEqual(resDismissed,{authenticated:true});
+  assert.equal(logouts,2);
+  assert.deepEqual(phasesDismissed,['starting','ready']);
   const open=await loginBrowser({browserPath:process.env.LOGINOM_DOCK_TEST_BROWSER,profile:join(root,'keep'),headless:true,keepOpen:true,
     candidate:{url:`http://127.0.0.1:${http.address().port}/app/`,username:'user',password:''},deadline:Date.now()+45000});
   try{
     assert.equal(open.authenticated,true);
-    assert.equal(logouts,1,'keepOpen:true must stay logged in');
+    assert.equal(logouts,2,'keepOpen:true must stay logged in');
   }finally{await open.context.close();}
 });

@@ -390,3 +390,69 @@ test("loginPage logoutAfterLogin skips logout when remaining deadline is within 
   assert.deepEqual(clicks, [])
   assert.ok(Date.now() - started < 500, "reserve skip must return immediately without touching page")
 })
+
+for (const dismissAt of ["waitFor", "title", "click"]) {
+  test("loginPage logoutAfterLogin reopens AppMenuForm when Studio dismisses it at " + dismissAt, async () => {
+    const clicks = [], phases = []
+    let opens = 0, menuVisible = false, loggedOut = false
+    const locator = (selector) => ({
+      locator() { return this },
+      async count() {
+        if (selector.includes("p.h;p.t") && dismissAt === "title" && opens === 1) {
+          menuVisible = false
+          return 0
+        }
+        return 1
+      },
+      async isVisible() {
+        if (selector.includes("btnAvatar")) return !loggedOut
+        if (selector.includes("btnLogOut")) return menuVisible
+        return true
+      },
+      async innerText() { return "User" },
+      async click() {
+        clicks.push(selector)
+        if (selector.includes("btnAvatar")) {
+          opens++
+          menuVisible = true
+          return
+        }
+        if (selector.includes("btnLogOut")) {
+          if (dismissAt === "click" && opens === 1) {
+            menuVisible = false
+            throw Error("Timeout: element is not visible")
+          }
+          loggedOut = true
+          menuVisible = false
+        }
+      },
+      or() { return this },
+      first() { return this },
+      async waitFor() {
+        if (selector.includes("btnLogOut") && dismissAt === "waitFor" && opens === 1) {
+          menuVisible = false
+          throw Error("Timeout: waiting for logout button")
+        }
+      },
+    })
+    const page = {
+      async goto() {},
+      locator,
+      async evaluate(fn) {
+        const src = fn.toString()
+        if (src.includes("themeStylesheetMissing")) return false
+        if (src.includes("FServerConnection?.UserName ?? null")) return "User"
+        return true
+      },
+    }
+    const result = await loginPage(page, { url: "http://example.test/app/", username: "User", password: "" }, {
+      logoutAfterLogin: true,
+      onPhase: event => { if (event.phase === "login.logout") phases.push(event.status) },
+    })
+    assert.deepEqual(result, { authenticated: true })
+    assert.equal(loggedOut, true)
+    assert.equal(opens, 2)
+    assert.deepEqual(phases, ["starting", "ready"])
+    assert.equal(clicks.filter(c => c.includes("btnAvatar")).length, 2)
+  })
+}
