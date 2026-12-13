@@ -4,7 +4,7 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { Definition } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
-import { withRegistrationLock } from "@opencode/client/effect/service"
+import { serviceProcessStart, withRegistrationLock } from "@opencode/client/effect/service"
 import { Effect } from "effect"
 import { OpenCode } from "@opencode/client/promise"
 import { NetworkMode } from "../src/network-mode"
@@ -186,6 +186,9 @@ test.each(recycledRegistrations)("a recycled PID does not keep a %s service regi
   await Bun.write(config, JSON.stringify({ port: current, password }))
   const original = (await serve(root, async () => Bun.file(registration).json(), env, ["--service"])).value
   expect(original.processStart).toEqual(expect.any(String))
+  // Loginom AI Agent (service ownership): Darwin's ps lstart has one-second resolution.
+  // Start the unrelated process in a later second so its real stamp is distinct from the original's.
+  if (format === "stamped" && process.platform === "darwin") await Bun.sleep(1000 - (Date.now() % 1000))
   const unrelated = Bun.spawn([process.execPath, "-e", "await Bun.sleep(30000)"], { env: isolatedEnv(root, env) })
 
   let oldRequests = 0
@@ -201,6 +204,8 @@ test.each(recycledRegistrations)("a recycled PID does not keep a %s service regi
     : undefined
 
   try {
+    // Loginom AI Agent (service ownership): the stamped case must really represent a different process start.
+    if (format === "stamped") expect(await serviceProcessStart(unrelated.pid)).not.toBe(original.processStart)
     await Bun.write(config, JSON.stringify({ port: saved, password }))
     await Bun.write(registration, JSON.stringify({
       ...original,
