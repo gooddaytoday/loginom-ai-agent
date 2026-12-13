@@ -4917,16 +4917,19 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         }
       }
       signal?.throwIfAborted();
-      if(!outcome)outcome = await execute(makeWorkspaceUiCode({ mode: 'observe', operation_id:observationOperationId, root_ref:selectedRoot, storage_name:selectedStorageName, discover_roots:scope==='roots' || (cursor!==undefined && observations.kindForCursor(cursor)==='roots'), expected_build: targetBuild, expected_origin: targetOrigin }), browserOptions());
+      if(!outcome)outcome = await execute(makeWorkspaceUiCode({ mode: 'observe', operation_id:observationOperationId, ...(selectedRoot===undefined&&(cursor===undefined?scope:observations.scopeForCursor(cursor))==='graph'?{omit_table_cells:true}:{}), root_ref:selectedRoot, storage_name:selectedStorageName, discover_roots:scope==='roots' || (cursor!==undefined && observations.kindForCursor(cursor)==='roots'), expected_build: targetBuild, expected_origin: targetOrigin }), browserOptions());
       if(selection)outcome.trace.push(selection);
       if(cursor===undefined && selectedRoot===undefined && !['roots','wizard'].includes(scope)
           && outcome.status==='NOT_APPLIED' && outcome.error?.code==='UI_SCAN_LIMIT') {
         signal?.throwIfAborted();
+        // Keep which budget the refused scan exceeded; the roots read replaces its receipt.
+        const limit=outcome.trace?.find(t=>t.event==='ui_scan_limit');
         outcome=await execute(makeWorkspaceUiCode({mode:'observe',operation_id:observationOperationId,
           discover_roots:true,expected_build:targetBuild,expected_origin:targetOrigin}),browserOptions());
         deliveredScope='roots';
         outcome.trace.push({event:'observation_scope_fallback',requested_scope:scope??'all',
-          delivered_scope:'roots',reason:'UI_SCAN_LIMIT'});
+          delivered_scope:'roots',reason:'UI_SCAN_LIMIT',
+          ...(limit?{limit_kind:limit.limit_kind,scan_stage:limit.scan_stage}:{})});
       }
       // Empty nodes/links without an observed active graph (e.g. the Files tab)
       // are not a complete graph: deliver roots, as for UI_SCAN_LIMIT above.

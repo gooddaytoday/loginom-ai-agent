@@ -333,6 +333,21 @@ test('observation supplies real graph references, visible editor settings, dialo
   assert.equal(snapshot.ui.table_cells[0].text, '42');
 });
 
+test('a graph-only observation omits table cells and keeps the graph',async()=>{
+  for(const omit of [false,true]){
+    const page = new Page();
+    page.add('div', 'MF;TF-1;Graph;Источник', '', { x: 200, y: 100, width: 100, height: 50 });
+    page.add('span', 'MF;TF-1;Graph;Источник;Label;Label', 'Источник', { x: 200, y: 100, width: 80, height: 20 });
+    page.add('div', 'MF;TF-1;Graph;Источник;Output_Data-0', '', { x: 290, y: 120, width: 10, height: 10 });
+    const table = page.add('table', null, '', { x: 20, y: 450, width: 200, height: 100 });
+    for(let i=0;i<30;i++)page.add('td', null, String(i), { x: 20, y: 450+i, width: 100, height: 1 }, table);
+    const outcome = await page.execute({ mode: 'observe', ...(omit?{omit_table_cells:true}:{}) });
+    assert.equal(outcome.status, 'SUCCEEDED');
+    assert.equal(outcome.output.nodes[0].node_ref.node_label, 'Источник');assert.equal(outcome.output.nodes[0].ports.length, 1);
+    assert.equal(outcome.output.ui.table_cells.length, omit?0:30);
+  }
+});
+
 test('storage table observation inventories headers once while preserving per-table redaction',async()=>{
   const clock=fixtureClock(),page=new Page({clock:clock.Date});
   const root=page.add('button','MF;TF-1;FileStorageForm;pnlFileStorage;tbl','Files');

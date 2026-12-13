@@ -242,9 +242,11 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       &&typeof previousPort?.port_guid==='string'&&previousPort.port_guid.length>0
       &&typeof previousPort?.opening_operation_id==='string'&&previousPort.opening_operation_id.length>0;
     if(wizardReadback)wizardReadback.reads++;
-    const observed = await page.evaluate(({rootRef,discoverRoots,classifyWizardDialog,downloadToastObservation,nodeErrorToastObservation,quietGraphObservation,storageName,columnPage,mappingPage,tableFormatPage,cacheReadPredicates,definitionPrefix,preparedWorkflowPath,preparedNodeId,preparedNativeNodeId,preparedGraphTid,preparedViewsTid,preparedPendingWizardNode,preparedNavigationNode,preparedOutputPort,preparedInputPort,preparedNodeWizard,preparedPortReturn,inventoryTypes}) => {
+    const observed = await page.evaluate(({rootRef,discoverRoots,omitTableCells,classifyWizardDialog,downloadToastObservation,nodeErrorToastObservation,quietGraphObservation,storageName,columnPage,mappingPage,tableFormatPage,cacheReadPredicates,definitionPrefix,preparedWorkflowPath,preparedNodeId,preparedNativeNodeId,preparedGraphTid,preparedViewsTid,preparedPendingWizardNode,preparedNavigationNode,preparedOutputPort,preparedInputPort,preparedNodeWizard,preparedPortReturn,inventoryTypes}) => {
     try {
-    const scanStarted = Date.now(), maxElements = 6000, maxWork = 250000;
+    // A graph-only observation of a 36-node graph renders ~4 700 elements and over 7 000 after
+    // its chain executes. Other reads keep 6 000; work and time stay bounded for every read.
+    const scanStarted = Date.now(), maxElements = omitTableCells===true ? 15000 : 6000, maxWork = 250000;
     let maxMs = 500;
     let work = 0,scanStage='collect';
     const scanLimitError = (kind, message) => Object.assign(new Error(message), {
@@ -4069,7 +4071,9 @@ function readRenderedInputMapping(observation) {
     const messages = messageElements.map(element => ({ ref: refOf(element), text: textOf(element), bounding_box: boxOf(element) }));
     const wizardMessageDialog = classifyWizardDialog && dialogElements.length===1
       && messageElements.some(element=>element===dialogElements[0] || dialogElements[0].contains(element));
-    const definitionOnly=!!definitionPrefix && wizard.status==='observed';
+    // A graph observation never delivers table cells. After a chain executes, its data
+    // views can hold thousands of cells whose ancestor walk alone exhausted the work budget.
+    const definitionOnly=!!definitionPrefix && wizard.status==='observed' || omitTableCells===true;
     if(definitionOnly)omittedRegions.add('generic_table_cells');
     const allCells = definitionOnly?[]:select('td,th,[role="gridcell"],[role="columnheader"],.x-column-header[data-tid],.x-grid-cell-inner');
     // Identify nested cell wrappers by walking ancestors once per candidate.
@@ -4503,7 +4507,8 @@ function readRenderedInputMapping(observation) {
       ?nodeContext.navigation_node??(nodeContext.surface==='graph'&&nodeContext.node_id===task.prepared_node_context?.node.node_id?nodeContext.pending_wizard_node:null)??null:null,
     preparedOutputPort:nodeContext?.output_port??null,preparedInputPort:nodeContext?.input_port??null,
     preparedNodeWizard:nodeContext?.surface==='wizard'&&!nodeContext.input_port&&!nodeContext.output_port,preparedPortReturn,
-    cacheReadPredicates:!!task.prepared_node_context,definitionPrefix:task.prepared_node_context?.workflow_ref.prefix??null});
+    cacheReadPredicates:!!task.prepared_node_context,definitionPrefix:task.prepared_node_context?.workflow_ref.prefix??null,
+    omitTableCells:task.omit_table_cells===true});
     timeout();
     if (observed?.ui_read_failure) {
       const {code,limit_kind='unknown',scan_stage='unknown'}=observed.ui_read_failure;

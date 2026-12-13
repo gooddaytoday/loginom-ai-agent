@@ -144,6 +144,11 @@ export function createObservationPages({ maxBytes = 12000, maxRecords = 32, capa
       if (!entry) throw new Error('Observation cursor is stale or belongs to another session');
       return entry.snapshot.observation_root?.ref;
     },
+    scopeForCursor(cursor) {
+      const page=cursors.get(cursor),entry=page && entries.get(page.id);
+      if (!entry) throw new Error('Observation cursor is stale or belongs to another session');
+      return entry.scope;
+    },
     get(id) {
       const entry=entries.get(id);
       if(entry)return entry.snapshot;
