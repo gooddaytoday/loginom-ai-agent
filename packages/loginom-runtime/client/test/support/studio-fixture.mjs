@@ -382,14 +382,33 @@ export function createStudioFixture({
     return dialog;
   };
 
-  const makeStore = (allRows, { visibleRows = allRows, filtered = false, remoteFilter = false, loading = false } = {}) => {
+  const makeStore = (
+    allRows,
+    {
+      visibleRows = allRows,
+      filtered = false,
+      remoteFilter = false,
+      loading = false,
+      loaded = true,
+      loadCount = loaded ? 1 : 0,
+      buffered = false,
+      enablePaging = false,
+      totalCount = visibleRows.length,
+    } = {},
+  ) => {
     const source = { items: [...allRows], getSource: () => null };
     const collection = { items: [...visibleRows], getSource: () => source };
     return {
+      complete: loaded,
+      loadCount,
+      isBufferedStore: buffered,
       isLoading: () => loading,
+      isLoaded: () => loaded,
       getRemoteFilter: () => remoteFilter,
+      getProxy: () => ({ enablePaging }),
       isFiltered: () => filtered,
       getCount: () => visibleRows.length,
+      getTotalCount: () => totalCount,
       getData: () => collection,
     };
   };

@@ -395,13 +395,37 @@ export function studioBrowserRuntime(task) {
   };
 
   const readCompleteStoreRows = (store, { maxItems = 200 } = {}) => {
-    if (!store || store.isLoading?.() === true || store.getRemoteFilter?.() === true) {
+    if (
+      !store ||
+      store.isLoading?.() === true ||
+      store.getRemoteFilter?.() === true ||
+      store.isBufferedStore === true ||
+      store.getProxy?.()?.enablePaging === true
+    ) {
       return { complete: false, reason: 'store_loading_or_remote', items: [] };
+    }
+    const loadedByMethod = typeof store.isLoaded === 'function' ? store.isLoaded() === true : null;
+    const loadedByFlags =
+      typeof store.complete === 'boolean' || typeof store.loadCount === 'number'
+        ? store.complete === true && (typeof store.loadCount !== 'number' || store.loadCount >= 1)
+        : null;
+    if (
+      loadedByMethod === false ||
+      loadedByFlags === false ||
+      (loadedByMethod === null && loadedByFlags === null)
+    ) {
+      return { complete: false, reason: 'store_not_loaded', items: [] };
     }
     const collection = store.getData?.();
     const items = collection?.items;
     const count = store.getCount?.();
-    if (!Array.isArray(items) || items.length !== count || items.length > maxItems) {
+    const totalCount = typeof store.getTotalCount === 'function' ? store.getTotalCount() : count;
+    if (
+      !Array.isArray(items) ||
+      items.length !== count ||
+      (typeof totalCount === 'number' && totalCount > items.length) ||
+      items.length > maxItems
+    ) {
       return { complete: false, reason: 'store_count_or_limit', items: [] };
     }
     // Check effective completeness by comparing against the unfiltered source collection,

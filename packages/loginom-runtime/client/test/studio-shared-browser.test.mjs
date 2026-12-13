@@ -104,6 +104,22 @@ test('readCompleteStoreRows accepts Studio empty DisplayName filter and rejects 
   const incomplete = studio.readCompleteStoreRows(partialFilterStore, { maxItems: 128 });
   assert.equal(incomplete.complete, false);
   assert.equal(incomplete.reason, 'store_filtered');
+
+  const unloadedEmptyStore = fixture.makeStore([], { loaded: false, loadCount: 0 });
+  const unloaded = studio.readCompleteStoreRows(unloadedEmptyStore, { maxItems: 128 });
+  assert.equal(unloaded.complete, false);
+  assert.equal(unloaded.reason, 'store_not_loaded');
+
+  const loadedEmptyStore = fixture.makeStore([], { loaded: true, loadCount: 1 });
+  const loadedEmpty = studio.readCompleteStoreRows(loadedEmptyStore, { maxItems: 128 });
+  assert.equal(loadedEmpty.complete, true);
+  assert.equal(loadedEmpty.items.length, 0);
+
+  const pagedStore = fixture.makeStore(rows, { totalCount: 10 });
+  assert.equal(studio.readCompleteStoreRows(pagedStore, { maxItems: 128 }).complete, false);
+
+  const bufferedStore = fixture.makeStore(rows, { buffered: true });
+  assert.equal(studio.readCompleteStoreRows(bufferedStore, { maxItems: 128 }).complete, false);
 });
 
 test('classifyOverlays ignores hidden owned OpenDialogForm and flags foreign busy masks', () => {
