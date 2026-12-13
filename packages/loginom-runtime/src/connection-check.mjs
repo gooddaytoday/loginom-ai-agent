@@ -314,9 +314,19 @@ export async function loginPage(page, candidate, { deadline = Infinity, themeSta
   }
 }
 
+const LOGOUT_MAX_MS = 10_000
+const LOGOUT_CLOSE_RESERVE_MS = 15_000
+
 async function logoutVerifiedCheckSession(page, candidate, { deadline, signal, emit }) {
   const start = performance.now()
-  const logoutDeadline = Math.min(deadline, Date.now() + 10_000)
+  signal?.throwIfAborted()
+  // Leave headroom before the shared startup deadline so Chromium close and
+  // the Host handshake reply still finish after credentials are verified.
+  const logoutDeadline = Math.min(deadline - LOGOUT_CLOSE_RESERVE_MS, Date.now() + LOGOUT_MAX_MS)
+  if (logoutDeadline - Date.now() < 1) {
+    await emit({ phase: "login.logout", status: "skipped", duration_ms: 0 })
+    return
+  }
   const expectedOrigin = new URL(loginomAddress(candidate.url)).origin
   let stopped = false
   const remaining = () => {

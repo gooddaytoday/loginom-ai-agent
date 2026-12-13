@@ -93,13 +93,13 @@ test('non-keepOpen validation logs out a verified empty Studio session before cl
   t.after(async()=>{http.closeAllConnections();await new Promise(resolve=>http.close(resolve));await rm(root,{recursive:true,force:true});});
   const phases=[];
   const res=await loginBrowser({browserPath:process.env.LOGINOM_DOCK_TEST_BROWSER,profile:join(root,'check'),headless:true,keepOpen:false,
-    candidate:{url:`http://127.0.0.1:${http.address().port}/app/`,username:'user',password:''},deadline:Date.now()+20000,
+    candidate:{url:`http://127.0.0.1:${http.address().port}/app/`,username:'user',password:''},deadline:Date.now()+45000,
     onPhase:ev=>{if(ev.phase==='login.logout')phases.push(ev.status);}});
   assert.deepEqual(res,{authenticated:true});
   assert.equal(logouts,1);
   assert.deepEqual(phases,['starting','ready']);
   const open=await loginBrowser({browserPath:process.env.LOGINOM_DOCK_TEST_BROWSER,profile:join(root,'keep'),headless:true,keepOpen:true,
-    candidate:{url:`http://127.0.0.1:${http.address().port}/app/`,username:'user',password:''},deadline:Date.now()+20000});
+    candidate:{url:`http://127.0.0.1:${http.address().port}/app/`,username:'user',password:''},deadline:Date.now()+45000});
   try{
     assert.equal(open.authenticated,true);
     assert.equal(logouts,1,'keepOpen:true must stay logged in');

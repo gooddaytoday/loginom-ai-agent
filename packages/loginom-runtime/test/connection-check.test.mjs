@@ -334,15 +334,17 @@ for (const stall of ["evaluate", "count", "isVisible"]) {
       },
     }
     const started = Date.now()
+    const deadline = started + 15_080
     const result = await loginPage(page, { url: "http://example.test/app/", username: "User", password: "" }, {
       logoutAfterLogin: true,
-      deadline: Date.now() + 80,
+      deadline,
       onPhase: event => { if (event.phase === "login.logout") phases.push(event.status) },
     })
     const elapsed = Date.now() - started
     assert.deepEqual(result, { authenticated: true })
     assert.deepEqual(phases, ["starting", "failed"])
-    assert.ok(elapsed < 1000, `stalled ${stall} must settle within deadline, took ${elapsed}ms`)
+    assert.ok(elapsed < 1000, `stalled ${stall} must settle within reserved logout budget, took ${elapsed}ms`)
+    assert.ok(deadline - Date.now() >= 14_000, "close and reply headroom must remain before deadline")
     // Releasing the late stall must not issue any post-timeout clicks or duplicate phases.
     const clicksBeforeRelease = clicks.length
     releaseStall?.(true)
@@ -351,3 +353,40 @@ for (const stall of ["evaluate", "count", "isVisible"]) {
     assert.deepEqual(phases, ["starting", "failed"])
   })
 }
+
+test("loginPage logoutAfterLogin skips logout when remaining deadline is within close reserve", async () => {
+  const phases = [], clicks = []
+  let logoutEvaluations = 0
+  const locator = () => ({
+    locator() { return this },
+    async count() { return 1 },
+    async isVisible() { return true },
+    async click() { clicks.push("click") },
+    or() { return this },
+    first() { return this },
+    async waitFor() {},
+  })
+  const page = {
+    async goto() {},
+    locator,
+    async evaluate(fn) {
+      const src = fn.toString()
+      if (src.includes("themeStylesheetMissing")) return false
+      if (src.includes("FServerConnection?.UserName ?? null")) return "User"
+      logoutEvaluations++
+      return new Promise(() => {})
+    },
+  }
+  const started = Date.now()
+  const deadline = started + 14_000
+  const result = await loginPage(page, { url: "http://example.test/app/", username: "User", password: "" }, {
+    logoutAfterLogin: true,
+    deadline,
+    onPhase: event => { if (event.phase === "login.logout") phases.push(event.status) },
+  })
+  assert.deepEqual(result, { authenticated: true })
+  assert.deepEqual(phases, ["skipped"])
+  assert.equal(logoutEvaluations, 0)
+  assert.deepEqual(clicks, [])
+  assert.ok(Date.now() - started < 500, "reserve skip must return immediately without touching page")
+})
