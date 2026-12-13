@@ -2,7 +2,7 @@
 
 [Действия](actions.md) · [Технические наблюдения](technical.md) · [Карта](../../../../docs/studio-capabilities/map.md)
 
-> Шаблон для `docs/studio-capabilities/components/<компонент>/README.md`. В рабочем каталоге заменить ссылки навигации на актуальные для `README.md`, `actions.md`, `technical.md` и `../../map.md`. Пример синтетический — его цифры не переносятся в отчёт. Полные правила заданы в [матрице покрытия](../references/coverage-matrix.md).
+> Шаблон для `docs/studio-capabilities/components/<компонент>/README.md`. На `README.md` оставлять ссылки навигации на `actions.md`, `technical.md` и `../../map.md` (на `actions.md` и `technical.md` — также обратную ссылку на `README.md`). Пример синтетический — его цифры не переносятся в отчёт. Полные правила заданы в [матрице покрытия](../references/coverage-matrix.md).
 
 ## Версии и область
 

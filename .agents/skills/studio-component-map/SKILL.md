@@ -29,7 +29,7 @@ description: Build, resume and review Loginom Studio component coverage maps in 
 
 - Принятые страницы компонентов под `docs/studio-capabilities/components/<компонент>/{README,actions,technical}.md` и обновлённая сводка в [карте Studio](../../../docs/studio-capabilities/map.md).
 - Список ограничений, противоречий и открытых вопросов владельцу.
-- Отчёт с итогами пилота и предложениями по методике.
+- Отчёт с итогами пилота (`docs/studio-capabilities/component-pilot-<N>.md`) и предложениями по методике.
 
 ## Справочники и шаблоны
 
