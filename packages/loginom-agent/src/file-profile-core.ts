@@ -22,6 +22,7 @@ const BLOCK = 256 * 1024
 const SQLITE_HEADER = Buffer.from("SQLite format 3\x00")
 // Include the binary bytes after BGDATA so a text column named BGDATA cannot match.
 const LGD_HEADER = Buffer.from("BGDATA\x03\x00\x02\x01")
+const MAX_JSON_DOCUMENT_BYTES = 32 * 1024 * 1024
 const BINARY_FORMATS = [
   { header: SQLITE_HEADER, format: "sqlite", import_node_type: "imports.database" },
   { header: LGD_HEADER, format: "lgd", import_node_type: "imports.lgd" },
@@ -637,6 +638,33 @@ export async function profileFile(path: string, dir: string, options: ProfileOpt
         status: "format_detected" as const,
         import_node_type: binary.import_node_type,
         next_step: `Use loginom_file_admit on the original path, then artifact_deliver. Import the delivered file with ${binary.import_node_type}.`,
+      }
+    }
+    // A whole JSON document (REST simulation response, tree source) is not a table: CSV inference would
+    // name its sample .csv. Only a complete parse within the bound counts, so NDJSON and text stay CSV.
+    if (detected.size <= MAX_JSON_DOCUMENT_BYTES) {
+      const head = Buffer.alloc(Math.min(detected.size, 4096))
+      const { bytesRead: headRead } = await magic.read(head, 0, head.length, 0)
+      const lead = head.subarray(0, headRead).toString("utf8").replace(/^\ufeff/, "").trimStart()
+      if (lead.startsWith("{") || lead.startsWith("[")) {
+        const whole = Buffer.alloc(detected.size)
+        const { bytesRead: wholeRead } = await magic.read(whole, 0, whole.length, 0)
+        let document = false
+        try {
+          JSON.parse(whole.subarray(0, wholeRead).toString("utf8").replace(/^\ufeff/, ""))
+          document = wholeRead === detected.size
+        } catch {}
+        if (document) {
+          await verifyProfileFileIdentity({ source, identity: detected, file_id_exact: true })
+          await checkHandle(magic, detected)
+          return {
+            format: "json" as const,
+            identity: detected,
+            status: "format_detected" as const,
+            next_step:
+              "A whole JSON document is not profiled as a table. Use loginom_file_admit on the original path, then artifact_deliver; use the delivered .json file as integration.rest_request simulation or read it into a field and parse it with trees.from_json.",
+          }
+        }
       }
     }
   } finally {

@@ -49,6 +49,32 @@ test.each([
   })
 })
 
+// Live i1969: a REST simulation response.json was profiled as CSV and its sample got a .csv name, so Loginom's
+// simulation saw application/octet-stream and refused it. A whole JSON document is not a table.
+test.each([
+  ["object", '{"items":[{"depot":"A","units":2}]}\n'],
+  ["array with BOM and indentation", "\ufeff  [\n  {\"a\": 1},\n  {\"a\": 2}\n]\n"],
+])("recognizes a whole JSON document (%s) before CSV inference", async (_label, text) => {
+  await fixture(text, async (path, dir) => {
+    const result = await profileFile(path, dir)
+    expect(result).toMatchObject({ format: "json", status: "format_detected" })
+    expect(result).not.toHaveProperty("profile_id")
+    expect(String((result as { next_step?: string }).next_step)).toContain("original path")
+  })
+})
+
+test.each([
+  ["NDJSON lines", '{"a":1}\n{"a":2}\n'],
+  ["bracketed text that is not JSON", "[x];amount\nNorth;25\n"],
+])("%s keep the text path and are never a JSON document", async (_label, text) => {
+  await fixture(text, async (path, dir) => {
+    // NDJSON without a delimiter stays ambiguous as before; bracketed text stays CSV.
+    const outcome = await profileFile(path, dir).then((r) => r.format as string, (e: Error) => e.message)
+    expect(outcome).not.toBe("json")
+    expect(outcome === "csv" || outcome.startsWith("LOGINOM_FILE_FORMAT_AMBIGUOUS")).toBe(true)
+  })
+})
+
 test("requires the SQLite signature terminator", async () => {
   await fixture("SQLite format 3", async (path, dir) => {
     await expect(profileFile(path, dir)).rejects.toThrow("LOGINOM_FILE_FORMAT_AMBIGUOUS")
