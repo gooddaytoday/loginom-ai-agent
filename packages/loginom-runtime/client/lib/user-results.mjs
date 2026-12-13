@@ -52,7 +52,10 @@ export function compactNodeRequestFailure(outcome,request={},{tool}={}) {
   // A freshly opened JavaScript node has no materialized port schema until it runs once.
   const contextUnmaterialized=!pending&&message==='JavaScript context: complete materialized port owner/schema unavailable';
   const contextHint='Execute this existing JavaScript node unchanged first: dock_node_apply with target.kind existing, mode "script", parameters {}, finish "execute" keeps its source and settings and materializes its ports. Then read the context again with a NEW operation_id. If the node cannot run, report why instead of editing it blind.';
-  const repairHint=missingFinish?finishHint:mappingConflict?mappingHint:exportMappings?exportMappingHint:contextUnmaterialized?contextHint:null;
+  // Another open package (only possible when the user opened it) blocks the managed JavaScript wizard.
+  const secondPackage=!pending&&/JavaScript editing requires this package to be the only open Loginom package/.test(message);
+  const secondPackageHint='Another package is open in Loginom, and JavaScript editing needs this package to be the only one open. Ask the user to close the other package (or reopen this package with dock_prepare so that it is the only one open), then retry with a NEW operation_id.';
+  const repairHint=missingFinish?finishHint:mappingConflict?mappingHint:exportMappings?exportMappingHint:contextUnmaterialized?contextHint:secondPackage?secondPackageHint:null;
   if(missingFinish)path='finish';
   if(mappingConflict)path='mappings';
   const applyStep={tool:'dock_node_apply',original_operation_id:requestedId,
@@ -62,7 +65,8 @@ export function compactNodeRequestFailure(outcome,request={},{tool}={}) {
   const reply={result_version:'user-v1',operation_id:operationId,state:'settled',
     status:pending?'AMBIGUOUS':'NOT_APPLIED',action_key:outcome.action_key,phase:'request_rejected',
     request_rejected:true,effect_possible:pending,cleanup_complete:!pending,
-    error:{...outcome.error,...(repairHint?{message:message+'. '+repairHint}:{}),parameter_path:path},output:{},limitations:[],
+    error:{...outcome.error,...(secondPackage?{message:'JavaScript editing requires this package to be the only open Loginom package. '+secondPackageHint}
+      :repairHint?{message:message+'. '+repairHint}:{}),parameter_path:path},output:{},limitations:[],
     next_step:pending?{tool:'dock_operation_inspect',arguments:{operation_id:outcome.operation_id},
       instruction:'Inspect the original operation before continuing; do not repeat a possible effect.'}:
       repairHint?applyStep:outcome.next_step??(path?.startsWith('parameters.')&&typeof request.target?.type==='string'

@@ -33,3 +33,14 @@ test('existing type read brackets exact graph owner and refuses another icon', a
   await assert.rejects(() => readJavascriptExistingGraphType(page, prepared, nodeContext), /not the owned JavaScript type/);
   assert.equal(typeof vm.runInNewContext('(' + makeJavascriptExistingGraphTypeCode(prepared) + ')'), 'function');
 });
+
+test('second open package refusal reaches the model without a browser stack and with its next step', async () => {
+  const {compactNodeRequestFailure} = await import('../lib/user-results.mjs');
+  const reply = compactNodeRequestFailure({status: 'NOT_APPLIED', effect_possible: false, action_key: 'request.validate',
+    error: {code: 'REQUEST_REJECTED', message: 'page.evaluate: Error: JavaScript editing requires this package to be the only open Loginom package\\n    at eval (eval at evaluate (:367:30), <anonymous>:5:13)'}},
+    {operation_id: 'read-1', kind: 'source'}, {tool: 'dock_node_read'});
+  assert.doesNotMatch(reply.error.message, /page\\.evaluate|at eval|<anonymous>/);
+  assert.match(reply.error.message, /Ask the user to close the other package/);
+  assert.equal(reply.next_step.tool, 'dock_node_read');
+  assert.match(reply.next_step.instruction, /only one open/);
+});
