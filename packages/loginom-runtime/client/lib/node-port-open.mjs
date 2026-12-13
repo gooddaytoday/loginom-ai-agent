@@ -338,16 +338,22 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
     }
     if(mode==='console_close_issued')fail('Owned console disappeared before Close');
     // After the canvas was scrolled, a node can sit at its left edge with a port under
-    // Loginom's main toolbar (live r03). Scroll only this owned canvas, once, so the port
-    // clears the toolbar; the graph model is unchanged and the port is hit-tested again.
+    // Loginom's main toolbar or the docked tree beside the canvas (live r03). Scroll only
+    // this owned canvas past that docked panel, at most three times; the graph model is
+    // unchanged and the port is hit-tested again. Tooltips, menus, windows and masks stay
+    // with their own handling below.
     const bar=hit?.closest?.('[data-tid^="MF;cntMain;tlbMainToolbar"]');
     const toolbar=bar?.getAttribute?.('data-tid')?.startsWith('MF;cntMain;tlbMainToolbar')===true;
-    if(mode==='menu_issued'&&toolbar&&!graph.container.contains(hit)&&!r.toolbarScroll){
-     const canvas=graph.container,edge=bar.getBoundingClientRect(),clear=Math.ceil(edge.x+edge.width+16-box.x),from=canvas.scrollLeft;
-     if(clear>0&&Number.isFinite(from)&&from>=clear){
-      canvas.scrollLeft=from-clear;
-      r.toolbarScroll={from,to:canvas.scrollLeft};
-      return {toolbar:true,scroll:r.toolbarScroll};
+    const layer=hit?.closest?.('[data-tid="ttip"],[data-tid^="ttip-"],.x-tip,.x-menu,.x-window,[role="dialog"],.x-mask,.x-mask-msg');
+    const docked=toolbar?bar:layer?null:hit?.closest?.('.x-panel,.x-toolbar,.x-tree-panel');
+    if(mode==='menu_issued'&&docked&&!graph.container.contains(hit)&&docked.contains?.(graph.container)!==true
+      &&(r.canvasScrolls??0)<3){
+     const canvas=graph.container,edge=docked.getBoundingClientRect(),from=canvas.scrollLeft;
+     const clear=Math.ceil(edge.x+edge.width+16-box.x),shift=Math.min(clear,from);
+     if(box.x<edge.x+edge.width&&shift>0&&Number.isFinite(from)){
+      canvas.scrollLeft=from-shift;
+      r.canvasScrolls=(r.canvasScrolls??0)+1;
+      return {toolbar:true,scroll:{from,to:canvas.scrollLeft}};
      }
     }
     // Loginom can leave its hover tip over a freshly observed port. Move only
@@ -506,7 +512,7 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
    if(JSON.stringify(await readNode(page,task.binding))!==JSON.stringify(before))throw Error('Prepared node changed after console Close');
    issued=await settled('menu_issued');
   }
-  if(issued.toolbar){
+  while(issued.toolbar){
    trace.push({event:direction+'_port_toolbar_scrolled',scroll:issued.scroll});
    if(JSON.stringify(await readNode(page,task.binding))!==JSON.stringify(before))throw Error('Prepared node changed after canvas scroll');
    issued=await settled('menu_issued');

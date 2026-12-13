@@ -633,6 +633,23 @@ for(const direction of ['input','output'])for(const fault of ['none','no-room','
   assert.equal(root.scrollLeft,fault==='no-room'?0:300);assert.match(r.error,/Port has no observed interaction point/);
  }
 });
+// Live r03 again: after clearing the toolbar the port lay under the workflow tree panel beside the canvas.
+for(const direction of ['input','output'])test('a port under docked panels scrolls its own canvas past each of them: '+direction,async()=>{
+ const f=fixture(direction),root=f.graph.FDiagram.FmxGraph.container;
+ const bar=f.el('MF;cntMain;tlbMainToolbar');bar.getBoundingClientRect=()=>({x:0,y:0,width:48,height:800});
+ const tree={tagName:'DIV',getAttribute:key=>key==='class'?'x-panel x-tree-panel':null,getBoundingClientRect:()=>({x:48,y:0,width:275,height:800}),contains:()=>false};
+ const cover=(panel,box)=>({tagName:'IMG',getAttribute:key=>key==='role'?'presentation':null,getBoundingClientRect:()=>box,
+  closest:q=>q.includes('tlbMainToolbar')?(panel===bar?bar:null):q.includes('.x-panel')?(panel===tree?tree:null):null});
+ const icon=cover(bar,{x:0,y:192,width:48,height:48}),elbow=cover(tree,{x:54,y:209,width:16,height:23});
+ root.scrollLeft=400;root.getBoundingClientRect=()=>({x:323,y:0,width:677,height:800});
+ const initial=root.scrollLeft,at=()=>23+(initial-root.scrollLeft);
+ f.portDom.getBoundingClientRect=()=>({x:at(),y:222,width:6,height:9});
+ f.document.elementFromPoint=(x,y)=>x<48?icon:x<323?elbow:f.portDom;
+ const r=await f.run();
+ assert.equal(r.status,'SUCCEEDED',r.error);assert.equal(f.gestures.length,2);
+ assert.ok(at()>=339,String(at()));
+ assert.equal(r.trace.filter(t=>t.event===direction+'_port_toolbar_scrolled').length,2);
+});
 test('unknown target and blocked graph cause no gesture',async()=>{
  for(const change of [f=>{f.task.port=1;},f=>{f.node.FLocked=true;},f=>{f.flags.loading=1;},f=>{f.menu.visible=true;}]){
   const f=fixture();change(f);const r=await f.run();assert.equal(r.status,'NOT_APPLIED',r.error);assert.equal(f.gestures.length,0);
