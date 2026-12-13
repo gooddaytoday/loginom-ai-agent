@@ -649,6 +649,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
   ['wizard','rpc','input_mapping_native_port_lost_reply_discard'],
   ['wizard','rpc','input_mapping_native_port_closed'],
   ['wizard','cli','unchanged_recovery'],['wizard','cli','focused_cancel_recovery'],
+  ['dialog','cli','own_gesture_closes_retained_dialog'],['dialog','cli','own_dialog_close_then_input_before_close_confirmation'],
   ['wizard','cli','reopened_after_check'],['wizard','rpc','reopened_after_check'],
   ['wizard','rpc','manual_input_after_check'],['wizard','cli','manual_input_during_resume'],['wizard','rpc','controller_changed_after_check'],
  ])await t.test([surface,path,fault].filter(Boolean).join(' '),async t=>{
@@ -676,11 +677,15 @@ test('step guard reads the original retained node window through CLI and RPC', {
   const lateAutosync=fault==='autosync_before_close_confirmation';
   const beforeRecovery=fault==='manual_input_before_recover'||fault==='page_edit_before_recover'||gridCheck||reorder||uncaptured
    ||fault==='page_roundtrip_before_recover'||(inputMapping&&!closedInput)||(outputMapping&&!cleanOutputPort);
-  const duringRecovery=fault==='manual_input_before_close_confirmation'||fault==='page_edit_before_close_confirmation'
+  const duringRecovery=fault==='manual_input_before_close_confirmation'||fault==='own_dialog_close_then_input_before_close_confirmation'||fault==='page_edit_before_close_confirmation'
    ||fault==='page_roundtrip_before_close_confirmation'||classRoundTrip||lateAutosync;
   const focusedCancel=fault==='focused_cancel_recovery';
   const decorateCancel=focusedCancel||fault==='manual_input_before_close_confirmation';
-  const unchangedRecovery=fault==='unchanged_recovery'||focusedCancel||cleanOutputPort||closedInput;
+  // Live r03: release cancelled the retained lost-links question itself, then its
+  // next guarded gesture compared against the closed question root.
+  const ownDialogEdit=fault==='own_dialog_close_then_input_before_close_confirmation';
+  const ownDialogClose=fault==='own_gesture_closes_retained_dialog'||ownDialogEdit;
+  const unchangedRecovery=fault==='unchanged_recovery'||focusedCancel||cleanOutputPort||closedInput||ownDialogClose&&!ownDialogEdit;
   const supportsRecovery=recoverEdited||earlyInput||beforeRecovery||duringRecovery||unchangedRecovery;
   const page=await browser.newPage();
   t.after(()=>page.close());
@@ -742,18 +747,19 @@ test('step guard reads the original retained node window through CLI and RPC', {
    owner.id='flag';input.type='button';input.setAttribute('role','checkbox');input.className='x-form-checkbox';
    input.onclick=()=>owner.classList.toggle('x-form-cb-checked');owner.append(input);screen.append(owner);
   });
-  if(supportsRecovery)await page.locator('#wizard').evaluate((root,decorateCancel)=>{
+  if(supportsRecovery)await page.locator('#wizard').evaluate((root,{decorateCancel,ownDialogClose})=>{
    const close=document.createElement('button');
    close.id='cancel';close.textContent='Cancel';root.append(close);
    if(decorateCancel)close.addEventListener('focus',()=>close.classList.add('x-btn-focus'));
    close.onclick=()=>{
+    if(ownDialogClose)document.querySelector('#dialog')?.remove();
     const dialog=document.createElement('div');dialog.id='confirm-close';dialog.setAttribute('role','dialog');
     const yes=document.createElement('button');yes.id='yes';yes.textContent='Да';
     yes.onclick=()=>{dialog.remove();globalThis.returnToGraph(false,false);};
     const no=document.createElement('button');no.id='no';no.textContent='Нет';no.onclick=()=>dialog.remove();
     dialog.append(yes,no);document.body.append(dialog);
    };
-  },decorateCancel);
+  },{decorateCancel,ownDialogClose});
   await page.evaluate(({binding,build,sessionId,portDirection})=>{
    class PackageTreeNode {}
    class WorkFlowTreeNode {}

@@ -246,7 +246,10 @@ async function captureWorkspaceStep(page, options) {
             ?model.FDiagram!==diagram||diagram?.FmxGraph?.container!==root
             :model.FView!==view||view?.el?.dom!==root)
           ||packageNode.Package!==proxy||packageNode.PackageFileName!==file||packageNode.HasRunningNodes?.()!==false
-          ||!roots.every(e=>e.isConnected&&visible(e))||detail&&(!detail.isConnected||!visible(detail)))return reportCheck?'window_identity':false;
+          // Release gestures (exactWindow=false) may close a dialog that was open
+          // in this snapshot, such as the lost-links question they cancel. The
+          // wizard root must remain; its controls are still compared below.
+          ||!(exactWindow?roots:[root]).every(e=>e.isConnected&&visible(e))||detail&&(!detail.isConnected||!visible(detail)))return reportCheck?'window_identity':false;
         const change=wizardChanged?.();
         if(change)return reportCheck?change:'RETAINED_DRAFT_CHANGED';
         ui.captureMutations(ui.observer.takeRecords());
