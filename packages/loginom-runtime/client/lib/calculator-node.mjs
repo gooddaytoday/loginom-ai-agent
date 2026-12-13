@@ -8,7 +8,7 @@ import {createNodeProcedure} from './node-procedure.mjs';
 import {withBrowserReceipt} from './executor.mjs';
 import {validateCalculatorParameters} from './calculator-parameters.mjs';
 import {preflightCalculatorSource} from './calculator-preflight.mjs';
-import {configureCalculator,previewCalculator} from './calculator-procedure.mjs';
+import {configureCalculator,previewCalculator,advanceCalculatorInputColumns} from './calculator-procedure.mjs';
 import {rejectUnchangedCalculatorDraft,verifiedCalculatorSyntaxFailure} from './calculator-request-refusal.mjs';
 import {calculatorConfigurationReadback} from './calculator-readback.mjs';
 import {calculatorParametersSchema} from './node-api.mjs';
@@ -127,6 +127,7 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
     }
     const opening=await openPreparedWizard(channel);
     if(implementation?.afterOpen)await implementation.afterOpen(channel,operation.nodeApply.request);
+    else if(!implementation)await advanceCalculatorInputColumns(channel,operation.nodeApply.request);
     const opened=await channel.observe(implementation?.configurationObservation??{condition:'calculator expression page',readCalculator:true,ready:s=>s.wizard?.stage==='calculator'&&s.node_calculator?.verified===true});
     return verified({effect_possible:true,node_context:opened.prepared_node_context,...(preconfiguration?{preconfiguration}: {}),
      ...(implementation?.type==='trees.to_table'?{node_was_inactive:opening.node_was_inactive,deactivation_required:opening.deactivation_required}:{})});
