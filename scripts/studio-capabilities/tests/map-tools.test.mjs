@@ -560,6 +560,31 @@ test("a nested map retains previous requests", (t) => {
   assert.match(run(root, "lint", dir, "--staged").stderr, /утрачен FILES-01/)
 })
 
+test("nested lint uses the map repository and the index selected by its hook", t => {
+  const root = temporaryDirectory(t)
+  const dir = join(root, "docs/map")
+  mkdirSync(join(dir, "areas"), { recursive: true })
+  writeIndex(dir, [row("FILES-01", "Поддержано")])
+  writeFileSync(join(dir, "areas/storage.md"), "## FILES-01\n")
+  commitFixture(root)
+  writeIndex(dir, [])
+  git(root, "add", "docs")
+  const alternate = join(root, ".git", "fixture-index")
+  writeFileSync(alternate, readFileSync(join(root, ".git", "index")))
+  git(root, "read-tree", "HEAD")
+
+  const outside = temporaryDirectory(t)
+  git(outside, "init", "-q")
+  for (const source of [root, outside]) {
+    const env = { ...process.env, GIT_DIR: join(source, ".git"), GIT_INDEX_FILE: alternate }
+    for (const flags of [[], ["--staged"]]) {
+      const result = spawnSync("python3", [tool, "lint", dir, ...flags], { cwd: outside, env, encoding: "utf8" })
+      assert.equal(result.status, 1, result.stderr)
+      assert.match(result.stderr, /утрачен FILES-01/)
+    }
+  }
+})
+
 test("lint refuses a broken history reference", t => {
   const dir = componentFixture(t)
   commitFixture(dir)

@@ -431,8 +431,6 @@ def map_repository(directory):
         # Пустой каталог .git сам по себе не содержит истории.
         if os.path.lexists(marker) and (not marker.is_dir() or any(marker.iterdir())):
             return parent
-        if os.environ.get("GIT_DIR") and parent.is_dir():
-            return parent
     return None
 
 
@@ -573,6 +571,11 @@ def main():
         elif args.command == "lint":
             directory = Path(os.path.abspath(args.directory))
             root = map_repository(directory)
+            if root:
+                # Hook может задать временный индекс для частичного коммита.
+                for name in git("-C", root, "rev-parse", "--local-env-vars").stdout.decode("ascii").splitlines():
+                    if name != "GIT_INDEX_FILE":
+                        os.environ.pop(name, None)
             prefix = directory.relative_to(root) if root else None
             lint(staged_files(root, prefix) if args.staged else {
                 file.relative_to(args.directory).as_posix(): file.read_text(encoding="utf-8", errors="replace")
