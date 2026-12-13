@@ -58,9 +58,12 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   collapsedPalette=false,unpaintedPalette=false,staleCheckboxPaint=false,checkboxError=false,
   slowWizard=false,applyFailure,idlessPaletteRow=false,delayedPaletteLayout=false,paletteRowTimeout=false,
   labelOnlyPalette=false,activeVendors=false,sectionCollapseDirection,accordionCollapseDirection,
-  nativeReferenceSource}={}) {
+  nativeReferenceSource,restReadbackMismatch=false,xsdExternalReference=false,xsdTestMismatch=false}={}) {
   let clock=Date.now(), navigatorOpen=false, selected, paletteRecord, wizard, draft, groupOpen=false, paletteOpen=false, menuOpen=false;
   let errorVisible=false;
+  let pickerOpen=false, pickedPath='', xsdTestOpen=false, fixtureFile;
+  let authOpen=false, authOptionsOpen=false, authChoice;
+  let browserCalls=0;
   let maskUntil=0, commitUntil=0, labelCommitted=false;
   const failsApply=reason=>labelCommitted && applyFailure===reason;
   const gestures=[];
@@ -329,6 +332,15 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   element('tab1;ConnectionsViewWizard;pnlConnectionsTree;headercontainer;text_Источники_данных>Базы_данных>SQLite;TreeText',{
     parent:listRoot,when:at(connections),click:()=>{gestures.push('create card');card({id:newId,label:'SQLite',value:'',memory:false,status:0});},
   });
+  element('tab1;ConnectionsViewWizard;pnlConnectionsTree;headercontainer;text_Источники_данных>Веб-сервисы>REST-сервис;TreeText',{
+    parent:listRoot,when:at(connections),click:()=>{gestures.push('create REST');card({id:newId,label:'REST',IconCls:restIcon,value:'',status:0});},
+  });
+  element('tab1;ConnectionsViewWizard;pnlConnectionsTree;headercontainer;text_Источники_данных>Файлы>Набор_XSD-схем;TreeText',{
+    parent:listRoot,when:at(connections),caption:'Набор XSD-схем',click:()=>{
+      gestures.push('create XSD');
+      card({id:newId,label:'XSD',IconCls:xsdIcon,value:'',status:0});
+    },
+  });
   const toolbar=(name,click)=>bind(element('tab1;ConnectionsViewWizard;tbrActions;'+name,{parent:listRoot,when:at(connections),click}));
   listView.FCustomItems.btnDeleteConnection=toolbar('btnDeleteConnection',()=>{
     const removed=selected;
@@ -349,6 +361,16 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     const cardNode={ParentNode:connections,FConnectionNode:selected.data.Data};
     wizard={ParentNode:cardNode};
     draft={label:selected.data.Title,path:selected.data.ConnectionPath,memory:selected.memory};
+    if (selected.data.IconCls===restIcon) {
+      draft.method='GET';
+      draft.url=selected.restUrl??'';
+      draft.auth=selected.restAuth??'Не требуется';
+      gestures.push('open REST settings');
+    }
+    if (selected.data.IconCls===xsdIcon) {
+      draft.schemas=selected.schemas?.slice()??[];
+      gestures.push('open XSD settings');
+    }
     if (slowWizard) maskUntil=clock+80;
     open(wizard,{FModelNode:selected.data.Data});
   });
@@ -358,6 +380,68 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   const setting=(suffix,click)=>element('tab1;WizardModelConnectionForm;'+suffix,{
     parent:wizardRoot,when:()=>wizardRoot.isConnected,click,
   });
+  bind(setting('btnAuth',()=>{authOpen=true;authChoice=draft.auth;gestures.push('open REST authentication');}));
+  const authDialog=element('AuthModalWindow',{when:()=>authOpen,classes:['x-window']});
+  bind(authDialog);
+  const authMode=element('AuthModalWindow;AuthenticationForm;pedAuthMode;ValueControl',{
+    parent:authDialog,when:()=>authOpen,click:()=>{authOptionsOpen=true;},
+  });
+  const authOptions=element(authMode.tid+';boundlist',{when:()=>authOptionsOpen});
+  const basic=element(authOptions.tid+';Basic',{parent:authOptions,when:()=>authOptionsOpen,caption:'Basic',click:()=>{
+    authChoice='Basic';
+    authOptionsOpen=false;
+    gestures.push('choose Basic');
+  }});
+  bind(authMode,{getValue:()=>authChoice,getPicker:()=>({el:{dom:authOptions},getNode:()=>basic})});
+  const authModeInput=element(null,{parent:authMode,when:()=>authOpen});
+  authModeInput.input=true;
+  Object.defineProperty(authModeInput,'value',{get:()=>authChoice});
+  for (const key of ['pedUserName','pedPassword']) {
+    const field=element('AuthModalWindow;AuthenticationForm;'+key+';ValueControl',{parent:authDialog,when:()=>authOpen});
+    bind(field,{getValue:()=>''});
+    const input=element(null,{parent:field,when:()=>authOpen});
+    input.input=true;
+    input.value='';
+  }
+  bind(element('AuthModalWindow;btnOK',{parent:authDialog,when:()=>authOpen,caption:'OK',click:()=>{
+    draft.auth=authChoice;
+    authOpen=false;
+    gestures.push('apply authentication choice');
+  }}));
+  const schemas=setting('grdFiles;tbl');
+  bind(schemas,{
+    getColumnManager:()=>({getColumns:()=>[{text:'Имя файла',dataIndex:'FileName'}]}),
+    getStore:()=>({getRange:()=>draft.schemas.map(FileName=>({data:{FileName}})),getCount:()=>draft.schemas.length}),
+  });
+  bind(setting('btnAdd',()=>{pickerOpen=true;gestures.push('pick schema');}));
+  const picker=element('OpenDialogForm',{when:()=>pickerOpen,classes:['x-window']});
+  bind(picker,{$className:'bg.filedialog.view.OpenDialogForm'});
+  const filename=element('OpenDialogForm;edtFileName',{parent:picker,when:()=>pickerOpen});
+  const filenameInput=element(null,{parent:filename,when:()=>pickerOpen});
+  filenameInput.input=true;
+  filenameInput.fill=value=>{pickedPath=value;};
+  Object.defineProperty(filenameInput,'value',{get:()=>pickedPath});
+  bind(filename,{getValue:()=>pickedPath});
+  bind(element('OpenDialogForm;btnOpen',{parent:picker,when:()=>pickerOpen,click:()=>{
+    draft.schemas.push(pickedPath);
+    pickerOpen=false;
+    gestures.push('add schema');
+  }}));
+  const testBox=element('msgbox-2',{when:()=>xsdTestOpen,classes:['x-window']});
+  const testText=element(null,{parent:testBox,when:()=>xsdTestOpen,
+    caption:xsdTestMismatch?secret:'Тестирование соединения прошло успешно'});
+  const testOk=bind(element('msgbox-2;tlb;ok',{parent:testBox,when:()=>xsdTestOpen,caption:'OK',click:()=>{
+    xsdTestOpen=false;
+    globals.Ext.Msg=msg;
+  }}));
+  const testMessage=bind(testBox,{msg:{el:{dom:testText}},msgButtons:{ok:testOk}});
+  bind(setting('btnTestConnection',()=>{
+    assert.ok(fixtureFile);
+    gestures.push('local schema test');
+    globals.Ext.Msg=testMessage;
+    testMessage.cfg={title:'Тестирование соединения'};
+    xsdTestOpen=true;
+  }));
   const mode=setting('pedInMemoryDB;ValueControl',()=>{});
   mode.classList.contains=cls=>cls==='x-form-cb-checked' && draft.memory && !staleCheckboxPaint;
   const checkbox=element(mode.tid+';InputEl',{parent:mode,when:()=>mode.isConnected});
@@ -375,7 +459,8 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   const checkboxComponent=bind(mode,{inputEl:{dom:checkbox},displayEl:{dom:display},
     getValue:()=>!failsApply('mode') && draft.memory});
   Object.defineProperty(checkboxComponent,'checked',{get:()=>draft.memory});
-  for (const [suffix,key] of [['pedDatabasePath;ValueControl','path'],['fldLabel','label']]) {
+  for (const [suffix,key] of [['pedDatabasePath;ValueControl','path'],['fldLabel','label'],
+    ['pedURL;ValueControl','url'],['pedVerb;ValueControl','method'],['txtAuth','auth']]) {
     const parent=setting(suffix), input=element(null,{parent,when:()=>parent.isConnected});
     let committed;
     bind(parent,{getValue:()=>{
@@ -407,6 +492,11 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     selected.data.Title=draft.label;
     selected.data.ConnectionPath=draft.path;
     selected.memory=draft.memory;
+    if (selected.data.IconCls===restIcon) {
+      selected.restUrl=restReadbackMismatch?'https://example.invalid/changed':draft.url;
+      selected.restAuth=draft.auth;
+    }
+    if (selected.data.IconCls===xsdIcon) selected.schemas=draft.schemas.slice();
     gestures.push('finish card');
     open(connections,listView);
     if (loseApplyReply) throw Error(secret);
@@ -466,12 +556,42 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
       return {click,dblclick:click,fill:async value=>el.fill(value),press:async()=>el.press?.()};
     },
   };
+  const schemaPath='/fixture/inputs/test-schema.xsd';
+  const content=xsdExternalReference?'<xs:include schemaLocation="https://example.invalid/another.xsd"/>':'<xs:element name="demo" type="xs:string"/>';
+  const xml='<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">'+content+'</xs:schema>';
+  const bytes=new TextEncoder().encode(xml);
+  connection.Session.get_FileStorage=()=>({
+    GetFileInfo:path=>path===schemaPath?{Size:bytes.length}:null,
+    OpenFile:(path,mode,share)=>{
+      assert.deepEqual([path,mode,share],[schemaPath,0,1]);
+      assert.equal(fixtureFile,undefined);
+      fixtureFile={ReadBuffer:buffer=>{buffer.set(bytes);}};
+      return fixtureFile;
+    },
+  });
+  Object.assign(globals,{
+    TextDecoder,
+    ReleaseObject:value=>{if (value===fixtureFile) fixtureFile=undefined;},
+    DOMParser:class {
+      parseFromString(text) {
+        assert.equal(text,xml);
+        const namespaceURI='http://www.w3.org/2001/XMLSchema';
+        const documentElement={localName:'schema',namespaceURI,attributes:[]};
+        return {documentElement, getElementsByTagName:()=>[documentElement,
+          {localName:xsdExternalReference?'include':'element',namespaceURI,attributes:[]}]};
+      }
+    },
+  });
+  Object.assign(globals.bg,{TBGFileOpenMode:{fomRead:0},TBGShareFileMode:{sfmShareDenyWrite:1}});
   const runtime=createActionRuntime({
     pinned:{actions:new Map(),selectors:new Map()},
     now:()=>clock,
     studioWorkspace:{metadata:metadata(readOnly), loginomUrl:origin+'/app/'},
+    getStorageBinding:()=>({session_id:'session',document_id:'doc',loginom_account:'fixture',origin,loginom_build:'7.4.2',
+      directories:{inputs:'/fixture/inputs',packages:'/fixture/packages',exports:'/fixture/exports'}}),
     onRecord,
     execute:async code=>{
+      browserCalls++;
       const value=await runInNewContext(code,{Date:{now:()=>clock}})(page);
       if (loseReply && !code.includes('"receipt_read":true')) throw Error('reply lost');
       return structuredClone(value);
@@ -482,9 +602,122 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     inspect:()=>runtime.inspect({operationId:request.operation_id}),
     current:()=>controller.Node.data.node===scenario,
     palette:()=>({accordionOpen,paletteOpen,groupOpen,vendorsOpen}), connectionHeaderClicks:()=>connectionHeaderClicks,
-    nodes, links, cards, gestures,
+    nodes, links, cards, gestures, schemaPath, fileOpen:()=>!!fixtureFile, browserCalls:()=>browserCalls,
   };
 }
+
+test('CONN-10 creates one inactive REST GET card and rereads its own settings', async()=>{
+  const f=fixture({initial:[{}],neighbor:true,existingLink:true});
+  const parameters={action:'create_rest',label:'Demo REST',base_url:'https://example.invalid/demo',authentication:'none'};
+  const result=await f.run(parameters);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output,{
+    document_id:'doc',workflow_id:'flow',action:'create_rest',connection_id:newId,
+    provider:'rest',active:false,method:'GET',authentication:'none',url_verified:true,
+  });
+  assert.deepEqual(f.cards.map(({id,data,restUrl})=>[id,data.Title,restUrl]),[
+    [sqliteId,'Cache',undefined],[newId,'Demo REST',parameters.base_url],
+  ]);
+  assert.deepEqual(f.gestures,['create REST','open REST settings','fill url','fill label','finish card','open REST settings']);
+  assert.equal(f.nodes.length,2);
+  assert.equal(f.links.length,1);
+  assert.equal(f.current(),true);
+  assert.deepEqual(await f.run(parameters),result);
+  assert.equal(f.cards.length,2);
+});
+
+test('CONN-11 adds exactly one personal schema and verifies the native local test and saved path', async()=>{
+  const f=fixture({initial:[{}],neighbor:true,existingLink:true});
+  const result=await f.run({action:'create_xsd',label:'Demo XSD',xsd_path:f.schemaPath});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output,{
+    document_id:'doc',workflow_id:'flow',action:'create_xsd',connection_id:newId,
+    provider:'xsd',active:false,xsd_path_verified:true,local_test_passed:true,
+  });
+  assert.deepEqual(f.cards.map(({id,data,schemas})=>[id,data.Title,schemas]),[
+    [sqliteId,'Cache',undefined],[newId,'Demo XSD',[f.schemaPath]],
+  ]);
+  assert.deepEqual(f.gestures,['create XSD','open XSD settings','pick schema','add schema',
+    'local schema test','fill label','finish card','open XSD settings']);
+  assert.equal(f.nodes.length,2);
+  assert.equal(f.links.length,1);
+  assert.equal(f.current(),true);
+  assert.equal(f.fileOpen(),false);
+});
+
+test('CONN-10 selects Basic in the owned dialog without submitting credentials or testing REST', async()=>{
+  const f=fixture();
+  const result=await f.run({action:'create_rest',label:'Demo REST',base_url:'https://example.invalid/demo',authentication:'basic'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.authentication,'basic');
+  assert.equal(f.cards[0].restAuth,'Basic');
+  assert.deepEqual(f.gestures,['create REST','open REST settings','fill url','open REST authentication',
+    'choose Basic','apply authentication choice','fill label','finish card','open REST settings']);
+});
+
+test('new providers refuse credentials, unsafe URLs and paths outside personal inputs before browser work', async()=>{
+  const f=fixture();
+  const rest={action:'create_rest',label:'Demo REST',base_url:'https://example.invalid/demo',authentication:'none'};
+  for (const base_url of ['file:///demo','https://fixture@example.invalid/demo','https://example.invalid/demo?query=1',
+    'https://example.invalid/demo#fragment']) {
+    await assert.rejects(f.run({...rest,base_url}),/without credentials, query or fragment/u);
+  }
+  await assert.rejects(f.run({...rest,password:secret}),/unknown field password/u);
+  await assert.rejects(f.run({action:'create_xsd',label:'Demo XSD',xsd_path:'/fixture/exports/test-schema.xsd'}),/outside the selected Loginom directory/u);
+  await assert.rejects(f.run({action:'create_xsd',label:'Demo XSD',xsd_path:'/fixture/inputs/another.txt'}),/exactly one XSD file/u);
+  assert.equal(f.browserCalls(),0);
+  assert.deepEqual(f.cards,[]);
+});
+
+test('CONN-10 refuses a duplicate label without adding or changing any card', async()=>{
+  const f=fixture({initial:[{label:'Demo REST'}]});
+  const result=await f.run({action:'create_rest',label:'Demo REST',base_url:'https://example.invalid/demo',authentication:'none'});
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.error.code,'CONNECTION_LABEL_AMBIGUOUS');
+  assert.deepEqual(f.cards.map(({id,data})=>[id,data.Title,data.ConnectionPath]),[[sqliteId,'Demo REST','old_db']]);
+  assert.deepEqual(f.gestures,[]);
+  assert.equal(f.current(),true);
+});
+
+test('CONN-10 keeps a changed post-Apply URL uncertain and does not insert again', async()=>{
+  const records=[];
+  const f=fixture({restReadbackMismatch:true,onRecord:record=>records.push(record)});
+  const parameters={action:'create_rest',label:'Demo REST',base_url:'https://example.invalid/demo',authentication:'none'};
+  const result=await f.run(parameters);
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.equal(result.effect_possible,true);
+  assert.deepEqual(result.output,{});
+  assert.deepEqual(await f.run(parameters),result);
+  assert.equal(f.cards.length,1);
+  assert.equal(f.gestures.filter(gesture=>gesture==='finish card').length,1);
+  assert.doesNotMatch(JSON.stringify(records),/example\.invalid\/demo|example\.invalid\/changed|fixture confidential/u);
+});
+
+test('CONN-11 releases a schema with an external dependency without adding a card or testing it', async()=>{
+  const f=fixture({xsdExternalReference:true});
+  const result=await f.run({action:'create_xsd',label:'Demo XSD',xsd_path:f.schemaPath});
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.effect_possible,false);
+  assert.deepEqual(f.cards,[]);
+  assert.deepEqual(f.gestures,[]);
+  assert.equal(f.current(),true);
+  assert.equal(f.fileOpen(),false);
+});
+
+test('CONN-11 cannot apply or repeat the insertion when Studio does not confirm the test', async()=>{
+  const records=[];
+  const f=fixture({xsdTestMismatch:true,onRecord:record=>records.push(record)});
+  const parameters={action:'create_xsd',label:'Demo XSD',xsd_path:f.schemaPath};
+  const result=await f.run(parameters);
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.deepEqual(result.output,{});
+  assert.deepEqual(await f.run(parameters),result);
+  assert.equal(f.cards.length,1);
+  assert.deepEqual(f.gestures,['create XSD','open XSD settings','pick schema','add schema','local schema test']);
+  assert.equal(f.fileOpen(),false);
+  assert.doesNotMatch(JSON.stringify(records),/test-schema\.xsd|fixture confidential/u);
+});
 
 test('CONN-03 reads a slash-containing SQLite ID in both writable and read-only packages', async()=>{
   for (const readOnly of [false,true]) {

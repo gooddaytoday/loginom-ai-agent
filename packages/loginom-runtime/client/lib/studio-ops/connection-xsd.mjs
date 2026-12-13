@@ -1,0 +1,105 @@
+import {requireStorageDestination} from '../storage-policy.mjs';
+
+export function validateXsdPath(path,binding,workspace) {
+  if (!binding || binding.session_id!==workspace.sessionId || binding.origin!==workspace.origin
+    || binding.loginom_build!==workspace.build || binding.loginom_account!==workspace.account
+    || binding.document_id!==workspace.documentId) throw Error('A matching prepared inputs directory is required');
+  requireStorageDestination(path,binding.directories,'inputs');
+  if (!/\.xsd$/i.test(path) || /["'<>:;|*]/u.test(path)) throw Error('Use exactly one XSD file in the prepared inputs directory');
+}
+
+export async function configureXsd({target,parameters,wait,inspect,gesture,withDialog,stage,page,remaining}) {
+  stage('xsd_select_file');
+  await withDialog('picker',async(opening,dialog)=>{
+    const selector=await wait(()=>dialog('fileField'));
+    await page.locator(selector).fill(parameters.xsd_path,{timeout:remaining()});
+    await gesture('providerDialog',{target,kind:'picker',control:'openFile'},{opening});
+    await wait(()=>inspect('providerCheck',{target}));
+  });
+  stage('xsd_local_test');
+  await withDialog('test',async opening=>{
+    await gesture('providerDialog',{target,kind:'test',control:'testOk'},{opening});
+    await wait(()=>inspect('providerCheck',{target}));
+  });
+}
+
+export async function xsdSurface({phase,args,parameters,field,committed,native,selector,visible,
+  exact,all,wizard,windows,opening,session,requireOwnership}) {
+  if (phase==='providerPreflight') {
+    const read=globalThis.bg?.TBGFileOpenMode?.fomRead;
+    const denyWrite=globalThis.bg?.TBGShareFileMode?.sfmShareDenyWrite;
+    if (!Number.isInteger(read) || !Number.isInteger(denyWrite) || typeof globalThis.ReleaseObject!=='function') return null;
+    const lease={stream:null,info:null,verified:false};
+    try {
+      const storage=await session.get_FileStorage();
+      requireOwnership();
+      lease.stream=await storage.OpenFile(parameters.xsd_path,read,denyWrite);
+      if (!lease.stream) return null;
+      requireOwnership();
+      lease.info=await storage.GetFileInfo(parameters.xsd_path);
+      const size=await lease.info?.Size;
+      if (!Number.isSafeInteger(size) || size<1 || size>16_384) return lease;
+      const bytes=new Uint8Array(size);
+      requireOwnership();
+      await lease.stream.ReadBuffer(bytes);
+      requireOwnership();
+      const xml=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+      // Disallow DTDs, processing instructions and alternate encodings before parsing.
+      const body=xml.replace(/^<\?xml\s+version\s*=\s*(['"])1\.0\1(?:\s+encoding\s*=\s*(['"])UTF-8\2)?(?:\s+standalone\s*=\s*(['"])(?:yes|no)\3)?\s*\?>/i,'');
+      if (/<!(?!--)|<\?|\0/u.test(body)) return lease;
+      const doc=new DOMParser().parseFromString(body,'application/xml');
+      const xsd='http://www.w3.org/2001/XMLSchema';
+      const tags=new Set(['schema','element','attribute','simpleType','complexType','sequence','all','choice','restriction',
+        'extension','complexContent','simpleContent','enumeration','pattern','minLength','maxLength','length',
+        'minInclusive','maxInclusive','minExclusive','maxExclusive','totalDigits','fractionDigits','whiteSpace','list','union']);
+      lease.verified=doc.documentElement?.localName==='schema' && [...doc.getElementsByTagName('*')].every(element=>
+        element.namespaceURI===xsd && tags.has(element.localName) && [...element.attributes].every(attribute=>
+          (attribute.namespaceURI===null && !['schemaLocation','source'].includes(attribute.localName))
+          || attribute.namespaceURI==='http://www.w3.org/2000/xmlns/'));
+    } catch { /* The lease still owns any objects already opened. */ }
+    return lease;
+  }
+
+  if (phase==='providerDialog') {
+    const [window]=windows;
+    if (windows.length!==1 || !opening) return null;
+    if (args.kind==='picker') {
+      const picker=exact('OpenDialogForm'), component=native(picker);
+      if (window!==picker || component?.el?.dom!==picker || component.$className!=='bg.filedialog.view.OpenDialogForm') return null;
+      const field=exact('OpenDialogForm;edtFileName'), input=field?.querySelector('input');
+      if (!visible(input) || !picker.contains(field) || input.disabled || input.readOnly) return null;
+      if (args.control==='fileField') return selector(input);
+      const open=exact('OpenDialogForm;btnOpen');
+      const control=native(field), button=native(open);
+      return input.value===parameters.xsd_path && control?.el?.dom===field && control.getValue?.()===parameters.xsd_path
+        && picker.contains(open) && button?.el?.dom===open && button.disabled===false ? selector(open):null;
+    }
+    const box=globalThis.Ext?.Msg, message=box?.msg?.el?.dom, ok=box?.msgButtons?.ok, button=ok?.el?.dom;
+    return args.kind==='test' && box?.el?.dom===window && native(window)===box && box.cfg && box.cfg!==opening.prior
+      && box.cfg.title==='Тестирование соединения' && window.contains(message)
+      && message.textContent.trim()==='Тестирование соединения прошло успешно' && window.contains(button)
+      && native(button)===ok && ok.disabled===false && /^msgbox(?:-\d+)?;tlb;ok$/.test(button.getAttribute('data-tid'))
+      && button.textContent.trim()==='OK' ? selector(button):null;
+  }
+
+  const grids=all('[data-tid$=";tbl"]').filter(grid=>wizard.contains(grid) && visible(grid)).flatMap(grid=>{
+    const control=native(grid);
+    const owner=control?.ownerGrid??control;
+    const columns=owner?.getColumnManager?.()?.getColumns?.()??[];
+    return columns.filter(column=>column.text==='Имя файла' && typeof column.dataIndex==='string')
+      .map(column=>({store:owner.getStore?.(),key:column.dataIndex}));
+  });
+  if (grids.length!==1) return null;
+  const {store,key}=grids[0];
+  const source=store && globalThis.bg.ext.GetStoreSource?.(store), rows=source?.getRange?.();
+  if (!Array.isArray(rows) || rows.length!==source.getCount?.() || source.isBufferedStore
+    || source.getTotalCount?.()>rows.length || store.isLoading?.() || source.isLoading?.()) return null;
+  const exactPath=rows.length===1 && rows[0].data?.[key]===parameters.xsd_path;
+  if (phase==='providerButton') {
+    const allowed=args.kind==='picker'?rows.length===0:args.kind==='test' && exactPath;
+    const control=field(args.kind==='picker'?'btnAdd':'btnTestConnection'), button=native(control);
+    return allowed && button?.el?.dom===control && button.disabled===false ? selector(control):null;
+  }
+  return exactPath && (!(args.configured || phase==='providerApply') || committed(field('fldLabel'),parameters.label))
+    ? {xsd_path_verified:true}:null;
+}
