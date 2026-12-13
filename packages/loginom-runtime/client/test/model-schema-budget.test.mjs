@@ -93,3 +93,14 @@ test('every registered user-v1 node card fits its type budget',async t=>{
   assert.ok(size<=budget,`${card.type}: ${size} bytes; budget ${budget} bytes; headroom ${budget-size} bytes`);
  });
 });
+
+// Live r03 (P2a): a JavaScript context receipt is delivered whole when its model-visible copy fits;
+// any other reply keeps the whole-envelope budget.
+test('a JavaScript context receipt is sized by its model-visible copy only',()=>{
+  const receipt={kind:'context',observation_scope:'current_owned_source_and_materialized_ports',source:{text:'x'.repeat(26000)}};
+  const context={content:[{type:'text',text:JSON.stringify(receipt)}],structuredContent:receipt};
+  assert.ok(Buffer.byteLength(JSON.stringify(context))>46000);
+  assert.equal(boundedUserToolReply(context,{tool:'dock_node_read'}),context);
+  const other={...context,structuredContent:{...receipt,kind:'source'}};
+  assert.equal(boundedUserToolReply(other,{tool:'dock_node_read'}).isError,true);
+});

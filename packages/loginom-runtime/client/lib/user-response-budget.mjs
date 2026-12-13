@@ -42,7 +42,11 @@ function describeRecovery(description,modes,refresh) {
 // and structuredContent. Check the final reply without changing any receipt.
 export function boundedUserToolReply(reply,{tool,operationId,modes,refresh,retainedStructuredContent}={}) {
  const text=reply.content.flatMap(block=>block.type==='text'?[block.text]:[]).join('\n\n');
- const wireBytes=Buffer.byteLength(JSON.stringify(reply),'utf8');
+ // A JavaScript context receipt is sized by its model-visible copy; its structuredContent
+ // repeats the same receipt for schema validation and is not shown to the model.
+ const context=reply.isError!==true&&reply.structuredContent?.kind==='context'
+  &&/^current_owned_source_and_/.test(reply.structuredContent.observation_scope??'');
+ const wireBytes=Buffer.byteLength(JSON.stringify(context?{content:reply.content}:reply),'utf8');
  const textBytes=Buffer.byteLength(text,'utf8'),lines=text.split('\n').length;
  const description=tool==='dock_action_describe'&&reply.isError!==true?JSON.parse(reply.content[0].text):null;
  const cards=Array.isArray(description?.node_types)?description.node_types.filter(node=>node.type==='programming.javascript'):[];

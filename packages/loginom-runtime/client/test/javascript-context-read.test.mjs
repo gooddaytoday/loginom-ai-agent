@@ -183,13 +183,27 @@ test('secret in necessary field metadata refuses the whole exact context after c
 
 test('escaped 32KiB source falls back explicitly while all fields and semantic digest remain complete',async()=>{
   const f=fixture(),small=await f.registry.read(initial);
-  for(const source of ['"'.repeat(32768),'\u0001'.repeat(32768),'//'+Array(1024).fill('x'.repeat(16)).join('\n')]){
+  // Source bounds (32 KiB, 1024 lines) keep one copy under 2000 lines; escaped tabs still exceed its bytes.
+  for(const source of ['"'.repeat(32768),'\u0001'.repeat(32768),Array(1024).fill('\t'.repeat(31)).join('\n')]){
     const reply=javascriptContextReply({owner:small.owner,source,settings:{generation:true},ports:small.ports,redactor:createRedactor()});
     assert.equal(reply.source.delivery,'separate_read_required');assert.equal(reply.source.text,undefined);
     assert.equal(reply.source.reason,'context_response_budget');assert.deepEqual(reply.ports,small.ports);
     assert.equal(new AjvJsonSchemaValidator().getValidator(javascriptContextReceiptSchema)(reply).valid,true);
     assert.ok(Buffer.byteLength(JSON.stringify(nodeResultReply(reply)))<=46000);
   }
+});
+
+// Live r03 (P2a): the model reads one text copy, but the reply was sized with its structuredContent
+// copy too, so a 22 KB schema plus a 4 KB source was refused. One model-visible copy is the budget.
+test('context fits by its model-visible copy while structuredContent stays complete',async()=>{
+  const f=fixture(),small=await f.registry.read(initial),source='// '+'x'.repeat(26000);
+  const reply=javascriptContextReply({owner:small.owner,source,settings:{generation:true},ports:small.ports,redactor:createRedactor()});
+  assert.equal(reply.source.delivery,'complete');assert.equal(reply.source.text,source);
+  const delivered=nodeResultReply(reply,{userProfile:true,tool:'dock_node_read'});
+  assert.notEqual(delivered.isError,true);assert.deepEqual(delivered.structuredContent,reply);
+  assert.equal(new AjvJsonSchemaValidator().getValidator(javascriptContextReceiptSchema)(delivered.structuredContent).valid,true);
+  assert.ok(Buffer.byteLength(JSON.stringify({content:delivered.content}))<=46000);
+  assert.ok(Buffer.byteLength(JSON.stringify(delivered))>46000);
 });
 
 test('oversized necessary schema is refused rather than silently dropping fields',async()=>{

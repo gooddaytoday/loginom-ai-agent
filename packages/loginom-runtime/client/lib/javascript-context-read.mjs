@@ -132,8 +132,9 @@ export function javascriptContextReply({owner,source,settings,ports,redactor,wir
     content_is_data:true,observation_scope:pending?'current_owned_source_and_configured_ports':'current_owned_source_and_materialized_ports',cleanup_complete:true,
     settings_applied:false,package_saved:false,explicit_execute_requested:false,...(unconnected?{input_state:'unconnected'}:{})};
   const bounded=value=>{
-    const body=JSON.stringify(value),wire=JSON.stringify({content:[{type:'text',text:body}],structuredContent:value});
-    // Count escaped newlines conservatively, including the two delivery copies.
+    // The model reads only the text block; structuredContent is the same receipt for the
+    // client and is not shown to the model. Size the escaped model-visible copy.
+    const wire=JSON.stringify({content:[{type:'text',text:JSON.stringify(value)}]});
     return Buffer.byteLength(wire,'utf8')<=wireBytes&&wire.split('\\n').length<=lines;
   };
   if(!bounded(reply))reply.source={...identity,delivery:'separate_read_required',reason:'context_response_budget'};
