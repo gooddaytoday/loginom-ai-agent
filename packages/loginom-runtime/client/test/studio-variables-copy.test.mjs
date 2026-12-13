@@ -41,8 +41,8 @@ test('clipboard tool admission requires both isolated CLI configuration and head
 });
 
 function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false,sourceStatus=1,targetStatus=1,
-  submodels=false,portValues,workflow,packagePath=null,loadingWizard=false,svgOverlay=false,separatePortSvg=false,sourceInput=false,
-  staggeredGrid=false,filteredGrid=false,wizardKind='VariablesEditValuesWizard',nestedGrid=false,linksMode=false,staggeredNavigation=false,stalledEntry=null,stalledGrid=false,closeDelay=0,closeBodyMask=false}) {
+  submodels=false,portValues,workflow,packagePath=null,loadingWizard=false,svgOverlay=false,separatePortSvg=false,sourceInput=false,targetInput=false,
+  staggeredGrid=false,filteredGrid=false,targetSearch,wizardKind='VariablesEditValuesWizard',nestedGrid=false,linksMode=false,staggeredNavigation=false,stalledEntry=null,stalledGrid=false,closeDelay=0,closeBodyMask=false}) {
   const {prefix,tab_tid,navigation_path}=workflow, tab=document.createElement('button');
   tab.className='x-tab-active';
   tab.dataset.tid=tab_tid;
@@ -80,7 +80,21 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
     dialog.setAttribute('role','dialog');
     return dialog;
   };
-  window.Ext={getCmp:id=>components.get(id)};
+  class Filter {
+    constructor({property='DisplayName',value='',custom=false}) {
+      this.property=property;
+      this.value=value;
+      if (custom) this._filterFn=()=>true;
+    }
+    getId(){return this.property;}
+    getProperty(){return this.property;}
+    getValue(){return this.value;}
+    getRoot(){return 'data';}
+    getOperator(){return null;}
+    getExactMatch(){return false;}
+    getConvert(){return null;}
+  }
+  window.Ext={getCmp:id=>components.get(id),util:{Filter}};
   class PackageTreeNode {}
   class WorkFlowTreeNode {}
   class ModelForm {}
@@ -156,6 +170,7 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
   };
   const [from,to]=[node('from','source-port',sourceStatus),node('to','target-port',targetStatus)];
   if (sourceInput) Object.assign(from.FPorts[0].FCollection[0],{FType:0,FPortIndex:1});
+  if (targetInput) Object.assign(to.FPorts[0].FCollection[0],{FType:0,FPortIndex:1});
   const scopes=new Map([[scenario,{model:new ModelForm(),nodes:[from,to]}]]);
   if (submodels) {
     const paths=sameIds?['sub-target']:['sub-source','sub-target'];
@@ -290,10 +305,25 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
     const gridTid=wiz+(nestedGrid?'GridPanel;':'')+'grdTargetColumns';
     const key=port.parent===from?'source-port':'target-port';
     const rows=structuredClone(values[key]).map((data,Index)=>({data:staggeredGrid?data:{...data,Index},isModel:true}));
+    const search=key==='target-port'&&targetSearch;
+    const filters=search?[new Filter(search)]:[];
+    if (search && rows.length && !search.custom) {
+      filters[0]._filterFn=()=>true;
+      filters[0].generatedFilterFn=true;
+    }
+    const searchSource=()=>{
+      if (search.inventory==='missing') return null;
+      const items=[...rows];
+      if (search.inventory==='hidden') items.push({isModel:true});
+      if (search.inventory==='replacement') items[0]={...items[0]};
+      if (search.inventory==='duplicate') items[0]=items[1];
+      return {items,getSource:()=>null};
+    };
     let selected=[];
-    const store={getData:()=>({items:rows,getSource:()=>filteredGrid?{items:[...rows,{}]}
+    const store={getData:()=>({items:rows,getSource:()=>search?searchSource():filteredGrid?{items:[...rows,{}]}
       :staggeredGrid?{items:[...rows]}:undefined}),
-      getCount:()=>rows.length,isLoading:()=>false,isFiltered:()=>false};
+      getCount:()=>rows.length,isLoading:()=>false,isFiltered:()=>!!search,
+      getRemoteFilter:()=>search?.remote??false,getFilters:()=>({items:filters})};
     const selection={select:records=>{selected=records;},getSelection:()=>selected};
     const mountGrid=()=>make(form,'div',gridTid,'Variables',{getStore:()=>store,getSelectionModel:()=>selection});
     if (staggeredGrid) {
@@ -331,6 +361,7 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
     }
     controller.Node.data.node=Object.assign(new WizardTreeNode(),{ParentNode:portTree});
     controller.FController=Object.assign(new WizardModelComponentForm(),{FView:{el:{dom:root}},FModelSocket:{}});
+    window.replaceVariableWizard=()=>open(port);
     button(form,wiz+'btnCopy','Копировать',async()=>{
       counters.copy++;
       state.tsv='Name\tDataType\tValue\r\n'+selected.map(({data})=>[
@@ -597,13 +628,99 @@ for (const [label,options] of [
 }
 
 test('copy refuses an incomplete variable inventory before clipboard access',async t=>{
-  const f=await browserFixture(t,{filteredGrid:true});
+  const packagePath='/fixtures/Variables.lgp';
+  const f=await browserFixture(t,{filteredGrid:true,packagePath,closeConfirmation:true,closeDelay:100,closeBodyMask:true});
+  const {bridge,client}=await startDock(t,f,{packagePath});
   const before=await f.read();
-  const result=await f.run({variable_names:['Added']});
+  const {structuredContent:result}=await client.callTool({name:toolName,arguments:{...input,variable_names:['Added']}});
   assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
   assert.match(result.error.message,/stage=grid detail=source_filtered/);
   assert.deepEqual(f.grants,[]);
   assert.deepEqual(await f.read(),before);
+  const shutdown=await bridge.close();
+  assert.equal(shutdown.package_cleanup.status,'SUCCEEDED',JSON.stringify(shutdown));
+  assert.equal(shutdown.package_cleanup.package_closed,true);
+  assert.equal(shutdown.package_cleanup.logged_out,true);
+  assert.equal((await f.read()).counters.save+(await f.read()).counters.saveAs,0);
+});
+
+test('skip copies through an empty DisplayName search on Input_Var-1',async t=>{
+  const f=await browserFixture(t,{wizardKind:'TuneVariablesMappingWizard',nestedGrid:true,targetInput:true,targetSearch:{}});
+  const before=await f.read();
+  const result=await f.run({conflict_policy:'skip'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['Added']);
+  assert.equal(result.output.package_saved,false);
+  const after=await f.read();
+  assert.deepEqual(after.values['source-port'],before.values['source-port']);
+  assert.deepEqual(after.values['target-port'],[
+    ...before.values['target-port'],before.values['source-port'].find(row=>row.Name==='Added'),
+  ]);
+  assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[['skip',true]]});
+  assert.equal(after.wizard||after.dialog,false);
+});
+
+test('empty DisplayName search accepts an explicitly empty destination inventory',async t=>{
+  const f=await browserFixture(t,{wizardKind:'TuneVariablesMappingWizard',targetInput:true,targetSearch:{},
+    portValues:{source:[['Added','new']],target:[]}});
+  const before=await f.read();
+  const result=await f.run({});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['Added']);
+  const after=await f.read();
+  assert.deepEqual(after.values['target-port'],before.values['source-port']);
+  assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[]});
+  assert.equal(after.wizard||after.dialog,false);
+});
+
+for (const [label,targetSearch] of [
+  ['nonempty search that currently matches all rows',{value:'Area'}],
+  ['unknown search property',{property:'Name'}],
+  ['custom predicate',{custom:true}],
+  ['remote filter',{remote:true}],
+  ['hidden row',{inventory:'hidden'}],
+  ['different record at the same count',{inventory:'replacement'}],
+  ['repeated record at the same count',{inventory:'duplicate'}],
+  ['missing source',{inventory:'missing'}],
+]) {
+  test(`refuses ${label} and discards the owned wizard without clipboard access`,async t=>{
+    const f=await browserFixture(t,{wizardKind:'TuneVariablesMappingWizard',targetInput:true,targetSearch,
+      closeConfirmation:true,closeDelay:100,closeBodyMask:true});
+    await f.page.evaluate(()=>{
+      for (const method of ['readText','writeText']) navigator.clipboard[method]=()=>{
+        window.state.clipboardCalls++;
+        throw Error('Clipboard used before inventory was proved');
+      };
+      window.state.clipboardCalls=0;
+    });
+    const before=await f.read();
+    const result=await f.run({conflict_policy:'skip'});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.cleanup_complete,true);
+    assert.match(result.error.message,/stage=grid detail=source_filtered/);
+    assert.deepEqual(f.grants,[]);
+    assert.deepEqual(await f.read(),before);
+  });
+}
+
+test('a refused inventory cannot close a replacement wizard for the same port',async t=>{
+  const f=await browserFixture(t,{wizardKind:'TuneVariablesMappingWizard',targetInput:true,targetSearch:{value:'Area'}});
+  const before=await f.read();
+  const evaluate=f.page.evaluate.bind(f.page);
+  f.page.evaluate=async(fn,arg)=>{
+    const value=await evaluate(fn,arg);
+    if (arg?.stage==='grid' && value?.refused) await evaluate(()=>window.replaceVariableWizard());
+    return value;
+  };
+  const result=await f.run({conflict_policy:'skip'});
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,false);
+  assert.deepEqual(f.grants,[]);
+  assert.deepEqual(await f.read(),{...before,wizard:true});
 });
 
 test('Input_Var-1 with a lazy port index copies from slot zero and clears the clipboard',async t=>{

@@ -400,7 +400,9 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
   const configureDialog=dialog && opening?.configure && !root && graphReady && opening.model===model
     && opening.workflow===active && (model.FCurrentPortMenu==null||model.FCurrentPortMenu===opening.port)
     && text(dialog).includes('Настройка порта приведет к деактивации узла. Вы действительно хотите начать настраивать порт?');
-  const closeDialog=dialog && opening?.closing && text(dialog).includes('Вы действительно хотите закрыть мастер настройки?');
+  const sameWizard=root && opening?.wizard && opening.wizard===model && opening.wizardNode===active
+    && opening.wizardRoot===root && model.FView?.el?.dom===root;
+  const closeDialog=dialog && sameWizard && opening.closing && text(dialog).includes('Вы действительно хотите закрыть мастер настройки?');
   const conflictTitle=one(exact('msgbox;p.h;p.t'));
   const conflictDialog=dialog && root && op.paste && opening?.side==='target'
     && conflictTitle && dialog.contains(conflictTitle) && text(conflictTitle)==='Конфликт переменных с одинаковыми именами';
@@ -532,7 +534,7 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
   const index=portTree?.FIndex??(Array.isArray(itemsInGroup)?itemsInGroup.indexOf(portTree):-1);
   // A lazy input index uses the owned tree slot, which can differ from its SVG suffix.
   const lazyInput=opening?.port.FType===0&&portTree?.FIndex==null;
-  const indexOwned=emergencyClose || (lazyInput
+  const indexOwned=(emergencyClose && sameWizard) || (lazyInput
     ? group===nodeTree?.FInputPortsRootNode && portCollection?.FParentNode===group && portTree?.FCollection===portCollection
       && Array.isArray(portItems) && portItems.length<=100 && index>=0 && portItems[index]===portTree
       && portItems.filter(p=>p===portTree||p?.FModelNodePort===opening.data).length===1
@@ -541,8 +543,12 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
     && model.FView?.el?.dom===root && (model.FModelSocket||model.FModelEnginePort) && !model.FModelNode
     && nodeTree?.ParentNode===opening.workflow && nodeTree.FGuid===opening.node.FGuid && nodeTree.FModelNode===opening.node.data
     && portTree.FModelNodePort===opening.data && indexOwned
-    && (emergencyClose||!opening.wizard||opening.wizard===model),'Opened variable editor owner differs');
-  opening.wizard=model;
+    && (!opening.wizard||sameWizard),'Opened variable editor owner differs');
+  if (!opening.wizard) {
+    opening.wizard=model;
+    opening.wizardNode=active;
+    opening.wizardRoot=root;
+  }
   if (stage==='opened') return 'wizard';
   if (stage==='close') {
     need(!dialog,'Variables Close is blocked');
@@ -576,11 +582,29 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
     const missingGrid=formTid===editTid?'grid_missing_edit':formTid===tuneTid?'grid_missing_tune':'wizard_form_missing';
     return stage==='grid'?{detail:!grid?missingGrid:!store?'store_missing':'store_loading'}:null;
   }
-  const collection=store.getData?.(), items=collection?.items, full=collection?.getSource?.()?.items;
-  const filtered=store.isFiltered?.()===true || (Array.isArray(items) && full!=null
-    && (!Array.isArray(full) || full.length!==items.length || !full.every(row=>items.includes(row))));
-  if (stage==='grid' && filtered) return {detail:'source_filtered',refused:true};
-  need(root.contains(gridElement) && !filtered && Array.isArray(items) && items.length===store.getCount() && items.length<=128,
+  const collection=store.getData?.(), items=collection?.items, source=collection?.getSource?.();
+  const complete=Array.isArray(items) && items.length<=128 && items.length===store.getCount();
+  let matchesSource=false;
+  if (complete && Array.isArray(source?.items) && source.items.length===items.length) {
+    const records=new Set(source.items);
+    matchesSource=items.every(record=>records.delete(record)) && records.size===0;
+  }
+  const filtered=store.isFiltered?.();
+  const remoteFilter=store.getRemoteFilter?.();
+  let completeInventory=filtered===false && remoteFilter!==true && (source==null || matchesSource);
+  if (filtered===true && formTid===tuneTid && matchesSource && source!==collection && source.getSource?.()===null
+    && remoteFilter===false) {
+    const filters=store.getFilters?.()?.items, filter=filters?.[0], Filter=globalThis.Ext?.util?.Filter;
+    // Ext caches its generated predicate. A custom predicate with the same search value is unverified.
+    completeInventory=Array.isArray(filters) && filters.length===1 && !!filter && typeof Filter==='function'
+      && Object.getPrototypeOf(filter)===Filter.prototype && filter.getId?.()==='DisplayName'
+      && filter.getProperty?.()==='DisplayName' && filter.getRoot?.()==='data' && filter.getValue?.()===''
+      && filter.getConvert?.()===null && (filter.getOperator?.()==='like'
+        || filter.getOperator?.()===null && filter.getExactMatch?.()===false)
+      && (filter._filterFn==null || filter.generatedFilterFn===true);
+  }
+  if (stage==='grid' && !completeInventory) return {detail:'source_filtered',refused:true};
+  need(root.contains(gridElement) && completeInventory && complete,
     'Complete variable inventory required');
   if (stage==='grid') return true;
 
