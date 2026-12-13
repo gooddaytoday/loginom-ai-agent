@@ -345,6 +345,8 @@ test('a graph-only observation omits table cells and keeps the graph',async()=>{
     assert.equal(outcome.status, 'SUCCEEDED');
     assert.equal(outcome.output.nodes[0].node_ref.node_label, 'Источник');assert.equal(outcome.output.nodes[0].ports.length, 1);
     assert.equal(outcome.output.ui.table_cells.length, omit?0:30);
+    // A weaker device needs more time for the same graph; other reads keep 500 ms.
+    assert.equal(outcome.output.scan.max_ms, omit?2000:500);assert.equal(outcome.output.scan.max_elements, omit?15000:6000);
   }
 });
 

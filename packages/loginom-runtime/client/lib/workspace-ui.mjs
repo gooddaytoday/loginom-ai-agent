@@ -245,9 +245,10 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
     const observed = await page.evaluate(({rootRef,discoverRoots,omitTableCells,classifyWizardDialog,downloadToastObservation,nodeErrorToastObservation,quietGraphObservation,storageName,columnPage,mappingPage,tableFormatPage,cacheReadPredicates,definitionPrefix,preparedWorkflowPath,preparedNodeId,preparedNativeNodeId,preparedGraphTid,preparedViewsTid,preparedPendingWizardNode,preparedNavigationNode,preparedOutputPort,preparedInputPort,preparedNodeWizard,preparedPortReturn,inventoryTypes}) => {
     try {
     // A graph-only observation of a 36-node graph renders ~4 700 elements and over 7 000 after
-    // its chain executes. Other reads keep 6 000; work and time stay bounded for every read.
+    // its chain executes, about 300 ms on the stand Mac and several times that on a weaker
+    // device. Other reads keep 6 000 elements and 500 ms; work stays bounded for every read.
     const scanStarted = Date.now(), maxElements = omitTableCells===true ? 15000 : 6000, maxWork = 250000;
-    let maxMs = 500;
+    let maxMs = omitTableCells===true ? 2000 : 500;
     let work = 0,scanStage='collect';
     const scanLimitError = (kind, message) => Object.assign(new Error(message), {
       code: 'UI_SCAN_LIMIT', limit_kind: kind, scan_stage: scanStage
