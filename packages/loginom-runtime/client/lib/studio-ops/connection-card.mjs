@@ -43,7 +43,7 @@ function connectionGuid(value) {
 export const connectionCardOp = {
   tool:{
     name:'dock_connection_card',
-    description:'Manage one connection in the prepared module scenario. Select an exact label or connection_id (GUID). SQLite create needs label, mode memory/file and database (ID or Studio storage path). Use create_rest with an unused label, base_url and authentication none/basic for an inactive GET card without credentials. Use create_xsd with an unused label and one synthetic xsd_path in your prepared inputs directory for a local schema test. Update an inactive SQLite memory ID with database. Read safe fields, set_active with active, or add_reference for any existing provider. Inspect the same operation_id after uncertainty.',
+    description:'Manage one connection in the prepared module scenario. Select an exact label or connection_id (GUID). SQLite create needs label, mode memory/file and database (ID or Studio storage path). Use create_rest with an unused label, base_url and authentication none/basic for an inactive GET card without credentials. Use create_xsd with an unused label and one synthetic xsd_path in your prepared inputs directory for a local schema test. The user’s chat history can retain base_url and xsd_path. Use only nonsecret values, without private URLs, keys, tokens or other confidential data. Update an inactive SQLite memory ID with database. Read safe fields, set_active with active, or add_reference for any existing provider. Inspect the same operation_id after uncertainty.',
     inputSchema:shape({
       operation_id:id, document_id:id, workflow_id:id, action:{enum:actions},
       connection_id:guid, label, mode:{enum:['memory','file']}, database, active:{type:'boolean'},

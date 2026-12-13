@@ -52,10 +52,17 @@ export async function xsdSurface({phase,args,parameters,field,committed,native,s
       const tags=new Set(['schema','element','attribute','simpleType','complexType','sequence','all','choice','restriction',
         'extension','complexContent','simpleContent','enumeration','pattern','minLength','maxLength','length',
         'minInclusive','maxInclusive','minExclusive','maxExclusive','totalDigits','fractionDigits','whiteSpace','list','union']);
-      lease.verified=doc.documentElement?.localName==='schema' && [...doc.getElementsByTagName('*')].every(element=>
-        element.namespaceURI===xsd && tags.has(element.localName) && [...element.attributes].every(attribute=>
-          (attribute.namespaceURI===null && !['schemaLocation','source'].includes(attribute.localName))
-          || attribute.namespaceURI==='http://www.w3.org/2000/xmlns/'));
+      lease.verified=doc.documentElement?.localName==='schema' && [...doc.getElementsByTagName('*')].every(element=>{
+        if (element.namespaceURI!==xsd) return false;
+        const {localName}=element;
+        const attributes=[...element.attributes].filter(attribute=>attribute.namespaceURI!=='http://www.w3.org/2000/xmlns/');
+        if (localName==='annotation') return [...element.children].every(child=>child.localName==='documentation')
+          && attributes.every(attribute=>attribute.namespaceURI===null && attribute.localName==='id');
+        if (localName==='documentation') return element.parentElement?.localName==='annotation' && !attributes.length
+          && [...element.childNodes].every(node=>node.nodeType===Node.TEXT_NODE);
+        return tags.has(localName) && attributes.every(attribute=>attribute.namespaceURI===null
+          && !['schemaLocation','source'].includes(attribute.localName));
+      });
     } catch { /* The lease still owns any objects already opened. */ }
     return lease;
   }
