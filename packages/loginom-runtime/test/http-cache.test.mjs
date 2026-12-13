@@ -53,3 +53,55 @@ test('validation reuses HTTP bytes with fresh cookies and authenticates every ne
   await assert.rejects(run(3,'incorrect-password'),/LOGINOM_LOGIN_REJECTED/);
   assert.equal(submits,3);assert.deepEqual(initialCookies,[0,0,0]);assert.deepEqual(cookies,['','','']);
 });
+
+test('non-keepOpen validation logs out a verified empty Studio session before closing Chromium', {
+  skip:!process.env.LOGINOM_DOCK_TEST_BROWSER&&'Set pinned Chromium',timeout:60000,
+},async t=>{
+  const root=await mkdtemp(join(tmpdir(),'login-check-logout-'));
+  let logouts=0;
+  const http=createServer(async(request,response)=>{
+    response.setHeader('Cache-Control','no-store');
+    if(request.url==='/logout'){logouts++;response.end('{}');return;}
+    if(!request.url.startsWith('/app/')){response.statusCode=404;response.end();return;}
+    response.setHeader('Content-Type','text/html');
+    response.end(`<div id="login-form"><div data-tid="LoginForm;Login;edtUsername"><input id="user"></div><div data-tid="LoginForm;Login;edtPassword"><input id="password" type="password"></div><button data-tid="LoginForm;Login;btnLogin" onclick="login()">Login</button></div><script>
+      const sessionToken={id:'s1'};
+      function login(){
+        document.getElementById('login-form').style.display='none';
+        window.bg={app:{Application:{FInstance:{FMainForm:{FMapTree:{
+          FServerConnection:{Connected:true,UserName:document.getElementById('user').value,Session:sessionToken},
+          PackageNodes:{Count:0},
+        }}}}}};
+        const a=document.createElement('button');a.id='avatar';a.dataset.tid='MF;cntMain;tlbMainToolbar;btnAvatar';a.textContent='user';
+        a.onclick=()=>{
+          if(document.getElementById('app-menu'))return;
+          const m=document.createElement('div');m.id='app-menu';m.dataset.tid='MF;AppMenuForm';
+          m.innerHTML='<div data-tid="MF;AppMenuForm;p.h;p.t">user</div><button data-tid="MF;AppMenuForm;btnLogOut">Logout</button>';
+          m.querySelector('button').onclick=async()=>{
+            await fetch('/logout',{method:'POST'});
+            m.remove();a.remove();
+            window.bg.app.Application.FInstance.FMainForm.FMapTree.FServerConnection.Connected=false;
+            document.getElementById('login-form').style.display='block';
+          };
+          document.body.append(m);
+        };
+        document.body.append(a);
+      }
+    </script>`);
+  });
+  await new Promise(resolve=>http.listen(0,'127.0.0.1',resolve));
+  t.after(async()=>{http.closeAllConnections();await new Promise(resolve=>http.close(resolve));await rm(root,{recursive:true,force:true});});
+  const phases=[];
+  const res=await loginBrowser({browserPath:process.env.LOGINOM_DOCK_TEST_BROWSER,profile:join(root,'check'),headless:true,keepOpen:false,
+    candidate:{url:`http://127.0.0.1:${http.address().port}/app/`,username:'user',password:''},deadline:Date.now()+45000,
+    onPhase:ev=>{if(ev.phase==='login.logout')phases.push(ev.status);}});
+  assert.deepEqual(res,{authenticated:true});
+  assert.equal(logouts,1);
+  assert.deepEqual(phases,['starting','ready']);
+  const open=await loginBrowser({browserPath:process.env.LOGINOM_DOCK_TEST_BROWSER,profile:join(root,'keep'),headless:true,keepOpen:true,
+    candidate:{url:`http://127.0.0.1:${http.address().port}/app/`,username:'user',password:''},deadline:Date.now()+45000});
+  try{
+    assert.equal(open.authenticated,true);
+    assert.equal(logouts,1,'keepOpen:true must stay logged in');
+  }finally{await open.context.close();}
+});
