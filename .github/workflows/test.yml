@@ -58,20 +58,48 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" != "pull_request" ] || [ "$BASE_REF" != "studio-capabilities" ] || [ -z "$BASE_SHA" ] || [ -z "$HEAD_SHA" ]; then
-            echo "studio_scoped=false" >> "$GITHUB_OUTPUT"
-            exit 0
+          studio_scoped=$(python3 - <<'PY'
+          import os, subprocess, sys
+
+          if (
+              os.environ.get("EVENT_NAME") != "pull_request"
+              or os.environ.get("BASE_REF") != "studio-capabilities"
+              or not os.environ.get("BASE_SHA")
+              or not os.environ.get("HEAD_SHA")
+          ):
+              print("false")
+              sys.exit(0)
+
+          res = subprocess.run(
+              [
+                  "git",
+                  "diff",
+                  "--name-only",
+                  "--no-renames",
+                  "-z",
+                  f"{os.environ['BASE_SHA']}...{os.environ['HEAD_SHA']}",
+              ],
+              check=True,
+              capture_output=True,
+          )
+          files = [p for p in res.stdout.decode("utf-8").split("\0") if p]
+          allowed = (
+              "packages/loginom-runtime/client/",
+              "packages/product/skills/",
+              "docs/studio-capabilities/",
+              ".agents/skills/studio-orchestrator/",
+          )
+          if files and all(path.startswith(allowed) for path in files):
+              print("true")
+          else:
+              print("false")
+          PY
+          )
+          if [ "$studio_scoped" != "true" ] && [ "$studio_scoped" != "false" ]; then
+            echo "::error::Unexpected studio_scoped value: $studio_scoped"
+            exit 1
           fi
-          files=$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}")
-          if [ -z "$files" ]; then
-            echo "studio_scoped=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if printf '%s\n' "$files" | grep -qvE '^(packages/loginom-runtime/client/|packages/product/skills/|docs/studio-capabilities/|\.agents/skills/studio-orchestrator/)'; then
-            echo "studio_scoped=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "studio_scoped=true" >> "$GITHUB_OUTPUT"
-          fi
+          echo "studio_scoped=$studio_scoped" >> "$GITHUB_OUTPUT"
 
   evals-unit:
     name: evals-unit
@@ -587,6 +615,12 @@ jobs:
         timeout-minutes: 15
         run: |
           set -euo pipefail
+          export LOGINOM_DOCK_TEST_BROWSER
+          LOGINOM_DOCK_TEST_BROWSER=$("$LOGINOM_AI_AGENT_TEST_NODE" -e 'process.stdout.write(require("./packages/loginom-runtime/client/node_modules/playwright").chromium.executablePath())')
+          if [ ! -x "$LOGINOM_DOCK_TEST_BROWSER" ]; then
+            echo "::error::Pinned Chromium executable is missing: $LOGINOM_DOCK_TEST_BROWSER"
+            exit 1
+          fi
           (cd packages/loginom-runtime/client && "$LOGINOM_AI_AGENT_TEST_NODE" --test --test-concurrency=2 test/*.test.mjs)
           (cd packages/product && bun test)
 
