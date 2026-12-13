@@ -235,3 +235,71 @@ for (const [initial, password, expected] of [
     },
   )
 }
+
+for (const scenario of ["ready", "open-package", "foreign-menu", "session-changed", "aborted"]) {
+  test("loginPage logoutAfterLogin enforces safety guards: " + scenario, async () => {
+    const clicks = [], phases = []
+    const controller = new AbortController()
+    let loggedOut = false, evalCalls = 0
+    const locator = (selector) => ({
+      locator() { return this },
+      async count() { return 1 },
+      async isVisible() {
+        if (selector.includes("btnAvatar")) return !loggedOut
+        return true
+      },
+      async innerText() {
+        return scenario === "foreign-menu" ? "Other" : "User"
+      },
+      async click() {
+        clicks.push(selector)
+        if (selector.includes("btnAvatar") && scenario === "aborted") {
+          controller.abort(Error("LOGINOM_HOST_CLOSED"))
+          throw controller.signal.reason
+        }
+        if (selector.includes("btnLogOut")) loggedOut = true
+      },
+      or() { return this },
+      first() { return this },
+      async waitFor() {},
+    })
+    const page = {
+      async goto() {},
+      locator,
+      async evaluate(fn) {
+        const src = fn.toString()
+        if (src.includes("themeStylesheetMissing")) return false
+        if (src.includes("FServerConnection?.UserName ?? null")) return "User"
+        evalCalls++
+        if (scenario === "open-package") return false
+        if (scenario === "session-changed" && evalCalls === 2) return false
+        return true
+      },
+    }
+    const call = loginPage(page, { url: "http://example.test/app/", username: "User", password: "" }, {
+      logoutAfterLogin: true,
+      signal: controller.signal,
+      onPhase: event => { if (event.phase === "login.logout") phases.push(event.status) },
+    })
+    if (scenario === "aborted") {
+      await assert.rejects(call, /LOGINOM_LOGIN_UNAVAILABLE/)
+      assert.equal(controller.signal.aborted, true)
+      return
+    }
+    assert.deepEqual(await call, { authenticated: true })
+    if (scenario === "ready") {
+      assert.deepEqual(clicks, ['[data-tid="MF;cntMain;tlbMainToolbar;btnAvatar"]', '[data-tid="MF;AppMenuForm;btnLogOut"]'])
+      assert.deepEqual(phases, ["starting", "ready"])
+      assert.equal(loggedOut, true)
+      return
+    }
+    if (scenario === "open-package") {
+      assert.deepEqual(clicks, [])
+      assert.deepEqual(phases, ["starting", "skipped"])
+      return
+    }
+    assert.deepEqual(clicks, ['[data-tid="MF;cntMain;tlbMainToolbar;btnAvatar"]'])
+    assert.deepEqual(phases, ["starting", "failed"])
+    assert.equal(loggedOut, false)
+  })
+}
