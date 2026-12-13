@@ -227,6 +227,8 @@ const prepare = Effect.fn("BackgroundService.prepare")(function* (mode: Backgrou
   // Loginom AI Agent (B4.9): its own identity and port, and the version the installer verified the resources with.
   const env = {
     ...serviceEnvironment(installation.version),
+    // Loginom AI Agent (Desktop browser recovery): clear inherited grants even in an unpackaged window.
+    LOGINOM_AI_AGENT_DESKTOP_RECOVERY: "0",
     ...resources,
     ...ownerEnvironment(),
     LOGINOM_AI_AGENT_SERVICE_LOG_DIR: serviceLogDirectory(),

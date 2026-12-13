@@ -109,6 +109,10 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
       // its Host.
       const profile = CliProfile.current()
       if (profile && (yield* CliProfile.hold(profile.root, options.mode === "service")) === "incumbent") return
+      // Loginom AI Agent (Desktop browser recovery): a saved service environment cannot grant recovery or
+      // transfer it to different resources. Consume the launch value before applying that environment.
+      const desktopResources = CliResources.desktopRecovery(options.mode) ? process.env.LOGINOM_AI_AGENT_RESOURCES : undefined
+      delete process.env.LOGINOM_AI_AGENT_DESKTOP_RECOVERY
       // Desktop can launch the service directly without injecting its saved environment.
       Object.assign(process.env, ServiceConfig.processEnv(config.env))
       // Keep a package-manager or curl install replaceable while the service runs; Desktop updates its own copy.
@@ -119,7 +123,9 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
       // Older standalone profiles may already contain an interrupted explicit migration with no attempt record.
       yield* LegacyMigrate.guard(databasePath(global.data), profile !== undefined, announceMigrationWait)
       // Loginom AI Agent (B2.7a2, B2.7a2b): a built product CLI takes the resources next to its binary, or stops here.
-      const browserRecovery = profile ? yield* CliResources.apply() : false
+      const browserRecovery = profile
+        ? yield* CliResources.apply()
+        : desktopResources !== undefined && desktopResources === process.env.LOGINOM_AI_AGENT_RESOURCES
       // Loginom AI Agent (B2.7a10b): as in 0.4, glob and grep find the resources' rg on PATH before core downloads one.
       if (process.env.LOGINOM_AI_AGENT_RESOURCES)
         withBundledRipgrep(process.env, process.env.LOGINOM_AI_AGENT_RESOURCES)

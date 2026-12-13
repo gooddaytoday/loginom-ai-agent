@@ -42,6 +42,8 @@ const serviceLayer = Layer.effect(
     yield* Effect.logInfo("app starting", {
       version: VERSION,
       packaged: app.isPackaged,
+      // Loginom AI Agent (Desktop browser recovery)
+      browserRecovery: LoginomResources.browserRecovery(app.isPackaged),
       onboardingTest: process.env.LOGINOM_AI_AGENT_TEST_ONBOARDING === "1",
       marks,
     })
@@ -346,6 +348,8 @@ function manifest(path: Path.Path, netLogPath: string | undefined) {
     version: VERSION,
     name: app.getName(),
     packaged: app.isPackaged,
+    // Loginom AI Agent (Desktop browser recovery)
+    browserRecovery: LoginomResources.browserRecovery(app.isPackaged),
     platform: process.platform,
     arch: process.arch,
     versions: process.versions,

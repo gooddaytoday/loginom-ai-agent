@@ -82,7 +82,10 @@ describe("LoginomResources", () => {
       name: "a packaged app with complete resources",
       packaged: true,
       remove: [],
-      expected: (resources: string) => ({ LOGINOM_AI_AGENT_RESOURCES: resources }),
+      expected: (resources: string) => ({
+        LOGINOM_AI_AGENT_RESOURCES: resources,
+        LOGINOM_AI_AGENT_DESKTOP_RECOVERY: "0",
+      }),
     },
     { name: "a run from source", packaged: false, remove: ["host/node-host.mjs"], expected: () => undefined },
   ])("the service environment of $name", async (input) => {
@@ -132,4 +135,33 @@ describe("LoginomResources", () => {
       `LOGINOM_BUNDLE_INCOMPLETE: ${target.resources} lacks ${input.missing}; reinstall the application`,
     )
   })
+})
+
+// Loginom AI Agent (Desktop browser recovery): the service and diagnostics share the packaged build decision.
+test.each([
+  { packaged: true, baked: true, expected: true },
+  { packaged: true, baked: false, expected: false },
+  { packaged: false, baked: true, expected: false },
+])("browser recovery handoff for packaged=$packaged baked=$baked", async ({ packaged, baked, expected }) => {
+  const target = { ...(await installation()), packaged }
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "--define",
+      `LOGINOM_AI_AGENT_DESKTOP_RECOVERY=${baked}`,
+      "--eval",
+      `import { LoginomResources } from "./resources"
+       const target = ${JSON.stringify(target)}
+       const env = await LoginomResources.serviceEnvironment(target)
+       console.log(JSON.stringify([LoginomResources.browserRecovery(target.packaged), env?.LOGINOM_AI_AGENT_DESKTOP_RECOVERY]))`,
+    ],
+    {
+      cwd: import.meta.dir,
+      env: { ...process.env, LOGINOM_AI_AGENT_BROWSER_RECOVERY: baked ? "0" : "1" },
+      stdout: "pipe",
+      stderr: "inherit",
+    },
+  )
+  expect(await child.exited).toBe(0)
+  expect(JSON.parse(await new Response(child.stdout).text())).toEqual([expected, packaged ? (expected ? "1" : "0") : null])
 })

@@ -9,6 +9,8 @@ import { decodeManifest, fileHash, hash, WindowsSigning } from "./manifest"
 import { macSigning } from "./mac-signing"
 import { verifyDesktopMetadata } from "./verify-identity"
 import pins from "../../../product/loginom-release.json"
+// Loginom AI Agent (Desktop browser recovery)
+import { resolveBrowserRecovery } from "../../script/utils"
 
 const args = parseArgs({
   args: process.argv.slice(2),
@@ -113,7 +115,7 @@ const manifest = decodeManifest({
   schemaVersion: 1,
   version: args.version,
   channel,
-  browserRecovery: process.env.LOGINOM_AI_AGENT_BROWSER_RECOVERY === "1",
+  browserRecovery: resolveBrowserRecovery(channel),
   builtAt: new Date().toISOString(),
   source: {
     commit: (await $`git rev-parse HEAD`.cwd(root).text()).trim(),

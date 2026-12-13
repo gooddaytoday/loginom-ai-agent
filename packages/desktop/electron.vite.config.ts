@@ -2,6 +2,8 @@ import { defineConfig } from "electron-vite"
 import { createPublicKey } from "node:crypto"
 import type { Plugin } from "vite"
 import { pickerPlugin } from "./script/picker"
+// Loginom AI Agent (Desktop browser recovery)
+import { resolveBrowserRecovery } from "./script/utils"
 
 function resolveChannel() {
   const raw = process.env.LOGINOM_AI_AGENT_CHANNEL
@@ -52,6 +54,8 @@ export default defineConfig(({ command }) => {
         dedupe: ["effect"],
       },
       define: {
+        // Loginom AI Agent (Desktop browser recovery): never expose this setting to the renderer.
+        LOGINOM_AI_AGENT_DESKTOP_RECOVERY: JSON.stringify(command === "build" && resolveBrowserRecovery(channel)),
         // Local renderer/server mode still uses the dev application identity and updater policy.
         "import.meta.env.LOGINOM_AI_AGENT_CHANNEL": JSON.stringify(channel === "local" ? "dev" : channel),
         LOGINOM_AI_AGENT_UPDATE_FEED: JSON.stringify(process.env.LOGINOM_AI_AGENT_UPDATE_FEED?.trim() || null),

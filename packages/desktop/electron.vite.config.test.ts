@@ -171,3 +171,29 @@ test("cross-builds the main process with one Effect runtime and leaves terminal 
     if (previousFeed !== undefined) process.env.LOGINOM_AI_AGENT_UPDATE_FEED = previousFeed
   }
 }, 30_000)
+
+// Loginom AI Agent (Desktop browser recovery): only the main process consumes this build setting.
+test.each([
+  { channel: "beta", override: undefined, expected: true },
+  { channel: "prod", override: "", expected: true },
+  { channel: "latest", override: undefined, expected: true },
+  { channel: "beta", override: "0", expected: false },
+  { channel: "prod", override: "0", expected: false },
+  { channel: "dev", override: undefined, expected: false },
+  { channel: "dev", override: "1", expected: true },
+])("browser recovery build for $channel with override $override", async ({ channel, override, expected }) => {
+  const keys = ["LOGINOM_AI_AGENT_CHANNEL", "LOGINOM_AI_AGENT_BROWSER_RECOVERY"]
+  const previous = keys.map((key) => [key, process.env[key]] as const)
+  try {
+    process.env.LOGINOM_AI_AGENT_CHANNEL = channel
+    if (override === undefined) delete process.env.LOGINOM_AI_AGENT_BROWSER_RECOVERY
+    else process.env.LOGINOM_AI_AGENT_BROWSER_RECOVERY = override
+    expect((await load("build")).config.main?.define?.LOGINOM_AI_AGENT_DESKTOP_RECOVERY).toBe(String(expected))
+    expect((await load("serve")).config.main?.define?.LOGINOM_AI_AGENT_DESKTOP_RECOVERY).toBe("false")
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+})

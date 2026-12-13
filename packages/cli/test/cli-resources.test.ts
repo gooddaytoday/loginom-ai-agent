@@ -286,3 +286,42 @@ async function serve(executable: string, browserRecovery?: boolean, resources?: 
   }
   return { url: undefined, profile, code: await child.exited, stderr: await stderr }
 }
+
+// Loginom AI Agent (Desktop browser recovery): service launches are distinct from standalone CLI artifacts.
+test.each([
+  { name: "Desktop service", build: "opencode", expected: true },
+  { name: "source service", build: undefined, expected: false },
+  { name: "standalone CLI", build: "loginom-ai-agent-cli", expected: false },
+  { name: "explicit opt-out", build: "opencode", recovery: "0", expected: false },
+  { name: "public flag alone", build: "opencode", recovery: "", expected: false },
+  { name: "unowned service", build: "opencode", owner: "", expected: false },
+  { name: "no Desktop resources", build: "opencode", resources: "", expected: false },
+  { name: "another identity", build: "opencode", identity: "other", expected: false },
+  { name: "ordinary server", build: "opencode", mode: "default", expected: false },
+])("browser recovery for $name", async (input) => {
+  const define = input.build ? ["--define", `LOGINOM_AI_AGENT_CLI_NAME=${JSON.stringify(input.build)}`] : []
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      ...define,
+      "--eval",
+      `import { CliResources } from "./src/resources"
+       console.log(CliResources.desktopRecovery(${JSON.stringify(input.mode ?? "service")}))`,
+    ],
+    {
+      cwd: cli,
+      env: {
+        ...process.env,
+        LOGINOM_AI_AGENT_BROWSER_RECOVERY: "1",
+        LOGINOM_AI_AGENT_DESKTOP_RECOVERY: input.recovery ?? "1",
+        LOGINOM_AI_AGENT_RESOURCES: input.resources ?? "fixture/resources",
+        LOGINOM_AI_AGENT_SERVICE_IDENTITY: input.identity ?? "desktop",
+        LOGINOM_AI_AGENT_SERVICE_OWNER: input.owner ?? "fixture/owner",
+      },
+      stdout: "pipe",
+      stderr: "inherit",
+    },
+  )
+  expect(await child.exited).toBe(0)
+  expect((await new Response(child.stdout).text()).trim()).toBe(String(input.expected))
+})

@@ -8,6 +8,13 @@ const Manifest = Schema.fromJsonString(Schema.Struct({ version: Schema.NonEmptyS
 
 export type Channel = "dev" | "beta" | "prod"
 
+// Loginom AI Agent (Desktop browser recovery): main bundle and release inventory must use the same build input.
+export function resolveBrowserRecovery(channel: Channel | "local") {
+  const flag = process.env.LOGINOM_AI_AGENT_BROWSER_RECOVERY
+  if (flag) return flag === "1"
+  return channel === "beta" || channel === "prod"
+}
+
 export function resolveChannel(): Channel {
   const raw = process.env.LOGINOM_AI_AGENT_CHANNEL
 

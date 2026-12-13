@@ -10,6 +10,13 @@ import { stat } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
+// Loginom AI Agent (Desktop browser recovery): only the packaged main bundle grants the capability.
+declare const LOGINOM_AI_AGENT_DESKTOP_RECOVERY: boolean
+
+export function browserRecovery(packaged: boolean) {
+  return packaged && typeof LOGINOM_AI_AGENT_DESKTOP_RECOVERY !== "undefined" && LOGINOM_AI_AGENT_DESKTOP_RECOVERY
+}
+
 export type Installation = {
   readonly packaged: boolean
   readonly platform: NodeJS.Platform
@@ -70,7 +77,10 @@ export async function serviceEnvironment(input: Pick<Installation, "packaged" | 
   if (!input.packaged) return undefined
   await complete(input.resources, input.platform)
 
-  return { LOGINOM_AI_AGENT_RESOURCES: input.resources }
+  return {
+    LOGINOM_AI_AGENT_RESOURCES: input.resources,
+    LOGINOM_AI_AGENT_DESKTOP_RECOVERY: browserRecovery(input.packaged) ? "1" : "0",
+  }
 }
 
 async function complete(resources: string, platform: NodeJS.Platform) {

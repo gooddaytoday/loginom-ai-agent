@@ -16,9 +16,9 @@ on:
         description: Validated built-in feed URL for a tagged release
         type: string
       browser_recovery:
-        description: Bake temporary browser recovery into this candidate (demo and acceptance builds)
-        type: boolean
-        default: false
+        description: Desktop browser recovery (auto enables beta and prod, 0 disables, 1 enables)
+        type: string
+        default: auto
     secrets:
       LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY:
         required: false
@@ -41,9 +41,10 @@ on:
         options: [dev, beta]
         default: dev
       browser_recovery:
-        description: Bake temporary browser recovery into this candidate (demo and acceptance builds)
-        type: boolean
-        default: false
+        description: Desktop browser recovery (auto enables beta and prod, 0 disables, 1 enables)
+        type: choice
+        options: [auto, '0', '1']
+        default: auto
   pull_request:
     paths:
       - ".gitattributes"
@@ -114,8 +115,8 @@ jobs:
       LOGINOM_AI_AGENT_CHANNEL: ${{ inputs.channel || 'dev' }}
       LOGINOM_AI_AGENT_VERSION: ${{ inputs.version }}
       LOGINOM_AI_AGENT_UPDATE_FEED: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feed || '' }}
-      # Independent of the channel: an explicit candidate input bakes browser recovery.
-      LOGINOM_AI_AGENT_BROWSER_RECOVERY: ${{ inputs.browser_recovery && '1' || '0' }}
+      # Loginom AI Agent (Desktop browser recovery): leave the channel default to the Desktop build.
+      LOGINOM_AI_AGENT_BROWSER_RECOVERY: ${{ inputs.browser_recovery != 'auto' && inputs.browser_recovery || '' }}
       LOGINOM_AI_AGENT_TARGET: darwin-arm64
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
       # PR builds have no release secrets and still need the same ad-hoc app signature.

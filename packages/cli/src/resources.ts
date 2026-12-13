@@ -13,6 +13,22 @@ declare const LOGINOM_AI_AGENT_CLI_BROWSER_RECOVERY: boolean
 const browserRecovery =
   typeof LOGINOM_AI_AGENT_CLI_BROWSER_RECOVERY !== "undefined" && LOGINOM_AI_AGENT_CLI_BROWSER_RECOVERY
 
+// Loginom AI Agent (Desktop browser recovery): only the bundled service consumes the window's grant.
+// The public build variable cannot turn this on in a source run or in the standalone CLI.
+declare const LOGINOM_AI_AGENT_CLI_NAME: string
+
+export function desktopRecovery(mode: string) {
+  return (
+    typeof LOGINOM_AI_AGENT_CLI_NAME === "string" &&
+    LOGINOM_AI_AGENT_CLI_NAME === "opencode" &&
+    mode === "service" &&
+    process.env.LOGINOM_AI_AGENT_SERVICE_IDENTITY === "desktop" &&
+    !!process.env.LOGINOM_AI_AGENT_SERVICE_OWNER &&
+    !!process.env.LOGINOM_AI_AGENT_RESOURCES &&
+    process.env.LOGINOM_AI_AGENT_DESKTOP_RECOVERY === "1"
+  )
+}
+
 /**
  * The verified `resources/loginom` of the artifact whose `bin/` holds `executable`, or `undefined` for a CLI run from
  * source. Any other executable is a built product CLI and needs its whole artifact: a file missing, changed or added,
