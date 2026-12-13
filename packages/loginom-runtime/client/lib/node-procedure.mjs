@@ -1194,19 +1194,25 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
             }
           }
         }
+        const consoleGrids=state=>state.ui.elements.filter(e=>e.tid==='ConsoleForm;ProgressForm;trpProgress;grd;tbl'
+          ||e.tid==='MF;ConsoleForm;ProgressForm;trpProgress;grd;tbl');
         if(settleProcessConsole&&(settleProcessConsole.quiet||settlingConsole||result.output.prepared_node_context?.locked===true||result.output.ui.masks.length
-          &&result.output.ui.elements.some(e=>e.tid==='MF;cntMain;tlbMainToolbar;btnProgress'))){
+          &&(result.output.ui.elements.some(e=>e.tid==='MF;cntMain;tlbMainToolbar;btnProgress')||consoleGrids(result.output).length===1))){
           const state=result.output,buttons=state.ui.elements.filter(e=>e.tid==='MF;cntMain;tlbMainToolbar;btnProgress');
+          // The console this launch pinned hides the toolbar button from its scope.
+          // Its unique grid then stands for the console; every other guard stays.
+          const pinned=buttons.length===0&&consoleGrids(state).length===1;
           const checks={
             node_surface:state.prepared_node_context?.surface==='graph',
             node_lock:typeof state.prepared_node_context?.locked==='boolean',
             dialogs_absent:state.ui.dialogs.length===0,
             wizard_absent:state.wizard?.status==='absent',
-            progress_unique:buttons.length===1,
-            progress_ref:buttons.length===1&&buttons[0].ref===settleProcessConsole.ref,
-            progress_enabled:buttons.length===1&&buttons[0].enabled===true,
-            progress_click:buttons.length===1&&buttons[0].allowed_actions.includes('click'),
-            progress_signature:buttons.length===1&&JSON.stringify(canonical(buttons[0].signature))===JSON.stringify(canonical(settleProcessConsole.signature)),
+            ...(pinned?{console_unique:true}:{
+              progress_unique:buttons.length===1,
+              progress_ref:buttons.length===1&&buttons[0].ref===settleProcessConsole.ref,
+              progress_enabled:buttons.length===1&&buttons[0].enabled===true,
+              progress_click:buttons.length===1&&buttons[0].allowed_actions.includes('click'),
+              progress_signature:buttons.length===1&&JSON.stringify(canonical(buttons[0].signature))===JSON.stringify(canonical(settleProcessConsole.signature))}),
             masks_owned:state.ui.masks.every(m=>m.kind==='busy'&&!m.dialog_ref
               &&m.target_tid===preparedNodeContext.workflow_ref.prefix+';ModelForm')
           };
