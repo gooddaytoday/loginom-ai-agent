@@ -72,6 +72,9 @@ export function javascriptContextPort(mapping,direction,node,allowConfiguredOutp
       source_fields:[],target_fields:[],native_reciprocity_verified:false,input_state:'unconnected',no_incoming_links_verified:true};
   }
   const ctx=mapping?.node_context,port=ctx?.[direction+'_port'];
+  // Executing the node cannot narrow a wide port; keep it apart from the unmaterialized refusal.
+  need(!['source_fields','target_fields'].some(key=>Array.isArray(mapping?.[key])&&mapping[key].length>64),
+    'port schema exceeds 64 fields');
   need(['input','output'].includes(direction)&&mapping?.inventory_complete===true
     &&mapping.state_source==='cached_mapping_stores'&&mapping.settings_applied===false&&mapping.package_saved===false
     &&ctx?.verified===true&&ctx.surface==='wizard'&&['document_id','workflow_id','node_id'].every(k=>ctx[k]===node[k])

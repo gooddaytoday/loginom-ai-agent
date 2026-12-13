@@ -1556,8 +1556,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           const failure=actionRuntime.requestFailure(new Error(message,{cause:error}));
           if(userProfile)failure.output=userActionInventory(failure.output);
           if(userProfile&&isNodeApiTool(request.params.name)){
-            const result=compactNodeRequestFailure(failure,request.params.arguments);
-            if(!result.effect_possible&&result.next_step.tool==='dock_node_apply')result.next_step.tool=request.params.name==='dock_node_resume'?'dock_node_apply':request.params.name;
+            const result=compactNodeRequestFailure(failure,request.params.arguments,{tool:request.params.name});
             return {content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result};
           }
           const reply=actionReply(failure,{userProfile});

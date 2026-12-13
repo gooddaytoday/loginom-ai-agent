@@ -349,7 +349,7 @@ for(const [label,change] of Object.entries({
   bad_kind:m=>{m.target_fields[0].data_kind='unknown';},autosync:m=>{m.autosync='false';}
 }))test('configured output rejects '+label+' after its owned Close',async()=>{
   const f=fixture({pending:true,request:optIn,alterMapping:(m,d)=>{if(d==='output')change(m);}});
-  await assert.rejects(f.registry.read(optIn),/port owner.schema|configured output/);
+  await assert.rejects(f.registry.read(optIn),/port owner.schema|configured output|exceeds 64 fields/);
   assert.equal(f.calls.at(-1),'output.Close');assert.equal(f.registry.unsettled,false);
   assert.equal(f.events.some(e=>e.phase==='javascript_context_delivery_verified'),false);
 });
@@ -521,4 +521,24 @@ test('unmaterialized context rejection tells the model to execute the node uncha
   assert.match(result.error.message,/Execute this existing JavaScript node unchanged first/);
   assert.match(result.next_step.instruction,/mode "script", parameters \{\}, finish "execute"/);
   assert.match(result.next_step.instruction,/NEW operation_id/);
+  // The bridge passes the called tool; this hint still points at dock_node_apply.
+  const viaRead=compactNodeRequestFailure({status:'NOT_APPLIED',effect_possible:false,action_key:'request.validate',
+    error:{code:'REQUEST_REJECTED',message:'JavaScript context: complete materialized port owner/schema unavailable'}},
+    {operation_id:'js-context-1',kind:'context'},{tool:'dock_node_read'});
+  assert.equal(viaRead.next_step.tool,'dock_node_apply');
+  const generic=compactNodeRequestFailure({status:'NOT_APPLIED',effect_possible:false,action_key:'request.validate',
+    error:{code:'REQUEST_REJECTED',message:'Invalid parameters.kind: expected context'}},{operation_id:'read-1'},{tool:'dock_node_read'});
+  assert.equal(generic.next_step.tool,'dock_node_read');
+  const resumed=compactNodeRequestFailure({status:'NOT_APPLIED',effect_possible:false,action_key:'request.validate',
+    error:{code:'REQUEST_REJECTED',message:'Invalid parameters.kind: expected context'}},{operation_id:'read-1'},{tool:'dock_node_resume'});
+  assert.equal(resumed.next_step.tool,'dock_node_apply');
+});
+
+test('a port wider than 64 fields is refused without the execute-first hint',async()=>{
+  const wide=Array.from({length:65},(_,index)=>({record_id:'r'+index,field_id:String(index),index,name:'F'+index,label:'F'+index,type:'integer'}));
+  const f=fixture({alterMapping:(m,d)=>{if(d==='input')m.source_fields=wide;}});
+  const reply=await f.registry.read(initial).catch(error=>error);
+  const text=JSON.stringify(reply?.message??reply);
+  assert.match(text,/port schema exceeds 64 fields/);
+  assert.doesNotMatch(text,/complete materialized port owner\/schema unavailable/);
 });

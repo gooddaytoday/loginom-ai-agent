@@ -26,7 +26,7 @@ export const userResultSchema = {
   },
 };
 
-export function compactNodeRequestFailure(outcome,request={}) {
+export function compactNodeRequestFailure(outcome,request={},{tool}={}) {
   const pending=outcome.effect_possible===true;
   const requestedId=typeof request.operation_id==='string'&&/^[A-Za-z0-9_.:-]{1,128}$/.test(request.operation_id)?request.operation_id:null;
   const message=outcome.error?.message??'Request rejected';
@@ -59,7 +59,7 @@ export function compactNodeRequestFailure(outcome,request={}) {
     instruction:repairHint?repairHint+' No browser recovery is required.':path==='target.label'
       ?message+'. Keep all other request fields and submit with a NEW operation_id. No browser recovery is required.'
       :'Correct the indicated request using its schema and submit it with a NEW operation_id. No browser recovery is required.'};
-  return {result_version:'user-v1',operation_id:operationId,state:'settled',
+  const reply={result_version:'user-v1',operation_id:operationId,state:'settled',
     status:pending?'AMBIGUOUS':'NOT_APPLIED',action_key:outcome.action_key,phase:'request_rejected',
     request_rejected:true,effect_possible:pending,cleanup_complete:!pending,
     error:{...outcome.error,...(repairHint?{message:message+'. '+repairHint}:{}),parameter_path:path},output:{},limitations:[],
@@ -69,6 +69,11 @@ export function compactNodeRequestFailure(outcome,request={}) {
         ?{tool:'dock_action_describe',arguments:{node_types:[request.target.type]},original_operation_id:requestedId,
           instruction:'Read the parameter_schema for this exact node type. Then correct the rejected parameters and submit dock_node_apply with a NEW operation_id. No browser recovery is required.'}
         :applyStep)};
+  // A repair step resubmits through the tool that was called; executing the
+  // node first is a different tool by design.
+  if(tool&&!pending&&!contextUnmaterialized&&reply.next_step.tool==='dock_node_apply')
+    reply.next_step.tool=tool==='dock_node_resume'?'dock_node_apply':tool;
+  return reply;
 }
 
 export function compactNodeResult(result,{wireSize=previewWireSize}={}) {
