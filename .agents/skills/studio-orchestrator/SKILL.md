@@ -1,11 +1,11 @@
 ---
 name: studio-orchestrator
-description: Orchestrates parallel top-level Multica capability cards (1 delivery = 1 PR) for Loginom Studio waves into the studio-capabilities branch. Use when leading a wave of cards from docs/studio-capabilities/plan.md, managing Codex/Cursor code reviews, building and installing clean Linux CLI builds for live Studio 7.4.2 QA, resolving runner/auth blockers with /kit:fleet and /kit:runner-auth, or merging accepted Studio PRs.
+description: Orchestrates parallel top-level Multica capability cards (1 delivery = 1 PR) for Loginom Studio waves into the studio-capabilities branch. Use when leading a wave of cards from docs/studio-capabilities/plan.md or component maps in docs/studio-capabilities/components/, managing Codex/Cursor code reviews, building and installing clean Linux CLI builds for live Studio 7.4.2 QA, resolving runner/auth blockers with /kit:fleet and /kit:runner-auth, or merging accepted Studio PRs.
 ---
 
 # Локальный оркестратор волн Loginom Studio
 
-Ведёт несколько верхнеуровневых карточек Multica (`1 поставка = 1 PR`) по [намерению](../../../docs/intent/studio-orchestrator.md) и [плану доработок](../../../docs/studio-capabilities/plan.md) до слияния в `studio-capabilities` с минимальным участием владельца.
+Ведёт несколько верхнеуровневых карточек Multica (`1 поставка = 1 PR`) по [намерению](../../../docs/intent/studio-orchestrator.md), [плану Волны 1](../../../docs/studio-capabilities/plan.md) и [компонентным картам Волны 2+](../../../docs/studio-capabilities/map.md) до слияния в `studio-capabilities` с минимальным участием владельца.
 
 Справочник зависимостей и батчей Волны 1: [wave-matrix.md](wave-matrix.md).
 
@@ -13,19 +13,25 @@ description: Orchestrates parallel top-level Multica capability cards (1 deliver
 
 1. Синхронизируй ветку и прочитай актуальное состояние:
    - `git fetch origin studio-capabilities` (работай в отдельных scratch-worktree; основной checkout владельца и его неотслеживаемые файлы не трогай).
-   - Проверь `docs/intent/studio-orchestrator.md`, `docs/studio-capabilities/plan.md` и `docs/studio-capabilities/index.tsv`.
+   - Для Волны 1: проверь `docs/intent/studio-orchestrator.md`, `docs/studio-capabilities/plan.md` и `docs/studio-capabilities/index.tsv`.
+   - Для Волны 2+ (компонентное покрытие): проверь `docs/studio-capabilities/map.md` и целевые каталоги `docs/studio-capabilities/components/<component>/{README,actions,technical}.md` (не вмешиваясь в активные ветки исследования карты).
 2. Собери живую картину раннеров и авторизаций:
    - `kit fleet preview --group mine` (детали и `--request` — см. навык `/kit:fleet`).
    - `kit runner-auth list` (детали — см. навык `/kit:runner-auth`).
    - Убедись через `multica`, что автономный Координатор Studio на паузе (wakeup выключен), и проверь активных исполнителей сквада «Функции Loginom Studio».
-3. Собери первую/следующую пачку карточек по [wave-matrix.md](wave-matrix.md) и получи от владельца **один пакетный допуск (Вариант A)** на защищённые файлы (`main-chat-approval`) этой пачки. Зафиксируй ссылку на одобрение (комментарий в Multica или запись решения).
+3. Собери следующую пачку карточек и получи от владельца **один пакетный допуск (Вариант A)** на защищённые файлы (`main-chat-approval`) этой пачки. Зафиксируй ссылку на одобрение (комментарий в Multica или запись решения в `kit`).
 
-## 2. Приоритеты и параллелизм
+## 2. Приоритеты, компонентная архитектура и параллелизм
 
-- **Сначала фундамент:** `W1-01` (убрать императивы Save) → `W1-02` (чистое закрытие CLI) → `W1-03` (ворота под Вариант A и лимит циклов ревью). `W1-03` можно вести параллельно с `W1-01`/`W1-02`, т.к. файлы не пересекаются.
+- **Волна 1 (userpath-фундамент):** `W1-01` → `W1-02` → `W1-03`, затем пачки по [wave-matrix.md](wave-matrix.md).
+- **Волна 2+ (компонентное покрытие, решение `studio-wave2-prep-lean`):**
+  1. **Опора на карту компонента:** источником требований и фактов Studio 7.4.2 служат `docs/studio-capabilities/components/<component>/{README,actions,technical}.md`.
+  2. **Общий слой вместо копипасты:** все новые компонентные драйверы строятся поверх `packages/loginom-runtime/client/lib/studio-ops/shared-browser.mjs` (сессия, `data-tid`, видимость, единая классификация штатных масок/модалок/тостов ExtJS 7.4.2, подтверждение закрытия мастера, проверка полноты `store`). Общие операции семейства из карты (например, `components/connections` для `sqlite`, `rest-service`, `xsd-schemas`) выносятся в общий драйвер семейства, а не дублируются в каждом поставщике.
+  3. **Короткая разведка DOM до кода (≤ 10 минут):** если в `components/<component>/technical.md` не хватает конкретного `data-tid`, текста диалога (с точными переносами строк), структуры масок или свойства ExtJS для целевого действия, сначала сними факт-лист одним коротким скриптом в живой Studio 7.4.2 и передай его в постановку. Не пиши код и моки по догадкам о DOM.
+  4. **Правила против оверинжиниринга:** запрещены `MutationObserver`-защёлки на `document.body`, инспекция приватных полей ExtJS (`_filterFn`, `generatedFilterFn`, проверка прототипов) и «минификация» строк по 300–500 символов. Ориентир для нового адаптера поверх `shared-browser.mjs` — **≤ 250–350 читаемых строк**; для тестов — общий `packages/loginom-runtime/client/test/support/studio-fixture.mjs` вместо копирования 500-строчного эмулятора в каждый файл.
 - **Лимит параллельных карточек:** до **2–3 независимых верхнеуровневых карточек** в разработке одновременно.
 - **Жёсткие запреты параллелизма:**
-  1. Не запускать одновременно две карточки, изменяющие один и тот же существующий файл ядра (`bridge.mjs`, `executor.mjs`, `node-read-contract.mjs`, `workspace.mjs`, `node-output-context.mjs`, `crosstable-variables.mjs`, `imports-database-parameters.mjs`).
+  1. Не запускать одновременно две карточки, изменяющие один и тот же существующий файл ядра (`bridge.mjs`, `executor.mjs`, `node-read-contract.mjs`, `workspace.mjs`, `node-output-context.mjs`, `crosstable-variables.mjs`, `imports-database-parameters.mjs`, `shared-browser.mjs`).
   2. Не запускать одновременно две карточки, изменяющие один и тот же справочник навыка `packages/product/skills/loginom-automation/references/studio/<area>.md` (конфликт 6 000-байтного бюджета `skill-budget.test.ts`).
   3. Живая QA на одном стенде Studio сериализуется через общий каталог блокировок `run-cli-attempt.sh` (`slot-1`/`slot-2`).
   4. Слияния в `studio-capabilities` и коммиты карты `docs/studio-capabilities/` выполняются строго **последовательно**.
@@ -39,41 +45,45 @@ description: Orchestrates parallel top-level Multica capability cards (1 deliver
 
 ### Шаг 3.1. Постановка и разработка
 - Создай атомарную верхнеуровневую карточку в Multica (`--pr-auto-complete off`, без `@`-упоминаний агентов в описании и комментариях!).
-- Передай: актуальный базовый SHA `studio-capabilities`, целевую ветку PR `studio-capabilities`, 4 слоя из `plan.md`, список разрешённых файлов и ссылку на пакетный допуск Варианта A (если затронуты файлы `main-chat-approval`).
+- Передай: актуальный базовый SHA `studio-capabilities`, целевую ветку PR `studio-capabilities`, ссылку на раздел карты (`plan.md` или `components/<component>/{actions,technical}.md`), проверенные факты DOM (или результат 10-минутной разведки), список разрешённых файлов и ссылку на допуск владельца.
 - Для команд Multica в среде с перехватом TLS выставляй `GODEBUG=tlsmlkem=0`. Ожидай завершения через таймеры (`schedule`), никогда через `sleep` в shell.
 
-### Шаг 3.2. Два параллельных прагматичных ревью (Codex + Cursor) + GitHub CI
-- **До старта Codex-ревью** синхронизируй read-only git-зеркало на раннере Codex-ревьюера (`$HOME/.local/share/studio-review/loginom-ai-agent.git`) через `git bundle` / `git fetch`, чтобы и база PR, и голова PR проходили `git cat-file -e`.
-- Запусти **одновременно** ревью Codex и ревью Cursor на точный 40-символьный SHA головы PR.
-- **Прагматичный порог блокировки:** `FAIL` допускается только за реальный баг Studio 7.4.2, поломку целевого сценария, риск порчи/потери данных, незапрошенный `Save`, уязвимость безопасности, утечку приватных данных в Git или падение CI/типов. Синтетические крайние случаи моков и косметика — non-blocking `NOTE`.
-- **Лимит циклов доработки:** максимум **4 цикла доработки** на карточку (решение владельца 2026-12-11). На повторных раундах ревьюится дельта исправлений и отсутствие регресса; тривиальный rebase (`registry.mjs`, `SKILL.md`, справочники без смены логики) не сбрасывает уже пройденный `PASS`. Если после исчерпания 4 циклов доработки карточка не закрыта (или рецензент блокирует только на синтетике/косметике) — эскалируй владельцу вместо бесконечных кругов.
-- **Флейки CI:** при падении несвязанного джоба CI (например, таймаут апдейтера) проверь лог, подтверди отсутствие связи с диффом и перезапусти упавшие джобы (`gh run rerun <run_id> --failed`).
+### Шаг 3.2. Прагматичное ревью кода + GitHub CI
+- **До старта Codex-ревью** синхронизируй read-only git-зеркало на ревью-раннерах (`$HOME/.local/share/studio-review/loginom-ai-agent.git`) **инкрементальным** `git bundle create <file> <base>..<head>` (обычно <100 КБ вместо полного бандла) и проверь `git cat-file -e` для базы и головы PR.
+- **Объём ревью:**
+  - **Первый проход PR и любой PR `owner-approval-always`:** одновременно два независимых ревью — **Codex + Cursor** на точном 40-символьном SHA головы PR.
+  - **1-коммитная дельта после сбоя живой QA (`studio-wave1-tail-lean`):** достаточно **одного дельта-ревью Codex** (он проверяет реальные тесты), без дублирующего прогона Cursor, при сохранении полного зачёта 3/3 в живой Studio 7.4.2.
+- **Прагматичный порог блокировки:** `FAIL` допускается только за реальный баг Studio 7.4.2, поломку целевого сценария, риск порчи/потери данных, незапрошенный `Save`, уязвимость безопасности, утечку приватных данных в Git или падение CI/типов. Синтетические крайние случаи моков, избыточная защита от «поддельного Studio» и косметика — non-blocking `NOTE`.
+- **Жёсткий лимит циклов ревью:** максимум **1 цикл правок** после первого раунда (всего ≤ 2 раунда ревью). На 2-м раунде ревьюится только дельта исправлений; тривиальный rebase (`registry.mjs`, `SKILL.md`, справочники без смены логики) не сбрасывает уже пройденный `PASS`.
+- **Флейки CI:** при падении несвязанного джоба CI (например, таймаут `dashboard-template` или апдейтера) проверь лог, подтверди отсутствие связи с диффом и перезапусти упавшие джобы (`gh run rerun <run_id> --failed`).
 
-### Шаг 3.3. Чистая сборка Linux CLI и санкционированная установка на QA-раннер
-1. Возьми машину сборки из решения `kit decision studio-cli-build-runner-3 --project loginom-ai-agent`. Проверь её состояние и подбери QA-раннер через `kit fleet preview`. Если машина сборки занята или недоступна, оставь сборку в очереди.
-2. Собирай по одному Linux CLI из точного SHA головы PR в отдельном чистом рабочем дереве на SSD машины сборки. Запусти сборку с журналом этапов, независимой проверкой статуса раз в минуту и лимитом 45 минут. Проверь `cli-manifest.json` (`sourceCommit === HEAD`, `sourceDirty === false`) и SHA-256 архива до передачи и на QA-раннере до распаковки.
-3. Установи сборку в `/opt/runner-tools/<card>-<shortsha>` на QA-раннере через `kit secret-exec` и короткий скрипт `/tmp/install-<card>.sh` (сохраняя права из манифеста и выставляя `root:root 4755` строго на `chrome-sandbox`; не передавай многострочный `bash -c` напрямую через `ssh ... sudo`). Удали `/tmp/install-*.sh` сразу после установки.
+### Шаг 3.3. Сборка Linux CLI и установка на QA-раннер
+1. Возьми машину сборки из решения `kit decision studio-cli-build-runner-3 --project loginom-ai-agent`. Проверь её состояние и подбери QA-раннер через `kit fleet preview`.
+2. **Разделение прогонов (`studio-wave2-prep-lean`):**
+   - Для диагностики сбоя или быстрой проверки 1-строчной правки DOM допустим быстрый воспроизводящий прогон runtime против стенда без пересборки 13 454 файлов Chromium/Bun.
+   - Для **финального зачёта 3/3** обязательна чистая сборка Linux CLI на `runner-3` из точного SHA головы PR в отдельном рабочем дереве (`bun install --frozen-lockfile --ignore-scripts`, затем `npm ci --ignore-scripts` в `packages/loginom-runtime/client` под закреплённым Node 24, затем `build-cli.ts` с `LOGINOM_AI_AGENT_NODE_SOURCE=.../bin/node`, лимит 45 минут). Проверь `cli-manifest.json` (`metadata.sourceCommit === HEAD`, `metadata.sourceDirty === false`) и SHA-256 архива до передачи и на QA-раннере до распаковки.
+3. Установи финальную сборку в `/opt/runner-tools/<card>-<shortsha>` на QA-раннере через `kit secret-exec` и короткий скрипт `/tmp/install-<card>.sh` (сохраняя права из манифеста и выставляя `root:root 4755` строго на `chrome-sandbox`; не передавай многострочный `bash -c` напрямую через `ssh ... sudo`). Удали `/tmp/install-*.sh` сразу после установки.
 4. Проверь smoke-командой `loginom status --format json` (exit 0). Подготовь каталог QA (`$HOME/.local/share/studio-qa/<card>-<shortsha>/`) без устаревших ограничений в `README.md`.
 
 ### Шаг 3.4. Независимая живая приёмка в Studio 7.4.2
 - Убедись, что слоты блокировок свободны и нет зависших процессов CLI/Chromium.
 - Поставь задачу свободному `Проверяющий Studio` с допуском от оркестратора (без ожидания авторских матриц) и объёмом:
   - **3/3 по основному сценарию карточки** (2 черновика + 1 сохранённая личная копия в режиме редактирования с проверкой неизменного SHA-256 `.lgp`, `Wizard = 0`, `Save / Save As = 0`);
-  - **1/1 по каждому дополнительному ID/режиму** внутри мульти-ID карточки;
+  - **1/1 по каждому дополнительному ID/режиму** внутри мульти-ID карточки (в Волне 2 — по целевому набору действий из `components/<component>/actions.md`);
   - обязательная строка `REVIEWED_SHA=<40-char-sha>` в отчёте;
   - безопасный вход в Studio через [studio-safe-login.mjs](../../../scripts/studio-capabilities/studio-safe-login.mjs) (никогда не вызывать голый `locator.fill(password)` без `Tab` и `try/catch`).
-- Если живая Studio поймала реальный баг: воспроизведи/диагностируй причину сам, выдай целевой фикс (`RED → GREEN`), прогони дельта-ревью, пересобери CLI и повтори QA — в пределах общего лимита **до 4 циклов доработки** на карточку. Исчерпание 4 циклов доработки по одной карточке — **стоп-кран** с отчётом владельцу.
+- Если живая Studio поймала реальный баг: воспроизведи/диагностируй причину сам, выдай 1 целевой фикс (`RED → GREEN`, **упрощая**, а не накручивая новые `MutationObserver`/хаки), прогони 1 дельта-ревью Codex, пересобери CLI и повтори QA. Второй живой продуктовый провал по той же карточке — **стоп-кран** с отчётом владельцу.
 
 ### Шаг 3.5. Последовательное слияние и обновление карты
-1. Убедись, что CI зелёный, оба ревью `PASS` (в рамках правила дельты/тривиального rebase) и живая QA `PASS` на точном SHA. Закрой дочерние задачи ревью и QA как `done`.
+1. Убедись, что CI зелёный, ревью `PASS` (в рамках правила дельты/тривиального rebase) и живая QA `PASS` на точном SHA. Закрой дочерние задачи ревью и QA как `done`.
 2. Влей PR в `studio-capabilities` из чистого scratch-worktree:
-   - Штатно: `gh pr merge <N> --merge --match-head-commit <SHA>` (или `merge-gate.py` после `W1-03`).
+   - Штатно: `gh pr merge <N> --merge --match-head-commit <SHA>` (или `merge-gate.py`).
    - При HTTP 500 от GitHub merge API: локальный `git merge --no-ff <SHA>` в актуальный `origin/studio-capabilities` → `bun run secrets range origin/studio-capabilities HEAD` (два отдельных аргумента!) → `git push origin studio-capabilities` → подтверди `gh pr view <N>` (`state: MERGED`, `mergeCommit.oid`).
 3. После слияния проверь релевантные клиентские тесты и `cd packages/product && bun test` (обязательно проверяет 6 000-байтный бюджет справочников; временный симлинк `node_modules` в worktree удали сразу после теста!).
-4. Обнови `docs/studio-capabilities/index.tsv` (`Принято`, `sha=<MERGE_SHA>`, `issue_id=<QA_ISSUE>`) и `docs/studio-capabilities/areas/<area>.md`, выполни:
-   - `python3 scripts/studio-capabilities/map-tools.py lint docs/studio-capabilities`
-   - `bun run secrets staged`
-   Закоммить и отправь в `origin/studio-capabilities`.
+4. Обнови карту покрытия:
+   - Для Волны 1: `docs/studio-capabilities/index.tsv` (`Принято`, `sha=<MERGE_SHA>`, `issue_id=<QA_ISSUE>`) и `docs/studio-capabilities/areas/<area>.md`.
+   - Для Волны 2+: `docs/studio-capabilities/components/<component>/{actions,technical,README}.md` и `docs/studio-capabilities/map.md` (а также связанные строки `index.tsv`, если они указаны в столбце «Просьбы»).
+   Выполни `python3 scripts/studio-capabilities/map-tools.py lint docs/studio-capabilities` и `bun run secrets staged`, закоммить и отправь в `origin/studio-capabilities`.
 
 ## 4. Самопочинка раннеров и авторизаций (`/kit:fleet` и `/kit:runner-auth`)
 
@@ -92,7 +102,7 @@ description: Orchestrates parallel top-level Multica capability cards (1 deliver
 Останови затронутый контур и обратись к владельцу **только** в трёх случаях:
 1. **Безопасность и данные:** любой PR с `owner-approval-always` (код подключений/учётных данных и скрипты ворот `required-checks.py`/`merge-gate.py` — одобрение на каждый PR отдельно), либо любое подтверждённое `DEFECT_DATA_LOSS` (незапрошенный Save / порча `.lgp` — стоп всей очереди).
 2. **Внешние границы:** слияние `studio-capabilities → loginom` и любые запуски на `work` в будни `09:00–18:00 МСК`.
-3. **Исчерпан бюджет / тупик:** исчерпаны **4 цикла доработки** по одной карточке (по ревью и/или живым провалам Studio), либо неустранимая поломка единственного раннера / `enrollment_required`.
+3. **Исчерпан бюджет / тупик:** 2 живых продуктовых провала по одной карточке, нерешаемый спор после лимита раундов ревью (≤ 2 раунда), либо неустранимая поломка единственного раннера / `enrollment_required`.
 
 ## 6. Уборка и фиксация после пачки/волны
 
