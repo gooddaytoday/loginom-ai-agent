@@ -1119,6 +1119,13 @@ export async function createLoginomHost(options: {
     }).finally(() => { preparingShutdown = undefined })
   }
 
+  // The write keeps the requested path, and /user is the picker's name for the account folder.
+  // The Runtime resolves it before the copy, so its journal holds /<account>.
+  function copyRequest(entry: WriteRecord, username: string) {
+    const account = (path: string) => path.startsWith("/user/") ? `/${username}/${path.slice(6)}` : path
+    return { original: entry.baseline.packagePath && account(entry.baseline.packagePath), paths: entry.paths.map(account) }
+  }
+
   async function readPreparedCopy(entry: WriteRecord, generation = entry.generation) {
     const current = generations.get(generation)
     if (!current || packageCopyScope(current.connection) !== entry.copyScope ||
@@ -1127,8 +1134,9 @@ export async function createLoginomHost(options: {
       .catch(() => undefined)
     const pending = Schema.is(PendingCopyJournal)(state) ? state.pending : undefined
     const copy = pending?.next.copy ?? (Schema.is(PreparedCopyJournal)(state) ? state.copy : undefined)
-    if (!copy || copy.beginWriteID !== entry.id || copy.original !== entry.baseline.packagePath ||
-        !entry.paths.includes(copy.original) || copy.path === copy.original ||
+    const request = copyRequest(entry, current.connection.username)
+    if (!copy || copy.beginWriteID !== entry.id || copy.original !== request.original ||
+        !request.paths.includes(copy.original) || copy.path === copy.original ||
         !copyFolder(copy, current.connection.username)) return
     const missingPaths: string[] = []
     if (pending) {
@@ -1158,8 +1166,9 @@ export async function createLoginomHost(options: {
       .catch(() => undefined)
     if (!Schema.is(PreparedCopyJournal)(state)) return
     const copy = state.copy
-    if (copy.beginWriteID !== entry.id && copy.original === entry.baseline.packagePath &&
-        entry.paths.includes(copy.original) && entry.paths.includes(copy.path) && copy.path !== copy.original &&
+    const request = copyRequest(entry, current.connection.username)
+    if (copy.beginWriteID !== entry.id && copy.original === request.original &&
+        request.paths.includes(copy.original) && request.paths.includes(copy.path) && copy.path !== copy.original &&
         copyFolder(copy, current.connection.username)) return copy
   }
 

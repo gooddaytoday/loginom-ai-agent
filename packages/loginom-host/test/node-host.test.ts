@@ -288,10 +288,12 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     journal: packageCopyJournal(join(root, "runtime"), connection, createHash("sha256").update(scenario.operation).digest("hex")),
   }))
   const copyPreparations = ["published-copy", "changed-copy", "unbound-copy",
-    "pending-copy", "pending-changed-copy", "pending-unbound-copy", "pending-stage-copy", "unsized-copy",
+    "pending-copy", "pending-changed-copy", "pending-unbound-copy", "pending-stage-copy", "unsized-copy", "alias-copy",
     ...finalizingCopies.map(({ operation }) => operation)].map((operation) => ({
     operation,
     original: `/fixture/${operation}.lgp`,
+    // The package picker addresses the account folder as /user; the Runtime copies under /<account>.
+    requested: operation === "alias-copy" ? `/user/${operation}.lgp` : `/fixture/${operation}.lgp`,
     copy: `/fixture/${operation} — правка агента.lgp`,
     sourceFile: join(directory, `${operation}-original.lgp`),
     copyFile: join(directory, `${operation}-draft.lgp`),
@@ -570,7 +572,8 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       if (copyScenario) {
         const copies = copiesFor(operationID);
         const beginWriteID = operationID.endsWith('unbound-copy') ? randomUUID() : input.writeReceipt?.copyWriteID;
-        void copies.execute('begin', {originalPath:path, operationId:operationID}, undefined, beginWriteID)
+        void copies.execute('begin', {originalPath:path.startsWith('/user/') ? '/fixture' + path.slice('/user'.length) : path,
+          operationId:operationID}, undefined, beginWriteID)
           .then(result => ['q3-next', 'reuse-accepted-publication'].includes(operationID) ? answer(result) : process.send({id,error:'LOGINOM_RUNTIME_FAILED'}))
           .catch(() => process.send({id,error:'LOGINOM_RUNTIME_FAILED'}));
         return;
@@ -1072,10 +1075,10 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     expect(await readFile(savedCopies[restartPath])).toEqual(expectedMultiCopy)
     expect(await readFile(savedCopies[foreignPath])).toEqual(foreignCopy)
     expect(await readFile(savedCopies[editedPath])).toEqual(editedCopy)
-    for (const { operation, original, copyFile } of copyPreparations) {
-      await prepare(operation, operation, original)
+    for (const { operation, requested, copyFile } of copyPreparations) {
+      await prepare(operation, operation, requested)
       await expect(call(operation, "dock_prepare", {
-        intent: "open_package", package_path: original, copy_for_edit: true, operation_id: operation,
+        intent: "open_package", package_path: requested, copy_for_edit: true, operation_id: operation,
       })).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
       expect(await readFile(copyFile)).toEqual(expectedCopy)
     }
@@ -1088,6 +1091,8 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await host.request("connection.ready", {})
     expect(await checkBeforeContinue("published-copy")).toEqual({ ready: true })
     expect(await check("published-copy", "published-copy")).toMatchObject({ status: "applied" })
+    expect(await checkBeforeContinue("alias-copy")).toEqual({ ready: true })
+    expect(await check("alias-copy", "alias-copy")).toMatchObject({ status: "applied" })
     const q3 = copyPreparations[0]
     const q3Session = q3.operation
     const copyCall = (operation_id: string) => call("q3", "dock_prepare", {
