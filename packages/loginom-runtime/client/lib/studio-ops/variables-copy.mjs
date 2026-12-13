@@ -300,7 +300,7 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
   for (let depth=0;ancestor && ancestor!==pkg && depth<32;depth++) ancestor=ancestor.ParentNode;
   need(ancestor===pkg,'Prepared workflow is outside the package');
 
-  const dialogs=all('[role="dialog"],.x-window,.bg-dialog,.x-message-box').filter(e=>{
+  const dialogs=all('[role="dialog"],.x-window,.bg-dialog,.x-message-box,.x-toast,[data-tid="toast"]').filter(e=>{
     const picker=e.closest('[data-tid="OpenDialogForm"]');
     return !(picker && [...prep.receipts.values()].some(r=>r.openDialogElement===picker && r.openDialog===native(picker) && r.openDialog?.hidden===true));
   });
@@ -404,6 +404,20 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
     && text(dialog).includes('Настройка порта приведет к деактивации узла. Вы действительно хотите начать настраивать порт?');
   const sameWizard=root && opening?.wizard && opening.wizard===model && opening.wizardNode===active
     && opening.wizardRoot===root && model.FView?.el?.dom===root;
+  if (stage==='clipboard') {
+    if (!sameWizard || opening.side!=='source' || !opening.copyClicked)
+      return {detail:'copy_owner_changed',refused:true};
+    if (dialog) {
+      const toast=native(dialog);
+      if (menu || blocked || !dialog.matches('[data-tid="toast"].x-window.bg-notify-msg-color-info')
+        || dialog.matches('.x-message-box,.bg-dialog,.bg-notify-msg-color-error,[aria-modal="true"]')
+        || toast?.$className!=='Ext.window.Toast' || toast.modal
+        || opening.copyToast && (opening.copyToast.element!==dialog || opening.copyToast.component!==toast))
+        return {detail:'copy_surface_blocked',refused:true};
+      opening.copyToast??={element:dialog,component:toast};
+      return {detail:'copy_toast'};
+    }
+  }
   const closeDialog=dialog && sameWizard && opening.closing && text(dialog).includes('Вы действительно хотите закрыть мастер настройки?');
   const conflictTitle=one(exact('msgbox;p.h;p.t'));
   const conflictDialog=dialog && root && op.paste && opening?.side==='target'
@@ -450,7 +464,8 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
     return control(dialog,'msgbox;tlb;yes','Да');
   }
   if (stage==='clear-clipboard') {
-    need(!task.verifyOnly,'Recovery has no clipboard access');
+    need(!task.verifyOnly && !dialog && !menu && !blocked && (root?sameWizard:graphReady),
+      'Quiet variables surface required to clear the clipboard');
     if (!op.clipboardText||await navigator.clipboard.readText()===op.clipboardText) await navigator.clipboard.writeText('');
     delete op.clipboardText;
     return true;
@@ -670,7 +685,11 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
     selection.select(chosen,false);
     const selected=selection.getSelection();
     need(selected.length===chosen.length && chosen.every(record=>selected.includes(record)),'Selection could not be verified');
-    return control(form??root,editor+'btnCopy');
+    const el=control(form??root,editor+'btnCopy');
+    el.addEventListener('click',event=>{
+      if (event.isTrusted) opening.copyClicked=true;
+    },{capture:true,once:true});
+    return el;
   }
   if (stage==='clipboard') {
     const value=await navigator.clipboard.readText();

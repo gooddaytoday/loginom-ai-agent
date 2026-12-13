@@ -48,7 +48,8 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
   submodels=false,portValues,workflow,packagePath=null,loadingWizard=false,svgOverlay=false,separatePortSvg=false,sourceInput=false,targetInput=false,
   staggeredGrid=false,filteredGrid=false,sourceSearch,targetSearch,wizardKind='VariablesEditValuesWizard',sourceWizardKind=wizardKind,
   nestedGrid=false,linksMode=false,staggeredNavigation=false,stalledEntry=null,stalledGrid=false,
-  closeDelay=0,closeBodyMask=false,closeMessageMask=null,closeForeignMask=false,closeDialogText}) {
+  closeDelay=0,closeBodyMask=false,closeMessageMask=null,closeForeignMask=false,closeDialogText,
+  copyToast,conflictMaskOnWizard=false,conflictForeignMask=false}) {
   const {prefix,tab_tid,navigation_path}=workflow, tab=document.createElement('button');
   tab.className='x-tab-active';
   tab.dataset.tid=tab_tid;
@@ -372,6 +373,13 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
     window.replaceVariableWizard=()=>open(port);
     button(form,wiz+'btnCopy','Копировать',async()=>{
       counters.copy++;
+      if (copyToast) {
+        const toast=make(overlay,'div','toast','Переменные скопированы',{$className:'Ext.window.Toast'}).el.dom;
+        toast.className='x-window x-toast bg-notify-msg-color-'+(copyToast==='error'?'error':'info');
+        if (copyToast==='temporary') setTimeout(()=>toast.remove(),500);
+        if (copyToast==='masked') modalMask(overlay);
+        if (copyToast==='foreign-window') make(overlay,'div','other','Foreign window').el.dom.className='x-window';
+      }
       state.tsv='Name\tDataType\tValue\r\n'+selected.map(({data})=>[
         data.Name,{4:'integer',5:'string'}[data.DataType],JSON.stringify(data.DisplayValue),
       ].join('\t')).join('\r\n');
@@ -401,7 +409,11 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
           return;
         }
         const data=conflicts[index];
-        const dialog=messageBox();
+        const dialog=messageBox(conflictMaskOnWizard?root:overlay);
+        if (conflictForeignMask) {
+          const mask=modalMask(overlay);
+          mask.className='bg-mask-message';
+        }
         make(dialog,'header','msgbox;p.h;p.t','Конфликт переменных с одинаковыми именами');
         make(dialog,'div','msgbox;cnt;cnt;cmp',
           'Переменная с именем '+data.Name+' уже существует. Всего конфликтов: '+conflicts.length+'. Осталось решить: '+(conflicts.length-index)+'.');
@@ -417,10 +429,14 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
         }
         const check=make(dialog,'button',base+'chb','Применить ко всем конфликтам',{getValue:()=>applyAll});
         check.el.dom.onclick=()=>{applyAll=!applyAll;};
-        button(dialog,'msgbox;tlb;cancel','Прервать',()=>overlay.replaceChildren());
+        const closeConflict=()=>{
+          if (conflictMaskOnWizard) root.querySelector(':scope > .x-mask').remove();
+          overlay.replaceChildren();
+        };
+        button(dialog,'msgbox;tlb;cancel','Прервать',closeConflict);
         button(dialog,'msgbox;tlb;ok','Разрешить конфликт',()=>{
           counters.dialogChoices.push([policy,applyAll]);
-          overlay.replaceChildren();
+          closeConflict();
           const affected=applyAll?conflicts.slice(index):[data];
           for (const conflict of affected) apply(conflict,policy);
           display(index+affected.length);
@@ -566,6 +582,74 @@ for (const [policy,applyAll,choices,expected] of [
     assert.equal((await f.read()).counters.save+(await f.read()).counters.saveAs,0);
   });
 }
+
+test('native skip with apply all waits for the Copy information toast before reading the clipboard',async t=>{
+  const packagePath='/fixtures/Variables.lgp';
+  const f=await browserFixture(t,{packagePath,...studioSearches,closeConfirmation:true,closeMessageMask:'root',
+    copyToast:'temporary',conflictMaskOnWizard:true});
+  const {client}=await startDock(t,f,{packagePath});
+  await f.page.evaluate(()=>{
+    const read=navigator.clipboard.readText.bind(navigator.clipboard);
+    navigator.clipboard.readText=()=>{
+      if (document.querySelector('[data-tid="toast"]')) throw Error('Clipboard read while Copy toast was visible');
+      return read();
+    };
+  });
+  const {structuredContent:result}=await client.callTool({name:toolName,arguments:{...input,conflict_policy:'skip',apply_all:true}});
+  const after=await f.read();
+  assert.equal(result?.status,'SUCCEEDED',JSON.stringify({result,wizard:after.wizard}));
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(result.output.package_saved,false);
+  assert.deepEqual(result.output.copied_names,['Added']);
+  assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[['skip',true]]});
+  assert.equal(after.wizard||after.dialog||after.masked,false);
+});
+
+for (const [copyToast,reason] of [
+  ['persistent',/stage=clipboard detail=copy_toast reason=DEADLINE/],
+  ['error',/stage=clipboard detail=copy_surface_blocked reason=STAGE_FAILED/],
+  ['masked',/stage=clipboard detail=copy_surface_blocked reason=STAGE_FAILED/],
+  ['foreign-window',/stage=clipboard reason=STAGE_FAILED/],
+]) {
+  test('Copy refuses the '+copyToast+' notification surface without reading or clearing the clipboard',async t=>{
+    const f=await browserFixture(t,{copyToast});
+    const before=await f.read();
+    await f.page.evaluate(()=>{
+      window.clipboardCalls=[];
+      for (const method of ['readText','writeText']) {
+        const original=navigator.clipboard[method].bind(navigator.clipboard);
+        navigator.clipboard[method]=(...args)=>{
+          if (method==='readText' || args[0]==='') window.clipboardCalls.push(method);
+          return original(...args);
+        };
+      }
+    });
+    const result=await f.run({conflict_policy:'skip',apply_all:true});
+    assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.cleanup_complete,false);
+    assert.match(result.error.message,reason);
+    assert.match(result.error.message,/cleanup_stage=surface/);
+    assert.deepEqual(await f.page.evaluate(()=>window.clipboardCalls),['writeText']);
+    const after=await f.read();
+    assert.deepEqual(after.values,before.values);
+    assert.deepEqual(after.counters,{copy:1,paste:0,done:0,save:0,saveAs:0,deactivate:0,dialogChoices:[]});
+  });
+}
+
+test('a foreign mask prevents resolving or aborting the target variable conflict',async t=>{
+  const f=await browserFixture(t,{conflictMaskOnWizard:true,conflictForeignMask:true});
+  const before=await f.read();
+  const result=await f.run({conflict_policy:'skip',apply_all:true});
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.effect_possible,true);
+  assert.equal(result.cleanup_complete,false);
+  assert.match(result.error.message,/stage=paste-result reason=STAGE_FAILED.*cleanup_stage=surface/);
+  const after=await f.read();
+  assert.equal(after.dialog,true);
+  assert.deepEqual(after.values,before.values);
+  assert.deepEqual(after.counters,{copy:1,paste:1,done:0,save:0,saveAs:0,deactivate:0,dialogChoices:[]});
+});
 
 test('unique verifies equal-valued conflicts with overlapping name prefixes',async t=>{
   const rows=[['X','same'],['X2','same']];
