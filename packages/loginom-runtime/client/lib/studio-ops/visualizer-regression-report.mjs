@@ -457,7 +457,10 @@ function regressionSession(task) {
       if (!Array.isArray(rows) || rows.length!==store.getCount() || rows.length>max) return null;
       const values=[];
       for (const row of rows) {
-        const cells=matches.map(([col])=>(col.getView?.()??view).getCell?.(row,col,true));
+        const cells=matches.map(([col])=>{
+          const cell=(col.getView?.()??view).getCell?.(row,col,true);
+          return cell?.dom??cell;
+        });
         if (cells.some(cell=>!visible(cell) || !element.contains(cell))) return null;
         values.push(cells.map(cell=>cell.textContent.trim()));
       }

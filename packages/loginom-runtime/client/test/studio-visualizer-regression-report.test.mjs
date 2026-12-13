@@ -11,7 +11,7 @@ const request={operation_id:'read-report',document_id:'doc',workflow_id:'flow',n
 
 function fixture({intercept='0,666667',coefficient='1,500000',r2='0,964286',rawValues,
   active=true,linear=true,existing=true,replaceComponent=false,lostReturn=false,treeMode=false,infoHidden=false,
-  upOnly=false}={}) {
+  upOnly=false,wrapCells=false}={}) {
   const events=[];
   const prefix='MF;TF-1', viewsTid=prefix+';ViewsForm', nodeTid=prefix+';Graph;Source';
   const workflowRef={workflow_id:'flow',prefix,tab_tid:'scenario-tab',
@@ -81,9 +81,9 @@ function fixture({intercept='0,666667',coefficient='1,500000',r2='0,964286',rawV
       [fields[index][1],index===1?(rawValues?.[cell]??cell):cell]))}));
     const cells=rows.map(row=>row.map(value=>Object.assign(element(null,gridEl),{textContent:value})));
     return {...dom(gridEl),getVisibleColumns:()=>columns,
-      getView:()=>({getCell:(record,column,returnDom)=>{
+      getView:()=>({getCell:(record,column)=>{
         const cell=cells[records.indexOf(record)][columns.indexOf(column)];
-        return returnDom===true?cell:{dom:cell};
+        return wrapCells?{dom:cell}:cell;
       }}),
       getStore:()=>({
       isLoading:()=>false,getRange:()=>records,getCount:()=>records.length,
@@ -219,9 +219,10 @@ test('VIEW-09 reads the linear report, preserves other cards and returns to the 
   assert.deepEqual(studio.events,['ViewsForm','Regression report','Scenario']);
 });
 
-test('VIEW-09 preserves the visible precision, decimal separator and sign of the second model',async()=>{
+test('VIEW-09 preserves visible precision, decimal separator and sign with Ext JS cell wrappers',async()=>{
   const studio=fixture({intercept:'44,266667',coefficient:'−4,028571',r2:'0,956814',
-    treeMode:true,rawValues:{'44,266667':44.266666666666666,'−4,028571':-4.028571428571428,'0,956814':0.9568139800763014}});
+    treeMode:true,wrapCells:true,
+    rawValues:{'44,266667':44.266666666666666,'−4,028571':-4.028571428571428,'0,956814':0.9568139800763014}});
   const result=await studio.run();
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.equal(result.output.intercept,'44,266667');
