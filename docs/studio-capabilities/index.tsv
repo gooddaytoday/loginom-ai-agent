@@ -72,9 +72,9 @@ SCN-10	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
 SCN-11	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
 SCN-26	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
 SCN-12	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
-SCN-13	scenario-canvas	Поддержано	1	0	-	-	-	-	-	-
+SCN-13	scenario-canvas	Принято	1	0	2034	d929ba904fb4d72d6c5f9d3577302274b4227778	-	-	LAB-5225	-
 SCN-14	scenario-canvas	Принято	1	0	2022	473e9d91806648eb8fdcac15cf4e9a2c0bbd1297	-	-	LAB-5097	-
-SCN-15	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
+SCN-15	scenario-canvas	Принято	1	0	2034	d929ba904fb4d72d6c5f9d3577302274b4227778	-	-	LAB-5225	-
 SCN-16	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
 SCN-17	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
 SCN-18	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
@@ -92,15 +92,15 @@ SCN-31	scenario-canvas	Принято	1	0	2037	d07e9b535d076297bbcd688e582161c89
 SCN-32	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
 SCN-33	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
 SCN-34	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
-SCN-35	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
+SCN-35	scenario-canvas	Принято	1	0	2034	d929ba904fb4d72d6c5f9d3577302274b4227778	-	-	LAB-5225	-
 SCN-36	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
 SCN-37	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
 SCN-38	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
 SCN-39	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
 SCN-40	scenario-canvas	Принято	1	0	2040	36115dd127df0bafd988ca6d066b5547879829af	-	-	LAB-5119	-
 SCN-41	scenario-canvas	Принято	1	0	2040	36115dd127df0bafd988ca6d066b5547879829af	-	-	LAB-5119	-
-SCN-42	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
-SCN-43	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
+SCN-42	scenario-canvas	Принято	1	0	2034	d929ba904fb4d72d6c5f9d3577302274b4227778	-	-	LAB-5225	-
+SCN-43	scenario-canvas	Принято	1	0	2034	d929ba904fb4d72d6c5f9d3577302274b4227778	-	-	LAB-5225	-
 SCN-44	scenario-canvas	В очереди	2	0	-	-	-	-	-	-
 SCN-45	scenario-canvas	В очереди	2	0	-	-	-	-	-	-
 SCN-46	scenario-canvas	В очереди	2	0	-	-	-	-	-	-
@@ -116,13 +116,13 @@ VAR-04	variables	Принято	1	0	2024	9a5926764a88e0dd47b106feb07f42b658f8e48
 VAR-05	variables	Принято	1	0	1994	9629128ddeb541e466d80ec5c09c6178572ece77	-	-	LAB-4465	-
 VAR-06	variables	Принято	1	0	2026	09d0c189e6937412d1d7f974c81614d5eb389c9d	-	-	LAB-4955	-
 VAR-07	variables	Принято	1	0	2026	09d0c189e6937412d1d7f974c81614d5eb389c9d	-	-	LAB-4955	-
-VAR-08	variables	Подтверждённый пробел	1	0	-	-	-	-	-	-
-VAR-09	variables	Поддержано	1	0	-	-	-	-	-	-
+VAR-08	variables	Принято	1	0	2043	2d29e95d2c00b04f6d34d97d86f32da2a1242903	-	-	LAB-5226	-
+VAR-09	variables	Принято	1	0	2043	2d29e95d2c00b04f6d34d97d86f32da2a1242903	-	-	LAB-5226	-
 VAR-10	variables	Поддержано	1	0	-	-	-	-	-	-
 VAR-11	variables	Подтверждённый пробел	2	0	-	-	-	-	-	-
 VAR-12	variables	Подтверждённый пробел	2	0	-	-	-	-	-	-
 VAR-13	variables	Принято	1	0	2033	e0acf2a59b0bb9fcdbddc29a152677e542c64705	-	-	LAB-4934	-
-VAR-14	variables	Подтверждённый пробел	1	0	-	-	-	-	-	-
+VAR-14	variables	Принято	1	0	2043	2d29e95d2c00b04f6d34d97d86f32da2a1242903	-	-	LAB-5226	-
 VAR-15	variables	Не проверено	2	0	-	-	-	-	-	-
 VAR-16	variables	Не проверено	2	0	-	-	-	-	-	-
 VAR-17	variables	Принято	1	0	2033	e0acf2a59b0bb9fcdbddc29a152677e542c64705	-	-	LAB-4934	-

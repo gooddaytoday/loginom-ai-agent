@@ -61,6 +61,25 @@ test('operation evidence is durable, ordered and redacted independently of trans
   if (process.platform !== 'win32') assert.equal((await stat(path)).mode & 0o777, 0o600);
 });
 
+test('journal masks a sensitive URL path parameter outside REST diagnostics', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'dock-execution-journal-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const record = createExecutionJournal({ directory, metadata: {} });
+  const origin = 'https://example.invalid';
+  const safeUrl = origin + '/item;format=demo';
+  const saved = await record({
+    phase: 'completed',
+    detail: 'Request failed at ' + safeUrl + ';password=' + 'fictional-value' + '/result',
+    safeUrl,
+  });
+  const persisted = JSON.parse(await readFile(join(directory, 'execution-events.jsonl'), 'utf8'));
+
+  for (const entry of [saved, persisted]) {
+    assert.ok(entry.detail === 'Request failed at ' + origin + '/', 'mask the path in the journal and ACK');
+    assert.ok(entry.safeUrl === safeUrl, 'retain a URL with a non-sensitive path parameter');
+  }
+});
+
 test('journal fails before mutation when evidence cannot be persisted safely', async t => {
   if (process.platform === 'win32') return t.skip('POSIX symlink protection');
   const directory = await mkdtemp(join(tmpdir(), 'dock-execution-symlink-'));

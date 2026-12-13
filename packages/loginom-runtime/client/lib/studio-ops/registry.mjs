@@ -9,6 +9,7 @@ import {scenarioClipboardOp} from './scenario-clipboard.mjs';
 import {scenarioLinkRetargetOp} from './scenario-link-retarget.mjs';
 import {connectionCardOp} from './connection-card.mjs';
 import {scenarioPortsOrderOp} from './scenario-ports-order.mjs';
+import {scenarioVariableReadOp} from './scenario-variable-read.mjs';
 import {variablesMappingOp} from './variables-mapping.mjs';
 import {variablesCopyOp} from './variables-copy.mjs';
 import {packageOpenUrlOp} from './package-open-url.mjs';
@@ -18,12 +19,14 @@ import {visualizerCardOp} from './visualizer-card.mjs';
 import {submodelAccessOp} from './submodel-access.mjs';
 import {scenarioInsertAutolinkOp} from './scenario-insert-autolink.mjs';
 import {scenarioPreviewOp} from './scenario-preview.mjs';
+import {scenarioExecutionOp} from './scenario-execution.mjs';
 
 export const STUDIO_OPS = Object.freeze([
   storageCopyOp, moduleScenarioOp, scenarioLinkOp, packageVariableOp, scenarioLinkRemoveOp, scenarioCloneNodeOp, connectionCardOp, scenarioRenameOp, scenarioClipboardOp, scenarioLinkRetargetOp,
   packageVariableUpdateOp,
   packageVariableDeleteOp,
   scenarioPortsOrderOp,
+  scenarioVariableReadOp,
   variablesMappingOp,
   variablesCopyOp,
   packageOpenUrlOp,
@@ -33,6 +36,7 @@ export const STUDIO_OPS = Object.freeze([
   submodelAccessOp,
   scenarioInsertAutolinkOp,
   scenarioPreviewOp,
+  scenarioExecutionOp,
 ]);
 const byTool = new Map(STUDIO_OPS.map(op => [op.tool.name, op]));
 export const findStudioOp = name => byTool.get(name) ?? null;
