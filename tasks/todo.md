@@ -90,10 +90,22 @@
 
 ## Этап 2. Известные сбои
 
-- [ ] **2.1 Разбор чатов Беты за 14 дней до границы** (без проекта `beta-stabilize`) → `tasks/known-failures.md`
+- [x] **2.1 Разбор чатов Беты за 14 дней до границы** (без проекта `beta-stabilize`) → `tasks/known-failures.md`
   (сигнатура «код + этап + тип узла», частота, число чатов, первопричина, статус, подходит ли под восстановление через
   браузер; без деловых данных, id и заголовков чатов владельца). Проверка: каждый чат с признаком сбоя (запросы — kit
   runbook) учтён.
+  Проверено 12.12. На копии до границы команда `python3 check-audit.py` сверила выборку с независимым SQL
+  и пересчитала таблицу из [журнала сбоев](known-failures.md).
+
+  ```text
+  chats 73 messages 1535 tools 1335
+  error 86 chats 41
+  check_required 51 chats 17
+  table 47 separate 17 help only 2 no signals 7 missing 0
+  rows 46 events 106
+  ```
+
+  Пункт 2.1 закрывает учёт. Проверка воспроизводимости и первопричин продолжается в 2.9.
 - [ ] **2.2 Issue-сбои** #1970 #1969 #1963 #1563 #1562 #1408 #1380 #1359 #1330 #1329 #1292 #1252 #1192 —
   проверены на текущей Бете, внесены в `known-failures.md` (воспроизводится / ушло / не сбой). Issue не закрывать,
   в коммитах `Refs #N`.
@@ -107,7 +119,56 @@
 - [ ] **2.8 `Workflow activation blocked`** при создании узла на стенде — при повторе собрать журнал стенда и рантайма,
   найти причину; до доказательства причины на стенде — сбой, не инфраструктура.
 - [ ] **2.9 Сбои из 2.1–2.2 по частоте** — по одной строке-задаче на сигнатуру ниже, каждую через цикл из plan.md.
-  - [ ] …
+  Список из 2.1 в порядке числа событий. Два числа после сигнатуры означают количество событий и число чатов.
+  Объединить с совпадениями из 2.2 после проверки. Для каждой строки нужен вывод о причине или подтверждение,
+  что это штатный отказ.
+
+  - [ ] `HTTP_426` + `turn` + `idle` — 7 / 3
+  - [ ] `LOGINOM_CALL_UNCERTAIN` + `package_check` — 6 / 3
+  - [ ] `PACKAGE_CHECK_INVALID_EDIT` + `package_check` — 6 / 6
+  - [ ] `LOGINOM_FILE_FORMAT_AMBIGUOUS` + `file_profile` — 6 / 6
+  - [ ] `NODE_APPLY_STOPPED` + `dock_node_wait` + `node_incomplete` + `imports.text` — 6 / 6
+  - [ ] `LOGINOM_CALL_UNCERTAIN` + `dock_node_apply` + `transform.group_data` — 5 / 4
+  - [ ] `LOGINOM_CALL_UNCERTAIN` + `dock_node_apply` + `imports.text` — 5 / 2
+  - [ ] `LOGINOM_CALL_UNCERTAIN` + `dock_action_run` + `package.save_checkpoint` — 4 / 3
+  - [ ] `LOGINOM_HOST_REQUEST_FAILED` + `dock_operation_inspect` — 4 / 3
+  - [ ] `REQUEST_REJECTED` + `dock_action_describe` + `request_rejected` — 3 / 3
+  - [ ] `REQUEST_REJECTED` + `dock_prepare` — 3 / 3
+  - [ ] `REQUEST_REJECTED` + `dock_node_apply` + `request_rejected` + `transform.union_data` — 3 / 3
+  - [ ] `NODE_EXECUTION_FAILED` + `dock_node_wait` + `node_released` + `transform.group_data` — 3 / 3
+  - [ ] `webfetch` + ошибка инструмента — 3 / 3
+  - [ ] `LOGINOM_FILE_CHANGED` + `file_profile` — 3 / 1
+  - [ ] `provider.no-route` + `turn` + `idle` — 2 / 2
+  - [ ] `PACKAGE_CHECK_INVALID_EVIDENCE` + `package_check` — 2 / 2
+  - [ ] `PACKAGE_CHECK_PLAN_COPY_CHANGED` + `package_apply_plan` + `prepare` — 2 / 2
+  - [ ] `LOGINOM_CALL_UNCERTAIN` + `dock_prepare` — 2 / 2
+  - [ ] `NODE_CONFIGURATION_READBACK_FAILED` + `dock_node_wait` + `node_incomplete` + `transform.group_data` — 2 / 2
+  - [ ] `NODE_APPLY_STOPPED` + `dock_node_wait` + `input_mapping` + `transform.calculator` — 2 / 1
+  - [ ] `websearch` + ошибка инструмента — 2 / 2
+  - [ ] `NODE_RELEASE_REFUSED` + `dock_operation_recover` + `release_refused` + `transform.calculator` — 2 / 2
+  - [ ] `USER_RESPONSE_BUDGET` + `dock_storage_list` — 1 / 1
+  - [ ] `LOGINOM_PERMISSION_DENIED` + `package_docs_run` — 1 / 1
+  - [ ] `NODE_APPLY_STOPPED` + `dock_node_wait` + `input_mapping` + `transform.sorting` — 1 / 1
+  - [ ] `PACKAGE_CHECK_TRIAL_UNCONFIRMED` + `package_check` — 1 / 1
+  - [ ] `LOGINOM_EXPORT_PLAN_UNAVAILABLE` + `package_check` — 1 / 1
+  - [ ] `LOGINOM_CALL_UNCERTAIN` + `package_apply_plan` + `prepare` — 1 / 1
+  - [ ] `LOGINOM_CONFIG_REQUIRED` + `package_inspect` — 1 / 1
+  - [ ] `NODE_APPLY_STOPPED` + `dock_node_wait` + `node_incomplete` + `transform.group_data` — 1 / 1
+  - [ ] `LOGINOM_RUNTIME_CLEANUP_FAILED` + `package_inspect` — 1 / 1
+  - [ ] `NODE_APPLY_STOPPED` + `dock_node_wait` + `open` + `transform.group_data` — 1 / 1
+  - [ ] `NODE_EXECUTION_FAILED` + `dock_node_wait` + `node_released` + `transform.filter_data` — 1 / 1
+  - [ ] `UNKNOWN_PREPARED_WORKFLOW` + `dock_prepare` — 1 / 1
+  - [ ] `NODE_APPLY_STOPPED / UI_EPOCH_CHANGED` + `dock_node_wait` + `execute` + `variables.calculator` — 1 / 1
+  - [ ] `REQUEST_REJECTED` + `dock_workspace_observe` + `request_rejected` — 1 / 1
+  - [ ] `REQUEST_REJECTED` + `dock_node_apply` + `request_rejected` + `transform.join_data` — 1 / 1
+  - [ ] `NODE_APPLY_STOPPED` + `dock_node_wait` + `target` + `transform.join_data` — 1 / 1
+  - [ ] `NODE_RELEASE_REFUSED` + `dock_operation_recover` + `release_refused` + `transform.join_data` — 1 / 1
+  - [ ] `read` + ошибка инструмента — 1 / 1
+  - [ ] `NODE_APPLY_STOPPED` + `dock_node_wait` + `execute` + `transform.calculator` — 1 / 1
+  - [ ] `NODE_APPLY_STOPPED / WIZARD_CALCULATOR_PREVIEW_NOT_CONFIRMED` + `dock_node_wait` + `configure` + `transform.calculator` — 1 / 1
+  - [ ] `NODE_APPLY_STOPPED / UI_EPOCH_CHANGED` + `dock_node_wait` + `node_incomplete` + `imports.text` — 1 / 1
+  - [ ] `NODE_APPLY_STOPPED` + `dock_node_wait` + `node_incomplete` + `transform.enrich_data` — 1 / 1
+  - [ ] `NODE_APPLY_STOPPED / CROSSTABLE_VARIABLE_STEP_UNCONFIRMED` + `dock_node_wait` + `input_mapping` + `transform.calculator` — 1 / 1
 
 Живой повтор везде — успешны 2 прогона из не более чем 3.
 
@@ -122,7 +183,7 @@
   У каждого сценария — проверяемые ожидания (plan.md, этап 3). Проверка: таблица охвата без пустых клеток, кроме
   помеченных с пробой.
 - [ ] **3.2 «Проверить пакет → Внести улучшения»** на копиях пакетов владельца (список — kit runbook; псевдонимы
-  `P1…Pn`; первым — пакет, на котором упало «Внести улучшения», если его нашёл разбор 2.1) — отдельный прогон до серий,
+  `P1…Pn`; первым — P1, подтверждённый в двух чатах при разборе 2.1) — отдельный прогон до серий,
   сбои — в цикл.
 - [ ] **3.3 Поисковые серии** (размер свободный, состав — plan.md; сборки без режима). После каждой: `tasks/series-NN.md`, уборка своих
   загрузок на стенде, проверка всего неопубликованного диапазона по маркерам из kit runbook и на секреты,
