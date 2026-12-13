@@ -274,7 +274,10 @@ function bindScenarioVariables(task){
   if(!component.el.dom.contains(el)||el.closest('.x-item-disabled,.x-menu-item-disabled,[aria-disabled="true"],:disabled'))fail(reason);
   return point(el,reason);
  };
- const portBindings=new Map(),priorStores=new Map(),priorRecords=new Set();
+ const snapshotRows=items=>items.map(record=>({record,data:record?.data,generation:record?.generation}));
+ const sameRows=(records,items)=>records.length===items.length&&records.every(({record,data,generation},index)=>
+  record===items[index]&&record?.data===data&&record?.generation===generation);
+ const portBindings=new Map(),priorStores=new Map(),priorRecords=new Set(),priorForms=new Map();
  let priorShowCall;
  const previewOwner=i=>{
   const port=bindPort(i),manager=model.FPreviewManager,pf=manager?.FPreviewForm,[window,...others]=previews();
@@ -286,6 +289,55 @@ function bindScenarioVariables(task){
    ||showCall&&(showCall.Node!==node||showCall.Port!==port))return {pendingReason:'preview_port_switching'};
   if(!idle(window))return {pendingReason:'preview_busy'};
   return {port,pf,window,showCall};
+ };
+ const verifyCachedOutput=async(portData,source,count,stable,pf)=>{
+  const iface=globalThis.bg?.IBGVariables,session=nativeSession.$S;
+  if(!iface||!session||portData.$S!==session||source.$S!==session
+   ||typeof portData.get_Output!=='function'||typeof source.get_Active!=='function'
+   ||typeof source.get_Count!=='function')return false;
+  const owned=new Set(),borrowed=new Set([portData,nodeData,nativeSession,session,source,
+   ...cachedForms(pf).map(form=>form?.FVariables),...Array.from(priorForms.values(),entry=>entry.source)]);
+  const acquire=proxy=>{if(proxy&&!borrowed.has(proxy))owned.add(proxy);return proxy;};
+  let timedOut=false,timer;
+  const guard=()=>{
+   if(timedOut||Date.now()>=task.readDeadline)fail('deadline');
+   stable();
+  };
+  const probe=async()=>{
+   let verified=false,pending=false;
+   try{
+    guard();
+    const output=acquire(await portData.get_Output());
+    guard();
+    if(output?.$S!==session)fail('output_session');
+    const variables=acquire(await output.QueryInterface?.(iface));
+    guard();
+    if(variables===source&&await variables.get_Active()===true){
+     guard();
+     verified=await variables.get_Count()===count;
+    }
+   }catch{verified=false;}
+   finally{
+    // A timed-out native call can still hold these references.
+    for(const proxy of [...owned].reverse()){
+     if(timedOut)break;
+     if(cachedForms(model.FPreviewManager?.FPreviewForm).some(form=>form?.FVariables===proxy))continue;
+     try{await proxy.dispose();}catch{pending=true;}
+    }
+   }
+   if(pending)return {failed:true,pending:true};
+   if(!verified||timedOut)return false;
+   guard();
+   return true;
+  };
+  const timeout=new Promise(resolve=>{
+   timer=setTimeout(()=>{
+    timedOut=true;
+    resolve({failed:true,pending:true});
+   },Math.max(0,task.readDeadline-Date.now()));
+  });
+  try{return await Promise.race([probe(),timeout]);}
+  finally{clearTimeout(timer);}
  };
  const inspect=async({mode,port:i,names,codecs,surface})=>{
   check();
@@ -353,17 +405,21 @@ function bindScenarioVariables(task){
    const target=command('mniShowDataPreview',model.FPortContextMenu,model.FCurrentPortMenu===port,'menu_preview_missing');
    if(target){
     const manager=model.FPreviewManager;
-    const stores=cachedForms(manager?.FPreviewForm).map(form=>form?.FVariablesStore).filter(Boolean);
-    if(stores.some(storeBusy))return {pendingReason:'previous_store_loading'};
+    const forms=cachedForms(manager?.FPreviewForm).filter(form=>form?.FVariablesStore);
+    if(forms.some(form=>storeBusy(form.FVariablesStore)))return {pendingReason:'previous_store_loading'};
     priorShowCall=manager?.FShowDataLastCall;
     priorStores.clear();
     priorRecords.clear();
-    for(const store of stores){
+    priorForms.clear();
+    for(const form of forms){
+     const store=form.FVariablesStore;
      priorStores.set(store,store.loadCount??0);
      const items=store.getData()?.items;
      if(items===undefined&&priorStores.get(store)===0)continue;
      if(!Array.isArray(items))fail('store_snapshot');
      for(const record of items)priorRecords.add(record);
+     if(form.FVariables&&form.IsNodeDeactivated!==true&&store.complete===true)
+      priorForms.set(form,{store,source:form.FVariables,records:items.slice()});
     }
    }
    return target;
@@ -376,6 +432,7 @@ function bindScenarioVariables(task){
   if(!gridEl||otherGrids.length||!formEl.contains(gridEl))return {pendingReason:'grid_visibility'};
   const form=Ext.getCmp(formEl.id)?.Controller,grid=Ext.getCmp(gridEl.id);
   if(form?.constructor?.name!=='VariablesForm'||form.FView?.el?.dom!==formEl)return {pendingReason:'form_controller'};
+  if(form.IsNodeDeactivated===true)return {pendingReason:'form_deactivated'};
   const formNode=form.FModelNode;
   if(formNode!==nodeData&&(!formNode||globalThis.bg?.ObjectEqualsCached?.(formNode,nodeData)!==true))
    return {pendingReason:'form_node_mismatch'};
@@ -386,10 +443,35 @@ function bindScenarioVariables(task){
   if(storeBusy(store)||store.complete!==true||!Number.isSafeInteger(loadCount)||loadCount<1)return {pendingReason:'store_loading'};
   const items=store.getData().items,count=store.getCount(),previousLoad=priorStores.get(store)??0;
   if(!Array.isArray(items)||!Number.isInteger(count)||count<0||count>128||count!==items.length||store.getTotalCount()!==count)fail('store_count');
-  // The shared form can change ports before it replaces its records.
-  if(items.some(record=>priorRecords.has(record))||loadCount<previousLoad
-   ||loadCount===previousLoad&&(count===0||!showCall||showCall===priorShowCall))
-   return {pendingReason:'store_refresh_pending'};
+  if(loadCount<previousLoad)return {pendingReason:'store_refresh_pending'};
+  const reuse=items.some(record=>priorRecords.has(record))
+   ||loadCount===previousLoad&&(count===0||!showCall||showCall===priorShowCall);
+  const source=reuse?form.FVariables:null,sourceSession=source?.$S,records=snapshotRows(items);
+  const stable=()=>{
+   check();
+   const current=previewOwner(i),currentForms=visibleIn(formTid,window),currentGrids=visibleIn(gridTid,window);
+   if(current.window!==window||current.pf!==pf||current.showCall!==showCall
+    ||cachedForms(pf).filter(v=>v===form).length!==1||currentForms.length!==1||currentForms[0]!==formEl
+    ||currentGrids.length!==1||currentGrids[0]!==gridEl||!formEl.contains(gridEl)
+    ||Ext.getCmp(formEl.id)?.Controller!==form||form.FView?.el?.dom!==formEl||form.FModelNode!==formNode||form.IsNodeDeactivated===true
+    ||Ext.getCmp(gridEl.id)!==grid||grid.el?.dom!==gridEl||form.FVariablesStore!==store||grid.getStore()!==store
+    ||source&&(form.FVariables!==source||store.getProxy?.()?.getCollection?.()!==source||store.hasPendingLoad?.()!==false
+     ||nativeSession.$S!==sourceSession||port.data.$S!==sourceSession||source.$S!==sourceSession)
+    ||store.getData().items!==items||storeBusy(store)||store.complete!==true||store.loadCount!==loadCount
+    ||store.getCount()!==count||store.getTotalCount()!==count||!sameRows(records,items))fail('store_changed');
+  };
+  // Studio can reopen a ready cached form without refreshing its store.
+  if(reuse){
+   const prior=priorForms.get(form);
+   if(!showCall||!source||prior?.store!==store||prior.source!==source||loadCount!==previousLoad
+    ||prior.records.length!==count||prior.records.some((record,index)=>record!==items[index])
+    ||store.getProxy?.()?.getCollection?.()!==source)
+    return {pendingReason:'store_refresh_pending'};
+   const verified=await verifyCachedOutput(port.data,source,count,stable,pf);
+   if(!verified)return {pendingReason:'store_refresh_pending'};
+   if(verified.pending)return verified;
+   stable();
+  }
   const types={1:'boolean',2:'datetime',3:'real',4:'integer',5:'string',6:'variant'},wanted=new Set(names),seen=new Set(),selected=[];
   for(const [index,record] of items.entries()){
    const d=record?.data;
@@ -404,18 +486,11 @@ function bindScenarioVariables(task){
   let variantCells=[];
   if(selected.some(row=>row.type==='variant')){
    const readNative=eval('('+variant.variables+')');
-   const records=items.map(record=>({record,data:record.data,generation:record.generation}));
-   const stable=()=>{
-    check();
-    const current=previewOwner(i);
-    if(current.window!==window||current.pf!==pf||current.showCall!==showCall
-     ||cachedForms(pf).filter(v=>v===form).length!==1||!visible(formEl)||!visible(gridEl)||!formEl.contains(gridEl)
-     ||form.FVariablesStore!==store||grid.getStore()!==store||store.getData().items!==items
-     ||storeBusy(store)||store.complete!==true||store.loadCount!==loadCount||store.getCount()!==count||store.getTotalCount()!==count
-     ||records.some(({record,data,generation},index)=>items[index]!==record||record.data!==data||record.generation!==generation)
-     ||selected.some(row=>items[row.index]?.data.Name!==row.name||items[row.index].data.ID!==row.id))fail('store_changed');
+   const stableSelection=()=>{
+    stable();
+    if(selected.some(row=>items[row.index]?.data.Name!==row.name||items[row.index].data.ID!==row.id))fail('store_changed');
    };
-   const native=await readNative(port,{count,complete:true,variables:selected},{deadline:task.readDeadline,stable},variant);
+   const native=await readNative(port,{count,complete:true,variables:selected},{deadline:task.readDeadline,stable:stableSelection},variant);
    if(native.error)return {failed:true,pending:native.pending};
    variantCells=native.cells;
   }

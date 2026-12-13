@@ -92,7 +92,7 @@ test('port 3 returns the variable while diagnostics and the execution journal om
 });
 
 test('addressed scenario reads preserve scope and exclude sensitive values from browser replies and journals',
- {skip:!browserPath&&'Set LOGINOM_DOCK_TEST_BROWSER to pinned Chromium',timeout:30000},async t=>{
+ {skip:!browserPath&&'Set LOGINOM_DOCK_TEST_BROWSER to pinned Chromium',timeout:45000},async t=>{
  const op=findStudioOp('dock_scenario_variable_read');
  assert.ok(op,'addressed read must be registered through actionRuntime');
  const browser=await chromium.launch({executablePath:browserPath,headless:true,chromiumSandbox:true,args:['--no-proxy-server']});
@@ -260,7 +260,81 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
   assert.equal(audit.saves,0);
  });
 
- const shortRuntime=makeRuntime(()=>Date.now()-op.action.timeout_ms+3000);
+ const shortDeadline=()=>Date.now()-op.action.timeout_ms+3000;
+ const shortRuntime=makeRuntime(shortDeadline);
+ await t.test('port 0 reads cached local rows from the same current output',async()=>{
+  await page.evaluate(fixture,{ref,boundCache:true});
+  assert.deepEqual(await values(4,['AreaTag']),[['AreaTag',4,'local-area']]);
+  const outcome=await run(0,['AreaTag'],shortRuntime);
+  assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
+  assert.deepEqual(outcome.output.variables.map(v=>[v.source_port,v.cell.value]),[[4,'local-area']]);
+  assert.deepEqual(await readAudit(),{
+   activations:0,saves:0,previews:[4,4],openPreviews:0,valueReads:['AreaTag','AreaTag'],readOnly:true,dirty:true,
+  });
+  assert.equal(await page.evaluate(()=>globalThis.nativeHandles),0);
+ });
+
+ await t.test('returning from port 3 reads cached port 4 local rows',async()=>{
+  await page.evaluate(fixture,{ref,boundCache:true});
+  assert.deepEqual(await values(4,['AreaTag']),[['AreaTag',4,'local-area']]);
+  assert.deepEqual(await values(3,['AreaTag']),[['AreaTag',3,'package-area']]);
+  assert.deepEqual(await values(4,['AreaTag']),[['AreaTag',4,'local-area']]);
+  assert.deepEqual((await readAudit()).previews,[4,3,4]);
+ });
+
+ await t.test('a confirmed empty cached port 4 falls back to port 3',async()=>{
+  await page.evaluate(fixture,{ref,boundCache:true,second:true,alreadyActive:true,dirtyAfterActivation:true});
+  assert.equal((await run(4,['AreaTag'])).error.code,'SCENARIO_VARIABLE_UNAVAILABLE');
+  assert.deepEqual(await values(0,['AreaTag']),[['AreaTag',3,'package-area']]);
+  assert.deepEqual(await readAudit(),{
+   activations:0,saves:0,previews:[4,4,3],openPreviews:0,valueReads:['AreaTag'],readOnly:true,dirty:false,
+  });
+ });
+
+ for(const fault of ['proxy','wrong-output','inactive','count','loading','pending-state-unknown','owner-changed','native-session-changed'])await t.test(
+  `refuses cached local rows when the current preview has ${fault}`,async()=>{
+   await page.evaluate(fixture,{ref,boundCache:true,fault});
+   const wrongOutput=fault==='wrong-output';
+   if(wrongOutput)assert.deepEqual(await values(3,['AreaTag']),[['AreaTag',3,'package-area']]);
+   assert.deepEqual(await values(4,['AreaTag']),[['AreaTag',4,'local-area']]);
+   const outcome=await run(0,['AreaTag'],shortRuntime);
+   assert.equal(outcome.status,'NOT_APPLIED',JSON.stringify(outcome));
+   assert.equal(outcome.error.code,'SCENARIO_VARIABLE_READ_REFUSED');
+   assert.equal(outcome.cleanup_complete,true);
+   assert.deepEqual(outcome.output,{});
+   assert.deepEqual(await readAudit(),{
+    activations:0,saves:0,previews:wrongOutput?[3,4,4]:[4,4],openPreviews:0,
+    valueReads:wrongOutput?['AreaTag','AreaTag']:['AreaTag'],readOnly:true,dirty:true,
+   });
+   assert.equal(await page.evaluate(()=>globalThis.nativeHandles),0);
+  });
+
+ await t.test('the same native source cannot validate old rows after reactivation',async()=>{
+  await page.evaluate(fixture,{ref,boundCache:true});
+  assert.deepEqual(await values(4,['AreaTag']),[['AreaTag',4,'local-area']]);
+  for(const reopen of ['deactivated','stale']){
+   await page.evaluate(mode=>globalThis.reactivateLocal(mode),reopen);
+   const outcome=await run(4,['AreaTag'],shortRuntime);
+   assert.equal(outcome.status,'NOT_APPLIED',JSON.stringify(outcome));
+   assert.equal(outcome.cleanup_complete,true);
+   assert.deepEqual(outcome.output,{});
+   assert.deepEqual((await readAudit()).valueReads,['AreaTag']);
+  }
+  await page.evaluate(()=>globalThis.reactivateLocal('fresh'));
+  assert.deepEqual(await values(4,['AreaTag']),[['AreaTag',4,'updated-local-area']]);
+ });
+
+ await t.test('an unsettled native proof does not read rows or close its preview',async()=>{
+  await page.evaluate(fixture,{ref,boundCache:true,fault:'unsettled'});
+  assert.deepEqual(await values(4,['AreaTag']),[['AreaTag',4,'local-area']]);
+  const outcome=await run(4,['AreaTag'],makeRuntime(shortDeadline));
+  assert.equal(outcome.status,'AMBIGUOUS',JSON.stringify(outcome));
+  assert.equal(outcome.cleanup_complete,false);
+  assert.deepEqual(outcome.output,{});
+  assert.deepEqual((await readAudit()).valueReads,['AreaTag']);
+  assert.equal((await readAudit()).openPreviews,1);
+ });
+
  await t.test('port 0 refuses reused local rows without proof of a current load',async()=>{
   await page.evaluate(fixture,{ref,reuseSamePortRows:true});
   assert.deepEqual(await values(4,['AreaTag']),[['AreaTag',4,'local-area']]);
@@ -370,7 +444,7 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
 function fixture({ref,second=false,packageValue='pkg',stalePreview=false,shadowed=false,overlay=false,wrongCell=false,readOnly=true,
  brokenValue=false,unselectable=false,hiddenForm=false,stagedPreview=false,wrongPreviewPort=false,proxyModel=false,
  replaceRowsWithoutLoad=false,previousPreviewPending=false,dirtyAfterActivation=false,dirtyFailure,reuseSamePortRows=false,
- alreadyActive=!second}){
+ alreadyActive=!second,boundCache=false,fault}){
  document.body.replaceChildren();
  const make=(tid,parent=document.body,tag='div')=>{
   const el=document.createElement(tag);el.dataset.tid=tid;el.id=tid;parent.append(el);return el;
@@ -403,6 +477,7 @@ function fixture({ref,second=false,packageValue='pkg',stalePreview=false,shadowe
   records[3].push(['USERNAME','package-user']);
   if(!second)records[4].push(['USERNAME','local-user']);
  }
+ if(boundCache)records[3].push(['AreaTag','package-area']);
  const cells=new Map([[node.FCell,body]]),ports=records.map((_,i)=>{
   const el=rect(100+36*i,150,24,20);
   if(i===4)el.setAttribute('data-tid','hover-port');
@@ -450,6 +525,36 @@ function fixture({ref,second=false,packageValue='pkg',stalePreview=false,shadowe
  let previousLoading=previousPreviewPending;
  const makeStore=items=>({items,complete:true,loadCount:1,getData(){return {items:this.items};},
   getCount(){return this.items.length;},getTotalCount(){return this.items.length;},isLoading:()=>false,hasPendingLoad:()=>previousLoading});
+ const forms=new Map(),showCall={};
+ if(boundCache){
+  globalThis.nativeHandles=0;
+  bg.IBGVariables={};
+  for(const index of [3,4]){
+   const source={$S:session.$S,get_Active:async()=>fault!=='inactive',get_Count:async()=>records[index].length+(fault==='count'?1:0),
+    dispose(){throw Error('Studio owns this source');}};
+   const cache={source,pendingLoad:false};
+   forms.set(ports[index].FGuid,cache);
+   ports[index].data.$S=session.$S;
+   ports[index].data.get_Output=async()=>{
+    if(fault==='owner-changed')showCall.Port=ports[3];
+    if(fault==='native-session-changed')ports[index].data.$S={};
+    if(fault==='unsettled')return new Promise(()=>{});
+    globalThis.nativeHandles++;
+    return {
+     $S:session.$S,
+     QueryInterface:async iface=>iface===bg.IBGVariables?
+      (fault==='wrong-output'?forms.get(ports[3].FGuid).source:source):undefined,
+     async dispose(){globalThis.nativeHandles--;},
+    };
+   };
+  }
+  globalThis.reactivateLocal=mode=>{
+   const cache=forms.get(ports[4].FGuid);
+   cache.form.IsNodeDeactivated=true;
+   cache.replace=mode==='deactivated'?null:mode;
+   records[4][1][1]='updated-local-area';
+  };
+ }
  let store=stalePreview||replaceRowsWithoutLoad?makeStore(rows(stalePreview?1:3)):null;
  if(store)model.FPreviewManager.FPreviewForm={FFormCache:new Map([['variables',Object.assign(new VariablesForm(),{FVariablesStore:store})]])};
  const setMenu=(key,action,owner)=>{
@@ -489,6 +594,31 @@ function fixture({ref,second=false,packageValue='pkg',stalePreview=false,shadowe
    preview.style='position:absolute;left:340px;top:80px;width:150px;height:100px';
    const close=make(root+';p.h;close',preview,'button');close.textContent='Close';
    close.onclick=()=>{audit.openPreviews--;preview.remove();};
+   if(boundCache){
+    const cache=forms.get(port.FGuid);
+    const previous=cache.form;
+    if(!previous||cache.replace){
+     const formEl=make(root+';PreviewForm;VariablesForm',preview),grid=make(formEl.dataset.tid+';grdValuePreview',formEl);
+     const store=makeStore(cache.replace==='stale'?previous.FVariablesStore.items:rows(index));
+     store.getProxy=()=>({getCollection:()=>cache.wrongProxy?null:cache.source});
+     store.hasPendingLoad=()=>cache.pendingLoad;
+     cache.form=Object.assign(new VariablesForm(),{FView:{el:{dom:formEl}},FModelNode:formModel,
+      FVariablesStore:store,FVariables:cache.source,IsNodeDeactivated:false});
+     cache.grid={el:{dom:grid},getStore:()=>store};
+     cache.replace=null;
+    }else preview.append(cache.form.FView.el.dom);
+    if(previous&&index===4){
+     cache.wrongProxy=fault==='proxy';
+     cache.pendingLoad=fault==='pending-state-unknown'?undefined:fault==='loading';
+    }
+    cmps.set(cache.form.FView.el.dom.id,{Controller:cache.form});
+    cmps.set(cache.grid.el.dom.id,cache.grid);
+    Object.assign(showCall,{Node:node,Port:port});
+    model.FPreviewManager={FPreviewWindow:{FView:{el:{dom:preview}}},FShowDataLastCall:showCall,
+     FPreviewForm:{FCurrentPreviewNode:node,FCurrentPreviewPort:port,FFormCache:new Map(
+      [...forms].flatMap(([guid,entry])=>entry.form?[[guid,entry.form]]:[]))}};
+    return;
+   }
    const formEl=make(root+';PreviewForm;VariablesForm',preview),grid=make(formEl.dataset.tid+';grdValuePreview',formEl);
    if(hiddenForm){
     formEl.style.visibility='hidden';
