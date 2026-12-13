@@ -84,52 +84,52 @@
 
 | Сигнатура | Событий | Чатов | Наблюдение и проверка причины | БВ |
 |---|---:|---:|---|---|
-| `HTTP_426` + `turn` + `idle` | 7 | 3 | Ответ провайдера, проверить применимость к текущей модели | нет |
-| `LOGINOM_CALL_UNCERTAIN` + `package_check` | 6 | 3 | Результат вызова не подтверждён, нужна сверка журнала | нет |
-| `PACKAGE_CHECK_INVALID_EDIT` + `package_check` | 6 | 6 | Отклонено предложение изменения, проверить ограничения редактора | нет |
-| `LOGINOM_FILE_FORMAT_AMBIGUOUS` + `file_profile` | 6 | 6 | Профиль не определил однозначный формат файла | нет |
-| `NODE_APPLY_STOPPED` + `dock_node_wait` + `node_incomplete` + `imports.text` | 6 | 6 | Входное поле отсутствует или неоднозначно | нет |
-| `LOGINOM_CALL_UNCERTAIN` + `dock_node_apply` + `transform.group_data` | 5 | 4 | Блокировка по предыдущей операции с подтверждённой очисткой, проверить журнал | нет |
-| `LOGINOM_CALL_UNCERTAIN` + `dock_node_apply` + `imports.text` | 5 | 2 | Блокировка по предыдущей операции с подтверждённой очисткой, проверить журнал | нет |
-| `LOGINOM_CALL_UNCERTAIN` + `dock_action_run` + `package.save_checkpoint` | 4 | 3 | Блокировка по предыдущей операции с подтверждённой очисткой, проверить журнал | нет |
-| `LOGINOM_HOST_REQUEST_FAILED` + `dock_operation_inspect` | 4 | 3 | Не удалось проверить результат предыдущего вызова | нет |
-| `REQUEST_REJECTED` + `dock_action_describe` + `request_rejected` | 3 | 3 | Отказ проверки запроса, воспроизвести с корректными аргументами | нет |
-| `REQUEST_REJECTED` + `dock_prepare` | 3 | 3 | Отказ проверки запроса, воспроизвести с корректными аргументами | нет |
-| `REQUEST_REJECTED` + `dock_node_apply` + `request_rejected` + `transform.union_data` | 3 | 3 | Отказ проверки запроса, воспроизвести с корректными аргументами | нет |
-| `NODE_EXECUTION_FAILED` + `dock_node_wait` + `node_released` + `transform.group_data` | 3 | 3 | Неуспешный расчёт, управление возвращено | нет |
-| `webfetch` + ошибка инструмента | 3 | 3 | Ошибка вспомогательного инструмента, проверить границы задачи | нет |
-| `LOGINOM_FILE_CHANGED` + `file_profile` | 3 | 1 | При профилировании не подтвердилась неизменность файла | нет |
-| `provider.no-route` + `turn` + `idle` | 2 | 2 | У провайдера нет маршрута, проверить конфигурацию | нет |
-| `PACKAGE_CHECK_INVALID_EVIDENCE` + `package_check` | 2 | 2 | Отказ проверки обоснования правки | нет |
-| `PACKAGE_CHECK_PLAN_COPY_CHANGED` + `package_apply_plan` + `prepare` | 2 | 2 | P1, проверка копии перед применением, первым в 3.2 | нет |
+| `HTTP_426` + `turn` + `idle` | 7 | 3 | Провайдер: «OpenCode 1.18.0 or newer is required to use the free tier» (бесплатный тариф старого провайдера). Не Dock; к GPT-6.1 Terra не относится — все прогоны плана без него | нет |
+| `LOGINOM_CALL_UNCERTAIN` + `package_check` | 6 | 3 | Инструмент проверки пакета из ветки единой проверки (`e4c5323a0f`, `d6acc454a0`, `1c07bb2e6d`, ветка `check-plan-guards`) — в `beta-stabilize` его нет (`git merge-base --is-ancestor` отрицателен), к текущей Бете не относится; текущий поток «Проверить → Внести улучшения» — в 3.2 | нет |
+| `PACKAGE_CHECK_INVALID_EDIT` + `package_check` | 6 | 6 | Инструмент проверки пакета из ветки единой проверки (`e4c5323a0f`, `d6acc454a0`, `1c07bb2e6d`, ветка `check-plan-guards`) — в `beta-stabilize` его нет (`git merge-base --is-ancestor` отрицателен), к текущей Бете не относится; текущий поток «Проверить → Внести улучшения» — в 3.2 | нет |
+| `LOGINOM_FILE_FORMAT_AMBIGUOUS` + `file_profile` | 6 | 6 | Штатный отказ: профиль просит указать разделитель; во всех 6 чатах агент указал его, следующий профиль `sampled` | нет |
+| `NODE_APPLY_STOPPED` + `dock_node_wait` + `node_incomplete` + `imports.text` | 6 | 6 | Проверенный отказ импорта (поле источника отсутствует или неоднозначно) с `next_step`; ошибка модели в настройке поля. В 4 чатах агент исправил сам; в 2 (сборки до `043f7a0dce`) следующую запись блокировал хост — строка `LOGINOM_CALL_UNCERTAIN` + `imports.text` | нет |
+| `LOGINOM_CALL_UNCERTAIN` + `dock_node_apply` + `transform.group_data` | 5 | 4 | Два механизма. (1) Исполнение упало (`NODE_EXECUTION_FAILED`, файл источника не найден на сервере), шаг `check_required` — хост держит запись до `dock_operation_inspect`; осмотр даёт `released`, агент продолжил (штатный протокол, один лишний вызов). (2) Исполняющее `dock_node_read` не закрывалось своей квитанцией ожидания — исправлено `555815ba6f` (сборка чата раньше коммита); в чатах плана исполняющее чтение и затем запись — 2 из 2 без блокировки | нет |
+| `LOGINOM_CALL_UNCERTAIN` + `dock_node_apply` + `imports.text` | 5 | 2 | Проверенный отказ импорта с продолжением оставлял шаг `check_required`, хост блокировал запись, осмотр не помогал. Исправлено `043f7a0dce` (снятие проверенного отказа с названным продолжением): 2 чата на сборках до него заблокированы, 4 чата на сборках после него с тем же отказом продолжили без блокировки | нет |
+| `LOGINOM_CALL_UNCERTAIN` + `dock_action_run` + `package.save_checkpoint` | 4 | 3 | Следствие двух строк: после сбоя чтения настроек Группировки (`NODE_CONFIGURATION_READBACK_FAILED`) и после исполняющего чтения (`555815ba6f`). Проверяется вместе со строкой чтения настроек Группировки | нет |
+| `LOGINOM_HOST_REQUEST_FAILED` + `dock_operation_inspect` | 4 | 3 | Агент осматривает свою операцию, которую хост или рантайм отклонил до отправки (`LOGINOM_CALL_UNCERTAIN`, `NOT_APPLIED`); внутренняя ошибка не из списка кодов хоста маскируется в `LOGINOM_HOST_REQUEST_FAILED`. Встречается и на сборках плана (j08, i1192). Тупика сама не даёт; открыто — уточнить ответ рантайма | нет |
+| `REQUEST_REJECTED` + `dock_action_describe` + `request_rejected` | 3 | 3 | Штатный отказ проверки запроса (аргументы модели); во всех 3 чатах следующий вызов исправлен | нет |
+| `REQUEST_REJECTED` + `dock_prepare` | 3 | 3 | Копия по `/user/…`: «Destination is outside the selected Loginom directory» (сборки до `587e3cd6b8`). Исправлено `587e3cd6b8` (мост переводит `/user` в папку учётки); живьём копии по `/user/P2a.lgp` открываются: c01 №1–№2, i1192 №7–№8, j08 №4 | нет |
+| `REQUEST_REJECTED` + `dock_node_apply` + `request_rejected` + `transform.union_data` | 3 | 3 | Штатный отказ: не указаны таблицы и префиксы Объединения; модель исправила во всех 3 чатах | нет |
+| `NODE_EXECUTION_FAILED` + `dock_node_wait` + `node_released` + `transform.group_data` | 3 | 3 | Среда и данные: Loginom после запуска сообщил «файл источника не найден» (внешний CSV пакета на сервере отсутствует); отказ определённый, агент продолжил | нет |
+| `webfetch` + ошибка инструмента | 3 | 3 | Среда: внешний адрес ответил 404; не Dock | нет |
+| `LOGINOM_FILE_CHANGED` + `file_profile` | 3 | 1 | Штатный отказ: локальные файлы изменились после выбора; агент продолжил | нет |
+| `provider.no-route` + `turn` + `idle` | 2 | 2 | Провайдер: модель `gpt-6.2-sol` недоступна; не Dock | нет |
+| `PACKAGE_CHECK_INVALID_EVIDENCE` + `package_check` | 2 | 2 | Инструмент проверки пакета из ветки единой проверки (`e4c5323a0f`, `d6acc454a0`, `1c07bb2e6d`, ветка `check-plan-guards`) — в `beta-stabilize` его нет (`git merge-base --is-ancestor` отрицателен), к текущей Бете не относится; текущий поток «Проверить → Внести улучшения» — в 3.2 | нет |
+| `PACKAGE_CHECK_PLAN_COPY_CHANGED` + `package_apply_plan` + `prepare` | 2 | 2 | Инструмент проверки пакета из ветки единой проверки (`e4c5323a0f`, `d6acc454a0`, `1c07bb2e6d`, ветка `check-plan-guards`) — в `beta-stabilize` его нет (`git merge-base --is-ancestor` отрицателен), к текущей Бете не относится; текущий поток «Проверить → Внести улучшения» — в 3.2 | нет |
 | `LOGINOM_CALL_UNCERTAIN` + `dock_prepare` | 2 | 2 | В обоих чатах первый же `dock_prepare` с копией по `/user/…`: блокировала нерешённая запись копирования, которую проверка не снимала. Исправлено `485aae304d` (Наблюдения прогонов) | нет |
-| `NODE_CONFIGURATION_READBACK_FAILED` + `dock_node_wait` + `node_incomplete` + `transform.group_data` | 2 | 2 | Не подтверждено чтение настроек после изменения | нет |
-| `NODE_APPLY_STOPPED` + `dock_node_wait` + `input_mapping` + `transform.calculator` | 2 | 1 | Не подтверждены входные поля или связи | уточнить |
-| `websearch` + ошибка инструмента | 2 | 2 | Ошибка вспомогательного инструмента, проверить границы задачи | нет |
-| `NODE_RELEASE_REFUSED` + `dock_operation_recover` + `release_refused` + `transform.calculator` | 2 | 2 | Отказ снятия после остановки, проверить на той же фазе | кандидат |
-| `USER_RESPONSE_BUDGET` + `dock_storage_list` | 1 | 1 | Ограничитель остановил выдачу списка. Проверить разбиение результата | нет |
-| `LOGINOM_PERMISSION_DENIED` + `package_docs_run` | 1 | 1 | Отклонено разрешение, обход не допускается | нет |
-| `NODE_APPLY_STOPPED` + `dock_node_wait` + `input_mapping` + `transform.sorting` | 1 | 1 | Не подтверждены входные поля или связи | уточнить |
-| `PACKAGE_CHECK_TRIAL_UNCONFIRMED` + `package_check` | 1 | 1 | Проба без подтверждения, не повторять запись вслепую | нет |
-| `LOGINOM_EXPORT_PLAN_UNAVAILABLE` + `package_check` | 1 | 1 | Недоступен план выгрузки | нет |
-| `LOGINOM_CALL_UNCERTAIN` + `package_apply_plan` + `prepare` | 1 | 1 | P1, не подтверждён вызов при подготовке правок | нет |
-| `LOGINOM_CONFIG_REQUIRED` + `package_inspect` | 1 | 1 | Нет подтверждённой конфигурации для инспекции | нет |
-| `NODE_APPLY_STOPPED` + `dock_node_wait` + `node_incomplete` + `transform.group_data` | 1 | 1 | Не совпал тип узла | нет |
-| `LOGINOM_RUNTIME_CLEANUP_FAILED` + `package_inspect` | 1 | 1 | Осталась неподтверждённой очистка после инспекции | нет |
-| `NODE_APPLY_STOPPED` + `dock_node_wait` + `open` + `transform.group_data` | 1 | 1 | Тайм-аут открытия настроек | уточнить |
-| `NODE_EXECUTION_FAILED` + `dock_node_wait` + `node_released` + `transform.filter_data` | 1 | 1 | Неуспешный расчёт, управление возвращено | нет |
-| `UNKNOWN_PREPARED_WORKFLOW` + `dock_prepare` | 1 | 1 | Нет известной привязки подготовленного сценария | нет |
-| `NODE_APPLY_STOPPED / UI_EPOCH_CHANGED` + `dock_node_wait` + `execute` + `variables.calculator` | 1 | 1 | Смена состояния интерфейса при выполнении шага | нет |
-| `REQUEST_REJECTED` + `dock_workspace_observe` + `request_rejected` | 1 | 1 | Отказ проверки запроса, воспроизвести с корректными аргументами | нет |
-| `REQUEST_REJECTED` + `dock_node_apply` + `request_rejected` + `transform.join_data` | 1 | 1 | Отказ проверки запроса, воспроизвести с корректными аргументами | нет |
-| `NODE_APPLY_STOPPED` + `dock_node_wait` + `target` + `transform.join_data` | 1 | 1 | Остановка при выборе цели | уточнить |
-| `NODE_RELEASE_REFUSED` + `dock_operation_recover` + `release_refused` + `transform.join_data` | 1 | 1 | Отказ снятия после остановки, проверить на той же фазе | кандидат |
-| `read` + ошибка инструмента | 1 | 1 | Ошибка вспомогательного инструмента, проверить границы задачи | нет |
-| `NODE_APPLY_STOPPED` + `dock_node_wait` + `execute` + `transform.calculator` | 1 | 1 | Остановка исполнения | уточнить |
-| `NODE_APPLY_STOPPED / WIZARD_CALCULATOR_PREVIEW_NOT_CONFIRMED` + `dock_node_wait` + `configure` + `transform.calculator` | 1 | 1 | Предпросмотр мастера не подтверждён | уточнить |
-| `NODE_APPLY_STOPPED / UI_EPOCH_CHANGED` + `dock_node_wait` + `node_incomplete` + `imports.text` | 1 | 1 | Смена состояния интерфейса при выполнении шага | нет |
-| `NODE_APPLY_STOPPED` + `dock_node_wait` + `node_incomplete` + `transform.enrich_data` | 1 | 1 | Нет активного входа | нет |
-| `NODE_APPLY_STOPPED / CROSSTABLE_VARIABLE_STEP_UNCONFIRMED` + `dock_node_wait` + `input_mapping` + `transform.calculator` | 1 | 1 | Не подтверждён переход сопоставления переменных | уточнить |
+| `NODE_CONFIGURATION_READBACK_FAILED` + `dock_node_wait` + `node_incomplete` + `transform.group_data` | 2 | 2 | «Grouping readback: input source»: у поля входа существующей Группировки нет источника — вход не материализован (тот же вид, что у Калькулятора в r03 №12). Кандидат — `a939f4f981` (материализация входа существующего табличного узла); подтвердить на стенде переименованием Группировки P2a | нет |
+| `NODE_APPLY_STOPPED` + `dock_node_wait` + `input_mapping` + `transform.calculator` | 2 | 1 | «Input mapping recovery: complete prepared graph required» — безопасный отказ, агент снял операцию сам и продолжил. В прогонах плана правки существующих Калькуляторов (r03, j04, j05) такого отказа нет | уточнить |
+| `websearch` + ошибка инструмента | 2 | 2 | Среда: поиск отменён или недоступен; не Dock | нет |
+| `NODE_RELEASE_REFUSED` + `dock_operation_recover` + `release_refused` + `transform.calculator` | 2 | 2 | Два тупика после сбоя мастера Калькулятора. (1) Отказ сопоставления переменных «Complete connected field layout required» — снимается с `199b11ee6a`/`4ae6f333ac`: стенд `TYPE=calc VARIANT=layout verify-varmap.ts` 2/2 (FAILED с очисткой, следующее применение SUCCEEDED). (2) Тяжёлый предпросмотр Калькулятора — строка `WIZARD_CALCULATOR_PREVIEW_NOT_CONFIRMED` | кандидат |
+| `USER_RESPONSE_BUDGET` + `dock_storage_list` | 1 | 1 | Ответ списка папки превысил бюджет доставки; открыто — проверить разбиение списка | нет |
+| `LOGINOM_PERMISSION_DENIED` + `package_docs_run` | 1 | 1 | Штатно: действие запрещено правилами разрешений пользователя | нет |
+| `NODE_APPLY_STOPPED` + `dock_node_wait` + `input_mapping` + `transform.sorting` | 1 | 1 | Штатный отказ: поле источника Сортировки изменилось выше по цепочке; агент снял операцию и продолжил | уточнить |
+| `PACKAGE_CHECK_TRIAL_UNCONFIRMED` + `package_check` | 1 | 1 | Инструмент проверки пакета из ветки единой проверки (`e4c5323a0f`, `d6acc454a0`, `1c07bb2e6d`, ветка `check-plan-guards`) — в `beta-stabilize` его нет (`git merge-base --is-ancestor` отрицателен), к текущей Бете не относится; текущий поток «Проверить → Внести улучшения» — в 3.2 | нет |
+| `LOGINOM_EXPORT_PLAN_UNAVAILABLE` + `package_check` | 1 | 1 | Инструмент проверки пакета из ветки единой проверки (`e4c5323a0f`, `d6acc454a0`, `1c07bb2e6d`, ветка `check-plan-guards`) — в `beta-stabilize` его нет (`git merge-base --is-ancestor` отрицателен), к текущей Бете не относится; текущий поток «Проверить → Внести улучшения» — в 3.2 | нет |
+| `LOGINOM_CALL_UNCERTAIN` + `package_apply_plan` + `prepare` | 1 | 1 | Инструмент проверки пакета из ветки единой проверки (`e4c5323a0f`, `d6acc454a0`, `1c07bb2e6d`, ветка `check-plan-guards`) — в `beta-stabilize` его нет (`git merge-base --is-ancestor` отрицателен), к текущей Бете не относится; текущий поток «Проверить → Внести улучшения» — в 3.2; блокировала нерешённая запись копирования по `/user/…` — причина `485aae304d` | нет |
+| `LOGINOM_CONFIG_REQUIRED` + `package_inspect` | 1 | 1 | Штатно: подключение к Loginom не настроено | нет |
+| `NODE_APPLY_STOPPED` + `dock_node_wait` + `node_incomplete` + `transform.group_data` | 1 | 1 | Ошибка модели: для существующего узла указан другой тип; отказ до правок с `next_step` | нет |
+| `LOGINOM_RUNTIME_CLEANUP_FAILED` + `package_inspect` | 1 | 1 | Повтор осмотра прошёл; в прогонах плана `package_inspect` (r03 ×15, c01 ×2) без отказа очистки — не воспроизводится | нет |
+| `NODE_APPLY_STOPPED` + `dock_node_wait` + `open` + `transform.group_data` | 1 | 1 | Тайм-аут готовности страницы настроек Группировки, агент снял операцию сам. В прогонах плана Группировка (i1359 ×3, r03) без него; открыто до проверки строки чтения настроек Группировки | уточнить |
+| `NODE_EXECUTION_FAILED` + `dock_node_wait` + `node_released` + `transform.filter_data` | 1 | 1 | Среда и данные: файл источника не найден на сервере; агент продолжил | нет |
+| `UNKNOWN_PREPARED_WORKFLOW` + `dock_prepare` | 1 | 1 | Штатный отказ: ссылка из прошлого рантайма; по `next_step` агент заново открыл пакет | нет |
+| `NODE_APPLY_STOPPED / UI_EPOCH_CHANGED` + `dock_node_wait` + `execute` + `variables.calculator` | 1 | 1 | Документ изменился во время шага; безопасный отказ, агент снял и повторил успешно | нет |
+| `REQUEST_REJECTED` + `dock_workspace_observe` + `request_rejected` | 1 | 1 | Штатный отказ проверки аргументов; исправлено следующим вызовом | нет |
+| `REQUEST_REJECTED` + `dock_node_apply` + `request_rejected` + `transform.join_data` | 1 | 1 | Штатный отказ: для смены входов Соединения нужны ключи и параметры; модель исправила | нет |
+| `NODE_APPLY_STOPPED` + `dock_node_wait` + `target` + `transform.join_data` | 1 | 1 | «Link endpoint ports are unreachable»: порты дальше ширины холста (сборка 10.12, до `427cfcb19b` и соседних правок длинных связей 11.12). Подтвердить стендом длинной связи | уточнить |
+| `NODE_RELEASE_REFUSED` + `dock_operation_recover` + `release_refused` + `transform.join_data` | 1 | 1 | Следствие строки выше: снятие отказано, пока эффект цели не разрешён; осмотр после него прошёл. Проверяется вместе с ней | кандидат |
+| `read` + ошибка инструмента | 1 | 1 | Среда: агент пытался прочитать двоичный файл; не Dock | нет |
+| `NODE_APPLY_STOPPED` + `dock_node_wait` + `execute` + `transform.calculator` | 1 | 1 | «Process reveal exceeded bounded scroll steps» — исправлено `4c5063e816`, живьём подтверждено (Наблюдения: r03 №13, j03 №4–№5) | уточнить |
+| `NODE_APPLY_STOPPED / WIZARD_CALCULATOR_PREVIEW_NOT_CONFIRMED` + `dock_node_wait` + `configure` + `transform.calculator` | 1 | 1 | Тяжёлый предпросмотр Калькулятора (регулярные выражения по длинному XML). Воспроизведено на стенде без агента `verify-calcpreview.ts` (SIZE=20000): предпросмотр под маской занятости мастера считается дольше 60 чтений (~18 с) → AMBIGUOUS, снятие отказано, следующее применение заблокировано — тупик на текущей Бете. Исправляется (цикл ожидания) | уточнить |
+| `NODE_APPLY_STOPPED / UI_EPOCH_CHANGED` + `dock_node_wait` + `node_incomplete` + `imports.text` | 1 | 1 | Маска загрузки снялась до жеста; безопасный отказ с `next_step`, агент повторил успешно | нет |
+| `NODE_APPLY_STOPPED` + `dock_node_wait` + `node_incomplete` + `transform.enrich_data` | 1 | 1 | Ошибка порядка модели: источник Обогащения не исполнен; исправлено следующим вызовом | нет |
+| `NODE_APPLY_STOPPED / CROSSTABLE_VARIABLE_STEP_UNCONFIRMED` + `dock_node_wait` + `input_mapping` + `transform.calculator` | 1 | 1 | Отказ сопоставления переменных Калькулятора «Complete connected field layout required» — снимается с `199b11ee6a`/`4ae6f333ac`; стенд `TYPE=calc VARIANT=layout verify-varmap.ts` 2/2 | уточнить |
 
 ## Открытые issue (2.2)
 

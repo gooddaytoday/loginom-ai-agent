@@ -171,52 +171,52 @@
   `bash stage2/wo-check.sh` — `f1e68e7e … status applied`, `1a06839e … status applied`; `bash stage2/live-c01.sh 1`, `2` —
   `failures: []`, копия открыта, 36 узлов, окна закрыты.
 
-  - [ ] `HTTP_426` + `turn` + `idle` — 7 / 3
-  - [ ] `LOGINOM_CALL_UNCERTAIN` + `package_check` — 6 / 3
-  - [ ] `PACKAGE_CHECK_INVALID_EDIT` + `package_check` — 6 / 6
-  - [ ] `LOGINOM_FILE_FORMAT_AMBIGUOUS` + `file_profile` — 6 / 6
-  - [ ] `NODE_APPLY_STOPPED` + `dock_node_wait` + `node_incomplete` + `imports.text` — 6 / 6
-  - [ ] `LOGINOM_CALL_UNCERTAIN` + `dock_node_apply` + `transform.group_data` — 5 / 4
-  - [ ] `LOGINOM_CALL_UNCERTAIN` + `dock_node_apply` + `imports.text` — 5 / 2
+  - [x] `HTTP_426` + `turn` + `idle` — 7 / 3
+  - [x] `LOGINOM_CALL_UNCERTAIN` + `package_check` — 6 / 3
+  - [x] `PACKAGE_CHECK_INVALID_EDIT` + `package_check` — 6 / 6
+  - [x] `LOGINOM_FILE_FORMAT_AMBIGUOUS` + `file_profile` — 6 / 6
+  - [x] `NODE_APPLY_STOPPED` + `dock_node_wait` + `node_incomplete` + `imports.text` — 6 / 6
+  - [x] `LOGINOM_CALL_UNCERTAIN` + `dock_node_apply` + `transform.group_data` — 5 / 4
+  - [x] `LOGINOM_CALL_UNCERTAIN` + `dock_node_apply` + `imports.text` — 5 / 2
   - [ ] `LOGINOM_CALL_UNCERTAIN` + `dock_action_run` + `package.save_checkpoint` — 4 / 3
   - [ ] `LOGINOM_HOST_REQUEST_FAILED` + `dock_operation_inspect` — 4 / 3
-  - [ ] `REQUEST_REJECTED` + `dock_action_describe` + `request_rejected` — 3 / 3
-  - [ ] `REQUEST_REJECTED` + `dock_prepare` — 3 / 3
-  - [ ] `REQUEST_REJECTED` + `dock_node_apply` + `request_rejected` + `transform.union_data` — 3 / 3
-  - [ ] `NODE_EXECUTION_FAILED` + `dock_node_wait` + `node_released` + `transform.group_data` — 3 / 3
-  - [ ] `webfetch` + ошибка инструмента — 3 / 3
-  - [ ] `LOGINOM_FILE_CHANGED` + `file_profile` — 3 / 1
-  - [ ] `provider.no-route` + `turn` + `idle` — 2 / 2
-  - [ ] `PACKAGE_CHECK_INVALID_EVIDENCE` + `package_check` — 2 / 2
-  - [ ] `PACKAGE_CHECK_PLAN_COPY_CHANGED` + `package_apply_plan` + `prepare` — 2 / 2
+  - [x] `REQUEST_REJECTED` + `dock_action_describe` + `request_rejected` — 3 / 3
+  - [x] `REQUEST_REJECTED` + `dock_prepare` — 3 / 3
+  - [x] `REQUEST_REJECTED` + `dock_node_apply` + `request_rejected` + `transform.union_data` — 3 / 3
+  - [x] `NODE_EXECUTION_FAILED` + `dock_node_wait` + `node_released` + `transform.group_data` — 3 / 3
+  - [x] `webfetch` + ошибка инструмента — 3 / 3
+  - [x] `LOGINOM_FILE_CHANGED` + `file_profile` — 3 / 1
+  - [x] `provider.no-route` + `turn` + `idle` — 2 / 2
+  - [x] `PACKAGE_CHECK_INVALID_EVIDENCE` + `package_check` — 2 / 2
+  - [x] `PACKAGE_CHECK_PLAN_COPY_CHANGED` + `package_apply_plan` + `prepare` — 2 / 2
   - [x] `LOGINOM_CALL_UNCERTAIN` + `dock_prepare` — 2 / 2 (копия по `/user/…` и нерешённая запись, `485aae304d`)
   - [ ] `NODE_CONFIGURATION_READBACK_FAILED` + `dock_node_wait` + `node_incomplete` + `transform.group_data` — 2 / 2
-  - [ ] `NODE_APPLY_STOPPED` + `dock_node_wait` + `input_mapping` + `transform.calculator` — 2 / 1
-  - [ ] `websearch` + ошибка инструмента — 2 / 2
+  - [x] `NODE_APPLY_STOPPED` + `dock_node_wait` + `input_mapping` + `transform.calculator` — 2 / 1
+  - [x] `websearch` + ошибка инструмента — 2 / 2
   - [ ] `NODE_RELEASE_REFUSED` + `dock_operation_recover` + `release_refused` + `transform.calculator` — 2 / 2
   - [ ] `USER_RESPONSE_BUDGET` + `dock_storage_list` — 1 / 1
-  - [ ] `LOGINOM_PERMISSION_DENIED` + `package_docs_run` — 1 / 1
-  - [ ] `NODE_APPLY_STOPPED` + `dock_node_wait` + `input_mapping` + `transform.sorting` — 1 / 1
-  - [ ] `PACKAGE_CHECK_TRIAL_UNCONFIRMED` + `package_check` — 1 / 1
-  - [ ] `LOGINOM_EXPORT_PLAN_UNAVAILABLE` + `package_check` — 1 / 1
-  - [ ] `LOGINOM_CALL_UNCERTAIN` + `package_apply_plan` + `prepare` — 1 / 1
-  - [ ] `LOGINOM_CONFIG_REQUIRED` + `package_inspect` — 1 / 1
-  - [ ] `NODE_APPLY_STOPPED` + `dock_node_wait` + `node_incomplete` + `transform.group_data` — 1 / 1
-  - [ ] `LOGINOM_RUNTIME_CLEANUP_FAILED` + `package_inspect` — 1 / 1
+  - [x] `LOGINOM_PERMISSION_DENIED` + `package_docs_run` — 1 / 1
+  - [x] `NODE_APPLY_STOPPED` + `dock_node_wait` + `input_mapping` + `transform.sorting` — 1 / 1
+  - [x] `PACKAGE_CHECK_TRIAL_UNCONFIRMED` + `package_check` — 1 / 1
+  - [x] `LOGINOM_EXPORT_PLAN_UNAVAILABLE` + `package_check` — 1 / 1
+  - [x] `LOGINOM_CALL_UNCERTAIN` + `package_apply_plan` + `prepare` — 1 / 1
+  - [x] `LOGINOM_CONFIG_REQUIRED` + `package_inspect` — 1 / 1
+  - [x] `NODE_APPLY_STOPPED` + `dock_node_wait` + `node_incomplete` + `transform.group_data` — 1 / 1
+  - [x] `LOGINOM_RUNTIME_CLEANUP_FAILED` + `package_inspect` — 1 / 1
   - [ ] `NODE_APPLY_STOPPED` + `dock_node_wait` + `open` + `transform.group_data` — 1 / 1
-  - [ ] `NODE_EXECUTION_FAILED` + `dock_node_wait` + `node_released` + `transform.filter_data` — 1 / 1
-  - [ ] `UNKNOWN_PREPARED_WORKFLOW` + `dock_prepare` — 1 / 1
-  - [ ] `NODE_APPLY_STOPPED / UI_EPOCH_CHANGED` + `dock_node_wait` + `execute` + `variables.calculator` — 1 / 1
-  - [ ] `REQUEST_REJECTED` + `dock_workspace_observe` + `request_rejected` — 1 / 1
-  - [ ] `REQUEST_REJECTED` + `dock_node_apply` + `request_rejected` + `transform.join_data` — 1 / 1
+  - [x] `NODE_EXECUTION_FAILED` + `dock_node_wait` + `node_released` + `transform.filter_data` — 1 / 1
+  - [x] `UNKNOWN_PREPARED_WORKFLOW` + `dock_prepare` — 1 / 1
+  - [x] `NODE_APPLY_STOPPED / UI_EPOCH_CHANGED` + `dock_node_wait` + `execute` + `variables.calculator` — 1 / 1
+  - [x] `REQUEST_REJECTED` + `dock_workspace_observe` + `request_rejected` — 1 / 1
+  - [x] `REQUEST_REJECTED` + `dock_node_apply` + `request_rejected` + `transform.join_data` — 1 / 1
   - [ ] `NODE_APPLY_STOPPED` + `dock_node_wait` + `target` + `transform.join_data` — 1 / 1
   - [ ] `NODE_RELEASE_REFUSED` + `dock_operation_recover` + `release_refused` + `transform.join_data` — 1 / 1
-  - [ ] `read` + ошибка инструмента — 1 / 1
-  - [ ] `NODE_APPLY_STOPPED` + `dock_node_wait` + `execute` + `transform.calculator` — 1 / 1
+  - [x] `read` + ошибка инструмента — 1 / 1
+  - [x] `NODE_APPLY_STOPPED` + `dock_node_wait` + `execute` + `transform.calculator` — 1 / 1
   - [ ] `NODE_APPLY_STOPPED / WIZARD_CALCULATOR_PREVIEW_NOT_CONFIRMED` + `dock_node_wait` + `configure` + `transform.calculator` — 1 / 1
-  - [ ] `NODE_APPLY_STOPPED / UI_EPOCH_CHANGED` + `dock_node_wait` + `node_incomplete` + `imports.text` — 1 / 1
-  - [ ] `NODE_APPLY_STOPPED` + `dock_node_wait` + `node_incomplete` + `transform.enrich_data` — 1 / 1
-  - [ ] `NODE_APPLY_STOPPED / CROSSTABLE_VARIABLE_STEP_UNCONFIRMED` + `dock_node_wait` + `input_mapping` + `transform.calculator` — 1 / 1
+  - [x] `NODE_APPLY_STOPPED / UI_EPOCH_CHANGED` + `dock_node_wait` + `node_incomplete` + `imports.text` — 1 / 1
+  - [x] `NODE_APPLY_STOPPED` + `dock_node_wait` + `node_incomplete` + `transform.enrich_data` — 1 / 1
+  - [x] `NODE_APPLY_STOPPED / CROSSTABLE_VARIABLE_STEP_UNCONFIRMED` + `dock_node_wait` + `input_mapping` + `transform.calculator` — 1 / 1
 
 Живой повтор везде — успешны 2 прогона из не более чем 3.
 
