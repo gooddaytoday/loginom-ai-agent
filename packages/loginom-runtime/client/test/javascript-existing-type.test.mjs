@@ -14,7 +14,8 @@ test('existing type read brackets exact graph owner and refuses another icon', a
   const native = {FGuid: 'node', FIconCls: 'bg-vendor-icon-javascript', FCell: {}};
   const diagram = {FNodes: {FCollection: [native]}, FmxGraph: {container: root,
     view: {getState: () => ({shape: {node: element}})}}};
-  const bg = {app: {Application: {FInstance: {FMainForm: {Items: {Workspace: {
+  const map = {PackageNodes: {Count: 1}};
+  const bg = {app: {Application: {FInstance: {FMainForm: {FMapTree: map, Items: {Workspace: {
     getActiveTab: () => ({Controller: {FController: {FDiagram: diagram}}})}}}}}}};
   const page = {evaluate: async (fn, binding) => vm.runInNewContext('(' + fn.toString() + ')(binding)',
     {binding, bg})};
@@ -23,6 +24,11 @@ test('existing type read brackets exact graph owner and refuses another icon', a
   const observed = await readJavascriptExistingGraphType(page, prepared, nodeContext);
   assert.equal(observed.verified, true);
   assert.equal(observed.icon_class, 'bg-vendor-icon-javascript');
+  // Live i1192: a draft and its reopened copy were both open. The managed wizard requires a single
+  // package, so it opened but could neither be read nor closed; refuse before opening instead.
+  map.PackageNodes.Count = 2;
+  await assert.rejects(() => readJavascriptExistingGraphType(page, prepared, nodeContext), /only open Loginom package/);
+  map.PackageNodes.Count = 1;
   native.FIconCls = 'bg-vendor-icon-calculator';
   await assert.rejects(() => readJavascriptExistingGraphType(page, prepared, nodeContext), /not the owned JavaScript type/);
   assert.equal(typeof vm.runInNewContext('(' + makeJavascriptExistingGraphTypeCode(prepared) + ')'), 'function');

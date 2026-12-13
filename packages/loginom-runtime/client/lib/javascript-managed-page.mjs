@@ -30,7 +30,7 @@ export async function runManagedJavascriptPageRead(page, task, inspect) {
     // Check names travel in the message: the executor keeps only the message of a thrown error.
     const failed = Array.isArray(result.failed) ? result.failed.filter(k => /^[a-z_]{1,64}$/.test(k)).slice(0, 16)
       : result.page?.visible_editors > 1 ? ['single_visible_editor'] : [];
-    throw Error('Managed JavaScript page not ready' + (failed.length ? ' [' + failed.join(',') + ']' : ''));
+    throw Error('Managed JavaScript page not ready' + (failed.length ? ' [' + failed.join(',') + ']' : '') + (result.fatal === true ? ' fatal' : ''));
   }
   if (!lease.wizardCaptured) {
     const held = await page.evaluateHandle(({retained, request}) => {
