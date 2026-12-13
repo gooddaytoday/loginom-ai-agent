@@ -11,6 +11,7 @@ import { createSkillLoader, prepareTool } from './skill.mjs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {randomUUID} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
 import { openArchive } from './archive.mjs';
 import { diagnoseConnection } from './diagnostics.mjs';
 import { actionDescribeTool, pinActionCatalog, assertCatalogTarget, validateActionParameters, BUNDLED_CATALOG_RELEASES } from './action-catalog.mjs';
@@ -63,6 +64,70 @@ function packageMutationReceipt(event) {
   if(packageMutationActions.has(event.action_key))return outcome.operation_id;
   if(event.action_key==='node.apply'&&parameters?.finish&&parameters.finish!=='close'
     &&(parameters.mode!==NODE_READ_MODE||parameters.finish==='execute'))return outcome.operation_id;
+}
+
+function refusedNavigationFor(prepared, request, ready, sessionId) {
+  const state = prepared?.state;
+  const ref = request?.workflow_ref;
+  return ready && prepared?.attempted === true && request?.intent === 'existing_workflow' && request.graph_navigation
+    && prepared.operation_id === request.operation_id && state?.operation_id === request.operation_id
+    && state.session_id === sessionId && state.status === 'NOT_READY' && state.phase === 'graph_navigation'
+    && state.authenticated === true && state.created_draft === false
+    && state.effect_possible === false && prepared.effect_possible === false && state.verification_required !== true
+    && ref?.document_id === ready.document_id
+    && ['workflow_id','tab_tid','prefix'].every(key => ref[key] === ready.workflow_ref[key])
+    && JSON.stringify(ref.navigation_path) === JSON.stringify(ready.workflow_ref.navigation_path);
+}
+
+function matchesOpenedPackage(opened, state, sessionId) {
+  return opened && state?.status === 'READY' && state.package_ref?.persisted === true
+    && opened.document_id === state.document_id && opened.loginom_account === state.loginom_account
+    && opened.session_id === sessionId && state.session_id === sessionId
+    && opened.package_ref.path === state.package_ref.path;
+}
+
+function refusedNavigationBeforeClick(state) {
+  // A failed selection click can also leave an empty trace. Require Playwright's trial evidence.
+  return state.verification_required === false && state.connection_restore === undefined
+    && Array.isArray(state.trace) && state.trace.length === 0
+    && /^locator\.click: Timeout \d+ms exceeded\.\nCall log:\n/.test(state.reason)
+    && /^(?:\x1b\[2m)?  - attempting click action \(trial run\)(?:\x1b\[22m)?$/m.test(state.reason);
+}
+
+function originalOpenSession({sessionId, documentId, account, packagePath, tabTid, origin, loginomBuild}, operationId) {
+  const prep=globalThis.__loginomDockPreparationV1, open=prep?.receipts?.get(operationId);
+  const app=globalThis.bg?.app, main=app?.Application?.FInstance?.FMainForm;
+  const map=main?.FMapTree, connection=map?.FServerConnection;
+  const owner=open?.stepSession, request=JSON.parse(open?.request??'null');
+  return location.origin===origin && app?.Version===loginomBuild && prep?.document===document && prep.id===documentId
+    && ['verified','superseded'].includes(open?.phase) && !prep.stepActivation && !prep.connectionGuard?.get(sessionId)?.pending
+    && ![...prep.receipts.values()].some(entry=>entry.restore?.pending || entry.restore?.replaced)
+    && request?.session===sessionId && request.intent==='open_package' && request.packagePath===packagePath
+    && open.tab?.getAttribute('data-tid')===tabTid && document.contains(open.tab)
+    && owner?.account===account && connection?.UserName===account && connection.Connected===true && !main.FReconnecting
+    && connection.Session && owner.connection===connection && owner.nativeSession===connection.Session
+    && owner.remote===connection.FRemoteSession && owner.local===connection.FSession
+    && map.PackageNodes?.Count===1 && map.PackageNodes.Items(0)===open.packageNode
+    && map.HasRunningNodes()===false && open.packageNode.HasRunningNodes()===false;
+}
+
+function withOriginalOpenSession(code, operationId) {
+  return `async page=>{
+    let first=true;
+    return (${code})({
+      locator:page.locator.bind(page), waitForFunction:page.waitForFunction.bind(page), waitForTimeout:page.waitForTimeout.bind(page),
+      evaluate(callback, args){
+        if(!first)return page.evaluate(callback,args);
+        first=false;
+        // Check the original Open in the same page evaluation that captures the cleanup session.
+        const begin=Function('return ({args,operationId})=>{'
+          + 'if(!args?.options || !('+${JSON.stringify(originalOpenSession.toString())}+')(args.options,operationId))'
+          + 'return {reason:"ORIGINAL_OPEN_SESSION_UNCONFIRMED"};'
+          + 'return ('+callback.toString()+')(args);}')();
+        return page.evaluate(begin,{args,operationId:${JSON.stringify(operationId)}});
+      },
+    });
+  }`;
 }
 
 // Keep the runtime receipt byte-for-byte meaningful to reconciliation/journal
@@ -187,6 +252,7 @@ export async function createBridge(config, session, { browserTransport: managedB
   const uncertainOperations = new Map();
   let ownedOpenedPackage = null;
   let ownedUnsavedDraft = null;
+  let refusedOpenedNavigation = null;
   // Save As closes the package and reopens it in a new tab. Until a new
   // preparation, the original receipt no longer owns that tab for cleanup.
   let reopenedSave = null;
@@ -552,6 +618,9 @@ export async function createBridge(config, session, { browserTransport: managedB
           let workspace = null;
           if (actionRuntime) {
             workspace = await dockGate(request.params.name, async () => {
+              const previous = session.metadata.workspacePreparation;
+              const ready = session.metadata.workspaceReady === true ? previous?.state
+                : refusedOpenedNavigation?.preparation === previous ? refusedOpenedNavigation?.ready : null;
               const state = await prepareWorkspaceSession({ metadata: session.metadata,
               request: preparationRequest, signal: extra.signal,
               assertAllowed() {
@@ -613,6 +682,15 @@ export async function createBridge(config, session, { browserTransport: managedB
               assertTarget: target => assertCatalogTarget(pinnedActions, target), record: recordExecution,
               save: () => session.save(catalog),
               });
+              const preparation = session.metadata.workspacePreparation;
+              if (normalCleanup && !lastSavedPackage && !reopenedSave
+                && matchesOpenedPackage(ownedOpenedPackage, ready, session.metadata.sessionId)
+                && ready.loginom_account && ready.workflow_ref.tab_tid === ownedOpenedPackage.workflow_ref.tab_tid
+                && refusedNavigationFor(preparation, preparationRequest, ready, session.metadata.sessionId)
+                && isDeepStrictEqual(JSON.parse(preparation.identity), preparationRequest)
+                && refusedNavigationBeforeClick(state)) {
+                refusedOpenedNavigation = {preparation, ready};
+              }
               if(normalCleanup&&state.status==='READY'&&preparationRequest.intent==='open_package'
                 &&state.created_draft===false&&state.package_ref?.persisted===true
                 &&state.package_ref.path===preparationRequest.package_path)ownedOpenedPackage=structuredClone(state);
@@ -1112,13 +1190,6 @@ export async function createBridge(config, session, { browserTransport: managedB
           await browserGate(async () => {});
         const prepared = session.metadata.workspacePreparation;
         const preparationRequest = prepared?.identity ? JSON.parse(prepared.identity) : null;
-        // A verified Studio navigation can retain the original Open's
-        // package binding. Native cleanup still proves the exact node and tab.
-        const openedPackage = normalCleanup && !lastSavedPackage && session.metadata.workspaceReady === true
-          && ownedOpenedPackage && prepared.state?.status === 'READY' && prepared.state.package_ref?.persisted === true
-          && ownedOpenedPackage.document_id===prepared.state.document_id && ownedOpenedPackage.loginom_account===prepared.state.loginom_account
-          && ownedOpenedPackage.session_id===session.metadata.sessionId && prepared.state.session_id===session.metadata.sessionId
-          && ownedOpenedPackage.package_ref.path===prepared.state.package_ref.path ? prepared.state.package_ref.path : null;
         const failedOpen = normalCleanup && !lastSavedPackage
           && preparationRequest?.intent === 'open_package' && prepared?.operation_id === preparationRequest.operation_id
           && prepared.state?.status === 'NOT_READY' && prepared.state.reason === 'PACKAGE_OPEN_REJECTED'
@@ -1133,19 +1204,16 @@ export async function createBridge(config, session, { browserTransport: managedB
           && prepared.state.session_id === session.metadata.sessionId;
         // A refused navigation did not move the page. Retain the last issued
         // draft identity for teardown only; workspaceReady remains false.
-        const refusedDraftNavigation = normalCleanup && !lastSavedPackage && ownedUnsavedDraft?.state
-          && preparationRequest?.intent==='existing_workflow' && preparationRequest.graph_navigation
-          && prepared.operation_id===preparationRequest.operation_id
-          && prepared.state?.operation_id===preparationRequest.operation_id
-          && prepared.state.session_id===session.metadata.sessionId
-          && prepared.state.status==='NOT_READY' && prepared.state.phase==='graph_navigation'
-          && prepared.state.authenticated===true && prepared.state.created_draft===false
-          && prepared.state.effect_possible===false && prepared.effect_possible===false
-          && prepared.state.verification_required!==true
-          && preparationRequest.workflow_ref?.document_id===ownedUnsavedDraft.state.document_id
-          && ['workflow_id','tab_tid','prefix'].every(key=>preparationRequest.workflow_ref[key]===ownedUnsavedDraft.state.workflow_ref[key])
-          && JSON.stringify(preparationRequest.workflow_ref.navigation_path)===JSON.stringify(ownedUnsavedDraft.state.workflow_ref.navigation_path);
-        const cleanupState = refusedDraftNavigation ? ownedUnsavedDraft.state : prepared?.state;
+        const refusedDraftNavigation = normalCleanup && !lastSavedPackage
+          && refusedNavigationFor(prepared, preparationRequest, ownedUnsavedDraft?.state, session.metadata.sessionId);
+        const refusedOpenedState = refusedOpenedNavigation && !lastSavedPackage && !reopenedSave
+          && prepared === refusedOpenedNavigation.preparation
+          && refusedNavigationFor(prepared, preparationRequest, refusedOpenedNavigation.ready, session.metadata.sessionId)
+          && refusedNavigationBeforeClick(prepared.state) ? refusedOpenedNavigation.ready : null;
+        const cleanupState = refusedOpenedState ?? (refusedDraftNavigation ? ownedUnsavedDraft.state : prepared?.state);
+        // Native cleanup still verifies the exact package node, tab, account and server session.
+        const openedPackage = normalCleanup && !lastSavedPackage && (session.metadata.workspaceReady === true || refusedOpenedState)
+          && matchesOpenedPackage(ownedOpenedPackage, cleanupState, session.metadata.sessionId) ? cleanupState.package_ref.path : null;
         const unsavedDraft = failedDraft || normalCleanup && !lastSavedPackage
           && (preparationRequest?.intent === 'new_draft'&&cleanupState?.created_draft === true
             || preparationRequest?.intent === 'existing_workflow'&&(preparationRequest.graph_navigation||prepared?.after_refused_navigation===true)&&cleanupState?.status==='READY'
@@ -1178,7 +1246,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             try {
               const blocked = checkCleanupAdmission();
               if (blocked) cleanup = blocked;
-              else if (session.metadata.workspaceReady !== true && !unsavedDraft && !failedOpen || !packagePath && !unsavedDraft || !saveOperationId && !openedPackage && !unsavedDraft && !failedOpen
+              else if (session.metadata.workspaceReady !== true && !(openedPackage && refusedOpenedState) && !unsavedDraft && !failedOpen || !packagePath && !unsavedDraft || !saveOperationId && !openedPackage && !unsavedDraft && !failedOpen
                   || normalCleanup && lastSavedPackage && lastSavedPackage.document_id !== prepared.state?.document_id) {
                 cleanup = {status:'BLOCKED', reason:'CONFIRMED_SAVE_REQUIRED'};
               } else cleanup = await browserGate(async () => {
@@ -1239,7 +1307,9 @@ export async function createBridge(config, session, { browserTransport: managedB
                   cleanupOptions.cliDiscard=cleanupState.status!=='READY'||(!edited&&lastSavedPackage)?'require_clean':
                     edited?'unsaved_mutations':'no_mutations';
                 }
-                const response = await browser.callTool({name:'browser_run_code_unsafe', arguments:{code:makePackageCleanupCode(cleanupOptions)}}, undefined, {timeout:30000});
+                let code=makePackageCleanupCode(cleanupOptions);
+                if(refusedOpenedState) code=withOriginalOpenSession(code, ownedOpenedPackage.operation_id);
+                const response = await browser.callTool({name:'browser_run_code_unsafe', arguments:{code}}, undefined, {timeout:30000});
                 return parsePackageCleanupResult(response, cleanupOptions);
               });
             } catch { cleanup = {status:'BLOCKED', reason:'CLEANUP_OR_OPERATION_UNCONFIRMED'}; }

@@ -49,6 +49,34 @@ class ExternalClient {
       this.f.events.push('failed-open-browser');
       value=await this.f.native.runCode(code);
     }
+    else if(this.f.refusedNavigation&&code.includes('async function navigatePreparedGraph')){
+      const {scenario}=this.f;
+      const clickTimesOut=scenario==='opened-nav-refused-real-click'
+        ||scenario==='opened-nav-refused-after-uncertain'&&!this.f.events.includes('navigation-trial');
+      value=await Function('return ('+code+')')()({
+        evaluate:(_callback,{mode})=>{
+          if(mode==='lookup')return {exists:false};
+          if(mode==='reserve'&&scenario==='opened-nav-refused-trace')return {control_tid:'own-submodel;GenericEnterLabel;Label'};
+          assert.equal(mode,'selection');
+          return scenario==='opened-nav-refused-trace'?{}:{control_tid:'own-submodel;NodesControls'};
+        },
+        locator:()=>({click:({trial})=>{
+          this.f.events.push(trial?'navigation-trial':'navigation-click');
+          if(trial&&clickTimesOut)return;
+          throw Error('locator.click: Timeout 1000ms exceeded.\nCall log:\n\x1b[2m  - attempting click action'+(trial?' (trial run)':'')+'\x1b[22m');
+        }}),
+      });
+      if(scenario==='opened-nav-refused-operation')value.operation_id='different-operation';
+      if(scenario==='opened-nav-refused-session')value.session_id='different-session';
+      if(scenario==='opened-nav-refused-effect')value.effect_possible=value.verification_required=true;
+      if(scenario==='opened-nav-refused-unverified')delete value.verification_required;
+    }
+    else if(this.f.refusedNavigation&&code.includes('function executeScenario')){
+      this.f.events.push('scenario-execution');
+      value={status:'SUCCEEDED',action_key:'scenario.execution',action_revision:'1',operation_id:'deactivate-box',
+        phase:'verified',effect_possible:true,cleanup_complete:true,error:null,trace:[],output:{document_id:'own-doc',
+          workflow_id:'own-workflow',mode:'deactivate_subnodes',node_id:'own-submodel',result:'completed',nodes:[]}};
+    }
     else if(code.includes('async function prepareWorkspace')||
       this.f.scenario==='opened-navigated'&&code.includes('async function navigatePreparedGraph')){
       this.f.preparing?.resolve();
@@ -56,6 +84,13 @@ class ExternalClient {
       value={status:'READY',authenticated:true,target_verified:true,
       target,loginom_account:'test-2',document_id:'own-doc',created_draft:!this.f.scenario.startsWith('opened-'),ownership_verified:!this.f.scenario.startsWith('opened-'),effect_possible:true,workflow_ref:{tab_tid:'own-tab',prefix:'own',workflow_id:'own-workflow',navigation_path:[]},package_ref:this.f.scenario.startsWith('opened-')?{path,persisted:true}:{path:null,...(this.f.finishPreparation?{persisted:false}:{})}};
       value.session_id='own-session';
+      if(this.f.refusedNavigation){
+        value.operation_id=JSON.parse(code.slice(code.lastIndexOf('(page, ')+7,-1)).operationId;
+        this.f.openOperation=value.operation_id;
+        value.package_ref.read_only=false;
+        value.workflow_ref={tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',
+          workflow_id:'own-workflow',navigation_path:[{tid:'own-scenario',label:'Scenario'}]};
+      }
       if(this.f.scenario==='opened-navigated'){
         const {operationId,graphNavigation}=JSON.parse(code.slice(code.lastIndexOf('(page, ')+7,-1));
         const inside=graphNavigation?.direction==='enter';
@@ -108,6 +143,41 @@ class ExternalClient {
         modified:this.f.scenario==='dirty-after-save'&&this.f.saves===1,observation:'after_confirmed_save',read_only:true,persisted_content_verified:false};
     }
     else if(code.includes('async function closeOwnedPackage')){
+      if(this.f.refusedNavigation){
+        const {scenario}=this.f;
+        const packageNode={PackageFileName:path,ReadOnly:false,Package:{},HasRunningNodes:()=>scenario==='opened-nav-refused-native-running'};
+        const tab={getAttribute:()=>scenario==='opened-nav-refused-native-tab'?'another-tab':'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1'};
+        const document={contains:element=>element===tab,querySelectorAll:()=>[]};
+        const connection={Connected:true,UserName:scenario==='opened-nav-refused-native-account'?'another-account':'test-2',
+          Session:{async IsPackageModified(){
+            if(scenario==='opened-nav-refused-native-session-during-close')connection.Session={};
+            return false;
+          }}};
+        const original={phase:'verified',request:JSON.stringify({session:'own-session',intent:'open_package',packagePath:path}),packageNode,tab,
+          stepSession:{account:'test-2',connection,nativeSession:scenario==='opened-nav-refused-native-session'?{}:connection.Session}};
+        let closeStarted=false;
+        const map={FServerConnection:connection,HasRunningNodes:()=>false,PackageNodes:{Count:1,
+          Items:()=>scenario==='opened-nav-refused-native-package'?{}:packageNode},
+          ClosePackage:(node,save,checked)=>{
+            assert.deepEqual([node,save,checked],[packageNode,false,true]);
+            closeStarted=true;
+            return true;
+          }};
+        const browser={Map,document,location:{origin:'http://loginom.invalid'},
+          __loginomDockPreparationV1:{document,id:'own-doc',receipts:new Map([[this.f.openOperation,original]])},
+          bg:{app:{Version:'7.4.2',Application:{FInstance:{FMainForm:{FMapTree:map}}}}}};
+        let checks=0;
+        const guarded=await Function('return ('+code+')')()({
+          locator:()=>({}),waitForTimeout:()=>{},waitForFunction:()=>{throw Error('Fixture stops after native close admission');},
+          evaluate:(callback,args)=>++checks===1?vm.runInNewContext('('+callback.toString()+')',browser)(args):{},
+        });
+        if(!closeStarted){
+          assert.equal(checks,1);
+          assert.equal(guarded.reason,scenario==='opened-nav-refused-native-session-during-close'
+            ?'CLEANUP_SESSION_CHANGED':'ORIGINAL_OPEN_SESSION_UNCONFIRMED');
+          return {content:[{type:'text',text:JSON.stringify(guarded)}]};
+        }
+      }
       this.f.events.push('package-cleanup');
       if(this.f.page){
         this.f.cleanup=await Function('return ('+code+')')()(this.f.page);
@@ -115,7 +185,7 @@ class ExternalClient {
       }
       if(this.f.scenario==='product-native-error')throw Error('native response lost');
       if(this.f.scenario==='product-native-malformed')return {content:[{type:'text',text:'invalid native receipt'}]};
-      const [options,deadline]=JSON.parse('['+code.slice(code.lastIndexOf(')(page,')+7,-1)+']');
+      const [options,deadline]=JSON.parse('['+code.match(/\)\(page,(\{[^\n]+\},\d+)\)/)[1]+']');
       assert.ok(deadline>Date.now() && deadline<=Date.now()+30000);
       this.f.cleanupOptions=options;
       value={version:1,session_id:'own-session',document_id:'own-doc',status:this.f.scenario.endsWith('native-blocked')?'BLOCKED':'SUCCEEDED',package_closed:!this.f.scenario.endsWith('native-blocked'),
@@ -128,7 +198,7 @@ class ExternalClient {
       if(this.f.scenario==='discard-receipt')value.unsaved_changes_discarded=true;
       if(options.cliDiscard)value.unsaved_mutations_discarded=false;
       if(['mutated-after-save','opened-dirty','opened-edited','opened-saved-edited','opened-saved-manual-edit-share-url',
-        'opened-export-unknown','draft-dirty','draft-edited','draft-nav-refused-dirty'].includes(this.f.scenario)){
+        'opened-export-unknown','opened-nav-refused-dirty','draft-dirty','draft-edited','draft-nav-refused-dirty'].includes(this.f.scenario)){
         value.modified_before_close=true;
         if(['no_mutations','unsaved_mutations'].includes(options.cliDiscard)){
           value.unsaved_changes_discarded=true;
@@ -183,7 +253,7 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
     return f.runtime;
   }
   f.recordAction=options.onRecord;
-  const studioRuntime=f.share?executor.createActionRuntime(options):null;
+  const studioRuntime=f.share||f.refusedNavigation?executor.createActionRuntime(options):null;
   return {tools:[...executor.executorTools,...nodeApiTools.filter(tool=>tool.name==='dock_node_delete'),...(f.storageReturn?serverDownloadTools:[])],
     runStudioOp:studioRuntime?.runStudioOp,
     serverDownload:async(_args,_name,{onWorkflowReturn})=>{onWorkflowReturn?.(f.storageReturn);return f.storageReceipt;},
@@ -629,23 +699,36 @@ async function deletePreparedNode(client, session, failures, operation_id='delet
   assert.equal(reply.structuredContent?.status,'SUCCEEDED',JSON.stringify({reply,failures}));
 }
 
-for(const scenario of ['opened-clean','opened-navigated','opened-read-only','opened-dirty','opened-edited','opened-edited-saved','opened-saved-edited','opened-js-mapping-read',
+const openedNavigationRefusals=['','-repeated','-real-click','-after-uncertain','-trace','-effect','-unverified','-operation','-session',
+  '-document','-workflow','-tab','-path','-unowned','-unsettled','-unknown-action','-save-as','-native-session','-native-account',
+  '-native-session-during-close','-native-package','-native-tab','-native-running','-dirty','-desktop'].map(suffix=>'opened-nav-refused'+suffix);
+for(const scenario of ['opened-clean','opened-navigated',...openedNavigationRefusals,'opened-read-only','opened-dirty','opened-edited','opened-edited-saved','opened-saved-edited','opened-js-mapping-read',
   'opened-uncertain-saved','opened-saved-uncertain','opened-saved-manual-edit-share-url',
   'opened-path-mismatch','opened-busy','opened-unsettled','opened-not-persisted','opened-desktop'])
  test('normal shutdown of an opened package without Save: '+scenario,async t=>{
   const directory=await mkdtemp(join(tmpdir(),'cleanup-opened-'));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
-  const f=current={scenario,events:[],busy:false,saves:0,path,receipts:new Map(),catalog};
+  const refusedNavigation=openedNavigationRefusals.includes(scenario);
+  const afterSaveAs=scenario==='opened-nav-refused-save-as';
+  const desktop=scenario.endsWith('-desktop');
+  const f=current={scenario,refusedNavigation,events:[],busy:false,saves:0,path,receipts:new Map(),catalog};
   const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
-    metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+    metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){
+      const prep=this.metadata.workspacePreparation;
+      if(prep?.state?.phase!=='graph_navigation'||!f.changedRef)return;
+      const request=JSON.parse(prep.identity);
+      Object.assign(request.workflow_ref,f.changedRef);
+      prep.identity=JSON.stringify(request);
+    },
     artifactStore:{list:()=>[],async releaseUploads(){}}};
   const bridge=await createBridge({resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
     mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
-    loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2',closeSavedPackageOnShutdown:scenario!=='opened-desktop'},session);
+    loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2',closeSavedPackageOnShutdown:!desktop},session);
   const client=new AgentClient({name:'opened-cleanup',version:'1'});
   try{
     const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
-    const prepared=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',package_path:scenario==='opened-path-mismatch'?secondPath:path}});
+    const prepared=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',
+      package_path:['opened-path-mismatch','opened-nav-refused-unowned'].includes(scenario)?secondPath:path}});
     assert.notEqual(prepared.isError,true,JSON.stringify(prepared));
     const navigated=scenario==='opened-navigated';
     if(navigated){
@@ -665,6 +748,45 @@ for(const scenario of ['opened-clean','opened-navigated','opened-read-only','ope
       const returned=await navigate(child,{direction:'leave'});
       assert.deepEqual(returned.workflow_ref,parent.workflow_ref);
     }
+    if(refusedNavigation){
+      const state=JSON.parse(prepared.content[0].text).workspace;
+      assert.equal(state.status,'READY',state.reason);
+      const executed=await client.callTool({name:'dock_scenario_execution',arguments:{operation_id:'deactivate-box',
+        document_id:state.document_id,workflow_id:state.workflow_ref.workflow_id,mode:'deactivate_subnodes',node_id:'own-submodel'}});
+      assert.equal(executed.structuredContent?.status,'SUCCEEDED',JSON.stringify(executed));
+      if(afterSaveAs){
+        f.reopen=true;
+        const reply=await client.callTool({name:'dock_action_run',arguments:{operation_id:'own-save',
+          action_key:'package.save_as',parameters:{path:secondPath}}});
+        assert.notEqual(reply.isError,true,JSON.stringify(reply));
+      }
+      const ref={...state.workflow_ref,document_id:state.document_id};
+      if(scenario==='opened-nav-refused-document')f.changedRef={document_id:'foreign-document'};
+      if(scenario==='opened-nav-refused-workflow')f.changedRef={workflow_id:'foreign-workflow'};
+      if(scenario==='opened-nav-refused-tab')f.changedRef={tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-2',prefix:'MF;TF-2'};
+      if(scenario==='opened-nav-refused-path')f.changedRef={navigation_path:[{tid:'foreign-scenario',label:'Scenario'}]};
+      const attempts=['opened-nav-refused-repeated','opened-nav-refused-after-uncertain'].includes(scenario)?3:1;
+      for(let attempt=0;attempt<attempts;attempt++){
+        const reply=await client.callTool({name:'dock_prepare',arguments:{intent:'existing_workflow',operation_id:'refused-entry-'+attempt,
+          workflow_ref:ref,graph_navigation:{direction:'enter',node_ref:{
+            document_id:ref.document_id,workflow_id:ref.workflow_id,node_id:'own-submodel'}}}});
+        const refusal=JSON.parse(reply.content[0].text).workspace;
+        assert.equal(refusal?.status,'NOT_READY',reply.content[0].text);
+        const {state:held,effect_possible}=session.metadata.workspacePreparation;
+        assert.equal(held.phase,'graph_navigation');
+        assert.equal(held.effect_possible,scenario==='opened-nav-refused-effect');
+        assert.equal(effect_possible,held.effect_possible);
+        assert.equal(held.verification_required,scenario==='opened-nav-refused-unverified'?undefined:held.effect_possible);
+        assert.equal(held.trace.length,Number(scenario==='opened-nav-refused-trace'));
+        assert.equal(held.document_id,undefined);
+        assert.equal(held.workflow_ref,undefined);
+        assert.equal(session.metadata.workspaceReady,false);
+      }
+      assert.equal(f.events.filter(event=>event==='navigation-trial').length,attempts);
+      assert.equal(f.events.filter(event=>event==='navigation-click').length,
+        Number(['opened-nav-refused-real-click','opened-nav-refused-after-uncertain'].includes(scenario)));
+      assert.ok(f.events.indexOf('scenario-execution')<f.events.indexOf('navigation-trial'));
+    }
     if(scenario==='opened-js-mapping-read'){
       const operation_id='read-js-mapping';
       await f.recordAction({phase:'node_phase_completed',action_key:'node.apply',operation_id,
@@ -679,7 +801,7 @@ for(const scenario of ['opened-clean','opened-navigated','opened-read-only','ope
     const recordUnconfirmedDelete=()=>f.recordAction({phase:'completed',action_key:'node.delete',operation_id:'unconfirmed-delete',
       parameters:{document_id:'own-doc'},outcome:{status:'FAILED',action_key:'node.delete',operation_id:'unconfirmed-delete',
         effect_possible:true,cleanup_complete:true}});
-    if(scenario==='opened-uncertain-saved')await recordUnconfirmedDelete();
+    if(['opened-uncertain-saved','opened-nav-refused-unknown-action'].includes(scenario))await recordUnconfirmedDelete();
     const saved=['opened-saved-edited','opened-edited-saved','opened-uncertain-saved','opened-saved-uncertain',
       'opened-saved-manual-edit-share-url'].includes(scenario);
     if(saved){
@@ -702,16 +824,16 @@ for(const scenario of ['opened-clean','opened-navigated','opened-read-only','ope
           effect_possible:true,cleanup_complete:true,output:{}}});
     }
     if(scenario==='opened-not-persisted')session.metadata.workspacePreparation.state.package_ref.persisted=false;
-    f.busy=scenario==='opened-busy';f.unsettled=scenario==='opened-unsettled';
+    f.busy=scenario==='opened-busy';f.unsettled=['opened-unsettled','opened-nav-refused-unsettled'].includes(scenario);
     const result=await bridge.close();
-    if(scenario==='opened-desktop'){
+    if(desktop){
       assert.equal(result.package_cleanup,undefined);
       assert.equal(f.events.includes('package-cleanup'),false);
       return;
     }
     const cleanup=JSON.parse(await readFile(join(directory,'saved-package-cleanup.json'),'utf8'));
-    assert.equal(result.browser_transport_closed,true);assert.equal(f.saves,Number(saved));
-    assert.equal(cleanup.save_operation_id,saved?'own-save':null);
+    assert.equal(result.browser_transport_closed,true);assert.equal(f.saves,Number(saved||afterSaveAs));
+    assert.equal(cleanup.save_operation_id,saved||afterSaveAs?'own-save':null);
     if(scenario==='opened-saved-manual-edit-share-url'){
       assert.equal(f.cleanupOptions.cliDiscard,'require_clean');
       assert.equal(cleanup.status,'BLOCKED');
@@ -721,12 +843,19 @@ for(const scenario of ['opened-clean','opened-navigated','opened-read-only','ope
       assert.equal(cleanup.unsaved_mutations_discarded,false);
       return;
     }
-    const dirty=['opened-dirty','opened-edited','opened-saved-edited'].includes(scenario);
-    const warned=['opened-edited','opened-saved-edited'].includes(scenario);
-    const closed=dirty||saved&&scenario!=='opened-saved-uncertain'||['opened-clean','opened-navigated','opened-read-only','opened-js-mapping-read'].includes(scenario);
+    const dirty=['opened-dirty','opened-edited','opened-saved-edited','opened-nav-refused-dirty'].includes(scenario);
+    const warned=['opened-edited','opened-saved-edited','opened-nav-refused-dirty'].includes(scenario);
+    const closed=dirty||saved&&scenario!=='opened-saved-uncertain'||['opened-clean','opened-navigated','opened-nav-refused',
+      'opened-nav-refused-repeated','opened-read-only','opened-js-mapping-read'].includes(scenario);
     assert.equal(cleanup.status,closed?'SUCCEEDED':'BLOCKED',cleanup.reason);
     if(scenario==='opened-saved-uncertain')assert.equal(cleanup.reason,'AMBIGUOUS_OPERATION');
     assert.equal(f.events.includes('package-cleanup'),closed||scenario==='opened-dirty');
+    if(refusedNavigation){
+      assert.equal(session.metadata.workspaceReady,false);
+      if(f.cleanupOptions)assert.equal(f.cleanupOptions.cliDiscard,'unsaved_mutations');
+    }
+    if(scenario.startsWith('opened-nav-refused-native-'))assert.equal(cleanup.reason,
+      scenario==='opened-nav-refused-native-session-during-close'?'CLEANUP_SESSION_CHANGED':'ORIGINAL_OPEN_SESSION_UNCONFIRMED');
     if(closed){
       assert.equal(cleanup.package_closed,true);assert.equal(cleanup.logged_out,true);
       assert.equal(cleanup.policy,saved?'last_confirmed_own_save':'opened_saved_package');assert.equal(cleanup.package_path,path);
@@ -735,7 +864,7 @@ for(const scenario of ['opened-clean','opened-navigated','opened-read-only','ope
       if(scenario==='opened-js-mapping-read')assert.equal(f.cleanupOptions.cliDiscard,'no_mutations');
       assert.equal(f.cleanupOptions.diagnosticDiscard,false);assert.equal(f.cleanupOptions.diagnosticReadOnly,scenario==='opened-read-only');
       assert.equal(f.cleanupOptions.documentId,'own-doc');
-      assert.equal(f.cleanupOptions.tabTid,navigated?'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1':'own-tab');
+      assert.equal(f.cleanupOptions.tabTid,navigated||refusedNavigation?'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1':'own-tab');
     }
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
  });
