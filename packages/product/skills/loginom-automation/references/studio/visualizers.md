@@ -54,3 +54,31 @@ changes. Sending the same request with the same ID returns the recorded outcome.
 
 Card edits stay in the working package. Source activation, source changes and
 package writes are separate operations.
+
+## Chart and Cube
+
+Use `dock_visualizer_chart_cube` from the prepared scenario canvas with the same
+document, workflow, node and output identity. Use exact technical field names.
+Dock checks the active tabular output schema before opening ViewsForm. Unknown
+fields and nonnumeric series or facts return `NOT_APPLIED` with
+`effect_possible: false` and `cleanup_complete: true`.
+
+- **Диаграмма** (VIEW-07). Pass `kind: "chart"` and `column: "Value"`. Use the
+  default row-index X axis and orientation. Dock opens the native series editor
+  from the field's drop handler and verifies that Studio draws the requested SVG
+  series. `output.chart` includes the trace length and up to eight numeric points.
+- **Куб** (VIEW-08). Pass `kind: "cube"`, `dimension: "RowID"` and `fact: "Value"`.
+  Use distinct fields and a flat Cube with zero column dimensions. Dock puts the
+  dimension in rows and enables «Сумма» in «Настроить факты». `output.cube`
+  includes up to eight rendered group labels and formatted cell values. `total`
+  is the displayed grand total, or null when it is outside the rendered frame.
+
+Dock opens the matching card or creates one. Pass `view_guid` to choose among
+multiple observed cards. A verified receipt confirms return to the prepared
+scenario. Chart and Cube edits stay in the working package without Save or Save As.
+
+If the result is `AMBIGUOUS`, inspect the original `operation_id`. When the
+original result was verified before an interrupted return, observe the same
+scenario and use `accept_observed_state` with that observation and a new
+`recovery_operation_id`. The recovery validates the original proof and scenario
+without repeating a gesture.
