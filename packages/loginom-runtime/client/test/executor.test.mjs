@@ -908,6 +908,21 @@ test('a sent Save refusal survives cleanup timeout, inspect and restore without 
   }
 });
 
+test('Save deadline bounds a stalled dialog read in the MCP sandbox', async () => {
+  const page = linkPage(), waits = [];
+  page.locator = () => ({ count: () => new Promise(() => {}) });
+  page.waitForTimeout = async ms => { waits.push(ms); };
+  const code = makeCapabilityCode(actions.get('package.save_checkpoint'), selectors, {
+    path: '/user/data/packages/stalled.lgp', conflict_policy: 'fail',
+  }, { mode: 'apply', expected_build: build, deadline_at: Date.now() - 1 });
+  const outcome = await runInNewContext('(' + code + ')')(page);
+  assert.deepEqual(waits, [1000]);
+  assert.equal(outcome.output.save_deadline.last_stage, 'preflight');
+  assert.equal(outcome.output.save_deadline.dialog_state, null);
+  assert.equal(outcome.effect_possible, false);
+  assert.equal(outcome.trace.some(entry => entry.event === 'save_requested'), false);
+});
+
 for (const [stage, gesture, picker, submits, lostResponse] of [
   ['wait_save_dialog', 'packages.save_as', false, 0, false],
   ['stage_filename', 'packages.save_as', true, 0, false],
@@ -916,6 +931,10 @@ for (const [stage, gesture, picker, submits, lostResponse] of [
   const page = linkPage(), click = page.click.bind(page), records = [];
   const deadlineAt = page.clock + 10000;
   let replies = 0, writes = 0;
+  // Playwright MCP runs the capability outside the DOM, without global timers.
+  await page.execute('async () => true');
+  delete page.context.setTimeout;
+  delete page.context.clearTimeout;
   const engine = runtime(page, {
     onRecord: async record => records.push(record),
     execute: async code => {

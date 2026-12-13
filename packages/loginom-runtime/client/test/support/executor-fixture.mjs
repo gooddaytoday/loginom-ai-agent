@@ -213,7 +213,12 @@ class Page extends EventEmitter {
   }
   locator(query) { return new Locator(this, () => this.match(query)); }
   viewportSize() { return { width: 1600, height: 1000 }; }
-  async waitForTimeout(ms) { this.clock += ms; }
+  async waitForTimeout(ms) {
+    const due = this.clock + ms;
+    // Let ready locator reads settle before a competing timeout.
+    await new Promise(resolve => setImmediate(resolve));
+    this.clock = Math.max(this.clock, due);
+  }
   uiReference(tid) { if (!this.uiRefs.has(tid)) this.uiRefs.set(tid, 'ui-fixture-' + (this.uiRefs.size + 1)); return this.uiRefs.get(tid); }
   uiSnapshot() {
     const graph = this.elements(), workflow = { tab_tid: this.tabTid, prefix: this.prefix };

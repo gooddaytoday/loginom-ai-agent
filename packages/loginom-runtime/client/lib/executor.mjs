@@ -2052,12 +2052,12 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       && (await title.innerText()).trim() === 'Восстановление сессии';
   };
   const captureSaveDeadline = async (lastStage, checkReconnect = false) => {
-    let timer;
-    const expired = new Promise(resolve => { timer = setTimeout(resolve, 1000, null); });
+    // The MCP execution context provides Playwright's page but no global timers.
+    const expired = page.waitForTimeout(1000).then(() => null, () => null);
     const [dialogState, reconnect] = await Promise.all([
       Promise.race([readSaveDialogState().catch(() => null), expired]),
       checkReconnect && Promise.race([readSaveReconnectPrompt().catch(() => false), expired]),
-    ]).finally(() => clearTimeout(timer));
+    ]);
     return { details: { last_stage: lastStage, dialog_state: dialogState }, reconnect: reconnect === true };
   };
   const verifyOpenCheckpoint = async (before, continuationsBefore) => {
