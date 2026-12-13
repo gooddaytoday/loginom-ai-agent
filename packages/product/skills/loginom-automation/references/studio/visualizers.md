@@ -82,3 +82,13 @@ original result was verified before an interrupted return, observe the same
 scenario and use `accept_observed_state` with that observation and a new
 `recovery_operation_id`. The recovery validates the original proof and scenario
 without repeating a gesture.
+
+## Linear Regression Report
+
+Use `dock_visualizer_regression_report` with the prepared document, workflow
+and node IDs for a trained, active Linear Regression. Dock binds Component and
+opens its linear report, adding a card to the working package if absent. Pass
+an observed `view_guid` to resolve multiple matching cards. The receipt gives
+the intercept, named coefficients and ordinary R² as displayed, and confirms
+return to the scenario. Dock does not train, execute, export or save. After
+`AMBIGUOUS`, inspect the original operation before taking another action.

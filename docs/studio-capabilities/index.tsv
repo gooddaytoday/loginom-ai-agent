@@ -72,9 +72,9 @@ SCN-10	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
 SCN-11	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
 SCN-26	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
 SCN-12	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
-SCN-13	scenario-canvas	Поддержано	1	0	-	-	-	-	-	-
+SCN-13	scenario-canvas	Принято	1	0	2034	d929ba904fb4d72d6c5f9d3577302274b4227778	-	-	LAB-5225	-
 SCN-14	scenario-canvas	Принято	1	0	2022	473e9d91806648eb8fdcac15cf4e9a2c0bbd1297	-	-	LAB-5097	-
-SCN-15	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
+SCN-15	scenario-canvas	Принято	1	0	2034	d929ba904fb4d72d6c5f9d3577302274b4227778	-	-	LAB-5225	-
 SCN-16	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
 SCN-17	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
 SCN-18	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
@@ -92,15 +92,15 @@ SCN-31	scenario-canvas	Принято	1	0	2037	d07e9b535d076297bbcd688e582161c89
 SCN-32	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
 SCN-33	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
 SCN-34	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
-SCN-35	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
+SCN-35	scenario-canvas	Принято	1	0	2034	d929ba904fb4d72d6c5f9d3577302274b4227778	-	-	LAB-5225	-
 SCN-36	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
 SCN-37	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
 SCN-38	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
 SCN-39	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
 SCN-40	scenario-canvas	Принято	1	0	2040	36115dd127df0bafd988ca6d066b5547879829af	-	-	LAB-5119	-
 SCN-41	scenario-canvas	Принято	1	0	2040	36115dd127df0bafd988ca6d066b5547879829af	-	-	LAB-5119	-
-SCN-42	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
-SCN-43	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
+SCN-42	scenario-canvas	Принято	1	0	2034	d929ba904fb4d72d6c5f9d3577302274b4227778	-	-	LAB-5225	-
+SCN-43	scenario-canvas	Принято	1	0	2034	d929ba904fb4d72d6c5f9d3577302274b4227778	-	-	LAB-5225	-
 SCN-44	scenario-canvas	В очереди	2	0	-	-	-	-	-	-
 SCN-45	scenario-canvas	В очереди	2	0	-	-	-	-	-	-
 SCN-46	scenario-canvas	В очереди	2	0	-	-	-	-	-	-
@@ -131,14 +131,14 @@ VAR-19	variables	Принято	1	0	2033	e0acf2a59b0bb9fcdbddc29a152677e542c6470
 VAR-20	variables	В очереди	2	0	-	-	-	-	-	-
 VAR-21	variables	Не проверено	2	0	-	-	-	-	-	-
 VAR-22	variables	В очереди	2	0	-	-	-	-	-	-
-CONN-01	connections	Подтверждённый пробел	1	0	-	-	-	-	-	-
-CONN-02	connections	Подтверждённый пробел	1	0	-	-	-	-	-	-
-CONN-03	connections	Подтверждённый пробел	1	0	-	-	-	-	-	-
+CONN-01	connections	Принято	1	0	2030	1004e77d53bc24cabdbfcaf8bfee8e71a469832f	-	-	LAB-5093	-
+CONN-02	connections	Принято	1	0	2030	1004e77d53bc24cabdbfcaf8bfee8e71a469832f	-	-	LAB-5093	-
+CONN-03	connections	Принято	1	0	2030	1004e77d53bc24cabdbfcaf8bfee8e71a469832f	-	-	LAB-5093	-
 CONN-04	connections	Подтверждённый пробел	2	0	-	-	-	-	-	-
-CONN-05	connections	Подтверждённый пробел	1	0	-	-	-	-	-	-
+CONN-05	connections	Принято	1	0	2030	1004e77d53bc24cabdbfcaf8bfee8e71a469832f	-	-	LAB-5093	-
 CONN-06	connections	Подтверждённый пробел	2	0	-	-	-	-	-	-
 CONN-07	connections	Подтверждённый пробел	2	0	-	-	-	-	-	-
-CONN-08	connections	Подтверждённый пробел	1	0	-	-	-	-	-	-
+CONN-08	connections	Принято	1	0	2030	1004e77d53bc24cabdbfcaf8bfee8e71a469832f	-	-	LAB-5093	-
 CONN-09	connections	Принято	1	0	2020	1efca11d33b2a30156335adde19a49cb8c21fafc	-	-	LAB-4577	-
 CONN-10	connections	Подтверждённый пробел	1	0	-	-	-	-	-	-
 CONN-11	connections	Подтверждённый пробел	1	0	-	-	-	-	-	-
@@ -171,7 +171,7 @@ VIEW-05	visualizers	Принято	1	0	2029	d33e9ba441fdbf75c27079ad230e70611cd9
 VIEW-06	visualizers	Принято	1	0	2029	d33e9ba441fdbf75c27079ad230e70611cd97bff	-	-	LAB-5024	-
 VIEW-07	visualizers	Принято	1	0	2047	8c860c7ed5faedcd83b74e5ae28f7b7f6b162cf3	-	-	LAB-5111	-
 VIEW-08	visualizers	Принято	1	0	2047	8c860c7ed5faedcd83b74e5ae28f7b7f6b162cf3	-	-	LAB-5111	-
-VIEW-09	visualizers	Подтверждённый пробел	1	0	-	-	-	-	-	-
+VIEW-09	visualizers	Принято	1	0	2048	8fbf181f40346492649a1753d693adbb4670577f	-	-	LAB-5180	-
 VIEW-10	visualizers	Подтверждённый пробел	2	0	-	-	-	-	-	-
 VIEW-11	visualizers	Подтверждённый пробел	2	0	-	-	-	-	-	-
 VIEW-12	visualizers	Подтверждённый пробел	2	0	-	-	-	-	-	-

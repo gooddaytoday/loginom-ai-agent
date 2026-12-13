@@ -33,6 +33,13 @@ test('journal JSON preservation does not change default source redaction',()=>{
  assert.equal(redactor.redact({value}).value,'[1,2]');
 });
 
+test('REST redaction consumes the full OData path including RFC 3986 sub-delimiters',()=>{
+ const redactor=createRedactor();
+ const url="https://example.invalid/odata/Items('sample-id',Region='test')/part;v=1";
+ assert.equal(redactor.redact({provider:'rest',label:url}).label,'https://example.invalid/');
+ assert.equal(redactor.text('REST connection-ref label: '+url),'REST connection-ref label: https://example.invalid/');
+});
+
 test('operation evidence is durable, ordered and redacted independently of transcripts', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'dock-execution-journal-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -52,6 +59,25 @@ test('operation evidence is durable, ordered and redacted independently of trans
   assert.equal(redactor.text('user-password'),'[redacted]',
     'the source reader must inherit secrets learned by the same journal');
   if (process.platform !== 'win32') assert.equal((await stat(path)).mode & 0o777, 0o600);
+});
+
+test('journal masks a sensitive URL path parameter outside REST diagnostics', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'dock-execution-journal-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const record = createExecutionJournal({ directory, metadata: {} });
+  const origin = 'https://example.invalid';
+  const safeUrl = origin + '/item;format=demo';
+  const saved = await record({
+    phase: 'completed',
+    detail: 'Request failed at ' + safeUrl + ';password=' + 'fictional-value' + '/result',
+    safeUrl,
+  });
+  const persisted = JSON.parse(await readFile(join(directory, 'execution-events.jsonl'), 'utf8'));
+
+  for (const entry of [saved, persisted]) {
+    assert.ok(entry.detail === 'Request failed at ' + origin + '/', 'mask the path in the journal and ACK');
+    assert.ok(entry.safeUrl === safeUrl, 'retain a URL with a non-sensitive path parameter');
+  }
 });
 
 test('journal fails before mutation when evidence cannot be persisted safely', async t => {
