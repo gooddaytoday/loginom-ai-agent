@@ -163,6 +163,13 @@
   для записи копирования пакета (j08 №1, `/user/P2a.lgp`) упал `LOGINOM_ACCEPTED_FILE_UNAVAILABLE` → HTTP 500 (журнал службы
   13.12 17:03Z), `check` вернул `unknown` — тупик; запись перенесена в `~/beta-stabilize/quarantine-write-outcomes`.
   Начать 2.9 с этого: воспроизвести на стенде без агента и сделать снятие такой записи возможным.
+  Итог 13.12: причина — запись хоста хранит путь `/user/…`, а журнал копии рантайма — `/<учётка>/…`; сверка сравнивала
+  буквально. `485aae304d` переводит `/user/…` в папку учётки при сверке. Тест `node-host.test.ts` красный на старом коде
+  (`checkBeforeContinue` → `blockingFile`), после правки зелёный; `bash stage1/gui-run.sh hostfull …` — loginom-host 699 прошли,
+  54 пропущены, 0 упало, typecheck чист (рантайм не менялся: `git diff --stat 470a9d50ef..485aae304d -- packages/loginom-runtime`
+  пуст). Живьём: на `e170dab932` c01 + `stage2/kill-after-copy.py` → check `unknown`, accept HTTP 500; на `485aae304d`
+  `bash stage2/wo-check.sh` — `f1e68e7e … status applied`, `1a06839e … status applied`; `bash stage2/live-c01.sh 1`, `2` —
+  `failures: []`, копия открыта, 36 узлов, окна закрыты.
 
   - [ ] `HTTP_426` + `turn` + `idle` — 7 / 3
   - [ ] `LOGINOM_CALL_UNCERTAIN` + `package_check` — 6 / 3
@@ -182,7 +189,7 @@
   - [ ] `provider.no-route` + `turn` + `idle` — 2 / 2
   - [ ] `PACKAGE_CHECK_INVALID_EVIDENCE` + `package_check` — 2 / 2
   - [ ] `PACKAGE_CHECK_PLAN_COPY_CHANGED` + `package_apply_plan` + `prepare` — 2 / 2
-  - [ ] `LOGINOM_CALL_UNCERTAIN` + `dock_prepare` — 2 / 2
+  - [x] `LOGINOM_CALL_UNCERTAIN` + `dock_prepare` — 2 / 2 (копия по `/user/…` и нерешённая запись, `485aae304d`)
   - [ ] `NODE_CONFIGURATION_READBACK_FAILED` + `dock_node_wait` + `node_incomplete` + `transform.group_data` — 2 / 2
   - [ ] `NODE_APPLY_STOPPED` + `dock_node_wait` + `input_mapping` + `transform.calculator` — 2 / 1
   - [ ] `websearch` + ошибка инструмента — 2 / 2
