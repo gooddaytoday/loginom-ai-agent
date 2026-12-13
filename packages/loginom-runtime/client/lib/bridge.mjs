@@ -86,12 +86,18 @@ function matchesOpenedPackage(opened, state, sessionId) {
     && opened.package_ref.path === state.package_ref.path;
 }
 
-function refusedNavigationBeforeClick(state) {
+function refusedNavigationBeforeClick(state, request) {
   // A failed selection click can also leave an empty trace. Require Playwright's trial evidence.
-  return state.verification_required === false && state.connection_restore === undefined
-    && Array.isArray(state.trace) && state.trace.length === 0
-    && /^locator\.click: Timeout \d+ms exceeded\.\nCall log:\n/.test(state.reason)
-    && /^(?:\x1b\[2m)?  - attempting click action \(trial run\)(?:\x1b\[22m)?$/m.test(state.reason);
+  if (state.verification_required !== false || state.connection_restore !== undefined
+    || !Array.isArray(state.trace)
+    || !/^locator\.click: Timeout \d+ms exceeded\.\nCall log:\n/.test(state.reason)
+    || !/^(?:\x1b\[2m)?  - attempting click action \(trial run\)(?:\x1b\[22m)?$/m.test(state.reason)) return false;
+  if (state.trace.length === 0) return true;
+  const [entry] = state.trace;
+  return state.trace.length === 1 && request.graph_navigation.direction === 'enter'
+    && entry?.event === 'graph_navigation_prepared' && entry.direction === 'enter'
+    && typeof entry.control_tid === 'string' && entry.control_tid.startsWith(request.workflow_ref.prefix + ';Graph;')
+    && entry.control_tid.endsWith(';GenericEnterLabel;Label');
 }
 
 function originalOpenSession({sessionId, documentId, account, packagePath, tabTid, origin, loginomBuild}, operationId) {
@@ -111,7 +117,53 @@ function originalOpenSession({sessionId, documentId, account, packagePath, tabTi
     && map.HasRunningNodes()===false && open.packageNode.HasRunningNodes()===false;
 }
 
-function withOriginalOpenSession(code, operationId) {
+function reservedEntryForOpen(operationId, {id, request, controlTid}) {
+  const {session, ref, navigation} = request;
+  const prep = globalThis.__loginomDockPreparationV1;
+  const open = prep.receipts.get(operationId), receipt = prep.receipts.get(id);
+  const receipts = [...prep.receipts.values()];
+  if (receipt?.phase !== 'reserved' || receipt.request !== JSON.stringify(request)
+    || receipt.navigationStarted !== undefined || receipt.navigationReturnStarted !== undefined
+    || receipts.some(entry => entry.navigationSource && !['verified','superseded'].includes(entry.phase)
+      && (entry.phase !== 'reserved' || entry.navigationStarted !== undefined || entry.navigationReturnStarted !== undefined))) return false;
+  const source = receipt.navigationSource, owner = open.stepSession, sourceSession = source?.stepSession;
+  const path = JSON.stringify(ref.navigation_path);
+  if (source?.phase !== 'verified' || !receipts.includes(source)
+    || source.workflowId !== ref.workflow_id || source.packageNode !== open.packageNode || source.tab !== open.tab
+    || JSON.parse(source.request ?? 'null')?.session !== session || JSON.stringify(source.crumbs) !== path
+    || !sourceSession || !['account','connection','nativeSession','remote','local'].every(key => sourceSession[key] === owner[key])) return false;
+
+  const app = globalThis.bg.app, main = app.Application.FInstance.FMainForm;
+  const card = main.Items.Workspace.getActiveTab();
+  let workflow, packageNode;
+  for (let node = card?.Controller?.Node?.data?.node, depth = 0; node && depth < 32; node = node.ParentNode, depth++) {
+    if (node instanceof app.PackageTreeNode) { packageNode = node; break; }
+    if (!workflow && node instanceof app.WorkFlowTreeNode) workflow = node;
+  }
+  const model = card?.Controller?.FController, graph = model?.FDiagram?.FmxGraph;
+  const exact = tid => [...document.querySelectorAll('[data-tid=' + JSON.stringify(tid) + ']')];
+  const tabs = exact(ref.tab_tid), roots = exact(ref.prefix + ';ModelForm;cmpDiagram');
+  if (!workflow || workflow !== source.nodeTargetWorkflowNode || packageNode !== open.packageNode || !(model instanceof app.ModelForm)
+    || tabs.length !== 1 || tabs[0] !== source.tab || !source.tab.classList.contains('x-tab-active')
+    || roots.length !== 1 || roots[0] !== graph?.container || graph !== receipt.navigationGraph) return false;
+  const crumbs = [...document.querySelectorAll('[data-tid^=' + JSON.stringify(ref.prefix + ';cnrNaviMode;b.s_') + ']')]
+    .map(el => ({tid:el.getAttribute('data-tid'),label:el.textContent.trim()}));
+  if (JSON.stringify(crumbs) !== path) return false;
+
+  const node = receipt.navigationOwner, label = receipt.navigationControl;
+  const nodes = model.FDiagram.FNodes?.FCollection;
+  if (!Array.isArray(nodes) || nodes.length > 200 || !node || node.FGuid !== navigation.node_ref.node_id
+    || node.FGuid !== receipt.navigationOwnerGuid || node.data !== receipt.navigationOwnerData
+    || nodes.filter(entry => entry.FGuid === node.FGuid).length !== 1 || !nodes.includes(node)
+    || node.FIconCls !== 'bg-vendor-icon-modelgeneric' || !label || label !== node.FEnterLabel
+    || label.parent !== node || label.FCell?.parent !== node.FCell) return false;
+  const body = graph.view.getState(node.FCell)?.shape?.node;
+  const controls = exact(controlTid);
+  return body && graph.container.contains(body) && body.getAttribute('data-tid') + ';GenericEnterLabel;Label' === controlTid
+    && controls.length === 1 && controls[0] === graph.view.getState(label.FCell)?.text?.node;
+}
+
+function withOriginalOpenSession(code, operationId, reservation = null) {
   return `async page=>{
     let first=true;
     return (${code})({
@@ -120,11 +172,13 @@ function withOriginalOpenSession(code, operationId) {
         if(!first)return page.evaluate(callback,args);
         first=false;
         // Check the original Open in the same page evaluation that captures the cleanup session.
-        const begin=Function('return ({args,operationId})=>{'
+        const begin=Function('return ({args,operationId,reservation})=>{'
           + 'if(!args?.options || !('+${JSON.stringify(originalOpenSession.toString())}+')(args.options,operationId))'
           + 'return {reason:"ORIGINAL_OPEN_SESSION_UNCONFIRMED"};'
+          + 'if(reservation && !('+${JSON.stringify(reservedEntryForOpen.toString())}+')(operationId,reservation))'
+          + 'return {reason:"NAVIGATION_RESERVATION_UNCONFIRMED"};'
           + 'return ('+callback.toString()+')(args);}')();
-        return page.evaluate(begin,{args,operationId:${JSON.stringify(operationId)}});
+        return page.evaluate(begin,{args,operationId:${JSON.stringify(operationId)},reservation:${JSON.stringify(reservation)}});
       },
     });
   }`;
@@ -619,8 +673,8 @@ export async function createBridge(config, session, { browserTransport: managedB
           if (actionRuntime) {
             workspace = await dockGate(request.params.name, async () => {
               const previous = session.metadata.workspacePreparation;
-              const ready = session.metadata.workspaceReady === true ? previous?.state
-                : refusedOpenedNavigation?.preparation === previous ? refusedOpenedNavigation?.ready : null;
+              const retainedOpen = refusedOpenedNavigation?.preparation === previous ? refusedOpenedNavigation : null;
+              const ready = session.metadata.workspaceReady === true ? previous?.state : retainedOpen?.ready;
               const state = await prepareWorkspaceSession({ metadata: session.metadata,
               request: preparationRequest, signal: extra.signal,
               assertAllowed() {
@@ -683,13 +737,16 @@ export async function createBridge(config, session, { browserTransport: managedB
               save: () => session.save(catalog),
               });
               const preparation = session.metadata.workspacePreparation;
+              const controlTid = state.trace?.[0]?.control_tid;
               if (normalCleanup && !lastSavedPackage && !reopenedSave
                 && matchesOpenedPackage(ownedOpenedPackage, ready, session.metadata.sessionId)
                 && ready.loginom_account && ready.workflow_ref.tab_tid === ownedOpenedPackage.workflow_ref.tab_tid
                 && refusedNavigationFor(preparation, preparationRequest, ready, session.metadata.sessionId)
                 && isDeepStrictEqual(JSON.parse(preparation.identity), preparationRequest)
-                && refusedNavigationBeforeClick(state)) {
-                refusedOpenedNavigation = {preparation, ready};
+                && refusedNavigationBeforeClick(state, preparationRequest)
+                // A later selection-overlay timeout cannot replace reserved-entry evidence.
+                && (!retainedOpen?.controlTid || previous.operation_id === preparation.operation_id && retainedOpen.controlTid === controlTid)) {
+                refusedOpenedNavigation = {preparation, ready, identity:preparation.identity, controlTid};
               }
               if(normalCleanup&&state.status==='READY'&&preparationRequest.intent==='open_package'
                 &&state.created_draft===false&&state.package_ref?.persisted===true
@@ -1208,8 +1265,10 @@ export async function createBridge(config, session, { browserTransport: managedB
           && refusedNavigationFor(prepared, preparationRequest, ownedUnsavedDraft?.state, session.metadata.sessionId);
         const refusedOpenedState = refusedOpenedNavigation && !lastSavedPackage && !reopenedSave
           && prepared === refusedOpenedNavigation.preparation
+          && prepared.identity === refusedOpenedNavigation.identity
+          && prepared.state?.trace?.[0]?.control_tid === refusedOpenedNavigation.controlTid
           && refusedNavigationFor(prepared, preparationRequest, refusedOpenedNavigation.ready, session.metadata.sessionId)
-          && refusedNavigationBeforeClick(prepared.state) ? refusedOpenedNavigation.ready : null;
+          && refusedNavigationBeforeClick(prepared.state, preparationRequest) ? refusedOpenedNavigation.ready : null;
         const cleanupState = refusedOpenedState ?? (refusedDraftNavigation ? ownedUnsavedDraft.state : prepared?.state);
         // Native cleanup still verifies the exact package node, tab, account and server session.
         const openedPackage = normalCleanup && !lastSavedPackage && (session.metadata.workspaceReady === true || refusedOpenedState)
@@ -1308,7 +1367,12 @@ export async function createBridge(config, session, { browserTransport: managedB
                     edited?'unsaved_mutations':'no_mutations';
                 }
                 let code=makePackageCleanupCode(cleanupOptions);
-                if(refusedOpenedState) code=withOriginalOpenSession(code, ownedOpenedPackage.operation_id);
+                if(refusedOpenedState){
+                  const {controlTid} = refusedOpenedNavigation;
+                  const reservation = controlTid ? {id:preparationRequest.operation_id, controlTid,
+                    request:{session:cleanupOptions.sessionId,ref:preparationRequest.workflow_ref,navigation:preparationRequest.graph_navigation}} : null;
+                  code=withOriginalOpenSession(code, ownedOpenedPackage.operation_id, reservation);
+                }
                 const response = await browser.callTool({name:'browser_run_code_unsafe', arguments:{code}}, undefined, {timeout:30000});
                 return parsePackageCleanupResult(response, cleanupOptions);
               });

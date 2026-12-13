@@ -56,7 +56,7 @@ class ExternalClient {
       value=await Function('return ('+code+')')()({
         evaluate:(_callback,{mode})=>{
           if(mode==='lookup')return {exists:false};
-          if(mode==='reserve'&&scenario==='opened-nav-refused-trace')return {control_tid:'own-submodel;GenericEnterLabel;Label'};
+          if(mode==='reserve'&&scenario==='opened-nav-refused-trace')return {control_tid:'MF;TF-1;Graph;Box;GenericEnterLabel;Label'};
           assert.equal(mode,'selection');
           return scenario==='opened-nav-refused-trace'?{}:{control_tid:'own-submodel;NodesControls'};
         },
@@ -71,7 +71,10 @@ class ExternalClient {
       if(scenario==='opened-nav-refused-effect')value.effect_possible=value.verification_required=true;
       if(scenario==='opened-nav-refused-unverified')delete value.verification_required;
     }
-    else if(this.f.refusedNavigation&&code.includes('function executeScenario')){
+    else if(this.f.preparedEntry&&code.includes('async function navigatePreparedGraph')){
+      value=await Function('return ('+code+')')()(this.f.page);
+    }
+    else if((this.f.refusedNavigation||this.f.preparedEntry)&&code.includes('function executeScenario')){
       this.f.events.push('scenario-execution');
       value={status:'SUCCEEDED',action_key:'scenario.execution',action_revision:'1',operation_id:'deactivate-box',
         phase:'verified',effect_possible:true,cleanup_complete:true,error:null,trace:[],output:{document_id:'own-doc',
@@ -84,6 +87,11 @@ class ExternalClient {
       value={status:'READY',authenticated:true,target_verified:true,
       target,loginom_account:'test-2',document_id:'own-doc',created_draft:!this.f.scenario.startsWith('opened-'),ownership_verified:!this.f.scenario.startsWith('opened-'),effect_possible:true,workflow_ref:{tab_tid:'own-tab',prefix:'own',workflow_id:'own-workflow',navigation_path:[]},package_ref:this.f.scenario.startsWith('opened-')?{path,persisted:true}:{path:null,...(this.f.finishPreparation?{persisted:false}:{})}};
       value.session_id='own-session';
+      if(this.f.preparedEntry){
+        value.operation_id='prepare';
+        value.workflow_ref=this.f.preparedEntry;
+        value.package_ref.read_only=false;
+      }
       if(this.f.refusedNavigation){
         value.operation_id=JSON.parse(code.slice(code.lastIndexOf('(page, ')+7,-1)).operationId;
         this.f.openOperation=value.operation_id;
@@ -173,8 +181,8 @@ class ExternalClient {
         });
         if(!closeStarted){
           assert.equal(checks,1);
-          assert.equal(guarded.reason,scenario==='opened-nav-refused-native-session-during-close'
-            ?'CLEANUP_SESSION_CHANGED':'ORIGINAL_OPEN_SESSION_UNCONFIRMED');
+          assert.equal(guarded.reason,scenario==='opened-nav-refused-native-session-during-close'?'CLEANUP_SESSION_CHANGED'
+            :scenario==='opened-nav-refused-trace'?'NAVIGATION_RESERVATION_UNCONFIRMED':'ORIGINAL_OPEN_SESSION_UNCONFIRMED');
           return {content:[{type:'text',text:JSON.stringify(guarded)}]};
         }
       }
@@ -253,7 +261,7 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
     return f.runtime;
   }
   f.recordAction=options.onRecord;
-  const studioRuntime=f.share||f.refusedNavigation?executor.createActionRuntime(options):null;
+  const studioRuntime=f.share||f.refusedNavigation||f.preparedEntry?executor.createActionRuntime(options):null;
   return {tools:[...executor.executorTools,...nodeApiTools.filter(tool=>tool.name==='dock_node_delete'),...(f.storageReturn?serverDownloadTools:[])],
     runStudioOp:studioRuntime?.runStudioOp,
     serverDownload:async(_args,_name,{onWorkflowReturn})=>{onWorkflowReturn?.(f.storageReturn);return f.storageReceipt;},
@@ -306,6 +314,8 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
   ['share-clean:Unit2',0],['share-clean:reports',0],['share-dirty:Unit2',0],['share-dirty:reports',0],
   ['share-missing:Unit999/workflow',0],
   ['share-draft:absolute',0],['share-draft:personal',0],
+  ['prepared-entry',0],['prepared-entry-repeated',0],['prepared-entry-downgrade',0],['prepared-entry-started',0],
+  ['prepared-entry-other-pending',0],['prepared-entry-request',0],['prepared-entry-source',0],['prepared-entry-owner',0],
 ])test('Chromium managed cleanup: '+fault,{timeout:45000},async t=>{
   const [,share]=fault.split(':');
   const dirty=fault.startsWith('share-dirty');
@@ -449,6 +459,37 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
   });
   const page=await browser.newPage();await page.goto(url);
   const f=current={scenario:draftShare?'draft-clean':'opened-clean',events:[],saves:0,path:packagePath,catalog,page,share,draftShare,receipts:new Map()};
+  if(fault.startsWith('prepared-entry'))f.preparedEntry=await page.evaluate(packagePath=>{
+    const app=bg.app, main=app.Application.FInstance.FMainForm;
+    const source=__loginomDockPreparationV1.receipts.get('prepare');
+    const prefix='MF;TF-1', tab_tid='MF;cntMain;cntWorkspace;Workspace;t.br;tb-1';
+    const workflow=new app.WorkFlowTreeNode();
+    workflow.ParentNode=source.packageNode;
+    source.tab.dataset.tid=tab_tid;
+    source.tab.classList.add('x-tab-active');
+    source.request=JSON.stringify({session:'own-session',intent:'open_package',packagePath});
+    source.stepWorkflowNode=workflow;
+    const element=(parent,tid,label)=>{
+      const el=document.createElement('section');el.dataset.tid=tid;el.textContent=label;parent.append(el);return el;
+    };
+    const canvas=element(document.querySelector('main'),prefix+';ModelForm;cmpDiagram','');
+    const crumb=element(canvas,prefix+';cnrNaviMode;b.s_1','Scenario');
+    source.crumbs=[{tid:crumb.dataset.tid,label:crumb.textContent}];
+    const body=element(canvas,prefix+';Graph;Box','Box');
+    const entry=element(canvas,body.dataset.tid+';GenericEnterLabel;Label','Enter');
+    entry.style.pointerEvents='none';
+    gestures.navigation=0;
+    entry.onclick=()=>gestures.navigation++;
+    const owner={FGuid:'own-submodel',FIconCls:'bg-vendor-icon-modelgeneric',FCell:{},data:{}};
+    owner.FEnterLabel={parent:owner,FCell:{parent:owner.FCell}};
+    const states=new Map([[owner.FCell,{shape:{node:body}}],[owner.FEnterLabel.FCell,{text:{node:entry}}]]);
+    const controller=main.Items.Workspace.getActiveTab().Controller;
+    controller.Node={data:{node:workflow}};
+    controller.FController=Object.assign(new app.ModelForm(),{FDiagram:{
+      FmxGraph:{container:canvas,view:{getState:cell=>states.get(cell)}},FNodes:{FCollection:[owner]},
+    }});
+    return {prefix,tab_tid,workflow_id:source.workflowId,navigation_path:source.crumbs};
+  },packagePath);
   const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
     metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
     artifactStore:{list:()=>[],async releaseUploads(){}}};
@@ -460,6 +501,86 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
   const prepared=await client.callTool({name:'dock_prepare',arguments:draftShare
     ?{intent:'new_draft'}:{intent:'open_package',package_path:packagePath}});
   assert.notEqual(prepared.isError,true,JSON.stringify(prepared));
+  if(f.preparedEntry){
+    const opened=JSON.parse(prepared.content[0].text).workspace;
+    const executed=await client.callTool({name:'dock_scenario_execution',arguments:{operation_id:'deactivate-box',
+      document_id:opened.document_id,workflow_id:opened.workflow_ref.workflow_id,mode:'deactivate_subnodes',node_id:'own-submodel'}});
+    assert.equal(executed.structuredContent?.status,'SUCCEEDED',JSON.stringify(executed));
+    const workflow_ref={...opened.workflow_ref,document_id:opened.document_id};
+    const operation_id='refused-entry';
+    const control_tid='MF;TF-1;Graph;Box;GenericEnterLabel;Label';
+    const request={intent:'existing_workflow',operation_id,timeout_ms:1000,workflow_ref,
+      graph_navigation:{direction:'enter',node_ref:{document_id:opened.document_id,
+        workflow_id:opened.workflow_ref.workflow_id,node_id:'own-submodel'}}};
+    const downgrade=fault==='prepared-entry-downgrade';
+    const attempts=fault==='prepared-entry-repeated'?3:downgrade?2:1;
+    for(let i=0;i<attempts;i++){
+      const selectionTrial=downgrade&&i===1;
+      if(selectionTrial)await page.evaluate(id=>{
+        const receipts=__loginomDockPreparationV1.receipts, receipt=receipts.get(id);
+        const {navigationOwner:owner,navigationGraph:graph}=receipt;
+        const body=graph.view.getState(owner.FCell).shape.node;
+        graph.view.getState(owner.FEnterLabel.FCell).text.node.remove();
+        owner.FEnterLabel.FCell.visible=false;
+        const selection=document.createElement('section');
+        selection.dataset.tid=body.dataset.tid+';NodesControls';
+        selection.style.pointerEvents='none';
+        selection.onclick=()=>gestures.navigation++;
+        graph.container.append(selection);
+        owner.FControls={parent:owner,FCell:{parent:owner.FCell}};
+        const read=graph.view.getState;
+        graph.view.getState=cell=>cell===owner.FEnterLabel.FCell?null
+          :cell===owner.FControls.FCell?{shape:{node:selection}}:read(cell);
+        receipts.delete(id);
+      },operation_id);
+      const reply=await client.callTool({name:'dock_prepare',arguments:request});
+      assert.equal(JSON.parse(reply.content[0].text).workspace?.status,'NOT_READY',reply.content[0].text);
+      const {state}=session.metadata.workspacePreparation;
+      assert.match(state.reason,/attempting click action \(trial run\)/);
+      assert.equal(state.effect_possible,false);
+      assert.equal(state.verification_required,false);
+      assert.deepEqual(state.trace,selectionTrial?[]:[{event:'graph_navigation_prepared',direction:'enter',control_tid}]);
+      assert.deepEqual(await page.evaluate(id=>{
+        const receipt=__loginomDockPreparationV1.receipts.get(id);
+        return receipt?{phase:receipt.phase,started:receipt.navigationStarted??null}:null;
+      },operation_id),selectionTrial?null:{phase:'reserved',started:null});
+      assert.equal(session.metadata.workspaceReady,false);
+    }
+    const rejected=await client.callTool({name:'dock_scenario_execution',arguments:{operation_id:'second-deactivate',
+      document_id:opened.document_id,workflow_id:opened.workflow_ref.workflow_id,mode:'deactivate_subnodes',node_id:'own-submodel'}});
+    assert.equal(rejected.isError,true,JSON.stringify(rejected));
+    assert.equal(f.events.filter(event=>event==='scenario-execution').length,1);
+    await page.evaluate(({operation_id,fault})=>{
+      const receipts=__loginomDockPreparationV1.receipts, receipt=receipts.get(operation_id);
+      if(fault==='prepared-entry-started')receipt.navigationStarted=true;
+      if(fault==='prepared-entry-other-pending')receipts.set('unfinished',{...receipt,phase:'effect_possible',navigationStarted:true});
+      if(fault==='prepared-entry-request')receipt.request=JSON.stringify({...JSON.parse(receipt.request),session:'other-session'});
+      if(fault==='prepared-entry-source')receipt.navigationSource={...receipt.navigationSource};
+      if(fault==='prepared-entry-owner')receipt.navigationOwner={...receipt.navigationOwner};
+    },{operation_id,fault});
+    const blocked=!['prepared-entry','prepared-entry-repeated'].includes(fault);
+    const error=await closeManagedResources({bridge,session,client},[]).then(()=>null,error=>error);
+    const cleanup=JSON.parse(await readFile(join(directory,'saved-package-cleanup.json'),'utf8'));
+    if(blocked){
+      assert.match(error?.message??'',/LOGINOM_RUNTIME_CLEANUP_FAILED/);
+      assert.equal(cleanup.status,'BLOCKED');
+      assert.equal(cleanup.reason,downgrade?'CONFIRMED_SAVE_REQUIRED':'NAVIGATION_RESERVATION_UNCONFIRMED');
+      assert.deepEqual(await page.evaluate(()=>gestures),{close:0,avatar:0,logout:0,navigation:0});
+      assert.equal(await page.evaluate(()=>packageCount()),1);
+      assert.equal(f.saves,0);
+      return;
+    }
+    assert.equal(cleanup.status,'SUCCEEDED',JSON.stringify({shutdown_error:error?.message,cleanup}));
+    assert.ifError(error);
+    assert.equal(cleanup.policy,'opened_saved_package');
+    assert.equal(cleanup.save_operation_id,null);
+    assert.deepEqual(await page.evaluate(()=>gestures),{close:1,avatar:1,logout:1,navigation:0});
+    assert.deepEqual(await page.evaluate(()=>shareCalls),{opened:[],closed:[packagePath],save:0,saveAs:0});
+    assert.equal(await page.evaluate(()=>packageCount()),0);
+    assert.equal(f.saves,0);
+    assert.equal(session.metadata.workspaceReady,false);
+    return;
+  }
   if(replaceDraft){
     const submodel='00000000-0000-4000-8000-000000000001',report='00000000-0000-4000-8000-000000000002';
     const hash=share==='personal'?'#packages/./team/result.lgp':'#packages'+packagePath;
