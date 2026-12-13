@@ -81,7 +81,10 @@ function fixture({intercept='0,666667',coefficient='1,500000',r2='0,964286',rawV
       [fields[index][1],index===1?(rawValues?.[cell]??cell):cell]))}));
     const cells=rows.map(row=>row.map(value=>Object.assign(element(null,gridEl),{textContent:value})));
     return {...dom(gridEl),getVisibleColumns:()=>columns,
-      getView:()=>({getCell:(record,column)=>cells[records.indexOf(record)][columns.indexOf(column)]}),
+      getView:()=>({getCell:(record,column,returnDom)=>{
+        const cell=cells[records.indexOf(record)][columns.indexOf(column)];
+        return returnDom===true?cell:{dom:cell};
+      }}),
       getStore:()=>({
       isLoading:()=>false,getRange:()=>records,getCount:()=>records.length,
     })};
