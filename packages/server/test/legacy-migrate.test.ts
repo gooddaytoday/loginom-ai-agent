@@ -7,7 +7,7 @@ import path from "node:path"
 import { tempGlobalLayer } from "../../core/test/fixture/global"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { LegacyMigrate } from "../src/legacy-migrate"
-import { legacyDirectories, restoreLegacy } from "./fixture/legacy/restore"
+import { closeFixture, legacyDirectories, readFixture, restoreLegacy } from "./fixture/legacy/restore"
 
 const migrate = (input: LegacyMigrate.Input) =>
   Effect.runPromiseExit(LegacyMigrate.run(input).pipe(Effect.provide(tempGlobalLayer)))
@@ -18,10 +18,19 @@ const hash = async (file: string) =>
   new Bun.CryptoHasher("sha256").update(await Bun.file(file).arrayBuffer()).digest("hex")
 
 const rows = <T>(file: string, query: string) => {
-  const db = new Database(file, { readonly: true })
+  const db = readFixture(file)
   const result = db.query(query).all() as T[]
   db.close()
   return result
+}
+
+// A closed migration output on macOS may retain an empty WAL and the corresponding shared-memory index.
+async function checkpointFiles(file: string) {
+  const name = path.basename(file)
+  if (process.platform !== "darwin" || !existsSync(file + "-wal")) return [name]
+  expect((await fs.stat(file + "-wal")).size).toBe(0)
+  expect((await fs.stat(file + "-shm")).isFile()).toBe(true)
+  return [name, name + "-shm", name + "-wal"]
 }
 
 const failure = (exit: Exit.Exit<unknown, unknown>) =>
@@ -57,6 +66,22 @@ function expectPartsMigrated(legacy: string, next: string) {
 }
 
 describe("LegacyMigrate", () => {
+  // Loginom AI Agent (macOS WAL): a closed WAL database can have no sidecars at all.
+  test("reads a closed WAL profile at a URI-sensitive path without creating sidecars", async () => {
+    await using dir = await tmpdir("loginom-migrate-")
+    const source = path.join(dir.path, "source %23 #1.db")
+    const target = path.join(dir.path, "target.db")
+    await restoreLegacy("0.4", source)
+    const original = await hash(source)
+    expect(await fs.readdir(dir.path)).toEqual([path.basename(source)])
+
+    const result = await migrate({ source, target, backup: LegacyMigrate.backupPath(source) })
+    expect(failure(result)).toBe("the migration succeeded")
+    expect(Exit.isSuccess(result) && result.value.status === "migrated" && result.value.summary.migrated.sessions).toBe(4)
+    expect(await hash(source)).toBe(original)
+    expect((await fs.readdir(dir.path)).sort()).toEqual([path.basename(source), ...(await checkpointFiles(target))])
+  })
+
   test("moves a 0.4 profile into the database at its own path, keeps it as the backup, and a rerun changes nothing", async () => {
     await using dir = await tmpdir("loginom-migrate-")
     const source = path.join(dir.path, "loginom-ai-agent.db")
@@ -77,7 +102,7 @@ describe("LegacyMigrate", () => {
       backup,
     })
     expect(await hash(backup)).toBe(original)
-    expect((await fs.readdir(dir.path)).sort()).toEqual(["loginom-ai-agent.db", "loginom-ai-agent.v1-backup.db"])
+    expect((await fs.readdir(dir.path)).sort()).toEqual([...(await checkpointFiles(source)), path.basename(backup)])
     expect(rows(source, "SELECT id FROM session_v2 ORDER BY id")).toEqual(
       rows(backup, "SELECT id FROM session ORDER BY id"),
     )
@@ -107,7 +132,7 @@ describe("LegacyMigrate", () => {
     expect(failure(exit)).toBe("the migration succeeded")
     expect(Exit.isSuccess(exit) && exit.value.status).toBe("migrated")
     expect(await hash(source)).toBe(original)
-    expect((await fs.readdir(dir.path)).sort()).toEqual(["loginom-ai-agent-local.db", "loginom-ai-agent.db"])
+    expect((await fs.readdir(dir.path)).sort()).toEqual([...(await checkpointFiles(target)), path.basename(source)])
     expect(rows(target, "SELECT COUNT(*) AS n FROM session_v2")).toEqual([{ n: 4 }])
     expect(expectPartsMigrated(source, target)).toBe(29)
   })
@@ -316,6 +341,7 @@ describe("LegacyMigrate", () => {
       "INSERT INTO session SELECT 'zzz', project_id, workspace_id, parent_id, slug, directory, path, title, version, share_url, summary_additions, summary_deletions, summary_files, summary_diffs, metadata, cost, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write, revert, permission, agent, model, time_created, time_updated, time_compacting, time_archived FROM session LIMIT 1",
     )
     db.close()
+    closeFixture(source)
     const original = await hash(source)
 
     const exit = await migrate({ source, target, backup: path.join(dir.path, "unused.db") })

@@ -10,6 +10,7 @@ import { eq, sql } from "drizzle-orm"
 import { randomUUID } from "node:crypto"
 import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import path from "node:path"
+import { pathToFileURL } from "node:url"
 import type { Database as SQLiteDatabase } from "bun:sqlite"
 import { Database } from "@opencode/core/database/database"
 import { importLegacyCredentials } from "@opencode/core/database/migration/20260805200742_import_legacy_credentials"
@@ -606,6 +607,12 @@ function isNext(db: SQLiteDatabase) {
 // A read-only open of a WAL database creates empty -wal and -shm files; close removes the ones this open created.
 function openReadOnly(Sqlite: typeof SQLiteDatabase, file: string) {
   const created = SIDECARS.map((suffix) => file + suffix).filter((sidecar) => !existsSync(sidecar))
+  // Loginom AI Agent (macOS WAL): Darwin SQLite cannot open a checkpointed WAL database read-only
+  // without sidecars. Only use the single-file view under the migration lock and never ignore a journal.
+  if (process.platform === "darwin" && created.length === SIDECARS.length && !existsSync(file + "-journal")) {
+    const db = new Sqlite(pathToFileURL(file).href + "?immutable=1", { readonly: true, strict: true })
+    return { db, close: () => db.close() }
+  }
   const db = new Sqlite(file, { readonly: true, strict: true })
   return {
     db,

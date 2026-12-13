@@ -1,9 +1,8 @@
 import { afterAll, expect, test } from "bun:test"
-import { Database } from "bun:sqlite"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { legacyDirectories, restoreLegacy } from "../../server/test/fixture/legacy/restore"
+import { closeFixture, legacyDirectories, readFixture, restoreLegacy } from "../../server/test/fixture/legacy/restore"
 import { CliProfile } from "../src/profile"
 import { isolatedEnv } from "./fixture/environment"
 
@@ -108,6 +107,7 @@ test("the server moves a 0.4 profile: the provider works with its key, skills an
   expect(await kept()).toEqual(before)
 
   // `migrate` after the server: the same report, and nothing changes.
+  closeFixture(path.join(data, "loginom-ai-agent.db"))
   const databases = await snapshot(await files(data, (name) => name.includes(".db")))
   const rerun = Bun.spawn([process.execPath, path.join(cli, "src/index.ts"), "migrate"], {
     cwd: cli,
@@ -136,8 +136,9 @@ test("a 0.4 CLI profile works in place: its service brings the sessions and the 
   const provider = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (request) => complete(request, authorizations) })
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "loginom-legacy-cli-profile-")))
   roots.push(root)
-  // The default profile of the dev channel on Linux, as 0.4 laid it out: directories 0700, files 0600.
-  const profile = path.join(root, "config", "com.loginom.aiagent.dev", "cli", "profiles", "default")
+  // Loginom AI Agent (macOS WAL): put the 0.4 profile where this platform looks for it in the isolated home.
+  const base = process.platform === "darwin" ? path.join(root, "Library", "Application Support") : path.join(root, "config")
+  const profile = path.join(base, "com.loginom.aiagent.dev", "cli", "profiles", "default")
   const config = path.join(profile, "config")
   const data = path.join(profile, "data")
   const loginom = path.join(profile, "loginom")
@@ -154,7 +155,8 @@ test("a 0.4 CLI profile works in place: its service brings the sessions and the 
   )
   await restoreLegacy("0.4", path.join(data, "loginom-ai-agent.db"), root)
   const { project } = legacyDirectories(root)
-  const recorded = new Database(path.join(data, "loginom-ai-agent.db"), { readonly: true })
+  // Loginom AI Agent (macOS WAL)
+  const recorded = readFixture(path.join(data, "loginom-ai-agent.db"))
   const sessions = recorded
     .query<{ id: string }, []>("SELECT id FROM session ORDER BY id")
     .all()
@@ -178,7 +180,8 @@ test("a 0.4 CLI profile works in place: its service brings the sessions and the 
   // config directory and database of isolatedEnv do not apply: the profile replaces them.
   const env = isolatedEnv(root, { XDG_CONFIG_HOME: path.join(root, "config") })
   // The profile's service port is pinned in its service config; the derived one is fixed per root.
-  const applied: NodeJS.ProcessEnv = { ...env }
+  // The parent has its own real home. Only the child must discover the default profile.
+  const applied: NodeJS.ProcessEnv = { ...env, LOGINOM_AI_AGENT_CLI_PROFILE: profile }
   CliProfile.apply(applied)
   const service = `service-${applied.LOGINOM_AI_AGENT_SERVICE_IDENTITY}.json`
   const free = Bun.serve({ port: 0, fetch: () => new Response() })

@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite"
-import { mkdirSync } from "node:fs"
+import { existsSync, mkdirSync, statSync, unlinkSync } from "node:fs"
+import { pathToFileURL } from "node:url"
 import path from "node:path"
 
 // Profiles written by the CLI of Loginom AI Agent 0.3.9 and 0.4.x themselves (generate.ts), kept as SQL dumps. The
@@ -18,6 +19,22 @@ export async function restoreLegacy(version: "0.3.9" | "0.4", file: string, root
   // Real profiles are WAL databases.
   db.run("PRAGMA journal_mode = WAL")
   db.close()
+}
+
+// Loginom AI Agent (macOS WAL): inspect an offline fixture without creating journals. A fixture with
+// changes in its WAL must be read through SQLite's regular journal handling.
+export function readFixture(file: string) {
+  const single = process.platform === "darwin" && !["-wal", "-shm", "-journal"].some((suffix) => existsSync(file + suffix))
+  return new Database(single ? pathToFileURL(file).href + "?immutable=1" : file, { readonly: true })
+}
+
+// macOS keeps its WAL index after the last writer exits. Only prepare a single-file test input
+// after the fixture writer has closed and SQLite has checkpointed every byte of the WAL.
+export function closeFixture(file: string) {
+  if (process.platform !== "darwin" || !existsSync(file + "-wal")) return
+  if (statSync(file + "-wal").size !== 0) throw Error("Fixture still has uncheckpointed writes")
+  unlinkSync(file + "-shm")
+  unlinkSync(file + "-wal")
 }
 
 // The recorded directories: `project` without git, and `repo` with the root commit 0.4 took its project ID from. Fixed

@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { legacyDirectories, restoreLegacy } from "../../server/test/fixture/legacy/restore"
+import { closeFixture, legacyDirectories, readFixture, restoreLegacy } from "../../server/test/fixture/legacy/restore"
 import { isolatedEnv } from "./fixture/environment"
 
 // A server started before `migrate` must not open a 0.3.9/0.4 database as its own: the v2 schema migrations would drop
@@ -42,7 +42,8 @@ describe("serve on a 0.3.9/0.4 database", () => {
     async (version) => {
       const root = await profile(version)
       const directories = legacyDirectories(root)
-      const db = new Database(path.join(root, "loginom-ai-agent.db"), { readonly: true })
+      // Loginom AI Agent (macOS WAL)
+      const db = readFixture(path.join(root, "loginom-ai-agent.db"))
       const recorded = db.query<{ id: string; directory: string }, []>("SELECT id, directory FROM session").all()
       db.close()
       const child = serve(root)
@@ -82,6 +83,7 @@ describe("serve on a 0.3.9/0.4 database", () => {
       "INSERT INTO session SELECT 'zzz', project_id, workspace_id, parent_id, slug, directory, path, title, version, share_url, summary_additions, summary_deletions, summary_files, summary_diffs, metadata, cost, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write, revert, permission, agent, model, time_created, time_updated, time_compacting, time_archived FROM session LIMIT 1",
     )
     db.close()
+    closeFixture(path.join(root, "loginom-ai-agent.db"))
     const original = await hash(path.join(root, "loginom-ai-agent.db"))
 
     const child = serve(root, ["--service"])

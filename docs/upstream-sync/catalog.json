@@ -646,7 +646,7 @@
         "packages/client/package.json": "LAB-3228: run client tests with both the default and browser Solid store conditions.",
         "packages/cli/src/services/service-registration.ts": "LAB-2976: distinguish a live owner's registration conflict so the contender can recognize an incumbent published during startup.",
         "packages/cli/test/service.test.ts": "LAB-2976: publish a competing registration after the contender's missed probe and check that it leaves the incumbent running.",
-        "packages/cli/test/legacy-profile.test.ts": "LAB-2976: verify that a migrated CLI profile creates its export journal next to its Loginom connection.",
+        "packages/cli/test/legacy-profile.test.ts": "LAB-2976: verify that a migrated CLI profile creates its export journal next to its Loginom connection. Exercise the macOS default profile in an isolated home and verify the closed database across a second migration.",
         "packages/cli/src/services/service-config.ts": "LAB-3296: forward migration lock wait notices to managed CLI clients."
       }
     },
@@ -1594,10 +1594,11 @@
         "packages/cli/src/standalone.ts": "LAB-3086: print the product executable name and version before opening the CLI profile.",
         "packages/cli/src/services/standalone.ts": "LAB-3296: forward migration lock wait notices immediately and relay the typed startup failure to packages/cli/src/index.ts for the final JSON line.",
         "packages/cli/test/cli-standalone.test.ts": "LAB-3086: cover version, help and flag errors for the Desktop name and the standalone version format. LAB-3296: check writer exclusion, late SQLite writes, recovery of all conversations across interrupted handoffs, and lock wait notices.",
-        "packages/server/src/legacy-migrate.ts": "LAB-3296: recover a split SQLite file set or an interrupted handoff, report lock waits and explain how to handle a lone attempt record. LAB-3292: record automatic attempts under the migration lock, verify the original file set before giving a preservation assurance, and leave repeat recovery to explicit migration.",
-        "packages/server/test/legacy-migrate.test.ts": "LAB-3292: verify database and WAL integrity in all three layouts, and distinguish automatic starts from explicit recovery. LAB-3296: cover a lone attempt record.",
+        "packages/server/src/legacy-migrate.ts": "LAB-3296: recover a split SQLite file set or an interrupted handoff, report lock waits and explain how to handle a lone attempt record. LAB-3292: record automatic attempts under the migration lock, verify the original file set before giving a preservation assurance, and leave repeat recovery to explicit migration. Read a closed macOS WAL database without creating sidecars, retaining normal journal handling for live WAL data.",
+        "packages/server/test/fixture/legacy/restore.ts": "Read closed WAL fixtures on macOS and verify checkpoint completion before removing empty test sidecars.",
+        "packages/server/test/legacy-migrate.test.ts": "LAB-3292: verify database and WAL integrity in all three layouts, and distinguish automatic starts from explicit recovery. LAB-3296: cover a lone attempt record. Check a URI-sensitive closed WAL path, its unchanged hash and checkpointed output on macOS.",
         "packages/schema/src/legacy-migration-failure.ts": "LAB-3292: share the startup failure code, verified file state and the SQLite filenames with CLI and Desktop.",
-        "packages/cli/test/legacy-guard.test.ts": "LAB-3292: keep the original migration error through a full service restart without running the migration again.",
+        "packages/cli/test/legacy-guard.test.ts": "LAB-3292: keep the original migration error through a full service restart without running the migration again. Prepare a closed WAL fixture on macOS before testing refusal and restart.",
         "packages/cli/src/migration-wait.ts": "LAB-3296: share the migration lock wait notice between explicit migration and startup.",
         "packages/cli/test/cli-profile.test.ts": "LAB-3296: cover manual recovery instructions for empty, truncated, and nonce-only writer owner files."
       }
