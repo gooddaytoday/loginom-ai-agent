@@ -337,6 +337,19 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
      return {console:true,point:{x,y},console_tid:panel.getAttribute('data-tid')};
     }
     if(mode==='console_close_issued')fail('Owned console disappeared before Close');
+    // After the canvas was scrolled, a node can sit at its left edge with a port under
+    // Loginom's main toolbar (live r03). Scroll only this owned canvas, once, so the port
+    // clears the toolbar; the graph model is unchanged and the port is hit-tested again.
+    const bar=hit?.closest?.('[data-tid^="MF;cntMain;tlbMainToolbar"]');
+    const toolbar=bar?.getAttribute?.('data-tid')?.startsWith('MF;cntMain;tlbMainToolbar')===true;
+    if(mode==='menu_issued'&&toolbar&&!graph.container.contains(hit)&&!r.toolbarScroll){
+     const canvas=graph.container,edge=bar.getBoundingClientRect(),clear=Math.ceil(edge.x+edge.width+16-box.x),from=canvas.scrollLeft;
+     if(clear>0&&Number.isFinite(from)&&from>=clear){
+      canvas.scrollLeft=from-clear;
+      r.toolbarScroll={from,to:canvas.scrollLeft};
+      return {toolbar:true,scroll:r.toolbarScroll};
+     }
+    }
     // Loginom can leave its hover tip over a freshly observed port. Move only
     // to a hit-tested empty point in this graph, then recheck the same owner.
     const tooltip=hit?.closest?.('[data-tid="ttip"],[data-tid^="ttip-"]');
@@ -491,6 +504,11 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
    }
    effect=false;trace.push({event:direction+'_port_console_closed'});
    if(JSON.stringify(await readNode(page,task.binding))!==JSON.stringify(before))throw Error('Prepared node changed after console Close');
+   issued=await settled('menu_issued');
+  }
+  if(issued.toolbar){
+   trace.push({event:direction+'_port_toolbar_scrolled',scroll:issued.scroll});
+   if(JSON.stringify(await readNode(page,task.binding))!==JSON.stringify(before))throw Error('Prepared node changed after canvas scroll');
    issued=await settled('menu_issued');
   }
   if(issued.tooltip){

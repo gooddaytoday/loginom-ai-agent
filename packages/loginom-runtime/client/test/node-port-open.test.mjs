@@ -612,6 +612,27 @@ test('foreign port tree cannot become a successful opening receipt',async()=>{
  const f=fixture();f.flags.foreignWizard=true;const r=await f.run();assert.equal(r.status,'AMBIGUOUS');assert.equal(f.gestures.length,2);
  assert.equal(f.prep.outputPortOpenReceipts.get('open').phase,'open_issued');
 });
+// Live r03 (7.4.2): after the canvas was scrolled, a node sat at its left edge and its input port lay under
+// Loginom's main toolbar, so the port had no free point and the opening stopped.
+for(const direction of ['input','output'])for(const fault of ['none','no-room','foreign-cover'])test('a port under the main toolbar scrolls only its own canvas once: '+direction+' '+fault,async()=>{
+ const f=fixture(direction),root=f.graph.FDiagram.FmxGraph.container;
+ const bar=f.el('MF;cntMain;tlbMainToolbar');bar.getBoundingClientRect=()=>({x:0,y:0,width:48,height:800});
+ const icon={tagName:'SPAN',parent:bar,getAttribute:key=>key==='role'?'presentation':null,getBoundingClientRect:()=>({x:0,y:192,width:48,height:48}),
+  closest:q=>fault!=='foreign-cover'&&q.includes('tlbMainToolbar')?bar:null};
+ root.scrollLeft=fault==='no-room'?0:300;root.getBoundingClientRect=()=>({x:48,y:0,width:952,height:800});
+ const initial=root.scrollLeft,at=()=>23+(initial-root.scrollLeft);
+ f.portDom.getBoundingClientRect=()=>({x:at(),y:222,width:6,height:9});
+ f.document.elementFromPoint=(x,y)=>x<48?icon:f.portDom;
+ const r=await f.run();
+ if(fault==='none'){
+  assert.equal(r.status,'SUCCEEDED',r.error);assert.equal(f.gestures.length,2);
+  assert.ok(at()>=64,String(at()));assert.equal(root.scrollLeft,300-Math.ceil(48+16-23));
+  assert.ok(r.trace.some(t=>t.event===direction+'_port_toolbar_scrolled'));
+ }else{
+  assert.notEqual(r.status,'SUCCEEDED');assert.equal(f.gestures.length,0);
+  assert.equal(root.scrollLeft,fault==='no-room'?0:300);assert.match(r.error,/Port has no observed interaction point/);
+ }
+});
 test('unknown target and blocked graph cause no gesture',async()=>{
  for(const change of [f=>{f.task.port=1;},f=>{f.node.FLocked=true;},f=>{f.flags.loading=1;},f=>{f.menu.visible=true;}]){
   const f=fixture();change(f);const r=await f.run();assert.equal(r.status,'NOT_APPLIED',r.error);assert.equal(f.gestures.length,0);
