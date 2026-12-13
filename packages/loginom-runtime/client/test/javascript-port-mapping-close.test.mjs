@@ -11,6 +11,8 @@ const receipt=({before=graph(false),after=graph(true),output={}}={})=>({operatio
   effect_possible:true,error:{code:'PREPARED_NODE_CONTEXT_CHANGED',message:'The node surface changed during observation'},output,
   trace:[{event:'ui_observation_started'},{event:'ui_preconditions_verified',verb:'confirm_wizard_close'},
     {event:'ui_gesture_applied',verb:'confirm_wizard_close'},{event:'prepared_node_surface_mismatch',before,after}]});
+// j03 №4 recorded close receipt, identifiers replaced: output carries no node context.
+const recorded={"status": "AMBIGUOUS", "action_key": "ui.act", "action_revision": "1", "operation_id": "js-edit-flag-1:n8", "phase": "observing", "effect_possible": true, "output": {}, "error": {"code": "PREPARED_NODE_CONTEXT_CHANGED", "message": "The node surface changed during observation"}, "trace": [{"at_ms": 0, "event": "ui_observation_started"}, {"at_ms": 49, "event": "ui_preconditions_verified", "verb": "confirm_wizard_close", "refs": ["ui-ref-1300"]}, {"at_ms": 60, "event": "ui_gesture_applied", "verb": "confirm_wizard_close"}, {"at_ms": 62, "event": "node_surface_wait", "condition": "prepared_node_surface_ready", "sample": 0}, {"at_ms": 181, "event": "prepared_node_surface_mismatch", "before": {"verified": true, "document_id": "doc", "workflow_id": "wf", "node_id": "node", "surface": "graph", "tid": "MF;TF-1;Graph;Node", "locked": false}, "after": {"verified": true, "document_id": "doc", "workflow_id": "wf", "node_id": "node", "surface": "graph", "tid": "MF;TF-1;Graph;Node", "locked": true}}, {"at_ms": 181, "event": "ui_action_failed", "code": "PREPARED_NODE_CONTEXT_CHANGED"}], "cleanup_complete": true};
 const settled={prepared_node_context:graph(false),wizard:{status:'absent'},ui:{dialogs:[],masks:[]}};
 
 function fixture(closeReceipt,{unlocks=true}={}){
@@ -62,4 +64,15 @@ test('a receipt whose own read shows another node context is not reconciled',()=
 test('output mapping Close keeps its refusal without the owned unlock opt-in',async()=>{
   const f=fixture(receipt());
   await assert.rejects(f.run('output'),/Node procedure step did not confirm completion/);
+});
+
+test('the recorded live relock receipt is reconciled without a gesture',async()=>{
+  assert.equal(javascriptMappingUnlockReceipt(recorded,reference),true);
+  const f=fixture(recorded);const closed=await f.run();
+  assert.equal(closed.reconciled_from,'js-edit-flag-1:n8');assert.ok(!f.calls.includes('perform'));
+});
+
+test('a null node context in the failure read counts as unavailable',async()=>{
+  const f=fixture(receipt({output:{prepared_node_context:null}}));
+  assert.equal((await f.run()).reconciled_from,'close-1');
 });

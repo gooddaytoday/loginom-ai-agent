@@ -19,7 +19,7 @@ export function javascriptMappingUnlockReceipt(receipt,reference) {
   const canonical=value=>JSON.stringify(Object.entries(value).sort(([a],[b])=>a.localeCompare(b)));
   // The failure read may be unavailable; when present it must show the same node.
   const observed=receipt.output?.prepared_node_context;
-  return canonical({...before,locked:after.locked})===canonical(after)&&(observed===undefined||canonical(observed)===canonical(after));
+  return canonical({...before,locked:after.locked})===canonical(after)&&(observed==null||canonical(observed)===canonical(after));
 }
 
 export async function closeJavascriptPortMapping({reader,direction,reference,record,deadline,verifyGraph,allowOwnedUnlock=false}) {
