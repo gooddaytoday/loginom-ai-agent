@@ -318,10 +318,11 @@ async function logoutVerifiedCheckSession(page, candidate, { deadline, signal, e
   const start = performance.now()
   const logoutDeadline = Math.min(deadline, Date.now() + 10_000)
   const expectedOrigin = new URL(loginomAddress(candidate.url)).origin
+  let stopped = false
   const remaining = () => {
     signal?.throwIfAborted()
     const left = logoutDeadline - Date.now()
-    if (left < 1) throw Error("LOGINOM_LOGOUT_TIMEOUT")
+    if (stopped || left < 1) throw Error("LOGINOM_LOGOUT_TIMEOUT")
     return left
   }
   const verifySession = pin => page.evaluate(({ expectedAccount, expectedOrigin, pin }) => {
@@ -340,28 +341,47 @@ async function logoutVerifiedCheckSession(page, candidate, { deadline, signal, e
     return saved?.document === document && saved.conn === conn && saved.session === conn.Session
   }, { expectedAccount: candidate.username, expectedOrigin, pin })
   await emit({ phase: "login.logout", status: "starting" })
+  let timer, onAbort
   try {
-    if (!(await verifySession(true))) {
-      await emit({ phase: "login.logout", status: "skipped", duration_ms: Math.round(performance.now() - start) })
-      return
-    }
-    const avatar = page.locator('[data-tid="MF;cntMain;tlbMainToolbar;btnAvatar"]')
-    const menuTitle = page.locator('[data-tid="MF;AppMenuForm;p.h;p.t"]')
-    const logoutButton = page.locator('[data-tid="MF;AppMenuForm;btnLogOut"]')
-    const loginInput = page.locator('[data-tid="LoginForm;Login;edtUsername"]').locator("input")
-    if ((await avatar.count()) !== 1) throw Error("LOGINOM_LOGOUT_AVATAR_MISSING")
-    await avatar.click({ timeout: remaining() })
-    await logoutButton.waitFor({ state: "visible", timeout: remaining() })
-    if ((await menuTitle.count()) !== 1 || (await menuTitle.innerText({ timeout: remaining() })).trim() !== candidate.username)
-      throw Error("LOGINOM_LOGOUT_ACCOUNT_CHANGED")
-    if ((await logoutButton.count()) !== 1 || !(await verifySession(false))) throw Error("LOGINOM_LOGOUT_INVENTORY_CHANGED")
-    await logoutButton.click({ timeout: remaining() })
-    await loginInput.waitFor({ state: "visible", timeout: remaining() })
-    if (await avatar.isVisible()) throw Error("LOGINOM_LOGOUT_UNCONFIRMED")
-    await emit({ phase: "login.logout", status: "ready", duration_ms: Math.round(performance.now() - start) })
+    const budget = remaining()
+    // Bound the entire logout sequence, including untimed page.evaluate/count/isVisible reads.
+    const attempt = (async () => {
+      if (!(await verifySession(true))) return "skipped"
+      remaining()
+      const avatar = page.locator('[data-tid="MF;cntMain;tlbMainToolbar;btnAvatar"]')
+      const menuTitle = page.locator('[data-tid="MF;AppMenuForm;p.h;p.t"]')
+      const logoutButton = page.locator('[data-tid="MF;AppMenuForm;btnLogOut"]')
+      const loginInput = page.locator('[data-tid="LoginForm;Login;edtUsername"]').locator("input")
+      if ((await avatar.count()) !== 1) throw Error("LOGINOM_LOGOUT_AVATAR_MISSING")
+      await avatar.click({ timeout: remaining() })
+      await logoutButton.waitFor({ state: "visible", timeout: remaining() })
+      if ((await menuTitle.count()) !== 1 || (await menuTitle.innerText({ timeout: remaining() })).trim() !== candidate.username)
+        throw Error("LOGINOM_LOGOUT_ACCOUNT_CHANGED")
+      if ((await logoutButton.count()) !== 1 || !(await verifySession(false))) throw Error("LOGINOM_LOGOUT_INVENTORY_CHANGED")
+      await logoutButton.click({ timeout: remaining() })
+      await loginInput.waitFor({ state: "visible", timeout: remaining() })
+      if (await avatar.isVisible()) throw Error("LOGINOM_LOGOUT_UNCONFIRMED")
+      return "ready"
+    })()
+    attempt.catch(() => undefined)
+    const status = await Promise.race([
+      attempt,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => { stopped = true; reject(Error("LOGINOM_LOGOUT_TIMEOUT")) }, budget)
+        if (signal) {
+          onAbort = () => { stopped = true; reject(signal.reason ?? Error("LOGINOM_LOGOUT_ABORTED")) }
+          signal.addEventListener("abort", onAbort, { once: true })
+        }
+      }),
+    ])
+    await emit({ phase: "login.logout", status, duration_ms: Math.round(performance.now() - start) })
   } catch (error) {
+    stopped = true
     if (signal?.aborted) throw error
     await emit({ phase: "login.logout", status: "failed", duration_ms: Math.round(performance.now() - start) })
+  } finally {
+    clearTimeout(timer)
+    if (onAbort) signal?.removeEventListener("abort", onAbort)
   }
 }
 

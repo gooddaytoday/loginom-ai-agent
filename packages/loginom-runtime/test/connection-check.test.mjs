@@ -303,3 +303,51 @@ for (const scenario of ["ready", "open-package", "foreign-menu", "session-change
     assert.equal(loggedOut, false)
   })
 }
+
+for (const stall of ["evaluate", "count", "isVisible"]) {
+  test("loginPage logoutAfterLogin enforces whole-attempt deadline on stalled " + stall, async () => {
+    const phases = [], clicks = []
+    let releaseStall
+    const stalled = () => new Promise(resolve => { releaseStall = resolve })
+    const locator = (selector) => ({
+      locator() { return this },
+      async count() { return stall === "count" && selector.includes("btnAvatar") ? stalled() : 1 },
+      async isVisible() {
+        if (stall === "isVisible" && selector.includes("btnAvatar") && clicks.some(c => c.includes("btnLogOut"))) return stalled()
+        return true
+      },
+      async innerText() { return "User" },
+      async click() { clicks.push(selector) },
+      or() { return this },
+      first() { return this },
+      async waitFor() {},
+    })
+    const page = {
+      async goto() {},
+      locator,
+      async evaluate(fn) {
+        const src = fn.toString()
+        if (src.includes("themeStylesheetMissing")) return false
+        if (src.includes("FServerConnection?.UserName ?? null")) return "User"
+        if (stall === "evaluate") return stalled()
+        return true
+      },
+    }
+    const started = Date.now()
+    const result = await loginPage(page, { url: "http://example.test/app/", username: "User", password: "" }, {
+      logoutAfterLogin: true,
+      deadline: Date.now() + 80,
+      onPhase: event => { if (event.phase === "login.logout") phases.push(event.status) },
+    })
+    const elapsed = Date.now() - started
+    assert.deepEqual(result, { authenticated: true })
+    assert.deepEqual(phases, ["starting", "failed"])
+    assert.ok(elapsed < 1000, `stalled ${stall} must settle within deadline, took ${elapsed}ms`)
+    // Releasing the late stall must not issue any post-timeout clicks or duplicate phases.
+    const clicksBeforeRelease = clicks.length
+    releaseStall?.(true)
+    await new Promise(resolve => setTimeout(resolve, 25))
+    assert.equal(clicks.length, clicksBeforeRelease)
+    assert.deepEqual(phases, ["starting", "failed"])
+  })
+}
