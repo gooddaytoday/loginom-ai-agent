@@ -663,12 +663,14 @@ function canonicalPackageGraph(modules) {
       return id;
     }, node => [text(node.label), node.workflow ? workflow(node.workflow) : null]);
     const model = nodes(graph.nodes), service = nodes(graph.serviceNodes);
-    const links = entries => entries.map(link => {
+    // A service link may start at a module-level connection (a REST or SOAP reference), which is not
+    // a workflow node. Its source stays in the digest, marked as outside the workflow.
+    const links = (entries, moduleSource = false) => entries.map(link => {
       const [source, sourcePort, target, targetPort] = link.map(guid);
-      if (!seen.has(source) || !seen.has(target)) throw Error('Incomplete workflow link');
-      return [source, sourcePort, target, targetPort].join('/');
+      if (!seen.has(target) || !seen.has(source) && !moduleSource) throw Error('Incomplete workflow link');
+      return [seen.has(source) ? source : 'module:' + source, sourcePort, target, targetPort].join('/');
     }).sort();
-    return [model, service, links(graph.links), links(graph.serviceLinks)];
+    return [model, service, links(graph.links), links(graph.serviceLinks, true)];
   };
   return JSON.stringify(ordered(modules, unit => guid(unit.id), unit => [text(unit.name), text(unit.label), workflow(unit.workflow)]));
 }

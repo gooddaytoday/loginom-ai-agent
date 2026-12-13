@@ -227,6 +227,50 @@ test('Save evidence compares all native modules, including workflow links inside
   assert.equal((await readSavedPackageFacts({file:matching,before:await capture(2000)})).packageGraphMatch,false);
 });
 
+// Beta 13.12: a REST connection reference feeds the REST through a service link whose source is the
+// module-level connection, outside the workflow node lists. Both the native read and the saved file
+// carry it; the strict endpoint check rejected every REST package, so its Save kept no version and
+// the next overwrite of the agent's own package was refused.
+test('Save evidence matches a REST package whose service link starts at a module connection', async () => {
+  const session = {}, nativeSession = {}, genericType = {};
+  const connection = '6226ed81-3e44-4a1b-9c33-1f0a2b3c4d5e', connectionPort = 'e98be5ba-1111-4222-8333-444455556666';
+  const restInput = '66c6387c-7777-4888-9999-aaaabbbbcccc';
+  const handle = methods => ({$S:session, ...methods});
+  const collection = values => handle({get_Count:() => values.length, getItem:index => values[index]});
+  const node = (id, label) => handle({get_Guid:() => id, get_DisplayName:() => label,
+    get_Component:() => handle({get_Engine:() => handle({QueryInterface:() => null})})});
+  const rest = node(join, 'REST-запрос');
+  const port = (owner, id) => handle({get_Guid:() => id, get_Parent:() => handle({get_ParentNode:() => owner})});
+  const serviceLink = handle({get_SourcePort:() => port(node(connection, 'Echo'), connectionPort), get_TargetPort:() => port(rest, restInput)});
+  const flow = handle({get_Nodes:() => collection([rest]), get_Links:() => collection([]),
+    get_ServiceNodes:() => collection([]), get_ServiceLinks:() => collection([serviceLink])});
+  const unit = handle({get_Guid:() => moduleId, get_Name:() => 'Unit1', get_DisplayName:() => 'Модуль1',
+    get_ModelUnit:() => handle({get_WorkFlow:() => flow})});
+  class PackageTreeNode {}
+  const pack = Object.assign(new PackageTreeNode(), {Package:handle({get_ModelUnits:() => collection([unit])}), HasRunningNodes:() => false});
+  const uiNode = {FGuid:join};
+  uiNode.FLabel = {parent:uiNode, FRawValue:'REST-запрос'};
+  const card = {Controller:{Node:{data:{node:{ParentNode:pack}}},FController:{FDiagram:{FNodes:{FCollection:[uiNode]}, FLinks:{FCollection:[]}}}}};
+  const form = {Items:{Workspace:{getActiveTab:() => card}}, FMapTree:{FServerConnection:{Connected:true, Session:nativeSession}}};
+  const capture = vm.runInNewContext('('+readSaveGraph.toString()+')', {setTimeout,clearTimeout,bg:{IBGModelGenericComponentEngine:genericType,
+    app:{PackageTreeNode, Application:{FInstance:{FMainForm:form}}}}});
+  const captured = await capture(2000);
+  assert.equal(captured.modules?.length, 1);
+  const read = async source => {
+    const archive = new ZipWriter(new Uint8ArrayWriter(), {useWebWorkers:false});
+    const add = (path, xml) => archive.add(path, new TextReader(xml));
+    await add('Unit_0/Info.xml', `<Info Guid="${moduleId}" Name="Unit1" DisplayName="Модуль1"/>`);
+    await add('Unit_0/Unit.xml', `<Unit><WorkFlow><Nodes><Item Guid="${join}" DisplayName="REST-запрос"/></Nodes><ServiceLinks><Item>
+      <SourcePort NodeGuid="${source}" PortGuid="${connectionPort}"/><TargetPort NodeGuid="${join}" PortGuid="${restInput}"/>
+      </Item></ServiceLinks></WorkFlow></Unit>`);
+    await add('PackageIndex.xml', `<PackageIndex><Units><Item BasePath="Unit_0"><Unit XMLFile="Unit_0/Unit.xml"/><Info XMLFile="Unit_0/Info.xml"/></Item></Units></PackageIndex>`);
+    return {fileExists:true, mtime, bytes:Buffer.from(await archive.close())};
+  };
+  assert.equal((await readSavedPackageFacts({file:await read(connection),before:captured})).packageGraphMatch,true);
+  assert.equal((await readSavedPackageFacts({file:await read(extraNode),before:captured})).packageGraphMatch,false,
+    'another module connection is still a difference');
+});
+
 test('missing links are identified by both node and port GUIDs', async () => {
   assert.deepEqual((await compare({linked:false})).changes, [{kind:'link_removed', endpoints:[join,output,sortingNode,input]}]);
 });
