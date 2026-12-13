@@ -4,8 +4,8 @@ import vm from 'node:vm';
 import {createNodeTargetBrowserAdapter} from '../lib/node-target-browser.mjs';
 import {verifyNodeTargetEffect} from '../lib/node-target.mjs';
 
-function fixture({budget=180000,bend=true,duplicate=false,wrongSelection=false,contextLost=false,inputPort=0,outputPort=0,bindingsFault=null,selectionChange=null,selectionGuidChanged=false,service=false,selectionMasks=0,maskSelectionChanged=false,miss=null}={}) {
-  const start=Date.now();let clock=start,clicked=0,deleted=0,contextChecks=0,masked=0,hitTests=0,reveals=0;
+function fixture({budget=180000,bend=true,duplicate=false,wrongSelection=false,contextLost=false,inputPort=0,outputPort=0,bindingsFault=null,selectionChange=null,selectionGuidChanged=false,service=false,selectionMasks=0,maskSelectionChanged=false,miss=null,toolbarHidden=false}={}) {
+  const start=Date.now();let clock=start,clicked=0,deleted=0,contextChecks=0,masked=0,hitTests=0,reveals=0;const commands=[];
   const request={document_id:'doc',workflow_ref:{workflow_id:'wf',prefix:'MF;TF-1'}};
   const edge={source:'source',output:0,target:'target',input:0};
   const graph={complete:true,document_id:'doc',workflow_ref:request.workflow_ref,dom_epoch:1,interaction_ready:true,
@@ -40,7 +40,7 @@ function fixture({budget=180000,bend=true,duplicate=false,wrongSelection=false,c
     locator:selector=>({
       locator:child=>page.locator(child),
       count:async()=>selector.includes(';Graph;source|')&&!selector.includes(tid)?0:selector.includes('TargetBend')&&duplicate?2:1,
-      isVisible:async()=>selector.includes('TargetBend')?bend:true,
+      isVisible:async()=>selector.includes('TargetBend')?bend:selector.includes('btnRemoveSelected')?!toolbarHidden:true,
       isEnabled:async()=>true,
       evaluate:async()=>{
         // Native canvas viewport for link navigation: both ports already fit.
@@ -52,14 +52,15 @@ function fixture({budget=180000,bend=true,duplicate=false,wrongSelection=false,c
       },
       waitFor:async()=>{},
       textContent:async()=> 'Удалить выделенную связь?',
-      click:async()=>{if(selector.includes('msgbox;tlb;yes')){deleted++;graph.links=[];if(service){graph.foreign_links=[];graph.rest_connection_links=[];}}},
+      press:async key=>{commands.push(selector.includes(';ModelForm;cmpDiagram')?'diagram:'+key:'other:'+key);},
+      click:async()=>{if(selector.includes('btnRemoveSelected'))commands.push('toolbar');if(selector.includes('msgbox;tlb;yes')){deleted++;graph.links=[];if(service){graph.foreign_links=[];graph.rest_connection_links=[];}}},
     }),
     mouse:{click:async()=>{clicked++;selectionChange?.(graph);},move:async()=>{}},
     waitForTimeout:async ms=>{clock+=ms;},
   };
   class Clock extends Date {static now(){return clock;}}
   const adapter=createNodeTargetBrowserAdapter({origin:'http://example.test',build:'7.4.2',execute:code=>vm.runInNewContext('('+code+')',{Date:Clock})(page)});
-  return {adapter,request,edge,graph,page,start,deadline:start+budget,stats:()=>({clicked,deleted,contextChecks,masked,reveals,elapsed:clock-start})};
+  return {adapter,request,edge,graph,page,start,deadline:start+budget,stats:()=>({clicked,deleted,contextChecks,masked,reveals,commands,elapsed:clock-start})};
 }
 async function run(options) {
   const f=fixture(options);const before=await f.adapter.observe(f.request,f.deadline);
@@ -170,4 +171,15 @@ test('D45 persistent selected-link mask retains ambiguity under the original dea
  const f=await run({budget:2000,selectionMasks:1000});
  assert.equal(f.receipt.status,'AMBIGUOUS');assert.equal(f.stats().clicked,1);assert.equal(f.stats().deleted,0);
  assert.ok(f.stats().elapsed<=1000);assert.ok(f.stats().masked>1);assert.equal(f.receipt.cleanup_complete,true);
+});
+// 2.5: in a 1024x633 window the graph toolbar moves its delete button into the overflow menu. As for a node,
+// the hidden owned command is the focused diagram's Delete key; the exact link confirmation stays required.
+test('a selected link is deleted with Delete when the toolbar button is hidden in its overflow',async()=>{
+  const f=await run({toolbarHidden:true});
+  assert.equal(f.receipt.status,'SUCCEEDED',f.receipt.error);assert.equal(f.receipt.cleanup_complete,true);
+  assert.deepEqual(f.stats().commands,['diagram:Delete']);
+  assert.equal(f.stats().clicked,1);assert.equal(f.stats().deleted,1);assert.ok(verifyNodeTargetEffect(f.effect,f.graph));
+});
+test('a visible toolbar button still deletes the selected link with one click',async()=>{
+  const f=await run({});assert.equal(f.receipt.status,'SUCCEEDED',f.receipt.error);assert.deepEqual(f.stats().commands,['toolbar']);
 });

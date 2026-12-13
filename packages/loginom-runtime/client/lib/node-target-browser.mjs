@@ -431,6 +431,27 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
     const p=await locator.evaluate(e=>{const b=e.getBoundingClientRect(),x=b.x+b.width/2,y=b.y+b.height/2;
       const hit=document.elementFromPoint(x,y);if(x<0||y<0||x>=innerWidth||y>=innerHeight||!(hit===e||e.contains(hit)))throw new Error('Target is covered');return{x,y};});return p;
   };
+  // The owned delete command for the current single selection: the visible toolbar button, or, when a
+  // narrow window has moved that exact button into the toolbar overflow, the focused diagram's Delete key.
+  const deleteCommandFor=modelTid=>{
+    const remove=find(modelTid+';btnRemoveSelected'),canvas=find(modelTid+';cmpDiagram');
+    const command=async()=>{
+      if(await remove.count()!==1||!await remove.isEnabled())return null;
+      if(await remove.isVisible()){
+        try{await point(remove);return 'toolbar';}catch{return null;}
+      }
+      const hidden=await remove.evaluate((button,toolbarTid)=>{
+        const toolbar=button.ownerDocument.querySelectorAll('[data-tid='+JSON.stringify(toolbarTid)+']');
+        const box=button.getBoundingClientRect();
+        return toolbar.length===1&&button.parentElement?.closest('[data-tid]')===toolbar[0]
+          &&button.matches('a.x-btn.x-toolbar-item')&&!button.matches('.x-item-disabled,.x-btn-disabled,[aria-disabled="true"]')
+          &&button.getAttribute('data-qtip')==='Удалить выбранное... (Delete)'&&box.width===0&&box.height===0;
+      },modelTid+';tlbModel',{timeout:remaining()});
+      return hidden&&await canvas.evaluate(element=>element.ownerDocument.activeElement===element,undefined,{timeout:remaining()})?'delete_key':null;
+    };
+    const issue=async(chosen,timeout)=>chosen==='delete_key'?canvas.press('Delete',{timeout}):remove.click({timeout});
+    return {remove,canvas,command,issue};
+  };
   const drag=async(source,to,paletteTid)=>{
     let previous;
     // The accordion can keep scrolling after the selected palette row becomes visible.
@@ -699,8 +720,8 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       const selected=await page.evaluate(()=>{const d=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController.FDiagram;
         return d.FmxGraph.getSelectionCells().map(c=>({edge:c.edge===true,tid:d.FmxGraph.view.getState(c)?.shape?.node?.getAttribute('data-tid')}));});
       if(selected.length!==1 || selected[0].edge!==true || selected[0].tid!==linkTid)throw new Error('Deletion selection includes another object');
-      const remove=find(task.request.workflow_ref.prefix+';ModelForm;btnRemoveSelected');
-      await wait('single_link_delete_toolbar_reachable',async()=>{try{await point(remove);return true;}catch{return false;}});
+      const owned=deleteCommandFor(task.request.workflow_ref.prefix+';ModelForm');
+      const command=await wait('single_link_delete_toolbar_reachable',owned.command);
       // A loading mask may appear after the owned selection click. Read only
       // until it clears; never replay selection or accept changed graph/GUIDs.
       const selectedGraph=await wait('owned_link_selection_graph_ready',async()=>{
@@ -710,11 +731,12 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
         }
       },1000);
       const stillSelected=await page.evaluate(tid=>{const d=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController.FDiagram;const cells=d.FmxGraph.getSelectionCells();return cells.length===1&&cells[0].edge===true&&d.FmxGraph.view.getState(cells[0])?.shape?.node?.getAttribute('data-tid')===tid;},linkTid);
-      if(!stillSelected || !sameGraph(before,selectedGraph) || JSON.stringify(await nativeLinks())!==JSON.stringify(linkIdentities))throw new Error('Owned link selection or graph changed before deletion');
+      if(!stillSelected || !sameGraph(before,selectedGraph) || JSON.stringify(await nativeLinks())!==JSON.stringify(linkIdentities)
+        || await owned.command()!==command)throw new Error('Owned link selection or graph changed before deletion');
       // Selection redraws node bodies. Rebind only after the complete graph,
       // native link GUIDs and exact single-edge selection have been preserved.
       gestureBefore=selectedGraph;
-      await remove.click({timeout:remaining()});transient='delete';
+      await owned.issue(command,remaining());transient='delete';
       const message=find('msgbox;cnt;cnt;cmp');
       await message.waitFor({state:'visible',timeout:Math.min(15000,remaining())});
       if((await message.textContent()).trim()!=='Удалить выделенную связь?')throw new Error('Exact single-link confirmation unavailable');
@@ -764,21 +786,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       }
       await wait('owned_node_selection',selection,1000);
       const modelTid=task.request.workflow_ref.prefix+';ModelForm';
-      const remove=find(modelTid+';btnRemoveSelected'),canvas=find(modelTid+';cmpDiagram');
-      const deleteCommand=async()=>{
-        if(await remove.count()!==1||!await remove.isEnabled())return null;
-        if(await remove.isVisible()){
-          try{await point(remove);return 'toolbar';}catch{return null;}
-        }
-        const hidden=await remove.evaluate((button,toolbarTid)=>{
-          const toolbar=button.ownerDocument.querySelectorAll('[data-tid='+JSON.stringify(toolbarTid)+']');
-          const box=button.getBoundingClientRect();
-          return toolbar.length===1&&button.parentElement?.closest('[data-tid]')===toolbar[0]
-            &&button.matches('a.x-btn.x-toolbar-item')&&!button.matches('.x-item-disabled,.x-btn-disabled,[aria-disabled="true"]')
-            &&button.getAttribute('data-qtip')==='Удалить выбранное... (Delete)'&&box.width===0&&box.height===0;
-        },modelTid+';tlbModel',{timeout:remaining()});
-        return hidden&&await canvas.evaluate(element=>element.ownerDocument.activeElement===element,undefined,{timeout:remaining()})?'delete_key':null;
-      };
+      const {command:deleteCommand,issue}=deleteCommandFor(modelTid);
       const command=await wait('single_node_delete_toolbar_reachable',deleteCommand);
       const selectedGraph=await wait('owned_node_selection_graph_ready',async()=>{
         try{return await read(page,task);}catch(error){if(String(error.message).includes('Graph is blocked'))return null;throw error;}
@@ -787,8 +795,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       await ensureContext();const timeout=remaining();
       gestureBefore=selectedGraph;
       effectPossible=true;transient='delete';
-      if(command==='delete_key')await canvas.press('Delete',{timeout});
-      else await remove.click({timeout});
+      await issue(command,timeout);
       const message=find('msgbox;cnt;cnt;cmp');
       await message.waitFor({state:'visible',timeout:Math.min(15000,remaining())});
       // Observed Loginom 7.4.2 single-node text only; any other dialog is cancelled.
