@@ -407,7 +407,7 @@ async function managedFixture() {
           return { staleForSeconds: busy ? 2 : null };
         },
         applyWithScanReceipt: nodeReply,
-        trackedStep: async (name, args, dispatch) => {
+        trackedStep: async (name, args, dispatch, signal) => {
           if (name !== 'dock_node_apply' || args.operation_id !== 'export-operation') return dispatch();
           const admitted = retry.admit(name, args);
           const execution_id = 'export-execution';
