@@ -21,7 +21,7 @@ const target = {node_id:'to',port_guid:'target-port'};
 const input = {operation_id:'copy',document_id:'doc',workflow_id:'flow',source,target};
 const studioSearches = {
   wizardKind:'TuneVariablesMappingWizard',sourceWizardKind:'VariablesEditValuesWizard',
-  targetInput:true,sourceSearch:{studio:true},targetSearch:{studio:true},
+  targetInput:true,sourceSearch:{value:''},targetSearch:{value:''},
 };
 const workspace = (browserWindowMode,packagePath=null) => ({
   loginomUrl:'https://studio.example/studio/',
@@ -49,7 +49,7 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
   staggeredGrid=false,filteredGrid=false,sourceSearch,targetSearch,wizardKind='VariablesEditValuesWizard',sourceWizardKind=wizardKind,
   nestedGrid=false,linksMode=false,staggeredNavigation=false,stalledEntry=null,stalledGrid=false,
   closeDelay=0,closeBodyMask=false,closeMessageMask=null,closeForeignMask=false,closeDialogText,
-  copyToast,conflictForeignMask=false,conflictLookalike=false,multilineConflict=false,conflictMessageSuffix=''}) {
+  copyNotice,conflictForeignMask=false,conflictLookalike=false,multilineConflict=false,conflictMessageSuffix=''}) {
   const {prefix,tab_tid,navigation_path}=workflow, tab=document.createElement('button');
   tab.className='x-tab-active';
   tab.dataset.tid=tab_tid;
@@ -87,23 +87,7 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
     dialog.setAttribute('role','dialog');
     return dialog;
   };
-  class Filter {
-    constructor({property='DisplayName',value='',custom=false,studio=false,id}) {
-      this.id=id??(studio?'filterfield_gridcolumn-1024':property);
-      this.property=property;
-      this.value=value;
-      this.operator=studio?'like':null;
-      if (custom) this._filterFn=()=>true;
-    }
-    getId(){return this.id;}
-    getProperty(){return this.property;}
-    getValue(){return this.value;}
-    getRoot(){return 'data';}
-    getOperator(){return this.operator;}
-    getExactMatch(){return false;}
-    getConvert(){return null;}
-  }
-  window.Ext={getCmp:id=>components.get(id),util:{Filter}};
+  window.Ext={getCmp:id=>components.get(id)};
   class PackageTreeNode {}
   class WorkFlowTreeNode {}
   class ModelForm {}
@@ -315,26 +299,17 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
     const form=make(root,'div',formTid).el.dom;
     const wiz=formTid+';';
     const gridTid=wiz+(nestedGrid?'GridPanel;':'')+'grdTargetColumns';
-    const rows=structuredClone(values[key]).map((data,Index)=>({data:staggeredGrid?data:{...data,Index},isModel:true}));
+    const records=structuredClone(values[key])
+      .map((data,Index)=>({data:staggeredGrid?data:{...data,Index},isModel:true}));
     const search=key==='source-port'?sourceSearch:targetSearch;
-    const filters=search?[new Filter(search)]:[];
-    if (search && rows.length && !search.custom && !search.studio) {
-      filters[0]._filterFn=()=>true;
-      filters[0].generatedFilterFn=true;
-    }
-    const searchSource=()=>{
-      if (search.inventory==='missing') return null;
-      const items=[...rows];
-      if (search.inventory==='hidden') items.push({isModel:true});
-      if (search.inventory==='replacement') items[0]={...items[0]};
-      if (search.inventory==='duplicate') items[0]=items[1];
-      return {items,getSource:()=>null};
-    };
+    const rows=search?.value?records.filter(({data})=>data.DisplayName.includes(search.value)):records;
+    const inventory=filteredGrid?{items:[...records,{}]}:search||staggeredGrid?{items:records}:undefined;
     let selected=[];
-    const store={getData:()=>({items:rows,getSource:()=>search?searchSource():filteredGrid?{items:[...rows,{}]}
-      :staggeredGrid?{items:[...rows]}:undefined}),
+    const store={
+      getData:()=>({items:rows,getSource:()=>inventory}),
       getCount:()=>rows.length,isLoading:()=>false,isFiltered:()=>!!search,
-      getRemoteFilter:()=>search?.remote??false,getFilters:()=>({items:filters})};
+      getRemoteFilter:()=>search?.remote??false,
+    };
     const selection={select:records=>{selected=records;},getSelection:()=>selected};
     const mountGrid=()=>make(form,'div',gridTid,'Variables',{getStore:()=>store,getSelectionModel:()=>selection});
     if (staggeredGrid) {
@@ -375,32 +350,24 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
     window.replaceVariableWizard=()=>open(port);
     button(form,wiz+'btnCopy','Копировать',async()=>{
       counters.copy++;
-      if (copyToast) {
-        const notify=()=>{
-          const toast=make(overlay,'div','toast','',{$className:'Ext.window.Toast'}).el.dom;
-          toast.className='x-window x-toast bg-notify-msg-color-'+(copyToast==='error'?'error':'info');
-          make(toast,'header','toast;p.h;p.t','Информация');
-          const copied='Скопировано '+selected.length+' запись(и/ей)';
-          const message=make(toast,'div','toast;cnt;cnt;cmp',copyToast==='foreign-message'?'Загрузка завершена':copied).el.dom;
-          message.className='bg-notify-msg-text';
-          if (copyToast==='changed-count') setTimeout(()=>{
-            message.textContent='Скопировано '+(selected.length+1)+' запись(и/ей)';
-            setTimeout(()=>{message.textContent=copied;},12);
-          },160);
-          if (['temporary','native','changed-count','foreign-message'].includes(copyToast)) {
-            setTimeout(()=>toast.remove(),copyToast==='native'?3110:500);
-          }
-          if (copyToast==='masked') modalMask(overlay);
-          if (copyToast==='foreign-window') make(overlay,'div','other','Foreign window').el.dom.className='x-window';
-          if (copyToast==='wizard-switch') setTimeout(()=>open(port),160);
-        };
-        if (copyToast==='native') {
-          root.classList.add('bg-mask-message');
-          setTimeout(()=>{
-            root.classList.remove('bg-mask-message');
-            notify();
-          },17);
-        } else notify();
+      if (copyNotice==='modal-error') {
+        const dialog=messageBox();
+        dialog.classList.add('bg-dialog');
+        dialog.setAttribute('aria-modal','true');
+        make(dialog,'div','msgbox;cnt;cnt;cmp','Ошибка копирования');
+        setTimeout(()=>overlay.replaceChildren(),500);
+        return;
+      }
+      if (copyNotice==='info') {
+        root.classList.add('bg-mask-message');
+        const toast=make(document.body,'div','toast','',{$className:'Ext.window.Toast'}).el.dom;
+        toast.className='x-window x-toast bg-notify-msg-color-info';
+        make(toast,'header','toast;p.h;p.t','Информация');
+        const message=make(toast,'div','toast;cnt;cnt;cmp').el.dom;
+        message.className='bg-notify-msg-text';
+        setTimeout(()=>{message.textContent='Скопировано '+selected.length+' запись(и/ей)';},25);
+        setTimeout(()=>root.classList.remove('bg-mask-message'),90);
+        await new Promise(resolve=>setTimeout(resolve,130));
       }
       state.tsv='Name\tDataType\tValue\n'+selected.map(({data})=>{
         const {Name,DataType,DisplayValue,ValueIsNull}=data;
@@ -623,16 +590,18 @@ for (const [policy,applyAll,choices,expected] of [
   }
 }
 
-test('native skip with apply all waits for the Copy information toast before reading the clipboard',async t=>{
+test('native skip with apply all copies through a rendering information toast and a transient mask',async t=>{
   const packagePath='/fixtures/Variables.lgp';
   const f=await browserFixture(t,{packagePath,...studioSearches,closeConfirmation:true,closeMessageMask:'root',
-    copyToast:'native'});
+    copyNotice:'info'});
   const {client}=await startDock(t,f,{packagePath});
   await f.page.evaluate(()=>{
     const read=navigator.clipboard.readText.bind(navigator.clipboard);
-    navigator.clipboard.readText=()=>{
-      if (document.querySelector('[data-tid="toast"]')) throw Error('Clipboard read while Copy toast was visible');
-      return read();
+    window.copyClipboardReads=[];
+    navigator.clipboard.readText=async()=>{
+      const value=await read();
+      if (document.querySelector('[data-tid="toast"]')) window.copyClipboardReads.push(Boolean(value));
+      return value;
     };
   });
   const {structuredContent:result}=await client.callTool({name:toolName,arguments:{...input,conflict_policy:'skip',apply_all:true}});
@@ -643,70 +612,38 @@ test('native skip with apply all waits for the Copy information toast before rea
   assert.deepEqual(result.output.copied_names,['Added']);
   assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[['skip',true]]});
   assert.equal(after.wizard||after.dialog||after.masked,false);
+  assert.ok((await f.page.evaluate(()=>window.copyClipboardReads)).includes(true));
+  assert.equal(await f.page.locator('.bg-notify-msg-color-info').count(),1);
+  assert.equal(await f.page.evaluate(()=>navigator.clipboard.readText()),'');
 });
 
-for (const [copyToast,reason] of [
-  ['persistent',/stage=clipboard detail=copy_toast reason=DEADLINE/],
-  ['error',/stage=clipboard detail=copy_surface_blocked reason=STAGE_FAILED/],
-  ['masked',/stage=clipboard detail=copy_surface_blocked reason=STAGE_FAILED/],
-  ['foreign-message',/stage=clipboard detail=copy_surface_blocked reason=STAGE_FAILED/],
-  ['foreign-window',/stage=clipboard detail=copy_surface_blocked reason=STAGE_FAILED/],
-  ['wizard-switch',/stage=clipboard detail=copy_owner_changed reason=STAGE_FAILED/],
-]) {
-  test('Copy refuses the '+copyToast+' notification surface without reading or clearing the clipboard',async t=>{
-    const f=await browserFixture(t,{copyToast});
-    const before=await f.read();
-    await f.page.evaluate(()=>{
-      window.clipboardCalls=[];
-      for (const method of ['readText','writeText']) {
-        const original=navigator.clipboard[method].bind(navigator.clipboard);
-        navigator.clipboard[method]=(...args)=>{
-          if (method==='readText' || args[0]==='') window.clipboardCalls.push(method);
-          return original(...args);
-        };
-      }
-    });
-    const result=await f.run({conflict_policy:'skip',apply_all:true});
-    assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
-    assert.equal(result.effect_possible,false);
-    assert.equal(result.cleanup_complete,false);
-    assert.match(result.error.message,reason);
-    assert.match(result.error.message,/cleanup_stage=surface/);
-    assert.deepEqual(await f.page.evaluate(()=>window.clipboardCalls),['writeText']);
-    const after=await f.read();
-    assert.deepEqual(after.values,before.values);
-    assert.deepEqual(after.counters,{copy:1,paste:0,done:0,save:0,saveAs:0,deactivate:0,dialogChoices:[]});
-  });
-}
+test('a modal Copy error refuses before Paste and closes the source after the error clears',async t=>{
+  const f=await browserFixture(t,{copyNotice:'modal-error'});
+  const before=await f.read();
+  const result=await f.run({conflict_policy:'skip'});
+  const after=await f.read();
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.match(result.error.message,/stage=clipboard detail=copy_modal reason=STAGE_FAILED/);
+  assert.deepEqual(after.values,before.values);
+  assert.deepEqual(after.counters,{copy:1,paste:0,done:0,save:0,saveAs:0,deactivate:0,dialogChoices:[]});
+  assert.equal(after.wizard||after.dialog||after.masked,false);
+  assert.equal(await f.page.evaluate(()=>navigator.clipboard.readText()),'');
+});
 
 for (const field of ['value','type']) {
-  test('refuses a changed Copy '+field+' with the same names before the first clipboard read',async t=>{
-    const f=await browserFixture(t,{copyToast:'temporary'});
+  test('refuses Copy TSV with a changed '+field+' and the same names',async t=>{
+    const f=await browserFixture(t);
     const before=await f.read();
     await f.page.evaluate(field=>{
-      const read=navigator.clipboard.readText.bind(navigator.clipboard);
       const write=navigator.clipboard.writeText.bind(navigator.clipboard);
-      let sawToast=false, replacement;
-      const observer=new MutationObserver(()=>{
-        if (document.querySelector('[data-tid="toast"]')) {
-          sawToast=true;
-        } else if (sawToast) {
-          observer.disconnect();
-          const value=window.state.tsv;
-          replacement=write(field==='value'?value.replace('"synthetic-new"','"synthetic-other"')
-            :value.replace('Limit\tinteger\t11','Limit\tfloat\t11'));
-          window.changedAfterToast=true;
-        }
-      });
-      observer.observe(document.body,{subtree:true,childList:true});
-      navigator.clipboard.readText=async()=>{
-        await replacement;
-        return read();
-      };
+      navigator.clipboard.writeText=value=>write(field==='value'
+        ? value.replace('"synthetic-new"','"synthetic-other"')
+        : value.replace('Limit\tinteger\t11','Limit\tfloat\t11'));
     },field);
-    const result=await f.run({conflict_policy:'skip'});
+    const result=await f.run({conflict_policy:'skip'},13_000);
     const after=await f.read();
-    assert.equal(await f.page.evaluate(()=>window.changedAfterToast),true);
     assert.equal(after.counters.copy,1);
     assert.equal(after.counters.paste,0);
     assert.equal(result.status,'NOT_APPLIED');
@@ -770,16 +707,6 @@ test('refuses selected values with an unconfirmed embedded LF before using the c
   assert.deepEqual(f.grants,[]);
   assert.equal(after.counters.copy+after.counters.paste,0);
   assert.equal(after.wizard,false);
-});
-
-test('refuses a Copy toast whose count changes and is restored before disappearing',async t=>{
-  const f=await browserFixture(t,{copyToast:'changed-count'});
-  const result=await f.run({conflict_policy:'skip'});
-  const after=await f.read();
-  assert.equal(after.counters.copy,1);
-  assert.equal(after.counters.paste,0);
-  assert.equal(result.effect_possible,false);
-  assert.equal(after.counters.save+after.counters.saveAs,0);
 });
 
 for (const [obstruction,options] of [
@@ -944,20 +871,13 @@ test('empty DisplayName search accepts an explicitly empty destination inventory
   assert.equal(after.wizard||after.dialog,false);
 });
 
-for (const [label,search,side='targetSearch'] of [
-  ['nonempty search that currently matches all rows',{value:'Area'}],
-  ['nonempty source search with hidden rows',{value:'Area',inventory:'hidden',custom:true},'sourceSearch'],
-  ['unknown search ID',{id:'other-filter'}],
-  ['unknown search property',{property:'Name'}],
-  ['custom predicate',{custom:true}],
-  ['remote filter',{remote:true}],
-  ['hidden row',{inventory:'hidden'}],
-  ['different record at the same count',{inventory:'replacement'}],
-  ['repeated record at the same count',{inventory:'duplicate'}],
-  ['missing source',{inventory:'missing'}],
+for (const [label,search,side] of [
+  ['a source search hiding rows',{value:'Area'},'sourceSearch'],
+  ['a target search hiding rows',{value:'Area'},'targetSearch'],
+  ['a remote filter',{value:'',remote:true},'targetSearch'],
 ]) {
   test(`refuses ${label} and discards the owned wizard without clipboard access`,async t=>{
-    const f=await browserFixture(t,{...studioSearches,[side]:{studio:true,...search},
+    const f=await browserFixture(t,{...studioSearches,[side]:search,
       closeConfirmation:true,closeDelay:100,closeBodyMask:true,closeMessageMask:'root'});
     await f.page.evaluate(()=>{
       for (const method of ['readText','writeText']) navigator.clipboard[method]=()=>{

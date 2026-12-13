@@ -246,7 +246,6 @@ async function copyVariables(page,task,surface) {
     return result('AMBIGUOUS',task.uncertainCode,task.inspectInstruction+diagnostic,{},cleanup);
   } finally {
     if (clipboardUsed) {
-      try { await inspect('stop-copy-watch'); } catch {}
       try { await inspect('clear-clipboard'); } catch {}
     }
   }
@@ -300,15 +299,66 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
   for (let depth=0;ancestor && ancestor!==pkg && depth<32;depth++) ancestor=ancestor.ParentNode;
   need(ancestor===pkg,'Prepared workflow is outside the package');
 
-  const visibleDialogs=()=>all('[role="dialog"],.x-window,.bg-dialog,.x-message-box,.x-toast,[data-tid="toast"]').filter(e=>{
+  const copyBlockers='.x-message-box,.bg-dialog,.bg-notify-msg-color-error,[aria-modal="true"]';
+  const isCopyBlocker=e=>e.matches(copyBlockers) || native(e)?.modal===true;
+  const visibleDialogs=()=>all('[role="dialog"],.x-window,.x-toast,[data-tid="toast"],'+copyBlockers).filter(e=>{
     const picker=e.closest('[data-tid="OpenDialogForm"]');
-    return !(picker && [...prep.receipts.values()].some(r=>r.openDialogElement===picker && r.openDialog===native(picker) && r.openDialog?.hidden===true));
+    if (picker && [...prep.receipts.values()].some(r=>r.openDialogElement===picker
+      && r.openDialog===native(picker) && r.openDialog?.hidden===true)) return false;
+    return isCopyBlocker(e) || !(e.matches('.bg-notify-msg-color-info') || native(e)?.$className==='Ext.window.Toast');
   });
+  const key=Symbol.for('loginom-dock.variables-copy.v1');
+  const op=prep[key], opening=op?.opening;
+  if (stage!=='start') {
+    need(op?.id===task.operationId && op.prepare===prepare && op.pkg===pkg && op.tab===tab && op.original===original,
+      'Original variables copy proof unavailable');
+  }
+  const clipboardTypes=['','boolean','datetime','float','integer','string','variant'];
+  if (stage==='clipboard') {
+    const copyState=()=>{
+      if (visibleDialogs().some(isCopyBlocker)) return {detail:'copy_modal',refused:true};
+      const currentCard=main.Items.Workspace.getActiveTab(), current=currentCard?.Controller;
+      const roots=exact(base);
+      if (!op.copyAttempted || opening?.side!=='source' || op.opening!==opening
+        || currentCard!==card || current!==controller || current?.Node?.data?.node!==opening.wizardNode
+        || current?.FController!==opening.wizard || roots.length!==1 || roots[0]!==opening.wizardRoot
+        || opening.wizard?.FView?.el?.dom!==opening.wizardRoot) {
+        return {detail:'copy_owner_changed',refused:true};
+      }
+      return null;
+    };
+    const before=copyState();
+    if (before) return before;
+    const value=await navigator.clipboard.readText();
+    const after=copyState();
+    if (after || !value) return after;
+    const maxBytes=1024*1024;
+    if (value.length>maxBytes || new TextEncoder().encode(value).byteLength>maxBytes) {
+      return {detail:'copy_clipboard_too_large'};
+    }
+    const [header,...lines]=value.split('\n');
+    const expected=new Map(op.source.map(row=>[
+      [row.name,clipboardTypes[row.type],row.encoded].join('\t'),row.name.toUpperCase(),
+    ]));
+    const order=lines.map(line=>expected.get(line));
+    if (header!=='Name\tDataType\tValue' || order.length!==expected.size
+      || order.includes(undefined) || new Set(order).size!==expected.size) {
+      return {detail:'copy_clipboard_mismatch'};
+    }
+    op.clipboardText=value;
+    op.clipboardOrder=order;
+    return true;
+  }
+
   const visibleMenus=()=>all('.x-menu,[data-tid="mn"]');
-  const dialogs=visibleDialogs();
-  const dialog=stage==='clipboard'||stage==='stop-copy-watch'?dialogs[0]:one(dialogs);
-  const menu=one(visibleMenus());
   const root=one(exact(base));
+  const sameWizard=root && opening?.wizard && opening.wizard===model && opening.wizardNode===active
+    && opening.wizardRoot===root && model.FView?.el?.dom===root;
+  const dialogs=visibleDialogs();
+  if (stage==='surface' && emergency && sameWizard && opening.side==='source'
+    && op.copyAttempted && !opening.closing && dialogs.some(isCopyBlocker)) return null;
+  const dialog=one(dialogs);
+  const menu=one(visibleMenus());
   const graph=model?.FDiagram?.FmxGraph;
   const canvas=exact(prefix+';ModelForm;cmpDiagram').find(el=>el===graph?.container);
   const graphVisible=model instanceof app.ModelForm && canvas && graph?.container===canvas;
@@ -318,7 +368,6 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
     && (e.matches('.x-mask-msg,.bg-mask-message,[data-tid="MF"] > .x-mask') || maskOwners.includes(e.parentElement)));
   const masks=visibleMasks();
   const blocked=masks.length>0;
-  const key=Symbol.for('loginom-dock.variables-copy.v1');
   if (stage==='start') {
     if (!globalThis.isSecureContext || !navigator.clipboard?.readText || !navigator.clipboard?.writeText)
       return 'clipboard-unavailable';
@@ -326,12 +375,8 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
     prep[key]={id:task.operationId,prepare,pkg,tab,original,ports:{},decisions:0,scopes:[{workflow:original}]};
     return true;
   }
-  const op=prep[key];
-  need(op?.id===task.operationId && op.prepare===prepare && op.pkg===pkg && op.tab===tab && op.original===original,
-    'Original variables copy proof unavailable');
   if (stage==='resume') return {baseline:!!op.baseline,paste:op.paste===true};
 
-  const opening=op.opening;
   const scope=op.scopes.at(-1), transition=op.transition;
   const graphReady=active===scope.workflow && graphVisible;
   const crumb=workflow=>one(all('[data-tid^='+JSON.stringify(prefix+';cnrNaviMode;b.s_')+']')
@@ -405,18 +450,6 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
   const configureDialog=dialog && opening?.configure && !root && graphReady && opening.model===model
     && opening.workflow===active && (model.FCurrentPortMenu==null||model.FCurrentPortMenu===opening.port)
     && text(dialog).includes('Настройка порта приведет к деактивации узла. Вы действительно хотите начать настраивать порт?');
-  const sameWizard=root && opening?.wizard && opening.wizard===model && opening.wizardNode===active
-    && opening.wizardRoot===root && model.FView?.el?.dom===root;
-  if (stage==='stop-copy-watch') {
-    opening?.copyWatch?.stop();
-    return true;
-  }
-  if (stage==='clipboard') {
-    if (!sameWizard || opening.side!=='source' || !opening.copyWatch)
-      return {detail:'copy_owner_changed',refused:true};
-    const state=opening.copyWatch.check();
-    if (state) return state;
-  }
   const closeDialog=dialog && sameWizard && opening.closing && text(dialog).includes('Вы действительно хотите закрыть мастер настройки?');
   const conflictComponent=native(dialog);
   const conflictMessage=dialog && text(inside(dialog,'msgbox;cnt;cnt;cmp'));
@@ -621,35 +654,11 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
     return stage==='grid'?{detail:!grid?missingGrid:!store?'store_missing':'store_loading'}:null;
   }
   const collection=store.getData?.(), items=collection?.items, source=collection?.getSource?.();
-  const complete=Array.isArray(items) && items.length<=128 && items.length===store.getCount();
-  let matchesSource=false;
-  if (complete && Array.isArray(source?.items) && source.items.length===items.length) {
-    const records=new Set(source.items);
-    matchesSource=items.every(record=>records.delete(record)) && records.size===0;
-  }
-  const filtered=store.isFiltered?.();
-  const remoteFilter=store.getRemoteFilter?.();
-  let completeInventory=filtered===false && remoteFilter!==true && (source==null || matchesSource);
-  if (filtered===true && (formTid===tuneTid || formTid===editTid) && matchesSource
-    && source!==collection && source.getSource?.()===null && remoteFilter===false) {
-    const filters=store.getFilters?.()?.items, filter=filters?.[0], Filter=globalThis.Ext?.util?.Filter;
-    if (Array.isArray(filters) && filters.length===1 && !!filter && typeof Filter==='function'
-      && Object.getPrototypeOf(filter)===Filter.prototype && filter.getProperty?.()==='DisplayName'
-      && filter.getRoot?.()==='data' && filter.getValue?.()==='' && filter.getConvert?.()===null) {
-      const id=filter.getId?.(), operator=filter.getOperator?.();
-      const inexact=filter.getExactMatch?.()===false;
-      if (typeof id==='string' && /^filterfield_gridcolumn-\d+$/.test(id)) {
-        completeInventory=operator==='like' && inexact && filter._filterFn==null && filter.generatedFilterFn===undefined;
-      } else if (formTid===tuneTid && id==='DisplayName') {
-        // Ext can cache the generated predicate for the legacy filter.
-        completeInventory=(operator==='like' || operator===null && inexact)
-          && (filter._filterFn==null || filter.generatedFilterFn===true);
-      }
-    }
-  }
+  const completeInventory=Array.isArray(items) && items.length<=128 && items.length===store.getCount()
+    && store.getRemoteFilter?.()!==true
+    && (source==null || Array.isArray(source.items) && source.items.every(record=>items.includes(record)));
   if (stage==='grid' && !completeInventory) return {detail:'source_filtered',refused:true};
-  need(root.contains(gridElement) && completeInventory && complete,
-    'Complete variable inventory required');
+  need(root.contains(gridElement) && completeInventory,'Complete variable inventory required');
   if (stage==='grid') return true;
 
   const nameKey=name=>name.toUpperCase();
@@ -661,7 +670,6 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
     if (value===null||typeof value==='boolean'||typeof value==='string'&&value.length<=65536) return value;
     throw Error('Unverifiable variable value');
   };
-  const clipboardTypes=['','boolean','datetime','float','integer','string','variant'];
   const clipboardValue=(type,value)=>{
     if (typeof value==='string' && (value.length>65536 || /[\r\n]/.test(value))) return;
     if (type===1 && [true,false,'true','false'].includes(value)) return String(value);
@@ -732,73 +740,8 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
     el.addEventListener('click',event=>{
       if (!event.isTrusted) return;
       op.copyAttempted=true;
-      // Studio can show the Copy notification after the clipboard has already been written.
-      const noticeDeadline=performance.now()+100;
-      const copiedText='Скопировано '+chosen.length+' запись(и/ей)';
-      let acceptedToast, acceptedComponent, toastGone=false, failure;
-      const check=()=>{
-        if (failure) return failure;
-        const refuse=detail=>{
-          observer.disconnect();
-          failure={detail,refused:true};
-          return failure;
-        };
-        if (op.opening!==opening || card!==main.Items.Workspace.getActiveTab() || card.Controller!==controller
-          || controller.Node?.data?.node!==active || controller.FController!==model || model.FView?.el?.dom!==root
-          || !visible(root) || exact(base).length!==1) return refuse('copy_owner_changed');
-        const windows=visibleDialogs();
-        const [popup]=windows;
-        const waitingForNotice=performance.now()<noticeDeadline;
-        const currentMasks=visibleMasks();
-        if (windows.length>1 || visibleMenus().length) return refuse('copy_surface_blocked');
-        if (currentMasks.length) {
-          if (!popup && !acceptedToast && waitingForNotice && currentMasks.length===1 && wizardMessageMask(currentMasks[0])
-            && native(root)?.$className==='bg.wizards.view.WizardForm')
-            return {detail:'copy_mask'};
-          return refuse('copy_surface_blocked');
-        }
-        if (!popup) {
-          toastGone ||= !!acceptedToast;
-          return waitingForNotice?{detail:'copy_notice_pending'}:null;
-        }
-        const toast=native(popup);
-        const title=exact('toast;p.h;p.t').filter(e=>popup.contains(e));
-        const message=exact('toast;cnt;cnt;cmp').filter(e=>popup.contains(e));
-        if (!popup.matches('[data-tid="toast"].x-window.bg-notify-msg-color-info')
-          || popup.matches('.x-message-box,.bg-dialog,.bg-notify-msg-color-error,[aria-modal="true"]')
-          || toast?.$className!=='Ext.window.Toast' || toast.modal || toastGone
-          || acceptedToast && (popup!==acceptedToast || toast!==acceptedComponent)
-          || title.length!==1 || title[0].textContent!=='Информация'
-          || message.length!==1 || !message[0].matches('.bg-notify-msg-text') || message[0].textContent!==copiedText)
-          return refuse('copy_surface_blocked');
-        acceptedToast=popup;
-        acceptedComponent=toast;
-        return {detail:'copy_toast'};
-      };
-      const observer=new MutationObserver(check);
-      observer.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,
-        attributeFilter:['class','style','hidden','aria-modal','data-tid']});
-      opening.copyWatch={check,stop:()=>observer.disconnect()};
     },{capture:true,once:true});
     return el;
-  }
-  if (stage==='clipboard') {
-    const value=await navigator.clipboard.readText();
-    const state=opening.copyWatch.check();
-    if (state) return state;
-    if (!value) return null;
-    opening.copyWatch.stop();
-    need(value.length<=1048576,'Variables clipboard exceeds the bound');
-    const [header,...lines]=value.split('\n');
-    const expected=new Map(op.source.map(row=>[
-      [row.name,clipboardTypes[row.type],row.encoded].join('\t'),rowKey(row),
-    ]));
-    const order=lines.map(line=>expected.get(line));
-    need(header==='Name\tDataType\tValue' && order.length===expected.size
-      && !order.includes(undefined) && new Set(order).size===expected.size,'Unexpected variable clipboard format');
-    op.clipboardText=value;
-    op.clipboardOrder=order;
-    return true;
   }
   if (stage==='paste') {
     need(!dialog && opening.side==='target' && same(rows,op.baseline) && !op.paste,'Target variable inventory changed');
