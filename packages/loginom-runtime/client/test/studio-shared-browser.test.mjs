@@ -1,0 +1,156 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import {
+  makeStudioBrowserCode,
+  makeStudioReceipt,
+  prepareStudioScenario,
+  studioBrowserRuntime,
+} from '../lib/studio-ops/shared-browser.mjs';
+import { createStudioFixture } from './support/studio-fixture.mjs';
+
+function buildTask(fixture, overrides = {}) {
+  const prepared = prepareStudioScenario(
+    { operation_id: 'op-1', document_id: 'doc-1', workflow_id: 'wf-1' },
+    fixture.workspaceContext,
+    overrides,
+  );
+  return { ...prepared.browserTask, operationId: 'op-1', deadline: Date.now() + 30_000 };
+}
+
+function createRuntime(fixture, overrides = {}) {
+  const task = buildTask(fixture, overrides);
+  return {
+    task,
+    studio: runInNewContext(`(${studioBrowserRuntime.toString()})(${JSON.stringify(task)})`, fixture.globals),
+  };
+}
+
+test('prepareStudioScenario validates writable headless workspaces and builds checkpoint', () => {
+  const fixture = createStudioFixture();
+  const prepared = prepareStudioScenario(
+    { operation_id: 'op-1', document_id: 'doc-1', workflow_id: 'wf-1', extra: 'ok' },
+    fixture.workspaceContext,
+    { headlessOnly: true },
+  );
+  assert.deepEqual(prepared.parameters, { document_id: 'doc-1', workflow_id: 'wf-1', extra: 'ok' });
+  assert.equal(prepared.checkpoint.account, 'analyst');
+  assert.equal(prepared.checkpoint.origin, 'https://studio.example.invalid');
+
+  const readOnlyFixture = createStudioFixture({ readOnly: true });
+  assert.throws(
+    () =>
+      prepareStudioScenario(
+        { operation_id: 'op-2', document_id: 'doc-1', workflow_id: 'wf-1' },
+        readOnlyFixture.workspaceContext,
+      ),
+    /writable/,
+  );
+});
+
+test('studioBrowserRuntime accepts dual-masked Studio 7.4.2 wizard close confirmation', () => {
+  const fixture = createStudioFixture();
+  const wizard = fixture.addWizard();
+  fixture.showCloseConfirm(wizard, { dualMask: true });
+
+  const { studio } = createRuntime(fixture);
+  studio.requireSession();
+  const found = studio.findCloseConfirmDialog({ prep: fixture.prep, ownedWizard: wizard });
+  assert.ok(found, 'dual-masked native Close confirmation must be accepted');
+  assert.equal(studio.text(found.yesButton), 'Да');
+});
+
+test('studioBrowserRuntime treats non-modal info toasts as non-blocking and blocks on error dialogs', () => {
+  const fixture = createStudioFixture();
+  const wizard = fixture.addWizard();
+  fixture.showInfoToast('Скопировано переменных: 3');
+
+  const { studio } = createRuntime(fixture);
+  const withToast = studio.classifyOverlays({ prep: fixture.prep, ownedWizard: wizard });
+  assert.equal(withToast.infoToasts.length, 1);
+  assert.equal(withToast.dialogs.length, 0);
+  assert.equal(withToast.hasBlockingOverlay, false);
+
+  fixture.showErrorDialog('Недопустимая операция');
+  const withError = studio.classifyOverlays({ prep: fixture.prep, ownedWizard: wizard });
+  assert.equal(withError.errorDialogs.length, 1);
+  assert.equal(withError.hasBlockingOverlay, true);
+});
+
+test('studioBrowserRuntime normalizes multiline ExtJS MessageBox text cleanly', () => {
+  const fixture = createStudioFixture();
+  const wizard = fixture.addWizard();
+  fixture.showCloseConfirm(wizard, {
+    dualMask: true,
+    message: 'Вы действительно хотите\n\nзакрыть   мастер настройки?',
+  });
+
+  const { studio } = createRuntime(fixture);
+  const found = studio.findCloseConfirmDialog({ prep: fixture.prep, ownedWizard: wizard });
+  assert.ok(found, 'multiline confirmation text must match after whitespace normalization');
+});
+
+test('readCompleteStoreRows accepts Studio empty DisplayName filter and rejects partial filters', () => {
+  const fixture = createStudioFixture();
+  const { studio } = createRuntime(fixture);
+  const rows = [{ Name: 'A' }, { Name: 'B' }, { Name: 'C' }];
+
+  const emptyFilterStore = fixture.makeStore(rows, { visibleRows: rows, filtered: true });
+  const complete = studio.readCompleteStoreRows(emptyFilterStore, { maxItems: 128 });
+  assert.equal(complete.complete, true);
+  assert.equal(complete.items.length, 3);
+
+  const partialFilterStore = fixture.makeStore(rows, { visibleRows: rows.slice(0, 2), filtered: true });
+  const incomplete = studio.readCompleteStoreRows(partialFilterStore, { maxItems: 128 });
+  assert.equal(incomplete.complete, false);
+  assert.equal(incomplete.reason, 'store_filtered');
+});
+
+test('classifyOverlays ignores hidden owned OpenDialogForm and flags foreign busy masks', () => {
+  const fixture = createStudioFixture();
+  const picker = fixture.addElement(fixture.document.body, 'div', {
+    tid: 'OpenDialogForm',
+    className: 'x-window',
+  });
+  fixture.prepReceipt.openDialogElement = picker;
+  fixture.prepReceipt.openDialog = { hidden: true };
+
+  const { studio } = createRuntime(fixture);
+  assert.equal(studio.classifyOverlays({ prep: fixture.prep }).hasBlockingOverlay, false);
+
+  fixture.addElement(fixture.document.body, 'div', { className: 'x-mask-msg', text: 'Загрузка...' });
+  const blocked = studio.classifyOverlays({ prep: fixture.prep });
+  assert.equal(blocked.hasBlockingOverlay, true);
+  assert.equal(blocked.blockingMasks.length, 1);
+});
+
+test('makeStudioBrowserCode serializes shared runtime cleanly and enforces package_saved false', async () => {
+  const fixture = createStudioFixture();
+  const task = buildTask(fixture);
+
+  function demoSurface(studio, payload) {
+    studio.requireSession();
+    return {
+      ok: true,
+      label: payload.label,
+      overlayFree: !studio.classifyOverlays().hasBlockingOverlay,
+    };
+  }
+
+  async function sampleRunner(page, t, runtimeFn, pollFn, evalStudio, surfaceFn) {
+    return pollFn(page, t.deadline, () => evalStudio(page, t, runtimeFn, surfaceFn, { label: 'chart' }));
+  }
+
+  const code = makeStudioBrowserCode(sampleRunner, task, demoSurface);
+  const res = await runInNewContext(code, { page: fixture.page });
+  assert.deepEqual(res, { ok: true, label: 'chart', overlayFree: true });
+
+  const receipt = makeStudioReceipt(task, {
+    actionKey: 'component.demo',
+    status: 'SUCCEEDED',
+    output: { updated: true },
+    effectPossible: true,
+  });
+  assert.equal(receipt.output.package_saved, false);
+  assert.equal(receipt.phase, 'verified');
+});
