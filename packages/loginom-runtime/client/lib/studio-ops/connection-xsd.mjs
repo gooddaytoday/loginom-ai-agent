@@ -29,7 +29,7 @@ export async function configureXsd({parameters,wait,withDialog,stage,page,remain
 }
 
 export async function xsdSurface({phase,args,parameters,field,committed,native,selector,visible,
-  exact,all,wizard,windows,opening,session,requireOwnership}) {
+  exact,all,wizard,windows,opening,session,requireOwnership,build,packagePath}) {
   if (phase==='providerPreflight') {
     const read=globalThis.bg?.TBGFileOpenMode?.fomRead;
     const denyWrite=globalThis.bg?.TBGShareFileMode?.sfmShareDenyWrite;
@@ -105,7 +105,7 @@ export async function xsdSurface({phase,args,parameters,field,committed,native,s
     }
     const box=globalThis.Ext?.Msg, message=box?.msg?.el?.dom, ok=box?.msgButtons?.ok, button=ok?.el?.dom;
     return args.kind==='test' && box?.el?.dom===window && native(window)===box && box.cfg && box.cfg!==opening.prior
-      && box.cfg.title==='Тестирование соединения' && window.contains(message)
+      && box.cfg.title==='Loginom '+build && window.contains(message)
       && message.textContent.trim()==='Тестирование соединения прошло успешно' && window.contains(button)
       && native(button)===ok && ok.disabled===false && /^msgbox(?:-\d+)?;tlb;ok$/.test(button.getAttribute('data-tid'))
       && button.textContent.trim()==='OK' ? selector(button):null;
@@ -123,11 +123,21 @@ export async function xsdSurface({phase,args,parameters,field,committed,native,s
   const source=store && globalThis.bg.ext.GetStoreSource?.(store), rows=source?.getRange?.();
   if (!Array.isArray(rows) || rows.length!==source.getCount?.() || source.isBufferedStore
     || source.getTotalCount?.()>rows.length || store.isLoading?.() || source.isLoading?.()) return null;
-  const exactPath=rows.length===1 && rows[0].data?.[key]===parameters.xsd_path;
   if (phase==='providerButton') {
     const control=field('btnAdd'), button=native(control);
     return args.kind==='picker' && rows.length===0 && button?.el?.dom===control && button.disabled===false ? selector(control):null;
   }
+  const fileName=rows.length===1?rows[0].data?.[key]:null;
+  if (typeof fileName!=='string' || !fileName) return null;
+  const rowPath=fileName.replaceAll('\\','/');
+  if (rowPath.endsWith('/') || (!rowPath.startsWith('/') && !packagePath)) return null;
+  const absolutePath=rowPath.startsWith('/')?rowPath:packagePath.slice(0,packagePath.lastIndexOf('/')+1)+rowPath;
+  const parts=[];
+  for (const part of absolutePath.split('/')) {
+    if (part==='..') parts.pop();
+    else if (part && part!=='.') parts.push(part);
+  }
+  const exactPath='/'+parts.join('/')===parameters.xsd_path;
   return exactPath && (!(args.configured || phase==='providerApply') || committed(field('fldLabel'),parameters.label))
     ? {xsd_path_verified:true}:null;
 }

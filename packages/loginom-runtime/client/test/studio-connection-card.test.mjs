@@ -69,7 +69,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   labelOnlyPalette=false,activeVendors=false,sectionCollapseDirection,accordionCollapseDirection,
   nativeReferenceSource,restReadbackMismatch,restFillError=false,
   xsdExternalReference=false,xsdReadbackMismatch=false,xsdTestMismatch=false,xsdBrowser,createdXsdIcon=xsdIcon,
-  xsdMask,xsdPickerFailure}={}) {
+  xsdMask,xsdPickerFailure,xsdTestTitle='Loginom 7.4.2',packageFileName,xsdFileName}={}) {
   let clock=Date.now(), navigatorOpen=false, selected, paletteRecord, wizard, draft, groupOpen=false, paletteOpen=false, menuOpen=false;
   let errorVisible=false;
   let pickerOpen=false, pickerCancelled=false, pickedPath='', xsdTestOpen=false, fixtureFile;
@@ -79,7 +79,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   const gestures=[];
   const schemaPath='/fixture/inputs/test-schema.xsd';
   let connectionHeaderClicks=0;
-  const pkg={ReadOnly:readOnly}, module={ParentNode:pkg}, connections={ParentNode:module};
+  const pkg={ReadOnly:readOnly,PackageFileName:packageFileName}, module={ParentNode:pkg}, connections={ParentNode:module};
   const scenario={ParentNode:module};
   Object.assign(module,{FConnectionsNode:connections,FWorkflowNode:scenario});
   const controller={Node:{data:{}},FController:null};
@@ -434,28 +434,28 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     gestures.push('cancel schema picker');
   }}));
   const pickerOpenButton=element('OpenDialogForm;btnOpen',{parent:picker,when:()=>pickerOpen,click:()=>{
-    draft.schemas.push(xsdPickerFailure==='wrong-row'?'other.xsd':pickedPath);
+    draft.schemas.push(xsdPickerFailure==='wrong-row'?'other.xsd':xsdFileName??pickedPath);
     setPickerOpen(false);
     gestures.push('add schema');
     if (xsdPickerFailure==='open-closed-reply') throw Error('button reply lost');
   }});
   Object.defineProperty(bind(pickerOpenButton),'disabled',{get:()=>xsdMask==='native-modal' && pickedPath===''});
-  const testBox=element('msgbox-2',{when:()=>xsdTestOpen,classes:['x-window']});
+  const testBox=element('msgbox',{when:()=>xsdTestOpen,classes:['x-window']});
   const testText=element(null,{parent:testBox,when:()=>xsdTestOpen,
     caption:xsdTestMismatch?'Cannot test '+schemaPath:'Тестирование соединения прошло успешно'});
-  const testOk=bind(element('msgbox-2;tlb;ok',{parent:testBox,when:()=>xsdTestOpen,caption:'OK',click:()=>{
+  const testOk=bind(element('msgbox;tlb;ok',{parent:testBox,when:()=>xsdTestOpen,caption:'OK',click:()=>{
     xsdTestOpen=false;
     globals.Ext.Msg=msg;
   }}));
   const testMessage=bind(testBox,{msg:{el:{dom:testText}},msgButtons:{ok:testOk}});
   listView.FCustomItems.test=toolbar('test',async()=>{
     assert.equal(selected.data.IconCls,createdXsdIcon);
-    assert.deepEqual(selected.schemas,[schemaPath]);
+    assert.deepEqual(selected.schemas,[xsdFileName??schemaPath]);
     assert.ok(xsdBrowser?await xsdBrowser.evaluate(()=>globalThis.schemaOpen):fixtureFile);
     gestures.push('local schema test');
-    if (!xsdTestMismatch) selected.data.ConnectionStatus=2;
+    selected.data.ConnectionStatus=2;
     globals.Ext.Msg=testMessage;
-    testMessage.cfg={title:'Тестирование соединения'};
+    testMessage.cfg={title:xsdTestTitle};
     xsdTestOpen=true;
   },'Тестировать');
   const mode=setting('pedInMemoryDB;ValueControl',()=>{});
@@ -631,7 +631,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     current:()=>controller.Node.data.node===scenario,
     palette:()=>({accordionOpen,paletteOpen,groupOpen,vendorsOpen}), connectionHeaderClicks:()=>connectionHeaderClicks,
     nodes, links, cards, gestures, schemaPath, storageBinding, execute,
-    fileOpen:()=>!!fixtureFile, browserCalls:()=>browserCalls,
+    fileOpen:()=>!!fixtureFile, xsdTestOpen:()=>xsdTestOpen, browserCalls:()=>browserCalls,
   };
 }
 
@@ -675,7 +675,7 @@ test('CONN-10 asks for an explicit authentication choice before opening Studio',
   assert.deepEqual(f.cards.map(({id})=>id),[sqliteId]);
 });
 
-test('CONN-11 sets up and rereads a native XSD card while the picker masks its own wizard', async()=>{
+test('CONN-11 rereads a native XSD card and accepts the Loginom 7.4.2 test dialog', async()=>{
   const f=fixture({initial:[{}],neighbor:true,existingLink:true,createdXsdIcon:'bg-vendor-icon-xsdfilesconnection',xsdMask:'native-modal'});
   const result=await f.run({action:'create_xsd',label:'Demo XSD',xsd_path:f.schemaPath});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
@@ -691,7 +691,31 @@ test('CONN-11 sets up and rereads a native XSD card while the picker masks its o
   assert.equal(f.nodes.length,2);
   assert.equal(f.links.length,1);
   assert.equal(f.current(),true);
+  assert.equal(f.xsdTestOpen(),false);
   assert.equal(f.fileOpen(),false);
+});
+
+test('CONN-11 resolves the schema FileName against the saved package directory', async t=>{
+  for (const [name,packageFileName,xsdFileName,accepted] of [
+    ['saved package','/fixture/demo.lgp','inputs/test-schema.xsd',true],
+    ['native separators and dot segments','fixture\\packages\\demo.lgp','..\\inputs\\.\\test-schema.xsd',true],
+    ['absolute native path',undefined,'\\fixture\\inputs\\test-schema.xsd',true],
+    ['different resolved path','/fixture/demo.lgp','../inputs/test-schema.xsd',false],
+    ['draft with relative FileName',undefined,'inputs/test-schema.xsd',false],
+  ]) await t.test(name,async()=>{
+    const f=fixture({packageFileName,xsdFileName});
+    const result=await f.run({action:'create_xsd',label:'Demo XSD',xsd_path:f.schemaPath});
+    if (accepted) {
+      assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+      assert.equal(result.output.xsd_path_verified,true);
+      assert.equal(result.output.local_test_passed,true);
+      return;
+    }
+    assert.equal(result.status,'AMBIGUOUS');
+    assert.match(result.error.message,/\[stage=xsd_picker_readback\]/u);
+    assert.deepEqual(f.gestures,['create XSD','open XSD settings','pick schema','add schema']);
+    assert.equal(f.fileOpen(),false);
+  });
 });
 
 test('CONN-11 cancels its own picker and removes the provisional card on failure before Open is dispatched',async()=>{
@@ -1001,19 +1025,26 @@ test('CONN-11 releases a schema with an external dependency without adding a car
   assert.equal(f.fileOpen(),false);
 });
 
-test('CONN-11 does not repeat the insertion or test when Studio does not confirm the test', async()=>{
-  const records=[];
-  const f=fixture({xsdTestMismatch:true,onRecord:record=>records.push(record)});
-  const parameters={action:'create_xsd',label:'Demo XSD',xsd_path:f.schemaPath};
-  const result=await f.run(parameters);
-  assert.equal(result.status,'AMBIGUOUS');
-  assert.deepEqual(result.output,{});
-  assert.deepEqual(await f.run(parameters),result);
-  assert.equal(f.cards.length,1);
-  assert.deepEqual(f.gestures,['create XSD','open XSD settings','pick schema','add schema',
-    'fill label','finish card','open XSD settings','local schema test']);
-  assert.equal(f.fileOpen(),false);
-  assert.doesNotMatch(JSON.stringify(records),/test-schema\.xsd|fixture confidential/u);
+test('CONN-11 leaves a foreign test dialog open and does not repeat the operation', async t=>{
+  for (const [name,options] of [
+    ['different title',{xsdTestTitle:'Loginom 7.4.1'}],
+    ['different message',{xsdTestMismatch:true}],
+  ]) await t.test(name,async()=>{
+    const records=[];
+    const f=fixture({...options,onRecord:record=>records.push(record)});
+    const parameters={action:'create_xsd',label:'Demo XSD',xsd_path:f.schemaPath};
+    const result=await f.run(parameters);
+    assert.equal(result.status,'AMBIGUOUS');
+    assert.match(result.error.message,/\[stage=xsd_local_test\]/u);
+    assert.deepEqual(result.output,{});
+    assert.deepEqual(await f.run(parameters),result);
+    assert.equal(f.cards.length,1);
+    assert.deepEqual(f.gestures,['create XSD','open XSD settings','pick schema','add schema',
+      'fill label','finish card','open XSD settings','local schema test']);
+    assert.equal(f.xsdTestOpen(),true);
+    assert.equal(f.fileOpen(),false);
+    assert.doesNotMatch(JSON.stringify(records),/test-schema\.xsd|fixture confidential/u);
+  });
 });
 
 test('CONN-11 never tests a card whose reopened settings do not confirm exactly the prepared schema',async()=>{

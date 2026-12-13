@@ -768,7 +768,7 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
       if (phase==='providerDialog') {
         if (!opening || opening.controller!==controller || opening.view!==view || opening.current!==current
           || opening.root!==root || opening.nativeCard!==record.data.Data) return null;
-        return providerSurface({phase,args,native,selector,windows,opening});
+        return providerSurface({phase,args,native,selector,windows,opening,build:task.build});
       }
       if (row.status!==args.target.status || masked()) return null;
       const controls=[...new Set(Object.values(view.FCustomItems??{}))].flatMap(button=>{
@@ -869,9 +869,12 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
       };
       if ((phase==='providerDialog' && !opening) || (opening && !dialogState())) return null;
       if (phase==='providerClosed') return true;
+      const packageFile=parameters.provider==='xsd'?pkg?.PackageFileName:null;
+      const packagePath=typeof packageFile==='string' && packageFile
+        ? '/'+packageFile.replaceAll('\\','/').replace(/^\/+/, '') : null;
       const read=await providerSurface({phase:phase==='providerOpening'?'providerButton':phase,
         field,committed,parameters,configured:phase==='providerApply'||args.configured,
-        args,native,selector,visible,exact,all,wizard,windows,opening});
+        args,native,selector,visible,exact,all,wizard,windows,opening,packagePath});
       requireOwnership();
       if (opening && !dialogState()) return null;
       if (phase==='providerOpening') return read===args.selector && !readWindows().length && !masked()
