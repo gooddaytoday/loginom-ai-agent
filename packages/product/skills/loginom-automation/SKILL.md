@@ -71,6 +71,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | Storage | [Copy a file](references/studio/storage.md) |
 | Packages and modules | [Open a module's scenario](references/studio/modules.md) |
 | Collaboration | [Open a Studio Share link](references/studio/collaboration.md) |
+| Submodels | [Local node access and Execute/Reference Node configuration](references/studio/submodel-access.md) |
 | Scenario canvas | [Connect, unlink, clone, copy/paste, or rename existing nodes](references/studio/scenario-canvas.md) |
 | Scenario links | [Retarget a link](references/studio/scenario-links.md) |
 | Scenario placement | [Insert a node or control autolinking](references/studio/scenario-insert-autolink.md) |
@@ -78,6 +79,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | Visualizers | [Open or configure a Table, Statistics, Data Quality, Chart or Cube](references/studio/visualizers.md) |
 | Package variables | [Create, update or delete a variable on the package Variables page](references/studio/variables.md) |
 | Scenario variables | [Read named variables in ports 0, 3 and 4](references/studio/scenario-variables.md) |
+| Connections | [Manage module connection cards and add a reference to the scenario](references/studio/connections.md) |
 | Submodel and port variables | [Edit local variables, control defaults, and port mappings](references/studio/variables-mapping.md) |
 | Quick Preview | [Read active table, record form, variable, and tree outputs](references/studio/scenario-preview.md) |
 
