@@ -414,7 +414,8 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
       && (e.parentElement===document.body || e.parentElement===root || e.parentElement?.getAttribute('data-tid')==='MF');
     const graphMask=e=>configureDialog&&e.classList.contains('bg-mask-message')&&!e.matches('.x-mask,.x-mask-msg')
       && (e.getAttribute('data-tid')===prefix || e===model.FView?.el?.dom) && e.contains(canvas);
-    need(masks.every(e=>modalMask(e)||graphMask(e)),'Foreign mask in variables copy');
+    const wizardMask=e=>closeDialog&&opening.closeClicked&&e===root&&e.matches('.bg-mask-message:not(.x-mask,.x-mask-msg)');
+    need(masks.every(e=>modalMask(e)||graphMask(e)||wizardMask(e)),'Foreign mask in variables copy');
   }
   if (menu) need(opening && graphReady && model.FCurrentPortMenu===opening.port && native(menu)===model.FPortContextMenu,
     'Foreign menu in variables copy');
@@ -556,6 +557,10 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
     need(!dialog,'Variables Close is blocked');
     const el=control(root,base+';btnClose');
     opening.closing=true;
+    // Keep proof of the Close click even if its Playwright reply is lost.
+    el.addEventListener('click',event=>{
+      if (event.isTrusted) opening.closeClicked=true;
+    },{capture:true,once:true});
     return el;
   }
   if (stage==='abort-conflict') {

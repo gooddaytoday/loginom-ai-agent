@@ -48,7 +48,7 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
   submodels=false,portValues,workflow,packagePath=null,loadingWizard=false,svgOverlay=false,separatePortSvg=false,sourceInput=false,targetInput=false,
   staggeredGrid=false,filteredGrid=false,sourceSearch,targetSearch,wizardKind='VariablesEditValuesWizard',sourceWizardKind=wizardKind,
   nestedGrid=false,linksMode=false,staggeredNavigation=false,stalledEntry=null,stalledGrid=false,
-  closeDelay=0,closeBodyMask=false,closeMessageMask=null}) {
+  closeDelay=0,closeBodyMask=false,closeMessageMask=null,closeForeignMask=false,closeDialogText}) {
   const {prefix,tab_tid,navigation_path}=workflow, tab=document.createElement('button');
   tab.className='x-tab-active';
   tab.dataset.tid=tab_tid;
@@ -435,12 +435,17 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
         const bodyMask=closeBodyMask?modalMask(document.body):null;
         const dialog=messageBox(closeBodyMask?root:overlay);
         if (closeMessageMask==='root') root.classList.add('bg-mask-message');
-        if (closeMessageMask==='foreign') {
+        if (closeMessageMask==='root-x-mask-msg') root.classList.add('bg-mask-message','x-mask-msg');
+        if (closeMessageMask==='replacement') {
+          window.replaceVariableWizard();
+          surface.firstElementChild.classList.add('bg-mask-message');
+        }
+        if (closeForeignMask) {
           const mask=overlay.appendChild(document.createElement('div'));
           mask.className='bg-mask-message';
           mask.style.height='1px';
         }
-        make(dialog,'div','msgbox;cnt;cnt;cmp','Вы действительно хотите закрыть мастер настройки?');
+        make(dialog,'div','msgbox;cnt;cnt;cmp',closeDialogText??'Вы действительно хотите закрыть мастер настройки?');
         button(dialog,'msgbox;tlb;yes','Да',()=>{
           bodyMask?.remove();
           showGraph();
@@ -533,7 +538,7 @@ for (const [policy,applyAll,choices,expected] of [
 ]) {
   test('native variable copy with '+policy,async t=>{
     const packagePath='/fixtures/Variables.lgp';
-    const f=await browserFixture(t,{packagePath,...studioSearches});
+    const f=await browserFixture(t,{packagePath,...studioSearches,closeConfirmation:true,closeMessageMask:'root'});
     const {bridge,client}=await startDock(t,f,{packagePath});
     const before=await f.read();
     const {structuredContent:result}=await client.callTool({name:toolName,arguments:{
@@ -550,7 +555,7 @@ for (const [policy,applyAll,choices,expected] of [
     assert.deepEqual(f.grants,[[['clipboard-read','clipboard-write'],{origin:'https://studio.example'}]]);
     assert.equal(after.tsv,'Name\tDataType\tValue\r\nAreaTag\tstring\t"synthetic-east"\r\nLimit\tinteger\t11\r\nAdded\tstring\t"synthetic-new"');
     assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:choices});
-    assert.equal(after.wizard||after.dialog,false);
+    assert.equal(after.wizard||after.dialog||after.masked,false);
     assert.equal(JSON.stringify(result).includes('synthetic-'),false);
     assert.equal(await f.page.evaluate(()=>navigator.clipboard.readText()),'');
     const shutdown=await bridge.close();
@@ -574,15 +579,17 @@ test('unique verifies equal-valued conflicts with overlapping name prefixes',asy
   assert.equal(after.wizard||after.dialog,false);
 });
 
-test('copy without overlap accepts exact variable_names ignoring case',async t=>{
-  const f=await browserFixture(t);
+test('copy without overlap confirms both owned masked wizards and accepts variable names ignoring case',async t=>{
+  const f=await browserFixture(t,{wizardKind:'TuneVariablesMappingWizard',sourceWizardKind:'VariablesEditValuesWizard',
+    targetInput:true,closeConfirmation:true,closeMessageMask:'root'});
   const result=await f.run({variable_names:['added']});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.deepEqual(result.output.copied_names,['Added']);
   assert.deepEqual(result.output.conflicting_names,[]);
   const after=await f.read();
   assert.equal(after.tsv,'Name\tDataType\tValue\r\nAdded\tstring\t"synthetic-new"');
-  assert.equal(after.counters.save+after.counters.saveAs,0);
+  assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[]});
+  assert.equal(after.wizard||after.dialog||after.masked,false);
 });
 
 test('refuses a port with an unsupported status',async t=>{
@@ -643,7 +650,8 @@ for (const [label,options] of [
 
 test('copy refuses an incomplete variable inventory before clipboard access',async t=>{
   const packagePath='/fixtures/Variables.lgp';
-  const f=await browserFixture(t,{filteredGrid:true,packagePath,closeConfirmation:true,closeDelay:100,closeBodyMask:true});
+  const f=await browserFixture(t,{filteredGrid:true,packagePath,closeConfirmation:true,closeDelay:100,closeBodyMask:true,
+    closeMessageMask:'root'});
   const {bridge,client}=await startDock(t,f,{packagePath});
   const before=await f.read();
   const {structuredContent:result}=await client.callTool({name:toolName,arguments:{...input,variable_names:['Added']}});
@@ -661,9 +669,9 @@ test('copy refuses an incomplete variable inventory before clipboard access',asy
 });
 
 test('skip copies through both Studio 7.4.2 wizards with empty DisplayName searches',async t=>{
-  const f=await browserFixture(t,{...studioSearches,nestedGrid:true});
+  const f=await browserFixture(t,{...studioSearches,nestedGrid:true,closeConfirmation:true,closeMessageMask:'root'});
   const before=await f.read();
-  const result=await f.run({conflict_policy:'skip'});
+  const result=await f.run({conflict_policy:'skip',apply_all:true});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.deepEqual(result.output.copied_names,['Added']);
   assert.equal(result.output.package_saved,false);
@@ -703,7 +711,7 @@ for (const [label,search,side='targetSearch'] of [
 ]) {
   test(`refuses ${label} and discards the owned wizard without clipboard access`,async t=>{
     const f=await browserFixture(t,{...studioSearches,[side]:{studio:true,...search},
-      closeConfirmation:true,closeDelay:100,closeBodyMask:true});
+      closeConfirmation:true,closeDelay:100,closeBodyMask:true,closeMessageMask:'root'});
     await f.page.evaluate(()=>{
       for (const method of ['readText','writeText']) navigator.clipboard[method]=()=>{
         window.state.clipboardCalls++;
@@ -739,12 +747,38 @@ test('a refused inventory cannot close a replacement wizard for the same port',a
   assert.deepEqual(await f.read(),{...before,wizard:true});
 });
 
+test('Close refuses the masked confirmation if its click did not reach the wizard',async t=>{
+  const f=await browserFixture(t,{closeConfirmation:true,closeMessageMask:'root'});
+  const before=await f.read();
+  const evaluateHandle=f.page.evaluateHandle.bind(f.page);
+  f.page.evaluateHandle=async(fn,arg)=>{
+    const handle=await evaluateHandle(fn,arg);
+    if (arg?.stage==='close') handle.click=async()=>{
+      await handle.evaluate(el=>el.click());
+      throw Error('Trusted Close click did not reach the wizard');
+    };
+    return handle;
+  };
+  const result=await f.run({conflict_policy:'skip'});
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,false);
+  assert.match(result.error.message,/stage=close reason=STAGE_FAILED.*cleanup_stage=surface/);
+  assert.deepEqual(f.grants,[]);
+  assert.deepEqual(await f.read(),{...before,wizard:true,dialog:true,masked:true});
+});
+
 test('Close refuses unverified message backgrounds and reports where cleanup stopped',async t=>{
-  for (const [closeMessageMask,selector] of [
-    ['root','[data-tid$=";WizrdMCF"].bg-mask-message'],
-    ['foreign','[data-tid="MF"] > .bg-mask-message'],
-  ]) await t.test(closeMessageMask,async t=>{
-    const f=await browserFixture(t,{filteredGrid:true,closeConfirmation:true,closeMessageMask});
+  const wizardMask='[data-tid$=";WizrdMCF"].bg-mask-message';
+  const foreignMask='[data-tid="MF"] > .bg-mask-message';
+  for (const [label,options,selector] of [
+    ['foreign mask',{closeForeignMask:true},foreignMask],
+    ['own and foreign masks',{closeMessageMask:'root',closeForeignMask:true},foreignMask],
+    ['x-mask-msg on root',{closeMessageMask:'root-x-mask-msg'},wizardMask+'.x-mask-msg'],
+    ['replacement wizard with the same TID',{closeMessageMask:'replacement'},wizardMask],
+    ['external dialog',{closeMessageMask:'root',closeDialogText:'Выполняется внешняя операция'},wizardMask],
+  ]) await t.test(label,async t=>{
+    const f=await browserFixture(t,{filteredGrid:true,closeConfirmation:true,...options});
     const before=await f.read();
     const result=await f.run({conflict_policy:'skip'});
     assert.equal(result.status,'AMBIGUOUS');
@@ -911,7 +945,7 @@ test('refuses the masked deactivation prompt and CLI closes the saved package cl
 
 for (const [stage,options,refusals] of [
   ['configure',{deactivation:true},1],
-  ['close',{closeConfirmation:true,closeBodyMask:true},0],
+  ['close',{closeConfirmation:true,closeBodyMask:true,closeMessageMask:'root'},0],
 ]) {
   test(`cleans up the owned masked dialog if the ${stage} click reply is lost`,async t=>{
     const f=await browserFixture(t,options);
@@ -1071,7 +1105,7 @@ test('copy between variable ports in sibling submodels returns to the original g
 });
 
 test('a failed Paste closes the masked conflict and recovery checks the unchanged port',async t=>{
-  const f=await browserFixture(t);
+  const f=await browserFixture(t,{closeConfirmation:true,closeMessageMask:'root'});
   const {client}=await startDock(t,f);
   const before=await f.read();
   const evaluateHandle=f.page.evaluateHandle.bind(f.page);
