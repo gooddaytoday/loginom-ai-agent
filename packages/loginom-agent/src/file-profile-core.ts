@@ -662,7 +662,7 @@ export async function profileFile(path: string, dir: string, options: ProfileOpt
             identity: detected,
             status: "format_detected" as const,
             next_step:
-              "A whole JSON document is not profiled as a table. Use loginom_file_admit on the original path, then artifact_deliver; use the delivered .json file as integration.rest_request simulation or read it into a field and parse it with trees.from_json.",
+              "A whole JSON document has no table profile and no sample: the original file itself is the check input, so do not ask for a separate sample. Use loginom_file_admit on the original path, then artifact_deliver; use the delivered .json file as integration.rest_request simulation or read it into a field and parse it with trees.from_json.",
           }
         }
       }

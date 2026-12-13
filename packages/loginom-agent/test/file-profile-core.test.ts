@@ -60,6 +60,7 @@ test.each([
     expect(result).toMatchObject({ format: "json", status: "format_detected" })
     expect(result).not.toHaveProperty("profile_id")
     expect(String((result as { next_step?: string }).next_step)).toContain("original path")
+    expect(String((result as { next_step?: string }).next_step)).toContain("no sample")
   })
 })
 
