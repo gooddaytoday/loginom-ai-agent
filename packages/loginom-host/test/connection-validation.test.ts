@@ -8,6 +8,7 @@ import { tmpdir } from "node:os"
 import { fileURLToPath } from "node:url"
 import { watch } from "node:fs"
 import { createLoginomHost } from "../src/host"
+import { buildKeychain } from "../script/build-keychain"
 import { cliCredentials } from "../src/connection/cli-credentials"
 import { credentials } from "../src/connection/credentials"
 import { connectionService } from "../src/connection/connection-service"
@@ -483,10 +484,17 @@ test("settings reject a bad password through Node IPC without creating an active
   }
 })
 
+// These settings tests use the same credential store as the Node Host, including its helper on macOS.
+async function settingsFixture(error: string) {
+  const target = await fixture(error)
+  if (process.platform === "darwin") await buildKeychain(join(target.resources, "bin"))
+  return target
+}
+
 test.each(["LOGINOM_KNOWLEDGE_AUTH_FAILED", "LOGINOM_LOGIN_UNAVAILABLE", "LOGINOM_LOGIN_REJECTED"])(
   "settings preserve the active connection and redact diagnostics when validation fails with %s",
   async (error) => {
-    const scenario = await fixture(error)
+    const scenario = await settingsFixture(error)
     try {
       const root = join(scenario.root, "service")
       const store = connectionStore(
@@ -593,7 +601,7 @@ test.each([
 )
 
 test("settings save waits for the current turn, including first setup, and survives a Host restart", async () => {
-  const f = await fixture("")
+  const f = await settingsFixture("")
   const root = join(f.root, "service")
   const completed = Promise.withResolvers<Parameters<Loginom.ConnectionApplicationListener>>()
   const options = {
@@ -653,7 +661,7 @@ test("settings save waits for the current turn, including first setup, and survi
 
 
 test("settings Save acknowledges persistence before the Node Host reports a catalog failure", async () => {
-  const f = await fixture("")
+  const f = await settingsFixture("")
   const root = join(f.root, "service")
   const gate = join(f.root, "allow-activation")
   const completed = Promise.withResolvers<Parameters<Loginom.ConnectionApplicationListener>>()

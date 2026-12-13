@@ -2109,7 +2109,7 @@ test.each([
 ])(
   "the Host keys its resource cache with the handshake version $forwarded",
   async (input) => {
-    const resources = join(fixture.directory, "version-resources")
+    const resources = join(fixture.directory, `version-resources-${input.forwarded ?? "none"}`)
     const root = join(fixture.directory, `version-profile-${input.forwarded ?? "none"}`)
     const binary = process.platform === "win32" ? "bin/node.exe" : "bin/node"
     await mkdir(join(resources, "bin"), { recursive: true })

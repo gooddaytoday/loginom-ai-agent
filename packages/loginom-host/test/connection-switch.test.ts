@@ -5,6 +5,7 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Schema } from "effect"
+import { buildKeychain } from "../script/build-keychain"
 import { cliCredentials } from "../src/connection/cli-credentials"
 import { connectionStore } from "../src/connection/connection-store"
 import { hostError } from "../src/errors"
@@ -41,6 +42,7 @@ beforeAll(async () => {
   if (!source) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
   await mkdir(join(resources, "bin"), { recursive: true })
   await copyFile(source, node)
+  if (process.platform === "darwin") await buildKeychain(join(resources, "bin"))
   catalog = await stageHeldKnowledge(join(resources, "runtime/src/knowledge-entry.mjs"), gate)
   await catalog.release()
   const browser = "fixture-browser"
