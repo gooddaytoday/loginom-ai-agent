@@ -75,7 +75,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | Scenario links | [Retarget a link](references/studio/scenario-links.md) |
 | Scenario placement | [Insert a node or control autolinking](references/studio/scenario-insert-autolink.md) |
 | Scenario ports | [Port labels, output counts, and execution order](references/studio/scenario-ports-order.md) |
-| Visualizers | [Open or add a Table, Statistics or Data Quality card](references/studio/visualizers.md) |
+| Visualizers | [Open or configure a Table, Statistics, Data Quality, Chart or Cube](references/studio/visualizers.md) |
 | Package variables | [Create a variable on the package Variables page](references/studio/variables.md) |
 | Submodel and port variables | [Edit local variables, control defaults, and port mappings](references/studio/variables-mapping.md) |
 | Quick Preview | [Read active table, record form, variable, and tree outputs](references/studio/scenario-preview.md) |
