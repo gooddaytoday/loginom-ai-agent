@@ -601,5 +601,6 @@ test('a connect refused after a verified removal can be abandoned',async()=>{
   const result=await release(f);
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
   assert.doesNotThrow(()=>f.runtime.assertPreparationAllowed());
-  assert.deepEqual(f.calls,['remove_link','connect']);
+  // 2.4: the proved refusal also tried once to reconnect the removed link.
+  assert.deepEqual(f.calls,['remove_link','connect','connect']);
 });

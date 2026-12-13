@@ -335,6 +335,8 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
     return previous.label===joinDesignTitle&&current?.label==='Левое'
       &&sameDomainGraph(checkpoint,{...graph,nodes:graph.nodes.map(n=>n===current?{...n,label:previous.label}:n)});
   };
+  // The replacement whose removed link a proved-refused connect is restoring (2.4).
+  let restoring=null;
   const change = async (kind, parameters, verify = () => true) => {
     let original = await observe();
     const checkpoint=state.last_graph??state.baseline;
@@ -350,7 +352,7 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
         .some(edge=>same(edge,parameters.edge)))throw Error('Owned add-only link identity changed before deletion');
       if(['remove_link','connect'].includes(kind)&&state.replacements?.some(r=>r.created.target===parameters.edge.target&&r.created.input===parameters.edge.input)){
         if(!sameDomainGraph(state.last_graph??state.baseline,before)
-          ||!state.replacements.some(r=>same(kind==='remove_link'?r.removed:r.created,parameters.edge)))
+          ||!state.replacements.some(r=>same(kind==='remove_link'||restoring===r?r.removed:r.created,parameters.edge)))
           throw Error('Named input replacement authorization changed before graph effect');
       }
       if(kind==='remove_link'&&parameters.edge.output==='connection:0'
@@ -630,7 +632,21 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
             && unchangedExcept(before, after, [state.targetId]);
         });
       }
-      graph = await change('connect', { edge });
+      try { graph = await change('connect', { edge }); }
+      catch (error) {
+        // 2.4: the old link was removed first. Only a connect proved refused before any effect lets
+        // this request reconnect that same link; an uncertain connect stays pending and never repeats.
+        const replacement=(state.replacements??[]).find(r=>same(r.created,edge));
+        if(!replacement||!String(error.message).startsWith('Graph gesture refused before effect')
+          ||(await observe()).links.some(e=>same(e,replacement.removed)))throw error;
+        restoring=replacement;
+        try { graph = await change('connect', { edge: replacement.removed }); }
+        catch (restoreError) {
+          throw new Error(error.message+'; the replaced link was removed and could not be restored: '+String(restoreError.message).slice(0,300));
+        }
+        finally { restoring=null; }
+        throw new Error(error.message+'; the replaced link was restored');
+      }
     }
     const variableDesired=(request.variable_inputs??[]).map(i=>({source:i.source.node_id,output:i.output,target:state.targetId,input:i.input,kind:i.kind}));
     if(request.target.type==='variables.column_union'){
