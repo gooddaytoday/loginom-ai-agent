@@ -11,7 +11,7 @@ const shape = (properties, required = Object.keys(properties)) => ({
 const actions = ['create','update','read','set_active','add_reference','create_rest','create_xsd'];
 const webAddress = {type:'string',minLength:1,maxLength:2048};
 const xsdPath = {type:'string',minLength:1,maxLength:1024};
-const authentication = {enum:['none','basic']};
+const authentication = {enum:['none','basic'],description:'Required for create_rest. Use none only when the user explicitly requests «Не требуется». Basic is rejected before opening Studio.'};
 const providers = {create_rest:'rest',create_xsd:'xsd'};
 const fields = {
   create:['label','mode','database'],
@@ -43,7 +43,7 @@ function connectionGuid(value) {
 export const connectionCardOp = {
   tool:{
     name:'dock_connection_card',
-    description:'Manage one connection in the prepared module scenario. Select an exact label or connection_id (GUID). SQLite create needs label, mode memory/file and database (ID or Studio storage path). Use create_rest with an unused label, base_url and authentication none/basic for an inactive GET card without credentials. Use create_xsd with an unused label and one synthetic xsd_path in your prepared inputs directory for a local schema test. The user’s chat history can retain base_url and xsd_path. Use only nonsecret values, without private URLs, keys, tokens or other confidential data. Update an inactive SQLite memory ID with database. Read safe fields, set_active with active, or add_reference for any existing provider. Inspect the same operation_id after uncertainty.',
+    description:'Manage one connection in the prepared module scenario. Select an exact label or connection_id (GUID). SQLite create needs label, mode memory/file and database (ID or Studio storage path). For create_rest, ask the user to specify authentication if it is missing. Only an explicit request for «Не требуется» permits authentication none and creates one inactive REST GET card with an unused label and nonsecret base_url, without contacting the service. Refuse Basic before opening Studio or creating a card because Studio cannot verify that the password field is empty. Do not substitute none. Use create_xsd with an unused label and one synthetic xsd_path in your prepared inputs directory for a local schema test. The user’s chat history can retain base_url and xsd_path. Use only nonsecret values, without private URLs, keys, tokens or other confidential data. Update an inactive SQLite memory ID with database. Read safe fields, set_active with active, or add_reference for any existing provider. Inspect the same operation_id after uncertainty.',
     inputSchema:shape({
       operation_id:id, document_id:id, workflow_id:id, action:{enum:actions},
       connection_id:guid, label, mode:{enum:['memory','file']}, database, active:{type:'boolean'},
@@ -57,7 +57,7 @@ export const connectionCardOp = {
       document_id:id, workflow_id:id, action:{enum:actions}, connection_id:guid,
       provider:{enum:['sqlite','rest','xsd','other']}, active:{type:'boolean'}, database,
       node_id:id, node_label:{const:'REST connection reference'}, port:{const:'Output_Connection-0'},
-      method:{const:'GET'}, authentication, url_verified:{const:true},
+      method:{const:'GET'}, authentication:{const:'none'}, url_verified:{const:true},
       xsd_path_verified:{const:true}, local_test_passed:{const:true},
     },['document_id','workflow_id','action','connection_id','provider']),
   },
@@ -74,6 +74,10 @@ export const connectionCardOp = {
       throw Error('A matching prepared module scenario is required, with write access for changes');
     const {operation_id,document_id,workflow_id,action,...args}=request;
     const provider=providers[action];
+    if (provider==='rest' && !Object.hasOwn(args,'authentication'))
+      throw Error('Ask the user to choose REST GET authentication explicitly before creating a card. Use none only when the user requests «Не требуется».');
+    if (provider==='rest' && args.authentication==='basic')
+      throw Error('Basic authentication is unsupported for REST GET card creation because Studio cannot verify that the password field is empty. No connection card was created.');
     const creating=action==='create' || !!provider;
     if (!fields[action] || Object.keys(args).some(key=>!fields[action].includes(key))
       || (creating ? !args.label || fields[action].some(key=>!Object.hasOwn(args,key)) : Number(!!args.label)+Number(!!args.connection_id)!==1)
