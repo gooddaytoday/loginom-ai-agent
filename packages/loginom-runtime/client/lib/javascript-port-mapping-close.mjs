@@ -10,11 +10,16 @@ export function javascriptMappingUnlockReceipt(receipt,reference) {
     ||!receipt.trace.some(e=>e.event==='ui_preconditions_verified'&&e.verb==='confirm_wizard_close'))return false;
   if(receipt.trace.indexOf(mismatches[0])<=receipt.trace.indexOf(gestures[0]))return false;
   const {before,after}=mismatches[0];
+  // Loginom may unlock the node late or relock it briefly after the confirmed
+  // Close. Only the lock may differ; fresh read-only proof must then settle it.
   if(!before||!after||before.verified!==true||after.verified!==true||before.surface!=='graph'||after.surface!=='graph'
-    ||before.locked!==true||after.locked!==false||typeof before.tid!=='string'||before.tid!==after.tid
+    ||typeof before.locked!=='boolean'||typeof after.locked!=='boolean'||before.locked===after.locked
+    ||typeof before.tid!=='string'||before.tid!==after.tid
     ||!['document_id','workflow_id','node_id'].every(k=>before[k]===reference[k]&&after[k]===reference[k]))return false;
   const canonical=value=>JSON.stringify(Object.entries(value).sort(([a],[b])=>a.localeCompare(b)));
-  return canonical({...before,locked:false})===canonical(after)&&canonical(receipt.output?.prepared_node_context??{})===canonical(after);
+  // The failure read may be unavailable; when present it must show the same node.
+  const observed=receipt.output?.prepared_node_context;
+  return canonical({...before,locked:after.locked})===canonical(after)&&(observed===undefined||canonical(observed)===canonical(after));
 }
 
 export async function closeJavascriptPortMapping({reader,direction,reference,record,deadline,verifyGraph,allowOwnedUnlock=false}) {
@@ -23,13 +28,15 @@ export async function closeJavascriptPortMapping({reader,direction,reference,rec
   catch(error){
     if(!(direction==='input'||direction==='output'&&allowOwnedUnlock===true)
       ||error.name!=='NodeProcedureStepError'||!javascriptMappingUnlockReceipt(error.receipt,reference))throw error;
+    const mismatch=error.receipt.trace.find(e=>e.event==='prepared_node_surface_mismatch');
     await record({phase:'port_mapping_close_unlock_receipt',direction,operation_id:error.receipt.operation_id,
-      original_status:error.receipt.status,reference,transition:'same_graph_locked_true_to_false'});
+      original_status:error.receipt.status,reference,
+      transition:mismatch.before.locked?'same_graph_locked_true_to_false':'same_graph_locked_false_to_true'});
     const remaining=deadline-Date.now();if(remaining<=0)throw error;
     const state=await reader.observe({condition:'same original mapping node unlocked after dispatched confirmation',timeoutMs:Math.min(15000,remaining),
       ready:s=>s.prepared_node_context?.verified===true&&s.prepared_node_context.surface==='graph'&&s.prepared_node_context.locked===false
         &&['document_id','workflow_id','node_id'].every(k=>s.prepared_node_context[k]===reference[k])
-        &&s.prepared_node_context.tid===error.receipt.output.prepared_node_context.tid
+        &&s.prepared_node_context.tid===mismatch.after.tid
         &&s.wizard?.status==='absent'&&s.ui?.dialogs?.length===0&&s.ui?.masks?.length===0,
       confirmIdentity:s=>s.prepared_node_context});
     if(Date.now()>=deadline)throw error;
