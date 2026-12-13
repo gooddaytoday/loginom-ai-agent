@@ -61,6 +61,7 @@ test.each([
     expect(result).not.toHaveProperty("profile_id")
     expect(String((result as { next_step?: string }).next_step)).toContain("original path")
     expect(String((result as { next_step?: string }).next_step)).toContain("no sample")
+    expect(String((result as { next_step?: string }).next_step)).toContain("does not apply")
   })
 })
 
