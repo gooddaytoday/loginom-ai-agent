@@ -432,6 +432,21 @@ test("numeric ranges use IDs and allow multiple actions per transition", t => {
 
 test("extra initial cell", t => rejectEdit(t, actions, "| DEMO-01", "|| DEMO-01", /ячейка/))
 
+test("shared applicability requires a local E observation", t => {
+  const dir = twoComponents(t, false)
+  for (const page of ["actions.md", "README.md", "technical.md"]) {
+    change(dir, "components/other/" + page, "OTHER-01", "REST-01")
+  }
+  checkMap(dir)
+  change(dir, "components/other/README.md", "DEMO-01 | E02", "DEMO-01 | U03")
+  const result = run(dir, "lint", ".")
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /нет местного наблюдения/)
+})
+
+test("a Mermaid comment cannot supply a visible transition", t => rejectEdit(t, readme,
+  "a -->|T01 Выбор| b", "    %% a -->|T01 Выбор| b", /переходы/))
+
 test("lint rejects private tracker URLs anywhere in the map without printing the address", (t) => {
   const dir = mapFixture(t, [row("FILES-01", "Поддержано")])
   mkdirSync(join(dir, "evidence"))

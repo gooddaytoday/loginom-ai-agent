@@ -343,7 +343,7 @@ def lint_components(files, requests):
         shared = set()
         for names, evidence, agent in table(files, readme, SHARED, optional=True):
             links = references(names, main_ids - ids, {}, f"{readme}: общая связь")
-            if links & shared or not observations(rows[0][0], evidence):
+            if links & shared or not re.search(r"\bE0*[1-9]\d*\b", evidence):
                 raise ValueError(f"{readme}: повтор или нет местного наблюдения")
             if agent not in (*SCALES[2], "По общей строке"):
                 raise ValueError(f"{readme}: неверная оценка применимости")
@@ -354,6 +354,7 @@ def lint_components(files, requests):
         for row in rows:
             groups.setdefault(row[8], set()).add(row[0])
         diagrams = "\n".join(re.findall(r"```mermaid[ \t]*\n(.*?)```", files[readme], re.S))
+        diagrams = re.sub(r"^[ \t]*%%.*$", "", diagrams, flags=re.MULTILINE)
         keys = re.findall(r'(?:\|\s*"?|-->\s*\w+\s*:\s*"?)(T\d+)\s+', diagrams)
         keys += re.findall(r'(?:\["|state\s+")(S\d+)\s+', diagrams)
         if len(keys) != len(set(keys)) or set(keys) != set(groups):
