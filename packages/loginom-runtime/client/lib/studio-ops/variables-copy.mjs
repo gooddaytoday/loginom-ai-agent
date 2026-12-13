@@ -419,7 +419,7 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
   }
   const closeDialog=dialog && sameWizard && opening.closing && text(dialog).includes('Вы действительно хотите закрыть мастер настройки?');
   const conflictComponent=native(dialog);
-  const conflictMessage=dialog && inside(dialog,'msgbox;cnt;cnt;cmp')?.textContent;
+  const conflictMessage=dialog && text(inside(dialog,'msgbox;cnt;cnt;cmp'));
   const conflictMatch=/^Переменная с именем ([A-Za-z_][A-Za-z_0-9]*) уже существует\. Всего конфликтов: ([1-9]\d*)\. Осталось решить: ([1-9]\d*)\.$/.exec(conflictMessage??'');
   const conflictCount=op.conflicts?.length ?? 0;
   const remainingConflicts=Number(conflictMatch?.[3]);

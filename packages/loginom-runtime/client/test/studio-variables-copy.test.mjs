@@ -49,7 +49,7 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
   staggeredGrid=false,filteredGrid=false,sourceSearch,targetSearch,wizardKind='VariablesEditValuesWizard',sourceWizardKind=wizardKind,
   nestedGrid=false,linksMode=false,staggeredNavigation=false,stalledEntry=null,stalledGrid=false,
   closeDelay=0,closeBodyMask=false,closeMessageMask=null,closeForeignMask=false,closeDialogText,
-  copyToast,conflictForeignMask=false,conflictLookalike=false}) {
+  copyToast,conflictForeignMask=false,conflictLookalike=false,multilineConflict=false,conflictMessageSuffix=''}) {
   const {prefix,tab_tid,navigation_path}=workflow, tab=document.createElement('button');
   tab.className='x-tab-active';
   tab.dataset.tid=tab_tid;
@@ -449,8 +449,12 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
           mask.className='bg-mask-message';
         }
         make(dialog,'header','msgbox;p.h;p.t','Конфликт переменных с одинаковыми именами');
-        make(dialog,'div','msgbox;cnt;cnt;cmp',
-          'Переменная с именем '+data.Name+' уже существует. Всего конфликтов: '+conflicts.length+'. Осталось решить: '+(conflicts.length-index)+'.');
+        const conflictSeparator=multilineConflict?'\n':' ';
+        make(dialog,'div','msgbox;cnt;cnt;cmp',[
+          'Переменная с именем '+data.Name+' уже существует.',
+          'Всего конфликтов: '+conflicts.length+'.',
+          'Осталось решить: '+(conflicts.length-index)+'.'+conflictMessageSuffix,
+        ].join(conflictSeparator));
         const base='msgbox;cnt;cnt;cnt;';
         let policy='unique',applyAll=false;
         for (const [i,[choice,label]] of Object.entries([
@@ -586,35 +590,37 @@ for (const [policy,applyAll,choices,expected] of [
   ['replace',undefined,[['replace',true]],[['AreaTag','synthetic-east'],['Limit',11],['Keep','synthetic-neighbor'],['Added','synthetic-new']]],
   ['unique',true,[['unique',true]],[['areatag','synthetic-west'],['Limit','two'],['Keep','synthetic-neighbor'],['AreaTag2','synthetic-east'],['Limit2',11],['Added','synthetic-new']]],
 ]) {
-  test('native variable copy with '+policy,async t=>{
-    const packagePath='/fixtures/Variables.lgp';
-    const f=await browserFixture(t,{packagePath,...studioSearches,closeConfirmation:true,closeMessageMask:'root'});
-    const {bridge,client}=await startDock(t,f,{packagePath});
-    const before=await f.read();
-    const {structuredContent:result}=await client.callTool({name:toolName,arguments:{
-      ...input,conflict_policy:policy,...(applyAll===undefined?{}:{apply_all:applyAll}),
-    }});
-    assert.equal(result?.status,'SUCCEEDED',JSON.stringify({result,wizard:(await f.read()).wizard}));
-    assert.equal(result.cleanup_complete,true);
-    assert.equal(result.output.package_saved,false);
-    assert.deepEqual(result.output.conflicting_names,['AreaTag','Limit']);
-    const after=await f.read();
-    assert.deepEqual(after.values['source-port'],before.values['source-port']);
-    assert.deepEqual(after.values['target-port'].map(row=>[row.Name,row.DisplayValue]),expected);
-    assert.deepEqual(after.values['target-port'][2],before.values['target-port'][2]);
-    assert.deepEqual(f.grants,[[['clipboard-read','clipboard-write'],{origin:'https://studio.example'}]]);
-    assert.equal(after.tsv,'Name\tDataType\tValue\nAreaTag\tstring\t"synthetic-east"\nLimit\tinteger\t11\nAdded\tstring\t"synthetic-new"');
-    assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:choices});
-    assert.equal(after.wizard||after.dialog||after.masked,false);
-    assert.equal(JSON.stringify(result).includes('synthetic-'),false);
-    assert.equal(await f.page.evaluate(()=>navigator.clipboard.readText()),'');
-    const shutdown=await bridge.close();
-    assert.equal(shutdown.package_cleanup.status,'SUCCEEDED',JSON.stringify(shutdown));
-    assert.equal(shutdown.package_cleanup.package_closed,true);
-    assert.equal(shutdown.package_cleanup.logged_out,true);
-    assert.equal(shutdown.clipboard_leases_retained,0);
-    assert.equal((await f.read()).counters.save+(await f.read()).counters.saveAs,0);
-  });
+  for (const [format,multilineConflict] of [['single-line',false],['multiline',true]]) {
+    test('native variable copy with '+policy+' and a '+format+' conflict message',async t=>{
+      const packagePath='/fixtures/Variables.lgp';
+      const f=await browserFixture(t,{packagePath,...studioSearches,closeConfirmation:true,closeMessageMask:'root',multilineConflict});
+      const {bridge,client}=await startDock(t,f,{packagePath});
+      const before=await f.read();
+      const {structuredContent:result}=await client.callTool({name:toolName,arguments:{
+        ...input,conflict_policy:policy,...(applyAll===undefined?{}:{apply_all:applyAll}),
+      }});
+      assert.equal(result?.status,'SUCCEEDED',JSON.stringify({result,wizard:(await f.read()).wizard}));
+      assert.equal(result.cleanup_complete,true);
+      assert.equal(result.output.package_saved,false);
+      assert.deepEqual(result.output.conflicting_names,['AreaTag','Limit']);
+      const after=await f.read();
+      assert.deepEqual(after.values['source-port'],before.values['source-port']);
+      assert.deepEqual(after.values['target-port'].map(row=>[row.Name,row.DisplayValue]),expected);
+      assert.deepEqual(after.values['target-port'][2],before.values['target-port'][2]);
+      assert.deepEqual(f.grants,[[['clipboard-read','clipboard-write'],{origin:'https://studio.example'}]]);
+      assert.equal(after.tsv,'Name\tDataType\tValue\nAreaTag\tstring\t"synthetic-east"\nLimit\tinteger\t11\nAdded\tstring\t"synthetic-new"');
+      assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:choices});
+      assert.equal(after.wizard||after.dialog||after.masked,false);
+      assert.equal(JSON.stringify(result).includes('synthetic-'),false);
+      assert.equal(await f.page.evaluate(()=>navigator.clipboard.readText()),'');
+      const shutdown=await bridge.close();
+      assert.equal(shutdown.package_cleanup.status,'SUCCEEDED',JSON.stringify(shutdown));
+      assert.equal(shutdown.package_cleanup.package_closed,true);
+      assert.equal(shutdown.package_cleanup.logged_out,true);
+      assert.equal(shutdown.clipboard_leases_retained,0);
+      assert.equal((await f.read()).counters.save+(await f.read()).counters.saveAs,0);
+    });
+  }
 }
 
 test('native skip with apply all waits for the Copy information toast before reading the clipboard',async t=>{
@@ -776,19 +782,24 @@ test('refuses a Copy toast whose count changes and is restored before disappeari
   assert.equal(after.counters.save+after.counters.saveAs,0);
 });
 
-test('a foreign mask prevents resolving or aborting the target variable conflict',async t=>{
-  const f=await browserFixture(t,{conflictForeignMask:true});
-  const before=await f.read();
-  const result=await f.run({conflict_policy:'skip',apply_all:true});
-  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
-  assert.equal(result.effect_possible,true);
-  assert.equal(result.cleanup_complete,false);
-  assert.match(result.error.message,/stage=paste-result reason=STAGE_FAILED.*cleanup_stage=surface/);
-  const after=await f.read();
-  assert.equal(after.dialog,true);
-  assert.deepEqual(after.values,before.values);
-  assert.deepEqual(after.counters,{copy:1,paste:1,done:0,save:0,saveAs:0,deactivate:0,dialogChoices:[]});
-});
+for (const [obstruction,options] of [
+  ['a foreign mask',{conflictForeignMask:true}],
+  ['foreign text in a multiline conflict message',{multilineConflict:true,conflictMessageSuffix:'\nДополнительный текст.'}],
+]) {
+  test(obstruction+' prevents resolving or aborting the target variable conflict',async t=>{
+    const f=await browserFixture(t,options);
+    const before=await f.read();
+    const result=await f.run({conflict_policy:'skip',apply_all:true});
+    assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+    assert.equal(result.effect_possible,true);
+    assert.equal(result.cleanup_complete,false);
+    assert.match(result.error.message,/stage=paste-result reason=STAGE_FAILED.*cleanup_stage=surface/);
+    const after=await f.read();
+    assert.equal(after.dialog,true);
+    assert.deepEqual(after.values,before.values);
+    assert.deepEqual(after.counters,{copy:1,paste:1,done:0,save:0,saveAs:0,deactivate:0,dialogChoices:[]});
+  });
+}
 
 test('a conflict lookalike without the wizard mask cannot be resolved or aborted',async t=>{
   const f=await browserFixture(t,{conflictLookalike:true});
@@ -1341,7 +1352,7 @@ test('copy between variable ports in sibling submodels returns to the original g
 });
 
 test('a failed Paste closes the masked conflict and recovery checks the unchanged port',async t=>{
-  const f=await browserFixture(t,{closeConfirmation:true,closeMessageMask:'root'});
+  const f=await browserFixture(t,{closeConfirmation:true,closeMessageMask:'root',multilineConflict:true});
   const {client}=await startDock(t,f);
   const before=await f.read();
   const evaluateHandle=f.page.evaluateHandle.bind(f.page);
