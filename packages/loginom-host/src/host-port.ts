@@ -18,7 +18,7 @@ import { PackageInspectRequest } from "./package-inspect"
 import { packageCopySaveKey } from "../../loginom-runtime/src/package-copy-source.mjs"
 import { Option, Schema } from "effect"
 import { prepareTool } from "../../loginom-runtime/client/lib/skill.mjs"
-import { browserRecoveryToolName, isBrowserRecoveryTool } from "../../loginom-runtime/client/lib/browser-recovery.mjs"
+import { browserRecoveryToolName, isBrowserRecoveryTool, isRecoveryBrowserTool } from "../../loginom-runtime/client/lib/browser-recovery.mjs"
 import { stepWriteVerdict, WriteIntent, type WriteRecord } from "./connection/write-outcomes"
 import { graphSteps } from "./manual-edits"
 import { DockReply, LoginomReceiptIdentity, loginomReceiptId, loginomResultState } from "./loginom-result"
@@ -26,6 +26,16 @@ import { Invocation } from "./step-progress"
 import { writeOperationRef } from "./write-operation-ref"
 
 const knowledgeTools = new Set(["find", "search", "read", "grep", "glob", "list", "tree"])
+const BrowserReturn = Schema.Struct({
+  structuredContent: Schema.Struct({
+    phase: Schema.Literal("dock"),
+    operation_id: StepOperationId,
+    verification: Schema.Struct({
+      status: Schema.Literals(["continuable", "completed"]),
+      receipt_id: Schema.NonEmptyString,
+    }),
+  }),
+})
 const StepReply = Schema.Struct({ _meta: Schema.Struct({ loginomFields: StepFields }) })
 const decodeReviewInspect = Schema.decodeUnknownOption(Schema.Struct({ operation_id: StepOperationId }), {
   onExcessProperty: "error",
@@ -119,6 +129,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       cancelPackageCopy?: () => void
       // Operation of a browser recovery attempt that still holds the page.
       recovery?: string
+      recoveryWrite?: string
     }
   >()
   const acquiring = new Map<string, string>()
@@ -967,6 +978,8 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           && Schema.is(StepOperationId)(callArgs.operation_id)
           ? callArgs.operation_id : undefined
         const stepId = stepWrite ? requestedOperationId : undefined
+        const browserAction = input.name === browserRecoveryToolName && callArgs && typeof callArgs === "object"
+          && "action" in callArgs ? callArgs.action : undefined
         const recovery = { id: undefined as string | undefined }
         const writes = service.writes
         let write: WriteRecord | undefined
@@ -1027,12 +1040,22 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               if (rollbackFailure?.code === "rollback_path_occupied")
                 throw hostException({ error: "LOGINOM_COPY_ROLLBACK_PATH_OCCUPIED", details: rollbackFailure.data })
               if (rollbackFailure) throw new Error("LOGINOM_COPY_ROLLBACK_UNCONFIRMED")
-              // Resume stays under the same durable record. Runtime checks the
-              // original receipt before it can perform more work.
-              const original = input.name === "dock_node_resume" && stepId === intent.receipt.operationID
+              // Desktop holds one durable write for the whole browser lease. Only this run can continue
+              // that exact start, and only the same runtime can return the page to Dock.
+              const browser = run.recoveryWrite && run.recovery && intent.effect === "other" &&
+                (isRecoveryBrowserTool(input.name) && intent.receipt.operationID === null ||
+                  (browserAction === "finish" || browserAction === "stop") && requestedOperationId === run.recovery &&
+                    intent.receipt.operationID === run.recovery)
+              const resume = input.name === "dock_node_resume" && stepId === intent.receipt.operationID
+              const original = resume || browser
                 ? writes.pending(run.chat).find(entry => entry.generation === lease.generation &&
-                    entry.receipt.owner === intent.receipt.owner && entry.receipt.operationID === stepId)
+                    entry.receipt.owner === intent.receipt.owner && entry.server === server &&
+                    (resume ? entry.effect === "node" && entry.receipt.operationID === stepId :
+                      entry.id === run.recoveryWrite && entry.operation === browserRecoveryToolName &&
+                      entry.receipt.operationID === run.recovery && entry.baseline.document === intent.baseline.document &&
+                      entry.baseline.workflow === intent.baseline.workflow && entry.baseline.packagePath === intent.baseline.packagePath))
                 : undefined
+              if (browser && !original) throw uncertainCall(run.recovery)
               if (original) {
                 if (!writes.reserveCheck(original)) throw Error("LOGINOM_CALL_BUSY")
                 write = original
@@ -1153,7 +1176,14 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             const step = Schema.is(StepReply)(result.result) ? result.result._meta.loginomFields : undefined
             const verdict = step && stepWriteVerdict(step.step, step.step.outcome === "not_applied" || step.step.retryAvailable)
             if (write && !result.recoveryPending) {
-              if (stepWrite) {
+              if (resumingWrite && write.operation === browserRecoveryToolName) {
+                // A successful gesture is not proof of recovery. A stop, a lost reply or missing proof
+                // keeps the write uncertain even if the browser has already dropped its lease.
+                if (browserAction === "finish" && "activeWork" in result && result.activeWork === false &&
+                  "writeVerdict" in result && result.writeVerdict === "applied" &&
+                  Schema.is(BrowserReturn)(result.result) && result.result.structuredContent.operation_id === run.recovery)
+                  await writes.finish(write, "applied")
+              } else if (stepWrite) {
                 if (step && step.operationId === stepId && verdict && (verdict !== "released" || write.effect === "node")) {
                   await writes.finish(write, verdict, step.step)
                 } else if (!step && write.status !== "unknown" && "writeVerdict" in result && result.writeVerdict === "not_applied") {
@@ -1206,7 +1236,14 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               service.recoveries.delete(run.chat)
             }
           }
-          if (isBrowserRecoveryTool(input.name)) run.recovery = recoveryPhase(result.result, run.recovery)
+          if (isBrowserRecoveryTool(input.name)) {
+            run.recovery = recoveryPhase(result.result, run.recovery)
+            if (!run.recovery) run.recoveryWrite = undefined
+            if (browserAction === "start" && write && run.recovery && run.recovery === write.receipt.operationID &&
+              result.recoveryPending && "activeWork" in result && result.activeWork === true &&
+              "writeVerdict" in result && result.writeVerdict === "applied")
+              run.recoveryWrite = write.id
+          }
           const graphAfter = !result.recoveryPending && "graphAfter" in result ? result.graphAfter : undefined
           const graphBefore = observedBefore ?? (reopensWorkflow && !opensSavedPackage ? graphAfter : undefined)
           const pendingEdits = graph.settle(graphBefore, graphAfter, {
@@ -1280,6 +1317,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             throw error
           }
           if (writes && dispatched && write) {
+            if (write.id === run.recoveryWrite) run.recoveryWrite = undefined
             service.markRuntimeStale(run.chat)
             throw uncertainCall(stepId ?? (copyPreparation ? write.receipt.operationID ?? undefined : undefined), write.id)
           }

@@ -750,6 +750,94 @@ test("a verified continuation settles the original desktop write record", async 
   }
 }, 15000)
 
+test.each(["verified", "missing-proof", "wrong-operation", "lost-reply", "still-active"])("Desktop browser recovery retains one write until verified: %s", async (ending) => {
+  const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
+  if (!node) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
+  const directory = await mkdtemp(join(tmpdir(), "loginom-desktop-browser-"))
+  const resources = join(directory, "resources")
+  await mkdir(join(resources, "runtime/src"), { recursive: true })
+  await stageKnowledgeFixture(resources)
+  await mkdir(join(resources, "bin"))
+  await symlink(node, join(resources, "bin/node"))
+  await Bun.write(join(resources, "resource-manifest.json"), JSON.stringify({ endpoint: "http://example.test" }))
+  await Bun.write(join(resources, "runtime/src/managed-entry.mjs"), `
+    const owner = '10000000-0000-4000-8000-000000000000';
+    import { writeIntent, writeReplyVerdict } from ${JSON.stringify(new URL("../../loginom-runtime/client/lib/write-outcome.mjs", import.meta.url).href)};
+    const ending = ${JSON.stringify(ending)};
+    import { writeFileSync } from 'node:fs';
+    process.on('message', ({id,operation,input}) => {
+      const send = result => process.send({id,result});
+      if (operation === 'start') return send({protocol:1,generation:input.generation,chat:input.chat,ready:true});
+      if (operation === 'close') return process.send({id,result:{closed:true}}, () => process.disconnect());
+      if (operation === 'list') return send({prepared:true,tools:['dock_browser_recovery','browser_click','dock_node_apply']
+        .map(name=>({name,inputSchema:{type:'object'}}))});
+      if (operation === 'write-outcome.prepare') return send(input.name === 'dock_prepare' ? {effect:'read'} :
+        writeIntent(input,{document_id:'doc',workflow_ref:{workflow_id:'wf'},package_ref:{persisted:false}},
+          {owner,knownOperation:()=>true}));
+      if (operation !== 'call') return;
+      if (input.name === 'dock_prepare') return send({result:{},recoveryPending:false,activeWork:false});
+      if (input.name === 'browser_click' && ending === 'lost-reply') {
+        writeFileSync(${JSON.stringify(join(directory, "clicked"))}, 'dispatched');
+        return process.send({id,error:'LOGINOM_RUNTIME_UNAVAILABLE'});
+      }
+      const finish = input.arguments.action === 'finish';
+      const result = input.name === 'browser_click' ? {content:[{type:'text',text:'clicked'}]} : {
+        structuredContent:{operation_id:finish && ending==='wrong-operation'?'other':'read-1',phase:finish?'dock':'browser',
+          ...(finish && ending!=='missing-proof' ? {verification:{status:'continuable',receipt_id:'read-1:br1'}} : {})}
+      };
+      send({result,recoveryPending:!finish,activeWork:!finish || ending==='still-active',writeVerdict:writeReplyVerdict(result,input.name,input.arguments)});
+    });
+  `)
+  const root = join(directory, "profile")
+  const codec = credentials("linux")
+  const store = connectionStore(join(root, "connection"), codec)
+  await store.stage({ generation: 1, revision: 1, url: "http://example.test", username: "user", apiKey: "fixture", password: "" })
+  await store.activate(1)
+  const host = await createLoginomHost({ root, resources, codec, environment: {}, desktopWriteOutcomes: true, browserRecovery: true })
+  const requests = new EventEmitter()
+  const replies = new EventEmitter()
+  const port = loginomHostPort({
+    postMessage: (value) => replies.emit("message", { data: value }),
+    on: requests.on.bind(requests),
+    start() {},
+  }, host)
+  const client = transport({
+    postMessage: (value) => requests.emit("message", { data: value }),
+    on: replies.on.bind(replies),
+    start() {},
+  })
+  const chat = createHash("sha256").update("chat").digest("hex")
+  const call = (name: string, args: object) =>
+    client.request("call", { run: "one", name, args, userMessage: "msg_original" })
+  try {
+    await waitForKnowledge(host)
+    await client.request("acquire", { run: "one", session: "chat" })
+    await prepareRun(client, "one")
+    await call("dock_browser_recovery", { action: "start", operation_id: "read-1" })
+    const original = host.writes!.pending(chat)[0]
+    expect(original?.operation).toBe("dock_browser_recovery")
+    await expect(call("dock_browser_recovery", { action: "finish", operation_id: "other" })).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    await expect(call("dock_node_apply", { operation_id: "read-1" })).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    const click = call("browser_click", { target: "e1" })
+    if (ending === "lost-reply") {
+      await expect(click).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+      expect(await Bun.file(join(directory, "clicked")).text()).toBe("dispatched")
+      expect(host.writes!.pending(chat)).toEqual([original])
+      return
+    }
+    expect(await click).toMatchObject({ content: [{ type: "text", text: "clicked" }] })
+    expect(host.writes!.pending(chat)).toEqual([original])
+    await call("dock_browser_recovery", { action: "finish", operation_id: "read-1" })
+    expect(host.writes!.pending(chat)).toEqual(ending === "verified" ? [] : [original])
+    expect(host.writes!.find(chat, original.id)?.status).toBe(ending === "verified" ? "applied" : "unknown")
+  } finally {
+    client.close()
+    await port.close()
+    await host.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+}, 15000)
+
 // An executed node read is a write without step facts; its own settled receipt must release the chat for the next write.
 test.each(["wait-succeeded", "wait-failed", "inspect"])("a settled executed node read releases the next write: %s", async (scenario) => {
   const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
