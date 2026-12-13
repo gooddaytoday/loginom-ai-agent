@@ -49,12 +49,23 @@ class ExternalClient {
       this.f.events.push('failed-open-browser');
       value=await this.f.native.runCode(code);
     }
-    else if(code.includes('async function prepareWorkspace')){
+    else if(code.includes('async function prepareWorkspace')||
+      this.f.scenario==='opened-navigated'&&code.includes('async function navigatePreparedGraph')){
       this.f.preparing?.resolve();
       await this.f.finishPreparation?.promise;
       value={status:'READY',authenticated:true,target_verified:true,
       target,loginom_account:'test-2',document_id:'own-doc',created_draft:!this.f.scenario.startsWith('opened-'),ownership_verified:!this.f.scenario.startsWith('opened-'),effect_possible:true,workflow_ref:{tab_tid:'own-tab',prefix:'own',workflow_id:'own-workflow',navigation_path:[]},package_ref:this.f.scenario.startsWith('opened-')?{path,persisted:true}:{path:null,...(this.f.finishPreparation?{persisted:false}:{})}};
       value.session_id='own-session';
+      if(this.f.scenario==='opened-navigated'){
+        const {operationId,graphNavigation}=JSON.parse(code.slice(code.lastIndexOf('(page, ')+7,-1));
+        const inside=graphNavigation?.direction==='enter';
+        const navigation_path=[{tid:'own-scenario',label:'Scenario'}];
+        if(inside)navigation_path.push({tid:'own-submodel',label:'Submodel'});
+        value.operation_id=operationId;
+        value.effect_possible=!!graphNavigation;
+        value.workflow_ref={tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',
+          workflow_id:inside?'own-submodel-workflow':'own-workflow',navigation_path};
+      }
       if(this.f.scenario==='opened-read-only')value.package_ref.read_only=true;
       if(this.f.draftShare){
         await this.f.page.evaluate(()=>createDraft());
@@ -618,7 +629,7 @@ async function deletePreparedNode(client, session, failures, operation_id='delet
   assert.equal(reply.structuredContent?.status,'SUCCEEDED',JSON.stringify({reply,failures}));
 }
 
-for(const scenario of ['opened-clean','opened-read-only','opened-dirty','opened-edited','opened-edited-saved','opened-saved-edited','opened-js-mapping-read',
+for(const scenario of ['opened-clean','opened-navigated','opened-read-only','opened-dirty','opened-edited','opened-edited-saved','opened-saved-edited','opened-js-mapping-read',
   'opened-uncertain-saved','opened-saved-uncertain','opened-saved-manual-edit-share-url',
   'opened-path-mismatch','opened-busy','opened-unsettled','opened-not-persisted','opened-desktop'])
  test('normal shutdown of an opened package without Save: '+scenario,async t=>{
@@ -636,6 +647,24 @@ for(const scenario of ['opened-clean','opened-read-only','opened-dirty','opened-
     const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
     const prepared=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',package_path:scenario==='opened-path-mismatch'?secondPath:path}});
     assert.notEqual(prepared.isError,true,JSON.stringify(prepared));
+    const navigated=scenario==='opened-navigated';
+    if(navigated){
+      const parent=JSON.parse(prepared.content[0].text).workspace;
+      assert.equal(parent.status,'READY',parent.reason);
+      const navigate=async (from,graph_navigation)=>{
+        const reply=await client.callTool({name:'dock_prepare',arguments:{intent:'existing_workflow',
+          operation_id:'saved-package-'+graph_navigation.direction,
+          workflow_ref:{...from.workflow_ref,document_id:from.document_id},graph_navigation}});
+        const state=JSON.parse(reply.content[0].text).workspace;
+        assert.equal(state?.status,'READY',reply.content[0].text);
+        return state;
+      };
+      const child=await navigate(parent,{direction:'enter',node_ref:{
+        document_id:parent.document_id,workflow_id:parent.workflow_ref.workflow_id,node_id:'own-submodel'}});
+      assert.notEqual(child.workflow_ref.workflow_id,parent.workflow_ref.workflow_id);
+      const returned=await navigate(child,{direction:'leave'});
+      assert.deepEqual(returned.workflow_ref,parent.workflow_ref);
+    }
     if(scenario==='opened-js-mapping-read'){
       const operation_id='read-js-mapping';
       await f.recordAction({phase:'node_phase_completed',action_key:'node.apply',operation_id,
@@ -694,8 +723,8 @@ for(const scenario of ['opened-clean','opened-read-only','opened-dirty','opened-
     }
     const dirty=['opened-dirty','opened-edited','opened-saved-edited'].includes(scenario);
     const warned=['opened-edited','opened-saved-edited'].includes(scenario);
-    const closed=dirty||saved&&scenario!=='opened-saved-uncertain'||['opened-clean','opened-read-only','opened-js-mapping-read'].includes(scenario);
-    assert.equal(cleanup.status,closed?'SUCCEEDED':'BLOCKED');
+    const closed=dirty||saved&&scenario!=='opened-saved-uncertain'||['opened-clean','opened-navigated','opened-read-only','opened-js-mapping-read'].includes(scenario);
+    assert.equal(cleanup.status,closed?'SUCCEEDED':'BLOCKED',cleanup.reason);
     if(scenario==='opened-saved-uncertain')assert.equal(cleanup.reason,'AMBIGUOUS_OPERATION');
     assert.equal(f.events.includes('package-cleanup'),closed||scenario==='opened-dirty');
     if(closed){
@@ -705,7 +734,8 @@ for(const scenario of ['opened-clean','opened-read-only','opened-dirty','opened-
       assert.equal(cleanup.unsaved_mutations_discarded??false,warned);
       if(scenario==='opened-js-mapping-read')assert.equal(f.cleanupOptions.cliDiscard,'no_mutations');
       assert.equal(f.cleanupOptions.diagnosticDiscard,false);assert.equal(f.cleanupOptions.diagnosticReadOnly,scenario==='opened-read-only');
-      assert.equal(f.cleanupOptions.documentId,'own-doc');assert.equal(f.cleanupOptions.tabTid,'own-tab');
+      assert.equal(f.cleanupOptions.documentId,'own-doc');
+      assert.equal(f.cleanupOptions.tabTid,navigated?'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1':'own-tab');
     }
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
  });
