@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,readFile,readdir,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import vm from 'node:vm';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
 import {Server} from '@modelcontextprotocol/sdk/server/index.js';
@@ -107,7 +108,7 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
     target:{loginom_build:'7.4.2'},package_ref:packageRef},
   }},
  },execute:async code=>{
-  const result=await Function('return ('+code+')')()(page);
+  const result=await vm.runInNewContext(`(${code})(page)`,{page,console:undefined});
   receipts.push(result);
   return result;
  },onRecord:async event=>journal.push(event)});
@@ -119,13 +120,14 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
  const values=async(port,names)=>(await read(port,names)).map(v=>[v.name,v.source_port,v.cell.value]);
  packageRef.read_only=false;
  await page.evaluate(fixture,{ref,overlay:true,shadowed:true,readOnly:false});
+ assert.deepEqual(await values(4,['AreaTag']),[['AreaTag',4,'local-area']]);
  assert.deepEqual(await values(0,['shared','NullOverride','PkgOnly','LocalOnly','USERNAME']),
   [['Shared',4,'local'],['NullOverride',4,null],['PkgOnly',3,'Example'],['LocalOnly',4,'42'],['USERNAME',4,'local-user']]);
  assert.deepEqual(await values(3,['Shared','USERNAME']),[['Shared',3,'pkg'],['USERNAME',3,'package-user']]);
  assert.deepEqual(await values(4,['Shared','Enabled','Day']),[['Shared',4,'local'],['Enabled',4,true],['Day',4,'2026-12-11T12:00:00.000']]);
  assert.deepEqual(await values(3,['Shared']),[['Shared',3,'pkg']]);
  const first=await page.evaluate(()=>globalThis.audit);
- assert.deepEqual(first.previews,[4,3,3,4,3]);
+ assert.deepEqual(first.previews,[4,4,3,3,4,3]);
  assert.equal(first.saves,0);
  assert.equal(first.readOnly,false);
  assert.equal(first.dirty,true);
@@ -172,7 +174,7 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
  assert.equal(state.dirty,true);
  assert.equal(state.openPreviews,0);
  assert.doesNotMatch(JSON.stringify({journal,receipts,first,state}),/FIXTURE_ENV_VALUE|FIXTURE_SESSION_VALUE|UNREQUESTED_VALUE/);
- await page.evaluate(fixture,{ref,oversized:true});
+ await page.evaluate(fixture,{ref,packageValue:String.fromCharCode(92).repeat(7650)});
  const oversized=await run(3,['Shared']);
  assert.equal(oversized.status,'NOT_APPLIED');
  assert.equal(oversized.error.code,'SCENARIO_VARIABLE_BYTE_LIMIT');
@@ -200,6 +202,35 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
  assert.match(broken.error.message,/stage=read, reason=unexpected/);
  assert.doesNotMatch(JSON.stringify({journal,receipts,broken}),/UNREQUESTED_VALUE/);
  assert.equal((await readAudit()).openPreviews,0);
+
+ await t.test('accepts 14000 UTF-8 bytes and refuses 14001 without returning values',async()=>{
+  // Keep the operation IDs the same length so the empty-value receipt is the fixed overhead.
+  const readBudget=suffix=>runtime.runStudioOp(op,{
+   operation_id:'budget-'+suffix,document_id:'doc',workflow_id:'wf',port:3,names:['Shared'],
+  });
+  await page.evaluate(fixture,{ref,packageValue:''});
+  const empty=await readBudget('seed');
+  assert.equal(empty.status,'SUCCEEDED',JSON.stringify(empty.error));
+  assert.equal(empty.output.variables[0].cell.value,'');
+  const overhead=Buffer.byteLength(JSON.stringify(receipts.at(-1)));
+  for(const [index,character] of ['a','я','€','😀'].entries()){
+   const marker='FixtureBudget'+index;
+   const sample=marker+character.repeat(100);
+   const value=sample+'a'.repeat(14000-overhead-Buffer.byteLength(sample));
+   await page.evaluate(fixture,{ref,packageValue:value});
+   const within=await readBudget('ok-'+index);
+   assert.equal(within.status,'SUCCEEDED',JSON.stringify(within.error));
+   assert.equal(within.output.variables[0].cell.value,value);
+   assert.equal(Buffer.byteLength(JSON.stringify(receipts.at(-1))),14000);
+
+   await page.evaluate(fixture,{ref,packageValue:value+'a'});
+   const over=await readBudget('no-'+index);
+   assert.equal(over.status,'NOT_APPLIED',`Expected byte-limit refusal for ${character}`);
+   assert.equal(over.error.code,'SCENARIO_VARIABLE_BYTE_LIMIT');
+   assert.deepEqual(over.output,{});
+   assert.equal(JSON.stringify(receipts.at(-1)).includes(marker),false);
+  }
+ });
 
  await t.test('activates the built-in node without mxGraph selection',async()=>{
   await page.evaluate(fixture,{ref,second:true,overlay:true,unselectable:true});
@@ -315,7 +346,7 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
  });
 });
 
-function fixture({ref,second=false,oversized=false,stalePreview=false,shadowed=false,overlay=false,wrongCell=false,readOnly=true,
+function fixture({ref,second=false,packageValue='pkg',stalePreview=false,shadowed=false,overlay=false,wrongCell=false,readOnly=true,
  brokenValue=false,unselectable=false,hiddenForm=false,stagedPreview=false,wrongPreviewPort=false,proxyModel=false,
  replaceRowsWithoutLoad=false,previousPreviewPending=false,dirtyAfterActivation=false,dirtyFailure}){
  document.body.replaceChildren();
@@ -343,8 +374,8 @@ function fixture({ref,second=false,oversized=false,stalePreview=false,shadowed=f
   [['FixtureEnv','FIXTURE_ENV_VALUE'],['SessionGuid','FIXTURE_SESSION_VALUE']],
   [['FixtureEnv','FIXTURE_ENV_VALUE'],['USERNAME','FIXTURE_ENV_VALUE'],['PATH','FIXTURE_ENV_VALUE']],
   [['SessionGuid','FIXTURE_SESSION_VALUE']],
-  [['PkgOnly','Example'],['Shared',oversized?String.fromCharCode(92).repeat(7650):'pkg'],['Unrequested','UNREQUESTED_VALUE'],['NullOverride','fallback']],
-  second?[]:[['Shared','local'],['NullOverride',null],['LocalOnly',new Int64(),4],['Enabled',true,1],['Day',new Date(2026,11,11,12),2]],
+  [['PkgOnly','Example'],['Shared',packageValue],['Unrequested','UNREQUESTED_VALUE'],['NullOverride','fallback']],
+  second?[]:[['Shared','local'],['AreaTag','local-area'],['NullOverride',null],['LocalOnly',new Int64(),4],['Enabled',true,1],['Day',new Date(2026,11,11,12),2]],
  ];
  if(shadowed){
   records[3].push(['USERNAME','package-user']);

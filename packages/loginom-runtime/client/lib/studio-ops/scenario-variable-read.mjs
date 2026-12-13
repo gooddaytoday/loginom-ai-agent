@@ -151,8 +151,14 @@ async function readScenarioVariables(page,task,bind,codecs){
    return result('NOT_APPLIED',{},'SCENARIO_VARIABLE_UNAVAILABLE','A requested variable is unavailable in this scope.');
   const variables=task.plan.names.map(name=>found.get(name));
   const outcome=result('SUCCEEDED',{document_id:task.documentId,workflow_id:task.workflowRef.workflow_id,port:task.port,package_saved:false,variables});
+  // The Playwright MCP sandbox has no TextEncoder.
+  let bytes=0;
+  for(const character of JSON.stringify(outcome)){
+   const point=character.codePointAt(0);
+   bytes+=point<=0x7f?1:point<=0x7ff?2:point<=0xffff?3:4;
+  }
   // MCP delivers both the structured receipt and its escaped text copy.
-  if(new TextEncoder().encode(JSON.stringify(outcome)).length>14000)
+  if(bytes>14000)
    return result('NOT_APPLIED',{},'SCENARIO_VARIABLE_BYTE_LIMIT','The requested values exceed the read limit.');
   return outcome;
  }catch{
