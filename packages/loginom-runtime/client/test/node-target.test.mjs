@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { inspectNodeTarget, prepareNodeTarget, releaseNodeTarget, verifyNodeTargetEffect } from '../lib/node-target.mjs';
 import { describeNodeTypes, validateNodeTargetRequest } from '../lib/node-contracts.mjs';
-import {journalCopy} from '../lib/execution-journal.mjs';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createExecutionJournal,journalCopy} from '../lib/execution-journal.mjs';
 const ref = id => ({ document_id: 'doc', workflow_id: 'wf', node_id: id });
 const workflow = { workflow_id: 'wf', tab_tid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1', prefix: 'MF;TF-1', navigation_path: [{tid:'path',label:'Scenario'}] };
 const source = { ref: ref('source'), type: 'imports.text', label: 'Source', position: {x:8,y:8}, inputs: [], outputs: [0] };
@@ -42,6 +45,20 @@ function fixture() {
   }};
  return {adapter,operation,calls,events,get graph(){return graph;},run:(r=request())=>prepareNodeTarget({request:r,operation,adapter,record:async e=>{events.push(e);return e;}})};
 }
+test('a later node target journals the safe origin of an OData reference caption',async t=>{
+ const directory=await mkdtemp(join(tmpdir(),'dock-node-target-odata-'));
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ const record=createExecutionJournal({directory,metadata:{}}),f=fixture();
+ f.graph.nodes.push({ref:ref('odata'),type:'bg-vendor-icon-restclientconnection',
+  label:"https://example.invalid/odata/Items('sample-id')/part",inputs:[],outputs:[],other_ports:['Output_Connection-0']});
+ const next={document_id:'doc',workflow_ref:workflow,target:{kind:'existing',type:'imports.text',ref:source.ref},inputs:[]};
+ const result=await prepareNodeTarget({request:next,operation:f.operation,adapter:f.adapter,record});
+ assert.equal(result.status,'SUCCEEDED',result.error);
+ const entries=(await readFile(join(directory,'execution-events.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
+ const node=entries.find(entry=>entry.phase==='node_target_checkpoint').target_state.baseline.nodes.find(n=>n.ref.node_id==='odata');
+ assert.equal(node.label,'https://example.invalid/');
+ assert.doesNotMatch(JSON.stringify({entries,result}),/sample-id|\/odata\/|\/part/);
+});
 test('failed native marker records fresh topology privately without node labels or URLs',async()=>{
  const f=fixture();f.graph.nodes[0].label='https://private.invalid/?token=secret';
  const mutate=f.adapter.mutate;
