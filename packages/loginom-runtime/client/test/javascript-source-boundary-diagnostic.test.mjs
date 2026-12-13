@@ -44,7 +44,7 @@ function fixture(fault,{nested=false,wizard=false,foreign=false}={}){
   evaluate:async(fn,args)=>{calls.push('evaluate');return vm.runInNewContext('('+fn.toString()+')(args)',{...context,args});}};
  const run=vm.runInNewContext('('+makeJavascriptManagedWizardSettlementCode(task)+')');
  const read=async()=>JSON.parse(JSON.stringify(await run(page)));
- return {read,run:()=>waitManagedJavascriptWizardSettlement({task,execute:read,record:async e=>e}),calls,task,page};
+ return {preparation,receipt,read,run:()=>waitManagedJavascriptWizardSettlement({task,execute:read,record:async e=>e}),calls,task,page};
 }
 
 for(const wizard of [false,true])test('REST query encoder settlement stays inside its nested workflow: '+(wizard?'wizard':'graph'),async()=>{
@@ -53,6 +53,22 @@ for(const wizard of [false,true])test('REST query encoder settlement stays insid
  assert.equal(result.surface,wizard?'wizard':'graph');
  assert.equal(result.ready,wizard);
  assert.deepEqual(f.calls,['evaluate']);
+});
+
+for(const wizard of [false,true])test('JavaScript settlement accepts the same owner after existing_workflow: '+(wizard?'wizard':'graph'),async()=>{
+ const f=fixture('valid',{wizard});
+ f.preparation.receipts.set('existing-workflow',{...f.receipt});
+ const result=await f.read();
+ assert.equal(result.native_owner_verified,true);
+ assert.equal(result.surface,wizard?'wizard':'graph');
+ assert.equal(result.ready,wizard);
+});
+
+for(const field of ['tab','packageNode','nodeTargetWorkflowNode'])
+test('JavaScript settlement refuses a conflicting preparation '+field,async()=>{
+ const f=fixture('valid',{wizard:true});
+ f.preparation.receipts.set('existing-workflow',{...f.receipt,[field]:{}});
+ await assert.rejects(f.read(),/original native owner changed/);
 });
 
 test('nested encoder settlement still refuses a foreign wizard node',async()=>{
