@@ -42,7 +42,7 @@ import {runtimeCallTimeout} from '../../src/call-timeout.mjs';
 
 const packageMutationActions = new Set([
   ...ACTION_KEYS.filter(key=>!userActionKeys.includes(key)),
-  ...STUDIO_OPS.map(op=>op.action.action_key).filter(key=>!['module.scenario.open','package.open_url','storage.copy'].includes(key)),
+  ...STUDIO_OPS.map(op=>op.action.action_key).filter(key=>!['module.scenario.open','package.open_url','storage.copy','scenario.preview'].includes(key)),
   'node.delete','ui.act',
 ]);
 
