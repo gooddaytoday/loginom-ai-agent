@@ -152,13 +152,8 @@ function componentFixture(t) {
 
 function rejectEdit(t, file, before, after, reason) {
   const dir = componentFixture(t)
-  const clean = run(dir, "lint", ".")
-  assert.equal(clean.status, 0, clean.stderr)
-  const path = join(dir, file)
-  const original = readFileSync(path, "utf8")
-  const edited = original.replace(before, after)
-  assert.notEqual(edited, original)
-  writeFileSync(path, edited)
+  checkMap(dir)
+  change(dir, file, before, after)
   const result = run(dir, "lint", ".")
   assert.equal(result.status, 1)
   assert.match(result.stderr, reason)
@@ -212,6 +207,230 @@ for (const name of ["components/demo/fourth.md", "components/demo.md"]) {
     }
   })
 }
+
+const actions = "components/demo/actions.md"
+const readme = "components/demo/README.md"
+const technical = "components/demo/technical.md"
+
+test("duplicate action", t => rejectEdit(t, actions, /[^\n]*DEMO-01[^\n]*/, "$&\n$&", /повтор DEMO-01/))
+
+test("invalid rating", t => rejectEdit(t, actions, "Подтверждено", "Проверено", /оценка/))
+
+test("draft action", t => rejectEdit(t, actions, "Подтверждено", "Не исследовано", /черновик/))
+
+test("blocked without reason", t => rejectEdit(t, actions, "Подтверждено", "Заблокировано", /условие/))
+
+test("excluded without decision", t => rejectEdit(t, actions, "Требуется", "Не требуется", /решение/))
+
+test("missing alternative", t => rejectEdit(t, actions, "Требуется", "Покрывается другим способом", /связь/))
+
+test("missing dimension", t => rejectEdit(t, readme, /.*15 \| Неприменимо.*\n/, "", /матрица/))
+
+test("unknown transition", t => rejectEdit(t, readme, "T01", "T02", /переход/))
+
+test("orphan technical evidence", t => rejectEdit(t, technical, "DEMO-01", "DEMO-99", /технические/))
+
+test("wrong local total", t => rejectEdit(t, readme, "demo | 1", "demo | 2", /сводка/))
+
+test("wrong global total", t => rejectEdit(t, "map.md", "demo | 1", "demo | 2", /сводка/))
+
+test("two observations", t => rejectEdit(t, actions, "Подтверждено | Требуется | Не установлено | E01, A01",
+  "Противоречие | Требуется | Не установлено | E01", /два наблюдения/))
+
+test("code is not a second observation", t => rejectEdit(t, actions, "Подтверждено", "Противоречие", /два наблюдения/))
+
+test("technical note requires a citation", t => rejectEdit(t, technical, "E01", "по памяти", /технические/))
+
+test("empty reference", t => rejectEdit(t, actions, "E01, A01", "—", /нет основания/))
+
+test("pending proposal", t => rejectEdit(t, actions, "Требуется", "Требует решения", /связь/))
+
+for (const value of ["A01", "LAB-11", "HTTP403", "UTF8", "W01"]) {
+  test("Studio requires an observation " + value, t =>
+    rejectEdit(t, actions, "E01, A01", value, /наблюдение Studio|нет основания/))
+}
+
+test("a bare issue is not a decision", t => rejectEdit(t, actions,
+  /Требуется.*T01 \| —/, "Не требуется | Не установлено | E01 | T01 | LAB-1", /решение/))
+
+test("same observation twice", t => rejectEdit(t, actions,
+  /Подтверждено.*A01/, "Противоречие | Требуется | Не установлено | E7, E07", /два наблюдения/))
+
+function change(dir, file, before, after) {
+  const path = join(dir, file)
+  const text = readFileSync(path, "utf8")
+  const updated = text.replace(before, after)
+  assert.notEqual(updated, text)
+  writeFileSync(path, updated)
+}
+
+function checkMap(dir) {
+  const result = run(dir, "lint", ".")
+  assert.equal(result.status, 0, result.stderr)
+}
+
+for (const [key, refs] of [["REST-01", "U03–U04"], ["CHART-01", "E64–66"], ["REST-02", "P04, F03, C1"], ["XSD-01", "R1, R2"]]) {
+  test("legacy observation identifiers " + refs, t => {
+    const dir = componentFixture(t)
+    for (const file of [actions, readme, technical]) change(dir, file, /DEMO-01/g, key)
+    change(dir, actions, "E01, A01", refs)
+    change(dir, actions, "Подтверждено", "Противоречие")
+    for (const file of [readme, "map.md"]) change(dir, file, /1\/0\/0\/0 \| 1\//g, "0/1/0/0 | 1/")
+    checkMap(dir)
+  })
+}
+
+for (const link of ["kit decision example", "docs/intent/example.md#scope", "LAB-1#comment-2"]) {
+  test("owner decision format " + link, t => {
+    const dir = componentFixture(t)
+    change(dir, actions, "Требуется", "Не требуется")
+    change(dir, actions, "T01 | —", "T01 | " + link)
+    for (const file of [readme, "map.md"]) change(dir, file, /1\/0\/0\/0 \| 0\/0\/0\/0\/1/g, "0/0/1/0 | 0/0/0/0/1")
+    checkMap(dir)
+  })
+}
+
+test("extra final cell", t => rejectEdit(t, actions, "T01 | — | — |", "T01 | — | — ||", /ячейка/))
+
+test("unknown effect", t => rejectEdit(t, technical, "Нет", "Неважно", /технические/))
+
+test("missing request", t => rejectEdit(t, technical, "FILES-01", "FILES-02", /технические/))
+
+test("missing action in matrix", t => rejectEdit(t, readme, "Изучено | DEMO-01 | —",
+  "Неприменимо | — | Нет входа", /матрица/))
+
+test("blocked action cannot be studied", t => {
+  const dir = componentFixture(t)
+  change(dir, actions, "Видно выделение | Подтверждено", "Причина — нет данных. Продолжить — загрузить | Заблокировано")
+  assert.match(run(dir, "lint", ".").stderr, /матрица/)
+})
+
+test("quoted labels, states and escaped pipes", t => {
+  const dir = componentFixture(t)
+  change(dir, actions, "Есть строка", "Значение `a\\|b`")
+  change(dir, readme, "|T01 Выбор|", '|"T01 Выбор (с опцией)"|')
+  checkMap(dir)
+  change(dir, readme, /flowchart LR\n[^\n]+/, "stateDiagram-v2\n    A --> B : T01 Выбор")
+  checkMap(dir)
+  change(dir, readme, "A --> B : T01 Выбор", 'state "S01 Выбор" as B\n    [*] --> B')
+  change(dir, actions, "T01", "S01")
+  change(dir, technical, "DEMO-01", "S01")
+  checkMap(dir)
+})
+
+function twoComponents(t, alias) {
+  const dir = componentFixture(t)
+  const other = join(dir, "components/other")
+  mkdirSync(other)
+  for (const name of ["README.md", "actions.md", "technical.md"]) {
+    const source = readFileSync(join(dir, "components/demo", name), "utf8")
+    writeFileSync(join(other, name), source.replaceAll("DEMO-01", "OTHER-01").replace("demo | 1", "other | 1"))
+  }
+  const map = join(dir, "map.md")
+  writeFileSync(map, readFileSync(map, "utf8") + "| other | 1 | 1/0/0/0 | 1/0/0/0 | 0/0/0/0/1 |\n")
+  if (alias) {
+    change(dir, "components/other/actions.md", "T01 | — | —", "T01 | — | DEMO-01")
+    return dir
+  }
+  change(dir, "map.md", "Уникальные | 1", "Уникальные | 2")
+  change(dir, "components/other/README.md", "OTHER-01", "OTHER-01, DEMO-01")
+  change(dir, "components/other/README.md", /$/, "\n| Общие действия | Основание | Агент |\n| --- | --- | --- |\n| DEMO-01 | E02 | Не установлено |\n")
+  return dir
+}
+
+test("retained alias cannot point to itself", t => {
+  const dir = twoComponents(t, true)
+  checkMap(dir)
+  change(dir, "components/other/actions.md", "DEMO-01", "OTHER-01")
+  assert.match(run(dir, "lint", ".").stderr, /связь/)
+})
+
+test("unexplained drift in the agent rating fails", t => {
+  const dir = twoComponents(t, true)
+  change(dir, "components/other/actions.md", "Не установлено", "Частично")
+  assert.match(run(dir, "lint", ".").stderr, /расхождение оценок/)
+})
+
+test("a supplier may have different documented evidence", t => {
+  const dir = twoComponents(t, true)
+  change(dir, "components/other/actions.md", "Не установлено", "Реализовано по коду")
+  change(dir, "components/other/technical.md", "Строка выделена | Сверить имя | E01",
+    "Агент — проверен только путь в коде | Сверить обработчик | A01")
+  for (const file of ["components/other/README.md", "map.md"]) {
+    change(dir, file, /other .*0\/0\/0\/0\/1/, "other | 1 | 1/0/0/0 | 1/0/0/0 | 0/1/0/0/0")
+  }
+  checkMap(dir)
+})
+
+test("shared support requires evidence for this supplier", t => {
+  const dir = twoComponents(t, false)
+  change(dir, "components/other/README.md", "E02 | Не установлено", "E02 | По общей строке")
+  assert.match(run(dir, "lint", ".").stderr, /местного основания/)
+})
+
+test("applicability points to a real operation without copying it", t => {
+  const dir = twoComponents(t, false)
+  checkMap(dir)
+  change(dir, "components/other/README.md", "DEMO-01 | E02", "DEMO-02 | E02")
+  assert.match(run(dir, "lint", ".").stderr, /общая связь/)
+})
+
+test("an alias does not increase unique totals", t => {
+  const dir = twoComponents(t, true)
+  change(dir, "map.md", "Уникальные | 1", "Уникальные | 2")
+  assert.match(run(dir, "lint", ".").stderr, /сводка/)
+})
+
+test("historical XSD observation from the connections area", t => {
+  const dir = componentFixture(t)
+  for (const file of [actions, readme, technical]) change(dir, file, /DEMO-01/g, "XSD-60")
+  change(dir, actions, "E01, A01", "[CONN-11][conn]")
+  checkMap(dir)
+})
+
+test("source-only chart notes do not confirm Studio", t => {
+  const dir = componentFixture(t)
+  for (const file of [actions, readme, technical]) change(dir, file, /DEMO-01/g, "CHART-01")
+  change(dir, actions, "E01, A01", "E82–84, E90")
+  assert.match(run(dir, "lint", ".").stderr, /наблюдение Studio/)
+})
+
+test("alternative refers to an existing required action", t => rejectEdit(t, actions,
+  /Требуется(.*T01) \| —/, "Покрывается другим способом$1 | DEMO-99", /связь/))
+
+test("technical fact requires content", t => rejectEdit(t, technical, "Строка выделена", "—", /технические/))
+
+test("an alias can use the main technical note", t => {
+  const dir = twoComponents(t, true)
+  writeFileSync(join(dir, "components/other/technical.md"), "# Технические сведения\n")
+  checkMap(dir)
+})
+
+test("every primary action needs technical evidence", t => {
+  const dir = componentFixture(t)
+  change(dir, actions, /[^\n]*DEMO-01[^\n]*/, line => line + "\n" + line.replace("DEMO-01", "DEMO-02"))
+  change(dir, readme, "Изучено | DEMO-01", "Изучено | T01")
+  assert.match(run(dir, "lint", ".").stderr, /технические сведения отсутствуют для.*DEMO-02/)
+})
+
+test("a partial dimension includes studied and blocked actions", t => rejectEdit(t, readme,
+  "Изучено | DEMO-01 | —", "Частично | DEMO-01 | Причина — нет данных. Продолжить — загрузить", /матрица 01/))
+
+test("numeric ranges use IDs and allow multiple actions per transition", t => {
+  const dir = componentFixture(t)
+  change(dir, actions, /[^\n]*DEMO-01[^\n]*/, line => line.replace("DEMO-01", "DEMO-02") + "\n" + line)
+  change(dir, readme, "Изучено | DEMO-01", "Изучено | DEMO-01–02")
+  change(dir, technical, "DEMO-01", "T01")
+  for (const file of [readme, "map.md"]) {
+    change(dir, file, "demo | 1 | 1/0/0/0 | 1/0/0/0 | 0/0/0/0/1", "demo | 2 | 2/0/0/0 | 2/0/0/0 | 0/0/0/0/2")
+  }
+  change(dir, "map.md", "Уникальные | 1", "Уникальные | 2")
+  checkMap(dir)
+  change(dir, actions, "DEMO-02", "DEMO-03")
+  assert.match(run(dir, "lint", ".").stderr, /матрица 01.*диапазоне/)
+})
+
+test("extra initial cell", t => rejectEdit(t, actions, "| DEMO-01", "|| DEMO-01", /ячейка/))
 
 test("lint rejects private tracker URLs anywhere in the map without printing the address", (t) => {
   const dir = mapFixture(t, [row("FILES-01", "Поддержано")])
