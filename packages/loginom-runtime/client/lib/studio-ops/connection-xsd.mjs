@@ -16,11 +16,6 @@ export async function configureXsd({target,parameters,wait,inspect,gesture,withD
     await gesture('providerDialog',{target,kind:'picker',control:'openFile'},{opening});
     await wait(()=>inspect('providerCheck',{target}));
   });
-  stage('xsd_local_test');
-  await withDialog('test',async opening=>{
-    await gesture('providerDialog',{target,kind:'test',control:'testOk'},{opening});
-    await wait(()=>inspect('providerCheck',{target}));
-  });
 }
 
 export async function xsdSurface({phase,args,parameters,field,committed,native,selector,visible,
@@ -104,9 +99,8 @@ export async function xsdSurface({phase,args,parameters,field,committed,native,s
     || source.getTotalCount?.()>rows.length || store.isLoading?.() || source.isLoading?.()) return null;
   const exactPath=rows.length===1 && rows[0].data?.[key]===parameters.xsd_path;
   if (phase==='providerButton') {
-    const allowed=args.kind==='picker'?rows.length===0:args.kind==='test' && exactPath;
-    const control=field(args.kind==='picker'?'btnAdd':'btnTestConnection'), button=native(control);
-    return allowed && button?.el?.dom===control && button.disabled===false ? selector(control):null;
+    const control=field('btnAdd'), button=native(control);
+    return args.kind==='picker' && rows.length===0 && button?.el?.dom===control && button.disabled===false ? selector(control):null;
   }
   return exactPath && (!(args.configured || phase==='providerApply') || committed(field('fldLabel'),parameters.label))
     ? {xsd_path_verified:true}:null;

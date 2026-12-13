@@ -8,28 +8,38 @@ export function validateRestUrl(value) {
 
 export const restVendor=';pnlConnectionsTree;headercontainer;text_Источники_данных>Веб-сервисы>REST-сервис;TreeText';
 
-export async function configureRest({target,parameters,fill,wait,inspect,gesture,withDialog,stage}) {
+export async function configureRest({target,parameters,fill,wait,inspect,gesture,withDialog,remaining,stage}) {
   stage('rest_url');
   await fill('pedURL;ValueControl',parameters.base_url);
   if (parameters.authentication==='basic') {
-    stage('rest_authentication');
+    // Reserve time within the action deadline to close the dialog and restore the module.
+    const deadline=Date.now()+remaining()-5_000;
+    stage('rest_authentication_open');
     await withDialog('auth',async opening=>{
-      const click=control=>gesture('providerDialog',{target,kind:'auth',control},{opening});
+      const click=(control,options)=>gesture('providerDialog',{target,kind:'auth',control},{opening,...options});
+      let okDispatched=false;
       try {
-        await click('authMode');
-        await click('basic');
-        await click('accept');
+        stage('rest_authentication_mode');
+        await click('authMode',{deadline});
+        stage('rest_authentication_basic');
+        await click('basic',{deadline});
+        stage('rest_authentication_accept');
+        await click('accept',{deadline,beforeClick:()=>{okDispatched=true;}});
       } catch (error) {
-        try { await click('cancel'); } catch {}
+        if (okDispatched) throw error;
+        try {
+          await click('cancel');
+          await wait(async()=>await inspect('location')==='wizard');
+        } catch {}
         throw error;
       }
-    });
+    },{deadline});
   }
   stage('rest_method_authentication');
   await wait(()=>inspect('providerCheck',{target}));
 }
 
-export function restSurface({phase,args,field,committed,parameters,configured,native,selector,visible,exact,windows}) {
+export function restSurface({phase,args,field,committed,parameters,configured,native,selector,visible,exact,windows,opening}) {
   const nativeButton=element=>element && native(element)?.el?.dom===element && native(element).disabled===false
     ? selector(element):null;
   const comboValue=(element,value)=>{
@@ -49,7 +59,14 @@ export function restSurface({phase,args,field,committed,parameters,configured,na
   }
   if (phase==='providerDialog') {
     const window=exact('AuthModalWindow');
-    if (args.kind!=='auth' || !window || windows.length!==1 || windows[0]!==window || native(window)?.el?.dom!==window) return null;
+    const dialog=native(window);
+    if (args.kind!=='auth' || !window || !opening || windows.length!==1 || windows[0]!==window || dialog?.el?.dom!==window
+      || (opening.authDialog && opening.authDialog!==dialog)) return null;
+    if (args.control==='cancel') {
+      const button=exact('AuthModalWindow;btnCancel');
+      return opening.authDialog===dialog && window.contains(button)?nativeButton(button):null;
+    }
+    opening.authDialog=dialog;
     const prefix='AuthModalWindow;AuthenticationForm;';
     const item=name=>{
       const control=exact(prefix+name+';ValueControl')??exact(prefix+name);
@@ -61,10 +78,6 @@ export function restSurface({phase,args,field,committed,parameters,configured,na
     if (args.control==='basic') {
       const option=exact(mode.getAttribute('data-tid')+';boundlist;Basic');
       return option && combo.getPicker?.()?.el?.dom?.contains(option) && option.textContent.trim()==='Basic' ? selector(option):null;
-    }
-    if (args.control==='cancel') {
-      const button=exact('AuthModalWindow;btnCancel');
-      return window.contains(button)?nativeButton(button):null;
     }
     const ok=exact('AuthModalWindow;btnOK')??exact('AuthModalWindow;btnOk');
     return args.control==='accept' && window.contains(ok) && ['OK','ОК'].includes(ok.textContent.trim())

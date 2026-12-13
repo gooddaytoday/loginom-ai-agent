@@ -160,7 +160,7 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
     paletteDetail=result?.detail;
     return paletteDetail?null:result;
   };
-  const gesture=async (phase,args={}, {method='click', options={}, mutation=false, opening, beforeClick}={})=>{
+  const gesture=async (phase,args={}, {method='click', options={}, mutation=false, opening, beforeClick, deadline=task.deadline}={})=>{
     const read=async()=>{
       if (phase.startsWith('palette') || phase==='referenceMenu') return inspectPalette(phase,args,opening);
       const result=await inspect(phase,args,opening);
@@ -168,13 +168,13 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
       if (result?.stage) stage=result.stage;
       return result?.selector;
     };
-    const selector=await wait(read);
+    const selector=await wait(read,deadline);
     const locator=page.locator(selector);
-    await locator[method]({...options,trial:true,timeout:remaining()});
+    await locator[method]({...options,trial:true,timeout:remaining(deadline)});
     if (await read()!==selector) throw Error('control changed');
     if (phase==='moduleTile' && args.entry==='connections')
       connectionsOpening=await page.evaluateHandle(surfaceCode('connectionsOpening',{selector}));
-    const timeout=remaining();
+    const timeout=remaining(deadline);
     await beforeClick?.(selector);
     if (mutation) effect=true;
     await locator[method]({...options,timeout});
@@ -331,11 +331,11 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
         await input.press('Tab',{timeout:remaining()});
         await wait(()=>inspect('providerCommit',{...args,value}));
       };
-      const withDialog=async(kind,use)=>{
+      const withDialog=async(kind,use,{deadline}={})=>{
         const args={target,kind};
         let opening;
         try {
-          await gesture('providerButton',args,{beforeClick:async selector=>{
+          await gesture('providerButton',args,{deadline,beforeClick:async selector=>{
             opening=await page.evaluateHandle(surfaceCode('providerOpening',{...args,selector}));
             if (!await opening.evaluate(value=>!!value)) throw Error('dialog owner changed');
           }});
@@ -364,10 +364,21 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
       target=await wait(readSaved);
       await openSettings();
       providerOutput=await wait(()=>inspect('providerCheck',{target,configured:true}));
-      if (adapter.localFile) providerOutput={...providerOutput,local_test_passed:true};
       await confirm('wizardControl',{target,field:'btnClose'},{allowDirectClose:true});
       canCancelWizard=false;
       target=await wait(readSaved);
+      if (adapter.localFile) {
+        stage='xsd_local_test';
+        await gesture('cardRow',{target});
+        await withDialog('test',async opening=>{
+          await gesture('providerDialog',{target,kind:'test',control:'testOk'},{opening});
+        });
+        target=await wait(async()=>{
+          const tested=await readSaved();
+          return tested?.status==='off'?tested:null;
+        });
+        providerOutput={...providerOutput,local_test_passed:true};
+      }
       await releaseFile();
     }
     if (['create','update'].includes(action)) {
@@ -587,7 +598,7 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
   const sqliteIcon='bg-vendor-icon-sqliteunidacdbconnection';
   const providerOf=icon=>icon===sqliteIcon?'sqlite'
     : icon==='bg-vendor-icon-restclientconnection'?'rest'
-    : /^bg-vendor-icon-(?:xsd|xsdschema)(?:connection|set)?$/.test(icon)?'xsd':'other';
+    : icon==='bg-vendor-icon-xsdfilesconnection' || /^bg-vendor-icon-(?:xsd|xsdschema)(?:connection|set)?$/.test(icon)?'xsd':'other';
   const blankTile=row=>providerOf(row?.IconCls)===(parameters.provider??'sqlite') && row?.ConnectionPath==='' && row.Deletable===true
     && row.ConnectionStatus!==1;
   const confirmationOpening=(control,details)=>control && control===args.captureConfirmation
@@ -674,7 +685,9 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
       .filter(e=>visible(e) && e.textContent.trim()===expected);
     return matches.length===1?selector(matches[0]):null;
   }
-  if (['list','cardRow','listButton','sqliteVendor','providerVendor'].includes(phase)) {
+  const xsdListTest=parameters.provider==='xsd' && args.kind==='test'
+    && ['providerButton','providerOpening','providerDialog'].includes(phase);
+  if (xsdListTest || ['list','cardRow','listButton','sqliteVendor','providerVendor'].includes(phase)) {
     if (where!=='list' || !visible(root)) return null;
     const store=globalThis.bg.ext.GetStoreSource?.(view.Store);
     const records=store?.getRange?.();
@@ -723,6 +736,27 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
     }
     const index=rows.findIndex(r=>r.connection_id===args.target.connection_id);
     const record=records[index], row=rows[index];
+    if (xsdListTest) {
+      const selected=globalThis.bg.ext.GetSelectedGridRecords(list);
+      if (!row?.match || row.provider!=='xsd' || row.active!==false || selected?.length!==1 || selected[0]!==record) return null;
+      if (phase==='providerDialog') {
+        if (!opening || opening.controller!==controller || opening.view!==view || opening.current!==current
+          || opening.root!==root || opening.nativeCard!==record.data.Data) return null;
+        return providerSurface({phase,args,native,selector,windows,opening});
+      }
+      if (row.status!==args.target.status || masked()) return null;
+      const controls=[...new Set(Object.values(view.FCustomItems??{}))].flatMap(button=>{
+        const element=button?.el?.dom;
+        if (!element || !root.contains(element) || native(element)!==button || button.disabled!==false
+          || !(element.textContent.trim()==='Тестировать' || button.getTooltip?.()==='Тестировать')) return [];
+        const control=selector(element);
+        return control?[control]:[];
+      });
+      if (controls.length!==1) return null;
+      if (phase==='providerOpening') return controls[0]===args.selector
+        ? {controller,view,current,root,nativeCard:record.data.Data,prior:globalThis.Ext?.Msg?.cfg}:null;
+      return controls[0];
+    }
     if (!record || row.status!==args.target.status || row.provider!==args.target.provider) return null;
     if (phase==='cardRow') {
       const element=render.getNode?.(record);

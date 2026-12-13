@@ -67,12 +67,12 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   collapsedPalette=false,unpaintedPalette=false,staleCheckboxPaint=false,checkboxError=false,
   slowWizard=false,applyFailure,idlessPaletteRow=false,delayedPaletteLayout=false,paletteRowTimeout=false,
   labelOnlyPalette=false,activeVendors=false,sectionCollapseDirection,accordionCollapseDirection,
-  nativeReferenceSource,restReadbackMismatch=false,restFillError=false,
-  xsdExternalReference=false,xsdTestMismatch=false,xsdBrowser}={}) {
+  nativeReferenceSource,restReadbackMismatch=false,restFillError=false,restAuthFailure,
+  xsdExternalReference=false,xsdReadbackMismatch=false,xsdTestMismatch=false,xsdBrowser,createdXsdIcon=xsdIcon}={}) {
   let clock=Date.now(), navigatorOpen=false, selected, paletteRecord, wizard, draft, groupOpen=false, paletteOpen=false, menuOpen=false;
   let errorVisible=false;
   let pickerOpen=false, pickedPath='', xsdTestOpen=false, fixtureFile;
-  let authOpen=false, authOptionsOpen=false, authChoice;
+  let authOpen=false, authOptionsOpen=false, authChoice, authCancelAt=Infinity;
   let browserCalls=0;
   let maskUntil=0, commitUntil=0, labelCommitted=false;
   const failsApply=reason=>labelCommitted && applyFailure===reason;
@@ -349,10 +349,12 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   element('tab1;ConnectionsViewWizard;pnlConnectionsTree;headercontainer;text_Источники_данных>Файлы>Набор_XSD-схем;TreeText',{
     parent:listRoot,when:at(connections),caption:'Набор XSD-схем',click:()=>{
       gestures.push('create XSD');
-      card({id:newId,label:'XSD',IconCls:xsdIcon,value:'',status:0});
+      card({id:newId,label:'XSD',IconCls:createdXsdIcon,value:'',status:0});
     },
   });
-  const toolbar=(name,click)=>bind(element('tab1;ConnectionsViewWizard;tbrActions;'+name,{parent:listRoot,when:at(connections),click}));
+  const toolbar=(name,click,caption)=>bind(element('tab1;ConnectionsViewWizard;tbrActions;'+name,{
+    parent:listRoot,when:at(connections),click,caption,
+  }));
   listView.FCustomItems.btnDeleteConnection=toolbar('btnDeleteConnection',()=>{
     const removed=selected;
     gestures.push('open delete');
@@ -378,7 +380,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
       draft.auth=selected.restAuth??'Не требуется';
       gestures.push('open REST settings');
     }
-    if (selected.data.IconCls===xsdIcon) {
+    if (selected.data.IconCls===createdXsdIcon) {
       draft.schemas=selected.schemas?.slice()??[];
       gestures.push('open XSD settings');
     }
@@ -392,8 +394,12 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     parent:wizardRoot,when:()=>wizardRoot.isConnected,click,
   });
   bind(setting('btnAuth',()=>{authOpen=true;authChoice=draft.auth;gestures.push('open REST authentication');}));
-  const authDialog=element('AuthModalWindow',{when:()=>authOpen,classes:['x-window']});
+  const authDialog=element('AuthModalWindow',{when:()=>authOpen && clock<authCancelAt,classes:['x-window']});
   bind(authDialog);
+  bind(element('AuthModalWindow;btnCancel',{parent:authDialog,when:()=>authOpen,caption:'Отмена',click:()=>{
+    authCancelAt=clock+160;
+    gestures.push('cancel authentication');
+  }}));
   const authMode=element('AuthModalWindow;AuthenticationForm;pedAuthMode;ValueControl',{
     parent:authDialog,when:()=>authOpen,click:()=>{authOptionsOpen=true;},
   });
@@ -403,7 +409,8 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     authOptionsOpen=false;
     gestures.push('choose Basic');
   }});
-  bind(authMode,{getValue:()=>authChoice,getPicker:()=>({el:{dom:authOptions},getNode:()=>basic})});
+  const authCombo=bind(authMode,{getValue:()=>authChoice,getPicker:()=>({el:{dom:authOptions},getNode:()=>basic})});
+  Object.defineProperty(authCombo,'disabled',{get:()=>restAuthFailure==='mode-disabled' && authChoice==='Basic'});
   const authModeInput=element(null,{parent:authMode,when:()=>authOpen});
   authModeInput.input=true;
   Object.defineProperty(authModeInput,'value',{get:()=>authChoice});
@@ -414,11 +421,13 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     input.input=true;
     input.value='';
   }
-  bind(element('AuthModalWindow;btnOK',{parent:authDialog,when:()=>authOpen,caption:'OK',click:()=>{
+  const authOk=element('AuthModalWindow;btnOK',{parent:authDialog,when:()=>authOpen,caption:'OK',click:()=>{
+    gestures.push('apply authentication choice');
+    if (restAuthFailure==='accept-reply') throw Error('button reply lost');
     draft.auth=authChoice;
     authOpen=false;
-    gestures.push('apply authentication choice');
-  }}));
+  }});
+  bind(authOk);
   const schemas=setting('grdFiles;tbl');
   bind(schemas,{
     getColumnManager:()=>({getColumns:()=>[{text:'Имя файла',dataIndex:'FileName'}]}),
@@ -446,13 +455,16 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     globals.Ext.Msg=msg;
   }}));
   const testMessage=bind(testBox,{msg:{el:{dom:testText}},msgButtons:{ok:testOk}});
-  bind(setting('btnTestConnection',async()=>{
+  listView.FCustomItems.test=toolbar('test',async()=>{
+    assert.equal(selected.data.IconCls,createdXsdIcon);
+    assert.deepEqual(selected.schemas,[schemaPath]);
     assert.ok(xsdBrowser?await xsdBrowser.evaluate(()=>globalThis.schemaOpen):fixtureFile);
     gestures.push('local schema test');
+    if (!xsdTestMismatch) selected.data.ConnectionStatus=2;
     globals.Ext.Msg=testMessage;
     testMessage.cfg={title:'Тестирование соединения'};
     xsdTestOpen=true;
-  }));
+  },'Тестировать');
   const mode=setting('pedInMemoryDB;ValueControl',()=>{});
   mode.classList.contains=cls=>cls==='x-form-cb-checked' && draft.memory && !staleCheckboxPaint;
   const checkbox=element(mode.tid+';InputEl',{parent:mode,when:()=>mode.isConnected});
@@ -508,7 +520,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
       selected.restUrl=restReadbackMismatch?'https://example.invalid/changed':draft.url;
       selected.restAuth=draft.auth;
     }
-    if (selected.data.IconCls===xsdIcon) selected.schemas=draft.schemas.slice();
+    if (selected.data.IconCls===createdXsdIcon) selected.schemas=xsdReadbackMismatch?[]:draft.schemas.slice();
     gestures.push('finish card');
     open(connections,listView);
     if (loseApplyReply) throw Error(secret);
@@ -565,7 +577,13 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     waitForTimeout:async ms=>{clock+=ms;},
     locator:selector=>{
       const el=doc.querySelector(selector);
-      const click=async ({trial,button}={})=>{if (!trial) await el.click(button);};
+      const click=async ({trial,button,timeout}={})=>{
+        if (trial && el===authOk && restAuthFailure==='accept-timeout') {
+          clock+=timeout;
+          throw Error('button hit-test timeout');
+        }
+        if (!trial) await el.click(button);
+      };
       return {click,dblclick:click,fill:async value=>el.fill(value),press:async()=>el.press?.()};
     },
   };
@@ -641,8 +659,8 @@ test('CONN-10 creates one inactive REST GET card and rereads its own settings', 
   assert.equal(f.cards.length,2);
 });
 
-test('CONN-11 adds exactly one personal schema and verifies the native local test and saved path', async()=>{
-  const f=fixture({initial:[{}],neighbor:true,existingLink:true});
+test('CONN-11 sets up and rereads a card with the native Studio XSD icon', async()=>{
+  const f=fixture({initial:[{}],neighbor:true,existingLink:true,createdXsdIcon:'bg-vendor-icon-xsdfilesconnection'});
   const result=await f.run({action:'create_xsd',label:'Demo XSD',xsd_path:f.schemaPath});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.deepEqual(result.output,{
@@ -653,7 +671,7 @@ test('CONN-11 adds exactly one personal schema and verifies the native local tes
     [sqliteId,'Cache',undefined],[newId,'Demo XSD',[f.schemaPath]],
   ]);
   assert.deepEqual(f.gestures,['create XSD','open XSD settings','pick schema','add schema',
-    'local schema test','fill label','finish card','open XSD settings']);
+    'fill label','finish card','open XSD settings','local schema test']);
   assert.equal(f.nodes.length,2);
   assert.equal(f.links.length,1);
   assert.equal(f.current(),true);
@@ -773,6 +791,40 @@ test('CONN-10 selects Basic in the owned dialog without submitting credentials o
     'choose Basic','apply authentication choice','fill label','finish card','open REST settings']);
 });
 
+test('CONN-10 cancels its own dialog when Basic can no longer be verified',async()=>{
+  const f=fixture({initial:[{}],restAuthFailure:'mode-disabled'});
+  const result=await f.run({action:'create_rest',label:'Demo REST',base_url:'https://example.invalid/demo',authentication:'basic'});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.cleanup_complete,true);
+  assert.deepEqual(f.gestures,['create REST','open REST settings','fill url','open REST authentication',
+    'choose Basic','cancel authentication','open delete','delete card']);
+  assert.deepEqual(f.cards.map(({id})=>id),[sqliteId]);
+  assert.equal(f.current(),true);
+});
+
+test('CONN-10 leaves time for its delayed dialog closure and rollback when the OK hit-test times out',async()=>{
+  const f=fixture({initial:[{}],restAuthFailure:'accept-timeout'});
+  const result=await f.run({action:'create_rest',label:'Demo REST',base_url:'https://example.invalid/demo',authentication:'basic'});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.match(result.error.message,/\[stage=rest_authentication_accept\]/u);
+  assert.equal(result.cleanup_complete,true);
+  assert.deepEqual(f.gestures,['create REST','open REST settings','fill url','open REST authentication',
+    'choose Basic','cancel authentication','open delete','delete card']);
+  assert.deepEqual(f.cards.map(({id})=>id),[sqliteId]);
+  assert.equal(f.current(),true);
+});
+
+test('CONN-10 leaves an unacknowledged Basic OK pending without another dialog gesture',async()=>{
+  const f=fixture({initial:[{}],restAuthFailure:'accept-reply'});
+  const parameters={action:'create_rest',label:'Demo REST',base_url:'https://example.invalid/demo',authentication:'basic'};
+  const result=await f.run(parameters);
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.cleanup_complete,false);
+  assert.deepEqual(await f.run(parameters),result);
+  assert.deepEqual(f.gestures,['create REST','open REST settings','fill url','open REST authentication',
+    'choose Basic','apply authentication choice']);
+});
+
 test('new providers refuse credentials, unsafe URLs and paths outside personal inputs before browser work', async()=>{
   const f=fixture();
   const rest={action:'create_rest',label:'Demo REST',base_url:'https://example.invalid/demo',authentication:'none'};
@@ -858,7 +910,7 @@ test('REST and XSD keep arguments out of local Dock replies and durable records'
   const badXsd=unpack(await call('xsd-local-error',xsd));
   assert.equal(badXsd.status,'AMBIGUOUS');
   assert.match(badXsd.error.message,/stage=xsd_local_test/u);
-  assert.equal(f.gestures.includes('finish card'),false);
+  assert.equal(f.gestures.filter(gesture=>gesture==='finish card').length,1);
 
   const report=await readLocalDiagnosticReport(directory,'dock:session');
   const journal=await readFile(join(directory,'execution-events.jsonl'),'utf8');
@@ -910,7 +962,7 @@ test('CONN-11 releases a schema with an external dependency without adding a car
   assert.equal(f.fileOpen(),false);
 });
 
-test('CONN-11 cannot apply or repeat the insertion when Studio does not confirm the test', async()=>{
+test('CONN-11 does not repeat the insertion or test when Studio does not confirm the test', async()=>{
   const records=[];
   const f=fixture({xsdTestMismatch:true,onRecord:record=>records.push(record)});
   const parameters={action:'create_xsd',label:'Demo XSD',xsd_path:f.schemaPath};
@@ -919,9 +971,20 @@ test('CONN-11 cannot apply or repeat the insertion when Studio does not confirm 
   assert.deepEqual(result.output,{});
   assert.deepEqual(await f.run(parameters),result);
   assert.equal(f.cards.length,1);
-  assert.deepEqual(f.gestures,['create XSD','open XSD settings','pick schema','add schema','local schema test']);
+  assert.deepEqual(f.gestures,['create XSD','open XSD settings','pick schema','add schema',
+    'fill label','finish card','open XSD settings','local schema test']);
   assert.equal(f.fileOpen(),false);
   assert.doesNotMatch(JSON.stringify(records),/test-schema\.xsd|fixture confidential/u);
+});
+
+test('CONN-11 never tests a card whose reopened settings do not confirm exactly the prepared schema',async()=>{
+  const f=fixture({initial:[{}],xsdReadbackMismatch:true});
+  const result=await f.run({action:'create_xsd',label:'Demo XSD',xsd_path:f.schemaPath});
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.match(result.error.message,/\[stage=provider_readback\]/u);
+  assert.deepEqual(f.gestures,['create XSD','open XSD settings','pick schema','add schema',
+    'fill label','finish card','open XSD settings']);
+  assert.equal(f.fileOpen(),false);
 });
 
 test('CONN-03 reads a slash-containing SQLite ID in both writable and read-only packages', async()=>{
