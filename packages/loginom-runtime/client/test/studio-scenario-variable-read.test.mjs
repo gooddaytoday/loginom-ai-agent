@@ -261,6 +261,19 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
  });
 
  const shortRuntime=makeRuntime(()=>Date.now()-op.action.timeout_ms+3000);
+ await t.test('port 0 refuses reused local rows without proof of a current load',async()=>{
+  await page.evaluate(fixture,{ref,reuseSamePortRows:true});
+  assert.deepEqual(await values(4,['AreaTag']),[['AreaTag',4,'local-area']]);
+  const outcome=await run(0,['AreaTag'],shortRuntime);
+  assert.equal(outcome.status,'NOT_APPLIED',JSON.stringify(outcome));
+  assert.match(outcome.error.message,/stage=read, reason=store_refresh_pending/);
+  assert.equal(outcome.cleanup_complete,true);
+  assert.deepEqual(outcome.output,{});
+  assert.deepEqual(await readAudit(),{
+   activations:0,saves:0,previews:[4,4],openPreviews:0,valueReads:['AreaTag'],readOnly:true,dirty:true,
+  });
+ });
+
  await t.test('reads replaced rows in the shared store even when its load counter stays fixed',async()=>{
   await page.evaluate(fixture,{ref,replaceRowsWithoutLoad:true});
   for(const [port,source,value] of [[0,4,'local'],[4,4,'local'],[3,3,'pkg'],[0,4,'local']]){
@@ -312,6 +325,14 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
   });
  });
 
+ await t.test('port 0 reads the package fallback in an already active second module without activation',async()=>{
+  await page.evaluate(fixture,{ref,second:true,alreadyActive:true,unselectable:true,dirtyAfterActivation:true});
+  assert.deepEqual(await values(0,['Shared']),[['Shared',3,'pkg']]);
+  assert.deepEqual(await readAudit(),{
+   activations:0,saves:0,previews:[4,3],openPreviews:0,valueReads:['Shared'],readOnly:true,dirty:false,
+  });
+ });
+
  await t.test('closes the preview after a read times out waiting for the current port',async()=>{
   await page.evaluate(fixture,{ref,wrongPreviewPort:true,readOnly:false});
   packageRef.read_only=false;
@@ -348,7 +369,8 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
 
 function fixture({ref,second=false,packageValue='pkg',stalePreview=false,shadowed=false,overlay=false,wrongCell=false,readOnly=true,
  brokenValue=false,unselectable=false,hiddenForm=false,stagedPreview=false,wrongPreviewPort=false,proxyModel=false,
- replaceRowsWithoutLoad=false,previousPreviewPending=false,dirtyAfterActivation=false,dirtyFailure}){
+ replaceRowsWithoutLoad=false,previousPreviewPending=false,dirtyAfterActivation=false,dirtyFailure,reuseSamePortRows=false,
+ alreadyActive=!second}){
  document.body.replaceChildren();
  const make=(tid,parent=document.body,tag='div')=>{
   const el=document.createElement(tag);el.dataset.tid=tid;el.id=tid;parent.append(el);return el;
@@ -384,7 +406,7 @@ function fixture({ref,second=false,packageValue='pkg',stalePreview=false,shadowe
  const cells=new Map([[node.FCell,body]]),ports=records.map((_,i)=>{
   const el=rect(100+36*i,150,24,20);
   if(i===4)el.setAttribute('data-tid','hover-port');
-  const p={FGuid:'port'+i,FType:1,FSubType:3,FPortIndex:i,FStatus:second?0:1,FCell:{parent:node.FCell},parent:node,data:{}};
+  const p={FGuid:'port'+i,FType:1,FSubType:3,FPortIndex:i,FStatus:alreadyActive?1:0,FCell:{parent:node.FCell},parent:node,data:{}};
   cells.set(p.FCell,el);return p;
  });
  node.FPorts=[{FCollection:ports}];
@@ -472,8 +494,9 @@ function fixture({ref,second=false,packageValue='pkg',stalePreview=false,shadowe
     formEl.style.visibility='hidden';
     setTimeout(()=>{formEl.style.visibility='visible';},240);
    }
-   if(store)setTimeout(()=>{store.items=rows(index);if(!replaceRowsWithoutLoad)store.loadCount++;},previousPreviewPending?320:160);
-   else store=makeStore(rows(index));
+   if(!store)store=makeStore(rows(index));
+   else if(!reuseSamePortRows||model.FPreviewManager.FShowDataLastCall?.Port!==port)
+    setTimeout(()=>{store.items=rows(index);if(!replaceRowsWithoutLoad)store.loadCount++;},previousPreviewPending?320:160);
    const form=Object.assign(new VariablesForm(),{FView:{el:{dom:formEl}},FModelNode:formModel,FVariablesStore:store});
    const gridCmp={el:{dom:grid},getStore:()=>store};
    model.FPreviewManager={FPreviewWindow:{FView:{el:{dom:preview}},},FShowDataLastCall:{Node:node,Port:port},
