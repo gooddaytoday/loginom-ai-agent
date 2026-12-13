@@ -138,13 +138,13 @@ test('source boundary journals only the failed predicate: '+fault,async()=>{
 });
 
 function fixture({closeFails = false, pageTransientOnce = false, wrongType = false,
-  schemaOverride,openingFault,fivePage=false,inputTransitionOnce=false,inputFields=[],schemaLost=false,
+  schemaOverride,openingFault,fivePage=false,inputTransitionOnce=false,firstPageNotReadyOnce=false,inputFields=[],schemaLost=false,
   settingsAckChanged = false,
   nativeRefusal=false,doneRefusal=false,captureFails=false,recoveryAckChanged=false,closeRefusalFails=false,
   generationFalse = false, generationFails = false, declaredFails = false, doneFails = false,
   graphTransientOnce = false, graphTransientDetail = false, graphEffectPossible = false, graphOwnerChanged = false} = {}) {
   const calls = [], events = [];
-  let pageReads = 0, graphReads = 0, codeNextSent = false,doneSent=false,handleDraft,inputNextSent=false,columnsNextSent=false,inputTransitionRead=false;
+  let pageReads = 0, graphReads = 0, codeNextSent = false,doneSent=false,handleDraft,inputNextSent=false,columnsNextSent=false,inputTransitionRead=false,firstPageRead=false;
   const driver = {
     openManagedJavascriptExistingWizard: async args => {calls.push('open'); assert.equal(args.node, node);
       if(openingFault){const error=Error('opening failed');if(openingFault==='capture')error.nodePhaseRefusal={phase:'open',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}
@@ -201,6 +201,7 @@ function fixture({closeFails = false, pageTransientOnce = false, wrongType = fal
       pending:false,preview_visible:false,boundary_refusal:null,dialog_diagnostic:{visible_count:0,foreign_count:0,roots:[]},mask_diagnostic:{foreign_count:0},
       wizard_error:{visible:codeNextSent&&nativeRefusal||doneSent&&doneRefusal,exact_count:1,tooltip:'SyntaxError: Syntax error at code (:4:33)',
         tid:'MF;TF-1;WizrdMCF;btnError',tooltip_truncated:false},page_tid:codeNextSent&&!nativeRefusal?'MF;TF-1;WizrdMCF;DoneWizard':'MF;TF-1;WizrdMCF;JavaScriptCodeWizard'};
+    if(code==='page'&&firstPageNotReadyOnce&&!firstPageRead){firstPageRead=true;throw Error('Managed JavaScript page not ready');}
     if(code==='page'&&fivePage&&inputTransitionOnce&&inputNextSent&&!columnsNextSent&&!inputTransitionRead){
       inputTransitionRead=true;throw Error('Managed JavaScript page not ready');}
     if(code==='page'&&fivePage)return {ready:true,node_guid:'node',page:{
@@ -291,6 +292,19 @@ test('five-page source read discards its owned draft and disposes the original s
  assert.equal(f.calls.filter(c=>c==='next').length,1);
  assert.equal(f.calls.filter(c=>c==='dispose').length,1);
  assert.equal(f.calls.includes('code-next'),false);
+});
+
+// Live i1192: a reopened JavaScript node without input opened its wizard on the empty input page,
+// whose first page read was not ready yet. The unretried read left the wizard open and the browser held.
+for(const fivePage of [true,false])
+test('first wizard page read waits for a not-ready page: '+(fivePage?'empty input page':'columns page'),async()=>{
+ const f=fixture({fivePage,firstPageNotReadyOnce:true});
+ const admission=createJavascriptSourceAdmission({kind:'existing',owner,deadline,
+  sourceAdapter:f.sourceAdapter,redactor:createRedactor(),record:f.record});
+ const receipt=await admission.admit({});
+ assert.equal(receipt.intent,'preserve');
+ assert.ok(f.calls.filter(c=>c==='page').length>=2);
+ assert.equal(f.calls.filter(c=>c==='open').length,1,'the wizard is opened once, not reopened');
 });
 
 test('managed source adapter refuses owner drift before any UI action', async () => {

@@ -207,7 +207,17 @@ export function createJavascriptManagedSourceAdapter({page, prepared, node, uiEp
       const task = opened.task;
       need(same(task.owner, {document_id: node.document_id, workflow_id: node.workflow_id, node_id: node.node_id}),
         'Managed JavaScript opened another node');
-      let firstPage=await execute(driver.makeJavascriptManagedPageCode(task));
+      // A settled opening can still be rendering its first page (the empty input page of a
+      // reopened node without input): wait for it within the opening task deadline.
+      let firstPage=null;
+      while(firstPage?.ready!==true){
+        if(firstPage!==null||Date.now()>=task.deadline)need(Date.now()<task.deadline,'Managed JavaScript first page not ready before deadline');
+        firstPage=await execute(driver.makeJavascriptManagedPageCode(task)).catch(error=>{
+          if(error?.message==='Managed JavaScript page not ready')return {ready:false};
+          throw error;
+        });
+        if(firstPage?.ready!==true)await wait(100);
+      }
       if(firstPage.page?.tid===task.workflow_ref.prefix+';WizrdMCF;TuneDataSourceInputPortWizard'){
         need(firstPage.ready===true&&firstPage.page.index===0&&firstPage.page.indicator_count===5,
           'Managed JavaScript empty input page changed');
