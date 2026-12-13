@@ -495,6 +495,108 @@ test("lint --staged checks the whole map from the index during partial staging",
   assert.match(stagedBad.stderr, /areas\/storage.md: private tracker URL/)
 })
 
+function commitFixture(dir) {
+  git(dir, "init", "-q")
+  git(dir, "add", ".")
+  git(dir, "-c", "user.name=Map Fixture", "-c", "user.email=map@example.invalid", "commit", "-qm", "base")
+}
+
+test("preserves committed IDs and reads only staged component content", (t) => {
+  const dir = componentFixture(t)
+  const path = join(dir, actions)
+  writeFileSync(path, readFileSync(path, "utf8").replace("| DEMO-01 |", "|DEMO-01|"))
+  commitFixture(dir)
+  const files = [readme, actions, technical].map(name => join(dir, name))
+  const old = files.map(path => readFileSync(path, "utf8"))
+  files.forEach((path, i) => writeFileSync(path, old[i].replaceAll("DEMO-01", "DEMO-02")))
+  assert.equal(run(dir, "lint", ".", "--staged").status, 0)
+  assert.match(run(dir, "lint", ".").stderr, /утрачен DEMO-01/)
+  git(dir, "add", "components")
+  files.forEach((path, i) => writeFileSync(path, old[i]))
+  assert.match(run(dir, "lint", ".", "--staged").stderr, /утрачен DEMO-01/)
+  assert.equal(run(dir, "lint", ".").status, 0)
+})
+
+test("merging published actions retains both identifiers", t => {
+  const dir = componentFixture(t)
+  change(dir, actions, /[^\n]*DEMO-01[^\n]*/, line => line + "\n" + line.replace("DEMO-01", "DEMO-02"))
+  change(dir, readme, "DEMO-01", "DEMO-01–02")
+  change(dir, technical, "DEMO-01", "DEMO-01–DEMO-02")
+  for (const file of [readme, "map.md"]) {
+    change(dir, file, /1 \| 1\/0\/0\/0 \| 1\/0\/0\/0 \| 0\/0\/0\/0\/1/g, "2 | 2/0/0/0 | 2/0/0/0 | 0/0/0/0/2")
+  }
+  change(dir, "map.md", "Уникальные | 1", "Уникальные | 2")
+  checkMap(dir)
+  commitFixture(dir)
+  change(dir, actions, /DEMO-02.*T01 \| — \| —/, line => line.slice(0, -1) + "DEMO-01")
+  change(dir, "map.md", /Уникальные .*/, "Уникальные | 1 | — | — | — |")
+  checkMap(dir)
+  git(dir, "add", ".")
+  assert.equal(run(dir, "lint", ".", "--staged").status, 0)
+  change(dir, technical, "DEMO-01–DEMO-02", "DEMO-01–03")
+  assert.match(run(dir, "lint", ".").stderr, /технические/)
+})
+
+test("rejects rollback to a flat page in both modes", t => {
+  const dir = componentFixture(t)
+  commitFixture(dir)
+  renameSync(join(dir, "components/demo"), join(dir, "removed"))
+  writeFileSync(join(dir, "components/demo.md"), "| DEMO-01 | Старая строка |\n")
+  git(dir, "add", "components")
+  for (const flags of [[], ["--staged"]]) {
+    assert.match(run(dir, "lint", ".", ...flags).stderr, /возврат к плоскому формату/)
+  }
+})
+
+test("a nested map retains previous requests", (t) => {
+  const root = temporaryDirectory(t)
+  const dir = join(root, "docs/studio-capabilities")
+  mkdirSync(join(dir, "areas"), { recursive: true })
+  writeIndex(dir, [row("FILES-01", "Поддержано"), row("FILES-02", "Поддержано")])
+  writeFileSync(join(dir, "areas/storage.md"), "## FILES-01\n## FILES-02\n")
+  commitFixture(root)
+  writeIndex(dir, [row("FILES-02", "Поддержано")])
+  git(root, "add", "docs")
+  assert.match(run(root, "lint", dir, "--staged").stderr, /утрачен FILES-01/)
+})
+
+test("lint refuses a broken history reference", t => {
+  const dir = componentFixture(t)
+  commitFixture(dir)
+  const ref = git(dir, "symbolic-ref", "HEAD")
+  writeFileSync(join(dir, ".git", ref), "broken\n")
+  for (const flags of [[], ["--staged"]]) {
+    assert.equal(run(dir, "lint", ".", ...flags).status, 1)
+  }
+})
+
+test("migration preserves old action rows and ignores mentions in prose", t => {
+  const dir = componentFixture(t)
+  const flat = join(dir, "components/chart.md")
+  renameSync(join(dir, "components/demo"), join(dir, "draft"))
+  writeFileSync(flat, "Связано с DEMO-02.\n| DEMO-01 | Выбор |\n")
+  commitFixture(dir)
+  rmSync(flat)
+  renameSync(join(dir, "draft"), join(dir, "components/demo"))
+  checkMap(dir)
+  for (const file of [readme, actions, technical]) change(dir, file, "DEMO-01", "DEMO-02")
+  assert.match(run(dir, "lint", ".").stderr, /утрачен DEMO-01/)
+})
+
+test("staged history survives removal of the working map directory", t => {
+  const root = temporaryDirectory(t)
+  const dir = join(root, "docs/map")
+  mkdirSync(join(dir, "areas"), { recursive: true })
+  writeIndex(dir, [row("FILES-01", "Поддержано")])
+  writeFileSync(join(dir, "areas/storage.md"), "## FILES-01\n")
+  commitFixture(root)
+  renameSync(join(root, "docs"), join(root, "moved"))
+  for (const cwd of [root, process.cwd()]) {
+    const result = run(cwd, "lint", dir, "--staged")
+    assert.equal(result.status, 0, result.stderr)
+  }
+})
+
 test("summary reports counts by status and priority as JSON", (t) => {
   const dir = mapFixture(t, [
     row("FILES-01", "Поддержано"),

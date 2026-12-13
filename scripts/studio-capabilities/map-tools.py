@@ -48,6 +48,7 @@ EFFECTS = {"Память пакета", "Внешний эффект", "Хран
 
 SUMMARY = "Компонент|Строк|Studio П/Пр/З/Н|Цель Т/Д/И/Р|Агент П/К/Ч/Пб/Н"
 SHARED = "Общие действия|Основание|Агент"
+FLAT_ACTION = re.compile(r"^\|\s*([A-Z]+-[0-9]+)\s*\|", re.M)
 ACTION = "ID|Условие|Действие|Результат|Studio|Цель|Агент|Основание|Переход|Связь|Общее действие"
 MATRIX = "№|Состояние|Действия|Пояснение"
 TECH = "Действия|Наблюдение|Как проверить|Основание|Эффект|Просьбы"
@@ -174,7 +175,7 @@ def index_rows(index):
     return list(rows.values())
 
 
-def lint(files):
+def lint(files, previous):
     if "index.tsv" not in files:
         raise ValueError("missing index.tsv")
     areas = {}
@@ -192,7 +193,18 @@ def lint(files):
         if row["id"] not in areas.get(name, ()):
             raise ValueError(f"missing {row['id']} in {name}")
 
-    lint_components(files, {row["id"] for row in requests})
+    request_ids = {row["id"] for row in requests}
+    action_ids = lint_components(files, request_ids)
+    current = {("request", key) for key in request_ids} | {("action", key) for key in action_ids}
+    if action_ids:
+        current.add(("format", "components"))
+    elif ("format", "components") in previous:
+        raise ValueError("возврат к плоскому формату")
+    for path, content in files.items():
+        if re.fullmatch(r"components/[^/]+\.md", path):
+            current.update(("action", key) for key in FLAT_ACTION.findall(content))
+    for kind, key in sorted(previous - current):
+        raise ValueError(f"{kind}: утрачен {key}")
 
 
 def table(files, path, header, optional=False):
@@ -317,7 +329,7 @@ def references(text, allowed, groups, where):
 def lint_components(files, requests):
     folders = sorted({p.split("/")[1] for p in files if p.startswith("components/") and p.count("/") >= 2})
     if not folders:
-        return
+        return set()
     by_id = {}
     components = {}
     summary = []
@@ -406,15 +418,27 @@ def lint_components(files, requests):
     for path in files:
         if path.startswith("components/") and path not in allowed:
             raise ValueError(f"{path}: лишний файл")
+    return set(by_id)
 
 
 def git(*args, check=True):
     return subprocess.run(["git", *args], capture_output=True, check=check)
 
 
-def staged_files(directory):
-    root = Path(os.fsdecode(git("rev-parse", "--show-toplevel").stdout.rstrip(b"\n")))
-    prefix = Path(os.path.abspath(directory)).relative_to(root)
+def map_repository(directory):
+    for parent in (directory, *directory.parents):
+        marker = parent / ".git"
+        # Пустой каталог .git сам по себе не содержит истории.
+        if os.path.lexists(marker) and (not marker.is_dir() or any(marker.iterdir())):
+            return parent
+        if os.environ.get("GIT_DIR") and parent.is_dir():
+            return parent
+    return None
+
+
+def staged_files(root, prefix):
+    if root is None:
+        raise ValueError("--staged: каталог карты вне репозитория Git")
     entries = git("-C", root, "--literal-pathspecs", "ls-files", "--stage", "-z", "--", prefix).stdout
     files = {}
     for entry in entries.split(b"\0")[:-1]:
@@ -423,8 +447,36 @@ def staged_files(directory):
         name = Path(os.fsdecode(raw_path)).relative_to(prefix).as_posix()
         if stage != b"0" or mode not in {b"100644", b"100755"}:
             raise ValueError(f"{name}: expected a regular staged file")
-        files[name] = git("cat-file", "blob", sha.decode("ascii")).stdout.decode("utf-8", errors="replace")
+        files[name] = git("-C", root, "cat-file", "blob", sha.decode("ascii")).stdout.decode("utf-8", errors="replace")
     return files
+
+
+def preserved_ids(root, prefix):
+    if root is None:
+        return set()
+    head = git("-C", root, "rev-parse", "--verify", "--quiet", "HEAD", check=False)
+    if head.returncode == 1:
+        # Только ещё не созданная ветка имеет допустимый HEAD без коммита.
+        git("-C", root, "symbolic-ref", "HEAD")
+        return set()
+    head.check_returncode()
+    entries = git("-C", root, "--literal-pathspecs", "ls-tree", "-r", "-z", head.stdout.strip(),
+                  "--", prefix / "index.tsv", prefix / "components").stdout
+    result = set()
+    for entry in entries.split(b"\0")[:-1]:
+        metadata, raw = entry.split(b"\t", 1)
+        path = Path(os.fsdecode(raw)).relative_to(prefix).as_posix()
+        if path != "index.tsv" and not re.fullmatch(r"components/(?:[^/]+\.md|[^/]+/actions\.md)", path):
+            continue
+        content = git("-C", root, "cat-file", "blob", metadata.split()[2]).stdout.decode("utf-8", errors="replace")
+        if path == "index.tsv":
+            result.update(("request", line.split("\t", 1)[0]) for line in content.splitlines()[1:] if line)
+        elif path.endswith("/actions.md"):
+            result.add(("format", "components"))
+            result.update(("action", row[0]) for row in table({path: content}, path, ACTION))
+        else:
+            result.update(("action", key) for key in FLAT_ACTION.findall(content))
+    return result
 
 
 def regression_candidates(directory, rows, last_merge):
@@ -519,10 +571,13 @@ def main():
         if args.command == "migrate":
             migrate(args.source, args.directory)
         elif args.command == "lint":
-            lint(staged_files(args.directory) if args.staged else {
+            directory = Path(os.path.abspath(args.directory))
+            root = map_repository(directory)
+            prefix = directory.relative_to(root) if root else None
+            lint(staged_files(root, prefix) if args.staged else {
                 file.relative_to(args.directory).as_posix(): file.read_text(encoding="utf-8", errors="replace")
                 for file in args.directory.rglob("*") if file.is_file()
-            })
+            }, preserved_ids(root, prefix))
         else:
             rows = index_rows((args.directory / "index.tsv").read_text(encoding="utf-8"))
             result = ({field: Counter(row[field] for row in rows) for field in ("status", "priority")}
