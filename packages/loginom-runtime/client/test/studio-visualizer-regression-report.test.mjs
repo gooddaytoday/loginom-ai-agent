@@ -11,7 +11,7 @@ const request={operation_id:'read-report',document_id:'doc',workflow_id:'flow',n
 
 function fixture({intercept='0,666667',coefficient='1,500000',r2='0,964286',rawValues,
   active=true,linear=true,existing=true,replaceComponent=false,lostReturn=false,treeMode=false,infoHidden=false,
-  upOnly=false,wrapCells=false}={}) {
+  upOnly=false,wrapCells=false,retainedNode=false,blocked=false,replaceCanvasOnReturn=false,arrange}={}) {
   const events=[];
   const prefix='MF;TF-1', viewsTid=prefix+';ViewsForm', nodeTid=prefix+';Graph;Source';
   const workflowRef={workflow_id:'flow',prefix,tab_tid:'scenario-tab',
@@ -32,15 +32,19 @@ function fixture({intercept='0,666667',coefficient='1,500000',r2='0,964286',rawV
   }
   function matches(el,selector) {
     if (!el.isConnected) return false;
+    if (selector.startsWith('[role="dialog"]')) return el===dialog;
     if (selector==='[data-tid]') return !!el.tid;
     return selector==='[data-tid='+JSON.stringify(el.tid)+']';
   }
   const dom=el=>({el:{dom:el}});
   const tabEl=element('scenario-tab'), crumb=element('scenario-crumb',null,()=>!upOnly);
   const up=element(prefix+';up',null,()=>upOnly);
-  const graphEl=element(prefix+';ModelForm;cmpDiagram');
+  const dialog=element(null,null,()=>blocked);
+  const graphEl=element(prefix+';ModelForm;cmpDiagram',null,()=>tab.Controller.FController===scenario);
   const nodeEl=element(nodeTid,graphEl), launch=element(nodeTid+';Visualizers',graphEl);
-  const workflow={};
+  const packageNode={ReadOnly:false}, module={ParentNode:packageNode};
+  const workflow={ParentNode:module};
+  module.FWorkflowNode=workflow;
   const node={FGuid:'node',FIconCls:linear?'bg-vendor-icon-linregression':'bg-vendor-icon-logregression',
     FRunning:false,data:{Status:4},FCell:{}};
   const portDrawings=new Map();
@@ -54,15 +58,18 @@ function fixture({intercept='0,666667',coefficient='1,500000',r2='0,964286',rawV
     portDrawings.set(port.FCell,drawing);
     return port;
   })}];
-  const tree={ParentNode:workflow,FGuid:'node',FModelNode:node.data};
+  class ModelNodeTreeNode {}
+  const tree=Object.assign(new ModelNodeTreeNode(),{ParentNode:workflow,FGuid:'node',FModelNode:node.data});
   class ModelForm {}
   class ViewsForm {}
   class LinRegressReportViewVendor {}
   class LinRegressReportView {}
   const graph={container:graphEl,getSelectionCells:()=>[node.FCell],
     view:{getState:cell=>({shape:{node:cell===node.FCell?nodeEl:portDrawings.get(cell)}})}};
-  const scenario=Object.assign(new ModelForm(),{FDiagram:{FNodes:{FCollection:[node]},FLinks:{FCollection:[]},FmxGraph:graph}});
-  const tab={Controller:{FController:scenario,Node:{data:{node:workflow}}}};
+  const nodes=[node];
+  const scenario=Object.assign(new ModelForm(),{FDiagram:{FNodes:{FCollection:nodes},FLinks:{FCollection:[]},FmxGraph:graph}});
+  const tab={tab:dom(tabEl),Controller:{FController:scenario,Node:{data:{node:retainedNode?tree:workflow}}}};
+  arrange?.({tree,workflow,module,tab,nodes});
   const root=element(viewsTid,null,()=>tab.Controller.FController===views);
   const panelEl=element(viewsTid+';cntPorts;'+componentGuid,root,()=>!views.FActiveViewGuid);
   const panel=dom(panelEl);
@@ -150,14 +157,19 @@ function fixture({intercept='0,666667',coefficient='1,500000',r2='0,964286',rawV
     } else {
       events.push('Up to scenario');
       tab.Controller.FController=scenario;
-      tab.Controller.Node.data.node=workflow;
+      tab.Controller.Node.data.node=retainedNode?tree:workflow;
+      if (replaceCanvasOnReturn) {
+        graphEl.isConnected=false;
+        graph.container=element(graphEl.tid);
+      }
+      if (lostReturn) throw Error('Up click reply lost');
     }
   };
   const connection={Connected:true,Session:{},UserName:'worker'};
   const main={FMapTree:{FServerConnection:connection},Items:{Workspace:{getActiveTab:()=>tab,items:{items:[tab,{}]}}}};
-  const app={Version:'7.4.2',ModelForm,Application:{FInstance:{FMainForm:main}}};
+  const app={Version:'7.4.2',ModelForm,ModelNodeTreeNode,Application:{FInstance:{FMainForm:main}}};
   const document={querySelectorAll:selector=>elements.filter(el=>matches(el,selector)),elementFromPoint:()=>launch};
-  const prepared={phase:'verified',workflowId:'flow',stepWorkflowNode:workflow,packageNode:{ReadOnly:false},tab:tabEl,
+  const prepared={phase:'verified',workflowId:'flow',stepWorkflowNode:workflow,packageNode,tab:tabEl,
     request:JSON.stringify({session:'session'}),stepSession:{account:'worker',connection,nativeSession:connection.Session}};
   const prep={document,id:'doc',receipts:new Map([['prepare',prepared]])};
   const metadata={workspaceReady:true,sessionId:'session',workflowRef,workspacePreparation:{operation_id:'prepare',
@@ -217,6 +229,47 @@ test('VIEW-09 reads the linear report, preserves other cards and returns to the 
   assert.equal(studio.views.FViewDescList[neighborGuid],studio.neighbor);
   assert.equal(studio.atScenario,true);
   assert.deepEqual(studio.events,['ViewsForm','Regression report','Scenario']);
+});
+
+test('VIEW-09 reopens the existing report when Up leaves the model node current on the scenario canvas',async()=>{
+  const studio=fixture({upOnly:true,retainedNode:true});
+  const cards={...studio.views.FViewDescList};
+  const result=await studio.run();
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.effect_possible,false);
+  assert.deepEqual(result.output,{
+    document_id:'doc',workflow_id:'flow',node_id:'node',port_guid:componentGuid,view_guid:viewGuid,
+    intercept:'0,666667',coefficients:[{predictor:'n',value:'1,500000'}],r_squared:'0,964286',created:false,
+    returned_to_scenario:true,
+  });
+  assert.deepEqual(studio.views.FViewDescList,cards);
+  assert.equal(studio.atScenario,true);
+  assert.deepEqual(studio.events,['ViewsForm','Regression report','Up to cards','Up to scenario']);
+});
+
+for (const [reason,options,code='REGRESSION_SCENARIO_REQUIRED'] of [
+  ['different node data with the requested GUID',{arrange:({tree})=>{tree.FModelNode={...tree.FModelNode};}}],
+  ['a parent from another scenario',{arrange:({tree,workflow})=>{tree.ParentNode={...workflow};}}],
+  ['another graph node sharing the same data',{arrange:({nodes})=>{nodes.push({...nodes[0],FGuid:'other'});}}],
+  ['a module that no longer owns the workflow',{arrange:({module})=>{module.FWorkflowNode={};}}],
+  ['a different active native tab',{arrange:({tab})=>{tab.tab={el:{dom:{}}};}}],
+  ['an open dialog',{blocked:true}],
+  ['inactive outputs',{active:false},'REGRESSION_REPORT_INACTIVE'],
+]) test('VIEW-09 refuses a retained model node with '+reason,async()=>{
+  const studio=fixture({retainedNode:true,...options});
+  const result=await studio.run();
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,code);
+  assert.equal(result.effect_possible,false);
+  assert.deepEqual(studio.events,[]);
+});
+
+test('VIEW-09 cannot confirm return to a replacement canvas with the same test identifier',async()=>{
+  const studio=fixture({upOnly:true,retainedNode:true,replaceCanvasOnReturn:true});
+  const result=await studio.run();
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.cleanup_complete,false);
+  assert.deepEqual(studio.events,['ViewsForm','Regression report','Up to cards','Up to scenario']);
 });
 
 test('VIEW-09 preserves visible precision, decimal separator and sign with Ext JS cell wrappers',async()=>{
@@ -290,8 +343,11 @@ test('VIEW-09 follows the observed Up controls if the scenario breadcrumb is una
   assert.deepEqual(studio.events,['ViewsForm','Regression report','Up to cards','Up to scenario']);
 });
 
-test('VIEW-09 recovers the original read after a lost return acknowledgement without another click',async()=>{
-  const studio=fixture({lostReturn:true});
+for (const [retainedNode,returnEvents] of [
+  [false,['Scenario']],
+  [true,['Up to cards','Up to scenario']],
+]) test('VIEW-09 recovers the original read after a lost '+(retainedNode?'Up':'breadcrumb')+' acknowledgement',async()=>{
+  const studio=fixture({lostReturn:true,retainedNode,upOnly:retainedNode});
   const result=await studio.run();
   assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
   assert.equal(result.cleanup_complete,false);
@@ -304,5 +360,5 @@ test('VIEW-09 recovers the original read after a lost return acknowledgement wit
   assert.equal(recovered.status,'SUCCEEDED',JSON.stringify(recovered));
   assert.equal(recovered.output.r_squared,'0,964286');
   assert.equal(studio.runtime.hasUnsettledWork(),false);
-  assert.deepEqual(studio.events,['ViewsForm','Regression report','Scenario']);
+  assert.deepEqual(studio.events,['ViewsForm','Regression report',...returnEvents]);
 });

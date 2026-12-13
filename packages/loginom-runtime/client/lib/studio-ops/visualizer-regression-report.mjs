@@ -176,7 +176,16 @@ function regressionSession(task) {
   const guid=value=>typeof value==='string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
   const refuse=(code,message)=>({error:{code,message}});
   const proofKey='visualizerRegressionReportProof';
-  let graphBefore,graphModel,tabsBefore,node,nodeData,nodeCell,nodeTid,ports,views,inventory,component,panel,opened,stable;
+  let graphTarget=task.recovery?prep?.[proofKey]?.graphTarget:null;
+  let graphBefore,tabsBefore,node,nodeData,nodeCell,nodeTid,ports,views,inventory,component,panel,opened,stable;
+
+  function workflowModule() {
+    for (let child=workflow,depth=0;child && depth<32;child=child.ParentNode,depth++) {
+      const parent=child.ParentNode;
+      if (parent?.ParentNode===record.packageNode && parent.FWorkflowNode===child) return parent;
+    }
+    return null;
+  }
 
   function surface() {
     const conn=main?.FMapTree?.FServerConnection, controller=tab?.Controller;
@@ -193,9 +202,24 @@ function regressionSession(task) {
       && workspace.getActiveTab()===tab && bound(record.tab,task.workflow.tab_tid)
       && record.tab.classList.contains('x-tab-active') && workflow,'owner_changed');
     const current=controller?.Node?.data?.node, model=controller?.FController;
-    if (model instanceof app.ModelForm && current===workflow) {
+    if (model instanceof app.ModelForm) {
       const root=model.FDiagram?.FmxGraph?.container;
-      return bound(root,graphTid)?{kind:'graph',model,root}:null;
+      if (!bound(root,graphTid)) return null;
+      if (current!==workflow) {
+        // Up can restore ModelForm while leaving the report's model node current.
+        if (!app.ModelNodeTreeNode || !(current instanceof app.ModelNodeTreeNode)
+          || current.ParentNode!==workflow || current.FGuid!==request.node_id
+          || (record.stepWorkflowNode??record.nodeTargetWorkflowNode)!==workflow
+          || tab.tab?.el?.dom!==record.tab) return null;
+        const module=workflowModule(), data=current.FModelNode, nodes=model.FDiagram.FNodes?.FCollection;
+        if (!module || !data || !Array.isArray(nodes) || nodes.length>200 || (task.recovery && !graphTarget)) return null;
+        const matches=nodes.filter(n=>n.FGuid===request.node_id || n.data===data);
+        const [target]=matches;
+        if (matches.length!==1 || target.FGuid!==request.node_id || target.FIconCls!==task.linearIcon
+          || target.data!==data || (graphTarget && (graphTarget.model!==model || graphTarget.root!==root
+            || graphTarget.module!==module || graphTarget.node!==target || graphTarget.data!==data))) return null;
+      }
+      return {kind:'graph',model,root};
     }
     if (model?.constructor?.name!=='ViewsForm' || (views && views!==model)) return null;
     for (let parent=current,depth=0;parent && parent!==workflow && depth<8;parent=parent.ParentNode,depth++) {
@@ -280,11 +304,11 @@ function regressionSession(task) {
       [node]=candidates;
       nodeData=node.data;
       nodeCell=node.FCell;
+      graphTarget={model:s.model,root:s.root,module:workflowModule(),node,data:nodeData};
       nodeTid=tag(s.model.FDiagram.FmxGraph.view.getState(nodeCell)?.shape?.node);
       ports=nodeTid?.startsWith(prefix+';Graph;')?activeOutputs(s):null;
       if (!nodeTid?.startsWith(prefix+';Graph;') || !await active() || surface()?.model!==s.model)
         return refuse('REGRESSION_REPORT_INACTIVE','The Linear Regression node must already be trained and active.');
-      graphModel=s.model;
       graphBefore=graphSignature(s.model);
       const tabs=workspace.items?.items;
       require(Array.isArray(tabs) && tabs.includes(tab),'tabs_unavailable');
@@ -302,7 +326,7 @@ function regressionSession(task) {
       return s?.kind==='views' && !s.model.FActiveViewGuid && inventoryMatches()?'cards':null;
     }
     if (name==='node' || name==='launch') {
-      if (s?.kind!=='graph' || s.model!==graphModel) return null;
+      if (s?.kind!=='graph' || s.model!==graphTarget.model) return null;
       const diagram=s.model.FDiagram, graph=diagram.FmxGraph;
       if (expected) require(await active() && surface()?.model===s.model
         && diagram.FNodes.FCollection.filter(n=>n.FGuid===request.node_id).length===1
@@ -431,7 +455,7 @@ function regressionSession(task) {
       }
       if (name==='keep_proof') {
         require(await stillOwned(),'viewer_changed');
-        prep[proofKey]={operationId:task.operationId,source:task.source,request:JSON.stringify(request),graphBefore,tabsBefore,
+        prep[proofKey]={operationId:task.operationId,source:task.source,request:JSON.stringify(request),graphBefore,graphTarget,tabsBefore,
           output:arg.output};
         return true;
       }
