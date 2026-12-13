@@ -1,0 +1,93 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import {createTabularTransformNodeSupport} from '../lib/calculator-node.mjs';
+import {resolveConfiguredOutputMapping} from '../lib/port-mapping-procedure.mjs';
+
+// Live r03 №10 and №12 (P2a): an existing Calculator behind a Join was applied before the chain through it
+// had run in this session. Loginom then knew only the Join key, so four saved input fields showed no
+// connected source; the input Done and the later output check worked on that partial schema.
+const node={document_id:'doc',workflow_id:'flow',node_id:'calc'};
+const field=(name,connected=true)=>({record_id:'t-'+name,name,label:name,type:'real',data_kind:'Непрерывный',
+  source:connected?{record_id:'s-'+name,name,label:name,type:'real'}:null});
+const partial={verified:true,inventory_complete:true,source_identity_verified:true,state_source:'cached_mapping_stores',autosync:false,mapping_wizard:'TuneDataSourceMappingWizard',
+  node_context:{...node,verified:true,surface:'wizard',input_port:{direction:'input',port:0}},
+  source_fields:[{record_id:'s-key',name:'key',label:'key',type:'real'}],
+  target_fields:[field('a',false),field('b',false),field('c',false),field('d',false),field('key')]};
+const complete={...partial,source_fields:['a','b','c','d','key','e'].map(n=>({record_id:'s-'+n,name:n,label:n,type:'real'})),
+  target_fields:['a','b','c','d','key','e'].map(n=>field(n))};
+
+function fixture({materialized=false,executionFails=false,mappings=[],finish='execute'}={}){
+  const calls=[],records=[];
+  let surface='graph',executed=materialized;
+  const state=()=>({prepared_node_context:{...node,verified:true,surface,locked:false},
+    wizard:surface==='graph'?{status:'absent'}:{status:'observed',stage:'input_mapping',root_tid:'W',root_ref:'w'},
+    node_mapping:structuredClone(executed?complete:partial),node_outputs:{verified:true},dom_epoch:{document:'d'},
+    ui:{elements:surface==='graph'?[]:[{tid:'W;btnDone',ref:'done',allowed_actions:['finish_wizard']}],dialogs:[],masks:[]}});
+  const channel={
+    async observe({ready,condition}){const s=state();assert.ok(ready(s),condition);return s;},
+    async perform({resolve}){const action=resolve(state());calls.push(action.verb);surface='graph';},
+    async openInputPort(){calls.push('openInputPort');surface='wizard';},
+  };
+  const create=vm.runInNewContext('('+createTabularTransformNodeSupport.toString()+')',{
+    structuredClone,Error,JSON,Object,Math,
+    requireValue:(v,m)=>{if(!v)throw Error(m);},verified:v=>({verified:true,cleanup_complete:true,effect_possible:false,...v}),
+    control:(s,key,verb)=>{const es=s.ui.elements.filter(e=>e.tid===s.wizard.root_tid+';'+key&&e.allowed_actions.includes(verb));if(es.length!==1)throw Error('control '+key);return es[0];},
+    createNodeProcedure:()=>channel,calculatorParametersSchema:{},calculatorConfigurationReadback:()=>{},validateCalculatorParameters:()=>{},
+    inputMappingGraph:g=>g,inputMappingOrigin:()=>'origin',inputMappingState:()=>({}),sameInputRecovery:()=>true,
+    resolveConfiguredOutputMapping,configureOutputFields:async()=>{throw Error('no field edits expected');},
+    reorderOutputFields:async()=>{throw Error('no reorder expected');},
+    configureOutputAutosync:async(c,value)=>{calls.push('autosync:'+value);return {autosync:value};},
+    readOutputDefinitionPages:async(c,{expectedCount})=>{const fields=state().node_mapping.target_fields;
+      assert.equal(fields.length,expectedCount);return {fields:fields.map(({name,label,type,data_kind})=>({name,label,type,data_kind})),total_columns:fields.length};},
+    closePreparedWizard:async()=>{calls.push('close');surface='graph';
+      return {verified:true,cleanup_complete:true,mode:'close',settings_applied:false,draft_discarded:true,execution_started:false};},
+    createNodeExecutionProcedure:()=>({async prepare(){calls.push('prepare');},
+      async waitCompleted(){calls.push('wait');return executionFails
+        ?{verified:true,owner_verified:true,status:'failed',cleanup_complete:true,effect_possible:false}
+        :{verified:true,owner_verified:true,status:'completed',execution_id:'pre'};}}),
+    finishConfiguredGraph:async(c,driver,mode)=>{calls.push('execute:'+mode);if(!executionFails)executed=true;return {execution_id:'pre',mode};},
+  });
+  const support=create({targetOrigin:'origin',targetBuild:'7.4.2'});
+  const request={operation_id:'calc-apply',contract_revision:'1.0.0',document_id:'doc',workflow_ref:{workflow_id:'flow'},
+    target:{kind:'existing',type:'transform.calculator',ref:node},inputs:[],mappings,mode:'expression',parameters:{expressions:[]},finish};
+  const operation={id:'calc-apply',deadline:Date.now()+60000,nodeApply:{request,node,phases:[]},
+    nodeTargetAdapter:{observe:async()=>({complete:true,document_id:'doc',workflow_ref:{workflow_id:'flow'},nodes:[],links:[],foreign_links:[]})}};
+  const driver=support.nodeApplyDriverFactory({operation,onRecord:async e=>{records.push(e);return e;},now:Date.now,receiptOptions:()=>({})});
+  const ctx={node,document_id:'doc',workflow_ref:request.workflow_ref,deadline:operation.deadline,receipt_id:'calc-apply:input_mapping'};
+  return {calls,records,run:()=>driver.mapPorts(mappings,ctx)};
+}
+
+test('an unmaterialized existing input runs the saved configuration once before its input is read and committed',async()=>{
+  const f=fixture();
+  const value=await f.run();
+  assert.deepEqual(f.calls,['openInputPort','close','prepare','execute:execute','wait','openInputPort','finish_wizard']);
+  assert.equal(value.input_materialization.unconnected_before,4);
+  assert.ok(value.native_mapping.target_fields.every(t=>t.source));
+  assert.equal(f.records.filter(e=>e.phase==='node_input_materialized').length,1);
+});
+
+test('a Done-only apply materializes the same way before committing the input',async()=>{
+  const f=fixture({finish:'done'});
+  await f.run();
+  assert.deepEqual(f.calls.slice(0,5),['openInputPort','close','prepare','execute:execute','wait']);
+});
+
+test('a materialized input keeps the single read and commit',async()=>{
+  const f=fixture({materialized:true});
+  const value=await f.run();
+  assert.deepEqual(f.calls,['openInputPort','finish_wizard']);
+  assert.equal(value.input_materialization,undefined);
+});
+
+test('a failed saved-configuration execution refuses before the input is committed',async()=>{
+  const f=fixture({executionFails:true});
+  await assert.rejects(f.run(),/Input materialization/);
+  assert.ok(!f.calls.includes('finish_wizard'));assert.equal(f.calls.filter(c=>c==='openInputPort').length,1);
+});
+
+test('requested input mapping changes are not preceded by a materialization run',async()=>{
+  const f=fixture({materialized:true,mappings:[{direction:'input',port:0,autosync:true}]});
+  await f.run();
+  assert.ok(!f.calls.includes('close'));assert.ok(f.calls.includes('autosync:true'));
+});

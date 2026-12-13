@@ -212,10 +212,34 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
      if(implementation?.beforeInput)await implementation.beforeInput(options,ctx,{targetOrigin,targetBuild,channel,finishWizard});
      if(implementation?.configureInputs)return implementation.configureInputs(channel,mappings,ctx,operation.nodeApply.request,finishWizard,
       {inputCount:operation.colUnionInputCount,preflight:targetPreflight});
-     const recoveryGraph=(!implementation||implementation.inputMappingRecovery)?await graphForInput():null;
+     let recoveryGraph=(!implementation||implementation.inputMappingRecovery)?await graphForInput():null;
      await channel.openInputPort(0);
      const ready=s=>s.wizard?.stage==='input_mapping'&&s.node_mapping?.verified===true;
      let s=await channel.observe({condition:'calculator incoming port schema',readMappings:true,ready});
+     // Until the chain through this node has run in this session, Loginom may
+     // know only part of the upstream schema (a Join exposes just its key), so
+     // saved input fields show no connected source. Committing or comparing that
+     // partial state misreports links as lost and the output schema as changed.
+     // Discard the untouched input draft, run the saved configuration once
+     // (Loginom executes the chain first) and read the input again.
+     let materialization=null;
+     const unconnected=s.node_mapping.target_fields.filter(f=>!f.source).length;
+     if(request.target.kind==='existing'&&mappings.length===0&&unconnected>0){
+      const closed=await closePreparedWizard(channel);
+      requireValue(closed?.verified===true&&closed.settings_applied===false&&closed.draft_discarded===true,
+       'Input materialization: the untouched input draft was not discarded');
+      const driver=createNodeExecutionProcedure(channel,ctx.node);await driver.prepare();
+      const launched=await finishConfiguredGraph(channel,driver,'execute',ctx.node);
+      const execution=await driver.waitCompleted();
+      requireValue(execution?.verified===true&&execution.owner_verified===true&&execution.status==='completed',
+       'Input materialization: the saved configuration did not execute successfully');
+      materialization={reason:'unconnected_input_fields',unconnected_before:unconnected,
+       sources_before:s.node_mapping.source_fields.length,execution_id:launched.execution_id};
+      await onRecord({operation_id:operation.id,action_key:'node.apply',phase:'node_input_materialized',node:ctx.node,...materialization});
+      if(recoveryGraph)recoveryGraph=await graphForInput();
+      await channel.openInputPort(0);
+      s=await channel.observe({condition:'incoming port schema after input materialization',readMappings:true,ready});
+     }
      const requested=mappings[0]??{direction:'input',port:0},sources=s.node_mapping.source_fields.map(f=>({...f,used:true}));
      const resolved=resolveConfiguredOutputMapping(requested,sources,s.node_mapping),changes=[];
      await implementation?.validateInput?.(operation.nodeApply.request.parameters,resolved,s.node_mapping,
@@ -229,7 +253,8 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
      if(recoveryGraph)inputCheckpoint={node:structuredClone(ctx.node),origin:inputMappingOrigin(targetOrigin),build:targetBuild,graph:recoveryGraph,
       mapping:inputMappingState(native_mapping,ctx.node),value:structuredClone({native_mapping,definition,changes,source_identity_verified:true}),attempts:0};
      const finish=await finishWizard('done',true,definition,inputCheckpoint);
-     return verified({effect_possible:true,native_mapping,definition,changes,finish,source_identity_verified:true});
+     return verified({effect_possible:true,native_mapping,definition,changes,finish,source_identity_verified:true,
+      ...(materialization?{input_materialization:materialization}:{})});
     }
     enter(ctx);requireValue(configured,'Configured calculator missing');
     if(implementation?.configureAllOutputs){multipleOutputs=await implementation.configureAllOutputs(channel,configured,operation.nodeApply.request.parameters,mappings,finishWizard);return multipleOutputs;}
