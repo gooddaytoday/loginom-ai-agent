@@ -723,16 +723,26 @@ test('CONN-11 accepts text documentation in Chromium before running the local sc
     return {f,outcome,released:await page.evaluate(()=>globalThis.released)};
   };
   const valid=annotated(documentation('Демонстрация &amp; examples'));
-  const accepted=await verify(valid);
-  assert.equal(accepted.outcome.status,'SUCCEEDED',JSON.stringify(accepted.outcome));
-  assert.equal(accepted.outcome.output.local_test_passed,true);
-  assert.equal(accepted.outcome.output.xsd_path_verified,true);
-  assert.ok(accepted.f.gestures.includes('local schema test'));
-  assert.deepEqual(accepted.released,['info','stream']);
+  for (const [name,xml] of [
+    ['no language',valid],
+    ['Russian',valid.replace('<x:documentation>','<x:documentation xml:lang="ru">')],
+    ['English',annotated('<x:annotation><x:documentation xml:lang="en">Example</x:documentation></x:annotation>')],
+  ]) {
+    const accepted=await verify(xml);
+    assert.equal(accepted.outcome.status,'SUCCEEDED',`${name}: ${JSON.stringify(accepted.outcome)}`);
+    assert.equal(accepted.outcome.output.local_test_passed,true,name);
+    assert.equal(accepted.outcome.output.xsd_path_verified,true,name);
+    assert.ok(accepted.f.gestures.includes('local schema test'),name);
+    assert.deepEqual(accepted.released,['info','stream'],name);
+  }
 
   for (const [name,xml] of [
-    ['source',valid.replace('<x:documentation>','<x:documentation source="https://example.invalid/docs">')],
+    ['source with language',valid.replace('<x:documentation>','<x:documentation xml:lang="ru" source="https://example.invalid/docs">')],
     ['schemaLocation',valid.replace('<x:documentation>','<x:documentation schemaLocation="https://example.invalid/docs">')],
+    ['unqualified lang',valid.replace('<x:documentation>','<x:documentation lang="ru">')],
+    ['foreign lang',valid.replace('<x:documentation>','<x:documentation xmlns:d="urn:demo" d:lang="ru">')],
+    ['other XML attribute',valid.replace('<x:documentation>','<x:documentation xml:space="preserve">')],
+    ['language on annotation',valid.replace('<x:annotation>','<x:annotation xml:lang="ru">')],
     ['markup',annotated(documentation('<x:element name="nested" type="x:string"/>'))],
     ['foreign namespace',annotated(documentation('<span xmlns="http://www.w3.org/1999/xhtml">demo</span>'))],
     ['application information',annotated('<x:annotation><x:appinfo>demo</x:appinfo></x:annotation>')],

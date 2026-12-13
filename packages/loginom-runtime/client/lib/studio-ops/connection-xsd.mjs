@@ -58,7 +58,8 @@ export async function xsdSurface({phase,args,parameters,field,committed,native,s
         const attributes=[...element.attributes].filter(attribute=>attribute.namespaceURI!=='http://www.w3.org/2000/xmlns/');
         if (localName==='annotation') return [...element.children].every(child=>child.localName==='documentation')
           && attributes.every(attribute=>attribute.namespaceURI===null && attribute.localName==='id');
-        if (localName==='documentation') return element.parentElement?.localName==='annotation' && !attributes.length
+        if (localName==='documentation') return element.parentElement?.localName==='annotation'
+          && attributes.every(attribute=>attribute.namespaceURI==='http://www.w3.org/XML/1998/namespace' && attribute.localName==='lang')
           && [...element.childNodes].every(node=>node.nodeType===Node.TEXT_NODE);
         return tags.has(localName) && attributes.every(attribute=>attribute.namespaceURI===null
           && !['schemaLocation','source'].includes(attribute.localName));
