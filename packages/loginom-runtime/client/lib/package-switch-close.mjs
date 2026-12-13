@@ -6,16 +6,16 @@
 const PATH = /^\/(?:[^/\\\x00-\x1f]+\/)*[^/\\\x00-\x1f]+\.lgp$/;
 
 export function makePackageSwitchCloseCode(options) {
-  const {sessionId, documentId, account, packagePath, tabTid, loginomUrl, loginomBuild, unsavedDraft, timeoutMs = 8000} = options;
+  const {sessionId, documentId, account, packagePath, tabTid, loginomUrl, loginomBuild, unsavedDraft, timeoutMs = 8000, dryRun = false} = options;
   if (![sessionId, documentId, account, tabTid].every(v => typeof v === 'string' && v.length > 0 && v.length <= 200)
       || typeof unsavedDraft !== 'boolean'
       || (unsavedDraft ? packagePath !== null : typeof packagePath !== 'string' || !PATH.test(packagePath)
         || packagePath.split('/').some(p => p === '.' || p === '..'))
-      || loginomBuild !== '7.4.2' || !Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 15000)
+      || loginomBuild !== '7.4.2' || !Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 15000 || typeof dryRun !== 'boolean')
     throw Error('Exact package switch identity required');
   const url = new URL(loginomUrl);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw Error('Invalid package switch origin');
-  const bound = {sessionId, documentId, account, packagePath, origin: url.origin, loginomBuild, tabTid, unsavedDraft, timeoutMs};
+  const bound = {sessionId, documentId, account, packagePath, origin: url.origin, loginomBuild, tabTid, unsavedDraft, timeoutMs, dryRun};
   return `async page=>(${closePackageForSwitch.toString()})(page,${JSON.stringify(bound)})`;
 }
 
@@ -47,6 +47,8 @@ async function closePackageForSwitch(page, o) {
     if (modified !== false) return {reason: modified === true ? 'UNSAVED_CHANGES' : 'MODIFIED_STATE_UNKNOWN'};
     if (m.PackageNodes.Count !== 1 || m.PackageNodes.Items(0) !== node || node.HasRunningNodes() !== false
         || m.FServerConnection.UserName !== o.account || !document.contains(owned.tab)) return {reason: 'PACKAGE_CHANGED_DURING_CHECK'};
+    // A dry run stops after the same checks: it proves closability before an earlier effect.
+    if (o.dryRun) return {reason: 'WOULD_CLOSE'};
     const state = {done: false, closed: false, failed: false};
     globalThis.__loginomDockPackageSwitchV1 = state;
     Promise.resolve().then(() => m.ClosePackage(node, false, true)).then(

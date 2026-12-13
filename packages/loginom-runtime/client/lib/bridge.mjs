@@ -755,52 +755,46 @@ export async function createBridge(config, session, { browserTransport: managedB
               const readOnly = isReadCall({name:'dock_prepare', arguments:args, packageArtifact:privatePackage});
               const held = blocked && JSON.parse(session.metadata.workspacePreparation?.identity ?? 'null');
               const boundCopyPreparation = preparedCopy && {...preparedCopy.request, package_path:preparedCopy.draft.path};
-              let edit;
-              if (blocked && copyForEdit && preparedCopy && isDeepStrictEqual(requestedPreparation, preparedCopy.request)
-                  && isDeepStrictEqual(boundCopyPreparation, held)) {
-                actionRuntime.assertPreparationAllowed();
-                edit = await copies.reusePrepared(preparedCopy.draft, extra.signal, extra.checkedCopySHA256);
-              }
-              if (blocked && !(copyForEdit ? edit : isDeepStrictEqual(requestedPreparation, held))) {
-                const instruction = blocked.retainedDraftChanged
-                  ? 'Ask the user to finish or cancel the step with manual edits in Loginom. Then inspect the original operation before preparing another workspace.'
-                  : 'Inspect the original operation and resolve the blocked step before preparing another workspace.';
-                return {refusal:{isError:true,content:[{type:'text',text:JSON.stringify({
-                  status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,prepared:false,
-                  code:blocked.retainedDraftChanged?'RETAINED_DRAFT_CHANGED':'OPERATION_STILL_PENDING',
-                  message:'Workspace preparation is blocked by operation_id '+blocked.id+'.',
-                  next_step:{tool:'dock_operation_inspect',arguments:{operation_id:blocked.id},instruction},
-                })}]}};
-              }
-              if (copies && !copyAction) {
-                if (copyForEdit) {
-                  if (!edit) {
-                    actionRuntime.assertPreparationAllowed();
-                    copyStarted = true;
-                    edit = await copies.execute('begin', {
-                      originalPath:requestedPreparation.package_path,
-                      checkedSHA256:extra.checkedCopySHA256,operationId:args.operation_id ?? null,
-                    }, extra.signal, packageCopy.copyWriteID?.());
-                  }
-                  copyOpened = true;
-                  preparationRequest = {...preparationRequest, package_path:edit.path};
-                } else {
-                  const path = preparationRequest.package_path ?? session.metadata.workspacePreparation?.state?.package_ref?.path;
-                  const draft = await copies.guard(path, {readOnly});
-                  if (draft && (preparationRequest.intent === 'new_draft' || path !== draft))
-                    throw Error('This conversation works on its agent copy '+draft+'. Other packages, including the original, '
-                      +'are not opened here: continue in the copy with dock_prepare(intent:"open_package", package_path:"'+draft
-                      +'"). The user saves the copy as a new version or replaces the original from the save card, or starts a new conversation.');
-                }
-              }
-              const recoverInterruptedRead = userProfile && managedBrowserTransport && readOnly && !copyAction
-                && preparationRequest.intent === 'open_package' && !actionRuntime.hasUnsettledWork()
-                && !clipboardUncertain && heldLeases.size === 0;
               // One open package at a time (owner decision 13.12.2026). prepareWorkspaceSession resets
               // readiness before prepare(), so capture the package this session holds now.
               const switchFrom = session.metadata.workspaceReady === true
                 && session.metadata.workspacePreparation?.state?.status === 'READY'
                 ? structuredClone(session.metadata.workspacePreparation.state) : null;
+              const switchCloseOptions = dryRun => {
+                const persisted = switchFrom.package_ref?.persisted === true;
+                return {sessionId: session.metadata.sessionId, documentId: switchFrom.document_id,
+                  account: switchFrom.loginom_account, packagePath: persisted ? switchFrom.package_ref.path : null,
+                  unsavedDraft: !persisted, tabTid: switchFrom.workflow_ref?.tab_tid, loginomUrl: config.loginomUrl,
+                  loginomBuild: session.metadata.targetIdentity?.loginom_build ?? switchFrom.target?.loginom_build, dryRun};
+              };
+              // An agent copy is created before prepare(): prove the current package closable first,
+              // so a refused switch leaves no copy bound to this conversation (live j08).
+              const switchBlockedBeforeCopy = async () => {
+                if (!switchFrom) return null;
+                const checkOptions = switchCloseOptions(true);
+                let checked;
+                try {
+                  const response = await browser.callTool({name: 'browser_run_code_unsafe',
+                    arguments: {code: makePackageSwitchCloseCode(checkOptions)}}, undefined, {timeout: 30000});
+                  checked = parsePackageSwitchCloseResult(response, checkOptions);
+                } catch { checked = {closed: false, reason: 'SWITCH_CHECK_UNAVAILABLE'}; }
+                await recordExecution({phase: 'package_switch_check', operation_id: preparationRequest.operation_id,
+                  package_path: checkOptions.packagePath, reason: checked.reason});
+                if (checked.reason === 'WOULD_CLOSE') return null;
+                const unsaved = checked.reason === 'UNSAVED_CHANGES';
+                // The host settles a copy write only from a top-level NOT_APPLIED refusal without effect (live j08 #2).
+                const refusal = {status: 'NOT_APPLIED', effect_possible: false, cleanup_complete: true, prepared: false,
+                  code: unsaved ? 'PREVIOUS_PACKAGE_UNSAVED' : 'PREVIOUS_PACKAGE_OPEN', operation_id: preparationRequest.operation_id,
+                  previous_package: {path: checkOptions.packagePath, closed: false},
+                  message: unsaved
+                    ? 'Only one package is open at a time, and the open package ' + (checkOptions.packagePath ?? '(unsaved draft)')
+                      + ' has unsaved changes. Save them with dock_action_run package.save_checkpoint'
+                      + (checkOptions.packagePath ? ' to its path' : ' to a path in the user folder')
+                      + ', or ask the user whether to discard them; then call dock_prepare again. No agent copy was created.'
+                    : 'Only one package is open at a time, and the open package cannot be closed safely now (' + checked.reason
+                      + '). Finish its open dialog or running work, then call dock_prepare again. No agent copy was created.'};
+                return {isError: true, content: [{type: 'text', text: JSON.stringify(refusal)}]};
+              };
               const closePreviousPackage = async (options, recovering) => {
                 if (recovering || !switchFrom || !['open_package', 'new_draft'].includes(options.intent)) return null;
                 const persisted = switchFrom.package_ref?.persisted === true;
@@ -813,10 +807,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                 if (actionRuntime.hasUnsettledWork() || recovery.unsettled() || clipboardUncertain || heldLeases.size > 0)
                   return refuse('PREVIOUS_PACKAGE_BUSY', 'Only one package is open at a time, and the open package still has '
                     + 'unsettled work. Inspect or resolve that operation before opening another package.');
-                const closeOptions = {sessionId: session.metadata.sessionId, documentId: switchFrom.document_id,
-                  account: switchFrom.loginom_account, packagePath: currentPath, unsavedDraft: !persisted,
-                  tabTid: switchFrom.workflow_ref?.tab_tid, loginomUrl: config.loginomUrl,
-                  loginomBuild: session.metadata.targetIdentity?.loginom_build ?? switchFrom.target?.loginom_build};
+                const closeOptions = switchCloseOptions(false);
                 let closed;
                 try {
                   const response = await browser.callTool({name: 'browser_run_code_unsafe',
@@ -844,6 +835,49 @@ export async function createBridge(config, session, { browserTransport: managedB
                   instruction: 'Only one package is open at a time, so the previous package was closed. Its workflow refs are '
                     + 'no longer valid; to return to it, open it again with dock_prepare(intent:"open_package", package_path).'}};
               };
+              let edit;
+              if (blocked && copyForEdit && preparedCopy && isDeepStrictEqual(requestedPreparation, preparedCopy.request)
+                  && isDeepStrictEqual(boundCopyPreparation, held)) {
+                actionRuntime.assertPreparationAllowed();
+                edit = await copies.reusePrepared(preparedCopy.draft, extra.signal, extra.checkedCopySHA256);
+              }
+              if (blocked && !(copyForEdit ? edit : isDeepStrictEqual(requestedPreparation, held))) {
+                const instruction = blocked.retainedDraftChanged
+                  ? 'Ask the user to finish or cancel the step with manual edits in Loginom. Then inspect the original operation before preparing another workspace.'
+                  : 'Inspect the original operation and resolve the blocked step before preparing another workspace.';
+                return {refusal:{isError:true,content:[{type:'text',text:JSON.stringify({
+                  status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,prepared:false,
+                  code:blocked.retainedDraftChanged?'RETAINED_DRAFT_CHANGED':'OPERATION_STILL_PENDING',
+                  message:'Workspace preparation is blocked by operation_id '+blocked.id+'.',
+                  next_step:{tool:'dock_operation_inspect',arguments:{operation_id:blocked.id},instruction},
+                })}]}};
+              }
+              if (copies && !copyAction) {
+                if (copyForEdit) {
+                  if (!edit) {
+                    actionRuntime.assertPreparationAllowed();
+                    const switchBlocked = await switchBlockedBeforeCopy();
+                    if (switchBlocked) return {refusal: switchBlocked};
+                    copyStarted = true;
+                    edit = await copies.execute('begin', {
+                      originalPath:requestedPreparation.package_path,
+                      checkedSHA256:extra.checkedCopySHA256,operationId:args.operation_id ?? null,
+                    }, extra.signal, packageCopy.copyWriteID?.());
+                  }
+                  copyOpened = true;
+                  preparationRequest = {...preparationRequest, package_path:edit.path};
+                } else {
+                  const path = preparationRequest.package_path ?? session.metadata.workspacePreparation?.state?.package_ref?.path;
+                  const draft = await copies.guard(path, {readOnly});
+                  if (draft && (preparationRequest.intent === 'new_draft' || path !== draft))
+                    throw Error('This conversation works on its agent copy '+draft+'. Other packages, including the original, '
+                      +'are not opened here: continue in the copy with dock_prepare(intent:"open_package", package_path:"'+draft
+                      +'"). The user saves the copy as a new version or replaces the original from the save card, or starts a new conversation.');
+                }
+              }
+              const recoverInterruptedRead = userProfile && managedBrowserTransport && readOnly && !copyAction
+                && preparationRequest.intent === 'open_package' && !actionRuntime.hasUnsettledWork()
+                && !clipboardUncertain && heldLeases.size === 0;
               const state = await prepareWorkspaceSession({ metadata: session.metadata,
               request: preparationRequest, signal: extra.signal, redactor,
               assertAllowed() {

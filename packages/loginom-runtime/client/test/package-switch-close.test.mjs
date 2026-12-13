@@ -92,3 +92,21 @@ test('switch close code refuses an inexact identity', () => {
   for (const patch of [{sessionId: ''}, {packagePath: 'relative.lgp'}, {unsavedDraft: true}, {loginomBuild: '7.4.3'}, {loginomUrl: 'http://u:p@loginom.invalid/'}])
     assert.throws(() => makePackageSwitchCloseCode({...options, ...patch}));
 });
+
+// Live j08: the agent copy was created before the switch close refused an unsaved draft, which left
+// an orphan copy bound to the chat. The copy path checks closability first, without closing.
+test('a dry run proves the previous package closable without closing it', async () => {
+  const f = fixture();
+  const value = await f.run({dryRun: true});
+  assert.deepEqual({closed: value.closed, reason: value.reason, effect_possible: value.effect_possible},
+    {closed: false, reason: 'WOULD_CLOSE', effect_possible: false});
+  assert.deepEqual(f.events, ['modified-read']);
+  assert.equal(f.state.count, 1);
+  assert.equal(parsePackageSwitchCloseResult({content: [{type: 'text', text: JSON.stringify(value)}]}, options).reason, 'WOULD_CLOSE');
+});
+
+test('a dry run reports unsaved changes the same way as the close', async () => {
+  const f = fixture({modified: true});
+  assert.equal((await f.run({dryRun: true})).reason, 'UNSAVED_CHANGES');
+  assert.ok(!f.events.includes('close'));
+});
