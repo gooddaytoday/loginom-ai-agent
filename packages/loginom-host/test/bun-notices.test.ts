@@ -99,3 +99,20 @@ async function temporary() {
   const path = await mkdtemp(join(tmpdir(), "bun-notices-"))
   return { path, [Symbol.asyncDispose]: () => rm(path, { recursive: true, force: true }) }
 }
+
+test.each(["icu", "sqlite"])("verification rejects a mismatched %s independently of other runtime pins", async (key) => {
+  const current = { version: Bun.version, revision: Bun.revision, versions: { ...process.versions, [key]: "0.0.0" } }
+  await expect(verifyBundle(bundle, undefined, current)).rejects.toThrow(
+    new RegExp(`^LOGINOM_BUN_PIN_RUNTIME_MISMATCH: ${key}$`),
+  )
+})
+
+test("verification checks the archived SQLite version even when the platform supplies SQLite", async () => {
+  await using dir = await temporary()
+  await cp(bundle, join(dir.path, "bun"), { recursive: true })
+  const path = join(dir.path, "bun/native/sources.json")
+  const native = await Bun.file(path).json()
+  native.runtimeVersionEvidence.versions.sqlite = "0.0.0"
+  await Bun.write(path, JSON.stringify(native))
+  await expect(verifyBundle(join(dir.path, "bun"))).rejects.toThrow(/^LOGINOM_BUN_PIN_RUNTIME_MISMATCH: sqlite$/)
+}, 30_000)

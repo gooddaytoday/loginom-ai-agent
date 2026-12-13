@@ -295,6 +295,14 @@ async function generate(version: string, cache: string, output: string) {
   console.log(JSON.stringify({ output, commit, archives: archives.length, previousNoticesGoneUpstream: gone, submodules, status: "PASS" }))
 }
 
+async function darwinLibraries() {
+  const linked = await $`/usr/bin/otool -L ${process.execPath}`.text()
+  const icu = /libicucore[^\n]*current version (\d+\.\d+)\.0\)/.exec(linked)?.[1]
+  const sqlite = (await $`/usr/bin/sqlite3 :memory: "SELECT sqlite_version()"`.text()).trim()
+  if (!icu || !sqlite) throw Error("LOGINOM_BUN_NATIVE_VERSION_UNAVAILABLE")
+  return { icu, sqlite }
+}
+
 /** Offline check of a bundle and, when given, of the companion input archives. */
 export async function verifyBundle(dir: string, companion?: string, current: Runtime = runtime) {
   const source = await Bun.file(join(dir, "source.json")).json()
@@ -311,7 +319,10 @@ export async function verifyBundle(dir: string, companion?: string, current: Run
     icu: components.icu?.version ?? "",
     sqlite: native.runtimeVersionEvidence.versions.sqlite,
   }
-  const mismatches = [...pinMismatches(current.versions, pinned), ...pinMismatches(native.runtimeVersionEvidence.versions, pinned)]
+  // The inventory records the Linux build. Darwin Bun uses Apple's ICU and SQLite. Check the running
+  // binary against its linked ICU and system SQLite independently of the bundled source evidence.
+  const local = process.platform === "darwin" ? { ...pinned, ...(await darwinLibraries()) } : pinned
+  const mismatches = [...pinMismatches(current.versions, local), ...pinMismatches(native.runtimeVersionEvidence.versions, pinned)]
   if (mismatches.length) throw Error(`LOGINOM_BUN_PIN_RUNTIME_MISMATCH: ${[...new Set(mismatches)].join(", ")}`)
   const webkitArchive = archives.find((archive) => archive.component === "webkit")
   if (
@@ -349,7 +360,13 @@ export async function verifyBundle(dir: string, companion?: string, current: Run
     const listed = JSON.parse(new TextDecoder().decode(contents.get(inventory.file))) as { archiveSha256: string; entries: Record<string, unknown>[] }
     const archive = component.files.find((file) => file.sha256 === listed.archiveSha256)
     if (!archive) throw Error(`LOGINOM_BUN_NATIVE_INVENTORY_MISMATCH: ${inventory.file}`)
-    const actual = [...(await readArchive(join(dir, "native", archive.file), "")).entries.values()].map((entry) =>
+    const entries = (await readArchive(join(dir, "native", archive.file), "")).entries
+    if (component === components.sqlite) {
+      const header = new TextDecoder().decode(required(entries, "src/jsc/bindings/sqlite/sqlite3_local.h").data)
+      const version = /#define SQLITE_VERSION\s+"([\d.]+)"/.exec(header)?.[1]
+      if (!version || version !== pinned.sqlite) throw Error("LOGINOM_BUN_PIN_RUNTIME_MISMATCH: sqlite")
+    }
+    const actual = [...entries.values()].map((entry) =>
       "type" in (listed.entries[0] ?? {}) ? treeRecord(entry) : fileRecord(entry, ""),
     )
     if (JSON.stringify(actual) !== JSON.stringify(listed.entries)) throw Error(`LOGINOM_BUN_NATIVE_INVENTORY_MISMATCH: ${inventory.file}`)
