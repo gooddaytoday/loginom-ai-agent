@@ -2274,7 +2274,8 @@ test('calculator Preview rejects a native formula error before Next or Done',asy
 });
 
 test('calculator Preview accepts only its native modal and closes with an observed ref',async()=>{
- for(const fault of ['none','heavy','owned_loading','foreign_loading','console_error','foreign_form','foreign_owner','loading','incomplete']) {
+ // long_owned_loading: Loginom computes a heavy preview under its busy mask on the wizard longer than 60 reads.
+ for(const fault of ['none','heavy','owned_loading','long_owned_loading','foreign_loading','console_error','foreign_form','foreign_owner','loading','incomplete']) {
   const page=new Page(),c=wizardStepFixture(page);c.marker.attrs['data-tid']=c.base+';CalcDataWizard';c.marker.id='calc-page';
   page.add('button',c.base+';CalcDataWizard;btnAddExpr','',undefined,c.marker);
   page.add('button',c.base+';CalcDataWizard;btnPreview','Предпросмотр',{x:20,y:20,width:90,height:24},c.marker);
@@ -2308,23 +2309,29 @@ test('calculator Preview accepts only its native modal and closes with an observ
   };
   const click=page.mouse.click;page.mouse.click=async(...args)=>{await click(...args);
    if(popup){popup.remove();return;}
-   if(['owned_loading','foreign_loading'].includes(fault)){
+   if(['owned_loading','long_owned_loading','foreign_loading'].includes(fault)){
     loading=true;c.form.attrs.class='bg-mask-message';
+    // The stand observed one busy mask on the wizard root for the whole heavy computation.
+    if(fault==='long_owned_loading')return;
     loadingMessage=page.add('div',null,'Loading',undefined,fault==='owned_loading'?c.form:undefined);loadingMessage.attrs.class='x-mask-msg';return;
    }
    showPreview();
   };
+  let waits=0;
   page.waitForTimeout=async ms=>{page.clock.advance(ms);
-   if(loading){loading=false;c.form.attrs.class='';loadingMessage.remove();showPreview();}
+   if(loading&&(fault!=='long_owned_loading'||++waits>=80)){loading=false;c.form.attrs.class='';loadingMessage?.remove();showPreview();}
   };
-  const result=await execute({mode:'act',snapshot,action:{verb:'click',ref:button.ref}});
-  assert.equal(result.status,['none','heavy','owned_loading'].includes(fault)?'SUCCEEDED':'AMBIGUOUS',fault+JSON.stringify(result.error));
+  const result=await execute({mode:'act',snapshot,action:{verb:'click',ref:button.ref},
+   // The node procedure passes the operation deadline to a click in an observed wizard.
+   ...(fault==='long_owned_loading'&&{deadline:page.context.Date.now()+600000,settlement_timeout_ms:600000})});
+  const settles=['none','heavy','owned_loading','long_owned_loading'].includes(fault);
+  assert.equal(result.status,settles?'SUCCEEDED':'AMBIGUOUS',fault+JSON.stringify(result.error));
   assert.equal(page.events.filter(e=>e==='click').length,1);
   if(fault==='console_error') {
    assert.equal(result.error.code,'WIZARD_CALCULATOR_VALIDATION_FAILED');
    assert.equal(result.output.wizard.calculator_validation.source,'loginom_calculator_preview_console');
   }
-  if(!['none','heavy','owned_loading'].includes(fault))continue;
+  if(!settles)continue;
   const close=result.output.ui.elements.find(e=>e.tid.endsWith(';CalcPreviewForm;p.h;close'));
   const closed=await execute({mode:'act',snapshot:result.output,action:{verb:'click',ref:close.ref}});
   assert.equal(closed.status,'SUCCEEDED',JSON.stringify(closed.error));

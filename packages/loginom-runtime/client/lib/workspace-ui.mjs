@@ -5441,7 +5441,11 @@ function readRenderedInputMapping(observation) {
           const accepted=s=>s.wizard.calculator_preview?.status==='observed'&&s.ui.dialogs.length===1
             &&s.ui.dialogs[0].ref===s.wizard.calculator_preview.root_ref
             &&s.ui.masks.every(m=>m.kind==='modal_background'&&m.target_tid===s.wizard.root_tid);
-          for(let attempt=0;attempt<60&&owned(observed)&&!accepted(observed);attempt++) {
+          // A heavy preview computes under Loginom's busy mask on this wizard alone. Waiting for it is bounded
+          // by the action deadline; the read budget counts only other unsettled states.
+          const computing=s=>!s.ui.dialogs.length&&s.ui.masks.length>0
+            &&s.ui.masks.every(m=>m.kind==='busy'&&!m.dialog_ref&&m.target_tid===current.wizard.root_tid);
+          for(let attempt=0;attempt<60&&owned(observed)&&!accepted(observed);attempt+=computing(observed)?0:1) {
             if(observed.ui.dialogs.length===1&&/^msgbox(?:-[0-9]+)?$/.test(observed.ui.dialogs[0].identity?.anchor_tid??'')) {
               const dialog=observed.ui.dialogs[0],wizardRoot=postActionRoot,dialogTid=dialog.identity.anchor_tid;
               postActionRoot=dialog.ref;
