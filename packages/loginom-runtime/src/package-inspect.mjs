@@ -98,6 +98,15 @@ async function readBrowserInspection(input, redact) {
       return result.value
     })
   }
+  // Every native read is a server round trip, so its latency, not local CPU, bounds the inspection time.
+  // Read independent entries in bounded batches and keep their original order.
+  const batchSize = 16
+  const inOrder = async (entries, read) => {
+    const results = []
+    for (let start = 0; start < entries.length; start += batchSize)
+      results.push(...await together(entries.slice(start, start + batchSize).map(read)))
+    return results
+  }
   let truncated = false
   let nodeCount = 0
   let linkCount = 0
@@ -170,14 +179,25 @@ async function readBrowserInspection(input, redact) {
   async function each(collection, limit, visit, optional = false) {
     const count = await collectionCount(collection, optional)
     if (count > limit) truncated = true
-    for (let index = 0; index < Math.min(count ?? 0, limit); index++) {
-      const item = Array.isArray(collection) ? collection[index] : await invoke(collection, "getItem", optional, [index])
-      if (!item && optional) continue
-      if (await visit(item) === false) {
-        truncated = true
-        break
+    const total = Math.min(count ?? 0, limit)
+    for (let start = 0; start < total; start += batchSize) {
+      const indexes = Array.from({ length: Math.min(batchSize, total - start) }, (_, offset) => start + offset)
+      const items = Array.isArray(collection) ? indexes.map(index => collection[index])
+        : await together(indexes.map(index => invoke(collection, "getItem", optional, [index])))
+      for (const item of items) {
+        if (!item && optional) continue
+        if (await visit(item) === false) {
+          truncated = true
+          return
+        }
       }
     }
+  }
+
+  async function itemsOf(collection, limit, optional = false) {
+    const items = []
+    await each(collection, limit, async item => { items.push(item) }, optional)
+    return items
   }
 
   async function settingRows(collection, fields, decode = scalar) {
@@ -190,8 +210,7 @@ async function readBrowserInspection(input, redact) {
       const row = await values(collection, fields, decode)
       return Object.keys(row).length ? [row] : rows
     }
-    await each(collection, 64, async item => { rows.push(scalar(item) ?? await values(item, fields, decode)) }, true)
-    return rows
+    return inOrder(await itemsOf(collection, 64, true), item => scalar(item) ?? values(item, fields, decode))
   }
 
   function settableProperties(engine) {
@@ -208,63 +227,78 @@ async function readBrowserInspection(input, redact) {
   async function settingsOf(matched) {
     const settings = {}
     const fileImport = matched.get("IBGImportTextFile") ?? matched.get("IBGImportFileModelComponentEngine")
-    if (fileImport) Object.assign(settings, await values(fileImport, importFields))
     const fileExport = matched.get("IBGExportTextFile") ?? matched.get("IBGExportExcelFile")
       ?? matched.get("IBGExportFileModelComponentEngine")
-    if (fileExport) Object.assign(settings, await values(fileExport, ["FileName"]))
-    const filter = await invoke(matched.get("IBGFilterDataEngine"), "get_Filter", true)
-    if (filter) settings.conditions = await settingRows(filter, conditionFields)
     const union = matched.get("IBGCustomUnionDataEngine")
-    if (union) Object.assign(settings, await values(union, unionFields))
-    const sorting = await invoke(matched.get("IBGSortingEngine"), "get_SortingColumns", true)
-    if (sorting) settings.sortingColumns = await settingRows(sorting, sortFields)
     const calculator = matched.get("IBGCalcData") ?? matched.get("IBGCalcVariables")
-    if (calculator) {
-      const expressions = await invoke(calculator, "get_ExprColumns", true)
-        ?? await invoke(calculator, "get_Expressions", true) ?? await invoke(calculator, "get_Items", true)
-      const expression = value => typeof value === "string" ? text(value, maxExpressionChars) : scalar(value)
-      if (expressions != null) settings.expressions = await settingRows(expressions, expressionFields, expression)
-    }
     const join = matched.get("IBGJoinDataEngine")
-    if (join) {
-      const type = await invoke(join, "get_JoinType", true)
-      settings.joinType = joinTypes[type] ?? scalar(type) ?? null
-      Object.assign(settings, await values(join, ["CaseSensitive", "IncludeJoinedKeyFields"]))
-      const links = await invoke(join, "get_Links", true)
-      if (links) {
-        const keys = []
-        await each(links, 64, async link => {
-          const [left, right] = await together([invoke(link, "get_Left", true), invoke(link, "get_Right", true)])
-          const [leftName, rightName] = await together([invoke(left, "get_Name", true), invoke(right, "get_Name", true)])
-          keys.push({ left: scalar(leftName) ?? null, right: scalar(rightName) ?? null })
-        }, true)
-        settings.keys = keys
-      }
-    }
     const code = matched.get("IBGJavaScriptEngine") ?? matched.get("IBGPythonEngine") ?? matched.get("IBGSQLScriptEngine")
-    if (code) {
+    const expression = value => typeof value === "string" ? text(value, maxExpressionChars) : scalar(value)
+    const rowsOf = async (read, fields, decode, present = Boolean) => {
+      const collection = await read
+      return present(collection) ? { rows: await settingRows(collection, fields, decode) } : undefined
+    }
+    const readJoin = async () => {
+      const [type, flags, links] = await together([invoke(join, "get_JoinType", true),
+        values(join, ["CaseSensitive", "IncludeJoinedKeyFields"]), invoke(join, "get_Links", true)])
+      const keys = links ? await inOrder(await itemsOf(links, 64, true), async link => {
+        const [left, right] = await together([invoke(link, "get_Left", true), invoke(link, "get_Right", true)])
+        const [leftName, rightName] = await together([invoke(left, "get_Name", true), invoke(right, "get_Name", true)])
+        return { left: scalar(leftName) ?? null, right: scalar(rightName) ?? null }
+      }) : undefined
+      return { type, flags, keys }
+    }
+    const readScript = async () => {
       for (const getter of ["get_Script", "get_Code", "get_SQL"]) {
         const script = await invoke(code, getter, true)
-        if (typeof script !== "string") continue
-        settings.scriptLength = script.length
-        settings.script = text(script, maxScriptChars)
-        break
+        if (typeof script === "string") return script
       }
     }
     // Any engine kind: its fields with their roles, then its settable scalar properties.
-    for (const engine of matched.values()) {
-      if (settings.columns) break
-      const columns = await invoke(engine, "get_ColumnDefs", true)
-      if (columns) settings.columns = await settingRows(columns, columnFields)
-    }
-    for (const engine of matched.values()) {
-      for (const property of settableProperties(engine)) {
-        const key = property[0].toLowerCase() + property.slice(1)
-        if (key in settings) continue
-        const value = scalar(await invoke(engine, `get_${property}`, true))
-        if (value !== undefined) settings[key] = value
+    const readColumns = async () => {
+      for (const engine of matched.values()) {
+        const columns = await invoke(engine, "get_ColumnDefs", true)
+        if (columns) return { rows: await settingRows(columns, columnFields) }
       }
     }
+    const properties = [...matched.values()].flatMap(engine => settableProperties(engine).map(property => ({ engine, property })))
+    const [imported, exported, filter, unionValues, sorting, expressions, joined, script, columns, propertyValues] = await together([
+      fileImport ? values(fileImport, importFields) : undefined,
+      fileExport ? values(fileExport, ["FileName"]) : undefined,
+      rowsOf(invoke(matched.get("IBGFilterDataEngine"), "get_Filter", true), conditionFields),
+      union ? values(union, unionFields) : undefined,
+      rowsOf(invoke(matched.get("IBGSortingEngine"), "get_SortingColumns", true), sortFields),
+      calculator ? rowsOf((async () => await invoke(calculator, "get_ExprColumns", true)
+        ?? await invoke(calculator, "get_Expressions", true) ?? await invoke(calculator, "get_Items", true))(), expressionFields, expression,
+        value => value != null)
+        : undefined,
+      join ? readJoin() : undefined,
+      code ? readScript() : undefined,
+      readColumns(),
+      inOrder(properties, ({ engine, property }) => invoke(engine, `get_${property}`, true)),
+    ])
+    if (imported) Object.assign(settings, imported)
+    if (exported) Object.assign(settings, exported)
+    if (filter) settings.conditions = filter.rows
+    if (unionValues) Object.assign(settings, unionValues)
+    if (sorting) settings.sortingColumns = sorting.rows
+    if (expressions) settings.expressions = expressions.rows
+    if (joined) {
+      settings.joinType = joinTypes[joined.type] ?? scalar(joined.type) ?? null
+      Object.assign(settings, joined.flags)
+      if (joined.keys) settings.keys = joined.keys
+    }
+    if (script !== undefined) {
+      settings.scriptLength = script.length
+      settings.script = text(script, maxScriptChars)
+    }
+    if (columns) settings.columns = columns.rows
+    properties.forEach(({ property }, index) => {
+      const key = property[0].toLowerCase() + property.slice(1)
+      if (key in settings) return
+      const value = scalar(propertyValues[index])
+      if (value !== undefined) settings[key] = value
+    })
     return settings
   }
 
@@ -304,16 +338,18 @@ async function readBrowserInspection(input, redact) {
         const engineKind = engineInterfaces[0] ?? "unknown"
         const isExport = exportInterfaces.some(name => matched.has(name))
         if (include || isExport) {
-          const guid = await guidOf(node)
-          const identity = await values(node, ["Name", "DisplayName"], metadata)
+          const [guid, identity] = await together([guidOf(node), values(node, ["Name", "DisplayName"], metadata)])
           const name = identity.name ?? ""
           const label = identity.displayName || name
           if (isExport) exportsPresent.push({ label, guid, module, engineKind })
           if (include) {
-            const [inputPorts, outputPorts] = await together([portsOf(node, "Input"), portsOf(node, "Output")])
-            const detail = detailBytes < maxBytes
-              ? { description: text(await invoke(node, "get_Description", true)), settings: await settingsOf(matched) }
-              : { description: "", settings: {} }
+            // Port reads alone change portBytes, so service ports still follow the data ports.
+            const readDetail = detailBytes < maxBytes
+            const [inputPorts, outputPorts, description, settings] = await together([
+              portsOf(node, "Input"), portsOf(node, "Output"),
+              readDetail ? invoke(node, "get_Description", true) : undefined, readDetail ? settingsOf(matched) : undefined,
+            ])
+            const detail = readDetail ? { description: text(description), settings } : { description: "", settings: {} }
             if (detailBytes < maxBytes) {
               detailBytes += encoder.encode(JSON.stringify(detail)).length
               if (detailBytes >= maxBytes) truncated = true
@@ -343,21 +379,20 @@ async function readBrowserInspection(input, redact) {
     }
 
     async function readLinks(kind) {
-      const links = []
-      await each(await invoke(workflow, `get_${kind}`), maxLinks - linkCount, async link => {
-        linkCount++
+      const links = await itemsOf(await invoke(workflow, `get_${kind}`), maxLinks - linkCount)
+      linkCount += links.length
+      return inOrder(links, async link => {
         const endpoint = async (side) => {
           const port = await invoke(link, `get_${side}Port`)
           const ports = await invoke(port, "get_Parent")
           const node = await invoke(ports, "get_ParentNode")
-          return [await guidOf(node), await guidOf(port)]
+          return together([guidOf(node), guidOf(port)])
         }
         const [[sourceNodeGuid, sourcePortGuid], [targetNodeGuid, targetPortGuid]] = await together([
           endpoint("Source"), endpoint("Target"),
         ])
-        links.push({ sourceNodeGuid, sourcePortGuid, targetNodeGuid, targetPortGuid })
+        return { sourceNodeGuid, sourcePortGuid, targetNodeGuid, targetPortGuid }
       })
-      return links
     }
 
     workflowAncestors.add(workflow)

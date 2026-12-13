@@ -158,7 +158,7 @@ test("fits the UTF-8 byte budget while retaining graph identity and export evide
   assert.ok(result.modules[0].workflow.nodes.some((entry) => Object.keys(entry.settings).length === 0))
 })
 
-function nativeFixture({ modified = false, connected = true, account = username, count = 0, pageOrigin = origin, closeError = false, disposeError, scan, beforeOpen, probeError, missingInterface } = {}) {
+function nativeFixture({ modified = false, connected = true, account = username, count = 0, pageOrigin = origin, closeError = false, disposeError, scan, beforeOpen, probeError, missingInterface, latency = 0 } = {}) {
   const events = []
   const acquisitions = []
   const modifiedReads = []
@@ -175,10 +175,14 @@ function nativeFixture({ modified = false, connected = true, account = username,
     IBGDataRecoveryEngine: Symbol("IBGDataRecoveryEngine"),
   }
   if (missingInterface) delete interfaces[missingInterface]
+  // A fixed delay per native call stands in for the server round trip of the web client.
+  const delayed = (methods) => latency ? Object.fromEntries(Object.entries(methods).map(([key, value]) => [key,
+    typeof value === "function" ? async (...args) => { await new Promise(resolve => setTimeout(resolve, latency)); return value(...args) } : value]))
+    : methods
   const proxy = (label, methods) => {
     acquisitions.push(label)
     return {
-      ...methods,
+      ...delayed(methods),
       async dispose() {
         events.push(`dispose ${label}`)
         if (label === disposeError) throw Error("Could not dispose")
@@ -444,6 +448,39 @@ test("reads the fields and settable scalar properties of an engine without its o
     maxNullsPercent: 30,
     orderedSample: true,
   })
+})
+
+// Live P2a (36 nodes) took 50-120 s at ~52 ms per native call and exceeded the product budget: the reader waited
+// for one server round trip after another. CPU throttling barely changed it, so the round trips are the cost.
+function mediumPackage({ component, flow, edge, module, proxy }) {
+  const rows = (name, count, make) => proxy(name, { get_Count: async () => count, getItem: async (index) => proxy(`${name} ${index}`, make(index)) })
+  const calculators = Array.from({ length: 36 }, (_, index) => component(20 + index, `Calc${index}`, `Calc ${index}`, {
+    IBGCalcData: {
+      get_ColumnDefs: async () => rows(`fields ${index}`, 8, (row) => ({ get_Name: async () => `f${row}`, get_DisplayName: async () => `F ${row}`,
+        get_UsageType: async () => 3, get_DataType: async () => 3 })),
+      get_ExprColumns: async () => rows(`expressions ${index}`, 8, (row) => ({ get_Name: async () => `e${row}`, get_DisplayName: async () => `E ${row}`,
+        get_Expression: async () => `f${row} + ${index}`, get_DataType: async () => 3, get_Intermediate: async () => false })),
+    },
+  }, {
+    get_InputPorts: async () => rows(`inputs ${index}`, 1, () => ({ get_Guid: async () => guid(5000 + index), get_Name: async () => "Input", get_DisplayName: async () => "Input" })),
+    get_OutputPorts: async () => rows(`outputs ${index}`, 1, () => ({ get_Guid: async () => guid(6000 + index), get_Name: async () => "Output", get_DisplayName: async () => "Output" })),
+  }))
+  const links = Array.from({ length: 40 }, (_, index) => edge(`link ${index}`, 20 + index % 36, 20 + (index + 1) % 36))
+  return [module(0, () => flow("main workflow", calculators, links))]
+}
+
+test("reads a medium package in bounded server round trips with an unchanged result", async () => {
+  const expected = await inspectStoredPackage(nativeFixture({ scan: mediumPackage }).page, options())
+  const fixture = nativeFixture({ scan: mediumPackage, latency: 4 })
+  const started = Date.now()
+  const result = await inspectStoredPackage(fixture.page, options())
+  const elapsed = Date.now() - started
+  assert.deepEqual(result, expected)
+  assert.equal(result.stats.nodeCount, 36)
+  assert.equal(result.stats.linkCount, 40)
+  assert.deepEqual(result.modules[0].workflow.nodes[5].settings.expressions.map(row => row.name), ["e0", "e1", "e2", "e3", "e4", "e5", "e6", "e7"])
+  // About 1 900 sequential round trips before (over 7 s here); a bounded reader needs a few hundred.
+  assert.ok(elapsed < 3500, `inspection took ${elapsed} ms at 4 ms per native call`)
 })
 
 test("applies node and link limits across modules while reporting exports past the node limit", async () => {
