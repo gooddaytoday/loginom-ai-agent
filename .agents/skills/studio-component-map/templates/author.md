@@ -1,0 +1,31 @@
+Work only on the assigned component and phase. Use a fresh session and designated personal test data. Before inventory freeze, use only the supplied Studio interface, help and acceptance sources. Until the lead releases each corresponding phase, do not read existing maps, product code, related issue discussions or other investigators' files. Report unintended exposure immediately. Keep raw material private. Return sanitized evidence in English. Never publish, commit, merge, run the AI Agent, reassign work or close issues. Report blockers with the exact condition for resuming.
+
+Inventory visible controls, states and transitions. After release of the combined list, exercise each available action and meaningful boundary. Record before, after, reopen and verification method. Freeze Studio findings before assessing agent support. Deliver the three repository pages in Russian and a separate evidence journal.
+
+## Phase Handoff
+
+- **Component and boundary:** `<component name and scope boundary>`
+- **Current phase:** `<phase ID and phase name>`
+- **Target versions:** `<Studio 7.4.2 Enterprise (ru-RU), help, corpus SHA, code SHA if released for this phase>`
+- **Permitted materials:** `<exact phase packet path and allowed inputs only>`
+- **Personal test data:** `<synthetic test fixture and personal Studio folder>`
+- **Delivery target:** `<sanitized output location, expected files, and digest requirement>`
+- **Blocker format:** `Reason — <blocker>. Resume — <exact condition>.`
+
+## Fifteen Coverage Dimensions
+
+1. **Availability:** When does the component appear, and what blocks entry?
+2. **Creation:** Which creation methods and initial values are available?
+3. **Inspection:** Which properties and states can be read?
+4. **Configuration:** Which fields, commands, menus, and modes are available?
+5. **Dependencies:** What becomes hidden, reset, or restored?
+6. **Transitions:** What changes in forward and reverse directions?
+7. **Boundaries:** What changes for empty, single, multiple, and limit values?
+8. **Modification:** What happens on repeated reconfiguration?
+9. **Cancellation:** How can changes be discarded, and what remains?
+10. **Persistence:** What is visible after apply, save, close, and reopen?
+11. **Copying:** What is inherited, and is the copy independent?
+12. **Deletion:** What happens to links and downstream consumers?
+13. **Interactions:** How do variables, inheritance, sources, and neighbors affect it?
+14. **Errors:** How is an error detected and recovered from?
+15. **Permissions and Environment:** How do user role, mode, and platform affect the outcome?
