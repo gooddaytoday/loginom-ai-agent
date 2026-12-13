@@ -78,25 +78,30 @@ export async function xsdSurface({phase,args,parameters,field,committed,native,s
     if (windows.length!==1 || !opening) return null;
     if (args.kind==='picker') {
       const picker=exact('OpenDialogForm'), component=native(picker);
+      const manager=globalThis.Ext?.WindowManager;
       if (!picker || window!==picker || component?.el?.dom!==picker || component.$className!=='bg.filedialog.view.OpenDialogForm'
-        || (opening.picker && (opening.picker!==picker || opening.pickerComponent!==component))) return null;
-      const button=(name,caption)=>{
+        || component.modal!==true || component.zIndexManager!==manager || manager?.getActive?.()!==component) return null;
+      const ownedControl=name=>{
         const element=exact('OpenDialogForm;'+name), control=native(element);
-        return element && picker.contains(element) && control?.el?.dom===element && control.disabled===false
-          && (!caption || element.textContent.trim()===caption) ? selector(element):null;
+        return visible(element) && picker.contains(element) && control?.el?.dom===element ? control:null;
       };
-      if (args.control==='cancel') return opening.picker===picker ? button('btnCancel','Отмена'):null;
+      const control=ownedControl('edtFileName'), field=control?.el.dom, input=control?.inputEl?.dom;
+      const open=ownedControl('btnOpen'), cancel=ownedControl('btnCancel');
+      const inputs=field?.querySelectorAll('input');
+      if (!open || !cancel || cancel.el.dom.textContent.trim()!=='Отмена' || control?.disabled!==false
+        || inputs?.length!==1 || inputs[0]!==input || input?.type!=='text' || !selector(input)
+        || input.disabled || input.readOnly) return null;
+      const controls=[manager,picker,component,field,control,input,open,open.el.dom,cancel,cancel.el.dom];
+      if (opening.pickerControls?.some((control,index)=>control!==controls[index])) return null;
+      if (args.control==='cancel') return opening.pickerControls && cancel.disabled===false ? selector(cancel.el.dom):null;
+      opening.pickerControls=controls;
       opening.picker=picker;
       opening.pickerComponent=component;
-      const field=exact('OpenDialogForm;edtFileName'), control=native(field), input=control?.inputEl?.dom;
-      if (!field || !picker.contains(field) || control?.el?.dom!==field || control.disabled!==false
-        || !visible(input) || !field.contains(input) || field.querySelectorAll('input').length!==1
-        || input.disabled || input.readOnly || (opening.fileInput && opening.fileInput!==input)) return null;
-      opening.fileInput=input;
+      opening.pickerManager=manager;
       if (args.control==='fileField') return selector(input);
       if (input.value!==parameters.xsd_path || control.getValue?.()!==parameters.xsd_path) return null;
       if (args.control==='fileValue') return selector(input);
-      return args.control==='openFile' ? button('btnOpen'):null;
+      return args.control==='openFile' && open.disabled===false ? selector(open.el.dom):null;
     }
     const box=globalThis.Ext?.Msg, message=box?.msg?.el?.dom, ok=box?.msgButtons?.ok, button=ok?.el?.dom;
     return args.kind==='test' && box?.el?.dom===window && native(window)===box && box.cfg && box.cfg!==opening.prior

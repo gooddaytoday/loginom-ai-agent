@@ -15,15 +15,14 @@ export async function configureRest({target,parameters,fill,wait,inspect,withDia
     // Reserve time within the action deadline to close the dialog and restore the module.
     const deadline=Date.now()+remaining()-5_000;
     stage('rest_authentication_open');
-    await withDialog('auth',async({click,confirm,verify})=>{
+    await withDialog('auth',async({click})=>{
       stage('rest_authentication_mode');
       await click('authMode');
       stage('rest_authentication_basic');
       await click('basic');
       stage('rest_authentication_accept');
-      await confirm('accept');
-      stage('rest_method_authentication');
-      await wait(verify);
+      // Studio can mask an untouched password, leaving its state unknown.
+      throw Error('Empty Basic credentials could not be verified');
     },{deadline});
     return;
   }
@@ -62,12 +61,8 @@ export function restSurface({phase,args,field,committed,parameters,configured,na
     }
     opening.authDialog=dialog;
     opening.authWindow=window;
-    const item=name=>{
-      const control=exact(tid+';AuthenticationForm;'+name+';ValueControl');
-      return window.contains(control)?control:null;
-    };
-    const mode=item('pedAuthMode'), combo=native(mode);
-    if (combo?.el?.dom!==mode || !mode || combo.disabled===true) return null;
+    const mode=exact(tid+';AuthenticationForm;pedAuthMode;ValueControl'), combo=native(mode);
+    if (!mode || !window.contains(mode) || combo?.el?.dom!==mode || combo.disabled===true) return null;
     if (args.control==='authMode') {
       const trigger=combo.getTrigger?.('picker')?.el?.dom ?? exact(mode.getAttribute('data-tid')+';trg_picker');
       return combo.isExpanded===false && mode.contains(trigger) ? selector(trigger):null;
@@ -77,22 +72,13 @@ export function restSurface({phase,args,field,committed,parameters,configured,na
       return combo.isExpanded===true && option && combo.getPicker?.()?.el?.dom?.contains(option)
         && option.textContent.trim()==='Basic' ? selector(option):null;
     }
-    const emptyCredential=name=>{
-      const element=item(name), control=native(element), input=control?.inputEl?.dom;
-      return control?.el?.dom===element && element?.contains(input) && visible(input)
-        && element.querySelectorAll('input').length===1 && !input.disabled && !input.readOnly
-        && control.disabled===false && input.value==='' && control.getValue?.()==='';
-    };
-    const ok=exact(tid+';btnOK');
-    return args.control==='accept' && window.contains(ok) && ['OK','ОК'].includes(ok.textContent.trim())
-      && combo.isExpanded===false && !visible(combo.getPicker?.()?.el?.dom) && comboValue(mode,'Basic')
-      && emptyCredential('pedUserName') && emptyCredential('pedPassword') ? nativeButton(ok):null;
+    return null;
   }
   const url=field('pedURL;ValueControl');
   const method=field('pedVerb;ValueControl');
   const auth=field('txtAuth');
-  if (!committed(url,parameters.base_url) || !comboValue(method,'GET')
-    || !committed(auth,parameters.authentication==='basic'?'Basic':'Не требуется')
+  if (parameters.authentication!=='none' || !committed(url,parameters.base_url) || !comboValue(method,'GET')
+    || !committed(auth,'Не требуется')
     || (configured && !committed(field('fldLabel'),parameters.label))) return null;
   return {method:'GET',authentication:parameters.authentication,url_verified:true};
 }

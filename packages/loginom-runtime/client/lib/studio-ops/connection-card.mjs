@@ -614,7 +614,7 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
   const readWindows=()=>all('.x-window,[role="dialog"],[role="alertdialog"]'
     +(childDialog?',.bg-dialog,.x-message-box,[aria-modal="true"]':'')).filter(visible);
   const windows=readWindows();
-  const xsdPicker=phase==='providerDialog' && parameters.provider==='xsd' && args.kind==='picker';
+  const xsdPicker=parameters.provider==='xsd' && args.kind==='picker';
   const errorBox=()=>globalThis.bg.ext?.errormessage?.ErrorMsg?.FInstance?.FMessageBox;
   const sqliteIcon='bg-vendor-icon-sqliteunidacdbconnection';
   const providerOf=icon=>icon===sqliteIcon?'sqlite'
@@ -659,7 +659,8 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
       && ok && dialog.contains(ok) && native(ok)===button && button.disabled===false && ok.textContent.trim()==='OK'
       ? selector(ok) : null;
   }
-  if ((windows.length && phase!=='providerDialog') || (!xsdPicker && all('.x-mask-msg,.bg-mask-message').some(visible))) return null;
+  if ((windows.length && phase!=='providerDialog')
+    || (!(xsdPicker && phase==='providerDialog') && all('.x-mask-msg,.bg-mask-message').some(visible))) return null;
   if (phase==='location') return where;
   if (!where) return null;
   if (phase==='providerPreflight') return where==='scenario' && !masked()
@@ -831,20 +832,36 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
     }
     if (phase==='providerCommit') return committed(element,args.value);
     if (phase.startsWith('provider')) {
+      const pickerOpener=xsdPicker && field('btnAdd');
       const dialogState=()=>{
         if (opening.controller!==controller || opening.view!==view || opening.current!==current
           || opening.root!==view?.FView?.el?.dom || opening.wizard!==wizard || opening.kind!==args.kind
           || exact(wizardTid)!==wizard || !visible(wizard)) return false;
         const currentWindows=readWindows();
-        if (phase!=='providerDialog') return currentWindows.length===0 && !masked();
+        if (xsdPicker && (opening.card!==card || pickerOpener!==opening.pickerOpener
+          || field('btnAdd')!==pickerOpener || native(pickerOpener)!==opening.pickerOpenerComponent)) return false;
+        if (phase!=='providerDialog') return currentWindows.length===0 && !masked()
+          && (!xsdPicker || (opening.picker && !visible(opening.picker)
+            && globalThis.Ext?.WindowManager===opening.pickerManager
+            && opening.pickerManager.getActive()!==opening.pickerComponent));
         if (currentWindows.length!==1 || currentWindows[0]!==windows[0]) return false;
         const masks=all(xsdPicker?'.x-mask,.x-mask-msg,.bg-mask-message':'.x-mask-msg,.bg-mask-message').filter(visible);
         if (!masks.length) return true;
-        const [mask]=masks;
-        // Only the underlying XSD wizard may be masked while its picker is active.
-        return xsdPicker && masks.length===1 && mask.classList.contains('bg-mask-message')
-          && !mask.classList.contains('x-mask-msg') && !mask.classList.contains('x-mask')
-          && (mask===wizard || (mask===root && root.contains(wizard))) && !mask.contains(windows[0]);
+        if (!xsdPicker || !masks.includes(wizard) || wizard!==root || wizard.contains(windows[0])
+          || !wizard.classList.contains('bg-mask-message') || wizard.classList.contains('x-mask')
+          || masks.some(mask=>mask.classList.contains('x-mask-msg'))) return false;
+        if (masks.length===1) return true;
+        // Ext places the active modal's own backdrop below the picker, alongside it under the Studio body.
+        const [picker]=currentWindows;
+        const backdrop=masks.find(mask=>mask!==wizard);
+        const manager=globalThis.Ext?.WindowManager, component=native(picker);
+        const body=document.body;
+        if (masks.length!==2 || !backdrop.classList.contains('x-mask') || backdrop.classList.contains('bg-mask-message')
+          || component?.zIndexManager!==manager || manager?.mask?.dom!==backdrop
+          || picker.parentElement!==body || backdrop.parentElement!==body || body?.getAttribute('data-tid')!=='MF') return false;
+        const pickerZ=Number.parseInt(getComputedStyle(picker).zIndex,10);
+        const backdropZ=Number.parseInt(getComputedStyle(backdrop).zIndex,10);
+        return backdropZ<pickerZ;
       };
       if ((phase==='providerDialog' && !opening) || (opening && !dialogState())) return null;
       if (phase==='providerClosed') return true;
@@ -855,7 +872,8 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
       if (opening && !dialogState()) return null;
       if (phase==='providerOpening') return read===args.selector && !readWindows().length && !masked()
         && exact(wizardTid)===wizard && visible(wizard) && view?.FView?.el?.dom===root
-        ? {controller,view,current,root,wizard,kind:args.kind,prior:globalThis.Ext?.Msg?.cfg}:null;
+        ? {controller,view,current,root,wizard,kind:args.kind,prior:globalThis.Ext?.Msg?.cfg,
+          ...(xsdPicker?{card,pickerOpener,pickerOpenerComponent:native(pickerOpener)}:{})}:null;
       if (phase!=='providerApply') return read;
       const done=field('btnDone');
       return read && native(done)?.el?.dom===done && native(done).disabled===false ? selector(done) : null;

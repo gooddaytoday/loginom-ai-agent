@@ -74,6 +74,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   let errorVisible=false;
   let pickerOpen=false, pickerCancelled=false, pickedPath='', xsdTestOpen=false, fixtureFile;
   let authOpen=false, authOptionsOpen=false, authChoice, authCancelAt=Infinity;
+  let credentialReads=0;
   let browserCalls=0;
   let maskUntil=0, commitUntil=0, labelCommitted=false;
   const failsApply=reason=>labelCommitted && applyFailure===reason;
@@ -401,10 +402,13 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     when:()=>authOpen && clock<authCancelAt,classes:['x-window'],
   });
   bind(authDialog,{$className:'bg.connections.webservice.view.AuthModalWindow'});
-  bind(element(authTid+';btnCancel',{parent:authDialog,when:()=>authOpen,caption:'Отмена',click:()=>{
-    authCancelAt=clock+160;
+  const authCancel=element(authTid+';btnCancel',{parent:authDialog,when:()=>authDialog.isConnected,caption:'Отмена',click:()=>{
     gestures.push('cancel authentication');
-  }}));
+    if (restAuthFailure==='cancel-reply') throw Error('button reply lost');
+    authCancelAt=clock+(restAuthFailure==='cancel-closed-reply'?0:160);
+    if (restAuthFailure==='cancel-closed-reply') throw Error('button reply lost');
+  }});
+  bind(authCancel);
   const authMode=element(authTid+';AuthenticationForm;pedAuthMode;ValueControl',{
     parent:authDialog,when:()=>authOpen,
   });
@@ -430,17 +434,20 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     const input=element(null,{parent:field,when:()=>authOpen && authChoice==='Basic'
       && !(key==='pedPassword' && restAuthFailure==='hidden-password')});
     input.input=true;
-    input.value='';
-    bind(field,{inputEl:{dom:input},getValue:()=>key==='pedPassword' && restAuthFailure==='native-password'?secret:''});
+    Object.defineProperty(input,'value',{get:()=>{
+      credentialReads++;
+      return key==='pedPassword' && restAuthFailure==='dirty-password'?secret:'';
+    }});
+    bind(field,{inputEl:{dom:input},isDirty:()=>key==='pedPassword' && restAuthFailure==='dirty-password',getValue:()=>{
+      credentialReads++;
+      return key==='pedPassword' && restAuthFailure==='native-password'?secret:'';
+    }});
   }
-  const authOk=element(authTid+';btnOK',{parent:authDialog,when:()=>authOpen,caption:'OK',click:()=>{
+  bind(element(authTid+';btnOK',{parent:authDialog,when:()=>authOpen,caption:'OK',click:()=>{
     gestures.push('apply authentication choice');
-    if (restAuthFailure==='accept-reply') throw Error('button reply lost');
     draft.auth=authChoice;
     authOpen=false;
-    if (restAuthFailure==='accept-closed-reply') throw Error('button reply lost');
-  }});
-  bind(authOk);
+  }}));
   const schemas=setting('grdFiles;tbl');
   bind(schemas,{
     getColumnManager:()=>({getColumns:()=>[{text:'Имя файла',dataIndex:'FileName'}]}),
@@ -448,19 +455,27 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   });
   const setPickerOpen=open=>{
     pickerOpen=open;
-    if (['wizard','wizard-plus-foreign','wizard-x-mask-msg'].includes(xsdMask)) {
+    if (['wizard','wizard-plus-foreign','wizard-x-mask-msg','native-modal'].includes(xsdMask)) {
       if (open) wizardRoot.classes.push(xsdMask==='wizard-x-mask-msg'?'x-mask-msg':'bg-mask-message');
       else wizardRoot.classes.pop();
     }
   };
   bind(setting('btnAdd',()=>{setPickerOpen(true);gestures.push('pick schema');}));
+  const modalBody=element('MF');
+  doc.body=modalBody;
+  const modalMask=element(null,{parent:modalBody,when:()=>xsdTestOpen || (pickerOpen && xsdMask==='native-modal'),classes:['x-mask']});
   element(null,{when:()=>pickerOpen && ['foreign','wizard-plus-foreign'].includes(xsdMask),classes:['bg-mask-message']});
   element('other;OpenDialogForm',{when:()=>pickerOpen && xsdMask==='other-window',classes:['x-window']});
-  const picker=element('OpenDialogForm',{when:()=>pickerOpen,classes:['x-window']});
-  bind(picker,{$className:'bg.filedialog.view.OpenDialogForm'});
+  const picker=element('OpenDialogForm',{parent:modalBody,when:()=>pickerOpen,classes:['x-window']});
+  const windowManager={
+    mask:{dom:xsdPickerFailure==='foreign-backdrop'?null:modalMask},
+    getActive:()=>pickerOpen?pickerComponent:null,
+  };
+  const pickerComponent=bind(picker,{$className:'bg.filedialog.view.OpenDialogForm',modal:true,zIndexManager:windowManager});
   const filename=element('OpenDialogForm;edtFileName',{parent:picker,when:()=>pickerOpen});
   const filenameInput=element(null,{parent:filename,when:()=>pickerOpen});
   filenameInput.input=true;
+  filenameInput.type='text';
   filenameInput.fill=value=>{
     if (xsdPickerFailure!=='blank-input') pickedPath=value;
   };
@@ -477,7 +492,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     gestures.push('add schema');
     if (xsdPickerFailure==='open-closed-reply') throw Error('button reply lost');
   }});
-  bind(pickerOpenButton);
+  Object.defineProperty(bind(pickerOpenButton),'disabled',{get:()=>xsdMask==='native-modal' && pickedPath===''});
   const testBox=element('msgbox-2',{when:()=>xsdTestOpen,classes:['x-window']});
   const testText=element(null,{parent:testBox,when:()=>xsdTestOpen,
     caption:xsdTestMismatch?'Cannot test '+schemaPath:'Тестирование соединения прошло успешно'});
@@ -560,7 +575,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   if (applyFailure==='btn_missing') Object.defineProperty(applyButton,'isConnected',{get:()=>false});
   setting('btnClose',()=>{
     const close=()=>open(connections,listView);
-    if (memoryFailure || pickerCancelled) {
+    if (memoryFailure || pickerCancelled || clock>=authCancelAt) {
       gestures.push('cancel wizard');
       confirm('Подтвердить','Вы действительно хотите закрыть мастер настройки?','Да',()=>{
         gestures.push('confirm cancel');
@@ -582,7 +597,9 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     Date:{now:()=>clock}, document:doc, location:{origin,pathname:'/app/'}, CSS:{escape:key=>key},
     safeCast:(value,type)=>value instanceof type ? value : null,
     __loginomDockPreparationV1:preparation,
-    Ext:{getCmp:key=>components.get(key),Msg:msg},
+    Ext:{getCmp:key=>components.get(key),Msg:msg,WindowManager:windowManager},
+    getComputedStyle:node=>({zIndex:node===picker?'10000':node===modalMask
+      ? xsdPickerFailure==='backdrop-over-picker'?'10001':'9996' : 'auto'}),
     bg:{
       IBGReferenceNodeComponent:ReferenceNodeComponent,
       ext:{GetStoreSource:store=>store,GetSelectedGridRecords:()=>selected?[selected]:[],
@@ -609,11 +626,12 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     locator:selector=>{
       const el=doc.querySelector(selector);
       const click=async ({trial,button,timeout}={})=>{
-        if (trial && ((el===authOk && restAuthFailure==='accept-timeout')
+        if (trial && ((el===authCancel && restAuthFailure==='cancel-hit-timeout')
           || (el===pickerOpenButton && xsdPickerFailure==='open-hit-timeout'))) {
           clock+=timeout;
           throw Error('button hit-test timeout');
         }
+        if (trial && el===pickerOpenButton && xsdPickerFailure==='open-control-replaced') bind(pickerOpenButton);
         if (!trial) await el.click(button);
       };
       return {click,dblclick:click,fill:async value=>el.fill(value),press:async()=>el.press?.()};
@@ -667,6 +685,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     current:()=>controller.Node.data.node===scenario,
     palette:()=>({accordionOpen,paletteOpen,groupOpen,vendorsOpen}), connectionHeaderClicks:()=>connectionHeaderClicks,
     nodes, links, cards, gestures, schemaPath, storageBinding, execute,
+    credentialReads:()=>credentialReads,
     fileOpen:()=>!!fixtureFile, browserCalls:()=>browserCalls,
   };
 }
@@ -691,8 +710,24 @@ test('CONN-10 creates one inactive REST GET card and rereads its own settings', 
   assert.equal(f.cards.length,2);
 });
 
+test('CONN-10 rolls back Basic on the native masked form without reading credentials',async()=>{
+  const f=fixture({initial:[{}, {id:restId,label:'Neighbor',IconCls:restIcon}],restAuthFailure:'dirty-password'});
+  const parameters={action:'create_rest',label:'Demo REST',base_url:'https://example.invalid/demo',authentication:'basic'};
+  const result=await f.run(parameters);
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.match(result.error.message,/\[stage=rest_authentication_accept\]/u);
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(result.effect_possible,false);
+  assert.equal(f.credentialReads(),0);
+  assert.deepEqual(f.gestures,['create REST','open REST settings','fill url','open REST authentication',
+    'choose Basic','cancel authentication','cancel wizard','confirm cancel','open delete','delete card']);
+  assert.deepEqual(f.cards.map(({id})=>id),[sqliteId,restId]);
+  assert.equal(f.current(),true);
+  assert.deepEqual(await f.run(parameters),result);
+});
+
 test('CONN-11 sets up and rereads a native XSD card while the picker masks its own wizard', async()=>{
-  const f=fixture({initial:[{}],neighbor:true,existingLink:true,createdXsdIcon:'bg-vendor-icon-xsdfilesconnection',xsdMask:'wizard'});
+  const f=fixture({initial:[{}],neighbor:true,existingLink:true,createdXsdIcon:'bg-vendor-icon-xsdfilesconnection',xsdMask:'native-modal'});
   const result=await f.run({action:'create_xsd',label:'Demo XSD',xsd_path:f.schemaPath});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.deepEqual(result.output,{
@@ -714,7 +749,7 @@ test('CONN-11 cancels its own picker and removes the provisional card on failure
   for (const [xsdPickerFailure,stage] of [
     ['blank-input','xsd_picker_binding'],['native-value','xsd_picker_binding'],['open-hit-timeout','xsd_picker_confirm'],
   ]) {
-    const f=fixture({initial:[{}],xsdMask:'wizard',xsdPickerFailure});
+    const f=fixture({initial:[{}],xsdMask:'native-modal',xsdPickerFailure});
     const result=await f.run({action:'create_xsd',label:'Demo XSD',xsd_path:f.schemaPath});
     assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
     assert.ok(result.error.message.includes(`[stage=${stage}]`));
@@ -734,6 +769,24 @@ test('CONN-11 leaves the picker alone under competing windows or unowned masks',
     assert.equal(result.status,'AMBIGUOUS',xsdMask);
     assert.match(result.error.message,/\[stage=xsd_picker_input\]/u);
     assert.deepEqual(f.gestures,['create XSD','open XSD settings','pick schema']);
+    assert.equal(f.fileOpen(),false);
+  }
+});
+
+test('CONN-11 refuses a backdrop outside its modal stack and rechecks the native Open control after the hit-test',async()=>{
+  for (const [xsdPickerFailure,stage] of [
+    ['foreign-backdrop','xsd_picker_input'],['backdrop-over-picker','xsd_picker_input'],
+    ['open-control-replaced','xsd_picker_confirm'],
+  ]) {
+    const f=fixture({initial:[{}],xsdMask:'native-modal',xsdPickerFailure});
+    const parameters={action:'create_xsd',label:'Demo XSD',xsd_path:f.schemaPath};
+    const result=await f.run(parameters);
+    assert.equal(result.status,'AMBIGUOUS',xsdPickerFailure);
+    assert.ok(result.error.message.includes(`[stage=${stage}]`));
+    assert.equal(result.cleanup_complete,false);
+    assert.deepEqual(await f.run(parameters),result);
+    assert.deepEqual(f.gestures,['create XSD','open XSD settings','pick schema']);
+    assert.deepEqual(f.cards.map(({id})=>id),[sqliteId,newId]);
     assert.equal(f.fileOpen(),false);
   }
 });
@@ -856,36 +909,18 @@ test('CONN-11 accepts text documentation in Chromium before running the local sc
   assert.deepEqual(unexpectedRequests,[]);
 });
 
-test('CONN-10 selects Basic in the owned dialog without submitting credentials or testing REST', async()=>{
-  const f=fixture();
-  const result=await f.run({action:'create_rest',label:'Demo REST',base_url:'https://example.invalid/demo',authentication:'basic'});
-  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
-  assert.equal(result.output.authentication,'basic');
-  assert.equal(f.cards[0].restAuth,'Basic');
-  assert.deepEqual(f.gestures,['create REST','open REST settings','fill url','open REST authentication',
-    'choose Basic','apply authentication choice','fill label','finish card','open REST settings']);
-});
-
-test('CONN-10 cancels its own dialog when Basic can no longer be verified',async()=>{
-  const f=fixture({initial:[{}],restAuthFailure:'mode-disabled'});
-  const result=await f.run({action:'create_rest',label:'Demo REST',base_url:'https://example.invalid/demo',authentication:'basic'});
-  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
-  assert.equal(result.cleanup_complete,true);
-  assert.deepEqual(f.gestures,['create REST','open REST settings','fill url','open REST authentication',
-    'choose Basic','cancel authentication','open delete','delete card']);
-  assert.deepEqual(f.cards.map(({id})=>id),[sqliteId]);
-  assert.equal(f.current(),true);
-});
-
-test('CONN-10 refuses Basic until both credential fields are visibly empty and the picker closes',async()=>{
-  for (const restAuthFailure of ['hidden-password','native-password','picker-stays-visible']) {
+test('CONN-10 refuses to confirm Basic even if its credential fields look empty',async()=>{
+  for (const restAuthFailure of [undefined,'hidden-password','native-password','mode-disabled','picker-stays-visible']) {
     const f=fixture({initial:[{}],restAuthFailure});
     const result=await f.run({action:'create_rest',label:'Demo REST',base_url:'https://example.invalid/demo',authentication:'basic'});
     assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
     assert.match(result.error.message,/\[stage=rest_authentication_accept\]/u);
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(f.credentialReads(),0);
     assert.deepEqual(f.gestures,['create REST','open REST settings','fill url','open REST authentication',
-      'choose Basic','cancel authentication','open delete','delete card']);
+      'choose Basic','cancel authentication','cancel wizard','confirm cancel','open delete','delete card']);
     assert.deepEqual(f.cards.map(({id})=>id),[sqliteId]);
+    assert.equal(f.current(),true);
   }
 });
 
@@ -897,39 +932,18 @@ test('CONN-10 leaves a same-suffix authentication window from another wizard alo
   assert.deepEqual(f.gestures,['create REST','open REST settings','fill url','open REST authentication']);
 });
 
-test('CONN-10 leaves time for its delayed dialog closure and rollback when the OK hit-test times out',async()=>{
-  const f=fixture({initial:[{}],restAuthFailure:'accept-timeout'});
-  const result=await f.run({action:'create_rest',label:'Demo REST',base_url:'https://example.invalid/demo',authentication:'basic'});
-  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
-  assert.match(result.error.message,/\[stage=rest_authentication_accept\]/u);
-  assert.equal(result.cleanup_complete,true);
-  assert.deepEqual(f.gestures,['create REST','open REST settings','fill url','open REST authentication',
-    'choose Basic','cancel authentication','open delete','delete card']);
-  assert.deepEqual(f.cards.map(({id})=>id),[sqliteId]);
-  assert.equal(f.current(),true);
-});
-
-test('CONN-10 leaves an unacknowledged Basic OK pending without another dialog gesture',async()=>{
-  const f=fixture({initial:[{}],restAuthFailure:'accept-reply'});
-  const parameters={action:'create_rest',label:'Demo REST',base_url:'https://example.invalid/demo',authentication:'basic'};
-  const result=await f.run(parameters);
-  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
-  assert.equal(result.cleanup_complete,false);
-  assert.deepEqual(await f.run(parameters),result);
-  assert.deepEqual(f.gestures,['create REST','open REST settings','fill url','open REST authentication',
-    'choose Basic','apply authentication choice']);
-});
-
-test('CONN-10 leaves the draft alone when Basic OK closes the window and loses its reply',async()=>{
-  const f=fixture({initial:[{}],restAuthFailure:'accept-closed-reply'});
-  const parameters={action:'create_rest',label:'Demo REST',base_url:'https://example.invalid/demo',authentication:'basic'};
-  const result=await f.run(parameters);
-  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
-  assert.equal(result.cleanup_complete,false);
-  assert.deepEqual(await f.run(parameters),result);
-  assert.deepEqual(f.gestures,['create REST','open REST settings','fill url','open REST authentication',
-    'choose Basic','apply authentication choice']);
-  assert.deepEqual(f.cards.map(({id})=>id),[sqliteId,newId]);
+test('CONN-10 leaves the draft pending when Cancel is blocked or loses its reply',async()=>{
+  for (const restAuthFailure of ['cancel-hit-timeout','cancel-reply','cancel-closed-reply']) {
+    const f=fixture({initial:[{}],restAuthFailure});
+    const parameters={action:'create_rest',label:'Demo REST',base_url:'https://example.invalid/demo',authentication:'basic'};
+    const result=await f.run(parameters);
+    assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+    assert.equal(result.cleanup_complete,false);
+    assert.deepEqual(await f.run(parameters),result);
+    assert.deepEqual(f.gestures,['create REST','open REST settings','fill url','open REST authentication','choose Basic',
+      ...(restAuthFailure==='cancel-hit-timeout'?[]:['cancel authentication'])]);
+    assert.deepEqual(f.cards.map(({id})=>id),[sqliteId,newId]);
+  }
 });
 
 test('new providers refuse credentials, unsafe URLs and paths outside personal inputs before browser work', async()=>{
@@ -973,7 +987,7 @@ test('REST and XSD keep arguments out of local Dock replies and durable records'
   t.after(()=>client.close());
   const tool='dock_connection_card';
   const call=(operation_id,input)=>client.callTool({name:tool,arguments:{...request,operation_id,...input}});
-  const rest={action:'create_rest',label:'Fixture REST',base_url:'https://example.invalid/rest-fixture-segment',authentication:'basic'};
+  const rest={action:'create_rest',label:'Fixture REST',base_url:'https://example.invalid/rest-fixture-segment',authentication:'none'};
   const xsd={action:'create_xsd',label:'Fixture XSD',xsd_path:f.schemaPath};
   const markers=/rest-fixture-segment|test-schema\.xsd|invalid-url-segment|outside-fixture\.xsd/u;
   const unpack=reply=>{
@@ -995,9 +1009,17 @@ test('REST and XSD keep arguments out of local Dock replies and durable records'
   assert.equal(restResult.output.url_verified,true);
   assert.equal(restResult.output.active,false);
   assert.equal(restResult.output.method,'GET');
+  assert.equal(restResult.output.authentication,'none');
   assert.equal(f.cards[0].restUrl,rest.base_url);
-  assert.deepEqual(f.gestures,['create REST','open REST settings','fill url','open REST authentication',
-    'choose Basic','apply authentication choice','fill label','finish card','open REST settings']);
+  assert.deepEqual(f.gestures,['create REST','open REST settings','fill url','fill label','finish card','open REST settings']);
+
+  f=fixture({restAuthFailure:'dirty-password'});
+  const basicResult=unpack(await call('blocked-basic',{...rest,authentication:'basic'}));
+  assert.equal(basicResult.status,'NOT_APPLIED');
+  assert.equal(basicResult.cleanup_complete,true);
+  assert.match(basicResult.error.message,/stage=rest_authentication_accept/u);
+  assert.equal(f.credentialReads(),0);
+  assert.deepEqual(f.cards,[]);
 
   f=fixture();
   const xsdResult=unpack(await call('valid-xsd',xsd));
@@ -1024,7 +1046,7 @@ test('REST and XSD keep arguments out of local Dock replies and durable records'
   const diagnostics=await readFile(join(report.directory,'events.jsonl'),'utf8');
   assert.doesNotMatch(journal,markers);
   assert.doesNotMatch(diagnostics,markers);
-  const ids=['valid-rest','valid-xsd','rest-fill-error','xsd-local-error'];
+  const ids=['valid-rest','blocked-basic','valid-xsd','rest-fill-error','xsd-local-error'];
   const records=journal.trim().split('\n').map(line=>JSON.parse(line));
   const results=diagnostics.trim().split('\n').map(line=>JSON.parse(line));
   assert.deepEqual(records.filter(row=>row.phase==='studio_op_admitted').map(row=>row.operation_id),ids);
