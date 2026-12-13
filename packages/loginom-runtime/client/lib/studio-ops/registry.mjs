@@ -7,6 +7,7 @@ import {scenarioCloneNodeOp} from './scenario-clone-node.mjs';
 import {scenarioRenameOp} from './scenario-rename.mjs';
 import {scenarioClipboardOp} from './scenario-clipboard.mjs';
 import {scenarioLinkRetargetOp} from './scenario-link-retarget.mjs';
+import {connectionCardOp} from './connection-card.mjs';
 import {scenarioPortsOrderOp} from './scenario-ports-order.mjs';
 import {variablesMappingOp} from './variables-mapping.mjs';
 import {packageOpenUrlOp} from './package-open-url.mjs';
@@ -18,7 +19,7 @@ import {scenarioInsertAutolinkOp} from './scenario-insert-autolink.mjs';
 import {scenarioPreviewOp} from './scenario-preview.mjs';
 
 export const STUDIO_OPS = Object.freeze([
-  storageCopyOp, moduleScenarioOp, scenarioLinkOp, packageVariableOp, scenarioLinkRemoveOp, scenarioCloneNodeOp, scenarioRenameOp, scenarioClipboardOp, scenarioLinkRetargetOp,
+  storageCopyOp, moduleScenarioOp, scenarioLinkOp, packageVariableOp, scenarioLinkRemoveOp, scenarioCloneNodeOp, connectionCardOp, scenarioRenameOp, scenarioClipboardOp, scenarioLinkRetargetOp,
   packageVariableUpdateOp,
   packageVariableDeleteOp,
   scenarioPortsOrderOp,
