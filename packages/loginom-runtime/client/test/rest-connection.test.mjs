@@ -17,6 +17,7 @@ Object.assign(cases,{
 });
 Object.assign(cases,{placement_native:'serialized REST capability reveals real free space using bounded native outline zoom',placement_crowded:'REST reveals bounded model space on a crowded canvas before its sole connection drag',placement_changed:'REST refuses a changed graph after connection placement navigation',placement_unknown:'REST retains uncertainty after an unconfirmed viewport gesture',placement_still_full:'REST bounds settled viewport passes and never drags onto a still crowded canvas',placement_late_changed:'REST rechecks the graph after waiting for its connection palette item',placement_hidden:'REST refuses a connection drop when navigation cannot reveal model space'});
 Object.assign(cases,{placement_reselect:'D28 J2 reselects a free visible connection point after zoom with overflow y843 and zero native scroll'});
+Object.assign(cases,{reuse_params:'#1408 refuses a changed query list on the saved connection before any edit with a settled workflow checkpoint'});
 Object.assign(cases,{placement_dense:'D28 connection searches a narrow visible gap before unreachable overflow'});
 Object.assign(cases,{placement_before_drag:'REST checkpoints its unchanged graph when free space disappears before drag'});
 Object.assign(cases,{plain_label:'plain GET waits for buffered native URL and label changes before saving without parameter edits'});
@@ -167,7 +168,7 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
  try{
   const task={deadline:Date.now()+10000,document_id:'doc',origin:'http://example.test',build:'7.4.2',
    workflow_ref:workflow,...(reusing?{existing_target:{document_id:'doc',workflow_id:'flow',node_id:'rest'}}:{}),
-   connection:soap?{name:'SumService',wsdl_url:url,label:{mode:'custom',text:stage==='reuse_soap_alias_missing'?'Missing':'Echo'}}:{...(stage.startsWith('c5_request_')?{method:'POST',request_content_type:stage.slice(11)}:{}),...(stage.startsWith('c5_response_')?{response_content_type:stage.slice(12)}:{}),name:'Echo',base_url:'https://httpbin.org/anything',...(c1?{method:stage.slice(3),...(stage==='c1_DELETE'?{}:{request_content_type:'application/json'})}:{}),...(['mime','mime_stale'].includes(stage)?{response_content_type:'text/html'}:{})},query_parameters:stage==='plain_label'?[]:[{name:'Key',field:'Key'}]};
+   connection:soap?{name:'SumService',wsdl_url:url,label:{mode:'custom',text:stage==='reuse_soap_alias_missing'?'Missing':'Echo'}}:{...(stage.startsWith('c5_request_')?{method:'POST',request_content_type:stage.slice(11)}:{}),...(stage.startsWith('c5_response_')?{response_content_type:stage.slice(12)}:{}),name:'Echo',base_url:'https://httpbin.org/anything',...(c1?{method:stage.slice(3),...(stage==='c1_DELETE'?{}:{request_content_type:'application/json'})}:{}),...(['mime','mime_stale'].includes(stage)?{response_content_type:'text/html'}:{})},query_parameters:stage==='plain_label'?[]:stage==='reuse_params'?[{name:'limit',field:'limit'}]:[{name:'Key',field:'Key'}]};
   const result=['placement_native','placement_reselect'].includes(stage)?await vm.runInNewContext('('+makeRestConnectionCode(task)+')',{get document(){return globalThis.document;},innerWidth:1280,innerHeight:800})(page):await restConnectionCapability(page,task,async()=>{
    const graph=structuredClone(placementGraph);
    if(reusing&&++serviceGraphReads===2&&stage==='reuse_changed')graph.rest_connection_links=[];
@@ -208,6 +209,13 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
   }
   if(stage.startsWith('c5_')){assert.equal(result.verified,true,result.error);assert.equal(wizardCloses,2);if(stage.startsWith('c5_request_'))assert.equal(result.connection.request_content_type,stage.slice(11));else assert.equal(result.connection.response_content_type,stage.slice(12));return;}
   if(c1){assert.equal(result.verified,true,result.error);assert.equal(result.connection.method,stage.slice(3));if(stage!=='c1_DELETE')assert.equal(result.connection.request_content_type,'application/json');return;}
+  if(stage==='reuse_params'){
+   assert.equal(result.verified,false);assert.match(result.error,/saved query parameters differ; use a NEW connection name/);
+   assert.equal(result.cleanup_complete,true);assert.equal(result.effect_possible,true);
+   assert.deepEqual(result.pre_target_checkpoint.graph,placementGraph);assert.equal(result.pre_target_checkpoint.connection.name,'Echo');
+   assert.equal(fills,0);assert.equal(queryFills,0);assert.equal(responseFills,0);assert.equal(wizardCloses,1);
+   assert.equal(downCount,0);assert.equal(upCount,0);return;
+  }
   if(reusing){assert.equal(downCount,0);assert.equal(upCount,0);assert.equal(queryFills,0);if(['reuse','reuse_hidden_controls'].includes(stage)){assert.equal(result.verified,true,result.error);assert.equal(result.connection.reference_node_id,'saved-reference');assert.equal(serviceGraphReads,2);}else{assert.equal(result.verified,false);assert.match(result.error,/requested connection differs|source owner differs|connection changed|connection is ambiguous|complete owned graph/);}return;}
   if(stage==='placement_dense'){assert.equal(result.verified,true,result.error);assert.equal(navigationCalls,0);assert.equal(downCount,1);assert.equal(upCount,1);return;}
   if(stage==='placement_reselect'){

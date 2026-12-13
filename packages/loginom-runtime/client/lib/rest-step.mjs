@@ -41,7 +41,10 @@ export async function runRestStep(options,ctx,kind,makeCode,parameters,config,pr
     ||protocol==='soap'&&parameters.connection?.label?.mode==='custom'
       &&checkpoint.connection?.name?.trim()===parameters.connection.label.text.trim())){
   operation.preTargetGraph=structuredClone(checkpoint.graph);
-  operation.preTargetWarnings=['The saved '+protocol.toUpperCase()+' connection '+JSON.stringify(checkpoint.connection.name)
+  operation.preTargetWarnings=[parameters.existing_target
+   ?'The existing '+protocol.toUpperCase()+' and its saved connection '+JSON.stringify(checkpoint.connection.name)
+    +' were not changed. Opening the saved connection settings may have deactivated that '+protocol.toUpperCase()+': execute it again before reading its output.'
+   :'The saved '+protocol.toUpperCase()+' connection '+JSON.stringify(checkpoint.connection.name)
    +' remains in the module with its reread settings. Its graph reference and the '+protocol.toUpperCase()+' target were not created.'];
   operation.cleanupConfirmed=true;
   operation.nodeApply.cleanup_complete=true;

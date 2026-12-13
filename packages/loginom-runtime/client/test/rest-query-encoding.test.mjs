@@ -242,6 +242,39 @@ test('LAB-1904 changed connection on an existing REST names the same replacement
  assert.match(error.message,/dock_node_delete the replaced REST rest and then its generated URL encoder old \(NodeRef only, no label\)\./);
  assert.match(error.message,/transform\.col_union_data union inputs:\[\{output:0,input:0\},\{output:1,input:1\}\]/);
  assert.deepEqual(calls,['observe','connection','observe']);assert.deepEqual(graph,before);
- const other=await run('REST connection: saved query parameters differ');
- assert.equal(other.message,'REST connection: saved query parameters differ');assert.deepEqual(calls,['observe','connection']);
+ // #1408: a changed query list on the saved connection is the same replacement case.
+ const other=await run('REST connection: saved query parameters differ; use a NEW connection name for another query list');
+ assert.match(other.message,/saved query parameters differ.*next_step: 1\) dock_node_apply with a NEW operation_id/);
+ assert.deepEqual(calls,['observe','connection','observe']);assert.deepEqual(graph,before);
+ const foreign=await run('REST connection: package, module or active tab changed');
+ assert.equal(foreign.message,'REST connection: package, module or active tab changed');assert.deepEqual(calls,['observe','connection']);
+});
+
+// #1408: a new query list on an existing REST without a data link reached the saved-connection refusal
+// only after the generated encoder existed; that child effect then kept release from settling.
+test('#1408 existing REST checks its saved connection before creating a query encoder',async()=>{
+ const r={...request(),target:{kind:'existing',type:'integration.rest_request',ref:{document_id:'doc',workflow_id:'flow',node_id:'rest'}},
+  mode:'request',finish:'execute',mappings:[],read:{ports:[],sample_rows:0,require_exact_numbers:false}};
+ r.parameters.connection={name:'Echo',base_url:'https://echo.test/anything'};
+ const id=node_id=>({document_id:'doc',workflow_id:'flow',node_id});
+ const graph={complete:true,interaction_ready:true,document_id:'doc',workflow_ref:r.workflow_ref,
+  nodes:[{ref:id('rest'),type:'integration.rest_request'},{ref:id('import'),type:'variables.to_table'}],links:[]};
+ const before=structuredClone(graph),calls=[],events=[];
+ const operation={id:r.operation_id,parameters:r,nodeTargetAdapter:{observe:async()=>{calls.push('observe');return structuredClone(graph);}}};
+ const drivers=createRestRequestNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'}).nodeApplyDriverFactory({operation,now:Date.now,
+  onRecord:async e=>{events.push(e);return e;},receiptOptions:()=>({}),
+  execute:async code=>{
+   if(!/rest_connection/.test(code))throw Error('encoder started before the saved connection check');
+   calls.push('connection');
+   return {status:'AMBIGUOUS',action_key:'node.rest.connection.internal',action_revision:'1',operation_id:operation.id+':n'+operation.nodeStepSequence,
+    phase:'connection',effect_possible:true,cleanup_complete:true,
+    output:{verified:false,effect_possible:true,cleanup_complete:true,pre_target_checkpoint:{graph:before,connection:r.parameters.connection}},
+    error:{code:'REST_STEP_UNCONFIRMED',message:'REST connection: saved query parameters differ; use a NEW connection name for another query list'},trace:[]};
+  }});
+ const error=await drivers.beforeTarget({deadline:Date.now()+60000}).then(()=>assert.fail('must refuse'),e=>e);
+ assert.match(error.message,/saved query parameters differ.*next_step: 1\) dock_node_apply with a NEW operation_id/);
+ assert.deepEqual(calls,['observe','connection','observe']);
+ assert.equal(operation.restQueryEncoder,undefined);
+ assert.equal(events.some(e=>e.operation_id?.startsWith('rest-url-')),false);
+ assert.deepEqual(graph,before);
 });

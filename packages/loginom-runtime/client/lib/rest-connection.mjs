@@ -181,13 +181,40 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
     ...(t.connection.response_content_type!==undefined?{response_content_type:await value('pedResponseContentType;ValueControl')}:{}),
     parameters:await find(fields+'grdParams;tbl').locator('[data-tid^='+JSON.stringify(fields+'colName_')+']').evaluateAll(es=>es.filter(e=>e.getBoundingClientRect().width>0).map(e=>({name:e.textContent.trim(),tid:e.getAttribute('data-tid'),type:e.parentElement.querySelector('[data-columnid="colDataType"]')?.textContent.trim()})))};
   };
+  const returnToWorkflow=async()=>{
+   await click(moduleTid);
+   const workflow=await wait('original workflow entry',async()=>{
+    const es=await page.locator('[data-tid^='+JSON.stringify(t.workflow_ref.prefix+';ListViewForm;cntTile;ListView;headercontainer;title_')+']').evaluateAll((es,label)=>es.filter(e=>e.textContent.trim()===label).map(e=>e.getAttribute('data-tid')),t.workflow_ref.navigation_path.at(-1).label);return es.length===1?es[0]:null;
+   });
+   await click(workflow,true);const graphTid=t.workflow_ref.prefix+';ModelForm;cmpDiagram';await wait('original workflow graph',()=>find(graphTid).isVisible());await quiet();
+   return graphTid;
+  };
+  // LAB-1904: a saved connection keeps its method, URL and query list. Refuse before any edit, close the
+  // unchanged wizard and return to the workflow, so release settles from this checkpoint (#1408).
+  const savedConnectionRefusal=async(saved,message)=>{
+   await click(wizard+';btnDone');await wait('unchanged connection wizard closed',()=>find(form+';cntTile;ListView;tbl').isVisible());await quiet();
+   await returnToWorkflow();
+   const graph=await readPlacementGraph(page,{request:{document_id:t.document_id,workflow_ref:t.workflow_ref},origin:t.origin,build:t.build,types});
+   need(graph.complete===true&&graph.interaction_ready===true&&graph.document_id===t.document_id&&JSON.stringify(graph.workflow_ref)===JSON.stringify(t.workflow_ref),
+    'complete idle workflow graph required for connection checkpoint');
+   return {verified:false,cleanup_complete:true,effect_possible:true,pre_target_checkpoint:{graph,connection:{name:saved.name,base_url:saved.base_url}},
+    error:protocol+' connection: '+message};
+  };
   let observed,persisted;
   if(soapSettings)observed=await soapSettings({...soapUi,guard:verifyConnectionOwner});
   else{
   observed=await read();
   need(['GET','POST','PUT','PATCH','DELETE'].includes(observed.method)&&observed.url_mode==='Строка запроса'&&observed.authentication==='Не требуется'&&!observed.ignore_certificate,'only HTTP/query without authentication and with certificate verification is supported');
   const method=t.connection.method??(existing.length?observed.method:'GET');
-  need(!existing.length||observed.method===method,'saved connection method differs; use a NEW connection name for another method');
+  if(existing.length){
+   // Reread once: the first read can still show an unmaterialized parameter row.
+   const saved=await read(),names=list=>JSON.stringify(list.map(p=>p.name));
+   const differs=saved.method!==method?'saved connection method differs; use a NEW connection name for another method'
+    :t.connection.base_url&&saved.base_url!==t.connection.base_url?'saved connection URL differs; use a NEW connection name for another URL'
+    :names(saved.parameters)!==names(t.query_parameters)||!saved.parameters.every(p=>p.type==='Строковый')
+     ?'saved query parameters differ; use a NEW connection name for another query list':null;
+   if(differs)return await savedConnectionRefusal(saved,differs);
+  }
   if(observed.method!==method){
    await click(fields+'pedVerb;ValueControl');
    await click(fields+'pedVerb;ValueControl;boundlist;'+method);
@@ -237,11 +264,7 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
    parameters:await find(fields+'grdParams;tbl').locator('[data-tid^='+JSON.stringify(fields+'colName_')+']').evaluateAll(es=>es.filter(e=>e.getBoundingClientRect().width>0).map(e=>({name:e.textContent.trim(),tid:e.getAttribute('data-tid'),type:e.parentElement.querySelector('[data-columnid="colDataType"]')?.textContent.trim()})))};
   need(JSON.stringify(persisted)===JSON.stringify(observed),'saved connection readback differs');
   await click(wizard+';btnDone');await wait('connection readback closed',()=>find(form+';cntTile;ListView;tbl').isVisible());
-  await click(moduleTid);
-  const workflow=await wait('original workflow entry',async()=>{
-   const es=await page.locator('[data-tid^='+JSON.stringify(t.workflow_ref.prefix+';ListViewForm;cntTile;ListView;headercontainer;title_')+']').evaluateAll((es,label)=>es.filter(e=>e.textContent.trim()===label).map(e=>e.getAttribute('data-tid')),t.workflow_ref.navigation_path.at(-1).label);return es.length===1?es[0]:null;
-  });
-  await click(workflow,true);const graphTid=t.workflow_ref.prefix+';ModelForm;cmpDiagram';await wait('original workflow graph',()=>find(graphTid).isVisible());await quiet();
+  const graphTid=await returnToWorkflow();
   const connection=soapSettings?persisted:{name:persisted.name,base_url:persisted.base_url,method:persisted.method,url_mode:'query',authentication:'none',verify_server_certificate:true,...(t.connection.request_content_type!==undefined?{request_content_type:persisted.request_content_type}:{}),...(t.connection.response_content_type!==undefined?{response_content_type:persisted.response_content_type}:{}),query_parameters:persisted.parameters.map(p=>p.name)};
   if(reusedReference){
    const graph=await readPlacementGraph(page,{request:{document_id:t.document_id,workflow_ref:t.workflow_ref},origin:t.origin,build:t.build,types});

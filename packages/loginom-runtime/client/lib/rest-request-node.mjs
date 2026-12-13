@@ -161,20 +161,26 @@ export function createRestRequestNodeSupport(config){
     // Prepare values through the existing JS lifecycle, rather than requiring
     // the model to author a codec or changing the caller's source table.
     // Preserve the already confirmed data edge on reconfiguration.
+    const connect=async()=>{
+     try{return await runRestStep(options,{...ctx,document_id:request.document_id,workflow_ref:request.workflow_ref},'connection',makeRestConnectionCode,{...request.parameters,...(request.target.kind==='existing'?{existing_target:request.target.ref}:{})},config);}
+     catch(error){
+      // LAB-1904: an existing REST keeps its saved connection (rest-connection.mjs:148).
+      // Name the same replacement steps from a read-only graph, never a bare new REST.
+      if(request.target.kind!=='existing'||!/requested connection differs from the existing REST reference|saved connection (method|URL) differs|saved query parameters differ/.test(error?.message??''))throw error;
+      let graph=null;
+      try{graph=await options.operation.nodeTargetAdapter.observe({document_id:request.document_id,workflow_ref:request.workflow_ref},ctx.deadline,ctx.signal);}catch{throw error;}
+      if(graph?.complete!==true||graph.document_id!==request.document_id||JSON.stringify(graph.workflow_ref)!==JSON.stringify(request.workflow_ref))throw error;
+      const input=graph.links.filter(link=>link.target===request.target.ref.node_id&&link.input===0);
+      error.message=error.message+'. '+restReplacementStep(graph,request.target.ref.node_id,input.length===1?input[0]:null);
+      throw error;
+     }
+    };
+    // #1408: the saved connection of an existing REST may refuse a new query list. Check it before the
+    // generated encoder exists, so that refusal leaves the graph unchanged and release can settle.
+    const encode=request.inputs.length>0&&!existingInput&&request.parameters.query_parameters.length>0;
+    const checked=encode&&request.target.kind==='existing'?await connect():null;
     const target_inputs=request.inputs.length?(existingInput||!request.parameters.query_parameters.length?request.inputs:[await prepareQueryEncoder(options,ctx,config)]):null;
-    let result;
-    try{result=await runRestStep(options,{...ctx,document_id:request.document_id,workflow_ref:request.workflow_ref},'connection',makeRestConnectionCode,{...request.parameters,...(request.target.kind==='existing'?{existing_target:request.target.ref}:{})},config);}
-    catch(error){
-     // LAB-1904: an existing REST keeps its saved connection (rest-connection.mjs:148).
-     // Name the same replacement steps from a read-only graph, never a bare new REST.
-     if(request.target.kind!=='existing'||!/requested connection differs from the existing REST reference/.test(error?.message??''))throw error;
-     let graph=null;
-     try{graph=await options.operation.nodeTargetAdapter.observe({document_id:request.document_id,workflow_ref:request.workflow_ref},ctx.deadline,ctx.signal);}catch{throw error;}
-     if(graph?.complete!==true||graph.document_id!==request.document_id||JSON.stringify(graph.workflow_ref)!==JSON.stringify(request.workflow_ref))throw error;
-     const input=graph.links.filter(link=>link.target===request.target.ref.node_id&&link.input===0);
-     error.message=error.message+'. '+restReplacementStep(graph,request.target.ref.node_id,input.length===1?input[0]:null);
-     throw error;
-    }
+    const result=checked??await connect();
     connection=result.connection;return {...result,...(target_inputs?{target_inputs}:{})};
    },
    beforeInput:async(_,ctx,{channel})=>{
