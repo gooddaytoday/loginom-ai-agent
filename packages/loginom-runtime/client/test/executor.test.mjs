@@ -246,6 +246,19 @@ test('a lost Save response still reconciles within the inspect wire budget at 20
  assert.equal(writes,1);
 });
 
+// Beta 13.12: the pre-save module inventory is read object by object over RPC. Its 2 s cap expired
+// even on a two-node draft (2004 ms), so the Save kept no version evidence and every later overwrite
+// of the agent's own package was refused with SAVED_PACKAGE_VERSION_UNVERIFIED.
+test('Save gives the pre-save module inventory more than 2 s of its own deadline', async()=>{
+ const page=linkPage(), budgets=[];
+ const evaluate=page.evaluate.bind(page);
+ page.evaluate=(fn,arg)=>fn.name==='readSaveGraph'?(budgets.push(arg),Promise.resolve({nodes:[],links:[]})):evaluate(fn,arg);
+ const checkpoint=await savePackage(page,'/user/data/packages/budget.lgp','budget-save');
+ assert.equal(checkpoint.outcome.status,'SUCCEEDED',JSON.stringify(checkpoint.outcome.error));
+ assert.ok(budgets.length>0);
+ assert.ok(budgets.every(budget=>budget>=10000),JSON.stringify(budgets));
+});
+
 for(const origin of ['original reply','retained original reply','reconciliation only'])
 test('Save inspection uses the version from the original native receipt: '+origin,async()=>{
  const page=linkPage(),path='/user/data/packages/receipt-version.lgp',operationId='receipt-version';

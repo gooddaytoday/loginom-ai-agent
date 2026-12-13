@@ -2020,8 +2020,11 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     await interact(timeout => input.press('Tab', { timeout }));
     if (await input.inputValue() !== value) throw new Error('Loginom file name editor did not commit the requested path');
   };
+  // The module inventory is read object by object over RPC. 2 s expired even on a two-node draft, and a
+  // Save without module evidence keeps no file version, so every later overwrite of the agent's own package
+  // was refused. Give it a bounded share of the Save deadline instead.
   const captureSaveGraph = async () => {
-    try { saveGraph = await page.evaluate(readSaveGraph, Math.min(2000, Math.max(0, remaining() - 1000))); }
+    try { saveGraph = await page.evaluate(readSaveGraph, Math.min(30000, Math.max(0, remaining() - 1000))); }
     catch { saveGraph = null; }
   };
   const nativeSaveButton = () => {
