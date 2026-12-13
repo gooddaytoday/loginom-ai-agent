@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
@@ -125,6 +125,71 @@ test("lint validates the TSV and the exact card in its area", (t) => {
     assert.match(result.stderr, diagnostic)
   }
 })
+
+function componentFixture(t) {
+  const dir = mapFixture(t, [row("FILES-01", "Поддержано")])
+  const folder = join(dir, "components/demo")
+  mkdirSync(folder, { recursive: true })
+  const table = (names, rows) => [names, names.map(() => "---"), ...rows]
+    .map((values) => "| " + values.join(" | ") + " |").join("\n") + "\n"
+  const summary = table(["Компонент", "Строк", "Studio П/Пр/З/Н", "Цель Т/Д/И/Р", "Агент П/К/Ч/Пб/Н"],
+    [["demo", "1", "1/0/0/0", "1/0/0/0", "0/0/0/0/1"]])
+  const matrix = table(["№", "Состояние", "Действия", "Пояснение"], Array.from({ length: 15 }, (_, i) =>
+    [String(i + 1).padStart(2, "0"), ...(i === 0 ? ["Изучено", "DEMO-01", "—"] :
+      ["Неприменимо", "—", "В примере есть только выбор строки"])]))
+  const graph = ["```mermaid", "flowchart LR", "a -->|T01 Выбор| b", "```", ""].join("\n")
+  writeFileSync(join(dir, "map.md"), summary + "| Уникальные | 1 | — | — | — |\n")
+  writeFileSync(join(folder, "README.md"), summary + "\n" + matrix + "\n" + graph)
+  writeFileSync(join(folder, "actions.md"), table(
+    ["ID", "Условие", "Действие", "Результат", "Studio", "Цель", "Агент", "Основание", "Переход", "Связь", "Общее действие"],
+    [["DEMO-01", "Есть строка", "Выбрать", "Видно выделение", "Подтверждено", "Требуется",
+      "Не установлено", "E01, A01", "T01", "—", "—"]]))
+  writeFileSync(join(folder, "technical.md"), table(
+    ["Действия", "Наблюдение", "Как проверить", "Основание", "Эффект", "Просьбы"],
+    [["DEMO-01", "Строка выделена", "Сверить имя", "E01", "Нет", "FILES-01"]]))
+  return dir
+}
+
+function rejectEdit(t, file, before, after, reason) {
+  const dir = componentFixture(t)
+  const clean = run(dir, "lint", ".")
+  assert.equal(clean.status, 0, clean.stderr)
+  const path = join(dir, file)
+  const original = readFileSync(path, "utf8")
+  const edited = original.replace(before, after)
+  assert.notEqual(edited, original)
+  writeFileSync(path, edited)
+  const result = run(dir, "lint", ".")
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, reason)
+}
+
+test("component action requires evidence", (t) => {
+  rejectEdit(t, "components/demo/actions.md", "E01, A01", "", /actions.md.*пустая/)
+})
+
+test("component requires the technical page", (t) => {
+  const dir = componentFixture(t)
+  const path = join(dir, "components/demo/technical.md")
+  renameSync(path, join(dir, "detached.md"))
+  const result = run(dir, "lint", ".")
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /technical.md.*нет страницы/)
+})
+
+for (const name of ["components/demo/fourth.md", "components/demo.md"]) {
+  test("rejects extra component path " + name, t => {
+    const dir = componentFixture(t)
+    git(dir, "init", "-q")
+    writeFileSync(join(dir, name), "# Лишняя страница\n")
+    git(dir, "add", ".")
+    for (const flags of [[], ["--staged"]]) {
+      const result = run(dir, "lint", ".", ...flags)
+      assert.equal(result.status, 1)
+      assert.match(result.stderr, /лишний файл/)
+    }
+  })
+}
 
 test("lint rejects private tracker URLs anywhere in the map without printing the address", (t) => {
   const dir = mapFixture(t, [row("FILES-01", "Поддержано")])

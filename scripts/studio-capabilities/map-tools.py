@@ -36,6 +36,10 @@ TRACKER_PATH = re.compile(r"/lab/(?:issues|squads|agents|runtimes|projects|tasks
 REFERENCE = re.compile(r"\[([^\]\n]+)\]\[([^\]\n]+)\]")
 REFERENCE_DEFINITION = re.compile(r"^\[([^\]\n]+)\]: (\S+).*", re.MULTILINE)
 
+ACTION = "ID|Условие|Действие|Результат|Studio|Цель|Агент|Основание|Переход|Связь|Общее действие"
+MATRIX = "№|Состояние|Действия|Пояснение"
+TECH = "Действия|Наблюдение|Как проверить|Основание|Эффект|Просьбы"
+
 
 def migrate(source, directory):
     markdown = without_private_links(source.read_text(encoding="utf-8"))
@@ -174,6 +178,54 @@ def lint(files):
         name = f"areas/{row['area']}.md"
         if row["id"] not in areas.get(name, ()):
             raise ValueError(f"missing {row['id']} in {name}")
+
+    lint_components(files)
+
+
+def table(files, path, header):
+    if path not in files:
+        raise ValueError(f"{path}: нет страницы")
+    names = header.split("|")
+    rows = []
+    active = False
+    separator = False
+    for number, line in enumerate(files[path].splitlines(), 1):
+        if not line.startswith("|"):
+            active = False
+            continue
+        text = line.rstrip()
+        cells = [x.strip() for x in re.split(r"(?<!\\)\|", text[1:-1] if text.endswith("|") else text[1:])]
+        if cells == names:
+            if not text.endswith("|"):
+                raise ValueError(f"{path}:{number}: неверная шапка")
+            active = separator = True
+            continue
+        if not active:
+            continue
+        if not text.endswith("|") or len(cells) != len(names) or not all(cells):
+            raise ValueError(f"{path}:{number}: пустая ячейка или неверное число полей")
+        if separator:
+            if not all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells):
+                raise ValueError(f"{path}:{number}: неверный разделитель")
+            separator = False
+            continue
+        rows.append(cells)
+    if not rows:
+        raise ValueError(f"{path}: нет таблицы {names[0]}")
+    return rows
+
+
+def lint_components(files):
+    folders = sorted({p.split("/")[1] for p in files if p.startswith("components/") and p.count("/") >= 2})
+    for folder in folders:
+        table(files, f"components/{folder}/actions.md", ACTION)
+        table(files, f"components/{folder}/README.md", MATRIX)
+        table(files, f"components/{folder}/technical.md", TECH)
+    allowed = {f"components/{folder}/{page}" for folder in folders
+               for page in ("README.md", "actions.md", "technical.md")}
+    for path in files:
+        if folders and path.startswith("components/") and path not in allowed:
+            raise ValueError(f"{path}: лишний файл")
 
 
 def git(*args, check=True):
