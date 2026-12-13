@@ -7345,6 +7345,28 @@ test('lost-links confirmation refuses a mutation after its final checked target'
   assert.equal(result.status,'AMBIGUOUS');assert.equal(result.error.code,'UI_EPOCH_CHANGED');
   assert.equal(page.events.filter(e=>e==='click').length,1);
 });
+// Live r03 (7.4.2): the exact question was shown and owned, but an unrelated
+// mutation moved the epoch about 150 ms after Done, before the answer.
+test('lost-links confirmation re-verifies the same question after an unrelated mutation',async()=>{
+  for(const moves of [1,3,4]){
+    const {page}=await inputPortFinishFixture('lost_links'),snapshot=await page.observe();
+    const done=snapshot.ui.elements.find(e=>e.wizard_finish?.mode==='input_port'),evaluate=page.evaluate.bind(page);
+    let injected=0;
+    page.evaluate=(fn,arg)=>{
+      const yes=page.document.querySelectorAll('[data-tid="msgbox;tlb;yes"]')[0];
+      if(yes&&injected<moves&&fn.toString().includes('state.captureMutations(state.observer.takeRecords());')&&fn.toString().includes('return {document:state.epoch')){
+        injected++;page.mutationObserver.pending.push({type:'childList',target:page.document.body});
+      }
+      return evaluate(fn,arg);
+    };
+    const result=await page.act({verb:'finish_wizard',ref:done.ref},snapshot),settled=moves<=3;
+    assert.equal(result.status,settled?'SUCCEEDED':'AMBIGUOUS',moves+JSON.stringify(result.error));
+    if(!settled)assert.equal(result.error.code,'UI_EPOCH_CHANGED');
+    assert.equal(page.events.filter(e=>e==='click').length,settled?2:1,String(moves));
+    assert.equal(result.trace.filter(e=>e.event==='wizard_lost_links_deleted').length,settled?1:0,String(moves));
+    assert.equal(result.trace.filter(e=>e.event==='wizard_lost_links_reverified').length,Math.min(moves,3),String(moves));
+  }
+});
 test('input-port finish retries a timed graph read once without repeating Done',async()=>{
  for(const persistent of [false,true]) {
   const {page}=await inputPortFinishFixture('ellipsis'),snapshot=await page.observe();

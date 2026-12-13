@@ -5277,14 +5277,32 @@ function readRenderedInputMapping(observation) {
             ||!owned(fresh))return false;
           const wizardRoot=postActionRoot;postActionRoot=dialog.ref;
           try{
+            // An unrelated mutation can move the epoch between the final check and
+            // the answer (live r03, about 150 ms after Done). Nothing was clicked:
+            // re-verify the same question at most three times and answer only after
+            // a fully verified cycle. A changed question still refuses.
+            let reverified=0;
+            const moved=async()=>{
+              if(reverified>=3)fail('UI_EPOCH_CHANGED','The lost-links question changed before confirmation');
+              record('wizard_lost_links_reverified',{dialog_ref:dialog.ref,attempt:++reverified});
+              await page.waitForTimeout(Math.min(100,timeout()));
+              return true;
+            };
+            for(;;){
             const prompt=await readUi();
             const title='Loginom '+current.loginom_build,shown=prompt.ui.dialogs;
             const buttons=Object.entries({yes:'Удалить и продолжить',no:'Не удалять и продолжить',cancel:'Отмена'}).map(([name,label])=>
               prompt.ui.elements.filter(e=>e.tid==='msgbox;tlb;'+name&&e.label===label&&e.signature?.dialog_ref===dialog.ref&&e.allowed_actions.includes('click')));
             if(!owned(prompt)||shown.length!==1||shown[0].ref!==dialog.ref||shown[0].title!==title||buttons.some(b=>b.length!==1)
-              ||shown[0].text!==title+' Обнаружены связи с несуществующими объектами. Вы хотите удалить все потерянные связи и продолжить? Удалить и продолжить Не удалять и продолжить Отмена')return false;
+              ||shown[0].text!==title+' Обнаружены связи с несуществующими объектами. Вы хотите удалить все потерянные связи и продолжить? Удалить и продолжить Не удалять и продолжить Отмена'){
+              if(reverified)fail('UI_EPOCH_CHANGED','The lost-links question changed before confirmation');
+              return false;
+            }
             const checked=await readUi();
-            if(!owned(checked)||!same(prompt.ui.dialogs,checked.ui.dialogs)||!same(prompt.dom_epoch,checked.dom_epoch))return false;
+            if(!owned(checked)||!same(prompt.ui.dialogs,checked.ui.dialogs)||!same(prompt.dom_epoch,checked.dom_epoch)){
+              if(!reverified)return false;
+              if(await moved())continue;
+            }
             const target=await checkedHandle(buttons[0][0],checked.ui.elements.find(e=>e.ref===buttons[0][0].ref),'click');
             if(task.prepared_node_context&&!same(await boundNode(),current.prepared_node_context))return false;
             const epoch=await page.evaluate(()=>{
@@ -5292,10 +5310,11 @@ function readRenderedInputMapping(observation) {
               if(!state?.observer)return null;state.captureMutations(state.observer.takeRecords());
               return {document:state.epoch,revision:state.revision};
             });
-            if(!same(checked.dom_epoch,epoch))fail('UI_EPOCH_CHANGED','The lost-links question changed before confirmation');
+            if(!same(checked.dom_epoch,epoch)&&await moved())continue;
             lostLinksDeleted=true;await clickAt(target,1);
             record('wizard_lost_links_deleted',{dialog_ref:dialog.ref,button:'msgbox;tlb;yes'});
             return true;
+            }
           }finally{postActionRoot=wizardRoot;}
         };
         const readOpeningUi=async()=>{
