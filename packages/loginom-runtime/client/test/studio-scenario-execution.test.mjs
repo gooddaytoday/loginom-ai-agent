@@ -868,6 +868,21 @@ test('SCN-43 redacts server credentials before splitting the diagnostic into pag
       'status=500&X-Amz-Signature= [redacted]&keep=42','at scenario'].join('\n'));
 });
 
+test('SCN-42 masks dotted response headers in the browser diagnostic',async()=>{
+  const {run,addNode}=fixture();
+  const node=addNode('js','javascript','JavaScript',3);
+  node.data.GetLastActivateExceptionInfo=async ref=>{
+    ref.$={ExceptionClass:'ScriptException',
+      Message:'response.headers.Set-Cookie: '+'fictional-value\nresponse.status: 500'};
+    return true;
+  };
+
+  const receipt=await run('read_error',{node_id:'js'});
+  assert.equal(receipt.status,'SUCCEEDED');
+  assert.ok(receipt.output.diagnostic==='response.headers.Set-Cookie: [redacted]\nresponse.status: 500',
+    'mask the response header value and retain the following status');
+});
+
 test('SCN-43 reads and paginates a loading console, then restores its collapsed panel and Processes tab',async()=>{
   let loading=false,polls=0,storeFailed=false;
   const {run,addNode,calls,main}=fixture({poll:()=>{

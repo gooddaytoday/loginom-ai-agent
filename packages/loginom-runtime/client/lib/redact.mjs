@@ -13,10 +13,13 @@ export function createTextRedactor(known = new Set()) {
   const headerName = `(?:proxy-)?authorization|(?:set-)?cookie|api[_-]?key|x-amz-(?:credential|signature)|` +
     `(?:${httpToken}{0,127}-)?(?:api-?key|token|secret|password|auth)(?:-${httpToken}{0,127})?`;
   const sensitiveHeader = new RegExp(`^(?:${headerName})$`, 'i');
-  const header = String.raw`(?<!${httpToken})(?:${headerName})[ \t]*:[ \t]*[^\r\n]+`;
+  const sensitiveUrlParameter = key => secretField(key) || sensitiveHeader.test(key) || /^(?:key|sig|signature|credential)$/i.test(key);
+  // Diagnostics can qualify the header with a dotted field path.
+  const headerStart = String.raw`(?:(?<!${httpToken})|(?<=\.))`;
+  const header = String.raw`${headerStart}(?:${headerName})[ \t]*:[ \t]*[^\r\n]+`;
   // Treat URLs as units so a free-text replacement cannot split their query.
   const url = /https?:\/\/[^\s<>"'`]+/i;
-  const labeledHeader = String.raw`(?:(?<!${httpToken})|(?<=[&']))(?:${headerName})["']?`;
+  const labeledHeader = String.raw`(?:${headerStart}|(?<=[&']))(?:${headerName})["']?`;
   const credential = String.raw`(?:${labeledHeader}|пароль|токен|секретный ключ|\b(?:[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)|passwd|access[_-]?token|refresh[_-]?token|client[_-]?secret)\b["']?)\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}&]+)`;
   const binary = /data:(?:image|audio|video|application)\/[^\s"']+/i;
   const diagnosticParts = new RegExp(`(${url.source})|(${header}|${credential})|${binary.source}`, 'gi');
@@ -45,10 +48,15 @@ export function createTextRedactor(known = new Set()) {
       if (!urlText) return '[binary omitted]';
       try {
         const url = new URL(urlText);
-        if (url.pathname.split('/').some(part => secretField(decodeURIComponent(part)))) return url.origin+'/';
+        for (const part of url.pathname.split('/')) {
+          if (secretField(decodeURIComponent(part))) return url.origin+'/';
+          for (const [, key] of part.matchAll(/;([^;=]+)=/g)) {
+            if (sensitiveUrlParameter(decodeURIComponent(key))) return url.origin+'/';
+          }
+        }
         if (url.username || url.password) { url.username = ''; url.password = ''; }
         for (const key of [...url.searchParams.keys()]) {
-          if (secretField(key) || sensitiveHeader.test(key) || /^(?:key|sig|signature|credential)$/i.test(key)) url.searchParams.set(key, marker);
+          if (sensitiveUrlParameter(key)) url.searchParams.set(key, marker);
         }
         if (url.hash && /token|password|secret|key|auth/i.test(url.hash)) url.hash = marker;
         return url.href;
