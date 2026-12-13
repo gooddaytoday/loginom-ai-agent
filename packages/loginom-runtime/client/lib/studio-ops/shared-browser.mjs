@@ -228,6 +228,7 @@ export function studioBrowserRuntime(task) {
     const prefix = task.workflowRef?.prefix ?? '';
     const tabTid = task.workflowRef?.tab_tid;
     const tab = tabTid ? one(exact(tabTid), 'active workflow tab') : null;
+    const activeCardTab = card?.tab?.el?.dom ?? null;
 
     let preparedSessionId = null;
     try {
@@ -265,11 +266,17 @@ export function studioBrowserRuntime(task) {
       owner.local === conn.FSession &&
       (!writable || pkg?.ReadOnly === false) &&
       (task.packagePath == null ? path === null : path === task.packagePath) &&
-      Boolean(tab && card && controller);
+      (prepare.boundPackagePath === undefined || path === prepare.boundPackagePath) &&
+      Boolean(tab && card && controller) &&
+      tab === prepare.tab &&
+      activeCardTab === tab &&
+      tab.classList?.contains?.('x-tab-active') === true;
 
     need(sessionValid, 'The original Studio session is unavailable');
 
-    if (!allowNested && active !== workflow) {
+    if (!allowNested) {
+      need(active === workflow, 'The active Studio workflow changed');
+    } else if (active !== workflow) {
       const chain = [];
       for (let node = active; node && chain.length < 32 && !chain.includes(node); node = node.ParentNode) {
         chain.push(node);
@@ -376,6 +383,7 @@ export function studioBrowserRuntime(task) {
     const yesButton = inside(dialog, 'msgbox;tlb;yes');
     if (
       !yesButton ||
+      isDisabled(yesButton, native(yesButton)) ||
       text(yesButton) !== 'Да' ||
       !text(messageEl ?? dialog).includes('Вы действительно хотите закрыть мастер настройки?')
     ) {

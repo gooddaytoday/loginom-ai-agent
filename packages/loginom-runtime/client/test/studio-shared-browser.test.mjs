@@ -154,3 +154,35 @@ test('makeStudioBrowserCode serializes shared runtime cleanly and enforces packa
   assert.equal(receipt.output.package_saved, false);
   assert.equal(receipt.phase, 'verified');
 });
+
+test('requireSession binds the workflow tab to the active workspace card and enforces allowNested', () => {
+  const fixture = createStudioFixture();
+  const otherTab = fixture.addElement(fixture.document.body, 'div', {
+    tid: 'MF;Workspace;t.br;tb-2',
+    text: 'Scenario 2',
+    className: 'x-tab x-tab-active',
+  });
+  const otherCard = { Controller: fixture.controller, tab: { el: { dom: otherTab } } };
+
+  // Switching to another workspace card while the original tab stays in the DOM must fail closed.
+  fixture.tab.classList.remove('x-tab-active');
+  fixture.main.Items.Workspace.getActiveTab = () => otherCard;
+  let runtime = createRuntime(fixture);
+  assert.throws(() => runtime.studio.requireSession(), /session is unavailable/);
+
+  // Even if x-tab-active is forged on the original tab, active card tab mismatch must fail closed.
+  fixture.tab.classList.add('x-tab-active');
+  assert.throws(() => runtime.studio.requireSession(), /session is unavailable/);
+
+  // Restore original card and verify allowNested distinguishes nested vs unrelated workflows.
+  fixture.main.Items.Workspace.getActiveTab = () => fixture.card;
+  const nestedSubmodel = { ParentNode: fixture.workflow };
+  fixture.controller.Node.data.node = nestedSubmodel;
+  runtime = createRuntime(fixture);
+  assert.throws(() => runtime.studio.requireSession({ allowNested: false }), /workflow changed/);
+  assert.equal(runtime.studio.requireSession({ allowNested: true }).active, nestedSubmodel);
+
+  const unrelatedWorkflow = { ParentNode: null };
+  fixture.controller.Node.data.node = unrelatedWorkflow;
+  assert.throws(() => runtime.studio.requireSession({ allowNested: true }), /workflow changed/);
+});

@@ -30,6 +30,24 @@ class FakeElement {
     this.attrs.class = value;
   }
 
+  get classList() {
+    const tokens = () => (this.attrs.class ?? '').split(/\s+/).filter(Boolean);
+    return {
+      contains: (name) => tokens().includes(name),
+      add: (...names) => {
+        const next = new Set(tokens());
+        for (const name of names) next.add(name);
+        this.attrs.class = [...next].join(' ');
+      },
+      remove: (...names) => {
+        const drop = new Set(names);
+        this.attrs.class = tokens()
+          .filter((name) => !drop.has(name))
+          .join(' ');
+      },
+    };
+  }
+
   get isConnected() {
     let node = this;
     while (node) {
@@ -200,7 +218,11 @@ export function createStudioFixture({
     return el;
   };
 
-  const tab = addElement(document.body, 'div', { tid: tabTid, text: 'Scenario 1' });
+  const tab = addElement(document.body, 'div', {
+    tid: tabTid,
+    text: 'Scenario 1',
+    className: 'x-tab x-tab-active',
+  });
 
   class PackageTreeNode {}
   class WorkFlowTreeNode {}
@@ -214,7 +236,7 @@ export function createStudioFixture({
   const workflow = Object.assign(new WorkFlowTreeNode(), { ParentNode: pkg });
   const model = Object.assign(new ModelForm(), { FView: { el: { dom: document.body } } });
   const controller = { Node: { data: { node: workflow } }, FController: model };
-  const card = { Controller: controller };
+  const card = { Controller: controller, tab: { el: { dom: tab } } };
   const nativeSession = { id: 'native-session' };
   const remoteSession = { id: 'remote-session' };
   const localSession = { id: 'local-session' };
@@ -393,6 +415,9 @@ export function createStudioFixture({
     pkg,
     workflow,
     controller,
+    card,
+    tab,
+    main,
     workspaceContext,
     page,
     addElement,
