@@ -89,13 +89,13 @@ async function changeSubmodel(page,task,inspect) {
   const control=tid=>click('control',{tid});
   const confirmClosed=async ()=>{
     const state=await until('closed_or_confirm');
-    if (state.confirm) await click('confirm_close');
+    if (state.confirm) await until('confirm_close');
     await until('closed');
   };
   const close=async ()=>{
     const state=await until('close_state');
     if (state.error) await click('dismiss_next_error');
-    if (state.open) await control(base+';btnClose');
+    if (state.open) await until('close_wizard');
     if (state.open || state.confirm) await confirmClosed();
   };
   const ports=()=>until('ports');
@@ -382,7 +382,7 @@ async function inspectSubmodel({task,phase,tid,record,column,observed}) {
     need(button,'The native submodel toolbar command is unavailable');
     if (opening) {
       r.wizardOpened=true;
-      r.closeSent=false;
+      r.close=undefined;
     } else {
       need(!r.structureSent,'The structure command was already dispatched');
       r.structureSent=true;
@@ -427,23 +427,61 @@ async function inspectSubmodel({task,phase,tid,record,column,observed}) {
   const errorRoot=messageBox?.el?.dom;
   const nextRejected=!!(r.nextSent && !r.doneSent && modal.length===1 && modal[0]===errorRoot
     && /Переход запрещ[её]н/i.test(errorRoot.innerText));
-  const closeMessage=unique('msgbox;cnt;cnt');
-  const confirmButton=unique('msgbox;tlb;yes');
-  const closeConfirmed=!!(r.closeSent && modal.length===1 && modal[0].contains(closeMessage)
-    && modal[0].contains(confirmButton) && closeMessage?.textContent.trim()==='Вы действительно хотите закрыть мастер настройки?');
+  if (['closed','closed_or_confirm','close_state','confirm_close','close_wizard'].includes(phase)) {
+    const masks=all('.bg-mask-message,.x-mask,.x-mask-msg');
+    const overlays=all('.x-menu,[role="menu"],[aria-modal="true"]');
+    const wizards=all('[data-tid$=";WizrdMCF"]');
+    const onlyWizard=wizard && wizards.length===1 && wizards[0]===wizard;
+    if (phase==='close_wizard') {
+      noForeignModal();
+      need(!r.close && onlyWizard,'The original wizard is unavailable for Close');
+      if (masks.length || overlays.length) return null;
+      const button=unique(wizardTid+';btnClose',wizard);
+      if (!point(button)) return null;
+      r.close={wizard,model,current};
+      button.click();
+      return {sent:true};
+    }
 
-  if (phase==='closed' || phase==='closed_or_confirm' || phase==='close_state') {
+    const [dialog]=modal, closeMessage=unique('msgbox;cnt;cnt'), confirmButton=unique('msgbox;tlb;yes');
+    const close=r.close;
+    const ownedClosePrompt=close && onlyWizard && close.wizard===wizard && close.model===model && close.current===current
+      && modal.length===1 && dialog.contains(closeMessage) && dialog.contains(confirmButton)
+      && closeMessage?.textContent.trim()==='Вы действительно хотите закрыть мастер настройки?'
+      && confirmButton?.textContent.trim()==='Да';
+    if (ownedClosePrompt) {
+      const component=globalThis.Ext?.getCmp?.(dialog.id);
+      const manager=component?.zIndexManager;
+      const backdrop=component?.el?.dom===dialog && component.modal===true && component.hidden===false
+        && !component.floatParent && manager?.front===component && manager.mask?.maskTarget===component.container
+        ? manager.mask?.dom : null;
+      // Studio can mask the exact wizard root while its own Close dialog is open.
+      need(masks.every(e=>(e===wizard && e.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)'))
+        || (e===backdrop && e.matches('.x-mask:not(.bg-mask-message):not(.x-mask-msg)')))
+        && overlays.every(e=>e===dialog),'An unrelated Studio overlay blocks the close confirmation');
+      const prompt=close.prompt;
+      need(!prompt || prompt.dialog===dialog && prompt.message===closeMessage && prompt.button===confirmButton,
+        'The original wizard close confirmation changed');
+      if (phase==='closed' || close.confirmSent) return null;
+      if (phase==='confirm_close') {
+        need(prompt,'The owned wizard close confirmation was not observed');
+        if (!point(confirmButton)) return null;
+        close.confirmSent=true;
+        confirmButton.click();
+        return {sent:true};
+      }
+      if (!point(confirmButton)) return null;
+      close.prompt??={dialog,message:closeMessage,button:confirmButton};
+      return {confirm:true};
+    }
+    need(phase!=='confirm_close','The owned wizard close confirmation is unavailable');
     if (busy) return null;
     if (phase==='close_state' && nextRejected) return {open:true,error:true};
-    if (closeConfirmed) return phase==='closed'?null:{confirm:true};
     noForeignModal();
-    if (phase==='close_state' && wizard) return {open:true};
+    if (close && (masks.length || overlays.length)) return null;
+    if (phase==='close_state' && wizard) return close?null:{open:true};
     if (unique(wizardTid) && !wizard) throw Error('A different wizard is open');
     return graphReady ? {closed:true} : null;
-  }
-  if (phase==='confirm_close') {
-    need(closeConfirmed,'The owned wizard close confirmation is unavailable');
-    return point(confirmButton);
   }
   if (phase==='next_result' && nextRejected) {
     r.refusal='Loginom rejected the port settings at Next';
@@ -469,10 +507,9 @@ async function inspectSubmodel({task,phase,tid,record,column,observed}) {
   const form=unique(formTid,wizard);
   const gridElement=unique(gridTid,form);
   if (phase==='control' && tid!==wizardTid+';btnNext') {
-    need([wizardTid+';btnClose','roweditorbuttons;update',
+    need(['roweditorbuttons;update',
       gridTid+';tbl;GroupHeader;'+(p.direction==='input'?0:1)+';AddButton'].includes(tid),'Unexpected wizard control');
     const button=point(unique(tid,wizard));
-    if (button && tid.endsWith(';btnClose')) r.closeSent=true;
     if (button && tid.endsWith(';AddButton')) r.addGroup=p.direction;
     return button;
   }

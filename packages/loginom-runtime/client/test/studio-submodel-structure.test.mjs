@@ -20,13 +20,17 @@ const op=()=>findStudioOp('dock_submodel_structure');
 const prefix='MF;TF-1', wizardTid=prefix+';WizrdMCF', form=wizardTid+';GenericModelComponentWizard', grid=form+';grdModelPorts';
 const scope={document_id:'doc',workflow_id:'wf'};
 const portRequest={...scope,operation_id:'port',mode:'configure_port',node_id:'submodel',direction:'input',port_kind:'table',name:'Sales'};
-function fixture(t,{loseStructure=false,loseDone=false,loseClose=false,failRestore=false,rejectNext=false,initialPorts=[]}={}) {
+function fixture(t,{loseStructure=false,loseDone=false,loseClose=false,confirmClose=false,modalMask=false,
+  changeConfirmation,failRestore=false,rejectNext=false,initialPorts=[]}={}) {
   const page=new Page(), app=page.app, gestures=[], handlers=new Map(), ext=new Map();
   const add=(parent,tid,handler,text='',klass='')=>{
     const e=page.add(handler?'button':'div',tid,text,{x:40+handlers.size*24,y:110,width:20,height:20},parent);
     e.attrs.class=klass;
     Object.defineProperty(e,'innerText',{get:()=>e.textContent});
-    if (handler) handlers.set(e,handler);
+    if (handler) {
+      handlers.set(e,handler);
+      e.click=handler;
+    }
     return e;
   };
   const makeNode=(id,generic=false,offscreen=false)=>{
@@ -147,7 +151,7 @@ function fixture(t,{loseStructure=false,loseDone=false,loseClose=false,failResto
         '',d.Caption==='Переменные'?'x-item-disabled':'');
     }
   };
-  let closeReplyLost=false;
+  let closeReplyLost=false, confirmation;
   addControl('btnSetup',()=>{
     gestures.push('setup');
     wizard=add(page.document.body,wizardTid,null);
@@ -162,17 +166,31 @@ function fixture(t,{loseStructure=false,loseDone=false,loseClose=false,failResto
       getNode:r=>r.element,getRecord:e=>readRows.find(r=>r.element===e)})});
     const close=()=>{
       gestures.push('close');
-      if (!loseClose) return resetGraph();
-      loseClose=false;
+      if (!confirmClose && !loseClose) return resetGraph();
+      if (confirmClose) wizard.attrs.class='bg-mask-message';
+      confirmClose=false;
+      const shade=modalMask ? add(page.document.body,null,null,'','x-mask') : null;
+      modalMask=false;
       const dialog=add(page.document.body,'msgbox',null,'','x-window');
-      add(dialog,'msgbox;cnt;cnt',null,'Вы действительно хотите закрыть мастер настройки?');
-      add(dialog,'msgbox;tlb;yes',()=>{
+      if (shade) {
+        dialog.id='close-dialog';
+        const component={el:{dom:dialog},modal:true,hidden:false,container:{dom:page.document.body}};
+        component.zIndexManager={front:component,mask:{dom:shade,maskTarget:component.container}};
+        ext.set(dialog.id,component);
+      }
+      const message=add(dialog,'msgbox;cnt;cnt',null,'Вы действительно хотите закрыть мастер настройки?');
+      const button=add(dialog,'msgbox;tlb;yes',()=>{
         gestures.push('confirm-close');
         dialog.remove();
+        shade?.remove();
         resetGraph();
-      });
-      closeReplyLost=true;
-      throw Error('lost Close response');
+      },'Да');
+      confirmation={dialog,message,button};
+      if (loseClose) {
+        loseClose=false;
+        closeReplyLost=true;
+        throw Error('lost Close response');
+      }
     };
     add(wizard,wizardTid+';btnClose',close);
     add(wizard,wizardTid+';btnNext',()=>{
@@ -229,6 +247,10 @@ function fixture(t,{loseStructure=false,loseDone=false,loseClose=false,failResto
   page.context.Date={now:()=>time};
   page.evaluate=async(fn,arg)=>{
     if (closeReplyLost) throw Error('Original browser call disconnected');
+    if (arg?.phase==='confirm_close' && changeConfirmation) {
+      changeConfirmation({...confirmation,page,add,wizard,controller,conn,prep});
+      changeConfirmation=undefined;
+    }
     return typeof fn==='string'?runInContext(fn,page.context):runInContext('('+fn+')',page.context)(arg);
   };
   page.waitForTimeout=async ms=>{time+=ms;};
@@ -279,6 +301,18 @@ for (const optional of [true,false]) test('SCN-34 commits and rereads a table in
   assert.equal(f.runtime.hasUnsettledWork(),false);
 });
 
+test('SCN-34 closes the masked readback wizard after its own confirmation',async t=>{
+  const f=fixture(t,{confirmClose:true});
+  const result=await f.runtime.runStudioOp(op(),{...portRequest,optional:true});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(result.output.port.optional,true);
+  assert.equal(result.output.input_count,1);
+  assert.equal(f.ports().length,1);
+  assert.deepEqual(f.gestures,['setup','add','next','done','setup','close','confirm-close']);
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+});
+
 test('SCN-34 rejects required Variables before opening a wizard',async t=>{
   const f=fixture(t);
   const result=await f.runtime.runStudioOp(op(),{...portRequest,port_kind:'variables',optional:false});
@@ -290,13 +324,14 @@ test('SCN-34 rejects required Variables before opening a wizard',async t=>{
 
 for (const rejectNext of [false,true]) test('SCN-34 closes and proves the input count after '+(rejectNext?'native Next rejection':'duplicate input'),async t=>{
   const initialPorts=[{SocketType:0,Caption:'Таблица',Name:rejectNext?'Existing':'Sales',DisplayName:'Original',Optional:false}];
-  const f=fixture(t,{initialPorts,rejectNext});
+  const f=fixture(t,{initialPorts,rejectNext,confirmClose:!rejectNext});
   const result=await f.runtime.runStudioOp(op(),{...portRequest,optional:true});
   assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
   assert.match(result.error.message,rejectNext?/rejected.*Next/:/already exists/);
   assert.equal(result.output.input_count,1);
   assert.deepEqual(f.ports(),initialPorts);
-  assert.ok(!f.gestures.includes('done'));
+  if (rejectNext) assert.ok(!f.gestures.includes('done'));
+  else assert.deepEqual(f.gestures,['setup','close','confirm-close','setup','close']);
   assert.equal(f.runtime.hasUnsettledWork(),false);
 });
 
@@ -332,8 +367,9 @@ test('recovery reads committed ports and closes the temporary readback wizard wi
   assert.equal(f.runtime.hasUnsettledWork(),false);
 });
 
-test('recovery answers the open wizard confirmation after a lost Close response',async t=>{
-  const f=fixture(t,{loseClose:true});
+for (const modalMask of [false,true]) test('recovery answers the wizard confirmation after a lost Close response'
+  +(modalMask?' with the wizard mask and native modal backdrop':''),async t=>{
+  const f=fixture(t,{loseClose:true,confirmClose:modalMask,modalMask});
   const initial=await f.runtime.runStudioOp(op(),{...portRequest,optional:true});
   assert.equal(initial.status,'AMBIGUOUS');
   assert.match(initial.error.message,/lost Close response/);
@@ -344,9 +380,43 @@ test('recovery answers the open wizard confirmation after a lost Close response'
     observationId:observed.output.observation_id});
   assert.equal(recovered.status,'SUCCEEDED',JSON.stringify(recovered));
   assert.equal(recovered.output.port.optional,true);
+  assert.equal(recovered.output.input_count,1);
+  assert.equal(f.ports().length,1);
   assert.deepEqual(f.gestures,['setup','add','next','done','setup','close','confirm-close','setup','close']);
   assert.equal(f.runtime.hasUnsettledWork(),false);
 });
+
+const changedConfirmations={
+  'another dialog':({page,add})=>add(page.document.body,'another-dialog',null,'','x-window'),
+  'a foreign wizard':({page,add})=>add(page.document.body,'MF;TF-2;WizrdMCF',null),
+  'a foreign loading mask':({page,add})=>add(page.document.body,'another-form',null,'','bg-mask-message'),
+  'a foreign backdrop':({page,add})=>add(page.document.body,null,null,'','x-mask'),
+  'a wait message':({wizard})=>{wizard.attrs.class+=' x-mask-msg';},
+  'an unrelated message':({message})=>{message.ownText='Вы действительно хотите удалить порт?';},
+  'a changed button label':({button})=>{button.ownText='Нет';},
+  'a replacement button':({dialog,button,add})=>{
+    button.remove();
+    add(dialog,'msgbox;tlb;yes',button.click,'Да');
+  },
+  'a replacement wizard':({page,wizard,controller,add})=>{
+    wizard.remove();
+    controller.FController.FView.el.dom=add(page.document.body,wizardTid,null,'','bg-mask-message');
+  },
+  'another tab':({page})=>{page.tab.attrs.class='';},
+  'another session':({conn})=>{conn.Session={};},
+  'another document':({prep})=>{prep.document={};},
+};
+for (const [description,changeConfirmation] of Object.entries(changedConfirmations)) {
+  test('SCN-34 refuses '+description+' before clicking the confirmation',async t=>{
+    const f=fixture(t,{confirmClose:true,changeConfirmation});
+    const result=await f.runtime.runStudioOp(op(),{...portRequest,optional:true});
+    assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+    assert.equal(result.cleanup_complete,false);
+    assert.deepEqual(f.gestures,['setup','add','next','done','setup','close']);
+    assert.equal(f.ports().length,1);
+    assert.equal(f.runtime.hasUnsettledWork(),true);
+  });
+}
 
 test('SCN-10 refuses a projected link count over 400 before selection or mutation',async t=>{
   const f=fixture(t);
