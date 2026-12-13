@@ -499,7 +499,9 @@ export function referenceText(path: string) {
   if (!binary && (mime.startsWith("text/") || mime.startsWith("image/") || mime === "application/pdf")) return
   const guidance = binary
     ? "Use loginom_file_admit for verified delivery, or explain if the format is unsupported."
-    : "Use loginom_file_profile before reading or admission; then scan, sample and validate the scenario on the sample before delivering the full file."
+    : // The reference sits in the user message: an unconditional sample cycle read as a condition set by the user and
+      // stopped work on a whole JSON document, which has no sample (`file-profile-core.ts` says so in next_step).
+      "Use loginom_file_profile before reading or admission. Only when it returns a table profile (CSV-like text or XLSX), scan, sample and validate the scenario on the sample before delivering the full file; otherwise follow its next_step."
   return `Attached local data reference: ${path}. ${guidance} No file bytes are included in this message.`
 }
 
