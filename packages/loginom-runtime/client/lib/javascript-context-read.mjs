@@ -168,15 +168,14 @@ export function createJavascriptContextReadSession({request,uiEpoch,deadline,ada
   const journal=value=>acknowledge({operation_id:owner.operation_id,owner,deadline,...value});
   const source=async signal=>{
     const reader=createJavascriptSourceReader({owner,deadline,adapter,redactor,record:acknowledge});
-    let next={owner},text='',settings;
-    while(next){
-      timely();const part=await reader.read(next,{signal}),r=part.receipt;
+    // One wizard opening yields every chunk of this snapshot.
+    timely();const whole=await reader.readAll({owner},{signal});let text='';
+    for(const r of whole.receipts){
       need(r.offset_utf8_bytes===Buffer.byteLength(text,'utf8'),'source chunk offset changed');
       text+=r.source_text;
-      need(settings===undefined||same(settings,part.settings),'source settings changed across chunks');settings=part.settings;
-      next=r.cursor===null?null:{owner,cursor:r.cursor,expected_source_sha256:r.source_sha256};
     }
-    return {text,settings};
+    need(whole.receipts.at(-1)?.cursor===null,'source chunk offset changed');
+    return {text,settings:whole.settings};
   };
   const snapshot=async signal=>{
     const observed=await source(signal),ports=[];

@@ -92,6 +92,37 @@ export function createJavascriptSourceReader({owner, deadline, adapter, redactor
   const exact=receipt=>exactSourceReceipt(receipt,redactor);
   const envelope=(metadata,chunk,offset,cursor)=>sourceEnvelope(identity,metadata,chunk,offset,cursor);
   const prepare=source=>prepareJavascriptSourceDelivery({source,owner:identity,redactor,chunkBytes});
+  // One owned opening: three equal reads, one prepared delivery, one journaled discard.
+  const observe = async (step, signal) => {
+    await journal('source_open_dispatch', step);
+    signal?.throwIfAborted();
+    const handle = await bounded(() => adapter.open({owner: identity, deadline}));
+    await journal('source_open_settled', step);
+    const first = await bounded(() => adapter.read(handle, {owner: identity, deadline}));
+    need(equal(first?.owner, identity), 'Source observed owner changed');
+    const settings = structuredClone(first.settings);
+    const fresh = await bounded(() => adapter.read(handle, {owner: identity, deadline}));
+    need(equal(fresh?.owner, identity) && fresh.source === first.source && equal(fresh.settings, settings), 'Source changed during owned read');
+    let prepared, refusal;
+    if (!signal?.aborted) {
+      try {
+        prepared = prepare(first.source);
+        need(!retained || equal(retained, prepared.metadata), 'Source continuation digest changed');
+      } catch (error) { refusal = error; }
+    }
+    // Cancellation cannot abandon a settled opening or interrupt its Close.
+    // Keep all three source/settings reads before one journaled discard.
+    await journal('source_discard_dispatch', step);
+    const closing = await bounded(() => adapter.read(handle, {owner: identity, deadline}));
+    need(equal(closing?.owner, identity) && closing.source === first.source && equal(closing.settings, settings),
+      'Source changed before discard');
+    const closed = await bounded(() => adapter.discard(handle, {owner: identity, deadline}));
+    need(closed?.closed === true && equal(closed.owner, identity), 'Source discard unconfirmed');
+    await journal('source_discard_settled', step);
+    signal?.throwIfAborted();
+    if (refusal) throw refusal;
+    return {prepared, settings};
+  };
   return {
     get uncertain() { return uncertain; },
     async read(request, {signal} = {}) {
@@ -107,33 +138,7 @@ export function createJavascriptSourceReader({owner, deadline, adapter, redactor
       if (continuation) cursors.delete(request.cursor);
       const step = ++sequence;
       try {
-        await journal('source_open_dispatch', step);
-        signal?.throwIfAborted();
-        const handle = await bounded(() => adapter.open({owner: identity, deadline}));
-        await journal('source_open_settled', step);
-        const first = await bounded(() => adapter.read(handle, {owner: identity, deadline}));
-        need(equal(first?.owner, identity), 'Source observed owner changed');
-        const settings = structuredClone(first.settings);
-        const fresh = await bounded(() => adapter.read(handle, {owner: identity, deadline}));
-        need(equal(fresh?.owner, identity) && fresh.source === first.source && equal(fresh.settings, settings), 'Source changed during owned read');
-        let prepared, refusal;
-        if (!signal?.aborted) {
-          try {
-            prepared = prepare(first.source);
-            need(!retained || equal(retained, prepared.metadata), 'Source continuation digest changed');
-          } catch (error) { refusal = error; }
-        }
-        // Cancellation cannot abandon a settled opening or interrupt its Close.
-        // Keep all three source/settings reads before one journaled discard.
-        await journal('source_discard_dispatch', step);
-        const closing = await bounded(() => adapter.read(handle, {owner: identity, deadline}));
-        need(equal(closing?.owner, identity) && closing.source === first.source && equal(closing.settings, settings),
-          'Source changed before discard');
-        const closed = await bounded(() => adapter.discard(handle, {owner: identity, deadline}));
-        need(closed?.closed === true && equal(closed.owner, identity), 'Source discard unconfirmed');
-        await journal('source_discard_settled', step);
-        signal?.throwIfAborted();
-        if (refusal) throw refusal;
+        const {prepared, settings} = await observe(step, signal);
         const index = entry?.index ?? 0, offset = entry?.offset ?? 0;
         const chunk = prepared.chunks[index];
         need(typeof chunk === 'string', 'Source cursor offset refused');
@@ -148,6 +153,36 @@ export function createJavascriptSourceReader({owner, deadline, adapter, redactor
         retained = prepared.metadata;
         if (cursor) cursors.set(cursor, {index: index + 1, offset: offset + receipt.chunk_utf8_bytes});
         return {receipt: delivered, settings};
+      } catch (error) {
+        uncertain = true; cursors.clear(); throw error;
+      } finally { busy = false; }
+    },
+    // Internal full reads (admission checks, exact context) need the whole source, not
+    // model pages: take every chunk from one opening. Paged delivery keeps read().
+    async readAll(request, {signal} = {}) {
+      signal?.throwIfAborted();
+      need(!busy && !uncertain, 'Source reader busy or uncertain; no replay');
+      need(request && equal(request.owner, identity), 'Source request owner changed');
+      need(Object.keys(request).every(key => key === 'owner'), 'Source request fields refused');
+      need(!started, 'Source cursor/digest refused');
+      timely(); busy = true; started = true;
+      const step = ++sequence;
+      try {
+        const {prepared, settings} = await observe(step, signal);
+        const receipts = [];
+        let offset = 0;
+        for (const [index, chunk] of prepared.chunks.entries()) {
+          const cursor = index + 1 < prepared.chunks.length ? randomUUID() : null;
+          const receipt = exact(envelope(prepared.metadata, chunk, offset, cursor));
+          await journal('source_delivery_verified', step, {...prepared.metadata,
+            offset_utf8_bytes: receipt.offset_utf8_bytes, chunk_utf8_bytes: receipt.chunk_utf8_bytes,
+            chunk_sha256: hash(chunk), cursor_sha256: cursor ? hash(cursor) : null});
+          signal?.throwIfAborted();
+          receipts.push(exact(receipt));
+          offset += receipt.chunk_utf8_bytes;
+        }
+        retained = prepared.metadata;
+        return {receipts, settings};
       } catch (error) {
         uncertain = true; cursors.clear(); throw error;
       } finally { busy = false; }

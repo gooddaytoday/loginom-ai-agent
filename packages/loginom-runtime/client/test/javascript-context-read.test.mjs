@@ -168,6 +168,15 @@ test('concurrent exact context retries join the one owned read',async()=>{
   release();assert.deepEqual(await first,await retry);assert.equal(f.state.opens,2);
 });
 
+// Live j03 (P2a, 4242 bytes): each 4096-byte chunk reopened the JavaScript wizard, so one context
+// read took four openings. Each snapshot must take the whole source from one opening.
+test('multi-chunk source context opens the wizard once per snapshot',async()=>{
+  const f=fixture({source:'//'+'.'.repeat(5000)});
+  const result=await f.registry.read(initial);
+  assert.equal(result.isError,undefined);assert.equal(f.state.opens,2);
+  assert.equal(f.calls.filter(call=>call==='source.open').length,2);
+});
+
 test('full source secret spanning chunks refuses after Close before any mapping delivery',async()=>{
   const secret='CROSSCHUNKSECRET',f=fixture({source:'//'+'.'.repeat(4090)+secret,secret});
   await assert.rejects(f.registry.read(initial),/redaction refused/);
