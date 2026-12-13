@@ -1030,6 +1030,16 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             const intent = Schema.decodeUnknownSync(WriteIntent)(await runtime.request("write-outcome.prepare", {
               name: input.name, arguments: callArgs, ...(packageArtifact ? { packageArtifact } : {}),
             }, writeOutcomePrepareTimeout))
+            // A copy with no valid source cannot be dispatched. An empty target list would
+            // instead make it conflict with every pending write on the server.
+            if (copyPreparation && intent.effect === "package" && intent.baseline.packagePath === null) {
+              const refusal = {
+                status: "NOT_APPLIED", effect_possible: false, cleanup_complete: true, prepared: false,
+                error: { code: "REQUEST_REJECTED", message: "An exact absolute package path is required" },
+              }
+              reply({ id: data.id, result: { isError: true, content: [{ type: "text", text: JSON.stringify(refusal) }] } }, lease.generation)
+              return
+            }
             if (intent.effect === "control") {
               const pending = writes.pending(run.chat)
               if (pending.length && !pending.some((entry) => entry.generation === lease.generation &&

@@ -955,6 +955,20 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     expect(pendingSave).toMatchObject({ status: "unknown",
       step: { outcome: "check_required", reason: "unknown_write", retryAvailable: false } })
     expect(await copy()).toEqual(uncertainCopy)
+    await prepare("relative", "other-chat", "/fixture/packages/other.lgp")
+    const invalid = await call("relative", "dock_prepare", {
+      intent: "open_package", copy_for_edit: true, package_path: "relative.lgp",
+    })
+    const refusal = Schema.decodeUnknownSync(Schema.Struct({
+      isError: Schema.Literal(true), content: Schema.Array(Schema.Struct({ text: Schema.String })),
+    }))(invalid)
+    expect(JSON.parse(refusal.content[0].text)).toMatchObject({
+      status: "NOT_APPLIED", effect_possible: false, cleanup_complete: true, prepared: false,
+      error: { code: "REQUEST_REJECTED", message: expect.stringContaining("absolute") },
+    })
+    expect(await checkBeforeContinue("other-chat")).toEqual({ ready: true })
+    await host.request("release", { run: "relative" })
+    expect(await check()).toEqual(pendingSave)
     await expect(call("one", "dock_prepare", { intent: "open_package", package_path: target,
       copy_for_edit: true, operation_id: "blocked-copy-prepare" })).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     expect((await readFile(copyEffects, "utf8")).trim().split("\n")).toEqual([
