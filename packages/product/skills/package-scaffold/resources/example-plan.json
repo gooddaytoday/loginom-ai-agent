@@ -1,0 +1,232 @@
+{
+  "version": 2,
+  "package": {
+    "name": "Распределение записей по категориям"
+  },
+  "modules": [
+    {
+      "id": "import",
+      "name": "Импорт и подготовка",
+      "notes": [
+        "#### Порядок работы\n\nНачните с источника. Аналитический модуль получает проверенную выборку через Узел-ссылку.\n\n1. **Подготовить данные.** Сопоставьте поля и сверьте число строк с источником.\n2. **Проверить качество данных.** Разделите принятые строки и замечания.\n3. **Рассчитать доли по категориям.** Вычислите частоты и доли по принятой выборке."
+      ],
+      "nodes": [
+        {
+          "id": "prepare",
+          "name": "Подготовить данные",
+          "outputs": [
+            {
+              "id": "data",
+              "name": "Исходные данные",
+              "kind": "T",
+              "mode": "fixed",
+              "fields": [
+                {
+                  "name": "RecordKey",
+                  "type": "string"
+                },
+                {
+                  "name": "Category",
+                  "type": "string"
+                }
+              ]
+            }
+          ],
+          "notes": [
+            "#### Сопоставление полей\n\nОдна строка соответствует записи источника. Сопоставьте `record_key` → `RecordKey` и `category` → `Category`. Проверьте строковые типы и сверьте число записей с источником."
+          ]
+        },
+        {
+          "id": "review",
+          "name": "Проверить качество данных",
+          "inputs": [
+            {
+              "id": "data",
+              "name": "Исходные данные",
+              "kind": "T",
+              "mode": "fixed",
+              "fields": [
+                {
+                  "name": "RecordKey",
+                  "type": "string"
+                },
+                {
+                  "name": "Category",
+                  "type": "string"
+                }
+              ]
+            }
+          ],
+          "outputs": [
+            {
+              "id": "accepted",
+              "name": "Проверенные данные",
+              "kind": "T",
+              "mode": "fixed",
+              "fields": [
+                {
+                  "name": "RecordKey",
+                  "type": "string"
+                },
+                {
+                  "name": "Category",
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "id": "issues",
+              "name": "Замечания к данным",
+              "kind": "T",
+              "mode": "fixed",
+              "fields": [
+                {
+                  "name": "RecordKey",
+                  "type": "string"
+                },
+                {
+                  "name": "IssueReason",
+                  "type": "string"
+                }
+              ]
+            }
+          ],
+          "notes": [
+            "#### Отбор записей\n\nОтклоните строки с пустым или повторяющимся `RecordKey` либо пустой `Category`. Для каждой отклонённой строки укажите причину в `IssueReason`. Сверьте числа принятых и отклонённых строк с входом."
+          ]
+        }
+      ],
+      "links": [
+        {
+          "from": {
+            "node": "prepare",
+            "port": "data"
+          },
+          "to": {
+            "node": "review",
+            "port": "data"
+          }
+        }
+      ]
+    },
+    {
+      "id": "analysis",
+      "name": "Анализ распределения",
+      "notes": [
+        "#### Частоты по категориям\n\nНачните расчёт после проверки загрузки в первом модуле. Используйте выход «Проверенные данные» Узла-ссылки."
+      ],
+      "nodes": [
+        {
+          "id": "reviewed",
+          "name": "Проверенная выборка",
+          "kind": "reference",
+          "target": {
+            "module": "import",
+            "node": "review"
+          }
+        },
+        {
+          "id": "result",
+          "name": "Рассчитать доли по категориям",
+          "inputs": [
+            {
+              "id": "data",
+              "name": "Проверенные данные",
+              "kind": "T",
+              "mode": "fixed",
+              "fields": [
+                {
+                  "name": "RecordKey",
+                  "type": "string"
+                },
+                {
+                  "name": "Category",
+                  "type": "string"
+                }
+              ]
+            }
+          ],
+          "outputs": [
+            {
+              "id": "result",
+              "name": "Распределение по категориям",
+              "kind": "T",
+              "mode": "fixed",
+              "fields": [
+                {
+                  "name": "Category",
+                  "type": "string"
+                },
+                {
+                  "name": "RecordCount",
+                  "type": "integer"
+                },
+                {
+                  "name": "RecordShare",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "notes": [
+            "#### Относительные частоты\n\nПодсчитайте число принятых записей для каждой `Category`. Для доли используйте число записей категории и общий размер принятой выборки. При пустой выборке выдайте пустой результат. Сверьте сумму частот с размером выборки и проверьте сумму долей с учётом точности округления."
+          ]
+        }
+      ],
+      "links": [
+        {
+          "from": {
+            "node": "reviewed",
+            "port": "accepted"
+          },
+          "to": {
+            "node": "result",
+            "port": "data"
+          }
+        }
+      ]
+    }
+  ],
+  "decomposition": {
+    "work_items": [
+      {
+        "id": "import_rows",
+        "module": "import",
+        "node": "prepare",
+        "description": "Загрузить данные и сопоставить поля",
+        "result": "Строки источника с ключом и категорией",
+        "check": "Сверить число строк с источником и типы обязательных полей"
+      },
+      {
+        "id": "quality_review",
+        "module": "import",
+        "node": "review",
+        "description": "Отделить строки с ошибками",
+        "result": "Проверенная выборка и перечень замечаний",
+        "check": "Сверить числа принятых и отклонённых строк с размером входного набора"
+      },
+      {
+        "id": "estimate_share",
+        "module": "analysis",
+        "node": "result",
+        "description": "Рассчитать относительные частоты категорий",
+        "result": "Одна строка на категорию с числом и долей записей",
+        "check": "Сверить сумму частот и проверить сумму долей для непустой выборки"
+      }
+    ],
+    "required_boundaries": [
+      {
+        "from": "import_rows",
+        "to": "quality_review",
+        "reason": "Импорт и правила отбора проверяются отдельно",
+        "data_flow": true
+      },
+      {
+        "from": "quality_review",
+        "to": "estimate_share",
+        "reason": "Доли считаются по принятой выборке, прошедшей проверку",
+        "data_flow": true
+      }
+    ]
+  }
+}
