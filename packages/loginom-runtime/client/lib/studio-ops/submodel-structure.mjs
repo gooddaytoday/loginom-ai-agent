@@ -67,22 +67,24 @@ export const submodelStructureOp={
 async function changeSubmodel(page,task,inspect) {
   const {parameters:p}=task;
   const base=task.workflowRef.prefix+';WizrdMCF', form=base+';GenericModelComponentWizard', grid=form+';grdModelPorts';
+  // Leave time to restore the viewport if pre-dispatch polling expires.
+  const cleanupReserveMs=1000;
   let reserved=task.verifyOnly===true;
-  const remaining=()=>{
-    const ms=task.deadline-Date.now();
+  const remaining=(reserveMs=0)=>{
+    const ms=task.deadline-Date.now()-reserveMs;
     if (ms<=0) throw Error('The submodel verification deadline elapsed');
     return ms;
   };
-  const read=(phase,extra={})=>{remaining();return page.evaluate(inspect,{task,phase,...extra});};
-  const until=async (phase,extra)=>{
+  const read=(phase,extra={},reserveMs)=>{remaining(reserveMs);return page.evaluate(inspect,{task,phase,...extra});};
+  const until=async (phase,extra,reserveMs=0)=>{
     for (;;) {
-      const value=await read(phase,extra);
+      const value=await read(phase,extra,reserveMs);
       if (value) return value;
-      await page.waitForTimeout(Math.min(80,remaining()));
+      await page.waitForTimeout(Math.min(80,remaining(reserveMs)));
     }
   };
-  const click=async (phase,extra)=>{
-    const point=await until(phase,extra);
+  const click=async (phase,extra,reserveMs)=>{
+    const point=await until(phase,extra,reserveMs);
     remaining();
     await page.mouse.click(point.x,point.y,point.clickCount ? {clickCount:point.clickCount} : undefined);
   };
@@ -141,15 +143,15 @@ async function changeSubmodel(page,task,inspect) {
       return outcome('NOT_APPLIED','Variables ports are always optional');
     // A lost preflight reply may have selected/revealed the requested nodes.
     reserved=true;
-    const prepared=await until('reserve');
+    const prepared=await until('reserve',undefined,cleanupReserveMs);
     if (prepared.refused) return outcome('NOT_APPLIED',prepared.refused);
     if (p.mode!=='configure_port') {
-      await click('structure_dispatch');
+      await click('structure_dispatch',undefined,cleanupReserveMs);
       const verified=await until('verify_structure');
       await until('restore');
       return result(verified);
     }
-    await click('open_wizard');
+    await click('open_wizard',undefined,cleanupReserveMs);
     const before=await ports();
     const planned=await read('plan_port',{observed:before});
     if (planned.refusal || planned.noop) {
@@ -190,9 +192,10 @@ async function changeSubmodel(page,task,inspect) {
     // reads back a potentially committed operation after a lost gesture.
     if (!reserved) return outcome('NOT_APPLIED',error.message);
     try {
+      if (!task.verifyOnly && (await read('no_effect'))?.reserved===false) return outcome('NOT_APPLIED',error.message);
       if (!task.verifyOnly && p.mode==='configure_port') await close();
-      const restored=await read('restore');
-      if (!task.verifyOnly && restored && await read('no_effect')) return outcome('NOT_APPLIED',error.message);
+      await until('restore');
+      if (!task.verifyOnly && await read('no_effect')) return outcome('NOT_APPLIED',error.message);
     } catch {}
     return outcome('AMBIGUOUS',error.message);
   }
@@ -253,9 +256,17 @@ async function inspectSubmodel({task,phase,tid,record,column,observed}) {
   };
   const onGraph=model instanceof app.ModelForm && (current===workflow || current===r?.nodeTree);
   const diagram=onGraph && model.FDiagram, graph=diagram?.FmxGraph, root=graph?.container;
+  // Studio silently drops the structure command while this queue is busy.
+  const modelFormQueueBusy=()=>{
+    const scope=typeof model.GetUserFormView==='function' ? model.GetUserFormView() : (model.View??model.FView);
+    const ownSymbol=(object,name)=>object && Object.getOwnPropertySymbols(object).find(key=>key.description===name);
+    const queues=scope?.[ownSymbol(scope,'LockQueues')];
+    const queue=queues?.[ownSymbol(queues,'ModelFormQueue')];
+    return queue?.IsEmpty===false || Boolean(queue?.FLast);
+  };
   const graphReady=onGraph && visible(root) && root===unique(prefix+';ModelForm;cmpDiagram',model.FView?.el?.dom)
     && !graph.isMouseDown && !graph.cellEditor?.editingCell && !model.FDraggedNode && !model.FCreateDraggedNodeStarted
-    && !model.FDraggingOverGraph && !(model.FSynchronizeCount>0) && !(graph.model?.updateLevel>0);
+    && !model.FDraggingOverGraph && !(model.FSynchronizeCount>0) && !(graph.model?.updateLevel>0) && !modelFormQueueBusy();
   const requireGraph=()=>need(graphReady && (!r || r.graph===graph && r.root===root),'The original diagram is unavailable');
   const nativeGraph=()=>{
     requireGraph();
@@ -343,7 +354,10 @@ async function inspectSubmodel({task,phase,tid,record,column,observed}) {
     return {reserved:true};
   }
 
-  if (phase==='no_effect') return !r || (!r.structureSent && !r.wizardOpened && !r.doneSent && graphReady);
+  if (phase==='no_effect') {
+    if (!r) return {reserved:false};
+    return !r.structureSent && !r.wizardOpened && !r.doneSent && graphReady ? {reserved:true} : null;
+  }
   if (!r && graphReady && !busy && !modal.length) {
     if (task.verifyOnly && (phase==='verify_structure' || phase==='port_receipt')) return {reason:'No submodel command was dispatched'};
     if (phase==='close_state' || phase==='restore') return {closed:true};
@@ -370,7 +384,11 @@ async function inspectSubmodel({task,phase,tid,record,column,observed}) {
     if (opening && r.wizardOpened) {
       // Reopening here is readback after settlement, with no draft edits.
       need(target && treeFor(target)===r.nodeTree,'The original submodel changed before readback');
-      diagram.SelectItems([target],[]);
+      const selected=diagram.GetSelectedNodes();
+      if (selected.length!==1 || selected[0]!==target || diagram.GetSelectedAnnotations().length) {
+        diagram.SelectItems([target],[]);
+        if (modelFormQueueBusy()) return null;
+      }
     } else {
       need(stamp(before)===r.stamp,'The diagram changed before dispatch');
     }
@@ -379,7 +397,7 @@ async function inspectSubmodel({task,phase,tid,record,column,observed}) {
       : selection.length===r.selection.length && selection.every(node=>r.selection.includes(node)))
       && !diagram.GetSelectedAnnotations().length,'Studio selected different objects');
     const button=toolbar(opening?'btnSetup':'btnComposeExpandGenericModel');
-    need(button,'The native submodel toolbar command is unavailable');
+    if (!button) return null;
     if (opening) {
       r.wizardOpened=true;
       r.close=undefined;

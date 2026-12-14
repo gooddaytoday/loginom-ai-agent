@@ -21,8 +21,9 @@ const prefix='MF;TF-1', wizardTid=prefix+';WizrdMCF', form=wizardTid+';GenericMo
 const scope={document_id:'doc',workflow_id:'wf'};
 const portRequest={...scope,operation_id:'port',mode:'configure_port',node_id:'submodel',direction:'input',port_kind:'table',name:'Sales'};
 function fixture(t,{loseStructure=false,loseDone=false,loseClose=false,confirmClose=false,modalMask=false,
-  changeConfirmation,failRestore=false,rejectNext=false,initialPorts=[]}={}) {
+  changeConfirmation,failRestore=false,rejectNext=false,initialPorts=[],modelQueueWaits=0,toolbarWaits=0}={}) {
   const page=new Page(), app=page.app, gestures=[], handlers=new Map(), ext=new Map();
+  let waitTicks=0, toolbarReadyAt=0;
   const add=(parent,tid,handler,text='',klass='')=>{
     const e=page.add(handler?'button':'div',tid,text,{x:40+handlers.size*24,y:110,width:20,height:20},parent);
     e.attrs.class=klass;
@@ -58,7 +59,11 @@ function fixture(t,{loseStructure=false,loseDone=false,loseClose=false,confirmCl
   }});
   diagram.ScrollObjToVisible=()=>{gestures.push('reveal');graph.view.scale=.7;root.scrollLeft=350;};
   let selected=[];
-  diagram.SelectItems=(nodes,notes)=>{assert.deepEqual([...notes],[]);selected=[...nodes];};
+  diagram.SelectItems=(nodes,notes)=>{
+    assert.deepEqual([...notes],[]);
+    selected=[...nodes];
+    toolbarReadyAt=waitTicks+toolbarWaits;
+  };
   diagram.GetSelectedNodes=()=>selected;
   diagram.GetSelectedAnnotations=()=>[];
   const nodes=diagram.FNodes.FCollection, links=diagram.FLinks.FCollection;
@@ -89,6 +94,14 @@ function fixture(t,{loseStructure=false,loseDone=false,loseClose=false,confirmCl
   main.FMapTree={FServerConnection:conn,FindInNodesLocator:value=>subtrees.get(value)};
   model.FView={el:{dom:page.document.body}};
   model.Items={};
+  const modelFormQueue={get IsEmpty(){return waitTicks>=modelQueueWaits;}};
+  if (modelQueueWaits) {
+    const userFormView={[Symbol('LockQueues')]:{
+      [Symbol('ModelFormQueue')]:modelFormQueue,
+      [Symbol('UpdateManagerQueue')]:{isEmpty:false,FLast:{}},
+    }};
+    model.GetUserFormView=()=>userFormView;
+  }
   let action='expand';
   let committed=structuredClone(initialPorts), draft=[], selectedRow, wizard, wizardForm, gridElement, menu, nameField, labelField;
   let error;
@@ -96,10 +109,11 @@ function fixture(t,{loseStructure=false,loseDone=false,loseClose=false,confirmCl
     wizard.remove();
     controller.FController=model;
     controller.Node.data.node=workflow;
+    selected=[];
   };
   const addControl=(name,handler)=>{
     const el=add(page.document.body,prefix+';ModelForm;'+name,handler);
-    model.Items[name]={el:{dom:el},disabled:false};
+    model.Items[name]={el:{dom:el},get disabled(){return waitTicks<toolbarReadyAt;}};
   };
   const connect=(from,to,id='link')=>{
     const port=(node,FType)=>({parent:node,FType,FSubType:1,FGuid:node.FGuid+'-'+FType});
@@ -110,10 +124,13 @@ function fixture(t,{loseStructure=false,loseDone=false,loseClose=false,confirmCl
   };
   addControl('btnComposeExpandGenericModel',()=>{
     gestures.push(action);
+    if (!modelFormQueue.IsEmpty) return;
     if (action==='collapse') {
       const moved=selected.map(n=>n.FGuid);
       const shell=makeNode('new-submodel',true).node;
-      attach(shell,moved);
+      const internal=links.filter(l=>moved.includes(l.FSourcePort.parent.FGuid) && moved.includes(l.FTargetPort.parent.FGuid));
+      attach(shell,moved,internal.length);
+      links.splice(0,links.length,...links.filter(l=>!internal.includes(l)));
       const incoming=links.find(l=>moved.includes(l.FTargetPort.parent.FGuid));
       if (incoming) {
         links.splice(links.indexOf(incoming),1);
@@ -253,7 +270,7 @@ function fixture(t,{loseStructure=false,loseDone=false,loseClose=false,confirmCl
     }
     return typeof fn==='string'?runInContext(fn,page.context):runInContext('('+fn+')',page.context)(arg);
   };
-  page.waitForTimeout=async ms=>{time+=ms;};
+  page.waitForTimeout=async ms=>{time+=ms;waitTicks++;};
   const state={status:'READY',document_id:'doc',workflow_ref,loginom_account:'worker',
     target:{loginom_build:'7.4.2'},package_ref:{path:null,read_only:false}};
   const runBrowser=async code=>{
@@ -284,8 +301,46 @@ test('SCN-09 collapses the requested selection and verifies only occupied bounda
   assert.deepEqual(f.gestures,['collapse']);
 });
 
+test('SCN-09 waits for ModelFormQueue and collapses a linked pair even while UpdateManagerQueue is busy',async t=>{
+  const f=fixture(t,{modelQueueWaits:2});
+  const moved=f.makeNode('group').node;
+  f.connect(f.sourceNode,moved);
+  f.useCollapse();
+  const result=await f.runtime.runStudioOp(op(),{...scope,operation_id:'collapse',mode:'collapse',node_ids:['source','group']});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.submodel_id,'new-submodel');
+  assert.deepEqual(result.output.node_ids,['source','group']);
+  assert.deepEqual(f.gestures,['collapse']);
+});
+
+test('SCN-09 refuses collapse without clicking when ModelFormQueue stays busy',async t=>{
+  const f=fixture(t,{modelQueueWaits:Infinity});
+  const moved=f.makeNode('group').node;
+  f.connect(f.sourceNode,moved);
+  f.useCollapse();
+  const result=await f.runtime.runStudioOp(op(),{...scope,operation_id:'collapse',mode:'collapse',node_ids:['source','group']});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.deepEqual(f.gestures,[]);
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+});
+
+test('SCN-09 times out without clicking and restores the viewport when the toolbar stays disabled',async t=>{
+  const f=fixture(t,{toolbarWaits:Infinity});
+  f.makeNode('group',false,true);
+  f.useCollapse();
+  const result=await f.runtime.runStudioOp(op(),{...scope,operation_id:'collapse',mode:'collapse',node_ids:['group']});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.match(result.error.message,/deadline elapsed/);
+  assert.equal(result.effect_possible,false);
+  assert.deepEqual(f.gestures,['reveal','restore']);
+  assert.equal(f.graph.view.scale,1);
+  assert.equal(f.graph.container.scrollLeft,16);
+});
+
 test('SCN-10 verifies expanded nodes by GUID despite a shared drawing tid',async t=>{
-  const f=fixture(t);
+  const f=fixture(t,{toolbarWaits:2});
   const result=await f.runtime.runStudioOp(op(),{...scope,operation_id:'expand',mode:'expand',node_id:'submodel'});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.deepEqual(result.output.node_ids,['inside']);
@@ -293,7 +348,7 @@ test('SCN-10 verifies expanded nodes by GUID despite a shared drawing tid',async
 });
 
 for (const optional of [true,false]) test('SCN-34 commits and rereads a table input with Optional='+optional,async t=>{
-  const f=fixture(t);
+  const f=fixture(t,{toolbarWaits:2});
   const result=await f.runtime.runStudioOp(op(),{...portRequest,display_name:'Sales Input',optional});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.deepEqual(result.output.port,{name:'Sales',display_name:'Sales Input',direction:'input',port_kind:'table',optional});
