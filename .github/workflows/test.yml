@@ -621,7 +621,21 @@ jobs:
             echo "::error::Pinned Chromium executable is missing: $LOGINOM_DOCK_TEST_BROWSER"
             exit 1
           fi
-          (cd packages/loginom-runtime/client && "$LOGINOM_AI_AGENT_TEST_NODE" --test --test-concurrency=2 test/studio-*.test.mjs)
+          (
+            cd packages/loginom-runtime/client
+            shopt -s nullglob
+            studio_tests=(
+              test/studio-*.test.mjs
+              test/scenario-link-remove.test.mjs
+              test/scenario-preview.test.mjs
+              test/storage-copy.test.mjs
+              test/workspace-ui.test.mjs
+              test/workspace-nested.test.mjs
+              test/package-cleanup-bridge.test.mjs
+            )
+            test "${#studio_tests[@]}" -gt 0
+            "$LOGINOM_AI_AGENT_TEST_NODE" --test --test-concurrency=2 "${studio_tests[@]}"
+          )
           (cd packages/product && bun test)
 
       - name: Run unit tests
