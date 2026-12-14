@@ -67,8 +67,8 @@ SCN-06	scenario-canvas	Принято	1	0	2019	1ef6d12443cd7871c9ce69fad19d43eb6
 SCN-25	scenario-canvas	Принято	1	0	2019	1ef6d12443cd7871c9ce69fad19d43eb6c79a977	-	-	LAB-4503	-
 SCN-07	scenario-canvas	Принято	1	0	1997	a7058b5b1de8bf52130b59baf385bbc0f9b2e4d9	-	-	LAB-4470	-
 SCN-08	scenario-canvas	Принято	1	0	2028	e66bf9fdb05bc41fb1d0ca0b0a8e9b24164c0c78	-	Подтверждённый пробел	LAB-4566	-
-SCN-09	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
-SCN-10	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
+SCN-09	scenario-canvas	Принято	1	0	2042	9caff177fc7ed56d78898216fc2a525d4a82d8ca	-	Подтверждённый пробел	LAB-5285	-
+SCN-10	scenario-canvas	Принято	1	0	2042	9caff177fc7ed56d78898216fc2a525d4a82d8ca	-	Подтверждённый пробел	LAB-5285	-
 SCN-11	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
 SCN-26	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
 SCN-12	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
@@ -90,8 +90,8 @@ SCN-29	scenario-canvas	Принято	1	0	2035	6617bddff99cc1f683c75d03e780f1dfc
 SCN-30	scenario-canvas	Принято	1	0	2037	d07e9b535d076297bbcd688e582161c8950952b3	-	В очереди	LAB-5001	-
 SCN-31	scenario-canvas	Принято	1	0	2037	d07e9b535d076297bbcd688e582161c8950952b3	-	В очереди	LAB-5001	-
 SCN-32	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
-SCN-33	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
-SCN-34	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
+SCN-33	scenario-canvas	Принято	1	0	2042	9caff177fc7ed56d78898216fc2a525d4a82d8ca	-	В очереди	LAB-5285	-
+SCN-34	scenario-canvas	Принято	1	0	2042	9caff177fc7ed56d78898216fc2a525d4a82d8ca	-	В очереди	LAB-5285	-
 SCN-35	scenario-canvas	Принято	1	0	2034	d929ba904fb4d72d6c5f9d3577302274b4227778	-	-	LAB-5225	-
 SCN-36	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
 SCN-37	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
