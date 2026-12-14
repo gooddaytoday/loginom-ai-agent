@@ -1,0 +1,22 @@
+flowchart TD
+  %% Planning evidence: concrete whole proposal; nearest native stage proved separately; later pending; observations never approval.
+  VM_SELECT["Явный context_policy=verified-subset<br/>destination_placement=root + root_input_strategy=preserve<br/>По умолчанию прежние пустой context и acyclic quotient guards"]
+  VM_CONTEXT["Все затронутые ROOT ordinary материализованы; выбранные целые T-модели<br/>Variables.xml byte-exact, прежние owners/bindings; новые UserVariables пусты<br/>V/opaque/catalog и ROOT Connection остаются в исходном модуле<br/>PackageVariables marker питает только прежних local consumers; без cross-module V"]
+  VM_PROOF{"Fresh unique native reference target/access/output и typed port-aware multiset?<br/>Canonical identity carriers и полный affected node prerequisite graph доказаны?<br/>Существующие Ref: точные T-порты, привязки и общий конечный модуль<br/>Quotient return допустим только без реального цикла, recursion и unknown needed dependency"}
+  VM_KEEP["Сохранить неподдержанные контексты; назвать точный guard<br/>Не подгонять ответственность под число модулей"]
+  VM_MOVE["Перенести только доказанный выбранный T subset<br/>Сохранить исходные endpoints, package context и остальные guards"]
+  VM_ACTUAL["Независимый fresh source/ACTUAL proof и полный inverse<br/>Не только quotient/counts; проверить current dependencies и binding continuity"]
+  VM_LIMIT["Проверить ORIGINAL goal, actual caps и ограничения<br/>Manual titles: только explicit допустимые rename; external/unresolved hard keep<br/>Native открытие/исполнение отдельно UNVERIFIED"]
+  VM_SELECT --> VM_CONTEXT
+  VM_CONTEXT --> VM_PROOF
+  VM_PROOF -->|нет| VM_KEEP
+  VM_PROOF -->|да| VM_MOVE
+  VM_MOVE --> VM_ACTUAL
+  VM_ACTUAL --> VM_LIMIT
+
+  classDef process_actorLLM fill:#EAF2FF,stroke:#7651A8,color:#17324D,stroke-width:3px;
+  classDef process_actorAlgorithm fill:#EAF2FF,stroke:#3572B0,color:#17324D,stroke-width:3px;
+  classDef decision_actorAlgorithm fill:#FFF3CD,stroke:#3572B0,color:#594400,stroke-width:3px;
+  class VM_SELECT,VM_KEEP,VM_LIMIT process_actorLLM;
+  class VM_CONTEXT,VM_MOVE,VM_ACTUAL process_actorAlgorithm;
+  class VM_PROOF decision_actorAlgorithm;

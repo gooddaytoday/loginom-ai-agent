@@ -1,0 +1,61 @@
+flowchart TD
+  %% Planning evidence: concrete whole proposal; nearest native stage proved separately; later pending; observations never approval.
+  CHOICE["Согласованный смысловой выбор"]
+  structure["Смысловые подмодели с сохранением контекста"]
+  CHOICE --> structure
+  structure --> GUARD
+  modules["Целые модели между модулями"]
+  CHOICE --> modules
+  modules --> GUARD
+  archive["Один рекомендованный допустимый набор; замкнутый либо отдельно порученный точный T cut"]
+  CHOICE --> archive
+  archive --> GUARD
+  editorial["Метки узлов, полное обновление заметок и раскладка"]
+  CHOICE --> editorial
+  editorial --> GUARD
+  transport_unwrap["Узкое раскрытие неизменных табличных границ"]
+  CHOICE --> transport_unwrap
+  transport_unwrap --> GUARD
+  boundary_split["search-boundary: bounded backend candidates; semantic names/basis<br/>Замена приватной широкой границы узкими смысловыми частями с доказанными T-переходами"]
+  CHOICE --> boundary_split
+  boundary_split --> GUARD
+  carrier_projection["Широкий источник сохранён: T Links → сквозные модели≤4 → узкие ссылки у потребителей"]
+  CHOICE --> carrier_projection
+  carrier_projection --> GUARD
+  reference_output_forwardings["Generated ROOT narrow Ref → OutputNode → anchored consumer; exact inherited debt pending, new groups strict; fresh replay каждого этапа"]
+  CHOICE --> reference_output_forwardings
+  reference_output_forwardings --> GUARD
+  closed_context_unwrap["Closed outputless private context: intact children/catalog/Exec/views и input bypass"]
+  CHOICE --> closed_context_unwrap
+  closed_context_unwrap --> GUARD
+  reference_specialization["Shared native Ref: private distribution, original/residual сохранён, тот же carrier"]
+  CHOICE --> reference_specialization
+  reference_specialization --> GUARD
+  scope_input_projection["Scoped private identity-T input forwarding; parent API и вычисления неизменны"]
+  CHOICE --> scope_input_projection
+  scope_input_projection --> GUARD
+  input_internalization["Private identity-T inputs: existing Ref внутрь consumer или direct deliveries через carrier и Ref"]
+  CHOICE --> input_internalization
+  input_internalization --> GUARD
+  module_root["Самостоятельные модели в корне; ссылки внутри потребителей"]
+  CHOICE --> module_root
+  module_root --> GUARD
+  archive_append["Добавление в один известный существующий архив"]
+  CHOICE --> archive_append
+  archive_append --> GUARD
+  GUARD{"Проверки точного источника допускают вариант?"}
+  CHECK["Прогноз, применение и проверка инвариантов<br/>Геометрия и численные критерии"]
+  SEMANTIC["Оценить смысловую целостность результата"]
+  STOP["Неподдержанный случай: сохранить контекст<br/>Согласовать ограничение или остановить шаг"]
+  GUARD -->|да| CHECK
+  CHECK --> SEMANTIC
+  GUARD -->|нет| STOP
+
+  classDef process_actorLLM fill:#EAF2FF,stroke:#7651A8,color:#17324D,stroke-width:3px;
+  classDef process_actorAlgorithm fill:#EAF2FF,stroke:#3572B0,color:#17324D,stroke-width:3px;
+  classDef decision_actorAlgorithm fill:#FFF3CD,stroke:#3572B0,color:#594400,stroke-width:3px;
+  classDef stop_actorLLM fill:#FFCDD2,stroke:#7651A8,color:#762929,stroke-width:3px;
+  class CHOICE,SEMANTIC process_actorLLM;
+  class structure,modules,archive,editorial,transport_unwrap,boundary_split,carrier_projection,reference_output_forwardings,closed_context_unwrap,reference_specialization,scope_input_projection,input_internalization,module_root,archive_append,CHECK process_actorAlgorithm;
+  class GUARD decision_actorAlgorithm;
+  class STOP stop_actorLLM;

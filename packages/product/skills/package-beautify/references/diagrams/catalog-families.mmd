@@ -1,0 +1,26 @@
+flowchart TD
+  %% Planning evidence: concrete whole proposal; nearest native stage proved separately; later pending; observations never approval.
+  CF_FACTS["Native local declaration/base и все sibling Exec callers"]
+  CF_CHOOSE["Явный catalog_relocations.callers; [] = no callers<br/>Обычный полный Structure partition, общий group в той же Unit"]
+  CF_PROOF{"Fresh hash/alias/API/override/binding/context proof?<br/>Whole Generic и retained source anchors неизменны"}
+  CF_ROUTES["Detached routing socket views и exact API fingerprints<br/>Не материализовать sockets и не копировать computation"]
+  CF_PINS["Проверить каждый фактический pin contributor<br/>Private GlobalID leaf: fresh native definition/context proof<br/>Template Links: actual local endpoint ownership<br/>Independent public/Var/path/unknown/service/control остаются"]
+  CF_MOVE["Перенести original base/callers/declaration/bindings/views целиком<br/>Local/global encoding и unused ports неизменны<br/>Native report viewer identity — только typed field proof"]
+  CF_VERIFY["Fresh actual revalidation + complete payload/placement inverse<br/>До inverse: ACTUAL Reports bytes/viewer/links/ports<br/>Только direct family own XY; child origins/API обязательны"]
+  CF_FINAL["Fresh goal/design/topology/receipt; прежние final caps<br/>API evidence отдельно от movement permission"]
+  CF_STOP["Назвать точный guard; сохранить неподдержанный контекст"]
+  CF_FACTS --> CF_CHOOSE
+  CF_CHOOSE --> CF_PROOF
+  CF_PROOF -->|да| CF_ROUTES
+  CF_PROOF -->|нет| CF_STOP
+  CF_ROUTES --> CF_PINS
+  CF_PINS --> CF_MOVE
+  CF_MOVE --> CF_VERIFY
+  CF_VERIFY --> CF_FINAL
+
+  classDef process_actorAlgorithm fill:#EAF2FF,stroke:#3572B0,color:#17324D,stroke-width:3px;
+  classDef process_actorLLM fill:#EAF2FF,stroke:#7651A8,color:#17324D,stroke-width:3px;
+  classDef decision_actorAlgorithm fill:#FFF3CD,stroke:#3572B0,color:#594400,stroke-width:3px;
+  class CF_FACTS,CF_ROUTES,CF_PINS,CF_MOVE,CF_VERIFY,CF_FINAL process_actorAlgorithm;
+  class CF_CHOOSE,CF_STOP process_actorLLM;
+  class CF_PROOF decision_actorAlgorithm;
