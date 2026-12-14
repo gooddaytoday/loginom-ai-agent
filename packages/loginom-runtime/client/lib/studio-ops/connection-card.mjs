@@ -52,7 +52,7 @@ function connectionGuid(value) {
 export const connectionCardOp = {
   tool:{
     name:'dock_connection_card',
-    description:'Manage one connection in the prepared module scenario. Select an exact label or connection_id (GUID). SQLite create needs label, mode memory/file and database (ID or Studio storage path). For create_rest, ask the user to specify authentication if it is missing. Only an explicit request for «Не требуется» permits authentication none and creates one inactive REST GET card with an unused label and nonsecret base_url, without contacting the service. Refuse Basic before opening Studio or creating a card because Studio cannot verify that the password field is empty. Do not substitute none. Use create_xsd with an unused label and one synthetic xsd_path in your prepared inputs directory for a local schema test. The user’s chat history can retain base_url and xsd_path. Use only nonsecret values, without private URLs, keys, tokens or other confidential data. Update an inactive SQLite memory ID with database. For an inactive SQLite wizard use read_sqlite, update_sqlite or cancel_sqlite with a settings patch, test_sqlite (check test_passed, discards edits) or connect_sqlite. Testing can create a file or change WAL even after cancellation. Require explicit permission for create_if_missing. Read safe fields, set_active with active, or add_reference for any existing provider. Inspect the same operation_id after uncertainty.',
+    description:'Manage one connection in the prepared module scenario. Select an exact label or connection_id (GUID). SQLite create needs label, mode memory/file and database (ID or Studio storage path). For create_rest, ask the user to specify authentication if it is missing. Only an explicit request for «Не требуется» permits authentication none and creates one inactive REST GET card with an unused label and nonsecret base_url, without contacting the service. Refuse Basic before opening Studio or creating a card because Studio cannot verify that the password field is empty. Do not substitute none. Use create_xsd with an unused label and one synthetic xsd_path in your prepared inputs directory for a local schema test. The user’s chat history can retain base_url and xsd_path. Use only nonsecret values, without private URLs, keys, tokens or other confidential data. Update an inactive SQLite memory ID with database. For an inactive SQLite wizard use read_sqlite, update_sqlite or cancel_sqlite with a settings patch, test_sqlite (check test_passed, discards edits) or connect_sqlite. Testing can create a file or change WAL even after cancellation. Require explicit permission for create_if_missing. For set_active activation of a file with creation enabled, use connect_sqlite with explicit permission. Read safe fields, set_active with active, or add_reference for any existing provider. Inspect the same operation_id after uncertainty.',
     inputSchema:shape({
       operation_id:id, document_id:id, workflow_id:id, action:{enum:actions},
       connection_id:guid, label, mode:{enum:['memory','file']}, database, active:{type:'boolean'},
@@ -132,7 +132,8 @@ export const connectionCardOp = {
   },
   browserCode(task) {
     const provider=task.parameters.provider;
-    const sqlite=task.parameters.action.endsWith('_sqlite')?sqliteCode():'null';
+    const {action,active}=task.parameters;
+    const sqlite=action.endsWith('_sqlite') || action==='set_active' && active?sqliteCode():'null';
     const adapter=provider==='rest'?`{configure:${configureRest.toString()},surface:${restSurface.toString()},vendor:${JSON.stringify(restVendor)}}`
       : provider==='xsd'?`{configure:${configureXsd.toString()},surface:${xsdSurface.toString()},localFile:true}`:'null';
     return `(${operateConnection.toString()})(page,${JSON.stringify(task)},${connectionSurface.toString()},${connectionGuid.toString()},${sqliteValue.toString()},${JSON.stringify(limits)},${adapter},${sqlite})`;
@@ -154,6 +155,16 @@ export const connectionCardOp = {
       || (p.action==='add_reference' && (!o.node_id || o.port!=='Output_Connection-0'))
       || (o.database!==undefined && (o.provider!=='sqlite' || !sqliteValue(o.database,p.mode??(p.action==='update'?'memory':undefined)))))
       throw Error('The connection receipt differs from the admitted request');
+  },
+  redactForLog(outcome) {
+    if (!outcome.output?.action?.endsWith('_sqlite')) return outcome;
+    const {database,...output}=outcome.output;
+    for (const key of ['settings','tested_settings']) {
+      if (!output[key]) continue;
+      const {title,comment,database,...settings}=output[key];
+      output[key]=settings;
+    }
+    return {...outcome,output};
   },
   uncertainCode:'CONNECTION_CARD_UNCONFIRMED',
   inspectInstruction:'Inspect the original operation_id and the prepared module before making another change.',
@@ -432,18 +443,18 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
       }
       await releaseFile();
     }
-    if (sqlite) {
+    const openSqlite=async()=>{
+      await gesture('cardRow',{target});
+      canCancelWizard=true;
+      await gesture('listButton',{target,name:'btnConfigConnection'});
+    };
+    if (action.endsWith('_sqlite')) {
       if (target.provider!=='sqlite' || target.active!==false) {
         error=fail('CONNECTION_EDIT_UNAVAILABLE','Select an inactive SQLite card.');
       } else {
-        const open=async()=>{
-          await gesture('cardRow',{target});
-          canCancelWizard=true;
-          await gesture('listButton',{target,name:'btnConfigConnection'});
-        };
         const read=()=>inspect('sqliteSettings',{target});
         stage='sqlite_read_settings';
-        await open();
+        await openSqlite();
         const initial=await wait(async()=>{
           const current=await read();
           return current && (target.database===undefined || current.database===target.database)?current:null;
@@ -502,7 +513,7 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
             const saved=rows?.find(row=>row.connection_id===target.connection_id);
             return saved?.active===false && saved.provider==='sqlite' && otherIds(rows)===otherIds(before)?saved:null;
           });
-          await open();
+          await openSqlite();
           stage='sqlite_verify_settings';
           const verified=await wait(async()=>{
             const actual=await read();
@@ -565,7 +576,18 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
         error=fail('CONNECTION_STATUS_UNAVAILABLE','Studio did not report a known activation state for this card.');
       } else if (active && (target.provider!=='sqlite' || !target.database)) {
         error=fail('CONNECTION_EXTERNAL_ACTIVATION','Activation is available for local SQLite connections.');
-      } else {
+      } else if (active) {
+        await openSqlite();
+        const {file_creation_possible}=await wait(()=>inspect('sqliteActivation',{target}));
+        if (file_creation_possible) {
+          error=fail('SQLITE_CREATION_REQUIRES_PERMISSION','The action may create a database. Use connect_sqlite with explicit permission or turn creation off.');
+        } else {
+          await confirm('wizardControl',{target,field:'btnClose'},{allowDirectClose:true});
+          canCancelWizard=false;
+          await wait(async()=>await location()==='list');
+        }
+      }
+      if (!error) {
         await gesture('cardRow',{target});
         await gesture('listButton',{target,name:'btnConnect'},{mutation:true});
         target=await wait(async()=>{
@@ -582,6 +604,11 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
     if (error) return receipt(effect?'AMBIGUOUS':'NOT_APPLIED');
     const {connection_id:resolvedId,provider}=target;
     output={document_id,workflow_id,action,connection_id:resolvedId,provider,...providerOutput};
+    if (action.endsWith('_sqlite')) {
+      for (const key of ['settings','tested_settings']) {
+        if (output[key]) output[key]=sqlite.receiptSettings(task.parameters,output[key]);
+      }
+    }
     if (action==='add_reference') {
       stage='reference_graph';
       const graph=await inspect('graph');

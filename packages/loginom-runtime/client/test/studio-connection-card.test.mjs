@@ -63,7 +63,7 @@ const secret='fixture confidential data';
 
 function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false,failedConnect=false,
   wrongSource=false,loseReply=false,neighbor=false,existingLink=false,connectionsError,memoryFailure,
-  sqliteWarning=false,decimalSeparator=',',sqliteError=false,journal=0,foreignDeletion=false,displayHidden=false,loseApplyReply=false,onRecord,
+  sqliteWarning=false,delayedTitle=false,decimalSeparator=',',sqliteError=false,journal=0,foreignDeletion=false,displayHidden=false,loseApplyReply=false,onRecord,
   collapsedPalette=false,unpaintedPalette=false,staleCheckboxPaint=false,checkboxError=false,
   slowWizard=false,applyFailure,idlessPaletteRow=false,delayedPaletteLayout=false,paletteRowTimeout=false,
   labelOnlyPalette=false,activeVendors=false,sectionCollapseDirection,accordionCollapseDirection,
@@ -74,6 +74,15 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   let errorVisible=false;
   let pickerOpen=false, pickerCancelled=false, pickedPath='', xsdTestOpen=false, fixtureFile;
   let browserCalls=0;
+  let pendingTitle;
+  const scheduleTitle=title=>{
+    pendingTitle={draft,title,readyAt:clock+850};
+  };
+  const scheduleAutoTitle=()=>{
+    if (delayedTitle && draft.cbxConnectionTitleMode===0) {
+      scheduleTitle((draft.memory?draft.path:draft.path.split('/').at(-1)) || 'SQLite');
+    }
+  };
   let maskUntil=0, commitUntil=0, labelCommitted=false;
   const failsApply=reason=>labelCommitted && applyFailure===reason;
   const gestures=[];
@@ -374,7 +383,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   listView.FCustomItems.btnConfigConnection=toolbar('btnConfigConnection',()=>{
     const cardNode={ParentNode:connections,FConnectionNode:selected.data.Data};
     wizard={ParentNode:cardNode};
-    draft={PragmaJournalMode:journal,PragmaCacheSize:-32,BusyTimeout:31,fldDescription:'',...selected.settings,label:selected.data.Title,path:selected.data.ConnectionPath,memory:selected.memory};
+    draft={cbxConnectionTitleMode:1,PragmaJournalMode:journal,PragmaCacheSize:-32,BusyTimeout:31,fldDescription:'',...selected.settings,label:selected.data.Title,path:selected.data.ConnectionPath,memory:selected.memory};
     if (selected.data.IconCls===restIcon) {
       draft.method='GET';
       draft.url=selected.restUrl??'';
@@ -408,7 +417,11 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     }
   };
   setting('pedDatabasePath;ValueControl;trg_picker',()=>{setPickerOpen(true);gestures.push('pick database');});
-  setting('fldLabel;trg_trgReturnDefaultConnectionTitle',()=>{draft.label='SQLite';gestures.push('refresh title');});
+  setting('fldLabel;trg_trgReturnDefaultConnectionTitle',()=>{
+    if (delayedTitle) scheduleTitle('SQLite');
+    else draft.label='SQLite';
+    gestures.push('refresh title');
+  });
   bind(setting('btnAdd',()=>{setPickerOpen(true);gestures.push('pick schema');}));
   const modalBody=element('MF');
   doc.body=modalBody;
@@ -438,6 +451,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   const pickerOpenButton=element('OpenDialogForm;btnOpen',{parent:picker,when:()=>pickerOpen,click:()=>{
     if (!draft.schemas) {
       draft.path=pickedPath;
+      scheduleAutoTitle();
       setPickerOpen(false);
       return;
     }
@@ -500,6 +514,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
       gestures.push('fill '+key);
     };
     input.press=()=>{
+      if (key==='path') scheduleAutoTitle();
       if (key==='path' && memoryFailure==='reset-on-blur') draft.memory=false;
       if (slowWizard) {
         maskUntil=clock+80;
@@ -541,6 +556,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     input.press=key=>{
       if (key==='ArrowUp') draft[name]=Math.max(0,(draft[name]??0)-1);
       if (key==='ArrowDown') draft[name]=Math.min(labels.length-1,(draft[name]??0)+1);
+      if (key==='Enter' && name==='cbxConnectionTitleMode') scheduleAutoTitle();
     };
     bind(parent,{inputEl:{dom:input},getStore:()=>store,getSelection:()=>items[draft[name]??0],getRawValue:()=>labels[draft[name]??0]});
   }
@@ -633,7 +649,13 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
         dispose:async()=>{},
       };
     },
-    waitForTimeout:async ms=>{clock+=ms;},
+    waitForTimeout:async ms=>{
+      clock+=ms;
+      if (pendingTitle && clock>=pendingTitle.readyAt) {
+        pendingTitle.draft.label=pendingTitle.title;
+        pendingTitle=undefined;
+      }
+    },
     locator:selector=>{
       const el=doc.querySelector(selector);
       const click=async ({trial,button,timeout}={})=>{
@@ -1634,6 +1656,26 @@ test('creation and reference addition refuse before mutating at their verificati
   assert.deepEqual(fullGraph.gestures,[]);
 });
 
+test('W2 SQLite set_active refuses unconfirmed file creation and preserves safe toggles',async()=>{
+  for (const [memory,createIfMissing,active] of [[false,true,true],[false,false,true],[true,true,true],[false,true,false]]) {
+    const f=fixture({initial:[{memory,value:memory?'old_db':'/fixture/example.db',status:active?2:1}]});
+    f.cards[0].settings={CreateDBIfNotExists:createIfMissing};
+    const result=await f.run({action:'set_active',connection_id:sqliteId,active});
+    if (active && !memory && createIfMissing) {
+      assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+      assert.equal(result.error.code,'SQLITE_CREATION_REQUIRES_PERMISSION');
+      assert.equal(result.effect_possible,false);
+      assert.equal(f.cards[0].data.ConnectionStatus,2);
+      assert.ok(!f.gestures.includes('toggle'));
+    } else {
+      assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+      assert.equal(result.output.active,active);
+      assert.equal(f.gestures.filter(name=>name==='toggle').length,1);
+    }
+    assert.ok(f.current());
+  }
+});
+
 test('W2 SQLite reads wizard settings without applying changes or exposing credentials',async()=>{
   const f=fixture({initial:[{memory:false,value:'/fixture/example.db'}, {id:restId,label:'Other',IconCls:restIcon}]});
   const result=await f.run({action:'read_sqlite',connection_id:sqliteId});
@@ -1646,6 +1688,40 @@ test('W2 SQLite reads wizard settings without applying changes or exposing crede
   assert.ok(!JSON.stringify(result).includes(secret));
   assert.deepEqual(f.gestures,[]);
   assert.ok(f.current());
+});
+
+test('W2 SQLite scopes text in GUID receipts and removes SQLite text from action records',async()=>{
+  const records=[];
+  const title='Fixture stored label', comment='Fixture stored comment', database='private_fixture_db';
+  const f=fixture({initial:[{label:title,value:database}],onRecord:record=>records.push(record)});
+  f.cards[0].settings={fldDescription:comment};
+  const run=(action,selector,settings)=>f.run({operation_id:'sqlite-text-'+f.browserCalls(),action,
+    ...selector,...(settings?{settings}:{})});
+  const byId={connection_id:sqliteId};
+  const read=await run('read_sqlite',byId);
+  assert.equal(read.status,'SUCCEEDED');
+  for (const key of ['title','comment']) assert.ok(!Object.hasOwn(read.output.settings,key),key);
+  assert.partialDeepStrictEqual((await run('read_sqlite',{label:title})).output.settings,{title,comment,database});
+
+  const edit={title:'Fixture requested title',comment:'Fixture requested comment',label_mode:'custom'};
+  const tested=await run('test_sqlite',byId,edit);
+  assert.equal(tested.status,'SUCCEEDED',JSON.stringify(tested.error));
+  assert.partialDeepStrictEqual(tested.output.tested_settings,edit);
+  for (const key of ['title','comment']) assert.ok(!Object.hasOwn(tested.output.settings,key),key);
+  const canceled=await run('cancel_sqlite',byId,edit);
+  assert.equal(canceled.status,'SUCCEEDED',JSON.stringify(canceled.error));
+  for (const key of ['title','comment']) assert.ok(!Object.hasOwn(canceled.output.settings,key),key);
+  const updated=await run('update_sqlite',byId,edit);
+  assert.equal(updated.status,'SUCCEEDED',JSON.stringify(updated.error));
+  assert.partialDeepStrictEqual(updated.output.settings,edit);
+  const connected=await run('connect_sqlite',byId);
+  assert.equal(connected.status,'SUCCEEDED');
+  for (const key of ['title','comment']) assert.ok(!Object.hasOwn(connected.output.settings,key),key);
+
+  const recorded=records.find(record=>record.outcome?.output?.tested_settings);
+  assert.equal(recorded.outcome.output.tested_settings.label_mode,'custom');
+  const log=JSON.stringify(records);
+  for (const value of [title,comment,database,edit.title,edit.comment]) assert.ok(!log.includes(value),value);
 });
 
 test('W2 SQLite direct matrix runs the registered tool and checks the live result',async()=>{
@@ -1665,7 +1741,7 @@ test('W2 SQLite applies a partial patch, reopens the same card and preserves nei
     single_session:true,timeout:42,comment:'line 1\nline 2',system_tables:true};
   const result=await f.run({action:'update_sqlite',connection_id:sqliteId,settings});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
-  assert.partialDeepStrictEqual(result.output.settings,{...settings,title:'Cache',clear_pool:false});
+  assert.partialDeepStrictEqual(result.output.settings,{...settings,clear_pool:false});
   assert.equal(f.cards[0].data.ConnectionPath,settings.database);
   assert.equal(f.cards[1].data.Title,'Other');
   assert.equal(f.gestures.filter(v=>v==='finish card').length,1);
@@ -1750,15 +1826,17 @@ test('W2 SQLite does not test file creation implicitly',async()=>{
 
 test('W2 SQLite direct run covers the complete set of visible list values and both mode transitions',async()=>{
   const {sqliteCases}=await import('./support/studio-live-sqlite.mjs');
-  const f=fixture({initial:[]});
+  const f=fixture({initial:[],delayedTitle:true});
   const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},
     studioWorkspace:{metadata:metadata(false),loginomUrl:origin+'/app/'},execute:f.execute});
   const {runMatrix}=await import('./support/studio-live.mjs');
   const cases=sqliteCases('/fixture/pilot.db');
-  const limits=cases.filter(row=>row.id.startsWith('range-'));
-  assert.ok(limits.length);
-  const applied=await runMatrix(runtime,metadata(false).workspacePreparation.state,[cases[0],...limits]);
-  assert.equal(applied.length,limits.length+1);
+  const steps=cases.filter(({id})=>id.startsWith('range-')
+    || ['create','custom','picker-auto','open-picker','picker-custom','refresh','title','auto'].includes(id));
+  assert.ok(steps.some(({id})=>id==='open-picker'));
+  const applied=await runMatrix(runtime,metadata(false).workspacePreparation.state,steps);
+  assert.equal(applied.length,steps.length);
+  assert.equal(f.cards[0].data.Title,'Ab_1.db');
   assert.equal(f.cards[0].memory,true);
   assert.equal(f.cards[0].settings.PragmaJournalMode,0);
   assert.equal(f.cards[0].settings.BusyTimeout,2073600);
@@ -1772,6 +1850,8 @@ test('W2 SQLite rejects receipts with a requested value changed or a disk warnin
   const result=await fixture({initial:[{}]}).run({action:'test_sqlite',connection_id:sqliteId,settings});
   op.validateReceipt(prepared,result);
   for (const change of [{tested_settings:{...result.output.tested_settings,journal:'delete'}},
+    {settings:{...result.output.settings,title:'Saved label'}},
+    {tested_settings:{...result.output.tested_settings,comment:'Saved comment'}},
     {file_creation_possible:false},{journal_change_possible:false}]) {
     assert.throws(()=>op.validateReceipt(prepared,{...result,output:{...result.output,...change}}));
   }
@@ -1845,6 +1925,18 @@ test('W2 SQLite verifies PRAGMA against one fresh database result, not just the 
   assert.throws(validate);
 });
 
+test('W2 SQLite PRAGMA matrix checks zero explicitly after a nondefault cache setting',async()=>{
+  const {sqlitePragmaCases}=await import('./support/studio-live-sqlite.mjs');
+  const cases=sqlitePragmaCases();
+  const index=cases.findIndex(({id})=>id==='f4');
+  assert.equal(cases[index].cache_size,0);
+  assert.match(cases[index].sql,/pragma_cache_size\) = 0 AS cache_ok/u);
+  assert.ok([1,32,-32].includes(cases[index-1].cache_size));
+  for (const id of ['after-reset','discarded-wal']) {
+    assert.match(cases.find(step=>step.id===id).sql,/pragma_cache_size\) = -2000 AS cache_ok/u);
+  }
+});
+
 test('W2 SQLite refuses implicit creation on Finish and advertises file side effects before reconnecting',async()=>{
   const f=fixture({initial:[{value:'/fixture/missing.db',memory:false}]});
   const apply=await f.run({action:'update_sqlite',connection_id:sqliteId,settings:{create_if_missing:true,journal:'wal'}});
@@ -1868,9 +1960,29 @@ test('W2 SQLite can keep an explicitly unconfigured definition only after its ow
   assert.ok(f.current());
 });
 
+test('W2 SQLite waits for delayed label changes before Finish and readback',async t=>{
+  for (const [name,mode,value,labelMode,args,title] of [
+    ['typed file','file','/fixture/old.db',0,{settings:{database:'/fixture/new.sqlite'}},'new.sqlite'],
+    ['picker file','file','/fixture/old.db',0,{file_picker:'open',settings:{mode:'file',database:'/fixture/new.sqlite'}},'new.sqlite'],
+    ['typed ID','memory','old_db',0,{settings:{database:'Ab/c'}},'Ab/c'],
+    ['switch to auto','memory','Ab_1.db',1,{settings:{label_mode:'auto'}},'Ab_1.db'],
+    ['refresh custom','file','/fixture/old.db',1,{refresh_title:true},'SQLite'],
+  ]) {
+    await t.test(name,async()=>{
+      const f=fixture({initial:[{memory:mode==='memory',value}],delayedTitle:true});
+      f.cards[0].settings={cbxConnectionTitleMode:labelMode};
+      const result=await f.run({action:'update_sqlite',label:'Cache',...args});
+      assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+      assert.equal(result.output.settings.title,title);
+      assert.equal(f.cards[0].data.Title,title);
+      assert.equal(f.gestures.filter(name=>name==='finish card').length,1);
+    });
+  }
+});
+
 test('W2 SQLite refreshes the title through its own trigger and keeps custom mode',async()=>{
   const f=fixture({initial:[{}]});
-  const result=await f.run({action:'update_sqlite',connection_id:sqliteId,refresh_title:true,settings:{label_mode:'custom'}});
+  const result=await f.run({action:'update_sqlite',label:'Cache',refresh_title:true,settings:{label_mode:'custom'}});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
   assert.partialDeepStrictEqual(result.output.settings,{title:'SQLite',label_mode:'custom'});
   assert.equal(f.gestures.filter(name=>name==='refresh title').length,1);

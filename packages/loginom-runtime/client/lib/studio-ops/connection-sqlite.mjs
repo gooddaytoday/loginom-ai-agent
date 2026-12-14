@@ -23,7 +23,7 @@ const properties={
   ...Object.fromEntries(Object.entries(choices).map(([key,[,values]])=>[key,{enum:Object.keys(values)}])),
 };
 export const sqliteSettings={type:'object',additionalProperties:false,properties:{...properties,without_client:boolean},
-  required:[...Object.keys(properties),'without_client']};
+  required:[...Object.keys(properties).filter(key=>key!=='title' && key!=='comment'),'without_client']};
 
 const numericInput=range=>({oneOf:[{...range,type:'number'},{type:'string',enum:['']}]});
 export const sqlitePatch={...sqliteSettings,required:[],properties:{...properties,
@@ -44,6 +44,15 @@ function sqliteEffects(settings) {
   };
 }
 
+function sqliteReceiptSettings(parameters,settings) {
+  if (parameters.label) return settings;
+  const result={...settings};
+  for (const key of ['title','comment']) {
+    if (result[key]!==parameters.settings?.[key]) delete result[key];
+  }
+  return result;
+}
+
 export function validSqliteReceipt(parameters,output) {
   const action=parameters.action;
   const test=action==='test_sqlite';
@@ -56,12 +65,18 @@ export function validSqliteReceipt(parameters,output) {
   if (Object.hasOwn(output,'enabled')!==(action==='read_sqlite')) return false;
   if (!action.endsWith('_sqlite')) return output.settings===undefined;
   if (output.active!==(action==='connect_sqlite') || output.provider!=='sqlite' || !output.settings) return false;
+  for (const settings of test?[output.settings,actual]:[output.settings]) {
+    const allowed=sqliteReceiptSettings(parameters,settings);
+    for (const key of ['title','comment']) {
+      if (parameters.label ? !Object.hasOwn(settings,key) : settings[key]!==allowed[key]) return false;
+    }
+  }
   return action==='cancel_sqlite' || Object.entries(expectedPatch(parameters.settings)).every(([key,value])=>actual[key]===value);
 }
 
 export function sqliteCode() {
   const source=`{surface:${sqliteSurface},runtime:${studioBrowserRuntime},fields:${JSON.stringify({flags,choices})}}`;
-  return `{source:${JSON.stringify(source)},configure:${configureSqlite},expectedPatch:${expectedPatch},effects:${sqliteEffects},test:${testSqlite}}`;
+  return `{source:${JSON.stringify(source)},configure:${configureSqlite},expectedPatch:${expectedPatch},effects:${sqliteEffects},receiptSettings:${sqliteReceiptSettings},test:${testSqlite}}`;
 }
 
 async function testSqlite({page,settings,target,gesture,surfaceCode,inspect,wait,read,stage}) {
@@ -84,6 +99,11 @@ async function configureSqlite({page,patch,initial,read,wait,remaining,safeDatab
   if (picker!=='cancel' && !safeDatabase(patch.database??initial.database,patch.mode??initial.mode,true))
     throw Error('SQLite mode and database differ');
   const expected=this.expectedPatch(patch);
+  // Studio commits the address before it updates the automatic label.
+  const titleReady=settings=>{
+    const name=settings.mode==='file'?settings.database.split('/').at(-1):settings.database;
+    return settings.label_mode!=='auto' || settings.title===(name || 'SQLite');
+  };
   let settings=initial;
   for (const key of Object.keys(initial)) {
     if (key==='database' && picker) {
@@ -100,7 +120,7 @@ async function configureSqlite({page,patch,initial,read,wait,remaining,safeDatab
         await gesture('sqlitePickerDialog',{...args,control:picker},{opening});
         settings=await wait(async()=>{
           const result=await read();
-          return result && (picker==='cancel' || result.database===patch.database)?result:null;
+          return result && (picker==='cancel' || result.database===patch.database && titleReady(result))?result:null;
         });
       } catch (error) {
         const cancel={...args,control:'cancel'};
@@ -134,14 +154,18 @@ async function configureSqlite({page,patch,initial,read,wait,remaining,safeDatab
     }
     settings=await wait(async()=>{
       const current=await read();
-      return current?.[key]===expected[key]?current:null;
+      if (!current || current[key]!==expected[key]) return null;
+      return (key==='database' || key==='label_mode') && !titleReady(current)?null:current;
     });
   }
   if (refresh) {
     if (settings.label_mode!=='custom') throw Error('Only a custom title can be refreshed');
     stage('sqlite_refresh_title');
     await gesture('sqliteRefresh',{target});
-    settings=await wait(read);
+    settings=await wait(async()=>{
+      const current=await read();
+      return current?.label_mode==='custom' && current.title==='SQLite'?current:null;
+    });
   }
   if (!Object.keys(patch).every(key=>settings[key]===expected[key])) throw Error('SQLite settings changed');
   return settings;
@@ -223,6 +247,12 @@ function sqliteSurface({task,phase,args,field,native,selector,exact,opening,wiza
   };
   const mode=value('InMemoryDB');
   const database=value('DatabasePath');
+  if (phase==='sqliteActivation') {
+    const create=value(fields.flags.create_if_missing);
+    if (typeof mode!=='boolean' || database!==args.target.database || !safeDatabase(database,mode?'memory':'file')
+      || !mode && typeof create!=='boolean') return null;
+    return {file_creation_possible:!mode && create};
+  }
   if (typeof mode!=='boolean' || typeof database!=='string') return null;
   const settings={mode:mode?'memory':'file',database,title:value('fldLabel'),comment:value('fldDescription'),
     cache_size:number('PragmaCacheSize'),timeout:number('BusyTimeout'),without_client:value('WithoutClient')};

@@ -10,13 +10,10 @@ export function sqliteCases(database) {
   const step=(id,action,settings,expected)=>({id,tool,args:{action,label,settings},expected});
   const patch=(id,settings)=>step(id,'update_sqlite',settings,{settings});
   const test=(id,settings)=>step(id,'test_sqlite',settings,{test_passed:true,tested_settings:settings});
-  const pick=(id,mode)=>({
-    id,tool,args:{label,file_picker:mode,action:mode==='open'?'update_sqlite':'cancel_sqlite',
-      settings:mode==='open'?{mode:'file',database}:{mode:'file'}},
-    expected:{settings:mode==='open'?{mode:'file',database}:{mode:'memory',database:'Pilot'}},
-  });
+  const fileTitle=database.split('/').at(-1);
   return [
     {id:'create',tool,args:{action:'create',label,mode:'memory',database:'Pilot'},expected:{active:false}},
+    patch('custom',{label_mode:'custom',title:label}),
     {id:'read',tool,args:{action:'read_sqlite',label},expected:{
       enabled:{without_client:false,clear_pool:true,timeout:true,test:true,finish:true,connect:true},
       settings:{mode:'memory',database:'Pilot',cache_size:0,without_client:false,
@@ -40,8 +37,13 @@ export function sqliteCases(database) {
     step('create-file','test_sqlite',{mode:'file',database,create_if_missing:true,journal:'wal'},
       {test_passed:true,file_creation_possible:true,journal_change_possible:true,settings:{mode:'memory'}}),
     test('file-after-discard',{mode:'file',database,create_if_missing:false}),
-    pick('cancel-picker','cancel'),
-    pick('open-picker','open'),
+    {id:'cancel-picker',tool,args:{label,action:'cancel_sqlite',file_picker:'cancel',settings:{mode:'file'}},
+      expected:{settings:{mode:'memory',database:'Pilot'}}},
+    step('picker-auto','update_sqlite',{label_mode:'auto'},{settings:{title:'Pilot',label_mode:'auto'}}),
+    {id:'open-picker',tool,args:{label:'Pilot',action:'update_sqlite',file_picker:'open',settings:{mode:'file',database}},
+      expected:{settings:{mode:'file',database,title:fileTitle,label_mode:'auto'}}},
+    {id:'picker-custom',tool,args:{label:fileTitle,action:'update_sqlite',settings:{label_mode:'custom',title:label}},
+      expected:{settings:{title:label,label_mode:'custom'}}},
     patch('range-file',{mode:'file',database,synchronous:'off',journal:'delete',temp:'memory',cache_size:1,
       unicode_nocase:false,unicode_case:false,like:'ascii',system_tables:true,quote_names:false}),
     patch('range-truncate',{journal:'truncate',synchronous:'normal',temp:'file',cache_size:-2000,like:'sensitive'}),
@@ -83,8 +85,35 @@ export function verifyPragma(output,expected) {
     ['3.46.1','UTF-8',...expected,'1','normal','1']);
 }
 
+export function sqlitePragmaCases() {
+  return [
+    ['f1',-32,'default','delete','file','2','delete','1'],
+    ['f2',1,'off','delete','memory','0','delete','2'],
+    ['f4',0,'full','persist','file','2','persist','1'],
+    ['f3',-2000,'normal','truncate','file','1','truncate','1'],
+    ['f3-memory',-2000,'normal','truncate','memory','1','truncate','2'],
+    ['f3-default',-2000,'normal','truncate','default','1','truncate','0'],
+    ['f5',32,'extra','memory','default','3','memory','0'],
+    ['f6',32,'extra','wal','default','3','wal','0'],
+    ['wal-kept',32,'extra','default','default','3','wal','0'],
+    ['reset',32,'extra','delete','default','3','delete','0'],
+    // With default settings Studio reports SQLite's default cache size (SQLITE-252).
+    ['after-reset',0,'default','default','default','2','delete','0',-2000],
+    ['discarded-wal',0,'default','default','default','2','wal','0',-2000],
+  ].map(([id,cache_size,synchronous,journal,temp,sync,mode,location,expectedCacheSize=cache_size])=>({
+    id,cache_size,synchronous,journal,temp,expected:[sync,mode,location],sql:pragmaSql(expectedCacheSize),
+  }));
+}
+
+// An equality check avoids comparing formatted numbers, including thousands separators.
+function pragmaSql(cache_size) {
+  return `SELECT sqlite_version() AS version, (SELECT encoding FROM pragma_encoding) AS encoding,
+    (SELECT synchronous FROM pragma_synchronous) AS sync_setting, (SELECT journal_mode FROM pragma_journal_mode) AS journaling,
+    (SELECT temp_store FROM pragma_temp_store) AS temp_location, (SELECT cache_size FROM pragma_cache_size) = ${cache_size} AS cache_ok,
+    (SELECT locking_mode FROM pragma_locking_mode) AS locking, (SELECT foreign_keys FROM pragma_foreign_keys) AS foreign_keys`;
+}
+
 // Q from the component map. Use the existing database reader as an independent probe.
-// A predicate avoids comparing formatted signed numbers (including thousands separators).
 async function querySettings({page,execute,state,run},database) {
   const {readFile}=await import('node:fs/promises');
   const {createActionRuntime}=await import('../../lib/executor.mjs');
@@ -101,20 +130,7 @@ async function querySettings({page,execute,state,run},database) {
   const tool='dock_connection_card';
   let node;
   const checked=[];
-  for (const [id,cache_size,synchronous,journal,temp,sync,mode,location] of [
-    ['f1',-32,'default','delete','file','2','delete','1'],
-    ['f2',1,'off','delete','memory','0','delete','2'],
-    ['f3',-2000,'normal','truncate','file','1','truncate','1'],
-    ['f3-memory',-2000,'normal','truncate','memory','1','truncate','2'],
-    ['f3-default',-2000,'normal','truncate','default','1','truncate','0'],
-    ['f4',0,'full','persist','file','2','persist','1'],
-    ['f5',32,'extra','memory','default','3','memory','0'],
-    ['f6',32,'extra','wal','default','3','wal','0'],
-    ['wal-kept',32,'extra','default','default','3','wal','0'],
-    ['reset',32,'extra','delete','default','3','delete','0'],
-    ['after-reset',0,'default','default','default','2','delete','0'],
-    ['discarded-wal',0,'default','default','default','2','wal','0'],
-  ]) {
+  for (const {id,cache_size,synchronous,journal,temp,expected,sql} of sqlitePragmaCases()) {
     if (id==='discarded-wal') {
       await run([{id:'wal-test',tool,args:{action:'test_sqlite',label:database,settings:{journal:'wal'}},
         expected:{test_passed:true,journal_change_possible:true,settings:{journal:'default'},tested_settings:{journal:'wal'}}}]);
@@ -122,10 +138,6 @@ async function querySettings({page,execute,state,run},database) {
     const settings={mode:'file',database,title:database,create_if_missing:false,single_session:true,
       cache_size,synchronous,journal,temp};
     await run([{id,tool,args:{action:'update_sqlite',label:node?database:'Ab_1.db',settings},expected:{settings}}]);
-    const sql=`SELECT sqlite_version() AS version, (SELECT encoding FROM pragma_encoding) AS encoding,
-      (SELECT synchronous FROM pragma_synchronous) AS sync_setting, (SELECT journal_mode FROM pragma_journal_mode) AS journaling,
-      (SELECT temp_store FROM pragma_temp_store) AS temp_location, (SELECT cache_size FROM pragma_cache_size) = ${cache_size||-2000} AS cache_ok,
-      (SELECT locking_mode FROM pragma_locking_mode) AS locking, (SELECT foreign_keys FROM pragma_foreign_keys) AS foreign_keys`;
     const result=await probe.runNodeApply({document_id:state.document_id,workflow_ref:state.workflow_ref,
       operation_id:'query-'+id,contract_revision:'1.0.0',inputs:[],mappings:[],mode:'sql',
       target:node?{kind:'existing',type:'imports.database',ref:node}:{kind:'new',type:'imports.database'},
@@ -134,7 +146,7 @@ async function querySettings({page,execute,state,run},database) {
     assert.equal(result.status,'SUCCEEDED',id);
     node=result.output.node;
     await run([{id:'off-'+id,tool,args:{action:'set_active',label:database,active:false},expected:{active:false}}]);
-    verifyPragma(result.output.output,[sync,mode,location]);
+    verifyPragma(result.output.output,expected);
     checked.push('query-'+id);
   }
   return checked;
