@@ -306,7 +306,8 @@ export async function createArtifactStore({directory,maxBytes=16*1024*1024,sessi
     getUploadTarget(artifactId,grantId) {
       const descriptor=this.getUploadGrant(artifactId,grantId);
       const name=descriptor.originalName??(references.has(artifactId)?descriptor.name:descriptor.name.replace(/^[a-f0-9]{64}-\d+-/,''));
-      return {name,destination:descriptor.upload.destination};
+      // A large file admitted by reference has no digest; the target then names no bytes to compare.
+      return {name,destination:descriptor.upload.destination,...(typeof descriptor.sha256==='string'?{sha256:descriptor.sha256}:{})};
     },
     async resolve(artifactId) {
       const descriptor=entries.get(artifactId);

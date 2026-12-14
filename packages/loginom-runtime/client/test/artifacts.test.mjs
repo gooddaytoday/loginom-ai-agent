@@ -86,7 +86,7 @@ test('host startup upload grant binds artifact, exact Loginom destination and ex
       ...request,name:stagedName,originalName:"sales#2025.tsv",upload:{directory:'/test/данные',overwrite:'reject'},
     }]);
     assert.deepEqual(store.getUploadTarget(staged.artifact_id,staged.upload.grant_id),{
-      name:'sales#2025.tsv',destination:'/test/данные/'+stagedName,
+      name:'sales#2025.tsv',destination:'/test/данные/'+stagedName,sha256:request.sha256,
     });
     assert.throws(()=>store.getUploadTarget(staged.artifact_id,descriptor.upload.grant_id),/not authorized/);
     assert.throws(()=>other.getUploadTarget(staged.artifact_id,staged.upload.grant_id),/not authorized/);

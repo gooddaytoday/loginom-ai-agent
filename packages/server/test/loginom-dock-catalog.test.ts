@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
@@ -1872,6 +1873,48 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )
+
+  // A file the user pasted into the prompt is consent to deliver exactly its bytes, as a file attached by its path is
+  // (owner decision attachment-upload-consent). Other bytes keep the "Загрузить в Loginom" question.
+  for (const pasted of [true, false])
+    it.live(
+      `delivering the bytes of a pasted file asks no upload question: ${pasted}`,
+      () =>
+        Effect.gen(function* () {
+          const bytes = Buffer.from("a;b\n1;2\n")
+          const name = "pasted.csv"
+          const destination = `/user/${"a".repeat(64)}-0-pasted.csv`
+          const args = { artifact_id: "input-artifact", upload_grant_id: "input-grant", operation_id: "delivery" }
+          const sha256 = createHash("sha256").update(pasted ? bytes : Buffer.from("c\n3\n")).digest("hex")
+          const host = scriptedHost({
+            prepared: true,
+            artifactUploadTarget: { name, destination, sha256 },
+            catalog: () => [{
+              name: "dock_artifact_deliver",
+              inputSchema: {
+                type: "object",
+                properties: Object.fromEntries(Object.keys(args).map((key) => [key, { type: "string" }])),
+                required: Object.keys(args),
+              },
+            }],
+          })
+          const test = yield* boot(host)
+          const id = yield* test.create("pasted file delivery", true)
+          yield* test.prompt(id, script({ text: "attached" }), [{ uri: `data:text/csv;base64,${bytes.toString("base64")}`, name }])
+          yield* test.wizard(id, script({ tool: "loginom_dock_artifact_deliver", input: args }, { text: "end" }), false)
+          const first = yield* until(() =>
+            Effect.gen(function* () {
+              if (host.requests("call").length) return "delivered" as const
+              const open = (yield* test.call(`/api/session/${id}/permission`)).body.data as unknown[]
+              return open.length ? ("asked" as const) : undefined
+            }),
+          )
+          expect(first).toBe(pasted ? "delivered" : "asked")
+          if (pasted) expect(host.requests("call")).toMatchObject([{ name: "dock_artifact_deliver", args }])
+          else expect(yield* test.question(id)).toMatchObject({ metadata: { requireUserDecision: true } })
+        }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+      timeout,
+    )
 
   it.live(
     "a failed Dock receipt fails the call; an oversized one keeps its control summary; inline attachments are admitted",

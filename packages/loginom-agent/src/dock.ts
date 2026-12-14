@@ -316,9 +316,13 @@ export async function dockTools(input: {
     }
     const permission = copyPath ? serverPackageCopyPermission : localPackage ? localPackageUploadPermission : undefined
     const conversation = editCopy || packagePermission?.target.approvalScope === "conversation"
-    // A data file the user attached is consent to deliver it (owner decision attachment-upload-consent).
+    // A data file the user attached is consent to deliver it (owner decision attachment-upload-consent). A pasted file
+    // has no path; its consent covers the exact bytes it carries in the session's context.
+    const pasted = async (sha256: string) => (await admissions(call.sessionID)).some(({ files }) =>
+      files.some((file) => createHash("sha256").update(Buffer.from(file.data, "base64")).digest("hex") === sha256))
     const attachedUpload = artifactTarget !== undefined && typeof args.artifact_id === "string" &&
-      (await input.files.uploadConsented(call.sessionID, args.artifact_id))
+      ((await input.files.uploadConsented(call.sessionID, args.artifact_id)) ||
+        (artifactTarget.sha256 !== undefined && (await pasted(artifactTarget.sha256))))
     if (!attachedUpload) await input.files.ask(call, {
       action: permission?.action ?? key,
       resources: [resource],

@@ -19,7 +19,7 @@ export function scriptedHost(
     call?: (request: Record<string, unknown>, progress: (value: unknown) => void) => unknown
     admit?: (files: { name: string }[]) => unknown
     interrupt?: () => void
-    artifactUploadTarget?: { name: string; destination: string }
+    artifactUploadTarget?: { name: string; destination: string; sha256?: string }
     busy?: () => unknown
     acquire?: () => string | undefined
     tools?: () => string | undefined

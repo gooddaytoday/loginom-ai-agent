@@ -985,7 +985,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     }) as { artifact_id: string; upload: { grant_id: string } }[]
     const [{ artifact_id: artifactId, upload: { grant_id: grantId } }] = admitted
     await expect(runtime.request("artifactUploadTarget", { artifactId, grantId })).resolves.toEqual({
-      name: "sales#2025.csv", destination: "/user/sales_2025.csv",
+      name: "sales#2025.csv", destination: "/user/sales_2025.csv", sha256: createHash("sha256").update(csv).digest("hex"),
     })
     await expect(runtime.request("artifactUploadTarget", { artifactId, grantId: `typo-${grantId}` })).rejects.toMatchObject({
       message: "LOGINOM_UPLOAD_GRANT_NOT_FOUND",
