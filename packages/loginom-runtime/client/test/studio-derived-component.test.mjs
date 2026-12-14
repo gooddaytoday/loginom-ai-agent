@@ -49,8 +49,11 @@ function fixture({
   wrapDroppedNode=false,droppedNodeClass,dropLinkChange,wrongVendor=false,inheritanceLinks=false,exportInheritanceLink=true,
   viewport=[1060,740],canvasBounds=[260,30,800,700],canvasScroll=[13,27],nodeBounds={},
   socketCanvas,vendorModified=socketCanvas===undefined,ignoreWizardClose=false,socketGraphChange,savedPackage=false,
+  modelFormQueueAtCommand,
 }={}) {
   const gestures=[], dom=new Map(), components=new Map(), keyState=new Set();
+  const modelFormQueue={IsEmpty:true,FLast:null};
+  let queuedUpdate=false;
   const box=(x=0,y=0,width=800,height=700)=>({x,y,left:x,top:y,width,height,right:x+width,bottom:y+height});
   const el=(id,rect=box())=>({id,isConnected:true,getBoundingClientRect:()=>rect,contains:e=>e?.id===id});
   const tab=el('tab');
@@ -184,7 +187,11 @@ function fixture({
       dom.set(formTid,root);
       components.set(root.id,{itemId:'frmConfigureDerivedVendorForm',el:{dom:root},down:key=>fields[key.slice(1)]});
     }
-    async OnUpdateConfiguration() {
+    OnUpdateConfiguration() {
+      if (!modelFormQueue.IsEmpty || modelFormQueue.FLast) {
+        gestures.push('update ignored by ModelFormLock');
+        return;
+      }
       gestures.push('mniUpdateConfiguration');
       const filter=node('filter','local-filter',badUpdate?'Old filter':'Filter v2'), group=node('group','local-group','Group');
       const nextNodes=[filter,group,...(baseDeletedNode&&!loseLocalNode?[localNode]:[])];
@@ -192,6 +199,7 @@ function fixture({
       original.data.Component=component(workflow(nextNodes,nextLinks));
       original.data.VendorModified=false;
       scroll=140;
+      return Promise.resolve();
     }
     async OnResetConfiguration() {
       gestures.push('mniResetConfiguration');
@@ -203,6 +211,13 @@ function fixture({
     IsDerivedVendorTreeNode(candidate) { return !!candidate.data.vendor; }
   }
   const model=new ModelForm();
+  if (modelFormQueueAtCommand) {
+    const formView={[Symbol('LockQueues')]:{
+      [Symbol('UpdateManagerQueue')]:{IsEmpty:false},
+      [Symbol('ModelFormQueue')]:modelFormQueue,
+    }};
+    model.GetUserFormView=()=>formView;
+  }
   const control=handler=>({handler,scope:model,disabled:false});
   model.Items={btnDeriveModelNode:control(model.OnDeriveModelNode),pnlDerivedVendors:panel,
     pnlDerivedVendorsContainer:panelSection,pnlVendorsAccordeon:accordion};
@@ -350,11 +365,17 @@ function fixture({
   const page={
     evaluate:async (fn,data)=>{
       phase=data?.name;
+      if (phase==='command' && modelFormQueueAtCommand && !queuedUpdate) {
+        queuedUpdate=true;
+        if (modelFormQueueAtCommand==='transient') modelFormQueue.IsEmpty=false;
+        else modelFormQueue.FLast={};
+      }
       if (phase==='command' && socketGraphChange==='before-open') nodes.push(new GraphNode('added'));
       return structuredClone(await vm.eval('('+fn.toString()+')')(structuredClone(data)));
     },
     waitForTimeout:async ()=>{
       finishPortLoad?.();
+      if (phase==='command' && modelFormQueueAtCommand==='transient') modelFormQueue.IsEmpty=true;
       if (expirePhase && phase===expirePhase && (!expireGesture || gestures.includes(expireGesture))) {
         expirePhase=undefined;
         clockOffset=60_000;
@@ -782,6 +803,29 @@ for (const [socketGraphChange,expectedGestures] of [['before-open',[]],['after-o
 
 const update={kind:'update',node_id:'base',locally_deleted_node_ids:['sort']};
 const reset={kind:'reset',node_id:'base',removed_nodes:[{node_id:'sort',previous_global_node_id:'deleted-global'}]};
+
+test('Update waits for ModelFormQueue and dispatches once while UpdateManagerQueue stays busy',async()=>{
+  const f=fixture({linked:true,modelFormQueueAtCommand:'transient'});
+  const result=await f.runtime.runStudioOp(op,request(update));
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(f.gestures,['select','mniUpdateConfiguration']);
+  assert.equal(f.scenario.Nodes.Items(0).DisplayName,'Filter v2');
+  assert.deepEqual(f.saves,{save:0,saveAs:0});
+});
+
+test('Update times out without dispatching when ModelFormQueue remains busy',async()=>{
+  const f=fixture({linked:true,modelFormQueueAtCommand:'persistent'});
+  const scenario=f.scenario;
+  f.expireWaitAfter('command');
+  const result=await f.runtime.runStudioOp(op,request(update));
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'DERIVED_READBACK_TIMEOUT');
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(result.effect_possible,false);
+  assert.equal(f.scenario,scenario);
+  assert.deepEqual(f.gestures,[]);
+  assert.deepEqual(f.saves,{save:0,saveAs:0});
+});
 
 test('derived command refusals leave the draft writable and allow CLI shutdown',async t=>{
   const f=fixture({cliDraft:true,studioError:true});

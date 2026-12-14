@@ -90,7 +90,7 @@ async function run(page,task,inStudio) {
   let began=task.verifyOnly===true;
   try {
     if (!task.verifyOnly) {
-      const ready=await phase('begin');
+      const ready=socketCheck ? await phase('begin') : await wait('begin');
       if (ready.refusal) return receipt('NOT_APPLIED',false,true,{},ready.refusal,ready.detail);
       began=true;
       if (change.kind==='instantiate') {
@@ -112,7 +112,7 @@ async function run(page,task,inStudio) {
           if (modifier) await page.keyboard.up(modifier);
         }
       } else {
-        await phase('command');
+        await (socketCheck ? phase('command') : wait('command'));
         if (change.kind==='create') await wait('apply');
       }
     }
@@ -178,9 +178,17 @@ async function inStudio({task,name}) {
     const rootId=e.closest?.('.x-window')?.id;
     return (!e.id || Ext.getCmp(e.id)?.hidden!==true) && (!rootId || Ext.getCmp(rootId)?.hidden!==true);
   });
+  // ModelFormLock silently drops these commands while ModelFormQueue is busy.
+  const modelFormQueueBusy=()=>{
+    const scope=typeof model.GetUserFormView==='function' ? model.GetUserFormView() : (model.View??model.FView);
+    const ownSymbol=(object,name)=>object && Object.getOwnPropertySymbols(object).find(key=>key.description===name);
+    const queues=scope?.[ownSymbol(scope,'LockQueues')];
+    const queue=queues?.[ownSymbol(queues,'ModelFormQueue')];
+    return queue?.IsEmpty===false || Boolean(queue?.FLast);
+  };
   // Studio can retain FDraggedNode after a completed drop.
   const busy=()=>graph.isMouseDown || graph.model.updateLevel>0 || graph.cellEditor?.editingCell
-    || model.FSynchronizeCount>0 || model.FCreateDraggedNodeStarted || model.FDraggingOverGraph;
+    || model.FSynchronizeCount>0 || model.FCreateDraggedNodeStarted || model.FDraggingOverGraph || modelFormQueueBusy();
   const InheritanceLink=mx.link?.InheritanceLink;
   const nativeType=value=>value && Object.getPrototypeOf(value)?.constructor?.name;
   // Studio draws ancestry with ports that have no parent node GUID.
@@ -388,6 +396,7 @@ async function inStudio({task,name}) {
   };
 
   if (name==='begin') {
+    if (modelFormQueueBusy()) return 'model_form_queue_busy';
     if (entry || busy() || dialogs().length || wizardRoots().length || model.ReadOnly===true) throw Error('DERIVED_GRAPH_BUSY');
     const before=inventory();
     const found=before.nodes.find(n=>n.FGuid===change.node_id), node=found?.GetData();
@@ -441,6 +450,7 @@ async function inStudio({task,name}) {
       if (!valid(readback.global)) throw Error('DERIVED_NODE_ID_UNAVAILABLE');
     }
     assertOwner();
+    if (modelFormQueueBusy()) return 'model_form_queue_busy';
     const current=inventory();
     if (busy() || dialogs().length || current.nodes.length!==ids.length || current.nodes.some((n,i)=>n!==before.nodes[i])
       || JSON.stringify(current.links)!==JSON.stringify(before.links)) throw Error('DERIVED_GRAPH_CHANGED');
@@ -530,15 +540,22 @@ async function inStudio({task,name}) {
   };
   if (name==='restore') return restore();
   if (name==='cleanup') {
+    // A timeout before selecting the node leaves the view untouched.
+    if (change.kind!=='instantiate' && !entry.commandSelectionStarted) return {restored:true,effect:false};
     rejectDialog();
     await cancelForm();
     return restore();
   }
 
   if (name==='command') {
-    if (entry.commandStarted || busy() || dialogs().length || wizardRoots().length || !inventory().nodes.includes(entry.found))
+    if (busy()) return 'busy';
+    if (entry.commandStarted || dialogs().length || wizardRoots().length || !inventory().nodes.includes(entry.found))
       throw Error('DERIVED_GRAPH_CHANGED');
-    diagram.SelectItems([entry.found],[]);
+    if (!entry.commandSelectionStarted) {
+      entry.commandSelectionStarted=true;
+      diagram.SelectItems([entry.found],[]);
+      if (busy()) return 'busy';
+    }
     if (model.GetOneSelectedNode(false)!==entry.found) throw Error('DERIVED_NODE_SELECTION_CHANGED');
     const component=change.kind==='create'?native.btnDeriveModelNode:model.FNodeContextMenu.getComponent(
       change.kind==='update'?'mniUpdateConfiguration':'mniResetConfiguration');
