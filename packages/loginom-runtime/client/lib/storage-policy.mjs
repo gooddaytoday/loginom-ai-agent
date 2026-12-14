@@ -6,6 +6,7 @@ import {mkdir,mkdtemp,lstat,chmod,rm} from 'node:fs/promises';
 import {join,basename} from 'node:path';
 import {protectWindowsDirectory} from './platform.mjs';
 import {fileStatIdentity} from './file-reference.mjs';
+import {USER_PREVIEW_WIRE_BUDGET} from './user-preview-budget.mjs';
 const purposes = ['packages', 'inputs', 'exports'];
 
 export function storagePath(value) {
@@ -246,7 +247,10 @@ export async function listStorageDirectory({destination,pattern,guard,ready,root
     complete:native!==null?seen.size+parent>=native:end,truncated,
     next_step:matched.length>16?'More than 16 matching files: a text-import mask accepts at most 16 verified sources; narrow the pattern.'
       :'1 matching file: imports.text with source kind:"storage" and its server_source_ref. 2-16 files of one structure: ONE imports.text with settings.source.source_mask "<directory>/<pattern>" and source kind:"verified_sources" listing these refs in name order.'});
-  while(entries.length&&Buffer.byteLength(JSON.stringify(reply()))+LIST_REPLY_ENVELOPE>LIST_BYTES){entries.pop();truncated=true;}
+  // The delivered MCP reply carries the receipt twice: as escaped text and as structuredContent.
+  const wire=value=>{const text=JSON.stringify(value);return Buffer.byteLength(JSON.stringify(text))+Buffer.byteLength(text);};
+  while(entries.length&&(Buffer.byteLength(JSON.stringify(reply()))+LIST_REPLY_ENVELOPE>LIST_BYTES
+    ||wire(reply())+3*LIST_REPLY_ENVELOPE>USER_PREVIEW_WIRE_BUDGET)){entries.pop();truncated=true;}
   return reply();
 }
 
