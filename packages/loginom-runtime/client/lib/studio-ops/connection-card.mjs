@@ -32,16 +32,21 @@ const actionKey = 'connection.card';
 const limits = {cards:200,nodes:200,links:400};
 
 // SQLite values are plain IDs or Studio storage paths, never connection URIs.
-function sqliteValue(value, mode, allowEmpty=false) {
+function sqliteValue(value, mode, allowEmpty=false, allowRelative=false) {
   if (typeof value!=='string' || value.length>512) return false;
   if (allowEmpty && (value==='' || mode!=='file' && /^ +$/.test(value))) return true;
   if (value.trim()!==value || !value) return false;
   // The Studio list exposes the path without the memory flag.
   const absolute = value.startsWith('/');
-  if ((mode??(absolute?'file':'memory'))==='memory') return !absolute && (value===':memory:'
-    || /^[\p{L}\p{N}_.! -]+$/u.test(value) || /^[A-Za-z0-9/_.]+$/.test(value));
-  const segment = part => /^[\p{L}\p{N}_. -]+$/u.test(part) && part!=='.' && part!=='..' && part.trim()===part;
-  return absolute && value.slice(1).split('/').every(segment);
+  const memoryId = value===':memory:' || /^[\p{L}\p{N}_.! -]+$/u.test(value) || /^[A-Za-z0-9/_.]+$/.test(value);
+  if ((mode??(absolute || allowRelative?'file':'memory'))==='memory')
+    return !absolute && memoryId;
+  const segments = value.slice(absolute?1:0).split('/');
+  if (segments.some(part=>part==='.' || part==='..')) return false;
+  // Legacy memory IDs can contain repeated slashes. Activation checks the wizard's actual mode.
+  if (mode===undefined && allowRelative && !absolute && memoryId) return true;
+  const segment = part => /^[\p{L}\p{N}_. -]+$/u.test(part) && part.trim()===part;
+  return (absolute || allowRelative) && segments.every(segment);
 }
 
 function connectionGuid(value) {
@@ -141,6 +146,7 @@ export const connectionCardOp = {
   validateReceipt(operation,outcome) {
     if (outcome.status!=='SUCCEEDED') return;
     const p=operation.parameters, o=outcome.output;
+    const allowRelative=p.action==='read' || p.action==='set_active';
     if (o.document_id!==p.document_id || o.workflow_id!==p.workflow_id || o.action!==p.action
       || (p.connection_id && o.connection_id!==connectionGuid(p.connection_id))
       || (p.database!==undefined && (o.provider!=='sqlite' || o.database!==p.database))
@@ -153,7 +159,8 @@ export const connectionCardOp = {
         || o.xsd_path_verified!==true || o.local_test_passed!==true))
       || (p.action!=='create_xsd' && ['xsd_path_verified','local_test_passed'].some(key=>Object.hasOwn(o,key)))
       || (p.action==='add_reference' && (!o.node_id || o.port!=='Output_Connection-0'))
-      || (o.database!==undefined && (o.provider!=='sqlite' || !sqliteValue(o.database,p.mode??(p.action==='update'?'memory':undefined)))))
+      || (o.database!==undefined && (o.provider!=='sqlite'
+        || !sqliteValue(o.database,p.mode??(p.action==='update'?'memory':undefined),false,allowRelative))))
       throw Error('The connection receipt differs from the admitted request');
   },
   redactForLog(outcome) {
@@ -861,6 +868,7 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
       || store.isBufferedStore || store.getTotalCount?.()>records.length || view.Store.isLoading?.() || store.isLoading?.()) return null;
     const list=view.ListView, render=list.getView?.()??list;
     const statuses=globalThis.bg.wizards?.connection?.ConnectionStatus;
+    const allowRelative=parameters.action==='read' || parameters.action==='set_active';
     const rows=[];
     for (const record of records) {
       const row=record.data, connection_id=await cardGuid(row?.Data);
@@ -883,7 +891,7 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
         ...(phase==='list' && parameters.action==='add_reference' && match
           && records.filter(entry=>entry.data?.Title===row.Title).length===1?{title:row.Title}:{}),
         ...(status?{active:status==='on'}:{}),
-        ...(safeDatabase(database,mode)?{database}:{})});
+        ...(safeDatabase(database,mode,false,allowRelative)?{database}:{})});
     }
     requireOwnership();
     const latest=store.getRange();
