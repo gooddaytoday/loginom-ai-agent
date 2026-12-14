@@ -137,16 +137,45 @@ def apply_changes(command, profiles, agents, changes):
         raise ValueError("configuration still differs after apply")
 
 
+def check_map_agent(command, name, apply):
+    if not name.startswith("studio-coverage-"):
+        raise ValueError("expected a studio-coverage-* investigator")
+    skill = require_row(list_rows(command, "skill"), "skill", "loginom-automation-map")
+    skill_id = row_id(skill, "skill")
+    agents = list_rows(command, "agent")
+    agent = require_row(agents, "agent", name)
+
+    def assigned(record):
+        return any(item["id"] == skill_id and item["enabled"] is True for item in record["skills"])
+
+    if assigned(agent):
+        return 0
+    if not apply:
+        print(f"{name}: missing loginom-automation-map")
+        return 1
+    agent_id = target_ids(agents, [name], require_idle=True)[name]
+    call(command, "agent", "skills", "add", agent_id, "--skill-ids", skill_id)
+    current = require_row(list_rows(command, "agent"), "agent", name)
+    if row_id(current, "agent") != agent_id or not assigned(current):
+        raise ValueError(f"{name}: skill assignment not confirmed")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--spec", type=Path, default=Path(__file__).with_name("agents.json"))
     parser.add_argument("--live-json", type=Path, help="read only a synthetic agent list")
     parser.add_argument("--multica-cmd", default="multica", help="path to the Multica CLI executable")
     parser.add_argument("--apply", action="store_true", help="update only confirmed idle agents")
+    parser.add_argument("--map-agent", help="check only the live skill of one studio-coverage-* investigator")
     options = parser.parse_args()
     if options.live_json and options.apply:
         parser.error("--apply cannot be used with --live-json")
     try:
+        if options.map_agent is not None:
+            if options.live_json:
+                parser.error("--map-agent requires live Multica")
+            return check_map_agent(options.multica_cmd, options.map_agent, options.apply)
         roles = read_rows(options.spec.read_text(encoding="utf-8"), "manifest")
         runtimes = skills = []
         if options.live_json:
