@@ -3,7 +3,18 @@ import assert from 'node:assert/strict';
 import {prepareTool,createSkillLoader} from '../lib/skill.mjs';
 import {createUserWorkflowBindings} from '../lib/user-workflow.mjs';
 import {makeWorkspacePrepareCode} from '../lib/workspace.mjs';
+import {validateActionParameters} from '../lib/action-catalog.mjs';
 import {createBundledSkillFixture} from './support/bundled-skill-fixture.mjs';
+
+test('dock_prepare advertises and validates the Ctrl+Enter option within the MCP budget',()=>{
+ const graph_navigation={direction:'enter',open_in_new_tab:true,node_ref:{document_id:'doc',workflow_id:'wf',node_id:'node'}};
+ const args={operation_id:'ctrl-enter',intent:'existing_workflow',graph_navigation};
+ validateActionParameters(prepareTool.inputSchema,args);
+ assert.throws(()=>validateActionParameters(prepareTool.inputSchema,{...args,graph_navigation:{...graph_navigation,open_in_new_tab:'true'}}),/expected boolean/);
+ assert.match(prepareTool.inputSchema.properties.graph_navigation.description,/Ctrl\+Enter/);
+ assert.ok(Buffer.byteLength(prepareTool.description)<=1024);
+ assert.ok(Buffer.byteLength(JSON.stringify(prepareTool))<46000);
+});
 
 test('prepare schema explains continuation before admission and keeps the same-runtime identity guard',()=>{
  const properties=prepareTool.inputSchema.properties;

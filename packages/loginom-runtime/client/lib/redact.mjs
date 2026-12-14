@@ -1,15 +1,38 @@
-const sensitiveKey = /(?:^|[_-])(?:api[_-]?key|access[_-]?key|secret|password|passwd|token|cookie|authorization|private[_-]?key)(?:$|[_-])/i;
 const forbiddenKey = /^(?:reasoning|reasoning_content|reasoning_details|codex_reasoning_items|system_prompt|systemPrompt|developer_prompt|browser_profile|binary|base64)$/i;
 const marker = '[redacted]';
 const usageCounters = new Set(['input_tokens', 'output_tokens', 'prompt_tokens', 'completion_tokens', 'total_tokens',
   'cache_read_tokens', 'cache_write_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'cached_tokens', 'reasoning_tokens']);
-const secretField = key => sensitiveKey.test(key.replace(/([a-z])([A-Z])/g, '$1_$2'));
 
-export function createRedactor(knownValues = []) {
-  const known = new Set(knownValues.filter(value => typeof value === 'string' && value.length >= 4));
-  const scalar = value => JSON.isRawJSON(value) ? JSON.parse(value.rawJSON) : value;
-  function text(raw) {
+// Self-contained so Studio can sanitize native text before it leaves the page.
+export function createTextRedactor(known = new Set()) {
+  const marker = '[redacted]';
+  const sensitiveKey = /(?:^|[_-])(?:api[_-]?key|access[_-]?key|secret|password|passwd|token|cookie|authorization|private[_-]?key)(?:$|[_-])/i;
+  const secretField = key => sensitiveKey.test(key.replace(/([a-z])([A-Z])/g, '$1_$2'));
+  // Match the REST validator's credential headers and the AWS signing fields.
+  const httpToken = /[!#$%&'*+.^_`|~\w-]/.source;
+  const headerName = `(?:proxy-)?authorization|(?:set-)?cookie|api[_-]?key|x-amz-(?:credential|signature)|` +
+    `(?:${httpToken}{0,127}-)?(?:api-?key|token|secret|password|auth)(?:-${httpToken}{0,127})?`;
+  const sensitiveHeader = new RegExp(`^(?:${headerName})$`, 'i');
+  const sensitiveUrlParameter = key => secretField(key) || sensitiveHeader.test(key) || /^(?:key|sig|signature|credential)$/i.test(key);
+  // Diagnostics can qualify the header with a dotted field path.
+  const headerStart = String.raw`(?:(?<!${httpToken})|(?<=\.))`;
+  const header = String.raw`${headerStart}(?:${headerName})[ \t]*:[ \t]*[^\r\n]+`;
+  // Treat URLs as units so a free-text replacement cannot split their query.
+  const url = /https?:\/\/[^\s<>"'`]+/i;
+  const labeledHeader = String.raw`(?:${headerStart}|(?<=[&']))(?:${headerName})["']?`;
+  const credential = String.raw`(?:${labeledHeader}|пароль|токен|секретный ключ|\b(?:[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)|passwd|access[_-]?token|refresh[_-]?token|client[_-]?secret)\b["']?)\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}&]+)`;
+  const binary = /data:(?:image|audio|video|application)\/[^\s"']+/i;
+  const diagnosticParts = new RegExp(`(${url.source})|(${header}|${credential})|${binary.source}`, 'gi');
+  const connectionDiagnostic = /\bREST(?:[ _-]+(?:connection|reference|сервис)|\s*:)|\bconnection[._ -]ref(?:erence)?\b|;Graph;https?:\/\/|;pnlConnections[;_]/i;
+  function text(raw, connection = false) {
     let value = raw;
+    if (raw.includes('://') && (connection || connectionDiagnostic.test(raw))) {
+      // Consume the whole connection URL before credential patterns can split its path.
+      value = value.replace(/https?:\/\/[^\s<>"`]+/gi, rawUrl => {
+        try { return new URL(rawUrl).origin+'/'; }
+        catch { return '[URL omitted: invalid]'; }
+      });
+    }
     for (const secret of [...known].sort((a, b) => b.length - a.length)) {
       for (const variant of new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1)])) {
         value = value.replaceAll(variant, marker);
@@ -17,26 +40,36 @@ export function createRedactor(knownValues = []) {
     }
     value = value.replace(/-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z ]+ )?PRIVATE KEY-----/g, marker)
       .replace(/\b(?:sk-(?:or-v1-|proj-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_-]{12,})\b/g, marker)
-      .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9+/_=.-]+/gi, marker)
-      .replace(/(?:пароль|токен|секретный ключ)\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}&]+)/gi,
-        match => match.replace(/([:=])\s*[\s\S]*$/, '$1 ' + marker))
-      .replace(/\b(?:Cookie|Set-Cookie|Authorization)\s*:\s*[^\r\n]+/gi, match => match.split(':', 1)[0] + ': ' + marker)
-      .replace(/\b(?:[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)|api[_-]?key|password|passwd|access[_-]?token|refresh[_-]?token|client[_-]?secret)\b["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}&]+)/gi,
-        match => match.replace(/([:=])\s*[\s\S]*$/, '$1 ' + marker))
-      .replace(/https?:\/\/[^\s<>"'`]+/gi, rawUrl => {
-        try {
-          const url = new URL(rawUrl);
-          if (url.username || url.password) { url.username = ''; url.password = ''; }
-          for (const key of [...url.searchParams.keys()]) {
-            if (secretField(key) || /^(?:key|sig|signature|auth|credential)$/i.test(key)) url.searchParams.set(key, marker);
+      .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9+/_=.-]+/gi, marker);
+    // Every diagnosticParts alternative requires a colon or equals sign.
+    if (!value.includes(':') && !value.includes('=')) return value;
+    return value.replace(diagnosticParts, (match,urlText,field)=>{
+      if (field) return match.replace(/([:=])\s*[\s\S]*$/, '$1 ' + marker);
+      if (!urlText) return '[binary omitted]';
+      try {
+        const url = new URL(urlText);
+        for (const part of url.pathname.split('/')) {
+          if (secretField(decodeURIComponent(part))) return url.origin+'/';
+          for (const [, key] of part.matchAll(/;([^;=]+)=/g)) {
+            if (sensitiveUrlParameter(decodeURIComponent(key))) return url.origin+'/';
           }
-          if (url.hash && /token|password|secret|key|auth/i.test(url.hash)) url.hash = marker;
-          return url.href;
-        } catch { return '[URL omitted: invalid]'; }
-      })
-      .replace(/data:(?:image|audio|video|application)\/[^\s"']+/gi, '[binary omitted]');
-    return value;
+        }
+        if (url.username || url.password) { url.username = ''; url.password = ''; }
+        for (const key of [...url.searchParams.keys()]) {
+          if (sensitiveUrlParameter(key)) url.searchParams.set(key, marker);
+        }
+        if (url.hash && /token|password|secret|key|auth/i.test(url.hash)) url.hash = marker;
+        return url.href;
+      } catch { return '[URL omitted: invalid]'; }
+    });
   }
+  return {text, secretField};
+}
+
+export function createRedactor(knownValues = []) {
+  const known = new Set(knownValues.filter(value => typeof value === 'string' && value.length >= 4));
+  const {text, secretField} = createTextRedactor(known);
+  const scalar = value => JSON.isRawJSON(value) ? JSON.parse(value.rawJSON) : value;
   function collect(value, depth = 0) {
     if (depth > 40) throw new Error('Redaction nesting limit');
     if (typeof value === 'string' && /^[\s]*[\[{]/.test(value)) {
@@ -52,13 +85,13 @@ export function createRedactor(knownValues = []) {
       else if (!forbiddenKey.test(key)) collect(item, depth + 1);
     }
   }
-  function clean(value, seen = new Set(), depth = 0, preserveJsonText = false) {
+  function clean(value, seen = new Set(), depth = 0, preserveJsonText = false, connection = false) {
     if (depth > 40) throw new Error('Redaction nesting limit');
     if (typeof value === 'string') {
       if (/^[\s]*[\[{]/.test(value)) {
         try {
           const cleaned=JSON.stringify(clean(JSON.parse(value, (key, item, context) =>
-            typeof item === 'number' ? JSON.rawJSON(context.source) : item), seen, depth + 1, preserveJsonText));
+            typeof item === 'number' ? JSON.rawJSON(context.source) : item), seen, depth + 1, preserveJsonText, connection));
           // Keep lossless JSON text when only insignificant whitespace differs.
           // Duplicate keys, noncanonical escapes or any redaction still use the
           // cleaned serialization, so discarded input cannot escape redaction.
@@ -66,7 +99,7 @@ export function createRedactor(knownValues = []) {
         }
         catch (error) { if (!(error instanceof SyntaxError)) throw error; }
       }
-      return text(value);
+      return text(value, connection);
     }
     if (value == null || typeof value === 'number' || typeof value === 'boolean') return value;
     if (typeof value !== 'object' || seen.has(value)) throw new Error('Unsupported redaction input');
@@ -75,11 +108,13 @@ export function createRedactor(knownValues = []) {
     try {
       if (Buffer.isBuffer(value) || value instanceof Uint8Array) return '[binary omitted]';
       if (['system', 'developer'].includes(value.role) || ['analysis', 'summary'].includes(value.channel)) return { omitted: 'non-visible instructions or reasoning' };
-      if (Array.isArray(value)) return value.map(item => clean(item, seen, depth + 1, preserveJsonText));
+      if (Array.isArray(value)) return value.map(item => clean(item, seen, depth + 1, preserveJsonText, connection));
       if (['image', 'audio', 'video', 'image_url', 'input_image', 'resource'].includes(value.type)) return { type: 'text', text: '[binary artifact omitted]' };
       if ((/password|secret|token|api.key|пароль/i.test(String(scalar(value.element) || scalar(value.name) || '')))
           && ('text' in value || 'value' in value)) return { redacted: 'credential input' };
       const result = Object.create(null);
+      const connectionContext = connection || value.provider === 'rest'
+        || [value.type,value.icon].includes('bg-vendor-icon-restclientconnection');
       for (const [key, item] of Object.entries(value)) {
         if (forbiddenKey.test(key)) continue;
         if (usageCounters.has(key)) {
@@ -89,7 +124,7 @@ export function createRedactor(knownValues = []) {
         else if (secretField(key)) result[key] = marker;
         else if (['code', 'command', 'cmd'].includes(key) && typeof item === 'string'
             && /password|passwd|cookie|authorization|private.?key/i.test(item)) result[key] = '[credential operation omitted]';
-        else result[key] = clean(item, seen, depth + 1, preserveJsonText);
+        else result[key] = clean(item, seen, depth + 1, preserveJsonText, connectionContext);
       }
       return result;
     } finally { seen.delete(value); }

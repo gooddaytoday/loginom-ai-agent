@@ -3,7 +3,7 @@ import vm from 'node:vm';
 
 // LAB-1543 DOM: entering keeps TF-1 and changes breadcrumbs; service GUIDs
 // repeat. Leaving can retain the selected owner's breadcrumb.
-export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=false,trialFail=null,loseDispatchReply=false,entryOnSelection=false,foreignSelection=false,playwrightErrors=false,tablePorts=false,linkMask=null,disconnectAt=null,replaceDrag=false,dragStart='press',targetIcon=null,linkViewport=false,appendInput=false,rejectLink=false}={}) {
+export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=false,trialFail=null,loseDispatchReply=false,entryOnSelection=false,foreignSelection=false,playwrightErrors=false,tablePorts=false,linkMask=null,disconnectAt=null,replaceDrag=false,dragStart='press',targetIcon=null,linkViewport=false,appendInput=false,rejectLink=false,secondLevel=false,inactiveControl=false}={}) {
   class PackageTreeNode {}; class WorkFlowTreeNode {}; class ModelForm {};
   const prefix='MF;TF-1',tabTid='MF;cntMain;cntWorkspace;Workspace;t.br;tb-1';
   const element=(tid,text='')=>({tid,textContent:text,isConnected:true,getAttribute:()=>tid,
@@ -16,6 +16,9 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
   const outer=Object.assign(new WorkFlowTreeNode(),{ParentNode:pkg});
   const owner={FGuid:'supernode',ParentNode:outer};
   const inner=Object.assign(new WorkFlowTreeNode(),{ParentNode:{ParentNode:owner}});
+  const nestedOwner={FGuid:'nested-supernode',ParentNode:inner};
+  const deepest=Object.assign(new WorkFlowTreeNode(),{ParentNode:{ParentNode:nestedOwner}});
+  let selectedNestedOwner=false;
   let current=outer,crumbs=['Server','Packages','Package','Module','Scenario'],clicks=0,masked=false;
   const states=new Map(),nodes=[];
   const add=(id,label,icon)=>{
@@ -27,6 +30,8 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
   };
   const composite=add('supernode','Подмодель','bg-vendor-icon-modelgeneric');
   owner.FModelNode=composite.data;
+  const nestedComposite=secondLevel&&add('nested-supernode','Вложенная','bg-vendor-icon-modelgeneric');
+  if(secondLevel)nestedOwner.FModelNode=nestedComposite.data;
   const service=add('repeated-guid','Переменные_сценария','bg-vendor-icon-user-variables');
   const innerService=add('repeated-guid','Переменные_сценария','bg-vendor-icon-user-variables');
   const calc=add('calc','Калькулятор','bg-vendor-icon-calcdata');
@@ -86,7 +91,7 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
   root.querySelectorAll=q=>drawings().filter(e=>q==='[data-tid]'||q==='[data-tid='+JSON.stringify(e.tid)+']');
   const diagram={FmxGraph:graph,GenericInputNode:input,GenericOutputNode:output,get FIsSubmodel(){return current===inner;},
     FLinks:{get FCollection(){return links();}},
-    FNodes:{get FCollection(){return [...(current===outer?[composite,service]:[calc,innerService,input,output]),...new Set(ports().map(port=>port.node))];}}};
+    FNodes:{get FCollection(){return [...(current===outer?[composite,service]:[calc,innerService,input,output,...(secondLevel&&current===inner?[nestedComposite]:[])]),...new Set(ports().map(port=>port.node))];}}};
   const model=Object.assign(new ModelForm(),{FDiagram:diagram});
   let linkMasked=false, linkMaskShown=false, elapsed=0;
   const form={...element(prefix+';ModelForm'),contains:e=>e===root,
@@ -102,9 +107,16 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
   const selection=element(prefix+';Graph;Подмодель;NodesControls');
   composite.FControls={parent:foreignSelection?{}:composite,FCell:{parent:composite.FCell}};
   states.set(composite.FControls.FCell,{shape:{node:selection}});
+  const nestedEnter=element(prefix+';Graph;Вложенная;GenericEnterLabel;Label');
+  if(secondLevel){
+    nestedComposite.FEnterLabel={parent:nestedComposite,FCell:{parent:nestedComposite.FCell}};
+    states.set(nestedComposite.FEnterLabel.FCell,{text:{node:nestedEnter}});
+  }
   const leave=element(prefix+';Graph;LeaveSubmodelLabel;Label');
+  const inactiveEntry=element(enter.tid);
+  states.set({}, {text:{node:leave}});
   const crumbsNow=()=>crumbs.map((v,i)=>element(prefix+';cnrNaviMode;b.s_'+crumbs.slice(0,i+1).join('>'),v));
-  const all=()=>[tab,form,root,selection,...(current===outer?(entryVisible?[enter]:[]):[leave]),...crumbsNow(),...drawings(),...model.FDiagram.FNodes.FCollection.flatMap(n=>[states.get(n.FCell).shape.node,states.get(n.FLabel.FCell).text.node])];
+  const all=()=>[tab,form,root,selection,...(inactiveControl?[inactiveEntry]:[]),...(current===outer?(entryVisible?[enter]:[]):[leave,...(secondLevel&&current===inner?[nestedEnter]:[])]),...crumbsNow(),...drawings(),...model.FDiagram.FNodes.FCollection.flatMap(n=>[states.get(n.FCell).shape.node,states.get(n.FLabel.FCell).text.node])];
   const mask={...element('mask'),matches:()=>true};
   const picker={...element('OpenDialogForm'),id:'picker',selector:'.x-window',
     closest(selector){return selector==='[data-tid="OpenDialogForm"]'?this:null;},
@@ -123,14 +135,15 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
   };
   const icon={};
   let iconShown=false;
-  const document={querySelectorAll(q){
+  const document={get title(){return current===deepest?'Вложенная - Loginom':current===inner?'Подмодель - Loginom':'Package - Loginom';},
+    querySelectorAll(q){
     if(q.startsWith('[data-tid^='))return crumbsNow();
     if(q.startsWith('[role='))return [
       ...(q.includes('.bg-mask-message')&&(masked||block)?[mask]:[]),
       ...(q.includes('.bg-mask-message')&&linkMasked?[linkMask==='foreign mask'?foreignMask:form]:[]),
       ...windows.filter(window=>q.split(',').includes(window.selector)),
     ];
-    return all().filter(e=>q==='[data-tid='+JSON.stringify(e.tid)+']');
+    return all().filter(e=>q==='[data-tid='+JSON.stringify(e.tid)+']' && !(selectedNestedOwner&&e.tid.includes('cnrNaviMode')));
   },
     elementsFromPoint(x,y){
       if(linkViewport && (x<100 || x>=1000 || y<100 || y>=700))return [];
@@ -156,12 +169,24 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
     ...(tablePorts?{request:JSON.stringify({session:'session',intent:'open_package'}),openDialog:pickerComponent,openDialogElement:picker}:{})};
   const preparation={id:'doc',document,receipts:new Map([['initial',receipt]])};
   const app={Version:'7.4.2',PackageTreeNode,WorkFlowTreeNode,ModelForm};
-  const activeTab={Controller:{Node:{data:{get node(){return current===outer&&crumbs.length===6?owner:current;}}},FController:model}};
+  class TabForm {
+    async SetNode(target){
+      assert.equal(target.data.node,current);
+      clicks++;
+      selectedNestedOwner=false;
+      if(current===outer)crumbs=crumbs.slice(0,5);
+    }
+  }
+  const activeTab={Controller:Object.assign(new TabForm(),{
+    Node:{data:{get node(){return selectedNestedOwner?nestedOwner:current===outer&&crumbs.length===6?owner:current;}}},
+    FController:model,...(secondLevel?{FMapStore:{GetNodeByRef:node=>({data:{node}})}}:{}),
+  })};
+  if(secondLevel)app.TabForm=TabForm;
   const workspace={getActiveTab:()=>activeTab};
   const connection={UserName:'worker',Connected:true,Session:{}};
   app.Application={FInstance:{FMainForm:{Items:{Workspace:workspace},FMapTree:{FServerConnection:connection}}}};
   class BrowserDate extends Date { static now(){return Date.now()+elapsed;} }
-  const context=vm.createContext({document,window,Date:BrowserDate,setTimeout,clearTimeout,innerWidth:1000,innerHeight:800,location:{origin:'https://app.loginom.ai',pathname:'/app/'},getComputedStyle:()=>({visibility:'visible'}),
+  const context=vm.createContext({document,window,Date:BrowserDate,setTimeout,clearTimeout,innerWidth:secondLevel?1280:1000,innerHeight:800,location:{origin:'https://app.loginom.ai',pathname:'/app/'},getComputedStyle:()=>({visibility:'visible'}),
     __loginomDockPreparationV1:preparation,bg:{app},Ext:{getCmp:id=>id===picker.id?pickerComponent:undefined}});
   const handles=new WeakMap();
   const page={evaluate:(fn,args)=>{
@@ -202,7 +227,9 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
       if(failure==='throw')throw Error('locator.click: Timeout exceeded (trial)');
       if(failure==='block')masked=true;
       return;
-    }clicks++;if(selector.includes('GenericEnterLabel')){current=inner;crumbs.push('Подмодель','Модуль','Сценарий');if(foreignOwner)owner.FGuid='foreign';}else if(selector.includes('LeaveSubmodelLabel')){current=outer;crumbs=crumbs.slice(0,5).concat('Подмодель');}else if(selector.includes('cnrNaviMode'))crumbs=crumbs.slice(0,5);else throw Error('Unexpected click');masked=true;if(loseReply){loseReply=false;throw Error('lost click reply');}}}),
+    }clicks++;
+    if(inactiveControl&&selector.includes('GenericEnterLabel'))assert.ok(selector.startsWith('[data-tid='+JSON.stringify(root.tid)+'] '));
+    if(selector.includes('Вложенная')&&selector.includes('GenericEnterLabel')){assert.equal(current,inner);current=deepest;}else if(selector.includes('GenericEnterLabel')){current=inner;crumbs.push('Подмодель','Модуль','Сценарий');if(foreignOwner)owner.FGuid='foreign';}else if(selector.includes('LeaveSubmodelLabel')){if(current===deepest){current=inner;selectedNestedOwner=true;}else{current=outer;crumbs=crumbs.slice(0,5).concat('Подмодель');}}else if(selector.includes('cnrNaviMode'))crumbs=crumbs.slice(0,5);else throw Error('Unexpected click');masked=true;if(loseReply){loseReply=false;throw Error('lost click reply');}}}),
     waitForTimeout:async ms=>{
       masked=false;
       if(!linkMasked)return;

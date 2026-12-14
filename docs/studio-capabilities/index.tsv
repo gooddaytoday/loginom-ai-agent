@@ -67,14 +67,14 @@ SCN-06	scenario-canvas	Принято	1	0	2019	1ef6d12443cd7871c9ce69fad19d43eb6
 SCN-25	scenario-canvas	Принято	1	0	2019	1ef6d12443cd7871c9ce69fad19d43eb6c79a977	-	-	LAB-4503	-
 SCN-07	scenario-canvas	Принято	1	0	1997	a7058b5b1de8bf52130b59baf385bbc0f9b2e4d9	-	-	LAB-4470	-
 SCN-08	scenario-canvas	Принято	1	0	2028	e66bf9fdb05bc41fb1d0ca0b0a8e9b24164c0c78	-	Подтверждённый пробел	LAB-4566	-
-SCN-09	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
-SCN-10	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
+SCN-09	scenario-canvas	Принято	1	0	2042	9caff177fc7ed56d78898216fc2a525d4a82d8ca	-	Подтверждённый пробел	LAB-5285	-
+SCN-10	scenario-canvas	Принято	1	0	2042	9caff177fc7ed56d78898216fc2a525d4a82d8ca	-	Подтверждённый пробел	LAB-5285	-
 SCN-11	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
 SCN-26	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
 SCN-12	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
-SCN-13	scenario-canvas	Поддержано	1	0	-	-	-	-	-	-
-SCN-14	scenario-canvas	Поддержано	1	0	-	-	-	-	-	-
-SCN-15	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
+SCN-13	scenario-canvas	Принято	1	0	2034	d929ba904fb4d72d6c5f9d3577302274b4227778	-	-	LAB-5225	-
+SCN-14	scenario-canvas	Принято	1	0	2022	473e9d91806648eb8fdcac15cf4e9a2c0bbd1297	-	-	LAB-5097	-
+SCN-15	scenario-canvas	Принято	1	0	2034	d929ba904fb4d72d6c5f9d3577302274b4227778	-	-	LAB-5225	-
 SCN-16	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
 SCN-17	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
 SCN-18	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
@@ -90,17 +90,17 @@ SCN-29	scenario-canvas	Принято	1	0	2035	6617bddff99cc1f683c75d03e780f1dfc
 SCN-30	scenario-canvas	Принято	1	0	2037	d07e9b535d076297bbcd688e582161c8950952b3	-	В очереди	LAB-5001	-
 SCN-31	scenario-canvas	Принято	1	0	2037	d07e9b535d076297bbcd688e582161c8950952b3	-	В очереди	LAB-5001	-
 SCN-32	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
-SCN-33	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
-SCN-34	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
-SCN-35	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
+SCN-33	scenario-canvas	Принято	1	0	2042	9caff177fc7ed56d78898216fc2a525d4a82d8ca	-	В очереди	LAB-5285	-
+SCN-34	scenario-canvas	Принято	1	0	2042	9caff177fc7ed56d78898216fc2a525d4a82d8ca	-	В очереди	LAB-5285	-
+SCN-35	scenario-canvas	Принято	1	0	2034	d929ba904fb4d72d6c5f9d3577302274b4227778	-	-	LAB-5225	-
 SCN-36	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
 SCN-37	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
 SCN-38	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
 SCN-39	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
-SCN-40	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
-SCN-41	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
-SCN-42	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
-SCN-43	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
+SCN-40	scenario-canvas	Принято	1	0	2040	36115dd127df0bafd988ca6d066b5547879829af	-	-	LAB-5119	-
+SCN-41	scenario-canvas	Принято	1	0	2040	36115dd127df0bafd988ca6d066b5547879829af	-	-	LAB-5119	-
+SCN-42	scenario-canvas	Принято	1	0	2034	d929ba904fb4d72d6c5f9d3577302274b4227778	-	-	LAB-5225	-
+SCN-43	scenario-canvas	Принято	1	0	2034	d929ba904fb4d72d6c5f9d3577302274b4227778	-	-	LAB-5225	-
 SCN-44	scenario-canvas	В очереди	2	0	-	-	-	-	-	-
 SCN-45	scenario-canvas	В очереди	2	0	-	-	-	-	-	-
 SCN-46	scenario-canvas	В очереди	2	0	-	-	-	-	-	-
@@ -116,13 +116,13 @@ VAR-04	variables	Принято	1	0	2024	9a5926764a88e0dd47b106feb07f42b658f8e48
 VAR-05	variables	Принято	1	0	1994	9629128ddeb541e466d80ec5c09c6178572ece77	-	-	LAB-4465	-
 VAR-06	variables	Принято	1	0	2026	09d0c189e6937412d1d7f974c81614d5eb389c9d	-	-	LAB-4955	-
 VAR-07	variables	Принято	1	0	2026	09d0c189e6937412d1d7f974c81614d5eb389c9d	-	-	LAB-4955	-
-VAR-08	variables	Подтверждённый пробел	1	0	-	-	-	-	-	-
-VAR-09	variables	Поддержано	1	0	-	-	-	-	-	-
+VAR-08	variables	Принято	1	0	2043	2d29e95d2c00b04f6d34d97d86f32da2a1242903	-	-	LAB-5226	-
+VAR-09	variables	Принято	1	0	2043	2d29e95d2c00b04f6d34d97d86f32da2a1242903	-	-	LAB-5226	-
 VAR-10	variables	Поддержано	1	0	-	-	-	-	-	-
 VAR-11	variables	Подтверждённый пробел	2	0	-	-	-	-	-	-
 VAR-12	variables	Подтверждённый пробел	2	0	-	-	-	-	-	-
 VAR-13	variables	Принято	1	0	2033	e0acf2a59b0bb9fcdbddc29a152677e542c64705	-	-	LAB-4934	-
-VAR-14	variables	Подтверждённый пробел	1	0	-	-	-	-	-	-
+VAR-14	variables	Принято	1	0	2043	2d29e95d2c00b04f6d34d97d86f32da2a1242903	-	-	LAB-5226	-
 VAR-15	variables	Не проверено	2	0	-	-	-	-	-	-
 VAR-16	variables	Не проверено	2	0	-	-	-	-	-	-
 VAR-17	variables	Принято	1	0	2033	e0acf2a59b0bb9fcdbddc29a152677e542c64705	-	-	LAB-4934	-
@@ -131,14 +131,14 @@ VAR-19	variables	Принято	1	0	2033	e0acf2a59b0bb9fcdbddc29a152677e542c6470
 VAR-20	variables	В очереди	2	0	-	-	-	-	-	-
 VAR-21	variables	Не проверено	2	0	-	-	-	-	-	-
 VAR-22	variables	В очереди	2	0	-	-	-	-	-	-
-CONN-01	connections	Подтверждённый пробел	1	0	-	-	-	-	-	-
-CONN-02	connections	Подтверждённый пробел	1	0	-	-	-	-	-	-
-CONN-03	connections	Подтверждённый пробел	1	0	-	-	-	-	-	-
+CONN-01	connections	Принято	1	0	2030	1004e77d53bc24cabdbfcaf8bfee8e71a469832f	-	-	LAB-5093	-
+CONN-02	connections	Принято	1	0	2030	1004e77d53bc24cabdbfcaf8bfee8e71a469832f	-	-	LAB-5093	-
+CONN-03	connections	Принято	1	0	2030	1004e77d53bc24cabdbfcaf8bfee8e71a469832f	-	-	LAB-5093	-
 CONN-04	connections	Подтверждённый пробел	2	0	-	-	-	-	-	-
-CONN-05	connections	Подтверждённый пробел	1	0	-	-	-	-	-	-
+CONN-05	connections	Принято	1	0	2030	1004e77d53bc24cabdbfcaf8bfee8e71a469832f	-	-	LAB-5093	-
 CONN-06	connections	Подтверждённый пробел	2	0	-	-	-	-	-	-
 CONN-07	connections	Подтверждённый пробел	2	0	-	-	-	-	-	-
-CONN-08	connections	Подтверждённый пробел	1	0	-	-	-	-	-	-
+CONN-08	connections	Принято	1	0	2030	1004e77d53bc24cabdbfcaf8bfee8e71a469832f	-	-	LAB-5093	-
 CONN-09	connections	Принято	1	0	2020	1efca11d33b2a30156335adde19a49cb8c21fafc	-	-	LAB-4577	-
 CONN-10	connections	Подтверждённый пробел	1	0	-	-	-	-	-	-
 CONN-11	connections	Подтверждённый пробел	1	0	-	-	-	-	-	-
@@ -163,15 +163,15 @@ CONN-29	connections	В очереди	2	0	-	-	-	-	-	-
 CONN-30	connections	Не проверено	2	0	-	-	-	-	-	-
 CONN-31	connections	Не проверено	2	0	-	-	-	-	-	-
 CONN-32	connections	Не проверено	2	0	-	-	-	-	-	-
-VIEW-01	visualizers	Поддержано	1	0	-	-	-	-	-	-
+VIEW-01	visualizers	Принято	1	0	2022	473e9d91806648eb8fdcac15cf4e9a2c0bbd1297	-	-	LAB-5097	-
 VIEW-02	visualizers	Принято	1	0	2029	d33e9ba441fdbf75c27079ad230e70611cd97bff	-	-	LAB-5024	-
 VIEW-03	visualizers	Принято	1	0	2029	d33e9ba441fdbf75c27079ad230e70611cd97bff	-	-	LAB-5024	-
 VIEW-04	visualizers	Подтверждённый пробел	2	0	-	-	-	-	-	-
 VIEW-05	visualizers	Принято	1	0	2029	d33e9ba441fdbf75c27079ad230e70611cd97bff	-	-	LAB-5024	-
 VIEW-06	visualizers	Принято	1	0	2029	d33e9ba441fdbf75c27079ad230e70611cd97bff	-	-	LAB-5024	-
-VIEW-07	visualizers	Подтверждённый пробел	1	0	-	-	-	-	-	-
-VIEW-08	visualizers	Подтверждённый пробел	1	0	-	-	-	-	-	-
-VIEW-09	visualizers	Подтверждённый пробел	1	0	-	-	-	-	-	-
+VIEW-07	visualizers	Принято	1	0	2047	8c860c7ed5faedcd83b74e5ae28f7b7f6b162cf3	-	-	LAB-5111	-
+VIEW-08	visualizers	Принято	1	0	2047	8c860c7ed5faedcd83b74e5ae28f7b7f6b162cf3	-	-	LAB-5111	-
+VIEW-09	visualizers	Принято	1	0	2048	8fbf181f40346492649a1753d693adbb4670577f	-	-	LAB-5180	-
 VIEW-10	visualizers	Подтверждённый пробел	2	0	-	-	-	-	-	-
 VIEW-11	visualizers	Подтверждённый пробел	2	0	-	-	-	-	-	-
 VIEW-12	visualizers	Подтверждённый пробел	2	0	-	-	-	-	-	-
@@ -179,10 +179,10 @@ VIEW-13	visualizers	Подтверждённый пробел	2	0	-	-	-	-	-	-
 VIEW-14	visualizers	Подтверждённый пробел	2	0	-	-	-	-	-	-
 VIEW-15	visualizers	Поддержано	2	0	-	-	-	-	-	-
 VIEW-16	visualizers	Не проверено	2	0	-	-	-	-	-	-
-VIEW-17	visualizers	В очереди	1	0	-	-	-	-	-	-
-VIEW-18	visualizers	В очереди	1	0	-	-	-	-	-	-
-VIEW-19	visualizers	В очереди	1	0	-	-	-	-	-	-
-VIEW-20	visualizers	В очереди	1	0	-	-	-	-	-	-
+VIEW-17	visualizers	Принято	1	0	2022	473e9d91806648eb8fdcac15cf4e9a2c0bbd1297	-	-	LAB-5097	-
+VIEW-18	visualizers	Принято	1	0	2022	473e9d91806648eb8fdcac15cf4e9a2c0bbd1297	-	-	LAB-5097	-
+VIEW-19	visualizers	Принято	1	0	2022	473e9d91806648eb8fdcac15cf4e9a2c0bbd1297	-	-	LAB-5097	-
+VIEW-20	visualizers	Принято	1	0	2022	473e9d91806648eb8fdcac15cf4e9a2c0bbd1297	-	-	LAB-5097	-
 VIEW-21	visualizers	В очереди	2	0	-	-	-	-	-	-
 VIEW-22	visualizers	В очереди	2	0	-	-	-	-	-	-
 VIEW-23	visualizers	В очереди	2	0	-	-	-	-	-	-
