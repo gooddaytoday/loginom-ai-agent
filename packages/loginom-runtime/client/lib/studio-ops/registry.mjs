@@ -19,6 +19,7 @@ import {visualizerCardOp} from './visualizer-card.mjs';
 import {submodelStructureOp} from './submodel-structure.mjs';
 import {submodelAccessOp} from './submodel-access.mjs';
 import {scenarioInsertAutolinkOp} from './scenario-insert-autolink.mjs';
+import {derivedComponentOp} from './derived-component.mjs';
 import {scenarioPreviewOp} from './scenario-preview.mjs';
 import {scenarioExecutionOp} from './scenario-execution.mjs';
 
@@ -37,6 +38,7 @@ export const STUDIO_OPS = Object.freeze([
   submodelStructureOp,
   submodelAccessOp,
   scenarioInsertAutolinkOp,
+  derivedComponentOp,
   scenarioPreviewOp,
   scenarioExecutionOp,
 ]);
