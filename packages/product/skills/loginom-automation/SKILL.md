@@ -83,6 +83,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | Scenario variables | [Read named variables in ports 0, 3 and 4](references/studio/scenario-variables.md) |
 | Connections | [Manage module connection cards and add a reference to the scenario](references/studio/connections.md) |
 | Submodel and port variables | [Edit local variables, control defaults, and port mappings](references/studio/variables-mapping.md) |
+| Port variables | [Copy variables with a conflict policy in isolated CLI](references/studio/variables-copy.md) |
 | Quick Preview | [Read active table, record form, variable, and tree outputs](references/studio/scenario-preview.md) |
 
 Use exact Studio labels in the references and in observed identities. In the Russian UI, «Сценарий» is the scenario view, «Модуль1» is an example module label, «Контроль» labels the Control group, and «Переменные сценария» labels scenario variables. Use these labels as observed when referring to the UI in any reply language.
