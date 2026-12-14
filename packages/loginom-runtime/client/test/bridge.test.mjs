@@ -320,6 +320,12 @@ test('bridge opens a «Моя папка» package path (/user/…) in the accou
     assert.equal(prepared.length, 1);
     assert.match(prepared[0], /\/worker\/live-review-demo\/Sales\.lgp/);
     assert.doesNotMatch(prepared[0], /\/user\/live-review-demo/);
+    // Storage tools take the same /user name for the account folder (2.9: the agent gave up on /user).
+    for (const path of ['/user', '/user/live-review-demo']) {
+      const listed = await client.callTool({ name: 'dock_storage_list', arguments: { operation_id: 'list-' + path.length, path } });
+      const body = JSON.parse(listed.content[0].text.split('\n\n')[0]);
+      assert.notEqual(body.error?.message, 'Destination is outside the selected Loginom directory', path);
+    }
   } finally {
     await client.close();
     await bridge?.close();

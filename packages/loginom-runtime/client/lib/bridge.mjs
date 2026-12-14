@@ -1078,8 +1078,11 @@ export async function createBridge(config, session, { browserTransport: managedB
           }
           if(isServerDownloadTool(request.params.name)) {
             requirePreparedWorkspace(session.metadata);
-            const args=request.params.arguments??{};
+            let args=request.params.arguments??{};
             validateActionParameters(actionRuntime.tools.find(t=>t.name===request.params.name).inputSchema,args);
+            // Storage tools share the picker's /user name for the account folder, as dock_prepare does.
+            if(config.userFolder&&typeof args.path==='string'&&(args.path==='/user'||args.path.startsWith('/user/')))
+              args={...args,path:config.userFolder+args.path.slice('/user'.length)};
             let workflowReturn;
             const result=await actionRuntime.serverDownload(args,request.params.name,{signal:extra.signal,
               onWorkflowReturn:state=>{workflowReturn=state;}});
