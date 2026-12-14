@@ -842,3 +842,38 @@ test("next refuses to select a regression when origin/loginom is missing", (t) =
   assert.equal(result.stdout, "")
   assert.match(result.stderr, /cannot resolve origin\/loginom/)
 })
+
+test("lint --frozen rejects lost Phase 5 IDs and brand-new local shared-action aliases", (t) => {
+  const frozen = twoComponents(t, false)
+  const revised = twoComponents(t, false)
+  assert.equal(run(revised, "lint", ".", "--frozen", frozen).status, 0)
+
+  // A brand-new Phase 9 ID must not alias a shared action; it belongs in README applicability.
+  change(revised, "components/other/actions.md", /[^\n]*OTHER-01[^\n]*/,
+    line => line + "\n" + line.replace("OTHER-01", "OTHER-02").replace(/T01 \| — \| —/, "T01 | — | DEMO-01"))
+  change(revised, "components/other/README.md", "OTHER-01, DEMO-01", "OTHER-01–02, DEMO-01")
+  for (const file of ["components/other/README.md", "map.md"]) {
+    change(revised, file, "other | 1 | 1/0/0/0 | 1/0/0/0 | 0/0/0/0/1", "other | 2 | 2/0/0/0 | 2/0/0/0 | 0/0/0/0/2")
+  }
+  const newAlias = run(revised, "lint", ".", "--frozen", frozen)
+  assert.equal(newAlias.status, 1)
+  assert.match(newAlias.stderr, /OTHER-02: новый локальный дубль общего действия DEMO-01/)
+
+  // An already-frozen Phase 5 ID may still be linked via Общее действие without failing --frozen.
+  const linkedFrozen = twoComponents(t, true)
+  assert.equal(run(linkedFrozen, "lint", ".", "--frozen", frozen).status, 0)
+
+  // Dropping a frozen Phase 5 ID that was never committed to Git still fails with --frozen.
+  const dropped = twoComponents(t, false)
+  for (const page of ["README.md", "actions.md", "technical.md"]) {
+    change(dropped, "components/other/" + page, "OTHER-01", "OTHER-99")
+  }
+  const lost = run(dropped, "lint", ".", "--frozen", frozen)
+  assert.equal(lost.status, 1)
+  assert.match(lost.stderr, /action: утрачен OTHER-01/)
+
+  // Fail closed when --frozen points to a missing or empty directory.
+  const empty = temporaryDirectory(t)
+  assert.equal(run(frozen, "lint", ".", "--frozen", join(empty, "missing")).status, 1)
+  assert.equal(run(frozen, "lint", ".", "--frozen", empty).status, 1)
+})

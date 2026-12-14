@@ -36,7 +36,7 @@ description: Build, resume and review Loginom Studio component coverage maps in 
 - [Матрица покрытия и единый формат](references/coverage-matrix.md) — 15 направлений, 3 шкалы, эквивалентность, решения владельца, таблицы, графы и подсчёт сводки.
 - [Порядок исследования (шаги 1–5)](references/research.md) — подготовка, слепая инвентаризация, объединение, проверка в Studio и оценка агента.
 - [Две независимые проверки и приёмка (шаги 6–7)](references/independent-review.md) — контрольные копии, слепой поиск, воспроизведение рисков и циклы правок.
-- [Оркестрация в Multica](references/multica.md) — дерево карточек, проверка ресурсов, пробы изоляции, выдача через `--fresh`, возобновление и уборка.
+- [Оркестрация в Multica](references/multica.md) — дерево карточек, матрица моделей и усилий (`6.2-sol` / `6.3-astra` / `Gemini`), префлайт, пробы изоляции, выдача через `--fresh`, возобновление и уборка.
 - [Разбор пилота и уточнение методики](references/retrospective.md) — сопоставление с `LAB-5150`, приросты, учёт пропусков, затраты и правки навыка.
 - Инструкции ролей в Multica: [author.md](templates/author.md), [reviewer-astra.md](templates/reviewer-astra.md), [reviewer-gemini.md](templates/reviewer-gemini.md).
 - Шаблоны страниц репозитория: [component-readme.md](templates/component-readme.md), [actions.md](templates/actions.md), [technical.md](templates/technical.md).

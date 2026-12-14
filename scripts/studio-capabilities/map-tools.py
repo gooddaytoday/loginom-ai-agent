@@ -175,7 +175,7 @@ def index_rows(index):
     return list(rows.values())
 
 
-def lint(files, previous):
+def lint(files, previous, frozen_ids=None):
     if "index.tsv" not in files:
         raise ValueError("missing index.tsv")
     areas = {}
@@ -194,16 +194,18 @@ def lint(files, previous):
             raise ValueError(f"missing {row['id']} in {name}")
 
     request_ids = {row["id"] for row in requests}
-    action_ids = lint_components(files, request_ids)
+    known_ids = (frozen_ids | {key for kind, key in previous if kind == "action"}) if frozen_ids is not None else None
+    action_ids = lint_components(files, request_ids, known_ids)
+    expected_previous = previous | ({("action", key) for key in frozen_ids} if frozen_ids is not None else set())
     current = {("request", key) for key in request_ids} | {("action", key) for key in action_ids}
     if action_ids:
         current.add(("format", "components"))
-    elif ("format", "components") in previous:
+    elif ("format", "components") in expected_previous:
         raise ValueError("возврат к плоскому формату")
     for path, content in files.items():
         if re.fullmatch(r"components/[^/]+\.md", path):
             current.update(("action", key) for key in FLAT_ACTION.findall(content))
-    for kind, key in sorted(previous - current):
+    for kind, key in sorted(expected_previous - current):
         raise ValueError(f"{kind}: утрачен {key}")
 
 
@@ -326,7 +328,7 @@ def references(text, allowed, groups, where):
     return result
 
 
-def lint_components(files, requests):
+def lint_components(files, requests, known_ids=None):
     folders = sorted({p.split("/")[1] for p in files if p.startswith("components/") and p.count("/") >= 2})
     if not folders:
         return set()
@@ -340,6 +342,8 @@ def lint_components(files, requests):
             validate_action(path, row, by_id)
     for key, row in by_id.items():
         if row[10] != "—":
+            if known_ids is not None and key not in known_ids:
+                raise ValueError(f"{key}: новый локальный дубль общего действия {row[10]} — перенести в таблицу применимости README.md")
             main = by_id.get(row[10])
             if not main or main[10] != "—" or main[4:6] != row[4:6] or main[9] != row[9]:
                 raise ValueError(f"{key}: неверная общая связь или расхождение оценок")
@@ -548,6 +552,20 @@ def next_action(directory, rows, last_merge, p1_candidates=False, waiting_p1=())
     return {"action": "IDLE"}
 
 
+def frozen_action_ids(directory):
+    if not directory.is_dir():
+        raise ValueError(f"{directory}: каталог фазы 5 не найден")
+    action_files = sorted(directory.glob("components/*/actions.md"))
+    if not action_files:
+        raise ValueError(f"{directory}: нет файлов components/*/actions.md")
+    result = set()
+    for path in action_files:
+        rel = path.relative_to(directory).as_posix()
+        content = path.read_text(encoding="utf-8", errors="replace")
+        result.update(row[0] for row in table({rel: content}, rel, ACTION))
+    return result
+
+
 def main():
     cli = argparse.ArgumentParser(description="Работа с картой возможностей Loginom Studio")
     commands = cli.add_subparsers(dest="command", required=True)
@@ -557,6 +575,8 @@ def main():
     validation = commands.add_parser("lint")
     validation.add_argument("directory", type=Path)
     validation.add_argument("--staged", action="store_true", help="проверить содержимое индекса Git")
+    validation.add_argument("--frozen", type=Path,
+                            help="каталог замороженной карты фазы 5 (проверить сохранность ID и запретить новые локальные дубли)")
     commands.add_parser("summary").add_argument("directory", type=Path)
     selection = commands.add_parser("next")
     selection.add_argument("directory", type=Path)
@@ -580,7 +600,7 @@ def main():
             lint(staged_files(root, prefix) if args.staged else {
                 file.relative_to(args.directory).as_posix(): file.read_text(encoding="utf-8", errors="replace")
                 for file in args.directory.rglob("*") if file.is_file()
-            }, preserved_ids(root, prefix))
+            }, preserved_ids(root, prefix), frozen_action_ids(args.frozen) if args.frozen else None)
         else:
             rows = index_rows((args.directory / "index.tsv").read_text(encoding="utf-8"))
             result = ({field: Counter(row[field] for row in rows) for field in ("status", "priority")}
