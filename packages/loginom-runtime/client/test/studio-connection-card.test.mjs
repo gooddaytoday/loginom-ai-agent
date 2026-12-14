@@ -1676,6 +1676,41 @@ test('W2 SQLite set_active refuses unconfirmed file creation and preserves safe 
   }
 });
 
+test('W2 SQLite set_active connects a package-relative file with creation disabled',async()=>{
+  const f=fixture({initial:[{memory:false,value:'sample.db',status:2}]});
+  f.cards[0].settings={CreateDBIfNotExists:false};
+  const result=await f.run({action:'set_active',connection_id:sqliteId,active:true});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.partialDeepStrictEqual(result.output,{active:true,database:'sample.db'});
+  assert.equal(f.gestures.filter(name=>name==='toggle').length,1);
+  assert.ok(f.current());
+});
+
+test('W2 SQLite set_active refuses unconfirmed creation for a package-relative file',async()=>{
+  const f=fixture({initial:[{memory:false,value:'sample.db',status:2}]});
+  f.cards[0].settings={CreateDBIfNotExists:true};
+  const result=await f.run({action:'set_active',connection_id:sqliteId,active:true});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'SQLITE_CREATION_REQUIRES_PERMISSION');
+  assert.equal(result.effect_possible,false);
+  assert.equal(f.cards[0].data.ConnectionStatus,2);
+  assert.ok(!f.gestures.includes('toggle'));
+  assert.ok(f.current());
+});
+
+test('W2 SQLite set_active refuses empty and malformed file paths',async()=>{
+  for (const value of ['', 'nested/../sample.db', 'sample.db/', ':memory:']) {
+    const f=fixture({initial:[{memory:false,value,status:2}]});
+    f.cards[0].settings={CreateDBIfNotExists:false};
+    const result=await f.run({action:'set_active',connection_id:sqliteId,active:true});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify({value,result}));
+    assert.equal(result.effect_possible,false);
+    assert.equal(f.cards[0].data.ConnectionStatus,2);
+    assert.ok(!f.gestures.includes('toggle'));
+    assert.ok(f.current());
+  }
+});
+
 test('W2 SQLite reads wizard settings without applying changes or exposing credentials',async()=>{
   const f=fixture({initial:[{memory:false,value:'/fixture/example.db'}, {id:restId,label:'Other',IconCls:restIcon}]});
   const result=await f.run({action:'read_sqlite',connection_id:sqliteId});

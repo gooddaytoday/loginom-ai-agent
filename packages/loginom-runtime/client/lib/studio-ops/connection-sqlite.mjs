@@ -249,8 +249,11 @@ function sqliteSurface({task,phase,args,field,native,selector,exact,opening,wiza
   const database=value('DatabasePath');
   if (phase==='sqliteActivation') {
     const create=value(fields.flags.create_if_missing);
-    if (typeof mode!=='boolean' || database!==args.target.database || !safeDatabase(database,mode?'memory':'file')
+    if (typeof mode!=='boolean' || typeof database!=='string' || database!==args.target.database
       || !mode && typeof create!=='boolean') return null;
+    // Apply the same segment rules to paths relative to the package.
+    const path=mode || database.startsWith('/')?database:`/${database}`;
+    if (!safeDatabase(path,mode?'memory':'file')) return null;
     return {file_creation_possible:!mode && create};
   }
   if (typeof mode!=='boolean' || typeof database!=='string') return null;
