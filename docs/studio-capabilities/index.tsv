@@ -140,8 +140,8 @@ CONN-06	connections	Подтверждённый пробел	2	0	-	-	-	-	-	-
 CONN-07	connections	Подтверждённый пробел	2	0	-	-	-	-	-	-
 CONN-08	connections	Принято	1	0	2030	1004e77d53bc24cabdbfcaf8bfee8e71a469832f	-	-	LAB-5093	-
 CONN-09	connections	Принято	1	0	2020	1efca11d33b2a30156335adde19a49cb8c21fafc	-	-	LAB-4577	-
-CONN-10	connections	Подтверждённый пробел	1	0	-	-	-	-	-	-
-CONN-11	connections	Подтверждённый пробел	1	0	-	-	-	-	-	-
+CONN-10	connections	Принято	1	0	2050	96f887a9eb5a6a0318e47dce1d832346ee393791	-	Подтверждённый пробел	LAB-5271	-
+CONN-11	connections	Принято	1	0	2050	96f887a9eb5a6a0318e47dce1d832346ee393791	-	Подтверждённый пробел	LAB-5271	-
 CONN-12	connections	Поддержано	1	0	-	-	-	-	-	-
 CONN-13	connections	Не проверено	2	0	-	-	-	-	-	-
 CONN-14	connections	Не проверено	1	0	-	-	-	-	-	-
