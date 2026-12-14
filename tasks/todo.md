@@ -178,7 +178,15 @@
   - [x] `NODE_APPLY_STOPPED` + `dock_node_wait` + `node_incomplete` + `imports.text` — 6 / 6
   - [x] `LOGINOM_CALL_UNCERTAIN` + `dock_node_apply` + `transform.group_data` — 5 / 4
   - [x] `LOGINOM_CALL_UNCERTAIN` + `dock_node_apply` + `imports.text` — 5 / 2
-  - [ ] `LOGINOM_CALL_UNCERTAIN` + `dock_action_run` + `package.save_checkpoint` — 4 / 3
+  - [x] `LOGINOM_CALL_UNCERTAIN` + `dock_action_run` + `package.save_checkpoint` — 4 / 3 (`c1c5f11cf1`; #49 — `555815ba6f`)
+    Проверка 13.12: `node --test test/step-retry.test.mjs` на старом коде — 3 падения (25, 26, 31), после правки 31/31;
+    `zsh paired-tests.zsh` — 260/260, новых падений нет. Стенд `bash driver/readback-flow.sh r1` (Импорт → Группировка,
+    CSV удалён) и `PREFIX=all bash driver/verify-readback.sh true` (8 Группировок P2a): чтение настроек не отказало ни
+    разу. Находка там же — новый узел от неактивного импорта: `NEW_FROM_IMPORT=1 bun driver/verify-readback.ts <пакет> all`
+    → AMBIGUOUS «Missing values mapping Table control unavailable», живьём rg1 №1 — тупик (`NODE_RELEASE_REFUSED`).
+    `8ff51dcb58`: тест `calculator-preflight` на старом коде — 2 падения, после правки 43/43; парный 260/260; стенд —
+    SUCCEEDED; `bash stage2/live-rg1.sh 2`, `3` — `failures: []`, окна закрыты; `bun driver/verify-run.ts <копия>
+    data/rg1/expect.json` — `ok: True`, 3 строки, сумма 47 для обеих копий.
   - [ ] `LOGINOM_HOST_REQUEST_FAILED` + `dock_operation_inspect` — 4 / 3
   - [x] `REQUEST_REJECTED` + `dock_action_describe` + `request_rejected` — 3 / 3
   - [x] `REQUEST_REJECTED` + `dock_prepare` — 3 / 3
@@ -190,7 +198,7 @@
   - [x] `PACKAGE_CHECK_INVALID_EVIDENCE` + `package_check` — 2 / 2
   - [x] `PACKAGE_CHECK_PLAN_COPY_CHANGED` + `package_apply_plan` + `prepare` — 2 / 2
   - [x] `LOGINOM_CALL_UNCERTAIN` + `dock_prepare` — 2 / 2 (копия по `/user/…` и нерешённая запись, `485aae304d`)
-  - [ ] `NODE_CONFIGURATION_READBACK_FAILED` + `dock_node_wait` + `node_incomplete` + `transform.group_data` — 2 / 2
+  - [x] `NODE_CONFIGURATION_READBACK_FAILED` + `dock_node_wait` + `node_incomplete` + `transform.group_data` — 2 / 2 (не воспроизводится в 13 попытках; см. known-failures)
   - [x] `NODE_APPLY_STOPPED` + `dock_node_wait` + `input_mapping` + `transform.calculator` — 2 / 1
   - [x] `websearch` + ошибка инструмента — 2 / 2
   - [x] `NODE_RELEASE_REFUSED` + `dock_operation_recover` + `release_refused` + `transform.calculator` — 2 / 2
