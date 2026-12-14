@@ -194,7 +194,7 @@
     `8ff51dcb58`: тест `calculator-preflight` на старом коде — 2 падения, после правки 43/43; парный 260/260; стенд —
     SUCCEEDED; `bash stage2/live-rg1.sh 2`, `3` — `failures: []`, окна закрыты; `bun driver/verify-run.ts <копия>
     data/rg1/expect.json` — `ok: True`, 3 строки, сумма 47 для обеих копий.
-  - [ ] `LOGINOM_HOST_REQUEST_FAILED` + `dock_operation_inspect` — 4 / 3
+  - [ ] `LOGINOM_HOST_REQUEST_FAILED` + `dock_operation_inspect` — 4 / 3 (вопрос владельцу: отложить — тупика не даёт, причины блокирующих записей исправлены; см. known-failures)
   - [x] `REQUEST_REJECTED` + `dock_action_describe` + `request_rejected` — 3 / 3
   - [x] `REQUEST_REJECTED` + `dock_prepare` — 3 / 3
   - [x] `REQUEST_REJECTED` + `dock_node_apply` + `request_rejected` + `transform.union_data` — 3 / 3
@@ -218,7 +218,7 @@
   - [x] `LOGINOM_CONFIG_REQUIRED` + `package_inspect` — 1 / 1
   - [x] `NODE_APPLY_STOPPED` + `dock_node_wait` + `node_incomplete` + `transform.group_data` — 1 / 1
   - [x] `LOGINOM_RUNTIME_CLEANUP_FAILED` + `package_inspect` — 1 / 1
-  - [ ] `NODE_APPLY_STOPPED` + `dock_node_wait` + `open` + `transform.group_data` — 1 / 1
+  - [x] `NODE_APPLY_STOPPED` + `dock_node_wait` + `open` + `transform.group_data` — 1 / 1 (не воспроизводится: больше 20 открытий мастера Группировки 13.12)
   - [x] `NODE_EXECUTION_FAILED` + `dock_node_wait` + `node_released` + `transform.filter_data` — 1 / 1
   - [x] `UNKNOWN_PREPARED_WORKFLOW` + `dock_prepare` — 1 / 1
   - [x] `NODE_APPLY_STOPPED / UI_EPOCH_CHANGED` + `dock_node_wait` + `execute` + `variables.calculator` — 1 / 1
