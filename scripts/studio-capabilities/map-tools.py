@@ -36,6 +36,23 @@ TRACKER_PATH = re.compile(r"/lab/(?:issues|squads|agents|runtimes|projects|tasks
 REFERENCE = re.compile(r"\[([^\]\n]+)\]\[([^\]\n]+)\]")
 REFERENCE_DEFINITION = re.compile(r"^\[([^\]\n]+)\]: (\S+).*", re.MULTILINE)
 
+SCALES = (
+    ("Подтверждено", "Противоречие", "Заблокировано", "Не исследовано"),
+    ("Требуется", "Покрывается другим способом", "Не требуется", "Требует решения"),
+    ("Подтверждено", "Реализовано по коду", "Частично", "Подтверждённый пробел", "Не установлено"),
+)
+SOURCE = re.compile(r"\b(?:[AEKNRPFUWC]\d+|LAB-\d+)\b")
+AGENT_SOURCE = re.compile(r"\b(?:[AK]\d+|LAB-\d+)\b")
+DECISION = re.compile(r"(?:kit decision [a-z0-9][a-z0-9-]*|docs/intent/[\w-]+\.md#[\w-]+|LAB-\d+#[\w-]+)")
+EFFECTS = {"Память пакета", "Внешний эффект", "Хранилище сервера", "Состояние сервера", "Локальный профиль"}
+
+SUMMARY = "Компонент|Строк|Studio П/Пр/З/Н|Цель Т/Д/И/Р|Агент П/К/Ч/Пб/Н"
+SHARED = "Общие действия|Основание|Агент"
+FLAT_ACTION = re.compile(r"^\|\s*([A-Z]+-[0-9]+)\s*\|", re.M)
+ACTION = "ID|Условие|Действие|Результат|Studio|Цель|Агент|Основание|Переход|Связь|Общее действие"
+MATRIX = "№|Состояние|Действия|Пояснение"
+TECH = "Действия|Наблюдение|Как проверить|Основание|Эффект|Просьбы"
+
 
 def migrate(source, directory):
     markdown = without_private_links(source.read_text(encoding="utf-8"))
@@ -158,7 +175,7 @@ def index_rows(index):
     return list(rows.values())
 
 
-def lint(files):
+def lint(files, previous):
     if "index.tsv" not in files:
         raise ValueError("missing index.tsv")
     areas = {}
@@ -170,19 +187,256 @@ def lint(files):
             card_ids.update(match[1] for line in content.splitlines() if line.startswith("|")
                             if (match := CARD_ROW.match(line[1:].lstrip())))
             areas[name] = card_ids
-    for row in index_rows(files["index.tsv"]):
+    requests = index_rows(files["index.tsv"])
+    for row in requests:
         name = f"areas/{row['area']}.md"
         if row["id"] not in areas.get(name, ()):
             raise ValueError(f"missing {row['id']} in {name}")
+
+    request_ids = {row["id"] for row in requests}
+    action_ids = lint_components(files, request_ids)
+    current = {("request", key) for key in request_ids} | {("action", key) for key in action_ids}
+    if action_ids:
+        current.add(("format", "components"))
+    elif ("format", "components") in previous:
+        raise ValueError("возврат к плоскому формату")
+    for path, content in files.items():
+        if re.fullmatch(r"components/[^/]+\.md", path):
+            current.update(("action", key) for key in FLAT_ACTION.findall(content))
+    for kind, key in sorted(previous - current):
+        raise ValueError(f"{kind}: утрачен {key}")
+
+
+def table(files, path, header, optional=False):
+    if path not in files:
+        raise ValueError(f"{path}: нет страницы")
+    names = header.split("|")
+    rows = []
+    active = False
+    separator = False
+    fence = ""
+    for number, line in enumerate(files[path].splitlines(), 1):
+        boundary = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)", line)
+        if boundary:
+            marker, suffix = boundary.groups()
+            if fence:
+                if marker.startswith(fence) and not suffix.strip(" \t"):
+                    fence = ""
+                continue
+            if marker[0] == "~" or "`" not in suffix:
+                fence = marker
+        if fence or not line.startswith("|"):
+            active = False
+            continue
+        text = line.rstrip()
+        cells = [x.strip() for x in re.split(r"(?<!\\)\|", text[1:-1] if text.endswith("|") else text[1:])]
+        if cells == names:
+            if not text.endswith("|"):
+                raise ValueError(f"{path}:{number}: неверная шапка")
+            active = separator = True
+            continue
+        if not active:
+            continue
+        if not text.endswith("|") or len(cells) != len(names) or not all(cells):
+            raise ValueError(f"{path}:{number}: пустая ячейка или неверное число полей")
+        if separator:
+            if not all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells):
+                raise ValueError(f"{path}:{number}: неверный разделитель")
+            separator = False
+            continue
+        rows.append(cells)
+    if not rows and not optional:
+        raise ValueError(f"{path}: нет таблицы {names[0]}")
+    return rows
+
+
+def observations(key, evidence):
+    # Словари журналов первого пилота. Новые наблюдения имеют префикс E.
+    limits = {"REST": {"U": 37, "P": 10, "F": 33, "C": 3}, "XSD": {"R": 16}}
+    component = key.split("-")[0]
+    found = set()
+    for code, first, last in re.findall(r"\b([EFUPRC])(\d+)(?:[–-]\1?(\d+))?\b", evidence):
+        start, end = int(first), int(last or first)
+        if not 0 < start <= end:
+            raise ValueError(f"{key}: неверный диапазон наблюдений")
+        if code != "E" and end > limits.get(component, {}).get(code, 0):
+            continue
+        for number in range(start, end + 1):
+            if component == "CHART" and code == "E" and number in {82, 83, 84, 90}:
+                continue
+            found.add((code, number))
+            if len(found) >= 2:
+                return found
+    if key == "XSD-60" and "[CONN-11][conn]" in evidence:
+        found.add(("CONN", 11))
+    return found
+
+
+def has_blocker(text):
+    return bool(re.search(r"Причина — \S.+Продолжить — \S", text))
+
+
+def validate_action(path, row, by_id):
+    key, _, _, result, studio, target, _, evidence, _, link, _ = row
+    if not re.fullmatch(CARD_ID, key) or key in by_id:
+        raise ValueError(f"{path}: неверный ID или повтор {key}")
+    if any(row[i] not in scale for i, scale in enumerate(SCALES, 4)):
+        raise ValueError(f"{path}: {key}: оценка")
+    if studio == "Не исследовано":
+        raise ValueError(f"{path}: {key}: черновик")
+    if studio == "Заблокировано" and not has_blocker(result):
+        raise ValueError(f"{path}: {key}: укажите причину и условие")
+    if target == "Не требуется" and not DECISION.fullmatch(link):
+        raise ValueError(f"{path}: {key}: нужно решение владельца")
+    if target == "Покрывается другим способом" and not re.fullmatch(CARD_ID, link):
+        raise ValueError(f"{path}: {key}: нужна связь с результатом")
+    seen = observations(key, evidence)
+    if not seen and not SOURCE.search(evidence):
+        raise ValueError(f"{path}: {key}: нет основания")
+    if studio == "Подтверждено" and not seen:
+        raise ValueError(f"{path}: {key}: нужно наблюдение Studio")
+    if studio == "Противоречие" and len(seen) < 2:
+        raise ValueError(f"{path}: {key}: нужны два наблюдения")
+    if (target == "Требуется" and link != "—") or (target == "Требует решения" and link in {"-", "—"}):
+        raise ValueError(f"{path}: {key}: неверная связь")
+    by_id[key] = row
+
+
+def totals(folder, rows):
+    return [folder, str(len(rows))] + [
+        "/".join(str(sum(row[i] == label for row in rows)) for label in scale)
+        for i, scale in enumerate(SCALES, 4)
+    ]
+
+
+def references(text, allowed, groups, where):
+    result = set()
+    for part in text.split(", "):
+        if part in groups:
+            result.update(groups[part])
+        elif part in allowed:
+            result.add(part)
+        else:
+            span = re.fullmatch(r"([A-Z]+-)(\d+)–(?:\1)?(\d+)", part)
+            if not span or not 0 < int(span[2]) <= int(span[3]) < int(span[2]) + len(allowed):
+                raise ValueError(f"{where}: неверная ссылка {part}")
+            result.update(f"{span[1]}{n:02d}" for n in range(int(span[2]), int(span[3]) + 1))
+    if not result <= allowed:
+        raise ValueError(f"{where}: пропуск в диапазоне {text}")
+    return result
+
+
+def lint_components(files, requests):
+    folders = sorted({p.split("/")[1] for p in files if p.startswith("components/") and p.count("/") >= 2})
+    if not folders:
+        return set()
+    by_id = {}
+    components = {}
+    summary = []
+    for folder in folders:
+        path = f"components/{folder}/actions.md"
+        components[folder] = table(files, path, ACTION)
+        for row in components[folder]:
+            validate_action(path, row, by_id)
+    for key, row in by_id.items():
+        if row[10] != "—":
+            main = by_id.get(row[10])
+            if not main or main[10] != "—" or main[4:6] != row[4:6] or main[9] != row[9]:
+                raise ValueError(f"{key}: неверная общая связь или расхождение оценок")
+        if row[5] == "Покрывается другим способом":
+            target = by_id.get(row[9])
+            if not target or target[5] != "Требуется" or target[10] != "—":
+                raise ValueError(f"{key}: связь ведёт не к самостоятельному действию")
+    main_ids = {key for key, row in by_id.items() if row[10] == "—"}
+    for folder, rows in components.items():
+        prefix = f"components/{folder}/"
+        readme = prefix + "README.md"
+        ids = {row[0] for row in rows}
+        shared = set()
+        for names, evidence, agent in table(files, readme, SHARED, optional=True):
+            links = references(names, main_ids - ids, {}, f"{readme}: общая связь")
+            if links & shared or not re.search(r"\bE0*[1-9]\d*\b", evidence):
+                raise ValueError(f"{readme}: повтор или нет местного наблюдения")
+            if agent not in (*SCALES[2], "По общей строке"):
+                raise ValueError(f"{readme}: неверная оценка применимости")
+            if agent != "Не установлено" and not AGENT_SOURCE.search(evidence):
+                raise ValueError(f"{readme}: нет местного основания оценки агента")
+            shared.update(links)
+        groups = {}
+        for row in rows:
+            groups.setdefault(row[8], set()).add(row[0])
+        diagrams = "\n".join(re.findall(r"```mermaid[ \t]*\n(.*?)```", files[readme], re.S))
+        diagrams = re.sub(r"^[ \t]*%%.*$", "", diagrams, flags=re.MULTILINE)
+        keys = re.findall(r'(?:\|\s*"?|-->\s*\w+\s*:\s*"?)(T\d+)\s+', diagrams)
+        keys += re.findall(r'(?:\["|state\s+")(S\d+)\s+', diagrams)
+        if len(keys) != len(set(keys)) or set(keys) != set(groups):
+            raise ValueError(f"{readme}: переходы и состояния")
+        matrix = table(files, readme, MATRIX)
+        if sorted(row[0] for row in matrix) != [f"{n:02}" for n in range(1, 16)]:
+            raise ValueError(f"{readme}: матрица 01–15")
+        covered = set()
+        for number, state, names, detail in matrix:
+            refs = set() if names == "—" else references(names, ids | shared, groups, f"{readme}: матрица {number}")
+            covered.update(refs)
+            studied = {k for k in refs if by_id[k][4] != "Заблокировано"}
+            if ((state == "Изучено" and refs and studied == refs)
+                or (state == "Неприменимо" and not refs and detail not in {"-", "—"})
+                or (state == "Заблокировано" and not studied and has_blocker(detail))
+                or (state == "Частично" and studied and studied != refs and has_blocker(detail))):
+                continue
+            raise ValueError(f"{readme}: матрица {number}")
+        if covered != ids | shared:
+            raise ValueError(f"{readme}: матрица не охватывает {sorted((ids | shared) - covered)}")
+        tech = prefix + "technical.md"
+        noted = set()
+        local_agent = set()
+        for names, fact, method, evidence, effect, links in table(files, tech, TECH, optional=not ids & main_ids):
+            refs = references(names, ids, groups, f"{tech}: технические сведения")
+            noted.update(refs)
+            if fact.startswith("Агент — "):
+                local_agent.update(k for k in refs if by_id[k][6] == "Не установлено" or AGENT_SOURCE.search(evidence))
+            if (not SOURCE.search(evidence) or fact in {"-", "—"} or method in {"-", "—"}
+                or (effect not in {"Нет", "Не установлено"} and not set(effect.split(", ")) <= EFFECTS)
+                or (links != "—" and not set(links.split(", ")) <= requests)):
+                raise ValueError(f"{tech}: технические сведения для {names}")
+        if (ids & main_ids) - noted:
+            raise ValueError(f"{tech}: технические сведения отсутствуют для {sorted((ids & main_ids) - noted)}")
+        for row in rows:
+            common = row[10]
+            if common != "—" and row[6] != by_id[common][6] and (common in ids or row[0] not in local_agent):
+                raise ValueError(f"{row[0]}: необоснованное расхождение оценок агента")
+        expected = totals(folder, rows)
+        if table(files, readme, SUMMARY) != [expected]:
+            raise ValueError(f"{readme}: сводка")
+        summary.append(expected)
+    unique = [by_id[key] for key in main_ids if by_id[key][5] != "Покрывается другим способом"]
+    summary.append(["Уникальные", str(len(unique)), "—", "—", "—"])
+    if sorted(table(files, "map.md", SUMMARY)) != sorted(summary):
+        raise ValueError("map.md: сводка")
+    allowed = {f"components/{folder}/{page}" for folder in folders
+               for page in ("README.md", "actions.md", "technical.md")}
+    for path in files:
+        if path.startswith("components/") and path not in allowed:
+            raise ValueError(f"{path}: лишний файл")
+    return set(by_id)
 
 
 def git(*args, check=True):
     return subprocess.run(["git", *args], capture_output=True, check=check)
 
 
-def staged_files(directory):
-    root = Path(os.fsdecode(git("rev-parse", "--show-toplevel").stdout.rstrip(b"\n")))
-    prefix = Path(os.path.abspath(directory)).relative_to(root)
+def map_repository(directory):
+    for parent in (directory, *directory.parents):
+        marker = parent / ".git"
+        # Пустой каталог .git сам по себе не содержит истории.
+        if os.path.lexists(marker) and (not marker.is_dir() or any(marker.iterdir())):
+            return parent
+    return None
+
+
+def staged_files(root, prefix):
+    if root is None:
+        raise ValueError("--staged: каталог карты вне репозитория Git")
     entries = git("-C", root, "--literal-pathspecs", "ls-files", "--stage", "-z", "--", prefix).stdout
     files = {}
     for entry in entries.split(b"\0")[:-1]:
@@ -191,8 +445,36 @@ def staged_files(directory):
         name = Path(os.fsdecode(raw_path)).relative_to(prefix).as_posix()
         if stage != b"0" or mode not in {b"100644", b"100755"}:
             raise ValueError(f"{name}: expected a regular staged file")
-        files[name] = git("cat-file", "blob", sha.decode("ascii")).stdout.decode("utf-8", errors="replace")
+        files[name] = git("-C", root, "cat-file", "blob", sha.decode("ascii")).stdout.decode("utf-8", errors="replace")
     return files
+
+
+def preserved_ids(root, prefix):
+    if root is None:
+        return set()
+    head = git("-C", root, "rev-parse", "--verify", "--quiet", "HEAD", check=False)
+    if head.returncode == 1:
+        # Только ещё не созданная ветка имеет допустимый HEAD без коммита.
+        git("-C", root, "symbolic-ref", "HEAD")
+        return set()
+    head.check_returncode()
+    entries = git("-C", root, "--literal-pathspecs", "ls-tree", "-r", "-z", head.stdout.strip(),
+                  "--", prefix / "index.tsv", prefix / "components").stdout
+    result = set()
+    for entry in entries.split(b"\0")[:-1]:
+        metadata, raw = entry.split(b"\t", 1)
+        path = Path(os.fsdecode(raw)).relative_to(prefix).as_posix()
+        if path != "index.tsv" and not re.fullmatch(r"components/(?:[^/]+\.md|[^/]+/actions\.md)", path):
+            continue
+        content = git("-C", root, "cat-file", "blob", metadata.split()[2]).stdout.decode("utf-8", errors="replace")
+        if path == "index.tsv":
+            result.update(("request", line.split("\t", 1)[0]) for line in content.splitlines()[1:] if line)
+        elif path.endswith("/actions.md"):
+            result.add(("format", "components"))
+            result.update(("action", row[0]) for row in table({path: content}, path, ACTION))
+        else:
+            result.update(("action", key) for key in FLAT_ACTION.findall(content))
+    return result
 
 
 def regression_candidates(directory, rows, last_merge):
@@ -287,10 +569,18 @@ def main():
         if args.command == "migrate":
             migrate(args.source, args.directory)
         elif args.command == "lint":
-            lint(staged_files(args.directory) if args.staged else {
+            directory = Path(os.path.abspath(args.directory))
+            root = map_repository(directory)
+            if root:
+                # Hook может задать временный индекс для частичного коммита.
+                for name in git("-C", root, "rev-parse", "--local-env-vars").stdout.decode("ascii").splitlines():
+                    if name != "GIT_INDEX_FILE":
+                        os.environ.pop(name, None)
+            prefix = directory.relative_to(root) if root else None
+            lint(staged_files(root, prefix) if args.staged else {
                 file.relative_to(args.directory).as_posix(): file.read_text(encoding="utf-8", errors="replace")
                 for file in args.directory.rglob("*") if file.is_file()
-            })
+            }, preserved_ids(root, prefix))
         else:
             rows = index_rows((args.directory / "index.tsv").read_text(encoding="utf-8"))
             result = ({field: Counter(row[field] for row in rows) for field in ("status", "priority")}
