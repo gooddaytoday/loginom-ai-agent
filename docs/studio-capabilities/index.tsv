@@ -93,10 +93,10 @@ SCN-32	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
 SCN-33	scenario-canvas	Принято	1	0	2042	9caff177fc7ed56d78898216fc2a525d4a82d8ca	-	В очереди	LAB-5285	-
 SCN-34	scenario-canvas	Принято	1	0	2042	9caff177fc7ed56d78898216fc2a525d4a82d8ca	-	В очереди	LAB-5285	-
 SCN-35	scenario-canvas	Принято	1	0	2034	d929ba904fb4d72d6c5f9d3577302274b4227778	-	-	LAB-5225	-
-SCN-36	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
-SCN-37	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
-SCN-38	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
-SCN-39	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
+SCN-36	scenario-canvas	Принято	1	0	2041	223d4b82b8903076be62c109b2d62632635868c5	-	В очереди	LAB-5289	-
+SCN-37	scenario-canvas	Принято	1	0	2041	223d4b82b8903076be62c109b2d62632635868c5	-	В очереди	LAB-5289	-
+SCN-38	scenario-canvas	Принято	1	0	2041	223d4b82b8903076be62c109b2d62632635868c5	-	В очереди	LAB-5289	-
+SCN-39	scenario-canvas	Принято	1	0	2041	223d4b82b8903076be62c109b2d62632635868c5	-	В очереди	LAB-5289	-
 SCN-40	scenario-canvas	Принято	1	0	2040	36115dd127df0bafd988ca6d066b5547879829af	-	-	LAB-5119	-
 SCN-41	scenario-canvas	Принято	1	0	2040	36115dd127df0bafd988ca6d066b5547879829af	-	-	LAB-5119	-
 SCN-42	scenario-canvas	Принято	1	0	2034	d929ba904fb4d72d6c5f9d3577302274b4227778	-	-	LAB-5225	-
