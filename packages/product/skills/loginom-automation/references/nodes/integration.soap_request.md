@@ -12,4 +12,6 @@
 ErrorDesc по умолчанию вкл., `produce_error_descriptions:false` только по просьбе убрать его. `produce_raw_output:true` — только по явной просьбе о сыром ответе/XML (по умолчанию выкл.). `request_dump` пишет в каталог экспорта.
 
 `finish:"execute"`, `read.ports:[0,1,2]` — данные, fault и диагностика. Передавай порт через `inputs[].output`. Повторный Execute — тот же NodeRef, `parameters:{}` и `inputs:[]`.
+
+Если поле ответа — строка с XML внутри (`xsd:string`), разбирай его Калькулятором по тексту: `RegExMatch`, `RegExMatchCount`, `RegExMatchedSubExp`, `RegExReplaceAll`, `Find`. «Разбор XML» и XSD для этого не нужны. Признаки, итог, причины и непроверенное считай формулами того же Калькулятора.
 <!-- /mode -->
