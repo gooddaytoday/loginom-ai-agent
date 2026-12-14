@@ -4,7 +4,7 @@ Use `dock_connection_card` in the root scenario of the prepared module. Take `do
 
 | Request | Action and arguments |
 | --- | --- |
-| Create one SQLite card | `create` with an unused `label`, `mode: memory` and a nonblank database ID in `database`, or `mode: file` and an absolute Studio storage path in `database`. |
+| Create one SQLite card | `create` with an unused `label`, `mode: memory` and a nonblank database ID in `database`, or `mode: file` and the absolute Studio storage path of an existing file in `database`. |
 | Create one REST GET card | `create_rest` requires an unused `label`, a nonsecret HTTP(S) `base_url` without user info, a query or a fragment, and explicit `authentication: none` («Не требуется»). Ask the user to choose if the mode is missing. For Basic, explain before opening Studio or creating a card that Studio 7.4.2 can mark the password as changed before any input, so it cannot reliably verify an empty password. Do not substitute `none` or request credentials. |
 | Create and locally test one XSD set | `create_xsd` with an unused `label` and an exact `xsd_path` under the prepared inputs directory. Supply one synthetic, self-contained UTF-8 `.xsd` file up to 16 KiB. Plain text in `xs:annotation/xs:documentation` is allowed. Omit external references, `source`, `schemaLocation`, markup inside documentation, DTDs and processing instructions. |
 | Change an in-memory SQLite ID | `update` with a card selector and the new `database` ID. The card must be inactive. |

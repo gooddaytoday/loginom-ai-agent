@@ -80,7 +80,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   };
   const scheduleAutoTitle=()=>{
     if (delayedTitle && draft.cbxConnectionTitleMode===0) {
-      scheduleTitle((draft.memory?draft.path:draft.path.split('/').at(-1)) || 'SQLite');
+      scheduleTitle(draft.path || 'SQLite');
     }
   };
   let maskUntil=0, commitUntil=0, labelCommitted=false;
@@ -451,7 +451,6 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   const pickerOpenButton=element('OpenDialogForm;btnOpen',{parent:picker,when:()=>pickerOpen,click:()=>{
     if (!draft.schemas) {
       draft.path=pickedPath;
-      scheduleAutoTitle();
       setPickerOpen(false);
       return;
     }
@@ -499,22 +498,25 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   for (const [suffix,key] of [['pedDatabasePath;ValueControl','path'],['fldLabel','label'],
     ['pedURL;ValueControl','url'],['pedVerb;ValueControl','method'],['txtAuth','auth']]) {
     const parent=setting(suffix), input=element(null,{parent,when:()=>parent.isConnected});
-    let committed;
+    let committed, focused=false;
     bind(parent,{inputEl:{dom:input},getValue:()=>{
       if (failsApply(key) || (clock<commitUntil && committed!==undefined)) return committed;
       if (key==='label') labelCommitted=true;
       return draft[key];
     }});
     input.input=true;
+    input.focus=()=>{focused=true;};
     input.fill=value=>{
       if (key==='url' && restFillError) throw Error('Cannot fill '+value);
       assert.ok(clock>=maskUntil && clock>=commitUntil);
       committed=draft[key];
       draft[key]=value;
+      input.focus();
       gestures.push('fill '+key);
     };
-    input.press=()=>{
-      if (key==='path') scheduleAutoTitle();
+    input.press=button=>{
+      if (key==='path' && focused && button==='Tab') scheduleAutoTitle();
+      focused=false;
       if (key==='path' && memoryFailure==='reset-on-blur') draft.memory=false;
       if (slowWizard) {
         maskUntil=clock+80;
@@ -602,7 +604,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   if (applyFailure==='btn_missing') Object.defineProperty(applyButton,'isConnected',{get:()=>false});
   setting('btnClose',()=>{
     const close=()=>open(connections,listView);
-    if (memoryFailure || pickerCancelled) {
+    if (memoryFailure || pickerCancelled || applyButton.caption==='Всё равно продолжить') {
       gestures.push('cancel wizard');
       confirm('Подтвердить','Вы действительно хотите закрыть мастер настройки?','Да',()=>{
         gestures.push('confirm cancel');
@@ -666,7 +668,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
         if (trial && el===pickerOpenButton && xsdPickerFailure==='open-control-replaced') bind(pickerOpenButton);
         if (!trial) await el.click(button);
       };
-      return {click,dblclick:click,fill:async value=>el.fill(value),press:async key=>el.press?.(key)};
+      return {click,dblclick:click,fill:async value=>el.fill(value),press:async key=>el.press?.(key),focus:async()=>el.focus()};
     },
   };
   const content=xsdExternalReference?'<xs:include schemaLocation="https://example.invalid/another.xsd"/>':'<xs:element name="demo" type="xs:string"/>';
@@ -1964,6 +1966,23 @@ test('W2 SQLite discards an unaccepted warning without forcing an invalid defini
   assert.equal(f.cards[0].data.ConnectionPath,'old_db');
 });
 
+test('W2 SQLite legacy card edits roll back when Finish reports a warning',async t=>{
+  for (const [action,args,rollback] of [
+    ['create',{mode:'file',label:'Missing file',database:'/fixture/missing.db'},['open delete','delete card']],
+    ['update',{connection_id:sqliteId,database:'new_id'},[]],
+  ]) await t.test(action,async()=>{
+    const f=fixture({initial:[{}],sqliteWarning:true});
+    const result=await f.run({action,...args});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result.error));
+    assert.equal(result.error.code,'SQLITE_WIZARD_WARNING');
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(result.effect_possible,false);
+    assert.deepEqual(f.gestures.slice(f.gestures.indexOf('warning')),['warning','cancel wizard','confirm cancel',...rollback]);
+    assert.deepEqual(f.cards.map(({id,data})=>[id,data.ConnectionPath]),[[sqliteId,'old_db']]);
+    assert.equal(f.current(),true);
+  });
+});
+
 test('W2 SQLite executes Connect from the wizard and verifies the active card icon',async()=>{
   const f=fixture({initial:[{}]});
   const result=await f.run({action:'connect_sqlite',connection_id:sqliteId});
@@ -2013,12 +2032,13 @@ test('W2 SQLite verifies PRAGMA against one fresh database result, not just the 
   assert.throws(validate);
 });
 
-test('W2 SQLite PRAGMA matrix checks zero explicitly after a nondefault cache setting',async()=>{
+test('W2 SQLite PRAGMA matrix checks the default cache size after applying zero',async()=>{
   const {sqlitePragmaCases}=await import('./support/studio-live-sqlite.mjs');
   const cases=sqlitePragmaCases();
   const index=cases.findIndex(({id})=>id==='f4');
   assert.equal(cases[index].cache_size,0);
-  assert.match(cases[index].sql,/pragma_cache_size\) = 0 AS cache_ok/u);
+  assert.deepEqual(cases[index].expected,['2','persist','1']);
+  assert.match(cases[index].sql,/pragma_cache_size\) = -2000 AS cache_ok/u);
   assert.ok([1,32,-32].includes(cases[index-1].cache_size));
   for (const id of ['after-reset','discarded-wal']) {
     assert.match(cases.find(step=>step.id===id).sql,/pragma_cache_size\) = -2000 AS cache_ok/u);
@@ -2050,10 +2070,13 @@ test('W2 SQLite can keep an explicitly unconfigured definition only after its ow
 
 test('W2 SQLite waits for delayed label changes before Finish and readback',async t=>{
   for (const [name,mode,value,labelMode,args,title] of [
-    ['typed file','file','/fixture/old.db',0,{settings:{database:'/fixture/new.sqlite'}},'new.sqlite'],
-    ['picker file','file','/fixture/old.db',0,{file_picker:'open',settings:{mode:'file',database:'/fixture/new.sqlite'}},'new.sqlite'],
+    ['typed file','file','/fixture/old.db',0,{settings:{database:'/fixture/new.sqlite'}},'/fixture/new.sqlite'],
+    ['picker file','file','/fixture/old.db',0,{file_picker:'open',settings:{mode:'file',database:'/fixture/new.sqlite'}},'/fixture/new.sqlite'],
+    ['picker with custom title','file','/fixture/old.db',0,
+      {file_picker:'open',settings:{mode:'file',database:'/fixture/new.sqlite',label_mode:'custom',title:'New cache'}},'New cache'],
     ['typed ID','memory','old_db',0,{settings:{database:'Ab/c'}},'Ab/c'],
     ['switch to auto','memory','Ab_1.db',1,{settings:{label_mode:'auto'}},'Ab_1.db'],
+    ['switch file to auto','file','/fixture/old.db',1,{settings:{label_mode:'auto'}},'/fixture/old.db'],
     ['refresh custom','file','/fixture/old.db',1,{refresh_title:true},'SQLite'],
   ]) {
     await t.test(name,async()=>{
@@ -2061,7 +2084,7 @@ test('W2 SQLite waits for delayed label changes before Finish and readback',asyn
       f.cards[0].settings={cbxConnectionTitleMode:labelMode};
       const result=await f.run({action:'update_sqlite',label:'Cache',...args});
       assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
-      assert.equal(result.output.settings.title,title);
+      assert.partialDeepStrictEqual(result.output.settings,{...args.settings,title});
       assert.equal(f.cards[0].data.Title,title);
       assert.equal(f.gestures.filter(name=>name==='finish card').length,1);
     });

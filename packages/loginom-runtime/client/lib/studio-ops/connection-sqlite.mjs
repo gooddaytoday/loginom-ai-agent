@@ -100,12 +100,10 @@ async function configureSqlite({page,patch,initial,read,wait,remaining,safeDatab
     throw Error('SQLite mode and database differ');
   const expected=this.expectedPatch(patch);
   // Studio commits the address before it updates the automatic label.
-  const titleReady=settings=>{
-    const name=settings.mode==='file'?settings.database.split('/').at(-1):settings.database;
-    return settings.label_mode!=='auto' || settings.title===(name || 'SQLite');
-  };
+  const titleReady=settings=>settings.label_mode!=='auto' || settings.title===(settings.database || 'SQLite');
   let settings=initial;
-  for (const key of Object.keys(initial)) {
+  // Apply the label mode before editing a custom title.
+  for (const key of [...Object.keys(initial).filter(key=>key!=='title'),'title']) {
     if (key==='database' && picker) {
       stage('sqlite_picker');
       let opening;
@@ -120,8 +118,19 @@ async function configureSqlite({page,patch,initial,read,wait,remaining,safeDatab
         await gesture('sqlitePickerDialog',{...args,control:picker},{opening});
         settings=await wait(async()=>{
           const result=await read();
-          return result && (picker==='cancel' || result.database===patch.database && titleReady(result))?result:null;
+          return result && (picker==='cancel' || result.database===patch.database)?result:null;
         });
+        if (picker==='open' && !titleReady(settings)) {
+          // OpenDialogForm commits the path before the database field's blur refreshes the label.
+          const item=await wait(()=>control('database'));
+          const input=page.locator(item.selector);
+          await input.focus({timeout:remaining()});
+          await input.press('Tab',{timeout:remaining()});
+          settings=await wait(async()=>{
+            const result=await read();
+            return result && titleReady(result)?result:null;
+          });
+        }
       } catch (error) {
         const cancel={...args,control:'cancel'};
         if (picker==='open' && opening && await inspect('sqlitePickerDialog',cancel,opening)) {

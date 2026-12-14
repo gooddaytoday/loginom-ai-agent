@@ -10,7 +10,6 @@ export function sqliteCases(database) {
   const step=(id,action,settings,expected)=>({id,tool,args:{action,label,settings},expected});
   const patch=(id,settings)=>step(id,'update_sqlite',settings,{settings});
   const test=(id,settings)=>step(id,'test_sqlite',settings,{test_passed:true,tested_settings:settings});
-  const fileTitle=database.split('/').at(-1);
   return [
     {id:'create',tool,args:{action:'create',label,mode:'memory',database:'Pilot'},expected:{active:false}},
     patch('custom',{label_mode:'custom',title:label}),
@@ -41,8 +40,8 @@ export function sqliteCases(database) {
       expected:{settings:{mode:'memory',database:'Pilot'}}},
     step('picker-auto','update_sqlite',{label_mode:'auto'},{settings:{title:'Pilot',label_mode:'auto'}}),
     {id:'open-picker',tool,args:{label:'Pilot',action:'update_sqlite',file_picker:'open',settings:{mode:'file',database}},
-      expected:{settings:{mode:'file',database,title:fileTitle,label_mode:'auto'}}},
-    {id:'picker-custom',tool,args:{label:fileTitle,action:'update_sqlite',settings:{label_mode:'custom',title:label}},
+      expected:{settings:{mode:'file',database,title:database,label_mode:'auto'}}},
+    {id:'picker-custom',tool,args:{label:database,action:'update_sqlite',settings:{label_mode:'custom',title:label}},
       expected:{settings:{title:label,label_mode:'custom'}}},
     patch('range-file',{mode:'file',database,synchronous:'off',journal:'delete',temp:'memory',cache_size:1,
       unicode_nocase:false,unicode_case:false,like:'ascii',system_tables:true,quote_names:false}),
@@ -89,7 +88,8 @@ export function sqlitePragmaCases() {
   return [
     ['f1',-32,'default','delete','file','2','delete','1'],
     ['f2',1,'off','delete','memory','0','delete','2'],
-    ['f4',0,'full','persist','file','2','persist','1'],
+    // Studio uses SQLite's default cache size for zero even after F2 (SQLITE-536).
+    ['f4',0,'full','persist','file','2','persist','1',-2000],
     ['f3',-2000,'normal','truncate','file','1','truncate','1'],
     ['f3-memory',-2000,'normal','truncate','memory','1','truncate','2'],
     ['f3-default',-2000,'normal','truncate','default','1','truncate','0'],
@@ -97,7 +97,7 @@ export function sqlitePragmaCases() {
     ['f6',32,'extra','wal','default','3','wal','0'],
     ['wal-kept',32,'extra','default','default','3','wal','0'],
     ['reset',32,'extra','delete','default','3','delete','0'],
-    // With default settings Studio reports SQLite's default cache size (SQLITE-252).
+    // Zero uses the same cache default with the default PRAGMA settings (SQLITE-252).
     ['after-reset',0,'default','default','default','2','delete','0',-2000],
     ['discarded-wal',0,'default','default','default','2','wal','0',-2000],
   ].map(([id,cache_size,synchronous,journal,temp,sync,mode,location,expectedCacheSize=cache_size])=>({

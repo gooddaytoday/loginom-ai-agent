@@ -557,19 +557,28 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
             await wait(()=>inspect('sqliteCommit',{target,field}));
           }
           stage='sqlite_apply';
+          const created=provisional;
           await gesture('sqliteApply',{target,field:'btnDone',verifiedMode:memory},{mutation:true,beforeClick:()=>{
             canCancelWizard=false;
             provisional=null;
           }});
-          stage='sqlite_readback';
-          const expectedIds=action==='create'?[...before,target]:before;
-          target=await wait(async()=>{
-            const rows=await readList({verifiedDatabaseMode:{id:target.connection_id,mode:memory?'memory':'file'}});
-            const saved=rows?.find(row=>row.connection_id===target.connection_id);
-            if (!saved || saved.database!==database || (action==='create' && !saved.match)) return null;
-            if (otherIds(rows)!==otherIds(expectedIds)) throw Error('connection inventory changed');
-            return saved;
-          });
+          const state=await wait(async()=>await location()==='list'?'list':inspect('sqliteWarning',{target}));
+          if (state==='warning') {
+            canCancelWizard=true;
+            provisional=created;
+            effect=false;
+            error=fail('SQLITE_WIZARD_WARNING','Studio did not accept the settings. Correct the database path or ID.');
+          } else {
+            stage='sqlite_readback';
+            const expectedIds=action==='create'?[...before,target]:before;
+            target=await wait(async()=>{
+              const rows=await readList({verifiedDatabaseMode:{id:target.connection_id,mode:memory?'memory':'file'}});
+              const saved=rows?.find(row=>row.connection_id===target.connection_id);
+              if (!saved || saved.database!==database || (action==='create' && !saved.match)) return null;
+              if (otherIds(rows)!==otherIds(expectedIds)) throw Error('connection inventory changed');
+              return saved;
+            });
+          }
         }
       }
     }
@@ -960,6 +969,7 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
     };
     if (sqlite && phase.startsWith('sqlite'))
       return sqlite.surface({task,phase,args,field,native,selector,exact,opening,wizard,windows,view,card,errorBox,fields:sqlite.fields,runtime:sqlite.runtime,safeDatabase});
+    if (phase==='sqliteWarning') return field('btnDone')?.textContent.trim()==='Всё равно продолжить'?'warning':null;
     const element=args.field && field(args.field);
     const committed=(fieldElement,value)=>{
       const input=fieldElement?.querySelector('input'), control=native(fieldElement);
