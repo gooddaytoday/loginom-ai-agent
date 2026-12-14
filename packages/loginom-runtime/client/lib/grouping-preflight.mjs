@@ -246,6 +246,11 @@ export async function preflightGroupingSource(options,ctx,config){
 
 // Inactive configured sources have no data to preview. Read their complete
 // schema in the owned output editor, then cancel without executing upstream.
+// Until a reopened package's Import executes, its editor holds only the configured columns: the native mapping reports
+// them complete with a hidden source column as witness, and no source fields.
+const configuredPending=m=>m?.verified===false&&m.source_identity_verified===false&&m.reason==='mapping_source_pending'
+ &&m.configured_inventory_verified===true&&m.mapping_wizard==='DataSetOutputSocketWizard'&&m.source_pending?.kind==='hidden_source_column'
+ &&Array.isArray(m.source_fields)&&m.source_fields.length===0;
 export async function preflightInactiveTabularSource(options,{channel,binding,port,state},{label,sourceIcons,resolve}){
  const {operation,onRecord}=options,request=operation.parameters;
  // Only the native body signature carries node_id; port signatures carry
@@ -261,12 +266,12 @@ export async function preflightInactiveTabularSource(options,{channel,binding,po
  // The derived Calculator editor exposes its complete stores in Links mode;
  // the import editor exposes the configured schema in Table mode.
  const observed=icon==='bg-vendor-icon-calcdata'?await readCalculatorOutputMapping(channel):await (async()=>{
-  await showMissingValuesMappingTable(channel);
+  await showMissingValuesMappingTable(channel,{hiddenSwitch:true});
   return channel.observe({condition:'complete inactive '+label+' source schema',readMappings:true,
-   ready:s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true});
+   ready:s=>s.wizard?.stage==='output_mapping'&&(s.node_mapping?.verified===true||configuredPending(s.node_mapping))});
  })();
  const mapping=observed.node_mapping,owner=observed.prepared_node_context;
- need(mapping.inventory_complete===true&&mapping.source_identity_verified===true
+ need(mapping.inventory_complete===true&&(mapping.source_identity_verified===true||icon!=='bg-vendor-icon-calcdata'&&configuredPending(mapping))
   &&owner.output_port?.port_guid===port.port_guid&&owner.output_port.port===port.index
   &&owner.output_port.node_icon_class===icon,'Inactive '+label+' source schema owner is unconfirmed');
  let fields=mapping.target_fields.filter(f=>!f.excluded).map(({name,label,type})=>({name,label,type})),error;
