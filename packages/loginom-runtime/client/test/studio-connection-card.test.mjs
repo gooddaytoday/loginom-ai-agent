@@ -64,6 +64,7 @@ const secret='fixture confidential data';
 function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false,failedConnect=false,
   wrongSource=false,loseReply=false,neighbor=false,existingLink=false,connectionsError,memoryFailure,
   sqliteWarning=false,delayedTitle=false,decimalSeparator=',',sqliteError=false,journal=0,foreignDeletion=false,displayHidden=false,loseApplyReply=false,onRecord,
+  comboOpenDelay=0,foreignComboPicker,
   collapsedPalette=false,unpaintedPalette=false,staleCheckboxPaint=false,checkboxError=false,
   slowWizard=false,applyFailure,idlessPaletteRow=false,delayedPaletteLayout=false,paletteRowTimeout=false,
   labelOnlyPalette=false,activeVendors=false,sectionCollapseDirection,accordionCollapseDirection,
@@ -98,6 +99,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     if (selector.startsWith('#')) return candidates.filter(e=>e.id===selector.slice(1));
     if (selector==='input') return candidates.filter(e=>e.input);
     if (selector==='[data-recordid]') return candidates.filter(e=>e.record);
+    if (selector==='.x-boundlist-item') return candidates.filter(e=>e.classes.includes('x-boundlist-item'));
     if (selector.startsWith('.x-window')) return candidates.filter(e=>e.classes.includes('x-window'));
     if (selector.startsWith('.x-mask')) return candidates.filter(e=>selector.split(',').some(cls=>e.classes.includes(cls.slice(1))));
     const filters=[...selector.matchAll(/\[data-tid([\^*\$]?=)("(?:[^"\\]|\\.)*")\]/g)];
@@ -555,12 +557,27 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     const store={getCount:()=>items.length,getData:()=>({items}),isLoaded:()=>true};
     const parent=sqliteField(name);
     const input=element(null,{parent,when:()=>parent.isConnected});
-    input.press=key=>{
-      if (key==='ArrowUp') draft[name]=Math.max(0,(draft[name]??0)-1);
-      if (key==='ArrowDown') draft[name]=Math.min(labels.length-1,(draft[name]??0)+1);
-      if (key==='Enter' && name==='cbxConnectionTitleMode') scheduleAutoTitle();
-    };
-    bind(parent,{inputEl:{dom:input},getStore:()=>store,getSelection:()=>items[draft[name]??0],getRawValue:()=>labels[draft[name]??0]});
+    let openingDraft, opensAt;
+    const expanded=()=>parent.isConnected && openingDraft===draft && clock>=opensAt;
+    element(parent.tid+';trg_picker',{parent,when:()=>parent.isConnected,click:()=>{
+      gestures.push('combo open '+name);
+      openingDraft=draft;
+      opensAt=clock+comboOpenDelay;
+    }});
+    const pickerHost=name===foreignComboPicker?wizardRoot.tid+';pedOther;ValueControl':parent.tid;
+    const list=element(pickerHost+';boundlist',{when:expanded});
+    for (const [index,label] of labels.entries()) {
+      element(list.tid+';'+label.replaceAll(' ','_'),{parent:list,when:expanded,caption:label,
+        classes:['x-boundlist-item'],click:()=>{
+          gestures.push('combo select '+name);
+          draft[name]=index;
+          openingDraft=undefined;
+          if (name==='cbxConnectionTitleMode') scheduleAutoTitle();
+        }});
+    }
+    const combo=bind(parent,{inputEl:{dom:input},getPicker:()=>({el:{dom:list}}),getStore:()=>store,
+      getSelection:()=>items[draft[name]??0],getRawValue:()=>labels[draft[name]??0]});
+    Object.defineProperty(combo,'isExpanded',{get:expanded});
   }
   bind(setting('btnTestConnection',()=>{
     gestures.push('test SQLite');
@@ -1835,6 +1852,29 @@ test('W2 SQLite applies a partial patch, reopens the same card and preserves nei
   assert.equal(f.cards[0].data.ConnectionPath,settings.database);
   assert.equal(f.cards[1].data.Title,'Other');
   assert.equal(f.gestures.filter(v=>v==='finish card').length,1);
+  assert.ok(f.current());
+});
+
+test('W2 SQLite selects each requested value after its BoundList expands',async()=>{
+  const f=fixture({initial:[{}],comboOpenDelay:80});
+  f.cards[0].settings={cbxConnectionTitleMode:0};
+  const settings={label_mode:'custom',synchronous:'full',journal:'memory',temp:'memory',like:'unicode'};
+  const result=await f.run({action:'update_sqlite',connection_id:sqliteId,settings});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.partialDeepStrictEqual(result.output.settings,settings);
+  const names=['cbxConnectionTitleMode','PragmaSynchronous','PragmaJournalMode','PragmaTempStore','LikeMode'];
+  assert.deepEqual(f.gestures.filter(step=>step.startsWith('combo ')),
+    names.flatMap(name=>['combo open '+name,'combo select '+name]));
+  assert.ok(f.current());
+});
+
+test('W2 SQLite refuses a foreign BoundList even when it contains the requested text',async()=>{
+  const f=fixture({initial:[{}],foreignComboPicker:'PragmaJournalMode'});
+  const result=await f.run({action:'update_sqlite',connection_id:sqliteId,settings:{journal:'memory'}});
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.error.code,'CONNECTION_CARD_PREFLIGHT');
+  assert.match(result.error.message,/\[stage=sqlite_journal\]$/u);
+  assert.deepEqual(f.gestures,['combo open PragmaJournalMode']);
   assert.ok(f.current());
 });
 

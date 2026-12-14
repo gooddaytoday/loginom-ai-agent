@@ -148,14 +148,14 @@ async function configureSqlite({page,patch,initial,read,wait,remaining,safeDatab
     const item=await wait(get);
     const locator=page.locator(item.selector);
     const options=()=>({timeout:remaining()});
-    if (item.type==='checkbox') {
+    if (item.type==='checkbox' || item.type==='combo') {
       await locator.click({trial:true,...options()});
       if ((await get())?.selector!==item.selector) throw Error('Changed SQLite control');
       await locator.click(options());
-    } else if (item.type==='combo') {
-      await locator.press('Alt+ArrowDown',options());
-      for (let i=0;i<Math.abs(item.delta);i++) await locator.press(item.delta<0?'ArrowUp':'ArrowDown',options());
-      await locator.press('Enter',options());
+      if (item.type==='combo') {
+        const option=await wait(()=>inspect('sqliteOption',{target,key}));
+        await page.locator(option).click(options());
+      }
     } else {
       const text=String(patch[key]);
       await locator.fill(typeof patch[key]==='number'?text.replace('.',item.decimalSeparator??'.'):text,options());
@@ -231,23 +231,34 @@ function sqliteSurface({task,phase,args,field,native,selector,exact,opening,wiza
       test:enabled(native(field('btnTestConnection'))),finish:enabled(native(field('btnDone'))),
       connect:enabled(native(field('btnExecute')))};
   }
-  if (phase==='sqliteControl') {
+  if (phase==='sqliteControl' || phase==='sqliteOption') {
     const key=args.key;
     const choice=fields.choices[key];
     const name=fields.flags[key]??choice?.[0]??{mode:'InMemoryDB',database:'DatabasePath',
       title:'fldLabel',comment:'fldDescription',cache_size:'PragmaCacheSize',timeout:'BusyTimeout'}[key];
-    const cmp=component(name);
+    const suffix=editor(name);
+    const host=field(suffix);
+    const cmp=native(host);
     if (!cmp || cmp.disabled || cmp.readOnly) return null;
+    if (choice) {
+      const text=choice[1][task.parameters.settings[key]];
+      if (phase==='sqliteOption') {
+        if (cmp.isExpanded!==true) return null;
+        const picker=cmp.getPicker?.()?.el?.dom;
+        if (picker?.getAttribute('data-tid')!==host.getAttribute('data-tid')+';boundlist') return null;
+        const matches=ui.all('.x-boundlist-item',picker).filter(el=>el.textContent.trim()===text);
+        return matches.length===1?selector(matches[0]):null;
+      }
+      const rows=ui.readCompleteStoreRows(cmp.getStore());
+      const index=rows.items.findIndex(row=>row.get(cmp.displayField)===text);
+      const trigger=field(suffix+';trg_picker');
+      const id=host.contains(trigger) && selector(trigger);
+      return id && rows.complete && index>=0?{selector:id,type:'combo'}:null;
+    }
     const check=key==='mode'||fields.flags[key];
     const el=check?cmp.displayEl?.dom:cmp.inputEl?.dom;
-    const id=el && field(editor(name)).contains(el) && selector(el);
-    if (!id) return null;
-    if (!choice) return {selector:id,type:check?'checkbox':'input',decimalSeparator:cmp.decimalSeparator};
-    const rows=ui.readCompleteStoreRows(cmp.getStore());
-    const text=choice[1][task.parameters.settings[key]];
-    const index=rows.items.findIndex(row=>row.get(cmp.displayField)===text);
-    const current=rows.items.indexOf(cmp.getSelection());
-    return rows.complete && index>=0 && current>=0?{selector:id,type:'combo',delta:index-current}:null;
+    const id=el && host.contains(el) && selector(el);
+    return id?{selector:id,type:check?'checkbox':'input',decimalSeparator:cmp.decimalSeparator}:null;
   }
   const value=name=>component(name)?.getValue?.();
   const number=name=>{
