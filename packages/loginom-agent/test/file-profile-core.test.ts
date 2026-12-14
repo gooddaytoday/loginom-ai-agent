@@ -130,6 +130,15 @@ test.each(["\r", "\r\n", "\n"])("headerless %j counts terminator once and retain
   })
 })
 
+// Loginom names the fields of a header-less text import COL1, COL2… (Beta chat ses_d9ae15, sp1 13.12): the profile
+// must offer the same names, or the first import request names a field Loginom does not have.
+test("header-less columns carry the names Loginom gives them", async () => {
+  await fixture("9909000011;A\n9909000029;B\n", async (path, dir) => {
+    const p = await csvProfile(path, dir, { first_line_as_title: false, delimiter: ";" })
+    expect(p.settings.columns.map((c) => c.name)).toEqual(["COL1", "COL2"])
+  })
+})
+
 test.each(["utf-16le", "utf-16be"])("%s BOM and split code units", async (encoding) => {
   const bytes = Buffer.from("\ufeffregion;amount\nNorth;1,25\nSouth;2,50\n", "utf16le")
   if (encoding === "utf-16be") bytes.swap16()

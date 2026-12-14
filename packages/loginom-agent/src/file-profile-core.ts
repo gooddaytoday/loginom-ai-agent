@@ -562,7 +562,8 @@ function infer(bytes: Buffer, encoding: Stored["encoding"], options: ProfileOpti
     skip,
     decimal,
     header,
-    names: header ? first : Array.from({ length: best.width }, (_, i) => `Column${i + 1}`),
+    // Loginom names header-less text import fields COL1, COL2…; offer the same names.
+    names: header ? first : Array.from({ length: best.width }, (_, i) => `COL${i + 1}`),
     nullMarker,
     ambiguousHeader:
       options.first_line_as_title === undefined && !header && first.some((v) => kind(v, decimal) === "string"),
