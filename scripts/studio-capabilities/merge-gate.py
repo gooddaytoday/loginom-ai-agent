@@ -34,6 +34,21 @@ TEST_JOBS = (
     "windows-cli-ipc", "dashboard-template (ubuntu-24.04)", "dashboard-template (windows-2022)",
     "dashboard-browser", "unit", "desktop", "e2e",
 )
+STUDIO_SCOPED_SKIPPABLE = frozenset({
+    "evals-unit",
+    "probe-cleanup (ubuntu-24.04)",
+    "dashboard-template (ubuntu-24.04)",
+    "dashboard-template (windows-2022)",
+    "dashboard-browser",
+    "desktop",
+    "e2e",
+})
+STUDIO_SCOPED_PREFIXES = (
+    "packages/loginom-runtime/client/",
+    "packages/product/skills/",
+    "docs/studio-capabilities/",
+    ".agents/skills/studio-orchestrator/",
+)
 TYPECHECK_JOBS = ("typecheck", "generated-fork")
 PR_CHECKS = {
     ("test", "pull_request"): TEST_JOBS,
@@ -99,7 +114,7 @@ def verify_pr_checks(pr, reviewed_sha):
     checks = defaultdict(list)
     for row in rows:
         checks[row["workflow"], row["event"], row["name"]].append(row)
-    failed, pending, passed = [], [], []
+    failed, pending, passed, skipped = [], [], [], []
     for (workflow, event), names in PR_CHECKS.items():
         for name in names:
             matches = checks[workflow, event, name]
@@ -109,6 +124,8 @@ def verify_pr_checks(pr, reviewed_sha):
                 state = row["state"]
                 if state == "SUCCESS":
                     passed.append(row)
+                elif state == "SKIPPED" and workflow == "test" and name in STUDIO_SCOPED_SKIPPABLE:
+                    skipped.append(row)
                 elif state in PENDING:
                     pending.append(f"{name} ({state})")
                 else:
@@ -117,14 +134,27 @@ def verify_pr_checks(pr, reviewed_sha):
         raise RuntimeError("CI_FAILED: " + ", ".join(failed))
     if pending:
         raise CIPending("CI_PENDING: " + ", ".join(pending))
-    # gh pr checks follows the current PR head. Confirm its successes on the reviewed commit.
+    # gh pr checks follows the current PR head. Confirm every outcome on the reviewed commit.
     verified = {
-        (row["name"], row["details_url"])
+        (row["name"], row["details_url"]): row["conclusion"]
         for row in commit_checks(reviewed_sha)
-        if row["status"] == "completed" and row["conclusion"] == "success"
+        if row["status"] == "completed"
     }
-    if any((row["name"], row["link"]) not in verified for row in passed):
+    if any(verified.get((row["name"], row["link"])) != "success" for row in passed):
         raise RuntimeError("CI_HEAD_MISMATCH: required checks are missing on the reviewed SHA")
+    if any(verified.get((row["name"], row["link"])) != "skipped" for row in skipped):
+        raise RuntimeError("CI_HEAD_MISMATCH: skipped checks do not match the reviewed SHA")
+    return skipped
+
+
+def verify_studio_scoped_skips(skipped, obligations):
+    if not skipped:
+        return
+    head = obligations["head"]
+    for base in {obligations["base"], obligations["merge_base"]}:
+        changed = file_changes(base, head)
+        if not changed or any(not path.startswith(STUDIO_SCOPED_PREFIXES) for path in changed):
+            raise RuntimeError("CI_FAILED: " + ", ".join(f"{row['name']} (SKIPPED)" for row in skipped))
 
 
 def multica_issue(issue):
@@ -322,7 +352,7 @@ def check_pr(args):
     base = pr_base(args.pr, args.reviewed_sha)
     if args.require_code_review or previous_sha:
         verify_code_review(args.review_evidence_file, args.reviewed_sha, previous_sha)
-    verify_pr_checks(args.pr, args.reviewed_sha)
+    skipped_checks = verify_pr_checks(args.pr, args.reviewed_sha)
     run(
         "git", "fetch", "--no-tags", "origin",
         f"refs/heads/{BASE}:refs/remotes/origin/{BASE}", f"refs/pull/{args.pr}/head",
@@ -333,6 +363,7 @@ def check_pr(args):
     ))
     if obligations["head"] != args.reviewed_sha or obligations["base"] != base:
         raise RuntimeError("BASE_CHANGED: acceptance obligations were calculated on different refs")
+    verify_studio_scoped_skips(skipped_checks, obligations)
     if previous_sha:
         verify_trivial_rebase(previous_sha, args.reviewed_sha, base)
     verify_approval(obligations, args)
