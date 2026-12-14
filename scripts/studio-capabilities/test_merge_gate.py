@@ -128,7 +128,7 @@ class MergeGateTest(unittest.TestCase):
                 self.assertIn(f"/commits/{head}/check-runs?", args[2])
                 return json.dumps([{"check_runs": [
                     {"head_sha": check_head or head, "name": row["name"], "details_url": row["link"],
-                     "status": "completed", "conclusion": "success", "app": {"id": 15368}}
+                     "status": "completed", "conclusion": row["state"].lower(), "app": {"id": 15368}}
                     for row in rows
                 ]}])
             if args[:2] == ("git", "fetch") or args[:3] == ("gh", "pr", "merge"):
@@ -514,3 +514,40 @@ class MergeGateTest(unittest.TestCase):
                     code = gate.main(["check-upstream", "--branch", "loginom"])
                 self.assertEqual(code, expected)
                 self.assertIn(message, output.getvalue())
+
+    def test_accepts_skipped_non_studio_jobs_for_studio_scoped_pr(self):
+        rows = [
+            {"workflow": workflow, "event": event, "name": name,
+             "state": "SKIPPED" if workflow == "test" and name in gate.STUDIO_SCOPED_SKIPPABLE else "SUCCESS",
+             "link": f"https://github.com/example/example/actions/{workflow}/{name}"}
+            for (workflow, event), names in gate.PR_CHECKS.items() for name in names
+        ]
+        command, _ = self.services(checks=rows, new_files=[STUDIO_OPS + "shared-browser.mjs"])
+        code, message = self.check_pr(command)
+        self.assertEqual(code, 0, message)
+        self.assertIn(f"CI_OK: PR #42 at {SHA}", message)
+
+    def test_rejects_skipped_jobs_when_pr_touches_non_studio_paths(self):
+        rows = [
+            {"workflow": workflow, "event": event, "name": name,
+             "state": "SKIPPED" if workflow == "test" and name in gate.STUDIO_SCOPED_SKIPPABLE else "SUCCESS",
+             "link": f"https://github.com/example/example/actions/{workflow}/{name}"}
+            for (workflow, event), names in gate.PR_CHECKS.items() for name in names
+        ]
+        command, _ = self.services(checks=rows, new_files=["packages/desktop/src/main/app.ts"])
+        code, message = self.check_pr(command)
+        self.assertEqual(code, 1, message)
+        self.assertIn("CI_FAILED:", message)
+        self.assertIn("(SKIPPED)", message)
+
+    def test_rejects_skipped_unit_job_even_for_studio_scoped_pr(self):
+        rows = [
+            {"workflow": workflow, "event": event, "name": name,
+             "state": "SKIPPED" if workflow == "test" and name == "unit" else "SUCCESS",
+             "link": f"https://github.com/example/example/actions/{workflow}/{name}"}
+            for (workflow, event), names in gate.PR_CHECKS.items() for name in names
+        ]
+        command, _ = self.services(checks=rows, new_files=[STUDIO_OPS + "shared-browser.mjs"])
+        code, message = self.check_pr(command)
+        self.assertEqual(code, 1, message)
+        self.assertIn("CI_FAILED: unit (SKIPPED)", message)
