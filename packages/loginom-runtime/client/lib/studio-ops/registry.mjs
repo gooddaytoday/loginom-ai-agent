@@ -15,6 +15,7 @@ import {packageOpenUrlOp} from './package-open-url.mjs';
 import {visualizerRegressionReportOp} from './visualizer-regression-report.mjs';
 import {visualizerChartCubeOp} from './visualizer-chart-cube.mjs';
 import {visualizerCardOp} from './visualizer-card.mjs';
+import {submodelStructureOp} from './submodel-structure.mjs';
 import {submodelAccessOp} from './submodel-access.mjs';
 import {scenarioInsertAutolinkOp} from './scenario-insert-autolink.mjs';
 import {scenarioPreviewOp} from './scenario-preview.mjs';
@@ -31,6 +32,7 @@ export const STUDIO_OPS = Object.freeze([
   visualizerRegressionReportOp,
   visualizerChartCubeOp,
   visualizerCardOp,
+  submodelStructureOp,
   submodelAccessOp,
   scenarioInsertAutolinkOp,
   scenarioPreviewOp,
