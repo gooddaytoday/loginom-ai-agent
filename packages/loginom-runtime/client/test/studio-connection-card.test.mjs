@@ -1676,6 +1676,25 @@ test('W2 SQLite set_active refuses unconfirmed file creation and preserves safe 
   }
 });
 
+for (const database of ['cache/../tenant','.','..']) {
+  test(`W2 SQLite creates, activates and reads memory ID ${database}`,async()=>{
+    const f=fixture();
+    const created=await f.run({action:'create',label:'Cache',mode:'memory',database});
+    assert.equal(created.status,'SUCCEEDED',JSON.stringify(created));
+    assert.equal(created.output.database,database);
+
+    const connection_id=created.output.connection_id;
+    const activated=await f.run({action:'set_active',connection_id,active:true,operation_id:'activate-memory'});
+    assert.equal(activated.status,'SUCCEEDED',JSON.stringify(activated));
+    assert.partialDeepStrictEqual(activated.output,{active:true,database});
+
+    const read=await f.run({action:'read',connection_id,operation_id:'read-memory'});
+    assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
+    assert.equal(read.output.database,database);
+    assert.equal(f.gestures.filter(name=>name==='toggle').length,1);
+  });
+}
+
 const maxRelativeSqlitePath=['data','a'.repeat(252),'b'.repeat(251)+'.db'].join('/');
 for (const [description,value] of [
   ['plain','sample.db'],
@@ -1709,9 +1728,11 @@ test('W2 SQLite set_active refuses unconfirmed creation for a 512-character pack
   assert.ok(f.current());
 });
 
-const invalidRelativeSqlitePaths=[maxRelativeSqlitePath+'b','nested/../sample.db','nested/./sample.db'];
 test('W2 SQLite set_active refuses empty and malformed file paths',async()=>{
-  for (const value of ['',...invalidRelativeSqlitePaths,'nested//sample.db','sample.db/',':memory:']) {
+  for (const value of [
+    '',maxRelativeSqlitePath+'b','nested/../sample.db','nested/./sample.db',
+    '.','..','nested//sample.db','sample.db/',':memory:',
+  ]) {
     const f=fixture({initial:[{memory:false,value,status:2}]});
     f.cards[0].settings={CreateDBIfNotExists:false};
     const result=await f.run({action:'set_active',connection_id:sqliteId,active:true});
@@ -1725,6 +1746,10 @@ test('W2 SQLite set_active refuses empty and malformed file paths',async()=>{
 
 test('W2 SQLite read and set_active reject receipts with invalid package-relative paths',async()=>{
   const op=findStudioOp('dock_connection_card');
+  const invalidPaths=[
+    maxRelativeSqlitePath+'b','папка/../sample.db','папка/./sample.db',
+    '/nested/../sample.db','папка//sample.db','папка/sample.db/',
+  ];
   for (const parameters of [{action:'read'},{action:'set_active',active:true}]) {
     const args={...parameters,connection_id:sqliteId};
     const f=fixture({initial:[{memory:false,value:'sample.db',status:2}]});
@@ -1732,7 +1757,7 @@ test('W2 SQLite read and set_active reject receipts with invalid package-relativ
       {studioWorkspace:{metadata:metadata(false),loginomUrl:origin+'/app/'}});
     const result=await f.run(args);
     assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
-    for (const database of invalidRelativeSqlitePaths) {
+    for (const database of invalidPaths) {
       assert.throws(()=>op.validateReceipt(prepared,{...result,output:{...result.output,database}}),
         /connection receipt differs/,database);
     }

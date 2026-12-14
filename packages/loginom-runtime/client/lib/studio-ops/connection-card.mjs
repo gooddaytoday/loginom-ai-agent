@@ -39,14 +39,11 @@ function sqliteValue(value, mode, allowEmpty=false, allowRelative=false) {
   // The Studio list exposes the path without the memory flag.
   const absolute = value.startsWith('/');
   const memoryId = value===':memory:' || /^[\p{L}\p{N}_.! -]+$/u.test(value) || /^[A-Za-z0-9/_.]+$/.test(value);
-  if ((mode??(absolute || allowRelative?'file':'memory'))==='memory')
-    return !absolute && memoryId;
-  const segments = value.slice(absolute?1:0).split('/');
-  if (segments.some(part=>part==='.' || part==='..')) return false;
-  // Legacy memory IDs can contain repeated slashes. Activation checks the wizard's actual mode.
-  if (mode===undefined && allowRelative && !absolute && memoryId) return true;
-  const segment = part => /^[\p{L}\p{N}_. -]+$/u.test(part) && part.trim()===part;
-  return (absolute || allowRelative) && segments.every(segment);
+  if (mode==='memory') return !absolute && memoryId;
+  if (mode===undefined && !absolute && memoryId) return true;
+  const segment = part => /^[\p{L}\p{N}_. -]+$/u.test(part)
+    && part!=='.' && part!=='..' && part.trim()===part;
+  return (absolute || allowRelative) && value.slice(absolute?1:0).split('/').every(segment);
 }
 
 function connectionGuid(value) {
