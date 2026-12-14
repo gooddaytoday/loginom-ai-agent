@@ -45,6 +45,7 @@ test('clipboard tool admission requires both isolated CLI configuration and head
 });
 
 function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false,sourceStatus=1,targetStatus=1,
+  targetLocked=false,targetLockPollsAfterDone=0,
   submodels=false,portValues,workflow,packagePath=null,loadingWizard=false,svgOverlay=false,separatePortSvg=false,sourceInput=false,targetInput=false,
   staggeredGrid=false,filteredGrid=false,sourceSearch,targetSearch,wizardKind='VariablesEditValuesWizard',sourceWizardKind=wizardKind,
   nestedGrid=false,linksMode=false,staggeredNavigation=false,stalledEntry=null,stalledGrid=false,
@@ -164,6 +165,12 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
     return n;
   };
   const [from,to]=[node('from','source-port',sourceStatus),node('to','target-port',targetStatus)];
+  let targetLockPolls=0;
+  Object.defineProperty(to,'FLocked',{get:()=>{
+    if (targetLockPolls===0) return targetLocked;
+    targetLockPolls--;
+    return true;
+  }});
   if (sourceInput) Object.assign(from.FPorts[0].FCollection[0],{FType:0,FPortIndex:1});
   if (targetInput) Object.assign(to.FPorts[0].FCollection[0],{FType:0,FPortIndex:1});
   const scopes=new Map([[scenario,{model:new ModelForm(),nodes:[from,to]}]]);
@@ -479,6 +486,7 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
     button(root,base+';btnDone','Готово',()=>{
       counters.done++;
       values[key]=rows.map(({data:{Index,...value}})=>value);
+      targetLockPolls=targetLockPollsAfterDone;
       showGraph();
     });
     button(root,base+';btnSave','Сохранить',()=>counters.save++);
@@ -764,6 +772,26 @@ test('copy without overlap confirms both owned masked wizards and accepts variab
   assert.equal(after.tsv,'Name\tDataType\tValue\nAdded\tstring\t"synthetic-new"');
   assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[]});
   assert.equal(after.wizard||after.dialog||after.masked,false);
+});
+
+test('copy waits for the target to unlock after Done before reading it back',async t=>{
+  const f=await browserFixture(t,{targetLockPollsAfterDone:3});
+  const result=await f.run({variable_names:['Added']});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.copy_applied,true);
+  const after=await f.read();
+  assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[]});
+});
+
+test('refuses an initially locked target before any write',async t=>{
+  const f=await browserFixture(t,{targetLocked:true});
+  const before=await f.read();
+  const result=await f.run({variable_names:['Added']});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.match(result.error.message,/stage=port detail=port_locked reason=STAGE_FAILED/);
+  assert.equal(result.effect_possible,false);
+  assert.deepEqual(f.grants,[]);
+  assert.deepEqual(await f.read(),before);
 });
 
 test('refuses a port with an unsupported status',async t=>{
@@ -1216,8 +1244,8 @@ test('Desktop does not advertise the clipboard tool, and a headed session refuse
   assert.deepEqual(await f.read(),before);
 });
 
-test('after an unconfirmed Done, inspect and observe recover from destination readback and CLI closes without saving',async t=>{
-  const f=await browserFixture(t);
+test('after an unconfirmed Done, recovery waits for the target to unlock and CLI closes without saving',async t=>{
+  const f=await browserFixture(t,{targetLockPollsAfterDone:2});
   const {bridge,client}=await startDock(t,f);
   const evaluateHandle=f.page.evaluateHandle.bind(f.page);
   f.page.evaluateHandle=async(fn,arg)=>{

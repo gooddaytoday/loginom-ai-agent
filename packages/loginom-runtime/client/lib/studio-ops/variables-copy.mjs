@@ -526,10 +526,13 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
     const nodes=model.FDiagram.FNodes.FCollection;
     const node=one(nodes.filter(n=>n.FGuid===endpoint.node_id));
     const port=node&&one(node.FPorts.flatMap(group=>group.FCollection).filter(p=>p.FGuid===endpoint.port_guid));
-    if (node?.FLocked===true) return {detail:'port_locked',refused:true};
+    const old=op.ports[side];
+    if (node?.FLocked===true) {
+      if (old||task.verifyOnly) return null;
+      return {detail:'port_locked',refused:true};
+    }
     need(node?.FLocked===false&&port?.data&&[0,1,2].includes(port.FStatus)&&port.FSubType===3&&[0,1].includes(port.FType)
       &&port.parent===node&&port.FCell?.parent===node.FCell,'Editable local variables port required');
-    const old=op.ports[side];
     const other=op.ports[side==='source'?'target':'source'];
     need((!old||old.port===port&&old.node===node&&old.data===port.data&&old.cell===port.FCell)
       && other?.port!==port,'Variable port identity changed');
