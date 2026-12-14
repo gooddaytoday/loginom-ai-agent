@@ -63,7 +63,7 @@ const secret='fixture confidential data';
 
 function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false,failedConnect=false,
   wrongSource=false,loseReply=false,neighbor=false,existingLink=false,connectionsError,memoryFailure,
-  foreignDeletion=false,displayHidden=false,loseApplyReply=false,onRecord,
+  sqliteWarning=false,decimalSeparator=',',sqliteError=false,journal=0,foreignDeletion=false,displayHidden=false,loseApplyReply=false,onRecord,
   collapsedPalette=false,unpaintedPalette=false,staleCheckboxPaint=false,checkboxError=false,
   slowWizard=false,applyFailure,idlessPaletteRow=false,delayedPaletteLayout=false,paletteRowTimeout=false,
   labelOnlyPalette=false,activeVendors=false,sectionCollapseDirection,accordionCollapseDirection,
@@ -374,7 +374,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   listView.FCustomItems.btnConfigConnection=toolbar('btnConfigConnection',()=>{
     const cardNode={ParentNode:connections,FConnectionNode:selected.data.Data};
     wizard={ParentNode:cardNode};
-    draft={label:selected.data.Title,path:selected.data.ConnectionPath,memory:selected.memory};
+    draft={PragmaJournalMode:journal,PragmaCacheSize:-32,BusyTimeout:31,fldDescription:'',...selected.settings,label:selected.data.Title,path:selected.data.ConnectionPath,memory:selected.memory};
     if (selected.data.IconCls===restIcon) {
       draft.method='GET';
       draft.url=selected.restUrl??'';
@@ -407,6 +407,8 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
       else wizardRoot.classes.pop();
     }
   };
+  setting('pedDatabasePath;ValueControl;trg_picker',()=>{setPickerOpen(true);gestures.push('pick database');});
+  setting('fldLabel;trg_trgReturnDefaultConnectionTitle',()=>{draft.label='SQLite';gestures.push('refresh title');});
   bind(setting('btnAdd',()=>{setPickerOpen(true);gestures.push('pick schema');}));
   const modalBody=element('MF');
   doc.body=modalBody;
@@ -434,6 +436,11 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     gestures.push('cancel schema picker');
   }}));
   const pickerOpenButton=element('OpenDialogForm;btnOpen',{parent:picker,when:()=>pickerOpen,click:()=>{
+    if (!draft.schemas) {
+      draft.path=pickedPath;
+      setPickerOpen(false);
+      return;
+    }
     draft.schemas.push(xsdPickerFailure==='wrong-row'?'other.xsd':xsdFileName??pickedPath);
     setPickerOpen(false);
     gestures.push('add schema');
@@ -479,7 +486,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     ['pedURL;ValueControl','url'],['pedVerb;ValueControl','method'],['txtAuth','auth']]) {
     const parent=setting(suffix), input=element(null,{parent,when:()=>parent.isConnected});
     let committed;
-    bind(parent,{getValue:()=>{
+    bind(parent,{inputEl:{dom:input},getValue:()=>{
       if (failsApply(key) || (clock<commitUntil && committed!==undefined)) return committed;
       if (key==='label') labelCommitted=true;
       return draft[key];
@@ -504,11 +511,67 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
       disabled:{get:()=>key==='path' && (failsApply('editable') || (draft.memory && memoryFailure==='path-disabled'))},
     });
   }
+  const sqliteField=name=>setting(name.startsWith('fld')||name.startsWith('cbx')?name:'ped'+name+';ValueControl');
+  bind(sqliteField('WithoutClient'),{disabled:true,getValue:()=>false});
+  for (const name of ['UseEncryption','LoginPrompt','fldDescription','PragmaCacheSize','BusyTimeout','CreateDBIfNotExists','NoCaseAsUnicode',
+    'LowUpUnicode','SystemTables','QuotedObjectNames','ClearPoolOnDeactivate','SingleConnectionMode']) {
+    const parent=sqliteField(name);
+    const input=element(null,{parent,when:()=>parent.isConnected,click:()=>{draft[name]=!draft[name];}});
+    input.fill=value=>{
+      if (name==='fldDescription') draft[name]=value;
+      else {
+        gestures.push('number '+value);
+        draft[name]=Math.round(parseFloat(value.replace(decimalSeparator,'.')||'0'));
+      }
+    };
+    const cmp=bind(parent,{decimalSeparator,inputEl:{dom:input},displayEl:{dom:input},getValue:()=>draft[name]??false});
+    if (name==='ClearPoolOnDeactivate') Object.defineProperty(cmp,'disabled',{get:()=>draft.SingleConnectionMode});
+  }
+  for (const [name,labels] of Object.entries({
+    cbxConnectionTitleMode:['Автоматическая метка','Пользовательская метка'],
+    PragmaSynchronous:['По умолчанию','Отключена','Нормальный','Полная','Экстра'],
+    PragmaJournalMode:['По умолчанию','Удаление файла','Очистка содержимого','Обнуление заголовка','Хранение в памяти','Упреждающая запись'],
+    PragmaTempStore:['По умолчанию','Файловая система','Оперативная память'],
+    LikeMode:['Без учёта регистра ASCII символов','С учётом регистра','Без учёта регистра'],
+  })) {
+    const items=labels.map(label=>({get:()=>label}));
+    const store={getCount:()=>items.length,getData:()=>({items}),isLoaded:()=>true};
+    const parent=sqliteField(name);
+    const input=element(null,{parent,when:()=>parent.isConnected});
+    input.press=key=>{
+      if (key==='ArrowUp') draft[name]=Math.max(0,(draft[name]??0)-1);
+      if (key==='ArrowDown') draft[name]=Math.min(labels.length-1,(draft[name]??0)+1);
+    };
+    bind(parent,{inputEl:{dom:input},getStore:()=>store,getSelection:()=>items[draft[name]??0],getRawValue:()=>labels[draft[name]??0]});
+  }
+  bind(setting('btnTestConnection',()=>{
+    gestures.push('test SQLite');
+    if (sqliteError) {
+      message.caption='Тестирование соединения';
+      errorBox.cfg={title:'Loginom 7.4.2'};
+      errorVisible=true;
+      return;
+    }
+    globals.Ext.Msg=testMessage;
+    testMessage.cfg={title:'Тестирование соединения'};
+    xsdTestOpen=true;
+  }));
+  bind(setting('btnExecute',()=>{
+    gestures.push('connect SQLite');
+    selected.data.ConnectionStatus=1;
+    open(connections,listView);
+  }));
   const applyButton=setting('btnDone',()=>{
+    if (sqliteWarning && applyButton.caption==='Готово') {
+      gestures.push('warning');
+      applyButton.caption='Всё равно продолжить';
+      return;
+    }
     assert.ok(clock>=maskUntil && clock>=commitUntil);
     selected.data.Title=draft.label;
     selected.data.ConnectionPath=draft.path;
     selected.memory=draft.memory;
+    selected.settings={...draft};
     if (selected.data.IconCls===restIcon) {
       selected.restUrl=restReadbackMismatch==='URL'?'https://example.invalid/changed':draft.url;
       selected.restAuth=draft.auth;
@@ -518,6 +581,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     open(connections,listView);
     if (loseApplyReply) throw Error(secret);
   });
+  applyButton.caption='Готово';
   Object.defineProperty(bind(applyButton),'disabled',{get:()=>failsApply('btn_disabled')});
   if (applyFailure==='btn_missing') Object.defineProperty(applyButton,'isConnected',{get:()=>false});
   setting('btnClose',()=>{
@@ -580,7 +644,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
         if (trial && el===pickerOpenButton && xsdPickerFailure==='open-control-replaced') bind(pickerOpenButton);
         if (!trial) await el.click(button);
       };
-      return {click,dblclick:click,fill:async value=>el.fill(value),press:async()=>el.press?.()};
+      return {click,dblclick:click,fill:async value=>el.fill(value),press:async key=>el.press?.(key)};
     },
   };
   const content=xsdExternalReference?'<xs:include schemaLocation="https://example.invalid/another.xsd"/>':'<xs:element name="demo" type="xs:string"/>';
@@ -1568,4 +1632,318 @@ test('creation and reference addition refuse before mutating at their verificati
   assert.equal(add.error.code,'CONNECTION_CAPACITY');
   assert.equal(fullGraph.nodes.length,200);
   assert.deepEqual(fullGraph.gestures,[]);
+});
+
+test('W2 SQLite reads wizard settings without applying changes or exposing credentials',async()=>{
+  const f=fixture({initial:[{memory:false,value:'/fixture/example.db'}, {id:restId,label:'Other',IconCls:restIcon}]});
+  const result=await f.run({action:'read_sqlite',connection_id:sqliteId});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.equal(result.output.settings.mode,'file');
+  assert.equal(result.output.settings.database,'/fixture/example.db');
+  assert.equal(result.output.settings.journal,'default');
+  assert.equal(result.output.settings.cache_size,-32);
+  assert.equal(result.output.settings.timeout,31);
+  assert.ok(!JSON.stringify(result).includes(secret));
+  assert.deepEqual(f.gestures,[]);
+  assert.ok(f.current());
+});
+
+test('W2 SQLite direct matrix runs the registered tool and checks the live result',async()=>{
+  const {runMatrix}=await import('./support/studio-live.mjs');
+  const f=fixture({initial:[{}]});
+  const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},
+    studioWorkspace:{metadata:metadata(false),loginomUrl:origin+'/app/'},execute:f.execute});
+  const check={id:'read',tool:'dock_connection_card',args:{action:'read_sqlite',connection_id:sqliteId},
+    expected:{settings:{cache_size:1000}}};
+  await assert.rejects(runMatrix(runtime,metadata(false).workspacePreparation.state,[check]),/read/);
+  assert.ok(f.browserCalls()>0);
+});
+
+test('W2 SQLite applies a partial patch, reopens the same card and preserves neighbors',async()=>{
+  const f=fixture({initial:[{}, {id:restId,label:'Other',IconCls:restIcon}]});
+  const settings={database:'Склад-1',mode:'memory',journal:'wal',cache_size:32,temp:'file',
+    single_session:true,timeout:42,comment:'line 1\nline 2',system_tables:true};
+  const result=await f.run({action:'update_sqlite',connection_id:sqliteId,settings});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.partialDeepStrictEqual(result.output.settings,{...settings,title:'Cache',clear_pool:false});
+  assert.equal(f.cards[0].data.ConnectionPath,settings.database);
+  assert.equal(f.cards[1].data.Title,'Other');
+  assert.equal(f.gestures.filter(v=>v==='finish card').length,1);
+  assert.ok(f.current());
+});
+
+test('W2 SQLite cancel discards changed mode and fields and verifies the original values',async()=>{
+  const f=fixture({initial:[{}]});
+  const settings={database:'/fixture/missing.db',mode:'file',journal:'delete',cache_size:0,create_if_missing:true};
+  const result=await f.run({action:'cancel_sqlite',connection_id:sqliteId,settings});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.partialDeepStrictEqual(result.output,{settings:{mode:'memory',database:'old_db',journal:'default',cache_size:-32}});
+  assert.ok(f.gestures.includes('fill path'));
+  assert.ok(!f.gestures.includes('finish card'));
+  assert.equal(f.cards[0].memory,true);
+  assert.ok(f.current());
+});
+
+test('W2 SQLite tests a transient file with explicit creation, warns about disk effects and cancels',async()=>{
+  const f=fixture({initial:[{}]});
+  const settings={mode:'file',database:'/fixture/new.db',create_if_missing:true,journal:'wal'};
+  const result=await f.run({action:'test_sqlite',connection_id:sqliteId,settings});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.partialDeepStrictEqual(result.output,{test_passed:true,file_creation_possible:true,journal_change_possible:true,
+    settings:{mode:'memory',database:'old_db'},tested_settings:settings});
+  assert.equal(f.gestures.filter(value=>value==='test SQLite').length,1);
+  assert.ok(!f.gestures.includes('finish card'));
+  assert.ok(f.current());
+});
+
+test('W2 SQLite selects a preceding journal entry from WAL and verifies its persisted value',async()=>{
+  const f=fixture({initial:[{}],journal:5});
+  const result=await f.run({action:'update_sqlite',connection_id:sqliteId,settings:{journal:'persist'}});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.equal(result.output.settings.journal,'persist');
+});
+
+test('W2 SQLite distinguishes a rejected test from an uncertain dispatch and discards changes',async()=>{
+  const f=fixture({initial:[{}],sqliteError:true});
+  const result=await f.run({action:'test_sqlite',connection_id:sqliteId,settings:{mode:'file',database:'/fixture/no.db'}});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.equal(result.output.test_passed,false);
+  assert.equal(result.output.file_creation_possible,false);
+  assert.equal(result.output.settings.mode,'memory');
+  assert.ok(f.current());
+});
+
+test('W2 SQLite refuses invalid boundaries before navigation and accepts Studio ID syntax',async()=>{
+  const f=fixture({initial:[{}]});
+  for (const settings of [{timeout:-1},{timeout:2073601},{cache_size:2147483648},{cache_size:-2147483649},
+    {database:'   '},{database:'file:x?key=private'},{title:''},{title:'bad;label'},{label_mode:'auto',title:'manual'},
+    {database:'/fixture/../a.db',mode:'file'},{password:'fixture'},{journal:'unknown'}]) {
+    await assert.rejects(f.run({action:'update_sqlite',connection_id:sqliteId,settings}));
+  }
+  assert.equal(f.browserCalls(),0);
+  for (const database of ['Ab_1.db','Ab/c','Ab-й','bad id!',':memory:','00123','a'.repeat(512)]) {
+    const result=await f.run({operation_id:'id-'+database.length+'-'+f.browserCalls(),action:'update_sqlite',
+      connection_id:sqliteId,settings:{database}});
+    assert.equal(result.output.settings.database,database);
+  }
+});
+
+test('W2 SQLite live matrix reports no successful case for a rejected connection test',async()=>{
+  const {runMatrix}=await import('./support/studio-live.mjs');
+  const f=fixture({initial:[{}],sqliteError:true});
+  const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},
+    studioWorkspace:{metadata:metadata(false),loginomUrl:origin+'/app/'},execute:f.execute});
+  const step={id:'test',tool:'dock_connection_card',args:{action:'test_sqlite',connection_id:sqliteId},expected:{}};
+  await assert.rejects(runMatrix(runtime,metadata(false).workspacePreparation.state,[step]),/test/);
+});
+
+test('W2 SQLite does not test file creation implicitly',async()=>{
+  const f=fixture({initial:[{value:'/fixture/missing.db',memory:false}]});
+  const update=await f.run({action:'update_sqlite',connection_id:sqliteId,settings:{create_if_missing:true}});
+  assert.equal(update.output.settings.create_if_missing,true);
+  const result=await f.run({operation_id:'test-no-permission',action:'test_sqlite',connection_id:sqliteId});
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.error.code,'SQLITE_CREATION_REQUIRES_PERMISSION');
+  assert.ok(!f.gestures.includes('test SQLite'));
+  assert.ok(f.current());
+});
+
+test('W2 SQLite direct run covers the complete set of visible list values and both mode transitions',async()=>{
+  const {sqliteCases}=await import('./support/studio-live-sqlite.mjs');
+  const f=fixture({initial:[]});
+  const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},
+    studioWorkspace:{metadata:metadata(false),loginomUrl:origin+'/app/'},execute:f.execute});
+  const {runMatrix}=await import('./support/studio-live.mjs');
+  const cases=sqliteCases('/fixture/pilot.db');
+  const limits=cases.filter(row=>row.id.startsWith('range-'));
+  assert.ok(limits.length);
+  const applied=await runMatrix(runtime,metadata(false).workspacePreparation.state,[cases[0],...limits]);
+  assert.equal(applied.length,limits.length+1);
+  assert.equal(f.cards[0].memory,true);
+  assert.equal(f.cards[0].settings.PragmaJournalMode,0);
+  assert.equal(f.cards[0].settings.BusyTimeout,2073600);
+});
+
+test('W2 SQLite rejects receipts with a requested value changed or a disk warning suppressed',async()=>{
+  const op=findStudioOp('dock_connection_card');
+  const settings={mode:'file',database:'/fixture/test.db',create_if_missing:true,journal:'wal'};
+  const prepared=op.prepare({...request,action:'test_sqlite',connection_id:sqliteId,settings},
+    {studioWorkspace:{metadata:metadata(false),loginomUrl:origin+'/app/'}});
+  const result=await fixture({initial:[{}]}).run({action:'test_sqlite',connection_id:sqliteId,settings});
+  op.validateReceipt(prepared,result);
+  for (const change of [{tested_settings:{...result.output.tested_settings,journal:'delete'}},
+    {file_creation_possible:false},{journal_change_possible:false}]) {
+    assert.throws(()=>op.validateReceipt(prepared,{...result,output:{...result.output,...change}}));
+  }
+});
+
+test('W2 SQLite can return to a pool before enabling cleanup and preserves the prior waiting value',async()=>{
+  const f=fixture({initial:[{}]});
+  await f.run({action:'update_sqlite',connection_id:sqliteId,settings:{single_session:true}});
+  const r=await f.run({operation_id:'pool',action:'update_sqlite',connection_id:sqliteId,
+    settings:{single_session:false,clear_pool:true}});
+  assert.equal(r.status,'SUCCEEDED',JSON.stringify(r.error));
+  assert.partialDeepStrictEqual(r.output.settings,{clear_pool:true,single_session:false,timeout:31});
+});
+
+test('W2 SQLite discards an unaccepted warning without forcing an invalid definition',async()=>{
+  const f=fixture({initial:[{}],sqliteWarning:true});
+  const result=await f.run({action:'update_sqlite',connection_id:sqliteId,settings:{mode:'file',database:'/fixture/missing.db'}});
+  assert.equal(result.error.code,'SQLITE_WIZARD_WARNING');
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(f.gestures.filter(g=>g==='warning').length,1);
+  assert.ok(f.current());
+  assert.equal(f.cards[0].data.ConnectionPath,'old_db');
+});
+
+test('W2 SQLite executes Connect from the wizard and verifies the active card icon',async()=>{
+  const f=fixture({initial:[{}]});
+  const result=await f.run({action:'connect_sqlite',connection_id:sqliteId});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.equal(result.output.active,true);
+  assert.equal(f.cards[0].data.ConnectionStatus,1);
+  assert.deepEqual(f.gestures,['connect SQLite']);
+  assert.ok(f.current());
+});
+
+test('W2 SQLite selects an existing file through the native picker and checks the reopened wizard',async()=>{
+  const f=fixture({initial:[{}]});
+  const settings={mode:'file',database:'/fixture/example.db'};
+  const result=await f.run({action:'update_sqlite',connection_id:sqliteId,settings,file_picker:'open'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.partialDeepStrictEqual(result.output.settings,settings);
+  assert.ok(f.gestures.includes('pick database'));
+  assert.ok(!f.gestures.includes('fill path'));
+  assert.ok(f.current());
+});
+
+test('W2 SQLite cancels the file selection and the edit, even with the wizard masked',async()=>{
+  const f=fixture({initial:[{}],xsdMask:'native-modal'});
+  const result=await f.run({action:'cancel_sqlite',connection_id:sqliteId,
+    settings:{mode:'file',database:'/fixture/example.db'},file_picker:'cancel'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.partialDeepStrictEqual(result.output.settings,{mode:'memory',database:'old_db'});
+  assert.ok(f.gestures.includes('cancel schema picker'));
+  assert.ok(f.current());
+});
+
+test('W2 SQLite verifies PRAGMA against one fresh database result, not just the applied wizard settings',async()=>{
+  const {verifyPragma}=await import('./support/studio-live-sqlite.mjs');
+  const cells=['3.46.1','UTF-8','2','delete','1','1','normal','1'].map(display_text=>({display_text,is_null:false}));
+  cells[0]={value:"3.46.1",is_null:false};
+  cells[5]={value:"1",is_null:false};
+  const port={fresh:true,row_count:1,sample_complete:true,sample:[cells]};
+  const validate=()=>verifyPragma({verified:true,ports:[port]},['2','delete','1']);
+  validate();
+  port.fresh=false;
+  assert.throws(validate);
+  port.fresh=true;
+  cells[3].display_text='wal';
+  assert.throws(validate);
+  cells[3].display_text='delete';
+  cells[5].value='0';
+  assert.throws(validate);
+});
+
+test('W2 SQLite refuses implicit creation on Finish and advertises file side effects before reconnecting',async()=>{
+  const f=fixture({initial:[{value:'/fixture/missing.db',memory:false}]});
+  const apply=await f.run({action:'update_sqlite',connection_id:sqliteId,settings:{create_if_missing:true,journal:'wal'}});
+  assert.partialDeepStrictEqual(apply.output,{file_creation_possible:true,journal_change_possible:true});
+  const refused=await f.run({operation_id:'edit-existing',action:'update_sqlite',connection_id:sqliteId,settings:{temp:'file'}});
+  assert.equal(refused.status,'NOT_APPLIED');
+  assert.equal(refused.error.code,'SQLITE_CREATION_REQUIRES_PERMISSION');
+  assert.equal(f.cards[0].settings.PragmaTempStore,undefined);
+  assert.ok(f.current());
+});
+
+test('W2 SQLite can keep an explicitly unconfigured definition only after its own empty-address warning',async()=>{
+  const f=fixture({initial:[{}],sqliteWarning:true});
+  const request={action:'update_sqlite',connection_id:sqliteId,accept_empty:true};
+  await assert.rejects(f.run({...request,settings:{database:'nonempty'}}));
+  const saved=await f.run({...request,settings:{mode:'memory',database:''}});
+  assert.equal(saved.status,'SUCCEEDED',JSON.stringify(saved.error));
+  assert.equal(saved.output.settings.database,'');
+  assert.equal(f.cards[0].data.ConnectionPath,'');
+  assert.equal(f.gestures.filter(step=>step==='warning').length,1);
+  assert.ok(f.current());
+});
+
+test('W2 SQLite refreshes the title through its own trigger and keeps custom mode',async()=>{
+  const f=fixture({initial:[{}]});
+  const result=await f.run({action:'update_sqlite',connection_id:sqliteId,refresh_title:true,settings:{label_mode:'custom'}});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.partialDeepStrictEqual(result.output.settings,{title:'SQLite',label_mode:'custom'});
+  assert.equal(f.gestures.filter(name=>name==='refresh title').length,1);
+  assert.equal(f.cards[0].data.Title,'SQLite');
+});
+
+test('W2 SQLite commits Russian decimal input through Tab and verifies cleared numeric fields as zero',async()=>{
+  const f=fixture({initial:[{}]});
+  const edit=(operation_id,value)=>f.run({operation_id,action:'update_sqlite',connection_id:sqliteId,
+    settings:{cache_size:value,timeout:value}});
+  assert.partialDeepStrictEqual((await edit('fraction',1.5)).output.settings,{cache_size:2,timeout:2});
+  assert.ok(f.gestures.includes('number 1,5'));
+  assert.partialDeepStrictEqual((await edit('clear','')).output.settings,{cache_size:0,timeout:0});
+  assert.ok(f.gestures.includes('number '));
+  await assert.rejects(edit('invalid','10.5'));
+});
+
+test('W2 SQLite uses the numeric editor decimal separator even in the Russian interface',async()=>{
+  const f=fixture({initial:[{}],decimalSeparator:'.'});
+  const result=await f.run({action:'update_sqlite',connection_id:sqliteId,settings:{cache_size:1.5}});
+  assert.equal(result.output.settings?.cache_size,2);
+  assert.ok(f.gestures.includes('number 1.5'));
+});
+
+test('W2 SQLite reads disabled client and pool controls without reading password or hidden fields',async()=>{
+  const f=fixture({initial:[{}]});
+  await f.run({action:'update_sqlite',connection_id:sqliteId,settings:{single_session:true}});
+  const result=await f.run({operation_id:'available',action:'read_sqlite',connection_id:sqliteId});
+  assert.equal(result.output.settings.without_client,false);
+  assert.partialDeepStrictEqual(result.output.enabled,{without_client:false,clear_pool:false,timeout:true});
+  assert.ok(!Object.hasOwn(result.output.settings,'password'));
+  await assert.rejects(f.run({operation_id:'immutable',action:'update_sqlite',connection_id:sqliteId,settings:{without_client:true}}));
+});
+
+test('W2 SQLite closes its own file dialog on rejected input without opening the wrong path',async()=>{
+  const f=fixture({initial:[{}],xsdPickerFailure:'native-value'});
+  const result=await f.run({action:'update_sqlite',connection_id:sqliteId,file_picker:'open',
+    settings:{mode:'file',database:'/fixture/own.db'}});
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(f.cards[0].data.ConnectionPath,'old_db');
+  assert.ok(f.gestures.includes('cancel schema picker'));
+  assert.ok(f.current());
+});
+
+test('W2 SQLite can cancel the native picker without supplying a filename',async()=>{
+  const f=fixture({initial:[{}]});
+  const result=await f.run({action:'cancel_sqlite',connection_id:sqliteId,settings:{mode:'file'},file_picker:'cancel'});
+  assert.equal(result.status,'SUCCEEDED');
+  assert.equal(result.output.settings.database,'old_db');
+  assert.ok(f.current());
+});
+
+test('W2 SQLite keeps a whitespace-only memory ID distinct from an empty definition on explicit request',async()=>{
+  const f=fixture({initial:[{}],sqliteError:true});
+  const settings={mode:'memory',database:'   '};
+  const result=await f.run({action:'update_sqlite',connection_id:sqliteId,settings,accept_empty:true});
+  assert.equal(result.output.settings.database,'   ');
+  const check=await f.run({action:'test_sqlite',connection_id:sqliteId,operation_id:'check-spaces'});
+  assert.equal(check.output.test_passed,false);
+  assert.equal(check.output.settings.database,'   ');
+  assert.ok(f.current());
+});
+
+test('W2 SQLite Connect requires fresh permission for an existing create-if-missing flag',async()=>{
+  const f=fixture({initial:[{memory:false,value:'/fixture/test.db'}]});
+  const settings={create_if_missing:true};
+  await f.run({action:'update_sqlite',connection_id:sqliteId,settings});
+  const connect={action:'connect_sqlite',connection_id:sqliteId};
+  const refused=await f.run({...connect,operation_id:'no-create'});
+  assert.equal(refused.error.code,'SQLITE_CREATION_REQUIRES_PERMISSION');
+  assert.ok(!f.gestures.includes('connect SQLite'));
+  const confirmed=await f.run({...connect,operation_id:'allow-create',settings});
+  assert.equal(confirmed.output.active,true);
+  assert.equal(confirmed.output.file_creation_possible,true);
+  assert.ok(f.current());
 });
