@@ -193,8 +193,8 @@
   - [ ] `NODE_CONFIGURATION_READBACK_FAILED` + `dock_node_wait` + `node_incomplete` + `transform.group_data` — 2 / 2
   - [x] `NODE_APPLY_STOPPED` + `dock_node_wait` + `input_mapping` + `transform.calculator` — 2 / 1
   - [x] `websearch` + ошибка инструмента — 2 / 2
-  - [ ] `NODE_RELEASE_REFUSED` + `dock_operation_recover` + `release_refused` + `transform.calculator` — 2 / 2
-  - [ ] `USER_RESPONSE_BUDGET` + `dock_storage_list` — 1 / 1
+  - [x] `NODE_RELEASE_REFUSED` + `dock_operation_recover` + `release_refused` + `transform.calculator` — 2 / 2
+  - [x] `USER_RESPONSE_BUDGET` + `dock_storage_list` — 1 / 1
   - [x] `LOGINOM_PERMISSION_DENIED` + `package_docs_run` — 1 / 1
   - [x] `NODE_APPLY_STOPPED` + `dock_node_wait` + `input_mapping` + `transform.sorting` — 1 / 1
   - [x] `PACKAGE_CHECK_TRIAL_UNCONFIRMED` + `package_check` — 1 / 1
@@ -209,11 +209,11 @@
   - [x] `NODE_APPLY_STOPPED / UI_EPOCH_CHANGED` + `dock_node_wait` + `execute` + `variables.calculator` — 1 / 1
   - [x] `REQUEST_REJECTED` + `dock_workspace_observe` + `request_rejected` — 1 / 1
   - [x] `REQUEST_REJECTED` + `dock_node_apply` + `request_rejected` + `transform.join_data` — 1 / 1
-  - [ ] `NODE_APPLY_STOPPED` + `dock_node_wait` + `target` + `transform.join_data` — 1 / 1
-  - [ ] `NODE_RELEASE_REFUSED` + `dock_operation_recover` + `release_refused` + `transform.join_data` — 1 / 1
+  - [x] `NODE_APPLY_STOPPED` + `dock_node_wait` + `target` + `transform.join_data` — 1 / 1
+  - [x] `NODE_RELEASE_REFUSED` + `dock_operation_recover` + `release_refused` + `transform.join_data` — 1 / 1
   - [x] `read` + ошибка инструмента — 1 / 1
   - [x] `NODE_APPLY_STOPPED` + `dock_node_wait` + `execute` + `transform.calculator` — 1 / 1
-  - [ ] `NODE_APPLY_STOPPED / WIZARD_CALCULATOR_PREVIEW_NOT_CONFIRMED` + `dock_node_wait` + `configure` + `transform.calculator` — 1 / 1
+  - [x] `NODE_APPLY_STOPPED / WIZARD_CALCULATOR_PREVIEW_NOT_CONFIRMED` + `dock_node_wait` + `configure` + `transform.calculator` — 1 / 1
   - [x] `NODE_APPLY_STOPPED / UI_EPOCH_CHANGED` + `dock_node_wait` + `node_incomplete` + `imports.text` — 1 / 1
   - [x] `NODE_APPLY_STOPPED` + `dock_node_wait` + `node_incomplete` + `transform.enrich_data` — 1 / 1
   - [x] `NODE_APPLY_STOPPED / CROSSTABLE_VARIABLE_STEP_UNCONFIRMED` + `dock_node_wait` + `input_mapping` + `transform.calculator` — 1 / 1
