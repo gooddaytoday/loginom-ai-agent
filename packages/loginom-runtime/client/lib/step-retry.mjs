@@ -29,11 +29,14 @@ const saveMismatch=receipt=>receipt?.error?.code==='SAVE_RESULT_MISMATCH';
 const failedWithCleanup=receipt=>receipt?.status==='FAILED'&&receipt.cleanup_complete===true&&!saveMismatch(receipt);
 const provedNodeRelease=(step,receipt)=>!step.save&&failedWithCleanup(receipt)&&receipt.action_key==='node.apply'
   &&receipt.output?.checkpoint_kind==='local_node_released';
-// A verified refusal (import, calculator, JavaScript) keeps its node and names a NEW node.apply on it.
-// node.apply rechecked that node and cleaned up, so the workspace accepts that continuation now.
+// A verified refusal (import, calculator, JavaScript) keeps its node and names a NEW node.apply on it; a failed
+// final readback, or an unconfirmed export download without browser recovery, names a Save instead. node.apply rechecked
+// that node and cleaned up, so the workspace accepts the continuation it named now. A stopped phase released by
+// proof leaves its settings unverified, so its Save continuation still waits for inspection.
 const continuedRefusal=(step,receipt)=>!step.save&&failedWithCleanup(receipt)&&receipt.action_key==='node.apply'
-  &&!!receipt.output?.node&&receipt.output.next_step?.tool==='dock_node_apply'
-  &&receipt.output.next_step.original_operation_id===receipt.operation_id;
+  &&!!receipt.output?.node&&receipt.output.next_step?.original_operation_id===receipt.operation_id
+  &&(receipt.output.next_step.tool==='dock_node_apply'
+    ||receipt.output.next_step.tool==='dock_action_run'&&receipt.output.checkpoint_kind!=='local_node_released');
 const noEffect=receipt=>!saveMismatch(receipt)&&['NOT_APPLIED','FAILED'].includes(receipt?.status)
   &&receipt.effect_possible===false&&receipt.cleanup_complete===true;
 // Declining the exact overwrite prompt proves that Save did not write the file.

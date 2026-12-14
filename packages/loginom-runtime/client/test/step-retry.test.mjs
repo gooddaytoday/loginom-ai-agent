@@ -312,3 +312,47 @@ for(const [name,continuation,expected] of [
   assert.deepEqual(await f.finish(apply,'write',refusal(continuation)),expected);
   assert.ok(f.retry.admit(apply,{operation_id:'retry'})?.step);
 });
+
+// 2.9 (archived chat): the final configuration readback failed after verified phases and cleanup. The receipt keeps
+// its node and names a Save as the continuation; the step stayed check_required, so the Desktop write gate kept the
+// node write unknown and refused exactly that Save (LOGINOM_CALL_UNCERTAIN) until the chat stopped.
+const saveNext=(continuation,{kind,code}={})=>({operation_id:'write',action_key:'node.apply',status:'FAILED',effect_possible:true,
+  cleanup_complete:true,error:{code:code??'NODE_CONFIGURATION_READBACK_FAILED',message:'Grouping readback: input source'},
+  output:{node,...(kind&&{checkpoint_kind:kind}),next_step:{...continuation,instruction:'Saving or another action is allowed.'}}});
+const released={outcome:'released',retryAvailable:false,reason:'partial_effect',persistence:'unknown',save:null};
+const unchecked=reason=>({outcome:'check_required',retryAvailable:false,reason,persistence:'unknown',save:null});
+for(const [name,receipt,expected] of [
+  ['a failed readback naming its own Save',saveNext({tool:save,original_operation_id:'write'},{kind:'local_node_failed'}),released],
+  // Without browser recovery an unconfirmed export download names the same Save.
+  ['an unconfirmed export download naming its own Save',saveNext({tool:save,original_operation_id:'write'},{code:'NODE_APPLY_STOPPED'}),released],
+  ['a failed readback naming a Save of another operation',saveNext({tool:save,original_operation_id:'other'},{kind:'local_node_failed'}),unchecked('partial_effect')],
+  ['a failed readback naming another tool',saveNext({tool:'dock_node_read',original_operation_id:'write'},{kind:'local_node_failed'}),unchecked('partial_effect')],
+  // A stopped export released by proof keeps unverified settings; inspection still settles it.
+  ['a stopped phase released with a Save continuation',saveNext({tool:save,original_operation_id:'write'},
+    {kind:'local_node_released',code:'NODE_OPERATION_RELEASED'}),unchecked('released_unverified')],
+])test('a settled node step: '+name,async()=>{
+  const f=fixture();
+  assert.deepEqual(await f.finish(apply,'write',receipt),expected);
+});
+
+test('the Save a failed readback names follows it and saves through the last completed step',async()=>{
+  const f=fixture();
+  await f.finish(apply,'import',{status:'SUCCEEDED',effect_possible:true,cleanup_complete:true});
+  await f.finish(apply,'write',saveNext({tool:save,original_operation_id:'write'},{kind:'local_node_failed'}));
+  f.saves.set('save',{path:'/scenario.lgp'});
+  const saved=await f.finish(save,'save',{status:'SUCCEEDED',effect_possible:true,cleanup_complete:true});
+  assert.equal(saved.outcome,'completed');
+  assert.deepEqual(saved.save,{operationId:'save',path:'/scenario.lgp',throughStep:{operationId:'import',label:'import'}});
+});
+
+// The archived failure came through dock_node_wait: the apply reply was still running and the wait delivered the receipt.
+test('a failed readback delivered by dock_node_wait after a running apply releases its step',async()=>{
+  const f=fixture();
+  const {step}=f.retry.admit(apply,{operation_id:'write'});
+  await f.retry.finish(apply,{operation_id:'write'},{structuredContent:{state:'running',operation_id:'write'}},step,signal);
+  const failed=saveNext({tool:save,original_operation_id:'write'},{kind:'local_node_failed'});
+  f.receipts.set('write',failed);
+  const result=await f.retry.finish('dock_node_wait',{operation_id:'write'},{structuredContent:failed},undefined,signal);
+  assert.deepEqual(result._meta.loginomFields.step,released);
+  assert.ok(f.retry.admit(save,{operation_id:'save',action_key:'package.save_checkpoint'})?.step);
+});
