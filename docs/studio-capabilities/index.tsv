@@ -134,7 +134,7 @@ VAR-22	variables	В очереди	2	0	-	-	-	-	-	-
 CONN-01	connections	Принято	1	0	2030	1004e77d53bc24cabdbfcaf8bfee8e71a469832f	-	-	LAB-5093	-
 CONN-02	connections	Принято	1	0	2030	1004e77d53bc24cabdbfcaf8bfee8e71a469832f	-	-	LAB-5093	-
 CONN-03	connections	Принято	1	0	2030	1004e77d53bc24cabdbfcaf8bfee8e71a469832f	-	-	LAB-5093	-
-CONN-04	connections	Подтверждённый пробел	2	0	-	-	-	-	-	-
+CONN-04	connections	Принято	2	0	2057	6a972ba185f311be805c76f6ae8347e648d6ff79	-	-	LAB-5320	-
 CONN-05	connections	Принято	1	0	2030	1004e77d53bc24cabdbfcaf8bfee8e71a469832f	-	-	LAB-5093	-
 CONN-06	connections	Подтверждённый пробел	2	0	-	-	-	-	-	-
 CONN-07	connections	Подтверждённый пробел	2	0	-	-	-	-	-	-
