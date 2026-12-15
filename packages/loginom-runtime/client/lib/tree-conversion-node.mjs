@@ -19,8 +19,11 @@ export function treeConversionReadback({node,phases,operation_id}){
   input_port:0,output_port:0,receipt_ids:receipts.map(p=>p.receipt_id),package_persistence_verified:false};
  return c.kind==='table_to_tree'?{...common,nodes:c.nodes.map(declared)}:{...common,...Object.fromEntries(Object.keys(treeToJsonParametersSchema.properties).map(k=>[k,c[k]]))};
 }
+// Preflight reads the source only: its refusals have no effect and settle as NOT_APPLIED.
+const refuse=message=>Object.assign(Error(message),{nodePhaseRefusal:{phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true}});
+const requireSource=(v,m)=>{if(!v)throw refuse(m);};
 export function createTreeConversionNodeSupport(config,{table}){
- const nativeSources=new WeakMap();
+ const nativeSources=new WeakMap(),sourceRows=new WeakMap();
  const type=table?'trees.from_table':'trees.to_json',stage=table?'table_tree':'tree_json';
  return createTabularTransformNodeSupport(config,{
   type,mode:table?'manual_structure':'serialize',revision:'tree-conversion-stage1-v1',parameterSchema:table?tableToTreeParametersSchema:treeToJsonParametersSchema,
@@ -30,17 +33,24 @@ export function createTreeConversionNodeSupport(config,{table}){
    const r=options.operation.parameters,g=await options.operation.nodeTargetAdapter.observe(r,ctx.deadline,ctx.signal);
    const links=r.inputs.length?r.inputs:g.links.filter(l=>r.target.kind==='existing'&&l.target===r.target.ref.node_id&&l.input===0)
     .map(l=>({source:g.nodes.find(n=>n.ref.node_id===l.source)?.ref,input:l.input,output:l.output}));
-   need(links.length===1&&links[0].source,'Conversion requires exactly one input 0');
+   requireSource(links.length===1&&links[0].source,'Conversion requires exactly one input 0');
    const input=links[0],history=options.nodeHistory?.()??[],latest=history.filter(h=>same(h.outcome?.output?.node,input.source)).at(-1),o=latest?.outcome,out=o?.output;
-   need(latest?.cleanup_confirmed&&o.status==='SUCCEEDED'&&o.cleanup_complete===true&&out.cleanup_complete===true&&out.execution?.status==='completed','Execute/read the same source completely before conversion');
+   requireSource(latest?.cleanup_confirmed&&o.status==='SUCCEEDED'&&o.cleanup_complete===true&&out.cleanup_complete===true&&out.execution?.status==='completed',
+    'Execute and read the same source node (finish:"execute", read.ports:['+input.output+']) before conversion; no node was created');
    const port=out.output?.ports?.find(p=>p.port===input.output);
-   need(port?.fresh===true&&port.sample_complete===true&&port.execution_id===out.execution.execution_id,'Conversion source read is stale or incomplete');
+   // A sample of 100 rows (or a bounded tree preview) is enough: only the fresh schema and row count are used.
+   requireSource(port?.fresh===true&&port.execution_id===out.execution.execution_id,
+    'Conversion source read is stale: execute and read the same source node again, then repeat with a NEW operation_id; no node was created');
    const inventory=await options.execute(makeNodeOutputContextCode({document_id:r.document_id,workflow_ref:r.workflow_ref,node:input.source}),{timeout:Math.max(5000,ctx.deadline-Date.now()+5000)});
-   need(inventory?.verified&&inventory.ports?.some(p=>p.index===input.output&&p.active&&p.port_guid===port.port_guid),'Conversion source port changed');
-   if(table){
-    if(r.parameters.nodes!==undefined)validateTableTreeSource(port,r.parameters.nodes);
-    else{const key=options.operation.nodeApply?.request;if(key)nativeSources.set(key,port);}
-   }else validateSerializationTree(port);
+   requireSource(inventory?.verified&&inventory.ports?.some(p=>p.index===input.output&&p.active&&p.port_guid===port.port_guid),'Conversion source port changed');
+   try{
+    if(table){
+     const key=options.operation.nodeApply?.request;
+     if(r.parameters.nodes!==undefined)validateTableTreeSource(port,r.parameters.nodes);
+     else if(key)nativeSources.set(key,port);
+     if(key)sourceRows.set(key,port.row_count);
+    }else validateSerializationTree(port,false,{partial:true});
+   }catch(error){throw refuse(error.message);}
    const event={phase:'tree_conversion_source_verified',operation_id:options.operation.id,node:input.source,port:input.output,port_guid:port.port_guid,source_execution_id:out.execution.execution_id};
    const ack=await options.onRecord(event);need(same(event,Object.fromEntries(Object.keys(event).map(k=>[k,ack?.[k]]))),'Conversion source acknowledgement differs');
    return {verified:true,cleanup_complete:true,effect_possible:false};
@@ -119,19 +129,28 @@ export function createTreeConversionNodeSupport(config,{table}){
     }
     await observe('serialization settings verified',c=>c.exclude_root===true&&c.pretty===false&&c.keys==='names'&&c.multi_row===false&&c.datetime==='iso8601');
    }
-   const configuration=structuredClone(s.node_tree);
+   const rows=table?sourceRows.get(request):undefined;
+   const configuration={...structuredClone(s.node_tree),...(Number.isInteger(rows)?{source_rows:rows}:{})};
    await step(table?['tree_output_mapping','done']:['output_mapping','done']);
    s=await channel.observe({condition:'conversion output or done',ready:s=>owned(s)&&['tree_output_mapping','output_mapping','done'].includes(s.wizard?.stage)});
    if(s.wizard.stage!=='done'){await step('done');s=await channel.observe({condition:'conversion done',ready:s=>owned(s)&&s.wizard?.stage==='done'});}
    return {verified:true,cleanup_complete:true,effect_possible:true,configuration,validation:{status:'accepted_by_loginom_next',node_context:s.prepared_node_context}};
   },
-  async configureAllOutputs(_channel,configuration){return {verified:true,cleanup_complete:true,effect_possible:false,deferred_schema:true,configuration,ports:[{port:0,schema:null}]};},
-  async readOutputs(channel,read,ctx){
+  async configureAllOutputs(_channel,configured){return {verified:true,cleanup_complete:true,effect_possible:false,deferred_schema:true,configuration:configured,
+   ports:[{port:0,schema:null}],...(Number.isInteger(configured?.source_rows)?{source_rows:configured.source_rows}:{})};},
+  async readOutputs(channel,read,ctx,outputs){
    need(same(read.ports,[0]),'Conversion reads output 0');
-   const {output}=await channel.readOutputPort({port:0,execution:ctx.portExecution,sampleRows:read.sample_rows,requireExactNumbers:true});
-   if(table)validateSerializationTree(output,true);
-   else need(output.port_kind!=='tree'&&output.sample_complete===true&&output.row_count===1&&output.schema?.length===1&&output.schema[0].type==='string','Serialization requires the complete one-row JSON string');
-   return {verified:true,cleanup_complete:true,effect_possible:true,status:'complete',execution_id:ctx.execution.execution_id,evidence_ref:ctx.receipt_id,ports:[output]};
+   const {output}=await channel.readOutputPort({port:0,execution:ctx.portExecution,sampleRows:read.sample_rows,requireExactNumbers:true,...(table?{treeArrayLengths:true}:{})});
+   if(table){
+    // Above 256 nodes the tree arrives as a bounded preview; the native item count of its one array must still equal
+    // the source row count (one object per row). The count is checked here and never returned.
+    const lengths=output.tree?.array_lengths;if(output.tree)delete output.tree.array_lengths;
+    validateSerializationTree(output,true,{partial:true});
+    const array=output.tree.schema.find(n=>n.is_array);
+    need(Number.isInteger(outputs?.source_rows)&&lengths?.[array.path]===outputs.source_rows,
+     'Tree items ('+lengths?.[array.path]+') differ from the source rows ('+outputs?.source_rows+')');
+   }else need(output.port_kind!=='tree'&&output.sample_complete===true&&output.row_count===1&&output.schema?.length===1&&output.schema[0].type==='string','Serialization requires the complete one-row JSON string');
+   return {verified:true,cleanup_complete:true,effect_possible:true,status:output.port_kind!=='tree'||output.tree.complete?'complete':'partial',execution_id:ctx.execution.execution_id,evidence_ref:ctx.receipt_id,ports:[output]};
   },
  });
 }

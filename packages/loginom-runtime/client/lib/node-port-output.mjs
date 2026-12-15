@@ -185,7 +185,8 @@ export async function readNativeVariableCells(port,metadata,{deadline,stable},ca
 
 // The native reader indexes the ordered list passed to GetReader; array row
 // ranges are bound to their parent row, rather than inferred from leaf counts.
-export async function readTreePortSource(source,call,track,decode,native,schemaOnly=false,allowPreview=false) {
+// countArrays (internal preview reads only): also report each array instance's native item count by path.
+export async function readTreePortSource(source,call,track,decode,native,schemaOnly=false,allowPreview=false,countArrays=false) {
  const need=(ok,reason)=>{if(!ok)throw Error(reason);};
  const schema=[],definitions=[];
  const rpc=async(name,fn,parameters={})=>call(async()=>{try{return await fn();}catch(error){
@@ -266,6 +267,7 @@ export async function readTreePortSource(source,call,track,decode,native,schemaO
    if(index!==0)await rpc('row_range',()=>reader.GetRowRange(index,row,start,size),{schema_index:index,parent_row:row});
    need(Number.isSafeInteger(start.$)&&start.$>=0&&Number.isSafeInteger(size.$)&&size.$>=0
     &&Number.isSafeInteger(start.$+size.$),'tree_instance_limit');
+   if(countArrays)(result.array_lengths??={})[path]=size.$;
    if(!append({...base,type:'array',children:[]},depth))return false;
    if(!allowPreview)need(size.$<=limits.max_nodes-instances.length,'tree_instance_limit');
    for(let i=0;i<size.$;i++)
@@ -375,13 +377,14 @@ export async function nodePortOutputCleanupConfirmed(pages,receipt) {
 
 export function makeNodePortOutputCode(binding,request,options,quality=null) {
  validatePreparedNodeContext(binding);
- if(!request||!['execution,port,requireExactNumbers,sampleRows','execution,port,requireExactNumbers,rowOffset,sampleRows'].includes(Object.keys(request).filter(k=>!['typedVariants','variantEmptyIsNull','treeSchemaOnly','treePreview','captureInput','expectedPortGuid'].includes(k)).sort().join(','))
+ if(!request||!['execution,port,requireExactNumbers,sampleRows','execution,port,requireExactNumbers,rowOffset,sampleRows'].includes(Object.keys(request).filter(k=>!['typedVariants','variantEmptyIsNull','treeSchemaOnly','treePreview','treeArrayLengths','captureInput','expectedPortGuid'].includes(k)).sort().join(','))
   ||Object.hasOwn(request,'captureInput')&&request.captureInput!==true
   ||Object.hasOwn(request,'expectedPortGuid')&&(typeof request.expectedPortGuid!=='string'||!request.expectedPortGuid)
   ||Object.hasOwn(request,'treeSchemaOnly')&&(request.treeSchemaOnly!==true||request.port!==0||request.sampleRows!==0
    ||Object.hasOwn(request,'rowOffset'))
   ||Object.hasOwn(request,'treePreview')&&(request.treePreview!==true||request.port!==0
    ||Object.hasOwn(request,'treeSchemaOnly')||Object.hasOwn(request,'rowOffset'))
+  ||Object.hasOwn(request,'treeArrayLengths')&&(request.treeArrayLengths!==true||request.treePreview!==true)
   ||Object.hasOwn(request,'typedVariants')&&typeof request.typedVariants!=='boolean'
   ||Object.hasOwn(request,'variantEmptyIsNull')&&(request.variantEmptyIsNull!==true||request.typedVariants!==true)
   ||!Number.isInteger(request.port)||request.port<0||request.port>99
@@ -582,7 +585,7 @@ export async function readNodePortOutput(page,binding,request,options,readNode=r
      const nativeDecode=eval('('+variant.decode+')'),adapt=eval('('+variant.adapt+')');
      nativeReader=await eval('('+variant.read+')')(reader,{deadline:o.deadline,treeValue:true,stable:()=>{live();stable();need(dataSource.GetReader===getter,'tree_reader_changed');}},nativeDecode,eval('('+variant.collect+')'),variant.pins,variant.treePins);
      return async(row,index)=>{const raw=await nativeReader.read(row,index);return adapt(raw,{type:'variant'},{dateProfile:'loginom-7.4.2-native-oadate',civilTime:raw.civilTime},nativeDecode);};
-    },q.treeSchemaOnly,q.treePreview);
+    },q.treeSchemaOnly,q.treePreview,q.treeArrayLengths===true);
     result={port:q.port,port_guid:baseline.portGuid,port_kind:'tree',fresh:true,execution_id:q.execution.execution_id,
      freshness_basis:'completed_execution_port_source',tree,sample_complete:tree.complete===true};
    }else{

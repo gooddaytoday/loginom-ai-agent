@@ -31,7 +31,7 @@ test('table-tree validates the complete declared schema and typed source before 
   const bad=structuredClone(nodes);change(bad);assert.throws(()=>validateTreeConversionParameters({nodes:bad},'manual_structure',request));
  }
  assert.throws(()=>validateTableTreeSource({...port,schema:schema.map(c=>({...c,type:'string'}))},nodes));
- assert.throws(()=>validateTableTreeSource({...port,row_count:100},nodes));
+ assert.throws(()=>validateTableTreeSource({...port,row_count:0,sample:[]},nodes),/nonempty table/);
  assert.throws(()=>validateTreeConversionParameters({},'manual_structure',request));
  validateTreeConversionParameters({},'manual_structure',{...request,target:{...request.target,kind:'existing'},inputs:[]});
 });
@@ -56,8 +56,33 @@ test('table-tree preserves DateTime and Variant leaves without widening JSON ser
  const port={port_kind:'tree',sample_complete:true,tree:{complete:true,schema:typed.map(n=>({...n,is_container:n.type==='object'}))}};
  assert.throws(()=>validateSerializationTree(port),/dates and Variant/);
  const implementation=await conversionImplementation(true);
- const result=await implementation.readOutputs({readOutputPort:async()=>({output:port})},{ports:[0],sample_rows:10},{portExecution:{},execution:{execution_id:'exec'},receipt_id:'read'});
- assert.equal(result.ports[0],port);
+ port.tree.array_lengths={'/items':3};
+ const result=await implementation.readOutputs({readOutputPort:async()=>({output:port})},{ports:[0],sample_rows:10},{portExecution:{},execution:{execution_id:'exec'},receipt_id:'read'},{source_rows:3});
+ assert.equal(result.ports[0],port);assert.equal(port.tree.array_lengths,undefined);
+});
+// D15 (live A20; lab-3 1 of 1): 119 rows reached the Table-to-tree preflight as a 100-row sample and stopped AMBIGUOUS
+// with "Conversion source read is stale or incomplete"; a complete read could never exist above 100 rows, and the result
+// tree above 256 nodes could not be read either.
+test('D15 table-tree converts a source of any size and proves the item count of its tree preview',async()=>{
+ const schema=nodes.filter(n=>n.source_field).map(n=>({name:n.source_field,type:n.type}));
+ for(const rows of [119,2000])validateTableTreeSource({port_kind:'table',row_count:rows,sample_complete:false,sample:Array.from({length:100},()=>[]),schema},nodes);
+ const implementation=await conversionImplementation(true);
+ const source={document_id:'doc',workflow_id:'wf',node_id:'source'};
+ const request={document_id:'doc',workflow_ref:{workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'path',label:'Scenario'}]},
+  target:{kind:'new',type:'trees.from_table'},parameters:{nodes},inputs:[{input:0,output:0,source}],mappings:[],finish:'execute'};
+ const port={port:0,port_guid:'port',fresh:true,sample_complete:false,execution_id:'exec',row_count:119,schema,sample:Array.from({length:100},()=>[])};
+ const preflight=execution=>implementation.preflight({operation:{id:'op',parameters:request,nodeApply:{request},nodeTargetAdapter:{observe:async()=>({nodes:[],links:[]})}},
+  nodeHistory:()=>[{cleanup_confirmed:true,outcome:{status:'SUCCEEDED',cleanup_complete:true,output:{node:source,cleanup_complete:true,execution:{status:'completed',execution_id:execution},output:{ports:[port]}}}}],
+  execute:async()=>({verified:true,ports:[{index:0,active:true,port_guid:'port'}]}),onRecord:async e=>e},{deadline:Date.now()+10000});
+ assert.equal((await preflight('exec')).verified,true);
+ await assert.rejects(preflight('other'),e=>/stale.*NEW operation_id/.test(e.message)&&e.nodePhaseRefusal?.status==='NOT_APPLIED');
+ const tree=()=>({port:0,port_kind:'tree',fresh:true,execution_id:'exec',sample_complete:false,tree:{complete:false,
+  schema:nodes.map(n=>({...n,is_container:n.type==='object'})),array_lengths:{'/items':119}}});
+ const read=(output,rows)=>implementation.readOutputs({readOutputPort:async request=>{assert.equal(request.treeArrayLengths,true);return {output};}},{ports:[0],sample_rows:5},
+  {portExecution:{},execution:{execution_id:'exec'},receipt_id:'read'},{source_rows:rows});
+ const output=tree(),result=await read(output,119);
+ assert.equal(result.status,'partial');assert.equal(output.tree.array_lengths,undefined);
+ await assert.rejects(read(tree(),120),/Tree items \(119\) differ from the source rows \(120\)/);
 });
 test('new types install their actual handlers and preserve the sorting/join keys schema',()=>{
  const support=createCandidateNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'});
@@ -105,14 +130,15 @@ test('existing table conversion retains its last verified settings after a later
  assert.equal((await driver.beforeTarget({deadline:Date.now()+10000})).verified,true);
 });
 
-for(const invalid of [null,'field','size'])test('existing table conversion without session settings validates the native structure: '+(invalid??'retained'),async()=>{
+for(const invalid of [null,'field','large'])test('existing table conversion without session settings validates the native structure: '+(invalid??'retained'),async()=>{
  const implementation=await conversionImplementation(true);
  const source={document_id:'doc',workflow_id:'wf',node_id:'source'},target={...source,node_id:'target'};
  const request={document_id:'doc',workflow_ref:{workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'path',label:'Scenario'}]},
   target:{kind:'existing',type:'trees.from_table',ref:target},parameters:{},inputs:[],mappings:[],finish:'execute'};
  const schema=nodes.filter(n=>n.source_field).map(n=>({name:n.source_field,type:n.type}));
  const port={port:0,port_guid:'port',fresh:true,sample_complete:true,execution_id:'exec',row_count:3,schema,sample:[[],[],[]]};
- if(invalid==='size'){port.row_count=100;port.sample=Array.from({length:100},()=>[]);}
+ // D15: a 2000-row source read with its 100-row sample is a valid proof; only its schema and row count are used.
+ if(invalid==='large'){port.row_count=2000;port.sample_complete=false;port.sample=Array.from({length:100},()=>[]);}
  const history=[{cleanup_confirmed:true,outcome:{status:'SUCCEEDED',cleanup_complete:true,output:{node:source,cleanup_complete:true,
   execution:{status:'completed',execution_id:'exec'},output:{ports:[port]}}}}];
  const options={operation:{id:'op',parameters:request,nodeApply:{request},nodeTargetAdapter:{observe:async()=>({nodes:[{ref:source},{ref:target}],
@@ -127,8 +153,8 @@ for(const invalid of [null,'field','size'])test('existing table conversion witho
  const channel={observe:async o=>{assert.ok(o.ready(state),o.condition);return structuredClone(state);},perform:async o=>{
   actions.push(o.resolve(state));state.wizard.stage='done';}};
  const configure=()=>implementation.configure(channel,{}, {request});
- if(invalid){
-  await assert.rejects(configure,invalid==='field'?/Tree source field\/type differs: Missing/:/Tree instances exceed 256/);
+ if(invalid==='field'){
+  await assert.rejects(configure,/Tree source field\/type differs: Missing/);
   assert.deepEqual(actions,[]);
  }else{
   assert.equal((await configure()).verified,true);

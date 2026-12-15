@@ -44,6 +44,15 @@ function fixture({count=4,depth=0,precision=false,duplicate=false,nativeContaine
  return {source,call,track,owned,released};
 }
 async function read(options){const f=fixture(options);return readTreePortSource(f.source,f.call,f.track,decodePortCell);}
+// D15: a tree above 256 nodes is read as a bounded preview; the internal count of each array is its native item count.
+test('D15 a bounded preview reports the native item count of its array only on request',async()=>{
+ const f=fixture({count:100});
+ const preview=await readTreePortSource(f.source,f.call,f.track,decodePortCell,null,false,true,true);
+ assert.equal(preview.complete,false);assert.equal(preview.instances.length,256);
+ assert.deepEqual(preview.array_lengths,{'/items':100});
+ const g=fixture({count:100});
+ assert.equal((await readTreePortSource(g.source,g.call,g.track,decodePortCell,null,false,true)).array_lengths,undefined);
+});
 test('scalar arrays keep parent row ranges, empty arrays and exact leaf types',async()=>{
  const node=(name,type,children=[],array=false)=>({name,
   get_Name:async()=>name,get_DisplayName:async()=>name,get_DataType:async()=>type,
