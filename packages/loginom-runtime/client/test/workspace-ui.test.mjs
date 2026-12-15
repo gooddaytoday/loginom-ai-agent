@@ -2275,7 +2275,9 @@ test('calculator Preview rejects a native formula error before Next or Done',asy
 
 test('calculator Preview accepts only its native modal and closes with an observed ref',async()=>{
  // long_owned_loading: Loginom computes a heavy preview under its busy mask on the wizard longer than 60 reads.
- for(const fault of ['none','heavy','owned_loading','long_owned_loading','foreign_loading','console_error','foreign_form','foreign_owner','loading','incomplete']) {
+ // regex_warnings (sp1 №8): an uncompilable regex pattern warns on every preview row, far beyond 4096 characters;
+ // many_warnings: long data warnings on 300 rows are not formula errors.
+ for(const fault of ['none','heavy','owned_loading','long_owned_loading','foreign_loading','console_error','regex_warnings','many_warnings','foreign_form','foreign_owner','loading','incomplete']) {
   const page=new Page(),c=wizardStepFixture(page);c.marker.attrs['data-tid']=c.base+';CalcDataWizard';c.marker.id='calc-page';
   page.add('button',c.base+';CalcDataWizard;btnAddExpr','',undefined,c.marker);
   page.add('button',c.base+';CalcDataWizard;btnPreview','Предпросмотр',{x:20,y:20,width:90,height:24},c.marker);
@@ -2285,7 +2287,7 @@ test('calculator Preview accepts only its native modal and closes with an observ
   model.FWizardItems={FItems:[{FPages:[view],FWizard:controller}]};
   page.app.Application={FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{FController:model}})}}}}};
   page.context.Ext={getCmp:id=>components[id]};
-  page.context.bg.TBGCodeConsoleMessageType={cmtError:2};
+  page.context.bg.TBGCodeConsoleMessageType={cmtWarning:1,cmtError:2};
   const execute=options=>vm.runInContext('('+workspaceUiCapability.toString()+')',page.context)(page,
    {expected_build:build,expected_origin:origin,prepared_node_context:{node:{node_id:'node'},workflow_ref:{prefix:'MF;TF-1'}},...options},
    async()=>({verified:true,document_id:'doc',workflow_id:'wf',node_id:'node',surface:'wizard',tid:c.base}));
@@ -2300,7 +2302,10 @@ test('calculator Preview accepts only its native modal and closes with an observ
   const showPreview=()=>{
    popup=page.add('div',c.base+';CalcPreviewForm','',{x:100,y:100,width:600,height:400});popup.id='preview';popup.attrs.class='x-window';
    page.add('div',c.base+';CalcPreviewForm;p.h;close','',{x:650,y:110,width:30,height:30},popup).attrs.class='x-tool';
-   const records=fault==='console_error'?[{isModel:true,data:{Text:'Revenue: неверный аргумент',MessageType:2}}]:[];
+   const warn=Text=>({isModel:true,data:{Text,MessageType:1}});
+   const records=fault==='console_error'?[{isModel:true,data:{Text:'Revenue: неверный аргумент',MessageType:2}}]
+    :fault==='regex_warnings'?Array.from({length:120},(_,i)=>warn(`Ошибка вычисления выражения "Флаг ${i%3}", строка ${Math.floor(i/3)} входного набора (Regular expression compile error at offset 3: unrecognized character after (? or (?- ${'x'.repeat(300)})`))
+    :fault==='many_warnings'?Array.from({length:300},(_,i)=>warn(`Ошибка вычисления выражения "Дата", строка ${i} входного набора (Неверный формат даты ${'x'.repeat(300)})`)):[];
    const previewView={el:{dom:popup}},store={isLoading:()=>fault==='loading',getData:()=>({items:records}),getCount:()=>fault==='incomplete'?1:records.length};
    const form={FView:previewView,FCodeConsole:{FConsoleStore:store}};previewView.Controller=form;
    controller.FPreviewForm=form;components.preview=previewView;
@@ -2324,12 +2329,18 @@ test('calculator Preview accepts only its native modal and closes with an observ
   const result=await execute({mode:'act',snapshot,action:{verb:'click',ref:button.ref},
    // The node procedure passes the operation deadline to a click in an observed wizard.
    ...(fault==='long_owned_loading'&&{deadline:page.context.Date.now()+600000,settlement_timeout_ms:600000})});
-  const settles=['none','heavy','owned_loading','long_owned_loading'].includes(fault);
+  const settles=['none','heavy','owned_loading','long_owned_loading','many_warnings'].includes(fault);
   assert.equal(result.status,settles?'SUCCEEDED':'AMBIGUOUS',fault+JSON.stringify(result.error));
   assert.equal(page.events.filter(e=>e==='click').length,1);
   if(fault==='console_error') {
    assert.equal(result.error.code,'WIZARD_CALCULATOR_VALIDATION_FAILED');
    assert.equal(result.output.wizard.calculator_validation.source,'loginom_calculator_preview_console');
+  }
+  if(fault==='regex_warnings') {
+   assert.equal(result.error.code,'WIZARD_CALCULATOR_VALIDATION_FAILED');
+   const message=result.output.wizard.calculator_validation.message;
+   assert.deepEqual(message.split('\n').map(line=>/"(Флаг \d)"/.exec(line)?.[1]),['Флаг 0','Флаг 1','Флаг 2']);
+   assert.ok(message.length<=4096&&message.includes('Regular expression compile error'));
   }
   if(!settles)continue;
   const close=result.output.ui.elements.find(e=>e.tid.endsWith(';CalcPreviewForm;p.h;close'));

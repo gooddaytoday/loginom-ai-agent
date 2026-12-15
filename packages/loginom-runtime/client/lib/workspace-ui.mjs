@@ -1956,12 +1956,22 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           &&own(controller,'FWizardForm')===model&&controller?.constructor?.name==='CalcDataWizard'
           &&previewView?.el?.dom===previews[0]&&previewView.Controller===form
           &&globalThis.Ext?.getCmp?.(previews[0].id)===previewView&&!sensitive(previews[0])
-          &&Array.isArray(records)&&records.length<=128&&!store.isLoading?.()&&store.getCount?.()===records.length
+          &&Array.isArray(records)&&records.length<=10000&&!store.isLoading?.()&&store.getCount?.()===records.length
           &&Number.isInteger(globalThis.bg?.TBGCodeConsoleMessageType?.cmtError)
-          &&records.every(r=>r?.isModel&&typeof r.data?.Text==='string'&&r.data.Text.length<=4096&&Number.isInteger(r.data.MessageType))
-          &&records.reduce((n,r)=>n+r.data.Text.length,0)<=4096)
-          wizard.calculator_preview={status:'observed',root_ref:refOf(previews[0]),root_tid:getTid(previews[0]),
-            errors:records.filter(r=>r.data.MessageType===globalThis.bg?.TBGCodeConsoleMessageType?.cmtError).map(r=>r.data.Text)};
+          &&records.every(r=>r?.isModel&&typeof r.data?.Text==='string'&&r.data.Text.length<=4096&&Number.isInteger(r.data.MessageType))) {
+          // Loginom warns on every preview row about a regex pattern it cannot compile (sp1: 117 warnings, 46 KB).
+          // That is a formula error; one message per expression and cause, within 4096 characters, names it.
+          const errors=[],seen=new Set();let size=0;
+          for(const r of records) {
+            const text=r.data.Text,key=text.replace(/, строка \d+ входного набора/,'');
+            if(r.data.MessageType!==globalThis.bg.TBGCodeConsoleMessageType.cmtError
+              &&!/^Ошибка вычисления выражения .*\(Regular expression compile error\b/.test(text)||seen.has(key))continue;
+            seen.add(key);
+            if(size+text.length+1>4096)break;
+            size+=text.length+1;errors.push(text);
+          }
+          wizard.calculator_preview={status:'observed',root_ref:refOf(previews[0]),root_tid:getTid(previews[0]),errors};
+        }
         if(wizard.calculator_preview.status==='observed'&&wizard.calculator_preview.errors.length)
           wizard.calculator_validation={status:'observed',root_ref:wizard.root_ref,
             message:wizard.calculator_preview.errors.join('\n'),source:'loginom_calculator_preview_console'};
