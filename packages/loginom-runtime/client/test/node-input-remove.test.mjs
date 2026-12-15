@@ -216,3 +216,15 @@ test('runtime can abandon an inspected lost removal without repeating it',async(
  assert.deepEqual(f.calls,['remove_link']);
  f.runtime.assertPreparationAllowed();
 });
+
+// Stand 1a on lab-3 (17e0197e3a): the real Sorting handler has a separate output wizard, so both removals ended
+// NOT_APPLIED «Separate output wizard requires a graph finish driver» although no wizard is ever opened.
+test('runtime removes a link into a node whose type has a separate output wizard',async()=>{
+ const f=runtimeFixture(),sorting=handlers().get('transform.sorting');
+ const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map(),pins:{}},execute:async()=>{throw Error('Unexpected public transport');},
+  nodeTargetAdapterFactory:()=>f.adapter,nodeApplyHandlers:new Map([['transform.sorting',{...sorting,output_wizard:'separate'}]]),
+  nodeApplyDriverFactory:()=>{throw Error('type drivers must not be built');},onRecord:async e=>e});
+ const result=await runtime.runNodeApply(applyRequest());
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+ assert.deepEqual(f.calls,['remove_link']);assert.deepEqual(result.output.removed_links,[removedEdge]);
+});

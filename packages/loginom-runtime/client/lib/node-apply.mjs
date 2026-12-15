@@ -223,7 +223,8 @@ export async function applyNode({request, operation, handlers, drivers, record,
   requireValue(!materialize||request.target.type==='programming.javascript'&&separateOutput
     &&request.finish==='execute'&&typeof drivers.materializeOutput==='function',
   'JavaScript materialization requires separate output and explicit Execute');
-  requireValue(!separateOutput||request.finish==='close'||typeof drivers.finishGraph==='function','Separate output wizard requires a graph finish driver');
+  // A graph-only link removal (1a) never opens a wizard, so it needs no finish driver.
+  requireValue(!separateOutput||request.finish==='close'||request.remove_inputs?.length>0||typeof drivers.finishGraph==='function','Separate output wizard requires a graph finish driver');
   const signature=hash({request,handler_revision:handler.revision,...(separateOutput?{output_wizard:'separate'}:{}),...(materialize?{materialize_output:true}:{})});
   const acknowledge=async entry=>{
     const event={operation_id:operation.id,action_key:'node.apply',action_revision:NODE_CONTRACT_REVISION,...entry};
