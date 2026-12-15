@@ -68,7 +68,7 @@ export const connectionCardOp = {
     output_schema:shape({
       document_id:id, workflow_id:id, action:{enum:actions}, connection_id:guid,
       provider:{enum:['sqlite','rest','xsd','other']}, active:{type:'boolean'}, database,
-      enabled:shape(Object.fromEntries(['without_client','clear_pool','timeout','file_picker','test','finish','connect']
+      enabled:shape(Object.fromEntries(['without_client','clear_pool','timeout','file_picker','test','finish','connect','login_prompt','login','password']
         .map(key=>[key,{type:'boolean'}]))),
       settings:sqliteSettings, tested_settings:sqliteSettings, test_passed:{type:'boolean'},
       file_creation_possible:{type:'boolean'}, journal_change_possible:{type:'boolean'},
@@ -96,6 +96,9 @@ export const connectionCardOp = {
       throw Error('Basic authentication is unsupported for REST GET card creation because Studio cannot verify that the password field is empty. No connection card was created.');
     if (action==='connect_sqlite' && args.settings && (args.settings.create_if_missing!==true || Object.keys(args.settings).length!==1))
       throw Error('Connect can only confirm the existing create_if_missing flag. Apply all edits first.');
+    const {encrypted,login_prompt}=args.settings??{};
+    if (encrypted===false && login_prompt===true) throw Error('The SQLite password prompt requires encryption.');
+    if (login_prompt===false && encrypted!==false) throw Error('SQLite encryption with a stored password is unsupported.');
     if (args.refresh_title && (args.settings?.title!==undefined || args.settings?.label_mode==='auto'))
       throw Error('Refresh the existing custom label without supplying another title');
     if (['update_sqlite','cancel_sqlite'].includes(action) && !args.refresh_title && !Object.keys(args.settings??{}).length) throw Error('Supply SQLite settings');
@@ -314,6 +317,8 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
     leftScenario=false;
   };
   const fail=(code,message)=>({code,message});
+  const savedPasswordError=()=>fail('SQLITE_SAVED_PASSWORD_UNSUPPORTED',
+    'SQLite cards with a saved password require enabling the password prompt or turning off encryption.');
   let error, output, providerOutput;
   try {
     if (await location()!=='scenario') throw Error('wrong scenario');
@@ -452,11 +457,44 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
       canCancelWizard=true;
       await gesture('listButton',{target,name:'btnConfigConnection'});
     };
+    const closeSqlite=async()=>{
+      await confirm('wizardControl',{target,field:'btnClose'},{allowDirectClose:true});
+      canCancelWizard=false;
+      await wait(async()=>await location()==='list');
+    };
+    const readSqlite=()=>inspect('sqliteSettings',{target});
+    const verifySqlite=async(expected,unchanged=false)=>{
+      stage='sqlite_verify_card';
+      target=await wait(async()=>{
+        const rows=await readList();
+        const saved=rows?.find(row=>row.connection_id===target.connection_id);
+        return saved?.active===false && saved.provider==='sqlite' && otherIds(rows)===otherIds(before)
+          && (!unchanged || originalInventory(rows))?saved:null;
+      });
+      await openSqlite();
+      stage='sqlite_verify_settings';
+      const verified=await wait(async()=>{
+        const actual=await readSqlite();
+        return actual && Object.keys(expected).every(k=>actual[k]===expected[k])?actual:null;
+      });
+      await closeSqlite();
+      return verified;
+    };
+    const passwordRequired=async initial=>{
+      stage='sqlite_cancel';
+      if (await wait(location)==='wizard') {
+        canCancelWizard=true;
+        await closeSqlite();
+      }
+      await verifySqlite(initial,true);
+      effect=false;
+      return fail('SQLITE_PASSWORD_PROMPT_REQUIRED','Enter the SQLite password directly in Studio when prompted.');
+    };
     if (action.endsWith('_sqlite')) {
       if (target.provider!=='sqlite' || target.active!==false) {
         error=fail('CONNECTION_EDIT_UNAVAILABLE','Select an inactive SQLite card.');
       } else {
-        const read=()=>inspect('sqliteSettings',{target});
+        const read=readSqlite;
         stage='sqlite_read_settings';
         await openSqlite();
         const initial=await wait(async()=>{
@@ -465,7 +503,10 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
         });
         const patch=task.parameters.settings??{};
         const setStage=value=>{stage=value;};
-        const settings=action==='read_sqlite' || action==='connect_sqlite'?initial:
+        const editing=action==='update_sqlite' || action==='cancel_sqlite';
+        const unsafeSaved=initial.encrypted && !initial.login_prompt && action!=='read_sqlite'
+          && !(editing && (patch.encrypted===false || sqlite.expectedPatch(patch).login_prompt===true));
+        const settings=unsafeSaved || action==='read_sqlite' || action==='connect_sqlite'?initial:
           await sqlite.configure({page,patch,initial,read,wait,remaining,safeDatabase,
             picker:task.parameters.file_picker,refresh:task.parameters.refresh_title,gesture,inspect,target,surfaceCode,
             control:key=>inspect('sqliteControl',{target,key}),stage:setStage});
@@ -473,30 +514,40 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
         const testing=action==='test_sqlite';
         const connecting=action==='connect_sqlite';
         const effects=applying || testing || connecting?sqlite.effects(settings):{};
-        if (effects.file_creation_possible && patch.create_if_missing!==true) {
+        if (unsafeSaved) {
+          error=savedPasswordError();
+        } else if (effects.file_creation_possible && patch.create_if_missing!==true) {
           error=fail('SQLITE_CREATION_REQUIRES_PERMISSION','The action may create a database. Explicitly supply create_if_missing or turn it off.');
         } else if (connecting) {
           stage='sqlite_connect';
           if (!safeDatabase(initial.database,initial.mode) || patch.create_if_missing && !initial.create_if_missing)
             throw Error('Invalid address or unexpected creation flag');
-          await gesture('sqliteConnect',{target,settings},{mutation:true,beforeClick:()=>{canCancelWizard=false;}});
-          target=await wait(async()=>{
-            const rows=await readList({checkIcon:target.connection_id});
-            const saved=rows?.find(row=>row.connection_id===target.connection_id);
-            return saved?.provider==='sqlite' && saved.active && saved.iconMatches && otherIds(rows)===otherIds(before)?saved:null;
-          });
-          providerOutput={settings,...effects};
+          const state=await sqlite.submit({page,phase:'sqliteConnect',initial,settings,target,gesture,
+            surfaceCode,inspect,wait,read,location,stage:setStage,beforeDispatch:()=>{canCancelWizard=false;}});
+          if (state==='password_required') {
+            error=await passwordRequired(initial);
+          } else {
+            target=await wait(async()=>{
+              const rows=await readList({checkIcon:target.connection_id});
+              const saved=rows?.find(row=>row.connection_id===target.connection_id);
+              return saved?.provider==='sqlite' && saved.active && saved.iconMatches && otherIds(rows)===otherIds(before)?saved:null;
+            });
+            providerOutput={settings,...effects};
+          }
         } else if (action==='read_sqlite') {
           providerOutput={settings,enabled:await wait(()=>inspect('sqliteEnabled',{target}))};
         } else {
           if (testing) {
             stage='sqlite_test';
-            providerOutput=await sqlite.test({page,settings,target,gesture,surfaceCode,inspect,wait,read,stage:setStage});
+            const result=await sqlite.submit({page,phase:'sqliteTest',initial,settings,target,gesture,
+              surfaceCode,inspect,wait,read,location,stage:setStage});
+            if (result==='password_required') error=await passwordRequired(initial);
+            else providerOutput=result;
           }
           if (applying) {
             stage='sqlite_finish';
-            await gesture('sqliteFinish',{target,settings},{mutation:true,beforeClick:()=>{canCancelWizard=false;}});
-            const state=await wait(async()=>await location()==='list'?'list':inspect('sqliteWarning',{target}));
+            const state=await sqlite.submit({page,phase:'sqliteFinish',initial,settings,target,gesture,
+              surfaceCode,inspect,wait,read,location,stage:setStage,beforeDispatch:()=>{canCancelWizard=false;}});
             if (state==='warning' && task.parameters.accept_empty) {
               await gesture('sqliteAcceptEmpty',{target,settings},{mutation:true});
             } else if (state==='warning') {
@@ -505,28 +556,15 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
               error=fail('SQLITE_WIZARD_WARNING','Studio did not accept the settings. Correct the database path or ID.');
             }
           }
-          if (!applying || error) {
-            stage='sqlite_cancel';
-            await confirm('wizardControl',{target,field:'btnClose'},{allowDirectClose:true});
-            canCancelWizard=false;
+          if (error?.code!=='SQLITE_PASSWORD_PROMPT_REQUIRED') {
+            if (!applying || error) {
+              stage='sqlite_cancel';
+              await closeSqlite();
+            }
+            const expected=applying && !error?settings:initial;
+            const verified=await verifySqlite(expected);
+            providerOutput={...providerOutput,...effects,settings:verified};
           }
-          const expected=applying && !error?settings:initial;
-          stage='sqlite_verify_card';
-          target=await wait(async()=>{
-            const rows=await readList();
-            const saved=rows?.find(row=>row.connection_id===target.connection_id);
-            return saved?.active===false && saved.provider==='sqlite' && otherIds(rows)===otherIds(before)?saved:null;
-          });
-          await openSqlite();
-          stage='sqlite_verify_settings';
-          const verified=await wait(async()=>{
-            const actual=await read();
-            return actual && Object.keys(expected).every(k=>actual[k]===expected[k])?actual:null;
-          });
-          await confirm('wizardControl',{target,field:'btnClose'},{allowDirectClose:true});
-          canCancelWizard=false;
-          await wait(async()=>await location()==='list');
-          providerOutput={...providerOutput,...effects,settings:verified};
         }
       }
     }
@@ -584,6 +622,7 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
     }
     if (action==='set_active' && target.active!==active) {
       stage='activation';
+      let initial;
       // Activating a network provider can ask the Studio server to contact it.
       if (target.active===undefined) {
         error=fail('CONNECTION_STATUS_UNAVAILABLE','Studio did not report a known activation state for this card.');
@@ -591,25 +630,39 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
         error=fail('CONNECTION_EXTERNAL_ACTIVATION','Activation is available for local SQLite connections.');
       } else if (active) {
         await openSqlite();
-        const {file_creation_possible}=await wait(()=>inspect('sqliteActivation',{target}));
-        if (file_creation_possible) {
+        const activation=await wait(()=>inspect('sqliteActivation',{target}));
+        if (activation.savedPassword) {
+          error=savedPasswordError();
+        } else if (activation.file_creation_possible) {
           error=fail('SQLITE_CREATION_REQUIRES_PERMISSION','The action may create a database. Use connect_sqlite with explicit permission or turn creation off.');
         } else {
-          await confirm('wizardControl',{target,field:'btnClose'},{allowDirectClose:true});
-          canCancelWizard=false;
-          await wait(async()=>await location()==='list');
+          if (activation.encrypted) initial=await wait(readSqlite);
+          await closeSqlite();
         }
       }
       if (!error) {
         await gesture('cardRow',{target});
-        await gesture('listButton',{target,name:'btnConnect'},{mutation:true});
-        target=await wait(async()=>{
-          const rows=await readList({checkIcon:target.connection_id});
-          const saved=rows?.find(row=>row.connection_id===target.connection_id);
-          if (!saved || saved.active!==active || saved.status!==(active?'on':'off') || !saved.iconMatches) return null;
-          if (otherIds(rows)!==otherIds(before)) throw Error('connection inventory changed');
-          return saved;
-        });
+        const listButton={target,name:'btnConnect'};
+        const args={target,settings:initial};
+        let opening;
+        try {
+          await gesture('listButton',listButton,{mutation:true,beforeClick:initial?async selector=>{
+            opening=await page.evaluateHandle(surfaceCode('listButton',{...listButton,captureSqlite:selector}));
+            if (!await opening.evaluate(value=>!!value)) throw Error('SQLite activation ownership changed');
+          }:undefined});
+          const saved=await wait(async()=>{
+            if (opening && await inspect('sqlitePasswordPrompt',args,opening)) return 'prompt';
+            const rows=await readList({checkIcon:target.connection_id});
+            const result=rows?.find(row=>row.connection_id===target.connection_id);
+            if (!result || result.active!==active || result.status!==(active?'on':'off') || !result.iconMatches) return null;
+            if (otherIds(rows)!==otherIds(before)) throw Error('connection inventory changed');
+            return result;
+          });
+          if (saved==='prompt') {
+            await sqlite.cancelPrompt({args,opening,wait,gesture,inspect});
+            error=await passwordRequired(initial);
+          } else target=saved;
+        } finally { await opening?.dispose(); }
       }
     }
     stage='restore_scenario';
@@ -816,7 +869,8 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
       && ok && dialog.contains(ok) && native(ok)===button && button.disabled===false && ok.textContent.trim()==='OK'
       ? selector(ok) : null;
   }
-  if (!['sqliteDialog','sqlitePickerDialog'].includes(phase) && ((windows.length && phase!=='providerDialog')
+  const sqliteModal=['sqliteDialog','sqlitePickerDialog','sqlitePasswordPrompt'].includes(phase);
+  if (!sqliteModal && ((windows.length && phase!=='providerDialog')
     || (!(xsdPicker && phase==='providerDialog') && all('.x-mask-msg,.bg-mask-message').some(visible)))) return null;
   if (phase==='location') return where;
   if (!where) return null;
@@ -866,7 +920,7 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
   }
   const xsdListTest=parameters.provider==='xsd' && args.kind==='test'
     && ['providerButton','providerOpening','providerDialog'].includes(phase);
-  if (xsdListTest || ['list','cardRow','listButton','sqliteVendor','providerVendor'].includes(phase)) {
+  if (xsdListTest || sqliteModal && where==='list' || ['list','cardRow','listButton','sqliteVendor','providerVendor'].includes(phase)) {
     if (where!=='list' || !visible(root)) return null;
     const store=globalThis.bg.ext.GetStoreSource?.(view.Store);
     const records=store?.getRange?.();
@@ -938,6 +992,12 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
       return controls[0];
     }
     if (!record || row.status!==args.target.status || row.provider!==args.target.provider) return null;
+    if (sqliteModal) {
+      const selected=globalThis.bg.ext.GetSelectedGridRecords(list);
+      if (row.provider!=='sqlite' || selected?.length!==1 || selected[0]!==record) return null;
+      return sqlite?.surface({task,phase,args,native,selector,exact,opening,windows,view,card:record.data.Data,
+        errorBox,runtime:sqlite.runtime});
+    }
     if (phase==='cardRow') {
       const element=render.getNode?.(record);
       return element && root.contains(element) && render.getRecord?.(element)===record?selector(element,false):null;
@@ -948,6 +1008,8 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
     const button=view.FCustomItems?.[args.name], element=button?.el?.dom;
     const control=selected?.length===1 && selected[0]===record && button?.disabled===false
       && native(element)===button && root.contains(element) ? selector(element):null;
+    if (args.captureSqlite) return control===args.captureSqlite && row.provider==='sqlite'
+      ? {view,card:record.data.Data,error:errorBox()?.cfg}:null;
     if (args.captureConfirmation) return confirmationOpening(control,{
       record,nativeCard:record.data.Data,store,records:[...records],
       title:'Удаление подключения',message:'Действительно удалить подключение '+record.data.Title+'?',caption:'Удалить',
@@ -959,7 +1021,7 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
     if (where!=='wizard' || await cardGuid(card)!==args.target.connection_id || card.ParentNode!==connections
       || view.FModelNode!==card.FConnectionNode) return null;
     requireOwnership();
-    if (phase!=='providerDialog' && !['sqliteDialog','sqlitePickerDialog'].includes(phase) && masked()) return null;
+    if (phase!=='providerDialog' && !sqliteModal && masked()) return null;
     const wizardTid=workflow.prefix+';WizardModelConnectionForm';
     const wizard=exact(wizardTid);
     if (!visible(wizard)) return null;
@@ -968,7 +1030,7 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
       return matches.length===1?matches[0]:null;
     };
     if (sqlite && phase.startsWith('sqlite'))
-      return sqlite.surface({task,phase,args,field,native,selector,exact,opening,wizard,windows,view,card,errorBox,fields:sqlite.fields,runtime:sqlite.runtime,safeDatabase});
+      return sqlite.surface({task,phase,args,field,native,selector,exact,opening,wizard,windows,view,card:card.FConnectionNode,errorBox,fields:sqlite.fields,runtime:sqlite.runtime,safeDatabase});
     if (phase==='sqliteWarning') return field('btnDone')?.textContent.trim()==='Всё равно продолжить'?'warning':null;
     const element=args.field && field(args.field);
     const committed=(fieldElement,value)=>{

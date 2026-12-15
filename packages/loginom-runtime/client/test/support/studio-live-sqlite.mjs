@@ -9,15 +9,35 @@ export function sqliteCases(database) {
   const tool='dock_connection_card', label='SQLitePilot';
   const step=(id,action,settings,expected)=>({id,tool,args:{action,label,settings},expected});
   const patch=(id,settings)=>step(id,'update_sqlite',settings,{settings});
+  const encrypted={encrypted:true,login_prompt:true};
+  const passwordRequired=(id,settings)=>({...step(id,'test_sqlite',settings,{}),
+    status:'NOT_APPLIED',code:'SQLITE_PASSWORD_PROMPT_REQUIRED'});
+  const activate=(id,active)=>({id,tool,args:{label,action:'set_active',active},expected:{active}});
   const test=(id,settings)=>step(id,'test_sqlite',settings,{test_passed:true,tested_settings:settings});
   return [
     {id:'create',tool,args:{action:'create',label,mode:'memory',database:'Pilot'},expected:{active:false}},
     patch('custom',{label_mode:'custom',title:label}),
     {id:'read',tool,args:{action:'read_sqlite',label},expected:{
-      enabled:{without_client:false,clear_pool:true,timeout:true,test:true,finish:true,connect:true},
-      settings:{mode:'memory',database:'Pilot',cache_size:0,without_client:false,
+      enabled:{login_prompt:false,login:false,password:false,without_client:false,clear_pool:true,timeout:true,test:true,finish:true,connect:true},
+      settings:{encrypted:false,login_prompt:false,mode:'memory',database:'Pilot',cache_size:0,without_client:false,
       journal:'default',synchronous:'default',temp:'default',like:'unicode',timeout:0,create_if_missing:false,
       system_tables:false,quote_names:true,unicode_case:true,unicode_nocase:true,single_session:false,clear_pool:false}}},
+    patch('encrypt-memory',encrypted),
+    {id:'read-encrypted',tool,args:{label,action:'read_sqlite'},expected:{
+      enabled:{login:false,password:false,login_prompt:true},settings:{...encrypted,mode:'memory',database:'Pilot'}}},
+    step('encrypted-blank','test_sqlite',{database:''},{test_passed:false,tested_settings:{...encrypted,database:''},
+      settings:{...encrypted,database:'Pilot'}}),
+    passwordRequired('prompt-memory',{database:'PromptMemory'}),
+    passwordRequired('prompt-new-file',{mode:'file',database,create_if_missing:true}),
+    {id:'read-after-prompt',tool,args:{label,action:'read_sqlite'},
+      expected:{settings:{...encrypted,mode:'memory',database:'Pilot',create_if_missing:false}}},
+    step('encrypted-cancel','cancel_sqlite',{mode:'file',database,encrypted:false},
+      {settings:{...encrypted,mode:'memory',database:'Pilot'}}),
+    {id:'connect-encrypted',tool,args:{label,action:'connect_sqlite'},expected:{active:true,settings:encrypted}},
+    activate('disconnect-encrypted',false),
+    activate('activate-encrypted',true),
+    activate('deactivate-encrypted',false),
+    patch('decrypt-memory',{encrypted:false,login_prompt:false}),
     ...['file','memory'].flatMap(mode=>[
       step('blank-test-'+mode,'test_sqlite',{mode,database:''},{test_passed:false,settings:{database:'Pilot'}}),
       {id:'blank-'+mode,tool,args:{label,action:'update_sqlite',settings:{mode,database:''},accept_empty:true},
@@ -36,6 +56,9 @@ export function sqliteCases(database) {
     step('create-file','test_sqlite',{mode:'file',database,create_if_missing:true,journal:'wal'},
       {test_passed:true,file_creation_possible:true,journal_change_possible:true,settings:{mode:'memory'}}),
     test('file-after-discard',{mode:'file',database,create_if_missing:false}),
+    patch('encrypt-file',{mode:'file',database,...encrypted}),
+    patch('encrypted-file-to-memory',{mode:'memory',database:'Pilot',...encrypted}),
+    patch('clear-encryption',{encrypted:false,login_prompt:false}),
     {id:'cancel-picker',tool,args:{label,action:'cancel_sqlite',file_picker:'cancel',settings:{mode:'file'}},
       expected:{settings:{mode:'memory',database:'Pilot'}}},
     step('picker-auto','update_sqlite',{label_mode:'auto'},{settings:{title:'Pilot',label_mode:'auto'}}),
@@ -163,12 +186,15 @@ async function checkSqlite(context) {
   try {
     const cases=sqliteCases(database);
     const create=cases.findIndex(step=>step.id==='create-file');
-    const before=await run(cases.slice(0,create));
+    const prompt=cases.findIndex(step=>step.id==='prompt-new-file');
+    const encryption=await run(cases.slice(0,prompt+1));
+    assert.equal(await storage.evaluate((fs,name)=>fs.FileExists(name),database),false);
+    const before=await run(cases.slice(prompt+1,create));
     assert.equal(await storage.evaluate((fs,name)=>fs.FileExists(name),database),false);
     const created=await run([cases[create]]);
     assert.equal(await storage.evaluate((fs,name)=>fs.FileExists(name),database),true);
     const controls=await run(cases.slice(create+1));
-    return before.concat(created,controls,await querySettings(context,database));
+    return encryption.concat(before,created,controls,await querySettings(context,database));
   } finally {
     const removed=await storage.evaluate(async(fs,path)=>{
       if (await fs.FileExists(path)) await fs.DeleteFile(path);

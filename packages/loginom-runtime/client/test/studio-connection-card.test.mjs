@@ -64,7 +64,8 @@ const secret='fixture confidential data';
 function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false,failedConnect=false,
   wrongSource=false,loseReply=false,neighbor=false,existingLink=false,connectionsError,memoryFailure,
   sqliteWarning=false,delayedTitle=false,decimalSeparator=',',sqliteError=false,journal=0,foreignDeletion=false,displayHidden=false,loseApplyReply=false,onRecord,
-  comboOpenDelay=0,foreignComboPicker,
+  comboOpenDelay=0,foreignComboPicker,sqlitePolicy=false,sqlitePolicyError,sqlitePolicyAfterOk,
+  sqliteActivationPrompt=false,sqlitePromptMismatch,
   collapsedPalette=false,unpaintedPalette=false,staleCheckboxPaint=false,checkboxError=false,
   slowWizard=false,applyFailure,idlessPaletteRow=false,delayedPaletteLayout=false,paletteRowTimeout=false,
   labelOnlyPalette=false,activeVendors=false,sectionCollapseDirection,accordionCollapseDirection,
@@ -72,7 +73,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   xsdExternalReference=false,xsdReadbackMismatch=false,xsdTestMismatch=false,xsdBrowser,createdXsdIcon=xsdIcon,
   xsdMask,xsdPickerFailure,xsdTestTitle='Loginom 7.4.2',packageFileName,xsdFileName}={}) {
   let clock=Date.now(), navigatorOpen=false, selected, paletteRecord, wizard, draft, groupOpen=false, paletteOpen=false, menuOpen=false;
-  let errorVisible=false;
+  let errorVisible=false, sqlitePromptOpen=false, promptDatabase, promptHeading;
   let pickerOpen=false, pickerCancelled=false, pickedPath='', xsdTestOpen=false, fixtureFile;
   let browserCalls=0;
   let pendingTitle;
@@ -101,7 +102,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     if (selector==='[data-recordid]') return candidates.filter(e=>e.record);
     if (selector==='.x-boundlist-item') return candidates.filter(e=>e.classes.includes('x-boundlist-item'));
     if (selector.startsWith('.x-window')) return candidates.filter(e=>e.classes.includes('x-window'));
-    if (selector.startsWith('.x-mask')) return candidates.filter(e=>selector.split(',').some(cls=>e.classes.includes(cls.slice(1))));
+    if (selector.startsWith('.x-mask') || selector.startsWith('.bg-mask-message')) return candidates.filter(e=>selector.split(',').some(cls=>e.classes.includes(cls.slice(1))));
     const filters=[...selector.matchAll(/\[data-tid([\^*\$]?=)("(?:[^"\\]|\\.)*")\]/g)];
     if (!filters.length) return [];
     return candidates.filter(e=>filters.every(([,op,encoded])=>{
@@ -121,6 +122,10 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
       checkVisibility:()=>when() && !hidden,
       getBoundingClientRect:()=>({width:hidden?0:100,height:hidden?0:30}),
       classList:{contains:cls=>classes.includes(cls)},
+      matches(selector){
+        const [required,...excluded]=selector.split(':not(');
+        return classes.includes(required.slice(1)) && excluded.every(value=>!classes.includes(value.slice(1,-1)));
+      },
       getAttribute:name=>name==='data-tid'?tid:null,
       contains(other){
         for (let cursor=other;cursor;cursor=cursor.parent) if (cursor===node) return true;
@@ -216,12 +221,29 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   const dialog=element('msgbox',{when:()=>errorVisible,classes:['x-window']});
   const message=element(null,{parent:dialog,when:()=>errorVisible,
     caption:connectionsError==='foreign'?'Ошибка фоновой операции.':'При переходе на "Module.Подключения" возникла ошибка.'});
+  const errorDetail=element(null,{parent:dialog,when:()=>errorVisible});
+  Object.defineProperty(dialog,'textContent',{get:()=>message.caption+' '+errorDetail.caption});
   element('msgbox;p.h;p.t',{parent:dialog,when:()=>errorVisible,caption:'Loginom 7.4.2'});
   const ok=bind(element('msgbox;tlb;ok',{parent:dialog,when:()=>errorVisible,caption:'OK',click:()=>{
     errorVisible=false;
-    gestures.push('close connections error');
+    gestures.push(errorDetail.caption?'close SQLite error':'close connections error');
+    if (sqlitePolicyAfterOk==='changed' && errorDetail.caption===sqlitePolicyError) draft.BusyTimeout++;
   }}));
   const errorBox=bind(dialog,{cfg:{},msg:{el:{dom:message}},msgButtons:{ok}});
+  const showSqliteError=(heading,detail)=>{
+    message.caption=heading;
+    errorDetail.caption=detail;
+    errorBox.cfg={title:'Loginom 7.4.2'};
+    errorVisible=true;
+  };
+  let policyRejections=0;
+  const rejectAfterDisabling=(button,heading)=>{
+    if (!sqlitePolicyError || !selected.settings?.UseEncryption || draft.UseEncryption) return false;
+    if (policyRejections++ && sqlitePolicyAfterOk!=='rejected-again') return false;
+    gestures.push('reject '+button);
+    showSqliteError(heading,sqlitePolicyError);
+    return true;
+  };
   let confirmAction;
   const prompt=element('msgbox-1',{when:()=>!!confirmAction,classes:['x-window']});
   const promptText=element(null,{parent:prompt,when:()=>prompt.isConnected});
@@ -380,6 +402,8 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   listView.FCustomItems.btnConnect=toolbar('btnConnect',()=>{
     gestures.push('toggle');
     if (failedConnect) throw Error(secret);
+    if (sqliteActivationPrompt && selected.settings?.UseEncryption && selected.data.ConnectionStatus!==1)
+      return openPasswordPrompt(selected.data.ConnectionPath,'Подключение к БД');
     selected.data.ConnectionStatus=selected.data.ConnectionStatus===1?2:1;
   });
   listView.FCustomItems.btnConfigConnection=toolbar('btnConfigConnection',()=>{
@@ -433,9 +457,38 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   const picker=element('OpenDialogForm',{parent:modalBody,when:()=>pickerOpen,classes:['x-window']});
   const windowManager={
     mask:{dom:xsdPickerFailure==='foreign-backdrop'?null:modalMask},
-    getActive:()=>pickerOpen?pickerComponent:null,
+    getActive:()=>sqlitePromptOpen && sqlitePromptMismatch!=='inactive'?dbPromptComponent:pickerOpen?pickerComponent:null,
   };
   const pickerComponent=bind(picker,{$className:'bg.filedialog.view.OpenDialogForm',modal:true,zIndexManager:windowManager});
+  const promptTid='DBLoginPromptForm';
+  const dbPrompt=element(promptTid,{parent:modalBody,when:()=>sqlitePromptOpen,classes:['x-window']});
+  const dbPromptComponent=bind(dbPrompt,{
+    $className:sqlitePromptMismatch==='class'?'Other':'bg.app.view.DBLoginPromptForm',
+    modal:sqlitePromptMismatch!=='modeless',title:'Подключение к БД',
+    zIndexManager:sqlitePromptMismatch==='manager'?{}:windowManager,
+  });
+  const promptField=(name,fields,caption,click)=>bind(element(promptTid+';'+name,{
+    parent:dbPrompt,when:()=>sqlitePromptOpen,caption,click,
+  }),fields);
+  promptField('edtDatabaseTag',{readOnly:sqlitePromptMismatch!=='tag'});
+  promptField('edtDatabasePath',{readOnly:sqlitePromptMismatch!=='editable-path',
+    getValue:()=>sqlitePromptMismatch==='path'?'anotherDB':promptDatabase});
+  promptField('edtLogin',{disabled:sqlitePromptMismatch!=='login',getValue:()=>sqlitePromptMismatch==='user'?'other':''});
+  promptField('edtPassword',{readOnly:sqlitePromptMismatch==='password',inputType:'password',
+    getValue:()=>assert.fail('Read the password prompt value')});
+  promptField('btnApply',{disabled:sqlitePromptMismatch==='apply'},'Подключиться',()=>assert.fail('Submitted password prompt'));
+  promptField('btnCancel',{},sqlitePromptMismatch==='cancel'?'Закрыть':'Отмена',()=>{
+    sqlitePromptOpen=false;
+    gestures.push('cancel password prompt');
+    showSqliteError(promptHeading,'Подключение прервано');
+  });
+  element(null,{when:()=>sqlitePromptOpen && sqlitePromptMismatch==='mask',classes:['x-mask-msg']});
+  function openPasswordPrompt(database,heading) {
+    promptDatabase=database;
+    promptHeading=heading;
+    sqlitePromptOpen=true;
+    gestures.push('password prompt');
+  }
   const filename=element('OpenDialogForm;edtFileName',{parent:picker,when:()=>pickerOpen});
   const filenameInput=element(null,{parent:filename,when:()=>pickerOpen});
   filenameInput.input=true;
@@ -532,10 +585,20 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   }
   const sqliteField=name=>setting(name.startsWith('fld')||name.startsWith('cbx')?name:'ped'+name+';ValueControl');
   bind(sqliteField('WithoutClient'),{disabled:true,getValue:()=>false});
+  bind(sqliteField('Login'),{disabled:true,getValue:()=>''});
+  const password=bind(sqliteField('Password'),{
+    getValue:()=>assert.fail('Read the SQLite password'),
+    getRawValue:()=>assert.fail('Read the raw SQLite password'),
+  });
+  Object.defineProperty(password,'disabled',{get:()=>!draft.UseEncryption || !!draft.LoginPrompt});
   for (const name of ['UseEncryption','LoginPrompt','fldDescription','PragmaCacheSize','BusyTimeout','CreateDBIfNotExists','NoCaseAsUnicode',
     'LowUpUnicode','SystemTables','QuotedObjectNames','ClearPoolOnDeactivate','SingleConnectionMode']) {
     const parent=sqliteField(name);
-    const input=element(null,{parent,when:()=>parent.isConnected,click:()=>{draft[name]=!draft[name];}});
+    const input=element(null,{parent,when:()=>parent.isConnected,click:()=>{
+      draft[name]=!draft[name];
+      if (name==='UseEncryption') draft.LoginPrompt=sqlitePolicy && draft.UseEncryption;
+      if (['UseEncryption','LoginPrompt'].includes(name)) gestures.push('toggle '+name);
+    }});
     input.fill=value=>{
       if (name==='fldDescription') draft[name]=value;
       else {
@@ -544,6 +607,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
       }
     };
     const cmp=bind(parent,{decimalSeparator,inputEl:{dom:input},displayEl:{dom:input},getValue:()=>draft[name]??false});
+    if (name==='LoginPrompt') Object.defineProperty(cmp,'disabled',{get:()=>!draft.UseEncryption || sqlitePolicy});
     if (name==='ClearPoolOnDeactivate') Object.defineProperty(cmp,'disabled',{get:()=>draft.SingleConnectionMode});
   }
   for (const [name,labels] of Object.entries({
@@ -581,22 +645,24 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   }
   bind(setting('btnTestConnection',()=>{
     gestures.push('test SQLite');
-    if (sqliteError) {
-      message.caption='Тестирование соединения';
-      errorBox.cfg={title:'Loginom 7.4.2'};
-      errorVisible=true;
+    if (rejectAfterDisabling('test','Тестирование соединения')) return;
+    if (sqliteError || draft.UseEncryption && !draft.path.trim()) {
+      showSqliteError('Тестирование соединения','Ошибка строки подключения');
       return;
     }
+    if (draft.UseEncryption && draft.LoginPrompt) return openPasswordPrompt(draft.path,'Тестирование соединения');
     globals.Ext.Msg=testMessage;
     testMessage.cfg={title:'Тестирование соединения'};
     xsdTestOpen=true;
   }));
   bind(setting('btnExecute',()=>{
     gestures.push('connect SQLite');
+    if (sqliteActivationPrompt && draft.UseEncryption) return openPasswordPrompt(draft.path,'Подключение к БД');
     selected.data.ConnectionStatus=1;
     open(connections,listView);
   }));
   const applyButton=setting('btnDone',()=>{
+    if (rejectAfterDisabling('done','Ошибка применения параметров')) return;
     if (sqliteWarning && applyButton.caption==='Готово') {
       gestures.push('warning');
       applyButton.caption='Всё равно продолжить';
@@ -1795,6 +1861,188 @@ test('W2 SQLite reads wizard settings without applying changes or exposing crede
   assert.ok(!JSON.stringify(result).includes(secret));
   assert.deepEqual(f.gestures,[]);
   assert.ok(f.current());
+});
+
+test('W2 SQLite reads encryption and available controls on a card with a saved password',async()=>{
+  const records=[];
+  const f=fixture({initial:[{}],onRecord:record=>records.push(record)});
+  f.cards[0].settings={UseEncryption:true,LoginPrompt:false};
+  const result=await f.run({action:'read_sqlite',connection_id:sqliteId});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.partialDeepStrictEqual(result.output.settings,{encrypted:true,login_prompt:false});
+  assert.partialDeepStrictEqual(result.output.enabled,{login_prompt:true,login:false,password:true});
+  assert.ok(!JSON.stringify({result,records}).includes(secret));
+  assert.ok(f.current());
+});
+
+test('W2 SQLite enables encryption with and without a forced prompt and discards encryption edits',async()=>{
+  for (const sqlitePolicy of [false,true]) {
+    const f=fixture({initial:[{}],sqlitePolicy});
+    const run=(action,operation_id,settings)=>f.run({action,operation_id,connection_id:sqliteId,settings});
+    const file={mode:'file',database:'/fixture/example.db',encrypted:true};
+    const updated=await run('update_sqlite','encrypted-file',file);
+    assert.equal(updated.status,'SUCCEEDED',JSON.stringify(updated.error));
+    assert.partialDeepStrictEqual(updated.output.settings,{...file,login_prompt:true});
+    assert.equal(f.gestures.includes('toggle LoginPrompt'),!sqlitePolicy);
+    const cancelled=await run('cancel_sqlite','discard-unencrypted',{mode:'memory',database:'Other',encrypted:false});
+    assert.equal(cancelled.status,'SUCCEEDED',JSON.stringify(cancelled.error));
+    assert.partialDeepStrictEqual(cancelled.output.settings,{...file,login_prompt:true});
+    const disabled=await run('update_sqlite','unencrypted-memory',{mode:'memory',database:'Other',encrypted:false});
+    assert.equal(disabled.status,'SUCCEEDED',JSON.stringify(disabled.error));
+    assert.partialDeepStrictEqual(disabled.output.settings,{mode:'memory',database:'Other',encrypted:false,login_prompt:false});
+    const discarded=await run('cancel_sqlite','discard-encryption',{encrypted:true});
+    assert.equal(discarded.status,'SUCCEEDED',JSON.stringify(discarded.error));
+    assert.partialDeepStrictEqual(discarded.output.settings,{encrypted:false,login_prompt:false});
+  }
+});
+
+test('W2 SQLite rejects password arguments and unsafe flag combinations before Studio',async()=>{
+  const f=fixture({initial:[{}]});
+  for (const settings of [
+    {encrypted:false,login_prompt:true},{encrypted:true,login_prompt:false},{login_prompt:false},
+    {encrypted:true,password:'fixture input'},
+  ]) {
+    await assert.rejects(f.run({action:'update_sqlite',connection_id:sqliteId,settings}),/encryption|stored password|schema|password/i);
+  }
+  assert.equal(f.browserCalls(),0);
+});
+
+test('W2 SQLite refuses to use a card with a saved password and permits only edits that repair it',async()=>{
+  for (const action of ['update_sqlite','cancel_sqlite','test_sqlite','connect_sqlite','set_active']) {
+    const f=fixture({initial:[{}]});
+    f.cards[0].settings={UseEncryption:true,LoginPrompt:false};
+    const extra=action==='set_active'?{active:true}:action==='connect_sqlite'?{}:
+      {settings:action==='test_sqlite'?{encrypted:false}:{timeout:32}};
+    const result=await f.run({action,connection_id:sqliteId,...extra});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.error.code,'SQLITE_SAVED_PASSWORD_UNSUPPORTED');
+    assert.equal(result.effect_possible,false);
+    assert.deepEqual(f.gestures,[]);
+    assert.ok(f.current());
+  }
+  for (const settings of [{encrypted:false},{login_prompt:true}]) {
+    const f=fixture({initial:[{}]});
+    f.cards[0].settings={UseEncryption:true,LoginPrompt:false};
+    const discarded=await f.run({action:'cancel_sqlite',connection_id:sqliteId,settings});
+    assert.equal(discarded.status,'SUCCEEDED',JSON.stringify(discarded));
+    assert.partialDeepStrictEqual(discarded.output.settings,{encrypted:true,login_prompt:false});
+    const repaired=await f.run({action:'update_sqlite',operation_id:'repair',connection_id:sqliteId,settings});
+    assert.equal(repaired.status,'SUCCEEDED',JSON.stringify(repaired));
+    assert.partialDeepStrictEqual(repaired.output.settings,settings);
+  }
+});
+
+test('W2 SQLite acknowledges the policy refusal and retries Done or Test exactly once',async()=>{
+  for (const action of ['update_sqlite','test_sqlite']) {
+    const f=fixture({initial:[{}],sqlitePolicy:true,sqlitePolicyError:'Запрещено отключать запрос пароля'});
+    f.cards[0].settings={UseEncryption:true,LoginPrompt:true};
+    const result=await f.run({action,connection_id:sqliteId,settings:{encrypted:false}});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(f.gestures,action==='update_sqlite'
+      ?['toggle UseEncryption','reject done','close SQLite error','finish card']
+      :['toggle UseEncryption','test SQLite','reject test','close SQLite error','test SQLite']);
+    assert.equal((result.output.tested_settings??result.output.settings).encrypted,false);
+    assert.ok(f.current());
+  }
+});
+
+test('W2 SQLite does not repeat the policy retry or dispatch after settings drift',async()=>{
+  for (const sqlitePolicyAfterOk of ['rejected-again','changed']) {
+    const f=fixture({initial:[{}],sqlitePolicyError:'Отключение запроса пароля запрещено',sqlitePolicyAfterOk});
+    f.cards[0].settings={UseEncryption:true,LoginPrompt:true};
+    const result=await f.run({action:'update_sqlite',connection_id:sqliteId,settings:{encrypted:false}});
+    assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+    assert.deepEqual(f.gestures,['toggle UseEncryption','reject done','close SQLite error',
+      ...(sqlitePolicyAfterOk==='rejected-again'?['reject done']:[])]);
+    assert.equal(f.cards[0].settings.UseEncryption,true);
+  }
+});
+
+test('W2 SQLite does not retry Test or dismiss a foreign Done error when disabling encryption',async()=>{
+  for (const action of ['update_sqlite','test_sqlite']) {
+    const f=fixture({initial:[{}],sqlitePolicyError:'Не указана строка подключения'});
+    f.cards[0].settings={UseEncryption:true,LoginPrompt:true};
+    const result=await f.run({action,connection_id:sqliteId,settings:{encrypted:false}});
+    if (action==='test_sqlite') {
+      assert.equal(result.output.test_passed,false);
+      assert.equal(f.gestures.filter(gesture=>gesture==='test SQLite').length,1);
+    } else {
+      assert.equal(result.status,'AMBIGUOUS');
+      assert.deepEqual(f.gestures,['toggle UseEncryption','reject done']);
+    }
+    assert.equal(f.cards[0].settings.UseEncryption,true);
+  }
+});
+
+test('W2 SQLite cancels its password prompt and verifies rollback without a possible effect',async()=>{
+  for (const settings of [
+    {encrypted:true,database:'PromptMemory'},
+    {encrypted:true,mode:'file',database:'/fixture/prompt.db',create_if_missing:true},
+  ]) {
+    const f=fixture({initial:[{}]});
+    const result=await f.run({action:'test_sqlite',connection_id:sqliteId,settings});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.error.code,'SQLITE_PASSWORD_PROMPT_REQUIRED');
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.cleanup_complete,true);
+    assert.deepEqual(f.gestures.slice(-4),['test SQLite','password prompt','cancel password prompt','close SQLite error']);
+    const read=await f.run({action:'read_sqlite',operation_id:'after-prompt',connection_id:sqliteId});
+    assert.partialDeepStrictEqual(read.output.settings,{mode:'memory',database:'old_db',encrypted:false,login_prompt:false});
+  }
+});
+
+test('SQLITE-72 reports an empty address error before a password prompt',async()=>{
+  const f=fixture({initial:[{}]});
+  const result=await f.run({action:'test_sqlite',connection_id:sqliteId,settings:{database:'',encrypted:true}});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.test_passed,false);
+  assert.partialDeepStrictEqual(result.output.tested_settings,{database:'',encrypted:true,login_prompt:true});
+  assert.ok(!f.gestures.includes('password prompt'));
+});
+
+test('W2 SQLite leaves a password form untouched when ownership or its controls differ',async()=>{
+  for (const sqlitePromptMismatch of ['path','tag','editable-path','login','user','password','apply','cancel','mask','class','modeless','inactive','manager']) {
+    const f=fixture({initial:[{}],sqlitePromptMismatch});
+    const result=await f.run({action:'test_sqlite',connection_id:sqliteId,settings:{encrypted:true}});
+    assert.equal(result.status,'AMBIGUOUS',JSON.stringify({sqlitePromptMismatch,result}));
+    assert.equal(result.cleanup_complete,false);
+    assert.ok(!f.gestures.includes('cancel password prompt'),sqlitePromptMismatch);
+  }
+});
+
+test('W2 SQLite connects and activates encrypted cards and cancels an unexpected password prompt',async()=>{
+  for (const action of ['connect_sqlite','set_active']) {
+    for (const sqliteActivationPrompt of [false,true]) {
+      const f=fixture({initial:[{}],sqliteActivationPrompt});
+      f.cards[0].settings={UseEncryption:true,LoginPrompt:true};
+      const args={action,connection_id:sqliteId,...(action==='set_active'?{active:true}:{})};
+      const result=await f.run(args);
+      if (sqliteActivationPrompt) {
+        assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+        assert.equal(result.error.code,'SQLITE_PASSWORD_PROMPT_REQUIRED');
+        assert.equal(result.effect_possible,false);
+        assert.equal(result.cleanup_complete,true);
+        assert.equal(f.cards[0].data.ConnectionStatus,2);
+        assert.equal(f.gestures.filter(gesture=>gesture==='cancel password prompt').length,1);
+      } else {
+        assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+        assert.equal(result.output.active,true);
+      }
+      assert.ok(f.current());
+    }
+    const f=fixture({initial:[{memory:false,value:'/fixture/prompt.db'}]});
+    f.cards[0].settings={UseEncryption:true,LoginPrompt:true,CreateDBIfNotExists:true};
+    const blocked=await f.run({action,connection_id:sqliteId,...(action==='set_active'?{active:true}:{})});
+    assert.equal(blocked.error.code,'SQLITE_CREATION_REQUIRES_PERMISSION');
+    assert.deepEqual(f.gestures,[]);
+    if (action==='connect_sqlite') {
+      const connected=await f.run({action,connection_id:sqliteId,operation_id:'confirmed-creation',
+        settings:{create_if_missing:true}});
+      assert.equal(connected.status,'SUCCEEDED',JSON.stringify(connected));
+      assert.partialDeepStrictEqual(connected.output,{active:true,file_creation_possible:true,
+        settings:{encrypted:true,login_prompt:true}});
+    }
+  }
 });
 
 test('W2 SQLite scopes text in GUID receipts and removes SQLite text from action records',async()=>{
