@@ -46,6 +46,13 @@ function fixture(fault) {
  const download=async(p,t,read)=>{downloads++;
   if(fault==='download_toast')await read(p);assert.equal(t.file_ref,'file');assert.equal(t.snapshot.ui.elements[0].label,name);
   if(fault==='lost_download')throw Error('Lost downloader response');
+  // The native file grid re-renders after an upload: the download refuses before any reveal scroll or gesture.
+  if(fault?.startsWith('epoch_')&&(downloads===1||fault==='epoch_reveal_always')){
+   const reveal=fault.startsWith('epoch_reveal'),checks={observation:true,authenticated:true,origin:true,build:true,workflow:true,
+    epoch:false,tab:fault!=='epoch_context_tab',package:true,storage:true,dialogs:true,masks:true};
+   return {status:'NOT_APPLIED',phase:reveal?'revealing':'preconditions',effect_possible:false,cleanup_complete:true,
+    error:{code:reveal?'DOWNLOAD_REVEAL_EPOCH_CHANGED':'DOWNLOAD_CONTEXT_CHANGED'},trace:reveal?[]:[{event:'download_context_refused',checks}]};
+  }
   return {status:'SUCCEEDED',effect_possible:true,cleanup_complete:true,trace:[{event:'download_saved'}]};};
  const ready=async(p,t,deadline,trace,minimum=null,refresh=null)=>{
   deadlines.push(deadline);
@@ -135,6 +142,23 @@ for(const version of ['stable','mtime','size'])test('shutdown download confirms 
 test('private discovery reveals a buffered authorized row and delegates exactly one download',async()=>{
  const f=fixture(),r=await f.run();assert.equal(r.status,'SUCCEEDED');assert.deepEqual(f.moves,[700,1400]);assert.equal(f.downloads,1);
  assert.equal(r.trace.filter(e=>e.event==='artifact_discovery_scroll').length,2);assert.equal(r.trace.at(-1).event,'download_saved');
+});
+test('discovery rediscovers the row after a proven epoch refusal before any reveal or gesture',async()=>{
+ const {verifiedDiscoveryReference}=await import('../lib/artifact-discovery.mjs');
+ const artifact={name:'source.csv',upload:{directory:'/user/dock-p3'}},binding={document:'doc',active_tab_ref:'tab',workflow_ref:{prefix:'MF;TF-2'}};
+ for(const fault of ['epoch_reveal','epoch_context']){
+  const f=fixture(fault),r=await f.run();
+  assert.equal(r.status,'SUCCEEDED',fault+' '+r.error?.code);assert.equal(f.downloads,2);assert.deepEqual(f.moves,[700,1400]);
+  // The host accepts exactly one discovery proof, bound to the final download.
+  assert.equal(r.trace.filter(e=>e.event==='artifact_file_discovered').length,1);
+  const trace=r.trace.map(e=>e.file_ref==='file'?{...e,file_ref:'ui-file'}:e);
+  assert.equal(verifiedDiscoveryReference(artifact,binding,{output:{file_ref:'ui-file'},trace}),'ui-file');
+ }
+ for(const fault of ['epoch_context_tab','epoch_reveal_always']){
+  const f=fixture(fault),r=await f.run();
+  assert.equal(r.status,'AMBIGUOUS',fault);assert.equal(r.effect_possible,true);
+  assert.equal(f.downloads,fault==='epoch_context_tab'?1:3);
+ }
 });
 test('private discovery refreshes a cached pending row before downloading exact server-side bytes',async()=>{
  const f=fixture('pending_size'),r=await f.run();assert.equal(r.status,'SUCCEEDED');assert.equal(f.downloads,1);assert.ok(f.waits>=1);

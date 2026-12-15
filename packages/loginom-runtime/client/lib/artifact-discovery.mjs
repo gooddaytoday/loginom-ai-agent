@@ -296,7 +296,7 @@ export async function discoverArtifactAndDownload(page,task,ui,download,reveal,w
   return true;
  };
  try {
-  let reset=false,missingRowRefreshed=false;
+  let reset=false,missingRowRefreshed=false,epochRetries=0;
   for(let step=0;step<96&&Date.now()<deadline;step++) {
    const readiness=await waitReady(page,task,deadline,trace);
    const directory=await settledDirectory();
@@ -333,6 +333,17 @@ export async function discoverArtifactAndDownload(page,task,ui,download,reveal,w
     uncertain=true;const outcome=await download(page,{...task,file_ref:ref,snapshot:observed.output},read,act,reveal);
     uncertain=false;
     trace.push(...outcome.trace);
+    // Loginom re-renders the file grid after an upload. A DOM epoch change that
+    // refused the download before any reveal or gesture has no effect (as in
+    // text export): rediscover the row from a fresh read instead of reporting
+    // the earlier discovery scroll as an uncertain download. Keep one proof.
+    const checks=outcome.trace.find(e=>e.event==='download_context_refused')?.checks;
+    if(epochRetries<2&&outcome.status==='NOT_APPLIED'&&outcome.effect_possible===false&&outcome.cleanup_complete===true
+      &&(outcome.phase==='revealing'&&outcome.error?.code==='DOWNLOAD_REVEAL_EPOCH_CHANGED'
+       ||outcome.error?.code==='DOWNLOAD_CONTEXT_CHANGED'&&checks?.epoch===false&&Object.keys(checks).every(k=>k==='epoch'||checks[k]===true))){
+     epochRetries++;trace[trace.findLastIndex(e=>e.event==='artifact_file_discovered')].event='artifact_file_rediscovery';
+     continue;
+    }
     if(beforeVersion&&outcome.status==='SUCCEEDED'){
      // Refresh the same FileStore before accepting its post-copy version.
      // Re-reading the cached row alone misses replacements by another session.
