@@ -7,7 +7,8 @@ import {createActionRuntime} from '../lib/executor.mjs';
 import {runRestStep} from '../lib/rest-step.mjs';
 import {createRestRequestNodeSupport} from '../lib/rest-request-node.mjs';
 
-const cases={reuse:'D88 reuses the confirmed existing REST service reference without another palette drag',render_wait:'REST waits for the created connection port to render without repeating the drag',wrongref:'REST rejects a rendered port belonging to another node type',refresh:'REST refreshes its loaded empty palette once, then waits for rows before one drag',refresh_foreign:'REST refuses refreshing a palette after its workflow owner changes',refresh_populated:'REST does not refresh a palette that already contains tree rows',mime:'REST explicitly writes and rereads the saved allowed response Content-Type',mime_stale:'REST refuses an allowed response Content-Type that did not persist',input:'a retained visible REST container cannot authorize filling its zero-sized input',parameter:'REST waits for the added parameter type before checking string bindings',palette:'REST waits for the newly expanded palette item before its single drag',animation:'REST does not start a drag from a hit-testable row inside its native tree animation',expander:'REST expands the moving connection tree with one stable locator click',confirm:'REST confirms one owned active-connection deactivation',foreign:'REST refuses a deactivation question belonging to another connection tree'};
+// D4c: the palette row slides with the accordion; only its settled centre may be pressed.
+const cases={slide:'REST presses the connection palette row only after it stops sliding',reuse:'D88 reuses the confirmed existing REST service reference without another palette drag',render_wait:'REST waits for the created connection port to render without repeating the drag',wrongref:'REST rejects a rendered port belonging to another node type',refresh:'REST refreshes its loaded empty palette once, then waits for rows before one drag',refresh_foreign:'REST refuses refreshing a palette after its workflow owner changes',refresh_populated:'REST does not refresh a palette that already contains tree rows',mime:'REST explicitly writes and rereads the saved allowed response Content-Type',mime_stale:'REST refuses an allowed response Content-Type that did not persist',input:'a retained visible REST container cannot authorize filling its zero-sized input',parameter:'REST waits for the added parameter type before checking string bindings',palette:'REST waits for the newly expanded palette item before its single drag',animation:'REST does not start a drag from a hit-testable row inside its native tree animation',expander:'REST expands the moving connection tree with one stable locator click',confirm:'REST confirms one owned active-connection deactivation',foreign:'REST refuses a deactivation question belonging to another connection tree'};
 Object.assign(cases,{reuse_hidden_controls:'D88 reveals a reference through its rendered body when its hover controls are absent',reuse_foreign:'D88 refuses a different requested service before changing its settings',reuse_module:'D88 refuses a reference whose source belongs to another module',reuse_changed:'D88 refuses a service edge changed during persisted readback',reuse_ambiguous:'D88 refuses ambiguous existing service edges',reuse_incomplete:'D88 refuses an incomplete graph before reference navigation',placement_below:'REST finds a free visible drop when its preferred row is below the canvas',placement_scrolled:'REST places one connection inside a zoomed translated and scrolled canvas',placement_full:'REST refuses an unconfirmed crowded-canvas reveal without starting a drag'});
 Object.assign(cases,{
  reuse_soap_alias:'SOAP reuses the linked service via its saved custom label',
@@ -38,7 +39,7 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
  let nativeUrl='',nativeLabel='REST-сервис',pendingUrl=false,pendingLabel=false;
  const settleFields=()=>{if(pendingUrl){nativeUrl=url;label='REST: '+url;pendingUrl=false;}if(pendingLabel){nativeLabel=label;pendingLabel=false;}};
  if(reusing){label='Echo';url='https://httpbin.org/anything';paramName='Key';added=true;}
- let held=false,dragMoves=0,downCount=0,upCount=0,expanded=stage!=='expander',expansions=0;
+ let pointer=null,held=false,dragMoves=0,downCount=0,upCount=0,expanded=stage!=='expander',expansions=0;
  let opening=false,confirmations=0,responseType='application/json',responseFills=0,wizardCloses=0,referenceReads=0;
  let refreshes=0,paletteReads=0,navigationCalls=0,navigated=false,nativeScale=stage==='placement_reselect'?0.4240976183724846:1,outline=false,zoomClicks=0,vendorRestores=0;
  let checkpointPending=false,checkpointReads=0;
@@ -130,7 +131,9 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
     return result;
    }
    const zero=input&&selector.includes('pedURL')&&++urlPoints%2===1||selector.includes(item)&&++palettePoints===1&&stage!=='animation';
-   const element={getBoundingClientRect:()=>({x:100,y:100,width:zero?0:100,height:zero?0:24}),
+   // slide: reads 2-4 see the row moving up 30 px each; it rests at y=100 from read 5.
+   const rowY=stage==='slide'&&selector.includes(item)&&palettePoints<5?100+(5-palettePoints)*30:100;
+   const element={getBoundingClientRect:()=>({x:100,y:rowY,width:zero?0:100,height:zero?0:24}),
     getAttribute:()=>JSON.parse(selector.slice(10,-1)),closest:selector=>selector==='[data-tid]'?element:selector==='.x-tree-animator-wrap'&&stage==='animation'&&lastSelector.includes(item)&&palettePoints===1?{}:null,contains:()=>false,classList:{contains:()=>false}};
    globalThis.document={elementFromPoint:()=>element};
    return fn(element);
@@ -145,8 +148,9 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
   press:async()=>{},
  });
  const page={locator,mouse:{click:async()=>{if(lastSelector.includes('pedVerb;ValueControl;boundlist;'))method=stage.startsWith('c5_request_')?'POST':stage.slice(3);if(lastSelector.includes(';ReferenceInfo'))sourceController.FController.constructor.name='ConnectionsViewWizard';if(lastSelector.includes('pnlVendorsContainer;p.h;p.t'))vendorRestores++;if(lastSelector.includes(';WizardModelConnectionForm;btnDone')){if(stage==='plain_label')settleFields();wizardCloses++;}if(lastSelector.includes('btnAdd'))added=true;if(lastSelector.includes('btnConfigConnection')&&['confirm','foreign'].includes(stage))opening=true;if(lastSelector.includes('msgbox;tlb;yes')){confirmations++;assert.equal(confirmations,1);}},dblclick:async()=>{if(soap&&lastSelector.includes('SOAP-сервис')){soapCreations++;throw Error('fixture saw an unexpected SOAP connection creation');}},
-  move:async()=>{if(!held&&reusing)referenceMoves++;if(held){dragMoves++;}},
-  down:async()=>{assert.equal(palettePoints,2);if(stage==='palette')throw Error('fixture stopped before the sole palette drag');held=true;downCount++;},
+  move:async(x,y)=>{pointer={x,y};if(!held&&reusing)referenceMoves++;if(held){dragMoves++;}},
+  // Two equal hit-tested reads after the zero-size one, plus the check just before the press.
+  down:async()=>{assert.equal(pointer.y,112,'press at the settled row centre');assert.equal(palettePoints,stage==='slide'?7:4);if(stage==='palette')throw Error('fixture stopped before the sole palette drag');held=true;downCount++;},
   up:async()=>{held=false;upCount++;}},waitForTimeout:async()=>{if(stage==='plain_label')settleFields();if(stage==='refresh_populated')throw Error('fixture stopped while waiting for existing rows');},
   evaluate:async(fn,arg)=>{
    const code=fn.toString();if(reusing&&(code.includes('REST connection reference changed')||code.includes('REST reference source owner differs')||code.includes('actual=b.node.FConnectionNode')))return sourceRead(fn,arg);if(code.includes('packageNode=false')&&checkpointPending&&fault==='owner')return false;
@@ -226,8 +230,8 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
    assert.equal(result.placement_navigation.view.scroll.y,0);return;
   }
   if(stage==='plain_label'){assert.equal(result.verified,true,result.error);assert.deepEqual(result.connection.query_parameters,[]);assert.equal(queryFills,0);return;}
-  assert.equal(result.verified,['animation','expander','confirm','mime','refresh','render_wait','placement_below','placement_scrolled','placement_crowded','placement_native'].includes(stage),result.error);
-  if(['animation','expander','confirm','mime','refresh','render_wait','placement_below','placement_scrolled','placement_crowded','placement_native'].includes(stage)){assert.equal(result.connection.reference_node_id,'rest-reference');assert.equal(result.cleanup_complete,true);}
+  assert.equal(result.verified,['slide','animation','expander','confirm','mime','refresh','render_wait','placement_below','placement_scrolled','placement_crowded','placement_native'].includes(stage),result.error);
+  if(['slide','animation','expander','confirm','mime','refresh','render_wait','placement_below','placement_scrolled','placement_crowded','placement_native'].includes(stage)){assert.equal(result.connection.reference_node_id,'rest-reference');assert.equal(result.cleanup_complete,true);}
   else if(['placement_changed','placement_unknown','placement_hidden','placement_late_changed'].includes(stage)){
    assert.match(result.error,['placement_changed','placement_late_changed'].includes(stage)?/Graph changed/:stage==='placement_unknown'?/Lost viewport reply/:/not fully visible/);
    assert.equal(navigationCalls,1);assert.equal(downCount,0);assert.equal(upCount,0);assert.equal(result.effect_possible,true);
@@ -266,13 +270,13 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
   if(stage==='placement_crowded'){assert.equal(navigationCalls,1);assert.equal(downCount,1);assert.equal(upCount,1);}
   if(stage==='render_wait')assert.equal(referenceReads,3);
   if(stage==='expander')assert.equal(expansions,1);
-  assert.equal(fills,1);assert.equal(urlPoints,['palette','animation','expander','confirm','mime','refresh','render_wait','placement_below','placement_scrolled','placement_crowded','placement_native'].includes(stage)?6:4);assert.ok(visibleChecks>0);
+  assert.equal(fills,1);assert.equal(urlPoints,['slide','palette','animation','expander','confirm','mime','refresh','render_wait','placement_below','placement_scrolled','placement_crowded','placement_native'].includes(stage)?6:4);assert.ok(visibleChecks>0);
   if(stage==='refresh'){assert.equal(refreshes,1);assert.equal(paletteReads,3);assert.equal(downCount,1);assert.equal(upCount,1);}
   if(stage==='confirm')assert.equal(confirmations,1);
   if(stage==='mime'){assert.equal(responseFills,1);assert.equal(wizardCloses,2);assert.equal(result.connection.response_content_type,'text/html');}
   if(!['mime','mime_stale'].includes(stage)){assert.equal(responseFills,0);assert.equal(Object.hasOwn(result.connection??{},'response_content_type'),false);}
   if(stage==='parameter'){assert.equal(parameterReads,2);assert.equal(queryFills,1);}
-  if(['palette','animation','expander'].includes(stage)){assert.equal(palettePoints,2);assert.equal(queryFills,1);}
+  if(['palette','animation','expander'].includes(stage)){assert.equal(palettePoints,4);assert.equal(queryFills,1);}
  }finally{
   for(const [key,value]of Object.entries(previous))if(value===undefined)delete globalThis[key];else globalThis[key]=value;
  }
