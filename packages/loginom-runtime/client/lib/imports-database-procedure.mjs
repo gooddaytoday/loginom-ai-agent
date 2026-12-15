@@ -69,7 +69,9 @@ export async function configureDatabaseImportBrowser(page,t,readContext){
     const editor=find(wiz+'cmpQueryCM').locator('.CodeMirror');
     // SQL mode becomes active before its editor is rendered on the first switch.
     await wait('SQL editor readiness',async()=>await editor.count()===1&&await editor.isVisible(),Math.min(t.deadline,Date.now()+15000));
-    await click(editor);await page.keyboard.press('Control+A');await page.keyboard.insertText(t.sql);
+    // Control+A only moves the caret on macOS: the new SQL was inserted before
+    // the saved one. Select the editor text with the platform select-all.
+    await click(editor);await page.keyboard.press('ControlOrMeta+A');await page.keyboard.insertText(t.sql);
     s=await wait('SQL text',async()=>{const v=await state();return (v.sql??'').replace(/\r\n/g,'\n')===t.sql?v:null;});
    }
    need(s.connected&&s.sql_mode===(t.mode==='sql')&&(t.mode==='sql'?s.sql.replace(/\r\n/g,'\n')===t.sql:s.table===t.table),'requested source readback differs');

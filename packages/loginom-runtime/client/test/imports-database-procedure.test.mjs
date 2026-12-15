@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {chromium} from 'playwright-core';
 import {chromiumSandbox} from './support/chromium-fixture.mjs';
 import {createDatabaseImportNodeSupport} from '../lib/imports-database-node.mjs';
+import {configureDatabaseImportBrowser} from '../lib/imports-database-procedure.mjs';
 
 test('database SQL configuration waits for its editor on the first mode switch',async t=>{
  const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox,args:['--no-proxy-server']});
@@ -72,4 +73,32 @@ test('database SQL configuration waits for its editor on the first mode switch',
   assert.equal(audit.typed,0);assert.equal(audit.nexts,0);
   assert.match(result.error,fault==='absent'?/SQL editor.*did not settle/:fault==='native_error'?/Connection lost/:/owned node wizard changed/);
  });
+});
+
+// D4b: on macOS Control+A only moves the CodeMirror caret to the line start, so
+// replacing the SQL of an EXISTING node inserted the new query before the old
+// one and «SQL text» never settled. This page keeps macOS key semantics.
+test('replacing the SQL of an existing node leaves exactly the new query',async t=>{
+ let clock=Date.now();t.mock.method(Date,'now',()=>clock);
+ const prefix='MF;TF-1',root=prefix+';WizrdMCF',wiz=root+';DBImportWizard;';
+ const ui={page:root+';DBImportWizard',sql:'SELECT 1 AS one',caret:null,selected:false,pointed:null};
+ const tidOf=selector=>JSON.parse(selector.match(/^\[data-tid=("(?:[^"\\]|\\.)*")\]/)?.[1]??'""');
+ const locator=selector=>({count:async()=>selector.includes('btnError')||selector.includes('msgbox;cnt')||selector.includes('x-mask')?0:1,
+  isVisible:async()=>true,getAttribute:async()=>null,locator:child=>locator(selector+' '+child),
+  evaluate:async()=>{ui.pointed=selector;return {x:1,y:1};}});
+ const page={locator,waitForTimeout:async ms=>{clock+=ms;},
+  mouse:{click:async()=>{const s=ui.pointed??'';
+   if(s.includes('.CodeMirror')){ui.caret=ui.sql.length;ui.selected=false;}
+   else if(tidOf(s)===root+';btnNext')ui.page=root+';DoneWizard';}},
+  keyboard:{press:async key=>{if(key==='ControlOrMeta+A'||key==='Meta+A')ui.selected=true;else if(key==='Control+A'){ui.caret=0;ui.selected=false;}},
+   insertText:async text=>{if(ui.caret===null)return;
+    if(ui.selected){ui.sql=text;ui.selected=false;}else ui.sql=ui.sql.slice(0,ui.caret)+text+ui.sql.slice(ui.caret);ui.caret+=text.length;}},
+  evaluate:async(fn,arg)=>arg===wiz?{connection:'/own/people.db',connected:true,sql_mode:true,table:null,sql:ui.sql,fields:[],page:ui.page}:true};
+ const node={document_id:'doc',workflow_id:'flow',node_id:'node'};
+ const task={document_id:'doc',workflow_ref:{workflow_id:'flow',prefix},node,database_path:'/own/people.db',mode:'sql',sql:'SELECT 2 AS two',
+  origin:'http://database.test',build:'7.4.2',deadline:clock+60000};
+ const r=await configureDatabaseImportBrowser(page,task,async()=>({verified:true,surface:'wizard'}));
+ assert.equal(r.verified,true,r.error);
+ assert.equal(ui.sql,'SELECT 2 AS two');
+ assert.equal(r.configuration.sql,'SELECT 2 AS two');
 });
