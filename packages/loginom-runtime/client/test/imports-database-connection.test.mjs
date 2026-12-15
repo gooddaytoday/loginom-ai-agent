@@ -14,10 +14,14 @@ const graph={complete:true,interaction_ready:true,document_id,workflow_ref:flow,
 const testTitle='Тестирование соединения',passed='Тестирование соединения прошло успешно';
 const missing=path=>'Файл "'+path+'" не найден';
 
-async function runConnection(t,fault) {
+async function runConnection(t,fault,deadlineMs=1000) {
  const calls=[],elements=[],components=new Map();
- const existing=['direct close','deactivation','silent deactivation'].includes(fault);
- const activation=fault==='silent deactivation';
+ // D4: the second import of one SQLite file reuses its active saved connection
+ // and drags it onto the graph again. Each browser reply costs time while the
+ // palette accordion slides open (sliding) or Loginom drops nothing (ignored).
+ const drag=['palette slide','drop ignored'].includes(fault),sliding=fault==='palette slide';
+ const existing=['direct close','deactivation','silent deactivation'].includes(fault)||drag;
+ const activation=fault==='silent deactivation'||drag;
  const differentSelection=fault==='selection instance differs'||fault==='selection module differs';
  let surface='graph',visibleDialog=null,selection=[],readsSincePick=0,picked,activeWizard;
  let clock=Date.now();
@@ -31,7 +35,7 @@ async function runConnection(t,fault) {
   elements.push(e);
   return e;
  }
- const doc={documentElement:{},elementFromPoint:x=>elements.find(e=>x===e.getBoundingClientRect().left+5),
+ const doc={documentElement:{},elementFromPoint:(x,y)=>x>=2000?canvas:elements.find(e=>x===e.getBoundingClientRect().left+5&&(!e.rows||y>=e.getBoundingClientRect().top&&y<e.getBoundingClientRect().bottom)),
   querySelectorAll:selector=>{
    if(selector==='.x-window'||selector==='.x-window:visible'||selector.includes('x-mask:visible'))return visibleDialog?[visibleDialog.el.dom]:[];
    const terms=[...selector.matchAll(/\[data-tid([\^$]?)=("(?:[^"\\]|\\.)*")\]/g)];
@@ -97,10 +101,30 @@ async function runConnection(t,fault) {
  const goList=()=>change('list',listNode,list);
  const goModule=()=>{calls.push('module');change('module',module,new ListViewForm());};
  const connectionsEntry=element(entryPrefix+'1','Подключения','module',goList);
- const workflowEntry=element(entryPrefix+'2','Сценарий','module',()=>{calls.push('return to graph');change('graph',workflow);});
+ const workflowEntry=element(entryPrefix+'2','Сценарий','module',()=>{calls.push('return to graph');change('graph',workflow,drag?modelForm:{});});
+ const itemPrefix=prefix+';ModelForm;pnlConnections;headercontainer;text_Root>Текущий_модуль';
+ let expanded=false,slideStart=0,pointer=null,pressed=null,latency=sliding?20:0;
+ const shown=e=>{e.checkVisibility=()=>surface==='graph'&&expanded;return e;};
+ shown(element(itemPrefix+';TreeText','Текущий модуль','graph'));
+ // The saved row slides 200 px up over 300 ms after the header click.
+ const row=shown(element(itemPrefix+'>'+connection.name+';TreeText',connection.name,'graph'));row.rows=true;
+ const rowX=row.getBoundingClientRect().left;
+ row.getBoundingClientRect=()=>{const dt=clock-slideStart,top=sliding&&dt<300?436-dt*200/300:236;
+  return {left:rowX,right:rowX+10,top,bottom:top+18,width:10,height:18};};
+ element(prefix+';ModelForm;pnlConnectionsContainer;p.h;p.t','','graph',()=>{calls.push('open palette');expanded=true;slideStart=clock;});
+ element(prefix+';ModelForm;pnlVendorsContainer;p.h;p.t','','graph',()=>{calls.push('restore components');expanded=false;});
+ const canvasRect={x:2000,y:0,left:2000,top:0,right:4000,bottom:480,width:2000,height:480};
+ const canvas=element(graphTid,'','graph');
+ Object.assign(canvas,{getBoundingClientRect:()=>canvasRect,scrollLeft:0,scrollTop:0,querySelectorAll:()=>[],contains:e=>e===canvas});
+ const diagram={FNodes:{FCollection:[]},FmxGraph:{container:canvas,view:{scale:1,translate:{x:0,y:0},
+  getState:cell=>({shape:{node:{getAttribute:()=>cell.tid}}})}}};
+ class ModelForm {FDiagram=diagram;}
+ const modelForm=new ModelForm();
+ const mouse={move:async(x,y)=>{pointer={x,y};},down:async()=>{pressed=doc.elementFromPoint(pointer.x,pointer.y);calls.push(pressed===row?'press row':'press empty tree');},
+  up:async()=>{if(pressed===row&&pointer.x>=2000&&fault!=='drop ignored'){calls.push('drop reference');
+   diagram.FNodes.FCollection.push({FGuid:'reference',FCell:{geometry:{y:214}},FPorts:[{FCollection:[{FCell:{tid:prefix+';Graph;↶probe;Output_Connection-0'}}]}]});}pressed=null;}};
  moduleRoot.contains=e=>[connectionsEntry,workflowEntry].includes(e);
  element(moduleTid,'Модуль1','all',goModule);
- element(graphTid,'','graph');
  element(form+';cntTile;ListView;tbl','','list');
  const pick=record=>{
   calls.push('pick '+record.data.Data.__ObjectId.Module+':'+record.data.Data.__ObjectId.Instance);
@@ -127,8 +151,9 @@ async function runConnection(t,fault) {
  }
  const nodeCrumb=element(crumbPrefix+'SQLite',existing?connection.name:'SQLite','list');
  const wizardCrumb=element(crumbPrefix+'Настройка','Настройка','list');
+ const treeNodes=new Map();
  const prepareWizard=record=>{
-  const node={ParentNode:listNode,FConnectionNode:record.data.Data};
+  const node=treeNodes.get(record)??{ParentNode:listNode,FConnectionNode:record.data.Data};treeNodes.set(record,node);
   const wizardNode={ParentNode:node};
   components.set(nodeCrumb.id,{el:{dom:nodeCrumb},_node:{data:{node}}});
   components.set(wizardCrumb.id,{el:{dom:wizardCrumb},_node:{data:{node:wizardNode}}});
@@ -140,7 +165,7 @@ async function runConnection(t,fault) {
  element(form+';tbrActions;btnConfigConnection','','list',()=>{
   const record=fault==='wizard owns another record'||differentSelection?prior:picked;
   prepareWizard(record);
-  if(fault==='deactivation'){
+  if(fault==='deactivation'||drag&&record.data.ConnectionStatus===1){
    show(prompt,'Loginom '+build,'Настройка узла приведет к его деактивации',
     'Loginom '+build+' Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел? Да Да, больше не спрашивать Нет','yes',
     ()=>{calls.push('consent to deactivation');record.data.ConnectionStatus=0;activeWizard();});
@@ -154,8 +179,8 @@ async function runConnection(t,fault) {
   const dismiss=()=>calls.push('dismiss test result');
   if(fault==='foreign test dialog'){
    show(prompt,'Восстановление сессии','Обнаружен разрыв связи.',undefined,'ok',dismiss);
-  }else if(fault==='exact success'||fault==='decorated success'){
-   const text=fault==='exact success'?passed:'Ошибка: '+passed+' не подтверждено';
+  }else if(fault==='exact success'||fault==='decorated success'||drag){
+   const text=fault!=='decorated success'?passed:'Ошибка: '+passed+' не подтверждено';
    show(prompt,testTitle,text,text,'ok',dismiss);
   }else{
    const reason=fault==='generic error'?'База данных повреждена':missing(fault==='wrong missing path'?'/own/other.db':connection.database_path);
@@ -176,7 +201,7 @@ async function runConnection(t,fault) {
     ()=>{calls.push('confirm wizard close');closed();});
   }
  });
- element(wizard+';btnDone','','wizard',()=>{calls.push('commit settings');throw Error('fixture ends at verified connection test');});
+ element(wizard+';btnDone','','wizard',()=>{calls.push('commit settings');if(!drag)throw Error('fixture ends at verified connection test');goList();});
  const deleteButton=element(form+';tbrActions;btnDeleteConnection','','list',()=>{
   calls.push('open deletion');
   prompt.msgButtons.yes.el.dom.textContent='Удалить';
@@ -202,7 +227,7 @@ async function runConnection(t,fault) {
  });
  const unwrap=value=>{
   if(value?.evaluate&&value?.dispose)return value.value;
-  if(!value||typeof value!=='object')return value;
+  if(!value||typeof value!=='object'||Array.isArray(value))return value;
   return Object.fromEntries(Object.entries(value).map(([key,v])=>[key,v?.evaluate&&v?.dispose?v.value:v]));
  };
  const locator=(selector,input=false)=>{
@@ -210,17 +235,18 @@ async function runConnection(t,fault) {
   const control=()=>inputs.get(find()[0]?.id);
   return {
    count:async()=>find().length,isVisible:async()=>find().length===1,
-   evaluate:async(fn,arg)=>fn(find()[0],arg),evaluateAll:async(fn,arg)=>fn(find(),arg),
+   evaluate:async(fn,arg)=>{clock+=latency;return fn(find()[0],arg);},evaluateAll:async(fn,arg)=>fn(find(),arg),
    locator:()=>locator(selector,true),inputValue:async()=>control().value,
    fill:async value=>{assert.ok(input);calls.push('fill');control().value=value;},press:async()=>{control().lastValue=control().value;},
   };
  };
  const click=async x=>doc.elementFromPoint(x).action();
- const page={evaluate:async(fn,args)=>fn(unwrap(args)),evaluateHandle:async(fn,args)=>handle(fn(unwrap(args))),locator,
-  mouse:{click,dblclick:click},waitForTimeout:async ms=>{clock+=ms;}};
- const result=await databaseConnectionCapability(page,{deadline:Date.now()+1000,document_id,workflow_ref:flow,origin,build,connection},
+ const page={evaluate:async(fn,args)=>{clock+=latency;return fn(unwrap(args));},evaluateHandle:async(fn,args)=>handle(fn(unwrap(args))),locator,
+  mouse:{click,dblclick:click,...mouse},waitForTimeout:async ms=>{clock+=ms;}};
+ const started=clock;
+ const result=await databaseConnectionCapability(page,{deadline:Date.now()+deadlineMs,document_id,workflow_ref:flow,origin,build,connection},
   async()=>{assert.equal(surface,'graph');assert.equal(visibleDialog,null);return graph;});
- return {result,calls,dialog:visibleDialog,records};
+ return {result,calls,dialog:visibleDialog,records,elapsed:clock-started};
 }
 
 test('the missing-file path removes only the new tile, then checks the original graph',async t=>{
@@ -295,4 +321,24 @@ for(const [fault,message,opens] of [
  assert.equal(result.pre_target_checkpoint,undefined);
  assert.equal(calls.includes('open deletion'),opens);
  assert.ok(!calls.includes('confirm deletion'));
+});
+
+// D4 (lab-2 П1, diag-d2d4 shots): the second «База данных» on the same file
+// clicked the closed Connections header and read its row mid-slide; by the
+// press the row had moved, the drag started on the empty tree and the step
+// waited for a reference until the 600 s operation deadline.
+test('a saved connection is dragged only after its palette row stops sliding',async t=>{
+ const {result,calls}=await runConnection(t,'palette slide',600000);
+ assert.equal(result.verified,true,result.error);
+ assert.equal(result.connection.reference_node_id,'reference');
+ assert.deepEqual(calls.filter(c=>/^(press|drop|open palette|restore)/.test(c)),['open palette','press row','drop reference','restore components']);
+});
+
+test('a drop that adds no reference is refused within its own bound, not at the operation deadline',async t=>{
+ const {result,calls,elapsed}=await runConnection(t,'drop ignored',600000);
+ assert.equal(result.verified,false);
+ assert.match(result.error,/connection reference did not appear after the drag/);
+ assert.match(result.error,/may have been deactivated/);
+ assert.ok(elapsed<60000,'refused after '+elapsed+' ms');
+ assert.deepEqual(calls.filter(c=>/^(press|drop|restore)/.test(c)),['press row','restore components']);
 });

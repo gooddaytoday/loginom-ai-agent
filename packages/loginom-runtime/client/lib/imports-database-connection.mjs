@@ -485,11 +485,30 @@ export async function databaseConnectionCapability(page,t,readPlacementGraph=rea
    }
    if(!target)return await placementCheckpoint('no free visible connection position after navigation');
   }
-  const source=await wait('reachable connection palette item',async()=>{try{return await point(find(item));}catch{return null;}});
+  // The accordion slides the palette open after its header click. A row read
+  // mid-slide has moved by the press, and the drag starts on the empty tree
+  // (D4: second import of one file). Press only a row whose hit-tested centre
+  // is equal in two reads, and hit-test it again just before the press.
+  let previous=null;
+  const settledRow=async()=>{let p;try{p=await point(find(item));}catch{previous=null;return null;}
+   const settled=previous?.x===p.x&&previous.y===p.y;previous=p;return settled?p:null;};
+  const source=await wait('settled connection palette item',settledRow);
   if(placementGuard){await placementGuard();target=await chooseTarget();if(!target)return await placementCheckpoint('no free visible connection position before drag');}
-  await guard();effect=true;await page.mouse.move(source.x,source.y);await page.mouse.down();
+  await guard();need(await settledRow(),'connection palette item moved before the drag');
+  effect=true;await page.mouse.move(source.x,source.y);await page.mouse.down();
   try{await page.mouse.move(target.x,target.y,{steps:12});}finally{await page.mouse.up();}
-  const reference=await wait('connection graph reference',()=>page.evaluate(before=>{const m=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController;const added=m.FDiagram.FNodes.FCollection.filter(n=>!before.some(b=>b.id===n.FGuid));if(added.length>1)throw Error('Unexpected graph additions');const n=added[0];if(!n)return null;const ports=(n.FPorts??[]).flatMap(p=>p.FCollection??[]);if(ports.length!==1)throw Error('New node is not a connection reference');const tid=m.FDiagram.FmxGraph.view.getState(ports[0].FCell)?.shape?.node?.getAttribute('data-tid');if(!tid)return null;if(!tid.endsWith(';Output_Connection-0'))throw Error('New node is not a connection reference');return {node_id:n.FGuid};},beforeGraph));
+  // Loginom adds the reference at the drop. Without one after 20 s and no
+  // loading mask, the drop made nothing: prove the original graph and refuse
+  // instead of waiting for the operation deadline.
+  const dropped=Date.now();
+  const reference=await wait('connection graph reference',async()=>await page.evaluate(before=>{const m=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController;const added=m.FDiagram.FNodes.FCollection.filter(n=>!before.some(b=>b.id===n.FGuid));if(added.length>1)throw Error('Unexpected graph additions');const n=added[0];if(!n)return null;const ports=(n.FPorts??[]).flatMap(p=>p.FCollection??[]);if(ports.length!==1)throw Error('New node is not a connection reference');const tid=m.FDiagram.FmxGraph.view.getState(ports[0].FCell)?.shape?.node?.getAttribute('data-tid');if(!tid)return null;if(!tid.endsWith(';Output_Connection-0'))throw Error('New node is not a connection reference');return {node_id:n.FGuid};},beforeGraph)
+   ??(Date.now()-dropped>=20000&&!await page.locator('.x-mask:visible,.x-mask-msg:visible,.bg-mask-message:visible').count()?{missing:true}:null));
+  if(reference.missing){
+   const message='connection reference did not appear after the drag';
+   if(placementCheckpoint)return await placementCheckpoint(message);
+   await click(t.workflow_ref.prefix+';ModelForm;pnlVendorsContainer;p.h;p.t');await quiet();
+   return await refusalCheckpoint({connection:persisted},'Database connection: '+message);
+  }
   await click(t.workflow_ref.prefix+';ModelForm;pnlVendorsContainer;p.h;p.t');await quiet();
   return {verified:true,cleanup_complete:true,effect_possible:true,...(placementNavigation?{placement_navigation:placementNavigation}:{}),connection:{...connection,reference_node_id:reference.node_id},document_id:t.document_id,workflow_id:t.workflow_ref.workflow_id};
  }catch(error){return {verified:false,cleanup_complete:!effect,effect_possible:effect,...(placementNavigation?{placement_navigation:placementNavigation}:{}),error:reportError(String(error.message)).slice(0,1000)};}
