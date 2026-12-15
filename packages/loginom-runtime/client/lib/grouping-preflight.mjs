@@ -270,7 +270,8 @@ export async function preflightInactiveTabularSource(options,{channel,binding,po
  const controls=state.ui.elements.filter(e=>e.tid===state.prepared_node_context?.tid&&e.signature?.native_graph?.status==='non_script'
   &&sourceIcons.includes(e.signature.native_graph.icon)&&e.signature.native_graph.node_id===binding.node.node_id);
  if(port.active!==false||port.index!==0||controls.length!==1){
-  const error=Error(label+' preflight requires an active source output or a verified configured source');
+  // П5: an unexecuted Collapse (or any other source) of a reopened package has no configured schema to read.
+  const error=Error(label+' preflight requires an active source output or a verified configured source. Only an inactive Import or Calculator output 0 is read without execution. No node or link was created. First execute the node feeding input 0 unchanged via dock_node_apply with its existing ref and finish:"execute"; then repeat this request with a NEW operation_id.');
   error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
  }
  const icon=controls[0].signature.native_graph.icon;

@@ -52,6 +52,28 @@ test('unknown upstream observation failure keeps the target boundary unresolved'
  assert.ok(!f.records.some(e=>e.phase==='node_phase_refused'));
 });
 
+// П5 (A09 verify): the never-executed side-branch Collapse of a reopened package is inactive; the refusal named no step.
+test('П5 an inactive source without a configured schema names the source Execute step before any gesture',async()=>{
+ const node={document_id:'doc',workflow_id:'flow',node_id:'source'},tid='MF;TF;Graph;Collapse';
+ const workflow={workflow_id:'flow',prefix:'MF;TF',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb',navigation_path:[{tid:'path',label:'Scenario'}]};
+ const owner={...node,verified:true,surface:'graph',locked:false,tid};
+ const port={index:0,native_index:0,port_guid:'output',tid:tid+';Output_Data-0',active:false};
+ const operation={id:'p5',action:{action_key:'node.apply',revision:'1'},deadline:100000,parameters:{document_id:'doc',workflow_ref:workflow,target:{kind:'new'},
+  parameters:{group_by:[{kind:'input_field',name:'store_code'}],measures:[{field:{kind:'input_field',name:'city'},function:'count',name:'n',label:'n'}]},
+  inputs:[{source:node,input:0,output:0}],mappings:[]}};
+ const gestures=[];
+ const options={operation,now:()=>1000,onRecord:async e=>e,receiptOptions:()=>({}),execute:async code=>{
+  if(code.includes('browserReceipt')||code.includes('openPreparedOutputPort'))gestures.push(code);
+  if(code.includes('readOutputContext'))return {verified:true,node_context:owner,ports:[port]};
+  return {status:'SUCCEEDED',cleanup_complete:true,effect_possible:false,output:{origin:'https://example.test',loginom_build:'7.4.2',workflow_ref:workflow,
+   dom_epoch:{document:'doc'},prepared_node_context:owner,wizard:{status:'absent'},scan:{complete:true},
+   ui:{elements:[{tid,ref:'body',signature:{native_graph:{status:'non_script',icon:'bg-vendor-icon-columnflipping',node_id:node.node_id}},allowed_actions:['click']}],dialogs:[],masks:[],truncated:{dialogs:false,masks:false}}}};
+ }};
+ await assert.rejects(()=>preflightGroupingSource(options,{}, {targetOrigin:'https://example.test',targetBuild:'7.4.2'}),
+  e=>/verified configured source\..*finish:"execute".*NEW operation_id/.test(e.message)&&e.nodePhaseRefusal?.status==='NOT_APPLIED');
+ assert.equal(gestures.length,0);
+});
+
 for(const icon of ['bg-vendor-icon-importtextfile','bg-vendor-icon-calcdata'])test('LAB-504 inactive configured source reaches its owned schema editor: '+icon,async()=>{
  const node={document_id:'doc',workflow_id:'flow',node_id:'source'},tid='MF;TF;Graph;Source';
  const workflow={workflow_id:'flow',prefix:'MF;TF',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb',navigation_path:[{tid:'path',label:'Scenario'}]};
