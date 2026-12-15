@@ -2523,6 +2523,22 @@ test('verified source activity effect and refused graph settle FAILED, preservin
  const corrected={...r,operation_id:'corrected',target:{...r.target,position:{x:500,y:280}}};
  assert.equal((await f.runtime.runNodeApply(corrected)).status,'SUCCEEDED');assert.equal(f.graph.nodes.length,1);
 });
+// D19b: this FAILED refusal named no request, so step-retry left it check_required and the Desktop write gate kept the
+// write unknown, refusing the corrected request (LOGINOM_CALL_UNCERTAIN) as in D19.
+test('the refused target after a verified source check names its corrected NEW request and releases its step',async()=>{
+ const f=refusedAfterSource(),r=request(),signal=AbortSignal.timeout(2000),scope={document_id:r.document_id,workflow_ref:r.workflow_ref};
+ const step=createStepRetry({workspace:()=>scope,observe:async()=>null,
+  busy:()=>f.runtime.stepCheckBusy(),unsettled:()=>f.runtime.hasUnsettledWork(),
+  receipt:id=>f.runtime.stepReceipt(id),rebound:id=>f.runtime.stepReboundScope(id),
+  checkContinuation:async()=>null,settleUnapplied:async()=>false,confirmedSave:()=>null,label:()=>r.target.label});
+ const admitted=step.admit('dock_node_apply',r);
+ const refused=await f.runtime.runNodeApply(r),next=refused.output.next_step;
+ assert.equal(refused.status,'FAILED');assert.equal(refused.output.node,null);
+ assert.deepEqual([next?.tool,next?.original_operation_id],['dock_node_apply',r.operation_id]);
+ assert.ok(next.instruction.startsWith('No node was created')&&next.instruction.endsWith('target:'+JSON.stringify(r.target)+'.'),next.instruction);
+ const reply=await step.finish('dock_node_apply',r,{structuredContent:refused},admitted.step,signal);
+ assert.deepEqual(reply._meta.loginomFields.step,{outcome:'released',retryAvailable:false,reason:'partial_effect',persistence:'unknown',save:null});
+});
 for(const [label,change] of [
  ['missing proof',p=>delete p.target_refusal],['unverified source',p=>p.verified=false],
  ['unfinished source cleanup',p=>p.cleanup_complete=false],['settings changed',p=>p.settings_changed=true],

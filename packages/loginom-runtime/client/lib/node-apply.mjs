@@ -462,6 +462,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
         &&verifiedJavascriptExistingSchemaRefusal(refusal,request)){
         await acknowledge({phase:'node_phase_refused',signature,receipt:{...pending,...refusal}});
         state.effect_possible=true;state.pending=null;state.cleanup_complete=true;state.verified_refusal=true;
+        state.pre_target_refusal=refusal.verification;
       }
       if((name==='target'&&(['reform_mapped_preflight_completed','missing_values_preflight_completed','crosstable_preflight_completed'].includes(refusal?.verification)
           ||refusal?.verification==='node_move_position_mismatch'&&operation.targetPhase?.move_mismatch&&!operation.targetPhase.pending)
@@ -471,7 +472,10 @@ export async function applyNode({request, operation, handlers, drivers, record,
       ){
         await acknowledge({phase:'node_phase_refused',signature,receipt:{...pending,...refusal}});
         state.effect_possible=true;state.pending=null;state.cleanup_complete=true;state.verified_refusal=true;
-        state.crosstable_preflight_refusal=refusal.verification==='crosstable_preflight_completed'&&refusal.proof?.parameters_valid===false;
+        // A read-only check before the target gesture refused the request: no node was created or changed.
+        if(name==='target'&&['reform_mapped_preflight_completed','missing_values_preflight_completed','crosstable_preflight_completed'].includes(refusal.verification))
+          state.pre_target_refusal=refusal.verification==='crosstable_preflight_completed'&&refusal.proof?.parameters_valid===false
+            ?'crosstable_fields':refusal.verification;
       }
       const effectsOutputRefusal=name==='source'&&verifiedJavascriptEffectsSourceRefusal(refusal,request);
       if((name==='target'||name==='source'&&state.phases.length===0&&!previousEffect||effectsOutputRefusal)
@@ -793,11 +797,9 @@ export async function applyNode({request, operation, handlers, drivers, record,
           instruction:'JavaScript full reading exceeds the bounded row, cell or byte window. The owned output read has confirmed cleanup and execution is retained. No phase remains unresolved; saving or another action is allowed. Do not recreate or reconfigure the node. Use a NEW operation_id on the SAME existing target with parameters:{}, inputs:[], mappings:[], finish:"execute" and read:{ports:[0],sample_rows:100,require_exact_numbers:true} without full coverage for a sample, or verify the complete downloaded CSV Export.'}
           :state.native_read_refusal?{tool:'dock_node_apply',original_operation_id:operation.id,
           instruction:'Full native reading was refused by the unchanged 50x8 limit. The owned Preview is closed, workflow restored and execution retained. No operation remains unresolved; saving or another action is allowed. Do not recreate or reconfigure the node. For a scalar report use a NEW operation_id with the SAME existing target, parameters:{}, inputs:[], mappings:[], finish:"execute" and read:{ports:[0],sample_rows:100,require_exact_numbers:true} without full coverage. This does not authorize ordinary reading of Variant values.'}:correctNodeRequest(request,state.node,state.export_destination_conflict===true)}:{}),
-      // The upstream field check refuses before any target gesture, so there is no node to correct or inspect.
-      ...(state.crosstable_preflight_refusal&&state.verified_refusal&&state.cleanup_complete&&!state.pending&&!state.node?{next_step:{tool:'dock_node_apply',original_operation_id:operation.id,
-        instruction:(request.target.kind==='new'?'No CrossTable node was created':'The existing CrossTable was not changed')
-          +': the request failed the upstream field check, whose output editor was cancelled unchanged and whose activity was restored (re-executing it if needed). No phase is pending, so no inspection or release is needed. Correct the request as the error describes (a non-discrete column needs the transform.reform_columns step it names, then the CrossTable input from that node) and submit it with a NEW operation_id and target:'
-          +JSON.stringify(request.target)+'.'}}:{}),
+      // A read-only check refused before any target gesture, so there is no node to correct or inspect.
+      ...(state.pre_target_refusal&&state.verified_refusal&&state.cleanup_complete&&!state.pending&&!state.node&&!createdTarget
+        ?{next_step:{tool:'dock_node_apply',original_operation_id:operation.id,instruction:preTargetRefusalInstruction(request,state.pre_target_refusal)}}:{}),
       ...(state.correctable_import_request&&state.cleanup_complete&&!state.pending?{next_step:{tool:'dock_node_apply',original_operation_id:operation.id,
         instruction:'The import wizard draft was discarded and the SAME node is back in the graph. '+(state.correctable_import_request==='initial_settings'
           ?'This node has no saved source. Supply complete settings.source with explicit source_path equal to the verified upload destination, encoding, rows_to_skip and first_line_as_title, complete settings.format and either nonempty settings.columns with at least one used field or auto_detect_columns=new/all without columns. Submit a NEW operation_id with target:'
@@ -928,6 +930,22 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
 // The receipt names each removed link by its public endpoints only.
 const removedLinks=target=>target.target?.removed_links?.length
   ?{removed_links:target.target.removed_links.map(link=>Object.fromEntries(['source','output','target','input'].map(f=>[f,link[f]])))}:{};
+
+function preTargetRefusalInstruction(request,kind) {
+  const target=JSON.stringify(request.target);
+  if(kind==='crosstable_fields')return (request.target.kind==='new'?'No CrossTable node was created':'The existing CrossTable was not changed')
+    +': the request failed the upstream field check, whose output editor was cancelled unchanged and whose activity was restored (re-executing it if needed). No phase is pending, so no inspection or release is needed. Correct the request as the error describes (a non-discrete column needs the transform.reform_columns step it names, then the CrossTable input from that node) and submit it with a NEW operation_id and target:'
+    +target+'.';
+  return (request.target.kind==='new'?'No node was created':'The existing node\'s settings were not changed')
+    +': the request was refused before any target gesture, as the error describes. '
+    +(kind==='reform_mapped_preflight_completed'
+      ?'Its input mapping and saved settings were read for the check and closed unchanged; opening them may have left the node inactive. '
+      :kind==='javascript_existing_schema_mode_refused'
+      ?'Its saved source and settings were read for the check and that read was discarded unchanged. '
+      :'The source output editor read for the check was cancelled unchanged and the source activity was restored (re-executing it if needed). ')
+    +'No phase is pending, so no inspection or release is needed. Correct the request as the error describes and submit it with a NEW operation_id and target:'
+    +target+'.';
+}
 
 function correctNodeRequest(request,node,exportConflict=false) {
   return {tool:'dock_node_apply',original_operation_id:request.operation_id,

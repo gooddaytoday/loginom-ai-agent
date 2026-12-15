@@ -89,6 +89,11 @@ test('the field-check refusal releases its step for the corrected NEW request it
   {outcome:'released',retryAvailable:false,reason:'partial_effect',persistence:'unknown',save:null});
 });
 
-test('a later target refusal that names no request still needs a check',async()=>{
- assert.equal((await stepAfter(Error('Graph changed before the CrossTable target gesture'),true)).outcome,'check_required');
+// D19b: the later target refusal also created no node, so it names the corrected request and releases its step too.
+test('a later target refusal names its corrected NEW request and releases its step',async()=>{
+ const reply=await refusedApply(Error('Graph changed before the CrossTable target gesture'),true);
+ assert.equal(reply.next_step?.tool,'dock_node_apply',JSON.stringify(reply));
+ assert.match(reply.next_step.instruction,/^No node was created: the request was refused before any target gesture/);
+ assert.deepEqual(await stepAfter(Error('Graph changed before the CrossTable target gesture'),true),
+  {outcome:'released',retryAvailable:false,reason:'partial_effect',persistence:'unknown',save:null});
 });
