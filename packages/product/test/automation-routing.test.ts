@@ -13,10 +13,11 @@ test("automation entry stays within 39 KB as the node catalog grows", () => {
   expect(skill.indexOf(fileScope)).toBeLessThan(skill.indexOf("Если пользователь явно просит сначала загрузить"))
 })
 
-test("row filter routing includes both registered modes without growing its row", () => {
+test("row filter routing names its only registered mode without growing its row", () => {
   const row = skill.split("\n").find((line) => line.includes("`transform.filter_data`"))
+  // Row-number limits are conditions operands; there is no separate row_number mode to describe (r06 №1).
   expect(row).toContain("conditions")
-  expect(row).toContain("row_number")
+  expect(row).not.toContain("row_number")
   expect(Buffer.byteLength(row!)).toBeLessThanOrEqual(
     Buffer.byteLength("| Фильтр строк, включая условия из переменных | `transform.filter_data` / conditions | [читать](references/nodes/transform.filter_data.md) |"),
   )

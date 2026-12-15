@@ -7,6 +7,9 @@ import {createSkillLoader} from '../lib/skill.mjs';
 import {createUserWorkflowBindings,userNodeTool} from '../lib/user-workflow.mjs';
 import {nodeApiTools} from '../lib/node-api.mjs';
 import {NODE_TYPES} from '../lib/node-contracts.mjs';
+import {createCandidateNodeSupport} from '../lib/node-support.mjs';
+import {createActionRuntime} from '../lib/executor.mjs';
+import {pinActionCatalog,BUNDLED_CATALOG_RELEASES} from '../lib/action-catalog.mjs';
 import {createBundledSkillFixture,refreshSkillFixtureManifest} from './support/bundled-skill-fixture.mjs';
 
 test('outlier edit guidance delivers native limit behavior for SD and IQR',async t=>{
@@ -186,4 +189,30 @@ test('LAB-1162 skill text covers repeated model refusals from live runs',async t
  assert.match(aggregate.guidance,/configured_field\.name[\s\S]{0,40}текущее выходное имя: после apply с `measures`[\s\S]{0,20}`name` меры/);
  assert.match(aggregate.guidance,/не составляй имя из поля и функции \(`Amount_Median`\), если узел его не выдал/);
  assert.doesNotMatch(aggregate.guidance,/native-имена[^\n]*не подходят/);
+});
+
+// Live r06 (P1s, 15.12): describe {node_types:[transform.filter_data], modes:[row_number]} delivered the card
+// whose guidance and parameter_schema prescribe mode conditions; apply mode conditions was then refused
+// NODE_TYPE_NOT_DESCRIBED. The Filter handler accepts only conditions, so row_number was never applicable.
+test('every advertised node mode is applicable, and describing it admits the apply its card prescribes',async t=>{
+ const release=JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
+ const pinned=await pinActionCatalog({callTool:()=>assert.fail('unexpected remote catalog read')},{
+  manifestUri:release.actionManifestUri,manifestSha256:release.actionManifestSha256,
+  allowCandidate:true,releases:BUNDLED_CATALOG_RELEASES});
+ const support=createCandidateNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:pinned.compatibility.loginom_build});
+ const runtime=createActionRuntime({pinned,...support,allowCandidate:true,getNodeContractPins:()=>({}),
+  execute:()=>assert.fail('describe must not access the browser')});
+ for(const type of runtime.describe().available_node_types){
+  const card=runtime.describe({node_types:[type]}).node_types[0];
+  for(const mode of card.modes)
+   assert.ok(card.candidate_modes?.includes(mode),`${type} advertises mode ${mode}; dock_node_apply accepts ${card.candidate_modes}`);
+ }
+ const source=await createBundledSkillFixture(t),loader=createSkillLoader({resources:source.resources});
+ const [filter]=runtime.describe({node_types:['transform.filter_data']}).node_types;
+ for(const mode of filter.modes){
+  const b=createUserWorkflowBindings();
+  b.rememberDescriptions({node_types:await loader.describeNodes([filter],[mode])},[mode]);
+  assert.equal(b.checkNodeDescription({operation_id:'baseline-09',mode:filter.candidate_modes[0],
+   target:{kind:'existing',type:'transform.filter_data'}}),null,`described ${mode}`);
+ }
 });

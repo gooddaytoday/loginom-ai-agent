@@ -1,6 +1,6 @@
 # Фильтр строк (`transform.filter_data`)
 
-<!-- mode: conditions row_number -->
+<!-- mode: conditions -->
 Mode `conditions`. Табличный input 0, outputs 0 (подходящие) и 1 (остальные).
 Внутри groups — AND, между группами — OR. Запроси `parameter_schema`.
 
