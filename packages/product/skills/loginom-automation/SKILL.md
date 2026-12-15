@@ -290,7 +290,7 @@ New REST, unique label; delete old REST, its URL encoder, unused connection ref 
 `target.label` необязателен: используй короткую подпись словами без `; | < >`, кавычек, обратной косой черты и управляющих символов; сравнения и формулы передавай только в `parameters`.
 
 Вход, ожидание и неопределённый результат — [Подготовка и отмена](references/browser.md);
-вставка узла и замена входа — [Граф](references/canvas.md).
+вставка узла и замена входа или удаление связи — [Граф](references/canvas.md).
 
 Не обходи отказ рантайма через Playwright, raw UI, clipboard, DOM/JavaScript или сервер.
 `loginom_dock_browser_recovery` используй только по `next_step` Dock.

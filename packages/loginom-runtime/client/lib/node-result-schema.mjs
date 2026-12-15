@@ -406,8 +406,9 @@ const variableMappingReadback=object({kind:values('variables','control'),directi
   value:{type:['string','number','boolean','null']},is_null:bool,source:nullable(object({id:integer,name:str,label:str,type:integer}))}))});
 const linkEndpoint=object({source:str,output:integer,target:str,input:integer});
 export const replacedLinksSchema=array(object({removed:linkEndpoint,created:linkEndpoint}));
+export const removedLinksSchema=array(linkEndpoint);
 export const nodeApplyResultSchema=object({operation_id:str,status:values('SUCCEEDED','FAILED','NOT_APPLIED','AMBIGUOUS'),
- replaced_links:replacedLinksSchema,
+ replaced_links:replacedLinksSchema,removed_links:removedLinksSchema,
  effect_possible:bool,phases:array(receipt),node:nullable(ref),execution,output,
  package_saved:{type:'boolean',const:false},cleanup_complete:bool,warnings:array(str),
  configuration:object({status:values('applied','discarded','not_requested','unknown'),readback:configurationReadback,variable_mappings:array(variableMappingReadback),bindings:{...array(parameterBindingReadback),maxItems:32}},['status']),

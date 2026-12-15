@@ -21,7 +21,7 @@ export interface VariableBindingReadback extends VariableBinding {
   input_port_guid: string; connected: true; verified: true;
 }
 export interface NodeTargetRequest<T extends NodeType = NodeType> {
-  document_id: string; workflow_ref: WorkflowRef; target: NodeTarget<T>; inputs: InputLink[]; variable_inputs?: VariableInputLink[];
+  document_id: string; workflow_ref: WorkflowRef; target: NodeTarget<T>; inputs: InputLink[]; variable_inputs?: VariableInputLink[]; remove_inputs?: Omit<InputLink, 'replace_existing'>[];
 }
 export interface FieldRef { schema_id: string; field_id: string }
 /** Refers to this operation's fully configured source, resolved locally before mapping. */
@@ -74,6 +74,7 @@ export interface NodeApplyResult {
   operation_id: string; status: 'SUCCEEDED' | 'FAILED' | 'NOT_APPLIED' | 'AMBIGUOUS'; effect_possible: boolean;
   phases: PhaseReceipt[]; node: NodeRef | null;
   replaced_links?: {removed: {source: string; output: number; target: string; input: number}; created: {source: string; output: number; target: string; input: number}}[];
+  removed_links?: {source: string; output: number; target: string; input: number}[];
   execution: NodeExecution; output: NodeOutput;
   /** A local node checkpoint never proves that the package was saved. */
   package_saved: false; cleanup_complete: boolean; warnings: string[];

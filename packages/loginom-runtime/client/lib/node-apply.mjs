@@ -62,12 +62,19 @@ function validateFreshVariableInputs(request,capabilities,mappings) {
  */
 export function validateNodeApplyRequest(request, handlers, {fresh=false}={}) {
   object(request, ['operation_id','contract_revision','document_id','workflow_ref','target','inputs',
-    'mode','parameters','mappings','finish','read','budgets',...(Object.hasOwn(request??{},'variable_inputs')?['variable_inputs']:[]),...(Object.hasOwn(request??{},'bindings')?['bindings']:[])]);
+    'mode','parameters','mappings','finish','read','budgets',...['variable_inputs','bindings','remove_inputs'].filter(key=>Object.hasOwn(request??{},key))]);
   validateVariableBindings(request.bindings,request.target?.type);
   requireValue(id(request.operation_id) && request.contract_revision === NODE_CONTRACT_REVISION,
     'Unsupported node.apply operation ID or contract revision');
-  const graph = Object.fromEntries(['document_id','workflow_ref','target','inputs',...(Object.hasOwn(request,'variable_inputs')?['variable_inputs']:[])].map(k=>[k,request[k]]));
+  const graph = Object.fromEntries(['document_id','workflow_ref','target','inputs',...['variable_inputs','remove_inputs'].filter(key=>Object.hasOwn(request,key))].map(k=>[k,request[k]]));
   validateNodeTargetRequest(graph);
+  // beta-stabilize 1a: link removal is a graph-only edit. The node wizard stays
+  // closed, so a node that just lost its input is never reconfigured here.
+  if(request.remove_inputs?.length)requireValue(request.finish==='done'&&request.parameters&&typeof request.parameters==='object'
+    &&!Array.isArray(request.parameters)&&!Object.keys(request.parameters).length&&!request.inputs.length&&!request.variable_inputs?.length
+    &&!request.bindings?.length&&Array.isArray(request.mappings)&&!request.mappings.length&&Array.isArray(request.read?.ports)&&!request.read.ports.length
+    &&!request.read.variable_ports?.length&&request.read.coverage===undefined,
+  'Invalid remove_inputs: link removal is a graph-only edit of an existing node. Use finish:"done", parameters:{}, inputs:[], mappings:[] and read.ports:[]. Replace a link with inputs[].replace_existing:true in a separate request');
   object(request.budgets, ['configure_ms','execute_ms','total_ms']);
   requireValue(Object.values(request.budgets).every(v=>Number.isInteger(v) && v>=1 && v<=1800000)
     && request.budgets.total_ms>=Math.max(request.budgets.configure_ms,request.budgets.execute_ms), 'Invalid node budgets');
@@ -146,6 +153,8 @@ export function validateNodeApplyRequest(request, handlers, {fresh=false}={}) {
     &&new Set(request.read.variable_ports).size===request.read.variable_ports.length&&request.read.variable_ports.every(p=>Number.isInteger(p)&&p>=0&&p<100)
     &&(request.finish==='execute'||request.mode===NODE_READ_MODE||request.target.type==='variables.user'||request.read.variable_ports.length===0),'Invalid variable output read request');
   requireValue(request.finish==='execute'||request.mode===NODE_READ_MODE||request.read.ports.length===0, 'Invalid parameters.read.ports: Done and Close require an empty list; choose finish=execute to read fresh output');
+  // A graph-only link removal configures nothing, so type parameter rules do not apply.
+  if(request.remove_inputs?.length)return {graph,handler};
   const legacyRequest=hasVariableMappings?{...request,mappings:request.mappings.filter(m=>m.kind===undefined)}:request;
   const capabilities=variableInputCapabilities(handler,request.mode);
   if(fresh)validateFreshVariableInputs(request,capabilities,request.mappings.filter(m=>m.kind!==undefined));
@@ -567,9 +576,9 @@ export async function applyNode({request, operation, handlers, drivers, record,
     const captionOnly=request.target.kind==='existing'&&request.target.label!==undefined&&request.finish==='done'
       &&Object.keys(request.parameters).length===0&&!request.inputs.length&&!request.mappings?.length
       &&!request.bindings?.length&&!request.variable_inputs?.length&&!request.read?.ports?.length&&!request.read?.variable_ports?.length;
-    if(request.mode===NODE_ADD_ONLY_MODE||captionOnly){
+    if(request.mode===NODE_ADD_ONLY_MODE||captionOnly||request.remove_inputs?.length){
       const result={operation_id:operation.id,status:'SUCCEEDED',effect_possible:state.effect_possible,
-        phases:state.phases.map(({value,...p})=>p),node:state.node,execution:state.execution,output:state.output,
+        phases:state.phases.map(({value,...p})=>p),node:state.node,...removedLinks(target),execution:state.execution,output:state.output,
         package_saved:false,cleanup_complete:true,warnings:[],configuration:{status:'not_requested'},
         checkpoint_kind:'local_node_checkpoint',persisted_package_verified:false};
       await acknowledge({phase:'node_checkpoint',signature,result});
@@ -675,7 +684,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
       state.output={status:'partial',evidence_ref:operation.id+':finish',ports:[],server_profile:finish.server_profile};
     const result={operation_id:operation.id,status:'SUCCEEDED',effect_possible:state.effect_possible,phases:state.phases.map(({value,...p})=>p),node:state.node,
       ...(target.target?.replaced_links?.length?{replaced_links:target.target.replaced_links.map(r=>Object.fromEntries(['removed','created'].map(k=>[k,
-        Object.fromEntries(['source','output','target','input'].map(f=>[f,r[k][f]]))])))}:{}),
+        Object.fromEntries(['source','output','target','input'].map(f=>[f,r[k][f]]))])))}:{}),...removedLinks(target),
       execution:state.execution,output:state.output,package_saved:false,cleanup_complete:true,
       warnings:request.target.type==='imports.text'&&typeof finish.node_label==='string'
         ?['Import node '+JSON.stringify(state.node)+' has observed caption '+JSON.stringify(finish.node_label)+' after Finish.'
@@ -799,9 +808,12 @@ export async function applyNode({request, operation, handlers, drivers, record,
         instruction:'Retained calculator settings were independently rechecked unchanged. Correct expressions and submit a NEW operation_id with the SAME existing target '+JSON.stringify(state.node)+'. '+(state.calculator_default_expression?'The restored node has the blank default Expr1. Correct the formula by updating target:{kind:"existing",name:"Expr1"} inside the first expression with replace:false (name/label/type may be changed). replace:true replaces an INPUT field, not the saved expression. Do not leave this blank default behind. ':'To execute/read without changing formulas use parameters:{expressions:[]}; to edit a retained expression use target:{kind:"existing",name:"existing_name"} inside that expression. ')+'Keep existing connections: inputs:[] and mappings:[]. Do not create another node.'}}:{}),
       ...(state.javascript_declared_output_required&&state.cleanup_complete&&!state.pending?{next_step:{tool:'dock_node_apply',original_operation_id:operation.id,
         instruction:'FS/Fetch scripts need declared output columns before execution. Submit a NEW operation_id: configure a NEW JavaScript node with parameters.schema_mode:"declared" and complete columns, retaining the intended source and inputs, then finish:"execute". Existing-node requests cannot change schema mode. Alternatively configure the SAME target with finish:"done", read:{ports:[],sample_rows:0,require_exact_numbers:false} and no coverage. Other import admission rules still apply.'}}:{}),
+      // beta-stabilize 1a: the named link did not match the live graph before any gesture.
+      ...(/^LINK_REMOVAL_REFUSED:/.test(String(error.message))&&!state.effect_possible&&state.cleanup_complete&&!state.pending?{next_step:{tool:'dock_node_apply',original_operation_id:operation.id,
+        instruction:'Nothing was changed. Read the current links with dock_workspace_observe and name the exact existing table link into this node: remove_inputs[].source, output and input must match the single link on that input. If no link remains there, report that it is already disconnected. Otherwise retry with a NEW operation_id; do not delete or recreate nodes.'}}:{}),
       pending_phase:state.pending?.phase??null,error:state.output_mapping_refusal??(state.javascript_wizard_refusal&&state.verified_refusal
         ?{code:'JAVASCRIPT_WIZARD_SOURCE_REJECTED',message:String(error.message).slice(0,1000),native:state.javascript_wizard_refusal.native}
-        :error.nodeExecutionFailure??{code:treeSeparatorRefused?'REQUEST_REJECTED':state.existing_read_refusal||error.code==='NODE_GRAPH_CONFLICT'?error.code:state.javascript_declared_output_required?JAVASCRIPT_EFFECTS_REQUIRE_DECLARED_OUTPUT:/^(BINDING_PARAMETER_UNSUPPORTED|BINDING_CONFLICT|BINDING_VARIABLE_MISSING|BINDING_TYPE_MISMATCH|BINDING_NULL_UNSUPPORTED|BINDING_VALUE_INVALID|BINDING_PORT_MISMATCH|BINDING_SOURCE_UNVERIFIED|UNION_AUTO_MATCH_AMBIGUOUS|LOGINOM_IMPORT_SCHEMA_CHANGED|LOGINOM_ROW_COUNT_MISMATCH|LOGINOM_ROW_COUNT_UNAVAILABLE|LOGINOM_FILE_CHANGED|NODE_LABEL_NOT_PRESERVED):/.exec(String(error.message))?.[1]??'NODE_APPLY_STOPPED',message:String(error.message).slice(0,1000),
+        :error.nodeExecutionFailure??{code:treeSeparatorRefused?'REQUEST_REJECTED':state.existing_read_refusal||error.code==='NODE_GRAPH_CONFLICT'?error.code:state.javascript_declared_output_required?JAVASCRIPT_EFFECTS_REQUIRE_DECLARED_OUTPUT:/^(BINDING_PARAMETER_UNSUPPORTED|BINDING_CONFLICT|BINDING_VARIABLE_MISSING|BINDING_TYPE_MISMATCH|BINDING_NULL_UNSUPPORTED|BINDING_VALUE_INVALID|BINDING_PORT_MISMATCH|BINDING_SOURCE_UNVERIFIED|UNION_AUTO_MATCH_AMBIGUOUS|LOGINOM_IMPORT_SCHEMA_CHANGED|LOGINOM_ROW_COUNT_MISMATCH|LOGINOM_ROW_COUNT_UNAVAILABLE|LOGINOM_FILE_CHANGED|NODE_LABEL_NOT_PRESERVED|LINK_REMOVAL_REFUSED):/.exec(String(error.message))?.[1]??'NODE_APPLY_STOPPED',message:String(error.message).slice(0,1000),
         ...(typeof error.receipt?.error?.code==='string'&&typeof error.receipt.error.message==='string'?{cause:{code:error.receipt.error.code.slice(0,120),
           message:String(error.receipt.error.message??'').slice(0,240)}}:{})})};
   }
@@ -912,6 +924,10 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
   state.pending=null;state.cleanup_complete=true;state.effect_possible=true;state.result=structuredClone(result);
   return result;
 }
+
+// The receipt names each removed link by its public endpoints only.
+const removedLinks=target=>target.target?.removed_links?.length
+  ?{removed_links:target.target.removed_links.map(link=>Object.fromEntries(['source','output','target','input'].map(f=>[f,link[f]])))}:{};
 
 function correctNodeRequest(request,node,exportConflict=false) {
   return {tool:'dock_node_apply',original_operation_id:request.operation_id,

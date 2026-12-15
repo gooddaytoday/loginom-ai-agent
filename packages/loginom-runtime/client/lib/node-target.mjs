@@ -530,6 +530,15 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
               ?'. Input '+input.input+' is still fed by REST '+occupied.source+'. When the new REST replaces it, first dock_node_delete REST '+occupied.source+' and its generated URL encoder, then repeat this request with a NEW operation_id; nothing was changed.':'')
             +(existing.type==='exports.text'?'. dock_node_apply does not replace existing connections. Keep this Export and its link: correct the existing upstream chain, or complete final formatting before the Export is first connected. Then reconfigure the same Export with inputs:[] and a NEW operation_id. Do not create a second Export for the same destination. If the result needs a new upstream node and the task names a different destination, add a new Export from that node to that destination and leave this one; otherwise report the connection limitation.':''));
         }
+        // beta-stabilize 1a: a named removal must be the single observed link on its input.
+        state.removals=(request.remove_inputs??[]).map(r=>{
+          const incoming=graph.links.filter(e=>e.target===existing.ref.node_id&&e.input===r.input),named=r.source.node_id+' output '+r.output;
+          if(!incoming.length)throw Error('LINK_REMOVAL_REFUSED: input '+r.input+' of the target has no table link from '+named+'; nothing was changed');
+          if(incoming.length>1)throw Error('LINK_REMOVAL_REFUSED: input '+r.input+' of the target has '+incoming.length+' incoming links, so the link to remove is ambiguous; nothing was changed');
+          if(incoming[0].source!==r.source.node_id||incoming[0].output!==r.output)throw Error('LINK_REMOVAL_REFUSED: input '+r.input
+            +' of the target is fed by '+incoming[0].source+' output '+incoming[0].output+', not by '+named+'; nothing was changed');
+          return structuredClone(incoming[0]);
+        });
         state.targetId = existing.ref.node_id;
       }
 let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular_inputs+(NODE_TYPES[request.target.type].tree_inputs??0):node(graph,state.targetId).inputs.length;
@@ -611,6 +620,7 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
       && !desired.some(d => edgeKey(d) === edgeKey(e)))) {
       const owned = (state.auto_created_links ?? []).some(a => addOnly?same(a,edge):edgeKey(a)===edgeKey(edge))
         ||(state.replacements??[]).some(r=>same(r.removed,edge))
+        ||(state.removals??[]).some(r=>same(r,edge))
         ||restInputReplacement(graph)&&edgeKey(edge)===edgeKey(operation.restQueryInput.edge);
       // Other existing links not mentioned by the caller are preserved.
       // Conflicting links require permission for this exact named input.
@@ -708,10 +718,12 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
         throw Error('Complete quiet graph without new connections required');
       graph=quiet;
     }
+    if((state.removals??[]).some(r=>graph.links.some(e=>edgeKey(e)===edgeKey(r))))throw Error('Graph effect needs reconciliation: a removed link is still present');
     state.completed=true;state.final_graph=structuredClone(graph);
     state.result = { status: 'SUCCEEDED', phase: 'target_ready', node: node(graph, state.targetId),
       created: request.target.kind === 'new', links: desired,...(variableDesired.length?{variable_links:graph.variable_links.filter(e=>variableDesired.some(d=>edgeKey(d)===edgeKey(e)))}:{}), auto_created_links: state.auto_created_links ?? [],
       ...((state.replacements??[]).length?{replaced_links:structuredClone(state.replacements)}:{}),
+      ...((state.removals??[]).length?{removed_links:structuredClone(state.removals)}:{}),
       effects: state.receipts.map(({ id, kind, verified }) => ({ id, kind, verified })), ...(addOnly?{unconnected_verified:true}:{}), configured: false, executed: false, package_saved: false };
     await commit(); return structuredClone(state.result);
   } catch (error) {

@@ -104,7 +104,7 @@ export function validateNodeReference(ref) {
   object(ref, ['document_id', 'workflow_id', 'node_id']); Object.values(ref).forEach(id);
 }
 export function validateNodeTargetRequest(request) {
-  object(request, ['document_id', 'workflow_ref', 'target', 'inputs','variable_inputs'], ['document_id', 'workflow_ref', 'target', 'inputs']);
+  object(request, ['document_id', 'workflow_ref', 'target', 'inputs','variable_inputs','remove_inputs'], ['document_id', 'workflow_ref', 'target', 'inputs']);
   id(request.document_id);
   object(request.workflow_ref, ['workflow_id', 'tab_tid', 'prefix', 'navigation_path']);
   id(request.workflow_ref.workflow_id);
@@ -127,7 +127,7 @@ export function validateNodeTargetRequest(request) {
     object(target, ['kind', 'ref', 'label'], ['kind', 'ref']);
     validateNodeReference(target.ref);
     if (target.ref.document_id !== request.document_id || target.ref.workflow_id !== request.workflow_ref.workflow_id) throw new Error('Target belongs to another workflow');
-    if (!Array.isArray(request.inputs) || request.inputs.length || request.variable_inputs !== undefined) throw new Error('Node deletion takes no inputs');
+    if (!Array.isArray(request.inputs) || request.inputs.length || request.variable_inputs !== undefined || request.remove_inputs !== undefined) throw new Error('Node deletion takes no inputs');
     if (target.label !== undefined && (typeof target.label !== 'string' || !target.label || target.label.length > 200)) throw new Error('Invalid node deletion label');
     return request;
   } else throw new Error('Choose exactly one new or existing node target');
@@ -161,6 +161,22 @@ export function validateNodeTargetRequest(request) {
     targets.add(input.input);
     if (!NODE_TYPES[target.type].additional_tabular_inputs && input.input >= NODE_TYPES[target.type].tabular_inputs+(NODE_TYPES[target.type].tree_inputs??0)) throw new Error('Target tabular input does not exist');
     if (target.kind === 'existing' && input.source.node_id === target.ref.node_id) throw new Error('Self-link is not allowed');
+  }
+  // beta-stabilize 1a: an explicitly named table link into an existing node is
+  // disconnected without replacement. The live graph must hold exactly this link.
+  if(request.remove_inputs!==undefined){
+    if(!Array.isArray(request.remove_inputs)||request.remove_inputs.length>100)throw Error('Bounded remove_inputs list required');
+    if(request.remove_inputs.length&&target.kind!=='existing')throw Error('remove_inputs requires an existing target node');
+    const removed=new Set();
+    for(const input of request.remove_inputs){
+      object(input,['source','output','input']);validateNodeReference(input.source);index(input.output);index(input.input);
+      if(input.source.document_id!==request.document_id||input.source.workflow_id!==request.workflow_ref.workflow_id)throw Error('Removed input belongs to another workflow');
+      if(input.source.node_id===target.ref.node_id)throw Error('Self-link is not allowed');
+      if(!NODE_TYPES[target.type].additional_tabular_inputs&&input.input>=NODE_TYPES[target.type].tabular_inputs+(NODE_TYPES[target.type].tree_inputs??0))throw Error('Target tabular input does not exist');
+      if((NODE_TYPES[target.type].input_kinds?.[input.input]??'data')!=='data')throw Error('remove_inputs removes only table links; variable, control and tree links are unsupported');
+      if(removed.has(input.input))throw Error('More than one removal for a target input');removed.add(input.input);
+      if(targets.has(input.input))throw Error('remove_inputs and inputs name the same target input; to change its source use inputs[].replace_existing:true instead');
+    }
   }
   return request;
 }

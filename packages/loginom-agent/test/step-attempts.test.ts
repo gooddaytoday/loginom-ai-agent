@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { attemptsIn } from "../src/step-attempts"
+import { attemptsIn, sameStep } from "../src/step-attempts"
 
 test("an interrupted package open offers a retry after the first failure", () => {
   const tool = { type: "tool", name: "loginom_dock_prepare" } as const
@@ -30,4 +30,34 @@ test("an interrupted package open offers a retry after the first failure", () =>
 
   expect(attemptsIn([first]).read?.call.id).toBe("original")
   expect(attemptsIn<typeof failed | typeof retry>([first, second]).read).toBeUndefined()
+})
+
+// beta-stabilize 1a: removing one link does not confirm a failed removal of another link of the same node.
+test("node link removals of different links are different steps", () => {
+  const ref = (node_id: string) => ({ document_id: "doc", workflow_id: "wf", node_id })
+  const apply = (id: string, source: string) =>
+    ({
+      messageID: "message",
+      call: {
+        type: "tool",
+        id,
+        name: "loginom_dock_node_apply",
+        state: {
+          status: "completed",
+          input: {
+            document_id: "doc",
+            workflow_ref: { workflow_id: "wf" },
+            target: { kind: "existing", type: "transform.sorting", ref: ref("sorting") },
+            inputs: [],
+            remove_inputs: [{ source: ref(source), output: 0, input: 0 }],
+            mode: "keys",
+            parameters: {},
+            finish: "done",
+          },
+        },
+      },
+    }) as unknown as Parameters<typeof sameStep>[0]
+
+  expect(sameStep(apply("first", "grouping"), apply("retry", "grouping"))).toBe(true)
+  expect(sameStep(apply("first", "grouping"), apply("other", "calculator"))).toBe(false)
 })

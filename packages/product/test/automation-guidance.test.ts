@@ -79,6 +79,15 @@ test("input replacement requires an explicit user request and preserves the down
     "переменные и деревья не поддержаны", "replaced_links", "При `AMBIGUOUS` не повторяй"]) expect(canvas).toContain(rule)
 })
 
+// beta-stabilize 1a (owner 15.12): a link is removed without replacement only on the user's word.
+test("link removal without replacement is a graph-only edit on an explicit user request", async () => {
+  const canvas = await Bun.file(new URL("../skills/loginom-automation/references/canvas.md", import.meta.url)).text()
+  expect(skill).toContain("вставка узла и замена входа или удаление связи")
+  for (const rule of ["remove_inputs:[{source:", "по прямой просьбе пользователя отключить", 'target.kind:"existing"',
+    'parameters:{}, inputs:[], mappings:[], finish:"done"', "единственной на этом входе", "NOT_APPLIED",
+    "только табличные", "Узлы не удаляй", "removed_links", "Замену и удаление связи"]) expect(canvas).toContain(rule)
+})
+
 test("frequent recoverable mistakes have concrete preventive forms within the entry budget", () => {
   for (const hint of [
     'node_types:["imports.text"],modes:["delimited"]',

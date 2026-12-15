@@ -21,9 +21,10 @@ test('model schema inventory pins W1 variable inputs and excludes private cold w
  // LAB-4333 adds SOAP access settings.
  // LAB-4384 clarifies SOAP response defaults and makes binding optional (+352 full, 0 compact).
  // beta-stabilize D7 adds the train-first sequential allocation order (+210 full, 0 compact).
+ // beta-stabilize 1a adds optional top-level remove_inputs to apply and resume (+1437 full, +538 compact).
  for(const [tools,bytes,hash] of [
-  [nodeApiTools,221746,'f68145fe877cbf82d437732ecb0ce63b8dae84803f9f37f7dfeb8c3a710b2e68'],
-  [nodeApiTools.map(userNodeTool),14866,'2bf9b9f3a8a5b052163f09b21d349b6f521f40f4731d99029ac1555e76eacf16'],
+  [nodeApiTools,223183,'f9a64e0cc5fa5ec938bbef33723aacde4abf0475fe19636601b5c0b1e51a691e'],
+  [nodeApiTools.map(userNodeTool),15404,'8c46b93475b79c40806a2ccac55062c78cdd125365732f614175a6a3393e92da'],
  ]){
   const json=JSON.stringify(tools.map(t=>t.inputSchema));
   assert.equal(Buffer.byteLength(json),bytes);
