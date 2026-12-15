@@ -435,7 +435,9 @@ export async function applyNode({request, operation, handlers, drivers, record,
         &&joinClosed.draft_discarded===true&&joinClosed.settings_applied===false&&joinClosed.execution_started===false
         &&joinClosed.node_context?.verified===true&&joinClosed.node_context.surface==='graph'&&joinClosed.node_context.locked===false
         &&['document_id','workflow_id','node_id'].every(k=>joinClosed.node_context[k]===state.node?.[k]);
-      const inputRefusal=joinInputRefusal?'join_first_input_schema_refused':
+      const retypedInput=refusal?.verification==='tabular_input_retyped_refused'&&request.target.kind==='existing'
+        &&Array.isArray(refusal.proof?.retyped)&&refusal.proof.retyped.length>0;
+      const inputRefusal=joinInputRefusal?'join_first_input_schema_refused':retypedInput?'tabular_input_retyped_refused':
         {'research.quality':'quality_input_validation_refused','research.duplicates':'duplicates_input_validation_refused','exports.excel':'excel_export_binding_refused','exports.text':'text_export_binding_refused'}[request.target.type];
       if(name==='input_mapping'&&inputRefusal&&refusal?.phase===name
         &&refusal.status==='FAILED'&&refusal.effect_possible===true&&refusal.cleanup_complete===true
@@ -443,6 +445,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
         &&refusal.verification===inputRefusal){
         await acknowledge({phase:'node_phase_refused',signature,receipt:{...pending,...refusal}});
         state.effect_possible=true;state.pending=null;state.cleanup_complete=true;state.verified_refusal=true;
+        if(retypedInput)state.input_retyped_refusal=structuredClone(refusal.proof.retyped);
       }
       const replacementClosed=refusal?.proof?.closed;
       const regressionRefusal=['datamining.lin_regression','datamining.log_regression','preprocessing.binning','preprocessing.coarse_classes','datamining.clustering','datamining.assn_rules','research.factor_analysis'].includes(request.target.type)&&request.mode==='apply'
@@ -796,7 +799,14 @@ export async function applyNode({request, operation, handlers, drivers, record,
           :state.javascript_read_refusal?{tool:'dock_node_apply',original_operation_id:operation.id,
           instruction:'JavaScript full reading exceeds the bounded row, cell or byte window. The owned output read has confirmed cleanup and execution is retained. No phase remains unresolved; saving or another action is allowed. Do not recreate or reconfigure the node. Use a NEW operation_id on the SAME existing target with parameters:{}, inputs:[], mappings:[], finish:"execute" and read:{ports:[0],sample_rows:100,require_exact_numbers:true} without full coverage for a sample, or verify the complete downloaded CSV Export.'}
           :state.native_read_refusal?{tool:'dock_node_apply',original_operation_id:operation.id,
-          instruction:'Full native reading was refused by the unchanged 50x8 limit. The owned Preview is closed, workflow restored and execution retained. No operation remains unresolved; saving or another action is allowed. Do not recreate or reconfigure the node. For a scalar report use a NEW operation_id with the SAME existing target, parameters:{}, inputs:[], mappings:[], finish:"execute" and read:{ports:[0],sample_rows:100,require_exact_numbers:true} without full coverage. This does not authorize ordinary reading of Variant values.'}:correctNodeRequest(request,state.node,state.export_destination_conflict===true)}:{}),
+          instruction:'Full native reading was refused by the unchanged 50x8 limit. The owned Preview is closed, workflow restored and execution retained. No operation remains unresolved; saving or another action is allowed. Do not recreate or reconfigure the node. For a scalar report use a NEW operation_id with the SAME existing target, parameters:{}, inputs:[], mappings:[], finish:"execute" and read:{ports:[0],sample_rows:100,require_exact_numbers:true} without full coverage. This does not authorize ordinary reading of Variant values.'}:state.input_retyped_refusal?{tool:'dock_node_apply',original_operation_id:operation.id,
+          instruction:'The input draft was closed unchanged and no phase is pending; saving the package and work on other nodes are allowed. '
+            +'An upstream type change orphaned the saved input field(s) '+state.input_retyped_refusal.map(f=>f.name+' ('+f.type+' -> '+f.source_type+')').join(', ')
+            +'. Re-executing upstream nodes, repeating the same input link, input autosync or complete settings cannot rebind them. '
+            +'Either keep the upstream type this node was configured with, or replace the node: first create a NEW '+request.target.type
+            +' with a NEW operation_id from the same upstream output with the complete intended settings and label, then dock_node_delete the old node '
+            +JSON.stringify(state.node)+' and reconnect any nodes it fed to the new one.'}
+          :correctNodeRequest(request,state.node,state.export_destination_conflict===true)}:{}),
       // A read-only check refused before any target gesture, so there is no node to correct or inspect.
       ...(state.pre_target_refusal&&state.verified_refusal&&state.cleanup_complete&&!state.pending&&!state.node&&!createdTarget
         ?{next_step:{tool:'dock_node_apply',original_operation_id:operation.id,instruction:preTargetRefusalInstruction(request,state.pre_target_refusal)}}:{}),
@@ -917,6 +927,11 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
           ?' and inputs:'+JSON.stringify(request.inputs)+(request.inputs.length
             ?' (reuse the same input-zero source/output), supplying the complete intended CrossTable settings'
             :' and parameters:{} to execute the retained CrossTable configuration. To change roles or facts, supply complete settings and one explicit input zero from the observed source/output')
+          :request.target.type==='transform.group_data'
+          // Complete grouping settings require their input (grouping-parameters.mjs); a
+          // preserved configuration keeps inputs:[] (A13 №2 call 53 was refused for this).
+          ?(failure?.code==='NODE_EXECUTION_FAILED'?' and':' and either parameters:{} with inputs:[] to execute the retained grouping, or')
+            +' complete group_by and measures with one explicit input zero naming the observed source/output (the existing link stays); the input fields are then checked before any launch'
           :' and inputs:[] (existing links stay), supplying the complete intended settings for an existing node of this type')
         +'; choose finish:"execute" when output is needed. Saving the package and work on other nodes are allowed now.'}};
   const event={operation_id:operation.id,action_key:'node.apply',action_revision:NODE_CONTRACT_REVISION,

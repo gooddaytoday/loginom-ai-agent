@@ -218,6 +218,36 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
      await channel.openInputPort(0);
      const ready=s=>s.wizard?.stage==='input_mapping'&&s.node_mapping?.verified===true;
      let s=await channel.observe({condition:'calculator incoming port schema',readMappings:true,ready});
+     // A saved input field the node still uses is orphaned when its upstream
+     // field changes type (A13 №2: region_code string -> integer). Loginom
+     // keeps it unbound with the old type and binds the retyped source to a
+     // new autosynced field (COL10). Neither an Execute (it fails: port not
+     // configured), input Done nor this request can bind it again, so close
+     // the untouched draft and refuse before any commit or launch. Only that
+     // exact signature refuses: every unbound field has such a twin. Other
+     // unbound fields keep the materialization below.
+     if(request.target.kind==='existing'){
+      const {source_fields:sources,target_fields:targets}=s.node_mapping,unbound=targets.filter(t=>!t.source);
+      const retyped=unbound.flatMap(t=>{
+       const source=sources.find(f=>f.name===t.name);if(!source||source.type===t.type)return [];
+       const twins=targets.filter(o=>o.source&&o.source.record_id===source.record_id&&o.source.field_id===source.field_id);
+       return twins.length===1&&twins[0].name!==source.name&&twins[0].type===source.type
+        ?[{name:t.name,type:t.type,source_type:source.type,bound_as:twins[0].name}]:[];
+      });
+      if(retyped.length&&retyped.length===unbound.length){
+       const closed=await closePreparedWizard(channel);
+       requireValue(closed?.verified===true&&closed.settings_applied===false&&closed.draft_discarded===true,
+        'Retyped input refusal: the untouched input draft was not discarded');
+       const phase='tabular_input_retyped_refused',proof={verified:true,settings_unchanged:true,cleanup_complete:true,retyped,closed};
+       const saved=await onRecord({operation_id:operation.id,action_key:'node.apply',phase,node:ctx.node,proof});
+       requireValue(saved?.phase===phase&&JSON.stringify(saved.proof)===JSON.stringify(proof),'Input refusal was not durably acknowledged');
+       const error=Error('Saved input '+retyped.map(f=>'field '+f.name+' ('+f.type+') lost its source: upstream '+f.name+' is now '+f.source_type
+        +' and Loginom bound it as new input field '+f.bound_as).join('; ')
+        +'. Loginom cannot execute this node until that field is bound ("port not configured"), and this request cannot rebind or retype a saved input field. The input draft was closed unchanged.');
+       error.nodePhaseRefusal={phase:'input_mapping',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification:phase,proof:{retyped}};
+       throw error;
+      }
+     }
      // Until the chain through this node has run in this session, Loginom may
      // know only part of the upstream schema (a Join exposes just its key), so
      // saved input fields show no connected source. Committing or comparing that

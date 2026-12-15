@@ -19,12 +19,24 @@ const empty={...partial,source_fields:[],target_fields:[]};
 const complete={...partial,source_fields:['a','b','c','d','key','e'].map(n=>({record_id:'s-'+n,name:n,label:n,type:'real'})),
   target_fields:['a','b','c','d','key','e'].map(n=>field(n))};
 
-function fixture({materialized=false,executionFails=false,mappings=[],finish='execute',python=false,linked=true,stays=false}={}){
+// D18 live A13 №2 (ses_d84f64095ffe5aMudPl3HzulOU, event 2632): the Calculator was relinked to the import, so
+// region_code changed from string to integer above «Условие». The existing «Итоги по регионам» input kept its saved key
+// field region_code (string) without a source and Loginom bound the integer source as COL10. Execute then failed with
+// «Порт "Входной источник данных" не настроен» and the repair request ran that failing Execute again as materialization.
+const typed=(name,type,source=name)=>({record_id:'t-'+name,name,label:name,type,data_kind:'Непрерывный',
+  source:source?{record_id:'s-'+source,field_id:source,name:source,label:source,type:type}:null});
+const retypedMapping={...partial,autosync:true,
+  source_fields:[['margin','integer'],['revenue','integer'],['cost','integer'],['store_id','string'],['region_code','integer'],['payroll','integer']]
+    .map(([name,type])=>({record_id:'s-'+name,field_id:name,name,label:name,type})),
+  target_fields:[typed('margin','integer'),typed('region_code','string',null),typed('revenue','integer'),typed('cost','integer'),
+    typed('store_id','string'),{...typed('COL10','integer','region_code')},typed('payroll','integer')]};
+
+function fixture({materialized=false,executionFails=false,mappings=[],finish='execute',python=false,linked=true,stays=false,initial}={}){
   const calls=[],records=[];
   let surface='graph',executed=materialized;
   const state=()=>({prepared_node_context:{...node,verified:true,surface,locked:false},
     wizard:surface==='graph'?{status:'absent'}:{status:'observed',stage:'input_mapping',root_tid:'W',root_ref:'w'},
-    node_mapping:structuredClone(executed?complete:python?empty:partial),node_outputs:{verified:true},dom_epoch:{document:'d'},
+    node_mapping:structuredClone(initial??(executed?complete:python?empty:partial)),node_outputs:{verified:true},dom_epoch:{document:'d'},
     ui:{elements:surface==='graph'?[]:[{tid:'W;btnDone',ref:'done',allowed_actions:['finish_wizard']}],dialogs:[],masks:[]}});
   const channel={
     async observe({ready,condition}){const s=state();assert.ok(ready(s),condition);return s;},
@@ -109,4 +121,28 @@ test('an empty Python input that stays empty after the run is refused before any
   const f=fixture({python:true,stays:true});
   await assert.rejects(f.run(),/Input materialization/);
   assert.ok(!f.calls.includes('finish_wizard'));
+});
+
+for(const [name,mappings] of [['an unchanged',[]],['an autosync',[{direction:'input',port:0,autosync:true}]]])
+test('D18 '+name+' existing input with a retyped saved field refuses before materialization or Done',async()=>{
+  const f=fixture({initial:retypedMapping,mappings});
+  await assert.rejects(f.run(),e=>/region_code \(string\) lost its source: upstream region_code is now integer and Loginom bound it as new input field COL10/.test(e.message)
+    &&e.nodePhaseRefusal?.phase==='input_mapping'&&e.nodePhaseRefusal.status==='FAILED'&&e.nodePhaseRefusal.settings_unchanged===true
+    &&e.nodePhaseRefusal.verification==='tabular_input_retyped_refused'
+    &&JSON.stringify(e.nodePhaseRefusal.proof.retyped)===JSON.stringify([{name:'region_code',type:'string',source_type:'integer',bound_as:'COL10'}]));
+  assert.deepEqual(f.calls,['openInputPort','close']);
+  assert.equal(f.records.filter(e=>e.phase==='tabular_input_retyped_refused').length,1);
+  assert.equal(f.records.filter(e=>e.phase==='node_input_materialized').length,0);
+});
+
+// Guard: the refusal is only for the observed signature. An unbound field without a same-named source (a939, partial
+// upstream schema) or a retyped field without its autosynced twin keeps the saved-configuration materialization.
+for(const [name,extra] of [['an absent-source orphan next to a retyped field',typed('legacy','integer',null)],['a retyped field without its autosynced twin',null]])
+test('D18 '+name+' still materializes instead of refusing',async()=>{
+  const initial=structuredClone(retypedMapping);
+  if(extra)initial.target_fields.push(extra);else initial.target_fields=initial.target_fields.filter(t=>t.name!=='COL10');
+  const f=fixture({initial});
+  await f.run().catch(()=>{});
+  assert.deepEqual(f.calls.slice(0,5),['openInputPort','close','prepare','execute:execute','wait']);
+  assert.equal(f.records.filter(e=>e.phase==='tabular_input_retyped_refused').length,0);
 });

@@ -1176,3 +1176,45 @@ test('a stop after the new target was created reports that node, not null',async
  existing.drivers.prepareTarget=async()=>{existing.operation.targetPhase={targetId:'node1',effect_possible:false,receipts:[]};throw Error('lost reply');};
  assert.equal((await existing.run(p)).node,null);
 });
+
+// D18 live A13 №2 (ses_d84f64095ffe5aMudPl3HzulOU): after «Порт "Входной источник данных" не настроен» the released
+// next_step said inputs:[] with complete settings, which grouping refuses (call 53); with an explicit input the repeat
+// then ran the failing Execute again. The retyped saved field now ends as a verified input refusal with a working route.
+const groupingNode={document_id:'doc',workflow_id:'workflow',node_id:'node1'};
+const groupingRequest=()=>{const p=request();
+ p.target={kind:'existing',type:'transform.group_data',ref:groupingNode};p.mode='aggregate';
+ p.inputs=[{source:{...groupingNode,node_id:'condition'},output:0,input:0}];
+ p.parameters={group_by:[{kind:'input_field',name:'region_code'}],measures:[{field:{kind:'input_field',name:'revenue'},function:'sum',name:'revenue_total',label:'revenue_total'}]};
+ p.read={ports:[0],sample_rows:100,require_exact_numbers:true};return p;};
+test('D18 a retyped saved grouping input field ends FAILED with a replace-node next_step, without configure or execute',async()=>{
+ const f=fixture(),p=groupingRequest();
+ f.handlers.set(p.target.type,{...f.handlers.get('imports.text'),modes:['aggregate']});
+ const retyped=[{name:'region_code',type:'string',source_type:'integer',bound_as:'COL10'}];
+ f.drivers.mapPorts=async()=>{throw Object.assign(Error('Saved input field region_code (string) lost its source'),{nodePhaseRefusal:{phase:'input_mapping',status:'FAILED',
+  effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification:'tabular_input_retyped_refused',proof:{retyped}}});};
+ const r=await f.run(p);
+ assert.equal(r.status,'FAILED');assert.equal(r.cleanup_complete,true);assert.equal(r.pending_phase,null);
+ assert.ok(!f.calls.includes('configure')&&!f.calls.includes('execute'));
+ assert.equal(r.next_step.tool,'dock_node_apply');
+ assert.match(r.next_step.instruction,/region_code \(string -> integer\)/);
+ assert.match(r.next_step.instruction,/first create a NEW transform\.group_data.*same upstream output.*then dock_node_delete the old node \{"document_id":"doc","workflow_id":"workflow","node_id":"node1"\}/);
+ assert.doesNotMatch(r.next_step.instruction,/Do not recreate/);
+});
+test('D18 the retyped refusal is not accepted for a new node',async()=>{
+ const f=fixture(),p=groupingRequest();p.target={kind:'new',type:'transform.group_data',position:{x:96,y:80}};
+ f.handlers.set(p.target.type,{...f.handlers.get('imports.text'),modes:['aggregate']});
+ f.drivers.mapPorts=async()=>{throw Object.assign(Error('retyped'),{nodePhaseRefusal:{phase:'input_mapping',status:'FAILED',
+  effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification:'tabular_input_retyped_refused',proof:{retyped:[{name:'a',type:'string',source_type:'integer',bound_as:null}]}}});};
+ const r=await f.run(p);assert.equal(r.status,'AMBIGUOUS');assert.equal(r.pending_phase,'input_mapping');
+});
+test('D18 a released grouping execution failure names the explicit input that complete settings require',async()=>{
+ const f=fixture(),p=groupingRequest(),message='Loginom сообщил после запуска: Порт "Входной источник данных" не настроен';
+ p.inputs=[];p.parameters={};p.target.label='Итоги по регионам';
+ f.handlers.set(p.target.type,{...f.handlers.get('imports.text'),modes:['aggregate']});
+ f.drivers.finish=async()=>{throw Object.assign(Error(message),{nodeExecutionFailure:{code:'NODE_EXECUTION_FAILED',message,native:{source:'loginom_post_launch_error_toast'}}});};
+ f.drivers.releasePending=async()=>({verified:true,cleanup_complete:true,node_context:groupingNode,cleanup:{wizard_closed:false}});
+ const r=await f.run(p);assert.equal(r.status,'FAILED');assert.equal(r.error.code,'NODE_EXECUTION_FAILED');
+ assert.doesNotMatch(r.next_step.instruction,/inputs:\[\] \(existing links stay\), supplying the complete intended settings/);
+ assert.doesNotMatch(r.next_step.instruction,/parameters:\{\} with inputs:\[\]/);
+ assert.match(r.next_step.instruction,/and complete group_by and measures with one explicit input zero naming the observed source\/output/);
+});
