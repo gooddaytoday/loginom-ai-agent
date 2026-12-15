@@ -54,13 +54,14 @@ function captureDiagram(diagram, {submodel, bg={}}={}) {
   return capture(2000);
 }
 
-async function fixture({label='Слияние', fixedOrder=true, linked=true, joinId=join, extra=false, service=false}={}) {
+async function fixture({label='Слияние', fixedOrder=true, linked=true, joinId=join, extra=false, service=false,
+  inputColumns=['Revenue', 'Region'], inputSync=false}={}) {
   const columns = order => order.map(name => `<Item Name="${name}"/>`).join('');
   const archive = new ZipWriter(new Uint8ArrayWriter(), {useWebWorkers:false});
   await archive.add('Unit_0/Info.xml', new TextReader(`<Info Guid="${moduleId}" Name="Unit1"/>`));
   await archive.add('Unit_0/Unit.xml', new TextReader(`<Unit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><WorkFlow>
     <Nodes>${joinId ? `<Item Guid="${joinId}" DisplayName="${label}"/>` : ''}<Item Guid="${sortingNode}" DisplayName="Сортировка">
-      <Component><InputSockets><Item Name="DataSource"><Socket><DataSource><ColumnDefs>${columns(['Revenue', 'Region'])}</ColumnDefs></DataSource></Socket></Item></InputSockets>
+      <Component><InputSockets><Item Name="DataSource"><Socket><DataSource${inputSync ? ' SyncThroughColumns="true"' : ''}><ColumnDefs>${columns(inputColumns)}</ColumnDefs></DataSource></Socket></Item></InputSockets>
       <OutputSockets><Item Name="DataSource"><Socket><DataSource SyncThroughColumns="${!fixedOrder}"><ColumnDefs>${fixedOrder ? columns(['Region', 'Revenue']) : ''}</ColumnDefs></DataSource></Socket></Item></OutputSockets>
       <Engine xsi:type="TBGSortingEngine"><SortingColumns>${columns(['Region', 'Revenue'])}</SortingColumns></Engine></Component>
     </Item>${extra ? `<Item Guid="${extraNode}" DisplayName="Новый узел"/>` : ''}</Nodes><Links>${linked ? `<Item><SourcePort NodeGuid="${joinId}" PortGuid="${output}"/><TargetPort NodeGuid="${sortingNode}" PortGuid="${input}"/></Item>` : ''}</Links>
@@ -134,6 +135,18 @@ test('saved autosync falls back to input order, exposing a lost custom output or
   assert.deepEqual(report.changes, [{kind:'sorting_field_order', node_id:sortingNode, label:'Сортировка',
     before:['Region','Revenue'], saved:['Revenue','Region']}]);
   assert.match(savedGraphMessage(report), /изменился порядок полей/);
+});
+
+// i1359: an autosynced input saves only its key definitions; a reopen lists them before the other synchronized columns.
+test('saved autosync with partial input definitions compares the complete reopened order', async () => {
+  const graph = fields => ({...before, nodes:[before.nodes[0], {...before.nodes[1], sortingOrder:{keys:['Region','Revenue'], fields}}]});
+  const partial = {fixedOrder:false, inputSync:true, inputColumns:['Region', 'Revenue']};
+  const kept = await compare({graph:graph(['Region','Revenue','Units']), ...partial});
+  assert.deepEqual(kept.changes, []);
+  assert.deepEqual(kept.unchecked_sorting, []);
+  const moved = await compare({graph:graph(['Units','Region','Revenue']), ...partial});
+  assert.deepEqual(moved.changes, [{kind:'sorting_field_order', node_id:sortingNode, label:'Сортировка',
+    before:['Units','Region','Revenue'], saved:['Region','Revenue','Units']}]);
 });
 
 test('Save compares Sorting against the native order after a manual edit', async () => {

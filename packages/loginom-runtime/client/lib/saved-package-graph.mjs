@@ -819,8 +819,12 @@ export async function compareSavedPackageGraph({bytes, graphs, before, intendedL
     const output = sheet('OutputSockets'), input = sheet('InputSockets');
     const columns = child(output, 'ColumnDefs');
     const savedOutput = columns && names(columns);
-    const fields = savedOutput?.length === 0 && output.getAttribute('SyncThroughColumns') === 'true'
-      ? child(input, 'ColumnDefs') && names(child(input, 'ColumnDefs')) : savedOutput;
+    const defined = child(input, 'ColumnDefs') && names(child(input, 'ColumnDefs'));
+    // An autosynced input saves only its defined (key) columns; on reopen Loginom lists
+    // them first, then the other synchronized columns in their previous order (i1359).
+    const reopened = defined && input.getAttribute('SyncThroughColumns') === 'true'
+      ? prior?.fields && [...defined, ...prior.fields.filter(name => !defined.includes(name))] : defined;
+    const fields = savedOutput?.length === 0 && output.getAttribute('SyncThroughColumns') === 'true' ? reopened : savedOutput;
     if (type(engine) !== 'TBGSortingEngine') { uncheckedSorting.push(id); continue; }
     const orders = [['sorting_key_order', prior?.keys, keys && names(keys)], ['sorting_field_order', prior?.fields, fields]];
     if (orders.some(([, before, saved]) => !before || !saved || saved.some(name => !name))) uncheckedSorting.push(id);
