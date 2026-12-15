@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {AjvJsonSchemaValidator} from '@modelcontextprotocol/sdk/validation/ajv';
 import {createJavascriptCodeNodeSupport,validateJavascriptCodeRequest,javascriptCodeReadback,
-  verifyJavascriptMappingGraph} from '../lib/javascript-code-node.mjs';
+  verifyJavascriptMappingGraph,javascriptMaterializedMapping} from '../lib/javascript-code-node.mjs';
 import {verifyJavascriptUnconnectedInput} from '../lib/javascript-graph-preservation.mjs';
 import {nodeApplyResultSchema} from '../lib/node-result-schema.mjs';
 import {compactNodeResult} from '../lib/user-results.mjs';
@@ -329,4 +329,23 @@ for(const mode of ['code','declared'])test('configuration-only readback survives
 test('declared script failure closes the original apply after exactly one execution',()=>{
  const r=spawnSync(process.execPath,['--experimental-test-module-mocks',fileURLToPath(new URL('./support/javascript-materialization-release.mjs',import.meta.url)),'declared-execution-error'],{encoding:'utf8',timeout:10000});
  assert.equal(r.status,0,r.stdout+'\n'+r.stderr);
+});
+
+// D5 (verify-run s3a03; lab-3 JS→JS chain): the unchanged existing JavaScript of a reopened package refused Execute
+// with "JavaScript materialized mapping unavailable": its source has not run, so the autosynced input is empty.
+test('D5 an unchanged existing JavaScript accepts the empty autosynced input of an unexecuted source',()=>{
+ const empty={source_fields:[],target_fields:[],autosync:true},field={name:'region'};
+ const unchanged={target:{kind:'existing'},inputs:[],parameters:{}};
+ const ok=(mapping,options)=>javascriptMaterializedMapping(mapping,{direction:'input',unconnected:false,request:unchanged,...options});
+ assert.equal(ok(empty),true);
+ assert.equal(ok({...empty,source_fields:[field],target_fields:[field]}),true);
+ for(const [name,mapping,options] of [
+  ['new node',empty,{request:{...unchanged,target:{kind:'new'}}}],
+  ['changed code',empty,{request:{...unchanged,parameters:{source_text:'x'}}}],
+  ['relinked input',empty,{request:{...unchanged,inputs:[{input:0}]}}],
+  ['manual mapping',{...empty,autosync:false},{}],
+  ['output port',empty,{direction:'output'}],
+  ['half-materialized source',{...empty,source_fields:[field]},{}],
+  ['half-materialized target',{...empty,target_fields:[field]},{}],
+ ])assert.equal(ok(mapping,options),false,name);
 });

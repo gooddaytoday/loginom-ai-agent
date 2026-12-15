@@ -28,6 +28,14 @@ const verified=(value={})=>({verified:true,cleanup_complete:true,effect_possible
 
 // C/D lifecycle support, injected by acceptance until edit/reread and
 // candidate delivery are complete. No operator fixture or expected data enters it.
+// A port mapping proves what the JavaScript reads or emits. A reopened package has not executed the source of an
+// unchanged existing node: its autosynced input is still empty on both sides, and Loginom fills it on Execute.
+export function javascriptMaterializedMapping(mapping,{direction,unconnected,request}){
+  if(unconnected||mapping.source_fields.length>0&&mapping.target_fields.length>0)return true;
+  return direction==='input'&&request.target.kind==='existing'&&request.inputs.length===0
+    &&Object.keys(request.parameters??{}).length===0&&mapping.autosync===true
+    &&mapping.source_fields.length===0&&mapping.target_fields.length===0;
+}
 export function validateJavascriptCodeRequest(parameters,mode,request) {
   validateJavascriptParameters(parameters,mode,request);
   need(['done','close','execute'].includes(request.finish)
@@ -202,7 +210,7 @@ export function createJavascriptCodeNodeSupport({targetOrigin,targetBuild,redact
         &&['document_id','workflow_id','node_id'].every(key=>mapping.node_context[key]===owner[key])
         &&mapping.node_context[direction+'_port']?.direction===direction
         &&mapping.node_context[direction+'_port'].port===0
-        &&(unconnected||mapping.source_fields.length>0&&mapping.target_fields.length>0),
+        &&javascriptMaterializedMapping(mapping,{direction,unconnected,request}),
         'JavaScript materialized mapping unavailable');
       await closeJavascriptPortMapping({reader:channel,direction,reference:node,record:onRecord,
         deadline:ctx.deadline,allowOwnedUnlock:true,verifyGraph:async()=>{
