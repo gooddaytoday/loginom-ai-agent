@@ -287,8 +287,20 @@ export async function preflightInactiveTabularSource(options,{channel,binding,po
   // The source editor may be open: only its confirmed cancellation settles the
   // failure; otherwise the original failure stays unsettled.
   let cancellation;try{cancellation=await closePreparedWizard(channel);}catch{throw failure;}
-  if(cancellation.verified===true&&cancellation.draft_discarded===true&&cancellation.settings_applied===false)
+  if(cancellation.verified===true&&cancellation.draft_discarded===true&&cancellation.settings_applied===false){
    failure.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};
+   // Cancelling deselects the source and hides its port shapes, so a retry could not confirm its output.
+   // Reselect it as the success path does. Best effort: the settled refusal stays as it is either way.
+   try{
+    const returned=await channel.observe({condition:'inactive '+label+' source after refused schema inspection',readOutputs:true,
+     ready:s=>s.prepared_node_context?.surface==='graph'&&s.wizard?.status==='absent'&&s.node_outputs?.verified===true});
+    if(!returned.node_outputs.node_selected){
+     await selectPreparedGraphNode(channel,returned,'reselect inactive '+label+' source after refused inspection',{refreshReplacedBody:true});
+     await channel.observe({condition:'selected inactive '+label+' source after refused inspection',readOutputs:true,
+      ready:s=>s.prepared_node_context?.surface==='graph'&&s.wizard?.status==='absent'&&s.node_outputs?.verified===true&&s.node_outputs.node_selected===true});
+    }
+   }catch{}
+  }
   throw failure;
  }
  let fields=mapping.target_fields.filter(f=>!f.excluded).map(({name,label,type})=>({name,label,type})),error;

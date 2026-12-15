@@ -51,8 +51,11 @@ function inactiveFixture(fault){
   observe:async o=>{assert.ok(opened);const s=state();assert.ok(o.ready(s),o.condition);events.push(o.readMappings?'schema':o.readOutputs?'outputs':'observe');return structuredClone(s);},
   perform:async o=>{const s=state();assert.ok(o.ready(s));const a=o.resolve(s);
    if(a.ref==='links'||a.ref==='fetch'){assert.equal(a.verb,'click');if(a.ref==='links')links=true;else fetched=true;events.push(a.ref);return {status:'SUCCEEDED'};}
-   if(a.ref==='source'){assert.equal(closed,true);selected=true;events.push('select');return {status:'SUCCEEDED'};}
-   assert.deepEqual(a,{verb:'click',ref:'close'});events.push('close');if(fault==='close'||fault==='hidden_unwitnessed_close')throw Error('unknown close');closed=true;return {status:'SUCCEEDED'};}};
+   if(a.ref==='source'){assert.equal(closed,true);events.push('select');if(fault==='hidden_unwitnessed_select')throw Error('unknown select');selected=true;return {status:'SUCCEEDED'};}
+   assert.deepEqual(a,{verb:'click',ref:'close'});events.push('close');if(fault==='close'||fault==='hidden_unwitnessed_close')throw Error('unknown close');closed=true;
+   // As on the stand, cancelling a refused source's editor deselects it and hides its ports until a select gesture.
+   if(fault?.startsWith('hidden_unwitnessed'))selected=false;
+   return {status:'SUCCEEDED'};}};
  const binding={document_id:'doc',workflow_ref:{workflow_id:'flow'},node};
  const source={channel,binding,port,state:{prepared_node_context:{...node,tid},ui:{elements:[{tid,signature:{native_graph:{status:'non_script',icon:fault==='foreign_type'?'bg-vendor-icon-javascript':icon,node_id:node.node_id}}}]}}};
  const request={document_id:'doc',workflow_ref:binding.workflow_ref,parameters:fault==='invalid_expression'?{expressions:[{...parameters.expressions[0],name:'amount'}]}:parameters,mappings:[]};
@@ -135,7 +138,18 @@ test('a pending configured schema without its native hidden-source witness is no
 test('an unexpected failure while the source editor is open cancels it and refuses with confirmed cleanup',async()=>{
  const f=inactiveFixture('hidden_unwitnessed');
  await assert.rejects(f.run(),e=>e.nodePhaseRefusal?.status==='NOT_APPLIED'&&e.nodePhaseRefusal.cleanup_complete===true);
- assert.ok(f.events.includes('close'));assert.ok(!f.events.includes('outputs')&&!f.events.includes('journal'));
+ assert.ok(f.events.includes('close'));assert.ok(!f.events.includes('journal'));
+});
+test('a refused source is reselected after its confirmed cancellation so a retry can confirm its port',async()=>{
+ const f=inactiveFixture('hidden_unwitnessed');
+ await assert.rejects(f.run(),e=>e.nodePhaseRefusal?.status==='NOT_APPLIED'&&e.nodePhaseRefusal.cleanup_complete===true);
+ assert.deepEqual(f.events.filter(e=>['close','outputs','select','journal'].includes(e)),['close','outputs','select','outputs']);
+});
+test('a failed reselection after a confirmed cancellation keeps the original settled refusal',async()=>{
+ const f=inactiveFixture('hidden_unwitnessed_select');
+ await assert.rejects(f.run(),e=>{assert.equal(e.message,'complete inactive calculator source schema');
+  assert.deepEqual(e.nodePhaseRefusal,{phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true});return true;});
+ assert.deepEqual(f.events.filter(e=>['close','outputs','select','journal'].includes(e)),['close','outputs','select']);
 });
 test('an unconfirmed cancellation after a failure keeps the original failure unsettled',async()=>{
  const f=inactiveFixture('hidden_unwitnessed_close');
