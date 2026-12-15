@@ -32,7 +32,11 @@ function fixture(kind,fault,createdType='programming.javascript',onWait=()=>{}) 
  if(fault?.startsWith('deselect_')){graph.nodes[0].position={x:152,y:1528};graph.nodes[0].type='transform.calculator';graph.nodes[0].label='Поля справочника стран';}
  if(fault?.endsWith('_order'))graph.nodes.push({...structuredClone(graph.nodes[0]),ref:{...ref,node_id:'second'}});
  if(fault?.startsWith('before_create_'))graph.nodes[0].dom_epoch=11;
- const before=structuredClone(graph),order=[];let revealed=false,held=false,edited='',deselected=false;
+ const before=structuredClone(graph),order=[];let revealed=false,held=false,edited='',deselected=false,editorOpen=false,enterConsumed=false,modified=false;
+ // D3b: the ModelForm capture keydown listener consumes Space (and once Enter) while a new Submodel is selected.
+ // The native editor commits only text marked modified by a typed key (lab-3: a fill alone left the label unchanged).
+ const submodelKeys=fault?.startsWith('submodel_');
+ const commit=()=>{if(modified){graph.nodes[0].label=edited;graph.nodes[0].dom_epoch++;}editorOpen=false;};
  let pointer,dragStart;
  if(fault?.startsWith('before_create_')){
   graph.nodes[0].dom_epoch++;
@@ -61,9 +65,12 @@ function fixture(kind,fault,createdType='programming.javascript',onWait=()=>{}) 
    }
    return evaluate(fn,element,arg);
   },
-   dblclick:async()=>{assert.ok(revealed);order.push('rename');},click:async()=>{},press:async key=>{
-    if(key==='Enter'){graph.nodes[0].label=edited;graph.nodes[0].dom_epoch++;}
-   }};
+   dblclick:async()=>{assert.ok(revealed);order.push('rename');editorOpen=true;},click:async()=>{},press:async key=>{
+    if(key!=='Enter')return;
+    if(fault==='submodel_enter'&&!enterConsumed){enterConsumed=true;return;}
+    commit();
+   },fill:async text=>{edited=text;},inputValue:async()=>edited,blur:async()=>{if(editorOpen)commit();},
+   waitFor:async({state})=>{if(state==='hidden'&&editorOpen)throw Error('Timeout waiting for hidden editor');}};
  };
  let createPending=false;
  const publishCreate=()=>{
@@ -71,7 +78,7 @@ function fixture(kind,fault,createdType='programming.javascript',onWait=()=>{}) 
   nativeNodes.push({FGuid:'created',FIconCls:fault==='foreign_icon'?'foreign':NODE_TYPES[createdType].icon_class});
   graph.nodes.push({...structuredClone(graph.nodes[0]),ref:{...ref,node_id:'created'},type:createdType,position:{x:400,y:80}});
  };
- const page={locator,evaluate:async(fn,arg)=>evaluate(fn,arg),waitForTimeout:async()=>{if(createPending)publishCreate();onWait();},keyboard:{type:async text=>{edited=text;},press:async()=>{}},mouse:{
+ const page={locator,evaluate:async(fn,arg)=>evaluate(fn,arg),waitForTimeout:async()=>{if(createPending)publishCreate();onWait();},keyboard:{type:async text=>{edited=submodelKeys?text.replaceAll(' ',''):text;modified||=/\S/.test(text);},press:async()=>{}},mouse:{
   click:async()=>{
    deselected=true;
    if(fault?.startsWith('deselect_')){
@@ -136,6 +143,16 @@ for(const kind of ['rename','move'])test('target '+kind+' reveals its exact offs
  assert.deepEqual(f.order,['reveal',kind]);assert.ok(verifyNodeTargetEffect(f.effect,r.after,(n,p)=>n.position.x===Math.round(p.x/8)*8&&n.position.y===Math.round(p.y/8)*8));
  assert.equal(r.placement_navigation.fully_visible,true);assert.equal(r.cleanup_complete,true);
  if(kind==='move')assert.deepEqual(structuredClone(r.move_geometry),{before:{scale:.75,grid_size:8,grid_enabled:true,scale_grid:false,translate:{x:0,y:0},scroll:{x:0,y:0}},after:{scale:.75,grid_size:8,grid_enabled:true,scale_grid:false,translate:{x:0,y:0},scroll:{x:0,y:0}}});
+});
+// D3b (P4 and lab-3: 5 of 6 new Submodel renames): "Расчёт плана" was committed as "Расчётплана", or the editor
+// stayed open after a consumed Enter and the rename timed out.
+for(const fault of ['submodel_space','submodel_enter'])test('D3b a new Submodel keeps its label when the form consumes '+fault.slice(9),async t=>{
+ t.mock.timers.enable({apis:['Date'],now:10000});
+ const f=fixture('rename',fault,undefined,()=>t.mock.timers.tick(15000));
+ const r=await f.run({...f.effect,parameters:{...f.effect.parameters,label:'Расчёт плана'}});
+ assert.equal(r.status,'SUCCEEDED',r.error);
+ assert.equal(r.after.nodes[0].label,'Расчёт плана');
+ assert.deepEqual(f.order,['reveal','rename']);
 });
 for(const kind of ['rename','move'])for(const fault of ['unknown','foreign','not_visible'])test('target '+kind+' refuses '+fault+' viewport before its node gesture',async()=>{
  const f=fixture(kind,fault),r=await f.run();assert.notEqual(r.status,'SUCCEEDED');assert.deepEqual(f.order,['reveal']);

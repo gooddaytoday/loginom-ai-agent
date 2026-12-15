@@ -183,3 +183,14 @@ test('a selected link is deleted with Delete when the toolbar button is hidden i
 test('a visible toolbar button still deletes the selected link with one click',async()=>{
   const f=await run({});assert.equal(f.receipt.status,'SUCCEEDED',f.receipt.error);assert.deepEqual(f.stats().commands,['toolbar']);
 });
+
+// D3a (verify-run, 1 of 2): the refusal named none of its four conditions, so the live case stayed unexplained.
+for(const [options,reason] of [
+ [{selectionMasks:1,maskSelectionChanged:true},/the owned link is no longer the single selection$/],
+ [{selectionGuidChanged:true},/: native link identities changed$/],
+ [{selectionChange:g=>{g.nodes[0].label='other';}},/: the observed graph changed$/],
+])test('D3a the refusal names its failed condition: '+reason.source,async()=>{
+ const f=await run(options);
+ assert.equal(f.receipt.status,'AMBIGUOUS');assert.equal(f.stats().deleted,0);
+ assert.match(f.receipt.error,/^Owned link selection or graph changed before deletion: /);assert.match(f.receipt.error,reason);
+});

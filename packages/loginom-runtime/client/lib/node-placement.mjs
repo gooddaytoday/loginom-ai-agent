@@ -99,13 +99,39 @@ export function nodePlacementOverflow(view,occupied,min,max,clearance=0,requeste
  if(x<min||y<min||x>max||y>max)return null;
  return {x,y};
 }
-export async function revealNodePlacement({page,root,position,prefix,guard,remaining,readViewport,project,nodeId,scrollNode=false}) {
- const within=(v,p)=>{
+export async function revealNodePlacement({page,root,position,prefix,guard,remaining,readViewport,project,nodeId,scrollNode=false,destination}) {
+ // A move (destination) reveals the node at both its current and requested origin. Once a dragged node leaves the
+ // client area Loginom extends and scrolls the canvas on every step, and the node lands far away. Keep both
+ // footprints clear of the client edges: 40 px also covers a native scrollbar on the right/bottom; scrolling
+ // left/up needs a positive scroll offset.
+ const footprint=(v,p)=>{
   const bounds=nodeId===undefined?{x:p.x,y:p.y,width:0,height:0}:v.node_bounds;
   if(!bounds||!Object.values(bounds).every(Number.isFinite))throw Error('Placement footprint unavailable');
+  if(!destination)return bounds;
+  const dx=(Math.round(destination.x/8)*8-position.x)*v.scale,dy=(Math.round(destination.y/8)*8-position.y)*v.scale;
+  if(!Number.isFinite(dx)||!Number.isFinite(dy))throw Error('Placement destination unavailable');
+  return {x:bounds.x+Math.min(dx,0),y:bounds.y+Math.min(dy,0),width:bounds.width+Math.abs(dx),height:bounds.height+Math.abs(dy)};
+ };
+ const inset=v=>destination?{left:v.scroll.x>0?24:8,top:v.scroll.y>0?24:8,right:40,bottom:40}:{left:8,top:8,right:8,bottom:8};
+ const inside=(b,v)=>{
+  const m=inset(v);
   // The complete drawing may sit exactly at the eight CSS pixel inset.
-  return bounds.x>=Math.max(v.x,0)+8&&bounds.y>=Math.max(v.y,0)+8
-   &&bounds.x+bounds.width<=Math.min(v.x+v.width,v.viewportWidth)-8&&bounds.y+bounds.height<=Math.min(v.y+v.height,v.viewportHeight)-8;
+  return b.x>=Math.max(v.x,0)+m.left&&b.y>=Math.max(v.y,0)+m.top
+   &&b.x+b.width<=Math.min(v.x+v.width,v.viewportWidth)-m.right&&b.y+b.height<=Math.min(v.y+v.height,v.viewportHeight)-m.bottom;
+ };
+ const within=(v,p)=>inside(footprint(v,p),v);
+ // The nearest requested origin whose footprint shares this view with the node's current footprint.
+ const reachableDestination=v=>{
+  const b=v.node_bounds,m=inset(v),s=v.scale;
+  if(!inside(b,v))return null;
+  const range=(axis,size,low,high,requested)=>{
+   const min=Math.max(64,Math.ceil((position[axis]+(low+m[axis==='x'?'left':'top']-b[axis])/s)/8)*8);
+   const max=Math.min(10000,Math.floor((position[axis]+(high-m[axis==='x'?'right':'bottom']-b[axis]-b[size])/s)/8)*8);
+   return min<=max?Math.min(max,Math.max(min,Math.round(requested/8)*8)):null;
+  };
+  const x=range('x','width',Math.max(v.x,0),Math.min(v.x+v.width,v.viewportWidth),destination.x);
+  const y=range('y','height',Math.max(v.y,0),Math.min(v.y+v.height,v.viewportHeight),destination.y);
+  return x===null||y===null?null:{x,y};
  };
  let view=await root.evaluate(readViewport,nodeId),point=project(view,position),opened=false,steps=0,error,zoom;
  const navigationSteps=[];
@@ -117,7 +143,7 @@ export async function revealNodePlacement({page,root,position,prefix,guard,remai
   catch(e){e.placement_navigation_unverified=true;throw e;}
  };
  const scroll=async()=>{
-  await guard();remaining();const b=nodeId===undefined?{...point,width:0,height:0}:view.node_bounds;
+  await guard();remaining();const b=footprint(view,point);
   await gesture(()=>root.evaluate((e,delta)=>{e.scrollLeft+=delta.x;e.scrollTop+=delta.y;},
    {x:b.x+b.width/2-(Math.max(view.x,0)+Math.min(view.x+view.width,view.viewportWidth))/2,
     y:b.y+b.height/2-(Math.max(view.y,0)+Math.min(view.y+view.height,view.viewportHeight))/2}),'scroll');
@@ -165,7 +191,7 @@ export async function revealNodePlacement({page,root,position,prefix,guard,remai
    if(await owner.count()!==1||!await owner.isVisible())throw Error('Owned canvas outline container unavailable');
    // Zooming out shrinks a small positive top/left inset towards zero. Grow
    // that inset instead, then use native scroll to reveal the enlarged node.
-   const b=view.node_bounds,left=Math.max(view.x,0),top=Math.max(view.y,0);
+   const b=footprint(view,point),left=Math.max(view.x,0),top=Math.max(view.y,0);
    const grow=nodeId!==undefined&&b.width<Math.min(view.x+view.width,view.viewportWidth)-left-16
     &&b.height<Math.min(view.y+view.height,view.viewportHeight)-top-16
     &&(view.scroll.x===0&&b.x>=left&&b.x<left+8||view.scroll.y===0&&b.y>=top&&b.y<top+8);
@@ -178,8 +204,8 @@ export async function revealNodePlacement({page,root,position,prefix,guard,remai
    }
    if(await zoom.count()!==1||!await zoom.isVisible()||await zoom.getAttribute('data-qtip')!==tip)throw Error('Exact canvas zoom-out control unavailable');
    while(!within(view,point)&&steps<12){
-    if(grow&&(view.node_bounds.width>=Math.min(view.x+view.width,view.viewportWidth)-left-16
-     ||view.node_bounds.height>=Math.min(view.y+view.height,view.viewportHeight)-top-16))break;
+    if(grow&&(footprint(view,point).width>=Math.min(view.x+view.width,view.viewportWidth)-left-16
+     ||footprint(view,point).height>=Math.min(view.y+view.height,view.viewportHeight)-top-16))break;
     await guard();remaining();const old=view.scale;
     await gesture(()=>zoom.click({timeout:remaining()}),grow?'zoom_in':'zoom_out');steps++;
     const end=Math.min(Date.now()+1500,Date.now()+remaining());
@@ -205,7 +231,8 @@ export async function revealNodePlacement({page,root,position,prefix,guard,remai
  }
  if(error)throw error;
  await guard();view=await root.evaluate(readViewport,nodeId);point=project(view,position);
- return {view,point,zoom_steps:steps,outline_closed:opened,fully_visible:within(view,point),navigation_steps:navigationSteps};
+ const fully=within(view,point),suggested=destination&&!fully?reachableDestination(view):null;
+ return {view,point,zoom_steps:steps,outline_closed:opened,fully_visible:fully,navigation_steps:navigationSteps,...(suggested?{suggested_destination:suggested}:{})};
 }
 
 // View navigation only: retain the prepared document and every graph setting.

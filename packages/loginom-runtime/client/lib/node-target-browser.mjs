@@ -481,8 +481,17 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       const node=before.nodes.find(n=>n.ref.node_id===p.ref.node_id);
       if(!node||node.locked)throw Error('Exact unlocked target node required');
       const canvas=find(task.request.workflow_ref.prefix+';ModelForm;cmpDiagram');
+      // A move reveals its destination too: a drag beyond the visible canvas autoscrolls and lands elsewhere.
       placementNavigation=await revealPosition({page,root:canvas,nodeId:p.ref.node_id,position:node.position,prefix:task.request.workflow_ref.prefix,scrollNode:true,
+        ...(kind==='move'?{destination:p.position}:{}),
         remaining,readViewport,project:projectPosition,guard:async()=>{remaining();await ensureContext();guardGraph(before,await read(page,task),'Graph changed during target navigation');}});
+      if(!placementNavigation.fully_visible&&kind==='move'){
+        const v=placementNavigation.view,suggested=placementNavigation.suggested_destination;
+        placementRefusal={kind:'unreachable_move_destination',requested_position:p.position,...(suggested?{suggested_position:suggested}:{})};
+        throw Error('Requested position ('+p.position.x+','+p.position.y+') and the target node do not fit the reachable canvas after bounded native zoom and scroll (scale '
+          +(v.scale*100).toFixed(2)+'%, scroll '+v.scroll.x+','+v.scroll.y+'). '+(suggested?'Repeat with target.position='+JSON.stringify(suggested)
+          :'Repeat with a nearer target.position')+' and a new operation_id; the node was not moved.');
+      }
       if(!placementNavigation.fully_visible)throw Error('Target node and ports are not fully visible');
       gestureBefore=await read(page,task);
       guardGraph(before,gestureBefore,'Graph changed after target navigation');
@@ -568,7 +577,19 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       await find(tid+';Label;Label').dblclick({timeout:remaining()});transient=true;
       const editor=find(task.request.workflow_ref.prefix+';ModelForm;cmpDiagram').locator('textarea:visible');
       await editor.click({timeout:remaining()});await editor.press('ControlOrMeta+A',{timeout:remaining()});
-      await page.keyboard.type(p.label,{delay:20});await editor.press('Enter',{timeout:remaining()});transient=false;
+      // Typed keys mark the native editor modified; text set without keys is not committed. While a new Submodel
+      // is selected, the ModelForm's capture keydown listener consumes Space (and sometimes Enter) before the
+      // editor: restore the exact text without key events and commit only that text.
+      await page.keyboard.type(p.label,{delay:20});
+      if(await editor.inputValue({timeout:remaining()})!==p.label)await editor.fill(p.label,{timeout:remaining()});
+      if(await editor.inputValue({timeout:remaining()})!==p.label)throw Error('Label editor text differs from the requested label');
+      await editor.press('Enter',{timeout:remaining()});
+      // A consumed Enter leaves the same editor open: its focus loss commits (Loginom invokesStopCellEditing).
+      if(!await editor.waitFor({state:'hidden',timeout:Math.min(1000,remaining())}).then(()=>true,()=>false)){
+        if(await editor.inputValue({timeout:remaining()})!==p.label)throw Error('Label editor text changed before commit');
+        await editor.blur({timeout:remaining()});
+      }
+      transient=false;
     }else if(kind==='move'){
       const tid=await targetTid(p.ref);
       // Positions are logical grid coordinates; preserve the initial pointer's
@@ -731,8 +752,13 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
         }
       },1000);
       const stillSelected=await page.evaluate(tid=>{const d=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController.FDiagram;const cells=d.FmxGraph.getSelectionCells();return cells.length===1&&cells[0].edge===true&&d.FmxGraph.view.getState(cells[0])?.shape?.node?.getAttribute('data-tid')===tid;},linkTid);
-      if(!stillSelected || !sameGraph(before,selectedGraph) || JSON.stringify(await nativeLinks())!==JSON.stringify(linkIdentities)
-        || await owned.command()!==command)throw new Error('Owned link selection or graph changed before deletion');
+      // Name every failed condition so a live refusal explains itself (D3a: four checks, one message).
+      const failed=[];
+      if(!stillSelected)failed.push('the owned link is no longer the single selection');
+      if(!sameGraph(before,selectedGraph))failed.push('the observed graph changed');
+      if(JSON.stringify(await nativeLinks())!==JSON.stringify(linkIdentities))failed.push('native link identities changed');
+      if(await owned.command()!==command)failed.push('the delete command changed');
+      if(failed.length)throw new Error('Owned link selection or graph changed before deletion: '+failed.join('; '));
       // Selection redraws node bodies. Rebind only after the complete graph,
       // native link GUIDs and exact single-edge selection have been preserved.
       gestureBefore=selectedGraph;
