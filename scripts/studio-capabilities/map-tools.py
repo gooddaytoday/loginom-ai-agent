@@ -45,6 +45,7 @@ SOURCE = re.compile(r"\b(?:[AEKNRPFUWC]\d+|LAB-\d+)\b")
 AGENT_SOURCE = re.compile(r"\b(?:[AK]\d+|LAB-\d+)\b")
 SYNTHETIC_E9 = re.compile(r"\bE9\d{3}\b")
 DRAFT_BOILERPLATE = re.compile(r"(?:Исходное состояние «|Наблюдение Studio «|по шагу «|Ожидание замороженной программы)")
+PROCESS_JARGON = re.compile(r"(?:\b(?:TODO|TBD|FIXME)\b|(?<![А-Яа-яЁё])на этапе [0-9]+\b)", re.IGNORECASE)
 DECISION = re.compile(r"(?:kit decision [a-z0-9][a-z0-9-]*|docs/intent/[\w-]+\.md#[\w-]+|LAB-\d+#[\w-]+)")
 EFFECTS = {"Память пакета", "Внешний эффект", "Хранилище сервера", "Состояние сервера", "Локальный профиль"}
 
@@ -366,6 +367,13 @@ def lint_components(files, requests, known_ids=None):
     main_ids = {key for key, row in by_id.items() if row[10] == "—"}
     for folder, rows in components.items():
         prefix = f"components/{folder}/"
+        for page in ("README.md", "actions.md", "technical.md"):
+            page_path = prefix + page
+            if page_path in files:
+                prose = re.sub(r"```.*?```", "", files[page_path], flags=re.S)
+                jargon = PROCESS_JARGON.search(prose)
+                if jargon:
+                    raise ValueError(f"{page_path}: служебная пометка или черновой маркер ({jargon.group(0)})")
         readme = prefix + "README.md"
         ids = {row[0] for row in rows}
         shared = set()

@@ -884,6 +884,8 @@ test("lint rejects boilerplate wrappers, synthetic E9xxx codes, duplicate triple
   rejectEdit(t, technical, "Строка выделена", "Наблюдение Studio «Row selected»", /технические сведения/)
   rejectEdit(t, technical, "Строка выделена", "Есть строка. Видно выделение", /склейка условия и результата/)
   rejectEdit(t, technical, "Сверить имя", "Выбрать.", /повтор действия в способе проверки/)
+  rejectEdit(t, technical, "Строка выделена", "На этапе 8 проверить выделение", /служебная пометка или черновой маркер/)
+  rejectEdit(t, readme, "| 01 | Изучено | DEMO-01 | — |", "| 01 | Изучено | DEMO-01 | TODO уточнить |", /служебная пометка или черновой маркер/)
 
   const dir = componentFixture(t)
   change(dir, actions, /[^\n]*DEMO-01[^\n]*/, line => line + "\n" + line.replace("DEMO-01", "DEMO-02"))
