@@ -41,6 +41,14 @@ export function validateLinRegressionParameters(p,mode,r){
   need(r.read.ports.every(p=>p===0||p===1),'read predictions at output 0 and coefficients at output 1');
  }
 }
+// Loginom 7.4.2 offers the output role (Выходное) only to real fields: an
+// integer response lists Не задано/Входное only (D23 live B05 №1, consumption).
+export function requireRealLinRegressionTarget(p,fields){
+ const target=fields.find(f=>f.name===p.target_field);
+ if(target&&target.type!=='real')need(false,'target_field '+p.target_field+' is '+target.type+'; Loginom offers the output role only to real fields. Refused before any Loginom change. '
+  +'Convert the response first, e.g. transform.calculator with a new real field whose formula is '+p.target_field+', and name that field as target_field');
+ return p;
+}
 export function resolveLinRegressionRoles(p,fields){
  const {linear_regression,...roles}=p;validateLinRegressionParameters(roles,'enter');
  need(Array.isArray(fields)&&fields.length>0&&new Set(fields.map(f=>f.name?.toLowerCase())).size===fields.length,'complete unique input schema required');
@@ -49,5 +57,6 @@ export function resolveLinRegressionRoles(p,fields){
   const indicator=linear_regression?.normalization?.some(n=>n.field===name);
   need(field&&(indicator?p.input_fields.includes(name)&&field.type==='string'&&field.data_kind==='Дискретный':['integer','real'].includes(field.type)&&field.data_kind==='Непрерывный'),'predictor and target must be observed continuous numeric fields, or explicitly declared discrete string indicators: '+name);
  }
+ requireRealLinRegressionTarget(p,fields);
  return fields.map(f=>({...f,usage_type:p.input_fields.includes(f.name)?3:f.name===p.target_field?4:0}));
 }

@@ -1,5 +1,6 @@
 import {createTabularTransformNodeSupport} from './calculator-node.mjs';
-import {validateLinRegressionParameters,resolveLinRegressionRoles} from './linregression-parameters.mjs';
+import {validateLinRegressionParameters,resolveLinRegressionRoles,requireRealLinRegressionTarget} from './linregression-parameters.mjs';
+import {preflightTabularSource} from './sorting-preflight.mjs';
 import {configureLinRegression} from './linregression-procedure.mjs';
 import {linRegressionConfigurationReadback} from './linregression-readback.mjs';
 import {readLinRegressionOutputs,configureLinRegressionOutputs} from './linregression-output.mjs';
@@ -9,6 +10,10 @@ const need=(value,message)=>{if(!value)throw Error('LinRegression: '+message);};
 export function createLinRegressionNodeSupport(config){const support=createTabularTransformNodeSupport(config,{
  type:'datamining.lin_regression',modes:['enter','apply','forward','backward','stepwise','ridge','lasso','elastic'],revision:'linregression-v1-internal-2',parameterSchema:linRegressionParametersSchema,
  validate:validateLinRegressionParameters,validateInput:(p,resolved,native)=>resolveLinRegressionRoles(p,resolved.fields??native.target_fields),readback:linRegressionConfigurationReadback,
+ // A new training node checks its response type on the upstream schema before
+ // the node exists; an existing node is checked on its input wizard.
+ preflight:(options,ctx,config)=>{const r=options.operation.parameters;
+  return preflightTabularSource(options,ctx,config,{required:r.mode!=='apply'&&r.finish!=='close',label:'linregression',resolve:requireRealLinRegressionTarget});},
  configurationObservation:{condition:'linregression feature roles',readLinRegression:true,ready:s=>s.wizard?.stage==='input_mapping'&&s.node_linregression?.verified===true},
  async configure(channel,p,context){
   if(context.request.finish==='close'){
