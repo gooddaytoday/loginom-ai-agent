@@ -262,18 +262,28 @@ export async function preflightInactiveTabularSource(options,{channel,binding,po
   error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
  }
  const icon=controls[0].signature.native_graph.icon;
- await channel.openOutputPort(port.index);
- // The derived Calculator editor exposes its complete stores in Links mode;
- // the import editor exposes the configured schema in Table mode.
- const observed=icon==='bg-vendor-icon-calcdata'?await readCalculatorOutputMapping(channel):await (async()=>{
-  await showMissingValuesMappingTable(channel,{hiddenSwitch:true});
-  return channel.observe({condition:'complete inactive '+label+' source schema',readMappings:true,
-   ready:s=>s.wizard?.stage==='output_mapping'&&(s.node_mapping?.verified===true||configuredPending(s.node_mapping))});
- })();
- const mapping=observed.node_mapping,owner=observed.prepared_node_context;
- need(mapping.inventory_complete===true&&(mapping.source_identity_verified===true||icon!=='bg-vendor-icon-calcdata'&&configuredPending(mapping))
-  &&owner.output_port?.port_guid===port.port_guid&&owner.output_port.port===port.index
-  &&owner.output_port.node_icon_class===icon,'Inactive '+label+' source schema owner is unconfirmed');
+ let mapping;
+ try{
+  await channel.openOutputPort(port.index);
+  // The derived Calculator editor exposes its complete stores in Links mode;
+  // the import editor exposes the configured schema in Table mode.
+  const observed=icon==='bg-vendor-icon-calcdata'?await readCalculatorOutputMapping(channel):await (async()=>{
+   await showMissingValuesMappingTable(channel,{hiddenSwitch:true});
+   return channel.observe({condition:'complete inactive '+label+' source schema',readMappings:true,
+    ready:s=>s.wizard?.stage==='output_mapping'&&(s.node_mapping?.verified===true||configuredPending(s.node_mapping))});
+  })();
+  mapping=observed.node_mapping;const owner=observed.prepared_node_context;
+  need(mapping.inventory_complete===true&&(mapping.source_identity_verified===true||icon!=='bg-vendor-icon-calcdata'&&configuredPending(mapping))
+   &&owner.output_port?.port_guid===port.port_guid&&owner.output_port.port===port.index
+   &&owner.output_port.node_icon_class===icon,'Inactive '+label+' source schema owner is unconfirmed');
+ }catch(failure){
+  // The source editor may be open: only its confirmed cancellation settles the
+  // failure; otherwise the original failure stays unsettled.
+  let cancellation;try{cancellation=await closePreparedWizard(channel);}catch{throw failure;}
+  if(cancellation.verified===true&&cancellation.draft_discarded===true&&cancellation.settings_applied===false)
+   failure.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};
+  throw failure;
+ }
  let fields=mapping.target_fields.filter(f=>!f.excluded).map(({name,label,type})=>({name,label,type})),error;
  try{
   need(fields.length>0&&fields.length<=1000&&new Set(fields.map(f=>f.name.toLowerCase())).size===fields.length

@@ -34,7 +34,7 @@ function inactiveFixture(fault){
    {tid:root+';btnClose',ref:'close',allowed_actions:['click']},
    {tid,ref:'source',graph_node:{part:'body'},interaction:{state:'point_observed'},allowed_actions:['click']}]},
   node_mapping:hidden?{verified:false,inventory_complete:true,source_identity_verified:false,reason:'mapping_source_pending',configured_inventory_verified:true,
-   mapping_wizard:'DataSetOutputSocketWizard',...(fault==='hidden_unwitnessed'?{}:{source_pending:{kind:'hidden_source_column'}}),source_fields:[],
+   mapping_wizard:'DataSetOutputSocketWizard',...(fault?.startsWith('hidden_unwitnessed')?{}:{source_pending:{kind:'hidden_source_column'}}),source_fields:[],
    target_fields:input.map(f=>({...f,excluded:false,source:null}))}
    :{verified:true,inventory_complete:fault!=='incomplete',source_identity_verified:true,target_fields:input.map(f=>({...f,excluded:false}))},
   node_outputs:{verified:true,node_selected:selected,ports:selected?[{...port,port_guid:fault==='changed_port'?'other':'port',active:fault==='activated'}]:[]}});
@@ -42,7 +42,7 @@ function inactiveFixture(fault){
   observe:async o=>{assert.ok(opened);const s=state();assert.ok(o.ready(s),o.condition);events.push(o.readMappings?'schema':o.readOutputs?'outputs':'observe');return structuredClone(s);},
   perform:async o=>{const s=state();assert.ok(o.ready(s));const a=o.resolve(s);
    if(a.ref==='source'){assert.equal(closed,true);selected=true;events.push('select');return {status:'SUCCEEDED'};}
-   assert.deepEqual(a,{verb:'click',ref:'close'});events.push('close');if(fault==='close')throw Error('unknown close');closed=true;return {status:'SUCCEEDED'};}};
+   assert.deepEqual(a,{verb:'click',ref:'close'});events.push('close');if(fault==='close'||fault==='hidden_unwitnessed_close')throw Error('unknown close');closed=true;return {status:'SUCCEEDED'};}};
  const binding={document_id:'doc',workflow_ref:{workflow_id:'flow'},node};
  const source={channel,binding,port,state:{prepared_node_context:{...node,tid},ui:{elements:[{tid,signature:{native_graph:{status:'non_script',icon:fault==='foreign_type'?'bg-vendor-icon-javascript':icon,node_id:node.node_id}}}]}}};
  const request={document_id:'doc',workflow_ref:binding.workflow_ref,parameters:fault==='invalid_expression'?{expressions:[{...parameters.expressions[0],name:'amount'}]}:parameters,mappings:[]};
@@ -107,6 +107,16 @@ test('a reopened inactive Import without a Table switch yields its configured sc
 });
 test('a pending configured schema without its native hidden-source witness is not read',async()=>{
  const f=inactiveFixture('hidden_unwitnessed');await assert.rejects(f.run());assert.ok(!f.events.includes('journal'));
+});
+test('an unexpected failure while the source editor is open cancels it and refuses with confirmed cleanup',async()=>{
+ const f=inactiveFixture('hidden_unwitnessed');
+ await assert.rejects(f.run(),e=>e.nodePhaseRefusal?.status==='NOT_APPLIED'&&e.nodePhaseRefusal.cleanup_complete===true);
+ assert.ok(f.events.includes('close'));assert.ok(!f.events.includes('outputs')&&!f.events.includes('journal'));
+});
+test('an unconfirmed cancellation after a failure keeps the original failure unsettled',async()=>{
+ const f=inactiveFixture('hidden_unwitnessed_close');
+ await assert.rejects(f.run(),e=>e.nodePhaseRefusal===undefined&&!/unknown close/.test(e.message));
+ assert.equal(f.events.at(-1),'close');
 });
 test('incomplete, extra, repeated and conflicting output fields fail before target mutation',()=>{
  for(const names of [['tax'],['tax','amount','unknown'],['tax','tax','category'],['tax','amount','category','extra']])
