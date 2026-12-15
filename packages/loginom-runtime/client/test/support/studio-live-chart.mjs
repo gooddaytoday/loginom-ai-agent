@@ -7,7 +7,7 @@ import {runLive} from './studio-live.mjs';
 
 // Node 24, isolated Studio 7.4.2 account and the pinned Chromium.
 // bash scripts/studio-capabilities/run-cli-attempt.sh "$LOCKS" 900 -- node packages/loginom-runtime/client/test/support/studio-live-chart.mjs
-async function seedChartSource({page,state,execute}) {
+async function seedChartSource({page,state,execute},{variantOnly=false}={}) {
   const targetBuild='7.4.2', targetOrigin=new URL(page.url()).origin;
   const redactor=createRedactor();
   const runtime=createActionRuntime({
@@ -16,13 +16,18 @@ async function seedChartSource({page,state,execute}) {
     ...createJavascriptCodeNodeSupport({targetBuild,targetOrigin,redactor}),
   });
   const result=await runtime.runNodeApply({
-    operation_id:'chart-smoke-source',contract_revision:'1.0.0',document_id:state.document_id,
-    workflow_ref:state.workflow_ref,target:{kind:'new',type:'programming.javascript',position:{x:240,y:160}},
+    operation_id:variantOnly?'chart-variant-source':'chart-smoke-source',
+    contract_revision:'1.0.0',document_id:state.document_id,
+    workflow_ref:state.workflow_ref,
+    target:{kind:'new',type:'programming.javascript',position:{x:240,y:variantOnly?320:160}},
     mode:'script',inputs:[],mappings:[],finish:'execute',read:{ports:[0],sample_rows:4,require_exact_numbers:false},
     budgets:{configure_ms:180000,execute_ms:60000,total_ms:300000},
     parameters:{
       schema_mode:'code',input_state:'unconnected',
-      source_text:`import {OutputTable,DataType} from "builtIn/Data";
+      source_text:variantOnly?`import {OutputTable,DataType} from "builtIn/Data";
+OutputTable.AssignColumns([{Name:"Variant",DataType:DataType.Variant}]);
+OutputTable.Append();
+OutputTable.Set("Variant","sample");`:`import {OutputTable,DataType} from "builtIn/Data";
 OutputTable.AssignColumns([
   {Name:"Step",DataType:DataType.Integer},{Name:"Value",DataType:DataType.Float},
   {Name:"Upper",DataType:DataType.Float},{Name:"Day",DataType:DataType.DateTime},
@@ -75,7 +80,19 @@ export function chartCases(node_id) {
 }
 
 if (import.meta.main) {
-  runLive(async context=>context.run(chartCases(await seedChartSource(context)))).then(report=>{
+  runLive(async context=>{
+    const passed=await context.run(chartCases(await seedChartSource(context)));
+    const node_id=await seedChartSource(context,{variantOnly:true});
+    return [...passed,...await context.run([{
+      id:'CHART-296',tool:'dock_visualizer_chart',
+      args:{node_id,output_port:'Output_Data-0',action:'configure',series_add:[{y:null}]},
+      expected:{
+        returned_to_scenario:true,package_saved:false,fields_total:1,
+        fields:[{name:'Variant',data_type:'dtVariant',can_y:false}],
+        series:[{y:'',point_count:0,sample_points:[]}],
+      },
+    }])];
+  }).then(report=>{
     console.log(JSON.stringify(report));
   }).catch(error=>{
     console.error('Studio Chart smoke failed',error.name);

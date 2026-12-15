@@ -25,7 +25,8 @@ Variable and tree outputs are refused. Activate the node explicitly if needed.
   Omit a setting to keep its current value on update. Duplicate Y fields
   and `name:""` are valid. Pass `null` to clear a supported binding.
   New series default to `line` and use a field from Studio's add menu if
-  `y` is omitted.
+  `y` is omitted. On an output with no eligible Y fields, omit `y` or
+  pass `y:null` to add a series with an empty Y binding.
 
 Types are `line`, `area`, `spline`, `column`, `area_range`,
 `area_spline`, `area_spline_range`, `bubble`, `scatter`, `waterfall`,
@@ -36,7 +37,10 @@ integer, real or DateTime fields. Labels also accept text and Boolean.
 
 A verified receipt identifies the port and card and includes fields, X,
 orientation and ordered series. Each series has visibility, trace and point
-counts, and up to eight plotted samples. Empty Y and empty sources produce
+counts, and up to eight plotted samples. `fields_total` counts all source
+fields. `fields_truncated:true` means the receipt omitted some fields to fit
+the response budget, with priority given to fields bound to X or a series.
+The budget may also shorten the samples. Empty Y and empty sources produce
 zero points. `return_to_scenario` defaults to true. Chart edits stay in the
 open package's memory, with `package_saved:false`.
 

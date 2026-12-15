@@ -1,10 +1,14 @@
 import {
   makeStudioBrowserCode, makeStudioReceipt, makeStudioVerifyCode, prepareStudioScenario, studioObjectSchema,
 } from './shared-browser.mjs';
+import {previewWireSize,USER_PREVIEW_WIRE_BUDGET} from '../user-preview-budget.mjs';
 import {visualizerCardOp} from './visualizer-card.mjs';
 import {chartSurface} from './visualizer-chart-browser.mjs';
+import {boundChartReceipt,renderChartSeries} from './visualizer-chart-preview.mjs';
 
 const actionKey='visualizer.chart', uncertain='CHART_CONFIGURATION_UNCONFIRMED';
+const receiptBudget=USER_PREVIEW_WIRE_BUDGET-1000;
+const surfaceCode=`(rt,state)=>(${chartSurface})(rt,state,${renderChartSeries})`;
 const types=[
   'line','area','spline','column','area_range','area_spline','area_spline_range',
   'bubble','scatter','waterfall','error_bar','polygon','column_range','heatmap',
@@ -28,6 +32,7 @@ const scalar={oneOf:[str,{type:'number'},bool,nil]};
 const output=shape({
   ...identity,port_guid:view_guid,view_guid,created:bool,returned_to_scenario:bool,package_saved:{const:false},
   fields:list(shape({name:str,label:str,data_type:str,can_x:bool,can_y:bool,can_labels:bool})),
+  fields_total:index,fields_truncated:bool,
   x:shape({column:str,labels_column:str,scale:xPatch.scale}),horizontal:bool,
   series:list(shape({
     index,name:str,type:seriesPatch.type,y:str,y_max:str,color_field:str,size_field:str,visible:bool,
@@ -38,7 +43,20 @@ const output=shape({
 export const visualizerChartOp={
   tool:{
     name:'dock_visualizer_chart',
-    description:'Studio Chart read/configure with operation_id, document_id, workflow_id, node_id and active tabular output_port. view_guid selects a card. create_if_missing defaults to configure. return_to_scenario defaults true. x:{column,labels_column,scale:linear/log/datetime}, horizontal. series_add/update:[{y,name,type,y_max,color_field,size_field}] with index for update. series_move:{from_index,to_index}, series_delete:[indexes] or all. Zero-based. null clears bindings. Types: line,area,spline,column,area_range,area_spline,area_spline_range,bubble,scatter,waterfall,error_bar,polygon,column_range,heatmap. y_max for range types, waterfall, error_bar. size_field for bubble. VISUALIZER_ refusals: SCENARIO_REQUIRED,VARIABLE_PORT,TREE_PORT,INACTIVE,CARD_NOT_FOUND,CARD_REQUIRED,FIELD_UNAVAILABLE,PREFLIGHT. CHART_SERIES_OUT_OF_RANGE, CHART_EXTRA_FIELD_UNSUPPORTED, CHART_HEATMAP_DATETIME_UNSUPPORTED. Inspect CHART_CONFIGURATION_UNCONFIRMED. No package Save.',
+    description:[
+      'Read/configure Studio Chart on an active tabular port. view_guid selects a card.',
+      'create_if_missing defaults to configure. return_to_scenario defaults true.',
+      'x:{column,labels_column,scale:linear/log/datetime}, horizontal.',
+      'series_add/update:[{y,name,type,y_max,color_field,size_field}] with index for update.',
+      'series_move:{from_index,to_index}, series_delete:[indexes] or all. Zero-based.',
+      'null clears bindings. y:null works without numeric fields.',
+      'fields_total counts all fields. fields_truncated flags omitted fields.',
+      'Types: line,area,spline,column,area_range,area_spline,area_spline_range,bubble,scatter,waterfall,error_bar,polygon,column_range,heatmap.',
+      'y_max for range types, waterfall, error_bar. size_field for bubble.',
+      'VISUALIZER_ refusals: SCENARIO_REQUIRED,VARIABLE_PORT,TREE_PORT,INACTIVE,CARD_NOT_FOUND,CARD_REQUIRED,FIELD_UNAVAILABLE,PREFLIGHT.',
+      'CHART_SERIES_OUT_OF_RANGE, CHART_EXTRA_FIELD_UNSUPPORTED, CHART_HEATMAP_DATETIME_UNSUPPORTED.',
+      'Inspect CHART_CONFIGURATION_UNCONFIRMED. No package Save.',
+    ].join(' '),
     inputSchema:shape({
       operation_id,...identity,action:{enum:['read','configure']},view_guid,create_if_missing:bool,
       return_to_scenario:{...bool,default:true},x:shape(xPatch,[]),horizontal:bool,
@@ -60,10 +78,10 @@ export const visualizerChartOp={
       throw Error('Provide at least one change in x and each series_update item.');
     return prepareStudioScenario({
       create_if_missing:action==='configure',return_to_scenario:true,...request,
-    },context,{extraTask:{actionKey,uncertain,types,scales,extras}});
+    },context,{extraTask:{actionKey,uncertain,types,scales,extras,receiptBudget}});
   },
-  browserCode:task=>makeStudioBrowserCode(runChart,task,chartSurface,planChart,makeStudioReceipt),
-  verifyCode:task=>makeStudioVerifyCode(runChart,task,chartSurface,planChart,makeStudioReceipt),
+  browserCode:task=>makeStudioBrowserCode(runChart,task,surfaceCode,planChart,makeStudioReceipt,boundChartReceipt),
+  verifyCode:task=>makeStudioVerifyCode(runChart,task,surfaceCode,planChart,makeStudioReceipt,boundChartReceipt),
   validateReceipt({parameters},outcome) {
     if (outcome.status!=='SUCCEEDED') return;
     const result=outcome.output;
@@ -76,6 +94,10 @@ export const visualizerChartOp={
       || parameters.series_delete==='all' && result.series.length
       || result.series.some((series,i)=>series.index!==i || series.sample_points.length>series.point_count))
       throw Error('Chart receipt differs from the admitted request');
+    if (result.fields.length>result.fields_total
+      || result.fields_truncated!==(result.fields.length<result.fields_total)
+      || previewWireSize(outcome)+Buffer.byteLength(JSON.stringify(outcome))>receiptBudget)
+      throw Error('Chart receipt exceeds its preview bounds');
   },
   uncertainCode:uncertain,
   inspectInstruction:'Inspect the original operation before applying Chart settings again.',
@@ -109,8 +131,6 @@ function planChart(task,state,fields) {
       if (!hasField(changes[key],'can_y')) return unavailable();
       changes[key]??='';
     }
-    const firstField=fields.find(field=>field.can_y)?.name;
-    if (!old && !firstField) return unavailable();
     const row={...old,...changes,type};
     if (!old) {
       additions.push(row);
@@ -137,7 +157,7 @@ function planChart(task,state,fields) {
   };
 }
 
-async function runChart(page,task,runtime,poll,evaluate,surface,plan,receipt) {
+async function runChart(page,task,runtime,poll,evaluate,surface,plan,receipt,boundReceipt) {
   const q=task.parameters;
   const {document_id,workflow_id,node_id,output_port}=q;
   let port, view, modal, effect=false, launched=false, entered=false, returned=false, created=false, stage='scenario';
@@ -281,15 +301,18 @@ async function runChart(page,task,runtime,poll,evaluate,surface,plan,receipt) {
         for (const {index,row} of expected.updates) await editSeries(index,row);
         for (const row of expected.additions) {
           const index=await wait('editor_count');
-          await click('add_series');
-          const label=info.fields.find(field=>field.name===row.y)?.label;
-          const menuWaitMs=2000, reopenAt=Date.now()+menuWaitMs;
-          const point=await poll(page,task.deadline-5000,()=>
-            inspect('series_choice',{label,reopen:Date.now()>=reopenAt}),{label:'series_choice'});
+          const {point,hasMenu}=await wait('add_series');
           await mouse(point);
-          if (point.reopen) {
-            const deadline=Math.min(task.deadline-5000,Date.now()+menuWaitMs);
-            await mouse(await wait('series_choice',{label},deadline));
+          if (hasMenu) {
+            const label=info.fields.find(field=>field.name===row.y)?.label;
+            const menuWaitMs=2000, reopenAt=Date.now()+menuWaitMs;
+            const choice=await poll(page,task.deadline-5000,()=>
+              inspect('series_choice',{label,reopen:Date.now()>=reopenAt}),{label:'series_choice'});
+            await mouse(choice);
+            if (choice.reopen) {
+              const deadline=Math.min(task.deadline-5000,Date.now()+menuWaitMs);
+              await mouse(await wait('series_choice',{label},deadline));
+            }
           }
           await wait('series_added',index);
           await editSeries(index,row);
@@ -329,11 +352,12 @@ async function runChart(page,task,runtime,poll,evaluate,surface,plan,receipt) {
       signature=next;
       return stable?current:null;
     },{label:'render'});
-    const result=outcome('SUCCEEDED',null,{
+    const result=boundReceipt(outcome('SUCCEEDED',null,{
       document_id,workflow_id,node_id,output_port,port_guid:port,view_guid:view,created,
       returned_to_scenario:q.return_to_scenario,fields:info.fields,x,horizontal,series,
-    });
-    await remember({result,observation});
+    }),task.receiptBudget);
+    // An open chart is rechecked against the original render, including omitted samples.
+    await remember({result,observation,series:q.return_to_scenario?undefined:series});
     if (q.return_to_scenario) await returnToGraph();
     return result;
   } catch {

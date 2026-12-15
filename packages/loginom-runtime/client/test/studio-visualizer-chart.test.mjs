@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
+import {actionReply} from '../lib/bridge.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
+import {boundedUserToolReply} from '../lib/user-response-budget.mjs';
+import {compactActionResult} from '../lib/user-results.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 
@@ -28,6 +31,8 @@ test('read can create an empty chart explicitly and returns to the prepared scen
   assert.deepEqual(added.output.x,{column:'',labels_column:'',scale:'linear'});
   assert.equal(added.output.view_guid,viewGuid);
   assert.deepEqual(added.output.series,[]);
+  assert.equal(added.output.fields_total,7);
+  assert.equal(added.output.fields_truncated,false);
   assert.deepEqual(added.output.fields.map(({name,can_x,can_labels})=>[name,can_x,can_labels]),[
     ['Step',true,true],['Value',true,true],['Upper',true,true],['Day',true,true],
     ['City',false,true],['Flag',false,true],['Variant',false,false],
@@ -152,6 +157,75 @@ test('adding a series reopens the menu once if the first click did not open it',
   assert.equal(f.events.filter(event=>event==='add-click').length,2);
 });
 
+test('CHART-296 adds an empty Y on a dtVariant-only output without a series menu',async()=>{
+  const f=chartFixture({columns:[['Variant',6]]});
+  for (const patch of [{y:null},{}]) {
+    const result=await f.run({series_add:[patch]});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    const row=result.output.series.at(-1);
+    assert.equal(row.y,'');
+    assert.equal(row.point_count,0);
+    assert.deepEqual(row.sample_points,[]);
+  }
+  assert.equal(f.events.filter(event=>event==='add-without-menu').length,2);
+  assert.ok(!f.events.includes('series-menu'));
+  for (const patch of [
+    {y:'Variant'},{type:'area_range',y_max:'Variant'},{color_field:'Variant'},{type:'bubble',size_field:'Variant'},
+  ]) {
+    const result=await f.run({series_add:[patch]});
+    assert.equal(result.error?.code,'VISUALIZER_FIELD_UNAVAILABLE');
+    assert.equal(result.effect_possible,false);
+  }
+});
+
+function assertDelivered(outcome) {
+  const tool='dock_visualizer_chart';
+  assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome.error));
+  const result=compactActionResult(outcome);
+  const reply={...actionReply(result,{userProfile:true}),structuredContent:result};
+  const delivered=boundedUserToolReply(reply,{tool,operationId:result.operation_id});
+  assert.notEqual(delivered.isError,true,delivered.content[0].text);
+}
+
+test('wide chart read and configure receipts retain bound fields within the MCP budget',async()=>{
+  const columns=Array.from({length:240},(_,i)=>[`NumericColumn_${i}`,4]);
+  const f=chartFixture({columns});
+  const bound=columns.slice(-6).map(([name])=>name);
+  const [column,labels_column,y,y_max,color_field,size_field]=bound;
+  assertDelivered(await f.run({
+    x:{column,labels_column},
+    series_add:[{type:'area_range',y,y_max,color_field},{type:'bubble',y,size_field}],
+  }));
+  for (const request of [{action:'read'},{horizontal:true}]) {
+    const result=await f.run(request);
+    assertDelivered(result);
+    assert.equal(result.output.fields_total,240);
+    assert.equal(result.output.fields_truncated,true);
+    const names=result.output.fields.map(field=>field.name);
+    assert.ok(names.length<240);
+    assert.deepEqual(names.slice(0,bound.length),bound);
+    assert.deepEqual(names.slice(bound.length),columns.slice(0,names.length-bound.length).map(([name])=>name));
+    if (request.horizontal) assert.equal(result.output.horizontal,true);
+  }
+});
+
+test('long chart samples fit the MCP budget without dropping series or point counts',async()=>{
+  const long='Ж😀"\\\u0000'.repeat(100);
+  const points=Array(8).fill(long);
+  const f=chartFixture({rowCount:points.length,tracePoints:points});
+  const series_add=Array.from({length:20},()=>({y:'Value',name:long.slice(0,200)}));
+  const op=findStudioOp('dock_visualizer_chart');
+  const args=f.request({series_add,return_to_scenario:false});
+  const {browserTask}=op.prepare(args,f.workspaceContext);
+  const task={...browserTask,operationId:args.operation_id,deadline:Date.now()+10_000};
+  const result=await f.execute('async page=>'+op.browserCode(task));
+  assertDelivered(result);
+  assert.equal(result.output.series.length,20);
+  assert.ok(result.output.series.every(row=>row.point_count===8 && row.name===series_add[0].name));
+  assert.ok(result.output.series.some(row=>row.sample_points.length<row.point_count));
+  assert.deepEqual(await f.execute(op.verifyCode(task)),result);
+});
+
 test('preflight rejects invalid roles, indexes and extra bindings before adding a chart',async()=>{
   const f=chartFixture();
   for (const [args,code] of [
@@ -205,7 +279,8 @@ const viewGuid='22222222-2222-2222-2222-222222222222';
 
 function chartFixture({
   rowCount=3,heatmapZ=[[5,6,7]],maskSeriesEdits=false,maskDeletedPanel=false,staleSeriesTotal=false,
-  missFirstAddClick=false,
+  missFirstAddClick=false,tracePoints,
+  columns:fieldSpecs=[['Step',4],['Value',3],['Upper',3],['Day',2],['City',5],['Flag',1],['Variant',6]],
 }={}) {
   const ui=createStudioFixture();
   const {document,globals,controller,workflow,components,workspaceContext,makeStore}=ui;
@@ -223,9 +298,9 @@ function chartFixture({
   const dom=el=>({el:{dom:el}});
   const graph=el(document.body,prefix+';ModelForm;cmpDiagram');
   const node=el(graph,nodeTid), output=el(graph,nodeTid+';Output_Data-0');
-  const rows=[
-    ['Step',4],['Value',3],['Upper',3],['Day',2],['City',5],['Flag',1],['Variant',6],
-  ].map(([Name,DataType],Index)=>({data:{Name,DisplayName:Name,DataType,Index,AsX:false,AsLabels:false}}));
+  const rows=fieldSpecs.map(([Name,DataType],Index)=>({
+    data:{Name,DisplayName:Name,DataType,Index,AsX:false,AsLabels:false},
+  }));
   const pkgSession={};
   const close=async()=>{};
   const columns={get_Count:()=>rows.length,getItem:index=>({
@@ -314,7 +389,7 @@ function chartFixture({
       const kind=type===3||type===12?'bar':type===9?'waterfall':type===13?'heatmap':'scatter';
       for (let i=0;i<(range?2:1);i++) {
         const trace={uid:String(traces.length),type:kind,visible:true,
-          x:horizontal?[20,30,40]:[1,2,3],y:horizontal?[1,2,3]:[20,30,40]};
+          x:tracePoints??(horizontal?[20,30,40]:[1,2,3]),y:tracePoints??(horizontal?[1,2,3]:[20,30,40])};
         if (range) trace.fill=i?'tonexty':'none';
         if (type===10) Object.assign(trace,{mode:'none',error_x:{},error_y:{}});
         if (type===12) trace.base=[10,20,30];
@@ -408,7 +483,18 @@ function chartFixture({
       }),
       getView:()=>({getNode:record=>gridRows.get(record)}),
     });
+    const addRow=(Name,YDataColumnName)=>{
+      const row={data:{Name,Type:0,SerieLinks:{...emptyLinks(),YDataColumnName}}};
+      draft.push(row);
+      addCheck(row);
+      dirty();
+    };
     const add=el(dialog,modalTid+';btnAddSerie',()=>{
+      if (!numeric.length) {
+        events.push('add-without-menu');
+        addRow('Серия','');
+        return;
+      }
       if (missFirstAddClick) {
         const first=!events.includes('add-click');
         events.push('add-click');
@@ -416,18 +502,16 @@ function chartFixture({
       }
       const menu=el(document.body,null);
       menu.className='x-menu';
+      events.push('series-menu');
       const items=numeric.map(({data:{Name}})=>{
         const item=el(menu,null,()=>{
-          const row={data:{Name,Type:0,SerieLinks:{...emptyLinks(),YDataColumnName:Name}}};
-          draft.push(row);
-          addCheck(row);
-          dirty();
+          addRow(Name,Name);
           menu.remove();
         });
         return {text:Name,el:{dom:item}};
       });
       components.get(add.id).menu={el:{dom:menu},items:{items}};
-    },{});
+    },{menu:numeric.length?{}:null});
     for (const [suffix,delta] of [['btnMoveUp',-1],['btnMoveDown',1]]) {
       el(dialog,modalTid+';'+suffix,()=>{
         const i=draft.indexOf(selected);

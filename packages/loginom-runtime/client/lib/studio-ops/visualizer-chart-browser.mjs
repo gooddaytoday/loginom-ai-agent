@@ -1,5 +1,5 @@
 // Serialized with shared-browser.mjs into the prepared Studio document.
-export async function chartSurface(rt,{task,step,arg,port,view,modal}) {
+export async function chartSurface(rt,{task,step,arg,port,view,modal},renderSeries) {
   const {need,visible,all,exact,one,native,hitPoint,requireSession,classifyOverlays,readCompleteStoreRows}=rt;
   const q=task.parameters;
   let session;
@@ -217,7 +217,7 @@ export async function chartSurface(rt,{task,step,arg,port,view,modal}) {
   }
   if (step==='recover') {
     need(clear() && proof.base===base
-      && JSON.stringify(renderChart(proof.observation))===JSON.stringify(proof.result.output.series),'Chart proof changed');
+      && JSON.stringify(renderChart(proof.observation))===JSON.stringify(proof.series),'Chart proof changed');
     return proof.result;
   }
   if (step==='render') return clear()?renderChart(arg):null;
@@ -296,7 +296,10 @@ export async function chartSurface(rt,{task,step,arg,port,view,modal}) {
     need(selection.getSelection()[0]===records[index],'Chart editor selection changed');
   };
   if (step==='editor_count') return records.length;
-  if (step==='add_series') return hitPoint(button(dialog,'btnAddSerie'));
+  if (step==='add_series') {
+    const point=hitPoint(button(dialog,'btnAddSerie'));
+    return point?{point,hasMenu:Boolean(add()?.menu)}:null;
+  }
   if (step==='series_added') return records.length===arg+1;
   if (step==='move_series') {
     select(arg.index);
@@ -362,7 +365,6 @@ export async function chartSurface(rt,{task,step,arg,port,view,modal}) {
     return [...items];
   }
   function renderChart({x,rows,rowCount,horizontal}) {
-    const chart=base.FChart, plot=chart?.View?.el?.dom;
     const records=readSeriesStore(base.FSeries.Store);
     if (!records) return null;
     const store=records.filter(record=>!record.data.Deleted);
@@ -371,66 +373,6 @@ export async function chartSurface(rt,{task,step,arg,port,view,modal}) {
       || (base.FParametresLinks.LabelsColumnName||'')!==x.labels_column) return null;
     if (rows.some((row,i)=>Object.entries(bindings(store[i])).some(([key,value])=>row[key]!==value)))
       return null;
-    const traces=plot?._fullData??[], controller=chart?.FSeriesControler;
-    const rendered=new Set();
-    if (rows.some(row=>row.y) && rowCount) {
-      if (!visible(plot) || !chartRoot.contains(plot) || !controller) return null;
-      const axis=plot._fullLayout?.[horizontal?'yaxis':'xaxis'];
-      if (traces.some(trace=>trace.visible!==false && trace.visible!=='legendonly')) {
-        if (axis?.type!==(x.scale==='datetime'?'date':x.scale)) return null;
-        if (x.labels_column && !axis?.ticktext?.length) return null;
-      }
-      for (const type of ['scatter','bar','waterfall','heatmap']) {
-        const live=traces.filter(trace=>trace.type===type && trace.visible!==false && trace.visible!=='legendonly');
-        const nodes=[...plot.querySelectorAll(type==='heatmap'?'svg .heatmaplayer image':'svg .'+type+'layer .trace')];
-        live.forEach((trace,i)=>{
-          const node=type==='scatter'?nodes.find(el=>el.classList.contains('trace'+trace.uid)):nodes[i];
-          if (node && (type==='heatmap' || node.querySelector('path[d]:not([d=""])'))) rendered.add(trace);
-        });
-      }
-    }
-    const result=rows.map((row,index)=>{
-      const own=traces.filter((_,i)=>controller?.GetSerieByTraceIndex(i)===store[index]);
-      const shown=trace=>trace.visible!==false && trace.visible!=='legendonly';
-      const visible=store[index].data.Visible!==false && (!own.length || own.some(shown));
-      const info={index,...row,visible,trace_count:0,point_count:0,sample_points:[]};
-      for (const [key,types] of Object.entries(task.extras)) if (!types.includes(row.type)) info[key]='';
-      if (!row.y || !rowCount || !visible && !own.length) return info;
-      const type=row.type;
-      const ranges=type==='area_range'||type==='area_spline_range';
-      const kind=type==='column'||type==='column_range'?'bar':type==='waterfall'||type==='heatmap'?type:'scatter';
-      if (own.length!==(ranges?2:1) || own.some(trace=>trace.type!==kind || shown(trace)&&!rendered.has(trace))) return null;
-      const trace=own[0];
-      if ((ranges && (trace.fill!=='none' || own[1].fill!=='tonexty' && !(horizontal && own[1].fill==='tonextx'))) ||
-        (type==='error_bar' && (trace.mode!=='none' || !(horizontal?trace.error_x:trace.error_y))) ||
-        (type==='column_range' && trace.base==null) ||
-        (horizontal && (kind==='bar'||kind==='waterfall') && trace.orientation!=='h')) return null;
-      const scalar=value=>typeof value==='string'?value.slice(0,160):
-        Number.isFinite(value)||typeof value==='boolean'?value:null;
-      const point=(i,j=i)=>({
-        x:scalar(trace.x?trace.x[i]:!horizontal && !x.column?i:null),
-        y:scalar(trace.y?trace.y[j]:horizontal && !x.column?j:null),
-      });
-      info.trace_count=own.length;
-      if (kind==='heatmap') {
-        const addPoint=(value,i,j)=>{
-          const z=scalar(value);
-          if (z==null) return;
-          info.point_count++;
-          if (info.sample_points.length<8) info.sample_points.push({...point(i,j),z});
-        };
-        for (let j=0;j<(trace.z?.length??0);j++) {
-          const row=trace.z[j];
-          if (Array.isArray(row) || ArrayBuffer.isView(row)) {
-            for (let i=0;i<row.length;i++) addPoint(row[i],i,j);
-          } else addPoint(row,j,j);
-        }
-      } else {
-        info.point_count=(horizontal?trace.x:trace.y)?.length??0;
-        for (let i=0;i<Math.min(info.point_count,8);i++) info.sample_points.push(point(i));
-      }
-      return info.point_count?info:null;
-    });
-    return result.every(Boolean)?result:null;
+    return renderSeries({chart:base.FChart,chartRoot,store,visible,extras:task.extras,x,rows,rowCount,horizontal});
   }
 }
