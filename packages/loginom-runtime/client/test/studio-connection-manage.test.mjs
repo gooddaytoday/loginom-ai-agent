@@ -1,0 +1,405 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { createActionRuntime } from '../lib/executor.mjs';
+import { findStudioOp } from '../lib/studio-ops/registry.mjs';
+import { createStudioFixture } from './support/studio-fixture.mjs';
+
+const request = { operation_id: 'manage', document_id: 'doc-1', workflow_id: 'wf-1' };
+const op = () => findStudioOp('dock_connection_manage');
+
+test('the Dock registers a connection inventory operation for read-only modules', () => {
+  const { workspaceContext } = createStudioFixture({ readOnly: true });
+  assert.ok(op(), 'dock_connection_manage is registered');
+  const prepared = op().prepare({ ...request, action: 'list' }, workspaceContext);
+  assert.equal(prepared.browserTask.readOnly, true);
+  assert.equal(op().action.action_key, 'connection.manage');
+});
+
+const sqlite = 'bg-vendor-icon-sqliteunidacdbconnection';
+const rest = 'bg-vendor-icon-restclientconnection';
+const xsd = 'bg-vendor-icon-xsdfilesconnection';
+const id = n => 'd0000000-0000-4000-8000-' + String(n).padStart(12, '0');
+
+function connectionFixture({ cards = [{}], readOnly = false, consumer, submodels = false, accessError = false,
+  testResult = 'success', deleteMessage, missingCrumb = false, storeOptions } = {}) {
+  const f = createStudioFixture({ readOnly });
+  const { document, globals, pkg, workflow, controller, components } = f;
+  const model = controller.FController;
+  const { workflow_ref: ref } = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
+  ref.navigation_path = [{ label: 'Module' }, { label: 'Scenario' }];
+  const prefix = ref.prefix;
+  const module = { ParentNode: pkg, FWorkflowNode: workflow, FConnectionsNode: {} };
+  const connections = module.FConnectionsNode;
+  workflow.ParentNode = module;
+  if (submodels) workflow.FSubNodes = { FItems: [{}] };
+  model.FDiagram = { FNodes: { FCollection: consumer ? [{ GetData: async () => ({ Component: {} }) }] : [] } };
+  globals.bg.IBGReferenceNodeComponent = {};
+  globals.safeCast = async () => ({ Engine: Promise.resolve({ ReferencedNode: { Guid: Promise.resolve(consumer) } }) });
+
+  // FakeElement supports exact attributes. Add the CSS attribute operators used by this view.
+  const adapt = root => {
+    const query = root.querySelectorAll.bind(root);
+    root.querySelectorAll = css => {
+      const match = /^\[data-tid([\^$*])="([^"]*)"\]$/.exec(css);
+      if (!match) return query(css);
+      const [, op, operand] = match;
+      const method = { '^': 'startsWith', '$': 'endsWith', '*': 'includes' }[op];
+      return query('[data-tid]').filter(el => el.getAttribute('data-tid')[method](operand));
+    };
+    return root;
+  };
+  adapt(document.body);
+  const el = (parent, tid, text = '', options = {}) => adapt(f.addElement(parent, 'div', { tid, text, ...options }));
+  const cmp = element => components.get(element.id);
+  const body = document.body, gestures = [];
+  let tick = Date.now(), chosen, nextId = cards.length + 1;
+  globals.Date = { now: () => tick };
+  globals.CSS = { escape: value => value };
+  const handlers = new Map();
+  const control = (parent, tid, caption, fn, native = {}) => {
+    const node = el(parent, tid, caption, { ext: native });
+    handlers.set(node, fn);
+    return node;
+  };
+  const moduleRoot = el(body, 'module');
+  const listRoot = el(body, 'connections');
+  class ConnectionsViewWizard {}
+  const view = Object.assign(new ConnectionsViewWizard(), { FView: { el: { dom: listRoot } }, FCustomItems: {} });
+  const moduleView = { FView: { el: { dom: moduleRoot } } };
+  const navigate = (node, form) => {
+    controller.Node.data.node = node;
+    controller.FController = form;
+    moduleRoot.style.display = node === module ? '' : 'none';
+    listRoot.style.display = node === connections ? '' : 'none';
+    gestures.push(node === workflow ? 'scenario' : node === module ? 'module' : 'connections');
+  };
+  const rowElements = new Map(), records = [];
+  const visibleMenu = () => document.querySelectorAll('[data-tid="mn"]').find(menu => menu.checkVisibility());
+  function addCard(spec, n) {
+    const {
+      guid = id(n), title = 'Cache', group = 'SQLite', icon = sqlite, status = 0, path = '',
+      deletable = true, auto = false, visibility = 0,
+    } = spec;
+    const record = { data: { Title: title, Group: group, IconCls: icon, ConnectionStatus: status, ConnectionPath: path,
+      Deletable: deletable, GeneratedTitle: auto, Data: { Guid: Promise.resolve('{' + guid.toUpperCase() + '}'), Visibility: Promise.resolve(visibility) } } };
+    records.push(record);
+    const node = control(listRoot, 'row-' + n, title, opts => {
+      chosen = record;
+      if (opts.button === 'right') openMenu();
+    });
+    rowElements.set(record, node);
+    return record;
+  }
+  cards.forEach((card, i) => addCard(card, i + 1));
+  view.ListView = { getView: () => ({ getNode: record => rowElements.get(record) }) };
+  Object.defineProperty(view, 'Store', { get: () => f.makeStore(records, storeOptions) });
+  // Studio keeps the source store identity stable between reads.
+  const store = { getRange: () => records };
+  for (const name of ['getData', 'getCount', 'getTotalCount', 'isLoading', 'isLoaded', 'getRemoteFilter', 'getProxy'])
+    store[name] = () => view.Store[name]();
+  const nativeError = { FMessageBox: null };
+  globals.bg.ext = { GetStoreSource: () => store, GetSelectedGridRecords: () => chosen ? [chosen] : [],
+    errormessage: { ErrorMsg: { FInstance: nativeError } } };
+  navigate(workflow, model);
+  gestures.length = 0;
+
+  const enterModule = () => navigate(module, moduleView);
+  if (!missingCrumb) control(body, prefix + ';cnrNaviMode;b.s_0', 'Module', enterModule, { _node: { data: { node: module } } });
+  else control(body, 'MF;cntMain;tlbMainToolbar;btnNavigator', 'Navigator', () => {
+    let item;
+    const tree = el(body, 'MF;MapTreeForm;tree', '', { ext: { getRecord: () => ({ data: { node: module } }),
+      findItemByChild: () => item } });
+    item = control(tree, 'MF;MapTreeForm;Module;TreeText', 'Module', () => { tree.remove(); enterModule(); });
+  });
+  control(moduleRoot, prefix + ';ListView;headercontainer;title_1', 'Подключения', () => navigate(connections, view));
+  control(moduleRoot, prefix + ';ListView;headercontainer;title_2', 'Scenario', () => navigate(workflow, model));
+
+  const openBox = (title, message, { error = false, buttons = {}, field = false } = {}) => {
+    const box = el(body, 'msgbox-2', message, { className: 'x-window x-message-box', ext: { cfg: { title, message } } });
+    if (error) nativeError.FMessageBox = cmp(box);
+    else globals.Ext.Msg = cmp(box);
+    const close = () => box.remove();
+    const input = field && control(box, 'msgbox-2;cnt;cnt;txt', '', () => {});
+    for (const [name, [caption, use]] of Object.entries(buttons)) {
+      control(box, 'msgbox-2;tlb;' + name, caption, () => { close(); use?.(input?.value); });
+    }
+  };
+  // Both menu elements share the same tid on the actual Studio page.
+  const hidden = el(body, 'mn', '', { className: 'x-menu' });
+  hidden.style.display = 'none';
+  control(hidden, 'mn;btnDeactivateAll', 'Деактивировать все', () => assert.fail('hidden menu item clicked')).style.display = 'none';
+  function openMenu() {
+    const menu = el(body, 'mn', '', { className: 'x-menu', ext: { hide: () => menu.remove() } });
+    const data = chosen.data;
+    const item = (name, caption, fn, native) => control(menu, 'mn;' + name, caption, () => {
+      assert.equal(visibleMenu(), menu);
+      menu.remove();
+      gestures.push(name);
+      fn();
+    }, native);
+    item('btnRenameConnection', 'Переименовать подключение... F2', () => {
+      openBox('Переименование подключения', 'Метка:', { field: true, buttons: { cancel: ['Отмена'], ok: ['OK', value => {
+        data.Title = value;
+        data.GeneratedTitle = false;
+      }] } });
+    });
+    item('btnToggleGenerateTitleMode', 'Автоматическая метка', () => {
+      data.GeneratedTitle = !data.GeneratedTitle;
+      data.Title = 'SQLite';
+    }, { checked: data.GeneratedTitle });
+    item('btnDeactivateAll', 'Деактивировать все', () => {
+      for (const record of records) if (record.data.ConnectionStatus === 1) record.data.ConnectionStatus = 2;
+    });
+  }
+  const toolbar = (name, action) => {
+    const button = control(listRoot, prefix + ';ConnectionsViewWizard;tbrActions;' + name, name, async () => {
+      gestures.push(name);
+      await action(chosen.data);
+    });
+    view.FCustomItems[name] = cmp(button);
+  };
+  toolbar('btnCloneConnection', async data => addCard({ title: data.Title + '-1', group: data.Group, icon: data.IconCls,
+    path: data.ConnectionPath, visibility: await data.Data.Visibility }, nextId++));
+  toolbar('btnAccessModification', async data => {
+    const formTid = prefix + ';ConnectionsViewWizard;SelectVisibilityForm';
+    const form = el(body, formTid, '', { className: 'x-window', ext: { title: 'Выбор модификатора доступа', modal: true } });
+    let selected = await data.Data.Visibility;
+    const guid = await data.Data.Guid;
+    control(form, formTid + ';edtGUID', '', undefined, { readOnly: true, getValue: () => guid });
+    ['rdoPrivate', 'rdoPrivateEx', 'rdoInternal', 'rdoPublic'].forEach((name, i) =>
+      control(form, formTid + ';' + name, name, () => { selected = i; }, { getValue: () => selected === i }));
+    control(form, formTid + ';btnCancel', 'Отмена', () => form.remove());
+    control(form, formTid + ';btnApply', 'OK', () => {
+      if (accessError) openBox('Loginom 7.4.2', 'Unexpected error', { error: true, buttons: { ok: ['OK'] } });
+      else { data.Data.Visibility = Promise.resolve(selected); form.remove(); }
+    });
+  });
+  toolbar('btnTestConnection', data => {
+    if (testResult === 'password') {
+      const form = el(body, 'DBLoginPromptForm', '', { className: 'x-window' });
+      control(form, 'DBLoginPromptForm;btnCancel', 'Отмена', () => {
+        gestures.push('cancel password');
+        form.remove();
+        openBox('Loginom 7.4.2', 'Подключение прервано', { error: true, buttons: { ok: ['OK'] } });
+      });
+      return;
+    }
+    const error = testResult === 'error';
+    openBox('Loginom 7.4.2', error ? 'Private diagnostic text' : 'Тестирование соединения прошло успешно', {
+      error, buttons: { ok: ['OK', () => { data.ConnectionStatus = error ? 3 : 2; }] },
+    });
+  });
+  toolbar('btnDeleteConnection', data => {
+    const record = chosen;
+    openBox('Удаление подключения', deleteMessage ?? 'Действительно удалить подключение ' + data.Title + '?', {
+      buttons: { no: ['Нет', () => gestures.push('cancel delete')], yes: ['Удалить', () => {
+        gestures.push('confirm delete');
+        rowElements.get(record).remove();
+        records.splice(records.indexOf(record), 1);
+      }] },
+    });
+  });
+
+  const page = {
+    async evaluateHandle(code) {
+      const dispatch = runInNewContext(code, globals);
+      return { evaluate: async (fn, arg) => structuredClone(await fn(dispatch, arg)), dispose: async () => {} };
+    },
+    async waitForTimeout(ms) { tick += ms; },
+    locator(selector) {
+      const check = () => {
+        const node = selector.startsWith('#')
+          ? document.querySelectorAll('[id=' + JSON.stringify(selector.slice(1, -8)) + ']').find(el => el.checkVisibility())
+          : document.querySelectorAll(selector.slice(0, -8)).find(el => el.checkVisibility());
+        assert.ok(node, selector);
+        return node;
+      };
+      const click = async opts => { const node = check(); if (!opts.trial) await handlers.get(node)(opts); };
+      return { click, dblclick: click, fill: async value => { check().value = value; } };
+    },
+  };
+  const journal = [];
+  let operation = 0;
+  const runtime = createActionRuntime({ ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
+    now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page), onRecord: record => journal.push(record) });
+  return {
+    records, gestures, journal, async run(action, parameters = {}) {
+      const result = await runtime.runStudioOp(op(), { ...request, operation_id: 'manage-' + ++operation, action, ...parameters });
+      assert.equal(result.cleanup_complete, true, JSON.stringify(result));
+      assert.equal(controller.Node.data.node, workflow);
+      assert.equal(document.querySelectorAll('.x-window,.x-menu').filter(el => el.checkVisibility()).length, 0);
+      return result;
+    },
+  };
+}
+
+test('list returns complete redacted inventory and restores the root in both access modes', async () => {
+  for (const readOnly of [true, false]) {
+    const f = connectionFixture({ readOnly, missingCrumb: readOnly, cards: [
+      { title: 'Русская метка', status: 1, auto: true, visibility: 2 },
+      { title: 'https://example.invalid/path', icon: rest, group: 'REST-сервис' },
+      { title: 'apiKey=example', icon: xsd },
+      { title: 'name:value@example.invalid', icon: rest },
+    ] });
+    const result = await f.run('list');
+    assert.equal(result.status, 'SUCCEEDED');
+    assert.equal(result.effect_possible, false);
+    assert.deepEqual(result.output.connections[0], { connection_id: id(1), provider: 'sqlite', group: 'SQLite',
+      label: 'Русская метка', status: 'on', active: true, access_modifier: 'internal', deletable: true, generated_title: true });
+    assert.ok(result.output.connections.slice(1).every(row => row.label_redacted && !Object.hasOwn(row, 'label')));
+    assert.ok(op().redactForLog(result).output.connections.every(row => !Object.hasOwn(row, 'label')));
+    assert.deepEqual(f.gestures, ['module', 'connections', 'module', 'scenario']);
+  }
+  const f = connectionFixture({ storeOptions: { remoteFilter: true } });
+  assert.equal((await f.run('list')).status, 'NOT_APPLIED');
+});
+
+test('rename and reset confirm label mode and avoid clicking an already automatic label', async () => {
+  const f = connectionFixture();
+  assert.equal((await f.run('rename', { label: 'Cache', new_label: 'Обновлённая метка' })).output.label, 'Обновлённая метка');
+  assert.equal((await f.run('reset_label', { connection_id: id(1) })).output.generated_title, true);
+  assert.equal((await f.run('reset_label', { connection_id: id(1) })).effect_possible, false);
+  assert.equal(f.gestures.filter(action => action === 'btnToggleGenerateTitleMode').length, 1);
+  for (const { parameters, outcome } of f.journal) {
+    assert.doesNotMatch(JSON.stringify({ parameters, outcome }), /Обновлённая метка|"label":/);
+  }
+  assert.equal(op().redactForLog({ output: { label: 'Sample' } }).output.label, undefined);
+});
+
+test('clone keeps original status, assigns a new GUID and inherits access', async () => {
+  for (const status of [0, 1]) {
+    const f = connectionFixture({ cards: [{ status, visibility: 3 }] });
+    const result = await f.run('clone', { connection_id: id(1) });
+    assert.partialDeepStrictEqual(result.output, { connection_id: id(2), source_connection_id: id(1),
+      access_modifier: 'public', status: 'untested', active: false });
+    assert.equal(f.records[0].data.ConnectionStatus, status);
+  }
+  const f = connectionFixture({ cards: Array(200).fill({}) });
+  assert.equal((await f.run('clone', { connection_id: id(1) })).error?.code, 'CONNECTION_CAPACITY');
+  assert.ok(!f.gestures.includes('btnCloneConnection'));
+});
+
+test('set_access confirms all visibility choices by reopening the GUID-bound dialog', async () => {
+  const f = connectionFixture();
+  for (const modifier of ['protected', 'internal', 'public', 'private']) {
+    const result = await f.run('set_access', { label: 'Cache', access_modifier: modifier });
+    assert.equal(result.output.access_modifier, modifier);
+  }
+  const noop = await f.run('set_access', { label: 'Cache', access_modifier: 'private' });
+  assert.equal(noop.effect_possible, false);
+  assert.equal(f.gestures.filter(step => step === 'btnAccessModification').length, 8);
+  const error = connectionFixture({ accessError: true });
+  const result = await error.run('set_access', { label: 'Cache', access_modifier: 'public' });
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.code, 'CONNECTION_ACCESS_NOT_APPLIED');
+  assert.equal(await error.records[0].data.Data.Visibility, 0);
+});
+
+test('test reports a local success or local error without exposing the diagnostic', async () => {
+  for (const [testResult, passed, status, cards] of [
+    ['success', true, 'off', [{}]], ['error', false, 'error', [{ icon: rest }]],
+    ['success', true, 'off', [{ icon: xsd, path: '/inputs/example.xsd' }]],
+  ]) {
+    const f = connectionFixture({ testResult, cards });
+    const result = await f.run('test', { label: 'Cache' });
+    assert.equal(result.status, 'SUCCEEDED');
+    assert.equal(result.output.test_passed, passed);
+    assert.equal(result.output.status, status);
+    assert.doesNotMatch(JSON.stringify(result), /Private diagnostic text|example\.xsd/);
+  }
+  const prompt = connectionFixture({ testResult: 'password' });
+  const result = await prompt.run('test', { label: 'Cache' });
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error?.code, 'CONNECTION_PASSWORD_PROMPT_REQUIRED');
+  assert.ok(prompt.gestures.includes('cancel password'));
+});
+
+test('test refuses active cards, file SQLite, unconfirmed SQLite mode and configured external connections before testing', async () => {
+  for (const [card, reason] of [[{ status: 1 }, 'TEST_UNAVAILABLE'], [{ path: '/file.db' }, 'TEST_USE_SQLITE_WIZARD'],
+    [{ path: 'relative.db' }, 'TEST_USE_SQLITE_WIZARD'],
+    [{ icon: rest, path: 'https://example.invalid/' }, 'EXTERNAL_TEST_BLOCKED']]) {
+    const f = connectionFixture({ cards: [card] });
+    const result = await f.run('test', { connection_id: id(1) });
+    assert.equal(result.error?.code, 'CONNECTION_' + reason);
+    assert.equal(result.status, 'NOT_APPLIED');
+    assert.ok(!f.gestures.includes('btnTestConnection'));
+  }
+});
+
+test('a populated SQLite address requires the existing wizard to confirm memory mode', async t => {
+  let mode = 'file';
+  const cardOp = findStudioOp('dock_connection_card');
+  t.mock.method(cardOp, 'browserCode', task => {
+    assert.equal(task.parameters.action, 'read_sqlite');
+    return JSON.stringify({ status: 'SUCCEEDED', cleanup_complete: true,
+      output: { connection_id: task.parameters.connection_id, settings: { mode } } });
+  });
+  const file = connectionFixture({ cards: [{ path: 'example.db' }] });
+  const refused = await file.run('test', { connection_id: id(1) });
+  assert.equal(refused.error?.code, 'CONNECTION_TEST_USE_SQLITE_WIZARD');
+  assert.ok(!file.gestures.includes('btnTestConnection'));
+  mode = 'memory';
+  const memory = connectionFixture({ cards: [{ path: 'example.db' }] });
+  assert.equal((await memory.run('test', { connection_id: id(1) })).output.test_passed, true);
+  assert.equal(memory.gestures.filter(action => action === 'btnTestConnection').length, 1);
+});
+
+test('deactivate_all uses the visible menu item and leaves untested cards untested', async () => {
+  const f = connectionFixture({ cards: [{ status: 1 }, { status: 1 }, {}] });
+  const result = await f.run('deactivate_all', { confirm_deactivate_all: true });
+  assert.partialDeepStrictEqual(result.output, { deactivated_count: 2, active_after: 0 });
+  assert.deepEqual(f.records.map(r => r.data.ConnectionStatus), [2, 2, 0]);
+  const noop = await f.run('deactivate_all', { confirm_deactivate_all: true });
+  assert.partialDeepStrictEqual(noop.output, { deactivated_count: 0, active_after: 0 });
+  assert.equal(noop.effect_possible, false);
+  assert.equal(f.gestures.filter(name => name === 'btnDeactivateAll').length, 1);
+});
+
+test('delete confirms one GUID and refuses consumers, unknown submodels and mismatched dialogs', async () => {
+  const f = connectionFixture({ cards: [{}, { title: 'Keep' }] });
+  assert.partialDeepStrictEqual((await f.run('delete', { connection_id: id(1), confirm_delete: true })).output,
+    { connection_id: id(1), deleted: true });
+  assert.deepEqual(await Promise.all(f.records.map(r => r.data.Data.Guid)), ['{' + id(2).toUpperCase() + '}']);
+  for (const [options, reason] of [[{ consumer: id(1) }, 'HAS_CONSUMERS'], [{ submodels: true }, 'CONSUMERS_UNVERIFIABLE'],
+    [{ cards: [{ deletable: false }] }, 'DELETE_UNAVAILABLE'], [{ deleteMessage: 'Delete another card?' }, 'DELETE_UNAVAILABLE']]) {
+    const refused = connectionFixture(options);
+    const result = await refused.run('delete', { label: 'Cache', confirm_delete: true });
+    assert.equal(result.status, 'NOT_APPLIED');
+    assert.equal(result.error?.code, 'CONNECTION_' + reason);
+    assert.equal(refused.records.length, 1);
+    assert.equal(refused.gestures.includes('btnDeleteConnection'), Boolean(options.deleteMessage));
+    assert.equal(refused.gestures.includes('cancel delete'), Boolean(options.deleteMessage));
+    assert.ok(!refused.gestures.includes('confirm delete'));
+  }
+});
+
+test('selectors distinguish missing and ambiguous labels', async () => {
+  const f = connectionFixture({ cards: [{}, {}] });
+  for (const [label, code] of [['Unknown', 'CONNECTION_NOT_FOUND'], ['Cache', 'CONNECTION_LABEL_AMBIGUOUS']]) {
+    assert.equal((await f.run('clone', { label })).error?.code, code);
+  }
+});
+
+test('prepare rejects invalid action arguments and suppresses labels in action records', () => {
+  const context = createStudioFixture().workspaceContext;
+  for (const input of [
+    { action: 'delete', label: 'Cache' }, { action: 'deactivate_all' }, { action: 'deactivate_all', confirm_deactivate_all: false },
+    { action: 'test', label: 'Cache', connection_id: id(1) }, { action: 'list', label: 'Cache' },
+    { action: 'rename', label: 'Cache', new_label: '  ' }, { action: 'rename', label: 'Cache', new_label: 'bad|label' },
+    { action: 'rename', label: 'Cache', new_label: 'x'.repeat(201) }, { action: 'clone', label: 'https://example.invalid/' },
+    { action: 'test', connection_id: 'a'.repeat(36) }, { action: 'test', label: 'Cache', new_label: 'Other' },
+  ]) assert.throws(() => op().prepare({ ...request, ...input }, context));
+  const readOnly = createStudioFixture({ readOnly: true }).workspaceContext;
+  assert.throws(() => op().prepare({ ...request, action: 'clone', label: 'Cache' }, readOnly), /writable/);
+  const prepared = op().prepare({ ...request, action: 'rename', label: 'Cache', new_label: 'Other' }, context);
+  assert.equal(prepared.parameters.label, undefined);
+  assert.equal(prepared.parameters.new_label, undefined);
+  assert.equal(prepared.browserTask.parameters.new_label, 'Other');
+  for (const term of ['list', 'rename', 'reset_label', 'clone', 'set_access', 'test', 'delete', 'deactivate_all',
+    'confirm_delete: true', 'confirm_deactivate_all: true', 'CONNECTION_NOT_FOUND', 'CONNECTION_LABEL_AMBIGUOUS',
+    'CONNECTION_HAS_CONSUMERS', 'CONNECTION_CONSUMERS_UNVERIFIABLE', 'CONNECTION_TEST_UNAVAILABLE',
+    'CONNECTION_TEST_USE_SQLITE_WIZARD', 'CONNECTION_EXTERNAL_TEST_BLOCKED', 'CONNECTION_PASSWORD_PROMPT_REQUIRED']) {
+    assert.ok(op().tool.description.includes(term), term);
+  }
+});

@@ -83,6 +83,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | Package variables | [Create, update or delete a variable on the package Variables page](references/studio/variables.md) |
 | Scenario variables | [Read named variables in ports 0, 3 and 4](references/studio/scenario-variables.md) |
 | Connections | [Manage module connection cards and add a reference to the scenario](references/studio/connections.md) |
+| Connection management | [List, rename, reset labels, clone, set access, test, delete, or deactivate module connections](references/studio/connections-management.md) |
 | Submodel and port variables | [Edit local variables, control defaults, and port mappings](references/studio/variables-mapping.md) |
 | Port variables | [Copy variables with a conflict policy in isolated CLI](references/studio/variables-copy.md) |
 | Quick Preview | [Read active table, record form, variable, and tree outputs](references/studio/scenario-preview.md) |
