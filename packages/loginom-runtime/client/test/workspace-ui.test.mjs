@@ -6008,7 +6008,7 @@ test('input port overflow caption requires native binding and the exact hidden c
 });
 
 async function joinInputPortOverflowFixture(mode='valid',port=1,vendor='join') {
-  const caption=vendor==='ungroup'?(port===0?'Разгруппируемые данные':'Данные для расчета долей'):['group','sorting','crosstable','calculator','reform','filter','javascript','clustering','linregression','partition','sampling'].includes(vendor)?'Входной источник данных':port===0?'Главная таблица':(vendor==='union'||vendor==='enrich'&&port>1)?'Присоединяемая таблица '+(mode==='union_wrong_number'?port-1:port):'Присоединяемая таблица';
+  const caption=vendor==='ungroup'?(port===0?'Разгруппируемые данные':'Данные для расчета долей'):['group','sorting','crosstable','calculator','reform','filter','javascript','clustering','linregression','partition','sampling','smoothing','binning','duplicates','date_time','python','autocorrelation'].includes(vendor)?'Входной источник данных':port===0?'Главная таблица':(vendor==='union'||vendor==='enrich'&&port>1)?'Присоединяемая таблица '+(mode==='union_wrong_number'?port-1:port):'Присоединяемая таблица';
   const {page,panel,crumbs}=await inputPortContextFixture();
   // Loginom 7.4.2 native diagnostic: 1280x800, input1 and Настройка hidden
   // by breadcrumb overflow; node/input/wizard icons remain in the same DOM.
@@ -6023,7 +6023,9 @@ async function joinInputPortOverflowFixture(mode='valid',port=1,vendor='join') {
     if(i>=7)c.style.display='none';
     for(const icon of c.children)icon.box={x:c.box.x+1,y:c.box.y+1,width:16,height:16};
   }
-  const nodeIcon={ungroup:'bg-vendor-icon-ungroupdata',clustering:'bg-vendor-icon-clusterization',linregression:'bg-vendor-icon-linregression',javascript:'bg-vendor-icon-javascript',calculator:'bg-vendor-icon-calcdata',crosstable:'bg-vendor-icon-crosstab',sorting:'bg-vendor-icon-sorting',enrich:'bg-vendor-icon-enrichdata',union:'bg-vendor-icon-uniondata',group:'bg-vendor-icon-groupdata',join:'bg-vendor-icon-joindata',reform:'bg-vendor-icon-reformcolumns',filter:'bg-vendor-icon-filterdata',partition:'bg-vendor-icon-partition',sampling:'bg-vendor-icon-sampling'}[vendor];
+  const nodeIcon={ungroup:'bg-vendor-icon-ungroupdata',clustering:'bg-vendor-icon-clusterization',linregression:'bg-vendor-icon-linregression',javascript:'bg-vendor-icon-javascript',calculator:'bg-vendor-icon-calcdata',crosstable:'bg-vendor-icon-crosstab',sorting:'bg-vendor-icon-sorting',enrich:'bg-vendor-icon-enrichdata',union:'bg-vendor-icon-uniondata',group:'bg-vendor-icon-groupdata',join:'bg-vendor-icon-joindata',reform:'bg-vendor-icon-reformcolumns',filter:'bg-vendor-icon-filterdata',partition:'bg-vendor-icon-partition',sampling:'bg-vendor-icon-sampling',
+    // D20b: palette icons of node-contracts.mjs for single-input types outside the former overflow allowlist.
+    smoothing:'bg-vendor-icon-smoothing',binning:'bg-vendor-icon-binning',duplicates:'bg-vendor-icon-duplicates',date_time:'bg-vendor-icon-datereform',python:'bg-vendor-icon-python',autocorrelation:'bg-vendor-icon-autocorrelation'}[vendor];
   crumbs[5].children[0].attrs.class=nodeIcon;
   page.add('span',null,'',{x:0,y:0,width:0,height:0},crumbs[7]).attrs.class='bg-vendor-icon-tunedatasourcesocketdef';
   if(mode==='wrong_icon')crumbs[5].children[0].attrs.class=vendor==='calculator'?'bg-vendor-icon-groupdata':'bg-vendor-icon-calcdata';
@@ -6198,9 +6200,11 @@ test('owned Union and Grouping inputs keep their exact hidden input folder and c
 
 // D20 (Beta reconciliation): an unchanged execute of a reopened «Разбиение на множества» under a longer saved package
 // path hid «Входные порты» like this; Done never offered finish_wizard and node.apply stopped AMBIGUOUS on
-// «Node procedure readiness timeout: calculator done available».
+// «Node procedure readiness timeout: calculator done available». D20b: every single-input type is bound by the icon
+// of its own natively opened node, not by a list of known types; a foreign icon (wrong_icon, wrong_native_icon) is refused.
 test('tabular input0 keeps Done and close bound to the native node icon when its input folder overflows',async()=>{
- for(const vendor of ['group','sorting','crosstable','calculator','reform','filter','clustering','linregression','partition','sampling'])for(const mode of ['valid','wrong_folder','wrong_folder_icon','wrong_caption','wrong_port','unknown_port','wrong_native_index','wrong_icon','missing_native_icon','wrong_native_icon','missing_native_port','unverified_owner','unbound','foreign_path','hidden_ancestor']) {
+ for(const vendor of ['group','sorting','crosstable','calculator','reform','filter','clustering','linregression','partition','sampling',
+  'smoothing','binning','duplicates','date_time','python','autocorrelation'])for(const mode of ['valid','wrong_folder','wrong_folder_icon','wrong_caption','wrong_port','unknown_port','wrong_native_index','wrong_icon','missing_native_icon','wrong_native_icon','missing_native_port','unverified_owner','unbound','foreign_path','hidden_ancestor']) {
   const {page}=await joinInputPortOverflowFixture(mode,0,vendor);
   const crumbs=page.document.querySelectorAll('[data-tid^="MF;TF-5;cnrNaviMode;b.s_"]');
   crumbs[6].style.display='none';crumbs[6].box={x:0,y:0,width:0,height:0};
@@ -6218,16 +6222,16 @@ test('tabular input0 keeps Done and close bound to the native node icon when its
   }
   c.form.remove();page.add('button','MF;TF-5;WizrdMCF;btnDone','Готово',{x:1208,y:380,width:64,height:64},wizard);
   const r=await page.execute({mode:'observe',output_column_page:{offset:0,limit:8}});
-  assert.equal(r.output.ui?.elements?.some(e=>e.tid==='MF;TF-5;WizrdMCF;btnDone'&&e.allowed_actions.includes('finish_wizard'))===true,mode==='valid',mode);
+  assert.equal(r.output.ui?.elements?.some(e=>e.tid==='MF;TF-5;WizrdMCF;btnDone'&&e.allowed_actions.includes('finish_wizard'))===true,mode==='valid',vendor+':'+mode);
   if(r.status!=='SUCCEEDED')continue;
-  assert.equal(r.output.wizard.input_port_context.status==='observed',mode==='valid',mode);
+  assert.equal(r.output.wizard.input_port_context.status==='observed',mode==='valid',vendor+':'+mode);
   const dialog=page.add('div',null,'',{x:400,y:200,width:400,height:150});dialog.attrs.class='x-window';
   page.add('h1',null,'Подтвердить',undefined,dialog).attrs.role='heading';
   page.add('span',null,'Вы действительно хотите закрыть мастер настройки?',undefined,dialog);
   page.add('button','msgbox;tlb;yes','Да',{x:600,y:300,width:50,height:30},dialog);
   page.add('button','msgbox;tlb;no','Нет',{x:670,y:300,width:50,height:30},dialog);
   const close=await page.execute({mode:'observe'});
-  assert.equal(close.output.ui?.elements?.some(e=>e.allowed_actions.includes('confirm_wizard_close'))===true,mode==='valid',mode);
+  assert.equal(close.output.ui?.elements?.some(e=>e.allowed_actions.includes('confirm_wizard_close'))===true,mode==='valid',vendor+':'+mode);
   assert.deepEqual(page.events,[]);
  }
 });

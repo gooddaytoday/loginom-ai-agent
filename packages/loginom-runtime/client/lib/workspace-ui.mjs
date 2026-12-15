@@ -1359,12 +1359,15 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       if(panels.length>1)context.status='ambiguous';
       else if(panels.length===1&&inside(panels[0],panels[0])) {
         const panel=panels[0],crumbs=all.filter(e=>{charge();return panel.contains(e)&&/;cnrNaviMode;b\.s_/.test(getTid(e)??'');});
-        const singleInputOverflow=preparedInputPort?.direction==='input'&&preparedInputPort.port===0&&preparedInputPort.native_index===0
-          &&['bg-vendor-icon-ungroupdata','bg-vendor-icon-groupdata','bg-vendor-icon-sorting','bg-vendor-icon-crosstab','bg-vendor-icon-calcdata','bg-vendor-icon-columnflipping','bg-vendor-icon-reformcolumns','bg-vendor-icon-filterdata','bg-vendor-icon-javascript','bg-vendor-icon-clusterization','bg-vendor-icon-linregression','bg-vendor-icon-corranalysis','bg-vendor-icon-logregression','bg-vendor-icon-coarseclasses','bg-vendor-icon-assnrules',
-            'bg-vendor-icon-exporttextfile','bg-vendor-icon-exportexcelfile','bg-vendor-icon-exportnative',
-            // D20: a long saved path also hides «Входные порты» of single-input Sampling and Partition.
-            'bg-vendor-icon-sampling','bg-vendor-icon-partition'].includes(preparedInputPort.node_icon_class)
-          &&crumbs.length===workflowDepth+4&&crumbs[workflowDepth].querySelectorAll('.'+preparedInputPort.node_icon_class).length===1;
+        // D20b: the native opening binds this icon class to the node whose input wizard this operation opened
+        // (node GUID, port GUID, opening operation). Accept that node's own icon for every single-input type
+        // instead of a list of known types; a crumb with any other icon still leaves the context unobserved.
+        const openedInputIcon=preparedInputPort?.direction==='input'&&typeof preparedInputPort.node_icon_class==='string'
+          &&/^bg-vendor-icon-[a-z0-9_-]{1,128}$/.test(preparedInputPort.node_icon_class)?preparedInputPort.node_icon_class:null;
+        const singleInputOverflow=!!openedInputIcon&&preparedInputPort.port===0&&preparedInputPort.native_index===0
+          &&typeof preparedInputPort.port_guid==='string'&&preparedInputPort.port_guid.length>0
+          &&typeof preparedInputPort.opening_operation_id==='string'&&preparedInputPort.opening_operation_id.length>0
+          &&crumbs.length===workflowDepth+4&&crumbs[workflowDepth].querySelectorAll('.'+openedInputIcon).length===1;
         const hiddenInputNode=e=>singleInputOverflow&&inputOverflowOwner(e)
           &&(!globalThis.bg?.app?.ModelNodeTreeNode||nativeOverflowNode(e))
           &&getComputedStyle(e).display==='none'&&getComputedStyle(e).visibility==='visible'&&getComputedStyle(e).opacity!=='0'
