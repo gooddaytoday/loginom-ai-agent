@@ -205,8 +205,10 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
      }
      enter(ctx);
      const request=operation.nodeApply.request;
+     // The graph is read on the scenario surface, before the input wizard opens.
+     let inputGraph=null;
      if(implementation?.skipInputMapping&&request.inputs.length===0&&mappings.length===0){
-      const graph=await operation.nodeTargetAdapter.observe({document_id:ctx.document_id,workflow_ref:ctx.workflow_ref},ctx.deadline);
+      const graph=inputGraph=await operation.nodeTargetAdapter.observe({document_id:ctx.document_id,workflow_ref:ctx.workflow_ref},ctx.deadline);
       if(implementation.skipInputMapping(graph,ctx.node))return verified({not_applicable:true,mappings:[]});
      }
      if(implementation?.beforeInput)await implementation.beforeInput(options,ctx,{targetOrigin,targetBuild,channel,finishWizard});
@@ -224,7 +226,11 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
      // (Loginom executes the chain first) and read the input again.
      let materialization=null;
      const unconnected=s.node_mapping.target_fields.filter(f=>!f.source).length;
-     if(request.target.kind==='existing'&&mappings.length===0&&unconnected>0){
+     // A reopened, unexecuted package shows a linked Python input with no fields at all (D5b).
+     const empty=implementation?.type==='programming.python'&&request.target.kind==='existing'&&mappings.length===0&&!unconnected
+      &&!s.node_mapping.source_fields.length&&!s.node_mapping.target_fields.length
+      &&inputGraph?.links?.filter(l=>l.target===ctx.node.node_id&&l.input===0).length===1;
+     if(request.target.kind==='existing'&&mappings.length===0&&(unconnected>0||empty)){
       const closed=await closePreparedWizard(channel);
       requireValue(closed?.verified===true&&closed.settings_applied===false&&closed.draft_discarded===true,
        'Input materialization: the untouched input draft was not discarded');
@@ -233,12 +239,13 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
       const execution=await driver.waitCompleted();
       requireValue(execution?.verified===true&&execution.owner_verified===true&&execution.status==='completed',
        'Input materialization: the saved configuration did not execute successfully');
-      materialization={reason:'unconnected_input_fields',unconnected_before:unconnected,
+      materialization={reason:empty?'empty_input_fields':'unconnected_input_fields',unconnected_before:unconnected,
        sources_before:s.node_mapping.source_fields.length,execution_id:launched.execution_id};
       await onRecord({operation_id:operation.id,action_key:'node.apply',phase:'node_input_materialized',node:ctx.node,...materialization});
       if(recoveryGraph)recoveryGraph=await graphForInput();
       await channel.openInputPort(0);
       s=await channel.observe({condition:'incoming port schema after input materialization',readMappings:true,ready});
+      requireValue(!empty||s.node_mapping.target_fields.length>0,'Input materialization: the input still has no fields after the run');
      }
      const requested=mappings[0]??{direction:'input',port:0},sources=s.node_mapping.source_fields.map(f=>({...f,used:true}));
      const resolved=resolveConfiguredOutputMapping(requested,sources,s.node_mapping),changes=[];

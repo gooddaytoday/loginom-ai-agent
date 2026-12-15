@@ -21,6 +21,7 @@ export async function readNodeMapping(page,binding,readNode=readPreparedNodeCont
   // Only the native, receipt-bound input owner selects the extra role set.
   const nodeType=before.input_port?.direction!=='input'?undefined
     :before.input_port.port===0&&before.input_port.node_icon_class==='bg-vendor-icon-javascript'?'programming.javascript'
+    :before.input_port.port===0&&before.input_port.node_icon_class==='bg-vendor-icon-python'?'programming.python'
     :before.input_port.port===0&&before.input_port.node_icon_class==='bg-vendor-icon-assnrules'?'datamining.assn_rules'
     :before.input_port.node_icon_class==='bg-vendor-icon-ungroupdata'?['transform.ungroup_data#totals','transform.ungroup_data'][before.input_port.port]:undefined;
   const result=await page.evaluate(readBrowser,editor||nodeType?{prefix:binding.workflow_ref.prefix,editor,node_type:nodeType}:binding.workflow_ref.prefix);
@@ -58,7 +59,8 @@ export function readMappingBrowser(request) {
   const modeInputs=modes.length===1&&wizard.length===1&&wizard[0].contains(modes[0])?[...modes[0].querySelectorAll('input:not([type="hidden"])')]:[];
   const importMapping=form==='ColumnsMappingEngineOutputPortWizard'&&exact(prefix+';WizrdMCF;ImportTextFileParamsWizard').length===1
     &&modeInputs.length===1&&modeInputs[0].value==='Все';
-  const emptyJavascriptInput=input&&request?.node_type==='programming.javascript'
+  // A reopened, unexecuted package shows a linked Python input the same way (D5b).
+  const emptyJavascriptInput=input&&['programming.javascript','programming.python'].includes(request?.node_type)
     &&['grdSourceColumns;tbl','grdTargetColumns;tbl'].every(key=>{
       const grids=exact(base+key),view=grids.length===1&&globalThis.Ext?.getCmp?.(grids[0].id),store=view?.getStore?.();
       return grids.length===1&&root.contains(grids[0])&&view?.el?.dom===grids[0]

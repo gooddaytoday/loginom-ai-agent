@@ -14,15 +14,17 @@ const partial={verified:true,inventory_complete:true,source_identity_verified:tr
   node_context:{...node,verified:true,surface:'wizard',input_port:{direction:'input',port:0}},
   source_fields:[{record_id:'s-key',name:'key',label:'key',type:'real'}],
   target_fields:[field('a',false),field('b',false),field('c',false),field('d',false),field('key')]};
+// D5b: a reopened, unexecuted package shows a linked Python input with no fields at all.
+const empty={...partial,source_fields:[],target_fields:[]};
 const complete={...partial,source_fields:['a','b','c','d','key','e'].map(n=>({record_id:'s-'+n,name:n,label:n,type:'real'})),
   target_fields:['a','b','c','d','key','e'].map(n=>field(n))};
 
-function fixture({materialized=false,executionFails=false,mappings=[],finish='execute'}={}){
+function fixture({materialized=false,executionFails=false,mappings=[],finish='execute',python=false,linked=true,stays=false}={}){
   const calls=[],records=[];
   let surface='graph',executed=materialized;
   const state=()=>({prepared_node_context:{...node,verified:true,surface,locked:false},
     wizard:surface==='graph'?{status:'absent'}:{status:'observed',stage:'input_mapping',root_tid:'W',root_ref:'w'},
-    node_mapping:structuredClone(executed?complete:partial),node_outputs:{verified:true},dom_epoch:{document:'d'},
+    node_mapping:structuredClone(executed?complete:python?empty:partial),node_outputs:{verified:true},dom_epoch:{document:'d'},
     ui:{elements:surface==='graph'?[]:[{tid:'W;btnDone',ref:'done',allowed_actions:['finish_wizard']}],dialogs:[],masks:[]}});
   const channel={
     async observe({ready,condition}){const s=state();assert.ok(ready(s),condition);return s;},
@@ -46,13 +48,16 @@ function fixture({materialized=false,executionFails=false,mappings=[],finish='ex
       async waitCompleted(){calls.push('wait');return executionFails
         ?{verified:true,owner_verified:true,status:'failed',cleanup_complete:true,effect_possible:false}
         :{verified:true,owner_verified:true,status:'completed',execution_id:'pre'};}}),
-    finishConfiguredGraph:async(c,driver,mode)=>{calls.push('execute:'+mode);if(!executionFails)executed=true;return {execution_id:'pre',mode};},
+    finishConfiguredGraph:async(c,driver,mode)=>{calls.push('execute:'+mode);if(!executionFails&&!stays)executed=true;return {execution_id:'pre',mode};},
   });
-  const support=create({targetOrigin:'origin',targetBuild:'7.4.2'});
+  const support=create({targetOrigin:'origin',targetBuild:'7.4.2'},python?{type:'programming.python',mode:'script',skipInputMapping:()=>false,
+    configurationObservation:{condition:'python wizard',ready:()=>true}}:undefined);
   const request={operation_id:'calc-apply',contract_revision:'1.0.0',document_id:'doc',workflow_ref:{workflow_id:'flow'},
     target:{kind:'existing',type:'transform.calculator',ref:node},inputs:[],mappings,mode:'expression',parameters:{expressions:[]},finish};
   const operation={id:'calc-apply',deadline:Date.now()+60000,nodeApply:{request,node,phases:[]},
-    nodeTargetAdapter:{observe:async()=>({complete:true,document_id:'doc',workflow_ref:{workflow_id:'flow'},nodes:[],links:[],foreign_links:[]})}};
+    // The graph adapter refuses while a wizard is open (stand: «Workflow navigation changed»).
+    nodeTargetAdapter:{observe:async()=>{if(surface!=='graph')throw Error('Workflow navigation changed');return {complete:true,document_id:'doc',workflow_ref:{workflow_id:'flow'},nodes:[],
+      links:linked?[{source:'join',output:0,target:node.node_id,input:0}]:[],foreign_links:[]};}}};
   const driver=support.nodeApplyDriverFactory({operation,onRecord:async e=>{records.push(e);return e;},now:Date.now,receiptOptions:()=>({})});
   const ctx={node,document_id:'doc',workflow_ref:request.workflow_ref,deadline:operation.deadline,receipt_id:'calc-apply:input_mapping'};
   return {calls,records,run:()=>driver.mapPorts(mappings,ctx)};
@@ -90,4 +95,18 @@ test('requested input mapping changes are not preceded by a materialization run'
   const f=fixture({materialized:true,mappings:[{direction:'input',port:0,autosync:true}]});
   await f.run();
   assert.ok(!f.calls.includes('close'));assert.ok(f.calls.includes('autosync:true'));
+});
+
+test('a reopened Python input without fields runs the saved configuration once before its input is read and committed',async()=>{
+  const f=fixture({python:true});
+  const value=await f.run();
+  assert.deepEqual(f.calls,['openInputPort','close','prepare','execute:execute','wait','openInputPort','finish_wizard']);
+  assert.equal(value.input_materialization.reason,'empty_input_fields');
+  assert.ok(value.native_mapping.target_fields.length>0&&value.native_mapping.target_fields.every(t=>t.source));
+});
+
+test('an empty Python input that stays empty after the run is refused before any commit',async()=>{
+  const f=fixture({python:true,stays:true});
+  await assert.rejects(f.run(),/Input materialization/);
+  assert.ok(!f.calls.includes('finish_wizard'));
 });
