@@ -1128,7 +1128,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
               const current=captureExecutionBaseline(native,launchEvidence.baseline.node);
               unchangedHistory=current.root_id===launchEvidence.baseline.root_id
                 &&JSON.stringify(canonical(current.roots))===JSON.stringify(canonical(launchEvidence.baseline.roots))
-                &&current.roots.every(root=>root.completed===true);
+                &&current.roots.every(root=>root.completed===true||root.terminal===true);
             } catch { /* Missing/ambiguous native history never enables the fallback. */ }
             const reportChecks={...Object.fromEntries(Object.entries(checks).filter(([key])=>
               !['new_execution_group','failed_owned_child','toast_message_matches','toast_caption_matches'].includes(key))),

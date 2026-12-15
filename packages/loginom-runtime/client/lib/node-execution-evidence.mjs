@@ -50,8 +50,13 @@ export function existingOutputExecution(snapshot,node) {
 // complete pre-launch inventory, native root incarnation and prepared node.
 export function captureExecutionBaseline(snapshot,node) {
   const ps=inventory(snapshot,node);
+  // An earlier failed group stays in the history. Record whether each
+  // unfinished group was already terminal, so a later pre-process error can
+  // never be claimed while another group may still fail and report.
   return {root_id:snapshot.root_id,node:structuredClone(node),roots:ps.filter(p=>p.parent_id===null)
-    .map(p=>({process_id:p.process_id,record_id:p.record_id,completed:p.state==='completed'&&p.error===false})),launch_verified:false};
+    .map(p=>{const completed=p.state==='completed'&&p.error===false;
+      return {process_id:p.process_id,record_id:p.record_id,completed,
+        ...(completed?{}:{terminal:p.progress_state?.verified===true&&p.progress_state.terminal===true})};}),launch_verified:false};
 }
 
 export function identifyNewExecution(baseline,snapshot) {

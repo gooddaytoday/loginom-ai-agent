@@ -4,6 +4,7 @@ import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,win32} from 'node:path';
 import {createNodeProcedure} from '../lib/node-procedure.mjs';
+import {captureExecutionBaseline} from '../lib/node-execution-evidence.mjs';
 import {applyNode} from '../lib/node-apply.mjs';
 import {createExecutionJournal} from '../lib/execution-journal.mjs';
 import {nodeResultReply} from '../lib/node-result-reply.mjs';
@@ -37,6 +38,11 @@ function replay(fault,verb='train',options={}) {
   {process_id:'1.1',record_id:'2859',parent_id:'1',state:'completed',error:false},
   {process_id:'2',record_id:'3150',parent_id:null,state:'completed',error:false},
   {process_id:'2.1',record_id:'3151',parent_id:'2',state:'completed',error:false}];
+ // D18 (A13 №2): an earlier Execute of the same node failed before this launch and left
+ // its root group failed in the history (process 16: «Активация узлов» → «Итоги по регионам»).
+ const priorProgress=kind=>kind==='running'?{...terminal,state:'running',terminal:false,can_cancel:true}:terminal;
+ const priorRoot=(snapshot,kind)=>{for(const i of [2,3])snapshot.processes[i]={...snapshot.processes[i],state:'pending_or_failed',error:true,progress_state:priorProgress(kind)};};
+ if(options.priorRoot)priorRoot(processes,options.priorRoot==='failed_after_baseline'?'failed':options.priorRoot);
  if(fault==='root')processes.root_id='other';
  if(fault==='running')processes.processes[1].progress_state={...terminal,state:'running',terminal:false,can_cancel:true};
  const state=()=>({origin:'http://example.test',loginom_build:'7.4.2',workflow_ref:workflow,dom_epoch:{document:'browser',revision:1},scan:{complete:true},
@@ -74,12 +80,14 @@ function replay(fault,verb='train',options={}) {
   }});
  return {channel,actions,records,nativeReads,operation,node,get clock(){return clock},advance:ms=>{clock+=ms},async run(){
   await channel.observe({condition:'native launch available',readTraining:verb==='train',ready:()=>true});
-  if(fault!=='no-baseline')await channel.bindExecutionBaseline?.({root_id:'root',node,roots:options.preProcess
+  if(options.priorRoot){const before=structuredClone(processes);if(options.priorRoot==='failed_after_baseline')priorRoot(before,'running');
+   await channel.bindExecutionBaseline(captureExecutionBaseline(before,node));}
+  else if(fault!=='no-baseline')await channel.bindExecutionBaseline?.({root_id:'root',node,roots:options.preProcess
    ?[{process_id:'1',record_id:'2858',completed:true},{process_id:'2',record_id:'3150',completed:true}]
    :[{process_id:'1',record_id:'old',completed:true}],launch_verified:false});
   if(fault!=='no-launch')await channel.act({verb:verb==='train'?'click':verb,ref:'ui-launch'});
   if(options.stopAfterLaunch)return;
-  return channel.observe({condition:'prepared node available for process console',readProcessControls:true,...(options.loadingRace?{settleProcessConsole:{ref:'ui-progress',signature:{tag:'a'},quiet:true}}:{}),ready:()=>fault!=='no-launch'});
+  return channel.observe({condition:'prepared node available for process console',readProcessControls:true,...(options.loadingRace||options.settleConsole?{settleProcessConsole:{ref:'ui-progress',signature:{tag:'a'},quiet:true}}:{}),ready:()=>fault!=='no-launch'});
  }};
 }
 
@@ -100,6 +108,22 @@ for(const verb of ['train','execute_graph_node','execute_wizard'])test('l667diag
  const saved=f.records.find(r=>r.phase==='node_execution_error_toast_observed');
  assert.equal(saved.failure.native.message,message);assert.equal(saved.failure.native.attribution,'own_action_wait');
  await assert.rejects(f.channel.act({verb:'click',ref:'ui-launch'}),/fresh internal observation/);
+});
+// D18 live A13 №2 (ses_d84f64095ffe5aMudPl3HzulOU, events 2677–2679): the repeat Execute of «Итоги по регионам»
+// got Loginom's pre-process toast «Порт "Входной источник данных" не настроен» while the history still held the
+// group of the first failed Execute. The toast stayed unattributed, the console settlement saw the dialog and the
+// operation ended AMBIGUOUS «Owned process console settlement context changed».
+test('D18 a pre-process error toast is reported although an earlier terminal failed group stays in the history',async()=>{
+ const f=replay(undefined,'execute_graph_node',{preProcess:true,priorRoot:'failed',settleConsole:true,message:'Порт "Входной источник данных" не настроен'});
+ await assert.rejects(f.run(),e=>e.nodeExecutionFailure?.code==='NODE_EXECUTION_FAILED'
+  &&e.message==='Loginom сообщил после запуска: Порт "Входной источник данных" не настроен'
+  &&e.nodeExecutionFailure.native.attribution==='own_action_wait');
+ assert.deepEqual(f.actions.map(a=>a.ref),['ui-launch']);
+});
+for(const priorRoot of ['running','failed_after_baseline'])test('D18 a '+priorRoot+' earlier group still refuses the pre-process attribution',async()=>{
+ const f=replay(undefined,'execute_graph_node',{preProcess:true,priorRoot});
+ await assert.rejects(f.run(),e=>!e.nodeExecutionFailure);assert.deepEqual(f.actions.map(a=>a.ref),['ui-launch']);
+ assert.ok(f.records.some(r=>r.report_failed_conditions?.includes('no_new_execution')));
 });
 test('pre-process error cannot be attributed without exclusive session ownership',async()=>{
  const f=replay(undefined,'train',{preProcess:true,exclusive:false});
