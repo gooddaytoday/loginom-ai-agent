@@ -139,6 +139,40 @@ test("header-less columns carry the names Loginom gives them", async () => {
   })
 })
 
+// Live sp1 #9 (15.12): a header-less list of INNs, one per line, has no delimiter at all, and the profile refused it as
+// ambiguous, so the agent had to guess one. A file whose every record is one number or word has one column whatever
+// the delimiter.
+test("a single column of numbers or words profiles without a delimiter", async () => {
+  const inns = Array.from({ length: 20 }, (_, i) => `${9909000011 + i}\n`).join("")
+  await fixture(inns, async (path, dir) => {
+    for (const options of [{}, { first_line_as_title: false }]) {
+      const p = await csvProfile(path, dir, options)
+      expect(p.settings.format.delimiter).toBe(";")
+      expect(p.settings.source.first_line_as_title).toBe(false)
+      expect(p.settings.columns.map((c) => c.name)).toEqual(["COL1"])
+      const scan = await scanFile(p.profile_id, dir)
+      expect(scan.records).toBe(20)
+      expect(scan.first_violation).toBeUndefined()
+    }
+  })
+  await fixture("inn\n" + inns, async (path, dir) => {
+    const p = await csvProfile(path, dir)
+    expect(p.settings.source.first_line_as_title).toBe(true)
+    expect(p.settings.columns.map((c) => c.name)).toEqual(["inn"])
+  })
+})
+
+test.each([
+  ["words with spaces", "a b\nc d\n"],
+  ["colon-separated values", "a:1\nb:2\n"],
+  ["an empty file", ""],
+  ["blank lines only", "\n\n"],
+])("a single column that could hide a delimiter (%s) still needs one", async (_label, text) => {
+  await fixture(text, async (path, dir) => {
+    await expect(profileFile(path, dir)).rejects.toThrow("LOGINOM_FILE_FORMAT_AMBIGUOUS: specify delimiter")
+  })
+})
+
 test.each(["utf-16le", "utf-16be"])("%s BOM and split code units", async (encoding) => {
   const bytes = Buffer.from("\ufeffregion;amount\nNorth;1,25\nSouth;2,50\n", "utf16le")
   if (encoding === "utf-16be") bytes.swap16()

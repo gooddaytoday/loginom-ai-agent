@@ -525,7 +525,11 @@ function infer(bytes: Buffer, encoding: Stored["encoding"], options: ProfileOpti
     })
     .sort((a, b) => b.score - a.score)
   const best = candidates[0]
-  if (!best || (!options.delimiter && best.score === 0))
+  // Score 0: no candidate splits any record. Records that are each one number or word (sp1 #9: a list of INNs) form
+  // one column whatever the delimiter; any other text could hide an unknown one.
+  const atoms = (best?.score === 0 ? best.values.slice(options.rows_to_skip ?? 0).flat() : []).filter(Boolean)
+  const single = atoms.length > 0 && atoms.every((v) => /^(?:[+-]?\d+(?:[.,]\d+)?|[\p{L}\p{N}_-]+)$/u.test(v))
+  if (!best || (!options.delimiter && best.score === 0 && !single))
     failure("LOGINOM_FILE_FORMAT_AMBIGUOUS", "specify delimiter; no stable multi-column records")
   if (
     !options.delimiter &&
