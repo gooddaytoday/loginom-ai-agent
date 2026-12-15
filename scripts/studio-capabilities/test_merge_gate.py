@@ -100,7 +100,7 @@ class MergeGateTest(unittest.TestCase):
                 self.assertEqual(calls[-1][:3], ("gh", "pr", "checks"))
 
     def services(
-        self, *, pr_changes=None, checks=None, check_head=None, paths=None, new_files=(),
+        self, *, pr_changes=None, checks=None, check_head=None, check_conclusions=None, paths=None, new_files=(),
         comment_author="owner", comment_type="member", content="Разрешаю изменение из карточки.",
         merged=True, git=None, head=SHA, base=BASE_SHA, server_url="https://studio.example.invalid",
     ):
@@ -128,7 +128,8 @@ class MergeGateTest(unittest.TestCase):
                 self.assertIn(f"/commits/{head}/check-runs?", args[2])
                 return json.dumps([{"check_runs": [
                     {"head_sha": check_head or head, "name": row["name"], "details_url": row["link"],
-                     "status": "completed", "conclusion": row["state"].lower(), "app": {"id": 15368}}
+                     "status": "completed", "app": {"id": 15368},
+                     "conclusion": (check_conclusions or {}).get(row["name"], row["state"].lower())}
                     for row in rows
                 ]}])
             if args[:2] == ("git", "fetch") or args[:3] == ("gh", "pr", "merge"):
@@ -514,6 +515,63 @@ class MergeGateTest(unittest.TestCase):
                     code = gate.main(["check-upstream", "--branch", "loginom"])
                 self.assertEqual(code, expected)
                 self.assertIn(message, output.getvalue())
+
+    def unexpanded_matrix_checks(self):
+        expanded_names = {
+            "probe-cleanup (ubuntu-24.04)",
+            "dashboard-template (ubuntu-24.04)",
+            "dashboard-template (windows-2022)",
+        }
+        rows = [
+            {"workflow": workflow, "event": event, "name": name, "state": "SUCCESS",
+             "link": f"https://github.com/example/example/actions/{workflow}/{name}"}
+            for (workflow, event), names in gate.PR_CHECKS.items() for name in names
+            if workflow != "test" or name not in expanded_names
+        ]
+        for job, job_id in (("probe-cleanup", 1), ("dashboard-template", 2)):
+            rows.append({
+                "workflow": "test", "event": "pull_request", "name": job + " (${{ matrix.os }})",
+                "state": "SKIPPED", "link": f"https://github.com/example/example/actions/runs/42/job/{job_id}",
+            })
+        return rows
+
+    def test_accepts_unexpanded_skipped_matrices_for_studio_scoped_pr(self):
+        command, _ = self.services(checks=self.unexpanded_matrix_checks(),
+                                   new_files=[STUDIO_OPS + "shared-browser.mjs"])
+        code, message = self.check_pr(command)
+        self.assertEqual(code, 0, message)
+        self.assertIn(f"CI_OK: PR #42 at {SHA}", message)
+
+    def test_rejects_unexpanded_skipped_matrices_outside_studio_scope(self):
+        command, _ = self.services(checks=self.unexpanded_matrix_checks(),
+                                   new_files=["packages/desktop/src/main/app.ts"])
+        code, message = self.check_pr(command)
+        self.assertEqual(code, 1, message)
+        self.assertIn("CI_FAILED:", message)
+        self.assertIn("probe-cleanup (${{ matrix.os }}) (SKIPPED)", message)
+        self.assertEqual(message.count("dashboard-template (${{ matrix.os }}) (SKIPPED)"), 1)
+
+    def test_rejects_unexpanded_matrices_with_mixed_states(self):
+        for state, expected, diagnostic in (
+            ("FAILURE", 1, "CI_FAILED"), ("IN_PROGRESS", 2, "CI_PENDING"), ("SUCCESS", 1, "CI_FAILED"),
+        ):
+            with self.subTest(state=state):
+                rows = self.unexpanded_matrix_checks()
+                matrix = next(row for row in rows if row["name"] == "dashboard-template (${{ matrix.os }})")
+                rows.append({**matrix, "state": state, "link": matrix["link"] + "0"})
+                command, _ = self.services(checks=rows, new_files=[STUDIO_OPS + "shared-browser.mjs"])
+                code, message = self.check_pr(command)
+                self.assertEqual(code, expected, message)
+                self.assertIn(f"{diagnostic}: dashboard-template (ubuntu-24.04) ({state})", message)
+
+    def test_requires_unexpanded_skipped_matrices_to_match_the_reviewed_sha(self):
+        command, _ = self.services(
+            checks=self.unexpanded_matrix_checks(), new_files=[STUDIO_OPS + "shared-browser.mjs"],
+            check_conclusions={"dashboard-template (${{ matrix.os }})": "success"},
+        )
+        code, message = self.check_pr(command)
+        self.assertEqual(code, 1, message)
+        self.assertIn("CI_HEAD_MISMATCH: skipped checks do not match the reviewed SHA", message)
 
     def test_accepts_skipped_non_studio_jobs_for_studio_scoped_pr(self):
         rows = [

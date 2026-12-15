@@ -43,6 +43,11 @@ STUDIO_SCOPED_SKIPPABLE = frozenset({
     "desktop",
     "e2e",
 })
+MATRIX_SKIP_ALIASES = {
+    "probe-cleanup (ubuntu-24.04)": "probe-cleanup (${{ matrix.os }})",
+    "dashboard-template (ubuntu-24.04)": "dashboard-template (${{ matrix.os }})",
+    "dashboard-template (windows-2022)": "dashboard-template (${{ matrix.os }})",
+}
 STUDIO_SCOPED_PREFIXES = (
     "packages/loginom-runtime/client/",
     "packages/product/skills/",
@@ -118,11 +123,19 @@ def verify_pr_checks(pr, reviewed_sha):
     for (workflow, event), names in PR_CHECKS.items():
         for name in names:
             matches = checks[workflow, event, name]
+            alias = MATRIX_SKIP_ALIASES.get(name) if workflow == "test" and not matches else None
+            if alias:
+                matches = checks[workflow, event, alias]
+                if matches and all(row["state"] == "SKIPPED" for row in matches):
+                    skipped.extend(matches)
+                    continue
             if not matches:
                 pending.append(f"{name} (missing)")
             for row in matches:
                 state = row["state"]
-                if state == "SUCCESS":
+                if alias and state == "SKIPPED":
+                    continue
+                if state == "SUCCESS" and not alias:
                     passed.append(row)
                 elif state == "SKIPPED" and workflow == "test" and name in STUDIO_SCOPED_SKIPPABLE:
                     skipped.append(row)
@@ -144,7 +157,7 @@ def verify_pr_checks(pr, reviewed_sha):
         raise RuntimeError("CI_HEAD_MISMATCH: required checks are missing on the reviewed SHA")
     if any(verified.get((row["name"], row["link"])) != "skipped" for row in skipped):
         raise RuntimeError("CI_HEAD_MISMATCH: skipped checks do not match the reviewed SHA")
-    return skipped
+    return list({(row["name"], row["link"]): row for row in skipped}.values())
 
 
 def verify_studio_scoped_skips(skipped, obligations):
