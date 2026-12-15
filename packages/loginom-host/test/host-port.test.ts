@@ -750,6 +750,121 @@ test("a verified continuation settles the original desktop write record", async 
   }
 }, 15000)
 
+// cr1: an AMBIGUOUS delivery names dock_artifact_delivery_resume with its original operation_id.
+test.each(["verified", "refused", "ambiguous", "cleanup-unconfirmed", "repeat-deliver", "other-operation", "other-owner"])(
+  "a delivery resume continues only its own unknown delivery write: %s",
+  async (scenario) => {
+    const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
+    if (!node) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
+    const directory = await mkdtemp(join(tmpdir(), "loginom-delivery-resume-"))
+    const resources = join(directory, "resources")
+    const calls = join(directory, "calls.txt")
+    await mkdir(join(resources, "runtime/src"), { recursive: true })
+    await stageKnowledgeFixture(resources)
+    await mkdir(join(resources, "bin"))
+    await symlink(node, join(resources, "bin/node"))
+    await Bun.write(join(resources, "resource-manifest.json"), JSON.stringify({ endpoint: "http://example.test" }))
+    await Bun.write(join(resources, "runtime/src/managed-entry.mjs"), `
+      import { appendFileSync } from 'node:fs';
+      import { writeIntent, writeReplyVerdict } from ${JSON.stringify(new URL("../../loginom-runtime/client/lib/write-outcome.mjs", import.meta.url).href)};
+      const owner = '10000000-0000-4000-8000-000000000000';
+      // A replacement runtime reports its own owner.
+      const foreign = '20000000-0000-4000-8000-000000000000';
+      const workspace = {document_id:'doc',workflow_ref:{workflow_id:'wf'},package_ref:{path:null,persisted:false}};
+      process.on('message', ({id,operation,input}) => {
+        const send = result => process.send({id,result});
+        if (operation === 'start') return send({protocol:1,generation:input.generation,chat:input.chat,ready:true});
+        if (operation === 'close') return process.send({id,result:{closed:true}}, () => process.disconnect());
+        if (operation === 'list') return send({prepared:true,tools:['dock_artifact_deliver','dock_artifact_delivery_resume']
+          .map(name=>({name,inputSchema:{type:'object'}}))});
+        if (operation === 'write-outcome.prepare') return send(input.name === 'dock_prepare' ? {effect:'read'} :
+          writeIntent(input, workspace, {owner:input.arguments.resume_id === 'foreign' ? foreign : owner,
+            knownOperation:()=>input.name === 'dock_artifact_delivery_resume'}));
+        if (operation !== 'call') return;
+        if (input.name === 'dock_prepare') return send({result:{},recoveryPending:false,activeWork:false});
+        const {operation_id, resume_id} = input.arguments;
+        appendFileSync(${JSON.stringify(calls)}, [input.name, operation_id, resume_id].filter(Boolean).join(' ') + '\\n');
+        if (resume_id === 'cleanup') return process.send({id,error:'LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED'});
+        // Only the original upload receipt of this runtime can verify the delivered bytes.
+        const original = input.writeReceipt?.operationID === 'delivery' && input.writeReceipt.owner === owner;
+        const outcome = resume_id === 'refused'
+          ? {status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,error:{code:'REQUEST_REJECTED'}}
+          : operation_id === 'delivery' && !(resume_id === 'verified' && original)
+            ? {status:'AMBIGUOUS',effect_possible:true,error:{code:'ARTIFACT_DELIVERY_INCOMPLETE'},
+                next_step:{tool:'dock_artifact_delivery_resume',original_operation_id:operation_id}}
+            : {status:'SUCCEEDED',output:{status:'SUCCEEDED',upload_completion_verified:true,cleanup_complete:true}};
+        const result = {content:[{type:'text',text:JSON.stringify({result_version:'user-v1',operation_id,state:'settled',...outcome})}],
+          ...(outcome.status === 'SUCCEEDED' ? {} : {isError:true})};
+        send({result,recoveryPending:outcome.effect_possible === true,activeWork:false,
+          ...(input.writeReceipt ? {writeVerdict:writeReplyVerdict(result,input.name,input.arguments)} : {})});
+      });
+    `)
+    const root = join(directory, "profile")
+    const codec = credentials("linux")
+    const store = connectionStore(join(root, "connection"), codec)
+    await store.stage({ generation: 1, revision: 1, url: "http://example.test", username: "user", apiKey: "fixture", password: "" })
+    await store.activate(1)
+    const host = await createLoginomHost({ root, resources, codec, environment: {}, desktopWriteOutcomes: true })
+    const requests = new EventEmitter()
+    const replies = new EventEmitter()
+    const port = loginomHostPort({
+      postMessage: (value) => replies.emit("message", { data: value }),
+      on: requests.on.bind(requests),
+      start() {},
+    }, host)
+    const client = transport({
+      postMessage: (value) => requests.emit("message", { data: value }),
+      on: replies.on.bind(replies),
+      start() {},
+    })
+    const chat = createHash("sha256").update("chat").digest("hex")
+    const call = (name: string, args: object) =>
+      client.request("call", { run: "one", name, args, userMessage: "msg_original" })
+    const deliver = (operation_id: string) =>
+      call("dock_artifact_deliver", { operation_id, artifact_id: "artifact", upload_grant_id: "grant", budget_ms: 120000 })
+    const resume = (operation_id: string, resume_id: string) =>
+      call("dock_artifact_delivery_resume", { operation_id, resume_id, budget_ms: 120000 })
+    try {
+      await waitForKnowledge(host)
+      await client.request("acquire", { run: "one", session: "chat" })
+      await prepareRun(client, "one")
+      await expect(deliver("delivery")).resolves.toMatchObject({ isError: true })
+      const original = host.writes!.pending(chat)[0]
+      expect(original).toMatchObject({ operation: "dock_artifact_deliver", status: "unknown", receipt: { operationID: "delivery" } })
+      // A refused or still uncertain resume proves nothing about the original upload.
+      const attempts: Record<string, string> = { refused: "refused", ambiguous: "pending", "cleanup-unconfirmed": "cleanup" }
+      const attempt = attempts[scenario]
+      if (attempt === "cleanup") await expect(resume("delivery", attempt)).rejects.toThrow("LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED")
+      else if (attempt) await expect(resume("delivery", attempt)).resolves.toMatchObject({ isError: true })
+      // A new upload, another job or another runtime still meets the unknown write before dispatch.
+      if (scenario === "repeat-deliver") {
+        await expect(deliver("delivery")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+        await expect(deliver("replacement")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+      }
+      if (scenario === "other-operation") await expect(resume("other", "other")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+      if (scenario === "other-owner") await expect(resume("delivery", "foreign")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+      expect(host.writes!.pending(chat).map((entry) => entry.id)).toEqual([original.id])
+      // Verified bytes of the same job close the original write and free the chat.
+      await expect(resume("delivery", "verified")).resolves.not.toHaveProperty("isError")
+      expect(host.writes!.pending(chat)).toEqual([])
+      expect(host.writes!.find(chat, original.id)?.status).toBe("applied")
+      await expect(deliver("next")).resolves.not.toHaveProperty("isError")
+      expect((await readFile(calls, "utf8")).trim().split("\n")).toEqual([
+        "dock_artifact_deliver delivery",
+        ...(attempt ? [`dock_artifact_delivery_resume delivery ${attempt}`] : []),
+        "dock_artifact_delivery_resume delivery verified",
+        "dock_artifact_deliver next",
+      ])
+    } finally {
+      client.close()
+      await port.close()
+      await host.close()
+      await rm(directory, { recursive: true, force: true })
+    }
+  },
+  15000,
+)
+
 test.each(["verified", "missing-proof", "wrong-operation", "lost-reply", "still-active"])("Desktop browser recovery retains one write until verified: %s", async (ending) => {
   const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
   if (!node) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")

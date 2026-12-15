@@ -1057,10 +1057,14 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
                   (browserAction === "finish" || browserAction === "stop") && requestedOperationId === run.recovery &&
                     intent.receipt.operationID === run.recovery)
               const resume = input.name === "dock_node_resume" && stepId === intent.receipt.operationID
-              const original = resume || browser
+              // The same runtime continues its own delivery job from the original upload receipt.
+              const deliveryResume = input.name === "dock_artifact_delivery_resume" && requestedOperationId !== undefined &&
+                requestedOperationId === intent.receipt.operationID
+              const original = resume || deliveryResume || browser
                 ? writes.pending(run.chat).find(entry => entry.generation === lease.generation &&
                     entry.receipt.owner === intent.receipt.owner && entry.server === server &&
                     (resume ? entry.effect === "node" && entry.receipt.operationID === stepId :
+                      deliveryResume ? entry.operation === "dock_artifact_deliver" && entry.receipt.operationID === requestedOperationId :
                       entry.id === run.recoveryWrite && entry.operation === browserRecoveryToolName &&
                       entry.receipt.operationID === run.recovery && entry.baseline.document === intent.baseline.document &&
                       entry.baseline.workflow === intent.baseline.workflow && entry.baseline.packagePath === intent.baseline.packagePath))
@@ -1201,7 +1205,8 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
                   await writes.finish(write, "not_applied")
                 }
               } else if ("writeVerdict" in result && (result.writeVerdict === "applied"
-                || result.writeVerdict === "not_applied" && (!write.copyRetryKey || write.status !== "unknown")))
+                // A resumed record still needs proof of its earlier dispatch; a refused resume proves nothing.
+                || result.writeVerdict === "not_applied" && !resumingWrite && (!write.copyRetryKey || write.status !== "unknown")))
                 await writes.finish(write, result.writeVerdict)
             }
             const checkedRelease = (input.name === "dock_operation_inspect" || input.name === "dock_operation_recover")
@@ -1319,7 +1324,8 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         } catch (error) {
           if (error instanceof Error && error.message === "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED") {
             service.markSampleCleanupPending(lease.generation, run.chat)
-            if (writes && write) await writes.finish(write, "not_applied")
+            // A delivery resume refused before it ran proves nothing about the original upload.
+            if (writes && write && !(resumingWrite && write.operation === "dock_artifact_deliver")) await writes.finish(write, "not_applied")
             if (recovery.id) {
               await service.journal.settle(recovery.id, true)
               run.active.delete(recovery.id)
