@@ -882,7 +882,9 @@ export async function createBridge(config, session, { browserTransport: managedB
               request: preparationRequest, signal: extra.signal, redactor,
               assertAllowed() {
                 extra.signal.throwIfAborted(); actionRuntime.assertPreparationAllowed();
-                userWorkflows.resetDescriptions();
+                // 11 (owner decision 15.12): cards survive transitions inside the package (existing_workflow,
+                // Подмодель); new_draft and open_package change the package. document_id names the page, not the package.
+                if (preparationRequest.intent !== 'existing_workflow') userWorkflows.resetDescriptions();
               },
               async prepare({ recoverOnly, refreshVerified, request: originalRequest }) {
                 if (!config.loginomUrl) throw new Error('Workspace preparation requires the configured Loginom URL');
@@ -993,7 +995,7 @@ export async function createBridge(config, session, { browserTransport: managedB
               }
               if (localPackageUpload && state.status === 'READY' && state.package_ref?.path === localPackageUpload.destination)
                 uploadedPackages.add(localPackageUpload.destination);
-              if (userProfile && session.metadata.workspaceReady === true) userWorkflows.remember(state);
+              if (userProfile && session.metadata.workspaceReady === true) userWorkflows.remember({...state, skill_revision: session.metadata.skillRevision});
               return {workspace:state};
             });
             if (preparation.refusal) return preparation.refusal;

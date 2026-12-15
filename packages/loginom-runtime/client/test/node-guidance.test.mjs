@@ -179,7 +179,8 @@ test('LAB-1162 skill text covers repeated model refusals from live runs',async t
  const source=await createBundledSkillFixture(t);
  const loader=createSkillLoader({resources:source.resources});
  const skill=await readFile(source.main,'utf8');
- assert.match(skill,/[Пп]осле каждого `loginom_dock_prepare`[^\n]*(open_package|повторн)[^\n]*\n?[^\n]*describe/);
+ // 11 (owner decision 15.12): only a package change resets the cards; transitions inside it keep them.
+ assert.match(skill,/Смена пакета \(`open_package`, `new_draft`\) сбрасывает карточки: снова `dock_action_describe`[^\n]*внутри пакета они сохраняются/);
  const workflow=await readFile(join(source.directory,'references/workflow.md'),'utf8');
  assert.match(workflow,/source_operation_id[\s\S]{0,80}finish:"execute"/);
  assert.match(workflow,/табличного узла[\s\S]{0,60}finish:"execute"[\s\S]{0,20}`finish:"done"` и экспорт не подходят[\s\S]{0,20}снимок\s+`variables\.user` — по его карточке/);
@@ -215,4 +216,20 @@ test('every advertised node mode is applicable, and describing it admits the app
   assert.equal(b.checkNodeDescription({operation_id:'baseline-09',mode:filter.candidate_modes[0],
    target:{kind:'existing',type:'transform.filter_data'}}),null,`described ${mode}`);
  }
+});
+
+// 11 (owner decision 15.12): cards survive another preparation of the same document
+// (Подмодель, existing_workflow); another document or another card revision resets them.
+test('delivered cards survive re-preparation of the same document and reset on another document or card revision',()=>{
+ const b=createUserWorkflowBindings(),cards={node_types:[{type:'transform.sorting',modes:['keys']}]};
+ const sorting=document_id=>({document_id,mode:'keys',target:{type:'transform.sorting'}});
+ b.remember({document_id:'one',workflow_ref:{workflow_id:'main',navigation_path:[]},skill_revision:'r1'});
+ b.rememberDescriptions(cards,['keys']);
+ b.remember({document_id:'one',workflow_ref:{workflow_id:'supernode',navigation_path:[{tid:'n',label:'Подмодель'}]},skill_revision:'r1'});
+ assert.equal(b.checkNodeDescription(sorting('one')),null);
+ b.remember({document_id:'one',workflow_ref:{workflow_id:'main',navigation_path:[]},skill_revision:'r2'});
+ assert.equal(b.checkNodeDescription(sorting('one')).error.code,'NODE_TYPE_NOT_DESCRIBED');
+ b.rememberDescriptions(cards,['keys']);
+ b.remember({document_id:'two',workflow_ref:{workflow_id:'main',navigation_path:[]},skill_revision:'r2'});
+ assert.equal(b.checkNodeDescription(sorting('two')).error.code,'NODE_TYPE_NOT_DESCRIBED');
 });

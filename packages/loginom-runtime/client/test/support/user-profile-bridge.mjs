@@ -251,8 +251,16 @@ test('managed user preparation returns local pins and dynamic knowledge without 
       workflow_id:'fixture-workflow',navigation_path:[{tid:'crumb',label:'Original'}]};
     const refreshedRef={...initialRef,navigation_path:[{tid:'crumb',label:'Manual Save'}]};
     stepFixture={prepareRef:initialRef,prepares:[],reads:0,admissions:[],pending:false};
+    const sortingCard=async()=>JSON.parse((await describe({node_types:['transform.sorting'],modes:['keys']})).content[0].text);
+    assert.match((await sortingCard()).description_notice,/already delivered/);
     const firstStep=await client.callTool({name:'dock_prepare',arguments:{}});
     assert.equal(JSON.parse(firstStep.content[0].text).prepared,true);
+    // 11 (owner decision 15.12): a package change (new_draft) still resets the delivered cards.
+    const switchedApply=await client.callTool({name:'dock_node_apply',arguments:{...undescribed,operation_id:'after-package-switch'}});
+    assert.equal(JSON.parse(switchedApply.content[0].text).error?.code,'NODE_TYPE_NOT_DESCRIBED',switchedApply.content[0].text);
+    const afterSwitch=await sortingCard();
+    assert.equal(afterSwitch.description_notice,undefined,JSON.stringify(afterSwitch).slice(0,300));
+    assert.ok(afterSwitch.node_types[0].parameter_schema);
     const priorPrepare={operation_id:'step-prepare',intent:'existing_workflow',
       workflow_ref:{...initialRef,document_id:'fixture-document'}};
     stepFixture.prepareRef=refreshedRef;
@@ -271,6 +279,10 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     assert.equal(JSON.parse(recoveredPrepare.content[0].text).prepared,true,JSON.stringify(recoveredPrepare));
     assert.deepEqual(stepFixture.prepares.at(-1).workflowRef,priorPrepare.workflow_ref);
     await client.callTool({name:'dock_action_describe',arguments:{node_types:['transform.sorting'],modes:['keys']}});
+    // 11 (owner decision 15.12): another preparation inside the SAME document (Подмодель,
+    // existing_workflow + graph_navigation) keeps the delivered cards; the apply below needs no new describe.
+    const samePackage=await client.callTool({name:'dock_prepare',arguments:priorPrepare});
+    assert.equal(JSON.parse(samePackage.content[0].text).prepared,true,JSON.stringify(samePackage));
     const nextRef={...refreshedRef,navigation_path:[{tid:'crumb',label:'Current browser navigation'}]};
     const packageRef={path:'/user/manual-save.lgp',name:'manual-save',persisted:true};
     stepFixture.output={status:'READY',document_id:'fixture-document',workflow_ref:nextRef,package_ref:packageRef};
@@ -289,6 +301,7 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     assert.equal(browserCalls.length,beforeTree);
     const accepted=await apply('step-apply');
     assert.equal(accepted.isError,undefined,JSON.stringify(accepted));
+    assert.notEqual(accepted.structuredContent?.error?.code,'NODE_TYPE_NOT_DESCRIBED',JSON.stringify(accepted.structuredContent));
     assert.equal(stepFixture.reads,1);
     assert.deepEqual(stepFixture.admissions[0].workflow_ref,nextRef);
     assert.deepEqual(session.metadata.workspacePreparation.state.package_ref,packageRef);

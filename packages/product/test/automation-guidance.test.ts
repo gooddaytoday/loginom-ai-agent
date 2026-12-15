@@ -65,9 +65,10 @@ test("automation guidance scopes package saving to a request or the full-source 
   }
 })
 
-test("automation describes the selected node type and modes before apply and again after prepare", () => {
+test("automation describes the selected node type and modes before apply and again after a package change", () => {
   expect(skill).toContain("Перед `dock_node_apply` вызови `dock_action_describe` с типом узла и нужными `modes`")
-  expect(skill).toContain("После каждого `loginom_dock_prepare` (и `open_package`) карточки сброшены: снова `dock_action_describe` с типом и `modes` перед apply")
+  // 11 (owner decision 15.12): only a package change resets the cards; transitions inside it keep them.
+  expect(skill).toContain("Смена пакета (`open_package`, `new_draft`) сбрасывает карточки: снова `dock_action_describe` с `modes`; внутри пакета они сохраняются.")
 })
 
 test("input replacement requires an explicit user request and preserves the downstream node", async () => {
