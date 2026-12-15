@@ -1094,6 +1094,60 @@ test('the runtime supplies its existing session binding to the private Save step
   assert.equal(page.arrangements, 1);
 });
 
+// 6б (owner decision 15.12, A12): layout only at the draft's FIRST Save, and only
+// if no node of this draft was given an explicit target.position.
+test('6б: the first Save of a draft without explicit positions arranges it', async () => {
+  const page = await arrangePage();
+  const outcome = await run(page, 'package.save_checkpoint', { path: '/user/data/packages/first.lgp', conflict_policy: 'fail' }, { arrangement_positioned: false });
+  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+  assert.equal(page.arrangements, 1);
+  assert.equal(outcome.trace.find(item => item.event === 'package_arrangement').status, 'attempted');
+});
+
+test('6б: the first Save of a draft with an explicit node position keeps its layout', async () => {
+  for (const action of ['package.save_checkpoint','package.save_as']) {
+    const page = await arrangePage(), path = '/user/data/packages/positioned.lgp';
+    page.nodes[0].x = 2400; page.nodes[0].y = 1700;
+    const outcome = await run(page, action, { path, conflict_policy: 'fail' }, { arrangement_positioned: true });
+    assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+    assert.equal(page.arrangements, 0);
+    assert.equal(outcome.trace.find(item => item.event === 'package_arrangement').reason, 'explicit_positions');
+    assert.deepEqual([page.storage.get(path).nodes[0].x, page.storage.get(path).nodes[0].y], [2400, 1700]);
+  }
+});
+
+test('6б: a later Save of the same draft keeps its layout', async () => {
+  const page = await arrangePage();
+  const first = await run(page, 'package.save_checkpoint', { path: '/user/data/packages/twice.lgp', conflict_policy: 'fail' });
+  assert.equal(first.status, 'SUCCEEDED', JSON.stringify(first));
+  page.nodes[0].x = 2400; page.nodes[0].y = 1700;
+  const second = await run(page, 'package.save_checkpoint', { path: '/user/data/packages/twice-2.lgp', conflict_policy: 'fail' });
+  assert.equal(second.status, 'SUCCEEDED', JSON.stringify(second));
+  assert.equal(page.arrangements, 1);
+  assert.equal(second.trace.find(item => item.event === 'package_arrangement').reason, 'saved_before');
+  assert.deepEqual([page.storage.get('/user/data/packages/twice-2.lgp').nodes[0].x, page.storage.get('/user/data/packages/twice-2.lgp').nodes[0].y], [2400, 1700]);
+});
+
+test('6б: a node apply with an explicit position keeps the draft unarranged until the package changes', async () => {
+  const page = await arrangePage();
+  const engine = runtime(page, { getStorageBinding: () => page.storageBinding,
+    nodeApplyHandlers: new Map([['imports.text', { revision: 'fixture', modes: ['delimited'], validate() {}, configure() {} }]]) });
+  engine.startNodeApply({ operation_id: 'far', contract_revision: '1.0.0', document_id: 'own-document',
+    workflow_ref: { workflow_id: 'wf', tab_tid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1', prefix: 'MF;TF-1', navigation_path: [{ tid: 'path', label: 'Scenario' }] },
+    target: { kind: 'new', type: 'imports.text', position: { x: 2400, y: 1700 } }, inputs: [], mode: 'delimited', parameters: {}, mappings: [], finish: 'done',
+    read: { ports: [], sample_rows: 0, require_exact_numbers: false }, budgets: { configure_ms: 1000, execute_ms: 1000, total_ms: 1000 } });
+  await engine.waitNodeApply('far');
+  const kept = await engine.run('package.save_checkpoint', { path: '/user/data/packages/far.lgp', conflict_policy: 'fail' }, { operationId: 'far-save' });
+  assert.equal(kept.status, 'SUCCEEDED', JSON.stringify(kept));
+  assert.equal(kept.trace.find(item => item.event === 'package_arrangement').reason, 'explicit_positions');
+  assert.equal(page.arrangements, 0);
+  engine.notePackageChange();
+  page.packagePath = null;
+  const fresh = await engine.run('package.save_checkpoint', { path: '/user/data/packages/fresh.lgp', conflict_policy: 'fail' }, { operationId: 'fresh-save' });
+  assert.equal(fresh.trace.find(item => item.event === 'package_arrangement').status, 'attempted');
+  assert.equal(page.arrangements, 1);
+});
+
 test('node capability creates, types the rename and verifies actual snapped geometry with a workflow-bound ref', async () => {
   const page = new Page();
   const outcome = await run(page, 'node.add', nodeParameters);

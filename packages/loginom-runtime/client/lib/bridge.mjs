@@ -949,6 +949,7 @@ export async function createBridge(config, session, { browserTransport: managedB
               if (state.status === 'READY' && preparationRequest.intent !== 'existing_workflow'
                   && (state.operation_id !== previous?.operation_id || state.document_id !== previous?.state?.document_id)) {
                 packageSaveFloor = receiptOrdinal;
+                if (state.created_draft === true || preparationRequest.intent === 'open_package') actionRuntime.notePackageChange?.();
                 const path = preparationRequest.package_path;
                 openedPackage = preparationRequest.intent === 'open_package' && state.package_ref?.persisted === true
                   && path && state.package_ref.path === path ? { documentID: state.document_id, workflowID: state.workflow_ref.workflow_id, path } : null;

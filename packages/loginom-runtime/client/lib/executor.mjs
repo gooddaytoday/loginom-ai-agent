@@ -49,6 +49,7 @@ const arrangementSelector = selectorCatalog.native_save_arrangement;
 
 const isSaveAction = key => ['package.save_as', 'package.save_checkpoint'].includes(key);
 
+
 // Saved graph keys percent-encode native captions for exact comparison, which
 // hides URLs and assignments from journal redaction. Mask each caption first.
 function maskSavedGraphCaptions(graph, maskText) {
@@ -2223,6 +2224,9 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         return null;
       }, { ...before.workflow_ref, session_id: task.storage_binding?.session_id, document_id: task.storage_binding?.document_id });
       if (admission?.reason) arrangement.reason = admission.reason;
+      // 6б: only the draft's first Save, and only without explicit node positions.
+      else if (normalizeStoredPath(before.package_identity.path) !== null) arrangement.reason = 'saved_before';
+      else if (task.arrangement_positioned === true) arrangement.reason = 'explicit_positions';
       else if (remaining() < 3000) arrangement.reason = 'save_deadline_near';
       else {
         // This optional native step uses the bundled, resource-pinned selector;
@@ -2756,6 +2760,10 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   };
   let running = false;
   const operations = new Map();
+  // 6б (owner decision 15.12, A12): a draft is laid out only at its first Save and only if no
+  // node apply of the current package asked for an explicit target.position. The bridge clears
+  // this when it creates a draft or opens a package (notePackageChange).
+  let explicitPositions = false;
   const auxiliary = new Map();
   const observations = createObservationPages();
   const serverSources=createServerSourceRegistry({getBinding:getStorageBinding});
@@ -2981,6 +2989,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       ...(saveReconciliation ? { save_receipt: operation.saveReceipt, save_owner_id: storageSession.saveId } : {}),
       ...(operation.action.effect?.destination_policy==='session_storage'||['package.save_as','package.save_checkpoint'].includes(operation.action.action_key)
         ?{storage_binding:getStorageBinding()}:{}),
+      ...(isSaveAction(operation.action.action_key)
+        ?{arrangement_positioned:explicitPositions}:{}),
       ...(operation.sharedPackageDestination && {sharedPackageDestination:operation.sharedPackageDestination}),
       ...receipt, ...(mutation ? { deadline_at: mode === 'apply' ? operation.deadline : now() + operation.action.timeout_ms }
         : unappliedSaveRead ? { deadline_at: cleanupReadDeadline }
@@ -4669,6 +4679,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       throw Error('Unknown server download tool');
     },
     cleanupServerCache:()=>serverDownloads?.cleanup(),
+    notePackageChange:()=>{explicitPositions=false;},
     startNodeApply:(request,options)=>{
       if(sourceReads.busy||sourceReads.unsettled)throw Error('JavaScript source read retains the Dock browser');
       if(sourceReads.has(request.operation_id))throw Error('Operation ID belongs to a JavaScript read');
@@ -5514,6 +5525,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       signal?.throwIfAborted();
       const operationId=request.operation_id;
       checkId(operationId);
+      if(request.target?.position!==undefined)explicitPositions=true;
       let operation=operations.get(operationId);
       const {handler}=validateNodeApplyRequest(request,nodeApplyHandlers,{fresh:!operation&&!resume});
       const addOnly=request.mode===NODE_ADD_ONLY_MODE;
