@@ -1294,11 +1294,14 @@ export async function createBridge(config, session, { browserTransport: managedB
                 }
                 if (!access || (active && destination !== active && !separateCopy)) {
                   const message = 'Save requires the owned agent copy. Use the package card to replace an original.';
+                  // The copy file already exists, so only a checkpoint that replaces it saves it. A new name or the
+                  // replacement of the original stays the user's choice in the package card.
                   if (access === 'draft') return actionReply({status:'NOT_APPLIED',action_key:'request.validate',action_revision:'1',
                     operation_id:null,phase:'request_rejected',request_rejected:true,effect_possible:false,cleanup_complete:true,
                     error:{code:'REQUEST_REJECTED',message},next_step:{tool:'dock_action_run',
-                      arguments:{action_key:args.action_key,parameters:{path:active,conflict_policy:args.parameters?.conflict_policy}},
-                      instruction:'Retry Save with this exact copy path and a new operation_id.'}},{userProfile});
+                      arguments:{action_key:'package.save_checkpoint',parameters:{path:active,conflict_policy:'replace'}},
+                      instruction:'Save the agent copy in place with these arguments and a new operation_id. Do not save it under another name: '
+                        +'tell the user that a new version or replacing the original is chosen in the package card.'}},{userProfile});
                   throw Error(message);
                 }
                 if (access === 'new') {

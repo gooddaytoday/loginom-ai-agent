@@ -1061,6 +1061,72 @@ test(`the bridge replaces from a ${source} and restores the previous package`,{t
   }finally{await client.close();await bridge.close();}
 });
 
+test('a Save of an agent copy under a new name points to the in-place checkpoint of that copy',{timeout:6000},async t=>{
+  f.lost=false;
+  f.stateReads=1;
+  const shared='/common/Team/Shared.lgp';
+  const renamed='/test-2/packages/Shared result.lgp';
+  const files=new Map([[shared,'shared original']]);
+  f.copy={files,opened:[],active:null,opening:null};
+  const directory=await mkdtemp(join(tmpdir(),'package-copy-rename-bridge-'));
+  t.after(async()=>{delete f.copy;await rm(directory,{recursive:true,force:true});});
+  const resources=await createBundledSkillFixture(t);
+  f.catalog=await createActionCatalogFixture(target);
+  const session={directory,metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+    artifactStore:{list:()=>[],async releaseUploads(){}}};
+  const digest=async candidate=>files.has(candidate)?createHash('sha256').update(files.get(candidate)).digest('hex'):null;
+  const storage={
+    digest,
+    read:async candidate=>files.has(candidate)?{hash:await digest(candidate),data:Buffer.from(files.get(candidate)).toString('base64')}:null,
+    workspace:async candidate=>f.copy.active===candidate?{modified:false}:null,
+    busy:async candidate=>f.copy.active===candidate,
+    close:async candidate=>{if(f.copy.active===candidate)f.copy.active=null;},
+    ensureDirectory:async()=>{},
+    names:async folder=>[...files.keys()].filter(candidate=>candidate.startsWith(folder+'/'))
+      .map(candidate=>candidate.slice(folder.length+1)).filter(name=>!name.includes('/')),
+    copy:async(source,destination)=>{files.set(destination,files.get(source));},
+    remove:async candidate=>{files.delete(candidate);},
+  };
+  const bridge=await createBridge({resources:resources.resources,actionManifestUri:f.catalog.manifestUri,
+    actionManifestSha256:f.catalog.manifestSha256,mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',
+    endpoint:'https://dock.invalid/mcp',stateDir:directory,loginomUrl:'http://loginom.invalid/app',
+    storageDirectories:{inputs:'/test-2/inputs',packages:'/test-2/packages',exports:'/test-2/exports'}},session,{
+    browserTransport:new ExternalTransport(),packageCopy:{file:join(directory,'package-copy.json'),root:'/test-2/packages',storage},
+    presentCopyReview:()=>{},
+    presentNodeReply:(reply,project)=>withLoginomMetadata(reply,{receipt:project({})}),
+  });
+  const client=new AgentClient({name:'package-copy-rename',version:'1'});
+  try{
+    const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
+    const prepared=await client.callTool({name:'dock_prepare',arguments:{
+      intent:'open_package',package_path:shared,operation_id:'common-copy',copy_for_edit:true,
+    }});
+    assert.notEqual(prepared.isError,true,JSON.stringify(prepared));
+    const ownPath=prepared._meta?.loginomFields?.agentCopy?.path;
+    assert.ok(ownPath&&ownPath!==shared,JSON.stringify(prepared._meta?.loginomFields));
+    const signal=new AbortController().signal;
+    const run=args=>bridge.trackedStep('dock_action_run',args,()=>client.callTool({name:'dock_action_run',arguments:args}),signal);
+    const previousSave=f.saved;
+    // The user keeps the original and asks for the result under a new name.
+    const refused=await run({action_key:'package.save_as',operation_id:'shared-new-name',
+      parameters:{path:renamed,conflict_policy:'fail'}});
+    assert.equal(f.saved,previousSave);
+    assert.equal(files.has(renamed),false);
+    const refusal=JSON.parse(refused.content[0].text);
+    assert.equal(refusal.effect_possible,false,JSON.stringify(refusal));
+    // Save As with conflict_policy fail onto the existing copy is a certain conflict; the copy is saved in place.
+    assert.deepEqual(refusal.next_step.arguments,
+      {action_key:'package.save_checkpoint',parameters:{path:ownPath,conflict_policy:'replace'}});
+    assert.match(refusal.next_step.instruction,/card/);
+    const next={...refusal.next_step.arguments,operation_id:'shared-copy-save'};
+    const saved=await run(next);
+    assert.equal(JSON.parse(saved.content[0].text).status,'SUCCEEDED',JSON.stringify(saved));
+    assert.equal(saved._meta.loginomFields.step.save.path,ownPath);
+    assert.equal(files.get(shared),'shared original');
+    assert.equal(files.has(renamed),false);
+  }finally{await client.close();await bridge.close();}
+});
+
 for(const refresh of ['none','before block','after block'])
 test('a blocked step allows only the exact preparation replay of its existing agent copy: '+refresh,async t=>{
   const root='/test-2/packages',original=root+'/Original.lgp',other=root+'/Other.lgp';
