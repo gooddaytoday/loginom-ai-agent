@@ -65,7 +65,8 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   wrongSource=false,loseReply=false,neighbor=false,existingLink=false,connectionsError,memoryFailure,
   sqliteWarning=false,delayedTitle=false,decimalSeparator=',',sqliteError=false,journal=0,foreignDeletion=false,displayHidden=false,loseApplyReply=false,onRecord,
   comboOpenDelay=0,foreignComboPicker,sqlitePolicy=false,sqlitePolicyError,sqlitePolicyAfterOk,
-  sqliteActivationPrompt=false,sqlitePromptMismatch,sqliteFinishTransition=false,
+  sqliteActivationPrompt=false,sqlitePromptMismatch,sqliteFinishTransition=false,sqlitePasswordEnabledOnReopen=false,
+  sqliteStickyLoginPrompt=false,sqliteLoginPromptEnabledWithoutEncryption=false,
   collapsedPalette=false,unpaintedPalette=false,staleCheckboxPaint=false,checkboxError=false,
   slowWizard=false,applyFailure,idlessPaletteRow=false,delayedPaletteLayout=false,paletteRowTimeout=false,
   labelOnlyPalette=false,activeVendors=false,sectionCollapseDirection,accordionCollapseDirection,
@@ -590,13 +591,14 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     getValue:()=>assert.fail('Read the SQLite password'),
     getRawValue:()=>assert.fail('Read the raw SQLite password'),
   });
-  Object.defineProperty(password,'disabled',{get:()=>!draft.UseEncryption || !!draft.LoginPrompt});
+  Object.defineProperty(password,'disabled',{get:()=>!draft.UseEncryption || !!draft.LoginPrompt
+    && !(sqlitePasswordEnabledOnReopen && selected.settings?.UseEncryption && selected.settings?.LoginPrompt)});
   for (const name of ['UseEncryption','LoginPrompt','fldDescription','PragmaCacheSize','BusyTimeout','CreateDBIfNotExists','NoCaseAsUnicode',
     'LowUpUnicode','SystemTables','QuotedObjectNames','ClearPoolOnDeactivate','SingleConnectionMode']) {
     const parent=sqliteField(name);
     const input=element(null,{parent,when:()=>parent.isConnected,click:()=>{
       draft[name]=!draft[name];
-      if (name==='UseEncryption') draft.LoginPrompt=sqlitePolicy && draft.UseEncryption;
+      if (name==='UseEncryption' && !sqliteStickyLoginPrompt) draft.LoginPrompt=sqlitePolicy && draft.UseEncryption;
       if (['UseEncryption','LoginPrompt'].includes(name)) gestures.push('toggle '+name);
     }});
     input.fill=value=>{
@@ -607,7 +609,9 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
       }
     };
     const cmp=bind(parent,{decimalSeparator,inputEl:{dom:input},displayEl:{dom:input},getValue:()=>draft[name]??false});
-    if (name==='LoginPrompt') Object.defineProperty(cmp,'disabled',{get:()=>!draft.UseEncryption || sqlitePolicy});
+    if (name==='LoginPrompt') Object.defineProperty(cmp,'disabled',{
+      get:()=>sqlitePolicy || (!draft.UseEncryption && !sqliteLoginPromptEnabledWithoutEncryption),
+    });
     if (name==='ClearPoolOnDeactivate') Object.defineProperty(cmp,'disabled',{get:()=>draft.SingleConnectionMode});
   }
   for (const [name,labels] of Object.entries({
@@ -1920,6 +1924,71 @@ test('W2 SQLite enables encryption with and without a forced prompt and discards
   }
 });
 
+test('W2 SQLite uses a reopened encrypted card with an enabled password control',async()=>{
+  const f=fixture({initial:[{}],sqlitePasswordEnabledOnReopen:true});
+  f.cards[0].settings={UseEncryption:true,LoginPrompt:true};
+  const flags={encrypted:true,login_prompt:true};
+  const run=(action,args={})=>f.run({action,connection_id:sqliteId,operation_id:action,...args});
+
+  const read=await run('read_sqlite');
+  assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
+  assert.partialDeepStrictEqual(read.output,{settings:flags,enabled:{login:false,password:true}});
+  const prompted=await run('test_sqlite');
+  assert.equal(prompted.status,'NOT_APPLIED',JSON.stringify(prompted));
+  assert.equal(prompted.error.code,'SQLITE_PASSWORD_PROMPT_REQUIRED',JSON.stringify(prompted));
+  assert.equal(prompted.effect_possible,false);
+  assert.equal(prompted.cleanup_complete,true);
+  assert.deepEqual(f.gestures,['test SQLite','password prompt','cancel password prompt','close SQLite error']);
+
+  const blank=await run('test_sqlite',{operation_id:'test-blank',settings:{database:''}});
+  assert.equal(blank.status,'SUCCEEDED',JSON.stringify(blank));
+  assert.partialDeepStrictEqual(blank.output,{test_passed:false,tested_settings:{...flags,database:''},
+    settings:{...flags,database:'old_db'}});
+  assert.equal(f.gestures.filter(gesture=>gesture==='password prompt').length,1);
+
+  const updated=await run('update_sqlite',{settings:{timeout:32}});
+  assert.equal(updated.status,'SUCCEEDED',JSON.stringify(updated));
+  assert.partialDeepStrictEqual(updated.output.settings,{...flags,timeout:32});
+  const connected=await run('connect_sqlite');
+  assert.equal(connected.status,'SUCCEEDED',JSON.stringify(connected));
+  assert.partialDeepStrictEqual(connected.output,{active:true,settings:flags});
+  const disconnected=await run('set_active',{operation_id:'disconnect',active:false});
+  assert.equal(disconnected.status,'SUCCEEDED',JSON.stringify(disconnected));
+  assert.equal(disconnected.output.active,false);
+  const activated=await run('set_active',{active:true});
+  assert.equal(activated.status,'SUCCEEDED',JSON.stringify(activated));
+  assert.equal(activated.output.active,true);
+});
+
+test('W2 SQLite ignores a disabled LoginPrompt left checked after disabling encryption',async()=>{
+  const f=fixture({initial:[{}],sqliteStickyLoginPrompt:true});
+  f.cards[0].settings={UseEncryption:true,LoginPrompt:true};
+  const cleared={encrypted:false,login_prompt:false};
+  const run=(action,args={})=>f.run({action,connection_id:sqliteId,operation_id:action,...args});
+
+  const decrypted=await run('update_sqlite',{operation_id:'decrypt',settings:cleared});
+  assert.equal(decrypted.status,'SUCCEEDED',JSON.stringify(decrypted));
+  assert.partialDeepStrictEqual(decrypted.output.settings,cleared);
+  assert.partialDeepStrictEqual(f.cards[0].settings,{UseEncryption:false,LoginPrompt:true});
+  const read=await run('read_sqlite');
+  assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
+  assert.partialDeepStrictEqual(read.output,{settings:cleared,enabled:{login_prompt:false}});
+  const tested=await run('test_sqlite');
+  assert.equal(tested.status,'SUCCEEDED',JSON.stringify(tested));
+  assert.partialDeepStrictEqual(tested.output,{test_passed:true,tested_settings:cleared});
+  assert.ok(!f.gestures.includes('password prompt'));
+
+  const renamed=await run('update',{database:'new_db'});
+  assert.equal(renamed.status,'SUCCEEDED',JSON.stringify(renamed));
+  assert.equal(renamed.output.database,'new_db');
+  assert.partialDeepStrictEqual(f.cards[0].settings,{UseEncryption:false,LoginPrompt:true});
+  const encrypted={encrypted:true,login_prompt:true};
+  const restored=await run('update_sqlite',{settings:encrypted});
+  assert.equal(restored.status,'SUCCEEDED',JSON.stringify(restored));
+  assert.partialDeepStrictEqual(restored.output.settings,{...encrypted,database:'new_db'});
+  assert.deepEqual(f.gestures.filter(gesture=>gesture.startsWith('toggle ')),['toggle UseEncryption','toggle UseEncryption']);
+});
+
 test('W2 SQLite rejects password arguments and unsafe flag combinations before Studio',async()=>{
   const f=fixture({initial:[{}]});
   for (const settings of [
@@ -1953,6 +2022,24 @@ test('W2 SQLite refuses to use a card with a saved password and permits only edi
     const repaired=await f.run({action:'update_sqlite',operation_id:'repair',connection_id:sqliteId,settings});
     assert.equal(repaired.status,'SUCCEEDED',JSON.stringify(repaired));
     assert.partialDeepStrictEqual(repaired.output.settings,settings);
+  }
+});
+
+test('W2 SQLite blocks mutations when LoginPrompt is checked and enabled without encryption',async()=>{
+  for (const [action,args] of [
+    ['update',{database:'new_db'}],['set_active',{active:true}],['test_sqlite',{}],
+    ['update_sqlite',{settings:{timeout:32}}],['connect_sqlite',{}],
+  ]) {
+    const f=fixture({initial:[{}],sqliteLoginPromptEnabledWithoutEncryption:true});
+    f.cards[0].settings={UseEncryption:false,LoginPrompt:true};
+    const result=await f.run({action,connection_id:sqliteId,...args});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(f.cards[0].data.ConnectionPath,'old_db');
+    assert.equal(f.cards[0].data.ConnectionStatus,2);
+    assert.deepEqual(f.cards[0].settings,{UseEncryption:false,LoginPrompt:true});
+    assert.ok(!f.gestures.some(gesture=>['finish card','test SQLite','connect SQLite'].includes(gesture)));
   }
 });
 

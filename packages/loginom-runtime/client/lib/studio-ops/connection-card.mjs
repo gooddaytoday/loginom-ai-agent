@@ -1123,8 +1123,10 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
     }
     if (phase==='sqliteFields' || (phase==='sqliteApply' && parameters.action==='update')) {
       const encrypted=native(field('pedUseEncryption;ValueControl'))?.getValue?.();
-      const loginPrompt=native(field('pedLoginPrompt;ValueControl'))?.getValue?.();
-      if (typeof encrypted!=='boolean' || typeof loginPrompt!=='boolean') return null;
+      const loginPromptControl=native(field('pedLoginPrompt;ValueControl'));
+      const rawLoginPrompt=loginPromptControl?.getValue?.();
+      if (typeof encrypted!=='boolean' || typeof rawLoginPrompt!=='boolean') return null;
+      const loginPrompt=!encrypted && loginPromptControl?.disabled===true ? false : rawLoginPrompt;
       if (phase==='sqliteFields') return {memory:checked,saved_password:encrypted && !loginPrompt};
       if (encrypted!==loginPrompt) return {stage:'sqlite_apply_encryption'};
     }

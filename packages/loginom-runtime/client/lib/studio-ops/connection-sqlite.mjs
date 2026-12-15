@@ -209,7 +209,6 @@ async function configureSqlite({page,patch,initial,read,wait,remaining,safeDatab
       return current?.label_mode==='custom' && current.title==='SQLite'?current:null;
     });
   }
-  if (settings.login_prompt) await wait(()=>inspect('sqlitePasswordDisabled',{target}));
   if (!Object.keys(expected).every(key=>settings[key]===expected[key])) throw Error('SQLite settings changed');
   return settings;
 }
@@ -296,7 +295,6 @@ function sqliteSurface({task,phase,args,field,native,selector,exact,opening,wiza
   if (phase==='sqliteWarning') return field('btnDone')?.textContent.trim()==='Всё равно продолжить'?'warning':null;
   const editor=name=>name.startsWith('fld') || name.startsWith('cbx')?name:'ped'+name+';ValueControl';
   const component=name=>native(field(editor(name)));
-  if (phase==='sqlitePasswordDisabled') return component('Password')?.disabled===true;
   if (phase==='sqliteEnabled') {
     const enabled=cmp=>cmp?.disabled===false && !cmp.readOnly;
     return {without_client:enabled(component('WithoutClient')),clear_pool:enabled(component('ClearPoolOnDeactivate')),
@@ -341,9 +339,13 @@ function sqliteSurface({task,phase,args,field,native,selector,exact,opening,wiza
   };
   const mode=value('InMemoryDB');
   const database=value('DatabasePath');
-  const encrypted=value('UseEncryption'), login_prompt=value('LoginPrompt');
-  if (typeof encrypted!=='boolean' || typeof login_prompt!=='boolean') return null;
-  const secureFlags=encrypted===login_prompt && (!encrypted || component('Password')?.disabled===true);
+  const encrypted=value('UseEncryption');
+  const loginPromptControl=component('LoginPrompt');
+  const rawLoginPrompt=loginPromptControl?.getValue?.();
+  if (typeof encrypted!=='boolean' || typeof rawLoginPrompt!=='boolean') return null;
+  // Studio can retain the checked state when turning encryption off disables LoginPrompt.
+  const login_prompt=!encrypted && loginPromptControl?.disabled===true ? false : rawLoginPrompt;
+  const secureFlags=encrypted===login_prompt;
   if (phase==='sqliteActivation') {
     const create=value(fields.flags.create_if_missing);
     if (typeof mode!=='boolean' || typeof database!=='string' || database!==args.target.database
@@ -357,6 +359,7 @@ function sqliteSurface({task,phase,args,field,native,selector,exact,opening,wiza
     cache_size:number('PragmaCacheSize'),timeout:number('BusyTimeout'),without_client:value('WithoutClient')};
   if (!safeDatabase(database,undefined,true,task.parameters.action==='set_active')) return null;
   for (const [key,name] of Object.entries(fields.flags)) settings[key]=value(name);
+  settings.login_prompt=login_prompt;
   for (const [key,[name,options]] of Object.entries(fields.choices)) {
     const combo=component(name);
     const rows=ui.readCompleteStoreRows(combo?.getStore?.());
