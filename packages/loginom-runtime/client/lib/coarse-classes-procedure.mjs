@@ -11,7 +11,25 @@ export async function selectCoarseClassesField(channel,baseline,name){
  need(JSON.stringify(inventory(s.node_coarse_classes))===JSON.stringify(inventory(baseline)),'field inventory changed');
  const field=baseline.fields.find(f=>f.name===name);need(field,'exact field disappeared');
  if(s.node_coarse_classes.selected?.record_id===field.record_id)return s;
- const tid=s.wizard.root_tid+';CoarseClassesWizard-1;colColumnDisplayName_'+name;
+ const prefix=s.wizard.root_tid+';CoarseClassesWizard-1;colColumnDisplayName_',tid=prefix+name;
+ // A short window shows only part of the roles grid (A08 №3, 1512×862: the
+ // last row was covered by the wizard body). Scroll the grid until the exact
+ // row has a verified interaction point; the click itself stays unchanged.
+ const order=n=>baseline.fields.findIndex(f=>f.name===n);
+ for(let attempt=0;;attempt++){
+  const row=one(s,e=>e.tid===tid,'coarse classes field row required: '+name);
+  if(row.interaction?.state!=='point_not_observed')break;
+  const visible=s.ui.elements.filter(e=>e.tid?.startsWith(prefix)&&order(e.tid.slice(prefix.length))>=0&&e.interaction?.state==='point_observed'
+   &&e.allowed_actions.includes('scroll')&&e.scroll?.ref&&e.scroll.ref===row.scroll?.ref).sort((a,b)=>order(a.tid.slice(prefix.length))-order(b.tid.slice(prefix.length)));
+  need(visible.length&&attempt<16,'coarse classes field cannot be revealed: '+name);
+  const first=order(visible[0].tid.slice(prefix.length)),last=order(visible.at(-1).tid.slice(prefix.length));
+  const direction=order(name)<first?-1:order(name)>last?1:0;need(direction!==0,'coarse classes field obscured inside visible rows: '+name);
+  const anchor=visible[Math.floor(visible.length/2)],scroll=anchor.scroll;
+  await channel.perform({condition:'reveal coarse classes field in its grid',initialObservation:s,ready:coarseClassesReady,identity:()=>({name,scroll:scroll.ref}),
+   resolve:()=>({verb:'scroll',ref:anchor.ref,delta_y:direction*400})});
+  s=await observeCoarseClasses(channel,'coarse classes field grid scrolled');
+  const next=s.ui.elements.find(e=>e.scroll?.ref===scroll.ref)?.scroll;need(next&&direction*(next.top-scroll.top)>0,'coarse classes field grid did not scroll');
+ }
  await channel.perform({condition:'select exact coarse classes field',initialObservation:s,ready:coarseClassesReady,identity:()=>field,
   resolve:s=>({verb:'click',ref:one(s,e=>e.tid===tid&&e.allowed_actions.includes('click'),'visible coarse classes field required: '+name).ref})});
  return observeCoarseClasses(channel,'coarse classes selected field settled',s=>s.node_coarse_classes.selected?.record_id===field.record_id);
