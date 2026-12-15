@@ -7,6 +7,7 @@ import {makeRestLinkCode} from './rest-request.mjs';
 import {withBrowserReceipt} from './executor.mjs';
 import {readOutputDefinitionPages} from './import-definition-pages.mjs';
 import {alignReadSchema} from './node-read-contract.mjs';
+import {closePreparedWizard} from './node-wizard-close.mjs';
 const need=(v,m)=>{if(!v)throw Error('Database import: '+m);};
 const verified=v=>({verified:true,cleanup_complete:true,effect_possible:false,...v});
 const TYPES=['integer','real','string','boolean','datetime'];
@@ -65,12 +66,19 @@ export function verifyDatabaseOutputMapping(m){
   'native output fields differ from the database result set');
  return m;
 }
+// A reopened package has not executed the import yet: the output port of an unchanged node ({}) shows an empty
+// autosynced mapping on both sides. Nothing there can differ from the database; its fields arrive with Execute.
+export function databaseOutputPendingExecute(m,parameters){
+ return parameters?.database===undefined&&m?.verified===true&&m.inventory_complete===true&&m.autosync===true
+  &&Array.isArray(m.source_fields)&&m.source_fields.length===0&&Array.isArray(m.target_fields)&&m.target_fields.length===0;
+}
 export function databaseImportReadback({node,phases,operation_id}){
  const phase=name=>{const p=phases.filter(p=>p.phase===name);need(p.length===1&&p[0].status==='verified'&&p[0].receipt_id===operation_id+':'+name&&p[0].value?.verified===true&&p[0].value.cleanup_complete===true,'verified '+name+' required');return p[0];};
  const configured=phase('configure'),saved=phase('node_finish'),mapped=phase('output_mapping'),finished=phase('finish');
  const c=configured.value.configuration,m=mapped.value.native_mapping;
  // SQL output fields exist only after Execute; table mode keeps the native mapping.
- const deferred=c?.mode==='sql'&&mapped.value.deferred_schema===true&&m===undefined;
+ const deferred=(c?.mode==='sql'||c?.mode==='table'&&mapped.value.scope==='table_schema_materialized_on_execute'&&mapped.value.finish?.verified===true)
+  &&mapped.value.deferred_schema===true&&m===undefined;
  need(c?.verified&&['document_id','workflow_id','node_id'].every(k=>c.node_context?.[k]===node[k])
   &&saved.value.settings_applied===true&&saved.value.mode==='done'
   &&(deferred||m?.verified&&m.inventory_complete&&m.source_identity_verified&&m.target_fields.length>0&&mapped.value.finish?.verified),'configuration, mapping and commit chain of this node required');
@@ -126,6 +134,12 @@ export function createDatabaseImportNodeSupport(config){
     if(configured.mode==='sql')return verified({deferred_schema:true,not_applicable:true,scope:'sql_schema_materialized_on_execute'});
     await channel.openOutputPort(0);
     const s=await channel.observe({condition:'database import output mapping',readMappings:true,ready:s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true});
+    if(databaseOutputPendingExecute(s.node_mapping,parameters)){
+     // Its Done stays unavailable; cancel the untouched editor instead.
+     const closed=await closePreparedWizard(channel);
+     need(closed.verified===true&&closed.draft_discarded===true&&closed.settings_applied===false,'empty output editor cancellation is unconfirmed');
+     return verified({effect_possible:true,deferred_schema:true,scope:'table_schema_materialized_on_execute',finish:closed});
+    }
     const m=verifyDatabaseOutputMapping(s.node_mapping),definition=await readOutputDefinitionPages(channel,{expectedCount:m.target_fields.length});
     need(definition.fields.every((f,i)=>['name','label','type','data_kind'].every(k=>f[k]===m.target_fields[i][k])),'rendered output definition differs');
     const finish=await finishWizard('done',true,definition);

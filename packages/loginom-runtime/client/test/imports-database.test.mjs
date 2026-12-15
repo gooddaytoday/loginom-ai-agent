@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {validateDatabaseImportParameters,databaseImportParametersSchema,readOnlySelect} from '../lib/imports-database-parameters.mjs';
-import {databaseImportReadback,createDatabaseImportNodeSupport} from '../lib/imports-database-node.mjs';
+import {databaseImportReadback,createDatabaseImportNodeSupport,databaseOutputPendingExecute} from '../lib/imports-database-node.mjs';
 import {databaseConnectionCapability} from '../lib/imports-database-connection.mjs';
 import {NODE_TYPES,describeNodeTypes} from '../lib/node-contracts.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
@@ -180,4 +180,26 @@ test('an unreachable control times out naming the wait it was in, without a clic
  assert.deepEqual(calls,[]);
  assert.equal(result.verified,false);
  assert.match(result.error,/^Database connection: operation deadline exceeded while waiting for reachable module$/);
+});
+
+// D14 (verify-run A15; lab-3 1 of 1): an unchanged table import of a reopened package showed an empty autosynced
+// output mapping, and Execute stopped AMBIGUOUS with "native output fields differ from the database result set".
+test('D14 an unchanged reopened table import defers its output fields to Execute',()=>{
+ const empty={verified:true,inventory_complete:true,source_identity_verified:true,autosync:true,source_fields:[],target_fields:[]};
+ assert.equal(databaseOutputPendingExecute(empty,{}),true);
+ const field={name:'Id',label:'Id',type:'integer'};
+ for(const [name,m,p] of [['new source',empty,{database:{database_path:'/own/people.db',table:'People'}}],['manual mapping',{...empty,autosync:false},{}],
+  ['materialized source',{...empty,source_fields:[field]},{}],['materialized target',{...empty,target_fields:[field]},{}],['unverified',{...empty,verified:false},{}]])
+  assert.equal(databaseOutputPendingExecute(m,p),false,name);
+ const node={document_id:'d',workflow_id:'w',node_id:'n'},op='op',ctx={...node,verified:true};
+ const phase=(phase,value)=>({phase,status:'verified',receipt_id:op+':'+phase,value:{verified:true,cleanup_complete:true,...value}});
+ const phases=finish=>[
+  phase('configure',{configuration:{verified:true,node_context:ctx,mode:'table',table:'goods',database_path:'/own/goods.db',connection:null}}),
+  phase('node_finish',{settings_applied:true,mode:'done',node_context:ctx}),
+  phase('output_mapping',{deferred_schema:true,scope:'table_schema_materialized_on_execute',finish}),
+  phase('finish',{settings_applied:true,mode:'execute',node_context:ctx}),
+ ];
+ const r=databaseImportReadback({node,phases:phases({verified:true}),operation_id:op});
+ assert.equal(r.mode,'table');assert.equal(r.table,'goods');assert.equal(r.output_mapping,null);
+ assert.throws(()=>databaseImportReadback({node,phases:phases(undefined),operation_id:op}),/Database import/);
 });
