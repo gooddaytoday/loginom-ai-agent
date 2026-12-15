@@ -28,6 +28,10 @@ test('read can create an empty chart explicitly and returns to the prepared scen
   assert.deepEqual(added.output.x,{column:'',labels_column:'',scale:'linear'});
   assert.equal(added.output.view_guid,viewGuid);
   assert.deepEqual(added.output.series,[]);
+  assert.deepEqual(added.output.fields.map(({name,can_x,can_labels})=>[name,can_x,can_labels]),[
+    ['Step',true,true],['Value',true,true],['Upper',true,true],['Day',true,true],
+    ['City',false,true],['Flag',false,true],['Variant',false,false],
+  ]);
   assert.equal(added.output.created,true);
   assert.equal(added.output.package_saved,false);
   assert.equal(f.atScenario(),true);
@@ -48,6 +52,9 @@ test('configure confirms the order and rendering of all 14 series including dupl
   assert.equal(r.output.series.find(row=>row.type==='area_range')?.trace_count,2);
   assert.equal(r.output.series.find(row=>row.type==='bubble')?.size_field,'Upper');
   assert.ok(r.output.series.every(row=>row.point_count>0 && row.color_field==='Upper'));
+  assert.deepEqual(r.output.series[0].sample_points,[
+    {x:1,y:20,z:5},{x:2,y:20,z:6},{x:3,y:20,z:7},
+  ]);
   assert.equal(r.output.x.labels_column,'City');
 
   const refused=await f.run({x:{column:'Day'}});
@@ -76,6 +83,73 @@ test('configure confirms the order and rendering of all 14 series including dupl
   assert.equal(emptied.output.view_guid,viewGuid);
   assert.equal(emptied.output.created,false);
   assert.equal(f.atScenario(),true);
+});
+
+test('heatmap reports points from a flat Plotly trace',async()=>{
+  const f=chartFixture({heatmapZ:[5,6,7]});
+  const result=await f.run({series_add:[{y:'Value',type:'heatmap'}]});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  const [heatmap]=result.output.series;
+  assert.equal(heatmap.point_count,3);
+  assert.deepEqual(heatmap.sample_points,[{x:1,y:20,z:5},{x:2,y:30,z:6},{x:3,y:40,z:7}]);
+});
+
+test('series edits wait for chart redraw masks before editing links and applying',async()=>{
+  const f=chartFixture({maskSeriesEdits:true});
+  const added=await f.run({series_add:[{y:'Value',type:'heatmap'}]});
+  assert.equal(added.status,'SUCCEEDED',JSON.stringify(added));
+
+  const changed=await f.run({series_update:[{index:0,type:'line',y:null,name:'renamed'}]});
+  assert.equal(changed.status,'SUCCEEDED',JSON.stringify(changed));
+  assert.equal(changed.output.series[0].y,'');
+  assert.equal(changed.output.series[0].name,'renamed');
+  assert.deepEqual(f.events.filter(event=>event.startsWith('redraw:')),['redraw:set_link','redraw:apply_enabled']);
+
+  const unchanged=await f.run({series_update:[{index:0,type:'line'}]});
+  assert.equal(unchanged.status,'SUCCEEDED',JSON.stringify(unchanged));
+  assert.equal(f.events.filter(event=>event==='apply-series').length,2);
+});
+
+test('delete finds the check column for a series with an empty name',async()=>{
+  const f=chartFixture();
+  const added=await f.run({series_add:[{y:'Value',name:''},{y:'Step',name:'keep'}]});
+  assert.equal(added.status,'SUCCEEDED',JSON.stringify(added));
+
+  const deleted=await f.run({series_delete:[0]});
+  assert.equal(deleted.status,'SUCCEEDED',JSON.stringify(deleted));
+  assert.deepEqual(deleted.output.series.map(row=>row.name),['keep']);
+});
+
+test('delete can apply with the disabled series options panel masked',async()=>{
+  const f=chartFixture({maskDeletedPanel:true});
+  const added=await f.run({series_add:[{y:'Value'}]});
+  assert.equal(added.status,'SUCCEEDED',JSON.stringify(added));
+
+  const deleted=await f.run({series_delete:'all'});
+  assert.equal(deleted.status,'SUCCEEDED',JSON.stringify(deleted));
+  assert.deepEqual(deleted.output.series,[]);
+  assert.equal(f.atScenario(),true);
+});
+
+test('delete all and subsequent read accept the local series store with a stale total count',async()=>{
+  const f=chartFixture({staleSeriesTotal:true});
+  const added=await f.run({series_add:[{y:'Value'},{y:'Step'}],x:{column:'Step',labels_column:'City'}});
+  assert.equal(added.status,'SUCCEEDED',JSON.stringify(added));
+
+  for (const request of [{series_delete:'all'},{action:'read'}]) {
+    const empty=await f.run(request);
+    assert.equal(empty.status,'SUCCEEDED',JSON.stringify(empty));
+    assert.deepEqual(empty.output.series,[]);
+    assert.deepEqual(empty.output.x,added.output.x);
+  }
+});
+
+test('adding a series reopens the menu once if the first click did not open it',async()=>{
+  const f=chartFixture({missFirstAddClick:true});
+  const result=await f.run({series_add:[{y:'Value'}]});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.series.map(row=>row.y),['Value']);
+  assert.equal(f.events.filter(event=>event==='add-click').length,2);
 });
 
 test('preflight rejects invalid roles, indexes and extra bindings before adding a chart',async()=>{
@@ -129,7 +203,10 @@ test('verifyCode recovers the completed operation without repeating creation or 
 const portGuid='11111111-1111-1111-1111-111111111111';
 const viewGuid='22222222-2222-2222-2222-222222222222';
 
-function chartFixture({rowCount=3}={}) {
+function chartFixture({
+  rowCount=3,heatmapZ=[[5,6,7]],maskSeriesEdits=false,maskDeletedPanel=false,staleSeriesTotal=false,
+  missFirstAddClick=false,
+}={}) {
   const ui=createStudioFixture();
   const {document,globals,controller,workflow,components,workspaceContext,makeStore}=ui;
   const scenario=controller.FController;
@@ -147,8 +224,8 @@ function chartFixture({rowCount=3}={}) {
   const graph=el(document.body,prefix+';ModelForm;cmpDiagram');
   const node=el(graph,nodeTid), output=el(graph,nodeTid+';Output_Data-0');
   const rows=[
-    ['Step',4],['Value',3],['Upper',3],['Day',2],['City',5],['Flag',1],
-  ].map(([Name,DataType],Index)=>({data:{Name,DisplayName:Name,DataType,Index}}));
+    ['Step',4],['Value',3],['Upper',3],['Day',2],['City',5],['Flag',1],['Variant',6],
+  ].map(([Name,DataType],Index)=>({data:{Name,DisplayName:Name,DataType,Index,AsX:false,AsLabels:false}}));
   const pkgSession={};
   const close=async()=>{};
   const columns={get_Count:()=>rows.length,getItem:index=>({
@@ -170,6 +247,11 @@ function chartFixture({rowCount=3}={}) {
   const panel=el(root,viewsTid+';cntPorts;'+portGuid);
   const chartRoot=el(root,viewsTid+';ChartView');
   chartRoot.remove();
+  let redrawMask;
+  const beginRedraw=()=>{
+    redrawMask=el(chartRoot,null);
+    redrawMask.className='x-mask';
+  };
   class ViewsForm {}
   class ChartViewVendor {}
   class ChartView {}
@@ -218,8 +300,11 @@ function chartFixture({rowCount=3}={}) {
 
   const plot=el(chartRoot,viewsTid+';ChartView;plot');
   const emptyLinks=()=>({YDataColumnName:'',YHighDataColumnName:'',YColorDataColumnName:'',BubbleDataColumnName:''});
+  let lastSeriesCount=0;
   const rerender=()=>{
-    base.FSeries.Store=makeStore(series);
+    const totalCount=staleSeriesTotal?Math.max(lastSeriesCount,series.length):series.length;
+    base.FSeries.Store=makeStore(series,{totalCount});
+    lastSeriesCount=series.length;
     const traces=[], owners=[];
     const horizontal=base.FParametres.Data.Inverted;
     for (const row of series) {
@@ -233,7 +318,7 @@ function chartFixture({rowCount=3}={}) {
         if (range) trace.fill=i?'tonexty':'none';
         if (type===10) Object.assign(trace,{mode:'none',error_x:{},error_y:{}});
         if (type===12) trace.base=[10,20,30];
-        if (type===13) trace.z=[[5,6,7]];
+        if (type===13) trace.z=heatmapZ;
         if (horizontal) trace.orientation='h';
         traces.push(trace);
         owners.push(row);
@@ -298,22 +383,37 @@ function chartFixture({rowCount=3}={}) {
       link('LinkEditor-1',()=>links.LabelsColumnName,value=>{links.LabelsColumnName=value;},rows);
       return;
     }
-    const checks=new Map();
+    const optionsPanel=el(dialog,modalTid+';pnlSerieOptions');
+    const gridRows=new Map();
     const addCheck=record=>{
-      const check=el(dialog,null,()=>{
+      const cellTid=record.data.Name?modalTid+';colDeleted_'+record.data.Name:null;
+      const cell=el(dialog,cellTid,null,null,'td');
+      cell.setAttribute('data-columnid','colDeleted');
+      const check=el(cell,null,()=>{
         assert.ok(realMouse,'Deleting a row requires a mouse gesture');
         record.data.Deleted=true;dirty();
+        if (maskDeletedPanel && record===selected) el(optionsPanel,null).className='x-mask';
       });
-      checks.set(record,check);
+      check.className='x-grid-checkcolumn';
+      gridRows.set(record,{querySelector:selector=>{
+        const [cellSelector,checkSelector]=selector.split(' ');
+        const matches=cellSelector==='td[data-tid*=";colDeleted_"]'?Boolean(cellTid):cell.matches(cellSelector);
+        return matches && check.matches(checkSelector)?check:null;
+      }});
     };
     draft.forEach(addCheck);
     el(dialog,modalTid+';grdSeries',null,{
       getStore:()=>makeStore(draft),getSelectionModel:()=>({
         select:index=>{selected=draft[index];},getSelection:()=>selected?[selected]:[],
       }),
-      getView:()=>({getNode:record=>({querySelector:()=>checks.get(record)})}),
+      getView:()=>({getNode:record=>gridRows.get(record)}),
     });
     const add=el(dialog,modalTid+';btnAddSerie',()=>{
+      if (missFirstAddClick) {
+        const first=!events.includes('add-click');
+        events.push('add-click');
+        if (first) return;
+      }
       const menu=el(document.body,null);
       menu.className='x-menu';
       const items=numeric.map(({data:{Name}})=>{
@@ -334,21 +434,40 @@ function chartFixture({rowCount=3}={}) {
         draft.splice(i+delta,0,draft.splice(i,1)[0]);dirty();
       },{});
     }
-    input('cbxSerieType',()=>selected?.data.Type,value=>{selected.data.Type=value;},enumRows(14));
-    input('edtSerieTitle',()=>selected?.data.Name,value=>{selected.data.Name=value;});
+    input('cbxSerieType',()=>selected?.data.Type,value=>{
+      if (maskSeriesEdits && selected.data.Type===13) beginRedraw();
+      selected.data.Type=value;
+    },enumRows(14));
+    input('edtSerieTitle',()=>selected?.data.Name,value=>{
+      if (maskSeriesEdits) beginRedraw();
+      selected.data.Name=value;
+    });
     for (const [i,key] of Object.keys(emptyLinks()).entries()) {
       link('LinkEditor-'+(i+2),()=>selected?.data.SerieLinks[key],value=>{selected.data.SerieLinks[key]=value;},numeric);
     }
   }
   el(chartRoot,viewsTid+';ChartView;btnAxesOptions',()=>openEditor(true),{});
   el(chartRoot,viewsTid+';ChartView;btnSeriesOptions',()=>openEditor(false),{});
-  let observedStep, waited=0;
+  let observedStep, waited=0, menuWait=0;
+  const clock={Date:class extends Date {
+    static now() {return Date.now()+menuWait;}
+  }};
   const page={
     evaluate:async code=>{
       observedStep=code.match(/"step":"([a-z_]+)"/)?.[1];
       return structuredClone(await runInNewContext(code,globals));
     },
-    waitForTimeout:async()=>{
+    waitForTimeout:async ms=>{
+      if (redrawMask) {
+        redrawMask.remove();
+        redrawMask=undefined;
+        events.push('redraw:'+observedStep);
+        return;
+      }
+      if (missFirstAddClick && observedStep==='series_choice' && menuWait<2500) {
+        menuWait+=ms;
+        return;
+      }
       if (observedStep!=='render' || waited++>10) throw Error('Fixture unexpectedly waited');
     },
     mouse:{click:async(x,y)=>{
@@ -356,7 +475,7 @@ function chartFixture({rowCount=3}={}) {
       try { await document.elementFromPoint(x,y).click(); } finally { realMouse=false; }
     }},
   };
-  const execute=async code=>structuredClone(await runInNewContext(code)(page));
+  const execute=async code=>structuredClone(await runInNewContext(code,clock)(page));
   const runtime=createActionRuntime({
     ...workspaceContext,pinned:{actions:new Map(),selectors:new Map()},execute,
   });

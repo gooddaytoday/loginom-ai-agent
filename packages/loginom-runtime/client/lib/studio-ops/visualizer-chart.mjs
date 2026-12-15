@@ -188,40 +188,40 @@ async function runChart(page,task,runtime,poll,evaluate,surface,plan,receipt) {
   const setLinks=async values=>{
     for (const [suffix,value] of Object.entries(values)) {
       if (value===undefined) continue;
-      const {clear}=await inspect('set_link',{suffix,value});
+      const {clear}=await wait('set_link',{suffix,value});
       if (clear) {
         await mouse(clear);
-        await inspect('check_cleared',suffix);
+        await wait('check_cleared',suffix);
       }
     }
   };
   const axis=async target=>{
     await editor('axes');
-    const initial=await inspect('axis_state');
+    const initial=await wait('axis_state');
     if (!target || Object.keys(target).every(key=>target[key]===initial[key])) {
       await close();
       return initial;
     }
     await setLinks({LinkEditor:target.column,'LinkEditor-1':target.labels_column});
-    await inspect('set_scale',target.scale);
+    await wait('set_scale',target.scale);
     await close(true);
     return axis();
   };
   const seriesState=async()=>{
     await editor('series');
-    const rows=await inspect('series_state');
+    const rows=await wait('series_state');
     await close();
     return rows;
   };
   const editSeries=async(index,row)=>{
-    const editable=await inspect('select_series',{index,type:row.type});
+    const editable=await wait('select_series',{index,type:row.type});
     await setLinks({
       'LinkEditor-2':row.y,
       'LinkEditor-3':editable.y_max?row.y_max:undefined,
       'LinkEditor-4':row.color_field,
       'LinkEditor-5':editable.size_field?row.size_field:undefined,
     });
-    if (row.name!==undefined) await inspect('set_title',row.name);
+    if (row.name!==undefined) await wait('set_title',row.name);
   };
 
   if (task.verifyOnly) return inspect('recover');
@@ -280,9 +280,17 @@ async function runChart(page,task,runtime,poll,evaluate,surface,plan,receipt) {
         await editor('series');
         for (const {index,row} of expected.updates) await editSeries(index,row);
         for (const row of expected.additions) {
-          const index=await inspect('editor_count');
+          const index=await wait('editor_count');
           await click('add_series');
-          await click('series_choice',info.fields.find(field=>field.name===row.y)?.label);
+          const label=info.fields.find(field=>field.name===row.y)?.label;
+          const menuWaitMs=2000, reopenAt=Date.now()+menuWaitMs;
+          const point=await poll(page,task.deadline-5000,()=>
+            inspect('series_choice',{label,reopen:Date.now()>=reopenAt}),{label:'series_choice'});
+          await mouse(point);
+          if (point.reopen) {
+            const deadline=Math.min(task.deadline-5000,Date.now()+menuWaitMs);
+            await mouse(await wait('series_choice',{label},deadline));
+          }
           await wait('series_added',index);
           await editSeries(index,row);
         }
@@ -291,14 +299,15 @@ async function runChart(page,task,runtime,poll,evaluate,surface,plan,receipt) {
           const delta=Math.sign(move.to_index-move.from_index);
           for (let i=move.from_index;i!==move.to_index;i+=delta) {
             await click('move_series',{index:i,delta});
-            await inspect('verify_move',{to:i+delta});
+            await wait('verify_move',{to:i+delta});
           }
         }
         for (const index of expected.deletes) {
           await click('delete_series',index);
-          await inspect('verify_delete',index);
+          await wait('verify_delete',index);
         }
-        await close(await inspect('apply_enabled'));
+        const {enabled}=await wait('apply_enabled');
+        await close(enabled);
         rows=await seriesState();
       }
       if (!expected.axesFirst) await applyAxes();

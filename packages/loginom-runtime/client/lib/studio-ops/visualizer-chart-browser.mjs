@@ -21,15 +21,10 @@ export async function chartSurface(rt,{task,step,arg,port,view,modal}) {
   const linkProps={y:'YDataColumnName',y_max:'YHighDataColumnName',
     color_field:'YColorDataColumnName',size_field:'BubbleDataColumnName'};
   const mapped=(number,values)=>{need(values[number]!==undefined,'Unknown Chart enum');return values[number];};
-  const itemRows=store=>{
-    const result=readCompleteStoreRows(store,{maxItems:10000});
-    need(result.complete,'Chart store is incomplete');
-    return result.items;
-  };
-  const makeField=(name,label,type,canX=true,canLabels=true)=>{
+  const makeField=(name,label,type)=>{
     const data_type=mapped(type,[null,'dtBoolean','dtDateTime','dtFloat','dtInteger','dtString','dtVariant']);
     const can_y=[2,3,4].includes(type);
-    return {name,label:label||name,data_type,can_x:can_y&&canX,can_y,can_labels:type!==6&&canLabels};
+    return {name,label:label||name,data_type,can_x:can_y,can_y,can_labels:type!==6};
   };
   const diagram=active===workflow && model instanceof app.ModelForm?model.FDiagram:null;
   const graph=diagram?.FmxGraph;
@@ -210,8 +205,9 @@ export async function chartSurface(rt,{task,step,arg,port,view,modal}) {
   const horizontal=base.FParametres?.Data?.Inverted;
   if (step==='chart') {
     if (!clear() || typeof horizontal!=='boolean' || typeof arg==='boolean' && arg!==horizontal) return null;
-    const fields=itemRows(base.FGridColumnsController.GridColumnsStore).map(({data:r})=>
-      makeField(r.Name,r.DisplayName,r.DataType,r.AsX!==false,r.AsLabels!==false));
+    const columns=readCompleteStoreRows(base.FGridColumnsController.GridColumnsStore,{maxItems:10000});
+    need(columns.complete,'Chart store is incomplete');
+    const fields=columns.items.map(({data:r})=>makeField(r.Name,r.DisplayName,r.DataType));
     return {horizontal,fields};
   }
   if (step==='remember') {
@@ -241,15 +237,23 @@ export async function chartSurface(rt,{task,step,arg,port,view,modal}) {
   if (step==='editor_closed') return !dialog && clear();
   if (!owned) return null;
   const overlay=classifyOverlays({ownedWizard:dialog,expectedModal:dialog});
-  if (overlay.foreignDialogs.length || overlay.blockingMasks.length) return null;
+  // ExtJS masks disabled options inside the series editor after a row is marked for deletion.
+  const blockingMask=overlay.blockingMasks.some(mask=>
+    !(modal==='series' && dialog.contains(mask) && mask.matches('.x-mask:not(.x-mask-msg)') && !rt.text(mask)));
+  if (overlay.foreignDialogs.length || blockingMask) return null;
   const grid=modal==='series'?component(dialog,'grdSeries'):null;
   const add=()=>component(dialog,'btnAddSerie');
 
   if (step==='series_choice') {
     const menu=add()?.menu;
-    if (!menu || overlay.menus.some(el=>!menu.el?.dom?.contains(el))) return null;
+    const menuRoot=menu?.el?.dom;
+    if (overlay.menus.some(el=>!menuRoot?.contains(el))) return null;
+    if (!visible(menuRoot)) {
+      const point=arg.reopen && hitPoint(button(dialog,'btnAddSerie'));
+      return point?{...point,reopen:true}:null;
+    }
     const items=menu.items.items.filter(item=>hitPoint(item.el?.dom));
-    const named=items.filter(item=>item.text===arg || rt.text(item.el.dom)===arg);
+    const named=items.filter(item=>item.text===arg.label || rt.text(item.el.dom)===arg.label);
     return hitPoint((named.length===1?named[0]:items[0])?.el.dom);
   }
   if (overlay.menus.length) return null;
@@ -257,7 +261,7 @@ export async function chartSurface(rt,{task,step,arg,port,view,modal}) {
   if (step==='cancel' || step==='apply') return hitPoint(button(dialog,step==='apply'?'btnApply':'btnCancel'));
   if (step==='apply_enabled') {
     const apply=component(dialog,'btnApply');
-    return Boolean(apply && !apply.disabled && !apply.isDisabled?.());
+    return {enabled:Boolean(apply && !apply.disabled && !apply.isDisabled?.())};
   }
   if (step==='set_link') {
     const combo=component(dialog,arg.suffix+';cbxColumn');
@@ -283,7 +287,8 @@ export async function chartSurface(rt,{task,step,arg,port,view,modal}) {
     return true;
   }
 
-  const records=itemRows(grid.getStore());
+  const records=readSeriesStore(grid.getStore());
+  if (!records) return null;
   const selection=grid.getSelectionModel();
   const select=index=>{
     need(records[index],'Chart editor row unavailable');
@@ -308,7 +313,7 @@ export async function chartSurface(rt,{task,step,arg,port,view,modal}) {
     const record=records[arg];
     need(record && !record.data.Deleted,'Chart deletion target changed');
     const row=grid.getView().getNode(record);
-    const point=hitPoint(row?.querySelector('td[data-tid*=";colDeleted_"] .x-grid-checkcolumn'));
+    const point=hitPoint(row?.querySelector('td[data-columnid="colDeleted"] .x-grid-checkcolumn'));
     if (!point) grid.ensureVisible?.(record);
     return point;
   }
@@ -347,9 +352,20 @@ export async function chartSurface(rt,{task,step,arg,port,view,modal}) {
     need(links,'Chart links unavailable');
     return Object.fromEntries(Object.entries(linkProps).map(([key,prop])=>[key,links[prop]||'']));
   }
+  function readSeriesStore(store) {
+    if (store?.isLoading?.() || store?.isLoaded?.()===false) return null;
+    // ExtJS can retain totalCount from before deletion in these local series stores.
+    const items=store?.getData?.()?.items;
+    need(Array.isArray(items) && items.length===store.getCount() && items.length<=10000
+      && !store.isFiltered?.() && !store.getRemoteFilter?.() && !store.isBufferedStore
+      && !store.getProxy?.()?.enablePaging,'Chart series store is incomplete');
+    return [...items];
+  }
   function renderChart({x,rows,rowCount,horizontal}) {
     const chart=base.FChart, plot=chart?.View?.el?.dom;
-    const store=itemRows(base.FSeries.Store).filter(record=>!record.data.Deleted);
+    const records=readSeriesStore(base.FSeries.Store);
+    if (!records) return null;
+    const store=records.filter(record=>!record.data.Deleted);
     if (store.length!==rows.length || base.FParametres.Data.Inverted!==horizontal
       || (base.FParametresLinks.XDataColumnName||'')!==x.column
       || (base.FParametresLinks.LabelsColumnName||'')!==x.labels_column) return null;
@@ -397,13 +413,17 @@ export async function chartSurface(rt,{task,step,arg,port,view,modal}) {
       });
       info.trace_count=own.length;
       if (kind==='heatmap') {
+        const addPoint=(value,i,j)=>{
+          const z=scalar(value);
+          if (z==null) return;
+          info.point_count++;
+          if (info.sample_points.length<8) info.sample_points.push({...point(i,j),z});
+        };
         for (let j=0;j<(trace.z?.length??0);j++) {
-          for (let i=0;i<(trace.z[j]?.length??0);i++) {
-            const z=scalar(trace.z[j][i]);
-            if (z==null) continue;
-            info.point_count++;
-            if (info.sample_points.length<8) info.sample_points.push({...point(i,j),z});
-          }
+          const row=trace.z[j];
+          if (Array.isArray(row) || ArrayBuffer.isView(row)) {
+            for (let i=0;i<row.length;i++) addPoint(row[i],i,j);
+          } else addPoint(row,j,j);
         }
       } else {
         info.point_count=(horizontal?trace.x:trace.y)?.length??0;
