@@ -251,6 +251,13 @@ export async function preflightGroupingSource(options,ctx,config){
 const configuredPending=m=>m?.verified===false&&m.source_identity_verified===false&&m.reason==='mapping_source_pending'
  &&m.configured_inventory_verified===true&&m.mapping_wizard==='DataSetOutputSocketWizard'&&m.source_pending?.kind==='hidden_source_column'
  &&Array.isArray(m.source_fields)&&m.source_fields.length===0;
+// A reopened package's unexecuted Calculator fetches no source for its unused inputs: their excluded
+// outputs cannot be tied to a source and their active outputs stay unlinked. The configured active
+// outputs are its schema; source identity stays unproven.
+const excludedAbsent=m=>m?.verified===false&&m.source_identity_verified===false&&m.reason==='mapping_excluded_source_absent'
+ &&m.inventory_complete===true&&m.mapping_wizard==='DerivedDataSourceOutputSocketWizard'&&Array.isArray(m.target_fields)
+ &&Array.isArray(m.absent_excluded_sources)&&m.absent_excluded_sources.length>0&&m.absent_excluded_sources.every(name=>
+  m.target_fields.filter(f=>f.name===name&&f.excluded===true&&f.source===null&&f.exclusion_source===null).length===1);
 export async function preflightInactiveTabularSource(options,{channel,binding,port,state},{label,sourceIcons,resolve}){
  const {operation,onRecord}=options,request=operation.parameters;
  // Only the native body signature carries node_id; port signatures carry
@@ -267,13 +274,13 @@ export async function preflightInactiveTabularSource(options,{channel,binding,po
   await channel.openOutputPort(port.index);
   // The derived Calculator editor exposes its complete stores in Links mode;
   // the import editor exposes the configured schema in Table mode.
-  const observed=icon==='bg-vendor-icon-calcdata'?await readCalculatorOutputMapping(channel):await (async()=>{
+  const observed=icon==='bg-vendor-icon-calcdata'?await readCalculatorOutputMapping(channel,{settled:excludedAbsent}):await (async()=>{
    await showMissingValuesMappingTable(channel,{hiddenSwitch:true});
    return channel.observe({condition:'complete inactive '+label+' source schema',readMappings:true,
     ready:s=>s.wizard?.stage==='output_mapping'&&(s.node_mapping?.verified===true||configuredPending(s.node_mapping))});
   })();
   mapping=observed.node_mapping;const owner=observed.prepared_node_context;
-  need(mapping.inventory_complete===true&&(mapping.source_identity_verified===true||icon!=='bg-vendor-icon-calcdata'&&configuredPending(mapping))
+  need(mapping.inventory_complete===true&&(mapping.source_identity_verified===true||(icon==='bg-vendor-icon-calcdata'?excludedAbsent:configuredPending)(mapping))
    &&owner.output_port?.port_guid===port.port_guid&&owner.output_port.port===port.index
    &&owner.output_port.node_icon_class===icon,'Inactive '+label+' source schema owner is unconfirmed');
  }catch(failure){

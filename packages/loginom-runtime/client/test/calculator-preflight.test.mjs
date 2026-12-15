@@ -21,8 +21,15 @@ test('an intermediate expression is not an output field and cannot be mapped',()
 
 function inactiveFixture(fault){
  const node={document_id:'doc',workflow_id:'flow',node_id:'import'},tid='source',port={index:0,port_guid:'port',tid:tid+';Output_Data-0',active:false};
- const icon=fault?.startsWith('boundary')?'bg-vendor-icon-nullvendor':fault==='calculated'?'bg-vendor-icon-calcdata':'bg-vendor-icon-importtextfile';
- const form=fault==='calculated'?'DerivedDataSourceOutputSocketWizard':'DataSetOutputSocketWizard';
+ // A reopened package's inactive Calculator opens in Table mode with no cached sources; its fetch omits unused inputs.
+ const reopened=fault?.startsWith('reopened');let links=false,fetched=false;
+ const icon=fault?.startsWith('boundary')?'bg-vendor-icon-nullvendor':fault==='calculated'||reopened?'bg-vendor-icon-calcdata':'bg-vendor-icon-importtextfile';
+ const form=fault==='calculated'||reopened?'DerivedDataSourceOutputSocketWizard':'DataSetOutputSocketWizard';
+ const fetchedMapping=()=>fault==='reopened_refused'?{verified:false,reason:'mapping_excluded_source',source_identity_verified:false}
+  :{verified:false,reason:'mapping_excluded_source_absent',source_identity_verified:false,inventory_complete:true,mapping_wizard:form,
+   absent_excluded_sources:[fault==='reopened_unwitnessed'?'category':'since'],source_fields:[{...input[0],record_id:'s0'}],
+   target_fields:[{...input[0],excluded:false,source:{...input[0],record_id:'s0'},exclusion_source:null},{...input[1],excluded:false,source:null,exclusion_source:null},
+    {name:'since',label:'Since',type:'datetime',excluded:true,source:null,exclusion_source:null}]};
  const owner={...node,verified:true,surface:'wizard',output_port:{direction:'output',port:0,native_index:0,port_guid:'port',opening_operation_id:'open',node_icon_class:icon}};
  const root='wizard',events=[];let opened=false,closed=false,selected=fault!=='deselected';
  // A reopened package's inactive Import hides its Links/Table switch and its source grid until it executes.
@@ -30,10 +37,12 @@ function inactiveFixture(fault){
  const state=()=>({prepared_node_context:closed?{...node,verified:true,surface:'graph',locked:false,tid}:owner,
   wizard:closed?{status:'absent'}:{status:'observed',stage:'output_mapping',root_ref:root,root_tid:root,port_context:{status:'observed',kind:'output_data',node:{ref:'node'},port:{ref:'port'}}},
   ui:{dialogs:[],masks:[],elements:[...(hidden?[]:[{tid:root+';'+form+';rbTable;DisplayEl',allowed_actions:['set_checked'],check_state:{checked:true}}]),
-   {tid:root+';'+form+';btnGetSourceColumns',visible:true,enabled:false,allowed_actions:['click']},
+   ...(reopened?[{tid:root+';'+form+';rbLinks;DisplayEl',ref:'links',allowed_actions:['click'],check_state:{checked:links}},
+    {tid:root+';'+form+';btnGetSourceColumns',ref:'fetch',visible:links,enabled:true,allowed_actions:['click']}]
+    :[{tid:root+';'+form+';btnGetSourceColumns',visible:true,enabled:false,allowed_actions:['click']}]),
    {tid:root+';btnClose',ref:'close',allowed_actions:['click']},
    {tid,ref:'source',graph_node:{part:'body'},interaction:{state:'point_observed'},allowed_actions:['click']}]},
-  node_mapping:hidden?{verified:false,inventory_complete:true,source_identity_verified:false,reason:'mapping_source_pending',configured_inventory_verified:true,
+  node_mapping:reopened?fetched?fetchedMapping():{verified:false,reason:'mapping_source_render_bound',source_identity_verified:false}:hidden?{verified:false,inventory_complete:true,source_identity_verified:false,reason:'mapping_source_pending',configured_inventory_verified:true,
    mapping_wizard:'DataSetOutputSocketWizard',...(fault?.startsWith('hidden_unwitnessed')?{}:{source_pending:{kind:'hidden_source_column'}}),source_fields:[],
    target_fields:input.map(f=>({...f,excluded:false,source:null}))}
    :{verified:true,inventory_complete:fault!=='incomplete',source_identity_verified:true,target_fields:input.map(f=>({...f,excluded:false}))},
@@ -41,6 +50,7 @@ function inactiveFixture(fault){
  const channel={openOutputPort:async index=>{assert.equal(index,0);opened=true;events.push('open');},
   observe:async o=>{assert.ok(opened);const s=state();assert.ok(o.ready(s),o.condition);events.push(o.readMappings?'schema':o.readOutputs?'outputs':'observe');return structuredClone(s);},
   perform:async o=>{const s=state();assert.ok(o.ready(s));const a=o.resolve(s);
+   if(a.ref==='links'||a.ref==='fetch'){assert.equal(a.verb,'click');if(a.ref==='links')links=true;else fetched=true;events.push(a.ref);return {status:'SUCCEEDED'};}
    if(a.ref==='source'){assert.equal(closed,true);selected=true;events.push('select');return {status:'SUCCEEDED'};}
    assert.deepEqual(a,{verb:'click',ref:'close'});events.push('close');if(fault==='close'||fault==='hidden_unwitnessed_close')throw Error('unknown close');closed=true;return {status:'SUCCEEDED'};}};
  const binding={document_id:'doc',workflow_ref:{workflow_id:'flow'},node};
@@ -104,6 +114,20 @@ test('a reopened inactive Import without a Table switch yields its configured sc
 test('a reopened inactive Import without a Table switch yields its configured schema to Calculator',async()=>{
  const f=inactiveFixture('hidden'),proof=await f.run();
  assert.deepEqual(proof.schema,input);assert.equal(proof.cancellation.draft_discarded,true);assert.equal(f.events.at(-1),'journal');
+});
+const groupInactive=f=>{f.options.operation.parameters.parameters={group_by:[{kind:'input_field',name:'category'}],
+  measures:[{field:{kind:'input_field',name:'amount'},function:'sum',name:'Total',label:'Total'}]};
+ return preflightInactiveTabularSource(f.options,f.source,{label:'grouping',
+  sourceIcons:['bg-vendor-icon-importtextfile','bg-vendor-icon-calcdata'],resolve:resolveGroupingParameters});};
+test('a reopened inactive Calculator whose fetch omits an excluded input yields its configured outputs to Grouping',async()=>{
+ const f=inactiveFixture('reopened'),proof=await groupInactive(f);
+ assert.deepEqual(proof.schema,input);assert.equal(proof.parameters_valid,true);assert.equal(proof.cancellation.draft_discarded,true);
+ assert.deepEqual(f.events.filter(e=>['links','fetch','close'].includes(e)),['links','fetch','close']);assert.equal(f.events.at(-1),'journal');
+});
+for(const fault of ['reopened_refused','reopened_unwitnessed'])test('a reopened Calculator mapping without an excluded-only absence witness stays refused: '+fault,async()=>{
+ const f=inactiveFixture(fault);
+ await assert.rejects(groupInactive(f),e=>e.nodePhaseRefusal?.cleanup_complete===true&&/calculator output mapping after source fetch/.test(e.message));
+ assert.ok(f.events.includes('close'));assert.ok(!f.events.includes('journal'));
 });
 test('a pending configured schema without its native hidden-source witness is not read',async()=>{
  const f=inactiveFixture('hidden_unwitnessed');await assert.rejects(f.run());assert.ok(!f.events.includes('journal'));

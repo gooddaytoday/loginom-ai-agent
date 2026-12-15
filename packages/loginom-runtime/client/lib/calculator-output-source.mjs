@@ -1,6 +1,7 @@
 // Fetch populates only this wizard's cache. It is neither a port commit nor
 // proof that source identities were persisted in the package.
-export async function readCalculatorOutputMapping(channel) {
+// settled: an unverified reader state the caller accepts after the fetch; none by default.
+export async function readCalculatorOutputMapping(channel,{settled=()=>false}={}) {
  const need=(value,message)=>{if(!value)throw Error('Calculator output source: '+message);};
  let state=await channel.observe({condition:'calculator output source controls',ready:s=>
   s.wizard?.stage==='output_mapping'&&s.prepared_node_context?.verified===true&&s.prepared_node_context.surface==='wizard'});
@@ -27,5 +28,5 @@ export async function readCalculatorOutputMapping(channel) {
  await channel.perform({condition:'get calculator output source columns once',initialObservation:state,ready:bound,
   identity:()=>({root}),resolve:s=>{const xs=buttons(s);need(xs.length===1,'source fetch changed');return {verb:'click',ref:xs[0].ref};}});
  return channel.observe({condition:'calculator output mapping after source fetch',readMappings:true,
-  ready:s=>bound(s)&&s.node_mapping?.verified===true});
+  ready:s=>bound(s)&&(s.node_mapping?.verified===true||settled(s.node_mapping))});
 }

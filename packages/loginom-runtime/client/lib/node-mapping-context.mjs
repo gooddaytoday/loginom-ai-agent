@@ -151,7 +151,7 @@ export function readMappingBrowser(request) {
     }
     inventories.push(records);
   }
-  const [sources,targets]=inventories,linked=new Set(),excludedSources=new Map(),excludedTargets=new Set();
+  const [sources,targets]=inventories,linked=new Set(),excludedSources=new Map(),excludedTargets=new Set(),absentSources=[];
   const describe=r=>({record_id:String(r.internalId),field_id:String(r.data.ID),index:r.data.Index,
     name:r.data.Name,label:r.data.DisplayName,type:types[r.data.DataType],required:r.data.Required});
   for(const target of targets) {
@@ -161,11 +161,15 @@ export function readMappingBrowser(request) {
     const source=target.data.ConnectedRecord;
     if(grouped&&target.data.GroupField==='Исключенные') {
       const matches=sources.filter(s=>s.data.Name===target.data.Name&&s.data.DataType===target.data.DataType);
+      // A reopened, unexecuted Calculator fetches no source for its unused inputs. Their
+      // excluded outputs keep the inventory but never prove a mapping (verified stays false).
+      const absent=form==='DerivedDataSourceOutputSocketWizard'&&sources.length>0&&!sources.some(s=>s.data.Name===target.data.Name);
       if(source!=null||target.data.Required!==false||target.data.IsDerived!==false
         ||target.data.SourceDisplayName!==null||target.data.SourceDataType!==null||target.data.DataKind!==0
-        ||(sources.length>0&&(matches.length!==1||matches[0].data.Required!==false||matches[0].data.ConnectedRecord!=null)))
+        ||(sources.length>0&&!absent&&(matches.length!==1||matches[0].data.Required!==false||matches[0].data.ConnectedRecord!=null)))
         return fail('mapping_excluded_source');
       excludedTargets.add(target);
+      if(absent)absentSources.push(target.data.Name);
       if(matches.length===1)excludedSources.set(target,matches[0]);
       continue;
     }
@@ -282,8 +286,10 @@ export function readMappingBrowser(request) {
   const produce=exact(base+'btnProduceType');
   const produceNative=produce.length===1&&globalThis.Ext?.getCmp?.(produce[0].id);
   const produceMode=produceNative?.el?.dom===produce[0]?{'bg-TBGDerivedProxyProduceType-dptSupplement':'supplement','bg-TBGDerivedProxyProduceType-dptReplace':'replace','bg-TBGDerivedProxyProduceType-dptDefault':'default'}[produceNative.iconCls]:null;
-  return {...(produceMode?{produce_mode:produceMode}:{}),verified:pendingSource===null,source_identity_verified:sources.length>0||targets.length===0,inventory_complete:true,
+  return {...(produceMode?{produce_mode:produceMode}:{}),verified:pendingSource===null&&!absentSources.length,
+    source_identity_verified:(sources.length>0||targets.length===0)&&!absentSources.length,inventory_complete:true,
     ...(pendingSource?{reason:'mapping_source_pending',configured_inventory_verified:true,source_pending:pendingSource}:{}),
+    ...(absentSources.length?{reason:'mapping_excluded_source_absent',absent_excluded_sources:absentSources}:{}),
     ...(grouped||input?{mapping_wizard:form}:{}),
     ...(links?{source_selection:sourceSelection}:{}),
     state_source:'cached_mapping_stores',autosync:native.pressed,

@@ -108,6 +108,18 @@ test('unloaded derived sources retain excluded inventory but cannot prove source
  assert.equal(result.target_fields[1].excluded,true);assert.equal(result.target_fields[1].exclusion_source,null);
  f.target[1].data.DataKind=2;assert.equal(f.read().verified,false);
 });
+test('a reopened derived fetch without an excluded output source reports the inventory without proving it',()=>{
+ // Stand: an unused Calculator input is absent from the fetched cache; its excluded output keeps no source.
+ const f=excludedFixture();f.source.splice(1);
+ const r=f.read();assert.equal(r.verified,false);assert.equal(r.reason,'mapping_excluded_source_absent');
+ assert.equal(r.source_identity_verified,false);assert.equal(r.inventory_complete,true);assert.deepEqual(Array.from(r.absent_excluded_sources),['B']);
+ assert.equal(r.target_fields[1].excluded,true);assert.equal(r.target_fields[1].exclusion_source,null);assert.equal(r.target_fields[0].source.name,'A');
+ // A same-name source of another type is a false identity, and only the derived output socket has this state.
+ const typed=excludedFixture();typed.source[1].data.DataType=4;assert.equal(typed.read().reason,'mapping_excluded_source');
+ const engine=excludedFixture();engine.source.splice(1);
+ for(const e of engine.all)if(e.tid)e.tid=e.tid.replace('DerivedDataSourceOutputSocketWizard','DerivedDataSourceMappingEngineOutputPortWizard');
+ assert.equal(engine.read().reason,'mapping_excluded_source');
+});
 
 test('exclusion refuses unknown groups, false identities, mandatory and inherited fields',()=>{
  const changes=[
@@ -242,6 +254,13 @@ for(const [name,change] of Object.entries({foreignSelection:f=>f.selected=[{...f
  wrongView:f=>f.sourceRows[0].attrs['data-boundview']='foreign',wrongLabel:f=>f.all.find(e=>e.tid===f.base+'colSourceName_A').textContent='other',
  selectionMismatch:f=>f.sourceRows[0].classList={contains:()=>false},radio:f=>f.views[f.all.find(e=>e.tid===f.base+'rbLinks').id].getValue=()=>false}))
  test('links mapping refuses '+name,()=>{const f=linksFixture();change(f);assert.equal(f.read().verified,false);});
+test('a reopened Links fetch without unused inputs keeps an unlinked active and an absent excluded output unproven',()=>{
+ const f=linksFixture();f.target[0].data.ConnectedRecord=null;for(const s of f.source)s.data.ConnectedRecord=null;
+ Object.assign(f.target[1].data,{Index:0,Name:'C',GroupField:'Исключенные',ConnectedRecord:null,SourceDisplayName:null,SourceDataType:null,DataKind:0});
+ f.all.find(e=>e.tid===f.base+'colDisplayName_Out1').tid=f.base+'colDisplayName_C';
+ const r=f.read();assert.equal(r.verified,false);assert.equal(r.reason,'mapping_excluded_source_absent');
+ assert.deepEqual(Array.from(r.absent_excluded_sources),['C']);assert.equal(r.target_fields[0].source,null);assert.equal(r.target_fields[1].excluded,true);
+});
 test('standalone dataset output schema retains effective data kinds and rejects malformed kinds',()=>{
  const f=fixture({socket:true});f.target[0].data.DataKind=1;const r=f.read();assert.equal(r.verified,true,r.reason);assert.equal(r.mapping_wizard,'DataSetOutputSocketWizard');assert.deepEqual(Array.from(r.target_fields,f=>f.data_kind),['Непрерывный','Дискретный']);
  f.target[0].data.DataKind=99;assert.equal(f.read().verified,false);
