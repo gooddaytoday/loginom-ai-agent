@@ -1380,6 +1380,28 @@ test('CONN-02 changes only the selected in-memory ID and preserves the mode', as
   assert.deepEqual(f.gestures,['fill path','finish card']);
 });
 
+test('CONN-02 changes an in-memory ID only when SQLite does not store a password',async()=>{
+  for (const [encrypted,loginPrompt] of [[true,false],[true,true],[false,false]]) {
+    const f=fixture({initial:[{}]});
+    const flags={UseEncryption:encrypted,LoginPrompt:loginPrompt};
+    f.cards[0].settings=flags;
+    const result=await f.run({action:'update',connection_id:sqliteId,database:'new_db'});
+    if (encrypted && !loginPrompt) {
+      assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+      assert.equal(result.error.code,'SQLITE_SAVED_PASSWORD_UNSUPPORTED');
+      assert.equal(result.effect_possible,false);
+      assert.equal(f.cards[0].data.ConnectionPath,'old_db');
+      assert.deepEqual(f.gestures,[]);
+    } else {
+      assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+      assert.equal(result.output.database,'new_db');
+      assert.equal(f.cards[0].data.ConnectionPath,'new_db');
+    }
+    assert.partialDeepStrictEqual(f.cards[0].settings,flags);
+    assert.ok(f.current());
+  }
+});
+
 test('CONN-02 refuses a file-mode card and returns to the scenario', async()=>{
   const f=fixture({initial:[{memory:false,value:'/workspace/sample.sqlite'}]});
   const result=await f.run({action:'update',connection_id:sqliteId,database:'different_db'});
@@ -2200,6 +2222,20 @@ test('W2 SQLite does not test file creation implicitly',async()=>{
   assert.equal(result.error.code,'SQLITE_CREATION_REQUIRES_PERMISSION');
   assert.ok(!f.gestures.includes('test SQLite'));
   assert.ok(f.current());
+});
+
+test('W2 SQLite live matrix reads encrypted settings with and without a forced prompt',async()=>{
+  const {sqliteCases}=await import('./support/studio-live-sqlite.mjs');
+  const {runMatrix}=await import('./support/studio-live.mjs');
+  const step=sqliteCases('/fixture/pilot.db').find(({id})=>id==='read-encrypted');
+  for (const sqlitePolicy of [false,true]) {
+    const f=fixture({initial:[{label:'SQLitePilot',value:'Pilot'}],sqlitePolicy});
+    f.cards[0].settings={UseEncryption:true,LoginPrompt:true};
+    const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},
+      studioWorkspace:{metadata:metadata(false),loginomUrl:origin+'/app/'},execute:f.execute});
+    const applied=await runMatrix(runtime,metadata(false).workspacePreparation.state,[step]);
+    assert.deepEqual(applied,['read-encrypted']);
+  }
 });
 
 test('W2 SQLite direct run covers the complete set of visible list values and both mode transitions',async()=>{

@@ -24,7 +24,7 @@ export function sqliteCases(database) {
       system_tables:false,quote_names:true,unicode_case:true,unicode_nocase:true,single_session:false,clear_pool:false}}},
     patch('encrypt-memory',encrypted),
     {id:'read-encrypted',tool,args:{label,action:'read_sqlite'},expected:{
-      enabled:{login:false,password:false,login_prompt:true},settings:{...encrypted,mode:'memory',database:'Pilot'}}},
+      enabled:{login:false,password:false},settings:{...encrypted,mode:'memory',database:'Pilot'}}},
     step('encrypted-blank','test_sqlite',{database:''},{test_passed:false,tested_settings:{...encrypted,database:''},
       settings:{...encrypted,database:'Pilot'}}),
     passwordRequired('prompt-memory',{database:'PromptMemory'}),

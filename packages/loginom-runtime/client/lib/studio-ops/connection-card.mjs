@@ -578,7 +578,9 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
         await gesture('listButton',{target,name:'btnConfigConnection'});
         stage='sqlite_checkbox';
         const current=await wait(()=>inspect('sqliteFields',{target}));
-        if (action==='update' && !current.memory) {
+        if (action==='update' && current.saved_password) {
+          error=savedPasswordError();
+        } else if (action==='update' && !current.memory) {
           error=fail('CONNECTION_MODE_UNSUPPORTED','Updating a database ID requires a SQLite in-memory card.');
         } else {
           const memory=action==='update'||mode==='memory';
@@ -1117,9 +1119,15 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
       return painted ?? (input && mode.contains(input) && input.matches('input.x-form-checkbox,input[type="checkbox"]')
         && !input.disabled ? selector(input) : null);
     }
+    if (phase==='sqliteFields' || (phase==='sqliteApply' && parameters.action==='update')) {
+      const encrypted=native(field('pedUseEncryption;ValueControl'))?.getValue?.();
+      const loginPrompt=native(field('pedLoginPrompt;ValueControl'))?.getValue?.();
+      if (typeof encrypted!=='boolean' || typeof loginPrompt!=='boolean') return null;
+      if (phase==='sqliteFields') return {memory:checked,saved_password:encrypted && !loginPrompt};
+      if (encrypted!==loginPrompt) return {stage:'sqlite_apply_encryption'};
+    }
     const pathField=field('pedDatabasePath;ValueControl'), path=pathField?.querySelector('input');
     const databaseEditable=!!selector(path) && !path.disabled && !path.readOnly;
-    if (phase==='sqliteFields') return {memory:checked};
     if (phase==='sqliteApply') {
       if (checked!==args.verifiedMode) return {stage:'sqlite_apply_mode'};
       if (!databaseEditable) return {stage:'sqlite_apply_editable'};
