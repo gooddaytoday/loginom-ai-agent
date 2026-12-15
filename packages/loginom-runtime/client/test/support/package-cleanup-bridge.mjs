@@ -1730,6 +1730,33 @@ test('user-v1 Save inspection keeps its pending receipt through both delivery ro
  }finally{try{await client.close();}finally{await bridge.close();}}
 });
 
+test('observe-only inspection refuses an unknown operation like the MCP route',async t=>{
+ const directory=await mkdtemp(join(tmpdir(),'inspect-unknown-'));
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
+ const f=current={scenario:'success',events:[],saves:0,path,receipts:new Map(),catalog};
+ // A delivery job ID is not an executor operation; only its ':upload' child is.
+ Object.defineProperty(f,'inspection',{get(){throw Error('Operation is not known in this session');}});
+ const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+  metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},artifactStore:{list:()=>[],async releaseUploads(){}}};
+ const bridge=await createBridge({resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
+  mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
+  loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2'},session);
+ const client=new AgentClient({name:'inspect-unknown',version:'1'});
+ try{
+  const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
+  await client.callTool({name:'dock_prepare',arguments:{}});
+  const args={operation_id:'credit-up-shipments'};
+  const routed=await client.callTool({name:'dock_operation_inspect',arguments:args});
+  // The Host takes this route while an unknown write is pending; a throw becomes LOGINOM_HOST_REQUEST_FAILED.
+  const direct=await bridge.inspectWithoutRecovery(args,{signal:AbortSignal.timeout(10000)});
+  const [route,observeOnly]=[routed,direct].map(reply=>JSON.parse(reply.content[0].text));
+  assert.equal(observeOnly.error.code,'REQUEST_REJECTED');
+  assert.match(observeOnly.error.message,/Operation is not known in this session/);
+  assert.deepEqual(observeOnly,route);
+ }finally{try{await client.close();}finally{await bridge.close();}}
+});
+
 for(const profile of ['executor','user-v1'])for(const action of ['package.save_checkpoint','package.save_as'])for(const fault of ['none','transport','identity'])for(const normalized of [true,false])
 test('verified reopened Save keeps its successful receipt when workspace binding fails: '+profile+' '+action+' '+fault+' '+normalized,async t=>{
  const directory=await mkdtemp(join(tmpdir(),'normalized-save-bind-'));

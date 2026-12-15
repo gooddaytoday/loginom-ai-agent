@@ -1938,8 +1938,18 @@ export async function createBridge(config, session, { browserTransport: managedB
         if (reply) return boundedUserToolReply(reply, {tool:'dock_operation_inspect', operationId});
       },
       async inspectWithoutRecovery(args, options) {
-        requirePreparedWorkspace(session.metadata);
-        return deliverAction(await actionRuntime.inspect({ operationId: args?.operation_id, signal: options.signal, observeOnly: true }));
+        // Refuse as the MCP route does. A thrown refusal (for example an unknown
+        // operation ID) would otherwise reach the Host as LOGINOM_HOST_REQUEST_FAILED.
+        try {
+          requirePreparedWorkspace(session.metadata);
+          return deliverAction(await actionRuntime.inspect({ operationId: args?.operation_id, signal: options.signal, observeOnly: true }));
+        } catch (error) {
+          options.signal?.throwIfAborted();
+          const detail = String(error?.message ?? error);
+          const failure = actionRuntime.requestFailure(new Error(config.apiKey ? maskKnownValues(detail, [config.apiKey]) : detail, { cause: error }));
+          if (userProfile) failure.output = userActionInventory(failure.output);
+          return actionReply(failure, { userProfile });
+        }
       },
       async trackedStep(name,args,dispatch,signal,checkedCopy){
         if(checkedCopy){
