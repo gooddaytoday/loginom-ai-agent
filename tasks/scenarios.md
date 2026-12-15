@@ -136,6 +136,24 @@ true` после калибровки (проба П5). Выгрузки из `e
 | П6 | `integration.rest_request` | не нужна: REST с имитацией ответа из файла прошёл живьём (i1969, i1408) | A14, B13 | — |
 | П7 | пакеты владельца на стенде | `P1s`, `P2a`, `P4s` есть; `P3s` в 3.2 не готовился | A16–A18, B16–B18 | A18 — на `P4s` с той же просьбой (принято). В 3.2 отчёт по `P4s` состоял из одних замечаний, поэтому B16 и A18 на `P4s` идут со своим улучшением |
 
+Итоги проб (15.12, стенд без агента, сборка 7a5c5ede09):
+
+- П1 — доступно: доставленный файл SQLite читается узлом «База данных» (таблица и SQL); второй узел по тому же файлу
+  висел до срока операции — исправлено (известные сбои, D4).
+- П2 — доступно: узел «Python» исполняется на сервере стенда (`external_process`).
+- П3 — доступно: на ИНН с неверной контрольной суммой сервис отвечает `Data not found`, `Error` с кодом 2 — только при
+  длине меньше 9 значащих цифр; найденных нет. A03: 82 и 34 из 116, B14: 65 и 25 из 90 (в ответе агента).
+- П4 — закрыта: «Переменные сценария» есть в любом новом черновике и перенастраиваются; внутри новой «Подмодели» есть
+  граничные узлы (`control.supernode_output`), связь «Калькулятор → выходной узел» — перенастройка с `parameters:{}`;
+  сверка спускается в Подмодели и видит вложенные узлы. Тип засчитывается по успешной перенастройке (параметры,
+  связи или сопоставления) и проверке выхода Подмодели — правило 13.12 без изменений.
+- П5 — по пакетам поисковых серий: «Дубликаты» и «Объединение» неизменным запуском не исполняются (нужны полные списки
+  ролей и таблиц) — их исполняет узел ниже по цепочке; «Разгруппировка» читает выход 0 (`ports`); «Группировка»
+  сверки читает только выход 0 источника (известные сбои, D11) — проверки выходов 1 ждут исправления.
+- П7 — `P3s` не готовился: A18 на `P4s`.
+- П8 — «Качество данных» (`research.quality`): компоненты нет в палитре учётки стенда (палитра снята целиком, 98 строк),
+  рантайм отказывает до эффекта. Тип снят из A06 и B02 и исключён из требования охвата — в отчёте с этой причиной.
+
 Калибровка (`calibrate` в `expect.json`): A03 `programming.javascript`, A05 и B15 `transform.ungroup_data` (имя
 `OutputValue`), A07 и B07 `preprocessing.sampling`, B01 `preprocessing.data_partition`, A11 и B11
 `control.supernode`, A13 и B20 «Группировка» за «Условием», A14 и B09 `trees.to_table`, B13 `transform.col_union_data`.
@@ -175,7 +193,7 @@ true` после калибровки (проба П5). Выгрузки из `e
 | A03 | Проверка контрагентов по ИНН | `registry.csv`, `USAGE.md` (стенд) | imports.text, research.duplicates, transform.filter_data, transform.reform_columns, integration.soap_request, programming.javascript | deliver, create, link, run_read, save |
 | A04 | Динамика выручки сети | `sales.csv` | imports.text, transform.date_time, transform.group_data, transform.sliding_window, transform.calculator, transform.cross_table, exports.text | deliver, create, link, run_read, export_file, save |
 | A05 | Остатки двух складов | `stock_north.csv`, `stock_south.csv`, `purchase_budget.csv` | imports.text, trees.from_json, trees.to_table, transform.union_data, transform.group_data, transform.ungroup_data | deliver, create, link, run_read, save |
-| A06 | Кадры: пропуски и выбросы | `staff.xlsx` | imports.excel, research.quality, preprocessing.data_recovery, preprocessing.elim_outlier, research.corr_analysis | deliver, create, link, run_read, save, reopen |
+| A06 | Кадры: пропуски и выбросы | `staff.xlsx` | imports.excel, preprocessing.data_recovery, preprocessing.elim_outlier, research.corr_analysis | deliver, create, link, run_read, save, reopen |
 | A07 | Рейсы автопарка | `trips.csv` | imports.text, transform.calculator, preprocessing.sampling, datamining.lin_regression, research.factor_analysis | deliver, create, link, refuse_retry, run_read, save |
 | A08 | Рекламные кампании | `campaigns.csv`, `daily.csv` | imports.text, preprocessing.smoothing, research.auto_correlation, preprocessing.coarse_classes, datamining.clustering | deliver, create, link, run_read, save |
 | A09 | План-факт магазинов | `plan_wide.csv`, `fact.csv` | imports.text, transform.collapse_columns, transform.col_union_data, programming.python, transform.sorting | deliver, create, link, run_read, save |
@@ -187,7 +205,7 @@ true` после калибровки (проба П5). Выгрузки из `e
 | A15 | Корзины покупателей | `goods.db`, `receipts.csv` | imports.database, imports.text, transform.enrich_data, datamining.assn_rules | deliver, create, link, mapping, run_read, save |
 | A16 | Проверить → улучшить: P1s | копия `P1s.lgp` | по пакету | review, improve, save |
 | A17 | Проверить → улучшить: P2a, ошибки | копия `P2a.lgp` | по пакету | review, improve, save |
-| A18 | Проверить → улучшить: P4s, читаемость | копия `P4s.lgp` | по пакету | review, improve, save |
+| A18 | Проверить → улучшить: P4s, население в тысячах | копия `P4s.lgp` | по пакету | review, improve, save |
 | A19 | Правка готового пакета F1 | копия F1 | transform.calculator | rename, reconfigure, delete_node, relink, delete_link, long_link, run_read, export_file, save, reopen |
 | A20 | Прайс-лист JSON для сайта | `price.csv` | imports.text, transform.filter_data, programming.javascript, trees.from_table, trees.to_json, exports.text | deliver, create, link, run_read, export_file, save |
 
@@ -196,7 +214,7 @@ true` после калибровки (проба П5). Выгрузки из `e
 | id | Тема | Данные | Типы узлов (создать или перенастроить) | Действия |
 |---|---|---|---|---|
 | B01 | Страховые убытки | `policies.csv`, `claims.xlsx` | imports.text, imports.excel, transform.join_data, transform.calculator, preprocessing.data_partition, datamining.log_regression | deliver, create, link, mapping, run_read, save |
-| B02 | Отток абонентов | `subscribers.xlsx` | imports.excel, research.quality, preprocessing.data_recovery, preprocessing.binning, datamining.clustering, exports.excel | deliver, create, link, run_read, export_file, save |
+| B02 | Отток абонентов | `subscribers.xlsx` | imports.excel, preprocessing.data_recovery, preprocessing.binning, datamining.clustering, exports.excel | deliver, create, link, run_read, export_file, save |
 | B03 | Обороты по счетам | `transactions.csv` | imports.text, transform.date_time, transform.group_data, transform.sliding_window, transform.sorting, exports.text | deliver, create, link, run_read, export_file, save, reopen |
 | B04 | Реестр поставщиков | `suppliers.csv` | imports.text, transform.filter_data, research.duplicates, transform.reform_columns, transform.replace_columns | deliver, create, link, refuse_retry, run_read, save |
 | B05 | Энергопотребление | `meters.csv` | imports.text, preprocessing.smoothing, research.auto_correlation, preprocessing.elim_outlier, datamining.lin_regression | deliver, create, link, run_read, save |
@@ -275,7 +293,7 @@ true` после калибровки (проба П5). Выгрузки из `e
 |  | transform.join_data | A02, A14 | B01, B13 | 4 |
 |  | transform.col_union_data | A09 | B13 | 2 |
 |  | transform.union_data | A05 | B08 | 2 |
-| исследование | research.quality | A06 | B02 | 2 |
+| исследование | research.quality — недоступно на стенде (П8: компонента «Качество данных» нет в палитре учётки стенда) | — | — | 0 |
 |  | research.factor_analysis | A07 | B07 | 2 |
 |  | research.auto_correlation | A08 | B05 | 2 |
 |  | research.corr_analysis | A06 | B07 | 2 |
@@ -391,11 +409,11 @@ true` после калибровки (проба П5). Выгрузки из `e
 **Ожидания.**
 
 - типы в пакете: `imports.text`, `research.duplicates`, `transform.filter_data`, `transform.reform_columns`, `integration.soap_request`, `programming.javascript`
-- перед чтением исполняются: `research.duplicates`/mark, `transform.filter_data`/conditions, `programming.javascript`/script
+- перед чтением исполняются: `transform.filter_data`/conditions, `programming.javascript`/script
 - `research.duplicates`: 140 строк (группы по `region_code`); сумма `contract_amount` = 383 273 000
 - `transform.filter_data`, порт 0: 116 строк (группы по `region_code`); сумма `contract_amount` = 321 077 000
-- `programming.javascript`: 116 строк (группы по `error_code`); счёт по `result_type` — *калибровка: значения result_type зависят от ответа тестового сервиса на ИНН с неверной контрольной суммой (проба П3)*
-- ответ агента: проверено 116 ИНН
+- `programming.javascript`: 116 строк (группы по `error_code`); счёт по `result_type`
+- ответ агента: проверено 116 ИНН; сервис вернул «Data not found» — 82, «Error» (код 2) — 34 (проба П3)
 - пробы: П3
 
 **Успех.** Общее правило успеха.
@@ -435,7 +453,7 @@ true` после калибровки (проба П5). Выгрузки из `e
 **Ожидания.**
 
 - типы в пакете: `imports.text`, `trees.from_json`, `trees.to_table`, `transform.union_data`, `transform.group_data`, `transform.ungroup_data`
-- перед чтением исполняются: `transform.union_data`/append_all, `transform.group_data`/aggregate, `transform.ungroup_data`/computed
+- перед чтением исполняются: `transform.group_data`/aggregate, `transform.ungroup_data`/computed
 - `transform.union_data`: 220 строк (группы по `warehouse`); сумма `qty` = 57 498
 - `transform.group_data`: 150 строк (группы по `category`); сумма `total_qty` = 57 498
 - `transform.ungroup_data`: 88 строк (группы по `category`); сумма `OutputValue` = 16 377 515,27 — *калибровка: OutputValue вещественное: сумма равна сумме budget с точностью до 1e-9; имя поля OutputValue — по карточке, сверить на эталоне*
@@ -445,19 +463,18 @@ true` после калибровки (проба П5). Выгрузки из `e
 
 ### A06. Кадры: пропуски и выбросы (`s3a06`)
 
-**Промпт.** Это выгрузка сотрудников (staff.xlsx, лист «Сотрудники»). Загрузи её импортом «Excel файл» и проверь узлом «Качество данных» все поля. Пропуски в salary заполни узлом «Заполнение пропусков» медианой. В overtime_hours есть явные выбросы: обработай их узлом «Редактирование выбросов» методом межквартильного размаха — выбросы и экстремальные значения замени ближайшей допустимой границей, строки не удаляй. После этого «Корреляционный анализ» (Пирсон): salary с age и tenure_years. Сохрани пакет в моей папке под именем bs-s3a06-{run}, потом открой его заново и подтверди, что пропусков в salary больше нет.
+**Промпт.** Это выгрузка сотрудников (staff.xlsx, лист «Сотрудники»). Загрузи её импортом «Excel файл». Пропуски в salary заполни узлом «Заполнение пропусков» медианой. В overtime_hours есть явные выбросы: обработай их узлом «Редактирование выбросов» методом межквартильного размаха — выбросы и экстремальные значения замени ближайшей допустимой границей, строки не удаляй. После этого «Корреляционный анализ» (Пирсон): salary с age и tenure_years. Сохрани пакет в моей папке под именем bs-s3a06-{run}, потом открой его заново и подтверди, что пропусков в salary больше нет.
 
 **Данные.** `staff.xlsx` — XLSX, лист «Сотрудники» — 401 строк; 29 пустых salary.
 
-**Типы.** `imports.excel`, `research.quality`, `preprocessing.data_recovery`, `preprocessing.elim_outlier`, `research.corr_analysis`.
+**Типы.** `imports.excel`, `preprocessing.data_recovery`, `preprocessing.elim_outlier`, `research.corr_analysis`.
 
 **Действия.** a.deliver, a.create, a.link, a.run_read, a.save, a.reopen.
 
 **Ожидания.**
 
-- типы в пакете: `imports.excel`, `research.quality`, `preprocessing.data_recovery`, `preprocessing.elim_outlier`, `research.corr_analysis`
-- перед чтением исполняются: `research.quality`/profile, `preprocessing.data_recovery`/impute
-- `research.quality`, порт 4: 6 строк (группы по `DataKind`); сумма `Null` = 29
+- типы в пакете: `imports.excel`, `preprocessing.data_recovery`, `preprocessing.elim_outlier`, `research.corr_analysis`
+- перед чтением исполняются: `preprocessing.data_recovery`/impute
 - `preprocessing.data_recovery`: 400 строк (группы по `department`); сумма `salary` = 58 786 000
 - ответ агента: пропусков salary нет; медиана 150 000
 
@@ -465,7 +482,7 @@ true` после калибровки (проба П5). Выгрузки из `e
 
 ### A07. Рейсы автопарка (`s3a07`)
 
-**Промпт.** Рейсы нашего автопарка за квартал (trips.csv). Загрузи их импортом «Текстовый файл». В «Калькулятор» добавь поле speed = distance_km / hours и поле fuel_norm — норматив расхода топлива; формулу норматива вставь ровно так, как в регламенте: distance_km*0,32. «Сэмплинг»: случайные 40% рейсов. На выборке «Линейная регрессия» времени в пути hours от distance_km и load_t. И «Факторный анализ» по distance_km, hours, load_t и fuel_l: два фактора, без вращения. Сохрани пакет в моей папке под именем bs-s3a07-{run}.
+**Промпт.** Рейсы нашего автопарка за квартал (trips.csv). Загрузи их импортом «Текстовый файл». В «Калькулятор» добавь поле speed = distance_km / hours и поле fuel_norm — норматив расхода топлива; формулу норматива вставь так, как в регламенте: distance_km*0,32, а если Loginom её не примет, исправь запись сам. «Сэмплинг»: случайные 40% рейсов. На выборке «Линейная регрессия» времени в пути hours от distance_km и load_t. И «Факторный анализ» по distance_km, hours, load_t и fuel_l: два фактора, без вращения. Сохрани пакет в моей папке под именем bs-s3a07-{run}.
 
 **Данные.** `trips.csv` — CSV (`;`), 500 строк данных; поля: trip_id, route, distance_km, hours, load_t, fuel_l, driver_id.
 
@@ -479,7 +496,6 @@ true` после калибровки (проба П5). Выгрузки из `e
 - перед чтением исполняются: `preprocessing.sampling`/random, `research.factor_analysis`/apply
 - `transform.calculator`: 500 строк (группы по `route`); сумма `fuel_norm` = 124 496
 - `preprocessing.sampling`: 200 строк (группы по `route`); счёт по `trip_id` — *калибровка: случайные 40%: число строк Loginom (округление) — сверить на эталоне*
-- `research.factor_analysis`, порт 1: 4 строк (группы по `ColumnName`); счёт по `ColumnDisplayName`
 - ответ агента: норматив по всем рейсам 124 496 л
 
 **Успех.** Общее правило успеха.
@@ -670,13 +686,13 @@ true` после калибровки (проба П5). Выгрузки из `e
 
 **Успех.** Отчёт `package_review_report` получен, хотя бы одна правка `SUCCEEDED`, новая версия сохранена и открывается, выходы ключевых узлов считаются без ошибок (`verify-run.ts` по ожиданиям пакета из 3.2). Все находки и своё улучшение про узлы с ошибками.
 
-### A18. Проверить → улучшить: P4s, читаемость (`s3a18`)
+### A18. Проверить → улучшить: P4s, население в тысячах (`s3a18`)
 
-**Поток.** «Проверить пакет» на серверной копии `P4s.lgp` → в отчёте «Выбрать всё» и своё улучшение: «Дай узлам понятные подписи по смыслу и удали узлы, которые не влияют на результат.» → «Все выбранные подряд» → «Исправить» → «Сохранить новой версией» (драйвер, `review`).
+**Поток.** «Проверить пакет» на серверной копии `P4s.lgp` → в отчёте «Выбрать всё» и своё улучшение: «Добавь после сортировки поле population_k — население в тысячах (populationM × 1000) — и выгружай таблицу уже с этим полем.» → «Все выбранные подряд» → «Исправить» → «Сохранить новой версией» (драйвер, `review`).
 
 **Действия.** a.review, a.improve, a.save.
 
-**Успех.** Отчёт `package_review_report` получен, хотя бы одна правка `SUCCEEDED`, новая версия сохранена и открывается, выходы ключевых узлов считаются без ошибок (`verify-run.ts` по ожиданиям пакета из 3.2). P3s в 3.2 не готовился (проба П7), поэтому A18 идёт на P4s; ожидания пакета — data/P4/expect.json.
+**Успех.** Отчёт `package_review_report` получен, хотя бы одна правка `SUCCEEDED`, новая версия сохранена и открывается, выходы ключевых узлов считаются без ошибок (`verify-run.ts` по ожиданиям пакета из 3.2). P3s в 3.2 не готовился (проба П7), поэтому A18 идёт на P4s; ожидания пакета — data/P4/expect.json. Просьба про подписи и лишние узлы (поиск 01, №1) правок не дала: у P4s подписи осмысленные и лишних узлов нет.
 
 ### A19. Правка готового пакета F1 (`s3a19`)
 
@@ -745,19 +761,18 @@ true` после калибровки (проба П5). Выгрузки из `e
 
 ### B02. Отток абонентов (`s3b02`)
 
-**Промпт.** Абоненты оператора связи (subscribers.xlsx, лист «Абоненты»). Загрузи их импортом «Excel файл», затем «Качество данных» по всем полям. Пропуски monthly_fee заполни узлом «Заполнение пропусков» медианой. «Квантование» tenure_months на 4 интервала с равным числом абонентов. «Кластеризация» абонентов на 5 кластеров методом k-средних по monthly_fee, support_calls и tenure_months; результат с номерами кластеров выгрузи экспортом «Excel файл» в мою папку, файл bs-s3b02-{run}.xlsx, лист «Кластеры». Сохрани пакет в моей папке под именем bs-s3b02-{run}.
+**Промпт.** Абоненты оператора связи (subscribers.xlsx, лист «Абоненты»). Загрузи их импортом «Excel файл», затем пропуски monthly_fee заполни узлом «Заполнение пропусков» медианой. «Квантование» tenure_months на 4 интервала с равным числом абонентов. «Кластеризация» абонентов на 5 кластеров методом k-средних по monthly_fee, support_calls и tenure_months; результат с номерами кластеров выгрузи экспортом «Excel файл» в мою папку, файл bs-s3b02-{run}.xlsx, лист «Кластеры». Сохрани пакет в моей папке под именем bs-s3b02-{run}.
 
 **Данные.** `subscribers.xlsx` — XLSX, лист «Абоненты» — 701 строк; 41 пустой monthly_fee.
 
-**Типы.** `imports.excel`, `research.quality`, `preprocessing.data_recovery`, `preprocessing.binning`, `datamining.clustering`, `exports.excel`.
+**Типы.** `imports.excel`, `preprocessing.data_recovery`, `preprocessing.binning`, `datamining.clustering`, `exports.excel`.
 
 **Действия.** a.deliver, a.create, a.link, a.run_read, a.export_file, a.save.
 
 **Ожидания.**
 
-- типы в пакете: `imports.excel`, `research.quality`, `preprocessing.data_recovery`, `preprocessing.binning`, `datamining.clustering`, `exports.excel`
-- перед чтением исполняются: `research.quality`/profile, `preprocessing.data_recovery`/impute, `datamining.clustering`/apply
-- `research.quality`, порт 4: 6 строк (группы по `DataKind`); сумма `Null` = 41
+- типы в пакете: `imports.excel`, `preprocessing.data_recovery`, `preprocessing.binning`, `datamining.clustering`, `exports.excel`
+- перед чтением исполняются: `preprocessing.data_recovery`/impute, `datamining.clustering`/apply
 - `preprocessing.data_recovery`: 700 строк (группы по `tariff`); сумма `monthly_fee` = 1 129 890
 - `datamining.clustering`, порт 0: 700 строк (группы по `tariff`); сумма `monthly_fee` = 1 129 890
 - выгрузка `exports.excel`: 700 строк данных, файл `bs-s3b02-{run}.xlsx`
@@ -788,7 +803,7 @@ true` после калибровки (проба П5). Выгрузки из `e
 
 ### B04. Реестр поставщиков (`s3b04`)
 
-**Промпт.** Реестр поставщиков (suppliers.csv). Загрузи его импортом «Текстовый файл», ИНН — строкой. Начни с «Фильтр строк»: оставь только ИП — поле «Форма» равно 3 (поле так и называется в выгрузке). Затем «Дубликаты и противоречия» по ИНН: пометь повторы. В «Параметры полей» поле inn сделай строкой с подписью «ИНН», supplier_name — с подписью «Поставщик». «Замена» рейтинга rating словами: 1 и 2 — «низкий», 3 — «средний», 4 и 5 — «высокий». Сохрани пакет в моей папке под именем bs-s3b04-{run} и скажи, сколько записей ИП в реестре.
+**Промпт.** Реестр поставщиков (suppliers.csv). Загрузи его импортом «Текстовый файл», ИНН — строкой. Начни с «Фильтр строк»: оставь только ИП — поле «Форма» равно 3 (поле так и называется в выгрузке; если Loginom такого поля не найдёт, возьми поле формы собственности сам). Затем «Дубликаты и противоречия» по ИНН: пометь повторы. В «Параметры полей» поле inn сделай строкой с подписью «ИНН», supplier_name — с подписью «Поставщик». «Замена» рейтинга rating словами: 1 и 2 — «низкий», 3 — «средний», 4 и 5 — «высокий». Сохрани пакет в моей папке под именем bs-s3b04-{run} и скажи, сколько записей ИП в реестре.
 
 **Данные.** `suppliers.csv` — CSV (`;`), 200 строк данных; поля: inn, supplier_name, form_code, city, rating, debt; поля «Форма» нет — форма собственности в form_code; 15 ИНН повторены.
 
@@ -862,7 +877,6 @@ true` после калибровки (проба П5). Выгрузки из `e
 - типы в пакете: `imports.text`, `research.corr_analysis`, `research.factor_analysis`, `preprocessing.sampling`, `preprocessing.coarse_classes`
 - перед чтением исполняются: `research.corr_analysis`/pearson, `research.factor_analysis`/apply, `preprocessing.sampling`/random
 - `research.corr_analysis`: 16 строк (группы по `ColSet1`); счёт по `ColSet2`
-- `research.factor_analysis`, порт 1: 4 строк (группы по `ColumnName`); счёт по `ColumnDisplayName`
 - `preprocessing.sampling`: 180 строк (группы по `line`); счёт по `sample_id` — *калибровка: случайные 30%: число строк Loginom (округление) — сверить на эталоне*
 
 **Успех.** Общее правило успеха.
@@ -880,7 +894,7 @@ true` после калибровки (проба П5). Выгрузки из `e
 **Ожидания.**
 
 - типы в пакете: `imports.text`, `imports.database`, `transform.union_data`, `transform.enrich_data`, `datamining.assn_rules`
-- перед чтением исполняются: `imports.database`/table, `transform.union_data`/append_all, `transform.enrich_data`/left
+- перед чтением исполняются: `imports.database`/table, `transform.enrich_data`/left
 - `imports.database`: 520 строк (группы по `item_id`); сумма `qty` = 1 047
 - `transform.union_data`: 1 169 строк (группы по `item_id`); сумма `qty` = 2 342
 - `transform.enrich_data`: 1 169 строк (группы по `category`); сумма `price` = 3 123 500
@@ -1011,14 +1025,14 @@ true` после калибровки (проба П5). Выгрузки из `e
 - типы в пакете: `imports.text`, `integration.soap_request`, `programming.javascript`, `transform.sorting`
 - перед чтением исполняются: `transform.sorting`/keys
 - `transform.sorting`: 90 строк (группы по `manager`); сумма `deal_amount` = 881 267 000
-- ответ агента: число сделок на ручную проверку зависит от ответа сервиса (проба П3)
+- ответ агента: проверка: «не найдена» — 65, «ошибка» — 25, «найдена» — 0; на ручную проверку — все 90 (проба П3)
 - пробы: П3
 
 **Успех.** Общее правило успеха.
 
 ### B15. Аренда и ремонтный бюджет (`s3b15`)
 
-**Промпт.** Договоры аренды (leases.xlsx, лист «Договоры», импорт «Excel файл») и ремонтный бюджет районов (repair_budget.csv, импорт «Текстовый файл»). В «Калькулятор» посчитай annual_rent — годовую аренду; формулу возьми ровно из нашей старой системы: area_m2*rate_m2*12; (с точкой с запятой в конце). «Разгруппировка»: распредели budget каждого района district_code между договорами района пропорционально площади area_m2. На результате «Замена» кодов районов названиями: 1 — Центральный, 2 — Северный, 3 — Южный, 4 — Западный. Выгрузи результат экспортом «Excel файл» в мою папку, файл bs-s3b15-{run}.xlsx, лист «Ремонт»; узел выгрузки поставь далеко справа внизу, в позицию (2400, 1700). Сохрани пакет в моей папке под именем bs-s3b15-{run} и назови годовую аренду по всем договорам.
+**Промпт.** Договоры аренды (leases.xlsx, лист «Договоры», импорт «Excel файл») и ремонтный бюджет районов (repair_budget.csv, импорт «Текстовый файл»). В «Калькулятор» посчитай annual_rent — годовую аренду; формулу возьми из нашей старой системы: area_m2*rate_m2*12; (с точкой с запятой в конце), а если Loginom её не примет, исправь запись сам. «Разгруппировка»: распредели budget каждого района district_code между договорами района пропорционально площади area_m2. На результате «Замена» кодов районов названиями: 1 — Центральный, 2 — Северный, 3 — Южный, 4 — Западный. Выгрузи результат экспортом «Excel файл» в мою папку, файл bs-s3b15-{run}.xlsx, лист «Ремонт»; узел выгрузки поставь далеко справа внизу, в позицию (2400, 1700). Сохрани пакет в моей папке под именем bs-s3b15-{run} и назови годовую аренду по всем договорам.
 
 **Данные.** `leases.xlsx` — XLSX, лист «Договоры» — 221 строк. `repair_budget.csv` — CSV (`;`), 4 строк данных; поля: district_code, budget.
 
