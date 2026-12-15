@@ -85,7 +85,9 @@ export async function configureCondition(page,task,readNode=readPreparedNodeCont
   for(;;){if(await page.evaluate(o=>{const a=document.activeElement,t=a?.closest('[data-tid]')?.getAttribute('data-tid')??'';
     return a?.tagName==='INPUT'&&(t===o||t.startsWith(o+';')||t.startsWith(o+'-'))&&a.checkVisibility();},owner))return;
    need(Date.now()<ceiling,'cell editor did not open');await page.waitForTimeout(Math.min(100,remaining()));}};
- const typeValue=async text=>{await page.keyboard.press('Control+A');await page.keyboard.type(text);await page.keyboard.press('Enter');effect=true;};
+ // Control+A only moves the caret on macOS (A13: the name was prepended); select
+ // the editor text with the platform select-all before typing.
+ const typeValue=async text=>{await page.keyboard.press('ControlOrMeta+A');await page.keyboard.type(text);await page.keyboard.press('Enter');effect=true;};
  const next=async(expected)=>{await click(root+';btnNext');
   const s=await state(s=>s.page===expected||s.error!==null,'page '+expected);
   need(s.error===null,'Loginom refused the page: '+s.error);return s;};
@@ -181,5 +183,34 @@ export async function configureCondition(page,task,readNode=readPreparedNodeCont
   return {status:'SUCCEEDED',verified:true,effect_possible:effect,cleanup_complete:true,node_context:await owned(),
    configuration:{verified:true,mode:task.mode,ports,branches,conditions,debug_mode:false,node_context:owner},
    validation:{status:'accepted_by_loginom_next',node_context:owner}};
- }catch(error){return {status:effect?'AMBIGUOUS':'NOT_APPLIED',verified:false,effect_possible:effect,cleanup_complete:!effect,node_context:owner,error:'['+phase+'] '+error.message};}
+ }catch(error){
+  // A stop after a gesture left this node's uncommitted draft open, and the
+  // Desktop release could not prove it unedited (A13: NODE_RELEASE_REFUSED).
+  // Close only this wizard; cleanup holds once the same node is back on its graph.
+  const discarded=effect&&owner?await discardDraft().catch(()=>false):false;
+  return {status:effect?'AMBIGUOUS':'NOT_APPLIED',verified:false,effect_possible:effect,cleanup_complete:!effect||discarded,
+   ...(discarded?{draft_discarded:true,settings_applied:false}:{}),node_context:owner,error:'['+phase+'] '+error.message};
+ }
+ // Only the same owned wizard is touched. Escape closes its own open cell
+ // editor or field list (tids under the wizard root) without a choice; Close
+ // then asks the native question, and only that question is answered.
+ async function discardDraft(){
+  await owned();
+  for(let i=0;i<2&&await page.evaluate(r=>{const own=e=>(e?.closest('[data-tid]')?.getAttribute('data-tid')??'').startsWith(r+';'),a=document.activeElement;
+   return a?.tagName==='INPUT'&&own(a)||[...document.querySelectorAll('[data-tid*=";boundlist"]')].some(e=>own(e)&&e.checkVisibility());},root);i++)
+   {await page.keyboard.press('Escape');await owned();}
+  await at(root+';btnClose').click({timeout:Math.min(15000,remaining())});
+  const ceiling=Math.min(task.deadline,Date.now()+15000);
+  for(;;){
+   const c=await readNode(page,b);
+   if(c.verified===true&&c.surface==='graph'&&c.locked===false&&['document_id','workflow_id','node_id'].every(k=>c[k]===owner[k]))return true;
+   const yes=await page.evaluate(()=>{const boxes=[...document.querySelectorAll('.x-message-box')].filter(e=>e.checkVisibility());
+    if(boxes.length!==1||boxes[0].innerText.replace(/\s+/g,' ').trim()!=='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет')return null;
+    const bs=[...boxes[0].querySelectorAll('[data-tid]')].filter(e=>/^msgbox(?:-1)?;tlb;yes$/.test(e.getAttribute('data-tid'))&&e.textContent.trim()==='Да'&&e.checkVisibility());
+    if(bs.length!==1)return null;const r=bs[0].getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};});
+   if(yes)await page.mouse.click(yes.x,yes.y);
+   if(Date.now()>=ceiling)return false;
+   await page.waitForTimeout(Math.min(150,remaining()));
+  }
+ }
 }

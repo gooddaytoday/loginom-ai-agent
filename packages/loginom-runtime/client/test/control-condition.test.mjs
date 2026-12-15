@@ -155,3 +155,79 @@ for(const [name,options,message] of [
  assert.equal(w.log.some(([a,s])=>a==='type'||s?.includes('boundlist')),false);
  assert.equal(w.log.filter(([,s])=>s?.includes(';btnNext')).length,1);
 });
+
+// A13 (Beta, macOS): renaming the default branch stopped with «Condition branch
+// name did not settle». In the runtime Chromium on macOS Control+A only moves the
+// caret to the line start, so the typed name was prepended to the old one
+// (ctrla.mjs on the Mac: "СводУсловие 1"). This wizard keeps macOS key semantics.
+function branchWizard(t,{foreign=false}={}){
+ let clock=Date.now();t.mock.method(Date,'now',()=>clock);
+ const ui={page:'ports',name:'Условие 1',editor:null,picker:false,conditions:[],question:false,closed:false,log:[]};
+ const options=[['store_id',false],['mode',true]].map(([name,variable],i)=>({record_id:'f'+i,name,variable,socket_guid:variable?'v':'t',data_type:1}));
+ const read=()=>ui.page==='ports'?{verified:true,page:'ports',error:null,ports:[
+  {index:0,record_id:'1',kind:'table',name:'',label:'Порт1',pass_to_output:true},{index:1,record_id:'2',kind:'variables',name:'',label:'Порт2',pass_to_output:true}]}
+  :ui.page==='done'?{verified:true,page:'done',error:null}
+  :{verified:true,page:'branches',error:null,branches:[{index:0,record_id:'b',name:ui.name,active_in_debug:false}],selected_branch:0,debug_mode:false,
+   conditions:structuredClone(ui.conditions),field_options:ui.picker?options:null};
+ const edit=target=>{ui.editor={target,text:target==='name'?ui.name:String(ui.conditions[0]?.value??''),selected:false};ui.editor.caret=ui.editor.text.length;};
+ const locator=selector=>({count:async()=>1,first(){return this;},waitFor:async()=>{},
+  click:async()=>{ui.log.push('click '+selector.split(';').at(-1).split('"')[0]);
+   if(selector.includes(';btnClose'))ui.question=true;
+   else if(selector.includes(';btnNext'))ui.page=ui.page==='ports'?'branches':'done';
+   else if(selector.includes('ConditionsView;btnAdd'))ui.conditions=[{index:0,record_id:'c',field_text:null,field:null,data_type:1,aggregation:0,relation:'=',value:null,or:false,case_sensitive:false}];
+   else if(selector.includes('colField_0'))ui.editor={target:'field'};
+   else if(selector.includes('trg_picker'))ui.picker=true;
+   else if(selector.includes('boundlist')){const o=options.find(o=>selector.includes(JSON.stringify(o.record_id)));ui.conditions[0].field={name:o.name,variable:o.variable,socket_guid:o.socket_guid,data_type:o.data_type};ui.picker=false;}
+   else if(selector.includes('colCompareValue_0'))edit('value');},
+  dblclick:async()=>{if(selector.includes('colBranch_'))edit('name');}});
+ const keyboard={
+  press:async key=>{const e=ui.editor;ui.log.push(key);
+   if(key==='Escape'){if(ui.picker)ui.picker=false;else ui.editor=null;}
+   else if(key==='ControlOrMeta+A'||key==='Meta+A'){if(e)e.selected=true;}
+   else if(key==='Control+A'){if(e){e.selected=false;e.caret=0;}}
+   else if(key==='Enter'&&e){
+    if(e.target==='name')ui.name=e.text;
+    if(e.target==='value')ui.conditions[0].value=/^-?\d+$/.test(e.text)?Number(e.text):e.text;
+    ui.editor=null;}},
+  type:async text=>{const e=ui.editor;if(!e?.text&&e?.text!=='')return;
+   if(e.selected){e.text=text;e.selected=false;}else e.text=e.text.slice(0,e.caret)+text+e.text.slice(e.caret);e.caret+=text.length;}};
+ // The native close question is answered by a click on its own «Да».
+ const page={locator,keyboard,waitForTimeout:async ms=>{clock+=ms;},
+  mouse:{click:async()=>{if(ui.question){ui.log.push('confirm close');ui.question=false;ui.closed=true;}}},
+  evaluate:async(fn,arg)=>{if(fn===read)return read(arg);const code=fn.toString();
+   if(code.includes(';boundlist'))return ui.picker||!!ui.editor;
+   if(code.includes('x-message-box'))return ui.question?{x:1,y:1}:null;
+   return true;}};
+ // foreign: another wizard replaces this one once the field list opens.
+ const readNode=async()=>({verified:true,surface:ui.closed?'graph':'wizard',...(ui.closed?{locked:false}:{}),document_id:'d',workflow_id:'w',node_id:foreign&&ui.picker?'other':'c'});
+ return {ui,run:parameters=>configureCondition(page,{mode:'variable_branch',parameters,binding:{workflow_ref:{prefix:'MF;TF-1'}},deadline:clock+60000},readNode,read)};
+}
+
+test('variable_branch replaces the default branch name with the platform select-all, then sets the variable condition',async t=>{
+ const w=branchWizard(t),r=await w.run({branches:[{name:'Свод',variable:'mode',operator:'=',value:1}]});
+ assert.equal(r.status,'SUCCEEDED',r.error);
+ assert.equal(w.ui.name,'Свод');
+ assert.deepEqual(r.configuration.branches,[{index:0,name:'Свод'}]);
+ assert.deepEqual(r.configuration.conditions,[{index:0,variable:'mode',relation:'=',value:1}]);
+ assert.equal(w.ui.page,'done');
+});
+
+// A13: after a gesture the stop left the uncommitted wizard open and release
+// refused it in the Desktop. Here the field list is still open when the named
+// variable is missing: the procedure closes the list, then its own wizard.
+test('a stop after a gesture discards only its own draft and reports cleanup once the node is back on its graph',async t=>{
+ const w=branchWizard(t),r=await w.run({branches:[{name:'Свод',variable:'nosuch',operator:'=',value:1}]});
+ assert.equal(r.status,'AMBIGUOUS');assert.equal(r.effect_possible,true);
+ assert.match(r.error,/^\[condition\] Condition variable "nosuch" is not an input variable/);
+ assert.equal(r.cleanup_complete,true);assert.equal(r.draft_discarded,true);assert.equal(r.settings_applied,false);
+ assert.equal(w.ui.closed,true);assert.equal(w.ui.picker,false);
+ assert.deepEqual(w.ui.log.slice(w.ui.log.indexOf('Escape')),['Escape','Escape','click btnClose','confirm close']);
+});
+
+test('a stop under another owner presses no key and leaves cleanup unconfirmed',async t=>{
+ const w=branchWizard(t,{foreign:true}),r=await w.run({branches:[{name:'Свод',variable:'mode',operator:'=',value:1}]});
+ assert.equal(r.status,'AMBIGUOUS');assert.match(r.error,/owner changed/);
+ assert.equal(r.cleanup_complete,false);assert.equal(r.draft_discarded,undefined);
+ assert.equal(w.ui.closed,false);
+ assert.deepEqual(w.ui.log.filter(e=>e==='Escape'||e.startsWith('click btnClose')||e==='confirm close'),[]);
+});
