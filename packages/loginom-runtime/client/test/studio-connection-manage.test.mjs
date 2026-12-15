@@ -269,6 +269,86 @@ test('list returns complete redacted inventory and restores the root in both acc
   assert.equal((await f.run('list')).status, 'NOT_APPLIED');
 });
 
+test('list hides labels derived from configured connection paths', async () => {
+  const f = connectionFixture({ cards: [
+    { icon: rest, path: ' intranet-gw ', title: 'Gateway card', auto: true },
+    { icon: rest, path: ' intranet-gw ', title: 'Copy of INTRANET-GW' },
+    { path: 'data/demo.db', title: 'SQLite data/demo.db' },
+    { path: 'C:demo.db', title: 'SQLite database', auto: true },
+    { icon: rest, path: 'internal.local/api', title: 'SmokeREST' },
+    { path: 'demo.db', title: 'SQLite demo.db', auto: true },
+    { path: 'data/demo.db', title: 'SmokeSQLite' },
+  ] });
+  const result = await f.run('list');
+  assert.equal(result.status, 'SUCCEEDED');
+  const rows = result.output.connections;
+  for (const row of rows.slice(0, 4)) {
+    assert.equal(row.label_redacted, true, row.connection_id);
+    assert.equal(Object.hasOwn(row, 'label'), false);
+  }
+  assert.deepEqual(rows.slice(4).map(row => row.label), ['SmokeREST', 'SQLite demo.db', 'SmokeSQLite']);
+});
+
+test('list and prepare share the filter for secret and address-like labels', async () => {
+  const sensitive = [
+    'REST: internal.local/api', 'internal.local/api', 'internal.local:8080', 'localhost:8080',
+    'localhost/api', '192.0.2.1', 'Пароль: demo', 'Токен: demo', 'Password: demo', 'Bearer demo-tok',
+    'Доступ (Секрет = demo)', 'КЛЮЧ: demo', 'Passwd = demo', 'PWD: demo', 'Authorization: demo',
+    'Api-Key: demo', 'Access_Key=demo', 'PrivateKey: demo', 'Auth = demo', 'Secret: demo',
+  ];
+  const safe = ['SmokeSQLite', 'SQLite smoke label', 'REST-сервис', 'v2.1', 'Отчёт 2026.12',
+    'Ключевые клиенты', 'Парольная политика', 'межпароль: демо'];
+  const f = connectionFixture({ cards: [
+    { icon: rest, path: 'internal.local/api', title: 'REST: internal.local/api', auto: true },
+    { icon: rest, path: 'internal.local/api', title: 'REST: internal.local/api' },
+    ...sensitive.map(title => ({ title })),
+    { icon: rest, path: 'internal.local/api', title: 'SmokeREST' },
+    ...safe.map(title => ({ title })),
+  ] });
+  const result = await f.run('list');
+  assert.equal(result.status, 'SUCCEEDED');
+  const hidden = result.output.connections.slice(0, sensitive.length + 2);
+  const visible = result.output.connections.slice(sensitive.length + 2);
+  assert.ok(hidden.every(row => row.label_redacted === true && !Object.hasOwn(row, 'label')));
+  assert.deepEqual(visible.map(row => row.label), ['SmokeREST', ...safe]);
+
+  const context = createStudioFixture().workspaceContext;
+  for (const label of sensitive) {
+    assert.throws(() => op().prepare({ ...request, action: 'clone', label }, context), /safe nonblank label/, label);
+    assert.throws(() => op().prepare({ ...request, action: 'rename', connection_id: id(1), new_label: label }, context),
+      /safe nonblank label/, label);
+  }
+  for (const label of ['SmokeREST', ...safe]) {
+    const prepared = op().prepare({ ...request, action: 'rename', label, new_label: label }, context);
+    assert.equal(prepared.browserTask.parameters.label, label);
+    assert.equal(prepared.browserTask.parameters.new_label, label);
+  }
+});
+
+test('receipt validation independently rejects sensitive labels in list and card outputs', () => {
+  const row = { connection_id: id(2), provider: 'rest', group: 'REST-сервис', generated_title: true,
+    active: false, status: 'untested', access_modifier: 'private', deletable: true };
+  for (const [action, extras] of [
+    ['list', {}], ['clone', { source_connection_id: id(1) }], ['reset_label', {}], ['set_access', {}],
+    ['test', { test_passed: true, status: 'off' }],
+  ]) {
+    const parameters = { document_id: request.document_id, workflow_id: request.workflow_id, action };
+    if (action !== 'list') parameters.connection_id = action === 'clone' ? id(1) : id(2);
+    if (action === 'set_access') parameters.access_modifier = 'private';
+    const validate = labelFields => {
+      const card = { ...row, ...extras, ...labelFields };
+      const output = { document_id: parameters.document_id, workflow_id: parameters.workflow_id, action, package_saved: false,
+        ...(action === 'list' ? { connections: [card] } : card) };
+      op().validateReceipt({ parameters }, { status: 'SUCCEEDED', effect_possible: action !== 'list', output });
+    };
+    assert.doesNotThrow(() => validate({ label_redacted: true }), action);
+    assert.doesNotThrow(() => validate({ label: 'SmokeREST' }), action);
+    for (const label of ['REST: internal.local/api', 'internal.local/api', 'Пароль: demo']) {
+      assert.throws(() => validate({ label }), /receipt differs/, `${action}: ${label}`);
+    }
+  }
+});
+
 test('rename and reset confirm label mode, close the menu and avoid clicking an already automatic label', async () => {
   const f = connectionFixture();
   assert.equal((await f.run('rename', { label: 'Cache', new_label: 'Обновлённая метка' })).output.label, 'Обновлённая метка');
@@ -281,6 +361,16 @@ test('rename and reset confirm label mode, close the menu and avoid clicking an 
     assert.doesNotMatch(JSON.stringify({ parameters, outcome }), /Обновлённая метка|"label":/);
   }
   assert.equal(op().redactForLog({ output: { label: 'Sample' } }).output.label, undefined);
+});
+
+test('rename refuses a new label that would expose the target address before editing', async () => {
+  const f = connectionFixture({ cards: [{ icon: rest, path: 'intranet-gw', title: 'SmokeREST' }] });
+  const result = await f.run('rename', { connection_id: id(1), new_label: 'Copy of INTRANET-GW' });
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.code, 'CONNECTION_RENAME_LABEL_UNSAFE');
+  assert.equal(result.effect_possible, false);
+  assert.equal(f.records[0].data.Title, 'SmokeREST');
+  assert.ok(!f.gestures.includes('btnRenameConnection'));
 });
 
 test('clone keeps original status, assigns a new GUID and inherits access', async () => {

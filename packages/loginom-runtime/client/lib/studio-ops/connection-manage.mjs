@@ -35,7 +35,9 @@ function normalizeGuid(value) {
 }
 
 function sensitiveLabel(value) {
-  return /:\/\/|\b(?:password|token|secret|api[_-]?key|key)\s*=|[^\s:@]+:[^\s:@]+@|^\s*(?:[/\\]|[a-z]:[/\\]|(?:https?|ftp|mailto|file):|www\.)/iu.test(value);
+  return /:\/\/|[^\s:@]+:[^\s:@]+@|^\s*(?:[/\\]|[a-z]:[/\\]|(?:https?|ftp|mailto|file):|www\.|REST:\s*\S)/iu.test(value)
+    || /(?:^|[^\p{L}\p{N}_])(?:(?:password|passwd|pwd|token|secret|(?:api|access|private)[_-]?key|auth(?:orization)?|key|пароль|токен|секрет|ключ)\s*[:=]|bearer\s+\S)/iu.test(value)
+    || /(?:^|[^\p{L}\p{N}_.-])(?:(?:localhost|(?:[a-z0-9-]+\.)+[a-z]{2,})(?:[/?#]|:\d)|(?:\d{1,3}\.){3}\d{1,3}(?![\p{L}\p{N}_.-]))/iu.test(value);
 }
 
 export const connectionManageOp = {
@@ -312,8 +314,15 @@ function openSurface(task, runtime, guid, sensitive, access, statuses) {
     : icon === 'bg-vendor-icon-restclientconnection' ? 'rest'
     : /^bg-vendor-icon-(?:xsdfilesconnection|(?:xsd|xsdschema)(?:connection|set)?)$/.test(icon) ? 'xsd' : 'other';
   const cardGuid = async value => guid(value) ?? guid(await value?.Guid) ?? guid(await value?.FConnectionNode?.Guid);
-  const display = ({ record: _record, path: _path, rawLabel, ...data }) =>
-    sensitive(rawLabel) || rawLabel.length > 5000 ? { ...data, label_redacted: true } : { ...data, label: rawLabel };
+  const display = ({ record: _record, path, rawLabel, ...data }) => {
+    const trimmedPath = path.trim();
+    const privatePath = trimmedPath !== ''
+      && (data.provider !== 'sqlite' || /[/\\]|^[a-z]:/i.test(trimmedPath) || sensitive(trimmedPath));
+    const exposesPath = privatePath
+      && (data.generated_title === true || rawLabel.toLowerCase().includes(trimmedPath.toLowerCase()));
+    return exposesPath || rawLabel.length > 5000 || sensitive(rawLabel)
+      ? { ...data, label_redacted: true } : { ...data, label: rawLabel };
+  };
   const props = ['path', 'rawLabel', 'group', 'provider', 'generated_title', 'status', 'access_modifier', 'deletable'];
   const unchanged = (a, b, skip = []) => b && props.every(name => skip.includes(name) || a[name] === b[name]);
   let initial, target, consumers, expected, menuOpened = false, beforeDialog, testPassed;
@@ -538,6 +547,8 @@ function openSurface(task, runtime, guid, sensitive, access, statuses) {
         return inventoryError(matches.length ? 'LABEL_AMBIGUOUS' : 'NOT_FOUND');
       target = action === 'deactivate_all' ? rows[0] : matches[0];
       if (action === 'clone' && rows.length === 200) return inventoryError('CAPACITY');
+      if (action === 'rename' && display({ ...target, rawLabel: new_label, generated_title: false }).label_redacted)
+        return inventoryError('RENAME_LABEL_UNSAFE');
       if (action === 'reset_label' && target.generated_title || action === 'set_access' && target.access_modifier === access_modifier)
         return { output: display(target) };
       if (action === 'delete') {
