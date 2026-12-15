@@ -1,3 +1,4 @@
+import {sqliteCode, sqlitePatch, sqliteSettings, validSqliteReceipt} from './connection-sqlite.mjs';
 import {configureRest, restSurface, restVendor, validateRestUrl} from './connection-rest.mjs';
 import {configureXsd, xsdSurface, validateXsdPath} from './connection-xsd.mjs';
 
@@ -8,7 +9,7 @@ const database = {type:'string', minLength:1, maxLength:512};
 const shape = (properties, required = Object.keys(properties)) => ({
   type:'object', additionalProperties:false, properties, required,
 });
-const actions = ['create','update','read','set_active','add_reference','create_rest','create_xsd'];
+const actions = ['create','update','read','set_active','add_reference','create_rest','create_xsd','read_sqlite','update_sqlite','cancel_sqlite','test_sqlite','connect_sqlite'];
 const webAddress = {type:'string',minLength:1,maxLength:2048};
 const xsdPath = {type:'string',minLength:1,maxLength:1024};
 const authentication = {enum:['none','basic'],description:'Required for create_rest. Use none only when the user explicitly requests «Не требуется». Basic is rejected before opening Studio.'};
@@ -18,6 +19,11 @@ const fields = {
   create_rest:['label','base_url','authentication'],
   create_xsd:['label','xsd_path'],
   update:['connection_id','label','database'],
+  test_sqlite:['connection_id','label','settings','file_picker'],
+  cancel_sqlite:['connection_id','label','settings','file_picker'],
+  update_sqlite:['connection_id','label','settings','file_picker','accept_empty','refresh_title'],
+  read_sqlite:['connection_id','label'],
+  connect_sqlite:['connection_id','label','settings'],
   read:['connection_id','label'],
   set_active:['connection_id','label','active'],
   add_reference:['connection_id','label'],
@@ -26,13 +32,18 @@ const actionKey = 'connection.card';
 const limits = {cards:200,nodes:200,links:400};
 
 // SQLite values are plain IDs or Studio storage paths, never connection URIs.
-function sqliteValue(value, mode) {
-  if (typeof value!=='string' || value.length>512 || value.trim()!==value || !value) return false;
+function sqliteValue(value, mode, allowEmpty=false, allowRelative=false) {
+  if (typeof value!=='string' || value.length>512) return false;
+  if (allowEmpty && (value==='' || mode!=='file' && /^ +$/.test(value))) return true;
+  if (value.trim()!==value || !value) return false;
   // The Studio list exposes the path without the memory flag.
   const absolute = value.startsWith('/');
-  if ((mode??(absolute?'file':'memory'))==='memory') return !absolute && /^[A-Za-z0-9/_.]+$/.test(value);
-  const segment = part => /^[\p{L}\p{N}_. -]+$/u.test(part) && part!=='.' && part!=='..' && part.trim()===part;
-  return absolute && value.slice(1).split('/').every(segment);
+  const memoryId = value===':memory:' || /^[\p{L}\p{N}_.! -]+$/u.test(value) || /^[A-Za-z0-9/_.]+$/.test(value);
+  if (mode==='memory') return !absolute && memoryId;
+  if (mode===undefined && !absolute && memoryId) return true;
+  const segment = part => /^[\p{L}\p{N}_. -]+$/u.test(part)
+    && part!=='.' && part!=='..' && part.trim()===part;
+  return (absolute || allowRelative) && value.slice(absolute?1:0).split('/').every(segment);
 }
 
 function connectionGuid(value) {
@@ -43,11 +54,12 @@ function connectionGuid(value) {
 export const connectionCardOp = {
   tool:{
     name:'dock_connection_card',
-    description:'Manage one connection in the prepared module scenario. Select an exact label or connection_id (GUID). SQLite create needs label, mode memory/file and database (ID or Studio storage path). For create_rest, ask the user to specify authentication if it is missing. Only an explicit request for «Не требуется» permits authentication none and creates one inactive REST GET card with an unused label and nonsecret base_url, without contacting the service. Refuse Basic before opening Studio or creating a card because Studio cannot verify that the password field is empty. Do not substitute none. Use create_xsd with an unused label and one synthetic xsd_path in your prepared inputs directory for a local schema test. The user’s chat history can retain base_url and xsd_path. Use only nonsecret values, without private URLs, keys, tokens or other confidential data. Update an inactive SQLite memory ID with database. Read safe fields, set_active with active, or add_reference for any existing provider. Inspect the same operation_id after uncertainty.',
+    description:'Manage one connection in the prepared module scenario. Select an exact label or connection_id (GUID). SQLite create needs label, mode memory/file and database (ID or Studio storage path). For create_rest, ask the user to specify authentication if it is missing. Only an explicit request for «Не требуется» permits authentication none and creates one inactive REST GET card with an unused label and nonsecret base_url, without contacting the service. Refuse Basic before opening Studio or creating a card because Studio cannot verify that the password field is empty. Do not substitute none. Use create_xsd with an unused label and one synthetic xsd_path in your prepared inputs directory for a local schema test. The user’s chat history can retain base_url and xsd_path. Use only nonsecret values, without private URLs, keys, tokens or other confidential data. Update an inactive SQLite memory ID with database. For an inactive SQLite wizard use read_sqlite, update_sqlite or cancel_sqlite with a settings patch, test_sqlite (check test_passed, discards edits) or connect_sqlite. Testing can create a file or change WAL even after cancellation. Require explicit permission for create_if_missing. For set_active activation of a file with creation enabled, use connect_sqlite with explicit permission. Read safe fields, set_active with active, or add_reference for any existing provider. Inspect the same operation_id after uncertainty.',
     inputSchema:shape({
       operation_id:id, document_id:id, workflow_id:id, action:{enum:actions},
       connection_id:guid, label, mode:{enum:['memory','file']}, database, active:{type:'boolean'},
-      base_url:webAddress, authentication, xsd_path:xsdPath,
+      base_url:webAddress, authentication, xsd_path:xsdPath, file_picker:{enum:['open','cancel']}, accept_empty:{type:'boolean'}, refresh_title:{type:'boolean'},
+      settings:sqlitePatch,
     },['operation_id','document_id','workflow_id','action']),
     annotations:{readOnlyHint:false, destructiveHint:false, idempotentHint:true, openWorldHint:false},
   },
@@ -56,6 +68,10 @@ export const connectionCardOp = {
     output_schema:shape({
       document_id:id, workflow_id:id, action:{enum:actions}, connection_id:guid,
       provider:{enum:['sqlite','rest','xsd','other']}, active:{type:'boolean'}, database,
+      enabled:shape(Object.fromEntries(['without_client','clear_pool','timeout','file_picker','test','finish','connect']
+        .map(key=>[key,{type:'boolean'}]))),
+      settings:sqliteSettings, tested_settings:sqliteSettings, test_passed:{type:'boolean'},
+      file_creation_possible:{type:'boolean'}, journal_change_possible:{type:'boolean'},
       node_id:id, node_label:{const:'REST connection reference'}, port:{const:'Output_Connection-0'},
       method:{const:'GET'}, authentication:{const:'none'}, url_verified:{const:true},
       xsd_path_verified:{const:true}, local_test_passed:{const:true},
@@ -78,6 +94,20 @@ export const connectionCardOp = {
       throw Error('Ask the user to choose REST GET authentication explicitly before creating a card. Use none only when the user requests «Не требуется».');
     if (provider==='rest' && args.authentication==='basic')
       throw Error('Basic authentication is unsupported for REST GET card creation because Studio cannot verify that the password field is empty. No connection card was created.');
+    if (action==='connect_sqlite' && args.settings && (args.settings.create_if_missing!==true || Object.keys(args.settings).length!==1))
+      throw Error('Connect can only confirm the existing create_if_missing flag. Apply all edits first.');
+    if (args.refresh_title && (args.settings?.title!==undefined || args.settings?.label_mode==='auto'))
+      throw Error('Refresh the existing custom label without supplying another title');
+    if (['update_sqlite','cancel_sqlite'].includes(action) && !args.refresh_title && !Object.keys(args.settings??{}).length) throw Error('Supply SQLite settings');
+    if (args.file_picker && (args.settings?.mode!=='file' || args.file_picker==='open' && !args.settings.database
+      || args.file_picker==='cancel' && action!=='cancel_sqlite')) throw Error('File picker requires a file path. Cancel only in cancel_sqlite.');
+    const empty=args.settings?.database==='' || args.settings?.mode==='memory' && /^ +$/.test(args.settings.database);
+    if (args.accept_empty && !empty) throw Error('Only an explicitly empty address can be left unconfigured');
+    if (args.settings?.database!==undefined
+      && !sqliteValue(args.settings.database,args.settings.mode,action!=='update_sqlite' || args.accept_empty))
+      throw Error('Use a plain SQLite ID or Studio storage path');
+    if (args.settings?.title!==undefined && (args.settings.label_mode==='auto' || !args.settings.title.trim()
+      || /[;|<>"'\\\p{Cc}]/u.test(args.settings.title))) throw Error('Use a nonblank custom SQLite title without Studio delimiters');
     const creating=action==='create' || !!provider;
     if (!fields[action] || Object.keys(args).some(key=>!fields[action].includes(key))
       || (creating ? !args.label || fields[action].some(key=>!Object.hasOwn(args,key)) : Number(!!args.label)+Number(!!args.connection_id)!==1)
@@ -104,17 +134,21 @@ export const connectionCardOp = {
   },
   browserCode(task) {
     const provider=task.parameters.provider;
+    const {action,active}=task.parameters;
+    const sqlite=action.endsWith('_sqlite') || action==='set_active' && active?sqliteCode():'null';
     const adapter=provider==='rest'?`{configure:${configureRest.toString()},surface:${restSurface.toString()},vendor:${JSON.stringify(restVendor)}}`
       : provider==='xsd'?`{configure:${configureXsd.toString()},surface:${xsdSurface.toString()},localFile:true}`:'null';
-    return `(${operateConnection.toString()})(page,${JSON.stringify(task)},${connectionSurface.toString()},${connectionGuid.toString()},${sqliteValue.toString()},${JSON.stringify(limits)},${adapter})`;
+    return `(${operateConnection.toString()})(page,${JSON.stringify(task)},${connectionSurface.toString()},${connectionGuid.toString()},${sqliteValue.toString()},${JSON.stringify(limits)},${adapter},${sqlite})`;
   },
   validateReceipt(operation,outcome) {
     if (outcome.status!=='SUCCEEDED') return;
     const p=operation.parameters, o=outcome.output;
+    const allowRelative=p.action==='read' || p.action==='set_active';
     if (o.document_id!==p.document_id || o.workflow_id!==p.workflow_id || o.action!==p.action
       || (p.connection_id && o.connection_id!==connectionGuid(p.connection_id))
       || (p.database!==undefined && (o.provider!=='sqlite' || o.database!==p.database))
       || (p.active!==undefined && o.active!==p.active)
+      || !validSqliteReceipt(operation.browserTask.parameters,o)
       || (p.action==='create_rest' && (o.provider!=='rest' || o.active!==false
         || o.method!=='GET' || o.authentication!==p.authentication || o.url_verified!==true))
       || (p.action!=='create_rest' && ['method','authentication','url_verified'].some(key=>Object.hasOwn(o,key)))
@@ -122,14 +156,25 @@ export const connectionCardOp = {
         || o.xsd_path_verified!==true || o.local_test_passed!==true))
       || (p.action!=='create_xsd' && ['xsd_path_verified','local_test_passed'].some(key=>Object.hasOwn(o,key)))
       || (p.action==='add_reference' && (!o.node_id || o.port!=='Output_Connection-0'))
-      || (o.database!==undefined && (o.provider!=='sqlite' || !sqliteValue(o.database,p.mode??(p.action==='update'?'memory':undefined)))))
+      || (o.database!==undefined && (o.provider!=='sqlite'
+        || !sqliteValue(o.database,p.mode??(p.action==='update'?'memory':undefined),false,allowRelative))))
       throw Error('The connection receipt differs from the admitted request');
+  },
+  redactForLog(outcome) {
+    if (!outcome.output?.action?.endsWith('_sqlite')) return outcome;
+    const {database,...output}=outcome.output;
+    for (const key of ['settings','tested_settings']) {
+      if (!output[key]) continue;
+      const {title,comment,database,...settings}=output[key];
+      output[key]=settings;
+    }
+    return {...outcome,output};
   },
   uncertainCode:'CONNECTION_CARD_UNCONFIRMED',
   inspectInstruction:'Inspect the original operation_id and the prepared module before making another change.',
 };
 
-async function operateConnection(page, task, surface, guid, safeDatabase, limits, adapter) {
+async function operateConnection(page, task, surface, guid, safeDatabase, limits, adapter, sqlite) {
   const {document_id,workflow_id,action,label,mode,database,active,provider:creatingProvider}=task.parameters;
   const creating=action==='create' || !!adapter;
   let effect=false, leftScenario=false, restoring=false, canCancelWizard=false;
@@ -137,7 +182,7 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
   let before, target, provisional, connectionsOpening, connectionsOpened=false, fileLease, fileCleanupPending=false;
   let palettePending=false, stage='scenario', paletteDetail;
   const surfaceCode=(phase,args,opening='null')=>
-    `(${surface.toString()})({task:${JSON.stringify(task)},phase:${JSON.stringify(phase)},args:${JSON.stringify(args)},guid:${guid.toString()},safeDatabase:${safeDatabase.toString()},limits:${JSON.stringify(limits)},opening:${opening},providerSurface:${adapter?.surface.toString()??'null'},vendor:${JSON.stringify(adapter?.vendor??null)}})`;
+    `(${surface.toString()})({task:${JSON.stringify(task)},phase:${JSON.stringify(phase)},args:${JSON.stringify(args)},guid:${guid.toString()},safeDatabase:${safeDatabase.toString()},limits:${JSON.stringify(limits)},opening:${opening},providerSurface:${adapter?.surface.toString()??'null'},vendor:${JSON.stringify(adapter?.vendor??null)},sqlite:${sqlite?.source??"null"}})`;
   const inspect=(phase,args={},opening=phase==='connectionsError'?connectionsOpening:null)=>opening
     ? opening.evaluate(Function('opening','return '+surfaceCode(phase,args,'opening')))
     : page.evaluate(surfaceCode(phase,args));
@@ -402,6 +447,89 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
       }
       await releaseFile();
     }
+    const openSqlite=async()=>{
+      await gesture('cardRow',{target});
+      canCancelWizard=true;
+      await gesture('listButton',{target,name:'btnConfigConnection'});
+    };
+    if (action.endsWith('_sqlite')) {
+      if (target.provider!=='sqlite' || target.active!==false) {
+        error=fail('CONNECTION_EDIT_UNAVAILABLE','Select an inactive SQLite card.');
+      } else {
+        const read=()=>inspect('sqliteSettings',{target});
+        stage='sqlite_read_settings';
+        await openSqlite();
+        const initial=await wait(async()=>{
+          const current=await read();
+          return current && (target.database===undefined || current.database===target.database)?current:null;
+        });
+        const patch=task.parameters.settings??{};
+        const setStage=value=>{stage=value;};
+        const settings=action==='read_sqlite' || action==='connect_sqlite'?initial:
+          await sqlite.configure({page,patch,initial,read,wait,remaining,safeDatabase,
+            picker:task.parameters.file_picker,refresh:task.parameters.refresh_title,gesture,inspect,target,surfaceCode,
+            control:key=>inspect('sqliteControl',{target,key}),stage:setStage});
+        const applying=action==='update_sqlite';
+        const testing=action==='test_sqlite';
+        const connecting=action==='connect_sqlite';
+        const effects=applying || testing || connecting?sqlite.effects(settings):{};
+        if (effects.file_creation_possible && patch.create_if_missing!==true) {
+          error=fail('SQLITE_CREATION_REQUIRES_PERMISSION','The action may create a database. Explicitly supply create_if_missing or turn it off.');
+        } else if (connecting) {
+          stage='sqlite_connect';
+          if (!safeDatabase(initial.database,initial.mode) || patch.create_if_missing && !initial.create_if_missing)
+            throw Error('Invalid address or unexpected creation flag');
+          await gesture('sqliteConnect',{target,settings},{mutation:true,beforeClick:()=>{canCancelWizard=false;}});
+          target=await wait(async()=>{
+            const rows=await readList({checkIcon:target.connection_id});
+            const saved=rows?.find(row=>row.connection_id===target.connection_id);
+            return saved?.provider==='sqlite' && saved.active && saved.iconMatches && otherIds(rows)===otherIds(before)?saved:null;
+          });
+          providerOutput={settings,...effects};
+        } else if (action==='read_sqlite') {
+          providerOutput={settings,enabled:await wait(()=>inspect('sqliteEnabled',{target}))};
+        } else {
+          if (testing) {
+            stage='sqlite_test';
+            providerOutput=await sqlite.test({page,settings,target,gesture,surfaceCode,inspect,wait,read,stage:setStage});
+          }
+          if (applying) {
+            stage='sqlite_finish';
+            await gesture('sqliteFinish',{target,settings},{mutation:true,beforeClick:()=>{canCancelWizard=false;}});
+            const state=await wait(async()=>await location()==='list'?'list':inspect('sqliteWarning',{target}));
+            if (state==='warning' && task.parameters.accept_empty) {
+              await gesture('sqliteAcceptEmpty',{target,settings},{mutation:true});
+            } else if (state==='warning') {
+              canCancelWizard=true;
+              effect=false;
+              error=fail('SQLITE_WIZARD_WARNING','Studio did not accept the settings. Correct the database path or ID.');
+            }
+          }
+          if (!applying || error) {
+            stage='sqlite_cancel';
+            await confirm('wizardControl',{target,field:'btnClose'},{allowDirectClose:true});
+            canCancelWizard=false;
+          }
+          const expected=applying && !error?settings:initial;
+          stage='sqlite_verify_card';
+          target=await wait(async()=>{
+            const rows=await readList();
+            const saved=rows?.find(row=>row.connection_id===target.connection_id);
+            return saved?.active===false && saved.provider==='sqlite' && otherIds(rows)===otherIds(before)?saved:null;
+          });
+          await openSqlite();
+          stage='sqlite_verify_settings';
+          const verified=await wait(async()=>{
+            const actual=await read();
+            return actual && Object.keys(expected).every(k=>actual[k]===expected[k])?actual:null;
+          });
+          await confirm('wizardControl',{target,field:'btnClose'},{allowDirectClose:true});
+          canCancelWizard=false;
+          await wait(async()=>await location()==='list');
+          providerOutput={...providerOutput,...effects,settings:verified};
+        }
+      }
+    }
     if (['create','update'].includes(action)) {
       if (target.provider!=='sqlite' || target.active!==false) {
         error=fail('CONNECTION_EDIT_UNAVAILABLE','SQLite settings can be edited on an inactive card.');
@@ -429,19 +557,28 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
             await wait(()=>inspect('sqliteCommit',{target,field}));
           }
           stage='sqlite_apply';
+          const created=provisional;
           await gesture('sqliteApply',{target,field:'btnDone',verifiedMode:memory},{mutation:true,beforeClick:()=>{
             canCancelWizard=false;
             provisional=null;
           }});
-          stage='sqlite_readback';
-          const expectedIds=action==='create'?[...before,target]:before;
-          target=await wait(async()=>{
-            const rows=await readList({verifiedDatabaseMode:{id:target.connection_id,mode:memory?'memory':'file'}});
-            const saved=rows?.find(row=>row.connection_id===target.connection_id);
-            if (!saved || saved.database!==database || (action==='create' && !saved.match)) return null;
-            if (otherIds(rows)!==otherIds(expectedIds)) throw Error('connection inventory changed');
-            return saved;
-          });
+          const state=await wait(async()=>await location()==='list'?'list':inspect('sqliteWarning',{target}));
+          if (state==='warning') {
+            canCancelWizard=true;
+            provisional=created;
+            effect=false;
+            error=fail('SQLITE_WIZARD_WARNING','Studio did not accept the settings. Correct the database path or ID.');
+          } else {
+            stage='sqlite_readback';
+            const expectedIds=action==='create'?[...before,target]:before;
+            target=await wait(async()=>{
+              const rows=await readList({verifiedDatabaseMode:{id:target.connection_id,mode:memory?'memory':'file'}});
+              const saved=rows?.find(row=>row.connection_id===target.connection_id);
+              if (!saved || saved.database!==database || (action==='create' && !saved.match)) return null;
+              if (otherIds(rows)!==otherIds(expectedIds)) throw Error('connection inventory changed');
+              return saved;
+            });
+          }
         }
       }
     }
@@ -452,7 +589,18 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
         error=fail('CONNECTION_STATUS_UNAVAILABLE','Studio did not report a known activation state for this card.');
       } else if (active && (target.provider!=='sqlite' || !target.database)) {
         error=fail('CONNECTION_EXTERNAL_ACTIVATION','Activation is available for local SQLite connections.');
-      } else {
+      } else if (active) {
+        await openSqlite();
+        const {file_creation_possible}=await wait(()=>inspect('sqliteActivation',{target}));
+        if (file_creation_possible) {
+          error=fail('SQLITE_CREATION_REQUIRES_PERMISSION','The action may create a database. Use connect_sqlite with explicit permission or turn creation off.');
+        } else {
+          await confirm('wizardControl',{target,field:'btnClose'},{allowDirectClose:true});
+          canCancelWizard=false;
+          await wait(async()=>await location()==='list');
+        }
+      }
+      if (!error) {
         await gesture('cardRow',{target});
         await gesture('listButton',{target,name:'btnConnect'},{mutation:true});
         target=await wait(async()=>{
@@ -469,6 +617,11 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
     if (error) return receipt(effect?'AMBIGUOUS':'NOT_APPLIED');
     const {connection_id:resolvedId,provider}=target;
     output={document_id,workflow_id,action,connection_id:resolvedId,provider,...providerOutput};
+    if (action.endsWith('_sqlite')) {
+      for (const key of ['settings','tested_settings']) {
+        if (output[key]) output[key]=sqlite.receiptSettings(task.parameters,output[key]);
+      }
+    }
     if (action==='add_reference') {
       stage='reference_graph';
       const graph=await inspect('graph');
@@ -561,7 +714,7 @@ async function operateConnection(page, task, surface, guid, safeDatabase, limits
   }
 }
 
-async function connectionSurface({task,phase,args,guid,safeDatabase,limits,opening,providerSurface,vendor}) {
+async function connectionSurface({task,phase,args,guid,safeDatabase,limits,opening,providerSurface,vendor,sqlite}) {
   const {workflow,parameters}=task;
   const prep=globalThis.__loginomDockPreparationV1, app=globalThis.bg?.app;
   const receipt=prep?.receipts?.get(task.sourceOperation), owner=receipt?.stepSession;
@@ -663,8 +816,8 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
       && ok && dialog.contains(ok) && native(ok)===button && button.disabled===false && ok.textContent.trim()==='OK'
       ? selector(ok) : null;
   }
-  if ((windows.length && phase!=='providerDialog')
-    || (!(xsdPicker && phase==='providerDialog') && all('.x-mask-msg,.bg-mask-message').some(visible))) return null;
+  if (!['sqliteDialog','sqlitePickerDialog'].includes(phase) && ((windows.length && phase!=='providerDialog')
+    || (!(xsdPicker && phase==='providerDialog') && all('.x-mask-msg,.bg-mask-message').some(visible)))) return null;
   if (phase==='location') return where;
   if (!where) return null;
   if (phase==='providerPreflight') return where==='scenario' && !masked()
@@ -721,6 +874,7 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
       || store.isBufferedStore || store.getTotalCount?.()>records.length || view.Store.isLoading?.() || store.isLoading?.()) return null;
     const list=view.ListView, render=list.getView?.()??list;
     const statuses=globalThis.bg.wizards?.connection?.ConnectionStatus;
+    const allowRelative=parameters.action==='read' || parameters.action==='set_active';
     const rows=[];
     for (const record of records) {
       const row=record.data, connection_id=await cardGuid(row?.Data);
@@ -743,7 +897,7 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
         ...(phase==='list' && parameters.action==='add_reference' && match
           && records.filter(entry=>entry.data?.Title===row.Title).length===1?{title:row.Title}:{}),
         ...(status?{active:status==='on'}:{}),
-        ...(safeDatabase(database,mode)?{database}:{})});
+        ...(safeDatabase(database,mode,false,allowRelative)?{database}:{})});
     }
     requireOwnership();
     const latest=store.getRange();
@@ -800,12 +954,12 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
     });
     return control;
   }
-  if (phase.startsWith('provider') || ['sqliteFields','wizardControl','sqliteCommit','sqliteApply'].includes(phase)) {
+  if (phase.startsWith('provider') || phase.startsWith('sqlite') || phase==='wizardControl') {
     const card=current?.ParentNode;
     if (where!=='wizard' || await cardGuid(card)!==args.target.connection_id || card.ParentNode!==connections
       || view.FModelNode!==card.FConnectionNode) return null;
     requireOwnership();
-    if (phase!=='providerDialog' && masked()) return null;
+    if (phase!=='providerDialog' && !['sqliteDialog','sqlitePickerDialog'].includes(phase) && masked()) return null;
     const wizardTid=workflow.prefix+';WizardModelConnectionForm';
     const wizard=exact(wizardTid);
     if (!visible(wizard)) return null;
@@ -813,6 +967,9 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
       const matches=[...wizard.querySelectorAll('[data-tid$='+JSON.stringify(';'+suffix)+']')].filter(visible);
       return matches.length===1?matches[0]:null;
     };
+    if (sqlite && phase.startsWith('sqlite'))
+      return sqlite.surface({task,phase,args,field,native,selector,exact,opening,wizard,windows,view,card,errorBox,fields:sqlite.fields,runtime:sqlite.runtime,safeDatabase});
+    if (phase==='sqliteWarning') return field('btnDone')?.textContent.trim()==='Всё равно продолжить'?'warning':null;
     const element=args.field && field(args.field);
     const committed=(fieldElement,value)=>{
       const input=fieldElement?.querySelector('input'), control=native(fieldElement);
