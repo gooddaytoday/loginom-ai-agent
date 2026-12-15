@@ -66,7 +66,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   sqliteWarning=false,delayedTitle=false,decimalSeparator=',',sqliteError=false,journal=0,foreignDeletion=false,displayHidden=false,loseApplyReply=false,onRecord,
   comboOpenDelay=0,foreignComboPicker,sqlitePolicy=false,sqlitePolicyError,sqlitePolicyAfterOk,
   sqliteActivationPrompt=false,sqlitePromptMismatch,sqliteFinishTransition=false,sqlitePasswordEnabledOnReopen=false,
-  sqliteStickyLoginPrompt=false,sqliteLoginPromptEnabledWithoutEncryption=false,
+  sqliteFinishOnGuid,sqliteStickyLoginPrompt=false,sqliteLoginPromptEnabledWithoutEncryption=false,
   collapsedPalette=false,unpaintedPalette=false,staleCheckboxPaint=false,checkboxError=false,
   slowWizard=false,applyFailure,idlessPaletteRow=false,delayedPaletteLayout=false,paletteRowTimeout=false,
   labelOnlyPalette=false,activeVendors=false,sectionCollapseDirection,accordionCollapseDirection,
@@ -95,6 +95,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   const scenario={ParentNode:module};
   Object.assign(module,{FConnectionsNode:connections,FWorkflowNode:scenario});
   const controller={Node:{data:{}},FController:null};
+  let activeController=controller;
   const connection={Connected:true,Session:{},FRemoteSession:{},FSession:{},UserName:'fixture'};
   const elements=[], components=new Map();
   function find(candidates,selector) {
@@ -683,7 +684,19 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     }
     if (selected.data.IconCls===createdXsdIcon) selected.schemas=xsdReadbackMismatch?[]:draft.schemas.slice();
     gestures.push('finish card');
-    if (sqliteFinishTransition) controller.FController=null;
+    if (sqliteFinishOnGuid) {
+      const card=selected.data.Data, guid=card.Guid;
+      let reads=0;
+      card.Guid={then(resolve){
+        // The first GUID read checks the wizard warning. The next inspects the dialog.
+        if (++reads===2) {
+          card.Guid=guid;
+          open(connections,listView);
+          if (sqliteFinishOnGuid==='new-controller') activeController=Object.create(controller);
+        }
+        resolve(guid);
+      }};
+    } else if (sqliteFinishTransition) controller.FController=null;
     else open(connections,listView);
     if (loseApplyReply) throw Error(secret);
   });
@@ -722,7 +735,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
       ext:{GetStoreSource:store=>store,GetSelectedGridRecords:()=>selected?[selected]:[],
         errormessage:{ErrorMsg:{FInstance:{FMessageBox:errorBox}}}},
       app:{Version:'7.4.2',Application:{FInstance:{FMainForm:{
-        FMapTree:{FServerConnection:connection},Items:{Workspace:{getActiveTab:()=>({Controller:controller})}},
+        FMapTree:{FServerConnection:connection},Items:{Workspace:{getActiveTab:()=>({Controller:activeController})}},
       }}}},
     },
   };
@@ -2064,6 +2077,29 @@ for (const [scenario,settings] of [['updating settings',{timeout:32}],['removing
     assert.equal(f.gestures.filter(gesture=>gesture==='finish card').length,1);
   });
 }
+
+test('W2 SQLite confirms removal of encryption when the wizard closes during the GUID read',async()=>{
+  const f=fixture({initial:[{}],sqliteFinishOnGuid:'same-controller'});
+  f.cards[0].settings={UseEncryption:true,LoginPrompt:true};
+  const settings={encrypted:false,login_prompt:false};
+  const result=await f.run({action:'update_sqlite',connection_id:sqliteId,settings});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.partialDeepStrictEqual(result.output.settings,settings);
+  assert.equal(result.cleanup_complete,true);
+  assert.deepEqual(f.gestures,['toggle UseEncryption','finish card']);
+});
+
+test('W2 SQLite leaves the change unconfirmed when the active controller changes during the GUID read',async()=>{
+  const f=fixture({initial:[{}],sqliteFinishOnGuid:'new-controller'});
+  f.cards[0].settings={UseEncryption:true,LoginPrompt:true};
+  const settings={encrypted:false,login_prompt:false};
+  const result=await f.run({action:'update_sqlite',connection_id:sqliteId,settings});
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.error.code,'CONNECTION_CARD_UNCONFIRMED');
+  assert.match(result.error.message,/\[stage=sqlite_finish\]/u);
+  assert.equal(result.effect_possible,true);
+  assert.deepEqual(f.gestures,['toggle UseEncryption','finish card']);
+});
 
 test('W2 SQLite acknowledges the policy refusal and retries Done or Test exactly once',async()=>{
   for (const action of ['update_sqlite','test_sqlite']) {

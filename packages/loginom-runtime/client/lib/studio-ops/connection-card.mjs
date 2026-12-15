@@ -799,11 +799,13 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
   };
   const tab=exact(workflow.tab_tid);
   const canvas=exact(workflow.prefix+';ModelForm;cmpDiagram');
-  const sameSurface=()=>main?.Items?.Workspace?.getActiveTab()?.Controller===controller
+  const sameController=()=>main?.Items?.Workspace?.getActiveTab()?.Controller===controller;
+  const sameSurface=()=>sameController()
     && controller?.Node?.data?.node===current && controller?.FController===view;
-  const requireOwnership=()=>{
+  const requireOwnership=(checkSurface=true)=>{
     const deadline=phase==='paletteRestore'?args.deadline:task.deadline;
-    if (!sameSurface() || Date.now()>=deadline || location.origin!==task.origin || location.pathname!==task.pathname
+    if (!(checkSurface?sameSurface():sameController()) || Date.now()>=deadline
+      || location.origin!==task.origin || location.pathname!==task.pathname
       || app?.Version!==task.build || prep?.document!==document || prep.id!==parameters.document_id
       || prep.stepActivation || prep.connectionGuard?.get(task.sessionId)?.pending
       || [...prep.receipts.values()].some(entry=>entry.restore?.pending || entry.restore?.replaced)
@@ -957,7 +959,8 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
         ...(status?{active:status==='on'}:{}),
         ...(safeDatabase(database,mode,false,allowRelative)?{database}:{})});
     }
-    requireOwnership();
+    requireOwnership(false);
+    if (!sameSurface()) return null;
     const latest=store.getRange();
     if (latest.length!==records.length || latest.some((record,i)=>record!==records[i])) return null;
     if (phase==='list') return rows;
@@ -1024,7 +1027,8 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
     const card=current?.ParentNode;
     if (where!=='wizard' || await cardGuid(card)!==args.target.connection_id || card.ParentNode!==connections
       || view?.FModelNode!==card.FConnectionNode) return null;
-    requireOwnership();
+    requireOwnership(false);
+    if (!sameSurface()) return null;
     if (phase!=='providerDialog' && !sqliteModal && masked()) return null;
     const wizardTid=workflow.prefix+';WizardModelConnectionForm';
     const wizard=exact(wizardTid);
