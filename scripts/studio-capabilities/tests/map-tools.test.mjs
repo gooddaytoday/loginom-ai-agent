@@ -408,7 +408,7 @@ test("an alias can use the main technical note", t => {
 
 test("every primary action needs technical evidence", t => {
   const dir = componentFixture(t)
-  change(dir, actions, /[^\n]*DEMO-01[^\n]*/, line => line + "\n" + line.replace("DEMO-01", "DEMO-02"))
+  change(dir, actions, /[^\n]*DEMO-01[^\n]*/, line => line + "\n" + line.replace("DEMO-01", "DEMO-02").replace("Есть строка", "Есть вторая строка"))
   change(dir, readme, "Изучено | DEMO-01", "Изучено | T01")
   assert.match(run(dir, "lint", ".").stderr, /технические сведения отсутствуют для.*DEMO-02/)
 })
@@ -418,7 +418,7 @@ test("a partial dimension includes studied and blocked actions", t => rejectEdit
 
 test("numeric ranges use IDs and allow multiple actions per transition", t => {
   const dir = componentFixture(t)
-  change(dir, actions, /[^\n]*DEMO-01[^\n]*/, line => line.replace("DEMO-01", "DEMO-02") + "\n" + line)
+  change(dir, actions, /[^\n]*DEMO-01[^\n]*/, line => line.replace("DEMO-01", "DEMO-02").replace("Есть строка", "Есть вторая строка") + "\n" + line)
   change(dir, readme, "Изучено | DEMO-01", "Изучено | DEMO-01–02")
   change(dir, technical, "DEMO-01", "T01")
   for (const file of [readme, "map.md"]) {
@@ -519,7 +519,7 @@ test("preserves committed IDs and reads only staged component content", (t) => {
 
 test("merging published actions retains both identifiers", t => {
   const dir = componentFixture(t)
-  change(dir, actions, /[^\n]*DEMO-01[^\n]*/, line => line + "\n" + line.replace("DEMO-01", "DEMO-02"))
+  change(dir, actions, /[^\n]*DEMO-01[^\n]*/, line => line + "\n" + line.replace("DEMO-01", "DEMO-02").replace("Есть строка", "Есть вторая строка"))
   change(dir, readme, "DEMO-01", "DEMO-01–02")
   change(dir, technical, "DEMO-01", "DEMO-01–DEMO-02")
   for (const file of [readme, "map.md"]) {
@@ -841,4 +841,59 @@ test("next refuses to select a regression when origin/loginom is missing", (t) =
   assert.equal(result.status, 1, result.stderr)
   assert.equal(result.stdout, "")
   assert.match(result.stderr, /cannot resolve origin\/loginom/)
+})
+
+test("lint --frozen rejects lost Phase 5 IDs and brand-new local shared-action aliases", (t) => {
+  const frozen = twoComponents(t, false)
+  const revised = twoComponents(t, false)
+  assert.equal(run(revised, "lint", ".", "--frozen", frozen).status, 0)
+
+  // A brand-new Phase 9 ID must not alias a shared action; it belongs in README applicability.
+  change(revised, "components/other/actions.md", /[^\n]*OTHER-01[^\n]*/,
+    line => line + "\n" + line.replace("OTHER-01", "OTHER-02").replace(/T01 \| — \| —/, "T01 | — | DEMO-01"))
+  change(revised, "components/other/README.md", "OTHER-01, DEMO-01", "OTHER-01–02, DEMO-01")
+  for (const file of ["components/other/README.md", "map.md"]) {
+    change(revised, file, "other | 1 | 1/0/0/0 | 1/0/0/0 | 0/0/0/0/1", "other | 2 | 2/0/0/0 | 2/0/0/0 | 0/0/0/0/2")
+  }
+  const newAlias = run(revised, "lint", ".", "--frozen", frozen)
+  assert.equal(newAlias.status, 1)
+  assert.match(newAlias.stderr, /OTHER-02: новый локальный дубль общего действия DEMO-01/)
+
+  // An already-frozen Phase 5 ID may still be linked via Общее действие without failing --frozen.
+  const linkedFrozen = twoComponents(t, true)
+  assert.equal(run(linkedFrozen, "lint", ".", "--frozen", frozen).status, 0)
+
+  // Dropping a frozen Phase 5 ID that was never committed to Git still fails with --frozen.
+  const dropped = twoComponents(t, false)
+  for (const page of ["README.md", "actions.md", "technical.md"]) {
+    change(dropped, "components/other/" + page, "OTHER-01", "OTHER-99")
+  }
+  const lost = run(dropped, "lint", ".", "--frozen", frozen)
+  assert.equal(lost.status, 1)
+  assert.match(lost.stderr, /action: утрачен OTHER-01/)
+
+  // Fail closed when --frozen points to a missing or empty directory.
+  const empty = temporaryDirectory(t)
+  assert.equal(run(frozen, "lint", ".", "--frozen", join(empty, "missing")).status, 1)
+  assert.equal(run(frozen, "lint", ".", "--frozen", empty).status, 1)
+})
+
+test("lint rejects boilerplate wrappers, synthetic E9xxx codes, duplicate triples, and concatenated technical rows", (t) => {
+  rejectEdit(t, actions, "E01, A01", "E01, E9011, A01", /черновой код E9xxx/)
+  rejectEdit(t, actions, "Есть строка", "Исходное состояние «Row exists»", /черновая обёртка текста/)
+  rejectEdit(t, technical, "Строка выделена", "Наблюдение Studio «Row selected»", /технические сведения/)
+  rejectEdit(t, technical, "Строка выделена", "Есть строка. Видно выделение", /склейка условия и результата/)
+  rejectEdit(t, technical, "Сверить имя", "Выбрать.", /повтор действия в способе проверки/)
+
+  const dir = componentFixture(t)
+  change(dir, actions, /[^\n]*DEMO-01[^\n]*/, line => line + "\n" + line.replace("DEMO-01", "DEMO-02"))
+  change(dir, readme, "Изучено | DEMO-01", "Изучено | DEMO-01–02")
+  change(dir, technical, "DEMO-01", "DEMO-01–02")
+  for (const file of [readme, "map.md"]) {
+    change(dir, file, /1 \| 1\/0\/0\/0 \| 1\/0\/0\/0 \| 0\/0\/0\/0\/1/g, "2 | 2/0/0/0 | 2/0/0/0 | 0/0/0/0/2")
+  }
+  change(dir, "map.md", "Уникальные | 1", "Уникальные | 2")
+  const dup = run(dir, "lint", ".")
+  assert.equal(dup.status, 1)
+  assert.match(dup.stderr, /DEMO-02: дубль текста с DEMO-01/)
 })

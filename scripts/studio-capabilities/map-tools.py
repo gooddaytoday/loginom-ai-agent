@@ -43,6 +43,8 @@ SCALES = (
 )
 SOURCE = re.compile(r"\b(?:[AEKNRPFUWC]\d+|LAB-\d+)\b")
 AGENT_SOURCE = re.compile(r"\b(?:[AK]\d+|LAB-\d+)\b")
+SYNTHETIC_E9 = re.compile(r"\bE9\d{3}\b")
+DRAFT_BOILERPLATE = re.compile(r"(?:Исходное состояние «|Наблюдение Studio «|по шагу «|Ожидание замороженной программы)")
 DECISION = re.compile(r"(?:kit decision [a-z0-9][a-z0-9-]*|docs/intent/[\w-]+\.md#[\w-]+|LAB-\d+#[\w-]+)")
 EFFECTS = {"Память пакета", "Внешний эффект", "Хранилище сервера", "Состояние сервера", "Локальный профиль"}
 
@@ -175,7 +177,7 @@ def index_rows(index):
     return list(rows.values())
 
 
-def lint(files, previous):
+def lint(files, previous, frozen_ids=None):
     if "index.tsv" not in files:
         raise ValueError("missing index.tsv")
     areas = {}
@@ -194,16 +196,18 @@ def lint(files, previous):
             raise ValueError(f"missing {row['id']} in {name}")
 
     request_ids = {row["id"] for row in requests}
-    action_ids = lint_components(files, request_ids)
+    known_ids = (frozen_ids | {key for kind, key in previous if kind == "action"}) if frozen_ids is not None else None
+    action_ids = lint_components(files, request_ids, known_ids)
+    expected_previous = previous | ({("action", key) for key in frozen_ids} if frozen_ids is not None else set())
     current = {("request", key) for key in request_ids} | {("action", key) for key in action_ids}
     if action_ids:
         current.add(("format", "components"))
-    elif ("format", "components") in previous:
+    elif ("format", "components") in expected_previous:
         raise ValueError("возврат к плоскому формату")
     for path, content in files.items():
         if re.fullmatch(r"components/[^/]+\.md", path):
             current.update(("action", key) for key in FLAT_ACTION.findall(content))
-    for kind, key in sorted(previous - current):
+    for kind, key in sorted(expected_previous - current):
         raise ValueError(f"{kind}: утрачен {key}")
 
 
@@ -299,6 +303,10 @@ def validate_action(path, row, by_id):
         raise ValueError(f"{path}: {key}: нужны два наблюдения")
     if (target == "Требуется" and link != "—") or (target == "Требует решения" and link in {"-", "—"}):
         raise ValueError(f"{path}: {key}: неверная связь")
+    if SYNTHETIC_E9.search(evidence):
+        raise ValueError(f"{path}: {key}: запрещённый черновой код E9xxx")
+    if any(DRAFT_BOILERPLATE.search(cell) for cell in row[1:4]):
+        raise ValueError(f"{path}: {key}: черновая обёртка текста")
     by_id[key] = row
 
 
@@ -326,7 +334,7 @@ def references(text, allowed, groups, where):
     return result
 
 
-def lint_components(files, requests):
+def lint_components(files, requests, known_ids=None):
     folders = sorted({p.split("/")[1] for p in files if p.startswith("components/") and p.count("/") >= 2})
     if not folders:
         return set()
@@ -336,10 +344,18 @@ def lint_components(files, requests):
     for folder in folders:
         path = f"components/{folder}/actions.md"
         components[folder] = table(files, path, ACTION)
+        triples = {}
         for row in components[folder]:
             validate_action(path, row, by_id)
+            if row[10] == "—":
+                triple = tuple(re.sub(r"\s+", " ", cell.strip().lower()) for cell in row[1:4])
+                if triple in triples:
+                    raise ValueError(f"{path}: {row[0]}: дубль текста с {triples[triple]}")
+                triples[triple] = row[0]
     for key, row in by_id.items():
         if row[10] != "—":
+            if known_ids is not None and key not in known_ids:
+                raise ValueError(f"{key}: новый локальный дубль общего действия {row[10]} — перенести в таблицу применимости README.md")
             main = by_id.get(row[10])
             if not main or main[10] != "—" or main[4:6] != row[4:6] or main[9] != row[9]:
                 raise ValueError(f"{key}: неверная общая связь или расхождение оценок")
@@ -396,9 +412,18 @@ def lint_components(files, requests):
             if fact.startswith("Агент — "):
                 local_agent.update(k for k in refs if by_id[k][6] == "Не установлено" or AGENT_SOURCE.search(evidence))
             if (not SOURCE.search(evidence) or fact in {"-", "—"} or method in {"-", "—"}
+                or SYNTHETIC_E9.search(evidence)
+                or DRAFT_BOILERPLATE.search(fact) or DRAFT_BOILERPLATE.search(method)
                 or (effect not in {"Нет", "Не установлено"} and not set(effect.split(", ")) <= EFFECTS)
                 or (links != "—" and not set(links.split(", ")) <= requests)):
                 raise ValueError(f"{tech}: технические сведения для {names}")
+            if len(refs) == 1 and names in by_id:
+                act_row = by_id[names]
+                cond, act, res = act_row[1].strip(), act_row[2].strip(), act_row[3].strip()
+                if fact in {f"{cond}. {res}", f"{cond.rstrip('.')}. {res}"}:
+                    raise ValueError(f"{tech}: {names}: склейка условия и результата")
+                if method in {act, f"{act}.", f"{act.rstrip('.')}."}:
+                    raise ValueError(f"{tech}: {names}: повтор действия в способе проверки")
         if (ids & main_ids) - noted:
             raise ValueError(f"{tech}: технические сведения отсутствуют для {sorted((ids & main_ids) - noted)}")
         for row in rows:
@@ -548,6 +573,20 @@ def next_action(directory, rows, last_merge, p1_candidates=False, waiting_p1=())
     return {"action": "IDLE"}
 
 
+def frozen_action_ids(directory):
+    if not directory.is_dir():
+        raise ValueError(f"{directory}: каталог фазы 5 не найден")
+    action_files = sorted(directory.glob("components/*/actions.md"))
+    if not action_files:
+        raise ValueError(f"{directory}: нет файлов components/*/actions.md")
+    result = set()
+    for path in action_files:
+        rel = path.relative_to(directory).as_posix()
+        content = path.read_text(encoding="utf-8", errors="replace")
+        result.update(row[0] for row in table({rel: content}, rel, ACTION))
+    return result
+
+
 def main():
     cli = argparse.ArgumentParser(description="Работа с картой возможностей Loginom Studio")
     commands = cli.add_subparsers(dest="command", required=True)
@@ -557,6 +596,8 @@ def main():
     validation = commands.add_parser("lint")
     validation.add_argument("directory", type=Path)
     validation.add_argument("--staged", action="store_true", help="проверить содержимое индекса Git")
+    validation.add_argument("--frozen", type=Path,
+                            help="каталог замороженной карты фазы 5 (проверить сохранность ID и запретить новые локальные дубли)")
     commands.add_parser("summary").add_argument("directory", type=Path)
     selection = commands.add_parser("next")
     selection.add_argument("directory", type=Path)
@@ -580,7 +621,7 @@ def main():
             lint(staged_files(root, prefix) if args.staged else {
                 file.relative_to(args.directory).as_posix(): file.read_text(encoding="utf-8", errors="replace")
                 for file in args.directory.rglob("*") if file.is_file()
-            }, preserved_ids(root, prefix))
+            }, preserved_ids(root, prefix), frozen_action_ids(args.frozen) if args.frozen else None)
         else:
             rows = index_rows((args.directory / "index.tsv").read_text(encoding="utf-8"))
             result = ({field: Counter(row[field] for row in rows) for field in ("status", "priority")}
