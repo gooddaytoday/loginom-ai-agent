@@ -31,6 +31,20 @@ test('source labels never guess between duplicates or consume one field twice',(
  assert.throws(()=>bindImportSourceColumns([{...fields[0],source_name:'Id'},fields[1]],
   [{...observed[0],label:'Other'},{...observed[1],label:'Id'}]));
 });
+test('a header-less file binds a complete renamed column list by position to COL1…COLn (sp1 №9)',()=>{
+ // Loginom names the fields of a file without a heading line COL1, COL2…; position is their only identity.
+ const observed=['COL1','COL2'].map((name,index)=>({name,label:name,type:'string',data_kind:'Дискретный',used:true,index,status:'observed'}));
+ const requested=[{name:'INN',label:'ИНН',type:'string',data_kind:'Дискретный',used:true},{name:'Name',label:'Название',type:'string',data_kind:'Дискретный',used:true}];
+ assert.deepEqual(bindImportSourceColumns(requested,observed,{headerless:true}),
+  [{...requested[0],source_name:'COL1'},{...requested[1],source_name:'COL2'}]);
+ // A heading line, a partial list, an explicit source reference or other source names keep the exact binding.
+ assert.throws(()=>bindImportSourceColumns(requested,observed),/missing or ambiguous: "INN"/);
+ assert.throws(()=>bindImportSourceColumns(requested.slice(0,1),observed,{headerless:true}));
+ assert.throws(()=>bindImportSourceColumns([{...requested[0],source_name:'COL3'},requested[1]],observed,{headerless:true}));
+ assert.throws(()=>bindImportSourceColumns(requested,observed.map(c=>({...c,name:c.name.replace('COL','Column'),label:c.label.replace('COL','Column')})),{headerless:true}));
+ assert.deepEqual(bindImportSourceColumns([{...requested[1],source_name:'COL2'},{...requested[0],source_name:'COL1'}],observed,{headerless:true}),
+  [{...requested[0],source_name:'COL1'},{...requested[1],source_name:'COL2'}]);
+});
 test('partial column updates preserve order, other fields and unspecified properties',()=>{
  const baseline=structuredClone(fields),patch=[{source_name:'Id',name:'RecordId'},{name:'Amount',label:'Сумма'}];
  const result=mergeImportColumnPatch(baseline,patch);

@@ -310,7 +310,18 @@ export const configureTextImportFields=(channel,parameters,owner,{boundSource=fa
 export const configureTextImportPatch=(channel,parameters,owner,verifiedSourcePath,{preserveSchema=false,boundSource=false,captureOutputLayout}={})=>configureImport(channel,parameters,owner,true,{verifiedSourcePath,preserveSchema,captureOutputLayout},boundSource);
 export const configureTextImportDraft=(channel,parameters,owner)=>configureImport(channel,parameters,owner,false);
 
-export function bindImportSourceColumns(requested,observed) {
+// Loginom names the fields of a file without a heading line COL1, COL2… by
+// position. A complete list that renames them without any source reference can
+// mean only that order; anything else keeps the exact binding below.
+function bindHeaderlessColumns(requested,observed,headerless) {
+  if(!headerless||requested.length!==observed.length||requested.some(c=>c.source_name!==undefined)
+    ||!observed.every((field,index)=>field.name==='COL'+(index+1))
+    ||requested.some(c=>observed.some(field=>field.name===c.name||field.label===c.name)))return requested;
+  return requested.map((column,index)=>({...structuredClone(column),source_name:observed[index].name}));
+}
+
+export function bindImportSourceColumns(requested,observed,{headerless=false}={}) {
+  requested=bindHeaderlessColumns(requested,observed,headerless);
   requireValue(requested.length===observed.length&&new Set(observed.map(c=>c.name)).size===observed.length
     &&new Set(requested.map(c=>c.source_name??c.name)).size===requested.length,
     'Every parsed source field requires one unique settings reference');
@@ -769,7 +780,7 @@ async function configureImport(channel, parameters, owner,fieldsOnly,patch,bound
     }
     parsedColumns=parsed.fields;
     if(initialSourcePath) {
-      if(parameters.columns)parameters.columns=resolveImportSourceColumns(parameters.columns,parsed.fields).map(c=>{
+      if(parameters.columns)parameters.columns=resolveImportSourceColumns(bindHeaderlessColumns(parameters.columns,parsed.fields,requested.source?.first_line_as_title===false),parsed.fields).map(c=>{
         const field=parsed.fields.find(f=>f.name===(c.source_name??c.name));
         return initialImportColumnKind(c,field);
       });
@@ -780,7 +791,7 @@ async function configureImport(channel, parameters, owner,fieldsOnly,patch,bound
     } else {
       if(parsed.total_columns!==parameters.columns.length)
         throw new ImportColumnCountError(parameters.columns.length,parsed.fields);
-      parameters.columns=bindImportSourceColumns(parameters.columns,parsed.fields);
+      parameters.columns=bindImportSourceColumns(parameters.columns,parsed.fields,{headerless:requested.source?.first_line_as_title===false});
     }
   }
   const columns = s => {
