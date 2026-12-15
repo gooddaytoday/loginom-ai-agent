@@ -1160,3 +1160,19 @@ test('a configuration change of an existing node still applies its wizard',async
  assert.equal(result.status,'SUCCEEDED');
  assert.ok(['mapping','open','configure','finish'].every(call=>f.calls.includes(call)));
 });
+
+// A10: the new target was created, then its input link was refused before effect.
+// The stopped operation names the created node instead of node:null.
+test('a stop after the new target was created reports that node, not null',async()=>{
+ const f=fixture();
+ f.drivers.prepareTarget=async()=>{
+  f.operation.targetPhase={targetId:'created-node',effect_possible:true,receipts:[]};
+  throw Error('Graph gesture refused before effect: Unsafe Loginom selector parameter');
+ };
+ const r=await f.run();
+ assert.equal(r.status,'AMBIGUOUS');
+ assert.deepEqual(r.node,{document_id:'doc',workflow_id:'workflow',node_id:'created-node'});
+ const existing=fixture(),p=request();p.target={kind:'existing',type:'imports.text',ref:{document_id:'doc',workflow_id:'workflow',node_id:'node1'}};
+ existing.drivers.prepareTarget=async()=>{existing.operation.targetPhase={targetId:'node1',effect_possible:false,receipts:[]};throw Error('lost reply');};
+ assert.equal((await existing.run(p)).node,null);
+});

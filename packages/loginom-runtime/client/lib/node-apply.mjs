@@ -761,8 +761,11 @@ export async function applyNode({request, operation, handlers, drivers, record,
     // No automatic rollback and no repetition of an unknown upload/run/save.
     // status/wait/inspect remain the responsibility of the owning runtime.
     if(readingOnly&&state.pending?.phase==='read'&&error.code==='NODE_READ_SCHEMA_CHANGED')state.read_schema_changed=true;
+    // A10: the new target was created before a later target gesture stopped; name it, not null.
+    const createdTarget=!state.node&&request.target.kind==='new'&&state.effect_possible&&typeof operation.targetPhase?.targetId==='string'
+      ?{document_id:request.document_id,workflow_id:request.workflow_ref.workflow_id,node_id:operation.targetPhase.targetId}:null;
     return {operation_id:operation.id,status:state.verified_refusal||treeSeparatorRefused&&state.effect_possible?'FAILED':state.effect_possible?'AMBIGUOUS':'NOT_APPLIED',effect_possible:state.effect_possible,
-      phases:state.phases.map(({value,...p})=>p),node:state.node,execution:state.execution,output:state.output,
+      phases:state.phases.map(({value,...p})=>p),node:state.node??createdTarget,execution:state.execution,output:state.output,
       package_saved:false,cleanup_complete:state.cleanup_complete,warnings:[],
       ...(state.existing_read_refusal?{next_step:{tool:'dock_node_read',original_operation_id:operation.id,
         instruction:error.code==='NODE_EXECUTION_RUNNING'
