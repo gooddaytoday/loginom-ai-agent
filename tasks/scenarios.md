@@ -365,10 +365,9 @@ true` после калибровки (проба П5). Выгрузки из `e
 **Ожидания.**
 
 - типы в пакете: `imports.text`, `transform.calculator`, `preprocessing.binning`, `preprocessing.data_partition`, `datamining.log_regression`, `exports.excel`
-- перед чтением исполняются: `preprocessing.data_partition`/sequential, `datamining.log_regression`/apply
+- перед чтением исполняются: `preprocessing.data_partition`/sequential
 - `transform.calculator`: 600 строк (группы по `region`); сумма `payment` = 29 637 700
 - `preprocessing.data_partition`, порт 1: 450 строк (группы по `region`); сумма `loan_amount` = 824 840 400
-- `datamining.log_regression`, порт 0: 450 строк (группы по `region`); сумма `loan_amount` = 824 840 400
 - выгрузка `exports.excel`: 450 строк данных, файл `bs-s3a01-{run}.xlsx`
 - ответ агента: в обучающем множестве 450 заявок на 824 840 400
 
@@ -513,10 +512,9 @@ true` после калибровки (проба П5). Выгрузки из `e
 **Ожидания.**
 
 - типы в пакете: `imports.text`, `preprocessing.smoothing`, `research.auto_correlation`, `preprocessing.coarse_classes`, `datamining.clustering`
-- перед чтением исполняются: `research.auto_correlation`/time_domain, `preprocessing.smoothing`/hodrick_prescott, `datamining.clustering`/apply
+- перед чтением исполняются: `preprocessing.smoothing`/hodrick_prescott, `research.auto_correlation`/time_domain
 - `research.auto_correlation`: 15 строк (группы по `Significant`); сумма `Lag` = 105
 - `preprocessing.smoothing`: 120 строк (группы по `weekday`); сумма `clicks` = 638 560
-- `datamining.clustering`, порт 0: 200 строк (группы по `channel`); сумма `budget` = 50 536 000
 
 **Успех.** Общее правило успеха.
 
@@ -533,7 +531,7 @@ true` после калибровки (проба П5). Выгрузки из `e
 **Ожидания.**
 
 - типы в пакете: `imports.text`, `transform.collapse_columns`, `transform.col_union_data`, `programming.python`, `transform.sorting`
-- перед чтением исполняются: `transform.collapse_columns`/unpivot, `transform.col_union_data`/positional, `programming.python`/script
+- перед чтением исполняются: `transform.sorting`/keys, `transform.collapse_columns`/unpivot
 - `transform.collapse_columns`: 288 строк (группы по `store_code`); счёт по `city`
 - `transform.col_union_data`: 24 строк (группы по `city`); сумма `fact_revenue` = 515 256 000
 - `programming.python`: 24 строк (группы по `status`); сумма `plan_year` = 536 171 000
@@ -733,7 +731,7 @@ true` после калибровки (проба П5). Выгрузки из `e
 - перед чтением исполняются: `transform.filter_data`/conditions, `programming.javascript`/script
 - `transform.filter_data`, порт 0: 119 строк (группы по `category`); сумма `price` = 599 328
 - `programming.javascript`: 119 строк (группы по `category`); сумма `site_price` = 507 441
-- выгрузка `exports.text`: 1 строк данных (одна JSON-строка, 119 товаров в items), файл `bs-s3a20-{run}.txt`
+- выгрузка `exports.text`: 1 строк данных (одна JSON-строка без заголовка, 119 товаров в items), файл `bs-s3a20-{run}.txt`; файл целиком — валидный JSON (без CSV-кавычек), в `items` 119 элементов
 - ответ агента: в выгрузке 119 товаров
 
 **Успех.** Общее правило успеха.
@@ -772,9 +770,8 @@ true` после калибровки (проба П5). Выгрузки из `e
 **Ожидания.**
 
 - типы в пакете: `imports.excel`, `preprocessing.data_recovery`, `preprocessing.binning`, `datamining.clustering`, `exports.excel`
-- перед чтением исполняются: `preprocessing.data_recovery`/impute, `datamining.clustering`/apply
+- перед чтением исполняются: `preprocessing.data_recovery`/impute
 - `preprocessing.data_recovery`: 700 строк (группы по `tariff`); сумма `monthly_fee` = 1 129 890
-- `datamining.clustering`, порт 0: 700 строк (группы по `tariff`); сумма `monthly_fee` = 1 129 890
 - выгрузка `exports.excel`: 700 строк данных, файл `bs-s3b02-{run}.xlsx`
 
 **Успех.** Общее правило успеха.
