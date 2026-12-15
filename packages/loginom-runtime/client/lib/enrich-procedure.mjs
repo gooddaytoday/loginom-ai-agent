@@ -10,10 +10,13 @@ export const enrichReady=s=>s.wizard?.stage==='enrich'&&s.node_enrich?.verified=
 const semantic=c=>({input_fields:c.input_fields,mappings:c.mappings,prefixes:c.prefixes,node_context:c.node_context});
 const control=(s,tid,verb)=>{const es=s.ui.elements.filter(e=>e.tid===tid&&e.allowed_actions.includes(verb));need(es.length===1,'Enrich control unavailable: '+tid);return es[0];};
 const cellTid=(s,port,name,part)=>s.wizard.root_tid+';EnrichDataWizard;normalHeaderCt;'+(part==='check'?'chk':'col')+port+'_'+name;
+// Source list options are keyed by the field label (DisplayName), not its name.
+const choiceTid=(s,port,source)=>s.node_enrich.editor.choices_tid+';'
+ +(s.node_enrich.input_fields[port]?.find(f=>f.name===source)?.label||source).replace(/\s/g,'_').replace(/,/g,'');
 export async function revealEnrichChoice(channel,s,port,source){
  const before=semantic(s.node_enrich),editor=s.node_enrich.editor;
  need(editor?.port===port&&editor.choices_tid,'Owned enrich source editor required');
- const prefix=editor.choices_tid+';',tid=prefix+source;
+ const prefix=editor.choices_tid+';',tid=choiceTid(s,port,source);
  need(s.node_enrich.input_fields[port]?.some(f=>f.name===source),'Enrich source field disappeared');
  for(let attempt=0;attempt<150;attempt++){
   need(same(before,semantic(s.node_enrich)),'Enrich settings changed during choice scrolling');
@@ -94,8 +97,8 @@ export async function configureEnrich(channel,p,{request}){
    s=await channel.observe({condition:'enrich auto pair available',readEnrich:true,ready:s=>enrichReady(s)&&s.node_enrich.mappings.find(m=>m.port===table.port).pairs.some(k=>k.main===pair.main)});
    if(!current().pairs.some(k=>k.main===pair.main&&k.source===pair.source)){
     s=await revealEnrichField(channel,s,table.port,pair.main,'field');await click(cellTid(s,table.port,pair.main,'field'),'open enrich field choices');
-    s=await channel.observe({condition:'explicit enrich source choice',readEnrich:true,ready:s=>enrichReady(s)&&s.node_enrich.editor?.port===table.port&&s.node_enrich.editor.main===pair.main&&s.node_enrich.editor.choices_tid&&s.ui.elements.some(e=>e.tid===s.node_enrich.editor.choices_tid+';'+pair.source)});
-    const option=s.node_enrich.editor.choices_tid+';'+pair.source;
+    s=await channel.observe({condition:'explicit enrich source choice',readEnrich:true,ready:s=>enrichReady(s)&&s.node_enrich.editor?.port===table.port&&s.node_enrich.editor.main===pair.main&&s.node_enrich.editor.choices_tid&&s.ui.elements.some(e=>e.tid===choiceTid(s,table.port,pair.source))});
+    const option=choiceTid(s,table.port,pair.source);
     s=await revealEnrichChoice(channel,s,table.port,pair.source);
     await click(option,'choose explicit enrich source');
     s=await channel.observe({condition:'explicit enrich pair applied',readEnrich:true,ready:s=>enrichReady(s)&&s.node_enrich.mappings.find(m=>m.port===table.port).pairs.some(k=>k.main===pair.main&&k.source===pair.source)});

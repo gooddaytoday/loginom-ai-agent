@@ -50,3 +50,26 @@ test('enrich omitted parameters preserve complete observed keys and prefixes wit
  const before=structuredClone(f.c),r=await configureEnrich(f.channel,{}, {request:{finish:'done'}});
  assert.deepEqual(r.configuration,before);assert.deepEqual(f.actions,[]);
 });
+
+test('enrich chooses the explicit source option keyed by its label, not its field name (cr1 RequestID)',async()=>{
+ // Fields, labels and option tids as observed in cr1-credit-terms-1797243116737, step 89.
+ const root='MF;TF-1;WizrdMCF',base=root+';EnrichDataWizard;',list=base+'grdEnrichData;grd-1;tbl;celleditor;cbx;boundlist';
+ const check=base+'normalHeaderCt;chk2_SparkRequestKey',field=base+'normalHeaderCt;col2_SparkRequestKey';
+ const lookup=[['SparkPI','Платёжный индекс СПАРК'],['RequestID','Идентификатор запроса']].map(([name,label])=>({name,label,type:'integer'}));
+ const c={verified:true,input_fields:[[{name:'SparkRequestKey',label:'Порядковый номер запроса',type:'integer'},{name:'Customer_ID',label:'Customer_ID',type:'string'}],
+  [{name:'Customer_ID',label:'Customer_ID',type:'string'}],lookup],
+  mappings:[{port:1,pairs:[{main:'Customer_ID',source:'Customer_ID'}],unmatched:[]},{port:2,pairs:[],unmatched:['SparkPI','RequestID']}],
+  prefixes:{enabled:false,name:'',label:''},node_context:{node_id:'owned'}};
+ const s={wizard:{stage:'enrich',root_tid:root},node_enrich:c,ui:{elements:[check,field].map(tid=>({...hit,tid,ref:tid,allowed_actions:['click']}))}},actions=[];
+ const options=[list+';Платёжный_индекс_СПАРК',list+';Идентификатор_запроса'];
+ const channel={observe:async({condition,ready})=>{if(!ready(s))throw Error('Node procedure readiness timeout: '+condition);return structuredClone(s);},
+  perform:async({resolve})=>{const a=resolve(s);actions.push(a.ref);
+   if(a.ref===check)c.mappings[1]={port:2,pairs:[{main:'SparkRequestKey',source:'SparkPI'}],unmatched:['RequestID']};
+   else if(a.ref===field){c.editor={port:2,main:'SparkRequestKey',record_id:'7587',root_tid:base+'grdEnrichData;grd-1;tbl;celleditor',choices_tid:list};
+    s.ui.elements.push(...options.map(tid=>({...hit,tid,ref:tid,role:'option',allowed_actions:['click','press']})));}
+   else if(a.ref===options[1])c.mappings[1]={port:2,pairs:[{main:'SparkRequestKey',source:'RequestID'}],unmatched:['SparkPI']};}};
+ const wanted={enrichment:{prefixes:c.prefixes,tables:[{port:1,keys:[{main:'Customer_ID',lookup:'Customer_ID'}]},{port:2,keys:[{main:'SparkRequestKey',lookup:'RequestID'}]}]}};
+ const r=await configureEnrich(channel,wanted,{request:{finish:'execute'}});
+ assert.deepEqual(actions,[check,field,options[1]]);
+ assert.deepEqual(r.configuration.mappings[1].pairs,[{main:'SparkRequestKey',source:'RequestID'}]);
+});
