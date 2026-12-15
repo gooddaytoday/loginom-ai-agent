@@ -49,6 +49,7 @@ export const connectionManageOp = {
       'set_access (access_modifier: private, protected, internal, public), test (inactive local card), and delete (confirm_delete: true).',
       'deactivate_all takes confirm_deactivate_all: true and no selector. Never supply secrets or private URLs.',
       'Prefer GUIDs for hidden or duplicate labels (CONNECTION_NOT_FOUND, CONNECTION_LABEL_AMBIGUOUS).',
+      'Rename refuses a new label containing the connection path (CONNECTION_RENAME_LABEL_UNSAFE).',
       'Delete refuses consumers or unverified submodels (CONNECTION_HAS_CONSUMERS, CONNECTION_CONSUMERS_UNVERIFIABLE).',
       'Test refuses active cards (CONNECTION_TEST_UNAVAILABLE), file SQLite (CONNECTION_TEST_USE_SQLITE_WIZARD, use dock_connection_card test_sqlite),',
       'configured network providers (CONNECTION_EXTERNAL_TEST_BLOCKED), and password prompts (CONNECTION_PASSWORD_PROMPT_REQUIRED).',
@@ -316,9 +317,7 @@ function openSurface(task, runtime, guid, sensitive, access, statuses) {
   const cardGuid = async value => guid(value) ?? guid(await value?.Guid) ?? guid(await value?.FConnectionNode?.Guid);
   const display = ({ record: _record, path, rawLabel, ...data }) => {
     const trimmedPath = path.trim();
-    const privatePath = trimmedPath !== ''
-      && (data.provider !== 'sqlite' || /[/\\]|^[a-z]:/i.test(trimmedPath) || sensitive(trimmedPath));
-    const exposesPath = privatePath
+    const exposesPath = trimmedPath !== ''
       && (data.generated_title === true || rawLabel.toLowerCase().includes(trimmedPath.toLowerCase()));
     return exposesPath || rawLabel.length > 5000 || sensitive(rawLabel)
       ? { ...data, label_redacted: true } : { ...data, label: rawLabel };

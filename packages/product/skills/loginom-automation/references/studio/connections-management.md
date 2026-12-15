@@ -22,6 +22,9 @@ delimiters. List again on `CONNECTION_NOT_FOUND` or
 `CONNECTION_LABEL_AMBIGUOUS`. Keep passwords, tokens, private URLs and settings
 out of arguments and conversation. `label_redacted: true` means the tool
 withheld the raw label.
+For a configured `ConnectionPath`, automatic labels and labels containing that
+path return `label_redacted: true`, and `rename` refuses a new label containing
+the path with `CONNECTION_RENAME_LABEL_UNSAFE`.
 
 Every action except `list` requires write access. For `test`, use local memory
 or blank SQLite, local XSD, or a blank external card. The tool reads the SQLite

@@ -275,18 +275,21 @@ test('list hides labels derived from configured connection paths', async () => {
     { icon: rest, path: ' intranet-gw ', title: 'Copy of INTRANET-GW' },
     { path: 'data/demo.db', title: 'SQLite data/demo.db' },
     { path: 'C:demo.db', title: 'SQLite database', auto: true },
+    { path: 'demo.db', title: 'demo.db', auto: true },
+    { path: 'demo.db', title: 'demo.db', auto: false },
+    { path: 'ManageSmoke', title: 'SQLite', auto: true },
     { icon: rest, path: 'internal.local/api', title: 'SmokeREST' },
-    { path: 'demo.db', title: 'SQLite demo.db', auto: true },
-    { path: 'data/demo.db', title: 'SmokeSQLite' },
+    { path: '', title: 'SQLite', auto: true },
+    { path: 'ManageSmoke', title: 'SmokeSQLite', auto: false },
   ] });
   const result = await f.run('list');
   assert.equal(result.status, 'SUCCEEDED');
   const rows = result.output.connections;
-  for (const row of rows.slice(0, 4)) {
+  for (const row of rows.slice(0, 7)) {
     assert.equal(row.label_redacted, true, row.connection_id);
     assert.equal(Object.hasOwn(row, 'label'), false);
   }
-  assert.deepEqual(rows.slice(4).map(row => row.label), ['SmokeREST', 'SQLite demo.db', 'SmokeSQLite']);
+  assert.deepEqual(rows.slice(7).map(row => row.label), ['SmokeREST', 'SQLite', 'SmokeSQLite']);
 });
 
 test('list and prepare share the filter for secret and address-like labels', async () => {
@@ -364,13 +367,18 @@ test('rename and reset confirm label mode, close the menu and avoid clicking an 
 });
 
 test('rename refuses a new label that would expose the target address before editing', async () => {
-  const f = connectionFixture({ cards: [{ icon: rest, path: 'intranet-gw', title: 'SmokeREST' }] });
-  const result = await f.run('rename', { connection_id: id(1), new_label: 'Copy of INTRANET-GW' });
-  assert.equal(result.status, 'NOT_APPLIED');
-  assert.equal(result.error.code, 'CONNECTION_RENAME_LABEL_UNSAFE');
-  assert.equal(result.effect_possible, false);
-  assert.equal(f.records[0].data.Title, 'SmokeREST');
-  assert.ok(!f.gestures.includes('btnRenameConnection'));
+  for (const { newLabel, ...card } of [
+    { icon: rest, path: 'intranet-gw', title: 'SmokeREST', newLabel: 'Copy of INTRANET-GW' },
+    { icon: sqlite, path: 'demo.db', title: 'SmokeSQLite', newLabel: 'demo.db' },
+  ]) {
+    const f = connectionFixture({ cards: [card] });
+    const result = await f.run('rename', { connection_id: id(1), new_label: newLabel });
+    assert.equal(result.status, 'NOT_APPLIED');
+    assert.equal(result.error.code, 'CONNECTION_RENAME_LABEL_UNSAFE');
+    assert.equal(result.effect_possible, false);
+    assert.equal(f.records[0].data.Title, card.title);
+    assert.ok(!f.gestures.includes('btnRenameConnection'));
+  }
 });
 
 test('clone keeps original status, assigns a new GUID and inherits access', async () => {
@@ -507,7 +515,7 @@ test('prepare rejects invalid action arguments and suppresses labels in action r
   assert.equal(prepared.browserTask.parameters.new_label, 'Other');
   for (const term of ['list', 'rename', 'reset_label', 'clone', 'set_access', 'test', 'delete', 'deactivate_all',
     'confirm_delete: true', 'confirm_deactivate_all: true', 'CONNECTION_NOT_FOUND', 'CONNECTION_LABEL_AMBIGUOUS',
-    'CONNECTION_HAS_CONSUMERS', 'CONNECTION_CONSUMERS_UNVERIFIABLE', 'CONNECTION_TEST_UNAVAILABLE',
+    'CONNECTION_RENAME_LABEL_UNSAFE', 'CONNECTION_HAS_CONSUMERS', 'CONNECTION_CONSUMERS_UNVERIFIABLE', 'CONNECTION_TEST_UNAVAILABLE',
     'CONNECTION_TEST_USE_SQLITE_WIZARD', 'CONNECTION_EXTERNAL_TEST_BLOCKED', 'CONNECTION_PASSWORD_PROMPT_REQUIRED']) {
     assert.ok(op().tool.description.includes(term), term);
   }
