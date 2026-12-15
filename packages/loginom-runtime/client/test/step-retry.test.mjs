@@ -356,3 +356,32 @@ test('a failed readback delivered by dock_node_wait after a running apply releas
   assert.deepEqual(result._meta.loginomFields.step,released);
   assert.ok(f.retry.admit(save,{operation_id:'save',action_key:'package.save_checkpoint'})?.step);
 });
+
+// Beta A04 ses_d84e07 (D19): the CrossTable field check refused before any target gesture, so node.apply kept no node.
+// It restored the upstream activity, possibly by re-executing it, and named a NEW node.apply of its own. The step stayed
+// check_required, so the Desktop write gate kept the write unknown and refused the Reform step it named (LOGINOM_CALL_UNCERTAIN).
+const preTarget=({continuation='write',kind,code='NODE_APPLY_STOPPED',status='FAILED'}={})=>({operation_id:'write',
+  action_key:'node.apply',status,effect_possible:true,cleanup_complete:true,error:{code,message:'CrossTable: column dimensions'},
+  output:{node:null,pending_phase:null,...(kind&&{checkpoint_kind:kind}),
+    ...(continuation&&{next_step:{tool:apply,original_operation_id:continuation,instruction:'No CrossTable node was created.'}})}});
+for(const [name,receipt,expected] of [
+  ['naming its own NEW request',preTarget(),released],
+  ['without a continuation',preTarget({continuation:null}),unchecked('partial_effect')],
+  ['naming another operation',preTarget({continuation:'other'}),unchecked('partial_effect')],
+  // An early phase released after a stop can have no node either; its inspection still settles it.
+  ['released after a stopped phase',preTarget({kind:'local_node_released',code:'NODE_OPERATION_RELEASED'}),unchecked('released_unverified')],
+  ['still ambiguous',preTarget({status:'AMBIGUOUS'}),unchecked('unknown_write')],
+])test('a settled node refusal without a node: '+name,async()=>{
+  const f=fixture();
+  assert.deepEqual(await f.finish(apply,'write',receipt),expected);
+});
+
+test('a refusal without a node delivered by dock_node_wait releases its step for the request it names',async()=>{
+  const f=fixture();
+  const {step}=f.retry.admit(apply,{operation_id:'write'});
+  await f.retry.finish(apply,{operation_id:'write'},{structuredContent:{state:'running',operation_id:'write'}},step,signal);
+  f.receipts.set('write',preTarget());
+  const result=await f.retry.finish('dock_node_wait',{operation_id:'write'},{structuredContent:preTarget()},undefined,signal);
+  assert.deepEqual(result._meta.loginomFields.step,released);
+  assert.ok(f.retry.admit(apply,{operation_id:'reform'})?.step);
+});

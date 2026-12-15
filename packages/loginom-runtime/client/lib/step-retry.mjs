@@ -33,8 +33,12 @@ const provedNodeRelease=(step,receipt)=>!step.save&&failedWithCleanup(receipt)&&
 // final readback, or an unconfirmed export download without browser recovery, names a Save instead. node.apply rechecked
 // that node and cleaned up, so the workspace accepts the continuation it named now. A stopped phase released by
 // proof leaves its settings unverified, so its Save continuation still waits for inspection.
+// The CrossTable field check refuses before any target gesture: no node, no pending phase and no checkpoint, and
+// only the upstream activity it restored as a possible effect. It names a corrected NEW node.apply.
+const refusedBeforeTarget=receipt=>receipt.output?.node===null&&receipt.output.pending_phase===null
+  &&receipt.output.checkpoint_kind===undefined&&receipt.output.next_step?.tool==='dock_node_apply';
 const continuedRefusal=(step,receipt)=>!step.save&&failedWithCleanup(receipt)&&receipt.action_key==='node.apply'
-  &&!!receipt.output?.node&&receipt.output.next_step?.original_operation_id===receipt.operation_id
+  &&(!!receipt.output?.node||refusedBeforeTarget(receipt))&&receipt.output.next_step?.original_operation_id===receipt.operation_id
   &&(receipt.output.next_step.tool==='dock_node_apply'
     ||receipt.output.next_step.tool==='dock_action_run'&&receipt.output.checkpoint_kind!=='local_node_released');
 const noEffect=receipt=>!saveMismatch(receipt)&&['NOT_APPLIED','FAILED'].includes(receipt?.status)

@@ -4,6 +4,7 @@ import {validateCrossTableParameters,resolveCrossTableParameters} from '../lib/c
 import {validateReformChanges,resolveReformChanges} from '../lib/reform-parameters.mjs';
 import {applyNode} from '../lib/node-apply.mjs';
 import {compactNodeResult} from '../lib/user-results.mjs';
+import {createStepRetry} from '../lib/step-retry.mjs';
 
 // Live A04 (build 7a5c5ede09): Date/time produced month as a continuous integer.
 const field=name=>({kind:'input_field',name});
@@ -29,7 +30,7 @@ test('continuous column refusal names the field and a Reform patch the unchanged
 
 // Refusal shape of crosstable-preflight.mjs after its journaled, cancelled upstream check;
 // executor.mjs reuses it for a later pre-gesture target refusal with parameters_valid:true.
-async function refusedApply(error,parameters_valid){
+async function refusedReceipt(error,parameters_valid){
  const request={operation_id:'a04-pivot',contract_revision:'1.0.0',document_id:'doc',
   workflow_ref:{workflow_id:'workflow',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'MF;TF-1;path',label:'Scenario'}]},
   target:{kind:'new',type:'transform.cross_table',label:'Revenue by month'},
@@ -48,8 +49,12 @@ async function refusedApply(error,parameters_valid){
    }}});
  assert.equal(result.status,'FAILED');assert.equal(result.node,null);
  assert.equal(result.cleanup_complete,true);assert.equal(result.pending_phase,null);
- return compactNodeResult({operation_id:request.operation_id,state:'settled',outcome:{status:result.status,action_key:'node.apply',
-  effect_possible:result.effect_possible,cleanup_complete:result.cleanup_complete,error:result.error,output:result}});
+ return {operation_id:request.operation_id,status:result.status,action_key:'node.apply',
+  effect_possible:result.effect_possible,cleanup_complete:result.cleanup_complete,error:result.error,output:result};
+}
+async function refusedApply(error,parameters_valid){
+ const {operation_id,...outcome}=await refusedReceipt(error,parameters_valid);
+ return compactNodeResult({operation_id,state:'settled',outcome});
 }
 
 test('pre-target CrossTable field refusal leads to a corrected NEW request, not inspection',async()=>{
@@ -63,4 +68,27 @@ test('pre-target CrossTable field refusal leads to a corrected NEW request, not 
 test('a passed field check followed by another target refusal keeps its own guidance',async()=>{
  const reply=await refusedApply(Error('Graph changed before the CrossTable target gesture'),true);
  assert.doesNotMatch(reply.next_step?.instruction??'',/upstream field check/);
+});
+
+// D19 (Beta A04 ses_d84e07): the Desktop write gate settles this node write only from a step the runtime releases;
+// a check_required step left it unknown and refused the very Reform request this refusal names.
+async function stepAfter(error,parameters_valid){
+ const receipt=await refusedReceipt(error,parameters_valid),id=receipt.operation_id;
+ const scope={document_id:'doc',workflow_ref:{workflow_id:'workflow'}};let settled;
+ const retry=createStepRetry({workspace:()=>scope,observe:async()=>null,receipt:value=>value===id?settled:undefined,rebound:()=>null,
+  checkContinuation:async()=>null,settleUnapplied:async()=>false,unsettled:()=>false,busy:()=>false,confirmedSave:()=>null,
+  label:(_name,args)=>args.operation_id});
+ const {step}=retry.admit('dock_node_apply',{operation_id:id});
+ settled=receipt;
+ const reply=await retry.finish('dock_node_apply',{operation_id:id},{structuredContent:receipt},step,new AbortController().signal);
+ return reply._meta.loginomFields.step;
+}
+
+test('the field-check refusal releases its step for the corrected NEW request it names',async()=>{
+ assert.deepEqual(await stepAfter(columnRefusal(),false),
+  {outcome:'released',retryAvailable:false,reason:'partial_effect',persistence:'unknown',save:null});
+});
+
+test('a later target refusal that names no request still needs a check',async()=>{
+ assert.equal((await stepAfter(Error('Graph changed before the CrossTable target gesture'),true)).outcome,'check_required');
 });
