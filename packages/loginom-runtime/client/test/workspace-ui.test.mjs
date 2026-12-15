@@ -10036,3 +10036,22 @@ test('a scroll outside Files does not wait for rows',async()=>{
  assert.equal(result.status,'SUCCEEDED');assert.equal(inner.scrollTop,500);
  assert.equal(result.trace.some(e=>e.event==='ui_storage_rows_settled'),false);assert.equal(waits,1);
 });
+
+test('Escape closing its own floating list records the list from the pre-gesture snapshot',async()=>{
+ // cr1 №2: only this proof lets a retained wizard snapshot follow a roots read.
+ for(const role of ['option',null]){
+  const page=new Page(),list=page.add('div','W;cbx;boundlist','',{x:200,y:200,width:160,height:60});
+  // A delivered control of the list that is not an option does not qualify.
+  const item=page.add(role?'div':'button','W;cbx;boundlist;Code','Code',{x:205,y:205,width:140,height:20},list);
+  if(role)item.attrs.role=role;
+  const roots=await page.execute({mode:'observe',discover_roots:true});
+  const read=await page.execute({mode:'observe',root_ref:roots.output.ui.elements.find(e=>e.tid==='W;cbx;boundlist').ref});
+  const target=read.output.ui.elements.find(e=>e.tid==='W;cbx;boundlist;Code');
+  page.onPress=key=>{if(key==='Escape')list.remove();};
+  const result=await page.act({verb:'press',ref:target.ref,key:'Escape'},read.output);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.equal(result.output.observation_kind,'roots');
+  assert.deepEqual(result.trace.filter(e=>e.event==='ui_gesture_applied').map(({verb,key})=>({verb,key})),[{verb:'press',key:'Escape'}]);
+  assert.deepEqual(result.trace.filter(e=>e.event==='ui_root_closed_after_gesture').map(e=>e.closed_root),[role?'list_option':undefined]);
+ }
+});

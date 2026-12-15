@@ -160,8 +160,10 @@ async function captureWorkspaceStep(page, options) {
         const opening=receipts?.get(portOpening.id);
         if(opening?.phase!=='verified'||opening.wizard!==model||opening.wizardRoot!==root
           ||opening.workflow!==owner||opening.packageNode!==packageNode)return {status:'UNAVAILABLE'};
-      }else if(ui.epoch!==observed.document||ui.ids.get(source.tab)!==observed.tab
-        ||node.surface==='wizard'&&ui.ids.get(root)!==observed.wizard)return {status:'UNAVAILABLE'};
+      }else if(ui.epoch!==observed.document||node.surface==='wizard'&&ui.ids.get(root)!==observed.wizard
+        // A roots read after a closed list has no tab ref. The exact native
+        // tab, card and wizard root still bind that wizard to this receipt.
+        ||(observed.tab||node.surface!=='wizard')&&ui.ids.get(source.tab)!==observed.tab)return {status:'UNAVAILABLE'};
       if(node.surface!=='graph'&&root.getAttribute('data-tid')!==node.tid)return {status:'UNAVAILABLE'};
       const windows=blockers.filter(e=>e.matches('[role="dialog"],.x-window,.bg-dialog,.x-message-box'));
       const dialogs=windows.filter(e=>!windows.some(parent=>parent!==e&&parent.contains(e)));
@@ -1630,11 +1632,24 @@ export function prepareSavedWorkspace(page, input) {
 function retainedWindowEvidence(receipt,key) {
   const output=receipt?.output,node=output?.prepared_node_context;
   if(receipt?.action_key!=='ui.act'||receipt.cleanup_complete!==true||node?.verified!==true||node.locked===true
-    ||!output.dom_epoch?.document||!output.active_tab_ref||!Array.isArray(output.ui?.dialogs)
+    ||!output.dom_epoch?.document)return;
+  // Escape on an option of its own floating list leaves only a roots read once
+  // the list closes. Bind the wizard itself, with no window over it. Any other
+  // gesture or closed root does not.
+  const events=name=>Array.isArray(receipt.trace)?receipt.trace.filter(e=>e?.event===name):[];
+  const gestures=events('ui_gesture_applied'),closed=events('ui_root_closed_after_gesture');
+  if(output.observation_kind==='roots')return node.surface==='wizard'&&output.wizard?.root_ref
+    &&gestures.length===1&&gestures[0].verb==='press'&&gestures[0].key==='Escape'
+    &&closed.length===1&&closed[0].closed_root==='list_option'
+    ?{node,observed:{key,document:output.dom_epoch.document,wizard:output.wizard.root_ref,dialogs:[],modalMasks:[]}}:undefined;
+  if(!output.active_tab_ref||!Array.isArray(output.ui?.dialogs)
     ||!Array.isArray(output.ui?.masks)||output.ui.truncated?.dialogs||output.ui.truncated?.masks)return;
+  // A floating list is read as its own root outside the wizard and vanishes
+  // with its editor. Snapshot the wizard itself, not the list.
+  const root=output.observation_root,list=node.surface==='wizard'&&/(?:^|;)boundlist(?:-\d+)?$/.test(root?.identity?.anchor_tid??'');
   return {node,observed:{key,document:output.dom_epoch.document,tab:output.active_tab_ref,wizard:output.wizard?.root_ref,
     dialogs:output.ui.dialogs.map(d=>d.ref),modalMasks:output.ui.masks.filter(m=>m.kind==='modal_background').map(m=>m.ref),
-    detail:output.observation_root?.ref}};
+    detail:list?undefined:root?.ref}};
 }
 
 export function retainedDraftCaptureCode() {

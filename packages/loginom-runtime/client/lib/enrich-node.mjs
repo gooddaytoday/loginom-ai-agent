@@ -24,7 +24,7 @@ export function createEnrichNodeSupport(config){
   {graph:options.operation.targetPhase?.final_graph,node:options.operation.nodeApply.node}),
  configurationObservation:{condition:'enrich configuration page',readEnrich:true,ready:enrichReady},
  async configure(channel,p,{request}){
-  const changed=await configureEnrich(channel,p,{request});if(request.finish==='close')return changed;
+  const changed=await configureEnrich(channel,p,{request,refuseDraft:options?.operation?.refuseRetainedDraft});if(request.finish==='close')return changed;
   const validationSource=await channel.observe({condition:'enrich settings before validation',readEnrich:true,ready:enrichReady});
   await channel.perform({condition:'validate enrich settings',initialObservation:validationSource,ready:enrichReady,identity:()=>changed.configuration.node_context,
    resolve:s=>{const es=s.ui.elements.filter(e=>e.tid===s.wizard.root_tid+';btnNext'&&e.allowed_actions.includes('wizard_step'));need(es.length===1,'Enrich Next unavailable');return {verb:'wizard_step',ref:es[0].ref,expected_stage:['output_mapping','done']};}});

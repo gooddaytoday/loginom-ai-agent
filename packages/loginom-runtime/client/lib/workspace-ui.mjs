@@ -5258,7 +5258,7 @@ function readRenderedInputMapping(observation) {
           await page.mouse.up(); mouseHeld = false;
           record('cleanup_completed', { resource: 'mouse' });
         } else fail('UI_ACTION_INVALID', 'Unsupported UI gesture');
-        if (effectPossible) record('ui_gesture_applied', { verb: task.action.verb });
+        if (effectPossible) record('ui_gesture_applied', { verb: task.action.verb, ...(task.action.verb==='press'?{key:task.action.key}:{}) });
         phase = 'observing'; timeout();
         if(['apply_expression_parameters','cancel_expression_parameters','select_wizard_option','apply_output_column','cancel_output_column','apply_reform_column','cancel_reform_column'].includes(task.action.verb))postActionRoot=current.wizard.root_ref;
         const exactDeactivation=fresh=>fresh.prepared_node_context?.verified===true
@@ -5441,8 +5441,15 @@ function readRenderedInputMapping(observation) {
           // regions only after the completed gesture, never for preconditions
           // or typed value/stage verification. This proves no navigation goal.
           if(error?.code!=='UI_ROOT_STALE' || !effectPossible || !['click','double_click','right_click','press'].includes(task.action.verb))throw error;
+          // The pre-gesture snapshot proves whether the closed root was a
+          // floating list and the target one of its own options.
+          const closedRoot=task.snapshot?.observation_root,listTid=closedRoot?.identity?.anchor_tid??'';
+          const target=task.snapshot?.ui?.elements?.find(e=>e.ref===task.action.ref);
+          const listOption=!!closedRoot&&(postActionRoot??task.root_ref??closedRoot.ref)===closedRoot.ref
+            &&Array.isArray(closedRoot.identity.path)&&!closedRoot.identity.path.length&&/(?:^|;)boundlist(?:-\d+)?$/.test(listTid)
+            &&target?.role==='option'&&target.tid?.startsWith(listTid+';')===true;
           observed=await readUi(true);
-          record('ui_root_closed_after_gesture',{verification_required:true});
+          record('ui_root_closed_after_gesture',{verification_required:true,...(listOption?{closed_root:'list_option'}:{})});
         }
         if(calculatorPreview) {
           const owned=s=>s.authenticated&&s.origin===current.origin&&s.loginom_build===current.loginom_build

@@ -5601,6 +5601,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             markEditedDraft(operation.id,'release_wizard_snapshot');
             throw Error(editedDraftAdvice);
           };
+          // A procedure whose own configuration changed around its last gesture
+          // refuses the snapshot taken after that gesture.
+          if(retainedWorkspace)operation.refuseRetainedDraft=check=>markEditedDraft(operation.id,check);
           operation.nodeTargetAdapter=targetAdapter(operation);
           // Only trusted host code supplies drivers, never a tool request.
           // Internal node readers return both typed action outcomes and plain

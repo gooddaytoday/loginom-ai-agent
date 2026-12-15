@@ -652,6 +652,11 @@ test('step guard reads the original retained node window through CLI and RPC', {
   ['dialog','cli','own_gesture_closes_retained_dialog'],['dialog','cli','own_dialog_close_then_input_before_close_confirmation'],
   ['wizard','cli','reopened_after_check'],['wizard','rpc','reopened_after_check'],
   ['wizard','rpc','manual_input_after_check'],['wizard','cli','manual_input_during_resume'],['wizard','rpc','controller_changed_after_check'],
+  // cr1 №2: the last Enrich gesture closed its own floating source list, or left it open.
+  ['wizard','cli','own_list_closed_before_stop'],['wizard','rpc','own_list_closed_before_stop'],['wizard','cli','own_list_open_at_stop'],
+  ['wizard','cli','own_list_closed_then_manual_input'],['dialog','cli','own_list_closed_under_foreign_dialog'],
+  ['wizard','cli','own_list_closed_by_click'],['wizard','cli','own_list_closed_configuration_changed'],
+  ['wizard','cli','own_list_closed_by_escape_elsewhere'],
  ])await t.test([surface,path,fault].filter(Boolean).join(' '),async t=>{
   const lateInput=fault==='manual_input_during_resume',afterCheck=fault==='manual_input_after_check';
   const replaced=['reopened_after_check','controller_changed_after_check'].includes(fault);
@@ -675,8 +680,12 @@ test('step guard reads the original retained node window through CLI and RPC', {
   const roundTrip=fault?.startsWith('page_roundtrip_');
   const classRoundTrip=fault==='page_roundtrip_class_before_close_confirmation';
   const lateAutosync=fault==='autosync_before_close_confirmation';
+  const closedList=fault?.startsWith('own_list_closed_'),openList=fault==='own_list_open_at_stop';
+  const listEdit=fault==='own_list_closed_then_manual_input',listUnderDialog=fault==='own_list_closed_under_foreign_dialog';
+  const listClick=fault==='own_list_closed_by_click',listRefused=fault==='own_list_closed_configuration_changed';
+  const listElsewhere=fault==='own_list_closed_by_escape_elsewhere',listUnedited=listUnderDialog||listClick||listRefused||listElsewhere;
   const beforeRecovery=fault==='manual_input_before_recover'||fault==='page_edit_before_recover'||gridCheck||reorder||uncaptured
-   ||fault==='page_roundtrip_before_recover'||(inputMapping&&!closedInput)||(outputMapping&&!cleanOutputPort);
+   ||fault==='page_roundtrip_before_recover'||(inputMapping&&!closedInput)||(outputMapping&&!cleanOutputPort)||listEdit||listUnedited;
   const duringRecovery=fault==='manual_input_before_close_confirmation'||fault==='own_dialog_close_then_input_before_close_confirmation'||fault==='page_edit_before_close_confirmation'
    ||fault==='page_roundtrip_before_close_confirmation'||classRoundTrip||lateAutosync;
   const focusedCancel=fault==='focused_cancel_recovery';
@@ -685,7 +694,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
   // next guarded gesture compared against the closed question root.
   const ownDialogEdit=fault==='own_dialog_close_then_input_before_close_confirmation';
   const ownDialogClose=fault==='own_gesture_closes_retained_dialog'||ownDialogEdit;
-  const unchangedRecovery=fault==='unchanged_recovery'||focusedCancel||cleanOutputPort||closedInput||ownDialogClose&&!ownDialogEdit;
+  const unchangedRecovery=fault==='unchanged_recovery'||focusedCancel||cleanOutputPort||closedInput||ownDialogClose&&!ownDialogEdit||(closedList||openList)&&!listEdit&&!listUnedited;
   const supportsRecovery=recoverEdited||earlyInput||beforeRecovery||duringRecovery||unchangedRecovery;
   const page=await browser.newPage();
   t.after(()=>page.close());
@@ -700,7 +709,8 @@ test('step guard reads the original retained node window through CLI and RPC', {
    +r.workflow_ref.navigation_path.map(({tid,label})=>'<span data-tid="'+tid+'">'+label+'</span>').join('')
    +'<div style="display:none" data-tid="'+prefix+';ModelForm;cmpDiagram"></div>'
    +'<div id="wizard" data-tid="'+wizardTid+'"><div id="screen">Settings <input id="condition" value="17"></div></div>'
-   +(surface==='dialog'?'<div id="dialog" class="x-window" role="dialog">Confirmation</div>':''),
+   +(surface==='dialog'?'<div id="dialog" class="x-window" role="dialog">Confirmation</div>':'')
+   +(closedList||openList?'<div id="list" data-tid="'+wizardTid+';EnrichDataWizard;grdEnrichData;grd-1;tbl;celleditor;cbx;boundlist">Индекс</div>':''),
   }));
   await page.goto(origin+'/app');
   if(lateAutosync)await page.locator('#wizard').evaluate(root=>{
@@ -812,6 +822,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
    ui.observer=new MutationObserver(records=>ui.captureMutations(records));
    ui.observer.observe(document.documentElement,{subtree:true,childList:true,attributes:true,characterData:true});
    const dialog=document.querySelector('#dialog');if(dialog)ui.ids.set(dialog,'dialog');
+   const list=document.querySelector('#list');if(list){ui.ids.set(list,'list');ui.refs.set('list',new WeakRef(list));}
    globalThis.changeOwner=()=>{node.FGuid='other';};
    globalThis.remountWizard=()=>{const replacement=root.cloneNode(true);root.replaceWith(replacement);model.FView.el.dom=replacement;};
    globalThis.reopenManualWizard=()=>{
@@ -909,17 +920,25 @@ test('step guard reads the original retained node window through CLI and RPC', {
     const prepared=await readPreparedNodeContext(page,binding);
     assert.equal(prepared.surface,'wizard');
     if(portDirection)assert.equal(prepared[portDirection+'_port']?.opening_operation_id,ref.operation_id);
+    const listRoot={ref:'list',identity:{anchor_tid:wizardTid+';EnrichDataWizard;grdEnrichData;grd-1;tbl;celleditor;cbx;boundlist',path:[]}};
     const output=portDirection?{...node,verified:true,...prepared[portDirection+'_port']}
+     // As live: the Escape that closed the list leaves only a roots read, without a tab ref or listed windows.
+     :closedList?{prepared_node_context:prepared,dom_epoch:{document:'ui-doc'},observation_kind:'roots',
+      wizard:{status:'observed',root_ref:'wizard'},ui:{elements:[],dialogs:[],masks:[],truncated:{dialogs:true,masks:true}}}
      :{prepared_node_context:prepared,dom_epoch:{document:'ui-doc'},active_tab_ref:'tab',
      wizard:{status:'observed',root_ref:'wizard'},ui:{dialogs:surface==='dialog'?[{ref:'dialog'}]:[],masks:[]},
-     ...(surface==='nested'?{observation_root:{ref:'screen'}}:{})};
+     ...(surface==='nested'?{observation_root:{ref:'screen'}}:openList?{observation_root:listRoot}:{})};
     openReceipt={operation_id:ref.id,action_key:ref.action_key,action_revision:'1',phase:portDirection?'port_open':'observed',
      status:stoppedOpening?'AMBIGUOUS':'SUCCEEDED',cleanup_complete:!stoppedOpening,effect_possible:true,
      output:stoppedOpening?{verified:false,effect_possible:true,cleanup_complete:false}:output,
      error:stoppedOpening?{code:'OUTPUT_PORT_OPEN_UNCONFIRMED',message:'Port opening response interrupted'}:null,
      trace:stoppedOpening?[{event:'input_port_reserved',native_index:0,port:0,port_guid:output.port_guid},
-      {event:'input_port_open_issued'},{event:'input_port_open_returned'}]:[]};
-    await runCode(withBrowserReceipt('('+JSON.stringify(openReceipt)+')',options));
+      {event:'input_port_open_issued'},{event:'input_port_open_returned'}]
+      :closedList?[{event:'ui_gesture_applied',...(listClick?{verb:'click'}:{verb:'press',key:'Escape'})},{event:'ui_root_closed_after_gesture',verification_required:true,...(listElsewhere?{}:{closed_root:'list_option'})}]:[]};
+    await runCode(withBrowserReceipt(closedList?`(async()=>{await page.locator('#list').evaluate(list=>list.remove());return ${JSON.stringify(openReceipt)};})()`
+     :'('+JSON.stringify(openReceipt)+')',options));
+    // The Enrich procedure saw its configuration change around its own Escape.
+    if(listRefused)ctx.operation.refuseRetainedDraft?.('enrich_configuration_changed');
     if(lostOpening){
      ctx.operation.transportUncertain=true;
      ctx.operation.cleanupConfirmed=false;
@@ -985,7 +1004,8 @@ test('step guard reads the original retained node window through CLI and RPC', {
   else if(reorder)await page.locator('tbody').evaluate(rows=>rows.append(rows.firstElementChild));
   else if(pageEdit&&(beforeRecovery||earlyPage))await editCondition();
   else if(roundTrip&&beforeRecovery)await editOtherPage();
-  else if(earlyInput||beforeRecovery)await page.locator('#condition').fill('42');
+  else if(earlyInput||beforeRecovery&&!listUnedited)await page.locator('#condition').fill('42');
+  if(openList)await page.locator('#list').evaluate(list=>list.remove());
   const recoveryArgs={...args,strategy:'abandon_operation',recovery_operation_id:'recover'};
   const recover=()=>f.runtime.recover(r.operation_id,{strategy:recoveryArgs.strategy,recoveryOperationId:recoveryArgs.recovery_operation_id,signal});
   if(beforeRecovery||duringRecovery){
@@ -1007,9 +1027,14 @@ test('step guard reads the original retained node window through CLI and RPC', {
      assert.deepEqual(repeated.output.next_step,output.next_step);
      assert.deepEqual(repeated.output.retained_draft_check,output.retained_draft_check);
     }
-   }else await assert.rejects(recover,/save or discard.*Loginom wizard/);
+   }else{
+    await assert.rejects(recover,/save or discard.*Loginom wizard/);
+    // The wizard snapshot itself refuses: it sees the edit, and it is never taken under a foreign window.
+    if(listEdit||listUnedited)assert.deepEqual((await f.runtime.inspect({operationId:r.operation_id,signal})).output.retained_draft_check,
+     {status:'changed',check:listEdit?'wizard_input_event':listUnderDialog?'snapshot_unavailable':listClick||listElsewhere?'snapshot_missing':'enrich_configuration_changed'});
+   }
    assert.equal(await page.locator('#confirm-close').count(),duringRecovery?1:0);
-   assert.equal(await page.locator('#condition').inputValue(),gridCheck||reorder||roundTrip||lateAutosync?'17':'42');
+   assert.equal(await page.locator('#condition').inputValue(),gridCheck||reorder||roundTrip||lateAutosync||listUnedited?'17':'42');
    if(lateAutosync)assert.equal(await page.getByText('Auto sync').getAttribute('class'),'');
    if(roundTrip)assert.equal(await page.locator('#second-condition').inputValue(),'42');
    if(gridCheck)assert.equal(await page.locator('.x-grid-checkcolumn-checked').count(),1);
@@ -1027,7 +1052,8 @@ test('step guard reads the original retained node window through CLI and RPC', {
     await page.evaluate(()=>globalThis.returnToGraph(false,false));
     onSettledGraph=true;
    }
-   assert.ok((await f.runtime.inspect({operationId:r.operation_id,signal})).output.recovery_options.includes('abandon_operation'));
+   const offered=(await f.runtime.inspect({operationId:r.operation_id,signal})).output;
+   assert.ok(offered.recovery_options.includes('abandon_operation'),JSON.stringify(offered.retained_draft_check));
    const recovered=await recover();
    assert.equal(recovered.status,'SUCCEEDED');
    assert.equal(recovered.output.resolution,'released_after_proof');

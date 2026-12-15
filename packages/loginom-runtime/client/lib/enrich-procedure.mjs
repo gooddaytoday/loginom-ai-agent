@@ -13,6 +13,28 @@ const cellTid=(s,port,name,part)=>s.wizard.root_tid+';EnrichDataWizard;normalHea
 // Source list options are keyed by the field label (DisplayName), not its name.
 const choiceTid=(s,port,source)=>s.node_enrich.editor.choices_tid+';'
  +(s.node_enrich.input_fields[port]?.find(f=>f.name===source)?.label||source).replace(/\s/g,'_').replace(/,/g,'');
+// A stop with the source list open leaves a draft that the release guard sees
+// change on its own Escape (cr1 №2). Before any choice is made, close the list,
+// but only over the configuration observed before the choice click: another
+// one may hold the user's edit, which a later snapshot would absorb.
+async function closeEnrichChoices(channel,port,main,configured,refuseDraft){
+ const open=s=>s.wizard?.stage==='enrich'&&s.node_enrich?.editor?.port===port&&s.node_enrich.editor.main===main&&!!s.node_enrich.editor.choices_tid;
+ const unchanged=s=>same(semantic(s.node_enrich),configured);
+ const s=await channel.observe({condition:'own enrich source list open',readEnrich:true,ready:open});
+ need(unchanged(s),'Enrich settings changed before the source list closed');
+ const list=s.node_enrich.editor.choices_tid,options=s=>s.ui.elements.filter(e=>e.tid?.startsWith(list+';')&&e.allowed_actions?.includes('press'));
+ need(options(s).length,'Own enrich source list has no option to dismiss');
+ // The snapshot after Escape holds whatever changed around it. Unless the
+ // same configuration is read back afterwards, the user decides.
+ let refusal='enrich_configuration_unconfirmed';
+ try{
+  await channel.perform({condition:'close own enrich source list',initialObservation:s,ready:s=>open(s)&&unchanged(s)&&s.node_enrich.editor.choices_tid===list&&options(s).length>0,
+   identity:()=>({port,main,list,configured}),resolve:s=>({verb:'press',ref:options(s)[0].ref,key:'Escape'})});
+  const closed=await channel.observe({condition:'own enrich source list closed',readEnrich:true,ready:s=>s.wizard?.stage==='enrich'&&!s.node_enrich?.editor?.choices_tid});
+  if(closed.node_enrich?.verified===true)refusal=unchanged(closed)?null:'enrich_configuration_changed';
+ }finally{if(refusal)refuseDraft?.(refusal);}
+ need(!refusal,'Enrich settings changed while the source list closed');
+}
 export async function revealEnrichChoice(channel,s,port,source){
  const before=semantic(s.node_enrich),editor=s.node_enrich.editor;
  need(editor?.port===port&&editor.choices_tid,'Owned enrich source editor required');
@@ -57,7 +79,7 @@ export async function revealEnrichField(channel,s,port,name,part){
  }
  throw Error('Enrich scroll budget exceeded');
 }
-export async function configureEnrich(channel,p,{request}){
+export async function configureEnrich(channel,p,{request,refuseDraft}){
  let s=await channel.observe({condition:'complete enrich settings',readEnrich:true,ready:enrichReady});
  if(request.finish==='close')return {verified:true,cleanup_complete:true,effect_possible:false,configuration:s.node_enrich,draft_edits_skipped:true};
  const enrichment=p.enrichment??{prefixes:s.node_enrich.prefixes,tables:s.node_enrich.mappings.map(m=>({port:m.port,keys:m.pairs.map(k=>({main:k.main,lookup:k.source}))}))};
@@ -97,9 +119,12 @@ export async function configureEnrich(channel,p,{request}){
    s=await channel.observe({condition:'enrich auto pair available',readEnrich:true,ready:s=>enrichReady(s)&&s.node_enrich.mappings.find(m=>m.port===table.port).pairs.some(k=>k.main===pair.main)});
    if(!current().pairs.some(k=>k.main===pair.main&&k.source===pair.source)){
     s=await revealEnrichField(channel,s,table.port,pair.main,'field');await click(cellTid(s,table.port,pair.main,'field'),'open enrich field choices');
-    s=await channel.observe({condition:'explicit enrich source choice',readEnrich:true,ready:s=>enrichReady(s)&&s.node_enrich.editor?.port===table.port&&s.node_enrich.editor.main===pair.main&&s.node_enrich.editor.choices_tid&&s.ui.elements.some(e=>e.tid===choiceTid(s,table.port,pair.source))});
+    const configured=semantic(s.node_enrich);
+    try{
+     s=await channel.observe({condition:'explicit enrich source choice',readEnrich:true,ready:s=>enrichReady(s)&&s.node_enrich.editor?.port===table.port&&s.node_enrich.editor.main===pair.main&&s.node_enrich.editor.choices_tid&&s.ui.elements.some(e=>e.tid===choiceTid(s,table.port,pair.source))});
+     s=await revealEnrichChoice(channel,s,table.port,pair.source);
+    }catch(error){await closeEnrichChoices(channel,table.port,pair.main,configured,refuseDraft).catch(()=>{});throw error;}
     const option=choiceTid(s,table.port,pair.source);
-    s=await revealEnrichChoice(channel,s,table.port,pair.source);
     await click(option,'choose explicit enrich source');
     s=await channel.observe({condition:'explicit enrich pair applied',readEnrich:true,ready:s=>enrichReady(s)&&s.node_enrich.mappings.find(m=>m.port===table.port).pairs.some(k=>k.main===pair.main&&k.source===pair.source)});
    }changes.push({added:pair,port:table.port});
