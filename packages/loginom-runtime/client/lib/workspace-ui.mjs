@@ -548,6 +548,16 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
     const select = selector => dom.filter(element => { charge(); return element.matches(selector); });
     const all = select('[data-tid]'), tids = new Map();
     for (const element of all) { const tid = element.getAttribute('data-tid'); const list = tids.get(tid) ?? []; list.push(element); tids.set(tid, list); }
+    // A '|' in a node caption is data (D12: «Замена (перем.): limit|Единственный»).
+    // A link TID splits only where both ends are a known node caption and its own
+    // port, and exactly one such split exists. '|'-free TIDs keep the plain form.
+    const linkEnds=(body,known)=>{const parts=body.split('|');
+      if(parts.length===4)return /^[^|]+\|Output_[^;|]+\|[^|]+\|Input_[^;|]+$/.test(body)?parts:null;
+      const found=[];
+      for(let i=body.indexOf('|Output_');i>0;i=body.indexOf('|Output_',i+1))for(let j=body.indexOf('|Input_',i+1);j>0;j=body.indexOf('|Input_',j+1)){
+        const out=/^(Output_[^;|]+)\|(.+)$/.exec(body.slice(i+1,j)),input=body.slice(j+1);
+        if(out&&/^Input_[^;|]+$/.test(input)&&known(body.slice(0,i),out[1])&&known(out[2],input))found.push([body.slice(0,i),out[1],out[2],input]);}
+      return found.length===1?found[0]:null;};
     const getTid = element => element?.getAttribute?.('data-tid') ?? null;
     const boxOf = element => { const b = element.getBoundingClientRect(); return { x: b.x, y: b.y, width: b.width, height: b.height }; };
     // Independent DOM/SVG reads contain float32 noise at fractional DPI. All
@@ -625,7 +635,9 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
     const visible = memoRead(element => {
       if (!element?.isConnected) return false;
       const box = boxOf(element);
-      const graphLink = /^MF;TF(?:-\d+)?;Graph;[^;|]+\|[^;|]+\|[^;|]+\|[^;|]+$/.test(getTid(element) ?? '');
+      const graphTid = /^(MF;TF(?:-\d+)?;Graph;)(.+)$/.exec(getTid(element) ?? '');
+      const graphLink = !!graphTid && (/^[^;|]+\|[^;|]+\|[^;|]+\|[^;|]+$/.test(graphTid[2])
+        || graphTid[2].split('|').length > 4 && !!linkEnds(graphTid[2], (label, port) => tids.has(graphTid[1] + label + ';' + port)));
       if (!(box.width > 0 && box.height > 0) && !(graphLink && box.width >= 0 && box.height >= 0 && (box.width > 0 || box.height > 0))) return false;
       return visibleAncestors(element);
     });
@@ -1029,7 +1041,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           const element=value(value(getState.call(view,cell),'shape'),'node');
           if(unique(element)&&!nativeGraphControls.has(element))nativeGraphLinks.add(element);
           const from=nativeInventoryPorts.get(source),to=nativeInventoryPorts.get(target);
-          if(from?.type===1&&to?.type===0&&!from.key.includes('|')&&!to.key.includes('|')
+          if(from?.type===1&&to?.type===0
             &&/^Output_[^;|]+$/.test(from.suffix)&&/^Input_[^;|]+$/.test(to.suffix))
             nativeInventoryLinks.add(graphPrefix+from.key+'|'+from.suffix+'|'+to.key+'|'+to.suffix);
         }
@@ -4006,7 +4018,8 @@ function readRenderedInputMapping(observation) {
       bounding_box:entry.bounds,type:nativeBoundaryRoles.get(id)==='output'?'control.supernode_output':inventoryTypes[entry.icon]??entry.icon,
       ports:[],
     });
-    const links = [...new Set([...graphElements.map(getTid).filter(tid => { const body = tid.slice(graphPrefix.length); return /^[^|]+\|Output_[^;|]+\|[^|]+\|Input_[^;|]+$/.test(body); }),
+    const graphTids=new Set(graphElements.map(getTid));
+    const links = [...new Set([...graphElements.map(getTid).filter(tid => { const body = tid.slice(graphPrefix.length); return !!linkEnds(body,(label,port)=>graphTids.has(graphPrefix+label+';'+port)); }),
       ...nativeInventoryLinks])].sort();
     let packageIdentity = null;
     try {
@@ -4761,7 +4774,9 @@ function readRenderedInputMapping(observation) {
     handles.push(handle);
     const graphPrefix = task.snapshot.graph_identity?.status==='observed'?task.snapshot.graph_identity.native_prefix:null;
     const graphBody = graphPrefix && current.scope==='graph' && current.tid?.startsWith(graphPrefix) ? current.tid.slice(graphPrefix.length) : null;
-    const isGraphLink = graphBody !== null && /^[^|]+\|Output_[^;|]+\|[^|]+\|Input_[^;|]+$/.test(graphBody);
+    // A caption with '|' is proved a link by the observation's own exact split (D12).
+    const isGraphLink = graphBody !== null && (/^[^|]+\|Output_[^;|]+\|[^|]+\|Input_[^;|]+$/.test(graphBody)
+      || (task.snapshot.links ?? []).includes(current.tid));
     const valid = await handle.evaluate((element, expected) => {
       const ids=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')]?.ids;
       if(!element.isConnected||ids?.get(element)!==expected.ref)return false;

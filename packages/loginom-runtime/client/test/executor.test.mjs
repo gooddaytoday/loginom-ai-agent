@@ -1210,9 +1210,9 @@ test('link selectors preserve semicolons only in the exact observed graph node n
 });
 
 test('graph selectors refuse unobserved names, port suffix injection and unsafe observed labels before effect', async () => {
-  for (const label of ['Чужой;узел', 'Источник;Output_Data-0', 'Источник|Output_Data-0|Приёмник', 'Источник;"selector']) {
+  for (const label of ['Чужой;узел', 'Источник;Output_Data-0', 'Чужой|узел', 'Источник;"selector']) {
     const page = linkPage(), parameters = linkParameters(page);
-    if (label.includes('|') || label.includes('"')) page.nodes[0].label = label;
+    if (label.includes('"')) page.nodes[0].label = label;
     parameters.source_node.node_label = label;
     const outcome = await run(page, 'link.create', parameters);
     assert.equal(outcome.status, 'FAILED'); assert.equal(outcome.effect_possible, false);
@@ -1794,7 +1794,7 @@ for(const [action,graphDiffers,fields] of [
    assert.equal(JSON.stringify(graph).includes(saveJournalSecret),false,field+' leaks the caption token');
    assert.ok(graph.nodes.includes(key));
    assert.deepEqual(graph.ports.find(port=>port.node_label===key)?.tids,[key+';Output_Data[0]']);
-   assert.ok(graph.links.includes(key+'|Output_Data[0]|Приёмник|Input_Data[0]'));
+   assert.ok(graph.links.some(link=>JSON.stringify(link)===JSON.stringify([key,'Output_Data[0]','Приёмник','Input_Data[0]'])));
   }
  });
  assert.equal(journal.includes(saveJournalSecret),false);
@@ -3002,4 +3002,44 @@ for(const action of ['package.save_checkpoint','package.save_as'])test(action+' 
   };
   const result=await run(page,action,{path:'/user/data/packages/unlabelled-variables.lgp',conflict_policy:'fail'});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+});
+
+// D12 (A10): Loginom captions «Замена (переменные)» with its variable label,
+// «Замена_(перем.):_limit|Единственный». A '|' in an observed caption is data;
+// the link TID splits only at the known caption and port.
+const pipeCaption='Замена_(перем.):_limit|Единственный';
+test('link selectors admit an observed caption with a vertical bar and verify the exact new link', async () => {
+  const page = linkPage();
+  page.nodes[0].label = pipeCaption;
+  const parameters = { ...linkParameters(page), source_node: page.ref(pipeCaption) };
+  const outcome = await run(page, 'link.create', parameters);
+  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome.error));
+  assert.equal(outcome.output.link_ref.tid, `${page.prefix};Graph;${pipeCaption}|Output_Data-0|Приёмник|Input_Data-1`);
+  assert.equal(page.drops, 1);
+});
+
+for(const [source,target] of [[pipeCaption,'Приёмник'],['Источник','Приёмник|Output_Data-0|x']])
+test('save/reopen graph proof retains a link whose caption contains a vertical bar: '+source+' → '+target,async()=>{
+  const page=linkPage();page.nodes[0].label=source;page.nodes[1].label=target;
+  page.edges=[source+'|Output_Data-0|'+target+'|Input_Data-0'];
+  const saved=await run(page,'package.save_as',{path:'/user/data/packages/pipe.lgp',conflict_policy:'fail'});
+  assert.equal(saved.status,'SUCCEEDED',JSON.stringify(saved.error));
+  const proof=saved.trace.find(e=>e.event==='postcondition_verified');
+  assert.deepEqual(proof.graph.links,[[source,'Output_Data[0]',target,'Input_Data[0]']]);
+  const changed=linkPage();changed.nodes[0].label=source;changed.nodes[1].label=target;changed.edges=[...page.edges];changed.onReopen=p=>{p.edges=[];};
+  const lost=await run(changed,'package.save_as',{path:'/user/data/packages/pipe-lost.lgp',conflict_policy:'fail'});
+  assert.equal(lost.status,'AMBIGUOUS');
+  assert.equal(lost.output.graph_matches,false);
+  assert.deepEqual(lost.output.expected_graph.links,[[source,'Output_Data[0]',target,'Input_Data[0]']]);
+  assert.deepEqual(lost.output.actual_graph.links,[]);
+});
+
+test('a dropped node beside a caption with a vertical bar reports its incident automatic link, not an unrelated change',async()=>{
+  const page=new Page();page.addNode(pipeCaption,400,400,['Output_Data-0']);
+  const link=pipeCaption+'|Output_Data-0|Текстовый_файл|Input_Data-0';
+  page.onDrop=item=>{item.addNode('Текстовый_файл',104,104,['Input_Data-0']);item.edges.push(link);};
+  const {expected_label,...parameters}=nodeParameters;
+  const outcome=await run(page,'node.add',parameters);
+  assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome.error));
+  assert.deepEqual(outcome.output.auto_created_links,[page.prefix+';Graph;'+link]);
 });

@@ -39,7 +39,7 @@ function fixture({portIndex=0}={}){
  const context=vm.createContext({document,Ext:{getCmp:id=>components.get(id)},location:{origin:'http://loginom.test'},bg:{app},__loginomDockPreparationV1:preparation,getComputedStyle:()=>({visibility:'visible'}),setTimeout,clearTimeout,requestAnimationFrame:callback=>{if(pausedPaint)return;onPaint();callback(0);}});
  const page={evaluate:(fn,arg)=>vm.runInContext('('+fn.toString()+')('+JSON.stringify(arg)+')',context)};
  const adapter=createNodeTargetBrowserAdapter({origin:'http://loginom.test',build:'7.4.2',pinned:{},execute:code=>vm.runInNewContext('('+code+')',{...context})(page)});
- const restLink=(tree=false,mixed=false,table=false)=>{
+ const restLink=(tree=false,mixed=false,table=false,[sourceId,targetId]=['connection','rest'])=>{
   const add=(id,icon,suffix)=>{
    const tid='MF;TF-1;Graph;'+id,n={FGuid:id,FIconCls:icon,FCell:{geometry:{x:1,y:1}},FPorts:[]};
    n.FLabel={parent:n,FCell:{parent:n.FCell,visible:false},FRawValue:'Arbitrary label'};
@@ -48,9 +48,9 @@ function fixture({portIndex=0}={}){
    extraStates.set(n.FCell,{shape:{node:dom}});extraStates.set(p.FCell,{shape:{node:pd}});return {node:n,port:p,dom:pd};
   };
   const sourceSuffix=table?'Output_Data-0':tree?'Output_DataTree-0':'Output_Connection-0',targetSuffix=table?'Input_Data-0':tree?(mixed?'Input_Data-0':'Input_DataTree-0'):'Input_Connection-0';
-  const source=add('connection','bg-vendor-icon-restclientconnection',sourceSuffix),target=add('rest','bg-vendor-icon-restclient',targetSuffix);
+  const source=add(sourceId,'bg-vendor-icon-restclientconnection',sourceSuffix),target=add(targetId,'bg-vendor-icon-restclient',targetSuffix);
   if(tree)for(const [index,p] of [source.port,target.port].entries())Object.assign(p,{FGuid:'tree-port-'+index,data:{},FType:index===0?1:0});
-  const tid='MF;TF-1;Graph;connection|'+sourceSuffix+'|rest|'+targetSuffix,dom=element(tid),edge={source:source.port.FCell,target:target.port.FCell};
+  const tid='MF;TF-1;Graph;'+sourceId+'|'+sourceSuffix+'|'+targetId+'|'+targetSuffix,dom=element(tid),edge={source:source.port.FCell,target:target.port.FCell};
   const native={FSourcePort:source.port,FTargetPort:target.port};
   if(table){
    Object.assign(source.port,{FGuid:'source-port',FType:1,FSubType:1,data:{}});
@@ -591,4 +591,24 @@ test('Coarse Classes caption rebinding retains GUID, parent, type and suffix gua
   const f=fixture({portIndex:2});f.node.FIconCls='bg-vendor-icon-coarseclasses';await f.read();f.rename();change(f);
   await assert.rejects(f.read(),/Visible port identity/);
  }
+});
+
+// D12 (A10): a caption may contain '|' («Замена_(перем.):_limit|Единственный»).
+// The link TID splits only at a known caption and its own port, exactly once.
+for(const ids of [['Замена_(перем.):_limit|Единственный','Приёмник'],['Источник','Приёмник|Output_Data-0|x']])
+test('a table link whose caption contains a vertical bar is read with its exact endpoints: '+ids.join(' → '),async()=>{
+ const f=fixture();f.restLink(false,false,true,ids);
+ const graph=await f.read();
+ assert.deepEqual(JSON.parse(JSON.stringify(graph.links.map(({source,output,target,input})=>({source,output,target,input})))),[{source:ids[0],output:0,target:ids[1],input:0}]);
+ assert.deepEqual(JSON.parse(JSON.stringify(graph.foreign_links)),[]);
+});
+
+test('a link TID with two valid caption splits is foreign, not a guessed link',async()=>{
+ const f=fixture();
+ // «A» → «B|Output_Data-0|C» and «A|Output_Data-0|B» → «C» render the same TID.
+ f.restLink(false,false,true,['A','B|Output_Data-0|C']);f.restLink(false,false,true,['A|Output_Data-0|B','C']);
+ const graph=await f.read();
+ assert.deepEqual(JSON.parse(JSON.stringify(graph.links)),[]);
+ const tid='MF;TF-1;Graph;A|Output_Data-0|B|Output_Data-0|C|Input_Data-0';
+ assert.deepEqual(JSON.parse(JSON.stringify(graph.foreign_links)),[tid,tid]);
 });

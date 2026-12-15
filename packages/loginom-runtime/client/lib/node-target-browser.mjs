@@ -326,12 +326,23 @@ export async function readGraph(page, task) {
         linkGuids.set(shape,linkGuids.has(shape)?null:link.FGuid);
       }
     }
+    // A '|' in a node caption is data (D12: «Замена (перем.): limit|Единственный»).
+    // A link TID splits only where both ends are a known node caption and its own
+    // port, and exactly one such split exists. '|'-free TIDs keep the plain form.
+    const linkEnds=(body,known)=>{const parts=body.split('|');
+      if(parts.length===4)return /^[^|]+\|Output_[^;|]+\|[^|]+\|Input_[^;|]+$/.test(body)?parts:null;
+      const found=[];
+      for(let i=body.indexOf('|Output_');i>0;i=body.indexOf('|Output_',i+1))for(let j=body.indexOf('|Input_',i+1);j>0;j=body.indexOf('|Input_',j+1)){
+        const out=/^(Output_[^;|]+)\|(.+)$/.exec(body.slice(i+1,j)),input=body.slice(j+1);
+        if(out&&/^Input_[^;|]+$/.test(input)&&known(body.slice(0,i),out[1])&&known(out[2],input))found.push([body.slice(0,i),out[1],out[2],input]);}
+      return found.length===1?found[0]:null;};
     for(const e of containers[0].querySelectorAll('[data-tid]')) {
       const tid=e.getAttribute('data-tid'), parts=tid.split(';Graph;'); if(parts.length!==2)continue;
-      const body=parts[1];if(!/^[^|]+\|Output_[^;|]+\|[^|]+\|Input_[^;|]+$/.test(body))continue;
+      const body=parts[1],prefix=parts[0]+';Graph;';
+      const endpoints=linkEnds(body,(label,port)=>[byTid,variableByTid,connectionPorts].some(m=>m.has(prefix+label+';'+port)));
+      if(!endpoints){if(body.split('|').length>4&&/\|Output_[^;|]+\|/.test(body)&&/\|Input_[^;|]+$/.test(body))foreign_links.push(tid);continue;}
       const nativeIdentity=linkGuids.get(e)?{native_link_guid:linkGuids.get(e)}:{};
-      const endpoints=body.split('|');
-      const prefix=parts[0]+';Graph;',s=byTid.get(prefix+endpoints[0]+';'+endpoints[1]),t=byTid.get(prefix+endpoints[2]+';'+endpoints[3]);
+      const s=byTid.get(prefix+endpoints[0]+';'+endpoints[1]),t=byTid.get(prefix+endpoints[2]+';'+endpoints[3]);
       const vs=variableByTid.get(prefix+endpoints[0]+';'+endpoints[1]),vt=variableByTid.get(prefix+endpoints[2]+';'+endpoints[3]);
       if(vs||vt){
         if(!vs||!vt||vs.direction!=='Output'||vt.direction!=='Input'||vs.kind!=='variables')fail('Incompatible variable/table link');

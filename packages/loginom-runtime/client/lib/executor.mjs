@@ -56,7 +56,9 @@ function maskSavedGraphCaptions(graph, maskText) {
     (key, separator, guid, caption) => separator + '@' + guid + ':'
       + encodeURIComponent(maskText(new URLSearchParams('c=' + caption).get('c'))));
   return { nodes: graph.nodes.map(mask),
-    ports: graph.ports.map(port => ({ node_label: mask(port.node_label), tids: port.tids.map(mask) })), links: graph.links.map(mask) };
+    ports: graph.ports.map(port => ({ node_label: mask(port.node_label), tids: port.tids.map(mask) })),
+    // Snapshot links are [from, output, to, input] (D12); older ones are strings.
+    links: graph.links.map(link => Array.isArray(link) ? link.map(mask) : mask(link)) };
 }
 
 function maskSaveOutcomeCaptions(outcome, maskText) {
@@ -992,13 +994,15 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       if (!Number.isInteger(value) || value < 0 || value > 999) throw new Error('Unsafe selector integer');
       return String(value);
     }
-    if (typeof value !== 'string' || !value || value.length > 200 || /[|<>"'\\\r\n]/.test(value)) {
+    if (typeof value !== 'string' || !value || value.length > 200 || /[<>"'\\\r\n]/.test(value)) {
       throw new Error('Unsafe Loginom selector parameter');
     }
     const encoded = value.replace(/\s/g, '_').replace(/,/g, '');
     // Automatic node titles contain semicolons. Admit their full literal TID
     // only from the current owned graph; callers cannot append a port/path.
-    if (value.includes(';') && !graphNames?.includes(encoded)) throw new Error('Unsafe Loginom selector parameter');
+    // Automatic captions can also contain '|' (D12: «Замена (перем.): limit|Единственный»);
+    // link TIDs are split against observed captions, so admit it the same way.
+    if (/[;|]/.test(value) && !graphNames?.includes(encoded)) throw new Error('Unsafe Loginom selector parameter');
     return encoded;
   };
   const activePrefix = async () => {
@@ -1018,6 +1022,16 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     return encode(bindings[name], definition.parameters[name], name === 'node_label' ? graph?.nodes.map(node => node.label) : undefined);
   });
   const inspectCapabilityGraph = (target, scanOptions) => {
+    // A '|' in a node caption is data (D12: «Замена (перем.): limit|Единственный»).
+    // A link TID splits only where both ends are a known node caption and its own
+    // port, and exactly one such split exists. '|'-free TIDs keep the plain form.
+    const linkEnds=(body,known)=>{const parts=body.split('|');
+      if(parts.length===4)return /^[^|]+\|Output_[^;|]+\|[^|]+\|Input_[^;|]+$/.test(body)?parts:null;
+      const found=[];
+      for(let i=body.indexOf('|Output_');i>0;i=body.indexOf('|Output_',i+1))for(let j=body.indexOf('|Input_',i+1);j>0;j=body.indexOf('|Input_',j+1)){
+        const out=/^(Output_[^;|]+)\|(.+)$/.exec(body.slice(i+1,j)),input=body.slice(j+1);
+        if(out&&/^Input_[^;|]+$/.test(input)&&known(body.slice(0,i),out[1])&&known(out[2],input))found.push([body.slice(0,i),out[1],out[2],input]);}
+      return found.length===1?found[0]:null;};
     const scan = (element,{ownerPrefix,saveSnapshot,redraw})=>{
       const started=Date.now();let work=0;
       const charge=()=>{if(++work>250000 || Date.now()-started>500)throw new Error('Graph scan budget exceeded');};
@@ -1031,7 +1045,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       const graph=all.filter(e=>{charge();return /^MF;TF(?:-\d+)?;Graph;/.test(e.getAttribute('data-tid')??'') && visible(e);});
       const prefixes=[...new Set(graph.map(e=>/^(MF;TF(?:-\d+)?;Graph;)/.exec(e.getAttribute('data-tid'))[1]))];
       if(prefixes.length>1)throw new Error('Multiple native graph namespaces in the active container');
-      const native=prefixes[0]??null,tids=graph.map(e=>e.getAttribute('data-tid'));
+      const native=prefixes[0]??null,tids=graph.map(e=>e.getAttribute('data-tid')),tidSet=new Set(tids);
       const linkedVariables=tids.some(t=>t.startsWith(native+'Переменные_сценария|Output_Var-'));
       const labels=[...new Set([
         ...tids.filter(t=>t.endsWith(';Label;Label')).map(t=>t.slice(native.length).replace(/;Label;Label$/,''))
@@ -1043,7 +1057,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         charge();
         const body=t.slice(native.length);
         if(portsByLabel.has(body)||portsByLabel.has(body.replace(/(?:;Label;Label|;Setting)$/,'')))return true;
-        if(/^[^|]+\|Output_[^;|]+\|[^|]+\|Input_[^;|]+$/.test(body)){
+        if(linkEnds(body,(label,port)=>portsByLabel.has(label)&&tidSet.has(native+label+';'+port))){
           links.push(t);
           return true;
         }
@@ -1112,7 +1126,8 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       // Preserve type/direction/count and ordinal, and remap each link endpoint
       // through the same bijection. A different ordinal still changes the graph.
       const canonicalLinks = captured.links.map(value => {
-        const [source, output, target, input] = value.slice(captured.native_prefix.length).split('|');
+        const body=value.slice(captured.native_prefix.length);
+        const [source, output, target, input] = linkEnds(body,(label,port)=>!!mappings.get(label)?.has(port))??body.split('|');
         const sourcePorts=mappings.get(source),targetPorts=mappings.get(target);
         const sourcePort=sourcePorts?.get(output),targetPort=targetPorts?.get(input);
         if (!sourcePort || !targetPort) {
@@ -1122,11 +1137,12 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         const from=key(source),to=key(target);
         const outputKey=sourcePort??output,inputKey=targetPort??input;
         // Only redraw detection may use a link's names for nodes absent from the snapshot.
-        endpointDiagnostics?.comparisonLinks?.push(`${from}|${outputKey}|${to}|${inputKey}`);
-        return `${sourcePorts?from:''}|${outputKey}|${targetPorts?to:''}|${inputKey}`;
+        endpointDiagnostics?.comparisonLinks?.push([from,outputKey,to,inputKey]);
+        return [sourcePorts?from:'',outputKey,targetPorts?to:'',inputKey];
       });
       const ordered=sorted(nodes.map(key));
-      return {graph:{nodes:ordered,ports:ordered.map(node=>canonicalPorts.get(node)),links:sorted(canonicalLinks)},
+      const byJson=(a,b)=>{const x=JSON.stringify(a),y=JSON.stringify(b);return x<y?-1:x>y?1:0;};
+      return {graph:{nodes:ordered,ports:ordered.map(node=>canonicalPorts.get(node)),links:[...canonicalLinks].sort(byJson)},
         bound_node_keys:sorted(nodeKeys.values())};
     };
     if(scanOptions){
@@ -1491,12 +1507,24 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     let autoCreatedLinks = [];
     if (before.graph) {
       const current = await rawGraph(prefix);
+      const nodePorts=new Map(current.nodes.map(node=>[node.label,node.ports]));
       current.nodes = current.nodes.filter(node => node.label !== label);
       if (!same(current, before.graph)) {
         const addedLinks = current.links.filter(link => !before.graph.links.includes(link));
+        // A '|' in a node caption is data (D12: «Замена (перем.): limit|Единственный»).
+        // A link TID splits only where both ends are a known node caption and its own
+        // port, and exactly one such split exists. '|'-free TIDs keep the plain form.
+        const linkEnds=(body,known)=>{const parts=body.split('|');
+          if(parts.length===4)return /^[^|]+\|Output_[^;|]+\|[^|]+\|Input_[^;|]+$/.test(body)?parts:null;
+          const found=[];
+          for(let i=body.indexOf('|Output_');i>0;i=body.indexOf('|Output_',i+1))for(let j=body.indexOf('|Input_',i+1);j>0;j=body.indexOf('|Input_',j+1)){
+            const out=/^(Output_[^;|]+)\|(.+)$/.exec(body.slice(i+1,j)),input=body.slice(j+1);
+            if(out&&/^Input_[^;|]+$/.test(input)&&known(body.slice(0,i),out[1])&&known(out[2],input))found.push([body.slice(0,i),out[1],out[2],input]);}
+          return found.length===1?found[0]:null;};
         const ownedLinks = addedLinks.filter(link => {
-          const parts = link.split(';Graph;')[1].split('|');
-          return parts.length === 4 && (parts[0] === label || parts[2] === label);
+          const at=link.indexOf(';Graph;')+7,graphPrefix=link.slice(0,at);
+          const parts = linkEnds(link.slice(at),(node,port)=>!!nodePorts.get(node)?.includes(graphPrefix+node+';'+port));
+          return !!parts && (parts[0] === label || parts[2] === label);
         });
         const withoutOwnedLinks = { ...current, links: current.links.filter(link => !ownedLinks.includes(link)) };
         if (!same(withoutOwnedLinks, before.graph)) return result('AMBIGUOUS', {
@@ -1857,16 +1885,16 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       return shift>=0&&shift<=countPorts(expectedPorts,key,saved[1])-countPorts(actualPorts,label,visible[1]);
     };
     const expectedLinks=new Map();
+    // Snapshot links are [from,output,to,input]; captions may contain '|'.
     for(const link of expected.links){
-      const [source,output,target,input]=link.split('|');
-      const pair=source+'|'+target,pairs=expectedLinks.get(pair)??[];
+      const [source,output,target,input]=Array.isArray(link)?link:link.split('|');
+      const pair=JSON.stringify([source,target]),pairs=expectedLinks.get(pair)??[];
       pairs.push([output,input]);
       expectedLinks.set(pair,pairs);
     }
-    return redraw.comparisonLinks.every(link=>{
-      const [source,output,target,input]=link.split('|');
+    return redraw.comparisonLinks.every(([source,output,target,input])=>{
       return nodeCandidates(source).some(from=>nodeCandidates(target).some(to=>
-        expectedLinks.get(from+'|'+to)?.some(([fromPort,toPort])=>
+        expectedLinks.get(JSON.stringify([from,to]))?.some(([fromPort,toPort])=>
           portCouldMatch(source,from,output,fromPort)&&portCouldMatch(target,to,input,toPort))));
     });
   };
@@ -1908,7 +1936,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         ports:graph.ports.map(({node_label,tids})=>({node_label:label(node_label),
           tids:tids.map(tid=>label(node_label)+tid.slice(node_label.length))})),
         links:graph.links.map(link=>{
-          const [source,output,target,input]=link.split('|');
+          const [source,output,target,input]=Array.isArray(link)?link:link.split('|');
           return `${label(source)}|${output}|${label(target)}|${input}`;
         }),
       };

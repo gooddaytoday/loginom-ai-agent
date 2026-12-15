@@ -10055,3 +10055,36 @@ test('Escape closing its own floating list records the list from the pre-gesture
   assert.deepEqual(result.trace.filter(e=>e.event==='ui_root_closed_after_gesture').map(e=>e.closed_root),[role?'list_option':undefined]);
  }
 });
+
+// D12 (A10): «Замена_(перем.):_limit|Единственный» is an automatic caption. Its
+// link TID has five '|'; it is a link only where both ends are a rendered
+// caption and its own port, exactly once.
+const pipeSource='Замена_(перем.):_limit|Единственный';
+function pipeLinkPage(height=10){
+  const page = new Page();
+  page.add('div', 'MF;TF-1;Graph;'+pipeSource, '', { x: 100, y: 100, width: 100, height: 50 });
+  page.add('span', 'MF;TF-1;Graph;'+pipeSource+';Label;Label', pipeSource, { x: 100, y: 100, width: 80, height: 20 });
+  page.add('div', 'MF;TF-1;Graph;'+pipeSource+';Output_Var-0', '', { x: 190, y: 120, width: 10, height: 10 });
+  page.add('div', 'MF;TF-1;Graph;Калькулятор_(переменные)', '', { x: 400, y: 100, width: 100, height: 50 });
+  page.add('span', 'MF;TF-1;Graph;Калькулятор_(переменные);Label;Label', 'Калькулятор (переменные)', { x: 400, y: 100, width: 80, height: 20 });
+  page.add('div', 'MF;TF-1;Graph;Калькулятор_(переменные);Input_Var-0', '', { x: 400, y: 120, width: 10, height: 10 });
+  const link = page.add('g', 'MF;TF-1;Graph;'+pipeSource+'|Output_Var-0|Калькулятор_(переменные)|Input_Var-0', '', { x: 210, y: 300, width: 180, height });
+  return {page,link};
+}
+
+test('observation lists a link whose automatic caption contains a vertical bar', async () => {
+  const {page,link} = pipeLinkPage();
+  page.add('g', 'MF;TF-1;Graph;Чужой|узел|Output_Var-0|Калькулятор_(переменные)|Input_Var-0', '', { x: 210, y: 320, width: 180, height: 10 });
+  const snapshot = await page.observe();
+  assert.deepEqual(snapshot.links, [link.getAttribute('data-tid')]);
+});
+
+test('a painted zero-height link with a vertical bar in its caption is admitted by the observation split', async () => {
+  const {page,link} = pipeLinkPage(0);
+  const stroke = page.add('path', null, '', { ...link.box }, link);
+  page.document.elementFromPoint = (x, y) => x >= 210 && x <= 390 && Math.abs(y - 300) <= 1 ? stroke : page.document.body;
+  const snapshot = await page.observe(), element = snapshot.ui.elements.find(item => item.tid === link.getAttribute('data-tid'));
+  assert.ok(element);
+  const result = await page.act({ verb: 'click', ref: element.ref }, snapshot);
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error)); assert.deepEqual(page.clickedPoints, [{ x: 300, y: 300, clickCount: 1 }]);
+});
