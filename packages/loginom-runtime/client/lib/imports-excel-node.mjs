@@ -139,6 +139,15 @@ export function createExcelImportNodeSupport(config){
    return result.output;
   };
   const refuse=async(error,phase)=>{
+   // D24: names that differ from the requested source_name headers are a
+   // correctable request. Discard the draft (sheet/header edits) and report
+   // the observed native names instead of leaving an unconfirmed step.
+   if(phase==='configure'&&/source column names differ; use exact source_name headers/.test(String(error.message))&&!operation.transportUncertain){
+    const closed=await closePreparedWizard(channel);
+    error.nodePhaseRefusal={phase,status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,execution_started:false,
+     verification:'excel_import_source_names_refused',proof:{closed}};
+    throw error;
+   }
    if(String(error.message).includes('LOGINOM_IMPORT_SCHEMA_CHANGED:')&&!operation.transportUncertain){
     const closed=await closePreparedWizard(channel);
     error.nodePhaseRefusal={phase,status:'FAILED',effect_possible:true,cleanup_complete:true,execution_started:false,

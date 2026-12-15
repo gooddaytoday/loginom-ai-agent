@@ -168,7 +168,7 @@ export async function excelConfigureCapability(page,t,readContext){
   let current=await read();
   if(!t.inspect&&!t.preserve&&e.columns){
   need(current.length===t.excel.columns.length,'explicit columns must cover the whole worksheet schema');
-  need(current.every((f,i)=>f.name===(t.excel.columns[i].source_name??t.excel.columns[i].name)||f.label===(t.excel.columns[i].source_name??t.excel.columns[i].name)),'source column names differ; use exact source_name headers');
+  need(current.every((f,i)=>f.name===(t.excel.columns[i].source_name??t.excel.columns[i].name)||f.label===(t.excel.columns[i].source_name??t.excel.columns[i].name)),'source column names differ; use exact source_name headers. Observed source columns in order: '+JSON.stringify(current.map(f=>f.name)).slice(0,1200));
   for(let i=0;i<t.excel.columns.length;i++){
    const c=t.excel.columns[i],expected={name:c.name,label:c.label,type:types[c.type],data_kind:c.data_kind??(['string','boolean'].includes(c.type)?'Дискретный':'Непрерывный'),used:true};
    for(const [row,key] of ['name','label','type','data_kind','used'].entries()){

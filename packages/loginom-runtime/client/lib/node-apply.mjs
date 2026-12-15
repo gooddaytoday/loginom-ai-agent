@@ -412,6 +412,16 @@ export async function applyNode({request, operation, handlers, drivers, record,
         state.correctable_import_request=refusal.verification==='text_import_initial_settings_draft_discarded'||draftOnly&&request.target.kind==='new'?'initial_settings'
           :draftOnly?'readiness':'binding';
       }
+      if(name==='configure'&&request.target.type==='imports.excel'&&refusal?.verification==='excel_import_source_names_refused'&&refusal.phase===name
+        &&refusal.status==='FAILED'&&refusal.effect_possible===true&&refusal.cleanup_complete===true&&refusal.settings_unchanged===true
+        &&refusal.execution_started===false&&importClosed?.verified===true&&importClosed.cleanup_complete===true
+        &&importClosed.draft_discarded===true&&importClosed.settings_applied===false&&importClosed.execution_started===false
+        &&importClosed.node_context?.verified===true&&importClosed.node_context.surface==='graph'
+        &&['document_id','workflow_id','node_id'].every(k=>importClosed.node_context[k]===state.node?.[k])) {
+        await acknowledge({phase:'node_phase_refused',signature,receipt:{...pending,...refusal}});
+        state.effect_possible=true;state.pending=null;state.cleanup_complete=true;state.verified_refusal=true;
+        state.correctable_excel_names=true;
+      }
       if(name==='configure'&&request.target.type==='transform.calculator'
         &&(request.target.kind==='existing'&&request.inputs.length===0&&request.mappings.length===0
           ||refusal?.verification==='calculator_syntax_rejected_draft_restored')&&refusal?.phase===name&&refusal.status==='FAILED'
@@ -817,6 +827,10 @@ export async function applyNode({request, operation, handlers, drivers, record,
           :state.correctable_import_request==='readiness'
           ?'The wizard did not reach an expected state, so no setting was saved. Submit a NEW operation_id with the SAME settings and target:'
           :'Correct settings using the observed source names/labels and submit a NEW operation_id with target:')+JSON.stringify({kind:'existing',type:'imports.text',ref:state.node})+'. Keep the verified upload source, inputs:[] and mappings:[]. Supply the complete source, format and column settings (or native detection) again because the rejected draft was not saved. Do not recreate the node or reupload the file.'}}:{}),
+      ...(state.correctable_excel_names&&state.cleanup_complete&&!state.pending?{next_step:{tool:'dock_node_apply',original_operation_id:operation.id,
+        instruction:'The Excel wizard draft was discarded and the SAME node is back in the graph'+(request.target.kind==='new'?' without saved settings':'')
+          +'. Loginom named the columns as listed in the error (with several header rows it joins their texts). Submit a NEW operation_id with target:'
+          +JSON.stringify({kind:'existing',type:'imports.excel',ref:state.node})+', the same verified source, sheet and header_rows, and excel.columns in that order with source_name equal to each observed name (keep your name/label/type). Do not recreate the node or reupload the file.'}}:{}),
       ...(state.correctable_calculator_request&&state.cleanup_complete&&!state.pending?{next_step:{tool:'dock_node_apply',original_operation_id:operation.id,
         instruction:'Retained calculator settings were independently rechecked unchanged. Correct expressions and submit a NEW operation_id with the SAME existing target '+JSON.stringify(state.node)+'. '+(state.calculator_default_expression?'The restored node has the blank default Expr1. Correct the formula by updating target:{kind:"existing",name:"Expr1"} inside the first expression with replace:false (name/label/type may be changed). replace:true replaces an INPUT field, not the saved expression. Do not leave this blank default behind. ':'To execute/read without changing formulas use parameters:{expressions:[]}; to edit a retained expression use target:{kind:"existing",name:"existing_name"} inside that expression. ')+'Keep existing connections: inputs:[] and mappings:[]. Do not create another node.'}}:{}),
       ...(state.javascript_declared_output_required&&state.cleanup_complete&&!state.pending?{next_step:{tool:'dock_node_apply',original_operation_id:operation.id,

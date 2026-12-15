@@ -1218,3 +1218,26 @@ test('D18 a released grouping execution failure names the explicit input that co
  assert.doesNotMatch(r.next_step.instruction,/parameters:\{\} with inputs:\[\]/);
  assert.match(r.next_step.instruction,/and complete group_by and measures with one explicit input zero naming the observed source\/output/);
 });
+
+// D24 live P08 №1 (Beta 2, ses_d846f24f1ffeu6HIUxACCPEmxW): header_rows 4 named the Excel columns differently from the
+// requested source_name values; the step ended AMBIGUOUS and recover refused («no confirmed cleanup»). A discarded draft
+// with the observed native names is a verified refusal with a correcting next_step on the same node.
+test('D24 Excel source-name mismatch with a discarded draft is FAILED with a same-node source_name correction',async()=>{
+ const node={document_id:'doc',workflow_id:'workflow',node_id:'node1'};
+ for(const fault of [null,'owner','draft']){
+  const f=fixture(),p=request();
+  p.target={kind:'new',type:'imports.excel',position:{x:96,y:80}};p.mode='xlsx';
+  f.handlers.set('imports.excel',{...f.handlers.get('imports.text'),modes:['xlsx']});
+  const closed={verified:true,cleanup_complete:true,mode:'close',draft_discarded:fault!=='draft',settings_applied:false,execution_started:false,
+   node_context:{...node,node_id:fault==='owner'?'other':'node1',verified:true,surface:'graph',locked:false}};
+  f.handlers.get('imports.excel').configure=async()=>{throw Object.assign(Error('Excel import: Excel import: source column names differ; use exact source_name headers. Observed source columns in order: ["Остатки на 01.12.2026_item_code"]'),
+   {nodePhaseRefusal:{phase:'configure',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,execution_started:false,
+    verification:'excel_import_source_names_refused',proof:{closed}}});};
+  const r=await f.run(p);
+  if(fault){assert.equal(r.status,'AMBIGUOUS',fault);continue;}
+  assert.equal(r.status,'FAILED');assert.equal(r.cleanup_complete,true);assert.equal(r.pending_phase,null);
+  assert.match(r.error.message,/Observed source columns in order: \["Остатки на 01\.12\.2026_item_code"\]/);
+  assert.match(r.next_step.instruction,/SAME node.*"kind":"existing","type":"imports\.excel","ref":\{"document_id":"doc","workflow_id":"workflow","node_id":"node1"\}.*source_name equal to each observed name/);
+  assert.ok(!f.calls.includes('execute'));
+ }
+});
