@@ -5,7 +5,7 @@ Verify the visible graph (`ModelForm;cmpDiagram`) and active tab prefix (`MF;TF-
 ## Place and identify a node
 
 1. Reveal the palette if the filter input is absent (`ModelForm;btnShowVendors`). Fill `[data-tid$="ModelForm;txtVendorFilterField"]:visible input:visible` with the full Russian component name (e.g. `Калькулятор`).
-2. Match the visible leaf `[data-tid*="colVendors_"][data-tid$=">{Format(name)}"]:visible`. Wait for unrelated prior rows to hide or the tree to settle; expand the matching group if collapsed. Scroll the leaf into view and hover it before **each** drag, including repeated drops of the same component. Drag from the leaf text/icon, not an expander or empty margin.
+2. Match the visible leaf `[data-tid*="colVendors_"][data-tid$=">{Format(name)};TreeText"]:not([data-tid*="Быстрый_доступ"]):visible` (or anchor the canonical parent group `Компоненты>{Group}>{Format(name)};TreeText`) and require `count === 1` — `Быстрый_доступ` duplicates components from canonical groups and causes ambiguous matches. Wait for unrelated prior rows to hide or the tree to settle; expand the matching group if collapsed. Scroll the leaf into view and hover it before **each** drag, including repeated drops of the same component. Drag from the leaf text/icon, not an expander or empty margin.
 3. Read visible `Graph;…;Label;Label` entries and bounding boxes before dropping. Pick an empty point inside the visible intersection of `cmpDiagram` and `pnlWorkarea`, clear of the palette, minimap, existing nodes, and auto-link zones.
 4. Drag with real pointer motion in CSS viewport pixels (`boundingBox()`), never ref-drag or raw SVG coordinates (which shift with pan/zoom). Hold `Ctrl` for a derived node or `Shift` for a loop only when intended.
 

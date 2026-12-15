@@ -16,7 +16,7 @@ Do not interpolate untrusted user labels directly into CSS selectors. Compare `g
 - Segments join with `;` (`MF;TF-1;ModelForm;cmpDiagram`).
 - Active document prefix: `MF;TF-N;` for scenario tabs (1..N) or `MF;TF;` for home. Recompute after every tab switch or creation.
 - `Format(label)`: spaces become `_`, commas are removed, case is preserved. Duplicate labels can receive suffixes such as `@0`.
-- Tree paths join segments with `>` (e.g. `colVendors_Компоненты>Трансформация>Калькулятор`).
+- Tree paths join segments with `>` (e.g. `colVendors_Компоненты>Трансформация>Калькулятор`). The component palette duplicates items under `Компоненты>Быстрый_доступ>`; exclude `Быстрый_доступ` or anchor the canonical group and require one match.
 - Graph links join four parts with `|`: `Graph;{src}|{outPort}|{dst}|{inPort}`.
 
 ## Key surfaces and suffixes
@@ -32,12 +32,13 @@ Do not interpolate untrusted user labels directly into CSS selectors. Compare `g
 | Wizard | Wait on `WizrdMCF;cardWizardPanel;p.h;p.t` (header); controls `WizrdMCF;btnNext`, `btnPrev`, `btnDone`, `btnExecute`, `btnView`, `btnClose` (icon button, empty text), `btnError`, `WizrdMCF;DoneWizard;edtDisplayName` |
 | Editors | `;InputEl`, `;DisplayEl`, `;trg_picker`, `;boundlist`, `;boundlist;{Format(item)}`, `;SpinnerUp`, `;SpinnerDown` |
 | Quick preview | `PreviewWindow;PreviewForm;DataSetForm`, `PreviewForm;p.h;btnClose`, `DataTreeForm` |
+| Visualizers | `ViewsForm`, `ViewsForm;pnlVendors`, `colVendors_Визуализаторы>{Group}>{Name};TreeText`, `ViewsForm;cntPorts;{portGuid}`, `ViewerAddCard` |
 | Context menu | Root `mn`; items `mn;mniSetupNode`, `mn;mniActivateNode`, `mn;mniRename`, `mn;mniDeleteNode`, `mn;mniConfigurePort`, `mn;mniDeletePort`, `mn;mniShowDataPreview` |
 | Dialogs & toasts | `msgbox;p.h;p.t`, `msgbox;cnt;cnt;cmp`, `msgbox;tlb;ok\|yes\|no\|cancel`; `toast;p.h;p.t`, `toast;cnt;cnt;cmp`, `toast;p.h;close`; `DialogForm;edtFileName`, `DialogForm;btnOpen`, `DialogForm;btnCancel`, `DialogForm;colName_{folder}` |
 
 ## State checks
 
-- **Busy / blocking:** wait for `.bg-mask-message:visible` (active loading overlay) to clear. Do **not** wait for `.x-mask` to disappear while a wizard or `msgbox` is open — ExtJS renders `.x-mask` as the persistent modal backdrop behind open windows. Check `.x-message-box-error:visible` for error dialogs.
+- **Busy / blocking:** wait for zero visible `.bg-mask-message` loading overlays (`page.waitForFunction(() => [...document.querySelectorAll(".bg-mask-message")].every((el) => el.offsetParent === null))` or `count === 0`). Do **not** call `.waitFor({ state: "hidden" })` directly on `page.locator(".bg-mask-message:visible")` — Studio 7.4.2 can render two visible `.bg-mask-message` nodes at once (`<body data-tid="MF">` and an inner overlay), triggering Playwright strict mode. Do **not** wait for `.x-mask` to disappear while a wizard or `msgbox` is open — ExtJS renders `.x-mask` as the persistent modal backdrop behind open windows. Check `.x-message-box-error:visible` for error dialogs.
 - **Disabled / readonly:** an ExtJS wrapper can be visible while its control is disabled (`x-item-disabled`, `x-btn-disabled`, `bg-grid-cell-inner-disabled`) or `readonly`. Inspect both wrapper classes and inner `<input>` attributes.
 - **Checked / active:** `x-form-cb-checked`, `x-grid-checkcolumn-checked`, `x-tree-checkbox-checked`, `x-menu-item-checked`, `x-btn-pressed`, `x-tab-active`, `x-grid-item-selected`, `x-grid-cell-selected`, `x-form-invalid-field`.
 - **Port status (`image[href]`):** `_active`, `_inactive`, `_warning`, `_error`, `_hover`.
