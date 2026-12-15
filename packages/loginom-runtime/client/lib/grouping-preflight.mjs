@@ -187,7 +187,12 @@ export async function preflightGroupingSource(options,ctx,config){
  const port=ports[0];
  if(port.index===0&&port.active===false)return preflightInactiveTabularSource(options,{channel,binding,port,state:s},
   {label:'grouping',sourceIcons:['bg-vendor-icon-importtextfile','bg-vendor-icon-calcdata'],resolve:resolveGroupingParameters});
- if(port.index!==0||port.active!==true){const error=Error('Grouping preflight requires an active source output zero');error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}
+ // The upstream Preview reads any active output (Filter rejected rows, Partition test set, Factor analysis loadings).
+ // Only an Import/Calculator output 0 has a configured schema to read without execution.
+ if(port.active!==true){
+  const error=Error('Grouping preflight requires an active source output '+port.index+'. No Grouping node or link was created. First execute the node feeding input 0 via dock_node_apply with its existing ref, inputs:[] and finish:"execute"; then repeat this request with a NEW operation_id.');
+  error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
+ }
  const script=s.ui.elements.filter(e=>e.tid===port.tid&&e.signature?.native_graph?.status==='script');
  const admission=script.length===1?managedJavascriptPreviewAdmission(options.nodeHistory?.(),binding,port):null;
  let preview;
