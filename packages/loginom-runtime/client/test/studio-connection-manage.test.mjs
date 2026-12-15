@@ -21,7 +21,7 @@ const rest = 'bg-vendor-icon-restclientconnection';
 const xsd = 'bg-vendor-icon-xsdfilesconnection';
 const id = n => 'd0000000-0000-4000-8000-' + String(n).padStart(12, '0');
 
-function connectionFixture({ cards = [{}], readOnly = false, consumer, submodels = false, accessError = false,
+function connectionFixture({ cards = [{}], readOnly = false, consumer, submodel, accessError = false,
   testResult = 'success', deleteMessage, missingCrumb = false, storeOptions } = {}) {
   const f = createStudioFixture({ readOnly });
   const { document, globals, pkg, workflow, controller, components } = f;
@@ -32,8 +32,16 @@ function connectionFixture({ cards = [{}], readOnly = false, consumer, submodels
   const module = { ParentNode: pkg, FWorkflowNode: workflow, FConnectionsNode: {} };
   const connections = module.FConnectionsNode;
   workflow.ParentNode = module;
-  if (submodels) workflow.FSubNodes = { FItems: [{}] };
-  model.FDiagram = { FNodes: { FCollection: consumer ? [{ GetData: async () => ({ Component: {} }) }] : [] } };
+  class VariablesNode {}
+  class ModelGenericNodeTreeNode {}
+  globals.bg.app.ModelGenericNodeTreeNode = ModelGenericNodeTreeNode;
+  const treeItems = [new VariablesNode()];
+  const nodes = [{ data: new VariablesNode() }];
+  if (submodel === 'tree') treeItems.push(new ModelGenericNodeTreeNode());
+  if (submodel === 'diagram') nodes.push({ FIconCls: 'bg-vendor-icon-modelgeneric', data: {} });
+  if (consumer) nodes.push({ GetData: async () => ({ Component: {} }) });
+  workflow.FSubNodes = { FItems: submodel === 'unavailable' ? undefined : treeItems };
+  model.FDiagram = { FNodes: { FCollection: nodes } };
   globals.bg.IBGReferenceNodeComponent = {};
   globals.safeCast = async () => ({ Engine: Promise.resolve({ ReferencedNode: { Guid: Promise.resolve(consumer) } }) });
 
@@ -64,6 +72,15 @@ function connectionFixture({ cards = [{}], readOnly = false, consumer, submodels
   };
   const moduleRoot = el(body, 'module');
   const listRoot = el(body, 'connections');
+  const modal = (tid, text, options) => {
+    const node = el(body, tid, text, options);
+    listRoot.classList.add('bg-mask-message');
+    return [node, () => {
+      node.remove();
+      if (!body.querySelectorAll('.x-window').some(window => window.checkVisibility()))
+        listRoot.classList.remove('bg-mask-message');
+    }];
+  };
   class ConnectionsViewWizard {}
   const view = Object.assign(new ConnectionsViewWizard(), { FView: { el: { dom: listRoot } }, FCustomItems: {} });
   const moduleView = { FView: { el: { dom: moduleRoot } } };
@@ -94,12 +111,10 @@ function connectionFixture({ cards = [{}], readOnly = false, consumer, submodels
   cards.forEach((card, i) => addCard(card, i + 1));
   view.ListView = { getView: () => ({ getNode: record => rowElements.get(record) }) };
   Object.defineProperty(view, 'Store', { get: () => f.makeStore(records, storeOptions) });
-  // Studio keeps the source store identity stable between reads.
-  const store = { getRange: () => records };
-  for (const name of ['getData', 'getCount', 'getTotalCount', 'isLoading', 'isLoaded', 'getRemoteFilter', 'getProxy'])
-    store[name] = () => view.Store[name]();
+  // Studio returns an Ext.util.Collection with a stable identity.
+  const source = { getRange: () => [...records], getCount: () => records.length };
   const nativeError = { FMessageBox: null };
-  globals.bg.ext = { GetStoreSource: () => store, GetSelectedGridRecords: () => chosen ? [chosen] : [],
+  globals.bg.ext = { GetStoreSource: () => source, GetSelectedGridRecords: () => chosen ? [chosen] : [],
     errormessage: { ErrorMsg: { FInstance: nativeError } } };
   navigate(workflow, model);
   gestures.length = 0;
@@ -116,10 +131,9 @@ function connectionFixture({ cards = [{}], readOnly = false, consumer, submodels
   control(moduleRoot, prefix + ';ListView;headercontainer;title_2', 'Scenario', () => navigate(workflow, model));
 
   const openBox = (title, message, { error = false, buttons = {}, field = false } = {}) => {
-    const box = el(body, 'msgbox-2', message, { className: 'x-window x-message-box', ext: { cfg: { title, message } } });
+    const [box, close] = modal('msgbox-2', message, { className: 'x-window x-message-box', ext: { cfg: { title, message } } });
     if (error) nativeError.FMessageBox = cmp(box);
     else globals.Ext.Msg = cmp(box);
-    const close = () => box.remove();
     const input = field && control(box, 'msgbox-2;cnt;cnt;txt', '', () => {});
     for (const [name, [caption, use]] of Object.entries(buttons)) {
       control(box, 'msgbox-2;tlb;' + name, caption, () => { close(); use?.(input?.value); });
@@ -134,7 +148,7 @@ function connectionFixture({ cards = [{}], readOnly = false, consumer, submodels
     const data = chosen.data;
     const item = (name, caption, fn, native) => control(menu, 'mn;' + name, caption, () => {
       assert.equal(visibleMenu(), menu);
-      menu.remove();
+      if (name !== 'btnToggleGenerateTitleMode') menu.remove();
       gestures.push(name);
       fn();
     }, native);
@@ -163,24 +177,24 @@ function connectionFixture({ cards = [{}], readOnly = false, consumer, submodels
     path: data.ConnectionPath, visibility: await data.Data.Visibility }, nextId++));
   toolbar('btnAccessModification', async data => {
     const formTid = prefix + ';ConnectionsViewWizard;SelectVisibilityForm';
-    const form = el(body, formTid, '', { className: 'x-window', ext: { title: 'Выбор модификатора доступа', modal: true } });
+    const [form, close] = modal(formTid, '', { className: 'x-window', ext: { title: 'Выбор модификатора доступа', modal: true } });
     let selected = await data.Data.Visibility;
     const guid = await data.Data.Guid;
     control(form, formTid + ';edtGUID', '', undefined, { readOnly: true, getValue: () => guid });
     ['rdoPrivate', 'rdoPrivateEx', 'rdoInternal', 'rdoPublic'].forEach((name, i) =>
       control(form, formTid + ';' + name, name, () => { selected = i; }, { getValue: () => selected === i }));
-    control(form, formTid + ';btnCancel', 'Отмена', () => form.remove());
+    control(form, formTid + ';btnCancel', 'Отмена', close);
     control(form, formTid + ';btnApply', 'OK', () => {
       if (accessError) openBox('Loginom 7.4.2', 'Unexpected error', { error: true, buttons: { ok: ['OK'] } });
-      else { data.Data.Visibility = Promise.resolve(selected); form.remove(); }
+      else { data.Data.Visibility = Promise.resolve(selected); close(); }
     });
   });
   toolbar('btnTestConnection', data => {
     if (testResult === 'password') {
-      const form = el(body, 'DBLoginPromptForm', '', { className: 'x-window' });
+      const [form, close] = modal('DBLoginPromptForm', '', { className: 'x-window' });
       control(form, 'DBLoginPromptForm;btnCancel', 'Отмена', () => {
         gestures.push('cancel password');
-        form.remove();
+        close();
         openBox('Loginom 7.4.2', 'Подключение прервано', { error: true, buttons: { ok: ['OK'] } });
       });
       return;
@@ -255,10 +269,12 @@ test('list returns complete redacted inventory and restores the root in both acc
   assert.equal((await f.run('list')).status, 'NOT_APPLIED');
 });
 
-test('rename and reset confirm label mode and avoid clicking an already automatic label', async () => {
+test('rename and reset confirm label mode, close the menu and avoid clicking an already automatic label', async () => {
   const f = connectionFixture();
   assert.equal((await f.run('rename', { label: 'Cache', new_label: 'Обновлённая метка' })).output.label, 'Обновлённая метка');
-  assert.equal((await f.run('reset_label', { connection_id: id(1) })).output.generated_title, true);
+  const reset = await f.run('reset_label', { connection_id: id(1) });
+  assert.equal(reset.status, 'SUCCEEDED');
+  assert.equal(reset.output.generated_title, true);
   assert.equal((await f.run('reset_label', { connection_id: id(1) })).effect_possible, false);
   assert.equal(f.gestures.filter(action => action === 'btnToggleGenerateTitleMode').length, 1);
   for (const { parameters, outcome } of f.journal) {
@@ -358,10 +374,13 @@ test('deactivate_all uses the visible menu item and leaves untested cards untest
 
 test('delete confirms one GUID and refuses consumers, unknown submodels and mismatched dialogs', async () => {
   const f = connectionFixture({ cards: [{}, { title: 'Keep' }] });
-  assert.partialDeepStrictEqual((await f.run('delete', { connection_id: id(1), confirm_delete: true })).output,
-    { connection_id: id(1), deleted: true });
+  const deleted = await f.run('delete', { connection_id: id(1), confirm_delete: true });
+  assert.equal(deleted.status, 'SUCCEEDED');
+  assert.partialDeepStrictEqual(deleted.output, { connection_id: id(1), deleted: true });
   assert.deepEqual(await Promise.all(f.records.map(r => r.data.Data.Guid)), ['{' + id(2).toUpperCase() + '}']);
-  for (const [options, reason] of [[{ consumer: id(1) }, 'HAS_CONSUMERS'], [{ submodels: true }, 'CONSUMERS_UNVERIFIABLE'],
+  for (const [options, reason] of [[{ consumer: id(1) }, 'HAS_CONSUMERS'],
+    [{ submodel: 'tree' }, 'CONSUMERS_UNVERIFIABLE'], [{ submodel: 'diagram' }, 'CONSUMERS_UNVERIFIABLE'],
+    [{ submodel: 'unavailable' }, 'CONSUMERS_UNVERIFIABLE'],
     [{ cards: [{ deletable: false }] }, 'DELETE_UNAVAILABLE'], [{ deleteMessage: 'Delete another card?' }, 'DELETE_UNAVAILABLE']]) {
     const refused = connectionFixture(options);
     const result = await refused.run('delete', { label: 'Cache', confirm_delete: true });

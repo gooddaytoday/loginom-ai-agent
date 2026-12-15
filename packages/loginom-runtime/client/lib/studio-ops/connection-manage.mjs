@@ -219,6 +219,7 @@ async function runManage(page, task, runtime, poll, _evaluate, surface, receipt,
         case 'reset_label':
           await menu();
           await step('menuItem', 'btnToggleGenerateTitleMode', { edit: true });
+          await close();
           break;
         case 'set_access':
           await button('btnAccessModification', { arm: 'access' });
@@ -335,10 +336,17 @@ function openSurface(task, runtime, guid, sensitive, access, statuses) {
   const packageFile = pkg.PackageFileName;
   const snapshot = async view => {
     const source = ext.GetStoreSource(view.Store);
-    const read = () => ui.readCompleteStoreRows(source);
-    if (view.Store?.isLoading?.()) return null;
-    const { complete, items } = read();
-    if (!complete) return null;
+    const read = () => {
+      const store = view.Store;
+      const items = source?.getRange?.();
+      if (!Array.isArray(items) || items.length > 200 || items.length !== source.getCount?.()
+        || source.getTotalCount?.() > items.length || source.isLoading?.() || source.isBufferedStore
+        || store?.isLoading?.() || store?.isBufferedStore || store?.getRemoteFilter?.() || store?.getProxy?.()?.enablePaging) return null;
+      return items;
+    };
+    const range = read();
+    if (!range) return null;
+    const items = [...range];
     const rows = await Promise.all(items.map(async record => {
       const row = record.data, status = statuses[row.ConnectionStatus], modifier = access[await row.Data?.Visibility];
       const id = await cardGuid(row.Data);
@@ -350,8 +358,8 @@ function openSurface(task, runtime, guid, sensitive, access, statuses) {
         generated_title: row.GeneratedTitle, deletable: row.Deletable };
     }));
     const current = read();
-    return guard()[1] === view && ext.GetStoreSource(view.Store) === source && current.complete
-      && current.items.length === items.length && current.items.every((record, i) => record === items[i])
+    return guard()[1] === view && ext.GetStoreSource(view.Store) === source
+      && current?.length === items.length && current.every((record, i) => record === items[i])
       && new Set(rows.map(row => row.connection_id)).size === rows.length ? rows : null;
   };
 
@@ -379,7 +387,7 @@ function openSurface(task, runtime, guid, sensitive, access, statuses) {
     const promptOwned = expected === 'test' && overlay.dialogs.includes(prompt);
     const boxOwned = box && Boolean(expected) && (box === normal ? box.cfg !== beforeDialog[0] : box.cfg !== beforeDialog[1]);
     const clearExcept = modal => modal && overlay.dialogs.includes(modal)
-      && !ui.classifyOverlays({ expectedModal: modal }).hasBlockingOverlay;
+      && !ui.classifyOverlays({ ownedWizard: root, expectedModal: modal }).hasBlockingOverlay;
     const within = (el, name) => selectOne(ui.all('[data-tid$=";' + name + '"]', el));
     const msgControl = (name, caption) => {
       if (!boxEl) return null;
@@ -455,10 +463,14 @@ function openSurface(task, runtime, guid, sensitive, access, statuses) {
     if (overlay.hasBlockingOverlay) return null;
     if (phase === 'consumers') {
       const nodes = view.FDiagram?.FNodes?.FCollection;
-      const submodels = workflow.FSubNodes?.FItems ?? workflow.FSubNodes;
-      consumers = { ids: [], incomplete: !Array.isArray(nodes) || nodes.length > 200 || Boolean(submodels?.length)
-        || Boolean(submodels && !Array.isArray(submodels)) };
+      const subItems = workflow.FSubNodes ? workflow.FSubNodes.FItems : [];
+      consumers = { ids: [], incomplete: true };
       if (!Array.isArray(nodes) || nodes.length > 200) return true;
+      const isSubmodel = node => node?.FIsSubmodel === true || node?.FIconCls === 'bg-vendor-icon-modelgeneric';
+      consumers.incomplete = !Array.isArray(subItems) || nodes.some(isSubmodel) || subItems.some(item =>
+        isSubmodel(item) || Boolean(item?.UnitTreeNode?.WorkflowNode)
+        || (typeof app.ModelGenericNodeTreeNode === 'function' && item instanceof app.ModelGenericNodeTreeNode)
+        || (typeof app.WorkFlowTreeNode === 'function' && item instanceof app.WorkFlowTreeNode));
       const observedNodes = [...nodes];
       try {
         consumers.ids = await Promise.all(observedNodes.map(async node => {
