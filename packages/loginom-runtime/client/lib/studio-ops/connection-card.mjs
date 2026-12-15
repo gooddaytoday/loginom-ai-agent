@@ -54,7 +54,9 @@ function connectionGuid(value) {
 export const connectionCardOp = {
   tool:{
     name:'dock_connection_card',
-    description:'Manage one connection in the prepared module scenario. Select an exact label or connection_id (GUID). SQLite create needs label, mode memory/file and database (ID or Studio storage path). For create_rest, ask the user to specify authentication if it is missing. Only an explicit request for «Не требуется» permits authentication none and creates one inactive REST GET card with an unused label and nonsecret base_url, without contacting the service. Refuse Basic before opening Studio or creating a card because Studio cannot verify that the password field is empty. Do not substitute none. Use create_xsd with an unused label and one synthetic xsd_path in your prepared inputs directory for a local schema test. The user’s chat history can retain base_url and xsd_path. Use only nonsecret values, without private URLs, keys, tokens or other confidential data. Update an inactive SQLite memory ID with database. For an inactive SQLite wizard use read_sqlite, update_sqlite or cancel_sqlite with a settings patch, test_sqlite (check test_passed, discards edits) or connect_sqlite. Testing can create a file or change WAL even after cancellation. Require explicit permission for create_if_missing. For set_active activation of a file with creation enabled, use connect_sqlite with explicit permission. Read safe fields, set_active with active, or add_reference for any existing provider. Inspect the same operation_id after uncertainty.',
+    description:'Manage one connection in the prepared module scenario. Select an exact label or connection_id (GUID). SQLite create needs label, mode memory/file and database (ID or Studio storage path). For create_rest, ask the user to specify authentication if it is missing. Only an explicit request for «Не требуется» permits authentication none and creates one inactive REST GET card with an unused label and nonsecret base_url, without contacting the service. Refuse Basic before opening Studio or creating a card because Studio cannot verify that the password field is empty. Do not substitute none. Use create_xsd with an unused label and one synthetic xsd_path in your prepared inputs directory for a local schema test. The user’s chat history can retain base_url and xsd_path. Use only nonsecret values, without private URLs, keys, tokens or other confidential data. Update an inactive SQLite memory ID with database. For an inactive SQLite wizard use read_sqlite, update_sqlite or cancel_sqlite with a settings patch, test_sqlite (check test_passed, discards edits) or connect_sqlite. '
+      +'SQLite settings support encrypted and login_prompt (encrypted: true requires login_prompt: true and stored passwords are unsupported), and on SQLITE_PASSWORD_PROMPT_REQUIRED ask the user to enter the password directly in Studio and keep it out of chat. '
+      +'Testing can create a file or change WAL even after cancellation. Require explicit permission for create_if_missing. For set_active activation of a file with creation enabled, use connect_sqlite with explicit permission. Read safe fields, set_active with active, or add_reference for any existing provider. Inspect the same operation_id after uncertainty.',
     inputSchema:shape({
       operation_id:id, document_id:id, workflow_id:id, action:{enum:actions},
       connection_id:guid, label, mode:{enum:['memory','file']}, database, active:{type:'boolean'},
@@ -816,7 +818,7 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
   };
   requireOwnership();
 
-  const isWizard=current?.ParentNode?.ParentNode===connections && view?.constructor?.name!=='ConnectionsViewWizard';
+  const isWizard=!!view && current?.ParentNode?.ParentNode===connections && view.constructor?.name!=='ConnectionsViewWizard';
   const where=current===original && canvas && graph?.container===canvas && view.FDiagram.FIsSubmodel!==true ? 'scenario'
     : current===module && view?.constructor?.name==='ListViewForm' ? 'module'
     : current===connections && ['ConnectionsViewWizard','ListViewForm'].includes(view?.constructor?.name) ? 'list'
@@ -1021,7 +1023,7 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
   if (phase.startsWith('provider') || phase.startsWith('sqlite') || phase==='wizardControl') {
     const card=current?.ParentNode;
     if (where!=='wizard' || await cardGuid(card)!==args.target.connection_id || card.ParentNode!==connections
-      || view.FModelNode!==card.FConnectionNode) return null;
+      || view?.FModelNode!==card.FConnectionNode) return null;
     requireOwnership();
     if (phase!=='providerDialog' && !sqliteModal && masked()) return null;
     const wizardTid=workflow.prefix+';WizardModelConnectionForm';

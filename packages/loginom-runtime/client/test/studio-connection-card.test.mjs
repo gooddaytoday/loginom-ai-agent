@@ -65,7 +65,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
   wrongSource=false,loseReply=false,neighbor=false,existingLink=false,connectionsError,memoryFailure,
   sqliteWarning=false,delayedTitle=false,decimalSeparator=',',sqliteError=false,journal=0,foreignDeletion=false,displayHidden=false,loseApplyReply=false,onRecord,
   comboOpenDelay=0,foreignComboPicker,sqlitePolicy=false,sqlitePolicyError,sqlitePolicyAfterOk,
-  sqliteActivationPrompt=false,sqlitePromptMismatch,
+  sqliteActivationPrompt=false,sqlitePromptMismatch,sqliteFinishTransition=false,
   collapsedPalette=false,unpaintedPalette=false,staleCheckboxPaint=false,checkboxError=false,
   slowWizard=false,applyFailure,idlessPaletteRow=false,delayedPaletteLayout=false,paletteRowTimeout=false,
   labelOnlyPalette=false,activeVendors=false,sectionCollapseDirection,accordionCollapseDirection,
@@ -425,7 +425,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     open(wizard,{FModelNode:selected.data.Data,FView:{el:{dom:wizardRoot}}});
   });
 
-  const wizardRoot=element('tab1;WizardModelConnectionForm',{when:()=>wizard&&at(wizard)()});
+  const wizardRoot=element('tab1;WizardModelConnectionForm',{when:()=>wizard&&at(wizard)()&&!!controller.FController});
   element(null,{when:()=>wizardRoot.isConnected && clock<maskUntil,classes:['x-mask']});
   const setting=(suffix,click)=>element('tab1;WizardModelConnectionForm;'+suffix,{
     parent:wizardRoot,when:()=>wizardRoot.isConnected,click,
@@ -679,7 +679,8 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     }
     if (selected.data.IconCls===createdXsdIcon) selected.schemas=xsdReadbackMismatch?[]:draft.schemas.slice();
     gestures.push('finish card');
-    open(connections,listView);
+    if (sqliteFinishTransition) controller.FController=null;
+    else open(connections,listView);
     if (loseApplyReply) throw Error(secret);
   });
   applyButton.caption='Готово';
@@ -736,6 +737,7 @@ function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false
     },
     waitForTimeout:async ms=>{
       clock+=ms;
+      if (sqliteFinishTransition && at(wizard)() && controller.FController===null) open(connections,listView);
       if (pendingTitle && clock>=pendingTitle.readyAt) {
         pendingTitle.draft.label=pendingTitle.title;
         pendingTitle=undefined;
@@ -1953,6 +1955,28 @@ test('W2 SQLite refuses to use a card with a saved password and permits only edi
     assert.partialDeepStrictEqual(repaired.output.settings,settings);
   }
 });
+
+test('W2 SQLite advertises encryption settings and directs password entry to Studio',()=>{
+  const {description}=findStudioOp('dock_connection_card').tool;
+  assert.match(description,/encrypted: true requires login_prompt: true/u);
+  assert.match(description,/stored passwords are unsupported/u);
+  assert.match(description,/SQLITE_PASSWORD_PROMPT_REQUIRED.*enter the password directly in Studio.*keep it out of chat/u);
+});
+
+for (const [scenario,settings] of [['updating settings',{timeout:32}],['removing encryption',{encrypted:false}]]) {
+  test(`W2 SQLite confirms Done through a controller-less tick when ${scenario}`,async()=>{
+    const removingEncryption=settings.encrypted===false;
+    const f=fixture({initial:[{}],sqliteFinishTransition:true,
+      sqlitePolicyError:removingEncryption?'Запрещено отключать запрос пароля':undefined});
+    if (removingEncryption) f.cards[0].settings={UseEncryption:true,LoginPrompt:true};
+    const result=await f.run({action:'update_sqlite',connection_id:sqliteId,settings});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.cleanup_complete,true);
+    assert.partialDeepStrictEqual(result.output.settings,settings);
+    assert.equal(f.current(),true);
+    assert.equal(f.gestures.filter(gesture=>gesture==='finish card').length,1);
+  });
+}
 
 test('W2 SQLite acknowledges the policy refusal and retries Done or Test exactly once',async()=>{
   for (const action of ['update_sqlite','test_sqlite']) {

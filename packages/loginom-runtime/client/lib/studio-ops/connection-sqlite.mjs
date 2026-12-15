@@ -100,6 +100,7 @@ async function submitSqlite({page,phase,initial,settings,target,gesture,surfaceC
         if (!testing) {
           if (await location()==='list') return 'list';
           if (phase==='sqliteFinish' && await inspect('sqliteWarning',{target})) return 'warning';
+          if (phase==='sqliteFinish' && !removingEncryption) return null;
         }
         if (phase!=='sqliteFinish' && settings.encrypted && await inspect('sqlitePasswordPrompt',args,opening)) return 'prompt';
         return inspect('sqliteDialog',args,opening);
