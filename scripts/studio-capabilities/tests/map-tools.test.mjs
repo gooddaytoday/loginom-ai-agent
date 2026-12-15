@@ -408,7 +408,7 @@ test("an alias can use the main technical note", t => {
 
 test("every primary action needs technical evidence", t => {
   const dir = componentFixture(t)
-  change(dir, actions, /[^\n]*DEMO-01[^\n]*/, line => line + "\n" + line.replace("DEMO-01", "DEMO-02"))
+  change(dir, actions, /[^\n]*DEMO-01[^\n]*/, line => line + "\n" + line.replace("DEMO-01", "DEMO-02").replace("Есть строка", "Есть вторая строка"))
   change(dir, readme, "Изучено | DEMO-01", "Изучено | T01")
   assert.match(run(dir, "lint", ".").stderr, /технические сведения отсутствуют для.*DEMO-02/)
 })
@@ -418,7 +418,7 @@ test("a partial dimension includes studied and blocked actions", t => rejectEdit
 
 test("numeric ranges use IDs and allow multiple actions per transition", t => {
   const dir = componentFixture(t)
-  change(dir, actions, /[^\n]*DEMO-01[^\n]*/, line => line.replace("DEMO-01", "DEMO-02") + "\n" + line)
+  change(dir, actions, /[^\n]*DEMO-01[^\n]*/, line => line.replace("DEMO-01", "DEMO-02").replace("Есть строка", "Есть вторая строка") + "\n" + line)
   change(dir, readme, "Изучено | DEMO-01", "Изучено | DEMO-01–02")
   change(dir, technical, "DEMO-01", "T01")
   for (const file of [readme, "map.md"]) {
@@ -519,7 +519,7 @@ test("preserves committed IDs and reads only staged component content", (t) => {
 
 test("merging published actions retains both identifiers", t => {
   const dir = componentFixture(t)
-  change(dir, actions, /[^\n]*DEMO-01[^\n]*/, line => line + "\n" + line.replace("DEMO-01", "DEMO-02"))
+  change(dir, actions, /[^\n]*DEMO-01[^\n]*/, line => line + "\n" + line.replace("DEMO-01", "DEMO-02").replace("Есть строка", "Есть вторая строка"))
   change(dir, readme, "DEMO-01", "DEMO-01–02")
   change(dir, technical, "DEMO-01", "DEMO-01–DEMO-02")
   for (const file of [readme, "map.md"]) {
@@ -876,4 +876,24 @@ test("lint --frozen rejects lost Phase 5 IDs and brand-new local shared-action a
   const empty = temporaryDirectory(t)
   assert.equal(run(frozen, "lint", ".", "--frozen", join(empty, "missing")).status, 1)
   assert.equal(run(frozen, "lint", ".", "--frozen", empty).status, 1)
+})
+
+test("lint rejects boilerplate wrappers, synthetic E9xxx codes, duplicate triples, and concatenated technical rows", (t) => {
+  rejectEdit(t, actions, "E01, A01", "E01, E9011, A01", /черновой код E9xxx/)
+  rejectEdit(t, actions, "Есть строка", "Исходное состояние «Row exists»", /черновая обёртка текста/)
+  rejectEdit(t, technical, "Строка выделена", "Наблюдение Studio «Row selected»", /технические сведения/)
+  rejectEdit(t, technical, "Строка выделена", "Есть строка. Видно выделение", /склейка условия и результата/)
+  rejectEdit(t, technical, "Сверить имя", "Выбрать.", /повтор действия в способе проверки/)
+
+  const dir = componentFixture(t)
+  change(dir, actions, /[^\n]*DEMO-01[^\n]*/, line => line + "\n" + line.replace("DEMO-01", "DEMO-02"))
+  change(dir, readme, "Изучено | DEMO-01", "Изучено | DEMO-01–02")
+  change(dir, technical, "DEMO-01", "DEMO-01–02")
+  for (const file of [readme, "map.md"]) {
+    change(dir, file, /1 \| 1\/0\/0\/0 \| 1\/0\/0\/0 \| 0\/0\/0\/0\/1/g, "2 | 2/0/0/0 | 2/0/0/0 | 0/0/0/0/2")
+  }
+  change(dir, "map.md", "Уникальные | 1", "Уникальные | 2")
+  const dup = run(dir, "lint", ".")
+  assert.equal(dup.status, 1)
+  assert.match(dup.stderr, /DEMO-02: дубль текста с DEMO-01/)
 })

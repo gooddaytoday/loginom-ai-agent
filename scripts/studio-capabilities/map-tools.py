@@ -43,6 +43,8 @@ SCALES = (
 )
 SOURCE = re.compile(r"\b(?:[AEKNRPFUWC]\d+|LAB-\d+)\b")
 AGENT_SOURCE = re.compile(r"\b(?:[AK]\d+|LAB-\d+)\b")
+SYNTHETIC_E9 = re.compile(r"\bE9\d{3}\b")
+DRAFT_BOILERPLATE = re.compile(r"(?:Исходное состояние «|Наблюдение Studio «|по шагу «|Ожидание замороженной программы)")
 DECISION = re.compile(r"(?:kit decision [a-z0-9][a-z0-9-]*|docs/intent/[\w-]+\.md#[\w-]+|LAB-\d+#[\w-]+)")
 EFFECTS = {"Память пакета", "Внешний эффект", "Хранилище сервера", "Состояние сервера", "Локальный профиль"}
 
@@ -301,6 +303,10 @@ def validate_action(path, row, by_id):
         raise ValueError(f"{path}: {key}: нужны два наблюдения")
     if (target == "Требуется" and link != "—") or (target == "Требует решения" and link in {"-", "—"}):
         raise ValueError(f"{path}: {key}: неверная связь")
+    if SYNTHETIC_E9.search(evidence):
+        raise ValueError(f"{path}: {key}: запрещённый черновой код E9xxx")
+    if any(DRAFT_BOILERPLATE.search(cell) for cell in row[1:4]):
+        raise ValueError(f"{path}: {key}: черновая обёртка текста")
     by_id[key] = row
 
 
@@ -338,8 +344,14 @@ def lint_components(files, requests, known_ids=None):
     for folder in folders:
         path = f"components/{folder}/actions.md"
         components[folder] = table(files, path, ACTION)
+        triples = {}
         for row in components[folder]:
             validate_action(path, row, by_id)
+            if row[10] == "—":
+                triple = tuple(re.sub(r"\s+", " ", cell.strip().lower()) for cell in row[1:4])
+                if triple in triples:
+                    raise ValueError(f"{path}: {row[0]}: дубль текста с {triples[triple]}")
+                triples[triple] = row[0]
     for key, row in by_id.items():
         if row[10] != "—":
             if known_ids is not None and key not in known_ids:
@@ -400,9 +412,18 @@ def lint_components(files, requests, known_ids=None):
             if fact.startswith("Агент — "):
                 local_agent.update(k for k in refs if by_id[k][6] == "Не установлено" or AGENT_SOURCE.search(evidence))
             if (not SOURCE.search(evidence) or fact in {"-", "—"} or method in {"-", "—"}
+                or SYNTHETIC_E9.search(evidence)
+                or DRAFT_BOILERPLATE.search(fact) or DRAFT_BOILERPLATE.search(method)
                 or (effect not in {"Нет", "Не установлено"} and not set(effect.split(", ")) <= EFFECTS)
                 or (links != "—" and not set(links.split(", ")) <= requests)):
                 raise ValueError(f"{tech}: технические сведения для {names}")
+            if len(refs) == 1 and names in by_id:
+                act_row = by_id[names]
+                cond, act, res = act_row[1].strip(), act_row[2].strip(), act_row[3].strip()
+                if fact in {f"{cond}. {res}", f"{cond.rstrip('.')}. {res}"}:
+                    raise ValueError(f"{tech}: {names}: склейка условия и результата")
+                if method in {act, f"{act}.", f"{act.rstrip('.')}."}:
+                    raise ValueError(f"{tech}: {names}: повтор действия в способе проверки")
         if (ids & main_ids) - noted:
             raise ValueError(f"{tech}: технические сведения отсутствуют для {sorted((ids & main_ids) - noted)}")
         for row in rows:
