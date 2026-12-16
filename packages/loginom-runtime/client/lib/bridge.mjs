@@ -1100,8 +1100,20 @@ export async function createBridge(config, session, { browserTransport: managedB
               requirePreparedWorkspace(session.metadata);
               let args=request.params.arguments??{};
               if (copies && ['dock_node_apply','dock_node_resume','dock_node_delete'].includes(request.params.name)) {
-                if (!await packageEditAccess(session.metadata.workspacePreparation?.state))
-                  throw Error('Prepare an agent copy with dock_prepare(copy_for_edit:true) before editing a server package');
+                const prepared = session.metadata.workspacePreparation?.state, active = prepared?.package_ref?.path;
+                if (!await packageEditAccess(prepared)) {
+                  const message = 'Prepare an agent copy with dock_prepare(copy_for_edit:true) before editing a server package';
+                  if (!userProfile || typeof active !== 'string') throw Error(message);
+                  // Nothing in the request is wrong: a file saved under a new name from this conversation's open agent
+                  // copy is edited back in that copy; any other server package gets a new agent copy.
+                  const draft = await copies.namedSource(active);
+                  const failure = actionRuntime.requestFailure(Error(message));
+                  failure.next_step = {tool:'dock_prepare',
+                    arguments:{intent:'open_package', ...(draft ? {package_path:draft} : {package_path:active, copy_for_edit:true})},
+                    instruction:'Open the agent copy with this call. Then repeat the request on the copy with the references from the new preparation and a NEW operation_id.'};
+                  const result = compactNodeRequestFailure(failure, args, {tool:request.params.name});
+                  return {content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result};
+                }
               }
               if(userProfile && ['dock_node_apply','dock_node_resume','dock_node_read','dock_node_delete'].includes(request.params.name)) {
                 validateActionParameters(userNodeTool(actionRuntime.tools.find(tool=>tool.name===request.params.name)).inputSchema,args);

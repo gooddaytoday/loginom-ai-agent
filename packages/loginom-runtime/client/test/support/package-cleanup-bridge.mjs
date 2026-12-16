@@ -1874,7 +1874,7 @@ for(const scenario of ['different graph','matching graph','matching graph with r
   'restart after inspected Save As in place','replacement after restart requires a copy',
   'Save As from a verified reopened tab','Save As from a verified reopened tab after a disk change',
   'legacy unverified Save requires a copy','legacy unbound file version requires a copy',
-  'Save As inspect with different bytes at the first observation',
+  'named version of an agent copy requires that copy','Save As inspect with different bytes at the first observation',
   'Save As inspect with different bytes at confirmation','Save As inspect without version evidence',
   'what to do after an unverified replacement refusal'])
 test('checkpoint access for an agent-created package: '+scenario,async t=>{
@@ -1890,7 +1890,8 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   const inspectAfterSave=inspectSaveAs||inspectCheckpoint;
   const firstCheckpointControl=scenario==='separate copy';
   const legacyFileVersion=scenario==='legacy unbound file version requires a copy';
-  const legacyRecord=legacyFileVersion||scenario==='legacy unverified Save requires a copy';
+  const namedVersion=scenario==='named version of an agent copy requires that copy';
+  const legacyRecord=legacyFileVersion||namedVersion||scenario==='legacy unverified Save requires a copy';
   const replacementAfterRestart=scenario==='replacement after restart requires a copy';
   const saveFromReopenedTab=scenario.startsWith('Save As from a verified reopened tab');
   const diskChangeWithOpenTab=scenario==='Save As from a verified reopened tab after a disk change';
@@ -1994,10 +1995,17 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
       workflow_ref:{workflow_id:workflow_ref.workflow_id},target:{kind:'new',type:'imports.text'},
       inputs:[],mode:'add_only',parameters:{},finish:'done'}});
   }
+  // A file saved under a new name from this conversation's open agent copy is edited back in that copy.
+  const agentCopyPath='/test-2/packages/other — правка агента.lgp';
   function assertCopyRequired(reply){
     assert.equal(reply.structuredContent?.status,'NOT_APPLIED',JSON.stringify(reply));
     assert.equal(reply.structuredContent.effect_possible,false);
     assert.match(reply.structuredContent.error?.message??'',/copy_for_edit:true/);
+    const {tool,arguments:args,instruction}=reply.structuredContent.next_step??{};
+    assert.equal(tool,'dock_prepare',JSON.stringify(reply.structuredContent));
+    assert.deepEqual(args,namedVersion?{intent:'open_package',package_path:agentCopyPath}
+      :{intent:'open_package',package_path:path,copy_for_edit:true});
+    assert.match(instruction,/new preparation and a NEW operation_id/);
   }
   const followupAllowed=scenario==='dirty after verified Save As';
   const open={intent:'open_package',package_path:path};
@@ -2219,13 +2227,19 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
     if(replacement)serverBytes=f.savedFixture=replacement;
     if(legacyRecord){
       const recorded=legacyFileVersion?await packageCopy.storage.verifiedVersion(path):true;
-      await writeFile(packageCopy.file,JSON.stringify({createdPackages:{[path]:recorded}}));
+      await writeFile(packageCopy.file,JSON.stringify(namedVersion?{versions:{[path]:{named:true,original:secondPath}},backups:{},
+        copy:{original:secondPath,path:agentCopyPath,revision:'agent-copy',baseline:'0'.repeat(64)}}
+        :{createdPackages:{[path]:recorded}}));
     }
     const copyRequired=replacementAfterRestart||legacyRecord||inspectUnverifiedSaveAs;
     const savesBeforeRestart=f.saves;
     const saved=await runRuntime(open,'package.save_checkpoint','continued-save',packageCopy,async(client,workspace)=>{
       const edited=await editNode(client,workspace,'edit-after-restart');
-      if(copyRequired)assertCopyRequired(edited);
+      if(copyRequired){
+        assertCopyRequired(edited);
+        for(const name of ['dock_node_resume','dock_node_delete'])
+          assertCopyRequired(await client.callTool({name,arguments:{operation_id:'edit-after-restart'}}));
+      }
       else assert.equal(edited.structuredContent?.node?.node_id,'added-node',JSON.stringify(edited));
     });
     assert.equal(saved.status,copyRequired?'NOT_APPLIED':'SUCCEEDED',JSON.stringify(saved));

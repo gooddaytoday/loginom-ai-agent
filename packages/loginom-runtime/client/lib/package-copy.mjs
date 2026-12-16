@@ -780,6 +780,15 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
         return copy && copy.path === path ? 'blocked' : 'unowned';
       });
     },
+    // The open agent copy that saved this file under a new name (D17(в)), else undefined.
+    namedSource(path) {
+      return enqueue(async () => {
+        const {copy, versions} = await read();
+        const version = versions?.[path];
+        return version?.named === true && copy && !copy.discarded && !copy.replacement
+          && version.original === copy.original ? copy.path : undefined;
+      });
+    },
     guard(path, {readOnly = false} = {}) {
       return enqueue(async () => {
         const journal = await read();
