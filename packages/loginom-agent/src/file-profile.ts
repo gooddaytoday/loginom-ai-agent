@@ -30,7 +30,12 @@ const definitions = [
       },
       delimiter: { type: "string", enum: [";", "\t", ",", "|"] },
       text_qualifier: { type: "string", enum: ['"', "'", ""] },
-      rows_to_skip: { type: "integer", minimum: 0, maximum: 1000000 },
+      rows_to_skip: {
+        type: "integer",
+        minimum: 0,
+        maximum: 1000000,
+        description: "CSV/TXT only. XLSX has no row skip: count rows above the table (a report title) in header_rows.",
+      },
       first_line_as_title: { type: "boolean" },
       sheet_name: {
         type: "string",
@@ -41,7 +46,7 @@ const definitions = [
         type: "integer",
         minimum: 0,
         maximum: 1000,
-        description: "XLSX header rows; default 1. Runtime Excel import requires 1–1000.",
+        description: "XLSX header rows from the first non-empty row, including title rows above the table; default 1. Runtime Excel import requires 1–1000.",
       },
       blank_rows: {
         type: "string",

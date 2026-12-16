@@ -561,3 +561,13 @@ test("D37 an XLSX sample keeps empty rows inside the header band", async () => {
     },
   )
 })
+
+// D35b live P08 №5 (Beta 2, a69bb60f75): the first profile call still used rows_to_skip on the XLSX and was refused.
+// The tool input must say before the call that XLSX has no row skip and that title rows count as header rows.
+test("D35b the profile tool input routes rows above an XLSX table to header_rows", async () => {
+  const { fileTools } = await import("../src/file-profile")
+  const tool = fileTools({ ask: async () => {}, authorize: async () => ({}) } as never, tmpdir()).find((t) => t.name === "loginom_file_profile")!
+  const props = (tool.input as { properties: Record<string, { description?: string }> }).properties
+  expect(props.rows_to_skip.description).toBe("CSV/TXT only. XLSX has no row skip: count rows above the table (a report title) in header_rows.")
+  expect(props.header_rows.description).toContain("including title rows above the table")
+})
