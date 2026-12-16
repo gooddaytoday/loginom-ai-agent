@@ -16,8 +16,8 @@ If garbled, fresh `dock_storage_source` and `settings.source.encoding` CP1251.
 Execute; ALL names/types/N from readback/port. Edits: SAME node.
 Report native types. Leave rare types unchecked. download/sampling: full sample settings.
 
-Rename/type edits: SAME Import's `settings.columns`, no Reform.
-Keep unchanged `settings.source`/`settings.format`/`mappings` and field order.
+Rename/type: SAME Import's `settings.columns`, no Reform; type before nodes below use a field, else replace them.
+Keep `settings.source`/`settings.format`/`mappings` and field order.
 Attachment `overwrite=reject`. Compare server bytes before reuse. Never bypass
 `UPLOAD_PATH_CONFLICT` via path/policy or saved-node activation.
 
