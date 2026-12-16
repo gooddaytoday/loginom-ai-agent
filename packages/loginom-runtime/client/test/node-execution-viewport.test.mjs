@@ -30,10 +30,9 @@ async function execution({fault,offscreen=true,selectedInitially=false}={}) {
 test('a node hidden by the retained console is revealed before graph selection and launches once',async()=>{
  const {selectPreparedGraphNode}=await import('../lib/node-graph-selection.mjs');
  const f=await execution({offscreen:true});
- await assert.rejects(selectPreparedGraphNode(f.channel,f.snapshot(),'select after console pin'),/no observed selection point/);
- assert.equal(f.calls.some(call=>call.startsWith('execute_graph_node:')),false);
- await f.channel.revealGraphNode();
- await selectPreparedGraphNode(f.channel,f.snapshot(),'select revealed node after console pin');
+ // D50: selection reveals the hidden node itself; the launch needs no second reveal.
+ await selectPreparedGraphNode(f.channel,f.snapshot(),'select after console pin');
+ assert.deepEqual(f.calls,['reveal','click:body']);
  await f.driver.launchGraph();
  assert.equal(f.calls.filter(call=>call==='reveal').length,1);
  assert.equal(f.calls.filter(call=>call.startsWith('execute_graph_node:')).length,1);

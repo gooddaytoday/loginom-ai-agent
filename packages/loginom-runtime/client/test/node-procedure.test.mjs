@@ -899,7 +899,7 @@ test('output port opening uses the parent journal and receipt wrapper before any
    record:async e=>{order.push(e.phase);entries.push(e);if(mode==='journal'&&e.phase==='node_step_prepared')throw Error('disk');if(mode==='completion'&&e.phase==='node_step_completed')return {};return structuredClone(e);},
    wrapMutation:(code,r)=>{order.push('wrapped');return {code,r};},execute:async(code,options)=>{
     if(typeof code==='string')return {status:'SUCCEEDED',output:structuredClone(state)};
-    assert.ok(code.code.includes('"deadline":100000'));assert.equal(options.timeout,99999);
+    assert.ok(code.code.includes('"deadline":100000'));assert.equal(options.timeout,104999);
     order.push('effect');if(mode==='transport')throw Error('transport');
     return {status:'SUCCEEDED',operation_id:mode==='foreign'?'other':code.r.id,action_key:code.r.action_key,effect_possible:true,cleanup_complete:true,
      output:{verified:true,direction:'output',port:0,opening_operation_id:code.r.id,...binding.node,node_id:mode==='owner'?'other':'node'}};
@@ -948,6 +948,30 @@ for(const direction of ['input','output'])test('offscreen '+direction+' port rev
    if(fault==='transport'){assert.equal(operation.transportUncertain,true);assert.equal(operation.cleanupConfirmed,false);}
   }
  }
+});
+
+// D50 live A10 №5: the output wizard never settled, so the native opening stopped at its own deadline with a typed
+// receipt. The transport timed out at that same instant (MCP -32001) and the run ended AMBIGUOUS without the reason.
+// Each native step of this path keeps time after its deadline to return the receipt, as input opening already did.
+for(const direction of ['input','output'])test('D50 '+direction+' port opening and its reveal outlive their native deadline to return the receipt',async()=>{
+ const workflow_ref={workflow_id:'flow',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'flow',label:'Scenario'}]};
+ const node={document_id:'doc',workflow_id:'flow',node_id:'node'},binding={document_id:'doc',workflow_ref,node};
+ const timeouts={};let revealed=false;
+ const channel=createNodeProcedure({operation:{id:'port',deadline:100000,action:{action_key:'node.apply',revision:'1'}},preparedNodeContext:binding,
+  targetOrigin:'http://example.test',targetBuild:'7.4.2',now:()=>1,wait:async()=>{},record:async e=>structuredClone(e),
+  wrapMutation:(code,r)=>({code,r}),execute:async(code,options)=>{
+   if(typeof code==='string')return {status:'SUCCEEDED',output:{origin:'http://example.test',loginom_build:'7.4.2',workflow_ref,dom_epoch:{document:'dom',revision:1},scan:{complete:true},
+    prepared_node_context:{...node,verified:true,surface:'graph',locked:false,tid:'body'},wizard:{status:'absent'},
+    ui:{elements:[{tid:'body',ref:'body',graph_node:{part:'body'},interaction:{state:revealed?'point_observed':'outside_viewport'}}],masks:[],dialogs:[],truncated:{dialogs:false,masks:false}}}};
+   assert.ok(code.code.includes('"deadline":100000'));timeouts[code.r.action_key]=options.timeout;
+   if(code.r.action_key==='node.viewport.reveal.internal'){revealed=true;
+    return {status:'SUCCEEDED',operation_id:code.r.id,action_key:code.r.action_key,effect_possible:true,cleanup_complete:true,
+     output:{verified:true,node,graph_unchanged:true,fully_visible:true,settings_applied:false}};}
+   return {status:'SUCCEEDED',operation_id:code.r.id,action_key:code.r.action_key,effect_possible:true,cleanup_complete:true,
+    output:{verified:true,direction,port:0,opening_operation_id:code.r.id,...node}};
+  }});
+ assert.equal((await channel.openPort(direction,0)).status,'SUCCEEDED');
+ assert.deepEqual(timeouts,{'node.viewport.reveal.internal':104999,['node.'+direction+'_port.open.internal']:104999});
 });
 
 test('calculator parameter portal admits only its bound modal background',async()=>{

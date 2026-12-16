@@ -1095,11 +1095,14 @@ test('an issued input Configure without its wizard still blocks a second opening
 });
 
 
-test('output wizard permits only its native disabled delete-column mask',async()=>{
+// D50 live A10 №5: Variables to Table opened an empty derived output. Its mapping wizard masked the same disabled
+// delete-all header, and the opening waited for it as for loading until its deadline.
+for(const wizard of ['DataSetOutputSocketWizard','DerivedDataSourceOutputSocketWizard'])
+test('output wizard permits only its native disabled delete-column mask: '+wizard,async()=>{
  const variants=['valid','enabled','foreign-native','foreign-root','foreign-tid','duplicate-column','duplicate-mask','loading','message','dialog','text','input','foreign-port'];
  for(const variant of variants){
   const f=fixture(variant==='input'?'input':'output');
-  const column=f.el('MF;TF;WizrdMCF;DataSetOutputSocketWizard;colTargetDelete');column.parent=f.wizard.FView.el.dom;
+  const column=f.el('MF;TF;WizrdMCF;'+wizard+';colTargetDelete');column.parent=f.wizard.FView.el.dom;
   f.nativeControls.set(column.id,{el:{dom:column},disabled:true});
   const classes=new Set(['x-mask','x-border-box']);
   const mask={parentElement:column,textContent:'',checkVisibility:()=>true,classList:{contains:name=>classes.has(name)},getAttribute:()=>null};

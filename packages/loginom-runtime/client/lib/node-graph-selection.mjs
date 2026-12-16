@@ -59,6 +59,16 @@ export async function selectPreparedGraphNode(channel, initialObservation, condi
   const refresh={...(refreshReplacedBody?{refreshReplacedBody:isPreparedBodyReplacement}:{}),
     ...(settleGraph?{refreshGraphBusy:isPreparedGraphBusy,confirmIdentity:s=>s.dom_epoch}:{})};
   if(settleGraph)initialObservation=await channel.observe({condition,ready:same,confirmIdentity:s=>s.dom_epoch});
+  // D50: a node placed beyond a narrower window (x past the viewport) has no selection point. Reveal it first, as port
+  // opening and execution do, then select it in the fresh observation.
+  const parts=s=>s.ui.elements.filter(e=>e.tid===node.tid||e.tid===node.tid+';Label;Label');
+  const pointed=s=>parts(s).some(e=>['body','label'].includes(e.graph_node?.part)&&e.interaction?.state==='point_observed');
+  if(!pointed(initialObservation)&&parts(initialObservation).some(e=>e.graph_node?.part==='body'&&e.interaction?.state==='outside_viewport')
+    &&typeof channel.revealGraphNode==='function'){
+    await channel.revealGraphNode();
+    initialObservation=await channel.observe({condition:condition+' after revealing the node',ready:s=>same(s)
+      &&s.ui.elements.some(e=>e.tid===node.tid&&e.graph_node?.part==='body'&&e.interaction?.state==='point_observed')});
+  }
   let receipt=await channel.perform({condition,initialObservation,ready:same,identity:()=>node,...refresh,resolve:s=>{
     const action=preparedGraphSelection(s);
     selection={observation:structuredClone(s),action};

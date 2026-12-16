@@ -80,3 +80,21 @@ test('import selection waits only for its exact owned graph loading mask',async(
   x=>x.receipt.output.ui.elements[0].signature.tag='rect',x=>x.receipt.output.ui.masks.push({}),
   x=>x.receipt.output.ui.truncated.masks=true]){const copy=structuredClone(x);mutate(copy);assert.equal(isPreparedGraphBusy(copy),false);}
 });
+
+// D50 live A10 №5 (package check without the agent): the existing «Переменные в таблицу» lay to the right of a 1280 px
+// window (x 1380), so neither its body nor its label had a selection point and the run ended AMBIGUOUS. A prepared node
+// outside the visible graph is revealed first, as port opening and execution already do, and then selected.
+test('D50 a prepared node outside the visible graph is revealed before it is selected',async()=>{
+ const {selectPreparedGraphNode}=await import('../lib/node-graph-selection.mjs');
+ const outside=()=>{const s=state();for(const e of s.ui.elements)e.interaction={state:'outside_viewport',point:null};return s;};
+ const calls=[],channel={
+  revealGraphNode:async()=>{calls.push('reveal');},
+  observe:async o=>{const fresh=state();assert.equal(o.ready(fresh),true);assert.equal(o.ready(outside()),false);calls.push('observe');return fresh;},
+  perform:async o=>{assert.equal(o.ready(o.initialObservation),true);calls.push(o.resolve(o.initialObservation));},
+ };
+ await selectPreparedGraphNode(channel,outside(),'select');
+ assert.deepEqual(calls,['reveal','observe',{verb:'click',ref:'body'}]);
+ // A visible node is selected without navigation.
+ const visible=[];await selectPreparedGraphNode({...channel,revealGraphNode:async()=>visible.push('reveal'),perform:async o=>visible.push(o.resolve(o.initialObservation))},state(),'select');
+ assert.deepEqual(visible,[{verb:'click',ref:'body'}]);
+});

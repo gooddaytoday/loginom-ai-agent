@@ -169,8 +169,11 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
       &&store?.$className==='Ext.data.Store'&&store.isLoading?.()===false&&store.getCount?.()===0
       &&store.getTotalCount?.()===0&&Array.isArray(store.getData?.()?.items)&&store.getData().items.length===0;
     });
-   const columnTid=b.workflow_ref.prefix+';WizrdMCF;'+(emptyScriptInput?'TuneDataSourceMappingWizard':variables?'VariablesEditValuesWizard':'DataSetOutputSocketWizard')+';colTargetDelete';
-   const ownDisabledDataHeader=mode==='finish'&&(!input||emptyScriptInput)&&e.classList?.contains('x-mask')
+   // D50: an empty derived output (Variables to Table) masks the same disabled header in its own wizard.
+   const columnTid=(emptyScriptInput?['TuneDataSourceMappingWizard']:variables?['VariablesEditValuesWizard']
+    :['DataSetOutputSocketWizard','DerivedDataSourceOutputSocketWizard']).map(w=>b.workflow_ref.prefix+';WizrdMCF;'+w+';colTargetDelete')
+    .find(tid=>tid===parent?.getAttribute('data-tid'));
+   const ownDisabledDataHeader=mode==='finish'&&(!input||emptyScriptInput)&&columnTid!==undefined&&e.classList?.contains('x-mask')
     &&!e.classList.contains('x-mask-msg')&&!e.classList.contains('bg-mask-message')
     &&e.getAttribute('role')!=='dialog'&&!e.textContent.trim()
     &&parent?.getAttribute('data-tid')===columnTid&&exact(columnTid).length===1
