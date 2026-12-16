@@ -185,7 +185,12 @@ export async function configureTextExport(channel,p,ctx,options){
    catch(error){
     guard();const closed=await options.close(channel);guard();
     need(closed?.cleanup_complete===true&&closed.draft_discarded===true&&closed.settings_applied===false,'Unsupported export draft was not discarded');
-    const e=Error(error.message);e.nodePhaseRefusal={phase:'configure',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification:'text_export_unsupported_retained'};throw e;
+    // D16: an owner package may keep its destination relative to the package. Name it and give the route.
+    const retained=current.values.destination?.value,exportsRoot=options.storageDirectories?.exports;
+    const relative=stage==='text_export_params'&&p.destination===undefined&&!p.file_name_variable&&current.values.destination?.variable!==true
+     &&typeof retained==='string'&&retained!==''&&!retained.startsWith('/')&&typeof exportsRoot==='string';
+    const e=Error(relative?'Saved export destination «'+retained+'» is relative to the package: Loginom would write it beside the package. Dock writes exports only to an absolute path in the exports folder '
+     +exportsRoot+'. Submit parameters.destination with an absolute path there (for example '+exportsRoot+'/'+retained.split(/[\\/]/).at(-1)+') and tell the user the new file location; nothing was changed.':error.message);e.nodePhaseRefusal={phase:'configure',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification:'text_export_unsupported_retained'};throw e;
    }
   }
   if(stage==='text_export_params'){
