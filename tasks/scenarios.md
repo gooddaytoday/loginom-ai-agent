@@ -1040,7 +1040,7 @@ true` после калибровки (проба П5). Выгрузки из `e
 **Ожидания.**
 
 - типы в пакете: `imports.excel`, `imports.text`, `transform.calculator`, `transform.ungroup_data`, `transform.replace_columns`, `exports.excel`
-- перед чтением исполняются: `transform.ungroup_data`/computed, `transform.replace_columns`/exact
+- перед чтением исполняются: `imports.text`/delimited, `transform.calculator`/expression, `transform.ungroup_data`/computed, `transform.replace_columns`/exact
 - `transform.calculator`: 220 строк (группы по `district_code`); сумма `annual_rent` = 2 864 800 800
 - `transform.ungroup_data`: 220 строк (группы по `district_code`); сумма `OutputValue` = 5 119 340 — *калибровка: OutputValue вещественное: сумма равна сумме budget с точностью до 1e-9*
 - `transform.replace_columns`: 220 строк (группы по `district_code`); сумма `OutputValue` = 5 119 340 — *калибровка: как у Разгруппировки*
