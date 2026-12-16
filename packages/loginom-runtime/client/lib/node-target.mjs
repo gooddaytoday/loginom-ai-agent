@@ -48,9 +48,27 @@ export function normalizeGraphRefusal(effect,receipt){
    return {...receipt,status:'NOT_APPLIED',native_status:'FAILED'};
  return receipt;
 }
+// D40 live P08 №6 (Beta 2, calc-sample): the new node's DOM was rebound twice during the link drag, the native connection
+// owner was lost («Link validation drag owner changed: connection_first,source_cell») and the released drag ended
+// AMBIGUOUS. A complete, interaction-ready graph equal to the graph before the gesture (no link, nothing moved) proves
+// that the drag made no change: settle it like a refused gesture, never as a made link.
+// The link capability reports the native connection handler it saw: without a connection source the released mouse
+// cannot make an edge. Only that report, with no added link, admits the graph comparison below.
+export function lostDragOwner(effect,receipt){
+ if(effect?.kind!=='connect'||receipt?.status!=='AMBIGUOUS'||receipt.action_key!=='link.create'||receipt.operation_id!==effect.id
+  ||receipt.phase!=='applying'||receipt.cleanup_complete!==true||receipt.output?.added_links?.length)return false;
+ const observed=/Link validation drag owner changed: [a-z_,]+; observed=(\{[^}]*\})/.exec(String(receipt.error?.message??''))?.[1];
+ try{const o=JSON.parse(observed);return o.connection_first===false&&o.source_cell===false;}catch{return false;}
+}
+export function unchangedLinkAttempt(effect,receipt,before,after){
+ if(!lostDragOwner(effect,receipt)||after?.complete!==true||after.interaction_ready!==true
+  ||!before||!sameDomainGraph(before,after))return null;
+ return {...receipt,status:'NOT_APPLIED',effect_possible:false,native_status:'AMBIGUOUS',refusal_proof:'complete_unchanged_graph'};
+}
 const settledGraphRefusal=(effect,recovery,receipt,graph)=>recovery?.completed===true&&recovery.cleanup_complete===true
  &&receipt?.status==='NOT_APPLIED'&&receipt.effect_possible===false&&receipt.cleanup_complete===true
- &&(receipt.native_status==='FAILED'||effect.kind==='create')&&sameDomainGraph(effect.before,graph);
+ &&(receipt.native_status==='FAILED'||effect.kind==='create'||receipt.native_status==='AMBIGUOUS'&&effect.kind==='connect')
+ &&sameDomainGraph(effect.before,graph);
 
 const keepBefore = (effect,request) => effect.kind==='move'||effect.kind==='connect'
   &&(effect.parameters.edge.kind==='variables'||request.target.type==='transform.join_data'&&effect.parameters.edge.input===1);
@@ -370,6 +388,10 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
       let receipt;
       try { receipt = normalizeGraphRefusal(effect,await adapter.mutate(effect, operation.deadline, signal)); }
       catch (error) { await commit(); throw error; }
+      if(lostDragOwner(effect,receipt)){
+        state.pending.receipt=structuredClone(receipt);await commit();
+        receipt=unchangedLinkAttempt(effect,receipt,before,await observe())??receipt;
+      }
       if (receipt?.status === 'NOT_APPLIED' && receipt.effect_possible === false && receipt.cleanup_complete === true) {
         // Confirm the same live graph before accepting a pre-dispatch refusal.
         // An unrelated change or lost observation keeps this effect pending.
@@ -440,7 +462,7 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
       const recovery = await reconcileTargetEffect(adapter,state.pending,graph,operation.deadline,signal);
       if(recovery?.completed===true&&recovery.cleanup_complete===true
         &&await settleMoveMismatch({operation,state,effect:state.pending,receipt:recovery.receipt,graph,adapter,record}))return structuredClone(state.result);
-      const refused=normalizeGraphRefusal(state.pending,recovery?.receipt);
+      const refused=unchangedLinkAttempt(state.pending,recovery?.receipt,state.pending.before,graph)??normalizeGraphRefusal(state.pending,recovery?.receipt);
       if(settledGraphRefusal(state.pending,recovery,refused,graph)){
         await save('node_target_refusal_observed',{refusal:{effect:state.pending,receipt:structuredClone(refused),after_graph:graph}});
         (state.refusals??=[]).push({id:state.pending.id,kind:state.pending.kind,receipt:structuredClone(refused)});
@@ -788,7 +810,7 @@ export async function inspectNodeTarget({request,operation,adapter,record,deadli
       &&await settleMoveMismatch({operation,state,effect,receipt:recovery.receipt,graph,adapter,record})){
       operation.targetPhase=state;return structuredClone(state.result);
     }
-    const refused=normalizeGraphRefusal(effect,recovery.receipt);
+    const refused=unchangedLinkAttempt(effect,recovery.receipt,effect.before,graph)??normalizeGraphRefusal(effect,recovery.receipt);
     if(settledGraphRefusal(effect,recovery,refused,graph)){
       (state.refusals??=[]).push({id:effect.id,kind:effect.kind,receipt:structuredClone(refused)});
       state.pending=null;state.last_graph=structuredClone(graph);state.effect_possible=state.receipts.length>0;

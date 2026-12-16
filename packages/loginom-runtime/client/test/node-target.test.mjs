@@ -534,6 +534,46 @@ for(const fault of ['none','incomplete_receipt','changed_graph','wrong_id'])test
  else{assert.equal(result.status,'AMBIGUOUS');assert.ok(f.operation.targetPhase.pending);assert.equal(f.graph.links.length,0);}
 });
 
+// D40 live P08 №6 (Beta 2, ses_d81b3f512ffecPW13jXyDy9p7g, calc-sample): the new Calculator's DOM was rebound twice during
+// the link drag, the drag lost its native connection owner and ended AMBIGUOUS (applying, mouse released, cleanup done)
+// with no link made. The apply stayed AMBIGUOUS «Graph effect needs reconciliation» and recover refused «Original target
+// effect remains unresolved». An unchanged complete graph proves the drag changed nothing: refuse it and repeat it once.
+const lostDragOwner=effect=>({action_key:'link.create',operation_id:effect.id,status:'AMBIGUOUS',phase:'applying',effect_possible:true,cleanup_complete:true,
+ error:{code:'CAPABILITY_ERROR',message:'page.evaluate: Error: Link validation drag owner changed: connection_first,source_cell; observed={"graph_mouse_down":true,"connection_first":false,"source_cell":false,"delegation_mouse_down":true,"graph_mouse_down_value":true,"delegation_mouse_down_value":true}\n    at eval'}});
+for(const fault of ['none','moved','cleanup_missing','link_made','owner_seen'])test('D40 a released link drag that changed nothing is refused and repeated: '+fault,async()=>{
+ const f=fixture(),mutate=f.adapter.mutate;let dragged=0;
+ f.graph.interaction_ready=true;
+ f.adapter.mutate=async effect=>{
+  if(effect.kind==='connect'&&!dragged++){
+   if(fault==='moved')f.graph.nodes[0].position={x:f.graph.nodes[0].position.x+40,y:f.graph.nodes[0].position.y};
+   if(fault==='link_made'){await mutate(effect);}
+   const r={...lostDragOwner(effect),cleanup_complete:fault!=='cleanup_missing'};
+   // A handler that still had its source could have made a link: no graph comparison settles it.
+   if(fault==='owner_seen')r.error={...r.error,message:r.error.message.replace('"source_cell":false','"source_cell":true')};
+   return r;
+  }
+  return mutate(effect);
+ };
+ const result=await f.run();
+ if(fault==='none'){
+  assert.equal(result.status,'SUCCEEDED',result.error);assert.equal(f.graph.links.length,3);assert.equal(f.calls.filter(k=>k==='create').length,1);
+  assert.equal(f.operation.targetPhase.refusals.length,1);assert.equal(f.operation.targetPhase.refusals[0].receipt.native_status,'AMBIGUOUS');
+ }else if(fault==='link_made'){
+  assert.equal(result.status,'SUCCEEDED',result.error);assert.equal(f.operation.targetPhase.refusals?.length??0,0);
+ }else{assert.equal(result.status,'AMBIGUOUS');assert.ok(f.operation.targetPhase.pending);}
+});
+for(const changed of [false,true])test('D40 inspection settles a lost released link drag only on an unchanged graph: '+changed,async()=>{
+ const {inspectNodeTarget}=await import('../lib/node-target.mjs');
+ const f=fixture(),mutate=f.adapter.mutate;let receipt;
+ f.graph.interaction_ready=true;
+ f.adapter.mutate=async effect=>{if(effect.kind==='connect'&&!receipt){receipt=lostDragOwner(effect);throw Error('lost reply');}return mutate(effect);};
+ await f.run();f.adapter.reconcile=async()=>({completed:true,verified:false,cleanup_complete:true,receipt});
+ if(changed)f.graph.nodes[0].label='changed';
+ const count=f.calls.length;const result=await inspectNodeTarget({request:f.request,operation:f.operation,adapter:f.adapter,record:async e=>e,deadline:Date.now()+1000});
+ assert.equal(f.calls.length,count);assert.equal(!!f.operation.targetPhase.pending,changed);assert.equal(result.resume_available===true,!changed);
+ if(!changed){assert.equal((await f.run()).status,'SUCCEEDED');assert.equal(f.calls.filter(x=>x==='create').length,1);}
+});
+
 for(const complete of [true,false])test('read-only inspection resolves only confirmed precondition refusal '+complete,async()=>{
  const {inspectNodeTarget}=await import('../lib/node-target.mjs');
  const f=fixture(),mutate=f.adapter.mutate;let receipt;
