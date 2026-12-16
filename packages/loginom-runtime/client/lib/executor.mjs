@@ -52,10 +52,12 @@ const isSaveAction = key => ['package.save_as', 'package.save_checkpoint'].inclu
 
 // Saved graph keys percent-encode native captions for exact comparison, which
 // hides URLs and assignments from journal redaction. Mask each caption first.
+const maskSavedGraphKeys = (value, maskText) => value.replace(/(^|\|)@([A-Za-z0-9-]{1,128}):((?:[\w.!~*'()-]|%[0-9A-F]{2})*)(?=$|[;|])/g,
+  (key, separator, guid, caption) => separator + '@' + guid + ':'
+    + encodeURIComponent(maskText(new URLSearchParams('c=' + caption).get('c'))));
+
 function maskSavedGraphCaptions(graph, maskText) {
-  const mask = value => value.replace(/(^|\|)@([A-Za-z0-9-]{1,128}):((?:[\w.!~*'()-]|%[0-9A-F]{2})*)(?=$|[;|])/g,
-    (key, separator, guid, caption) => separator + '@' + guid + ':'
-      + encodeURIComponent(maskText(new URLSearchParams('c=' + caption).get('c'))));
+  const mask = value => maskSavedGraphKeys(value, maskText);
   return { nodes: graph.nodes.map(mask),
     ports: graph.ports.map(port => ({ node_label: mask(port.node_label), tids: port.tids.map(mask) })),
     // Snapshot links are [from, output, to, input] (D12); older ones are strings.
@@ -63,8 +65,12 @@ function maskSavedGraphCaptions(graph, maskText) {
 }
 
 function maskSaveOutcomeCaptions(outcome, maskText) {
-  for (const event of outcome.trace ?? [])
+  for (const event of outcome.trace ?? []) {
     if (event.graph) event.graph = maskSavedGraphCaptions(event.graph, maskText);
+    // D49: accepted caption changes carry the same saved graph keys.
+    if (event.event === 'reopened_node_captions_changed')
+      event.captions = event.captions.map(pair => pair.map(key => maskSavedGraphKeys(key, maskText)));
+  }
   const output = outcome.output;
   if (output?.expected_graph) output.expected_graph = maskSavedGraphCaptions(output.expected_graph, maskText);
   if (output?.actual_graph) output.actual_graph = maskSavedGraphCaptions(output.actual_graph, maskText);
@@ -2021,14 +2027,41 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     return { workflow_ref, path, identity, package_identity, graph, graph_bound_node_keys,
       continuations: await packageContinuations(workflow) };
   };
+  // D49: Loginom draws some captions from node settings («В столбцы: …») and shows
+  // the default caption after reopen, before the node runs. With equal native nodes,
+  // accept changed captions of the same GUIDs in an otherwise identical graph.
+  // A changed caption that another node shows before or after could redirect a
+  // node label reference, so it remains a mismatch. Returns [expected, actual] keys.
+  const reopenedCaptionChanges = (before, {snapshot:graph,bound_node_keys:keys}, nativeNodes) => {
+    const expected = before.graph_bound_node_keys, native = before.package_identity.native_nodes;
+    if (!Array.isArray(native) || !same(nativeNodes, native) || !Array.isArray(expected) || !Array.isArray(keys)
+      || before.graph.links.some(link => !Array.isArray(link))) return null;
+    const guid = key => /^@([A-Za-z0-9-]{1,128}):/.exec(key)?.[1];
+    const was = new Map(expected.map(key => [guid(key), key])), now = new Map(keys.map(key => [guid(key), key]));
+    if (was.has(undefined) || now.has(undefined) || was.size !== expected.length || now.size !== keys.length
+      || was.size !== now.size || [...was.keys()].some(id => !now.has(id))) return null;
+    const renamed = new Map([...was].filter(([id, key]) => now.get(id) !== key).map(([id, key]) => [key, now.get(id)]));
+    // Node TIDs render a caption without whitespace and commas.
+    const text = key => decodeURIComponent(key.slice(key.indexOf(':') + 1)).replace(/\s/g, '_').replace(/,/g, '');
+    const shown = (nodes, bound) => new Set(nodes.map(key => bound.includes(key) ? text(key) : key));
+    const shownBefore = shown(before.graph.nodes, expected), shownAfter = shown(graph.nodes, keys);
+    if (!renamed.size || [...renamed].some(([from, to]) => shownAfter.has(text(from)) || shownBefore.has(text(to)))) return null;
+    const key = value => renamed.get(value) ?? value, nodes = before.graph.nodes.map(key).sort();
+    const ports = new Map(before.graph.ports.map(({node_label, tids}) => [key(node_label),
+      { node_label: key(node_label), tids: tids.map(tid => key(node_label) + tid.slice(node_label.length)) }]));
+    const byJson = (a, b) => { const x = JSON.stringify(a), y = JSON.stringify(b); return x < y ? -1 : x > y ? 1 : 0; };
+    const links = before.graph.links.map(([from, output, to, input]) => [key(from), output, key(to), input]).sort(byJson);
+    return same({ nodes, ports: nodes.map(node => ports.get(node)), links }, graph) ? [...renamed] : null;
+  };
   const verifyReopenedPackage = async before => {
     const prefix = await ensureReady();
     const activeTab = await resolve('workspace.active_tab', {}, { stable: false });
     const identity = (await activeTab.innerText()).trim();
     const reopenedIdentity = await packageIdentity();
     const normalizedPath = normalizeStoredPath(reopenedIdentity.path);
-    const signature = await graphSnapshot(prefix);
-    const pathMatches = normalizedPath === before.path, graphMatches = same(signature, before.graph)
+    const captured = await ownedGraph(prefix, true), signature = captured.snapshot;
+    const captions = same(signature, before.graph) ? [] : reopenedCaptionChanges(before, captured, reopenedIdentity.native_nodes);
+    const pathMatches = normalizedPath === before.path, graphMatches = !!captions
       &&(!before.package_identity.native_nodes||same(reopenedIdentity.native_nodes,before.package_identity.native_nodes));
     record('reopened_package_observed', { requested_path: before.path, actual_path: normalizedPath,
       tab_caption: identity, path_matches: pathMatches, graph_matches: graphMatches, graph: signature });
@@ -2036,6 +2069,11 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       return result('AMBIGUOUS', { path: before.path, actual_path: normalizedPath, tab_caption: identity,
         path_matches: pathMatches, graph_matches: graphMatches, expected_graph: before.graph, actual_graph: signature,
         reason: 'reopened package path or graph differs' });
+    }
+    if (captions.length) {
+      // D49: later rebinding checks the reopened graph accepted here.
+      record('reopened_node_captions_changed', { captions });
+      Object.assign(before, { graph: signature, graph_bound_node_keys: captured.bound_node_keys });
     }
     phase = 'verified';
     record('postcondition_verified', { reopened: true, package_path: normalizedPath, tab_caption: identity, graph: signature });
@@ -2460,9 +2498,10 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     // Only this admitted Save may replace the tab/native objects. Reuse the
     // normal Save As proof before rebinding any previously issued identities.
     workflow = null; graphBinding = null;
-    const prefix = await ensureReady(), actual = await packageIdentity(), graph = await graphSnapshot(prefix);
+    const prefix = await ensureReady(), actual = await packageIdentity(), captured = await ownedGraph(prefix, true), graph = captured.snapshot;
     const pathMatches = normalizeStoredPath(actual.path) === before.path;
-    const graphMatches = same(graph, before.graph) && same(actual.native_nodes, before.package_identity.native_nodes);
+    const captions = same(graph, before.graph) ? [] : reopenedCaptionChanges(before, captured, actual.native_nodes);
+    const graphMatches = !!captions && same(actual.native_nodes, before.package_identity.native_nodes);
     record('save_result_observed', { requested_path: before.path, actual_path: normalizeStoredPath(actual.path),
       path_matches: pathMatches, graph_matches: graphMatches });
     if (!pathMatches || !graphMatches) {
@@ -2470,6 +2509,11 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       phase = 'verified';
       return result('NOT_APPLIED', { reason: 'Saved destination or graph does not match the original request' },
         { code: 'SAVE_RESULT_MISMATCH', message: 'The saved result does not match the original request. Do not repeat this Save.' });
+    }
+    if (captions.length) {
+      // D49: the same caption tolerance as a completed Save; later checks use this graph.
+      record('reopened_node_captions_changed', { captions });
+      Object.assign(before, { graph, graph_bound_node_keys: captured.bound_node_keys });
     }
     if (await resolve('file_dialog.file_name', {}, { cardinality: 'zeroOrOne', stable: false })
         || await resolve('message.text', {}, { cardinality: 'zeroOrOne', stable: false })

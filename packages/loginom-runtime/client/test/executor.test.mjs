@@ -343,7 +343,7 @@ for(const action of ['package.save_checkpoint','package.save_as'])
 for(const fault of ['none','retry-restore','recover-owner','recover-awaiting','reopened','stale-navigation','path','graph','guid','type','account','document','native-session','dirty',
  'deadline','deadline-native-session','deadline-dirty','deadline-slow-title','deadline-late-prompt','deadline-manual','deadline-foreign-connected',
  'deadline-observed-foreign','deadline-lost-foreign','deadline-open-dialog',
- 'first-reconcile-link','second-reconcile-link','navigation-return-link','inspect-large-graph','inspect-private-label','journal-caption'])
+ 'first-reconcile-link','second-reconcile-link','navigation-return-link','inspect-large-graph','inspect-private-label','journal-caption','caption'])
 test(action+' reconciles a lost Save As response without repeating Save: '+fault,async t=>{
  const dirty=fault.endsWith('dirty'),foreignSession=fault.endsWith('native-session');
  const observedForeign=['deadline-observed-foreign','deadline-lost-foreign'].includes(fault);
@@ -351,6 +351,8 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
  const page=await restSavePage([dirty],false),binding={...page.storageBinding,loginom_build:build};
  const deadlineAt=fault.startsWith('deadline')?page.clock+10000:undefined;
  if(fault==='journal-caption')addSaveJournalCaption(page);
+ const captions=['В столбцы: limit (+5)','Переменные в таблицу'],showCaptions=fault==='caption'&&bindCaptions(page,[['variables-node',captions[0]]]);
+ if(showCaptions)page.edges.push(shownCaption(captions[0])+'|Output_Data-0|Приёмник|Input_Data-0');
  const checkDelivery=['inspect-large-graph','inspect-private-label'].includes(fault);
  const linkRace=checkDelivery||['first-reconcile-link','second-reconcile-link','navigation-return-link'].includes(fault);
  const privateLabel='fixture-private-save-label-123';
@@ -470,9 +472,11 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
    if(fault==='deadline-foreign-connected')connection.FSession={};
   }
  }
- if(fault==='reopened'){
+ if(fault==='reopened'||showCaptions){
   page.prefix='MF;TF-2';page.tabTid='MF;cntMain;cntWorkspace;Workspace;t.br;tb-2';page.onReopen();
  }
+ // D49: the reopened package shows the default caption of the same native node.
+ if(showCaptions)showCaptions([captions[1]]);
  if(fault==='path')page.packagePath='/user/data/packages/other.lgp';
  if(fault==='graph')page.nodes.pop();
  if(fault==='guid')page.model.FDiagram.FNodes.FCollection[0].FGuid='foreign-guid';
@@ -620,7 +624,9 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
  assert.equal(page.context.__loginomDockPreparationV1.receipts.get('prepared').packageNode,
   form.Items.Workspace.getActiveTab().Controller.Node.data.node.ParentNode);
  if(fault==='none')assert.equal(prepared.nodeTargetPortIdentities?.get(nativePort)?.tid,portIdentity.tid);
- if(fault==='reopened')assert.equal(prepared.nodeTargetPortIdentities,undefined);
+ if(fault==='reopened'||showCaptions)assert.equal(prepared.nodeTargetPortIdentities,undefined);
+ if(showCaptions)assert.deepEqual(inspected.output.outcome.trace.find(e=>e.event==='reopened_node_captions_changed')?.captions,
+  [captions.map(caption=>'@variables-node:'+encodeURIComponent(caption))]);
  const repeated=deadlineAt===undefined
   ?await engine.run(action,{path,conflict_policy:'fail'},{operationId:'lost-save'})
   :(await engine.inspect({operationId:'lost-save'})).output.outcome;
@@ -1454,6 +1460,64 @@ test('saved variable links still reject a changed input ordinal after reopen',as
   assert.equal(result.status,'AMBIGUOUS');assert.equal(result.output.graph_matches,false);
 });
 
+// D49: «Переменные в таблицу» draws its caption from its settings. After reopen,
+// before it runs, Loginom shows the default caption of the same native node.
+function shownCaption(caption){return caption.replace(/\s/g,'_');}
+function bindCaptions(page,captions){
+ const diagram=page.model.FDiagram,nodes=[];
+ diagram.FNodes??={FCollection:[]};
+ for(const [guid,caption] of captions){
+  const node={FGuid:guid,FIconCls:'variables',FCell:{caption:()=>node.FLabel.FRawValue}};
+  node.FLabel={FRawValue:caption,parent:node,FCell:{parent:node.FCell}};
+  page.addNode(shownCaption(caption),256,256+nodes.length*96,['Input_Var-0','Output_Data-0']);
+  diagram.FNodes.FCollection.push(node);nodes.push(node);
+ }
+ diagram.FmxGraph.view.getState=cell=>({shape:{node:diagram.FmxGraph.container.children
+  .find(element=>element.tid===page.prefix+';Graph;'+shownCaption(cell.caption()))}});
+ // The same native nodes, ports and links show the next captions.
+ return next=>{
+  const labels=new Map(nodes.map((node,index)=>[shownCaption(node.FLabel.FRawValue),shownCaption(next[index]??node.FLabel.FRawValue)]));
+  nodes.forEach((node,index)=>{if(next[index])node.FLabel.FRawValue=next[index];});
+  for(const entry of page.nodes)entry.label=labels.get(entry.label)??entry.label;
+  page.edges=page.edges.map(edge=>edge.split('|').map((part,index)=>index%2?part:labels.get(part)??part).join('|'));
+ };
+}
+
+for(const action of ['package.save_checkpoint','package.save_as'])
+test(action+' accepts the default caption of the same reopened native node (D49)',async()=>{
+ const page=await restSavePage([false]),before='В столбцы: limit (+5)',after='Переменные в таблицу';
+ const showCaptions=bindCaptions(page,[['variables-node',before]]);
+ page.edges.push(shownCaption(before)+'|Output_Data-0|Приёмник|Input_Data-0');
+ const reopen=page.onReopen;
+ page.onReopen=()=>{reopen();showCaptions([after]);};
+ const outcome=await run(page,action,{path:'/user/data/packages/captions.lgp',conflict_policy:'fail'});
+ assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
+ assert.equal(page.saveWrites,1);assert.equal(outcome.output.reopened,true);
+ const key=caption=>'@variables-node:'+encodeURIComponent(caption);
+ assert.deepEqual(outcome.trace.find(e=>e.event==='reopened_node_captions_changed')?.captions,[[key(before),key(after)]]);
+ assert.equal(outcome.trace.find(e=>e.event==='save_continuations_observed')?.continuations[0]?.workflow_ref.workflow_id,'workflow');
+ validateActionParameters(actions.get(action).output_schema,outcome.output);
+});
+
+for(const [change,name] of [['link','an added link'],['type','a changed node type'],['swap','swapped captions']])
+test('reopened caption tolerance still refuses '+name+' (D49)',async()=>{
+ const page=await restSavePage([false]),first='В столбцы: first',second='В столбцы: second';
+ const showCaptions=bindCaptions(page,[['first-node',first],['second-node',second]]);
+ page.edges.push(shownCaption(first)+'|Output_Data-0|Приёмник|Input_Data-0');
+ const reopen=page.onReopen,native=page.model.FDiagram.FNodes.FCollection;
+ page.onReopen=()=>{
+  reopen();
+  // A swap keeps GUIDs, ports and links, but an issued caption now names another node.
+  showCaptions(change==='swap'?[second,first]:['Переменные в таблицу']);
+  if(change==='link')page.edges.push(shownCaption(second)+'|Output_Data-0|Приёмник|Input_Data-0');
+  if(change==='type')native.at(-1).FIconCls='other';
+ };
+ const outcome=await run(page,'package.save_checkpoint',{path:'/user/data/packages/captions.lgp',conflict_policy:'fail'});
+ assert.equal(outcome.status,'AMBIGUOUS',JSON.stringify(outcome));
+ assert.equal(outcome.trace.some(e=>e.event==='reopened_node_captions_changed'),false);
+ assert.equal(page.saveWrites,1);
+});
+
 test('save fingerprint rejects changed port ordinal, direction, missing port and extra port', async () => {
   for (const mutate of [
     page => { page.edges[0] = 'Источник|Output_Data-0|Приёмник|Input_Data-0'; },
@@ -1851,6 +1915,24 @@ for(const [action,graphDiffers,fields] of [
    assert.ok(graph.links.some(link=>JSON.stringify(link)===JSON.stringify([key,'Output_Data[0]','Приёмник','Input_Data[0]'])));
   }
  });
+ assert.equal(journal.includes(saveJournalSecret),false);
+});
+
+test('Save journal masks an accepted reopened caption change (D49)',async t=>{
+ const page=linkPage(),caption='https://example.invalid/data?token='+saveJournalSecret+'&view=table';
+ const showCaptions=bindCaptions(page,[['caption-guid',caption]]);
+ page.edges.push(shownCaption(caption)+'|Output_Data-0|Приёмник|Input_Data-0');
+ page.onReopen=()=>showCaptions(['Переменные в таблицу']);
+ const directory=await mkdtemp(join(tmpdir(),'save-journal-caption-change-'));
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ const engine=runtime(page,{onRecord:createExecutionJournal({directory,metadata:{sessionId:'save-session'}})});
+ const saved=await engine.run('package.save_as',{path:'/user/data/packages/caption.lgp',conflict_policy:'fail'},{operationId:'caption-save'});
+ assert.equal(saved.status,'SUCCEEDED',JSON.stringify(saved));
+ const journal=await readFile(join(directory,'execution-events.jsonl'),'utf8');
+ const completed=journal.trim().split('\n').map(line=>JSON.parse(line)).find(entry=>entry.phase==='completed');
+ const key=value=>'@caption-guid:'+encodeURIComponent(value);
+ assert.deepEqual(completed.outcome.trace.find(e=>e.event==='reopened_node_captions_changed')?.captions,
+  [[key('https://example.invalid/data?token=%5Bredacted%5D&view=table'),key('Переменные в таблицу')]]);
  assert.equal(journal.includes(saveJournalSecret),false);
 });
 
