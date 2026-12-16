@@ -1164,7 +1164,9 @@ export function createRedactor(knownValues = [], {
         // A native failure and its native copy keep the nativeText form, so the
         // journal returns an already sanitized failure unchanged.
         else if ((options.sanitizeNativeErrors ?? sanitizeNativeErrors) && typeof item === 'string' && (key === 'error_details' || key === 'message'
-            && (value.kind === 'error' || value.code === 'NODE_EXECUTION_FAILED' || /^(?:loginom|native)_/.test(value.source))))
+            && (value.kind === 'error' || value.code === 'NODE_EXECUTION_FAILED'
+              // D48b: a redacted copy holds null-prototype objects; a source object (a full import proof) is not a tag.
+              || typeof value.source === 'string' && /^(?:loginom|native)_/.test(value.source))))
           result[outputKey] = nativeText(item);
         else if (['code', 'command', 'cmd'].includes(key) && typeof item === 'string'
             && credentialOperation.test(item)) result[outputKey] = omittedCredentialOperation;
