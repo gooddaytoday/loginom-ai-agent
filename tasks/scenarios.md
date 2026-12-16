@@ -52,7 +52,7 @@ Terra `medium`.
 | a.delete_node | удалить узел | `dock_node_delete` → `SUCCEEDED` |
 | a.link | соединить | непустые `inputs` в `dock_node_apply` → `SUCCEEDED` |
 | a.relink | переподключить | `inputs` с `replace_existing` или `remove_link` + `connect` → `SUCCEEDED` |
-| a.delete_link | удалить связь | `remove_link` без замены → `SUCCEEDED` |
+| a.delete_link | удалить связь | `remove_inputs` у существующего узла (связь без замены) → `SUCCEEDED`, в квитанции `removed_links` |
 | a.long_link | длинная связь | связь узлов, позиции которых сценарий задал так, что они не помещаются на холст вместе → `SUCCEEDED` |
 | a.variables | входы переменных, порт управления | `variable_inputs` (`kind` variables или control) → `SUCCEEDED` |
 | a.mapping | сопоставление полей | непустые `mappings` → `SUCCEEDED` |
@@ -553,7 +553,7 @@ true` после калибровки (проба П5). Выгрузки из `e
 **Ожидания.**
 
 - типы в пакете: `imports.text`, `variables.from_table`, `variables.replace`, `variables.calculator`, `variables.column_union`, `variables.to_table`, `transform.filter_data`
-- перед чтением исполняются: `transform.filter_data`/conditions, `variables.to_table`/columns
+- перед чтением исполняются: `variables.column_union`/append_variables, `transform.filter_data`/conditions, `variables.to_table`/columns
 - `transform.filter_data`, порт 0: 120 строк (группы по `segment`); сумма `amount` = 1 145 380
 - `variables.to_table`: 1 строк (группы по `orders_count`); сумма `orders_total` = 1 898 540
 - ответ агента: лимит с НДС 7 200; превысили 120 заказов
@@ -933,7 +933,7 @@ true` после калибровки (проба П5). Выгрузки из `e
 **Ожидания.**
 
 - типы в пакете: `imports.excel`, `imports.text`, `variables.from_table`, `variables.replace`, `variables.calculator`, `variables.column_union`, `variables.to_table`, `transform.calculator`
-- перед чтением исполняются: `variables.to_table`/columns
+- перед чтением исполняются: `variables.column_union`/append_variables, `variables.to_table`/columns
 - `transform.calculator`: 120 строк (группы по `department`); сумма `bonus` = 667 900
 - `variables.to_table`: 1 строк (группы по `staff_count`); сумма `payroll` = 14 921 000
 - ответ агента: порог квартала 105; фонд премий 667 900
