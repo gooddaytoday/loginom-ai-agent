@@ -18,7 +18,9 @@ On refusal fix only the rejected value; keep other requested settings. Check rea
 если он был задан; иначе `NULL`. Назови выбранный маркер пользователю.
 
 Новому узлу нужен destination в папке экспорта. CSV по умолчанию: UTF-8, запятая,
-header=names, bom=false, LF, десятичная точка, пустой NULL, двойная кавычка. Existing меняет только заданные параметры. Конфликт пути проверяют на Done и Execute; замена
+header=names, bom=false, LF, десятичная точка, пустой NULL, двойная кавычка.
+JSON из «Дерева в JSON»: `header:"none"`, `text_qualifier:""`.
+Existing меняет только заданные параметры. Конфликт пути проверяют на Done и Execute; замена
 файла — только `overwrite=replace` с явным destination и разрешением пользователя, иначе
 сообщи конфликт. В продолжении не возвращай старый destination без требования задания.
 

@@ -54,7 +54,7 @@ export function validateTextExportParameters(p,mode,r,directories=null){
  }
  if('destination'in p)validateExportDestination(p.destination,directories);
  for(const [k,values]of Object.entries({encoding:['UTF-8','Windows-1251','Windows-1252','UTF-16 LE','UTF-16 BE'],delimiter:[';',',','\t'],header:['none','names','labels'],line_ending:['LF','CRLF'],
-  decimal_separator:['.',','],text_qualifier:['"'],null_marker:['','?','null','NULL'],date_separator:['.','/','\\','-'],time_separator:[':', '.'],
+  decimal_separator:['.',','],text_qualifier:['"',''],null_marker:['','?','null','NULL'],date_separator:['.','/','\\','-'],time_separator:[':', '.'],
   date_format:['dd/mm/yyyy','mm/dd/yyyy','yyyy/mm/dd','dd/mm/yy','mm/dd/yy','yy/mm/dd'],time_format:['h:mm','hh:mm','h:mm:ss','hh:mm:ss','hh:nn:ss.zzz'],
   true_value:['True','Истина','Да'],false_value:['False','Ложь','Нет'],overwrite:['reject','replace']}))
   if(k in p)need(values.includes(p[k]),'Unsupported export '+k);
@@ -76,7 +76,8 @@ export function validateNativeExportParams(values,directories=null){
  validateExportDestination(values.destination?.value,directories);
  // Empty date/time settings are the supported, preserved native defaults;
  // unlike decimal/qualifier they are not reported as a resolved separator.
- const allowed={text_qualifier:['"'],decimal_separator:['.',','],null_marker:['','?','null','NULL'],
+ // D27: an empty qualifier (native «Нет») writes a JSON string unquoted.
+ const allowed={text_qualifier:['"',''],decimal_separator:['.',','],null_marker:['','?','null','NULL'],
   true_value:['True','Истина','Да'],false_value:['False','Ложь','Нет'],
   date_separator:['','.','/','\\','-'],time_separator:['',':','.'],
   date_format:['','dd/mm/yyyy','mm/dd/yyyy','yyyy/mm/dd','dd/mm/yy','mm/dd/yy','yy/mm/dd'],
