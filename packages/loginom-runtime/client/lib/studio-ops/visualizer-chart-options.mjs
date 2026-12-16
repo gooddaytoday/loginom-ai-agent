@@ -8,8 +8,9 @@ export const chartFields={
     show_grid:['chbShowGrid','boolean'],
     title:['edtAxisTitle','string'],
     scale:['cbxAxisType',scales],
-    user_range:['chbUserRange','boolean'],
+    // Changing the dynamics clears manual limits in Studio.
     dynamic_data:['cbxDynamicData',['none','value','percent']],
+    user_range:['chbUserRange','boolean'],
   },
   series:{
     axis:['cbxSerieAxis',[null,'left','right']],
@@ -174,9 +175,13 @@ export function chartControls(task,rt,dialog,component,choose) {
   const disabled=cmp=>cmp.disabled || cmp.isDisabled?.();
   const encode=(values,key)=>Array.isArray(values)?values.indexOf(key):values[key];
   const decode=(values,raw)=>Array.isArray(values)?values[raw]:Object.keys(values).find(key=>values[key]===raw);
-  const colorHex=cmp=>{
+  const colorHex=(cmp,record)=>{
     const value=cmp.getValue(), color=cmp.getColor?.();
-    if (color?.mask & 128 || value==null || value==='') return null;
+    // clrSerie displays the theme color even when the series has no custom color.
+    const isDefault=record
+      ? Boolean(record.data.Color?.mask & 128)
+      : Boolean(color?.mask & 128) || value==null || value==='';
+    if (isDefault) return null;
     if (color && [color.r,color.g,color.b].every(Number.isFinite)) {
       const alpha=Number.isFinite(color.a)?Math.round(255*color.a):255;
       const bytes=alpha===255?[color.r,color.g,color.b]:[color.r,color.g,color.b,alpha];
@@ -191,12 +196,12 @@ export function chartControls(task,rt,dialog,component,choose) {
     need(cmp,'Chart field unavailable: '+tid);
     return cmp;
   };
-  const read=(definitions,prefix='')=>Object.fromEntries(Object.entries(definitions).map(([key,[tid,kind]])=>{
+  const read=(definitions,prefix='',record)=>Object.fromEntries(Object.entries(definitions).map(([key,[tid,kind]])=>{
     const cmp=component(dialog,prefix+tid);
     if (!cmp && (key==='line_width' || key==='point_size')) return [key,null];
     need(cmp,'Chart field unavailable: '+tid);
+    if (kind==='color') return [key,colorHex(cmp,record)];
     const raw=cmp.getValue();
-    if (kind==='color') return [key,colorHex(cmp)];
     if (kind==='string') return [key,raw??''];
     if (kind==='number') return [key,Number.isFinite(raw)?raw:null];
     if (kind==='boolean') return [key,Boolean(raw)];
@@ -209,12 +214,12 @@ export function chartControls(task,rt,dialog,component,choose) {
     need(!disabled(cmp),'Chart field is disabled');
     cmp.setValue(value);
   }
-  function write(definitions,patch,prefix='') {
+  function write(definitions,patch,prefix='',record) {
     for (const [key,[tid,kind]] of Object.entries(definitions)) {
       if (!Object.hasOwn(patch,key)) continue;
       const cmp=requireField(prefix+tid), value=patch[key];
       if (kind==='color') {
-        if (colorHex(cmp)===value) continue;
+        if (colorHex(cmp,record)===value) continue;
         need(!disabled(cmp),'Chart color disabled');
         if (value===null) {
           const undo=cmp.triggers?.undo?.el?.dom;
@@ -255,16 +260,15 @@ export function chartControls(task,rt,dialog,component,choose) {
     return true;
   };
   const seriesTab=index=>requireField('pnlSerieOptions').setActiveTab(index);
-  const advanced='SerieOptionsAdvanced;';
-  const seriesState=()=>{
+  const seriesState=record=>{
     seriesTab(1);
-    const state=read(fields.series,advanced);
+    const state=read(fields.series,'',record);
     seriesTab(0);
     return state;
   };
-  const setSeries=patch=>{
+  const setSeries=(patch,record)=>{
     seriesTab(1);
-    return write(fields.series,patch,advanced);
+    return write(fields.series,patch,'',record);
   };
   const prefix='ParametresEditor;';
   const setOptions=({patch,horizontal})=>{

@@ -297,7 +297,11 @@ export async function chartSurface(rt,{task,step,arg,port,view,modal},renderSeri
   if (step==='set_axis') return controls.setAxis(arg);
   if (step==='options_state') return controls.optionsState();
   if (step==='set_options') return controls.setOptions(arg);
-  if (step==='set_series_style') return controls.setSeries(arg);
+  if (step==='set_series_style') {
+    const record=grid.getSelectionModel().getSelection()[0];
+    need(record,'Chart editor row unavailable');
+    return controls.setSeries(arg,record);
+  }
 
   const records=readSeriesStore(grid.getStore());
   if (!records) return null;
@@ -341,7 +345,7 @@ export async function chartSurface(rt,{task,step,arg,port,view,modal},renderSeri
     controls.seriesTab(0);
     const type=mapped(component(dialog,'cbxSerieType').getValue(),task.types);
     const name=component(dialog,'edtSerieTitle').getValue()??'';
-    return {name,type,...bindings(record),...controls.seriesState()};
+    return {name,type,...bindings(record),...controls.seriesState(record)};
   });
   if (step==='set_title') {
     const title=component(dialog,'edtSerieTitle');

@@ -62,8 +62,8 @@ test('all axes preserve their own scale, bounds, grid, title and dynamics',async
   const request={
     x:{column:'Day',labels_column:'City',title:'Дата',show_grid:false,scale:'datetime',user_range:true,
       min:'2026-03-01T10:00:00+03:00',max:'2026-03-02'},
-    left:{title:'Слева',show_grid:false,scale:'log',user_range:true,min:1,max:100,dynamic_data:'percent'},
-    right:{title:'Справа',show_grid:true,scale:'linear',user_range:true,min:-3.5,max:29.25,dynamic_data:'value'},
+    left:{title:'Слева',show_grid:false,scale:'linear',user_range:true,min:-3.5,max:29.25,dynamic_data:'percent'},
+    right:{title:'Справа',show_grid:true,scale:'log',user_range:true,min:1,max:100,dynamic_data:'value'},
   };
   const axes={...request,x:{...request.x,min:'2026-03-01T07:00:00.000Z',max:'2026-03-02T00:00:00.000Z'}};
   for (const patch of [{axes:request},{action:'read'}]) {
@@ -72,6 +72,11 @@ test('all axes preserve their own scale, bounds, grid, title and dynamics',async
     assert.deepEqual(result.output.axes,axes);
     assert.deepEqual(result.output.x,{column:'Day',labels_column:'City',scale:'datetime'});
   }
+  const switched=await f.run({axes:{right:{dynamic_data:'percent'}}});
+  assert.equal(switched.status,'SUCCEEDED',JSON.stringify(switched));
+  axes.right={...axes.right,dynamic_data:'percent'};
+  assert.deepEqual(switched.output.axes,axes);
+
   const adjusted=await f.run({axes:{left:{max:90},right:{title:'',user_range:false}}});
   assert.equal(adjusted.status,'SUCCEEDED',JSON.stringify(adjusted));
   assert.deepEqual(adjusted.output.axes,{...axes,left:{...axes.left,max:90},
@@ -100,14 +105,14 @@ test('range and axis input errors are rejected before creating a card or applyin
 
 test('series styling follows the selected row and resets color with the undo gesture',async()=>{
   const f=chartFixture();
-  const style={axis:'right',color:'#1266AA',line_width:7,point_size:0,labels_style:'label_value',tooltip_style:'x_value'};
+  const style={axis:'right',color:'#1266AAA6',line_width:7,point_size:0,labels_style:'label_value',tooltip_style:'x_value'};
   const added=await f.run({series_add:[{y:'Step'},{y:'Value',...style}]});
   assert.equal(added.status,'SUCCEEDED',JSON.stringify(added));
   assert.partialDeepStrictEqual(added.output.series,[{axis:'left',color:null},style]);
 
-  const colored=await f.run({series_update:[{index:1,color:'#1266aaa6'}],series_move:{from_index:1,to_index:0}});
+  const colored=await f.run({series_update:[{index:1,color:'#1266aa'}],series_move:{from_index:1,to_index:0}});
   assert.equal(colored.status,'SUCCEEDED',JSON.stringify(colored));
-  assert.partialDeepStrictEqual(colored.output.series,[{...style,color:'#1266AAA6'},{axis:'left',color:null}]);
+  assert.partialDeepStrictEqual(colored.output.series,[{...style,color:'#1266AA'},{axis:'left',color:null}]);
 
   for (let i=0;i<2;i++) {
     const result=await f.run({series_update:[{index:0,color:null}]});
@@ -537,7 +542,7 @@ function chartFixture({
     FSeries:{Store:makeStore([])},
   });
   const blankAxis={grid:true,title:'',scale:0,manual:false,min:null,max:null,dynamic:0};
-  const defaultColor=()=>({r:0,g:0,b:0,a:1,mask:128});
+  const defaultColor=()=>({r:0,g:0,b:0,a:0,mask:128});
   let axes=Array.from({length:3},()=>({...blankAxis}));
   let options={title:'',decimation:0,scheme:'',color:defaultColor(),stacking:0,grouping:true,
     rationing:false,labels:1,tooltip:2,shared:false,legend:5,navigator:false,inverted:false};
@@ -652,15 +657,23 @@ function chartFixture({
       setValue(value){assert.equal(disabled(),false);set(value);dirty();},
       fireEvent(){},getStore:()=>({getRange:()=>options}),
     });
-    const colorInput=(suffix,get,set)=>{
+    const colorInput=(suffix,get,set,palette='')=>{
       const field=el(dialog,modalTid+';'+suffix,null,{
-        getValue:()=>get().mask & 128?'':'1266AA',
-        getColor:get,setColor:value=>{set(value);dirty();},
+        getValue:()=>get().mask & 128?palette:'1266AA',
+        getColor:()=>{
+          const {r,g,b,a,mask}=get();
+          if (mask & 128 && palette) {
+            return {r:parseInt(palette.slice(0,2),16),g:parseInt(palette.slice(2,4),16),
+              b:parseInt(palette.slice(4,6),16),a:1};
+          }
+          return {r,g,b,a};
+        },
+        setColor:value=>{set({...value,mask:0});dirty();},
         setValue:()=>assert.fail('Use the native color picker API'),
       });
       const undo=el(field,null,()=>{
         assert.ok(realMouse,'Resetting a color requires a mouse gesture');
-        set(defaultColor());dirty();
+        set(palette?defaultColor():{...get(),mask:128});dirty();
         events.push('undo:'+suffix);
       });
       components.get(field.id).triggers={undo:dom(undo)};
@@ -693,7 +706,10 @@ function chartFixture({
             field.checkVisibility=()=>field.isConnected && activeAxis===i && axis.manual && (axis.scale===2)===date;
           }
         }
-        if (i) controls.push(field('cbxDynamicData','dynamic',enumRows(3)));
+        if (i) controls.push(input(id+';cbxDynamicData',()=>axis.dynamic,value=>{
+          axis.dynamic=value;
+          axis.manual=false;
+        },enumRows(3)));
         else {
           controls.push(...link(id+';ParametresLinksEditor;LinkEditor',()=>links.XDataColumnName,value=>{
             links.XDataColumnName=value;
@@ -731,10 +747,11 @@ function chartFixture({
       field('chbInverted','inverted');
       return;
     }
-    const basic=[], advanced=[];
+    const basic=[], advanced=new Map();
     const activateSeriesTab=index=>{
-      for (const [i,group] of [basic,advanced].entries())
-        group.forEach(field=>{field.style.display=i===index?'':'none';});
+      basic.forEach(field=>{field.style.display=index===0?'':'none';});
+      for (const [row,fields] of advanced)
+        fields.forEach(field=>{field.style.display=index===1 && row===selected?'':'none';});
     };
     const optionsPanel=el(dialog,modalTid+';pnlSerieOptions',null,{setActiveTab:activateSeriesTab});
     const gridRows=new Map();
@@ -763,9 +780,10 @@ function chartFixture({
     });
     const addRow=(Name,YDataColumnName)=>{
       const row={data:{Name,Type:0,SerieLinks:{...emptyLinks(),YDataColumnName},
-        axis:1,color:defaultColor(),width:2,size:4,labels:0,tooltip:0}};
+        axis:1,Color:defaultColor(),width:2,size:4,labels:0,tooltip:0}};
       draft.push(row);
       addCheck(row);
+      addAdvanced(row,draft.length-1);
       dirty();
     };
     const add=el(dialog,modalTid+';btnAddSerie',()=>{
@@ -809,15 +827,22 @@ function chartFixture({
       basic.push(...link('LinkEditor-'+(i+2),()=>selected?.data.SerieLinks[key],
         value=>{selected.data.SerieLinks[key]=value;},numeric));
     }
-    const noWidth=()=>[3,7,9,12,13].includes(selected?.data.Type);
-    const field=(tid,key,choices=[],disabled)=>input('SerieOptionsAdvanced;'+tid,()=>selected?.data[key],
-      value=>{selected.data[key]=value;},choices,disabled);
-    advanced.push(field('cbxSerieAxis','axis',enumRows(3).slice(1)),
-      ...colorInput('SerieOptionsAdvanced;clrSerie',()=>selected?.data.color,value=>{selected.data.color=value;}),
-      field('nmbrLineWidth','width',[],noWidth),
-      field('nmbrPointSize','size',[],()=>noWidth() || selected?.data.Type===10),
-      field('cbxSerieLabelsStyle','labels',enumRows(10)),
-      field('cbxSerieTooltipStyle','tooltip',enumRows(10)));
+    function addAdvanced(row,index) {
+      const prefix=(index?'SerieOptionsAdvanced-'+index:'SerieOptionsAdvanced')+';';
+      const data=row.data;
+      const noWidth=()=>[3,7,9,12,13].includes(data.Type);
+      const field=(tid,key,choices=[],disabled)=>input(prefix+tid,()=>data[key],
+        value=>{data[key]=value;},choices,disabled);
+      const fields=[field('cbxSerieAxis','axis',enumRows(3).slice(1)),
+        ...colorInput(prefix+'clrSerie',()=>data.Color,value=>{data.Color=value;},index?'FF7F0EFF':'1F77B4FF'),
+        field('nmbrLineWidth','width',[],noWidth),
+        field('nmbrPointSize','size',[],()=>noWidth() || data.Type===10),
+        field('cbxSerieLabelsStyle','labels',enumRows(10)),
+        field('cbxSerieTooltipStyle','tooltip',enumRows(10))];
+      fields.forEach(field=>{field.style.display='none';});
+      advanced.set(row,fields);
+    }
+    draft.forEach(addAdvanced);
     activateSeriesTab(0);
   }
   el(chartRoot,viewsTid+';ChartView;btnAxesOptions',()=>openEditor('AxesEditor'),{});
