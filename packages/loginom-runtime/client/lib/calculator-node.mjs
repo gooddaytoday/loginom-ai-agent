@@ -217,7 +217,28 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
      let recoveryGraph=(!implementation||implementation.inputMappingRecovery)?await graphForInput():null;
      await channel.openInputPort(0);
      const ready=s=>s.wizard?.stage==='input_mapping'&&s.node_mapping?.verified===true;
-     let s=await channel.observe({condition:'calculator incoming port schema',readMappings:true,ready});
+     let s;
+     try{s=await channel.observe({condition:'calculator incoming port schema',readMappings:true,ready});}
+     catch(error){
+      // D47: after an upstream type change and its restoration Loginom keeps the saved field and the twin it added
+      // both bound to one source; the input never reads as a complete mapping. Refuse that exact state with a route.
+      // The twin comes from the retyped check above: opening this port while the type differs lets Loginom autosync
+      // add it, and the Cancel that discards the draft does not remove it (a side effect of that probe).
+      if(request.target.kind!=='existing'||error?.name!=='NodeReadinessTimeout'||error.condition!=='calculator incoming port schema')throw error;
+      const stuck=await channel.observe({condition:'calculator incoming port duplicate source',readMappings:true,
+       ready:s=>s.wizard?.stage==='input_mapping'&&s.node_mapping?.reason==='mapping_duplicate_source'&&s.node_mapping.duplicates?.length>0}).catch(()=>null);
+      if(!stuck)throw error;
+      const duplicates=stuck.node_mapping.duplicates,closed=await closePreparedWizard(channel);
+      requireValue(closed?.verified===true&&closed.settings_applied===false&&closed.draft_discarded===true,
+       'Duplicate input refusal: the untouched input draft was not discarded');
+      const phase='tabular_input_duplicate_source_refused',proof={verified:true,settings_unchanged:true,cleanup_complete:true,duplicates,closed};
+      const saved=await onRecord({operation_id:operation.id,action_key:'node.apply',phase,node:ctx.node,proof});
+      requireValue(saved?.phase===phase&&JSON.stringify(saved.proof)===JSON.stringify(proof),'Input refusal was not durably acknowledged');
+      const refusal=Error('Saved input '+duplicates.map(d=>'field '+d.name+' and the field '+d.twin+' that Loginom added for it are both bound to upstream '+d.source).join('; ')
+       +'. Loginom keeps both after the upstream type is restored, so this input cannot be read or committed, and this request cannot remove the added field. The input draft was closed unchanged.');
+      refusal.nodePhaseRefusal={phase:'input_mapping',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification:phase,proof:{duplicates}};
+      throw refusal;
+     }
      // A saved input field the node still uses is orphaned when its upstream
      // field changes type (A13 №2: region_code string -> integer). Loginom
      // keeps it unbound with the old type and binds the retyped source to a

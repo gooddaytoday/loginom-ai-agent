@@ -1200,6 +1200,29 @@ test('D18 a retyped saved grouping input field ends FAILED with a replace-node n
  assert.match(r.next_step.instruction,/first create a NEW transform\.group_data.*same upstream output.*then dock_node_delete the old node \{"document_id":"doc","workflow_id":"workflow","node_id":"node1"\}/);
  assert.doesNotMatch(r.next_step.instruction,/Do not recreate/);
 });
+// D47 live B05 №6: the D18 route offered to keep the upstream type; the agent restored it and Loginom kept the twin, so
+// the restored run timed out. The retyped route now leads only to replacement, and the duplicate state ends FAILED with it.
+test('D47 the retyped route no longer offers restoring the type, and the duplicate input ends FAILED with the replace route',async()=>{
+ const f=fixture(),p=groupingRequest();
+ f.handlers.set(p.target.type,{...f.handlers.get('imports.text'),modes:['aggregate']});
+ f.drivers.mapPorts=async()=>{throw Object.assign(Error('retyped'),{nodePhaseRefusal:{phase:'input_mapping',status:'FAILED',
+  effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification:'tabular_input_retyped_refused',proof:{retyped:[{name:'region_code',type:'string',source_type:'integer',bound_as:'COL10'}]}}});};
+ const r=await f.run(p);
+ assert.doesNotMatch(r.next_step.instruction,/keep the upstream type/);
+ assert.match(r.next_step.instruction,/restoring the upstream type does not either/);
+ const g=fixture(),q=groupingRequest();q.parameters={};q.inputs=[];
+ g.handlers.set(q.target.type,{...g.handlers.get('imports.text'),modes:['aggregate']});
+ const duplicates=[{name:'consumption',type:'integer',twin:'COL6',source:'consumption'}];
+ g.drivers.mapPorts=async()=>{throw Object.assign(Error('duplicate'),{nodePhaseRefusal:{phase:'input_mapping',status:'FAILED',
+  effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification:'tabular_input_duplicate_source_refused',proof:{duplicates}}});};
+ const d=await g.run(q);
+ assert.equal(d.status,'FAILED');assert.equal(d.cleanup_complete,true);assert.equal(d.pending_phase,null);
+ assert.match(d.next_step.instruction,/consumption and its added twin COL6 \(both bound to upstream consumption\)/);
+ assert.match(d.next_step.instruction,/first create a NEW transform\.group_data.*then dock_node_delete the old node \{"document_id":"doc","workflow_id":"workflow","node_id":"node1"\}/);
+ const n=fixture(),nr=groupingRequest();nr.target={kind:'new',type:'transform.group_data',position:{x:96,y:80}};
+ n.handlers.set(nr.target.type,{...n.handlers.get('imports.text'),modes:['aggregate']});
+ n.drivers.mapPorts=g.drivers.mapPorts;assert.equal((await n.run(nr)).status,'AMBIGUOUS');
+});
 test('D18 the retyped refusal is not accepted for a new node',async()=>{
  const f=fixture(),p=groupingRequest();p.target={kind:'new',type:'transform.group_data',position:{x:96,y:80}};
  f.handlers.set(p.target.type,{...f.handlers.get('imports.text'),modes:['aggregate']});

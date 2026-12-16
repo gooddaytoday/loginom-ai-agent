@@ -467,7 +467,11 @@ export async function applyNode({request, operation, handlers, drivers, record,
       // D46: the saved configuration failed in Loginom before its input could be read; the draft was discarded unchanged.
       const materializationFailed=refusal?.verification==='tabular_input_materialization_failed'&&request.target.kind==='existing'
         &&refusal.proof?.closed?.draft_discarded===true&&refusal.proof.closed.settings_applied===false;
+      // D47: a saved input field and Loginom's twin both bound to one source after a restored upstream type.
+      const duplicateInput=refusal?.verification==='tabular_input_duplicate_source_refused'&&request.target.kind==='existing'
+        &&Array.isArray(refusal.proof?.duplicates)&&refusal.proof.duplicates.length>0;
       const inputRefusal=joinInputRefusal?'join_first_input_schema_refused':retypedInput?'tabular_input_retyped_refused':
+        duplicateInput?'tabular_input_duplicate_source_refused':
         materializationFailed?'tabular_input_materialization_failed':
         {'research.quality':'quality_input_validation_refused','research.duplicates':'duplicates_input_validation_refused','exports.excel':'excel_export_binding_refused','exports.text':'text_export_binding_refused'}[request.target.type];
       if(name==='input_mapping'&&inputRefusal&&refusal?.phase===name
@@ -477,6 +481,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
         await acknowledge({phase:'node_phase_refused',signature,receipt:{...pending,...refusal}});
         state.effect_possible=true;state.pending=null;state.cleanup_complete=true;state.verified_refusal=true;
         if(retypedInput)state.input_retyped_refusal=structuredClone(refusal.proof.retyped);
+        if(duplicateInput)state.input_duplicate_refusal=structuredClone(refusal.proof.duplicates);
         if(materializationFailed)state.input_materialization_refusal=String(refusal.proof.execution?.error?.message||'failed').slice(0,300);
       }
       const replacementClosed=refusal?.proof?.closed;
@@ -836,11 +841,19 @@ export async function applyNode({request, operation, handlers, drivers, record,
             +'Loginom could not run the saved configuration of this node before reading its input ('+state.input_materialization_refusal+'). '
             +'If the node is on a Condition branch that the current variable value leaves inactive, set the variable value that activates this branch, execute the Condition, then repeat this request with a NEW operation_id on the SAME target '+JSON.stringify(state.node)+'. '
             +'Otherwise fix the failing upstream node first. No inspection or recovery is needed.'}
+          :state.input_duplicate_refusal?{tool:'dock_node_apply',original_operation_id:operation.id,
+          instruction:'The input draft was closed unchanged and no phase is pending; saving the package and work on other nodes are allowed. '
+            +'Loginom keeps the saved input field(s) '+state.input_duplicate_refusal.map(d=>d.name+' and its added twin '+d.twin+' (both bound to upstream '+d.source+')').join(', ')
+            +' after the upstream type was restored. Re-executing upstream nodes, repeating the same input link, input autosync or complete settings cannot remove the twin. '
+            +'Replace the node: first create a NEW '+request.target.type
+            +' with a NEW operation_id from the same upstream output with the complete intended settings and label, then dock_node_delete the old node '
+            +JSON.stringify(state.node)+' and reconnect any nodes it fed to the new one.'}
           :state.input_retyped_refusal?{tool:'dock_node_apply',original_operation_id:operation.id,
           instruction:'The input draft was closed unchanged and no phase is pending; saving the package and work on other nodes are allowed. '
             +'An upstream type change orphaned the saved input field(s) '+state.input_retyped_refusal.map(f=>f.name+' ('+f.type+' -> '+f.source_type+')').join(', ')
-            +'. Re-executing upstream nodes, repeating the same input link, input autosync or complete settings cannot rebind them. '
-            +'Either keep the upstream type this node was configured with, or replace the node: first create a NEW '+request.target.type
+            +'. Re-executing upstream nodes, repeating the same input link, input autosync or complete settings cannot rebind them, '
+            +'and restoring the upstream type does not either: Loginom keeps the added field beside the saved one. '
+            +'Replace the node: first create a NEW '+request.target.type
             +' with a NEW operation_id from the same upstream output with the complete intended settings and label, then dock_node_delete the old node '
             +JSON.stringify(state.node)+' and reconnect any nodes it fed to the new one.'}
           :correctNodeRequest(request,state.node,state.export_destination_conflict===true)}:{}),

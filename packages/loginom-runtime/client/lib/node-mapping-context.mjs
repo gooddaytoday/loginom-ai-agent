@@ -176,6 +176,12 @@ export function readMappingBrowser(request) {
       continue;
     }
     if(source==null)continue;
+    // D47: Loginom added a twin for a retyped source and kept it after the type was restored, so two input fields name
+    // the same source and the source answers only the twin. A stable native state, reported for a verified refusal.
+    const twin=sources.includes(source)&&source.data.ConnectedRecord!==target&&targets.includes(source.data.ConnectedRecord)
+     &&source.data.ConnectedRecord.data.ConnectedRecord===source?source.data.ConnectedRecord:null;
+    if(twin)return {...fail('mapping_duplicate_source'),
+     duplicates:[{name:target.data.Name,type:types[target.data.DataType],twin:twin.data.Name,source:source.data.Name}]};
     if(!sources.includes(source)||source.data.ConnectedRecord!==target||linked.has(source)
       ||target.data.SourceDisplayName!==source.data.DisplayName||target.data.SourceDataType!==source.data.DataType)
       return fail('mapping_connected_record');

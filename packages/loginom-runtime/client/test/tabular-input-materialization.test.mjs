@@ -31,7 +31,7 @@ const retypedMapping={...partial,autosync:true,
   target_fields:[typed('margin','integer'),typed('region_code','string',null),typed('revenue','integer'),typed('cost','integer'),
     typed('store_id','string'),{...typed('COL10','integer','region_code')},typed('payroll','integer')]};
 
-function fixture({materialized=false,executionFails=false,mappings=[],finish='execute',python=false,linked=true,stays=false,initial,failure}={}){
+function fixture({materialized=false,executionFails=false,mappings=[],finish='execute',python=false,linked=true,stays=false,initial,failure,timeoutCondition}={}){
   const calls=[],records=[];
   let surface='graph',executed=materialized;
   const state=()=>({prepared_node_context:{...node,verified:true,surface,locked:false},
@@ -39,7 +39,9 @@ function fixture({materialized=false,executionFails=false,mappings=[],finish='ex
     node_mapping:structuredClone(initial??(executed?complete:python?empty:partial)),node_outputs:{verified:true},dom_epoch:{document:'d'},
     ui:{elements:surface==='graph'?[]:[{tid:'W;btnDone',ref:'done',allowed_actions:['finish_wizard']}],dialogs:[],masks:[]}});
   const channel={
-    async observe({ready,condition}){const s=state();assert.ok(ready(s),condition);return s;},
+    async observe({ready,condition}){const s=state();
+      if(!ready(s)&&condition===timeoutCondition)throw Object.assign(Error('Node procedure readiness timeout: '+condition),{name:'NodeReadinessTimeout',condition});
+      assert.ok(ready(s),condition);return s;},
     async perform({resolve}){const action=resolve(state());calls.push(action.verb);surface='graph';},
     async openInputPort(){calls.push('openInputPort');surface='wizard';},
   };
@@ -165,4 +167,24 @@ test('D46 a verified failure of the materialization run is a recorded refusal wi
   // An unverified failure stays an unknown effect.
   const unverified=fixture({executionFails:true,failure:{...failure,failure_verified:false}});
   await assert.rejects(unverified.run(),e=>/did not execute successfully \(status failed\)/.test(e.message)&&!e.nodePhaseRefusal);
+});
+
+// D47 live B05 №6 (smooth-restored): the saved field consumption and Loginom's twin COL6 stayed bound to one source after
+// the import type went back to integer; the input never read as complete and the run ended AMBIGUOUS on a readiness
+// timeout. That exact state now closes the untouched draft and ends as a recorded refusal.
+test('D47 a duplicate source binding after a restored upstream type is a recorded refusal, not a timeout',async()=>{
+  const duplicates=[{name:'consumption',type:'integer',twin:'COL6',source:'consumption'}];
+  const stuck={verified:false,reason:'mapping_duplicate_source',source_identity_verified:false,duplicates};
+  const f=fixture({initial:stuck,timeoutCondition:'calculator incoming port schema'});
+  const error=await f.run().then(()=>assert.fail('refusal expected'),e=>e);
+  assert.match(error.message,/field consumption and the field COL6 that Loginom added for it are both bound to upstream consumption/);
+  assert.equal(error.nodePhaseRefusal.verification,'tabular_input_duplicate_source_refused');
+  assert.equal(error.nodePhaseRefusal.status,'FAILED');assert.equal(error.nodePhaseRefusal.settings_unchanged,true);
+  const plain=value=>JSON.parse(JSON.stringify(value));
+  assert.deepEqual(plain(error.nodePhaseRefusal.proof),{duplicates});
+  assert.deepEqual(plain(f.records.filter(e=>e.phase==='tabular_input_duplicate_source_refused').map(e=>e.proof.duplicates)),[duplicates]);
+  assert.deepEqual(f.calls,['openInputPort','close']);
+  // Another unreadable input keeps the original timeout.
+  const other=fixture({initial:{...stuck,reason:'mapping_connected_record',duplicates:undefined},timeoutCondition:'calculator incoming port schema'});
+  await assert.rejects(other.run(),e=>e.name==='NodeReadinessTimeout'&&!e.nodePhaseRefusal);
 });

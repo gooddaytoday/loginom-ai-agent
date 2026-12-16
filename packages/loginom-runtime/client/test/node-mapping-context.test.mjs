@@ -595,3 +595,16 @@ test('an empty Python input admits the native disabled delete header like JavaSc
   if(fault==='none'){assert.equal(result.source_fields.length,0);assert.equal(result.target_fields.length,0);}
  }
 });
+
+// D47 live B05 №6: after consumption integer -> real -> integer, Loginom kept the saved input field and the twin COL6 it
+// had added, both bound to the one source, which answers only the twin. The reader names that state instead of a
+// generic connected-record failure, so the node refuses it with a route instead of waiting until a timeout.
+test('D47 a saved input field and its added twin bound to one source read as a duplicate source',()=>{
+ const f=fixture({input:true});
+ f.target[1].data.ConnectedRecord=f.source[0];f.source[0].data.ConnectedRecord=f.target[1];f.source[1].data.ConnectedRecord=null;
+ const r=f.read();
+ assert.equal(r.verified,false);assert.equal(r.reason,'mapping_duplicate_source');
+ assert.deepEqual(JSON.parse(JSON.stringify(r.duplicates)),[{name:'Out0',type:'string',twin:'Out1',source:'A'}]);
+ const other=fixture({input:true});other.target[0].data.ConnectedRecord={...other.source[0]};
+ assert.equal(other.read().reason,'mapping_connected_record');
+});
