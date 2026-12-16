@@ -13,6 +13,25 @@ import {verifyJoinOutputSync} from './join-output-sync.mjs';
 const need=(v,m)=>{if(!v)throw Error('Ungroup: '+m);};
 export async function preflightUngroup(options,ctx,config){
  const request=options.operation.parameters;
+ if(request.target.kind==='existing'&&request.finish!=='close'){
+  // D32: a source that has not run in this session (a reopened package) exposes only part of its fields, so the
+  // committed input links lose fields and Loginom asks about lost links or reopens its input columns. Nothing was
+  // read or changed yet: refuse before the target with the run route, as for «Дерево в таблицу» (D30).
+  const graph=await options.operation.nodeTargetAdapter.observe(request,ctx.deadline,ctx.signal),history=options.nodeHistory?.()??[];
+  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+  const ran=source=>{const latest=history.filter(h=>same(h.outcome?.output?.node,source)).at(-1),outcome=latest?.outcome,out=outcome?.output;
+   return latest?.cleanup_confirmed===true&&outcome.status==='SUCCEEDED'&&outcome.cleanup_complete===true&&out?.cleanup_complete===true&&out.execution?.status==='completed';};
+  const waiting=[0,1].filter(input=>{
+   const link=graph.links.find(e=>e.target===request.target.ref.node_id&&e.input===input);
+   const source=request.inputs.find(i=>i.input===input)?.source??(link&&graph.nodes.find(n=>n.ref.node_id===link.source)?.ref);
+   return source&&!ran(source);
+  });
+  if(waiting.length){
+   const error=Error('Ungroup needs the sources of both inputs run in this session before it reads their fields. No node was changed. First execute the node'
+    +(waiting.length>1?'s feeding inputs 0 and 1':' feeding input '+waiting[0])+' via dock_node_apply with its existing ref, inputs:[] and finish:"execute"; wait for SUCCEEDED, then repeat this apply with a NEW operation_id.');
+   error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
+  }
+ }
  if(request.finish==='close'||!request.parameters.ungroup)return {verified:true,not_applicable:true};
  const schemas=[],proofs=[];
  for(const inputPort of [0,1]){

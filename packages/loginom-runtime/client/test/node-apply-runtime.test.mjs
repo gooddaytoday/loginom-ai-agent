@@ -2267,6 +2267,9 @@ test(type+' preflight after cancelling input 0: '+scenario,async()=>{
     {state:'completed',receipt:{...closeReceipt,cleanup_complete:receiptFault!=='unconfirmed cleanup'}}};
  },wrapDrivers:({operation,receiptOptions,execute},drivers)=>({...drivers,beforeTarget:ctx=>preflight({operation,
   onRecord:async event=>structuredClone(event),
+  // D32: Ungroup reads its inputs only after their source ran in this session; this scenario starts from that state.
+  ...(type==='ungroup_data'?{nodeHistory:()=>[{cleanup_confirmed:true,outcome:{status:'SUCCEEDED',cleanup_complete:true,
+   output:{node:source,cleanup_complete:true,execution:{status:'completed',execution_id:'import-run'}}}}]}:{}),
   receiptOptions:(id,actionKey,signature)=>{
    mutation={operation_id:id,action_key:actionKey};
    return receiptOptions(id,actionKey,signature);
