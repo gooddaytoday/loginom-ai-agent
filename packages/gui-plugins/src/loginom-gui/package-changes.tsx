@@ -12,7 +12,7 @@ import type { PackageSchemaNavigation } from "./package-schema/renderer"
 import {
   canRecover, loadedOutcome, transition, verifyViewer, type Action, type Outcome, type Replacement, type ViewerVerification,
 } from "./package-changes-machine"
-import { createPackageChangeActions, type PackageChangeActions } from "./package-changes-model"
+import { createPackageChangeActions, type PackageChangeActions, watchDraftReview } from "./package-changes-model"
 import { comparisonRows, nodeRows, packageChangeDiagram, type ChangesWithSchema, type PackageChanges } from "./package-changes-data"
 import type { FactRow } from "./package-changes-facts"
 import type { JournalCheck, ReplacementRequests } from "./package-changes-replacements"
@@ -487,17 +487,10 @@ export function PackageChangesCard(props: {
       return
     }
 
-    const refresh = () => {
-      if (!document.hidden) void refreshReview(key)
-    }
-
-    refresh()
-    window.addEventListener("focus", refresh)
-    document.addEventListener("visibilitychange", refresh)
+    const stop = watchDraftReview(() => void refreshReview(key))
     onCleanup(() => {
       setDraftStatus(undefined)
-      window.removeEventListener("focus", refresh)
-      document.removeEventListener("visibilitychange", refresh)
+      stop()
     })
   })
 
@@ -840,6 +833,10 @@ export function PackageChangesCard(props: {
       </Show>
       <Show when={draftIssue()}>
         {(issue) => <p role="alert" class="text-text-danger-base">{ctx.t(issue())}</p>}
+      </Show>
+      {/* D42: Save waits for the draft check; say so instead of leaving a silently disabled button. */}
+      <Show when={!editing() && outcome().kind === "draft" && !!draftOwner() && !checkedDraft()}>
+        <p class="text-text-weak">{ctx.t("changes.draftChecking")}</p>
       </Show>
       <Show when={recoveryWarning() || draftIssue() ? undefined : failure()}>
         {(issue) => (

@@ -1155,6 +1155,7 @@ export default {
   "changes.reviewUnavailable": "Не удалось проверить сохранённую копию. Ниже показано прежнее сравнение агента.",
   "changes.draftConnectionChanged": "Подключитесь к серверу Loginom под учётной записью, в которой создан черновик.",
   "changes.draftNotConfirmed": "Не удалось подтвердить, что черновик принадлежит текущему подключению Loginom.",
+  "changes.draftChecking": "Проверяем черновик в Loginom. «Сохранить новой версией» станет доступна после проверки.",
   "changes.save": "Сохранить новой версией",
   "changes.schema": "Посмотреть на схеме",
   "changes.replace": "Заменить исходный…",

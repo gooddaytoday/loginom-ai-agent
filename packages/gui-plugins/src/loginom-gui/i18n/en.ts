@@ -1143,6 +1143,7 @@ export default {
   "changes.reviewUnavailable": "The saved copy could not be checked. The comparison below is from the agent’s earlier review.",
   "changes.draftConnectionChanged": "Connect to the Loginom server with the account that created this draft.",
   "changes.draftNotConfirmed": "Could not confirm that this draft belongs to the current Loginom connection.",
+  "changes.draftChecking": "Checking the draft in Loginom. «Save as new version» becomes available after the check.",
   "changes.save": "Save as new version",
   "changes.schema": "View diagram",
   "changes.replace": "Replace original…",
