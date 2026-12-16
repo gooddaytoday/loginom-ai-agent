@@ -750,6 +750,22 @@ test('deactivation ignores hidden controls retained by an earlier dialog',async(
  }
 });
 
+// D33 live B15 №2 (Beta 1, ses_d83e69b77ffeTQ0cRM8WvpvJ4d, switch-x): after a native error box Ext numbered the port
+// question «msgbox-1»; its buttons were looked up only as msgbox;tlb;* («Port confirmation control changed: yes
+// {"matches":1,"visible_matches":0…}») and the opening stayed AMBIGUOUS with the question still open.
+test('D33 deactivation confirms a numbered message box next to retained hidden msgbox buttons',async()=>{
+ for(const direction of ['input','output']){
+  const f=fixture(direction);f.flags.deactivation=true;
+  for(const c of Object.values(f.confirmation)){const tid=c.tid.replace(/^msgbox;/,'msgbox-1;');c.tid=tid;c.getAttribute=()=>tid;}
+  for(const name of ['yes','no','cancel']){const stale=f.el('msgbox;tlb;'+name);stale.visible=false;f.nativeControls.set(stale.id,{el:{dom:stale}});}
+  const result=await f.run();
+  assert.equal(result.status,'SUCCEEDED',direction+': '+result.error);
+  assert.equal(f.gestures.length,3);assert.equal(f.gestures.at(-1),'msgbox-1;tlb;yes');
+  const observed=result.trace.find(t=>t.event===direction+'_port_deactivation_issued').confirmation_controls;
+  assert.equal(JSON.stringify(observed.map(c=>[c.tid,c.matches,c.visible_matches])),JSON.stringify([['msgbox-1;tlb;yes',2,1],['msgbox-1;tlb;no',2,1],['msgbox-1;tlb;cancel',2,1]]));
+ }
+});
+
 test('deactivation refuses visible duplicate or foreign confirmation controls',async()=>{
  for(const name of ['yes','no','cancel'])for(const variant of ['duplicate','foreign']){
   const f=fixture('input');f.flags.deactivation=true;

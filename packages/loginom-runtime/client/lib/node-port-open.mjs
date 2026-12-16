@@ -91,9 +91,11 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
        &&e.parentElement?.getAttribute('data-tid')==='MF')))fail('Port confirmation has an unrelated mask');
    let yes;const confirmationControls=[];
    for(const [name,label] of Object.entries({yes:'Да',no:'Да, больше не спрашивать',cancel:'Нет'})) {
-    // Ext retains hidden buttons from earlier dialogs with these same tids.
-    const matches=exact('msgbox;tlb;'+name),es=matches.filter(visible),e=es[0],control=e&&globalThis.Ext?.getCmp?.(e.id);
-    confirmationControls.push({tid:'msgbox;tlb;'+name,matches:matches.length,visible_matches:es.length});
+    // Ext retains hidden buttons from earlier dialogs with these same tids. D33: a box shown while such a
+    // retained one exists is numbered (msgbox-1;tlb;yes after a native error box), as elsewhere in the runtime.
+    const own=new RegExp('^msgbox(?:-\\d+)?;tlb;'+name+'$');
+    const matches=[...document.querySelectorAll('[data-tid^="msgbox"]')].filter(x=>own.test(x.getAttribute('data-tid')??'')),es=matches.filter(visible),e=es[0],control=e&&globalThis.Ext?.getCmp?.(e.id);
+    confirmationControls.push({tid:e?.getAttribute('data-tid')??'msgbox;tlb;'+name,matches:matches.length,visible_matches:es.length});
     if(es.length!==1||!dialog.contains(e)||!visible(e)||normalize(e.textContent)!==label
       ||control?.el?.dom!==e||control.disabled===true||e.closest('.x-item-disabled,.x-btn-disabled'))fail('Port confirmation control changed: '+name+' '+JSON.stringify({
        matches:matches.length,visible_matches:es.length,in_dialog:!!e&&dialog.contains(e),
@@ -104,7 +106,7 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
    if(r.confirmation&&(r.confirmation.dialog!==dialog||r.confirmation.native!==native||r.confirmation.yes!==yes))fail('Port confirmation instance changed');
    r.confirmation??={dialog,native,yes};
    if(mode==='deactivation_issued')r.phase='deactivation_issued';
-   return {deactivation:true,phase:r.phase,port_guid:r.portGuid,node_id:r.node_id,confirmation_controls:confirmationControls};
+   return {deactivation:true,phase:r.phase,port_guid:r.portGuid,node_id:r.node_id,yes_tid:yes.getAttribute('data-tid'),confirmation_controls:confirmationControls};
   }
   if(mode==='lookup')return r?{phase:r.phase,port_guid:r.port.FGuid}:null;
   if(['cleanup_menu','verify_menu_closed','reconcile_menu','release_opening'].includes(mode)) {
@@ -551,7 +553,8 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
    if(transition.wizard)break;
    if(transition.deactivation) {
     trace.push({event:direction+'_port_deactivation_question_verified',...transition});
-    const yes=page.locator('[data-tid="msgbox;tlb;yes"]:visible');
+    if(!/^msgbox(?:-\d+)?;tlb;yes$/.test(transition.yes_tid??''))throw Error('Port confirmation control changed: yes');
+    const yes=page.locator('[data-tid='+JSON.stringify(transition.yes_tid)+']:visible');
     await yes.click({trial:true,timeout:remaining()});
     const issued=await inspect('deactivation_issued');
     trace.push({event:direction+'_port_deactivation_issued',...issued});
