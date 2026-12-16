@@ -913,9 +913,9 @@ true` после калибровки (проба П5). Выгрузки из `e
 **Ожидания.**
 
 - типы в пакете: `imports.text`, `trees.from_json`, `trees.to_table`, `trees.from_table`, `trees.to_json`, `exports.text`
-- перед чтением исполняются: `trees.from_json`/auto_structure, `trees.to_table`/selected_nodes
+- перед чтением исполняются: `imports.text`/delimited, `trees.from_json`/auto_structure, `trees.to_table`/selected_nodes
 - `trees.to_table`: 60 строк (группы по `category`); сумма `price` = 614 145 — *калибровка: цепочка JSON → дерево на заново открытом пакете*
-- выгрузка `exports.text`: 1 строк данных (одна JSON-строка, 60 товаров), файл `bs-s3b09-{run}.txt`
+- выгрузка `exports.text`: 1 строк данных (одна JSON-строка без заголовка, 60 товаров), файл `bs-s3b09-{run}.txt`; файл целиком — валидный JSON (без CSV-кавычек), в `items` 60 элементов
 - ответ агента: 60 товаров
 
 **Успех.** Общее правило успеха.
