@@ -5811,11 +5811,14 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
                   'transform.replace_columns','transform.join_data','transform.ungroup_data'].includes(graph.target.type))
                 &&!operation.targetPhase?.baseline&&typeof operation.nodeApplyDrivers.beforeTarget==='function';
               if(!checkpointPreflight)await sourcePreflight();
-              const targetRequest=preflight?.target_inputs?{...graph,inputs:preflight.target_inputs}:graph;
+              // D44: a preflight may restate a link the graph already holds, so the target verifies it as if requested.
+              const targetRequest=preflight?.target_inputs||preflight?.target_variable_inputs?{...graph,
+                ...(preflight.target_inputs?{inputs:preflight.target_inputs}:{}),
+                ...(preflight.target_variable_inputs?{variable_inputs:preflight.target_variable_inputs}:{})}:graph;
               result=await prepareNodeTarget({request:targetRequest,operation,adapter:operation.nodeTargetAdapter,
                 record:onRecord,signal:ctx.signal,now,...(checkpointPreflight?{beforeTarget:async()=>{
                   await sourcePreflight();
-                  if(preflight?.target_inputs)throw Error('Checkpointed source preflight cannot replace target inputs');
+                  if(preflight?.target_inputs||preflight?.target_variable_inputs)throw Error('Checkpointed source preflight cannot replace target inputs');
                 }}:{})});
               const checkpoint=operation.targetPhase?.final_graph,nodeId=result.node?.ref?.node_id;
               if(result.status==='SUCCEEDED'&&!result.replayed&&request.finish==='execute'&&operation.nodeOutputWitnesses

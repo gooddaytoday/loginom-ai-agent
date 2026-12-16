@@ -29,3 +29,10 @@ test('rows request reaches the production handler before browser work',()=>{
  const r=request();r.mode='rows';r.read.sample_rows=8;
  assert.doesNotThrow(()=>validateNodeApplyRequest(r,support.nodeApplyHandlers));
 });
+
+// D44: the production handler admits an unchanged run of an existing converter that keeps its graph link.
+test('D44 an existing converter request without variable_inputs reaches the production handler',()=>{
+ const support=createVariablesToTableNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'});
+ const r=request();delete r.variable_inputs;r.target={kind:'existing',type:'variables.to_table',ref:{document_id:'doc',workflow_id:'wf',node_id:'table'}};
+ assert.doesNotThrow(()=>validateNodeApplyRequest(r,support.nodeApplyHandlers));
+});
