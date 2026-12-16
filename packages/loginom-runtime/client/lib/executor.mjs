@@ -76,6 +76,22 @@ function maskSaveOutcomeCaptions(outcome, maskText) {
   if (output?.actual_graph) output.actual_graph = maskSavedGraphCaptions(output.actual_graph, maskText);
 }
 
+// D49b: the saved file keeps the default caption that the reopened node shows (D49),
+// not the caption Loginom drew from its settings before Save. The pre-save graph of
+// that Save expects it for the same GUID, so any other saved name stays a rename.
+function acceptReopenedCaptions(graph, captions) {
+  const caption = key => decodeURIComponent(key.slice(key.indexOf(':') + 1));
+  const changed = new Map(captions.map(([from, to]) => [from.slice(1, from.indexOf(':')).toLowerCase(), [caption(from), caption(to)]]));
+  const node = entry => {
+    const [from, to] = changed.get(String(entry.id).toLowerCase()) ?? [];
+    return { ...entry, ...(from !== undefined && entry.label === from ? { label: to } : {}),
+      ...(entry.workflow ? { workflow: workflow(entry.workflow) } : {}) };
+  };
+  const workflow = flow => ({ ...flow, nodes: flow.nodes.map(node), serviceNodes: flow.serviceNodes?.map(node) });
+  return { ...graph, nodes: graph.nodes.map(node),
+    ...(graph.modules ? { modules: graph.modules.map(unit => ({ ...unit, workflow: workflow(unit.workflow) })) } : {}) };
+}
+
 export function saveResultForDiagnostics(result, maskText) {
   if (!findSaveOutcome(result)) return result;
   const copy = structuredClone(result);
@@ -3060,6 +3076,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     delete outcome.private_save_version;
     if (!isSaveAction(outcome.action_key)) return;
     if (graph !== undefined) operation.saveGraph = graph;
+    const captions = outcome.trace?.findLast(event => event.event === 'reopened_node_captions_changed')?.captions;
+    if (operation.saveGraph && captions?.length) operation.saveGraph = acceptReopenedCaptions(operation.saveGraph, captions);
     if (observed?.pendingRelease === true) operation.saveVersionRelease = receiptNamespace+'/'+operation.id;
     const version = observed?.version;
     const file = version?.file;

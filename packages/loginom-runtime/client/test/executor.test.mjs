@@ -25,6 +25,8 @@ import {createStepRetry} from '../lib/step-retry.mjs';
 import {makeWorkspacePrepareCode,makeWorkspaceStepCode} from '../lib/workspace.mjs';
 import {readGraph} from '../lib/node-target-browser.mjs';
 import {savedCopyDigest,savedCopySnapshot} from '../../src/saved-copy-readback.mjs';
+import {compareSavedPackageGraph,readSavedPackageFacts} from '../lib/saved-package-graph.mjs';
+import {TextReader,Uint8ArrayWriter,ZipWriter} from '@zip.js/zip.js';
 
 for (const platform of ['linux','macos','windows'])
 test('private Save As admits only the verified common package destination: '+platform, async () => {
@@ -1516,6 +1518,41 @@ test('reopened caption tolerance still refuses '+name+' (D49)',async()=>{
  assert.equal(outcome.status,'AMBIGUOUS',JSON.stringify(outcome));
  assert.equal(outcome.trace.some(e=>e.event==='reopened_node_captions_changed'),false);
  assert.equal(page.saveWrites,1);
+});
+
+// D49b: the file stores the default caption the reopened node shows (D49). Its saved
+// graph and version are confirmed; any other saved name is still a rename.
+for(const saved of ['Переменные в таблицу','Другое имя'])
+test('a Save that accepted a reopened default caption compares its file with that caption (D49b): '+saved,async()=>{
+ const moduleId='27cb94a9-f6e9-35ff-80b7-bc7d01ba6aa7',node='4527f5b0-c77f-4fcc-91be-fccae0406581';
+ const before='В столбцы: limit (+5)',after='Переменные в таблицу',renamed=saved!==after;
+ const page=await restSavePage([false]),binding={...page.storageBinding,loginom_build:build};
+ const showCaptions=bindCaptions(page,[[node,before]]);
+ page.edges.push(shownCaption(before)+'|Output_Data-0|Приёмник|Input_Data-0');
+ const reopen=page.onReopen;
+ page.onReopen=()=>{reopen();showCaptions([after]);};
+ const graph={workflowPath:[moduleId],nodes:[{id:node,label:before,sorting:false}],links:[],modules:[{id:moduleId,name:'Unit1',
+  label:'Unit1',workflow:{nodes:[{id:node,label:before}],serviceNodes:[],links:[],serviceLinks:[]}}]};
+ const evaluate=page.evaluate.bind(page);
+ page.evaluate=(fn,arg)=>fn.name==='readSaveGraph'?Promise.resolve(structuredClone(graph)):evaluate(fn,arg);
+ const engine=runtime(page,{getStorageBinding:()=>binding,
+  execute:(code,options)=>page.execute(withStorageIdentity(code,binding,options?.storageSession))});
+ const outcome=await engine.run('package.save_checkpoint',{path:'/user/data/packages/captions.lgp',conflict_policy:'fail'},{operationId:'caption-save'});
+ assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
+ const archive=new ZipWriter(new Uint8ArrayWriter(),{useWebWorkers:false});
+ await archive.add('Unit_0/Info.xml',new TextReader(`<Info Guid="${moduleId}" Name="Unit1"/>`));
+ await archive.add('Unit_0/Unit.xml',new TextReader(`<Unit><WorkFlow><Nodes><Item Guid="${node}" DisplayName="${saved}"/></Nodes></WorkFlow></Unit>`));
+ await archive.add('PackageIndex.xml',new TextReader('<PackageIndex><Units><Item BasePath="Unit_0"><Unit XMLFile="Unit_0/Unit.xml"/>'
+  +'<Info XMLFile="Unit_0/Info.xml"/></Item></Units></PackageIndex>'));
+ const file={fileExists:true,mtime:'2026-11-27T15:00:00.000Z',bytes:Buffer.from(await archive.close())};
+ const savedGraph=engine.savedGraphBefore('caption-save');
+ const {graphs,packageGraphMatch}=await readSavedPackageFacts({file,before:savedGraph});
+ assert.equal(packageGraphMatch,!renamed);
+ const {changes}=await compareSavedPackageGraph({graphs,before:savedGraph});
+ assert.deepEqual(changes.map(change=>[change.kind,change.saved]),renamed?[['node_renamed',saved]]:[]);
+ // A name the agent set itself is still checked against the saved file.
+ const intended=await compareSavedPackageGraph({graphs,before:savedGraph,intendedLabels:new Map([[node,before]])});
+ assert.deepEqual(intended.changes.map(change=>[change.kind,change.before,change.saved]),[['node_renamed',before,saved]]);
 });
 
 test('save fingerprint rejects changed port ordinal, direction, missing port and extra port', async () => {
