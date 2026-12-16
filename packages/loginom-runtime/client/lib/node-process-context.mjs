@@ -39,7 +39,10 @@ export async function readNodeProcesses(page,binding,readNode=readPreparedNodeCo
     const owners=typeof nodeId==='string'&&Array.isArray(nodes)&&nodes.length<=200?nodes.filter(n=>n.FGuid===nodeId):[];
     const owner=owners.length===1&&owners[0].data&&nodes.filter(n=>n.data===owners[0].data).length===1?owners[0]:null;
     const rowIds=rows=>rows.map(r=>r.getAttribute('data-recordid'));
-    if([nativeRows,nativeRight].some(rows=>rowIds(rows).some(id=>!id)||new Set(rowIds(rows)).size!==rows.length))return fail('duplicate_rendered_record');
+    // D52: Loginom's buffered split grid can keep a duplicated painted record for
+    // minutes. Such a read proves no row or execution, but its cached filter state
+    // and history let a pre-launch filter refresh rebuild the list and verify it.
+    const duplicated=[nativeRows,nativeRight].some(rows=>rowIds(rows).some(id=>!id)||new Set(rowIds(rows)).size!==rows.length);
     const walk=(nodes,parent)=>{
       for(const n of nodes) {
         if(++visited>2000||!n.isModel||seen.has(n))throw Error('tree_bound');seen.add(n);
@@ -85,8 +88,11 @@ export async function readNodeProcesses(page,binding,readNode=readPreparedNodeCo
         if(Array.isArray(n.childNodes)&&n.childNodes.length)walk(n.childNodes,id);
       }
     };
-    try{walk(root.childNodes,null);}catch(e){return fail(e.message);}
-    if(new Set(processes.map(p=>p.process_id)).size!==processes.length||new Set(processes.map(p=>p.record_id)).size!==processes.length)return fail('duplicate_process');
+    try{walk(root.childNodes,null);}catch(e){return fail(duplicated?'duplicate_rendered_record':e.message);}
+    if(new Set(processes.map(p=>p.process_id)).size!==processes.length||new Set(processes.map(p=>p.record_id)).size!==processes.length)
+      return fail(duplicated?'duplicate_rendered_record':'duplicate_process');
+    if(duplicated)return {...fail('duplicate_rendered_record'),show_completed:checked,
+      native_history:processes.map(({process_id,parent_id,caption,state,error})=>({process_id,parent_id,caption,state,error}))};
     return {verified:true,inventory_complete:true,root_id:String(root.internalId),show_completed:checked,
       filter_source:'cached_native_menu_check_state',processes,execution_freshness_verified:false,
       ...(existingOutput&&owner?{native_state:{active:owner.FStatus===1,running:owner.FRunning,locked:owner.FLocked===true}}:{})};

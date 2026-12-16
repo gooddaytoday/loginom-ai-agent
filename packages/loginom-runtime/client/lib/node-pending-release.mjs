@@ -124,6 +124,36 @@ export class NodeReleaseBlocked extends Error {
  constructor(message,userAction) {super(message);this.userAction=userAction;}
 }
 
+// D52: a stopped process-console step leaves the context menu that this
+// operation's own last right click opened on its console grid or process row.
+// The menu has no domain effect; Escape closes it before the quiet-graph proof.
+const processFilter='mnContextMenu;mniShowCompletedProcesses';
+const ownProcessConsoleMenu=(operation,r)=>{
+ const ref=operation.lastReceipt,trace=Array.isArray(r?.trace)?r.trace:[];
+ const checked=trace.filter(e=>e.event==='ui_preconditions_verified'),applied=trace.filter(e=>e.event==='ui_gesture_applied');
+ const target=checked.length===1&&checked[0].refs?.length===1?(r.output?.ui?.elements??[]).filter(e=>e.ref===checked[0].refs[0]):[];
+ return !operation.transportUncertain&&ref?.action_key==='ui.act'&&typeof ref.operation_id==='string'
+  &&ref.operation_id.startsWith(operation.id+':n')&&r?.operation_id===ref.operation_id&&r.action_key==='ui.act'
+  &&r.status==='SUCCEEDED'&&r.cleanup_complete===true&&checked[0]?.verb==='right_click'
+  &&applied.length===1&&applied[0].verb==='right_click'&&target.length===1
+  &&/^(?:MF;)?ConsoleForm;ProgressForm;(?:trpProgress;grd;tbl$|colProcess_)/.test(target[0].tid??'');
+};
+async function closeOwnProcessConsoleMenu(channel,node){
+ const items=s=>(s.ui?.elements??[]).filter(e=>e.tid===processFilter&&e.allowed_actions?.includes('press'));
+ const graph=s=>s.wizard?.status==='absent'&&sameNode(s.prepared_node_context,node)&&s.prepared_node_context.surface==='graph';
+ try{
+  const s=await channel.observe({condition:'own process console menu before release',readProcessControls:true,
+   ready:s=>graph(s)&&items(s).length<=1});
+  if(items(s).length===0)return;
+  await channel.perform({condition:'close own process console menu',initialObservation:s,ready:s=>graph(s)&&items(s).length===1,
+   identity:()=>({node,menu:'mnContextMenu'}),resolve:s=>({verb:'press',ref:items(s)[0].ref,key:'Escape'})});
+  await channel.observe({condition:'own process console menu closed',readProcessControls:true,ready:s=>graph(s)&&items(s).length===0});
+ }catch(error){
+  throw new NodeReleaseBlocked('The process console menu of this operation was not closed: '+String(error.message).slice(0,300),
+   'Ask the user to dismiss the open process console menu with Escape and return to this scenario graph.'+retry);
+ }
+}
+
 const inputWizardBlocked=message=>Object.assign(new NodeReleaseBlocked(message,
  'Ask the user to preserve their manual settings and finish or close the input wizard themselves in Loginom. Return to the original scenario graph.'+retry),
  {userOnly:true});
@@ -164,7 +194,7 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
  requireValue(Number.isFinite(deadline),'Release requires an explicit finite deadline');
  requireValue(!operation.transportUncertain,'The last browser call has not confirmed completion; inspect the operation again later');
  let settleWizard,beforeSettlement,openingConfirmation,portOpening;
- let draftReceipt=false,variableDraft=false,inputOpeningRefused=false;
+ let draftReceipt=false,variableDraft=false,inputOpeningRefused=false,consoleMenu=false;
  const bindInputOpening=async(ref,expected)=>{
   const opening=await channel.reconcileInputPortOpening(ref,expected);
   requireValue(opening.port_guid===expected.port_guid,'The stopped input opening port identity changed');
@@ -206,6 +236,9 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
    &&['wizard_step','set_wizard_field'].includes(gestures[0].verb)
    &&['WIZARD_STEP_NOT_CONFIRMED','WIZARD_FIELD_NOT_CONFIRMED'].includes(r.error?.code);
   variableDraft=calculatorVariableMappingRefusal(operation,r);
+  // Escape has its own receipt; a later release must still own this menu.
+  if(ownProcessConsoleMenu(operation,r))operation.processConsoleMenuRelease=true;
+  consoleMenu=operation.processConsoleMenuRelease===true;
   const ref=operation.lastReceipt,inputOpening=stoppedInputOpening(operation,r);
   if(ref.action_key==='node.input_port.open.internal'&&trace.some(e=>e.event==='input_port_menu_closed'
    ||e.event==='input_port_menu_issued'&&r.cleanup_complete===true&&r.status!=='SUCCEEDED'))
@@ -341,6 +374,7 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
  // visualizers open; return through the observed scenario control only.
  if(current.wizard.status==='absent'&&current.prepared_node_context?.surface==='views'&&sameNode(current.prepared_node_context,node))
   cleanup.views_returned=(await returnFromNodeViews(channel,node)).returned;
+ if(consoleMenu)await closeOwnProcessConsoleMenu(channel,node);
  return verifyRelease();
 }
 

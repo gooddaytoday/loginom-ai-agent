@@ -188,3 +188,17 @@ test('existing-output mask is temporary and never admits the hidden process cach
  assert.equal(blocked.verified,false);assert.equal(blocked.reason,'console_not_ready');assert.equal(blocked.processes,undefined);
  f.masks.length=0;assert.equal((await readNodeProcesses(f.page,{},f.readNode,false,true)).verified,true);
 });
+// D52 (series 10, scenario A13): Loginom's buffered split grid kept a duplicated
+// painted record after a scroll. The read still refuses every row and execution
+// claim, but keeps the cached filter state and history for a pre-launch refresh.
+test('a duplicated painted record refuses evidence but keeps the cached filter and history',async()=>{
+ const f=fixture();f.left.children.push(f.left.children[0]);
+ const r=await readNodeProcesses(f.page,{},f.readNode);
+ assert.equal(r.verified,false);assert.equal(r.reason,'duplicate_rendered_record');
+ assert.equal(r.processes,undefined);assert.equal(r.show_completed,true);
+ assert.deepEqual(r.native_history,[{process_id:'1',parent_id:null,caption:'Node',state:'completed',error:false},
+  {process_id:'1.1',parent_id:'1',caption:'Node',state:'completed',error:false}]);
+ f.child.data.id='2.1';
+ const broken=await readNodeProcesses(f.page,{},f.readNode);
+ assert.equal(broken.reason,'duplicate_rendered_record');assert.equal(broken.native_history,undefined);
+});

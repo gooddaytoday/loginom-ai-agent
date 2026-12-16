@@ -216,17 +216,26 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
       // Opening the native menu establishes the filter's actual cached state,
       // including an empty history. Never clear or delete earlier processes.
       await act(s,grid,'right_click');
-      s=await observe('completed process filter observed',s=>s.node_processes?.verified===true&&control(s,filter).length===1);
+      // D52: a duplicated painted record refuses every read until the list is
+      // rebuilt; only this pre-launch filter refresh can rebuild it.
+      const duplicated=s=>s.node_processes?.verified===false&&s.node_processes.reason==='duplicate_rendered_record'
+        &&typeof s.node_processes.show_completed==='boolean'&&Array.isArray(s.node_processes.native_history);
+      s=await observe('completed process filter observed',s=>(s.node_processes?.verified===true||duplicated(s))&&control(s,filter).length===1);
+      const repaint=duplicated(s);
       if(!s.node_processes.show_completed) {
         await act(s,filter);s=await observe('completed process history loaded',processes);
       } else {
-        if(s.node_processes.processes.length>=30&&s.node_processes.processes.every(p=>p.state==='completed'&&p.error===false)) {
+        // D52: an earlier failed group is as settled as a completed one; it must
+        // not disable the refresh for the rest of a long history.
+        const settled=p=>p.state==='completed'&&p.error===false||p.progress_state?.verified===true
+          &&p.progress_state.terminal===true&&p.progress_state.can_cancel===false;
+        if(repaint||s.node_processes.processes.length>=30&&s.node_processes.processes.every(settled)) {
           // Loginom's buffered view can duplicate a painted record after a
           // long sequence of insertions. Refresh the native history BEFORE
           // capturing a baseline: the filter recreates local record IDs, so
           // it must never be toggled while tracking an execution.
           const history=p=>p.processes.map(({process_id,parent_id,caption,state,error})=>({process_id,parent_id,caption,state,error}));
-          const previous=JSON.stringify(history(s.node_processes));
+          const previous=JSON.stringify(repaint?s.node_processes.native_history:history(s.node_processes));
           await act(s,filter);
           s=await observe('completed history temporarily hidden',s=>s.node_processes?.verified===true&&s.node_processes.show_completed===false);
           s=await observe('history refresh menu settled',s=>consoleVisible(s)&&control(s,grid,'right_click').length===1,{confirmIdentity:consoleMenuIdentity});
