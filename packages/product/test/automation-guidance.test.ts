@@ -292,3 +292,12 @@ test("D36 the linear regression card makes the response Real before the node", a
   expect(card).not.toContain("явно запрошенный Y")
   expect(new TextEncoder().encode(card).length).toBeLessThanOrEqual(6000)
 })
+
+// A13 live №4 (Beta 1): after a requested relink the upstream type changed and Dock's next_step said to replace the
+// Grouping (new node, then delete the old one); the agent refused to delete without an explicit request and stopped.
+// Owner decision 16.12: that replacement is part of the requested change; tell the user about it.
+test("A13 the deletion rule admits Dock's node replacement route and requires telling the user", () => {
+  expect(skill).toContain("Узел удаляй только по явной просьбе пользователя или по next_step замены узла от Dock")
+  expect(skill).toContain("(сообщи о замене)")
+  expect(Buffer.byteLength(skill)).toBeLessThanOrEqual(39_000)
+})
