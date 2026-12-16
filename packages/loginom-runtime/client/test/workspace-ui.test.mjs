@@ -175,6 +175,19 @@ test('tab bar discovery issues only a region then a fresh narrow tab click repor
   assert.equal(result.output.active_identity,'Черновик');
 });
 
+// D28 live B13 №2 (ses_d840565b7ffeDIabAaR4utPoS1, events 1359–1361): the observation read the active scenario tab as
+// «Сценарий Закрыть эту вкладку» while its close tool was shown, the gesture check read «Сценарий»; begin_wizard refused
+// WIZARD_CONTEXT_CHANGED «Wizard settings or package changed; observe again» and the source switch ended AMBIGUOUS.
+test('D28 the active tab identity ignores its transient close tool caption',async()=>{
+ const {page,target}=tabBarFixture();
+ page.tab.attrs.class='';target.attrs.class='x-tab-active';
+ const close=target.children.find(e=>e.attrs.class==='x-tab-close-btn');close.ownText='Закрыть эту вкладку';
+ const shown=(await page.execute({mode:'observe'})).output.active_identity;
+ close.style.display='none';
+ const hidden=(await page.execute({mode:'observe'})).output.active_identity;
+ assert.equal(shown,'Черновик');assert.equal(hidden,'Черновик');
+});
+
 test('tab navigation retains fresh context mask and dangerous-anchor guards',async()=>{
   for(const mode of ['changed_context','changed_epoch','mask','dialog','href','hidden','replacement']) {
     const {page,base,target}=tabBarFixture();

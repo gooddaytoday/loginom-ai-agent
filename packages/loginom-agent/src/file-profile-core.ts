@@ -851,11 +851,14 @@ function reply(p: Stored, cursor = 0) {
     confidence: p.confidence,
     encoding: p.encoding,
     dialect: p.dialect,
-    record_estimate: {
-      value: estimate,
-      interval: [Math.max(observed, Math.floor(estimate * 0.5)), Math.ceil(estimate * 1.5)],
-      method: "confirmed prefix byte density; heuristic interval, not a statistical guarantee",
-    },
+    // D28: when the confirmed bytes cover the whole file every record was observed; report that exact count.
+    record_estimate: p.coverage.confirmed_bytes === p.identity.size
+      ? { value: observed, interval: [observed, observed], method: "whole file read; every record observed" }
+      : {
+          value: estimate,
+          interval: [Math.max(observed, Math.floor(estimate * 0.5)), Math.ceil(estimate * 1.5)],
+          method: "confirmed prefix byte density; heuristic interval, not a statistical guarantee",
+        },
     anomalies: p.anomalies,
     scan: p.scan ? { ...p.scan, index: undefined } : undefined,
     columns: [] as Omit<Column, "nulls">[],

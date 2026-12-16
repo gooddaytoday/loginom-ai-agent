@@ -153,6 +153,35 @@ test('Import binding consumes its observed file witness after Files returns to t
  assert.notEqual(stale.status,'SUCCEEDED');assert.match(stale.error.message,/BINDING_SOURCE_UNVERIFIED/);assert.equal(checked,1);
 });
 
+// D28 live B13 №2 (ses_d840565b7ffeDIabAaR4utPoS1, calls 34–39) and lab-3 stand: the first Done source switch read the
+// delivered file row only because the delivery had left Files active; once its wizard had shown the graph, every repeat
+// was refused «storage file row is missing or ambiguous; observe the file again», even after a fresh dock_storage_source.
+test('D28 a Done source switch to a delivered file reads its Files row before the node gate, with the graph active',async t=>{
+ const node={document_id:'d',workflow_id:'flow',node_id:'import'},workflow={workflow_id:'flow',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'MF;TF-1;cnrNaviMode;b.s_Сервер',label:''}]};
+ const graph={complete:true,document_id:'d',workflow_ref:workflow,nodes:[{ref:node,type:'imports.text',label:'Source',inputs:[],outputs:[0]}],links:[],foreign_links:[]};
+ const ok=async()=>({verified:true,cleanup_complete:true,effect_possible:false}),witnesses=[];
+ const f=await sourceNavigation(t,undefined,{
+  nodeTargetAdapterFactory:()=>({observe:async()=>structuredClone(graph),preflight:ok,reconcile:ok,activateWorkflow:async()=>({...await ok(),status:'SUCCEEDED',document_id:'d',workflow_ref:workflow})}),
+  nodeApplyHandlers:new Map([['imports.text',{revision:'1',modes:['delimited'],validate:()=>{},configure:ok}]]),
+  nodeApplyDriverFactory:context=>({verifySource:async()=>{
+   f.showGraph();
+   try{witnesses.push(await context.resolveDeliveredSource('/worker/full.csv'));return ok();}
+   catch(error){error.nodePhaseRefusal={phase:'source',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}
+  },mapPorts:ok,openWizard:ok,finish:async mode=>({...await ok(),mode,settings_applied:true,execution_started:false}),waitExecution:ok,readOutput:ok,verifyContinuation:async()=>true}),
+ });
+ assert.equal(f.result.status,'SUCCEEDED');
+ const request={contract_revision:'1.0.0',document_id:'d',workflow_ref:workflow,target:{kind:'existing',type:'imports.text',ref:node},inputs:[],mode:'delimited',
+  parameters:{source_switch:{profile_id:'p',save_operation_id:'saved'},source:{kind:'verified_delivery',artifact_id:'a',upload_operation_id:'u'},settings:{source:{source_path:'/worker/full.csv'}}},
+  mappings:[],finish:'done',read:{ports:[],sample_rows:0,require_exact_numbers:false},budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000}};
+ for(const operation_id of ['switch-full','switch-full-2']) {
+  f.showGraph();
+  const result=await f.runtime.runNodeApply({...request,operation_id});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+ }
+ assert.equal(witnesses.length,2);
+ for(const w of witnesses){assert.equal(w.kind,'storage');assert.equal(w.destination,'/worker/full.csv');assert.equal(w.bytes,3);assert.equal(w.mtime,'native-time');}
+});
+
 test('production Import input scope accepts only Files-supported extensions inside session inputs',async t=>{
  const node={document_id:'d',workflow_id:'flow',node_id:'import'},workflow={workflow_id:'flow',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'MF;TF-1;cnrNaviMode;b.s_Сервер',label:''}]};
  const graph={complete:true,document_id:'d',workflow_ref:workflow,nodes:[{ref:node,type:'imports.text',label:'Source',inputs:[],outputs:[0]}],links:[],foreign_links:[]};

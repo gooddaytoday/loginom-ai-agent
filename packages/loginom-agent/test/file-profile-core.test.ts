@@ -364,3 +364,15 @@ test("a legacy OLE workbook is refused", async () => {
     await expect(profileFile(path, dir)).rejects.toThrow("LOGINOM_FILE_XLSX_UNSUPPORTED")
   })
 })
+
+// D28 live B13 №2: revenue.csv (4318 bytes, 240 records) was read whole, yet the profile reported the heuristic interval
+// [240, 360] next to status "sampled"; the agent then ran the large-file sample → full cycle for a 4 KB file.
+test("D28 a profile that confirmed the whole file reports its exact record count", async () => {
+  const rows = Array.from({ length: 240 }, (_, i) => `D-${String(i + 1).padStart(4, "0")};USD;${905836 + i}`).join("\n")
+  await fixture(`contract_id;currency;revenue\n${rows}\n`, async (path, dir) => {
+    const p = await csvProfile(path, dir)
+    expect(p.coverage.confirmed_bytes).toBe(p.identity.size)
+    expect(p.record_estimate.value).toBe(240)
+    expect(p.record_estimate.interval).toEqual([240, 240])
+  })
+})

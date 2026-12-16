@@ -5576,7 +5576,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       const checkExcelDestination=request.target.type==='exports.excel'&&getStorageBinding()?.document_id===request.document_id;
       if(!operation&&!graphOnly&&(serverDownloads||checkExcelDestination)){
         const proofs=new Map(),deadline=Math.min(admissionDeadline,now()+request.budgets.configure_ms);
-        const resolve=async(ref,receipt=scanReceipt,soapSource=false)=>{
+        const prove=async(ref,soapSource=false)=>{
           if(!proofs.has(ref)){
             // Restore Files before claiming the node gate. Compare the old
             // witness; a new reference from navigation cannot approve drift.
@@ -5585,8 +5585,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
               {signal,sourceOperation:operationId,deadlineAt:deadline,soapSource,consume:state=>serverSources.resolve(ref,{status:'SUCCEEDED',output:state})});
             proofs.set(ref,proof);
           }
-          return serverDownloads.bind(proofs.get(ref),receipt);
+          return proofs.get(ref);
         };
+        const resolve=async(ref,receipt=scanReceipt,soapSource=false)=>serverDownloads.bind(await prove(ref,soapSource),receipt);
         try{
           if(checkExcelDestination){
             const proof=await preflightExcelExportDestination(request,async path=>{
@@ -5603,6 +5604,11 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
               await verifyDeferredTextImportSources(request,history,resolve);
             }
             if(request.parameters.source?.kind==='storage')await resolve(request.parameters.source.server_source_ref);
+            // D28: a Done switch to a delivered file needs its native Files row. Read it here, like a storage
+            // source, rather than in whatever view is active at the source phase (after a wizard: the graph).
+            if(request.target.type==='imports.text'&&request.finish==='done'&&request.parameters.source_switch
+              &&request.parameters.source&&request.parameters.source.kind!=='storage'&&typeof request.parameters.settings?.source?.source_path==='string')
+              await prove(serverSources.referenceForPath(request.parameters.settings.source.source_path));
             if(['imports.text','imports.excel'].includes(request.target.type)&&request.parameters.source?.kind==='verified_sources')
               for(const source of request.parameters.source.sources)if(source.kind==='storage')await resolve(source.server_source_ref);
             if(request.target.type==='integration.soap_request'){

@@ -788,7 +788,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       &&!(getTid(parent)??'').startsWith('LoginForm;'),document.body);
     const sensitive = memoRead(element => !safeAncestors(element));
     const short = (value, limit = 240) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, limit);
-    const textOf = (element, fixedContext=false, separator=' ') => {
+    const textOf = (element, fixedContext=false, separator=' ', exclude=null) => {
       if (sensitive(element)) return '[REDACTED]';
       if (discoverRoots && !fixedContext) return short(element.getAttribute('aria-label') || element.getAttribute('title') || '');
       if (!fixedContext && requestedRoot && element!==requestedRoot && !requestedRoot.contains(element)
@@ -798,12 +798,15 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       while ((textNode = walker.nextNode()) && length < 2000) {
         charge();
         if (textNode.parentElement && !sensitive(textNode.parentElement) && visible(textNode.parentElement)
-          && !textNode.parentElement.closest('script,style,noscript,textarea')) {
+          && !textNode.parentElement.closest('script,style,noscript,textarea') && !(exclude && textNode.parentElement.closest(exclude))) {
           const value = textNode.textContent ?? ''; parts.push(value); length += value.length;
         }
       }
       return short(parts.join(separator));
     };
+    // D28: Ext shows the closable tab's «Закрыть эту вкладку» tool only while
+    // hovered; it is not part of the tab identity compared before gestures.
+    const tabCloseTool='.x-tab-close-btn';
     const identityOf = element => {
       const path = [];
       for (let parent = element, depth = 0; parent && depth < 64; depth++, parent = parent.parentElement) {
@@ -2781,7 +2784,7 @@ function readRenderedInputMapping(observation) {
         kind:'region',label:textOf(element),scope:scopeOf(element),visible:true,enabled:enabled(element),allowed_actions:[],
         signature:{tag:element.tagName.toLowerCase()},bounding_box:boxOf(element)}));
       return {origin:location.origin,authenticated:!!tids.get('MF;cntMain;tlbMainToolbar;btnAvatar')?.some(visible),
-        loginom_build:globalThis.bg?.app?.Version ?? null,workflow_ref:workflow,graph_identity:graphIdentity,active_identity:active ? textOf(active) : null,
+        loginom_build:globalThis.bg?.app?.Version ?? null,workflow_ref:workflow,graph_identity:graphIdentity,active_identity:active ? textOf(active,false,' ',tabCloseTool) : null,
         dom_epoch:{document:state.epoch,revision:state.revision},observation_kind:'roots',wizard,geometry,
         ...(storageName===null?{}:{observation_filter:{storage_name:storageName}}),
         scan:{complete:true,mutation_counts:{...state.mutations},visited_elements:dom.length,detail_elements:0,max_elements:maxElements,max_work:maxWork,max_ms:maxMs,
@@ -4497,7 +4500,7 @@ function readRenderedInputMapping(observation) {
       }
     }
     return { origin: location.origin, authenticated: !!tids.get('MF;cntMain;tlbMainToolbar;btnAvatar')?.some(visible), loginom_build: globalThis.bg?.app?.Version ?? null,
-      workflow_ref: workflow, graph_identity:graphIdentity, active_tab_ref:active?refOf(active):null, active_identity: active ? textOf(active) : null, package_identity: packageIdentity,
+      workflow_ref: workflow, graph_identity:graphIdentity, active_tab_ref:active?refOf(active):null, active_identity: active ? textOf(active,false,' ',tabCloseTool) : null, package_identity: packageIdentity,
       geometry,file_storage:fileStorage,wizard,wizard_pending_owner:pendingWizardOwner,workflow_navigation:workflowNavigation,navigation_context:navigationContext,node_context:nodeContext,table_settings:tableSettings,table_coverage:tableCoverage,process_console:processConsole,
       dom_epoch: {document:state.epoch,revision:state.revision},
       ...(wizardMessageDialog?{wizard_message_dialog:true}:{}),
