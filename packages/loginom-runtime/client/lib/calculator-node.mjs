@@ -463,8 +463,9 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
       selection:selection(s).map(({ref,signature,bounding_box,interaction})=>({ref,signature,bounding_box,interaction}))})}:{})});
     // Loginom can leave a visible port without an SVG shape after port Done.
     // The normal node selection redraws it before the next graph checkpoint.
-    await selectPreparedGraphNode(channel,graph,'select configured calculator after port commit',{
-     refreshReplacedBody:implementation?.refreshGraphBodyAfterPortCommit===true||implementation?.type==='research.factor_analysis'&&operation.nodeApply.request.mode==='apply'});
+    // D53: Loginom can also replace the settled SVG body after Done (Variables calculator, Grouping, Variables union):
+    // every type reselects a proved replacement of this same prepared body, once.
+    await selectPreparedGraphNode(channel,graph,'select configured calculator after port commit',{refreshReplacedBody:true});
     const finish=await finishConfiguredGraph(channel,executionDriver,mode,ctx.node);
     if(training)finish.training=training;
     if(mode==='execute')finish.continuation_surface=finishedImportSurface(await channel.observe({

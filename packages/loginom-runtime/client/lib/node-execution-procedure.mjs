@@ -305,8 +305,10 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
       if(!s||!launchReady(s))s=await channel.observe({condition:'native execution control for selected node',readOutputs:true,ready:launchReady});
       // Never repeat an issued or uncertain launch in this driver instance.
       launchAttempted=true;
+      // D53: a deactivation (or execution elsewhere) can keep Loginom redrawing the graph for a while. A refreshed
+      // attempt after a no-effect refusal binds only a quiet graph: two equal document epochs, not the next redraw.
       const result=await channel.perform({condition:'execute the configured graph node',initialObservation:s,
-        ready:launchReady,
+        ready:launchReady,confirmIdentity:s=>s.dom_epoch,
         resolve:s=>({verb:'execute_graph_node',ref:one(launch(s),'Unique native execution control required').ref}),
         identity:s=>{
           // A native graph redraw replaces the opaque body ref without changing

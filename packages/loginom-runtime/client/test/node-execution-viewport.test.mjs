@@ -85,6 +85,47 @@ for(const [name,receipt] of Object.entries({effect:{effect_possible:true},cleanu
  assert.equal(f.attempts,1);assert.equal(f.gestures,0);
  assert.equal(f.records.filter(e=>e.phase==='node_step_refresh_authorized').length,0);
 });
+// D53 live A10 (package check without the agent): right after deactivating «Соединение переменных» Loginom kept
+// redrawing the graph (revision 13243→13264 in 0.7 s). Each launch attempt was observed in that redraw and refused before
+// the gesture (UI_EPOCH_CHANGED twice, then GRAPH_EXECUTION_CONTEXT_CHANGED), and the run ended AMBIGUOUS. After a proved
+// no-effect refusal the next attempt waits for a quiet graph (two equal document epochs) instead of retrying into it.
+async function launchDuringRedraw(churn){
+ const f=await execution({offscreen:false,selectedInitially:true});await f.driver.launchGraph();
+ const workflow={prefix:'MF;TF-1',tab_tid:'tab'},records=[];
+ let reads=0,revision=0,attempts=0,gestures=0;
+ const operation={id:'union',action:{action_key:'node.apply',revision:'1'},deadline:10000,checkpoint:{document_id:'doc',workflow_ref:workflow}};
+ const channel=createNodeProcedure({operation,now:()=>1,wait:async()=>{},targetOrigin:'http://example.test',targetBuild:'7.4.2',
+  record:async e=>{records.push(e);return structuredClone(e)},wrapMutation:(code,options)=>({code,options}),
+  execute:async code=>{
+   if(typeof code==='string'){
+    if(++reads<=churn)revision++;
+    const s=f.snapshot();Object.assign(s,{origin:'http://example.test',loginom_build:'7.4.2',workflow_ref:workflow,
+     dom_epoch:{document:'doc',revision},scan:{complete:true}});
+    Object.assign(s.ui,{masks:[],dialogs:[],truncated:{elements:false,masks:false,dialogs:false}});
+    const control=s.ui.elements.find(e=>e.tid==='launch');control.ref='ui-launch';
+    control.graph_execution={node_id:'node',node_ref:'ui-body',mode:'execute',source:'native_selected_graph_node'};
+    return {status:'SUCCEEDED',output:s};
+   }
+   attempts++;
+   // The browser checks the bound document epoch before the gesture; the redraw is still running while reads<=churn.
+   const bound=Number(/"dom_epoch":\{"document":"doc","revision":(\d+)\}/.exec(code.code)?.[1]);
+   if(reads<=churn){revision++;}
+   if(bound!==revision)return {status:'NOT_APPLIED',operation_id:code.options.id,action_key:'ui.act',phase:'preconditions',
+    effect_possible:false,cleanup_complete:true,error:{code:'UI_EPOCH_CHANGED'},trace:[]};
+   gestures++;
+   return {status:'SUCCEEDED',operation_id:code.options.id,action_key:'ui.act',cleanup_complete:true,effect_possible:true};
+  }});
+ return {run:()=>channel.perform({...f.launchRequest,initialObservation:undefined}),records,get attempts(){return attempts},get gestures(){return gestures}};
+}
+test('D53 a launch during a graph redraw is bound only to a quiet graph',async()=>{
+ const f=await launchDuringRedraw(30);await f.run();
+ assert.equal(f.gestures,1);
+ const bound=f.records.filter(e=>e.phase==='node_observation_completed').at(-1);
+ assert.equal(bound.readiness.required_samples,2);
+ // A graph that never settles still ends in a refusal, without a gesture.
+ const endless=await launchDuringRedraw(1000);await assert.rejects(endless.run());assert.equal(endless.gestures,0);
+});
+
 const geometryRefusal={error:{code:'UI_REFERENCE_STALE',message:'Observed control geometry changed'}};
 test('graph launch refreshes once after a proved no-effect geometry refusal',async()=>{
  const fixture=await launchRecovery(undefined,{refusals:1,...geometryRefusal});await fixture.run();
