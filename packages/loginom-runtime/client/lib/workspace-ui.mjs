@@ -1229,7 +1229,9 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           &&(tids.get(getTid(e)+'>Настройка')??[]).filter(child=>panels[0].contains(child)
             &&child.querySelectorAll('.maptree-icon-wizard').length===1).length===1;
         const overflowOutputFolder=e=>boundOutputOverflow&&(preparedOutputPort.port===0||preparedOutputPort.node_icon_class==='bg-vendor-icon-filterdata'&&preparedOutputPort.port===1
-          ||['bg-vendor-icon-partition','bg-vendor-icon-coarseclasses'].includes(preparedOutputPort.node_icon_class)&&[1,2].includes(preparedOutputPort.port))
+          ||['bg-vendor-icon-partition','bg-vendor-icon-coarseclasses'].includes(preparedOutputPort.node_icon_class)&&[1,2].includes(preparedOutputPort.port)
+          // D32b: Ungroup has a second output (computed/seasonal); reopened «Разгруппировка: budget» overflowed its folder.
+          ||preparedOutputPort.node_icon_class==='bg-vendor-icon-ungroupdata'&&preparedOutputPort.port===1)
           // D20c: the native opening binds this icon to the node whose output wizard this operation opened (node,
           // port GUID, opening operation). Accept that node's own icon instead of a fixed list of types: reopened
           // Date/time (datereform) and Collapse (columnflipping) with long captions overflowed outside the list.

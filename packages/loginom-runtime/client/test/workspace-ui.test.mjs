@@ -10140,3 +10140,31 @@ test('D20c output folder overflow is bound by the opened node icon for Date/time
   assert.equal(page.events.filter(e=>e==='click').length,0);
  }
 });
+
+// D32b B15 reconciliation (reopened B15 package, sources run first; lab-3 stand): the second output of
+// «Разгруппировка: budget» opened with its «Выходные порты» crumb overflowed. Ungroup was not among the types whose
+// output 1 may use the bound folder, so port_context stayed unobserved and closing that output wizard was refused
+// (AMBIGUOUS, NODE_RELEASE_REFUSED).
+test('D32b output folder overflow is accepted for the bound Ungroup output 1 only',async()=>{
+ for(const [port,native,accepted] of [[0,0,true],[1,1,true],[2,2,false],[1,0,false]]){
+  const {page}=outputPortFinishFixture();
+  const find=suffix=>page.document.all().find(e=>e.attrs['data-tid']?.endsWith(suffix));
+  const socket=find('>Result'),settings=find('>Settings');
+  socket.children[0].attrs.class='bg-vendor-icon-deriveddatasourceoutputsocketdef';
+  settings.attrs['data-tid']=settings.attrs['data-tid'].replace('>Settings','>Настройка');settings.ownText='Настройка';
+  socket.style.display='none';settings.style.display='none';
+  const folder=find('>Outputs');
+  for(const e of page.document.all())if(e.attrs['data-tid'])e.attrs['data-tid']=e.attrs['data-tid'].replace('>Outputs','>Выходные_порты');
+  folder.ownText='Выходные порты';folder.style.display='none';
+  find('>Calc').children[0].attrs.class='bg-vendor-icon-ungroupdata';
+  const bound={direction:'output',port,native_index:native,port_guid:'out-guid',opening_operation_id:'open-output',node_icon_class:'bg-vendor-icon-ungroupdata'};
+  page.execute=async options=>clone(await vm.runInContext('('+workspaceUiCapability.toString()+')',page.context)(page,
+   {expected_build:build,expected_origin:origin,prepared_node_context:{node:{node_id:'node'},workflow_ref:{prefix:'MF;TF-1',navigation_path:[]}},...options},
+   async()=>({verified:true,surface:'wizard',node_id:'node',output_port:bound})));
+  const raw=await page.execute({mode:'observe'});
+  assert.equal(raw.status,'SUCCEEDED',port+'/'+native);
+  assert.equal(raw.output.wizard.port_context.status==='observed',accepted,port+'/'+native);
+  assert.equal(raw.output.ui.elements.filter(e=>e.allowed_actions.includes('finish_wizard')).length,accepted?1:0,port+'/'+native);
+  assert.equal(page.events.filter(e=>e==='click').length,0);
+ }
+});
