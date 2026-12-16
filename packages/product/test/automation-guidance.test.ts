@@ -283,3 +283,12 @@ test("REST record arrays route by document count and preserve an explicitly requ
   expect(json).toContain("(integration.rest_request.md)")
   expect(table).toContain("(integration.rest_request.md)")
 })
+
+// D36 live B05 №3 (Beta 1): the card kept an integer response integer, so the first regression was refused
+// (Loginom offers the «Выходное» role only to Real fields) and the agent added a converting Calculator.
+test("D36 the linear regression card makes the response Real before the node", async () => {
+  const card = await Bun.file(new URL("../skills/loginom-automation/references/nodes/datamining.lin_regression.md", import.meta.url)).text()
+  expect(card).toContain("Real — дробные поля и Y: целому Y Loginom не даёт роль «Выходное»")
+  expect(card).not.toContain("явно запрошенный Y")
+  expect(new TextEncoder().encode(card).length).toBeLessThanOrEqual(6000)
+})
