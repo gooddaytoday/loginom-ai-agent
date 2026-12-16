@@ -35,8 +35,42 @@ Types are `line`, `area`, `spline`, `column`, `area_range`,
 `error_bar`. Use `size_field` on `bubble`. X and series bindings accept
 integer, real or DateTime fields. Labels also accept text and Boolean.
 
-A verified receipt identifies the port and card and includes fields, X,
-orientation and ordered series. Each series has visibility, trace and point
+Use `axes:{x,left,right}` to configure one or more axes. Each accepts
+`show_grid`, `title`, `scale`, `user_range`, `min` and `max`. The X axis
+also accepts `column` and `labels_column`. Supply either `x` or `axes.x`.
+Only `left` and `right` accept `dynamic_data` (`none`, `value`, `percent`).
+Set `user_range:true` together with both bounds. Use numbers on `linear`
+and `log` scales and ISO dates or timestamps on `datetime`. Dates and
+timestamps without an offset are interpreted as UTC. When the range is
+already enabled, either bound can be changed independently. Set
+`user_range:false` to restore automatic bounds. Its receipt has `min` and
+`max` set to `null`.
+
+Series add and update accept `axis` (`left`, `right`), `color`,
+`line_width` (1–30), `point_size` (0–30), `labels_style` and `tooltip_style`.
+Width and point size are unavailable for `column`, `column_range`,
+`waterfall`, `bubble` and `heatmap`. `error_bar` also excludes point size.
+Both styles accept `default`, `none`, `value`, `percent`, `label`,
+`label_percent`, `label_value`, `percent_total`, `label_percent_total`
+and `x_value`. `default` inherits the general setting.
+
+`options` accepts chart-wide settings.
+
+- `title` sets the title. Use `""` to clear a chart or axis title.
+- `decimation` accepts `fast`, `extrema`, `lttb`. `scheme` accepts `default`,
+  `plotly_white`, `plotly_gray`, `plotly_dark`, `ggplot2`, `seaborn`.
+- `background_color` and series `color` accept `#RRGGBB`, `#RRGGBBAA` or
+  `null` to reset to the theme. Receipts use uppercase hex and omit opaque alpha.
+- `stacking` accepts `none`, `normal`, `percent`. `grouping` is available
+  with `stacking:"none"`. `rationing` and `tooltip_shared` are booleans.
+- `labels_style` and `tooltip_style` use the series styles except `default`.
+- `legend` accepts `top_left`, `top`, `top_right`, `left`, `none`, `right`,
+  `bottom_left`, `bottom`, `bottom_right`. Enable `navigator` only with
+  `horizontal:false`.
+
+A verified receipt identifies the port and card and includes `axes`, legacy
+`x`, `options`, orientation, fields and ordered series with their styles.
+Each series has visibility, trace and point
 counts, and up to eight plotted samples. `series_total` counts all series.
 `series_truncated:true` means the receipt contains only the leading series
 that fit the budget and omits fields and samples. `fields_total` counts all
@@ -51,6 +85,8 @@ open package's memory, with `package_saved:false`.
 `VISUALIZER_CARD_REQUIRED` and `VISUALIZER_FIELD_UNAVAILABLE` identify
 precondition failures. `CHART_SERIES_OUT_OF_RANGE` means an index was invalid.
 `CHART_EXTRA_FIELD_UNSUPPORTED` means an extra field does not apply to the
-chosen type. `CHART_HEATMAP_DATETIME_UNSUPPORTED` prevents a Studio 7.4.2
+chosen type. `CHART_AXIS_RANGE_INVALID` means missing or incompatible bounds.
+`CHART_OPTIONS_CONFLICT` reports a grouping or navigator conflict with the
+resulting chart settings. `CHART_HEATMAP_DATETIME_UNSUPPORTED` prevents a Studio 7.4.2
 rendering failure. Inspect the original operation after
 `CHART_CONFIGURATION_UNCONFIRMED` before applying any further changes.

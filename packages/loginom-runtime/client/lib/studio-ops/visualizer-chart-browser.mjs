@@ -1,5 +1,5 @@
 // Serialized with shared-browser.mjs into the prepared Studio document.
-export async function chartSurface(rt,{task,step,arg,port,view,modal},renderSeries) {
+export async function chartSurface(rt,{task,step,arg,port,view,modal},renderSeries,makeControls) {
   const {need,visible,all,exact,one,native,hitPoint,requireSession,classifyOverlays,readCompleteStoreRows}=rt;
   const q=task.parameters;
   let session;
@@ -220,19 +220,27 @@ export async function chartSurface(rt,{task,step,arg,port,view,modal},renderSeri
       && JSON.stringify(renderChart(proof.observation))===JSON.stringify(proof.series),'Chart proof changed');
     return proof.result;
   }
+  if (step==='recover_settings') {
+    need(clear() && proof?.base===base && proof.signature===signature
+      && Object.entries(arg).every(([key,value])=>JSON.stringify(value)===JSON.stringify(proof.observation[key])),
+    'Chart settings changed');
+    return proof.result;
+  }
   if (step==='render') return clear()?renderChart(arg):null;
   if (step==='invert' || step==='open_editor') {
     if (!clear()) return null;
-    return hitPoint(button(chartRoot,step==='invert'?'btnInvert':arg==='axes'?'btnAxesOptions':'btnSeriesOptions'));
+    const editorButton={axes:'btnAxesOptions',series:'btnSeriesOptions',options:'btnChartOptions'};
+    return hitPoint(button(chartRoot,step==='invert'?'btnInvert':editorButton[arg]));
   }
 
-  const title=modal==='axes'?'AxesEditor':'SeriesEditor';
-  const modalObject=modal==='axes'?base.FAxesEditor:base.FSeriesEditor;
+  const title={axes:'AxesEditor',series:'SeriesEditor',options:'ParametresEditor'}[modal];
+  const modalObject=base['F'+title];
   const dialog=one(classifyOverlays().dialogs.filter(el=>tag(el)?.endsWith('ModalWindow_'+title)),title);
   const nativeDialog=modalObject?.View?.el?.dom??modalObject?.FView?.el?.dom;
   const content=modalObject?.FModalWindowContent;
-  const owned=dialog && modalObject && (!visible(nativeDialog) || nativeDialog===dialog
-    || nativeDialog.contains(dialog) || dialog.contains(nativeDialog));
+  const owned=dialog && (modal==='options'?tag(dialog)===tag(chartRoot)+';ModalWindow_'+title:
+    modalObject && (!visible(nativeDialog) || nativeDialog===dialog
+      || nativeDialog.contains(dialog) || dialog.contains(nativeDialog)));
   if (step==='editor_present') return Boolean(owned);
   if (step==='editor_closed') return !dialog && clear();
   if (!owned) return null;
@@ -257,7 +265,10 @@ export async function chartSurface(rt,{task,step,arg,port,view,modal},renderSeri
     return hitPoint((named.length===1?named[0]:items[0])?.el.dom);
   }
   if (overlay.menus.length) return null;
-  if (step==='editor_ready') return Boolean(content && (modal==='axes'?component(dialog,'cbxAxisType'):grid));
+  if (step==='editor_ready') {
+    if (modal==='options') return Boolean(component(dialog,'ParametresEditor;edtChartTitle'));
+    return Boolean(content && (modal==='axes'?component(dialog,'tabAxes'):grid));
+  }
   if (step==='cancel' || step==='apply') return hitPoint(button(dialog,step==='apply'?'btnApply':'btnCancel'));
   if (step==='apply_enabled') {
     const apply=component(dialog,'btnApply');
@@ -276,16 +287,17 @@ export async function chartSurface(rt,{task,step,arg,port,view,modal},renderSeri
     need(combo && !combo.getValue(),'Chart link did not clear');
     return true;
   }
-  if (modal==='axes') {
-    const scale=component(dialog,'cbxAxisType');
-    if (step==='axis_state') return {
-      column:base.FParametresLinks.XDataColumnName||'',labels_column:base.FParametresLinks.LabelsColumnName||'',
-      scale:mapped(scale.getValue(),task.scales),
-    };
-    need(step==='set_scale','Unknown axis step');
-    choose(scale,task.scales.indexOf(arg),'Value');
+  const controls=makeControls(task,rt,dialog,component,choose);
+  if (step==='axis_state') return Object.fromEntries(['x','left','right'].map(name=>
+    [name,controls.axisState(name,base.FParametresLinks)]));
+  if (step==='axis_tab') {
+    controls.axisTab(arg);
     return true;
   }
+  if (step==='set_axis') return controls.setAxis(arg);
+  if (step==='options_state') return controls.optionsState();
+  if (step==='set_options') return controls.setOptions(arg);
+  if (step==='set_series_style') return controls.setSeries(arg);
 
   const records=readSeriesStore(grid.getStore());
   if (!records) return null;
@@ -326,9 +338,10 @@ export async function chartSurface(rt,{task,step,arg,port,view,modal},renderSeri
   }
   if (step==='series_state') return records.map((record,index)=>{
     select(index);
+    controls.seriesTab(0);
     const type=mapped(component(dialog,'cbxSerieType').getValue(),task.types);
     const name=component(dialog,'edtSerieTitle').getValue()??'';
-    return {name,type,...bindings(record)};
+    return {name,type,...bindings(record),...controls.seriesState()};
   });
   if (step==='set_title') {
     const title=component(dialog,'edtSerieTitle');
@@ -338,6 +351,7 @@ export async function chartSurface(rt,{task,step,arg,port,view,modal},renderSeri
   }
   need(step==='select_series','Unknown series step');
   select(arg.index);
+  controls.seriesTab(0);
   choose(component(dialog,'cbxSerieType'),task.types.indexOf(arg.type),'Value');
   return {y_max:task.extras.y_max.includes(arg.type),size_field:task.extras.size_field.includes(arg.type)};
 
@@ -345,7 +359,7 @@ export async function chartSurface(rt,{task,step,arg,port,view,modal},renderSeri
     need(combo,'Chart combo unavailable');
     if (combo.getValue()===value) return;
     const record=one(combo.getStore().getRange().filter(row=>row.data[property]===value),'Chart combo item');
-    need(record && !combo.disabled,'Chart combo item unavailable');
+    need(record && !combo.disabled && !combo.isDisabled?.(),'Chart combo item unavailable');
     combo.setValue(value);
     combo.fireEvent('select',combo,record);
     need(combo.getValue()===value,'Chart combo value unconfirmed');

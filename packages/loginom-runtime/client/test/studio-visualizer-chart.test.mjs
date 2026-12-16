@@ -43,6 +43,145 @@ test('read can create an empty chart explicitly and returns to the prepared scen
   assert.equal(f.atScenario(),true);
 });
 
+test('configure returns axis settings and preserves the legacy X receipt',async()=>{
+  const f=chartFixture();
+  const x={column:'Step',labels_column:'City',scale:'linear'};
+  const settings={title:'Шаг',show_grid:false,...x};
+  const result=await f.run({axes:{x:settings}});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.x,x);
+  for (const [key,value] of Object.entries(settings)) assert.equal(result.output.axes.x[key],value);
+  assert.ok(result.output.axes.left);
+  assert.ok(result.output.axes.right);
+  assert.equal(result.output.package_saved,false);
+  assert.equal(f.atScenario(),true);
+});
+
+test('all axes preserve their own scale, bounds, grid, title and dynamics',async()=>{
+  const f=chartFixture();
+  const request={
+    x:{column:'Day',labels_column:'City',title:'Дата',show_grid:false,scale:'datetime',user_range:true,
+      min:'2026-03-01T10:00:00+03:00',max:'2026-03-02'},
+    left:{title:'Слева',show_grid:false,scale:'log',user_range:true,min:1,max:100,dynamic_data:'percent'},
+    right:{title:'Справа',show_grid:true,scale:'linear',user_range:true,min:-3.5,max:29.25,dynamic_data:'value'},
+  };
+  const axes={...request,x:{...request.x,min:'2026-03-01T07:00:00.000Z',max:'2026-03-02T00:00:00.000Z'}};
+  for (const patch of [{axes:request},{action:'read'}]) {
+    const result=await f.run(patch);
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(result.output.axes,axes);
+    assert.deepEqual(result.output.x,{column:'Day',labels_column:'City',scale:'datetime'});
+  }
+  const adjusted=await f.run({axes:{left:{max:90},right:{title:'',user_range:false}}});
+  assert.equal(adjusted.status,'SUCCEEDED',JSON.stringify(adjusted));
+  assert.deepEqual(adjusted.output.axes,{...axes,left:{...axes.left,max:90},
+    right:{...axes.right,title:'',user_range:false,min:null,max:null}});
+});
+
+test('range and axis input errors are rejected before creating a card or applying an editor',async()=>{
+  const f=chartFixture();
+  for (const left of [
+    {user_range:true,min:1},
+    {user_range:true,min:'2026-03-01',max:2},
+    {scale:'datetime',user_range:true,min:'2026-02-30',max:'2026-03-01'},
+    {scale:'datetime',user_range:true,min:1,max:2},
+    {user_range:false,min:1,max:2},
+    {min:1,max:2},
+  ]) {
+    const result=await f.run({axes:{left}});
+    assert.equal(result.error?.code,'CHART_AXIS_RANGE_INVALID',JSON.stringify(result));
+    assert.equal(result.effect_possible,false);
+  }
+  await assert.rejects(f.run({axes:{x:{dynamic_data:'none'}}}),/unknown field dynamic_data/);
+  await assert.rejects(f.run({x:{column:'Step'},axes:{x:{title:'Шаг'}}}),/either x or axes\.x/);
+  assert.deepEqual(f.events,[]);
+  assert.equal(f.atScenario(),true);
+});
+
+test('series styling follows the selected row and resets color with the undo gesture',async()=>{
+  const f=chartFixture();
+  const style={axis:'right',color:'#1266AA',line_width:7,point_size:0,labels_style:'label_value',tooltip_style:'x_value'};
+  const added=await f.run({series_add:[{y:'Step'},{y:'Value',...style}]});
+  assert.equal(added.status,'SUCCEEDED',JSON.stringify(added));
+  assert.partialDeepStrictEqual(added.output.series,[{axis:'left',color:null},style]);
+
+  const colored=await f.run({series_update:[{index:1,color:'#1266aaa6'}],series_move:{from_index:1,to_index:0}});
+  assert.equal(colored.status,'SUCCEEDED',JSON.stringify(colored));
+  assert.partialDeepStrictEqual(colored.output.series,[{...style,color:'#1266AAA6'},{axis:'left',color:null}]);
+
+  for (let i=0;i<2;i++) {
+    const result=await f.run({series_update:[{index:0,color:null}]});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.partialDeepStrictEqual(result.output.series,[{...style,color:null},{axis:'left',color:null}]);
+  }
+  assert.deepEqual(f.events.filter(event=>event.startsWith('undo:')),['undo:SerieOptionsAdvanced;clrSerie']);
+  assert.equal(f.events.filter(event=>event==='apply-series').length,3);
+});
+
+test('series type restrictions reject unavailable sizes before any change',async()=>{
+  const f=chartFixture();
+  for (const type of ['column','column_range','waterfall','bubble','heatmap','error_bar']) {
+    for (const size of [{point_size:4},...(type==='error_bar'?[]:[{line_width:2}])]) {
+      const result=await f.run({series_add:[{y:'Value',type,...size}]});
+      assert.equal(result.error?.code,'CHART_EXTRA_FIELD_UNSUPPORTED',JSON.stringify(result));
+      assert.equal(result.effect_possible,false);
+    }
+  }
+  assert.deepEqual(f.events,[]);
+  assert.equal((await f.run({series_add:[{y:'Value',type:'error_bar',line_width:3}]})).status,'SUCCEEDED');
+  const changed=await f.run({series_update:[{index:0,type:'heatmap',line_width:3}]});
+  assert.equal(changed.error?.code,'CHART_EXTRA_FIELD_UNSUPPORTED');
+  assert.equal(changed.effect_possible,false);
+  assert.equal(f.events.filter(event=>event==='apply-series').length,1);
+});
+
+test('general settings and legend round-trip and background reset uses undo',async()=>{
+  const f=chartFixture();
+  const options={title:'Итоги мая',decimation:'lttb',scheme:'seaborn',background_color:'#1266AAA6',
+    stacking:'none',grouping:false,rationing:true,labels_style:'percent_total',tooltip_style:'x_value',
+    tooltip_shared:true,legend:'none',navigator:true};
+  const added=await f.run({options});
+  assert.equal(added.status,'SUCCEEDED',JSON.stringify(added));
+  assert.deepEqual(added.output.options,options);
+  for (const patch of [{stacking:'percent',legend:'top_left',background_color:null,title:''},
+    {stacking:'none',grouping:true,legend:'bottom_right'},{background_color:null}]) {
+    const result=await f.run({options:patch});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    Object.assign(options,patch);
+    assert.deepEqual(result.output.options,options);
+    assert.equal(result.output.package_saved,false);
+    assert.equal(result.output.returned_to_scenario,true);
+  }
+  assert.deepEqual(f.events.filter(event=>event.startsWith('undo:')),['undo:ParametresEditor;clrChart']);
+  assert.equal(f.events.filter(event=>event==='apply-options').length,3);
+});
+
+test('the final stacking and orientation control conflicts before chart or series changes',async()=>{
+  const f=chartFixture();
+  for (const patch of [{options:{stacking:'normal',grouping:false}},{horizontal:true,options:{navigator:true}}]) {
+    const result=await f.run(patch);
+    assert.equal(result.error?.code,'CHART_OPTIONS_CONFLICT',JSON.stringify(result));
+    assert.equal(result.effect_possible,false);
+  }
+  assert.deepEqual(f.events,[]);
+  assert.equal((await f.run({options:{stacking:'normal',navigator:true}})).status,'SUCCEEDED');
+  assert.equal((await f.run({horizontal:true})).status,'SUCCEEDED');
+  for (const options of [{grouping:true},{navigator:true}]) {
+    const result=await f.run({options,series_add:[{y:'Value'}]});
+    assert.equal(result.error?.code,'CHART_OPTIONS_CONFLICT',JSON.stringify(result));
+    assert.equal(result.effect_possible,false);
+    assert.ok(!f.events.includes('apply-series'));
+  }
+  const switched=await f.run({horizontal:false,options:{stacking:'none',grouping:true,navigator:true}});
+  assert.equal(switched.status,'SUCCEEDED',JSON.stringify(switched));
+  assert.equal(switched.output.horizontal,false);
+  assert.partialDeepStrictEqual(switched.output.options,{stacking:'none',grouping:true,navigator:true});
+  const disabled=await f.run({horizontal:true,options:{navigator:false}});
+  assert.equal(disabled.status,'SUCCEEDED',JSON.stringify(disabled));
+  assert.equal(disabled.output.horizontal,true);
+  assert.equal(disabled.output.options.navigator,false);
+});
+
 test('configure confirms the order and rendering of all 14 series including duplicates and empty names',async()=>{
   const f=chartFixture();
   const types=findStudioOp('dock_visualizer_chart').tool.inputSchema.properties.series_add.items.properties.type.enum;
@@ -231,24 +370,22 @@ test('oversized series lists deliver a verified ordered prefix on configure and 
   const [y,y_max,color_field]=columns.slice(-3).map(([name])=>name);
   const series_add=Array.from({length:20},(_,i)=>({
     name:`Серия ${i} `.padEnd(160,'С'),type:'area_range',y,y_max,color_field,
+    axis:i%2?'right':'left',color:'#1266AAA6',line_width:10,point_size:12,labels_style:'percent',tooltip_style:'value',
   }));
   const f=chartFixture({columns});
-  const op=findStudioOp('dock_visualizer_chart');
-  const args=f.request({series_add});
-  const {browserTask}=op.prepare(args,f.workspaceContext);
-  const task={...browserTask,operationId:args.operation_id,deadline:Date.now()+10_000};
-  const setup=await f.execute('async page=>'+op.browserCode(task));
-  assert.equal(setup.status,'SUCCEEDED',JSON.stringify(setup.error));
+  const axes={left:{title:'Левая '.padEnd(160,'Я')},right:{title:'Правая '.padEnd(160,'Я')}};
+  const options={title:'Диаграмма '.padEnd(240,'Я'),scheme:'plotly_gray',background_color:'#1266AA'};
+  assertDelivered(await f.run({series_add,axes,options}));
   for (const request of [{action:'configure',horizontal:true},{action:'read'}]) {
     const result=await f.run(request);
     assertDelivered(result);
     assert.equal(result.output.horizontal,true);
+    assert.partialDeepStrictEqual(result.output,{axes,options});
     assert.equal(result.output.series_total,20);
     assert.equal(result.output.series_truncated,true);
     const {series}=result.output;
     assert.ok(series.length>0 && series.length<20);
-    assert.deepEqual(series.map(({index,name})=>[index,name]),
-      series_add.slice(0,series.length).map(({name},index)=>[index,name]));
+    assert.partialDeepStrictEqual(series,series_add.slice(0,series.length).map((row,index)=>({index,...row})));
     assert.ok(series.every(row=>row.sample_points.length===0));
     assert.deepEqual(result.output.fields,[]);
     assert.equal(result.output.fields_total,240);
@@ -323,6 +460,21 @@ test('verifyCode recovers the completed operation without repeating creation or 
   assert.deepEqual(f.events,before);
 });
 
+test('verification of an open chart refuses an altered title even with the same render samples',async()=>{
+  const f=chartFixture();
+  const op=findStudioOp('dock_visualizer_chart');
+  const args=f.request({options:{title:'Original'},return_to_scenario:false});
+  const {browserTask}=op.prepare(args,f.workspaceContext);
+  const task={...browserTask,operationId:args.operation_id,deadline:Date.now()+10_000};
+  const result=await f.execute('async page=>'+op.browserCode(task));
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(await f.execute(op.verifyCode(task)),result);
+  f.setChartTitle('Changed in Studio');
+  await assert.rejects(f.execute(op.verifyCode(task)),/Chart settings changed/);
+  assert.equal(f.atScenario(),false);
+  assert.equal(f.events.filter(event=>event==='apply-options').length,1);
+});
+
 const portGuid='11111111-1111-1111-1111-111111111111';
 const viewGuid='22222222-2222-2222-2222-222222222222';
 
@@ -384,7 +536,12 @@ function chartFixture({
     FParametresLinks:{XDataColumnName:'',LabelsColumnName:''},FParametres:{Data:{Inverted:false}},
     FSeries:{Store:makeStore([])},
   });
-  let series=[], scale=0, vendorSelected=[];
+  const blankAxis={grid:true,title:'',scale:0,manual:false,min:null,max:null,dynamic:0};
+  const defaultColor=()=>({r:0,g:0,b:0,a:1,mask:128});
+  let axes=Array.from({length:3},()=>({...blankAxis}));
+  let options={title:'',decimation:0,scheme:'',color:defaultColor(),stacking:0,grouping:true,
+    rationing:false,labels:1,tooltip:2,shared:false,legend:5,navigator:false,inverted:false};
+  let series=[], vendorSelected=[];
   const vendor=el(root,viewsTid+';colVendors_Визуализаторы>Табличное_представление>Диаграмма;TreeText',
     ()=>{vendorSelected=[{data:{text:'Диаграмма',vendor:true}}];});
   const nativePanel=dom(panel);
@@ -449,7 +606,7 @@ function chartFixture({
       }
     }
     plot._fullData=traces;
-    const axis={type:['linear','log','date'][scale],
+    const axis={type:['linear','log','date'][axes[0].scale],
       ticktext:base.FParametresLinks.LabelsColumnName?['A','B','C']:[]};
     plot._fullLayout={[horizontal?'yaxis':'xaxis']:axis};
     plot.querySelectorAll=selector=>traces.filter(trace=>selector.includes('.'+trace.type+'layer')).map(trace=>({
@@ -459,21 +616,27 @@ function chartFixture({
   };
   rerender();
   el(chartRoot,viewsTid+';ChartView;btnInvert',()=>{
-    base.FParametres.Data.Inverted=!base.FParametres.Data.Inverted;rerender();
+    base.FParametres.Data.Inverted=options.inverted=!options.inverted;rerender();
   },{});
 
-  function openEditor(axes) {
-    const kind=axes?'AxesEditor':'SeriesEditor';
+  for (const suffix of ['btnSave','btnSaveAs']) {
+    el(document.body,'MF;'+suffix,()=>assert.fail('Chart must not save the package'),{});
+  }
+
+  function openEditor(kind) {
     const modalTid=viewsTid+';ChartView;ModalWindow_'+kind;
     const dialog=el(document.body,modalTid,null,{modal:true});
     dialog.className='x-window';
     const apply=el(dialog,modalTid+';btnApply',()=>{
       assert.ok(!applyCmp.disabled);
-      if (axes) {
+      if (kind==='AxesEditor') {
         base.FParametresLinks=links;
-        scale=axisType;
+        axes=draftAxes.map(axis=>axis.manual && (axis.min==null || axis.max==null)?{...axis,manual:false}:axis);
+      } else if (kind==='ParametresEditor') {
+        options=draftOptions;
+        base.FParametres.Data.Inverted=options.inverted;
       } else series=draft.filter(row=>!row.data.Deleted);
-      events.push(axes?'apply-axes':'apply-series');
+      events.push('apply-'+({AxesEditor:'axes',SeriesEditor:'series',ParametresEditor:'options'})[kind]);
       rerender();
       dialog.remove();
     },{disabled:true});
@@ -484,30 +647,96 @@ function chartFixture({
 
     const numeric=rows.filter(row=>row.data.DataType>=2&&row.data.DataType<=4);
     const enumRows=n=>Array.from({length:n},(_,Value)=>({data:{Value}}));
-    const input=(suffix,read,set,options=[])=>el(dialog,modalTid+';'+suffix,null,{
-      getValue:read,setValue(value){set(value);dirty();},fireEvent(){},getStore:()=>({getRange:()=>options}),
+    const input=(suffix,read,set,options=[],disabled=()=>false)=>el(dialog,modalTid+';'+suffix,null,{
+      getValue:read,isDisabled:disabled,
+      setValue(value){assert.equal(disabled(),false);set(value);dirty();},
+      fireEvent(){},getStore:()=>({getRange:()=>options}),
     });
+    const colorInput=(suffix,get,set)=>{
+      const field=el(dialog,modalTid+';'+suffix,null,{
+        getValue:()=>get().mask & 128?'':'1266AA',
+        getColor:get,setColor:value=>{set(value);dirty();},
+        setValue:()=>assert.fail('Use the native color picker API'),
+      });
+      const undo=el(field,null,()=>{
+        assert.ok(realMouse,'Resetting a color requires a mouse gesture');
+        set(defaultColor());dirty();
+        events.push('undo:'+suffix);
+      });
+      components.get(field.id).triggers={undo:dom(undo)};
+      return [field,undo];
+    };
     const link=(suffix,read,set,options)=>{
-      input(suffix+';cbxColumn',read,set,options);
-      el(dialog,modalTid+';'+suffix+';btnDelete',()=>{
+      const combo=input(suffix+';cbxColumn',read,set,options);
+      const remove=el(dialog,modalTid+';'+suffix+';btnDelete',()=>{
         assert.ok(realMouse,'Clearing a link requires a mouse gesture');
         set('');dirty();
       },{});
+      return [combo,remove];
     };
     const links={...base.FParametresLinks};
-    let axisType=scale;
+    const draftAxes=structuredClone(axes), draftOptions=structuredClone(options);
     const draft=structuredClone(series);
     let selected=draft[0];
-    if (axes) {
-      input('cbxAxisType',()=>axisType,value=>{axisType=value;},enumRows(3));
-      link('LinkEditor',()=>links.XDataColumnName,value=>{
-        links.XDataColumnName=value;
-        if (value==='Day') axisType=2;
-      },numeric);
-      link('LinkEditor-1',()=>links.LabelsColumnName,value=>{links.LabelsColumnName=value;},rows);
+    if (kind==='AxesEditor') {
+      let activeAxis=0;
+      const tabs=draftAxes.map((axis,i)=>{
+        const id=i?'AxisEditor-'+i:'AxisEditor';
+        const field=(tid,key,choices=[])=>input(id+';'+tid,()=>axis[key],value=>{axis[key]=value;},choices);
+        const controls=[
+          field('chbShowGrid','grid'),field('edtAxisTitle','title'),field('cbxAxisType','scale',enumRows(3)),
+          field('chbUserRange','manual'),
+        ];
+        for (const [prefix,date] of [['dtfld',true],['nmbr',false]]) {
+          for (const [edge,suffix] of [['min','Min'],['max','Max']]) {
+            const field=input(id+';'+prefix+'Axis'+suffix,()=>axis[edge],value=>{axis[edge]=value;});
+            field.checkVisibility=()=>field.isConnected && activeAxis===i && axis.manual && (axis.scale===2)===date;
+          }
+        }
+        if (i) controls.push(field('cbxDynamicData','dynamic',enumRows(3)));
+        else {
+          controls.push(...link(id+';ParametresLinksEditor;LinkEditor',()=>links.XDataColumnName,value=>{
+            links.XDataColumnName=value;
+            if (value==='Day') axis.scale=2;
+          },numeric));
+          controls.push(...link(id+';ParametresLinksEditor;LinkEditor-1',()=>links.LabelsColumnName,
+            value=>{links.LabelsColumnName=value;},rows));
+        }
+        return controls;
+      });
+      const activate=index=>{
+        activeAxis=index;
+        tabs.forEach((controls,i)=>controls.forEach(field=>{field.style.display=i===index?'':'none';}));
+      };
+      activate(0);
+      el(dialog,modalTid+';tabAxes',null,{setActiveTab:activate});
       return;
     }
-    const optionsPanel=el(dialog,modalTid+';pnlSerieOptions');
+    if (kind==='ParametresEditor') {
+      const field=(suffix,key,choices=[],disabled)=>input('ParametresEditor;'+suffix,
+        ()=>draftOptions[key],value=>{draftOptions[key]=value;},choices,disabled);
+      field('edtChartTitle','title');
+      field('cbxDecimation','decimation',enumRows(3));
+      field('cbxScheme','scheme',['','PLOTLY_WHITE','PLOTLY_GRAY','PLOTLY_DARK','GGPLOT2','SEABORN']
+        .map(Value=>({data:{Value}})));
+      colorInput('ParametresEditor;clrChart',()=>draftOptions.color,value=>{draftOptions.color=value;});
+      field('cbxStacking','stacking',enumRows(3));
+      field('chbGrouping','grouping',[],()=>draftOptions.stacking!==0);
+      field('chbRationing','rationing');
+      field('cbxLabelsStyle','labels',enumRows(10).slice(1));
+      field('cbxToolTipStyle','tooltip',enumRows(10).slice(1));
+      field('chbTooltipShared','shared');
+      field('cbxLegendAlign','legend',enumRows(9));
+      field('chbNavigator','navigator',[],()=>draftOptions.inverted);
+      field('chbInverted','inverted');
+      return;
+    }
+    const basic=[], advanced=[];
+    const activateSeriesTab=index=>{
+      for (const [i,group] of [basic,advanced].entries())
+        group.forEach(field=>{field.style.display=i===index?'':'none';});
+    };
+    const optionsPanel=el(dialog,modalTid+';pnlSerieOptions',null,{setActiveTab:activateSeriesTab});
     const gridRows=new Map();
     const addCheck=record=>{
       const cellTid=record.data.Name?modalTid+';colDeleted_'+record.data.Name:null;
@@ -533,7 +762,8 @@ function chartFixture({
       getView:()=>({getNode:record=>gridRows.get(record)}),
     });
     const addRow=(Name,YDataColumnName)=>{
-      const row={data:{Name,Type:0,SerieLinks:{...emptyLinks(),YDataColumnName}}};
+      const row={data:{Name,Type:0,SerieLinks:{...emptyLinks(),YDataColumnName},
+        axis:1,color:defaultColor(),width:2,size:4,labels:0,tooltip:0}};
       draft.push(row);
       addCheck(row);
       dirty();
@@ -567,20 +797,32 @@ function chartFixture({
         draft.splice(i+delta,0,draft.splice(i,1)[0]);dirty();
       },{});
     }
-    input('cbxSerieType',()=>selected?.data.Type,value=>{
+    basic.push(input('cbxSerieType',()=>selected?.data.Type,value=>{
       if (maskSeriesEdits && selected.data.Type===13) beginRedraw();
       selected.data.Type=value;
-    },enumRows(14));
-    input('edtSerieTitle',()=>selected?.data.Name,value=>{
+    },enumRows(14)));
+    basic.push(input('edtSerieTitle',()=>selected?.data.Name,value=>{
       if (maskSeriesEdits) beginRedraw();
       selected.data.Name=value;
-    });
+    }));
     for (const [i,key] of Object.keys(emptyLinks()).entries()) {
-      link('LinkEditor-'+(i+2),()=>selected?.data.SerieLinks[key],value=>{selected.data.SerieLinks[key]=value;},numeric);
+      basic.push(...link('LinkEditor-'+(i+2),()=>selected?.data.SerieLinks[key],
+        value=>{selected.data.SerieLinks[key]=value;},numeric));
     }
+    const noWidth=()=>[3,7,9,12,13].includes(selected?.data.Type);
+    const field=(tid,key,choices=[],disabled)=>input('SerieOptionsAdvanced;'+tid,()=>selected?.data[key],
+      value=>{selected.data[key]=value;},choices,disabled);
+    advanced.push(field('cbxSerieAxis','axis',enumRows(3).slice(1)),
+      ...colorInput('SerieOptionsAdvanced;clrSerie',()=>selected?.data.color,value=>{selected.data.color=value;}),
+      field('nmbrLineWidth','width',[],noWidth),
+      field('nmbrPointSize','size',[],()=>noWidth() || selected?.data.Type===10),
+      field('cbxSerieLabelsStyle','labels',enumRows(10)),
+      field('cbxSerieTooltipStyle','tooltip',enumRows(10)));
+    activateSeriesTab(0);
   }
-  el(chartRoot,viewsTid+';ChartView;btnAxesOptions',()=>openEditor(true),{});
-  el(chartRoot,viewsTid+';ChartView;btnSeriesOptions',()=>openEditor(false),{});
+  el(chartRoot,viewsTid+';ChartView;btnAxesOptions',()=>openEditor('AxesEditor'),{});
+  el(chartRoot,viewsTid+';ChartView;btnSeriesOptions',()=>openEditor('SeriesEditor'),{});
+  el(chartRoot,viewsTid+';ChartView;btnChartOptions',()=>openEditor('ParametresEditor'),{});
   let observedStep, waited=0, menuWait=0;
   const clock={Date:class extends Date {
     static now() {return Date.now()+menuWait;}
@@ -617,5 +859,6 @@ function chartFixture({
     workflow_id:'wf-1',node_id:'source',output_port:'Output_Data-0',...patch,
   });
   return {events,workspaceContext,execute,request,atScenario:()=>controller.FController===scenario,
+    setChartTitle:title=>{options.title=title;},
     run:patch=>runtime.runStudioOp(findStudioOp('dock_visualizer_chart'),request(patch))};
 }
