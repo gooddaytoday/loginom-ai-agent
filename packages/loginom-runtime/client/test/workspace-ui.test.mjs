@@ -3877,6 +3877,22 @@ test('output port mapping is recognized narrowly and conflicting visible variant
   }
 });
 
+// D38b lab-3 probe (headers-d38.xlsx, header_rows 4): Loginom labels the field «2026|Итог  двойной   пробел»; the rendered
+// definition was read as «2026|Итог двойной пробел», differed from the native mapping and the Excel import ended AMBIGUOUS
+// «Derived output definition differs». The label cell's DOM text keeps the native whitespace; only the screen collapses it.
+test('D38b an output column label keeps its native repeated whitespace',async()=>{
+ const page=new Page(),base='MF;TF-1;WizrdMCF;',form=page.add('div',base.slice(0,-1));
+ page.add('button',base+'DerivedDataSourceOutputSocketWizard;btnAddMappingColumn','',undefined,form);
+ const stem=base+'DerivedDataSourceOutputSocketWizard;',table=page.add('table',null,'',undefined,form),row=page.add('tr',null,'',undefined,table);
+ page.add('td',stem+'colName_Total','Total',undefined,row);
+ const label=page.add('td',stem+'colDisplayName_Total','2026|Итог  двойной   пробел',undefined,row);
+ page.add('span',null,'',undefined,label).attrs.class='bg-TBGDataType-dtFloat';
+ const full=await page.observe(),narrow=await page.execute({mode:'observe',root_ref:full.wizard.root_ref});
+ assert.equal(narrow.status,'SUCCEEDED');
+ assert.equal(narrow.output.wizard.output_columns.fields[0].label,'2026|Итог  двойной   пробел');
+ assert.equal(narrow.output.wizard.output_columns.fields[0].name,'Total');
+});
+
 test('output columns bind names labels and types to real rows, excluding summary duplicates',async()=>{
   for(const mode of ['valid','duplicate','wrong_row','unknown_type','long_name']) {
     const page=new Page(),base='MF;TF-1;WizrdMCF;',form=page.add('div',base.slice(0,-1));

@@ -804,6 +804,21 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       }
       return short(parts.join(separator));
     };
+    // D38b: HTML collapses repeated whitespace on screen, but a field label cell keeps the native DisplayName in its
+    // DOM text. The rendered definition must equal the native mapping («2026|Итог  двойной   пробел»), so read it verbatim.
+    const verbatimTextOf = element => {
+      if (sensitive(element)) return '[REDACTED]';
+      const parts = [], walker = document.createTreeWalker(element, 4);
+      let textNode, length = 0;
+      while ((textNode = walker.nextNode()) && length < 2000) {
+        charge();
+        if (textNode.parentElement && !sensitive(textNode.parentElement) && visible(textNode.parentElement)
+          && !textNode.parentElement.closest('script,style,noscript,textarea')) {
+          const value = textNode.textContent ?? ''; parts.push(value); length += value.length;
+        }
+      }
+      return parts.join('').trim().slice(0, 240);
+    };
     // D28: Ext shows the closable tab's «Закрыть эту вкладку» tool only while
     // hovered; it is not part of the tab identity compared before gestures.
     const tabCloseTool='.x-tab-close-btn';
@@ -1664,7 +1679,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           wizard[columnsKey].fields=cells.map((cell,index)=>{
             const key=keys[index],row=cell.closest('table');
             const labels=(tids.get(base+'colDisplayName_'+key)??[]).filter(e=>row && e.closest('table')===row && !e.closest('.x-grid-row-summary') && visible(e) && !sensitive(e));
-            const name=textOf(cell,true),label=labels.length===1?textOf(labels[0],true):'';
+            const name=textOf(cell,true),label=labels.length===1?verbatimTextOf(labels[0]):'';
             const icons=labels.length===1?[...labels[0].querySelectorAll('[class*="bg-TBGDataType-dt"]')]:[];
             const types=Object.entries({String:'string',Integer:'integer',Float:'real',Boolean:'boolean',DateTime:'datetime',Variant:'variant'})
               .filter(([kind])=>icons.length===1 && icons[0].classList.contains('bg-TBGDataType-dt'+kind));
