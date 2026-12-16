@@ -144,11 +144,13 @@ export function hostFailure(value: unknown) {
       stepOperationIdPattern.test(source.operationId) ? source.operationId : undefined
     const operationRef = "operationRef" in source && Schema.is(WriteOperationRef)(source.operationRef)
       ? source.operationRef : undefined
+    const blocked = "blocked" in source && source.blocked === true
     return { error, details: {
       checkWriteOutcome: true,
       reason: "Исход записи в целевой пакет неизвестен. Не повторяйте запись. Прочитайте текущее состояние пакета и запросите проверку исхода исходного вызова.",
       ...(operationId ? { operationId } : {}),
       ...(operationRef ? { operationRef } : {}),
+      ...(blocked && operationId ? { blocked: true as const } : {}),
     } }
   }
   const reason = reasons[error]
@@ -176,10 +178,10 @@ export function hostException(value: unknown) {
   return Object.assign(new Error(failure.error), failure.details ? { details: failure.details } : {})
 }
 
-export function uncertainCall(operationId?: string, writeID?: string) {
+export function uncertainCall(operationId?: string, writeID?: string, blocked = false) {
   return hostException({
     error: "LOGINOM_CALL_UNCERTAIN",
-    details: { checkWriteOutcome: true, operationId, operationRef: writeID && writeOperationRef(writeID) },
+    details: { checkWriteOutcome: true, operationId, operationRef: writeID && writeOperationRef(writeID), blocked },
   })
 }
 

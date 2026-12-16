@@ -18,7 +18,7 @@ import {
 } from "@loginom-ai-agent/loginom-host/loginom-result"
 import { stepOperationIdPattern } from "@loginom-ai-agent/loginom-host/step-operation-id"
 import type { DockProgress } from "@loginom-ai-agent/loginom-host/step-progress"
-import { StepFields, uncertainStep } from "@loginom-ai-agent/loginom-host/step-state"
+import { blockedStep, StepFields, uncertainStep } from "@loginom-ai-agent/loginom-host/step-state"
 import { WriteOperationRef } from "@loginom-ai-agent/loginom-host/write-operation-ref"
 import { SessionV1 } from "@loginom-ai-agent/loginom-host/session-v1"
 import { localPackageUploadPermission, serverPackageCopyPermission } from "@loginom-ai-agent/product/permissions"
@@ -498,7 +498,8 @@ export function dockHostFailure(
   const operationId = reportedId ?? (code === "LOGINOM_CALL_UNCERTAIN" ? copyOperationId : undefined)
   const metadataFeed = feed && { ...feed, toolCallId: prepareOperationId(feed.toolCallId) }
   if (operationId) {
-    const loginom = decodeLoginomMetadata(uncertainStep(operationId), metadataFeed && {
+    const blocked = !!details && "blocked" in details && details.blocked === true
+    const loginom = decodeLoginomMetadata(blocked ? blockedStep(operationId) : uncertainStep(operationId), metadataFeed && {
       ...metadataFeed,
       operation: { operationId, state: "settled" },
     })

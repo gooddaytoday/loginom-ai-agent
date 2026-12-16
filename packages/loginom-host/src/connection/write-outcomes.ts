@@ -91,6 +91,8 @@ export async function writeOutcomes(
   if (!info.isDirectory() || !privateFile(info)) throw Error("LOGINOM_WRITE_JOURNAL_INVALID")
   const entries = new Map<string, WriteRecord>()
   const active = new Set<string>()
+  // D41: the unknown write of another conversation that refused a call, by conversation and call (memory only).
+  const refusedBy = new Map<string, string>()
   let lastEvent = 0
   for (const name of await readdir(directory)) {
     if (!name.endsWith(".json")) continue
@@ -225,7 +227,15 @@ export async function writeOutcomes(
         (active.has(entry.id) || entry.status === "unknown") &&
         (overlaps(entry, paths) || (!paths.length && !input.baseline.draft) ||
           (entry.chat === input.chat && (entry.baseline.draft || input.baseline.draft))))
-      if (conflict) throw uncertainCall(conflict.chat === input.chat ? conflict.receipt.operationID ?? undefined : undefined)
+      if (conflict?.chat === input.chat) throw uncertainCall(conflict.receipt.operationID ?? undefined)
+      // D41 (function 7): a call that another conversation's unknown write blocks names its own operation, so its card
+      // asks by call and offers to clear that write first. A copy keeps its copy operation reference; a running write
+      // of another conversation is no record to clear.
+      if (conflict) {
+        const blocked = !input.copyRetryKey && conflict.status === "unknown" && !active.has(conflict.id)
+        if (blocked) refusedBy.set(input.chat + "\0" + input.call, conflict.id)
+        throw uncertainCall(blocked ? input.receipt.operationID ?? undefined : undefined, undefined, blocked)
+      }
       if (resumable) {
         active.add(resumable.id)
         return { ...resumable, paths: targets }
@@ -243,9 +253,19 @@ export async function writeOutcomes(
     unsettled: (chat: string) => [...entries.values()].filter((entry) =>
       entry.chat === chat && (active.has(entry.id) || entry.status === "unknown")),
     hasPending: (server: string) => [...entries.values()].some((entry) => entry.server === server && (active.has(entry.id) || entry.status === "unknown")),
-    // Unknown writes of other conversations that admission holds against this one on the same server.
-    blockers: (chat: string, server: string) => [...entries.values()].filter((entry) =>
-      entry.chat !== chat && entry.server === server && entry.status === "unknown" && !active.has(entry.id)),
+    // D41: paths that an active or unknown write still holds on this server, in any conversation. Admission refuses every
+    // later write to them until the user clears the record, so a new agent copy must take another name.
+    reservedPaths: (server: string, except?: string) => [...new Set([...entries.values()]
+      .filter((entry) => entry.id !== except && entry.server === server && (active.has(entry.id) || entry.status === "unknown"))
+      .flatMap((entry) => [...entry.paths, ...(entry.checkedTargets ?? []).map(({ path }) => path)]))],
+    // Unknown writes of other conversations that admission holds against this one on the same server; the one that
+    // refused the given call comes first.
+    blockers: (chat: string, server: string, call?: string) => {
+      const refused = call === undefined ? undefined : refusedBy.get(chat + "\0" + call)
+      return [...entries.values()].filter((entry) =>
+        entry.chat !== chat && entry.server === server && entry.status === "unknown" && !active.has(entry.id))
+        .sort((a, b) => Number(b.id === refused) - Number(a.id === refused))
+    },
     find(chat: string, writeID?: string, operationId?: string, callID?: string) {
       if (writeID !== undefined) {
         const entry = entries.get(writeID)

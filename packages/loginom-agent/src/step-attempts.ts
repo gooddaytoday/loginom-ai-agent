@@ -305,7 +305,8 @@ function writeFailure(attempt: Attempt): WriteFailure | undefined {
       operationId: id,
       step: value.step,
       ...(contents && { contents }),
-      ...(contents === "copy" && { byCall: true }),
+      // The Host refused a blocked call before it left a write, so only its call ID finds the blocking write.
+      ...((contents === "copy" || value.step?.reason === "blocked_write") && { byCall: true }),
     }
   }
 }

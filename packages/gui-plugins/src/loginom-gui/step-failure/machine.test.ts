@@ -335,3 +335,30 @@ test("a confirmed clear resolves the card; a refusal or a lost reply keeps it", 
   expect(clearResult(unknown, "lost", own, { status: "resolved_by_user", writeID: lostWrite, acceptAvailable: true }).cleared)
     .toBe(false)
 })
+
+// D41 (function 7) live B17 №3: a node write blocked by another conversation's unknown write, then a status poll that the
+// runtime refused («Unknown node operation»). The card showed only «Не удалось выполнить шаг · Unknown node operation»; it
+// must keep the blocked write, ask by call and offer to clear the blocking write.
+test("D41 a node write blocked by another conversation keeps its card past a refused poll and offers the clear", () => {
+  const tool = (id: string, name: string, input: object, state: object) => ({ type: "tool" as const, id, name,
+    time: { created: 1, ran: 1, completed: 2 }, state: { input, ...state } })
+  const message: SessionMessageInfo = {
+    id: "blocked-run", type: "assistant", agent: "build", model: { id: "fixture", providerID: "test" }, time: { created: 1, completed: 3 },
+    content: [
+      tool("blocked-apply", "loginom_dock_node_apply", { operation_id: "baseline-result-01", finish: "execute" }, {
+        status: "error", error: { type: "tool.error", message: "LOGINOM_CALL_UNCERTAIN" },
+        metadata: { loginom: { v: 1, operationId: "baseline-result-01", state: "settled", step: { ...unknownWriteStep, reason: "blocked_write" } } } }),
+      tool("refused-poll", "loginom_dock_node_status", { operation_id: "baseline-result-01" }, {
+        status: "error", error: { type: "tool.error", message: "Unknown node operation" },
+        metadata: { loginom: { v: 1, operationId: "baseline-result-01", state: "settled", status: "NOT_APPLIED", phase: "request_rejected",
+          effectPossible: false, cleanupComplete: true, limitations: [], error: { code: "REQUEST_REJECTED", message: "Unknown node operation", source: "runtime" } } } }),
+    ],
+  } as SessionMessageInfo
+  const history = recoveryHistory([message])
+  const [failure] = history.writes
+  expect(failure).toMatchObject({ id: "blocked-apply", operationId: "baseline-result-01", byCall: true })
+  const blocker = { writeID: peerWrite, packages: ["/user/P2a — правка агента.lgp"], startedAt: 1_765_500_000_000 }
+  const blocked = checkResult({ status: "unknown", blockedBy: [blocker] }, failure.operationId, true)
+  expect(currentRecovery(history, () => ({ kind: "idle", check: blocked }))).toMatchObject({ failure: { id: "blocked-apply" } })
+  expect(clearable(failure, { kind: "idle", check: blocked })).toEqual({ ...blocker, foreign: true })
+})

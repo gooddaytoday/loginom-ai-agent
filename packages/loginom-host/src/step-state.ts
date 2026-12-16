@@ -36,7 +36,7 @@ const Save = Schema.Struct({ operationId: StepOperationId, path: Schema.String, 
 export const Step = Schema.Struct({
   outcome: Schema.Literals(["completed", "not_applied", "released", "check_required"]),
   retryAvailable: Schema.Boolean,
-  reason: Schema.optional(Schema.Literals(["unknown_write", "released_unverified", "graph_conflict", "partial_effect", "node_removed"])),
+  reason: Schema.optional(Schema.Literals(["unknown_write", "released_unverified", "graph_conflict", "partial_effect", "node_removed", "blocked_write"])),
   manualEditObserved: Schema.optionalKey(Schema.Literal(true)),
   persistence: Schema.Literals(["saved_through", "step_unsaved", "unknown"]),
   save: Schema.NullOr(Save),
@@ -119,4 +119,11 @@ export const unknownWriteStep = {
 
 export function uncertainStep(operationId: string) {
   return StepMetadata.make({ v: 1, operationId, state: "settled", step: unknownWriteStep })
+}
+
+/** D41: the Host refused this call before dispatch because another conversation's unknown write holds its package. */
+export const blockedWriteStep = { ...unknownWriteStep, reason: "blocked_write" } as const satisfies typeof Step.Type
+
+export function blockedStep(operationId: string) {
+  return StepMetadata.make({ v: 1, operationId, state: "settled", step: blockedWriteStep })
 }

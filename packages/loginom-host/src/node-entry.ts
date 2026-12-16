@@ -379,7 +379,7 @@ async function checkWriteOutcome(
   if (!journal || !entry) {
     // Only the card of a call the Host refused asks by its call ID. Other checks of another conversation learn nothing.
     const blockedBy = journal && !accept && input.callID !== undefined
-      ? (await blockingWrites(host, chat)).map((write) => ({ writeID: write.id, ...writeSubject(write) }))
+      ? (await blockingWrites(host, chat, input.callID)).map((write) => ({ writeID: write.id, ...writeSubject(write) }))
       : []
     return { status: "unknown", ...(blockedBy.length && { blockedBy }) }
   }
@@ -404,9 +404,9 @@ function writeSubject(entry: WriteRecord) {
   return { packages, startedAt: entry.createdAt }
 }
 
-async function blockingWrites(host: Awaited<ReturnType<typeof createLoginomHost>>, chat: string) {
+async function blockingWrites(host: Awaited<ReturnType<typeof createLoginomHost>>, chat: string, call?: string) {
   const server = await host.currentWriteServer()
-  return server && host.writes ? host.writes.blockers(chat, server) : []
+  return server && host.writes ? host.writes.blockers(chat, server, call) : []
 }
 
 // Only the user's UI clears a write, after its confirmation: the conversation's own unknown write, or one of another

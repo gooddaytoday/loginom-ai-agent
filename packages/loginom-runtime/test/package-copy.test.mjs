@@ -1913,3 +1913,19 @@ test('a late discard targets its own draft even after another package is opened 
   assert.deepEqual(await restarted.execute('discard', {revision:next.revision}), {});
   assert.equal(files.has(next.path), false);
 });
+
+// D41 live B17 №2/№3: the files of earlier agent copies were removed, but their unknown write records still held the
+// first two copy names. The new copy took the first free file name and every write to it was refused
+// (LOGINOM_CALL_UNCERTAIN). A path held by an unresolved write counts as taken; other directories do not matter.
+// The reserved list changes with other writes, so it stays out of the journal and of an exact retry.
+test('D41 a new agent copy skips names held by unresolved write records', async t => {
+  const {files, server, journal} = await fixture(t, {start:false});
+  const reserved = ['/user/Продажи — правка агента.lgp', '/USER-OTHER/Продажи — правка агента 2.lgp', '/user/продажи — ПРАВКА агента 2.lgp', 42];
+  const first = await server.execute('begin', {originalPath:original}, undefined, undefined, undefined, reserved);
+  assert.equal(first.path, '/user/Продажи — правка агента 3.lgp');
+  assert.equal(files.get(first.path), files.get(original));
+  assert.equal(files.has('/user/Продажи — правка агента.lgp'), false);
+  assert.doesNotMatch(await readFile(journal, 'utf8'), /USER-OTHER/);
+  const retry = await server.execute('begin', {originalPath:original}, undefined, undefined, undefined, []);
+  assert.deepEqual(retry, first);
+});

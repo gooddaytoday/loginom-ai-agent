@@ -990,8 +990,9 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await expect(write("partial")).rejects.toMatchObject({ message: "LOGINOM_CALL_UNCERTAIN", details: { reason: expect.stringContaining("Прочитайте") } })
     await prepare("peer", "another-chat")
     const foreign = await write("blocked-other-chat", "peer").catch((error: unknown) => error)
-    expect(foreign).toMatchObject({ message: "LOGINOM_CALL_UNCERTAIN" })
-    expect(foreign).not.toHaveProperty("details.operationId")
+    // D41 (function 7): the blocked call names its own operation (never the other conversation's write), so its card
+    // asks by call and offers to clear the blocking write.
+    expect(foreign).toMatchObject({ message: "LOGINOM_CALL_UNCERTAIN", details: { operationId: "blocked-other-chat", blocked: true } })
     expect(foreign).not.toHaveProperty("details.operationRef")
     expect(await check("another-chat")).toEqual({ status: "unknown" })
     expect(await checkBeforeContinue("another-chat")).toEqual({ ready: true })

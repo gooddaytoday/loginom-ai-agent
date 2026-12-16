@@ -101,9 +101,12 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
     if (await storage.workspace(path)) throw new PackageCopyError('package_busy', {packagePath:path, kind:'read_only', lockMarker:'unknown'});
     throw busy(path);
   }
-  async function nextPath(directory, makeName, start) {
+  async function nextPath(directory, makeName, start, reserved = []) {
     const nameKey = name => name.normalize('NFC').toLowerCase();
-    const names = new Set((await storage.names(directory)).map(nameKey));
+    // D41: a path that an unresolved write record still holds is taken even when its file is gone; a copy on such a
+    // path had every write refused as uncertain.
+    const names = new Set([...await storage.names(directory),
+      ...reserved.filter(path => typeof path === 'string' && posix.dirname(path) === directory).map(path => posix.basename(path))].map(nameKey));
     for (let n = start; n < start + names.size + 1; n++) {
       const path = posix.join(directory, makeName(n));
       if (!packageCopyPath(path)) throw new PackageCopyError('access_denied');
@@ -347,7 +350,8 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
       throw error instanceof PackageCopyError && error.code !== 'state_check_required' ? error : notApplied();
     }
   }
-  async function run(action, input = {}, signal, beginWriteID, onFileChanged) {
+  // reservedPaths stays out of input: it changes with other writes and must not alter an exact retry or the journal.
+  async function run(action, input = {}, signal, beginWriteID, onFileChanged, reservedPaths = []) {
     abortBeforeDispatch(signal);
     let journal = await read();
     if (action === 'check-save') {
@@ -419,7 +423,8 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
       }
       const hash = expected ?? await exact(original);
       const stem = posix.basename(original).slice(0,-4);
-      const path = await nextPath(directory, n => stem + ' — правка агента' + (n === 1 ? '' : ' ' + n) + '.lgp', 1);
+      const path = await nextPath(directory, n => stem + ' — правка агента' + (n === 1 ? '' : ' ' + n) + '.lgp', 1,
+        Array.isArray(reservedPaths) ? reservedPaths : []);
       const part = stage(path);
       const nextCopy = {original, path, revision:newCopyID(), baseline:hash, reviewID:newCopyID(),
         ...(beginWriteID && {beginWriteID})};
@@ -762,8 +767,8 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
         return undefined;
       });
     },
-    execute(action, input, signal, beginWriteID, onFileChanged) {
-      return enqueue(() => run(action, input, signal, beginWriteID, onFileChanged));
+    execute(action, input, signal, beginWriteID, onFileChanged, reservedPaths) {
+      return enqueue(() => run(action, input, signal, beginWriteID, onFileChanged, reservedPaths));
     },
   };
 }

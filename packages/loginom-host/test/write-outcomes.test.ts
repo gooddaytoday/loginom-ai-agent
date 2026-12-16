@@ -93,3 +93,63 @@ test("a manual clear refuses a settled, already cleared, stale or checked write"
   expect(await writes.clear(cleared)).toBe(false)
   expect(writes.find(owner, lost.id)).toEqual(cleared)
 })
+
+// D41 live B17 №2/№3: unknown writes of an earlier day still held the first two copy paths of the package; a new copy
+// must not take them. The records stay as they are: only the user clears them.
+test("D41 reserved paths are the paths of active or unknown writes on the same server", async () => {
+  const { writes } = await journal()
+  const node = (chat: string, call: string, path: string) => ({ ...copy(chat, call), effect: "node" as const, operation: "dock_node_apply", paths: [path],
+    copyRetryKey: undefined, copyScope: undefined, baseline: { document: null, workflow: null, packagePath: path, savedDigest: null, draft: false } })
+  const lost = await writes.begin(node(owner, "lost-node", "/user/P2a — правка агента.lgp"))
+  await writes.dispatch(lost)
+  writes.release(lost)
+  const done = await writes.begin(node(owner, "done-node", "/user/P2a — правка агента 5.lgp"))
+  await writes.finish(done, "applied")
+  writes.release(done)
+  const running = await writes.begin(node(other, "running-node", "/user/P2a — правка агента 2.lgp"))
+  expect(writes.reservedPaths(server).sort()).toEqual(["/user/P2a — правка агента 2.lgp", "/user/P2a — правка агента.lgp"])
+  expect(writes.reservedPaths(server, running.id)).toEqual(["/user/P2a — правка агента.lgp"])
+  expect(writes.reservedPaths(digest("https://another.example"))).toEqual([])
+  expect(writes.find(owner, lost.id)?.status).toBe("unknown")
+})
+
+// D41 (function 7) live B17 №3: another conversation's unknown write blocked a node write, the refusal named no operation,
+// so the step card had nothing to check and showed only a later «Unknown node operation». The refusal of a blocked call now
+// names the call's own operation and marks it blocked; a copy keeps its own reference, an own write names its original.
+test("D41 a write blocked by another conversation names its own operation and is marked blocked", async () => {
+  const { writes } = await journal()
+  const node = (chat: string, call: string) => ({ ...copy(chat, call), effect: "node" as const, operation: "dock_node_apply",
+    paths: ["/user/P2a — правка агента.lgp"], copyRetryKey: undefined, copyScope: undefined,
+    baseline: { document: null, workflow: null, packagePath: "/user/P2a — правка агента.lgp", savedDigest: null, draft: false } })
+  const lost = await writes.begin(node(owner, "lost-node"))
+  await writes.dispatch(lost)
+  writes.release(lost)
+  await expect(writes.begin(node(other, "blocked-node"))).rejects.toMatchObject({
+    message: "LOGINOM_CALL_UNCERTAIN", details: { checkWriteOutcome: true, operationId: "blocked-node", blocked: true } })
+  await expect(writes.begin(node(owner, "own-node"))).rejects.toMatchObject({ details: { operationId: "lost-node" } })
+  await expect(writes.begin(node(owner, "own-node"))).rejects.not.toMatchObject({ details: { blocked: true } })
+  await expect(writes.begin(copy(other, "blocked-copy"))).rejects.not.toMatchObject({ details: { operationId: expect.anything() } })
+})
+
+// D41 (function 7): with two unknown writes of another conversation, the card offers first the one that refused the call.
+test("D41 the write that refused a call is its first blocker; a running write of another conversation is not one", async () => {
+  const { writes } = await journal()
+  const node = (chat: string, call: string, path: string) => ({ ...copy(chat, call), effect: "node" as const,
+    operation: "dock_node_apply", paths: [path], copyRetryKey: undefined, copyScope: undefined,
+    baseline: { document: null, workflow: null, packagePath: path, savedDigest: null, draft: false } })
+  for (const [call, path] of [["lost-first", "/user/A.lgp"], ["lost-second", "/user/B.lgp"]] as const) {
+    const lost = await writes.begin(node(owner, call, path))
+    await writes.dispatch(lost)
+    writes.release(lost)
+  }
+  const [first, second] = writes.blockers(other, server)
+  expect(writes.blockers(other, server).map((entry) => entry.paths)).toEqual([["/user/A.lgp"], ["/user/B.lgp"]])
+  await expect(writes.begin(node(other, "blocked-b", "/user/B.lgp"))).rejects.toMatchObject({ details: { blocked: true } })
+  expect(writes.blockers(other, server, "blocked-b").map((entry) => entry.id)).toEqual([second.id, first.id])
+  expect(writes.blockers(other, server, "another-call").map((entry) => entry.id)).toEqual([first.id, second.id])
+
+  const running = await writes.begin(node(owner, "running", "/user/C.lgp"))
+  await expect(writes.begin(node(other, "waits", "/user/C.lgp"))).rejects.not.toMatchObject({ details: { blocked: true } })
+  await expect(writes.begin(node(other, "waits", "/user/C.lgp"))).rejects.not.toMatchObject({ details: { operationId: expect.anything() } })
+  writes.release(running)
+})

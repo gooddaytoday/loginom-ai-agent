@@ -490,6 +490,7 @@ async function handle(message) {
           root: state.uploadDirectory,
           storage: packageCopyStorage(state.windowPage, {url:config.loginomUrl, account:input.connection.username}),
           copyWriteID: () => toolInvocation.getStore()?.copyWriteID,
+          reservedPaths: () => toolInvocation.getStore()?.reservedCopyPaths ?? [],
         },
         browserSecrets: knownSecrets,
         nodeOutputPages: () => authenticated.context.pages(),
@@ -1072,7 +1073,10 @@ async function handle(message) {
       const { name, arguments: args, packageArtifact, scanReceipt, writeReceipt, observeOnly } = message.input
       let dispatched = false
       const copyWriteID = writeReceipt?.owner === state.owner.attempt ? writeReceipt.copyWriteID : undefined
-      const reply = await toolInvocation.run({ invocation: message.input.invocation, copyWriteID }, () => withStepProgress({
+      // D41: paths held by unresolved write records; a new agent copy chooses another name.
+      const reservedCopyPaths = copyWriteID !== undefined && Array.isArray(writeReceipt.reservedCopyPaths)
+        ? writeReceipt.reservedCopyPaths.filter((path) => typeof path === "string") : []
+      const reply = await toolInvocation.run({ invocation: message.input.invocation, copyWriteID, reservedCopyPaths }, () => withStepProgress({
         name,
         signal: controller.signal,
         lastReply: () => state.lastLoginomReplyAt,
