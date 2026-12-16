@@ -23,8 +23,9 @@ test('model schema inventory pins W1 variable inputs and excludes private cold w
  // beta-stabilize D7 adds the train-first sequential allocation order (+210 full, 0 compact).
  // beta-stabilize 1a adds optional top-level remove_inputs to apply and resume (+1437 full, +538 compact).
  // beta-stabilize D27 admits an empty text export qualifier for raw JSON lines (+6 full, 0 compact).
+ // beta-stabilize D45 admits datetime variables and manual fields in the variables column union (+22 full, 0 compact).
  for(const [tools,bytes,hash] of [
-  [nodeApiTools,223189,'34e31cd1d480d52d99e974e4039c27eacebeb80b513894e802e0914a629100d3'],
+  [nodeApiTools,223211,'4e487189e301b9363435d3c9c4a4e1689741b91efc0096f16033e97f65a9ec87'],
   [nodeApiTools.map(userNodeTool),15404,'8c46b93475b79c40806a2ccac55062c78cdd125365732f614175a6a3393e92da'],
  ]){
   const json=JSON.stringify(tools.map(t=>t.inputSchema));

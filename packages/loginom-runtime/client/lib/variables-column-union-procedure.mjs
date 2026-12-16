@@ -39,10 +39,10 @@ export function readVariablesColumnUnionMapping(prefix){
   if(store?.$className!=='Ext.data.Store'||store.isLoading?.()||store.isBufferedStore||!Array.isArray(rows)||rows.length>128||store.getCount()!==rows.length
    ||source&&(source.length!==rows.length||source.some(r=>!rows.includes(r)))||proxy?.pendingOperations&&Object.keys(proxy.pendingOperations).length)return fail('mapping_store');
   if(new Set(rows.map(r=>String(r.internalId))).size!==rows.length||rows.some(r=>!r.isModel||!Number.isSafeInteger(r.data?.ID)||typeof r.data.Name!=='string'
-   ||typeof r.data.DisplayName!=='string'||![1,3,4,5].includes(r.data.DataType)))return fail('mapping_record');
+   ||typeof r.data.DisplayName!=='string'||![1,2,3,4,5].includes(r.data.DataType)))return fail('mapping_record');
   inventories.push(rows);
  }
- const [sources,targets]=inventories,types={1:'boolean',3:'real',4:'integer',5:'string'};
+ const [sources,targets]=inventories,types={1:'boolean',2:'datetime',3:'real',4:'integer',5:'string'};
  if(targets.some(r=>r.data.ConnectedRecord!=null&&(!sources.includes(r.data.ConnectedRecord)||r.data.ConnectedRecord.data.ConnectedRecord!==r))
   ||sources.some(r=>r.data.ConnectedRecord!=null&&(!targets.includes(r.data.ConnectedRecord)||r.data.ConnectedRecord.data.ConnectedRecord!==r)))return fail('mapping_reciprocity');
  const field=(r,index)=>({record_id:String(r.internalId),id:r.data.ID,index,name:r.data.Name,label:r.data.DisplayName,type:types[r.data.DataType]});
@@ -129,7 +129,7 @@ export async function configureVariablesColumnUnion(page,task,readNode=readPrepa
    for(const f of wanted){
     await click(base+';btnAddMappingColumn');await at('EditVariableForm').waitFor({state:'visible',timeout:remaining()});
     await fill('EditVariableForm;edtName',f.name);await fill('EditVariableForm;edtDisplayName',f.label);
-    await choose('EditVariableForm;cbxDataType',({integer:4,real:3,string:5,boolean:1})[f.type]);
+    await choose('EditVariableForm;cbxDataType',({integer:4,real:3,string:5,boolean:1,datetime:2})[f.type]);
     await click('EditVariableForm;btnApply',{dialog:true});
     state=await inventory(s=>s.fields.length===wanted.indexOf(f)+1&&s.fields.at(-1)?.name===f.name&&s.fields.at(-1)?.type===f.type);
     const added=state.fields.at(-1);await click(base+';colSourceDisplayName_',{record:added.record_id,cell:'colSourceDisplayName_'});

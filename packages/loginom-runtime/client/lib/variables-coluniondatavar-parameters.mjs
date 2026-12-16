@@ -10,7 +10,7 @@ export function variablesColumnUnionTargetRequest(request,graph){
  const label=Array.from({length:201},(_,i)=>base+(i?' '+(i+1):'')).find(name=>!labels.has(name));
  need(label,'no unique union caption available');return {...request,target:{...request.target,label}};
 }
-export const variablesColumnUnionParametersSchema={type:'object',additionalProperties:false,properties:{column_union:{type:'object',additionalProperties:false,properties:{disconnect_input:{const:2,description:'Existing automatic union only: disconnect just input 2, preserving the port and inputs 0/1. variable_inputs must be empty.'},mapping:{type:'string',enum:['automatic','manual'],description:'automatic retains every input variable. manual uses fields as the complete ordered output selection without changing source types.'},fields:{type:'array',minItems:1,maxItems:128,items:{type:'object',additionalProperties:false,properties:{input:{type:'integer',enum:[0,1]},source:{type:'string',minLength:1,maxLength:128},name:{type:'string',minLength:1,maxLength:128},label:{type:'string',maxLength:240},type:{type:'string',enum:['integer','real','string','boolean']}},required:['input','source','name','label','type']}}},required:['mapping']}},description:'Two or three ordered variable inputs. A third is added natively; disconnect_input:2 removes only its link. Omitted settings preserve the saved automatic or manual mapping. Manual retains source types; convert using a Variables Calculator after the union.'};
+export const variablesColumnUnionParametersSchema={type:'object',additionalProperties:false,properties:{column_union:{type:'object',additionalProperties:false,properties:{disconnect_input:{const:2,description:'Existing automatic union only: disconnect just input 2, preserving the port and inputs 0/1. variable_inputs must be empty.'},mapping:{type:'string',enum:['automatic','manual'],description:'automatic retains every input variable. manual uses fields as the complete ordered output selection without changing source types.'},fields:{type:'array',minItems:1,maxItems:128,items:{type:'object',additionalProperties:false,properties:{input:{type:'integer',enum:[0,1]},source:{type:'string',minLength:1,maxLength:128},name:{type:'string',minLength:1,maxLength:128},label:{type:'string',maxLength:240},type:{type:'string',enum:['integer','real','string','boolean','datetime']}},required:['input','source','name','label','type']}}},required:['mapping']}},description:'Two or three ordered variable inputs. A third is added natively; disconnect_input:2 removes only its link. Omitted settings preserve the saved automatic or manual mapping. Manual retains source types; convert using a Variables Calculator after the union.'};
 export function validateVariablesColumnUnionParameters(p,mode,r){
  need(mode==='append_variables','use append_variables mode');
  need(p&&typeof p==='object'&&!Array.isArray(p)&&Object.keys(p).every(k=>k==='column_union'),'only column_union settings supported');
@@ -26,7 +26,7 @@ export function validateVariablesColumnUnionParameters(p,mode,r){
     need(f&&Object.keys(f).length===5&&Object.keys(f).every(k=>['input','source','name','label','type'].includes(k))
      &&[0,1].includes(f.input)&&typeof f.source==='string'&&f.source.length>0&&f.source.length<=128
      &&typeof f.name==='string'&&/^[A-Za-z_][A-Za-z_0-9]*$/.test(f.name)&&f.name.length<=128
-     &&typeof f.label==='string'&&f.label.length<=240&&['integer','real','string','boolean'].includes(f.type),'invalid manual field');
+     &&typeof f.label==='string'&&f.label.length<=240&&UNION_TYPES.includes(f.type),'invalid manual field');
     const source=JSON.stringify([f.input,f.source]);
     need(!names.has(f.name.toLowerCase())&&!sources.has(source),'duplicate output name or source');names.add(f.name.toLowerCase());sources.add(source);
    }
@@ -66,13 +66,17 @@ export function resolveVariablesColumnUnionInputs(request,graph){
  });
  need(new Set(inputs.map(i=>i.source.node_id)).size===inputs.length,'distinct sources required');return inputs;
 }
+// D45: a datetime variable is a civil date and time to milliseconds without a zone, as the other variable nodes read it.
+const UNION_TYPES=['integer','real','string','boolean','datetime'];
+const CIVIL_DATETIME=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}$/;
 export function validateVariablesColumnUnionInventory(outputs){
  need([2,3].includes(outputs.length)&&outputs.every(o=>o.complete===true&&o.count===o.variables?.length)&&outputs.reduce((n,o)=>n+o.count,0)<=128,'complete inputs with at most 128 variables required');
  for(const o of outputs)for(const v of o.variables){
   const c=v.cell;
-  need(['integer','real','string','boolean'].includes(v.type)&&c?.type===v.type&&typeof c.is_null==='boolean','unsupported source variable type');
+  need(UNION_TYPES.includes(v.type)&&c?.type===v.type&&typeof c.is_null==='boolean','unsupported source variable type');
   if(c.is_null){need(c.value===null,'typed NULL required');continue;}
   need(v.type==='integer'?c.precision==='exact_integer'&&/^-?\d+$/.test(c.value)&&Number.isSafeInteger(Number(c.value)):
-   v.type==='real'?typeof c.value==='number'&&Number.isFinite(c.value):typeof c.value===v.type,'unsafe or unsupported source value');
+   v.type==='real'?typeof c.value==='number'&&Number.isFinite(c.value):
+   v.type==='datetime'?c.precision==='millisecond'&&typeof c.value==='string'&&CIVIL_DATETIME.test(c.value):typeof c.value===v.type,'unsafe or unsupported source value');
  }
 }
