@@ -1533,6 +1533,12 @@ export async function createLoginomHost(options: {
       if (!current) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
       return writeServer(current.connection.url)
     },
+    // The server of the active connection, read from its stored identity: no runtime needs to be up.
+    async currentWriteServer() {
+      const { generation } = await service.api.status()
+      const identity = generation ? await connections.identity(generation).catch(() => undefined) : undefined
+      return identity ? writeServer(identity.url) : undefined
+    },
     async rollbackPackageCopy(generation: number, chat: string, runtime: Runtime) {
       if (!writes) return
       const current = generations.get(generation)

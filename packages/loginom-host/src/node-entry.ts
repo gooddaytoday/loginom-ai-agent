@@ -15,8 +15,8 @@ import { ReadReferences } from "./package-references-contract"
 import { UploadInput } from "./package-upload"
 import { WindowChat, WindowPlacement } from "./browser-window"
 import { WindowIdentity } from "./window-identity"
-import { writeStep } from "./connection/write-outcomes"
-import { type WriteCallRef, ResumeWriteCheck, StepOperationId, WriteOutcomeAccept, WriteOutcomeInput, WriteOutcomeResult } from "./step-state"
+import { writeStep, type WriteRecord } from "./connection/write-outcomes"
+import { type WriteCallRef, ResumeWriteCheck, StepOperationId, WriteOutcomeAccept, WriteOutcomeClear, WriteOutcomeInput, WriteOutcomeResult } from "./step-state"
 import { PackageRecheck, PackageViewRequest } from "./package-access"
 import { PackageQuitAttempt, PreparePackageQuit } from "./package-quit"
 
@@ -279,6 +279,7 @@ async function dispatch(message: unknown) {
       return
     }
     if (message.method === "loginom.write-outcome.check" || message.method === "loginom.write-outcome.accept" ||
+        message.method === "loginom.write-outcome.clear" ||
         message.method === "loginom.write-outcome.checkBeforeContinue" || message.method === "loginom.write-outcome.acceptedCalls") {
       const host = state.host
       const controller = new AbortController()
@@ -291,6 +292,10 @@ async function dispatch(message: unknown) {
         if (message.method === "loginom.write-outcome.accept") {
           const value = Schema.decodeUnknownSync(WriteOutcomeAccept)(input)
           return reply({ id: message.id, result: await checkWriteOutcome(host, value, controller.signal, true, value.conflict) })
+        }
+        if (message.method === "loginom.write-outcome.clear") {
+          const value = Schema.decodeUnknownSync(WriteOutcomeClear)(input)
+          return reply({ id: message.id, result: await clearWriteOutcome(host, value) })
         }
         const { sessionID } = Schema.decodeUnknownSync(ResumeWriteCheck)(input)
         const journal = host.writes
@@ -369,20 +374,64 @@ async function checkWriteOutcome(
 ): Promise<typeof WriteOutcomeResult.Type> {
   signal.throwIfAborted()
   const journal = host.writes
-  const entry = journal?.find(createHash("sha256").update(input.sessionID).digest("hex"), input.writeID, input.operationId, input.callID)
-  if (!journal || !entry) return { status: "unknown" }
+  const chat = createHash("sha256").update(input.sessionID).digest("hex")
+  const entry = journal?.find(chat, input.writeID, input.operationId, input.callID)
+  if (!journal || !entry) {
+    // Only the card of a call the Host refused asks by its call ID. Other checks of another conversation learn nothing.
+    const blockedBy = journal && !accept && input.callID !== undefined
+      ? (await blockingWrites(host, chat)).map((write) => ({ writeID: write.id, ...writeSubject(write) }))
+      : []
+    return { status: "unknown", ...(blockedBy.length && { blockedBy }) }
+  }
   const operationId = entry.receipt.operationID
   const ref = { writeID: entry.id, ...(Schema.is(StepOperationId)(operationId) ? { operationId } : {}) }
-  if (journal.active(entry)) return { ...ref, status: "unknown", step: writeStep("unknown") }
+  if (journal.active(entry)) return { ...ref, status: "unknown", step: writeStep("unknown"), ...writeSubject(entry) }
   if (conflict && entry.status !== "resolved_by_user") return { ...ref, status: "unknown" }
   const alreadyAccepted = conflict && entry.reacceptedCalls?.some((call) =>
     call.messageID === conflict.messageID && call.callID === conflict.callID)
   if ((!accept && entry.status !== "unknown") || alreadyAccepted) return {
     ...ref, status: entry.status, step: entry.step ?? writeStep(entry.status),
     ...(entry.status === "resolved_by_user" && { acceptAvailable: journal.canReaccept(entry) }),
+    ...(entry.clearedByUser && { clearedByUser: true as const }),
   }
   const { observation, ...result } = await host.checkRecordedStep(entry, signal, accept, conflict)
-  return { ...ref, ...result }
+  return { ...ref, ...result, ...(result.status === "unknown" && writeSubject(entry)) }
+}
+
+// The packages of a write and its start: what the user checks by hand before clearing it.
+function writeSubject(entry: WriteRecord) {
+  const packages = [...new Set([...entry.paths, ...(entry.baseline.packagePath ? [entry.baseline.packagePath] : [])])]
+  return { packages, startedAt: entry.createdAt }
+}
+
+async function blockingWrites(host: Awaited<ReturnType<typeof createLoginomHost>>, chat: string) {
+  const server = await host.currentWriteServer()
+  return server && host.writes ? host.writes.blockers(chat, server) : []
+}
+
+// Only the user's UI clears a write, after its confirmation: the conversation's own unknown write, or one of another
+// conversation that blocks it on the current server. Nothing is read, so a lost runtime or file cannot fail it.
+async function clearWriteOutcome(
+  host: Awaited<ReturnType<typeof createLoginomHost>>,
+  input: typeof WriteOutcomeClear.Type,
+): Promise<typeof WriteOutcomeResult.Type> {
+  const journal = host.writes
+  const chat = createHash("sha256").update(input.sessionID).digest("hex")
+  const own = journal?.find(chat, input.writeID)
+  const entry = own ?? (journal && (await blockingWrites(host, chat)).find((write) => write.id === input.writeID))
+  if (!journal || !entry) return { status: "unknown" }
+  await journal.clear(entry)
+  const current = journal.find(entry.chat, entry.id) ?? entry
+  const operationId = current.receipt.operationID
+  return {
+    writeID: current.id,
+    // Another conversation's operation ID comes from its tool input and stays there.
+    ...(own && Schema.is(StepOperationId)(operationId) && { operationId }),
+    status: current.status,
+    step: current.step ?? writeStep(current.status),
+    ...(current.clearedByUser && { clearedByUser: true as const }),
+    ...writeSubject(current),
+  }
 }
 
 async function management(method: string, input: unknown, host: Awaited<ReturnType<typeof createLoginomHost>>) {

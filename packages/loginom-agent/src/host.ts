@@ -20,7 +20,7 @@ import { CopyStatus, packageCopyReviewTimeout, type CopyStatusRequest } from "@l
 import { decodeFolderListings, packageConnectionError, type ReadFolder, type StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
 import { ReferenceResult, type ReadReferences } from "@loginom-ai-agent/loginom-host/package-references-contract"
 import type { UploadInput } from "@loginom-ai-agent/loginom-host/package-upload"
-import { WriteAcceptances, ResumeWriteCheck, ResumeWriteResult, WriteOutcomeAccept, WriteOutcomeInput, WriteOutcomeResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
+import { WriteAcceptances, ResumeWriteCheck, ResumeWriteResult, WriteOutcomeAccept, WriteOutcomeClear, WriteOutcomeInput, WriteOutcomeResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import type { Port } from "@loginom-ai-agent/loginom-host/transport"
 import { WindowList } from "@loginom-ai-agent/loginom-host/windows"
 import type { WindowIdentity } from "@loginom-ai-agent/loginom-host/window-identity"
@@ -406,6 +406,11 @@ export async function checkWriteOutcome(input: typeof WriteOutcomeInput.Type, si
 
 export async function acceptWriteOutcome(input: typeof WriteOutcomeAccept.Type, signal: AbortSignal) {
   const reply = await request("loginom.write-outcome.accept", input, 38_000, signal)
+  return Schema.decodeUnknownSync(WriteOutcomeResult)(reply)
+}
+
+export async function clearWriteOutcome(input: typeof WriteOutcomeClear.Type, signal: AbortSignal) {
+  const reply = await request("loginom.write-outcome.clear", input, 15_000, signal)
   return Schema.decodeUnknownSync(WriteOutcomeResult)(reply)
 }
 

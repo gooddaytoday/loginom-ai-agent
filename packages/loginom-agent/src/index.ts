@@ -21,7 +21,7 @@ import {
   TerminalPolicyRpc,
   type Status,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
-import { AcceptedFileConflict, ResumeWriteCheck, ResumeWriteResult, WriteAcceptances, WriteOutcomeAccept, WriteOutcomeInput, WriteOutcomeResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
+import { AcceptedFileConflict, ResumeWriteCheck, ResumeWriteResult, WriteAcceptances, WriteOutcomeAccept, WriteOutcomeClear, WriteOutcomeInput, WriteOutcomeResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import { Plugin } from "@opencode/plugin"
 import type { SessionActivePrompt, SessionContext } from "@opencode/plugin/promise/session"
 import type { Permission } from "@opencode/schema/permission"
@@ -142,6 +142,12 @@ const writeOutcome = {
       errors: invalidSessionErrors,
       output: Schema.toStandardSchemaV1(WriteOutcomeResult),
     },
+    // The user's manual clear of an unknown write. No agent tool reaches it.
+    clear: {
+      input: Schema.toStandardSchemaV1(WriteOutcomeClear),
+      errors: invalidSessionErrors,
+      output: Schema.toStandardSchemaV1(WriteOutcomeResult),
+    },
     acceptedCalls: {
       input: Schema.toStandardSchemaV1(ResumeWriteCheck),
       errors: invalidSessionErrors,
@@ -192,7 +198,8 @@ export function usesSessionRpcLocation(rpcID: string, method: string) {
     (rpcID === packageStateRpc.id && method === "snapshot") ||
     (rpcID === packageAccessRpc.id && method === "recheck") ||
     (rpcID === loginomStep.id && method === "checkState") ||
-    (rpcID === writeOutcome.id && (method === "check" || method === "accept" || method === "acceptedCalls" || method === "checkBeforeContinue")) ||
+    (rpcID === writeOutcome.id && (method === "check" || method === "accept" || method === "clear" || method === "acceptedCalls" ||
+      method === "checkBeforeContinue")) ||
     (rpcID === DiagnosticsRpc.id && (method === "status" || method === "report")) ||
     (rpcID === LoginomWorkRpc.id && (method === "busy" || method === "recovery"))
   )
@@ -1167,6 +1174,13 @@ export default (
           call.signal.throwIfAborted()
         }
         return ServiceHost.acceptWriteOutcome(input, call.signal)
+      },
+      clear: async (input, call) => {
+        if (!(await ownsSession(input.sessionID).catch(() => false)))
+          return call.error("invalid_session", "The conversation is unavailable in this location", {})
+        await bound(input.sessionID)
+        call.signal.throwIfAborted()
+        return ServiceHost.clearWriteOutcome(input, call.signal)
       },
       acceptedCalls: async (input, call) => {
         if (!(await ownsSession(input.sessionID).catch(() => false)))

@@ -210,6 +210,16 @@ test("Dock keeps the Host's correlation reference with either form of uncertain 
   })
 })
 
+// The step card of a copy that another conversation's unknown write blocked lets the user clear that write (decision 7).
+test("a copy refused for another conversation's write keeps a step card under the call's own operation", () => {
+  const refused = { error: "LOGINOM_CALL_UNCERTAIN", details: { checkWriteOutcome: true } }
+  expect(dockHostFailure(refused, 4, undefined, "copy").metadata).toMatchObject({
+    loginom: { operationId: "copy", step: { outcome: "check_required", reason: "unknown_write" } },
+  })
+  expect(dockHostFailure(refused, 4).metadata).toMatchObject({ loginomHostError: "LOGINOM_CALL_UNCERTAIN" })
+  expect(dockHostFailure(refused, 4).metadata).not.toHaveProperty("loginom")
+})
+
 test("Dock passes the accepted write reference to the conflict card without adding it to tool text", () => {
   const writeID = "7e0cba6c-6ae5-4db4-b482-c9d42a0160f7"
   const fileConflict = { writeID, contents: "save" }

@@ -14,7 +14,13 @@ import {
   type OriginCall as StepOrigin,
   type WriteFailure as StepWriteFailure,
 } from "@loginom-ai-agent/loginom-agent/step-attempts"
-import { AcceptedFileConflict, type ConfirmedWriteAcceptance, type Step } from "@loginom-ai-agent/loginom-host/step-state"
+import {
+  AcceptedFileConflict,
+  type BlockingWrite,
+  type ConfirmedWriteAcceptance,
+  type Step,
+  type WriteOutcomeResult,
+} from "@loginom-ai-agent/loginom-host/step-state"
 import type { SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { Option, Schema } from "effect"
@@ -312,17 +318,15 @@ export function currentRecovery(history: History, state: (failure: Failure) => S
       check?.kind !== "not_applied" &&
       check?.kind !== "released" &&
       check?.kind !== "resolved_by_user" &&
-      check?.kind !== "missing" &&
+      !gone(failure, check) &&
       failure.step?.outcome !== "not_applied"
     )
   })
 
   if (!unresolved) {
-    if (
-      history.current &&
-      checkedOperation(history.current.failure, state(history.current.failure))?.kind !== "missing"
-    )
-      return history.current
+    const latest = history.current
+
+    if (latest && !gone(latest.failure, checkedOperation(latest.failure, state(latest.failure)))) return latest
 
     const failed = history.writes.findLast((failure) => {
       if (history.attempted.has(failure.id)) return false
@@ -344,11 +348,93 @@ export function currentRecovery(history: History, state: (failure: Failure) => S
   return { failure: unresolved }
 }
 
+/** A write the user can clear by hand: its packages to check and its start. */
+export type Clearable = typeof BlockingWrite.Type & { foreign: boolean }
+
 export type Check = { operationId: string } & (
-  | { kind: "applied" | "released" | "missing"; step?: typeof Step.Type }
-  | { kind: "unknown" | "resolved_by_user"; step?: typeof Step.Type; acceptWriteID?: string }
+  | { kind: "applied" | "released"; step?: typeof Step.Type }
+  // The call left no write of its own; unknown writes of other conversations can block it.
+  | { kind: "missing"; step?: typeof Step.Type; blockedBy?: readonly (typeof BlockingWrite.Type)[] }
+  | {
+      kind: "unknown" | "resolved_by_user"
+      step?: typeof Step.Type
+      acceptWriteID?: string
+      clear?: typeof BlockingWrite.Type
+      clearedByUser?: true
+    }
   | { kind: "not_applied"; retryAvailable: boolean; step?: typeof Step.Type }
 )
+
+/**
+ * Unknown writes of other conversations that blocked this call. Only a call the Host refused reports an unknown step;
+ * a call interrupted before it left a write was not blocked.
+ */
+function blockers(failure: Failure, check: Check | undefined) {
+  return check?.kind === "missing" && failure.kind === "write" && failure.step?.outcome === "check_required"
+    ? check.blockedBy ?? []
+    : []
+}
+
+export function blockedBy(failure: Failure, state: State) {
+  return blockers(failure, checkedOperation(failure, state))
+}
+
+/** A call that left no write and that nothing blocks has nothing to check. */
+function gone(failure: Failure, check: Check | undefined) {
+  return check?.kind === "missing" && !blockers(failure, check).length
+}
+
+export function checkResult(value: typeof WriteOutcomeResult.Type, operationId: string, byCall: boolean): Check {
+  const { status, step, writeID } = value
+
+  if (byCall && !writeID)
+    return { kind: "missing", operationId, ...(value.blockedBy?.length ? { blockedBy: value.blockedBy } : {}) }
+
+  if (status === "not_applied")
+    return { kind: status, operationId, step, retryAvailable: step?.outcome === "not_applied" && step.retryAvailable }
+
+  if (status === "applied" || status === "released") return { kind: status, operationId, step }
+
+  const { packages, startedAt } = value
+
+  return {
+    kind: status,
+    operationId,
+    step,
+    acceptWriteID: value.acceptAvailable ? writeID : undefined,
+    ...(status === "unknown" && writeID !== undefined && packages !== undefined && startedAt !== undefined
+      ? { clear: { writeID, packages, startedAt } }
+      : {}),
+    ...(status === "resolved_by_user" && value.clearedByUser ? { clearedByUser: true as const } : {}),
+  }
+}
+
+/** The write this card clears after the user checked the package by hand: its own, or one that blocks the call. */
+export function clearable(failure: Failure, state: State): Clearable | undefined {
+  const check = checkedOperation(failure, state)
+
+  if (check?.kind === "unknown" && check.clear) return { ...check.clear, foreign: false }
+
+  const [blocker] = blockers(failure, check)
+
+  if (blocker) return { ...blocker, foreign: true }
+}
+
+export function clearResult(
+  previous: Check,
+  operationId: string,
+  target: Clearable,
+  value?: typeof WriteOutcomeResult.Type,
+): { cleared: boolean; check: Check } {
+  if (value?.writeID === target.writeID && value.status === "resolved_by_user" && value.clearedByUser)
+    return { cleared: true, check: { kind: "resolved_by_user", operationId, step: value.step, clearedByUser: true } }
+
+  // A refusal for the conversation's own write shows where it stands now, for example settled by a check meanwhile.
+  if (value && !target.foreign && value.writeID === target.writeID)
+    return { cleared: false, check: checkResult(value, operationId, false) }
+
+  return { cleared: false, check: previous }
+}
 
 type Request = { requestID: SessionMessage.ID }
 

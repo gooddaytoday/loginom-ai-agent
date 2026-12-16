@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { unknownWriteStep } from "@loginom-ai-agent/loginom-host/step-state"
 import type { SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
-import { currentRecovery, recoveryHistory, shownWhileBusy } from "./machine"
+import { checkResult, clearable, clearResult, currentRecovery, needsCheck, recoveryHistory, shownWhileBusy } from "./machine"
 
 const writeID = "7e0cba6c-6ae5-4db4-b482-c9d42a0160f7"
 
@@ -216,4 +216,122 @@ test("while the agent works, only a card from a finished run or a retry stays sh
   expect(shownWhileBusy(running, { failure: current })).toBe(false)
   expect(shownWhileBusy(running, { failure: current, retry: { id: "retry", status: "pending" } })).toBe(true)
   expect(shownWhileBusy(finished, { failure: current })).toBe(true)
+})
+
+// Owner decision 7: when no check settles a write, the user who checked the package by hand clears it from the card.
+const lostWrite = "0d3b7f0e-5a43-4c1e-9d55-8f1d1e0f6a21"
+const peerWrite = "4f6e2c8a-1b7d-4e39-a0c5-2d9b8e7f1c34"
+
+function copyError(id: string, created: number): SessionMessageInfo {
+  return {
+    id,
+    type: "assistant",
+    agent: "build",
+    model: { id: "fixture", providerID: "test" },
+    time: { created, completed: created + 1 },
+    content: [{
+      type: "tool",
+      id: id + "-copy",
+      name: "loginom_dock_prepare",
+      time: { created, ran: created, completed: created + 1 },
+      state: {
+        status: "error",
+        input: { intent: "open_package", package_path: "/user/P2a.lgp", copy_for_edit: true },
+        error: { type: "tool.error", message: "LOGINOM_CALL_UNCERTAIN" },
+        metadata: { loginom: { v: 1, operationId: id, state: "settled", step: unknownWriteStep } },
+      },
+    }],
+  }
+}
+
+test("a check that cannot settle the write offers a manual clear naming what to check", () => {
+  const [failure] = recoveryHistory([saveError("lost", 1, "LOGINOM_CALL_UNCERTAIN", {
+    loginom: { v: 1, operationId: "lost", state: "settled", step: unknownWriteStep },
+  })]).writes
+  const check = checkResult({
+    status: "unknown", writeID: lostWrite, operationId: "lost", step: unknownWriteStep, readback: "unavailable",
+    acceptAvailable: true, packages: ["/user/report_demo.lgp"], startedAt: 1_765_600_000_000,
+  }, "lost", false)
+
+  expect(check).toMatchObject({ kind: "unknown", acceptWriteID: lostWrite })
+  expect(clearable(failure, { kind: "idle", check })).toEqual({
+    writeID: lostWrite, packages: ["/user/report_demo.lgp"], startedAt: 1_765_600_000_000, foreign: false,
+  })
+  // Before a check, and after one that settled the write, there is nothing to clear.
+  expect(clearable(failure, { kind: "idle" })).toBeUndefined()
+  expect(clearable(failure, { kind: "idle", check: checkResult({ status: "applied", writeID: lostWrite, operationId: "lost" }, "lost", false) }))
+    .toBeUndefined()
+})
+
+test("a copy blocked by another conversation keeps its card and offers to clear that write", () => {
+  const history = recoveryHistory([copyError("blocked", 1)])
+  const [failure] = history.writes
+  const blocker = { writeID: peerWrite, packages: ["/user/P2a.lgp"], startedAt: 1_765_500_000_000 }
+  const blocked = checkResult({ status: "unknown", blockedBy: [blocker] }, "blocked", true)
+
+  expect(blocked).toEqual({ kind: "missing", operationId: "blocked", blockedBy: [blocker] })
+  expect(currentRecovery(history, () => ({ kind: "idle", check: blocked }))).toMatchObject({ failure: { id: "blocked-copy" } })
+  expect(clearable(failure, { kind: "idle", check: blocked })).toEqual({ ...blocker, foreign: true })
+  // A copy call that left no record and that nothing blocks has nothing to check, as before.
+  const missing = checkResult({ status: "unknown" }, "blocked", true)
+  expect(currentRecovery(history, () => ({ kind: "idle", check: missing }))).toBeUndefined()
+})
+
+test("a copy interrupted by a restart before it left a write is not reported as blocked", () => {
+  const interrupted: SessionMessageInfo = {
+    id: "interrupted",
+    type: "assistant",
+    agent: "build",
+    model: { id: "fixture", providerID: "test" },
+    time: { created: 1, completed: 2 },
+    content: [{
+      type: "tool",
+      id: "interrupted-copy",
+      name: "loginom_dock_prepare",
+      time: { created: 1, ran: 1, completed: 2 },
+      state: {
+        status: "error",
+        input: { intent: "open_package", package_path: "/user/P2a.lgp", copy_for_edit: true },
+        error: { type: "aborted", message: "Aborted" },
+      },
+    }],
+  }
+  const restart: SessionMessageInfo = {
+    id: "restart", type: "idle", time: { created: 3 }, outcome: "interrupted", interruption: { reason: "restart" },
+  }
+  const history = recoveryHistory([interrupted, restart])
+  const [failure] = history.writes
+  const blocker = { writeID: peerWrite, packages: ["/user/P2a.lgp"], startedAt: 1_765_500_000_000 }
+  const check = checkResult({ status: "unknown", blockedBy: [blocker] }, failure.operationId, true)
+
+  expect(failure).toMatchObject({ id: "interrupted-copy", byCall: true, contents: "copy" })
+  expect(currentRecovery(history, () => ({ kind: "idle", check }))).toBeUndefined()
+  expect(clearable(failure, { kind: "idle", check })).toBeUndefined()
+})
+
+test("a confirmed clear resolves the card; a refusal or a lost reply keeps it", () => {
+  const history = recoveryHistory([copyError("blocked", 1)])
+  const [failure] = history.writes
+  const blocker = { writeID: peerWrite, packages: ["/user/P2a.lgp"], startedAt: 1_765_500_000_000 }
+  const blocked = checkResult({ status: "unknown", blockedBy: [blocker] }, "blocked", true)
+  const target = { ...blocker, foreign: true }
+
+  const done = clearResult(blocked, "blocked", target, {
+    status: "resolved_by_user", clearedByUser: true, step: unknownWriteStep, ...blocker,
+  })
+  expect(done).toEqual({ cleared: true, check: { kind: "resolved_by_user", operationId: "blocked", step: unknownWriteStep, clearedByUser: true } })
+  expect(clearable(failure, { kind: "idle", check: done.check })).toBeUndefined()
+  expect(needsCheck(failure, { kind: "idle", check: done.check })).toBe(false)
+
+  for (const reply of [undefined, { status: "unknown" as const }])
+    expect(clearResult(blocked, "blocked", target, reply)).toEqual({ cleared: false, check: blocked })
+
+  // The conversation's own write that a check settled meanwhile shows that verdict instead.
+  const own = { writeID: lostWrite, packages: ["/user/report_demo.lgp"], startedAt: 1, foreign: false }
+  const unknown = checkResult({ status: "unknown", writeID: lostWrite, operationId: "lost", packages: own.packages, startedAt: 1 }, "lost", false)
+  expect(clearResult(unknown, "lost", own, { status: "applied", writeID: lostWrite, operationId: "lost" }))
+    .toEqual({ cleared: false, check: { kind: "applied", operationId: "lost" } })
+  // An accepted file is not a manual clear.
+  expect(clearResult(unknown, "lost", own, { status: "resolved_by_user", writeID: lostWrite, acceptAvailable: true }).cleared)
+    .toBe(false)
 })

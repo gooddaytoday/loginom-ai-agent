@@ -9,12 +9,17 @@ import { copyErrorText } from "../copy"
 import type definition from "../index"
 import { WriteOutcomeRpc } from "./contracts"
 import {
+  blockedBy,
   canRetry,
   checkedOperation,
+  checkResult,
+  clearable,
+  clearResult,
   needsCheck,
   pending,
   transition,
   type Check,
+  type Clearable,
   type Event,
   type Failure,
   type Retry,
@@ -41,6 +46,14 @@ export default function Block(props: {
   const applied = () => checked()?.kind === "applied"
   const released = () => checked()?.kind === "released"
   const accepted = () => checked()?.kind === "resolved_by_user"
+  const cleared = () => {
+    const value = checked()
+
+    return value?.kind === "resolved_by_user" && !!value.clearedByUser
+  }
+  // The call left no write of its own: an unknown write of another conversation blocks it.
+  const blocked = () => blockedBy(props.failure, props.state).length > 0
+  const clearTarget = () => clearable(props.failure, props.state)
   const resolved = () => applied() || accepted()
   const copy = () => props.failure.kind === "write" && props.failure.contents === "copy"
   const reaccept = () => props.failure.kind === "write" ? props.failure.reaccept : undefined
@@ -180,21 +193,7 @@ export default function Block(props: {
       props.failure.id === failure.id && operation() === operationId &&
       (conflict ? decoded.value.writeID === conflict : byCall || decoded.value.operationId === operationId)
 
-    if (matches) {
-      const { status, step, acceptAvailable } = decoded.value
-      const acceptWriteID = acceptAvailable ? decoded.value.writeID : undefined
-      result =
-        byCall && !decoded.value.writeID
-          ? { kind: "missing", operationId }
-          : status === "not_applied"
-            ? {
-                kind: status,
-                operationId,
-                step,
-                retryAvailable: step?.outcome === "not_applied" && step.retryAvailable,
-              }
-            : { kind: status, operationId, step, acceptWriteID }
-    }
+    if (matches) result = checkResult(decoded.value, operationId, !!byCall)
 
     if (lifetime.signal.aborted) return
 
@@ -204,6 +203,65 @@ export default function Block(props: {
     }
 
     dispatch({ type: "checked", result })
+    finishFocus()
+  }
+
+  const canClear = () =>
+    !!clearTarget() && !waiting() && !props.busy && props.state.kind !== "checking" && props.session.server.connected
+
+  // What the user checks by hand: the packages of the write and when it started.
+  const subject = (target: Clearable) => ({
+    packages: target.packages.length
+      ? new Intl.ListFormat(ctx.locale.locale()).format(target.packages)
+      : ctx.t("failure.clearNoPackage"),
+    time: new Intl.DateTimeFormat(ctx.locale.locale(), { dateStyle: "short", timeStyle: "short" }).format(target.startedAt),
+  })
+
+  const clearWrite = async () => {
+    const target = clearTarget()
+    const operationId = operation()
+
+    if (!target || !operationId || !canClear()) return
+
+    const confirmed = await ctx.dialogs.confirm({
+      title: ctx.t("failure.clearConfirmTitle"),
+      description: ctx.t("failure.clearConfirm", subject(target)),
+      confirm: ctx.t("failure.clearConfirmAction"),
+      danger: true,
+    })
+
+    if (!confirmed || lifetime.signal.aborted || operation() !== operationId || clearTarget()?.writeID !== target.writeID ||
+      !canClear()) return
+
+    const finishFocus = holdActionFocus(card)
+    dispatch({ type: "check" })
+    const sessionID = props.session.id
+    const previous = checked() ?? { kind: "unknown", operationId }
+
+    const response = await props.session.server.client
+      .rpc(WriteOutcomeRpc)
+      .clear(
+        { sessionID, writeID: target.writeID },
+        {
+          signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(20_000)]),
+          location: props.session.location,
+          headers: { "x-opencode-session": sessionID },
+        },
+      )
+      .catch(() => undefined)
+
+    const decoded = await WriteOutcomeRpc.methods.clear.output["~standard"].validate(response)
+
+    if (lifetime.signal.aborted) return
+
+    const outcome = clearResult(previous, operationId, target, decoded.issues ? undefined : decoded.value)
+
+    if (outcome.cleared) {
+      ctx.toast.show({ title: ctx.t("failure.clearedTitle"), variant: "success" })
+      props.accepted()
+    } else ctx.toast.show({ title: ctx.t("failure.clearFailed"), variant: "error" })
+
+    dispatch({ type: "checked", result: outcome.check })
     finishFocus()
   }
 
@@ -310,13 +368,17 @@ export default function Block(props: {
               ? "failure.appliedTitle"
               : released()
                 ? "failure.releasedTitle"
-                : accepted()
-                  ? "failure.acceptedTitle"
-                  : reaccept()
-                    ? "failure.fileChangedTitle"
-                    : pendingCheck()
-                      ? "failure.checkTitle"
-                      : "failure.title",
+                : cleared()
+                  ? "failure.clearedTitle"
+                  : accepted()
+                    ? "failure.acceptedTitle"
+                    : reaccept()
+                      ? "failure.fileChangedTitle"
+                      : blocked()
+                        ? "failure.blockedTitle"
+                        : pendingCheck()
+                          ? "failure.checkTitle"
+                          : "failure.title",
           )}
         </h2>
         <div role="status" class="flex flex-col gap-2">
@@ -324,30 +386,42 @@ export default function Block(props: {
             <p>{ctx.t(readMessage())}</p>
           </Show>
           <Show when={props.failure.kind === "write"}>
-            <p>
-              {ctx.t(
-                applied()
-                  ? "failure.applied"
-                  : released()
-                    ? releasedMessage()
-                    : accepted()
-                      ? copy()
-                        ? "failure.copyAccepted"
-                        : "failure.accepted"
-                      : reaccept()
-                        ? "failure.fileChanged"
-                        : acceptWriteID()
-                          ? copy()
-                            ? "failure.copyAcceptExplanation"
-                            : "failure.acceptExplanation"
-                          : checked()?.kind === "not_applied"
-                            ? "failure.notApplied"
-                            : checked()?.kind === "unknown"
-                              ? "failure.unknown"
-                              : "failure.write",
-              )}
-            </p>
-            <Show when={!accepted() && !acceptWriteID()}>
+            <Show
+              when={blocked() && clearTarget()}
+              fallback={
+                <p>
+                  {ctx.t(
+                    applied()
+                      ? "failure.applied"
+                      : released()
+                        ? releasedMessage()
+                        : cleared()
+                          ? "failure.cleared"
+                          : accepted()
+                            ? copy()
+                              ? "failure.copyAccepted"
+                              : "failure.accepted"
+                            : reaccept()
+                              ? "failure.fileChanged"
+                              : acceptWriteID()
+                                ? copy()
+                                  ? "failure.copyAcceptExplanation"
+                                  : "failure.acceptExplanation"
+                                : checked()?.kind === "not_applied"
+                                  ? "failure.notApplied"
+                                  : checked()?.kind === "unknown"
+                                    ? "failure.unknown"
+                                    : "failure.write",
+                  )}
+                </p>
+              }
+            >
+              {(target) => <p>{ctx.t("failure.blocked", subject(target()))}</p>}
+            </Show>
+            <Show when={clearTarget() && !blocked()}>
+              <p>{ctx.t("failure.clearHint")}</p>
+            </Show>
+            <Show when={!accepted() && !acceptWriteID() && !blocked()}>
               <p>
                 {saved()
                   ? ctx.t("failure.saved", { label: saved() ?? "" })
@@ -386,6 +460,11 @@ export default function Block(props: {
             <Show when={pendingCheck() && !acceptWriteID()}>
               <Button type="button" variant="submit" data-primary-action disabled={!canCheck()} onClick={() => void check()}>
                 {ctx.t(props.state.kind === "checking" ? "failure.checking" : "failure.check")}
+              </Button>
+            </Show>
+            <Show when={clearTarget()}>
+              <Button type="button" variant="outline" disabled={!canClear()} onClick={() => void clearWrite()}>
+                {ctx.t("failure.clear")}
               </Button>
             </Show>
             <Show when={!acceptWriteID() && !accepted()}>

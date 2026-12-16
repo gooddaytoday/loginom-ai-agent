@@ -49,6 +49,8 @@ const Record = Schema.Struct({
   acceptedFile: Schema.optional(SaveFileSnapshot),
   priorAcceptance: Schema.optional(id),
   acceptedTargets: Schema.optional(Schema.Array(AcceptedTarget)),
+  // The user checked the package by hand and cleared an unknown write. No file was read, so nothing is accepted.
+  clearedByUser: Schema.optional(Schema.Literal(true)),
   acceptedPublication: Schema.optional(Schema.String),
   reacceptedCalls: Schema.optional(Schema.Array(WriteCallRef)),
   checkedTargets: Schema.optional(Schema.Array(Schema.Struct({ path, acceptance: id, acceptedAt: Schema.Number }))),
@@ -192,7 +194,7 @@ export async function writeOutcomes(
   }
   await prune(Date.now())
   return {
-    async begin(input: Omit<WriteRecord, "id" | "status" | "step" | "createdAt" | "settledAt" | "acceptedFile" | "priorAcceptance" | "acceptedTargets" | "acceptedPublication" | "reacceptedCalls" | "checkedTargets" | "dispatchedAt" | "changedPath">) {
+    async begin(input: Omit<WriteRecord, "id" | "status" | "step" | "createdAt" | "settledAt" | "acceptedFile" | "priorAcceptance" | "acceptedTargets" | "clearedByUser" | "acceptedPublication" | "reacceptedCalls" | "checkedTargets" | "dispatchedAt" | "changedPath">) {
       await prune(Date.now())
       // Package Copy can explicitly resume its own durable runtime journal.
       // Every other active or unknown write still participates in admission.
@@ -241,6 +243,9 @@ export async function writeOutcomes(
     unsettled: (chat: string) => [...entries.values()].filter((entry) =>
       entry.chat === chat && (active.has(entry.id) || entry.status === "unknown")),
     hasPending: (server: string) => [...entries.values()].some((entry) => entry.server === server && (active.has(entry.id) || entry.status === "unknown")),
+    // Unknown writes of other conversations that admission holds against this one on the same server.
+    blockers: (chat: string, server: string) => [...entries.values()].filter((entry) =>
+      entry.chat !== chat && entry.server === server && entry.status === "unknown" && !active.has(entry.id)),
     find(chat: string, writeID?: string, operationId?: string, callID?: string) {
       if (writeID !== undefined) {
         const entry = entries.get(writeID)
@@ -326,6 +331,21 @@ export async function writeOutcomes(
         settledAt: eventTime(),
         ...(conflict && { reacceptedCalls: [...entry.reacceptedCalls ?? [], conflict] }),
       })
+    },
+    // The user checked the package by hand. Only an unknown write that no check or write holds is cleared; it stays
+    // resolved by the user without a file snapshot, so it no longer blocks admission and accepts no file contents.
+    async clear(entry: WriteRecord) {
+      if (entry.status !== "unknown" || active.has(entry.id) || entries.get(entry.id) !== entry) return false
+      active.add(entry.id)
+      try {
+        await put({
+          ...entry, status: "resolved_by_user", step: writeStep("resolved_by_user"), acceptedTargets: [],
+          clearedByUser: true, settledAt: eventTime(),
+        })
+      } finally {
+        active.delete(entry.id)
+      }
+      return true
     },
     reserveCheck(entry: WriteRecord) {
       if (active.has(entry.id) || entries.get(entry.id) !== entry) return false

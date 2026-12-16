@@ -53,8 +53,12 @@ export const WriteOutcomeAccept = Schema.Struct({
   writeID: Schema.NonEmptyString,
   conflict: Schema.optional(WriteCallRef),
 })
+export const WriteOutcomeClear = Schema.Struct({ ...ResumeWriteCheck.fields, writeID: Schema.NonEmptyString })
 export const WriteVerdict = Schema.Literals(["applied", "not_applied", "released", "unknown", "resolved_by_user"])
 export const SavedCopyReadback = Schema.Literals(["unchanged", "changed", "observed", "unavailable"])
+// What the user checks by hand before clearing an unknown write: its packages and when it started.
+const WriteSubject = Schema.Struct({ packages: Schema.Array(Schema.String), startedAt: Schema.Finite })
+export const BlockingWrite = Schema.Struct({ writeID: Schema.String, ...WriteSubject.fields })
 export const WriteOutcomeResult = Schema.Struct({
   status: WriteVerdict,
   writeID: Schema.optional(Schema.String),
@@ -62,6 +66,12 @@ export const WriteOutcomeResult = Schema.Struct({
   step: Schema.optional(Step),
   readback: Schema.optional(SavedCopyReadback),
   acceptAvailable: Schema.optional(Schema.Boolean),
+  // Resolved by the user's manual check rather than by an accepted file.
+  clearedByUser: Schema.optional(Schema.Literal(true)),
+  packages: Schema.optional(WriteSubject.fields.packages),
+  startedAt: Schema.optional(WriteSubject.fields.startedAt),
+  // Unknown writes of other conversations that block this one, when it has no write of its own to check.
+  blockedBy: Schema.optional(Schema.Array(BlockingWrite)),
 })
 
 export const StepFields = Schema.Struct({

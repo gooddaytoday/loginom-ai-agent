@@ -3,6 +3,7 @@ import {
   ResumeWriteResult,
   WriteAcceptances,
   WriteOutcomeAccept,
+  WriteOutcomeClear,
   WriteOutcomeResult,
   StepOperationId,
 } from "@loginom-ai-agent/loginom-host/step-state"
@@ -24,6 +25,7 @@ export const WriteOutcomeRpc = Rpc.define({
       output: wire(WriteOutcomeResult),
     },
     accept: { input: wire(WriteOutcomeAccept), output: wire(WriteOutcomeResult) },
+    clear: { input: wire(WriteOutcomeClear), output: wire(WriteOutcomeResult) },
     acceptedCalls: { input: wire(ResumeWriteCheck), output: wire(WriteAcceptances) },
     checkBeforeContinue: { input: wire(ResumeWriteCheck), output: wire(ResumeWriteResult) },
   },

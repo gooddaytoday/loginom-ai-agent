@@ -2552,3 +2552,92 @@ test.skipIf(process.platform === "win32")(
   },
   75_000,
 )
+
+// Owner decision 7: a write whose outcome no check can settle is cleared by the user who checked the package by hand.
+test("the user clears an unknown write by hand from its conversation or from a conversation it blocks", async () => {
+  const directory = await mkdtemp(join(fixture.directory, "manual-clear-"))
+  const resources = join(directory, "resources")
+  const root = join(directory, "profile")
+  const digest = (value: string) => createHash("sha256").update(value).digest("hex")
+  const unknownStep = {
+    outcome: "check_required", reason: "unknown_write", retryAvailable: false, persistence: "unknown", save: null,
+  } as const
+  const record = (fields: object) => ({
+    id: crypto.randomUUID(), turn: "msg_lost", generation: 1, status: "unknown", step: unknownStep,
+    createdAt: 1_765_600_000_000, dispatchedAt: 1_765_600_000_001, ...fields,
+  })
+  // A Save under an earlier connection: its file cannot be read now, so neither a check nor an accept settles it.
+  const save = record({
+    chat: digest("ses_saver"), call: "call-save", server: digest("http://old.example"),
+    effect: "save", operation: "package.save_checkpoint", paths: ["/user/report_demo.lgp"],
+    receipt: { owner: crypto.randomUUID(), operationID: "lost-save", fresh: true },
+    baseline: { document: null, workflow: null, packagePath: "/user/report_demo.lgp", savedDigest: null, draft: false },
+  })
+  // A lost Package Copy on the current server: a copy in any other conversation conflicts with it.
+  const copy = record({
+    chat: digest("ses_copier"), call: "call-copy", server: digest("http://example.test"),
+    effect: "package", operation: "dock_prepare", paths: [], copyRetryKey: digest("retry"), copyScope: digest("scope"),
+    receipt: { owner: crypto.randomUUID(), operationID: "lost-copy", fresh: true },
+    baseline: { document: null, workflow: null, packagePath: "/user/P2a.lgp", savedDigest: null, draft: false },
+  })
+  await stageKnowledgeFixture(resources)
+  await mkdir(join(resources, "bin"))
+  await symlink(fixture.node, join(resources, "bin", process.platform === "win32" ? "node.exe" : "node"))
+  await writeFile(join(resources, "resource-manifest.json"), JSON.stringify({ endpoint: "http://example.test" }))
+  await mkdir(join(root, "write-outcomes"), { recursive: true, mode: 0o700 })
+  for (const entry of [save, copy])
+    await writeFile(join(root, "write-outcomes", `${entry.id}.json`), JSON.stringify(entry), { mode: 0o600 })
+  if (process.platform === "darwin") await buildKeychain(join(resources, "bin"))
+  const store = connectionStore(join(root, "connection"), cliCredentials(process.platform, { root, resources }))
+  await store.stage({ generation: 1, revision: 1, url: "http://example.test", username: "user", apiKey: "", password: "" })
+  await store.activate(1)
+  const host = await launchNodeHost({
+    node: fixture.node, entry: fixture.entry, root, resources, headless: true, desktopWriteOutcomes: true,
+  })
+  const result = Schema.decodeUnknownSync(WriteOutcomeResult)
+  const check = async (input: object) => result(await host.request("loginom.write-outcome.check", input, 20_000))
+  const clear = async (sessionID: string, writeID: string) =>
+    result(await host.request("loginom.write-outcome.clear", { sessionID, writeID }, 10_000))
+  const evidence = (id: string) => readFile(join(root, "write-outcomes", `${id}.json`), "utf8")
+  try {
+    await host.request("connection.ready", {})
+    expect(await check({ sessionID: "ses_saver", writeID: save.id })).toMatchObject({
+      status: "unknown", writeID: save.id, packages: ["/user/report_demo.lgp"], startedAt: save.createdAt,
+    })
+    await expect(host.request("loginom.write-outcome.accept", { sessionID: "ses_saver", writeID: save.id }))
+      .rejects.toThrow("LOGINOM_ACCEPTED_FILE_UNAVAILABLE")
+    // The Save does not block the current server, so another conversation neither sees it nor clears it.
+    expect(await check({ sessionID: "ses_other", writeID: save.id })).not.toHaveProperty("writeID")
+    expect(await clear("ses_other", save.id)).toEqual({ status: "unknown" })
+    const cleared = await clear("ses_saver", save.id)
+    expect(cleared).toMatchObject({
+      status: "resolved_by_user", clearedByUser: true, writeID: save.id, operationId: "lost-save", step: unknownStep,
+    })
+    expect(cleared).not.toHaveProperty("acceptAvailable")
+    const journal = await evidence(save.id)
+    expect(JSON.parse(journal)).toMatchObject({
+      status: "resolved_by_user", clearedByUser: true, acceptedTargets: [], settledAt: expect.any(Number),
+    })
+    expect(await clear("ses_saver", save.id)).toMatchObject({ status: "resolved_by_user", clearedByUser: true })
+    expect(await evidence(save.id)).toBe(journal)
+    expect(await check({ sessionID: "ses_saver", writeID: save.id })).toMatchObject({
+      status: "resolved_by_user", clearedByUser: true, acceptAvailable: false,
+    })
+
+    // The blocked copy call left no record; its check names the write of another conversation that blocks it.
+    const blocked = { sessionID: "ses_blocked", callID: "call-blocked" }
+    const blocker = { writeID: copy.id, packages: ["/user/P2a.lgp"], startedAt: copy.createdAt }
+    expect(await check(blocked)).toEqual({ status: "unknown", blockedBy: [blocker] })
+    // The other conversation's operation ID stays private.
+    expect(await clear("ses_blocked", copy.id)).toEqual({
+      status: "resolved_by_user", clearedByUser: true, step: unknownStep, ...blocker,
+    })
+    expect(await check(blocked)).toEqual({ status: "unknown" })
+    expect(await check({ sessionID: "ses_copier", writeID: copy.id })).toMatchObject({
+      status: "resolved_by_user", clearedByUser: true, operationId: "lost-copy",
+    })
+    expect(JSON.parse(await evidence(copy.id))).toMatchObject({ status: "resolved_by_user", clearedByUser: true })
+  } finally {
+    await host.close()
+  }
+}, 60_000)
