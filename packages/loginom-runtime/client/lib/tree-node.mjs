@@ -41,21 +41,25 @@ export function createTreeNodeSupport(config,{json}){
     .map(e=>({source:graph.nodes.find(n=>n.ref.node_id===e.source)?.ref,input:e.input,output:e.output}));
    need(links.length===1&&links[0].input===0&&links[0].source,'Tree stage 1 requires exactly one bound input 0');
    const input=links[0],history=options.nodeHistory?.()??[];
+   // D30b: the JSON tree reads its whole source row; «Дерево в таблицу» takes the JSON tree's native port.
+   const route=json?'read:{ports:['+input.output+'],sample_rows:100} (a complete readback of the source row)':'(a trees.from_json source with read:{ports:[]})';
+   const refuse=reason=>{const error=Error(reason+' No node was changed. First execute the node feeding input 0 via dock_node_apply with its existing ref, inputs:[] and finish:"execute"'
+    +(json?' and ':' ')+route+'; wait for SUCCEEDED, then repeat this apply with a NEW operation_id.');
+    error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;};
    const related=history.filter(h=>same(h.outcome?.output?.node,input.source));
    const latest=related.at(-1),outcome=latest?.outcome,source=outcome?.output;
    if(!(latest?.cleanup_confirmed&&outcome.status==='SUCCEEDED'&&outcome.cleanup_complete===true&&source?.cleanup_complete===true
     &&source.execution?.status==='completed')){
     // D30: a reopened package has run nothing yet. Nothing was read or changed, so refuse before the target with the route.
-    const error=Error('Read/execute the same source node successfully before tree conversion. No node was changed. First execute the node feeding input 0 via dock_node_apply with its existing ref, inputs:[] and finish:"execute" (a trees.from_json source with read:{ports:[]}); wait for SUCCEEDED, then repeat this apply with a NEW operation_id.');
-    error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
+    refuse('Read/execute the same source node successfully before tree conversion.');
    }
    let port=source.output?.ports?.find(p=>p.port===input.output);
    const readSchema=!json&&input.output===0&&latest.request?.target?.type==='trees.from_json'
     &&(!port&&latest.request.read?.ports?.length===0&&source.output?.ports?.length===0
      ||port?.port_kind==='tree'&&port.fresh===true&&port.sample_complete===false&&port.tree?.complete===false
       &&port.execution_id===source.execution.execution_id&&port.freshness_basis==='completed_execution_port_source');
-   if(!readSchema)need(port?.fresh===true&&port.sample_complete===true&&port.execution_id===source.execution.execution_id,
-    'Tree conversion requires a complete source readback from the same execution or the native port of a completed JSON tree');
+   if(!readSchema&&!(port?.fresh===true&&port.sample_complete===true&&port.execution_id===source.execution.execution_id))
+    refuse('Tree conversion requires a complete source readback from the same execution or the native port of a completed JSON tree.');
    const binding={document_id:request.document_id,workflow_ref:request.workflow_ref,node:input.source};
    const readNative=code=>{
     ctx.signal?.throwIfAborted();const remaining=ctx.deadline-(options.now??Date.now)();

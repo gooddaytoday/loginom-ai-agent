@@ -671,3 +671,27 @@ test('D30 a tree conversion whose source has not run in this session is refused 
  });
  assert.equal(executed,0);
 });
+
+// D30b live B09 verify (6a907bcf6d): «JSON в дерево» in a reopened package got the «Дерево в таблицу» route
+// (read:{ports:[]}), and a source run without a complete readback still ended AMBIGUOUS at target.
+test('D30b a JSON tree refuses before the target with the complete source read route, also after an incomplete read',async()=>{
+ const ref={document_id:'doc',workflow_id:'wf',node_id:'fj'},source={document_id:'doc',workflow_id:'wf',node_id:'source'};
+ const request={document_id:'doc',workflow_ref:{workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',
+  navigation_path:[{tid:'path',label:'Scenario'}]},target:{kind:'existing',type:'trees.from_json',ref},inputs:[],parameters:{},finish:'execute'};
+ const partial=[{cleanup_confirmed:true,request:{target:{type:'imports.text'},read:{ports:[]}},outcome:{status:'SUCCEEDED',cleanup_complete:true,
+  output:{node:source,cleanup_complete:true,execution:{status:'completed',execution_id:'e1'},ports:[]}}}];
+ for(const history of [[],partial]){
+  let executed=0;
+  const options={operation:{id:'op',parameters:request,nodeTargetAdapter:{observe:async()=>({nodes:[{ref:source},{ref}],
+   links:[{source:'source',target:'fj',input:0,output:0}]})}},nodeHistory:()=>history,now:Date.now,onRecord:async event=>event,
+   execute:async()=>{executed++;return {};}};
+  const support=createTreeNodeSupport({targetOrigin:'http://example.test',targetBuild:'7.4.2'},{json:true});
+  await assert.rejects(support.nodeApplyDriverFactory(options).beforeTarget({deadline:Date.now()+10000}),error=>{
+   assert.deepEqual(error.nodePhaseRefusal,{phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true});
+   assert.match(error.message,/No node was changed\. First execute the node feeding input 0 via dock_node_apply with its existing ref, inputs:\[\] and finish:"execute" and read:\{ports:\[0\],sample_rows:100\}/);
+   assert.doesNotMatch(error.message,/ports:\[\]\}/);
+   return true;
+  });
+  assert.equal(executed,0);
+ }
+});
