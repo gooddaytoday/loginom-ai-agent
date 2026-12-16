@@ -468,6 +468,23 @@ test('replacement recovery keeps its native output after the automatic caption r
  }
 });
 
+test('Variables to Table keeps its native output after its automatic caption redraw',async()=>{
+ // B10 13/1: «Переменные в таблицу» became «В столбцы: threshold_q (+5)» between two operations; its output SVG
+ // lost data-tid and the release proof refused «Visible port identity is not rendered».
+ const icon=NODE_TYPES['variables.to_table'].icon_class;
+ const f=fixture({portIndex:0});f.node.FIconCls=icon;
+ await f.read();
+ f.renameByHand({alternate:true});
+ const graph=await f.binding();
+ assert.equal(graph.nodes[0].ref.node_id,'n');
+ assert.deepEqual(Array.from(graph.native_bindings[0].outputs),[0]);
+ for(const change of [g=>g.wrongHit(),g=>g.duplicatePort(),g=>{g.port.FGuid='other';},g=>g.setPortSuffix('Output_Data-1')]){
+  const g=fixture({portIndex:0});g.node.FIconCls=icon;
+  await g.read();g.renameByHand({alternate:true});change(g);
+  await assert.rejects(g.binding(),/Visible port identity is not rendered/);
+ }
+});
+
 test('recovery reads the same graph with its renamed node selected in navigation',async()=>{
  const node={document_id:'doc',workflow_id:'wf',node_id:'n'};
  for(const fault of [null,'ancestor','node','data','component']){

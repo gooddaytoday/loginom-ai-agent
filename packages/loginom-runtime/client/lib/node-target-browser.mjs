@@ -196,7 +196,7 @@ export async function readGraph(page, task) {
         // current renderer hit just as for an ordinary alternate SVG.
         const renamedBetweenSteps=step_rebaseline&&previous&&previous.nodeTid!==tid
           &&/^(?:(?:Input|Output)_(?:Data(?:Tree)?|Var)-\d+|Input_ControlVar)$/.test(previous.tid.slice(previous.nodeTid.length+1));
-        // Binning, regression, CrossTable, factor analysis and Replacement can change captions after configuration,
+        // Binning, regression, CrossTable, factor analysis, Replacement and Variables to Table can change captions after configuration,
         // leaving an alternate SVG without data-tid. Rebind only the same
         // native data port with its exact previous suffix; other types retain
         // the previous caption restriction and exact cached-TID lookup.
@@ -207,7 +207,10 @@ export async function readGraph(page, task) {
         // A bound Excel filename renames the node to its %Variable% caption.
         const renamedExcel=type==='imports.excel' && previous && previous.nodeTid!==tid && p.FSubType===1;
         const renamedReplacement=type==='transform.replace_columns' && previous && previous.nodeTid!==tid && p.FSubType===1;
-        const renamedDataPort=renamedBinning || renamedRegression || renamedCrossTable || renamedFactorAnalysis || renamedExcel || renamedReplacement;
+        // Variables to Table captions itself «В столбцы: <variable> (+N)» once its variables are known (B10 13/1).
+        const renamedVariablesTable=type==='variables.to_table' && previous && previous.nodeTid!==tid && p.FSubType===1;
+        const renamedDataPort=renamedBinning || renamedRegression || renamedCrossTable || renamedFactorAnalysis || renamedExcel || renamedReplacement
+          || renamedVariablesTable;
         // Its variables input is re-rendered under the same caption change.
         const renamedExcelVariable=type==='imports.excel' && previous && previous.nodeTid!==tid && p.FType===0 && p.FSubType===3;
         const renamedVariablePort=previous&&previous.nodeTid!==tid&&p.FType===1&&p.FSubType===3

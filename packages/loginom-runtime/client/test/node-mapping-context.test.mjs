@@ -393,6 +393,25 @@ test('mapping read admits only its native disabled output delete-column mask',()
  }
 });
 
+test('an empty derived output (Variables to Table) admits its native disabled delete header',()=>{
+ // B10 13/1: after the variables chain changed, the derived output shows no retrieved sources; reading it must
+ // succeed so the stale route can press «Get source columns» instead of waiting for the mask to the deadline.
+ for(const variant of ['valid','enabled','loading','text']){
+  const f=fixture({grouped:true,names:[]}),wizard=f.el('MF;TF;WizrdMCF');f.root.parent=wizard;
+  const model={FView:{el:{dom:wizard}}};
+  f.context.bg={app:{Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{FController:model}})}}}}}}};
+  const column=f.el(f.base+'colTargetDelete','',f.root);f.views[column.id]={el:{dom:column},disabled:variant!=='enabled'};
+  const mask=f.el(null,'',column);mask.parentElement=column;mask.mask=true;
+  const classes=new Set(['x-mask','x-border-box']);mask.classList.contains=name=>classes.has(name);
+  if(variant==='loading')classes.add('x-mask-msg');
+  if(variant==='text')mask.textContent='Loading';
+  const result=f.read();
+  assert.equal(result.verified,variant==='valid',variant+': '+result.reason);
+  if(variant==='valid'){assert.equal(result.mapping_wizard,'DerivedDataSourceOutputSocketWizard');assert.equal(result.source_fields.length,0);}
+  else assert.equal(result.reason,'mapping_mask',variant);
+ }
+});
+
 test('only an empty JS input admits the native disabled delete header',()=>{
  for(const fault of ['none','nonempty','unbound-type','foreign-column']){
   const f=fixture({input:true,names:fault==='nonempty'?['A']:[]}),wizard=f.el('MF;TF;WizrdMCF');f.root.parent=wizard;
