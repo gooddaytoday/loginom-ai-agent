@@ -45,5 +45,7 @@ description: Build, resume and review Loginom Studio component coverage maps in 
 
 - [Намерение пилота покрытия](../../../docs/intent/studio-component-coverage.md)
 - [Архитектура покрытия Studio](../../../docs/studio-capabilities/architecture.md)
+- [Навык живого исследования карты](../loginom-automation-map/SKILL.md) — технические приёмы браузера для `studio.mjs` при соблюдении границ слепых и открытых фаз
 - [Индекс просьб](../../../docs/studio-capabilities/index.tsv)
 - [Проверка структуры карт](../../../scripts/studio-capabilities/map-tools.py)
+- [Синхронизация и проверка навыков Studio](../../../scripts/studio-capabilities/sync-studio-skills.py)

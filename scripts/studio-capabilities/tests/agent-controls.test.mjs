@@ -8,6 +8,8 @@ import test from "node:test"
 
 const tokenReport = fileURLToPath(new URL("../token-report.py", import.meta.url))
 const checkAgents = fileURLToPath(new URL("../check-agents.py", import.meta.url))
+const syncSkills = fileURLToPath(new URL("../sync-studio-skills.py", import.meta.url))
+const repoRoot = fileURLToPath(new URL("../../..", import.meta.url))
 
 function temp(t) {
   const dir = mkdtempSync(join(tmpdir(), "studio-controls-"))
@@ -94,6 +96,11 @@ elif args[:2] == ["agent", "update"]:
         agent["id"] = "replacement-agent"
     state["writes"].append(args)
     path.write_text(json.dumps(state))
+elif args[:3] == ["agent", "skills", "add"] and args[4] == "--skill-ids":
+    agent = next(agent for agent in state["agents"] if agent["id"] == args[3])
+    agent["skills"].append({"id": args[5], "enabled": True})
+    state["writes"].append(args)
+    path.write_text(json.dumps(state))
 elif args[:3] == ["agent", "skills", "set"] and args[4] == "--skill-ids":
     agent = next(agent for agent in state["agents"] if agent["id"] == args[3])
     agent["skills"] = [{**skill, "enabled": skill["id"] in args[5].split(",")} for skill in state["skills"]]
@@ -104,6 +111,24 @@ else:
 `, { mode: 0o700 })
   return { command, state: () => JSON.parse(readFileSync(statePath, "utf8")) }
 }
+
+test("provisioning a new map investigator adds only the missing skill once", (t) => {
+  const name = "studio-coverage-new"
+  const fixture = multicaFixture(t, (state) => {
+    state.agents[0].status = "working"
+    state.agents.push({ name, status: "idle", id: "new", skills: [{ id: "other", enabled: true }] })
+    state.skills.push({ name: "loginom-automation-map", id: "map" })
+  })
+  const args = ["--multica-cmd", fixture.command, "--map-agent", name]
+  assert.equal(run(checkAgents, ...args).status, 1)
+  assert.deepEqual(fixture.state().writes, [])
+  for (const extra of [["--apply"], ["--apply"], []]) {
+    const result = run(checkAgents, ...args, ...extra)
+    assert.equal(result.status, 0, result.stderr + result.stdout)
+  }
+  assert.deepEqual(fixture.state().writes, [["agent", "skills", "add", "new", "--skill-ids", "map"]])
+  assert.deepEqual(fixture.state().agents.at(-1).skills.map((skill) => skill.id), ["other", "map"])
+})
 
 test("dry-run resolves the Studio profiles through the Multica list commands", (t) => {
   const fixture = multicaFixture(t, (state) => {
@@ -286,4 +311,112 @@ test("token report rejects a symlink passed as its workspaces root", (t) => {
   assert.equal(check.status, 2, check.stderr + check.stdout)
   assert.match(check.stderr, /workspaces root.*symlink/)
   assert.equal(check.stdout, "")
+})
+
+test("sync-studio-skills verifies Git shared reference parity and blind isolation", (t) => {
+  const ok = run(syncSkills, "--repo-root", repoRoot, "--check-git")
+  assert.equal(ok.status, 0, ok.stderr + ok.stdout)
+  const manifest = JSON.parse(ok.stdout)
+  for (const rel of ["references/selectors.md", "references/canvas.md", "references/recipes.md"]) {
+    assert.equal(
+      manifest["loginom-automation-studio"].files[rel],
+      manifest["loginom-automation-map"].files[rel],
+    )
+  }
+
+  const dir = temp(t)
+  for (const name of ["loginom-automation-studio", "loginom-automation-map"]) {
+    const base = join(dir, ".agents/skills", name)
+    mkdirSync(join(base, "references"), { recursive: true })
+    writeFileSync(join(base, "SKILL.md"), `---\nname: ${name}\ndescription: test\n---\nbody\n`)
+    for (const rel of ["references/selectors.md", "references/canvas.md", "references/recipes.md"]) {
+      writeFileSync(join(base, rel), "shared-content\n")
+    }
+  }
+  mkdirSync(join(dir, ".agents/skills/loginom-automation-studio/scripts"), { recursive: true })
+  writeFileSync(join(dir, ".agents/skills/loginom-automation-studio/references/connection.md"), "conn\n")
+  writeFileSync(join(dir, ".agents/skills/loginom-automation-studio/scripts/studio-mcp.py"), "#!/usr/bin/env python3\n")
+
+  // Drift in shared reference fails until --sync-shared fixes it
+  writeFileSync(join(dir, ".agents/skills/loginom-automation-map/references/canvas.md"), "stale\n")
+  const drift = run(syncSkills, "--repo-root", dir, "--check-git")
+  assert.equal(drift.status, 1)
+  assert.match(drift.stderr, /shared reference drift: references\/canvas\.md/)
+
+  const synced = run(syncSkills, "--repo-root", dir, "--sync-shared", "--check-git")
+  assert.equal(synced.status, 0, synced.stderr + synced.stdout)
+
+  // Forbidden token in map skill fails blind-safety check
+  writeFileSync(join(dir, ".agents/skills/loginom-automation-map/SKILL.md"), "---\nname: loginom-automation-map\ndescription: test\n---\nsee detailed-test-cases\n")
+  const leak = run(syncSkills, "--repo-root", dir, "--check-git")
+  assert.equal(leak.status, 1)
+  assert.match(leak.stderr, /forbidden token 'detailed-test-cases'/)
+})
+
+test("sync-studio-skills publishes preserving skill ID, prunes stale files, and verifies readback", (t) => {
+  const dir = temp(t)
+  const statePath = json(join(dir, "multica-skills.json"), {
+    skills: [
+      {
+        id: "studio-id-keep",
+        name: "loginom-automation-studio",
+        description: "old",
+        content: "old",
+        files: [{ id: "stale-file-1", path: "references/old.md", content: "old" }],
+      },
+      {
+        id: "map-id-keep",
+        name: "loginom-automation-map",
+        description: "old",
+        content: "old",
+        files: [],
+      },
+    ],
+  })
+  const fakeCli = join(dir, "multica-skill-cli")
+  writeFileSync(fakeCli, `#!/usr/bin/env python3
+import json
+from pathlib import Path
+import sys
+
+p = Path(${JSON.stringify(statePath)})
+state = json.loads(p.read_text())
+args = sys.argv[1:]
+if args[:2] == ["skill", "list"]:
+    print(json.dumps([{"id": s["id"], "name": s["name"], "description": s["description"]} for s in state["skills"]]))
+elif args[:2] == ["skill", "get"]:
+    s = next(s for s in state["skills"] if s["id"] == args[2])
+    print(json.dumps(s))
+elif args[:2] == ["skill", "update"]:
+    s = next(s for s in state["skills"] if s["id"] == args[2])
+    for i in range(3, len(args), 2):
+        if args[i] == "--description": s["description"] = args[i + 1]
+        elif args[i] == "--content-file": s["content"] = Path(args[i + 1]).read_text()
+    p.write_text(json.dumps(state))
+    print(json.dumps({"id": s["id"]}))
+elif args[:3] == ["skill", "files", "upsert"]:
+    s = next(s for s in state["skills"] if s["id"] == args[3])
+    rel = args[args.index("--path") + 1]
+    body = Path(args[args.index("--content-file") + 1]).read_text()
+    s["files"] = [f for f in s["files"] if f["path"] != rel] + [{"id": f"f-{len(s['files'])}", "path": rel, "content": body}]
+    p.write_text(json.dumps(state))
+    print(json.dumps({"path": rel}))
+elif args[:3] == ["skill", "files", "delete"]:
+    s = next(s for s in state["skills"] if s["id"] == args[3])
+    s["files"] = [f for f in s["files"] if f["id"] != args[4]]
+    p.write_text(json.dumps(state))
+    print("{}")
+else:
+    raise SystemExit(3)
+`, { mode: 0o700 })
+
+  for (const [skill, keepId] of [["loginom-automation-studio", "studio-id-keep"], ["loginom-automation-map", "map-id-keep"]]) {
+    const pub = run(syncSkills, "--repo-root", repoRoot, "--multica-cmd", fakeCli, "--publish", skill)
+    assert.equal(pub.status, 0, pub.stderr + pub.stdout)
+    assert.equal(JSON.parse(pub.stdout).id, keepId)
+  }
+  const verify = run(syncSkills, "--repo-root", repoRoot, "--multica-cmd", fakeCli, "--verify-multica")
+  assert.equal(verify.status, 0, verify.stderr + verify.stdout)
+  const finalState = JSON.parse(readFileSync(statePath, "utf8"))
+  assert.equal(finalState.skills[0].files.some((f) => f.path === "references/old.md"), false)
 })
