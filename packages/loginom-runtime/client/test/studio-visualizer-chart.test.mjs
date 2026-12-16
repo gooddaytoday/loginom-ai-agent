@@ -123,6 +123,29 @@ test('series styling follows the selected row and resets color with the undo ges
   assert.equal(f.events.filter(event=>event==='apply-series').length,3);
 });
 
+test('a series color can be read and reset after reopening ChartView',async t=>{
+  const f=chartFixture({unhydratedColorOnReopen:true});
+  const added=await f.run({series_add:[{y:'Value',color:'#1266AA'}]});
+  assert.equal(added.status,'SUCCEEDED',JSON.stringify(added));
+  assert.equal(f.atScenario(),true);
+
+  await t.test('reads the custom color stored in the series',async()=>{
+    const read=await f.run({action:'read'});
+    assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
+    assert.equal(read.output.series[0].color,'#1266AA');
+  });
+
+  await t.test('resets the custom color with a mouse click and keeps the reset on reopen',async()=>{
+    const reset=await f.run({series_update:[{index:0,color:null}]});
+    assert.equal(reset.status,'SUCCEEDED',JSON.stringify(reset));
+    assert.equal(reset.output.series[0].color,null);
+    assert.deepEqual(f.events.filter(event=>event.startsWith('undo:')),['undo:SerieOptionsAdvanced;clrSerie']);
+    const read=await f.run({action:'read'});
+    assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
+    assert.equal(read.output.series[0].color,null);
+  });
+});
+
 test('series type restrictions reject unavailable sizes before any change',async()=>{
   const f=chartFixture();
   for (const type of ['column','column_range','waterfall','bubble','heatmap','error_bar']) {
@@ -485,7 +508,7 @@ const viewGuid='22222222-2222-2222-2222-222222222222';
 
 function chartFixture({
   rowCount=3,heatmapZ=[[5,6,7]],maskSeriesEdits=false,maskDeletedPanel=false,staleSeriesTotal=false,
-  missFirstAddClick=false,tracePoints,
+  missFirstAddClick=false,tracePoints,unhydratedColorOnReopen=false,
   columns:fieldSpecs=[['Step',4],['Value',3],['Upper',3],['Day',2],['City',5],['Flag',1],['Variant',6]],
 }={}) {
   const ui=createStudioFixture();
@@ -495,6 +518,7 @@ function chartFixture({
   const events=[];
   let seq=0, operation=0;
   let realMouse=false;
+  let returnedToScenario=false;
   const el=(parent,tid,click,ext=null,tag='div')=>{
     const node=ui.addElement(parent,tag,{tid,ext});
     node.rect={x:20+seq++*28,y:40,width:24,height:24};
@@ -564,6 +588,7 @@ function chartFixture({
   });
   const crumbTid='MF;SourceBreadcrumb';
   el(document.body,crumbTid,()=>{
+    returnedToScenario=true;
     views.FActiveViewGuid=null;
     chartRoot.remove();
     root.remove();
@@ -658,9 +683,11 @@ function chartFixture({
       fireEvent(){},getStore:()=>({getRange:()=>options}),
     });
     const colorInput=(suffix,get,set,palette='')=>{
+      let unhydrated=unhydratedColorOnReopen && returnedToScenario && Boolean(palette) && !(get().mask & 128);
       const field=el(dialog,modalTid+';'+suffix,null,{
-        getValue:()=>get().mask & 128?palette:'1266AA',
+        getValue:()=>unhydrated?'':get().mask & 128?palette:'1266AA',
         getColor:()=>{
+          if (unhydrated) return {r:0,g:0,b:0,a:0};
           const {r,g,b,a,mask}=get();
           if (mask & 128 && palette) {
             return {r:parseInt(palette.slice(0,2),16),g:parseInt(palette.slice(2,4),16),
@@ -668,15 +695,23 @@ function chartFixture({
           }
           return {r,g,b,a};
         },
-        setColor:value=>{set({...value,mask:0});dirty();},
+        setColor:value=>{
+          unhydrated=false;
+          undo.disabled=false;
+          set({...value,mask:0});
+          dirty();
+        },
         setValue:()=>assert.fail('Use the native color picker API'),
       });
       const undo=el(field,null,()=>{
         assert.ok(realMouse,'Resetting a color requires a mouse gesture');
+        if (undo.disabled) return;
         set(palette?defaultColor():{...get(),mask:128});dirty();
         events.push('undo:'+suffix);
       });
-      components.get(field.id).triggers={undo:dom(undo)};
+      undo.disabled=unhydrated;
+      const trigger=unhydrated?{component:{...dom(undo),get disabled(){return undo.disabled;}}}:dom(undo);
+      components.get(field.id).triggers={undo:trigger};
       return [field,undo];
     };
     const link=(suffix,read,set,options)=>{

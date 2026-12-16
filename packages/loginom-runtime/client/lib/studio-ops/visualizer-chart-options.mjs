@@ -176,10 +176,11 @@ export function chartControls(task,rt,dialog,component,choose) {
   const encode=(values,key)=>Array.isArray(values)?values.indexOf(key):values[key];
   const decode=(values,raw)=>Array.isArray(values)?values[raw]:Object.keys(values).find(key=>values[key]===raw);
   const colorHex=(cmp,record)=>{
-    const value=cmp.getValue(), color=cmp.getColor?.();
-    // clrSerie displays the theme color even when the series has no custom color.
+    const rec=record?.data?.Color;
+    const value=cmp.getValue(), color=rec??cmp.getColor?.();
+    // On reopening ChartView, clrSerie may be empty even when the series has a custom color.
     const isDefault=record
-      ? Boolean(record.data.Color?.mask & 128)
+      ? Boolean(rec?.mask & 128)
       : Boolean(color?.mask & 128) || value==null || value==='';
     if (isDefault) return null;
     if (color && [color.r,color.g,color.b].every(Number.isFinite)) {
@@ -222,7 +223,12 @@ export function chartControls(task,rt,dialog,component,choose) {
         if (colorHex(cmp,record)===value) continue;
         need(!disabled(cmp),'Chart color disabled');
         if (value===null) {
-          const undo=cmp.triggers?.undo?.el?.dom;
+          const trigger=cmp.triggers?.undo;
+          const rec=record?.data?.Color;
+          if (trigger?.component?.disabled && rec && [rec.r,rec.g,rec.b].every(Number.isFinite)) {
+            cmp.setColor({r:rec.r,g:rec.g,b:rec.b,a:Number.isFinite(rec.a)?rec.a:1});
+          }
+          const undo=trigger?.component?.el?.dom??trigger?.el?.dom;
           const point=cmp.el.dom.contains(undo)?hitPoint(undo):null;
           return point?{point}:null;
         }
