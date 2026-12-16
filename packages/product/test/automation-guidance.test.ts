@@ -301,3 +301,13 @@ test("A13 the deletion rule admits Dock's node replacement route and requires te
   expect(skill).toContain("(сообщи о замене)")
   expect(Buffer.byteLength(skill)).toBeLessThanOrEqual(39_000)
 })
+
+// D17(в), owner decision 3: the agent saves its own copy under a new free name when the user asks; it never overwrites.
+test("the agent copy section offers a named save without overwriting", async () => {
+  const workflow = await Bun.file(new URL("../skills/loginom-automation/references/workflow.md", import.meta.url)).text()
+  const copy = workflow.split("## Копия агента\n")[1]?.split("\n## ")[0] ?? ""
+  expect(copy).toContain("сохранить копию под своим именем, вызови `package.save_as`")
+  expect(copy).toContain("`conflict_policy: \"fail\"`")
+  expect(copy).toContain("Занятое имя не перезаписывается; назови пользователю путь")
+  expect(copy).toContain("Новую версию или замену исходного пользователь выбирает в карточке изменений")
+})

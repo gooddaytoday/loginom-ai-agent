@@ -58,6 +58,14 @@ export function packageCopyPath(path) {
     && path.split('/').every(part => part !== '.' && part !== '..');
 }
 
+// D17(в), owner decision 3: the agent may save its own copy under a new name in the user's folder (the folder itself or
+// the original's folder, which both exist). The name must be free: not a file, not the original, the copy or a recorded
+// version or backup.
+export function namedCopySavePath(path, root, original) {
+  const folder = packageCopyPath(path) && posix.dirname(path);
+  return !!folder && (folder === root || original !== undefined && folder === posix.dirname(original)) && path.startsWith(root + '/');
+}
+
 export function packageVersionPath(path) {
   return packageCopyPath(path) && versionSuffix.test(path.slice(0, -4));
 }
@@ -543,14 +551,25 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
     }
     if (action === 'save-version') {
       if (copy.discarded || copy.replacement) throw missing();
+      const named = input.path !== undefined;
+      if (named) {
+        const key = path => path.normalize('NFC').toLowerCase();
+        const taken = [copy.original, copy.path, ...Object.keys(state.versions), ...Object.keys(state.backups)].map(key);
+        if (bound || !namedCopySavePath(input.path, root, copy.original)) throw new PackageCopyError('access_denied');
+        if (taken.includes(key(input.path)) || await storage.digest(input.path) !== null)
+          throw new PackageCopyError('destination_exists', {path:input.path});
+        // The agent's own Save call is running, so it cannot save the open copy again here: the copy must be saved.
+        const open = await storage.workspace(copy.path);
+        if (open && open.modified !== false) throw new PackageCopyError('save_required', {path:copy.path});
+      }
       await exact(copy.path);
-      if (!bound) await checkpoint(copy.path, signal);
+      if (!bound && !named) await checkpoint(copy.path, signal);
       abortBeforeDispatch(signal);
       const sourceHash = await exact(copy.path, reviewedHash);
       const withResult = (next, result) => operationId
         ? {...next, saveVersionResults:{...next.saveVersionResults, [operationId]:result}}
         : next;
-      const version = copy.version && state.versions[copy.version];
+      const version = !named && copy.version && state.versions[copy.version];
       if (version && (!bound || version.review === input.revision) && version.sourceHash === sourceHash &&
           await storage.digest(copy.version) === version.hash) {
         const {fingerprint} = version;
@@ -560,7 +579,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
         return result;
       }
       const stem = posix.basename(copy.original).slice(0,-4).replace(versionSuffix, '');
-      const path = await nextPath(posix.dirname(copy.original), n => stem + ' — v' + n + '.lgp', 2);
+      const path = named ? input.path : await nextPath(posix.dirname(copy.original), n => stem + ' — v' + n + '.lgp', 2);
       const part = stage(path);
       const recordID = newCopyID();
       const publication = await storage.preparePublication(copy.path, sourceHash, recordID);
@@ -570,8 +589,10 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
       const result = {path, name:posix.basename(path), recordID, ...(fingerprint && {fingerprint})};
       await transaction(state, action, {
         before:snapshot([copy.path, sourceHash], [path, null], [part, null]), after:snapshot([path, hash], [part, null]),
+        // A named save keeps the copy and its card as they are; it only records the new file.
         next:withResult({...state, versions:{...state.versions, [path]:{hash,sourceHash,original:copy.original,
-          fingerprint,review:input.revision,recordID,saveFingerprint:input.fingerprint}}, copy:{...copy, version:path}}, result),
+          fingerprint,review:input.revision,recordID,saveFingerprint:input.fingerprint,...(named && {named:true})}},
+          copy:named ? copy : {...copy, version:path}}, result),
         review:input.revision, input, result, publicationPrefixes:publication.prefixHashes,
       }, id => publication.publish(path, part, cleanupPath(part, id), signal), signal);
       onFileChanged?.(path);
@@ -762,7 +783,10 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
     guard(path, {readOnly = false} = {}) {
       return enqueue(async () => {
         const journal = await read();
-        const {copy} = readOnly ? journal : await reconcile(journal);
+        const state = readOnly ? journal : await reconcile(journal);
+        const {copy} = state;
+        // D17(в): a file this conversation saved under a new name may be reopened here to check it.
+        if (path !== undefined && state.versions?.[path]?.named === true) return undefined;
         if (copy && !copy.discarded && !copy.replacement && (!copy.version || path === copy.path)) return copy.path;
         return undefined;
       });

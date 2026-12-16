@@ -1296,6 +1296,37 @@ export async function createBridge(config, session, { browserTransport: managedB
                       instruction:'Укажите новый свободный путь .lgp в своей папке Loginom и новый operation_id.'}},{userProfile});
                 }
                 if (!access || (active && destination !== active && !separateCopy)) {
+                  // D17(в), owner decision 3: the agent's own copy is saved under a new free name in the user's folder.
+                  // The copy stays open with its card; the original and every existing file stay as they are.
+                  if (access === 'draft' && destination !== active && packageCopyPath(destination)
+                      && destination.startsWith(packageCopy.root + '/')) {
+                    const refuse = (code, message, instruction, next = {action_key:'package.save_as',parameters:{conflict_policy:'fail'}}) =>
+                      actionReply({status:'NOT_APPLIED',action_key:args.action_key,action_revision:'1',operation_id:args.operation_id??null,
+                        phase:'preconditions',effect_possible:false,cleanup_complete:true,error:{code,message},output:{},
+                        next_step:{tool:'dock_action_run',arguments:next,instruction}},{userProfile});
+                    if (args.parameters?.conflict_policy !== 'fail')
+                      return refuse('REQUEST_REJECTED', 'A copy saved under a new name never replaces a file',
+                        'Use conflict_policy:"fail" with a free .lgp path in your folder and a NEW operation_id. Replacing the original is chosen in the package card.');
+                    try {
+                      const saved = await copies.execute('save-version', {path:destination, operationId:args.operation_id}, extra.signal);
+                      return actionReply({status:'SUCCEEDED',action_key:args.action_key,action_revision:'1',
+                        operation_id:args.operation_id??null,phase:'verified',effect_possible:true,cleanup_complete:true,
+                        output:{package_ref:{kind:'package',path:saved.path,active_identity:active},reopened:false,
+                          saved_copy:{path:saved.path,from:active,original_unchanged:true}}},{userProfile});
+                    } catch (error) {
+                      if (error?.code === 'destination_exists') return refuse('DESTINATION_EXISTS',
+                        'This name is already used by a file or a copy of this package: ' + destination,
+                        'Nothing was overwritten. Choose another free .lgp name with conflict_policy:"fail" and a NEW operation_id.');
+                      if (error?.code === 'save_required') return refuse('SAVE_REQUIRED',
+                        'The agent copy has unsaved changes; the copy is saved in place before it is saved under a new name',
+                        'Save the agent copy in place with these arguments and a NEW operation_id, then repeat this package.save_as with a NEW operation_id.',
+                        {action_key:'package.save_checkpoint',parameters:{path:active,conflict_policy:'replace'}});
+                      if (error?.code === 'access_denied') return refuse('REQUEST_REJECTED',
+                        'Save the copy under a new name in your Loginom folder or in the folder of the original package',
+                        'Choose a free .lgp name there with conflict_policy:"fail" and a NEW operation_id.');
+                      throw error;
+                    }
+                  }
                   const message = 'Save requires the owned agent copy. Use the package card to replace an original.';
                   // The copy file already exists, so only a checkpoint that replaces it saves it. A new name or the
                   // replacement of the original stays the user's choice in the package card.
@@ -1303,8 +1334,8 @@ export async function createBridge(config, session, { browserTransport: managedB
                     operation_id:null,phase:'request_rejected',request_rejected:true,effect_possible:false,cleanup_complete:true,
                     error:{code:'REQUEST_REJECTED',message},next_step:{tool:'dock_action_run',
                       arguments:{action_key:'package.save_checkpoint',parameters:{path:active,conflict_policy:'replace'}},
-                      instruction:'Save the agent copy in place with these arguments and a new operation_id. Do not save it under another name: '
-                        +'tell the user that a new version or replacing the original is chosen in the package card.'}},{userProfile});
+                      instruction:'Save the agent copy in place with these arguments and a new operation_id, or under a new free name in '
+                        +'your Loginom folder with package.save_as and conflict_policy:"fail". Replacing the original is chosen in the package card.'}},{userProfile});
                   throw Error(message);
                 }
                 if (access === 'new') {

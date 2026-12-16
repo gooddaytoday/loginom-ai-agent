@@ -1929,3 +1929,38 @@ test('D41 a new agent copy skips names held by unresolved write records', async 
   const retry = await server.execute('begin', {originalPath:original}, undefined, undefined, undefined, []);
   assert.deepEqual(retry, first);
 });
+
+// D17(в), owner decision 3 (A19 №2/№4, B19 №2): a save of the agent copy under a new name was refused («Save requires
+// the owned agent copy»). The copy is saved under a free name in the user's folder or the original's folder; the
+// original, the open copy and its card stay as they are, the journal records the file, and no existing name is replaced.
+test('D17 the agent copy is saved under a new free name and nothing existing is replaced', async t => {
+  const {files, server, copy, revision, status, journal, review} = await fixture(t);
+  const card = await status(revision);
+  const operationId = randomUUID(), path = '/user/Квартальный отчёт.lgp';
+  const saved = await server.execute('save-version', {path, operationId});
+  assert.equal(saved.path, path);
+  assert.equal(files.get(path), files.get(copy));
+  assert.equal(files.get(original), 'original package');
+  const state = JSON.parse(await readFile(journal, 'utf8'));
+  assert.equal(state.versions[path].named, true);
+  assert.equal(state.versions[path].original, original);
+  assert.equal(state.copy.version, undefined);
+  assert.deepEqual(await status(revision), card);
+  assert.deepEqual(await server.execute('save-version', {path, operationId}), saved);
+  // The saved file may be reopened in this conversation to check it; the original stays closed to it.
+  assert.equal(await server.guard(path, {readOnly:true}), undefined);
+  assert.equal(await server.guard(original, {readOnly:true}), copy);
+  assert.equal(await server.guard(copy), copy);
+  // An open copy with unsaved changes is saved in place first; nothing is written under the new name until then.
+  await review(true);
+  await assert.rejects(server.execute('save-version', {path:'/user/Новое имя.lgp', operationId:randomUUID()}), {code:'save_required'});
+  assert.equal(files.has('/user/Новое имя.lgp'), false);
+  await review(false);
+  assert.equal((await server.execute('save-version', {path:'/user/Новое имя.lgp', operationId:randomUUID()})).path, '/user/Новое имя.lgp');
+  files.set('/user/Занято.lgp', 'someone else');
+  for (const taken of ['/user/квартальный ОТЧЁТ.lgp', original, copy, '/user/Занято.lgp'])
+    await assert.rejects(server.execute('save-version', {path:taken, operationId:randomUUID()}), {code:'destination_exists'});
+  assert.equal(files.get('/user/Занято.lgp'), 'someone else');
+  for (const outside of ['/other/Отчёт.lgp', '/user/sub/Отчёт.lgp', '/user/Отчёт.txt'])
+    await assert.rejects(server.execute('save-version', {path:outside, operationId:randomUUID()}), {code:'access_denied'});
+});

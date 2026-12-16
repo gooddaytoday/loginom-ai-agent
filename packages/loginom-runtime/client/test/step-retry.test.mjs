@@ -385,3 +385,17 @@ test('a refusal without a node delivered by dock_node_wait releases its step for
   assert.deepEqual(result._meta.loginomFields.step,released);
   assert.ok(f.retry.admit(apply,{operation_id:'reform'})?.step);
 });
+
+// D17(в): the named save of the agent copy has no native Save receipt; its own SUCCEEDED receipt completes the step, so
+// the next write is not blocked, and it is not recorded as the saved package of the workspace.
+test('D17 a named save of the agent copy completes its step without becoming the saved package',async()=>{
+  const f=fixture();
+  const step=await f.finish(save,'named',{status:'SUCCEEDED',effect_possible:true,cleanup_complete:true,
+    output:{package_ref:{kind:'package',path:'/user/report.lgp',active_identity:'/user/copy.lgp'},reopened:false,
+      saved_copy:{path:'/user/report.lgp',from:'/user/copy.lgp',original_unchanged:true}}});
+  assert.equal(step.outcome,'completed');
+  assert.equal(step.save,null);
+  assert.equal(f.retry.admit(apply,{operation_id:'next'}).blocked,undefined);
+  const unconfirmed=await f.finish(save,'plain',{status:'SUCCEEDED',effect_possible:true,cleanup_complete:true});
+  assert.notEqual(unconfirmed.outcome,'completed');
+});

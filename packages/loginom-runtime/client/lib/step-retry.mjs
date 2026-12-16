@@ -154,8 +154,12 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
       if(value.operation_id===id)return reply;
       if(value.request_rejected===true)step.unapplied=true;
     }
-    const save=step.save?confirmedSave(id):null;
-    if((!step.outcome||step.outcome==='check_required')&&(save||!step.save&&current?.status==='SUCCEEDED'&&current.cleanup_complete===true)){
+    // D17(в): a named save of the agent copy publishes a new file from the copy, which was saved in place before; its
+    // own receipt completes the step, and it does not become the saved package of this workspace.
+    const namedCopySave=step.save&&current?.status==='SUCCEEDED'&&current.cleanup_complete===true
+      &&current.output?.saved_copy?.original_unchanged===true;
+    const save=step.save&&!namedCopySave?confirmedSave(id):null;
+    if((!step.outcome||step.outcome==='check_required')&&(save||namedCopySave||!step.save&&current?.status==='SUCCEEDED'&&current.cleanup_complete===true)){
       const scope=workspace();
       // A late poll of an older operation cannot replace a newer cutoff.
       if(save&&(!saved||step.sequence>saved.sequence)){
