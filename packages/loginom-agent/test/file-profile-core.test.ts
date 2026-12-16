@@ -376,3 +376,15 @@ test("D28 a profile that confirmed the whole file reports its exact record count
     expect(p.record_estimate.interval).toEqual([240, 240])
   })
 })
+
+// D28 option (model-visible text): the whole small file needs no scan and no sample; say so like the JSON document case.
+test("D28 option: a whole small CSV profile says the sample cycle does not apply", async () => {
+  await fixture("contract_id;currency;revenue\nD-0001;USD;905836\n", async (path, dir) => {
+    expect((await csvProfile(path, dir)).next_step).toContain("Whole file read; exact record count 1. The large-file sample→full cycle does not apply")
+  })
+  await fixture("region;amount\n" + "North;1,25\n".repeat(450000), async (path, dir) => {
+    const p = await csvProfile(path, dir)
+    expect(p.status).toBe("partial")
+    expect("next_step" in p).toBe(false)
+  })
+})

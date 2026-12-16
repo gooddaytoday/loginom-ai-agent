@@ -896,6 +896,10 @@ function reply(p: Stored, cursor = 0) {
     settings_complete: false,
     columns_total: p.columns.length,
     continuation: null as string | null,
+    // D28: a whole small file was read, so its exact count is known; the agent ran scan + sample for a 4 KB CSV.
+    ...(p.coverage.confirmed_bytes === p.identity.size && p.identity.size <= MAX_BYTE_ADMISSION
+      ? { next_step: `Whole file read; exact record count ${observed}. The large-file sample→full cycle does not apply: no scan, no sample; use loginom_file_admit on the original path, then artifact_deliver, and import it with these settings.` }
+      : {}),
   }
   for (let i = cursor; i < p.columns.length; i++) {
     const { nulls, ...c } = p.columns[i]
