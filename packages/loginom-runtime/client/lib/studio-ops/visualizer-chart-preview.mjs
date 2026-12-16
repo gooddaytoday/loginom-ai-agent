@@ -6,8 +6,14 @@ export function boundChartReceipt(receipt,budget) {
     series_total:series.length,series_truncated:false,
   };
   const result={...receipt,output};
-  const encoder=new TextEncoder();
-  const bytes=text=>encoder.encode(text).length;
+  const bytes=text=>{
+    let total=0;
+    for (const character of text) {
+      const point=character.codePointAt(0);
+      total+=point<=0x7f?1:point<=0x7ff?2:point<=0xffff?3:4;
+    }
+    return total;
+  };
   const fits=()=>{
     const json=JSON.stringify(result);
     return bytes(json)+bytes(JSON.stringify({result:json}))<=budget;

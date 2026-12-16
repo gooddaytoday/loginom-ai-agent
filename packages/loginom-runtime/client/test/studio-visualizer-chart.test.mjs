@@ -3,6 +3,7 @@ import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {actionReply} from '../lib/bridge.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
+import {boundChartReceipt} from '../lib/studio-ops/visualizer-chart-preview.mjs';
 import {boundedUserToolReply} from '../lib/user-response-budget.mjs';
 import {compactActionResult} from '../lib/user-results.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
@@ -189,6 +190,19 @@ function assertDelivered(outcome) {
   assert.notEqual(delivered.isError,true,delivered.content[0].text);
   assert.ok(Buffer.byteLength(JSON.stringify(delivered))<=46_000);
 }
+
+test('chart receipts respect the exact UTF-8 budget in a clean VM',()=>{
+  const field={name:'Поле😀',label:'値\ud800x\udc00'};
+  const receipt={output:{fields:[field],series:[],x:{column:'',labels_column:''}}};
+  const full={output:{
+    ...receipt.output,fields_total:1,fields_truncated:false,series_total:0,series_truncated:false,
+  }};
+  const json=JSON.stringify(full);
+  const budget=Buffer.byteLength(json,'utf8')+Buffer.byteLength(JSON.stringify({result:json}),'utf8');
+  const bound=runInNewContext(`(${boundChartReceipt})`);
+  assert.equal(JSON.stringify(bound(receipt,budget)),json);
+  assert.equal(bound(receipt,budget-1).output.fields_truncated,true);
+});
 
 test('wide chart read and configure receipts retain bound fields within the MCP budget',async()=>{
   const columns=Array.from({length:240},(_,i)=>[`NumericColumn_${i}`,4]);
@@ -568,7 +582,7 @@ function chartFixture({
   el(chartRoot,viewsTid+';ChartView;btnAxesOptions',()=>openEditor(true),{});
   el(chartRoot,viewsTid+';ChartView;btnSeriesOptions',()=>openEditor(false),{});
   let observedStep, waited=0, menuWait=0;
-  const clock={TextEncoder,Date:class extends Date {
+  const clock={Date:class extends Date {
     static now() {return Date.now()+menuWait;}
   }};
   const page={
