@@ -111,6 +111,9 @@ export function validateNodeApplyRequest(request, handlers, {fresh=false}={}) {
     const key = (mapping.kind??'table')+':'+mapping.direction + ':' + mapping.port;
     requireValue(!mapped.has(key), 'Duplicate port mapping'); mapped.add(key);
     requireValue(mapping.autosync === undefined || typeof mapping.autosync === 'boolean', 'Invalid mapping autosync');
+    // D43: changes patch an output mapping only; an input table mapping is always the complete layout.
+    requireValue(mapping.changes===undefined||mapping.direction!=='input'||mapping.kind!==undefined,
+      'Input mapping changes are unsupported: an input mapping takes fields, the complete ordered input layout (every input field; a renamed one with source, name and label)');
     requireValue(mapping.changes===undefined||(mapping.direction==='output'||mapping.kind!==undefined)&&mapping.fields===undefined,'Output changes and full fields are mutually exclusive');
     const entries=mapping.fields??mapping.changes;
     if (entries !== undefined) {

@@ -13,7 +13,7 @@ const name=v=>typeof v==='string'&&/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(v);
 const object=v=>v&&typeof v==='object'&&!Array.isArray(v);
 
 export const dataToVarParametersSchema={type:'object',additionalProperties:false,
- description:'Aggregate the current table into variables output 0. Empty parameters preserve an existing configuration.',
+ description:'Aggregate the current table into variables output 0. Empty parameters preserve an existing configuration. A variable keeps its field name (one function); to name it, rename the field in input mapping 0 (complete fields layout) and select the new name.',
  properties:{fields:{type:'array',minItems:1,maxItems:16,
   description:'Complete selected fields in native field order. Supply the full set when changing configuration.',
   items:{type:'object',additionalProperties:false,properties:{
@@ -45,6 +45,8 @@ export function validateDataToVarParameters(p,mode,r){
   &&(r.target.kind==='existing'||r.inputs.length===1),'a new node requires one explicit table input 0');
  need((r.variable_inputs??[]).length===0,'variable inputs are unsupported');
  need(r.read.ports.length===0&&(r.read.variable_ports??[]).every(p=>p===0),'read variables output 0 via read.variable_ports; there is no table output');
+ // D43: the variables output has no field mapping; a requested variable name is a renamed input field.
+ need(r.mappings.every(m=>m.direction!=='output'),'variables output 0 has no mapping. A variable keeps its input field name (one function) or gets a function suffix (several). To name it, rename the field in input mapping 0 with the complete layout: mappings:[{direction:"input",port:0,fields:[every input field in order; a renamed one with source, name and label]}], then select the new name in parameters.fields with one function');
  need(r.mappings.length<=1&&r.mappings.every(m=>m.direction==='input'&&m.port===0&&m.kind===undefined),'only table input mapping 0 is supported');
  need(r.finish!=='close'||r.mappings.length===0,'Close cannot commit separate input mappings');
  return p;
