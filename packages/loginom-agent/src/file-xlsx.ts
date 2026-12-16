@@ -1019,6 +1019,9 @@ export async function sampleXlsx(
           }
         }
         if (r.number < first + p.header_rows) {
+          // D37: rows absent from the XML inside the header band are still header rows of the import.
+          for (let number = (headers.at(-1)?.number ?? r.number) + 1; number < r.number; number++)
+            headers.push({ number, cells: [] })
           headers.push(r)
           retainedBytes += weight(r)
           previous = r.number

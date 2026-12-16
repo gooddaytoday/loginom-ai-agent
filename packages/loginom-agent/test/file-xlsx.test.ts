@@ -540,3 +540,24 @@ test("D35 rows_to_skip on an Excel sheet is refused with the header_rows that co
     },
   )
 })
+
+// D37 live P08 №4 (Beta 2): rows 2–3 between the report title and the table header are absent from the sheet XML.
+// The sample renumbered rows densely, so header_rows:4 of the sample joined two data rows into the names
+// (…item_code_IT_0001_IT_0002) and Loginom read 248 of 250 rows.
+test("D37 an XLSX sample keeps empty rows inside the header band", async () => {
+  await fixture(
+    `<row r="1">${text("A", 1, "Report")}</row><row r="4">${text("A", 4, "region")}${text("B", 4, "amount")}</row>` +
+      `<row r="5">${text("A", 5, "north")}${num("B", 5, "7")}</row><row r="6">${text("A", 6, "south")}${num("B", 6, "9")}</row>`,
+    async (path, dir) => {
+      const p = await profile(path, dir, { header_rows: 4 })
+      expect((await scanFile(p.profile_id, dir)).records).toBe(2)
+      const sample = await sampleFile(p.profile_id, dir)
+      const xml = (await contents(sample.path))["xl/worksheets/sheet1.xml"]
+      expect(xml).toContain('<row r="2"></row><row r="3"></row><row r="4">')
+      expect(xml).toContain('<c r="A5" s="0" t="inlineStr"><is><t xml:space="preserve">north</t></is></c>')
+      const again = await profile(sample.path, join(dir, "roundtrip"), { header_rows: 4 })
+      expect(again.settings.excel.columns.map((c) => c.name)).toEqual(p.settings.excel.columns.map((c) => c.name))
+      expect((await scanFile(again.profile_id, join(dir, "roundtrip"))).records).toBe(2)
+    },
+  )
+})
