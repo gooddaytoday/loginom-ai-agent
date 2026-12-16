@@ -31,6 +31,11 @@ const compactOperation = operation => operation && ({
 // geometry (LAB-1843): each further page is a fresh browser read. Model tool
 // calls never pass `whole`, so their pages and compact records are unchanged.
 const WHOLE_PAGE_BYTES = 1000000, WHOLE_PAGE_RECORDS = 6000;
+// A Dock action clears every retained observation, so its cursors expire with it (A17 №5: a cursor from before a node
+// run). The refusal names the way on: a new observation, not a corrected cursor.
+const staleCursor = () => new Error('Observation cursor is stale: a Dock action since that observation replaced its pages, '
+  + 'or it belongs to another session. Begin a new dock_workspace_observe without cursor.');
+
 export function createObservationPages({ maxBytes = 12000, maxRecords = 32, capacity = 8 } = {}) {
   const entries = new Map(), cursors = new Map();
   const clear = () => { entries.clear(); cursors.clear(); };
@@ -131,22 +136,22 @@ export function createObservationPages({ maxBytes = 12000, maxRecords = 32, capa
     clear,
     filterForCursor(cursor) {
       const page=cursors.get(cursor),entry=page && entries.get(page.id);
-      if (!entry) throw new Error('Observation cursor is stale or belongs to another session');
+      if (!entry) throw staleCursor();
       return structuredClone(entry.snapshot.observation_filter);
     },
     kindForCursor(cursor) {
       const page=cursors.get(cursor),entry=page && entries.get(page.id);
-      if (!entry) throw new Error('Observation cursor is stale or belongs to another session');
+      if (!entry) throw staleCursor();
       return entry.snapshot.observation_kind;
     },
     rootForCursor(cursor) {
       const page=cursors.get(cursor),entry=page && entries.get(page.id);
-      if (!entry) throw new Error('Observation cursor is stale or belongs to another session');
+      if (!entry) throw staleCursor();
       return entry.snapshot.observation_root?.ref;
     },
     scopeForCursor(cursor) {
       const page=cursors.get(cursor),entry=page && entries.get(page.id);
-      if (!entry) throw new Error('Observation cursor is stale or belongs to another session');
+      if (!entry) throw staleCursor();
       return entry.scope;
     },
     get(id) {
@@ -181,7 +186,7 @@ export function createObservationPages({ maxBytes = 12000, maxRecords = 32, capa
     },
     next(cursor, fresh) {
       const page = cursors.get(cursor), entry = page && entries.get(page.id);
-      if (!entry) throw new Error('Observation cursor is stale or belongs to another session');
+      if (!entry) throw staleCursor();
       if (fresh.status !== 'SUCCEEDED' || revision(fresh.output) !== entry.revision) {
         remove(entry.id);
         throw new Error('Workspace changed between observation pages; begin a new observation. If this repeats in a wizard, use scope roots, then read its freshly delivered WizrdMCF root_ref and observation_id. Do not reuse refs from the invalidated observation');
