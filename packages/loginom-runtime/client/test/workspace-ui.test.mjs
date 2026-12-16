@@ -10095,3 +10095,35 @@ test('a painted zero-height link with a vertical bar in its caption is admitted 
   const result = await page.act({ verb: 'click', ref: element.ref }, snapshot);
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error)); assert.deepEqual(page.clickedPoints, [{ x: 300, y: 300, clickCount: 1 }]);
 });
+
+// D20c (verify s3b03/s3b06/s3a09 on 67222e51f9): reopened «Дата и время» (bg-vendor-icon-datereform) and «Свёртка столбцов»
+// (bg-vendor-icon-columnflipping) carry long native captions, so their hidden «Выходные порты» crumb overflowed. Their
+// icons were missing from the fixed list, the output port context stayed unobserved and Done never offered finish_wizard
+// («Node procedure readiness timeout: calculator done available»). The opened node's own bound icon now proves the folder.
+test('D20c output folder overflow is bound by the opened node icon for Date/time and Collapse',async()=>{
+ for(const vendor of ['datereform','columnflipping'])for(const mode of ['bound_folder','bound_folder_wrong_type','bound_folder_wrong_native_icon','bound_folder_missing_opening','bound_folder_wrong_port']){
+  const {page}=outputPortFinishFixture();
+  const find=suffix=>page.document.all().find(e=>e.attrs['data-tid']?.endsWith(suffix));
+  const socket=find('>Result'),settings=find('>Settings');
+  socket.children[0].attrs.class='bg-vendor-icon-deriveddatasourceoutputsocketdef';
+  settings.attrs['data-tid']=settings.attrs['data-tid'].replace('>Settings','>Настройка');settings.ownText='Настройка';
+  socket.style.display='none';settings.style.display='none';
+  const folder=find('>Outputs');
+  for(const e of page.document.all())if(e.attrs['data-tid'])e.attrs['data-tid']=e.attrs['data-tid'].replace('>Outputs','>Выходные_порты');
+  folder.ownText='Выходные порты';folder.style.display='none';
+  find('>Calc').children[0].attrs.class='bg-vendor-icon-'+(mode==='bound_folder_wrong_type'?'calcdata':vendor);
+  const port={direction:'output',port:0,native_index:0,port_guid:'out-guid',opening_operation_id:'open-output',node_icon_class:'bg-vendor-icon-'+vendor};
+  if(mode==='bound_folder_wrong_native_icon')port.node_icon_class='bg-vendor-icon-unknown';
+  if(mode==='bound_folder_missing_opening')delete port.opening_operation_id;
+  if(mode==='bound_folder_wrong_port')port.port=port.native_index=1;
+  page.execute=async options=>clone(await vm.runInContext('('+workspaceUiCapability.toString()+')',page.context)(page,
+   {expected_build:build,expected_origin:origin,prepared_node_context:{node:{node_id:'node'},workflow_ref:{prefix:'MF;TF-1',navigation_path:[]}},...options},
+   async()=>({verified:true,surface:'wizard',node_id:'node',output_port:port})));
+  const raw=await page.execute({mode:'observe'});
+  assert.equal(raw.status,'SUCCEEDED',vendor+': '+mode);
+  const accepted=mode==='bound_folder';
+  assert.equal(raw.output.ui.elements.filter(e=>e.allowed_actions.includes('finish_wizard')).length,accepted?1:0,vendor+': '+mode);
+  assert.equal(raw.output.wizard.port_context.status==='observed',accepted,vendor+': '+mode);
+  assert.equal(page.events.filter(e=>e==='click').length,0);
+ }
+});
