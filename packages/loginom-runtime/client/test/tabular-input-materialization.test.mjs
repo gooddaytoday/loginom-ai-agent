@@ -31,7 +31,7 @@ const retypedMapping={...partial,autosync:true,
   target_fields:[typed('margin','integer'),typed('region_code','string',null),typed('revenue','integer'),typed('cost','integer'),
     typed('store_id','string'),{...typed('COL10','integer','region_code')},typed('payroll','integer')]};
 
-function fixture({materialized=false,executionFails=false,mappings=[],finish='execute',python=false,linked=true,stays=false,initial}={}){
+function fixture({materialized=false,executionFails=false,mappings=[],finish='execute',python=false,linked=true,stays=false,initial,failure}={}){
   const calls=[],records=[];
   let surface='graph',executed=materialized;
   const state=()=>({prepared_node_context:{...node,verified:true,surface,locked:false},
@@ -57,9 +57,9 @@ function fixture({materialized=false,executionFails=false,mappings=[],finish='ex
     closePreparedWizard:async()=>{calls.push('close');surface='graph';
       return {verified:true,cleanup_complete:true,mode:'close',settings_applied:false,draft_discarded:true,execution_started:false};},
     createNodeExecutionProcedure:()=>({async prepare(){calls.push('prepare');},
-      async waitCompleted(){calls.push('wait');return executionFails
+      async waitCompleted(){calls.push('wait');return failure??(executionFails
         ?{verified:true,owner_verified:true,status:'failed',cleanup_complete:true,effect_possible:false}
-        :{verified:true,owner_verified:true,status:'completed',execution_id:'pre'};}}),
+        :{verified:true,owner_verified:true,status:'completed',execution_id:'pre'});}}),
     finishConfiguredGraph:async(c,driver,mode)=>{calls.push('execute:'+mode);if(!executionFails&&!stays)executed=true;return {execution_id:'pre',mode};},
   });
   const support=create({targetOrigin:'origin',targetBuild:'7.4.2'},python?{type:'programming.python',mode:'script',skipInputMapping:()=>false,
@@ -145,4 +145,24 @@ test('D18 '+name+' still materializes instead of refusing',async()=>{
   await f.run().catch(()=>{});
   assert.deepEqual(f.calls.slice(0,5),['openInputPort','close','prepare','execute:execute','wait']);
   assert.equal(f.records.filter(e=>e.phase==='tabular_input_retyped_refused').length,0);
+});
+
+// D46 live B20 №2/№3 call 62: a reopened Grouping was reconnected to the Condition output that the current variable value
+// leaves inactive. The materialization run ended in a verified Loginom failure after the untouched input draft had been
+// discarded, yet the operation ended AMBIGUOUS. It is now a durable verified refusal with the inactive-branch route.
+test('D46 a verified failure of the materialization run is a recorded refusal with the inactive-branch route',async()=>{
+  const failure={verified:true,status:'failed',execution_id:'doc:root:7',failure_verified:true,output_refreshed:false,cleanup_complete:true,effect_possible:false,
+    error:{code:'NODE_EXECUTION_FAILED',message:'Узел не выполнен: ветка неактивна',native:{source:'native_group_error_details',message:'Узел не выполнен: ветка неактивна'}}};
+  const f=fixture({executionFails:true,failure,finish:'done'});
+  const error=await f.run().then(()=>assert.fail('refusal expected'),e=>e);
+  assert.match(error.message,/could not run the saved configuration of this node \(Узел не выполнен: ветка неактивна\)/);
+  assert.match(error.message,/inactive, set the variable value that activates this branch, execute the Condition, then repeat/);
+  assert.deepEqual({...error.nodePhaseRefusal,proof:undefined},{phase:'input_mapping',status:'FAILED',effect_possible:true,cleanup_complete:true,
+    settings_unchanged:true,verification:'tabular_input_materialization_failed',proof:undefined});
+  assert.equal(error.nodePhaseRefusal.proof.closed.draft_discarded,true);assert.equal(error.nodePhaseRefusal.proof.execution.execution_id,'doc:root:7');
+  assert.deepEqual(f.records.filter(e=>e.phase==='tabular_input_materialization_failed').map(e=>e.proof),[error.nodePhaseRefusal.proof]);
+  assert.deepEqual(f.calls,['openInputPort','close','prepare','execute:execute','wait']);
+  // An unverified failure stays an unknown effect.
+  const unverified=fixture({executionFails:true,failure:{...failure,failure_verified:false}});
+  await assert.rejects(unverified.run(),e=>/did not execute successfully \(status failed\)/.test(e.message)&&!e.nodePhaseRefusal);
 });

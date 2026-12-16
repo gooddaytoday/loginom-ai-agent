@@ -464,7 +464,11 @@ export async function applyNode({request, operation, handlers, drivers, record,
         &&['document_id','workflow_id','node_id'].every(k=>joinClosed.node_context[k]===state.node?.[k]);
       const retypedInput=refusal?.verification==='tabular_input_retyped_refused'&&request.target.kind==='existing'
         &&Array.isArray(refusal.proof?.retyped)&&refusal.proof.retyped.length>0;
+      // D46: the saved configuration failed in Loginom before its input could be read; the draft was discarded unchanged.
+      const materializationFailed=refusal?.verification==='tabular_input_materialization_failed'&&request.target.kind==='existing'
+        &&refusal.proof?.closed?.draft_discarded===true&&refusal.proof.closed.settings_applied===false;
       const inputRefusal=joinInputRefusal?'join_first_input_schema_refused':retypedInput?'tabular_input_retyped_refused':
+        materializationFailed?'tabular_input_materialization_failed':
         {'research.quality':'quality_input_validation_refused','research.duplicates':'duplicates_input_validation_refused','exports.excel':'excel_export_binding_refused','exports.text':'text_export_binding_refused'}[request.target.type];
       if(name==='input_mapping'&&inputRefusal&&refusal?.phase===name
         &&refusal.status==='FAILED'&&refusal.effect_possible===true&&refusal.cleanup_complete===true
@@ -473,6 +477,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
         await acknowledge({phase:'node_phase_refused',signature,receipt:{...pending,...refusal}});
         state.effect_possible=true;state.pending=null;state.cleanup_complete=true;state.verified_refusal=true;
         if(retypedInput)state.input_retyped_refusal=structuredClone(refusal.proof.retyped);
+        if(materializationFailed)state.input_materialization_refusal=String(refusal.proof.execution?.error?.message||'failed').slice(0,300);
       }
       const replacementClosed=refusal?.proof?.closed;
       const regressionRefusal=['datamining.lin_regression','datamining.log_regression','preprocessing.binning','preprocessing.coarse_classes','datamining.clustering','datamining.assn_rules','research.factor_analysis'].includes(request.target.type)&&request.mode==='apply'
@@ -826,7 +831,12 @@ export async function applyNode({request, operation, handlers, drivers, record,
           :state.javascript_read_refusal?{tool:'dock_node_apply',original_operation_id:operation.id,
           instruction:'JavaScript full reading exceeds the bounded row, cell or byte window. The owned output read has confirmed cleanup and execution is retained. No phase remains unresolved; saving or another action is allowed. Do not recreate or reconfigure the node. Use a NEW operation_id on the SAME existing target with parameters:{}, inputs:[], mappings:[], finish:"execute" and read:{ports:[0],sample_rows:100,require_exact_numbers:true} without full coverage for a sample, or verify the complete downloaded CSV Export.'}
           :state.native_read_refusal?{tool:'dock_node_apply',original_operation_id:operation.id,
-          instruction:'Full native reading was refused by the unchanged 50x8 limit. The owned Preview is closed, workflow restored and execution retained. No operation remains unresolved; saving or another action is allowed. Do not recreate or reconfigure the node. For a scalar report use a NEW operation_id with the SAME existing target, parameters:{}, inputs:[], mappings:[], finish:"execute" and read:{ports:[0],sample_rows:100,require_exact_numbers:true} without full coverage. This does not authorize ordinary reading of Variant values.'}:state.input_retyped_refusal?{tool:'dock_node_apply',original_operation_id:operation.id,
+          instruction:'Full native reading was refused by the unchanged 50x8 limit. The owned Preview is closed, workflow restored and execution retained. No operation remains unresolved; saving or another action is allowed. Do not recreate or reconfigure the node. For a scalar report use a NEW operation_id with the SAME existing target, parameters:{}, inputs:[], mappings:[], finish:"execute" and read:{ports:[0],sample_rows:100,require_exact_numbers:true} without full coverage. This does not authorize ordinary reading of Variant values.'}:state.input_materialization_refusal?{tool:'dock_node_apply',original_operation_id:operation.id,
+          instruction:'The input draft was closed unchanged and no phase is pending; saving the package and work on other nodes are allowed. '
+            +'Loginom could not run the saved configuration of this node before reading its input ('+state.input_materialization_refusal+'). '
+            +'If the node is on a Condition branch that the current variable value leaves inactive, set the variable value that activates this branch, execute the Condition, then repeat this request with a NEW operation_id on the SAME target '+JSON.stringify(state.node)+'. '
+            +'Otherwise fix the failing upstream node first. No inspection or recovery is needed.'}
+          :state.input_retyped_refusal?{tool:'dock_node_apply',original_operation_id:operation.id,
           instruction:'The input draft was closed unchanged and no phase is pending; saving the package and work on other nodes are allowed. '
             +'An upstream type change orphaned the saved input field(s) '+state.input_retyped_refusal.map(f=>f.name+' ('+f.type+' -> '+f.source_type+')').join(', ')
             +'. Re-executing upstream nodes, repeating the same input link, input autosync or complete settings cannot rebind them. '

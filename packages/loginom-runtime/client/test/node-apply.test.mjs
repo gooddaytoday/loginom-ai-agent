@@ -1207,6 +1207,30 @@ test('D18 the retyped refusal is not accepted for a new node',async()=>{
   effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification:'tabular_input_retyped_refused',proof:{retyped:[{name:'a',type:'string',source_type:'integer',bound_as:null}]}}});};
  const r=await f.run(p);assert.equal(r.status,'AMBIGUOUS');assert.equal(r.pending_phase,'input_mapping');
 });
+// D46 live B20 №2/№3 call 62: the materialization run of a reopened Grouping failed in Loginom on an inactive Condition
+// branch after its input draft was discarded. The verified refusal ends FAILED with the inactive-branch route, not AMBIGUOUS.
+test('D46 a failed input materialization of an existing node ends FAILED with the inactive-branch route',async()=>{
+ const refusal=closed=>({nodePhaseRefusal:{phase:'input_mapping',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,
+  verification:'tabular_input_materialization_failed',proof:{verified:true,settings_unchanged:true,cleanup_complete:true,
+   closed,execution:{execution_id:'doc:root:7',error:{code:'NODE_EXECUTION_FAILED',message:'ветка неактивна'}}}}});
+ const discarded={verified:true,cleanup_complete:true,mode:'close',settings_applied:false,draft_discarded:true,execution_started:false};
+ const f=fixture(),p=groupingRequest();p.parameters={};p.read={ports:[],sample_rows:0,require_exact_numbers:false};p.finish='done';
+ f.handlers.set(p.target.type,{...f.handlers.get('imports.text'),modes:['aggregate']});
+ f.drivers.mapPorts=async()=>{throw Object.assign(Error('Input materialization: Loginom could not run the saved configuration'),refusal(discarded));};
+ const r=await f.run(p);
+ assert.equal(r.status,'FAILED');assert.equal(r.cleanup_complete,true);assert.equal(r.pending_phase,null);
+ assert.ok(!f.calls.includes('configure')&&!f.calls.includes('execute'));
+ assert.equal(r.next_step.tool,'dock_node_apply');
+ assert.match(r.next_step.instruction,/before reading its input \(ветка неактивна\)/);
+ assert.match(r.next_step.instruction,/set the variable value that activates this branch, execute the Condition, then repeat this request with a NEW operation_id on the SAME target \{"document_id":"doc","workflow_id":"workflow","node_id":"node1"\}/);
+ for(const [kind,closed] of [['new',discarded],['existing',{...discarded,draft_discarded:false}]]){
+  const g=fixture(),q=groupingRequest();q.parameters={};q.read={ports:[],sample_rows:0,require_exact_numbers:false};q.finish='done';
+  if(kind==='new'){q.target={kind:'new',type:'transform.group_data',position:{x:96,y:80}};q.parameters={group_by:[{kind:'input_field',name:'region_code'}],measures:[]};}
+  g.handlers.set(q.target.type,{...g.handlers.get('imports.text'),modes:['aggregate']});
+  g.drivers.mapPorts=async()=>{throw Object.assign(Error('Input materialization'),refusal(closed));};
+  assert.equal((await g.run(q)).status,'AMBIGUOUS');
+ }
+});
 test('D18 a released grouping execution failure names the explicit input that complete settings require',async()=>{
  const f=fixture(),p=groupingRequest(),message='Loginom сообщил после запуска: Порт "Входной источник данных" не настроен';
  p.inputs=[];p.parameters={};p.target.label='Итоги по регионам';

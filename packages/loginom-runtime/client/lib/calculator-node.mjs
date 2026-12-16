@@ -267,8 +267,20 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
       const driver=createNodeExecutionProcedure(channel,ctx.node);await driver.prepare();
       const launched=await finishConfiguredGraph(channel,driver,'execute',ctx.node);
       const execution=await driver.waitCompleted();
+      // D46: Loginom ran the saved configuration and reported a verified failure (for example a node on an inactive
+      // Condition branch). The untouched input draft was discarded before the run, so the settings are unchanged:
+      // refuse with a route instead of leaving an unknown effect.
+      if(execution?.verified===true&&execution.status==='failed'&&execution.failure_verified===true&&execution.cleanup_complete===true){
+       const phase='tabular_input_materialization_failed',reason=execution.error?.message||'failed';
+       const proof={verified:true,settings_unchanged:true,cleanup_complete:true,closed,execution:{execution_id:execution.execution_id,error:execution.error??null}};
+       const saved=await onRecord({operation_id:operation.id,action_key:'node.apply',phase,node:ctx.node,proof});
+       requireValue(saved?.phase===phase&&JSON.stringify(saved.proof)===JSON.stringify(proof),'Input materialization refusal was not durably acknowledged');
+       const error=Error('Input materialization: Loginom could not run the saved configuration of this node ('+reason+'), so its input fields were not read and its settings are unchanged. If the node is on a Condition branch that the current variable value leaves inactive, set the variable value that activates this branch, execute the Condition, then repeat this request with a NEW operation_id. Otherwise fix the failing upstream node first.');
+       error.nodePhaseRefusal={phase:'input_mapping',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification:phase,proof};
+       throw error;
+      }
       requireValue(execution?.verified===true&&execution.owner_verified===true&&execution.status==='completed',
-       'Input materialization: the saved configuration did not execute successfully');
+       'Input materialization: the saved configuration did not execute successfully (status '+String(execution?.status)+')');
       materialization={reason:empty?'empty_input_fields':'unconnected_input_fields',unconnected_before:unconnected,
        sources_before:s.node_mapping.source_fields.length,execution_id:launched.execution_id};
       await onRecord({operation_id:operation.id,action_key:'node.apply',phase:'node_input_materialized',node:ctx.node,...materialization});
