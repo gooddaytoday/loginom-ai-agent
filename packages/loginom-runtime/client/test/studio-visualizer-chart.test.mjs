@@ -145,6 +145,8 @@ test('delete all and subsequent read accept the local series store with a stale 
     const empty=await f.run(request);
     assert.equal(empty.status,'SUCCEEDED',JSON.stringify(empty));
     assert.deepEqual(empty.output.series,[]);
+    assert.equal(empty.output.series_total,0);
+    assert.equal(empty.output.series_truncated,false);
     assert.deepEqual(empty.output.x,added.output.x);
   }
 });
@@ -185,6 +187,7 @@ function assertDelivered(outcome) {
   const reply={...actionReply(result,{userProfile:true}),structuredContent:result};
   const delivered=boundedUserToolReply(reply,{tool,operationId:result.operation_id});
   assert.notEqual(delivered.isError,true,delivered.content[0].text);
+  assert.ok(Buffer.byteLength(JSON.stringify(delivered))<=46_000);
 }
 
 test('wide chart read and configure receipts retain bound fields within the MCP budget',async()=>{
@@ -209,6 +212,36 @@ test('wide chart read and configure receipts retain bound fields within the MCP 
   }
 });
 
+test('oversized series lists deliver a verified ordered prefix on configure and read',async()=>{
+  const columns=Array.from({length:240},(_,i)=>[`Столбец ${i} `.padEnd(160,'Д'),4]);
+  const [y,y_max,color_field]=columns.slice(-3).map(([name])=>name);
+  const series_add=Array.from({length:20},(_,i)=>({
+    name:`Серия ${i} `.padEnd(160,'С'),type:'area_range',y,y_max,color_field,
+  }));
+  const f=chartFixture({columns});
+  const op=findStudioOp('dock_visualizer_chart');
+  const args=f.request({series_add});
+  const {browserTask}=op.prepare(args,f.workspaceContext);
+  const task={...browserTask,operationId:args.operation_id,deadline:Date.now()+10_000};
+  const setup=await f.execute('async page=>'+op.browserCode(task));
+  assert.equal(setup.status,'SUCCEEDED',JSON.stringify(setup.error));
+  for (const request of [{action:'configure',horizontal:true},{action:'read'}]) {
+    const result=await f.run(request);
+    assertDelivered(result);
+    assert.equal(result.output.horizontal,true);
+    assert.equal(result.output.series_total,20);
+    assert.equal(result.output.series_truncated,true);
+    const {series}=result.output;
+    assert.ok(series.length>0 && series.length<20);
+    assert.deepEqual(series.map(({index,name})=>[index,name]),
+      series_add.slice(0,series.length).map(({name},index)=>[index,name]));
+    assert.ok(series.every(row=>row.sample_points.length===0));
+    assert.deepEqual(result.output.fields,[]);
+    assert.equal(result.output.fields_total,240);
+    assert.equal(result.output.fields_truncated,true);
+  }
+});
+
 test('long chart samples fit the MCP budget without dropping series or point counts',async()=>{
   const long='Ж😀"\\\u0000'.repeat(100);
   const points=Array(8).fill(long);
@@ -221,6 +254,8 @@ test('long chart samples fit the MCP budget without dropping series or point cou
   const result=await f.execute('async page=>'+op.browserCode(task));
   assertDelivered(result);
   assert.equal(result.output.series.length,20);
+  assert.equal(result.output.series_total,20);
+  assert.equal(result.output.series_truncated,false);
   assert.ok(result.output.series.every(row=>row.point_count===8 && row.name===series_add[0].name));
   assert.ok(result.output.series.some(row=>row.sample_points.length<row.point_count));
   assert.deepEqual(await f.execute(op.verifyCode(task)),result);
@@ -533,7 +568,7 @@ function chartFixture({
   el(chartRoot,viewsTid+';ChartView;btnAxesOptions',()=>openEditor(true),{});
   el(chartRoot,viewsTid+';ChartView;btnSeriesOptions',()=>openEditor(false),{});
   let observedStep, waited=0, menuWait=0;
-  const clock={Date:class extends Date {
+  const clock={TextEncoder,Date:class extends Date {
     static now() {return Date.now()+menuWait;}
   }};
   const page={

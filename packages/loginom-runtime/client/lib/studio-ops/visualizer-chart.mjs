@@ -38,21 +38,22 @@ const output=shape({
     index,name:str,type:seriesPatch.type,y:str,y_max:str,color_field:str,size_field:str,visible:bool,
     trace_count:index,point_count:index,sample_points:list(shape({x:scalar,y:scalar,z:scalar},['x','y']),{maxItems:8}),
   })),
+  series_total:index,series_truncated:bool,
 });
 
 export const visualizerChartOp={
   tool:{
     name:'dock_visualizer_chart',
     description:[
-      'Read/configure Studio Chart on an active tabular port. view_guid selects a card.',
+      'Read/configure Chart on active tabular port. view_guid selects card.',
       'create_if_missing defaults to configure. return_to_scenario defaults true.',
       'x:{column,labels_column,scale:linear/log/datetime}, horizontal.',
       'series_add/update:[{y,name,type,y_max,color_field,size_field}] with index for update.',
       'series_move:{from_index,to_index}, series_delete:[indexes] or all. Zero-based.',
-      'null clears bindings. y:null works without numeric fields.',
-      'fields_total counts all fields. fields_truncated flags omitted fields.',
+      'null clears bindings. y:null needs no numeric field.',
+      'fields_total/series_total count all. fields_truncated/series_truncated flag omissions.',
       'Types: line,area,spline,column,area_range,area_spline,area_spline_range,bubble,scatter,waterfall,error_bar,polygon,column_range,heatmap.',
-      'y_max for range types, waterfall, error_bar. size_field for bubble.',
+      'y_max for ranges, waterfall, error_bar. size_field for bubble.',
       'VISUALIZER_ refusals: SCENARIO_REQUIRED,VARIABLE_PORT,TREE_PORT,INACTIVE,CARD_NOT_FOUND,CARD_REQUIRED,FIELD_UNAVAILABLE,PREFLIGHT.',
       'CHART_SERIES_OUT_OF_RANGE, CHART_EXTRA_FIELD_UNSUPPORTED, CHART_HEATMAP_DATETIME_UNSUPPORTED.',
       'Inspect CHART_CONFIGURATION_UNCONFIRMED. No package Save.',
@@ -91,11 +92,13 @@ export const visualizerChartOp={
       || result.returned_to_scenario!==parameters.return_to_scenario
       || parameters.horizontal!==undefined && result.horizontal!==parameters.horizontal
       || Object.entries(parameters.x??{}).some(([key,value])=>result.x[key]!==(value??''))
-      || parameters.series_delete==='all' && result.series.length
+      || parameters.series_delete==='all' && (result.series_total!==0 || result.series.length!==0)
       || result.series.some((series,i)=>series.index!==i || series.sample_points.length>series.point_count))
       throw Error('Chart receipt differs from the admitted request');
     if (result.fields.length>result.fields_total
       || result.fields_truncated!==(result.fields.length<result.fields_total)
+      || result.series.length>result.series_total
+      || result.series_truncated!==(result.series.length<result.series_total)
       || previewWireSize(outcome)+Buffer.byteLength(JSON.stringify(outcome))>receiptBudget)
       throw Error('Chart receipt exceeds its preview bounds');
   },

@@ -1,25 +1,38 @@
 // Serialized into the Playwright runner, including runtimes without Node globals.
 export function boundChartReceipt(receipt,budget) {
   const {fields,series,x}=receipt.output;
-  const output={...receipt.output,fields_total:fields.length,fields_truncated:false};
+  const output={
+    ...receipt.output,fields_total:fields.length,fields_truncated:false,
+    series_total:series.length,series_truncated:false,
+  };
   const result={...receipt,output};
-  const bytes=text=>encodeURIComponent(text).replace(/%[\dA-F]{2}/g,'_').length;
+  const encoder=new TextEncoder();
+  const bytes=text=>encoder.encode(text).length;
   const fits=()=>{
     const json=JSON.stringify(result);
     return bytes(json)+bytes(JSON.stringify({result:json}))<=budget;
   };
   if (fits()) return result;
 
-  const bound=new Set([x.column,x.labels_column,...series.flatMap(row=>[row.y,row.y_max,row.color_field,row.size_field])]);
-  bound.delete('');
   output.fields=[];
-  output.series=series.map(row=>({...row,sample_points:[]}));
+  output.series=[];
   const add=(list,item)=>{
     list.push(item);
     if (fits()) return true;
     list.pop();
     return false;
   };
+  for (const row of series) {
+    if (!add(output.series,{...row,sample_points:[]})) break;
+  }
+  output.series_truncated=output.series.length<output.series_total;
+  if (output.series_truncated) {
+    output.fields_truncated=fields.length>0;
+    return result;
+  }
+
+  const bound=new Set([x.column,x.labels_column,...series.flatMap(row=>[row.y,row.y_max,row.color_field,row.size_field])]);
+  bound.delete('');
   for (const field of fields) if (bound.has(field.name)) add(output.fields,field);
   // Keep the samples as prefixes and give every series a chance at each point.
   for (let i=0;i<8;i++) {
