@@ -651,3 +651,23 @@ test('JSON admission uses the tabular reader budget including encoded escapes',(
  assert.equal(validateTreeJsonScope(document(100000)).verified,true);
  assert.throws(()=>validateTreeJsonScope(document(140000)),/512 KiB/);
 });
+
+// D30 live B09 verify (Beta 2, 065c9058b5): an existing «Дерево в таблицу» in a reopened package whose source has not run in
+// this session ended AMBIGUOUS at target («Read/execute the same source node…», cleanup_complete:false), so the next call
+// was refused until inspect/recover. Nothing was read or changed: refuse NOT_APPLIED before the target with the run route.
+test('D30 a tree conversion whose source has not run in this session is refused before the target with the execute route',async()=>{
+ const ref={document_id:'doc',workflow_id:'wf',node_id:'tt'},source={document_id:'doc',workflow_id:'wf',node_id:'source'};
+ const request={document_id:'doc',workflow_ref:{workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',
+  navigation_path:[{tid:'path',label:'Scenario'}]},target:{kind:'existing',type:'trees.to_table',ref},inputs:[],parameters:{},finish:'execute'};
+ let executed=0;
+ const options={operation:{id:'op',parameters:request,nodeTargetAdapter:{observe:async()=>({nodes:[{ref:source},{ref}],
+  links:[{source:'source',target:'tt',input:0,output:0}]})}},nodeHistory:()=>[],now:Date.now,onRecord:async event=>event,
+  execute:async()=>{executed++;return {};}};
+ const support=createTreeNodeSupport({targetOrigin:'http://example.test',targetBuild:'7.4.2'},{json:false});
+ await assert.rejects(support.nodeApplyDriverFactory(options).beforeTarget({deadline:Date.now()+10000}),error=>{
+  assert.deepEqual(error.nodePhaseRefusal,{phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true});
+  assert.match(error.message,/before tree conversion\. No node was changed\. First execute the node feeding input 0 via dock_node_apply with its existing ref, inputs:\[\] and finish:"execute"/);
+  return true;
+ });
+ assert.equal(executed,0);
+});
