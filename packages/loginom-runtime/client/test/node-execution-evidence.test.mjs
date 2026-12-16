@@ -83,6 +83,18 @@ test('one oldest completed eviction preserves the unique next execution identity
  before.processes[0].state='pending_or_failed';assert.throws(()=>identifyNewExecution(captureExecutionBaseline(before,node),after));
 });
 
+test('one oldest terminally failed eviction preserves the unique next execution identity',()=>{
+ // Loginom keeps the last 20 top-level groups and evicts a failed one like a completed one.
+ const failed={state:'pending_or_failed',error:true,error_details:'Input file not found',
+  progress_state:{verified:true,state:'failed',terminal:true,can_cancel:false,source:'native_progress_record'}};
+ const before=snapshot({...process('8'),...failed},process('9')),after=snapshot(process('9'),process('10'));
+ assert.equal(identifyNewExecution(captureExecutionBaseline(before,node),after).group_id,'10');
+ const unfinished=structuredClone(before);unfinished.processes[0].progress_state.terminal=false;
+ assert.throws(()=>identifyNewExecution(captureExecutionBaseline(unfinished,node),after));
+ const unverified=structuredClone(before);unverified.processes[0].progress_state.verified=false;
+ assert.throws(()=>identifyNewExecution(captureExecutionBaseline(unverified,node),after));
+});
+
 test('failed launch retains its native group and reason without claiming that the target child executed',async()=>{
  const {verifyFailedExecution}=await import('../lib/node-execution-evidence.mjs');
  const s=structuredClone(next),e=identifyNewExecution(captureExecutionBaseline(initial,node),s);

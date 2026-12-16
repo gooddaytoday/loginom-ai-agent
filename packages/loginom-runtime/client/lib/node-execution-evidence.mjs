@@ -63,11 +63,12 @@ export function identifyNewExecution(baseline,snapshot) {
   const roots=inventory(snapshot,baseline.node,baseline.root_id).filter(p=>p.parent_id===null);
   const missing=baseline.roots.filter(old=>!roots.some(p=>p.process_id===old.process_id&&p.record_id===old.record_id));
   const fresh=roots.filter(p=>!baseline.roots.some(old=>old.process_id===p.process_id));
-  // Loginom may evict the oldest completed history entry as a new group arrives.
-  // Accept only this narrow transition; never accept reset/reused IDs, loss of
-  // an active record, multiple launches, or a change of any retained record.
+  // Loginom keeps the last 20 groups and may evict the oldest finished entry,
+  // completed or terminally failed, as a new group arrives. Accept only this
+  // narrow transition; never accept reset/reused IDs, loss of an active record,
+  // multiple launches, or a change of any retained record.
   const ordered=[...baseline.roots].sort((a,b)=>BigInt(a.process_id)<BigInt(b.process_id)?-1:1);
-  const rolling=ordered.length>=2&&missing.length===1&&missing[0].process_id===ordered[0].process_id&&missing[0].completed===true
+  const rolling=ordered.length>=2&&missing.length===1&&missing[0].process_id===ordered[0].process_id&&(missing[0].completed===true||missing[0].terminal===true)
     &&roots.length===ordered.length&&fresh.length===1&&BigInt(fresh[0].process_id)===BigInt(ordered.at(-1).process_id)+1n
     &&ordered.slice(1).every(old=>roots.some(p=>p.process_id===old.process_id&&p.record_id===old.record_id));
   requireValue(missing.length===0||rolling,'Previous process history disappeared or changed');
