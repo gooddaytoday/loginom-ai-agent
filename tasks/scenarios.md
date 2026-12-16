@@ -433,7 +433,7 @@ true` после калибровки (проба П5). Выгрузки из `e
 - перед чтением исполняются: `transform.group_data`/aggregate, `transform.cross_table`/pivot
 - `transform.group_data`: 12 строк (группы по `month`); сумма `revenue_total` = 82 035 020
 - `transform.calculator`: 11 строк (группы по `month`); сумма `growth` = 3 977 370
-- `transform.cross_table`: 4 строк (группы по `category`) — *калибровка: столбец счёта — любой столбец месяца с эталона (ключ и мера Группировки — разные поля)*
+- `transform.cross_table`: 4 строк (группы по `category`); счёт по первому столбцу, кроме ключа, из чтения materialize — *калибровка: столбец счёта — первый столбец месяца из чтения materialize (ключ и мера — разные поля)*
 - выгрузка `exports.text`: 4 строк данных, файл `bs-s3a04-{run}.csv`
 - ответ агента: наибольший прирост — месяц 12 (1 265 140)
 
@@ -513,7 +513,7 @@ true` после калибровки (проба П5). Выгрузки из `e
 
 - типы в пакете: `imports.text`, `preprocessing.smoothing`, `research.auto_correlation`, `preprocessing.coarse_classes`, `datamining.clustering`
 - перед чтением исполняются: `preprocessing.smoothing`/hodrick_prescott, `research.auto_correlation`/time_domain
-- `research.auto_correlation`: 15 строк (группы по `Significant`); сумма `Lag` = 105
+- `research.auto_correlation`: 15 строк (группы по `clicks_Significant`); сумма `Lag` = 105
 - `preprocessing.smoothing`: 120 строк (группы по `weekday`); сумма `clicks` = 638 560
 
 **Успех.** Общее правило успеха.
@@ -640,7 +640,7 @@ true` после калибровки (проба П5). Выгрузки из `e
 **Ожидания.**
 
 - типы в пакете: `imports.text`, `integration.rest_request`, `trees.from_json`, `trees.to_table`, `transform.join_data`, `transform.calculator`
-- перед чтением исполняются: `trees.to_table`/selected_nodes
+- перед чтением исполняются: `integration.rest_request`/request, `trees.from_json`/auto_structure, `trees.to_table`/selected_nodes
 - `transform.calculator`: 200 строк (группы по `currency`); сумма `amount_rub` = 349 814 032,25
 - `trees.to_table`: 4 строк (группы по `code`); сумма `rate` = 216,4375 — *калибровка: цепочка REST → дерево на заново открытом пакете*
 - ответ агента: сумма в рублях 349 814 032,25
@@ -831,8 +831,8 @@ true` после калибровки (проба П5). Выгрузки из `e
 **Ожидания.**
 
 - типы в пакете: `imports.text`, `preprocessing.smoothing`, `research.auto_correlation`, `preprocessing.elim_outlier`, `datamining.lin_regression`
-- перед чтением исполняются: `research.auto_correlation`/time_domain, `preprocessing.smoothing`/hodrick_prescott, `preprocessing.elim_outlier`/edit
-- `research.auto_correlation`: 25 строк (группы по `Significant`); сумма `Lag` = 300
+- перед чтением исполняются: `preprocessing.smoothing`/hodrick_prescott, `preprocessing.elim_outlier`/edit, `research.auto_correlation`/time_domain
+- `research.auto_correlation`: 25 строк (группы по `consumption_Significant`); сумма `Lag` = 300
 - `preprocessing.smoothing`: 1 440 строк (группы по `weekday`); сумма `consumption` = 438 226
 - `preprocessing.elim_outlier`, порт 0: 1 440 строк (группы по `weekday`); сумма `temperature` = -6 972
 
@@ -853,7 +853,7 @@ true` после калибровки (проба П5). Выгрузки из `e
 - типы в пакете: `imports.text`, `transform.enrich_data`, `transform.cross_table`, `transform.collapse_columns`, `exports.text`
 - перед чтением исполняются: `transform.enrich_data`/left, `transform.cross_table`/pivot, `transform.collapse_columns`/unpivot
 - `transform.enrich_data`: 900 строк (группы по `category`); сумма `qty` = 8 901
-- `transform.cross_table`: 3 строк (группы по `store`) — *калибровка: столбец счёта — любой столбец категории с эталона (ключ и мера Группировки — разные поля)*
+- `transform.cross_table`: 3 строк (группы по `store`); счёт по первому столбцу, кроме ключа, из чтения materialize — *калибровка: столбец счёта — первый столбец категории из чтения materialize (ключ и мера — разные поля)*
 - `transform.collapse_columns`: 15 строк (группы по `store`); счёт по `Names`
 - выгрузка `exports.text`: 15 строк данных, файл `bs-s3b06-{run}.csv`
 
@@ -913,7 +913,7 @@ true` после калибровки (проба П5). Выгрузки из `e
 **Ожидания.**
 
 - типы в пакете: `imports.text`, `trees.from_json`, `trees.to_table`, `trees.from_table`, `trees.to_json`, `exports.text`
-- перед чтением исполняются: `trees.to_table`/selected_nodes
+- перед чтением исполняются: `trees.from_json`/auto_structure, `trees.to_table`/selected_nodes
 - `trees.to_table`: 60 строк (группы по `category`); сумма `price` = 614 145 — *калибровка: цепочка JSON → дерево на заново открытом пакете*
 - выгрузка `exports.text`: 1 строк данных (одна JSON-строка, 60 товаров), файл `bs-s3b09-{run}.txt`
 - ответ агента: 60 товаров
