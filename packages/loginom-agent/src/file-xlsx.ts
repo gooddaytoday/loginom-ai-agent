@@ -606,7 +606,11 @@ export async function profileXlsx(path: string, dir: string, options: XlsxOption
     source = resolve(path),
     original = await readProfileFileIdentity(source)
   if (options.authorized_path && original.canonical_path !== options.authorized_path) fail("LOGINOM_FILE_CHANGED", path)
-  if (options.rows_to_skip) invalid("Excel runtime has no rows_to_skip; select a tabular sheet")
+  // D35: rows above the table (a report title) are header rows of the Excel import, not skipped rows.
+  if (options.rows_to_skip)
+    invalid(
+      `Excel import has no rows_to_skip; the rows above the table are header rows. Repeat loginom_file_profile on the same sheet without rows_to_skip and with header_rows:${options.rows_to_skip + (options.header_rows ?? 1)}; each column name joins its non-empty header cells with "_"`,
+    )
   await mkdir(dir, { recursive: true, mode: 0o700 })
   const budget = { bytes: 0, stop: QUICK, deadline: started + 4800 }
   const profileSource = { source, identity: original, file_id_exact: true } as const

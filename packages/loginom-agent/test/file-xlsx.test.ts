@@ -523,3 +523,20 @@ test("a highly compressed worksheet over 8 MiB is refused as ZIP expansion", asy
     await expect(profileFile(path, dir)).rejects.toThrow("LOGINOM_FILE_XLSX_LIMIT: ZIP expansion")
   })
 }, 30000)
+
+// D35 live P08 №2/№3 (Beta 2): a report title above the table led the agent to rows_to_skip:3. The refusal said
+// «select a tabular sheet», and in №3 the agent gave up. Excel has no row skip: rows above the table are header rows.
+test("D35 rows_to_skip on an Excel sheet is refused with the header_rows that covers the rows above the table", async () => {
+  await fixture(
+    `<row r="1">${text("A", 1, "Report")}</row><row r="4">${text("A", 4, "region")}${text("B", 4, "amount")}</row>` +
+      `<row r="5">${text("A", 5, "north")}${num("B", 5, "7")}</row>`,
+    async (path, dir) => {
+      for (const [options, rows] of [[{ rows_to_skip: 3 }, 4], [{ rows_to_skip: 3, header_rows: 2 }, 5]] as const)
+        await expect(profile(path, join(dir, "skip-" + rows), options)).rejects.toThrow(
+          `LOGINOM_FILE_XLSX_UNSUPPORTED: Excel import has no rows_to_skip; the rows above the table are header rows. Repeat loginom_file_profile on the same sheet without rows_to_skip and with header_rows:${rows}`,
+        )
+      const p = await profile(path, join(dir, "header"), { header_rows: 4 })
+      expect(p.settings_complete).toBe(true)
+    },
+  )
+})
