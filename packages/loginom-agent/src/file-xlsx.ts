@@ -691,8 +691,10 @@ export async function profileXlsx(path: string, dir: string, options: XlsxOption
         if (p.header_rows > 1 && r.number < headerEnd)
           for (const [col, cell] of values) {
             const before = headers.get(col)
+            // D38: Loginom labels a multi-row header with the band's nonempty cell texts joined by "|" (lab-3 probe:
+            // «Остатки на 01.12.2026|item_code»); its name is a transliteration. The label is the exact source_name.
             // Keep enough to refuse overlong names without retaining every header cell.
-            headers.set(col, (before ? before + "_" + cell.value : cell.value).slice(0, 121))
+            headers.set(col, (before ? before + "|" + cell.value : cell.value).slice(0, 121))
           }
         if (r.number >= headerEnd) {
           const blanks = p.blank_rows === "import" ? Math.max(0, r.number - Math.max(previous + 1, headerEnd)) : 0
@@ -721,7 +723,8 @@ export async function profileXlsx(path: string, dir: string, options: XlsxOption
       technicalNames.clear()
       for (const [i, col] of p.columns.entries()) {
         col.name = col.label = headers.get(i + 1) ?? `Column${i + 1}`
-        const base = /^[A-Za-z_][A-Za-z0-9_]{0,119}$/.test(col.name) ? col.name : `Column${i + 1}`
+        const joined = col.name.replaceAll("|", "_")
+        const base = /^[A-Za-z_][A-Za-z0-9_]{0,119}$/.test(joined) ? joined : `Column${i + 1}`
         let technical = base
         for (let suffix = i + 1; technicalNames.has(technical); suffix++) technical = `${base}_${suffix}`
         technicalNames.add(technical)

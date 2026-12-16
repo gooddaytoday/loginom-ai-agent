@@ -445,9 +445,10 @@ test("C1 profiles sixteen fields and eleven compound header rows for native Exce
       expect(p.columns_total).toBe(width)
       expect(p.settings.excel.header_rows).toBe(header_rows)
       if (header_rows === 11)
-        expect(p.settings.excel.columns.map((c) => c.source_name)).toEqual([
-          Array(11).fill("Id").join("_"),
-          Array(11).fill("Amount").join("_"),
+        // D38: Loginom's label joins the header band with "|"; the field name stays the "_" join.
+        expect(p.settings.excel.columns.map((c) => [c.source_name, c.name])).toEqual([
+          [Array(11).fill("Id").join("|"), Array(11).fill("Id").join("_")],
+          [Array(11).fill("Amount").join("|"), Array(11).fill("Amount").join("_")],
         ])
       validateExcelParameters(
         {
@@ -570,4 +571,28 @@ test("D35b the profile tool input routes rows above an XLSX table to header_rows
   const props = (tool.input as { properties: Record<string, { description?: string }> }).properties
   expect(props.rows_to_skip.description).toBe("CSV/TXT only. XLSX has no row skip: count rows above the table (a report title) in header_rows.")
   expect(props.header_rows.description).toContain("including title rows above the table")
+})
+
+// D38 live P08 №5 (Beta 2, ses_d81d5c4fdffdptPs1K711om771, calls 10–12): header_rows 4 gave source_name
+// «Остатки на 01.12.2026_item_code», while Loginom labels the field «Остатки на 01.12.2026|item_code» and names it
+// «Ostatki_na_01_12_2026_item_code»; the procedure matched neither and the import FAILED. lab-3 probe: the label is
+// the band's nonempty cell texts verbatim, joined by "|" (empty rows and cells skipped, spaces, №, commas, dots kept).
+test("D38 a multi-row Excel header gives Loginom's own label as source_name", async () => {
+  await fixture(
+    `<row r="1">${text("A", 1, "Отчёт по складу")}</row>` +
+      `<row r="3">${text("A", 3, "Остатки на 01.12.2026")}${text("B", 3, "Склад №1, г. Москва")}${text("C", 3, "Цена, руб.")}${num("D", 3, "2026")}</row>` +
+      `<row r="4">${text("A", 4, "item code")}${text("B", 4, "warehouse")}${text("D", 4, "Итог  двойной   пробел")}</row>` +
+      `<row r="5">${text("A", 5, "SKU-001")}${text("B", 5, "Москва")}${num("C", 5, "101")}${num("D", 5, "0.5")}</row>`,
+    async (path, dir) => {
+      const p = await profile(path, dir, { header_rows: 4 })
+      expect(p.settings.excel.columns.map((c) => c.source_name)).toEqual([
+        "Отчёт по складу|Остатки на 01.12.2026|item code",
+        "Склад №1, г. Москва|warehouse",
+        "Цена, руб.",
+        "2026|Итог  двойной   пробел",
+      ])
+      expect(p.settings.excel.columns.map((c) => c.label)).toEqual(p.settings.excel.columns.map((c) => c.source_name))
+      expect(p.settings.excel.columns.map((c) => c.name)).toEqual(["Column1", "Column2", "Column3", "Column4"])
+    },
+  )
 })
