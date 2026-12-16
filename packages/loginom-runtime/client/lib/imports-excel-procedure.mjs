@@ -21,6 +21,11 @@ export async function excelConfigureCapability(page,t,readContext){
    need(await page.evaluate(t=>location.origin===t.origin&&bg.app.Version===t.build,t),'target changed');return b;};
   const wait=async(label,read)=>{try{while(remaining()>0){await guard();const v=await read();if(v)return v;await page.waitForTimeout(Math.min(80,remaining()));}}
    catch(error){if(/operation deadline exceeded$/.test(error.message))error.message+=' ['+label+']';throw error;}throw Error(label+' did not settle');};
+  // D29: the UI reaction to one gesture (a list opening, the chosen value, an editor) settles in seconds. Bound it, so
+  // a missed click or a redraw ends the step instead of holding the whole operation deadline (P08 №2: 10 minutes).
+  const reactionMs=Number.isSafeInteger(t.reaction_ms)&&t.reaction_ms>0?t.reaction_ms:12000;
+  const react=(label,read,soft=false)=>{const until=Date.now()+reactionMs;return wait(label,async()=>{const v=await read();if(v)return v;
+   if(Date.now()<until)return null;if(soft)return {missed:true};throw Error('LOGINOM_EXCEL_UI_UNRESPONSIVE: '+label+' did not follow the gesture within '+reactionMs+' ms');}).then(v=>v?.missed?null:v);};
   const quiet=()=>wait('wizard loading',()=>{
    const masks=page.locator('.x-mask:visible,.x-mask-msg:visible,.bg-mask-message:visible,.x-window:visible');
    if(observedAuto!=='Все')return masks.count().then(n=>n===0);
@@ -49,19 +54,21 @@ export async function excelConfigureCapability(page,t,readContext){
   };
   const click=async(locator,double=false,settled)=>{await quiet();await guard();const p=await point(locator,settled);if(p.selected)return;effect=true;if(double)await page.mouse.dblclick(p.x,p.y);else await page.mouse.click(p.x,p.y);};
   // A saved U+FF5C list survives a plain fill (the mask is appended): clear first.
-  const fill=async(locator,value,clear)=>{await quiet();await guard();await point(locator);effect=true;if(clear){await locator.press('Control+A');await locator.press('Backspace');}await locator.fill(String(value));await locator.press('Tab');await wait('field readback',()=>locator.inputValue().then(v=>v===String(value)));};
+  const fill=async(locator,value,clear)=>{await quiet();await guard();await point(locator);effect=true;if(clear){await locator.press('Control+A');await locator.press('Backspace');}await locator.fill(String(value));await locator.press('Tab');await react('field readback',()=>locator.inputValue().then(v=>v===String(value)));};
   const choose=async(owner,value,optionTid)=>{
    const input=find(owner).locator('input:not([type="hidden"])');
    if(await input.inputValue()===value)return;
    const picker=find(owner+';trg_picker');await click(picker);
    const portal=find(owner+';boundlist');
    const selected=optionTid?()=>input.inputValue().then(v=>v===value):undefined;
-   await wait('owned dropdown',async()=>selected&&await selected()||await portal.isVisible());
+   const opened=async()=>selected&&await selected()||await portal.isVisible();
+   // D29: one more picker click when the list did not open, then a bounded refusal.
+   if(!await react('owned dropdown',opened,true)){await click(picker);await react('owned dropdown',opened);}
    const option=optionTid?find(optionTid):portal.getByRole('option',{name:value,exact:true});
-   await click(option,false,selected);await wait('selected dropdown value',()=>input.inputValue().then(v=>v===value));
+   await click(option,false,selected);await react('selected dropdown value',()=>input.inputValue().then(v=>v===value));
    if(optionTid&&await portal.isVisible()){
     await quiet();await guard();await point(input);effect=true;await input.press('Escape');
-    await wait('named dropdown closed',async()=>!await portal.isVisible());
+    await react('named dropdown closed',async()=>!await portal.isVisible());
    }
   };
   const panel=()=>page.evaluate(()=>bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController.FCardLayout.getActiveItem().id);
@@ -79,15 +86,16 @@ export async function excelConfigureCapability(page,t,readContext){
     const vs=document.querySelectorAll('[data-tid='+JSON.stringify(name+'VariableControl')+']'),c=vs.length===1&&Ext.getCmp(vs[0].id);
     if(c?.el?.dom!==vs[0])throw Error('Excel filename variable owner changed');return c.getStore().getData().items.filter(r=>r.data.field1===c.getValue()).map(r=>r.data.field2)[0]??'';},{name});
    let current=await caption();
-   if(current===null){await click(find(name+'SwitchButton'));current=(await wait('filename variable mode',()=>caption().then(c=>c===null?null:{c}))).c;}
+   if(current===null){await click(find(name+'SwitchButton'));current=(await react('filename variable mode',()=>caption().then(c=>c===null?null:{c}))).c;}
    if(!chosen(current)){
+    const variables=()=>find(name+'VariableControl;boundlist').isVisible();
     await click(find(name+'VariableControl;trg_picker'));
-    await wait('filename variable list',()=>find(name+'VariableControl;boundlist').isVisible());
+    if(!await react('filename variable list',variables,true)){await click(find(name+'VariableControl;trg_picker'));await react('filename variable list',variables);}
     const tid=await page.evaluate(({name,label})=>{const es=document.querySelectorAll('[data-tid='+JSON.stringify(name+'VariableControl')+']'),c=es.length===1&&Ext.getCmp(es[0].id),picker=c?.getPicker?.();
      const rows=c?c.getStore().getData().items.filter(r=>r.data.field2===label||String(r.data.field2).startsWith(label+' ( ')):[],item=rows.length===1&&picker?.getNode(rows[0]);
      return item&&picker.getRecord(item)===rows[0]&&picker.el.dom.contains(item)?item.getAttribute('data-tid'):null;},{name,label:t.binding.label});
     need(typeof tid==='string'&&tid.startsWith(name+'VariableControl;boundlist;'),'BINDING_VARIABLE_MISSING: filename variable option ambiguous');
-    await click(find(tid));await wait('selected filename variable',()=>caption().then(chosen));
+    await click(find(tid));await react('selected filename variable',()=>caption().then(chosen));
    }
   }else{
   const pathInput=find(file+'edtFileName;ValueControl').locator('input');
@@ -117,7 +125,7 @@ export async function excelConfigureCapability(page,t,readContext){
    // Lists and masks are read sequentially unless parallel reading is asked.
    const parallel=find(file+'chkParallelProcessing;ValueControl'),checked=()=>parallel.evaluate(e=>e.classList.contains('x-form-cb-checked'));
    if(await checked()!==(e.parallel_processing===true)){await click(find(file+'chkParallelProcessing;ValueControl;DisplayEl'));
-    await wait('parallel processing readback',async()=>await checked()===(e.parallel_processing===true));}
+    await react('parallel processing readback',async()=>await checked()===(e.parallel_processing===true));}
    if(threadLabel!==undefined)await choose(file+'cbbMaxThreadCount;ValueControl',threadLabel);
   }
   }
@@ -181,11 +189,11 @@ export async function excelConfigureCapability(page,t,readContext){
     else{
      await click(cell,true);
      const editors=page.locator('[data-tid^='+JSON.stringify(grid+';tbl;celleditor')+'][data-tid$=";'+(row<2?'txt':'cbx')+'"]:visible');
-     await wait('column editor',()=>editors.count().then(n=>n===1));
+     await react('column editor',()=>editors.count().then(n=>n===1));
      need(await cell.evaluate(e=>e.classList.contains('x-grid-cell-selected')),'editor is not bound to the requested cell');
      if(row<2){const input=editors.locator('input');await guard();effect=true;await input.fill(expected[key]);await input.press('Enter');}
      else{const tid=await editors.getAttribute('data-tid');await choose(tid,expected[key]);}
-     await wait('column editor closed',()=>editors.count().then(n=>n===0));
+     await react('column editor closed',()=>editors.count().then(n=>n===0));
     }
     current=await read();
     // A renamed native field may update its associated label. Only that same

@@ -1241,3 +1241,27 @@ test('D24 Excel source-name mismatch with a discarded draft is FAILED with a sam
   assert.ok(!f.calls.includes('execute'));
  }
 });
+
+// D29 live P08 №2 (Beta 2, ses_d83f8aefeffeX0eITFoe2dIqiw): the owned dropdown never opened and the step held the whole
+// 10-minute deadline, then stayed AMBIGUOUS. A bounded UI reaction refusal with a discarded draft is FAILED with a
+// same-node repeat of the same settings; without a verified discard it stays AMBIGUOUS.
+test('D29 an unresponsive Excel wizard gesture with a discarded draft is FAILED with a same-node repeat',async()=>{
+ const node={document_id:'doc',workflow_id:'workflow',node_id:'node1'};
+ for(const fault of [null,'owner','draft','graph']){
+  const f=fixture(),p=request();
+  p.target={kind:'new',type:'imports.excel',position:{x:96,y:80}};p.mode='xlsx';
+  f.handlers.set('imports.excel',{...f.handlers.get('imports.text'),modes:['xlsx']});
+  const closed={verified:true,cleanup_complete:true,mode:'close',draft_discarded:fault!=='draft',settings_applied:false,execution_started:false,
+   node_context:{...node,node_id:fault==='owner'?'other':'node1',verified:true,surface:fault==='graph'?'wizard':'graph',locked:false}};
+  f.handlers.get('imports.excel').configure=async()=>{throw Object.assign(Error('LOGINOM_EXCEL_UI_UNRESPONSIVE: owned dropdown did not follow the gesture within 12000 ms'),
+   {nodePhaseRefusal:{phase:'configure',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,execution_started:false,
+    verification:'excel_import_wizard_unresponsive',proof:{closed}}});};
+  const r=await f.run(p);
+  if(fault){assert.equal(r.status,'AMBIGUOUS',fault);continue;}
+  assert.equal(r.status,'FAILED');assert.equal(r.cleanup_complete,true);assert.equal(r.pending_phase,null);
+  assert.match(r.error.message,/LOGINOM_EXCEL_UI_UNRESPONSIVE: owned dropdown/);
+  assert.match(r.next_step.instruction,/did not react.*SAME node.*without saved settings.*"kind":"existing","type":"imports\.excel","ref":\{"document_id":"doc","workflow_id":"workflow","node_id":"node1"\}.*SAME source and excel settings/);
+  assert.doesNotMatch(r.next_step.instruction,/source_name equal/);
+  assert.ok(!f.calls.includes('execute'));
+ }
+});

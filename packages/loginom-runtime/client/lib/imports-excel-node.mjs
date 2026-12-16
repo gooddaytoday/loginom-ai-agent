@@ -148,6 +148,14 @@ export function createExcelImportNodeSupport(config){
      verification:'excel_import_source_names_refused',proof:{closed}};
     throw error;
    }
+   // D29: the wizard did not react to a gesture within its bound. Discard the draft and leave the
+   // SAME node for a repeat instead of an unconfirmed step that only recovery could settle.
+   if(phase==='configure'&&/LOGINOM_EXCEL_UI_UNRESPONSIVE: /.test(String(error.message))&&!operation.transportUncertain){
+    const closed=await closePreparedWizard(channel);
+    error.nodePhaseRefusal={phase,status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,execution_started:false,
+     verification:'excel_import_wizard_unresponsive',proof:{closed}};
+    throw error;
+   }
    if(String(error.message).includes('LOGINOM_IMPORT_SCHEMA_CHANGED:')&&!operation.transportUncertain){
     const closed=await closePreparedWizard(channel);
     error.nodePhaseRefusal={phase,status:'FAILED',effect_possible:true,cleanup_complete:true,execution_started:false,
