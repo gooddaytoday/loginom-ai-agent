@@ -79,6 +79,9 @@ export async function configureCondition(page,task,readNode=readPreparedNodeCont
    if(last.verified===true&&ready(last)){const key=JSON.stringify(last);if(key===previous)return last;previous=key;}else previous=undefined;
    need(Date.now()<ceiling,what+' did not settle: '+(last.reason??last.page));await page.waitForTimeout(Math.min(150,remaining()));}
  };
+ // D31: Loginom builds a branch row tid from its name with whitespace as '_' and without commas (a reopened
+ // «По операторам» is colBranch_По_операторам). One branch is supported, so this lossy form cannot collide.
+ const branchTid=name=>params+'colBranch_'+name.replace(/\s/g,'_').replaceAll(',','');
  const click=async(tid,options={})=>{await owned();await at(tid).click({timeout:Math.min(15000,remaining()),...options});effect=true;};
  // Native cell editors are created lazily and numbered by creation order.
  const focused=async owner=>{const ceiling=Math.min(task.deadline,Date.now()+15000);
@@ -120,7 +123,7 @@ export async function configureCondition(page,task,readNode=readPreparedNodeCont
   s=await state(x=>x.page==='branches'&&x.branches.length>0,'branch inventory');
   need(s.branches.length===1,'supports one user branch; found '+s.branches.length);
   need(s.debug_mode===false,'debug mode is not supported');
-  if(s.selected_branch!==0){await click(params+'colBranch_'+s.branches[0].name);s=await state(x=>x.selected_branch===0,'branch selection');}
+  if(s.selected_branch!==0){await click(branchTid(s.branches[0].name));s=await state(x=>x.selected_branch===0,'branch selection');}
   if(task.mode==='variable_branch'&&!task.parameters.branches){
    // parameters {}: keep the saved branch, read it back and execute again.
    phase='saved_condition';
@@ -152,10 +155,10 @@ export async function configureCondition(page,task,readNode=readPreparedNodeCont
   }else if(task.mode==='variable_branch'){
    const want=task.parameters.branches[0];
    if(s.branches[0].name!==want.name){
-    await at(params+'colBranch_'+s.branches[0].name).dblclick({timeout:Math.min(15000,remaining())});effect=true;
+    await at(branchTid(s.branches[0].name)).dblclick({timeout:Math.min(15000,remaining())});effect=true;
     await focused(params+'grdBranches;tbl;celleditor');
     await typeValue(want.name);s=await state(x=>x.branches[0]?.name===want.name,'branch name');
-    if(s.selected_branch!==0){await click(params+'colBranch_'+want.name);s=await state(x=>x.selected_branch===0,'branch selection');}
+    if(s.selected_branch!==0){await click(branchTid(want.name));s=await state(x=>x.selected_branch===0,'branch selection');}
    }
    phase='condition';
    if(s.conditions.length===0){await click(cv+'btnAdd');s=await state(x=>x.conditions.length===1,'condition row');}
@@ -188,8 +191,8 @@ export async function configureCondition(page,task,readNode=readPreparedNodeCont
   // Desktop release could not prove it unedited (A13: NODE_RELEASE_REFUSED).
   // Close only this wizard; cleanup holds once the same node is back on its graph.
   const discarded=effect&&owner?await discardDraft().catch(()=>false):false;
-  return {status:effect?'AMBIGUOUS':'NOT_APPLIED',verified:false,effect_possible:effect,cleanup_complete:!effect||discarded,
-   ...(discarded?{draft_discarded:true,settings_applied:false}:{}),node_context:owner,error:'['+phase+'] '+error.message};
+  return {status:effect?'AMBIGUOUS':'NOT_APPLIED',verified:false,effect_possible:effect,cleanup_complete:!effect||Boolean(discarded),
+   ...(discarded?{draft_discarded:true,settings_applied:false,closed_node_context:discarded}:{}),node_context:owner,error:'['+phase+'] '+error.message};
  }
  // Only the same owned wizard is touched. Escape closes its own open cell
  // editor or field list (tids under the wizard root) without a choice; Close
@@ -203,7 +206,7 @@ export async function configureCondition(page,task,readNode=readPreparedNodeCont
   const ceiling=Math.min(task.deadline,Date.now()+15000);
   for(;;){
    const c=await readNode(page,b);
-   if(c.verified===true&&c.surface==='graph'&&c.locked===false&&['document_id','workflow_id','node_id'].every(k=>c[k]===owner[k]))return true;
+   if(c.verified===true&&c.surface==='graph'&&c.locked===false&&['document_id','workflow_id','node_id'].every(k=>c[k]===owner[k]))return c;
    const yes=await page.evaluate(()=>{const boxes=[...document.querySelectorAll('.x-message-box')].filter(e=>e.checkVisibility());
     if(boxes.length!==1||boxes[0].innerText.replace(/\s+/g,' ').trim()!=='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет')return null;
     const bs=[...boxes[0].querySelectorAll('[data-tid]')].filter(e=>/^msgbox(?:-1)?;tlb;yes$/.test(e.getAttribute('data-tid'))&&e.textContent.trim()==='Да'&&e.checkVisibility());

@@ -1242,6 +1242,30 @@ test('D24 Excel source-name mismatch with a discarded draft is FAILED with a sam
  }
 });
 
+// D31 live B20 №2 (Beta 1, ses_d83c77bbbffeGU2li8ps57X1z5, calls 32 and 36): the Condition step stopped, closed its own
+// wizard unsaved and saw the same node back on its graph, yet the apply stayed AMBIGUOUS. Opening a node that was
+// already inactive deactivated nothing: NOT_APPLIED; opening an active one deactivated it: FAILED. Without the graph
+// proof of the same unlocked node it stays AMBIGUOUS.
+test('D31 a Condition stop with its own discarded draft is NOT_APPLIED, or FAILED when opening deactivated the node',async()=>{
+ const node={document_id:'doc',workflow_id:'workflow',node_id:'node1'};
+ for(const [variant,expected] of [['inactive','NOT_APPLIED'],['active','FAILED'],['wizard','AMBIGUOUS'],['other','AMBIGUOUS'],['locked','AMBIGUOUS']]){
+  const f=fixture(),p=request();
+  p.target={kind:'existing',type:'control.condition',ref:node};p.mode='variable_branch';p.parameters={};
+  f.handlers.set('control.condition',{...f.handlers.get('imports.text'),modes:['variable_branch']});
+  f.drivers.openWizard=async()=>({verified:true,cleanup_complete:true,effect_possible:true,node_was_inactive:variant!=='active',deactivation_required:variant==='active'});
+  const closed={verified:true,cleanup_complete:true,draft_discarded:true,settings_applied:false,execution_started:false,
+   node_context:{...node,node_id:variant==='other'?'node2':'node1',verified:true,surface:variant==='wizard'?'wizard':'graph',locked:variant==='locked'}};
+  f.handlers.get('control.condition').configure=async()=>{throw Object.assign(Error('Node procedure step did not confirm completion; inspect before retry: [branches] locator.click: Timeout 15000ms exceeded.'),
+   {nodePhaseRefusal:{phase:'configure',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,execution_started:false,
+    verification:'condition_draft_discarded',proof:{closed}}});};
+  const r=await f.run(p);
+  assert.equal(r.status,expected,variant);
+  if(expected==='AMBIGUOUS')continue;
+  assert.equal(r.cleanup_complete,true,variant);assert.equal(r.pending_phase,null,variant);assert.ok(!f.calls.includes('execute'),variant);
+  if(expected==='FAILED')assert.match(r.next_step.instruction,/cleanup is verified.*"kind":"existing","type":"control\.condition"/);
+ }
+});
+
 // D29 live P08 №2 (Beta 2, ses_d83f8aefeffeX0eITFoe2dIqiw): the owned dropdown never opened and the step held the whole
 // 10-minute deadline, then stayed AMBIGUOUS. A bounded UI reaction refusal with a discarded draft is FAILED with a
 // same-node repeat of the same settings; without a verified discard it stays AMBIGUOUS.

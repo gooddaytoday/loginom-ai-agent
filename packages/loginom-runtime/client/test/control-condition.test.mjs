@@ -5,7 +5,8 @@ import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import {isUnchangedTransformExecution} from '../lib/node-read-contract.mjs';
 import {validateConditionParameters} from '../lib/control-condition-parameters.mjs';
 import {conditionConfigurationReadback} from '../lib/control-condition-readback.mjs';
-import {readConditionOutputs} from '../lib/control-condition-node.mjs';
+import {readConditionOutputs,conditionDraftRefusal} from '../lib/control-condition-node.mjs';
+import {NodeProcedureStepError} from '../lib/node-procedure.mjs';
 import {configureCondition} from '../lib/control-condition-procedure.mjs';
 
 const ref=node=>({document_id:'d',workflow_id:'w',node_id:node});
@@ -107,8 +108,8 @@ test('reads branch ports only when exactly one of the two branches executed',asy
 // configureCondition with a scripted wizard: native stores load after the page
 // is shown. As observed live (run 1794590461778939609, journal :1118), a reopened
 // wizard never resolves the saved row's field object against the editor list.
-function wizard({text='Порт2.Mode',value=1,emptyReads=2}={}){
- const log=[],ui={page:'ports',editor:false,reads:0,editorReads:0};
+function wizard({text='Порт2.Mode',value=1,emptyReads=2,branch='Detailed',selected=0}={}){
+ const log=[],ui={page:'ports',editor:false,reads:0,editorReads:0,selected};
  const options=[['*',false],['OrderID',false],['Amount',false],['Mode',true]].map(([name,variable],i)=>({record_id:'f'+i,name,variable,socket_guid:variable?'v':'t',data_type:1}));
  const read=()=>{
   ui.reads++;
@@ -117,12 +118,14 @@ function wizard({text='Порт2.Mode',value=1,emptyReads=2}={}){
   if(ui.page==='done')return {verified:true,page:'done',error:null};
   if(ui.editor)ui.editorReads++;
   const loaded=ui.editor&&ui.editorReads>emptyReads;
-  return {verified:true,page:'branches',error:null,branches:[{index:0,record_id:'b',name:'Detailed',active_in_debug:false}],selected_branch:0,debug_mode:false,
+  return {verified:true,page:'branches',error:null,branches:[{index:0,record_id:'b',name:branch,active_in_debug:false}],selected_branch:ui.selected,debug_mode:false,
    conditions:ui.reads<=emptyReads+3?[]:[{index:0,record_id:'c',field_text:text,field:null,
     data_type:1,aggregation:0,relation:'=',value,or:false,case_sensitive:false}],
    field_options:ui.editor?(loaded?options:[]):null};
  };
  const locator=selector=>({click:async()=>{log.push(['click',selector]);
+   // Loginom's row tid has '_' for whitespace; any other spelling waits like Playwright until its timeout.
+   if(selector.includes(';colBranch_')){if(!selector.includes('colBranch_'+branch.replace(/\s/g,'_')+'"'))throw Error('locator.click: Timeout 15000ms exceeded.');ui.selected=0;}
    if(selector.includes(';btnNext'))ui.page=ui.page==='ports'?'branches':'done';
    if(selector.includes('colField_0'))ui.editor=true;},
   dblclick:async()=>log.push(['dblclick',selector]),count:async()=>1,first(){return this;},waitFor:async()=>{}});
@@ -141,6 +144,28 @@ test('re-execution {} waits for loaded stores and matches the saved field cell t
  assert.ok(w.log.some(([a,s])=>a==='click'&&s.includes('celleditor;cbx;trg_picker')));
  assert.equal(w.log.some(([a,s])=>a==='click'&&s.includes('boundlist')),false);
  assert.deepEqual(w.log.filter(([a])=>a==='press'||a==='type'),[['press','Escape'],['press','Escape']]);
+});
+
+// D31 live B20 №2 (Beta 1, ses_d83c77bbbffeGU2li8ps57X1z5, calls 32 and 36): in the reopened package the branch
+// «По операторам» was not selected, and its row was clicked as colBranch_По операторам until the 15 s timeout.
+test('D31 a reopened unselected branch with a space in its name is selected by its native row tid',async()=>{
+ const w=wizard({branch:'По операторам',selected:null}),r=await w.run();
+ assert.equal(r.status,'SUCCEEDED',r.error);
+ assert.ok(w.log.some(([a,s])=>a==='click'&&s.includes(';colBranch_По_операторам"')));
+ assert.deepEqual(r.configuration.branches,[{index:0,name:'По операторам'}]);
+});
+
+// D31: the procedure's own discard proof (A13) becomes a configure refusal only with the same unlocked node on its graph.
+test('D31 a stopped Condition step with its graph discard proof is a configure refusal',()=>{
+ const graph={verified:true,document_id:'d',workflow_id:'w',node_id:'c',surface:'graph',locked:false};
+ const receipt=closed=>({status:'AMBIGUOUS',effect_possible:true,cleanup_complete:true,error:{message:'[branches] locator.click: Timeout 15000ms exceeded.'},
+  output:{status:'AMBIGUOUS',verified:false,effect_possible:true,cleanup_complete:true,draft_discarded:true,settings_applied:false,closed_node_context:closed,node_context:owner}});
+ const refusal=conditionDraftRefusal(new NodeProcedureStepError(receipt(graph))).nodePhaseRefusal;
+ assert.equal(refusal.verification,'condition_draft_discarded');assert.equal(refusal.settings_unchanged,true);
+ assert.deepEqual(refusal.proof.closed.node_context,graph);
+ for(const closed of [undefined,{...graph,surface:'wizard'},{...graph,locked:true}])
+  assert.equal(conditionDraftRefusal(new NodeProcedureStepError(receipt(closed))).nodePhaseRefusal,undefined);
+ assert.equal(conditionDraftRefusal(Object.assign(Error('transport lost'),{receipt:receipt(graph)})).nodePhaseRefusal,undefined);
 });
 
 for(const [name,options,message] of [

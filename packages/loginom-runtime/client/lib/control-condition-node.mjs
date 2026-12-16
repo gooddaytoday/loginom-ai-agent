@@ -22,6 +22,16 @@ export async function readConditionOutputs(channel,read,ctx){
  need(new Set(ports.map(p=>p.port_guid)).size===ports.length,'Condition outputs share an unexpected identity');
  return {verified:true,cleanup_complete:true,effect_possible:true,status:ports.every(p=>p.sample_complete)?'complete':'partial',execution_id:ctx.execution.execution_id,evidence_ref:ctx.receipt_id,ports,branch_activity};
 }
+// D31: a stopped step that closed its own wizard without saving (A13) and saw the same unlocked node back on its
+// graph changed no Condition setting. Report it as a verified refusal instead of an unconfirmed step.
+export function conditionDraftRefusal(error){
+ const r=error?.name==='NodeProcedureStepError'?error.receipt:null,o=r?.output,closed=o?.closed_node_context;
+ if(r?.cleanup_complete===true&&o?.cleanup_complete===true&&o.draft_discarded===true&&o.settings_applied===false
+  &&closed?.verified===true&&closed.surface==='graph'&&closed.locked===false)
+  error.nodePhaseRefusal={phase:'configure',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,execution_started:false,
+   verification:'condition_draft_discarded',proof:{closed:{verified:true,cleanup_complete:true,draft_discarded:true,settings_applied:false,execution_started:false,node_context:closed}}};
+ return error;
+}
 export function createConditionNodeSupport(config){
  return createTabularTransformNodeSupport(config,{
   type:'control.condition',modes:['ports','variable_branch'],revision:'control-condition-v1',parameterSchema:conditionParametersSchema,
@@ -29,7 +39,7 @@ export function createConditionNodeSupport(config){
   configurationObservation:{condition:'owned Condition ports page',ready:s=>s.wizard?.stage==='condition_ports'},
   configureInputs:async()=>verified({not_applicable:true,mappings:[]}),
   configureAllOutputs:async(_channel,configuration)=>verified({not_applicable:true,node_context:configuration.node_context}),
-  configure:(channel,parameters,{request})=>channel.configureCondition({mode:request.mode,parameters}),
+  configure:(channel,parameters,{request})=>channel.configureCondition({mode:request.mode,parameters}).catch(error=>{throw conditionDraftRefusal(error);}),
   readOutputs:readConditionOutputs,
  });
 }

@@ -328,6 +328,19 @@ export async function applyNode({request, operation, handlers, drivers, record,
           status:effectPossible?'FAILED':'NOT_APPLIED',effect_possible:effectPossible,cleanup_complete:true}});
         state.effect_possible=effectPossible;state.pending=null;state.cleanup_complete=true;treeSeparatorRefused=true;
       }
+      // D31: a Condition step closed its own wizard unsaved with the same unlocked node back on the graph. Opening a
+      // node that was already inactive deactivated nothing, so that refusal has no effect at all.
+      if(name==='configure'&&request.target.type==='control.condition'&&refusal?.phase===name&&refusal.verification==='condition_draft_discarded'
+        &&refusal.status==='FAILED'&&refusal.cleanup_complete===true&&refusal.settings_unchanged===true&&!operation.transportUncertain
+        &&treeDraft?.verified===true&&treeDraft.cleanup_complete===true&&treeDraft.draft_discarded===true&&treeDraft.settings_applied===false
+        &&treeDraft.node_context?.verified===true&&treeDraft.node_context.surface==='graph'&&treeDraft.node_context.locked===false
+        &&['document_id','workflow_id','node_id'].every(k=>treeDraft.node_context[k]===state.node?.[k])){
+        const effectPossible=state.phases.some(p=>p.phase==='open'
+          ?p.value.node_was_inactive!==true||p.value.deactivation_required!==false:p.effect_possible);
+        await acknowledge({phase:'node_phase_refused',signature,receipt:{...pending,...refusal,
+          status:effectPossible?'FAILED':'NOT_APPLIED',effect_possible:effectPossible,cleanup_complete:true}});
+        state.effect_possible=effectPossible;state.pending=null;state.cleanup_complete=true;state.verified_refusal=effectPossible;
+      }
       if(['source','target','read'].includes(name)&&request.mode===NODE_READ_MODE&&request.parameters.execution_policy==='existing'
         &&refusal?.verification==='existing_output_read_only'&&refusal.phase===name
         &&refusal.effect_possible===false&&refusal.cleanup_complete===true

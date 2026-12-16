@@ -130,7 +130,7 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
     else if(!implementation)await advanceCalculatorInputColumns(channel,operation.nodeApply.request);
     const opened=await channel.observe(implementation?.configurationObservation??{condition:'calculator expression page',readCalculator:true,ready:s=>s.wizard?.stage==='calculator'&&s.node_calculator?.verified===true});
     return verified({effect_possible:true,node_context:opened.prepared_node_context,...(preconfiguration?{preconfiguration}: {}),
-     ...(implementation?.type==='trees.to_table'?{node_was_inactive:opening.node_was_inactive,deactivation_required:opening.deactivation_required}:{})});
+     ...(['trees.to_table','control.condition'].includes(implementation?.type)?{node_was_inactive:opening.node_was_inactive,deactivation_required:opening.deactivation_required}:{})});
    },
    async configureCalculator(ctx,p) {
     enter(ctx);
