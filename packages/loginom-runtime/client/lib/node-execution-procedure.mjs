@@ -120,8 +120,8 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
     // readiness read instead of discarding one full inventory immediately.
     return observe(condition,s=>consoleVisible(s)&&ready(s),extra);
   }
-  async function closeConsole(s) {
-    if(consoleVisible(s))await act(s,'ConsoleForm;btnClose');
+  async function closeConsole(s,identity) {
+    if(consoleVisible(s))await act(s,'ConsoleForm;btnClose','click',identity);
     const closed=await observe('process console closed',s=>!consoleVisible(s),{readProcesses:false,readProcessControls:true});
     // An initially open ConsoleForm scopes out the toolbar. Retain its
     // control after Close, before launch, also in the shared channel.
@@ -239,8 +239,26 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
         }
       }
       baseline=captureExecutionBaseline(s.node_processes,node);
+      if(!keepConsoleOpen){
+        // D39: groups of this node's own configure (input activation, calculation preview) can still repaint into the
+        // history after the filter settles (P08 №5: groups 2 and 3 arrived 280 ms after the baseline, and the launch
+        // then showed two fresh groups). Nothing is launched yet: close only from a history equal to the baseline;
+        // when Close meets a repainted history, take that history, with only completed groups added, as the baseline.
+        const roots=x=>x.node_processes?.processes?.filter(p=>p.parent_id===null).map(p=>[p.process_id,p.record_id])??null;
+        for(let attempt=0;;attempt++){
+          try{await closeConsole(s,x=>({node,history:roots(x)}));break;}
+          catch(error){
+            if(attempt>=3||!/recovery target or intent changed/.test(String(error?.message)))throw error;
+            s=await observe('process history repainted before launch',processes);
+            const repainted=captureExecutionBaseline(s.node_processes,node);
+            requireValue(baseline.roots.every(old=>repainted.roots.some(r=>r.process_id===old.process_id&&r.record_id===old.record_id))
+              &&repainted.roots.filter(r=>!baseline.roots.some(old=>old.process_id===r.process_id)).every(r=>r.completed),
+              'Process history changed before launch');
+            baseline=repainted;
+          }
+        }
+      }
       await channel.bindExecutionBaseline?.(baseline);
-      if(!keepConsoleOpen)await closeConsole(s);
       return structuredClone(baseline);
     },
     // Only a caller holding receipts that prove every launch/deactivation
