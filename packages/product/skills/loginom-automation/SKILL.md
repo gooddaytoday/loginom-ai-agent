@@ -81,6 +81,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | Derived components | [Create, place, update or reset](references/studio/derived-components.md) |
 | Visualizers | [Open or configure a Table, Statistics, Data Quality, Chart or Cube](references/studio/visualizers.md) |
 | Chart | [Configure chart data, X, orientation and series](references/studio/visualizer-chart.md) |
+| Chart files, cards and reports | [Export charts and manage cards and reports](references/studio/visualizer-chart-manage.md) |
 | Table data | [Read pages, sort, filter and search](references/studio/visualizer-table.md) |
 | Package variables | [Create, update or delete a variable on the package Variables page](references/studio/variables.md) |
 | Scenario variables | [Read named variables in ports 0, 3 and 4](references/studio/scenario-variables.md) |

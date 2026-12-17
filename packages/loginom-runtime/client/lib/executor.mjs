@@ -2507,7 +2507,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if (state?.state === 'completed') {
       const receipt = assertActionOutcome(state.receipt);
       if (receipt.operation_id !== reference.operation_id || receipt.action_key !== reference.action_key) throw new Error('Recovered browser receipt has a different identity');
-      if (operation.studioOp) validateStudioReceipt(operation, receipt);
+      if (operation.studioOp?.finalize && receipt.status==='SUCCEEDED' && receipt.phase==='downloaded') {
+        operation.studioOp.validateDownload(operation, receipt);
+      } else if (operation.studioOp) validateStudioReceipt(operation, receipt);
       else if (receipt.action_key === operation.action.action_key && receipt.status === 'SUCCEEDED' && operation.action.output_schema) {
         validateActionParameters(operation.action.output_schema, receipt.output, 'output');
       }
@@ -2784,8 +2786,15 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             if (fingerprint('target',proof.output)!==fingerprint('target',state.receipt.output))
               throw Error('The active module differs from the original receipt');
           }
-          return await settleStudioOp(operation, state.receipt, 'receipt_recovered');
-        } finally { running = false; }
+          const op=operation.studioOp;
+          const settled=op.finalize ? await op.finalize(operation, state.receipt, studioWorkspace) : state.receipt;
+          return await settleStudioOp(operation, settled, 'receipt_recovered');
+        } finally {
+          if (operation.studioOp.cleanup) {
+            try { await operation.studioOp.cleanup(operation, studioWorkspace); } catch {}
+          }
+          running = false;
+        }
       }
       if (operation.transportUncertain) {
         const state = await readReceipt(operation);
@@ -3464,12 +3473,17 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         operation.deadline = now() + op.action.timeout_ms;
         await remember(operation, 'studio_op_admitted');
         signal?.throwIfAborted();
+        if (op.beforeExecute) {
+          await op.beforeExecute(operation, studioWorkspace);
+          signal?.throwIfAborted();
+        }
         const code = op.browserCode({...prepared.browserTask, operationId: id, deadline: operation.deadline});
         observations.clear();
         const receipt = receiptOptions(operation, id, operation.action.action_key, signature);
         const outcome = assertActionOutcome(await execute(withBrowserReceipt(code, {...receipt, operation_id: id}), {signal, timeout: op.action.timeout_ms + 5000, studioConnection:op.connectionGuard}));
-        await settleStudioOp(operation, outcome, 'studio_op_completed');
-        return structuredClone(outcome);
+        const settled = op.finalize ? await op.finalize(operation, outcome, studioWorkspace) : outcome;
+        await settleStudioOp(operation, settled, 'studio_op_completed');
+        return structuredClone(settled);
       } catch (error) {
         if (!operation.lastReceipt) {
           operations.delete(id);
@@ -3481,7 +3495,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         // The admission and Page receipt still retain the operation if diagnostics fail.
         try { await remember(operation, 'studio_op_unconfirmed', operation.outcome); } catch {}
         return structuredClone(operation.outcome);
-      } finally { running = false; }
+      } finally {
+        if (op.cleanup) {
+          try { await op.cleanup(operation, studioWorkspace); } catch {}
+        }
+        running = false;
+      }
     },
     serverDownload(request,name,{signal,sourceOperation,deadlineAt,consume,downloadOperation=false,onWorkflowReturn,exportDestination=false}={}) {
       if(!serverDownloads&&!exportDestination)throw Error('Server download cache is unavailable');

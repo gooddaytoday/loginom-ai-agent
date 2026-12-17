@@ -22,6 +22,16 @@ export function boundChartReceipt(receipt,budget) {
 
   output.fields=[];
   output.series=[];
+  if (!fits()) {
+    // Existing Studio titles can exhaust the budget even without fields or series.
+    const trimTitle=settings=>settings?.title?.length>200
+      ? {...settings,title:Array.from(settings.title).slice(0,200).join('')}
+      : settings;
+    output.options=trimTitle(output.options);
+    if (output.axes) {
+      output.axes=Object.fromEntries(Object.entries(output.axes).map(([name,axis])=>[name,trimTitle(axis)]));
+    }
+  }
   const add=(list,item)=>{
     list.push(item);
     if (fits()) return true;
