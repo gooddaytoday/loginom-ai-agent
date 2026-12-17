@@ -49,7 +49,7 @@ export async function configureDatabaseImportBrowser(page,t,readContext,runtime=
   },wiz);};
   await wait('database import page',async()=>await find(wiz+'btnConnect').count()===1&&await find(wiz+'edtConnection').isVisible());
   let s=await state(), table=t.table;
-  const expected=t.expected_connection??t.database_path;
+  const expected=Object.hasOwn(t,'expected_connection')?t.expected_connection:(t.database_path??null);
   need(expected===null?!!s.connection:s.connection===expected,'linked connection differs from the requested source');
   if(t.mode){
    if(!s.connected&&!t.postgres){

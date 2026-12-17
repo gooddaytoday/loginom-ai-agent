@@ -154,10 +154,36 @@ async function resolvePostgresDatabaseConnection(page,t,read,runtime,poll,invent
     if(!await find(root+';TreeText').isVisible())await click(prefix+';ModelForm;pnlConnectionsContainer;p.h;p.t','workflow');
     await wait('module connection palette',()=>find(root+';TreeText').isVisible());
     if(!await rows.count())await click(root+';TreeExpander','workflow');
-    const item=await wait('unique connection palette label',async()=>{
-     const tids=await rows.evaluateAll((els,label)=>els.filter(el=>el.textContent.trim()===label).map(el=>el.getAttribute('data-tid')),connection.label);
-     need(tids.length<=1,'Connection palette label is ambiguous');
-     return tids[0];
+    const sourceRow=await wait('unique connection palette item',async()=>{
+     const entries=await rows.evaluateAll(async els=>{
+      const controller=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController;
+      const render=controller.Items?.pnlConnections?.getView?.();
+      return Promise.all(els.map(async el=>{
+       const row=el.closest('[data-recordid]');
+       const data=row&&render?.getRecord?.(row)?.data;
+       const ids=data?await Promise.all([
+        ...[data.node,data.Data,data].flatMap(node=>[node?.Guid,node?.FConnectionNode?.Guid]),
+        data.node,data.Data,data.guid,data.FGuid,data.connectionGuid,data.ConnectionGuid,data.objectGuid,data.nodeGuid,data.id,
+       ]):[];
+       return {ids:ids.filter(value=>typeof value==='string'),recordId:row?.getAttribute('data-recordid'),
+        label:el.textContent.trim(),tid:el.getAttribute('data-tid')};
+      }));
+     });
+     const ids=await Promise.all(entries.map(async entry=>{
+      for(const value of entry.ids){
+       const id=await readId({Guid:value});
+       if(id)return id;
+      }
+      return null;
+     }));
+     const byGuid=ids.some(Boolean);
+     const matches=entries.filter((entry,i)=>byGuid?ids[i]===connection.connection_id:entry.label===connection.label);
+     need(matches.length<=1,byGuid?'Connection palette GUID is ambiguous':'Connection palette label is ambiguous');
+     const [item]=matches;
+     if(!item)return null;
+     if(!byGuid)return rows.and(find(item.tid));
+     need(item.recordId,'Connection palette record id is missing');
+     return rows.and(page.locator('[data-recordid='+JSON.stringify(item.recordId)+'] [data-tid]'));
     });
     const canvas=find(graphTid);
     const guard=async()=>{remaining();await quiet();need(await surface('workflow')&&same(entryGraph,await graph()),'Graph changed before reference placement');};
@@ -175,7 +201,6 @@ async function resolvePostgresDatabaseConnection(page,t,read,runtime,poll,invent
      ({point}=await placement(position));
     }
 
-    const sourceRow=find(item);
     let previousBounds=null;
     const source=await wait('settled connection palette item',async()=>{
      const current=await sourceRow.isVisible()?await sourceRow.evaluate(e=>{

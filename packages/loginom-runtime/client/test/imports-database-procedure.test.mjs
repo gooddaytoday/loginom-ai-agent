@@ -2,11 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright-core';
 import {createDatabaseImportNodeSupport} from '../lib/imports-database-node.mjs';
+import {createActionRuntime} from '../lib/executor.mjs';
 
 test('database SQL configuration waits for its editor on the first mode switch',async t=>{
  const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true,args:['--no-proxy-server']});
  t.after(()=>browser.close());
- for(const fault of ['delayed','absent','native_error','owner'])await t.test(fault,async t=>{
+ for(const fault of ['saved SQLite','delayed','absent','native_error','owner'])await t.test(fault,async t=>{
   const page=await browser.newPage();t.after(()=>page.close());
   await page.route('http://database.test/**',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><body></body>'}));
   await page.goto('http://database.test/');
@@ -22,8 +23,9 @@ test('database SQL configuration waits for its editor on the first mode switch',
    const error=make(root+';btnError','button');error.style.display='none';error.dataset.qtip='Connection lost';
    const next=make(root+';btnNext','button');next.textContent='Next';
    const audit={switches:0,nexts:0,typed:0,editorAtModeSwitch:0,owner:true};window.audit=audit;
-   let query='',active=card;
-   const wizard={Connected:false,IsNowSQLImportMode:false,FImportObjSql:{GetQuery:()=>query},Items:{},constructor:{name:'DBImportWizard'}};
+   const saved=fault==='saved SQLite';
+   let query=saved?'SELECT Id FROM People':'',active=card;
+   const wizard={Connected:false,IsNowSQLImportMode:saved,FImportObjSql:{GetQuery:()=>query},Items:{},constructor:{name:'DBImportWizard'}};
    connect.onclick=()=>{wizard.Connected=true;};
    radio.onclick=()=>{
     audit.switches++;wizard.IsNowSQLImportMode=true;
@@ -52,7 +54,40 @@ test('database SQL configuration waits for its editor on the first mode switch',
   const records=[],request={document_id:task.document_id,workflow_ref:task.workflow_ref,target:{kind:'new',type:'imports.database'},mode:'sql',parameters:{database:{database_path:task.database_path,sql:task.sql}}};
   const operation={id:'configure',parameters:request,deadline:task.deadline,nodeApply:{request,node:task.node,phases:[]}};
   const support=createDatabaseImportNodeSupport({targetOrigin:task.origin,targetBuild:task.build});
-  const drivers=support.nodeApplyDriverFactory({operation,execute:code=>new Function('page','return ('+code+')(page)')(boundPage),
+  const execute=code=>new Function('page','return ('+code+')(page)')(boundPage);
+  if(fault==='saved SQLite'){
+   const verified={verified:true,cleanup_complete:true,effect_possible:false};
+   const graph={complete:true,interaction_ready:true,document_id:task.document_id,workflow_ref:task.workflow_ref,
+    nodes:[{ref:task.node,type:'imports.database',label:'Import',position:{x:128,y:64},inputs:[],outputs:[0],locked:false}],
+    links:[],foreign_links:[]};
+   const finish=async mode=>({...verified,mode,settings_applied:true,execution_started:false,execution_id:null});
+   const runtime=createActionRuntime({
+    pinned:{actions:new Map(),selectors:new Map()},
+    execute:async()=>assert.fail('Unexpected public transport'),
+    onRecord:async record=>{records.push(record);return record;},
+    nodeTargetAdapterFactory:()=>({
+     observe:async()=>structuredClone(graph),preflight:async()=>{},
+     verifyWorkflow:async()=>({status:'SUCCEEDED',...verified,document_id:task.document_id,workflow_ref:task.workflow_ref}),
+    }),
+    nodeApplyHandlers:support.nodeApplyHandlers,
+    nodeApplyDriverFactory:options=>({
+     ...support.nodeApplyDriverFactory({...options,execute}),
+     openWizard:async()=>verified,finish,finishGraph:finish,
+    }),
+   });
+   const result=await runtime.runNodeApply({...request,operation_id:'saved-sqlite',contract_revision:'1.0.0',
+    target:{kind:'existing',type:'imports.database',ref:task.node},parameters:{},inputs:[],mappings:[],
+    finish:'done',read:{ports:[],sample_rows:0,require_exact_numbers:false},
+    budgets:{configure_ms:10000,execute_ms:1000,total_ms:15000}});
+   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+   assert.equal(result.output.package_saved,false);
+   assert.equal(result.output.configuration.readback.database_path,task.database_path);
+   assert.equal(result.output.configuration.readback.sql,task.sql);
+   const {switches,typed,nexts}=await page.evaluate(()=>window.audit);
+   assert.deepEqual({switches,typed,nexts},{switches:0,typed:0,nexts:1});
+   return;
+  }
+  const drivers=support.nodeApplyDriverFactory({operation,execute,
    onRecord:async r=>{records.push(r);return r;},now:Date.now,receiptOptions:()=>({})});
   if(fault==='delayed')await drivers.configureCalculator(task,request.parameters);
   else await assert.rejects(drivers.configureCalculator(task,request.parameters),/Database import:/);

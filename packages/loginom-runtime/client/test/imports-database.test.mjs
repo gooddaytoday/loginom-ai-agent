@@ -241,6 +241,23 @@ test('PostgreSQL import admits exactly one existing source selector and safe SEL
  validateDatabaseImportParameters({database:{database_path:'/own/people.db',sql:'SELECT comment FROM People'}},'sql',request());
 });
 
+test('PostgreSQL SELECT refuses restricted function calls and accepts ordinary reads',()=>{
+ const pg=sql=>validateDatabaseImportParameters({database:{connection_label:'Demo',sql}},'sql',request());
+ for(const call of ["pg_terminate_backend(1)","pg_read_file('/fixture/input')","pg_sleep(1)",
+  "lo_import('/fixture/input')","set_config('work_mem','1MB',false)","nextval('s')","setval('s',1)",
+  "currval('s')","lastval()","dblink('demo','SELECT 1')","txid_current_snapshot()",
+  "query_to_xml('SELECT 1',true,false,'')","cursor_to_xml('c',1,true,false,'')",
+  "table_to_xml('t',true,false,'')","pg_catalog.NEXTVAL ('s')"]){
+  assert.throws(()=>pg('SELECT '+call),/PostgreSQL function call .* is refused/,call);
+ }
+ pg("SELECT COUNT(*), SUM(amount)::double precision, COALESCE(label, 'pg_sleep(1)'), DATE_TRUNC('day', ts) FROM public.demo_items");
+ pg('SELECT pg_status, "lo_status" FROM public.demo_items');
+ validateDatabaseImportParameters({database:{database_path:'/own/people.db',sql:'SELECT pg_status(id) FROM People'}},'sql',request());
+ for(const source of [{connection_label:'Demo'},{database_path:'/own/people.db'}])
+  assert.throws(()=>validateDatabaseImportParameters({database:{...source,sql:'WITH x AS (SELECT 1) SELECT * FROM x'}},'sql',request()),
+   /WITH is refused/);
+});
+
 test('PostgreSQL authentication refusal closes the owned DBImportWizard and releases runNodeApply',async()=>{
  const workflow_ref={workflow_id:'wf',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',
   prefix:'MF;TF-1',navigation_path:[{tid:'path',label:'Scenario'}]};

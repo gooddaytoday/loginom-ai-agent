@@ -45,7 +45,7 @@ async function connectionFixture(t,browser,scenario){
   graph.rest_connection_links=[{...edge,source:'reference-1',tid:firstLinkTid},secondEdge];
   graph.foreign_links=graph.rest_connection_links.map(link=>link.tid);
  }
- await page.evaluate(({flow,row,scenario})=>{
+ await page.evaluate(({flow,row,scenario,other})=>{
   const make=(tid,label,handler,gesture='onclick')=>{
    const e=document.createElement('button');e.dataset.tid=tid;e.textContent=label;e[gesture]=handler;document.body.append(e);return e;
   };
@@ -53,7 +53,9 @@ async function connectionFixture(t,browser,scenario){
   const module={ParentNode:{ReadOnly:false},FConnectionsNode:{}},workflow={ParentNode:module};
   const reference={ParentNode:module.FConnectionsNode,FConnectionNode:{Guid:row.Guid}};
   const record={data:{...row,Data:reference}};
-  const store={getRange:()=>[record],getCount:()=>1,getAt:()=>record};
+  const duplicate=scenario==='duplicate GUID labels'||scenario==='duplicate fallback labels';
+  const records=duplicate?[{data:{...row,Data:{Guid:other}}},record]:[record];
+  const store={getRange:()=>records,getCount:()=>records.length,getAt:index=>records[index]};
   const controller={Node:{data:{}},FController:null};
   const audit=window.audit={reference:0,listing:0,workflow:0};
   const title=flow.prefix+';ListViewForm;cntTile;ListView;headercontainer;title_';
@@ -66,6 +68,7 @@ async function connectionFixture(t,browser,scenario){
   make(tid+'Source;ReferenceInfo','Info',()=>{audit.reference++;show(reference,'ConnectionsViewWizard');});
   const nativeTarget={FGuid:'import',FCell:{}};
   const diagram={FNodes:{FCollection:[nativeTarget]},FmxGraph:{view:{getState:()=>({shape:{node:target}})}}};
+  let pnlConnections;
   if(scenario!=='reuse'){
    const model=flow.prefix+';ModelForm;';
    const root=model+'pnlConnections;headercontainer;text_Root>Текущий_модуль';
@@ -82,19 +85,26 @@ async function connectionFixture(t,browser,scenario){
    wrapper.style.cssText='position:fixed;left:20px;top:140px;width:100px;height:40px';
    if(scenario==='clipped row')wrapper.style.overflow='hidden';
    document.body.append(wrapper);
+   if(scenario==='duplicate GUID labels')pnlConnections={getView:()=>({
+    getRecord:el=>({data:el.dataset.recordid==='wanted'?{node:reference}:{connectionGuid:other}}),
+   })};
    let drag=false;
    expand.onclick=()=>{
-    const item=make(root+'>Demo;TreeText','Demo');
-    wrapper.append(item);
-    if(scenario==='clipped row')item.style.width='340px';
     if(scenario==='animated row'){
      wrapper.className='x-tree-animator-wrap';
      setTimeout(()=>{wrapper.className='';},350);
     }
-    item.onmousedown=()=>{
-     audit.drags=(audit.drags??0)+1;
-     drag=!item.closest('.x-tree-animator-wrap')&&!wrapper.getAnimations().some(a=>a.playState==='running');
-    };
+    for(const id of duplicate?['other','wanted']:['wanted']){
+     const item=make(root+'>Demo;TreeText','Demo');
+     const treeRow=document.createElement('div');treeRow.dataset.recordid=id;
+     wrapper.append(treeRow);treeRow.append(item);
+     if(scenario==='clipped row')item.style.width='340px';
+     item.onmousedown=()=>{
+      audit.drags=(audit.drags??0)+1;
+      audit.draggedRecord=id;
+      drag=!item.closest('.x-tree-animator-wrap')&&!wrapper.getAnimations().some(a=>a.playState==='running');
+     };
+    }
    };
    if(scenario==='sliding accordion'){
     expand.onclick();
@@ -121,7 +131,7 @@ async function connectionFixture(t,browser,scenario){
   }
   function show(node,kind){
    controller.Node.data.node=node;
-   controller.FController={constructor:{name:kind},FView:{el:{dom:document.body}},Store:store,FDiagram:diagram};
+   controller.FController={constructor:{name:kind},FView:{el:{dom:document.body}},Store:store,FDiagram:diagram,Items:{pnlConnections}};
    tile.hidden=workflowTile.hidden=node!==module;
   }
   show(workflow,'ModelForm');
@@ -129,7 +139,7 @@ async function connectionFixture(t,browser,scenario){
    ext:{GetStoreSource:viewStore=>viewStore}};
   window.__loginomDockPreparationV1={id:'doc',document,receipts:new Map([['workflow',{phase:'verified',workflowId:flow.workflow_id,
    nodeTargetWorkflowNode:workflow,tab,packageNode:module.ParentNode}]])};
- },{flow,row,scenario});
+ },{flow,row,scenario,other});
  let dropReads=0;
  const boundPage={
   evaluate:async(fn,input)=>{
@@ -185,4 +195,22 @@ test('adds one PostgreSQL reference from the palette to a reachable canvas point
   assert.deepEqual(result.connection,{...match,reference_node_id:'source'});
   assert.equal(await page.evaluate(()=>window.audit.drags),1);
  });
+});
+
+test('palette drag selects the exact GUID even when labels and data-tids are duplicated',async t=>{
+ const browser=await launchBrowser(t);
+ const {page,invoke}=await connectionFixture(t,browser,'duplicate GUID labels');
+ const result=await invoke({connection_id:id});
+ assert.equal(result.verified,true,JSON.stringify(result));
+ assert.deepEqual(result.connection,{...match,reference_node_id:'source'});
+ assert.equal(await page.evaluate(()=>window.audit.draggedRecord),'wanted');
+});
+
+test('palette drag refuses duplicate labels when the tree exposes no GUID',async t=>{
+ const {page,invoke}=await connectionFixture(t,await launchBrowser(t),'duplicate fallback labels');
+ const result=await invoke({connection_id:id});
+ assert.equal(result.verified,false);
+ assert.match(result.error,/Connection palette label is ambiguous/);
+ assert.equal(result.effect_possible,false);
+ assert.equal(await page.evaluate(()=>window.audit.drags),undefined);
 });

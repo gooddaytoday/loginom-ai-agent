@@ -15,8 +15,9 @@ test('model schema inventory pins W1 variable inputs and excludes private cold w
  // LAB-4493 lists the supported SQLite extensions (+88 full, 0 compact).
  // LAB-4523 updates port 4 name matching and deletion guidance (+2 full, 0 compact).
  // LAB-5413 pins the PostgreSQL import source selectors and guidance from #2070 (+4748 full, 0 compact).
+ // LAB-5431 documents PostgreSQL function restrictions (+1664 full, 0 compact).
  for(const [tools,bytes,hash] of [
-  [nodeApiTools,210017,'17aa998ce83a3ab537815e2f1606fbf8c641c548c477f932f55002a5b6b1d347'],
+  [nodeApiTools,211681,'f8fc48ca83da86d7b363142674c303008abdbf837985a47560a1969565807a34'],
   [nodeApiTools.map(userNodeTool),14839,'6d59bccb09e8d3fd7d56aa2711c7ccfc2bef03461ab1fd6273177cb3f75763a0'],
  ]){
   const json=JSON.stringify(tools.map(t=>t.inputSchema));
