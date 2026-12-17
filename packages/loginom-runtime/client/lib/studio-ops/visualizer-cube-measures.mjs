@@ -53,13 +53,17 @@ const byAction = {
   read: {},
   configure: {
     facts: list(fact),
-    fact_order: { ...namedOrder, description: 'Exact fact names. Listed facts go first in this order.' },
+    fact_order: { ...namedOrder, description: 'Unambiguous exact fact names. Listed facts go first in this order.' },
     replace: { ...bool, default: false, description: 'Hide unlisted facts by clearing their display checks.' },
     uncheck_all: { ...bool, default: false, description: 'Clear all display checks before applying the supplied facts.' },
   },
   add_calculated: { name: field, ...calculated },
   edit_calculated: { name: field, new_name: field, ...calculated },
-  delete_fact: { name: field, confirm_dependants: { ...bool, default: false } },
+  delete_fact: {
+    name: field,
+    is_custom: { ...bool, description: 'Select the calculated (true) or ordinary (false) fact when names coincide.' },
+    confirm_dependants: { ...bool, default: false },
+  },
 };
 const required = {
   add_calculated: ['name', 'data_type', 'expression'],
@@ -85,13 +89,15 @@ export const CUBE_MEASURES_TOOL = {
   name: 'dock_visualizer_cube_measures',
   description: [
     'Manage Cube facts on a prepared active tabular output in Studio 7.4.2. Select view_guid when multiple cards exist.',
-    'read returns the complete ordered fact tree, formulas, case_filter and hidden_fact_filter. include_matrix adds a matrix summary.',
-    'configure accepts facts, fact_order, replace and uncheck_all. Unspecified facts persist. Hiding keeps the fact and its filter.',
+    'read returns the ordered fact tree, formulas, case_filter and hidden_fact_filter. include_matrix adds a matrix summary.',
+    'The response budget can shorten the matrix sample and omit disabled items or whole facts, flagged by matrix.rows_truncated and facts_truncated.',
+    'configure accepts facts, fact_order, replace and uncheck_all. Use unambiguous names for fact_order. Hiding keeps the fact and its filter.',
     'Per fact, configure accepts check_all or uncheck_all followed by explicit aggregation displays and display_order.',
     'Numeric-only aggregations are unavailable on text, dates and booleans. Studio checks aggregation compatibility per field.',
     'add_calculated needs name, data_type and expression. Optional label, agg_icon and displays default to the name, custom_value and [value].',
+    'An ordinary and a calculated fact can share a name. Calculated names must be distinct from CountCase and other calculated names, ignoring case.',
     'edit_calculated accepts name and new_name or changes to label, data_type, agg_icon, expression or displays. Omitted values persist.',
-    'delete_fact needs name and uses confirm_dependants to authorize changes to dependent formulas or filters. CountCase is protected.',
+    'delete_fact needs name. Supply is_custom for a shared name, and confirm_dependants to authorize changes to dependent formulas or filters. CountCase is protected.',
     'create_if_missing is available for configure and add_calculated. Return to scenario defaults on. No package Save.',
     'Refusals: ' + refusals,
   ].join(' '),
@@ -162,13 +168,13 @@ const count = { type: 'integer', minimum: 0 };
 const outputRequired = {
   ...CUBE_IDENTITY_SCHEMA, port_guid: CUBE_VIEW_GUID_SCHEMA, view_guid: CUBE_VIEW_GUID_SCHEMA,
   created: bool, returned_to_scenario: bool, package_saved: { const: false },
-  facts: list(outputFact), case_filter: caseFilter, hidden_fact_filter: nullable(bool),
+  facts: list(outputFact), facts_truncated: bool, case_filter: caseFilter, hidden_fact_filter: nullable(bool),
   case_filter_reset: bool, hide_single_fact: bool, auto_calculate: bool, warnings: list(text),
 };
 const outputSchema = studioObjectSchema({
   ...outputRequired,
   matrix: studioObjectSchema({
-    rows_total: count, cols_total: count,
+    rows_total: count, cols_total: count, rows_truncated: bool,
     sample: list(studioObjectSchema({ row: count, column: count, fact: nullable(text), text }), { maxItems: 40 }),
   }),
 }, Object.keys(outputRequired));
@@ -200,15 +206,18 @@ export const visualizerCubeMeasuresOp = {
       || q.view_guid && (out.view_guid !== q.view_guid || out.created) || out.created && !q.create_if_missing
       || previewWireSize(receipt) + Buffer.byteLength(JSON.stringify(receipt)) > USER_PREVIEW_WIRE_BUDGET - 1000)
       throw Error(uncertain);
-    if (q.action === 'configure') {
+    // The browser verifies the full native tree before trimming the receipt.
+    if (q.action === 'configure' && !out.facts_truncated) {
       const desired = planCubeMeasureConfiguration(out.facts, q);
       if (!desired.facts || !sameCubeMeasures(desired.facts, out.facts)) throw Error(uncertain);
     }
-    if (q.action === 'delete_fact' && out.facts.some(fact => fact.name === q.name)) throw Error(uncertain);
+    if (q.action === 'delete_fact' && out.facts.some(fact => fact.name === q.name
+      && (q.is_custom === undefined || q.is_custom === fact.is_custom))) throw Error(uncertain);
     if (q.action === 'add_calculated' || q.action === 'edit_calculated') {
-      const result = out.facts.find(fact => fact.name === (q.new_name ?? q.name));
+      const result = out.facts.find(fact => fact.is_custom && fact.name === (q.new_name ?? q.name));
+      if (!result && out.facts_truncated) return;
       const requested = { label: q.label, data_type: q.data_type, agg_icon: q.agg_icon, formula: q.expression };
-      if (!result?.is_custom || Object.entries(requested).some(([key, value]) => value !== undefined && result[key] !== value)
+      if (!result || Object.entries(requested).some(([key, value]) => value !== undefined && result[key] !== value)
         || q.displays && result.aggregations.some(agg => agg.displays.some(d => d.enabled !== q.displays.includes(d.display))))
         throw Error(uncertain);
     }
@@ -289,12 +298,13 @@ async function runCubeMeasures(page, task, runtime, poll, evaluate, surface, ope
       return await refusal('VISUALIZER_PREFLIGHT', 'Enable Cube recalculation before editing a calculated fact.');
     await openTune();
     const before = await wait('inventory_facts');
-    let expected = before, calculated = null;
+    let expected = before, calculated = null, deleted = null;
     if (q.action !== 'read') {
       const result = await change(q, before, io, plan, same);
       if (result.refusal) return await refusal(result.refusal, result.message);
       expected = result.facts;
       calculated = result.calculated ?? null;
+      deleted = result.deleted ?? null;
       await applyTree(expected, await wait('inventory_facts'), io);
     }
     need(same(await wait('inventory_facts'), expected));
@@ -305,26 +315,50 @@ async function runCubeMeasures(page, task, runtime, poll, evaluate, surface, ope
     const verified = await readCalculated(await wait('inventory_facts'), io);
     need(same(verified, expected));
     if (calculated) {
-      const fact = verified.find(fact => fact.name === calculated.name);
+      const fact = verified.find(fact => fact.key === calculated.key);
       need(fact?.formula === calculated.formula && fact.agg_icon === calculated.agg_icon);
     }
     await closeTune('cancel');
-    const hadFilter = q.action === 'delete_fact' && prior.case_filter?.enabled === true;
-    const removesFilteredFact = hadFilter && prior.case_filter.fact?.name === q.name;
+    const hadFilter = deleted !== null && prior.case_filter?.enabled === true;
+    const filteredFact = prior.case_filter?.fact;
+    const removesFilteredFact = hadFilter && filteredFact?.name === deleted.name && filteredFact.custom === deleted.is_custom;
     const state = await wait('settled', { facts: verified, calculated }, state => !removesFilteredFact || !state.case_filter?.enabled);
     const case_filter_reset = hadFilter && state.case_filter?.enabled !== true;
     need(state.hide_single_fact === prior.hide_single_fact);
     if (q.action === 'configure') need(JSON.stringify(state.case_filter) === JSON.stringify(prior.case_filter));
+    const original = new Map(before.map(fact => [fact.key, fact]));
+    const preferred = new Set();
+    const facts = verified.map(({ key, ...fact }) => {
+      const row = {
+        ...fact, aggregations: fact.aggregations.map(agg => ({ ...agg, enabled: agg.displays.some(d => d.enabled) })),
+      };
+      if (key === calculated?.key || q.action === 'configure' && (q.fact_order?.includes(fact.name)
+        || JSON.stringify(fact.aggregations) !== JSON.stringify(original.get(key)?.aggregations))) preferred.add(row);
+      return row;
+    });
     const result = bound(receipt(task, {
       status: 'SUCCEEDED', actionKey: task.key, effectPossible: changed,
       output: {
         document_id: q.document_id, workflow_id: q.workflow_id, node_id: q.node_id, output_port: q.output_port,
         port_guid: port, view_guid: view, created: card.created, returned_to_scenario: q.return_to_scenario,
-        facts: verified.map(({ key, ...fact }) => ({
-          ...fact, aggregations: fact.aggregations.map(agg => ({ ...agg, enabled: agg.displays.some(d => d.enabled) })),
-        })), case_filter_reset, ...state,
+        facts, facts_truncated: false, case_filter_reset, ...state,
       },
-    }), output => Boolean(output.matrix?.sample.pop()), budget);
+    }), output => {
+      if (output.matrix?.sample.pop()) {
+        output.matrix.rows_truncated = true;
+        return true;
+      }
+      if (!output.facts_truncated) {
+        output.facts_truncated = true;
+        for (const fact of output.facts) {
+          fact.aggregations = fact.aggregations.filter(agg => agg.enabled);
+          for (const agg of fact.aggregations) agg.displays = agg.displays.filter(d => d.enabled);
+        }
+        return true;
+      }
+      const index = output.facts.findLastIndex(fact => !preferred.has(fact));
+      return output.facts.splice(index, 1).length > 0;
+    }, budget);
     if (q.return_to_scenario) await graph();
     need(await inspect('remember', { result }));
     return result;

@@ -25,6 +25,7 @@ export async function cubeMeasuresSurface({ base, root, clear, rt, task, step, a
   const tree = native(end(tune, 'CasesTunePanel;pnlCases'));
   const store = panel?.FCaseStore;
   const treeRoot = store && tree?.getStore() === store ? store.getRoot() : null;
+  const factKey = ({ data }) => data.NodeType + ':' + data.SourceName;
   const calcField = name => native(end(calc, 'CasesCalcPanel;' + name));
   const buttons = {
     up: 'CasesTunePanel;btnUp', add_calc: 'CasesTunePanel;btnAddCalc', edit_calc: 'CasesTunePanel;btnEditCalc',
@@ -41,7 +42,7 @@ export async function cubeMeasuresSurface({ base, root, clear, rt, task, step, a
     const rows = grid.FRowHeadersRaw ?? [], cols = grid.FColHeadersRaw ?? [];
     const headerNodes = [...rows, ...cols].flatMap(parts => parts.flatMap(part => part.CaseNode ?? []));
     const nativeMeasures = base.FPivotDataSource?.CaseStore?.SubFunctions ?? headerNodes;
-    const matrix = { rows_total: rows.length, cols_total: cols.length, sample: [] };
+    const matrix = { rows_total: rows.length, cols_total: cols.length, rows_truncated: false, sample: [] };
     for (let r = 0; r < Math.min(rows.length, 5); r++) {
       for (let c = 0; c < Math.min(cols.length, 8); c++) {
         const node = rows[r].at(-1)?.CaseNode ?? cols[c].at(-1)?.CaseNode;
@@ -70,7 +71,7 @@ export async function cubeMeasuresSurface({ base, root, clear, rt, task, step, a
     const dialog = msg();
     const inCalc = step === 'calc_result';
     if (!dialog) return inCalc ? !calc && clean(tune) && { closed: true } : clean(tune)
-      && !treeRoot?.childNodes.some(record => record.data.SourceName === arg) && { closed: true };
+      && !treeRoot?.childNodes.some(record => factKey(record) === arg) && { closed: true };
     if (!clean(dialog, tune, ...(inCalc && calc ? [calc] : []))) return null;
     const messageTid = inCalc ? 'msgbox-1' : 'msgbox';
     const body = inside(dialog, messageTid + ';cnt;cnt;cmp') ?? inside(dialog, messageTid + ';cnt;cnt') ?? dialog;
@@ -136,7 +137,7 @@ export async function cubeMeasuresSurface({ base, root, clear, rt, task, step, a
   if (step === 'tune_ready') return true;
   if (step === 'cancel' || step === 'apply' || step === 'add_calc') return point(tune, buttons[step]);
   const find = (key, agg, display) => {
-    const fact = one(records.filter(record => record.data.SourceName === key), 'Cube fact');
+    const fact = one(records.filter(record => factKey(record) === key), 'Cube fact');
     if (!fact || agg === undefined) return fact;
     const row = one(fact.childNodes.filter(record => ag(record) === agg), 'Cube aggregation');
     return display === undefined ? row : one(row?.childNodes.filter(record => ds(record) === display) ?? [],
@@ -176,7 +177,7 @@ export async function cubeMeasuresSurface({ base, root, clear, rt, task, step, a
         });
         return { agg, displays };
       });
-      return { key: SourceName, name, source_name, label, is_custom, data_type,
+      return { key: factKey(record), name, source_name, label, is_custom, data_type,
         agg_icon: NodeType === 3 ? 'count' : null, formula: null, aggregations };
     });
   }
@@ -193,7 +194,7 @@ export async function cubeMeasuresSurface({ base, root, clear, rt, task, step, a
     if (!Array.isArray(items)) return null;
     if (step === 'fields') return items.map(({ data }) => ({ name: data.Name, type: data.DataType, free: data.IsFreeColumn }));
     const field = one(items.filter(({ data }) => data.Name === arg), 'Cube input field');
-    need(field && !find(arg) && typeof panel.OnAddMenuSelect === 'function', 'Cube input field unavailable');
+    need(field && !find('1:' + arg) && typeof panel.OnAddMenuSelect === 'function', 'Cube input field unavailable');
     await panel.OnAddMenuSelect(null, field);
     return true;
   }

@@ -14,9 +14,15 @@ and is available for `configure` and `add_calculated`.
   and display in the tree is available. Its `enabled` flag reports selection. `case_filter` and
   `hidden_fact_filter` describe the actual filter and whether its aggregation
   is hidden. Set `include_matrix: true` to include a bounded matrix summary.
+  `matrix.rows_truncated` flags samples shortened to fit the response.
+  `facts_truncated` flags omitted disabled displays, inactive aggregations or
+  whole facts. Enabled displays and edited facts are retained where space
+  permits. The tool verifies the full native tree before shortening the
+  response. Treat missing items in a shortened tree as unreported.
 - `configure` accepts `facts`, a list of entries identified by their exact
-  source `field` or `CountCase`. Use `fact_order` for exact fact names to place
-  first, in order. Other facts retain their relative order.
+  source `field` or `CountCase`. The entries target ordinary or built-in facts.
+  Use unambiguous exact names in `fact_order` to place those facts first, in
+  order. Other facts retain their relative order.
 - Each entry can set `check_all` or `uncheck_all` before applying its explicit
   `aggregations`. Use `{agg, displays, display_order?}` for each aggregation.
   The order of the entries sets the leading aggregation order. `displays`
@@ -38,6 +44,8 @@ and is available for `configure` and `add_calculated`.
 - `add_calculated` takes `name`, `data_type` and `expression`.
   `label` defaults to the name. `agg_icon` accepts the aggregation keys plus
   `custom_value` (the default). `displays` defaults to `["value"]`.
+  An ordinary and a calculated fact can share a name. Calculated names must
+  be distinct from `CountCase` and other calculated names, ignoring case.
 - `edit_calculated` takes the existing `name` and any of `new_name`,
   `label`, `data_type`, `agg_icon`, `expression` or `displays`. Omitted
   properties are preserved. Types are `none`, `boolean`, `datetime`,
@@ -46,14 +54,17 @@ and is available for `configure` and `add_calculated`.
   `CountCase.Count`, `Amount.Sum.Total.Shop`, `$Cols.Amount` and dimension
   properties such as `.Value`, `.Count`, `.IsTotal` and `.IsNull`. Read the
   fact and matrix after applying. Studio determines expression validity.
-- `delete_fact` takes the existing `name`. Set `confirm_dependants: true`
+- `delete_fact` takes the existing `name`. For a shared name specify
+  `is_custom: true` for the calculated fact or `is_custom: false` for the
+  ordinary fact. Set `confirm_dependants: true`
   only with explicit user consent to the impact on dependent formulas or fact
   filters. Inspect `case_filter` and `case_filter_reset` after a confirmed deletion.
 
 ## Refusals
 
 - `CUBE_AGGREGATION_UNSUPPORTED` means Studio cannot use the aggregation on
-  that fact. `CUBE_FIELD_UNAVAILABLE` means the target field is unavailable.
+  that fact. `CUBE_FIELD_UNAVAILABLE` means the target is unavailable or
+  its name does not identify a unique fact.
 - `CUBE_FORMULA_INVALID` and `CUBE_CASE_NAME_CONFLICT` require correcting the
   expression or name. `CUBE_BUILTIN_FACT_PROTECTED` protects `CountCase`.
   `CUBE_DEPENDANTS_CONFIRMATION_REQUIRED` requires consent for the indicated

@@ -59,9 +59,6 @@ export async function readCalculatedFacts(facts, controls) {
 
 export async function changeCubeMeasures(q, before, io, plan, same) {
   const { wait, click, write, need, dirty, reset } = io;
-  const target = before.find(fact => fact.name === q.name);
-  const conflict = name => before.some(fact => fact !== target && fact.name.toUpperCase() === name.toUpperCase())
-    || q.action === 'add_calculated' && Boolean(target);
   const refuse = (refusal, message) => ({ refusal, message });
   let facts = before;
   let calculated;
@@ -75,8 +72,9 @@ export async function changeCubeMeasures(q, before, io, plan, same) {
       if ([1, 2, 5].includes(match.type) && aggregations.some(({ agg }) => ['sum', 'avg', 'stddev', 'sum_sq'].includes(agg)))
         return refuse('CUBE_AGGREGATION_UNSUPPORTED');
     }
-    const names = new Set([...before.map(fact => fact.name), ...missing.map(edit => edit.field)]);
-    if (q.fact_order?.some(name => !names.has(name))) return refuse('CUBE_FIELD_UNAVAILABLE');
+    const names = [...before.map(fact => fact.name), ...missing.map(edit => edit.field)];
+    if (q.fact_order?.some(name => names.filter(candidate => candidate === name).length !== 1))
+      return refuse('CUBE_FIELD_UNAVAILABLE');
     const preflight = plan(before, { facts: edits.filter(edit => !missing.includes(edit)) });
     if (preflight.refusal) return preflight;
     for (const { field } of missing) {
@@ -90,8 +88,11 @@ export async function changeCubeMeasures(q, before, io, plan, same) {
   }
 
   if (q.action === 'delete_fact') {
-    if (!target) return refuse('CUBE_FIELD_UNAVAILABLE');
-    if (target.source_name === 'CountCase') return refuse('CUBE_BUILTIN_FACT_PROTECTED');
+    if (q.name === 'CountCase') return refuse('CUBE_BUILTIN_FACT_PROTECTED');
+    const matches = before.filter(fact => fact.name === q.name
+      && (q.is_custom === undefined || q.is_custom === fact.is_custom));
+    if (matches.length !== 1) return refuse('CUBE_FIELD_UNAVAILABLE');
+    const [target] = matches;
     const wasDirty = dirty();
     await click('delete', { key: target.key }, true);
     const result = await wait('delete_result', target.key);
@@ -104,13 +105,16 @@ export async function changeCubeMeasures(q, before, io, plan, same) {
         return refuse(result.code, result.message);
       }
     }
-    facts = await wait('inventory_facts', null, list => !list.some(fact => fact.name === target.name));
-    need(same(facts, before.filter(fact => fact.name !== target.name)));
-    return { facts };
+    facts = await wait('inventory_facts', null, list => !list.some(fact => fact.key === target.key));
+    need(same(facts, before.filter(fact => fact !== target)));
+    return { facts, deleted: target };
   }
 
-  if (q.action === 'edit_calculated' && !target?.is_custom) return refuse('CUBE_FIELD_UNAVAILABLE');
-  if (conflict(q.new_name ?? q.name)) return refuse('CUBE_CASE_NAME_CONFLICT');
+  const target = q.action === 'edit_calculated' ? before.find(fact => fact.is_custom && fact.name === q.name) : null;
+  if (q.action === 'edit_calculated' && !target) return refuse('CUBE_FIELD_UNAVAILABLE');
+  const name = (q.new_name ?? q.name).toUpperCase();
+  if (name === 'COUNTCASE' || before.some(fact => fact.is_custom && fact !== target && fact.name.toUpperCase() === name))
+    return refuse('CUBE_CASE_NAME_CONFLICT');
   await click(target ? 'edit_calc' : 'add_calc', target && { key: target.key });
   const original = await wait('calc_read');
   const expected = {
@@ -136,8 +140,8 @@ export async function changeCubeMeasures(q, before, io, plan, same) {
     }
   }
   facts = await wait('inventory_facts', null, list => list.some(fact => fact.name === expected.name && fact.is_custom));
-  const row = facts.find(fact => fact.name === expected.name);
-  need(row.is_custom && row.label === expected.label && row.data_type === expected.data_type
+  const row = facts.find(fact => fact.is_custom && fact.name === expected.name);
+  need(row.label === expected.label && row.data_type === expected.data_type
     && same(facts.filter(fact => fact !== row), before.filter(fact => fact !== target)));
   const priorDisplays = target?.aggregations.flatMap(agg => agg.displays) ?? [];
   const requested = q.displays ?? priorDisplays.filter(display => display.enabled).map(display => display.display);

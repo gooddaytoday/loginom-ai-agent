@@ -135,7 +135,9 @@ test('Dock reads complete native facts and applies order and displays without re
   assert.equal(result.output.facts[1].aggregations[0].displays.length, 6);
   assert.equal(result.output.facts[2].is_custom, true);
   assert.equal(result.output.facts[2].formula, 'Amount.Sum');
+  assert.equal(result.output.facts_truncated, false);
   assert.ok(result.output.matrix.sample.length);
+  assert.equal(result.output.matrix.rows_truncated, false);
   assert.equal(result.output.package_saved, false);
   assert.equal(ui.applies(), 0);
 
@@ -233,7 +235,108 @@ test('Dock reports the interrupted stage when Cube changes may have applied', as
   assert.equal(result.error.message, 'CUBE_RESULT_UNCONFIRMED (stage=apply)');
 });
 
-async function measuresFixture({ withFilter = false, filteredFact = 'Amount', loseApplyReply = false } = {}) {
+test('Dock reads ordinary and calculated RankAmt facts from the same Cube', async () => {
+  const ui = await measuresFixture({ rankAmount: 'both' });
+  const result = await ui.run({ action: 'read' });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.facts.filter(fact => fact.name === 'RankAmt').map(({ is_custom, formula }) =>
+    ({ is_custom, formula })), [{ is_custom: false, formula: null }, { is_custom: true, formula: '6' }]);
+  assert.equal(ui.applies(), 0);
+});
+
+test('Dock adds and edits a calculated RankAmt alongside the ordinary RankAmt', async () => {
+  const ui = await measuresFixture({ rankAmount: 'ordinary' });
+  const added = await ui.run({ action: 'add_calculated', name: 'RankAmt', data_type: 'float', expression: '6' });
+  assert.equal(added.status, 'SUCCEEDED', added.error?.message);
+  const ordinary = added.output.facts.find(fact => fact.name === 'RankAmt' && !fact.is_custom);
+  const edited = await ui.run({ action: 'edit_calculated', name: 'RankAmt', expression: '7', displays: ['pct_total'] });
+  assert.equal(edited.status, 'SUCCEEDED', edited.error?.message);
+  const [field, calculated] = edited.output.facts.filter(fact => fact.name === 'RankAmt');
+  assert.deepEqual(field, ordinary);
+  assert.equal(calculated.formula, '7');
+  assert.deepEqual(calculated.aggregations[0].displays.filter(d => d.enabled).map(d => d.display), ['pct_total']);
+  const duplicate = await ui.run({ action: 'add_calculated', name: 'rankamt', data_type: 'float', expression: '1' });
+  assert.equal(duplicate.error?.code, 'CUBE_CASE_NAME_CONFLICT');
+  const reserved = await ui.run({ action: 'edit_calculated', name: 'RankAmt', new_name: 'countcase' });
+  assert.equal(reserved.error?.code, 'CUBE_CASE_NAME_CONFLICT');
+});
+
+test('Dock configures the ordinary RankAmt and refuses ambiguous fact ordering before edits', async () => {
+  const ui = await measuresFixture({ rankAmount: 'calculated' });
+  const ambiguous = await ui.run({ action: 'configure', fact_order: ['RankAmt'], facts: [{ field: 'RankAmt' }] });
+  assert.equal(ambiguous.status, 'NOT_APPLIED', ambiguous.error?.message);
+  assert.equal(ambiguous.error.code, 'CUBE_FIELD_UNAVAILABLE');
+  assert.equal(ui.additions(), 0);
+  const changed = await ui.run({
+    action: 'configure', facts: [{ field: 'RankAmt', aggregations: [{ agg: 'sum', displays: ['pct_row'] }] }],
+  });
+  assert.equal(changed.status, 'SUCCEEDED', changed.error?.message);
+  const [calculated, field] = changed.output.facts.filter(fact => fact.name === 'RankAmt');
+  assert.equal(calculated.formula, '6');
+  assert.deepEqual(calculated.aggregations[0].displays.filter(d => d.enabled).map(d => d.display), ['value']);
+  assert.equal(field.is_custom, false);
+  assert.deepEqual(field.aggregations[0].displays.filter(d => d.enabled).map(d => d.display), ['pct_row']);
+});
+
+test('Dock requires the type to delete a RankAmt with an ordinary and calculated match', async () => {
+  const ui = await measuresFixture({ rankAmount: 'both', withFilter: true, filteredFact: 'RankAmt' });
+  const ambiguous = await ui.run({ action: 'delete_fact', name: 'RankAmt' });
+  assert.equal(ambiguous.status, 'NOT_APPLIED', ambiguous.error?.message);
+  assert.equal(ambiguous.error.code, 'CUBE_FIELD_UNAVAILABLE');
+  assert.equal(ui.applies(), 0);
+  const deleted = await ui.run({ action: 'delete_fact', name: 'RankAmt', is_custom: true });
+  assert.equal(deleted.status, 'SUCCEEDED', deleted.error?.message);
+  assert.deepEqual(deleted.output.facts.filter(fact => fact.name === 'RankAmt').map(fact => fact.is_custom), [false]);
+  assert.equal(deleted.output.case_filter.enabled, true);
+  assert.equal(deleted.output.case_filter_reset, false);
+});
+
+test('Dock reads a large Cube within the wire budget with the matrix disabled', async () => {
+  const ui = await measuresFixture({ numericFacts: 8 });
+  const read = await ui.run({ action: 'read', include_matrix: false });
+  assert.equal(read.status, 'SUCCEEDED', read.error?.message);
+  assert.equal(read.output.facts_truncated, true);
+  assert.equal(read.output.facts.length, 11);
+  assert.equal(read.output.matrix, undefined);
+  const withMatrix = await ui.run({ action: 'read', include_matrix: true });
+  assert.equal(withMatrix.status, 'SUCCEEDED', withMatrix.error?.message);
+  assert.equal(withMatrix.output.matrix.rows_truncated, true);
+  assert.deepEqual(withMatrix.output.matrix.sample, []);
+});
+
+test('Dock stores a verified receipt after changing a large Cube with the matrix disabled', async () => {
+  const ui = await measuresFixture({ numericFacts: 8 });
+  const edit = await ui.run({
+    action: 'configure', include_matrix: false,
+    facts: [{ field: 'Numeric8', aggregations: [{ agg: 'sum', displays: ['pct_row'], display_order: ['value'] }] }],
+  });
+  assert.equal(edit.status, 'SUCCEEDED', edit.error?.message);
+  assert.equal(edit.output.facts_truncated, true);
+  assert.equal(edit.output.facts.length, 11);
+  assert.deepEqual(edit.output.facts.at(-1).aggregations, [
+    { agg: 'sum', enabled: true, displays: [{ display: 'pct_row', enabled: true }] },
+  ]);
+  assert.deepEqual(structuredClone(ui.proof()?.output), edit.output);
+  assert.equal(ui.applies(), 1);
+});
+
+test('Dock retains the edited fact when enabled displays alone exceed the receipt budget', async () => {
+  const ui = await measuresFixture({ numericFacts: 8, allNumericDisplays: true });
+  const edit = await ui.run({
+    action: 'configure', facts: [{ field: 'Numeric8', aggregations: [{ agg: 'sum', displays: ['pct_row'] }] }],
+  });
+  assert.equal(edit.status, 'SUCCEEDED', edit.error?.message);
+  assert.equal(edit.output.facts_truncated, true);
+  assert.ok(edit.output.facts.length < 11);
+  assert.equal(edit.output.facts.at(-1).name, 'Numeric8');
+  assert.deepEqual(edit.output.facts.at(-1).aggregations[0].displays, [{ display: 'pct_row', enabled: true }]);
+  assert.equal(ui.facts().length, 11);
+});
+
+async function measuresFixture({
+  withFilter = false, filteredFact = 'Amount', loseApplyReply = false, rankAmount, numericFacts = 0,
+  allNumericDisplays = false,
+} = {}) {
   const { runInNewContext } = await import('node:vm');
   const { createActionRuntime } = await import('../lib/executor.mjs');
   const { CUBE_AGGREGATIONS } = await import('../lib/studio-ops/visualizer-cube-measures.mjs');
@@ -285,6 +388,13 @@ async function measuresFixture({ withFilter = false, filteredFact = 'Amount', lo
   });
   let facts = [make('CountCase', 4, [1]), make('Amount', 4, CUBE_AGGREGATIONS.map((_, i) => i)),
     make('Derived', 3, [11], 'Amount.Sum')];
+  if (rankAmount === 'ordinary' || rankAmount === 'both') facts.push(make('RankAmt', 4, [0, 1]));
+  if (rankAmount === 'calculated' || rankAmount === 'both') facts.push(make('RankAmt', 3, [11], '6'));
+  for (let i = 1; i <= numericFacts; i++) {
+    const fact = make('Numeric' + i, 4, CUBE_AGGREGATIONS.map((_, j) => j));
+    if (allNumericDisplays) for (const leaf of fact.aggs.flatMap(agg => agg.leaves)) leaf.checked = true;
+    facts.push(fact);
+  }
   let selected, draft, tune, calc, cancel, applies = 0, additions = 0;
   const rpc = fields => Object.fromEntries(Object.entries(fields).map(([field, value]) => ['get_' + field, async () => value]));
   const model = fact => rpc({
@@ -317,7 +427,7 @@ async function measuresFixture({ withFilter = false, filteredFact = 'Amount', lo
   class CubeView {}
   class ViewsForm {}
   class CubeViewVendor {}
-  const fields = f.makeStore([{ data: { Name: 'Shop', DataType: 5 } }, { data: { Name: 'Budget', DataType: 4 } }]);
+  const fields = f.makeStore(['Shop', 'Budget', 'RankAmt'].map(Name => ({ data: { Name, DataType: Name === 'Shop' ? 5 : 4 } })));
   const tp = {
     FCachedCubeView: cache, FCaseStore: store,
     OnAddMenuSelect(menu, field) {
@@ -387,7 +497,7 @@ async function measuresFixture({ withFilter = false, filteredFact = 'Amount', lo
       }
       const edited = { ...make(data.edtName, data.cbbDataType, [data.cbbFunctionType], formula), label: data.edtDisplayName };
       const index = previous ? draft.childNodes.findIndex(row => row.fact === previous) : draft.childNodes.length;
-      const modelIndex = previous ? facts.findIndex(fact => fact.name === previous.name) : facts.length;
+      const modelIndex = previous ? facts.findIndex(fact => fact.name === previous.name && fact.formula !== null) : facts.length;
       facts.splice(modelIndex, previous ? 1 : 0, structuredClone(edited));
       draft.childNodes.splice(index, previous ? 1 : 0, record(edited, draft));
       calc.remove();
@@ -415,7 +525,7 @@ async function measuresFixture({ withFilter = false, filteredFact = 'Amount', lo
       const name = selected.fact.name;
       const remove = () => {
         draft.childNodes = draft.childNodes.filter(row => row !== selected);
-        facts = facts.filter(fact => fact.name !== name);
+        facts = facts.filter(fact => fact.name !== name || (fact.formula === null) !== (selected.fact.formula === null));
         if (name === 'Amount') cache.CaseFilter = null;
         cancel.className = 'x-btn-disabled';
       };
@@ -445,7 +555,7 @@ async function measuresFixture({ withFilter = false, filteredFact = 'Amount', lo
     studioWorkspace: workspaceContext.studioWorkspace, pinned: { actions: new Map(), selectors: new Map() },
     execute: code => runInNewContext(code, { Date: Clock })(page),
   });
-  return { facts: () => facts, applies: () => applies, additions: () => additions,
+  return { facts: () => facts, applies: () => applies, additions: () => additions, proof: () => prepReceipt.cubeProof?.result,
     run: settings => runtime.runStudioOp(findStudioOp('dock_visualizer_cube_measures'), {
       operation_id: 'measures-' + (++opId), document_id, workflow_id: workflow_ref.workflow_id, node_id: node.FGuid,
       output_port: 'Output_Data-0', return_to_scenario: false, ...settings,
