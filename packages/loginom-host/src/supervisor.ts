@@ -77,7 +77,9 @@ export function runtimeEnvironment(environment: NodeJS.ProcessEnv, platform = pr
     "no_proxy",
     "NODE_USE_ENV_PROXY",
     "LOGINOM_AI_AGENT_ACCEPTANCE_VIEWPORT",
+    "LOGINOM_REST_SECRETS_DIR",
   ]
+  const restSecret = /^LOGINOM_REST_SECRET_[A-Z0-9_]+$/
   if (platform === "linux")
     keys.push(
       "DISPLAY",
@@ -97,13 +99,16 @@ export function runtimeEnvironment(environment: NodeJS.ProcessEnv, platform = pr
       .sort()
       .forEach((key) => {
         const name = key.toUpperCase()
-        if (allowed.has(name) && environment[key] && !(name in env)) env[name] = environment[key]
+        if ((allowed.has(name) || restSecret.test(name)) && environment[key] && !(name in env)) env[name] = environment[key]
       })
     return env
   }
   keys.forEach((key) => {
     if (environment[key]) env[key] = environment[key]
   })
+  for (const [key, value] of Object.entries(environment)) {
+    if (value && restSecret.test(key)) env[key] = value
+  }
   return env
 }
 

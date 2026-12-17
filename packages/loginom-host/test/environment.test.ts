@@ -68,3 +68,21 @@ test("Windows environment keeps mixed-case OS/proxy keys with one canonical spel
   })
   expect(runtimeEnvironment({ SystemRoot: "mixed", SYSTEMROOT: "exact" }, "linux")).toEqual({ SYSTEMROOT: "exact" })
 })
+
+test("REST secret references only inherit exact allowlisted names", () => {
+  const values = {
+    LOGINOM_REST_SECRET_DEMO_2: "synthetic",
+    LOGINOM_REST_SECRETS_DIR: "/fixtures",
+    loginom_rest_secret_mixed: "win-fixture",
+    Loginom_Rest_Secrets_Dir: "/alternate",
+    "LOGINOM_REST_SECRET_A-B": "excluded",
+    LOGINOM_REST_SECRET_: "excluded",
+    LOGINOM_REST_SECRETS_DIR_OTHER: "excluded",
+    LOGINOM_OTHER_SECRET: "excluded",
+    OPENAI_API_KEY: "excluded",
+  }
+  const exact = { LOGINOM_REST_SECRET_DEMO_2: "synthetic", LOGINOM_REST_SECRETS_DIR: "/fixtures" }
+  expect(runtimeEnvironment(values, "linux")).toEqual(exact)
+  expect(runtimeEnvironment(values, "darwin")).toEqual(exact)
+  expect(runtimeEnvironment(values, "win32")).toEqual({ ...exact, LOGINOM_REST_SECRET_MIXED: "win-fixture" })
+})
