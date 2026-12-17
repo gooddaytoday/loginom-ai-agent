@@ -115,6 +115,12 @@ test('sql readback has no output mapping: its schema materializes on Execute',as
  ];
  const r=databaseImportReadback({node,phases,operation_id:op});
  assert.equal(r.mode,'sql');assert.equal(r.output_mapping,null);assert.equal(r.receipt_ids.length,4);
+ const postgres={provider:'postgres',connection_id:'01234567-89ab-cdef-0123-456789abcdef',label:'Demo',reference_node_id:'c'};
+ const configured=phases[0].value.configuration;
+ const pg=databaseImportReadback({node,operation_id:op,phases:[
+  phase('configure',{configuration:{...configured,database_path:'pg.example.test:5432:demo',connection:postgres}}),...phases.slice(1),
+ ]});
+ assert.deepEqual(pg.connection,postgres);assert.equal(Object.hasOwn(pg,'database_path'),false);
  const {nodeApplyResultSchema}=await import('../lib/node-result-schema.mjs');
  const readback=JSON.stringify(nodeApplyResultSchema).includes('"database_import"');assert.ok(readback);
  // A table import still requires the native mapping inventory.
@@ -198,4 +204,23 @@ test('an unreachable control times out naming the wait it was in, without a clic
  assert.deepEqual(calls,[]);
  assert.equal(result.verified,false);
  assert.match(result.error,/^Database connection: operation deadline exceeded while waiting for reachable module$/);
+});
+
+test('PostgreSQL import admits exactly one existing source selector and safe SELECT syntax',()=>{
+ const id='{01234567-89AB-CDEF-0123-456789ABCDEF}';
+ const label='PostgreSQL demo';
+ for(const source of [{connection_id:id},{connection_label:label}]){
+  validateDatabaseImportParameters({database:{...source,table:'analytics.metrics'}},'table',request());
+  validateDatabaseImportParameters({database:{...source,sql:'SELECT id::text, "into" FROM public.demo_items'}},'sql',request());
+ }
+ for(const source of [{},{connection_id:'bad'},{connection_label:' '},{connection_id:id,connection_label:label},
+  {connection_id:id,database_path:'/own/people.db'},{connection_label:label,password:'sentinel'}]){
+  assert.throws(()=>validateDatabaseImportParameters({database:{...source,table:'demo_items'}},'table',request()),/Database import:/);
+ }
+ for(const sql of ['INSERT INTO t VALUES (1)','UPDATE t SET x=1','DELETE FROM t','DROP TABLE t','TRUNCATE t',
+  'COPY t TO STDOUT','CALL f()','DO NULL','SELECT id INTO t FROM s','GRANT SELECT ON t TO admin','SET ROLE admin',
+  'EXPLAIN SELECT 1','SELECT 1; SELECT 2','WITH t AS (SELECT 1) SELECT * FROM t','SELECT 1 FROM t FOR SHARE']){
+  assert.throws(()=>validateDatabaseImportParameters({database:{connection_id:id,sql}},'sql',request()),/Database import:/,sql);
+ }
+ validateDatabaseImportParameters({database:{database_path:'/own/people.db',sql:'SELECT comment FROM People'}},'sql',request());
 });

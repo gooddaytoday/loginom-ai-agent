@@ -511,3 +511,12 @@ test('Coarse Classes caption rebinding retains GUID, parent, type and suffix gua
   await assert.rejects(f.read(),/Visible port identity/);
  }
 });
+
+test('graph observes a PostgreSQL connection edge to a database import',async()=>{
+ const f=fixture(),link=f.restLink();
+ link.source.node.FIconCls='bg-vendor-icon-postgresunidacdbconnection';
+ link.target.node.FIconCls='bg-vendor-icon-dbimport';
+ const graph=await f.read();
+ assert.ok(graph.foreign_links.includes(link.tid));
+ assert.deepEqual({...graph.rest_connection_links?.[0]},{tid:link.tid,source:'connection',target:'rest',output:'connection:0',input:'connection:0'});
+});

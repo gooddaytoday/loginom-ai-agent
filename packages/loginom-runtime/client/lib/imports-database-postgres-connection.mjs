@@ -1,0 +1,219 @@
+import {readGraph} from './node-target-browser.mjs';
+import {NODE_TYPES} from './node-contracts.mjs';
+import {nodePlacementViewport,nodePlacementPoint,nodePlacementOverflow,nodePlacementGap,revealNodePlacement,samePlacementGraph} from './node-placement.mjs';
+import {pollStudioUntil,studioBrowserRuntime} from './studio-ops/shared-browser.mjs';
+
+export const POSTGRES_CONNECTION_ICON='bg-vendor-icon-postgresunidacdbconnection';
+
+async function postgresGuid(node){
+ const normalize=value=>{
+  const match=typeof value==='string'&&/^(\{?)([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(\}?)$/i.exec(value);
+  return match&&Boolean(match[1])===Boolean(match[3])?match[2].toLowerCase():null;
+ };
+ return normalize(await node?.Guid)??normalize(await node?.FConnectionNode?.Guid);
+}
+
+export async function selectPostgresConnection(rows,selector,linkedId,readId=postgresGuid,icon=POSTGRES_CONNECTION_ICON){
+ const id=selector.connection_id?.replace(/[{}]/g,'').toLowerCase()??(selector.connection_label===undefined?linkedId:null);
+ const matches=[];
+ for(const row of rows){
+  if(!id&&row.Title!==selector.connection_label)continue;
+  const connectionId=await readId(row.Data??row);
+  if(!id||connectionId===id)matches.push({row,connectionId});
+ }
+ if(matches.length!==1)throw Error(matches.length?'Connection selector is ambiguous':'Connection was not found in the current module');
+ const [{row,connectionId}]=matches;
+ if(row.IconCls!==icon||row.Group!=='PostgreSQL')throw Error('Selected connection is not PostgreSQL');
+ if(!connectionId||linkedId&&connectionId!==linkedId)throw Error('Import already links to a different connection');
+ if(typeof row.Title!=='string'||!row.Title.trim())throw Error('PostgreSQL connection label is empty');
+ if(typeof row.ConnectionPath!=='string'||!row.ConnectionPath.trim())throw Error('PostgreSQL ConnectionPath is empty');
+ if(row.ConnectionPath.length>2048||/[@;=\/\\\p{Cc}]/u.test(row.ConnectionPath))throw Error('PostgreSQL ConnectionPath is not a plain address');
+ return {kind:'postgres',connection_id:connectionId,label:row.Title,connection_path:row.ConnectionPath};
+}
+
+export function makePostgresDatabaseConnectionCode(task){
+ const deps=[readGraph,studioBrowserRuntime,pollStudioUntil,readPostgresInventory,selectPostgresConnection,postgresGuid,
+  nodePlacementViewport,nodePlacementPoint,nodePlacementOverflow,nodePlacementGap,revealNodePlacement,samePlacementGraph];
+ return 'async page=>('+resolvePostgresDatabaseConnection.toString()+')(page,'+JSON.stringify(task)+','+
+  [...deps.map(fn=>fn.toString()),JSON.stringify(NODE_TYPES),JSON.stringify(POSTGRES_CONNECTION_ICON)].join(',')+')';
+}
+
+// This procedure reads module cards and creates only a diagram reference.
+async function resolvePostgresDatabaseConnection(page,t,read,runtime,poll,inventory,select,readId,viewport,project,overflow,gap,reveal,sameGraph,types,icon){
+ const need=(v,m)=>{if(!v)throw Error(m);};
+ const remaining=()=>{const ms=t.deadline-Date.now();need(ms>0,'deadline elapsed');return ms;};
+ const flow=t.workflow_ref, prefix=flow.prefix, graphTid=prefix+';ModelForm;cmpDiagram';
+ const graphTask={request:{document_id:t.document_id,workflow_ref:flow},origin:t.origin,build:t.build,types};
+ const find=tid=>page.locator('[data-tid='+JSON.stringify(tid)+']');
+ const wait=(label,fn)=>poll(page,t.deadline,fn,{label});
+ const quiet=()=>wait('quiet Studio surface',()=>page.evaluate('!('+runtime.toString()+')({}).classifyOverlays().hasBlockingOverlay'));
+ const graph=()=>read(page,graphTask);
+ const idle=g=>g.complete===true&&g.interaction_ready===true&&g.nodes.every(n=>n.locked===false);
+ const same=(a,b)=>a&&idle(b)&&sameGraph({...a,dom_epoch:null},{...b,dom_epoch:null});
+ const vendors=prefix+';ModelForm;pnlVendorsContainer;p.h;p.t';
+ let owner,entryGraph,changed=false,navigating=false,palette=false;
+ try{
+  owner=await page.evaluateHandle(({document_id,workflow_ref})=>{
+   const prep=globalThis.__loginomDockPreparationV1;
+   const r=[...(prep?.receipts.values()??[])].find(r=>r.phase==='verified'&&r.workflowId===workflow_ref.workflow_id&&r.nodeTargetWorkflowNode);
+   const workflow=r?.nodeTargetWorkflowNode,module=workflow?.ParentNode;
+   if(prep?.document!==document||prep.id!==document_id||!module?.FConnectionsNode||module.ParentNode!==r.packageNode)
+    throw Error('Prepared module is unavailable');
+   return {prep,workflow,module,connections:module.FConnectionsNode,pkg:r.packageNode,tab:r.tab};
+  },t);
+  const surface=async(expected)=>page.evaluate(({b,t,expected})=>{
+   const app=globalThis.bg?.app, c=app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab()?.Controller;
+   const tabs=document.querySelectorAll('[data-tid='+JSON.stringify(t.workflow_ref.tab_tid)+']');
+   if(globalThis.__loginomDockPreparationV1!==b.prep||b.prep.document!==document||b.pkg.ReadOnly!==false
+    ||app.Version!==t.build||location.origin!==t.origin||tabs.length!==1||tabs[0]!==b.tab||!b.tab.classList.contains('x-tab-active'))
+    throw Error('Prepared writable module changed');
+   const node=c?.Node?.data?.node, view=c?.FController, kind=view?.constructor?.name;
+   return (expected==='workflow'&&node===b.workflow&&kind==='ModelForm'
+    ||expected==='module'&&node===b.module&&kind==='ListViewForm'
+    ||expected==='connections'&&node===b.connections&&kind==='ConnectionsViewWizard'
+    ||expected==='reference'&&node?.ParentNode===b.connections&&kind==='ConnectionsViewWizard')&&view.FView?.el?.dom?.isConnected===true;
+  },{b:owner,t,expected});
+  const ready=async expected=>{await wait(expected,()=>surface(expected));await quiet();};
+  const click=async(tid,expected,double=false)=>{
+   await quiet();need(await surface(expected),'Studio surface changed before navigation');
+   const control=find(tid);
+   need(await control.count()===1,'Studio control is missing or ambiguous');
+   const timeout=remaining();
+   if(double)await control.dblclick({timeout});else await control.click({timeout});
+  };
+  const entry=async label=>wait('module entry '+label,async()=>{
+   const tids=await page.locator('[data-tid^='+JSON.stringify(prefix+';ListViewForm;cntTile;ListView;headercontainer;title_')+']:visible')
+    .evaluateAll((els,name)=>els.filter(e=>e.textContent.trim()===name).map(e=>e.getAttribute('data-tid')),label);
+   need(tids.length<=1,'Module entry is ambiguous');
+   return tids[0];
+  });
+  const crumb=flow.navigation_path.at(-2)?.tid;
+  const returnToWorkflow=async from=>{
+   if(from!=='module'){await click(crumb,from);await ready('module');}
+   await click(await entry(flow.navigation_path.at(-1).label),'module',true);
+   await ready('workflow');navigating=false;
+  };
+
+  await ready('workflow');
+  entryGraph=await graph();
+  need(idle(entryGraph),'Complete idle graph required');
+  let edge,linkedId,from='workflow';
+  if(t.existing_target){
+   const target=entryGraph.nodes.find(n=>n.ref.node_id===t.existing_target.node_id);
+   need(target?.type==='imports.database'&&target.ref.document_id===t.document_id&&target.ref.workflow_id===flow.workflow_id,'Existing import identity changed');
+   const edges=(entryGraph.rest_connection_links??[]).filter(e=>e.target===target.ref.node_id&&e.input==='connection:0');
+   const tid=await page.evaluate(id=>{
+    const d=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController.FDiagram;
+    const node=d.FNodes.FCollection.find(n=>n.FGuid===id);
+    return d.FmxGraph.view.getState(node?.FCell)?.shape?.node?.getAttribute('data-tid');
+   },target.ref.node_id);
+   need(tid?.startsWith(prefix+';Graph;'),'Existing import is not rendered');
+   const suffix='|'+tid.slice((prefix+';Graph;').length)+'|Input_Connection-0';
+   const occupied=entryGraph.foreign_links.filter(link=>link.endsWith(suffix));
+   need(occupied.length===edges.length&&edges.length<=1,'Existing connection input has an unrecognized or ambiguous link');
+   edge=edges[0];
+   if(edge){
+    need(entryGraph.nodes.some(n=>n.ref.node_id===edge.source&&n.type===icon),'Existing connection is not PostgreSQL');
+    const source=prefix+';Graph;'+edge.tid.slice((prefix+';Graph;').length).split('|')[0];
+    navigating=true;
+    const body=find(source);
+    need(await body.count()===1,'Existing connection reference is ambiguous');
+    await body.hover({timeout:remaining()});
+    await click(source+';ReferenceInfo','workflow');
+    from='reference';await ready(from);
+    linkedId=await page.evaluate('('+readId.toString()+')(bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.Node.data.node)');
+    if(!linkedId){
+     await returnToWorkflow(from);
+     throw Error('Existing reference does not identify a module connection');
+    }
+   }
+  }
+
+  navigating=true;
+  await click(crumb,from);await ready('module');
+  await click(await entry('Подключения'),'module',true);await ready('connections');
+  let connection;
+  try{
+   connection=await page.evaluate('('+inventory.toString()+')('+select.toString()+','+readId.toString()+','+JSON.stringify(t.connection)+','+JSON.stringify(linkedId??null)+','+JSON.stringify(icon)+')');
+  }finally{await returnToWorkflow('connections');}
+  need(same(entryGraph,await graph()),'Original graph changed during card lookup');
+
+  let referenceId=edge?.source;
+  if(!referenceId){
+   const root=prefix+';ModelForm;pnlConnections;headercontainer;text_Root>Текущий_модуль';
+   palette=true;
+   const rows=page.locator('[data-tid^='+JSON.stringify(root+'>')+'][data-tid$=";TreeText"]:visible');
+   try{
+    if(!await find(root+';TreeText').isVisible())await click(prefix+';ModelForm;pnlConnectionsContainer;p.h;p.t','workflow');
+    await wait('module connection palette',()=>find(root+';TreeText').isVisible());
+    if(!await rows.count())await click(root+';TreeExpander','workflow');
+    const item=await wait('unique connection palette label',async()=>{
+     const tids=await rows.evaluateAll((els,label)=>els.filter(el=>el.textContent.trim()===label).map(el=>el.getAttribute('data-tid')),connection.label);
+     need(tids.length<=1,'Connection palette label is ambiguous');
+     return tids[0];
+    });
+    const canvas=find(graphTid);
+    const guard=async()=>{remaining();await quiet();need(await surface('workflow')&&same(entryGraph,await graph()),'Graph changed before reference placement');};
+    const occupied=await canvas.evaluate(e=>Array.from(e.querySelectorAll('[data-tid*=";Graph;"]'),el=>el.getBoundingClientRect().toJSON())
+     .filter(r=>r.width>0&&r.height>0));
+    const requested={x:128,y:Math.max(64,...entryGraph.nodes.map(n=>n.position.y))+160};
+    let view=await canvas.evaluate(viewport);
+    let pos=overflow(view,occupied,64,10000,0,requested,p=>gap(view,p,occupied));
+    if(!pos){
+     pos=overflow(view,occupied,64,10000,64);
+     need(pos,'No free position for the connection reference');
+     const shown=await reveal({page,root:canvas,position:pos,prefix,guard,remaining,readViewport:viewport,project});
+     need(shown.fully_visible,'Connection reference placement is outside the viewport');
+     view=shown.view;
+    }
+    const point=project(view,pos);
+    const source=await find(item).evaluate(e=>{
+     e.scrollIntoView({block:'nearest'});
+     const r=e.getBoundingClientRect(), left=Math.max(r.left,0), right=Math.min(r.right,innerWidth);
+     return {x:(left+right)/2,y:r.y+r.height/2};
+    });
+    await guard();
+    need(await find(item).evaluate((e,p)=>e.contains(document.elementFromPoint(p.x,p.y)),source)
+     &&await canvas.evaluate((e,p)=>e.contains(document.elementFromPoint(p.x,p.y)),point),'Connection drag controls are obscured');
+    await page.mouse.move(source.x,source.y);
+    changed=true;
+    await page.mouse.down();
+    try{await page.mouse.move(point.x,point.y,{steps:12});}finally{await page.mouse.up();}
+    const added=await wait('PostgreSQL graph reference',async()=>{
+     const after=await graph();
+     if(!idle(after))return null;
+     const nodes=after.nodes.filter(n=>!entryGraph.nodes.some(old=>old.ref.node_id===n.ref.node_id));
+     need(nodes.length<=1,'Unexpected graph additions');
+     if(!nodes.length)return null;
+     const [node]=nodes;
+     need(node.type===icon&&node.other_ports.includes('Output_Connection-0')
+      &&same(entryGraph,{...after,nodes:after.nodes.filter(n=>n!==node)}),'Unexpected PostgreSQL reference or graph change');
+     return node;
+    });
+    referenceId=added.ref.node_id;
+   }finally{await click(vendors,'workflow');palette=false;await quiet();}
+  }
+  return {verified:true,cleanup_complete:true,effect_possible:changed,
+   connection:{...connection,reference_node_id:referenceId},document_id:t.document_id,workflow_id:flow.workflow_id};
+ }catch(error){
+  if(!navigating&&!palette&&!changed&&entryGraph){
+   const after=await graph().catch(()=>null);
+   if(after&&same(entryGraph,after))return {verified:false,cleanup_complete:true,effect_possible:false,
+    pre_target_checkpoint:{graph:after,postgres_refused:true},error:'PostgreSQL import: '+error.message};
+  }
+  return {verified:false,cleanup_complete:!entryGraph,effect_possible:changed||navigating||palette,error:'PostgreSQL import: '+String(error.message).slice(0,400)};
+ }finally{await owner?.dispose();}
+}
+
+async function readPostgresInventory(select,readId,selector,linkedId,icon){
+ const controller=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller;
+ const view=controller.FController, store=bg.ext.GetStoreSource(view.Store), range=store?.getRange?.();
+ if(view?.constructor?.name!=='ConnectionsViewWizard'||!Array.isArray(range)||range.length!==store.getCount?.()
+  ||store.getTotalCount?.()>range.length||store.isLoading?.()||view.Store.isLoading?.()
+  ||store.isBufferedStore||view.Store.isBufferedStore||view.Store.getRemoteFilter?.()||view.Store.getProxy?.()?.enablePaging)
+  throw Error('Complete module connection inventory required');
+ const selected=await select(range.map(r=>r.data),selector,linkedId,readId,icon);
+ if(controller.FController!==view||bg.ext.GetStoreSource(view.Store)!==store||range.length!==store.getCount()
+  ||!range.every((record,i)=>store.getAt(i)===record))throw Error('Module connections changed during lookup');
+ return selected;
+}

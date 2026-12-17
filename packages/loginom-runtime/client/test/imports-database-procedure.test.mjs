@@ -72,3 +72,92 @@ test('database SQL configuration waits for its editor on the first mode switch',
   assert.match(result.error,fault==='absent'?/SQL editor.*did not settle/:fault==='native_error'?/Connection lost/:/owned node wizard changed/);
  });
 });
+
+test('PostgreSQL import selects a qualified table/view, rejects ambiguity and cancels login',async t=>{
+ const {configureDatabaseImportBrowser}=await import('../lib/imports-database-procedure.mjs');
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true,args:['--no-proxy-server']});
+ t.after(()=>browser.close());
+ const cases=[
+  {table:'public.demo_items',selected:'public.demo_items'},
+  {table:'metrics',selected:'analytics.metrics'},
+  {table:'public.demo_view',selected:'public.demo_view'},
+  {table:'demo_items',error:/ambiguous.*schema.table/},
+  {table:'public.demo_items',prompt:true,error:/password directly in Studio/},
+ ];
+ for(const example of cases)await t.test(example.prompt?'login prompt':example.table,async t=>{
+  const page=await browser.newPage();t.after(()=>page.close());
+  await page.route('http://database.test/**',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><body></body>'}));
+  await page.goto('http://database.test/');
+  const expected='pg.example.test:5432:demo';
+  await page.evaluate(({expected,prompt})=>{
+   const root='MF;TF-1;WizrdMCF',wiz=root+';DBImportWizard;',tree=wiz+'pnlDBObjects;headercontainer;text_0>';
+   const make=(tid,tag='div',caption='',parent=document.body)=>{
+    const el=document.createElement(tag);el.dataset.tid=tid;el.textContent=caption;parent.append(el);return el;
+   };
+   const card=make(root+';DBImportWizard'),done=make(root+';DoneWizard');
+   const connection=make(wiz+'edtConnection').appendChild(document.createElement('input'));connection.value=expected;
+   const table=make(wiz+'pedTableName;ValueControl').appendChild(document.createElement('input'));
+   const fields=[],audit=window.audit={selects:[],cancels:0,ok:0,next:0};
+   const wizard={Connected:false,IsNowSQLImportMode:false,constructor:{name:'DBImportWizard'},
+    Items:{grdTableFields:{getStore:()=>({getRange:()=>fields})}}};
+   let active=card;
+   const controller={FWizardItems:[{FWizard:wizard}],FCardLayout:{getActiveItem:()=>({el:{dom:active}})}};
+   const workspace={getActiveTab:()=>({Controller:{FController:controller}})};
+   const controls=new Map(),errorBox={};
+   window.Ext={getCmp:id=>controls.get(id)};
+   window.bg={app:{Version:'7.4.2',Application:{FInstance:{FMainForm:{Items:{Workspace:workspace}}}}},
+    ext:{errormessage:{ErrorMsg:{FInstance:{FMessageBox:errorBox}}}}};
+   const expand=(path,draw)=>{
+    const row=make(tree+path+';TreeRow');
+    row.setAttribute('aria-expanded','false');
+    make(tree+path+';TreeText','span',path.split('>').at(-1),row);
+    make(tree+path+';TreeExpander','button','+',row).onclick=()=>{
+     setTimeout(()=>{draw();row.setAttribute('aria-expanded','true');},50);
+    };
+   };
+   const object=(schema,group,name)=>{
+    const button=make(tree+schema+'>'+group+'>'+name+';TreeText','button',name);
+    button.ondblclick=()=>{
+     table.value=schema+'.'+name;audit.selects.push(table.value);fields.push({data:{Name:'id',Checked:true}});
+    };
+   };
+   const connect=make(wiz+'btnConnect','button','Activate');
+   connect.onclick=()=>{
+    if(!prompt){
+     for(const [schema,groups] of Object.entries({public:{Таблицы:['demo_items'],Представления:['demo_view']},
+      analytics:{Таблицы:['metrics','demo_items']}})){
+      expand(schema,()=>Object.entries(groups).forEach(([group,names])=>expand(schema+'>'+group,()=>names.forEach(name=>object(schema,group,name)))));
+     }
+     wizard.Connected=true;
+     return;
+    }
+    const dialog=make('DBLoginPromptForm');dialog.id='db-prompt';dialog.className='x-window';
+    controls.set(dialog.id,{el:{dom:dialog},$className:'bg.app.view.DBLoginPromptForm',title:'Подключение к БД',modal:true});
+    make('DBLoginPromptForm;btnCancel','button','Отмена',dialog).onclick=()=>{
+     audit.cancels++;dialog.remove();
+     const error=make('msgbox');error.id='db-error';error.className='x-window';
+     Object.assign(errorBox,{el:{dom:error},cfg:{},title:'Loginom 7.4.2'});controls.set(error.id,errorBox);
+     make('msgbox;cnt','div','Подключение прервано',error);
+     make('msgbox;tlb;ok','button','OK',error).onclick=()=>{audit.ok++;error.remove();};
+    };
+   };
+   make(root+';btnNext','button','Next').onclick=()=>{audit.next++;active=done;};
+  },{expected,prompt:example.prompt});
+  const result=await configureDatabaseImportBrowser(page,{
+   document_id:'doc',workflow_ref:{workflow_id:'flow',prefix:'MF;TF-1'},node:{node_id:'import'},
+   expected_connection:expected,postgres:true,mode:'table',table:example.table,origin:'http://database.test',
+   build:'7.4.2',deadline:Date.now()+2500,
+  },async()=>({verified:true,surface:'wizard'}));
+  const audit=await page.evaluate(()=>window.audit);
+  if(example.error){
+   assert.equal(result.verified,false);assert.match(result.error,example.error);
+   assert.deepEqual(audit.selects,[]);assert.equal(audit.next,0);
+   if(example.prompt){
+    assert.equal(result.cleanup_complete,true);assert.equal(audit.cancels,1);assert.equal(audit.ok,1);
+   }
+  }else{
+   assert.equal(result.verified,true,JSON.stringify(result));assert.equal(result.configuration.table,example.selected);
+   assert.deepEqual(audit.selects,[example.selected]);assert.equal(audit.next,1);
+  }
+ });
+});
