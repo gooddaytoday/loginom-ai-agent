@@ -24,6 +24,44 @@ MERGE_SHA = "d" * 40
 STUDIO_OPS = "packages/loginom-runtime/client/lib/studio-ops/"
 REGISTRY = STUDIO_OPS + "registry.mjs"
 SKILL = "packages/product/skills/loginom-automation/SKILL.md"
+DEFAULT_CODEX = object()
+
+
+def review_thread(
+    *,
+    thread_id="PRRT_1",
+    is_resolved=False,
+    path="scripts/studio-capabilities/merge-gate.py",
+    line=10,
+    author_typename="Bot",
+    author_login="chatgpt-codex-connector",
+    body="P2 finding",
+):
+    return {
+        "id": thread_id,
+        "isResolved": is_resolved,
+        "isOutdated": False,
+        "path": path,
+        "line": line,
+        "originalLine": line,
+        "firstComments": {
+            "totalCount": 1,
+            "nodes": [{
+                "databaseId": 1001,
+                "author": {"__typename": author_typename, "login": author_login},
+                "body": body,
+                "createdAt": "2026-12-17T10:00:00Z",
+            }],
+        },
+        "lastComments": {
+            "nodes": [{
+                "databaseId": 1001,
+                "author": {"__typename": author_typename, "login": author_login},
+                "body": body,
+                "createdAt": "2026-12-17T10:00:00Z",
+            }],
+        },
+    }
 
 
 SAMPLE_REGISTRY = """import {storageCopyOp} from './storage-copy.mjs';
@@ -103,6 +141,7 @@ class MergeGateTest(unittest.TestCase):
         self, *, pr_changes=None, checks=None, check_head=None, check_conclusions=None, paths=None, new_files=(),
         comment_author="owner", comment_type="member", content="Разрешаю изменение из карточки.",
         merged=True, git=None, head=SHA, base=BASE_SHA, server_url="https://studio.example.invalid",
+        review_threads=(), codex_state=DEFAULT_CODEX,
     ):
         calls = []
         rows = checks if checks is not None else [
@@ -110,6 +149,24 @@ class MergeGateTest(unittest.TestCase):
              "link": f"https://github.com/example/example/actions/{workflow}/{name}"}
             for (workflow, event), names in gate.PR_CHECKS.items() for name in names
         ]
+        effective_codex = (
+            {
+                "code_review": {
+                    "commit_sha": head,
+                    "has_any_findings": False,
+                    "has_unresolved_findings": False,
+                    "status": "completed",
+                },
+                "security_review": {
+                    "commit_sha": base,
+                    "has_any_findings": None,
+                    "has_unresolved_findings": None,
+                    "status": "completed",
+                },
+            }
+            if codex_state is DEFAULT_CODEX
+            else codex_state
+        )
 
         def command(*args, **kwargs):
             calls.append(args)
@@ -124,6 +181,28 @@ class MergeGateTest(unittest.TestCase):
                 }))
             if args[:3] == ("gh", "pr", "checks"):
                 return json.dumps(rows)
+            if args[:3] == ("gh", "api", "graphql"):
+                query = next(arg.removeprefix("query=") for arg in args if arg.startswith("query="))
+                pr_payload = {
+                    "state": (pr_changes or {}).get("state", "OPEN"),
+                    "isDraft": (pr_changes or {}).get("isDraft", False),
+                    "headRefOid": (pr_changes or {}).get("headRefOid", head),
+                    "baseRefName": (pr_changes or {}).get("baseRefName", "studio-capabilities"),
+                }
+                if "reviewThreads(" in query:
+                    pr_payload["reviewThreads"] = {
+                        "pageInfo": {"hasNextPage": False, "endCursor": None},
+                        "nodes": list(review_threads),
+                    }
+                return json.dumps({"data": {"repository": {"pullRequest": pr_payload}}})
+            if args[:2] == ("gh", "api") and "/issues/" in args[2]:
+                if effective_codex is None:
+                    return json.dumps([[]])
+                return json.dumps([[{
+                    "id": 7001,
+                    "user": {"login": "chatgpt-codex-connector[bot]", "type": "Bot"},
+                    "body": f"<!-- codex-review-state:v1 {json.dumps(effective_codex)} -->",
+                }]])
             if args[:2] == ("gh", "api"):
                 self.assertIn(f"/commits/{head}/check-runs?", args[2])
                 return json.dumps([{"check_runs": [
@@ -609,3 +688,64 @@ class MergeGateTest(unittest.TestCase):
         code, message = self.check_pr(command)
         self.assertEqual(code, 1, message)
         self.assertIn("CI_FAILED: unit (SKIPPED)", message)
+
+    def test_blocks_ci_ok_and_merge_when_review_threads_are_open(self):
+        cases = (
+            ("bot thread", review_thread(thread_id="PRRT_bot", author_typename="Bot", author_login="chatgpt-codex-connector")),
+            ("owner human thread", review_thread(thread_id="PRRT_owner", author_typename="User", author_login="owner")),
+        )
+        for label, thread in cases:
+            for extra_args in ((), ("--merge",), ("--allow-bot-review-skip",), ("--allow-bot-review-skip", "--merge")):
+                with self.subTest(case=label, extra_args=extra_args):
+                    command, calls = self.services(review_threads=[thread])
+                    code, message = self.check_pr(command, *extra_args)
+                    self.assertEqual(code, 1, message)
+                    self.assertIn("REVIEW_THREADS_OPEN", message)
+                    self.assertNotIn("CI_OK", message)
+                    self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+    def test_waits_with_code_2_when_codex_bot_review_is_pending_or_stale(self):
+        cases = (
+            ("missing Codex comment", None),
+            ("code_review running", {
+                "code_review": {"commit_sha": SHA, "status": "running", "has_unresolved_findings": None},
+            }),
+            ("code_review on old SHA", {
+                "code_review": {"commit_sha": BASE_SHA, "status": "completed", "has_unresolved_findings": False},
+            }),
+            ("security_review running", {
+                "code_review": {"commit_sha": SHA, "status": "completed", "has_unresolved_findings": False},
+                "security_review": {"commit_sha": SHA, "status": "running", "has_unresolved_findings": None},
+            }),
+        )
+        for label, state in cases:
+            with self.subTest(case=label):
+                command, calls = self.services(codex_state=state)
+                code, message = self.check_pr(command, "--merge")
+                self.assertEqual(code, 2, message)
+                self.assertIn("BOT_REVIEW_PENDING", message)
+                self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+                command_skip, calls_skip = self.services(codex_state=state)
+                code_skip, message_skip = self.check_pr(command_skip, "--allow-bot-review-skip", "--merge")
+                self.assertEqual(code_skip, 0, message_skip)
+                self.assertIn("MERGE_SHA=" + MERGE_SHA, message_skip)
+                self.assertEqual(calls_skip[-2], ("gh", "pr", "merge", "42", "--merge", "--match-head-commit", SHA))
+
+    def test_blocks_on_codex_unresolved_findings_or_failed_security_review_on_head(self):
+        cases = (
+            ("unresolved code_review findings", {
+                "code_review": {"commit_sha": SHA, "status": "completed", "has_unresolved_findings": True},
+            }),
+            ("failed security_review on HEAD", {
+                "code_review": {"commit_sha": SHA, "status": "completed", "has_unresolved_findings": False},
+                "security_review": {"commit_sha": SHA, "status": "failed", "has_unresolved_findings": None},
+            }),
+        )
+        for label, state in cases:
+            with self.subTest(case=label):
+                command, calls = self.services(codex_state=state)
+                code, message = self.check_pr(command, "--merge")
+                self.assertEqual(code, 1, message)
+                self.assertIn("REVIEW_ACTION_REQUIRED", message)
+                self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
