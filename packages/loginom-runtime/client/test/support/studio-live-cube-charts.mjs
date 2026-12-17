@@ -1,0 +1,112 @@
+import assert from 'node:assert/strict';
+import { createActionRuntime } from '../../lib/executor.mjs';
+import { createJavascriptCodeNodeSupport } from '../../lib/javascript-code-node.mjs';
+import { createRedactor } from '../../lib/redact.mjs';
+import { mkdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { findStudioOp } from '../../lib/studio-ops/registry.mjs';
+import { runLive } from './studio-live.mjs';
+
+// Run via run-cli-attempt.sh with the isolated Studio 7.4.2 configuration.
+async function seedCubeSource({ page, state, execute }) {
+  const targetBuild = '7.4.2';
+  const targetOrigin = new URL(page.url()).origin;
+  const redactor = createRedactor();
+  const runtime = createActionRuntime({
+    targetBuild, targetOrigin, redactor, allowCandidate: true,
+    pinned: { actions: new Map(), selectors: new Map() }, execute, onRecord: async event => event,
+    ...createJavascriptCodeNodeSupport({ targetBuild, targetOrigin, redactor }),
+  });
+  const result = await runtime.runNodeApply({
+    operation_id: 'cube-charts-source', contract_revision: '1.0.0', document_id: state.document_id,
+    workflow_ref: state.workflow_ref,
+    target: { kind: 'new', type: 'programming.javascript', position: { x: 240, y: 160 } },
+    mode: 'script', inputs: [], mappings: [], finish: 'execute',
+    read: { ports: [0], sample_rows: 5, require_exact_numbers: false },
+    budgets: { configure_ms: 180000, execute_ms: 60000, total_ms: 300000 },
+    parameters: {
+      schema_mode: 'code', input_state: 'unconnected',
+      source_text: `import {OutputTable,DataType} from "builtIn/Data";
+OutputTable.AssignColumns([
+  {Name:"Region",DataType:DataType.String},{Name:"Shop",DataType:DataType.String},
+  {Name:"Amount",DataType:DataType.Integer}
+]);
+for (const [region,shop,amount] of [["North","A",12],["North","B",0],["South","A",-12],["South","B",null]]) {
+  OutputTable.Append();
+  OutputTable.Set("Region",region);
+  OutputTable.Set("Shop",shop);
+  OutputTable.Set("Amount",amount);
+}`,
+    },
+  });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+  return result.output.node.node_id;
+}
+
+
+async function cubeCharts(context) {
+  const node_id = await seedCubeSource(context);
+  const identity = { node_id, output_port: 'Output_Data-0' };
+  const entry = (id, action, settings = {}, expected = {}) => ({
+    id, tool: 'dock_visualizer_cube_charts', args: { ...identity, action, ...settings },
+    expected: { ...expected, package_saved: false },
+  });
+  const selected = { chart_index: 0 };
+  const passed = await context.run([
+    {
+      id: 'cube-charts-seed', tool: 'dock_visualizer_chart_cube',
+      args: { ...identity, kind: 'cube', dimension: 'Region', fact: 'Amount' },
+      expected: { package_saved: false },
+    },
+    entry('cube-charts-add', 'add', { title: 'Regions' }, { chart_index: 0 }),
+    entry('cube-charts-configure', 'configure', {
+      ...selected, chart_type: 'columns', series_position: 'columns', show_totals: false,
+      tooltip_mode: 'single', limits: { series: 3, points: 10 },
+    }),
+    entry('cube-charts-hover', 'interact', {
+      ...selected, interaction: 'hover_tooltip', series_index: 0, point_index: 0,
+    }, { tooltip_visible: true }),
+    entry('cube-charts-tooltip-off', 'configure', { ...selected, tooltip_mode: 'none' }),
+    entry('cube-charts-hover-off', 'interact', {
+      ...selected, interaction: 'hover_tooltip', series_index: 0, point_index: 0,
+    }, { tooltip_visible: false }),
+    entry('cube-charts-zoom', 'interact', { ...selected, interaction: 'zoom_in' }),
+    entry('cube-charts-reset', 'interact', { ...selected, interaction: 'reset_zoom' }),
+    entry('cube-charts-collapse', 'toggle', { expanded: false }),
+    entry('cube-charts-expand', 'toggle', { expanded: true }),
+    entry('cube-charts-second', 'add'),
+    entry('cube-charts-third', 'add'),
+    { ...entry('cube-charts-fourth', 'add'), status: 'NOT_APPLIED', code: 'CUBE_CHART_LIMIT_REACHED', expected: {} },
+  ]);
+  const { page, state, execute } = context;
+  const artifacts = join(process.env.ATTEMPT_DIR, 'artifacts');
+  await mkdir(artifacts, { recursive: true, mode: 0o700 });
+  const metadata = { artifacts, sessionId: 'live', workspaceReady: true, workflowRef: state.workflow_ref,
+    workspacePreparation: { operation_id: 'prepare', state } };
+  const runtime = createActionRuntime({ studioWorkspace: { metadata, loginomUrl: page.url() },
+    pinned: { actions: new Map(), selectors: new Map() }, execute });
+  for (const format of ['png', 'jpeg', 'pdf', 'svg']) {
+    const id = 'cube-charts-export-' + format;
+    const outcome = await runtime.runStudioOp(findStudioOp('dock_visualizer_cube_charts'), {
+      ...identity, ...selected, operation_id: id, document_id: state.document_id, workflow_id: state.workflow_ref.workflow_id,
+      action: 'export', format,
+    });
+    assert.equal(outcome.status, 'SUCCEEDED', outcome.error?.code);
+    const exported = outcome.output.export;
+    assert.equal(exported.format, format === 'jpeg' ? 'jpg' : format);
+    assert.ok(exported.signature_verified && exported.temp_cleaned && !outcome.output.package_saved);
+    assert.equal((await readFile(join(artifacts, exported.relative_path))).length, exported.size_bytes);
+    passed.push(id);
+  }
+  passed.push(...await context.run([entry('cube-charts-delete-third', 'delete', { chart_index: 2 })]));
+  return passed;
+}
+
+if (import.meta.main) {
+  runLive(cubeCharts).then(report => {
+    console.log(JSON.stringify(report));
+  }).catch(error => {
+    console.error('Studio Cube charts smoke failed', error.name);
+    process.exitCode = 1;
+  });
+}

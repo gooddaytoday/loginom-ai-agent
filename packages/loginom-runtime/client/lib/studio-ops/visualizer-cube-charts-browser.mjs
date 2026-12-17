@@ -1,0 +1,350 @@
+// Serialized with createCubeSurface. All chart lookups stay within the bound Cube.
+export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg }) {
+  const q = task.parameters;
+  const controller = base.FCubeChartController;
+  if (!Array.isArray(controller?.FCharts) || base.FStatus !== 4 && !base.FCachedCubeView?.FSuspendUpdate) return null;
+  const entries = [...controller.FCharts];
+  const admission = () => rt.requireSession({ allowNested: true }).prepare;
+  const choices = {
+    chart_type: ['ctLines', 'ctArea', 'ctSpline', 'ctColumns', 'ctAreaSpline', 'ctScatter'],
+    drag_mode: ['zoom', 'pan'],
+  };
+  const typeNames = choices.chart_type;
+  const typeEnum = globalThis.bg?.TBGCubeChartType ?? globalThis.bg?.TBGChartType;
+  const types = typeNames.map((name, i) => typeEnum?.[name] ?? i);
+  const fields = {
+    chart_type: ['ChartType', value => types[task.types.indexOf(value)]],
+    series_position: ['SeriesPosition', value => value === 'rows' ? 1 : 0],
+    show_totals: ['HideTotal', value => !value],
+    show_sublevels: ['HideSubLevels', value => !value],
+    tooltip_mode: ['TooltipMode', value => ['group', 'single', 'none'].indexOf(value)],
+    drag_mode: ['DragMode', value => choices.drag_mode.indexOf(value)],
+  };
+  const read = (chart, key) => chart['get_' + key]();
+  const write = (chart, key, value) => chart['set_' + key](value);
+  const refusal = suffix => ({ refusal: 'CUBE_CHART_' + suffix });
+  const dom = cmp => cmp?.el?.dom ?? cmp?.FView?.el?.dom;
+  const panelRoot = ({ Panel }) => {
+    const element = dom(Panel);
+    return element && root.contains(element) ? element : null;
+  };
+  const plotFor = entry => {
+    const element = panelRoot(entry);
+    return element && rt.one(rt.all('.js-plotly-plot', element), 'Cube chart plot');
+  };
+  const ranges = (plot, raw = {}) => {
+    const pair = key => {
+      const result = plot?._fullLayout?.[key.toLowerCase() + 'axis']?.range ??
+        raw[key.toLowerCase()] ?? raw[key] ?? [raw[key + 'Min'], raw[key + 'Max']];
+      return Array.isArray(result) && result.length === 2 && result.every(Number.isFinite) ? [...result] : null;
+    };
+    const x = pair('X'), y = pair('Y');
+    return x && y ? { x, y } : null;
+  };
+  const hexColor = color => {
+    if (typeof color !== 'string') return undefined;
+    if (/^#[0-9a-f]{6}$/i.test(color)) return color.toLowerCase();
+    const rgb = /^rgb\(\s*(\d+),\s*(\d+),\s*(\d+)\s*\)$/.exec(color);
+    return rgb ? '#' + rgb.slice(1).map(n => Number(n).toString(16).padStart(2, '0')).join('') : color;
+  };
+  const tooltip = plot => {
+    const boxes = plot ? rt.all('.hoverlayer', plot).flatMap(layer => rt.all('.hovertext,.axistext,.legendtext', layer))
+      .filter(el => rt.text(el) && el.getBoundingClientRect().width > 0) : [];
+    if (!boxes.length) return { tooltip_visible: false };
+    const box = boxes[0].getBoundingClientRect();
+    const text = boxes.map(rt.text).join('\n');
+    return { tooltip_visible: true, tooltip_text: text.slice(0, 1200), tooltip_truncated: text.length > 1200,
+      tooltip_position: { x: Math.max(0, Math.round(box.left)), y: Math.max(0, Math.round(box.top)) },
+      inside: boxes.every(el => {
+        const rect = el.getBoundingClientRect();
+        return rect.left >= 0 && rect.top >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight;
+      }) };
+  };
+  const counts = candidate => {
+    const panel = panelRoot(candidate);
+    const warning = panel && rt.all('.bg-mask-message,.x-mask-msg,[role="alert"]', panel).map(rt.text)
+      .find(text => /(?:сер[иі]|точ(?:ек|к)|series|points)/i.test(text));
+    return {
+      truncated_series: Boolean(warning && /сер[иі]|series/i.test(warning)),
+      truncated_points: Boolean(warning && /точ(?:ек|к)|points/i.test(warning)),
+      ...(warning ? { warning: warning.slice(0, 420) } : {}),
+    };
+  };
+  const snapshot = async () => {
+    const charts = await Promise.all(entries.map(async (entry, index) => {
+      const { Chart } = entry;
+      const [title, expanded, position, maxSeries, maxDots, chartType, seriesPosition, hideTotal, hideSublevels,
+        tooltipMode, dragMode, width, height, rawRanges] = await Promise.all([
+        'Title', 'Show', 'Position', 'MaxSeriesCount', 'MaxDotsCount', 'ChartType', 'SeriesPosition', 'HideTotal',
+        'HideSubLevels', 'TooltipMode', 'DragMode', 'PanelWidth', 'PanelHeight', 'AxisRanges',
+      ].map(key => read(Chart, key)));
+      const plot = expanded ? plotFor(entry) : null;
+      const traces = plot?._fullData ?? [];
+      const series = traces.map((trace, index) => ({
+        index, name: String(trace.name ?? '').slice(0, 200), visible: ![false, 'legendonly'].includes(trace.visible),
+        points: trace.y?.length ?? 0,
+        ...(typeof (trace.marker?.color ?? trace.line?.color) === 'string'
+          ? { color: hexColor(trace.marker?.color ?? trace.line?.color) } : {}),
+      }));
+      const limits = { series: maxSeries, points: maxDots };
+      const axis_ranges = ranges(plot, rawRanges);
+      return {
+        index, title, expanded, position, limits, ...counts(entry),
+        chart_type: task.types[types.indexOf(chartType)], series_position: ['columns', 'rows'][seriesPosition],
+        show_totals: !hideTotal, show_sublevels: !hideSublevels,
+        tooltip_mode: ['group', 'single', 'none'][tooltipMode], drag_mode: choices.drag_mode[dragMode],
+        panel_width: width, panel_height: height, ...(axis_ranges ? { axis_ranges } : {}),
+        series_count: series.length, points_count: series.reduce((n, item) => n + item.points, 0), series,
+      };
+    }));
+    return { charts, chart_group_position: controller.ChartGroupPosition };
+  };
+  const legendButtons = plot => {
+    const traces = plot?._fullData?.filter(trace => trace.showlegend !== false);
+    const buttons = plot && rt.all('.legendtoggle', plot);
+    return traces && buttons.length === traces.length ? buttons : [];
+  };
+  const addButton = base.Items?.btnChartAdd;
+  if (step === 'snapshot') return clear() || ownedWarningsOnly() ? snapshot() : null;
+  if (step === 'added' && (clear() || ownedWarningsOnly())) {
+    const original = admission().cubeChartAdmission;
+    if (original?.id !== task.operationId || original.controller !== controller) return null;
+    const added = entries.filter(entry => !original.entries.includes(entry));
+    if (added.length !== 1 || !original.entries.every(entry => entries.includes(entry))) return null;
+    original.entries = entries;
+    return { index: entries.indexOf(added[0]), count: entries.length };
+  }
+  if (step === 'plan') {
+    if (!clear() && !ownedWarningsOnly()) return null;
+    const before = await snapshot();
+    const { charts } = before;
+    if (q.action === 'add') {
+      if (charts.length >= 3) return refusal('LIMIT_REACHED');
+      const point = rt.hitPoint(dom(addButton));
+      if (!point || base.FCachedCubeView?.FSuspendUpdate) return refusal('UNAVAILABLE');
+      admission().cubeChartAdmission = { id: task.operationId, controller, entries };
+      return { before, point };
+    }
+    const explicit = q.chart_index !== undefined || q.chart_title !== undefined;
+    if (q.action === 'toggle' && !explicit) admission().cubeChartAdmission = { id: task.operationId, controller, entries };
+    if (!explicit && ['read', 'toggle'].includes(q.action)) return { before };
+    const matches = charts.filter(chart => q.chart_index !== undefined ? chart.index === q.chart_index
+      : q.chart_title !== undefined ? chart.title === q.chart_title : true);
+    if (!matches.length) return refusal('NOT_FOUND');
+    if (matches.length !== 1) return refusal('REQUIRED');
+    const chart = matches[0];
+    const entry = entries[chart.index];
+    const suspended = base.FCachedCubeView?.FSuspendUpdate;
+    if (suspended && ['configure', 'move', 'export', 'legend', 'interact'].includes(q.action) ||
+      !chart.expanded && ['export', 'legend', 'interact'].includes(q.action)) return refusal('UNAVAILABLE');
+    if (q.facts) {
+      const cases = base.FCachedCubeView?.Cases;
+      const records = await Promise.all(Array.from({ length: await cases.get_Count() }, (_, i) => cases.getItem(i)));
+      const names = await Promise.all(records.map(record => record.get_Name()));
+      if (q.facts.some(name => names.filter(candidate => candidate === name).length !== 1)) return refusal('FACT_NOT_FOUND');
+    }
+    if (q.series_index !== undefined && !chart.series[q.series_index]) return refusal('SERIES_NOT_FOUND');
+    if (q.point_index !== undefined && !(q.point_index < chart.series[q.series_index].points)) return refusal('POINT_NOT_FOUND');
+    if (q.action === 'export' && typeof entry.Panel[exportMethod(q.format)] !== 'function') return refusal('UNAVAILABLE');
+    if (['zoom_box', 'pan_drag', 'zoom_in', 'zoom_out', 'reset_y', 'reset_zoom'].includes(q.interaction)
+      && !chart.axis_ranges) return refusal('UNAVAILABLE');
+    if (q.interaction === 'pan_drag' && ['x', 'y'].some(axis => {
+      const [a, b] = chart.axis_ranges[axis], [min, max] = q.axis_ranges[axis];
+      return Math.abs((b - a) - (max - min)) > 1e-8 * Math.max(1, b - a);
+    })) return refusal('AXIS_INVALID');
+    if (q.interaction === 'highlight_cell' && !pivotPoint()) return refusal('POINT_NOT_FOUND');
+    if (q.point_index !== undefined && !pointFor(entry)) return refusal('POINT_NOT_FOUND');
+    if (q.action !== 'read') admission().cubeChartAdmission = { id: task.operationId, controller, entries };
+    if (q.action === 'legend' && !['set_color', 'reset_color'].includes(q.legend_action)) {
+      const shown = q.legend_action.startsWith('show') ? true : q.legend_action.startsWith('hide') ? false : null;
+      const legend = chart.series.filter(item => (q.series_index === undefined || item.index === q.series_index)
+        && shown !== item.visible).map(item => item.index);
+      if (typeof globalThis.Plotly?.restyle !== 'function') {
+        if (legend.length && !legendButtons(plotFor(entry)).length) return refusal('UNAVAILABLE');
+        return { before, index: chart.index, legend };
+      }
+    }
+    return { before, index: chart.index };
+  }
+
+  const entry = entries[arg?.index];
+  if (['apply', 'point', 'legend_point', 'legend_changed'].includes(step)) {
+    const original = admission().cubeChartAdmission;
+    if (original?.id !== task.operationId || original.controller !== controller ||
+      entries.length !== original.entries.length || entries.some((item, i) => original.entries[i] !== item)) return null;
+  }
+  if (step === 'tooltip_cleared' && entry && clear()) return !tooltip(plotFor(entry)).tooltip_visible;
+  if (step === 'selection' && entry && clear()) {
+    const grid = base.FPivotGrid;
+    const plot_point = q.interaction === 'select_point' ? { series_index: q.series_index, point_index: q.point_index }
+      : seriesPoint(await entry.Chart.FromPivotIndexes(q.row_index, q.col_index));
+    if (!plot_point) return null;
+    const pivot_cell = q.interaction === 'highlight_cell' ? { row_index: q.row_index, col_index: q.col_index }
+      : pivotCell(await entry.Chart.ToPivotIndexes(q.series_index, q.point_index));
+    const cell = pivot_cell && grid?.FCellEls?.[pivot_cell.row_index]?.[pivot_cell.col_index];
+    if (!cell) return null;
+    const selected = cell.getAttribute?.('aria-selected') === 'true' ||
+      grid.FCurrentSelectedCell?.[0] === pivot_cell.row_index && grid.FCurrentSelectedCell?.[1] === pivot_cell.col_index;
+    if (!selected) return null;
+    return { pivot_cell, plot_point };
+  }
+  if (step === 'hover' && entry && clear()) {
+    const { inside, ...result } = tooltip(plotFor(entry));
+    const off = (await read(entry.Chart, 'TooltipMode')) === 2;
+    return off ? result.tooltip_visible ? null : result : inside ? result : null;
+  }
+  if (step === 'legend_point' && entry && clear()) {
+    const plot = plotFor(entry);
+    const trace = plot?._fullData[arg.series];
+    const visibleTraces = plot?._fullData?.filter(item => item.showlegend !== false);
+    return rt.hitPoint(legendButtons(plot)[visibleTraces?.indexOf(trace)]);
+  }
+  if (step === 'legend_changed' && entry && clear()) {
+    const trace = plotFor(entry)?._fullData?.[arg.series];
+    return Boolean(trace && ![false, 'legendonly'].includes(trace.visible) !== arg.before);
+  }
+  if (step === 'point' && entry && clear()) {
+    if (q.interaction === 'highlight_cell') return pivotPoint();
+    return pointFor(entry);
+  }
+  if (step === 'leave_point' && clear()) return rt.hitPoint(dom(base.Items?.btnChartToggle));
+  if (step !== 'apply' || !clear() && !ownedWarningsOnly()) return null;
+  const chart = entry?.Chart;
+  const panel = entry?.Panel;
+  const plot = entry && plotFor(entry);
+  if (q.action === 'export') {
+    await panel[exportMethod(q.format)]();
+    return true;
+  }
+  if (q.action === 'add' || q.action === 'rename') {
+    if (await read(chart, 'Title') !== q.title) await write(chart, 'Title', q.title);
+    return await read(chart, 'Title') === q.title;
+  }
+  if (q.action === 'delete') {
+    await controller.DeleteChart(chart);
+    return !controller.FCharts.some(candidate => candidate.Chart === chart);
+  }
+  if (q.action === 'toggle') {
+    if (entry) {
+      if (await read(chart, 'Show') !== q.expanded) await write(chart, 'Show', q.expanded);
+    } else {
+      await controller[q.expanded ? 'ExpandAllCharts' : 'CollapseAllCharts']();
+    }
+    return (await Promise.all((entry ? [entry] : controller.FCharts).map(({ Chart }) => read(Chart, 'Show'))))
+      .every(value => value === q.expanded);
+  }
+  if (q.action === 'move') {
+    const methods = { left: 'MoveLeft', right: 'MoveRight', up: 'MoveUp', down: 'MoveDown', rotate: 'MovePivot' };
+    const position = await read(chart, 'Position'), group = controller.ChartGroupPosition;
+    await controller[methods[q.direction]](chart);
+    return await read(chart, 'Position') !== position || controller.ChartGroupPosition !== group;
+  }
+  if (q.action === 'configure') {
+    for (const [field, [name, convert]] of Object.entries(fields)) {
+      if (q[field] !== undefined) await setVerified(name, convert(q[field]));
+    }
+    for (const [field, name] of [['series', 'MaxSeriesCount'], ['points', 'MaxDotsCount']]) {
+      if (q.limits?.[field] !== undefined) await setVerified(name, q.limits[field]);
+    }
+    if (q.facts) {
+      const cases = base.FCachedCubeView.Cases;
+      for (let i = 0, count = await cases.get_Count(); i < count; i++) {
+        const fact = await cases.getItem(i);
+        await chart[q.facts.includes(await fact.get_Name()) ? 'AddCase' : 'RemoveCase'](fact);
+      }
+    }
+    return true;
+  }
+  if (q.action === 'legend') {
+    if (!plot) return false;
+    const { legend_action: action, series_index: index } = q;
+    if (action === 'set_color' || action === 'reset_color') {
+      const params = await chart.GetSeriesParams(index);
+      if (action === 'reset_color') await chart.ResetSerieColor(params.HeaderID ?? index);
+      else {
+        const rgb = Number.parseInt(q.color.slice(1), 16);
+        const color = (rgb >> 16) | (rgb & 0x00ff00) | ((rgb & 0xff) << 16);
+        await chart.SetSerieColor(params.HeaderID ?? index, color);
+      }
+      return true;
+    }
+    const set = action === 'show' || action === 'show_all' ? true : action === 'hide' || action === 'hide_all' ? false : null;
+    const indices = index === undefined ? plot._fullData.map((_, i) => i) : [index];
+    const shown = trace => ![false, 'legendonly'].includes(trace.visible);
+    const states = indices.map(i => set ?? !shown(plot._fullData[i]));
+    await globalThis.Plotly.restyle(plot, { visible: states.map(show => show ? true : 'legendonly') }, indices);
+    return indices.every((i, j) => shown(plot._fullData[i]) === states[j]);
+  }
+  if (q.action === 'interact') {
+    const action = q.interaction;
+    const before = ranges(plot, await read(chart, 'AxisRanges'));
+    if (action === 'reset_zoom') await panel.OnZoomResetClick();
+    else if (action === 'reset_y') await panel.OnZoomYResetClick();
+    else {
+      if (!before) return false;
+      const factor = action === 'zoom_in' ? 0.5 : 2;
+      const scale = ([lo, hi]) => [lo - (hi - lo) * (factor - 1) / 2, hi + (hi - lo) * (factor - 1) / 2];
+      const next = q.axis_ranges ?? { x: scale(before.x), y: scale(before.y) };
+      if (globalThis.Plotly?.relayout && plot) {
+        await globalThis.Plotly.relayout(plot, { 'xaxis.range': next.x, 'yaxis.range': next.y });
+      } else {
+        await chart.SetXRange(...next.x);
+        await chart.SetYRange(...next.y);
+      }
+    }
+    return true;
+  }
+  return null;
+
+  async function setVerified(name, value) {
+    if (await read(chart, name) === value) return;
+    await write(chart, name, value);
+    rt.need(await read(chart, name) === value, 'Cube chart setting not confirmed');
+  }
+
+  function exportMethod(format) {
+    return 'OnExport' + { jpg: 'JPEG', png: 'PNG', svg: 'SVG', pdf: 'PDF' }[format] + 'Click';
+  }
+
+  function ownedWarningsOnly() {
+    const overlays = rt.classifyOverlays();
+    return !overlays.dialogs.length && !overlays.menus.length && overlays.blockingMasks.length > 0 &&
+      overlays.blockingMasks.every(mask => entries.some(entry => panelRoot(entry)?.contains(mask) && counts(entry).warning));
+  }
+
+  function seriesPoint(value) {
+    const series_index = value?.SerieIndex ?? value?.SeriesIndex ?? value?.[0];
+    const point_index = value?.DotIndex ?? value?.PointIndex ?? value?.[1];
+    return [series_index, point_index].every(n => Number.isInteger(n) && n >= 0) ? { series_index, point_index } : null;
+  }
+
+  function pivotCell(value) {
+    const row_index = value?.RowIndex ?? value?.[0];
+    const col_index = value?.ColIndex ?? value?.ColumnIndex ?? value?.[1];
+    return [row_index, col_index].every(n => Number.isInteger(n) && n >= 0) ? { row_index, col_index } : null;
+  }
+
+  function pivotPoint() {
+    const grid = base.FPivotGrid;
+    return rt.hitPoint(grid?.FCellEls?.[q.row_index]?.[q.col_index]);
+  }
+
+  function pointFor(candidate) {
+    const plot = plotFor(candidate);
+    const trace = plot?._fullData?.[q.series_index];
+    if (!trace || [false, 'legendonly'].includes(trace.visible)) return null;
+    const index = q.point_index;
+    const { xaxis, yaxis } = plot._fullLayout;
+    const bar = trace.type === 'bar' && plot.calcdata?.[q.series_index]?.[index];
+    const xValue = bar?.p ?? trace.x?.[index] ?? index;
+    const yValue = bar ? bar.b + bar.s / 2 : trace.y?.[index];
+    if (yValue == null) return null;
+    const px = (axis, value, calculated) => calculated ? axis.c2p(value) : axis.d2p(value);
+    const [dx, dy] = [px(xaxis, xValue, bar), px(yaxis, yValue, bar)];
+    if (!Number.isFinite(dx) || !Number.isFinite(dy) || dx < 0 || dy < 0 ||
+      dx > xaxis._length || dy > yaxis._length) return null;
+    const box = plot.getBoundingClientRect();
+    const x = box.left + xaxis._offset + dx, y = box.top + yaxis._offset + dy;
+    return plot.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
+  }
+}
