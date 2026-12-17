@@ -78,6 +78,12 @@ test('exports the current summary in both formats, verifies bytes and replays th
   assert.equal(f.atGraph(), true);
 });
 
+test('export waits for rendered pivot headers and cells before opening the menu', async t => {
+  const f = await fixture(t, {delayedPivotGrid:true});
+  await f.success({action:'export', format:'xlsx'});
+  assert.equal(f.downloads(), 1);
+});
+
 test('export leaves the requested view open and reports disabled export', async t => {
   const f = await fixture(t, {repeatHeaders:false,domMenu:true});
   assert.equal((await f.success({action:'export', format:'html', return_to_scenario:false})).export.repeat_headers, false);
@@ -85,7 +91,7 @@ test('export leaves the requested view open and reports disabled export', async 
   await f.success({action:'cards_list'});
   assert.equal(f.atGraph(), true);
 
-  const disabled = await fixture(t, {exportDisabled:true});
+  const disabled = await fixture(t, {exportDisabled:true,delayedPivotGrid:true});
   await disabled.refuse({action:'export', format:'html'}, 'CUBE_EXPORT_UNAVAILABLE');
   assert.deepEqual(await disabled.exportFiles(), []);
 });
@@ -238,6 +244,21 @@ test('report lifecycle follows the source Cube GUID and preserves the source on 
   await f.refuse({action:'report_show', group_path}, 'CUBE_REPORT_NOT_FOUND');
 });
 
+test('one report_add waits for a new parent group before creating its child', async t => {
+  for (const prefix of [[], ['Sales']]) {
+    const f = await fixture(t, {delayedReportGroup:'Cube smoke'});
+    if (prefix.length) await f.success({action:'report_add', group_path:prefix});
+    const parent = [...prefix, 'Cube smoke'];
+    const group_path = [...parent, 'Weekly'];
+    const added = await f.success({action:'report_add', group_path});
+    assert.equal(added.in_reports, true);
+    assert.deepEqual(added.group_path, group_path);
+    assert.equal((await f.success({action:'report_show', group_path})).reports_total, 1);
+    assert.equal((await f.success({action:'report_delete', group_path})).source_card_retained, true);
+    assert.equal((await f.success({action:'report_show', group_path:parent})).reports_total, 1);
+  }
+});
+
 async function fixture(t,options={}) {
   const ui=createStudioFixture();
   const {document,globals,controller,workflow,pkg,components,workspaceContext}=ui;
@@ -262,7 +283,7 @@ async function fixture(t,options={}) {
   const dom=el=>({el:{dom:el}});
   let seq=0, operation=0, downloaded=0, downloadDeletes=0, menuIds=0, browserCalls=0;
   let viewsRoot, reportRoot, currentReport, cubeRoot, clipboard, dialog, editor, edit, selected=[], control=false;
-  let resolveDownload, lost=options.disconnect, lastStep;
+  let resolveDownload, lost=options.disconnect, lastStep, pivotGrid, refreshReportGroups;
   const menus=[];
   const dismiss=()=>{ for (const menu of menus.splice(0)) menu.el.dom.remove(); };
   const el=(parent,tid,click,{ext={},tag='div',text='',className=''}={})=>{
@@ -431,10 +452,18 @@ async function fixture(t,options={}) {
   function openCube(model,desc,id) {
     cubeRoot=el(viewsRoot,viewsTid+';CubeView');
     desc.BaseView=Object.assign(new CubeView(),{FStatus:4,FView:dom(cubeRoot),FCachedCubeView:{FRepeatHeaders:options.repeatHeaders??true}});
+    if (options.delayedPivotGrid) {
+      pivotGrid={FRowHeadersRaw:null,FColHeadersRaw:null,FCellEls:[]};
+      desc.BaseView.FPivotGrid=pivotGrid;
+      desc.BaseView.FPivotDataSource={RowHeaderStore:{ItemsCount:3},ColHeaderStore:{ItemsCount:1}};
+    }
     model.FActiveViewGuid=id;
     el(cubeRoot,prefix+';Navigation>Визуализаторы',openViews);
     const button=cmp(el(cubeRoot,viewsTid+';CubeView;btnExport',undefined,{ext:{disabled:options.exportDisabled??false}}));
     button.showMenu=()=>{
+      if (options.delayedPivotGrid) {
+        assert.ok(pivotGrid.FRowHeadersRaw?.length && pivotGrid.FColHeadersRaw?.length && pivotGrid.FCellEls.length);
+      }
       const exportMenu=menu(Object.keys(files).map(format=>({label:'Экспорт в '+format.toUpperCase(),invoke:()=>{
         dismiss();
         downloaded++;
@@ -487,10 +516,15 @@ async function fixture(t,options={}) {
           return;
         }
         const group=Object.assign(new ReportsGroupTreeNode(),{FDisplayName:name,ParentNode:parent,entries:new Set(),children:new Map()});
+        if (name===options.delayedReportGroup) {
+          group.pendingMenu=true;
+          refreshReportGroups=()=>{group.pendingMenu=false;};
+        }
         parent.children.set(name,group);
         addHere(group);
       },true)},
-      ...[...parent.children].map(([label,group])=>({label,children:()=>addGroups(id,group)})),
+    ...[...parent.children].filter(([,group])=>!group.pendingMenu)
+      .map(([label,group])=>({label,children:()=>addGroups(id,group)})),
     ];
   }
 
@@ -568,7 +602,22 @@ async function fixture(t,options={}) {
       const value=typeof code==='string'?runInNewContext(code,globals):runInNewContext('('+code+')()',globals);
       return structuredClone(await value);
     },
-    async waitForTimeout() { throw Error('Fixture unexpectedly waited at '+lastStep); },
+    async waitForTimeout() {
+      if (options.delayedPivotGrid && !options.exportDisabled && lastStep==='report_export_button') {
+        if (!pivotGrid.FRowHeadersRaw) pivotGrid.FRowHeadersRaw=[];
+        else if (!pivotGrid.FRowHeadersRaw.length) pivotGrid.FRowHeadersRaw=['row'];
+        else if (!pivotGrid.FColHeadersRaw?.length) pivotGrid.FColHeadersRaw=['column'];
+        else if (!pivotGrid.FCellEls.length) pivotGrid.FCellEls=[{}];
+        else throw Error('Fixture waited after pivot grid was ready');
+        return;
+      }
+      if (refreshReportGroups && lastStep==='report_add_item') {
+        refreshReportGroups();
+        refreshReportGroups=undefined;
+        return;
+      }
+      throw Error('Fixture unexpectedly waited at '+lastStep);
+    },
     waitForEvent() { return new Promise(resolve=>{resolveDownload=resolve;}); },
     mouse:{
       click:async(x,y,options)=>document.elementFromPoint(x,y).click(options),

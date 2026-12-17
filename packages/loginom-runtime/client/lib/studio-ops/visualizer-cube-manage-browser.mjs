@@ -10,8 +10,16 @@ export function cubeManageSteps(rt, {state, session, root, views, clear, menuCle
   const button = rt.one(rt.all('[data-tid]', cubeRoot).filter(el => el.getAttribute('data-tid')?.endsWith(';btnExport')));
   const cmp = rt.native(button);
   if (step === 'report_export_button') {
-    return {disabled: !cmp || cmp.disabled || cmp.isDisabled?.() || !rt.hitPoint(button),
-      repeat_headers: Boolean(cube.FCachedCubeView?.FRepeatHeaders)};
+    const disabled = !cmp || cmp.disabled || cmp.isDisabled?.() || !rt.hitPoint(button);
+    const grid = cube.FPivotGrid;
+    const rows = cube.FPivotDataSource?.RowHeaderStore?.ItemsCount > 0;
+    const cols = cube.FPivotDataSource?.ColHeaderStore?.ItemsCount > 0;
+    // FStatus reaches 4 before the pivot grid has rendered the data used by export.
+    if (!disabled && grid && (rows || cols)
+        && (!Array.isArray(grid.FRowHeadersRaw) || !Array.isArray(grid.FColHeadersRaw)
+          || (rows && !grid.FRowHeadersRaw.length) || (cols && !grid.FColHeadersRaw.length)
+          || (rows && cols && !grid.FCellEls?.length))) return null;
+    return {disabled, repeat_headers: Boolean(cube.FCachedCubeView?.FRepeatHeaders)};
   }
   if (step === 'report_export_menu') {
     if (!clear || !cmp || !rt.hitPoint(button)) return null;
@@ -53,7 +61,8 @@ export async function runCubeManage(page, task, runtime, poll, evaluate, surface
     const nativeStep = step === 'enter_view' ? 'enter_chart' : step.startsWith('export_') ? 'report_' + step : step;
     return evaluate(page,task,runtime,surfaceCode,{task,step:nativeStep,arg,view});
   };
-  const wait=(step,arg,cleanup=false)=>poll(page,task.deadline-(cleanup?0:5000),()=>read(step,arg),{label:step});
+  const pollStep=(step,probe,cleanup=false)=>poll(page,task.deadline-(cleanup?0:5000),probe,{label:step});
+  const wait=(step,arg,cleanup)=>pollStep(step,()=>read(step,arg),cleanup);
   const mouse=(point,options)=>page.mouse.click(point.x,point.y,{clickCount:point.clickCount??1,...options});
   const markEffect=()=>{changed=true;};
   const click=async(step,arg,options)=>mouse(await wait(step,arg),options);
@@ -95,7 +104,7 @@ export async function runCubeManage(page, task, runtime, poll, evaluate, surface
     await mouse(launch);
     return wait('cards');
   };
-  const ui={read,wait,mouse,click,mutate,markEffect,boundListing,graph,openViews,
+  const ui={read,wait,pollStep,mouse,click,mutate,markEffect,boundListing,graph,openViews,
     effect:()=>changed,clearEffect:()=>{changed=false;},
     async source() {
       await click('report_name',view,{button:'right'});
