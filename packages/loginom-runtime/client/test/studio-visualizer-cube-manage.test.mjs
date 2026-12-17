@@ -222,6 +222,15 @@ test('card lifecycle selects only Cube GUIDs and leaves non-Cubes and other port
   assert.equal((await f.success({action:'card_delete_all', output_port:'Output_Data-1'})).deleted_total, 1);
 });
 
+test('card_paste refuses a cut Chart before activating Paste', async t => {
+  const f = await fixture(t, {otherCard:true, cutClipboard:[other]});
+  await f.refuse({action:'card_paste', target_node_id:'target'}, 'VISUALIZER_INCOMPATIBLE_OUTPUT');
+  assert.equal(f.pasteActivations(), 0);
+  assert.deepEqual(f.cutClipboard(), [other]);
+  assert.ok((await f.success({action:'cards_list'})).cards.some(row=>row.view_guid===other && row.kind==='Chart'));
+  assert.deepEqual((await f.success({action:'cards_list', node_id:'target'})).cards, []);
+});
+
 test('report lifecycle follows the source Cube GUID and preserves the source on removal', async t => {
   const f = await fixture(t, {otherCard:true});
   const group_path = ['Sales', 'Weekly'];
@@ -244,24 +253,26 @@ test('report lifecycle follows the source Cube GUID and preserves the source on 
   await f.refuse({action:'report_show', group_path}, 'CUBE_REPORT_NOT_FOUND');
 });
 
-test('one report_add reopens ViewsForm between newly created group levels', async t => {
-  for (const prefix of [[], ['Sales']]) {
-    const f = await fixture(t);
-    if (prefix.length) {
-      await f.success({action:'report_add', group_path:prefix});
-      assert.equal(f.viewsLaunches(), 1);
-    }
-    const parent = [...prefix, 'Cube smoke'];
-    const group_path = [...parent, 'Weekly'];
-    const launchesBeforeAdd = f.viewsLaunches();
-    const added = await f.success({action:'report_add', group_path});
-    assert.equal(f.viewsLaunches() - launchesBeforeAdd, 2);
-    assert.equal(added.in_reports, true);
-    assert.deepEqual(added.group_path, group_path);
-    assert.equal((await f.success({action:'report_show', group_path})).reports_total, 1);
-    assert.equal((await f.success({action:'report_delete', group_path})).source_card_retained, true);
-    assert.equal((await f.success({action:'report_show', group_path:parent})).reports_total, 1);
-  }
+test('one report_add clears only placements created in intermediate groups', async t => {
+  const f = await fixture(t);
+  const parent = ['Sales'];
+  const group_path = [...parent, 'Weekly'];
+  const added = await f.success({action:'report_add', group_path, return_to_scenario:false});
+  assert.equal(added.in_reports, true);
+  assert.deepEqual(added.group_path, group_path);
+  assert.equal(f.atViews(), true);
+  assert.equal((await f.success({action:'report_show', group_path})).reports_total, 1);
+  await f.refuse({action:'report_show', group_path:parent}, 'CUBE_REPORT_NOT_FOUND');
+
+  await f.success({action:'report_add', group_path:parent});
+  const branch = [...parent, 'Quarterly'];
+  const leaf = [...branch, 'Week 1', 'Detail'];
+  await f.success({action:'report_add', group_path:leaf});
+  assert.equal(f.atGraph(), true);
+  assert.equal((await f.success({action:'report_show', group_path:leaf})).reports_total, 1);
+  await f.refuse({action:'report_show', group_path:branch}, 'CUBE_REPORT_NOT_FOUND');
+  await f.refuse({action:'report_show', group_path:leaf.slice(0, -1)}, 'CUBE_REPORT_NOT_FOUND');
+  assert.equal((await f.success({action:'report_show', group_path:parent})).reports_total, 1);
 });
 
 async function fixture(t,options={}) {
@@ -287,8 +298,10 @@ async function fixture(t,options={}) {
   const scenario=controller.FController;
   const dom=el=>({el:{dom:el}});
   let seq=0, operation=0, downloaded=0, downloadDeletes=0, menuIds=0, browserCalls=0;
-  let viewsRoot, reportRoot, currentReport, cubeRoot, clipboard, dialog, editor, edit, selected=[], control=false;
-  let resolveDownload, lost=options.disconnect, lastStep, pivotGrid, viewsLaunches=0;
+  let viewsRoot, reportRoot, currentReport, cubeRoot, dialog, editor, edit, selected=[], control=false;
+  let clipboard=options.cutClipboard && {cut:true,ids:options.cutClipboard};
+  let pasteActivations=0;
+  let resolveDownload, lost=options.disconnect, lastStep, pivotGrid;
   const menus=[];
   const dismiss=()=>{ for (const menu of menus.splice(0)) menu.el.dom.remove(); };
   const el=(parent,tid,click,{ext={},tag='div',text='',className=''}={})=>{
@@ -313,7 +326,6 @@ async function fixture(t,options={}) {
     }));
     value.FPorts=[{FCollection:available}];
     el(graph,tid+';Visualizers',()=>{
-      viewsLaunches++;
       node=value;
       ports=available;
       activeViews={FGuid:id,FModelNode:value.data,ParentNode:workflow};
@@ -328,11 +340,23 @@ async function fixture(t,options={}) {
   class ReportsForm {}
   class ReportsTreeNode {}
   class ReportsGroupTreeNode {}
-  class CubeViewVendor {}
-  class ChartViewVendor {}
+  const cubeVendorInterface=Symbol('IBGCubeViewVendor');
+  globals.bg.IBGCubeViewVendor=cubeVendorInterface;
+  class CubeViewVendor {
+    async QueryInterface(iid) { return iid===cubeVendorInterface?this:null; }
+  }
+  class ChartViewVendor {
+    async QueryInterface() { return null; }
+  }
   class CubeView {}
   const sourceRows=new Map([[first,{name:'Sales',port:0,node:'source'}]]);
   if (options.otherCard) sourceRows.set(other,{name:'Sales',port:0,node:'source',chart:true});
+  globals.bg.viewers={common:{ModelViewsClipboard:{
+    IsPastable:()=>Boolean(clipboard),
+    GetBuffer:()=>clipboard && {Nodes:clipboard.ids.map(id=>({
+      get_Vendor:async()=>sourceRows.get(id).chart?new ChartViewVendor():new CubeViewVendor(),
+    }))},
+  }}};
   const reportsTree=Object.assign(new ReportsTreeNode(),{ParentNode:pkg,entries:new Set(),children:new Map()});
   const nextId=()=>other.slice(0,-5)+String(++seq).padStart(5,'0');
 
@@ -453,8 +477,14 @@ async function fixture(t,options={}) {
       if (clipboard.cut) clipboard=null;
       openViews();
     }
-    const paste=cmp(el(viewsRoot,viewsTid+';btnPaste',()=>pasteInto(0),{ext:{disabled:!clipboard,menu:clipboard?{}:null}}));
-    paste.showMenu=()=>{paste.menu=menu(outputs.map((_,i)=>({label:'Port '+i,invoke:()=>pasteInto(i)})));};
+    const paste=cmp(el(viewsRoot,viewsTid+';btnPaste',()=>{
+      pasteActivations++;
+      pasteInto(0);
+    },{ext:{disabled:!clipboard,menu:clipboard?{}:null}}));
+    paste.showMenu=()=>{
+      pasteActivations++;
+      paste.menu=menu(outputs.map((_,i)=>({label:'Port '+i,invoke:()=>pasteInto(i)})));
+    };
   }
 
   function openCube(model,desc,id) {
@@ -677,6 +707,8 @@ async function fixture(t,options={}) {
     assert.equal(result.cleanup_complete,true);
   };
   return {run,success,refuse,runtime,artifacts,browserCall:()=>interruptedCall,browserCalls:()=>browserCalls,downloads:()=>downloaded,
-    downloadDeletes:()=>downloadDeletes,atGraph:()=>controller.FController===scenario,viewsLaunches:()=>viewsLaunches,
+    downloadDeletes:()=>downloadDeletes,atGraph:()=>controller.FController===scenario,
+    atViews:()=>controller.FController instanceof ViewsForm,
+    pasteActivations:()=>pasteActivations,cutClipboard:()=>clipboard?.cut?clipboard.ids:null,
     exportFiles:()=>readdir(join(artifacts,'cube-exports'))};
 }

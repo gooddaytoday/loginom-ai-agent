@@ -43,7 +43,7 @@ Check `export.relative_path` under `artifacts/cube-exports/`, `file_name`, `size
 | `VISUALIZER_PREFLIGHT` | Studio scenario, node, port, or surface is unavailable. |
 | `VISUALIZER_CARD_NOT_FOUND` | The requested Cube is absent on that port. |
 | `VISUALIZER_CARD_REQUIRED` | More than one Cube matches a single-card action. |
-| `VISUALIZER_INCOMPATIBLE_OUTPUT` | Studio refuses the destination port. |
+| `VISUALIZER_INCOMPATIBLE_OUTPUT` | Studio refuses the destination port or the clipboard contains cards whose Cube type cannot be confirmed before paste. |
 | `CUBE_CLIPBOARD_EMPTY` | Paste is disabled. |
 | `CUBE_CARD_NAME_INVALID` | Rename requires a valid nonblank name. |
 | `CUBE_EXPORT_UNAVAILABLE` | The Cube export command is disabled or absent. |

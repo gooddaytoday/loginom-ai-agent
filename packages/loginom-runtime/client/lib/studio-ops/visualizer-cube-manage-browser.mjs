@@ -1,8 +1,28 @@
 // Uses the ViewsForm/graph binding and overlay checks of the card driver.
-export function cubeManageSteps(rt, {state, session, root, views, clear, menuClear, menuItem}) {
+export async function cubeManageSteps(rt, {state, session, root, views, clear, menuClear, menuItem}) {
   if (!views || !menuClear) return null;
   const {step, view, arg} = state;
   const {model} = session;
+  if (step === 'report_clipboard_cube_check') {
+    if (!clear || model.FActiveViewGuid) return null;
+    const bg = globalThis.bg;
+    const clip = bg?.viewers?.common?.ModelViewsClipboard;
+    const nodes = clip?.GetBuffer?.()?.Nodes;
+    if (!Array.isArray(nodes) || !nodes.length || !clip.IsPastable?.()) {
+      return {refusal: 'CUBE_CLIPBOARD_EMPTY'};
+    }
+    const incompatible = {refusal: 'VISUALIZER_INCOMPATIBLE_OUTPUT'};
+    if (!bg.IBGCubeViewVendor) return incompatible;
+    try {
+      for (const node of nodes) {
+        const vendor = await node?.get_Vendor?.();
+        if (!await vendor?.QueryInterface?.(bg.IBGCubeViewVendor)) return incompatible;
+      }
+    } catch {
+      return incompatible;
+    }
+    return true;
+  }
   const cube = model.FViewDescList?.[view]?.BaseView;
   const cubeRoot = cube?.FView?.el?.dom;
   if (model.FActiveViewGuid !== view || cube?.constructor?.name !== 'CubeView'
@@ -53,7 +73,7 @@ export async function runCubeManage(page, task, runtime, poll, evaluate, surface
   const {document_id,workflow_id,node_id,output_port,action}=q;
   let changed=false, launched=false, returned=false, stage='scenario', view;
   const surfaceCode = {toString: () => `(rt,args) => (${surface})(rt,args,(runtime,context) =>
-    context.state.step.startsWith('report_export_')
+    (context.state.step.startsWith('report_export_') || context.state.step === 'report_clipboard_cube_check')
       ? (${cubeSteps})(runtime,context)
       : (${cubeReportSteps})(runtime,context,${reportSurface}))`};
   const read=(step,arg)=>{
@@ -153,6 +173,8 @@ export async function runCubeManage(page, task, runtime, poll, evaluate, surface
     } else if (action==='card_paste') {
       const button=await wait('button_state','btnPaste');
       if (button.disabled) return await refuse('CUBE_CLIPBOARD_EMPTY');
+      const clipboard=await wait('report_clipboard_cube_check');
+      if (clipboard.refusal) return await refuse(clipboard.refusal);
       if (button.hasMenu) {
         await read('paste_menu');
         await mutate('paste_port');
