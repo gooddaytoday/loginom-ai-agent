@@ -83,6 +83,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | Chart | [Configure chart data, X, orientation and series](references/studio/visualizer-chart.md) |
 | Chart files, cards and reports | [Export charts and manage cards and reports](references/studio/visualizer-chart-manage.md) |
 | Table data | [Read pages, sort, filter and search](references/studio/visualizer-table.md) |
+| Table layout and export | [Columns, Format and local XLSX/HTML](references/studio/visualizer-table-layout-export.md) |
 | Package variables | [Create, update or delete a variable on the package Variables page](references/studio/variables.md) |
 | Scenario variables | [Read named variables in ports 0, 3 and 4](references/studio/scenario-variables.md) |
 | Connections | [Manage module connection cards and add a reference to the scenario](references/studio/connections.md) |
