@@ -55,6 +55,11 @@ export async function runRestStep(options,ctx,kind,makeCode,parameters,config){
   if(kind==='connection'&&result.status==='NOT_APPLIED'&&result.cleanup_complete===true&&result.effect_possible===false
    &&result.output?.verified===false&&result.output.cleanup_complete===true&&result.output.effect_possible===false)
    error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};
+  if(kind==='connection'&&!checkpoint&&result.status==='AMBIGUOUS'&&result.cleanup_complete===true&&result.effect_possible===true
+   &&result.output?.verified===false&&result.output.cleanup_complete===true&&result.output.effect_possible===true
+   &&result.output.settings_unchanged===true)
+   error.nodePhaseRefusal={phase:'target',status:'FAILED',effect_possible:true,cleanup_complete:true,
+    settings_unchanged:true,verification:'rest_connection_pre_edit_refused'};
   if(kind==='configure'&&result.output?.verified===false&&result.output.failure?.code?.startsWith('REST_CONFIGURE_'))
    error.restConfigureFailure={code:result.output.failure.code,message:error.message};
   throw error;

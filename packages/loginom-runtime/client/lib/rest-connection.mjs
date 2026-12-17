@@ -112,6 +112,7 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
      return await page.locator('.x-window:visible').count()?'question':null;
     });
     if(result==='question'){
+     inConnectionsList=false;
      const question=await page.evaluateHandle(({b,t})=>{
       const visible=e=>e.checkVisibility({checkVisibilityCSS:true}),normalize=s=>s.replace(/\s+/g,' ').trim();
       const c=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller;
@@ -137,9 +138,9 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
       const p=await point(find(yesTid));await guard();
       need(await page.evaluate(q=>{const c=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller;return q.dialog.isConnected&&Ext.getCmp(q.dialog.id)===q.native&&q.native.el.dom===q.dialog&&q.dialog.innerText.replace(/\s+/g,' ').trim()===q.text&&q.yes.isConnected&&q.dialog.contains(q.yes)&&Ext.getCmp(q.yes.id)?.disabled!==true&&c.FController===q.controller&&c.Node.data.node===q.tree&&Ext.getCmp(q.nodeElement.id)?._node?.data?.node===q.node&&Ext.getCmp(q.wizardElement.id)?._node?.data?.node===q.wizardNode&&q.wizardNode.ParentNode===q.node;},question),'Connection confirmation changed before click');
       // An interrupted click leaves deactivation uncertain.
-      effect=true;inConnectionsList=false;
+      effect=true;
       await page.mouse.click(p.x,p.y);
-      cardDeactivated=true;inConnectionsList=true;
+      cardDeactivated=true;
      }finally{await question.dispose();}
     }
     await wait('connection wizard',()=>wizardInput().isVisible());wizardOpen=true;
@@ -163,6 +164,10 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
   closeUneditedWizardAndReturn=async()=>{
    const listRestored=async()=>await list().isVisible()&&!await wizardInput().isVisible();
    if(wizardOpen){
+    if(connectionOwner)need(await page.evaluate(b=>{
+     const c=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller;
+     return c.FController===b.wizard&&c.Node.data.node.ParentNode===b.node&&c.FController.FModelNode===b.node.FConnectionNode;
+    },connectionOwner),'connection wizard owner changed');
     await click(wizard+';btnClose');
     const dialogs=page.locator('.x-window:visible');
     const closed=await wait('connection wizard close or confirmation',async()=>{
@@ -448,7 +453,8 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
   if(!cardMutated&&(wizardOpen||inConnectionsList)){
    try{
     await closeUneditedWizardAndReturn();
-    return {verified:false,cleanup_complete:true,effect_possible:cardDeactivated,error:message};
+    return {verified:false,cleanup_complete:true,effect_possible:cardDeactivated,
+     ...(cardDeactivated?{settings_unchanged:true}:{}),error:message};
    }catch{
     return {verified:false,cleanup_complete:false,effect_possible:true,error:message};
    }

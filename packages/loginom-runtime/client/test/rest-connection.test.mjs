@@ -81,15 +81,17 @@ for(const method of ['POST','PUT','PATCH'])
  cases['reuse_exchange_user_password:'+method]='REST closes an inactive '+method+' without a body before editing settings';
 cases['reuse_exchange_basic:POST']='REST closes an active connection on early refusal and reports deactivation';
 cases['reuse_exchange_oauth:PUT']='REST keeps uncertainty when closing the unedited wizard fails';
+cases['reuse_exchange_user_password:foreign_owner']='REST leaves a foreign connection wizard open on early refusal';
 cases.missing_card='REST returns to the workflow when a saved card is missing';
 for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
  const [stage,variant]=scenario.split(':');
  const missingBody=['POST','PUT','PATCH'].includes(variant);
  const missingCard=stage==='missing_card',closeFailed=missingBody&&stage==='reuse_exchange_oauth';
+ const foreignOwner=variant==='foreign_owner';
  const codeInName=variant==='code';
  const sensitiveCheckpoint=variant==='sensitive'||codeInName,fault=sensitiveCheckpoint?undefined:variant;
  const reusing=stage.startsWith('reuse'),c1=stage.startsWith('c1_');
- const tracksWizard=reusing||missingCard;
+ const tracksWizard=reusing||missingCard||stage==='foreign';
  const auth=stage.startsWith('reuse_exchange_')?stage.slice('reuse_exchange_'.length):null;
  const extended=auth!==null,numberedDialog=auth==='basic';
  const mode=numberedDialog?'segments':'replace';
@@ -100,7 +102,7 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
  let urlPoints=0,tileReads=0,fills=0,visibleChecks=0,parameterReads=0,queryFills=0,palettePoints=0,added=false,label='REST-сервис',url='',paramName='param0',lastSelector='';
  let nativeUrl='',nativeLabel='REST-сервис',pendingUrl=false,pendingLabel=false;
  const settleFields=()=>{if(pendingUrl){nativeUrl=url;label='REST: '+url;pendingUrl=false;}if(pendingLabel){nativeLabel=label;pendingLabel=false;}};
- if(reusing){label='Echo';url='https://httpbin.org/anything';paramName='Key';added=true;}
+ if(reusing||stage==='foreign'){label='Echo';url='https://httpbin.org/anything';paramName='Key';added=true;}
  if(sensitiveCheckpoint){
   label=checkpointName;url='https://demo:fake-pass@example.invalid/service?code=fake-code#fake-fragment';
   paramName='Key';added=true;
@@ -111,7 +113,7 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
   url='https://demo:fake-pass@example.invalid/'+(numberedDialog?'service':':Key')+'?code=fake-code&token=fake-token&apikey=fake-api&keep=ok#fake-fragment';
  }
  let held=false,dragMoves=0,downCount=0,upCount=0,expanded=stage!=='expander',expansions=0;
- let opening=false,confirmations=0,responseType='application/json',responseFills=0,wizardCloses=0,referenceReads=0;
+ let opening=false,confirmations=0,rejectedDialogWaits=0,responseType='application/json',responseFills=0,wizardCloses=0,referenceReads=0;
  let screen='workflow',wizardOpen=false,closePending=false,discardClicks=0,closeConfirmations=0,ownerDisposals=0;
  const askToClose=variant!=='PATCH';
  const closeYes='msgbox-2;tlb;yes';
@@ -153,7 +155,10 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
  const previous={document:globalThis.document,innerWidth:globalThis.innerWidth,innerHeight:globalThis.innerHeight};
  globalThis.innerWidth=1280;globalThis.innerHeight=800;
  const locator=(selector,input=false)=>({
-  count:async()=>selector.includes('pedTimeOut')?(extended?1:0):stage==='reuse_hidden_controls'&&selector.includes(';ReferenceInfo')&&!referenceMoves?0:selector.startsWith('.x-mask')?(closePending?1:0):selector==='.x-window:visible'?(closePending||opening&&!confirmations?1:0):selector.includes('pnlConnections;headercontainer;text_Root>Текущий_модуль>')&&!expanded?0:1,
+  count:async()=>{
+   if(selector.startsWith('.x-mask'))return closePending||stage==='foreign'&&opening?1:0;
+   return selector.includes('pedTimeOut')?(extended?1:0):stage==='reuse_hidden_controls'&&selector.includes(';ReferenceInfo')&&!referenceMoves?0:selector==='.x-window:visible'?(closePending||opening&&!confirmations?1:0):selector.includes('pnlConnections;headercontainer;text_Root>Текущий_модуль>')&&!expanded?0:1;
+  },
   hover:async()=>{assert.ok(selector.includes(';NodesControls'));if(stage==='reuse_hidden_controls'&&!referenceMoves)throw Error('NodesControls is not rendered before body hover');},
   click:async()=>{if(selector.includes('btnShowOutline')){outline=!outline;return;}if(selector.includes('bg-workflow-outline-toolbar')){nativeScale=stage==='placement_reselect'?Math.max(0.3855432894295314,nativeScale/1.1):nativeScale/1.1;zoomClicks++;if(stage==='placement_reselect')navigated=true;return;}assert.ok(selector.includes(';TreeExpander'));expanded=true;expansions++;},
   getAttribute:async()=> 'Уменьшить масштаб',waitFor:async()=>{},
@@ -185,7 +190,7 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
     return fn(closePending?[{innerText:'Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет',querySelectorAll:()=>[yes]}]:[]);
    }
    if(selector.includes('ListViewForm'))return [prefix+';ListViewForm;cntTile;ListView;headercontainer;title_'+(workflowLabel?'workflow':'connections')];
-   if(selector.includes('ConnectionsViewWizard')&&selector.includes('title_'))return missingCard?[]:++tileReads===1&&!reusing&&!sensitiveCheckpoint?[]:[{tid:prefix+';ConnectionsViewWizard;cntTile;ListView;headercontainer;title_0',name:label}];
+   if(selector.includes('ConnectionsViewWizard')&&selector.includes('title_'))return missingCard?[]:++tileReads===1&&!tracksWizard&&!sensitiveCheckpoint?[]:[{tid:prefix+';ConnectionsViewWizard;cntTile;ListView;headercontainer;title_0',name:label}];
    if(selector.includes('pnlConnections'))return expanded?[item]:[];
    if(selector.includes('colName_')){
     if(!added)return [];
@@ -253,9 +258,14 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
   },
   move:async()=>{if(!held&&reusing)referenceMoves++;if(held){dragMoves++;}},
   down:async()=>{assert.equal(palettePoints,2);if(stage==='palette')throw Error('fixture stopped before the sole palette drag');held=true;downCount++;},
-  up:async()=>{held=false;upCount++;}},waitForTimeout:async()=>{if(stage==='plain_label')settleFields();if(stage==='refresh_populated')throw Error('fixture stopped while waiting for existing rows');},
+  up:async()=>{held=false;upCount++;}},waitForTimeout:async()=>{
+   if(stage==='plain_label')settleFields();
+   if(stage==='refresh_populated')throw Error('fixture stopped while waiting for existing rows');
+   if(stage==='foreign'&&opening){rejectedDialogWaits++;throw Error('fixture stopped while waiting on the rejected dialog');}
+  },
   evaluate:async(fn,arg)=>{
    const code=fn.toString();if(reusing&&(code.includes('REST connection reference changed')||code.includes('REST reference source owner differs')||code.includes('actual=b.node.FConnectionNode')))return sourceRead(fn,arg);if(code.includes('packageNode=false')&&checkpointPending&&fault==='owner')return false;
+   if(foreignOwner&&code.includes('b.wizard'))return sourceRead(fn,arg);
    if(code.includes('Prepared graph document changed'))return structuredClone(placementGraph);if(code.includes('FNodes.FCollection.map'))return [{id:'existing',y:stage.startsWith('placement_')?1500:100}];
    if(code.includes('connection palette owner changed'))return vm.runInNewContext('('+code+')',recoveryScope)(arg);
    if(code.includes('q.dialog.isConnected')||code.includes('q.yes.getAttribute'))return nativeRead(fn,arg);
@@ -267,6 +277,13 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
    return true;
   },evaluateHandle:async(fn,arg)=>{
    if(reusing&&fn.toString().includes('Prepared workflow is unavailable'))return {module:{FConnectionsNode:connectionsTree},dispose:async()=>{}};
+   if(foreignOwner&&fn.toString().includes('return {wizard:c.FController,node:')){
+    sourceController.FController={FModelNode:serviceModel};
+    sourceController.Node.data.node={ParentNode:sourceTree};
+    const handle=sourceRead(fn,arg);
+    sourceController.FController={FModelNode:serviceModel};
+    return {...handle,dispose:async()=>{ownerDisposals++;}};
+   }
    if(reusing&&fn.toString().includes('return {wizard:c.FController,node:'))return {node:{FConnectionNode:stage==='reuse_foreign'?{__ObjectId:{Module:'native-module',Instance:18}}:serviceModel},dispose:async()=>{ownerDisposals++;}};
    if(stage.startsWith('refresh')&&fn.toString().includes('Prepared workflow is unavailable'))return {p:recoveryPreparation,workflow:recoveryWorkflow,dispose:async()=>{}};
    if(!confirmation||!fn.toString().includes('Connection list owner differs')&&!fn.toString().includes('Connection deactivation question differs'))return {dispose:async()=>{}};
@@ -278,7 +295,7 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
    connection:{...(stage.startsWith('c5_request_')?{method:'POST',request_content_type:stage.slice(11)}:{}),...(stage.startsWith('c5_response_')?{response_content_type:stage.slice(12)}:{}),name:'Echo',base_url:'https://httpbin.org/anything',...(c1?{method:stage.slice(3),...(stage==='c1_DELETE'?{}:{request_content_type:'application/json'})}:{}),...(['mime','mime_stale'].includes(stage)?{response_content_type:'text/html'}:{})},query_parameters:stage==='plain_label'?[]:[{name:'Key',field:'Key'}]};
   if(extended){
    task.origin='https://example.invalid';
-   task.connection={name:label,...(numberedDialog?{request_content_type:'application/vnd.lab+json',response_content_type:'application/xml',timeout_ms:7500}:{})};
+   task.connection={name:label,...(numberedDialog&&!missingBody?{request_content_type:'application/vnd.lab+json',response_content_type:'application/xml',timeout_ms:7500}:{})};
    task.query_parameters=[{name:paramName,field:'Key'}];
    if(missingBody)task.connection.timeout_ms=7500;
    else task.body_field='Body';
@@ -306,6 +323,16 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
   },nodePlacementViewport,nodePlacementPoint,nodePlacementOverflow,samePlacementGraph,{});
   if(stage.startsWith('c5_')){assert.equal(result.verified,true,result.error);assert.equal(wizardCloses,2);if(stage.startsWith('c5_request_'))assert.equal(result.connection.request_content_type,stage.slice(11));else assert.equal(result.connection.response_content_type,stage.slice(12));return;}
   if(c1){assert.equal(result.verified,true,result.error);assert.equal(result.connection.method,stage.slice(3));if(stage!=='c1_DELETE')assert.equal(result.connection.request_content_type,'application/json');return;}
+  if(foreignOwner){
+   assert.match(result.error,/connection wizard owner changed/);
+   assert.equal(discardClicks,0);
+   assert.equal(screen,'wizard');
+   assert.equal(result.verified,false);
+   assert.equal(result.cleanup_complete,false);
+   assert.equal(result.effect_possible,true);
+   assert.equal(ownerDisposals,1);
+   return;
+  }
   if(missingBody){
    assert.equal(result.verified,false);
    assert.match(result.error,/POST\/PUT\/PATCH requires body_field/);
@@ -321,7 +348,7 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
    assert.equal(responseFills,0);
    assert.equal(wizardCloses,0);
    assert.equal(downCount,0);
-   if(!result.effect_possible&&variant==='POST')await verifyPublicConnectionRefusal(result,placementGraph,task);
+   if(variant==='POST')await verifyPublicConnectionRefusal(result,placementGraph,task);
    return;
   }
   if(missingCard){
@@ -414,7 +441,14 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
   else if(stage==='mime_stale'){assert.match(result.error,/saved connection readback differs/);assert.equal(responseFills,1);assert.equal(wizardCloses,1);assert.equal(result.cleanup_complete,false);assert.equal(result.effect_possible,true);return;}
   else if(stage==='refresh_foreign'){assert.match(result.error,/connection palette owner changed/);assert.equal(refreshes,0);assert.equal(downCount,0);return;}
   else if(stage==='refresh_populated'){assert.match(result.error,/fixture stopped while waiting for existing rows/);assert.equal(refreshes,0);assert.equal(downCount,0);return;}
-  else if(stage==='foreign'){assert.match(result.error,/Pending connection wizard owner differs/);assert.equal(confirmations,0);return;}
+  else if(stage==='foreign'){
+   assert.match(result.error,/Pending connection wizard owner differs/);
+   assert.equal(confirmations,0);
+   assert.equal(rejectedDialogWaits,0);
+   assert.equal(result.cleanup_complete,false);
+   assert.equal(result.effect_possible,true);
+   return;
+  }
   else assert.equal(result.error,stage==='input'?'fixture stopped after the sole reachable fill':stage==='parameter'?'fixture stopped after the typed parameter editor':'fixture stopped before the sole palette drag');
   if(stage==='placement_native'){assert.ok(zoomClicks>0&&zoomClicks<=12);assert.equal(outline,false);assert.equal(downCount,1);assert.equal(upCount,1);}
   if(stage==='placement_crowded'){assert.equal(navigationCalls,1);assert.equal(downCount,1);assert.equal(upCount,1);}
@@ -438,7 +472,7 @@ async function verifyPublicConnectionRefusal(connection,graph,task){
   parameters:{connection:task.connection,query_parameters:task.query_parameters},mappings:[],finish:'execute',
   read:{ports:[],sample_rows:0,require_exact_numbers:false},budgets:{configure_ms:60000,execute_ms:60000,total_ms:60000}};
  const checkpoint=connection.pre_target_checkpoint;
- const outcome={status:checkpoint?'AMBIGUOUS':'NOT_APPLIED',action_key:'node.rest.connection.internal',action_revision:'1',operation_id:request.operation_id+':n1',
+ const outcome={status:connection.effect_possible?'AMBIGUOUS':'NOT_APPLIED',action_key:'node.rest.connection.internal',action_revision:'1',operation_id:request.operation_id+':n1',
   phase:'connection',effect_possible:connection.effect_possible,cleanup_complete:connection.cleanup_complete,output:connection,
   error:{code:'REST_STEP_UNCONFIRMED',message:connection.error},trace:[]};
  const ok={verified:true,cleanup_complete:true,effect_possible:false},events=[];let calls=0;
@@ -459,11 +493,15 @@ async function verifyPublicConnectionRefusal(connection,graph,task){
     checkpoint?makeRestConnectionCode:parameters=>'async()=>('+JSON.stringify({...connection,name:parameters.connection.name})+')',request.parameters,{})})});
  runtime.startNodeApply(request);
  const job=await runtime.waitNodeApply(request.operation_id,{timeoutMs:1000});
- assert.equal(job.outcome?.status,outcome.status,JSON.stringify(job));assert.equal(job.outcome.cleanup_complete,true);
+ const expectedStatus=!checkpoint&&connection.effect_possible?'FAILED':outcome.status;
+ assert.equal(job.outcome?.status,expectedStatus,JSON.stringify(job));assert.equal(job.outcome.cleanup_complete,true);
  if(!checkpoint){
-  assert.equal(events.find(e=>e.phase==='node_step_completed').outcome.status,'NOT_APPLIED');
+  assert.equal(job.outcome.effect_possible,connection.effect_possible);
+  assert.equal(job.outcome.output.pending_phase,null);
+  assert.equal(events.find(e=>e.phase==='node_step_completed').outcome.status,outcome.status);
+  assert.equal(events.find(e=>e.phase==='node_phase_refused')?.receipt.status,expectedStatus);
   assert.equal(runtime.hasUnsettledWork(),false);
-  runtime.assertPreparationAllowed();
+  assert.doesNotThrow(()=>runtime.assertPreparationAllowed());
   assert.equal(calls,1);
   return;
  }
