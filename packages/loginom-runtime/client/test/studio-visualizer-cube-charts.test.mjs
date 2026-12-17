@@ -214,6 +214,7 @@ function createCubeChartsFixture() {
       evaluate: expression => pageOverrides.evaluate ? pageOverrides.evaluate(expression, evaluate) : evaluate(expression),
       mouse: { click: (x, y) => pageOverrides.click ? pageOverrides.click(document.elementFromPoint(x, y))
         : charts.push({ Chart, Panel: { el: { dom: addElement(root, 'div') } } }) },
+      keyboard: pageOverrides.keyboard,
       waitForTimeout: pageOverrides.waitForTimeout ?? (ms => new Promise(resolve => setTimeout(resolve, ms))),
     };
     const task = { ...prepared.browserTask, operationId, deadline: Date.now() + 5500 };
@@ -224,23 +225,24 @@ function createCubeChartsFixture() {
     return receipt.output;
   }
   return {
-    run, writes, fields, charts, chartController: base.FCubeChartController, showCloseConfirm, addElement,
+    run, writes, fields, charts, chartController: base.FCubeChartController, showCloseConfirm, addElement, base, root, views,
     addLoadingMask: () => addElement(root, 'div', { className: 'x-mask' }),
   };
 }
 
-test('Cube chart delete confirms the Studio prompt while DeleteChart(entry) is pending', async () => {
-  const { run, charts, chartController, showCloseConfirm } = createCubeChartsFixture();
+test('Cube chart delete waits for a foreign mask and confirms under the ViewsForm mask', async () => {
+  const { run, charts, chartController, showCloseConfirm, addElement, views } = createCubeChartsFixture();
   await run({ action: 'add' });
   const [target] = charts;
   const calls = [];
-  let prompt, confirm;
+  let prompt, confirm, foreignMask;
   chartController.DeleteChart = async entry => {
     calls.push(entry);
     assert.equal(entry, target);
     await new Promise(resolve => {
-      prompt = showCloseConfirm(null, { message: 'Вы действительно хотите удалить диаграмму "Диаграмма"?' });
+      prompt = showCloseConfirm(views, { message: 'Вы действительно хотите удалить диаграмму "Диаграмма"?' });
       prompt.yesButton.textContent = 'Удалить';
+      foreignMask = addElement(views, 'div', { className: 'x-mask-msg' });
       confirm = resolve;
     });
     charts.splice(charts.indexOf(entry), 1);
@@ -248,19 +250,112 @@ test('Cube chart delete confirms the Studio prompt while DeleteChart(entry) is p
   let closed = false;
   const result = await run({ action: 'delete' }, {
     click(button) {
+      assert.equal(foreignMask.isConnected, false);
       assert.equal(button, prompt.yesButton);
       confirm();
     },
-    waitForTimeout() {
+    waitForTimeout(ms) {
+      if (foreignMask.isConnected) {
+        assert.deepEqual(charts, [target]);
+        foreignMask.remove();
+        return;
+      }
+      if (charts.length) return new Promise(resolve => setTimeout(resolve, ms));
       assert.equal(charts.length, 0);
       prompt.dialog.remove();
       prompt.mask.remove();
+      views.classList.remove('bg-mask-message');
       closed = true;
     },
   });
   assert.deepEqual(calls, [target]);
   assert.equal(closed, true);
   assert.equal(result.charts.length, 0);
+});
+
+test('Cube chart delete confirms its original panel title after rename and ignores a replacement prompt', async () => {
+  const { run, charts, chartController, showCloseConfirm } = createCubeChartsFixture();
+  await run({ action: 'add' });
+  await run({ action: 'rename', title: 'Выручка' });
+  const [target] = charts;
+  let prompt, foreign, confirm;
+  chartController.DeleteChart = async entry => {
+    assert.equal(entry, target);
+    await new Promise(resolve => {
+      prompt = showCloseConfirm(null, { message: 'Вы действительно хотите удалить диаграмму "Диаграмма 1"?' });
+      prompt.yesButton.textContent = 'Удалить';
+      confirm = resolve;
+      queueMicrotask(() => {
+        prompt.dialog.style.display = 'none';
+        foreign = showCloseConfirm(null, { message: 'Вы действительно хотите удалить диаграмму "Чужая диаграмма"?' });
+        foreign.yesButton.textContent = 'Удалить';
+      });
+    });
+    charts.splice(charts.indexOf(entry), 1);
+    prompt.dialog.remove();
+    prompt.mask.remove();
+  };
+  const result = await run({ action: 'delete', chart_title: 'Выручка' }, {
+    click(button) {
+      assert.equal(button, prompt.yesButton);
+      assert.equal(foreign.dialog.isConnected, false);
+      confirm();
+    },
+    waitForTimeout(ms) {
+      if (!foreign.dialog.isConnected) return new Promise(resolve => setTimeout(resolve, ms));
+      foreign.dialog.remove();
+      foreign.mask.remove();
+      prompt.dialog.style.display = '';
+    },
+  });
+  assert.equal(result.charts.length, 0);
+});
+
+test('Cube chart interactions confirm native pivot selection and honor the scrolled grid window', async t => {
+  for (const [interaction, signal, fromRow, fromCol] of [
+    ['select_point', 'element', 0, 0],
+    ['select_point', 'class', 3, 5],
+    ['highlight_cell', 'coordinates', 3, 5],
+  ]) {
+    await t.test(interaction + ' by ' + signal, async () => {
+      const { run, charts, base, root, addElement } = createCubeChartsFixture();
+      await run({ action: 'add' });
+      const { Chart, Panel } = charts[0];
+      const plot = addElement(Panel.el.dom, 'div', { className: 'js-plotly-plot' });
+      plot.rect = { ...plot.rect, left: plot.rect.x, top: plot.rect.y };
+      plot._fullData = [{ y: [12] }];
+      const axis = { _offset: 0, _length: 28, d2p: () => 10 };
+      plot._fullLayout = { xaxis: axis, yaxis: axis };
+
+      const cell = addElement(root, 'div');
+      cell.rect = { ...cell.rect, y: 40, height: 8 };
+      const grid = base.FPivotGrid = { FromRow: fromRow, FromCol: fromCol, FCellEls: [[cell]] };
+      Chart.FromPivotIndexes = (row, col) => {
+        assert.deepEqual([row, col], [fromRow, fromCol]);
+        return [0, 0];
+      };
+      Chart.ToPivotIndexes = (series, point) => {
+        assert.deepEqual([series, point], [0, 0]);
+        return [fromRow, fromCol];
+      };
+
+      const selecting = interaction === 'select_point';
+      const params = selecting ? { series_index: 0, point_index: 0 } : { row_index: fromRow, col_index: fromCol };
+      const keys = [];
+      const result = await run({ action: 'interact', interaction, ...params }, {
+        keyboard: { down: key => keys.push(key), up: key => keys.push(key) },
+        click(element) {
+          assert.equal(element, selecting ? plot : cell);
+          if (signal === 'element') grid.FSelectedEl = cell;
+          if (signal === 'class') cell.classList.add('bg-viewers-cube-pivot-cell-item-selected');
+          if (signal === 'coordinates') grid.FSelection = { x: fromCol, y: fromRow };
+        },
+      });
+      assert.deepEqual(keys, selecting ? ['Alt', 'Alt'] : []);
+      assert.deepEqual(structuredClone(result.pivot_cell), { row_index: fromRow, col_index: fromCol });
+      assert.deepEqual(structuredClone(result.plot_point), { series_index: 0, point_index: 0 });
+    });
+  }
 });
 
 test('Cube chart move and rotate pass the chart controller entry', async () => {

@@ -180,14 +180,17 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
     if (original?.id !== task.operationId || original.controller !== controller || !deletion) return null;
     rt.need(!deletion.failed, 'Cube chart deletion failed');
     if (step === 'deleted') return deletion.settled && clear() && !entries.includes(deletion.entry);
-    if (entry !== deletion.entry) return null;
+    if (entry !== deletion.entry || deletion.settled) return null;
     const dialog = rt.one(rt.classifyOverlays().dialogs, 'Cube chart delete confirmation');
     if (!dialog?.matches('.x-message-box')) return null;
-    const overlay = rt.classifyOverlays({ expectedModal: dialog });
+    const maskedRoot = root.closest?.('.bg-mask-message:not(.x-mask):not(.x-mask-msg)') ?? root;
+    const overlay = rt.classifyOverlays({ expectedModal: dialog, ownedWizard: maskedRoot });
     if (overlay.hasBlockingOverlay || overlay.errorDialogs.length) return null;
-    const message = rt.inside(dialog, 'msgbox;cnt;cnt') ?? dialog;
-    const expected = ('Вы действительно хотите удалить диаграмму "' + deletion.title + '"?').replace(/\s+/g, ' ');
-    if (!rt.text(message).includes(expected)) return null;
+    const message = deletePromptText(dialog);
+    const title = /^Вы действительно хотите удалить диаграмму "(.+)"\?$/.exec(message)?.[1];
+    if (!title || (deletion.dialog
+      ? dialog !== deletion.dialog || message !== deletion.message
+      : title !== String(deletion.title).replace(/\s+/g, ' '))) return null;
     const yes = rt.inside(dialog, 'msgbox;tlb;yes');
     return rt.text(yes) === 'Удалить' ? rt.hitPoint(yes) : null;
   }
@@ -204,9 +207,12 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
     if (!plot_point) return null;
     const pivot_cell = q.interaction === 'highlight_cell' ? { row_index: q.row_index, col_index: q.col_index }
       : pivotCell(await entry.Chart.ToPivotIndexes(q.series_index, q.point_index));
-    const cell = pivot_cell && grid?.FCellEls?.[pivot_cell.row_index]?.[pivot_cell.col_index];
+    const cell = pivot_cell && pivotElement(pivot_cell.row_index, pivot_cell.col_index);
     if (!cell) return null;
-    const selected = cell.getAttribute?.('aria-selected') === 'true' ||
+    const selected = grid.FSelectedEl === cell ||
+      cell.classList?.contains?.('bg-viewers-cube-pivot-cell-item-selected') ||
+      grid.FSelection?.y === pivot_cell.row_index && grid.FSelection?.x === pivot_cell.col_index ||
+      cell.getAttribute?.('aria-selected') === 'true' ||
       grid.FCurrentSelectedCell?.[0] === pivot_cell.row_index && grid.FCurrentSelectedCell?.[1] === pivot_cell.col_index;
     if (!selected) return null;
     return { pivot_cell, plot_point };
@@ -246,12 +252,19 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
   }
   if (q.action === 'delete') {
     const deletion = { entry, title: await read(chart, 'Title') };
+    if (!clear() || controller.FCharts[arg.index] !== entry) return null;
     admission().cubeChartAdmission.deletion = deletion;
     // Studio resolves DeleteChart only after the user responds to the prompt.
     Promise.resolve(controller.DeleteChart(entry)).then(
       () => { deletion.settled = true; },
       () => { deletion.failed = true; },
     );
+    // The prompt opened by this call can use the panel's original title.
+    const dialogs = rt.classifyOverlays().dialogs;
+    if (dialogs.length === 1 && dialogs[0].matches('.x-message-box')) {
+      deletion.dialog = dialogs[0];
+      deletion.message = deletePromptText(deletion.dialog);
+    }
     return true;
   }
   if (q.action === 'toggle') {
@@ -387,6 +400,10 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
     return 'OnExport' + { jpg: 'JPEG', png: 'PNG', svg: 'SVG', pdf: 'PDF' }[format] + 'Click';
   }
 
+  function deletePromptText(dialog) {
+    return rt.text(rt.inside(dialog, 'msgbox;cnt;cnt') ?? dialog);
+  }
+
   function ownedWarningsOnly() {
     const overlays = rt.classifyOverlays();
     return !overlays.dialogs.length && !overlays.menus.length && overlays.blockingMasks.length > 0 &&
@@ -405,9 +422,13 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
     return [row_index, col_index].every(n => Number.isInteger(n) && n >= 0) ? { row_index, col_index } : null;
   }
 
-  function pivotPoint() {
+  function pivotElement(row, col) {
     const grid = base.FPivotGrid;
-    return rt.hitPoint(grid?.FCellEls?.[q.row_index]?.[q.col_index]);
+    return grid?.FCellEls?.[row - (grid.FromRow ?? 0)]?.[col - (grid.FromCol ?? 0)];
+  }
+
+  function pivotPoint() {
+    return rt.hitPoint(pivotElement(q.row_index, q.col_index));
   }
 
   function pointFor(candidate) {
