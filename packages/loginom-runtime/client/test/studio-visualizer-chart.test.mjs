@@ -83,6 +83,35 @@ test('all axes preserve their own scale, bounds, grid, title and dynamics',async
     right:{...axes.right,title:'',user_range:false,min:null,max:null}});
 });
 
+test('switching X between numbers and dates resets implicit bounds and validates explicit bounds',async()=>{
+  const numeric={scale:'linear',user_range:true,min:1,max:10};
+  const dates={user_range:true,min:'2026-03-01',max:'2026-03-02'};
+  for (const [before,request,scale] of [
+    [numeric,{x:{column:'Day'}},'datetime'],
+    [numeric,{x:{scale:'datetime'}},'datetime'],
+    [{...dates,scale:'datetime'},{axes:{x:{scale:'linear'}}},'linear'],
+  ]) {
+    const f=chartFixture();
+    assert.equal((await f.run({axes:{x:before}})).status,'SUCCEEDED');
+    const result=await f.run(request);
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.partialDeepStrictEqual(result.output.axes.x,{scale,user_range:false,min:null,max:null});
+  }
+
+  const f=chartFixture();
+  assert.equal((await f.run({axes:{x:numeric}})).status,'SUCCEEDED');
+  for (const bounds of [{user_range:true},{min:dates.min},{min:1,max:10}]) {
+    const result=await f.run({axes:{x:{scale:'datetime',...bounds}}});
+    assert.equal(result.error?.code,'CHART_AXIS_RANGE_INVALID',JSON.stringify(result));
+    assert.equal(result.effect_possible,false);
+  }
+  const result=await f.run({axes:{x:{scale:'datetime',min:dates.min,max:dates.max}}});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.partialDeepStrictEqual(result.output.axes.x,{
+    scale:'datetime',user_range:true,min:'2026-03-01T00:00:00.000Z',max:'2026-03-02T00:00:00.000Z',
+  });
+});
+
 test('range and axis input errors are rejected before creating a card or applying an editor',async()=>{
   const f=chartFixture();
   for (const left of [
@@ -99,6 +128,16 @@ test('range and axis input errors are rejected before creating a card or applyin
   }
   await assert.rejects(f.run({axes:{x:{dynamic_data:'none'}}}),/unknown field dynamic_data/);
   await assert.rejects(f.run({x:{column:'Step'},axes:{x:{title:'Шаг'}}}),/either x or axes\.x/);
+  assert.deepEqual(f.events,[]);
+  assert.equal(f.atScenario(),true);
+});
+
+test('Chart rejects titles over 200 characters before opening Studio',async()=>{
+  const f=chartFixture();
+  const title='Ж'.repeat(201);
+  for (const patch of [{options:{title}},...['x','left','right'].map(name=>({axes:{[name]:{title}}}))]) {
+    await assert.rejects(f.run(patch),/title: string is too long/);
+  }
   assert.deepEqual(f.events,[]);
   assert.equal(f.atScenario(),true);
 });
@@ -371,6 +410,25 @@ test('chart receipts respect the exact UTF-8 budget in a clean VM',()=>{
   assert.equal(bound(receipt,budget-1).output.fields_truncated,true);
 });
 
+test('Chart read delivers a bounded receipt for oversized titles already in Studio',async()=>{
+  const f=chartFixture();
+  const title='Ж'.repeat(12_000);
+  assertDelivered(await f.run({axes:{right:{title:'Правая'}}}));
+
+  f.setChartTitle(title);
+  const chartRead=await f.run({action:'read'});
+  assertDelivered(chartRead);
+  assert.equal(chartRead.output.options.title,title.slice(0,200));
+  assert.equal(chartRead.output.axes.right.title,'Правая');
+
+  f.setChartTitle('Диаграмма');
+  f.setAxisTitle(0,title);
+  const axisRead=await f.run({action:'read'});
+  assertDelivered(axisRead);
+  assert.equal(axisRead.output.axes.x.title,title.slice(0,200));
+  assert.equal(axisRead.output.options.title,'Диаграмма');
+});
+
 test('wide chart read and configure receipts retain bound fields within the MCP budget',async()=>{
   const columns=Array.from({length:240},(_,i)=>[`NumericColumn_${i}`,4]);
   const f=chartFixture({columns});
@@ -402,7 +460,7 @@ test('oversized series lists deliver a verified ordered prefix on configure and 
   }));
   const f=chartFixture({columns});
   const axes={left:{title:'Левая '.padEnd(160,'Я')},right:{title:'Правая '.padEnd(160,'Я')}};
-  const options={title:'Диаграмма '.padEnd(240,'Я'),scheme:'plotly_gray',background_color:'#1266AA'};
+  const options={title:'Диаграмма '.padEnd(200,'Я'),scheme:'plotly_gray',background_color:'#1266AA'};
   assertDelivered(await f.run({series_add,axes,options}));
   for (const request of [{action:'configure',horizontal:true},{action:'read'}]) {
     const result=await f.run(request);
@@ -920,5 +978,6 @@ function chartFixture({
   });
   return {events,workspaceContext,execute,request,atScenario:()=>controller.FController===scenario,
     setChartTitle:title=>{options.title=title;},
+    setAxisTitle:(index,title)=>{axes[index].title=title;},
     run:patch=>runtime.runStudioOp(findStudioOp('dock_visualizer_chart'),request(patch))};
 }

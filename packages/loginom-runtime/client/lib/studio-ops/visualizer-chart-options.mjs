@@ -42,7 +42,8 @@ function schemas(fields, output=false) {
     if (kind==='color') return [key,color];
     if (kind==='number') return [key,output?{oneOf:[{type:'number'},{const:null}]}:
       {type:'number',minimum:min,maximum:max}];
-    if (kind==='string' || kind==='boolean') return [key,{type:kind}];
+    if (kind==='string') return [key,output?{type:'string'}:{type:'string',maxLength:200}];
+    if (kind==='boolean') return [key,{type:'boolean'}];
     return [key,{enum:Array.isArray(kind)?kind.filter(value=>value!==null):Object.keys(kind)}];
   }));
 }
@@ -100,12 +101,15 @@ export function planChart(task,state,fields,normalize) {
         fields.some(field=>field.name===axis.column && field.data_type==='dtDateTime')) axis.scale='datetime';
     }
     const hasLimits=Object.hasOwn(patch,'min') || Object.hasOwn(patch,'max');
+    const changedDomain=(old.scale==='datetime')!==(axis.scale==='datetime');
+    if (changedDomain && patch.user_range===undefined && !hasLimits) axis.user_range=false;
     const invalid=()=>refusal('CHART_AXIS_RANGE_INVALID');
     if (!axis.user_range) {
       if (hasLimits) return invalid();
       axis.min=axis.max=null;
     } else {
-      if (patch.user_range===true && (patch.min===undefined || patch.max===undefined)) return invalid();
+      if ((changedDomain || patch.user_range===true) && (patch.min===undefined || patch.max===undefined))
+        return invalid();
       for (const key of ['min','max']) {
         axis[key]=normalize(key,axis[key]);
         if (axis.scale==='datetime'?typeof axis[key]!=='string':!Number.isFinite(axis[key])) return invalid();

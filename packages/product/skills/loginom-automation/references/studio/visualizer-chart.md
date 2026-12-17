@@ -42,7 +42,9 @@ Only `left` and `right` accept `dynamic_data` (`none`, `value`, `percent`).
 Set `user_range:true` together with both bounds. Use numbers on `linear`
 and `log` scales and ISO dates or timestamps on `datetime`. Dates and
 timestamps without an offset are interpreted as UTC. When the range is
-already enabled, either bound can be changed independently. Set
+already enabled on the same scale domain, either bound can be changed
+independently. Switching between numeric and datetime scales resets the
+range unless you supply both valid new bounds. Set
 `user_range:false` to restore automatic bounds. Its receipt has `min` and
 `max` set to `null`.
 
@@ -56,7 +58,8 @@ and `x_value`. `default` inherits the general setting.
 
 `options` accepts chart-wide settings.
 
-- `title` sets the title. Use `""` to clear a chart or axis title.
+- Chart and axis titles accept up to 200 characters. Use `""` to clear a
+  title. The receipt may shorten pre-existing titles to fit its byte budget.
 - `decimation` accepts `fast`, `extrema`, `lttb`. `scheme` accepts `default`,
   `plotly_white`, `plotly_gray`, `plotly_dark`, `ggplot2`, `seaborn`.
 - `background_color` and series `color` accept `#RRGGBB`, `#RRGGBBAA` or
