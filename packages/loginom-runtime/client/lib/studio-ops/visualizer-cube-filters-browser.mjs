@@ -200,7 +200,7 @@ export async function cubeFiltersSurface(
     const grouped = q.select_all || q.clear_all || q.invert || q.include_values || q.exclude_values;
     if ((targetType !== 0 && (grouped || masked || q.policy !== undefined))
       || (targetType === 0 && q.loop !== undefined)) return invalid();
-    let paste;
+    let paste, verifiedItems;
     if (q.paste_values) {
       const clipboard = globalThis.navigator?.clipboard;
       if (!globalThis.isSecureContext || !clipboard?.readText) return invalid();
@@ -227,7 +227,7 @@ export async function cubeFiltersSurface(
       const values = q.set_values ?? q.apply_values;
       if (values?.length !== 1) return invalid();
       const { items } = await readMembers();
-      const exact = items.filter(item => Object.is(item.value, values[0]) || item.label === values[0]);
+      const exact = items.filter(item => Object.is(item.value, values[0]));
       if (exact.length !== 1) return valueMissing();
       editor.CheckedIndex = exact[0].index;
     } else if (arrayChanges || grouped) {
@@ -242,13 +242,14 @@ export async function cubeFiltersSurface(
         });
         if (desired.refusal) return desired;
         const changes = items.flatMap((item, i) => desired.checks[i] === item.checked ? [] : [[item, desired.checks[i]]]);
-        const stored = items.filter((_, i) => desired.checks[i] !== editor.Exclusive).map(item => item.label);
-        const bulk = changes.length > 64 && new Set(stored).size === stored.length
-          && stored.every(label => label && !/[\r\n]/.test(label));
+        const stored = items.filter((_, i) => desired.checks[i] !== editor.Exclusive);
+        const labels = stored.map(item => item.label);
+        const bulk = changes.length > 64 && new Set(labels).size === labels.length
+          && stored.every(({ value, label }) => typeof value === 'string' && label && label !== '<null>' && !/[\r\n]/.test(label));
         if (bulk) {
           if (editor.Exclusive) await list.CheckAll();
           else await list.UncheckAll();
-          if (stored.length && !await writeClipboard(ctrl, stored.join(bg.LINE_BREAK))) return valueMissing();
+          if (labels.length && !await writeClipboard(ctrl, labels.join(bg.LINE_BREAK))) return valueMissing();
         } else {
           for (let i = 0; i < changes.length; i += 64) {
             rt.need(owned() && Date.now() < task.deadline - 5000, 'Cube dimension edit interrupted');
@@ -258,12 +259,13 @@ export async function cubeFiltersSurface(
         const updated = await readMembers();
         rt.need(updated.items.length === items.length && updated.items.every((item, i) =>
           item.index === items[i].index && item.checked === desired.checks[i]), 'Cube draft marks unconfirmed');
+        verifiedItems = updated.items;
       }
     }
     ctrl.FChangedCount = await list.get_ChangedCount();
     const after = state();
     const changed = ctrl.FChangedCount > 0 || Object.keys(before).some(key => before[key] !== after[key]);
-    const { items } = masked || (changed && targetType === 0) ? await readMembers() : { items: [] };
+    const items = verifiedItems ?? (masked || (changed && targetType === 0) ? (await readMembers()).items : []);
     const preview = masked ? { checked_count: items.filter(item => item.checked).length, total: items.length } : null;
     if (changed && q.apply !== false) prep().cubeFilterEdit = {
       operation: task.operationId, proof: { ...after, marks: targetType === 0 ? marks(items) : null },
@@ -307,6 +309,7 @@ export async function cubeFiltersSurface(
         }[key];
         const component = field.endsWith('Editor') ? ctrl[field].CurrentEditor : ctrl.Items[field];
         const date = component.isXType?.('datefield') && typeof value === 'string';
+        if (date && !Number.isFinite(Date.parse(value))) return invalid();
         component.setValue(date ? new Date(value) : value);
         const observed = scalar(component.getValue());
         if (date ? Date.parse(observed) !== Date.parse(value) : observed !== value) return invalid();

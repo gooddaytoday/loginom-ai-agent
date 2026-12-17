@@ -42,7 +42,7 @@ const byAction = {
   fact_filter: {
     clear: bool, dimension: field, fact: field, agg: count, relation: choice(...FACT_RELATIONS),
     value: scalar, min: scalar, max: scalar,
-    top_n: { type: 'integer', minimum: 1, maximum: 2 ** 31 - 1 },
+    top_n: { type: 'integer', minimum: 0, maximum: 2 ** 31 - 1 },
     share_percent: { type: 'number', minimum: 0, maximum: 100 },
   },
 };
@@ -295,8 +295,11 @@ async function runCubeFilters(page, task, runtime, poll, evaluate, surface, open
           await click('open_filter');
           await wait('editor');
         }
-        changed = true;
-        await once('copy');
+        let copy;
+        try { copy = await inspect('copy'); }
+        finally { if (!copy?.refusal) changed = true; }
+        if (copy?.refusal) throw Error(copy.refusal);
+        if (copy?.copied !== true) throw Error(task.uncertain);
         extra.copied = true;
       }
       await cancel();

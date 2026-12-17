@@ -24,6 +24,21 @@ test('cube filter preparation validates fact parameter ranges before opening Stu
   assert.equal(prepared.parameters.return_to_scenario, true);
 });
 
+test('both ranking relations accept a zero threshold in the schema and preparation', async () => {
+  const { CUBE_FILTERS_TOOL, prepareCubeFilters } = await import('../lib/studio-ops/visualizer-cube-filters.mjs');
+  const { workspaceContext } = createStudioFixture();
+  const { document_id, workflow_ref } = workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
+  for (const relation of ['top_n', 'bottom_n']) {
+    const prepared = prepareCubeFilters({
+      operation_id: 'filter-zero', document_id, workflow_id: workflow_ref.workflow_id,
+      node_id: 'node', output_port: 'Output_Data-0', action: 'fact_filter',
+      dimension: 'Region', fact: 'Amount', agg: 1, relation, top_n: 0,
+    }, workspaceContext);
+    assert.equal(prepared.parameters.top_n, 0);
+  }
+  assert.equal(CUBE_FILTERS_TOOL.inputSchema.properties.top_n.minimum, 0);
+});
+
 test('member search and paging include rows beyond the rendered buffer', async () => {
   const { cubeMemberWindow } = await import('../lib/studio-ops/visualizer-cube-filters-helpers.mjs');
   const items = Array.from({ length: 50_001 }, (_, index) => ({
@@ -134,7 +149,85 @@ test('Dock refuses to apply a fact filter while the disabled facts grid shows a 
   assert.match(apply.error.message, /stage=editor/);
 });
 
-async function filterCube({ factMaskClass = 'x-mask x-border-box', factMaskText = '' } = {}) {
+test('Dock reads and selects missing and literal <null> members independently', async () => {
+  const ui = await filterCube({ names: ['<null>', '<null>'], values: [null, '<null>'] });
+  const dimension = 'Region';
+  const read = () => ui.run({ action: 'read', dimension });
+  const initial = await read();
+  assert.equal(initial.status, 'SUCCEEDED', JSON.stringify(initial.error));
+  assert.deepEqual(initial.output.values.items.map(item => item.value), [null, '<null>']);
+
+  for (const value of [null, '<null>']) {
+    const update = await ui.run({ action: 'dimension_values', dimension, set_values: [value] });
+    assert.equal(update.status, 'SUCCEEDED', JSON.stringify(update.error));
+    const selected = (await read()).output.values.items.filter(item => item.checked);
+    assert.deepEqual(selected.map(item => item.value), [value]);
+  }
+});
+
+test('single selection uses typed values even when captions coincide', async () => {
+  const action = { action: 'dimension_values', dimension: 'Region', mode: 'single' };
+  const strings = await filterCube({ names: [null, ''] });
+  const blank = await strings.run({ ...action, set_values: [''] });
+  assert.equal(blank.status, 'SUCCEEDED', JSON.stringify(blank.error));
+  assert.equal(blank.output.dimensions[0].selected_index, 1);
+});
+
+test('single and combined reject a string caption for a numeric member', async () => {
+  const numbers = await filterCube({ names: ['0', '1'], values: [0, 1], dataType: 1 });
+  for (const mode of ['single', 'combined']) {
+    const request = { action: 'dimension_values', dimension: 'Region', mode };
+    const rejected = await numbers.run({ ...request, set_values: ['0'] });
+    assert.equal(rejected.status, 'NOT_APPLIED', JSON.stringify(rejected.error));
+    assert.equal(rejected.error.code, 'CUBE_FILTER_VALUE_NOT_FOUND');
+    const selected = await numbers.run({ ...request, set_values: [0] });
+    assert.equal(selected.status, 'SUCCEEDED', JSON.stringify(selected.error));
+    assert.equal(selected.output.dimensions[0].selected_index, 0);
+  }
+});
+
+test('a clipboard refusal before writing reports NOT_APPLIED', async () => {
+  const ui = await filterCube({ secureClipboard: false });
+  for (const action of ['read', 'dimension_values']) {
+    const result = await ui.run({ action, dimension: 'Region', copy_selected: true });
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result.error));
+    assert.equal(result.error.code, 'CUBE_FILTER_INVALID');
+    assert.equal(ui.getClipboard(), '');
+  }
+});
+
+test('clipboard write failure and refusal after applying marks remain ambiguous', async () => {
+  const request = { dimension: 'Region', copy_selected: true };
+  const failedWrite = await filterCube({ clipboardWriteFails: true });
+  const copy = await failedWrite.run({ ...request, action: 'read' });
+  assert.equal(copy.status, 'AMBIGUOUS');
+  assert.equal(copy.error.code, 'CUBE_RESULT_UNCONFIRMED');
+  const refused = await filterCube({ secureClipboard: false });
+  const change = await refused.run({ ...request, action: 'dimension_values', set_values: ['North'] });
+  assert.equal(change.status, 'AMBIGUOUS');
+  assert.equal(change.error.code, 'CUBE_RESULT_UNCONFIRMED');
+});
+
+test('Dock refuses an invalid fact date before sending it to the editor', async () => {
+  const ui = await filterCube({ dateFact: true });
+  const request = { action: 'fact_filter', dimension: 'Region', fact: 'Amount', agg: 0, relation: 'eq' };
+  const bad = await ui.run({ ...request, value: 'not-a-date' });
+  assert.equal(bad.status, 'NOT_APPLIED', JSON.stringify(bad.error));
+  assert.equal(bad.error.code, 'CUBE_FILTER_INVALID');
+  const good = await ui.run({ ...request, value: '2025-01-01T00:00:00.000Z' });
+  assert.equal(good.status, 'SUCCEEDED', JSON.stringify(good.error));
+  assert.equal(good.output.fact_filter.value, '2025-01-01T00:00:00.000Z');
+});
+
+test('an invalid date from Studio has a Cube read-back error', async () => {
+  const { cubeFilterScalar } = await import('../lib/studio-ops/visualizer-cube-filters-helpers.mjs');
+  assert.throws(() => cubeFilterScalar(new Date('not-a-date')), { message: 'CUBE_RESULT_UNCONFIRMED' });
+});
+
+async function filterCube({
+  factMaskClass = 'x-mask x-border-box', factMaskText = '', names = ['North', 'South'], values = names, dataType = 5,
+  secureClipboard = true, clipboardWriteFails = false, dateFact = false,
+} = {}) {
   const { createActionRuntime } = await import('../lib/executor.mjs');
   const { findStudioOp } = await import('../lib/studio-ops/registry.mjs');
   const ui = createStudioFixture();
@@ -179,8 +272,7 @@ async function filterCube({ factMaskClass = 'x-mask x-border-box', factMaskText 
   const rpc = fields => Object.fromEntries(Object.entries(fields).map(([field, value]) => [
     'get_' + field, typeof value === 'function' ? value : async () => value,
   ]));
-  const names = ['North', 'South'];
-  let applied = [true, true], draft = [...applied], mode = 0, exclusive = false, loop = false, selected = 0;
+  let applied = names.map(() => true), draft = [...applied], mode = 0, exclusive = false, loop = false, selected = 0;
   let activeFact = false, relation = 3, operand = 0;
   const included = i => mode === 0 ? applied[i] : i === selected;
   const matrix = {
@@ -197,8 +289,8 @@ async function filterCube({ factMaskClass = 'x-mask x-border-box', factMaskText 
   const list = {
     get_Count: async () => mode === 2 ? draft.filter(Boolean).length : names.length,
     get_ChangedCount: async () => draft.filter((value, i) => value !== applied[i]).length,
-    CheckAll: async () => { draft = [true, true]; },
-    UncheckAll: async () => { draft = [false, false]; },
+    CheckAll: async () => { draft = names.map(() => true); },
+    UncheckAll: async () => { draft = names.map(() => false); },
     ReverseCheckAll: async () => { draft = draft.map(value => !value); },
     SetUsableConditional: async (text, relation, action, sensitive) => {
       maskCalls.push([text, relation, action, sensitive]);
@@ -219,7 +311,7 @@ async function filterCube({ factMaskClass = 'x-mask x-border-box', factMaskText 
           let rejected = 0;
           for (const value of text.split('\n')) {
             const index = names.indexOf(value);
-            if (index >= 0) draft[index] = !exclusive;
+            if (index >= 0 && typeof values[index] === 'string') draft[index] = !exclusive;
             else rejected++;
           }
           writeResult = { RejectedCount: rejected, UnrecognizedCount: 0 };
@@ -231,7 +323,7 @@ async function filterCube({ factMaskClass = 'x-mask x-border-box', factMaskText 
   const dim = rpc({
     Name: 'Region', SourceName: 'Region', DisplayName: 'Region', FilterUsable: true, Count: names.length,
     FilterEnabled: async () => mode !== 0 || !applied.every(Boolean), AcceptedCount: async () => applied.filter(Boolean).length,
-    FilterItemIndex: async () => selected, DataType: 5, ValueList: list,
+    FilterItemIndex: async () => selected, DataType: dataType, ValueList: list,
     Filter: rpc({ FilterType: async () => mode, Exclusive: async () => exclusive, Rollable: async () => loop }),
     CanMoveFilterForward: async () => loop || selected < 1, CanMoveFilterBackward: async () => loop || selected > 0,
   });
@@ -274,15 +366,19 @@ async function filterCube({ factMaskClass = 'x-mask x-border-box', factMaskText 
     hide(dfp);
   });
   hide(dfp);
-  globals.isSecureContext = true;
+  globals.isSecureContext = secureClipboard;
   globals.navigator = { clipboard: {
-    readText: async () => clipboard, writeText: async text => { clipboard = text; },
+    readText: async () => clipboard,
+    writeText: async text => {
+      if (clipboardWriteFails) throw Error('Clipboard write failed');
+      clipboard = text;
+    },
   } };
   globals.Ref = class Ref {};
   globals.bg.LINE_BREAK = '\n';
   globals.bg.TBGClipboardAdapterMode = { camWrite: 1 };
   globals.bg.TBGClipboardFormat = { cfText: 0 };
-  globals.bg.TBGDataType = { dtString: 5 };
+  globals.bg.TBGDataType = { dtInteger: 1, dtString: 5 };
   globals.bg.TBGCubeDimensionFilterType = {};
   globals.bg.ext = { GetEnumMenuItem: (menu, values, type) => type };
   globals.bg.selectRange = (source, start, stop, selector) => selector;
@@ -291,7 +387,7 @@ async function filterCube({ factMaskClass = 'x-mask x-border-box', factMaskText 
     const count = await target.get_Count();
     return read => read({
       Count: count, Items: i => ({
-        Index: i, DisplayName: names[i], get Usable() { return draft[i]; },
+        Index: i, DisplayName: names[i], Value: values[i], get Usable() { return draft[i]; },
         set_Usable: async value => { draft[i] = value; },
       }),
     });
@@ -327,6 +423,7 @@ async function filterCube({ factMaskClass = 'x-mask x-border-box', factMaskText 
     },
     CheckInputValidity: () => true,
     ValueEditor: { CurrentEditor: {
+      isXType: type => dateFact && type === 'datefield',
       setValue: value => { cfp.FCachedFilter.Value = value; },
       getValue: () => cfp.FCachedFilter.Value,
     } },
@@ -429,6 +526,18 @@ test('native clipboard applies all valid values or discards the entire draft', a
   assert.equal(pasted.output.matrix.cells[0][0].numeric_value, 80);
 });
 
+test('large typed selections can retain a missing member or a numeric member', async () => {
+  const names = ['<null>', ...Array.from({ length: 68 }, (_, index) => String(index))];
+  const values = [null, ...Array.from({ length: 68 }, (_, index) => index)];
+  for (const value of [null, 0]) {
+    const ui = await filterCube({ names, values, dataType: 1 });
+    const update = await ui.run({ action: 'dimension_values', dimension: 'Region', set_values: [value] });
+    assert.equal(update.status, 'SUCCEEDED', JSON.stringify(update.error));
+    const read = await ui.run({ action: 'read', dimension: 'Region' });
+    assert.deepEqual(read.output.values.items.filter(item => item.checked).map(item => item.value), [value]);
+  }
+});
+
 test('the native list reader takes complete range batches outside the rendered window', async () => {
   const { readCubeMembers } = await import('../lib/studio-ops/visualizer-cube-filters-helpers.mjs');
   const count = 50_001;
@@ -448,6 +557,19 @@ test('the native list reader takes complete range batches outside the rendered w
   assert.equal(result.items.at(-1).value, 50_000);
   assert.equal(calls.length, 25);
   assert.deepEqual(calls.at(-1), [49_152, 50_001]);
+});
+
+test('a missing share read-back cannot confirm a zero-percent filter', async () => {
+  const { factFilterArguments, cubeFactMatches } = await import('../lib/studio-ops/visualizer-cube-filters-helpers.mjs');
+  const q = { dimension: 'Region', fact: 'Amount', agg: 0, relation: 'share_percent', share_percent: 0 };
+  const current = {
+    enabled: true, dimension: { name: 'Region' }, fact: { name: 'Amount' },
+    cube_function: { display_function_type: 0 }, relation: 2, part_of_total: null,
+  };
+  const fact = factFilterArguments(q);
+  assert.equal(cubeFactMatches({ fact_filter: current }, q, fact), false);
+  current.part_of_total = 0;
+  assert.equal(cubeFactMatches({ fact_filter: current }, q, fact), true);
 });
 
 test('all fact relations use their native IDs and verify only their applicable operands', async () => {

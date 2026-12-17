@@ -18,7 +18,7 @@ export function factFilterArguments(q) {
   if (!q.dimension || !q.fact || !Number.isInteger(q.agg) || q.agg < 0 || relation < 0) return null;
   let fields = {};
   if (relation <= 1) {
-    if (!Number.isInteger(q.top_n) || q.top_n < 1 || q.top_n > 2 ** 31 - 1) return null;
+    if (!Number.isInteger(q.top_n) || q.top_n < 0 || q.top_n > 2 ** 31 - 1) return null;
     fields = { top_n: q.top_n };
   } else if (relation === 2) {
     if (!Number.isFinite(q.share_percent) || q.share_percent < 0 || q.share_percent > 100) return null;
@@ -93,10 +93,9 @@ export function cubeValueChecks(items, q) {
   };
 }
 
-// Studio exposes captions through this collection. Preserve null and never infer
-// typed data from string dimensions. Numeric/logical dimensions may localize captions.
+// Numeric and logical dimensions may localize captions.
 export function cubeMemberValue(label, type, types) {
-  if (label === null || label === '<null>') return null;
+  if (label === null) return null;
   if (type !== undefined && (type === types.dtInteger || type === types.dtFloat)) {
     const number = label.replace(/[\u0020\u00a0\u202f]/g, '').replace(',', '.');
     if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(number) && Number.isFinite(Number(number))) {
@@ -121,7 +120,9 @@ export async function readCubeMembers(list, valueOf, offset = 0, limit = Infinit
     const stop = Math.min(end, start + 2048);
     const read = await bg.selectAsync(list, source => [
       source.Count,
-      bg.selectRange(source, start, stop, item => [item, item.Index, item.DisplayName, item.Usable]),
+      bg.selectRange(source, start, stop, item => [
+        item, item.Index, item.DisplayName, item.Usable, ...(item.Value === undefined ? [] : [item.Value]),
+      ]),
     ]);
     read(data => {
       if (data.Count !== count) throw Error('CUBE_RESULT_UNCONFIRMED');
@@ -130,7 +131,8 @@ export async function readCubeMembers(list, valueOf, offset = 0, limit = Infinit
         if (!item || !Number.isSafeInteger(item.Index) || typeof item.Usable !== 'boolean'
           || item.DisplayName !== null && typeof item.DisplayName !== 'string') throw Error('CUBE_RESULT_UNCONFIRMED');
         items.push({
-          native: item, index: item.Index, label: item.DisplayName ?? '', value: valueOf(item.DisplayName),
+          native: item, index: item.Index, label: item.DisplayName ?? '',
+          value: item.Value === null ? null : valueOf(item.DisplayName),
           checked: item.Usable,
         });
       }
@@ -149,7 +151,8 @@ export function cubeFactMatches(state, q, args) {
     || current.cube_function?.display_function_type !== q.agg) return false;
   return Object.entries(args.fields).every(([key, value]) => {
     if (key === 'top_n') return current.top_bottom_n === value;
-    if (key === 'share_percent') return Math.abs(current.part_of_total - value / 100) < 1e-12;
+    if (key === 'share_percent') return typeof current.part_of_total === 'number'
+      && Math.abs(current.part_of_total - value / 100) < 1e-12;
     const observed = current[key];
     return observed === value || typeof value === 'string' && /^\d{4}-\d{2}-\d{2}/.test(value)
       && typeof observed === 'string' && Date.parse(observed) === Date.parse(value);
@@ -184,7 +187,7 @@ export async function writeCubeClipboard(ctrl, text) {
 export function cubeFilterScalar(value) {
   if (value == null) return null;
   if (typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value)) return value;
-  if (typeof value.toISOString === 'function') return value.toISOString();
+  if (typeof value.toISOString === 'function' && Number.isFinite(value.getTime?.())) return value.toISOString();
   const integer = String(value);
   if (/^[+-]?\d+$/.test(integer)) return Number.isSafeInteger(Number(integer)) ? Number(integer) : integer;
   throw Error('CUBE_RESULT_UNCONFIRMED');
