@@ -1,0 +1,328 @@
+// Serialized with the Cube surface. Match captions and normalized header IDs literally.
+export function resolveCubeDetailCell(grid, request, normalizeHeaderId) {
+  const available = (row, col) => Boolean(grid.FCellEls?.[row]?.[col]);
+  if (request.cell) {
+    const { row_index, col_index } = request.cell;
+    return available(row_index, col_index) ? { row_index, col_index } : { refusal: 'CUBE_CELL_NOT_FOUND' };
+  }
+
+  const path = request.cell_path;
+  const matches = (headers, wanted) => {
+    const parts = headers.filter(part => !part.CaseNode && (part.Caption || part.Total || part.Level >= 0));
+    return parts.length === wanted.length && parts.every((part, index) =>
+      part.Caption === wanted[index] || String(normalizeHeaderId(part.HeaderID) ?? '') === wanted[index]);
+  };
+  const intersect = (headers, wanted) => headers.flatMap((parts, index) =>
+    matches(parts, wanted) ? [{ parts, index }] : []);
+  const rows = intersect(grid.FRowHeadersRaw ?? [], path.row_path);
+  const columns = intersect(grid.FColHeadersRaw ?? [], path.col_path);
+  const filterFact = path.fact !== undefined || path.agg !== undefined || path.display !== undefined;
+  const matchesFact = ({ CaseNode: fact }) => fact
+    && (path.fact === undefined || fact.CaseName === path.fact)
+    && (path.agg === undefined || fact.FunctionType === path.agg)
+    && (path.display === undefined || fact.DisplayFunctionType === path.display);
+  let result;
+  for (const row of rows) {
+    for (const col of columns) {
+      if (!available(row.index, col.index)) continue;
+      if (filterFact && !row.parts.some(matchesFact) && !col.parts.some(matchesFact)) continue;
+      if (result) return { refusal: 'CUBE_CELL_AMBIGUOUS' };
+      result = { row_index: row.index, col_index: col.index };
+    }
+  }
+  return result ?? { refusal: 'CUBE_CELL_NOT_FOUND' };
+}
+
+export function readCubeDetailRowCount(label, modelCount) {
+  const match = /^Кол-во строк данных:\s*(\d+|\d{1,3}(?:[ \u00a0\u202f]\d{3})+)$/u.exec(label.trim());
+  if (!match) return null;
+  const count = Number(match[1].replace(/\s/gu, ''));
+  if (!Number.isSafeInteger(count) || typeof modelCount === 'number' && count !== modelCount) return null;
+  return count;
+}
+
+export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg }, resolveCell, normalize, readCount) {
+  const { all, one, exact, inside, native, visible, hitPoint, text, classifyOverlays, readCompleteStoreRows } = rt;
+  const q = task.parameters;
+  const grid = base.FPivotGrid;
+  const det = base.FDetailingController;
+  const manager = det?.FViewManagers?.[2];
+  const st = manager?.FController;
+  const tag = el => el?.getAttribute('data-tid');
+  const dom = cmp => cmp?.el?.dom;
+  const cubeTag = tag(root);
+  const statTag = cubeTag + ';EmbeddedStatView';
+  const tagged = (el, end) => all('[data-tid]', el).filter(child => tag(child)?.endsWith(end));
+  const suffix = (el, end) => el && one(tagged(el, ';' + end), end);
+  const toolbar = inside(root, statTag + ';tlbTopToolBar');
+  const tool = id => inside(toolbar, statTag + ';tlbTopToolBar;' + id);
+  const point = el => hitPoint(el) ?? { refusal: 'CUBE_DETAIL_CONTROL_UNAVAILABLE' };
+  const dialog = one(exact(cubeTag + ';ModalWindow_RecordsSelector'));
+  const panel = inside(root, statTag + ';pnlSideHistogram');
+  const toggle = { stats_in_rows: 'btnStatisticsInRows', extract_unique: 'btnExtractUniqueValues',
+    order_statistics: 'btnCalculateOrderStatistics' };
+
+  if (step === 'detail_mode_item') {
+    const item = one(tagged(document, ';dtStatistics').filter(el => tag(el).startsWith(cubeTag + ';')));
+    if (!item) return null;
+    const overlay = classifyOverlays();
+    if (overlay.dialogs.length || overlay.blockingMasks.length || overlay.menus.some(menu => !menu.contains(item))) return null;
+    return point(item);
+  }
+  if (step.startsWith('detail_tune_') && step !== 'detail_tune_open') {
+    if (step === 'detail_tune_closed') return !dialog && clear();
+    if (!dialog) return step === 'detail_tune_cancel' && clear() ? true : null;
+    if (classifyOverlays({ expectedModal: dialog, ownedWizard: root }).hasBlockingOverlay) return null;
+    if (step === 'detail_tune_apply') return point(suffix(dialog, 'btnApply'));
+    if (step === 'detail_tune_cancel') return point(suffix(dialog, 'btnCancel'));
+    return tuneRecords();
+  }
+  if (!clear() || base.FStatus !== 4 || !det || !grid) return null;
+  switch (step) {
+    case 'detail_target': {
+      if (!q.cell && !q.cell_path) return { cell: null };
+      const target = resolveCell(grid, q, normalize);
+      return target.refusal ? target : { cell: target };
+    }
+    case 'detail_enable': return det.FDetailing === true || point(suffix(root, 'btnDetailing'));
+    case 'detail_mode': return det.FDetailing && (det.FDetailingType === 2 || point(suffix(root, 'btnDetailingType')));
+    case 'detail_cell': {
+      const current = resolveCell(grid, q, normalize);
+      if (current.refusal) return current;
+      if (current.row_index !== arg.row_index || current.col_index !== arg.col_index) return null;
+      const element = grid.FCellEls?.[arg.row_index]?.[arg.col_index];
+      if (!root.contains(element)) return null;
+      if (!hitPoint(element)) element.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      return point(element);
+    }
+    case 'detail_height': {
+      const detail = native(suffix(root, 'pnlDetailing'));
+      if (typeof detail?.setHeight !== 'function') return { refusal: 'CUBE_DETAIL_CONTROL_UNAVAILABLE' };
+      if (Math.round(dom(detail).getBoundingClientRect().height) !== arg) detail.setHeight(arg);
+      return true;
+    }
+  }
+
+  if (!det.FDetailing || det.FDetailingType !== 2 || det.FCoordsDirty || det.FShowDirty || det.FDetailingTypeDirty
+    || manager.FDisposed || manager.FState !== manager.FAppliedState || manager.FAppliedState?.Status !== 4
+    || st?.FStatus !== 4 || !root.contains(dom(st.FView)) || !toolbar) return null;
+  const inColumns = suffix(dom(st.FView), 'grdStatisticsInColumns');
+  const inRows = suffix(dom(st.FView), 'grdStatisticsInRows');
+  if (Boolean(inColumns) === Boolean(inRows)) return null;
+
+  if (step === 'detail_toggle') {
+    if (arg.name === 'stats_in_rows') return arg.value === Boolean(inRows) || point(tool(toggle[arg.name]));
+    const button = native(tool(toggle[arg.name]));
+    if (button?.enableToggle && button.pressed === arg.value) return true;
+    if (button?.enableToggle || arg.value && button) return point(tool(toggle[arg.name]));
+    return { refusal: 'CUBE_DETAIL_CONTROL_UNAVAILABLE' };
+  }
+  if (step === 'detail_tune_open') return point(tool(arg === 'fields' ? 'btnShowTuneColumns' : 'btnShowTuneStatistics'));
+  if (step === 'detail_histogram_field') {
+    const columnGrid = native(inColumns);
+    const store = columnGrid?.getStore?.();
+    const record = rows(store)?.find(record => record.data?.Name === arg);
+    if (!record) return { refusal: 'CUBE_FIELD_UNAVAILABLE' };
+    const tid = ';colDisplayName_' + arg;
+    const el = one(tagged(dom(st.FView), tid).filter(el =>
+      tag(el).includes(';grdStatisticsInColumns;')));
+    if (!hitPoint(el)) {
+      columnGrid.ensureVisible?.(record);
+      return null;
+    }
+    return hitPoint(el);
+  }
+  if (step === 'detail_histogram_open') {
+    const selected = native(inColumns)?.getSelectionModel?.().getSelection?.();
+    if (selected?.length !== 1 || selected[0].data?.Name !== arg) return null;
+    return panel ? true : point(tool('btnShowHistogram'));
+  }
+  if (step === 'detail_histogram_closed') return !panel;
+  if (step === 'detail_histogram_close') return !panel || point(tool('btnShowHistogram'));
+  if (step.startsWith('detail_histogram_')) {
+    if (!panel) return step === 'detail_histogram_cancel' ? true : null;
+    return histogramStep();
+  }
+  if (step === 'detail_snapshot') return snapshot();
+
+  function rows(store) {
+    const complete = readCompleteStoreRows(store, { maxItems: Number.MAX_SAFE_INTEGER });
+    if (complete.complete) return complete.items;
+    // The local Ext stores may be populated via setData rather than load.
+    if (!store || store.isLoading?.() || store.isBufferedStore || store.isFiltered?.()
+      || store.getRemoteFilter?.() || store.getProxy?.()?.enablePaging) return null;
+    const records = store.getRange?.();
+    return Array.isArray(records) && records.length === store.getCount?.()
+      && !(store.getTotalCount?.() > records.length) ? records : null;
+  }
+
+  function scalar(value) {
+    if (typeof value === 'number') return Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value)) ? value : null;
+    if (typeof value === 'boolean' || typeof value === 'string') return value;
+    if (typeof value === 'bigint') return value.toString();
+    if (value instanceof Date && Number.isFinite(value.valueOf())) return value.toISOString();
+    return null;
+  }
+
+  function snapshot() {
+    const row_count = readCount(text(tool('lblRowCount')), st.FRowCount);
+    const records = rows(st.FStatisticsStore) ?? (row_count === 0 ? [] : null);
+    const config = st.FConfigController;
+    if (row_count == null || !records || !Array.isArray(config?.FStatIndicatorsConfig)) return null;
+    const statistics = config.FStatIndicatorsConfig.filter(item => item.Visible === true).map(item => item.Index);
+    const fieldConfig = config.FColumnInfosConfig;
+    const isShown = (name, index) => {
+      const item = fieldConfig?.find?.(item => item.Name === name || item.Index === index) ?? fieldConfig?.[name];
+      return item?.Visible !== false;
+    };
+    const warnings = [];
+    const metrics = ['HistogramArray', 'BoxPlot', 'Min', 'Max', 'Mean', 'StdDev', 'Disp', 'LowerQuartile', 'Median',
+      'UpperQuartile', 'IQR', 'MedianAbsDev', 'Sum', 'Range', 'NullCount', 'NotNullCount', 'UniqueCount'];
+    const field_stats = records.filter(record => record.data?.Name && isShown(record.data.Name, record.data.Index)).map(({ data }) => {
+      const variant = data.DataType === 6 || data.DataType === 'Variant';
+      if (variant || data.HasConvertError) warnings.push((variant ? 'variant: ' : 'conversion: ')
+        + data.Name + (data.ConvertErrorMsg ? ' — ' + data.ConvertErrorMsg : ''));
+      const values = {};
+      if (row_count && !variant && !data.HasConvertError) {
+        for (const id of statistics) {
+          const key = metrics[id];
+          if (id === 0) values.histogram_available = data.HasHistogram === true;
+          if (id === 1) values.box_plot_available = data.HasOrderStatistics === true;
+          if (id > 1 && key && (id >= 14 || (id >= 7 && id <= 11
+            ? data.HasOrderStatistics === true : data.HasSimpleStatistics === true))) values[key] = scalar(data[key]);
+        }
+      }
+      return { name: data.Name, data_type: scalar(data.DataType), data_kind: scalar(data.DataKind), values };
+    });
+    const checked = (name, flag) => {
+      const button = native(tool(toggle[name]));
+      if (button?.enableToggle && typeof button.pressed === 'boolean') return button.pressed;
+      return records.some(record => flag(record.data));
+    };
+    const export_available = Boolean(suffix(toolbar, 'btnExport'));
+    if (!row_count && export_available) return null;
+    return {
+      cell: arg ?? null, row_count, export_available, statistics_status: row_count ? 'computed' : 'not_computed',
+      stats_in_rows: Boolean(inRows), fields: field_stats.map(field => field.name), statistics,
+      extract_unique: checked('extract_unique', data => data?.UniqueCount != null && data.UniqueCount >= 0),
+      order_statistics: checked('order_statistics', data => data?.HasOrderStatistics === true),
+      splitter_height: Math.round(suffix(root, 'pnlDetailing')?.getBoundingClientRect().height || 0) || null,
+      field_stats, field_stats_truncated: false, warnings,
+    };
+  }
+
+  function tuneRecords() {
+    const recordGrid = native(suffix(dialog, 'grdRecords'));
+    const records = rows(recordGrid?.getStore?.());
+    const column = recordGrid?.getColumnManager?.().getColumns().find(c => tag(dom(c))?.endsWith(';colSelectFlag'));
+    const property = column?.getDataIndex?.() ?? column?.dataIndex;
+    if (!records || !property) return null;
+    const keys = records.map(record => String(record.getId()));
+    const wanted = new Set(arg.values.map(String));
+    if (new Set(keys).size !== records.length || [...wanted].some(key => !keys.includes(key))) {
+      return { refusal: 'CUBE_FIELD_UNAVAILABLE' };
+    }
+    const index = records.findIndex((record, index) => Boolean(record.get(property)) !== wanted.has(keys[index]));
+    if (index < 0) return true;
+    const tid = ';colSelectFlag_' + keys[index];
+    const flag = one(tagged(dialog, tid));
+    if (hitPoint(flag)) return hitPoint(flag);
+    recordGrid.ensureVisible?.(records[index]);
+    return null;
+  }
+
+  function histogramStep() {
+    const controller = st.FHistogramGridController;
+    const histogramGrid = native(suffix(panel, 'grdHistogram'));
+    const store = histogramGrid?.getStore?.();
+    if (!controller || !store) return null;
+    const fail = { refusal: 'CUBE_HISTOGRAM_UNAVAILABLE' };
+    const cmp = tid => native(suffix(panel, tid));
+    const apply = suffix(panel, 'btnModifyOk');
+    const editable = button => visible(button) && !native(button)?.disabled
+      && !button.closest('.x-btn-disabled,[aria-disabled="true"]');
+    if (step === 'detail_histogram_apply' || step === 'detail_histogram_cancel') {
+      const button = step === 'detail_histogram_apply' ? apply : suffix(panel, 'btnModifyCancel');
+      if (step === 'detail_histogram_apply' && !arg) return editable(button) ? fail : true;
+      return editable(button) ? hitPoint(button) : step === 'detail_histogram_apply' ? fail : true;
+    }
+    const widget = {
+      min: cmp('chkBottomBound'), max: cmp('chkUpperBound'),
+      bins: cmp('fldIntervalCount'), include_null: cmp('chkIncludeNullValue'),
+    };
+    const editor = { min: controller.GetBottomBoundEditor?.(), max: controller.GetUpperBoundEditor?.() };
+    const numeric = value => value == null || value === '' ? NaN : Number(value);
+    const read = () => ({
+      min: widget.min?.getValue() ? numeric(editor.min?.getValue()) : null,
+      max: widget.max?.getValue() ? numeric(editor.max?.getValue()) : null,
+      bins: widget.bins ? Number(widget.bins.getValue()) : null,
+      include_null: widget.include_null ? Boolean(widget.include_null.getValue()) : null,
+    });
+    const params = ['min', 'max', 'bins', 'include_null'].filter(key => q[key] !== undefined);
+    const columns = histogramGrid.getColumnManager?.().getColumns() ?? [];
+    const column = id => columns.find(c => tag(dom(c))?.endsWith(';' + id) || c.getItemId?.() === id);
+    const index = column('colHistogramIndex'), mark = column('colHistogramMark');
+    const frequency = column('colHistogramCount'), percentage = column('colHistogramPercentage');
+    const dataKey = c => c?.getDataIndex?.() ?? c?.dataIndex;
+    const sortProperty = c => c?.getSortParam?.() ?? dataKey(c);
+    const sorter = () => store.getSorters?.().getRange?.().find(s =>
+      [sortProperty(mark), sortProperty(frequency)].includes(s.getProperty?.()));
+    const [sortKey, direction] = (q.sort ?? '').split('_');
+    const sortColumn = sortKey === 'value' ? mark : frequency;
+    const confirmsSort = () => sorter()?.getProperty?.() === sortProperty(sortColumn)
+      && sorter()?.getDirection?.() === direction?.toUpperCase();
+    if (step === 'detail_histogram_edit') {
+      if (params.some(key => !widget[key] || widget[key].disabled || typeof widget[key].setValue !== 'function'
+        || key in editor && q[key] !== null && typeof editor[key]?.setValue !== 'function')) return fail;
+      if (q.sort && (!dataKey(sortColumn) || typeof sortColumn.sort !== 'function')) return fail;
+      if (q.display && [frequency, percentage].some(c => typeof c?.setHidden !== 'function')) return fail;
+      const before = read();
+      const edits = params.filter(key => before[key] !== q[key]);
+      for (const key of edits) {
+        if (key in editor) {
+          widget[key].setValue(q[key] !== null);
+          if (q[key] !== null && read()[key] !== q[key]) editor[key].setValue(q[key]);
+        } else if (read()[key] !== q[key]) widget[key].setValue(q[key]);
+      }
+      const after = read();
+      if (params.some(key => after[key] !== q[key] || widget[key].isValid?.() === false
+        || key in editor && q[key] !== null && editor[key].isValid?.() === false)) return fail;
+      return { edited: edits.length > 0 };
+    }
+    if (editable(apply) || store.isLoading?.()) return null;
+    const confirmed = read();
+    if (params.some(key => confirmed[key] !== q[key])
+      || [confirmed.min, confirmed.max, confirmed.bins].some(Number.isNaN)) return fail;
+    if (q.sort && !confirmsSort()) {
+      sortColumn.sort(direction.toUpperCase());
+      if (!confirmsSort()) return fail;
+    }
+    if (q.display) {
+      frequency.setHidden(!q.display.includes('frequency'));
+      percentage.setHidden(!q.display.includes('percentage'));
+    }
+    const display = [!frequency?.isHidden?.() && 'frequency', !percentage?.isHidden?.() && 'percentage',
+      q.display?.includes('cumulative') && 'cumulative'].filter(Boolean);
+    const records = rows(store);
+    if (!records || ![index, mark, frequency, percentage].every(dataKey)) return null;
+    const intervals = records.map(record => ({
+      index: numeric(record.get(dataKey(index))), mark: scalar(record.get(dataKey(mark))),
+      frequency: numeric(record.get(dataKey(frequency))),
+      ...(display.includes('percentage') ? { percentage: scalar(record.get(dataKey(percentage))) } : {}),
+    }));
+    if (intervals.some(bin => !Number.isSafeInteger(bin.index) || bin.index < 0
+      || !Number.isSafeInteger(bin.frequency) || bin.frequency < 0)) return fail;
+    if (display.includes('cumulative')) {
+      let total = 0;
+      for (const bin of [...intervals].sort((a, b) => a.index - b.index)) {
+        total += bin.frequency;
+        bin.cumulative = total;
+      }
+    }
+    const activeSort = sorter();
+    const by = activeSort?.getProperty?.() === sortProperty(mark) ? 'value' : 'frequency';
+    const order = activeSort?.getDirection?.().toLowerCase();
+    return { field: q.field, ...confirmed, sort: by && order ? by + '_' + order : null, display,
+      intervals, intervals_total: intervals.length, intervals_truncated: false };
+  }
+}
