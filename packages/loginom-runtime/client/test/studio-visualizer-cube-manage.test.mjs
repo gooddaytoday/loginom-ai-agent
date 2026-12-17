@@ -222,6 +222,29 @@ test('card lifecycle selects only Cube GUIDs and leaves non-Cubes and other port
   assert.equal((await f.success({action:'card_delete_all', output_port:'Output_Data-1'})).deleted_total, 1);
 });
 
+test('card_paste returns both copied Cube GUIDs when Studio adds the cards on successive ticks', async t => {
+  const f = await fixture(t, {staggerPaste:true});
+  const {cloned_view_guid} = await f.success({action:'card_clone'});
+  await f.success({action:'card_copy', view_guids:[first, cloned_view_guid]});
+
+  const {pasted_view_guids} = await f.success({action:'card_paste', target_node_id:'target'});
+  assert.equal(pasted_view_guids.length, 2);
+  const {cards} = await f.success({action:'cards_list', node_id:'target'});
+  assert.deepEqual(pasted_view_guids, cards.map(row=>row.view_guid));
+});
+
+test('card_cut confirms the Cut buffer and card_paste moves the Cube to another node', async t => {
+  const f = await fixture(t, {delayedCut:true});
+  await f.success({action:'card_copy'});
+  const cut = await f.success({action:'card_cut', return_to_scenario:false});
+  assert.deepEqual(cut.view_guids, [first]);
+  assert.deepEqual(f.cutClipboard(), [first]);
+
+  const paste = await f.success({action:'card_paste', target_node_id:'target'});
+  assert.deepEqual(paste.pasted_view_guids, [first]);
+  assert.deepEqual((await f.success({action:'cards_list'})).cards, []);
+});
+
 test('card_paste refuses a cut Chart before activating Paste', async t => {
   const f = await fixture(t, {otherCard:true, cutClipboard:[other]});
   await f.refuse({action:'card_paste', target_node_id:'target'}, 'VISUALIZER_INCOMPATIBLE_OUTPUT');
@@ -334,6 +357,7 @@ async function fixture(t,options={}) {
   let seq=0, operation=0, downloaded=0, downloadDeletes=0, menuIds=0, browserCalls=0;
   let viewsRoot, reportRoot, currentReport, cubeRoot, dialog, editor, edit, selected=[], control=false;
   let clipboard=options.cutClipboard && {cut:true,ids:options.cutClipboard};
+  const pendingStudioUpdates=[];
   let pasteActivations=0;
   let resolveDownload, lost=options.disconnect, lastStep, pivotGrid;
   const menus=[];
@@ -386,10 +410,10 @@ async function fixture(t,options={}) {
   const sourceRows=new Map([[first,{name:'Sales',port:0,node:'source'}]]);
   if (options.otherCard) sourceRows.set(other,{name:'Sales',port:0,node:'source',chart:true});
   globals.bg.viewers={common:{ModelViewsClipboard:{
-    IsPastable:()=>Boolean(clipboard),
+    IsPastable:()=>Boolean(clipboard && !clipboard.cut),
     GetBuffer:()=>clipboard && {Nodes:clipboard.ids.map(id=>({
       get_Vendor:async()=>sourceRows.get(id).chart?new ChartViewVendor():new CubeViewVendor(),
-    }))},
+    })),Cut:clipboard.cut},
   }}};
   const reportsTree=Object.assign(new ReportsTreeNode(),{ParentNode:pkg,entries:new Set(),children:new Map()});
   const nextId=()=>other.slice(0,-5)+String(++seq).padStart(5,'0');
@@ -495,9 +519,14 @@ async function fixture(t,options={}) {
       btnDelete:()=>removeCards([...selected]),btnDeleteAll:()=>removeCards(Object.keys(model.FViewDescList)),
     });
     function setClipboard(cut) {
-      clipboard={cut,ids:[...selected]};
-      paste.disabled=false;
-      paste.menu={};
+      const ids=[...selected];
+      const update=()=>{
+        clipboard={cut,ids};
+        paste.disabled=false;
+        paste.menu={};
+      };
+      if (options.delayedCut && cut) pendingStudioUpdates.push(update);
+      else update();
     }
     function removeCards(ids) {
       modal('Удалить карточки?','yes',()=>{
@@ -511,9 +540,13 @@ async function fixture(t,options={}) {
         modal('Выбран несовместимый с портом визуализатор','ok',()=>{});
         return;
       }
-      for (const id of clipboard.ids) {
+      for (const [index,id] of clipboard.ids.entries()) {
         const row=sourceRows.get(id);
         if (clipboard.cut) Object.assign(row,{port,node:node.FGuid});
+        else if (options.staggerPaste && index>0) pendingStudioUpdates.push(()=>{
+          sourceRows.set(nextId(),{...row,port,node:node.FGuid});
+          openViews();
+        });
         else sourceRows.set(nextId(),{...row,port,node:node.FGuid});
       }
       if (clipboard.cut) clipboard=null;
@@ -677,6 +710,10 @@ async function fixture(t,options={}) {
       return structuredClone(await value);
     },
     async waitForTimeout() {
+      if (pendingStudioUpdates.length) {
+        pendingStudioUpdates.shift()();
+        return;
+      }
       if (options.delayedPivotGrid && !options.exportDisabled && lastStep==='report_export_button') {
         if (!pivotGrid.FRowHeadersRaw) pivotGrid.FRowHeadersRaw=[];
         else if (!pivotGrid.FRowHeadersRaw.length) pivotGrid.FRowHeadersRaw=['row'];

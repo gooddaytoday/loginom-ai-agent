@@ -1,14 +1,37 @@
 // Uses the ViewsForm/graph binding and overlay checks of the card driver.
-export async function cubeManageSteps(rt, {state, session, root, views, clear, menuClear, menuItem}) {
-  if (!views || !menuClear) return null;
+export async function cubeManageSteps(rt, context) {
+  const {state, session, binding, root, views, clear, menuClear, menuItem, getName, ownedDialog} = context;
+  if (!views) return null;
   const {step, view, arg} = state;
   const {model} = session;
+  if (step === 'report_paste_result') {
+    const panel = model.FPortList?.[binding.port]?.Panel;
+    if (!panel) return null;
+    const byPort = Object.entries(model.FViewDescList ?? {})
+      .filter(([, desc]) => desc.PortPanel === panel)
+      .map(([id]) => id);
+    if (rt.hitPoint(rt.inside(ownedDialog(/несовместим/i), 'msgbox;tlb;ok'))) {
+      return byPort.length === arg.existing.length && byPort.every(id => arg.existing.includes(id))
+        ? {incompatible: true} : null;
+    }
+    if (!clear || model.FActiveViewGuid) return null;
+    const added = byPort.filter(id => !arg.existing.includes(id));
+    return added.length >= arg.expected && added.every(id => getName(id)) ? {ids: added} : null;
+  }
+  if (!menuClear) return null;
+  if (step === 'report_clipboard_ready') {
+    if (!clear || model.FActiveViewGuid) return null;
+    const buf = globalThis.bg?.viewers?.common?.ModelViewsClipboard?.GetBuffer?.();
+    const panel = model.FPortList?.[binding.port]?.Panel;
+    return Array.isArray(buf?.Nodes) && buf.Nodes.length === arg.count && Boolean(buf.Cut) === arg.cut
+      && panel && arg.ids.every(id => model.FViewDescList?.[id]?.PortPanel === panel && getName(id));
+  }
   if (step === 'report_clipboard_cube_check') {
     if (!clear || model.FActiveViewGuid) return null;
     const bg = globalThis.bg;
-    const clip = bg?.viewers?.common?.ModelViewsClipboard;
-    const nodes = clip?.GetBuffer?.()?.Nodes;
-    if (!Array.isArray(nodes) || !nodes.length || !clip.IsPastable?.()) {
+    const nodes = bg?.viewers?.common?.ModelViewsClipboard?.GetBuffer?.()?.Nodes;
+    // Studio 7.4.2 reports IsPastable() as false for Cut even when Paste is enabled.
+    if (!Array.isArray(nodes) || !nodes.length) {
       return {refusal: 'CUBE_CLIPBOARD_EMPTY'};
     }
     const incompatible = {refusal: 'VISUALIZER_INCOMPATIBLE_OUTPUT'};
@@ -21,7 +44,7 @@ export async function cubeManageSteps(rt, {state, session, root, views, clear, m
     } catch {
       return incompatible;
     }
-    return true;
+    return {count: nodes.length};
   }
   const cube = model.FViewDescList?.[view]?.BaseView;
   const cubeRoot = cube?.FView?.el?.dom;
@@ -73,7 +96,8 @@ export async function runCubeManage(page, task, runtime, poll, evaluate, surface
   const {document_id,workflow_id,node_id,output_port,action}=q;
   let changed=false, launched=false, returned=false, stage='scenario', view;
   const surfaceCode = {toString: () => `(rt,args) => (${surface})(rt,args,(runtime,context) =>
-    (context.state.step.startsWith('report_export_') || context.state.step === 'report_clipboard_cube_check')
+    (context.state.step.startsWith('report_export_') || context.state.step.startsWith('report_clipboard_')
+      || context.state.step === 'report_paste_result')
       ? (${cubeSteps})(runtime,context)
       : (${cubeReportSteps})(runtime,context,${reportSurface}))`};
   const read=(step,arg)=>{
@@ -182,7 +206,10 @@ export async function runCubeManage(page, task, runtime, poll, evaluate, surface
         if (button.directPort!==q.target_output_port) return await refuse('VISUALIZER_INCOMPATIBLE_OUTPUT');
         await mutate('button_point','btnPaste');
       }
-      const result=await wait('paste_result',inventory.cards.map(row=>row.view_guid));
+      const result = await wait('report_paste_result', {
+        existing: inventory.cards.map(row => row.view_guid),
+        expected: clipboard.count,
+      });
       if (result.incompatible) {
         await click('message_ok','incompatible');
         await wait('clean_views');
@@ -218,7 +245,11 @@ export async function runCubeManage(page, task, runtime, poll, evaluate, surface
         details={view_guid:view,cloned_view_guid:added};
       } else if (action==='card_copy' || action==='card_cut') {
         await mutate('button_point',action==='card_copy'?'btnCopy':'btnCut');
-        await wait('clipboard_ready',selected);
+        await wait('report_clipboard_ready', {
+          ids: selected,
+          count: selected.length,
+          cut: action === 'card_cut',
+        });
         details={view_guids:selected};
       } else {
         await click('button_point',nativeDeleteAll?'btnDeleteAll':'btnDelete');
