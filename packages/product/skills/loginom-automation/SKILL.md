@@ -88,6 +88,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | Scenario variables | [Read named variables in ports 0, 3 and 4](references/studio/scenario-variables.md) |
 | Connections | [Manage module connection cards and add a reference to the scenario](references/studio/connections.md) |
 | Connection management | [List, rename, reset labels, clone, set access, test, delete, or deactivate module connections](references/studio/connections-management.md) |
+| PostgreSQL | [Configure, verify, connect, or disconnect a PostgreSQL card with SSL](references/studio/connections-postgresql.md) |
 | Submodel and port variables | [Edit local variables, control defaults, and port mappings](references/studio/variables-mapping.md) |
 | Port variables | [Copy variables with a conflict policy in isolated CLI](references/studio/variables-copy.md) |
 | Quick Preview | [Read active table, record form, variable, and tree outputs](references/studio/scenario-preview.md) |
@@ -203,7 +204,7 @@ The resource list is a sample of at most 10 files. Use the node path from the ta
 | XLSX import | `imports.excel` / xlsx | [reference](references/nodes/imports.excel.md) |
 | CSV/TXT import | `imports.text` / delimited | [reference](references/nodes/imports.text.md) |
 | Loginom Data import | `imports.lgd` / native | [reference](references/nodes/imports.lgd.md) |
-| Database import (SQLite) | `imports.database` / table, sql | [reference](references/nodes/imports.database.md) |
+| Database import (SQLite, PostgreSQL) | `imports.database` / table, sql | [reference](references/nodes/imports.database.md) |
 | Loginom Data export | `exports.lgd` / native | [reference](references/nodes/exports.lgd.md) |
 | Formulas, including Var.* | `transform.calculator` / expression | [reference](references/nodes/transform.calculator.md) |
 | Field settings: rename or swap names, label, change type, cache | `transform.reform_columns` / scalar | [reference](references/nodes/transform.reform_columns.md) |

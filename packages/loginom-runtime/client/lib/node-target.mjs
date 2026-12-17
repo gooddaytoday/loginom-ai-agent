@@ -192,7 +192,7 @@ function nativeRestServiceEdge(graph,edge){
   const source=graph.nodes.filter(n=>n.ref.node_id===edge.source),target=graph.nodes.filter(n=>n.ref.node_id===edge.target);
   return edge.output==='connection:0'&&edge.input==='connection:0'&&graph.foreign_links?.filter(tid=>tid===edge.tid).length===1
     &&source.length===1&&target.length===1&&(source[0].type==='bg-vendor-icon-restclientconnection'&&target[0].type==='integration.rest_request'
-     ||source[0].type==='bg-vendor-icon-sqliteunidacdbconnection'&&target[0].type==='imports.database')
+     ||['bg-vendor-icon-sqliteunidacdbconnection','bg-vendor-icon-postgresunidacdbconnection'].includes(source[0].type)&&target[0].type==='imports.database')
     &&source[0].other_ports?.includes('Output_Connection-0')&&target[0].other_ports?.includes('Input_Connection-0')
     &&[source[0],target[0]].every(n=>n.ref.document_id===graph.document_id&&n.ref.workflow_id===graph.workflow_ref.workflow_id);
 }

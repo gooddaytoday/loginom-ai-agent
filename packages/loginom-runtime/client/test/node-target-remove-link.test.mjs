@@ -14,8 +14,8 @@ function fixture({budget=180000,bend=true,duplicate=false,wrongSelection=false,c
   if(service){
     Object.assign(edge,{tid,output:'connection:0',input:'connection:0'});
     graph.links=[];graph.foreign_links=[tid];graph.rest_connection_links=[edge];
-    graph.nodes[0].type='bg-vendor-icon-restclientconnection';graph.nodes[0].other_ports=['Output_Connection-0'];
-    graph.nodes[1].type='integration.rest_request';graph.nodes[1].other_ports=['Input_Connection-0'];
+    graph.nodes[0].type=service==='postgres'?'bg-vendor-icon-postgresunidacdbconnection':'bg-vendor-icon-restclientconnection';graph.nodes[0].other_ports=['Output_Connection-0'];
+    graph.nodes[1].type=service==='postgres'?'imports.database':'integration.rest_request';graph.nodes[1].other_ports=['Input_Connection-0'];
   }
   const page={
     evaluate:async(fn,arg)=>{
@@ -154,4 +154,10 @@ test('D45 persistent selected-link mask retains ambiguity under the original dea
  const f=await run({budget:2000,selectionMasks:1000});
  assert.equal(f.receipt.status,'AMBIGUOUS');assert.equal(f.stats().clicked,1);assert.equal(f.stats().deleted,0);
  assert.ok(f.stats().elapsed<=1000);assert.ok(f.stats().masked>1);assert.equal(f.receipt.cleanup_complete,true);
+});
+
+test('verified PostgreSQL link can be removed from a database import',async()=>{
+ const f=await run({service:'postgres'});
+ assert.equal(f.receipt.status,'SUCCEEDED',JSON.stringify(f.receipt));
+ assert.equal(Boolean(verifyNodeTargetEffect(f.effect,f.graph)),true);
 });

@@ -356,7 +356,10 @@ export async function applyNode({request, operation, handlers, drivers, record,
         state.javascript_wizard_refusal=structuredClone(refusal.proof);
       }
       const importClosed=refusal?.proof?.closed;
-      if(name==='configure'&&request.target.type==='imports.lgd'&&refusal?.verification==='lgd_import_native_refused'
+      if(name==='configure'&&(request.target.type==='imports.lgd'&&refusal?.verification==='lgd_import_native_refused'
+        ||request.target.type==='imports.database'&&refusal?.verification==='database_import_login_prompt_refused'
+          &&operation.cleanupConfirmed===true&&!operation.transportUncertain&&importClosed?.mode==='close'
+          &&importClosed.package_saved===false&&importClosed.node_context?.locked===false)
         &&refusal.phase===name&&refusal.status==='FAILED'&&refusal.effect_possible===true
         &&refusal.cleanup_complete===true&&refusal.settings_unchanged===true&&refusal.execution_started===false
         &&importClosed?.verified===true&&importClosed.cleanup_complete===true&&importClosed.draft_discarded===true
