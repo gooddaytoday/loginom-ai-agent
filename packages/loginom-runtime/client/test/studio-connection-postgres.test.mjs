@@ -36,7 +36,7 @@ test('rejects credentials, unsafe SSL paths, read-only patches and inapplicable 
   assert.throws(() => op().prepare({ ...request, action: 'create' }, createStudioFixture({ readOnly: true }).workspaceContext));
 });
 
-function postgresFixture({ delayTitles = false } = {}) {
+function postgresFixture({ delayTitles = false, resultDelay = 0 } = {}) {
   const f = createStudioFixture();
   const { document, globals, controller, workflow, pkg, components } = f;
   const ref = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref;
@@ -46,6 +46,7 @@ function postgresFixture({ delayTitles = false } = {}) {
   workflow.ParentNode = module;
   const handlers = new Map(), fields = new Map(), records = [], journal = [];
   let tick = Date.now(), chosen, next = 0, operation = 0, tabbed = 0, nativeTest = 'pass', failOpen = false, pendingTitle;
+  let connectionClicks = 0, pendingResult;
   globals.Date = { now: () => tick };
   globals.CSS = { escape: value => value };
   const errorBox = {};
@@ -209,14 +210,22 @@ function postgresFixture({ delayTitles = false } = {}) {
       });
     };
     button(wizard, wizardTid + ';btnTestConnection', 'Тестировать', () => {
+      connectionClicks++;
       if (draft.LoginPrompt) {
         password();
         if (nativeTest === 'interrupt-test') throw Error('Opened the prompt before losing the click response');
+        return;
       }
-      else if (nativeTest === 'fail') box('Loginom 7.4.2', 'Тестирование соединения', 'OK', undefined, true);
-      else box('Тестирование соединения', 'Тестирование соединения прошло успешно', 'OK');
+      const showResult = () => {
+        if (nativeTest === 'fail') box('Loginom 7.4.2', 'Тестирование соединения', 'OK', undefined, true);
+        else box('Тестирование соединения', 'Тестирование соединения прошло успешно', 'OK');
+      };
+      if (!resultDelay) return showResult();
+      const mask = el(wizard, 'connection-mask', { className: 'x-mask-msg' });
+      pendingResult = { at: tick + resultDelay, show: () => { mask.remove(); showResult(); } };
     });
     button(wizard, wizardTid + ';btnExecute', 'Подключить', () => {
+      connectionClicks++;
       if (draft.LoginPrompt && nativeTest !== 'defer') password();
       else { done(); setStatus(row, 1); }
     });
@@ -250,6 +259,10 @@ function postgresFixture({ delayTitles = false } = {}) {
       tick += ms;
       pendingTitle?.();
       pendingTitle = undefined;
+      if (pendingResult && tick >= pendingResult.at) {
+        pendingResult.show();
+        pendingResult = undefined;
+      }
     },
     locator(selector) {
       const node = document.querySelectorAll('#' === selector[0] ? '[id=' + JSON.stringify(selector.slice(1)) + ']' : selector)
@@ -261,7 +274,8 @@ function postgresFixture({ delayTitles = false } = {}) {
   };
   const runtime = createActionRuntime({ ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page), onRecord: record => journal.push(record) });
-  return { records, journal, tabbed: () => tabbed, failOpen: () => { failOpen = true; }, testResult: value => { nativeTest = value; },
+  return { records, journal, tabbed: () => tabbed, connectionClicks: () => connectionClicks,
+    failOpen: () => { failOpen = true; }, testResult: value => { nativeTest = value; },
     async run(action, parameters) {
       const receipt = await runtime.runStudioOp(op(), { ...request, operation_id: 'postgres-' + ++operation, action, ...parameters });
       assert.equal(controller.Node.data.node, workflow);
@@ -343,10 +357,50 @@ test('cleans up an interrupted password prompt and restores the original setting
   }
 });
 
+test('dismisses results arriving at the poll deadline and during wizard cleanup', async () => {
+  for (const [resultDelay, result] of [[52_000, 'pass'], [55_000, 'fail']]) {
+    const f = postgresFixture({ resultDelay });
+    const created = await f.run('create');
+    const select = { connection_id: created.output.connection_id };
+    const config = { ...f.records[0].config };
+    f.testResult(result);
+    const receipt = await f.run('test', { ...select, settings: { comment: 'trial note' } });
+    assert.equal(receipt.status, 'AMBIGUOUS', JSON.stringify(receipt));
+    assert.equal(receipt.error.code, 'POSTGRES_UNCONFIRMED');
+    assert.deepEqual(f.records[0].config, config);
+  }
+});
+
 test('rejects enabling clear_pool with single_session before Studio', () => {
   const { workspaceContext } = createStudioFixture();
   assert.throws(() => op().prepare({ ...request, action: 'create',
     settings: { single_session: true, clear_pool: true } }, workspaceContext), /clear_pool.*single_session: false/);
+});
+
+test('enforces the effective connection timeout only when testing or connecting', async () => {
+  const f = postgresFixture();
+  const created = await f.run('create', { settings: { connection_timeout: 120 } });
+  assert.equal(created.output.settings.connection_timeout, 120);
+  const select = { connection_id: created.output.connection_id };
+  for (const action of ['test', 'connect']) {
+    const refused = await f.run(action, select);
+    assert.equal(refused.status, 'NOT_APPLIED', JSON.stringify(refused));
+    assert.equal(refused.error.code, 'POSTGRES_EDIT_UNAVAILABLE');
+    assert.equal(refused.effect_possible, false);
+  }
+  await assert.rejects(() => f.run('test', { ...select, settings: { connection_timeout: 120 } }), /connection_timeout.*45/);
+  assert.equal(f.connectionClicks(), 0);
+
+  const trial = await f.run('test', { ...select, settings: { connection_timeout: 10 } });
+  assert.equal(trial.output.test_passed, true);
+  assert.equal(trial.output.tested_settings.connection_timeout, 10);
+  assert.equal(trial.output.settings.connection_timeout, 120);
+
+  const boundary = await f.run('update', { ...select, settings: { connection_timeout: 45 } });
+  assert.equal(boundary.output.settings.connection_timeout, 45);
+  assert.equal((await f.run('test', select)).output.test_passed, true);
+  const updated = await f.run('update', { ...select, settings: { connection_timeout: 120 } });
+  assert.equal(updated.output.settings.connection_timeout, 120);
 });
 
 test('switches between clearing the pool and using a single session', async () => {
@@ -406,6 +460,16 @@ test('waits for the default title when refreshing a custom label', async () => {
   assert.equal(refreshed.status, 'SUCCEEDED', JSON.stringify(refreshed));
   assert.equal(refreshed.output.settings.label_mode, 'custom');
   assert.equal(refreshed.output.settings.title, 'pg.example.test:5432:demo');
+});
+
+test('waits for the automatic title after writing the connection string directly', async () => {
+  const f = postgresFixture({ delayTitles: true });
+  const created = await f.run('create');
+  const connection_string = 'pg.example.test:5432:demo';
+  const updated = await f.run('update', { connection_id: created.output.connection_id, settings: { connection_string } });
+  assert.equal(updated.status, 'SUCCEEDED', JSON.stringify(updated));
+  assert.equal(updated.output.label, connection_string);
+  assert.equal(updated.output.settings.title, connection_string);
 });
 
 test('failed creation rolls back only the provisional blank card', async () => {

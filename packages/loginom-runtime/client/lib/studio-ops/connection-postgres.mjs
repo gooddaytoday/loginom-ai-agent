@@ -10,6 +10,7 @@ const statuses = ['untested', 'on', 'off', 'error'];
 const bool = { type: 'boolean' };
 const string = { type: 'string' };
 const timeout = { type: 'integer', minimum: 0, maximum: 2073600 };
+const maxConnectionTimeout = 45;
 const lockNames = { default: 'По умолчанию', infinite: '∞' };
 const labelModes = { auto: 'Автоматическая метка', custom: 'Пользовательская метка' };
 const certModes = { disable: 'Отключена', ca_only: 'Только подпись', full: 'Полная' };
@@ -79,6 +80,7 @@ export const connectionPostgresOp = {
       'Edit a PostgreSQL connection in the prepared writable Studio module. create adds a card, read inspects it,',
       'update patches it, cancel discards a trial patch, test tries it without retaining the patch,',
       'connect activates the existing settings, and disconnect deactivates the card.',
+      `test and connect require an effective connection_timeout of at most ${maxConnectionTimeout} seconds.`,
       'Except for create, select exactly one connection_id or exact label. Use an inactive card except for disconnect.',
       'For create, update, cancel or test pass settings, ssl (also accepted inside settings), or connection_dialog',
       'with server, optional database and apply/cancel. update accepts refresh_title for a custom label.',
@@ -114,6 +116,8 @@ export const connectionPostgresOp = {
     }
     if (patch?.single_session === true && patch.clear_pool === true)
       throw Error('clear_pool requires pool mode (single_session: false)');
+    if (action === 'test' && patch?.connection_timeout > maxConnectionTimeout)
+      throw Error(`test requires connection_timeout <= ${maxConnectionTimeout} seconds`);
     if (!safeAddress(patch?.connection_string ?? '') || !safeAddress(dialog?.server ?? '') ||
         !safeAddress(dialog?.database ?? '') || dialog?.database?.includes(':') ||
         Object.entries(tls ?? patch?.ssl ?? {}).some(([name, path]) => name.endsWith('_path') && path !== '' &&
@@ -126,7 +130,7 @@ export const connectionPostgresOp = {
   },
   browserCode(task) {
     return makeStudioBrowserCode(runPostgres, task, postgresSurface, makeStudioReceipt, guid, safeAddress, {
-      fieldNames, flags, labelModes, certModes, lockNames, statuses, common,
+      fieldNames, flags, labelModes, certModes, lockNames, statuses, common, maxConnectionTimeout,
       ssl: Object.keys(ssl),
     });
   },
@@ -163,7 +167,11 @@ async function runPostgres(page, task, runtime, poll, _evaluate, surface, receip
   const options = () => ({ timeout: Math.max(1, Math.min(3000, task.deadline - Date.now())) });
   const control = name => dispatch('control', name);
   const gesture = async (name, method = 'click', value, before) => {
-    const selector = await wait(() => control(name));
+    const selector = await wait(async () => {
+      // The result can arrive while cleanup is waiting for the wizard to become actionable.
+      if (restoring && name === 'btnClose' && await control('resultOK')) await gesture('resultOK');
+      return control(name);
+    });
     const locator = page.locator(selector);
     if (method === 'click' || method === 'dblclick') await locator[method]({ ...options(), trial: true });
     if (await control(name) !== selector) throw Error('Studio control changed');
@@ -273,9 +281,10 @@ async function runPostgres(page, task, runtime, poll, _evaluate, surface, receip
       expected.connection_string = database ? server + ':' + database : server;
     }
     const defaultTitle = expected.connection_string || 'PostgreSQL';
+    const autoTitle = expected.label_mode === 'auto' && (appliedDialog || Object.hasOwn(patch, 'connection_string'));
     const { settings } = await wait(async () => {
       const current = await dispatch('common');
-      if (!current || (!autoDialogTitle && !p.refresh_title)) return current;
+      if (!current || (!autoTitle && !p.refresh_title)) return current;
       const { title } = current.settings;
       return title === defaultTitle || (p.refresh_title && title === 'PostgreSQL') ? current : null;
     });
@@ -343,6 +352,10 @@ async function runPostgres(page, task, runtime, poll, _evaluate, surface, receip
     }
     let testPassed;
     if (action === 'test' || action === 'connect') {
+      if (trial.connection_timeout > fields.maxConnectionTimeout) {
+        failure = 'POSTGRES_EDIT_UNAVAILABLE';
+        return;
+      }
       await gesture(action === 'test' ? 'btnTestConnection' : 'btnExecute', 'click', undefined, () => { effect = true; });
       const result = await poll(page, task.deadline - 8000, () => dispatch('result'));
       if (result === 'prompt') {
@@ -377,6 +390,7 @@ async function runPostgres(page, task, runtime, poll, _evaluate, surface, receip
         else if (await control('promptOK')) await gesture('promptOK');
         for (const name of ['sslCancel', 'pathCancel']) if (await control(name)) await gesture(name);
         if (await dispatch('where') === 'wizard') await close();
+        else if (await control('resultOK')) await gesture('resultOK');
         if (failure && attemptedCreate && !committed) {
           if (!same(initial, await rows())) {
             const blank = await wait(newBlank);

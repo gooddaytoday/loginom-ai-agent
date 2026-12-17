@@ -39,6 +39,7 @@ supplies the final address when both address inputs are present.
 options. `without_client` is read-only. `session_timeout` and
 `connection_timeout` are integer seconds from 0 to 2073600. `lock_timeout`
 accepts `"default"`, `"infinite"` or integer seconds from 1 to 2147483646.
+`test` and `connect` require an effective `connection_timeout` of at most 45 seconds.
 `clear_pool` works only in pool mode (`single_session: false`).
 
 ## SSL and credentials
