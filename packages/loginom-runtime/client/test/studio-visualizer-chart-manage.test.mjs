@@ -131,6 +131,39 @@ test('card lifecycle selects labels, keeps cut originals until paste and support
   assert.equal(f.chartEntries(),0);
 });
 
+test('report_add selects the source with a left click before opening the toolbar menu',async t=>{
+  const f=await fixture(t);
+  const result=await f.run({action:'report_add'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(f.sourceClicks,['left','right']); // Placement, then verification via «Показать в Отчетах».
+});
+
+test('report_add traverses existing groups in one menu opening',async t=>{
+  const f=await fixture(t);
+  const parent=['North','Quarterly'];
+  const seeded=await f.run({action:'report_add',group_path:parent});
+  assert.equal(seeded.status,'SUCCEEDED',JSON.stringify(seeded));
+  const before=f.addMenuOpens();
+  const group_path=[...parent,'Weekly'];
+  const added=await f.run({action:'report_add',group_path});
+  assert.equal(added.status,'SUCCEEDED',JSON.stringify(added));
+  assert.deepEqual(added.output.group_path,group_path);
+  assert.equal(f.addMenuOpens()-before,1);
+
+  const repeated=await f.run({action:'report_add',group_path,create_groups:false});
+  assert.equal(repeated.status,'SUCCEEDED',JSON.stringify(repeated));
+  assert.equal(repeated.output.already_in_group,true);
+  assert.equal(f.addMenuOpens()-before,2);
+});
+
+test('report_add closes an unfocused toolbar menu on a missing group',async t=>{
+  const f=await fixture(t);
+  const result=await f.run({action:'report_add',group_path:['Missing'],create_groups:false});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error?.code,'CHART_REPORT_GROUP_NOT_FOUND');
+  assert.equal(f.atGraph(),true);
+});
+
 test('report operations handle dynamic menus, both show shapes, and preserve the source on removal',async t=>{
   const f=await fixture(t);
   const a=async (action,patch={})=>{
@@ -223,6 +256,8 @@ async function fixture(t,options={}) {
   let viewsRoot, reportRoot, currentReport, chartRoot, clipboard, dialog, editor, edit, selected=[], control=false;
   let resolveDownload, lost=options.disconnect, lastStep;
   const menus=[];
+  const sourceClicks=[];
+  let addMenuOpens=0;
   const dismiss=()=>{ for (const menu of menus.splice(0)) menu.el.dom.remove(); };
   const el=(parent,tid,click,{ext={},tag='div',text='',className=''}={})=>{
     const element=ui.addElement(parent,tag,{tid,text,className,ext});
@@ -278,6 +313,8 @@ async function fixture(t,options={}) {
       model.FViewDescList[id]=desc;
       el(card,card.getAttribute('data-tid')+';dspViewerDisplayName',options=>{
         selected=control?[...selected,id]:[id];
+        sourceClicks.push(options?.button??'left');
+        model.Items.btnAddToReports.disabled=false;
         if (options?.button==='right') sourceContext(id);
       },{text:row.name});
     }
@@ -331,6 +368,13 @@ async function fixture(t,options={}) {
       const panel=el(viewsRoot,viewsTid+';cntPorts;'+port.FGuid);
       model.FPortList[port.FGuid]={Panel:{...dom(panel),title:'Port '+index}};
     }
+    const addToReports=cmp(el(viewsRoot,viewsTid+';btnAddToReports',undefined,{ext:{disabled:true}}));
+    addToReports.showMenu=()=>{
+      addMenuOpens++;
+      addToReports.menu=menu(addGroups(selected[0],reportsTree));
+    };
+    addToReports.hideMenu=()=>{if (menus.includes(addToReports.menu)) dismiss();};
+    model.Items.btnAddToReports=addToReports;
     drawCards(viewsRoot,model,sourceRows);
     buttons(viewsRoot,{
       btnRename:()=>rename(viewsRoot,openViews),
@@ -410,8 +454,7 @@ async function fixture(t,options={}) {
     return result;
   }
 
-  function sourceContext(id) {
-    dismiss();
+  function addGroups(id,parent) {
     function addHere(group) {
       dismiss();
       if (group.entries.has(id)) {
@@ -420,17 +463,19 @@ async function fixture(t,options={}) {
         toast.querySelectorAll('[data-tid]').forEach(node=>{node.rect={x:0,y:0,width:0,height:0};});
       } else group.entries.add(id);
     }
-    function addGroups(parent) {
-      return [
-        {label:'Без группы',invoke:()=>addHere(parent)},
-        {label:'Создать группу...',invoke:()=>modal('Создание группы','ok',name=>{
-          const group=Object.assign(new ReportsGroupTreeNode(),{FDisplayName:name,ParentNode:parent,entries:new Set(),children:new Map()});
-          parent.children.set(name,group);
-          addHere(group);
-        },true)},
-        ...[...parent.children].map(([label,group])=>({label,children:()=>addGroups(group)})),
-      ];
-    }
+    return [
+      {label:'Без группы',invoke:()=>addHere(parent)},
+      {label:'Создать группу...',invoke:()=>modal('Создание группы','ok',name=>{
+        const group=Object.assign(new ReportsGroupTreeNode(),{FDisplayName:name,ParentNode:parent,entries:new Set(),children:new Map()});
+        parent.children.set(name,group);
+        addHere(group);
+      },true)},
+      ...[...parent.children].map(([label,group])=>({label,children:()=>addGroups(id,group)})),
+    ];
+  }
+
+  function sourceContext(id) {
+    dismiss();
     const placements=group=>[
       ...(group.entries.has(id)?[group]:[]),
       ...[...group.children.values()].flatMap(placements),
@@ -441,12 +486,10 @@ async function fixture(t,options={}) {
     if (reportsTree.entries.has(id))
       choices.push({label:'Без группы',invoke:()=>openReport(reportsTree,id)});
     const controls=menu([
-      {label:'Добавить визуализатор в отчеты',suffix:'btnAddToReports',children:()=>addGroups(reportsTree)},
       {label:'Показать в Отчетах',suffix:'ShowInReportsItemId',disabled:!matches.length,
         invoke:()=>openReport(matches[0],id),children:matches.length>1?()=>choices:undefined},
     ]);
-    controller.FController.Items.btnAddToReports=controls.items.items[0];
-    controls.items.items[1].hasMenu=matches.length>1;
+    controls.items.items[0].hasMenu=matches.length>1;
   }
   function reportContext() {
     dismiss();
@@ -514,7 +557,10 @@ async function fixture(t,options={}) {
       down:async key=>{assert.equal(key,'Control'); control=true;},
       up:async key=>{assert.equal(key,'Control'); control=false;},
       async press(key) {
-        if (key==='Escape') dismiss();
+        if (key==='Escape') {
+          // A toolbar menu opened with showMenu() has no keyboard focus.
+          if (!menus.includes(controller.FController.Items?.btnAddToReports?.menu)) dismiss();
+        }
         else if (key==='Control+a') editor.value='';
         else if (key==='Enter') edit();
       },
@@ -533,6 +579,6 @@ async function fixture(t,options={}) {
   const run=patch=>runtime.runStudioOp(op(),{operation_id:'manage-'+(++operation),document_id:'doc-1',
     workflow_id:'wf-1',node_id:'source',output_port:'Output_Data-0',...patch});
   return {run,runtime,artifacts,downloads:()=>downloaded,downloadDeletes:()=>downloadDeletes,chartEntries:()=>chartEntries,
-    confirmations:()=>confirmations,
+    confirmations:()=>confirmations,sourceClicks,addMenuOpens:()=>addMenuOpens,
     dynamicIds:()=>menuIds,atGraph:()=>controller.FController===scenario,exportFiles:()=>readdir(join(artifacts,'chart-exports'))};
 }

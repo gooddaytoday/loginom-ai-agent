@@ -58,6 +58,13 @@ export async function reportSurface(rt,{
     control.showMenu();
     return true;
   }
+  if (step==='report_hide_menus') {
+    if (!views) return null;
+    binding.reportMenuOwner?.hideMenu?.();
+    model.FCardsContextMenu?.hide?.();
+    globalThis.Ext?.menu?.Manager?.hideAll?.();
+    return true;
+  }
   if (step==='report_add_item' || step==='report_add_item_point') {
     if (!views || !menuClear) return null;
     const {path,name}=arg;
@@ -150,8 +157,8 @@ export async function runChartReport(page,task,ui,view) {
   const hover=point=>page.mouse.move(point.x,point.y);
   const context=()=>ui.click('report_card',view,{button:'right'});
   const dismiss=async()=>{
-    // Escape closes the active menu; repeat only while owned menu layers are open.
-    for (let depth=0; depth<15 && !await ui.read('clean_views'); depth++) await page.keyboard.press('Escape');
+    await ui.read('report_hide_menus');
+    for (let depth=0; depth<5 && !await ui.read('clean_views'); depth++) await page.keyboard.press('Escape');
     await ui.wait('clean_views');
   };
   async function show(path) {
@@ -188,25 +195,26 @@ export async function runChartReport(page,task,ui,view) {
   if (action==='report_add') {
     let repeat=false;
     const parent=[];
-    for (let depth=0;depth<=group_path.length;depth++) {
-      await context();
+    for (;;) {
+      await ui.click('report_card',view);
       await ui.wait('report_add_open');
       for (let index=0;index<parent.length;index++) {
         const item=await ui.wait('report_add_item',{path:parent.slice(0,index),name:parent[index]});
         if (!item.hasSub || !item.point) throw Error('Created report group unavailable');
         await hover(item.point);
       }
+      while (parent.length<group_path.length) {
+        const segment=group_path[parent.length];
+        const item=await ui.wait('report_add_item',{path:parent,name:segment});
+        if (!item.exists || !item.hasSub || !item.point) break;
+        await hover(item.point);
+        parent.push(segment);
+      }
       const segment=group_path[parent.length];
       if (segment===undefined) {
         await ui.mutate('report_add_item_point',{path:parent,name:noGroup});
         repeat=(await ui.wait('report_add_result')).repeat??false;
         break;
-      }
-      const item=await ui.wait('report_add_item',{path:parent,name:segment});
-      if (item.exists && item.hasSub && item.point) {
-        parent.push(segment);
-        await dismiss();
-        continue;
       }
       if (!create_groups) {
         await dismiss();
