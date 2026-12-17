@@ -1,6 +1,7 @@
 import { constants, closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative } from 'node:path';
 import { validateActionParameters } from '../action-catalog.mjs';
+import { createTextRedactor } from '../redact.mjs';
 import { restVendor } from './connection-rest.mjs';
 import {
   STUDIO_ID_SCHEMA, STUDIO_GUID_SCHEMA, studioObjectSchema, prepareStudioScenario,
@@ -75,6 +76,27 @@ function guid(value) {
 const fileParts = value => value.split('/');
 const safeFileRef = value => !/[\\\p{Cc}]/u.test(value) && fileParts(value).every(part =>
   part && part !== '.' && part !== '..' && (process.platform !== 'win32' || !/:|[. ]$/.test(part)));
+const secretOpenFlags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+
+function openLinuxSecret(root, parts, leaf) {
+  const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+  let dirFd = openSync(root, directoryFlags);
+  try {
+    if (!fstatSync(dirFd).isDirectory()) throw Error();
+    for (const part of parts) {
+      const parentFd = dirFd;
+      dirFd = undefined;
+      try {
+        dirFd = openSync(`/proc/self/fd/${parentFd}/${part}`, directoryFlags);
+      } finally {
+        closeSync(parentFd);
+      }
+    }
+    return openSync(`/proc/self/fd/${dirFd}/${leaf}`, secretOpenFlags);
+  } finally {
+    if (dirFd !== undefined) closeSync(dirFd);
+  }
+}
 
 function readSecret(ref) {
   try {
@@ -85,22 +107,28 @@ function readSecret(ref) {
       const dir = process.env.LOGINOM_REST_SECRETS_DIR;
       if (!dir || !isAbsolute(dir) || !safeFileRef(ref.file)) throw Error();
       const root = realpathSync(dir);
-      if (!lstatSync(root).isDirectory()) throw Error();
       const parts = fileParts(ref.file);
       const leaf = parts.pop();
-      let parent = root;
-      for (const part of parts) {
-        parent = join(parent, part);
-        if (!lstatSync(parent).isDirectory()) throw Error();
-      }
-      const path = join(parent, leaf);
-      const before = lstatSync(path);
-      if (!before.isFile() || relative(root, realpathSync(path)) !== relative(root, path)) throw Error();
-      const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+      let fd, before, path;
       try {
+        if (process.platform === 'linux') {
+          fd = openLinuxSecret(root, parts, leaf);
+        } else {
+          let parent = root;
+          if (!lstatSync(parent).isDirectory()) throw Error();
+          for (const part of parts) {
+            parent = join(parent, part);
+            if (!lstatSync(parent).isDirectory()) throw Error();
+          }
+          path = join(parent, leaf);
+          before = lstatSync(path);
+          if (!before.isFile() || relative(root, realpathSync(path)) !== relative(root, path)) throw Error();
+          fd = openSync(path, secretOpenFlags);
+        }
         const stat = fstatSync(fd);
-        if (!stat.isFile() || stat.dev !== before.dev || stat.ino !== before.ino || stat.size > 4096 ||
-            relative(root, realpathSync(path)) !== relative(root, path)) throw Error();
+        if (!stat.isFile() || stat.size > 4096) throw Error();
+        if (before && (stat.dev !== before.dev || stat.ino !== before.ino ||
+            relative(root, realpathSync(path)) !== relative(root, path))) throw Error();
         const bytes = Buffer.alloc(4097);
         let count = 0;
         while (count < bytes.length) {
@@ -111,7 +139,7 @@ function readSecret(ref) {
         if (count > 4096) throw Error();
         value = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, count)).replace(/\r?\n$/, '');
       } finally {
-        closeSync(fd);
+        if (fd !== undefined) closeSync(fd);
       }
     }
     if (!value || /[\0\r\n]/.test(value)) throw Error();
@@ -132,7 +160,9 @@ function validate(request) {
       (own('refresh_title') && action !== 'update') ||
       (own('accept_empty') && !['create', 'update'].includes(action)) ||
       (own('allow_deactivate') && !['read', 'update', 'cancel', 'test'].includes(action)) ||
-      (patch.title !== undefined && (patch.label_mode === 'auto' || refresh_title))) throw Error('Invalid arguments for REST action');
+      (refresh_title && patch.label_mode === 'auto') ||
+      (patch.title !== undefined && (!patch.title.trim() || patch.label_mode === 'auto' || refresh_title)))
+    throw Error('Invalid arguments for REST action');
 
   const url = patch.base_url;
   if (url !== undefined && url !== '') {
@@ -235,7 +265,7 @@ export const connectionRestWizardOp = {
     }
     return makeStudioBrowserCode(runRestWizard, { ...task, parameters }, restSurface, makeStudioReceipt, guid, {
       fieldNames, authFields, modes, types, methods, authModes, statuses, restVendor, secretFields,
-    }, values);
+    }, values, createTextRedactor, createRestTextRedactor);
   },
   cleanup(operation) {
     resolvedSecrets.delete(operation.id);
@@ -264,7 +294,38 @@ export const connectionRestWizardOp = {
   inspectInstruction: 'Inspect the original operation_id and prepared module before retrying.',
 };
 
-async function runRestWizard(page, task, runtime, poll, _evaluate, surface, receipt, guid, spec, secrets) {
+function createRestTextRedactor(createTextRedactor) {
+  const { text, secretField } = createTextRedactor();
+  const marker = '[redacted]';
+  const credentialName = /(?:^|[_-])(?:auth|key|sig|signature|credential)(?:$|[_-])/i;
+  const sensitive = key => secretField(key) || credentialName.test(key);
+  const parts = /(https?:\/\/[^\s<>"`]+|\b(?:access[_-]?token|token|api[_-]?key|password|passwd|secret|auth|key|sig|signature|credential)\s*=\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&}]+))/gi;
+
+  return value => value.split(parts).map((part, index) => {
+    if (index % 2 === 0) return text(part);
+    if (!/^https?:\/\//i.test(part)) return part.slice(0, part.indexOf('=') + 1) + marker;
+    try {
+      const url = new URL(part);
+      const original = url.href;
+      url.username = '';
+      url.password = '';
+      for (const segment of url.pathname.split('/')) {
+        const decoded = decodeURIComponent(segment);
+        if (secretField(decoded) || [...decoded.matchAll(/;([^;=]+)=/g)].some(([, key]) => sensitive(key)))
+          return url.origin + '/';
+      }
+      for (const key of new Set(url.searchParams.keys())) {
+        if (sensitive(key)) url.searchParams.set(key, marker);
+      }
+      if (/(?:token|password|passwd|secret|key|auth|sig|credential|cookie)/i.test(decodeURIComponent(url.hash)))
+        url.hash = marker;
+      return url.href === original ? part : url.href.replaceAll('%5Bredacted%5D', marker);
+    } catch { return '[URL omitted: invalid]'; }
+  }).join('');
+}
+
+async function runRestWizard(page, task, runtime, poll, _evaluate, surface, receipt, guid, spec, secrets,
+  createTextRedactor, createRestTextRedactor) {
   const p = task.parameters, patch = p.settings ?? {}, credentials = p.auth;
   const { action, document_id, workflow_id } = p;
   let handle, initial, target, result, failure, created = false, committed = false;
@@ -274,6 +335,13 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
   const control = name => send('control', name);
   const requireState = where => wait(async () => await send('where') === where && await send('quiet'));
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+  const redactText = createRestTextRedactor(createTextRedactor);
+  function redactSettings(settings) {
+    for (const [name, value] of Object.entries(settings)) {
+      if (typeof value === 'string') settings[name] = redactText(value);
+    }
+    for (const row of settings.url_parameters) row.name = redactText(row.name);
+  }
 
   async function gesture(name, method = 'click', value, before) {
     const selector = await wait(() => control(name));
@@ -310,15 +378,15 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
     await gesture('row');
   }
   async function open(row) {
+    if (row.status === 'on' && !p.allow_deactivate) {
+      failure = 'REST_ACTIVE_DEACTIVATE_REQUIRED';
+      return false;
+    }
     await select(row);
     await gesture('btnConfigConnection');
     const stage = await wait(async () => await send('where') === 'wizard' ? 'wizard'
       : await control('deactivateNo') ? 'deactivate' : null);
-    if ((row.status === 'on' || stage === 'deactivate') && !p.allow_deactivate) {
-      if (stage !== 'deactivate') {
-        effect = true;
-        throw Error('REST_UNCONFIRMED');
-      }
+    if (stage === 'deactivate' && !p.allow_deactivate) {
       await gesture('deactivateNo');
       await requireState('list');
       if ((await currentRow()).status !== 'on') {
@@ -469,7 +537,7 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
     if (labelMode === 'auto' && (patch.base_url !== undefined || patch.label_mode !== undefined)) {
       const baseURL = patch.base_url ?? before.settings.base_url;
       const title = baseURL ? 'REST: ' + baseURL : 'REST-сервис';
-      await wait(async () => (await send('field', 'title'))?.value === title);
+      await wait(async () => redactText((await send('field', 'title'))?.value ?? '') === redactText(title));
     }
     if (p.refresh_title) {
       const field = await send('field', 'title');
@@ -477,7 +545,10 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
       await wait(async () => (await send('field', 'title'))?.value === 'REST-сервис');
     }
     if (patch.extract_url_params) {
-      if (await wait(() => send('extractState')) === 'ready') await gesture('btnGetURLParam');
+      if (await wait(() => send('extractState')) === 'ready') {
+        await gesture('btnGetURLParam');
+        await wait(async () => await send('extractState') === 'disabled');
+      }
       if (patch.url_parameters) await wait(async () => {
         const extracted = await params();
         return extracted.length === patch.url_parameters.length &&
@@ -487,7 +558,10 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
     if (patch.url_parameters) await synchronize(patch.url_parameters.map(row => ({
       name: row.name, type: row.type ?? 'string',
     })), mode);
-    if (patch.refresh_example && await control('btnExampleURLRefresh')) await gesture('btnExampleURLRefresh');
+    if (patch.refresh_example && await control('btnExampleURLRefresh')) {
+      await gesture('btnExampleURLRefresh');
+      await wait(async () => !(await control('btnExampleURLRefresh')));
+    }
     const expectedAuth = credentials ? await authState(true) : before.auth;
     const after = await snapshot();
     const changed = Object.keys(spec.fieldNames).filter(name => Object.hasOwn(patch, name));
@@ -505,7 +579,8 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
   }
 
   async function execute() {
-    handle = await page.evaluateHandle(`(${surface})(${JSON.stringify(task)},${runtime},${guid},${JSON.stringify(spec)})`);
+    handle = await page.evaluateHandle(
+      `(${surface})(${JSON.stringify(task)},${runtime},${guid},${JSON.stringify(spec)},(${createRestTextRedactor})(${createTextRedactor}))`);
     await requireState('scenario');
     await toModule();
     await gesture('connections', 'dblclick');
@@ -516,7 +591,7 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
       await gesture('vendor', 'dblclick', undefined, () => { created = true; effect = true; });
       target = await wait(newBlank);
     } else {
-      const matches = initial.filter(row => p.connection_id ? row.connection_id === guid(p.connection_id) : row.label === p.label);
+      const matches = initial.filter(row => p.connection_id ? row.connection_id === guid(p.connection_id) : row.matches_label);
       if (matches.length !== 1) { failure = matches.length ? 'CONNECTION_LABEL_AMBIGUOUS' : 'CONNECTION_NOT_FOUND'; return; }
       target = matches[0];
     }
@@ -568,7 +643,7 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
     }
     let testPassed;
     if (action === 'test') {
-      await gesture('btnURLTest');
+      await gesture('btnURLTest', 'click', undefined, () => { effect = true; });
       testPassed = await wait(() => send('result')) === 'passed';
       await gesture('resultOK');
     }
@@ -600,20 +675,31 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
           }
           effect = false;
         }
-        if (result && !failure) {
-          const row = await currentRow();
-          if ((row.status === 'on') !== (action === 'connect')) throw Error('REST_UNCONFIRMED');
-          Object.assign(result, { document_id, workflow_id, action, connection_id: row.connection_id,
-            provider: 'rest', label: row.label, status: row.status, active: row.status === 'on' });
-          if (result.auth) result.auth.secret_applied = secretApplied;
-        }
+        const row = result && !failure ? await currentRow() : null;
         if (await send('where') === 'list') await toModule();
         if (await send('where') === 'module') await gesture('scenario', 'dblclick');
         await requireState('scenario');
+        clean = true;
+        if (row) {
+          const preserveStatus = action === 'cancel' || (action === 'read' && target.status !== 'on');
+          if ((preserveStatus && row.status !== target.status) || (row.status === 'on') !== (action === 'connect')) {
+            effect = true;
+            throw Error('REST_UNCONFIRMED');
+          }
+          if (action === 'test' && row.status === target.status) effect = false;
+          Object.assign(result, { document_id, workflow_id, action, connection_id: row.connection_id,
+            provider: 'rest', label: row.label, status: row.status, active: row.status === 'on' });
+          if (result.auth && ['create', 'update'].includes(action)) result.auth.secret_applied = secretApplied;
+        }
       }
       clean = true;
     } catch { failure ??= 'REST_UNCONFIRMED'; }
     try { await handle?.dispose(); } catch {}
+  }
+  if (clean && !failure && result) {
+    if (result.settings) redactSettings(result.settings);
+    if (result.tested_settings) redactSettings(result.tested_settings);
+    if (result.example_url !== undefined) result.example_url = redactText(result.example_url);
   }
   return receipt(task, {
     actionKey: 'connection.rest', status: !clean || (failure && effect) ? 'AMBIGUOUS' : failure ? 'NOT_APPLIED' : 'SUCCEEDED',
@@ -621,7 +707,7 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
   });
 }
 
-function restSurface(task, runtime, guid, spec) {
+function restSurface(task, runtime, guid, spec, redactText) {
   const ui = runtime(task), ext = globalThis.bg.ext;
   const { workflow, pkg, prep, prepare, main, conn, card, prefix, app, owner, tab } = ui.requireSession();
   const module = workflow?.ParentNode, connections = module?.FConnectionsNode, packageFile = pkg.PackageFileName;
@@ -643,7 +729,6 @@ function restSurface(task, runtime, guid, spec) {
   const blank = row => isRest(row) && row.Title === 'REST-сервис' && row.ConnectionPath === '' &&
     row.GeneratedTitle === true && row.ConnectionStatus === 0 && row.Deletable === true;
   const errorBox = () => ext.errormessage?.ErrorMsg?.FInstance?.FMessageBox;
-  const safeURL = value => String(value ?? '').replace(/(https?:\/\/)[^/?#\s]*@/gi, '$1');
 
   function completeRows(store, limit) {
     const source = ext.GetStoreSource?.(store) ?? store;
@@ -853,7 +938,7 @@ function restSurface(task, runtime, guid, spec) {
             return null;
           }
           if (field.value === null) return null;
-          settings[name] = ['title', 'base_url'].includes(name) ? safeURL(field.value) : field.value;
+          settings[name] = field.value;
         }
         settings.url_parameters = params;
         const example = ui.native(exact(inner + 'txtExampleURL', wizard))?.getValue?.();
@@ -862,7 +947,7 @@ function restSurface(task, runtime, guid, spec) {
           auth: 'authOpen', test: 'btnURLTest', connect: 'btnExecute', finish: 'btnDone',
           refresh_example: 'btnExampleURLRefresh', extract_url_params: 'btnGetURLParam',
         })) enabledControls[name] = Boolean(selector(wizardButton(button)));
-        return { settings, example_url: safeURL(example), enabled: enabledControls };
+        return { settings, example_url: String(example ?? ''), enabled: enabledControls };
       }
       if (phase === 'control' && valid && ['paramRow', 'paramAction', 'nameCell', 'typeCell'].includes(command)) {
         const record = records[params.findIndex(row => row.name === (command === 'paramAction' ? argument : name))];
@@ -903,14 +988,17 @@ function restSurface(task, runtime, guid, spec) {
     const records = completeRows(view.Store, 200);
     if (!records) return null;
     const rows = await Promise.all(records.map(async ({ data }) => ({
-      connection_id: await id(data.Data), label: data.Title, path: data.ConnectionPath,
+      connection_id: await id(data.Data), path: data.ConnectionPath,
       status: status(data), rest: isRest(data), blank: blank(data),
     })));
     const currentRecords = completeRows(view.Store, 200);
     if (controller.FController !== view || !currentRecords || currentRecords.length !== records.length ||
         !records.every((record, index) => currentRecords[index] === record) || rows.some(row => !row.connection_id || !row.status) ||
         new Set(rows.map(row => row.connection_id)).size !== rows.length) return null;
-    if (phase === 'rows') return rows;
+    if (phase === 'rows') return rows.map((row, index) => {
+      const label = records[index].data.Title;
+      return { ...row, label: redactText(String(label ?? '')), matches_label: label === task.parameters.label };
+    });
     if (phase === 'control' && command === 'vendor') return rows.length < 200 && selector(exact(listTid + spec.restVendor, root));
     if (phase !== 'control') return null;
     const index = rows.findIndex(row => row.connection_id === target && row.rest), record = records[index];

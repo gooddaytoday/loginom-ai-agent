@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, symlinkSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
@@ -38,6 +38,12 @@ test('rejects unsafe settings and direct credentials before opening Studio', () 
     { settings: { ...base.settings, label_mode: 'auto', title: 'fixture' } },
   ];
   for (const patch of invalid) assert.throws(() => op().prepare({ ...base, ...patch }, workspaceContext));
+  const update = { ...base, action: 'update', label: 'fixture' };
+  for (const patch of [
+    { settings: { label_mode: 'auto' }, refresh_title: true },
+    { settings: { label_mode: 'custom', title: '' } },
+    { settings: { label_mode: 'custom', title: '   ' } },
+  ]) assert.throws(() => op().prepare({ ...update, ...patch }, workspaceContext), /Invalid arguments for REST action/);
   assert.doesNotThrow(() => op().prepare({ ...request, accept_empty: true }, workspaceContext));
   if (process.platform === 'linux') {
     assert.throws(() => op().prepare({ ...base, auth: { mode: 'client_cert_store' } }, workspaceContext),
@@ -55,23 +61,25 @@ test('accepts a bounded UTF-8 file and refuses symlinks, oversized or malformed 
     else process.env.LOGINOM_REST_SECRETS_DIR = old;
   });
   const synthetic = 'fixture-value-file';
-  writeFileSync(join(dir, 'good.txt'), synthetic + '\r\n');
+  const nested = join(dir, 'nested', 'secrets');
+  mkdirSync(nested, { recursive: true });
+  writeFileSync(join(nested, 'good.txt'), synthetic + '\r\n');
   writeFileSync(join(dir, 'large.txt'), 'a'.repeat(4097));
   writeFileSync(join(dir, 'malformed.txt'), Buffer.from([0xc3, 0x28]));
   writeFileSync(join(dir, 'multiline.txt'), 'a\nb\n');
   if (process.platform !== 'win32') {
-    symlinkSync(join(dir, 'good.txt'), join(dir, 'link.txt'));
-    symlinkSync(dir, join(dir, 'linked-dir'));
+    symlinkSync(join(nested, 'good.txt'), join(nested, 'link.txt'));
+    symlinkSync(nested, join(dir, 'nested', 'linked-dir'));
   }
   const fixture = restFixture();
   const payload = file => ({ auth: { mode: 'oauth', token_ref: { file } },
     settings: { base_url: 'https://example.invalid' } });
   const refused = ['large.txt', 'malformed.txt', 'multiline.txt', 'missing.txt'];
-  if (process.platform !== 'win32') refused.push('link.txt', 'linked-dir/good.txt');
+  if (process.platform !== 'win32') refused.push('nested/secrets/link.txt', 'nested/linked-dir/good.txt');
   for (const file of refused)
     await assert.rejects(() => fixture.run('create', payload(file)), { code: 'REST_SECRET_REF_UNAVAILABLE' });
   assert.equal(fixture.dispatches(), 0);
-  const outcome = await fixture.run('create', payload('good.txt'));
+  const outcome = await fixture.run('create', payload('nested/secrets/good.txt'));
   assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
   assert.equal(outcome.output.auth.secret_applied, true);
   assert.equal(outcome.output.settings.title, 'REST: https://example.invalid');
@@ -79,7 +87,7 @@ test('accepts a bounded UTF-8 file and refuses symlinks, oversized or malformed 
   assert.ok(!JSON.stringify({ receipt: outcome, journal: fixture.journal }).includes(synthetic));
 });
 
-function restFixture({ refuseFill = false, blockDeactivation = false } = {}) {
+function restFixture({ refuseFill = false, blockDeactivation = false, skipDeactivation = false, deferExample = false } = {}) {
   const f = createStudioFixture();
   const { document, globals, controller, card, workflow, pkg, components } = f;
   const ref = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref;
@@ -90,10 +98,11 @@ function restFixture({ refuseFill = false, blockDeactivation = false } = {}) {
   workflow.ParentNode = module;
 
   const clicks = new Map(), inputs = new Map(), rows = [], journal = [];
-  let tick = Date.now(), chosen, next = 0, operation = 0, dispatched = 0, pendingTitle, pendingRename;
-  let saved = 0, secretsRead = 0;
+  let tick = Date.now(), chosen, next = 0, operation = 0, dispatched = 0, pendingTitle, pendingRename, pendingExtract;
+  let saved = 0, secretsRead = 0, configureClicks = 0, deactivationRefusals = 0, pendingExample;
   globals.Date = { now: () => tick };
   globals.CSS = { escape: value => value };
+  globals.URL = URL;
   const el = (root, tid, attrs = {}) => f.addElement(root, 'div', { tid, ...attrs });
   const cmp = node => components.get(node.id);
   const button = (root, tid, text, click) => {
@@ -192,7 +201,10 @@ function restFixture({ refuseFill = false, blockDeactivation = false } = {}) {
       skipCert: false, mode: 0, params: [], auth: {
         mode: 0, username: '', password: '', token: '', cert_path: '', key_path: '', key_password: '',
       } } };
-    row.el = button(listRoot, listTid + ';row_' + next, data.Title, () => { chosen = row; });
+    row.el = button(listRoot, listTid + ';row_' + next, data.Title, () => {
+      chosen = row;
+      if (row.activateOnSelect) row.data.ConnectionStatus = 1;
+    });
     rows.push(row);
   }
   button(listRoot, listTid + ';pnlConnectionsTree;headercontainer;text_Источники_данных>Веб-сервисы>REST-сервис;TreeText', 'REST-сервис', add);
@@ -203,7 +215,12 @@ function restFixture({ refuseFill = false, blockDeactivation = false } = {}) {
       chosen.el.remove();
     }]]));
   button(listRoot, listTid + ';tbrActions;btnConfigConnection', 'Настроить', () => {
+    configureClicks++;
     if (chosen.data.ConnectionStatus !== 1) return open(chosen);
+    if (skipDeactivation) {
+      chosen.data.ConnectionStatus = 0;
+      return open(chosen);
+    }
     cardRoot.classList.add('bg-mask-message');
     listPanel.classList.add('bg-mask-message');
     const backdrop = el(document.body, null, { className: 'x-mask' });
@@ -215,7 +232,7 @@ function restFixture({ refuseFill = false, blockDeactivation = false } = {}) {
     };
     box('Loginom 7.4.2', 'Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел?', [
       ['yes', 'Да', () => { clearMasks(); chosen.data.ConnectionStatus = 0; open(chosen); }],
-      ['cancel', 'Нет', clearMasks],
+      ['cancel', 'Нет', () => { deactivationRefusals++; clearMasks(); }],
     ]);
   });
 
@@ -224,6 +241,8 @@ function restFixture({ refuseFill = false, blockDeactivation = false } = {}) {
     const draft = structuredClone(row.config);
     const returnToList = () => { wizard.remove(); move(connections, list); };
     const apply = () => {
+      assert.equal(pendingExample, undefined, 'finish must wait for the refreshed URL example');
+      pendingExtract?.();
       row.config = structuredClone(draft);
       Object.assign(row.data, { Title: draft.title, ConnectionPath: draft.url, GeneratedTitle: draft.labelMode });
       saved++;
@@ -245,7 +264,17 @@ function restFixture({ refuseFill = false, blockDeactivation = false } = {}) {
     editor(wizard, inner + 'pedTimeOut;ValueControl', draft, 'timeout', null, { numeric: true });
     editor(wizard, inner + 'pedIgnoreCertificateErrors;ValueControl', draft, 'skipCert', null, { checkbox: true });
     editor(wizard, inner + 'pedFieldType;ValueControl', draft, 'mode', [0, 1, 2]);
-    el(wizard, inner + 'txtExampleURL', { ext: { getValue: () => draft.url || '://' } });
+    let example = draft.url || '://';
+    el(wizard, inner + 'txtExampleURL', { ext: { getValue: () => deferExample ? example : draft.url || '://' } });
+    if (deferExample) {
+      const refresh = button(wizard, inner + 'btnExampleURLRefresh', 'Обновить пример', () => {
+        pendingExample = () => {
+          example = draft.url || '://';
+          cmp(refresh).disabled = true;
+          pendingExample = undefined;
+        };
+      });
+    }
     const gridTid = inner + 'grdParams', records = new Map();
     let activeRow, nameEditor;
     const grid = el(wizard, gridTid, { ext: {
@@ -314,10 +343,14 @@ function restFixture({ refuseFill = false, blockDeactivation = false } = {}) {
       draft.params.splice(index - 1, 2, activeRow, draft.params[index - 1]);
       draw();
     });
-    button(grid, gridTid + ';btnGetURLParam', 'Получить URL параметры запроса', () => {
-      draft.params = [...draft.url.matchAll(/\/:([a-z]+)/g)]
-        .map(match => ({ colName: match[1], colDataType: 5 }));
-      draw();
+    const extract = button(grid, gridTid + ';btnGetURLParam', 'Получить URL параметры запроса', () => {
+      pendingExtract = () => {
+        draft.params = [...draft.url.matchAll(/\/:([a-z]+)/g)]
+          .map(match => ({ colName: match[1], colDataType: 5 }));
+        draw();
+        cmp(extract).disabled = true;
+        pendingExtract = undefined;
+      };
     });
     draw();
     button(wizard, inner + 'txtAuth;trg_triggerAuthSettings', '', () => {
@@ -333,9 +366,12 @@ function restFixture({ refuseFill = false, blockDeactivation = false } = {}) {
       button(dialog, authTid + ';btnOK', 'OK', () => { draft.auth = auth; dialog.remove(); });
       button(dialog, authTid + ';btnCancel', 'Отмена', () => dialog.remove());
     });
-    button(wizard, inner + 'btnURLTest', 'Тестировать', () => draft.url
-      ? box('Тестирование соединения', 'Тестирование соединения прошло успешно', [['ok', 'OK']])
-      : box('Loginom 7.4.2', 'Не указан URL сервиса', [['ok', 'OK']], true));
+    button(wizard, inner + 'btnURLTest', 'Тестировать', () => {
+      if (row.statusAfterTest !== undefined) row.data.ConnectionStatus = row.statusAfterTest;
+      if (row.missingTestResult) return;
+      if (draft.url) box('Тестирование соединения', 'Тестирование соединения прошло успешно', [['ok', 'OK']]);
+      else box('Loginom 7.4.2', 'Не указан URL сервиса', [['ok', 'OK']], true);
+    });
     const done = button(wizard, wizardTid + ';btnDone', 'Готово', () => {
       if (draft.url || done.textContent === 'Всё равно продолжить') apply();
       else {
@@ -345,8 +381,12 @@ function restFixture({ refuseFill = false, blockDeactivation = false } = {}) {
     });
     button(wizard, wizardTid + ';btnExecute', 'Подключить', () => { row.data.ConnectionStatus = 1; returnToList(); });
     button(wizard, wizardTid + ';btnClose', 'Закрыть', () => {
-      if (JSON.stringify(draft) === JSON.stringify(row.config)) returnToList();
-      else box('Подтвердить', 'Вы действительно хотите закрыть мастер настройки?', [['yes', 'Да', returnToList]]);
+      const discard = () => {
+        if (row.statusAfterClose !== undefined) row.data.ConnectionStatus = row.statusAfterClose;
+        returnToList();
+      };
+      if (JSON.stringify(draft) === JSON.stringify(row.config)) discard();
+      else box('Подтвердить', 'Вы действительно хотите закрыть мастер настройки?', [['yes', 'Да', discard]]);
     });
   }
 
@@ -377,6 +417,8 @@ function restFixture({ refuseFill = false, blockDeactivation = false } = {}) {
       pendingTitle = undefined;
       pendingRename?.();
       pendingRename = undefined;
+      pendingExtract?.();
+      pendingExample?.();
     },
     locator(selector) {
       const css = selector.startsWith('#') ? '[id=' + JSON.stringify(selector.slice(1)) + ']' : selector;
@@ -395,9 +437,10 @@ function restFixture({ refuseFill = false, blockDeactivation = false } = {}) {
   const runtime = createActionRuntime({ ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     now: () => tick, redactor, execute: code => {
       dispatched++;
-      return runInNewContext(code, { Date: globals.Date })(page);
+      return runInNewContext(code, { Date: globals.Date, URL })(page);
     }, onRecord: record => journal.push(record) });
   return { rows, journal, redactor, saves: () => saved, secretsRead: () => secretsRead, dispatches: () => dispatched,
+    configureClicks: () => configureClicks, deactivationRefusals: () => deactivationRefusals,
     async run(action, parameters, { cleanupComplete = true } = {}) {
       const result = await runtime.runStudioOp(op(), { ...request, operation_id: 'rest-' + ++operation, action, ...parameters });
       assert.equal(result.cleanup_complete, cleanupComplete, JSON.stringify(result));
@@ -475,6 +518,91 @@ test('leaves the REST card active when a loading mask blocks the deactivation di
   assert.equal(fixture.rows[0].data.ConnectionStatus, 1);
 });
 
+test('refuses active REST reads before configuring and declines a late deactivation prompt', async () => {
+  for (const skipDeactivation of [true, false]) {
+    const fixture = restFixture({ skipDeactivation });
+    const created = await fixture.run('create', { settings: { base_url: 'https://example.invalid' } });
+    const selected = { connection_id: created.output.connection_id };
+    const row = fixture.rows[0];
+    if (skipDeactivation) await fixture.run('connect', selected);
+    else row.activateOnSelect = true;
+    const before = fixture.configureClicks();
+    const result = await fixture.run('read', selected);
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.error.code, 'REST_ACTIVE_DEACTIVATE_REQUIRED');
+    assert.equal(result.effect_possible, false);
+    assert.equal(fixture.configureClicks() - before, skipDeactivation ? 0 : 1);
+    assert.equal(fixture.deactivationRefusals(), skipDeactivation ? 0 : 1);
+    assert.equal(row.data.ConnectionStatus, 1);
+  }
+});
+
+test('redacts legacy REST settings, example, trial and list label while allowing automatic titles', async () => {
+  const fixture = restFixture();
+  const cleanURL = 'https://example.invalid/items?lang=en';
+  const created = await fixture.run('create', { settings: { base_url: cleanURL } });
+  const row = fixture.rows[0];
+  const keys = ['access_token', 'token', 'api_key', 'password', 'passwd', 'secret', 'auth', 'key', 'sig', 'signature', 'credential'];
+  const query = keys.map(key => '&' + key + '=fixture-query-' + key).join('');
+  const url = 'https://fixture-user:fixture-pass@example.invalid/items?lang=en' + query + '#credential=fixture-hash';
+  const title = 'REST: ' + url;
+  Object.assign(row.config, { url, title, labelMode: false,
+    comment: 'Bearer fixture-bearer; Basic fixture-basic; key="fixture inline"; passwd=fixture-passwd' });
+  Object.assign(row.data, { Title: title, ConnectionPath: url, GeneratedTitle: false });
+
+  const read = await fixture.run('read', { label: title });
+  const selected = { connection_id: created.output.connection_id };
+  const updated = await fixture.run('update', { ...selected, settings: { label_mode: 'auto' } });
+  const tested = await fixture.run('test', selected);
+  for (const result of [read, updated, tested]) {
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.doesNotMatch(JSON.stringify(result.output), /fixture[- ]/);
+    for (const key of keys) assert.ok(result.output.settings.base_url.includes(key + '=[redacted]'));
+    assert.ok(result.output.example_url.includes(cleanURL));
+    assert.ok(result.output.label.endsWith('#[redacted]'));
+    assert.equal(result.output.settings.title, result.output.label);
+    assert.doesNotMatch(JSON.stringify(fixture.journal), /fixture[- ]/);
+  }
+  assert.equal(updated.output.settings.label_mode, 'auto');
+  assert.deepEqual(tested.output.tested_settings, tested.output.settings);
+  assert.equal(row.config.url, url);
+});
+
+test('reports actual REST status and possible effects after a URL test', async () => {
+  const fixture = restFixture();
+  const created = await fixture.run('create', { settings: { base_url: 'https://example.invalid' } });
+  const row = fixture.rows[0];
+  const selected = { connection_id: created.output.connection_id };
+  for (const [status, wire] of [['off', 2], ['untested', 0], ['error', 3]]) {
+    row.data.ConnectionStatus = 2;
+    row.statusAfterTest = wire;
+    const outcome = await fixture.run('test', { ...selected, settings: { base_url: '' } });
+    assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+    assert.equal(outcome.output.test_passed, false);
+    assert.equal(outcome.output.status, status);
+    assert.equal(outcome.effect_possible, status !== 'off');
+    assert.equal(outcome.output.settings.base_url, 'https://example.invalid');
+  }
+  row.missingTestResult = true;
+  const unconfirmed = await fixture.run('test', selected);
+  assert.equal(unconfirmed.status, 'AMBIGUOUS');
+  assert.equal(unconfirmed.effect_possible, true);
+});
+
+test('reports unexpected status changes when reading or discarding a draft', async () => {
+  for (const action of ['read', 'cancel']) {
+    const fixture = restFixture();
+    const created = await fixture.run('create', { settings: { base_url: 'https://example.invalid' } });
+    const row = fixture.rows[0];
+    row.statusAfterClose = 3;
+    row.data.ConnectionStatus = 2;
+    const outcome = await fixture.run(action, { connection_id: created.output.connection_id });
+    assert.equal(outcome.status, 'AMBIGUOUS');
+    assert.equal(outcome.error.code, 'REST_UNCONFIRMED');
+    assert.equal(outcome.effect_possible, true);
+  }
+});
+
 test('primes redaction, never reads the OAuth field, and cleans up a failed secret fill', async t => {
   const key = 'LOGINOM_REST_SECRET_FIXTURE_OAUTH';
   const old = process.env[key], value = 'fixture-value-env';
@@ -501,6 +629,17 @@ test('primes redaction, never reads the OAuth field, and cleans up a failed secr
   assert.equal(result.error.code, 'REST_AUTH_SECRET_FILL_FAILED');
   assert.equal(failed.rows.length, 0);
   assert.ok(!JSON.stringify({ result, journal: failed.journal }).includes(value));
+
+  const trial = restFixture();
+  const blank = await trial.run('create', { settings: request.settings });
+  for (const action of ['cancel', 'test']) {
+    const outcome = await trial.run(action, { connection_id: blank.output.connection_id, auth: request.auth });
+    assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+    assert.equal(outcome.output.auth.auth_mode, 'none');
+    assert.equal(outcome.output.auth.secret_applied, false);
+    assert.equal(trial.rows[0].config.auth.token, '');
+    assert.ok(!JSON.stringify({ outcome, journal: trial.journal }).includes(value));
+  }
 });
 
 test('synchronizes URL parameter membership, types and order and preserves replace-mode names', async () => {
@@ -526,6 +665,32 @@ test('synchronizes URL parameter membership, types and order and preserves repla
   assert.equal(refused.status, 'NOT_APPLIED', JSON.stringify(refused));
   const read = await fixture.run('read', target);
   assert.deepEqual(read.output.settings.url_parameters, extracted);
+});
+
+test('waits for asynchronous extraction without an explicit parameter list', async () => {
+  const fixture = restFixture();
+  const outcome = await fixture.run('create', { settings: {
+    base_url: 'https://example.invalid/:alpha/:beta', url_param_mode: 'replace', extract_url_params: true,
+  } });
+  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+  assert.deepEqual(outcome.output.settings.url_parameters, [
+    { name: 'alpha', type: 'string' }, { name: 'beta', type: 'string' },
+  ]);
+});
+
+test('resets a custom title and waits for the URL example before finishing', async () => {
+  const fixture = restFixture({ deferExample: true });
+  const created = await fixture.run('create', { settings: {
+    base_url: 'https://example.invalid/original', label_mode: 'custom', title: 'custom title',
+  } });
+  const base_url = 'https://example.invalid/updated';
+  const outcome = await fixture.run('update', {
+    connection_id: created.output.connection_id, refresh_title: true, settings: { base_url, refresh_example: true },
+  });
+  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+  assert.equal(outcome.output.settings.label_mode, 'custom');
+  assert.equal(outcome.output.settings.title, 'REST-сервис');
+  assert.equal(outcome.output.example_url, base_url);
 });
 
 test('omitted secret fields survive auth edits and explicit none cleanup clears all retained fields', async t => {
