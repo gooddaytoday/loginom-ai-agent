@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {Readable} from 'node:stream';
-import {lstatSync,mkdtempSync,readFileSync,renameSync,rmSync,symlinkSync,writeFileSync,mkdirSync} from 'node:fs';
-import {basename,dirname,join,resolve} from 'node:path';
+import {lstatSync,mkdtempSync,readdirSync,readFileSync,realpathSync,renameSync,rmSync,symlinkSync,writeFileSync,mkdirSync} from 'node:fs';
+import {dirname,join,resolve} from 'node:path';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
@@ -23,9 +23,10 @@ test('Dock admits a read of an existing Table in the prepared writable scenario'
 });
 
 
-function tableFixture({warning=false,bytes,beforeStage,rejectWidth,disconnect=false}={}) {
+function tableFixture({warning=false,bytes,beforeStage,rejectWidth,disconnect=false,onRecord,artifacts}={}) {
   const ui=createStudioFixture();
   const {document,globals,controller,workflow,components,workspaceContext}=ui;
+  if (artifacts) workspaceContext.studioWorkspace.metadata.artifacts=artifacts;
   const scenario=controller.FController, prefix='MF;TF-1', nodeTid=prefix+';Graph;Source';
   const viewsTid=prefix+';ViewsForm', tableTid=viewsTid+';BrowseView';
   const modalTid='MF;ModalWindow_BrowseFormat', editorTid=modalTid+';BrowseFormat';
@@ -238,7 +239,7 @@ function tableFixture({warning=false,bytes,beforeStage,rejectWidth,disconnect=fa
     waitForEvent:()=>new Promise(resolve=>{resolveDownload=resolve;}),
     waitForTimeout:async ms=>{elapsed+=ms*150;},
   };
-  const runtime=createActionRuntime({studioWorkspace:workspaceContext.studioWorkspace,
+  const runtime=createActionRuntime({studioWorkspace:workspaceContext.studioWorkspace,onRecord,
     pinned:{actions:new Map(),selectors:new Map()},execute:async code=>{
       elapsed=0;
       class PollClock extends Date { static now(){return Date.now()+elapsed;} }
@@ -475,14 +476,42 @@ test('inspect settles a lost download response after staging cleanup and unblock
   assert.equal((await f.run({action:'read'})).status,'SUCCEEDED');
 });
 
+test('inspect recovers a published export after the completion journal fails',async t=>{
+  const destination_path=join(exportDir(t),'published.html');
+  const operation_id='published-table-export';
+  const bytes=Buffer.from('<!DOCTYPE html><html>'+'x'.repeat(64*1024)+'</html>');
+  let published;
+  const f=tableFixture({bytes,onRecord:event=>{
+    if (!published && event.operation_id===operation_id && event.phase==='studio_op_completed') {
+      published=event.outcome.output.export;
+      throw Object.assign(Error('no space left in the journal'),{code:'ENOSPC'});
+    }
+  }});
+  const result=await f.run({operation_id,action:'export',export:{format:'html',destination_path}});
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.equal(result.error?.code,'TABLE_LAYOUT_UNCONFIRMED');
+  assert.equal(published.destination_path,destination_path);
+  assert.deepEqual(readFileSync(destination_path),bytes);
+  assert.equal(bytes.length,published.size_bytes);
+
+  const {output:{state,outcome}}=await f.runtime.inspect({operationId:operation_id});
+  assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
+  assert.deepEqual(outcome.output.export,published);
+  assert.equal(state,'resolved');
+  assert.deepEqual(readFileSync(destination_path),bytes);
+  assert.equal((await f.run({action:'read'})).status,'SUCCEEDED');
+});
+
 test('refuses publication when an admitted export directory becomes a symlink outside cwd',async t=>{
   const sub=join(exportDir(t),'sub');
   mkdirSync(sub);
-  const outside=mkdtempSync(join(dirname(process.cwd()),'.table-export-outside-'));
+  const outside=realpathSync(mkdtempSync(join(dirname(process.cwd()),'.table-export-outside-')));
   t.after(()=>rmSync(outside,{recursive:true,force:true}));
+  const artifacts=join(outside,'artifacts');
+  mkdirSync(artifacts);
   const moved=join(outside,'sub');
   const destination_path=join(sub,'table.html');
-  const f=tableFixture({beforeStage:()=>{
+  const f=tableFixture({artifacts,beforeStage:()=>{
     renameSync(sub,moved);
     symlinkSync(moved,sub,'junction');
   }});
@@ -490,9 +519,7 @@ test('refuses publication when an admitted export directory becomes a symlink ou
   assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
   assert.equal(result.error?.code,'TABLE_EXPORT_PATH_INVALID');
   assert.equal(result.effect_possible,false);
-  assert.equal(lstatSync(join(moved,'table.html'),{throwIfNoEntry:false}),undefined);
-  if (process.platform==='linux') {
-    const stagedDir=join(moved,basename(dirname(f.staged())));
-    assert.equal(lstatSync(stagedDir,{throwIfNoEntry:false}),undefined);
-  }
+  assert.equal(dirname(dirname(f.staged())),artifacts);
+  assert.deepEqual(readdirSync(moved),[]);
+  assert.deepEqual(readdirSync(artifacts),[]);
 });

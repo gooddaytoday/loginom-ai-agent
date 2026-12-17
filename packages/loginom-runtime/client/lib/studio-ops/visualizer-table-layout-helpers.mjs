@@ -1,5 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import {randomBytes} from 'node:crypto';
+import {tmpdir} from 'node:os';
 
 export const flagButtons={
   show_row_number:'btnShowRowNo',show_record_number:'btnShowRecNo',show_type_icons:'btnDataGridDataTypeIcon',
@@ -186,21 +188,49 @@ export function openExportParent(root,parent) {
   }
 }
 
-export function openExportStaging(ref,owned) {
-  const stat=fs.lstatSync(ref,{throwIfNoEntry:false});
-  if (!stat) return null;
-  if (!stat.isDirectory() || stat.dev!==owned.dev || stat.ino!==owned.ino)
-    throw Error('TABLE_EXPORT_PATH_INVALID');
-  let dir;
+export function createExportStaging(root,artifacts) {
+  let base;
+  if (artifacts) {
+    const relative=path.relative(root,artifacts);
+    if (relative==='..' || relative.startsWith('..'+path.sep) || path.isAbsolute(relative)) {
+      try {
+        checkExportDirectory(artifacts,artifacts);
+        base=artifacts;
+      } catch {
+        // A missing or non-canonical artifacts directory falls back to system temp.
+      }
+    }
+  }
+  return fs.mkdtempSync(path.join(base??fs.realpathSync(tmpdir()),'.table-export-'));
+}
+
+export function publishExport(stagedFd,dir,target,overwrite) {
+  const parent=path.dirname(target);
+  const destRef=path.join(dir.ref,path.basename(target));
+  checkExportTarget(destRef,overwrite);
+  checkExportDirectory(dir.ref,parent);
+  const writeRef=overwrite?path.join(dir.ref,'.table-export-'+randomBytes(6).toString('hex')+'.tmp'):destRef;
+  const flags=fs.constants.O_WRONLY|fs.constants.O_CREAT|fs.constants.O_EXCL|(fs.constants.O_NOFOLLOW??0);
+  const fd=fs.openSync(writeRef,flags,0o600);
   try {
-    dir=openExportDirectory(ref);
-    const opened=fs.statSync(dir.ref);
-    if (opened.dev!==owned.dev || opened.ino!==owned.ino) throw Error('TABLE_EXPORT_PATH_INVALID');
-    return dir;
-  } catch (cause) {
-    dir?.close();
-    if (cause.code==='ENOENT') return null;
-    throw Error('TABLE_EXPORT_PATH_INVALID',{cause});
+    try {
+      const buffer=Buffer.alloc(64*1024);
+      let offset=0, read;
+      while ((read=fs.readSync(stagedFd,buffer,0,buffer.length,offset))>0) {
+        fs.writeFileSync(fd,buffer.subarray(0,read));
+        offset+=read;
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (overwrite) {
+      checkExportTarget(destRef,true);
+      checkExportDirectory(dir.ref,parent);
+      fs.renameSync(writeRef,destRef);
+    }
+  } catch (error) {
+    fs.rmSync(writeRef,{force:true});
+    throw error;
   }
 }
 
@@ -238,22 +268,32 @@ export function tableSignature(format) {
   };
 }
 
+export function openExportFile(file) {
+  const {O_RDONLY,O_NOFOLLOW=0,O_NONBLOCK=0}=fs.constants;
+  return fs.openSync(file,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
+}
+
 export function readExportSignature(file,format,size) {
-  const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
+  const fd=openExportFile(file);
   try {
-    if (!fs.fstatSync(fd).isFile()) return false;
-    const signature=tableSignature(format);
-    const buffer=Buffer.alloc(65536);
-    let read;
-    do {
-      read=fs.readSync(fd,buffer);
-      signature.add(buffer.subarray(0,read));
-    } while (read);
-    const result=signature.finish();
-    return result.valid && result.size===size;
+    return checkExportSignature(fd,format,size);
   } finally {
     fs.closeSync(fd);
   }
+}
+
+export function checkExportSignature(fd,format,size) {
+  const stat=fs.fstatSync(fd);
+  if (!stat.isFile() || stat.size!==size) return false;
+  const signature=tableSignature(format);
+  const buffer=Buffer.alloc(64*1024);
+  let read;
+  do {
+    read=fs.readSync(fd,buffer);
+    signature.add(buffer.subarray(0,read));
+  } while (read);
+  const result=signature.finish();
+  return result.valid && result.size===size;
 }
 
 export function exportWarning(text) {
@@ -286,7 +326,7 @@ export async function downloadTable(page,task,step,poll,signature) {
     const {size,valid}=check.finish();
     if (!valid) throw Error('TABLE_EXPORT_INVALID_SIGNATURE');
     await poll(()=>step('export_done'));
-    // The host atomically publishes the validated staging file inside the admitted directory.
+    // The host verifies the staged download before writing to the admitted directory.
     await download.saveAs(task.exportStaging);
     return {format:q.format,destination_path:q.destination_path,size_bytes:size,signature_verified:true,
       format_signature:q.format==='xlsx'?'zip_ooxml':'html'};

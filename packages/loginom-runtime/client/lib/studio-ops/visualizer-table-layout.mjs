@@ -1,4 +1,4 @@
-import {lstatSync,realpathSync,mkdtempSync,linkSync,renameSync,rmSync,rmdirSync} from 'node:fs';
+import {closeSync,lstatSync,realpathSync,rmSync} from 'node:fs';
 import {basename,dirname,join} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {visualizerCardOp} from './visualizer-card.mjs';
@@ -8,7 +8,7 @@ import {previewWireSize,USER_PREVIEW_WIRE_BUDGET} from '../user-preview-budget.m
 import {layoutSurface,runTableLayout} from './visualizer-table-layout-browser.mjs';
 import {
   editFormat,exportPath,downloadTable,tableSignature,readExportSignature,
-  openExportParent,openExportStaging,checkExportDirectory,checkExportTarget,
+  openExportParent,checkExportDirectory,createExportStaging,openExportFile,checkExportSignature,publishExport,
   flagButtons,layoutPlan,formatKeys,validateLayoutRequest,exportWarning,
 } from './visualizer-table-layout-helpers.mjs';
 
@@ -113,37 +113,20 @@ export const visualizerTableLayoutOp={
   },
   browserCode:task=>makeStudioBrowserCode(runTableLayout,task,...args),
   verifyCode:task=>makeStudioVerifyCode(runTableLayout,task,...args),
-  beforeExecute(operation) {
+  beforeExecute(operation,studioWorkspace) {
     if (!operation.exportRoot) return;
-    const target=exportPath(operation.parameters.export,operation.exportRoot);
-    const parent=dirname(target);
-    const dir=openExportParent(operation.exportRoot,parent);
-    operation.exportParent=dir;
-    const temp=mkdtempSync(join(dir.ref,'.table-export-'));
-    operation.exportTempStat=lstatSync(temp);
-    operation.exportTemp=join(parent,basename(temp));
-    operation.ownsExportTemp=true;
-    checkExportDirectory(dir.ref,parent);
+    exportPath(operation.parameters.export,operation.exportRoot);
+    operation.exportTemp=createExportStaging(operation.exportRoot,studioWorkspace?.metadata?.artifacts);
     operation.browserTask.exportStaging=join(operation.exportTemp,'export');
+    operation.ownsExportTemp=true;
   },
   cleanup(operation) {
-    const parent=operation.exportParent;
-    if (!parent) return;
-    let staging;
+    if (!operation.ownsExportTemp || !operation.exportTemp) return;
     try {
-      if (!operation.ownsExportTemp) return;
-      if (process.platform!=='linux') checkExportDirectory(parent.ref,parent.ref);
-      const temp=join(parent.ref,basename(operation.exportTemp));
-      staging=openExportStaging(temp,operation.exportTempStat);
-      if (!staging) return;
-      // Remove only the download owned by this operation, even if its parent moved.
-      rmSync(join(staging.ref,'export'),{force:true});
-      rmdirSync(temp);
+      if (realpathSync(operation.exportTemp)===operation.exportTemp)
+        rmSync(operation.exportTemp,{recursive:true,force:true});
     } finally {
       operation.ownsExportTemp=false;
-      operation.exportParent=null;
-      staging?.close();
-      parent.close();
     }
   },
   validateDownload(operation,receipt) {
@@ -160,7 +143,6 @@ export const visualizerTableLayoutOp={
   },
   finalize(operation,receipt) {
     if (!operation.exportRoot || receipt.status!=='SUCCEEDED') return receipt;
-    operation.exportFinalized=true;
     const verified=()=>({...receipt,phase:'verified',effect_possible:true,
       output:{...receipt.output,export:operation.verifiedExport}});
     if (operation.verifiedExport) return verified();
@@ -168,32 +150,29 @@ export const visualizerTableLayoutOp={
     const q=operation.parameters.export;
     const refuse=code=>makeStudioReceipt({operationId:operation.id},{actionKey:key,status:'NOT_APPLIED',code});
     if (!operation.ownsExportTemp) return refuse('TABLE_EXPORT_INTERRUPTED');
-    let dir,staging;
+    const staged=join(operation.exportTemp,'export');
+    let stagedFd;
     try {
-      const target=exportPath(q,operation.exportRoot);
-      const parent=dirname(target);
-      dir=openExportParent(operation.exportRoot,parent);
-      staging=openExportStaging(join(dir.ref,basename(operation.exportTemp)),operation.exportTempStat);
-      if (!staging) return refuse('TABLE_EXPORT_INTERRUPTED');
-      const staged=join(staging.ref,'export');
-      const stat=lstatSync(staged,{throwIfNoEntry:false});
-      if (!stat) return refuse('TABLE_EXPORT_INTERRUPTED');
-      if (!stat.isFile() || !readExportSignature(staged,q.format,receipt.output.export.size_bytes))
+      stagedFd=openExportFile(staged);
+    } catch (error) {
+      if (error.code==='ENOENT') return refuse('TABLE_EXPORT_INTERRUPTED');
+      if (error.code==='ELOOP' || error.code==='EISDIR') return refuse('TABLE_EXPORT_INVALID_SIGNATURE');
+      throw error;
+    }
+    let dir;
+    try {
+      if (!checkExportSignature(stagedFd,q.format,receipt.output.export.size_bytes))
         return refuse('TABLE_EXPORT_INVALID_SIGNATURE');
-      const destRef=join(dir.ref,basename(target));
-      checkExportTarget(destRef,q.overwrite);
-      checkExportDirectory(staging.ref,operation.exportTemp);
-      checkExportDirectory(dir.ref,parent);
-      if (q.overwrite) renameSync(staged,destRef);
-      else linkSync(staged,destRef);
+      const target=exportPath(q,operation.exportRoot);
+      dir=openExportParent(operation.exportRoot,dirname(target));
+      publishExport(stagedFd,dir,target,q.overwrite);
       operation.verifiedExport={...receipt.output.export,destination_path:target};
     } catch (error) {
       if (error.code==='EEXIST' || error.message==='TABLE_EXPORT_EXISTS') return refuse('TABLE_EXPORT_EXISTS');
-      if (error.code==='ENOENT') return refuse('TABLE_EXPORT_INTERRUPTED');
       if (error.message==='TABLE_EXPORT_PATH_INVALID') return refuse(error.message);
       throw error;
     } finally {
-      staging?.close();
+      closeSync(stagedFd);
       dir?.close();
     }
     return verified();
@@ -202,7 +181,7 @@ export const visualizerTableLayoutOp={
     if (receipt.status!=='SUCCEEDED') return;
     const {parameters:q,exportRoot}=operation;
     const r=receipt.output;
-    if (r.export && receipt.phase==='downloaded' && operation.transportUncertain===true && !operation.exportFinalized) {
+    if (r.export && receipt.phase==='downloaded' && operation.transportUncertain===true) {
       this.validateDownload(operation,receipt);
       return;
     }
