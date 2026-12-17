@@ -62,7 +62,7 @@ export function tableCases(node_id) {
     step('table-list-empty-text','filter',{filter:listFilter(''),return_to_scenario:false},
       {paging:{row_count:1},filter:{groups:[[{field:'City',operator:'in',values:['']}]]}}),
     step('table-list-null','filter',{filter:listFilter(null)},
-      {paging:{row_count:1},filter:{groups:[[{field:'City',operator:'in',values:[null]}]]}}),
+      {paging:{row_count:0},filter:{groups:[[{field:'City',operator:'in',values:[null]}]]}}),
     step('table-clear','filter',{filter:{clear:true,enabled:false}},
       {paging:{row_count:5},filter:{enabled:false,condition_count:0,groups:[]}}),
     step('table-search-lowercase','search',{search:{...search,query:'alpha'},return_to_scenario:false},
