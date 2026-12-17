@@ -89,6 +89,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | Cube detail statistics | [Read and configure embedded statistics and histograms](references/studio/visualizer-cube-detail-stats.md) |
 | Cube facts | [Configure facts, aggregations, displays and formulas](references/studio/visualizer-cube-measures.md) |
 | Cube formatting | [Read and configure fact displays and axis headers](references/studio/visualizer-cube-format.md) |
+| Cube filters | [Read and change dimension and fact filters](references/studio/visualizer-cube-filters.md) |
 | Package variables | [Create, update or delete a variable on the package Variables page](references/studio/variables.md) |
 | Scenario variables | [Read named variables in ports 0, 3 and 4](references/studio/scenario-variables.md) |
 | Connections | [Manage module connection cards and add a reference to the scenario](references/studio/connections.md) |

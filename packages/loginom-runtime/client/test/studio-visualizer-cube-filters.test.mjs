@@ -1,0 +1,445 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { createStudioFixture } from './support/studio-fixture.mjs';
+
+test('cube filter preparation validates fact parameter ranges before opening Studio', async () => {
+  const { prepareCubeFilters } = await import('../lib/studio-ops/visualizer-cube-filters.mjs');
+  const { workspaceContext } = createStudioFixture();
+  const { document_id, workflow_ref } = workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
+  const request = {
+    operation_id: 'filter-test', document_id, workflow_id: workflow_ref.workflow_id,
+    node_id: 'node', output_port: 'Output_Data-0', action: 'fact_filter',
+    dimension: 'Region', fact: 'Amount', agg: 1,
+  };
+  for (const parameters of [
+    { relation: 'between', min: 8, max: 2 },
+    { relation: 'top_n', top_n: -1 },
+    { relation: 'bottom_n', top_n: 2 ** 31 },
+    { relation: 'share_percent', share_percent: 101 },
+    { relation: 'eq', value: '' },
+  ]) assert.throws(() => prepareCubeFilters({ ...request, ...parameters }, workspaceContext), /CUBE_FILTER_INVALID/);
+  const prepared = prepareCubeFilters({ ...request, relation: 'eq', value: 0 }, workspaceContext);
+  assert.equal(prepared.parameters.value, 0);
+  assert.equal(prepared.parameters.return_to_scenario, true);
+});
+
+test('member search and paging include rows beyond the rendered buffer', async () => {
+  const { cubeMemberWindow } = await import('../lib/studio-ops/visualizer-cube-filters-helpers.mjs');
+  const items = Array.from({ length: 50_001 }, (_, index) => ({
+    index, label: index % 25_000 === 0 ? 'Match' : String(index), value: index, checked: true,
+  }));
+  const q = { search: 'match', offset: 49_999, limit: 50 };
+  const page = cubeMemberWindow(items, { ...q, search_step: 'next' }, 25_000);
+  assert.equal(page.match.index, 50_000);
+  assert.deepEqual(page.items.map(({ value }) => value), [49_999, 50_000]);
+  assert.equal(page.items_truncated, true);
+  assert.equal(page.search_matches, 3);
+  assert.equal(cubeMemberWindow(items, { ...q, search_step: 'prev' }, 25_000).match.index, 0);
+});
+
+test('Cube inventory includes an active filter on a removed dimension and omits unused free fields', async () => {
+  const { cubeFilterInventory } = await import('../lib/studio-ops/visualizer-cube-filters-browser.mjs');
+  const dim = (name, enabled, usable) => ({
+    get_Name: async () => name, get_SourceName: async () => name, get_DisplayName: async () => name,
+    get_FilterEnabled: async () => enabled, get_FilterUsable: async () => usable,
+  });
+  const list = (...items) => ({
+    get_Count: async () => items.length, getItem: async i => items[i],
+  });
+  const cache = {
+    RowsDimensions: list(dim('Region', false, true)),
+    ColsDimensions: list(),
+    FreeDimensions: list(dim('Shop', true, true), dim('Hidden', true, false), dim('Unused', false, false)),
+  };
+  const out = await cubeFilterInventory(cache, (condition, message) => assert.ok(condition, message));
+  assert.deepEqual(out.map(({ name, axis, enabled, hidden }) => ({ name, axis, enabled, hidden })), [
+    { name: 'Region', axis: 'rows', enabled: false, hidden: false },
+    { name: 'Shop', axis: 'filters', enabled: true, hidden: false },
+    { name: 'Hidden', axis: 'filters', enabled: true, hidden: true },
+  ]);
+});
+
+test('batch selection preserves typed member identities and rejects unresolved values atomically', async () => {
+  const { cubeValueChecks } = await import('../lib/studio-ops/visualizer-cube-filters-helpers.mjs');
+  const items = [null, '', '0', 0, false].map(value => ({ value, checked: false }));
+  assert.deepEqual(cubeValueChecks(items, { set_values: [null, '0', false], include_values: [0] }), {
+    checks: [true, false, true, true, true],
+  });
+  assert.deepEqual(cubeValueChecks(items, { set_values: [null, 'missing'] }), {
+    refusal: 'CUBE_FILTER_VALUE_NOT_FOUND',
+  });
+  assert.ok(items.every(item => !item.checked));
+});
+
+test('Cube filters are available through the local Studio action registry', async () => {
+  const { findStudioOp } = await import('../lib/studio-ops/registry.mjs');
+  const op = findStudioOp('dock_visualizer_cube_filters');
+  assert.equal(op?.action.action_key, 'visualizer.cube_filters');
+  assert.equal(typeof op.browserCode, 'function');
+});
+
+test('Dock reads buffered members, confirms applied marks and steps a single selection', async () => {
+  const ui = await filterCube();
+  const read = await ui.run({ action: 'read', dimension: 'Region', search: 'ou', limit: 1 });
+  assert.equal(read.status, 'SUCCEEDED', JSON.stringify(read.error));
+  assert.equal(read.output.values.match.value, 'South');
+  assert.equal(read.output.values.items_truncated, true);
+  assert.equal(read.output.dimensions[0].checked_count, 2);
+
+  const invalid = await ui.run({ action: 'dimension_values', dimension: 'Region', set_values: ['Absent'] });
+  assert.equal(invalid.status, 'NOT_APPLIED', JSON.stringify(invalid.error));
+  assert.equal(invalid.error.code, 'CUBE_FILTER_VALUE_NOT_FOUND');
+
+  const one = await ui.run({ action: 'dimension_values', dimension: 'Region', set_values: ['North'], policy: 'exclude' });
+  assert.equal(one.status, 'SUCCEEDED', JSON.stringify(one.error));
+  assert.equal(one.output.dimensions[0].checked_count, 1);
+  assert.equal(one.output.dimensions[0].policy, 'exclude');
+  assert.equal(one.output.matrix.cells[0][0].numeric_value, 72);
+  assert.equal(one.output.package_saved, false);
+
+  const single = await ui.run({ action: 'dimension_values', dimension: 'Region', mode: 'single', set_values: ['South'], loop: false });
+  assert.equal(single.status, 'SUCCEEDED', JSON.stringify(single.error));
+  assert.equal(single.output.dimensions[0].selected_index, 1);
+  const boundary = await ui.run({ action: 'dimension_step', dimension: 'Region', direction: 'next' });
+  assert.equal(boundary.status, 'SUCCEEDED', JSON.stringify(boundary.error));
+  assert.equal(boundary.output.steps_moved, 0);
+  const wrap = await ui.run({ action: 'dimension_step', dimension: 'Region', direction: 'next', loop: true });
+  assert.equal(wrap.status, 'SUCCEEDED', JSON.stringify(wrap.error));
+  assert.equal(wrap.output.steps_moved, 1);
+  assert.equal(wrap.output.matrix.cells[0][0].numeric_value, 72);
+});
+
+test('Dock verifies a hidden fact filter and recalculated totals when clearing it', async () => {
+  const ui = await filterCube();
+  const apply = await ui.run({ action: 'fact_filter', dimension: 'Region', fact: 'Amount', agg: 0, relation: 'lt', value: 10 });
+  assert.equal(apply.status, 'SUCCEEDED', JSON.stringify(apply.error));
+  assert.equal(apply.output.hidden_fact_filter, true);
+  assert.equal(apply.output.fact_filter.value, 10);
+  assert.equal(apply.output.matrix.cells[0][0].numeric_value, 8);
+  const clear = await ui.run({ action: 'fact_filter', clear: true, return_to_scenario: true });
+  assert.equal(clear.status, 'SUCCEEDED', JSON.stringify(clear.error));
+  assert.equal(clear.output.hidden_fact_filter, false);
+  assert.equal(clear.output.fact_filter.enabled, false);
+  assert.equal(clear.output.matrix.cells[0][0].numeric_value, 80);
+  assert.equal(clear.output.returned_to_scenario, true);
+  assert.equal(clear.output.package_saved, false);
+});
+
+async function filterCube() {
+  const { createActionRuntime } = await import('../lib/executor.mjs');
+  const { findStudioOp } = await import('../lib/studio-ops/registry.mjs');
+  const ui = createStudioFixture();
+  const { controller, document, globals, workflow, workspaceContext, prepReceipt, addElement } = ui;
+  const { document_id, workflow_ref } = workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
+  const { prefix } = workflow_ref;
+  const view = '22222222-2222-2222-2222-222222222222';
+  const node = { FGuid: 'source', FCell: {}, data: { Status: 4 } };
+  const socket = { Status: 3 };
+  const port = { FGuid: '11111111-1111-1111-1111-111111111111', parent: node, data: { Socket: socket },
+    FCell: { parent: node.FCell } };
+  node.FPorts = [{ FCollection: [port] }];
+  prepReceipt.cubeTarget = { node, output: port, socket, outputTid: prefix + ';Graph;Source;Output_Data-0' };
+  const dom = el => ({ el: { dom: el } });
+  const scenario = controller.FController;
+  const graph = addElement(document.body, 'div', { tid: prefix + ';ModelForm;cmpDiagram' });
+  graph.style.display = 'none';
+  scenario.FDiagram = { FmxGraph: { container: graph } };
+  const viewsTid = prefix + ';ViewsForm';
+  const root = addElement(document.body, 'div', { tid: viewsTid });
+  const portPanel = dom(addElement(root, 'div', { tid: viewsTid + ';cntPorts;' + port.FGuid }));
+  const cubeTid = viewsTid + ';CubeView';
+  const cube = addElement(root, 'div', { tid: cubeTid });
+  let serial = 0;
+  const button = (parent, tid, click, ext = {}) => {
+    const el = addElement(parent, 'button', { tid, ext });
+    el.rect = { x: 180 + serial++ * 24, y: 120, width: 20, height: 24 };
+    el.activate = click;
+    return el;
+  };
+  const crumbTid = prefix + ';workflow-crumb';
+  workflow_ref.navigation_path = [{ tid: crumbTid }];
+  button(document.body, crumbTid, () => {
+    root.style.display = 'none';
+    graph.style.display = '';
+    controller.Node.data.node = workflow;
+    controller.FController = scenario;
+  }, { _node: { data: { node: workflow } } });
+
+  const show = el => { el.style.display = ''; };
+  const hide = el => { el.style.display = 'none'; };
+  const rpc = fields => Object.fromEntries(Object.entries(fields).map(([field, value]) => [
+    'get_' + field, typeof value === 'function' ? value : async () => value,
+  ]));
+  const names = ['North', 'South'];
+  let applied = [true, true], draft = [...applied], mode = 0, exclusive = false, loop = false, selected = 0;
+  let activeFact = false, relation = 3, operand = 0;
+  const included = i => mode === 0 ? applied[i] : i === selected;
+  const matrix = {
+    FRowHeadersRaw: [[{ Caption: 'Total' }]], FColHeadersRaw: [[{ Caption: 'Amount',
+      CaseNode: { CaseName: 'Amount', DisplayFunctionType: 1, Type: 0 } }]],
+    FRowTotalIdx: [true], FColTotalIdx: [true],
+    get FCellRawData() {
+      return [[72 * (included(0) && (!activeFact || 72 < operand)) + 8 * (included(1) && (!activeFact || 8 < operand))]];
+    },
+  };
+  const records = items => ({ get_Count: async () => items.length, getItem: async i => items[i] });
+  const maskCalls = [];
+  let clipboard = '', writeResult;
+  const list = {
+    get_Count: async () => mode === 2 ? draft.filter(Boolean).length : names.length,
+    get_ChangedCount: async () => draft.filter((value, i) => value !== applied[i]).length,
+    CheckAll: async () => { draft = [true, true]; },
+    UncheckAll: async () => { draft = [false, false]; },
+    ReverseCheckAll: async () => { draft = draft.map(value => !value); },
+    SetUsableConditional: async (text, relation, action, sensitive) => {
+      maskCalls.push([text, relation, action, sensitive]);
+      const pattern = sensitive ? text : text.toLowerCase();
+      draft = draft.map((check, i) => {
+        const name = sensitive ? names[i] : names[i].toLowerCase();
+        const matches = [name.includes(pattern), name === pattern, name.startsWith(pattern), name.endsWith(pattern)];
+        const match = matches[relation >> 1] !== Boolean(relation & 1);
+        return [check || match, check && !match, match, !match][action];
+      });
+    },
+    AcquireClipboardOperation: async () => {
+      let text = '';
+      return {
+        WriteNext: async chunk => { text += chunk; return true; },
+        EndOperation: async (_, abort) => {
+          assert.equal(abort, false);
+          let rejected = 0;
+          for (const value of text.split('\n')) {
+            const index = names.indexOf(value);
+            if (index >= 0) draft[index] = !exclusive;
+            else rejected++;
+          }
+          writeResult = { RejectedCount: rejected, UnrecognizedCount: 0 };
+        },
+      };
+    },
+    get_ClipboardWriteResult: async () => writeResult,
+  };
+  const dim = rpc({
+    Name: 'Region', SourceName: 'Region', DisplayName: 'Region', FilterUsable: true, Count: names.length,
+    FilterEnabled: async () => mode !== 0 || !applied.every(Boolean), AcceptedCount: async () => applied.filter(Boolean).length,
+    FilterItemIndex: async () => selected, DataType: 5, ValueList: list,
+    Filter: rpc({ FilterType: async () => mode, Exclusive: async () => exclusive, Rollable: async () => loop }),
+    CanMoveFilterForward: async () => loop || selected < 1, CanMoveFilterBackward: async () => loop || selected > 0,
+  });
+  const amount = rpc({ Name: 'Amount', SourceName: 'Amount', DisplayName: 'Amount', IsCustomCase: false });
+  const sum = rpc({
+    CubeCase: amount, FunctionType: 0, DisplayFunctionType: 0,
+    SubFunctions: records([rpc({ Usable: false })]),
+  });
+  const cache = {
+    RowsDimensions: records([dim]), ColsDimensions: records([]), FreeDimensions: records([]),
+    CaseFilter: rpc({
+      Enabled: async () => activeFact, Dimension: dim, CubeFunction: sum, FilterRelation: async () => relation,
+      Value: async () => operand, TopBottomN: 0, PartOfTotal: 0, Min: null, Max: null,
+    }),
+  };
+  const dfpTid = cubeTid + ';DimensionsFilterPanel';
+  const dfp = addElement(cube, 'div', { tid: dfpTid, ext: {} });
+  const ctrl = {
+    Items: { btnApply: {}, btnExclusive: {}, btnRollable: {}, btnFilterType: { menu: {} } },
+    FOwner: { GetDimension: () => dim }, FValueList: list,
+    ReadData: async () => names.filter((_, i) => draft[i] !== exclusive).join('\n'),
+    OnFilterTypeChange: async (_, item) => { ctrl.FNewState.FilterType = item; },
+    OnExclusiveToggle: (_, value) => { ctrl.FNewState.Exclusive = value; },
+    OnRollableToggle: (_, value) => { ctrl.FNewState.Rollable = value; },
+  };
+  globals.Ext.getCmp(dfp.id).Controller = ctrl;
+  button(cube, cubeTid + ';tlbRowDimReciever;Region;btnCaption', () => {
+    draft = [...applied];
+    ctrl.FNewState = { FilterType: mode, Exclusive: exclusive, Rollable: loop, CheckedIndex: selected };
+    show(dfp);
+  });
+  button(cube, cubeTid + ';tlbRowDimReciever;Region;btnForward', () => {});
+  button(dfp, dfpTid + ';btnCancel', () => { draft = [...applied]; hide(dfp); });
+  button(dfp, dfpTid + ';btnApply', () => {
+    mode = ctrl.FNewState.FilterType;
+    exclusive = ctrl.FNewState.Exclusive;
+    loop = ctrl.FNewState.Rollable;
+    selected = ctrl.FNewState.CheckedIndex;
+    applied = [...draft];
+    hide(dfp);
+  });
+  hide(dfp);
+  globals.isSecureContext = true;
+  globals.navigator = { clipboard: {
+    readText: async () => clipboard, writeText: async text => { clipboard = text; },
+  } };
+  globals.Ref = class Ref {};
+  globals.bg.LINE_BREAK = '\n';
+  globals.bg.TBGClipboardAdapterMode = { camWrite: 1 };
+  globals.bg.TBGClipboardFormat = { cfText: 0 };
+  globals.bg.TBGDataType = { dtString: 5 };
+  globals.bg.TBGCubeDimensionFilterType = {};
+  globals.bg.ext = { GetEnumMenuItem: (menu, values, type) => type };
+  globals.bg.selectRange = (source, start, stop, selector) => selector;
+  globals.bg.selectAsync = async (target, select) => {
+    assert.equal(target, list);
+    const count = await target.get_Count();
+    return read => read({
+      Count: count, Items: i => ({
+        Index: i, DisplayName: names[i], get Usable() { return draft[i]; },
+        set_Usable: async value => { draft[i] = value; },
+      }),
+    });
+  };
+
+  const cfpTid = cubeTid + ';CasesFilterPanel';
+  const panel = addElement(cube, 'div', { tid: cfpTid, className: 'x-window' });
+  const disabled = { data: { Index: -1, DisplayName: '(Не фильтровать)' } };
+  const region = { data: { Index: 0, SourceName: 'Region', $self: dim } };
+  const fact = { data: { Self: sum, DisplayFunctionType: 0, CaseDisplayName: 'Amount' } };
+  const cfp = {
+    FDisabledFilterRecord: disabled, FDimensionStore: ui.makeStore([]), FCaseStore: ui.makeStore([]),
+    FCachedFilter: {},
+    Items: {
+      btnApply: {}, grdDimensions: { setSelection: row => { cfp.FCachedFilter.Dimension = row; } },
+      grdCases: { setSelection: row => { cfp.FCachedFilter.CubeFunction = row; } },
+      cbbRelation: { getStore: () => ({ findRecord: () => true }),
+        setValue: value => { cfp.FCachedFilter.FilterRelation = value; } },
+    },
+    CheckInputValidity: () => true,
+    ValueEditor: { CurrentEditor: {
+      setValue: value => { cfp.FCachedFilter.Value = value; },
+      getValue: () => cfp.FCachedFilter.Value,
+    } },
+  };
+  for (const [store, items] of [[cfp.FDimensionStore, [disabled, region]], [cfp.FCaseStore, [fact]]]) {
+    store.getData = () => ({ items });
+    store.getCount = () => items.length;
+    store.getTotalCount = store.getCount;
+  }
+  button(cube, cubeTid + ';btnFilterCase', () => show(panel));
+  button(panel, cfpTid + ';btnApply', () => {
+    activeFact = cfp.FCachedFilter.Dimension !== disabled;
+    if (activeFact) {
+      relation = cfp.FCachedFilter.FilterRelation;
+      operand = cfp.FCachedFilter.Value;
+    }
+    hide(panel);
+  });
+  button(panel, cfpTid + ';btnCancel', () => hide(panel));
+  hide(panel);
+  class CubeView {}
+  class ViewsForm {}
+  class CubeViewVendor {}
+  const base = Object.assign(new CubeView(), {
+    FView: dom(cube), FStatus: 4, FCachedCubeView: cache, FPivotGrid: matrix, FCasesFilterPanel: cfp,
+    FDDController: { OnMoveFilterForward: async () => { selected = (selected + 1) % names.length; } },
+  });
+  const visualizers = Object.assign(new ViewsForm(), {
+    FView: dom(root), FModelNode: node.data, FActiveViewGuid: view,
+    FPortList: { [port.FGuid]: { Type: 0, Panel: portPanel } },
+    FViewDescList: { [view]: { PortPanel: portPanel, Vendor: new CubeViewVendor(), BaseView: base } },
+  });
+  let time = Date.now(), opId = 0;
+  class Clock extends Date { static now() { return time; } }
+  const page = {
+    evaluate: async code => structuredClone(await runInNewContext(code, { ...globals, Date: Clock })),
+    waitForTimeout: async ms => { time += ms; },
+    context: () => ({ grantPermissions: async () => {} }),
+    mouse: { click: async (x, y) => document.elementFromPoint(x, y).activate() },
+  };
+  const runtime = createActionRuntime({
+    studioWorkspace: workspaceContext.studioWorkspace, pinned: { actions: new Map(), selectors: new Map() },
+    execute: code => runInNewContext(code, { Date: Clock })(page),
+  });
+  return { maskCalls, getClipboard: () => clipboard, setClipboard: value => { clipboard = value; }, run: patch => {
+    root.style.display = '';
+    graph.style.display = 'none';
+    controller.Node.data.node = { ParentNode: workflow, FGuid: node.FGuid, FModelNode: node.data };
+    controller.FController = visualizers;
+    return runtime.runStudioOp(findStudioOp('dock_visualizer_cube_filters'), {
+      operation_id: 'filter-' + (++opId), document_id, workflow_id: workflow_ref.workflow_id, node_id: node.FGuid,
+      output_port: 'Output_Data-0', return_to_scenario: false, ...patch,
+    });
+  } };
+}
+
+test('mask preview and application use the native 8×4 relation and action enums', async () => {
+  const ui = await filterCube();
+  const conditions = [
+    ['contains', 0], ['not_contains', 1], ['equals', 2], ['not_equals', 3],
+    ['starts_with', 4], ['not_starts_with', 5], ['ends_with', 6], ['not_ends_with', 7],
+  ];
+  const actions = [['add', 0], ['remove', 1], ['check', 2], ['uncheck', 3]];
+  const args = { action: 'dimension_mask', dimension: 'Region', pattern: 'nOrTh', case_sensitive: true };
+  for (const [condition, relation] of conditions) {
+    for (const [mask_action, action] of actions) {
+      const result = await ui.run({ ...args, condition, mask_action, apply: false });
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+      assert.deepEqual(ui.maskCalls.at(-1), ['nOrTh', relation, action, true]);
+      assert.equal(result.output.mask.applied, false);
+      assert.equal(result.output.matrix.cells[0][0].numeric_value, 80);
+    }
+  }
+  const complement = await ui.run({ ...args, condition: 'equals', mask_action: 'uncheck', case_sensitive: false });
+  assert.equal(complement.status, 'SUCCEEDED', JSON.stringify(complement.error));
+  assert.equal(complement.output.matrix.cells[0][0].numeric_value, 8);
+});
+
+test('native clipboard applies all valid values or discards the entire draft', async () => {
+  const ui = await filterCube();
+  const action = { action: 'dimension_values', dimension: 'Region' };
+  const set = await ui.run({ ...action, set_values: ['North'], copy_selected: true });
+  assert.equal(set.status, 'SUCCEEDED', JSON.stringify(set.error));
+  assert.equal(ui.getClipboard(), 'North');
+  ui.setClipboard('South\nAbsent');
+  const rejected = await ui.run({ ...action, paste_values: true });
+  assert.equal(rejected.status, 'NOT_APPLIED', JSON.stringify(rejected.error));
+  assert.equal(rejected.error.code, 'CUBE_FILTER_VALUE_NOT_FOUND');
+  assert.equal((await ui.run({ action: 'read' })).output.matrix.cells[0][0].numeric_value, 72);
+  ui.setClipboard('South');
+  const pasted = await ui.run({ ...action, paste_values: true });
+  assert.equal(pasted.status, 'SUCCEEDED', JSON.stringify(pasted.error));
+  assert.equal(pasted.output.matrix.cells[0][0].numeric_value, 80);
+});
+
+test('the native list reader takes complete range batches outside the rendered window', async () => {
+  const { readCubeMembers } = await import('../lib/studio-ops/visualizer-cube-filters-helpers.mjs');
+  const count = 50_001;
+  const calls = [];
+  const list = { Count: count, get_Count: async () => count };
+  const bg = {
+    selectRange: (source, start, stop) => { calls.push([start, stop]); },
+    selectAsync: async (source, select) => {
+      select(source);
+      return read => read({
+        Count: count, Items: i => ({ Index: i, Usable: true, DisplayName: String(i) }),
+      });
+    },
+  };
+  const result = await runInNewContext(`(${readCubeMembers})(list, Number)`, { list, bg });
+  assert.equal(result.items.length, count);
+  assert.equal(result.items.at(-1).value, 50_000);
+  assert.equal(calls.length, 25);
+  assert.deepEqual(calls.at(-1), [49_152, 50_001]);
+});
+
+test('all fact relations use their native IDs and verify only their applicable operands', async () => {
+  const { factFilterArguments, cubeFactMatches } = await import('../lib/studio-ops/visualizer-cube-filters-helpers.mjs');
+  const variants = [
+    ['top_n', { top_n: 1 }, { top_bottom_n: 1 }],
+    ['bottom_n', { top_n: 2 }, { top_bottom_n: 2 }],
+    ['share_percent', { share_percent: 37.5 }, { part_of_total: 0.375 }],
+    ...['lt', 'lte', 'gt', 'gte', 'eq', 'neq'].map(relation => [relation, { value: 0 }, { value: 0 }]),
+    ['is_null', {}, {}], ['not_null', {}, {}],
+    ['between', { min: -4, max: 0 }, { min: -4, max: 0 }],
+    ['not_between', { min: 2, max: 5 }, { min: 2, max: 5 }],
+    ['is_true', {}, {}], ['is_false', {}, {}],
+  ];
+  for (const [id, [relation, fields, native]] of variants.entries()) {
+    const q = { dimension: 'Region', fact: 'Amount', agg: 0, relation, ...fields };
+    const operands = factFilterArguments(q);
+    assert.deepEqual(operands, { relation: id, fields });
+    assert.ok(cubeFactMatches({
+      fact_filter: { enabled: true, dimension: { name: 'Region' }, fact: { name: 'Amount' },
+        cube_function: { display_function_type: 0 }, relation: id, ...native },
+    }, q, operands));
+  }
+});
