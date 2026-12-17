@@ -49,8 +49,8 @@ export async function layoutSurface(rt,state,navigate,plan,edit,buttons,formatKe
   const snapshot=(records,sort=true)=>{
     const rows=records.map(({data:d})=>({
       name:d.Name,label:d.DisplayName??d.Name,data_type:d.DataType,visible:d.InGrid===true,pinned:d.Locked===true,
-      order_index:d.Index,source_index:d.SourceColumnIndex,width:d.Width??null,auto_width:d.AutoWidth===true,
-      use_custom_format:d.UseCustomFormat===true,display_format:d.DisplayFormat??null,
+      order_index:d.Index,source_index:d.SourceColumnIndex,width:d.Width>0?d.Width:null,auto_width:!(d.Width>0),
+      use_custom_format:Boolean(d.DisplayFormat),display_format:d.DisplayFormat||null,
     }));
     return sort?rows.sort((a,b)=>a.order_index-b.order_index):rows;
   };
@@ -114,25 +114,26 @@ export async function layoutSurface(rt,state,navigate,plan,edit,buttons,formatKe
       field.setValue(value);
       if (field.getValue?.()!==value) invalid();
     };
-    const run=(handler,...args)=>{
+    const run=async(handler,...args)=>{
       need(typeof ctrl[handler]==='function','Format command unavailable');
-      ctrl[handler](...args);
+      await ctrl[handler](...args);
     };
     try {
-      if (arg.restore) run('RestoreFieldOrderHandler');
+      if (arg.restore) await run('RestoreFieldOrderHandler');
       if (arg.rows && !arg.restore) {
         const getOrder=()=>store.getRange().map(rec=>rec.data.Name);
         for (const [index,row] of arg.rows.entries()) {
           let current=getOrder().indexOf(row.name);
           need(current>=index,'Format order changed');
+          const record=records.find(rec=>rec.data.Name===row.name);
           while (current>index) {
-            select(records.find(rec=>rec.data.Name===row.name));
-            run('MoveSelectedRecords',-1);
+            select(record);
+            await run('MoveSelectedRecords',[record],-1);
             need(getOrder().indexOf(row.name)===--current,'Format move unconfirmed');
           }
         }
       }
-      if (arg.rows?.every(row=>row.visible) && records.some(rec=>!rec.data.InGrid)) run('ShowAllFieldsHandler');
+      if (arg.rows?.every(row=>row.visible) && records.some(rec=>!rec.data.InGrid)) await run('ShowAllFieldsHandler');
       for (const row of arg.rows??[]) {
         const rec=records.find(rec=>rec.data.Name===row.name);
         if (rec.data.InGrid!==row.visible) {
@@ -147,15 +148,23 @@ export async function layoutSurface(rt,state,navigate,plan,edit,buttons,formatKe
           need(rec.data.InGrid===row.visible,'Format visibility change unconfirmed');
         }
       }
-      if (arg.options?.reset_all_widths) run('ResetWidthsHandler');
-      if (arg.options?.reset_all_formats) run('ResetFormatsHandler');
+      if (arg.options?.reset_all_widths) await run('ResetWidthsHandler');
+      if (arg.options?.reset_all_formats) await run('ResetFormatsHandler');
+      const resets={
+        ...(arg.options?.reset_all_widths && {width:null,auto_width:true}),
+        ...(arg.options?.reset_all_formats && {display_format:null,use_custom_format:false}),
+      };
+      const edits=new Map();
       const samples=[];
       for (const patch of arg.options?.columns??[]) {
         const record=records.find(rec=>rec.data.Name===patch.column);
-        const sample=edit({cmp,record,select,set},patch,formatKeys);
-        if (sample) samples.push(sample);
+        const {expected,sample}=edit({cmp,record,select,set},patch,formatKeys);
+        edits.set(patch.column,expected);
+        if (typeof sample==='string') samples.push({column:patch.column,sample});
       }
-      return {samples,draft:snapshot(store.getRange(),false)};
+      // Format flushes the active controls to the store on selection change or Apply.
+      const draft=snapshot(store.getRange(),false).map(row=>({...row,...resets,...edits.get(row.name)}));
+      return {samples,draft};
     } catch (error) {
       if (error.message==='TABLE_FORMAT_INVALID') return {refusal:error.message};
       throw error;
@@ -223,10 +232,13 @@ export async function runTableLayout(page,task,runtime,poll,evaluate,surface,rec
     editor=false;
     await wait(async()=>{
       const state=await step('state');
-      return state && state.rows.length===result.draft.length && result.draft.every((draft,index)=>{
+      if (state?.rows.length!==result.draft.length) return false;
+      const pinned=new Set(state.rows.filter(row=>row.pinned).map(row=>row.name));
+      const draftRows=[...result.draft.filter(row=>pinned.has(row.name)),...result.draft.filter(row=>!pinned.has(row.name))];
+      return draftRows.every((draft,index)=>{
         const row=state.rows[index];
         return row.name===draft.name && row.visible===draft.visible && row.auto_width===draft.auto_width
-          && (row.auto_width || row.width===draft.width)
+          && row.width===draft.width
           && row.use_custom_format===draft.use_custom_format && row.display_format===draft.display_format;
       });
     });
@@ -256,18 +268,25 @@ export async function runTableLayout(page,task,runtime,poll,evaluate,surface,rec
     if (q.action==='columns') {
       const {rows,flags}=before.plan;
       const previous=new Map(before.rows.map(row=>[row.name,row]));
-      const restore=q.columns.restore_order===true;
-      const intermediate=rows.map(row=>({...row,visible:row.visible || previous.get(row.name).pinned && !row.pinned}));
-      if (intermediate.some((row,i)=>row.name!==before.rows[i]?.name || row.visible!==previous.get(row.name).visible))
-        await fmt({rows:intermediate,restore});
+      const pinChanges=rows.filter(row=>previous.get(row.name).pinned!==row.pinned);
+      if (pinChanges.length) {
+        const desired=new Map(rows.map(row=>[row.name,row]));
+        const shown=before.rows.map(row=>{
+          const next=desired.get(row.name);
+          return {...row,visible:row.visible || next.visible || row.pinned && !next.pinned};
+        });
+        if (shown.some((row,i)=>row.visible!==before.rows[i].visible)) await fmt({rows:shown});
+      }
       // Unpin first, then pin while an unpinned visible column still exists.
       for (const pinned of [false,true]) {
-        for (const row of rows.filter(row=>row.pinned===pinned && previous.get(row.name).pinned!==pinned)) {
+        for (const row of pinChanges.filter(row=>row.pinned===pinned)) {
           await click('pin',row,true);
           await wait(async()=>(await step('state'))?.rows.find(column=>column.name===row.name)?.pinned===pinned);
         }
       }
-      if (intermediate.some((row,i)=>row.visible!==rows[i].visible)) await fmt({rows});
+      const current=pinChanges.length?await get('state'):before;
+      if (rows.some((row,i)=>row.name!==current.rows[i]?.name || row.visible!==current.rows[i].visible))
+        await fmt({rows,restore:q.columns.restore_order===true});
       // A numbering button may be disabled until its counterpart is enabled.
       for (const value of [true,false]) {
         for (const flag of Object.keys(flags).filter(key=>flags[key]===value && before.flags[key]!==value)) {

@@ -67,6 +67,7 @@ export const visualizerTableLayoutOp={
       'read returns grid flags and columns (technical name, label, type, visibility, pinning, order, width, auto width, custom format and display format), with a truncation flag and total.',
       'columns:{hide,show,show_all=false,order,restore_order=false,pin,unpin,unpin_all=false,show_row_number,show_record_number,header_word_wrap,show_type_icons,show_nulls}.',
       'Column lists use exact technical names. order is a full permutation of the columns, including hidden ones. Omitted settings persist.',
+      'Pinned columns stay on the left. Order and restore_order preserve the requested order within each group.',
       'A new Table starts with # and type icons on, and №, word wrap and null markers off. Keep # or № enabled and keep a visible unpinned data column. Show a field before pinning it.',
       'format:{columns:[{column,width,decimals,thousands_separator,currency,scientific,date_preset,custom_mask,reset_format=false,reset_width=false}],reset_all_formats=false,reset_all_widths=false,restore_order=false}.',
       'Width 0..1000 px. Use 0 or null for automatic width. Standard number options are for Integer/Float; date_preset is an exact Studio DateTime preset such as DD/MM/YYYY.',

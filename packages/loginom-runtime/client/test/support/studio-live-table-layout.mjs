@@ -52,14 +52,18 @@ export function tableLayoutCases(node_id,directory) {
     {id:'layout-create-card',tool:'dock_visualizer_table',
       args:{...target,action:'read',create_if_missing:true,max_rows:0},expected:{package_saved:false}},
     step('layout-read','read',{},{
-      columns:[{name:'ID',label:'ID'},{name:'City',label:'City'},{name:'Amount',label:'Amount'}]}),
+      columns:[{name:'ID',label:'ID',width:null,auto_width:true,display_format:null},
+        {name:'City',label:'City'},{name:'Amount',label:'Amount'}]}),
+    step('layout-order','columns',{columns:{order:['City','ID','Amount']}},
+      {columns:[{name:'City'},{name:'ID'},{name:'Amount'}]}),
     step('layout-columns','columns',{columns:{
-      hide:['City'],order:['Amount','ID','City'],pin:['Amount'],show_row_number:false,show_record_number:true,
+      hide:['City'],pin:['Amount'],show_row_number:false,show_record_number:true,
       header_word_wrap:true,show_type_icons:false,show_nulls:true,
     }},{flags:{show_row_number:false,show_record_number:true,header_word_wrap:true,show_type_icons:false,show_nulls:true},
-      columns:[{name:'Amount',pinned:true},{name:'ID',visible:true},{name:'City',visible:false}]}),
+      columns:[{name:'Amount',pinned:true},{name:'City',visible:false},{name:'ID',visible:true}]}),
     step('layout-format','format',{format:{columns:[{column:'Amount',width:177,custom_mask:'0.00E+00'}]}},
-      {columns:[{name:'Amount',width:177},{name:'ID'},{name:'City'}]}),
+      {columns:[{name:'Amount',width:177,auto_width:false,use_custom_format:true,display_format:'0.00E+00'},
+        {name:'City'},{name:'ID'}]}),
     {...step('layout-reject-mask','format',{format:{columns:[{column:'Amount',custom_mask:'0;0;0;0;0'}]}}),
       status:'NOT_APPLIED',code:'TABLE_FORMAT_INVALID',expected:{}},
     ...['xlsx','html'].map(format=>step('layout-export-'+format,'export',{
@@ -69,7 +73,8 @@ export function tableLayoutCases(node_id,directory) {
       show_row_number:true,show_record_number:false}},
     {columns:[{name:'ID',visible:true},{name:'City',visible:true},{name:'Amount',visible:true,pinned:false}]}),
     step('layout-reset-format','format',{format:{reset_all_widths:true,reset_all_formats:true}},
-      {columns:[{name:'ID'},{name:'City'},{name:'Amount',auto_width:true,use_custom_format:false}]}),
+      {columns:[{name:'ID'},{name:'City'},
+        {name:'Amount',width:null,auto_width:true,use_custom_format:false,display_format:null}]}),
   ];
 }
 

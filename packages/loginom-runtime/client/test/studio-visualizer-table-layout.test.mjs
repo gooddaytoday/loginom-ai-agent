@@ -58,9 +58,11 @@ function tableFixture({warning=false,bytes,beforeStage,rejectWidth}={}) {
   const source=[['ID','Source ID',4],['Amount','Precise amount',3],['Event','Event date',2],
     ['City','City name',5],['Active','Is active',1]];
   let rows=source.map(([Name,DisplayName,DataType],Index)=>({
-    Name,DisplayName,DataType,Index,SourceColumnIndex:Index,InGrid:true,Locked:false,Width:75,
-    AutoWidth:true,UseCustomFormat:false,DisplayFormat:null,
+    Name,DisplayName,DataType,Index,SourceColumnIndex:Index,InGrid:true,Locked:false,Width:0,
+    AutoWidth:75,UseCustomFormat:false,DisplayFormat:'',
   }));
+  const reindex=data=>[...data.filter(row=>row.Locked),...data.filter(row=>!row.Locked)]
+    .map((row,Index)=>({...row,Index}));
   function record(data) {
     return {data,set:(value)=>Object.assign(data,value)};
   }
@@ -116,6 +118,7 @@ function tableFixture({warning=false,bytes,beforeStage,rejectWidth}={}) {
         menu=tagged(document.body,'header-menu',null,null,'x-menu');
         item=tagged(menu,'menu;'+(locked?'unlockItem':'lockItem'),()=>{
           row.Locked=!locked;
+          rows=reindex(rows);
           menu.remove();
         },{disabled:!locked && rows.filter(r=>r.InGrid && !r.Locked).length<=1});
       },
@@ -126,16 +129,30 @@ function tableFixture({warning=false,bytes,beforeStage,rejectWidth}={}) {
   function openFormat() {
     const draft=rows.map(data=>record({...data}));
     let selected=draft[0];
-    const fields=new Map();
-    const updateFormat=()=>{
-      if (!selected) return;
-      const val=id=>fields.get(id)?.getValue();
-      selected.data.UseCustomFormat=Boolean(val('chb'));
-      selected.data.DisplayFormat=val('cbFormatStr')?val('edtFormatStr'):
-        selected.data.DataType===2?presets.getSelectionModel().getSelection()[0]?.data.Format??null:
-          ['edtDecimalDigit','cbThousand','edtCurrency','cbScientific'].map(val).join('|');
+    const values={edtWidth:0,chb:false,cbFormatStr:false,edtFormatStr:'',
+      edtDecimalDigit:0,cbThousand:false,edtCurrency:'',cbScientific:false,edtSampleResult:''};
+    let preset, formatEdited=false;
+    const mask=()=>{
+      if (!formatEdited || values.cbFormatStr) return values.edtFormatStr;
+      if (selected.data.DataType===2) return preset?.data.Format??'';
+      const integer=values.cbThousand?'#,##0':'0';
+      const decimals=values.edtDecimalDigit?'.'+'0'.repeat(values.edtDecimalDigit):'';
+      const exponent=values.cbScientific?'E+00':'';
+      const currency=values.edtCurrency?' "'+values.edtCurrency+'"':'';
+      return integer+decimals+exponent+currency;
     };
-    const sel={select(rec){selected=rec;},getSelection:()=>[selected]};
+    const flush=()=>selected.set({
+      Width:values.edtWidth,AutoWidth:values.edtWidth||75,UseCustomFormat:false,
+      DisplayFormat:values.chb?mask():'',
+    });
+    const load=()=>{
+      values.edtWidth=selected.data.Width;
+      values.edtFormatStr=selected.data.DisplayFormat;
+      values.chb=Boolean(values.edtFormatStr);
+      formatEdited=false;
+    };
+    load();
+    const sel={select(rec){flush();selected=rec;load();},getSelection:()=>[selected]};
     const gridView={getNode(rec){
       const tr=ui.addElement(modal,'div');
       const td=ui.addElement(tr,'td',{attrs:{'data-columnid':'colInAll'}});
@@ -145,44 +162,44 @@ function tableFixture({warning=false,bytes,beforeStage,rejectWidth}={}) {
     }};
     const ctrl={FFormatPanelController:{},
       RestoreFieldOrderHandler:()=>draft.sort((a,b)=>a.data.SourceColumnIndex-b.data.SourceColumnIndex),
-      MoveSelectedRecords(delta) {
-        const index=draft.indexOf(selected);
-        draft.splice(index,1);
-        draft.splice(index+delta,0,selected);
+      async MoveSelectedRecords(selection, direction) {
+        assert.ok(Array.isArray(selection));
+        await Promise.resolve();
+        for (const record of selection) {
+          const index=draft.indexOf(record);
+          draft.splice(index,1);
+          draft.splice(index+direction,0,record);
+        }
       },
       ShowAllFieldsHandler() {
         const show=draft.some(row=>!row.data.InGrid);
         for (const row of draft) row.data.InGrid=show;
       },
-      ResetWidthsHandler:()=>draft.forEach(row=>row.set({AutoWidth:true,Width:75})),
-      ResetFormatsHandler:()=>draft.forEach(row=>row.set({UseCustomFormat:false,DisplayFormat:null})),
+      ResetWidthsHandler:()=>{ draft.forEach(row=>row.set({AutoWidth:75,Width:0})); load(); },
+      ResetFormatsHandler:()=>{ draft.forEach(row=>row.set({UseCustomFormat:false,DisplayFormat:''})); load(); },
     };
     modal=tagged(document.body,modalTid,null,{Controller:{FModalWindowContent:ctrl}},'x-window');
     tagged(modal,editorTid+';grdFields',null,{getStore:()=>store(()=>draft),getSelectionModel:()=>sel,getView:()=>gridView});
     const panelTid=editorTid+';BrowseFormatPanel';
-    for (const [id,initial] of Object.entries({edtWidth:75,chb:false,cbFormatStr:false,edtFormatStr:'',
-      edtDecimalDigit:0,cbThousand:false,edtCurrency:'',cbScientific:false,edtSampleResult:''})) {
-      let value=initial;
-      const el=tagged(modal,panelTid+(id==='chb'?';cntFormat;cnt-1;':';')+id,null,{
-        getValue:()=>id==='edtSampleResult'?'sample '+selected.data.Name:value,
-        isValid:()=>id==='edtWidth'?value!==rejectWidth:id!=='edtFormatStr' || value!=='0;0;0;0;0',
+    for (const id of Object.keys(values)) {
+      tagged(modal,panelTid+(id==='chb'?';cntFormat;cnt-1;':';')+id,null,{
+        getValue:()=>id==='edtSampleResult'?'sample '+selected.data.Name:id==='edtFormatStr'?mask():values[id],
+        isValid:()=>id==='edtWidth'?values[id]!==rejectWidth:id!=='edtFormatStr' || values[id]!=='0;0;0;0;0',
         setValue(next) {
-          value=next;
-          if (id==='edtWidth') selected.set({AutoWidth:next===0,Width:next||75});
-          else updateFormat();
+          values[id]=next;
+          if (id!=='edtWidth') formatEdited=true;
         },
       });
-      fields.set(id,components.get(el.id));
     }
     const dates=['DD/MM/YYYY','HH:NN:SS'].map(Format=>record({Format}));
-    let preset;
-    const presets=components.get(tagged(modal,panelTid+';grdDateFormat',null,{
+    tagged(modal,panelTid+';grdDateFormat',null,{
       getStore:()=>store(()=>dates),
-      getSelectionModel:()=>({select(rec){preset=rec;updateFormat();},getSelection:()=>preset?[preset]:[]}),
-    }).id);
+      getSelectionModel:()=>({select(rec){preset=rec;},getSelection:()=>preset?[preset]:[]}),
+    });
     tagged(modal,modalTid+';btnApply',()=>{
       applies++;
-      rows=draft.map(({data},Index)=>({...data,Index}));
+      flush();
+      rows=reindex(draft.map(({data})=>data));
       modal.remove();
     },{});
     tagged(modal,modalTid+';btnCancel',()=>modal.remove(),{});
@@ -241,7 +258,7 @@ test('reads exact names and labels through the Dock action runtime',async()=>{
   });
   assert.equal(result.output.columns_total,5);
   assert.deepEqual(result.output.columns[1],{name:'Amount',label:'Precise amount',data_type:3,visible:true,
-    pinned:false,order_index:1,width:75,auto_width:true,use_custom_format:false,display_format:null});
+    pinned:false,order_index:1,width:null,auto_width:true,use_custom_format:false,display_format:null});
   assert.equal(result.output.package_saved,false);
 });
 
@@ -260,7 +277,7 @@ test('applies layout, refuses invalid visibility and numbering before clicks, an
   await assert.rejects(f.run({action:'columns',columns:{hide:['City'],pin:['City']}}),/TABLE_LAYOUT_INVALID/);
   const order=['Amount','ID','City','Event','Active'];
   const result=await f.run({action:'columns',columns:{
-    hide:['City'],pin:['Amount'],order,show_row_number:false,show_record_number:true,
+    hide:['City'],pin:['Amount'],order:['ID','Amount','City','Event','Active'],show_row_number:false,show_record_number:true,
     show_type_icons:false,header_word_wrap:true,show_nulls:true,
   }});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
@@ -280,24 +297,36 @@ test('applies layout, refuses invalid visibility and numbering before clicks, an
   assert.deepEqual(restored.output.columns.map(row=>row.name),['ID','Amount','Event','City','Active']);
 });
 
+test('pinning a later column moves it to the left without an explicit order',async()=>{
+  const f=tableFixture();
+  const result=await f.run({action:'columns',columns:{pin:['Amount']}});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.columns.map(row=>row.name),['Amount','ID','Event','City','Active']);
+  assert.equal(result.output.columns[0].pinned,true);
+  assert.equal(f.applies(),0);
+});
+
 test('uses Format for numbers, dates and widths, cancels invalid masks, and applies resets',async()=>{
   const f=tableFixture();
   const request=format=>f.run({action:'format',format});
   const configured=await request({columns:[
-    {column:'Amount',width:1000,decimals:2,thousands_separator:true,currency:'¤',scientific:true},
+    {column:'Amount',width:1000,decimals:2,thousands_separator:true,currency:'¤',scientific:false},
     {column:'Event',date_preset:'DD/MM/YYYY'},
     {column:'City',width:50},
   ]});
   assert.equal(configured.status,'SUCCEEDED',JSON.stringify(configured));
-  assert.equal(configured.output.columns[1].display_format,'2|true|¤|true');
+  assert.equal(configured.output.columns[1].display_format,'#,##0.00 "¤"');
+  assert.equal(configured.output.columns[1].use_custom_format,true);
   assert.equal(configured.output.columns[1].width,1000);
+  assert.equal(configured.output.columns[1].auto_width,false);
   assert.equal(configured.output.columns[1].sample_result,'sample Amount');
   assert.equal(configured.output.columns[2].display_format,'DD/MM/YYYY');
   assert.equal(configured.output.columns[3].width,50);
   assert.equal(configured.output.package_saved,false);
-  const custom=await request({columns:[{column:'Amount',custom_mask:'0.00E+00'},{column:'Event',custom_mask:'DD.MM.YYYY'}]});
+  const custom=await request({columns:[{column:'Event',custom_mask:'DD.MM.YYYY'},{column:'Amount',width:177,custom_mask:'0.00E+00'}]});
   assert.equal(custom.status,'SUCCEEDED',JSON.stringify(custom));
   assert.equal(custom.output.columns[1].display_format,'0.00E+00');
+  assert.equal(custom.output.columns[1].width,177);
   assert.equal(custom.output.columns[2].display_format,'DD.MM.YYYY');
   const applied=f.applies();
   const invalid=await request({columns:[{column:'ID',width:99},{column:'Amount',custom_mask:'0;0;0;0;0'}]});
@@ -317,9 +346,15 @@ test('uses Format for numbers, dates and widths, cancels invalid masks, and appl
   assert.equal(one.status,'SUCCEEDED',JSON.stringify(one));
   assert.equal(one.output.columns[1].use_custom_format,false);
   assert.equal(one.output.columns[1].auto_width,true);
-  const all=await request({reset_all_widths:true,reset_all_formats:true,restore_order:true});
+  assert.equal(one.output.columns[1].width,null);
+  assert.equal(one.output.columns[1].display_format,null);
+  const all=await request({reset_all_widths:true,reset_all_formats:true,restore_order:true,
+    columns:[{column:'Amount',width:177,custom_mask:'0.00E+00'}]});
   assert.equal(all.status,'SUCCEEDED',JSON.stringify(all));
-  assert.ok(all.output.columns.every(row=>row.auto_width && !row.use_custom_format));
+  assert.ok(all.output.columns.filter(row=>row.name!=='Amount')
+    .every(row=>row.auto_width && row.width===null && !row.use_custom_format && row.display_format===null));
+  assert.equal(all.output.columns[1].width,177);
+  assert.equal(all.output.columns[1].display_format,'0.00E+00');
 });
 
 test('cancels Format if the Studio width editor rejects an in-range width',async()=>{

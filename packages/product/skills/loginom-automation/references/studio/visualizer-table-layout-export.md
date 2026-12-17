@@ -7,12 +7,13 @@ Use `dock_visualizer_table_layout` for an existing Table visualizer on an active
 - `action: "read"` returns `flags` and the columns in layout order. Each column includes technical `name`, display `label`, `data_type`, `visible`, `pinned`, `order_index`, `width`, `auto_width`, `use_custom_format` and `display_format`. Check `columns_total` and `columns_truncated` for wide tables.
 - `action: "columns"` takes `columns` with `hide`, `show`, `show_all`, `order`, `restore_order`, `pin`, `unpin` and `unpin_all`. Lists take exact technical names. Give a complete permutation, including hidden fields, for `order`. `restore_order: true` restores source-field order. `show_all` shows all fields except explicit `hide` entries. To show and pin a hidden field in one call, put it in both `show` and `pin`.
 - Set `show_row_number` (#), `show_record_number` (№), `show_type_icons`, `header_word_wrap` and `show_nulls` inside `columns`. Omitted flags retain their settings. Studio requires at least one of # and № on. It also requires a visible unpinned data column when changing the column layout.
+- Pinned columns always come first. Ordering and restoring the source order preserve the relative order within the pinned and unpinned groups.
 
 ## Format
 
 Use `action: "format"` with `format.columns`, an array keyed by `column` (technical name). Specify only the settings to change.
 
-- `width` is 0–1000 pixels. `0`, `null` or `reset_width: true` uses auto width.
+- `width` is 0–1000 pixels. `0`, `null` or `reset_width: true` uses auto width. The receipt reports `width: null` for auto width and `display_format: null` for the default format.
 - Integer and Float standard formatting uses `decimals`, `thousands_separator`, `currency` and `scientific`. Studio can retain the previous currency when the editor is cleared. Use `reset_format: true` to restore the default format or an explicit `custom_mask` without the currency symbol.
 - DateTime uses `date_preset`, an exact Studio preset such as `DD/MM/YYYY` or `DD/MM/YYYY HH:NN:SS`. Both numbers and DateTime support `custom_mask` instead of the standard options. The editor must validate the mask before the operation applies it. Check `sample_result` on the edited column when available.
 - `reset_all_formats: true`, `reset_all_widths: true` and `restore_order: true` also work at the `format` level. String and Boolean fields support width changes. Their value formats, alignment and coloring negative values red are unavailable in this Table editor.

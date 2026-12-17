@@ -61,25 +61,27 @@ export function layoutPlan(rows,flags,q,formatKeys) {
     if (standard && !num || f.date_preset && type!==2 || (f.custom_mask || f.reset_format) && !num && type!==2)
       return {refusal:'TABLE_FORMAT_UNSUPPORTED'};
   }
-  return {rows:next,flags:nextFlags};
+  return {rows:[...next.filter(row=>row.pinned),...next.filter(row=>!row.pinned)],flags:nextFlags};
 }
 
 export function editFormat({cmp,record,select,set},patch,formatKeys) {
-  const {column,width,reset_width,reset_format,custom_mask,date_preset}=patch;
+  const {width,reset_width,reset_format,custom_mask,date_preset}=patch;
+  const expected={};
   select(record);
-  const widthField=cmp('edtWidth');
   if (width!==undefined || reset_width) {
-    set(widthField,width||0);
+    const widthField=cmp('edtWidth');
+    set(widthField,width>0?width:0);
     if (widthField.isValid?.()!==true) throw Error('TABLE_FORMAT_INVALID');
+    expected.width=width>0?width:null;
+    expected.auto_width=expected.width===null;
   }
   if (reset_format) {
     const toggle=cmp('chb','cntFormat;cnt-1');
     if (toggle?.getValue?.()) set(toggle,false);
-    record.set({UseCustomFormat:false,DisplayFormat:null});
-    return;
+    return {expected:{...expected,use_custom_format:false,display_format:null}};
   }
   const standard=Object.keys(formatKeys).filter(key=>key in patch);
-  if (!standard.length && !date_preset && !custom_mask) return;
+  if (!standard.length && !date_preset && !custom_mask) return {expected};
   const formatToggle=cmp('chb','cntFormat;cnt-1');
   set(formatToggle,true);
   const maskToggle=cmp('cbFormatStr');
@@ -106,8 +108,10 @@ export function editFormat({cmp,record,select,set},patch,formatKeys) {
     }
     if (patch.scientific===true) set(cmp('cbScientific'),true);
   }
-  const sample=cmp('edtSampleResult')?.getValue?.();
-  return typeof sample==='string'?{column,sample}:undefined;
+  const mask=cmp('edtFormatStr')?.getValue?.() || date_preset || custom_mask || null;
+  expected.display_format=mask;
+  expected.use_custom_format=Boolean(mask);
+  return {expected,sample:cmp('edtSampleResult')?.getValue?.()};
 }
 
 export function exportPath({format,destination_path,overwrite},base) {
