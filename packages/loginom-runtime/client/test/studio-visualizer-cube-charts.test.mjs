@@ -284,7 +284,9 @@ test('Cube chart legend uses the native trace menu and waits for rendered colors
   const plot = addElement(Panel.el.dom, 'div', { className: 'js-plotly-plot' });
   const bars = { name: 'Amount', type: 'bar', y: [12], marker: { color: '#1f77b4' } };
   const line = { name: 'Total', type: 'scatter', mode: 'lines', y: [32], line: { color: '#ff7f0e' } };
+  const inputLine = { name: 'Total', type: 'scatter', mode: 'lines', y: [32] };
   plot._fullData = [bars, line];
+  plot.data = [bars, inputLine];
   Chart.GetSeriesParams = () => [];
   Panel.FClickedTraceInfo = null;
   const calls = [];
@@ -296,7 +298,9 @@ test('Cube chart legend uses the native trace menu and waits for rendered colors
     restyle = () => { line.line.color = 'rgb(18, 52, 86)'; };
   };
   Panel.OnTraceColorReset = () => {
-    assert.deepEqual({ ...Panel.FClickedTraceInfo }, { Trace: line, TraceIndex: 1, DotIndex: 0 });
+    assert.equal(Panel.FClickedTraceInfo.Trace, inputLine);
+    assert.equal(Panel.FClickedTraceInfo.TraceIndex, 1);
+    assert.equal(Panel.FClickedTraceInfo.DotIndex, 0);
     calls.push(['reset']);
     restyle = () => { line.line.color = '#ff7f0e'; };
   };
@@ -312,6 +316,50 @@ test('Cube chart legend uses the native trace menu and waits for rendered colors
   assert.equal(reset.charts[0].series[1].color, '#ff7f0e');
   assert.equal(reset.charts[0].series[0].color, '#1f77b4');
   assert.deepEqual(calls, [['set', '#123456'], ['reset']]);
+});
+
+test('Cube chart legend applies the picker color and returns opaque hex8 as hex6', async () => {
+  const { run, charts, addElement } = createCubeChartsFixture();
+  await run({ action: 'add' });
+  const { Panel } = charts[0];
+  const plot = addElement(Panel.el.dom, 'div', { className: 'js-plotly-plot' });
+  const trace = { name: 'Amount', type: 'bar', y: [12], marker: { color: '#1f77b4' } };
+  const inputTrace = { name: 'Amount', type: 'bar', y: [12] };
+  plot._fullData = [trace];
+  plot.data = [inputTrace];
+  Panel.FClickedTraceInfo = null;
+  Panel.OnTraceColorApply = () => { throw Error('Studio requires an initialized color picker'); };
+  const calls = [];
+  const selector = {
+    setValue(color) { calls.push(['setValue', color]); },
+    fireEvent(event, sender, color) {
+      assert.equal(sender, selector);
+      calls.push([event, color]);
+      trace.marker.color = '#ff3366ff';
+    },
+  };
+  Panel.ShowColorPicker = () => {
+    assert.equal(Panel.FClickedTraceInfo.Trace, inputTrace);
+    assert.equal(Panel.FClickedTraceInfo.TraceIndex, 0);
+    assert.equal(Panel.FClickedTraceInfo.DotIndex, 0);
+    assert.ok(Number.isFinite(Panel.FClickedTraceInfo.Pos?.pageX));
+    assert.ok(Number.isFinite(Panel.FClickedTraceInfo.Pos?.pageY));
+    const menu = addElement(Panel.el.dom, 'div', { className: 'x-menu' });
+    Panel.FColorPicker = {
+      down(query) {
+        assert.equal(query, 'bg_selector');
+        return selector;
+      },
+      hide() {
+        calls.push(['hide']);
+        menu.remove();
+      },
+    };
+  };
+
+  const result = await run({ action: 'legend', legend_action: 'set_color', series_index: 0, color: '#ff3366' });
+  assert.equal(result.charts[0].series[0].color, '#ff3366');
+  assert.deepEqual(calls, [['setValue', '#ff3366'], ['ok', '#ff3366'], ['hide']]);
 });
 
 test('Cube chart legend keeps the chart API fallback for series colors', async () => {
@@ -348,6 +396,25 @@ test('Cube chart add, configure and read use Studio boolean DragMode', async () 
   await run({ action: 'configure', drag_mode: 'zoom' });
   assert.equal((await run({ action: 'read' })).charts[0].drag_mode, 'zoom');
   assert.deepEqual(writes, [['DragMode', true], ['DragMode', false]]);
+});
+
+test('Cube chart configure disables and re-enables the native tooltip', async () => {
+  const { run, charts, fields } = createCubeChartsFixture();
+  await run({ action: 'add' });
+  const { Chart, Panel } = charts[0];
+  Chart.set_TooltipMode = mode => { fields.TooltipMode = mode; };
+  Panel.FState = { TooltipMode: 1 };
+  const calls = [];
+  Panel.SetTooltipDisabled = disabled => {
+    calls.push([disabled, Panel.FState.TooltipMode]);
+  };
+
+  const off = await run({ action: 'configure', tooltip_mode: 'none' });
+  assert.equal(off.charts[0].tooltip_mode, 'none');
+  assert.equal(Panel.FState.TooltipMode, 2);
+  const on = await run({ action: 'configure', tooltip_mode: 'group' });
+  assert.equal(on.charts[0].tooltip_mode, 'group');
+  assert.deepEqual(calls, [[false, 2], [false, 0]]);
 });
 
 test('Cube chart add waits out a loading mask before applying the title once', async () => {

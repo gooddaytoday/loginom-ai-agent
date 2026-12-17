@@ -39,7 +39,8 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
   };
   const hexColor = color => {
     if (typeof color !== 'string') return undefined;
-    if (/^#[0-9a-f]{6}$/i.test(color)) return color.toLowerCase();
+    const hex = /^(#[0-9a-f]{6})(?:ff)?$/i.exec(color);
+    if (hex) return hex[1].toLowerCase();
     const rgb = /^rgb\(\s*(\d+),\s*(\d+),\s*(\d+)\s*\)$/.exec(color);
     return rgb ? '#' + rgb.slice(1).map(n => Number(n).toString(16).padStart(2, '0')).join('') : color;
   };
@@ -270,7 +271,13 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
   }
   if (q.action === 'configure') {
     for (const [field, [name, convert]] of Object.entries(fields)) {
-      if (q[field] !== undefined) await setVerified(name, convert(q[field]));
+      if (q[field] === undefined) continue;
+      const value = convert(q[field]);
+      await setVerified(name, value);
+      if (field === 'tooltip_mode') {
+        if (panel?.FState) panel.FState.TooltipMode = value;
+        panel?.SetTooltipDisabled?.(false);
+      }
     }
     for (const [field, name] of [['series', 'MaxSeriesCount'], ['points', 'MaxDotsCount']]) {
       if (q.limits?.[field] !== undefined) await setVerified(name, q.limits[field]);
@@ -291,8 +298,22 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
       const reset = action === 'reset_color';
       const handler = reset ? 'OnTraceColorReset' : 'OnTraceColorApply';
       const trace = plot._fullData?.[index];
+      if (trace && !reset && typeof panel.ShowColorPicker === 'function') {
+        panel.FClickedTraceInfo = {
+          Trace: plot.data?.[index] ?? trace, TraceIndex: index, DotIndex: 0, Pos: { pageX: 600, pageY: 400 },
+        };
+        try {
+          panel.ShowColorPicker();
+          const selector = panel.FColorPicker?.down?.('bg_selector');
+          selector.setValue(q.color);
+          selector.fireEvent('ok', selector, q.color);
+        } finally {
+          panel.FColorPicker?.hide?.();
+        }
+        return true;
+      }
       if (trace && 'FClickedTraceInfo' in panel && typeof panel[handler] === 'function') {
-        panel.FClickedTraceInfo = { Trace: trace, TraceIndex: index, DotIndex: 0 };
+        panel.FClickedTraceInfo = { Trace: reset ? plot.data?.[index] ?? trace : trace, TraceIndex: index, DotIndex: 0 };
         if (reset) {
           await panel.OnTraceColorReset();
           return { nativeColorReset: true };
