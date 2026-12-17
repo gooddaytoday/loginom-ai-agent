@@ -217,6 +217,10 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
   const model = rt.requireSession({ allowNested: true }).model;
   rt.need(clear() && model.FViewDescList?.[model.FActiveViewGuid]?.BaseView === base,
     'The bound Cube changed or is covered');
+  const updateCube = async fn => {
+    if (typeof base.UpdateCubeView === 'function') return base.UpdateCubeView(fn);
+    await fn();
+  };
   if (command.kind === 'click') return rt.hitPoint(control(command));
   if (command.kind === 'menu') {
     const button = rt.native(control(command));
@@ -243,8 +247,11 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
       const target = remaining.filter(([, , usable]) => usable !== false)[index];
       index = target ? remaining.indexOf(target) : remaining.length;
     }
-    await collections[command.destination].InsertAt(dim, index);
+    await updateCube(async () => {
+      await collections[command.destination].InsertAt(dim, index);
+    });
     await base.FDDController.RefreshDimensionItems?.();
+    await base.UpdatePivotGrid?.(0, true);
     return true;
   }
   if (command.kind === 'add') {
@@ -255,8 +262,11 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
       // Studio retains removed dimensions in FreeDimensions, where a grid drop does nothing.
       const existing = freeList.find(([name, , usable]) => name === command.dimension && usable === false)?.[1];
       if (existing) {
-        await existing.set_FilterUsable(true);
+        await updateCube(async () => {
+          await existing.set_FilterUsable(true);
+        });
         await base.FDDController.RefreshDimensionItems?.();
+        await base.UpdatePivotGrid?.(0, true);
         return true;
       }
     }

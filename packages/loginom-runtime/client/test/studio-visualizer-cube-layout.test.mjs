@@ -488,6 +488,32 @@ test('Dock waits for an expanded dimension to appear below a collapsed parent', 
   assert.equal(result.output.matrix.rows[0].parts[1].expanded, true);
 });
 
+test('Dock refreshes the matrix and can expand Region after moving filters to rows', async () => {
+  const country = { Caption: 'AP', Level: 0, Expandable: true };
+  const region = { Caption: 'East', Level: 1, Expandable: true, Expanded: true };
+  const headers = [[{ ...country, Expanded: true }, region, { Caption: 'Shop 1', Level: 2 }]];
+  const ui = await activeCube(['Country'], headers, grid => {
+    grid.FRowHeadersRaw = [[country]];
+  });
+  ui.rows.splice(0, 1, 'Country');
+  ui.filters.push('Region', 'Shop');
+  ui.grid.FRowHeadersRaw = [[{ ...country, Expandable: false }]];
+
+  const moved = await ui.run({
+    action: 'configure', rows: ['Country', 'Region', 'Shop'], filters: [], confirm_dependants: true,
+  });
+  assert.equal(moved.status, 'SUCCEEDED', JSON.stringify(moved));
+  assert.deepEqual(moved.output.axes.rows.map(dim => dim.name), ['Country', 'Region', 'Shop']);
+
+  const expanded = await ui.run({ action: 'hierarchy', scope: 'dimension', dimension: 'Region', state: 'expand' });
+  assert.equal(expanded.status, 'SUCCEEDED', JSON.stringify(expanded));
+  assert.equal(expanded.output.hierarchy.target_count, 1);
+  assert.equal(moved.output.matrix.rows[0].parts[0].expandable, true);
+  const parts = expanded.output.matrix.rows[0].parts;
+  assert.deepEqual(parts.map(({ caption, level }) => [caption, level]), [['AP', 0], ['East', 1], ['Shop 1', 2]]);
+  assert.equal(parts[1].expanded, true);
+});
+
 test('Dock reorders and transfers dimensions by native insertion and refreshes the chips', async () => {
   const ui = await activeCube();
   ui.rows.push('Shop');
@@ -546,8 +572,10 @@ test('Dock removes a filter dimension while keeping its inactive Studio object',
   assert.equal(ui.inactiveFilters.has('Shop'), true);
 });
 
-test('Dock reactivates a retained filter dimension and refreshes its chip', async () => {
-  const ui = await activeCube();
+test('Dock reactivates a retained filter dimension and refreshes its chip and matrix', async () => {
+  const ui = await activeCube([], undefined, grid => {
+    grid.FCellRawData[0][0] = '42';
+  });
   for (const filters of [['Shop'], []]) {
     const setup = await ui.run({ action: 'configure', filters });
     assert.equal(setup.status, 'SUCCEEDED', JSON.stringify(setup));
@@ -559,6 +587,7 @@ test('Dock reactivates a retained filter dimension and refreshes its chip', asyn
   assert.deepEqual(result.output.axes.filters.map(dim => dim.name), ['Shop']);
   assert.equal(result.output.warnings.includes('dim_chip_mismatch'), false);
   assert.equal(result.output.fields.find(field => field.name === 'Shop').is_free, false);
+  assert.equal(result.output.matrix.cells[0][0].numeric_value, 42);
   assert.deepEqual(ui.edits, [['filter_usable', 'Shop', true], ['refresh']]);
 });
 
@@ -649,7 +678,7 @@ test('Dock drags the visible resize handle for an absolute column index', async 
   assert.deepEqual(ui.widthEdits, []);
 });
 
-async function activeCube(extraFields = [], expandedRowHeaders) {
+async function activeCube(extraFields = [], expandedRowHeaders, refreshPivot) {
   const { createActionRuntime } = await import('../lib/executor.mjs');
   const { findStudioOp } = await import('../lib/studio-ops/registry.mjs');
   const ui = createStudioFixture();
@@ -816,6 +845,7 @@ async function activeCube(extraFields = [], expandedRowHeaders) {
   menuButton(cubeTid + ';tlbRowDimReciever;Region;btnArrow', [
     ...['mniAscSort', 'mniDescSort', 'mniUnsort'].map((id, i) => [id, '', () => sort.set('Region', i)]),
     ['mniExpand', '', () => {
+      if (!grid.FRowHeadersRaw[0]?.[0]?.Expandable) return;
       if (expandedRowHeaders) rowExpansionPending = true;
       else changeHeaders('rows', true);
     }],
@@ -888,6 +918,20 @@ async function activeCube(extraFields = [], expandedRowHeaders) {
       },
     },
   });
+  if (refreshPivot) {
+    let pivotRefreshPending = false;
+    base.UpdateCubeView = async mutate => {
+      const before = edits.length;
+      await mutate();
+      pivotRefreshPending = edits.length > before;
+    };
+    base.UpdatePivotGrid = async (position, force) => {
+      assert.equal(position, 0);
+      assert.equal(force, true);
+      if (pivotRefreshPending) refreshPivot(grid);
+      pivotRefreshPending = false;
+    };
+  }
   const visualizers = Object.assign(new ViewsForm(), {
     FView: dom(root), FModelNode: node.data, FActiveViewGuid: view,
     FPortList: { [port.FGuid]: { Type: 0, Panel: panel } },
