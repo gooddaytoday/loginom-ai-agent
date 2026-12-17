@@ -313,6 +313,7 @@ test('Dock reads structured header IDs and resolves repeated prefixes by ID valu
 
 test('Dock passes native header arrays and mode to node expansion and collapse', async () => {
   const ui = await activeCube();
+  ui.addGhostChip();
   const read = await ui.run({ action: 'read', view_guid: ui.view, max_rows: 1 });
   assert.equal(read.status, 'SUCCEEDED', JSON.stringify(read));
   assert.equal(read.output.package_saved, false);
@@ -419,6 +420,46 @@ test('Dock confirms deletion of a dependent dimension through its native menu', 
   assert.equal(ui.accepted(), 1);
 });
 
+test('Dock clears all axes when Studio retains removed dimensions in FreeDimensions', async () => {
+  const ui = await activeCube();
+  const result = await ui.run({ action: 'configure', clear_all: true, confirm_dependants: true });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.axes, { rows: [], columns: [], filters: [] });
+  assert.equal(result.output.warnings.includes('dim_chip_mismatch'), false);
+  assert.ok(result.output.fields.every(field => field.is_free));
+  assert.deepEqual([...ui.inactiveFilters], ['Region']);
+});
+
+test('Dock removes a filter dimension while keeping its inactive Studio object', async () => {
+  const ui = await activeCube();
+  const setup = await ui.run({ action: 'configure', filters: ['Shop'] });
+  assert.equal(setup.status, 'SUCCEEDED', JSON.stringify(setup));
+
+  const result = await ui.run({ action: 'configure', filters: [] });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.axes.filters, []);
+  assert.deepEqual(result.output.axes.rows.map(dim => dim.name), ['Region']);
+  assert.equal(result.output.warnings.includes('dim_chip_mismatch'), false);
+  assert.equal(result.output.fields.find(field => field.name === 'Shop').is_free, true);
+  assert.equal(ui.inactiveFilters.has('Shop'), true);
+});
+
+test('Dock reactivates a retained filter dimension and refreshes its chip', async () => {
+  const ui = await activeCube();
+  for (const filters of [['Shop'], []]) {
+    const setup = await ui.run({ action: 'configure', filters });
+    assert.equal(setup.status, 'SUCCEEDED', JSON.stringify(setup));
+  }
+  assert.equal(ui.inactiveFilters.has('Shop'), true);
+
+  const result = await ui.run({ action: 'configure', filters: ['Shop'] });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.axes.filters.map(dim => dim.name), ['Shop']);
+  assert.equal(result.output.warnings.includes('dim_chip_mismatch'), false);
+  assert.equal(result.output.fields.find(field => field.name === 'Shop').is_free, false);
+  assert.deepEqual(ui.edits, [['filter_usable', 'Shop', true], ['refresh']]);
+});
+
 test('Dock verifies transpose, the facts receiver, and native display control changes', async () => {
   const ui = await activeCube();
   const layout = await ui.run({ action: 'configure', transpose: true, facts_axis: 'columns' });
@@ -509,23 +550,31 @@ async function activeCube() {
   const facts = position(addElement(colFacts, 'div', { tid: cubeTid + ';pnlCaseItem' }));
   const region = position(addElement(cube, 'div', { tid: cubeTid + ';tlbRowDimReciever;Region' }));
   addElement(region, 'div', { tid: cubeTid + ';tlbRowDimReciever;Region;btnCaption' });
-  addElement(cube, 'div', { tid: cubeTid + ';tlbColDimReciever;Ghost;btnCaption' });
   const colDrop = addElement(cube, 'div', { tid: cubeTid + ';cntColDropZone' });
+  const filterDrop = addElement(cube, 'div', { tid: cubeTid + ';cntFilterDropZone' });
   const rowsPanel = addElement(cube, 'div', { tid: cubeTid + ';cntRowsDimsPanel' });
   const rows = ['Region'];
   const columns = [];
   const filters = [];
+  const inactiveFilters = new Set();
   const sort = new Map();
   const allFields = ['Region', 'Shop'];
   const rpc = name => ({
     get_Name: async () => name, get_SourceName: async () => name, get_DisplayName: async () => name,
     get_FilterEnabled: async () => filters.includes(name), get_SortOrder: async () => sort.get(name) ?? 2,
+    get_FilterUsable: async () => !inactiveFilters.has(name),
+    async set_FilterUsable(value) {
+      assert.equal(value, true);
+      assert.equal(inactiveFilters.delete(name), true);
+      filters.push(name);
+      edits.push(['filter_usable', name, value]);
+    },
   });
   const collection = names => ({ get_Count: async () => names().length, getItem: async i => rpc(names()[i]) });
   const edits = [];
   const axisLists = { rows, columns, filters };
   const dimensions = axis => ({
-    ...collection(() => axisLists[axis]),
+    ...collection(() => axis === 'filters' ? [...filters, ...inactiveFilters] : axisLists[axis]),
     async InsertAt(dim, index) {
       const name = await dim.get_SourceName();
       const source = Object.values(axisLists).find(list => list.includes(name));
@@ -542,8 +591,9 @@ async function activeCube() {
     FreeDimensions: dimensions('filters'), FilterDimensions: null, Cases: collection(() => []),
     Dimensions: collection(() => [...rows, ...columns, ...filters]),
     CubeView: { CheckDimDependants: async dim => {
-      dependencyChecks.push(await dim.get_SourceName());
-      return 1;
+      const name = await dim.get_SourceName();
+      dependencyChecks.push(name);
+      return name === 'Region' ? 1 : 0;
     } },
     FShowRowsTotal: true, FShowColsTotal: true, FSuspendUpdate: false, FRepeatHeaders: false,
     FHideSingleCaseHeader: false, FColumnWidthMode: 0,
@@ -591,13 +641,29 @@ async function activeCube() {
     if (axis !== 'columns') grid.FRowHeadersRaw.flat().forEach(part => { part.Expanded = expanded; });
     if (axis !== 'rows') grid.FColHeadersRaw.flat().forEach(part => { part.Expanded = expanded; });
   };
-  const menuButton = (tid, items) => {
+  const menuButton = (tid, items, parent = cube) => {
     const menu = addElement(document.body, 'div', { className: 'x-menu' });
     menu.style.display = 'none';
     for (const [id, label, action] of items) {
       button(menu, tid + ';' + id, () => { menu.style.display = 'none'; action(); }, { text: label });
     }
-    button(cube, tid, null, { getMenu: () => dom(menu), showMenu: () => { menu.style.display = ''; } });
+    button(parent, tid, null, { getMenu: () => dom(menu), showMenu: () => { menu.style.display = ''; } });
+  };
+  const filterChips = new Map();
+  const refreshFilterChips = () => {
+    for (const name of filters) {
+      if (filterChips.has(name)) continue;
+      const tid = cubeTid + ';tlbFilterDimReciever;' + name;
+      const chip = addElement(cube, 'div', { tid });
+      addElement(chip, 'div', { tid: tid + ';btnCaption' });
+      menuButton(tid + ';btnArrow', [['DestroyMniItemId', '', () => {
+        filters.splice(filters.indexOf(name), 1);
+        inactiveFilters.add(name);
+        filterChips.delete(name);
+        chip.remove();
+      }]], chip);
+      filterChips.set(name, chip);
+    }
   };
   let confirmations = 0;
   menuButton(cubeTid + ';tlbRowDimReciever;Region;btnArrow', [
@@ -611,12 +677,14 @@ async function activeCube() {
       button(modal.dialog, 'msgbox;tlb;no', () => { throw Error('Unexpected cancellation'); });
       position(modal.yesButton).activate = () => {
         rows.splice(0, 1);
+        inactiveFilters.add('Region');
+        region.remove();
         modal.mask.remove();
         modal.dialog.remove();
         confirmations++;
       };
     }],
-  ]);
+  ], region);
   for (const [verb, expanded] of [['Expand', true], ['Collapse', false]]) {
     menuButton(cubeTid + ';btn' + verb, [['', 'all'], ['Rows', 'rows'], ['Cols', 'columns']].map(([suffix, axis]) =>
       ['mni' + verb + 'All' + suffix, axis, () => changeHeaders(axis, expanded)]));
@@ -637,6 +705,7 @@ async function activeCube() {
   class CubeViewVendor {}
   let width = 150;
   const colZone = dom(colDrop);
+  const filterZone = dom(filterDrop);
   const base = Object.assign(new CubeView(), {
     FView: dom(cube), FStatus: 4, FCachedCubeView: cache, FPivotGrid: grid, FColumnsStore: ui.makeStore(fields),
     FCubeView: { get_Summaries: async () => summaries },
@@ -648,15 +717,24 @@ async function activeCube() {
       async Refresh() {},
     },
     async RefreshCaseItem() { (casePosition === 1 ? rowFacts : colFacts).appendChild(facts); },
-    Items: { cntColDropZone: colZone, cntRowsDimsPanel: {
+    Items: { cntColDropZone: colZone, cntFilterDropZone: filterZone, cntRowsDimsPanel: {
       ...dom(rowsPanel), getWidth: () => width, setWidth: value => { width = value; },
     } },
     FDDController: {
       EmulateDropFromColumnGrid(record, zone) {
+        if (zone === filterZone) {
+          if (inactiveFilters.has(record.data.Name)) return;
+          filters.push(record.data.Name);
+          refreshFilterChips();
+          return;
+        }
         assert.equal(zone, colZone);
         columns.push(record.data.Name);
       },
-      RefreshDimensionItems() { edits.push(['refresh']); },
+      RefreshDimensionItems() {
+        edits.push(['refresh']);
+        refreshFilterChips();
+      },
     },
   });
   const visualizers = Object.assign(new ViewsForm(), {
@@ -711,7 +789,8 @@ async function activeCube() {
     });
   };
   return {
-    run, view, transforms, dependencyChecks, cache, rows, filters, sort, grid, edits, casePositions, widthEdits,
+    run, view, transforms, dependencyChecks, cache, rows, filters, inactiveFilters, sort, grid, edits, casePositions, widthEdits,
+    addGhostChip: () => addElement(cube, 'div', { tid: cubeTid + ';tlbColDimReciever;Ghost;btnCaption' }),
     accepted: () => confirmations, now: () => time,
   };
 }

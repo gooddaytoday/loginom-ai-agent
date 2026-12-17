@@ -61,13 +61,23 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
   };
 
   async function inventory() {
-    const [rows, columns, filters] = await Promise.all(
+    const [rows, columns, free] = await Promise.all(
       names.map(axis => collection(collections[axis])),
     );
     const nameOf = async dim => await dim.get_SourceName() || await dim.get_Name();
     const index = async dims => Promise.all(dims.map(async dim => [await nameOf(dim), dim]));
-    const [rowList, colList, filterList] = await Promise.all([rows, columns, filters].map(index));
-    return { rows: rowList, columns: colList, filters: filterList };
+    const [rowList, colList, freeList] = await Promise.all([
+      index(rows),
+      index(columns),
+      Promise.all(free.map(async dim => {
+        const usable = typeof dim.get_FilterUsable === 'function' ? await dim.get_FilterUsable() : true;
+        return [await nameOf(dim), dim, usable];
+      })),
+    ]);
+    return {
+      entries: { rows: rowList, columns: colList, filters: freeList.filter(([, , usable]) => Boolean(usable)) },
+      inactiveFilters: freeList.filter(([, , usable]) => usable === false),
+    };
   }
 
   function sortOrder(value) {
@@ -154,7 +164,7 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
     return null;
   }
 
-  const entries = await inventory();
+  const { entries, inactiveFilters } = await inventory();
   const current = Object.fromEntries(names.map(axis => [axis, entries[axis].map(([name]) => name)]));
   if (step === 'snapshot') return snapshot(entries);
   if (step === 'layout_state') return { axes: current, facts_axis: await factsAxis() };
@@ -229,6 +239,15 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
     const record = records()?.find(({ data }) => data.Name === command.dimension && data.IsFreeColumn);
     const zone = base.Items?.['cnt' + receivers[command.destination] + 'DropZone'];
     if (!record || !root.contains(zone?.el?.dom)) return null;
+    if (command.destination === 'filters') {
+      // Studio retains removed dimensions in FreeDimensions, where a grid drop does nothing.
+      const existing = inactiveFilters.find(([name]) => name === command.dimension)?.[1];
+      if (existing) {
+        await existing.set_FilterUsable(true);
+        await base.FDDController.RefreshDimensionItems?.();
+        return true;
+      }
+    }
     await base.FDDController.EmulateDropFromColumnGrid(record, zone);
     return true;
   }
