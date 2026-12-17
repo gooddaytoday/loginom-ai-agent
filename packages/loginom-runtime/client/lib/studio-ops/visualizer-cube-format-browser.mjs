@@ -111,9 +111,9 @@ export async function cubeFormatSurface({ base, root, clear, rt, task, step, arg
   };
   const enabled = numeric || date ? value(active) : null;
   const customMode = value(custom);
-  const hasCustomMask = customMode && Boolean(value(raw));
+  const hasCustomMask = enabled && customMode && Boolean(value(raw));
   if (step === 'format_row') {
-    const use_custom_format = enabled == null ? null : enabled && hasCustomMask;
+    const use_custom_format = enabled == null ? null : hasCustomMask;
     const dateFormat = dateGrid.getSelectionModel().getSelection()[0]?.get(items.colDateFormat.dataIndex);
     return {
       index, ...identity,
@@ -151,14 +151,19 @@ export async function cubeFormatSurface({ base, root, clear, rt, task, step, arg
   if ('negative_red' in patch && !set(items.cbNegValuesRedColor, patch.negative_red)) return invalid;
   if ('format_enabled' in patch && !set(active, patch.format_enabled)) return invalid;
   if (hasMask && (!set(custom, true) || !set(raw, patch.custom_format) || raw.isValid() !== true)) return invalid;
-  if ((reset || hasStandardFormat && value(custom) && value(raw) === '') && !set(custom, false)) return invalid;
+  if ((reset || hasStandardFormat && value(custom) && !hasCustomMask) && !set(custom, false)) return invalid;
   if ('date_format' in patch) {
     const preset = dateGrid.getStore().findRecord(items.colDateFormat.dataIndex, patch.date_format, 0, false, true, true);
     if (!preset || disabled(dateGrid)) return invalid;
     dateGrid.getSelectionModel().select(preset);
     if (dateGrid.getSelectionModel().getSelection()[0] !== preset) return invalid;
   }
-  for (const key of numericKeys) if (!set(numbers[key], patch[key])) return invalid;
+  // Scientific notation can disable the grouping and currency controls.
+  if (patch.exponential === false && !set(numbers.exponential, false)) return invalid;
+  for (const key of numericKeys) {
+    if (key !== 'exponential' && !set(numbers[key], patch[key])) return invalid;
+  }
+  if (patch.exponential === true && !set(numbers.exponential, true)) return invalid;
   if (hasFormat && (raw.isValid() !== true || await sample() === null)) return invalid;
   // Flush this row into the dialog's local store before selecting any other target.
   editor.ApplyChanges();
@@ -196,6 +201,7 @@ export async function cubeFormatSurface({ base, root, clear, rt, task, step, arg
         const format = settings?.find(row => row.fact === target.fact && row.agg === target.agg
           && row.display === target.display);
         for (const [y, cells] of (grid.FCellEls ?? []).entries()) {
+          if (!Array.isArray(cells)) continue;
           for (const [x, cell] of cells.entries()) {
             const node = grid.FRowHeadersRaw?.[y]?.at(-1)?.CaseNode ?? grid.FColHeadersRaw?.[x]?.at(-1)?.CaseNode;
             if (!sameFact(node, target) || !rt.visible(cell) || !owner.contains(cell)) continue;

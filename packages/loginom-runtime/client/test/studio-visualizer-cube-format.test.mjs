@@ -62,6 +62,20 @@ test('batch applies once, rereads both targets and verifies colour from rendered
   assert.equal(reset.output.facts[0].align, 'center');
 });
 
+test('scientific notation toggles around changes to grouping and currency', async () => {
+  const ui = activeCube({ exponentialFact: true });
+  for (const [exponential, thousands_separator, currency] of [[false, true, 'RUB'], [true, false, '']]) {
+    const format = { exponential, thousands_separator, currency };
+    const result = await ui.run({ action: 'configure', targets: [{ ...amount, ...format }] });
+    assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+    const fact = result.output.facts[0];
+    assert.deepEqual({
+      exponential: fact.exponential, thousands_separator: fact.thousands_separator, currency: fact.currency,
+    }, format);
+  }
+  assert.equal(ui.applies(), 2);
+});
+
 test('refuses the whole batch before Apply when any target or format is unavailable', async () => {
   for (const [target, code] of [
     [{ ...amount, display: 88 }, 'CUBE_FORMAT_TARGET_NOT_FOUND'],
@@ -98,13 +112,41 @@ test('read reports no active standard settings for a dimension with an empty cus
   assert.equal(result.output.dimensions[0].thousands_separator, null);
 });
 
-test('a dimension with an empty custom mask accepts decimal settings and Studio defaults', async () => {
-  const ui = activeCube({ emptyDimensionMask: true });
-  const result = await ui.run({ action: 'configure', targets: [{ ...period, decimals: 2 }] });
-  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
-  assert.equal(result.output.dimensions[0].use_custom_format, false);
-  assert.equal(result.output.dimensions[0].decimals, 2);
-  assert.equal(result.output.dimensions[0].thousands_separator, true);
+for (const custom_format of ['', null]) {
+  test(`a dimension with a ${custom_format === null ? 'null' : 'blank'} mask accepts standard settings`, async () => {
+    const ui = activeCube({ emptyDimensionMask: true, periodFormat: { custom_format } });
+    const result = await ui.run({ action: 'configure', targets: [{ ...period, decimals: 2 }] });
+    assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+    assert.equal(result.output.dimensions[0].use_custom_format, false);
+    assert.equal(result.output.dimensions[0].decimals, 2);
+    assert.equal(result.output.dimensions[0].thousands_separator, true);
+    assert.equal(result.output.rendered[0].text, '2 025,00');
+    assert.equal(ui.applies(), 1);
+  });
+}
+
+for (const reset of [{ reset_custom_format: true }, { custom_format: null }]) {
+  test(`explicit ${Object.keys(reset)[0]} activates standard formatting for an empty dimension mask`, async () => {
+    const ui = activeCube({ emptyDimensionMask: true });
+    const result = await ui.run({ action: 'configure', targets: [{ ...period, ...reset }] });
+    assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+    const { use_custom_format, custom_format, decimals, thousands_separator } = result.output.dimensions[0];
+    assert.deepEqual({ use_custom_format, custom_format, decimals, thousands_separator }, {
+      use_custom_format: false, custom_format: null, decimals: 2, thousands_separator: true,
+    });
+    assert.equal(result.output.rendered[0].text, '2 025,00');
+    assert.equal(ui.applies(), 1);
+  });
+}
+
+test('enabling standard formatting clears a disabled dimension’s retained mask', async () => {
+  const ui = activeCube({ periodFormat: { format_enabled: false, use_custom_format: true, custom_format: mask } });
+  const result = await ui.run({ action: 'configure', targets: [{ ...period, format_enabled: true, decimals: 2 }] });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+  const { format_enabled, use_custom_format, custom_format, decimals } = result.output.dimensions[0];
+  assert.deepEqual({ format_enabled, use_custom_format, custom_format, decimals }, {
+    format_enabled: true, use_custom_format: false, custom_format: null, decimals: 2,
+  });
   assert.equal(result.output.rendered[0].text, '2 025,00');
   assert.equal(ui.applies(), 1);
 });
@@ -121,6 +163,17 @@ test('an exact date preset is reread and verified on a column header', async () 
   ]);
 });
 
+test('fact formatting is confirmed when a rendered row is missing from the cell grid', async () => {
+  const ui = activeCube({ sparseFactRows: true });
+  const result = await ui.run({ action: 'configure', targets: [{ ...amount, align: 'center' }] });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+  assert.equal(result.output.facts[0].align, 'center');
+  assert.deepEqual(result.output.rendered, [
+    { target_type: 'fact', name: 'Amount', agg: 1, display: 0, text: '-12', negative_red: true },
+  ]);
+  assert.equal(ui.applies(), 1);
+});
+
 test('an incorrect negative-cell class after Apply leaves the result unconfirmed', async () => {
   const ui = activeCube({ wrongColour: true });
   const result = await ui.run({ action: 'configure', targets: [{ ...amount, custom_format: mask }] });
@@ -129,7 +182,10 @@ test('an incorrect negative-cell class after Apply leaves the result unconfirmed
   assert.equal(ui.applies(), 1);
 });
 
-function activeCube({ wrongColour = false, singleFact = false, rejectMaskOnServer = false, emptyDimensionMask = false } = {}) {
+function activeCube({
+  wrongColour = false, singleFact = false, rejectMaskOnServer = false, emptyDimensionMask = false,
+  exponentialFact = false, periodFormat = {}, sparseFactRows = false,
+} = {}) {
   const fixture = createStudioFixture();
   const { controller, document, globals, workflow, workspaceContext, prepReceipt, addElement } = fixture;
   const state = workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
@@ -169,10 +225,17 @@ function activeCube({ wrongColour = false, singleFact = false, rejectMaskOnServe
     decimals: 0, format_enabled: true, thousands_separator: true, currency: '', exponential: false,
     align: 1, negative_red: true, custom_format: '', use_custom_format: false,
   };
-  const facts = (singleFact ? [0] : [0, 1]).map(display => ({ ...defaultSettings, name: 'Amount', display, type: 4 }));
+  const facts = (singleFact ? [0] : [0, 1]).map(display => ({
+    ...defaultSettings, name: 'Amount', display, type: 4,
+    ...(display === 0 && exponentialFact && { exponential: true, thousands_separator: false }),
+  }));
   const dimensions = [['Period', 4, 1], ['Region', 5, 1], ['Stamp', 2, 0], ['FilterOnly', 4, 2]]
     .map(([name, type, axis]) => ({ ...defaultSettings, name, type, axis, date_format: 'DD/MM/YYYY',
-      ...(name === 'Period' && emptyDimensionMask && { use_custom_format: true, decimals: 2, thousands_separator: false }) }));
+      ...(name === 'Period' && {
+        ...(emptyDimensionMask && { use_custom_format: true, decimals: 2, thousands_separator: false }),
+        ...periodFormat,
+      }),
+    }));
   const dimension = name => ({ get_SourceName: async () => name });
   const collection = items => ({ get_Count: async () => items.length, getItem: async i => items[i] });
   const editorTab = (name, data, fact) => {
@@ -193,12 +256,13 @@ function activeCube({ wrongColour = false, singleFact = false, rejectMaskOnServe
     };
     const setCustomMode = controls.cbFormatStr.setValue;
     controls.cbFormatStr.setValue = next => {
-      if (controls.cbFormatStr.getValue() && next === false && controls.edtFormatStr.getValue() === '') {
+      if (controls.cbFormatStr.getValue() && next === false && !controls.edtFormatStr.getValue()) {
         controls.cbThousand.setValue(true);
       }
       setCustomMode(next);
     };
     controls.edtDecimalDigit.isDisabled = () => controls.cbFormatStr.getValue();
+    controls.cbThousand.isDisabled = controls.edtCurrency.isDisabled = () => controls.cbScientific.getValue();
     const byKey = {
       align: controls.cbbHAlignment, negative_red: controls.cbNegValuesRedColor,
       format_enabled: controls.cntFormat.checkboxCmp, use_custom_format: controls.cbFormatStr,
@@ -269,6 +333,7 @@ function activeCube({ wrongColour = false, singleFact = false, rejectMaskOnServe
     FCellStoreVersion: 0, FRowHeaderStoreVersion: 0, FColHeaderStoreVersion: 0,
     FCellEls: [[], []],
   };
+  if (sparseFactRows) delete grid.FCellEls[0];
   const paint = () => {
     const { use_custom_format, decimals, thousands_separator } = dimensions[0];
     const whole = !use_custom_format && thousands_separator ? '2 025' : '2025';
@@ -279,7 +344,9 @@ function activeCube({ wrongColour = false, singleFact = false, rejectMaskOnServe
       { CaseNode: { CaseName: 'Amount', DisplayFunctionType: 1, Type: display } }]);
     grid.FRowHeadersRaw = [[{ Level: 0, Caption: caption }], [{ Level: 0, Caption: caption }]];
     grid.FCellRawData = [12, -12].map((n, y) => facts.map((fact, x) => {
-      const cell = grid.FCellEls[y][x] ??= addElement(cells, 'td');
+      const row = grid.FCellEls[y];
+      if (!row) return null;
+      const cell = row[x] ??= addElement(cells, 'td');
       const text = fact.use_custom_format ? (n > 0 ? '-12,0p' : '(12,0)n') : String(n);
       cell.textContent = text;
       cell.style.textAlign = ['left', 'right', 'center'][fact.align];
