@@ -130,10 +130,20 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
     if (arg) {
       const current = resolveTarget();
       const element = cellAt(arg);
-      const selected = grid.FCurrentSelectedCell;
-      if (current.row_index !== arg.row_index || current.col_index !== arg.col_index || !element || !root.contains(element)
-        || !(selected === element || selected?.[0] === arg.row_index && selected?.[1] === arg.col_index
-          || element.getAttribute('aria-selected') === 'true')) return null;
+      if (current.row_index !== arg.row_index || current.col_index !== arg.col_index
+        || !element || !root.contains(element)) return null;
+      const coords = [det.FCoords, grid.FSelection].filter(Boolean);
+      if (coords.length) {
+        if (!coords.every(({ x, y }) => x === arg.col_index && y === arg.row_index)
+          || (grid.FSelectedEl != null && grid.FSelectedEl !== element)) return null;
+      } else {
+        const selected = grid.FCurrentSelectedCell;
+        const elOk = grid.FSelectedEl === element
+          || element.classList?.contains?.('bg-viewers-cube-pivot-cell-item-selected')
+          || selected === element || (selected?.[0] === arg.row_index && selected?.[1] === arg.col_index)
+          || element.getAttribute?.('aria-selected') === 'true';
+        if (!elOk) return null;
+      }
     }
     return snapshot();
   }

@@ -195,6 +195,7 @@ test('the typed operation waits for the selected statistics and reads native val
   const grid = base.FPivotGrid;
   let selectionPending = false;
   let confirmNativeSelection = false;
+  let useStudioSelection = false;
   let cellClicks = 0;
   const controls = [cell, grid.FCellEls[1][1], transpose, fieldLabel, showHistogram, apply, cancel, enableDetailing, extractUnique, orderStatistics,
     tuneFields, tuneStatistics, breadcrumb];
@@ -215,9 +216,15 @@ test('the typed operation waits for the selected statistics and reads native val
     }],
     [cell, () => {
       cellClicks++;
+      selectionPending = true;
+      if (useStudioSelection) {
+        grid.FSelectedEl = cell;
+        grid.FSelection = { x: 1, y: 1 };
+        cell.classList.add('bg-viewers-cube-pivot-cell-item-selected');
+        return;
+      }
       cell.setAttribute('aria-selected', 'false');
       grid.FCurrentSelectedCell = null;
-      selectionPending = true;
     }],
     [grid.FCellEls[1][1], () => assert.fail('Clicked another cell in the viewport')],
     [transpose, () => {
@@ -302,7 +309,8 @@ test('the typed operation waits for the selected statistics and reads native val
     waitForTimeout: async () => {
       if (selectionPending) {
         selectionPending = false;
-        if (confirmNativeSelection) grid.FCurrentSelectedCell = [1, 1];
+        if (useStudioSelection) det.FCoords = { x: 1, y: 1 };
+        else if (confirmNativeSelection) grid.FCurrentSelectedCell = [1, 1];
         else cell.setAttribute('aria-selected', 'true');
         det.FCoordsDirty = true;
         manager.FState = { Status: 4 };
@@ -489,4 +497,15 @@ test('the typed operation waits for the selected statistics and reads native val
   assert.equal(replaced.status, 'SUCCEEDED', JSON.stringify(replaced.error));
   assert.deepEqual(replaced.output.fields, ['Hidden']);
   assert.deepEqual(selectorClicks, ['Hidden', 'Amount']);
+
+  useStudioSelection = true;
+  grid.FCurrentSelectedCell = undefined;
+  delete cell.attrs['aria-selected'];
+  // The pivot selects the scrolled cell while the detail view still holds the previous rows.
+  det.FCoords = { x: 2, y: 2 };
+  sliceRows = 3;
+  const nativeRead = await runtime.runStudioOp(op, { ...request, operation_id: 'studio-742-selection' });
+  assert.equal(nativeRead.status, 'SUCCEEDED', JSON.stringify(nativeRead.error));
+  assert.deepEqual(nativeRead.output.cell, request.cell);
+  assert.equal(nativeRead.output.row_count, 3, 'Wait for detail coordinates before reading statistics');
 });
