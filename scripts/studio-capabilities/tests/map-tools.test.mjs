@@ -899,3 +899,146 @@ test("lint rejects boilerplate wrappers, synthetic E9xxx codes, duplicate triple
   assert.equal(dup.status, 1)
   assert.match(dup.stderr, /DEMO-02: дубль текста с DEMO-01/)
 })
+
+function domPassportBlock({
+  stand = "- **Стенд и локаль:** русская Studio 7.4.2 Enterprise, политика пароля выключена.",
+  controls = "| Диалог примера | Поле имени | `edtName` / `bg.TextField` | Чтение из `getValue()`, ввод с `focus` + `Tab` |",
+  mechanics = "- **Гонки и побочные эффекты:** после «Отмены» локальный файл не удаляется.",
+} = {}) {
+  return [
+    "## Паспорт DOM / ExtJS (Studio 7.4.2)",
+    "",
+    "### Конфигурация стенда и политики",
+    "",
+    stand,
+    "",
+    "### Контролы и селекторы",
+    "",
+    "| Область / диалог | Контрол / назначение | data-tid / ExtJS-класс | Механика чтения и изменения |",
+    "| --- | --- | --- | --- |",
+    controls,
+    "",
+    "### Опасные механики, гонки и побочные эффекты автоматизации",
+    "",
+    mechanics,
+    "",
+  ].join("\n")
+}
+
+test("lint validates v3 DOM/ExtJS passport when present or required via --require-dom-passport", (t) => {
+  // Legacy component without DOM passport still passes default lint.
+  const legacy = componentFixture(t)
+  checkMap(legacy)
+
+  // Requiring DOM passport fails closed when section is missing or component name is unknown.
+  const missingPassport = run(legacy, "lint", ".", "--require-dom-passport", "demo")
+  assert.equal(missingPassport.status, 1)
+  assert.match(missingPassport.stderr, /отсутствует раздел «Паспорт DOM \/ ExtJS»/)
+
+  const unknownComp = run(legacy, "lint", ".", "--require-dom-passport", "nonexistent")
+  assert.equal(unknownComp.status, 1)
+  assert.match(unknownComp.stderr, /неизвестный компонент.*nonexistent/)
+
+  // Valid DOM passport passes both default lint and --require-dom-passport (component and all).
+  const v3 = componentFixture(t)
+  writeFileSync(join(v3, technical), domPassportBlock() + "\n" + readFileSync(join(v3, technical), "utf8"))
+  checkMap(v3)
+  assert.equal(run(v3, "lint", ".", "--require-dom-passport", "demo").status, 0)
+  assert.equal(run(v3, "lint", ".", "--require-dom-passport", "all").status, 0)
+
+  // Malformed DOM passport is rejected automatically even without --require-dom-passport.
+  for (const [override, pattern] of [
+    [{ stand: "—" }, /Конфигурация стенда и политики/],
+    [{ controls: "| Диалог примера | Поле имени | — | Ввод текста |" }, /Паспорт DOM \/ ExtJS.*заглушка/],
+    [{ mechanics: "" }, /Опасные механики/],
+  ]) {
+    const broken = componentFixture(t)
+    writeFileSync(join(broken, technical), domPassportBlock(override) + "\n" + readFileSync(join(broken, technical), "utf8"))
+    const res = run(broken, "lint", ".")
+    assert.equal(res.status, 1, JSON.stringify(override))
+    assert.match(res.stderr, pattern)
+  }
+
+  // Missing Контролы и селекторы subsection or table inside DOM passport fails.
+  const noControls = componentFixture(t)
+  writeFileSync(
+    join(noControls, technical),
+    "## Паспорт DOM / ExtJS\n\n### Конфигурация стенда и политики\n\n- Studio 7.4.2.\n\n### Опасные механики\n\n- Нет.\n\n"
+      + readFileSync(join(noControls, technical), "utf8"),
+  )
+  const noControlsRes = run(noControls, "lint", ".")
+  assert.equal(noControlsRes.status, 1)
+  assert.match(noControlsRes.stderr, /отсутствует подраздел «Контролы и селекторы»/)
+
+  const noTable = componentFixture(t)
+  writeFileSync(
+    join(noTable, technical),
+    "## Паспорт DOM / ExtJS\n\n### Конфигурация стенда и политики\n\n- Studio 7.4.2.\n\n### Контролы и селекторы\n\nТекст без таблицы.\n\n### Опасные механики\n\n- Нет.\n\n"
+      + readFileSync(join(noTable, technical), "utf8"),
+  )
+  const noTableRes = run(noTable, "lint", ".")
+  assert.equal(noTableRes.status, 1)
+  assert.match(noTableRes.stderr, /нет таблицы Область \/ диалог/)
+})
+
+test("lint requires A/K/LAB evidence for non-unknown Agent ratings and validates internal component anchors", (t) => {
+  // Agent rating other than Не установлено requires A*, K*, or LAB-* in Основание.
+  const noAgentSrc = componentFixture(t)
+  change(noAgentSrc, actions, "Не установлено | E01, A01", "Подтверждённый пробел | E01")
+  for (const file of [readme, "map.md"]) {
+    change(noAgentSrc, file, "0/0/0/0/1", "0/0/0/1/0")
+  }
+  const missingSrc = run(noAgentSrc, "lint", ".")
+  assert.equal(missingSrc.status, 1)
+  assert.match(missingSrc.stderr, /DEMO-01: нет основания оценки агента/)
+
+  // Valid A/K/LAB citation passes.
+  change(noAgentSrc, actions, "Подтверждённый пробел | E01", "Подтверждённый пробел | E01, A02")
+  checkMap(noAgentSrc)
+
+  // Internal .md link and #anchor resolution inside component pages.
+  const badAnchor = componentFixture(t)
+  writeFileSync(join(badAnchor, technical), "# Технические наблюдения\n\n## Паспорт DOM / ExtJS (Studio 7.4.2)\n\n"
+    + domPassportBlock().split("\n").slice(2).join("\n")
+    + "\n## `data_tid`\n\n## _Курсив_ и Output_Connection\n\n"
+    + readFileSync(join(badAnchor, technical), "utf8"))
+  writeFileSync(
+    join(badAnchor, readme),
+    "[Паспорт](technical.md#паспорт-dom--extjs-studio-742) · [Поле `data_tid`](technical.md#data_tid) · [`Output_Connection`](technical.md#курсив-и-output_connection) · `[код](missing.md#none)`\n\n"
+      + readFileSync(join(badAnchor, readme), "utf8"),
+  )
+  checkMap(badAnchor)
+
+  change(badAnchor, readme, "#паспорт-dom--extjs-studio-742", "#несуществующий-якорь")
+  const anchorErr = run(badAnchor, "lint", ".")
+  assert.equal(anchorErr.status, 1)
+  assert.match(anchorErr.stderr, /битая ссылка или якорь/)
+
+  // Code-formatted link labels must still be validated.
+  change(badAnchor, readme, "#несуществующий-якорь", "#паспорт-dom--extjs-studio-742")
+  checkMap(badAnchor)
+  change(badAnchor, readme, "[`Output_Connection`](technical.md#курсив-и-output_connection)", "[`missing`](missing.md#none)")
+  const codeLinkErr = run(badAnchor, "lint", ".")
+  assert.equal(codeLinkErr.status, 1)
+  assert.match(codeLinkErr.stderr, /битая ссылка или якорь.*missing\.md#none/)
+
+  // Reference-style links ([label][ref], [ref][], [ref]) must also resolve and validate destinations.
+  change(badAnchor, readme, "[`missing`](missing.md#none)", "[`Output_Connection`](technical.md#курсив-и-output_connection)")
+  writeFileSync(
+    join(badAnchor, readme),
+    readFileSync(join(badAnchor, readme), "utf8")
+      + "\n\nСм. [Паспорт][tech-pass], [tech-pass][], [tech-pass] и `[код][broken-ref]`.\n\n"
+      + "[tech-pass]: technical.md#паспорт-dom--extjs-studio-742\n",
+  )
+  checkMap(badAnchor)
+
+  change(badAnchor, readme, "[tech-pass]: technical.md#паспорт-dom--extjs-studio-742", "[tech-pass]: missing.md#none")
+  const refFileErr = run(badAnchor, "lint", ".")
+  assert.equal(refFileErr.status, 1)
+  assert.match(refFileErr.stderr, /битая ссылка или якорь.*missing\.md#none/)
+
+  change(badAnchor, readme, "[tech-pass]: missing.md#none", "[tech-pass]: technical.md#нет-такого")
+  const refAnchorErr = run(badAnchor, "lint", ".")
+  assert.equal(refAnchorErr.status, 1)
+  assert.match(refAnchorErr.stderr, /битая ссылка или якорь.*technical\.md#нет-такого/)
+})
