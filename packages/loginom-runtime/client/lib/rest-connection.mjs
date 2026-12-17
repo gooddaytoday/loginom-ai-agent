@@ -266,7 +266,8 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
   const persisted=await read(true);
   await connectionOwner.dispose();
   need(JSON.stringify(persisted)===JSON.stringify(observed),'saved connection readback differs');
-  const parameter_types=Object.fromEntries(persisted.parameters.map(p=>[p.name,parameterTypes.get(p.type)]));
+  // Keep parameter names out of journal keys so redaction preserves their type codes.
+  const parameter_types=persisted.parameters.map(p=>({name:p.name,type:parameterTypes.get(p.type)}));
   await click(wizard+';btnDone');await wait('connection readback closed',()=>find(form+';cntTile;ListView;tbl').isVisible());
   await click(moduleTid);
   const workflow=await wait('original workflow entry',async()=>{

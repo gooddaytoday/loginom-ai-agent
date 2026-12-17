@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {restQueryEncoderRequest,createRestRequestNodeSupport} from '../lib/rest-request-node.mjs';
 import {createJavascriptCodeNodeSupport} from '../lib/javascript-code-node.mjs';
 import {createRedactor} from '../lib/redact.mjs';
+import {journalCopy} from '../lib/execution-journal.mjs';
 import {validateNodeApplyRequest,applyNode} from '../lib/node-apply.mjs';
 
 const request=()=>({operation_id:'rest',contract_revision:'1.0.0',document_id:'doc',
@@ -51,29 +52,37 @@ test('plain GET with a table reaches connection validation without creating a qu
 });
 
 test('REST preflight confirms the connection and passes its native types before starting the encoder',async()=>{
+ const parameterTypes=[{name:'page_token',type:5},{name:'api_key',type:4}];
  for(const saved of [false,true]){
   const r={...request(),target:{kind:'new',type:'integration.rest_request'},
-   parameters:{connection:{name:'Saved'},query_parameters:[{name:'Key',field:'Key'}]}};
+   parameters:{connection:{name:'Saved'},query_parameters:[
+    {name:'page_token',field:'Page'},{name:'api_key',field:'Key'},
+   ]}};
   const calls=[];
   const operation={id:r.operation_id,parameters:r,nodeTargetAdapter:{activateWorkflow:async()=>{
    calls.push('encoder');
    return {status:'NOT_APPLIED',verified:false,cleanup_complete:true,effect_possible:false};
   }}};
   const support=createRestRequestNodeSupport({targetOrigin:'https://example.invalid',targetBuild:'7.4.2'});
-  const drivers=support.nodeApplyDriverFactory({operation,now:Date.now,onRecord:async e=>e,receiptOptions:()=>({}),
+  const drivers=support.nodeApplyDriverFactory({operation,now:Date.now,receiptOptions:()=>({}),
+   onRecord:async event=>journalCopy(event),
    execute:async code=>{
     assert.match(code,/rest_connection/);
     assert.equal(operation.restQueryEncoder,undefined);
     calls.push('connection');
     return {status:saved?'SUCCEEDED':'NOT_APPLIED',action_key:'node.rest.connection.internal',
      operation_id:r.operation_id+':n1',cleanup_complete:true,effect_possible:saved,
-     output:saved?{verified:true,connection:{query_parameters:['Key']},parameter_types:{Key:4}}:{verified:false},
+     output:saved?{verified:true,connection:{query_parameters:['page_token','api_key']},
+      parameter_types:parameterTypes}:{verified:false},
      ...(saved?{}:{error:{message:'saved query parameters differ'}})};
    }});
   await assert.rejects(drivers.beforeTarget({deadline:Date.now()+60000}),
    saved?/query encoder did not complete/:/saved query parameters differ/);
   assert.deepEqual(calls,saved?['connection','encoder']:['connection']);
-  if(saved)assert.equal(operation.restQueryEncoder.operation.parameters.parameters.columns[0].type,'integer');
+  if(saved){
+   const {columns}=operation.restQueryEncoder.operation.parameters.parameters;
+   assert.deepEqual(columns.map(({name,type})=>[name,type]),[['Page','string'],['Key','integer']]);
+  }
   else assert.equal(operation.restQueryEncoder,undefined);
  }
 });

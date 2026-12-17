@@ -13,7 +13,7 @@ export function createTextRedactor(known = new Set()) {
   const headerName = `(?:proxy-)?authorization|(?:set-)?cookie|api[_-]?key|x-amz-(?:credential|signature)|` +
     `(?:${httpToken}{0,127}-)?(?:api-?key|token|secret|password|auth)(?:-${httpToken}{0,127})?`;
   const sensitiveHeader = new RegExp(`^(?:${headerName})$`, 'i');
-  const sensitiveUrlParameter = key => secretField(key) || sensitiveHeader.test(key) || /^(?:key|sig|signature|credential)$/i.test(key);
+  const sensitiveUrlParameter = key => secretField(key) || sensitiveHeader.test(key) || /^(?:code|key|sig|signature|credential)$/i.test(key);
   // Diagnostics can qualify the header with a dotted field path.
   const headerStart = String.raw`(?:(?<!${httpToken})|(?<=\.))`;
   const header = String.raw`${headerStart}(?:${headerName})[ \t]*:[ \t]*[^\r\n]+`;

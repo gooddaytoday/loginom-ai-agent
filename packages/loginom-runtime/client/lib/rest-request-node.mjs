@@ -217,8 +217,10 @@ export function createRestRequestNodeSupport(config){
     // Loginom 7.4.2 concatenates string values before parsing the URL. Use the
     // saved types to encode only string columns and preserve any existing edge.
     let target_inputs=request.inputs;
-    if(target_inputs.length&&!existingInput&&request.parameters.query_parameters.length)
-     target_inputs=[await prepareQueryEncoder(options,ctx,config,parameter_types)];
+    if(target_inputs.length&&!existingInput&&request.parameters.query_parameters.length){
+     const parameterTypes=Object.fromEntries(parameter_types.map(({name,type})=>[name,type]));
+     target_inputs=[await prepareQueryEncoder(options,ctx,config,parameterTypes)];
+    }
     return {...verifiedConnection,...(target_inputs.length?{target_inputs}:{})};
    },
    beforeInput:async(_,ctx,{channel})=>{

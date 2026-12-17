@@ -14,6 +14,7 @@ Object.assign(cases,{placement_native:'serialized REST capability reveals real f
 Object.assign(cases,{placement_reselect:'D28 J2 reselects a free visible connection point after zoom with overflow y843 and zero native scroll'});
 Object.assign(cases,{placement_dense:'D28 connection searches a narrow visible gap before unreachable overflow'});
 cases['placement_still_full:sensitive']='REST checkpoints a saved connection without exposing credentials';
+cases['placement_still_full:code']='REST node apply journals a connection URL without its authorization code';
 Object.assign(cases,{placement_before_drag:'REST checkpoints its unchanged graph when free space disappears before drag'});
 Object.assign(cases,{plain_label:'plain GET waits for buffered native URL and label changes before saving without parameter edits'});
 for(const stage of ['placement_still_full','placement_before_drag'])for(const fault of ['changed','incomplete','busy','owner'])
@@ -31,14 +32,15 @@ for(const method of ['POST','PUT','PATCH'])
 for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
  const [stage,variant]=scenario.split(':');
  const missingBody=['POST','PUT','PATCH'].includes(variant);
- const sensitiveCheckpoint=variant==='sensitive',fault=sensitiveCheckpoint?undefined:variant;
+ const codeInName=variant==='code';
+ const sensitiveCheckpoint=variant==='sensitive'||codeInName,fault=sensitiveCheckpoint?undefined:variant;
  const reusing=stage.startsWith('reuse'),c1=stage.startsWith('c1_');
  const auth=stage.startsWith('reuse_exchange_')?stage.slice('reuse_exchange_'.length):null;
  const extended=auth!==null,numberedDialog=auth==='basic';
  const mode=numberedDialog?'segments':'replace';
  let timeout='3000',method=missingBody?variant:extended?'POST':'GET',requestType='text/plain';
  const prefix='MF;TF-1',fields=prefix+';WizardModelConnectionForm;ConnectionWizard;';
- const checkpointName='Echo Bearer ~fixture-label';
+ const checkpointName=codeInName?'Echo https://example.invalid/callback?code=fixture-code':'Echo Bearer ~fixture-label';
  const item=prefix+';ModelForm;pnlConnections;headercontainer;text_Root>Текущий_модуль>'+(sensitiveCheckpoint?checkpointName:'Echo')+';TreeText';
  let urlPoints=0,tileReads=0,fills=0,visibleChecks=0,parameterReads=0,queryFills=0,palettePoints=0,added=false,label='REST-сервис',url='',paramName='param0',lastSelector='';
  let nativeUrl='',nativeLabel='REST-сервис',pendingUrl=false,pendingLabel=false;
@@ -50,7 +52,8 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
  }
  if(extended){
   label='Echo '+({user_password:'Basic dGVzdC1sYWJlbA==',oauth:'token=fake-label'}[auth]??'Bearer mock~label');
-  url='https://demo:fake-pass@example.invalid/:Key?code=fake-code&token=fake-token&apikey=fake-api&keep=ok#fake-fragment';
+  if(numberedDialog)paramName='api_key';
+  url='https://demo:fake-pass@example.invalid/'+(numberedDialog?'service':':Key')+'?code=fake-code&token=fake-token&apikey=fake-api&keep=ok#fake-fragment';
  }
  let held=false,dragMoves=0,downCount=0,upCount=0,expanded=stage!=='expander',expansions=0;
  let opening=false,confirmations=0,responseType='application/json',responseFills=0,wizardCloses=0,referenceReads=0;
@@ -189,6 +192,7 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
   if(extended){
    task.origin='https://example.invalid';
    task.connection={name:label,...(numberedDialog?{request_content_type:'application/vnd.lab+json',response_content_type:'application/xml',timeout_ms:7500}:{})};
+   task.query_parameters=[{name:paramName,field:'Key'}];
    if(!missingBody)task.body_field='Body';
   }
   if((c1&&stage!=='c1_DELETE')||stage.startsWith('c5_request_'))task.body_field='Body';
@@ -233,13 +237,13 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
    assert.equal(result.verified,true,result.error);
    assert.equal(result.connection.reference_node_id,'saved-reference');
    assert.deepEqual(result.connection.query_parameters,[paramName]);
-   assert.deepEqual(result.parameter_types,{[paramName]:4});
+   assert.deepEqual(result.parameter_types,[{name:paramName,type:4}]);
    assert.equal(Object.hasOwn(result.connection,'parameter_types'),false);
    assert.equal(result.connection.url_mode,mode);
    assert.equal(result.connection.authentication,auth);
    assert.equal(result.connection.verify_server_certificate,false);
    assert.equal(result.connection.timeout_ms,numberedDialog?7500:3000);
-   assert.match(result.connection.base_url,/example\.invalid\/:Key\?/);
+   assert.match(result.connection.base_url,/example\.invalid\/(?:service|:Key)\?/);
    assert.match(result.connection.base_url,/keep=ok/);
    const events=[];
    const step=await runRestStep({operation:{id:'reuse'},receiptOptions:()=>({}),
@@ -290,7 +294,9 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
    assert.equal(navigationCalls,stage==='placement_still_full'?3:1);assert.equal(downCount,0);assert.equal(upCount,0);
    assert.equal(result.effect_possible,true);assert.equal(result.cleanup_complete,true);
    assert.deepEqual(result.pre_target_checkpoint.graph,placementGraph);
-   assert.equal(result.pre_target_checkpoint.connection.name,sensitiveCheckpoint?'Echo [redacted]':'Echo');
+   const safeName=codeInName?'Echo https://example.invalid/callback?code=%5Bredacted%5D'
+    :sensitiveCheckpoint?'Echo [redacted]':'Echo';
+   assert.equal(result.pre_target_checkpoint.connection.name,safeName);
    assert.equal(result.pre_target_checkpoint.connection.base_url,sensitiveCheckpoint
     ? 'https://example.invalid/service?code=%5Bredacted%5D':'https://httpbin.org/anything');
    if(sensitiveCheckpoint)assert.doesNotMatch(JSON.stringify(result),/demo:|fake-|~fixture-label/);
@@ -335,16 +341,21 @@ async function verifyPublicRelease(connection,graph,task){
   execute:async code=>{
    if(code.includes('"receipt_read":true'))return {status:'SUCCEEDED',action_key:'operation.receipt',action_revision:'1',
     operation_id:request.operation_id,phase:'observed',effect_possible:false,error:null,trace:[],output:{state:'completed',receipt:outcome}};
+   assert.ok(code.includes(JSON.stringify(task.connection.name)),'browser receives the original connection name');
    calls++;return {status:'SUCCEEDED',output:{value:outcome}};
   },nodeTargetAdapterFactory:()=>({observe:async()=>structuredClone(graph),activateWorkflow:async()=>ok,
    verifyWorkflow:async()=>({...ok,status:'SUCCEEDED',document_id:task.document_id,workflow_ref:task.workflow_ref})}),
   nodeApplyDriverFactory:options=>({verifySource:async()=>ok,mapPorts:async()=>ok,verifyContinuation:async()=>true,
    openWizard:async()=>assert.fail('REST target must not be created'),finish:async()=>ok,finishGraph:async()=>ok,
    configureOutputs:async()=>ok,waitExecution:async()=>ok,readOutput:async()=>ok,
-   beforeTarget:ctx=>runRestStep(options,{...ctx,document_id:task.document_id,workflow_ref:task.workflow_ref},'connection',()=> 'async()=>({})',request.parameters,{})})});
+   beforeTarget:ctx=>runRestStep(options,{...ctx,document_id:task.document_id,workflow_ref:task.workflow_ref},'connection',makeRestConnectionCode,request.parameters,{})})});
  runtime.startNodeApply(request);
  const job=await runtime.waitNodeApply(request.operation_id,{timeoutMs:1000});
  assert.equal(job.outcome?.status,'AMBIGUOUS',JSON.stringify(job));assert.equal(job.outcome.cleanup_complete,true);
+ const prepared=events.find(e=>e.phase==='node_apply_prepared');
+ const stepPrepared=events.find(e=>e.phase==='node_step_prepared');
+ assert.equal(prepared.request.parameters.connection.name,connection.pre_target_checkpoint.connection.name);
+ assert.equal(stepPrepared.action.connection.name,connection.pre_target_checkpoint.connection.name);
  const completed=events.find(e=>e.phase==='node_step_completed');
  assert.equal(JSON.stringify(completed.outcome.output.pre_target_checkpoint),JSON.stringify(connection.pre_target_checkpoint));
  const release=await runtime.recover(request.operation_id,{strategy:'abandon_operation',recoveryOperationId:'release-no-space'});
