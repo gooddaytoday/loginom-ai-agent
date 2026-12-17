@@ -5,11 +5,7 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
   if (!Array.isArray(controller?.FCharts) || base.FStatus !== 4 && !base.FCachedCubeView?.FSuspendUpdate) return null;
   const entries = [...controller.FCharts];
   const admission = () => rt.requireSession({ allowNested: true }).prepare;
-  const choices = {
-    chart_type: ['ctLines', 'ctArea', 'ctSpline', 'ctColumns', 'ctAreaSpline', 'ctScatter'],
-    drag_mode: ['zoom', 'pan'],
-  };
-  const typeNames = choices.chart_type;
+  const typeNames = ['ctLines', 'ctArea', 'ctSpline', 'ctColumns', 'ctAreaSpline', 'ctScatter'];
   const typeEnum = globalThis.bg?.TBGCubeChartType ?? globalThis.bg?.TBGChartType;
   const types = typeNames.map((name, i) => typeEnum?.[name] ?? i);
   const fields = {
@@ -18,7 +14,7 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
     show_totals: ['HideTotal', value => !value],
     show_sublevels: ['HideSubLevels', value => !value],
     tooltip_mode: ['TooltipMode', value => ['group', 'single', 'none'].indexOf(value)],
-    drag_mode: ['DragMode', value => choices.drag_mode.indexOf(value)],
+    drag_mode: ['DragMode', value => value === 'pan'],
   };
   const read = (chart, key) => chart['get_' + key]();
   const write = (chart, key, value) => chart['set_' + key](value);
@@ -78,6 +74,10 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
         'Title', 'Show', 'Position', 'MaxSeriesCount', 'MaxDotsCount', 'ChartType', 'SeriesPosition', 'HideTotal',
         'HideSubLevels', 'TooltipMode', 'DragMode', 'PanelWidth', 'PanelHeight', 'AxisRanges',
       ].map(key => read(Chart, key)));
+      const chart_type = task.types[types.indexOf(chartType)];
+      const series_position = ['columns', 'rows'][seriesPosition];
+      const tooltip_mode = ['group', 'single', 'none'][tooltipMode];
+      if ([chart_type, series_position, tooltip_mode].some(value => typeof value !== 'string')) return null;
       const plot = expanded ? plotFor(entry) : null;
       const traces = plot?._fullData ?? [];
       const series = traces.map((trace, index) => ({
@@ -90,14 +90,13 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
       const axis_ranges = ranges(plot, rawRanges);
       return {
         index, title, expanded, position, limits, ...counts(entry),
-        chart_type: task.types[types.indexOf(chartType)], series_position: ['columns', 'rows'][seriesPosition],
-        show_totals: !hideTotal, show_sublevels: !hideSublevels,
-        tooltip_mode: ['group', 'single', 'none'][tooltipMode], drag_mode: choices.drag_mode[dragMode],
+        chart_type, series_position, tooltip_mode, show_totals: !hideTotal, show_sublevels: !hideSublevels,
+        drag_mode: dragMode === true || dragMode === 1 ? 'pan' : 'zoom',
         panel_width: width, panel_height: height, ...(axis_ranges ? { axis_ranges } : {}),
         series_count: series.length, points_count: series.reduce((n, item) => n + item.points, 0), series,
       };
     }));
-    return { charts, chart_group_position: controller.ChartGroupPosition };
+    return charts.every(Boolean) ? { charts, chart_group_position: controller.ChartGroupPosition } : null;
   };
   const legendButtons = plot => {
     const traces = plot?._fullData?.filter(trace => trace.showlegend !== false);
@@ -117,6 +116,7 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
   if (step === 'plan') {
     if (!clear() && !ownedWarningsOnly()) return null;
     const before = await snapshot();
+    if (!before) return null;
     const { charts } = before;
     if (q.action === 'add') {
       if (charts.length >= 3) return refusal('LIMIT_REACHED');
@@ -208,6 +208,7 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
     return pointFor(entry);
   }
   if (step === 'leave_point' && clear()) return rt.hitPoint(dom(base.Items?.btnChartToggle));
+  // The caller retries null only while this step has made no writes.
   if (step !== 'apply' || !clear() && !ownedWarningsOnly()) return null;
   const chart = entry?.Chart;
   const panel = entry?.Panel;
@@ -294,7 +295,7 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
     }
     return true;
   }
-  return null;
+  return false;
 
   async function setVerified(name, value) {
     if (await read(chart, name) === value) return;

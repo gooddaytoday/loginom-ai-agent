@@ -1,6 +1,6 @@
 import {
   STUDIO_ID_SCHEMA, makeStudioBrowserCode, makeStudioReceipt,
-  prepareStudioScenario, studioObjectSchema as shape,
+  prepareStudioScenario, studioObjectSchema,
 } from './shared-browser.mjs';
 import {
   CUBE_COMMON_REFUSALS, CUBE_IDENTITY_SCHEMA, CUBE_VIEW_GUID_SCHEMA, boundCubeReceipt,
@@ -22,14 +22,14 @@ const label = { ...text, minLength: 1, maxLength: 200 };
 const count = { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER };
 const chartIndex = { ...count, maximum: 2 };
 const range = { type: 'array', minItems: 2, maxItems: 2, items: { type: 'number' } };
-const axisRanges = shape({ x: range, y: range });
+const axisRanges = studioObjectSchema({ x: range, y: range });
 const limit = { type: 'integer', minimum: 1, maximum: 1000 };
 const hex = { ...text, pattern: '^#[0-9a-fA-F]{6}$' };
 const types = ['lines', 'area', 'spline', 'columns', 'area_spline', 'scatter'];
 const config = {
   chart_type: opt(...types), series_position: opt('columns', 'rows'), show_totals: bool, show_sublevels: bool,
   facts: { type: 'array', maxItems: 100, uniqueItems: true, items: label },
-  limits: shape({ series: limit, points: limit }, []),
+  limits: studioObjectSchema({ series: limit, points: limit }, []),
   tooltip_mode: opt('group', 'single', 'none'), drag_mode: opt('zoom', 'pan'),
 };
 const target = { chart_index: chartIndex, chart_title: label };
@@ -57,7 +57,7 @@ const refusals = [
   'CUBE_CHART_SERIES_NOT_FOUND', 'CUBE_CHART_AXIS_INVALID', 'CHART_EXPORT_DIRECTORY_INVALID',
   'CHART_EXPORT_FILE_NAME_INVALID', 'CHART_EXPORT_INTERRUPTED', 'CHART_EXPORT_INVALID_SIGNATURE',
 ].join(', ');
-const input = shape({
+const input = studioObjectSchema({
   operation_id: STUDIO_ID_SCHEMA, ...CUBE_IDENTITY_SCHEMA, view_guid: CUBE_VIEW_GUID_SCHEMA,
   return_to_scenario: { ...bool, default: true }, action: opt(...Object.keys(actions)),
   ...Object.assign({}, ...Object.values(actions)),
@@ -65,25 +65,25 @@ const input = shape({
 input.description = 'Parameters depend on action. Use chart_index 0..2 or exact chart_title. ' + refusals;
 
 const list = (items, maxItems) => ({ type: 'array', items, maxItems });
-const chart = shape({
+const chart = studioObjectSchema({
   index: chartIndex, title: text, chart_type: config.chart_type, series_position: config.series_position,
   show_totals: bool, show_sublevels: bool, tooltip_mode: config.tooltip_mode, drag_mode: config.drag_mode,
   expanded: bool, position: count, panel_width: { type: 'number' }, panel_height: { type: 'number' },
-  limits: shape({ series: limit, points: limit }), axis_ranges: axisRanges, series_count: count, points_count: count,
+  limits: studioObjectSchema({ series: limit, points: limit }), axis_ranges: axisRanges, series_count: count, points_count: count,
   truncated_series: bool, truncated_points: bool, warning: text,
-  series: list(shape({ index: count, name: text, visible: bool, color: text, points: count },
+  series: list(studioObjectSchema({ index: count, name: text, visible: bool, color: text, points: count },
     ['index', 'name', 'visible', 'points']), 1000),
 }, ['index', 'title', 'expanded', 'position', 'limits', 'truncated_series', 'truncated_points']);
 const outputIdentity = {
   ...CUBE_IDENTITY_SCHEMA, port_guid: CUBE_VIEW_GUID_SCHEMA, view_guid: CUBE_VIEW_GUID_SCHEMA,
   returned_to_scenario: bool, package_saved: { const: false }, action: input.properties.action,
 };
-const outputSchema = shape({
+const outputSchema = studioObjectSchema({
   ...outputIdentity, chart_index: chartIndex, charts: list(chart, 3), chart_group_position: count, axis_ranges: axisRanges,
-  tooltip_visible: bool, tooltip_text: text, tooltip_truncated: bool, tooltip_position: shape({ x: count, y: count }),
-  plot_point: shape({ series_index: count, point_index: count }),
-  pivot_cell: shape({ row_index: count, col_index: count }),
-  export: shape({
+  tooltip_visible: bool, tooltip_text: text, tooltip_truncated: bool, tooltip_position: studioObjectSchema({ x: count, y: count }),
+  plot_point: studioObjectSchema({ series_index: count, point_index: count }),
+  pivot_cell: studioObjectSchema({ row_index: count, col_index: count }),
+  export: studioObjectSchema({
     format: opt(...cubeChartFormats.filter(format => format !== 'jpeg')), file_name: text,
     relative_path: { ...text, pattern: '^cube-charts/' }, size_bytes: count, sha256: { ...text, pattern: '^[a-f0-9]{64}$' },
     signature_verified: { const: true }, temp_cleaned: { const: true },
@@ -233,7 +233,11 @@ async function runCubeCharts(page, task, runtime, poll, evaluate, surface, open,
     const { before } = plan;
     let { index } = plan;
     let extra = {}, after = before;
-    const apply = () => inspect('apply', { index });
+    const apply = () => poll(page, task.deadline - 5000, async () => {
+      const applied = await inspect('apply', { index });
+      if (applied === false) throw Error(task.uncertain);
+      return applied;
+    }, { label: 'apply' });
     if (q.action === 'add') {
       effect = true;
       await clickPoint(plan.point);
@@ -242,12 +246,10 @@ async function runCubeCharts(page, task, runtime, poll, evaluate, surface, open,
         return current?.count === before.charts.length + 1 ? current : null;
       });
       index = added.index;
-      if (q.title !== undefined && !await apply()) throw Error(task.uncertain);
+      if (q.title !== undefined) await apply();
     } else if (q.action === 'export') {
       effect = true;
-      extra.export = await download(page, task, async () => {
-        if (!await apply()) throw Error(task.uncertain);
-      });
+      extra.export = await download(page, task, apply);
     } else if (plan.legend) {
       for (const series of plan.legend) {
         effect = true;
@@ -274,7 +276,7 @@ async function runCubeCharts(page, task, runtime, poll, evaluate, surface, open,
       }
     } else if (q.action !== 'read') {
       effect = true;
-      if (!await apply()) throw Error(task.uncertain);
+      await apply();
     }
     if (q.action !== 'read') {
       after = await poll(page, task.deadline - 5000, async () => {

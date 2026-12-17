@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { validateActionParameters } from '../lib/action-catalog.mjs';
 import { findStudioOp } from '../lib/studio-ops/registry.mjs';
 import { createStudioFixture } from './support/studio-fixture.mjs';
 
@@ -78,7 +80,6 @@ test('Cube chart downloads preserve independent artifacts and discard invalid by
 });
 
 test('Cube chart surface binds one chart and measures its tooltip in a browser VM', async () => {
-  const { runInNewContext } = await import('node:vm');
   const { studioBrowserRuntime } = await import('../lib/studio-ops/shared-browser.mjs');
   const { cubeChartsSurface } = await import('../lib/studio-ops/visualizer-cube-charts-browser.mjs');
   const { workspaceContext, document, addElement, globals } = createStudioFixture();
@@ -99,7 +100,7 @@ test('Cube chart surface binds one chart and measures its tooltip in a browser V
     tip.rect = { x: 10, y: 20, width: 40, height: 12, left: 10, top: 20, right: 50, bottom: 32 };
     const fields = {
       Title: title, ChartType: 0, Show: true, Position: 0, SeriesPosition: 0, HideTotal: true, HideSubLevels: false,
-      MaxSeriesCount: 100, MaxDotsCount: 1000, TooltipMode: 1, DragMode: 0, PanelWidth: 350, PanelHeight: 180,
+      MaxSeriesCount: 100, MaxDotsCount: 1000, TooltipMode: 1, DragMode: false, PanelWidth: 350, PanelHeight: 180,
       AxisRanges: { x: [0, 1], y: [-4, 4] },
     };
     const Chart = Object.fromEntries(Object.keys(fields).map(key => ['get_' + key, () => fields[key]]));
@@ -127,4 +128,118 @@ test('Cube chart surface binds one chart and measures its tooltip in a browser V
   base.FCubeChartController.FCharts.push(third.entry);
   task.parameters = { action: 'add' };
   assert.deepEqual(await inspect('plan'), { refusal: 'CUBE_CHART_LIMIT_REACHED' });
+
+  for (const [field, value] of [['ChartType', 0], ['SeriesPosition', 0], ['TooltipMode', 2]]) {
+    second.fields[field] = 99;
+    assert.equal(await inspect('snapshot'), null);
+    assert.equal(await inspect('plan'), null);
+    second.fields[field] = value;
+  }
+  second.fields.DragMode = 1;
+  assert.equal((await inspect('snapshot')).charts[1].drag_mode, 'pan');
+});
+
+function createCubeChartsFixture() {
+  const { workspaceContext, document, workflow, controller, prepReceipt, addElement, globals } = createStudioFixture();
+  const { document_id, workflow_ref } = workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
+  const op = findStudioOp('dock_visualizer_cube_charts');
+  const output_port = 'Output_Data-0';
+  const node = { FGuid: 'source', FCell: {}, data: { Status: 4 } };
+  const socket = { Status: 3 };
+  const output = {
+    FGuid: '11111111-1111-1111-1111-111111111111', parent: node, FCell: { parent: node.FCell }, data: { Socket: socket },
+  };
+  node.FPorts = [{ FCollection: [output] }];
+  prepReceipt.cubeTarget = { node, output, socket, outputTid: 'Source;' + output_port };
+
+  class ViewsForm {}
+  class CubeViewVendor {}
+  class CubeView {}
+  const viewId = '22222222-2222-2222-2222-222222222222';
+  const viewsTid = workflow_ref.prefix + ';ViewsForm';
+  const views = addElement(document.body, 'div', { tid: viewsTid });
+  const portPanel = { el: { dom: addElement(views, 'div', { tid: viewsTid + ';cntPorts;' + output.FGuid }) } };
+  const root = addElement(views, 'div', { tid: viewsTid + ';CubeView' });
+  const add = addElement(root, 'button', { tid: viewsTid + ';CubeView;btnChartAdd' });
+  const charts = [];
+  const fields = {
+    Title: 'Диаграмма', ChartType: 3, Show: true, Position: 0, SeriesPosition: 0, HideTotal: true, HideSubLevels: false,
+    MaxSeriesCount: 100, MaxDotsCount: 1000, TooltipMode: 1, DragMode: false, PanelWidth: 350, PanelHeight: 180,
+    AxisRanges: { x: [0, 1], y: [0, 4] },
+  };
+  const writes = [];
+  const Chart = Object.fromEntries(Object.keys(fields).map(key => ['get_' + key, () => fields[key]]));
+  Chart.set_Title = title => { writes.push(['Title', title]); fields.Title = title; };
+  Chart.set_DragMode = mode => {
+    writes.push(['DragMode', mode]);
+    if (typeof mode !== 'boolean') throw Error('Studio expects a boolean DragMode');
+    fields.DragMode = mode;
+  };
+  const base = Object.assign(new CubeView(), {
+    FView: { el: { dom: root } }, FStatus: 4, Items: { btnChartAdd: { el: { dom: add } } },
+    FCubeChartController: { FCharts: charts, ChartGroupPosition: 0 },
+  });
+  controller.Node.data.node = { ParentNode: workflow, FGuid: node.FGuid, FModelNode: node.data };
+  controller.FController = Object.assign(new ViewsForm(), {
+    FView: { el: { dom: views } }, FModelNode: node.data, FActiveViewGuid: viewId,
+    FPortList: { [output.FGuid]: { Type: 0, Panel: portPanel } },
+    FViewDescList: { [viewId]: { BaseView: base, PortPanel: portPanel, Vendor: new CubeViewVendor() } },
+  });
+
+  let sequence = 0;
+  async function run(parameters, pageOverrides = {}) {
+    const operationId = 'chart-' + ++sequence;
+    const prepared = op.prepare({
+      operation_id: operationId, document_id, workflow_id: workflow_ref.workflow_id,
+      node_id: node.FGuid, output_port, return_to_scenario: false, ...parameters,
+    }, workspaceContext);
+    const evaluate = expression => runInNewContext(expression, globals);
+    const page = {
+      evaluate: expression => pageOverrides.evaluate ? pageOverrides.evaluate(expression, evaluate) : evaluate(expression),
+      mouse: { click: () => charts.push({ Chart, Panel: { el: { dom: addElement(root, 'div') } } }) },
+      waitForTimeout: pageOverrides.waitForTimeout ?? (ms => new Promise(resolve => setTimeout(resolve, ms))),
+    };
+    const task = { ...prepared.browserTask, operationId, deadline: Date.now() + 5500 };
+    const receipt = await runInNewContext(op.browserCode(task), { page });
+    assert.equal(receipt.status, 'SUCCEEDED', receipt.error?.message);
+    validateActionParameters(op.action.output_schema, receipt.output, 'output');
+    op.validateReceipt({ id: operationId, ...prepared }, receipt);
+    return receipt.output;
+  }
+  return { run, writes, addLoadingMask: () => addElement(root, 'div', { className: 'x-mask' }) };
+}
+
+test('Cube chart add, configure and read use Studio boolean DragMode', async () => {
+  const { run, writes } = createCubeChartsFixture();
+  const added = await run({ action: 'add' });
+  assert.equal(added.charts[0].drag_mode, 'zoom');
+  const configured = await run({ action: 'configure', drag_mode: 'pan' });
+  assert.equal(configured.charts[0].drag_mode, 'pan');
+  assert.equal((await run({ action: 'read' })).charts[0].drag_mode, 'pan');
+  await run({ action: 'configure', drag_mode: 'zoom' });
+  assert.equal((await run({ action: 'read' })).charts[0].drag_mode, 'zoom');
+  assert.deepEqual(writes, [['DragMode', true], ['DragMode', false]]);
+});
+
+test('Cube chart add waits out a loading mask before applying the title once', async () => {
+  const { run, writes, addLoadingMask } = createCubeChartsFixture();
+  let mask;
+  const result = await run({ action: 'add', title: 'Выручка' }, {
+    async evaluate(expression, evaluate) {
+      const state = await evaluate(expression);
+      if (state?.count === 1 && state.index === 0) mask = addLoadingMask();
+      return state;
+    },
+    waitForTimeout(ms) {
+      if (mask?.isConnected) {
+        assert.deepEqual(writes, []);
+        mask.remove();
+      }
+      return new Promise(resolve => setTimeout(resolve, ms));
+    },
+  });
+  assert.ok(mask && !mask.isConnected);
+  assert.equal(result.charts.length, 1);
+  assert.equal(result.charts[0].title, 'Выручка');
+  assert.deepEqual(writes, [['Title', 'Выручка']]);
 });
