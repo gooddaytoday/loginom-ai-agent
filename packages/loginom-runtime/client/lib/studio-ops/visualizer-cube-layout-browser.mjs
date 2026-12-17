@@ -96,6 +96,8 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
   };
   const rowWidth = () => panel?.getWidth?.() ?? base.FRowsDimsPanelWidth ?? null;
   const widths = () => Array.isArray(grid?.FColumnWidths) ? grid.FColumnWidths : [];
+  const fromCol = Number.isInteger(grid?.FromCol) && grid.FromCol > 0 ? grid.FromCol : 0;
+  const visibleColumn = index => index >= fromCol && index - fromCol < widths().length;
   const fieldsOpen = () => base.Items?.pnlParams
     ? rt.visible(base.Items.pnlParams.el?.dom) : Boolean(end(root, 'pnlParams'));
 
@@ -143,6 +145,7 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
       state.warnings.push('dimension_settings_unavailable');
     return { ...state, axes, fields, fields_total: fields.length, fields_truncated: false,
       facts, facts_axis, fields_panel_open: fieldsOpen(),
+      ...(fromCol > 0 ? { column_widths_offset: fromCol } : {}),
       column_widths: [...widths()], rows_panel_width: rowWidth(), matrix: matrix(grid, q) };
   }
 
@@ -201,7 +204,7 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
       const valid = value => Number.isInteger(value) && value >= 24 && value <= 1000;
       const cols = q.column_widths ?? [];
       if ((q.rows_panel_width !== undefined && !valid(q.rows_panel_width))
-        || cols.some(item => !valid(item.width) || item.col_index >= widths().length)
+        || cols.some(item => !valid(item.width) || !visibleColumn(item.col_index))
         || new Set(cols.map(item => item.col_index)).size !== cols.length) return { refusal: 'CUBE_WIDTH_INVALID' };
     }
     return {};
@@ -262,16 +265,16 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
   }
   if (command.kind === 'resize_column') {
     const { col_index: index, width } = command;
-    rt.need(index < widths().length, 'Cube column unavailable');
-    const gesture = resizeColumn(index, width);
+    rt.need(visibleColumn(index), 'Cube column unavailable');
+    const gesture = resizeColumn(index - fromCol, width);
     if (gesture) return gesture;
     const dataSource = base.FPivotDataSource;
     const summaries = await getSummaries();
     if (cache.FColumnWidthMode === 1) {
       await summaries.set_CommonCaseWidth(width);
     } else {
-      // -3 is the subfunction level. FColumnWidths starts at the grid's visible offset.
-      const sub = dataSource?.CaseStore?.GetRightMostSubFunction(-3, (grid.FromCol ?? 0) + index);
+      // -3 is the subfunction level. CaseStore uses absolute column indices.
+      const sub = dataSource?.CaseStore?.GetRightMostSubFunction(-3, index);
       rt.need(Number.isSafeInteger(sub) && sub >= 0, 'Cube column fact unavailable');
       await summaries.SetSubFunctionWidth(sub, width);
     }

@@ -33,7 +33,7 @@ With `action: "options"` supply the settings to change.
 - `totals` is `all`, `columns`, `rows` or `none`.
 - `repeat_headers` and `hide_single_fact` set the corresponding header behavior.
 - `column_width_mode` is `equal_facts` or `equal_columns`.
-- `column_widths` is an array of `{col_index, width}` values using absolute column indices. `rows_panel_width` sets the width of the row header area. Widths are whole CSS pixels from 24 to 1000.
+- `column_widths` takes `{col_index, width}` with absolute indices in the visible window. The receipt's width array starts at `column_widths_offset` (0 when omitted). `rows_panel_width` sets the row header area width. Widths are whole CSS pixels from 24 to 1000.
 - `fields_panel_open` controls the Fields panel. `auto_calculate: false` pauses recalculation, and true resumes it.
 
 ## Refusals

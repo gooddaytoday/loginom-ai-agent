@@ -146,6 +146,7 @@ const outputSchema = shape({
   hidden_fact_filter: nullable(bool), matrix: matrixSchema,
   totals: byAction.options.totals, repeat_headers: bool, hide_single_fact: bool,
   column_width_mode: byAction.options.column_width_mode, column_widths: array(number),
+  column_widths_offset: { ...count, description: 'Absolute column index of the first visible width. Defaults to zero when omitted.' },
   rows_panel_width: nullable(number), fields_panel_open: bool, auto_calculate: bool,
   hierarchy: shape({ scope: byAction.hierarchy.scope, state: byAction.hierarchy.state, target_count: count }),
 }, Object.keys(outputIdentity));
@@ -190,7 +191,8 @@ export const visualizerCubeLayoutOp = {
         || row.some((cell, j) => cell.row_index !== m.rows[i].row_index || cell.col_index !== m.columns[j].col_index))
       || out.fields_truncated !== (out.fields.length < out.fields_total)
       || q.action === 'options' && (settings.some(key => q[key] !== out[key])
-        || q.column_widths?.some(({ col_index, width }) => out.column_widths[col_index] !== width))
+        || q.column_widths?.some(({ col_index, width }) =>
+          out.column_widths[col_index - (out.column_widths_offset ?? 0)] !== width))
       || q.action === 'configure' && q.facts_axis && out.facts_axis !== q.facts_axis
       || q.action === 'sort' && !Object.values(out.axes).flat().some(dim => dim.name === q.dimension && dim.sort === q.order)
       || q.action === 'hierarchy' && (out.hierarchy?.scope !== q.scope || out.hierarchy?.state !== q.state))
@@ -331,13 +333,15 @@ async function runCubeLayout(page, task, runtime, poll, evaluate, surface, open,
       await command(make(q[key]));
       current = await verified('snapshot', null, state => state[key] === q[key]);
     }
-    for (const { col_index, width } of q.column_widths ?? []) {
-      if (current.column_widths[col_index] === width) continue;
-      await command({ kind: 'resize_column', col_index, width });
+    const matchesWidth = (state, { col_index, width }) =>
+      state.column_widths?.[col_index - (state.column_widths_offset ?? 0)] === width;
+    for (const column of q.column_widths ?? []) {
+      if (matchesWidth(current, column)) continue;
+      await command({ kind: 'resize_column', ...column });
       const deadline = Math.min(task.deadline - 5000, Date.now() + 2000);
-      current = await verified('snapshot', null, state => state.column_widths?.[col_index] === width, false, deadline);
+      current = await verified('snapshot', null, state => matchesWidth(state, column), false, deadline);
     }
-    if (q.column_widths?.some(({ col_index, width }) => current.column_widths[col_index] !== width)) throw Error(task.uncertain);
+    if (q.column_widths?.some(column => !matchesWidth(current, column))) throw Error(task.uncertain);
   }
 
 }

@@ -34,14 +34,18 @@ export function readCubeMatrix(grid, { row_offset, col_offset, max_rows, max_col
     return { col_index, parts: parts(headers), total: Boolean(grid.FColTotalIdx?.[col_index]) };
   });
   let unavailable = false;
+  const maxSafeInteger = BigInt(Number.MAX_SAFE_INTEGER);
   const cells = rows.map(({ row_index }) => columns.map(({ col_index }) => {
     const element = grid.FCellEls?.[row_index]?.[col_index];
     const raw = grid.FCellRawData?.[row_index]?.[col_index];
     const text = element?.textContent ?? (raw == null ? '' : String(raw));
     const decimal = typeof raw === 'number' || typeof raw === 'string'
       && /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?$/i.test(raw);
-    const numeric_value = decimal && Number.isFinite(Number(raw)) ? Number(raw) : null;
-    const value_kind = numeric_value !== null ? 'number' : text !== '' ? 'text'
+    const integer = typeof raw === 'string' && /^-?\d+$/.test(raw) ? BigInt(raw) : null;
+    const unsafeInteger = integer !== null && (integer < -maxSafeInteger || integer > maxSafeInteger);
+    const number = decimal && !unsafeInteger ? Number(raw) : NaN;
+    const numeric_value = Number.isFinite(number) ? number : null;
+    const value_kind = numeric_value !== null ? 'number' : unsafeInteger || text !== '' ? 'text'
       : raw === null || raw === '' || element ? 'empty_or_null' : 'unavailable';
     unavailable ||= value_kind === 'unavailable';
     return {

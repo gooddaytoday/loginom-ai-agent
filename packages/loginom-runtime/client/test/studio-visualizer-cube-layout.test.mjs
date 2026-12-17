@@ -38,6 +38,23 @@ test('matrix window preserves absolute coordinates, totals and zero versus an em
   assert.equal(tail.cells[0][0].numeric_value, -12);
 });
 
+test('matrix keeps unsafe integer strings exact and preserves numeric values in range', () => {
+  const raw = ['9007199254740993', '-9007199254740993', '9007199254740991', '-9007199254740991', '1.25', '1e2'];
+  const matrix = readCubeMatrix({
+    FRowHeadersRaw: [[]],
+    FColHeadersRaw: raw.map(() => []),
+    FCellRawData: [raw],
+  }, { row_offset: 0, col_offset: 0, max_rows: 1, max_cols: raw.length });
+
+  assert.deepEqual(matrix.cells[0].map(cell => cell.raw), raw);
+  assert.deepEqual(matrix.cells[0].map(cell => cell.numeric_value), [
+    null, null, Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER, 1.25, 100,
+  ]);
+  assert.deepEqual(matrix.cells[0].map(cell => cell.value_kind), [
+    'text', 'text', 'number', 'number', 'number', 'number',
+  ]);
+});
+
 test('Cube lifecycle binds an active output and inventories only its Cube cards', async () => {
   const { createCubeSurface } = await import('../lib/studio-ops/visualizer-cube-common.mjs');
   const { prepareStudioScenario, studioBrowserRuntime } = await import('../lib/studio-ops/shared-browser.mjs');
@@ -481,17 +498,20 @@ test('Dock verifies transpose, the facts receiver, and native display control ch
   assert.equal((await ui.run({ action: 'options', auto_calculate: true })).output.auto_calculate, true);
 });
 
-test('Dock resizes columns without handles through the summaries and verifies Studio readback', async () => {
+test('Dock resizes visible absolute columns without handles and verifies Studio readback', async () => {
   const ui = await activeCube();
   ui.grid.Elements = undefined;
   ui.grid.FromCol = 3;
-  const run = width => ui.run({ action: 'options', column_widths: [{ col_index: 0, width }] });
+  const run = width => ui.run({ action: 'options', column_widths: [{ col_index: 3, width }] });
   const fact = await run(116);
   assert.equal(fact.status, 'SUCCEEDED', JSON.stringify(fact));
   assert.deepEqual(fact.output.column_widths, [116]);
+  assert.equal(fact.output.column_widths_offset, 3);
+  assert.deepEqual(ui.grid.FColumnWidths, [116]);
+  assert.deepEqual(ui.widthLookups, [[-3, 3]]);
   assert.deepEqual(ui.widthEdits, [['fact', 1, 116]]);
   const common = await ui.run({
-    action: 'options', column_width_mode: 'equal_columns', column_widths: [{ col_index: 0, width: 130 }],
+    action: 'options', column_width_mode: 'equal_columns', column_widths: [{ col_index: 3, width: 130 }],
   });
   assert.equal(common.status, 'SUCCEEDED', JSON.stringify(common));
   assert.deepEqual(common.output.column_widths, [130]);
@@ -502,6 +522,29 @@ test('Dock resizes columns without handles through the summaries and verifies St
   assert.equal(clamped.error.code, 'CUBE_RESULT_UNCONFIRMED');
   assert.equal(ui.grid.FColumnWidths[0], 200);
   assert.ok(ui.now() - start < 5000);
+});
+
+test('Dock refuses absolute columns outside the visible width window before other changes', async () => {
+  const ui = await activeCube();
+  ui.grid.FromCol = 3;
+  for (const col_index of [0, 4]) {
+    const result = await ui.run({
+      action: 'options', repeat_headers: true, column_widths: [{ col_index, width: 120 }],
+    });
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.error.code, 'CUBE_WIDTH_INVALID');
+  }
+  assert.equal(ui.cache.FRepeatHeaders, false);
+  assert.deepEqual(ui.grid.FColumnWidths, [96]);
+});
+
+test('Dock drags the visible resize handle for an absolute column index', async () => {
+  const ui = await activeCube();
+  ui.grid.FromCol = 3;
+  const result = await ui.run({ action: 'options', column_widths: [{ col_index: 3, width: 120 }] });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(ui.grid.FColumnWidths, [120]);
+  assert.deepEqual(ui.widthEdits, []);
 });
 
 async function activeCube() {
@@ -603,7 +646,7 @@ async function activeCube() {
     async SetSuspendUpdate(value) { this.FSuspendUpdate = value; },
   };
   let casePosition = 0, nativeWidth = 96;
-  const casePositions = [], widthEdits = [];
+  const casePositions = [], widthEdits = [], widthLookups = [];
   const summaries = {
     get_CasePosition: async () => casePosition,
     async set_CasePosition(value) { casePositions.push(casePosition = value); },
@@ -711,7 +754,7 @@ async function activeCube() {
     FCubeView: { get_Summaries: async () => summaries },
     FPivotDataSource: {
       CaseStore: { GetRightMostSubFunction: (level, col) => {
-        assert.equal(level, -3);
+        widthLookups.push([level, col]);
         return col % 2;
       } },
       async Refresh() {},
@@ -789,7 +832,8 @@ async function activeCube() {
     });
   };
   return {
-    run, view, transforms, dependencyChecks, cache, rows, filters, inactiveFilters, sort, grid, edits, casePositions, widthEdits,
+    run, view, transforms, dependencyChecks, cache, rows, filters, inactiveFilters, sort, grid, edits, casePositions,
+    widthEdits, widthLookups,
     addGhostChip: () => addElement(cube, 'div', { tid: cubeTid + ';tlbColDimReciever;Ghost;btnCaption' }),
     accepted: () => confirmations, now: () => time,
   };
