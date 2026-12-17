@@ -87,6 +87,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | Table layout and export | [Columns, Format and local XLSX/HTML](references/studio/visualizer-table-layout-export.md) |
 | Cube layout | [Read the matrix and configure axes, hierarchy, sort and display](references/studio/visualizer-cube-layout.md) |
 | Cube detail statistics | [Read and configure embedded statistics and histograms](references/studio/visualizer-cube-detail-stats.md) |
+| Cube facts | [Configure facts, aggregations, displays and formulas](references/studio/visualizer-cube-measures.md) |
 | Package variables | [Create, update or delete a variable on the package Variables page](references/studio/variables.md) |
 | Scenario variables | [Read named variables in ports 0, 3 and 4](references/studio/scenario-variables.md) |
 | Connections | [Manage module connection cards and add a reference to the scenario](references/studio/connections.md) |

@@ -1,0 +1,442 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { validateActionParameters } from '../lib/action-catalog.mjs';
+import { CUBE_MEASURES_TOOL, prepareCubeMeasures } from '../lib/studio-ops/visualizer-cube-measures.mjs';
+import { createStudioFixture } from './support/studio-fixture.mjs';
+import { findStudioOp } from '../lib/studio-ops/registry.mjs';
+
+test('Dock registers Cube measures with browser execution and verification', () => {
+  const op = findStudioOp('dock_visualizer_cube_measures');
+  assert.equal(op?.tool, CUBE_MEASURES_TOOL);
+  assert.equal(typeof op.browserCode, 'function');
+  assert.equal(typeof op.validateReceipt, 'function');
+});
+
+function request(action, settings = {}) {
+  const { workspaceContext } = createStudioFixture();
+  const state = workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
+  return [{
+    operation_id: 'cube-measures-test',
+    document_id: state.document_id,
+    workflow_id: state.workflow_ref.workflow_id,
+    node_id: 'node',
+    output_port: 'Output_Data-0',
+    action,
+    ...settings,
+  }, workspaceContext];
+}
+
+test('Cube measures prepares an edit against the selected Cube without creating another card', () => {
+  const expression = 'Amount.Sum.Total.Shop + $Cols.Amount';
+  const { browserTask } = prepareCubeMeasures(...request('edit_calculated', {
+    name: 'Derived', expression,
+  }));
+  assert.equal(browserTask.parameters.expression, expression);
+  assert.equal(browserTask.parameters.create_if_missing, false);
+  assert.equal(browserTask.parameters.return_to_scenario, true);
+  assert.equal(browserTask.parameters.displays, undefined);
+});
+
+test('Cube measures accepts the eleven aggregations and six displays plus the built-in fact', () => {
+  const displays = ['value', 'pct_row', 'pct_col', 'pct_parent_row', 'pct_parent_col', 'pct_total'];
+  const aggregations = [
+    'sum', 'count', 'avg', 'min', 'max', 'stddev', 'sum_sq', 'unique_count', 'null_count', 'first', 'last',
+  ].map(agg => ({ agg, displays, display_order: [...displays].reverse() }));
+  const settings = {
+    facts: [{ field: 'Amount', aggregations }, { field: 'CountCase', aggregations: [{ agg: 'count', displays: [] }] }],
+    fact_order: ['Amount', 'CountCase'],
+  };
+  const [parameters, context] = request('configure', settings);
+  validateActionParameters(CUBE_MEASURES_TOOL.inputSchema, parameters);
+  const prepared = prepareCubeMeasures(parameters, context);
+  assert.deepEqual(prepared.parameters.facts, settings.facts);
+  assert.deepEqual(prepared.parameters.fact_order, settings.fact_order);
+  assert.equal(prepared.parameters.replace, false);
+  assert.equal(prepared.parameters.uncheck_all, false);
+});
+
+test('Cube measures rejects repeated display switches and a repeated fact order item', () => {
+  assert.throws(() => prepareCubeMeasures(...request('configure', {
+    facts: [{ field: 'Amount', aggregations: [{ agg: 'sum', displays: ['value', 'value'] }] }],
+  })), /Duplicate display/);
+  assert.throws(() => prepareCubeMeasures(...request('configure', {
+    fact_order: ['CountCase', 'CountCase'],
+  })), /Duplicate fact order/);
+});
+
+test('Cube measures passes the native formula through and requires explicit dependency consent', () => {
+  const expression = 'CountCase.Count + Amount.Sum.Total.Shop + $Cols.Amount';
+  const add = prepareCubeMeasures(...request('add_calculated', { name: 'Derived', data_type: 'float', expression }));
+  assert.equal(add.parameters.expression, expression);
+  assert.equal(add.parameters.agg_icon, 'custom_value');
+  assert.deepEqual(add.parameters.displays, ['value']);
+  const remove = prepareCubeMeasures(...request('delete_fact', { name: 'Derived' }));
+  assert.equal(remove.parameters.confirm_dependants, false);
+  assert.throws(() => prepareCubeMeasures(...request('read', { confirm_dependants: true })), /unavailable for read/);
+  assert.throws(() => prepareCubeMeasures(...request('add_calculated', {
+    name: 'Derived', data_type: 'float',
+  })), /requires expression/);
+});
+
+test('Cube configuration hides a fact without removing it, and can order all three levels', async () => {
+  const { planCubeMeasureConfiguration } = await import('../lib/studio-ops/visualizer-cube-measures-helpers.mjs');
+  const display = (display, enabled) => ({ display, enabled });
+  const count = { agg: 'count', displays: [display('value', true)] };
+  const sum = { agg: 'sum', displays: [display('value', true), display('pct_row', false)] };
+  const before = [
+    { name: 'CountCase', source_name: 'CountCase', is_custom: false, aggregations: [count] },
+    { name: 'Amount', source_name: 'Amount', is_custom: false, aggregations: [count, sum] },
+    { name: 'Derived', source_name: null, is_custom: true, formula: 'Amount.Sum', aggregations: [sum] },
+  ];
+  const result = planCubeMeasureConfiguration(before, {
+    action: 'configure',
+    fact_order: ['Amount'],
+    facts: [
+      { field: 'Amount', aggregations: [{ agg: 'sum', displays: ['pct_row'], display_order: ['pct_row'] }] },
+      { field: 'CountCase', uncheck_all: true },
+    ],
+  });
+  assert.deepEqual(result.facts.map(({ name }) => name), ['Amount', 'CountCase', 'Derived']);
+  assert.deepEqual(result.facts[0].aggregations, [
+    { agg: 'sum', displays: [display('pct_row', true), display('value', false)] }, count,
+  ]);
+  assert.deepEqual(result.facts[1].aggregations[0].displays, [display('value', false)]);
+  assert.deepEqual(result.facts[2], before[2]);
+  assert.deepEqual(before[0].aggregations[0].displays, [display('value', true)]);
+
+  const replaced = planCubeMeasureConfiguration(before, { replace: true, facts: [{ field: 'Amount' }] });
+  assert.deepEqual(replaced.facts.map(({ name }) => name), ['CountCase', 'Amount', 'Derived']);
+  assert.equal(replaced.facts[2].formula, 'Amount.Sum');
+  assert.ok(replaced.facts[2].aggregations.every(agg => agg.displays.every(value => !value.enabled)));
+});
+
+test('Cube configuration refuses an aggregation absent from the source fact before any edit', async () => {
+  const { planCubeMeasureConfiguration } = await import('../lib/studio-ops/visualizer-cube-measures-helpers.mjs');
+  const before = [{
+    name: 'Shop', source_name: 'Shop', is_custom: false,
+    aggregations: [{ agg: 'count', displays: [{ display: 'value', enabled: true }] }],
+  }];
+  const result = planCubeMeasureConfiguration(before, {
+    uncheck_all: true, facts: [{ field: 'Shop', aggregations: [{ agg: 'sum', displays: ['value'] }] }],
+  });
+  assert.deepEqual(result, { refusal: 'CUBE_AGGREGATION_UNSUPPORTED' });
+  assert.equal(before[0].aggregations[0].displays[0].enabled, true);
+});
+
+test('Dock reads complete native facts and applies order and displays without resetting the hidden filter', async () => {
+  const ui = await measuresFixture({ withFilter: true });
+  const result = await ui.run({ action: 'read', include_matrix: true });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.facts[0].name, 'CountCase');
+  assert.equal(result.output.facts[1].aggregations.length, 11);
+  assert.equal(result.output.facts[1].aggregations[0].displays.length, 6);
+  assert.equal(result.output.facts[2].formula, 'Amount.Sum');
+  assert.ok(result.output.matrix.sample.length);
+  assert.equal(result.output.package_saved, false);
+  assert.equal(ui.applies(), 0);
+
+  const changed = await ui.run({
+    action: 'configure', fact_order: ['Amount'],
+    facts: [{ field: 'Amount', uncheck_all: true, aggregations: [
+      { agg: 'avg', displays: [], display_order: ['pct_total', 'pct_row'] },
+    ] }],
+  });
+  assert.equal(changed.status, 'SUCCEEDED', changed.error?.message);
+  assert.deepEqual(changed.output.facts.map(fact => fact.name), ['Amount', 'CountCase', 'Derived']);
+  assert.equal(changed.output.facts[0].aggregations[0].agg, 'avg');
+  assert.deepEqual(changed.output.facts[0].aggregations[0].displays.slice(0, 2).map(d => d.display), ['pct_total', 'pct_row']);
+  assert.equal(changed.output.case_filter.enabled, true);
+  assert.equal(changed.output.hidden_fact_filter, true);
+  assert.equal(changed.output.hide_single_fact, true);
+
+  const bad = await ui.run({ action: 'configure', facts: [{ field: 'Shop', aggregations: [{ agg: 'sum', displays: ['value'] }] }] });
+  assert.equal(bad.error?.code, 'CUBE_AGGREGATION_UNSUPPORTED');
+  assert.equal(bad.status, 'NOT_APPLIED');
+  assert.equal(ui.additions(), 0);
+  const added = await ui.run({ action: 'configure', facts: [{ field: 'Budget', aggregations: [{ agg: 'max', displays: ['value'] }] }] });
+  assert.equal(added.status, 'SUCCEEDED', added.error?.message);
+  assert.equal(added.output.facts.at(-1).name, 'Budget');
+  assert.equal(ui.additions(), 1);
+  const all = await ui.run({ action: 'configure', facts: [{ field: 'Amount', check_all: true }, { field: 'CountCase', check_all: true }] });
+  assert.equal(all.status, 'SUCCEEDED', all.error?.message);
+  for (const fact of all.output.facts.filter(fact => ['Amount', 'CountCase'].includes(fact.name))) {
+    assert.ok(fact.aggregations.every(agg => agg.displays.length === 6 && agg.displays.every(d => d.enabled)));
+  }
+});
+
+test('Dock adds and edits a formula, returns Studio errors and verifies the unchanged expression after refusal', async () => {
+  const ui = await measuresFixture();
+  const expression = 'Amount.Sum.Total.Shop + $Cols.Amount';
+  const added = await ui.run({ action: 'add_calculated', name: 'CalcB', label: 'New', data_type: 'float', expression, include_matrix: true });
+  assert.equal(added.status, 'SUCCEEDED', added.error?.message);
+  assert.equal(added.output.facts.at(-1).formula, expression);
+  assert.equal(added.output.facts.at(-1).agg_icon, 'custom_value');
+  assert.ok(added.output.matrix.sample.some(cell => cell.fact === 'CalcB'));
+
+  const edited = await ui.run({ action: 'edit_calculated', name: 'CalcB', new_name: 'CalcC', label: 'Renamed', displays: ['pct_total'] });
+  assert.equal(edited.status, 'SUCCEEDED', edited.error?.message);
+  assert.equal(edited.output.facts.at(-1).formula, expression);
+  assert.equal(edited.output.facts.at(-1).name, 'CalcC');
+  assert.equal(edited.output.facts.at(-1).label, 'Renamed');
+  const labelOnly = await ui.run({ action: 'edit_calculated', name: 'CalcC', label: 'New caption' });
+  assert.equal(labelOnly.status, 'SUCCEEDED', labelOnly.error?.message);
+  assert.deepEqual(labelOnly.output.facts.at(-1).aggregations[0].displays.filter(d => d.enabled).map(d => d.display),
+    ['pct_total']);
+
+  const invalid = await ui.run({ action: 'edit_calculated', name: 'CalcC', expression: '4]' });
+  assert.equal(invalid.status, 'NOT_APPLIED', invalid.error?.message);
+  assert.equal(invalid.error.code, 'CUBE_FORMULA_INVALID');
+  assert.match(invalid.error.message, /Недопустимый символ/);
+  const conflict = await ui.run({ action: 'add_calculated', name: 'derived', data_type: 'float', expression: '1' });
+  assert.equal(conflict.error?.code, 'CUBE_CASE_NAME_CONFLICT');
+  const nativeConflict = await ui.run({ action: 'add_calculated', name: 'NativeTaken', data_type: 'float', expression: '1' });
+  assert.equal(nativeConflict.status, 'NOT_APPLIED', nativeConflict.error?.message);
+  assert.equal(nativeConflict.error.code, 'CUBE_CASE_NAME_CONFLICT');
+  assert.equal(ui.facts().at(-1).formula, expression);
+  assert.equal(ui.applies(), 3);
+});
+
+test('Dock declines dependency deletion, then confirms it and returns the actual reset filter', async () => {
+  const ui = await measuresFixture({ withFilter: true });
+  const protectedFact = await ui.run({ action: 'delete_fact', name: 'CountCase' });
+  assert.equal(protectedFact.error?.code, 'CUBE_BUILTIN_FACT_PROTECTED');
+  const declined = await ui.run({ action: 'delete_fact', name: 'Amount' });
+  assert.equal(declined.status, 'NOT_APPLIED', declined.error?.message);
+  assert.equal(declined.error.code, 'CUBE_DEPENDANTS_CONFIRMATION_REQUIRED');
+  assert.equal(ui.facts().length, 3);
+  assert.equal(ui.applies(), 0);
+  const deleted = await ui.run({ action: 'delete_fact', name: 'Amount', confirm_dependants: true, return_to_scenario: true });
+  assert.equal(deleted.status, 'SUCCEEDED', deleted.error?.message);
+  assert.equal(deleted.output.case_filter_reset, true);
+  assert.equal(deleted.output.case_filter, null);
+  assert.equal(deleted.output.returned_to_scenario, true);
+  assert.equal(deleted.output.package_saved, false);
+  assert.deepEqual(deleted.output.facts.map(fact => fact.name), ['CountCase', 'Derived']);
+  assert.equal(ui.applies(), 1);
+});
+
+test('Dock reports a filter reset when deletion disables a fact used indirectly by the filter', async () => {
+  const ui = await measuresFixture({ withFilter: true, filteredFact: 'Derived' });
+  const deleted = await ui.run({ action: 'delete_fact', name: 'Amount', confirm_dependants: true });
+  assert.equal(deleted.status, 'SUCCEEDED', deleted.error?.message);
+  assert.equal(deleted.output.case_filter_reset, true);
+});
+
+async function measuresFixture({ withFilter = false, filteredFact = 'Amount' } = {}) {
+  const { runInNewContext } = await import('node:vm');
+  const { createActionRuntime } = await import('../lib/executor.mjs');
+  const { CUBE_AGGREGATIONS } = await import('../lib/studio-ops/visualizer-cube-measures.mjs');
+  const f = createStudioFixture();
+  const { document, controller, workflow, workspaceContext, prepReceipt, addElement } = f;
+  const { document_id, workflow_ref } = workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
+  const prefix = workflow_ref.prefix + ';ViewsForm';
+  const cubeId = prefix + ';CubeView';
+  const tuneId = cubeId + ';CasesTunePanel', calcId = cubeId + ';CasesCalcPanel';
+  const root = addElement(document.body, 'div', { tid: prefix });
+  const cube = addElement(root, 'div', { tid: cubeId });
+  const view = '22222222-2222-2222-2222-222222222222';
+  const node = { FGuid: 'source', FCell: {}, data: { Status: 4 } };
+  const socket = { Status: 3 };
+  const port = { FGuid: '11111111-1111-1111-1111-111111111111', parent: node, data: { Socket: socket }, FCell: { parent: node.FCell } };
+  node.FPorts = [{ FCollection: [port] }];
+  prepReceipt.cubeTarget = { node, output: port, socket, outputTid: prefix + ';Source;Output_Data-0' };
+  const dom = element => ({ el: { dom: element } });
+  const panel = dom(addElement(root, 'div', { tid: prefix + ';cntPorts;' + port.FGuid }));
+  const scenario = controller.FController;
+  const graph = addElement(document.body, 'div', { tid: workflow_ref.prefix + ';ModelForm;cmpDiagram' });
+  scenario.FDiagram = { FmxGraph: { container: graph } };
+  graph.style.display = 'none';
+  let serial = 0;
+  const button = (parent, tid, activate) => {
+    const element = addElement(parent, 'button', { tid, ext: {} });
+    element.rect = { x: 90 + (++serial % 32) * 32, y: 120, width: 25, height: 24 };
+    element.activate = activate;
+    return element;
+  };
+  const crumbTid = workflow_ref.prefix + ';workflow-crumb';
+  workflow_ref.navigation_path = [{ tid: crumbTid }];
+  const crumb = button(document.body, crumbTid, () => {
+    graph.style.display = '';
+    root.style.display = 'none';
+    controller.Node.data.node = workflow;
+    controller.FController = scenario;
+  });
+  f.components.get(crumb.id)._node = { data: { node: workflow } };
+
+  const agIcons = ['Sum', 'Count', 'Avg', 'Min', 'Max', 'StdDev', 'SumSq', 'UniqueCount', 'NullCount', 'First', 'Last', 'CustomValue'];
+  const dsIcons = ['Value', 'PercentByRow', 'PercentByCol', 'PercentByRowParent', 'PercentByColParent', 'PercentByGrandTotal'];
+  const typeNames = ['None', 'Boolean', 'DateTime', 'Float', 'Integer', 'String', 'Variant'];
+  const make = (name, type, indexes, formula = null) => ({
+    name, label: name, type, formula, icon: formula === null ? null : indexes[0],
+    aggs: indexes.map(index => ({
+      index, leaves: dsIcons.map((_, i) => ({ index: i, checked: i === 0 && index === indexes[0] })),
+    })),
+  });
+  let facts = [make('CountCase', 4, [1]), make('Amount', 4, CUBE_AGGREGATIONS.map((_, i) => i)),
+    make('Derived', 3, [11], 'Amount.Sum')];
+  let selected, draft, tune, calc, cancel, applies = 0, additions = 0;
+  const rpc = fields => Object.fromEntries(Object.entries(fields).map(([field, value]) => ['get_' + field, async () => value]));
+  const model = fact => rpc({
+    Name: fact.name, SourceName: fact.name, DisplayName: fact.label, IsCustomCase: fact.formula !== null,
+  });
+  const store = { getRoot: () => draft };
+  const grid = { FRowHeadersRaw: [[{ Caption: 'North' }]], FColHeadersRaw: [], FCellRawData: [[]] };
+  const render = () => {
+    grid.FColHeadersRaw = facts.flatMap(fact => fact.aggs.flatMap(agg => agg.leaves.filter(leaf => leaf.checked)
+      .map(leaf => [{ CaseNode: { CaseName: fact.name, DisplayFunctionType: agg.index, Type: leaf.index } }])));
+    grid.FCellRawData = [grid.FColHeadersRaw.map(() => '42')];
+  };
+  const cache = {
+    Cases: { get_Count: async () => facts.length, getItem: async i => model(facts[i]) },
+    FHideSingleCaseHeader: true, FSuspendUpdate: false,
+  };
+  if (withFilter) {
+    const filtered = facts.find(fact => fact.name === filteredFact);
+    const CubeFunction = rpc({
+      CubeCase: model(filtered), FunctionType: filtered.aggs[0].index, DisplayFunctionType: filtered.aggs[0].index,
+      SubFunctions: { get_Count: async () => 1,
+        getItem: async () => rpc({ Usable: facts.find(fact => fact.name === filteredFact).aggs[0].leaves.some(d => d.checked) }) },
+    });
+    cache.CaseFilter = rpc({
+      Enabled: true, Dimension: rpc({ Name: 'Shop', SourceName: 'Shop', DisplayName: 'Shop' }), CubeFunction,
+      FilterRelation: 3, TopBottomN: 6, PartOfTotal: 0.5, Value: 0, Min: -12, Max: 8,
+    });
+  }
+  class CubeView {}
+  class ViewsForm {}
+  class CubeViewVendor {}
+  const fields = f.makeStore([{ data: { Name: 'Shop', DataType: 5 } }, { data: { Name: 'Budget', DataType: 4 } }]);
+  const tp = {
+    FCachedCubeView: cache, FCaseStore: store,
+    OnAddMenuSelect(menu, field) {
+      additions++;
+      const fact = make(field.data.Name, field.data.DataType, CUBE_AGGREGATIONS.map((_, i) => i));
+      facts.push(fact);
+      draft.childNodes.push(record(fact, draft));
+      cancel.className = 'x-btn-disabled';
+    },
+  };
+  const base = Object.assign(new CubeView(), {
+    FView: dom(cube), FStatus: 4, FCachedCubeView: cache, FPivotGrid: grid, FColumnsStore: fields, FCasesTunePanel: tp,
+  });
+  const viewForm = Object.assign(new ViewsForm(), {
+    FView: dom(root), FModelNode: node.data, FActiveViewGuid: view,
+    FPortList: { [port.FGuid]: { Type: 0, Panel: panel } },
+    FViewDescList: { [view]: { PortPanel: panel, Vendor: new CubeViewVendor(), BaseView: base } },
+  });
+  controller.Node.data.node = { ParentNode: workflow, FGuid: node.FGuid, FModelNode: node.data };
+  controller.FController = viewForm;
+
+  function record(fact, parentNode) {
+    const data = {
+      NodeType: fact.name === 'CountCase' ? 3 : fact.formula === null ? 1 : 2,
+      SourceName: fact.name, text: fact.label, iconCls: 'bg-TBGDataType-dt' + typeNames[fact.type],
+    };
+    const parent = { data, parentNode, fact };
+    parent.childNodes = fact.aggs.map(agg => {
+      const row = { parentNode: parent, data: { NodeType: 4, iconCls: 'bg-TBGCubeFunctionType-cf' + agIcons[agg.index] }, agg };
+      row.childNodes = agg.leaves.map(leaf => ({
+        parentNode: row, leaf, data: { NodeType: 5, checked: leaf.checked, iconCls: 'bg-TBGCubeSubFunctionType-csf' + dsIcons[leaf.index] },
+        set(key, value) { this.data[key] = value; },
+      }));
+      return row;
+    });
+    return parent;
+  }
+
+  function message(tid, body, buttons) {
+    const dialog = addElement(document.body, 'div', { tid, text: body, className: 'x-window x-message-box' });
+    for (const [label, action] of Object.entries(buttons)) button(dialog, (tid ?? 'msgbox') + ';tlb;' + label, () => {
+      dialog.style.visibility = 'hidden';
+      action();
+    });
+  }
+  function editor(previous) {
+    calc = addElement(document.body, 'div', { tid: calcId, className: 'x-window' });
+    const data = { edtName: previous?.name ?? 'Expr', edtDisplayName: previous?.label ?? 'Expression',
+      cbbDataType: previous?.type ?? 3, cbbFunctionType: previous?.icon ?? 11 };
+    for (const key of Object.keys(data)) addElement(calc, 'div', { tid: calcId + ';' + key, ext: {
+      getValue: () => data[key], setValue: value => { data[key] = value; }, valueField: 'value',
+      getStore: () => ({ findRecord: () => ({}) }), fireEvent() {},
+    } });
+    const editorRoot = addElement(calc, 'div', { tid: calcId + ';CubeCalcWizard;CubeCalcWizard;cmpExpression' });
+    const cm = addElement(editorRoot, 'div', { className: 'CodeMirror' });
+    let formula = previous?.formula ?? '';
+    cm.CodeMirror = { getValue: () => formula, setValue: value => { formula = value; } };
+    button(calc, calcId + ';btnCancel', () => calc.remove());
+    button(calc, calcId + ';btnApply', () => {
+      if (data.edtName === 'NativeTaken') {
+        message('msgbox-1', 'Факт с именем "NativeTaken" уже существует', { ok() {} });
+        return;
+      }
+      if (formula.includes(']')) {
+        message('msgbox-1', 'Недопустимый символ ]', { ok() {} });
+        return;
+      }
+      const edited = { ...make(data.edtName, data.cbbDataType, [data.cbbFunctionType], formula), label: data.edtDisplayName };
+      const index = previous ? draft.childNodes.findIndex(row => row.fact === previous) : draft.childNodes.length;
+      const modelIndex = previous ? facts.findIndex(fact => fact.name === previous.name) : facts.length;
+      facts.splice(modelIndex, previous ? 1 : 0, structuredClone(edited));
+      draft.childNodes.splice(index, previous ? 1 : 0, record(edited, draft));
+      calc.remove();
+    });
+  }
+  button(cube, cubeId + ';btnTuneCase', () => {
+    draft = { childNodes: [] };
+    draft.childNodes = structuredClone(facts).map(fact => record(fact, draft));
+    tune = addElement(document.body, 'div', { tid: tuneId, className: 'x-window' });
+    addElement(tune, 'div', { tid: tuneId + ';pnlCases', ext: {
+      getStore: () => store, getSelectionModel: () => ({
+        select: row => { selected = row; }, getSelection: () => [selected],
+      }),
+      fireEvent(event, row, enabled) { assert.equal(event, 'checkchange'); row.leaf.checked = enabled; },
+    } });
+    const toolbar = tuneId + ';tlbTunePanel;';
+    button(tune, toolbar + 'btnUp', () => {
+      const rows = selected.parentNode.childNodes;
+      const index = rows.indexOf(selected);
+      assert.ok(index > 0);
+      rows.splice(index - 1, 0, rows.splice(index, 1)[0]);
+    });
+    button(tune, toolbar + 'btnAddCalc', () => editor());
+    button(tune, toolbar + 'btnEditCalc', () => editor(selected.fact));
+    button(tune, toolbar + 'btnDelete', () => {
+      const name = selected.fact.name;
+      const remove = () => {
+        draft.childNodes = draft.childNodes.filter(row => row !== selected);
+        facts = facts.filter(fact => fact.name !== name);
+        if (name === 'Amount') cache.CaseFilter = null;
+        cancel.className = 'x-btn-disabled';
+      };
+      if (name === 'Amount') message(null, 'При удалении обычного факта произойдут следующие изменения состояния Куба: • станет неактивным зависимый от него другой вычисляемый факт Продолжить действие?', { yes: remove, no() {} });
+      else remove();
+    });
+    cancel = button(tune, tuneId + ';btnCancel', () => tune.remove());
+    button(tune, tuneId + ';btnApply', () => {
+      applies++;
+      facts = draft.childNodes.map(row => ({ ...row.fact, aggs: row.childNodes.map(group => ({
+        index: group.agg.index, leaves: group.childNodes.map(({ leaf }) => leaf),
+      })) }));
+      render();
+      tune.remove();
+    });
+  });
+  render();
+  let time = Date.now(), opId = 0;
+  class Clock extends Date { static now() { return time; } }
+  const page = {
+    evaluate: async code => structuredClone(await runInNewContext(code, { ...f.globals, Date: Clock })),
+    waitForTimeout: async ms => { time += ms; },
+    mouse: { click: async (x, y) => document.elementFromPoint(x, y).activate() },
+  };
+  const runtime = createActionRuntime({
+    studioWorkspace: workspaceContext.studioWorkspace, pinned: { actions: new Map(), selectors: new Map() },
+    execute: code => runInNewContext(code, { Date: Clock })(page),
+  });
+  return { facts: () => facts, applies: () => applies, additions: () => additions,
+    run: settings => runtime.runStudioOp(findStudioOp('dock_visualizer_cube_measures'), {
+      operation_id: 'measures-' + (++opId), document_id, workflow_id: workflow_ref.workflow_id, node_id: node.FGuid,
+      output_port: 'Output_Data-0', return_to_scenario: false, ...settings,
+    }),
+  };
+}
