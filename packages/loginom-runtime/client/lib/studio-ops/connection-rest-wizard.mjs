@@ -430,6 +430,7 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
         if (added.name !== row.name) {
           await gesture(['nameCell', added.name], 'dblclick');
           await gesture('nameEditor', 'enter', row.name);
+          await wait(async () => (await params()).some(item => item.name === row.name));
         }
         list = await params();
         position = list.findIndex(item => item.name === row.name);
@@ -625,7 +626,7 @@ function restSurface(task, runtime, guid, spec) {
   const { workflow, pkg, prep, prepare, main, conn, card, prefix, app, owner, tab } = ui.requireSession();
   const module = workflow?.ParentNode, connections = module?.FConnectionsNode, packageFile = pkg.PackageFileName;
   ui.need(connections && module.FWorkflowNode === workflow && module.ParentNode === pkg &&
-    card.Controller.FController?.FController?.FDiagram?.FIsSubmodel !== true, 'A prepared root scenario is required');
+    card.Controller.FController?.FDiagram?.FIsSubmodel !== true, 'A prepared root scenario is required');
   const listTid = prefix + ';ConnectionsViewWizard', wizardTid = prefix + ';WizardModelConnectionForm';
   const inner = wizardTid + ';ConnectionWizard;', authTid = wizardTid + ';AuthModalWindow';
   const exact = (tid, root) => root === null ? null : ui.one(ui.exact(tid, root));
@@ -678,8 +679,13 @@ function restSurface(task, runtime, guid, spec) {
     const wizard = where === 'wizard' ? exact(wizardTid) : null, root = view?.FView?.el?.dom;
     const overlays = ui.classifyOverlays();
     const [dialog] = overlays.dialogs;
-    const owned = dialog && overlays.dialogs.length === 1 &&
-      !ui.classifyOverlays({ ownedWizard: wizard, expectedModal: dialog }).hasBlockingOverlay;
+    const modalOverlays = dialog && overlays.dialogs.length === 1
+      ? ui.classifyOverlays({ ownedWizard: wizard, expectedModal: dialog }) : null;
+    // Studio marks the background list panels while its confirmation is open.
+    const owned = modalOverlays && !modalOverlays.foreignDialogs.length && !modalOverlays.menus.length &&
+      modalOverlays.blockingMasks.every(mask => where === 'list' && root &&
+        mask.matches?.('.bg-mask-message:not(.x-mask):not(.x-mask-msg)') &&
+        (mask === card.el?.dom || mask.contains(root)));
     const form = owned && ui.native(dialog), title = form?.cfg?.title ?? form?.title;
     const message = ui.text(form?.msg?.el?.dom ?? dialog);
     const authWindow = wizard && form?.$className === 'bg.connections.webservice.view.AuthModalWindow' &&
@@ -689,8 +695,9 @@ function restSurface(task, runtime, guid, spec) {
     const armed = button => submission?.button === button;
     const urlTestPassed = armed('btnURLTest') && normal && title === 'Тестирование соединения' &&
       message === 'Тестирование соединения прошло успешно';
-    const urlTestFailed = armed('btnURLTest') && error && message.includes('Тестирование соединения') &&
-      /Не указан URL сервиса|Неверный формат URL сервиса/.test(message);
+    const dialogText = ui.text(dialog);
+    const urlTestFailed = armed('btnURLTest') && error && dialogText.includes('Тестирование соединения') &&
+      /Не указан URL сервиса|Неверный формат URL сервиса/.test(dialogText);
     const connectFailed = armed('btnExecute') && error && Boolean(wizard || where === 'list');
     const msg = (button, caption) => {
       const match = new RegExp('^msgbox(?:-\\d+)?;tlb;' + button + '$');
@@ -744,9 +751,9 @@ function restSurface(task, runtime, guid, spec) {
     const grid = ui.native(gridHost)?.getStore ? ui.native(gridHost) : ui.native(gridView)?.ownerGrid;
     const renderGrid = grid?.getView?.() ?? ui.native(gridView);
     const editor = name => {
-      const suffix = ';grdParams;tbl;celleditor;' + (name === 'typeEditor' ? 'cbx' : 'txt');
-      return wizard && (exact(inner + suffix.slice(1), wizard) ??
-        ui.one(ui.all('[data-tid$=' + JSON.stringify(suffix) + ']').filter(el => tid(el)?.startsWith(wizardTid + ';'))));
+      const kind = name === 'typeEditor' ? 'cbx' : 'txt';
+      const suffix = new RegExp(';grdParams;tbl;celleditor(?:-\\d+)?;' + kind + '$');
+      return wizard && ui.one(ui.all('[data-tid]', wizard).filter(el => suffix.test(tid(el))));
     };
     const choices = { method: spec.methods, url_param_mode: spec.modes, mode: spec.authModes };
     const field = name => authWindow ? authForm(name)
