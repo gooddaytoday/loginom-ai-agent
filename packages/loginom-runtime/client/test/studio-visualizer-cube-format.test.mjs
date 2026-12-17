@@ -24,9 +24,19 @@ test('read lists each display and only dimensions on the axes', async () => {
   assert.equal(ui.applies(), 0);
 });
 
+test('read lists the sole active fact when its global index is 1', async () => {
+  const ui = activeCube({ singleFact: true });
+  const result = await ui.run({ action: 'read' });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.facts.map(({ fact, agg, display }) => [fact, agg, display]),
+    [['Amount', 1, 0]]);
+  assert.equal(ui.applies(), 0);
+});
+
 const amount = { target_type: 'fact', fact: 'Amount', agg: 1, display: 0 };
 const period = { target_type: 'dimension', dimension: 'Period' };
 const mask = '-0.0"p";(0.0)"n"';
+const invalidMask = '0;0;0;0;0';
 
 test('batch applies once, rereads both targets and verifies colour from rendered sign', async () => {
   const ui = activeCube();
@@ -42,6 +52,10 @@ test('batch applies once, rereads both targets and verifies colour from rendered
   assert.equal(result.output.dimensions[0].decimals, 2);
   assert.deepEqual(result.output.rendered.map(({ text, negative_red }) => [text, negative_red]),
     [['-12,0p', true], ['(12,0)n', false], ['2025,00', null]]);
+  const withoutReset = await ui.run({ action: 'configure', targets: [{ ...amount, decimals: 2 }] });
+  assert.equal(withoutReset.status, 'NOT_APPLIED', withoutReset.error?.message);
+  assert.equal(withoutReset.error.code, 'CUBE_FORMAT_INVALID');
+  assert.equal(ui.applies(), 1);
   const reset = await ui.run({ action: 'configure', targets: [{ ...amount, custom_format: null }] });
   assert.equal(reset.status, 'SUCCEEDED', reset.error?.message);
   assert.equal(reset.output.facts[0].use_custom_format, false);
@@ -51,7 +65,7 @@ test('batch applies once, rereads both targets and verifies colour from rendered
 test('refuses the whole batch before Apply when any target or format is unavailable', async () => {
   for (const [target, code] of [
     [{ ...amount, display: 88 }, 'CUBE_FORMAT_TARGET_NOT_FOUND'],
-    [{ ...amount, display: 1, custom_format: '0;0;0;0;0' }, 'CUBE_FORMAT_INVALID'],
+    [{ ...amount, display: 1, custom_format: invalidMask }, 'CUBE_FORMAT_INVALID'],
     [{ ...amount, decimals: 1 }, 'CUBE_FORMAT_INVALID'],
     [{ ...period, negative_red: false }, 'CUBE_FORMAT_UNSUPPORTED'],
     [{ ...period, dimension: 'Region', decimals: 1 }, 'CUBE_FORMAT_UNSUPPORTED'],
@@ -64,6 +78,28 @@ test('refuses the whole batch before Apply when any target or format is unavaila
     assert.equal(result.cleanup_complete, true);
     assert.equal(ui.applies(), 0);
   }
+});
+
+test('a mask rejected by the preview RPC is refused before Apply', async () => {
+  const ui = activeCube({ rejectMaskOnServer: true });
+  const result = await ui.run({ action: 'configure', targets: [{ ...amount, custom_format: invalidMask }] });
+  assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+  assert.equal(result.error.code, 'CUBE_FORMAT_INVALID');
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(ui.applies(), 0);
+});
+
+test('a dimension with an empty custom mask accepts decimal settings', async () => {
+  const ui = activeCube({ emptyDimensionMask: true });
+  const before = await ui.run({ action: 'read' });
+  const result = await ui.run({ action: 'configure', targets: [{ ...period, decimals: 2 }] });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(before.status, 'SUCCEEDED', before.error?.message);
+  assert.equal(before.output.dimensions[0].use_custom_format, false);
+  assert.equal(result.output.dimensions[0].use_custom_format, false);
+  assert.equal(result.output.dimensions[0].decimals, 2);
+  assert.equal(result.output.rendered[0].text, '2025,00');
+  assert.equal(ui.applies(), 1);
 });
 
 test('an exact date preset is reread and verified on a column header', async () => {
@@ -86,7 +122,7 @@ test('an incorrect negative-cell class after Apply leaves the result unconfirmed
   assert.equal(ui.applies(), 1);
 });
 
-function activeCube({ wrongColour = false } = {}) {
+function activeCube({ wrongColour = false, singleFact = false, rejectMaskOnServer = false, emptyDimensionMask = false } = {}) {
   const fixture = createStudioFixture();
   const { controller, document, globals, workflow, workspaceContext, prepReceipt, addElement } = fixture;
   const state = workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
@@ -119,15 +155,17 @@ function activeCube({ wrongColour = false } = {}) {
   };
   const field = initial => {
     let value = initial;
-    return { getValue: () => value, setValue: next => { value = next; }, isValid: () => value !== '0;0;0;0;0' };
+    return { getValue: () => value, setValue: next => { value = next; },
+      isValid: () => rejectMaskOnServer || value !== invalidMask };
   };
   const defaultSettings = {
     decimals: 0, format_enabled: true, thousands_separator: true, currency: '', exponential: false,
     align: 1, negative_red: true, custom_format: '', use_custom_format: false,
   };
-  const facts = [0, 1].map(display => ({ ...defaultSettings, name: 'Amount', display, type: 4 }));
+  const facts = (singleFact ? [0] : [0, 1]).map(display => ({ ...defaultSettings, name: 'Amount', display, type: 4 }));
   const dimensions = [['Period', 4, 1], ['Region', 5, 1], ['Stamp', 2, 0], ['FilterOnly', 4, 2]]
-    .map(([name, type, axis]) => ({ ...defaultSettings, name, type, axis, date_format: 'DD/MM/YYYY' }));
+    .map(([name, type, axis]) => ({ ...defaultSettings, name, type, axis, date_format: 'DD/MM/YYYY',
+      use_custom_format: name === 'Period' && emptyDimensionMask }));
   const dimension = name => ({ get_SourceName: async () => name });
   const collection = items => ({ get_Count: async () => items.length, getItem: async i => items[i] });
   const editorTab = (name, data, fact) => {
@@ -146,6 +184,7 @@ function activeCube({ wrongColour = false } = {}) {
       },
       colDateFormat: { dataIndex: 'Format' },
     };
+    controls.edtDecimalDigit.isDisabled = () => controls.cbFormatStr.getValue();
     const byKey = {
       align: controls.cbbHAlignment, negative_red: controls.cbNegValuesRedColor,
       format_enabled: controls.cntFormat.checkboxCmp, use_custom_format: controls.cbFormatStr,
@@ -153,8 +192,12 @@ function activeCube({ wrongColour = false } = {}) {
       currency: controls.edtCurrency, exponential: controls.cbScientific,
     };
     let selected, draft, store;
+    const items = data.map(item => fact ? { get_CubeCase: async () => ({ get_Name: async () => item.name }) }
+      : dimension(item.name));
     const records = data.map((item, index) => ({
-      data: { Index: index, DataType: item.type, SubFunctionType: item.display, DisplayFunctionType: 1,
+      data: { Index: fact && singleFact ? 1 : index, DataType: item.type,
+        ...(fact && singleFact ? { $self: items[index] } : {}),
+        SubFunctionType: item.display, DisplayFunctionType: 1,
         CaseDisplayName: item.name, DisplayName: item.name, DimensionType: item.axis },
       set: () => {},
     }));
@@ -165,8 +208,9 @@ function activeCube({ wrongColour = false } = {}) {
         if (selected === record) return;
         editor.ApplyChanges();
         selected = record;
-        date = presets.find(preset => preset.get() === draft[record.data.Index].date_format);
-        for (const [key, cmp] of Object.entries(byKey)) cmp.setValue(draft[record.data.Index][key]);
+        const row = draft[records.indexOf(record)];
+        date = presets.find(preset => preset.get() === row.date_format);
+        for (const [key, cmp] of Object.entries(byKey)) cmp.setValue(row[key]);
       },
       deselectAll() { editor.ApplyChanges(); selected = null; },
     };
@@ -174,11 +218,12 @@ function activeCube({ wrongColour = false } = {}) {
       Items: controls,
       ApplyChanges() {
         if (!selected) return;
-        const row = draft[selected.data.Index];
+        const row = draft[records.indexOf(selected)];
         for (const [key, cmp] of Object.entries(byKey)) row[key] = cmp.getValue();
         row.date_format = date?.get();
       },
       async TestDisplayFormat(mask) {
+        if (rejectMaskOnServer && mask === invalidMask) throw new Error('Invalid float format');
         controls.edtSampleResult.setValue(mask ? '-1234,6p' : '1 235');
       },
     };
@@ -188,8 +233,6 @@ function activeCube({ wrongColour = false } = {}) {
         selected = null;
         draft = structuredClone(data);
         store = fixture.makeStore(records, { visibleRows: visible, filtered: !fact });
-        const items = data.map(item => fact ? { get_CubeCase: async () => ({ get_Name: async () => item.name }) }
-          : dimension(item.name));
         store.getProxy = () => ({ getCollection: () => collection(items) });
       },
       apply() { editor.ApplyChanges(); data.splice(0, data.length, ...draft); },

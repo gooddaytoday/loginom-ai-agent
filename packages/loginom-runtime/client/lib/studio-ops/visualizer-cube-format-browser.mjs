@@ -72,10 +72,10 @@ export async function cubeFormatSurface({ base, root, clear, rt, task, step, arg
     || !shown.every(record => inventory.delete(record))) return null;
 
   if (step === 'format_list') {
-    const rows = await Promise.all(shown.map(async record => {
+    const rows = await Promise.all(shown.map(async (record, pos) => {
       const { Index, DataType, SubFunctionType, DisplayFunctionType, CaseDisplayName, DisplayName } = record.data;
-      if (!Number.isInteger(Index) || Index < 0 || Index >= count || !Number.isInteger(DataType)) return null;
-      const item = await collection.getItem(Index);
+      if (!Number.isInteger(Index) || Index < 0 || !Number.isInteger(DataType)) return null;
+      const item = record.data.$self ?? await collection.getItem(source === shown ? pos : source.indexOf(record));
       const name = fact ? await (await item.get_CubeCase()).get_Name() : await nameOf(item);
       if (!name || fact && (!Number.isInteger(SubFunctionType) || !Number.isInteger(DisplayFunctionType))) return null;
       return fact ? { index: Index, name, label: CaseDisplayName || name, data_type: DataType,
@@ -110,8 +110,9 @@ export async function cubeFormatSurface({ base, root, clear, rt, task, step, arg
     currency: items.edtCurrency, exponential: items.cbScientific,
   };
   const enabled = numeric || date ? value(active) : null;
+  const hasCustomMask = value(custom) && Boolean(value(raw));
   if (step === 'format_row') {
-    const use_custom_format = enabled == null ? null : enabled && value(custom);
+    const use_custom_format = enabled == null ? null : enabled && hasCustomMask;
     const dateFormat = dateGrid.getSelectionModel().getSelection()[0]?.get(items.colDateFormat.dataIndex);
     return {
       index, ...identity,
@@ -129,15 +130,16 @@ export async function cubeFormatSurface({ base, root, clear, rt, task, step, arg
   const reset = patch.custom_format === null || patch.reset_custom_format === true;
   const hasMask = typeof patch.custom_format === 'string';
   const numericKeys = Object.keys(numbers).filter(key => key in patch);
-  const hasFormat = reset || hasMask || numericKeys.length > 0 || 'date_format' in patch;
+  const hasStandardFormat = numericKeys.length > 0 || 'date_format' in patch;
+  const hasFormat = reset || hasMask || hasStandardFormat;
   const unsupported = !numeric && !date || !fact && ('align' in patch || 'negative_red' in patch)
     || !numeric && ('negative_red' in patch || numericKeys.length) || !date && 'date_format' in patch;
   if (unsupported) return { refusal: 'CUBE_FORMAT_UNSUPPORTED' };
   const invalid = { refusal: task.invalid };
-  if (hasMask && (reset || !patch.custom_format || numericKeys.length || 'date_format' in patch)
+  if (hasMask && (reset || !patch.custom_format || hasStandardFormat)
     || patch.format_enabled === false && hasFormat
     || hasFormat && !enabled && patch.format_enabled !== true
-    || (numericKeys.length || 'date_format' in patch) && value(custom) && !reset) return invalid;
+    || hasStandardFormat && hasCustomMask && !reset) return invalid;
   const set = (cmp, next) => {
     if (value(cmp) === next) return true;
     if (masked() || disabled(cmp)) return false;
@@ -148,7 +150,7 @@ export async function cubeFormatSurface({ base, root, clear, rt, task, step, arg
   if ('negative_red' in patch && !set(items.cbNegValuesRedColor, patch.negative_red)) return invalid;
   if ('format_enabled' in patch && !set(active, patch.format_enabled)) return invalid;
   if (hasMask && (!set(custom, true) || !set(raw, patch.custom_format) || raw.isValid() !== true)) return invalid;
-  if (reset && !set(custom, false)) return invalid;
+  if ((reset || hasStandardFormat && value(custom) && value(raw) === '') && !set(custom, false)) return invalid;
   if ('date_format' in patch) {
     const preset = dateGrid.getStore().findRecord(items.colDateFormat.dataIndex, patch.date_format, 0, false, true, true);
     if (!preset || disabled(dateGrid)) return invalid;
@@ -166,7 +168,11 @@ export async function cubeFormatSurface({ base, root, clear, rt, task, step, arg
   async function sample() {
     if ((!numeric && !date) || raw.isValid?.() === false || !value(items.edtSampleSource)) return null;
     // The sample field's change callback is async. Await a preview of this exact mask.
-    await editor.TestDisplayFormat(value(raw) ?? '');
+    try {
+      await editor.TestDisplayFormat(value(raw) ?? '');
+    } catch {
+      return null;
+    }
     const result = value(items.edtSampleResult);
     return !masked() && result != null && result !== '' ? String(result) : null;
   }
