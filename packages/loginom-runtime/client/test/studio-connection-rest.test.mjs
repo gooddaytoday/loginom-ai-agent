@@ -437,7 +437,7 @@ function restFixture({ refuseFill = false, blockDeactivation = false, skipDeacti
   const runtime = createActionRuntime({ ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     now: () => tick, redactor, execute: code => {
       dispatched++;
-      return runInNewContext(code, { Date: globals.Date, URL })(page);
+      return runInNewContext(code, { Date: globals.Date })(page);
     }, onRecord: record => journal.push(record) });
   return { rows, journal, redactor, saves: () => saved, secretsRead: () => secretsRead, dispatches: () => dispatched,
     configureClicks: () => configureClicks, deactivationRefusals: () => deactivationRefusals,
@@ -537,16 +537,21 @@ test('refuses active REST reads before configuring and declines a late deactivat
   }
 });
 
-test('redacts legacy REST settings, example, trial and list label while allowing automatic titles', async () => {
+test('preserves valid REST URLs and masks legacy credentials when the runner VM has no URL', async () => {
   const fixture = restFixture();
   const cleanURL = 'https://example.invalid/items?lang=en';
   const created = await fixture.run('create', { settings: { base_url: cleanURL } });
+  assert.equal(created.status, 'SUCCEEDED', JSON.stringify(created));
+  assert.equal(created.output.settings.base_url, cleanURL);
+  assert.equal(created.output.settings.title, 'REST: ' + cleanURL);
+  assert.equal(created.output.example_url, cleanURL);
   const row = fixture.rows[0];
   const keys = ['access_token', 'token', 'api_key', 'password', 'passwd', 'secret', 'auth', 'key', 'sig', 'signature', 'credential'];
   const query = keys.map(key => '&' + key + '=fixture-query-' + key).join('');
   const url = 'https://fixture-user:fixture-pass@example.invalid/items?lang=en' + query + '#credential=fixture-hash';
   const title = 'REST: ' + url;
   Object.assign(row.config, { url, title, labelMode: false,
+    params: [{ colName: 'key=fixture-param', colDataType: 5 }],
     comment: 'Bearer fixture-bearer; Basic fixture-basic; key="fixture inline"; passwd=fixture-passwd' });
   Object.assign(row.data, { Title: title, ConnectionPath: url, GeneratedTitle: false });
 
@@ -561,11 +566,18 @@ test('redacts legacy REST settings, example, trial and list label while allowing
     assert.ok(result.output.example_url.includes(cleanURL));
     assert.ok(result.output.label.endsWith('#[redacted]'));
     assert.equal(result.output.settings.title, result.output.label);
+    assert.deepEqual(result.output.settings.url_parameters, [{ name: 'key=[redacted]', type: 'string' }]);
     assert.doesNotMatch(JSON.stringify(fixture.journal), /fixture[- ]/);
   }
   assert.equal(updated.output.settings.label_mode, 'auto');
   assert.deepEqual(tested.output.tested_settings, tested.output.settings);
   assert.equal(row.config.url, url);
+
+  const base_url = cleanURL + '&access_token=fixture-replacement';
+  const patched = await fixture.run('update', { ...selected, settings: { base_url } });
+  assert.equal(patched.status, 'SUCCEEDED', JSON.stringify(patched));
+  assert.equal(patched.output.settings.base_url, cleanURL + '&access_token=[redacted]');
+  assert.equal(row.config.url, base_url);
 });
 
 test('reports actual REST status and possible effects after a URL test', async () => {
