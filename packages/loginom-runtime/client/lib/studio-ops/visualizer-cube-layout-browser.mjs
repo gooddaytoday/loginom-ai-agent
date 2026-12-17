@@ -101,8 +101,17 @@ export async function cubeLayoutSurface({ base, root, clear, isPauseMask, rt, ta
   const widths = () => Array.isArray(grid?.FColumnWidths) ? grid.FColumnWidths : [];
   const fromCol = Number.isInteger(grid?.FromCol) && grid.FromCol > 0 ? grid.FromCol : 0;
   const visibleColumn = index => index >= fromCol && index - fromCol < widths().length;
-  const fieldsOpen = () => base.Items?.pnlParams
-    ? rt.visible(base.Items.pnlParams.el?.dom) : Boolean(end(root, 'pnlParams'));
+  const fieldsOpen = () => {
+    const params = base.Items?.pnlParams;
+    if (!params) {
+      const pressed = base.Items?.btnFields?.pressed;
+      return typeof pressed === 'boolean' ? pressed : Boolean(end(root, 'pnlParams'));
+    }
+    const el = params.el?.dom;
+    if (params.collapsed || params.isHidden?.() || !rt.visible(el)) return false;
+    const rect = el.getBoundingClientRect?.();
+    return !rect || (rect.width > 0 && rect.height > 0);
+  };
   const headerTotals = () => ({
     rows: base.FPivotDataSource?.RowHeaderStore?.ItemsCount,
     cols: base.FPivotDataSource?.ColHeaderStore?.ItemsCount,

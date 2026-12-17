@@ -765,6 +765,20 @@ test('Dock verifies transpose, the facts receiver, and native display control ch
   assert.equal((await ui.run({ action: 'options', auto_calculate: true })).output.auto_calculate, true);
 });
 
+test('Dock reads and toggles the fields panel when its collapsed element is CSS-visible', async () => {
+  const ui = await activeCube();
+  const read = await ui.run({ action: 'read' });
+  assert.equal(read.status, 'SUCCEEDED', JSON.stringify(read));
+  assert.equal(read.output.fields_panel_open, false);
+
+  for (const [open, clicks] of [[false, 0], [true, 1], [false, 2]]) {
+    const result = await ui.run({ action: 'options', fields_panel_open: open });
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.fields_panel_open, open);
+    assert.equal(ui.fieldsPanelClicks(), clicks);
+  }
+});
+
 test('Dock resumes calculation before changing totals', async () => {
   const ui = await activeCube();
   assert.equal((await ui.run({ action: 'options', auto_calculate: false })).status, 'SUCCEEDED');
@@ -1069,8 +1083,18 @@ async function activeCube(extraFields = [], expandedRowHeaders, refreshPivot) {
     cache.FShowRowsTotal = cache.FShowColsTotal = false;
   }]]);
   const fieldsPanel = addElement(cube, 'div', { tid: cubeTid + ';pnlParams' });
-  fieldsPanel.style.display = 'none';
-  button(cube, cubeTid + ';btnFields', () => { fieldsPanel.style.display = ''; });
+  const pnlParams = { ...dom(fieldsPanel), collapsed: 'left' };
+  const btnFields = { pressed: false };
+  fieldsPanel.rect.width = 0;
+  // Chromium's CSS visibility check can pass even when the panel has zero width.
+  fieldsPanel.checkVisibility = () => true;
+  let fieldsPanelClicks = 0;
+  button(cube, cubeTid + ';btnFields', () => {
+    fieldsPanelClicks++;
+    btnFields.pressed = !btnFields.pressed;
+    pnlParams.collapsed = btnFields.pressed ? false : 'left';
+    fieldsPanel.rect.width = btnFields.pressed ? 340 : 0;
+  });
   const pivot = addElement(cube, 'div', { tid: cubeTid + ';cmpPivotGrid',
     className: 'bg-viewers-cube-monochrome x-item-disabled' });
   let pauseMask = null, pauseToggles = 0;
@@ -1105,7 +1129,7 @@ async function activeCube(extraFields = [], expandedRowHeaders, refreshPivot) {
       async Refresh() {},
     },
     async RefreshCaseItem() { (casePosition === 1 ? rowFacts : colFacts).appendChild(facts); },
-    Items: { cntColDropZone: colZone, cntFilterDropZone: filterZone, cntRowsDimsPanel: {
+    Items: { pnlParams, btnFields, cntColDropZone: colZone, cntFilterDropZone: filterZone, cntRowsDimsPanel: {
       ...dom(rowsPanel), getWidth: () => width, setWidth: value => { width = value; },
     } },
     FDDController: {
@@ -1206,7 +1230,7 @@ async function activeCube(extraFields = [], expandedRowHeaders, refreshPivot) {
   return {
     run, view, transforms, dependencyChecks, cache, rows, filters, inactiveFilters, sort, grid, edits, casePositions,
     dataSource: base.FPivotDataSource, hierarchyMenus,
-    widthEdits, widthLookups,
+    widthEdits, widthLookups, fieldsPanelClicks: () => fieldsPanelClicks,
     pauseMask: () => pauseMask, pauseToggles: () => pauseToggles,
     addMask: () => addElement(document.body, 'div', { className: 'x-mask x-border-box' }),
     onNextWait: callback => { onNextWait = callback; },
