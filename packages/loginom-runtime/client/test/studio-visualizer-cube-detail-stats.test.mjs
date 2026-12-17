@@ -36,6 +36,19 @@ test('Cube detail addresses a unique subtotal by exact header identity and disti
     { refusal: 'CUBE_CELL_NOT_FOUND' });
 });
 
+test('Cube detail matches a merged dimension and fact with the native aggregation type', async () => {
+  const { resolveCubeDetailCell } = await import('../lib/studio-ops/visualizer-cube-detail-stats-browser.mjs');
+  const grid = {
+    FRowHeadersRaw: [[{ Caption: 'A', Level: 0, CaseNode: { CaseName: 'Amount', Type: 0, DisplayFunctionType: 1 } }]],
+    FColHeadersRaw: [[{ Caption: 'Total', Level: 0, Total: true }]],
+    FCellEls: [[{}]],
+  };
+  const cell_path = { row_path: ['A'], col_path: ['Total'], fact: 'Amount', agg: 0, display: 1 };
+  assert.deepEqual(resolveCubeDetailCell(grid, { cell_path }, normalizeCubeHeaderId), { row_index: 0, col_index: 0 });
+  assert.deepEqual(resolveCubeDetailCell(grid, { cell_path: { ...cell_path, agg: 1 } }, normalizeCubeHeaderId),
+    { refusal: 'CUBE_CELL_NOT_FOUND' });
+});
+
 test('Detail row count keeps zero distinct from a missing or inconsistent Studio result', async () => {
   const { readCubeDetailRowCount } = await import('../lib/studio-ops/visualizer-cube-detail-stats-browser.mjs');
   assert.equal(readCubeDetailRowCount('Кол-во строк данных: 16\u00a0667', 16667), 16667);
@@ -61,9 +74,13 @@ test('the typed operation waits for the selected statistics and reads native val
   const panel = { el: { dom: addElement(views, 'div', { tid: viewTid + ';cntPorts;' + portGuid }) } };
   const cube = addElement(views, 'div', { tid: cubeTid });
   const cell = addElement(cube, 'td', { rect: { x: 100, y: 120, width: 30, height: 15 } });
-  const embedded = addElement(cube, 'div', { tid: statTid });
+  const enableDetailing = addElement(cube, 'button', { tid: cubeTid + ';btnDetailing',
+    ext: { enableToggle: true, pressed: true } });
+  const detailingButton = globals.Ext.getCmp(enableDetailing.id);
+  const detailPanel = addElement(cube, 'div', { tid: cubeTid + ';pnlDetailing' });
+  const embedded = addElement(detailPanel, 'div', { tid: statTid });
   const toolbar = addElement(embedded, 'div', { tid: statTid + ';tlbTopToolBar' });
-  const label = addElement(toolbar, 'span', { tid: statTid + ';tlbTopToolBar;lblRowCount', text: 'Кол-во строк данных: 99' });
+  const label = addElement(toolbar, 'span', { tid: statTid + ';lblRowCount', text: 'Кол-во строк данных: 99' });
   const selected = [];
   let fieldStore;
   const columns = addElement(embedded, 'div', { tid: statTid + ';grdStatisticsInColumns', ext: {
@@ -72,8 +89,12 @@ test('the typed operation waits for the selected statistics and reads native val
   const rows = addElement(embedded, 'div', { tid: statTid + ';grdStatisticsInRows' });
   rows.style.display = 'none';
   const fieldLabel = addElement(columns, 'span', { tid: statTid + ';grdStatisticsInColumns;colDisplayName_Amount' });
-  const transpose = addElement(toolbar, 'button', { tid: statTid + ';tlbTopToolBar;btnStatisticsInRows' });
-  const showHistogram = addElement(toolbar, 'button', { tid: statTid + ';tlbTopToolBar;btnShowHistogram' });
+  const transpose = addElement(toolbar, 'button', { tid: statTid + ';btnStatisticsInRows' });
+  const showHistogram = addElement(toolbar, 'button', { tid: statTid + ';btnShowHistogram' });
+  const extractUnique = addElement(toolbar, 'button', { tid: statTid + ';btnExtractUniqueValues',
+    ext: { enableToggle: false, disabled: true } });
+  const orderStatistics = addElement(toolbar, 'button', { tid: statTid + ';btnCalculateOrderStatistics',
+    ext: { enableToggle: false, isDisabled: () => true } });
   const histogram = addElement(embedded, 'section', { tid: statTid + ';pnlSideHistogram' });
   histogram.style.display = 'none';
   let bins = 4;
@@ -86,7 +107,12 @@ test('the typed operation waits for the selected statistics and reads native val
     { get: key => ({ index: 0, mark: '[0,5)', count: 1, percentage: 50 })[key] },
     { get: key => ({ index: 1, mark: '[5,10]', count: 1, percentage: 50 })[key] },
   ];
-  const store = makeStore(records);
+  let histogramWaits = 0;
+  const store = makeStore(records, { buffered: true });
+  store.isLoading = () => histogramWaits === 0;
+  store.getCount = () => histogramWaits === 1 ? 1 : records.length;
+  store.getRange = () => [];
+  store.getAt = index => histogramWaits === 2 && index === 1 ? null : records[index];
   const sorters = [];
   store.getSorters = () => ({ getRange: () => sorters });
   const histogramColumns = ['Index', 'Mark', 'Count', 'Percentage'].map((id, index) => {
@@ -103,12 +129,21 @@ test('the typed operation waits for the selected statistics and reads native val
   } });
   const st = {
     FView: { el: { dom: embedded } }, FStatus: 4, FRowCount: 99,
-    FConfigController: { FStatIndicatorsConfig: [2, 4, 14].map(Index => ({ Index, Visible: true })) },
+    FConfigController: {
+      FStatIndicatorsConfig: makeStore([2, 4, 14].map(Index => ({ data: { Index, Visible: true } }))),
+      FColumnInfosConfig: makeStore([{ data: { Index: 0, Visible: false } }]),
+      FStatViewColumns: makeStore([
+        { data: { Index: 0, Name: 'Amount', Visible: true } },
+        { data: { Index: 1, Name: 'V', Visible: true } },
+        { data: { Index: 2, Name: 'Hidden', Visible: false } },
+        { data: { Index: 3, Name: 'Hidden2', Visible: false } },
+      ]),
+    },
     FStatisticsStore: makeStore([]), FHistogramGridController: {},
   };
   const original = { Status: 4 };
   const manager = { FState: original, FAppliedState: original, FController: st };
-  const det = { FDetailing: true, FDetailingType: 2, FViewManagers: [null, null, manager] };
+  const det = { FDetailing: {}, FDetailingType: 2, FViewManagers: [null, null, manager] };
   class CubeView {}
   class CubeViewVendor {}
   class ViewsForm {}
@@ -127,10 +162,15 @@ test('the typed operation waits for the selected statistics and reads native val
     FPortList: { [portGuid]: { Type: 0, Panel: panel } }, FActiveViewGuid: guid,
     FViewDescList: { [guid]: { PortPanel: panel, Vendor: new CubeViewVendor(), BaseView: base } },
   });
-  const controls = [cell, transpose, fieldLabel, showHistogram, apply];
+  const controls = [cell, transpose, fieldLabel, showHistogram, apply, enableDetailing, extractUnique, orderStatistics];
   controls.forEach((element, index) => { element.rect = { x: 100 + 50 * index, y: 120, width: 30, height: 15 }; });
   document.elementFromPoint = x => controls[Math.floor((x - 100) / 50)];
   const click = new Map([
+    [enableDetailing, () => {
+      assert.equal(detailingButton.pressed, false, 'An already open detail panel must not be toggled');
+      detailingButton.pressed = true;
+      detailPanel.style.display = 'block';
+    }],
     [cell, () => { det.FCoordsDirty = true; manager.FState = { Status: 4 }; }],
     [transpose, () => {
       const wasInRows = rows.style.display === 'block';
@@ -153,6 +193,11 @@ test('the typed operation waits for the selected statistics and reads native val
     },
     mouse: { click: async (x, y) => click.get(document.elementFromPoint(x, y))() },
     waitForTimeout: async () => {
+      if (histogram.style.display === 'block' && !det.FCoordsDirty) {
+        assert.ok(histogramWaits < 3, 'All histogram records are available now');
+        histogramWaits++;
+        return;
+      }
       assert.ok(det.FCoordsDirty, "Unexpected wait in the fixture");
       det.FCoordsDirty = false;
       manager.FAppliedState = manager.FState;
@@ -161,6 +206,8 @@ test('the typed operation waits for the selected statistics and reads native val
       fieldStore = st.FStatisticsStore = makeStore([
         { data: { Name: 'Amount', DataType: 4, DataKind: 1, HasSimpleStatistics: true, Min: 0, Mean: 5, NullCount: 0 } },
         { data: { Name: 'V', DataType: 6, HasConvertError: true, ConvertErrorMsg: 'Неверное вещественное значение', Min: 0 } },
+        { data: { Name: 'Hidden', Index: 2 } },
+        { data: { Name: 'Hidden2', Index: 3 } },
       ]);
     },
   };
@@ -178,6 +225,8 @@ test('the typed operation waits for the selected statistics and reads native val
   const result = await runtime.runStudioOp(op, request);
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
   assert.equal(result.output.row_count, 2);
+  assert.deepEqual(result.output.fields, ['Amount', 'V']);
+  assert.deepEqual(result.output.statistics, [2, 4, 14]);
   assert.equal(result.output.package_saved, false);
   assert.deepEqual(result.output.field_stats.map(field => field.values), [{ Min: 0, Mean: 5, NullCount: 0 }, {}]);
   assert.match(result.output.warnings[0], /^variant: V .*Неверное/);
@@ -194,11 +243,25 @@ test('the typed operation waits for the selected statistics and reads native val
   assert.equal(chart.status, 'SUCCEEDED', JSON.stringify(chart.error));
   assert.equal(chart.output.histogram.bins, 2);
   assert.equal(chart.output.histogram.sort, 'frequency_desc');
+  assert.equal(histogramWaits, 3);
   assert.deepEqual(chart.output.histogram.intervals.map(({ frequency, cumulative }) => [frequency, cumulative]), [[1, 1], [1, 2]]);
   assert.equal(histogram.style.display, 'none');
   assert.equal(chart.output.stats_in_rows, true);
   assert.equal(chart.output.package_saved, false);
+
+  const { cubeDetailStatsSurface } = await import('../lib/studio-ops/visualizer-cube-detail-stats-browser.mjs');
+  const { studioBrowserRuntime } = await import('../lib/studio-ops/shared-browser.mjs');
+  const rt = runInNewContext(`(${studioBrowserRuntime})({})`, globals);
+  for (const name of ['extract_unique', 'order_statistics']) {
+    assert.deepEqual(cubeDetailStatsSurface({
+      base, root: cube, clear: () => true, rt, task: { parameters: {} },
+      step: 'detail_toggle', arg: { name, value: true },
+    }), { refusal: 'CUBE_DETAIL_CONTROL_UNAVAILABLE' }, name);
+  }
+
   sliceRows = 0;
+  detailingButton.pressed = false;
+  detailPanel.style.display = 'none';
   const empty = await runtime.runStudioOp(op, { ...request, operation_id: 'detail-empty' });
   assert.equal(empty.status, 'SUCCEEDED', JSON.stringify(empty.error));
   assert.equal(empty.output.row_count, 0);

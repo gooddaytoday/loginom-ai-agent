@@ -8,7 +8,7 @@ export function resolveCubeDetailCell(grid, request, normalizeHeaderId) {
 
   const path = request.cell_path;
   const matches = (headers, wanted) => {
-    const parts = headers.filter(part => !part.CaseNode && (part.Caption || part.Total || part.Level >= 0));
+    const parts = headers.filter(part => part.Level >= 0 || (!part.CaseNode && (part.Caption || part.Total)));
     return parts.length === wanted.length && parts.every((part, index) =>
       part.Caption === wanted[index] || String(normalizeHeaderId(part.HeaderID) ?? '') === wanted[index]);
   };
@@ -19,7 +19,7 @@ export function resolveCubeDetailCell(grid, request, normalizeHeaderId) {
   const filterFact = path.fact !== undefined || path.agg !== undefined || path.display !== undefined;
   const matchesFact = ({ CaseNode: fact }) => fact
     && (path.fact === undefined || fact.CaseName === path.fact)
-    && (path.agg === undefined || fact.FunctionType === path.agg)
+    && (path.agg === undefined || (fact.FunctionType ?? fact.Type) === path.agg)
     && (path.display === undefined || fact.DisplayFunctionType === path.display);
   let result;
   for (const row of rows) {
@@ -55,7 +55,7 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
   const tagged = (el, end) => all('[data-tid]', el).filter(child => tag(child)?.endsWith(end));
   const suffix = (el, end) => el && one(tagged(el, ';' + end), end);
   const toolbar = inside(root, statTag + ';tlbTopToolBar');
-  const tool = id => inside(toolbar, statTag + ';tlbTopToolBar;' + id);
+  const tool = id => inside(toolbar, statTag + ';' + id) ?? inside(toolbar, statTag + ';tlbTopToolBar;' + id);
   const point = el => hitPoint(el) ?? { refusal: 'CUBE_DETAIL_CONTROL_UNAVAILABLE' };
   const dialog = one(exact(cubeTag + ';ModalWindow_RecordsSelector'));
   const panel = inside(root, statTag + ';pnlSideHistogram');
@@ -78,14 +78,19 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
     return tuneRecords();
   }
   if (!clear() || base.FStatus !== 4 || !det || !grid) return null;
+  const detailingControl = suffix(root, 'btnDetailing');
+  const detailingButton = native(detailingControl);
+  const detailingPressed = detailingButton?.pressed === true;
+  const detailingOpen = detailingPressed ? Boolean(suffix(root, 'pnlDetailing'))
+    : !detailingButton?.enableToggle && det.FDetailing === true;
   switch (step) {
     case 'detail_target': {
       if (!q.cell && !q.cell_path) return { cell: null };
       const target = resolveCell(grid, q, normalize);
       return target.refusal ? target : { cell: target };
     }
-    case 'detail_enable': return det.FDetailing === true || point(suffix(root, 'btnDetailing'));
-    case 'detail_mode': return det.FDetailing && (det.FDetailingType === 2 || point(suffix(root, 'btnDetailingType')));
+    case 'detail_enable': return detailingOpen || (detailingPressed ? null : point(detailingControl));
+    case 'detail_mode': return detailingOpen ? det.FDetailingType === 2 || point(suffix(root, 'btnDetailingType')) : null;
     case 'detail_cell': {
       const current = resolveCell(grid, q, normalize);
       if (current.refusal) return current;
@@ -103,7 +108,7 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
     }
   }
 
-  if (!det.FDetailing || det.FDetailingType !== 2 || det.FCoordsDirty || det.FShowDirty || det.FDetailingTypeDirty
+  if (!detailingOpen || det.FDetailingType !== 2 || det.FCoordsDirty || det.FShowDirty || det.FDetailingTypeDirty
     || manager.FDisposed || manager.FState !== manager.FAppliedState || manager.FAppliedState?.Status !== 4
     || st?.FStatus !== 4 || !root.contains(dom(st.FView)) || !toolbar) return null;
   const inColumns = suffix(dom(st.FView), 'grdStatisticsInColumns');
@@ -111,10 +116,11 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
   if (Boolean(inColumns) === Boolean(inRows)) return null;
 
   if (step === 'detail_toggle') {
-    if (arg.name === 'stats_in_rows') return arg.value === Boolean(inRows) || point(tool(toggle[arg.name]));
-    const button = native(tool(toggle[arg.name]));
+    const element = tool(toggle[arg.name]);
+    if (arg.name === 'stats_in_rows') return arg.value === Boolean(inRows) || point(element);
+    const button = native(element);
     if (button?.enableToggle && button.pressed === arg.value) return true;
-    if (button?.enableToggle || arg.value && button) return point(tool(toggle[arg.name]));
+    if (button && !button.disabled && !button.isDisabled?.() && (button.enableToggle || arg.value)) return point(element);
     return { refusal: 'CUBE_DETAIL_CONTROL_UNAVAILABLE' };
   }
   if (step === 'detail_tune_open') return point(tool(arg === 'fields' ? 'btnShowTuneColumns' : 'btnShowTuneStatistics'));
@@ -168,17 +174,17 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
     const row_count = readCount(text(tool('lblRowCount')), st.FRowCount);
     const records = rows(st.FStatisticsStore) ?? (row_count === 0 ? [] : null);
     const config = st.FConfigController;
-    if (row_count == null || !records || !Array.isArray(config?.FStatIndicatorsConfig)) return null;
-    const statistics = config.FStatIndicatorsConfig.filter(item => item.Visible === true).map(item => item.Index);
-    const fieldConfig = config.FColumnInfosConfig;
-    const isShown = (name, index) => {
-      const item = fieldConfig?.find?.(item => item.Name === name || item.Index === index) ?? fieldConfig?.[name];
-      return item?.Visible !== false;
-    };
+    const configRows = store => Array.isArray(store) ? store : rows(store)?.map(record => record.data);
+    const indicators = configRows(config?.FStatIndicatorsConfig);
+    const fields = config?.FStatViewColumns ?? config?.FColumnInfosConfig;
+    const fieldConfig = fields == null ? [] : configRows(fields);
+    if (row_count == null || !records || !indicators || !fieldConfig) return null;
+    const statistics = indicators.filter(item => item.Visible === true).map(item => item.Index);
+    const isShown = name => fieldConfig.find(item => item.Name === name)?.Visible !== false;
     const warnings = [];
     const metrics = ['HistogramArray', 'BoxPlot', 'Min', 'Max', 'Mean', 'StdDev', 'Disp', 'LowerQuartile', 'Median',
       'UpperQuartile', 'IQR', 'MedianAbsDev', 'Sum', 'Range', 'NullCount', 'NotNullCount', 'UniqueCount'];
-    const field_stats = records.filter(record => record.data?.Name && isShown(record.data.Name, record.data.Index)).map(({ data }) => {
+    const field_stats = records.filter(record => record.data?.Name && isShown(record.data.Name)).map(({ data }) => {
       const variant = data.DataType === 6 || data.DataType === 'Variant';
       if (variant || data.HasConvertError) warnings.push((variant ? 'variant: ' : 'conversion: ')
         + data.Name + (data.ConvertErrorMsg ? ' — ' + data.ConvertErrorMsg : ''));
@@ -303,7 +309,16 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
     }
     const display = [!frequency?.isHidden?.() && 'frequency', !percentage?.isHidden?.() && 'percentage',
       q.display?.includes('cumulative') && 'cumulative'].filter(Boolean);
-    const records = rows(store);
+    const records = store.isBufferedStore ? [] : rows(store);
+    if (store.isBufferedStore) {
+      const count = store.getCount();
+      if (!Number.isSafeInteger(count) || count < 0 || store.getTotalCount?.() > count) return null;
+      for (let i = 0; i < count; i++) {
+        const record = store.getAt(i);
+        if (!record) return null;
+        records.push(record);
+      }
+    }
     if (!records || ![index, mark, frequency, percentage].every(dataKey)) return null;
     const intervals = records.map(record => ({
       index: numeric(record.get(dataKey(index))), mark: scalar(record.get(dataKey(mark))),
