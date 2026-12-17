@@ -96,7 +96,7 @@ export function tableFilter() {
     return {};
   }
 
-  function edit({rt,task,step,arg,filterDialog,dialog,button,component,end,point,dataRows,groupsMatch,tableOverlays}) {
+  async function edit({rt,task,step,arg,base,filterDialog,dialog,button,component,end,point,dataRows,groupsMatch,tableOverlays}) {
     const {all,native,hitPoint,one,need}=rt;
     const ctrl=native(filterDialog)?.Controller?.FModalWindowContent;
     if (!ctrl) return null;
@@ -199,6 +199,13 @@ export function tableFilter() {
       }
       if (groups.at(-1)?.length===0) groups.pop();
       if (step==='filter_matches') return enabled===arg.enabled && groupsMatch(groups,arg.groups,fields);
+      const fc=base.FBrowseViewFilterController;
+      if (arg?.saved===true && typeof fc?.FFilterColumns?.get_Count==='function') {
+        const savedCount=await fc.FFilterColumns.get_Count();
+        const savedEnabled=typeof fc.FBrowseViewFilter?.get_Enabled==='function'
+          ? await fc.FBrowseViewFilter.get_Enabled() : fc.GetEnable();
+        if (groups.flat().length!==savedCount || enabled!==(savedCount>0 && Boolean(savedEnabled))) return null;
+      }
       return {enabled,groups,rows:rows.length,fields};
     }
     if (step==='filter_enable') return point(filterDialog,'chkEnableFilter;DisplayEl');

@@ -242,7 +242,7 @@ async function runTable(page,task,runtime,poll,evaluate,surface,groupsMatch,rece
       } else await click('cancel_sort');
     }
     await click('open_filter');
-    const initial=await wait('filter_state');
+    const initial=await wait('filter_state',{saved:true});
     if (q.action==='filter') {
       const valid=await wait('validate_filter');
       if (valid.refusal) {
@@ -304,7 +304,7 @@ async function runTable(page,task,runtime,poll,evaluate,surface,groupsMatch,rece
         await wait('filter_matches',expectedFilter);
       }
     }
-    const filter=await wait('filter_state');
+    const filter=await wait('filter_state',{saved:true});
     await click('cancel_filter');
     const current=await wait('grid');
     if (q.page && q.page>current.page_count) return await refuse('VISUALIZER_PAGE_OUT_OF_RANGE');

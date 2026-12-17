@@ -47,6 +47,16 @@ test('filter toggle preserves conditions and reads a valid empty result',async()
   assert.equal(fixture.applies(),2);
 });
 
+test('disabling a filter waits for its saved condition to load',async()=>{
+  const fixture=tableFixture({enabled:true,delayedFilter:true});
+  const result=await fixture.run({action:'filter',filter:{enabled:false}});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.filter,{
+    enabled:false,condition_count:1,groups:[[{field:'ID',operator:'>',value:9}]],
+  });
+  assert.equal(fixture.applies(),1);
+});
+
 test('a filter type error leaves the editor and saved conditions intact',async()=>{
   const fixture=tableFixture();
   const result=await fixture.run({action:'filter',filter:{groups:[[{field:'ID',operator:'contains',value:'x'}]]}});
@@ -165,7 +175,7 @@ test('UTF-8 receipt bounding works in the serialized browser with whole groups a
   assert.equal(result.output.filter.groups.length,0);
 });
 
-function tableFixture({enabled=false,emptyFilter=false,repeatedCity=false,panelMask=false,listMask}={}) {
+function tableFixture({enabled=false,emptyFilter=false,repeatedCity=false,panelMask=false,listMask,delayedFilter=false}={}) {
   const ui=createStudioFixture();
   const {document,globals,controller,workflow,workspaceContext,makeStore}=ui;
   const scenario=controller.FController, prefix='MF;TF-1', nodeTid=prefix+';Graph;Source';
@@ -228,6 +238,10 @@ function tableFixture({enabled=false,emptyFilter=false,repeatedCity=false,panelM
     FBrowseViewFilterController:{GetEnable:()=>enabled},
     Items:{grdData:{lockedGrid:grid([columns[0]]),normalGrid:grid([columns[1]])}},
   });
+  if (delayedFilter) Object.assign(base.FBrowseViewFilterController,{
+    FFilterColumns:{get_Count:async()=>conditions.length},
+    FBrowseViewFilter:{get_Enabled:async()=>enabled},
+  });
   base.FBrowseViewPagingPanel={Owner:base,SetPageIndex:setPage};
   const card={PortPanel:panel,Vendor:new BrowseViewVendor(),BaseView:base};
   const views=Object.assign(new ViewsForm(),{
@@ -255,13 +269,21 @@ function tableFixture({enabled=false,emptyFilter=false,repeatedCity=false,panelM
     controller.Node.data.node=workflow;
   },{_node:{data:{node:workflow}}});
   workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref.navigation_path=[{tid:crumb}];
-  let modal, draft=enabled;
+  let modal, draft=enabled, finishFilterLoad;
   const filterTid='MF;ModalWindow_BrowseFilter';
   const editor={FColumnInfoStore:makeStore(fields),GetEnable:()=>draft};
-  const show=()=>{
+  const loadFilter=()=>{
     draft=enabled;
     draftConditions=conditions.map(row=>({data:structuredClone(row.data)}));
     draftFilterTotal=draftConditions.length;
+  };
+  const show=()=>{
+    if (delayedFilter) {
+      draft=false;
+      draftConditions=[];
+      draftFilterTotal=0;
+      finishFilterLoad=loadFilter;
+    } else loadFilter();
     document.body.appendChild(modal);
   };
   add(table,viewsTid+';BrowseView;btnDataGridFilter',show,{});
@@ -513,7 +535,12 @@ function tableFixture({enabled=false,emptyFilter=false,repeatedCity=false,panelM
   // Advance the runner clock so an unconfirmed UI state fails without a real timeout.
   let elapsed=0;
   const page={
-    evaluate:async code=>structuredClone(await runInNewContext(code,globals)),
+    evaluate:async code=>{
+      const result=structuredClone(await runInNewContext(code,globals));
+      finishFilterLoad?.();
+      finishFilterLoad=undefined;
+      return result;
+    },
     mouse:{click:async(x,y)=>document.elementFromPoint(x,y).click?.()},
     waitForTimeout:async ms=>{elapsed+=ms*100;onPoll.shift()?.();},
   };
