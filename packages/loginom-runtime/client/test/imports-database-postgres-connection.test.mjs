@@ -86,7 +86,7 @@ async function connectionFixture(t,browser,scenario){
    if(scenario==='clipped row')wrapper.style.overflow='hidden';
    document.body.append(wrapper);
    if(scenario==='duplicate GUID labels')pnlConnections={getView:()=>({
-    getRecord:el=>({data:el.dataset.recordid==='wanted'?{node:reference}:{connectionGuid:other}}),
+    getRecord:el=>({data:{modelNode:{Guid:Promise.resolve(el.dataset.recordid==='wanted'?row.Guid:other)}}}),
    })};
    let drag=false;
    expand.onclick=()=>{
@@ -197,7 +197,7 @@ test('adds one PostgreSQL reference from the palette to a reachable canvas point
  });
 });
 
-test('palette drag selects the exact GUID even when labels and data-tids are duplicated',async t=>{
+test('palette drag selects the exact modelNode GUID when labels and data-tids are duplicated',async t=>{
  const browser=await launchBrowser(t);
  const {page,invoke}=await connectionFixture(t,browser,'duplicate GUID labels');
  const result=await invoke({connection_id:id});

@@ -162,7 +162,7 @@ async function resolvePostgresDatabaseConnection(page,t,read,runtime,poll,invent
        const row=el.closest('[data-recordid]');
        const data=row&&render?.getRecord?.(row)?.data;
        const ids=data?await Promise.all([
-        ...[data.node,data.Data,data].flatMap(node=>[node?.Guid,node?.FConnectionNode?.Guid]),
+        ...[data.modelNode,data.node,data.Data,data].flatMap(node=>[node?.Guid,node?.FConnectionNode?.Guid]),
         data.node,data.Data,data.guid,data.FGuid,data.connectionGuid,data.ConnectionGuid,data.objectGuid,data.nodeGuid,data.id,
        ]):[];
        return {ids:ids.filter(value=>typeof value==='string'),recordId:row?.getAttribute('data-recordid'),
