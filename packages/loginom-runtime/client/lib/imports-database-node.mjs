@@ -152,7 +152,7 @@ export function createDatabaseImportNodeSupport(config){
       const closed=await closePreparedWizard(channel);
       options.operation.cleanupConfirmed=true;
       error.nodePhaseRefusal={phase:'configure',status:'FAILED',effect_possible:true,cleanup_complete:true,
-       settings_unchanged:true,execution_started:false,verification:'postgres_login_prompt_cancelled',proof:{closed}};
+       settings_unchanged:true,execution_started:false,verification:'database_import_login_prompt_refused',proof:{closed}};
      }
      throw error;
     });

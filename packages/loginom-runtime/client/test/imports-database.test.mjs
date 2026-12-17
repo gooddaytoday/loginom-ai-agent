@@ -321,7 +321,8 @@ test('PostgreSQL authentication refusal closes the owned DBImportWizard and rele
   assert.equal(result.output.pending_phase,null);
   assert.equal(runtime.hasUnsettledWork(),false);
   assert.ok(records.some(record=>record.operation_id===operation_id&&record.phase==='node_phase_refused'
-   &&record.receipt.phase==='configure'&&record.receipt.cleanup_complete===true));
+   &&record.receipt.phase==='configure'&&record.receipt.cleanup_complete===true
+   &&record.receipt.verification==='database_import_login_prompt_refused'));
  }
  assert.deepEqual(gestures,['click','confirm_wizard_close','click','confirm_wizard_close']);
 });
