@@ -17,7 +17,7 @@ export async function layoutSurface(rt,state,navigate,plan,edit,buttons,formatKe
       const current=await navigate(rt,{...state,step:'target'});
       need(current?.view===result.output.view_guid && current?.port===result.output.port_guid,'Table card changed');
     }
-    return result.phase==='downloaded'?{...result,phase:'verified'}:result;
+    return result;
   }
   if (['target','stable_graph','select_node','launch','inventory','card','breadcrumb'].includes(step))
     return navigate(rt,state);

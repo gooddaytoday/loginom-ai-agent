@@ -129,14 +129,79 @@ export function exportPath({format,destination_path,overwrite},base) {
   } catch {
     invalid();
   }
+  checkExportTarget(resolved,overwrite);
+  return resolved;
+}
+
+export function checkExportTarget(target,overwrite) {
   let stat;
   try {
-    stat=fs.lstatSync(resolved,{throwIfNoEntry:false});
+    stat=fs.lstatSync(target,{throwIfNoEntry:false});
   } catch {
-    invalid();
+    throw Error('TABLE_EXPORT_PATH_INVALID');
   }
   if (stat && (overwrite!==true || !stat.isFile())) throw Error('TABLE_EXPORT_EXISTS');
-  return resolved;
+}
+
+const linux=process.platform==='linux';
+const directoryFlags=fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW;
+
+export function checkExportDirectory(ref,expected) {
+  try {
+    if (fs.realpathSync(ref)===expected && fs.statSync(ref).isDirectory()) return;
+  } catch (cause) {
+    throw Error('TABLE_EXPORT_PATH_INVALID',{cause});
+  }
+  throw Error('TABLE_EXPORT_PATH_INVALID');
+}
+
+function openExportDirectory(ref) {
+  if (!linux) {
+    checkExportDirectory(ref,ref);
+    return {ref,close:()=>{}};
+  }
+  const fd=fs.openSync(ref,directoryFlags);
+  return {ref:`/proc/self/fd/${fd}`,close:()=>fs.closeSync(fd)};
+}
+
+export function openExportParent(root,parent) {
+  const relative=path.relative(root,parent);
+  if (relative==='..' || relative.startsWith('..'+path.sep) || path.isAbsolute(relative))
+    throw Error('TABLE_EXPORT_PATH_INVALID');
+  if (!linux) return openExportDirectory(parent);
+  let dir;
+  try {
+    dir=openExportDirectory(root);
+    // Keep each directory anchored until the next component is open.
+    for (const part of relative.split(path.sep).filter(Boolean)) {
+      const next=openExportDirectory(path.join(dir.ref,part));
+      dir.close();
+      dir=next;
+    }
+    checkExportDirectory(dir.ref,parent);
+    return dir;
+  } catch (cause) {
+    dir?.close();
+    throw Error('TABLE_EXPORT_PATH_INVALID',{cause});
+  }
+}
+
+export function openExportStaging(ref,owned) {
+  const stat=fs.lstatSync(ref,{throwIfNoEntry:false});
+  if (!stat) return null;
+  if (!stat.isDirectory() || stat.dev!==owned.dev || stat.ino!==owned.ino)
+    throw Error('TABLE_EXPORT_PATH_INVALID');
+  let dir;
+  try {
+    dir=openExportDirectory(ref);
+    const opened=fs.statSync(dir.ref);
+    if (opened.dev!==owned.dev || opened.ino!==owned.ino) throw Error('TABLE_EXPORT_PATH_INVALID');
+    return dir;
+  } catch (cause) {
+    dir?.close();
+    if (cause.code==='ENOENT') return null;
+    throw Error('TABLE_EXPORT_PATH_INVALID',{cause});
+  }
 }
 
 export function tableSignature(format) {
@@ -174,7 +239,7 @@ export function tableSignature(format) {
 }
 
 export function readExportSignature(file,format,size) {
-  const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
+  const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
   try {
     if (!fs.fstatSync(fd).isFile()) return false;
     const signature=tableSignature(format);

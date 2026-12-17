@@ -1,5 +1,6 @@
-import {lstatSync,realpathSync,mkdtempSync,linkSync,renameSync,rmSync} from 'node:fs';
-import {dirname,join} from 'node:path';
+import {lstatSync,realpathSync,mkdtempSync,linkSync,renameSync,rmSync,rmdirSync} from 'node:fs';
+import {basename,dirname,join} from 'node:path';
+import {isDeepStrictEqual} from 'node:util';
 import {visualizerCardOp} from './visualizer-card.mjs';
 import {tableSurface} from './visualizer-table-browser.mjs';
 import {makeStudioBrowserCode,makeStudioReceipt,makeStudioVerifyCode,prepareStudioScenario,studioObjectSchema} from './shared-browser.mjs';
@@ -7,6 +8,7 @@ import {previewWireSize,USER_PREVIEW_WIRE_BUDGET} from '../user-preview-budget.m
 import {layoutSurface,runTableLayout} from './visualizer-table-layout-browser.mjs';
 import {
   editFormat,exportPath,downloadTable,tableSignature,readExportSignature,
+  openExportParent,openExportStaging,checkExportDirectory,checkExportTarget,
   flagButtons,layoutPlan,formatKeys,validateLayoutRequest,exportWarning,
 } from './visualizer-table-layout-helpers.mjs';
 
@@ -77,7 +79,7 @@ export const visualizerTableLayoutOp={
       'Existing targets require overwrite=true, which accepts regular files only. Warnings above 100 MB or for Excel dimensions require confirm_large_export=true.',
       'Exports the current table and reports absolute destination_path, size_bytes, signature_verified and format_signature. package_saved is always false.',
       'Refusals: VISUALIZER_SCENARIO_REQUIRED, VISUALIZER_VARIABLE_PORT, VISUALIZER_TREE_PORT, VISUALIZER_INACTIVE, VISUALIZER_CARD_NOT_FOUND, VISUALIZER_CARD_REQUIRED, VISUALIZER_FIELD_UNAVAILABLE.',
-      'TABLE_LAYOUT_INVALID, TABLE_FORMAT_INVALID, TABLE_FORMAT_UNSUPPORTED, TABLE_EXPORT_PATH_INVALID, TABLE_EXPORT_EXISTS, TABLE_EXPORT_CONFIRMATION_REQUIRED, TABLE_EXPORT_INVALID_SIGNATURE, TABLE_LAYOUT_UNCONFIRMED.',
+      'TABLE_LAYOUT_INVALID, TABLE_FORMAT_INVALID, TABLE_FORMAT_UNSUPPORTED, TABLE_EXPORT_PATH_INVALID, TABLE_EXPORT_EXISTS, TABLE_EXPORT_CONFIRMATION_REQUIRED, TABLE_EXPORT_INVALID_SIGNATURE, TABLE_EXPORT_INTERRUPTED, TABLE_LAYOUT_UNCONFIRMED.',
       'Inspect the original operation if its result is unconfirmed.',
     ].join(' '),
     inputSchema:shape({
@@ -114,12 +116,35 @@ export const visualizerTableLayoutOp={
   beforeExecute(operation) {
     if (!operation.exportRoot) return;
     const target=exportPath(operation.parameters.export,operation.exportRoot);
-    operation.exportTemp=mkdtempSync(join(dirname(target),'.table-export-'));
+    const parent=dirname(target);
+    const dir=openExportParent(operation.exportRoot,parent);
+    operation.exportParent=dir;
+    const temp=mkdtempSync(join(dir.ref,'.table-export-'));
+    operation.exportTempStat=lstatSync(temp);
+    operation.exportTemp=join(parent,basename(temp));
+    operation.ownsExportTemp=true;
+    checkExportDirectory(dir.ref,parent);
     operation.browserTask.exportStaging=join(operation.exportTemp,'export');
   },
   cleanup(operation) {
-    if (operation.exportTemp && realpathSync(operation.exportTemp)===operation.exportTemp)
-      rmSync(operation.exportTemp,{recursive:true});
+    const parent=operation.exportParent;
+    if (!parent) return;
+    let staging;
+    try {
+      if (!operation.ownsExportTemp) return;
+      if (process.platform!=='linux') checkExportDirectory(parent.ref,parent.ref);
+      const temp=join(parent.ref,basename(operation.exportTemp));
+      staging=openExportStaging(temp,operation.exportTempStat);
+      if (!staging) return;
+      // Remove only the download owned by this operation, even if its parent moved.
+      rmSync(join(staging.ref,'export'),{force:true});
+      rmdirSync(temp);
+    } finally {
+      operation.ownsExportTemp=false;
+      operation.exportParent=null;
+      staging?.close();
+      parent.close();
+    }
   },
   validateDownload(operation,receipt) {
     const {export:e}=receipt.output;
@@ -135,29 +160,52 @@ export const visualizerTableLayoutOp={
   },
   finalize(operation,receipt) {
     if (!operation.exportRoot || receipt.status!=='SUCCEEDED') return receipt;
+    operation.exportFinalized=true;
+    const verified=()=>({...receipt,phase:'verified',effect_possible:true,
+      output:{...receipt.output,export:operation.verifiedExport}});
+    if (operation.verifiedExport) return verified();
     this.validateDownload(operation,receipt);
-    if (operation.exportPublished) return {...receipt,phase:'verified',effect_possible:true};
     const q=operation.parameters.export;
-    const staged=operation.browserTask.exportStaging;
     const refuse=code=>makeStudioReceipt({operationId:operation.id},{actionKey:key,status:'NOT_APPLIED',code});
+    if (!operation.ownsExportTemp) return refuse('TABLE_EXPORT_INTERRUPTED');
+    let dir,staging;
     try {
       const target=exportPath(q,operation.exportRoot);
-      if (realpathSync(operation.exportTemp)!==operation.exportTemp || !lstatSync(staged).isFile()
-        || !readExportSignature(staged,q.format,receipt.output.export.size_bytes))
+      const parent=dirname(target);
+      dir=openExportParent(operation.exportRoot,parent);
+      staging=openExportStaging(join(dir.ref,basename(operation.exportTemp)),operation.exportTempStat);
+      if (!staging) return refuse('TABLE_EXPORT_INTERRUPTED');
+      const staged=join(staging.ref,'export');
+      const stat=lstatSync(staged,{throwIfNoEntry:false});
+      if (!stat) return refuse('TABLE_EXPORT_INTERRUPTED');
+      if (!stat.isFile() || !readExportSignature(staged,q.format,receipt.output.export.size_bytes))
         return refuse('TABLE_EXPORT_INVALID_SIGNATURE');
-      if (q.overwrite) renameSync(staged,target);
-      else linkSync(staged,target);
-      operation.exportPublished=true;
+      const destRef=join(dir.ref,basename(target));
+      checkExportTarget(destRef,q.overwrite);
+      checkExportDirectory(staging.ref,operation.exportTemp);
+      checkExportDirectory(dir.ref,parent);
+      if (q.overwrite) renameSync(staged,destRef);
+      else linkSync(staged,destRef);
+      operation.verifiedExport={...receipt.output.export,destination_path:target};
     } catch (error) {
       if (error.code==='EEXIST' || error.message==='TABLE_EXPORT_EXISTS') return refuse('TABLE_EXPORT_EXISTS');
+      if (error.code==='ENOENT') return refuse('TABLE_EXPORT_INTERRUPTED');
       if (error.message==='TABLE_EXPORT_PATH_INVALID') return refuse(error.message);
       throw error;
+    } finally {
+      staging?.close();
+      dir?.close();
     }
-    return {...receipt,phase:'verified',effect_possible:true};
+    return verified();
   },
-  validateReceipt({parameters:q,exportRoot},receipt) {
+  validateReceipt(operation,receipt) {
     if (receipt.status!=='SUCCEEDED') return;
+    const {parameters:q,exportRoot}=operation;
     const r=receipt.output;
+    if (r.export && receipt.phase==='downloaded' && operation.transportUncertain===true && !operation.exportFinalized) {
+      this.validateDownload(operation,receipt);
+      return;
+    }
     if (receipt.phase!=='verified' || r.package_saved!==false || Object.keys(identity).some(k=>r[k]!==q[k])
       || q.view_guid && q.view_guid!==r.view_guid || r.returned_to_scenario!==q.return_to_scenario
       || Boolean(r.export)!==(q.action==='export')
@@ -169,13 +217,18 @@ export const visualizerTableLayoutOp={
       return;
     }
     const e=r.export;
-    if (q.export.format!==e.format || q.export.destination_path!==e.destination_path
-      || e.signature_verified!==true || e.format_signature!==(e.format==='xlsx'?'zip_ooxml':'html'))
+    if (!isDeepStrictEqual(e,operation.verifiedExport))
       throw Error('TABLE_EXPORT_INVALID_SIGNATURE');
-    exportPath({...q.export,overwrite:true},exportRoot);
-    const stat=lstatSync(e.destination_path);
-    if (!stat.isFile() || stat.size<=0 || stat.size!==e.size_bytes
-      || !readExportSignature(e.destination_path,e.format,stat.size))
-      throw Error('TABLE_EXPORT_INVALID_SIGNATURE');
+    const parent=dirname(e.destination_path);
+    const dir=openExportParent(exportRoot,parent);
+    try {
+      const destRef=join(dir.ref,basename(e.destination_path));
+      const stat=lstatSync(destRef,{throwIfNoEntry:false});
+      if (!stat?.isFile() || stat.size!==e.size_bytes || !readExportSignature(destRef,e.format,e.size_bytes))
+        throw Error('TABLE_EXPORT_INVALID_SIGNATURE');
+      checkExportDirectory(dir.ref,parent);
+    } finally {
+      dir.close();
+    }
   },
 };

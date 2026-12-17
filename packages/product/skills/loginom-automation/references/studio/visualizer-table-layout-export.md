@@ -30,3 +30,4 @@ Studio may warn when the estimate exceeds 100 MB or Excel dimensions are exceede
 - `TABLE_LAYOUT_INVALID`, `TABLE_FORMAT_INVALID` and `TABLE_FORMAT_UNSUPPORTED` identify invalid layout or editor settings.
 - `TABLE_EXPORT_PATH_INVALID`, `TABLE_EXPORT_EXISTS`, `TABLE_EXPORT_CONFIRMATION_REQUIRED` and `TABLE_EXPORT_INVALID_SIGNATURE` identify export refusals.
 - For `TABLE_LAYOUT_UNCONFIRMED`, inspect the original operation before attempting any further change.
+- `TABLE_EXPORT_INTERRUPTED` means the staged download is gone and the file was never published. You can start a new export with a new operation ID.

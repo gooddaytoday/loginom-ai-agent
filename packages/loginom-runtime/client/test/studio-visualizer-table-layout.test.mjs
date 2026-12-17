@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {Readable} from 'node:stream';
-import {lstatSync,mkdtempSync,readFileSync,rmSync,symlinkSync,writeFileSync,mkdirSync} from 'node:fs';
-import {join,resolve} from 'node:path';
+import {lstatSync,mkdtempSync,readFileSync,renameSync,rmSync,symlinkSync,writeFileSync,mkdirSync} from 'node:fs';
+import {basename,dirname,join,resolve} from 'node:path';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
@@ -23,7 +23,7 @@ test('Dock admits a read of an existing Table in the prepared writable scenario'
 });
 
 
-function tableFixture({warning=false,bytes,beforeStage,rejectWidth}={}) {
+function tableFixture({warning=false,bytes,beforeStage,rejectWidth,disconnect=false}={}) {
   const ui=createStudioFixture();
   const {document,globals,controller,workflow,components,workspaceContext}=ui;
   const scenario=controller.FController, prefix='MF;TF-1', nodeTid=prefix+';Graph;Source';
@@ -239,13 +239,18 @@ function tableFixture({warning=false,bytes,beforeStage,rejectWidth}={}) {
     waitForTimeout:async ms=>{elapsed+=ms*150;},
   };
   const runtime=createActionRuntime({studioWorkspace:workspaceContext.studioWorkspace,
-    pinned:{actions:new Map(),selectors:new Map()},execute:code=>{
+    pinned:{actions:new Map(),selectors:new Map()},execute:async code=>{
       elapsed=0;
       class PollClock extends Date { static now(){return Date.now()+elapsed;} }
       // Match the Playwright VM: no process, Buffer or Node module loader.
-      return runInNewContext(code,{Date:PollClock})(page);
+      const result=await runInNewContext(code,{Date:PollClock})(page);
+      if (disconnect && result.phase==='downloaded') {
+        disconnect=false;
+        throw Error('test transport disconnected');
+      }
+      return result;
     }});
-  return {clicks,applies:()=>applies,staged:()=>staged,deleted:()=>deleted,
+  return {runtime,clicks,applies:()=>applies,staged:()=>staged,deleted:()=>deleted,
     modals:()=>document.querySelectorAll('.x-window').length,
     run:args=>runtime.runStudioOp(operation(),{...identity,operation_id:'layout-'+ ++seq,...args})};
 }
@@ -414,11 +419,16 @@ test('confirms warnings explicitly, verifies XLSX and HTML before publishing, an
   writeFileSync(html,'old');
   const good=await tableFixture().run({action:'export',export:{format:'html',destination_path:html,overwrite:true}});
   assert.equal(good.status,'SUCCEEDED',JSON.stringify(good));
+  assert.equal(good.phase,'verified');
   assert.equal(good.output.export.format_signature,'html');
   assert.match(readFileSync(html,'utf8'),/<!DOCTYPE html>/i);
+  const prepared=operation().prepare({...identity,action:'export',
+    export:{format:'html',destination_path:html,overwrite:true}},createStudioFixture().workspaceContext);
+  const published={...prepared,verifiedExport:structuredClone(good.output.export)};
+  assert.doesNotThrow(()=>operation().validateReceipt(published,good));
+  assert.throws(()=>operation().validateReceipt(prepared,good),/TABLE_EXPORT_INVALID_SIGNATURE/);
   writeFileSync(html,Buffer.alloc(good.output.export.size_bytes));
-  assert.throws(()=>operation().validateReceipt({parameters:{...identity,action:'export',return_to_scenario:true,
-    export:{format:'html',destination_path:html}}},good),/TABLE_EXPORT_INVALID_SIGNATURE/);
+  assert.throws(()=>operation().validateReceipt(published,good),/TABLE_EXPORT_INVALID_SIGNATURE/);
 });
 
 test('deletes invalid or empty downloads without creating or replacing the destination',async t=>{
@@ -444,4 +454,45 @@ test('preserves a file created at the destination during a no-overwrite export',
   assert.equal(result.effect_possible,false);
   assert.equal(readFileSync(destination_path,'utf8'),'concurrent result');
   assert.equal(lstatSync(f.staged(),{throwIfNoEntry:false}),undefined);
+});
+
+test('inspect settles a lost download response after staging cleanup and unblocks Dock',async t=>{
+  const destination_path=join(exportDir(t),'interrupted.html');
+  const f=tableFixture({disconnect:true});
+  const operation_id='interrupted-table-export';
+  const result=await f.run({operation_id,action:'export',export:{format:'html',destination_path}});
+  assert.equal(result.error?.code,'TABLE_LAYOUT_UNCONFIRMED');
+  assert.equal(lstatSync(dirname(f.staged()),{throwIfNoEntry:false}),undefined);
+
+  const {output:{state,outcome}}=await f.runtime.inspect({operationId:operation_id});
+  assert.equal(outcome.error?.code,'TABLE_EXPORT_INTERRUPTED',JSON.stringify(outcome));
+  assert.equal(outcome.status,'NOT_APPLIED');
+  assert.equal(outcome.effect_possible,false);
+  assert.equal(outcome.cleanup_complete,true);
+  assert.equal(state,'resolved');
+  assert.equal(lstatSync(destination_path,{throwIfNoEntry:false}),undefined);
+  assert.equal(lstatSync(dirname(f.staged()),{throwIfNoEntry:false}),undefined);
+  assert.equal((await f.run({action:'read'})).status,'SUCCEEDED');
+});
+
+test('refuses publication when an admitted export directory becomes a symlink outside cwd',async t=>{
+  const sub=join(exportDir(t),'sub');
+  mkdirSync(sub);
+  const outside=mkdtempSync(join(dirname(process.cwd()),'.table-export-outside-'));
+  t.after(()=>rmSync(outside,{recursive:true,force:true}));
+  const moved=join(outside,'sub');
+  const destination_path=join(sub,'table.html');
+  const f=tableFixture({beforeStage:()=>{
+    renameSync(sub,moved);
+    symlinkSync(moved,sub,'junction');
+  }});
+  const result=await f.run({action:'export',export:{format:'html',destination_path}});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error?.code,'TABLE_EXPORT_PATH_INVALID');
+  assert.equal(result.effect_possible,false);
+  assert.equal(lstatSync(join(moved,'table.html'),{throwIfNoEntry:false}),undefined);
+  if (process.platform==='linux') {
+    const stagedDir=join(moved,basename(dirname(f.staged())));
+    assert.equal(lstatSync(stagedDir,{throwIfNoEntry:false}),undefined);
+  }
 });
