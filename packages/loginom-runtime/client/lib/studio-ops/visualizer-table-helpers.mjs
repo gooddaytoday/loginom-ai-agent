@@ -42,7 +42,7 @@ export function boundTableReceipt(receipt,budget) {
       table.columns_truncated=true;
     } else if (output.selected_cell?.value?.length) {
       // Preserve the selected address while bounding a single very large cell.
-      const selected={...output.selected_cell,value:output.selected_cell.value.slice(0,512)};
+      const selected={...output.selected_cell,value:output.selected_cell.value.slice(0,512),value_truncated:true};
       if (selected.value===output.selected_cell.value) throw Error('Table receipt cannot fit');
       output.selected_cell=selected;
       if (output.search) output.search.selected_cell=selected;

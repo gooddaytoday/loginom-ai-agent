@@ -10,6 +10,8 @@ Use `dock_visualizer_table` on an active tabular output in the prepared writable
 
 Use `action: "read"` to read field names, current sort and filter, paging, selected cell and sample rows. `page` is 1-based and defaults to the current page. `max_rows` defaults to 20 (0–50) and `max_columns` to 10 (1–20). Empty results have page 1 and no rows. `paging.row_count` and `table.row_count` count the filtered table. The cells contain display text or JSON null. Sample rows are page-relative. Check `fields_truncated`, `rows_truncated` and `columns_truncated`. If `filter.condition_count` exceeds the returned number of conditions, the receipt omitted complete groups to fit its byte budget.
 
+When the byte budget shortens a selected cell value to its first 512 characters, `selected_cell.value_truncated` is true. It is false for a full value. Search returns the same selected cell in `search.selected_cell`.
+
 ## Sort
 
 With `action: "sort"` supply `sort.keys` in priority order, up to 9 distinct technical columns. Each key supplies `column`, `direction: "asc" | "desc"` and optional `case_sensitive` (false by default, true for string and variant columns). `keys: []` or `clear: true` clears the keys. `locale_aware` and `buffer_whole` are optional booleans. Omitted settings keep their current values.

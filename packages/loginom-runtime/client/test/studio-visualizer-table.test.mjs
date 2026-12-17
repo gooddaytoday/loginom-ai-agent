@@ -164,13 +164,24 @@ test('native search retries a refused menu reopen and reports the next match',as
   const search={query:'A',scope:'in_column',column:'City',match:'whole'};
   const first=await fixture.run({action:'search',search,return_to_scenario:false});
   assert.equal(first.status,'SUCCEEDED',JSON.stringify(first));
-  assert.deepEqual(first.output.selected_cell,{row_index:0,column:'City',value:'A'});
+  assert.deepEqual(first.output.selected_cell,{row_index:0,column:'City',value:'A',value_truncated:false});
   assert.equal(first.output.search.visible_match_count,2);
   const next=await fixture.run({action:'search',search:{...search,step:'next'}});
   assert.equal(next.status,'SUCCEEDED',JSON.stringify(next));
   assert.equal(next.output.search.matched,true);
-  assert.deepEqual(next.output.selected_cell,{row_index:1,column:'City',value:'A'});
+  assert.deepEqual(next.output.selected_cell,{row_index:1,column:'City',value:'A',value_truncated:false});
   assert.equal(next.output.returned_to_scenario,true);
+});
+
+test('a search match in a long cell reports truncation in both selected cells',async()=>{
+  const fixture=tableFixture({firstCity:'x'.repeat(12000)+'NEEDLE'});
+  const result=await fixture.run({action:'search',search:{query:'NEEDLE'}});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.search.matched,true);
+  assert.equal(result.output.selected_cell.value_truncated,true);
+  assert.equal(result.output.search.selected_cell.value_truncated,true);
+  assert.equal(result.output.selected_cell.value.length,512);
+  assert.deepEqual(result.output.search.selected_cell,result.output.selected_cell);
 });
 
 test('a Studio search miss clicks the toast close button and waits for it to disappear',async()=>{
@@ -202,7 +213,7 @@ test('UTF-8 receipt bounding works in the serialized browser with whole groups a
 
 function tableFixture({
   enabled=false,emptyFilter=false,repeatedCity=false,panelMask=false,listMask,delayedFilter=false,delayedOr=false,
-  delayedDelete=false,reopenedSort=false,
+  delayedDelete=false,reopenedSort=false,firstCity='A',
 }={}) {
   const ui=createStudioFixture();
   const {document,globals,controller,workflow,workspaceContext,makeStore}=ui;
@@ -247,7 +258,7 @@ function tableFixture({
   );
   let draftConditions=[],draftFilterTotal=0;
   const proxy={FPageIndex:0,FPageSize:2,FRequiredPrepareViewData:false,FViewDataInvalid:false};
-  const records=['A',repeatedCity?'A':'B',null].map((city,i)=>({data:{$RowIndex:i,ID:{ValueText:String(i+1)},City:{ValueText:city}}}));
+  const records=[firstCity,repeatedCity?firstCity:'B',null].map((city,i)=>({data:{$RowIndex:i,ID:{ValueText:String(i+1)},City:{ValueText:city}}}));
   let sortRecords=reopenedSort?['City','ID'].map((Name,SortDirection)=>({
     data:{Name,SortDirection,CaseSensitive:true,DataType:0},
   })):[],locale=true,buffer=false;
@@ -562,7 +573,12 @@ function tableFixture({
   base.FBrowseViewDataGrid={};
   base.FBrowseViewSearch={};
   const find=first=>{
-    const rows=scope===2 && !selectedColumn?[]:records.filter(row=>row.data.City.ValueText===query);
+    const rows=scope===2 && !selectedColumn?[]:records.filter(row=>{
+      const value=row.data.City.ValueText;
+      if (match===0) return value?.includes(query);
+      if (match===1) return value?.startsWith(query);
+      return value===query;
+    });
     const previous=base.FBrowseViewDataGrid.FCurrentSelectedCell?.[0]??-1;
     const matchRow=rows.find(row=>first || row.data.$RowIndex>previous);
     if (matchRow) {

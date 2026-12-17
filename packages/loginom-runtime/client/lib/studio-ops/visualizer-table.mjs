@@ -34,7 +34,7 @@ const search={
   scope:{enum:['by_rows','by_columns','in_column'],default:'by_rows'},
   column:name,case_sensitive:{...bool,default:false},step:{enum:['first','next'],default:'first'},
 };
-const selected={oneOf:[nil,shape({row_index:count,column:str,value:cell})]};
+const selected={oneOf:[nil,shape({row_index:count,column:str,value:cell,value_truncated:bool})]};
 const output=shape({
   ...identity,port_guid:view_guid,view_guid,created:bool,returned_to_scenario:bool,package_saved:{const:false},
   fields:array(shape({name:str,label:str,data_type:count})),fields_total:count,fields_truncated:bool,
@@ -66,6 +66,7 @@ export const visualizerTableOp={
       'filter:{groups:[[ {field,operator,value,lower,upper,values,case_sensitive=false,load_unique_values=false} ]],clear=false,enabled}. AND within groups, OR across. field="" means row number. groups replaces and enables by default; clear empties and disables by default; enabled alone toggles. Empty values invalid.',
       'Operators: '+opNames.join(',')+'.',
       'search:{query (1..256),match:substring (default)/starts_with/whole,scope:by_rows (default)/by_columns/in_column,column,case_sensitive=false,step:first (default)/next}. in_column requires column.',
+      'selected_cell.value_truncated is true when the receipt budget shortens the selected cell value.',
       'VISUALIZER_ refusals: '+codes.join(',')+'. TABLE_ refusals: '+tableCodes.join(',')+'. Inspect the original operation if unconfirmed. No package Save.',
     ].join(' '),
     inputSchema:shape({

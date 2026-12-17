@@ -305,7 +305,8 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
   if (records.some((row,i)=>!row?.data || row.data.$RowIndex!==i+(records[0]?.data?.$RowIndex===0?0:actualPage.row_offset))) return null;
   const [index,col]=base.FBrowseViewDataGrid?.FCurrentSelectedCell??[];
   const row=index>=0 && index<store.totalCount?store.getAt(index):null;
-  const selected_cell=row?.data && names.includes(col)?{row_index:index,column:col,value:value(row,col)}:null;
+  const selected_cell=row?.data && names.includes(col)
+    ?{row_index:index,column:col,value:value(row,col),value_truncated:false}:null;
   if (state.search?.matched && !selected_cell) return null;
   const table={
     columns:preview.map(c=>({name:c.dataIndex,label:c.text??c.dataIndex})),
