@@ -280,14 +280,33 @@ test('one report_add clears only placements created in intermediate groups', asy
   assert.equal((await f.success({action:'report_show', group_path:parent})).reports_total, 1);
 });
 
-test('report_show refuses a leaf caption shared by two placements', async t => {
+test('report_show finds a nested placement when the menu only lists another group', async t => {
   const f = await fixture(t);
-  const group_path = ['A', 'Weekly'];
+  await f.success({action:'report_add', group_path:['Other']});
+  const group_path = ['Cube smoke', 'Weekly'];
   await f.success({action:'report_add', group_path});
-  await f.success({action:'report_add', group_path:['B']});
-  await f.success({action:'report_add', group_path:['B', 'Weekly']});
-  await f.success({action:'report_delete', group_path:['B']});
-  await f.refuse({action:'report_show', group_path}, 'CUBE_REPORT_NOT_FOUND');
+  assert.deepEqual((await f.success({action:'report_show', group_path:['Other']})).group_path, ['Other']);
+  assert.deepEqual((await f.success({action:'report_show', group_path})).group_path, group_path);
+});
+
+test('report_show resolves identical leaf names by their full group paths', async t => {
+  const f = await fixture(t);
+  const paths = [['A', 'Weekly'], ['B', 'Weekly']];
+  for (const group_path of paths) await f.success({action:'report_add', group_path});
+  for (const group_path of paths) {
+    const shown = await f.success({action:'report_show', group_path});
+    assert.deepEqual(shown.group_path, group_path);
+    assert.equal(shown.reports_total, 1);
+  }
+});
+
+test('report_show returns to the scenario when a nested group path is missing', async t => {
+  const f = await fixture(t);
+  await f.success({action:'report_add', group_path:['Cube smoke', 'Weekly']});
+  for (const group_path of [['Missing', 'Weekly'], ['Cube smoke', 'Missing']]) {
+    await f.refuse({action:'report_show', group_path}, 'CUBE_REPORT_NOT_FOUND');
+    assert.equal(f.atGraph(), true);
+  }
 });
 
 async function fixture(t,options={}) {
@@ -443,7 +462,15 @@ async function fixture(t,options={}) {
     viewsRoot=el(body,viewsTid);
     controller.Node.data.node=activeViews;
     selected=[];
-    const model=Object.assign(new ViewsForm(),{FView:dom(viewsRoot),FModelNode:node.data,FCardsContextMenu:{},Items:{},FPortList:{}});
+    const model=Object.assign(new ViewsForm(),{
+      FView:dom(viewsRoot),FModelNode:node.data,FCardsContextMenu:{hide:dismiss},Items:{},FPortList:{},
+      FReports:reportsTree,
+      async DoShowNode(group) {
+        assert.equal(group,reportsTree);
+        assert.equal(menus.length,0);
+        openReport(group);
+      },
+    });
     controller.FController=model;
     for (const [index,port] of ports.entries()) {
       const panel=el(viewsRoot,viewsTid+';cntPorts;'+port.FGuid);
@@ -580,15 +607,12 @@ async function fixture(t,options={}) {
 
   function sourceContext(id) {
     dismiss();
-    const placements=group=>[
-      ...(group.entries.has(id)?[group]:[]),
-      ...[...group.children.values()].flatMap(placements),
-    ];
-    const matches=placements(reportsTree);
+    // FindReportsByView in Studio 7.4.2 sees only root and first-level placements.
+    const matches=[reportsTree,...reportsTree.children.values()].filter(group=>group.entries.has(id));
     const choices=matches.map(group=>({
       label:group.FDisplayName??'Без группы',invoke:()=>openReport(group,id),
     }));
-    const hasMenu=matches.length>1 || matches[0]?.ParentNode instanceof ReportsGroupTreeNode;
+    const hasMenu=matches.some(group=>group!==reportsTree);
     const controls=menu([
       {label:'Показать в Отчетах',suffix:'ShowInReportsItemId',disabled:!matches.length,
         invoke:()=>openReport(matches[0],id),children:hasMenu?()=>choices:undefined},
