@@ -10,13 +10,14 @@
 - Корпус `detailed-test-cases` `67022a473fa2c6389333200bcb4a8aa19e7caa84`, включая `VIS-01`.
 - Агент и поставляемый навык `loginom-automation` на срезе `2f2ca84350`. Базовая карта и проверка `14a6d9ab95` (`component-map-cost`).
 - Волна 2, **PR #2067** (`bd14d8794a`, приёмка `LAB-5430`, 33/33 прямой прогон + 3/3 CLI без сохранения пакета): добавлен инструмент `dock_visualizer_table` (`visualizer-table.mjs`, `visualizer-table-browser.mjs`, `visualizer-table-helpers.mjs`, `visualizer-table.md`) — чтение страниц (включая >1 000 000 строк и `VISUALIZER_PAGE_OUT_OF_RANGE`, бюджет квитанции и `selected_cell.value_truncated`), многоколоночная сортировка (до 9 ключей, `asc`/`desc`, `case_sensitive`, `locale_aware`/`buffer_whole`, сброс), фильтрация (группы И/ИЛИ, номер строки `field: ""`, интервалы `between`/`not_between`, вложенный список значений с `load_unique_values` и различением `""`/`null`, вкл/выкл и сброс) и поиск по сетке (`substring`/`starts_with`/`whole`, `by_rows`/`by_columns`/`in_column`, `case_sensitive`, `first`/`next`, закрытие тоста при отсутствии совпадений).
+- Волна 2, **PR #2071** (`808cacb229`, HEAD `499d141220`, приёмка `LAB-5472` + `LAB-5476`, 40/40 прямой прогон + 3/3 CLI без сохранения пакета): добавлен инструмент `dock_visualizer_table_layout` (`visualizer-table-layout.mjs`, `visualizer-table-layout-browser.mjs`, `visualizer-table-layout-helpers.mjs`, `visualizer-table-layout-export.md`) — чтение и настройка раскладки столбцов (`hide`/`show`/`show_all`, `order`/`restore_order`, `pin`/`unpin`/`unpin_all`, `#`/`№` с защитой от отключения обоих, `show_type_icons`, `header_word_wrap`, `show_nulls`, точные `name` и `label`), диалог «Формат» (числовые опции `decimals`/`thousands_separator`/`currency`/`scientific`, `DateTime` пресеты и `custom_mask`, ширина `0..1000` и автоширина, точечные и массовые сбросы `reset_format`/`reset_width`/`reset_all_formats`/`reset_all_widths`, отмена на невалидной маске `TABLE_FORMAT_INVALID`, явный отказ `TABLE_FORMAT_UNSUPPORTED` для недоступных в редакторе форматов строк/булевых/выравнивания) и атомарный экспорт текущей таблицы в XLSX (`zip_ooxml`) и HTML (`html`) в каталог артефактов сессии `artifacts/table-exports/` (`overwrite=false`, предупреждение >100 МБ через `confirm_large_export`, проверка байтов и SHA-256, `package_saved: false`, по решению владельца «Вариант 1» без правки ядра).
 - SHA‑256 замороженной программы в Markdown `c0593929d3e013890719a719b1ef02fc7f9ac2562d9dcf3d709b96085bdf9951`. SHA‑256 машинного представления JSON `ee49cecc503999e5c65f6d2e848144a79b9337a9007c57e41ae43075d08eee40`.
 
 ## Сводка
 
 | Компонент | Строк | Studio П/Пр/З/Н | Цель Т/Д/И/Р | Агент П/К/Ч/Пб/Н |
 | --- | --- | --- | --- | --- |
-| table | 1053 | 885/20/148/0 | 1041/0/12/0 | 105/22/81/824/21 |
+| table | 1053 | 885/20/148/0 | 1041/0/12/0 | 242/42/86/662/21 |
 
 **Легенда.** Studio П — подтверждено, Пр — противоречие, З — заблокировано, Н — не исследовано. Цель Т — требуется, Д — покрывается другим способом, И — не требуется, Р — требует решения. Агент П — подтверждено, К — реализовано по коду, Ч — частично, Пб — подтверждённый пробел, Н — не установлено.
 
