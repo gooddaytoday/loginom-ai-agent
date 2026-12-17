@@ -193,6 +193,14 @@ test('inspect cleans temporary files recreated by a late Playwright save', async
   assert.deepEqual(await f.exportFiles(),[]);
 });
 
+test('cards_list waits for the node activation mask to clear', async t => {
+  const f = await fixture(t);
+  f.showActivationMask();
+  const result = await f.success({action:'cards_list'});
+  assert.deepEqual(result.cards.map(card=>card.view_guid), [first]);
+  assert.equal(f.atGraph(), true);
+});
+
 test('card lifecycle selects only Cube GUIDs and leaves non-Cubes and other ports intact', async t => {
   const f = await fixture(t, {otherCard:true});
   const list = await f.success({action:'cards_list'});
@@ -297,6 +305,30 @@ test('nested report lifecycle works after intermediate placements are removed', 
   await f.refuse({action:'report_show', group_path}, 'CUBE_REPORT_NOT_FOUND');
 });
 
+test('report_reload refuses the disabled Studio command and closes its menu', async t => {
+  const f = await fixture(t, {reloadDisabled:true});
+  const group_path = ['Weekly'];
+  await f.success({action:'report_add', group_path});
+  for (const return_to_scenario of [false, true]) {
+    const result = await f.run({action:'report_reload', group_path, return_to_scenario});
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.error?.code, 'VISUALIZER_PREFLIGHT');
+    assert.equal(result.effect_possible, false);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(f.hasOpenMenu(), false);
+    assert.equal(f.atGraph(), return_to_scenario);
+  }
+});
+
+test('report_reload closes the report menu before recovering from a failed command lookup', async t => {
+  const f = await fixture(t, {reloadMissing:true});
+  const group_path = ['Weekly'];
+  await f.success({action:'report_add', group_path});
+  await f.refuse({action:'report_reload', group_path}, 'VISUALIZER_PREFLIGHT');
+  assert.equal(f.hasOpenMenu(), false);
+  assert.equal(f.atGraph(), true);
+});
+
 test('one report_add clears only placements created in intermediate groups', async t => {
   const f = await fixture(t);
   const parent = ['Sales'];
@@ -382,6 +414,7 @@ async function fixture(t,options={}) {
   let resolveDownload, lost=options.disconnect, lastStep, pivotGrid;
   const menus=[];
   const dismiss=()=>{ for (const menu of menus.splice(0)) menu.el.dom.remove(); };
+  globals.Ext.menu={Manager:{hideAll:dismiss}};
   const el=(parent,tid,click,{ext={},tag='div',text='',className=''}={})=>{
     const element=ui.addElement(parent,tag,{tid,text,className,ext});
     element.rect={x:20+seq++*26,y:40,width:24,height:24};
@@ -689,9 +722,10 @@ async function fixture(t,options={}) {
     dismiss();
     controller.FController.FViewersContextMenu=menu([
       {label:'Перейти к исходному визуализатору',suffix:'mn.i',invoke:openViews},
-      {label:'Перечитать данные',suffix:'btnReloadViewData',invoke:()=>{
+      ...options.reloadMissing ? [] : [{label:'Перечитать данные',suffix:'btnReloadViewData',disabled:options.reloadDisabled,invoke:()=>{
+        assert.ok(!options.reloadDisabled);
         modal('Перевыполнение расчетов может занять продолжительное время. Продолжить?','yes',()=>{});
-      }},
+      }}],
       {label:'Удалить',suffix:'btnDelete',invoke:()=>{
         modal('Вы действительно хотите удалить выделенное?','yes',()=>{
           for (const id of selected) currentReport.entries.delete(id);
@@ -817,7 +851,11 @@ async function fixture(t,options={}) {
   };
   return {run,success,refuse,runtime,artifacts,browserCall:()=>interruptedCall,browserCalls:()=>browserCalls,downloads:()=>downloaded,
     downloadDeletes:()=>downloadDeletes,atGraph:()=>controller.FController===scenario,
-    atViews:()=>controller.FController instanceof ViewsForm,
+    atViews:()=>controller.FController instanceof ViewsForm,hasOpenMenu:()=>menus.length>0,
+    showActivationMask() {
+      const mask=el(body,undefined,undefined,{className:'x-mask-msg'});
+      pendingStudioUpdates.push(()=>mask.remove());
+    },
     pasteActivations:()=>pasteActivations,cutClipboard:()=>clipboard?.Cut?clipboard.Nodes.map(node=>node.id):null,
     exportFiles:()=>readdir(join(artifacts,'cube-exports'))};
 }

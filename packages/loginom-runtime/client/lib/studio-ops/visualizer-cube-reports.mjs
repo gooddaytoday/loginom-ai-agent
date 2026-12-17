@@ -1,14 +1,27 @@
 // The native ReportsForm is shared. The card driver has already admitted a Cube
 // GUID on the selected port and ReportsForm resolves each placement by source GUID.
 export async function cubeReportSteps(rt, context, reportSurface) {
-  const {state: {step, arg}, session: {model}, views, clear, menuClear} = context;
+  const {state: {step, arg}, session: {model}, views, reports, clear, menuClear} = context;
   const canOpenRoot = views && model.FReports && typeof model.DoShowNode === 'function';
   if (step === 'report_open_root') {
     if (!canOpenRoot || !clear) return null;
     await model.DoShowNode(model.FReports);
     return true;
   }
+  if (reports && step === 'report_hide_context_menu') {
+    if (rt.classifyOverlays().menus.length) globalThis.Ext?.menu?.Manager?.hideAll?.();
+    return true;
+  }
+  if (step === 'report_clean') return reports && clear;
   const result = await reportSurface(rt, context);
+  if (!result && reports && menuClear && step === 'report_command' && arg === 'btnReloadViewData') {
+    const item = rt.one(rt.all('[data-tid]').filter(el => {
+      const tid = el.getAttribute('data-tid');
+      return tid === 'mn;btnReloadViewData' || tid?.endsWith(';mn;btnReloadViewData');
+    }), arg);
+    const cmp = rt.native(item);
+    if (cmp?.disabled || cmp?.isDisabled?.()) return {disabled: true};
+  }
   if (arg?.path?.length > 1 && canOpenRoot && menuClear) {
     // Studio 7.4.2 omits nested placements from Show in Reports.
     if (step === 'report_show_button' && result?.disabled === true) {
@@ -48,7 +61,22 @@ export async function runCubeReport(page, task, ui, view, runReport) {
     }
     return item;
   };
-  const result = await runReport(page, task, {...ui, wait, mouse}, view);
+  const reloadDisabled = Symbol('reload disabled');
+  const click = async (step, arg, options) => {
+    if (step !== 'report_command' || arg !== 'btnReloadViewData') return ui.click(step, arg, options);
+    const point = await ui.wait(step, arg);
+    if (point.disabled) throw reloadDisabled;
+    await ui.mouse(point, options);
+  };
+  let result;
+  try {
+    result = await runReport(page, task, {...ui, wait, mouse, click}, view);
+  } catch (error) {
+    if (error !== reloadDisabled) throw error;
+    await ui.read('report_hide_context_menu');
+    await ui.wait('report_clean', undefined, true);
+    return {refusal: 'VISUALIZER_PREFLIGHT'};
+  }
   if (result.refusal) {
     return {refusal: result.refusal.replace(/^CHART_REPORT_/, 'CUBE_REPORT_')};
   }

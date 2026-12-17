@@ -25,7 +25,7 @@ Use the source Cube's `view_guid` and optional `group_path`, an ordered array of
 - `report_add` adds the source to the given group. It defaults to the root and `create_groups: true`. Set `create_groups: false` to require existing groups. Check `already_in_group` on repeat placement.
 - `report_show` finds the source's placement and lists that Cube report. With no `group_path`, Studio's first available placement is used.
 - `report_rename` takes `name` (1–200 characters) and verifies the new name on the source card.
-- `report_reload` rereads report data and confirms it is ready.
+- `report_reload` rereads report data and confirms it is ready. If Studio disables the command, it closes the menu and returns `VISUALIZER_PREFLIGHT`.
 - `report_delete` removes the placement and verifies `source_card_retained: true` on the source visualizer form.
 
 ## Export

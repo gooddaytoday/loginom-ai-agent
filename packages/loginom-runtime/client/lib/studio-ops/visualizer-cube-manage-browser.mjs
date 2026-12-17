@@ -135,7 +135,8 @@ export async function runCubeManage(page, task, runtime, poll, evaluate, surface
   };
   const graph=async()=>{
     if (!await read('graph')) {
-      if (await read('report_has_card')) await ui.source();
+      if (await read('report_hide_context_menu')) await wait('report_clean',undefined,true);
+      if (await read('report_has_card')) await ui.source(true);
       const visualizers=await read('views_crumb');
       if (visualizers) await mouse(visualizers);
       const crumb=await read('scenario_crumb');
@@ -168,15 +169,21 @@ export async function runCubeManage(page, task, runtime, poll, evaluate, surface
   };
   const ui={read,wait,pollStep,mouse,click,mutate,markEffect,boundListing,graph,openViews,
     effect:()=>changed,clearEffect:()=>{changed=false;},
-    async source() {
-      await click('report_name',view,{button:'right'});
-      await click('source',view);
-      await wait('clean_views');
+    async source(cleanup=false) {
+      await mouse(await wait('report_name',view,cleanup),{button:'right'});
+      await mouse(await wait('source',view,cleanup));
+      await wait('clean_views',undefined,cleanup);
     },
   };
   try {
-    if (!await read('graph')) {
-      if (!await read('owned_surface')) return settle('NOT_APPLIED','VISUALIZER_PREFLIGHT');
+    const entrySurface=async()=>{
+      if (await read('graph')) return 'graph';
+      if (await read('owned_surface')) return 'owned_surface';
+      return null;
+    };
+    const initial=await entrySurface() ?? await poll(page,Math.min(Date.now()+2000,task.deadline-5000),
+      entrySurface,{label:'Cube Manage entry surface'});
+    if (initial==='owned_surface') {
       launched=true;
       await graph();
     }
