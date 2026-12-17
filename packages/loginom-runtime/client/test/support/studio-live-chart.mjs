@@ -60,6 +60,22 @@ export function chartCases(node_id) {
     ...(type==='bubble'?{size_field:'Upper'}:{}),
   }));
   const common={returned_to_scenario:true,package_saved:false};
+  const styledAxes={
+    x:{column:'Step',scale:'linear',title:'Шаг'},
+    left:{title:'Значение'},
+    right:{title:'Верхняя граница',scale:'log',user_range:true,min:1,max:100,dynamic_data:'value'},
+  };
+  const styledSeries=[
+    {y:'Value',axis:'left',color:'#1266AA',line_width:3,point_size:6},
+    {y:'Upper',axis:'right'},
+  ];
+  const styledOptions={
+    title:'Проверка оформления',scheme:'plotly_white',background_color:'#1266AA',legend:'none',navigator:true,
+  };
+  const resetAxes={
+    x:{title:''},left:{title:''},right:{title:'',user_range:false,scale:'linear',dynamic_data:'none'},
+  };
+  const resetOptions={title:'',scheme:'default',background_color:null,legend:'right',navigator:false};
   return [
     {...read('no-card',false,{}),status:'NOT_APPLIED',code:'VISUALIZER_CARD_NOT_FOUND'},
     read('blank-chart',true,{...common,created:true,series:[]}),
@@ -76,6 +92,17 @@ export function chartCases(node_id) {
       series:[{index:0,type:'line',y:'',trace_count:0,point_count:0},...types.slice(0,13).map(type=>({type}))]}),
     config('delete-all',{series_delete:'all'},{...common,series:[],x:{column:'Day',labels_column:'City'}}),
     read('retained-card',false,{...common,created:false,series:[],x:{column:'Day',labels_column:'City'}}),
+    config('axes-style-options',{
+      axes:styledAxes,series_add:styledSeries,options:styledOptions,horizontal:false,
+    },{
+      ...common,axes:styledAxes,series:styledSeries,options:styledOptions,horizontal:false,
+    }),
+    config('reset-style-options',{
+      axes:resetAxes,series_update:[{index:0,color:null,line_width:2,point_size:4}],options:resetOptions,
+    },{
+      ...common,axes:resetAxes,series:[{y:'Value',color:null,line_width:2,point_size:4},{y:'Upper',axis:'right'}],
+      options:resetOptions,
+    }),
   ];
 }
 

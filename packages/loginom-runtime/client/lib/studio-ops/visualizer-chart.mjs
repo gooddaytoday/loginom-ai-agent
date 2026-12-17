@@ -5,17 +5,21 @@ import {previewWireSize,USER_PREVIEW_WIRE_BUDGET} from '../user-preview-budget.m
 import {visualizerCardOp} from './visualizer-card.mjs';
 import {chartSurface} from './visualizer-chart-browser.mjs';
 import {boundChartReceipt,renderChartSeries} from './visualizer-chart-preview.mjs';
+import {
+  axesSchema,chartControls,chartFields,chartValue,chartX,optionsOutput,optionsPatch,
+  planChart,seriesStyle,seriesStyleOutput,
+} from './visualizer-chart-options.mjs';
 
 const actionKey='visualizer.chart', uncertain='CHART_CONFIGURATION_UNCONFIRMED';
 const receiptBudget=USER_PREVIEW_WIRE_BUDGET-1000;
-const surfaceCode=`(rt,state)=>(${chartSurface})(rt,state,${renderChartSeries})`;
+const surfaceCode=`(rt,state)=>(${chartSurface})(rt,state,${renderChartSeries},${chartControls})`;
 const types=[
   'line','area','spline','column','area_range','area_spline','area_spline_range',
   'bubble','scatter','waterfall','error_bar','polygon','column_range','heatmap',
 ];
-const scales=['linear','log','datetime'];
+const scales=chartFields.axis.scale[1];
 const extras={y_max:['area_range','area_spline_range','waterfall','error_bar','column_range'],size_field:['bubble']};
-const configKeys=['x','horizontal','series_add','series_update','series_move','series_delete'];
+const configKeys=['x','axes','options','horizontal','series_add','series_update','series_move','series_delete'];
 const {operation_id,document_id,workflow_id,node_id,output_port,view_guid}=
   visualizerCardOp.tool.inputSchema.properties;
 const identity={document_id,workflow_id,node_id,output_port};
@@ -26,16 +30,17 @@ const binding={oneOf:[{...str,minLength:1,maxLength:200},nil]};
 const list=(items,limits={})=>({type:'array',items,...limits});
 const edits=items=>list(items,{minItems:1,maxItems:20});
 const links={y:binding,y_max:binding,color_field:binding,size_field:binding};
-const seriesPatch={name:{...str,maxLength:200},type:{enum:types},...links};
+const seriesPatch={name:{...str,maxLength:200},type:{enum:types},...links,...seriesStyle};
 const xPatch={column:binding,labels_column:binding,scale:{enum:scales}};
+const xBindings={column:str,labels_column:str};
 const scalar={oneOf:[str,{type:'number'},bool,nil]};
 const output=shape({
   ...identity,port_guid:view_guid,view_guid,created:bool,returned_to_scenario:bool,package_saved:{const:false},
   fields:list(shape({name:str,label:str,data_type:str,can_x:bool,can_y:bool,can_labels:bool})),
   fields_total:index,fields_truncated:bool,
-  x:shape({column:str,labels_column:str,scale:xPatch.scale}),horizontal:bool,
+  x:shape({...xBindings,scale:xPatch.scale}),axes:axesSchema(xBindings,true),options:optionsOutput,horizontal:bool,
   series:list(shape({
-    index,name:str,type:seriesPatch.type,y:str,y_max:str,color_field:str,size_field:str,visible:bool,
+    index,name:str,type:seriesPatch.type,y:str,y_max:str,color_field:str,size_field:str,visible:bool,...seriesStyleOutput,
     trace_count:index,point_count:index,sample_points:list(shape({x:scalar,y:scalar,z:scalar},['x','y']),{maxItems:8}),
   })),
   series_total:index,series_truncated:bool,
@@ -45,22 +50,22 @@ export const visualizerChartOp={
   tool:{
     name:'dock_visualizer_chart',
     description:[
-      'Read/configure Chart on active tabular port. view_guid selects card.',
+      'Read/configure Chart on active table output. view_guid selects card. No package Save.',
       'create_if_missing defaults to configure. return_to_scenario defaults true.',
-      'x:{column,labels_column,scale:linear/log/datetime}, horizontal.',
-      'series_add/update:[{y,name,type,y_max,color_field,size_field}] with index for update.',
-      'series_move:{from_index,to_index}, series_delete:[indexes] or all. Zero-based.',
-      'null clears bindings. y:null needs no numeric field.',
-      'fields_total/series_total count all. fields_truncated/series_truncated flag omissions.',
-      'Types: line,area,spline,column,area_range,area_spline,area_spline_range,bubble,scatter,waterfall,error_bar,polygon,column_range,heatmap.',
-      'y_max for ranges, waterfall, error_bar. size_field for bubble.',
-      'VISUALIZER_ refusals: SCENARIO_REQUIRED,VARIABLE_PORT,TREE_PORT,INACTIVE,CARD_NOT_FOUND,CARD_REQUIRED,FIELD_UNAVAILABLE,PREFLIGHT.',
-      'CHART_SERIES_OUT_OF_RANGE, CHART_EXTRA_FIELD_UNSUPPORTED, CHART_HEATMAP_DATETIME_UNSUPPORTED.',
-      'Inspect CHART_CONFIGURATION_UNCONFIRMED. No package Save.',
+      'axes:{x,left,right} with show_grid/title/scale/range and Y dynamic_data. Use x:{column,labels_column,scale} or axes.x.',
+      'options: chart appearance, stacking, labels, legend, navigator. horizontal sets orientation.',
+      'series_add/update: type/name, y/y_max/color_field/size_field, axis/color/line_width/point_size/labels_style/tooltip_style.',
+      'Null clears bindings or resets colors. y:null works without a numeric field.',
+      'series_move:{from_index,to_index} and series_delete:indexes or all. Zero-based.',
+      'fields/series total and truncated flag receipt omissions.',
+      'CHART_AXIS_RANGE_INVALID, CHART_OPTIONS_CONFLICT, CHART_EXTRA_FIELD_UNSUPPORTED, CHART_SERIES_OUT_OF_RANGE,',
+      'CHART_HEATMAP_DATETIME_UNSUPPORTED. Inspect CHART_CONFIGURATION_UNCONFIRMED.',
+      'See references/studio/visualizer-chart.md for enums and VISUALIZER_ refusals.',
     ].join(' '),
     inputSchema:shape({
       operation_id,...identity,action:{enum:['read','configure']},view_guid,create_if_missing:bool,
-      return_to_scenario:{...bool,default:true},x:shape(xPatch,[]),horizontal:bool,
+      return_to_scenario:{...bool,default:true},horizontal:bool,
+      x:shape(xPatch,[]),axes:axesSchema({column:binding,labels_column:binding}),options:optionsPatch,
       series_add:edits(shape(seriesPatch,[])),series_update:edits(shape({index,...seriesPatch},['index'])),
       series_move:shape({from_index:index,to_index:index}),
       series_delete:{oneOf:[list(index,{minItems:1}),{const:'all'}]},
@@ -71,27 +76,34 @@ export const visualizerChartOp={
   enabled:({userProfile})=>Boolean(userProfile),
   connectionGuard:'in-receipt',
   prepare(request,context) {
-    const {action,x,series_update}=request;
+    const {action,x,axes,options,series_update}=request;
     const patches=configKeys.filter(key=>Object.hasOwn(request,key));
     if (action==='configure' ? !patches.length : patches.length)
       throw Error('Provide chart settings only for configure, with at least one setting.');
-    if (x && !Object.keys(x).length || series_update?.some(patch=>Object.keys(patch).length===1))
-      throw Error('Provide at least one change in x and each series_update item.');
+    if (x && axes?.x) throw Error('Use either x or axes.x.');
+    const settings=[x,axes,options,...Object.values(axes??{})];
+    if (settings.some(patch=>patch && !Object.keys(patch).length)
+      || series_update?.some(patch=>Object.keys(patch).length===1))
+      throw Error('Provide at least one change in each settings object and series_update item.');
     return prepareStudioScenario({
       create_if_missing:action==='configure',return_to_scenario:true,...request,
-    },context,{extraTask:{actionKey,uncertain,types,scales,extras,receiptBudget}});
+    },context,{extraTask:{actionKey,uncertain,types,extras,chartFields,receiptBudget}});
   },
-  browserCode:task=>makeStudioBrowserCode(runChart,task,surfaceCode,planChart,makeStudioReceipt,boundChartReceipt),
-  verifyCode:task=>makeStudioVerifyCode(runChart,task,surfaceCode,planChart,makeStudioReceipt,boundChartReceipt),
+  browserCode:task=>makeStudioBrowserCode(runChart,task,surfaceCode,planChart,chartValue,chartX,makeStudioReceipt,boundChartReceipt),
+  verifyCode:task=>makeStudioVerifyCode(runChart,task,surfaceCode,planChart,chartValue,chartX,makeStudioReceipt,boundChartReceipt),
   validateReceipt({parameters},outcome) {
     if (outcome.status!=='SUCCEEDED') return;
     const result=outcome.output;
+    const agrees=(actual,patch)=>Object.entries(patch??{}).every(([key,value])=>
+      actual[key]===(['column','labels_column'].includes(key)?value??'':chartValue(key,value)));
     if (outcome.phase!=='verified' || Object.keys(identity).some(key=>result[key]!==parameters[key])
       || parameters.view_guid && (result.view_guid!==parameters.view_guid || result.created)
       || result.created && !parameters.create_if_missing
       || result.returned_to_scenario!==parameters.return_to_scenario
       || parameters.horizontal!==undefined && result.horizontal!==parameters.horizontal
-      || Object.entries(parameters.x??{}).some(([key,value])=>result.x[key]!==(value??''))
+      || !agrees(result.x,chartX(result.axes.x)) || !agrees(result.x,parameters.x)
+      || Object.entries(parameters.axes??{}).some(([name,patch])=>!agrees(result.axes[name],patch))
+      || !agrees(result.options,parameters.options)
       || parameters.series_delete==='all' && (result.series_total!==0 || result.series.length!==0)
       || result.series.some((series,i)=>series.index!==i || series.sample_points.length>series.point_count))
       throw Error('Chart receipt differs from the admitted request');
@@ -106,61 +118,7 @@ export const visualizerChartOp={
   inspectInstruction:'Inspect the original operation before applying Chart settings again.',
 };
 
-function planChart(task,state,fields) {
-  const request=task.parameters;
-  const refusal=code=>({refusal:code});
-  const unavailable=()=>refusal('VISUALIZER_FIELD_UNAVAILABLE');
-  const hasField=(value,role)=>value==null || fields.some(field=>field.name===value && field[role]);
-  const x={...state.x};
-  for (const [key,value] of Object.entries(request.x??{})) {
-    if (key==='scale') continue;
-    if (!hasField(value,key==='column'?'can_x':'can_labels')) return unavailable();
-    x[key]=value??'';
-  }
-  const pickedDate=Boolean(request.x?.column && request.x.column!==state.x.column
-    && fields.some(field=>field.name===request.x.column && field.data_type==='dtDateTime'));
-  x.scale=request.x?.scale??(pickedDate?'datetime':x.scale);
-
-  const series=state.series.map(row=>({...row}));
-  const updates=[], additions=[];
-  for (const patch of [...request.series_update??[],...request.series_add??[]]) {
-    const {index,...changes}=patch;
-    const old=index===undefined?null:series[index];
-    if (index!==undefined && !old) return refusal('CHART_SERIES_OUT_OF_RANGE');
-    const type=changes.type??old?.type??'line';
-    for (const key of ['y','y_max','color_field','size_field']) {
-      if (!Object.hasOwn(changes,key)) continue;
-      if (task.extras[key] && !task.extras[key].includes(type)) return refusal('CHART_EXTRA_FIELD_UNSUPPORTED');
-      if (!hasField(changes[key],'can_y')) return unavailable();
-      changes[key]??='';
-    }
-    const row={...old,...changes,type};
-    if (!old) {
-      additions.push(row);
-      series.push(row);
-    } else {
-      updates.push({index,row:{name:old.name,...changes,type}});
-      series[index]=row;
-    }
-  }
-  const move=request.series_move;
-  if (move) {
-    if (move.from_index>=series.length || move.to_index>=series.length) return refusal('CHART_SERIES_OUT_OF_RANGE');
-    series.splice(move.to_index,0,series.splice(move.from_index,1)[0]);
-  }
-  const deletes=request.series_delete==='all'?series.map((_,i)=>i):[...new Set(request.series_delete??[])];
-  if (deletes.some(i=>i>=series.length)) return refusal('CHART_SERIES_OUT_OF_RANGE');
-  const remaining=series.filter((_,i)=>!deletes.includes(i));
-  const heatmap=remaining.some(row=>row.type==='heatmap');
-  if (x.scale==='datetime' && heatmap) return refusal('CHART_HEATMAP_DATETIME_UNSUPPORTED');
-  return {
-    x,series:remaining,updates,additions,move,deletes,
-    axesFirst:state.x.scale==='datetime' && heatmap,
-    horizontal:request.horizontal??state.horizontal,
-  };
-}
-
-async function runChart(page,task,runtime,poll,evaluate,surface,plan,receipt,boundReceipt) {
+async function runChart(page,task,runtime,poll,evaluate,surface,plan,normalize,projectX,receipt,boundReceipt) {
   const q=task.parameters;
   const {document_id,workflow_id,node_id,output_port}=q;
   let port, view, modal, effect=false, launched=false, entered=false, returned=false, created=false, stage='scenario';
@@ -218,23 +176,18 @@ async function runChart(page,task,runtime,poll,evaluate,surface,plan,receipt,bou
       }
     }
   };
-  const axis=async target=>{
-    await editor('axes');
-    const initial=await wait('axis_state');
-    if (!target || Object.keys(target).every(key=>target[key]===initial[key])) {
-      await close();
-      return initial;
-    }
-    await setLinks({LinkEditor:target.column,'LinkEditor-1':target.labels_column});
-    await wait('set_scale',target.scale);
-    await close(true);
-    return axis();
-  };
-  const seriesState=async()=>{
-    await editor('series');
-    const rows=await wait('series_state');
+  const readEditor=async(kind,step)=>{
+    await editor(kind);
+    const state=await wait(step);
     await close();
-    return rows;
+    return state;
+  };
+  const applyFields=async(step,arg)=>{
+    const {point}=await wait(step,arg);
+    if (point) {
+      await mouse(point);
+      if ((await wait(step,arg)).point) throw Error('Chart color did not reset');
+    }
   };
   const editSeries=async(index,row)=>{
     const editable=await wait('select_series',{index,type:row.type});
@@ -245,9 +198,24 @@ async function runChart(page,task,runtime,poll,evaluate,surface,plan,receipt,bou
       'LinkEditor-5':editable.size_field?row.size_field:undefined,
     });
     if (row.name!==undefined) await wait('set_title',row.name);
+    const style=Object.fromEntries(Object.keys(task.chartFields.series)
+      .filter(key=>Object.hasOwn(row,key)).map(key=>[key,row[key]]));
+    if (Object.keys(style).length) await applyFields('set_series_style',style);
   };
 
-  if (task.verifyOnly) return inspect('recover');
+  if (task.verifyOnly) {
+    const result=await inspect('recover');
+    if (result.status!=='SUCCEEDED' || result.output.returned_to_scenario) return result;
+    ({port_guid:port,view_guid:view}=result.output);
+    try {
+      const axes=await readEditor('axes','axis_state');
+      const rows=await readEditor('series','series_state');
+      const options=await readEditor('options','options_state');
+      return await inspect('recover_settings',{axes,rows,options});
+    } finally {
+      if (modal && await inspect('editor_present')) await close();
+    }
+  }
   try {
     if (!await inspect('on_graph')) return outcome('NOT_APPLIED','VISUALIZER_SCENARIO_REQUIRED');
     const target=await wait('target');
@@ -272,8 +240,10 @@ async function runChart(page,task,runtime,poll,evaluate,surface,plan,receipt,bou
 
     if (!view) {
       if (q.action==='configure') {
-        const blank={x:{column:'',labels_column:'',scale:'linear'},series:[],horizontal:false};
-        const preflight=plan(task,blank,source.fields);
+        const axis={scale:'linear',user_range:false,min:null,max:null};
+        const blank={axes:{x:{...axis,column:'',labels_column:''},left:axis,right:axis},
+          options:{stacking:'none'},series:[],horizontal:false};
+        const preflight=plan(task,blank,source.fields,normalize);
         if (preflight.refusal) return await refuse(preflight.refusal);
       }
       await click('vendor');
@@ -283,16 +253,31 @@ async function runChart(page,task,runtime,poll,evaluate,surface,plan,receipt,bou
     }
     await click('card');
     const info=await wait('chart');
-    let x=await axis(), rows=await seriesState();
+    let axes=await readEditor('axes','axis_state'), rows=await readEditor('series','series_state');
+    let options=await readEditor('options','options_state');
+    let x=projectX(axes.x);
     let horizontal=info.horizontal;
     if (q.action==='configure') {
-      const expected=plan(task,{x,series:rows,horizontal},info.fields);
+      const expected=plan(task,{axes,options,series:rows,horizontal},info.fields,normalize);
       if (expected.refusal) {
         if (effect) throw Error(expected.refusal);
         return await refuse(expected.refusal);
       }
       const applyAxes=async()=>{
-        if (JSON.stringify(x)!==JSON.stringify(expected.x)) x=await axis(expected.x);
+        if (JSON.stringify(axes)===JSON.stringify(expected.axes)) return;
+        await editor('axes');
+        for (const [name,target] of Object.entries(expected.axes)) {
+          const patch=Object.fromEntries(Object.entries(target).filter(([key,value])=>axes[name][key]!==value));
+          if (!Object.keys(patch).length) continue;
+          if (name==='x' && ('column' in patch || 'labels_column' in patch)) {
+            await wait('axis_tab','x');
+            await setLinks({LinkEditor:patch.column,'LinkEditor-1':patch.labels_column});
+          }
+          await wait('set_axis',{name,patch:{...patch,scale:target.scale,user_range:target.user_range}});
+        }
+        await close((await wait('apply_enabled')).enabled);
+        axes=await readEditor('axes','axis_state');
+        x=projectX(axes.x);
       };
       if (expected.axesFirst) {
         await applyAxes();
@@ -334,18 +319,27 @@ async function runChart(page,task,runtime,poll,evaluate,surface,plan,receipt,bou
         }
         const {enabled}=await wait('apply_enabled');
         await close(enabled);
-        rows=await seriesState();
+        rows=await readEditor('series','series_state');
       }
       if (!expected.axesFirst) await applyAxes();
-      if (horizontal!==expected.horizontal) {
+      if (q.options) {
+        const patch=Object.fromEntries(Object.keys(q.options).map(key=>[key,expected.options[key]]));
+        await editor('options');
+        await applyFields('set_options',{patch,horizontal:expected.horizontal});
+        await close((await wait('apply_enabled')).enabled);
+        options=await readEditor('options','options_state');
+        horizontal=(await wait('chart',expected.horizontal)).horizontal;
+        if (Object.entries(patch).some(([key,value])=>options[key]!==value)) throw Error('Unexpected chart options');
+      } else if (horizontal!==expected.horizontal) {
         await click('invert',null,{mutation:true});
         horizontal=(await wait('chart',expected.horizontal)).horizontal;
+        options=await readEditor('options','options_state');
       }
-      if (JSON.stringify(x)!==JSON.stringify(expected.x) || expected.series.length!==rows.length
+      if (JSON.stringify(axes)!==JSON.stringify(expected.axes) || expected.series.length!==rows.length
         || expected.series.some((row,i)=>Object.entries(row).some(([key,value])=>rows[i][key]!==value)))
         throw Error('Unexpected chart settings');
     }
-    const observation={x,rows,rowCount:source.rowCount,horizontal};
+    const observation={x,axes,rows,options,rowCount:source.rowCount,horizontal};
     let signature;
     const series=await poll(page,task.deadline-5000,async()=>{
       const current=await inspect('render',observation);
@@ -357,9 +351,9 @@ async function runChart(page,task,runtime,poll,evaluate,surface,plan,receipt,bou
     },{label:'render'});
     const result=boundReceipt(outcome('SUCCEEDED',null,{
       document_id,workflow_id,node_id,output_port,port_guid:port,view_guid:view,created,
-      returned_to_scenario:q.return_to_scenario,fields:info.fields,x,horizontal,series,
+      returned_to_scenario:q.return_to_scenario,fields:info.fields,x,axes,options,horizontal,series,
     }),task.receiptBudget);
-    // An open chart is rechecked against the original render, including omitted samples.
+    // Keep the full observations for recovery, including rows and samples omitted from the receipt.
     await remember({result,observation,series:q.return_to_scenario?undefined:series});
     if (q.return_to_scenario) await returnToGraph();
     return result;
