@@ -3,6 +3,7 @@ import argparse
 import csv
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -55,6 +56,8 @@ FLAT_ACTION = re.compile(r"^\|\s*([A-Z]+-[0-9]+)\s*\|", re.M)
 ACTION = "ID|Условие|Действие|Результат|Studio|Цель|Агент|Основание|Переход|Связь|Общее действие"
 MATRIX = "№|Состояние|Действия|Пояснение"
 TECH = "Действия|Наблюдение|Как проверить|Основание|Эффект|Просьбы"
+DOM_CONTROLS = "Область / диалог|Контрол / назначение|data-tid / ExtJS-класс|Механика чтения и изменения"
+DOM_PASSPORT_HEADING = re.compile(r"^## Паспорт DOM / ExtJS\b", re.MULTILINE)
 
 
 def migrate(source, directory):
@@ -178,7 +181,7 @@ def index_rows(index):
     return list(rows.values())
 
 
-def lint(files, previous, frozen_ids=None):
+def lint(files, previous, frozen_ids=None, require_dom_passport=()):
     if "index.tsv" not in files:
         raise ValueError("missing index.tsv")
     areas = {}
@@ -198,7 +201,7 @@ def lint(files, previous, frozen_ids=None):
 
     request_ids = {row["id"] for row in requests}
     known_ids = (frozen_ids | {key for kind, key in previous if kind == "action"}) if frozen_ids is not None else None
-    action_ids = lint_components(files, request_ids, known_ids)
+    action_ids = lint_components(files, request_ids, known_ids, require_dom_passport)
     expected_previous = previous | ({("action", key) for key in frozen_ids} if frozen_ids is not None else set())
     current = {("request", key) for key in request_ids} | {("action", key) for key in action_ids}
     if action_ids:
@@ -281,8 +284,98 @@ def has_blocker(text):
     return bool(re.search(r"Причина — \S.+Продолжить — \S", text))
 
 
+def strip_fences(markdown):
+    out = []
+    fence = ""
+    for line in markdown.splitlines():
+        boundary = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)", line)
+        if boundary:
+            marker, suffix = boundary.groups()
+            if fence:
+                if marker.startswith(fence) and not suffix.strip(" \t"):
+                    fence = ""
+                continue
+            if marker[0] == "~" or "`" not in suffix:
+                fence = marker
+                continue
+        if not fence:
+            out.append(line)
+    return "\n".join(out)
+
+
+def heading_slugs(markdown):
+    seen = Counter()
+    slugs = set()
+    for title in re.findall(r"^#{1,6}\s+(.+?)\s*#*$", strip_fences(markdown), flags=re.MULTILINE):
+        clean = re.sub(r"\[([^\]\n]+)\]\([^)\n]+\)", r"\1", title)
+        clean = re.sub(r"[`*_~]", "", clean.strip()).lower()
+        clean = re.sub(r"[^\w\s-]", "", clean, flags=re.UNICODE)
+        base = clean.replace(" ", "-")
+        count = seen[base]
+        seen[base] += 1
+        slugs.add(base if count == 0 else f"{base}-{count}")
+    return slugs
+
+
+def has_substantive_text(body):
+    for line in body.splitlines():
+        raw = line.strip()
+        if not raw or raw.startswith("|"):
+            continue
+        stripped = raw.lstrip("-*•").strip()
+        if stripped and stripped not in {"-", "—"}:
+            return True
+    return False
+
+
+def validate_dom_passport(files, path):
+    prose = strip_fences(files[path])
+    match = DOM_PASSPORT_HEADING.search(prose)
+    if not match:
+        return False
+    rest = prose[match.end():]
+    next_h2 = re.search(r"^## ", rest, flags=re.MULTILINE)
+    section = rest[:next_h2.start()] if next_h2 else rest
+    parts = re.split(r"^### ([^\n]+)\n?", section, flags=re.MULTILINE)
+    subsections = [(title.strip(), body) for title, body in zip(parts[1::2], parts[2::2])]
+    stand = next((body for title, body in subsections if title.startswith("Конфигурация стенда и политики")), None)
+    if stand is None or not has_substantive_text(stand):
+        raise ValueError(f"{path}: Паспорт DOM / ExtJS: отсутствует или пуст подраздел «Конфигурация стенда и политики»")
+    controls = next((body for title, body in subsections if title.startswith("Контролы и селекторы")), None)
+    if controls is None:
+        raise ValueError(f"{path}: Паспорт DOM / ExtJS: отсутствует подраздел «Контролы и селекторы»")
+    rows = table({path: controls}, path, DOM_CONTROLS)
+    for row in rows:
+        if any(cell in {"-", "—"} for cell in row):
+            raise ValueError(f"{path}: Паспорт DOM / ExtJS: заглушка в строке контролов ({row[1]})")
+        if any(DRAFT_BOILERPLATE.search(cell) for cell in row):
+            raise ValueError(f"{path}: Паспорт DOM / ExtJS: черновая обёртка в строке контролов ({row[1]})")
+    mechanics = next((body for title, body in subsections if title.startswith("Опасные механики")), None)
+    if mechanics is None or not has_substantive_text(mechanics):
+        raise ValueError(f"{path}: Паспорт DOM / ExtJS: отсутствует или пуст подраздел «Опасные механики»")
+    return True
+
+
+def validate_internal_links(files, page_path, slugs_cache):
+    prose = re.sub(r"`[^`\n]+`", "", strip_fences(files[page_path]))
+    for target in re.findall(r"(?<!!)\[[^\]\n]+\]\(([^)\s]+)\)", prose):
+        if target.startswith(("http://", "https://", "mailto:")):
+            continue
+        file_part, _, frag = target.partition("#")
+        dest = page_path if not file_part else posixpath.normpath(posixpath.join(posixpath.dirname(page_path), file_part))
+        if dest.startswith(".."):
+            continue
+        if dest not in files:
+            raise ValueError(f"{page_path}: битая ссылка или якорь ({target})")
+        if frag and not re.fullmatch(r"L\d+(?:-L\d+)?", frag):
+            if dest not in slugs_cache:
+                slugs_cache[dest] = heading_slugs(files[dest])
+            if unquote(frag).lower() not in slugs_cache[dest]:
+                raise ValueError(f"{page_path}: битая ссылка или якорь ({target})")
+
+
 def validate_action(path, row, by_id):
-    key, _, _, result, studio, target, _, evidence, _, link, _ = row
+    key, _, _, result, studio, target, agent, evidence, _, link, _ = row
     if not re.fullmatch(CARD_ID, key) or key in by_id:
         raise ValueError(f"{path}: неверный ID или повтор {key}")
     if any(row[i] not in scale for i, scale in enumerate(SCALES, 4)):
@@ -302,6 +395,8 @@ def validate_action(path, row, by_id):
         raise ValueError(f"{path}: {key}: нужно наблюдение Studio")
     if studio == "Противоречие" and len(seen) < 2:
         raise ValueError(f"{path}: {key}: нужны два наблюдения")
+    if agent != "Не установлено" and not AGENT_SOURCE.search(evidence):
+        raise ValueError(f"{path}: {key}: нет основания оценки агента (A/K/LAB)")
     if (target == "Требуется" and link != "—") or (target == "Требует решения" and link in {"-", "—"}):
         raise ValueError(f"{path}: {key}: неверная связь")
     if SYNTHETIC_E9.search(evidence):
@@ -335,13 +430,20 @@ def references(text, allowed, groups, where):
     return result
 
 
-def lint_components(files, requests, known_ids=None):
+def lint_components(files, requests, known_ids=None, require_dom_passport=()):
     folders = sorted({p.split("/")[1] for p in files if p.startswith("components/") and p.count("/") >= 2})
     if not folders:
+        if require_dom_passport:
+            raise ValueError(f"--require-dom-passport: нет каталогов компонентов ({', '.join(require_dom_passport)})")
         return set()
+    required_dom = set(require_dom_passport)
+    unknown_dom = sorted(name for name in required_dom if name != "all" and name not in folders)
+    if unknown_dom:
+        raise ValueError(f"--require-dom-passport: неизвестный компонент ({', '.join(unknown_dom)})")
     by_id = {}
     components = {}
     summary = []
+    slugs_cache = {}
     for folder in folders:
         path = f"components/{folder}/actions.md"
         components[folder] = table(files, path, ACTION)
@@ -370,10 +472,11 @@ def lint_components(files, requests, known_ids=None):
         for page in ("README.md", "actions.md", "technical.md"):
             page_path = prefix + page
             if page_path in files:
-                prose = re.sub(r"```.*?```", "", files[page_path], flags=re.S)
+                prose = strip_fences(files[page_path])
                 jargon = PROCESS_JARGON.search(prose)
                 if jargon:
                     raise ValueError(f"{page_path}: служебная пометка или черновой маркер ({jargon.group(0)})")
+                validate_internal_links(files, page_path, slugs_cache)
         readme = prefix + "README.md"
         ids = {row[0] for row in rows}
         shared = set()
@@ -434,6 +537,9 @@ def lint_components(files, requests, known_ids=None):
                     raise ValueError(f"{tech}: {names}: повтор действия в способе проверки")
         if (ids & main_ids) - noted:
             raise ValueError(f"{tech}: технические сведения отсутствуют для {sorted((ids & main_ids) - noted)}")
+        has_passport = validate_dom_passport(files, tech)
+        if ("all" in required_dom or folder in required_dom) and not has_passport:
+            raise ValueError(f"{tech}: отсутствует раздел «Паспорт DOM / ExtJS»")
         for row in rows:
             common = row[10]
             if common != "—" and row[6] != by_id[common][6] and (common in ids or row[0] not in local_agent):
@@ -605,7 +711,9 @@ def main():
     validation.add_argument("directory", type=Path)
     validation.add_argument("--staged", action="store_true", help="проверить содержимое индекса Git")
     validation.add_argument("--frozen", type=Path,
-                            help="каталог замороженной карты фазы 5 (проверить сохранность ID и запретить новые локальные дубли)")
+                            help="каталог замороженной карты до ревью (проверить сохранность ID и запретить новые локальные дубли)")
+    validation.add_argument("--require-dom-passport", action="append", default=[], metavar="COMPONENT",
+                            help="требовать раздел «Паспорт DOM / ExtJS» в technical.md для указанного компонента (или all)")
     commands.add_parser("summary").add_argument("directory", type=Path)
     selection = commands.add_parser("next")
     selection.add_argument("directory", type=Path)
@@ -629,7 +737,8 @@ def main():
             lint(staged_files(root, prefix) if args.staged else {
                 file.relative_to(args.directory).as_posix(): file.read_text(encoding="utf-8", errors="replace")
                 for file in args.directory.rglob("*") if file.is_file()
-            }, preserved_ids(root, prefix), frozen_action_ids(args.frozen) if args.frozen else None)
+            }, preserved_ids(root, prefix), frozen_action_ids(args.frozen) if args.frozen else None,
+                 args.require_dom_passport)
         else:
             rows = index_rows((args.directory / "index.tsv").read_text(encoding="utf-8"))
             result = ({field: Counter(row[field] for row in rows) for field in ("status", "priority")}
