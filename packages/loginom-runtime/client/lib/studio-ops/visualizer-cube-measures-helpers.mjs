@@ -121,7 +121,8 @@ export async function changeCubeMeasures(q, before, io, plan, same, readCalculat
     const others = before.filter(fact => fact !== target && fact.is_custom);
     await readCalculated(others.filter(fact => typeof fact.formula !== 'string'), io);
     const affected = others.filter(fact => {
-      const expression = fact.formula.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/gs, ' ');
+      // Match comments and strings together so delimiters inside either are ignored.
+      const expression = fact.formula.replace(/\/\/[^\n]*|\/\*.*?\*\/|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/gs, ' ');
       const references = expression.match(/(?:\.\s*)?[\p{L}\p{M}\p{N}_$]+/gu) ?? [];
       return references.some(reference => reference.toUpperCase() === name);
     }).map(fact => fact.name);

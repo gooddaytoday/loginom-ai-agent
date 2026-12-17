@@ -265,6 +265,28 @@ test('Dock requires consent to add a calculated fact that would shadow another f
   assert.equal(added.output.facts.find(fact => fact.is_custom && fact.name === 'RankAmt')?.formula, '6');
 });
 
+test('Dock requires consent when apostrophes in comments surround a formula reference', async () => {
+  const ui = await measuresFixture({
+    rankAmount: 'ordinary', derivedFormula: "// customer's revenue\nRankAmt.Sum\n// customer's revenue",
+  });
+  const result = await ui.run({ action: 'add_calculated', name: 'RankAmt', data_type: 'float', expression: '6' });
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error?.code, 'CUBE_DEPENDANTS_CONFIRMATION_REQUIRED');
+  assert.equal(ui.applies(), 0);
+});
+
+for (const [kind, derivedFormula] of [
+  ['block', '/* RankAmt.Sum */ Amount.Sum'],
+  ['line', '// RankAmt.Sum\nAmount.Sum'],
+]) {
+  test(`Dock permits shadowing when the only reference is in a ${kind} comment`, async () => {
+    const ui = await measuresFixture({ rankAmount: 'ordinary', derivedFormula });
+    const result = await ui.run({ action: 'add_calculated', name: 'RankAmt', data_type: 'float', expression: '6' });
+    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+    assert.deepEqual(result.output.warnings, []);
+  });
+}
+
 test('Dock requires consent to rename a calculated fact that would shadow another formula reference', async () => {
   const ui = await measuresFixture({ rankAmount: 'ordinary', derivedFormula: '2 * rankamt.Avg' });
   const original = await ui.run({ action: 'add_calculated', name: 'Candidate', data_type: 'float', expression: 'RankAmt.Sum' });
