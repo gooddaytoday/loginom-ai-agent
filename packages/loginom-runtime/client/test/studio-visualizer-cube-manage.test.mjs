@@ -245,6 +245,26 @@ test('card_cut confirms the Cut buffer and card_paste moves the Cube to another 
   assert.deepEqual((await f.success({action:'cards_list'})).cards, []);
 });
 
+test('a second card_cut waits for the selected Cube to replace the previous Cut buffer', async t => {
+  const f = await fixture(t, {delayedCut:true});
+  const {cloned_view_guid} = await f.success({action:'card_clone'});
+  await f.success({action:'card_cut', view_guid:first});
+
+  await f.success({action:'card_cut', view_guid:cloned_view_guid});
+
+  assert.deepEqual(f.cutClipboard(), [cloned_view_guid]);
+});
+
+test('card_paste back onto the Cut source port waits for completion and returns the original GUID', async t => {
+  const f = await fixture(t, {delayedPaste:true});
+  await f.success({action:'card_cut'});
+
+  const {pasted_view_guids} = await f.success({action:'card_paste'});
+
+  assert.deepEqual(pasted_view_guids, [first]);
+  assert.equal(f.cutClipboard(), null);
+});
+
 test('card_paste refuses a cut Chart before activating Paste', async t => {
   const f = await fixture(t, {otherCard:true, cutClipboard:[other]});
   await f.refuse({action:'card_paste', target_node_id:'target'}, 'VISUALIZER_INCOMPATIBLE_OUTPUT');
@@ -356,7 +376,7 @@ async function fixture(t,options={}) {
   const dom=el=>({el:{dom:el}});
   let seq=0, operation=0, downloaded=0, downloadDeletes=0, menuIds=0, browserCalls=0;
   let viewsRoot, reportRoot, currentReport, cubeRoot, dialog, editor, edit, selected=[], control=false;
-  let clipboard=options.cutClipboard && {cut:true,ids:options.cutClipboard};
+  let clipboard;
   const pendingStudioUpdates=[];
   let pasteActivations=0;
   let resolveDownload, lost=options.disconnect, lastStep, pivotGrid;
@@ -409,11 +429,20 @@ async function fixture(t,options={}) {
   class CubeView {}
   const sourceRows=new Map([[first,{name:'Sales',port:0,node:'source'}]]);
   if (options.otherCard) sourceRows.set(other,{name:'Sales',port:0,node:'source',chart:true});
+  const clipboardBuffer=(ids,Cut)=>({Cut,Nodes:ids.map(id=>({
+    id,
+    get_Guid:async()=>id,
+    get_Vendor:async()=>sourceRows.get(id).chart?new ChartViewVendor():new CubeViewVendor(),
+  }))});
+  if (options.cutClipboard) clipboard=clipboardBuffer(options.cutClipboard,true);
   globals.bg.viewers={common:{ModelViewsClipboard:{
-    IsPastable:()=>Boolean(clipboard && !clipboard.cut),
-    GetBuffer:()=>clipboard && {Nodes:clipboard.ids.map(id=>({
-      get_Vendor:async()=>sourceRows.get(id).chart?new ChartViewVendor():new CubeViewVendor(),
-    })),Cut:clipboard.cut},
+    IsPastable:()=>Boolean(clipboard && !clipboard.Cut),
+    GetBuffer:()=>{
+      const buffer=clipboard;
+      if (buffer?.Cut) clipboard=null;
+      return buffer;
+    },
+    SetBuffer:buffer=>{clipboard=buffer;},
   }}};
   const reportsTree=Object.assign(new ReportsTreeNode(),{ParentNode:pkg,entries:new Set(),children:new Map()});
   const nextId=()=>other.slice(0,-5)+String(++seq).padStart(5,'0');
@@ -521,7 +550,7 @@ async function fixture(t,options={}) {
     function setClipboard(cut) {
       const ids=[...selected];
       const update=()=>{
-        clipboard={cut,ids};
+        clipboard=clipboardBuffer(ids,cut);
         paste.disabled=false;
         paste.menu={};
       };
@@ -536,20 +565,24 @@ async function fixture(t,options={}) {
     }
     function pasteInto(port) {
       dismiss();
+      if (options.delayedPaste) pendingStudioUpdates.push(()=>applyPaste(port));
+      else applyPaste(port);
+    }
+    function applyPaste(port) {
       if (port===2) {
         modal('Выбран несовместимый с портом визуализатор','ok',()=>{});
         return;
       }
-      for (const [index,id] of clipboard.ids.entries()) {
+      for (const [index,{id}] of clipboard.Nodes.entries()) {
         const row=sourceRows.get(id);
-        if (clipboard.cut) Object.assign(row,{port,node:node.FGuid});
+        if (clipboard.Cut) Object.assign(row,{port,node:node.FGuid});
         else if (options.staggerPaste && index>0) pendingStudioUpdates.push(()=>{
           sourceRows.set(nextId(),{...row,port,node:node.FGuid});
           openViews();
         });
         else sourceRows.set(nextId(),{...row,port,node:node.FGuid});
       }
-      if (clipboard.cut) clipboard=null;
+      if (clipboard.Cut) clipboard=null;
       openViews();
     }
     const paste=cmp(el(viewsRoot,viewsTid+';btnPaste',()=>{
@@ -785,6 +818,6 @@ async function fixture(t,options={}) {
   return {run,success,refuse,runtime,artifacts,browserCall:()=>interruptedCall,browserCalls:()=>browserCalls,downloads:()=>downloaded,
     downloadDeletes:()=>downloadDeletes,atGraph:()=>controller.FController===scenario,
     atViews:()=>controller.FController instanceof ViewsForm,
-    pasteActivations:()=>pasteActivations,cutClipboard:()=>clipboard?.cut?clipboard.ids:null,
+    pasteActivations:()=>pasteActivations,cutClipboard:()=>clipboard?.Cut?clipboard.Nodes.map(node=>node.id):null,
     exportFiles:()=>readdir(join(artifacts,'cube-exports'))};
 }

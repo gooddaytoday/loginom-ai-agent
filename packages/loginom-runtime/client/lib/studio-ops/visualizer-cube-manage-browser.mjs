@@ -4,6 +4,13 @@ export async function cubeManageSteps(rt, context) {
   if (!views) return null;
   const {step, view, arg} = state;
   const {model} = session;
+  const peekClipboard = () => {
+    const clip = globalThis.bg?.viewers?.common?.ModelViewsClipboard;
+    const buf = clip?.GetBuffer?.();
+    // Studio 7.4.2 consumes Cut buffers on GetBuffer, even during a readiness probe.
+    if (buf?.Cut && typeof clip?.SetBuffer === 'function') clip.SetBuffer(buf);
+    return {clip, buf};
+  };
   if (step === 'report_paste_result') {
     const panel = model.FPortList?.[binding.port]?.Panel;
     if (!panel) return null;
@@ -16,20 +23,29 @@ export async function cubeManageSteps(rt, context) {
     }
     if (!clear || model.FActiveViewGuid) return null;
     const added = byPort.filter(id => !arg.existing.includes(id));
-    return added.length >= arg.expected && added.every(id => getName(id)) ? {ids: added} : null;
+    if (added.length >= arg.expected && added.every(id => getName(id))) return {ids: added};
+    if (arg.cut && arg.cutGuids.length === arg.expected
+        && arg.cutGuids.every(id => arg.existing.includes(id) && byPort.includes(id) && getName(id))) {
+      const {clip, buf} = peekClipboard();
+      // IsPastable alone can be false while a Cut buffer is still populated.
+      if (!clip?.IsPastable?.() && !buf?.Nodes?.length) return {ids: arg.cutGuids};
+    }
+    return null;
   }
   if (!menuClear) return null;
   if (step === 'report_clipboard_ready') {
     if (!clear || model.FActiveViewGuid) return null;
-    const buf = globalThis.bg?.viewers?.common?.ModelViewsClipboard?.GetBuffer?.();
+    const {buf} = peekClipboard();
     const panel = model.FPortList?.[binding.port]?.Panel;
-    return Array.isArray(buf?.Nodes) && buf.Nodes.length === arg.count && Boolean(buf.Cut) === arg.cut
-      && panel && arg.ids.every(id => model.FViewDescList?.[id]?.PortPanel === panel && getName(id));
+    if (!Array.isArray(buf?.Nodes) || buf.Nodes.length !== arg.count || Boolean(buf.Cut) !== arg.cut) return null;
+    const guids = new Set(await Promise.all(buf.Nodes.map(node => node?.get_Guid?.())));
+    return panel && arg.ids.every(id => guids.has(id) && model.FViewDescList?.[id]?.PortPanel === panel && getName(id));
   }
   if (step === 'report_clipboard_cube_check') {
     if (!clear || model.FActiveViewGuid) return null;
     const bg = globalThis.bg;
-    const nodes = bg?.viewers?.common?.ModelViewsClipboard?.GetBuffer?.()?.Nodes;
+    const {buf} = peekClipboard();
+    const nodes = buf?.Nodes;
     // Studio 7.4.2 reports IsPastable() as false for Cut even when Paste is enabled.
     if (!Array.isArray(nodes) || !nodes.length) {
       return {refusal: 'CUBE_CLIPBOARD_EMPTY'};
@@ -41,10 +57,12 @@ export async function cubeManageSteps(rt, context) {
         const vendor = await node?.get_Vendor?.();
         if (!await vendor?.QueryInterface?.(bg.IBGCubeViewVendor)) return incompatible;
       }
+      const guids = (await Promise.all(nodes.map(node => node?.get_Guid?.())))
+        .filter(id => typeof id === 'string' && id.length > 0);
+      return {count: nodes.length, cut: Boolean(buf.Cut), guids};
     } catch {
       return incompatible;
     }
-    return {count: nodes.length};
   }
   const cube = model.FViewDescList?.[view]?.BaseView;
   const cubeRoot = cube?.FView?.el?.dom;
@@ -209,6 +227,8 @@ export async function runCubeManage(page, task, runtime, poll, evaluate, surface
       const result = await wait('report_paste_result', {
         existing: inventory.cards.map(row => row.view_guid),
         expected: clipboard.count,
+        cut: clipboard.cut,
+        cutGuids: clipboard.guids,
       });
       if (result.incompatible) {
         await click('message_ok','incompatible');
