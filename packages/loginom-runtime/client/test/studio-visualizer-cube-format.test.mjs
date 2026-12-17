@@ -1,0 +1,293 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { createActionRuntime } from '../lib/executor.mjs';
+import { createStudioFixture } from './support/studio-fixture.mjs';
+import { findStudioOp } from '../lib/studio-ops/registry.mjs';
+
+const tool = 'dock_visualizer_cube_format';
+
+test('Cube formatting is available through the Dock studio registry', () => {
+  assert.equal(findStudioOp(tool)?.tool.name, tool);
+});
+
+test('read lists each display and only dimensions on the axes', async () => {
+  const ui = activeCube();
+  const result = await ui.run({ action: 'read' });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.facts.map(({ fact, agg, display }) => [fact, agg, display]),
+    [['Amount', 1, 0], ['Amount', 1, 1]]);
+  assert.deepEqual(result.output.dimensions.map(({ name }) => name), ['Period', 'Region', 'Stamp']);
+  assert.equal(result.output.dimensions[1].format_enabled, null);
+  assert.equal(result.output.package_saved, false);
+  assert.equal(result.output.returned_to_scenario, true);
+  assert.equal(ui.applies(), 0);
+});
+
+const amount = { target_type: 'fact', fact: 'Amount', agg: 1, display: 0 };
+const period = { target_type: 'dimension', dimension: 'Period' };
+const mask = '-0.0"p";(0.0)"n"';
+
+test('batch applies once, rereads both targets and verifies colour from rendered sign', async () => {
+  const ui = activeCube();
+  const result = await ui.run({ action: 'configure', return_to_scenario: false, targets: [
+    { ...amount, custom_format: mask, align: 'center', negative_red: true },
+    { ...period, decimals: 2 },
+  ] });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(ui.applies(), 1);
+  assert.equal(result.output.facts[0].custom_format, mask);
+  assert.equal(result.output.facts[0].sample_result, '-1234,6p');
+  assert.equal(result.output.facts[1].decimals, 0);
+  assert.equal(result.output.dimensions[0].decimals, 2);
+  assert.deepEqual(result.output.rendered.map(({ text, negative_red }) => [text, negative_red]),
+    [['-12,0p', true], ['(12,0)n', false], ['2025,00', null]]);
+  const reset = await ui.run({ action: 'configure', targets: [{ ...amount, custom_format: null }] });
+  assert.equal(reset.status, 'SUCCEEDED', reset.error?.message);
+  assert.equal(reset.output.facts[0].use_custom_format, false);
+  assert.equal(reset.output.facts[0].align, 'center');
+});
+
+test('refuses the whole batch before Apply when any target or format is unavailable', async () => {
+  for (const [target, code] of [
+    [{ ...amount, display: 88 }, 'CUBE_FORMAT_TARGET_NOT_FOUND'],
+    [{ ...amount, display: 1, custom_format: '0;0;0;0;0' }, 'CUBE_FORMAT_INVALID'],
+    [{ ...amount, decimals: 1 }, 'CUBE_FORMAT_INVALID'],
+    [{ ...period, negative_red: false }, 'CUBE_FORMAT_UNSUPPORTED'],
+    [{ ...period, dimension: 'Region', decimals: 1 }, 'CUBE_FORMAT_UNSUPPORTED'],
+    [{ ...period, dimension: 'FilterOnly', decimals: 1 }, 'CUBE_FORMAT_DIMENSION_UNAVAILABLE'],
+  ]) {
+    const ui = activeCube();
+    const result = await ui.run({ action: 'configure', targets: [{ ...amount, decimals: 3 }, target] });
+    assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+    assert.equal(result.error.code, code);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(ui.applies(), 0);
+  }
+});
+
+test('an exact date preset is reread and verified on a column header', async () => {
+  const ui = activeCube();
+  const result = await ui.run({ action: 'configure', targets: [
+    { target_type: 'dimension', dimension: 'Stamp', date_format: 'DD MMMM YYYY' },
+  ] });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.dimensions.find(row => row.name === 'Stamp').date_format, 'DD MMMM YYYY');
+  assert.deepEqual(result.output.rendered, [
+    { target_type: 'dimension', name: 'Stamp', text: '01 января 2025', negative_red: null },
+  ]);
+});
+
+test('an incorrect negative-cell class after Apply leaves the result unconfirmed', async () => {
+  const ui = activeCube({ wrongColour: true });
+  const result = await ui.run({ action: 'configure', targets: [{ ...amount, custom_format: mask }] });
+  assert.equal(result.status, 'AMBIGUOUS', result.error?.message);
+  assert.equal(result.error.code, 'CUBE_RESULT_UNCONFIRMED');
+  assert.equal(ui.applies(), 1);
+});
+
+function activeCube({ wrongColour = false } = {}) {
+  const fixture = createStudioFixture();
+  const { controller, document, globals, workflow, workspaceContext, prepReceipt, addElement } = fixture;
+  const state = workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
+  const { prefix } = state.workflow_ref;
+  const scenario = controller.FController;
+  const graph = addElement(document.body, 'div', { tid: prefix + ';ModelForm;cmpDiagram' });
+  scenario.FDiagram = { FmxGraph: { container: graph } };
+  const crumbTid = prefix + ';workflow-crumb';
+  state.workflow_ref.navigation_path = [{ tid: crumbTid }];
+  const crumb = addElement(document.body, 'button', { tid: crumbTid, ext: { _node: { data: { node: workflow } } } });
+  crumb.rect = { x: 600, y: 80, width: 40, height: 24 };
+  const dom = el => ({ el: { dom: el } });
+  const node = { FGuid: 'source', FCell: {}, data: { Status: 4 } };
+  const socket = { Status: 3 };
+  const port = { FGuid: '11111111-1111-1111-1111-111111111111', parent: node, data: { Socket: socket },
+    FCell: { parent: node.FCell } };
+  node.FPorts = [{ FCollection: [port] }];
+  prepReceipt.cubeTarget = { node, output: port, socket, outputTid: prefix + ';Graph;Source;Output_Data-0' };
+  const viewsTid = prefix + ';ViewsForm';
+  const views = addElement(document.body, 'div', { tid: viewsTid });
+  const portPanel = dom(addElement(views, 'div', { tid: viewsTid + ';cntPorts;' + port.FGuid }));
+  const cubeTid = viewsTid + ';CubeView';
+  const cube = addElement(views, 'div', { tid: cubeTid });
+  const dialogTid = cubeTid + ';CubeFormatPanel';
+  const dialog = addElement(document.body, 'div', { tid: dialogTid, className: 'x-window' });
+  const btn = (parent, tid, x, activate) => {
+    const el = addElement(parent, 'button', { tid, ext: {} });
+    el.rect = { x, y: 280, width: 40, height: 24 };
+    el.activate = activate;
+  };
+  const field = initial => {
+    let value = initial;
+    return { getValue: () => value, setValue: next => { value = next; }, isValid: () => value !== '0;0;0;0;0' };
+  };
+  const defaultSettings = {
+    decimals: 0, format_enabled: true, thousands_separator: true, currency: '', exponential: false,
+    align: 1, negative_red: true, custom_format: '', use_custom_format: false,
+  };
+  const facts = [0, 1].map(display => ({ ...defaultSettings, name: 'Amount', display, type: 4 }));
+  const dimensions = [['Period', 4, 1], ['Region', 5, 1], ['Stamp', 2, 0], ['FilterOnly', 4, 2]]
+    .map(([name, type, axis]) => ({ ...defaultSettings, name, type, axis, date_format: 'DD/MM/YYYY' }));
+  const dimension = name => ({ get_SourceName: async () => name });
+  const collection = items => ({ get_Count: async () => items.length, getItem: async i => items[i] });
+  const editorTab = (name, data, fact) => {
+    addElement(dialog, 'button', { tid: dialogTid + ';pnlCasesDimensions;t.br;' + name });
+    const tab = addElement(dialog, 'div');
+    const tableEl = addElement(tab, 'div', { tid: dialogTid + (fact ? ';grdCases' : ';grdDimensions') });
+    const presets = ['DD/MM/YYYY', 'DD MMMM YYYY'].map(format => ({ get: () => format }));
+    let date;
+    const controls = {
+      cbbHAlignment: field(1), cbNegValuesRedColor: field(true), cntFormat: { checkboxCmp: field(true) },
+      cbFormatStr: field(false), edtFormatStr: field(''), edtDecimalDigit: field(0), cbThousand: field(true),
+      edtCurrency: field(''), cbScientific: field(false), edtSampleSource: field('1234,5678'), edtSampleResult: field(''),
+      grdDateFormat: {
+        getStore: () => ({ findRecord: (_field, format) => presets.find(preset => preset.get() === format) }),
+        getSelectionModel: () => ({ getSelection: () => date ? [date] : [], select: preset => { date = preset; } }),
+      },
+      colDateFormat: { dataIndex: 'Format' },
+    };
+    const byKey = {
+      align: controls.cbbHAlignment, negative_red: controls.cbNegValuesRedColor,
+      format_enabled: controls.cntFormat.checkboxCmp, use_custom_format: controls.cbFormatStr,
+      custom_format: controls.edtFormatStr, decimals: controls.edtDecimalDigit, thousands_separator: controls.cbThousand,
+      currency: controls.edtCurrency, exponential: controls.cbScientific,
+    };
+    let selected, draft, store;
+    const records = data.map((item, index) => ({
+      data: { Index: index, DataType: item.type, SubFunctionType: item.display, DisplayFunctionType: 1,
+        CaseDisplayName: item.name, DisplayName: item.name, DimensionType: item.axis },
+      set: () => {},
+    }));
+    const visible = records.filter(record => record.data.DimensionType !== 2);
+    const selection = {
+      getSelection: () => selected ? [selected] : [],
+      select(record) {
+        if (selected === record) return;
+        editor.ApplyChanges();
+        selected = record;
+        date = presets.find(preset => preset.get() === draft[record.data.Index].date_format);
+        for (const [key, cmp] of Object.entries(byKey)) cmp.setValue(draft[record.data.Index][key]);
+      },
+      deselectAll() { editor.ApplyChanges(); selected = null; },
+    };
+    const editor = {
+      Items: controls,
+      ApplyChanges() {
+        if (!selected) return;
+        const row = draft[selected.data.Index];
+        for (const [key, cmp] of Object.entries(byKey)) row[key] = cmp.getValue();
+        row.date_format = date?.get();
+      },
+      async TestDisplayFormat(mask) {
+        controls.edtSampleResult.setValue(mask ? '-1234,6p' : '1 235');
+      },
+    };
+    return {
+      ...dom(tab), table: { ...dom(tableEl), getSelectionModel: () => selection, getStore: () => store }, editor,
+      open() {
+        selected = null;
+        draft = structuredClone(data);
+        store = fixture.makeStore(records, { visibleRows: visible, filtered: !fact });
+        const items = data.map(item => fact ? { get_CubeCase: async () => ({ get_Name: async () => item.name }) }
+          : dimension(item.name));
+        store.getProxy = () => ({ getCollection: () => collection(items) });
+      },
+      apply() { editor.ApplyChanges(); data.splice(0, data.length, ...draft); },
+    };
+  };
+  const tabs = [editorTab('tb', facts, true), editorTab('tb-1', dimensions, false)];
+  let active;
+  const tabsCmp = { items: { getAt: i => tabs[i] }, getActiveTab: () => active, setActiveTab(tab) { active = tab; } };
+  const panel = { View: dom(dialog), Items: { pnlCasesDimensions: tabsCmp, grdCases: tabs[0].table, grdDimensions: tabs[1].table },
+    FCasesFormatPanelController: tabs[0].editor, FDimensionsFormatPanelController: tabs[1].editor };
+  const cells = addElement(cube, 'table');
+  const headers = addElement(cube, 'table');
+  const header = addElement(headers, 'td', { attrs: { 'data-x': '0', 'data-y': '0' } });
+  const label = addElement(header, 'div');
+  const columnHeaders = addElement(cube, 'table');
+  const dateHeader = addElement(columnHeaders, 'td', { attrs: { 'data-x': '0', 'data-y': '0' } });
+  const dateLabel = addElement(dateHeader, 'div');
+  const grid = {
+    Elements: { CellsContentEl: cells, RowHeaderTableEl: headers, ColHeaderTableEl: columnHeaders },
+    FCellStoreVersion: 0, FRowHeaderStoreVersion: 0, FColHeaderStoreVersion: 0,
+    FCellEls: [[], []],
+  };
+  const paint = () => {
+    const caption = dimensions[0].decimals ? '2025,00' : '2025';
+    label.textContent = caption;
+    dateLabel.textContent = dimensions[2].date_format === 'DD MMMM YYYY' ? '01 января 2025' : '01/01/2025';
+    grid.FColHeadersRaw = facts.map(({ display }) => [{ Level: 0, Caption: dateLabel.textContent },
+      { CaseNode: { CaseName: 'Amount', DisplayFunctionType: 1, Type: display } }]);
+    grid.FRowHeadersRaw = [[{ Level: 0, Caption: caption }], [{ Level: 0, Caption: caption }]];
+    grid.FCellRawData = [12, -12].map((n, y) => facts.map((fact, x) => {
+      const cell = grid.FCellEls[y][x] ??= addElement(cells, 'td');
+      const text = fact.use_custom_format ? (n > 0 ? '-12,0p' : '(12,0)n') : String(n);
+      cell.textContent = text;
+      cell.style.textAlign = ['left', 'right', 'center'][fact.align];
+      cell.className = fact.negative_red && text.startsWith('-') && !wrongColour
+        ? 'bg-viewers-cube-pivot-negativecell' : '';
+      return text;
+    }));
+  };
+  paint();
+  let applies = 0;
+  btn(cube, cubeTid + ';btnFormatCube', 200, () => {
+    tabs.forEach(tab => tab.open());
+    dialog.style.display = '';
+  });
+  const close = () => { dialog.style.display = 'none'; };
+  close();
+  btn(dialog, dialogTid + ';btnCancel', 250, close);
+  btn(dialog, dialogTid + ';btnApply', 300, () => {
+    applies++;
+    tabs.forEach(tab => tab.apply());
+    grid.FCellStoreVersion++;
+    grid.FRowHeaderStoreVersion++;
+    grid.FColHeaderStoreVersion++;
+    paint();
+    close();
+  });
+  class CubeView {}
+  class ViewsForm {}
+  class CubeViewVendor {}
+  const view = '22222222-2222-2222-2222-222222222222';
+  const base = Object.assign(new CubeView(), { FView: dom(cube), FStatus: 4, FCubeFormatPanel: panel, FPivotGrid: grid,
+    FCachedCubeView: { RowsDimensions: collection(dimensions.slice(0, 2).map(row => dimension(row.name))),
+      ColsDimensions: collection([dimension('Stamp')]) } });
+  const model = Object.assign(new ViewsForm(), { FView: dom(views), FModelNode: node.data, FActiveViewGuid: view,
+    FPortList: { [port.FGuid]: { Type: 0, Panel: portPanel } },
+    FViewDescList: { [view]: { PortPanel: portPanel, Vendor: new CubeViewVendor(), BaseView: base } } });
+  Object.assign(globals.bg, {
+    TBGDataType: { dtInteger: 4, dtFloat: 3, dtDateTime: 2, dtString: 5 },
+    TBGCubeDimensionType: { cdtCols: 0, cdtRows: 1, cdtFree: 2 },
+  });
+  let time = Date.now(), opId = 0;
+  class Clock extends Date { static now() { return time; } }
+  const page = {
+    evaluate: async code => structuredClone(await runInNewContext(code, { ...globals, Date: Clock })),
+    waitForTimeout: async ms => { time += ms; },
+    mouse: { click: async (x, y) => {
+      const el = document.elementFromPoint(x, y);
+      if (el === crumb) {
+        views.style.display = 'none';
+        graph.style.display = '';
+        controller.Node.data.node = workflow;
+        controller.FController = scenario;
+      } else el.activate();
+    } },
+  };
+  const runtime = createActionRuntime({
+    studioWorkspace: workspaceContext.studioWorkspace, pinned: { actions: new Map(), selectors: new Map() },
+    now: () => time, execute: code => runInNewContext(code, { Date: Clock })(page),
+  });
+  return { applies: () => applies, run(args) {
+    views.style.display = '';
+    graph.style.display = 'none';
+    controller.Node.data.node = { ParentNode: workflow, FGuid: node.FGuid, FModelNode: node.data };
+    controller.FController = model;
+    return runtime.runStudioOp(findStudioOp(tool), {
+      operation_id: 'format-' + (++opId), document_id: state.document_id, workflow_id: state.workflow_ref.workflow_id,
+      node_id: node.FGuid, output_port: 'Output_Data-0', ...args,
+    });
+  } };
+}
