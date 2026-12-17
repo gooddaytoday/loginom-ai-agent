@@ -1,4 +1,8 @@
 // Serialized with the Cube browser surface. Keep display text separate from raw values.
+export function normalizeCubeHeaderId(id) {
+  return id && typeof id === 'object' ? [id.DW0, id.DW1, id.DW2, id.DW3].join(':') : id ?? null;
+}
+
 export function readCubeMatrix(grid, { row_offset, col_offset, max_rows, max_cols }) {
   const rowHeaders = grid?.FRowHeadersRaw ?? [];
   const colHeaders = grid?.FColHeadersRaw ?? [];
@@ -8,7 +12,7 @@ export function readCubeMatrix(grid, { row_offset, col_offset, max_rows, max_col
     caption: String(part.Caption ?? ''),
     level: part.Level ?? null,
     index: part.Index ?? null,
-    header_id: part.HeaderID ?? null,
+    header_id: normalizeCubeHeaderId(part.HeaderID),
     total: Boolean(part.Total),
     expandable: Boolean(part.Expandable),
     expanded: Boolean(part.Expanded),
@@ -96,7 +100,7 @@ export function cubeHierarchyState(grid, { scope, axis, path, level, state }) {
       if (prefix.length === path.length && !part.Total
         && prefix.every((header, i) => String(header.Caption ?? '') === path[i])) {
         matches.push({ index, level: part.Level, expandable: Boolean(part.Expandable), expanded: Boolean(part.Expanded),
-          id: part.HeaderID ?? part.Index ?? null });
+          id: normalizeCubeHeaderId(part.HeaderID) ?? part.Index ?? null });
       }
     }
     const match = matches.find(item => item.expandable) ?? matches[0];

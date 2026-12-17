@@ -4,12 +4,12 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
   const grid = base.FPivotGrid;
   const q = task.parameters;
   const receivers = { rows: 'Row', columns: 'Col', filters: 'Filter' };
+  const collections = { rows: cache?.RowsDimensions, columns: cache?.ColsDimensions, filters: cache?.FreeDimensions };
   const names = Object.keys(receivers);
   const tid = el => el.getAttribute('data-tid');
   const end = (root, suffix) => rt.one(rt.all('[data-tid]', root)
     .filter(el => tid(el).endsWith(';' + suffix)), suffix);
   const panel = base.Items?.cntRowsDimsPanel;
-  const chip = (axis, name) => end(root, 'tlb' + receivers[axis] + 'DimReciever;' + name);
   const control = command => command.dimension
     ? end(root, 'tlb' + receivers[command.axis] + 'DimReciever;' + command.dimension + ';' + command.control)
     : end(root, command.control);
@@ -32,11 +32,7 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
     const overlay = rt.classifyOverlays();
     const menu = commandMenu(arg)?.el?.dom ?? rt.one(overlay.menus, 'Cube menu');
     if (overlay.foreignDialogs.length || overlay.blockingMasks.length || !rt.visible(menu)) return null;
-    const item = arg.item ? end(menu, arg.item) : rt.one(rt.all('[data-tid]', menu).filter(el => {
-      const component = rt.native(el);
-      return component?.getText?.() === arg.label || component?.text === arg.label;
-    }), arg.label);
-    return rt.hitPoint(item);
+    return rt.hitPoint(end(menu, arg.item));
   }
 
   if (!clear()) return null;
@@ -65,32 +61,25 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
   };
 
   async function inventory() {
-    const [rows, columns, dimensions, free] = await Promise.all(
-      [cache.RowsDimensions, cache.ColsDimensions, cache.Dimensions, cache.FreeDimensions].map(collection),
+    const [rows, columns, filters] = await Promise.all(
+      names.map(axis => collection(collections[axis])),
     );
     const nameOf = async dim => await dim.get_SourceName() || await dim.get_Name();
     const index = async dims => Promise.all(dims.map(async dim => [await nameOf(dim), dim]));
-    const [rowList, colList, all, freeList] = await Promise.all([rows, columns, dimensions, free].map(index));
-    const excluded = new Set([...rowList, ...colList, ...freeList].map(([name]) => name));
-    const nativeTypes = bg.TBGCubeDimensionType ?? {};
-    const filterType = Object.entries(nativeTypes).find(([name]) => /filter$/i.test(name))?.[1];
-    const isFilter = filterType !== undefined
-      ? await Promise.all(all.map(async ([, dim]) => await dim.get_DimensionType() === filterType)) : null;
-    const filters = cache.FilterDimensions ? await index(await collection(cache.FilterDimensions))
-      : all.filter(([name], i) => isFilter ? isFilter[i] : !excluded.has(name));
-    return { rows: rowList, columns: colList, filters };
+    const [rowList, colList, filterList] = await Promise.all([rows, columns, filters].map(index));
+    return { rows: rowList, columns: colList, filters: filterList };
   }
 
   function sortOrder(value) {
-    if (['asc', 'desc', 'original'].includes(value)) return value;
-    const types = bg.TBGCubeDimensionSortType ?? bg.TBGCubeSortType ?? bg.TBGCubeSortOrder ?? {};
-    const label = typeof value === 'string' ? value : Object.keys(types).find(key => types[key] === value);
-    if (/ascending$/i.test(label)) return 'asc';
-    if (/descending$/i.test(label)) return 'desc';
-    return /(?:original|none|source|unsorted)$/i.test(label) ? 'original' : null;
+    const orders = ['asc', 'desc', 'original', 'custom'];
+    const index = typeof value === 'number' ? value : ['cdsoAsc', 'cdsoDesc', 'cdsoSource', 'cdsoCustom'].indexOf(value);
+    return orders[index] ?? null;
   }
 
-  const factsAxis = () => {
+  const getSummaries = () => base.FCubeView?.get_Summaries?.();
+  const factsAxis = async () => {
+    const position = await (await getSummaries())?.get_CasePosition?.();
+    if (position === 0 || position === 1) return position === 1 ? 'rows' : 'columns';
     const facts = end(root, 'pnlCaseItem');
     if (!facts) return null;
     return ['rows', 'columns'].find(axis => end(root, 'cnt' + receivers[axis] + 'CaseReciever')?.contains(facts)) ?? null;
@@ -106,8 +95,8 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
     if (!fieldRows || !grid) return null;
     const axisState = async axis => Promise.all(entries[axis].map(async ([name, dim]) => ({
       name, label: await dim.get_DisplayName(),
-      sort: sortOrder(await (dim.get_SortOrder?.() ?? dim.get_SortType?.() ?? dim.get_SortDirection?.())),
-      is_filtered: await (dim.get_IsFiltered?.() ?? dim.get_Filtered?.()) ?? null,
+      sort: sortOrder(await dim.get_SortOrder()),
+      is_filtered: await dim.get_FilterEnabled() ?? null,
     })));
     const axes = Object.fromEntries(await Promise.all(names.map(async axis => [axis, await axisState(axis)])));
     for (const axis of names) {
@@ -137,19 +126,14 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
         custom: await fact.get_IsCustomCase(), visible: visibleFacts.has(name) || await fact.get_Usable(),
       };
     }));
+    const facts_axis = await factsAxis();
     if (!clear()) return null;
     if (!state.auto_calculate) state.warnings.push('cube_calculation_suspended');
     if (Object.values(axes).flat().some(dim => dim.sort === null || dim.is_filtered === null))
       state.warnings.push('dimension_settings_unavailable');
     return { ...state, axes, fields, fields_total: fields.length, fields_truncated: false,
-      facts, facts_axis: factsAxis(), fields_panel_open: fieldsOpen(),
+      facts, facts_axis, fields_panel_open: fieldsOpen(),
       column_widths: [...widths()], rows_panel_width: rowWidth(), matrix: matrix(grid, q) };
-  }
-
-  function drag(from, to) {
-    const start = rt.hitPoint(from);
-    const finish = rt.hitPoint(to);
-    return start && finish ? { from: start, to: finish } : null;
   }
 
   function resizeColumn(index, width) {
@@ -173,7 +157,7 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
   const entries = await inventory();
   const current = Object.fromEntries(names.map(axis => [axis, entries[axis].map(([name]) => name)]));
   if (step === 'snapshot') return snapshot(entries);
-  if (step === 'layout_state') return { axes: current, facts_axis: factsAxis() };
+  if (step === 'layout_state') return { axes: current, facts_axis: await factsAxis() };
   if (step === 'node_state') return hierarchy(grid, arg);
   if (step === 'admit') {
     if (q.action === 'configure') {
@@ -196,7 +180,8 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
     if (q.action === 'sort' || q.action === 'hierarchy' && q.scope === 'dimension') {
       const axis = names.find(axis => current[axis].includes(q.dimension));
       if (!axis || q.action === 'hierarchy' && axis === 'filters') return { refusal: 'CUBE_FIELD_UNAVAILABLE' };
-      return { axis, level: current[axis].indexOf(q.dimension) };
+      const level = current[axis].indexOf(q.dimension);
+      return q.action === 'hierarchy' && level >= current[axis].length - 1 ? { target_count: 0 } : { axis, level };
     }
     if (q.action === 'hierarchy' && q.scope === 'node') {
       const node = hierarchy(grid, q);
@@ -226,10 +211,19 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
     }
     return rt.hitPoint(control(command));
   }
-  if (command.kind === 'drag') {
-    const element = command.dimension ? chip(command.axis, command.dimension) : end(root, 'pnlCaseItem');
-    const target = 'cnt' + receivers[command.destination] + (command.dimension ? 'DropZone' : 'CaseReciever');
-    return drag(element, end(root, target));
+  if (command.kind === 'facts_axis') {
+    const summaries = await getSummaries();
+    await summaries.set_CasePosition(command.value === 'rows' ? 1 : 0);
+    await base.RefreshCaseItem?.();
+    await base.UpdatePivotGrid?.(0, true);
+    return true;
+  }
+  if (command.kind === 'insert_dimension') {
+    const dim = entries[command.axis].find(([name]) => name === command.dimension)?.[1];
+    if (!dim) return null;
+    await collections[command.destination].InsertAt(dim, command.index);
+    await base.FDDController.RefreshDimensionItems?.();
+    return true;
   }
   if (command.kind === 'add') {
     const record = records()?.find(({ data }) => data.Name === command.dimension && data.IsFreeColumn);
@@ -241,11 +235,31 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
   if (command.kind === 'transform') {
     const node = hierarchy(grid, command);
     if (!node?.expandable) return null;
-    const method = command.axis === 'rows' ? 'TransformRowHeader' : 'TransformColHeader';
-    await grid[method](node.index, node.level, command.expand);
+    const rows = command.axis === 'rows';
+    const headers = rows ? grid.FRowHeadersRaw : grid.FColHeadersRaw;
+    const method = rows ? 'TransformRowHeader' : 'TransformColHeader';
+    await grid[method](headers[node.index], node.level, command.expand ? 'e' : 'c');
     return true;
   }
-  if (command.kind === 'resize_column') return resizeColumn(command.col_index, command.width);
+  if (command.kind === 'resize_column') {
+    const { col_index: index, width } = command;
+    rt.need(index < widths().length, 'Cube column unavailable');
+    const gesture = resizeColumn(index, width);
+    if (gesture) return gesture;
+    const dataSource = base.FPivotDataSource;
+    const summaries = await getSummaries();
+    if (cache.FColumnWidthMode === 1) {
+      await summaries.set_CommonCaseWidth(width);
+    } else {
+      // -3 is the subfunction level. FColumnWidths starts at the grid's visible offset.
+      const sub = dataSource?.CaseStore?.GetRightMostSubFunction(-3, (grid.FromCol ?? 0) + index);
+      rt.need(Number.isSafeInteger(sub) && sub >= 0, 'Cube column fact unavailable');
+      await summaries.SetSubFunctionWidth(sub, width);
+    }
+    await dataSource?.Refresh?.();
+    await grid.DoRefresh(0, -2, false);
+    return true;
+  }
   if (command.kind === 'resize_rows') {
     if (typeof panel?.setWidth !== 'function') return null;
     panel.setWidth(command.width);
@@ -262,6 +276,11 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
     await cache[method](command.value);
     return true;
   }
+  if (command.kind === 'auto_calculate') {
+    await cache.SetSuspendUpdate(!command.value);
+    if (command.value) await base.UpdatePivotGrid?.(0, true);
+    return true;
+  }
   throw Error('Unsupported Cube command');
 }
 
@@ -271,24 +290,25 @@ export async function applyCubeAxes(q, plan, { wait, verified, command }, uncert
   const wanted = name => axes.find(axis => plan.axes[axis].includes(name));
   for (const axis of axes) {
     for (const name of current.axes[axis]) {
-      const destination = wanted(name);
-      if (destination === axis) continue;
-      await command(destination ? { kind: 'drag', axis, dimension: name, destination }
-        : { kind: 'menu', axis, dimension: name, control: 'btnArrow', label: 'Удалить' });
-      current = await verified('layout_state', null, state => !state.axes[axis].includes(name)
-        && (!destination || state.axes[destination].includes(name)), plan.dependencies.includes(name));
+      if (wanted(name)) continue;
+      await command({ kind: 'menu', axis, dimension: name, control: 'btnArrow', item: 'DestroyMniItemId' });
+      current = await verified('layout_state', null, state => !state.axes[axis].includes(name),
+        plan.dependencies.includes(name));
     }
   }
   for (const axis of axes) {
     const order = plan.axes[axis];
     for (const [i, name] of order.entries()) {
-      if (!current.axes[axis].includes(name)) {
+      let source = axes.find(axis => current.axes[axis].includes(name));
+      if (!source) {
         await command({ kind: 'add', dimension: name, destination: axis });
         current = await verified('layout_state', null, state => state.axes[axis].includes(name));
+        source = axis;
       }
-      for (let index = current.axes[axis].indexOf(name); index > i; index--) {
-        await command({ kind: 'click', axis, dimension: name, control: 'btnBackward' });
-        current = await verified('layout_state', null, state => state.axes[axis].indexOf(name) === index - 1);
+      if (source !== axis || current.axes[axis][i] !== name) {
+        await command({ kind: 'insert_dimension', axis: source, dimension: name, destination: axis, index: i });
+        current = await verified('layout_state', null, state => state.axes[axis][i] === name
+          && (source === axis || !state.axes[source].includes(name)));
       }
     }
   }
@@ -301,13 +321,14 @@ export async function applyCubeAxes(q, plan, { wait, verified, command }, uncert
       && (!equal(state, plan.axes) || current.facts_axis && state.facts_axis !== current.facts_axis));
   }
   if (q.facts_axis && current.facts_axis !== q.facts_axis) {
-    await command({ kind: 'drag', destination: q.facts_axis });
+    await command({ kind: 'facts_axis', value: q.facts_axis });
     await verified('layout_state', null, state => state.facts_axis === q.facts_axis && equal(state, expected));
   }
   return state => axes.every(axis => JSON.stringify(state.axes[axis].map(dim => dim.name)) === JSON.stringify(expected[axis]));
 }
 
 export async function applyCubeHierarchy(q, plan, { wait, verified, command }) {
+  if (plan.target_count === 0) return { scope: q.scope, state: q.state, target_count: 0 };
   const expand = q.state === 'expand';
   const verb = expand ? 'Expand' : 'Collapse';
   const spec = { scope: q.scope, axis: q.axis ?? plan.axis, path: q.path, level: plan.level, state: q.state };
@@ -321,7 +342,7 @@ export async function applyCubeHierarchy(q, plan, { wait, verified, command }) {
   let status = await wait('node_state', spec);
   if (!status.matches || expand && q.scope === 'dimension' && !status.target_count) {
     const toggle = q.scope === 'dimension'
-      ? { dimension: q.dimension, axis: plan.axis, control: 'btnArrow', label: expand ? 'Развернуть' : 'Свернуть' }
+      ? { dimension: q.dimension, axis: plan.axis, control: 'btnArrow', item: 'mni' + verb }
       : { control: 'btn' + verb, item: 'mni' + verb + 'All' + { all: '', rows: 'Rows', columns: 'Cols' }[q.scope] };
     await command({ kind: 'menu', ...toggle });
     status = await verified('node_state', spec, state => state.matches);

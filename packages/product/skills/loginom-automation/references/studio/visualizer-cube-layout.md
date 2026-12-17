@@ -18,7 +18,7 @@ Matrix rows, columns and cells use absolute zero-based coordinates and retain to
 
 Use `action: "configure"` with any of `rows`, `columns` and `filters` as arrays of distinct technical field names in the desired order. Omitted axes keep their current assignments. To move a field between axes, supply the final order on both axes. `clear_all: true` starts with all three dimension axes empty. `facts_axis` selects `columns` or `rows` for facts. Use `transpose: true` to transpose the Cube.
 
-`confirm_dependants` defaults to false. A transfer or removal that Studio says will affect dependent formulas or filters requires explicit confirmation. `fields_search` filters the returned field list and `fields_sort` orders it by label (`asc` or `desc`).
+`confirm_dependants` defaults to false. A transfer or removal that Studio says will affect dependent formulas or filters requires explicit confirmation. On `read` and `configure`, `fields_search` filters the returned fields by technical name or label and `fields_sort` orders them by label (`asc` or `desc`).
 
 ## Hierarchy and sort
 

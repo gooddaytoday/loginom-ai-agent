@@ -6,7 +6,9 @@ import {
   createCubeSurface, openCubeCard, readCubeSummary, selectCubeCard,
 } from './visualizer-cube-common.mjs';
 import { applyCubeAxes, applyCubeHierarchy, cubeLayoutSurface } from './visualizer-cube-layout-browser.mjs';
-import { cubeHierarchyState, planCubeAxes, readCubeMatrix, trimCubeMatrix } from './visualizer-cube-layout-helpers.mjs';
+import {
+  cubeHierarchyState, normalizeCubeHeaderId, planCubeAxes, readCubeMatrix, trimCubeMatrix,
+} from './visualizer-cube-layout-helpers.mjs';
 import { previewWireSize, USER_PREVIEW_WIRE_BUDGET } from '../user-preview-budget.mjs';
 
 const bool = { type: 'boolean' };
@@ -17,13 +19,14 @@ const width = { type: 'number', description: 'Positive width in CSS pixels. Stud
 const choice = (...values) => ({ enum: values });
 const array = (items, limits = {}) => ({ type: 'array', items, ...limits });
 const axes = choice('rows', 'columns');
-const direction = choice('asc', 'desc');
-const mutate = {
+const fieldList = { fields_search: text, fields_sort: choice('asc', 'desc') };
+const byAction = {
+  read: fieldList,
   configure: {
     rows: array(field), columns: array(field), filters: array(field),
     clear_all: { ...bool, default: false }, facts_axis: axes, transpose: { ...bool, default: false },
     confirm_dependants: { ...bool, default: false },
-    fields_search: text, fields_sort: direction,
+    ...fieldList,
   },
   hierarchy: {
     scope: choice('all', 'rows', 'columns', 'dimension', 'node'),
@@ -44,14 +47,14 @@ const refusals = [
 ].join(', ');
 const inputSchema = studioObjectSchema({
   operation_id: STUDIO_ID_SCHEMA, ...CUBE_IDENTITY_SCHEMA,
-  action: choice('read', ...Object.keys(mutate)),
+  action: choice(...Object.keys(byAction)),
   view_guid: CUBE_VIEW_GUID_SCHEMA, create_if_missing: {
     ...bool, description: 'Defaults to false for read and true for mutations. An explicit missing GUID refuses.',
   },
   return_to_scenario: { ...bool, default: true },
   row_offset: { ...count, default: 0 }, col_offset: { ...count, default: 0 },
   max_rows: { ...count, maximum: 50, default: 20 }, max_cols: { ...count, maximum: 20, default: 10 },
-  ...Object.assign({}, ...Object.values(mutate)),
+  ...Object.assign({}, ...Object.values(byAction)),
 }, ['operation_id', ...Object.keys(CUBE_IDENTITY_SCHEMA), 'action']);
 inputSchema.description = 'Action-specific Cube settings. Refusals: ' + refusals;
 
@@ -61,6 +64,7 @@ export const CUBE_LAYOUT_TOOL = {
     'Cube on an active prepared tabular output. Select view_guid when multiple cards exist.',
     'read returns structure, fact filters and a matrix window (offsets default 0, max_rows=20/50, max_cols=10/20).',
     'configure changes ordered rows/columns/filters, facts_axis or transpose. Omitted axes persist.',
+    'read and configure accept fields_search and fields_sort to filter and order the returned fields.',
     'hierarchy uses scope/state and dimension or axis/path. sort uses dimension/order. options changes display and recalculation.',
     'Create defaults on for edits, off for read. Return to scenario defaults on. No package Save.',
     'Refusals: ' + refusals,
@@ -70,8 +74,8 @@ export const CUBE_LAYOUT_TOOL = {
 };
 
 export function prepareCubeLayout(request, context) {
-  const keys = new Set(Object.values(mutate).flatMap(Object.keys));
-  const options = mutate[request.action] ?? {};
+  const keys = new Set(Object.values(byAction).flatMap(Object.keys));
+  const options = byAction[request.action] ?? {};
   for (const key of Object.keys(request)) {
     if (keys.has(key) && !Object.hasOwn(options, key)) throw Error(key + ' is unavailable for ' + request.action);
   }
@@ -127,7 +131,7 @@ const outputIdentity = {
 };
 const factName = { name: text, source_name: nullable(text), label: text };
 const dimension = array(shape({ name: text, label: text,
-  sort: nullable(choice('asc', 'desc', 'original')), is_filtered: nullable(bool) }));
+  sort: nullable(choice('asc', 'desc', 'original', 'custom')), is_filtered: nullable(bool) }));
 const outputSchema = shape({
   ...outputIdentity,
   axes: shape({ rows: dimension, columns: dimension, filters: dimension }), facts_axis: nullable(axes),
@@ -140,15 +144,18 @@ const outputSchema = shape({
     relation: scalar, top_bottom_n: scalar, part_of_total: scalar, value: scalar, min: scalar, max: scalar,
   })),
   hidden_fact_filter: nullable(bool), matrix: matrixSchema,
-  totals: mutate.options.totals, repeat_headers: bool, hide_single_fact: bool,
-  column_width_mode: mutate.options.column_width_mode, column_widths: array(number),
+  totals: byAction.options.totals, repeat_headers: bool, hide_single_fact: bool,
+  column_width_mode: byAction.options.column_width_mode, column_widths: array(number),
   rows_panel_width: nullable(number), fields_panel_open: bool, auto_calculate: bool,
-  hierarchy: shape({ scope: mutate.hierarchy.scope, state: mutate.hierarchy.state, target_count: count }),
+  hierarchy: shape({ scope: byAction.hierarchy.scope, state: byAction.hierarchy.state, target_count: count }),
 }, Object.keys(outputIdentity));
-const surface = `(rt,state)=> (${createCubeSurface})(rt,state,ctx=>
-  (${cubeLayoutSurface})(ctx,${readCubeSummary},${readCubeMatrix},${planCubeAxes},${cubeHierarchyState}))`;
+const surface = `(rt,state)=> {
+  const normalizeCubeHeaderId = ${normalizeCubeHeaderId};
+  return (${createCubeSurface})(rt,state,ctx=>
+    (${cubeLayoutSurface})(ctx,${readCubeSummary},${readCubeMatrix},${planCubeAxes},${cubeHierarchyState}));
+}`;
 const args = [surface, openCubeCard, selectCubeCard, makeStudioReceipt, boundCubeReceipt, trimCubeMatrix,
-  previewWireSize, USER_PREVIEW_WIRE_BUDGET, applyCubeAxes, applyCubeHierarchy];
+  USER_PREVIEW_WIRE_BUDGET, applyCubeAxes, applyCubeHierarchy];
 
 export const visualizerCubeLayoutOp = {
   tool: CUBE_LAYOUT_TOOL,
@@ -163,7 +170,7 @@ export const visualizerCubeLayoutOp = {
   validateReceipt({ parameters: q }, receipt) {
     if (receipt.status !== 'SUCCEEDED') return;
     const out = receipt.output;
-    const settings = Object.keys(mutate.options).filter(key => key !== 'column_widths' && q[key] !== undefined);
+    const settings = Object.keys(byAction.options).filter(key => key !== 'column_widths' && q[key] !== undefined);
     const m = out.matrix;
     if (receipt.phase !== 'verified' || out.package_saved !== false || !receipt.cleanup_complete
       || Object.keys(CUBE_IDENTITY_SCHEMA).some(key => q[key] !== out[key])
@@ -191,7 +198,7 @@ export const visualizerCubeLayoutOp = {
   },
 };
 
-async function runCubeLayout(page, task, runtime, poll, evaluate, surface, open, select, receipt, bound, trim, size, budget, configure, changeHierarchy) {
+async function runCubeLayout(page, task, runtime, poll, evaluate, surface, open, select, receipt, bound, trim, budget, configure, changeHierarchy) {
   const q = task.parameters;
   let port, view, opened = false, changed = false, created = false, returned = false, stage = 'target';
   const inspect = (step, arg) => {
@@ -235,9 +242,9 @@ async function runCubeLayout(page, task, runtime, poll, evaluate, surface, open,
     } else if (gesture !== true) await mouse(gesture);
     if (cmd.kind === 'menu') await click('menu_item', cmd);
   };
-  const verified = (step, arg, matches, mayConfirm = false) => {
+  const verified = (step, arg, matches, mayConfirm = false, deadline = task.deadline - 5000) => {
     let confirmed = false;
-    return poll(page, task.deadline - 5000, async () => {
+    return poll(page, deadline, async () => {
       if (mayConfirm && !confirmed) {
         const point = await inspect('confirmation');
         if (point) {
@@ -277,11 +284,10 @@ async function runCubeLayout(page, task, runtime, poll, evaluate, surface, open,
     if (q.action === 'configure') axesMatch = await configure(q, plan, controls, task.uncertain);
     if (q.action === 'options') await options(before);
     if (q.action === 'sort') {
-      const label = { asc: 'Сортировка по возрастанию', desc: 'Сортировка по убыванию',
-        original: 'Сортировка по исходному порядку' }[q.order];
+      const item = { asc: 'mniAscSort', desc: 'mniDescSort', original: 'mniUnsort' }[q.order];
       const selected = state => state.axes?.[plan.axis].find(dim => dim.name === q.dimension)?.sort === q.order;
       if (!selected(before)) {
-        await command({ kind: 'menu', axis: plan.axis, dimension: q.dimension, control: 'btnArrow', label });
+        await command({ kind: 'menu', axis: plan.axis, dimension: q.dimension, control: 'btnArrow', item });
         await verified('snapshot', null, selected);
       }
     }
@@ -292,7 +298,7 @@ async function runCubeLayout(page, task, runtime, poll, evaluate, surface, open,
       document_id: q.document_id, workflow_id: q.workflow_id, node_id: q.node_id, output_port: q.output_port,
       port_guid: port, view_guid: view, created, returned_to_scenario: q.return_to_scenario,
       ...snapshot, ...(hierarchy ? { hierarchy } : {}),
-    }), trim, size, budget);
+    }), trim, budget);
     if (q.return_to_scenario) await graph();
     if (!await inspect('remember', { result: success })) throw Error(task.uncertain);
     return success;
@@ -316,7 +322,7 @@ async function runCubeLayout(page, task, runtime, poll, evaluate, surface, open,
       ['hide_single_fact', value => ({ kind: 'option', key: 'hide_single_fact', value })],
       ['column_width_mode', value => ({ kind: 'option', key: 'column_width_mode', value: value === 'equal_facts' ? 0 : 1 })],
       ['fields_panel_open', () => ({ kind: 'click', control: 'btnFields' })],
-      ['auto_calculate', () => ({ kind: 'click', control: 'btnSuspendAutoCalculate' })],
+      ['auto_calculate', value => ({ kind: 'auto_calculate', value })],
       ['rows_panel_width', width => ({ kind: 'resize_rows', width })],
     ];
     let current = before;
@@ -328,7 +334,8 @@ async function runCubeLayout(page, task, runtime, poll, evaluate, surface, open,
     for (const { col_index, width } of q.column_widths ?? []) {
       if (current.column_widths[col_index] === width) continue;
       await command({ kind: 'resize_column', col_index, width });
-      current = await verified('snapshot', null, state => state.column_widths?.[col_index] === width);
+      const deadline = Math.min(task.deadline - 5000, Date.now() + 2000);
+      current = await verified('snapshot', null, state => state.column_widths?.[col_index] === width, false, deadline);
     }
     if (q.column_widths?.some(({ col_index, width }) => current.column_widths[col_index] !== width)) throw Error(task.uncertain);
   }

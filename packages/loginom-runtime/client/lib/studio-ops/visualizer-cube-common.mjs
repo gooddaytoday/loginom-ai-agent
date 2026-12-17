@@ -1,5 +1,4 @@
 import { STUDIO_ID_SCHEMA } from './shared-browser.mjs';
-import { previewWireSize, USER_PREVIEW_WIRE_BUDGET } from '../user-preview-budget.mjs';
 
 export const CUBE_IDENTITY_SCHEMA = {
   document_id: STUDIO_ID_SCHEMA,
@@ -45,8 +44,20 @@ export async function openCubeCard(target, request, { selectNode, click, wait, s
   return { view, created };
 }
 
-export function boundCubeReceipt(receipt, trim, size = previewWireSize, budget = USER_PREVIEW_WIRE_BUDGET) {
-  while (size(receipt) + Buffer.byteLength(JSON.stringify(receipt)) > budget - 1000) {
+export function boundCubeReceipt(receipt, trim, budget) {
+  const bytes = text => {
+    let total = 0;
+    for (const character of text) {
+      const point = character.codePointAt(0);
+      total += point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4;
+    }
+    return total;
+  };
+  const fits = () => {
+    const json = JSON.stringify(receipt);
+    return bytes(json) + bytes(JSON.stringify({ result: json })) <= budget - 1000;
+  };
+  while (!fits()) {
     if (!trim?.(receipt.output)) throw Error('Cube receipt exceeds the preview budget');
   }
   return receipt;
@@ -150,8 +161,10 @@ export async function createCubeSurface(rt, { task, step, arg, port, view }, use
 
   const { node, output, tid } = binding ?? {};
   need(matches() && port === output?.FGuid && output.parent === node && output.FCell?.parent === node.FCell
-    && node.FPorts.some(list => list.FCollection.includes(output)) && await activePort(binding)
-    && requireSession({ allowNested: true }).model === model, 'Cube output changed');
+    && node.FPorts.some(list => list.FCollection.includes(output)), 'Cube output changed');
+  const isActive = await activePort(binding);
+  if (requireSession({ allowNested: true }).model !== model) return null;
+  need(isActive, 'Cube output changed');
   if (step === 'select_node' || step === 'launch') {
     if (!onGraph || !clear()) return null;
     const selected = graph.getSelectionCells();
