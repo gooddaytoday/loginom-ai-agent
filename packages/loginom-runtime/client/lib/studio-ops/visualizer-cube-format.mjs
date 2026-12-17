@@ -70,11 +70,14 @@ function expectedCubeFormat(patch, before) {
     !['target_type', 'fact', 'agg', 'display', 'dimension', 'custom_format', 'reset_custom_format'].includes(field)));
   if (patch.custom_format === null || patch.reset_custom_format) values.use_custom_format = false;
   if (typeof patch.custom_format === 'string') Object.assign(values, { custom_format: patch.custom_format, use_custom_format: true });
+  const standardFields = ['decimals', 'thousands_separator', 'currency', 'exponential', 'date_format'];
+  const activatingStandardFormat = before.use_custom_format === false && before.custom_format === null
+    && before.decimals === null && before.date_format === null && standardFields.some(field => field in patch);
   const changingMode = values.use_custom_format !== undefined && values.use_custom_format !== before.use_custom_format
-    || patch.format_enabled !== undefined && patch.format_enabled !== before.format_enabled;
+    || patch.format_enabled !== undefined && patch.format_enabled !== before.format_enabled
+    || activatingStandardFormat;
   if (!changingMode) {
-    for (const field of ['decimals', 'thousands_separator', 'currency', 'exponential', 'date_format',
-      'custom_format', 'use_custom_format']) {
+    for (const field of [...standardFields, 'custom_format', 'use_custom_format']) {
       if (!(field in values)) values[field] = before[field];
     }
   }

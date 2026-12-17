@@ -110,7 +110,8 @@ export async function cubeFormatSurface({ base, root, clear, rt, task, step, arg
     currency: items.edtCurrency, exponential: items.cbScientific,
   };
   const enabled = numeric || date ? value(active) : null;
-  const hasCustomMask = value(custom) && Boolean(value(raw));
+  const customMode = value(custom);
+  const hasCustomMask = customMode && Boolean(value(raw));
   if (step === 'format_row') {
     const use_custom_format = enabled == null ? null : enabled && hasCustomMask;
     const dateFormat = dateGrid.getSelectionModel().getSelection()[0]?.get(items.colDateFormat.dataIndex);
@@ -120,9 +121,9 @@ export async function cubeFormatSurface({ base, root, clear, rt, task, step, arg
       negative_red: fact && numeric ? value(items.cbNegValuesRedColor) : null,
       format_enabled: enabled, use_custom_format,
       custom_format: use_custom_format ? value(raw) : null,
-      date_format: date && enabled && !use_custom_format ? dateFormat ?? null : null,
+      date_format: date && enabled && !customMode ? dateFormat ?? null : null,
       ...Object.fromEntries(Object.entries(numbers)
-        .map(([key, cmp]) => [key, numeric && enabled && !use_custom_format ? value(cmp) : null])),
+        .map(([key, cmp]) => [key, numeric && enabled && !customMode ? value(cmp) : null])),
       sample_result: await sample(),
     };
   }

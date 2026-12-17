@@ -51,7 +51,7 @@ test('batch applies once, rereads both targets and verifies colour from rendered
   assert.equal(result.output.facts[1].decimals, 0);
   assert.equal(result.output.dimensions[0].decimals, 2);
   assert.deepEqual(result.output.rendered.map(({ text, negative_red }) => [text, negative_red]),
-    [['-12,0p', true], ['(12,0)n', false], ['2025,00', null]]);
+    [['-12,0p', true], ['(12,0)n', false], ['2 025,00', null]]);
   const withoutReset = await ui.run({ action: 'configure', targets: [{ ...amount, decimals: 2 }] });
   assert.equal(withoutReset.status, 'NOT_APPLIED', withoutReset.error?.message);
   assert.equal(withoutReset.error.code, 'CUBE_FORMAT_INVALID');
@@ -89,16 +89,23 @@ test('a mask rejected by the preview RPC is refused before Apply', async () => {
   assert.equal(ui.applies(), 0);
 });
 
-test('a dimension with an empty custom mask accepts decimal settings', async () => {
+test('read reports no active standard settings for a dimension with an empty custom mask', async () => {
   const ui = activeCube({ emptyDimensionMask: true });
-  const before = await ui.run({ action: 'read' });
+  const result = await ui.run({ action: 'read' });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.dimensions[0].use_custom_format, false);
+  assert.equal(result.output.dimensions[0].decimals, null);
+  assert.equal(result.output.dimensions[0].thousands_separator, null);
+});
+
+test('a dimension with an empty custom mask accepts decimal settings and Studio defaults', async () => {
+  const ui = activeCube({ emptyDimensionMask: true });
   const result = await ui.run({ action: 'configure', targets: [{ ...period, decimals: 2 }] });
   assert.equal(result.status, 'SUCCEEDED', result.error?.message);
-  assert.equal(before.status, 'SUCCEEDED', before.error?.message);
-  assert.equal(before.output.dimensions[0].use_custom_format, false);
   assert.equal(result.output.dimensions[0].use_custom_format, false);
   assert.equal(result.output.dimensions[0].decimals, 2);
-  assert.equal(result.output.rendered[0].text, '2025,00');
+  assert.equal(result.output.dimensions[0].thousands_separator, true);
+  assert.equal(result.output.rendered[0].text, '2 025,00');
   assert.equal(ui.applies(), 1);
 });
 
@@ -165,7 +172,7 @@ function activeCube({ wrongColour = false, singleFact = false, rejectMaskOnServe
   const facts = (singleFact ? [0] : [0, 1]).map(display => ({ ...defaultSettings, name: 'Amount', display, type: 4 }));
   const dimensions = [['Period', 4, 1], ['Region', 5, 1], ['Stamp', 2, 0], ['FilterOnly', 4, 2]]
     .map(([name, type, axis]) => ({ ...defaultSettings, name, type, axis, date_format: 'DD/MM/YYYY',
-      use_custom_format: name === 'Period' && emptyDimensionMask }));
+      ...(name === 'Period' && emptyDimensionMask && { use_custom_format: true, decimals: 2, thousands_separator: false }) }));
   const dimension = name => ({ get_SourceName: async () => name });
   const collection = items => ({ get_Count: async () => items.length, getItem: async i => items[i] });
   const editorTab = (name, data, fact) => {
@@ -183,6 +190,13 @@ function activeCube({ wrongColour = false, singleFact = false, rejectMaskOnServe
         getSelectionModel: () => ({ getSelection: () => date ? [date] : [], select: preset => { date = preset; } }),
       },
       colDateFormat: { dataIndex: 'Format' },
+    };
+    const setCustomMode = controls.cbFormatStr.setValue;
+    controls.cbFormatStr.setValue = next => {
+      if (controls.cbFormatStr.getValue() && next === false && controls.edtFormatStr.getValue() === '') {
+        controls.cbThousand.setValue(true);
+      }
+      setCustomMode(next);
     };
     controls.edtDecimalDigit.isDisabled = () => controls.cbFormatStr.getValue();
     const byKey = {
@@ -256,7 +270,9 @@ function activeCube({ wrongColour = false, singleFact = false, rejectMaskOnServe
     FCellEls: [[], []],
   };
   const paint = () => {
-    const caption = dimensions[0].decimals ? '2025,00' : '2025';
+    const { use_custom_format, decimals, thousands_separator } = dimensions[0];
+    const whole = !use_custom_format && thousands_separator ? '2 025' : '2025';
+    const caption = !use_custom_format && decimals ? whole + ',' + '0'.repeat(decimals) : whole;
     label.textContent = caption;
     dateLabel.textContent = dimensions[2].date_format === 'DD MMMM YYYY' ? '01 января 2025' : '01/01/2025';
     grid.FColHeadersRaw = facts.map(({ display }) => [{ Level: 0, Caption: dateLabel.textContent },
