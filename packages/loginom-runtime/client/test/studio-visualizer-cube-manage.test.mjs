@@ -231,18 +231,19 @@ test('card_paste refuses a cut Chart before activating Paste', async t => {
   assert.deepEqual((await f.success({action:'cards_list', node_id:'target'})).cards, []);
 });
 
-test('report lifecycle follows the source Cube GUID and preserves the source on removal', async t => {
+test('nested report lifecycle works after intermediate placements are removed', async t => {
   const f = await fixture(t, {otherCard:true});
-  const group_path = ['Sales', 'Weekly'];
+  const group_path = ['Cube smoke', 'Weekly'];
   await f.refuse({action:'report_show'}, 'CUBE_REPORT_NOT_FOUND');
   await f.refuse({action:'report_add', group_path, create_groups:false}, 'CUBE_REPORT_GROUP_NOT_FOUND');
   await f.refuse({action:'report_add', group_path:['Conflict']}, 'CUBE_REPORT_GROUP_CONFLICT');
   assert.equal((await f.success({action:'report_add', group_path})).in_reports,true);
-  assert.equal((await f.success({action:'report_add', group_path})).already_in_group,true);
+  await f.refuse({action:'report_show', group_path:group_path.slice(0, 1)}, 'CUBE_REPORT_NOT_FOUND');
   const shown = await f.success({action:'report_show', group_path, return_to_scenario:false});
   assert.deepEqual(shown.group_path, group_path);
   assert.deepEqual(shown.reports.map(row=>row.kind), ['Cube']);
   assert.equal(f.atGraph(), false);
+  assert.equal((await f.success({action:'report_add', group_path})).already_in_group,true);
   assert.equal((await f.success({action:'report_rename', group_path, name:'Weekly Cube'})).name,'Weekly Cube');
   assert.equal((await f.success({action:'cards_list'})).cards.find(row=>row.view_guid===first).name,'Weekly Cube');
   assert.equal((await f.success({action:'report_reload', group_path})).reloaded,true);
@@ -264,6 +265,10 @@ test('one report_add clears only placements created in intermediate groups', asy
   assert.equal((await f.success({action:'report_show', group_path})).reports_total, 1);
   await f.refuse({action:'report_show', group_path:parent}, 'CUBE_REPORT_NOT_FOUND');
 
+  const monthly = [...parent, 'Monthly'];
+  await f.success({action:'report_add', group_path:[...monthly, 'January']});
+  await f.refuse({action:'report_show', group_path:monthly}, 'CUBE_REPORT_NOT_FOUND');
+
   await f.success({action:'report_add', group_path:parent});
   const branch = [...parent, 'Quarterly'];
   const leaf = [...branch, 'Week 1', 'Detail'];
@@ -273,6 +278,16 @@ test('one report_add clears only placements created in intermediate groups', asy
   await f.refuse({action:'report_show', group_path:branch}, 'CUBE_REPORT_NOT_FOUND');
   await f.refuse({action:'report_show', group_path:leaf.slice(0, -1)}, 'CUBE_REPORT_NOT_FOUND');
   assert.equal((await f.success({action:'report_show', group_path:parent})).reports_total, 1);
+});
+
+test('report_show refuses a leaf caption shared by two placements', async t => {
+  const f = await fixture(t);
+  const group_path = ['A', 'Weekly'];
+  await f.success({action:'report_add', group_path});
+  await f.success({action:'report_add', group_path:['B']});
+  await f.success({action:'report_add', group_path:['B', 'Weekly']});
+  await f.success({action:'report_delete', group_path:['B']});
+  await f.refuse({action:'report_show', group_path}, 'CUBE_REPORT_NOT_FOUND');
 });
 
 async function fixture(t,options={}) {
@@ -570,15 +585,15 @@ async function fixture(t,options={}) {
       ...[...group.children.values()].flatMap(placements),
     ];
     const matches=placements(reportsTree);
-    const choices=[...reportsTree.children].filter(([,group])=>placements(group).length)
-      .map(([label,group])=>({label,invoke:()=>openReport(group,id)}));
-    if (reportsTree.entries.has(id))
-      choices.push({label:'Без группы',invoke:()=>openReport(reportsTree,id)});
+    const choices=matches.map(group=>({
+      label:group.FDisplayName??'Без группы',invoke:()=>openReport(group,id),
+    }));
+    const hasMenu=matches.length>1 || matches[0]?.ParentNode instanceof ReportsGroupTreeNode;
     const controls=menu([
       {label:'Показать в Отчетах',suffix:'ShowInReportsItemId',disabled:!matches.length,
-        invoke:()=>openReport(matches[0],id),children:matches.length>1?()=>choices:undefined},
+        invoke:()=>openReport(matches[0],id),children:hasMenu?()=>choices:undefined},
     ]);
-    controls.items.items[0].hasMenu=matches.length>1;
+    controls.items.items[0].hasMenu=hasMenu;
   }
   function reportContext() {
     dismiss();

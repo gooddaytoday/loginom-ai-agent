@@ -2,7 +2,25 @@
 // GUID on the selected port and ReportsForm resolves each placement by source GUID.
 export async function cubeReportSteps(rt, context, reportSurface) {
   const result = await reportSurface(rt, context);
-  if (context.state.step !== 'report_inventory' || !result?.rows) return result;
+  const {step, arg} = context.state;
+  if (step === 'report_show_choice' && result?.point === null && arg.path?.length > 1) {
+    // Studio lists each placement by its final group and opens that group directly.
+    const leaf = arg.path.at(-1);
+    const showTid = 'mn;ShowInReportsItemId';
+    const show = rt.native(rt.one(rt.all('[data-tid]').filter(el => {
+      const tid = el.getAttribute('data-tid');
+      return tid === showTid || tid?.endsWith(';' + showTid);
+    }), showTid));
+    const menu = show?.menu;
+    if (rt.visible(menu?.el?.dom)) {
+      const matches = (menu.items?.items ?? []).filter(item =>
+        String(item.getText?.() ?? item.text ?? '').trim() === leaf
+        && !item.disabled && !item.isDisabled?.());
+      const point = matches.length === 1 ? rt.hitPoint(matches[0].el?.dom) : null;
+      if (point) return {point};
+    }
+  }
+  if (step !== 'report_inventory' || !result?.rows) return result;
   const id = context.binding.reportTarget.id;
   return {...result, rows: result.rows.filter(row => row.report_id === id).map(row => ({...row, kind: 'Cube'}))};
 }
@@ -11,8 +29,10 @@ export async function runCubeReport(page, task, ui, view, runReport) {
   const {action, group_path} = task.parameters;
   const createdIntermediatePaths = [];
   let menuDepth;
+  const waitForPath = (path, step, arg) =>
+    ui.wait(step, step === 'report_show_choice' ? {...arg, path} : arg);
   const wait = async (step, arg) => {
-    const item = await ui.wait(step, arg);
+    const item = await waitForPath(group_path, step, arg);
     if (step === 'report_add_item') menuDepth = arg.path.length;
     if (action === 'report_add' && step === 'report_add_result' && !item.conflict
       && menuDepth !== undefined && menuDepth < group_path.length - 1) {
@@ -33,7 +53,7 @@ export async function runCubeReport(page, task, ui, view, runReport) {
     const removed = await runReport(page, {
       ...task,
       parameters: {...task.parameters, action: 'report_delete', group_path: path},
-    }, ui, view);
+    }, {...ui, wait: (step, arg) => waitForPath(path, step, arg)}, view);
     if (removed.refusal) throw Error(removed.refusal);
   }
   return result;
