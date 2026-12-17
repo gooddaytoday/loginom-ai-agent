@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdtemp,readFile,rm,stat} from 'node:fs/promises';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {runInNewContext} from 'node:vm';
 import {chromium} from 'playwright-core';
@@ -10,6 +10,7 @@ import {createJavascriptCodeNodeSupport} from '../../lib/javascript-code-node.mj
 import {makePackageCleanupCode} from '../../lib/package-cleanup.mjs';
 import {createRedactor} from '../../lib/redact.mjs';
 import {makeWorkspacePrepareCode} from '../../lib/workspace.mjs';
+import {findStudioOp} from '../../lib/studio-ops/registry.mjs';
 import {runMatrix} from './studio-live.mjs';
 
 async function seed(execute,state,loginomUrl) {
@@ -29,12 +30,14 @@ async function seed(execute,state,loginomUrl) {
       source_text:[
         'import {OutputTable,DataType} from "builtIn/Data";',
         'OutputTable.AssignColumns([{Name:"ID",DataType:DataType.Integer},',
-        '{Name:"City",DataType:DataType.String},{Name:"Amount",DataType:DataType.Float}]);',
+        '{Name:"City",DataType:DataType.String},{Name:"Amount",DataType:DataType.Float},',
+        '{Name:"Day",DataType:DataType.DateTime}]);',
         'for (const [id,city,amount] of [[1,"Alpha",1.25],[2,"Beta",2.5],[3,null,3.75]]) {',
         '  OutputTable.Append();',
         '  OutputTable.Set("ID",id);',
         '  OutputTable.Set("City",city);',
         '  OutputTable.Set("Amount",amount);',
+        '  OutputTable.Set("Day",new Date(2026,0,id));',
         '}',
       ].join('\n'),
     },
@@ -43,7 +46,7 @@ async function seed(execute,state,loginomUrl) {
   return result.output.node.node_id;
 }
 
-export function tableLayoutCases(node_id,directory) {
+export function tableLayoutCases(node_id) {
   const target={node_id,output_port:'Output_Data-0'};
   const step=(id,action,patch={},expected={})=>({
     id,tool:'dock_visualizer_table_layout',args:{...target,action,...patch},expected:{package_saved:false,...expected},
@@ -53,9 +56,9 @@ export function tableLayoutCases(node_id,directory) {
       args:{...target,action:'read',create_if_missing:true,max_rows:0},expected:{package_saved:false}},
     step('layout-read','read',{},{
       columns:[{name:'ID',label:'ID',width:null,auto_width:true,display_format:null},
-        {name:'City',label:'City'},{name:'Amount',label:'Amount'}]}),
-    step('layout-order','columns',{columns:{order:['City','ID','Amount']}},
-      {columns:[{name:'City'},{name:'ID'},{name:'Amount'}]}),
+        {name:'City',label:'City'},{name:'Amount',label:'Amount'},{name:'Day',label:'Day',data_type:2}]}),
+    step('layout-order','columns',{columns:{order:['City','ID','Amount','Day']}},
+      {columns:[{name:'City'},{name:'ID'},{name:'Amount'},{name:'Day'}]}),
     step('layout-columns','columns',{columns:{
       hide:['City'],pin:['Amount'],show_row_number:false,show_record_number:true,
       header_word_wrap:true,show_type_icons:false,show_nulls:true,
@@ -66,9 +69,16 @@ export function tableLayoutCases(node_id,directory) {
         {name:'City'},{name:'ID'}]}),
     {...step('layout-reject-mask','format',{format:{columns:[{column:'Amount',custom_mask:'0;0;0;0;0'}]}}),
       status:'NOT_APPLIED',code:'TABLE_FORMAT_INVALID',expected:{}},
+    step('layout-number-reset','format',{format:{columns:[{column:'Amount',reset_format:true}]}},
+      {columns:[{name:'Amount',width:177,auto_width:false,use_custom_format:false,display_format:null}]}),
+    step('layout-date-preset','format',{format:{columns:[{column:'Day',date_preset:'DD/MM/YYYY'}]}},
+      {columns:[{name:'Day',display_format:'DD/MM/YYYY'}]}),
+    step('layout-date-mask','format',{format:{columns:[{column:'Day',custom_mask:'YYYY-MM-DD'}]}},
+      {columns:[{name:'Day',display_format:'YYYY-MM-DD'}]}),
     ...['xlsx','html'].map(format=>step('layout-export-'+format,'export',{
-      export:{format,destination_path:join(directory,'table.'+format)},
-    },{export:{format,signature_verified:true,format_signature:format==='xlsx'?'zip_ooxml':'html'}})),
+      export:{format,file_name:'table'},
+    },{export:{format,file_name:'table.'+format,relative_path:'table-exports/table.'+format,
+      signature_verified:true,format_signature:format==='xlsx'?'zip_ooxml':'html',temp_cleaned:true}})),
     step('layout-restore','columns',{columns:{unpin_all:true,show_all:true,restore_order:true,
       show_row_number:true,show_record_number:false}},
     {columns:[{name:'ID',visible:true},{name:'City',visible:true},{name:'Amount',visible:true,pinned:false}]}),
@@ -87,7 +97,7 @@ export async function runLiveTableLayout() {
   const url=new URL(credentials.url);
   url.searchParams.set('testable','true');
   const loginomUrl=url.href, sessionId='live-layout',operationId='prepare-layout';
-  const directory=await mkdtemp(resolve('.studio-layout-live-'));
+  const artifacts=await mkdtemp(resolve(ATTEMPT_DIR,'table-layout-artifacts-'));
   let browser;
   try {
     browser=await chromium.launch({executablePath:LOGINOM_DOCK_TEST_BROWSER,args:['--no-proxy-server']});
@@ -118,12 +128,36 @@ export async function runLiveTableLayout() {
       });
       try {
         const node=await seed(execute,state,loginomUrl);
-        const metadata={sessionId,workspaceReady:true,workflowRef:state.workflow_ref,
+        const metadata={sessionId,artifacts,workspaceReady:true,workflowRef:state.workflow_ref,
           workspacePreparation:{operation_id:operationId,state}};
         const runtime=createActionRuntime({studioWorkspace:{metadata,loginomUrl},
           pinned:{actions:new Map(),selectors:new Map()},execute});
-        const passed=await runMatrix(runtime,state,tableLayoutCases(node,directory));
-        for (const format of ['xlsx','html']) assert.ok((await stat(join(directory,'table.'+format))).size>0);
+        const cases=tableLayoutCases(node);
+        const passed=await runMatrix(runtime,state,cases);
+        for (const format of ['xlsx','html']) {
+          const file=join(artifacts,'table-exports','table.'+format);
+          const assertSignature=bytes=>{
+            assert.ok(bytes.length>0);
+            if (format==='xlsx') {
+              assert.equal(bytes.subarray(0,4).toString('hex'),'504b0304');
+              assert.ok(bytes.includes(Buffer.from('[Content_Types].xml')));
+            } else {
+              assert.match(bytes.toString('utf8').trimStart(),/^(?:<!doctype html\b|<html\b)/i);
+            }
+          };
+          const before=await readFile(file);
+          assertSignature(before);
+          const step=cases.find(({id})=>id==='layout-export-'+format);
+          const id=step.id+'-exists';
+          await assert.rejects(runtime.runStudioOp(findStudioOp(step.tool),{
+            ...step.args,operation_id:id,document_id:state.document_id,workflow_id:state.workflow_ref.workflow_id,
+          }),{message:'TABLE_EXPORT_EXISTS'});
+          assert.deepEqual(await readFile(file),before);
+          passed.push(id);
+          passed.push(...await runMatrix(runtime,state,[{...step,id:step.id+'-overwrite',
+            args:{...step.args,export:{...step.args.export,overwrite:true}}}]));
+          assertSignature(await readFile(file));
+        }
         assert.equal(await page.locator('.x-window:visible').count(),0);
         return {passed,save:0,save_as:0};
       } finally {
@@ -139,7 +173,7 @@ export async function runLiveTableLayout() {
     }
   } finally {
     try { await browser?.close(); }
-    finally { await rm(directory,{recursive:true,force:true}); }
+    finally { await rm(artifacts,{recursive:true,force:true}); }
   }
 }
 

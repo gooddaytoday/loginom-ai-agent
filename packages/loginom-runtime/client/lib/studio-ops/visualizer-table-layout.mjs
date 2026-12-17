@@ -1,5 +1,5 @@
-import {closeSync,lstatSync,realpathSync,rmSync} from 'node:fs';
-import {basename,dirname,join} from 'node:path';
+import {closeSync,linkSync,lstatSync,mkdirSync,renameSync,rmSync,unlinkSync} from 'node:fs';
+import {basename,join} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {visualizerCardOp} from './visualizer-card.mjs';
 import {tableSurface} from './visualizer-table-browser.mjs';
@@ -7,8 +7,8 @@ import {makeStudioBrowserCode,makeStudioReceipt,makeStudioVerifyCode,prepareStud
 import {previewWireSize,USER_PREVIEW_WIRE_BUDGET} from '../user-preview-budget.mjs';
 import {layoutSurface,runTableLayout} from './visualizer-table-layout-browser.mjs';
 import {
-  editFormat,exportPath,downloadTable,tableSignature,readExportSignature,
-  openExportParent,checkExportDirectory,createExportStaging,openExportFile,checkExportSignature,publishExport,
+  editFormat,prepareTableExport,downloadTable,tableSignature,readExportEvidence,
+  openTableExportDirectory,requireExportDirectory,checkExportTarget,checkExportDirectory,openExportFile,checkExportEvidence,
   flagButtons,layoutPlan,formatKeys,validateLayoutRequest,exportWarning,
 } from './visualizer-table-layout-helpers.mjs';
 
@@ -41,10 +41,14 @@ const format=shape({
   columns:{type:'array',items:formatColumn},reset_all_formats:switches.reset_all_formats,
   reset_all_widths:switches.reset_all_widths,restore_order:switches.restore_order,
 },[]);
-const exported=shape({
-  format:exportFormat,destination_path:name,size_bytes:{...count,minimum:1},signature_verified:{const:true},
-  format_signature:{enum:['zip_ooxml','html']},
-});
+const downloaded={
+  format:exportFormat,file_name:name,size_bytes:{...count,minimum:1},
+  signature_verified:{const:true},format_signature:{enum:['zip_ooxml','html']},
+};
+// Recovery validates the browser's downloaded receipt before host publication.
+const exported={oneOf:[shape(downloaded),shape({...downloaded,
+  relative_path:name,sha256:{...str,pattern:'^[a-f0-9]{64}$'},temp_cleaned:{const:true},
+})]};
 const common={...identity,port_guid:view_guid,view_guid,returned_to_scenario:bool,package_saved:{const:false}};
 const column=shape({
   name:str,label:str,data_type:count,visible:bool,pinned:bool,order_index:count,width:{oneOf:[{type:'number'},{const:null}]},
@@ -75,18 +79,19 @@ export const visualizerTableLayoutOp={
       'Width 0..1000 px. Use 0 or null for automatic width. Standard number options are for Integer/Float; date_preset is an exact Studio DateTime preset such as DD/MM/YYYY.',
       'custom_mask is for Integer/Float or DateTime and is exclusive with standard number options and date_preset. Use reset_format or a custom_mask to clear a currency symbol.',
       'Formatting String/Boolean, alignment and coloring negative values red are unsupported in BrowseView. Format receipts include the sample_result when available.',
-      'export:{format:xlsx|html,destination_path,overwrite=false,confirm_large_export=false}. Use .xlsx or .html/.htm in an existing directory inside the real current working directory.',
+      'export:{format:xlsx|html,file_name="table",overwrite=false,confirm_large_export=false}. Writes only to artifacts/table-exports/.',
+      'file_name: 1–64 ASCII letters, digits, dots, underscores or hyphens, with no leading dot or consecutive dots. Use a matching .xlsx or .html/.htm extension, or omit it.',
       'Existing targets require overwrite=true, which accepts regular files only. Warnings above 100 MB or for Excel dimensions require confirm_large_export=true.',
-      'Exports the current table and reports absolute destination_path, size_bytes, signature_verified and format_signature. package_saved is always false.',
+      'Exports the current table and reports file_name, relative_path (relative to artifacts), size_bytes, sha256, signature_verified, format_signature and temp_cleaned. package_saved is always false.',
       'Refusals: VISUALIZER_SCENARIO_REQUIRED, VISUALIZER_VARIABLE_PORT, VISUALIZER_TREE_PORT, VISUALIZER_INACTIVE, VISUALIZER_CARD_NOT_FOUND, VISUALIZER_CARD_REQUIRED, VISUALIZER_FIELD_UNAVAILABLE.',
-      'TABLE_LAYOUT_INVALID, TABLE_FORMAT_INVALID, TABLE_FORMAT_UNSUPPORTED, TABLE_EXPORT_PATH_INVALID, TABLE_EXPORT_EXISTS, TABLE_EXPORT_CONFIRMATION_REQUIRED, TABLE_EXPORT_INVALID_SIGNATURE, TABLE_EXPORT_INTERRUPTED, TABLE_LAYOUT_UNCONFIRMED.',
+      'TABLE_LAYOUT_INVALID, TABLE_FORMAT_INVALID, TABLE_FORMAT_UNSUPPORTED, TABLE_EXPORT_FILE_NAME_INVALID, TABLE_EXPORT_DIRECTORY_INVALID, TABLE_EXPORT_EXISTS, TABLE_EXPORT_CONFIRMATION_REQUIRED, TABLE_EXPORT_INVALID_SIGNATURE, TABLE_EXPORT_INTERRUPTED, TABLE_LAYOUT_UNCONFIRMED.',
       'Inspect the original operation if its result is unconfirmed.',
     ].join(' '),
     inputSchema:shape({
       operation_id,...identity,view_guid,return_to_scenario:{...bool,default:true},
       action:{enum:['read','columns','format','export']},columns,format,
-      export:shape({format:exportFormat,destination_path:str,overwrite:switches.overwrite,
-        confirm_large_export:switches.confirm_large_export},['format','destination_path']),
+      export:shape({format:exportFormat,file_name:str,overwrite:switches.overwrite,
+        confirm_large_export:switches.confirm_large_export},['format']),
     },['operation_id',...Object.keys(identity),'action']),
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false},
   },
@@ -98,9 +103,10 @@ export const visualizerTableLayoutOp={
   prepare(request,context) {
     validateLayoutRequest(request);
     const normalized={return_to_scenario:true,...request};
-    if (request.export) {
-      normalized.export={overwrite:false,confirm_large_export:false,...request.export,
-        destination_path:exportPath(request.export)};
+    const exportPaths=request.export && prepareTableExport(
+      {...request.export,operation_id:request.operation_id},context.studioWorkspace?.metadata);
+    if (exportPaths) {
+      normalized.export={overwrite:false,confirm_large_export:false,...request.export,file_name:exportPaths.fileName};
     }
     let prepared;
     try {
@@ -108,25 +114,45 @@ export const visualizerTableLayoutOp={
     } catch (error) {
       throw Error('VISUALIZER_SCENARIO_REQUIRED: prepare the matching writable Studio 7.4.2 scenario',{cause:error});
     }
-    if (normalized.export) prepared.exportRoot=realpathSync(process.cwd());
+    if (exportPaths) prepared.exportPaths=exportPaths;
     return prepared;
   },
   browserCode:task=>makeStudioBrowserCode(runTableLayout,task,...args),
   verifyCode:task=>makeStudioVerifyCode(runTableLayout,task,...args),
-  beforeExecute(operation,studioWorkspace) {
-    if (!operation.exportRoot) return;
-    exportPath(operation.parameters.export,operation.exportRoot);
-    operation.exportTemp=createExportStaging(operation.exportRoot,studioWorkspace?.metadata?.artifacts);
-    operation.browserTask.exportStaging=join(operation.exportTemp,'export');
-    operation.ownsExportTemp=true;
-  },
-  cleanup(operation) {
-    if (!operation.ownsExportTemp || !operation.exportTemp) return;
+  beforeExecute(operation) {
+    const paths=operation.exportPaths;
+    if (!paths) return;
     try {
-      if (realpathSync(operation.exportTemp)===operation.exportTemp)
-        rmSync(operation.exportTemp,{recursive:true,force:true});
-    } finally {
+      requireExportDirectory(paths.artifactDir);
+      try { mkdirSync(paths.exportDir,{mode:0o700}); }
+      catch (error) { if (error.code!=='EEXIST') throw error; }
+      const dir=openTableExportDirectory(paths);
+      try {
+        checkExportTarget(join(dir.ref,paths.fileName),operation.parameters.export.overwrite);
+        mkdirSync(join(dir.ref,basename(paths.tempDir)),{mode:0o700});
+        operation.ownsExportTemp=true;
+        operation.exportTempAdmitted=true;
+        requireExportDirectory(paths.tempDir);
+      } finally {
+        dir.close();
+      }
+    } catch (error) {
+      if (error.message==='TABLE_EXPORT_EXISTS') throw error;
+      throw Error('TABLE_EXPORT_DIRECTORY_INVALID',{cause:error});
+    }
+    operation.browserTask.exportStaging=paths.tempDownloadPath;
+  },
+  cleanup(operation,{force=false}={}) {
+    if (!operation.ownsExportTemp && !(force && operation.exportTempAdmitted)) return;
+    const paths=operation.exportPaths;
+    const dir=openTableExportDirectory(paths);
+    try {
+      const temp=join(dir.ref,basename(paths.tempDir));
+      rmSync(temp,{recursive:true,force:true});
+      if (lstatSync(temp,{throwIfNoEntry:false})) throw Error('TABLE_EXPORT_CLEANUP_UNCONFIRMED');
       operation.ownsExportTemp=false;
+    } finally {
+      dir.close();
     }
   },
   validateDownload(operation,receipt) {
@@ -134,7 +160,7 @@ export const visualizerTableLayoutOp={
     const q=operation.parameters.export;
     if (!q || receipt.phase!=='downloaded' || receipt.operation_id!==operation.id
       || receipt.output.package_saved!==false || !receipt.cleanup_complete
-      || e?.destination_path!==q.destination_path || e?.format!==q.format || e.signature_verified!==true
+      || e?.file_name!==operation.exportPaths?.fileName || e?.format!==q.format || e.signature_verified!==true
       || e.format_signature!==(e.format==='xlsx'?'zip_ooxml':'html') || !Number.isSafeInteger(e.size_bytes) || e.size_bytes<1
       || Object.keys(identity).some(k=>receipt.output[k]!==operation.parameters[k])
       || operation.parameters.view_guid && receipt.output.view_guid!==operation.parameters.view_guid
@@ -142,44 +168,66 @@ export const visualizerTableLayoutOp={
       throw Error('TABLE_EXPORT_INVALID_SIGNATURE');
   },
   finalize(operation,receipt) {
-    if (!operation.exportRoot || receipt.status!=='SUCCEEDED') return receipt;
+    const paths=operation.exportPaths;
+    if (!paths) return receipt;
+    if (receipt.status!=='SUCCEEDED') {
+      this.cleanup(operation,{force:true});
+      return receipt;
+    }
     const verified=()=>({...receipt,phase:'verified',effect_possible:true,
       output:{...receipt.output,export:operation.verifiedExport}});
     if (operation.verifiedExport) return verified();
     this.validateDownload(operation,receipt);
-    const q=operation.parameters.export;
-    const refuse=code=>makeStudioReceipt({operationId:operation.id},{actionKey:key,status:'NOT_APPLIED',code});
+    const refuse=code=>{
+      this.cleanup(operation,{force:true});
+      return makeStudioReceipt({operationId:operation.id},{actionKey:key,status:'NOT_APPLIED',code});
+    };
     if (!operation.ownsExportTemp) return refuse('TABLE_EXPORT_INTERRUPTED');
-    const staged=join(operation.exportTemp,'export');
-    let stagedFd;
+
+    const {format,overwrite}=operation.parameters.export;
+    const {size_bytes,format_signature}=receipt.output.export;
+    const dir=openTableExportDirectory(paths);
+    const target=join(dir.ref,paths.fileName);
+    const temp=join(dir.ref,basename(paths.tempDir));
+    const staged=join(temp,basename(paths.tempDownloadPath));
+    let fd;
     try {
-      stagedFd=openExportFile(staged);
-    } catch (error) {
-      if (error.code==='ENOENT') return refuse('TABLE_EXPORT_INTERRUPTED');
-      if (error.code==='ELOOP' || error.code==='EISDIR') return refuse('TABLE_EXPORT_INVALID_SIGNATURE');
-      throw error;
-    }
-    let dir;
-    try {
-      if (!checkExportSignature(stagedFd,q.format,receipt.output.export.size_bytes))
+      requireExportDirectory(temp);
+      try { fd=openExportFile(staged); }
+      catch (error) {
+        if (error.code==='ENOENT') return refuse('TABLE_EXPORT_INTERRUPTED');
+        if (error.code==='ELOOP' || error.code==='EISDIR') return refuse('TABLE_EXPORT_INVALID_SIGNATURE');
+        throw error;
+      }
+      const evidence=checkExportEvidence(fd,format,size_bytes);
+      const stagedStat=lstatSync(staged,{throwIfNoEntry:false});
+      if (!evidence || stagedStat?.dev!==evidence.dev || stagedStat?.ino!==evidence.ino)
         return refuse('TABLE_EXPORT_INVALID_SIGNATURE');
-      const target=exportPath(q,operation.exportRoot);
-      dir=openExportParent(operation.exportRoot,dirname(target));
-      publishExport(stagedFd,dir,target,q.overwrite);
-      operation.verifiedExport={...receipt.output.export,destination_path:target};
+      checkExportDirectory(dir.ref,paths.exportDir);
+      checkExportTarget(target,overwrite);
+      if (overwrite) renameSync(staged,target);
+      else linkSync(staged,target);
+      try {
+        this.cleanup(operation);
+      } catch (error) {
+        const published=lstatSync(target,{throwIfNoEntry:false});
+        if (!overwrite && published?.dev===evidence.dev && published?.ino===evidence.ino) unlinkSync(target);
+        throw error;
+      }
+      operation.verifiedExport={format,file_name:paths.fileName,relative_path:'table-exports/'+paths.fileName,
+        size_bytes,sha256:evidence.sha256,signature_verified:true,format_signature,temp_cleaned:true};
+      return verified();
     } catch (error) {
       if (error.code==='EEXIST' || error.message==='TABLE_EXPORT_EXISTS') return refuse('TABLE_EXPORT_EXISTS');
-      if (error.message==='TABLE_EXPORT_PATH_INVALID') return refuse(error.message);
       throw error;
     } finally {
-      closeSync(stagedFd);
-      dir?.close();
+      if (fd!==undefined) closeSync(fd);
+      dir.close();
     }
-    return verified();
   },
   validateReceipt(operation,receipt) {
     if (receipt.status!=='SUCCEEDED') return;
-    const {parameters:q,exportRoot}=operation;
+    const {parameters:q,exportPaths}=operation;
     const r=receipt.output;
     if (r.export && receipt.phase==='downloaded' && operation.transportUncertain===true) {
       this.validateDownload(operation,receipt);
@@ -198,14 +246,14 @@ export const visualizerTableLayoutOp={
     const e=r.export;
     if (!isDeepStrictEqual(e,operation.verifiedExport))
       throw Error('TABLE_EXPORT_INVALID_SIGNATURE');
-    const parent=dirname(e.destination_path);
-    const dir=openExportParent(exportRoot,parent);
+    const dir=openTableExportDirectory(exportPaths);
     try {
-      const destRef=join(dir.ref,basename(e.destination_path));
-      const stat=lstatSync(destRef,{throwIfNoEntry:false});
-      if (!stat?.isFile() || stat.size!==e.size_bytes || !readExportSignature(destRef,e.format,e.size_bytes))
-        throw Error('TABLE_EXPORT_INVALID_SIGNATURE');
-      checkExportDirectory(dir.ref,parent);
+      const target=join(dir.ref,exportPaths.fileName);
+      let evidence;
+      try { evidence=readExportEvidence(target,e.format,e.size_bytes); }
+      catch (error) { throw Error('TABLE_EXPORT_INVALID_SIGNATURE',{cause:error}); }
+      if (evidence?.sha256!==e.sha256) throw Error('TABLE_EXPORT_INVALID_SIGNATURE');
+      checkExportDirectory(dir.ref,exportPaths.exportDir);
     } finally {
       dir.close();
     }

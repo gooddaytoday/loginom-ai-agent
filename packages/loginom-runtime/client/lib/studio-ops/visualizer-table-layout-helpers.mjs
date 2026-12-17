@@ -1,7 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import {randomBytes} from 'node:crypto';
-import {tmpdir} from 'node:os';
+import {createHash} from 'node:crypto';
 
 export const flagButtons={
   show_row_number:'btnShowRowNo',show_record_number:'btnShowRecNo',show_type_icons:'btnDataGridDataTypeIcon',
@@ -66,10 +65,18 @@ export function layoutPlan(rows,flags,q,formatKeys) {
   return {rows:[...next.filter(row=>row.pinned),...next.filter(row=>!row.pinned)],flags:nextFlags};
 }
 
-export function editFormat({cmp,record,select,set},patch,formatKeys) {
+export function editFormat({cmp,record,select,set,resetFormat},patch,formatKeys) {
   const {width,reset_width,reset_format,custom_mask,date_preset}=patch;
   const expected={};
   select(record);
+  if (reset_format) {
+    // Reset reloads the controls for this record, so update the width afterwards.
+    resetFormat(record);
+    const toggle=cmp('chb','cntFormat;cnt-1');
+    if (toggle?.getValue?.()) set(toggle,false);
+    expected.use_custom_format=false;
+    expected.display_format=null;
+  }
   if (width!==undefined || reset_width) {
     const widthField=cmp('edtWidth');
     set(widthField,width>0?width:0);
@@ -77,11 +84,7 @@ export function editFormat({cmp,record,select,set},patch,formatKeys) {
     expected.width=width>0?width:null;
     expected.auto_width=expected.width===null;
   }
-  if (reset_format) {
-    const toggle=cmp('chb','cntFormat;cnt-1');
-    if (toggle?.getValue?.()) set(toggle,false);
-    return {expected:{...expected,use_custom_format:false,display_format:null}};
-  }
+  if (reset_format) return {expected};
   const standard=Object.keys(formatKeys).filter(key=>key in patch);
   if (!standard.length && !date_preset && !custom_mask) return {expected};
   const formatToggle=cmp('chb','cntFormat;cnt-1');
@@ -116,120 +119,59 @@ export function editFormat({cmp,record,select,set},patch,formatKeys) {
   return {expected,sample:cmp('edtSampleResult')?.getValue?.()};
 }
 
-export function exportPath({format,destination_path,overwrite},base) {
-  const invalid=()=>{throw Error('TABLE_EXPORT_PATH_INVALID');};
-  if (typeof destination_path!=='string' || !destination_path.trim() || destination_path.includes('\0')
-    || !(format==='xlsx'?['.xlsx']:['.html','.htm']).includes(path.extname(destination_path).toLowerCase())
-    || destination_path.split(/[\\/]/).includes('..')) invalid();
-  const root=base??fs.realpathSync(process.cwd());
-  const resolved=path.resolve(root,destination_path);
-  const rel=path.relative(root,resolved);
-  if (!rel || rel==='..' || rel.startsWith('..'+path.sep) || path.isAbsolute(rel)) invalid();
-  const parent=path.dirname(resolved);
-  try {
-    if (parent!==fs.realpathSync(parent) || !fs.statSync(parent).isDirectory()) invalid();
-  } catch {
-    invalid();
-  }
-  checkExportTarget(resolved,overwrite);
-  return resolved;
+export function prepareTableExport({format,file_name='table',operation_id},{artifacts,sessionId}={}) {
+  if (typeof artifacts!=='string' || !path.isAbsolute(artifacts) || artifacts.includes('\0'))
+    throw Error('TABLE_EXPORT_DIRECTORY_INVALID');
+  if (typeof file_name!=='string' || !/^[A-Za-z0-9._-]{1,64}$/.test(file_name)
+    || file_name.startsWith('.') || file_name.includes('..'))
+    throw Error('TABLE_EXPORT_FILE_NAME_INVALID');
+  const ext=path.extname(file_name).toLowerCase();
+  if (ext && !(format==='xlsx'?['.xlsx']:['.html','.htm']).includes(ext))
+    throw Error('TABLE_EXPORT_FILE_NAME_INVALID');
+  const fileName=ext?file_name:file_name+'.'+format;
+  const artifactDir=path.resolve(artifacts);
+  const exportDir=path.join(artifactDir,'table-exports');
+  const hash=createHash('sha256').update(sessionId+':'+operation_id).digest('hex');
+  const tempDir=path.join(exportDir,'.tmp-'+hash.slice(0,16));
+  return {artifactDir,exportDir,tempDir,tempDownloadPath:path.join(tempDir,'export'),fileName};
+}
+
+export function requireExportDirectory(directory) {
+  const stat=fs.lstatSync(directory,{throwIfNoEntry:false});
+  if (!stat?.isDirectory() || stat.isSymbolicLink()) throw Error('TABLE_EXPORT_DIRECTORY_INVALID');
 }
 
 export function checkExportTarget(target,overwrite) {
-  let stat;
-  try {
-    stat=fs.lstatSync(target,{throwIfNoEntry:false});
-  } catch {
-    throw Error('TABLE_EXPORT_PATH_INVALID');
-  }
+  const stat=fs.lstatSync(target,{throwIfNoEntry:false});
   if (stat && (overwrite!==true || !stat.isFile())) throw Error('TABLE_EXPORT_EXISTS');
 }
 
-const linux=process.platform==='linux';
-const directoryFlags=fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW;
-
 export function checkExportDirectory(ref,expected) {
+  if (fs.realpathSync(ref)===expected && fs.statSync(ref).isDirectory()) return;
+  throw Error('TABLE_EXPORT_DIRECTORY_INVALID');
+}
+
+export function openTableExportDirectory({artifactDir,exportDir}) {
+  requireExportDirectory(artifactDir);
+  requireExportDirectory(exportDir);
+  if (process.platform!=='linux') {
+    checkExportDirectory(exportDir,exportDir);
+    return {ref:exportDir,close:()=>{}};
+  }
+  const flags=fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW;
+  const rootFd=fs.openSync(artifactDir,flags);
   try {
-    if (fs.realpathSync(ref)===expected && fs.statSync(ref).isDirectory()) return;
-  } catch (cause) {
-    throw Error('TABLE_EXPORT_PATH_INVALID',{cause});
-  }
-  throw Error('TABLE_EXPORT_PATH_INVALID');
-}
-
-function openExportDirectory(ref) {
-  if (!linux) {
-    checkExportDirectory(ref,ref);
-    return {ref,close:()=>{}};
-  }
-  const fd=fs.openSync(ref,directoryFlags);
-  return {ref:`/proc/self/fd/${fd}`,close:()=>fs.closeSync(fd)};
-}
-
-export function openExportParent(root,parent) {
-  const relative=path.relative(root,parent);
-  if (relative==='..' || relative.startsWith('..'+path.sep) || path.isAbsolute(relative))
-    throw Error('TABLE_EXPORT_PATH_INVALID');
-  if (!linux) return openExportDirectory(parent);
-  let dir;
-  try {
-    dir=openExportDirectory(root);
-    // Keep each directory anchored until the next component is open.
-    for (const part of relative.split(path.sep).filter(Boolean)) {
-      const next=openExportDirectory(path.join(dir.ref,part));
-      dir.close();
-      dir=next;
-    }
-    checkExportDirectory(dir.ref,parent);
-    return dir;
-  } catch (cause) {
-    dir?.close();
-    throw Error('TABLE_EXPORT_PATH_INVALID',{cause});
-  }
-}
-
-export function createExportStaging(root,artifacts) {
-  for (const candidate of [artifacts,tmpdir()]) {
-    if (!candidate) continue;
-    let canon;
+    const fd=fs.openSync('/proc/self/fd/'+rootFd+'/table-exports',flags);
+    const ref='/proc/self/fd/'+fd;
     try {
-      canon=fs.realpathSync(candidate);
-      const relative=path.relative(root,canon);
-      if (!(relative==='..' || relative.startsWith('..'+path.sep) || path.isAbsolute(relative))) continue;
-      checkExportDirectory(canon,canon);
-    } catch {
-      continue;
-    }
-    return fs.mkdtempSync(path.join(canon,'.table-export-'));
-  }
-  throw Error('TABLE_EXPORT_PATH_INVALID');
-}
-
-export function publishExport(stagedFd,dir,target,overwrite) {
-  const parent=path.dirname(target);
-  const destRef=path.join(dir.ref,path.basename(target));
-  checkExportTarget(destRef,overwrite);
-  checkExportDirectory(dir.ref,parent);
-  const writeRef=path.join(dir.ref,'.table-export-'+randomBytes(6).toString('hex')+'.tmp');
-  const flags=fs.constants.O_WRONLY|fs.constants.O_CREAT|fs.constants.O_EXCL|(fs.constants.O_NOFOLLOW??0);
-  const fd=fs.openSync(writeRef,flags,0o600);
-  try {
-    try {
-      const buffer=Buffer.alloc(64*1024);
-      let offset=0, read;
-      while ((read=fs.readSync(stagedFd,buffer,0,buffer.length,offset))>0) {
-        fs.writeFileSync(fd,buffer.subarray(0,read));
-        offset+=read;
-      }
-    } finally {
+      checkExportDirectory(ref,exportDir);
+      return {ref,close:()=>fs.closeSync(fd)};
+    } catch (error) {
       fs.closeSync(fd);
+      throw error;
     }
-    checkExportTarget(destRef,overwrite);
-    checkExportDirectory(dir.ref,parent);
-    if (overwrite===true) fs.renameSync(writeRef,destRef);
-    else fs.linkSync(writeRef,destRef);
   } finally {
-    fs.rmSync(writeRef,{force:true});
+    fs.closeSync(rootFd);
   }
 }
 
@@ -272,27 +214,32 @@ export function openExportFile(file) {
   return fs.openSync(file,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
 }
 
-export function readExportSignature(file,format,size) {
+export function readExportEvidence(file,format,size) {
   const fd=openExportFile(file);
   try {
-    return checkExportSignature(fd,format,size);
+    return checkExportEvidence(fd,format,size);
   } finally {
     fs.closeSync(fd);
   }
 }
 
-export function checkExportSignature(fd,format,size) {
+export function checkExportEvidence(fd,format,size) {
   const stat=fs.fstatSync(fd);
-  if (!stat.isFile() || stat.size!==size) return false;
+  if (!stat.isFile() || size<1 || stat.size!==size) return null;
   const signature=tableSignature(format);
   const buffer=Buffer.alloc(64*1024);
-  let read;
-  do {
-    read=fs.readSync(fd,buffer);
-    signature.add(buffer.subarray(0,read));
-  } while (read);
-  const result=signature.finish();
-  return result.valid && result.size===size;
+  const hash=createHash('sha256');
+  let offset=0;
+  while (offset<size) {
+    const read=fs.readSync(fd,buffer,0,Math.min(buffer.length,size-offset),offset);
+    if (!read) return null;
+    const chunk=buffer.subarray(0,read);
+    hash.update(chunk);
+    signature.add(chunk);
+    offset+=read;
+  }
+  if (!signature.finish().valid || fs.fstatSync(fd).size!==size) return null;
+  return {sha256:hash.digest('hex'),dev:stat.dev,ino:stat.ino};
 }
 
 export function exportWarning(text) {
@@ -327,7 +274,7 @@ export async function downloadTable(page,task,step,poll,signature) {
     await poll(()=>step('export_done'));
     // The host verifies the staged download before writing to the admitted directory.
     await download.saveAs(task.exportStaging);
-    return {format:q.format,destination_path:q.destination_path,size_bytes:size,signature_verified:true,
+    return {format:q.format,file_name:q.file_name,size_bytes:size,signature_verified:true,
       format_signature:q.format==='xlsx'?'zip_ooxml':'html'};
   } finally {
     if (download ?? transfer) {

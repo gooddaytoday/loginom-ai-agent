@@ -20,14 +20,14 @@ Use `action: "format"` with `format.columns`, an array keyed by `column` (techni
 
 ## Export the current table
 
-Use `action: "export"` and `export: {format, destination_path}`. Use `xlsx` with `.xlsx` or `html` with `.html` or `.htm`. The destination must be inside the real current working directory. Its parent directory must already exist. Symlinks and traversal are refused. `overwrite` defaults to `false`. Set it to `true` only to replace an existing regular file.
+Use `action: "export"` and `export: {format, file_name?, overwrite?, confirm_large_export?}` to write the current table into `artifacts/table-exports/`. The default `file_name` is `table`. Use 1–64 ASCII letters, digits, dots, underscores or hyphens, with no leading dot or consecutive dots. Use `.xlsx` for `xlsx` or `.html` or `.htm` for `html`. An omitted extension is added automatically. Symlinked directories and targets are refused. `overwrite` defaults to `false`. Set it to `true` only to replace an existing regular file.
 
-Studio may warn when the estimate exceeds 100 MB or Excel dimensions are exceeded. With the default `confirm_large_export: false`, the tool declines that warning and publishes zero bytes. Set `confirm_large_export: true` after the user authorizes the warning. The receipt gives the absolute destination, byte size, `signature_verified: true`, and `format_signature` (`zip_ooxml` or `html`).
+Studio may warn when the estimate exceeds 100 MB or Excel dimensions are exceeded. With the default `confirm_large_export: false`, the tool declines that warning and publishes zero bytes. Set `confirm_large_export: true` after the user authorizes the warning. The receipt gives `file_name`, `relative_path` from the artifacts directory (for example `table-exports/table.xlsx`), `size_bytes`, `sha256`, `signature_verified: true`, `format_signature` (`zip_ooxml` or `html`) and `temp_cleaned: true`.
 
 ## Refusals
 
 - `VISUALIZER_SCENARIO_REQUIRED`, `VISUALIZER_VARIABLE_PORT`, `VISUALIZER_TREE_PORT`, `VISUALIZER_INACTIVE`, `VISUALIZER_CARD_NOT_FOUND`, `VISUALIZER_CARD_REQUIRED` and `VISUALIZER_FIELD_UNAVAILABLE` indicate target or selection issues.
 - `TABLE_LAYOUT_INVALID`, `TABLE_FORMAT_INVALID` and `TABLE_FORMAT_UNSUPPORTED` identify invalid layout or editor settings.
-- `TABLE_EXPORT_PATH_INVALID`, `TABLE_EXPORT_EXISTS`, `TABLE_EXPORT_CONFIRMATION_REQUIRED` and `TABLE_EXPORT_INVALID_SIGNATURE` identify export refusals.
+- `TABLE_EXPORT_FILE_NAME_INVALID`, `TABLE_EXPORT_DIRECTORY_INVALID`, `TABLE_EXPORT_EXISTS`, `TABLE_EXPORT_CONFIRMATION_REQUIRED` and `TABLE_EXPORT_INVALID_SIGNATURE` identify export refusals.
 - For `TABLE_LAYOUT_UNCONFIRMED`, inspect the original operation before attempting any further change.
 - `TABLE_EXPORT_INTERRUPTED` means the staged download is gone and the file was never published. You can start a new export with a new operation ID.

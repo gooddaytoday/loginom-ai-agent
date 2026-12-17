@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {Readable} from 'node:stream';
-import fs,{lstatSync,mkdtempSync,readdirSync,readFileSync,realpathSync,renameSync,rmSync,symlinkSync,writeFileSync,mkdirSync} from 'node:fs';
-import {syncBuiltinESMExports} from 'node:module';
+import {createHash} from 'node:crypto';
+import {lstatSync,mkdtempSync,readdirSync,readFileSync,renameSync,rmSync,symlinkSync,writeFileSync,mkdirSync} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
@@ -24,7 +24,8 @@ test('Dock admits a read of an existing Table in the prepared writable scenario'
 });
 
 
-function tableFixture({warning=false,bytes,beforeStage,rejectWidth,disconnect=false,onRecord,artifacts}={}) {
+function tableFixture({warning=false,bytes,beforeStage,stagedBytes,rejectWidth,disconnect=false,onRecord,artifacts,
+  dateMaskClass='x-mask x-border-box'}={}) {
   const ui=createStudioFixture();
   const {document,globals,controller,workflow,components,workspaceContext}=ui;
   if (artifacts) workspaceContext.studioWorkspace.metadata.artifacts=artifacts;
@@ -66,7 +67,7 @@ function tableFixture({warning=false,bytes,beforeStage,rejectWidth,disconnect=fa
   const reindex=data=>[...data.filter(row=>row.Locked),...data.filter(row=>!row.Locked)]
     .map((row,Index)=>({...row,Index}));
   function record(data) {
-    return {data,set:(value)=>Object.assign(data,value)};
+    return {data,set:(key,value)=>typeof key==='string'?data[key]=value:Object.assign(data,key)};
   }
   const store=getRows=>({
     isLoaded:()=>true,getCount:()=>getRows().length,getData:()=>({items:getRows()}),getRange:getRows,
@@ -145,7 +146,7 @@ function tableFixture({warning=false,bytes,beforeStage,rejectWidth,disconnect=fa
     };
     const flush=()=>selected.set({
       Width:values.edtWidth,AutoWidth:values.edtWidth||75,UseCustomFormat:false,
-      DisplayFormat:values.chb?mask():'',
+      DisplayFormat:values.chb?mask():selected.data.DisplayFormat,
     });
     const load=()=>{
       values.edtWidth=selected.data.Width;
@@ -162,7 +163,8 @@ function tableFixture({warning=false,bytes,beforeStage,rejectWidth,disconnect=fa
       icon.click=()=>{rec.data.InGrid=!rec.data.InGrid;};
       return tr;
     }};
-    const ctrl={FFormatPanelController:{},
+    const fieldStore={...store(()=>draft),beginUpdate(){},endUpdate(){}};
+    const ctrl={FFormatPanelController:{GridUpdateContext(cb){flush();cb();load();}},
       RestoreFieldOrderHandler:()=>draft.sort((a,b)=>a.data.SourceColumnIndex-b.data.SourceColumnIndex),
       async MoveSelectedRecords(selection, direction) {
         assert.ok(Array.isArray(selection));
@@ -181,8 +183,9 @@ function tableFixture({warning=false,bytes,beforeStage,rejectWidth,disconnect=fa
       ResetFormatsHandler:()=>{ draft.forEach(row=>row.set({UseCustomFormat:false,DisplayFormat:''})); load(); },
     };
     modal=tagged(document.body,modalTid,null,{Controller:{FModalWindowContent:ctrl}},'x-window');
-    tagged(modal,editorTid+';grdFields',null,{getStore:()=>store(()=>draft),getSelectionModel:()=>sel,getView:()=>gridView});
+    tagged(modal,editorTid+';grdFields',null,{getStore:()=>fieldStore,getSelectionModel:()=>sel,getView:()=>gridView});
     const panelTid=editorTid+';BrowseFormatPanel';
+    let dateGrid, dateMask;
     for (const id of Object.keys(values)) {
       tagged(modal,panelTid+(id==='chb'?';cntFormat;cnt-1;':';')+id,null,{
         getValue:()=>id==='edtSampleResult'?'sample '+selected.data.Name:id==='edtFormatStr'?mask():values[id],
@@ -190,11 +193,16 @@ function tableFixture({warning=false,bytes,beforeStage,rejectWidth,disconnect=fa
         setValue(next) {
           values[id]=next;
           if (id!=='edtWidth') formatEdited=true;
+          if (id==='cbFormatStr' && selected.data.DataType===2) {
+            dateGrid.setAttribute('class',next?'x-item-disabled':'');
+            dateMask?.remove();
+            if (next) dateMask=tagged(dateGrid,'date-mask',null,null,dateMaskClass);
+          }
         },
       });
     }
     const dates=['DD/MM/YYYY','HH:NN:SS'].map(Format=>record({Format}));
-    tagged(modal,panelTid+';grdDateFormat',null,{
+    dateGrid=tagged(modal,panelTid+';grdDateFormat',null,{
       getStore:()=>store(()=>dates),
       getSelectionModel:()=>({select(rec){preset=rec;},getSelection:()=>preset?[preset]:[]}),
     });
@@ -212,7 +220,7 @@ function tableFixture({warning=false,bytes,beforeStage,rejectWidth,disconnect=fa
       :Buffer.concat([Buffer.from([0x50,0x4b,3,4]),Buffer.from('[Content_Types].xml')]));
     resolveDownload({
       createReadStream:async()=>Readable.from([...data].map(byte=>Buffer.of(byte))),
-      saveAs:async file=>{beforeStage?.();staged=file;writeFileSync(file,data);},
+      saveAs:async file=>{beforeStage?.();staged=file;writeFileSync(file,stagedBytes??data);},
       delete:async()=>{deleted++;},
     });
   }
@@ -364,6 +372,27 @@ test('uses Format for numbers, dates and widths, cancels invalid masks, and appl
   assert.equal(all.output.columns[1].display_format,'0.00E+00');
 });
 
+test('applies a DateTime mask after the preset grid becomes disabled',async()=>{
+  const f=tableFixture();
+  const formatEvent=patch=>f.run({action:'format',format:{columns:[{column:'Event',...patch}]}});
+  const preset=await formatEvent({date_preset:'DD/MM/YYYY'});
+  assert.equal(preset.output.columns[2].display_format,'DD/MM/YYYY');
+  const custom=await formatEvent({custom_mask:'YYYY-MM-DD'});
+  assert.equal(custom.status,'SUCCEEDED',JSON.stringify(custom));
+  assert.equal(custom.output.columns[2].display_format,'YYYY-MM-DD');
+  assert.equal(f.applies(),2);
+  assert.equal(f.modals(),0);
+});
+
+test('a loading mask on the disabled preset grid still blocks Apply',async()=>{
+  const f=tableFixture({dateMaskClass:'x-mask x-mask-msg'});
+  const result=await f.run({action:'format',format:{columns:[{column:'Event',custom_mask:'YYYY-MM-DD'}]}});
+  assert.equal(result.error?.code,'TABLE_LAYOUT_UNCONFIRMED');
+  assert.match(result.error.message,/stage=apply/);
+  assert.equal(result.effect_possible,false);
+  assert.equal(f.applies(),0);
+});
+
 test('cancels Format if the Studio width editor rejects an in-range width',async()=>{
   const f=tableFixture({rejectWidth:99});
   const result=await f.run({action:'format',format:{columns:[{column:'ID',width:99}]}});
@@ -372,144 +401,159 @@ test('cancels Format if the Studio width editor rejects an in-range width',async
   assert.equal(f.modals(),0);
 });
 
-function exportDir(t) {
+test('resets the stored number format independently of the width',async()=>{
+  const f=tableFixture();
+  const formatAmount=patch=>f.run({action:'format',format:{columns:[{column:'Amount',...patch}]}});
+  for (const [patch,width] of [[{},177],[{width:150},150],[{reset_width:true},null]]) {
+    const before=await formatAmount({width:177,custom_mask:'0.00E+00'});
+    assert.equal(before.output.columns[1].display_format,'0.00E+00');
+    const reset=await formatAmount({reset_format:true,...patch});
+    assert.equal(reset.status,'SUCCEEDED',JSON.stringify(reset));
+    const amount=reset.output.columns[1];
+    assert.equal(amount.display_format,null);
+    assert.equal(amount.use_custom_format,false);
+    assert.equal(amount.width,width);
+    assert.equal(amount.auto_width,width===null);
+    assert.equal(f.modals(),0);
+  }
+});
+
+function makeArtifacts(t) {
   const dir=mkdtempSync(resolve('.table-layout-test-'));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   return dir;
 }
 
-test('admits only an explicit format-matching destination inside the working directory',async t=>{
-  const dir=exportDir(t);
-  const f=tableFixture();
-  const run=(destination_path,overwrite=false)=>f.run({action:'export',export:{format:'html',destination_path,overwrite}});
+test('exports by default to table.xlsx under artifacts with a relative receipt',async t=>{
+  const artifacts=makeArtifacts(t);
+  const result=await tableFixture({artifacts}).run({action:'export',export:{format:'xlsx'}});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.export.relative_path,'table-exports/table.xlsx');
+  assert.ok(readFileSync(join(artifacts,result.output.export.relative_path)).length>0);
+  assert.ok(!JSON.stringify(result).includes(artifacts));
+});
+
+test('rejects invalid names and occupied targets before entering the browser',async t=>{
+  const artifacts=makeArtifacts(t);
+  const dir=join(artifacts,'table-exports');
+  mkdirSync(dir);
+  const f=tableFixture({artifacts});
+  const run=(file_name,overwrite=false)=>f.run({action:'export',export:{format:'html',file_name,overwrite}});
   const existing=join(dir,'existing.html');
   writeFileSync(existing,'keep');
-  const sym=join(dir,'linked.html');
-  symlinkSync(existing,sym,'file');
-  const directory=join(dir,'directory.html');
-  mkdirSync(directory);
-  const alias=join(dir,'alias');
-  symlinkSync(dir,alias,'junction');
-  for (const path of ['../table.html',join(dir,'nested','table.html'),join(dir,'table.xlsx'),join(alias,'table.html'),
-    '',join(dir,'bad\0.html')]) await assert.rejects(run(path),/TABLE_EXPORT_PATH_INVALID/);
-  await assert.rejects(run(existing),/TABLE_EXPORT_EXISTS/);
-  await assert.rejects(run(sym,true),/TABLE_EXPORT_EXISTS/);
-  await assert.rejects(run(directory,true),/TABLE_EXPORT_EXISTS/);
+  symlinkSync(existing,join(dir,'linked.html'),'file');
+  mkdirSync(join(dir,'directory.html'));
+  for (const name of ['', '.hidden', 'sales..html', '../sales.html', 'folder/sales.html', 'folder\\sales.html',
+    'sales\0.html', 'sales.xlsx', 'sales.csv', 'x'.repeat(65)])
+    await assert.rejects(run(name),/TABLE_EXPORT_FILE_NAME_INVALID/);
+  await assert.rejects(run('existing.html'),/TABLE_EXPORT_EXISTS/);
+  await assert.rejects(run('linked.html',true),/TABLE_EXPORT_EXISTS/);
+  await assert.rejects(run('directory.html',true),/TABLE_EXPORT_EXISTS/);
   assert.equal(readFileSync(existing,'utf8'),'keep');
   assert.equal(f.staged(),undefined);
 });
 
-test('refuses to stage a download when artifacts and system temp are inside cwd',async t=>{
-  const dir=exportDir(t);
-  const artifacts=join(dir,'artifacts');
-  const tmp=join(dir,'tmp');
+test('requires absolute artifacts metadata and refuses symlinked export directories',async t=>{
+  const base=makeArtifacts(t);
+  const artifacts=join(base,'artifacts');
+  const alias=join(base,'alias');
   mkdirSync(artifacts);
-  mkdirSync(tmp);
-  const tempKey=process.platform==='win32'?'TEMP':'TMPDIR';
-  const previous=process.env[tempKey];
-  process.env[tempKey]=tmp;
-  try {
-    const f=tableFixture({artifacts});
-    const destination_path=join(dir,'table.html');
-    await assert.rejects(f.run({action:'export',export:{format:'html',destination_path}}),
-      {message:'TABLE_EXPORT_PATH_INVALID'});
+  symlinkSync(artifacts,alias,'junction');
+  symlinkSync(base,join(artifacts,'table-exports'),'junction');
+  const args={action:'export',export:{format:'html'}};
+  for (const dir of [undefined,'relative','/bad\0path',alias,artifacts]) {
+    const f=tableFixture({artifacts:dir});
+    await assert.rejects(f.run(args),{message:'TABLE_EXPORT_DIRECTORY_INVALID'});
     assert.equal(f.staged(),undefined);
-    assert.deepEqual(readdirSync(artifacts),[]);
-    assert.deepEqual(readdirSync(tmp),[]);
-    assert.deepEqual(readdirSync(dir).sort(),['artifacts','tmp']);
-  } finally {
-    if (previous===undefined) delete process.env[tempKey];
-    else process.env[tempKey]=previous;
   }
+  assert.deepEqual(readdirSync(artifacts),['table-exports']);
 });
 
 test('confirms warnings explicitly, verifies XLSX and HTML before publishing, and checks the disk receipt',async t=>{
-  const dir=exportDir(t);
-  const f=tableFixture({warning:true});
-  const destination_path=join(dir,'warning.xlsx');
-  const args={action:'export',export:{format:'xlsx',destination_path}};
+  const artifacts=makeArtifacts(t);
+  const dir=join(artifacts,'table-exports');
+  const f=tableFixture({warning:true,artifacts});
+  const target=join(dir,'warning.xlsx');
+  const args={action:'export',export:{format:'xlsx',file_name:'warning'}};
   const refused=await f.run(args);
   assert.equal(refused.error?.code,'TABLE_EXPORT_CONFIRMATION_REQUIRED',JSON.stringify(refused));
   assert.equal(refused.effect_possible,false);
-  assert.equal(lstatSync(destination_path,{throwIfNoEntry:false}),undefined);
+  assert.deepEqual(readdirSync(dir),[]);
   assert.equal(f.modals(),0);
   const confirmed=await f.run({...args,export:{...args.export,confirm_large_export:true}});
   assert.equal(confirmed.status,'SUCCEEDED',JSON.stringify(confirmed));
-  assert.deepEqual(confirmed.output.export,{format:'xlsx',destination_path,size_bytes:23,
-    signature_verified:true,format_signature:'zip_ooxml'});
+  const sha256=createHash('sha256').update(readFileSync(target)).digest('hex');
+  assert.deepEqual(confirmed.output.export,{format:'xlsx',file_name:'warning.xlsx',
+    relative_path:'table-exports/warning.xlsx',size_bytes:23,sha256,signature_verified:true,
+    format_signature:'zip_ooxml',temp_cleaned:true});
   assert.equal(confirmed.output.package_saved,false);
   assert.equal(f.deleted(),1);
-  assert.equal(lstatSync(f.staged(),{throwIfNoEntry:false}),undefined);
+  assert.equal(lstatSync(dirname(f.staged()),{throwIfNoEntry:false}),undefined);
 
-  const html=join(dir,'table.htm');
+  const html=join(dir,'table.HTM');
   writeFileSync(html,'old');
-  const good=await tableFixture().run({action:'export',export:{format:'html',destination_path:html,overwrite:true}});
+  const htmlArgs={action:'export',export:{format:'html',file_name:'table.HTM',overwrite:true}};
+  const good=await tableFixture({artifacts}).run(htmlArgs);
   assert.equal(good.status,'SUCCEEDED',JSON.stringify(good));
   assert.equal(good.phase,'verified');
   assert.equal(good.output.export.format_signature,'html');
+  assert.equal(good.output.export.file_name,'table.HTM');
   assert.match(readFileSync(html,'utf8'),/<!DOCTYPE html>/i);
-  const prepared=operation().prepare({...identity,action:'export',
-    export:{format:'html',destination_path:html,overwrite:true}},createStudioFixture().workspaceContext);
+  const context=createStudioFixture().workspaceContext;
+  context.studioWorkspace.metadata.artifacts=artifacts;
+  const prepared=operation().prepare({...identity,...htmlArgs},context);
   const published={...prepared,verifiedExport:structuredClone(good.output.export)};
   assert.doesNotThrow(()=>operation().validateReceipt(published,good));
   assert.throws(()=>operation().validateReceipt(prepared,good),/TABLE_EXPORT_INVALID_SIGNATURE/);
-  writeFileSync(html,Buffer.alloc(good.output.export.size_bytes));
+  const altered=readFileSync(html);
+  altered[altered.length-1]=0x20;
+  writeFileSync(html,altered);
   assert.throws(()=>operation().validateReceipt(published,good),/TABLE_EXPORT_INVALID_SIGNATURE/);
 });
 
 test('deletes invalid or empty downloads without creating or replacing the destination',async t=>{
-  const dir=exportDir(t);
+  const artifacts=makeArtifacts(t);
+  const dir=join(artifacts,'table-exports');
   for (const [format,bytes] of [['xlsx',Buffer.from([0x50,0x4b,3,4])],
     ['html',Buffer.from('not html')],['html',Buffer.alloc(0)]]) {
-    const f=tableFixture({bytes});
-    const destination_path=join(dir,'bad.'+format);
-    const result=await f.run({action:'export',export:{format,destination_path}});
+    const f=tableFixture({bytes,artifacts});
+    const result=await f.run({action:'export',export:{format,file_name:'bad'}});
     assert.equal(result.error?.code,'TABLE_EXPORT_INVALID_SIGNATURE',JSON.stringify(result));
     assert.equal(result.effect_possible,false);
     assert.equal(f.staged(),undefined);
     assert.equal(f.deleted(),1);
-    assert.equal(lstatSync(destination_path,{throwIfNoEntry:false}),undefined);
+    assert.deepEqual(readdirSync(dir),[]);
   }
 });
 
-test('publishes the complete no-overwrite export only after copying it',async t=>{
-  const dir=exportDir(t);
-  const destination_path=join(dir,'table.html');
-  const bytes=Buffer.from('<!DOCTYPE html><html>'+'x'.repeat(64*1024)+'</html>');
-  const visibleSizes=[];
-  const write=fs.writeFileSync;
-  const writeMock=t.mock.method(fs,'writeFileSync',(file,...args)=>{
-    write(file,...args);
-    if (typeof file==='number') visibleSizes.push(lstatSync(destination_path,{throwIfNoEntry:false})?.size);
-  });
-  syncBuiltinESMExports();
-  try {
-    const result=await tableFixture({bytes}).run({action:'export',export:{format:'html',destination_path}});
-    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
-  } finally {
-    writeMock.mock.restore();
-    syncBuiltinESMExports();
+test('refuses staged bytes that differ from the verified download size or signature',async t=>{
+  const artifacts=makeArtifacts(t);
+  const dir=join(artifacts,'table-exports');
+  for (const bytes of [Buffer.from('<html>short'),Buffer.alloc(Buffer.byteLength('\uFEFF <!DOCTYPE html><html></html>'))]) {
+    const f=tableFixture({artifacts,stagedBytes:bytes});
+    const result=await f.run({action:'export',export:{format:'html'}});
+    assert.equal(result.error?.code,'TABLE_EXPORT_INVALID_SIGNATURE',JSON.stringify(result));
+    assert.deepEqual(readdirSync(dir),[]);
   }
-  assert.deepEqual(visibleSizes,[undefined,undefined]);
-  assert.deepEqual(readFileSync(destination_path),bytes);
-  assert.deepEqual(readdirSync(dir),['table.html']);
 });
 
 test('preserves a file created at the destination during a no-overwrite export',async t=>{
-  const destination_path=join(exportDir(t),'concurrent.html');
-  const f=tableFixture({beforeStage:()=>writeFileSync(destination_path,'concurrent result')});
-  const result=await f.run({action:'export',export:{format:'html',destination_path}});
+  const artifacts=makeArtifacts(t);
+  const target=join(artifacts,'table-exports','concurrent.html');
+  const f=tableFixture({artifacts,beforeStage:()=>writeFileSync(target,'concurrent result')});
+  const result=await f.run({action:'export',export:{format:'html',file_name:'concurrent'}});
   assert.equal(result.error?.code,'TABLE_EXPORT_EXISTS',JSON.stringify(result));
   assert.equal(result.effect_possible,false);
-  assert.equal(readFileSync(destination_path,'utf8'),'concurrent result');
-  assert.equal(lstatSync(f.staged(),{throwIfNoEntry:false}),undefined);
+  assert.equal(readFileSync(target,'utf8'),'concurrent result');
+  assert.equal(lstatSync(dirname(f.staged()),{throwIfNoEntry:false}),undefined);
 });
 
 test('inspect settles a lost download response after staging cleanup and unblocks Dock',async t=>{
-  const destination_path=join(exportDir(t),'interrupted.html');
-  const f=tableFixture({disconnect:true});
+  const artifacts=makeArtifacts(t);
+  const dir=join(artifacts,'table-exports');
+  const f=tableFixture({disconnect:true,artifacts});
   const operation_id='interrupted-table-export';
-  const result=await f.run({operation_id,action:'export',export:{format:'html',destination_path}});
+  const result=await f.run({operation_id,action:'export',export:{format:'html'}});
   assert.equal(result.error?.code,'TABLE_LAYOUT_UNCONFIRMED');
   assert.equal(lstatSync(dirname(f.staged()),{throwIfNoEntry:false}),undefined);
 
@@ -519,55 +563,52 @@ test('inspect settles a lost download response after staging cleanup and unblock
   assert.equal(outcome.effect_possible,false);
   assert.equal(outcome.cleanup_complete,true);
   assert.equal(state,'resolved');
-  assert.equal(lstatSync(destination_path,{throwIfNoEntry:false}),undefined);
-  assert.equal(lstatSync(dirname(f.staged()),{throwIfNoEntry:false}),undefined);
+  assert.deepEqual(readdirSync(dir),[]);
   assert.equal((await f.run({action:'read'})).status,'SUCCEEDED');
 });
 
 test('inspect recovers a published export after the completion journal fails',async t=>{
-  const destination_path=join(exportDir(t),'published.html');
+  const artifacts=makeArtifacts(t);
+  const dir=join(artifacts,'table-exports');
+  const target=join(dir,'table.html');
   const operation_id='published-table-export';
   const bytes=Buffer.from('<!DOCTYPE html><html>'+'x'.repeat(64*1024)+'</html>');
   let published;
-  const f=tableFixture({bytes,onRecord:event=>{
+  const f=tableFixture({bytes,artifacts,onRecord:event=>{
     if (!published && event.operation_id===operation_id && event.phase==='studio_op_completed') {
       published=event.outcome.output.export;
       throw Object.assign(Error('no space left in the journal'),{code:'ENOSPC'});
     }
   }});
-  const result=await f.run({operation_id,action:'export',export:{format:'html',destination_path}});
+  const result=await f.run({operation_id,action:'export',export:{format:'html'}});
   assert.equal(result.status,'AMBIGUOUS');
   assert.equal(result.error?.code,'TABLE_LAYOUT_UNCONFIRMED');
-  assert.equal(published.destination_path,destination_path);
-  assert.deepEqual(readFileSync(destination_path),bytes);
+  assert.equal(published.relative_path,'table-exports/table.html');
+  assert.deepEqual(readFileSync(target),bytes);
   assert.equal(bytes.length,published.size_bytes);
+  assert.equal(published.sha256,createHash('sha256').update(bytes).digest('hex'));
+  assert.deepEqual(readdirSync(dir),['table.html']);
 
   const {output:{state,outcome}}=await f.runtime.inspect({operationId:operation_id});
   assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
   assert.deepEqual(outcome.output.export,published);
   assert.equal(state,'resolved');
-  assert.deepEqual(readFileSync(destination_path),bytes);
+  assert.deepEqual(readFileSync(target),bytes);
   assert.equal((await f.run({action:'read'})).status,'SUCCEEDED');
 });
 
-test('refuses publication when an admitted export directory becomes a symlink outside cwd',async t=>{
-  const sub=join(exportDir(t),'sub');
-  mkdirSync(sub);
-  const outside=realpathSync(mkdtempSync(join(dirname(process.cwd()),'.table-export-outside-')));
-  t.after(()=>rmSync(outside,{recursive:true,force:true}));
-  const artifacts=join(outside,'artifacts');
+test('refuses to publish or claim cleanup through a replaced export directory',async t=>{
+  const base=makeArtifacts(t);
+  const artifacts=join(base,'artifacts');
+  const dir=join(artifacts,'table-exports');
+  const moved=join(base,'moved');
   mkdirSync(artifacts);
-  const moved=join(outside,'sub');
-  const destination_path=join(sub,'table.html');
   const f=tableFixture({artifacts,beforeStage:()=>{
-    renameSync(sub,moved);
-    symlinkSync(moved,sub,'junction');
+    renameSync(dir,moved);
+    symlinkSync(moved,dir,'junction');
   }});
-  const result=await f.run({action:'export',export:{format:'html',destination_path}});
-  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
-  assert.equal(result.error?.code,'TABLE_EXPORT_PATH_INVALID');
-  assert.equal(result.effect_possible,false);
-  assert.equal(dirname(dirname(f.staged())),artifacts);
-  assert.deepEqual(readdirSync(moved),[]);
-  assert.deepEqual(readdirSync(artifacts),[]);
+  const result=await f.run({action:'export',export:{format:'html'}});
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.cleanup_complete,false);
+  assert.equal(lstatSync(join(moved,'table.html'),{throwIfNoEntry:false}),undefined);
 });

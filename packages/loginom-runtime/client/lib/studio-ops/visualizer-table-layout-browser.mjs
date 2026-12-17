@@ -34,7 +34,10 @@ export async function layoutSurface(rt,state,navigate,plan,edit,buttons,formatKe
     const o=classifyOverlays({expectedModal,ownedWizard:root});
     return !o.foreignDialogs.length && !o.menus.length
       && o.errorDialogs.every(el=>allowWarning && el===expectedModal && !el.matches('.bg-notify-msg-color-error'))
-      && o.blockingMasks.every(el=>el===root && el.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)'));
+      && o.blockingMasks.every(el=>
+        (el===root && el.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)'))
+        || (expectedModal?.contains(el) && el.matches('.x-mask:not(.x-mask-msg)')
+          && el.parentElement?.matches('.x-item-disabled')));
   };
   const columns=store=>{
     const checked=readCompleteStoreRows(store,{maxItems:10000});
@@ -114,6 +117,19 @@ export async function layoutSurface(rt,state,navigate,plan,edit,buttons,formatKe
       field.setValue(value);
       if (field.getValue?.()!==value) invalid();
     };
+    const resetFormat=record=>{
+      const panel=ctrl.FFormatPanelController;
+      if (typeof panel.GridUpdateContext==='function') {
+        panel.GridUpdateContext(()=>{
+          store.beginUpdate();
+          try { record.set('DisplayFormat',''); }
+          finally { store.endUpdate(); }
+        });
+      } else {
+        record.set('DisplayFormat','');
+      }
+      ctrl.UpdateDisabledResetFormats?.();
+    };
     const run=async(handler,...args)=>{
       need(typeof ctrl[handler]==='function','Format command unavailable');
       await ctrl[handler](...args);
@@ -158,7 +174,7 @@ export async function layoutSurface(rt,state,navigate,plan,edit,buttons,formatKe
       const samples=[];
       for (const patch of arg.options?.columns??[]) {
         const record=records.find(rec=>rec.data.Name===patch.column);
-        const {expected,sample}=edit({cmp,record,select,set},patch,formatKeys);
+        const {expected,sample}=edit({cmp,record,select,set,resetFormat},patch,formatKeys);
         edits.set(patch.column,expected);
         if (typeof sample==='string') samples.push({column:patch.column,sample});
       }
