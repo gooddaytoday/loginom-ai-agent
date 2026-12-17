@@ -39,7 +39,7 @@ description: Build, resume and review Loginom Studio component coverage maps (v3
 - [Матрица покрытия и единый формат](references/coverage-matrix.md) — фильтр функциональной полноты v3, 15 направлений, 3 шкалы, паспорт DOM/ExtJS, таблицы, графы и подсчёт сводки.
 - [Порядок исследования (фазы 0–3)](references/research.md) — подготовка, независимая функциональная опись (`Astra` + `Gemini`), пакетный живой обход и снятие DOM/ExtJS (`Sol`), сборка карты (`Astra`) и постфактум-режим.
 - [Целевое независимое ревью и приёмка (фазы 4–6)](references/independent-review.md) — офлайн-сверка полноты и DOM (`Gemini` 4а), точечные живые повторы рисков (`Gemini` 4б), правки (`Sol`) и приёмка с автогейтами `map-tools.py`.
-- [Оркестрация в Multica](references/multica.md) — дерево из 3 карточек на компонент, пулы двух семейств (`OpenAI Astra/Sol` + `Gemini`), параллельный буфер, префлайт с политиками стенда, `--fresh`, возобновление и уборка.
+- [Оркестрация в Multica](references/multica.md) — дерево из 3 карточек на компонент, пулы двух семейств (`OpenAI Astra/Sol` + `Gemini`), параллельный буфер, префлайт с политиками стенда, `--fresh`, возобновление, цикл PR-дискуссий и уборка.
 - [Разбор пилота и уточнение методики](references/retrospective.md) — историческая база (`LAB-5150`, `LAB-5215`, `LAB-5290`, `LAB-5327`), критерии v3, затраты и правки навыка.
 - Инструкции ролей в Multica: [author.md](templates/author.md) (`OpenAI`: `Astra` + `Sol`), [reviewer-gemini.md](templates/reviewer-gemini.md) (`Gemini`), [reviewer-astra.md](templates/reviewer-astra.md) (опциональный шаблон эскалации / архивная v2).
 - Шаблоны страниц репозитория: [component-readme.md](templates/component-readme.md), [actions.md](templates/actions.md), [technical.md](templates/technical.md).
@@ -50,3 +50,4 @@ description: Build, resume and review Loginom Studio component coverage maps (v3
 - [Архитектура покрытия Studio](../../../docs/studio-capabilities/architecture.md)
 - [Индекс просьб](../../../docs/studio-capabilities/index.tsv)
 - [Проверка структуры карт и DOM-паспорта](../../../scripts/studio-capabilities/map-tools.py)
+- [Цикл обработки GitHub PR-дискуссий](../studio-orchestrator/SKILL.md#цикл-обработки-github-pr-дискуссий) и [pr-reviews.py](../../../scripts/studio-capabilities/pr-reviews.py) — общий регламент ведения PR с картами до `inspect == 0` и зелёного CI (специфика карт — в [multica.md](references/multica.md#цикл-обработки-github-pr-дискуссий))
