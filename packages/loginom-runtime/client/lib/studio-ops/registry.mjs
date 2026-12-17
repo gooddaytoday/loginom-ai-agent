@@ -17,6 +17,7 @@ import {variablesCopyOp} from './variables-copy.mjs';
 import {packageOpenUrlOp} from './package-open-url.mjs';
 import {visualizerRegressionReportOp} from './visualizer-regression-report.mjs';
 import {visualizerChartCubeOp} from './visualizer-chart-cube.mjs';
+import {visualizerChartManageOp} from './visualizer-chart-manage.mjs';
 import {visualizerChartOp} from './visualizer-chart.mjs';
 import {visualizerCardOp} from './visualizer-card.mjs';
 import {submodelStructureOp} from './submodel-structure.mjs';
@@ -25,6 +26,7 @@ import {scenarioInsertAutolinkOp} from './scenario-insert-autolink.mjs';
 import {derivedComponentOp} from './derived-component.mjs';
 import {scenarioPreviewOp} from './scenario-preview.mjs';
 import {scenarioExecutionOp} from './scenario-execution.mjs';
+import {visualizerTableOp} from './visualizer-table.mjs';
 
 export const STUDIO_OPS = Object.freeze([
   storageCopyOp, moduleScenarioOp, scenarioLinkOp, packageVariableOp, scenarioLinkRemoveOp, scenarioCloneNodeOp, connectionCardOp, scenarioRenameOp, scenarioClipboardOp, scenarioLinkRetargetOp,
@@ -38,6 +40,7 @@ export const STUDIO_OPS = Object.freeze([
   visualizerRegressionReportOp,
   visualizerChartCubeOp,
   visualizerChartOp,
+  visualizerChartManageOp,
   visualizerCardOp,
   submodelStructureOp,
   submodelAccessOp,
@@ -46,6 +49,7 @@ export const STUDIO_OPS = Object.freeze([
   scenarioPreviewOp,
   scenarioExecutionOp,
   connectionManageOp,
+  visualizerTableOp,
   connectionPostgresOp,
 ]);
 const byTool = new Map(STUDIO_OPS.map(op => [op.tool.name, op]));
