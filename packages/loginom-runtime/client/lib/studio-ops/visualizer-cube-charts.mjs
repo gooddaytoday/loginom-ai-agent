@@ -232,7 +232,7 @@ async function runCubeCharts(page, task, runtime, poll, evaluate, surface, open,
     if (plan.refusal) return await refuse(plan.refusal);
     const { before } = plan;
     let { index } = plan;
-    let extra = {}, after = before;
+    let extra = {}, after = before, applied;
     const apply = () => poll(page, task.deadline - 5000, async () => {
       const applied = await inspect('apply', { index });
       if (applied === false) throw Error(task.uncertain);
@@ -276,9 +276,13 @@ async function runCubeCharts(page, task, runtime, poll, evaluate, surface, open,
       }
     } else if (q.action !== 'read') {
       effect = true;
-      await apply();
+      applied = await apply();
     }
     if (q.action !== 'read') {
+      if (q.action === 'delete') {
+        await click('delete_confirm', { index });
+        await wait('deleted');
+      }
       after = await poll(page, task.deadline - 5000, async () => {
         const state = await inspect('snapshot');
         return state && matches(state) ? state : null;
@@ -310,6 +314,10 @@ async function runCubeCharts(page, task, runtime, poll, evaluate, surface, open,
         Object.entries(q.limits ?? {}).every(([field, value]) => selected?.limits[field] === value);
       if (q.action === 'legend' && q.legend_action === 'set_color') {
         return selected?.series[q.series_index]?.color === q.color.toLowerCase();
+      }
+      if (applied?.nativeColorReset) {
+        const color = selected?.series[q.series_index]?.color;
+        return typeof color === 'string' && color !== before.charts[index].series[q.series_index].color;
       }
       if (q.action === 'interact') {
         const axes = selected?.axis_ranges;

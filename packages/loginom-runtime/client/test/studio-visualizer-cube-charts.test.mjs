@@ -92,11 +92,19 @@ test('Cube chart surface binds one chart and measures its tooltip in a browser V
   };
   const task = op.prepare(parameters, workspaceContext).browserTask;
   const root = addElement(document.body, 'div');
-  const makeChart = (title, text) => {
+  const makeChart = (title, text, native = false) => {
     const panel = addElement(root, 'div');
     const plot = addElement(panel, 'div', { className: 'js-plotly-plot' });
     const layer = addElement(plot, 'g', { className: 'hoverlayer' });
-    const tip = addElement(layer, 'g', { className: 'hovertext', text });
+    const Panel = { el: { dom: panel } };
+    const tip = native
+      ? addElement(document.body, 'div', { className: 'x-tip bg-plotly-tooltip' })
+      : addElement(layer, 'g', { className: 'hovertext', text });
+    if (native) {
+      addElement(layer, 'g', { className: 'spikeline' });
+      addElement(tip, 'table', { className: 'bg-viewers-cube-chart-tooltip', text });
+      Panel.FTooltip = { FPanel: { el: { dom: tip } } };
+    }
     tip.rect = { x: 10, y: 20, width: 40, height: 12, left: 10, top: 20, right: 50, bottom: 32 };
     const fields = {
       Title: title, ChartType: 0, Show: true, Position: 0, SeriesPosition: 0, HideTotal: true, HideSubLevels: false,
@@ -104,10 +112,10 @@ test('Cube chart surface binds one chart and measures its tooltip in a browser V
       AxisRanges: { x: [0, 1], y: [-4, 4] },
     };
     const Chart = Object.fromEntries(Object.keys(fields).map(key => ['get_' + key, () => fields[key]]));
-    return { entry: { Chart, Panel: { el: { dom: panel } } }, fields, tip };
+    return { entry: { Chart, Panel }, fields, tip };
   };
   const first = makeChart('Один', 'Север 12');
-  const second = makeChart('Два', 'Юг 24');
+  const second = makeChart('Два', 'Юг 24', true);
   const base = { FStatus: 4, FCubeChartController: { FCharts: [first.entry, second.entry], ChartGroupPosition: 0 } };
   const inspect = async (step, arg) => structuredClone(await runInNewContext(`
     (${cubeChartsSurface})({base,root,step,arg,clear:()=>true,rt:(${studioBrowserRuntime})(task),task})
@@ -115,9 +123,15 @@ test('Cube chart surface binds one chart and measures its tooltip in a browser V
   assert.deepEqual(await inspect('hover', { index: 1 }), {
     tooltip_visible: true, tooltip_text: 'Юг 24', tooltip_truncated: false, tooltip_position: { x: 10, y: 20 },
   });
+  assert.equal((await inspect('hover', { index: 0 })).tooltip_text, 'Север 12');
+  assert.equal(await inspect('tooltip_cleared', { index: 1 }), false);
+  second.tip.rect.right = 501;
+  assert.equal(await inspect('hover', { index: 1 }), null);
+  second.tip.rect.right = 50;
   second.fields.TooltipMode = 2;
   assert.equal(await inspect('hover', { index: 1 }), null);
-  second.tip.remove();
+  second.tip.style.display = 'none';
+  assert.equal(await inspect('tooltip_cleared', { index: 1 }), true);
   assert.deepEqual(await inspect('hover', { index: 1 }), { tooltip_visible: false });
 
   task.parameters = { action: 'rename', title: 'Проверка' };
@@ -140,7 +154,8 @@ test('Cube chart surface binds one chart and measures its tooltip in a browser V
 });
 
 function createCubeChartsFixture() {
-  const { workspaceContext, document, workflow, controller, prepReceipt, addElement, globals } = createStudioFixture();
+  const { workspaceContext, document, workflow, controller, prepReceipt, addElement, globals, showCloseConfirm } =
+    createStudioFixture();
   const { document_id, workflow_ref } = workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
   const op = findStudioOp('dock_visualizer_cube_charts');
   const output_port = 'Output_Data-0';
@@ -196,7 +211,8 @@ function createCubeChartsFixture() {
     const evaluate = expression => runInNewContext(expression, globals);
     const page = {
       evaluate: expression => pageOverrides.evaluate ? pageOverrides.evaluate(expression, evaluate) : evaluate(expression),
-      mouse: { click: () => charts.push({ Chart, Panel: { el: { dom: addElement(root, 'div') } } }) },
+      mouse: { click: (x, y) => pageOverrides.click ? pageOverrides.click(document.elementFromPoint(x, y))
+        : charts.push({ Chart, Panel: { el: { dom: addElement(root, 'div') } } }) },
       waitForTimeout: pageOverrides.waitForTimeout ?? (ms => new Promise(resolve => setTimeout(resolve, ms))),
     };
     const task = { ...prepared.browserTask, operationId, deadline: Date.now() + 5500 };
@@ -206,8 +222,121 @@ function createCubeChartsFixture() {
     op.validateReceipt({ id: operationId, ...prepared }, receipt);
     return receipt.output;
   }
-  return { run, writes, addLoadingMask: () => addElement(root, 'div', { className: 'x-mask' }) };
+  return {
+    run, writes, fields, charts, chartController: base.FCubeChartController, showCloseConfirm, addElement,
+    addLoadingMask: () => addElement(root, 'div', { className: 'x-mask' }),
+  };
 }
+
+test('Cube chart delete confirms the Studio prompt while DeleteChart(entry) is pending', async () => {
+  const { run, charts, chartController, showCloseConfirm } = createCubeChartsFixture();
+  await run({ action: 'add' });
+  const [target] = charts;
+  const calls = [];
+  let prompt, confirm;
+  chartController.DeleteChart = async entry => {
+    calls.push(entry);
+    assert.equal(entry, target);
+    await new Promise(resolve => {
+      prompt = showCloseConfirm(null, { message: 'Вы действительно хотите удалить диаграмму "Диаграмма"?' });
+      prompt.yesButton.textContent = 'Удалить';
+      confirm = resolve;
+    });
+    charts.splice(charts.indexOf(entry), 1);
+  };
+  let closed = false;
+  const result = await run({ action: 'delete' }, {
+    click(button) {
+      assert.equal(button, prompt.yesButton);
+      confirm();
+    },
+    waitForTimeout() {
+      assert.equal(charts.length, 0);
+      prompt.dialog.remove();
+      prompt.mask.remove();
+      closed = true;
+    },
+  });
+  assert.deepEqual(calls, [target]);
+  assert.equal(closed, true);
+  assert.equal(result.charts.length, 0);
+});
+
+test('Cube chart move and rotate pass the chart controller entry', async () => {
+  const { run, fields, charts, chartController } = createCubeChartsFixture();
+  await run({ action: 'add' });
+  chartController.MoveLeft = entry => {
+    assert.equal(entry, charts[0]);
+    fields.Position = 1;
+  };
+  chartController.MovePivot = entry => {
+    assert.equal(entry, charts[0]);
+    chartController.ChartGroupPosition = 1;
+  };
+  assert.equal((await run({ action: 'move', direction: 'left' })).charts[0].position, 1);
+  assert.equal((await run({ action: 'move', direction: 'rotate' })).chart_group_position, 1);
+});
+
+test('Cube chart legend uses the native trace menu and waits for rendered colors', async () => {
+  const { run, charts, addElement } = createCubeChartsFixture();
+  await run({ action: 'add' });
+  const { Chart, Panel } = charts[0];
+  const plot = addElement(Panel.el.dom, 'div', { className: 'js-plotly-plot' });
+  const bars = { name: 'Amount', type: 'bar', y: [12], marker: { color: '#1f77b4' } };
+  const line = { name: 'Total', type: 'scatter', mode: 'lines', y: [32], line: { color: '#ff7f0e' } };
+  plot._fullData = [bars, line];
+  Chart.GetSeriesParams = () => [];
+  Panel.FClickedTraceInfo = null;
+  const calls = [];
+  let restyle;
+  Panel.OnTraceColorApply = (sender, hex) => {
+    assert.equal(sender, null);
+    assert.deepEqual({ ...Panel.FClickedTraceInfo }, { Trace: line, TraceIndex: 1, DotIndex: 0 });
+    calls.push(['set', hex]);
+    restyle = () => { line.line.color = 'rgb(18, 52, 86)'; };
+  };
+  Panel.OnTraceColorReset = () => {
+    assert.deepEqual({ ...Panel.FClickedTraceInfo }, { Trace: line, TraceIndex: 1, DotIndex: 0 });
+    calls.push(['reset']);
+    restyle = () => { line.line.color = '#ff7f0e'; };
+  };
+  const waitForTimeout = () => {
+    assert.equal(typeof restyle, 'function');
+    restyle();
+    restyle = undefined;
+  };
+  const legend = { action: 'legend', series_index: 1 };
+  const set = await run({ ...legend, legend_action: 'set_color', color: '#123456' }, { waitForTimeout });
+  assert.equal(set.charts[0].series[1].color, '#123456');
+  const reset = await run({ ...legend, legend_action: 'reset_color' }, { waitForTimeout });
+  assert.equal(reset.charts[0].series[1].color, '#ff7f0e');
+  assert.equal(reset.charts[0].series[0].color, '#1f77b4');
+  assert.deepEqual(calls, [['set', '#123456'], ['reset']]);
+});
+
+test('Cube chart legend keeps the chart API fallback for series colors', async () => {
+  const { run, charts, addElement } = createCubeChartsFixture();
+  await run({ action: 'add' });
+  const { Chart, Panel } = charts[0];
+  const plot = addElement(Panel.el.dom, 'div', { className: 'js-plotly-plot' });
+  const trace = { name: 'Amount', type: 'bar', y: [12], marker: { color: '#1f77b4' } };
+  plot._fullData = [trace];
+  Chart.GetSeriesParams = () => ({ HeaderID: 'amount' });
+  Chart.SetSerieColor = (header, color) => {
+    assert.equal(header, 'amount');
+    assert.equal(color, 0x563412);
+    trace.marker.color = '#123456';
+  };
+  Chart.ResetSerieColor = header => {
+    assert.equal(header, 'amount');
+    trace.marker.color = '#1f77b4';
+  };
+  const legend = { action: 'legend', series_index: 0 };
+  const set = await run({ ...legend, legend_action: 'set_color', color: '#123456' });
+  assert.equal(set.charts[0].series[0].color, '#123456');
+  const reset = await run({ ...legend, legend_action: 'reset_color' });
+  assert.equal(reset.charts[0].series[0].color, '#1f77b4');
+});
 
 test('Cube chart add, configure and read use Studio boolean DragMode', async () => {
   const { run, writes } = createCubeChartsFixture();

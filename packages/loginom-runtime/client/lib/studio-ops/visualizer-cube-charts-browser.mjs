@@ -43,12 +43,17 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
     const rgb = /^rgb\(\s*(\d+),\s*(\d+),\s*(\d+)\s*\)$/.exec(color);
     return rgb ? '#' + rgb.slice(1).map(n => Number(n).toString(16).padStart(2, '0')).join('') : color;
   };
-  const tooltip = plot => {
-    const boxes = plot ? rt.all('.hoverlayer', plot).flatMap(layer => rt.all('.hovertext,.axistext,.legendtext', layer))
-      .filter(el => rt.text(el) && el.getBoundingClientRect().width > 0) : [];
+  const tooltip = entry => {
+    const tip = entry.Panel?.FTooltip?.FPanel?.el?.dom;
+    const nativeText = rt.visible(tip) && (rt.text(rt.all('.bg-viewers-cube-chart-tooltip', tip)[0]) || rt.text(tip));
+    const plot = nativeText ? null : plotFor(entry);
+    const boxes = nativeText ? [tip] : plot
+      ? rt.all('.hoverlayer', plot).flatMap(layer => rt.all('.hovertext,.axistext,.legendtext', layer))
+        .filter(el => rt.text(el) && el.getBoundingClientRect().width > 0)
+      : [];
     if (!boxes.length) return { tooltip_visible: false };
     const box = boxes[0].getBoundingClientRect();
-    const text = boxes.map(rt.text).join('\n');
+    const text = nativeText || boxes.map(rt.text).join('\n');
     return { tooltip_visible: true, tooltip_text: text.slice(0, 1200), tooltip_truncated: text.length > 1200,
       tooltip_position: { x: Math.max(0, Math.round(box.left)), y: Math.max(0, Math.round(box.top)) },
       inside: boxes.every(el => {
@@ -168,12 +173,29 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
   }
 
   const entry = entries[arg?.index];
+  if (step === 'delete_confirm' || step === 'deleted') {
+    const original = admission().cubeChartAdmission;
+    const deletion = original?.deletion;
+    if (original?.id !== task.operationId || original.controller !== controller || !deletion) return null;
+    rt.need(!deletion.failed, 'Cube chart deletion failed');
+    if (step === 'deleted') return deletion.settled && clear() && !entries.includes(deletion.entry);
+    if (entry !== deletion.entry) return null;
+    const dialog = rt.one(rt.classifyOverlays().dialogs, 'Cube chart delete confirmation');
+    if (!dialog?.matches('.x-message-box')) return null;
+    const overlay = rt.classifyOverlays({ expectedModal: dialog });
+    if (overlay.hasBlockingOverlay || overlay.errorDialogs.length) return null;
+    const message = rt.inside(dialog, 'msgbox;cnt;cnt') ?? dialog;
+    const expected = ('Вы действительно хотите удалить диаграмму "' + deletion.title + '"?').replace(/\s+/g, ' ');
+    if (!rt.text(message).includes(expected)) return null;
+    const yes = rt.inside(dialog, 'msgbox;tlb;yes');
+    return rt.text(yes) === 'Удалить' ? rt.hitPoint(yes) : null;
+  }
   if (['apply', 'point', 'legend_point', 'legend_changed'].includes(step)) {
     const original = admission().cubeChartAdmission;
     if (original?.id !== task.operationId || original.controller !== controller ||
       entries.length !== original.entries.length || entries.some((item, i) => original.entries[i] !== item)) return null;
   }
-  if (step === 'tooltip_cleared' && entry && clear()) return !tooltip(plotFor(entry)).tooltip_visible;
+  if (step === 'tooltip_cleared' && entry && clear()) return !tooltip(entry).tooltip_visible;
   if (step === 'selection' && entry && clear()) {
     const grid = base.FPivotGrid;
     const plot_point = q.interaction === 'select_point' ? { series_index: q.series_index, point_index: q.point_index }
@@ -189,7 +211,7 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
     return { pivot_cell, plot_point };
   }
   if (step === 'hover' && entry && clear()) {
-    const { inside, ...result } = tooltip(plotFor(entry));
+    const { inside, ...result } = tooltip(entry);
     const off = (await read(entry.Chart, 'TooltipMode')) === 2;
     return off ? result.tooltip_visible ? null : result : inside ? result : null;
   }
@@ -222,8 +244,14 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
     return await read(chart, 'Title') === q.title;
   }
   if (q.action === 'delete') {
-    await controller.DeleteChart(chart);
-    return !controller.FCharts.some(candidate => candidate.Chart === chart);
+    const deletion = { entry, title: await read(chart, 'Title') };
+    admission().cubeChartAdmission.deletion = deletion;
+    // Studio resolves DeleteChart only after the user responds to the prompt.
+    Promise.resolve(controller.DeleteChart(entry)).then(
+      () => { deletion.settled = true; },
+      () => { deletion.failed = true; },
+    );
+    return true;
   }
   if (q.action === 'toggle') {
     if (entry) {
@@ -237,7 +265,7 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
   if (q.action === 'move') {
     const methods = { left: 'MoveLeft', right: 'MoveRight', up: 'MoveUp', down: 'MoveDown', rotate: 'MovePivot' };
     const position = await read(chart, 'Position'), group = controller.ChartGroupPosition;
-    await controller[methods[q.direction]](chart);
+    await controller[methods[q.direction]](entry);
     return await read(chart, 'Position') !== position || controller.ChartGroupPosition !== group;
   }
   if (q.action === 'configure') {
@@ -260,8 +288,20 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
     if (!plot) return false;
     const { legend_action: action, series_index: index } = q;
     if (action === 'set_color' || action === 'reset_color') {
+      const reset = action === 'reset_color';
+      const handler = reset ? 'OnTraceColorReset' : 'OnTraceColorApply';
+      const trace = plot._fullData?.[index];
+      if (trace && 'FClickedTraceInfo' in panel && typeof panel[handler] === 'function') {
+        panel.FClickedTraceInfo = { Trace: trace, TraceIndex: index, DotIndex: 0 };
+        if (reset) {
+          await panel.OnTraceColorReset();
+          return { nativeColorReset: true };
+        }
+        await panel.OnTraceColorApply(null, q.color);
+        return true;
+      }
       const params = await chart.GetSeriesParams(index);
-      if (action === 'reset_color') await chart.ResetSerieColor(params.HeaderID ?? index);
+      if (reset) await chart.ResetSerieColor(params.HeaderID ?? index);
       else {
         const rgb = Number.parseInt(q.color.slice(1), 16);
         const color = (rgb >> 16) | (rgb & 0x00ff00) | ((rgb & 0xff) << 16);

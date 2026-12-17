@@ -9,11 +9,11 @@ Select a chart with either zero-based `chart_index` (0–2) or exact `chart_titl
 | `read` | Returns chart titles, positions, types, settings, limits, rendered series and axis ranges when available. `series_count` and `points_count` describe the rendered chart, even when the series preview is shortened. |
 | `add` | Adds one chart, optionally with `title`. Studio allows up to three. |
 | `rename` | Changes the target to `title` (1–200 characters). |
-| `delete` | Removes the selected embedded chart. |
+| `delete` | Confirms Studio's delete prompt for the selected chart and verifies that the chart and prompt are gone. |
 | `toggle` | Requires `expanded: true/false`. |
 | `move` | Requires `direction: left/right/up/down/rotate`. Directions depend on the current panel arrangement. |
 | `configure` | Changes only supplied settings. See below. |
-| `legend` | `legend_action: show/hide/toggle/set_color/reset_color` takes `series_index`. Use `color: "#RRGGBB"` with `set_color`. `show_all/hide_all/invert` apply to the entire legend. |
+| `legend` | `legend_action: show/hide/toggle/set_color/reset_color` takes `series_index`. Use `color: "#RRGGBB"` with `set_color`. Studio's native `reset_color` is confirmed by a change in the rendered series color. `show_all/hide_all/invert` apply to the entire legend. |
 | `interact` | Requires `interaction`. See below. |
 | `export` | `format: png/jpg/jpeg/pdf/svg` (`jpeg` is normalized to `jpg`), optional `file_name` using 1–64 ASCII letters, digits, dots, underscores or hyphens, with no leading dot or consecutive dots. |
 
@@ -21,7 +21,7 @@ For `configure`, set `chart_type: lines/area/spline/columns/area_spline/scatter`
 
 For `interact`:
 
-- `hover_tooltip` and `select_point` take `series_index` and `point_index` from the current chart. Bring the point into the visible plot area first. Hover reads actual tooltip text and viewport position, or `tooltip_visible: false` in `none` mode.
+- `hover_tooltip` and `select_point` take `series_index` and `point_index` from the current chart. Bring the point into the visible plot area first. Hover reports the Studio tooltip text and its position inside the viewport, or `tooltip_visible: false` in `none` mode.
 - `highlight_cell` takes `row_index` and `col_index` from the current Cube grid. Select and highlight receipts identify the corresponding chart point and Cube cell. All indices are zero-based.
 - `zoom_box` and `pan_drag` take the requested resulting `axis_ranges: { x: [min,max], y: [min,max] }` in axis coordinates. `zoom_in`, `zoom_out`, `reset_y` and `reset_zoom` take no extra parameters. Interactions return observed ranges.
 
