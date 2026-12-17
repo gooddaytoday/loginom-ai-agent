@@ -144,6 +144,12 @@ for(const name of ['X-Api-Key','api-key','X-Auth-Token','x-access-token','X-CSRF
 test('C2 refuses credential header before mutation: '+name,()=>{
  assert.throws(()=>validateRestRequestParameters({...parameters(),headers:[{name,value:'private'}]},'request',request),/credential headers/);
 });
+test('C2 refuses credential literals under otherwise permitted names',()=>{
+ for(const value of ['Bearer fixture~label','prefix Basic dGVzdC1sYWJlbA==']){
+  const headers=[{name:'X-Custom',value}];
+  assert.throws(()=>validateRestRequestParameters({...parameters(),headers},'request',request),/credential header values/);
+ }
+});
 for(const name of ['Content-Type','content-length','HOST'])test('C2 refuses native transport header before mutation: '+name,()=>{
  assert.throws(()=>validateRestRequestParameters({...parameters(),headers:[{name,value:'override'}]},'request',request),/transport headers/);
 });

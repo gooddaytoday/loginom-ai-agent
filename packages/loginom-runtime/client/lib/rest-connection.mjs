@@ -1,11 +1,48 @@
 import {readGraph} from './node-target-browser.mjs';
+import {createTextRedactor} from './redact.mjs';
 import {NODE_TYPES} from './node-contracts.mjs';
 import {nodePlacementViewport,nodePlacementPoint,nodePlacementOverflow,revealNodePlacement,samePlacementGraph} from './node-placement.mjs';
 
+export function redactConnectionLabels(labels,makeRedactor=createTextRedactor){
+ const marker='[redacted]';
+ const sensitive=key=>/(?:^|[_-])(?:code|token|api[_-]?key|key|password|passwd|secret|auth|authorization|sig|signature|credential|cookie)(?:$|[_-])/i.test(
+  key.replace(/([a-z])([A-Z])/g,'$1_$2')
+ );
+ const scrub=text=>text.replace(/\b(?:Bearer|Basic)\s+[^\s,;&}#]+/gi,marker);
+ const redactUrl=part=>{
+  try{
+   const url=new URL(part);
+   url.username='';url.password='';url.hash='';
+   for(const segment of url.pathname.split('/')){
+    const decoded=decodeURIComponent(segment);
+    if(sensitive(decoded)||scrub(decoded)!==decoded||
+     [...decoded.matchAll(/;([^;=]+)=/g)].some(([,key])=>sensitive(key)))return url.origin+'/';
+   }
+   const query=new URLSearchParams([...url.searchParams].map(([key,value])=>[
+    key,sensitive(key)?marker:scrub(value),
+   ])).toString();
+   if(query!==url.searchParams.toString())url.search=query;
+   return url.href;
+  }catch{return '[URL omitted: invalid]';}
+ };
+ const name=labels.name.split(/(https?:\/\/[^\s<>"`]+)/gi).map((part,i)=>i%2===1?redactUrl(part):
+  scrub(part).replace(/\b([\w-]+)(\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s,;&}#]+)/g,
+   (match,key,eq)=>sensitive(key)?key+eq+marker:match)).join('');
+ // Apply the same formatting as the execution journal, including URL encoding.
+ const {text}=makeRedactor();
+ return {name:text(name),...(labels.base_url===undefined?{}:{base_url:text(redactUrl(labels.base_url))})};
+}
+
 // Fixed native UI procedure, invoked under the node operation's existing gate,
 // journal and browser receipt. No connection RPC or Loginom mutation API is used.
-export function makeRestConnectionCode(task){return `async page=>(${restConnectionCapability.toString()})(page,${JSON.stringify(task)},${readGraph.toString()},${revealNodePlacement.toString()},${nodePlacementViewport.toString()},${nodePlacementPoint.toString()},${nodePlacementOverflow.toString()},${samePlacementGraph.toString()},${JSON.stringify(NODE_TYPES)})`;}
-export async function restConnectionCapability(page,t,readPlacementGraph=readGraph,reveal=revealNodePlacement,readViewport=nodePlacementViewport,project=nodePlacementPoint,overflow=nodePlacementOverflow,sameGraph=samePlacementGraph,types=NODE_TYPES){
+export function makeRestConnectionCode(task){
+ return `async page=>(${restConnectionCapability})(page,${JSON.stringify(task)},${readGraph},
+  ${revealNodePlacement},${nodePlacementViewport},${nodePlacementPoint},${nodePlacementOverflow},
+  ${samePlacementGraph},${JSON.stringify(NODE_TYPES)},${redactConnectionLabels},${createTextRedactor})`;
+}
+export async function restConnectionCapability(page,t,readPlacementGraph=readGraph,reveal=revealNodePlacement,
+ readViewport=nodePlacementViewport,project=nodePlacementPoint,overflow=nodePlacementOverflow,sameGraph=samePlacementGraph,
+ types=NODE_TYPES,redactLabels=redactConnectionLabels,makeRedactor=createTextRedactor){
  const need=(v,m)=>{if(!v)throw Error('REST connection: '+m);};
  // The deadline error names the wait that consumed it.
  let waiting=null;
@@ -181,13 +218,15 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
    'new inline connections require query mode, no authentication and certificate verification');
   const method=t.connection.method??(existing.length?observed.method:'GET');
   need(!existing.length||observed.method===method,'saved connection method differs; use a NEW connection name for another method');
+  const bodyMethod=['POST','PUT','PATCH'].includes(method);
+  if(bodyMethod)need(t.body_field!==undefined,'POST/PUT/PATCH requires body_field');
+  if(t.body_field!==undefined||t.connection.request_content_type!==undefined)
+   need(bodyMethod,'GET/DELETE does not support a request body or request Content-Type');
   if(observed.method!==method){
    await click(fields+'pedVerb;ValueControl');
    await click(fields+'pedVerb;ValueControl;boundlist;'+method);
    await wait('selected HTTP method',async()=>await find(fields+'pedVerb;ValueControl').locator('input').inputValue()===method);
   }
-  if(t.body_field!==undefined||t.connection.request_content_type!==undefined)
-   need(['POST','PUT','PATCH'].includes(method),'GET/DELETE does not support a request body or request Content-Type');
   if(t.connection.timeout_ms!==undefined){
    need(observed.timeout_ms!==undefined,'timeout control is missing');
    if(observed.timeout_ms!==t.connection.timeout_ms)await fill(timeoutTid,String(t.connection.timeout_ms));
@@ -235,33 +274,7 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
   });
   await click(workflow,true);const graphTid=t.workflow_ref.prefix+';ModelForm;cmpDiagram';await wait('original workflow graph',()=>find(graphTid).isVisible());await quiet();
   // The card's real labels stay local to the operation. Only redacted text enters the receipt.
-  const labels=await page.evaluate(function redactConnectionLabels(labels){
-   const marker='[redacted]';
-   const sensitive=key=>/(?:^|[_-])(?:code|token|key|password|passwd|secret|auth|authorization|sig|signature|credential|cookie)(?:$|[_-])/i.test(
-    key.replace(/([a-z])([A-Z])/g,'$1_$2')
-   );
-   const scrub=text=>text.replace(/\b(?:Bearer|Basic)\s+[^\s,;&}#]+/gi,marker);
-   const redactUrl=part=>{
-    try{
-     const url=new URL(part),original=url.href;
-     url.username='';url.password='';url.hash='';
-     for(const segment of url.pathname.split('/')){
-      const decoded=decodeURIComponent(segment);
-      if(sensitive(decoded)||scrub(decoded)!==decoded||
-       [...decoded.matchAll(/;([^;=]+)=/g)].some(([,key])=>sensitive(key)))return url.origin+'/';
-     }
-     const query=new URLSearchParams([...url.searchParams].map(([key,value])=>[
-      key,sensitive(key)?marker:scrub(value),
-     ])).toString();
-     if(query!==url.searchParams.toString())url.search=query;
-     return url.href===original?part:url.href.replaceAll('%5Bredacted%5D',marker);
-    }catch{return '[URL omitted: invalid]';}
-   };
-   const name=labels.name.split(/(https?:\/\/[^\s<>"`]+)/gi).map((part,i)=>i%2===1?redactUrl(part):
-    scrub(part).replace(/\b([\w-]+)(\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s,;&}#]+)/g,
-     (match,key,eq)=>sensitive(key)?key+eq+marker:match)).join('');
-   return {name,base_url:redactUrl(labels.base_url)};
-  },{name:persisted.name,base_url:persisted.base_url});
+  const labels=await page.evaluate(`(${redactLabels})(${JSON.stringify({name:persisted.name,base_url:persisted.base_url})},${makeRedactor})`);
   const connection={...labels,method:persisted.method,url_mode:urlModes.get(persisted.url_mode),
    authentication:authModes.get(persisted.authentication),verify_server_certificate:!persisted.ignore_certificate,
    ...(persisted.timeout_ms===undefined?{}:{timeout_ms:persisted.timeout_ms}),
@@ -350,7 +363,7 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
     need(graph.complete===true&&graph.interaction_ready===true&&sameGraph(before,graph),
      'complete unchanged idle graph required for connection checkpoint');
     return {verified:false,cleanup_complete:true,effect_possible:true,
-     pre_target_checkpoint:{graph,connection:persisted},placement_navigation:placementNavigation,
+     pre_target_checkpoint:{graph,connection},placement_navigation:placementNavigation,
      error:'REST connection: '+message};
    };
    let initialViewport,totalZoomSteps=0;

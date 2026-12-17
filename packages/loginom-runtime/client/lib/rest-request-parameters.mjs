@@ -19,6 +19,8 @@ export const restRequestParametersSchema={type:'object',additionalProperties:fal
  headers:{type:'array',maxItems:32,items:{type:'object',additionalProperties:false,properties:{name:{...text(128),pattern:"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$"},value:{anyOf:[{type:'string',maxLength:2048,pattern:'^[^\\u0000-\\u001f\\u007f]*$'},{type:'object',additionalProperties:false,properties:{variable:{...text(128),pattern:'^[A-Za-z_][A-Za-z0-9_]*$'}},required:['variable']}]}},required:['name','value']},description:'Replace headers; omit to preserve, [] clears. Unique names ignoring case; no credentials. {variable:"Cycle"} binds a non-NULL string on variables input 0. Source-only change: execute same node with parameters:{}. Literal change: keep other settings and execute.'},
 },description:'Explicit settings require finish=execute. URL bindings or a body require one table input. Reuse the same raw source/output for the encoder. GET with no bindings needs no input. Output 0: RequestID, Response. Output 1: RequestID, ErrorCode, optional ErrorDesc, HttpStatusCode. Join by RequestID. A nonzero ErrorCode can accompany completed execution. Existing parameters:{} preserves settings and permits Done/Close.'};
 const need=(ok,message)=>{if(!ok)throw Error('REST request: '+message);};
+export const restHeaderCredential = /\b(?:Bearer|Basic)\s+\S/i;
+
 export function validateRestRequestParameters(p,mode,r){
  need(mode==='request','only request mode is supported');
  need(p&&typeof p==='object'&&!Array.isArray(p),'parameters must be an object');
@@ -42,6 +44,7 @@ export function validateRestRequestParameters(p,mode,r){
    need(!['content-type','content-length','host'].includes(name),'native transport headers are unsupported');
    const variable=h.value&&typeof h.value==='object'&&!Array.isArray(h.value)&&Object.keys(h.value).join(',')==='variable'&&typeof h.value.variable==='string'&&/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(h.value.variable);
    need(variable||typeof h.value==='string'&&h.value.length<=2048&&!/[\x00-\x1f\x7f]/.test(h.value),'header value must be a bounded literal without control characters or {variable:name}');
+   need(variable||!restHeaderCredential.test(h.value),'credential header values are unsupported');
    if(variable)need(r.target.kind==='existing'||r.variable_inputs?.some(i=>i.kind==='variables'&&i.input===0),'header binding requires native variable input 0');
   }
  }

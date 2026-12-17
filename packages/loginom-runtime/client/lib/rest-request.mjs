@@ -1,11 +1,12 @@
+import {restHeaderCredential} from './rest-request-parameters.mjs';
 import {readPreparedNodeContext} from './node-context.mjs';
 import {readNodeTargetLinkValidation} from './executor.mjs';
-export const makeRestRequestCode=t=>`async page=>(${restRequestCapability.toString()})(page,${JSON.stringify(t)},${readPreparedNodeContext.toString()},${compatibleRestParameterType.toString()})`;
+export const makeRestRequestCode=t=>`async page=>(${restRequestCapability.toString()})(page,${JSON.stringify(t)},${readPreparedNodeContext.toString()},${compatibleRestParameterType.toString()},${restHeaderCredential})`;
 export const makeRestLinkCode=t=>`async page=>(${restLinkCapability.toString()})(page,${JSON.stringify(t)},${readNodeTargetLinkValidation.toString()})`;
 
 // Studio 7.4.2 CompatibleDataTypesEx, from the input column to the URL parameter.
 export function compatibleRestParameterType(source,dest){
- return Number.isInteger(source)&&source>=1&&source<=6
+ return Number.isInteger(source)&&source>=1&&source<=6&&Number.isInteger(dest)&&dest>=1&&dest<=6
   &&(source===dest||source===6||dest===6||(source===4&&(dest===3||dest===5))||(source===1&&(dest===3||dest===4)));
 }
 
@@ -57,7 +58,7 @@ export async function restLinkCapability(page,t,readValidation){
  finally{if(held)await page.mouse.up();}
 }
 
-export async function restRequestCapability(page,t,readContext,compatible=compatibleRestParameterType){
+export async function restRequestCapability(page,t,readContext,compatible=compatibleRestParameterType,credential=restHeaderCredential){
  const need=(v,m)=>{if(!v)throw Error('REST request: '+m);};
  const remaining=()=>{const ms=t.deadline-Date.now();need(ms>0,'operation deadline exceeded');return ms;};
  const binding={document_id:t.document_id,workflow_ref:t.workflow_ref,node:t.node},root=t.workflow_ref.prefix+';WizrdMCF',defaultBase=root+';RESTRequestWizard;ParamLinks;';
@@ -269,7 +270,8 @@ export async function restRequestCapability(page,t,readContext,compatible=compat
      observed.push({name:row.name.value,value:row.value.variable_mode?{variable:selected[0].name}:row.value.value});
     }
     need(observed.length===t.headers.length&&observed.every((h,i)=>h.name===t.headers[i].name&&JSON.stringify(h.value)===JSON.stringify(t.headers[i].value)),'custom header readback differs');
-    configuration.headers=observed;
+    configuration.headers=observed.map(h=>typeof h.value==='string'&&credential.test(h.value)
+     ? {...h,value:'[redacted]'} : h);
    }
    if(caption==='Дополнительные параметры'){
     const advanced=root+';AdditionalParamsWizard',flag=advanced+';pedUseResponseStub;ValueControl',file=advanced+';pedResponseStub;ValueControl';

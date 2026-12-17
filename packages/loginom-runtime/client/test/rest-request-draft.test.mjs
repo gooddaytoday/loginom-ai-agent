@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import {journalCopy} from '../lib/execution-journal.mjs';
 import {restRequestCapability} from '../lib/rest-request.mjs';
 import {readRestOutputs} from '../lib/rest-request-node.mjs';
 
@@ -161,6 +162,15 @@ test('C2 replaces multiple saved headers and preserves empty literal values',asy
  const headers=[{name:'X-One',value:''},{name:'X-Two',value:'Привет & + /'}];
  const f=fixture(null,false,null,{empty:true,savedHeaders:[{name:'X-Old',value:'old'}]}),r=await f.run(headers);
  assert.equal(r.verified,true,r.error);assert.deepEqual(r.configuration.headers,headers);
+});
+test('C2 masks credential literals in native header readback before journaling',async()=>{
+ const savedHeaders=[{name:'X-One',value:'Bearer fixture~label'},{name:'X-Two',value:'Basic dGVzdC1sYWJlbA=='}];
+ const f=fixture(null,false,null,{empty:true,savedHeaders});
+ const result=await f.run(savedHeaders);
+ assert.equal(result.verified,true,result.error);
+ assert.equal(f.writes.length,0);
+ assert.deepEqual(result.configuration.headers,savedHeaders.map(({name})=>({name,value:'[redacted]'})));
+ assert.equal(JSON.stringify(journalCopy(result)),JSON.stringify(result));
 });
 for(const reversed of [false,true])test('C2 header readback ignores object key order: '+reversed,async()=>{
  const headers=[reversed?{value:'first',name:'X-Lab-Cycle'}:{name:'X-Lab-Cycle',value:'first'}];
