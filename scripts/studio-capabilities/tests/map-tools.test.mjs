@@ -1021,4 +1021,24 @@ test("lint requires A/K/LAB evidence for non-unknown Agent ratings and validates
   const codeLinkErr = run(badAnchor, "lint", ".")
   assert.equal(codeLinkErr.status, 1)
   assert.match(codeLinkErr.stderr, /битая ссылка или якорь.*missing\.md#none/)
+
+  // Reference-style links ([label][ref], [ref][], [ref]) must also resolve and validate destinations.
+  change(badAnchor, readme, "[`missing`](missing.md#none)", "[`Output_Connection`](technical.md#курсив-и-output_connection)")
+  writeFileSync(
+    join(badAnchor, readme),
+    readFileSync(join(badAnchor, readme), "utf8")
+      + "\n\nСм. [Паспорт][tech-pass], [tech-pass][], [tech-pass] и `[код][broken-ref]`.\n\n"
+      + "[tech-pass]: technical.md#паспорт-dom--extjs-studio-742\n",
+  )
+  checkMap(badAnchor)
+
+  change(badAnchor, readme, "[tech-pass]: technical.md#паспорт-dom--extjs-studio-742", "[tech-pass]: missing.md#none")
+  const refFileErr = run(badAnchor, "lint", ".")
+  assert.equal(refFileErr.status, 1)
+  assert.match(refFileErr.stderr, /битая ссылка или якорь.*missing\.md#none/)
+
+  change(badAnchor, readme, "[tech-pass]: missing.md#none", "[tech-pass]: technical.md#нет-такого")
+  const refAnchorErr = run(badAnchor, "lint", ".")
+  assert.equal(refAnchorErr.status, 1)
+  assert.match(refAnchorErr.stderr, /битая ссылка или якорь.*technical\.md#нет-такого/)
 })

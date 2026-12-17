@@ -61,8 +61,17 @@ DOM_PASSPORT_HEADING = re.compile(r"^## Паспорт DOM / ExtJS\b", re.MULTIL
 HEADING_LINK_OR_CODE = re.compile(
     r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)|\[((?:(?<!`)(`+)(?!`).+?(?<!`)\3(?!`)|[^\]`\n])+)\]\([^)\n]+\)"
 )
-INLINE_LINK_OR_CODE = re.compile(
-    r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)|(?<!!)\[(?:(?<!`)(`+)(?!`).+?(?<!`)\2(?!`)|[^\]`\n])+\]\(([^)\s]+)(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'))?\)"
+REF_DEF = re.compile(
+    r"^ {0,3}\[([^\]\n]+)\]:[ \t]*<?([^\s>]+)>?(?:[ \t]+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^)\n]*\)))?[ \t]*$",
+    re.MULTILINE,
+)
+LINK_OR_CODE = re.compile(
+    r"(?<!`)(?P<code_ticks>`+)(?!`).+?(?<!`)(?P=code_ticks)(?!`)"
+    r"|(?<!!)\[(?P<label>(?:(?<!`)(?P<lbl_ticks>`+)(?!`).+?(?<!`)(?P=lbl_ticks)(?!`)|[^\]`\n])+)\]"
+    r"(?:"
+    r"\((?P<inline>[^)\s]+)(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'))?\)"
+    r"|\[(?P<ref>[^\]\n]*)\](?!\()"
+    r")?"
 )
 HEADING_CODE_OR_TEXT = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)|([^`]+)")
 UNDERSCORE_EMPHASIS = re.compile(r"(?<!\w)(___|__|_)(?=\S)(.+?)(?<=\S)\1(?!\w)")
@@ -368,8 +377,22 @@ def validate_dom_passport(files, path):
 
 
 def validate_internal_links(files, page_path, slugs_cache):
-    for match in INLINE_LINK_OR_CODE.finditer(strip_fences(files[page_path])):
-        target = match.group(3)
+    prose = strip_fences(files[page_path])
+    refs = {}
+    for label, target in REF_DEF.findall(prose):
+        refs.setdefault(re.sub(r"\s+", " ", label.strip()).lower(), target)
+    body = REF_DEF.sub("", prose)
+    for match in LINK_OR_CODE.finditer(body):
+        label = match.group("label")
+        if not label:
+            continue
+        target = match.group("inline")
+        if target is None:
+            ref = match.group("ref")
+            ref_key = re.sub(r"\s+", " ", (ref if ref else label).strip()).lower()
+            target = refs.get(ref_key)
+        if target and target.startswith("<") and target.endswith(">"):
+            target = target[1:-1]
         if not target or target.startswith(("http://", "https://", "mailto:")):
             continue
         file_part, _, frag = target.partition("#")
