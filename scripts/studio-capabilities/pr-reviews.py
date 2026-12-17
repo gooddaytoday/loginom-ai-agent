@@ -17,6 +17,7 @@ SHA = re.compile(r"[0-9a-f]{40}")
 CODEX_BOT_LOGIN = "chatgpt-codex-connector[bot]"
 CODEX_STATE_RE = re.compile(r"<!--\s*codex-review-state:v1\s+(\{(?:(?!-->).)*\})\s*-->", re.DOTALL)
 PENDING_STATUSES = frozenset({"running", "queued", "pending", "in_progress"})
+OK_SECURITY_STATUSES = frozenset({"completed", "skipped", "neutral"})
 COMPACT_LIMIT = 280
 
 THREADS_QUERY = """
@@ -299,7 +300,7 @@ def parse_codex_state(comments):
     return latest_state, latest_comment_id
 
 
-def fetch_codex_state(pr, runner=run):
+def fetch_issue_comments(pr, runner=run):
     require_pr(pr)
     raw = runner(
         "gh", "api", f"repos/{{owner}}/{{repo}}/issues/{pr}/comments?per_page=100", "--paginate", "--slurp",
@@ -307,8 +308,28 @@ def fetch_codex_state(pr, runner=run):
     pages = json.loads(raw)
     if not isinstance(pages, list):
         raise RuntimeError("Unexpected issue comments payload")
-    comments = [row for page in pages for row in (page if isinstance(page, list) else [page])]
-    return parse_codex_state(comments)
+    return [row for page in pages for row in (page if isinstance(page, list) else [page])]
+
+
+def fetch_codex_state(pr, runner=run):
+    return parse_codex_state(fetch_issue_comments(pr, runner=runner))
+
+
+def trigger_marker(section_name, head_sha):
+    return f"<!-- pr-reviews-trigger:v1 {section_name} {head_sha} -->"
+
+
+def has_trigger_request(comments, section_name, head_sha):
+    marker = trigger_marker(section_name, head_sha)
+    for comment in comments:
+        if not isinstance(comment, dict):
+            continue
+        user = comment.get("user") or {}
+        if user.get("type") == "Bot":
+            continue
+        if marker in (comment.get("body") or ""):
+            return True
+    return False
 
 
 def evaluate_reviews(pr_info, open_threads, codex_state, *, allow_bot_review_skip=False):
@@ -345,6 +366,12 @@ def evaluate_reviews(pr_info, open_threads, codex_state, *, allow_bot_review_ski
         return "ACTION_REQUIRED", 3, f"Codex code_review reports unresolved findings on HEAD {head_sha}"
     if security_review is not None and security_review.get("has_unresolved_findings") is True:
         return "ACTION_REQUIRED", 3, "Codex security_review reports unresolved findings"
+    if (
+        security_review is not None
+        and security_review.get("commit_sha") == head_sha
+        and sec_status not in OK_SECURITY_STATUSES
+    ):
+        return "ACTION_REQUIRED", 3, f"Codex security_review has status {sec_status or 'unknown'} on HEAD {head_sha}"
     return "CLEAN", 0, f"no open review threads and Codex code_review completed on HEAD {head_sha}"
 
 
@@ -358,6 +385,11 @@ def inspect_pr(pr, *, expected_head=None, allow_bot_review_skip=False, runner=ru
             f"HEAD_CHANGED: PR #{pr} is at {pr_info['headRefOid']}, expected {expected_head}"
         )
     codex_state, codex_comment_id = fetch_codex_state(pr, runner=runner)
+    latest_head = fetch_pr_head(pr, runner=runner)["headRefOid"]
+    if latest_head != pr_info["headRefOid"]:
+        raise ReviewBlocked(
+            f"HEAD_CHANGED: PR #{pr} moved from {pr_info['headRefOid']} to {latest_head} during inspection"
+        )
     verdict, exit_code, reason = evaluate_reviews(
         pr_info, open_threads, codex_state, allow_bot_review_skip=allow_bot_review_skip,
     )
@@ -480,7 +512,8 @@ def trigger_codex(pr, *, security=False, runner=run):
     if pr_info["state"] != "OPEN":
         raise RuntimeError(f"PR #{pr} must be OPEN to trigger Codex (got {pr_info['state']})")
     head_sha = pr_info["headRefOid"]
-    codex_state, _ = fetch_codex_state(pr, runner=runner)
+    comments = fetch_issue_comments(pr, runner=runner)
+    codex_state, _ = parse_codex_state(comments)
     section_name = "security_review" if security else "code_review"
     command_text = "@codex security review" if security else "@codex review"
     section = codex_state.get(section_name) if isinstance(codex_state, dict) else None
@@ -504,11 +537,20 @@ def trigger_codex(pr, *, security=False, runner=run):
             "triggered": False,
             "reason": f"{section_name} already completed on HEAD {head_sha}",
         }
+    if sec_sha != head_sha and has_trigger_request(comments, section_name, head_sha):
+        return {
+            "pr": pr,
+            "head_sha": head_sha,
+            "section": section_name,
+            "triggered": False,
+            "reason": f"{section_name} already requested for HEAD {head_sha}",
+        }
 
+    comment_body = f"{command_text}\n{trigger_marker(section_name, head_sha)}"
     posted_raw = runner(
         "gh", "api", "--method", "POST",
         f"repos/{{owner}}/{{repo}}/issues/{pr}/comments",
-        "-f", f"body={command_text}",
+        "-f", f"body={comment_body}",
     )
     posted = json.loads(posted_raw) if posted_raw.strip() else {}
     return {

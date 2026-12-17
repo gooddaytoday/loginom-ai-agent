@@ -262,9 +262,12 @@ class PrReviewsTest(unittest.TestCase):
         self.assertEqual(second["thread_id"], "PRRT_human_2")
         self.assertFalse(second["author_is_bot"])
         self.assertEqual(second["author_login"], "owner")
-        graphql_calls = [call for call in calls if call[:3] == ("gh", "api", "graphql")]
-        self.assertEqual(len(graphql_calls), 2)
-        self.assertIn("after=cursor-1", graphql_calls[1])
+        thread_queries = [
+            call for call in calls
+            if call[:3] == ("gh", "api", "graphql") and any("reviewThreads(" in arg for arg in call)
+        ]
+        self.assertEqual(len(thread_queries), 2)
+        self.assertIn("after=cursor-1", thread_queries[1])
 
         runner_text, _ = self.make_runner(
             thread_pages=[([bot_thread], True, "cursor-1"), ([human_thread], False, "cursor-2")],
@@ -457,7 +460,9 @@ class PrReviewsTest(unittest.TestCase):
                 posts = [call for call in calls if "--method" in call]
                 if should_post:
                     self.assertEqual(len(posts), 1)
-                    self.assertIn(f"body={expected_body}", posts[0])
+                    body_arg = next(arg.removeprefix("body=") for arg in posts[0] if arg.startswith("body="))
+                    self.assertTrue(body_arg.startswith(expected_body + "\n"), body_arg)
+                    self.assertIn(HEAD, body_arg)
                     self.assertTrue(out.startswith("TRIGGERED:"), out)
                 else:
                     self.assertEqual(posts, [])
@@ -528,6 +533,116 @@ class PrReviewsTest(unittest.TestCase):
         code, _, err = self.run_cli(failing_runner, "inspect", "--pr", "42")
         self.assertEqual(code, 1)
         self.assertIn("API rate limit exceeded", err)
+
+    def test_trigger_codex_deduplicates_before_bot_updates_state(self):
+        posted_comments = []
+
+        def stateful_runner(*args):
+            if args[:3] == ("gh", "api", "graphql"):
+                return json.dumps({
+                    "data": {
+                        "repository": {
+                            "pullRequest": {
+                                "state": "OPEN",
+                                "isDraft": False,
+                                "headRefOid": HEAD,
+                                "baseRefName": "studio-capabilities",
+                            }
+                        }
+                    }
+                })
+            if args[:2] == ("gh", "api") and "--method" not in args:
+                return json.dumps([[codex_comment(clean_state(OLD_SHA)), *posted_comments]])
+            if args[:4] == ("gh", "api", "--method", "POST"):
+                body = next(arg.removeprefix("body=") for arg in args if arg.startswith("body="))
+                comment = {"id": 9100 + len(posted_comments), "user": {"login": "owner", "type": "User"}, "body": body}
+                posted_comments.append(comment)
+                return json.dumps(comment)
+            self.fail(f"Unexpected command: {args}")
+
+        code1, out1, err1 = self.run_cli(stateful_runner, "trigger-codex", "--pr", "42")
+        self.assertEqual(code1, 0, out1 + err1)
+        self.assertTrue(out1.startswith("TRIGGERED:"), out1)
+        self.assertEqual(len(posted_comments), 1)
+        self.assertIn("@codex review", posted_comments[0]["body"])
+
+        code2, out2, err2 = self.run_cli(stateful_runner, "trigger-codex", "--pr", "42")
+        self.assertEqual(code2, 0, out2 + err2)
+        self.assertTrue(out2.startswith("SKIPPED:"), out2)
+        self.assertEqual(len(posted_comments), 1)
+
+        # Security review has its own trigger marker and is not blocked by code_review request.
+        code3, out3, err3 = self.run_cli(stateful_runner, "trigger-codex", "--pr", "42", "--security")
+        self.assertEqual(code3, 0, out3 + err3)
+        self.assertTrue(out3.startswith("TRIGGERED:"), out3)
+        self.assertEqual(len(posted_comments), 2)
+        self.assertIn("@codex security review", posted_comments[1]["body"])
+
+        code4, out4, err4 = self.run_cli(stateful_runner, "trigger-codex", "--pr", "42", "--security")
+        self.assertEqual(code4, 0, out4 + err4)
+        self.assertTrue(out4.startswith("SKIPPED:"), out4)
+        self.assertEqual(len(posted_comments), 2)
+
+    def test_inspect_and_gate_recheck_head_after_fetching_codex_state(self):
+        fetched_comments = False
+
+        def moving_head_runner(*args):
+            nonlocal fetched_comments
+            if args[:3] == ("gh", "api", "graphql"):
+                query = next(arg.removeprefix("query=") for arg in args if arg.startswith("query="))
+                current_head = OTHER_SHA if fetched_comments else HEAD
+                pr_payload = {
+                    "state": "OPEN",
+                    "isDraft": False,
+                    "headRefOid": current_head,
+                    "baseRefName": "studio-capabilities",
+                }
+                if "reviewThreads(" in query:
+                    pr_payload["reviewThreads"] = {
+                        "pageInfo": {"hasNextPage": False, "endCursor": None},
+                        "nodes": [],
+                    }
+                return json.dumps({"data": {"repository": {"pullRequest": pr_payload}}})
+            if args[:2] == ("gh", "api"):
+                fetched_comments = True
+                return json.dumps([[codex_comment(clean_state(HEAD))]])
+            self.fail(f"Unexpected command: {args}")
+
+        code, _, err = self.run_cli(moving_head_runner, "inspect", "--pr", "42", "--head", HEAD)
+        self.assertEqual(code, 1)
+        self.assertIn("HEAD_CHANGED", err)
+
+        fetched_comments = False
+        code, _, err = self.run_cli(moving_head_runner, "gate", "--pr", "42", "--reviewed-sha", HEAD)
+        self.assertEqual(code, 1)
+        self.assertIn("HEAD_CHANGED", err)
+
+    def test_inspect_rejects_failed_security_review_on_current_head_only(self):
+        for status in ("failed", "error", "cancelled", "timed_out"):
+            with self.subTest(head_status=status):
+                runner, _ = self.make_runner(
+                    comment_pages=[[codex_comment(clean_state(HEAD, sec_sha=HEAD, sec_status=status, sec_unresolved=None))]],
+                )
+                code, out, err = self.run_cli(runner, "inspect", "--pr", "42")
+                self.assertEqual(code, 3, out + err)
+                self.assertTrue(out.startswith("ACTION_REQUIRED:"), out)
+
+                code_gate, _, err_gate = self.run_cli(runner, "gate", "--pr", "42", "--reviewed-sha", HEAD)
+                self.assertEqual(code_gate, 1)
+                self.assertIn("security_review", err_gate)
+
+                code_skip, out_skip, err_skip = self.run_cli(
+                    runner, "gate", "--pr", "42", "--reviewed-sha", HEAD, "--allow-bot-review-skip",
+                )
+                self.assertEqual(code_skip, 0, out_skip + err_skip)
+
+        # Older security_review without unresolved findings still does not block.
+        runner_old, _ = self.make_runner(
+            comment_pages=[[codex_comment(clean_state(HEAD, sec_sha=OLD_SHA, sec_status="failed", sec_unresolved=None))]],
+        )
+        code_old, out_old, err_old = self.run_cli(runner_old, "inspect", "--pr", "42")
+        self.assertEqual(code_old, 0, out_old + err_old)
+        self.assertTrue(out_old.startswith("CLEAN:"), out_old)
 
 
 if __name__ == "__main__":
