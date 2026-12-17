@@ -24,8 +24,9 @@ const cardFields={view_guid,name:str,kind:str};
 const card=shape({...cardFields,output_port});
 const placement={group_path:groupPath,in_reports:bool};
 const listing={cards:list(card,40),cards_total:count,cards_truncated:bool};
+const report=shape({report_id:{oneOf:[str,{type:'integer'}]},name:str,kind:str});
 const reports={
-  ...placement,reports:list(shape(cardFields),40),reports_total:count,reports_truncated:bool,
+  ...placement,reports:list(report,40),reports_total:count,reports_truncated:bool,
 };
 const format={enum:chartExportFormats};
 const required={...identity,action:{enum:actions},package_saved:{const:false},returned_to_scenario:bool};
@@ -160,7 +161,7 @@ async function runChartManage(page,task,runtime,poll,evaluate,surface,reportSurf
     return evaluate(page,task,runtime,surfaceCode,{task,step,arg,view});
   };
   const wait=(step,arg,cleanup=false)=>poll(page,task.deadline-(cleanup?0:5000),()=>read(step,arg),{label:step});
-  const mouse=(point,options)=>page.mouse.click(point.x,point.y,options);
+  const mouse=(point,options)=>page.mouse.click(point.x,point.y,{clickCount:point.clickCount??1,...options});
   const markEffect=()=>{changed=true;};
   const click=async(step,arg,options)=>mouse(await wait(step,arg),options);
   const mutate=async(step,arg)=>{

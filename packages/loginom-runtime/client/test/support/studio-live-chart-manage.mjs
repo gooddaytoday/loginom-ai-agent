@@ -18,6 +18,7 @@ export async function chartManageSmoke({page,state,execute}) {
       workspacePreparation:{operation_id:'prepare',state}};
     const runtime=createActionRuntime({targetBuild,targetOrigin,redactor,allowCandidate:true,
       pinned:{actions:new Map(),selectors:new Map()},execute,studioWorkspace:{metadata,loginomUrl:page.url()},
+      onRecord:async event=>event,
       ...createJavascriptCodeNodeSupport({targetBuild,targetOrigin,redactor}),
     });
     const passed=[];
@@ -82,9 +83,13 @@ for (const value of [2,3]) {
     await step('add-subgroup','report_add',{view_guid,group_path});
     await step('show-subgroup','report_show',{view_guid,group_path});
     await step('rename-report','report_rename',{view_guid,group_path,name:'Shared smoke name'});
+    const renamed=await step('check-source-name','cards_list');
+    assert.equal(renamed.cards.find(row=>row.view_guid===view_guid)?.name,'Shared smoke name');
     await step('reload-report','report_reload',{view_guid,group_path});
     const removed=await step('delete-report','report_delete',{view_guid,group_path});
     assert.equal(removed.source_card_retained,true);
+    const retained=await step('check-source-retained','cards_list');
+    assert.ok(retained.cards.some(row=>row.view_guid===view_guid));
     const remaining=await step('show-root','report_show',{view_guid,group_path:[]});
     assert.ok(remaining.reports.some(row=>row.name==='Shared smoke name'));
     return passed;

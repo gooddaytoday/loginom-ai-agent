@@ -8,19 +8,22 @@ export async function chartManageSurface(rt,state,reportSurface) {
   const clear=!overlay.hasBlockingOverlay;
   const menuClear=!overlay.dialogs.length&&!overlay.blockingMasks.length;
   const prepared=globalThis.__loginomDockPreparationV1?.receipts?.get(task.sourceOperation);
+  const nodeClass=node=>node?.activeNodeCls??node?.constructor?.name;
+  const isReportsNode=node=>['ReportsTreeNode','ReportsGroupTreeNode'].includes(nodeClass(node));
+  const inPackage=(node,pkg)=>{
+    for (let depth=0; node && depth<32; node=node.ParentNode,depth++)
+      if (node===pkg) return true;
+    return false;
+  };
   let session;
   try { session=requireSession({allowNested:true}); }
   catch {
     // Reports is a sibling of the workflow. Keep the original account, package,
-    // preparation and tab bound while the ReportsTreeNode owns the controller.
+    // preparation and tab bound while the Reports node owns the controller.
     const s=prepared?.chartManageBinding?.session;
     const prep=globalThis.__loginomDockPreparationV1;
     const active=s?.controller.Node?.data?.node;
-    let inPackage=false;
-    for (let node=active,depth=0; node && depth<32; node=node.ParentNode,depth++)
-      if (node===s?.pkg) { inPackage=true; break; }
-    if (s && inPackage
-      && (active?.activeNodeCls==='ReportsTreeNode' || active?.constructor?.name==='ReportsTreeNode')
+    if (s && inPackage(active,s.pkg) && isReportsNode(active)
       && Date.now()<task.deadline && location.origin===task.origin && location.pathname===task.pathname
       && prep===s.prep && prep.document===document && prep.id===task.documentId
       && prepared.phase==='verified' && !prep.stepActivation && !prep.connectionGuard?.get(task.sessionId)?.pending
@@ -94,7 +97,7 @@ export async function chartManageSurface(rt,state,reportSurface) {
   const views=model?.constructor?.name==='ViewsForm' && visible(root) && tag(root)===prefix+';ViewsForm'
     && model.FModelNode===binding.node.data;
   const reports=model?.constructor?.name==='ReportsForm' && visible(root) && tag(root)===prefix+';ReportsForm'
-    && (active?.activeNodeCls==='ReportsTreeNode' || active?.constructor?.name==='ReportsTreeNode');
+    && isReportsNode(active) && inPackage(active,session.pkg);
   if (step==='owned_surface') return views || reports;
   if (step==='views_crumb') {
     if (!views || !clear || !model.FActiveViewGuid) return null;
@@ -120,14 +123,18 @@ export async function chartManageSurface(rt,state,reportSurface) {
     return true;
   }
 
-  const dialog=(pattern,button)=>{
+  const ownedDialog=pattern=>{
     if (overlay.dialogs.length!==1) return null;
     const owned=overlay.dialogs[0];
-    if (!pattern.test(text(owned)) || classifyOverlays({expectedModal:owned}).hasBlockingOverlay) return null;
-    return hitPoint(rt.inside(owned,'msgbox;tlb;'+button));
+    if (!pattern.test(text(owned))) return null;
+    const sub=classifyOverlays({expectedModal:owned,ownedWizard:root});
+    return sub.dialogs.every(d=>d===owned) && !sub.menus.length && sub.blockingMasks.every(mask=>
+      (mask===root || mask.contains(root)) && mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)'))
+      ?owned:null;
   };
+  const dialog=(pattern,button)=>hitPoint(rt.inside(ownedDialog(pattern),'msgbox;tlb;'+button));
   if (step==='delete_yes') return (views||reports)?dialog(/удал/i,'yes'):null;
-  if (step==='reload_yes') return reports?dialog(/пересч[еёи]т|обнов|перечит/i,'yes'):null;
+  if (step==='reload_yes') return reports?dialog(/перевыполнен|пересч[еёи]т|расч[её]т|обнов|перечит/i,'yes'):null;
   if (step==='message_ok') {
     if (arg==='incompatible' && views) return dialog(/несовместим/i,'ok');
     if (arg==='group_conflict' && views) return dialog(/групп[ауы].*(?:уже существует|уже есть)|(?:имя|названи).*(?:занято|уже существует)/i,'ok');
@@ -154,10 +161,11 @@ export async function chartManageSurface(rt,state,reportSurface) {
   }
   if (step==='clean_views') return views && clear && !model.FActiveViewGuid;
 
-  const nameEl=desc=>{
+  const viewerCard=desc=>{
     const card=desc?.ViewerCard?.FView?.el?.dom;
-    return visible(card)&&root.contains(card)&&/;ViewerCard(?:-\d+)?$/.test(tag(card))?suffix(card,'dspViewerDisplayName'):null;
+    return visible(card)&&root.contains(card)&&/;ViewerCard(?:-\d+)?$/.test(tag(card))?card:null;
   };
+  const nameEl=desc=>suffix(viewerCard(desc),'dspViewerDisplayName');
   const entries=views?Object.entries(model.FViewDescList??{}):[];
   const byPort=views?entries.filter(([,desc])=>desc.PortPanel===model.FPortList?.[binding.port]?.Panel):[];
   const getName=id=>nameEl(entries.find(([key])=>key===id)?.[1]);
@@ -166,7 +174,7 @@ export async function chartManageSurface(rt,state,reportSurface) {
   const menuItem=(menu,name)=>one((menu?.items?.items??[]).filter(item=>String(item.getText?.()??item.text??'').trim()===name),'menu item');
 
   if (step.startsWith('report_') || step==='source')
-    return reportSurface(rt,{state,session,binding,root,views,reports,getName,clear,menuClear,menuItem});
+    return reportSurface(rt,{state,session,binding,root,views,reports,getName,clear,menuClear,menuItem,ownedDialog,nodeClass});
   if (!views) return null;
   const chart=model.FViewDescList?.[view]?.BaseView;
   const chartRoot=chart?.FView?.el?.dom;
@@ -210,11 +218,7 @@ export async function chartManageSurface(rt,state,reportSurface) {
     return {cards:cards(),total:entries.length};
   }
   if (step==='card_name') return hitPoint(getName(arg));
-  if (step==='enter_chart') {
-    const element=model.FViewDescList?.[arg]?.ViewerCard?.FView?.el?.dom;
-    const enter=suffix(element,'btnEnter');
-    return hitPoint(enter);
-  }
+  if (step==='enter_chart') return hitPoint(viewerCard(model.FViewDescList?.[arg]),{double:true});
   if (step==='card_renamed') return Boolean(getName(arg.id))&&getName(arg.id).textContent.trim()===arg.name;
   if (step==='cloned' || step==='paste_result') {
     const added=byPort.map(([id])=>id).filter(id=>!arg.includes(id));

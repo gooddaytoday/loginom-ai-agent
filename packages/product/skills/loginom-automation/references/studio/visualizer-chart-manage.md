@@ -64,6 +64,8 @@ parent to child, with at most 12 segments. The operation uses Studio's
   group also adds the Chart there as part of Studio's group creation.
 - `report_show` opens the placement and lists that group's report cards.
   With no path it uses the single placement or the first available placement.
+  Each row contains `report_id`, `name`, and `kind`. The top-level `view_guid`
+  identifies the source Chart.
   See `reports_total` and `reports_truncated` for receipt bounds.
 - `report_rename` takes `name` and verifies that the linked source card was
   renamed as well. `report_reload` confirms Studio's data refresh.

@@ -150,7 +150,12 @@ test('report operations handle dynamic menus, both show shapes, and preserve the
   await a('report_add',{group_path});
   const shown=await a('report_show',{group_path});
   assert.deepEqual(shown.group_path,group_path);
-  assert.equal(shown.reports[0].view_guid,first);
+  assert.equal(shown.view_guid,first);
+  assert.deepEqual(shown.reports,[{report_id:'report-'+first,name:'Sales',kind:'Chart'}]);
+  const missingSubgroup=await f.run({action:'report_show',group_path:['North','Missing']});
+  assert.equal(missingSubgroup.status,'NOT_APPLIED');
+  assert.equal(missingSubgroup.error?.code,'CHART_REPORT_NOT_FOUND');
+  assert.equal(f.atGraph(),true);
   await a('report_rename',{group_path,name:'Shared name'});
   assert.equal((await a('cards_list')).cards[0].name,'Shared name');
   assert.equal((await a('report_reload',{group_path})).reloaded,true);
@@ -161,6 +166,35 @@ test('report operations handle dynamic menus, both show shapes, and preserve the
   assert.equal(leftOpen.output.returned_to_scenario,false);
   assert.equal((await a('cards_list')).cards[0].view_guid,first);
   assert.ok(f.dynamicIds()>10);
+});
+
+test('reports use an explicitly selected match and refuse ambiguous names after opening a subgroup',async t=>{
+  const f=await fixture(t);
+  const clone=await f.run({action:'card_clone'});
+  const cloneId=clone.output.cloned_view_guid;
+  const group_path=['North','Quarterly'];
+  for (const patch of [{view_guid:first},{view_guid:first,group_path},{view_guid:cloneId,group_path}]) {
+    const added=await f.run({action:'report_add',...patch});
+    assert.equal(added.status,'SUCCEEDED',JSON.stringify(added));
+  }
+  const shown=await f.run({action:'report_show',view_guid:cloneId,group_path});
+  assert.equal(shown.status,'SUCCEEDED',JSON.stringify(shown));
+  assert.deepEqual(shown.output.reports.map(row=>row.report_id),['report-'+first,'report-'+cloneId]);
+
+  const deletion=await f.run({action:'report_delete',view_guid:first,group_path});
+  assert.equal(deletion.status,'NOT_APPLIED');
+  assert.equal(deletion.error?.code,'VISUALIZER_CARD_REQUIRED');
+  assert.equal(f.atGraph(),true);
+  const remaining=await f.run({action:'report_show',view_guid:cloneId,group_path});
+  assert.equal(remaining.output.reports_total,2);
+});
+
+test('a progress mask prevents confirming card deletion',async t=>{
+  const f=await fixture(t,{busyDialog:true});
+  const result=await f.run({action:'card_delete'});
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.equal(result.cleanup_complete,false);
+  assert.equal(f.confirmations(),0);
 });
 
 async function fixture(t,options={}) {
@@ -185,7 +219,7 @@ async function fixture(t,options={}) {
   metadata.workflowRef.navigation_path=[{tid:crumbTid}];
   const scenario=controller.FController;
   const dom=el=>({el:{dom:el}});
-  let seq=0, operation=0, downloaded=0, downloadDeletes=0, chartEntries=0, menuIds=0;
+  let seq=0, operation=0, downloaded=0, downloadDeletes=0, chartEntries=0, menuIds=0, confirmations=0;
   let viewsRoot, reportRoot, currentReport, chartRoot, clipboard, dialog, editor, edit, selected=[], control=false;
   let resolveDownload, lost=options.disconnect, lastStep;
   const menus=[];
@@ -213,6 +247,7 @@ async function fixture(t,options={}) {
   class ViewsForm {}
   class ReportsForm {}
   class ReportsTreeNode {}
+  class ReportsGroupTreeNode {}
   class ChartViewVendor {}
   class ChartView {}
   const sourceRows=new Map([[first,{name:'Sales',port:0}]]);
@@ -236,14 +271,15 @@ async function fixture(t,options={}) {
     model.FViewDescList={};
     for (const [id,row] of rows) {
       const panel=model.FPortList?.[ports[row.port].FGuid]?.Panel;
-      const card=el(panel?.el.dom??root,root.getAttribute('data-tid')+';ViewerCard-'+seq);
+      const card=el(panel?.el.dom??root,root.getAttribute('data-tid')+';ViewerCard-'+seq,options=>{
+        if (options?.clickCount===2) openChart(model,desc,id);
+      });
       const desc={Vendor:new ChartViewVendor(),PortPanel:panel,ViewerCard:{FView:dom(card),FGuid:id}};
       model.FViewDescList[id]=desc;
       el(card,card.getAttribute('data-tid')+';dspViewerDisplayName',options=>{
         selected=control?[...selected,id]:[id];
-        if (options?.button==='right') root===viewsRoot?sourceContext(id):reportContext(id);
+        if (options?.button==='right') sourceContext(id);
       },{text:row.name});
-      if (root===viewsRoot) el(card,card.getAttribute('data-tid')+';btnEnter',()=>openChart(model,desc,id));
     }
   }
 
@@ -261,6 +297,9 @@ async function fixture(t,options={}) {
   }
   function modal(text,button,invoke,withInput=false) {
     dismiss();
+    const root=controller.FController.FView.el.dom;
+    root.className='x-panel bg-mask-message';
+    const busy=options.busyDialog?el(root,null,undefined,{className:'x-mask-msg'}):null;
     dialog=el(body,'dialog',undefined,{className:'x-window x-message-box',text});
     let input;
     if (withInput) {
@@ -268,8 +307,11 @@ async function fixture(t,options={}) {
       input=el(holder,null,()=>input.focus(),{tag:'input'});
     }
     el(dialog,'msgbox;tlb;'+button,()=>{
+      confirmations++;
       dialog.remove();
       dialog=null;
+      root.className='x-panel';
+      busy?.remove();
       invoke(input?.value);
     });
   }
@@ -382,40 +424,46 @@ async function fixture(t,options={}) {
       return [
         {label:'Без группы',invoke:()=>addHere(parent)},
         {label:'Создать группу...',invoke:()=>modal('Создание группы','ok',name=>{
-          const group=Object.assign(new ReportsTreeNode(),{DisplayName:name,ParentNode:parent,entries:new Set(),children:new Map()});
+          const group=Object.assign(new ReportsGroupTreeNode(),{FDisplayName:name,ParentNode:parent,entries:new Set(),children:new Map()});
           parent.children.set(name,group);
           addHere(group);
         },true)},
         ...[...parent.children].map(([label,group])=>({label,children:()=>addGroups(group)})),
       ];
     }
-    const placements=[];
-    function reportChoices(group,path) {
-      const choices=[];
-      if (group.entries.has(id)) {
-        placements.push(group);
-        choices.push({label:'Без группы',invoke:()=>openReport(group)});
-      }
-      for (const [label,child] of group.children) {
-        const children=reportChoices(child,[...path,label]);
-        if (children.length) choices.push({label,children:()=>children});
-      }
-      return choices;
-    }
-    const choices=reportChoices(reportsTree,[]);
+    const placements=group=>[
+      ...(group.entries.has(id)?[group]:[]),
+      ...[...group.children.values()].flatMap(placements),
+    ];
+    const matches=placements(reportsTree);
+    const choices=[...reportsTree.children].filter(([,group])=>placements(group).length)
+      .map(([label,group])=>({label,invoke:()=>openReport(group,id)}));
+    if (reportsTree.entries.has(id))
+      choices.push({label:'Без группы',invoke:()=>openReport(reportsTree,id)});
     const controls=menu([
       {label:'Добавить визуализатор в отчеты',suffix:'btnAddToReports',children:()=>addGroups(reportsTree)},
-      {label:'Показать в Отчетах',suffix:'ShowInReportsItemId',disabled:!placements.length,
-        invoke:()=>openReport(placements[0]),children:placements.length>1?()=>choices:undefined},
+      {label:'Показать в Отчетах',suffix:'ShowInReportsItemId',disabled:!matches.length,
+        invoke:()=>openReport(matches[0],id),children:matches.length>1?()=>choices:undefined},
     ]);
     controller.FController.Items.btnAddToReports=controls.items.items[0];
-    controls.items.items[1].hasMenu=placements.length>1;
+    controls.items.items[1].hasMenu=matches.length>1;
   }
   function reportContext() {
     dismiss();
-    menu([{label:'Перейти к исходному визуализатору',suffix:'mn.i',invoke:openViews}]);
+    controller.FController.FViewersContextMenu=menu([
+      {label:'Перейти к исходному визуализатору',suffix:'mn.i',invoke:openViews},
+      {label:'Перечитать данные',suffix:'btnReloadViewData',invoke:()=>{
+        modal('Перевыполнение расчетов может занять продолжительное время. Продолжить?','yes',()=>{});
+      }},
+      {label:'Удалить',suffix:'btnDelete',invoke:()=>{
+        modal('Вы действительно хотите удалить выделенное?','yes',()=>{
+          for (const id of selected) currentReport.entries.delete(id);
+          openReport(currentReport);
+        });
+      }},
+    ]);
   }
-  function openReport(group) {
+  function openReport(group,selectedId) {
     crumb.style.display='none';
     dismiss();
     viewsRoot?.remove();
@@ -423,17 +471,31 @@ async function fixture(t,options={}) {
     reportRoot=el(body,reportsTid);
     currentReport=group;
     controller.Node.data.node=group;
-    const model=Object.assign(new ReportsForm(),{FView:dom(reportRoot)});
+    selected=selectedId?[selectedId]:[];
+    const model=Object.assign(new ReportsForm(),{FView:dom(reportRoot),FReportCards:{},FGroupCards:{}});
     controller.FController=model;
-    drawCards(reportRoot,model,[...group.entries].map(id=>[id,sourceRows.get(id)]));
+    for (const id of group.entries) {
+      const reportId='report-'+id;
+      const card=el(reportRoot,reportsTid+';ReportAnalyticCard-'+seq);
+      const name=sourceRows.get(id).name;
+      model.FReportCards[reportId]={
+        FId:reportId,FDisplayName:name,FView:dom(card),FSelectionState:Number(id===selectedId),FStatus:4,
+      };
+      el(card,card.getAttribute('data-tid')+';dspViewerDisplayName',options=>{
+        selected=[id];
+        if (options?.button==='right') reportContext();
+      },{text:name});
+    }
+    for (const [name,child] of group.children) {
+      const card=el(reportRoot,reportsTid+';ReportGroupCard-'+seq,options=>{
+        if (options?.clickCount===2) openReport(child);
+      });
+      model.FGroupCards[name]={FId:name,FDisplayName:name,FView:dom(card)};
+    }
     buttons(reportRoot,{
       btnRename:()=>rename(reportRoot,()=>openReport(currentReport)),
-      btnReloadViewData:()=>modal('Пересчитать данные?','yes',()=>{}),
-      btnDelete:()=>modal('Удалить отчёт?','yes',()=>{
-        for (const id of selected) currentReport.entries.delete(id);
-        openReport(currentReport);
-      }),
     });
+    el(reportRoot,reportsTid+';btnReloadViewData').style.display='none';
   }
 
   const page={
@@ -471,5 +533,6 @@ async function fixture(t,options={}) {
   const run=patch=>runtime.runStudioOp(op(),{operation_id:'manage-'+(++operation),document_id:'doc-1',
     workflow_id:'wf-1',node_id:'source',output_port:'Output_Data-0',...patch});
   return {run,runtime,artifacts,downloads:()=>downloaded,downloadDeletes:()=>downloadDeletes,chartEntries:()=>chartEntries,
+    confirmations:()=>confirmations,
     dynamicIds:()=>menuIds,atGraph:()=>controller.FController===scenario,exportFiles:()=>readdir(join(artifacts,'chart-exports'))};
 }
