@@ -156,6 +156,7 @@ test('Cube chart surface binds one chart and measures its tooltip in a browser V
 function createCubeChartsFixture() {
   const { workspaceContext, document, workflow, controller, prepReceipt, addElement, globals, showCloseConfirm } =
     createStudioFixture();
+  globals.setTimeout = setTimeout;
   const { document_id, workflow_ref } = workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
   const op = findStudioOp('dock_visualizer_cube_charts');
   const output_port = 'Output_Data-0';
@@ -328,7 +329,6 @@ test('Cube chart legend applies the picker color and returns opaque hex8 as hex6
   plot._fullData = [trace];
   plot.data = [inputTrace];
   Panel.FClickedTraceInfo = null;
-  Panel.OnTraceColorApply = () => { throw Error('Studio requires an initialized color picker'); };
   const calls = [];
   const selector = {
     setValue(color) { calls.push(['setValue', color]); },
@@ -360,6 +360,51 @@ test('Cube chart legend applies the picker color and returns opaque hex8 as hex6
   const result = await run({ action: 'legend', legend_action: 'set_color', series_index: 0, color: '#ff3366' });
   assert.equal(result.charts[0].series[0].color, '#ff3366');
   assert.deepEqual(calls, [['setValue', '#ff3366'], ['ok', '#ff3366'], ['hide']]);
+});
+
+test('Cube chart legend waits for first picker render and applies the color before hiding', async () => {
+  const { run, charts, addElement } = createCubeChartsFixture();
+  await run({ action: 'add' });
+  const { Panel } = charts[0];
+  const plot = addElement(Panel.el.dom, 'div', { className: 'js-plotly-plot' });
+  const trace = { name: 'Amount', type: 'bar', y: [12], marker: { color: '#1f77b4' } };
+  plot.data = plot._fullData = [trace];
+  const calls = [];
+  let value, hidden = false;
+  const selector = {
+    rendered: false,
+    setValue(color) { value = color + 'ff'; },
+    getValue() { return value; },
+    fireEvent(event, sender, color) {
+      assert.equal(event, 'ok');
+      void Panel.OnTraceColorApply(sender, color);
+    },
+  };
+  Panel.ShowColorPicker = () => {
+    const original = Panel.FClickedTraceInfo.Trace.marker.color;
+    calls.push(['show', Panel.FClickedTraceInfo.OriginalColor]);
+    Panel.FColorPicker = {
+      queryById: id => id === 'colorselector' ? selector : null,
+      down: () => selector,
+      hide() { hidden = true; calls.push(['hide']); },
+    };
+    setTimeout(() => {
+      selector.rendered = true;
+      selector.setValue(original);
+      calls.push(['render', value]);
+    }, 2);
+  };
+  Panel.OnTraceColorApply = async (sender, color) => {
+    const rendered = sender.rendered;
+    await new Promise(resolve => setTimeout(resolve, 5));
+    if (!rendered || hidden || color !== value) return;
+    trace.marker.color = color;
+    calls.push(['apply', color]);
+  };
+
+  const result = await run({ action: 'legend', legend_action: 'set_color', series_index: 0, color: '#ff3366' });
+  assert.equal(result.charts[0].series[0].color, '#ff3366');
+  assert.deepEqual(calls, [['show', '#1f77b4'], ['render', '#1f77b4ff'], ['apply', '#ff3366ff'], ['hide']]);
 });
 
 test('Cube chart legend keeps the chart API fallback for series colors', async () => {

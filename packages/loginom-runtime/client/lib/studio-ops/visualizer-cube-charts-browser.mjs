@@ -299,14 +299,33 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
       const handler = reset ? 'OnTraceColorReset' : 'OnTraceColorApply';
       const trace = plot._fullData?.[index];
       if (trace && !reset && typeof panel.ShowColorPicker === 'function') {
+        const rawTrace = plot.data?.[index] ?? trace;
+        const waitForPicker = () => new Promise(resolve => setTimeout(resolve, 10));
         panel.FClickedTraceInfo = {
-          Trace: plot.data?.[index] ?? trace, TraceIndex: index, DotIndex: 0, Pos: { pageX: 600, pageY: 400 },
+          Trace: rawTrace, TraceIndex: index, DotIndex: 0,
+          OriginalColor: rawTrace.marker?.color ?? rawTrace.line?.color,
+          Pos: { pageX: 600, pageY: 400 },
         };
         try {
           panel.ShowColorPicker();
-          const selector = panel.FColorPicker?.down?.('bg_selector');
+          const selector = panel.FColorPicker?.queryById?.('colorselector') ?? panel.FColorPicker?.down?.('bg_selector');
+          if (!selector) return false;
+          if (selector.rendered === false) {
+            for (let attempt = 0; selector.rendered === false && attempt < 20; attempt++) {
+              await waitForPicker();
+            }
+            if (selector.rendered === false) return false;
+            // Studio restores OriginalColor in the deferred first-render callback.
+            await waitForPicker();
+          }
           selector.setValue(q.color);
-          selector.fireEvent('ok', selector, q.color);
+          const formatted = selector.getValue?.() || q.color;
+          if (typeof panel.OnTraceColorApply === 'function') {
+            await panel.OnTraceColorApply(selector, formatted);
+          } else {
+            selector.fireEvent('ok', selector, formatted);
+            await waitForPicker();
+          }
         } finally {
           panel.FColorPicker?.hide?.();
         }
