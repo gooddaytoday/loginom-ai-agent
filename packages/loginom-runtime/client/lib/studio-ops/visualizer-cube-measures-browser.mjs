@@ -27,8 +27,8 @@ export async function cubeMeasuresSurface({ base, root, clear, rt, task, step, a
   const treeRoot = store && tree?.getStore() === store ? store.getRoot() : null;
   const calcField = name => native(end(calc, 'CasesCalcPanel;' + name));
   const buttons = {
-    up: 'tlbTunePanel;btnUp', add_calc: 'tlbTunePanel;btnAddCalc', edit_calc: 'tlbTunePanel;btnEditCalc',
-    delete: 'tlbTunePanel;btnDelete', apply: 'CasesTunePanel;btnApply', cancel: 'CasesTunePanel;btnCancel',
+    up: 'CasesTunePanel;btnUp', add_calc: 'CasesTunePanel;btnAddCalc', edit_calc: 'CasesTunePanel;btnEditCalc',
+    delete: 'CasesTunePanel;btnDelete', apply: 'CasesTunePanel;btnApply', cancel: 'CasesTunePanel;btnCancel',
   };
   const point = (dialog, button) => hitPoint(end(dialog, button));
 

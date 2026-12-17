@@ -256,11 +256,13 @@ async function runCubeMeasures(page, task, runtime, poll, evaluate, surface, ope
     tuning = false;
   };
   const refusal = async (code, message = code) => {
+    const failed = stage;
     if (tuning && !changed) await closeTune('cancel');
     if (!tuning && opened && !returned && q.return_to_scenario) await graph();
     return receipt(task, {
       status: changed ? 'AMBIGUOUS' : 'NOT_APPLIED', actionKey: task.key,
-      code: changed ? task.uncertain : code, message: changed ? task.uncertain : message,
+      code: changed ? task.uncertain : code,
+      message: changed ? `${task.uncertain} (stage=${failed})` : message,
       effectPossible: changed, cleanupComplete: !tuning,
     });
   };
@@ -331,7 +333,8 @@ async function runCubeMeasures(page, task, runtime, poll, evaluate, surface, ope
     try { return await refusal('VISUALIZER_PREFLIGHT', 'Cube measures unavailable at ' + failed); }
     catch {
       return receipt(task, {
-        status: 'AMBIGUOUS', actionKey: task.key, code: task.uncertain, message: 'Cube measures unconfirmed at ' + failed,
+        status: 'AMBIGUOUS', actionKey: task.key, code: task.uncertain,
+        message: `${task.uncertain} (stage=${failed})`,
         effectPossible: changed, cleanupComplete: false,
       });
     }

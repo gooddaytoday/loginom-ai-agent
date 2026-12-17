@@ -226,7 +226,14 @@ test('Dock reports a filter reset when deletion disables a fact used indirectly 
   assert.equal(deleted.output.case_filter_reset, true);
 });
 
-async function measuresFixture({ withFilter = false, filteredFact = 'Amount' } = {}) {
+test('Dock reports the interrupted stage when Cube changes may have applied', async () => {
+  const ui = await measuresFixture({ loseApplyReply: true });
+  const result = await ui.run({ action: 'configure', fact_order: ['Amount'] });
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.message, 'CUBE_RESULT_UNCONFIRMED (stage=apply)');
+});
+
+async function measuresFixture({ withFilter = false, filteredFact = 'Amount', loseApplyReply = false } = {}) {
   const { runInNewContext } = await import('node:vm');
   const { createActionRuntime } = await import('../lib/executor.mjs');
   const { CUBE_AGGREGATIONS } = await import('../lib/studio-ops/visualizer-cube-measures.mjs');
@@ -396,16 +403,15 @@ async function measuresFixture({ withFilter = false, filteredFact = 'Amount' } =
       }),
       fireEvent(event, row, enabled) { assert.equal(event, 'checkchange'); row.leaf.checked = enabled; },
     } });
-    const toolbar = tuneId + ';tlbTunePanel;';
-    button(tune, toolbar + 'btnUp', () => {
+    button(tune, tuneId + ';btnUp', () => {
       const rows = selected.parentNode.childNodes;
       const index = rows.indexOf(selected);
       assert.ok(index > 0);
       rows.splice(index - 1, 0, rows.splice(index, 1)[0]);
     });
-    button(tune, toolbar + 'btnAddCalc', () => editor());
-    button(tune, toolbar + 'btnEditCalc', () => editor(selected.fact));
-    button(tune, toolbar + 'btnDelete', () => {
+    button(tune, tuneId + ';btnAddCalc', () => editor());
+    button(tune, tuneId + ';btnEditCalc', () => editor(selected.fact));
+    button(tune, tuneId + ';btnDelete', () => {
       const name = selected.fact.name;
       const remove = () => {
         draft.childNodes = draft.childNodes.filter(row => row !== selected);
@@ -424,6 +430,7 @@ async function measuresFixture({ withFilter = false, filteredFact = 'Amount' } =
       })) }));
       render();
       tune.remove();
+      if (loseApplyReply) throw Error('Apply reply lost');
     });
   });
   render();
