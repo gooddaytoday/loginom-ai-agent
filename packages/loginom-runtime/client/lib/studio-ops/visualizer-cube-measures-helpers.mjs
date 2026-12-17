@@ -57,7 +57,7 @@ export async function readCalculatedFacts(facts, controls) {
   return facts;
 }
 
-export async function changeCubeMeasures(q, before, io, plan, same) {
+export async function changeCubeMeasures(q, before, io, plan, same, readCalculated) {
   const { wait, click, write, need, dirty, reset } = io;
   const refuse = (refusal, message) => ({ refusal, message });
   let facts = before;
@@ -112,13 +112,29 @@ export async function changeCubeMeasures(q, before, io, plan, same) {
 
   const target = q.action === 'edit_calculated' ? before.find(fact => fact.is_custom && fact.name === q.name) : null;
   if (q.action === 'edit_calculated' && !target) return refuse('CUBE_FIELD_UNAVAILABLE');
-  const name = (q.new_name ?? q.name).toUpperCase();
+  const expectedName = q.new_name ?? q.name;
+  const name = expectedName.toUpperCase();
   if (name === 'COUNTCASE' || before.some(fact => fact.is_custom && fact !== target && fact.name.toUpperCase() === name))
     return refuse('CUBE_CASE_NAME_CONFLICT');
+  const warnings = [];
+  if (target?.name.toUpperCase() !== name && before.some(fact => !fact.is_custom && fact.name.toUpperCase() === name)) {
+    const others = before.filter(fact => fact !== target && fact.is_custom);
+    await readCalculated(others.filter(fact => typeof fact.formula !== 'string'), io);
+    const affected = others.filter(fact => {
+      const expression = fact.formula.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/gs, ' ');
+      const references = expression.match(/(?:\.\s*)?[\p{L}\p{M}\p{N}_$]+/gu) ?? [];
+      return references.some(reference => reference.toUpperCase() === name);
+    }).map(fact => fact.name);
+    if (affected.length) {
+      const message = `Shadowing ${expectedName} can leave these calculated facts empty: ${affected.join(', ')}`;
+      if (q.confirm_dependants !== true) return refuse('CUBE_DEPENDANTS_CONFIRMATION_REQUIRED', message);
+      warnings.push(`shadowed_fact_formulas: ${message}`);
+    }
+  }
   await click(target ? 'edit_calc' : 'add_calc', target && { key: target.key });
   const original = await wait('calc_read');
   const expected = {
-    name: q.new_name ?? q.name, label: q.label ?? original.label, data_type: q.data_type ?? original.data_type,
+    name: expectedName, label: q.label ?? original.label, data_type: q.data_type ?? original.data_type,
     agg_icon: q.agg_icon ?? original.agg_icon, formula: q.expression ?? original.formula,
   };
   if (target && JSON.stringify(expected) === JSON.stringify(original)) {
@@ -164,7 +180,7 @@ export async function changeCubeMeasures(q, before, io, plan, same) {
     }) };
   }
   calculated = { ...configured, ...expected };
-  return { facts: facts.map(fact => fact === row ? configured : fact), calculated };
+  return { facts: facts.map(fact => fact === row ? configured : fact), calculated, warnings };
 }
 
 export async function applyCubeMeasureTree(desired, current, { write, click, wait, need }) {

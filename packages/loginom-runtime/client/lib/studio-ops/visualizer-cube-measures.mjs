@@ -42,12 +42,17 @@ const fact = studioObjectSchema({
   check_all: bool,
   uncheck_all: bool,
 }, ['field']);
+const confirm_dependants = {
+  ...bool, default: false,
+  description: 'Confirm impact on dependent formulas when adding or renaming a calculated fact, or formulas and filters when deleting a fact.',
+};
 const calculated = {
   label: text,
   data_type: choice(...CUBE_CALC_TYPES),
   agg_icon: choice(...CUBE_AGGREGATIONS, 'custom_value'),
   expression: { ...field, description: 'Native Studio Cube formula, including fact references, named totals and $Cols references.' },
   displays,
+  confirm_dependants,
 };
 const byAction = {
   read: {},
@@ -62,7 +67,7 @@ const byAction = {
   delete_fact: {
     name: field,
     is_custom: { ...bool, description: 'Select the calculated (true) or ordinary (false) fact when names coincide.' },
-    confirm_dependants: { ...bool, default: false },
+    confirm_dependants,
   },
 };
 const required = {
@@ -97,6 +102,7 @@ export const CUBE_MEASURES_TOOL = {
     'add_calculated needs name, data_type and expression. Optional label, agg_icon and displays default to the name, custom_value and [value].',
     'An ordinary and a calculated fact can share a name. Calculated names must be distinct from CountCase and other calculated names, ignoring case.',
     'edit_calculated accepts name and new_name or changes to label, data_type, agg_icon, expression or displays. Omitted values persist.',
+    'Adding or renaming a calculated fact that shadows references to an ordinary fact requires confirm_dependants: true. The receipt warns which calculated facts can become empty.',
     'delete_fact needs name. Supply is_custom for a shared name, and confirm_dependants to authorize changes to dependent formulas or filters. CountCase is protected.',
     'create_if_missing is available for configure and add_calculated. Return to scenario defaults on. No package Save.',
     'Refusals: ' + refusals,
@@ -137,7 +143,8 @@ export function prepareCubeMeasures(request, context) {
 
   const defaults = {
     configure: { replace: false, uncheck_all: false },
-    add_calculated: { label: request.name, agg_icon: 'custom_value', displays: ['value'] },
+    add_calculated: { label: request.name, agg_icon: 'custom_value', displays: ['value'], confirm_dependants: false },
+    edit_calculated: { confirm_dependants: false },
     delete_fact: { confirm_dependants: false },
   };
   return prepareStudioScenario({
@@ -299,12 +306,14 @@ async function runCubeMeasures(page, task, runtime, poll, evaluate, surface, ope
     await openTune();
     const before = await wait('inventory_facts');
     let expected = before, calculated = null, deleted = null;
+    let warnings = [];
     if (q.action !== 'read') {
-      const result = await change(q, before, io, plan, same);
+      const result = await change(q, before, io, plan, same, readCalculated);
       if (result.refusal) return await refusal(result.refusal, result.message);
       expected = result.facts;
       calculated = result.calculated ?? null;
       deleted = result.deleted ?? null;
+      warnings = result.warnings ?? [];
       await applyTree(expected, await wait('inventory_facts'), io);
     }
     need(same(await wait('inventory_facts'), expected));
@@ -341,7 +350,7 @@ async function runCubeMeasures(page, task, runtime, poll, evaluate, surface, ope
       output: {
         document_id: q.document_id, workflow_id: q.workflow_id, node_id: q.node_id, output_port: q.output_port,
         port_guid: port, view_guid: view, created: card.created, returned_to_scenario: q.return_to_scenario,
-        facts, facts_truncated: false, case_filter_reset, ...state,
+        facts, facts_truncated: false, case_filter_reset, ...state, warnings: [...state.warnings, ...warnings],
       },
     }), output => {
       if (output.matrix?.sample.pop()) {

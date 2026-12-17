@@ -50,6 +50,11 @@ and is available for `configure` and `add_calculated`.
   `label`, `data_type`, `agg_icon`, `expression` or `displays`. Omitted
   properties are preserved. Types are `none`, `boolean`, `datetime`,
   `float`, `integer`, `string` and `variant`.
+- Adding or renaming a calculated fact to match an ordinary fact's name can
+  leave other calculated facts with unqualified references such as `RankAmt.Sum`
+  empty. The tool lists the affected facts and refuses before applying unless
+  `confirm_dependants: true` is supplied with user consent. The default is
+  `false`. A confirmed change lists the affected facts in `warnings`.
 - Use native Studio formulas. References include `Amount.Sum`,
   `CountCase.Count`, `Amount.Sum.Total.Shop`, `$Cols.Amount` and dimension
   properties such as `.Value`, `.Count`, `.IsTotal` and `.IsNull`. Read the

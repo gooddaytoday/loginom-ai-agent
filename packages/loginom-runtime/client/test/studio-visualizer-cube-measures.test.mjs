@@ -34,6 +34,7 @@ test('Cube measures prepares an edit against the selected Cube without creating 
   assert.equal(browserTask.parameters.expression, expression);
   assert.equal(browserTask.parameters.create_if_missing, false);
   assert.equal(browserTask.parameters.return_to_scenario, true);
+  assert.equal(browserTask.parameters.confirm_dependants, false);
   assert.equal(browserTask.parameters.displays, undefined);
 });
 
@@ -70,6 +71,7 @@ test('Cube measures passes the native formula through and requires explicit depe
   assert.equal(add.parameters.expression, expression);
   assert.equal(add.parameters.agg_icon, 'custom_value');
   assert.deepEqual(add.parameters.displays, ['value']);
+  assert.equal(add.parameters.confirm_dependants, false);
   const remove = prepareCubeMeasures(...request('delete_fact', { name: 'Derived' }));
   assert.equal(remove.parameters.confirm_dependants, false);
   assert.throws(() => prepareCubeMeasures(...request('read', { confirm_dependants: true })), /unavailable for read/);
@@ -244,10 +246,58 @@ test('Dock reads ordinary and calculated RankAmt facts from the same Cube', asyn
   assert.equal(ui.applies(), 0);
 });
 
+test('Dock requires consent to add a calculated fact that would shadow another formula reference', async () => {
+  const ui = await measuresFixture({ rankAmount: 'ordinary', derivedFormula: 'RankAmt.Sum' });
+  const before = structuredClone(ui.facts());
+  const add = { action: 'add_calculated', name: 'RankAmt', data_type: 'float', expression: '6' };
+  const result = await ui.run(add);
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error?.code, 'CUBE_DEPENDANTS_CONFIRMATION_REQUIRED');
+  assert.match(result.error?.message, /Derived/);
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(ui.applies(), 0);
+  assert.deepEqual(ui.facts(), before);
+
+  const added = await ui.run({ ...add, confirm_dependants: true });
+  assert.equal(added.status, 'SUCCEEDED', added.error?.message);
+  assert.ok(added.output.warnings.some(warning => /shadowed_fact_formulas:.*Derived/.test(warning)));
+  assert.equal(added.output.facts.find(fact => fact.is_custom && fact.name === 'RankAmt')?.formula, '6');
+});
+
+test('Dock requires consent to rename a calculated fact that would shadow another formula reference', async () => {
+  const ui = await measuresFixture({ rankAmount: 'ordinary', derivedFormula: '2 * rankamt.Avg' });
+  const original = await ui.run({ action: 'add_calculated', name: 'Candidate', data_type: 'float', expression: 'RankAmt.Sum' });
+  assert.equal(original.status, 'SUCCEEDED', original.error?.message);
+  const before = structuredClone(ui.facts());
+  const edit = { action: 'edit_calculated', name: 'Candidate', new_name: 'RankAmt' };
+  const declined = await ui.run(edit);
+  assert.equal(declined.status, 'NOT_APPLIED');
+  assert.equal(declined.error?.code, 'CUBE_DEPENDANTS_CONFIRMATION_REQUIRED');
+  assert.match(declined.error?.message, /Derived/);
+  assert.doesNotMatch(declined.error?.message, /Candidate/);
+  assert.equal(declined.effect_possible, false);
+  assert.equal(declined.cleanup_complete, true);
+  assert.equal(ui.applies(), 1);
+  assert.deepEqual(ui.facts(), before);
+
+  const edited = await ui.run({ ...edit, confirm_dependants: true });
+  assert.equal(edited.status, 'SUCCEEDED', edited.error?.message);
+  const warning = edited.output.warnings.find(warning => warning.startsWith('shadowed_fact_formulas:'));
+  assert.match(warning, /Derived/);
+  assert.doesNotMatch(warning, /Candidate/);
+  const sameName = await ui.run({ action: 'edit_calculated', name: 'RankAmt', label: 'New caption' });
+  assert.equal(sameName.status, 'SUCCEEDED', sameName.error?.message);
+  assert.deepEqual(sameName.output.warnings, []);
+});
+
 test('Dock adds and edits a calculated RankAmt alongside the ordinary RankAmt', async () => {
-  const ui = await measuresFixture({ rankAmount: 'ordinary' });
+  const ui = await measuresFixture({
+    rankAmount: 'ordinary', derivedFormula: `If("RankAmt.Sum" = 'RankAmt.Avg', RankAmtExtra.Sum, $Cols.RankAmt.Sum)`,
+  });
   const added = await ui.run({ action: 'add_calculated', name: 'RankAmt', data_type: 'float', expression: '6' });
   assert.equal(added.status, 'SUCCEEDED', added.error?.message);
+  assert.deepEqual(added.output.warnings, []);
   const ordinary = added.output.facts.find(fact => fact.name === 'RankAmt' && !fact.is_custom);
   const edited = await ui.run({ action: 'edit_calculated', name: 'RankAmt', expression: '7', displays: ['pct_total'] });
   assert.equal(edited.status, 'SUCCEEDED', edited.error?.message);
@@ -335,7 +385,7 @@ test('Dock retains the edited fact when enabled displays alone exceed the receip
 
 async function measuresFixture({
   withFilter = false, filteredFact = 'Amount', loseApplyReply = false, rankAmount, numericFacts = 0,
-  allNumericDisplays = false,
+  allNumericDisplays = false, derivedFormula = 'Amount.Sum',
 } = {}) {
   const { runInNewContext } = await import('node:vm');
   const { createActionRuntime } = await import('../lib/executor.mjs');
@@ -387,7 +437,7 @@ async function measuresFixture({
     })),
   });
   let facts = [make('CountCase', 4, [1]), make('Amount', 4, CUBE_AGGREGATIONS.map((_, i) => i)),
-    make('Derived', 3, [11], 'Amount.Sum')];
+    make('Derived', 3, [11], derivedFormula)];
   if (rankAmount === 'ordinary' || rankAmount === 'both') facts.push(make('RankAmt', 4, [0, 1]));
   if (rankAmount === 'calculated' || rankAmount === 'both') facts.push(make('RankAmt', 3, [11], '6'));
   for (let i = 1; i <= numericFacts; i++) {
