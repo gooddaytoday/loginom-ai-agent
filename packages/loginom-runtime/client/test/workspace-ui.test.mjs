@@ -10184,3 +10184,51 @@ test('D32b output folder overflow is accepted for the bound Ungroup output 1 onl
   assert.equal(page.events.filter(e=>e==='click').length,0);
  }
 });
+
+// D56: a browser failure without a code inside the pre-gesture checks, while Loginom re-renders the control.
+const detachedClick=async({moved,message='elementHandle.isEnabled: Element is not attached to the DOM\nCall log:\n  - waiting for locator(\':scope\')'})=>{
+  const page=new Page(),button=page.add('button','Safe;btnAction','Action');
+  const before=await page.observe(),target=before.ui.elements.find(e=>e.tid==='Safe;btnAction');
+  // The control is replaced after the preconditions resolved its handle: only then does Playwright refuse it.
+  let resolved=false;const locator=page.locator.bind(page);
+  page.locator=(...args)=>{const found=locator(...args);return {...found,elementHandle:async(...rest)=>{resolved=true;return found.elementHandle(...rest);}};};
+  Object.defineProperty(button,'disabled',{get(){if(!resolved)return false;if(moved)page.mutationObserver.pending.push({});throw new Error(message);}});
+  return {page,outcome:await page.act({verb:'click',ref:target.ref},before)};
+};
+
+test('D56 a control detached by a re-render while its preconditions run asks for a fresh observation',async()=>{
+  const {page,outcome}=await detachedClick({moved:true});
+  assert.equal(outcome.status,'NOT_APPLIED');assert.equal(outcome.error.code,'UI_EPOCH_CHANGED',JSON.stringify(outcome.error));
+  assert.equal(outcome.effect_possible,false);assert.deepEqual(page.clickedPoints,[]);
+  assert.ok(outcome.trace.some(e=>e.event==='ui_document_moved_during_checks'));
+});
+
+test('D56 an unexplained browser failure keeps its public code and records only its class and method',async()=>{
+  const {page,outcome}=await detachedClick({moved:false});
+  assert.equal(outcome.status,'NOT_APPLIED');assert.equal(outcome.error.code,'UI_BROWSER_CALL_FAILED');
+  assert.equal(outcome.error.message,'The browser did not confirm the UI operation; inspect the workspace before recovery');
+  assert.equal(outcome.trace.find(e=>e.event==='ui_action_failed').detail,'elementHandle.isEnabled: Element is not attached to the DOM');
+  assert.deepEqual(page.clickedPoints,[]);
+  for(const [message,detail] of [
+    ["page.evaluate: TypeError: Cannot read properties of undefined (reading 'getState')\n    at https://app.loginom.ai/app/x.js:1:2","page.evaluate: Cannot read properties of undefined (reading 'getState')"],
+    ['locator.elementHandle: Timeout 15000ms exceeded.\nCall log:\n  - waiting for locator(\'[data-tid="/opt/work/a"]\')','locator.elementHandle: Timeout 15000ms exceeded'],
+    ['lost browser response with secret=abc https://host/path /opt/work/a.js','unclassified'],
+  ]){
+    const fresh=new Page(),button=fresh.add('button','Safe;btnAction','Action'),seen=await fresh.observe(),ref=seen.ui.elements.find(e=>e.tid==='Safe;btnAction').ref;
+    let resolved=false;const locator=fresh.locator.bind(fresh);
+    fresh.locator=(...args)=>({...locator(...args),elementHandle:async()=>{resolved=true;throw new Error(message);}});
+    const out=await fresh.act({verb:'click',ref},seen);
+    assert.equal(out.error.code,'UI_BROWSER_CALL_FAILED');assert.equal(resolved,true);
+    assert.equal(out.trace.find(e=>e.event==='ui_action_failed').detail,detail);
+    assert.ok(!JSON.stringify(out).match(/secret=|loginom\.ai|\/opt\/work\/|Call log/));
+  }
+});
+
+test('D56 failures that carry their own code do not get a detail',async()=>{
+  const page=new Page();page.add('button','Safe;btnAction','Action');
+  const before=await page.observe(),target=before.ui.elements.find(e=>e.tid==='Safe;btnAction');
+  page.mutationObserver.pending.push({});
+  const outcome=await page.act({verb:'click',ref:target.ref},before);
+  assert.equal(outcome.error.code,'UI_EPOCH_CHANGED');
+  assert.equal(outcome.trace.find(e=>e.event==='ui_action_failed').detail,undefined);
+});

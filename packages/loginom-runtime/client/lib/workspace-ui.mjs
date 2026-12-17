@@ -153,6 +153,16 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
   let graphLockReads=0;
   let phase = 'observing', effectPossible = false, mouseHeld = false, mouseButton = 'left';
   const record = (event, details = {}) => trace.push({ at_ms: Date.now() - started, event, ...details });
+  // A failure without its own code is reported as UI_BROWSER_CALL_FAILED. The trace keeps only a known class of it plus the
+  // Playwright method: raw exception text can carry page data, URLs or paths and never leaves this function.
+  const uncodedFailure = error => {
+    const text = String(error?.message ?? error).split('\n')[0].slice(0, 400);
+    const method = /^([A-Za-z]+\.[A-Za-z]+): /.exec(text)?.[1];
+    const kind = [/Element is not attached to the DOM/, /Timeout \d+ms exceeded/, /strict mode violation/, /Execution context was destroyed/,
+      /Target (?:page, context or browser )?(?:has been )?closed/, /Protocol error/, /Cannot read properties of (?:null|undefined) \(reading '[\w$]{1,40}'\)/,
+      /[\w$.]{1,40} is not (?:a function|defined|iterable)/].map(pattern => pattern.exec(text)?.[0]).find(Boolean);
+    return ((method ? method + ': ' : '') + (kind ?? (/^[A-Za-z]{1,40}Error$/.test(error?.name) ? error.name + ' (unclassified)' : 'unclassified'))).slice(0, 200);
+  };
   const result = (status, output = {}, error = null) => ({ status, action_key: task.mode === 'observe' ? 'workspace.observe' : 'ui.act',
     action_revision: '1', operation_id: task.operation_id ?? null, phase, effect_possible: effectPossible, output, error, trace });
   const fail = (code, message) => { const error = new Error(message); error.code = code; throw error; };
@@ -4886,6 +4896,21 @@ function readRenderedInputMapping(observation) {
     state.captureMutations(state.observer.takeRecords());
     return {document:state.epoch,revision:state.revision};
   });
+  // Before the gesture, a browser failure without a code while the document moved is the control being re-rendered
+  // (Loginom redraws the graph after a wizard closes). It applied nothing: ask for a fresh observation. If the
+  // document did not move the failure stays unexplained and is reported as it was.
+  const documentMovedDuring=async(current,check)=>{
+    try{return await check();}
+    catch(error){
+      if(error?.code)throw error;
+      const epoch=await readEpoch().catch(()=>null);
+      if(epoch&&!same(current.dom_epoch,epoch)){
+        record('ui_document_moved_during_checks',{detail:uncodedFailure(error)});
+        fail('UI_EPOCH_CHANGED','The document changed while checking the target; observe again');
+      }
+      throw error;
+    }
+  };
   const sameFieldContext=(before,fresh)=>fresh.authenticated && fresh.origin===before.origin && fresh.loginom_build===before.loginom_build
     && fresh.active_tab_ref===before.active_tab_ref && fresh.dom_epoch.document===before.dom_epoch.document
     && same(fresh.workflow_ref,before.workflow_ref) && same(fresh.package_identity,before.package_identity)
@@ -5121,9 +5146,9 @@ function readRenderedInputMapping(observation) {
           const before = task.snapshot.ui.elements.find(element => element.ref === ref);
           const item = current.ui.elements.find(element => element.ref === ref);
           if (!before) fail('UI_REFERENCE_INVALID', 'Action reference is absent from the supplied observation');
-          targets.push(await checkedHandle(before,item,fieldBatch?'set_wizard_field':task.action.verb));
+          targets.push(await documentMovedDuring(current,()=>checkedHandle(before,item,fieldBatch?'set_wizard_field':task.action.verb)));
         }
-        const nodeBeforeGesture=await boundNode();
+        const nodeBeforeGesture=await documentMovedDuring(current,boundNode);
         if(nodeBeforeGesture && !same(current.prepared_node_context,nodeBeforeGesture)) {
           record('prepared_node_context_changed_before_gesture',{before:current.prepared_node_context,after:nodeBeforeGesture});
           fail('PREPARED_NODE_CONTEXT_CHANGED','The node surface changed before the gesture');
@@ -6125,7 +6150,7 @@ function readRenderedInputMapping(observation) {
         outcome = result('SUCCEEDED', { ...observed, gesture_applied: effectPossible, verification_required: true });
       }
     } catch (error) {
-      record('ui_action_failed', { code: error?.code ?? 'UI_BROWSER_CALL_FAILED' });
+      record('ui_action_failed', { code: error?.code ?? 'UI_BROWSER_CALL_FAILED', ...error?.code ? {} : { detail: uncodedFailure(error) } });
       if(wizardReadback) {
         record('wizard_readback_refused',{elapsed_ms:Date.now()-wizardReadback.started,
           reads:wizardReadback.reads,mask_present:wizardReadback.mask_present,dialog_present:wizardReadback.dialog_present});
