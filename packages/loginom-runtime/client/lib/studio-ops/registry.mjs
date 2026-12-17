@@ -25,6 +25,7 @@ import {scenarioInsertAutolinkOp} from './scenario-insert-autolink.mjs';
 import {derivedComponentOp} from './derived-component.mjs';
 import {scenarioPreviewOp} from './scenario-preview.mjs';
 import {scenarioExecutionOp} from './scenario-execution.mjs';
+import {visualizerTableOp} from './visualizer-table.mjs';
 
 export const STUDIO_OPS = Object.freeze([
   storageCopyOp, moduleScenarioOp, scenarioLinkOp, packageVariableOp, scenarioLinkRemoveOp, scenarioCloneNodeOp, connectionCardOp, scenarioRenameOp, scenarioClipboardOp, scenarioLinkRetargetOp,
@@ -47,6 +48,7 @@ export const STUDIO_OPS = Object.freeze([
   scenarioPreviewOp,
   scenarioExecutionOp,
   connectionManageOp,
+  visualizerTableOp,
 ]);
 const byTool = new Map(STUDIO_OPS.map(op => [op.tool.name, op]));
 export const findStudioOp = name => byTool.get(name) ?? null;
