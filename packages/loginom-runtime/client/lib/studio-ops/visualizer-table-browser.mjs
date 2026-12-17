@@ -12,7 +12,6 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
     const el=end(root,suffix), cmp=native(el);
     return cmp && !cmp.isDisabled?.() && !cmp.disabled?hitPoint(rt.control(root,tag(el))):null;
   };
-  const clear=()=>!classifyOverlays().hasBlockingOverlay;
   const dataRows=(store,maxItems=10000,{allowFiltered=false}={})=>{
     const list=readCompleteStoreRows(store,{maxItems});
     if (list.complete) return list.items;
@@ -36,6 +35,17 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
     && model.FModelNode===target.node.data && nodeContext?.FGuid===target.node.FGuid
     && nodeContext.FModelNode===target.node.data;
   const inventory=Object.entries(model?.FViewDescList??{});
+  const activeBase=inViews && model.FViewDescList?.[model.FActiveViewGuid]?.BaseView;
+  const tableRoot=activeBase?.constructor?.name==='BrowseView'?dom(activeBase.FView):null;
+  const tableOverlays=options=>{
+    const overlay=classifyOverlays(options);
+    if (!overlay.blockingMasks.includes(tableRoot)
+      || !tableRoot.matches?.('.bg-mask-message:not(.x-mask):not(.x-mask-msg)')) return overlay;
+    const blockingMasks=overlay.blockingMasks.filter(el=>el!==tableRoot);
+    return {...overlay,blockingMasks,
+      hasBlockingOverlay:Boolean(overlay.foreignDialogs.length || overlay.menus.length || blockingMasks.length)};
+  };
+  const clear=()=>!tableOverlays().hasBlockingOverlay;
   if (step==='stable_graph') return onGraph && clear();
   if (step==='target') {
     if (!clear()) return null;
@@ -177,7 +187,6 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
   }
 
   const base=card?.BaseView;
-  const tableRoot=dom(base?.FView);
   if (model.FActiveViewGuid!==view || base?.constructor?.name!=='BrowseView' || base.FStatus!==4
     || !root.contains(tableRoot) || !visible(tableRoot) || !/;BrowseView(?:-\d+)?$/.test(tag(tableRoot))) return null;
   const controller=base.FBrowseViewSortingController;
@@ -223,7 +232,7 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
   const dialog=name=>one(dialogs.filter(el=>tag(el)?.endsWith('ModalWindow_'+name)),name);
   const sortDialog=dialog('BrowseSorting');
   const filterDialog=dialog('BrowseFilter');
-  const nav={rt,task,step,arg,base,tableRoot,filterDialog,dialog,button,component,end,point,dataRows,groupsMatch};
+  const nav={rt,task,step,arg,base,tableRoot,tableOverlays,filterDialog,dialog,button,component,end,point,dataRows,groupsMatch};
   if (step==='cleanup') {
     if (sortDialog && dialogs.length===1) return button(sortDialog,'btnCancel')&&{point:button(sortDialog,'btnCancel')};
     const close=filterSurface.cleanup(nav);
@@ -232,7 +241,7 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
     return filterSurface.search({...nav,step:'search_cleanup'});
   }
   if (sortDialog) {
-    const overlay=classifyOverlays({ownedWizard:sortDialog,expectedModal:sortDialog});
+    const overlay=tableOverlays({ownedWizard:sortDialog,expectedModal:sortDialog});
     if (overlay.hasBlockingOverlay || !controller?.FBrowseSortingModal) return null;
     const draftGrid=component(sortDialog,'grdSorting');
     const rows=dataRows(draftGrid?.getStore?.(),9);

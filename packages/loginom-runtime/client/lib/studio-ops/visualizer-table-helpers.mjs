@@ -96,14 +96,15 @@ export function tableFilter() {
     return {};
   }
 
-  function edit({rt,task,step,arg,filterDialog,dialog,button,component,end,point,dataRows,groupsMatch}) {
-    const {all,native,hitPoint,one,need,classifyOverlays}=rt;
+  function edit({rt,task,step,arg,filterDialog,dialog,button,component,end,point,dataRows,groupsMatch,tableOverlays}) {
+    const {all,native,hitPoint,one,need}=rt;
     const ctrl=native(filterDialog)?.Controller?.FModalWindowContent;
     if (!ctrl) return null;
     const list=dialog('ValueListEditor'), range=dialog('BetweenValuesEditor');
     const nested=list??range;
-    const overlay=classifyOverlays({ownedWizard:nested??filterDialog,expectedModal:nested??filterDialog});
+    const overlay=tableOverlays({ownedWizard:nested??filterDialog,expectedModal:nested??filterDialog});
     if (overlay.foreignDialogs.some(el=>el!==filterDialog) || overlay.menus.length
+      || nested && overlay.masks.some(el=>nested.contains(el) && el.matches('.x-mask,.x-mask-msg'))
       || overlay.blockingMasks.some(el=>!filterDialog.contains(el) || rt.text(el))) return null;
     if (step==='nested_closed') return !nested;
     const rows=dataRows(ctrl.FFilterItemsStore);
@@ -144,9 +145,10 @@ export function tableFilter() {
         return component(list,'btnGetValueList')?{point:button(list,'btnGetValueList')}:null;
       }
       if (step==='list_clear') {
-        const checked=values(true);
-        if (!checked) return null;
-        if (!checked.length) return {};
+        const records=values();
+        // The unique-values RPC fills this local store without calling store.load().
+        if (!records || arg.requireValues && !records.length) return null;
+        if (!records.some(row=>row.data.Checked===true)) return {};
         const p=button(list,'btnUncheckAll');
         return p?{point:p}:null;
       }
@@ -262,12 +264,12 @@ export function tableFilter() {
     return dialog?rt.hitPoint(rt.inside(dialog,'msgbox;tlb;ok')):null;
   }
 
-  function search({rt,task,step,arg,base,tableRoot,button,component}) {
+  function search({rt,task,step,arg,base,tableRoot,button,component,tableOverlays}) {
     const q=task.parameters.search;
     if (!q) return null;
     const control=component(tableRoot,'btnHeaderSearch'), input=component(tableRoot,'cbbHeaderSearch');
     const menu=control?.menu?.el?.dom;
-    const overlays=rt.classifyOverlays();
+    const overlays=tableOverlays();
     const engine=base.FBrowseViewSearch, cached=engine?.FSearchParamsCached;
     const [row,col]=base.FBrowseViewDataGrid?.FCurrentSelectedCell??[];
     const cellKey=col+'%'+row, results=Object.keys(engine?.FSearchResults??{});
@@ -280,10 +282,10 @@ export function tableFilter() {
       return p?{point:p}:null;
     }
     if (step==='search_open') {
-      if (overlays.hasBlockingOverlay || !control || !input || !input.inputEl?.dom) return null;
+      if (overlays.dialogs.length || overlays.blockingMasks.length || !control || !input?.inputEl?.dom) return null;
       input.setValue(q.query);
-      control.showMenu();
-      return true;
+      if (!rt.visible(menu)) control.showMenu();
+      return rt.visible(menu)?true:null;
     }
     if (step==='search_settings') {
       if (!rt.visible(menu)) return null;

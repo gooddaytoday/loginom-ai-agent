@@ -271,7 +271,7 @@ async function runTable(page,task,runtime,poll,evaluate,surface,groupsMatch,rece
               if (row.values) {
                 const load=row.load_unique_values?await wait('list_load'):null;
                 if (load?.point) await mouse(load.point);
-                const clear=await wait('list_clear');
+                const clear=await wait('list_clear',{requireValues:Boolean(load?.point && before.row_count>0)});
                 if (clear.point) await mouse(clear.point);
                 for (const value of row.values) {
                   const choice=await wait('list_choose',{value});

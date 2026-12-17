@@ -78,8 +78,8 @@ test('enabling a filter without conditions is refused before applying',async()=>
   assert.equal(fixture.applies(),0);
 });
 
-test('nested list keeps NULL distinct from empty text and confirms the applied condition',async()=>{
-  const fixture=tableFixture();
+test('nested list ignores the BrowseView panel marker and keeps NULL distinct from empty text',async()=>{
+  const fixture=tableFixture({panelMask:true});
   const result=await fixture.run({action:'filter',filter:{groups:[[
     {field:'City',operator:'in',values:[null,''],load_unique_values:true},
   ]]}});
@@ -90,8 +90,27 @@ test('nested list keeps NULL distinct from empty text and confirms the applied c
   assert.equal(fixture.applies(),1);
 });
 
+for (const listMask of ['x-mask','x-mask-msg']) {
+  test(`unique values wait for RPC records and the ${listMask} to clear`,async()=>{
+    const fixture=tableFixture({panelMask:true,listMask});
+    const result=await fixture.run({action:'filter',filter:{groups:[[
+      {field:'City',operator:'in',values:['A'],load_unique_values:true},
+    ]]}});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(result.output.filter.groups,[[{field:'City',operator:'in',case_sensitive:false,values:['A']}]]);
+  });
+}
+
+test('the BrowseView panel marker leaves the interval editor usable',async()=>{
+  const fixture=tableFixture({panelMask:true});
+  const groups=[[{field:'ID',operator:'between',lower:1,upper:2}]];
+  const result=await fixture.run({action:'filter',filter:{groups}});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.filter,{enabled:true,condition_count:1,groups});
+});
+
 test('ordered Table sort preserves flags, cancels identical requests, and clears all keys',async()=>{
-  const fixture=tableFixture();
+  const fixture=tableFixture({panelMask:true});
   const keys=[{column:'City',direction:'desc',case_sensitive:true},{column:'ID',direction:'asc',case_sensitive:false}];
   const sort={keys,locale_aware:false,buffer_whole:true};
   const applied=await fixture.run({action:'sort',sort});
@@ -106,8 +125,8 @@ test('ordered Table sort preserves flags, cancels identical requests, and clears
   assert.deepEqual(cleared.output.sort,{...sort,keys:[]});
 });
 
-test('native search reports the first and next matches within the selected column',async()=>{
-  const fixture=tableFixture({repeatedCity:true});
+test('native search retries a refused menu reopen and reports the next match',async()=>{
+  const fixture=tableFixture({repeatedCity:true,panelMask:true});
   const search={query:'A',scope:'in_column',column:'City',match:'whole'};
   const first=await fixture.run({action:'search',search,return_to_scenario:false});
   assert.equal(first.status,'SUCCEEDED',JSON.stringify(first));
@@ -146,13 +165,14 @@ test('UTF-8 receipt bounding works in the serialized browser with whole groups a
   assert.equal(result.output.filter.groups.length,0);
 });
 
-function tableFixture({enabled=false,emptyFilter=false,repeatedCity=false}={}) {
+function tableFixture({enabled=false,emptyFilter=false,repeatedCity=false,panelMask=false,listMask}={}) {
   const ui=createStudioFixture();
   const {document,globals,controller,workflow,workspaceContext,makeStore}=ui;
   const scenario=controller.FController, prefix='MF;TF-1', nodeTid=prefix+';Graph;Source';
   const viewsTid=prefix+';ViewsForm', port='11111111-1111-1111-1111-111111111111';
   const view='22222222-2222-2222-2222-222222222222';
   let serial=0, operation=0, applied=0;
+  const onPoll=[];
   const add=(parent,tid,click,ext=null,className='',tag='div')=>{
     const el=ui.addElement(parent,tag,{tid,ext,className});
     el.rect={x:20+serial++*28,y:80,width:24,height:24};
@@ -173,6 +193,7 @@ function tableFixture({enabled=false,emptyFilter=false,repeatedCity=false}={}) {
       view:{getState:()=>({shape:{node:drawing}})}}};
   const root=add(document.body,viewsTid);
   const table=add(root,viewsTid+';BrowseView');
+  table.textContent='Таблица';
   const portRoot=add(root,viewsTid+';cntPorts;'+port), panel=dom(portRoot);
   root.remove();
   table.remove();
@@ -276,7 +297,7 @@ function tableFixture({enabled=false,emptyFilter=false,repeatedCity=false}={}) {
       const data=record.data;
       if (column.itemId==='colField' || column.itemId==='colRelationType') {
         const isField=column.itemId==='colField';
-        const choices=isField?fields:[0,1,2,3,4,10].map(Value=>({data:{Value}}));
+        const choices=isField?fields:[0,1,2,3,4,8,10].map(Value=>({data:{Value}}));
         this.field={
           isXType:type=>type==='combobox',valueField:'Value',
           getStore:()=>({findRecord:(key,value)=>choices.find(choice=>choice.data[key]===value)}),
@@ -322,14 +343,27 @@ function tableFixture({enabled=false,emptyFilter=false,repeatedCity=false}={}) {
     getStore:()=>makeStore(listRows),getView:()=>({getNode:record=>record.el}),
   });
   const listValues=[null,'','A'];
-  add(list,listTid+';ValueListEditor;btnGetValueList',()=>{
+  const fillList=()=>{
     listRows=listValues.map(Value=>{
-      const record={data:{Value,Checked:false,Valid:true}};
+      const record={data:{Value,Checked:Boolean(listMask && Value===null),Valid:true}};
       record.el=add(listGrid,null);
       const check=add(record.el,null,()=>{record.data.Checked=!record.data.Checked;},null,'','td');
       check.setAttribute('data-columnid','colChecked');
       return record;
     });
+  };
+  add(list,listTid+';ValueListEditor;btnGetValueList',()=>{
+    if (!listMask) return fillList();
+    onPoll.push(()=>{
+      fillList();
+      const mask=add(list,null,null,null,listMask);
+      onPoll.push(()=>mask.remove());
+    });
+  },{});
+  add(list,listTid+';ValueListEditor;btnAdd',()=>assert.fail('Manual entry preceded the unique values response'),{});
+  add(list,listTid+';ValueListEditor;btnUncheckAll',()=>{
+    assert.equal(list.querySelectorAll('.x-mask,.x-mask-msg').length,0,'Cleared selection while loading');
+    for (const row of listRows) row.data.Checked=false;
   },{});
   add(list,listTid+';btnApply',()=>{
     plugin.context.record.data.CompareValueList=listRows.filter(row=>row.data.Checked).map(row=>row.data.Value);
@@ -337,7 +371,22 @@ function tableFixture({enabled=false,emptyFilter=false,repeatedCity=false}={}) {
   },{});
   add(list,listTid+';btnCancel',()=>list.remove(),{});
   list.remove();
-  add(filterGrid,filterTid+';PropTriggerEditor;pickerfield;trg_picker',()=>document.body.appendChild(list));
+  const rangeTid='MF;ModalWindow_BetweenValuesEditor';
+  const range=add(document.body,rangeTid,null,{},'x-window');
+  for (const [editorName,bound] of [['edtMinValue','Lower'],['edtMaxValue','Upper']]) {
+    const input=add(range,rangeTid+';'+editorName+';ValueContainer;input',null,{},'','input');
+    input.setAttribute('componentid',input.id);
+    Object.assign(globals.Ext.getCmp(input.id),{inputEl:dom(input).el,
+      setValue:value=>{plugin.context.record.data['CompareValue'+bound+'Bound']=value;},
+    });
+  }
+  add(range,rangeTid+';btnApply',()=>range.remove(),{});
+  add(range,rangeTid+';btnCancel',()=>range.remove(),{});
+  range.remove();
+  add(filterGrid,filterTid+';PropTriggerEditor;pickerfield;trg_picker',()=>{
+    if (panelMask) table.classList.add('bg-mask-message');
+    document.body.appendChild(plugin.context.record.data.RelationType===8?range:list);
+  });
   modal.remove();
   const sorting=base.FBrowseViewSortingController;
   const sortTid='MF;ModalWindow_BrowseSorting';
@@ -371,6 +420,7 @@ function tableFixture({enabled=false,emptyFilter=false,repeatedCity=false}={}) {
     draftSortTotal=Math.max(draftSortTotal,draftKeys.length);
   };
   add(table,viewsTid+';BrowseView;btnDataGridSort',()=>{
+    if (panelMask) table.classList.add('bg-mask-message');
     for (const row of draftKeys) row.el.remove();
     draftKeys=[];
     draftSortTotal=0;
@@ -402,12 +452,19 @@ function tableFixture({enabled=false,emptyFilter=false,repeatedCity=false}={}) {
   const menu=add(table,viewsTid+';BrowseView;btnHeaderSearch;mn',null,null,'x-menu');
   menu.remove();
   const entry=add(table,viewsTid+';BrowseView;searchInput');
-  let query,scope=0,match=0,caseSensitive=false;
+  let query,scope=0,match=0,caseSensitive=false,justClosed=false;
   add(table,viewsTid+';BrowseView;cbbHeaderSearch',null,{
     inputEl:dom(entry).el,setValue:value=>{query=value;},getValue:()=>query,
   });
   add(table,viewsTid+';BrowseView;btnHeaderSearch',null,{
-    menu:dom(menu),showMenu:()=>table.appendChild(menu),hideMenu:()=>menu.remove(),
+    menu:dom(menu),showMenu:()=>{
+      if (justClosed) {
+        justClosed=false;
+        return;
+      }
+      if (panelMask) table.classList.add('bg-mask-message');
+      table.appendChild(menu);
+    },
   });
   for (const [name,get,set] of [['rgpSearchMode',()=>scope,v=>{scope=v;}],['rgpSearchCompareType',()=>match,v=>{match=v;}]])
     add(menu,viewsTid+';'+name,null,{items:{items:[0,1,2].map(i=>({
@@ -448,14 +505,17 @@ function tableFixture({enabled=false,emptyFilter=false,repeatedCity=false}={}) {
   };
   add(menu,viewsTid+';btnFind',()=>find(true),{});
   add(menu,viewsTid+';btnFindAgain',()=>find(false),{});
-  add(menu,viewsTid+';btnSearchCancel',()=>menu.remove(),{});
+  add(menu,viewsTid+';btnSearchCancel',()=>{
+    menu.remove();
+    justClosed=true;
+  },{});
 
   // Advance the runner clock so an unconfirmed UI state fails without a real timeout.
   let elapsed=0;
   const page={
     evaluate:async code=>structuredClone(await runInNewContext(code,globals)),
     mouse:{click:async(x,y)=>document.elementFromPoint(x,y).click?.()},
-    waitForTimeout:async ms=>{elapsed+=ms*100;},
+    waitForTimeout:async ms=>{elapsed+=ms*100;onPoll.shift()?.();},
   };
   const runtime=createActionRuntime({studioWorkspace:workspaceContext.studioWorkspace,
     pinned:{actions:new Map(),selectors:new Map()},execute:code=>{
