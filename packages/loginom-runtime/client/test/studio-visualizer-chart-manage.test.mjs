@@ -3,9 +3,10 @@ import test from 'node:test';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 
 import {createHash} from 'node:crypto';
-import {mkdtemp,readFile,readdir,rm,symlink,truncate,writeFile} from 'node:fs/promises';
+import {once} from 'node:events';
+import {lstat,mkdir,mkdtemp,readFile,readdir,rm,symlink,truncate,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname,join} from 'node:path';
 import {runInNewContext} from 'node:vm';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
@@ -129,6 +130,40 @@ test('inspect resolves an interrupted export after temporary download cleanup an
   assert.equal(outcome.effect_possible,false);
   assert.equal(outcome.cleanup_complete,true);
   assert.equal(state,'resolved');
+  assert.deepEqual(await f.exportFiles(),[]);
+  assert.equal((await f.run({action:'cards_list'})).status,'SUCCEEDED');
+});
+
+test('inspect removes temporary bytes written after the interrupted export was first cleaned up',async t=>{
+  const saving=Promise.withResolvers();
+  const resume=Promise.withResolvers();
+  const transport=new AbortController();
+  const f=await fixture(t,{async beforeSaveAs(path) {
+    saving.resolve(path);
+    await resume.promise;
+    await mkdir(dirname(path),{recursive:true});
+  }});
+  const operationId='late-export';
+  const exporting=f.run({action:'export',format:'pdf',operation_id:operationId},{signal:transport.signal});
+  const path=await Promise.race([saving.promise,exporting.then(()=>{
+    throw Error('Export completed before saveAs started');
+  })]);
+  const tempDir=dirname(path);
+  transport.abort();
+  try {
+    assert.equal((await exporting).error?.code,'CHART_MANAGE_UNCONFIRMED');
+    await assert.rejects(lstat(tempDir),{code:'ENOENT'});
+  } finally {
+    resume.resolve();
+    assert.equal((await f.browserCall()).phase,'downloaded');
+  }
+  assert.deepEqual(await readFile(path),files.pdf);
+
+  const {output:{state,outcome}}=await f.runtime.inspect({operationId});
+  assert.equal(outcome.error?.code,'CHART_EXPORT_INTERRUPTED');
+  assert.equal(outcome.cleanup_complete,true);
+  assert.equal(state,'resolved');
+  await assert.rejects(lstat(tempDir),{code:'ENOENT'});
   assert.deepEqual(await f.exportFiles(),[]);
   assert.equal((await f.run({action:'cards_list'})).status,'SUCCEEDED');
 });
@@ -308,7 +343,7 @@ async function fixture(t,options={}) {
   const dom=el=>({el:{dom:el}});
   let seq=0, operation=0, downloaded=0, downloadDeletes=0, chartEntries=0, menuIds=0, confirmations=0;
   let viewsRoot, reportRoot, currentReport, chartRoot, clipboard, dialog, editor, edit, selected=[], control=false;
-  let resolveDownload, lost=options.disconnect, lastStep;
+  let resolveDownload, lost=options.disconnect, lastStep, interruptedBrowserCall;
   const menus=[];
   const sourceClicks=[];
   let addMenuOpens=0;
@@ -481,6 +516,7 @@ async function fixture(t,options={}) {
         downloaded++;
         resolveDownload({
           async saveAs(path) {
+            if (options.beforeSaveAs) await options.beforeSaveAs(path);
             await writeFile(path,options.bytes??files[format]);
             if (options.size!==undefined) await truncate(path,options.size);
           },
@@ -622,8 +658,12 @@ async function fixture(t,options={}) {
       async insertText(value) { editor.value=value; },
     },
   };
-  const execute=async code=>{
-    const result=await runInNewContext(code)(page);
+  const execute=async (code,{signal}={})=>{
+    const browserCall=runInNewContext(code)(page);
+    if (signal) interruptedBrowserCall=browserCall;
+    const result=await (signal
+      ? Promise.race([browserCall,once(signal,'abort').then(()=>signal.throwIfAborted())])
+      : browserCall);
     if (lost && result.phase==='downloaded') {
       lost=false;
       throw Error('test transport disconnected');
@@ -631,9 +671,9 @@ async function fixture(t,options={}) {
     return structuredClone(result);
   };
   const runtime=createActionRuntime({...workspaceContext,execute,onRecord:options.onRecord,pinned:{actions:new Map(),selectors:new Map()}});
-  const run=patch=>runtime.runStudioOp(op(),{operation_id:'manage-'+(++operation),document_id:'doc-1',
-    workflow_id:'wf-1',node_id:'source',output_port:'Output_Data-0',...patch});
-  return {run,runtime,artifacts,downloads:()=>downloaded,downloadDeletes:()=>downloadDeletes,chartEntries:()=>chartEntries,
+  const run=(patch,settings)=>runtime.runStudioOp(op(),{operation_id:'manage-'+(++operation),document_id:'doc-1',
+    workflow_id:'wf-1',node_id:'source',output_port:'Output_Data-0',...patch},settings);
+  return {run,runtime,artifacts,browserCall:()=>interruptedBrowserCall,downloads:()=>downloaded,downloadDeletes:()=>downloadDeletes,chartEntries:()=>chartEntries,
     confirmations:()=>confirmations,sourceClicks,addMenuOpens:()=>addMenuOpens,
     dynamicIds:()=>menuIds,atGraph:()=>controller.FController===scenario,exportFiles:()=>readdir(join(artifacts,'chart-exports'))};
 }

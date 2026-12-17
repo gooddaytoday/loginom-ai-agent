@@ -43,14 +43,15 @@ export async function beforeChartExport(operation) {
     await checkExportDirectory(operation);
     await mkdir(paths.tempDir,{mode:0o700});
     operation.ownsExportTemp=true;
+    operation.exportTempAdmitted=true;
     await requireDirectory(paths.tempDir);
   } catch {
     throw Error('CHART_EXPORT_DIRECTORY_INVALID');
   }
 }
 
-export async function cleanupChartExport(operation) {
-  if (!operation.ownsExportTemp) return;
+export async function cleanupChartExport(operation,{force=false}={}) {
+  if (!operation.ownsExportTemp && !(force && operation.exportTempAdmitted)) return;
   await checkExportDirectory(operation);
   await rm(operation.exportPaths.tempDir,{recursive:true,force:true});
   if (await lstat(operation.exportPaths.tempDir).catch(error=>{
@@ -62,14 +63,14 @@ export async function cleanupChartExport(operation) {
 export async function finalizeChartExport(operation,outcome) {
   if (!operation.exportPaths) return outcome;
   if (outcome.status!=='SUCCEEDED') {
-    await cleanupChartExport(operation);
+    await cleanupChartExport(operation,{force:true});
     return outcome;
   }
   operation.studioOp.validateDownload(operation,outcome);
   const verified=()=>({...outcome,phase:'verified',output:{...outcome.output,export:operation.verifiedExport}});
   if (operation.verifiedExport) return verified();
   const refuse=async code=>{
-    await cleanupChartExport(operation);
+    await cleanupChartExport(operation,{force:true});
     return {...outcome,status:'NOT_APPLIED',phase:'preconditions',output:{},effect_possible:false,
       cleanup_complete:true,error:{code,message:code}};
   };
