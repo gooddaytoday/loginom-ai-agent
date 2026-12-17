@@ -3,6 +3,7 @@
 
 import argparse
 from collections import defaultdict
+from importlib.util import module_from_spec, spec_from_file_location
 import json
 import os
 from pathlib import Path
@@ -70,6 +71,18 @@ UPSTREAM_CHECKS = {
 
 class CIPending(RuntimeError):
     pass
+
+
+def load_pr_reviews():
+    spec = spec_from_file_location("pr_reviews", Path(__file__).with_name("pr-reviews.py"))
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Cannot load scripts/studio-capabilities/pr-reviews.py")
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+PR_REVIEWS = load_pr_reviews()
 
 
 def run(*args, binary=False):
@@ -356,6 +369,18 @@ def verify_code_review(evidence_file, reviewed_sha, previous_sha):
             raise RuntimeError(f"REVIEW_REQUIRED: missing {reviewer}=PASS:{verdict_sha}")
 
 
+def verify_pr_reviews(pr, reviewed_sha, allow_bot_review_skip=False):
+    try:
+        PR_REVIEWS.verify_pr_reviews(
+            pr,
+            reviewed_sha,
+            allow_bot_review_skip=allow_bot_review_skip,
+            runner=run,
+        )
+    except PR_REVIEWS.ReviewPending as error:
+        raise CIPending(str(error)) from error
+
+
 def check_pr(args):
     if args.pr < 1 or not SHA.fullmatch(args.reviewed_sha):
         raise RuntimeError("Provide a positive PR number and a 40-character lowercase reviewed SHA")
@@ -380,6 +405,7 @@ def check_pr(args):
     if previous_sha:
         verify_trivial_rebase(previous_sha, args.reviewed_sha, base)
     verify_approval(obligations, args)
+    verify_pr_reviews(args.pr, args.reviewed_sha, allow_bot_review_skip=args.allow_bot_review_skip)
     if pr_base(args.pr, args.reviewed_sha) != base:
         raise RuntimeError("BASE_CHANGED: the PR base advanced during checks")
     if args.merge:
@@ -458,6 +484,8 @@ def main(argv=None):
     pr.add_argument("--require-code-review", action="store_true", help="require both reviewers to pass the reviewed SHA")
     pr.add_argument("--review-evidence-file", type=Path, help="UTF-8 file with exact review verdict lines")
     pr.add_argument("--allow-trivial-rebase-from", metavar="SHA", help="reuse both PASS verdicts for a verified rebase delta")
+    pr.add_argument("--allow-bot-review-skip", action="store_true",
+                    help="skip GitHub Codex bot review check (open review threads still block)")
     pr.add_argument("--merge", action="store_true")
     upstream = commands.add_parser("check-upstream")
     upstream.add_argument("--branch", required=True, choices=["loginom"])
