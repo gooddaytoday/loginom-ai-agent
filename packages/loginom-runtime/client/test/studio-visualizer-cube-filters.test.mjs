@@ -110,7 +110,7 @@ test('Dock reads buffered members, confirms applied marks and steps a single sel
   assert.equal(wrap.output.matrix.cells[0][0].numeric_value, 72);
 });
 
-test('Dock verifies a hidden fact filter and recalculated totals when clearing it', async () => {
+test('Dock applies a hidden fact filter with the initially disabled facts grid and verifies clearing it', async () => {
   const ui = await filterCube();
   const apply = await ui.run({ action: 'fact_filter', dimension: 'Region', fact: 'Amount', agg: 0, relation: 'lt', value: 10 });
   assert.equal(apply.status, 'SUCCEEDED', JSON.stringify(apply.error));
@@ -126,7 +126,15 @@ test('Dock verifies a hidden fact filter and recalculated totals when clearing i
   assert.equal(clear.output.package_saved, false);
 });
 
-async function filterCube() {
+test('Dock refuses to apply a fact filter while the disabled facts grid shows a loading mask', async () => {
+  const ui = await filterCube({ factMaskClass: 'x-mask x-mask-msg', factMaskText: 'Loading…' });
+  const apply = await ui.run({ action: 'fact_filter', dimension: 'Region', fact: 'Amount', agg: 0, relation: 'lt', value: 10 });
+  assert.equal(apply.status, 'AMBIGUOUS');
+  assert.equal(apply.error.code, 'CUBE_RESULT_UNCONFIRMED');
+  assert.match(apply.error.message, /stage=editor/);
+});
+
+async function filterCube({ factMaskClass = 'x-mask x-border-box', factMaskText = '' } = {}) {
   const { createActionRuntime } = await import('../lib/executor.mjs');
   const { findStudioOp } = await import('../lib/studio-ops/registry.mjs');
   const ui = createStudioFixture();
@@ -291,6 +299,17 @@ async function filterCube() {
 
   const cfpTid = cubeTid + ';CasesFilterPanel';
   const panel = addElement(cube, 'div', { tid: cfpTid, className: 'x-window' });
+  const factsGrid = addElement(panel, 'div', { tid: cfpTid + ';grdCases', className: 'x-grid' });
+  const factMask = addElement(factsGrid, 'div', { className: factMaskClass, text: factMaskText });
+  const setFactsDisabled = disabled => {
+    if (disabled) {
+      factsGrid.classList.add('x-item-disabled');
+      show(factMask);
+    } else {
+      factsGrid.classList.remove('x-item-disabled');
+      hide(factMask);
+    }
+  };
   const disabled = { data: { Index: -1, DisplayName: '(Не фильтровать)' } };
   const region = { data: { Index: 0, SourceName: 'Region', $self: dim } };
   const fact = { data: { Self: sum, DisplayFunctionType: 0, CaseDisplayName: 'Amount' } };
@@ -298,7 +317,10 @@ async function filterCube() {
     FDisabledFilterRecord: disabled, FDimensionStore: ui.makeStore([]), FCaseStore: ui.makeStore([]),
     FCachedFilter: {},
     Items: {
-      btnApply: {}, grdDimensions: { setSelection: row => { cfp.FCachedFilter.Dimension = row; } },
+      btnApply: {}, grdDimensions: { setSelection: row => {
+        cfp.FCachedFilter.Dimension = row;
+        setFactsDisabled(row === disabled);
+      } },
       grdCases: { setSelection: row => { cfp.FCachedFilter.CubeFunction = row; } },
       cbbRelation: { getStore: () => ({ findRecord: () => true }),
         setValue: value => { cfp.FCachedFilter.FilterRelation = value; } },
@@ -314,17 +336,24 @@ async function filterCube() {
     store.getCount = () => items.length;
     store.getTotalCount = store.getCount;
   }
-  button(cube, cubeTid + ';btnFilterCase', () => show(panel));
+  button(cube, cubeTid + ';btnFilterCase', () => {
+    setFactsDisabled(!activeFact);
+    show(panel);
+  });
+  const closeFactPanel = () => {
+    hide(factMask);
+    hide(panel);
+  };
   button(panel, cfpTid + ';btnApply', () => {
     activeFact = cfp.FCachedFilter.Dimension !== disabled;
     if (activeFact) {
       relation = cfp.FCachedFilter.FilterRelation;
       operand = cfp.FCachedFilter.Value;
     }
-    hide(panel);
+    closeFactPanel();
   });
-  button(panel, cfpTid + ';btnCancel', () => hide(panel));
-  hide(panel);
+  button(panel, cfpTid + ';btnCancel', closeFactPanel);
+  closeFactPanel();
   class CubeView {}
   class ViewsForm {}
   class CubeViewVendor {}

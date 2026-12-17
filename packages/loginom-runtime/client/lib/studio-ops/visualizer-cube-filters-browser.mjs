@@ -48,7 +48,12 @@ export async function cubeFiltersSurface(
   const control = name => end(panel, name);
   const allowed = () => {
     const overlay = rt.classifyOverlays({ expectedModal: panel });
-    return !overlay.foreignDialogs.length && !overlay.blockingMasks.length
+    // ExtJS masks disabled controls inside the editor even when it is ready.
+    return !overlay.foreignDialogs.length && overlay.blockingMasks.every(mask => {
+      const owner = mask.parentElement;
+      return owner !== panel && panel?.contains(owner) && owner.classList.contains('x-item-disabled')
+        && mask.matches('.x-mask:not(.x-mask-msg)') && !rt.text(mask);
+    })
       && overlay.menus.every(menu => panel && (menu.contains(panel) || panel.contains(menu)));
   };
   if (step === 'cancel') {
