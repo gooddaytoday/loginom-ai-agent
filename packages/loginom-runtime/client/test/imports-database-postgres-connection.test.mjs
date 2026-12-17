@@ -24,21 +24,19 @@ test('already linked import only admits the exact requested source GUID',async()
  await assert.rejects(select([row],{connection_id:id},other),/different connection/);
 });
 
-test('existing PostgreSQL link is reused after ReferenceInfo proves its GUID',async t=>{
- const {chromium}=await import('playwright-core');
- const {makePostgresDatabaseConnectionCode}=await import('../lib/imports-database-postgres-connection.mjs');
- const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true,args:['--no-proxy-server']});
- t.after(()=>browser.close());
- const page=await browser.newPage();
+async function connectionFixture(t,browser,scenario){
+ const page=await browser.newPage();t.after(()=>page.close());
  await page.route('http://database.test/**',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><body></body>'}));
  await page.goto('http://database.test/');
  const flow={workflow_id:'wf',tab_tid:'tab',prefix:'MF;TF-1',navigation_path:[{tid:'module',label:'Module'},{tid:'flow',label:'Scenario'}]};
  const ref=node_id=>({document_id:'doc',workflow_id:flow.workflow_id,node_id});
  const edge={tid:flow.prefix+';Graph;Source|Output_Connection-0|Import|Input_Connection-0',source:'source',target:'import',output:'connection:0',input:'connection:0'};
+ const existing=scenario==='reuse';
+ const source={ref:ref('source'),type:row.IconCls,locked:false,position:{x:800,y:128},other_ports:['Output_Connection-0']};
+ const target={ref:ref('import'),type:'imports.database',locked:false,position:{x:600,y:64}};
  const graph={complete:true,interaction_ready:true,document_id:'doc',workflow_ref:flow,dom_epoch:1,
-  nodes:[{ref:ref('source'),type:row.IconCls,locked:false},{ref:ref('import'),type:'imports.database',locked:false}],
-  links:[],rest_connection_links:[edge],foreign_links:[edge.tid]};
- await page.evaluate(({flow,row})=>{
+  nodes:existing?[source,target]:[target],links:[],rest_connection_links:existing?[edge]:[],foreign_links:existing?[edge.tid]:[]};
+ await page.evaluate(({flow,row,scenario})=>{
   const make=(tid,label,handler,gesture='onclick')=>{
    const e=document.createElement('button');e.dataset.tid=tid;e.textContent=label;e[gesture]=handler;document.body.append(e);return e;
   };
@@ -51,7 +49,7 @@ test('existing PostgreSQL link is reused after ReferenceInfo proves its GUID',as
   const audit=window.audit={reference:0,listing:0,workflow:0};
   const title=flow.prefix+';ListViewForm;cntTile;ListView;headercontainer;title_';
   const tile=make(title+'connection','Подключения',()=>{audit.listing++;show(module.FConnectionsNode,'ConnectionsViewWizard');},'ondblclick');
-  const scenario=make(title+'flow','Scenario',()=>{audit.workflow++;show(workflow,'ModelForm');},'ondblclick');
+  const workflowTile=make(title+'flow','Scenario',()=>{audit.workflow++;show(workflow,'ModelForm');},'ondblclick');
   make('module','Module',()=>show(module,'ListViewForm'));
   const tid=flow.prefix+';Graph;';
   make(tid+'Source','Source');
@@ -59,28 +57,89 @@ test('existing PostgreSQL link is reused after ReferenceInfo proves its GUID',as
   make(tid+'Source;ReferenceInfo','Info',()=>{audit.reference++;show(reference,'ConnectionsViewWizard');});
   const nativeTarget={FGuid:'import',FCell:{}};
   const diagram={FNodes:{FCollection:[nativeTarget]},FmxGraph:{view:{getState:()=>({shape:{node:target}})}}};
+  if(scenario!=='reuse'){
+   const model=flow.prefix+';ModelForm;';
+   const root=model+'pnlConnections;headercontainer;text_Root>Текущий_модуль';
+   make(root+';TreeText','Current module');
+   const expand=make(root+';TreeExpander','Expand');
+   const vendors=make(model+'pnlVendorsContainer;p.h;p.t','Components');
+   const canvas=document.createElement('div');canvas.dataset.tid=model+'cmpDiagram';
+   canvas.style.cssText='position:fixed;left:250px;top:140px;width:900px;height:470px;background:white';
+   document.body.append(canvas);canvas.append(target);
+   target.style.cssText='position:absolute;left:600px;top:64px;width:56px;height:104px';
+   Object.assign(diagram.FmxGraph,{container:canvas});
+   Object.assign(diagram.FmxGraph.view,{scale:1,translate:{x:0,y:0}});
+   const wrapper=document.createElement('div');
+   wrapper.style.cssText='position:fixed;left:20px;top:140px;width:100px;height:40px';
+   if(scenario==='clipped row')wrapper.style.overflow='hidden';
+   document.body.append(wrapper);
+   let drag=false;
+   expand.onclick=()=>{
+    const item=make(root+'>Demo;TreeText','Demo');
+    wrapper.append(item);
+    if(scenario==='clipped row')item.style.width='340px';
+    if(scenario==='animated row'){
+     wrapper.className='x-tree-animator-wrap';
+     setTimeout(()=>{wrapper.className='';},350);
+    }
+    item.onmousedown=()=>{audit.drags=(audit.drags??0)+1;drag=!item.closest('.x-tree-animator-wrap');};
+   };
+   vendors.onclick=()=>{wrapper.hidden=true;};
+   if(scenario==='covered drop point'){
+    const cover=document.createElement('div');
+    cover.style.cssText='position:fixed;left:360px;top:335px;width:120px;height:80px;background:white';
+    document.body.append(cover);
+   }
+   canvas.onmouseup=()=>{
+    if(!drag)return;
+    audit.dropped=true;
+    if(scenario==='masked graph'){
+     const mask=document.createElement('div');mask.className='x-mask-msg';mask.textContent='Loading';
+     document.body.append(mask);setTimeout(()=>mask.remove(),350);
+    }
+   };
+  }
   function show(node,kind){
    controller.Node.data.node=node;
    controller.FController={constructor:{name:kind},FView:{el:{dom:document.body}},Store:store,FDiagram:diagram};
-   tile.hidden=scenario.hidden=node!==module;
+   tile.hidden=workflowTile.hidden=node!==module;
   }
   show(workflow,'ModelForm');
   window.bg={app:{Version:'7.4.2',Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:controller})}}}}}},
    ext:{GetStoreSource:viewStore=>viewStore}};
   window.__loginomDockPreparationV1={id:'doc',document,receipts:new Map([['workflow',{phase:'verified',workflowId:flow.workflow_id,
    nodeTargetWorkflowNode:workflow,tab,packageNode:module.ParentNode}]])};
- },{flow,row});
+ },{flow,row,scenario});
  const boundPage={
-  evaluate:(fn,input)=>input?.types?graph:page.evaluate(fn,input),
+  evaluate:async(fn,input)=>{
+   if(!input?.types)return page.evaluate(fn,input);
+   if(await page.locator('.x-mask-msg:visible').count())throw Error('Graph is blocked');
+   const dropped=await page.evaluate(()=>window.audit.dropped);
+   return dropped?{...graph,nodes:[...graph.nodes,source]}:graph;
+  },
   evaluateHandle:(fn,input)=>page.evaluateHandle(fn,input),
   locator:selector=>page.locator(selector),
   waitForTimeout:ms=>page.waitForTimeout(ms),
+  mouse:page.mouse,
  };
+ const {makePostgresDatabaseConnectionCode}=await import('../lib/imports-database-postgres-connection.mjs');
  const invoke=selector=>{
   const code=makePostgresDatabaseConnectionCode({document_id:'doc',workflow_ref:flow,origin:'http://database.test',build:'7.4.2',
-   connection:selector,existing_target:ref('import'),deadline:Date.now()+2500});
+   connection:selector,existing_target:existing?ref('import'):undefined,deadline:Date.now()+2500});
   return new Function('page','return ('+code+')(page)')(boundPage);
  };
+ return {page,invoke};
+}
+
+async function launchBrowser(t){
+ const {chromium}=await import('playwright-core');
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true,args:['--no-proxy-server']});
+ t.after(()=>browser.close());
+ return browser;
+}
+
+test('existing PostgreSQL link is reused after ReferenceInfo proves its GUID',async t=>{
+ const {page,invoke}=await connectionFixture(t,await launchBrowser(t),'reuse');
  const reused=await invoke({connection_label:'Demo'});
  assert.equal(reused.verified,true,JSON.stringify(reused));
  assert.deepEqual(reused.connection,{...match,reference_node_id:'source'});
@@ -89,4 +148,15 @@ test('existing PostgreSQL link is reused after ReferenceInfo proves its GUID',as
  assert.equal(refused.verified,false);assert.equal(refused.cleanup_complete,true);
  assert.equal(refused.pre_target_checkpoint.postgres_refused,true);
  assert.deepEqual(await page.evaluate(()=>window.audit),{reference:2,listing:2,workflow:2});
+});
+
+test('adds one PostgreSQL reference from the palette to a reachable canvas point',async t=>{
+ const browser=await launchBrowser(t);
+ for(const scenario of ['animated row','clipped row','covered drop point','masked graph'])await t.test(scenario,async t=>{
+  const {page,invoke}=await connectionFixture(t,browser,scenario);
+  const result=await invoke({connection_label:'Demo'});
+  assert.equal(result.verified,true,JSON.stringify(result));
+  assert.deepEqual(result.connection,{...match,reference_node_id:'source'});
+  assert.equal(await page.evaluate(()=>window.audit.drags),1);
+ });
 });

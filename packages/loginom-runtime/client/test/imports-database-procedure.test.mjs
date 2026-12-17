@@ -82,9 +82,10 @@ test('PostgreSQL import selects a qualified table/view, rejects ambiguity and ca
   {table:'metrics',selected:'analytics.metrics'},
   {table:'public.demo_view',selected:'public.demo_view'},
   {table:'demo_items',error:/ambiguous.*schema.table/},
-  {table:'public.demo_items',prompt:true,error:/password directly in Studio/},
+  {table:'public.demo_items',prompt:'with acknowledgement',error:/password directly in Studio/},
+  {table:'public.demo_items',prompt:'without acknowledgement',error:/password directly in Studio/},
  ];
- for(const example of cases)await t.test(example.prompt?'login prompt':example.table,async t=>{
+ for(const example of cases)await t.test(example.prompt?'login prompt '+example.prompt:example.table,async t=>{
   const page=await browser.newPage();t.after(()=>page.close());
   await page.route('http://database.test/**',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><body></body>'}));
   await page.goto('http://database.test/');
@@ -135,6 +136,7 @@ test('PostgreSQL import selects a qualified table/view, rejects ambiguity and ca
     controls.set(dialog.id,{el:{dom:dialog},$className:'bg.app.view.DBLoginPromptForm',title:'Подключение к БД',modal:true});
     make('DBLoginPromptForm;btnCancel','button','Отмена',dialog).onclick=()=>{
      audit.cancels++;dialog.remove();
+     if(prompt==='without acknowledgement')return;
      const error=make('msgbox');error.id='db-error';error.className='x-window';
      Object.assign(errorBox,{el:{dom:error},cfg:{},title:'Loginom 7.4.2'});controls.set(error.id,errorBox);
      make('msgbox;cnt','div','Подключение прервано',error);
@@ -153,7 +155,9 @@ test('PostgreSQL import selects a qualified table/view, rejects ambiguity and ca
    assert.equal(result.verified,false);assert.match(result.error,example.error);
    assert.deepEqual(audit.selects,[]);assert.equal(audit.next,0);
    if(example.prompt){
-    assert.equal(result.cleanup_complete,true);assert.equal(audit.cancels,1);assert.equal(audit.ok,1);
+    assert.equal(result.cleanup_complete,true);assert.equal(audit.cancels,1);
+    assert.equal(audit.ok,Number(example.prompt==='with acknowledgement'));
+    assert.equal(await page.locator('.x-window:visible').count(),0);
    }
   }else{
    assert.equal(result.verified,true,JSON.stringify(result));assert.equal(result.configuration.table,example.selected);

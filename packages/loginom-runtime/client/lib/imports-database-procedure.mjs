@@ -88,17 +88,23 @@ export async function configureDatabaseImportBrowser(page,t,readContext,runtime=
        const before=await page.evaluateHandle(()=>bg.ext?.errormessage?.ErrorMsg?.FInstance?.FMessageBox?.cfg??null);
        try{
         await cancel.asElement().click({timeout:Math.max(1,activationDeadline-Date.now())});
-        const ok=await wait('cancelled login acknowledgement',async()=>{
-         const button=await readDialog('error',before);
-         if(button.asElement())return button;
-         await button.dispose();return null;
-        },activationDeadline,true);
-        try{await ok.asElement().click({timeout:Math.max(1,activationDeadline-Date.now())});}
-        finally{await ok.dispose();}
-        const clean=await wait('cancelled login closed',async()=>{
+        const closed=async()=>{
          if(await page.evaluate('('+runtime.toString()+')({}).classifyOverlays().hasBlockingOverlay'))return null;
+         if(await page.locator('[data-tid="DBLoginPromptForm"]:visible').count())return null;
          return state();
+        };
+        const result=await wait('cancelled login closed or acknowledged',async()=>{
+         const button=await readDialog('error',before);
+         if(button.asElement())return {ok:button};
+         await button.dispose();
+         const clean=await closed();
+         return clean?{clean}:null;
         },activationDeadline,true);
+        if(result.ok){
+         try{await result.ok.asElement().click({timeout:Math.max(1,activationDeadline-Date.now())});}
+         finally{await result.ok.dispose();}
+        }
+        const clean=result.clean??await wait('cancelled login closed',closed,activationDeadline,true);
         need(!clean.connected&&clean.connection===s.connection&&clean.page===s.page,'login prompt cleanup could not be verified');
         return {verified:false,cleanup_complete:true,effect_possible:true,
          error:'Database import: PostgreSQL requested authentication. Enter the password directly in Studio, then retry.'};

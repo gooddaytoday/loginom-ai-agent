@@ -122,7 +122,22 @@ test('sql readback has no output mapping: its schema materializes on Execute',as
  ]});
  assert.deepEqual(pg.connection,postgres);assert.equal(Object.hasOwn(pg,'database_path'),false);
  const {nodeApplyResultSchema}=await import('../lib/node-result-schema.mjs');
- const readback=JSON.stringify(nodeApplyResultSchema).includes('"database_import"');assert.ok(readback);
+ const {validateActionParameters}=await import('../lib/action-catalog.mjs');
+ const {AjvJsonSchemaValidator}=await import('@modelcontextprotocol/sdk/validation/ajv');
+ const validate=new AjvJsonSchemaValidator().getValidator(nodeApplyResultSchema);
+ const result=readback=>({operation_id:op,status:'SUCCEEDED',effect_possible:true,phases:[],node,
+  execution:{status:'not_requested',execution_id:null},
+  output:{status:'not_refreshed',evidence_ref:null,execution_id:null,ports:[]},
+  package_saved:false,cleanup_complete:true,warnings:[],configuration:{status:'applied',readback}});
+ const sqlite={...r,connection:{database_path:r.database_path,reference_node_id:'c'}};
+ for(const readback of [r,sqlite,pg]){
+  assert.doesNotThrow(()=>validateActionParameters(nodeApplyResultSchema,result(readback)));
+  const validation=validate(result(readback));
+  assert.equal(validation.valid,true,validation.errorMessage);
+ }
+ for(const readback of [sqlite,pg]){
+  assert.equal(validate(result({...readback,connection:{...readback.connection,password:'fixture-only'}})).valid,false);
+ }
  // A table import still requires the native mapping inventory.
  assert.throws(()=>databaseImportReadback({node,phases:phases.map(p=>p.phase==='configure'?phase('configure',{configuration:{...p.value.configuration,mode:'table',table:'People'}}):p),operation_id:op}),/Database import/);
 });
