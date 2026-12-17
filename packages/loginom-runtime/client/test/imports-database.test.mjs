@@ -258,6 +258,28 @@ test('PostgreSQL SELECT refuses restricted function calls and accepts ordinary r
    /WITH is refused/);
 });
 
+test('PostgreSQL SELECT refuses restricted functions named with double quotes',()=>{
+ const pg=sql=>validateDatabaseImportParameters({database:{connection_label:'Demo',sql}},'sql',request());
+ for(const [sql,fn] of [
+  ['SELECT "pg_backend_pid"()','pg_backend_pid'],
+  [`SELECT "nextval"('s')`,'nextval'],
+  ['SELECT pg_catalog."pg_sleep"(1)','pg_sleep'],
+ ]){
+  assert.throws(()=>pg(sql),new RegExp(`PostgreSQL function call "${fn}" is refused`),sql);
+ }
+ pg(`SELECT "pg_status", "nextval", 'nextval(1)' AS note FROM "public"."demo_items"`);
+ pg(`SELECT "nextval(1)", "owner's name" FROM "public"."demo_items"`);
+ validateDatabaseImportParameters({database:{database_path:'/own/people.db',sql:'SELECT "nextval"(id) FROM People'}},'sql',request());
+});
+
+test('PostgreSQL SELECT refuses Unicode-escaped identifiers with a specific reason',()=>{
+ const pg=sql=>validateDatabaseImportParameters({database:{connection_label:'Demo',sql}},'sql',request());
+ for(const sql of ['SELECT U&"pg_sleep"(1)',`SELECT U&"!0070g_sleep" UESCAPE '!'(1)`]){
+  assert.throws(()=>pg(sql),/PostgreSQL Unicode-escaped identifiers are refused/,sql);
+ }
+ pg(`SELECT 'U&"pg_sleep"(1)' AS note FROM public.demo_items`);
+});
+
 test('PostgreSQL authentication refusal closes the owned DBImportWizard and releases runNodeApply',async()=>{
  const workflow_ref={workflow_id:'wf',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',
   prefix:'MF;TF-1',navigation_path:[{tid:'path',label:'Scenario'}]};

@@ -22,21 +22,30 @@ const WRITE=/\b(insert|update|delete|replace|upsert|create|drop|alter|attach|det
 const POSTGRES_WRITE=/\b(into|truncate|grant|revoke|copy|call|do|execute|prepare|deallocate|set|reset|lock|listen|notify|unlisten|discard|checkpoint|cluster|comment|refresh|merge|reassign|security|import|explain)\b|\b(for\s+(?:key\s+)?share)\b/i;
 const POSTGRES_FUNCTION=/\b(pg_\w+|lo_\w+|dblink\w*|set_config|setval|nextval|currval|lastval|txid_current\w*|query_to_xml\w*|cursor_to_xml\w*|table_to_xml\w*)\s*\(/i;
 const unquote=(sql,postgres)=>sql.replace(postgres?/'(?:[^']|'')*'|"(?:[^"]|"")*"/g:/'(?:[^']|'')*'|"(?:[^"]|"")*"|\x60(?:[^\x60]|\x60\x60)*\x60|\[[^\]]*\]/g,' q ');
+function postgresCallRefusal(sql){
+ const callSurface=sql.replace(/'(?:[^']|'')*'|(\bu&)?"((?:[^"]|"")*)"/gi,(_,unicode,name)=>{
+  if(unicode)return ' U&" ';
+  return /^\w+$/.test(name??'')?' '+name+' ':' q ';
+ });
+ if(/\bu&"/i.test(callSurface))return 'PostgreSQL Unicode-escaped identifiers are refused';
+ const call=callSurface.match(POSTGRES_FUNCTION)?.[1];
+ if(call)return 'PostgreSQL function call '+JSON.stringify(call)+' is refused';
+}
 export function readOnlySelect(sql,postgres=true){
  if(typeof sql!=='string'||sql.length>8000||/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(sql)||postgres&&sql.includes('\\'))return false;
  const bare=unquote(sql,postgres);
  if((postgres?/['"\x60]/:/['"\x60[\]]/).test(bare)||/--|\/\*|\*\//.test(bare))return false;
  const body=bare.trim().replace(/;\s*$/,'');
  return /^select\b/i.test(body)&&!body.includes(';')&&!WRITE.test(body)
-  &&!(postgres&&(POSTGRES_WRITE.test(body)||POSTGRES_FUNCTION.test(body)))
+  &&!(postgres&&(POSTGRES_WRITE.test(body)||postgresCallRefusal(sql)))
   &&!/[:@$?]\w*/.test(body.replace(/::/g,''))&&!/%\w+%/.test(body);
 }
 // Reason text only; readOnlySelect alone decides.
 export function sqlRefusal(sql,postgres=true){
  const bare=typeof sql==='string'?unquote(sql,postgres):'';
  if(/^\s*with\b/i.test(bare))return 'WITH is refused, even a reading one; write one SELECT with subqueries';
- const call=postgres&&bare.match(POSTGRES_FUNCTION)?.[1];
- if(call)return 'PostgreSQL function call '+JSON.stringify(call)+' is refused';
+ const refusal=postgres&&typeof sql==='string'&&postgresCallRefusal(sql);
+ if(refusal)return refusal;
  const word=bare.match(WRITE)?.[0]??(postgres?bare.match(POSTGRES_WRITE)?.[0]:undefined);
  if(word)return 'word '+JSON.stringify(word)+' outside quotes is refused; quote a column or table with that name ("'+word+'")';
  return 'sql must be exactly one read-only SELECT without comments, parameters, macros or a second statement';
