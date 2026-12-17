@@ -6,6 +6,7 @@ import {databaseConnectionCapability} from '../lib/imports-database-connection.m
 import {NODE_TYPES,describeNodeTypes} from '../lib/node-contracts.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import {nodeApplyInputSchema} from '../lib/node-api.mjs';
+import {createActionRuntime} from '../lib/executor.mjs';
 
 const request=(over={})=>({target:{kind:'new',type:'imports.database'},inputs:[],variable_inputs:[],mappings:[],finish:'execute',read:{ports:[0]},...over});
 const table={database:{database_path:'/own/people.db',table:'People'}};
@@ -238,4 +239,89 @@ test('PostgreSQL import admits exactly one existing source selector and safe SEL
   assert.throws(()=>validateDatabaseImportParameters({database:{connection_id:id,sql}},'sql',request()),/Database import:/,sql);
  }
  validateDatabaseImportParameters({database:{database_path:'/own/people.db',sql:'SELECT comment FROM People'}},'sql',request());
+});
+
+test('PostgreSQL authentication refusal closes the owned DBImportWizard and releases runNodeApply',async()=>{
+ const workflow_ref={workflow_id:'wf',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',
+  prefix:'MF;TF-1',navigation_path:[{tid:'path',label:'Scenario'}]};
+ const node={document_id:'doc',workflow_id:'wf',node_id:'import'};
+ const root_tid=workflow_ref.prefix+';WizrdMCF';
+ const graph={complete:true,interaction_ready:true,document_id:node.document_id,workflow_ref,
+  nodes:[{ref:node,type:'imports.database',label:'Import',position:{x:128,y:64},inputs:[],outputs:[0],locked:false}],
+  links:[],foreign_links:[]};
+ const config={targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'};
+ const support=createDatabaseImportNodeSupport(config);
+ const verified={verified:true,cleanup_complete:true,effect_possible:false};
+ const records=[],gestures=[];
+ let surface='graph';
+ const observe=()=>{
+  const wizard=surface==='graph'?{status:'absent'}:{status:'observed',root_tid,root_ref:'wizard',
+   stage:null,stage_status:'unrecognized',owner_context:{status:'observed'}};
+  const ui={elements:[],dialogs:[],masks:[],truncated:{dialogs:false,masks:false}};
+  if(surface==='wizard')ui.elements.push({ref:'ui-close',tid:root_tid+';btnClose',allowed_actions:['click']});
+  if(surface==='confirmation'){
+   ui.dialogs.push({ref:'question',title:'Подтвердить',text:'Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет'});
+   ui.masks.push({ref:'wizard',kind:'modal_background'});
+   ui.elements=['yes','no'].map((name,i)=>({ref:'ui-'+name,tid:'msgbox;tlb;'+name,label:i?'Нет':'Да',
+    signature:{dialog_ref:'question'},allowed_actions:i?['click']:['click','confirm_wizard_close']}));
+  }
+  return {status:'SUCCEEDED',output:{wizard,ui,workflow_ref,origin:config.targetOrigin,loginom_build:config.targetBuild,
+   dom_epoch:{document:'dom',revision:1},scan:{complete:true},
+   prepared_node_context:{...node,verified:true,surface:surface==='graph'?'graph':'wizard',locked:surface!=='graph'}}};
+ };
+ const runtime=createActionRuntime({
+  pinned:{actions:new Map(),selectors:new Map()},
+  execute:async()=>assert.fail('Unexpected public transport'),
+  onRecord:async record=>{records.push(record);return record;},
+  nodeTargetAdapterFactory:()=>({
+   observe:async()=>structuredClone(graph),preflight:async()=>{},
+   verifyWorkflow:async()=>({status:'SUCCEEDED',...verified,document_id:node.document_id,workflow_ref}),
+  }),
+  nodeApplyHandlers:support.nodeApplyHandlers,
+  nodeApplyDriverFactory:options=>{
+   const drivers=support.nodeApplyDriverFactory({...options,execute:async code=>{
+    const step=records.findLast(record=>record.phase==='node_step_prepared');
+    const receipt={status:'SUCCEEDED',operation_id:step?.internal_operation_id,effect_possible:true,cleanup_complete:true};
+    if(code.includes('node.database.connection.internal'))return {...receipt,action_key:'node.database.connection.internal',
+     effect_possible:false,output:{...verified,connection:{kind:'postgres',connection_id:'pg',label:'Demo',
+      connection_path:'pg.example.test:5432:demo',reference_node_id:'reference'}}};
+    if(code.includes('node.database.configure.internal')){
+     assert.equal(surface,'wizard');
+     return {...receipt,status:'AMBIGUOUS',action_key:'node.database.configure.internal',
+      output:{verified:false,effect_possible:true,cleanup_complete:true,login_prompt_cancelled:true},
+      error:{message:'Database import: PostgreSQL requested authentication. Enter the password directly in Studio, then retry.'}};
+    }
+    if(code.includes('"mode":"observe"'))return observe();
+    assert.match(code,/"mode":"act"/);
+    gestures.push(step.action.verb);
+    if(step.action.ref==='ui-close'){
+     assert.equal(surface,'wizard');
+     surface='confirmation';
+    }else{
+     assert.equal(step.action.ref,'ui-yes');
+     assert.equal(surface,'confirmation');
+     surface='graph';
+    }
+    return {...receipt,action_key:'ui.act'};
+   }});
+   return {...drivers,mapPorts:async()=>verified,openWizard:async()=>{surface='wizard';return verified;},
+    finish:async()=>assert.fail('Authentication refusal must stop before applying settings')};
+  },
+ });
+ const req=request({contract_revision:'1.0.0',document_id:node.document_id,workflow_ref,
+  target:{kind:'existing',type:'imports.database',ref:node},mode:'table',
+  parameters:{database:{connection_label:'Demo',table:'public.people'}},read:{ports:[0],sample_rows:5,require_exact_numbers:false},
+  budgets:{configure_ms:10000,execute_ms:1000,total_ms:15000}});
+ for(const operation_id of ['import-first','import-next']){
+  const result=await runtime.runNodeApply({...req,operation_id});
+  assert.match(result.error?.message??'',/PostgreSQL requested authentication/);
+  assert.equal(surface,'graph');
+  assert.equal(result.status,'FAILED',JSON.stringify(result));
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(result.output.pending_phase,null);
+  assert.equal(runtime.hasUnsettledWork(),false);
+  assert.ok(records.some(record=>record.operation_id===operation_id&&record.phase==='node_phase_refused'
+   &&record.receipt.phase==='configure'&&record.receipt.cleanup_complete===true));
+ }
+ assert.deepEqual(gestures,['click','confirm_wizard_close','click','confirm_wizard_close']);
 });

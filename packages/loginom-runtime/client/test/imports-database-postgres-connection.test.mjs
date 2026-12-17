@@ -36,6 +36,15 @@ async function connectionFixture(t,browser,scenario){
  const target={ref:ref('import'),type:'imports.database',locked:false,position:{x:600,y:64}};
  const graph={complete:true,interaction_ready:true,document_id:'doc',workflow_ref:flow,dom_epoch:1,
   nodes:existing?[source,target]:[target],links:[],rest_connection_links:existing?[edge]:[],foreign_links:existing?[edge.tid]:[]};
+ const thirdReference=scenario==='third reference';
+ const firstLinkTid=edge.tid.replace('Source|','↶Demo@0|');
+ const secondEdge={...edge,source:'reference-2',target:'import-2',tid:edge.tid.replace('Source|','↶Demo@1|').replace('|Import|','|Import-2|')};
+ if(thirdReference){
+  graph.nodes.push({...source,ref:ref('reference-1'),position:{x:128,y:536}},
+   {...source,ref:ref('reference-2')},{...target,ref:ref('import-2')});
+  graph.rest_connection_links=[{...edge,source:'reference-1',tid:firstLinkTid},secondEdge];
+  graph.foreign_links=graph.rest_connection_links.map(link=>link.tid);
+ }
  await page.evaluate(({flow,row,scenario})=>{
   const make=(tid,label,handler,gesture='onclick')=>{
    const e=document.createElement('button');e.dataset.tid=tid;e.textContent=label;e[gesture]=handler;document.body.append(e);return e;
@@ -121,12 +130,18 @@ async function connectionFixture(t,browser,scenario){
   window.__loginomDockPreparationV1={id:'doc',document,receipts:new Map([['workflow',{phase:'verified',workflowId:flow.workflow_id,
    nodeTargetWorkflowNode:workflow,tab,packageNode:module.ParentNode}]])};
  },{flow,row,scenario});
+ let dropReads=0;
  const boundPage={
   evaluate:async(fn,input)=>{
    if(!input?.types)return page.evaluate(fn,input);
    if(await page.locator('.x-mask-msg:visible').count())throw Error('Graph is blocked');
    const dropped=await page.evaluate(()=>window.audit.dropped);
-   return dropped?{...graph,nodes:[...graph.nodes,source]}:graph;
+   if(!dropped)return graph;
+   if(!thirdReference)return {...graph,nodes:[...graph.nodes,source]};
+   const firstLink={...graph.rest_connection_links[0],tid:firstLinkTid.replace('@0','@2')};
+   const nodes=graph.nodes.map(node=>node.ref.node_id==='reference-1'?{...node,position:{x:136,y:544}}:node);
+   nodes.push({...source,other_ports:++dropReads===1?[]:source.other_ports});
+   return {...graph,nodes,dom_epoch:2,rest_connection_links:[secondEdge,firstLink],foreign_links:[secondEdge.tid,firstLink.tid]};
   },
   evaluateHandle:(fn,input)=>page.evaluateHandle(fn,input),
   locator:selector=>page.locator(selector),
@@ -163,7 +178,7 @@ test('existing PostgreSQL link is reused after ReferenceInfo proves its GUID',as
 
 test('adds one PostgreSQL reference from the palette to a reachable canvas point',async t=>{
  const browser=await launchBrowser(t);
- for(const scenario of ['sliding accordion','animated row','clipped row','covered drop point','masked graph'])await t.test(scenario,async t=>{
+ for(const scenario of ['sliding accordion','animated row','clipped row','covered drop point','masked graph','third reference'])await t.test(scenario,async t=>{
   const {page,invoke}=await connectionFixture(t,browser,scenario);
   const result=await invoke({connection_label:'Demo'});
   assert.equal(result.verified,true,JSON.stringify(result));

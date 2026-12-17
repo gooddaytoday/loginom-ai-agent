@@ -51,6 +51,12 @@ async function resolvePostgresDatabaseConnection(page,t,read,runtime,poll,invent
  const graph=()=>read(page,graphTask);
  const idle=g=>g.complete===true&&g.interaction_ready===true&&g.nodes.every(n=>n.locked===false);
  const same=(a,b)=>a&&idle(b)&&sameGraph({...a,dom_epoch:null},{...b,dom_epoch:null});
+ const placementGraph=g=>{
+  const connections=g.rest_connection_links??[];
+  return {...g,nodes:g.nodes.map(({position,dom_epoch,...node})=>node),
+   rest_connection_links:connections.map(({source,target,output,input})=>JSON.stringify([source,target,output,input])).sort(),
+   foreign_links:g.foreign_links.filter(tid=>!connections.some(link=>link.tid===tid))};
+ };
  const vendors=prefix+';ModelForm;pnlVendorsContainer;p.h;p.t';
  let owner,entryGraph,changed=false,navigating=false,palette=false;
  try{
@@ -206,8 +212,10 @@ async function resolvePostgresDatabaseConnection(page,t,read,runtime,poll,invent
      need(nodes.length<=1,'Unexpected graph additions');
      if(!nodes.length)return null;
      const [node]=nodes;
-     need(node.type===icon&&node.other_ports.includes('Output_Connection-0')
-      &&same(entryGraph,{...after,nodes:after.nodes.filter(n=>n!==node)}),'Unexpected PostgreSQL reference or graph change');
+     need(node.type===icon,'Unexpected PostgreSQL reference or graph change');
+     if(!node.other_ports.includes('Output_Connection-0'))return null;
+     need(same(placementGraph(entryGraph),placementGraph({...after,nodes:after.nodes.filter(n=>n!==node)})),
+      'Unexpected PostgreSQL reference or graph change');
      return node;
     });
     referenceId=added.ref.node_id;

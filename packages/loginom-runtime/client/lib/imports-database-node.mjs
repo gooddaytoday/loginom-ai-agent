@@ -8,6 +8,7 @@ import {makeRestLinkCode} from './rest-request.mjs';
 import {withBrowserReceipt} from './executor.mjs';
 import {readOutputDefinitionPages} from './import-definition-pages.mjs';
 import {alignReadSchema} from './node-read-contract.mjs';
+import {closePreparedWizard} from './node-wizard-close.mjs';
 const need=(v,m)=>{if(!v)throw Error('Database import: '+m);};
 const verified=v=>({verified:true,cleanup_complete:true,effect_possible:false,...v});
 const TYPES=['integer','real','string','boolean','datetime'];
@@ -29,7 +30,10 @@ async function runDatabaseStep(options,ctx,kind,makeCode,parameters,config){
  try{result=await execute(withBrowserReceipt(`(${envelope})(page)`,{...receiptOptions(id,key,signature),operation_id:id}),{timeout:Math.max(5000,ctx.deadline-Date.now()+5000)});}
  catch(error){operation.transportUncertain=true;operation.cleanupConfirmed=false;throw error;}
  if(result.operation_id!==id||result.action_key!==key){operation.transportUncertain=true;operation.cleanupConfirmed=false;throw Error('Database import: step receipt differs');}
- operation.cleanupConfirmed=result.cleanup_complete===true;operation.nodeEffectPossible ||= result.effect_possible===true;
+ const loginPromptCancelled=kind==='configure'&&parameters.postgres&&result.effect_possible===true
+  &&result.cleanup_complete===true&&result.output?.login_prompt_cancelled===true;
+ operation.cleanupConfirmed=result.cleanup_complete===true&&!loginPromptCancelled;
+ operation.nodeEffectPossible ||= result.effect_possible===true;
  const checkpoint=kind==='connection'?result.output?.pre_target_checkpoint:null;
  const testRefusal=checkpoint?.connection_test_refused;
  const ownsTestRefusal=testRefusal?.database_path===parameters.connection?.database_path
@@ -61,6 +65,7 @@ async function runDatabaseStep(options,ctx,kind,makeCode,parameters,config){
  }
  if(result.status!=='SUCCEEDED'||!operation.cleanupConfirmed||result.output?.verified!==true){
   const error=Error(result.error?.message??'Database import: '+kind+' did not confirm completion');
+  if(loginPromptCancelled)error.loginPromptCancelled=true;
   if(checkpoint?.postgres_refused===true&&operation.preTargetGraph&&operation.cleanupConfirmed&&result.effect_possible===false)
    error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};
   throw error;
@@ -142,7 +147,15 @@ export function createDatabaseImportNodeSupport(config){
     const result=await runDatabaseStep(options,ctx,'configure',makeDatabaseImportConfigureCode,{
      expected_connection:expectedConnection,postgres,
      ...(d?{mode:request.mode,...(request.mode==='sql'?{sql:d.sql}:{table:d.table})}:{}),
-    },config);
+    },config).catch(async error=>{
+     if(error.loginPromptCancelled){
+      const closed=await closePreparedWizard(channel);
+      options.operation.cleanupConfirmed=true;
+      error.nodePhaseRefusal={phase:'configure',status:'FAILED',effect_possible:true,cleanup_complete:true,
+       settings_unchanged:true,execution_started:false,verification:'postgres_login_prompt_cancelled',proof:{closed}};
+     }
+     throw error;
+    });
     const c=result.configuration;
     need(expectedConnection===null||c.database_path===expectedConnection,'configured source differs');
     // Keep saved settings only when the mode and SQL still satisfy this request.
