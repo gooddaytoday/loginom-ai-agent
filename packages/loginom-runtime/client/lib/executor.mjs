@@ -3464,12 +3464,17 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         operation.deadline = now() + op.action.timeout_ms;
         await remember(operation, 'studio_op_admitted');
         signal?.throwIfAborted();
+        if (op.beforeExecute) {
+          await op.beforeExecute(operation, studioWorkspace);
+          signal?.throwIfAborted();
+        }
         const code = op.browserCode({...prepared.browserTask, operationId: id, deadline: operation.deadline});
         observations.clear();
         const receipt = receiptOptions(operation, id, operation.action.action_key, signature);
         const outcome = assertActionOutcome(await execute(withBrowserReceipt(code, {...receipt, operation_id: id}), {signal, timeout: op.action.timeout_ms + 5000, studioConnection:op.connectionGuard}));
-        await settleStudioOp(operation, outcome, 'studio_op_completed');
-        return structuredClone(outcome);
+        const settled = op.finalize ? await op.finalize(operation, outcome, studioWorkspace) : outcome;
+        await settleStudioOp(operation, settled, 'studio_op_completed');
+        return structuredClone(settled);
       } catch (error) {
         if (!operation.lastReceipt) {
           operations.delete(id);
@@ -3481,7 +3486,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         // The admission and Page receipt still retain the operation if diagnostics fail.
         try { await remember(operation, 'studio_op_unconfirmed', operation.outcome); } catch {}
         return structuredClone(operation.outcome);
-      } finally { running = false; }
+      } finally {
+        if (op.cleanup) {
+          try { await op.cleanup(operation, studioWorkspace); } catch {}
+        }
+        running = false;
+      }
     },
     serverDownload(request,name,{signal,sourceOperation,deadlineAt,consume,downloadOperation=false,onWorkflowReturn,exportDestination=false}={}) {
       if(!serverDownloads&&!exportDestination)throw Error('Server download cache is unavailable');
