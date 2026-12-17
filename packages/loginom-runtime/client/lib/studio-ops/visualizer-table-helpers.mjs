@@ -289,6 +289,9 @@ export function tableFilter() {
     const control=component(tableRoot,'btnHeaderSearch'), input=component(tableRoot,'cbbHeaderSearch');
     const menu=control?.menu?.el?.dom;
     const overlays=tableOverlays();
+    const toast=rt.all('[data-tid="toast"].bg-notify-msg-color-info').find(el=>
+      /(?:совпадений не найдено|нет совпад|совпадений нет)/i.test(rt.text(el)));
+    const toastClose=()=>rt.hitPoint(rt.inside(toast,'toast;p.h;close'));
     const engine=base.FBrowseViewSearch, cached=engine?.FSearchParamsCached;
     const [row,col]=base.FBrowseViewDataGrid?.FCurrentSelectedCell??[];
     const cellKey=col+'%'+row, results=Object.keys(engine?.FSearchResults??{});
@@ -297,8 +300,9 @@ export function tableFilter() {
       && Number(cached.SearchMode)===(q.scope==='by_columns'?1:0);
     if (overlays.menus.some(el=>!menu?.contains(el))) return null;
     if (step==='search_cleanup') {
-      const p=noMatch(rt,overlays)??button(menu,'btnSearchCancel');
-      return p?{point:p}:null;
+      const dismissToast=overlays.dialogs.length || overlays.blockingMasks.length?null:toastClose();
+      const p=noMatch(rt,overlays)??dismissToast??button(menu,'btnSearchCancel');
+      return p?{point:p}:!toast && !overlays.hasBlockingOverlay?{}:null;
     }
     if (step==='search_open') {
       if (overlays.dialogs.length || overlays.blockingMasks.length || !control || !input?.inputEl?.dom) return null;
@@ -338,17 +342,15 @@ export function tableFilter() {
       const p=button(menu,'btnSearchCancel');
       return p?{point:p}:null;
     }
-    if (step==='search_closed') return !overlays.hasBlockingOverlay;
+    if (step==='search_closed') return !overlays.hasBlockingOverlay && !toast;
     if (step==='search_result') {
       const label=rt.text(base.Items?.lblSearchResult?.el?.dom);
       const miss=noMatch(rt,overlays);
       if (miss) return {dismiss:miss,visible_match_count:results.length};
       if (overlays.dialogs.length || overlays.blockingMasks.length) return null;
-      const toast=rt.all('[data-tid="toast"].bg-notify-msg-color-info').find(el=>
-        /(?:совпадений не найдено|нет совпад|совпадений нет)/i.test(rt.text(el)));
-      if (toast && !results.length) {
-        rt.native(toast)?.close?.();
-        return {...q,column:q.column??null,matched:false,visible_match_count:0};
+      if (toast) {
+        const dismiss=toastClose();
+        return dismiss?{dismiss,visible_match_count:0}:null;
       }
       const empty=/(?:не найден|не обнаружен|нет совпад|совпадений нет|^0$)/i.test(label);
       const matched=!empty && results.includes(cellKey) && (!q.column || col===q.column);

@@ -238,8 +238,8 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
     if (sortDialog && dialogs.length===1) return button(sortDialog,'btnCancel')&&{point:button(sortDialog,'btnCancel')};
     const close=filterSurface.cleanup(nav);
     if (close) return close;
-    if (clear()) return {};
-    return filterSurface.search({...nav,step:'search_cleanup'});
+    if (q.search) return filterSurface.search({...nav,step:'search_cleanup'});
+    return clear()?{}:null;
   }
   if (sortDialog) {
     const overlay=tableOverlays({ownedWizard:sortDialog,expectedModal:sortDialog});

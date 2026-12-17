@@ -173,7 +173,7 @@ test('native search retries a refused menu reopen and reports the next match',as
   assert.equal(next.output.returned_to_scenario,true);
 });
 
-test('a Studio search miss closes the info toast and returns no cell',async()=>{
+test('a Studio search miss clicks the toast close button and waits for it to disappear',async()=>{
   const fixture=tableFixture();
   const result=await fixture.run({action:'search',search:{query:'missing'}});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
@@ -181,6 +181,7 @@ test('a Studio search miss closes the info toast and returns no cell',async()=>{
   assert.equal(result.output.search.visible_match_count,0);
   assert.equal(result.output.search.selected_cell,null);
   assert.equal(result.output.selected_cell,null);
+  assert.equal(fixture.missToastCloseClicks(),1);
   assert.equal(fixture.missToastClosed(),true);
 });
 
@@ -548,7 +549,7 @@ function tableFixture({
       inputValue:String(i),getValue:()=>get()===i,setValue:()=>set(i),
     }))}});
   add(menu,viewsTid+';chbSearchCaseSensitive',null,{getValue:()=>caseSensitive,setValue:value=>{caseSensitive=value;}});
-  let columnValue,selectedColumn,missToast;
+  let columnValue,selectedColumn,missToast,missToastCloseClicks=0;
   add(menu,viewsTid+';cbxSearchColumn',null,{
     valueField:'Name',
     getStore:()=>({findRecord:(key,value)=>key==='Name' && names.includes(value)?{get:()=>value}:null}),
@@ -575,8 +576,12 @@ function tableFixture({
       base.FBrowseViewSearch.FSearchResults={};
       base.FBrowseViewDataGrid.FCurrentSelectedCell=[0,'$RowIndex'];
       label.textContent='';
-      missToast=add(document.body,'toast',null,{close:()=>missToast.remove()},'x-window bg-notify-msg-color-info');
+      missToast=add(document.body,'toast',null,{close() {}},'x-window bg-notify-msg-color-info');
       missToast.textContent='ПоискСовпадений не найдено';
+      add(missToast,'toast;p.h;close',()=>{
+        missToastCloseClicks++;
+        onPoll.push(()=>missToast.remove());
+      });
       menu.remove();
     }
   };
@@ -606,6 +611,7 @@ function tableFixture({
       return runInNewContext(code,{Date:PollClock})(page);
     }});
   return {applies:()=>applied,savedFilterDisposals:()=>savedFilterDisposals,
+    missToastCloseClicks:()=>missToastCloseClicks,
     missToastClosed:()=>missToast?.isConnected===false,
     run:args=>runtime.runStudioOp(findStudioOp('dock_visualizer_table'),{
       operation_id:'table-'+ ++operation,document_id:'doc-1',workflow_id:'wf-1',
