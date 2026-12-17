@@ -262,10 +262,31 @@ async function runCubeLayout(page, task, runtime, poll, evaluate, surface, open,
       return value && matches(value) ? value : null;
     }, { label: step });
   };
+  const readSnapshot = matches => {
+    let cellsReadyBy;
+    return verified('snapshot', null, state => {
+      if (!matches(state)) return false;
+      const { matrix } = state;
+      const cellsPending = state.ready && state.auto_calculate
+        && matrix?.rows.some(row => row.parts.length) && matrix.columns.some(col => col.parts.length)
+        && matrix.cells.every(row => row.every(cell => cell.value_kind === 'unavailable'));
+      if (!cellsPending) return true;
+      const now = Date.now();
+      cellsReadyBy ??= now + 3000;
+      return now >= cellsReadyBy || now + 80 >= task.deadline - 5000;
+    });
+  };
 
   if (task.verifyOnly) return inspect('recover');
   try {
-    const target = await inspect('target');
+    let target = await inspect('target');
+    if (target?.busy) {
+      const deadline = Math.min(task.deadline - 5000, Date.now() + 2000);
+      ({ target } = await poll(page, deadline, async () => {
+        const next = await inspect('target');
+        return next?.busy ? null : { target: next };
+      }, { label: 'target' }));
+    }
     if (!target || target.refusal) return await refuse(target?.refusal ?? 'VISUALIZER_SCENARIO_REQUIRED');
     ({ port } = target);
     opened = target.gallery === true;
@@ -281,7 +302,7 @@ async function runCubeLayout(page, task, runtime, poll, evaluate, surface, open,
     if (card.refusal) return await refuse(card.refusal);
     ({ view, created } = card);
     const readyBy = Date.now() + 1500;
-    const before = await verified('snapshot', null, state => state.ready || Date.now() >= readyBy);
+    const before = await readSnapshot(state => state.ready || Date.now() >= readyBy);
     if (!before.ready && q.action !== 'read') return await refuse('VISUALIZER_PREFLIGHT');
     const plan = q.action === 'read' ? {} : await wait('admit');
     if (plan.refusal) return await refuse(plan.refusal);
@@ -298,7 +319,7 @@ async function runCubeLayout(page, task, runtime, poll, evaluate, surface, open,
       }
     }
     if (q.action === 'hierarchy') hierarchy = await changeHierarchy(q, plan, controls);
-    const snapshot = q.action === 'read' ? before : await verified('snapshot', null,
+    const snapshot = q.action === 'read' ? before : await readSnapshot(
       state => state.ready && (!axesMatch || axesMatch(state)));
     const success = bound(result('SUCCEEDED', null, {
       document_id: q.document_id, workflow_id: q.workflow_id, node_id: q.node_id, output_port: q.output_port,
@@ -328,7 +349,7 @@ async function runCubeLayout(page, task, runtime, poll, evaluate, surface, open,
       ['hide_single_fact', value => ({ kind: 'option', key: 'hide_single_fact', value })],
       ['column_width_mode', value => ({ kind: 'option', key: 'column_width_mode', value: value === 'equal_facts' ? 0 : 1 })],
       ['fields_panel_open', () => ({ kind: 'click', control: 'btnFields' })],
-      ['auto_calculate', value => ({ kind: 'auto_calculate', value })],
+      ['auto_calculate', () => ({ kind: 'click', control: 'btnSuspendAutoCalculate' })],
       ['rows_panel_width', width => ({ kind: 'resize_rows', width })],
     ];
     let current = before;

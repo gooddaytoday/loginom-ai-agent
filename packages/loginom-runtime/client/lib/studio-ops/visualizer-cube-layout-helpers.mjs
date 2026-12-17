@@ -58,11 +58,12 @@ export function readCubeMatrix(grid, { row_offset, col_offset, max_rows, max_col
     const element = loaded && elRow >= 0 && elCol >= 0 ? elements?.[elRow]?.[elCol] : undefined;
     const raw = loaded ? grid.FCellRawData?.[rawRow]?.[rawCol] : undefined;
     const text = element?.textContent ?? (raw == null ? '' : String(raw));
-    const decimal = typeof raw === 'number' || typeof raw === 'string'
-      && /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?$/i.test(raw);
-    const integer = typeof raw === 'string' && /^-?\d+$/.test(raw) ? BigInt(raw) : null;
+    const decimal = typeof raw === 'string'
+      && /^-?(?:(?:\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:[.,]\d+)?|[.,]\d+)(?:e[+-]?\d+)?$/i.test(raw)
+      ? raw.replace(/[ \u00a0\u202f]/g, '').replace(',', '.') : null;
+    const integer = decimal !== null && /^-?\d+$/.test(decimal) ? BigInt(decimal) : null;
     const unsafeInteger = integer !== null && (integer < -maxSafeInteger || integer > maxSafeInteger);
-    const number = decimal && !unsafeInteger ? Number(raw) : NaN;
+    const number = typeof raw === 'number' ? raw : decimal !== null && !unsafeInteger ? Number(decimal) : NaN;
     const numeric_value = Number.isFinite(number) ? number : null;
     const value_kind = numeric_value !== null ? 'number' : unsafeInteger || text !== '' ? 'text'
       : raw === null || raw === '' || element ? 'empty_or_null' : 'unavailable';

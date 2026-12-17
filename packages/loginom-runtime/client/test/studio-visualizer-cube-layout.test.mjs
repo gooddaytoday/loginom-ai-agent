@@ -56,6 +56,25 @@ test('matrix keeps unsafe integer strings exact and preserves numeric values in 
   assert.equal(matrix.cells[0][1].negative, true);
 });
 
+test('matrix reads localized decimals without changing their original strings', () => {
+  const raw = ['378,00', '0,00', '-1 234,56', '-1\u00a0234,56', '1\u202f234.56', ',5e2',
+    '50,00%', '1.2.3', '9 007 199 254 740 993', ''];
+  const matrix = readCubeMatrix({
+    FRowHeadersRaw: [[]],
+    FColHeadersRaw: raw.map(() => []),
+    FCellRawData: [raw],
+  }, { row_offset: 0, col_offset: 0, max_rows: 1, max_cols: raw.length });
+
+  assert.deepEqual(matrix.cells[0].map(cell => cell.raw), raw);
+  assert.deepEqual(matrix.cells[0].map(cell => cell.text), raw);
+  assert.deepEqual(matrix.cells[0].map(cell => cell.numeric_value), [
+    378, 0, -1234.56, -1234.56, 1234.56, 50, null, null, null, null,
+  ]);
+  assert.deepEqual(matrix.cells[0].map(cell => cell.value_kind), [
+    'number', 'number', 'number', 'number', 'number', 'number', 'text', 'text', 'text', 'empty_or_null',
+  ]);
+});
+
 test('Cube lifecycle binds an active output and inventories only its Cube cards', async () => {
   const { createCubeSurface } = await import('../lib/studio-ops/visualizer-cube-common.mjs');
   const { prepareStudioScenario, studioBrowserRuntime } = await import('../lib/studio-ops/shared-browser.mjs');
@@ -82,6 +101,9 @@ test('Cube lifecycle binds an active output and inventories only its Cube cards'
     globals,
   ));
   assert.deepEqual(await inspect('target'), { port: port.FGuid });
+  const graphMask = addElement(document.body, 'div', { className: 'x-mask x-border-box' });
+  assert.deepEqual(await inspect('target'), { busy: true });
+  graphMask.remove();
   port.data.Socket.Status = 2;
   assert.deepEqual(await inspect('target'), { refusal: 'VISUALIZER_INACTIVE' });
   port.data.Socket.Status = 3;
@@ -302,6 +324,70 @@ test('Dock reads filter dimensions and native sort and filter settings', async (
   });
   assert.equal(read.output.warnings.includes('dimension_settings_unavailable'), false);
   assert.equal(read.output.fields.find(field => field.name === 'Shop').is_free, false);
+});
+
+test('Dock retries the bound Cube target after a transient overlay', async () => {
+  const ui = await activeCube();
+  const mask = ui.addMask();
+  ui.onNextWait(() => mask.remove());
+  const result = await ui.run({ action: 'read' });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(mask.isConnected, false);
+
+  const persistentMask = ui.addMask();
+  const start = ui.now();
+  const blocked = await ui.run({ action: 'read' });
+  assert.equal(blocked.error?.code, 'VISUALIZER_PREFLIGHT');
+  assert.equal(ui.now() - start, 2000);
+  assert.equal(blocked.effect_possible, false);
+
+  const wrongTarget = await ui.run({ action: 'read', node_id: 'other' });
+  assert.equal(wrongTarget.error?.code, 'VISUALIZER_SCENARIO_REQUIRED');
+  assert.equal(ui.now() - start, 2000);
+  persistentMask.remove();
+});
+
+test('Dock waits for cells after opening and after resuming recalculation', async () => {
+  const ui = await activeCube();
+  const emptyViewport = () => {
+    ui.grid.FCellRawData = [];
+    ui.grid.FCellEls = [];
+  };
+  const loadCells = () => { ui.grid.FCellRawData = [['42'], ['']]; };
+  emptyViewport();
+  ui.onNextWait(loadCells);
+  const opened = await ui.run({ action: 'read' });
+  assert.equal(opened.status, 'SUCCEEDED', JSON.stringify(opened));
+  assert.equal(opened.output.matrix.cells[0][0].numeric_value, 42);
+
+  const paused = await ui.run({ action: 'options', auto_calculate: false });
+  assert.equal(paused.status, 'SUCCEEDED', JSON.stringify(paused));
+  emptyViewport();
+  const start = ui.now();
+  const pausedRead = await ui.run({ action: 'read' });
+  assert.equal(pausedRead.output.matrix.cells[0][0].value_kind, 'unavailable');
+  assert.equal(ui.now(), start);
+
+  ui.onNextWait(loadCells);
+  const resumed = await ui.run({ action: 'options', auto_calculate: true });
+  assert.equal(resumed.status, 'SUCCEEDED', JSON.stringify(resumed));
+  assert.equal(resumed.output.matrix.cells[0][0].numeric_value, 42);
+});
+
+test('Dock bounds the wait for missing cells to a loaded matrix window', async () => {
+  const ui = await activeCube();
+  ui.grid.FCellRawData = [];
+  ui.grid.FCellEls = [];
+  ui.dataSource.ColHeaderStore = { ItemsCount: 26 };
+
+  const start = ui.now();
+  const outside = await ui.run({ action: 'read', col_offset: 25 });
+  assert.equal(outside.output.matrix.cells[0][0].value_kind, 'unavailable');
+  assert.equal(ui.now(), start);
+
+  const loaded = await ui.run({ action: 'read' });
+  assert.equal(loaded.output.matrix.cells[0][0].value_kind, 'unavailable');
+  assert.ok(ui.now() - start >= 3000 && ui.now() - start < 3200);
 });
 
 test('Dock reports the full matrix dimensions when Studio loads only the first columns', async () => {
@@ -629,6 +715,36 @@ test('Dock verifies transpose, the facts receiver, and native display control ch
   assert.equal((await ui.run({ action: 'options', auto_calculate: true })).output.auto_calculate, true);
 });
 
+test('Dock pauses and resumes through the native toggle and can leave the paused Cube', async () => {
+  const ui = await activeCube();
+  const paused = await ui.run({ action: 'options', auto_calculate: false, return_to_scenario: true });
+  assert.equal(paused.status, 'SUCCEEDED', JSON.stringify(paused));
+  assert.equal(paused.output.returned_to_scenario, true);
+  assert.equal(paused.output.auto_calculate, false);
+  assert.equal(ui.pauseToggles(), 1);
+  assert.ok(ui.pauseMask());
+
+  const foreignMask = ui.addMask();
+  const blocked = await ui.run({ action: 'options', auto_calculate: true });
+  assert.equal(blocked.error?.code, 'VISUALIZER_PREFLIGHT');
+  foreignMask.remove();
+  ui.pauseMask().textContent = 'Loading';
+  const loading = await ui.run({ action: 'options', auto_calculate: true });
+  assert.equal(loading.error?.code, 'VISUALIZER_PREFLIGHT');
+  ui.pauseMask().textContent = '';
+  ui.cache.FSuspendUpdate = false;
+  const active = await ui.run({ action: 'read' });
+  assert.equal(active.error?.code, 'VISUALIZER_PREFLIGHT');
+  ui.cache.FSuspendUpdate = true;
+  assert.equal(ui.pauseToggles(), 1);
+
+  const resumed = await ui.run({ action: 'options', auto_calculate: true });
+  assert.equal(resumed.status, 'SUCCEEDED', JSON.stringify(resumed));
+  assert.equal(resumed.output.auto_calculate, true);
+  assert.equal(ui.pauseToggles(), 2);
+  assert.equal(ui.pauseMask(), null);
+});
+
 test('Dock resizes visible absolute columns without handles and verifies Studio readback', async () => {
   const ui = await activeCube();
   ui.grid.Elements = undefined;
@@ -774,7 +890,6 @@ async function activeCube(extraFields = [], expandedRowHeaders, refreshPivot) {
     SetRepeatHeaders(value) { this.FRepeatHeaders = value; },
     SetHideSingleCaseHeader(value) { this.FHideSingleCaseHeader = value; },
     SetColumnWidthMode(value) { this.FColumnWidthMode = value; },
-    async SetSuspendUpdate(value) { this.FSuspendUpdate = value; },
   };
   let casePosition = 0, nativeWidth = 96;
   const casePositions = [], widthEdits = [], widthLookups = [];
@@ -876,6 +991,18 @@ async function activeCube(extraFields = [], expandedRowHeaders, refreshPivot) {
   const fieldsPanel = addElement(cube, 'div', { tid: cubeTid + ';pnlParams' });
   fieldsPanel.style.display = 'none';
   button(cube, cubeTid + ';btnFields', () => { fieldsPanel.style.display = ''; });
+  const pivot = addElement(cube, 'div', { tid: cubeTid + ';cmpPivotGrid',
+    className: 'bg-viewers-cube-monochrome x-item-disabled' });
+  let pauseMask = null, pauseToggles = 0;
+  button(cube, cubeTid + ';btnSuspendAutoCalculate', () => {
+    pauseToggles++;
+    cache.FSuspendUpdate = !cache.FSuspendUpdate;
+    if (cache.FSuspendUpdate) pauseMask = addElement(pivot, 'div', { className: 'x-mask x-border-box' });
+    else {
+      pauseMask.remove();
+      pauseMask = null;
+    }
+  });
   button(cube, cubeTid + ';btnTranspose', () => {
     columns.push(...rows.splice(0));
     casePosition = 1;
@@ -939,17 +1066,22 @@ async function activeCube(extraFields = [], expandedRowHeaders, refreshPivot) {
   });
   const activate = () => {
     root.style.display = '';
+    if (pauseMask && !pauseMask.isConnected) pivot.appendChild(pauseMask);
     graph.style.display = 'none';
     controller.Node.data.node = { ParentNode: workflow, FGuid: node.FGuid, FModelNode: node.data };
     controller.FController = visualizers;
   };
   activate();
   let time = Date.now(), opId = 0, start, point;
+  let onNextWait;
   class Clock extends Date { static now() { return time; } }
   const page = {
     evaluate: async code => structuredClone(await runInNewContext(code, { ...globals, Date: Clock })),
     waitForTimeout: async ms => {
       time += ms;
+      const callback = onNextWait;
+      onNextWait = undefined;
+      callback?.();
       if (rowExpansionPending) {
         rowExpansionPending = false;
         grid.FRowHeadersRaw = expandedRowHeaders;
@@ -960,6 +1092,7 @@ async function activeCube(extraFields = [], expandedRowHeaders, refreshPivot) {
         const element = document.elementFromPoint(x, y);
         if (element === crumb) {
           root.style.display = 'none';
+          pauseMask?.remove();
           graph.style.display = '';
           controller.Node.data.node = workflow;
           controller.FController = scenario;
@@ -993,6 +1126,9 @@ async function activeCube(extraFields = [], expandedRowHeaders, refreshPivot) {
     run, view, transforms, dependencyChecks, cache, rows, filters, inactiveFilters, sort, grid, edits, casePositions,
     dataSource: base.FPivotDataSource,
     widthEdits, widthLookups,
+    pauseMask: () => pauseMask, pauseToggles: () => pauseToggles,
+    addMask: () => addElement(document.body, 'div', { className: 'x-mask x-border-box' }),
+    onNextWait: callback => { onNextWait = callback; },
     addGhostChip: () => addElement(cube, 'div', { tid: cubeTid + ';tlbColDimReciever;Ghost;btnCaption' }),
     accepted: () => confirmations, now: () => time,
   };

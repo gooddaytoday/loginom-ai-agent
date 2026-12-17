@@ -317,11 +317,6 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
     await cache[method](command.value);
     return true;
   }
-  if (command.kind === 'auto_calculate') {
-    await cache.SetSuspendUpdate(!command.value);
-    if (command.value) await base.UpdatePivotGrid?.(0, true);
-    return true;
-  }
   throw Error('Unsupported Cube command');
 }
 

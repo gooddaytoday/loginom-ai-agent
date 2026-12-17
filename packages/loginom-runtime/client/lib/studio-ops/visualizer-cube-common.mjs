@@ -84,7 +84,6 @@ export async function createCubeSurface(rt, { task, step, arg, port, view }, use
   const inViews = binding && model?.constructor?.name === 'ViewsForm' && visible(root) && tag(root) === viewsTid
     && model.FModelNode === binding.node.data && nodeContext?.ParentNode === workflow
     && nodeContext.FGuid === binding.node.FGuid && nodeContext.FModelNode === binding.node.data;
-  const clear = () => !classifyOverlays().hasBlockingOverlay;
   const entries = Object.entries(inViews ? model.FViewDescList ?? {} : {});
   const panel = model?.FPortList?.[binding?.output.FGuid];
   const portRoot = dom(panel?.Panel);
@@ -95,12 +94,32 @@ export async function createCubeSurface(rt, { task, step, arg, port, view }, use
   const activePort = async ({ node, output, socket }) =>
     !node.FRunning && await node.data.Status === 4 && await output.data.Socket === socket && await socket?.Status === 3;
   const matches = () => binding?.node.FGuid === q.node_id && binding.outputTid.endsWith(';' + q.output_port);
+  const selectedView = step === 'card' ? arg : view ?? model?.FActiveViewGuid;
+  const card = cards.find(([id]) => id === selectedView)?.[1];
+  const base = card?.BaseView;
+  const cubeRoot = dom(base?.FView);
+  const inCube = inViews && card === model.FViewDescList?.[model.FActiveViewGuid]
+    && base?.constructor?.name === 'CubeView' && visible(cubeRoot)
+    && root.contains(cubeRoot) && /;CubeView(?:-\d+)?$/.test(tag(cubeRoot));
+  const clear = () => {
+    const overlay = classifyOverlays();
+    if (!overlay.hasBlockingOverlay && !overlay.foreignWidgets?.length) return true;
+    return inCube && base.FCachedCubeView?.FSuspendUpdate === true
+      && !overlay.dialogs.length && !overlay.menus.length && !overlay.errorDialogs.length
+      && !overlay.foreignDialogs.length && !overlay.foreignWidgets?.length
+      && overlay.blockingMasks.every(mask => {
+        const parent = mask.parentElement;
+        return mask.matches('.x-mask.x-border-box') && cubeRoot.contains(parent)
+          && tag(parent)?.endsWith(';cmpPivotGrid')
+          && parent.matches('.bg-viewers-cube-monochrome.x-item-disabled') && !rt.text(mask);
+      });
+  };
 
   if (step === 'stable_graph') return onGraph && clear();
   if (step === 'target') {
-    if (!clear()) return null;
+    if (!onGraph && (!inViews || !matches() || !portPanelBound)) return null;
+    if (!clear()) return { busy: true };
     if (!onGraph) {
-      if (!inViews || !matches() || !portPanelBound) return null;
       if (!await activePort(binding)) return { refusal: 'VISUALIZER_INACTIVE' };
       if (q.view_guid && !cards.some(([id]) => q.view_guid === id)) return { refusal: 'VISUALIZER_CARD_NOT_FOUND' };
       if (!q.view_guid && cards.length > 1) return { refusal: 'VISUALIZER_CARD_REQUIRED' };
@@ -136,13 +155,6 @@ export async function createCubeSurface(rt, { task, step, arg, port, view }, use
     return native(el)?._node?.data?.node === workflow ? hitPoint(el) : null;
   }
 
-  const selectedView = step === 'card' ? arg : view ?? model?.FActiveViewGuid;
-  const card = cards.find(([id]) => id === selectedView)?.[1];
-  const base = card?.BaseView;
-  const cubeRoot = dom(base?.FView);
-  const inCube = inViews && card === model.FViewDescList?.[model.FActiveViewGuid]
-    && base?.constructor?.name === 'CubeView' && visible(cubeRoot)
-    && root.contains(cubeRoot) && /;CubeView(?:-\d+)?$/.test(tag(cubeRoot));
   if (step === 'remember') {
     const { result } = arg;
     if (!clear() || (result.output.returned_to_scenario ? !onGraph : !inCube)) return false;
