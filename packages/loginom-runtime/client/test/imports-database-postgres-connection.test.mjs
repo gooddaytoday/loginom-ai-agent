@@ -60,7 +60,7 @@ async function connectionFixture(t,browser,scenario){
   if(scenario!=='reuse'){
    const model=flow.prefix+';ModelForm;';
    const root=model+'pnlConnections;headercontainer;text_Root>Текущий_модуль';
-   make(root+';TreeText','Current module');
+   const rootText=make(root+';TreeText','Current module');
    const expand=make(root+';TreeExpander','Expand');
    const vendors=make(model+'pnlVendorsContainer;p.h;p.t','Components');
    const canvas=document.createElement('div');canvas.dataset.tid=model+'cmpDiagram';
@@ -82,8 +82,19 @@ async function connectionFixture(t,browser,scenario){
      wrapper.className='x-tree-animator-wrap';
      setTimeout(()=>{wrapper.className='';},350);
     }
-    item.onmousedown=()=>{audit.drags=(audit.drags??0)+1;drag=!item.closest('.x-tree-animator-wrap');};
+    item.onmousedown=()=>{
+     audit.drags=(audit.drags??0)+1;
+     drag=!item.closest('.x-tree-animator-wrap')&&!wrapper.getAnimations().some(a=>a.playState==='running');
+    };
    };
+   if(scenario==='sliding accordion'){
+    expand.onclick();
+    rootText.hidden=wrapper.hidden=true;
+    make(model+'pnlConnectionsContainer;p.h;p.t','Connections',()=>{
+     rootText.hidden=wrapper.hidden=false;
+     wrapper.animate([{transform:'translateY(160px)'},{transform:'none'}],450);
+    });
+   }
    vendors.onclick=()=>{wrapper.hidden=true;};
    if(scenario==='covered drop point'){
     const cover=document.createElement('div');
@@ -152,7 +163,7 @@ test('existing PostgreSQL link is reused after ReferenceInfo proves its GUID',as
 
 test('adds one PostgreSQL reference from the palette to a reachable canvas point',async t=>{
  const browser=await launchBrowser(t);
- for(const scenario of ['animated row','clipped row','covered drop point','masked graph'])await t.test(scenario,async t=>{
+ for(const scenario of ['sliding accordion','animated row','clipped row','covered drop point','masked graph'])await t.test(scenario,async t=>{
   const {page,invoke}=await connectionFixture(t,browser,scenario);
   const result=await invoke({connection_label:'Demo'});
   assert.equal(result.verified,true,JSON.stringify(result));

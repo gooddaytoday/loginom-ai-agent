@@ -155,24 +155,6 @@ async function resolvePostgresDatabaseConnection(page,t,read,runtime,poll,invent
     });
     const canvas=find(graphTid);
     const guard=async()=>{remaining();await quiet();need(await surface('workflow')&&same(entryGraph,await graph()),'Graph changed before reference placement');};
-    const sourceRow=find(item);
-    const source=await wait('settled connection palette item',async()=>{
-     if(!await sourceRow.isVisible())return null;
-     return sourceRow.evaluate(e=>{
-      if(e.closest('.x-tree-animator-wrap'))return null;
-      e.scrollIntoView({block:'nearest'});
-      const r=e.getBoundingClientRect();
-      let left=Math.max(r.left,0),top=Math.max(r.top,0),right=Math.min(r.right,innerWidth),bottom=Math.min(r.bottom,innerHeight);
-      for(let a=e.parentElement;a&&a!==document.documentElement;a=a.parentElement){
-       const s=getComputedStyle(a),bounds=a.getBoundingClientRect();
-       if(s.overflowX!=='visible'){left=Math.max(left,bounds.left);right=Math.min(right,bounds.right);}
-       if(s.overflowY!=='visible'){top=Math.max(top,bounds.top);bottom=Math.min(bottom,bounds.bottom);}
-      }
-      if(right<=left||bottom<=top)return null;
-      const x=(left+right)/2,y=(top+bottom)/2;
-      return e.contains(document.elementFromPoint(x,y))?{x,y}:null;
-     });
-    });
     const requested={x:128,y:Math.max(64,...entryGraph.nodes.map(n=>n.position.y))+160};
     const placement=position=>page.evaluate('('+visiblePlacement.toString()+')('+JSON.stringify(graphTid)+','+JSON.stringify(position)+','+
      [viewport,project,overflow,gap].map(fn=>fn.toString()).join(',')+')');
@@ -186,6 +168,29 @@ async function resolvePostgresDatabaseConnection(page,t,read,runtime,poll,invent
      await guard();
      ({point}=await placement(position));
     }
+
+    const sourceRow=find(item);
+    let previousBounds=null;
+    const source=await wait('settled connection palette item',async()=>{
+     const current=await sourceRow.isVisible()?await sourceRow.evaluate(e=>{
+      if(e.closest('.x-tree-animator-wrap'))return null;
+      e.scrollIntoView({block:'nearest'});
+      const r=e.getBoundingClientRect();
+      let left=Math.max(r.left,0),top=Math.max(r.top,0),right=Math.min(r.right,innerWidth),bottom=Math.min(r.bottom,innerHeight);
+      for(let a=e.parentElement;a&&a!==document.documentElement;a=a.parentElement){
+       const s=getComputedStyle(a),bounds=a.getBoundingClientRect();
+       if(s.overflowX!=='visible'){left=Math.max(left,bounds.left);right=Math.min(right,bounds.right);}
+       if(s.overflowY!=='visible'){top=Math.max(top,bounds.top);bottom=Math.min(bottom,bounds.bottom);}
+      }
+      if(right<=left||bottom<=top)return null;
+      const x=(left+right)/2,y=(top+bottom)/2;
+      return e.contains(document.elementFromPoint(x,y))?{x,y,bounds:[r.left,r.top,r.right,r.bottom]}:null;
+     }):null;
+     const settled=current&&previousBounds&&current.bounds.every((value,i)=>value===previousBounds[i]);
+     previousBounds=current?.bounds??null;
+     return settled?current:null;
+    });
+    await guard();
     remaining();
     need(point&&await sourceRow.evaluate((e,p)=>!e.closest('.x-tree-animator-wrap')&&e.contains(document.elementFromPoint(p.x,p.y)),source)
      &&await canvas.evaluate((e,p)=>e.contains(document.elementFromPoint(p.x,p.y)),point),'Connection drag controls are obscured');

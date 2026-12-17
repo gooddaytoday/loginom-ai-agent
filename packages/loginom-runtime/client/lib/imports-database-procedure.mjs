@@ -105,7 +105,8 @@ export async function configureDatabaseImportBrowser(page,t,readContext,runtime=
          finally{await result.ok.dispose();}
         }
         const clean=result.clean??await wait('cancelled login closed',closed,activationDeadline,true);
-        need(!clean.connected&&clean.connection===s.connection&&clean.page===s.page,'login prompt cleanup could not be verified');
+        need(!clean.connected&&clean.page===s.page&&(clean.connection===s.connection||clean.connection==='Ошибка'),
+         'login prompt cleanup could not be verified');
         return {verified:false,cleanup_complete:true,effect_possible:true,
          error:'Database import: PostgreSQL requested authentication. Enter the password directly in Studio, then retry.'};
        }finally{await before.dispose();}

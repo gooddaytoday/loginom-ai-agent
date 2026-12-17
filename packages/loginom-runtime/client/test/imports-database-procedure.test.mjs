@@ -84,6 +84,7 @@ test('PostgreSQL import selects a qualified table/view, rejects ambiguity and ca
   {table:'demo_items',error:/ambiguous.*schema.table/},
   {table:'public.demo_items',prompt:'with acknowledgement',error:/password directly in Studio/},
   {table:'public.demo_items',prompt:'without acknowledgement',error:/password directly in Studio/},
+  {table:'public.demo_items',prompt:'with connection error value',error:/password directly in Studio/},
  ];
  for(const example of cases)await t.test(example.prompt?'login prompt '+example.prompt:example.table,async t=>{
   const page=await browser.newPage();t.after(()=>page.close());
@@ -136,7 +137,8 @@ test('PostgreSQL import selects a qualified table/view, rejects ambiguity and ca
     controls.set(dialog.id,{el:{dom:dialog},$className:'bg.app.view.DBLoginPromptForm',title:'Подключение к БД',modal:true});
     make('DBLoginPromptForm;btnCancel','button','Отмена',dialog).onclick=()=>{
      audit.cancels++;dialog.remove();
-     if(prompt==='without acknowledgement')return;
+     if(prompt==='with connection error value')connection.value='Ошибка';
+     if(prompt!=='with acknowledgement')return;
      const error=make('msgbox');error.id='db-error';error.className='x-window';
      Object.assign(errorBox,{el:{dom:error},cfg:{},title:'Loginom 7.4.2'});controls.set(error.id,errorBox);
      make('msgbox;cnt','div','Подключение прервано',error);
