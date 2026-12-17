@@ -26,7 +26,7 @@ test('Dock admits a read of an existing Table in the prepared writable scenario'
 
 
 function tableFixture({warning=false,bytes,beforeStage,stagedBytes,rejectWidth,disconnect=false,onRecord,artifacts,
-  dateMaskClass='x-mask x-border-box'}={}) {
+  dateMaskClass='x-mask x-border-box',delayLaunch=false}={}) {
   const ui=createStudioFixture();
   const {document,globals,controller,workflow,components,workspaceContext}=ui;
   if (artifacts) workspaceContext.studioWorkspace.metadata.artifacts=artifacts;
@@ -46,7 +46,17 @@ function tableFixture({warning=false,bytes,beforeStage,stagedBytes,rejectWidth,d
   const dom=el=>({el:{dom:el}});
   const graph=tagged(document.body,prefix+';ModelForm;cmpDiagram');
   const drawing=tagged(graph,nodeTid);
-  const node={FGuid:identity.node_id,FCell:{},data:{Status:4}};
+  let pendingLaunch, transientMask, waits=0;
+  const settleLaunch=()=>{
+    const launch=pendingLaunch;
+    pendingLaunch=null;
+    launch?.();
+  };
+  const node={FGuid:identity.node_id,FCell:{},data:{
+    get Status() {
+      return pendingLaunch?Promise.resolve().then(()=>{settleLaunch();return 4;}):4;
+    },
+  }};
   const output={FGuid:port,parent:node,FCell:{parent:node.FCell},FType:1,data:{Socket:{Status:3}}};
   node.FPorts=[{FCollection:[output]}];
   scenario.FDiagram={FNodes:{FCollection:[node]},TestIdentifier:{GetId:()=>nodeTid+';Output_Data-0'},
@@ -84,11 +94,15 @@ function tableFixture({warning=false,bytes,beforeStage,stagedBytes,rejectWidth,d
     views.FActiveViewGuid=view;
     root.appendChild(table);
   }))};
-  tagged(graph,nodeTid+';Visualizers',()=>{
+  const openViews=()=>{
     graph.remove();
     document.body.appendChild(root);
     controller.FController=views;
     controller.Node.data.node={ParentNode:workflow,FGuid:identity.node_id,FModelNode:node.data};
+  };
+  tagged(graph,nodeTid+';Visualizers',()=>{
+    if (delayLaunch) pendingLaunch=openViews;
+    else openViews();
   });
   const crumb='MF;SourceBreadcrumb';
   tagged(document.body,crumb,()=>{
@@ -247,7 +261,15 @@ function tableFixture({warning=false,bytes,beforeStage,stagedBytes,rejectWidth,d
     evaluate:async code=>structuredClone(await runInNewContext(code,globals)),
     mouse:{click:async(x,y)=>document.elementFromPoint(x,y).click?.()},
     waitForEvent:()=>new Promise(resolve=>{resolveDownload=resolve;}),
-    waitForTimeout:async ms=>{elapsed+=ms*150;},
+    waitForTimeout:async ms=>{
+      waits++;
+      if (pendingLaunch) settleLaunch();
+      else if (transientMask) {
+        transientMask.remove();
+        transientMask=null;
+      }
+      else elapsed+=ms*150;
+    },
   };
   const runtime=createActionRuntime({studioWorkspace:workspaceContext.studioWorkspace,onRecord,
     pinned:{actions:new Map(),selectors:new Map()},execute:async code=>{
@@ -263,6 +285,18 @@ function tableFixture({warning=false,bytes,beforeStage,stagedBytes,rejectWidth,d
     }});
   return {runtime,clicks,applies:()=>applies,staged:()=>staged,deleted:()=>deleted,
     modals:()=>document.querySelectorAll('.x-window').length,
+    openTable({foreign=false,masked=false}={}) {
+      // Another Dock tool can open this card without setting prepare.tableTarget.
+      openViews();
+      card.ViewerCard.FView.el.dom.click();
+      if (foreign) controller.Node.data.node.ParentNode={};
+      if (masked) {
+        table.setAttribute('class','bg-mask-message');
+        transientMask=tagged(document.body,'transition-mask',null,null,'x-mask');
+      }
+    },
+    tableOpen:()=>controller.FController===views && views.FActiveViewGuid===view,
+    waits:()=>waits,
     run:args=>runtime.runStudioOp(operation(),{...identity,operation_id:'layout-'+ ++seq,...args})};
 }
 
@@ -276,6 +310,39 @@ test('reads exact names and labels through the Dock action runtime',async()=>{
   assert.deepEqual(result.output.columns[1],{name:'Amount',label:'Precise amount',data_type:3,visible:true,
     pinned:false,order_index:1,width:null,auto_width:true,use_custom_format:false,display_format:null});
   assert.equal(result.output.package_saved,false);
+});
+
+test('waits for ViewsForm before reading inventory when reopening a Table',async()=>{
+  const ui=tableFixture({delayLaunch:true});
+  for (let attempt=0;attempt<2;attempt++) {
+    const result=await ui.run({action:'read',return_to_scenario:true});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.returned_to_scenario,true);
+  }
+});
+
+test('formats a Table after navigating back from ViewsForm left by another tool',async()=>{
+  for (const return_to_scenario of [false,true]) {
+    const ui=tableFixture();
+    ui.openTable({masked:!return_to_scenario});
+    const result=await ui.run({action:'format',format:{columns:[{column:'Amount',width:175}]},return_to_scenario});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.columns.find(row=>row.name==='Amount').width,175);
+    assert.equal(result.output.returned_to_scenario,return_to_scenario);
+    assert.equal(ui.tableOpen(),!return_to_scenario);
+    assert.equal(ui.waits(),return_to_scenario?0:1);
+  }
+});
+
+test('refuses a ViewsForm outside the prepared scenario without waiting or applying Format',async()=>{
+  const ui=tableFixture();
+  ui.openTable({foreign:true});
+  const result=await ui.run({action:'format',format:{columns:[{column:'Amount',width:175}]}});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'VISUALIZER_SCENARIO_REQUIRED');
+  assert.equal(ui.tableOpen(),true);
+  assert.equal(ui.waits(),0);
+  assert.equal(ui.applies(),0);
 });
 
 test('applies layout, refuses invalid visibility and numbering before clicks, and restores columns',async()=>{

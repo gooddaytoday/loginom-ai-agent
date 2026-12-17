@@ -1,8 +1,31 @@
 // Reuse Table navigation and its output/card binding, then operate on the bound BrowseView.
 export async function layoutSurface(rt,state,navigate,plan,edit,buttons,formatKeys,isExportWarning) {
   const {step,arg,task,view}=state, q=task.parameters;
-  const {requireSession,all,one,native,hitPoint,classifyOverlays,readCompleteStoreRows,need,text}=rt;
-  const {prepare,model}=requireSession({allowNested:true});
+  const {requireSession,visible,all,exact,one,native,hitPoint,classifyOverlays,readCompleteStoreRows,need,text}=rt;
+  const scenarioRequired={refusal:'VISUALIZER_SCENARIO_REQUIRED'};
+  let session;
+  try { session=requireSession({allowNested:true}); }
+  catch (error) {
+    if (step!=='target') throw error;
+    return classifyOverlays().hasBlockingOverlay?null:scenarioRequired;
+  }
+  const {prepare,app,model,active,workflow,prefix}=session;
+  const tag=el=>el?.getAttribute('data-tid')??'';
+  const isViews=model?.constructor?.name==='ViewsForm';
+  const scenarioBreadcrumb=()=>{
+    const viewsRoot=model?.FView?.el?.dom;
+    // requireSession already checked the active node's ParentNode chain.
+    if (!isViews || active===workflow || !visible(viewsRoot) || tag(viewsRoot)!==prefix+';ViewsForm') return null;
+    const base=model.FViewDescList?.[model.FActiveViewGuid]?.BaseView;
+    const tableRoot=base?.constructor?.name==='BrowseView'?base.FView?.el?.dom:null;
+    const overlay=classifyOverlays();
+    if (overlay.foreignDialogs.length || overlay.menus.length || overlay.blockingMasks.some(el=>
+      el!==tableRoot || !viewsRoot.contains(el) || !el.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)')))
+      return null;
+    const tid=task.workflowRef.navigation_path?.at(-1)?.tid;
+    const el=tid?one(exact(tid)):null;
+    return native(el)?._node?.data?.node===workflow?hitPoint(el):null;
+  };
   if (step==='remember') {
     if (arg.cleanup_complete) prepare.tableLayoutProof={id:task.operationId,result:arg};
     return true;
@@ -19,12 +42,22 @@ export async function layoutSurface(rt,state,navigate,plan,edit,buttons,formatKe
     }
     return result;
   }
-  if (['target','stable_graph','select_node','launch','inventory','card','breadcrumb'].includes(step))
+  // Studio switches the active model asynchronously after launching Views.
+  if (['inventory','card'].includes(step) && !isViews) return null;
+  if (['select_node','launch'].includes(step) && model?.constructor?.name!=='ModelForm') return null;
+  if (step==='breadcrumb') return (isViews?await navigate(rt,state):null)??scenarioBreadcrumb();
+  if (step==='target') {
+    const found=await navigate(rt,state);
+    if (found) return found;
+    if (scenarioBreadcrumb()) return {return_to_graph:true};
+    const onGraph=active===workflow && model instanceof app.ModelForm;
+    return onGraph || classifyOverlays().hasBlockingOverlay?null:scenarioRequired;
+  }
+  if (['stable_graph','select_node','launch','inventory','card'].includes(step))
     return navigate(rt,state);
   if (!await navigate(rt,{...state,step:'preflight'})) return null;
   const base=model.FViewDescList?.[view]?.BaseView;
   const root=base.FView.el.dom;
-  const tag=el=>el?.getAttribute('data-tid')??'';
   const ends=(tag,suffix)=>tag===suffix || tag.endsWith(';'+suffix);
   const component=(scope,id,parent='')=>native(one(all('[data-tid]',scope)
     .filter(el=>ends(tag(el),parent?parent+';'+id:id)),id));
@@ -262,8 +295,20 @@ export async function runTableLayout(page,task,runtime,poll,evaluate,surface,rec
   };
   if (task.verifyOnly) return step('recover');
   try {
-    const target=await step('target');
-    if (!target || target.refusal) throw Error(target?.refusal??'VISUALIZER_SCENARIO_REQUIRED');
+    const findTarget=()=>poll(page,Math.min(task.deadline-5000,Date.now()+5000),()=>step('target'),{label:'Table target'})
+      .catch(error=>{
+        if (error.message==='Timed out waiting for Table target') return null;
+        throw error;
+      });
+    let target=await findTarget();
+    if (target?.return_to_graph) {
+      await click('breadcrumb');
+      await get('stable_graph');
+      target=await findTarget();
+    }
+    if (!target || target.return_to_graph || target.refusal==='VISUALIZER_SCENARIO_REQUIRED')
+      return outcome('NOT_APPLIED',{},'VISUALIZER_SCENARIO_REQUIRED');
+    if (target.refusal) throw Error(target.refusal);
     ({port,view}=target);
     if (!view) {
       const selection=await get('select_node');
