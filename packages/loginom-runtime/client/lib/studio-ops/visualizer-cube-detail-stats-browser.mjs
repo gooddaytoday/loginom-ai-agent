@@ -111,13 +111,19 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
   if (!detailingOpen || det.FDetailingType !== 2 || det.FCoordsDirty || det.FShowDirty || det.FDetailingTypeDirty
     || manager.FDisposed || manager.FState !== manager.FAppliedState || manager.FAppliedState?.Status !== 4
     || st?.FStatus !== 4 || !root.contains(dom(st.FView)) || !toolbar) return null;
-  const inColumns = suffix(dom(st.FView), 'grdStatisticsInColumns');
-  const inRows = suffix(dom(st.FView), 'grdStatisticsInRows');
-  if (Boolean(inColumns) === Boolean(inRows)) return null;
+  const activeGrid = id => {
+    const element = suffix(dom(st.FView), id);
+    // ExtJS can move a grid offscreen while it still passes the visibility check.
+    return element?.closest('.x-hidden-offsets,.x-hide-display,.x-hide-visibility') ? null : element;
+  };
+  const inColumns = activeGrid('grdStatisticsInColumns');
+  const inRows = activeGrid('grdStatisticsInRows');
+  const statsInRows = Boolean(inRows);
+  if (Boolean(inColumns) === statsInRows) return null;
 
   if (step === 'detail_toggle') {
     const element = tool(toggle[arg.name]);
-    if (arg.name === 'stats_in_rows') return arg.value === Boolean(inRows) || point(element);
+    if (arg.name === 'stats_in_rows') return arg.value === statsInRows || point(element);
     const button = native(element);
     if (button?.enableToggle && button.pressed === arg.value) return true;
     if (button && !button.disabled && !button.isDisabled?.() && (button.enableToggle || arg.value)) return point(element);
@@ -125,13 +131,12 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
   }
   if (step === 'detail_tune_open') return point(tool(arg === 'fields' ? 'btnShowTuneColumns' : 'btnShowTuneStatistics'));
   if (step === 'detail_histogram_field') {
+    if (!inColumns) return null;
     const columnGrid = native(inColumns);
     const store = columnGrid?.getStore?.();
     const record = rows(store)?.find(record => record.data?.Name === arg);
     if (!record) return { refusal: 'CUBE_FIELD_UNAVAILABLE' };
-    const tid = ';colDisplayName_' + arg;
-    const el = one(tagged(dom(st.FView), tid).filter(el =>
-      tag(el).includes(';grdStatisticsInColumns;')));
+    const el = suffix(inColumns, 'colDisplayName_' + arg);
     if (!hitPoint(el)) {
       columnGrid.ensureVisible?.(record);
       return null;
@@ -209,7 +214,7 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
     if (!row_count && export_available) return null;
     return {
       cell: arg ?? null, row_count, export_available, statistics_status: row_count ? 'computed' : 'not_computed',
-      stats_in_rows: Boolean(inRows), fields: field_stats.map(field => field.name), statistics,
+      stats_in_rows: statsInRows, fields: field_stats.map(field => field.name), statistics,
       extract_unique: checked('extract_unique', data => data?.UniqueCount != null && data.UniqueCount >= 0),
       order_statistics: checked('order_statistics', data => data?.HasOrderStatistics === true),
       splitter_height: Math.round(suffix(root, 'pnlDetailing')?.getBoundingClientRect().height || 0) || null,

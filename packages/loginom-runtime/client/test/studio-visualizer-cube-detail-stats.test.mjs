@@ -87,7 +87,8 @@ test('the typed operation waits for the selected statistics and reads native val
     getStore: () => fieldStore, getSelectionModel: () => ({ getSelection: () => selected }),
   } });
   const rows = addElement(embedded, 'div', { tid: statTid + ';grdStatisticsInRows' });
-  rows.style.display = 'none';
+  // ExtJS keeps both grids in the DOM and moves the inactive one offscreen.
+  rows.classList.add('x-hidden-offsets');
   const fieldLabel = addElement(columns, 'span', { tid: statTid + ';grdStatisticsInColumns;colDisplayName_Amount' });
   const transpose = addElement(toolbar, 'button', { tid: statTid + ';btnStatisticsInRows' });
   const showHistogram = addElement(toolbar, 'button', { tid: statTid + ';btnShowHistogram' });
@@ -173,11 +174,16 @@ test('the typed operation waits for the selected statistics and reads native val
     }],
     [cell, () => { det.FCoordsDirty = true; manager.FState = { Status: 4 }; }],
     [transpose, () => {
-      const wasInRows = rows.style.display === 'block';
-      rows.style.display = wasInRows ? 'none' : 'block';
-      columns.style.display = wasInRows ? 'block' : 'none';
+      const active = rows.classList.contains('x-hidden-offsets') ? columns : rows;
+      const inactive = active === columns ? rows : columns;
+      active.classList.add('x-hidden-offsets');
+      inactive.classList.remove('x-hidden-offsets');
     }],
-    [fieldLabel, () => selected.splice(0, 1, fieldStore.getData().items[0])],
+    [fieldLabel, () => {
+      assert.equal(columns.classList.contains('x-hidden-offsets'), false);
+      assert.equal(rows.classList.contains('x-hidden-offsets'), true);
+      selected.splice(0, 1, fieldStore.getData().items[0]);
+    }],
     [showHistogram, () => {
       histogram.style.display = histogram.style.display === 'none' ? 'block' : 'none';
       apply.style.display = histogram.style.display;
@@ -224,6 +230,7 @@ test('the typed operation waits for the selected statistics and reads native val
   await assert.rejects(runtime.runStudioOp(op, { ...request, field: 'Amount' }), /require action=histogram/);
   const result = await runtime.runStudioOp(op, request);
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.stats_in_rows, false);
   assert.equal(result.output.row_count, 2);
   assert.deepEqual(result.output.fields, ['Amount', 'V']);
   assert.deepEqual(result.output.statistics, [2, 4, 14]);
@@ -248,6 +255,12 @@ test('the typed operation waits for the selected statistics and reads native val
   assert.equal(histogram.style.display, 'none');
   assert.equal(chart.output.stats_in_rows, true);
   assert.equal(chart.output.package_saved, false);
+
+  const columnsAgain = await runtime.runStudioOp(op, {
+    ...request, operation_id: 'detail-configure-columns', action: 'configure', stats_in_rows: false,
+  });
+  assert.equal(columnsAgain.status, 'SUCCEEDED', JSON.stringify(columnsAgain.error));
+  assert.equal(columnsAgain.output.stats_in_rows, false);
 
   const { cubeDetailStatsSurface } = await import('../lib/studio-ops/visualizer-cube-detail-stats-browser.mjs');
   const { studioBrowserRuntime } = await import('../lib/studio-ops/shared-browser.mjs');
