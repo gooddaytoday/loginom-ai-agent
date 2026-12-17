@@ -108,6 +108,7 @@ export function tableFilter() {
       || overlay.blockingMasks.some(el=>!filterDialog.contains(el) || rt.text(el))) return null;
     if (step==='nested_closed') return !nested;
     const rows=dataRows(ctrl.FFilterItemsStore);
+    if (step==='filter_rows') return rows?.length===arg;
     const fieldRows=dataRows(ctrl.FColumnInfoStore);
     if (!rows || !fieldRows) return null;
     const grid=component(filterDialog,'BrowseFilter');
@@ -210,12 +211,9 @@ export function tableFilter() {
           // Studio loads condition rows before inserting the OR separators.
           let savedGroups=savedCount>0?1:0;
           for (let index=1;index<savedCount;index++) {
+            // Studio owns this shared proxy, and dispose would disconnect it.
             const item=await savedColumns.getItem(index);
-            try {
-              if (await item.get_ConcatenationType?.()===1) savedGroups++;
-            } finally {
-              await item.dispose?.();
-            }
+            if (await item.get_ConcatenationType?.()===1) savedGroups++;
           }
           if (groups.length!==savedGroups) return null;
         }

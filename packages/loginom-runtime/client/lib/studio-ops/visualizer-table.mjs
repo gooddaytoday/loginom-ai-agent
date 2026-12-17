@@ -256,7 +256,10 @@ async function runTable(page,task,runtime,poll,evaluate,surface,groupsMatch,rece
         return await refuse('TABLE_FILTER_VALUE_INVALID');
       }
       if (!groupsMatch(initial.groups,groups,initial.fields)) {
-        for (let index=initial.rows-1;index>=0;index--) await click('filter_delete',index);
+        for (let index=initial.rows-1;index>=0;index--) {
+          await click('filter_delete',index);
+          await wait('filter_rows',index);
+        }
         let index=0;
         for (const [groupIndex,group] of groups.entries()) {
           if (groupIndex) {

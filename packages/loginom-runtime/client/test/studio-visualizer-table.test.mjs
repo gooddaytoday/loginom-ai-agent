@@ -60,6 +60,7 @@ test('disabling a filter waits for its saved condition to load',async()=>{
 test('disabling a filter waits for the saved OR separator',async()=>{
   const fixture=tableFixture({enabled:true,delayedOr:true});
   const result=await fixture.run({action:'filter',filter:{enabled:false}});
+  assert.equal(fixture.savedFilterDisposals(),0,'saved filter proxies are owned by Studio');
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.deepEqual(result.output.filter,{
     enabled:false,condition_count:2,groups:[
@@ -79,8 +80,8 @@ test('a filter type error leaves the editor and saved conditions intact',async()
   assert.equal(fixture.applies(),0);
 });
 
-test('filter editors apply string and integer comparisons before clearing the conditions',async()=>{
-  const fixture=tableFixture();
+test('filter editors wait for pending deletions when replacing and clearing conditions',async()=>{
+  const fixture=tableFixture({delayedDelete:true});
   const groups=[[{field:'City',operator:'=',value:'A',case_sensitive:true},
     {field:'ID',operator:'>',value:100}]];
   const result=await fixture.run({action:'filter',filter:{groups}});
@@ -200,14 +201,14 @@ test('UTF-8 receipt bounding works in the serialized browser with whole groups a
 
 function tableFixture({
   enabled=false,emptyFilter=false,repeatedCity=false,panelMask=false,listMask,delayedFilter=false,delayedOr=false,
-  reopenedSort=false,
+  delayedDelete=false,reopenedSort=false,
 }={}) {
   const ui=createStudioFixture();
   const {document,globals,controller,workflow,workspaceContext,makeStore}=ui;
   const scenario=controller.FController, prefix='MF;TF-1', nodeTid=prefix+';Graph;Source';
   const viewsTid=prefix+';ViewsForm', port='11111111-1111-1111-1111-111111111111';
   const view='22222222-2222-2222-2222-222222222222';
-  let serial=0, operation=0, applied=0;
+  let serial=0, operation=0, applied=0, savedFilterDisposals=0;
   const onPoll=[];
   const add=(parent,tid,click,ext=null,className='',tag='div')=>{
     const el=ui.addElement(parent,tag,{tid,ext,className});
@@ -278,7 +279,8 @@ function tableFixture({
     FBrowseViewFilter:{get_Enabled:async()=>enabled},
   });
   if (delayedOr) base.FBrowseViewFilterController.FFilterColumns.getItem=async index=>({
-    get_ConcatenationType:async()=>index===1?1:0,dispose:async()=>{},
+    get_ConcatenationType:async()=>index===1?1:0,
+    dispose:async()=>{savedFilterDisposals++;},
   });
   base.FBrowseViewPagingPanel={Owner:base,SetPageIndex:setPage};
   const card={PortPanel:panel,Vendor:new BrowseViewVendor(),BaseView:base};
@@ -349,7 +351,14 @@ function tableFixture({
     row.el=add(filterGrid,null);
     const cell=add(row.el,null,null,null,'','td');
     cell.setAttribute('data-columnid','colDelete');
-    add(cell,null,()=>{draftConditions=draftConditions.filter(item=>item!==row);row.el.remove();},null,'x-action-col-icon');
+    add(cell,null,()=>{
+      const remove=()=>{
+        draftConditions=draftConditions.filter(item=>item!==row);
+        row.el.remove();
+      };
+      if (delayedDelete) onPoll.push(remove);
+      else remove();
+    },null,'x-action-col-icon');
     return row.el;
   };
   const filterGrid=add(modal,filterTid+';BrowseFilter',null,{
@@ -596,7 +605,8 @@ function tableFixture({
       class PollClock extends Date { static now(){return Date.now()+elapsed;} }
       return runInNewContext(code,{Date:PollClock})(page);
     }});
-  return {applies:()=>applied,missToastClosed:()=>missToast?.isConnected===false,
+  return {applies:()=>applied,savedFilterDisposals:()=>savedFilterDisposals,
+    missToastClosed:()=>missToast?.isConnected===false,
     run:args=>runtime.runStudioOp(findStudioOp('dock_visualizer_table'),{
       operation_id:'table-'+ ++operation,document_id:'doc-1',workflow_id:'wf-1',
       node_id:'source',output_port:'Output_Data-0',...args,
