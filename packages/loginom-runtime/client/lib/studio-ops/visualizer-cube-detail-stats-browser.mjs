@@ -156,15 +156,17 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
   }
   if (step === 'detail_snapshot') return snapshot();
 
-  function rows(store) {
+  function rows(store, emptySearch = false) {
     const complete = readCompleteStoreRows(store, { maxItems: Number.MAX_SAFE_INTEGER });
     if (complete.complete) return complete.items;
     // The local Ext stores may be populated via setData rather than load.
-    if (!store || store.isLoading?.() || store.isBufferedStore || store.isFiltered?.()
+    if (!store || store.isLoading?.() || store.isBufferedStore
       || store.getRemoteFilter?.() || store.getProxy?.()?.enablePaging) return null;
-    const records = store.getRange?.();
-    return Array.isArray(records) && records.length === store.getCount?.()
-      && !(store.getTotalCount?.() > records.length) ? records : null;
+    const source = store.getData?.()?.getSource?.()?.items;
+    const records = source ?? store.getRange?.();
+    if (!Array.isArray(records) || store.getTotalCount?.() > records.length) return null;
+    if (source) return records;
+    return records.length === store.getCount?.() && (!store.isFiltered?.() || emptySearch) ? records : null;
   }
 
   function scalar(value) {
@@ -224,20 +226,26 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
 
   function tuneRecords() {
     const recordGrid = native(suffix(dialog, 'grdRecords'));
-    const records = rows(recordGrid?.getStore?.());
+    const search = native(suffix(dialog, 'txtFilterField'));
+    const records = rows(recordGrid?.getStore?.(), !search?.getValue?.());
     const column = recordGrid?.getColumnManager?.().getColumns().find(c => tag(dom(c))?.endsWith(';colSelectFlag'));
     const property = column?.getDataIndex?.() ?? column?.dataIndex;
     if (!records || !property) return null;
     const keys = records.map(record => String(record.getId()));
+    if (step === 'detail_tune_confirm') {
+      const record = records[keys.indexOf(arg.key)];
+      return record != null && Boolean(record.get(property)) === arg.value;
+    }
     const wanted = new Set(arg.values.map(String));
     if (new Set(keys).size !== records.length || [...wanted].some(key => !keys.includes(key))) {
       return { refusal: 'CUBE_FIELD_UNAVAILABLE' };
     }
     const index = records.findIndex((record, index) => Boolean(record.get(property)) !== wanted.has(keys[index]));
     if (index < 0) return true;
-    const tid = ';colSelectFlag_' + keys[index];
-    const flag = one(tagged(dialog, tid));
-    if (hitPoint(flag)) return hitPoint(flag);
+    const key = keys[index];
+    const flag = one(tagged(dialog, ';colSelectFlag_' + key));
+    const target = hitPoint(flag);
+    if (target) return { ...target, change: { key, value: wanted.has(key) } };
     recordGrid.ensureVisible?.(records[index]);
     return null;
   }

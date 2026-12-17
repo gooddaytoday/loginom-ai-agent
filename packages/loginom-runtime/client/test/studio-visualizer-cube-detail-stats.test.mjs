@@ -92,6 +92,8 @@ test('the typed operation waits for the selected statistics and reads native val
   const fieldLabel = addElement(columns, 'span', { tid: statTid + ';grdStatisticsInColumns;colDisplayName_Amount' });
   const transpose = addElement(toolbar, 'button', { tid: statTid + ';btnStatisticsInRows' });
   const showHistogram = addElement(toolbar, 'button', { tid: statTid + ';btnShowHistogram' });
+  const tuneFields = addElement(toolbar, 'button', { tid: statTid + ';btnShowTuneColumns' });
+  const tuneStatistics = addElement(toolbar, 'button', { tid: statTid + ';btnShowTuneStatistics' });
   const extractUnique = addElement(toolbar, 'button', { tid: statTid + ';btnExtractUniqueValues',
     ext: { enableToggle: false, disabled: true } });
   const orderStatistics = addElement(toolbar, 'button', { tid: statTid + ';btnCalculateOrderStatistics',
@@ -163,7 +165,8 @@ test('the typed operation waits for the selected statistics and reads native val
     FPortList: { [portGuid]: { Type: 0, Panel: panel } }, FActiveViewGuid: guid,
     FViewDescList: { [guid]: { PortPanel: panel, Vendor: new CubeViewVendor(), BaseView: base } },
   });
-  const controls = [cell, transpose, fieldLabel, showHistogram, apply, enableDetailing, extractUnique, orderStatistics];
+  const controls = [cell, transpose, fieldLabel, showHistogram, apply, enableDetailing, extractUnique, orderStatistics,
+    tuneFields, tuneStatistics];
   controls.forEach((element, index) => { element.rect = { x: 100 + 50 * index, y: 120, width: 30, height: 15 }; });
   document.elementFromPoint = x => controls[Math.floor((x - 100) / 50)];
   const click = new Map([
@@ -190,6 +193,48 @@ test('the typed operation waits for the selected statistics and reads native val
     }],
     [apply, () => { apply.style.display = 'none'; }],
   ]);
+  let pendingSelection;
+  const selectorClicks = [];
+  const addSelector = (button, config, key, withSource) => {
+    const tid = cubeTid + ';ModalWindow_RecordsSelector';
+    const dialog = addElement(document.body, 'div', { tid, attrs: { role: 'dialog' } });
+    dialog.style.display = 'none';
+    const configRecords = config.getData().items;
+    const records = configRecords.map(({ data }) => ({
+      selected: data.Visible, getId: () => data[key], get(property) { return this[property]; },
+    }));
+    // The local search filter is installed even when there is no search text.
+    const visibleRows = withSource ? records.slice(0, 2) : records;
+    const store = makeStore(records, { filtered: true, loaded: false, visibleRows });
+    store.getRange = () => visibleRows;
+    if (!withSource) store.getData = () => ({ items: records });
+    addElement(dialog, 'input', { tid: tid + ';txtFilterField', ext: { getValue: () => withSource ? 'search' : '' } });
+    const column = addElement(dialog, 'div', { tid: tid + ';grdRecords;colSelectFlag' });
+    addElement(dialog, 'div', { tid: tid + ';grdRecords', ext: {
+      getStore: () => store,
+      getColumnManager: () => ({ getColumns: () => [{ el: { dom: column }, dataIndex: 'selected' }] }),
+    } });
+    const addControl = (name, handler) => {
+      const element = addElement(dialog, 'button', { tid: tid + ';' + name });
+      element.rect = { x: 100 + 50 * controls.length, y: 120, width: 30, height: 15 };
+      controls.push(element);
+      click.set(element, handler);
+    };
+    visibleRows.forEach(record => addControl('colSelectFlag_' + record.getId(), () => {
+      selectorClicks.push(record.getId());
+      assert.equal(pendingSelection, undefined, 'Wait for the previous checkbox change before clicking again');
+      pendingSelection = { record, polls: 0 };
+    }));
+    addControl('btnApply', () => {
+      assert.equal(pendingSelection, undefined, 'Wait for the last checkbox change before applying');
+      configRecords.forEach(({ data }, index) => { data.Visible = records[index].selected; });
+      dialog.style.display = 'none';
+    });
+    addControl('btnCancel', () => { dialog.style.display = 'none'; });
+    click.set(button, () => { dialog.style.display = 'block'; });
+  };
+  addSelector(tuneFields, st.FConfigController.FStatViewColumns, 'Name', false);
+  addSelector(tuneStatistics, st.FConfigController.FStatIndicatorsConfig, 'Index', true);
   let sliceRows = 2;
   const page = {
     ...f.page,
@@ -199,6 +244,14 @@ test('the typed operation waits for the selected statistics and reads native val
     },
     mouse: { click: async (x, y) => click.get(document.elementFromPoint(x, y))() },
     waitForTimeout: async () => {
+      if (pendingSelection) {
+        if (++pendingSelection.polls === 2) {
+          const { record } = pendingSelection;
+          record.selected = !record.selected;
+          pendingSelection = undefined;
+        }
+        return;
+      }
       if (histogram.style.display === 'block' && !det.FCoordsDirty) {
         assert.ok(histogramWaits < 3, 'All histogram records are available now');
         histogramWaits++;
@@ -281,4 +334,14 @@ test('the typed operation waits for the selected statistics and reads native val
   assert.equal(empty.output.statistics_status, 'not_computed');
   assert.equal(empty.output.export_available, false);
   assert.deepEqual(empty.output.field_stats.map(field => field.values), [{}, {}]);
+
+  sliceRows = 2;
+  const tuned = await runtime.runStudioOp(op, {
+    ...request, operation_id: 'detail-tune', action: 'configure', fields: ['Amount'], statistics: [14],
+  });
+  assert.deepEqual(selectorClicks, ['V', 2, 4], 'Each changed checkbox receives exactly one click');
+  assert.equal(tuned.status, 'SUCCEEDED', JSON.stringify(tuned.error));
+  assert.deepEqual(tuned.output.fields, ['Amount']);
+  assert.deepEqual(tuned.output.statistics, [14]);
+  assert.equal(tuned.output.package_saved, false);
 });

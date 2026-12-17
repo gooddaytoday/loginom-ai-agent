@@ -224,7 +224,11 @@ async function runCubeDetailStats(page, task, runtime, poll, evaluate, surface, 
       dialogOpen = true;
       await control('detail_tune_open', name);
       changed = true;
-      while (await control('detail_tune_set', { values: q[name] }) !== true) {}
+      while (true) {
+        const next = await control('detail_tune_set', { values: q[name] });
+        if (next === true) break;
+        await wait('detail_tune_confirm', next.change);
+      }
       await control('detail_tune_apply');
       await wait('detail_tune_closed');
       dialogOpen = false;
