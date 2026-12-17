@@ -297,8 +297,8 @@ export const connectionRestWizardOp = {
 function createRestTextRedactor(createTextRedactor) {
   const { text, secretField } = createTextRedactor();
   const marker = '[redacted]';
-  const credentialName = /(?:^|[_-])(?:auth|key|sig|signature|credential)(?:$|[_-])/i;
-  const sensitive = key => secretField(key) || credentialName.test(key);
+  const credentialName = /(?:^|[_-])(?:auth|key|sig|signature|credential|code)(?:$|[_-])/i;
+  const sensitive = key => secretField(key) || credentialName.test(key.replace(/([a-z])([A-Z])/g, '$1_$2'));
   const parts = /(https?:\/\/[^\s<>"`]+|\b(?:access[_-]?token|token|api[_-]?key|password|passwd|secret|auth|key|sig|signature|credential)\s*=\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&}]+))/gi;
 
   return value => value.split(parts).map((part, index) => {
@@ -314,10 +314,12 @@ function createRestTextRedactor(createTextRedactor) {
         if (secretField(decoded) || [...decoded.matchAll(/;([^;=]+)=/g)].some(([, key]) => sensitive(key)))
           return url.origin + '/';
       }
-      for (const key of new Set(url.searchParams.keys())) {
-        if (sensitive(key)) url.searchParams.set(key, marker);
-      }
-      if (/(?:token|password|passwd|secret|key|auth|sig|credential|cookie)/i.test(decodeURIComponent(url.hash)))
+      const query = new URLSearchParams(Array.from(url.searchParams, ([key, value]) => [
+        key, sensitive(key) ? marker : text(value),
+      ])).toString();
+      if (query !== url.searchParams.toString()) url.search = query;
+      const fragment = decodeURIComponent(url.hash);
+      if (/(?:token|password|passwd|secret|key|auth|sig|credential|cookie)/i.test(fragment) || text(fragment) !== fragment)
         url.hash = marker;
       return url.href === original ? part : url.href.replaceAll('%5Bredacted%5D', marker);
     } catch { return '[URL omitted: invalid]'; }
@@ -678,7 +680,7 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
         await requireState('scenario');
         clean = true;
         if (row) {
-          const preserveStatus = action === 'cancel' || (action === 'read' && target.status !== 'on');
+          const preserveStatus = ['cancel', 'read'].includes(action) && target.status !== 'on';
           if ((preserveStatus && row.status !== target.status) || (row.status === 'on') !== (action === 'connect')) {
             effect = true;
             throw Error('REST_UNCONFIRMED');

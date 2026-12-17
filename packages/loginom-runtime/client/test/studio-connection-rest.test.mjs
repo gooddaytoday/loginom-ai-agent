@@ -103,6 +103,7 @@ function restFixture({ refuseFill = false, blockDeactivation = false, skipDeacti
   globals.Date = { now: () => tick };
   globals.CSS = { escape: value => value };
   globals.URL = URL;
+  globals.URLSearchParams = URLSearchParams;
   const el = (root, tid, attrs = {}) => f.addElement(root, 'div', { tid, ...attrs });
   const cmp = node => components.get(node.id);
   const button = (root, tid, text, click) => {
@@ -507,6 +508,22 @@ test('handles deactivation with panel masks only after explicit opt-in and disco
   assert.equal((await fixture.run('disconnect', selected)).effect_possible, false);
 });
 
+test('discards a REST draft after explicitly allowing deactivation of the active card', async () => {
+  const fixture = restFixture();
+  const created = await fixture.run('create', { settings: { base_url: 'https://example.invalid/saved' } });
+  const selected = { connection_id: created.output.connection_id };
+  assert.equal((await fixture.run('connect', selected)).output.active, true);
+  const result = await fixture.run('cancel', {
+    ...selected, allow_deactivate: true, settings: { base_url: 'https://example.invalid/trial' },
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.active, false);
+  assert.equal(result.output.status, 'untested');
+  assert.equal(result.effect_possible, true);
+  assert.deepEqual(result.output.settings, created.output.settings);
+  assert.equal(fixture.saves(), 1);
+});
+
 test('leaves the REST card active when a loading mask blocks the deactivation dialog', async () => {
   const fixture = restFixture({ blockDeactivation: true });
   const created = await fixture.run('create', { settings: { base_url: 'https://example.invalid' } });
@@ -578,6 +595,35 @@ test('preserves valid REST URLs and masks legacy credentials when the runner VM 
   assert.equal(patched.status, 'SUCCEEDED', JSON.stringify(patched));
   assert.equal(patched.output.settings.base_url, cleanURL + '&access_token=[redacted]');
   assert.equal(row.config.url, base_url);
+});
+
+test('masks REST URL codes, camelCase credentials and token values in receipts', async () => {
+  const fixture = restFixture();
+  const base = 'https://example.invalid/api/:code';
+  const created = await fixture.run('create', { settings: { base_url: base } });
+  assert.equal(created.status, 'SUCCEEDED', JSON.stringify(created));
+  const selected = { connection_id: created.output.connection_id };
+  const row = fixture.rows[0];
+  const fixtureSuffix = 'fixture'.repeat(3);
+  const url = base + '?code=fixture-code&authKey=fixture-key&q=Bearer%20fixture-bearer&q=plain'
+    + '&basic=Basic%20fixture-basic&client=sk-' + fixtureSuffix + '&git=glpat-' + fixtureSuffix
+    + '#ghp_' + fixtureSuffix;
+  const expected = base + '?code=[redacted]&authKey=[redacted]&q=[redacted]&q=plain'
+    + '&basic=[redacted]&client=[redacted]&git=[redacted]#[redacted]';
+
+  for (const [savedUrl, safeUrl] of [[url, expected], [base + ';code=fixture-matrix', 'https://example.invalid/']]) {
+    const title = 'REST: ' + savedUrl;
+    Object.assign(row.config, { url: savedUrl, title, comment: 'error code=6' });
+    Object.assign(row.data, { Title: title, ConnectionPath: savedUrl });
+
+    const result = await fixture.run('read', selected);
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.label, 'REST: ' + safeUrl);
+    assert.equal(result.output.settings.title, 'REST: ' + safeUrl);
+    assert.equal(result.output.settings.base_url, safeUrl);
+    assert.equal(result.output.example_url, safeUrl);
+    assert.equal(result.output.settings.comment, 'error code=6');
+  }
 });
 
 test('reports actual REST status and possible effects after a URL test', async () => {
