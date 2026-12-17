@@ -85,14 +85,17 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
       if(normalize(nodeElement?.textContent??'')!==normalize(t.connection.name)||normalize(wizardElement?.textContent??'')!=='Настройка'||nc.el.dom!==nodeElement||wc.el.dom!==wizardElement||wizardNode.ParentNode!==node||node.ParentNode!==b.node)throw Error('Pending connection wizard owner differs');
       let yes;
       for(const [key,label] of Object.entries({yes:'Да',no:'Да, больше не спрашивать',cancel:'Нет'})){
-       const es=document.querySelectorAll('[data-tid='+JSON.stringify('msgbox;tlb;'+key)+']'),e=es[0],control=e&&Ext.getCmp(e.id);
+       const tid=new RegExp('^msgbox(?:-\\d+)?;tlb;'+key+'$');
+       const es=[...dialog.querySelectorAll('[data-tid^="msgbox"]')].filter(e=>tid.test(e.getAttribute('data-tid')));
+       const e=es[0],control=e&&Ext.getCmp(e.id);
        if(es.length!==1||!dialog.contains(e)||!visible(e)||normalize(e.textContent)!==label||control?.el?.dom!==e||control.disabled)throw Error('Connection confirmation controls differ');
        if(key==='yes')yes=e;
       }
       return {dialog,native,yes,nodeElement,wizardElement,node,wizardNode,text,controller:c.FController,tree:b.node};
      },{b:opening,t});
      try{
-      const p=await point(find('msgbox;tlb;yes'));await guard();
+      const yesTid=await page.evaluate(q=>q.yes.getAttribute('data-tid'),question);
+      const p=await point(find(yesTid));await guard();
       need(await page.evaluate(q=>{const c=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller;return q.dialog.isConnected&&Ext.getCmp(q.dialog.id)===q.native&&q.native.el.dom===q.dialog&&q.dialog.innerText.replace(/\s+/g,' ').trim()===q.text&&q.yes.isConnected&&q.dialog.contains(q.yes)&&Ext.getCmp(q.yes.id)?.disabled!==true&&c.FController===q.controller&&c.Node.data.node===q.tree&&Ext.getCmp(q.nodeElement.id)?._node?.data?.node===q.node&&Ext.getCmp(q.wizardElement.id)?._node?.data?.node===q.wizardNode&&q.wizardNode.ParentNode===q.node;},question),'Connection confirmation changed before click');
       effect=true;await page.mouse.click(p.x,p.y);
      }finally{await question.dispose();}
@@ -146,22 +149,48 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
   await click(tile.tid);await openSettings();
   const connectionOwner=await page.evaluateHandle(()=>{const c=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller;return {wizard:c.FController,node:c.Node.data.node.ParentNode};});
   if(sourceConnectionId)need(await page.evaluate(({b,id})=>{const actual=b.node.FConnectionNode?.__ObjectId;return actual?.Module===id.Module&&actual.Instance===id.Instance;},{b:connectionOwner,id:sourceConnectionId}),'requested connection differs from the existing REST reference; use a new REST target and operation_id');
-  const read=async()=>{
-   await guard();need(await page.evaluate(b=>{const c=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller;return c.FController===b.wizard&&c.Node.data.node.ParentNode===b.node&&b.wizard.FModelNode===b.node.FConnectionNode;},connectionOwner),'connection wizard owner changed');
+  const timeoutTid=fields+'pedTimeOut;ValueControl';
+  const read=async(reopened=false)=>{
+   await guard();
+   need(await page.evaluate(({b,reopened})=>{
+    const c=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller;
+    return (reopened||c.FController===b.wizard)&&c.Node.data.node.ParentNode===b.node&&c.FController.FModelNode===b.node.FConnectionNode;
+   },{b:connectionOwner,reopened}),'connection wizard owner changed');
    const value=name=>find(fields+name).locator('input').inputValue();
+   const timeout=find(timeoutTid).locator('input'),timeoutCount=await timeout.count();
+   need(timeoutCount<=1,'timeout control is ambiguous');
+   const rawTimeout=timeoutCount===1?await timeout.inputValue():undefined;
+   const timeout_ms=rawTimeout===undefined?undefined:Number(rawTimeout);
+   need(rawTimeout===undefined||(/^\d+$/.test(rawTimeout)&&Number.isInteger(timeout_ms)&&timeout_ms<=2147483647),'native timeout is invalid');
    return {name:await value('fldLabel'),base_url:await value('pedURL;ValueControl'),method:await value('pedVerb;ValueControl'),url_mode:await value('pedFieldType;ValueControl'),authentication:await value('txtAuth'),ignore_certificate:await find(fields+'pedIgnoreCertificateErrors;ValueControl').evaluate(e=>e.classList.contains('x-form-cb-checked')),
+    ...(timeout_ms===undefined?{}:{timeout_ms}),
     ...(t.connection.request_content_type!==undefined?{request_content_type:await find(fields+'pedRequestContentType;ValueControl').locator('input').count()?await value('pedRequestContentType;ValueControl'):null}:{}),
     ...(t.connection.response_content_type!==undefined?{response_content_type:await value('pedResponseContentType;ValueControl')}:{}),
     parameters:await find(fields+'grdParams;tbl').locator('[data-tid^='+JSON.stringify(fields+'colName_')+']').evaluateAll(es=>es.filter(e=>e.getBoundingClientRect().width>0).map(e=>({name:e.textContent.trim(),tid:e.getAttribute('data-tid'),type:e.parentElement.querySelector('[data-columnid="colDataType"]')?.textContent.trim()})))};
   };
+  const urlModes=new Map([['Строка запроса','query'],['Добавление сегментов','segments'],['Замена','replace']]);
+  const authModes=new Map([
+   ['Не требуется','none'],['Имя пользователя и пароль','user_password'],['Basic','basic'],
+   ['Токен OAuth','oauth'],['Файлы сертификата клиента','client_cert_files'],
+  ]);
   let observed=await read();
-  need(['GET','POST','PUT','PATCH','DELETE'].includes(observed.method)&&observed.url_mode==='Строка запроса'&&observed.authentication==='Не требуется'&&!observed.ignore_certificate,'only HTTP/query without authentication and with certificate verification is supported');
+  need(['GET','POST','PUT','PATCH','DELETE'].includes(observed.method),'unsupported native HTTP method');
+  need(urlModes.has(observed.url_mode),'unsupported REST URL parameter mode');
+  need(authModes.has(observed.authentication),'unsupported REST authentication mode on Linux');
+  if(!existing.length)need(urlModes.get(observed.url_mode)==='query'&&authModes.get(observed.authentication)==='none'&&!observed.ignore_certificate,
+   'new inline connections require query mode, no authentication and certificate verification');
   const method=t.connection.method??(existing.length?observed.method:'GET');
   need(!existing.length||observed.method===method,'saved connection method differs; use a NEW connection name for another method');
   if(observed.method!==method){
    await click(fields+'pedVerb;ValueControl');
    await click(fields+'pedVerb;ValueControl;boundlist;'+method);
    await wait('selected HTTP method',async()=>await find(fields+'pedVerb;ValueControl').locator('input').inputValue()===method);
+  }
+  if(t.body_field!==undefined||t.connection.request_content_type!==undefined)
+   need(['POST','PUT','PATCH'].includes(method),'GET/DELETE does not support a request body or request Content-Type');
+  if(t.connection.timeout_ms!==undefined){
+   need(observed.timeout_ms!==undefined,'timeout control is missing');
+   if(observed.timeout_ms!==t.connection.timeout_ms)await fill(timeoutTid,String(t.connection.timeout_ms));
   }
   if(t.connection.request_content_type!==undefined&&(await read()).request_content_type!==t.connection.request_content_type)
    await fill(fields+'pedRequestContentType;ValueControl',t.connection.request_content_type);
@@ -184,20 +213,19 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
   }
   observed=await read();
   need(observed.method===method,'request method differs');
+  need(t.connection.timeout_ms===undefined||observed.timeout_ms===t.connection.timeout_ms,'request timeout differs');
   need(t.connection.request_content_type===undefined||observed.request_content_type===t.connection.request_content_type,'request Content-Type differs');
   need(t.connection.response_content_type===undefined||observed.response_content_type===t.connection.response_content_type,'allowed response Content-Type differs');
   need(observed.name===t.connection.name&&(!t.connection.base_url||observed.base_url===t.connection.base_url),'connection label or URL differs');
-  need(JSON.stringify(observed.parameters.map(p=>p.name))===JSON.stringify(t.query_parameters.map(p=>p.name))&&observed.parameters.every(p=>p.type==='Строковый'),'saved query parameters differ');
+  const parameterTypes=existing.length?['Строковый','Целый','Вещественный','Логический','Дата/Время','Переменный']:['Строковый'];
+  need(JSON.stringify(observed.parameters.map(p=>p.name))===JSON.stringify(t.query_parameters.map(p=>p.name))&&
+   observed.parameters.every(p=>parameterTypes.includes(p.type)),'saved query parameters differ');
   await click(wizard+';btnDone');await wait('connection wizard committed',()=>find(form+';cntTile;ListView;tbl').isVisible());await quiet();
   // Reopen the saved object and independently reread the visible settings.
   const saved=(await tiles()).filter(c=>c.name===t.connection.name);need(saved.length===1,'saved connection is not unique');
   await click(saved[0].tid);await openSettings();
-  need(await page.evaluate(b=>{const c=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller;return c.Node.data.node.ParentNode===b.node&&c.FController.FModelNode===b.node.FConnectionNode;},connectionOwner),'saved connection owner differs');
+  const persisted=await read(true);
   await connectionOwner.dispose();
-  const persisted={name:await find(fields+'fldLabel').locator('input').inputValue(),base_url:await find(fields+'pedURL;ValueControl').locator('input').inputValue(),method:await find(fields+'pedVerb;ValueControl').locator('input').inputValue(),url_mode:await find(fields+'pedFieldType;ValueControl').locator('input').inputValue(),authentication:await find(fields+'txtAuth').locator('input').inputValue(),ignore_certificate:await find(fields+'pedIgnoreCertificateErrors;ValueControl').evaluate(e=>e.classList.contains('x-form-cb-checked')),
-   ...(t.connection.request_content_type!==undefined?{request_content_type:await find(fields+'pedRequestContentType;ValueControl').locator('input').inputValue()}:{}),
-   ...(t.connection.response_content_type!==undefined?{response_content_type:await find(fields+'pedResponseContentType;ValueControl').locator('input').inputValue()}:{}),
-   parameters:await find(fields+'grdParams;tbl').locator('[data-tid^='+JSON.stringify(fields+'colName_')+']').evaluateAll(es=>es.filter(e=>e.getBoundingClientRect().width>0).map(e=>({name:e.textContent.trim(),tid:e.getAttribute('data-tid'),type:e.parentElement.querySelector('[data-columnid="colDataType"]')?.textContent.trim()})))};
   need(JSON.stringify(persisted)===JSON.stringify(observed),'saved connection readback differs');
   await click(wizard+';btnDone');await wait('connection readback closed',()=>find(form+';cntTile;ListView;tbl').isVisible());
   await click(moduleTid);
@@ -205,7 +233,40 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
    const es=await page.locator('[data-tid^='+JSON.stringify(t.workflow_ref.prefix+';ListViewForm;cntTile;ListView;headercontainer;title_')+']').evaluateAll((es,label)=>es.filter(e=>e.textContent.trim()===label).map(e=>e.getAttribute('data-tid')),t.workflow_ref.navigation_path.at(-1).label);return es.length===1?es[0]:null;
   });
   await click(workflow,true);const graphTid=t.workflow_ref.prefix+';ModelForm;cmpDiagram';await wait('original workflow graph',()=>find(graphTid).isVisible());await quiet();
-  const connection={name:persisted.name,base_url:persisted.base_url,method:persisted.method,url_mode:'query',authentication:'none',verify_server_certificate:true,...(t.connection.request_content_type!==undefined?{request_content_type:persisted.request_content_type}:{}),...(t.connection.response_content_type!==undefined?{response_content_type:persisted.response_content_type}:{}),query_parameters:persisted.parameters.map(p=>p.name)};
+  // The card's real labels stay local to the operation. Only redacted text enters the receipt.
+  const labels=await page.evaluate(function redactConnectionLabels(labels){
+   const marker='[redacted]';
+   const sensitive=key=>/(?:^|[_-])(?:code|token|key|password|passwd|secret|auth|authorization|sig|signature|credential|cookie)(?:$|[_-])/i.test(
+    key.replace(/([a-z])([A-Z])/g,'$1_$2')
+   );
+   const scrub=text=>text.replace(/\b(?:Bearer|Basic)\s+[^\s,;&}#]+/gi,marker);
+   const redactUrl=part=>{
+    try{
+     const url=new URL(part),original=url.href;
+     url.username='';url.password='';url.hash='';
+     for(const segment of url.pathname.split('/')){
+      const decoded=decodeURIComponent(segment);
+      if(sensitive(decoded)||scrub(decoded)!==decoded||
+       [...decoded.matchAll(/;([^;=]+)=/g)].some(([,key])=>sensitive(key)))return url.origin+'/';
+     }
+     const query=new URLSearchParams([...url.searchParams].map(([key,value])=>[
+      key,sensitive(key)?marker:scrub(value),
+     ])).toString();
+     if(query!==url.searchParams.toString())url.search=query;
+     return url.href===original?part:url.href.replaceAll('%5Bredacted%5D',marker);
+    }catch{return '[URL omitted: invalid]';}
+   };
+   const name=labels.name.split(/(https?:\/\/[^\s<>"`]+)/gi).map((part,i)=>i%2===1?redactUrl(part):
+    scrub(part).replace(/\b([\w-]+)(\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s,;&}#]+)/g,
+     (match,key,eq)=>sensitive(key)?key+eq+marker:match)).join('');
+   return {name,base_url:redactUrl(labels.base_url)};
+  },{name:persisted.name,base_url:persisted.base_url});
+  const connection={...labels,method:persisted.method,url_mode:urlModes.get(persisted.url_mode),
+   authentication:authModes.get(persisted.authentication),verify_server_certificate:!persisted.ignore_certificate,
+   ...(persisted.timeout_ms===undefined?{}:{timeout_ms:persisted.timeout_ms}),
+   ...(t.connection.request_content_type!==undefined?{request_content_type:persisted.request_content_type}:{}),
+   ...(t.connection.response_content_type!==undefined?{response_content_type:persisted.response_content_type}:{}),
+   query_parameters:persisted.parameters.map(p=>p.name)};
   if(reusedReference){
    const graph=await readPlacementGraph(page,{request:{document_id:t.document_id,workflow_ref:t.workflow_ref},origin:t.origin,build:t.build,types});
    need(graph.complete===true&&graph.interaction_ready===true&&graph.document_id===t.document_id&&JSON.stringify(graph.workflow_ref)===JSON.stringify(t.workflow_ref)

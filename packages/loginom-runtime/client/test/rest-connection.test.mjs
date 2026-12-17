@@ -19,16 +19,25 @@ for(const stage of ['placement_still_full','placement_before_drag'])for(const fa
 for(const method of ['POST','PUT','PATCH','DELETE'])cases['c1_'+method]='C1 saves and independently rereads native '+method+' and request Content-Type';
 for(const mime of ['text/plain','application/xml'])cases['c5_request_'+mime]='C5 persists request MIME '+mime;
 for(const mime of ['text/plain','*/*'])cases['c5_response_'+mime]='C5 persists response MIME '+mime;
+const authModes={
+ basic:'Basic',user_password:'Имя пользователя и пароль',oauth:'Токен OAuth',
+ client_cert_files:'Файлы сертификата клиента',cert_store:'Сертификат клиента из хранилища',unknown:'Неизвестный режим'
+};
+for(const auth of Object.keys(authModes))cases['reuse_exchange_'+auth]='REST reuses an existing connection with '+auth;
 for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
  const [stage,fault]=scenario.split(':');
  const reusing=stage.startsWith('reuse'),c1=stage.startsWith('c1_');
- let method='GET',requestType='text/plain';
+ const auth=stage.startsWith('reuse_exchange_')?stage.slice('reuse_exchange_'.length):null;
+ const extended=auth!==null,numberedDialog=auth==='basic';
+ const mode=numberedDialog?'segments':'replace';
+ let timeout='3000',method=extended?'POST':'GET',requestType='text/plain';
  const prefix='MF;TF-1',fields=prefix+';WizardModelConnectionForm;ConnectionWizard;';
  const item=prefix+';ModelForm;pnlConnections;headercontainer;text_Root>Текущий_модуль>Echo;TreeText';
  let urlPoints=0,tileReads=0,fills=0,visibleChecks=0,parameterReads=0,queryFills=0,palettePoints=0,added=false,label='REST-сервис',url='',paramName='param0',lastSelector='';
  let nativeUrl='',nativeLabel='REST-сервис',pendingUrl=false,pendingLabel=false;
  const settleFields=()=>{if(pendingUrl){nativeUrl=url;label='REST: '+url;pendingUrl=false;}if(pendingLabel){nativeLabel=label;pendingLabel=false;}};
  if(reusing){label='Echo';url='https://httpbin.org/anything';paramName='Key';added=true;}
+ if(extended){label='Echo Bearer ~mock-label';url='https://demo:fake-pass@example.invalid/:Key?code=fake-code&access_token=fake-token&key=fake-key&keep=ok#fake-fragment';}
  let held=false,dragMoves=0,downCount=0,upCount=0,expanded=stage!=='expander',expansions=0;
  let opening=false,confirmations=0,responseType='application/json',responseFills=0,wizardCloses=0,referenceReads=0;
  let refreshes=0,paletteReads=0,navigationCalls=0,navigated=false,nativeScale=stage==='placement_reselect'?0.4240976183724846:1,outline=false,zoomClicks=0,vendorRestores=0;
@@ -54,9 +63,11 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
   bg:{app:{Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{Node:{data:{node:stage==='refresh_foreign'?{}:recoveryWorkflow}},FController:new ModelForm()}})}}}}}}},
   Ext:{getCmp:()=>({el:{dom:recoveryTree},getStore:()=>({getRoot:()=>({data:{loaded:true,expanded:true},childNodes:[{}]})}),refresh:()=>{refreshes++;}})}};
  const form=prefix+';ConnectionsViewWizard',root={isConnected:true},tree={},connection={ParentNode:stage==='foreign'?{}:tree},wizardNode={ParentNode:connection};
- const controls=Object.fromEntries(Object.entries({yes:'Да',no:'Да, больше не спрашивать',cancel:'Нет'}).map(([key,textContent])=>['msgbox;tlb;'+key,{id:key,textContent,checkVisibility:()=>true,isConnected:true}]));
- const nodeElement={id:'connection',textContent:'Echo'},wizardElement={id:'wizard',textContent:'Настройка'};
- const dialog={id:'question',isConnected:true,checkVisibility:()=>true,innerText:'Loginom 7.4.2 Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел? Да Да, больше не спрашивать Нет',contains:e=>Object.values(controls).includes(e)};
+ const message='msgbox'+(numberedDialog?'-1':'')+';tlb;';
+ const confirmation=numberedDialog||['confirm','foreign'].includes(stage);
+ const controls=Object.fromEntries(Object.entries({yes:'Да',no:'Да, больше не спрашивать',cancel:'Нет'}).map(([key,textContent])=>[message+key,{id:key,textContent,checkVisibility:()=>true,isConnected:true,getAttribute:()=>message+key}]));
+ const nodeElement={id:'connection',textContent:extended?label:'Echo'},wizardElement={id:'wizard',textContent:'Настройка'};
+ const dialog={id:'question',isConnected:true,checkVisibility:()=>true,innerText:'Loginom 7.4.2 Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел? Да Да, больше не спрашивать Нет',contains:e=>Object.values(controls).includes(e),querySelectorAll:()=>Object.values(controls)};
  class ConnectionsViewWizard{constructor(){this.FView={el:{dom:root}};}}
  const controller={FController:new ConnectionsViewWizard(),Node:{data:{node:tree}}};
  const native=new Map([[dialog.id,{el:{dom:dialog}}],[nodeElement.id,{el:{dom:nodeElement},_node:{data:{node:connection}}}],[wizardElement.id,{el:{dom:wizardElement},_node:{data:{node:wizardNode}}}],...Object.values(controls).map(e=>[e.id,{el:{dom:e},disabled:false}])]);
@@ -65,7 +76,7 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
  const previous={document:globalThis.document,innerWidth:globalThis.innerWidth,innerHeight:globalThis.innerHeight};
  globalThis.innerWidth=1280;globalThis.innerHeight=800;
  const locator=(selector,input=false)=>({
-  count:async()=>stage==='reuse_hidden_controls'&&selector.includes(';ReferenceInfo')&&!referenceMoves?0:selector.startsWith('.x-mask')?0:selector==='.x-window:visible'?(opening&&!confirmations?1:0):selector.includes('pnlConnections;headercontainer;text_Root>Текущий_модуль>')&&!expanded?0:1,
+  count:async()=>selector.includes('pedTimeOut')?(extended?1:0):stage==='reuse_hidden_controls'&&selector.includes(';ReferenceInfo')&&!referenceMoves?0:selector.startsWith('.x-mask')?0:selector==='.x-window:visible'?(opening&&!confirmations?1:0):selector.includes('pnlConnections;headercontainer;text_Root>Текущий_модуль>')&&!expanded?0:1,
   hover:async()=>{assert.ok(selector.includes(';NodesControls'));if(stage==='reuse_hidden_controls'&&!referenceMoves)throw Error('NodesControls is not rendered before body hover');},
   click:async()=>{if(selector.includes('btnShowOutline')){outline=!outline;return;}if(selector.includes('bg-workflow-outline-toolbar')){nativeScale=stage==='placement_reselect'?Math.max(0.3855432894295314,nativeScale/1.1):nativeScale/1.1;zoomClicks++;if(stage==='placement_reselect')navigated=true;return;}assert.ok(selector.includes(';TreeExpander'));expanded=true;expansions++;},
   getAttribute:async()=> 'Уменьшить масштаб',waitFor:async()=>{},
@@ -79,8 +90,10 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
    if(selector.includes('pedVerb'))return method;
    if(selector.includes('pedRequestContentType'))return requestType;
    if(selector.includes('pedResponseContentType'))return stage==='mime_stale'&&wizardCloses>0?'application/json':responseType;
-   if(selector.includes('pedFieldType'))return 'Строка запроса';
-   if(selector.includes('txtAuth'))return 'Не требуется';
+   if(selector.includes('pedTimeOut'))return timeout;
+   if(selector.includes('pedFieldType'))return extended?(mode==='segments'?'Добавление сегментов':'Замена'):'Строка запроса';
+   if(selector.includes('txtAuth'))return authModes[auth]??'Не требуется';
+   assert.ok(!selector.includes('AuthModalWindow'));
    throw Error('Unexpected input value read');
   },
   evaluateAll:async()=>{
@@ -90,12 +103,13 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
    if(selector.includes('colName_')){
     if(!added)return [];
     assert.ok(selector.includes('grdParams;tbl'));
-    return ++parameterReads===1?[{name:'1',tid:fields+'colName_1',type:'not materialized'}]:[{name:paramName,tid:fields+'colName_'+paramName,type:'Строковый'}];
+    return ++parameterReads===1?[{name:'1',tid:fields+'colName_1',type:'not materialized'}]:[{name:paramName,tid:fields+'colName_'+paramName,type:extended?'Целый':'Строковый'}];
    }
    throw Error('Unexpected inventory');
   },
   evaluate:async(fn,arg)=>{
    lastSelector=selector;
+   if(selector.includes('pedIgnoreCertificateErrors'))return extended;
    if(fn.toString().includes('control.value')){
     const element={id:'field'},value=selector.includes('pedURL')?(stage==='plain_label'?nativeUrl:url):(stage==='plain_label'?nativeLabel:label);
     return vm.runInNewContext('('+fn.toString()+')',{Ext:{getCmp:()=>({el:{dom:element},value,lastValue:value})}})(element,arg);
@@ -123,6 +137,7 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
    return fn(element);
   },
   fill:async value=>{
+   if(selector.includes('pedTimeOut')){timeout=value;return;}
    if(selector.includes('pedRequestContentType')){requestType=value;return;}
    if(selector.includes('pedResponseContentType')){responseFills++;responseType=value;return;}
    if(selector.includes('pedURL')){assert.equal(urlPoints,4);url=value;pendingUrl=stage==='plain_label';fills++;if(stage==='input')throw Error('fixture stopped after the sole reachable fill');return;}
@@ -131,7 +146,7 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
   },
   press:async()=>{},
  });
- const page={locator,mouse:{click:async()=>{if(lastSelector.includes('pedVerb;ValueControl;boundlist;'))method=stage.startsWith('c5_request_')?'POST':stage.slice(3);if(lastSelector.includes(';ReferenceInfo'))sourceController.FController.constructor.name='ConnectionsViewWizard';if(lastSelector.includes('pnlVendorsContainer;p.h;p.t'))vendorRestores++;if(lastSelector.includes(';WizardModelConnectionForm;btnDone')){if(stage==='plain_label')settleFields();wizardCloses++;}if(lastSelector.includes('btnAdd'))added=true;if(lastSelector.includes('btnConfigConnection')&&['confirm','foreign'].includes(stage))opening=true;if(lastSelector.includes('msgbox;tlb;yes')){confirmations++;assert.equal(confirmations,1);}},dblclick:async()=>{},
+ const page={locator,mouse:{click:async()=>{if(lastSelector.includes('pedVerb;ValueControl;boundlist;'))method=stage.startsWith('c5_request_')?'POST':stage.slice(3);if(lastSelector.includes(';ReferenceInfo'))sourceController.FController.constructor.name='ConnectionsViewWizard';if(lastSelector.includes('pnlVendorsContainer;p.h;p.t'))vendorRestores++;if(lastSelector.includes(';WizardModelConnectionForm;btnDone')){if(stage==='plain_label')settleFields();wizardCloses++;}if(lastSelector.includes('btnAdd'))added=true;if(lastSelector.includes('btnConfigConnection')&&confirmation&&!confirmations)opening=true;if(lastSelector.includes(message+'yes')){confirmations++;assert.equal(confirmations,1);}},dblclick:async()=>{},
   move:async()=>{if(!held&&reusing)referenceMoves++;if(held){dragMoves++;}},
   down:async()=>{assert.equal(palettePoints,2);if(stage==='palette')throw Error('fixture stopped before the sole palette drag');held=true;downCount++;},
   up:async()=>{held=false;upCount++;}},waitForTimeout:async()=>{if(stage==='plain_label')settleFields();if(stage==='refresh_populated')throw Error('fixture stopped while waiting for existing rows');},
@@ -139,7 +154,8 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
    const code=fn.toString();if(reusing&&(code.includes('REST connection reference changed')||code.includes('REST reference source owner differs')||code.includes('actual=b.node.FConnectionNode')))return sourceRead(fn,arg);if(code.includes('packageNode=false')&&checkpointPending&&fault==='owner')return false;
    if(code.includes('Prepared graph document changed'))return structuredClone(placementGraph);if(code.includes('FNodes.FCollection.map'))return [{id:'existing',y:stage.startsWith('placement_')?1500:100}];
    if(code.includes('connection palette owner changed'))return vm.runInNewContext('('+code+')',recoveryScope)(arg);
-   if(code.includes('q.dialog.isConnected'))return nativeRead(fn,arg);
+   if(code.includes('q.dialog.isConnected')||code.includes('q.yes.getAttribute'))return nativeRead(fn,arg);
+   if(fn.name==='redactConnectionLabels')return fn(arg);
    if(code.includes('Unexpected graph additions')){assert.equal(dragMoves,1);assert.equal(downCount,1);assert.equal(upCount,1);if(['render_wait','wrongref'].includes(stage)){
     const graph={FNodes:{FCollection:[{FGuid:'existing'},{FGuid:'rest-reference',FPorts:[{FCollection:[{FCell:{}}]}]}]},FmxGraph:{view:{getState:()=>++referenceReads<3?null:{shape:{node:{getAttribute:()=>stage==='wrongref'?'node;Output_Table-0':'node;Output_Connection-0'}}}}}};
     return vm.runInNewContext('('+code+')',{bg:{app:{Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{FController:{FDiagram:graph}}})}}}}}}}})(arg);
@@ -149,13 +165,18 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
    if(reusing&&fn.toString().includes('Prepared workflow is unavailable'))return {module:{FConnectionsNode:connectionsTree},dispose:async()=>{}};
    if(reusing&&fn.toString().includes('return {wizard:c.FController,node:'))return {node:{FConnectionNode:stage==='reuse_foreign'?{__ObjectId:{Module:'native-module',Instance:18}}:serviceModel},dispose:async()=>{}};
    if(stage.startsWith('refresh')&&fn.toString().includes('Prepared workflow is unavailable'))return {p:recoveryPreparation,workflow:recoveryWorkflow,dispose:async()=>{}};
-   if(!['confirm','foreign'].includes(stage)||!fn.toString().includes('Connection list owner differs')&&!fn.toString().includes('Connection deactivation question differs'))return {dispose:async()=>{}};
+   if(!confirmation||!fn.toString().includes('Connection list owner differs')&&!fn.toString().includes('Connection deactivation question differs'))return {dispose:async()=>{}};
    return Object.assign(nativeRead(fn,arg),{dispose:async()=>{}});
   }};
  try{
   const task={deadline:Date.now()+10000,document_id:'doc',origin:'http://example.test',build:'7.4.2',
    workflow_ref:workflow,...(reusing?{existing_target:{document_id:'doc',workflow_id:'flow',node_id:'rest'}}:{}),
    connection:{...(stage.startsWith('c5_request_')?{method:'POST',request_content_type:stage.slice(11)}:{}),...(stage.startsWith('c5_response_')?{response_content_type:stage.slice(12)}:{}),name:'Echo',base_url:'https://httpbin.org/anything',...(c1?{method:stage.slice(3),...(stage==='c1_DELETE'?{}:{request_content_type:'application/json'})}:{}),...(['mime','mime_stale'].includes(stage)?{response_content_type:'text/html'}:{})},query_parameters:stage==='plain_label'?[]:[{name:'Key',field:'Key'}]};
+  if(extended){
+   task.origin='https://example.invalid';
+   task.connection={name:label,...(numberedDialog?{request_content_type:'application/vnd.lab+json',response_content_type:'application/xml',timeout_ms:7500}:{})};
+   task.body_field='Body';
+  }
   const result=['placement_native','placement_reselect'].includes(stage)?await vm.runInNewContext('('+makeRestConnectionCode(task)+')',{get document(){return globalThis.document;},innerWidth:1280,innerHeight:800})(page):await restConnectionCapability(page,task,async()=>{
    const graph=structuredClone(placementGraph);
    if(reusing&&++serviceGraphReads===2&&stage==='reuse_changed')graph.rest_connection_links=[];
@@ -176,6 +197,29 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
   },nodePlacementViewport,nodePlacementPoint,nodePlacementOverflow,samePlacementGraph,{});
   if(stage.startsWith('c5_')){assert.equal(result.verified,true,result.error);assert.equal(wizardCloses,2);if(stage.startsWith('c5_request_'))assert.equal(result.connection.request_content_type,stage.slice(11));else assert.equal(result.connection.response_content_type,stage.slice(12));return;}
   if(c1){assert.equal(result.verified,true,result.error);assert.equal(result.connection.method,stage.slice(3));if(stage!=='c1_DELETE')assert.equal(result.connection.request_content_type,'application/json');return;}
+  if(extended){
+   if(['cert_store','unknown'].includes(auth)){
+    assert.equal(result.verified,false);
+    assert.match(result.error,/unsupported REST authentication mode/);
+    assert.equal(wizardCloses,0);
+    return;
+   }
+   assert.equal(result.verified,true,result.error);
+   assert.equal(result.connection.reference_node_id,'saved-reference');
+   assert.equal(result.connection.url_mode,mode);
+   assert.equal(result.connection.authentication,auth);
+   assert.equal(result.connection.verify_server_certificate,false);
+   assert.equal(result.connection.timeout_ms,numberedDialog?7500:3000);
+   assert.match(result.connection.base_url,/example\.invalid\/:Key\?/);
+   assert.match(result.connection.base_url,/keep=ok/);
+   assert.doesNotMatch(JSON.stringify(result.connection),/demo:|fake-|~mock-label|Bearer/);
+   if(numberedDialog){
+    assert.equal(confirmations,1);
+    assert.equal(result.connection.request_content_type,'application/vnd.lab+json');
+    assert.equal(result.connection.response_content_type,'application/xml');
+   }
+   return;
+  }
   if(reusing){assert.equal(downCount,0);assert.equal(upCount,0);assert.equal(queryFills,0);if(['reuse','reuse_hidden_controls'].includes(stage)){assert.equal(result.verified,true,result.error);assert.equal(result.connection.reference_node_id,'saved-reference');assert.equal(serviceGraphReads,2);}else{assert.equal(result.verified,false);assert.match(result.error,/requested connection differs|source owner differs|connection changed|connection is ambiguous|complete owned graph/);}return;}
   if(stage==='placement_dense'){assert.equal(result.verified,true,result.error);assert.equal(navigationCalls,0);assert.equal(downCount,1);assert.equal(upCount,1);return;}
   if(stage==='placement_reselect'){

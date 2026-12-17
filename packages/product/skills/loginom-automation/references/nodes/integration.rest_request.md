@@ -18,12 +18,12 @@ enabled:false выключает. Пропуск сохраняет. Readback и
 ## Метод и тело
 
 `dock_node_apply`, mode request, finish execute.
-connection: name/base_url/method. Разные методы — разные имена.
-POST/PUT/PATCH: request_content_type application/json, text/plain или application/xml;
-body_field — наблюдённое строковое поле входа 0.
-Body — исходный UTF-8; query бери из других полей.
-DELETE без body_field/request_content_type. inputs нужны и при
-query_parameters:[]; запрос на строку. Query+Body совместимы.
+Новая карточка: name/base_url/method. `connection:{name}` берёт метод,
+auth (включая mTLS), skip_cert_verify, timeout_ms и MIME из
+[dock_connection_rest](../studio/connections-rest.md).
+POST/PUT/PATCH: body_field — исходное строковое поле входа 0 (UTF-8).
+GET/DELETE без тела. Для тела inputs нужны и при query_parameters:[], запрос на строку.
+Не используй body_field для параметров URL.
 Сырые ответы: импорт → REST → экспорт 0 (RequestID, Response) без разбора и
 колонки метода. Чтение и экспорт по просьбе. RequestID на обоих портах —
 индекс с нуля. parameters:{} сохраняет настройки на существующем узле.
@@ -46,14 +46,15 @@ parameters:{}, inputs:[], variable_inputs:[], mappings:[], finish execute.
 
 ## GET и ответы
 
-connection.response_content_type: application/json, text/html, text/plain, */* —
-allowed response MIME. Response: string; request Content-Type may carry charset=UTF-8.
-GET без query: query_parameters:[], inputs:[], finish execute; no table/URL encoder.
-Query: string or safe integer (±2^53-1); no real/boolean. Bind integer
-limit/skip from variables.to_table directly; handler URL-encodes query. Body: string only.
-Keep JSON types: httpbin echoes integer limit/skip as strings; no coercion unless asked.
-Status/errors: read.ports:[1]; port 0 — body/parsing.
-200 ≠ body; bound select, limit/skip per API; no gzip.
+MIME: конкретный request_content_type для POST/PUT/PATCH,
+конкретный response_content_type или */*. timeout_ms: целое 0..2147483647.
+GET без параметров: query_parameters:[], inputs:[], finish execute.
+query_parameters связывает поля в режимах query, segments и replace.
+Для URL-кодировщика бери сырые строки или safe integer (±2^53-1).
+Статус (порт 1): 0 OK, −1 MIME, 6 HTTP ≥400 или отказ проверки TLS
+(HttpStatusCode=500 при TLS, порт 0 пуст). Для статуса отдельно read.ports:[1].
+HTTP 200 не гарантирует тело. Ограничивай запрос select, limit/skip по API, без gzip.
+При сверке JSON учитывай, что httpbin возвращает limit/skip строками.
 Empty Response: port 1; ErrorCode ≠ 0 → REST_RESPONSE_BODY_MISSING:
 «тело ответа не получено: повтори запрос или уменьши ответ (select, limit/skip)».
 Empty result ≠ success; retry on request only.

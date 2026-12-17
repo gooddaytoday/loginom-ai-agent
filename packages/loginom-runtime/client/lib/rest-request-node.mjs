@@ -71,7 +71,7 @@ async function prepareQueryEncoder(options,ctx,config){
  need(result.status==='SUCCEEDED'&&result.cleanup_complete===true&&result.execution.status==='completed','query encoder did not complete');
  return {source:result.node,output:0,input:0};
 }
-async function readRestOutputs(channel,read,ctx){
+export async function readRestOutputs(channel,read,ctx){
  const ports=[],observed=new Map();
  const readPort=async port=>{
   const {output}=await channel.readOutputPort({port,execution:ctx.portExecution,sampleRows:read.sample_rows,requireExactNumbers:read.require_exact_numbers});

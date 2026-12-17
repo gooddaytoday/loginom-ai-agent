@@ -80,13 +80,13 @@ test('plain GET accepts an empty query list and no table input through schema an
  assert.throws(()=>validateRestRequestParameters(parameters(),'request',{...request,inputs:[]}),/one table input/);
 });
 test('REST response Content-Type is an explicit optional connection setting',()=>{
- for(const response_content_type of ['application/json','text/html','text/plain','*/*']){
+ for(const response_content_type of ['application/json','text/html','text/plain','*/*','application/xml','text/html; charset=utf-8']){
   const p=parameters();p.connection.response_content_type=response_content_type;
   assert.doesNotThrow(()=>validateRestRequestParameters(p,'request',request));
   delete p.connection.base_url;
   assert.doesNotThrow(()=>validateRestRequestParameters(p,'request',request));
  }
- for(const response_content_type of [null,true,1,'','application/xml','text/html; charset=utf-8','text/*']){
+ for(const response_content_type of [null,true,1,'','text/*','*/json']){
   const p=parameters();p.connection.response_content_type=response_content_type;
   assert.throws(()=>validateRestRequestParameters(p,'request',request),/response_content_type/);
  }
@@ -155,7 +155,9 @@ for(const method of ['POST','PUT','PATCH'])test('C5 validates raw XML bodies for
  const p={connection:{name:'XML',method,request_content_type:'application/xml'},query_parameters:[],body_field:'Body'};
  assert.equal(new AjvJsonSchemaValidator().getValidator(restRequestParametersSchema)(p).valid,true);
  assert.doesNotThrow(()=>validateRestRequestParameters(p,'request',request));
- for(const request_content_type of ['text/xml','*/*','application/xml; charset=UTF-8'])
+ for(const request_content_type of ['text/xml','application/xml; charset=UTF-8'])
+  assert.doesNotThrow(()=>validateRestRequestParameters({...p,connection:{...p.connection,request_content_type}},'request',request));
+ for(const request_content_type of ['*/*','text/*','application/xml;\ncharset=UTF-8'])
   assert.throws(()=>validateRestRequestParameters({...p,connection:{...p.connection,request_content_type}},'request',request),/request_content_type/);
 });
 test('C5 public readback accepts observed MIME values with simulation and variable headers',()=>{
@@ -168,5 +170,22 @@ test('C5 public readback accepts observed MIME values with simulation and variab
   const readback=restRequestReadback({node,phases,operation_id:'c5'});
   assert.deepEqual(readback.connection,connection);
   assert.equal(validate(readback).valid,true,JSON.stringify(validate(readback).errors));
+ }
+});
+
+test('REST reuses the saved method with a body, custom MIME types and timeout',()=>{
+ const validate=new AjvJsonSchemaValidator().getValidator(restRequestParametersSchema);
+ const p={connection:{name:'Echo',request_content_type:'application/vnd.lab+json',response_content_type:'application/xml',timeout_ms:2147483647},query_parameters:[],body_field:'Body'};
+ assert.equal(validate(p).valid,true);
+ assert.doesNotThrow(()=>validateRestRequestParameters(p,'request',request));
+ assert.doesNotThrow(()=>validateRestRequestParameters({...p,connection:{name:'Echo'}},'request',request));
+ assert.throws(()=>validateRestRequestParameters(p,'request',{...request,inputs:[]}),/table input/);
+ for(const method of ['GET','DELETE'])
+  assert.throws(()=>validateRestRequestParameters({...p,connection:{...p.connection,method}},'request',request),/request_content_type/);
+ for(const patch of [{request_content_type:'*/*'},{response_content_type:'application/json;\u0001x'},
+  {timeout_ms:-1},{timeout_ms:1.5},{timeout_ms:2147483648},{auth:{mode:'basic'}}]){
+  const rejected={...p,connection:{...p.connection,...patch}};
+  assert.equal(validate(rejected).valid,false);
+  assert.throws(()=>validateRestRequestParameters(rejected,'request',request));
  }
 });

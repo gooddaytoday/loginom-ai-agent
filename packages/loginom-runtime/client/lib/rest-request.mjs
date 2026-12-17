@@ -130,6 +130,8 @@ export async function restRequestCapability(page,t,readContext){
   need(method,'unsupported native HTTP method');
   need(!t.connection?.method||method===t.connection.method,'native method differs from requested connection');
   const bodyMethod=['POST','PUT','PATCH'].includes(method);
+  const types={1:'boolean',2:'datetime',3:'real',4:'integer',5:'string',6:'variant'};
+  if(bodyMethod&&t.connection)need(t.body_field!==undefined,'POST/PUT/PATCH requires body_field');
   let body_field;
   if(bodyMethod){
    const tid=root+';RESTRequestWizard;MessageBody;edtMessageBodyColumn';
@@ -146,8 +148,10 @@ export async function restRequestCapability(page,t,readContext){
    need(t.body_field===undefined||body_field===t.body_field,'request body readback differs');
   }else need(t.body_field===undefined,'GET/DELETE does not support a body');
   if(t.query_parameters){
-   need(JSON.stringify(current.parameters.map(p=>p.name))===JSON.stringify(t.query_parameters.map(p=>p.name))&&current.parameters.every(p=>p.type===5),'query parameter definitions differ');
-   need(t.query_parameters.every(q=>current.columns.some(c=>c.name===q.field&&c.type===5)),'each query parameter requires an existing string input field');
+   need(JSON.stringify(current.parameters.map(p=>p.name))===JSON.stringify(t.query_parameters.map(p=>p.name))&&current.parameters.every(p=>Number.isInteger(p.type)&&Object.hasOwn(types,p.type)),'query parameter definitions differ');
+   need(t.query_parameters.every((q,i)=>current.columns.some(c=>
+    c.name===q.field&&(c.type===5||c.type===current.parameters[i].type)
+   )),'each URL parameter requires a compatible input field');
    const same=(a,b)=>JSON.stringify([...a].sort((a,b)=>a.name.localeCompare(b.name)))===JSON.stringify([...b].sort((a,b)=>a.name.localeCompare(b.name)));
    if(!same(current.links,t.query_parameters)){
     if(current.links.length)await click(base+'btnLinksDel');
@@ -162,7 +166,7 @@ export async function restRequestCapability(page,t,readContext){
     control=base+'pnlLinkGrid';current=await wait('requested query bindings',async()=>{const r=await read();return same(r.links,t.query_parameters)?r:null;});
    }
   }
-  const configuration={verified:true,node_context:{...t.node,verified:true},method,...(body_field!==undefined?{body_field}:{}),query_parameters:current.links,input_fields:current.columns.map(c=>({name:c.name,type:c.type===5?'string':'unsupported'}))};
+  const configuration={verified:true,node_context:{...t.node,verified:true},method,...(body_field!==undefined?{body_field}:{}),query_parameters:current.links,input_fields:current.columns.map(c=>({name:c.name,type:types[c.type]??'unsupported'}))};
   await advance();
   const allowed=['Настройка пользовательских заголовков','Дополнительные параметры','Настройка выходных столбцов'];
   for(let i=0;i<6;i++){

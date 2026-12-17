@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {restRequestCapability} from '../lib/rest-request.mjs';
+import {readRestOutputs} from '../lib/rest-request-node.mjs';
 
 function fixture(foreign=null,manual=false,duplicate=null,options={}){
  const root='MF;TF-1;WizrdMCF',base=root+';RESTRequestWizard;'+(options.nestedParam?'MessageBody;':'')+'ParamLinks';
@@ -34,7 +35,7 @@ function fixture(foreign=null,manual=false,duplicate=null,options={}){
  const inputs=Object.fromEntries(Object.keys(values).map(k=>[k,{id:k,value:String(values[k]),readOnly:false,disabled:false}]));
  const advancedElement={contains:e=>Object.values(inputs).includes(e)};
  const fields=Object.fromEntries(Object.keys(values).map(k=>[k,{el:{dom:inputs[k]},inputEl:{dom:inputs[k]},getXType:()=>options.fieldTypes?.[k]??(['pedUseResponseStub','pedProduceErrorDescs'].includes(k)?'checkbox':k==='pedResponseStub'?'pickerfield':'numberfield'),getValue:()=>values[k]}]));
- const names=options.empty?[]:['RequestId','Key'],columnRows=[...names,...(options.method?['Body']:[])].map((Name,i)=>({id:Name,data:{Index:[17,0,3][i],Name,DataType:options.bodyType??5}})),parameterRows=names.map(Name=>({data:{Name:manual?Name.toLowerCase():Name,DataType:5}}));
+ const names=options.empty?[]:['RequestId','Key'],columnRows=[...names,...(options.method?['Body']:[])].map((Name,i)=>({id:Name,data:{Index:[17,0,3][i],Name,DataType:Name==='Body'?options.bodyType??5:options.columnType??5}})),parameterRows=names.map(Name=>({data:{Name:manual?Name.toLowerCase():Name,DataType:options.parameterType??5}}));
  let stage=options.inputPage?-1:0,lastSelector='',autoLinks=0,nextClicks=0,drags=0;
  const points=[];
  const store=rows=>({loading:false,getRange:()=>rows});
@@ -99,7 +100,8 @@ function fixture(foreign=null,manual=false,duplicate=null,options={}){
  }}};
  return {values,writes,saved,drags:()=>drags,counts:()=>({autoLinks,nextClicks}),run:(headers=options.headers,produceErrorDescriptions)=>{stage=options.inputPage?-1:0;return restRequestCapability(page,{deadline:Date.now()+600000,document_id:'doc',origin:'http://loginom.test',build:'7.4.2',workflow_ref:{prefix:'MF;TF-1'},node,...(headers!==undefined?{headers}:{}),
   header_variables:{kind:'variables',port:0,fields:[{name:'Cycle',index:7,id:17,type:5,source:{id:27,type:5}}]},
-  ...(produceErrorDescriptions!==undefined?{produce_error_descriptions:produceErrorDescriptions}:{}),new_node:options.new_node===true,...(options.simulation?{simulation:options.simulation}:{}),...(options.method?{connection:{method:options.method},...(['POST','PUT','PATCH'].includes(options.method)?{body_field:'Body'}:{})}:{}),query_parameters:options.query??names.map((field,i)=>({name:parameterRows[i].data.Name,field}))},async()=>({...node,verified:true,surface:'wizard'}));}};
+  ...(produceErrorDescriptions!==undefined?{produce_error_descriptions:produceErrorDescriptions}:{}),new_node:options.new_node===true,...(options.simulation?{simulation:options.simulation}:{}),...(options.method?{connection:options.inheritMethod?{name:'Echo'}:{method:options.method}}:{}),
+  ...(options.body||(['POST','PUT','PATCH'].includes(options.method)&&!options.omitBody)?{body_field:'Body'}:{}),query_parameters:options.query??names.map((field,i)=>({name:parameterRows[i].data.Name,field}))},async()=>({...node,verified:true,surface:'wizard'}));}};
 }
 
 test('C10 disables, preserves and reenables native error descriptions on the same wizard',async()=>{
@@ -299,3 +301,75 @@ test('C8 omission preserves an existing simulation and explicit false disables o
  assert.deepEqual(result.configuration.simulation,{...savedSimulation,enabled:false});
  assert.deepEqual(disabled.writes,[['pedUseResponseStub',false]]);
 });
+
+for(const method of ['POST','PUT','PATCH'])test('REST inherits '+method+' and binds the supplied body',async()=>{
+ const options={method,inheritMethod:true,empty:true};
+ const result=await fixture(null,false,null,options).run();
+ assert.equal(result.verified,true,result.error);
+ assert.equal(result.configuration.method,method);
+ assert.equal(result.configuration.body_field,'Body');
+ const refused=await fixture(null,false,null,{...options,omitBody:true}).run();
+ assert.equal(refused.verified,false);
+ assert.equal(refused.effect_possible,false);
+ assert.match(refused.error,/requires body_field/);
+});
+for(const method of ['GET','DELETE'])test('REST rejects a body when the saved method is '+method,async()=>{
+ const result=await fixture(null,false,null,{method,inheritMethod:true,empty:true,body:true}).run();
+ assert.equal(result.verified,false);
+ assert.equal(result.effect_possible,false);
+ assert.match(result.error,/does not support a body/);
+});
+for(const [parameterType,type] of ['boolean','datetime','real','integer','string','variant'].map((type,i)=>[i+1,type])){
+ test('REST binds the '+type+' URL parameter from a matching field or encoder string',async()=>{
+  for(const columnType of new Set([parameterType,5])){
+   const result=await fixture(null,false,null,{parameterType,columnType}).run();
+   assert.equal(result.verified,true,result.error);
+   assert.deepEqual(result.configuration.query_parameters,[{name:'RequestId',field:'RequestId'},{name:'Key',field:'Key'}]);
+   assert.deepEqual(result.configuration.input_fields.map(c=>c.type),Array(2).fill(columnType===5?'string':type));
+  }
+ });
+}
+test('REST rejects an incompatible native URL binding',async()=>{
+ const result=await fixture(null,false,null,{parameterType:4,columnType:1}).run();
+ assert.equal(result.verified,false);
+ assert.match(result.error,/compatible input field/);
+});
+
+for(const [title,code,status,description] of [
+ ['HTTP 200',0,200,undefined],['MIME mismatch',-1,200,'MIME mismatch'],
+ ['HTTP 401',6,401,'Unauthorized'],['HTTP 404',6,404,'Not found'],
+ ['HTTP 500',6,500,'Server error'],['TLS certificate rejection',6,500,'Certificate rejected'],
+]){
+ test('REST reads both ports for '+title,async()=>{
+  const field=(name,label,type)=>({name,label,type});
+  const id=field('RequestID','Идентификатор запроса','integer');
+  const schemas=[
+   [id,field('Response','Ответ сервера','string')],
+   [id,field('ErrorCode','Код завершения','integer'),field('HttpStatusCode','Код состояния HTTP','integer'),
+    ...(description?[field('ErrorDesc','Описание ошибки','string')]:[])],
+  ];
+  const rows=[code===0?[[0,'response']]:[],[[0,code,status,...(description?[description]:[])]]];
+  const sample=rows.map(port=>port.map(row=>row.map(value=>
+   typeof value==='number'?{is_null:false,decimal:String(value)}:{is_null:false,value})));
+  const calls=[],portExecution={execution_id:'execution'};
+  const channel={async readOutputPort({port,execution,sampleRows,requireExactNumbers}){
+   assert.equal(execution,portExecution);
+   assert.equal(sampleRows,1);
+   assert.equal(requireExactNumbers,true);
+   calls.push(port);
+   return {output:{port_guid:'port-'+port,schema:schemas[port].map((f,index)=>({...f,index})),
+    row_count:rows[port].length,sample_complete:true,sample:sample[port]}};
+  }};
+  const result=await readRestOutputs(channel,{ports:[0,1],sample_rows:1,require_exact_numbers:true},
+   {execution:portExecution,portExecution,receipt_id:'read'});
+  assert.equal(result.status,'complete');
+  assert.equal(result.execution_id,'execution');
+  assert.deepEqual(calls,[0,1]);
+  assert.deepEqual(result.ports.map(port=>port.sample),sample);
+  assert.deepEqual(result.ports[1].schema.map(f=>f.name),schemas[1].map(f=>f.name));
+  if(code!==0){
+   assert.equal(result.ports[0].row_count,0);
+   assert.match(result.ports[1].limitations[0],new RegExp('ErrorCode='+code));
+  }
+ });
+}
