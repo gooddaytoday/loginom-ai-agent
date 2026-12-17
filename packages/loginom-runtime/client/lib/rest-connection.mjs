@@ -55,6 +55,8 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
   return {p,r,workflow:r.nodeTargetWorkflowNode,module:r.nodeTargetWorkflowNode.ParentNode,packageNode:r.packageNode,tab:r.tab};
  },t);
  let effect=false,placementNavigation,reusedReference,sourceConnectionId;
+ let wizardOpen=false,cardDeactivated=false,cardMutated=false,inConnectionsList=false,connectionOwner=null;
+ let closeUneditedWizardAndReturn;
  try{
   const guard=async()=>{
    remaining();need(await page.evaluate(({b,t})=>{
@@ -106,7 +108,7 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
    try{
     await click(form+';tbrActions;btnConfigConnection');
     const result=await wait('connection wizard or deactivation question',async()=>{
-     if(await find(fields+'pedURL;ValueControl').locator('input').isVisible())return 'wizard';
+     if(await wizardInput().isVisible()){wizardOpen=true;return 'wizard';}
      return await page.locator('.x-window:visible').count()?'question':null;
     });
     if(result==='question'){
@@ -134,13 +136,55 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
       const yesTid=await page.evaluate(q=>q.yes.getAttribute('data-tid'),question);
       const p=await point(find(yesTid));await guard();
       need(await page.evaluate(q=>{const c=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller;return q.dialog.isConnected&&Ext.getCmp(q.dialog.id)===q.native&&q.native.el.dom===q.dialog&&q.dialog.innerText.replace(/\s+/g,' ').trim()===q.text&&q.yes.isConnected&&q.dialog.contains(q.yes)&&Ext.getCmp(q.yes.id)?.disabled!==true&&c.FController===q.controller&&c.Node.data.node===q.tree&&Ext.getCmp(q.nodeElement.id)?._node?.data?.node===q.node&&Ext.getCmp(q.wizardElement.id)?._node?.data?.node===q.wizardNode&&q.wizardNode.ParentNode===q.node;},question),'Connection confirmation changed before click');
-      effect=true;await page.mouse.click(p.x,p.y);
+      // An interrupted click leaves deactivation uncertain.
+      effect=true;inConnectionsList=false;
+      await page.mouse.click(p.x,p.y);
+      cardDeactivated=true;inConnectionsList=true;
      }finally{await question.dispose();}
     }
+    await wait('connection wizard',()=>wizardInput().isVisible());wizardOpen=true;
     await reachableInput(fields+'pedURL;ValueControl');await quiet();
    }finally{await opening.dispose();}
   };
   const moduleTid=t.workflow_ref.navigation_path.at(-2).tid,form=t.workflow_ref.prefix+';ConnectionsViewWizard',wizard=t.workflow_ref.prefix+';WizardModelConnectionForm',fields=wizard+';ConnectionWizard;';
+  const list=()=>find(form+';cntTile;ListView;tbl');
+  const wizardInput=()=>find(fields+'pedURL;ValueControl').locator('input');
+  const graphTid=t.workflow_ref.prefix+';ModelForm;cmpDiagram';
+  const returnToWorkflow=async()=>{
+   await click(moduleTid);
+   const workflow=await wait('original workflow entry',async()=>{
+    const es=await page.locator('[data-tid^='+JSON.stringify(t.workflow_ref.prefix+';ListViewForm;cntTile;ListView;headercontainer;title_')+']').evaluateAll(
+     (es,label)=>es.filter(e=>e.textContent.trim()===label).map(e=>e.getAttribute('data-tid')),t.workflow_ref.navigation_path.at(-1).label);
+    return es.length===1?es[0]:null;
+   });
+   await click(workflow,true);
+   await wait('original workflow graph',()=>find(graphTid).isVisible());await quiet();
+  };
+  closeUneditedWizardAndReturn=async()=>{
+   const listRestored=async()=>await list().isVisible()&&!await wizardInput().isVisible();
+   if(wizardOpen){
+    await click(wizard+';btnClose');
+    const dialogs=page.locator('.x-window:visible');
+    const closed=await wait('connection wizard close or confirmation',async()=>{
+     const [count,yesTid]=await dialogs.evaluateAll(es=>{
+      if(es.length!==1)return [es.length,null];
+      const dialog=es[0],text=dialog.innerText.replace(/\s+/g,' ').trim();
+      if(!text.includes('Подтвердить')||!text.includes('Вы действительно хотите закрыть мастер настройки?'))return [1,null];
+      const yes=[...dialog.querySelectorAll('[data-tid^="msgbox"]')].filter(e=>
+       /^msgbox(?:-\d+)?;tlb;yes$/.test(e.getAttribute('data-tid'))&&e.textContent.trim()==='Да');
+      return [1,yes.length===1?yes[0].getAttribute('data-tid'):null];
+     });
+     if(count)return yesTid?{yesTid}:null;
+     return await listRestored()?{}:null;
+    });
+    if(closed.yesTid){
+     const p=await point(find(closed.yesTid));await guard();
+     await page.mouse.click(p.x,p.y);
+    }
+   }
+   await wait('connection list restored',listRestored);await quiet();
+   await returnToWorkflow();
+  };
   if(t.existing_target){
    need(t.existing_target.document_id===t.document_id&&t.existing_target.workflow_id===t.workflow_ref.workflow_id,'existing REST owner differs');
    const graph=await readPlacementGraph(page,{request:{document_id:t.document_id,workflow_ref:t.workflow_ref},origin:t.origin,build:t.build,types});
@@ -172,7 +216,7 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
   const connections=await wait('module connections entry',async()=>{
    const es=await page.locator('[data-tid^='+JSON.stringify(t.workflow_ref.prefix+';ListViewForm;cntTile;ListView;headercontainer;title_')+']').evaluateAll(es=>es.filter(e=>e.textContent.trim()==='Подключения').map(e=>e.getAttribute('data-tid')));return es.length===1?es[0]:null;
   });
-  await click(connections,true);await wait('connections list',()=>find(form+';cntTile;ListView;tbl').isVisible());await quiet();
+  await click(connections,true);await wait('connections list',()=>list().isVisible());inConnectionsList=true;await quiet();
   const tiles=()=>page.locator('[data-tid^='+JSON.stringify(form+';cntTile;ListView;headercontainer;title_')+']').evaluateAll(es=>es.map(e=>({tid:e.getAttribute('data-tid'),name:e.textContent.replace(/^Метка:/,'').trim()})));
   const before=await tiles();need(before.length<=200,'connection inventory exceeds bound');
   const existing=before.filter(c=>c.name===t.connection.name);need(existing.length<=1,'connection name is ambiguous');
@@ -180,11 +224,11 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
   if(!tile){
    need(t.connection.base_url,'new connection requires base_url');
    const vendor=form+';pnlConnectionsTree;headercontainer;text_Источники_данных>Веб-сервисы>REST-сервис;TreeText';
-   await click(vendor,true);
+   cardMutated=true;await click(vendor,true);
    tile=await wait('new connection tile',async()=>{const added=(await tiles()).filter(c=>!before.some(b=>b.tid===c.tid));need(added.length<=1,'unexpected added connections');return added[0];});
   }
   await click(tile.tid);await openSettings();
-  const connectionOwner=await page.evaluateHandle(()=>{const c=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller;return {wizard:c.FController,node:c.Node.data.node.ParentNode};});
+  connectionOwner=await page.evaluateHandle(()=>{const c=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller;return {wizard:c.FController,node:c.Node.data.node.ParentNode};});
   if(sourceConnectionId)need(await page.evaluate(({b,id})=>{const actual=b.node.FConnectionNode?.__ObjectId;return actual?.Module===id.Module&&actual.Instance===id.Instance;},{b:connectionOwner,id:sourceConnectionId}),'requested connection differs from the existing REST reference; use a new REST target and operation_id');
   const timeoutTid=fields+'pedTimeOut;ValueControl';
   const read=async(reopened=false)=>{
@@ -223,18 +267,23 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
   if(t.body_field!==undefined||t.connection.request_content_type!==undefined)
    need(bodyMethod,'GET/DELETE does not support a request body or request Content-Type');
   if(observed.method!==method){
+   cardMutated=true;
    await click(fields+'pedVerb;ValueControl');
    await click(fields+'pedVerb;ValueControl;boundlist;'+method);
    await wait('selected HTTP method',async()=>await find(fields+'pedVerb;ValueControl').locator('input').inputValue()===method);
   }
   if(t.connection.timeout_ms!==undefined){
    need(observed.timeout_ms!==undefined,'timeout control is missing');
-   if(observed.timeout_ms!==t.connection.timeout_ms)await fill(timeoutTid,String(t.connection.timeout_ms));
+   if(observed.timeout_ms!==t.connection.timeout_ms){
+    cardMutated=true;await fill(timeoutTid,String(t.connection.timeout_ms));
+   }
   }
-  if(t.connection.request_content_type!==undefined&&(await read()).request_content_type!==t.connection.request_content_type)
-   await fill(fields+'pedRequestContentType;ValueControl',t.connection.request_content_type);
-  if(t.connection.response_content_type!==undefined&&observed.response_content_type!==t.connection.response_content_type)
-   await fill(fields+'pedResponseContentType;ValueControl',t.connection.response_content_type);
+  if(t.connection.request_content_type!==undefined&&(await read()).request_content_type!==t.connection.request_content_type){
+   cardMutated=true;await fill(fields+'pedRequestContentType;ValueControl',t.connection.request_content_type);
+  }
+  if(t.connection.response_content_type!==undefined&&observed.response_content_type!==t.connection.response_content_type){
+   cardMutated=true;await fill(fields+'pedResponseContentType;ValueControl',t.connection.response_content_type);
+  }
   if(!existing.length){
    need(observed.parameters.length===0,'new connection unexpectedly has parameters');
    // Ext buffers change events. Commit URL before its generated label, then
@@ -259,21 +308,20 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
   const parameterTypes=new Map([['Логический',1],['Дата/Время',2],['Вещественный',3],['Целый',4],['Строковый',5],['Переменный',6]]);
   need(JSON.stringify(observed.parameters.map(p=>p.name))===JSON.stringify(t.query_parameters.map(p=>p.name))&&
    observed.parameters.every(p=>existing.length?parameterTypes.has(p.type):p.type==='Строковый'),'saved query parameters differ');
-  await click(wizard+';btnDone');await wait('connection wizard committed',()=>find(form+';cntTile;ListView;tbl').isVisible());await quiet();
+  cardMutated=true;
+  await click(wizard+';btnDone');await wait('connection wizard committed',()=>list().isVisible());
+  wizardOpen=false;await quiet();
   // Reopen the saved object and independently reread the visible settings.
   const saved=(await tiles()).filter(c=>c.name===t.connection.name);need(saved.length===1,'saved connection is not unique');
   await click(saved[0].tid);await openSettings();
   const persisted=await read(true);
-  await connectionOwner.dispose();
   need(JSON.stringify(persisted)===JSON.stringify(observed),'saved connection readback differs');
   // Keep parameter names out of journal keys so redaction preserves their type codes.
   const parameter_types=persisted.parameters.map(p=>({name:p.name,type:parameterTypes.get(p.type)}));
-  await click(wizard+';btnDone');await wait('connection readback closed',()=>find(form+';cntTile;ListView;tbl').isVisible());
-  await click(moduleTid);
-  const workflow=await wait('original workflow entry',async()=>{
-   const es=await page.locator('[data-tid^='+JSON.stringify(t.workflow_ref.prefix+';ListViewForm;cntTile;ListView;headercontainer;title_')+']').evaluateAll((es,label)=>es.filter(e=>e.textContent.trim()===label).map(e=>e.getAttribute('data-tid')),t.workflow_ref.navigation_path.at(-1).label);return es.length===1?es[0]:null;
-  });
-  await click(workflow,true);const graphTid=t.workflow_ref.prefix+';ModelForm;cmpDiagram';await wait('original workflow graph',()=>find(graphTid).isVisible());await quiet();
+  await click(wizard+';btnDone');await wait('connection readback closed',()=>list().isVisible());
+  wizardOpen=false;
+  await returnToWorkflow();
+  inConnectionsList=false;
   // The card's real labels stay local to the operation. Only redacted text enters the receipt.
   const labels=await page.evaluate(`(${redactLabels})(${JSON.stringify({name:persisted.name,base_url:persisted.base_url})},${makeRedactor})`);
   const connection={...labels,method:persisted.method,url_mode:urlModes.get(persisted.url_mode),
@@ -395,6 +443,18 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
   const reference=await wait('connection graph reference',()=>page.evaluate(before=>{const m=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController;const added=m.FDiagram.FNodes.FCollection.filter(n=>!before.some(b=>b.id===n.FGuid));if(added.length>1)throw Error('Unexpected graph additions');const n=added[0];if(!n)return null;const ports=(n.FPorts??[]).flatMap(p=>p.FCollection??[]);if(ports.length!==1)throw Error('New node is not a connection reference');const tid=m.FDiagram.FmxGraph.view.getState(ports[0].FCell)?.shape?.node?.getAttribute('data-tid');if(!tid)return null;if(!tid.endsWith(';Output_Connection-0'))throw Error('New node is not a connection reference');return {node_id:n.FGuid};},beforeGraph));
   await click(t.workflow_ref.prefix+';ModelForm;pnlVendorsContainer;p.h;p.t');await quiet();
   return {verified:true,cleanup_complete:true,effect_possible:true,parameter_types,...(placementNavigation?{placement_navigation:placementNavigation}:{}),connection:{...connection,reference_node_id:reference.node_id},document_id:t.document_id,workflow_id:t.workflow_ref.workflow_id};
- }catch(error){return {verified:false,cleanup_complete:!effect,effect_possible:effect,...(placementNavigation?{placement_navigation:placementNavigation}:{}),error:String(error.message).slice(0,1000)};}
- finally{await owner.dispose();}
+ }catch(error){
+  const message=String(error.message).slice(0,1000);
+  if(!cardMutated&&(wizardOpen||inConnectionsList)){
+   try{
+    await closeUneditedWizardAndReturn();
+    return {verified:false,cleanup_complete:true,effect_possible:cardDeactivated,error:message};
+   }catch{
+    return {verified:false,cleanup_complete:false,effect_possible:true,error:message};
+   }
+  }
+  return {verified:false,cleanup_complete:!effect,effect_possible:effect,...(placementNavigation?{placement_navigation:placementNavigation}:{}),error:message};
+ }finally{
+  try{await connectionOwner?.dispose();}finally{await owner.dispose();}
+ }
 }

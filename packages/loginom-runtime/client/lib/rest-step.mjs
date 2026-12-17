@@ -52,6 +52,9 @@ export async function runRestStep(options,ctx,kind,makeCode,parameters,config){
  }
  if(result.status!=='SUCCEEDED'||!operation.cleanupConfirmed||result.output?.verified!==true){
   const error=Error(result.error?.message??'REST step did not confirm completion');
+  if(kind==='connection'&&result.status==='NOT_APPLIED'&&result.cleanup_complete===true&&result.effect_possible===false
+   &&result.output?.verified===false&&result.output.cleanup_complete===true&&result.output.effect_possible===false)
+   error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};
   if(kind==='configure'&&result.output?.verified===false&&result.output.failure?.code?.startsWith('REST_CONFIGURE_'))
    error.restConfigureFailure={code:result.output.failure.code,message:error.message};
   throw error;
