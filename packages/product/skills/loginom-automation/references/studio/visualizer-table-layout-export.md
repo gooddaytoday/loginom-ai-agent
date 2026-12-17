@@ -1,0 +1,31 @@
+# Studio Table layout and local export
+
+Use `dock_visualizer_table_layout` for an existing Table visualizer on an active tabular node output in a writable prepared Loginom Studio 7.4.2 scenario. Supply `operation_id`, `document_id`, `workflow_id`, `node_id`, `output_port` and `action`. Set `view_guid` when there is more than one Table on the output. `return_to_scenario` defaults to `true`. A successful receipt always gives `package_saved: false`. Layout changes are in the open package session.
+
+## Read and change columns
+
+- `action: "read"` returns `flags` and the columns in layout order. Each column includes technical `name`, display `label`, `data_type`, `visible`, `pinned`, `order_index`, `width`, `auto_width`, `use_custom_format` and `display_format`. Check `columns_total` and `columns_truncated` for wide tables.
+- `action: "columns"` takes `columns` with `hide`, `show`, `show_all`, `order`, `restore_order`, `pin`, `unpin` and `unpin_all`. Lists take exact technical names. Give a complete permutation, including hidden fields, for `order`. `restore_order: true` restores source-field order. `show_all` shows all fields except explicit `hide` entries. To show and pin a hidden field in one call, put it in both `show` and `pin`.
+- Set `show_row_number` (#), `show_record_number` (№), `show_type_icons`, `header_word_wrap` and `show_nulls` inside `columns`. Omitted flags retain their settings. Studio requires at least one of # and № on. It also requires a visible unpinned data column when changing the column layout.
+
+## Format
+
+Use `action: "format"` with `format.columns`, an array keyed by `column` (technical name). Specify only the settings to change.
+
+- `width` is 0–1000 pixels. `0`, `null` or `reset_width: true` uses auto width.
+- Integer and Float standard formatting uses `decimals`, `thousands_separator`, `currency` and `scientific`. Studio can retain the previous currency when the editor is cleared. Use `reset_format: true` to restore the default format or an explicit `custom_mask` without the currency symbol.
+- DateTime uses `date_preset`, an exact Studio preset such as `DD/MM/YYYY` or `DD/MM/YYYY HH:NN:SS`. Both numbers and DateTime support `custom_mask` instead of the standard options. The editor must validate the mask before the operation applies it. Check `sample_result` on the edited column when available.
+- `reset_all_formats: true`, `reset_all_widths: true` and `restore_order: true` also work at the `format` level. String and Boolean fields support width changes. Their value formats, alignment and coloring negative values red are unavailable in this Table editor.
+
+## Export the current table
+
+Use `action: "export"` and `export: {format, destination_path}`. Use `xlsx` with `.xlsx` or `html` with `.html` or `.htm`. The destination must be inside the real current working directory. Its parent directory must already exist. Symlinks and traversal are refused. `overwrite` defaults to `false`. Set it to `true` only to replace an existing regular file.
+
+Studio may warn when the estimate exceeds 100 MB or Excel dimensions are exceeded. With the default `confirm_large_export: false`, the tool declines that warning and publishes zero bytes. Set `confirm_large_export: true` after the user authorizes the warning. The receipt gives the absolute destination, byte size, `signature_verified: true`, and `format_signature` (`zip_ooxml` or `html`).
+
+## Refusals
+
+- `VISUALIZER_SCENARIO_REQUIRED`, `VISUALIZER_VARIABLE_PORT`, `VISUALIZER_TREE_PORT`, `VISUALIZER_INACTIVE`, `VISUALIZER_CARD_NOT_FOUND`, `VISUALIZER_CARD_REQUIRED` and `VISUALIZER_FIELD_UNAVAILABLE` indicate target or selection issues.
+- `TABLE_LAYOUT_INVALID`, `TABLE_FORMAT_INVALID` and `TABLE_FORMAT_UNSUPPORTED` identify invalid layout or editor settings.
+- `TABLE_EXPORT_PATH_INVALID`, `TABLE_EXPORT_EXISTS`, `TABLE_EXPORT_CONFIRMATION_REQUIRED` and `TABLE_EXPORT_INVALID_SIGNATURE` identify export refusals.
+- For `TABLE_LAYOUT_UNCONFIRMED`, inspect the original operation before attempting any further change.

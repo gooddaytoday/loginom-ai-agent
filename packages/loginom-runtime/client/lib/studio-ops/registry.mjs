@@ -26,6 +26,7 @@ import {derivedComponentOp} from './derived-component.mjs';
 import {scenarioPreviewOp} from './scenario-preview.mjs';
 import {scenarioExecutionOp} from './scenario-execution.mjs';
 import {visualizerTableOp} from './visualizer-table.mjs';
+import {visualizerTableLayoutOp} from './visualizer-table-layout.mjs';
 
 export const STUDIO_OPS = Object.freeze([
   storageCopyOp, moduleScenarioOp, scenarioLinkOp, packageVariableOp, scenarioLinkRemoveOp, scenarioCloneNodeOp, connectionCardOp, scenarioRenameOp, scenarioClipboardOp, scenarioLinkRetargetOp,
@@ -49,6 +50,7 @@ export const STUDIO_OPS = Object.freeze([
   scenarioExecutionOp,
   connectionManageOp,
   visualizerTableOp,
+  visualizerTableLayoutOp,
 ]);
 const byTool = new Map(STUDIO_OPS.map(op => [op.tool.name, op]));
 export const findStudioOp = name => byTool.get(name) ?? null;
