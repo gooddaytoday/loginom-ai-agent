@@ -36,7 +36,8 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
   if (step.startsWith('detail_tune_') && step !== 'detail_tune_open') {
     if (step === 'detail_tune_closed') return !dialog && clear();
     if (!dialog) return step === 'detail_tune_cancel' && clear() ? true : null;
-    if (classifyOverlays({ expectedModal: dialog, ownedWizard: root }).hasBlockingOverlay) return null;
+    const maskedRoot = root.closest?.('.bg-mask-message:not(.x-mask):not(.x-mask-msg)') ?? root;
+    if (classifyOverlays({ expectedModal: dialog, ownedWizard: maskedRoot }).hasBlockingOverlay) return null;
     if (step === 'detail_tune_apply') {
       const apply = suffix(dialog, 'btnApply');
       return point(disabled(apply) ? null : apply);

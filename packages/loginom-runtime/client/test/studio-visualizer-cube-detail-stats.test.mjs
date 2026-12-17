@@ -247,6 +247,15 @@ test('the typed operation waits for the selected statistics and reads native val
   ]);
   let pendingSelection;
   const selectorClicks = [];
+  const selectorBackdrop = addElement(document.body, 'div', { className: 'x-mask' });
+  selectorBackdrop.style.display = 'none';
+  let maskViewsOnSelectorOpen = false;
+  const selectorBlockers = [
+    () => addElement(document.body, 'div', { className: 'x-mask-msg' }),
+    () => addElement(document.body, 'div', { attrs: { role: 'dialog' } }),
+  ];
+  let activeSelectorBlocker;
+  let selectorBlockerWaits = 0;
   const addSelector = (button, config, key, withSource) => {
     const tid = cubeTid + ';ModalWindow_RecordsSelector';
     const dialog = addElement(document.body, 'div', { tid, attrs: { role: 'dialog' } });
@@ -287,13 +296,25 @@ test('the typed operation waits for the selected statistics and reads native val
         pendingSelection = { record, polls: 0 };
       });
     }
+    const closeSelector = () => {
+      dialog.style.display = 'none';
+      views.classList.remove('bg-mask-message');
+      selectorBackdrop.style.display = 'none';
+    };
     addControl('btnApply', () => {
       assert.equal(pendingSelection, undefined, 'Wait for the last checkbox change before applying');
       configRecords.forEach(({ data }, index) => { data.Visible = records[index].selected; });
-      dialog.style.display = 'none';
+      closeSelector();
     });
-    addControl('btnCancel', () => { dialog.style.display = 'none'; });
-    click.set(button, () => { dialog.style.display = 'block'; });
+    addControl('btnCancel', closeSelector);
+    click.set(button, () => {
+      dialog.style.display = 'block';
+      if (maskViewsOnSelectorOpen) {
+        views.classList.add('bg-mask-message');
+        selectorBackdrop.style.display = 'block';
+        activeSelectorBlocker = selectorBlockers.shift()?.();
+      }
+    });
   };
   addSelector(tuneFields, st.FConfigController.FStatViewColumns, 'Name', false);
   addSelector(tuneStatistics, st.FConfigController.FStatIndicatorsConfig, 'Index', true);
@@ -305,8 +326,17 @@ test('the typed operation waits for the selected statistics and reads native val
       const expression = typeof code === 'string' ? code : `(${code})(${JSON.stringify(arg)})`;
       return structuredClone(await runInNewContext(expression, globals));
     },
-    mouse: { click: async (x, y) => click.get(document.elementFromPoint(x, y))() },
+    mouse: { click: async (x, y) => {
+      assert.equal(activeSelectorBlocker, undefined, 'Wait for the foreign overlay before clicking');
+      click.get(document.elementFromPoint(x, y))();
+    } },
     waitForTimeout: async () => {
+      if (activeSelectorBlocker) {
+        activeSelectorBlocker.remove();
+        activeSelectorBlocker = undefined;
+        selectorBlockerWaits++;
+        return;
+      }
       if (selectionPending) {
         selectionPending = false;
         if (useStudioSelection) det.FCoords = { x: 1, y: 1 };
@@ -481,11 +511,13 @@ test('the typed operation waits for the selected statistics and reads native val
   assert.deepEqual(empty.output.field_stats.map(field => field.values), [{}, {}]);
 
   sliceRows = 2;
+  maskViewsOnSelectorOpen = true;
   const tuned = await runtime.runStudioOp(op, {
     ...request, operation_id: 'detail-tune', action: 'configure', fields: ['Amount'], statistics: [14],
   });
-  assert.deepEqual(selectorClicks, ['V', 2, 4], 'Each changed checkbox receives exactly one click');
   assert.equal(tuned.status, 'SUCCEEDED', JSON.stringify(tuned.error));
+  assert.equal(selectorBlockerWaits, 2, 'The foreign mask and dialog each block the selector');
+  assert.deepEqual(selectorClicks, ['V', 2, 4], 'Each changed checkbox receives exactly one click');
   assert.deepEqual(tuned.output.fields, ['Amount']);
   assert.deepEqual(tuned.output.statistics, [14]);
   assert.equal(tuned.output.package_saved, false);
