@@ -101,18 +101,17 @@ export async function createCubeSurface(rt, { task, step, arg, port, view }, use
   const inCube = inViews && card === model.FViewDescList?.[model.FActiveViewGuid]
     && base?.constructor?.name === 'CubeView' && visible(cubeRoot)
     && root.contains(cubeRoot) && /;CubeView(?:-\d+)?$/.test(tag(cubeRoot));
+  const isPauseMask = mask => {
+    const parent = mask.parentElement;
+    return inCube && base.FCachedCubeView?.FSuspendUpdate === true
+      && mask.matches('.x-mask.x-border-box') && cubeRoot.contains(parent)
+      && tag(parent)?.endsWith(';cmpPivotGrid')
+      && parent.matches('.bg-viewers-cube-monochrome.x-item-disabled') && !rt.text(mask);
+  };
   const clear = () => {
     const overlay = classifyOverlays();
-    if (!overlay.hasBlockingOverlay && !overlay.foreignWidgets?.length) return true;
-    return inCube && base.FCachedCubeView?.FSuspendUpdate === true
-      && !overlay.dialogs.length && !overlay.menus.length && !overlay.errorDialogs.length
-      && !overlay.foreignDialogs.length && !overlay.foreignWidgets?.length
-      && overlay.blockingMasks.every(mask => {
-        const parent = mask.parentElement;
-        return mask.matches('.x-mask.x-border-box') && cubeRoot.contains(parent)
-          && tag(parent)?.endsWith(';cmpPivotGrid')
-          && parent.matches('.bg-viewers-cube-monochrome.x-item-disabled') && !rt.text(mask);
-      });
+    return !overlay.dialogs.length && !overlay.menus.length && !overlay.errorDialogs.length
+      && overlay.blockingMasks.every(isPauseMask);
   };
 
   if (step === 'stable_graph') return onGraph && clear();
@@ -224,7 +223,7 @@ export async function createCubeSurface(rt, { task, step, arg, port, view }, use
   }
 
   if (!inCube || view !== model.FActiveViewGuid || !useCube) return null;
-  return useCube({ base, root: cubeRoot, clear, rt, task, step, arg });
+  return useCube({ base, root: cubeRoot, clear, isPauseMask, rt, task, step, arg });
 }
 
 export async function readCubeSummary(base) {

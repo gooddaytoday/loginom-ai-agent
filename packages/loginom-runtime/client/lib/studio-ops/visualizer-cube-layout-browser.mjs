@@ -1,5 +1,5 @@
 // Functions passed here are serialized into the prepared Studio document.
-export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg }, summary, matrix, planAxes, hierarchy) {
+export async function cubeLayoutSurface({ base, root, clear, isPauseMask, rt, task, step, arg }, summary, matrix, planAxes, hierarchy) {
   const cache = base.FCachedCubeView;
   const grid = base.FPivotGrid;
   const q = task.parameters;
@@ -22,7 +22,9 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
     const el = rt.one(rt.exact('msgbox'));
     if (!el || !el.matches('.x-message-box') || el.matches('.bg-notify-msg-color-error')) return null;
     const overlay = rt.classifyOverlays({ expectedModal: el });
-    if (overlay.hasBlockingOverlay || overlay.errorDialogs.some(dialog => dialog !== el)) return null;
+    if (overlay.foreignDialogs.length || overlay.menus.length
+      || overlay.blockingMasks.some(mask => !isPauseMask(mask))
+      || overlay.errorDialogs.some(dialog => dialog !== el)) return null;
     const yes = rt.inside(el, 'msgbox;tlb;yes');
     const cancel = rt.inside(el, 'msgbox;tlb;no') ?? rt.inside(el, 'msgbox;tlb;cancel');
     if (!yes || !cancel) return null;
@@ -31,7 +33,8 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
   if (step === 'menu_item') {
     const overlay = rt.classifyOverlays();
     const menu = commandMenu(arg)?.el?.dom ?? rt.one(overlay.menus, 'Cube menu');
-    if (overlay.foreignDialogs.length || overlay.blockingMasks.length || !rt.visible(menu)) return null;
+    if (overlay.foreignDialogs.length || overlay.blockingMasks.some(mask => !isPauseMask(mask))
+      || !rt.visible(menu)) return null;
     return rt.hitPoint(end(menu, arg.item));
   }
 
@@ -100,6 +103,10 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
   const visibleColumn = index => index >= fromCol && index - fromCol < widths().length;
   const fieldsOpen = () => base.Items?.pnlParams
     ? rt.visible(base.Items.pnlParams.el?.dom) : Boolean(end(root, 'pnlParams'));
+  const headerTotals = () => ({
+    rows: base.FPivotDataSource?.RowHeaderStore?.ItemsCount,
+    cols: base.FPivotDataSource?.ColHeaderStore?.ItemsCount,
+  });
 
   async function snapshot(entries) {
     const state = await summary(base);
@@ -143,12 +150,10 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
     if (!state.auto_calculate) state.warnings.push('cube_calculation_suspended');
     if (Object.values(axes).flat().some(dim => dim.sort === null || dim.is_filtered === null))
       state.warnings.push('dimension_settings_unavailable');
-    const dataSource = base.FPivotDataSource;
-    const totals = { rows: dataSource?.RowHeaderStore?.ItemsCount, cols: dataSource?.ColHeaderStore?.ItemsCount };
     return { ...state, axes, fields, fields_total: fields.length, fields_truncated: false,
       facts, facts_axis, fields_panel_open: fieldsOpen(),
       ...(fromCol > 0 ? { column_widths_offset: fromCol } : {}),
-      column_widths: [...widths()], rows_panel_width: rowWidth(), matrix: matrix(grid, q, totals) };
+      column_widths: [...widths()], rows_panel_width: rowWidth(), matrix: matrix(grid, q, headerTotals()) };
   }
 
   function resizeColumn(index, width) {
@@ -173,7 +178,7 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
   const current = Object.fromEntries(names.map(axis => [axis, entries[axis].map(([name]) => name)]));
   if (step === 'snapshot') return snapshot(entries);
   if (step === 'layout_state') return { axes: current, facts_axis: await factsAxis() };
-  if (step === 'node_state') return hierarchy(grid, arg);
+  if (step === 'node_state') return hierarchy(grid, arg, headerTotals());
   if (step === 'admit') {
     if (q.action === 'configure') {
       const fieldRows = records();
@@ -377,7 +382,7 @@ export async function applyCubeHierarchy(q, plan, { wait, verified, command }) {
   }
   let status = await wait('node_state', spec);
   const hiddenTarget = expand && q.scope === 'dimension' && !status.target_count;
-  if (!status.matches || hiddenTarget) {
+  if (!status.matches || hiddenTarget || status.incomplete) {
     const toggle = q.scope === 'dimension'
       ? { dimension: q.dimension, axis: plan.axis, control: 'btnArrow', item: 'mni' + verb }
       : { control: 'btn' + verb, item: 'mni' + verb + 'All' + { all: '', rows: 'Rows', columns: 'Cols' }[q.scope] };

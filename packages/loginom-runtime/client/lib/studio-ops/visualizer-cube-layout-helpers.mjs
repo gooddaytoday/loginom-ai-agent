@@ -61,7 +61,8 @@ export function readCubeMatrix(grid, { row_offset, col_offset, max_rows, max_col
     const decimal = typeof raw === 'string'
       && /^-?(?:(?:\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:[.,]\d+)?|[.,]\d+)(?:e[+-]?\d+)?$/i.test(raw)
       ? raw.replace(/[ \u00a0\u202f]/g, '').replace(',', '.') : null;
-    const integer = decimal !== null && /^-?\d+$/.test(decimal) ? BigInt(decimal) : null;
+    const whole = decimal?.match(/^(-?\d+)(?:\.\d+)?$/)?.[1];
+    const integer = whole === undefined ? null : BigInt(whole);
     const unsafeInteger = integer !== null && (integer < -maxSafeInteger || integer > maxSafeInteger);
     const number = typeof raw === 'number' ? raw : decimal !== null && !unsafeInteger ? Number(decimal) : NaN;
     const numeric_value = Number.isFinite(number) ? number : null;
@@ -70,8 +71,8 @@ export function readCubeMatrix(grid, { row_offset, col_offset, max_rows, max_col
     unavailable ||= value_kind === 'unavailable';
     return {
       row_index, col_index, text, raw: raw ?? null, numeric_value, value_kind,
-      negative: element?.classList?.contains('bg-viewers-cube-pivot-negativecell')
-        ?? (numeric_value !== null ? numeric_value < 0 : integer !== null && integer < 0n),
+      negative: unsafeInteger ? integer < 0n
+        : element?.classList?.contains('bg-viewers-cube-pivot-negativecell') ?? (numeric_value !== null && numeric_value < 0),
     };
   }));
   const rows_truncated = Math.min(rows.length, rowHeaders.length) < rows_total;
@@ -114,7 +115,7 @@ export function planCubeAxes(current, fields, request) {
   return { axes };
 }
 
-export function cubeHierarchyState(grid, { scope, axis, path, level, state }) {
+export function cubeHierarchyState(grid, { scope, axis, path, level, state }, totals) {
   const headers = { rows: grid?.FRowHeadersRaw ?? [], columns: grid?.FColHeadersRaw ?? [] };
   if (scope === 'node') {
     const matches = [];
@@ -137,5 +138,9 @@ export function cubeHierarchyState(grid, { scope, axis, path, level, state }) {
   const axes = scope === 'all' ? ['rows', 'columns'] : [axis ?? scope];
   const parts = axes.flatMap(axis => headers[axis].flatMap(parts => parts.filter(part =>
     part.Expandable && !part.Total && (level === undefined || part.Level === level))));
-  return { target_count: parts.length, matches: parts.every(part => Boolean(part.Expanded) === (state === 'expand')) };
+  const incomplete = axes.some(axis => axis === 'rows'
+    ? totals?.rows > headers.rows.length || grid?.FromRow > 0
+    : totals?.cols > headers.columns.length || grid?.FromCol > 0);
+  return { target_count: parts.length, incomplete,
+    matches: parts.every(part => Boolean(part.Expanded) === (state === 'expand')) };
 }

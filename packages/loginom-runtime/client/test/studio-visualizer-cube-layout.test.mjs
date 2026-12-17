@@ -75,6 +75,20 @@ test('matrix reads localized decimals without changing their original strings', 
   ]);
 });
 
+test('matrix keeps unsafe integers with a decimal suffix exact', () => {
+  const raw = ['9 007 199 254 740 993,00', '-9 007 199 254 740 993,00', '9007199254740993.00'];
+  const matrix = readCubeMatrix({
+    FRowHeadersRaw: [[]],
+    FColHeadersRaw: raw.map(() => []),
+    FCellRawData: [raw],
+    FCellEls: [raw.map(textContent => ({ textContent, classList: { contains: () => false } }))],
+  }, { row_offset: 0, col_offset: 0, max_rows: 1, max_cols: raw.length });
+
+  const cells = matrix.cells[0].map(({ raw, text, value_kind, numeric_value, negative }) =>
+    [raw, text, value_kind, numeric_value, negative]);
+  assert.deepEqual(cells, raw.map(value => [value, value, 'text', null, value.startsWith('-')]));
+});
+
 test('Cube lifecycle binds an active output and inventories only its Cube cards', async () => {
   const { createCubeSurface } = await import('../lib/studio-ops/visualizer-cube-common.mjs');
   const { prepareStudioScenario, studioBrowserRuntime } = await import('../lib/studio-ops/shared-browser.mjs');
@@ -560,6 +574,19 @@ test('Dock sorts by native menu TIDs and treats leaf dimension hierarchy as a no
   }
 });
 
+test('Dock expands all rows when already expanded visible headers cover only part of the axis', async () => {
+  for (const { count, from } of [{ count: 3, from: 0 }, { count: 2, from: 1 }]) {
+    const ui = await activeCube();
+    ui.grid.FRowHeadersRaw.flat().forEach(part => { part.Expanded = true; });
+    ui.dataSource.RowHeaderStore = { ItemsCount: count };
+    ui.grid.FromRow = from;
+
+    const result = await ui.run({ action: 'hierarchy', scope: 'rows', state: 'expand' });
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.deepEqual(ui.hierarchyMenus, ['mniExpandAllRows'], JSON.stringify({ count, from }));
+  }
+});
+
 test('Dock waits for an expanded dimension to appear below a collapsed parent', async () => {
   const country = { Caption: 'Country', Level: 0, Expandable: true, Expanded: false };
   const region = { Caption: 'Region', Level: 1, Expandable: true, Expanded: true };
@@ -631,6 +658,29 @@ test('Dock confirms deletion of a dependent dimension through its native menu', 
   const result = await ui.run({ action: 'configure', clear_all: true, confirm_dependants: true });
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.deepEqual(result.output.axes.rows, []);
+  assert.equal(ui.accepted(), 1);
+});
+
+test('Dock sorts a row dimension with the Cube pause mask visible', async () => {
+  const ui = await activeCube();
+  assert.equal((await ui.run({ action: 'options', auto_calculate: false })).status, 'SUCCEEDED');
+  assert.ok(ui.pauseMask()?.isConnected);
+
+  const result = await ui.run({ action: 'sort', dimension: 'Region', order: 'desc' });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.axes.rows[0].sort, 'desc');
+  assert.equal(result.output.auto_calculate, false);
+});
+
+test('Dock confirms removal of a dependent dimension with the Cube pause mask visible', async () => {
+  const ui = await activeCube();
+  assert.equal((await ui.run({ action: 'options', auto_calculate: false })).status, 'SUCCEEDED');
+  assert.ok(ui.pauseMask()?.isConnected);
+
+  const result = await ui.run({ action: 'configure', rows: [], confirm_dependants: true });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.axes.rows, []);
+  assert.equal(result.output.auto_calculate, false);
   assert.equal(ui.accepted(), 1);
 });
 
@@ -713,6 +763,26 @@ test('Dock verifies transpose, the facts receiver, and native display control ch
   assert.equal(options.output.fields_panel_open, true);
   assert.equal(options.output.auto_calculate, false);
   assert.equal((await ui.run({ action: 'options', auto_calculate: true })).output.auto_calculate, true);
+});
+
+test('Dock resumes calculation before changing totals', async () => {
+  const ui = await activeCube();
+  assert.equal((await ui.run({ action: 'options', auto_calculate: false })).status, 'SUCCEEDED');
+
+  const result = await ui.run({ action: 'options', auto_calculate: true, totals: 'none' });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.auto_calculate, true);
+  assert.equal(result.output.totals, 'none');
+});
+
+test('Dock resizes columns before pausing calculation', async () => {
+  const ui = await activeCube();
+  const result = await ui.run({
+    action: 'options', auto_calculate: false, column_widths: [{ col_index: 0, width: 120 }],
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.auto_calculate, false);
+  assert.deepEqual(result.output.column_widths, [120]);
 });
 
 test('Dock pauses and resumes through the native toggle and can leave the paused Cube', async () => {
@@ -904,7 +974,10 @@ async function activeCube(extraFields = [], expandedRowHeaders, refreshPivot) {
     FRowHeadersRaw: ['North', 'South'].map(Caption => [{ Caption, Level: 0, Expandable: true }]),
     FColHeadersRaw: [[{ Caption: 'Sum', Level: 0, Expandable: true }]],
     FColumnWidths: [96], FCellRawData: [['0'], ['']],
-    async DoRefresh() { this.FColumnWidths[0] = Math.min(nativeWidth, 200); },
+    async DoRefresh() {
+      assert.equal(cache.FSuspendUpdate, false, 'Column widths require an active Cube');
+      this.FColumnWidths[0] = Math.min(nativeWidth, 200);
+    },
     async TransformRowHeader(headers, level, mode) {
       assert.equal(headers, this.FRowHeadersRaw[0]);
       transforms.push(['rows', headers, level, mode]);
@@ -981,11 +1054,18 @@ async function activeCube(extraFields = [], expandedRowHeaders, refreshPivot) {
       };
     }],
   ], region);
+  const hierarchyMenus = [];
   for (const [verb, expanded] of [['Expand', true], ['Collapse', false]]) {
-    menuButton(cubeTid + ';btn' + verb, [['', 'all'], ['Rows', 'rows'], ['Cols', 'columns']].map(([suffix, axis]) =>
-      ['mni' + verb + 'All' + suffix, axis, () => changeHeaders(axis, expanded)]));
+    menuButton(cubeTid + ';btn' + verb, [['', 'all'], ['Rows', 'rows'], ['Cols', 'columns']].map(([suffix, axis]) => {
+      const item = 'mni' + verb + 'All' + suffix;
+      return [item, axis, () => {
+        hierarchyMenus.push(item);
+        changeHeaders(axis, expanded);
+      }];
+    }));
   }
   menuButton(cubeTid + ';btnShowTotal', [['mniShowTotalNone', 'None', () => {
+    assert.equal(cache.FSuspendUpdate, false, 'Totals require an active Cube');
     cache.FShowRowsTotal = cache.FShowColsTotal = false;
   }]]);
   const fieldsPanel = addElement(cube, 'div', { tid: cubeTid + ';pnlParams' });
@@ -1105,6 +1185,7 @@ async function activeCube(extraFields = [], expandedRowHeaders, refreshPivot) {
       down: async () => { start = point; },
       up: async () => {
         assert.equal(start.el, header);
+        assert.equal(cache.FSuspendUpdate, false, 'Column widths require an active Cube');
         grid.FColumnWidths[0] += point.x - start.x;
       },
     },
@@ -1124,7 +1205,7 @@ async function activeCube(extraFields = [], expandedRowHeaders, refreshPivot) {
   };
   return {
     run, view, transforms, dependencyChecks, cache, rows, filters, inactiveFilters, sort, grid, edits, casePositions,
-    dataSource: base.FPivotDataSource,
+    dataSource: base.FPivotDataSource, hierarchyMenus,
     widthEdits, widthLookups,
     pauseMask: () => pauseMask, pauseToggles: () => pauseToggles,
     addMask: () => addElement(document.body, 'div', { className: 'x-mask x-border-box' }),

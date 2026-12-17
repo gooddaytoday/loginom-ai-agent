@@ -342,6 +342,10 @@ async function runCubeLayout(page, task, runtime, poll, evaluate, surface, open,
   }
 
   async function options(before) {
+    const setAutoCalculate = async value => {
+      await command({ kind: 'click', control: 'btnSuspendAutoCalculate' });
+      return verified('snapshot', null, state => state.auto_calculate === value);
+    };
     const transitions = [
       ['totals', value => ({ kind: 'menu', control: 'btnShowTotal',
         item: 'mniShowTotal' + { all: 'All', columns: 'Cols', rows: 'Rows', none: 'None' }[value] })],
@@ -349,10 +353,10 @@ async function runCubeLayout(page, task, runtime, poll, evaluate, surface, open,
       ['hide_single_fact', value => ({ kind: 'option', key: 'hide_single_fact', value })],
       ['column_width_mode', value => ({ kind: 'option', key: 'column_width_mode', value: value === 'equal_facts' ? 0 : 1 })],
       ['fields_panel_open', () => ({ kind: 'click', control: 'btnFields' })],
-      ['auto_calculate', () => ({ kind: 'click', control: 'btnSuspendAutoCalculate' })],
       ['rows_panel_width', width => ({ kind: 'resize_rows', width })],
     ];
     let current = before;
+    if (q.auto_calculate === true && !current.auto_calculate) current = await setAutoCalculate(true);
     for (const [key, make] of transitions) {
       if (q[key] === undefined || q[key] === current[key]) continue;
       await command(make(q[key]));
@@ -367,6 +371,7 @@ async function runCubeLayout(page, task, runtime, poll, evaluate, surface, open,
       current = await verified('snapshot', null, state => matchesWidth(state, column), false, deadline);
     }
     if (q.column_widths?.some(column => !matchesWidth(current, column))) throw Error(task.uncertain);
+    if (q.auto_calculate === false && current.auto_calculate) await setAutoCalculate(false);
   }
 
 }
