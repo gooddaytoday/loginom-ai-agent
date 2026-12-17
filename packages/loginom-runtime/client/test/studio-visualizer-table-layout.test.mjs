@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {Readable} from 'node:stream';
-import {lstatSync,mkdtempSync,readdirSync,readFileSync,realpathSync,renameSync,rmSync,symlinkSync,writeFileSync,mkdirSync} from 'node:fs';
+import fs,{lstatSync,mkdtempSync,readdirSync,readFileSync,realpathSync,renameSync,rmSync,symlinkSync,writeFileSync,mkdirSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {dirname,join,resolve} from 'node:path';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
@@ -398,6 +399,30 @@ test('admits only an explicit format-matching destination inside the working dir
   assert.equal(f.staged(),undefined);
 });
 
+test('refuses to stage a download when artifacts and system temp are inside cwd',async t=>{
+  const dir=exportDir(t);
+  const artifacts=join(dir,'artifacts');
+  const tmp=join(dir,'tmp');
+  mkdirSync(artifacts);
+  mkdirSync(tmp);
+  const tempKey=process.platform==='win32'?'TEMP':'TMPDIR';
+  const previous=process.env[tempKey];
+  process.env[tempKey]=tmp;
+  try {
+    const f=tableFixture({artifacts});
+    const destination_path=join(dir,'table.html');
+    await assert.rejects(f.run({action:'export',export:{format:'html',destination_path}}),
+      {message:'TABLE_EXPORT_PATH_INVALID'});
+    assert.equal(f.staged(),undefined);
+    assert.deepEqual(readdirSync(artifacts),[]);
+    assert.deepEqual(readdirSync(tmp),[]);
+    assert.deepEqual(readdirSync(dir).sort(),['artifacts','tmp']);
+  } finally {
+    if (previous===undefined) delete process.env[tempKey];
+    else process.env[tempKey]=previous;
+  }
+});
+
 test('confirms warnings explicitly, verifies XLSX and HTML before publishing, and checks the disk receipt',async t=>{
   const dir=exportDir(t);
   const f=tableFixture({warning:true});
@@ -445,6 +470,29 @@ test('deletes invalid or empty downloads without creating or replacing the desti
     assert.equal(f.deleted(),1);
     assert.equal(lstatSync(destination_path,{throwIfNoEntry:false}),undefined);
   }
+});
+
+test('publishes the complete no-overwrite export only after copying it',async t=>{
+  const dir=exportDir(t);
+  const destination_path=join(dir,'table.html');
+  const bytes=Buffer.from('<!DOCTYPE html><html>'+'x'.repeat(64*1024)+'</html>');
+  const visibleSizes=[];
+  const write=fs.writeFileSync;
+  const writeMock=t.mock.method(fs,'writeFileSync',(file,...args)=>{
+    write(file,...args);
+    if (typeof file==='number') visibleSizes.push(lstatSync(destination_path,{throwIfNoEntry:false})?.size);
+  });
+  syncBuiltinESMExports();
+  try {
+    const result=await tableFixture({bytes}).run({action:'export',export:{format:'html',destination_path}});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  } finally {
+    writeMock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(visibleSizes,[undefined,undefined]);
+  assert.deepEqual(readFileSync(destination_path),bytes);
+  assert.deepEqual(readdirSync(dir),['table.html']);
 });
 
 test('preserves a file created at the destination during a no-overwrite export',async t=>{

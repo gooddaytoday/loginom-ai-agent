@@ -189,19 +189,20 @@ export function openExportParent(root,parent) {
 }
 
 export function createExportStaging(root,artifacts) {
-  let base;
-  if (artifacts) {
-    const relative=path.relative(root,artifacts);
-    if (relative==='..' || relative.startsWith('..'+path.sep) || path.isAbsolute(relative)) {
-      try {
-        checkExportDirectory(artifacts,artifacts);
-        base=artifacts;
-      } catch {
-        // A missing or non-canonical artifacts directory falls back to system temp.
-      }
+  for (const candidate of [artifacts,tmpdir()]) {
+    if (!candidate) continue;
+    let canon;
+    try {
+      canon=fs.realpathSync(candidate);
+      const relative=path.relative(root,canon);
+      if (!(relative==='..' || relative.startsWith('..'+path.sep) || path.isAbsolute(relative))) continue;
+      checkExportDirectory(canon,canon);
+    } catch {
+      continue;
     }
+    return fs.mkdtempSync(path.join(canon,'.table-export-'));
   }
-  return fs.mkdtempSync(path.join(base??fs.realpathSync(tmpdir()),'.table-export-'));
+  throw Error('TABLE_EXPORT_PATH_INVALID');
 }
 
 export function publishExport(stagedFd,dir,target,overwrite) {
@@ -209,7 +210,7 @@ export function publishExport(stagedFd,dir,target,overwrite) {
   const destRef=path.join(dir.ref,path.basename(target));
   checkExportTarget(destRef,overwrite);
   checkExportDirectory(dir.ref,parent);
-  const writeRef=overwrite?path.join(dir.ref,'.table-export-'+randomBytes(6).toString('hex')+'.tmp'):destRef;
+  const writeRef=path.join(dir.ref,'.table-export-'+randomBytes(6).toString('hex')+'.tmp');
   const flags=fs.constants.O_WRONLY|fs.constants.O_CREAT|fs.constants.O_EXCL|(fs.constants.O_NOFOLLOW??0);
   const fd=fs.openSync(writeRef,flags,0o600);
   try {
@@ -223,14 +224,12 @@ export function publishExport(stagedFd,dir,target,overwrite) {
     } finally {
       fs.closeSync(fd);
     }
-    if (overwrite) {
-      checkExportTarget(destRef,true);
-      checkExportDirectory(dir.ref,parent);
-      fs.renameSync(writeRef,destRef);
-    }
-  } catch (error) {
+    checkExportTarget(destRef,overwrite);
+    checkExportDirectory(dir.ref,parent);
+    if (overwrite===true) fs.renameSync(writeRef,destRef);
+    else fs.linkSync(writeRef,destRef);
+  } finally {
     fs.rmSync(writeRef,{force:true});
-    throw error;
   }
 }
 
