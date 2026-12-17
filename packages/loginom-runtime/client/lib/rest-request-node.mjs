@@ -1,10 +1,11 @@
 import {createTabularTransformNodeSupport} from './calculator-node.mjs';
 import {validateRestRequestParameters,restRequestParametersSchema} from './rest-request-parameters.mjs';
 import {makeRestConnectionCode} from './rest-connection.mjs';
-import {makeRestRequestCode,makeRestLinkCode} from './rest-request.mjs';
+import {makeRestRequestCode,makeRestLinkCode,compatibleRestParameterType} from './rest-request.mjs';
 import {runRestStep} from './rest-step.mjs';
 import {alignReadSchema} from './node-read-contract.mjs';
 import {createJavascriptCodeNodeSupport} from './javascript-code-node.mjs';
+import {JAVASCRIPT_DECLARED_TYPES} from './javascript-column-types.mjs';
 import {createRedactor} from './redact.mjs';
 import {applyNode,validateNodeApplyRequest,releaseNodeApply} from './node-apply.mjs';
 import {prepareNodeTarget,releaseNodeTarget} from './node-target.mjs';
@@ -25,26 +26,67 @@ export function restRequestReadback({node,phases,operation_id}){
   ...(c.body_field!==undefined?{body_field:c.body_field}:{}),...(c.headers!==undefined?{headers:c.headers}:{}),...(c.simulation!==undefined?{simulation:c.simulation}:{}),connection:c.connection??null,query_parameters:c.query_parameters,receipt_ids:[configured,saved].map(p=>{need(p.receipt_id===operation_id+':'+p.phase,'readback phase differs');return p.receipt_id;}),package_persistence_verified:false};
 }
 
-export function restQueryEncoderRequest(request,deadline,now=Date.now()){
- const fields=[...new Set([...request.parameters.query_parameters.map(q=>q.field),...(request.parameters.body_field?[request.parameters.body_field]:[])])];
+export function restQueryEncoderRequest(request,deadline,now=Date.now(),parameterTypes=null){
  need(request.inputs.length===1,'raw query values require one explicit table input');
  const budget=Math.min(request.budgets.total_ms,deadline-now);
  need(budget>0,'query encoding deadline elapsed');
+ const {query_parameters,body_field=null}=request.parameters;
+ const bindings=new Map();
+ for(const {name,field} of query_parameters){
+  const dest=parameterTypes===null?5:parameterTypes[name];
+  need(Number.isInteger(dest)&&dest>=1&&dest<=6,'missing native type for URL parameter '+JSON.stringify(name));
+  if(!bindings.has(field))bindings.set(field,[]);
+  bindings.get(field).push(dest);
+ }
+ if(body_field&&!bindings.has(body_field))bindings.set(body_field,[]);
+ const columns=[...bindings].map(([name,destinations])=>{
+  // Keep the exact destination type when possible, then allow native widening for shared fields.
+  const candidates=name===body_field?['string']:['string','datetime','real','integer','boolean'];
+  const type=candidates.find(candidate=>destinations.every(dest=>
+   compatibleRestParameterType(JAVASCRIPT_DECLARED_TYPES[candidate].value,dest)));
+  need(type,'no compatible encoder type for input field '+JSON.stringify(name)+(name===body_field?' used as body_field':''));
+  return {name,label:name,type,data_kind:JAVASCRIPT_DECLARED_TYPES[type].kind,usage:'Не задано'};
+ });
  const operation_id='rest-url-'+createHash('sha256').update(request.operation_id).digest('hex').slice(0,32);
  return {operation_id,
   contract_revision:request.contract_revision,document_id:request.document_id,workflow_ref:request.workflow_ref,
   // Repeated REST branches must not rename their generated nodes to one rendered label.
   target:{kind:'new',type:'programming.javascript',label:'URL query encoding '+operation_id.slice(9)},inputs:request.inputs,
-  mode:'script',parameters:{schema_mode:'declared',columns:fields.map(name=>({name,label:name,type:'string',data_kind:'Дискретный',usage:'Не задано'})),
-   source_text:'import {InputTable,OutputTable} from "builtIn/Data";\n'
-    +'for(let row=0;row<InputTable.RowCount;row++){\n OutputTable.Append();\n for(const name of '+JSON.stringify(fields)+'){\n'
-    +'  const value=InputTable.Get(row,name);\n  const integer=name!=='+JSON.stringify(request.parameters.body_field??null)+'&&Number.isSafeInteger(value);\n  if(value!=null&&typeof value!=="string"&&!integer)throw Error("REST query values require raw strings or safe integers; body values require raw string fields");\n  OutputTable.Set(name,value==null?null:name==='+JSON.stringify(request.parameters.body_field??null)+'?value:encodeURIComponent(String(value)));\n }\n}\n'},
+  mode:'script',parameters:{schema_mode:'declared',columns,
+   source_text:`import {InputTable,OutputTable} from "builtIn/Data";
+const fields = ${JSON.stringify(columns.map(({name,type})=>[name,type]))};
+const bodyField = ${JSON.stringify(body_field)};
+const accepts = {
+  integer: value => Number.isSafeInteger(value) || typeof value === "boolean",
+  real: value => Number.isFinite(value) || typeof value === "boolean",
+  boolean: value => typeof value === "boolean",
+  datetime: value => value instanceof Date && Number.isFinite(value.getTime()),
+};
+for (let row = 0; row < InputTable.RowCount; row++) {
+  OutputTable.Append();
+  for (const [name, type] of fields) {
+    const value = InputTable.Get(row, name);
+    if (value == null) {
+      OutputTable.Set(name, null);
+    } else if (type !== "string") {
+      if (!accepts[type](value)) throw Error("REST URL input field " + name + " requires " + type);
+      OutputTable.Set(name, value);
+    } else {
+      const body = name === bodyField;
+      if (typeof value !== "string" && (body || !Number.isSafeInteger(value))) {
+        throw Error("REST query values require raw strings or safe integers; body values require raw string fields");
+      }
+      OutputTable.Set(name, body ? value : encodeURIComponent(String(value)));
+    }
+  }
+}
+`},
   mappings:[],finish:'execute',read:{ports:[],sample_rows:0,require_exact_numbers:false},
   budgets:{configure_ms:budget,execute_ms:budget,total_ms:budget}};
 }
 
-async function prepareQueryEncoder(options,ctx,config){
- const request=restQueryEncoderRequest(options.operation.parameters,ctx.deadline,options.now());
+async function prepareQueryEncoder(options,ctx,config,parameterTypes){
+ const request=restQueryEncoderRequest(options.operation.parameters,ctx.deadline,options.now(),parameterTypes);
  const adapter=options.operation.nodeTargetAdapter,parent=options.operation.parameters.target;
  const operation={id:request.operation_id,parameters:request,action:options.operation.action,
   deadline:ctx.deadline,nodeTargetAdapter:{...adapter,
@@ -157,11 +199,6 @@ export function createRestRequestNodeSupport(config){
       throw error;
      }
     }
-    // Loginom 7.4.2 concatenates raw query values before parsing the URL.
-    // Prepare values through the existing JS lifecycle, rather than requiring
-    // the model to author a codec or changing the caller's source table.
-    // Preserve the already confirmed data edge on reconfiguration.
-    const target_inputs=request.inputs.length?(existingInput||!request.parameters.query_parameters.length?request.inputs:[await prepareQueryEncoder(options,ctx,config)]):null;
     let result;
     try{result=await runRestStep(options,{...ctx,document_id:request.document_id,workflow_ref:request.workflow_ref},'connection',makeRestConnectionCode,{...request.parameters,...(request.target.kind==='existing'?{existing_target:request.target.ref}:{})},config);}
     catch(error){
@@ -175,7 +212,14 @@ export function createRestRequestNodeSupport(config){
      error.message=error.message+'. '+restReplacementStep(graph,request.target.ref.node_id,input.length===1?input[0]:null);
      throw error;
     }
-    connection=result.connection;return {...result,...(target_inputs?{target_inputs}:{})};
+    const {parameter_types,...verifiedConnection}=result;
+    connection=verifiedConnection.connection;
+    // Loginom 7.4.2 concatenates string values before parsing the URL. Use the
+    // saved types to encode only string columns and preserve any existing edge.
+    let target_inputs=request.inputs;
+    if(target_inputs.length&&!existingInput&&request.parameters.query_parameters.length)
+     target_inputs=[await prepareQueryEncoder(options,ctx,config,parameter_types)];
+    return {...verifiedConnection,...(target_inputs.length?{target_inputs}:{})};
    },
    beforeInput:async(_,ctx,{channel})=>{
     await linkConnection(ctx);

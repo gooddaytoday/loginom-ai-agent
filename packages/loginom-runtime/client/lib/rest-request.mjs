@@ -1,7 +1,13 @@
 import {readPreparedNodeContext} from './node-context.mjs';
 import {readNodeTargetLinkValidation} from './executor.mjs';
-export const makeRestRequestCode=t=>`async page=>(${restRequestCapability.toString()})(page,${JSON.stringify(t)},${readPreparedNodeContext.toString()})`;
+export const makeRestRequestCode=t=>`async page=>(${restRequestCapability.toString()})(page,${JSON.stringify(t)},${readPreparedNodeContext.toString()},${compatibleRestParameterType.toString()})`;
 export const makeRestLinkCode=t=>`async page=>(${restLinkCapability.toString()})(page,${JSON.stringify(t)},${readNodeTargetLinkValidation.toString()})`;
+
+// Studio 7.4.2 CompatibleDataTypesEx, from the input column to the URL parameter.
+export function compatibleRestParameterType(source,dest){
+ return Number.isInteger(source)&&source>=1&&source<=6
+  &&(source===dest||source===6||dest===6||(source===4&&(dest===3||dest===5))||(source===1&&(dest===3||dest===4)));
+}
 
 export async function restLinkCapability(page,t,readValidation){
  let effect=false,held=false;
@@ -51,7 +57,7 @@ export async function restLinkCapability(page,t,readValidation){
  finally{if(held)await page.mouse.up();}
 }
 
-export async function restRequestCapability(page,t,readContext){
+export async function restRequestCapability(page,t,readContext,compatible=compatibleRestParameterType){
  const need=(v,m)=>{if(!v)throw Error('REST request: '+m);};
  const remaining=()=>{const ms=t.deadline-Date.now();need(ms>0,'operation deadline exceeded');return ms;};
  const binding={document_id:t.document_id,workflow_ref:t.workflow_ref,node:t.node},root=t.workflow_ref.prefix+';WizrdMCF',defaultBase=root+';RESTRequestWizard;ParamLinks;';
@@ -131,6 +137,14 @@ export async function restRequestCapability(page,t,readContext){
   need(!t.connection?.method||method===t.connection.method,'native method differs from requested connection');
   const bodyMethod=['POST','PUT','PATCH'].includes(method);
   const types={1:'boolean',2:'datetime',3:'real',4:'integer',5:'string',6:'variant'};
+  if(t.query_parameters){
+   need(JSON.stringify(current.parameters.map(p=>p.name))===JSON.stringify(t.query_parameters.map(p=>p.name))&&current.parameters.every(p=>Number.isInteger(p.type)&&Object.hasOwn(types,p.type)),'query parameter definitions differ');
+   for(const [i,q] of t.query_parameters.entries()){
+    const type=current.parameters[i].type;
+    need(current.columns.some(c=>c.name===q.field&&compatible(c.type,type)),
+     'URL parameter '+JSON.stringify(q.name)+' ('+types[type]+') requires a compatible input field '+JSON.stringify(q.field));
+   }
+  }
   if(bodyMethod&&t.connection)need(t.body_field!==undefined,'POST/PUT/PATCH requires body_field');
   let body_field;
   if(bodyMethod){
@@ -148,10 +162,6 @@ export async function restRequestCapability(page,t,readContext){
    need(t.body_field===undefined||body_field===t.body_field,'request body readback differs');
   }else need(t.body_field===undefined,'GET/DELETE does not support a body');
   if(t.query_parameters){
-   need(JSON.stringify(current.parameters.map(p=>p.name))===JSON.stringify(t.query_parameters.map(p=>p.name))&&current.parameters.every(p=>Number.isInteger(p.type)&&Object.hasOwn(types,p.type)),'query parameter definitions differ');
-   need(t.query_parameters.every((q,i)=>current.columns.some(c=>
-    c.name===q.field&&(c.type===5||c.type===current.parameters[i].type)
-   )),'each URL parameter requires a compatible input field');
    const same=(a,b)=>JSON.stringify([...a].sort((a,b)=>a.name.localeCompare(b.name)))===JSON.stringify([...b].sort((a,b)=>a.name.localeCompare(b.name)));
    if(!same(current.links,t.query_parameters)){
     if(current.links.length)await click(base+'btnLinksDel');

@@ -50,7 +50,9 @@ MIME: конкретный request_content_type для POST/PUT/PATCH,
 конкретный response_content_type или */*. timeout_ms: целое 0..2147483647.
 GET без параметров: query_parameters:[], inputs:[], finish execute.
 query_parameters связывает поля в режимах query, segments и replace.
-Для URL-кодировщика бери сырые строки или safe integer (±2^53-1).
+Для string/variant передавай сырые строки или safe integer (±2^53-1).
+Они кодируются один раз. Для integer/real/boolean/datetime используй
+совместимые поля. Их значения идут без кодирования.
 Статус (порт 1): 0 OK, −1 MIME, 6 HTTP ≥400 или отказ проверки TLS
 (HttpStatusCode=500 при TLS, порт 0 пуст). Для статуса отдельно read.ports:[1].
 HTTP 200 не гарантирует тело. Ограничивай запрос select, limit/skip по API, без gzip.

@@ -217,9 +217,9 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
   need(t.connection.request_content_type===undefined||observed.request_content_type===t.connection.request_content_type,'request Content-Type differs');
   need(t.connection.response_content_type===undefined||observed.response_content_type===t.connection.response_content_type,'allowed response Content-Type differs');
   need(observed.name===t.connection.name&&(!t.connection.base_url||observed.base_url===t.connection.base_url),'connection label or URL differs');
-  const parameterTypes=existing.length?['Строковый','Целый','Вещественный','Логический','Дата/Время','Переменный']:['Строковый'];
+  const parameterTypes=new Map([['Логический',1],['Дата/Время',2],['Вещественный',3],['Целый',4],['Строковый',5],['Переменный',6]]);
   need(JSON.stringify(observed.parameters.map(p=>p.name))===JSON.stringify(t.query_parameters.map(p=>p.name))&&
-   observed.parameters.every(p=>parameterTypes.includes(p.type)),'saved query parameters differ');
+   observed.parameters.every(p=>existing.length?parameterTypes.has(p.type):p.type==='Строковый'),'saved query parameters differ');
   await click(wizard+';btnDone');await wait('connection wizard committed',()=>find(form+';cntTile;ListView;tbl').isVisible());await quiet();
   // Reopen the saved object and independently reread the visible settings.
   const saved=(await tiles()).filter(c=>c.name===t.connection.name);need(saved.length===1,'saved connection is not unique');
@@ -227,6 +227,7 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
   const persisted=await read(true);
   await connectionOwner.dispose();
   need(JSON.stringify(persisted)===JSON.stringify(observed),'saved connection readback differs');
+  const parameter_types=Object.fromEntries(persisted.parameters.map(p=>[p.name,parameterTypes.get(p.type)]));
   await click(wizard+';btnDone');await wait('connection readback closed',()=>find(form+';cntTile;ListView;tbl').isVisible());
   await click(moduleTid);
   const workflow=await wait('original workflow entry',async()=>{
@@ -272,7 +273,7 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
    need(graph.complete===true&&graph.interaction_ready===true&&graph.document_id===t.document_id&&JSON.stringify(graph.workflow_ref)===JSON.stringify(t.workflow_ref)
     &&(graph.rest_connection_links??[]).filter(e=>e.target===t.existing_target.node_id&&e.input==='connection:0').length===1
     &&graph.rest_connection_links.some(e=>JSON.stringify(e)===JSON.stringify(reusedReference.edge)),'existing REST connection changed during readback');
-   return {verified:true,cleanup_complete:true,effect_possible:effect,connection:{...connection,reference_node_id:reusedReference.node_id},document_id:t.document_id,workflow_id:t.workflow_ref.workflow_id};
+   return {verified:true,cleanup_complete:true,effect_possible:effect,parameter_types,connection:{...connection,reference_node_id:reusedReference.node_id},document_id:t.document_id,workflow_id:t.workflow_ref.workflow_id};
   }
   const header=t.workflow_ref.prefix+';ModelForm;pnlConnectionsContainer;p.h;p.t';
   const itemPrefix=t.workflow_ref.prefix+';ModelForm;pnlConnections;headercontainer;text_Root>Текущий_модуль';
@@ -379,7 +380,7 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
   try{await page.mouse.move(target.x,target.y,{steps:12});}finally{await page.mouse.up();}
   const reference=await wait('connection graph reference',()=>page.evaluate(before=>{const m=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController;const added=m.FDiagram.FNodes.FCollection.filter(n=>!before.some(b=>b.id===n.FGuid));if(added.length>1)throw Error('Unexpected graph additions');const n=added[0];if(!n)return null;const ports=(n.FPorts??[]).flatMap(p=>p.FCollection??[]);if(ports.length!==1)throw Error('New node is not a connection reference');const tid=m.FDiagram.FmxGraph.view.getState(ports[0].FCell)?.shape?.node?.getAttribute('data-tid');if(!tid)return null;if(!tid.endsWith(';Output_Connection-0'))throw Error('New node is not a connection reference');return {node_id:n.FGuid};},beforeGraph));
   await click(t.workflow_ref.prefix+';ModelForm;pnlVendorsContainer;p.h;p.t');await quiet();
-  return {verified:true,cleanup_complete:true,effect_possible:true,...(placementNavigation?{placement_navigation:placementNavigation}:{}),connection:{...connection,reference_node_id:reference.node_id},document_id:t.document_id,workflow_id:t.workflow_ref.workflow_id};
+  return {verified:true,cleanup_complete:true,effect_possible:true,parameter_types,...(placementNavigation?{placement_navigation:placementNavigation}:{}),connection:{...connection,reference_node_id:reference.node_id},document_id:t.document_id,workflow_id:t.workflow_ref.workflow_id};
  }catch(error){return {verified:false,cleanup_complete:!effect,effect_possible:effect,...(placementNavigation?{placement_navigation:placementNavigation}:{}),error:String(error.message).slice(0,1000)};}
  finally{await owner.dispose();}
 }

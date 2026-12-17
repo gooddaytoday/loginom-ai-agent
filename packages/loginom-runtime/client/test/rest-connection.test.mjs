@@ -206,6 +206,9 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
    }
    assert.equal(result.verified,true,result.error);
    assert.equal(result.connection.reference_node_id,'saved-reference');
+   assert.deepEqual(result.connection.query_parameters,[paramName]);
+   assert.deepEqual(result.parameter_types,{[paramName]:4});
+   assert.equal(Object.hasOwn(result.connection,'parameter_types'),false);
    assert.equal(result.connection.url_mode,mode);
    assert.equal(result.connection.authentication,auth);
    assert.equal(result.connection.verify_server_certificate,false);

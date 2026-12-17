@@ -319,20 +319,24 @@ for(const method of ['GET','DELETE'])test('REST rejects a body when the saved me
  assert.equal(result.effect_possible,false);
  assert.match(result.error,/does not support a body/);
 });
-for(const [parameterType,type] of ['boolean','datetime','real','integer','string','variant'].map((type,i)=>[i+1,type])){
- test('REST binds the '+type+' URL parameter from a matching field or encoder string',async()=>{
-  for(const columnType of new Set([parameterType,5])){
-   const result=await fixture(null,false,null,{parameterType,columnType}).run();
-   assert.equal(result.verified,true,result.error);
-   assert.deepEqual(result.configuration.query_parameters,[{name:'RequestId',field:'RequestId'},{name:'Key',field:'Key'}]);
-   assert.deepEqual(result.configuration.input_fields.map(c=>c.type),Array(2).fill(columnType===5?'string':type));
+const bindingTypes=['boolean','datetime','real','integer','string','variant'];
+const compatibleDestinations=[[1,3,4,6],[2,6],[3,6],[3,4,5,6],[5,6],[1,2,3,4,5,6]];
+for(const [index,type] of bindingTypes.entries())test('REST validates native URL bindings from '+type,async()=>{
+ for(const [destIndex,destType] of bindingTypes.entries()){
+  const columnType=index+1,parameterType=destIndex+1;
+  const f=fixture(null,true,null,{columnType,parameterType});
+  const result=await f.run();
+  const compatible=compatibleDestinations[index].includes(parameterType);
+  assert.equal(result.verified,compatible,type+' → '+destType);
+  assert.equal(f.drags(),compatible?2:0);
+  if(compatible){
+   assert.deepEqual(result.configuration.query_parameters,[{name:'requestid',field:'RequestId'},{name:'key',field:'Key'}]);
+   assert.deepEqual(result.configuration.input_fields.map(c=>c.type),[type,type]);
+  }else{
+   assert.equal(result.failure.code,'REST_CONFIGURE_REJECTED');
+   assert.match(result.error,/compatible input field/);
   }
- });
-}
-test('REST rejects an incompatible native URL binding',async()=>{
- const result=await fixture(null,false,null,{parameterType:4,columnType:1}).run();
- assert.equal(result.verified,false);
- assert.match(result.error,/compatible input field/);
+ }
 });
 
 for(const [title,code,status,description] of [

@@ -50,6 +50,34 @@ test('plain GET with a table reaches connection validation without creating a qu
  assert.equal(events.some(e=>e.operation_id?.startsWith('rest-url-')),false);
 });
 
+test('REST preflight confirms the connection and passes its native types before starting the encoder',async()=>{
+ for(const saved of [false,true]){
+  const r={...request(),target:{kind:'new',type:'integration.rest_request'},
+   parameters:{connection:{name:'Saved'},query_parameters:[{name:'Key',field:'Key'}]}};
+  const calls=[];
+  const operation={id:r.operation_id,parameters:r,nodeTargetAdapter:{activateWorkflow:async()=>{
+   calls.push('encoder');
+   return {status:'NOT_APPLIED',verified:false,cleanup_complete:true,effect_possible:false};
+  }}};
+  const support=createRestRequestNodeSupport({targetOrigin:'https://example.invalid',targetBuild:'7.4.2'});
+  const drivers=support.nodeApplyDriverFactory({operation,now:Date.now,onRecord:async e=>e,receiptOptions:()=>({}),
+   execute:async code=>{
+    assert.match(code,/rest_connection/);
+    assert.equal(operation.restQueryEncoder,undefined);
+    calls.push('connection');
+    return {status:saved?'SUCCEEDED':'NOT_APPLIED',action_key:'node.rest.connection.internal',
+     operation_id:r.operation_id+':n1',cleanup_complete:true,effect_possible:saved,
+     output:saved?{verified:true,connection:{query_parameters:['Key']},parameter_types:{Key:4}}:{verified:false},
+     ...(saved?{}:{error:{message:'saved query parameters differ'}})};
+   }});
+  await assert.rejects(drivers.beforeTarget({deadline:Date.now()+60000}),
+   saved?/query encoder did not complete/:/saved query parameters differ/);
+  assert.deepEqual(calls,saved?['connection','encoder']:['connection']);
+  if(saved)assert.equal(operation.restQueryEncoder.operation.parameters.parameters.columns[0].type,'integer');
+  else assert.equal(operation.restQueryEncoder,undefined);
+ }
+});
+
 function encode(source,rows){
  const output=[];
  const InputTable={RowCount:rows.length,Get:(row,name)=>rows[row][name]};
@@ -65,6 +93,46 @@ test('C1 query encoder preserves the complete UTF-8 body and NULL without encodi
  const rows=encode(child.parameters.source_text,bodies.map(Body=>({Key:'a b&я',Body})));
  assert.deepEqual(rows,bodies.map(Body=>({Key:'a%20b%26%D1%8F',Body})));
  assert.deepEqual(child.parameters.columns.map(c=>c.name),['Key','Body']);
+});
+
+test('encoder passes typed URL values through and encodes string and variant values once',()=>{
+ const r=request();
+ r.parameters.query_parameters=['count','term','price','enabled','since','extra'].map(name=>({name,field:name}));
+ r.parameters.body_field='Body';
+ const child=restQueryEncoderRequest(r,2500,1000,{count:4,term:5,price:3,enabled:1,since:2,extra:6});
+ assert.deepEqual(child.parameters.columns.map(c=>[c.name,c.type,c.data_kind]),[
+  ['count','integer','Непрерывный'],['term','string','Дискретный'],['price','real','Непрерывный'],
+  ['enabled','boolean','Дискретный'],['since','datetime','Непрерывный'],['extra','string','Дискретный'],['Body','string','Дискретный'],
+ ]);
+ const support=createJavascriptCodeNodeSupport({targetOrigin:'https://example.invalid',targetBuild:'7.4.2',redactor:createRedactor()});
+ assert.doesNotThrow(()=>validateNodeApplyRequest(child,support.nodeApplyHandlers));
+ const run=rows=>encode(child.parameters.source_text,rows);
+ const row={count:42,term:'a%&',price:1.5,enabled:false,since:new Date('2026-01-02T03:04:05Z'),extra:'a/b',Body:'a%&'};
+ const nulls=Object.fromEntries(Object.keys(row).map(name=>[name,null]));
+ assert.deepEqual(run([row,nulls,{...row,count:true,price:false}]),[
+  {...row,term:'a%25%26',extra:'a%2Fb'},nulls,{...row,term:'a%25%26',extra:'a%2Fb',count:true,price:false},
+ ]);
+ for(const [name,value] of [['count','42'],['count',1.5],['count',Number.MAX_SAFE_INTEGER+1],['price',Infinity],['enabled',1],['since','2026-01-02'],['since',new Date(NaN)]]){
+  assert.throws(()=>run([{...row,[name]:value}]),new RegExp(name));
+ }
+ assert.throws(()=>run([{...row,Body:42}]),/raw string fields/);
+});
+
+test('encoder chooses a common non-variant type for shared URL fields or refuses the bindings',()=>{
+ const r=request();
+ r.parameters.query_parameters=['first','second','third'].map(name=>({name,field:'Key'}));
+ const child=types=>restQueryEncoderRequest(r,2500,1000,types);
+ for(const [destinations,type,value] of [
+  [[4,5,6],'integer',42],[[4,3,5],'integer',42],[[3,5,6],'integer',42],[[4,1,3],'boolean',true],
+ ]){
+  const [first,second,third]=destinations;
+  const {columns,source_text}=child({first,second,third}).parameters;
+  assert.deepEqual(columns.map(c=>c.type),[type]);
+  assert.deepEqual(encode(source_text,[{Key:value}]),[{Key:value}]);
+ }
+ assert.throws(()=>child({first:2,second:4,third:6}),/compatible.*Key/);
+ r.parameters.body_field='Key';
+ assert.throws(()=>child({first:4,second:5,third:6}),/compatible.*Key/);
 });
 
 test('FOR query encoder accepts safe integer offsets, preserving strings, NULL and raw body types',()=>{
