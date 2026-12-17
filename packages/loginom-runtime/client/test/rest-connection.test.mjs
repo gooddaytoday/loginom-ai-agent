@@ -5,8 +5,58 @@ import vm from 'node:vm';
 import {nodePlacementViewport,nodePlacementPoint,nodePlacementOverflow,samePlacementGraph} from '../lib/node-placement.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {journalCopy} from '../lib/execution-journal.mjs';
+import {createRedactor} from '../lib/redact.mjs';
 import {runRestStep} from '../lib/rest-step.mjs';
 import {createRestRequestNodeSupport} from '../lib/rest-request-node.mjs';
+
+test('REST journals redacted headers and outcomes while preserving live values',async t=>{
+ const referer='https://example.invalid/catalog?code=EUR';
+ const headers=[{name:'Referer',value:referer}];
+ const output={verified:true,referer};
+ const masked='https://example.invalid/catalog?code=%5Bredacted%5D';
+ const prepareError='REST step was not durably prepared';
+ const outcomeError='REST step outcome was not durably preserved';
+ for(const [name,phase,error] of [
+  ['default journal'],
+  ['session redactor'],
+  ['altered action','node_step_prepared',prepareError],
+  ['altered outcome','node_step_completed',outcomeError],
+ ])await t.test(name,async()=>{
+  const redactor=name==='session redactor'?createRedactor(['catalog']):undefined;
+  const events=[];
+  let browserCalls=0;
+  const run=runRestStep({
+   operation:{id:'referer'},receiptOptions:()=>({}),
+   onRecord:async event=>{
+    if(phase===event.phase){
+     if(event.action)event.action.headers[0].value='changed';
+     if(event.outcome)event.outcome.output.verified=false;
+    }
+    const recorded=redactor?redactor.redact(event,{preserveJsonText:true}):journalCopy(event);
+    events.push(recorded);
+    return recorded;
+   },
+   execute:async()=>{
+    browserCalls++;
+    return {status:'SUCCEEDED',operation_id:'referer:n1',action_key:'node.rest.configure.internal',
+     cleanup_complete:true,output};
+   },
+  },{document_id:'doc',workflow_ref:{workflow_id:'flow'},deadline:Date.now()+1000},'configure',parameters=>{
+   assert.equal(parameters.headers[0].value,referer);
+   return 'async()=>({})';
+  },{headers},{redactor});
+  if(error)await assert.rejects(run,{message:error});
+  else assert.equal(await run,output);
+  assert.equal(browserCalls,phase==='node_step_prepared'?0:1);
+  if(!error){
+   assert.deepEqual(events.map(event=>event.phase),['node_step_prepared','node_step_completed']);
+   const expected=redactor?masked.replace('catalog','[redacted]'):masked;
+   assert.equal(events[0].action.headers[0].value,expected);
+   assert.equal(events[1].outcome.output.referer,expected);
+   assert.doesNotMatch(JSON.stringify(events),/EUR/);
+  }
+ });
+});
 
 const cases={reuse:'D88 reuses the confirmed existing REST service reference without another palette drag',render_wait:'REST waits for the created connection port to render without repeating the drag',wrongref:'REST rejects a rendered port belonging to another node type',refresh:'REST refreshes its loaded empty palette once, then waits for rows before one drag',refresh_foreign:'REST refuses refreshing a palette after its workflow owner changes',refresh_populated:'REST does not refresh a palette that already contains tree rows',mime:'REST explicitly writes and rereads the saved allowed response Content-Type',mime_stale:'REST refuses an allowed response Content-Type that did not persist',input:'a retained visible REST container cannot authorize filling its zero-sized input',parameter:'REST waits for the added parameter type before checking string bindings',palette:'REST waits for the newly expanded palette item before its single drag',animation:'REST does not start a drag from a hit-testable row inside its native tree animation',expander:'REST expands the moving connection tree with one stable locator click',confirm:'REST confirms one owned active-connection deactivation',foreign:'REST refuses a deactivation question belonging to another connection tree'};
 Object.assign(cases,{reuse_hidden_controls:'D88 reveals a reference through its rendered body when its hover controls are absent',reuse_foreign:'D88 refuses a different requested service before changing its settings',reuse_module:'D88 refuses a reference whose source belongs to another module',reuse_changed:'D88 refuses a service edge changed during persisted readback',reuse_ambiguous:'D88 refuses ambiguous existing service edges',reuse_incomplete:'D88 refuses an incomplete graph before reference navigation',placement_below:'REST finds a free visible drop when its preferred row is below the canvas',placement_scrolled:'REST places one connection inside a zoomed translated and scrolled canvas',placement_full:'REST refuses an unconfirmed crowded-canvas reveal without starting a drag'});
