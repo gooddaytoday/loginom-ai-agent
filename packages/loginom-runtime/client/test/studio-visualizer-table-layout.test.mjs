@@ -3,8 +3,9 @@ import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {Readable} from 'node:stream';
 import {createHash} from 'node:crypto';
-import {lstatSync,mkdtempSync,readdirSync,readFileSync,renameSync,rmSync,symlinkSync,writeFileSync,mkdirSync} from 'node:fs';
-import {dirname,join,resolve} from 'node:path';
+import fs,{lstatSync,mkdtempSync,readdirSync,readFileSync,renameSync,rmSync,symlinkSync,writeFileSync,mkdirSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
+import {basename,dirname,join,resolve} from 'node:path';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
@@ -595,6 +596,39 @@ test('inspect recovers a published export after the completion journal fails',as
   assert.equal(state,'resolved');
   assert.deepEqual(readFileSync(target),bytes);
   assert.equal((await f.run({action:'read'})).status,'SUCCEEDED');
+});
+
+test('inspect confirms an overwrite that was published before temporary cleanup failed',async t=>{
+  const artifacts=makeArtifacts(t);
+  const dir=join(artifacts,'table-exports');
+  mkdirSync(dir);
+  const target=join(dir,'table.html');
+  writeFileSync(target,'old export');
+  const operation_id='overwrite-cleanup-retry';
+  const f=tableFixture({artifacts});
+  const remove=fs.rmSync;
+  const cleanup=t.mock.method(fs,'rmSync',(file,options)=>{
+    if (file.endsWith(basename(dirname(f.staged())))) {
+      cleanup.mock.restore();
+      syncBuiltinESMExports();
+      throw Object.assign(Error('cleanup temporarily unavailable'),{code:'EBUSY'});
+    }
+    return remove(file,options);
+  });
+  syncBuiltinESMExports();
+  try {
+    const result=await f.run({operation_id,action:'export',export:{format:'html',overwrite:true}});
+    assert.equal(result.status,'AMBIGUOUS');
+  } finally {
+    cleanup.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.match(readFileSync(target,'utf8'),/<!DOCTYPE html>/i);
+  const {output:{state,outcome}}=await f.runtime.inspect({operationId:operation_id});
+  assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
+  assert.equal(outcome.output.export.temp_cleaned,true);
+  assert.equal(state,'resolved');
+  assert.deepEqual(readdirSync(dir),['table.html']);
 });
 
 test('refuses to publish or claim cleanup through a replaced export directory',async t=>{

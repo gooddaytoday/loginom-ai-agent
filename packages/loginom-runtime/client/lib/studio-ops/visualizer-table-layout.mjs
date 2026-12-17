@@ -178,6 +178,14 @@ export const visualizerTableLayoutOp={
       output:{...receipt.output,export:operation.verifiedExport}});
     if (operation.verifiedExport) return verified();
     this.validateDownload(operation,receipt);
+    const complete=published=>{
+      operation.verifiedExport={...published,temp_cleaned:true};
+      return verified();
+    };
+    if (operation.publishedOverwrite) {
+      this.cleanup(operation);
+      return complete(operation.publishedOverwrite);
+    }
     const refuse=code=>{
       this.cleanup(operation,{force:true});
       return makeStudioReceipt({operationId:operation.id},{actionKey:key,status:'NOT_APPLIED',code});
@@ -207,16 +215,21 @@ export const visualizerTableLayoutOp={
       checkExportTarget(target,overwrite);
       if (overwrite) renameSync(staged,target);
       else linkSync(staged,target);
+      const published={format,file_name:paths.fileName,relative_path:'table-exports/'+paths.fileName,
+        size_bytes,sha256:evidence.sha256,signature_verified:true,format_signature};
       try {
         this.cleanup(operation);
       } catch (error) {
-        const published=lstatSync(target,{throwIfNoEntry:false});
-        if (!overwrite && published?.dev===evidence.dev && published?.ino===evidence.ino) unlinkSync(target);
+        if (overwrite) {
+          // Rename already replaced the file. Inspect can retry cleanup without another download.
+          operation.publishedOverwrite=published;
+        } else {
+          const current=lstatSync(target,{throwIfNoEntry:false});
+          if (current?.dev===evidence.dev && current?.ino===evidence.ino) unlinkSync(target);
+        }
         throw error;
       }
-      operation.verifiedExport={format,file_name:paths.fileName,relative_path:'table-exports/'+paths.fileName,
-        size_bytes,sha256:evidence.sha256,signature_verified:true,format_signature,temp_cleaned:true};
-      return verified();
+      return complete(published);
     } catch (error) {
       if (error.code==='EEXIST' || error.message==='TABLE_EXPORT_EXISTS') return refuse('TABLE_EXPORT_EXISTS');
       throw error;
