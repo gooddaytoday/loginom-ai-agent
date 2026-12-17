@@ -29,7 +29,8 @@ export function conditionDraftRefusal(error){
  if(r?.cleanup_complete===true&&o?.cleanup_complete===true&&o.draft_discarded===true&&o.settings_applied===false
   &&closed?.verified===true&&closed.surface==='graph'&&closed.locked===false)
   error.nodePhaseRefusal={phase:'configure',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,execution_started:false,
-   verification:'condition_draft_discarded',proof:{closed:{verified:true,cleanup_complete:true,draft_discarded:true,settings_applied:false,execution_started:false,node_context:closed}}};
+   verification:'condition_draft_discarded',...(r.error?.code==='CONDITION_WIZARD_NOT_READY'?{wizard_not_ready:true}:{}),
+   proof:{closed:{verified:true,cleanup_complete:true,draft_discarded:true,settings_applied:false,execution_started:false,node_context:closed}}};
  return error;
 }
 export function createConditionNodeSupport(config){

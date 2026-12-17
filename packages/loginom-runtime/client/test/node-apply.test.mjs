@@ -1313,6 +1313,32 @@ test('D31 a Condition stop with its own discarded draft is NOT_APPLIED, or FAILE
  }
 });
 
+// D54 live A13 №6 (Beta 2, ses_d7f20a015ffe34w6fJ5JQGCrmW): the new Condition's branch page was not ready, the step
+// discarded its draft, and the agent was told to correct settings it had right. A readiness refusal asks for the same
+// request again: a new node without ports is removed first (ports does not accept an existing node), an existing one is repeated.
+test('D54 a Condition wizard readiness refusal asks for the same request with a NEW operation_id, not for corrections',async()=>{
+ const node={document_id:'doc',workflow_id:'workflow',node_id:'node1'};
+ for(const [kind,notReady] of [['new',true],['existing',true],['new',false]]){
+  const f=fixture(),p=request();
+  p.target=kind==='new'?{kind:'new',type:'control.condition'}:{kind:'existing',type:'control.condition',ref:node};
+  p.mode=kind==='new'?'ports':'variable_branch';p.finish='done';p.read={ports:[],sample_rows:0,require_exact_numbers:false};
+  f.handlers.set('control.condition',{...f.handlers.get('imports.text'),modes:['ports','variable_branch']});
+  f.drivers.openWizard=async()=>({verified:true,cleanup_complete:true,effect_possible:true,node_was_inactive:false,deactivation_required:true});
+  const closed={verified:true,cleanup_complete:true,draft_discarded:true,settings_applied:false,execution_started:false,
+   node_context:{...node,verified:true,surface:'graph',locked:false}};
+  f.handlers.get('control.condition').configure=async()=>{throw Object.assign(Error('Node procedure step did not confirm completion; inspect before retry: [branches] Condition branch inventory did not settle: branches'),
+   {nodePhaseRefusal:{phase:'configure',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,execution_started:false,
+    verification:'condition_draft_discarded',...(notReady?{wizard_not_ready:true}:{}),proof:{closed}}});};
+  const r=await f.run(p);
+  assert.equal(r.status,'FAILED',kind);assert.equal(r.cleanup_complete,true);assert.equal(r.pending_phase,null);
+  if(!notReady){assert.match(r.next_step.instruction,/Correct the indicated settings/);continue;}
+  assert.doesNotMatch(r.next_step.instruction,/Correct/);
+  assert.match(r.next_step.instruction,/did not become ready.*not an error in the request/);
+  if(kind==='new')assert.match(r.next_step.instruction,/without ports.*dock_node_delete.*"node_id":"node1".*then repeat the SAME request unchanged.*NEW operation_id/);
+  else assert.match(r.next_step.instruction,/Repeat the SAME request unchanged with a NEW operation_id on the SAME target \{"kind":"existing","type":"control\.condition","ref":\{"document_id":"doc","workflow_id":"workflow","node_id":"node1"\}\}/);
+ }
+});
+
 // D29 live P08 №2 (Beta 2, ses_d83f8aefeffeX0eITFoe2dIqiw): the owned dropdown never opened and the step held the whole
 // 10-minute deadline, then stayed AMBIGUOUS. A bounded UI reaction refusal with a discarded draft is FAILED with a
 // same-node repeat of the same settings; without a verified discard it stays AMBIGUOUS.

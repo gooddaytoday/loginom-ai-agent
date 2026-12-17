@@ -65,6 +65,8 @@ export function readConditionWizard(prefix){
 export async function configureCondition(page,task,readNode=readPreparedNodeContext,readWizard=readConditionWizard){
  let effect=false,phase='inventory';
  const need=(ok,message)=>{if(!ok)throw Error('Condition '+message);};
+ // D54: a page, store or control that does not settle within its bound is native wizard timing, not a request error.
+ const notReady=message=>Object.assign(Error('Condition '+message),{code:'CONDITION_WIZARD_NOT_READY'});
  const b=task.binding,prefix=b.workflow_ref.prefix,root=prefix+';WizrdMCF',sockets=root+';ConditionSocketsWizard;',params=root+';ConditionParamsWizard;',cv=params+'ConditionsView;';
  const remaining=()=>{const n=task.deadline-Date.now();need(n>0,'original deadline expired');return n;};
  const at=tid=>page.locator('[data-tid='+JSON.stringify(tid)+']:visible');
@@ -77,7 +79,7 @@ export async function configureCondition(page,task,readNode=readPreparedNodeCont
   let previous;
   for(;;){await owned();last=await page.evaluate(readWizard,prefix);
    if(last.verified===true&&ready(last)){const key=JSON.stringify(last);if(key===previous)return last;previous=key;}else previous=undefined;
-   need(Date.now()<ceiling,what+' did not settle: '+(last.reason??last.page));await page.waitForTimeout(Math.min(150,remaining()));}
+   if(Date.now()>=ceiling)throw notReady(what+' did not settle: '+(last.reason??last.page));await page.waitForTimeout(Math.min(150,remaining()));}
  };
  // D31: Loginom builds a branch row tid from its name with whitespace as '_' and without commas (a reopened
  // «По операторам» is colBranch_По_операторам). One branch is supported, so this lossy form cannot collide.
@@ -87,7 +89,7 @@ export async function configureCondition(page,task,readNode=readPreparedNodeCont
  const focused=async owner=>{const ceiling=Math.min(task.deadline,Date.now()+15000);
   for(;;){if(await page.evaluate(o=>{const a=document.activeElement,t=a?.closest('[data-tid]')?.getAttribute('data-tid')??'';
     return a?.tagName==='INPUT'&&(t===o||t.startsWith(o+';')||t.startsWith(o+'-'))&&a.checkVisibility();},owner))return;
-   need(Date.now()<ceiling,'cell editor did not open');await page.waitForTimeout(Math.min(100,remaining()));}};
+   if(Date.now()>=ceiling)throw notReady('cell editor did not open');await page.waitForTimeout(Math.min(100,remaining()));}};
  // Control+A only moves the caret on macOS (A13: the name was prepended); select
  // the editor text with the platform select-all before typing.
  const typeValue=async text=>{await page.keyboard.press('ControlOrMeta+A');await page.keyboard.type(text);await page.keyboard.press('Enter');effect=true;};
@@ -107,7 +109,7 @@ export async function configureCondition(page,task,readNode=readPreparedNodeCont
     for(let attempt=0;;attempt++){
      if(!await items.count())await click(sockets+'btnAdd');
      try{await items.first().waitFor({state:'visible',timeout:Math.min(3000,remaining())});break;}
-     catch{need(attempt<3,'add menu did not open');}
+     catch{if(attempt>=3)throw notReady('add menu did not open');}
     }
     need(await items.count()===1,'unique add menu item '+label);
     await owned();await items.first().click({timeout:Math.min(15000,remaining())});
@@ -120,7 +122,9 @@ export async function configureCondition(page,task,readNode=readPreparedNodeCont
    'requires exactly table input 0 and variables input, both passed to output; other port layouts are not supported');
   const ports=s.ports.map(({index,kind,name,label,pass_to_output})=>({index,kind,name,label,pass_to_output}));
   s=await next('branches');phase='branches';
-  s=await state(x=>x.page==='branches'&&x.branches.length>0,'branch inventory');
+  // D54: Loginom adds the new branch row before its name: for a moment it reads '' (row colBranch_0, never colBranch_).
+  // The row tid is built from the name, so wait for the named row.
+  s=await state(x=>x.page==='branches'&&x.branches.length>0&&x.branches.every(b=>b.name.trim()!==''),'branch inventory');
   need(s.branches.length===1,'supports one user branch; found '+s.branches.length);
   need(s.debug_mode===false,'debug mode is not supported');
   if(s.selected_branch!==0){await click(branchTid(s.branches[0].name));s=await state(x=>x.selected_branch===0,'branch selection');}
@@ -186,13 +190,17 @@ export async function configureCondition(page,task,readNode=readPreparedNodeCont
   return {status:'SUCCEEDED',verified:true,effect_possible:effect,cleanup_complete:true,node_context:await owned(),
    configuration:{verified:true,mode:task.mode,ports,branches,conditions,debug_mode:false,node_context:owner},
    validation:{status:'accepted_by_loginom_next',node_context:owner}};
- }catch(error){
+ }catch(caught){
+  // D54: a Playwright timeout on any gesture here is native wizard timing; its call log never reaches the receipt.
+  const error=caught?.code!=='CONDITION_WIZARD_NOT_READY'&&/Timeout \d+ms exceeded/.test(String(caught?.message))
+   ?notReady('control '+(/data-tid\^?="([^"]+)"/.exec(String(caught.message))?.[1]?.slice(root.length+1)??'(unnamed)')+' did not become visible within 15 s'):caught;
   // A stop after a gesture left this node's uncommitted draft open, and the
   // Desktop release could not prove it unedited (A13: NODE_RELEASE_REFUSED).
   // Close only this wizard; cleanup holds once the same node is back on its graph.
   const discarded=effect&&owner?await discardDraft().catch(()=>false):false;
   return {status:effect?'AMBIGUOUS':'NOT_APPLIED',verified:false,effect_possible:effect,cleanup_complete:!effect||Boolean(discarded),
-   ...(discarded?{draft_discarded:true,settings_applied:false,closed_node_context:discarded}:{}),node_context:owner,error:'['+phase+'] '+error.message};
+   ...(discarded?{draft_discarded:true,settings_applied:false,closed_node_context:discarded}:{}),node_context:owner,error:'['+phase+'] '+error.message,
+   error_code:error?.code==='CONDITION_WIZARD_NOT_READY'?error.code:'CONDITION_STEP_UNCONFIRMED'};
  }
  // Only the same owned wizard is touched. Escape closes its own open cell
  // editor or field list (tids under the wizard root) without a choice; Close

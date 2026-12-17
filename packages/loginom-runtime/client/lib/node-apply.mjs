@@ -343,6 +343,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
         await acknowledge({phase:'node_phase_refused',signature,receipt:{...pending,...refusal,
           status:effectPossible?'FAILED':'NOT_APPLIED',effect_possible:effectPossible,cleanup_complete:true}});
         state.effect_possible=effectPossible;state.pending=null;state.cleanup_complete=true;state.verified_refusal=effectPossible;
+        state.condition_wizard_retry=refusal.wizard_not_ready===true;
       }
       if(['source','target','read'].includes(name)&&request.mode===NODE_READ_MODE&&request.parameters.execution_policy==='existing'
         &&refusal?.verification==='existing_output_read_only'&&refusal.phase===name
@@ -870,6 +871,8 @@ export async function applyNode({request, operation, handlers, drivers, record,
         instruction:'The Excel wizard draft was discarded and the SAME node is back in the graph'+(request.target.kind==='new'?' without saved settings':'')
           +'. Loginom named the columns as listed in the error (with several header rows it joins their texts). Submit a NEW operation_id with target:'
           +JSON.stringify({kind:'existing',type:'imports.excel',ref:state.node})+', the same verified source, sheet and header_rows, and excel.columns in that order with source_name equal to each observed name (keep your name/label/type). Do not recreate the node or reupload the file.'}}:{}),
+      ...(state.condition_wizard_retry&&state.cleanup_complete&&!state.pending&&state.node?{next_step:{tool:'dock_node_apply',original_operation_id:operation.id,
+        instruction:conditionWizardRetryInstruction(request,state.node)}}:{}),
       ...(state.correctable_excel_retry&&state.cleanup_complete&&!state.pending?{next_step:{tool:'dock_node_apply',original_operation_id:operation.id,
         instruction:'The Excel wizard did not react to the gesture named in the error; its draft was discarded and the SAME node is back in the graph'
           +(request.target.kind==='new'?' without saved settings':'')+'. Submit a NEW operation_id with target:'
@@ -1026,6 +1029,17 @@ function correctNodeRequest(request,node,exportConflict=false) {
       +JSON.stringify({kind:'existing',type:request.target.type,ref:node})
       +'. Preserve the existing graph and source receipts. Do not recreate the node or inspect an unknown effect: no effect is unresolved.'
       +(exportConflict?' The existing destination file was preserved by overwrite:"reject". Choose parameters.destination allowed by the task, or use parameters.overwrite:"replace" with an explicit destination ONLY if the user authorized replacement of that file. Otherwise retain reject and report the path conflict; do not invent a different required path. finish:"done" still checks destination conflicts and does not verify file export. Do not restore an older destination unless the task requires it.':'')};
+}
+
+// D54: the Condition wizard did not settle in time and its draft was discarded. The request was valid. ports accepts only a
+// NEW node, and the new node now has no ports or links: remove it, then repeat. An existing node is repeated in place.
+function conditionWizardRetryInstruction(request,node) {
+  return 'The Condition wizard did not become ready in time; this is Loginom UI timing, not an error in the request. Its draft was discarded and no setting was saved. '
+    +(request.target.kind==='new'
+      ?'The Condition created by this operation stays on the graph without ports or links: remove it with dock_node_delete and node '+JSON.stringify(node)
+        +', then repeat the SAME request unchanged (target new, mode ports) with a NEW operation_id. Do not configure it with variable_branch: it has no ports.'
+      :'Repeat the SAME request unchanged with a NEW operation_id on the SAME target '+JSON.stringify({kind:'existing',type:request.target.type,ref:node})+'.')
+    +' Saving the package and work on other nodes are allowed now.';
 }
 
 function javascriptDraftRecoveryInstruction(request) {

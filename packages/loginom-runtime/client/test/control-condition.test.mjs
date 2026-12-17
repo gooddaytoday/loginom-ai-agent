@@ -256,3 +256,69 @@ test('a stop under another owner presses no key and leaves cleanup unconfirmed',
  assert.equal(w.ui.closed,false);
  assert.deepEqual(w.ui.log.filter(e=>e==='Escape'||e.startsWith('click btnClose')||e==='confirm close'),[]);
 });
+
+// D54 live A13 №6 (Beta 2, ses_d7f20a015ffe34w6fJ5JQGCrmW, journal 10fc529f… lines 995–996): right after Next the new
+// node's branch store held its one branch with an empty DisplayName and no selection. That read was taken as settled,
+// and colBranch_ (a row tid Loginom never renders) was clicked until the 15 s timeout; Playwright's call log reached the model.
+function portsWizard(t,{blankReads=4,rowTid=true,menuItem=true}={}){
+ let clock=Date.now();t.mock.method(Date,'now',()=>clock);
+ const ui={page:'ports',ports:[],menu:false,branchReads:0,selected:null,closed:false,clicks:[]};
+ const name=()=>ui.branchReads<=blankReads?'':'Ветвь1';
+ const read=()=>{
+  if(ui.page==='ports')return {verified:true,page:'ports',error:null,ports:ui.ports.map((p,index)=>({index,record_id:String(index+1),kind:p.kind,name:'',label:'Порт'+(index+1),pass_to_output:p.pass}))};
+  if(ui.page==='done')return {verified:true,page:'done',error:null};
+  ui.branchReads++;
+  return {verified:true,page:'branches',error:null,branches:[{index:0,record_id:'b',name:name(),active_in_debug:false}],selected_branch:ui.selected,debug_mode:false,conditions:[],field_options:null};
+ };
+ const locator=(selector,options)=>({count:async()=>selector.includes('btnAdd;mn;mn.i')?(ui.menu?1:0):1,first(){return this;},
+  waitFor:async()=>{if(selector.includes('btnAdd;mn;mn.i')&&!ui.menu)throw Error('waitFor timeout');},
+  click:async()=>{ui.clicks.push(selector);
+   if(selector.includes('btnAdd;mn;mn.i')){
+    if(!menuItem){clock+=15000;throw Error('locator.click: Timeout 15000ms exceeded.\nCall log:\n  - waiting for locator(\''+selector+'\').first()\n');}
+    ui.ports.push({kind:options.hasText==='Таблица'?'table':'variables',pass:false});ui.menu=false;}
+   else if(selector.includes(';btnAdd"'))ui.menu=true;
+   else if(selector.includes('colPassToOutput_'))ui.ports[Number(/colPassToOutput_(\d+)/.exec(selector)[1])].pass=true;
+   else if(selector.includes(';btnNext'))ui.page=ui.page==='ports'?'branches':'done';
+   else if(selector.includes(';btnClose'))ui.closed=true;
+   else if(selector.includes(';colBranch_')){
+    // Playwright waits for a visible row with exactly this tid; Loginom renders it from the current name.
+    if(!rowTid||name()===''||!selector.includes(';colBranch_'+name()+'"')){clock+=15000;
+     throw Error('locator.click: Timeout 15000ms exceeded.\nCall log:\n  - waiting for locator(\''+selector+'\')\n');}
+    ui.selected=0;}}});
+ const page={locator,waitForTimeout:async ms=>{clock+=ms;},keyboard:{press:async()=>{},type:async()=>{}},mouse:{click:async()=>{}},
+  evaluate:async(fn,arg)=>fn===read?read(arg):fn.toString().includes('x-message-box')?null:false};
+ const readNode=async()=>({verified:true,surface:ui.closed?'graph':'wizard',...(ui.closed?{locked:false}:{}),document_id:'d',workflow_id:'w',node_id:'c'});
+ return {ui,run:()=>configureCondition(page,{mode:'ports',parameters:{},binding:{workflow_ref:{prefix:'MF;TF-1'}},deadline:clock+600000},readNode,read)};
+}
+
+test('D54 a new Condition waits for its native branch name before selecting the branch row',async t=>{
+ const w=portsWizard(t),r=await w.run();
+ assert.equal(r.status,'SUCCEEDED',r.error);
+ assert.deepEqual(r.configuration.branches,[{index:0,name:'Ветвь1'}]);
+ assert.deepEqual(w.ui.clicks.filter(s=>s.includes('colBranch_')),['[data-tid="MF;TF-1;WizrdMCF;ConditionParamsWizard;colBranch_Ветвь1"]:visible']);
+ assert.equal(w.ui.page,'done');
+});
+
+for(const [name,options,message] of [
+ ['a branch name that never arrives',{blankReads:Infinity},/^\[branches\] Condition branch inventory did not settle: branches$/],
+ ['a branch row that never becomes visible',{rowTid:false},/^\[branches\] Condition control ConditionParamsWizard;colBranch_Ветвь1 did not become visible within 15 s$/],
+ ['an add menu item that never becomes clickable',{menuItem:false},/^\[ports\] Condition control ConditionSocketsWizard;btnAdd;mn;mn\.i did not become visible within 15 s$/],
+])test('D54 '+name+' is a wizard readiness refusal with its own code and no Playwright call log',async t=>{
+ const w=portsWizard(t,options),r=await w.run();
+ assert.equal(r.status,'AMBIGUOUS');assert.match(r.error,message);
+ assert.equal(r.error_code,'CONDITION_WIZARD_NOT_READY');
+ assert.doesNotMatch(r.error,/locator\.|Call log|Timeout \d+ms/);
+ // The ports were added, so the draft is discarded and the same node is proved back on its graph.
+ assert.equal(r.cleanup_complete,true);assert.equal(r.draft_discarded,true);assert.equal(r.settings_applied,false);
+ assert.equal(w.ui.closed,true);
+});
+
+test('D54 other Condition stops keep a Condition step code, and only readiness refusals ask for a plain repeat',async t=>{
+ const w=branchWizard(t),r=await w.run({branches:[{name:'Свод',variable:'nosuch',operator:'=',value:1}]});
+ assert.equal(r.error_code,'CONDITION_STEP_UNCONFIRMED');
+ const graph={verified:true,document_id:'d',workflow_id:'w',node_id:'c',surface:'graph',locked:false};
+ const receipt=code=>({status:'AMBIGUOUS',effect_possible:true,cleanup_complete:true,error:{code,message:'[branches] Condition branch inventory did not settle: branches'},
+  output:{status:'AMBIGUOUS',verified:false,effect_possible:true,cleanup_complete:true,draft_discarded:true,settings_applied:false,closed_node_context:graph,node_context:owner}});
+ assert.equal(conditionDraftRefusal(new NodeProcedureStepError(receipt('CONDITION_WIZARD_NOT_READY'))).nodePhaseRefusal.wizard_not_ready,true);
+ assert.equal(conditionDraftRefusal(new NodeProcedureStepError(receipt('CONDITION_STEP_UNCONFIRMED'))).nodePhaseRefusal.wizard_not_ready,undefined);
+});
