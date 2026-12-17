@@ -7,7 +7,7 @@ import {makeStudioBrowserCode,makeStudioReceipt,makeStudioVerifyCode,prepareStud
 import {previewWireSize,USER_PREVIEW_WIRE_BUDGET} from '../user-preview-budget.mjs';
 import {layoutSurface,runTableLayout} from './visualizer-table-layout-browser.mjs';
 import {
-  editFormat,prepareTableExport,downloadTable,tableSignature,readExportEvidence,
+  editFormat,prepareTableExport,downloadTable,tableSignature,readExportEvidence,tableExportError,
   openTableExportDirectory,requireExportDirectory,checkExportTarget,checkExportDirectory,openExportFile,checkExportEvidence,
   flagButtons,layoutPlan,formatKeys,validateLayoutRequest,exportWarning,
 } from './visualizer-table-layout-helpers.mjs';
@@ -62,6 +62,16 @@ const output={oneOf:[
 const surface='(rt,state)=>('+layoutSurface+')(rt,state,'+tableSurface+','+layoutPlan+','+editFormat+','
   +JSON.stringify(flagButtons)+','+JSON.stringify(formatKeys)+','+exportWarning+')';
 const args=[surface,makeStudioReceipt,downloadTable,tableSignature];
+
+function withExportDirectory(paths,run) {
+  try {
+    const dir=openTableExportDirectory(paths);
+    try { return run(dir.ref); }
+    finally { dir.close(); }
+  } catch (error) {
+    throw tableExportError(error,uncertain);
+  }
+}
 
 export const visualizerTableLayoutOp={
   tool:{
@@ -137,23 +147,19 @@ export const visualizerTableLayoutOp={
         dir.close();
       }
     } catch (error) {
-      if (error.message==='TABLE_EXPORT_EXISTS') throw error;
-      throw Error('TABLE_EXPORT_DIRECTORY_INVALID',{cause:error});
+      throw tableExportError(error);
     }
     operation.browserTask.exportStaging=paths.tempDownloadPath;
   },
   cleanup(operation,{force=false}={}) {
     if (!operation.ownsExportTemp && !(force && operation.exportTempAdmitted)) return;
     const paths=operation.exportPaths;
-    const dir=openTableExportDirectory(paths);
-    try {
-      const temp=join(dir.ref,basename(paths.tempDir));
+    withExportDirectory(paths,ref=>{
+      const temp=join(ref,basename(paths.tempDir));
       rmSync(temp,{recursive:true,force:true});
       if (lstatSync(temp,{throwIfNoEntry:false})) throw Error('TABLE_EXPORT_CLEANUP_UNCONFIRMED');
       operation.ownsExportTemp=false;
-    } finally {
-      dir.close();
-    }
+    });
   },
   validateDownload(operation,receipt) {
     const {export:e}=receipt.output;
@@ -182,9 +188,11 @@ export const visualizerTableLayoutOp={
       operation.verifiedExport={...published,temp_cleaned:true};
       return verified();
     };
-    if (operation.publishedOverwrite) {
+    if (operation.publishedExport) {
       this.cleanup(operation);
-      return complete(operation.publishedOverwrite);
+      const published=operation.publishedExport;
+      operation.publishedExport=null;
+      return complete(published);
     }
     const refuse=code=>{
       this.cleanup(operation,{force:true});
@@ -194,49 +202,53 @@ export const visualizerTableLayoutOp={
 
     const {format,overwrite}=operation.parameters.export;
     const {size_bytes,format_signature}=receipt.output.export;
-    const dir=openTableExportDirectory(paths);
-    const target=join(dir.ref,paths.fileName);
-    const temp=join(dir.ref,basename(paths.tempDir));
-    const staged=join(temp,basename(paths.tempDownloadPath));
-    let fd;
-    try {
-      requireExportDirectory(temp);
-      try { fd=openExportFile(staged); }
-      catch (error) {
-        if (error.code==='ENOENT') return refuse('TABLE_EXPORT_INTERRUPTED');
-        if (error.code==='ELOOP' || error.code==='EISDIR') return refuse('TABLE_EXPORT_INVALID_SIGNATURE');
-        throw error;
-      }
-      const evidence=checkExportEvidence(fd,format,size_bytes);
-      const stagedStat=lstatSync(staged,{throwIfNoEntry:false});
-      if (!evidence || stagedStat?.dev!==evidence.dev || stagedStat?.ino!==evidence.ino)
-        return refuse('TABLE_EXPORT_INVALID_SIGNATURE');
-      checkExportDirectory(dir.ref,paths.exportDir);
-      checkExportTarget(target,overwrite);
-      if (overwrite) renameSync(staged,target);
-      else linkSync(staged,target);
-      const published={format,file_name:paths.fileName,relative_path:'table-exports/'+paths.fileName,
-        size_bytes,sha256:evidence.sha256,signature_verified:true,format_signature};
+    return withExportDirectory(paths,ref=>{
+      const target=join(ref,paths.fileName);
+      const temp=join(ref,basename(paths.tempDir));
+      const staged=join(temp,basename(paths.tempDownloadPath));
+      let fd;
       try {
-        this.cleanup(operation);
-      } catch (error) {
-        if (overwrite) {
-          // Rename already replaced the file. Inspect can retry cleanup without another download.
-          operation.publishedOverwrite=published;
-        } else {
-          const current=lstatSync(target,{throwIfNoEntry:false});
-          if (current?.dev===evidence.dev && current?.ino===evidence.ino) unlinkSync(target);
+        requireExportDirectory(temp);
+        try { fd=openExportFile(staged); }
+        catch (error) {
+          if (error.code==='ENOENT') return refuse('TABLE_EXPORT_INTERRUPTED');
+          if (error.code==='ELOOP' || error.code==='EISDIR') return refuse('TABLE_EXPORT_INVALID_SIGNATURE');
+          throw error;
         }
+        const evidence=checkExportEvidence(fd,format,size_bytes);
+        const stagedStat=lstatSync(staged,{throwIfNoEntry:false});
+        if (!evidence || stagedStat?.dev!==evidence.dev || stagedStat?.ino!==evidence.ino)
+          return refuse('TABLE_EXPORT_INVALID_SIGNATURE');
+        checkExportDirectory(ref,paths.exportDir);
+        checkExportTarget(target,overwrite);
+        const published={format,file_name:paths.fileName,relative_path:'table-exports/'+paths.fileName,
+          size_bytes,sha256:evidence.sha256,signature_verified:true,format_signature};
+        if (overwrite) renameSync(staged,target);
+        else linkSync(staged,target);
+        operation.publishedExport=published;
+        try {
+          this.cleanup(operation);
+        } catch (error) {
+          if (!overwrite) {
+            try {
+              const current=lstatSync(target,{throwIfNoEntry:false});
+              if (current?.dev===evidence.dev && current?.ino===evidence.ino) unlinkSync(target);
+              operation.publishedExport=null;
+            } catch {
+              // Inspect must retain the publication evidence when rollback is unconfirmed.
+            }
+          }
+          throw error;
+        }
+        operation.publishedExport=null;
+        return complete(published);
+      } catch (error) {
+        if (error.code==='EEXIST' || error.message==='TABLE_EXPORT_EXISTS') return refuse('TABLE_EXPORT_EXISTS');
         throw error;
+      } finally {
+        if (fd!==undefined) closeSync(fd);
       }
-      return complete(published);
-    } catch (error) {
-      if (error.code==='EEXIST' || error.message==='TABLE_EXPORT_EXISTS') return refuse('TABLE_EXPORT_EXISTS');
-      throw error;
-    } finally {
-      if (fd!==undefined) closeSync(fd);
-      dir.close();
-    }
+    });
   },
   validateReceipt(operation,receipt) {
     if (receipt.status!=='SUCCEEDED') return;
@@ -259,16 +271,16 @@ export const visualizerTableLayoutOp={
     const e=r.export;
     if (!isDeepStrictEqual(e,operation.verifiedExport))
       throw Error('TABLE_EXPORT_INVALID_SIGNATURE');
-    const dir=openTableExportDirectory(exportPaths);
-    try {
-      const target=join(dir.ref,exportPaths.fileName);
+    withExportDirectory(exportPaths,ref=>{
+      const target=join(ref,exportPaths.fileName);
       let evidence;
       try { evidence=readExportEvidence(target,e.format,e.size_bytes); }
-      catch (error) { throw Error('TABLE_EXPORT_INVALID_SIGNATURE',{cause:error}); }
+      catch (error) {
+        if (['ENOENT','ELOOP','EISDIR'].includes(error.code)) throw Error('TABLE_EXPORT_INVALID_SIGNATURE',{cause:error});
+        throw error;
+      }
       if (evidence?.sha256!==e.sha256) throw Error('TABLE_EXPORT_INVALID_SIGNATURE');
-      checkExportDirectory(dir.ref,exportPaths.exportDir);
-    } finally {
-      dir.close();
-    }
+      checkExportDirectory(ref,exportPaths.exportDir);
+    });
   },
 };

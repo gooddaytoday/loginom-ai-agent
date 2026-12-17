@@ -631,6 +631,77 @@ test('inspect confirms an overwrite that was published before temporary cleanup 
   assert.deepEqual(readdirSync(dir),['table.html']);
 });
 
+test('inspect confirms a no-overwrite export after cleanup and rollback both fail',async t=>{
+  const artifacts=makeArtifacts(t);
+  const dir=join(artifacts,'table-exports');
+  const target=join(dir,'table.html');
+  const operation_id='no-overwrite-cleanup-retry';
+  const f=tableFixture({artifacts});
+  const remove=fs.rmSync, unlink=fs.unlinkSync;
+  const readOnly=()=>Object.assign(Error('filesystem temporarily read-only'),{code:'EROFS'});
+  const cleanup=t.mock.method(fs,'rmSync',(file,options)=>{
+    if (f.staged() && basename(file)===basename(dirname(f.staged()))) throw readOnly();
+    return remove(file,options);
+  });
+  const rollback=t.mock.method(fs,'unlinkSync',file=>{
+    if (basename(file)===basename(target)) throw readOnly();
+    return unlink(file);
+  });
+  syncBuiltinESMExports();
+  try {
+    const result=await f.run({operation_id,action:'export',export:{format:'html'}});
+    assert.equal(result.status,'AMBIGUOUS');
+    assert.equal(f.runtime.hasUnsettledWork(),true);
+  } finally {
+    cleanup.mock.restore();
+    rollback.mock.restore();
+    syncBuiltinESMExports();
+  }
+  const bytes=readFileSync(target);
+  assert.match(bytes.toString(),/<!DOCTYPE html>/i);
+  const {output:{state,outcome}}=await f.runtime.inspect({operationId:operation_id});
+  assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
+  assert.equal(outcome.output.export.temp_cleaned,true);
+  assert.equal(outcome.output.export.sha256,createHash('sha256').update(bytes).digest('hex'));
+  assert.equal(state,'resolved');
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+  assert.deepEqual(readdirSync(dir),['table.html']);
+  assert.equal((await f.run({action:'read'})).status,'SUCCEEDED');
+});
+
+for (const method of process.platform==='linux'?['lstatSync','openSync']:['lstatSync']) {
+  test(`export admission and inspect hide the artifacts path on ${method} EACCES`,async t=>{
+    const artifacts=makeArtifacts(t);
+    const f=tableFixture({artifacts,disconnect:true});
+    const operation_id='private-export-fs-error';
+    const args={operation_id,action:'export',export:{format:'html'}};
+    const original=fs[method];
+    let deny=true;
+    const denied=t.mock.method(fs,method,(file,...options)=>{
+      if (deny && file===artifacts) {
+        throw Object.assign(Error(`EACCES: ${method} '${file}'`),{code:'EACCES'});
+      }
+      return original(file,...options);
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(f.run(args),{message:'TABLE_EXPORT_DIRECTORY_INVALID'});
+      assert.equal(f.staged(),undefined);
+      deny=false;
+      assert.equal((await f.run(args)).error?.code,'TABLE_LAYOUT_UNCONFIRMED');
+      deny=true;
+      const {output:{outcome}}=await f.runtime.inspect({operationId:operation_id});
+      assert.equal(JSON.stringify(outcome).includes(artifacts),false,'inspect exposed the host artifacts path');
+      assert.match(outcome.error?.message,/^(TABLE_EXPORT_DIRECTORY_INVALID|TABLE_LAYOUT_UNCONFIRMED)$/);
+    } finally {
+      denied.mock.restore();
+      syncBuiltinESMExports();
+    }
+    const {output:{state}}=await f.runtime.inspect({operationId:operation_id});
+    assert.equal(state,'resolved');
+  });
+}
+
 test('refuses to publish or claim cleanup through a replaced export directory',async t=>{
   const base=makeArtifacts(t);
   const artifacts=join(base,'artifacts');

@@ -136,18 +136,27 @@ export function prepareTableExport({format,file_name='table',operation_id},{arti
   return {artifactDir,exportDir,tempDir,tempDownloadPath:path.join(tempDir,'export'),fileName};
 }
 
+export function tableExportError(error,code='TABLE_EXPORT_DIRECTORY_INVALID') {
+  return /^(?:TABLE_EXPORT|TABLE_LAYOUT)_[A-Z_]+$/.test(error.message)?error:Error(code,{cause:error});
+}
+
+function directoryFs(run) {
+  try { return run(); }
+  catch (error) { throw tableExportError(error); }
+}
+
 export function requireExportDirectory(directory) {
-  const stat=fs.lstatSync(directory,{throwIfNoEntry:false});
+  const stat=directoryFs(()=>fs.lstatSync(directory,{throwIfNoEntry:false}));
   if (!stat?.isDirectory() || stat.isSymbolicLink()) throw Error('TABLE_EXPORT_DIRECTORY_INVALID');
 }
 
 export function checkExportTarget(target,overwrite) {
-  const stat=fs.lstatSync(target,{throwIfNoEntry:false});
+  const stat=directoryFs(()=>fs.lstatSync(target,{throwIfNoEntry:false}));
   if (stat && (overwrite!==true || !stat.isFile())) throw Error('TABLE_EXPORT_EXISTS');
 }
 
 export function checkExportDirectory(ref,expected) {
-  if (fs.realpathSync(ref)===expected && fs.statSync(ref).isDirectory()) return;
+  if (directoryFs(()=>fs.realpathSync(ref)===expected && fs.statSync(ref).isDirectory())) return;
   throw Error('TABLE_EXPORT_DIRECTORY_INVALID');
 }
 
@@ -159,20 +168,22 @@ export function openTableExportDirectory({artifactDir,exportDir}) {
     return {ref:exportDir,close:()=>{}};
   }
   const flags=fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW;
-  const rootFd=fs.openSync(artifactDir,flags);
-  try {
-    const fd=fs.openSync('/proc/self/fd/'+rootFd+'/table-exports',flags);
-    const ref='/proc/self/fd/'+fd;
+  return directoryFs(()=>{
+    const rootFd=fs.openSync(artifactDir,flags);
     try {
-      checkExportDirectory(ref,exportDir);
-      return {ref,close:()=>fs.closeSync(fd)};
-    } catch (error) {
-      fs.closeSync(fd);
-      throw error;
+      const fd=fs.openSync('/proc/self/fd/'+rootFd+'/table-exports',flags);
+      const ref='/proc/self/fd/'+fd;
+      try {
+        checkExportDirectory(ref,exportDir);
+        return {ref,close:()=>fs.closeSync(fd)};
+      } catch (error) {
+        fs.closeSync(fd);
+        throw error;
+      }
+    } finally {
+      fs.closeSync(rootFd);
     }
-  } finally {
-    fs.closeSync(rootFd);
-  }
+  });
 }
 
 export function tableSignature(format) {
