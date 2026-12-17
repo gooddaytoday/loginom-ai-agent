@@ -1,51 +1,10 @@
-// Serialized with the Cube surface. Match captions and normalized header IDs literally.
-export function resolveCubeDetailCell(grid, request, normalizeHeaderId) {
-  const available = (row, col) => Boolean(grid.FCellEls?.[row]?.[col]);
-  if (request.cell) {
-    const { row_index, col_index } = request.cell;
-    return available(row_index, col_index) ? { row_index, col_index } : { refusal: 'CUBE_CELL_NOT_FOUND' };
-  }
-
-  const path = request.cell_path;
-  const matches = (headers, wanted) => {
-    const parts = headers.filter(part => part.Level >= 0 || (!part.CaseNode && (part.Caption || part.Total)));
-    return parts.length === wanted.length && parts.every((part, index) =>
-      part.Caption === wanted[index] || String(normalizeHeaderId(part.HeaderID) ?? '') === wanted[index]);
-  };
-  const intersect = (headers, wanted) => headers.flatMap((parts, index) =>
-    matches(parts, wanted) ? [{ parts, index }] : []);
-  const rows = intersect(grid.FRowHeadersRaw ?? [], path.row_path);
-  const columns = intersect(grid.FColHeadersRaw ?? [], path.col_path);
-  const filterFact = path.fact !== undefined || path.agg !== undefined || path.display !== undefined;
-  const matchesFact = ({ CaseNode: fact }) => fact
-    && (path.fact === undefined || fact.CaseName === path.fact)
-    && (path.agg === undefined || (fact.FunctionType ?? fact.Type) === path.agg)
-    && (path.display === undefined || fact.DisplayFunctionType === path.display);
-  let result;
-  for (const row of rows) {
-    for (const col of columns) {
-      if (!available(row.index, col.index)) continue;
-      if (filterFact && !row.parts.some(matchesFact) && !col.parts.some(matchesFact)) continue;
-      if (result) return { refusal: 'CUBE_CELL_AMBIGUOUS' };
-      result = { row_index: row.index, col_index: col.index };
-    }
-  }
-  return result ?? { refusal: 'CUBE_CELL_NOT_FOUND' };
-}
-
-export function readCubeDetailRowCount(label, modelCount) {
-  const match = /^Кол-во строк данных:\s*(\d+|\d{1,3}(?:[ \u00a0\u202f]\d{3})+)$/u.exec(label.trim());
-  if (!match) return null;
-  const count = Number(match[1].replace(/\s/gu, ''));
-  if (!Number.isSafeInteger(count) || typeof modelCount === 'number' && count !== modelCount) return null;
-  return count;
-}
-
 export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg }, resolveCell, normalize, readCount) {
   const { all, one, exact, inside, native, visible, hitPoint, text, classifyOverlays, readCompleteStoreRows } = rt;
   const q = task.parameters;
   const grid = base.FPivotGrid;
   const det = base.FDetailingController;
+  const cellAt = ({ row_index, col_index }) =>
+    grid.FCellEls?.[row_index - (grid.FromRow ?? 0)]?.[col_index - (grid.FromCol ?? 0)];
   const manager = det?.FViewManagers?.[2];
   const st = manager?.FController;
   const tag = el => el?.getAttribute('data-tid');
@@ -57,6 +16,11 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
   const toolbar = inside(root, statTag + ';tlbTopToolBar');
   const tool = id => inside(toolbar, statTag + ';' + id) ?? inside(toolbar, statTag + ';tlbTopToolBar;' + id);
   const point = el => hitPoint(el) ?? { refusal: 'CUBE_DETAIL_CONTROL_UNAVAILABLE' };
+  const disabled = el => {
+    const cmp = native(el);
+    return cmp?.disabled || cmp?.isDisabled?.() || el?.disabled
+      || el?.closest('.x-btn-disabled,[aria-disabled="true"]');
+  };
   const dialog = one(exact(cubeTag + ';ModalWindow_RecordsSelector'));
   const panel = inside(root, statTag + ';pnlSideHistogram');
   const toggle = { stats_in_rows: 'btnStatisticsInRows', extract_unique: 'btnExtractUniqueValues',
@@ -73,7 +37,10 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
     if (step === 'detail_tune_closed') return !dialog && clear();
     if (!dialog) return step === 'detail_tune_cancel' && clear() ? true : null;
     if (classifyOverlays({ expectedModal: dialog, ownedWizard: root }).hasBlockingOverlay) return null;
-    if (step === 'detail_tune_apply') return point(suffix(dialog, 'btnApply'));
+    if (step === 'detail_tune_apply') {
+      const apply = suffix(dialog, 'btnApply');
+      return point(disabled(apply) ? null : apply);
+    }
     if (step === 'detail_tune_cancel') return point(suffix(dialog, 'btnCancel'));
     return tuneRecords();
   }
@@ -83,19 +50,23 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
   const detailingPressed = detailingButton?.pressed === true;
   const detailingOpen = detailingPressed ? Boolean(suffix(root, 'pnlDetailing'))
     : !detailingButton?.enableToggle && det.FDetailing === true;
+  const resolveTarget = () => resolveCell(grid, q, normalize, {
+    rows: base.FPivotDataSource?.RowHeaderStore?.ItemsCount,
+    cols: base.FPivotDataSource?.ColHeaderStore?.ItemsCount,
+  });
   switch (step) {
     case 'detail_target': {
       if (!q.cell && !q.cell_path) return { cell: null };
-      const target = resolveCell(grid, q, normalize);
+      const target = resolveTarget();
       return target.refusal ? target : { cell: target };
     }
     case 'detail_enable': return detailingOpen || (detailingPressed ? null : point(detailingControl));
     case 'detail_mode': return detailingOpen ? det.FDetailingType === 2 || point(suffix(root, 'btnDetailingType')) : null;
     case 'detail_cell': {
-      const current = resolveCell(grid, q, normalize);
+      const current = resolveTarget();
       if (current.refusal) return current;
       if (current.row_index !== arg.row_index || current.col_index !== arg.col_index) return null;
-      const element = grid.FCellEls?.[arg.row_index]?.[arg.col_index];
+      const element = cellAt(arg);
       if (!root.contains(element)) return null;
       if (!hitPoint(element)) element.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
       return point(element);
@@ -103,13 +74,14 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
     case 'detail_height': {
       const detail = native(suffix(root, 'pnlDetailing'));
       if (typeof detail?.setHeight !== 'function') return { refusal: 'CUBE_DETAIL_CONTROL_UNAVAILABLE' };
-      if (Math.round(dom(detail).getBoundingClientRect().height) !== arg) detail.setHeight(arg);
-      return true;
+      if (Math.round(dom(detail).getBoundingClientRect().height) === arg) return true;
+      detail.setHeight(arg);
+      return { changed: true };
     }
   }
 
   if (!detailingOpen || det.FDetailingType !== 2 || det.FCoordsDirty || det.FShowDirty || det.FDetailingTypeDirty
-    || manager.FDisposed || manager.FState !== manager.FAppliedState || manager.FAppliedState?.Status !== 4
+    || !manager || manager.FDisposed || manager.FState !== manager.FAppliedState || manager.FAppliedState?.Status !== 4
     || st?.FStatus !== 4 || !root.contains(dom(st.FView)) || !toolbar) return null;
   const activeGrid = id => {
     const element = suffix(dom(st.FView), id);
@@ -126,7 +98,7 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
     if (arg.name === 'stats_in_rows') return arg.value === statsInRows || point(element);
     const button = native(element);
     if (button?.enableToggle && button.pressed === arg.value) return true;
-    if (button && !button.disabled && !button.isDisabled?.() && (button.enableToggle || arg.value)) return point(element);
+    if (button && !disabled(element) && (button.enableToggle || arg.value)) return point(element);
     return { refusal: 'CUBE_DETAIL_CONTROL_UNAVAILABLE' };
   }
   if (step === 'detail_tune_open') return point(tool(arg === 'fields' ? 'btnShowTuneColumns' : 'btnShowTuneStatistics'));
@@ -154,7 +126,17 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
     if (!panel) return step === 'detail_histogram_cancel' ? true : null;
     return histogramStep();
   }
-  if (step === 'detail_snapshot') return snapshot();
+  if (step === 'detail_snapshot') {
+    if (arg) {
+      const current = resolveTarget();
+      const element = cellAt(arg);
+      const selected = grid.FCurrentSelectedCell;
+      if (current.row_index !== arg.row_index || current.col_index !== arg.col_index || !element || !root.contains(element)
+        || !(selected === element || selected?.[0] === arg.row_index && selected?.[1] === arg.col_index
+          || element.getAttribute('aria-selected') === 'true')) return null;
+    }
+    return snapshot();
+  }
 
   function rows(store, emptySearch = false) {
     const complete = readCompleteStoreRows(store, { maxItems: Number.MAX_SAFE_INTEGER });
@@ -191,6 +173,7 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
     const warnings = [];
     const metrics = ['HistogramArray', 'BoxPlot', 'Min', 'Max', 'Mean', 'StdDev', 'Disp', 'LowerQuartile', 'Median',
       'UpperQuartile', 'IQR', 'MedianAbsDev', 'Sum', 'Range', 'NullCount', 'NotNullCount', 'UniqueCount'];
+    const calculated = (data, id) => !Array.isArray(data.Statuses) || data.Statuses[id] === 0;
     const field_stats = records.filter(record => record.data?.Name && isShown(record.data.Name)).map(({ data }) => {
       const variant = data.DataType === 6 || data.DataType === 'Variant';
       if (variant || data.HasConvertError) warnings.push((variant ? 'variant: ' : 'conversion: ')
@@ -199,9 +182,9 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
       if (row_count && !variant && !data.HasConvertError) {
         for (const id of statistics) {
           const key = metrics[id];
-          if (id === 0) values.histogram_available = data.HasHistogram === true;
-          if (id === 1) values.box_plot_available = data.HasOrderStatistics === true;
-          if (id > 1 && key && (id >= 14 || (id >= 7 && id <= 11
+          if (id === 0) values.histogram_available = calculated(data, id) && data.HasHistogram === true;
+          if (id === 1) values.box_plot_available = calculated(data, id) && data.HasOrderStatistics === true;
+          if (id > 1 && key && calculated(data, id) && (id >= 14 || (id >= 7 && id <= 11
             ? data.HasOrderStatistics === true : data.HasSimpleStatistics === true))) values[key] = scalar(data[key]);
         }
       }
@@ -217,8 +200,10 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
     return {
       cell: arg ?? null, row_count, export_available, statistics_status: row_count ? 'computed' : 'not_computed',
       stats_in_rows: statsInRows, fields: field_stats.map(field => field.name), statistics,
-      extract_unique: checked('extract_unique', data => data?.UniqueCount != null && data.UniqueCount >= 0),
-      order_statistics: checked('order_statistics', data => data?.HasOrderStatistics === true),
+      extract_unique: checked('extract_unique', data => data && (Array.isArray(data.Statuses) ? calculated(data, 16)
+        : data.UniqueCount != null && data.UniqueCount >= 0)),
+      order_statistics: checked('order_statistics', data => data?.HasOrderStatistics === true
+        && [7, 8, 9, 10, 11].some(id => calculated(data, id))),
       splitter_height: Math.round(suffix(root, 'pnlDetailing')?.getBoundingClientRect().height || 0) || null,
       field_stats, field_stats_truncated: false, warnings,
     };
@@ -240,11 +225,15 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
     if (new Set(keys).size !== records.length || [...wanted].some(key => !keys.includes(key))) {
       return { refusal: 'CUBE_FIELD_UNAVAILABLE' };
     }
-    const index = records.findIndex((record, index) => Boolean(record.get(property)) !== wanted.has(keys[index]));
+    const findChange = value => records.findIndex((record, i) =>
+      wanted.has(keys[i]) === value && Boolean(record.get(property)) !== value);
+    let index = findChange(true);
+    if (index < 0) index = findChange(false);
     if (index < 0) return true;
     const key = keys[index];
-    const flag = one(tagged(dialog, ';colSelectFlag_' + key));
-    const target = hitPoint(flag);
+    const cell = one(tagged(dialog, ';colSelectFlag_' + key));
+    const checkbox = cell?.querySelector?.('.x-grid-checkcolumn,[role="checkbox"],input[type="checkbox"]');
+    const target = hitPoint(checkbox ?? cell);
     if (target) return { ...target, change: { key, value: wanted.has(key) } };
     recordGrid.ensureVisible?.(records[index]);
     return null;
@@ -258,8 +247,7 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
     const fail = { refusal: 'CUBE_HISTOGRAM_UNAVAILABLE' };
     const cmp = tid => native(suffix(panel, tid));
     const apply = suffix(panel, 'btnModifyOk');
-    const editable = button => visible(button) && !native(button)?.disabled
-      && !button.closest('.x-btn-disabled,[aria-disabled="true"]');
+    const editable = button => visible(button) && !disabled(button);
     if (step === 'detail_histogram_apply' || step === 'detail_histogram_cancel') {
       const button = step === 'detail_histogram_apply' ? apply : suffix(panel, 'btnModifyCancel');
       if (step === 'detail_histogram_apply' && !arg) return editable(button) ? fail : true;
@@ -274,7 +262,7 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
     const read = () => ({
       min: widget.min?.getValue() ? numeric(editor.min?.getValue()) : null,
       max: widget.max?.getValue() ? numeric(editor.max?.getValue()) : null,
-      bins: widget.bins ? Number(widget.bins.getValue()) : null,
+      bins: widget.bins ? numeric(widget.bins.getValue()) : null,
       include_null: widget.include_null ? Boolean(widget.include_null.getValue()) : null,
     });
     const params = ['min', 'max', 'bins', 'include_null'].filter(key => q[key] !== undefined);
@@ -312,14 +300,20 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
     const confirmed = read();
     if (params.some(key => confirmed[key] !== q[key])
       || [confirmed.min, confirmed.max, confirmed.bins].some(Number.isNaN)) return fail;
-    if (q.sort && !confirmsSort()) {
-      sortColumn.sort(direction.toUpperCase());
-      if (!confirmsSort()) return fail;
+    if (step === 'detail_histogram_layout') {
+      const sortChanged = Boolean(q.sort && !confirmsSort());
+      if (sortChanged) sortColumn.sort(direction.toUpperCase());
+      const setVisibility = (column, indicator) => {
+        const hidden = !q.display.includes(indicator);
+        if (column.isHidden?.() === hidden) return false;
+        column.setHidden(hidden);
+        return true;
+      };
+      const frequencyChanged = q.display && setVisibility(frequency, 'frequency');
+      const percentageChanged = q.display && setVisibility(percentage, 'percentage');
+      return { changed: sortChanged || Boolean(frequencyChanged || percentageChanged) };
     }
-    if (q.display) {
-      frequency.setHidden(!q.display.includes('frequency'));
-      percentage.setHidden(!q.display.includes('percentage'));
-    }
+    if (q.sort && !confirmsSort()) return fail;
     const display = [!frequency?.isHidden?.() && 'frequency', !percentage?.isHidden?.() && 'percentage',
       q.display?.includes('cumulative') && 'cumulative'].filter(Boolean);
     const records = store.isBufferedStore ? [] : rows(store);
