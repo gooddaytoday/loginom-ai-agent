@@ -64,7 +64,7 @@ export const visualizerChartManageOp={
       'report_add, report_show, report_rename(name), report_delete, report_reload use view_guid and group_path;',
       'create_groups and return_to_scenario default true. No Save.',
       'Refusals: VISUALIZER_CARD_NOT_FOUND/REQUIRED, VISUALIZER_INCOMPATIBLE_OUTPUT, CHART_CLIPBOARD_EMPTY,',
-      'CHART_CARD_NAME_INVALID, CHART_EXPORT_UNAVAILABLE/INVALID_SIGNATURE/FILE_NAME_INVALID/FORMAT_INVALID/DIRECTORY_INVALID,',
+      'CHART_CARD_NAME_INVALID, CHART_EXPORT_UNAVAILABLE/FAILED/INTERRUPTED/INVALID_SIGNATURE/FILE_NAME_INVALID/FORMAT_INVALID/DIRECTORY_INVALID,',
       'CHART_REPORT_GROUP_INVALID/NOT_FOUND/CONFLICT, CHART_REPORT_NOT_FOUND.',
       'Inspect CHART_MANAGE_UNCONFIRMED. See references/studio/visualizer-chart-manage.md.',
     ].join(' '),
@@ -242,7 +242,10 @@ async function runChartManage(page,task,runtime,poll,evaluate,surface,reportSurf
       details={view_guid:view,...details};
     } else if (action.startsWith('report_')) {
       details=await runReport(page,task,ui,view);
-      if (details.refusal) return await refuse(details.refusal);
+      if (details.refusal) {
+        if (action!=='report_add' && !q.return_to_scenario) return settle('NOT_APPLIED',details.refusal);
+        return await refuse(details.refusal);
+      }
     } else if (action==='cards_list') {
       details=boundListing('cards',inventory.cards);
     } else if (action==='card_paste') {
@@ -308,6 +311,10 @@ async function runChartManage(page,task,runtime,poll,evaluate,surface,reportSurf
       } catch {}
     }
     stage=failedStage;
+    if (action==='export' && clean) {
+      changed=false;
+      return settle('NOT_APPLIED','CHART_EXPORT_FAILED');
+    }
     return changed || !clean?settle('AMBIGUOUS',task.uncertain,{},clean):
       settle('NOT_APPLIED','VISUALIZER_PREFLIGHT');
   }

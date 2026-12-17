@@ -24,7 +24,10 @@ the scenario when Studio confirms the navigation.
   zero rows or a series without Y (`CHART-281`, `CHART-300`).
   The system save dialog in Embedded (`CHART-164`) is outside the web workflow.
 - `CHART_EXPORT_UNAVAILABLE` means Studio disabled Export.
-  `CHART_EXPORT_INVALID_SIGNATURE` means the file was missing, empty, too large
+  `CHART_EXPORT_FAILED` means the download failed and Studio returned to the scenario.
+  `CHART_EXPORT_INTERRUPTED` means the browser reported a download but its
+  temporary file was gone before verification. Both outcomes release Dock.
+  `CHART_EXPORT_INVALID_SIGNATURE` means the file was empty, too large
   or had different bytes than the requested format. Input errors include
   `CHART_EXPORT_FILE_NAME_INVALID`, `CHART_EXPORT_FORMAT_INVALID` and
   `CHART_EXPORT_DIRECTORY_INVALID`.
@@ -54,7 +57,8 @@ the scenario when Studio confirms the navigation.
 
 ## Reports
 
-Use the source Chart's `view_guid`. `group_path: []` selects the report root.
+Use the source Chart's `view_guid`. The report entry must link to that exact
+source GUID in the selected group. `group_path: []` selects the report root.
 Each segment is a nonblank group name of up to 120 characters, listed from
 parent to child, with at most 12 segments. The operation uses Studio's
 «Без группы» within the selected menu.

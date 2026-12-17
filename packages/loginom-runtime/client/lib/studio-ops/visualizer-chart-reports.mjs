@@ -43,10 +43,7 @@ export async function reportSurface(rt,{
     if (!views || !clear) return null;
     const source=getName(view);
     const point=hitPoint(source);
-    if (point) {
-      binding.sourceCardName=source.textContent.trim();
-      binding.reportTarget=null;
-    }
+    if (point) binding.reportTarget=null;
     return point;
   }
   if (step==='report_add_open') {
@@ -129,10 +126,13 @@ export async function reportSurface(rt,{
   }
   if (step==='report_inventory') {
     if (!clear || !path || !model.FReportCards) return null;
-    const byGuid=entries.filter(card=>card.view_guid===view);
-    const byName=entries.filter(card=>card.FDisplayName===binding.sourceCardName);
-    const selected=byName.filter(card=>Boolean(card.FSelectionState));
-    const matches=byGuid.length?byGuid:selected.length?selected:byName;
+    const guids=await Promise.all(entries.map(async card=>{
+      if (typeof card.view_guid==='string') return card.view_guid;
+      if (typeof card.FData?.get_ViewNode!=='function') return null;
+      const node=await card.FData.get_ViewNode();
+      return typeof node?.get_Guid==='function'?await node.get_Guid():null;
+    }));
+    const matches=entries.filter((_,index)=>guids[index]===view);
     if (!matches.length) return {refusal:'CHART_REPORT_NOT_FOUND'};
     if (matches.length>1) return {refusal:'VISUALIZER_CARD_REQUIRED'};
     if (entries.some(card=>card.FId==null || !label(card))) return null;

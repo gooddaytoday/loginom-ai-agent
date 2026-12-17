@@ -66,21 +66,29 @@ export async function finalizeChartExport(operation,outcome) {
     return outcome;
   }
   operation.studioOp.validateDownload(operation,outcome);
+  const verified=()=>({...outcome,phase:'verified',output:{...outcome.output,export:operation.verifiedExport}});
+  if (operation.verifiedExport) return verified();
+  const refuse=async code=>{
+    await cleanupChartExport(operation);
+    return {...outcome,status:'NOT_APPLIED',phase:'preconditions',output:{},effect_possible:false,
+      cleanup_complete:true,error:{code,message:code}};
+  };
+  if (!operation.ownsExportTemp) return refuse('CHART_EXPORT_INTERRUPTED');
+
   const {tempDir,tempDownloadPath,exportDir,fileName}=operation.exportPaths;
   await checkExportDirectory(operation);
-  await requireDirectory(tempDir);
-  const stat=await lstat(tempDownloadPath).catch(error=>{if (error.code!=='ENOENT') throw error;});
-  const data=stat?.isFile() && !stat.isSymbolicLink() && stat.size>0 && stat.size<=maxSize
+  const stat=await requireDirectory(tempDir).then(()=>lstat(tempDownloadPath)).catch(error=>{
+    if (error.code!=='ENOENT') throw error;
+  });
+  if (!stat) return refuse('CHART_EXPORT_INTERRUPTED');
+  const data=stat.isFile() && !stat.isSymbolicLink() && stat.size>0 && stat.size<=maxSize
     ?await readFile(tempDownloadPath):null;
   const {format}=operation.parameters;
   const svg=/^(?:<\?xml\s[^?]*\?>\s*)?<svg(?=[\s/>])/;
   const magic=signatures[format];
   if (!data || data.length!==stat.size || !(format==='svg'?svg.test(data.toString('utf8').trimStart()):
     data.subarray(0,magic.length).equals(magic))) {
-    await cleanupChartExport(operation);
-    const code='CHART_EXPORT_INVALID_SIGNATURE';
-    return {...outcome,status:'NOT_APPLIED',phase:'preconditions',output:{},effect_possible:false,
-      cleanup_complete:true,error:{code,message:code}};
+    return refuse('CHART_EXPORT_INVALID_SIGNATURE');
   }
 
   const stem=fileName.slice(0,-format.length-1);
@@ -101,12 +109,9 @@ export async function finalizeChartExport(operation,outcome) {
     await unlink(join(exportDir,name));
     throw error;
   }
-  const verified={...outcome,phase:'verified',output:{...outcome.output,
-    export:{format,file_name:name,relative_path:'chart-exports/'+name,size_bytes:data.length,
-      sha256:hash(data),signature_verified:true,temp_cleaned:true},
-  }};
-  operation.verifiedExport=verified.output.export;
-  return verified;
+  operation.verifiedExport={format,file_name:name,relative_path:'chart-exports/'+name,size_bytes:data.length,
+    sha256:hash(data),signature_verified:true,temp_cleaned:true};
+  return verified();
 }
 
 // Runs in the Playwright VM, with the destination supplied by the Node admission.

@@ -2507,7 +2507,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if (state?.state === 'completed') {
       const receipt = assertActionOutcome(state.receipt);
       if (receipt.operation_id !== reference.operation_id || receipt.action_key !== reference.action_key) throw new Error('Recovered browser receipt has a different identity');
-      if (operation.studioOp) validateStudioReceipt(operation, receipt);
+      if (operation.studioOp?.finalize && receipt.status==='SUCCEEDED' && receipt.phase==='downloaded') {
+        operation.studioOp.validateDownload(operation, receipt);
+      } else if (operation.studioOp) validateStudioReceipt(operation, receipt);
       else if (receipt.action_key === operation.action.action_key && receipt.status === 'SUCCEEDED' && operation.action.output_schema) {
         validateActionParameters(operation.action.output_schema, receipt.output, 'output');
       }
@@ -2784,8 +2786,15 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             if (fingerprint('target',proof.output)!==fingerprint('target',state.receipt.output))
               throw Error('The active module differs from the original receipt');
           }
-          return await settleStudioOp(operation, state.receipt, 'receipt_recovered');
-        } finally { running = false; }
+          const op=operation.studioOp;
+          const settled=op.finalize ? await op.finalize(operation, state.receipt, studioWorkspace) : state.receipt;
+          return await settleStudioOp(operation, settled, 'receipt_recovered');
+        } finally {
+          if (operation.studioOp.cleanup) {
+            try { await operation.studioOp.cleanup(operation, studioWorkspace); } catch {}
+          }
+          running = false;
+        }
       }
       if (operation.transportUncertain) {
         const state = await readReceipt(operation);

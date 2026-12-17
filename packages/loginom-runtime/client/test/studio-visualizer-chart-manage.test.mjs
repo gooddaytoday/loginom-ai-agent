@@ -54,9 +54,22 @@ test('exports all four formats, retries the same operation without downloading, 
   assert.equal(f.downloadDeletes(),5);
   assert.ok(!JSON.stringify(other).includes(f.artifacts));
   assert.deepEqual((await f.exportFiles()).sort(),['sales-2.pdf','sales.jpg','sales.pdf','sales.png','sales.svg']);
+
+  const recovered=await fixture(t,{onRecord(record) {
+    if (record.phase==='studio_op_completed') throw Error('test journal unavailable');
+  }});
+  const operation_id='published-before-inspect';
+  const unconfirmed=await recovered.run({action:'export',format:'pdf',operation_id});
+  assert.equal(unconfirmed.error?.code,'CHART_MANAGE_UNCONFIRMED');
+  const checked=await recovered.runtime.inspect({operationId:operation_id});
+  assert.equal(checked.output.state,'resolved');
+  assert.equal(checked.output.outcome.status,'SUCCEEDED');
+  assert.equal(checked.output.outcome.output.export.file_name,'chart.pdf');
+  assert.deepEqual(await recovered.exportFiles(),['chart.pdf']);
+  assert.equal(recovered.downloads(),1);
 });
 
-test('rejects invalid bytes, handles download failure, and cleans export temporary directories',async t=>{
+test('rejects invalid bytes and cleans export temporary directories',async t=>{
   const f=await fixture(t,{bytes:Buffer.from('bogus')});
   const result=await f.run({action:'export',format:'png'});
   assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
@@ -74,11 +87,20 @@ test('rejects invalid bytes, handles download failure, and cleans export tempora
   assert.equal((await disabled.run({action:'export',format:'svg'})).error?.code,'CHART_EXPORT_UNAVAILABLE');
   assert.equal(disabled.atGraph(),true);
   assert.deepEqual(await disabled.exportFiles(),[]);
+});
 
+test('a canceled export cleans up and immediately unblocks Dock',async t=>{
   const failed=await fixture(t,{downloadFailure:true});
-  assert.equal((await failed.run({action:'export',format:'png'})).status,'AMBIGUOUS');
+  const result=await failed.run({action:'export',format:'png',operation_id:'canceled'});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error?.code,'CHART_EXPORT_FAILED');
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(failed.atGraph(),true);
   assert.deepEqual(await failed.exportFiles(),[]);
   assert.equal(failed.downloadDeletes(),1);
+  assert.equal((await failed.runtime.inspect({operationId:'canceled'})).output.state,'resolved');
+  assert.equal((await failed.run({action:'cards_list'})).status,'SUCCEEDED');
 });
 
 test('rejects traversal, a symlink export directory, and leaves browser untouched',async t=>{
@@ -92,14 +114,23 @@ test('rejects traversal, a symlink export directory, and leaves browser untouche
   assert.equal(f.atGraph(),true);
 });
 
-test('an interrupted transport does not allow inspection to certify a browser-only download',async t=>{
+test('inspect resolves an interrupted export after temporary download cleanup and unblocks Dock',async t=>{
   const f=await fixture(t,{disconnect:true});
   const result=await f.run({action:'export',format:'jpg',operation_id:'interrupted'});
   assert.equal(result.error?.code,'CHART_MANAGE_UNCONFIRMED');
+  assert.equal(f.atGraph(),true);
   assert.deepEqual(await f.exportFiles(),[]);
   const checked=await f.runtime.inspect({operationId:'interrupted'});
-  assert.equal(checked.output.state,'pending');
-  assert.notEqual(checked.output.outcome.status,'SUCCEEDED');
+  const {state,outcome}=checked.output;
+  assert.equal(outcome.error?.code,'CHART_EXPORT_INTERRUPTED',JSON.stringify(outcome));
+  assert.equal(outcome.status,'NOT_APPLIED');
+  assert.equal(outcome.phase,'preconditions');
+  assert.deepEqual(outcome.output,{});
+  assert.equal(outcome.effect_possible,false);
+  assert.equal(outcome.cleanup_complete,true);
+  assert.equal(state,'resolved');
+  assert.deepEqual(await f.exportFiles(),[]);
+  assert.equal((await f.run({action:'cards_list'})).status,'SUCCEEDED');
 });
 
 test('card lifecycle selects labels, keeps cut originals until paste and supports a target port menu',async t=>{
@@ -201,7 +232,30 @@ test('report operations handle dynamic menus, both show shapes, and preserve the
   assert.ok(f.dynamicIds()>10);
 });
 
-test('reports use an explicitly selected match and refuse ambiguous names after opening a subgroup',async t=>{
+test('report_delete refuses a subgroup containing only a different chart with the same name',async t=>{
+  const f=await fixture(t);
+  assert.equal((await f.run({action:'card_rename',name:'Диаграмма'})).status,'SUCCEEDED');
+  const clone=await f.run({action:'card_clone'});
+  const cloneId=clone.output.cloned_view_guid;
+  const group_path=['North','Weekly'];
+  assert.equal((await f.run({action:'report_add',view_guid:first,group_path:['North']})).status,'SUCCEEDED');
+  assert.equal((await f.run({action:'report_add',view_guid:cloneId,group_path})).status,'SUCCEEDED');
+
+  const deleted=await f.run({action:'report_delete',view_guid:first,group_path});
+  assert.equal(deleted.status,'NOT_APPLIED',JSON.stringify(deleted));
+  assert.equal(deleted.error?.code,'CHART_REPORT_NOT_FOUND');
+  assert.equal(deleted.effect_possible,false);
+  assert.equal(deleted.cleanup_complete,true);
+  assert.equal(f.atGraph(),true);
+  const leftOpen=await f.run({action:'report_delete',view_guid:first,group_path,return_to_scenario:false});
+  assert.equal(leftOpen.error?.code,'CHART_REPORT_NOT_FOUND');
+  assert.equal(f.atGraph(),false);
+  const shown=await f.run({action:'report_show',view_guid:cloneId,group_path});
+  assert.equal(shown.status,'SUCCEEDED',JSON.stringify(shown));
+  assert.deepEqual(shown.output.reports,[{report_id:'report-'+cloneId,name:'Диаграмма',kind:'Chart'}]);
+});
+
+test('reports distinguish same-name charts within a subgroup',async t=>{
   const f=await fixture(t);
   const clone=await f.run({action:'card_clone'});
   const cloneId=clone.output.cloned_view_guid;
@@ -215,11 +269,11 @@ test('reports use an explicitly selected match and refuse ambiguous names after 
   assert.deepEqual(shown.output.reports.map(row=>row.report_id),['report-'+first,'report-'+cloneId]);
 
   const deletion=await f.run({action:'report_delete',view_guid:first,group_path});
-  assert.equal(deletion.status,'NOT_APPLIED');
-  assert.equal(deletion.error?.code,'VISUALIZER_CARD_REQUIRED');
+  assert.equal(deletion.status,'SUCCEEDED',JSON.stringify(deletion));
+  assert.equal(deletion.output.source_card_retained,true);
   assert.equal(f.atGraph(),true);
   const remaining=await f.run({action:'report_show',view_guid:cloneId,group_path});
-  assert.equal(remaining.output.reports_total,2);
+  assert.deepEqual(remaining.output.reports.map(row=>row.report_id),['report-'+cloneId]);
 });
 
 test('a progress mask prevents confirming card deletion',async t=>{
@@ -523,6 +577,7 @@ async function fixture(t,options={}) {
       const name=sourceRows.get(id).name;
       model.FReportCards[reportId]={
         FId:reportId,FDisplayName:name,FView:dom(card),FSelectionState:Number(id===selectedId),FStatus:4,
+        FData:{get_Guid:async()=>reportId,get_ViewNode:async()=>({get_Guid:async()=>id})},
       };
       el(card,card.getAttribute('data-tid')+';dspViewerDisplayName',options=>{
         selected=[id];
@@ -575,7 +630,7 @@ async function fixture(t,options={}) {
     }
     return structuredClone(result);
   };
-  const runtime=createActionRuntime({...workspaceContext,execute,pinned:{actions:new Map(),selectors:new Map()}});
+  const runtime=createActionRuntime({...workspaceContext,execute,onRecord:options.onRecord,pinned:{actions:new Map(),selectors:new Map()}});
   const run=patch=>runtime.runStudioOp(op(),{operation_id:'manage-'+(++operation),document_id:'doc-1',
     workflow_id:'wf-1',node_id:'source',output_port:'Output_Data-0',...patch});
   return {run,runtime,artifacts,downloads:()=>downloaded,downloadDeletes:()=>downloadDeletes,chartEntries:()=>chartEntries,
