@@ -58,6 +58,14 @@ MATRIX = "№|Состояние|Действия|Пояснение"
 TECH = "Действия|Наблюдение|Как проверить|Основание|Эффект|Просьбы"
 DOM_CONTROLS = "Область / диалог|Контрол / назначение|data-tid / ExtJS-класс|Механика чтения и изменения"
 DOM_PASSPORT_HEADING = re.compile(r"^## Паспорт DOM / ExtJS\b", re.MULTILINE)
+HEADING_LINK_OR_CODE = re.compile(
+    r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)|\[((?:(?<!`)(`+)(?!`).+?(?<!`)\3(?!`)|[^\]`\n])+)\]\([^)\n]+\)"
+)
+INLINE_LINK_OR_CODE = re.compile(
+    r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)|(?<!!)\[(?:(?<!`)(`+)(?!`).+?(?<!`)\2(?!`)|[^\]`\n])+\]\(([^)\s]+)(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'))?\)"
+)
+HEADING_CODE_OR_TEXT = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)|([^`]+)")
+UNDERSCORE_EMPHASIS = re.compile(r"(?<!\w)(___|__|_)(?=\S)(.+?)(?<=\S)\1(?!\w)")
 
 
 def migrate(source, directory):
@@ -307,9 +315,12 @@ def heading_slugs(markdown):
     seen = Counter()
     slugs = set()
     for title in re.findall(r"^#{1,6}\s+(.+?)\s*#*$", strip_fences(markdown), flags=re.MULTILINE):
-        clean = re.sub(r"\[([^\]\n]+)\]\([^)\n]+\)", r"\1", title)
-        clean = re.sub(r"[`*_~]", "", clean.strip()).lower()
-        clean = re.sub(r"[^\w\s-]", "", clean, flags=re.UNICODE)
+        text = HEADING_LINK_OR_CODE.sub(lambda m: m.group(0) if m.group(1) else m.group(2), title)
+        clean = HEADING_CODE_OR_TEXT.sub(
+            lambda m: m.group(2) if m.group(1) else UNDERSCORE_EMPHASIS.sub(r"\2", m.group(3)),
+            text,
+        )
+        clean = re.sub(r"[^\w\s-]", "", clean.strip().lower(), flags=re.UNICODE)
         base = clean.replace(" ", "-")
         count = seen[base]
         seen[base] += 1
@@ -357,9 +368,9 @@ def validate_dom_passport(files, path):
 
 
 def validate_internal_links(files, page_path, slugs_cache):
-    prose = re.sub(r"`[^`\n]+`", "", strip_fences(files[page_path]))
-    for target in re.findall(r"(?<!!)\[[^\]\n]+\]\(([^)\s]+)\)", prose):
-        if target.startswith(("http://", "https://", "mailto:")):
+    for match in INLINE_LINK_OR_CODE.finditer(strip_fences(files[page_path])):
+        target = match.group(3)
+        if not target or target.startswith(("http://", "https://", "mailto:")):
             continue
         file_part, _, frag = target.partition("#")
         dest = page_path if not file_part else posixpath.normpath(posixpath.join(posixpath.dirname(page_path), file_part))

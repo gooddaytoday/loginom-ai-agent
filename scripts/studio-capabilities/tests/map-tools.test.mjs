@@ -999,12 +999,26 @@ test("lint requires A/K/LAB evidence for non-unknown Agent ratings and validates
   // Internal .md link and #anchor resolution inside component pages.
   const badAnchor = componentFixture(t)
   writeFileSync(join(badAnchor, technical), "# Технические наблюдения\n\n## Паспорт DOM / ExtJS (Studio 7.4.2)\n\n"
-    + domPassportBlock().split("\n").slice(2).join("\n") + "\n" + readFileSync(join(badAnchor, technical), "utf8"))
-  writeFileSync(join(badAnchor, readme), "[Паспорт](technical.md#паспорт-dom--extjs-studio-742)\n\n" + readFileSync(join(badAnchor, readme), "utf8"))
+    + domPassportBlock().split("\n").slice(2).join("\n")
+    + "\n## `data_tid`\n\n## _Курсив_ и Output_Connection\n\n"
+    + readFileSync(join(badAnchor, technical), "utf8"))
+  writeFileSync(
+    join(badAnchor, readme),
+    "[Паспорт](technical.md#паспорт-dom--extjs-studio-742) · [Поле `data_tid`](technical.md#data_tid) · [`Output_Connection`](technical.md#курсив-и-output_connection) · `[код](missing.md#none)`\n\n"
+      + readFileSync(join(badAnchor, readme), "utf8"),
+  )
   checkMap(badAnchor)
 
   change(badAnchor, readme, "#паспорт-dom--extjs-studio-742", "#несуществующий-якорь")
   const anchorErr = run(badAnchor, "lint", ".")
   assert.equal(anchorErr.status, 1)
   assert.match(anchorErr.stderr, /битая ссылка или якорь/)
+
+  // Code-formatted link labels must still be validated.
+  change(badAnchor, readme, "#несуществующий-якорь", "#паспорт-dom--extjs-studio-742")
+  checkMap(badAnchor)
+  change(badAnchor, readme, "[`Output_Connection`](technical.md#курсив-и-output_connection)", "[`missing`](missing.md#none)")
+  const codeLinkErr = run(badAnchor, "lint", ".")
+  assert.equal(codeLinkErr.status, 1)
+  assert.match(codeLinkErr.stderr, /битая ссылка или якорь.*missing\.md#none/)
 })
