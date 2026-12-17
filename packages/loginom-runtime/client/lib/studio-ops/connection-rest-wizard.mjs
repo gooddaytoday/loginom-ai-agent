@@ -297,12 +297,13 @@ export const connectionRestWizardOp = {
 function createRestTextRedactor(createTextRedactor) {
   const { text, secretField } = createTextRedactor();
   const marker = '[redacted]';
+  const scrub = raw => text(raw.replace(/\b(?:Bearer|Basic)\s+[^\s,;&}#]+/gi, marker));
   const credentialName = /(?:^|[_-])(?:auth|key|sig|signature|credential|code)(?:$|[_-])/i;
   const sensitive = key => secretField(key) || credentialName.test(key.replace(/([a-z])([A-Z])/g, '$1_$2'));
   const parts = /(https?:\/\/[^\s<>"`]+|\b(?:access[_-]?token|token|api[_-]?key|password|passwd|secret|auth|key|sig|signature|credential)\s*=\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&}]+))/gi;
 
   return value => value.split(parts).map((part, index) => {
-    if (index % 2 === 0) return text(part);
+    if (index % 2 === 0) return scrub(part);
     if (!/^https?:\/\//i.test(part)) return part.slice(0, part.indexOf('=') + 1) + marker;
     try {
       const url = new URL(part);
@@ -315,11 +316,11 @@ function createRestTextRedactor(createTextRedactor) {
           return url.origin + '/';
       }
       const query = new URLSearchParams(Array.from(url.searchParams, ([key, value]) => [
-        key, sensitive(key) ? marker : text(value),
+        key, sensitive(key) ? marker : scrub(value),
       ])).toString();
       if (query !== url.searchParams.toString()) url.search = query;
       const fragment = decodeURIComponent(url.hash);
-      if (/(?:token|password|passwd|secret|key|auth|sig|credential|cookie)/i.test(fragment) || text(fragment) !== fragment)
+      if (/(?:token|password|passwd|secret|key|auth|sig|credential|cookie)/i.test(fragment) || scrub(fragment) !== fragment)
         url.hash = marker;
       return url.href === original ? part : url.href.replaceAll('%5Bredacted%5D', marker);
     } catch { return '[URL omitted: invalid]'; }

@@ -611,9 +611,15 @@ test('masks REST URL codes, camelCase credentials and token values in receipts',
   const expected = base + '?code=[redacted]&authKey=[redacted]&q=[redacted]&q=plain'
     + '&basic=[redacted]&client=[redacted]&git=[redacted]#[redacted]';
 
-  for (const [savedUrl, safeUrl] of [[url, expected], [base + ';code=fixture-matrix', 'https://example.invalid/']]) {
+  const cases = [
+    [base + '?q=Bearer%20~synthetic-tilde-token#Bearer%20~synthetic-tilde-token', base + '?q=[redacted]#[redacted]'],
+    [base + '?q=Basic%20synthetic~value#Bearer%20~synthetic-fragment', base + '?q=[redacted]#[redacted]'],
+    [url, expected],
+    [base + ';code=fixture-matrix', 'https://example.invalid/'],
+  ];
+  for (const [savedUrl, safeUrl] of cases) {
     const title = 'REST: ' + savedUrl;
-    Object.assign(row.config, { url: savedUrl, title, comment: 'error code=6' });
+    Object.assign(row.config, { url: savedUrl, title, comment: 'error code=6; Basic synthetic~value' });
     Object.assign(row.data, { Title: title, ConnectionPath: savedUrl });
 
     const result = await fixture.run('read', selected);
@@ -622,7 +628,7 @@ test('masks REST URL codes, camelCase credentials and token values in receipts',
     assert.equal(result.output.settings.title, 'REST: ' + safeUrl);
     assert.equal(result.output.settings.base_url, safeUrl);
     assert.equal(result.output.example_url, safeUrl);
-    assert.equal(result.output.settings.comment, 'error code=6');
+    assert.equal(result.output.settings.comment, 'error code=6; [redacted]');
   }
 });
 
