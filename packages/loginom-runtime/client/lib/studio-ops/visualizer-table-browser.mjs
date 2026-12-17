@@ -206,9 +206,10 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
     if (index>=page_count || store.totalCount!==Math.min(page_size,Math.max(0,row_count-row_offset))) return null;
     return {page:index+1,page_count,page_size,row_count,row_offset};
   };
+  const columnType=name=>base.ViewColumnsStore?.findRecord?.('Name',name,0,false,true,true)?.data?.DataType;
   const keys=(rows)=>rows?.map(({data:{Name,SortDirection,CaseSensitive,DataType}})=>({
     column:Name,direction:SortDirection===1?'desc':'asc',
-    case_sensitive:[5,6].includes(DataType) && Boolean(CaseSensitive),
+    case_sensitive:[5,6].includes(DataType || columnType(Name)) && Boolean(CaseSensitive),
   }));
   const sorting=()=>{
     const rows=dataRows(controller?.FSortingStore,9);

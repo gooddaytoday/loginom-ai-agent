@@ -57,6 +57,19 @@ test('disabling a filter waits for its saved condition to load',async()=>{
   assert.equal(fixture.applies(),1);
 });
 
+test('disabling a filter waits for the saved OR separator',async()=>{
+  const fixture=tableFixture({enabled:true,delayedOr:true});
+  const result=await fixture.run({action:'filter',filter:{enabled:false}});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.filter,{
+    enabled:false,condition_count:2,groups:[
+      [{field:'ID',operator:'>',value:9}],
+      [{field:'City',operator:'=',value:'A',case_sensitive:false}],
+    ],
+  });
+  assert.equal(fixture.applies(),1);
+});
+
 test('a filter type error leaves the editor and saved conditions intact',async()=>{
   const fixture=tableFixture();
   const result=await fixture.run({action:'filter',filter:{groups:[[{field:'ID',operator:'contains',value:'x'}]]}});
@@ -135,6 +148,16 @@ test('ordered Table sort preserves flags, cancels identical requests, and clears
   assert.deepEqual(cleared.output.sort,{...sort,keys:[]});
 });
 
+test('reading saved sort keys resolves missing types from the table columns',async()=>{
+  const fixture=tableFixture({reopenedSort:true});
+  const result=await fixture.run({action:'read'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.sort.keys,[
+    {column:'City',direction:'asc',case_sensitive:true},
+    {column:'ID',direction:'desc',case_sensitive:false},
+  ]);
+});
+
 test('native search retries a refused menu reopen and reports the next match',async()=>{
   const fixture=tableFixture({repeatedCity:true,panelMask:true});
   const search={query:'A',scope:'in_column',column:'City',match:'whole'};
@@ -175,7 +198,10 @@ test('UTF-8 receipt bounding works in the serialized browser with whole groups a
   assert.equal(result.output.filter.groups.length,0);
 });
 
-function tableFixture({enabled=false,emptyFilter=false,repeatedCity=false,panelMask=false,listMask,delayedFilter=false}={}) {
+function tableFixture({
+  enabled=false,emptyFilter=false,repeatedCity=false,panelMask=false,listMask,delayedFilter=false,delayedOr=false,
+  reopenedSort=false,
+}={}) {
   const ui=createStudioFixture();
   const {document,globals,controller,workflow,workspaceContext,makeStore}=ui;
   const scenario=controller.FController, prefix='MF;TF-1', nodeTid=prefix+';Graph;Source';
@@ -213,10 +239,16 @@ function tableFixture({enabled=false,emptyFilter=false,repeatedCity=false,panelM
   const names=['ID','City'];
   const fields=names.map((name,i)=>({data:{Value:name,DisplayText:name,DataType:i===0?4:5}}));
   let conditions=emptyFilter?[]:[{data:{Name:'ID',RelationType:2,CompareValue:9,DataType:4,RowNumberer:0}}];
+  if (delayedOr) conditions.push(
+    {data:{IsOperatorRecord:true}},
+    {data:{Name:'City',RelationType:4,CompareValue:'A',DataType:5,RowNumberer:0}},
+  );
   let draftConditions=[],draftFilterTotal=0;
   const proxy={FPageIndex:0,FPageSize:2,FRequiredPrepareViewData:false,FViewDataInvalid:false};
   const records=['A',repeatedCity?'A':'B',null].map((city,i)=>({data:{$RowIndex:i,ID:{ValueText:String(i+1)},City:{ValueText:city}}}));
-  let sortRecords=[],locale=true,buffer=false;
+  let sortRecords=reopenedSort?['City','ID'].map((Name,SortDirection)=>({
+    data:{Name,SortDirection,CaseSensitive:true,DataType:0},
+  })):[],locale=true,buffer=false;
   const store={loadCount:0,isLoading:()=>false,getAt:i=>{
     const index=proxy.FPageIndex*2+i;
     const row=(sortRecords.length?[records[1],records[0],records[2]]:records)[index];
@@ -234,13 +266,19 @@ function tableFixture({enabled=false,emptyFilter=false,repeatedCity=false,panelM
   const base=Object.assign(new BrowseView(),{FStatus:4,FView:dom(table),
     FBrowseViewDataSourceController:{FDataStore:store},
     FBrowseViewDataProxyController:proxy,FBrowseViewColumnsController:{FColumnNames:names},
-    FBrowseViewSortingController:{FSortingStore:makeStore([]),FLocaleAware:true,FBufferWhole:false},
+    FBrowseViewSortingController:{FSortingStore:makeStore(sortRecords),FLocaleAware:true,FBufferWhole:false},
     FBrowseViewFilterController:{GetEnable:()=>enabled},
     Items:{grdData:{lockedGrid:grid([columns[0]]),normalGrid:grid([columns[1]])}},
   });
-  if (delayedFilter) Object.assign(base.FBrowseViewFilterController,{
-    FFilterColumns:{get_Count:async()=>conditions.length},
+  if (reopenedSort) base.ViewColumnsStore={
+    findRecord:(key,value)=>fields.find(({data})=>key==='Name' && data.Value===value),
+  };
+  if (delayedFilter || delayedOr) Object.assign(base.FBrowseViewFilterController,{
+    FFilterColumns:{get_Count:async()=>conditions.filter(row=>!row.data.IsOperatorRecord).length},
     FBrowseViewFilter:{get_Enabled:async()=>enabled},
+  });
+  if (delayedOr) base.FBrowseViewFilterController.FFilterColumns.getItem=async index=>({
+    get_ConcatenationType:async()=>index===1?1:0,dispose:async()=>{},
   });
   base.FBrowseViewPagingPanel={Owner:base,SetPageIndex:setPage};
   const card={PortPanel:panel,Vendor:new BrowseViewVendor(),BaseView:base};
@@ -278,7 +316,15 @@ function tableFixture({enabled=false,emptyFilter=false,repeatedCity=false,panelM
     draftFilterTotal=draftConditions.length;
   };
   const show=()=>{
-    if (delayedFilter) {
+    if (delayedOr) {
+      loadFilter();
+      const [separator]=draftConditions.splice(1,1);
+      draftFilterTotal--;
+      finishFilterLoad=()=>{
+        draftConditions.splice(1,0,separator);
+        draftFilterTotal++;
+      };
+    } else if (delayedFilter) {
       draft=false;
       draftConditions=[];
       draftFilterTotal=0;
