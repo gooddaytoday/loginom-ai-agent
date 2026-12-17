@@ -230,7 +230,10 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
     return clear()?button(tableRoot,step==='open_sort'?'btnDataGridSort':'btnDataGridFilter'):null;
   }
   const dialogs=classifyOverlays().dialogs;
-  const dialog=name=>one(dialogs.filter(el=>tag(el)?.endsWith('ModalWindow_'+name)),name);
+  const dialog=name=>{
+    const tid=new RegExp('(?:^|;)ModalWindow_'+name+'(?:-\\d+)?$');
+    return one(dialogs.filter(el=>tid.test(tag(el)??'')),name);
+  };
   const sortDialog=dialog('BrowseSorting');
   const filterDialog=dialog('BrowseFilter');
   const nav={rt,task,step,arg,base,tableRoot,tableOverlays,filterDialog,dialog,button,component,end,point,dataRows,groupsMatch};

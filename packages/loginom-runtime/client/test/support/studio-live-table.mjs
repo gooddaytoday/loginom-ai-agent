@@ -15,7 +15,7 @@ async function seed({page,state,execute}) {
   const result=await runtime.runNodeApply({
     operation_id:'table-smoke-source',contract_revision:'1.0.0',document_id:state.document_id,
     workflow_ref:state.workflow_ref,target:{kind:'new',type:'programming.javascript',position:{x:240,y:160}},
-    mode:'script',inputs:[],mappings:[],finish:'execute',read:{ports:[0],sample_rows:4,require_exact_numbers:false},
+    mode:'script',inputs:[],mappings:[],finish:'execute',read:{ports:[0],sample_rows:5,require_exact_numbers:false},
     budgets:{configure_ms:180000,execute_ms:60000,total_ms:300000},
     parameters:{
       schema_mode:'code',input_state:'unconnected',
@@ -24,7 +24,7 @@ OutputTable.AssignColumns([
   {Name:"ID",DataType:DataType.Integer},{Name:"City",DataType:DataType.String},
   {Name:"Amount",DataType:DataType.Float}
 ]);
-for (const [id,city,amount] of [[1,"A",1.25],[2,"B",2.5],[3,"A",3.75],[4,"",5]]) {
+for (const [id,city,amount] of [[1,"Alpha",1.25],[2,"alpha",2.5],[3,"Alpha",3.75],[4,"",5],[5,null,6]]) {
   OutputTable.Append();
   OutputTable.Set("ID",id);
   OutputTable.Set("City",city);
@@ -42,8 +42,11 @@ export function tableCases(node_id) {
     id,tool,args:{node_id,output_port,action,...patch},expected:{package_saved:false,...expected},
   });
   const keys=[{column:'City',direction:'asc',case_sensitive:true},{column:'ID',direction:'desc',case_sensitive:false}];
-  const groups=[[{field:'City',operator:'in',values:['A',''],case_sensitive:false}],
+  const groups=[[{field:'City',operator:'in',values:['Alpha',''],case_sensitive:true}],
     [{field:'Amount',operator:'between',lower:2.5,upper:2.5}]];
+  const rowNumber=[[{field:'',operator:'<',value:4}]];
+  const listFilter=value=>({groups:[[{field:'City',operator:'in',values:[value],load_unique_values:true}]]});
+  const search={scope:'in_column',column:'City',match:'whole',case_sensitive:true};
   return [
     step('table-sort','sort',{sort:{keys}},{created:true,sort:{keys}}),
     step('table-sort-again','sort',{sort:{keys}},{created:false,sort:{keys}}),
@@ -54,15 +57,23 @@ export function tableCases(node_id) {
     step('table-reenable','filter',{filter:{enabled:true}},{filter:{enabled:true,condition_count:2}}),
     step('table-empty','filter',{filter:{groups:[[{field:'ID',operator:'>',value:100}]]}},
       {paging:{page:1,page_count:1,row_count:0},table:{rows:[]}}),
+    step('table-row-number','filter',{filter:{groups:rowNumber},return_to_scenario:false},
+      {paging:{row_count:3},filter:{groups:rowNumber}}),
+    step('table-list-empty-text','filter',{filter:listFilter(''),return_to_scenario:false},
+      {paging:{row_count:1},filter:{groups:[[{field:'City',operator:'in',values:['']}]]}}),
+    step('table-list-null','filter',{filter:listFilter(null)},
+      {paging:{row_count:1},filter:{groups:[[{field:'City',operator:'in',values:[null]}]]}}),
     step('table-clear','filter',{filter:{clear:true,enabled:false}},
-      {paging:{row_count:4},filter:{enabled:false,condition_count:0,groups:[]}}),
-    step('table-first','search',{search:{query:'A',scope:'in_column',column:'City',match:'whole'},return_to_scenario:false},
-      {returned_to_scenario:false,search:{matched:true,selected_cell:{column:'City',value:'A'}}}),
-    step('table-next','search',{search:{query:'A',scope:'in_column',column:'City',match:'whole',step:'next'}},
-      {returned_to_scenario:true,search:{matched:true,selected_cell:{column:'City',value:'A'}}}),
+      {paging:{row_count:5},filter:{enabled:false,condition_count:0,groups:[]}}),
+    step('table-search-lowercase','search',{search:{...search,query:'alpha'},return_to_scenario:false},
+      {returned_to_scenario:false,search:{matched:true,selected_cell:{column:'City',value:'alpha'}}}),
+    step('table-first','search',{search:{...search,query:'Alpha'},return_to_scenario:false},
+      {returned_to_scenario:false,search:{matched:true,selected_cell:{column:'City',value:'Alpha'}}}),
+    step('table-next','search',{search:{...search,query:'Alpha',step:'next'}},
+      {returned_to_scenario:true,search:{matched:true,selected_cell:{column:'City',value:'Alpha'}}}),
     step('table-no-match','search',{search:{query:'missing'}},{search:{matched:false,selected_cell:null}}),
     step('table-clear-sort','sort',{sort:{clear:true}},{sort:{keys:[]}}),
-    step('table-read','read',{page:1,max_rows:0},{paging:{page:1,row_count:4},table:{rows:[],rows_truncated:true}}),
+    step('table-read','read',{page:1,max_rows:0},{paging:{page:1,row_count:5},table:{rows:[],rows_truncated:true}}),
   ];
 }
 

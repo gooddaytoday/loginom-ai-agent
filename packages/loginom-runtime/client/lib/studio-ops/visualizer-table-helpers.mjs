@@ -245,7 +245,12 @@ export function tableFilter() {
         if (value===undefined) return true;
         if (id==='colField' || id==='colRelationType') {
           const combo=field.isXType?.('combobox')?field:field.down?.('combobox');
-          const choice=combo?.getStore()?.findRecord(combo.valueField,value,0,false,true,true);
+          const store=combo?.getStore(), valueField=combo?.valueField;
+          // ExtJS findRecord skips the empty value used by the row-number field.
+          const choice=value===''
+            ?dataRows(store,10000,{allowFiltered:true})?.find(
+              record=>(record.get?.(valueField)??record.data?.[valueField])===value)
+            :store?.findRecord(valueField,value,0,false,true,true);
           if (!choice) return false;
           combo.setValue(value);
           combo.fireEvent('select',combo,choice);
@@ -306,6 +311,7 @@ export function tableFilter() {
     }
     if (step==='search_open') {
       if (overlays.dialogs.length || overlays.blockingMasks.length || !control || !input?.inputEl?.dom) return null;
+      if (input.getValue()!==q.query) input.clearValue?.();
       input.setValue(q.query);
       if (!rt.visible(menu)) control.showMenu();
       return rt.visible(menu)?true:null;

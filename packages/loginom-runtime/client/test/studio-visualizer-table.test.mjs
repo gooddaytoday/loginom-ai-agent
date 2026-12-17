@@ -102,6 +102,14 @@ test('enabling a filter without conditions is refused before applying',async()=>
   assert.equal(fixture.applies(),0);
 });
 
+test('filter selects the row number field even when ExtJS findRecord skips empty values',async()=>{
+  const fixture=tableFixture();
+  const groups=[[{field:'',operator:'<',value:4}]];
+  const result=await fixture.run({action:'filter',filter:{groups}});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.filter,{enabled:true,condition_count:1,groups});
+});
+
 test('nested list ignores the BrowseView panel marker and keeps NULL distinct from empty text',async()=>{
   const fixture=tableFixture({panelMask:true});
   const result=await fixture.run({action:'filter',filter:{groups:[[
@@ -112,6 +120,27 @@ test('nested list ignores the BrowseView panel marker and keeps NULL distinct fr
     enabled:true,condition_count:1,groups:[[{field:'City',operator:'in',case_sensitive:false,values:[null,'']}]],
   });
   assert.equal(fixture.applies(),1);
+});
+
+test('a reopened value list loads NULL and closes on apply or cleanup',async()=>{
+  const fixture=tableFixture({listSelectionFailsOn:3});
+  const filter=value=>fixture.run({action:'filter',return_to_scenario:false,filter:{groups:[[
+    {field:'City',operator:'in',values:[value],load_unique_values:true},
+  ]]}});
+  const empty=await filter('');
+  assert.equal(empty.status,'SUCCEEDED',JSON.stringify(empty));
+  assert.deepEqual(empty.output.filter.groups[0][0].values,['']);
+
+  const missing=await filter(null);
+  assert.equal(missing.status,'SUCCEEDED',JSON.stringify(missing));
+  assert.deepEqual(missing.output.filter.groups[0][0].values,[null]);
+  assert.equal(fixture.openDialogs(),0);
+
+  const failed=await filter('');
+  assert.match(failed.error?.message??'',/stage=list_selected/);
+  assert.equal(failed.cleanup_complete,true);
+  assert.equal(fixture.openDialogs(),0);
+  assert.equal(fixture.applies(),2);
 });
 
 for (const listMask of ['x-mask','x-mask-msg']) {
@@ -173,6 +202,18 @@ test('native search retries a refused menu reopen and reports the next match',as
   assert.equal(next.output.returned_to_scenario,true);
 });
 
+test('case-sensitive searches in one column use the new spelling of the query',async()=>{
+  const fixture=tableFixture({firstCity:'alpha',secondCity:'Alpha'});
+  const search={query:'alpha',scope:'in_column',column:'City',match:'whole',case_sensitive:true};
+  const first=await fixture.run({action:'search',search,return_to_scenario:false});
+  assert.equal(first.status,'SUCCEEDED',JSON.stringify(first));
+  assert.equal(first.output.search.selected_cell.value,'alpha');
+
+  const changed=await fixture.run({action:'search',search:{...search,query:'Alpha'}});
+  assert.equal(changed.status,'SUCCEEDED',JSON.stringify(changed));
+  assert.equal(changed.output.search.selected_cell.value,'Alpha');
+});
+
 test('a search match in a long cell reports truncation in both selected cells',async()=>{
   const fixture=tableFixture({firstCity:'x'.repeat(12000)+'NEEDLE'});
   const result=await fixture.run({action:'search',search:{query:'NEEDLE'}});
@@ -213,7 +254,7 @@ test('UTF-8 receipt bounding works in the serialized browser with whole groups a
 
 function tableFixture({
   enabled=false,emptyFilter=false,repeatedCity=false,panelMask=false,listMask,delayedFilter=false,delayedOr=false,
-  delayedDelete=false,reopenedSort=false,firstCity='A',
+  delayedDelete=false,reopenedSort=false,firstCity='A',secondCity=repeatedCity?firstCity:'B',listSelectionFailsOn,
 }={}) {
   const ui=createStudioFixture();
   const {document,globals,controller,workflow,workspaceContext,makeStore}=ui;
@@ -251,6 +292,7 @@ function tableFixture({
   class BrowseView {}
   const names=['ID','City'];
   const fields=names.map((name,i)=>({data:{Value:name,DisplayText:name,DataType:i===0?4:5}}));
+  fields.push({data:{Value:'',DisplayText:'Номер строки',DataType:4,RowNumberer:1}});
   let conditions=emptyFilter?[]:[{data:{Name:'ID',RelationType:2,CompareValue:9,DataType:4,RowNumberer:0}}];
   if (delayedOr) conditions.push(
     {data:{IsOperatorRecord:true}},
@@ -258,7 +300,7 @@ function tableFixture({
   );
   let draftConditions=[],draftFilterTotal=0;
   const proxy={FPageIndex:0,FPageSize:2,FRequiredPrepareViewData:false,FViewDataInvalid:false};
-  const records=[firstCity,repeatedCity?firstCity:'B',null].map((city,i)=>({data:{$RowIndex:i,ID:{ValueText:String(i+1)},City:{ValueText:city}}}));
+  const records=[firstCity,secondCity,null].map((city,i)=>({data:{$RowIndex:i,ID:{ValueText:String(i+1)},City:{ValueText:city}}}));
   let sortRecords=reopenedSort?['City','ID'].map((Name,SortDirection)=>({
     data:{Name,SortDirection,CaseSensitive:true,DataType:0},
   })):[],locale=true,buffer=false;
@@ -349,7 +391,10 @@ function tableFixture({
   add(table,viewsTid+';BrowseView;btnDataGridFilter',show,{});
   modal=add(document.body,filterTid,null,{Controller:{FModalWindowContent:editor}},'x-window');
   add(modal,filterTid+';BrowseFilter;chkEnableFilter;DisplayEl',()=>{if (draft || draftConditions.length) draft=!draft;});
-  add(modal,filterTid+';btnCancel',()=>modal.remove(),{});
+  add(modal,filterTid+';btnCancel',()=>{
+    assert.equal(list.isConnected,false,'The nested editor must close first');
+    modal.remove();
+  },{});
   add(modal,filterTid+';btnApply',()=>{
     enabled=draft;
     conditions=draftConditions;
@@ -389,12 +434,15 @@ function tableFixture({
         const choices=isField?fields:[0,1,2,3,4,8,10].map(Value=>({data:{Value}}));
         this.field={
           isXType:type=>type==='combobox',valueField:'Value',
-          getStore:()=>({findRecord:(key,value)=>choices.find(choice=>choice.data[key]===value)}),
+          getStore:()=>({
+            ...makeStore(choices),
+            findRecord:(key,value)=>value===''?null:choices.find(choice=>choice.data[key]===value),
+          }),
           setValue:()=>{},
           fireEvent:(event,combo,choice)=>{
             if (event!=='select') return;
-            const {Value,DisplayText,DataType}=choice.data;
-            if (isField) Object.assign(data,{Name:Value,DisplayName:DisplayText,DataType});
+            const {Value,DisplayText,DataType,RowNumberer=0}=choice.data;
+            if (isField) Object.assign(data,{Name:Value,DisplayName:DisplayText,DataType,RowNumberer});
             else data.RelationType=Value;
           },
         };
@@ -427,7 +475,7 @@ function tableFixture({
   },{});
   const listTid='MF;ModalWindow_ValueListEditor';
   const list=add(document.body,listTid,null,{},'x-window');
-  let listRows=[];
+  let listRows=[],listOpenings=0;
   const listGrid=add(list,listTid+';ValueListEditor;grdCheckList',null,{
     getStore:()=>makeStore(listRows),getView:()=>({getNode:record=>record.el}),
   });
@@ -436,7 +484,9 @@ function tableFixture({
     listRows=listValues.map(Value=>{
       const record={data:{Value,Checked:Boolean(listMask && Value===null),Valid:true}};
       record.el=add(listGrid,null);
-      const check=add(record.el,null,()=>{record.data.Checked=!record.data.Checked;},null,'','td');
+      const check=add(record.el,null,()=>{
+        if (listOpenings!==listSelectionFailsOn) record.data.Checked=!record.data.Checked;
+      },null,'','td');
       check.setAttribute('data-columnid','colChecked');
       return record;
     });
@@ -474,7 +524,18 @@ function tableFixture({
   range.remove();
   add(filterGrid,filterTid+';PropTriggerEditor;pickerfield;trg_picker',()=>{
     if (panelMask) table.classList.add('bg-mask-message');
-    document.body.appendChild(plugin.context.record.data.RelationType===8?range:list);
+    if (plugin.context.record.data.RelationType===8) {
+      document.body.appendChild(range);
+      return;
+    }
+    const previous=list.getAttribute('data-tid');
+    listOpenings++;
+    const tid=listOpenings===1?listTid:listTid+'-'+(listOpenings-1);
+    for (const control of list.querySelectorAll('[data-tid]')) {
+      control.setAttribute('data-tid',tid+control.getAttribute('data-tid').slice(previous.length));
+    }
+    list.setAttribute('data-tid',tid);
+    document.body.appendChild(list);
   });
   modal.remove();
   const sorting=base.FBrowseViewSortingController;
@@ -543,7 +604,8 @@ function tableFixture({
   const entry=add(table,viewsTid+';BrowseView;searchInput');
   let query,scope=0,match=0,caseSensitive=false,justClosed=false;
   add(table,viewsTid+';BrowseView;cbbHeaderSearch',null,{
-    inputEl:dom(entry).el,setValue:value=>{query=value;},getValue:()=>query,
+    inputEl:dom(entry).el,getValue:()=>query,clearValue:()=>{query=undefined;},
+    setValue:value=>{if (query?.toLowerCase()!==value.toLowerCase()) query=value;},
   });
   add(table,viewsTid+';BrowseView;btnHeaderSearch',null,{
     menu:dom(menu),showMenu:()=>{
@@ -574,10 +636,12 @@ function tableFixture({
   base.FBrowseViewSearch={};
   const find=first=>{
     const rows=scope===2 && !selectedColumn?[]:records.filter(row=>{
-      const value=row.data.City.ValueText;
-      if (match===0) return value?.includes(query);
-      if (match===1) return value?.startsWith(query);
-      return value===query;
+      const city=row.data.City.ValueText;
+      const value=caseSensitive?city:city?.toLowerCase();
+      const needle=caseSensitive?query:query.toLowerCase();
+      if (match===0) return value?.includes(needle);
+      if (match===1) return value?.startsWith(needle);
+      return value===needle;
     });
     const previous=base.FBrowseViewDataGrid.FCurrentSelectedCell?.[0]??-1;
     const matchRow=rows.find(row=>first || row.data.$RowIndex>previous);
@@ -608,7 +672,7 @@ function tableFixture({
     justClosed=true;
   },{});
 
-  // Advance the runner clock so an unconfirmed UI state fails without a real timeout.
+  // Fast-forward waits without skipping the runner's five-second cleanup budget.
   let elapsed=0;
   const page={
     evaluate:async code=>{
@@ -618,7 +682,7 @@ function tableFixture({
       return result;
     },
     mouse:{click:async(x,y)=>document.elementFromPoint(x,y).click?.()},
-    waitForTimeout:async ms=>{elapsed+=ms*100;onPoll.shift()?.();},
+    waitForTimeout:async ms=>{elapsed+=ms*50;onPoll.shift()?.();},
   };
   const runtime=createActionRuntime({studioWorkspace:workspaceContext.studioWorkspace,
     pinned:{actions:new Map(),selectors:new Map()},execute:code=>{
@@ -627,6 +691,7 @@ function tableFixture({
       return runInNewContext(code,{Date:PollClock})(page);
     }});
   return {applies:()=>applied,savedFilterDisposals:()=>savedFilterDisposals,
+    openDialogs:()=>document.querySelectorAll('.x-window').length,
     missToastCloseClicks:()=>missToastCloseClicks,
     missToastClosed:()=>missToast?.isConnected===false,
     run:args=>runtime.runStudioOp(findStudioOp('dock_visualizer_table'),{
