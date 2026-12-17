@@ -8,29 +8,19 @@ export async function cubeReportSteps(rt, context, reportSurface) {
 }
 
 export async function runCubeReport(page, task, ui, view, runReport) {
-  const {group_path} = task.parameters;
-  let menuDepth, createdGroupDepth;
+  const {action, group_path} = task.parameters;
+  let menuDepth;
   const wait = async (step, arg) => {
     const item = await ui.wait(step, arg);
-    // The shared driver revisits the menu only after creating an intermediate group.
-    if (step === 'report_add_result' && !item.conflict) createdGroupDepth = menuDepth;
-    if (step !== 'report_add_item') return item;
-    menuDepth = arg.path.length;
-    if (menuDepth !== createdGroupDepth || arg.name !== group_path[menuDepth]) return item;
-    createdGroupDepth = undefined;
-    if (item.hasSub && item.point) return item;
-    // The toolbar can open a stale menu while Studio publishes the new group.
-    return ui.pollStep(step, async () => {
-      await ui.wait('report_hide_menus');
-      await ui.wait('report_add_open');
-      for (const [index, name] of arg.path.entries()) {
-        const ancestor = await ui.wait(step, {path:arg.path.slice(0,index),name});
-        if (!ancestor.hasSub || !ancestor.point) return null;
-        await page.mouse.move(ancestor.point.x, ancestor.point.y);
-      }
-      const refreshed = await ui.wait(step, arg);
-      return refreshed.hasSub && refreshed.point ? refreshed : null;
-    });
+    if (step === 'report_add_item') menuDepth = arg.path.length;
+    if (action === 'report_add' && step === 'report_add_result' && !item.conflict
+      && menuDepth !== undefined && menuDepth < group_path.length - 1) {
+      // Studio 7.4.2 only loads the updated group menu in a fresh ViewsForm.
+      await ui.graph();
+      const reopened = await ui.openViews();
+      if (reopened?.refusal) throw Error(reopened.refusal);
+    }
+    return item;
   };
   const result = await runReport(page, task, {...ui,wait}, view);
   if (result.refusal?.startsWith('CHART_REPORT_')) {

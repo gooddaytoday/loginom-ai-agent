@@ -244,13 +244,18 @@ test('report lifecycle follows the source Cube GUID and preserves the source on 
   await f.refuse({action:'report_show', group_path}, 'CUBE_REPORT_NOT_FOUND');
 });
 
-test('one report_add waits for a new parent group before creating its child', async t => {
+test('one report_add reopens ViewsForm between newly created group levels', async t => {
   for (const prefix of [[], ['Sales']]) {
-    const f = await fixture(t, {delayedReportGroup:'Cube smoke'});
-    if (prefix.length) await f.success({action:'report_add', group_path:prefix});
+    const f = await fixture(t);
+    if (prefix.length) {
+      await f.success({action:'report_add', group_path:prefix});
+      assert.equal(f.viewsLaunches(), 1);
+    }
     const parent = [...prefix, 'Cube smoke'];
     const group_path = [...parent, 'Weekly'];
+    const launchesBeforeAdd = f.viewsLaunches();
     const added = await f.success({action:'report_add', group_path});
+    assert.equal(f.viewsLaunches() - launchesBeforeAdd, 2);
     assert.equal(added.in_reports, true);
     assert.deepEqual(added.group_path, group_path);
     assert.equal((await f.success({action:'report_show', group_path})).reports_total, 1);
@@ -283,7 +288,7 @@ async function fixture(t,options={}) {
   const dom=el=>({el:{dom:el}});
   let seq=0, operation=0, downloaded=0, downloadDeletes=0, menuIds=0, browserCalls=0;
   let viewsRoot, reportRoot, currentReport, cubeRoot, clipboard, dialog, editor, edit, selected=[], control=false;
-  let resolveDownload, lost=options.disconnect, lastStep, pivotGrid, refreshReportGroups;
+  let resolveDownload, lost=options.disconnect, lastStep, pivotGrid, viewsLaunches=0;
   const menus=[];
   const dismiss=()=>{ for (const menu of menus.splice(0)) menu.el.dom.remove(); };
   const el=(parent,tid,click,{ext={},tag='div',text='',className=''}={})=>{
@@ -308,6 +313,7 @@ async function fixture(t,options={}) {
     }));
     value.FPorts=[{FCollection:available}];
     el(graph,tid+';Visualizers',()=>{
+      viewsLaunches++;
       node=value;
       ports=available;
       activeViews={FGuid:id,FModelNode:value.data,ParentNode:workflow};
@@ -405,8 +411,10 @@ async function fixture(t,options={}) {
       model.FPortList[port.FGuid]={Panel:{...dom(panel),title:'Port '+index}};
     }
     const addToReports=cmp(el(viewsRoot,viewsTid+';btnAddToReports',undefined,{ext:{disabled:true}}));
+    // Groups created in this ViewsForm are missing from its Add to Reports menu.
+    const newGroups=new Set();
     addToReports.showMenu=()=>{
-      addToReports.menu=menu(addGroups(selected[0],reportsTree));
+      addToReports.menu=menu(addGroups(selected[0],reportsTree,newGroups));
     };
     addToReports.hideMenu=()=>{if (menus.includes(addToReports.menu)) dismiss();};
     model.Items.btnAddToReports=addToReports;
@@ -499,7 +507,7 @@ async function fixture(t,options={}) {
     return result;
   }
 
-  function addGroups(id,parent) {
+  function addGroups(id,parent,newGroups) {
     function addHere(group) {
       dismiss();
       if (group.entries.has(id)) {
@@ -516,15 +524,12 @@ async function fixture(t,options={}) {
           return;
         }
         const group=Object.assign(new ReportsGroupTreeNode(),{FDisplayName:name,ParentNode:parent,entries:new Set(),children:new Map()});
-        if (name===options.delayedReportGroup) {
-          group.pendingMenu=true;
-          refreshReportGroups=()=>{group.pendingMenu=false;};
-        }
+        newGroups.add(group);
         parent.children.set(name,group);
         addHere(group);
       },true)},
-    ...[...parent.children].filter(([,group])=>!group.pendingMenu)
-      .map(([label,group])=>({label,children:()=>addGroups(id,group)})),
+    ...[...parent.children].filter(([,group])=>!newGroups.has(group))
+      .map(([label,group])=>({label,children:()=>addGroups(id,group,newGroups)})),
     ];
   }
 
@@ -611,11 +616,6 @@ async function fixture(t,options={}) {
         else throw Error('Fixture waited after pivot grid was ready');
         return;
       }
-      if (refreshReportGroups && lastStep==='report_add_item') {
-        refreshReportGroups();
-        refreshReportGroups=undefined;
-        return;
-      }
       throw Error('Fixture unexpectedly waited at '+lastStep);
     },
     waitForEvent() { return new Promise(resolve=>{resolveDownload=resolve;}); },
@@ -677,6 +677,6 @@ async function fixture(t,options={}) {
     assert.equal(result.cleanup_complete,true);
   };
   return {run,success,refuse,runtime,artifacts,browserCall:()=>interruptedCall,browserCalls:()=>browserCalls,downloads:()=>downloaded,
-    downloadDeletes:()=>downloadDeletes,atGraph:()=>controller.FController===scenario,
+    downloadDeletes:()=>downloadDeletes,atGraph:()=>controller.FController===scenario,viewsLaunches:()=>viewsLaunches,
     exportFiles:()=>readdir(join(artifacts,'cube-exports'))};
 }
