@@ -82,6 +82,7 @@ export const connectionPostgresOp = {
       'Except for create, select exactly one connection_id or exact label. Use an inactive card except for disconnect.',
       'For create, update, cancel or test pass settings, ssl (also accepted inside settings), or connection_dialog',
       'with server, optional database and apply/cancel. update accepts refresh_title for a custom label.',
+      'clear_pool is available only in pool mode (single_session: false).',
       'without_client is read-only. Zero-secret: do not supply passwords or embed credentials in connection_string.',
       'Use absolute Studio storage paths or empty strings for SSL files.',
       'Refusals: POSTGRES_PASSWORD_PROMPT_REQUIRED, CONNECTION_NOT_FOUND, CONNECTION_LABEL_AMBIGUOUS,',
@@ -111,6 +112,8 @@ export const connectionPostgresOp = {
         (patch?.ssl && tls) || (patch?.label_mode === 'auto' && Object.hasOwn(patch, 'title'))) {
       throw Error('Supply only the PostgreSQL arguments required by the selected action');
     }
+    if (patch?.single_session === true && patch.clear_pool === true)
+      throw Error('clear_pool requires pool mode (single_session: false)');
     if (!safeAddress(patch?.connection_string ?? '') || !safeAddress(dialog?.server ?? '') ||
         !safeAddress(dialog?.database ?? '') || dialog?.database?.includes(':') ||
         Object.entries(tls ?? patch?.ssl ?? {}).some(([name, path]) => name.endsWith('_path') && path !== '' &&
@@ -201,6 +204,10 @@ async function runPostgres(page, task, runtime, poll, _evaluate, surface, receip
       await gesture('confirm');
     await requireState('list');
   };
+  const cancelPrompt = async () => {
+    await gesture('promptCancel');
+    await gesture('promptOK');
+  };
   const edit = async (name, value) => {
     const field = await wait(() => dispatch('field', name));
     if (field.value === value) return;
@@ -233,9 +240,17 @@ async function runPostgres(page, task, runtime, poll, _evaluate, surface, receip
     return { settings: { ...common.settings, ssl: ssl.settings }, enabled: { ...common.enabled, ssl: ssl.enabled } };
   };
   const configure = async before => {
+    const singleSession = patch.single_session ?? before.single_session;
+    const appliedDialog = Boolean(p.connection_dialog && p.connection_dialog.action !== 'cancel');
+    const autoDialogTitle = appliedDialog && (patch.label_mode ?? before.label_mode) === 'auto';
+    if (singleSession && patch.clear_pool) throw Error('clear_pool requires pool mode');
     if (Object.hasOwn(patch, 'label_mode')) await edit('label_mode', patch.label_mode);
-    for (const [name, value] of Object.entries(patch)) if (!['label_mode', 'title', 'session_timeout'].includes(name)) await edit(name, value);
-    // Session timeout can become editable after enabling single-session mode.
+    // The session mode controls whether clear_pool and session_timeout are editable.
+    if (Object.hasOwn(patch, 'single_session')) await edit('single_session', patch.single_session);
+    for (const [name, value] of Object.entries(patch)) {
+      if (['label_mode', 'title', 'single_session', 'session_timeout'].includes(name) || (name === 'clear_pool' && singleSession)) continue;
+      await edit(name, value);
+    }
     if (Object.hasOwn(patch, 'session_timeout')) await edit('session_timeout', patch.session_timeout);
     if (p.connection_dialog) {
       const { server, database = '', action = 'apply' } = p.connection_dialog;
@@ -244,20 +259,26 @@ async function runPostgres(page, task, runtime, poll, _evaluate, surface, receip
       await gesture(['input', 'database'], 'fill', database);
       await gesture(action === 'apply' ? 'pathApply' : 'pathCancel');
       await requireState('wizard');
-      if (action === 'apply' && (patch.label_mode ?? before.label_mode) === 'auto')
-        await gesture(['input', 'connection_string'], 'focus');
+      if (autoDialogTitle) await gesture(['input', 'connection_string'], 'focus');
     }
     if (Object.hasOwn(patch, 'title')) await edit('title', patch.title);
     if (p.refresh_title) await gesture('refresh');
     const ssl = await sslForm(Object.keys(tls).length > 0);
-    const { settings } = await wait(() => dispatch('common'));
     const expected = { ...before, ...before.ssl, ...patch, ...tls };
+    if (singleSession) expected.clear_pool = false;
     delete expected.ssl;
     if (p.refresh_title || (expected.label_mode === 'auto' && !Object.hasOwn(patch, 'title'))) delete expected.title;
-    if (p.connection_dialog && p.connection_dialog.action !== 'cancel') {
+    if (appliedDialog) {
       const { server, database } = p.connection_dialog;
       expected.connection_string = database ? server + ':' + database : server;
     }
+    const defaultTitle = expected.connection_string || 'PostgreSQL';
+    const { settings } = await wait(async () => {
+      const current = await dispatch('common');
+      if (!current || (!autoDialogTitle && !p.refresh_title)) return current;
+      const { title } = current.settings;
+      return title === defaultTitle || (p.refresh_title && title === 'PostgreSQL') ? current : null;
+    });
     if (Object.entries(expected).some(([name, value]) => ({ ...settings, ...ssl.settings })[name] !== value))
       throw Error('PostgreSQL patch was not applied');
     return { ...settings, ssl: ssl.settings };
@@ -325,8 +346,7 @@ async function runPostgres(page, task, runtime, poll, _evaluate, surface, receip
       await gesture(action === 'test' ? 'btnTestConnection' : 'btnExecute', 'click', undefined, () => { effect = true; });
       const result = await poll(page, task.deadline - 8000, () => dispatch('result'));
       if (result === 'prompt') {
-        await gesture('promptCancel');
-        await gesture('promptOK');
+        await cancelPrompt();
         if (await dispatch('where') === 'wizard') await close();
         await requireSettings(before.settings);
         if (!same(target, await rowAfter())) throw Error('Card changed after password prompt');
@@ -353,6 +373,8 @@ async function runPostgres(page, task, runtime, poll, _evaluate, surface, receip
     restoring = true;
     try {
       if (handle) {
+        if (await control('promptCancel')) await cancelPrompt();
+        else if (await control('promptOK')) await gesture('promptOK');
         for (const name of ['sslCancel', 'pathCancel']) if (await control(name)) await gesture(name);
         if (await dispatch('where') === 'wizard') await close();
         if (failure && attemptedCreate && !committed) {
@@ -437,9 +459,14 @@ function postgresSurface(task, runtime, guid, safeAddress, fields) {
     const pathForm = wizard && form?.$className === 'bg.wizards.connection.view.DatabasePathForm' &&
       tid(dialog)?.startsWith(wizardTid + ';') && tid(dialog).endsWith(';pedDatabasePath;DatabasePathForm') &&
       title === 'Строка подключения';
-    const prompt = submission && form?.$className === 'bg.app.view.DBLoginPromptForm' && title === 'Подключение к БД' &&
-      dialog === exact('DBLoginPromptForm') && form.modal === true &&
-      ui.native(within(dialog, 'edtDatabaseTag'))?.getValue?.() === 'PostgreSQL';
+    const promptForm = submission?.connectionString !== undefined && form?.$className === 'bg.app.view.DBLoginPromptForm' &&
+      title === 'Подключение к БД' && dialog === exact('DBLoginPromptForm') && form.modal === true;
+    const promptPath = promptForm && ui.native(within(dialog, 'edtDatabasePath'));
+    const promptAddress = promptPath?.readOnly === true ? promptPath.getValue?.() : undefined;
+    const prompt = promptForm && ui.native(within(dialog, 'edtDatabaseTag'))?.readOnly === true &&
+      (promptAddress === submission.connectionString || promptAddress === '') &&
+      ui.native(within(dialog, 'edtPassword'))?.inputType === 'password' &&
+      ui.text(within(dialog, 'btnCancel')) === 'Отмена' && ui.text(within(dialog, 'btnApply')) === 'Подключиться';
     const error = form && form === errorBox() && submission && form.cfg !== submission.error && title === 'Loginom ' + task.build;
     const message = ui.text(form?.msg?.el?.dom ?? dialog);
     const passed = form && form === globalThis.Ext.Msg && submission?.button === 'btnTestConnection' &&
@@ -462,6 +489,7 @@ function postgresSurface(task, runtime, guid, safeAddress, fields) {
       const value = name === 'label_mode' ? (raw === true ? 'auto' : raw === false ? 'custom' : null)
         : name === 'cert_check_mode' ? Object.keys(fields.certModes)[raw]
         : name === 'lock_timeout' ? lockWire[raw] ?? Number(raw)
+        : name === 'clear_pool' && cmp.disabled === true && ui.native(field('single_session'))?.getValue?.() === true ? false
         : ['session_timeout', 'connection_timeout'].includes(name) ? raw ?? 0 : raw ?? '';
       return { value, enabled: enabled(cmp), kind: choices[name] ? 'choice' : fields.flags[name] ? 'check' : 'input' };
     };
@@ -483,7 +511,9 @@ function postgresSurface(task, runtime, guid, safeAddress, fields) {
     if (phase === 'arm') {
       if (value === 'promptCancel') promptCancelled = errorBox()?.cfg ?? null;
       else {
-        submission = { button: value, error: errorBox()?.cfg, normal: globalThis.Ext.Msg?.cfg };
+        const connectionString = ['btnTestConnection', 'btnExecute'].includes(value) ?
+          fieldState('connection_string')?.value : undefined;
+        submission = { button: value, error: errorBox()?.cfg, normal: globalThis.Ext.Msg?.cfg, connectionString };
         promptCancelled = undefined;
       }
       return true;

@@ -36,7 +36,7 @@ test('rejects credentials, unsafe SSL paths, read-only patches and inapplicable 
   assert.throws(() => op().prepare({ ...request, action: 'create' }, createStudioFixture({ readOnly: true }).workspaceContext));
 });
 
-function postgresFixture() {
+function postgresFixture({ delayTitles = false } = {}) {
   const f = createStudioFixture();
   const { document, globals, controller, workflow, pkg, components } = f;
   const ref = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref;
@@ -45,7 +45,7 @@ function postgresFixture() {
   const module = { ParentNode: pkg, FWorkflowNode: workflow, FConnectionsNode: {} }, connections = module.FConnectionsNode;
   workflow.ParentNode = module;
   const handlers = new Map(), fields = new Map(), records = [], journal = [];
-  let tick = Date.now(), chosen, next = 0, operation = 0, tabbed = 0, nativeTest = 'pass', failOpen = false;
+  let tick = Date.now(), chosen, next = 0, operation = 0, tabbed = 0, nativeTest = 'pass', failOpen = false, pendingTitle;
   globals.Date = { now: () => tick };
   globals.CSS = { escape: value => value };
   const errorBox = {};
@@ -145,11 +145,17 @@ function postgresFixture() {
   toolbar('btnConfigConnection', row => {
     if (failOpen) return;
     const data = row.data, draft = { ...row.config };
+    const setDefaultTitle = () => {
+      const update = () => { draft.fldLabel = draft.DatabasePath || 'PostgreSQL'; };
+      if (delayTitles) pendingTitle = update;
+      else update();
+    };
     let tls = { ...row.tls };
     const wizard = el(document.body, wizardTid);
     navigate({ ParentNode: data.Data }, { FModelNode: data.Data.FConnectionNode });
     const exit = () => { wizard.remove(); navigate(connections, view); };
     const done = () => {
+      if (draft.SingleConnectionMode) draft.ClearPoolOnDeactivate = false;
       Object.assign(data, { Title: draft.fldLabel, ConnectionPath: draft.DatabasePath, GeneratedTitle: draft.cbxConnectionTitleMode });
       row.config = draft;
       row.tls = tls;
@@ -162,12 +168,14 @@ function postgresFixture() {
       const input = editor(wizard, 'DBConnectionWizard;' + suffix, draft, name, {
         choices: pick, disabled: name === 'WithoutClient', numeric: name.endsWith('Timeout'),
       });
+      if (name === 'ClearPoolOnDeactivate')
+        Object.defineProperty(cmp(input.parentElement), 'disabled', { get: () => draft.SingleConnectionMode });
       if (name === 'DatabasePath') input.tab = () => {
-        if (draft.cbxConnectionTitleMode) draft.fldLabel = draft.DatabasePath || 'PostgreSQL';
+        if (draft.cbxConnectionTitleMode) setDefaultTitle();
         tabbed++;
       };
     }
-    button(wizard, wizardTid + ';fldLabel;trg_trgReturnDefaultConnectionTitle', '', () => { draft.fldLabel = 'PostgreSQL'; });
+    button(wizard, wizardTid + ';fldLabel;trg_trgReturnDefaultConnectionTitle', '', setDefaultTitle);
     button(wizard, wizardTid + ';edtSSLParams;trg_btnSSLOpenParams', '', () => {
       const root = modal(wizardTid + ';SSLParamsForm', 'Настройки SSL', 'bg.wizards.connection.view.SSLParamsForm'), copy = { ...tls };
       for (const name of Object.keys(tls)) editor(root, 'ped' + name + ';ValueControl', copy, name, {
@@ -190,14 +198,21 @@ function postgresFixture() {
     });
     const password = () => {
       const root = modal('DBLoginPromptForm', 'Подключение к БД', 'bg.app.view.DBLoginPromptForm');
-      el(root, 'DBLoginPromptForm;edtDatabaseTag', { ext: { getValue: () => 'PostgreSQL' } });
+      el(root, 'DBLoginPromptForm;edtDatabaseTag', { ext: { readOnly: true, getValue: () => data.Title } });
+      el(root, 'DBLoginPromptForm;edtDatabasePath', { ext: { readOnly: true, getValue: () => draft.DatabasePath } });
+      el(root, 'DBLoginPromptForm;edtPassword', { ext: { inputType: 'password' } });
+      button(root, 'DBLoginPromptForm;btnApply', 'Подключиться', () => assert.fail('Unexpected password submission'));
       button(root, 'DBLoginPromptForm;btnCancel', 'Отмена', () => {
         root.remove();
         box('Loginom 7.4.2', 'Подключение прервано', 'OK', undefined, true);
+        if (nativeTest === 'interrupt-cancel') throw Error('Cancelled the prompt before losing the click response');
       });
     };
     button(wizard, wizardTid + ';btnTestConnection', 'Тестировать', () => {
-      if (draft.LoginPrompt) password();
+      if (draft.LoginPrompt) {
+        password();
+        if (nativeTest === 'interrupt-test') throw Error('Opened the prompt before losing the click response');
+      }
       else if (nativeTest === 'fail') box('Loginom 7.4.2', 'Тестирование соединения', 'OK', undefined, true);
       else box('Тестирование соединения', 'Тестирование соединения прошло успешно', 'OK');
     });
@@ -231,7 +246,11 @@ function postgresFixture() {
       const dispatch = runInNewContext(code, globals);
       return { evaluate: async (fn, arg) => { wrap(document.body); return structuredClone(await fn(dispatch, arg)); }, dispose: async () => {} };
     },
-    async waitForTimeout(ms) { tick += ms; },
+    async waitForTimeout(ms) {
+      tick += ms;
+      pendingTitle?.();
+      pendingTitle = undefined;
+    },
     locator(selector) {
       const node = document.querySelectorAll('#' === selector[0] ? '[id=' + JSON.stringify(selector.slice(1)) + ']' : selector)
         .find(node => node.checkVisibility());
@@ -254,7 +273,7 @@ function postgresFixture() {
 }
 
 test('creates and reopens PostgreSQL settings with SSL and the automatic title from the path dialog', async () => {
-  const f = postgresFixture();
+  const f = postgresFixture({ delayTitles: true });
   const created = await f.run('create', {
     connection_dialog: { server: 'pg.example.test:5432', database: 'demo' },
     settings: { single_session: true, session_timeout: 23, lock_timeout: 45, system_tables: true,
@@ -300,6 +319,57 @@ test('cancel and test restore settings, including when a password prompt interru
   assert.doesNotMatch(JSON.stringify(f.journal), /Demo|demo_reader|trial note|client\.key|pg\.example\.test/);
 });
 
+test('cancels the password prompt on a saved card with an automatic address label', async () => {
+  const f = postgresFixture();
+  const created = await f.run('create', { connection_dialog: { server: 'pg.example.test:5432', database: 'demo' },
+    settings: { login_prompt: true } });
+  assert.equal(created.output.label, 'pg.example.test:5432:demo');
+  const select = { connection_id: created.output.connection_id };
+  const prompt = await f.run('test', { ...select, settings: { connection_string: 'trial.example.test:5432:demo' } });
+  assert.equal(prompt.status, 'NOT_APPLIED', JSON.stringify(prompt));
+  assert.equal(prompt.error.code, 'POSTGRES_PASSWORD_PROMPT_REQUIRED');
+  assert.deepEqual((await f.run('read', select)).output.settings, created.output.settings);
+});
+
+test('cleans up an interrupted password prompt and restores the original settings', async () => {
+  for (const interruption of ['interrupt-test', 'interrupt-cancel']) {
+    const f = postgresFixture();
+    const created = await f.run('create', { settings: { label_mode: 'custom', title: 'Demo' } });
+    const config = { ...f.records[0].config };
+    f.testResult(interruption);
+    const result = await f.run('test', { connection_id: created.output.connection_id, settings: { login_prompt: true } });
+    assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+    assert.deepEqual(f.records[0].config, config);
+  }
+});
+
+test('rejects enabling clear_pool with single_session before Studio', () => {
+  const { workspaceContext } = createStudioFixture();
+  assert.throws(() => op().prepare({ ...request, action: 'create',
+    settings: { single_session: true, clear_pool: true } }, workspaceContext), /clear_pool.*single_session: false/);
+});
+
+test('switches between clearing the pool and using a single session', async () => {
+  const f = postgresFixture();
+  const created = await f.run('create', { settings: { clear_pool: true } });
+  const select = { connection_id: created.output.connection_id };
+  const single = await f.run('update', { ...select,
+    settings: { single_session: true, clear_pool: false, session_timeout: 15 } });
+  assert.equal(single.status, 'SUCCEEDED', JSON.stringify(single));
+  assert.equal(single.output.settings.clear_pool, false);
+  assert.equal(single.output.settings.single_session, true);
+  assert.equal(single.output.settings.session_timeout, 15);
+  assert.equal((await f.run('read', select)).output.enabled.clear_pool, false);
+
+  const pool = await f.run('update', { ...select, settings: { clear_pool: true, single_session: false } });
+  assert.equal(pool.status, 'SUCCEEDED', JSON.stringify(pool));
+  assert.equal(pool.output.settings.clear_pool, true);
+  assert.equal(pool.output.settings.single_session, false);
+  const implicit = await f.run('update', { ...select, settings: { single_session: true } });
+  assert.equal(implicit.status, 'SUCCEEDED', JSON.stringify(implicit));
+  assert.equal(implicit.output.settings.clear_pool, false);
+});
+
 test('updates and activates an existing card, then disconnects it idempotently', async () => {
   const f = postgresFixture();
   const created = await f.run('create', { settings: { label_mode: 'custom', title: 'Demo' } });
@@ -326,6 +396,16 @@ test('updates and activates an existing card, then disconnects it idempotently',
   assert.equal(off.output.active, false);
   assert.equal(off.output.status, 'off');
   assert.equal((await f.run('disconnect', select)).effect_possible, false);
+});
+
+test('waits for the default title when refreshing a custom label', async () => {
+  const f = postgresFixture({ delayTitles: true });
+  const created = await f.run('create', { settings: { label_mode: 'custom', title: 'Demo',
+    connection_string: 'pg.example.test:5432:demo' } });
+  const refreshed = await f.run('update', { connection_id: created.output.connection_id, refresh_title: true });
+  assert.equal(refreshed.status, 'SUCCEEDED', JSON.stringify(refreshed));
+  assert.equal(refreshed.output.settings.label_mode, 'custom');
+  assert.equal(refreshed.output.settings.title, 'pg.example.test:5432:demo');
 });
 
 test('failed creation rolls back only the provisional blank card', async () => {
