@@ -127,9 +127,13 @@ test('Dock reads complete native facts and applies order and displays without re
   const ui = await measuresFixture({ withFilter: true });
   const result = await ui.run({ action: 'read', include_matrix: true });
   assert.equal(result.status, 'SUCCEEDED', result.error?.message);
-  assert.equal(result.output.facts[0].name, 'CountCase');
+  const { name, source_name, is_custom } = result.output.facts[0];
+  assert.deepEqual({ name, source_name, is_custom }, {
+    name: 'CountCase', source_name: 'CountCase', is_custom: false,
+  });
   assert.equal(result.output.facts[1].aggregations.length, 11);
   assert.equal(result.output.facts[1].aggregations[0].displays.length, 6);
+  assert.equal(result.output.facts[2].is_custom, true);
   assert.equal(result.output.facts[2].formula, 'Amount.Sum');
   assert.ok(result.output.matrix.sample.length);
   assert.equal(result.output.package_saved, false);
@@ -277,7 +281,8 @@ async function measuresFixture({ withFilter = false, filteredFact = 'Amount' } =
   let selected, draft, tune, calc, cancel, applies = 0, additions = 0;
   const rpc = fields => Object.fromEntries(Object.entries(fields).map(([field, value]) => ['get_' + field, async () => value]));
   const model = fact => rpc({
-    Name: fact.name, SourceName: fact.name, DisplayName: fact.label, IsCustomCase: fact.formula !== null,
+    Name: fact.name, SourceName: fact.name, DisplayName: fact.label,
+    IsCustomCase: fact.name === 'CountCase' || fact.formula !== null,
   });
   const store = { getRoot: () => draft };
   const grid = { FRowHeadersRaw: [[{ Caption: 'North' }]], FColHeadersRaw: [], FCellRawData: [[]] };

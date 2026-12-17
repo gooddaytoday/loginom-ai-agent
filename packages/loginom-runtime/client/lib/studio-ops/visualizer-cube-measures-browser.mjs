@@ -154,9 +154,12 @@ export async function cubeMeasuresSurface({ base, root, clear, rt, task, step, a
     return records.map(record => {
       const { NodeType, SourceName, text: label, iconCls } = record.data;
       const is_custom = NodeType === 2;
-      const item = one(model.filter(cs => cs.custom === is_custom
-        && (is_custom ? cs.name === SourceName : cs.source === SourceName || NodeType === 3 && cs.name === 'CountCase')),
-      'cached Cube fact');
+      const item = one(model.filter(cs => {
+        // Studio 7.4.2 reports the built-in CountCase as custom in the cache.
+        if (NodeType === 3) return cs.name === 'CountCase';
+        return cs.custom === is_custom
+          && (is_custom ? cs.name === SourceName && cs.name !== 'CountCase' : cs.source === SourceName);
+      }), 'cached Cube fact');
       need(item && [1, 2, 3].includes(NodeType), 'Cube fact differs from model');
       const name = item.name, source_name = NodeType === 3 ? 'CountCase' : item.source ?? null;
       const data_type = NodeType === 3 ? 'integer'
