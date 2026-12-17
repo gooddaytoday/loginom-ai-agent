@@ -181,10 +181,14 @@ export const visualizerCubeLayoutOp = {
       || previewWireSize(receipt) + Buffer.byteLength(JSON.stringify(receipt)) > USER_PREVIEW_WIRE_BUDGET - 1000)
       throw Error(uncertain);
     if (!out.ready) return;
+    // Missing headers can occupy their requested coordinates without being loaded.
+    const validTruncation = (headers, total, truncated) => headers.length < total
+      ? truncated : !truncated || headers.some(header => header.parts.length === 0);
     if (!m || out.studio_status !== 4 || m.row_offset !== q.row_offset || m.col_offset !== q.col_offset
       || m.rows.length > Math.min(q.max_rows, Math.max(0, m.rows_total - m.row_offset))
       || m.columns.length > Math.min(q.max_cols, Math.max(0, m.cols_total - m.col_offset))
-      || m.rows_truncated !== (m.rows.length < m.rows_total) || m.cols_truncated !== (m.columns.length < m.cols_total)
+      || !validTruncation(m.rows, m.rows_total, m.rows_truncated)
+      || !validTruncation(m.columns, m.cols_total, m.cols_truncated)
       || m.rows.some((row, i) => row.row_index !== q.row_offset + i)
       || m.columns.some((col, i) => col.col_index !== q.col_offset + i)
       || m.cells.length !== m.rows.length || m.cells.some((row, i) => row.length !== m.columns.length

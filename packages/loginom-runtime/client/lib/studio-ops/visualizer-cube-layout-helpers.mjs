@@ -3,11 +3,22 @@ export function normalizeCubeHeaderId(id) {
   return id && typeof id === 'object' ? [id.DW0, id.DW1, id.DW2, id.DW3].join(':') : id ?? null;
 }
 
-export function readCubeMatrix(grid, { row_offset, col_offset, max_rows, max_cols }) {
+export function readCubeMatrix(grid, { row_offset, col_offset, max_rows, max_cols }, totals) {
   const rowHeaders = grid?.FRowHeadersRaw ?? [];
   const colHeaders = grid?.FColHeadersRaw ?? [];
-  const rows_total = rowHeaders.length;
-  const cols_total = colHeaders.length;
+  const fromRow = Number.isInteger(grid?.FromRow) && grid.FromRow > 0 ? grid.FromRow : 0;
+  const fromCol = Number.isInteger(grid?.FromCol) && grid.FromCol > 0 ? grid.FromCol : 0;
+  const elements = grid?.FCellEls;
+  // Studio stores viewport data. A full raw array can also cover the viewport at its absolute offset.
+  const rawAxis = (length, from, visible, storeCount) => {
+    const count = Number.isSafeInteger(storeCount) ? storeCount : 0;
+    const full = count <= length && (visible > 0 ? length >= from + visible : count > 0 && count === length);
+    const start = full ? 0 : from;
+    return { start, total: Math.max(start + length, count) };
+  };
+  const { start: rawFromRow, total: rows_total } = rawAxis(rowHeaders.length, fromRow, elements?.length, totals?.rows);
+  const { start: rawFromCol, total: cols_total } = rawAxis(colHeaders.length, fromCol,
+    elements?.[0]?.length ?? grid?.FColumnWidths?.length, totals?.cols);
   const parts = headers => headers.map(part => ({
     caption: String(part.Caption ?? ''),
     level: part.Level ?? null,
@@ -25,19 +36,27 @@ export function readCubeMatrix(grid, { row_offset, col_offset, max_rows, max_col
       type: part.CaseNode.Type,
     } : null,
   }));
-  const rows = rowHeaders.slice(row_offset, row_offset + max_rows).map((headers, i) => {
+  const pageLength = (offset, limit, total) => Math.min(limit, Math.max(0, total - offset));
+  const rows = Array.from({ length: pageLength(row_offset, max_rows, rows_total) }, (_, i) => {
     const row_index = row_offset + i;
-    return { row_index, parts: parts(headers), total: Boolean(grid.FRowTotalIdx?.[row_index]) };
+    const local = row_index - rawFromRow;
+    const headers = rowHeaders[local];
+    return { row_index, parts: parts(headers ?? []), total: Boolean(headers && grid.FRowTotalIdx?.[local]) };
   });
-  const columns = colHeaders.slice(col_offset, col_offset + max_cols).map((headers, i) => {
+  const columns = Array.from({ length: pageLength(col_offset, max_cols, cols_total) }, (_, i) => {
     const col_index = col_offset + i;
-    return { col_index, parts: parts(headers), total: Boolean(grid.FColTotalIdx?.[col_index]) };
+    const local = col_index - rawFromCol;
+    const headers = colHeaders[local];
+    return { col_index, parts: parts(headers ?? []), total: Boolean(headers && grid.FColTotalIdx?.[local]) };
   });
   let unavailable = false;
   const maxSafeInteger = BigInt(Number.MAX_SAFE_INTEGER);
   const cells = rows.map(({ row_index }) => columns.map(({ col_index }) => {
-    const element = grid.FCellEls?.[row_index]?.[col_index];
-    const raw = grid.FCellRawData?.[row_index]?.[col_index];
+    const rawRow = row_index - rawFromRow, rawCol = col_index - rawFromCol;
+    const elRow = row_index - fromRow, elCol = col_index - fromCol;
+    const loaded = rowHeaders[rawRow] && colHeaders[rawCol];
+    const element = loaded && elRow >= 0 && elCol >= 0 ? elements?.[elRow]?.[elCol] : undefined;
+    const raw = loaded ? grid.FCellRawData?.[rawRow]?.[rawCol] : undefined;
     const text = element?.textContent ?? (raw == null ? '' : String(raw));
     const decimal = typeof raw === 'number' || typeof raw === 'string'
       && /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?$/i.test(raw);
@@ -50,11 +69,12 @@ export function readCubeMatrix(grid, { row_offset, col_offset, max_rows, max_col
     unavailable ||= value_kind === 'unavailable';
     return {
       row_index, col_index, text, raw: raw ?? null, numeric_value, value_kind,
-      negative: element?.classList?.contains('bg-viewers-cube-pivot-negativecell') ?? numeric_value < 0,
+      negative: element?.classList?.contains('bg-viewers-cube-pivot-negativecell')
+        ?? (numeric_value !== null ? numeric_value < 0 : integer !== null && integer < 0n),
     };
   }));
-  const rows_truncated = rows.length < rows_total;
-  const cols_truncated = columns.length < cols_total;
+  const rows_truncated = Math.min(rows.length, rowHeaders.length) < rows_total;
+  const cols_truncated = Math.min(columns.length, colHeaders.length) < cols_total;
   return {
     row_offset, col_offset, rows_total, cols_total, rows, columns, cells,
     rows_truncated, cols_truncated,

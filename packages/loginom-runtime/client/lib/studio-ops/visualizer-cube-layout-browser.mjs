@@ -75,8 +75,8 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
       })),
     ]);
     return {
-      entries: { rows: rowList, columns: colList, filters: freeList.filter(([, , usable]) => Boolean(usable)) },
-      inactiveFilters: freeList.filter(([, , usable]) => usable === false),
+      entries: { rows: rowList, columns: colList, filters: freeList.filter(([, , usable]) => usable !== false) },
+      freeList,
     };
   }
 
@@ -143,10 +143,12 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
     if (!state.auto_calculate) state.warnings.push('cube_calculation_suspended');
     if (Object.values(axes).flat().some(dim => dim.sort === null || dim.is_filtered === null))
       state.warnings.push('dimension_settings_unavailable');
+    const dataSource = base.FPivotDataSource;
+    const totals = { rows: dataSource?.RowHeaderStore?.ItemsCount, cols: dataSource?.ColHeaderStore?.ItemsCount };
     return { ...state, axes, fields, fields_total: fields.length, fields_truncated: false,
       facts, facts_axis, fields_panel_open: fieldsOpen(),
       ...(fromCol > 0 ? { column_widths_offset: fromCol } : {}),
-      column_widths: [...widths()], rows_panel_width: rowWidth(), matrix: matrix(grid, q) };
+      column_widths: [...widths()], rows_panel_width: rowWidth(), matrix: matrix(grid, q, totals) };
   }
 
   function resizeColumn(index, width) {
@@ -167,7 +169,7 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
     return null;
   }
 
-  const { entries, inactiveFilters } = await inventory();
+  const { entries, freeList } = await inventory();
   const current = Object.fromEntries(names.map(axis => [axis, entries[axis].map(([name]) => name)]));
   if (step === 'snapshot') return snapshot(entries);
   if (step === 'layout_state') return { axes: current, facts_axis: await factsAxis() };
@@ -234,7 +236,14 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
   if (command.kind === 'insert_dimension') {
     const dim = entries[command.axis].find(([name]) => name === command.dimension)?.[1];
     if (!dim) return null;
-    await collections[command.destination].InsertAt(dim, command.index);
+    let index = command.index;
+    if (command.destination === 'filters') {
+      // InsertAt positions the dimension in the raw list after removing it from its source.
+      const remaining = freeList.filter(([name]) => name !== command.dimension);
+      const target = remaining.filter(([, , usable]) => usable !== false)[index];
+      index = target ? remaining.indexOf(target) : remaining.length;
+    }
+    await collections[command.destination].InsertAt(dim, index);
     await base.FDDController.RefreshDimensionItems?.();
     return true;
   }
@@ -244,7 +253,7 @@ export async function cubeLayoutSurface({ base, root, clear, rt, task, step, arg
     if (!record || !root.contains(zone?.el?.dom)) return null;
     if (command.destination === 'filters') {
       // Studio retains removed dimensions in FreeDimensions, where a grid drop does nothing.
-      const existing = inactiveFilters.find(([name]) => name === command.dimension)?.[1];
+      const existing = freeList.find(([name, , usable]) => name === command.dimension && usable === false)?.[1];
       if (existing) {
         await existing.set_FilterUsable(true);
         await base.FDDController.RefreshDimensionItems?.();
@@ -362,12 +371,13 @@ export async function applyCubeHierarchy(q, plan, { wait, verified, command }) {
     return { scope: q.scope, state: q.state, target_count: 1 };
   }
   let status = await wait('node_state', spec);
-  if (!status.matches || expand && q.scope === 'dimension' && !status.target_count) {
+  const hiddenTarget = expand && q.scope === 'dimension' && !status.target_count;
+  if (!status.matches || hiddenTarget) {
     const toggle = q.scope === 'dimension'
       ? { dimension: q.dimension, axis: plan.axis, control: 'btnArrow', item: 'mni' + verb }
       : { control: 'btn' + verb, item: 'mni' + verb + 'All' + { all: '', rows: 'Rows', columns: 'Cols' }[q.scope] };
     await command({ kind: 'menu', ...toggle });
-    status = await verified('node_state', spec, state => state.matches);
+    status = await verified('node_state', spec, state => state.matches && (!hiddenTarget || state.target_count > 0));
   }
   return { scope: q.scope, state: q.state, target_count: status.target_count };
 }

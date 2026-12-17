@@ -53,6 +53,7 @@ test('matrix keeps unsafe integer strings exact and preserves numeric values in 
   assert.deepEqual(matrix.cells[0].map(cell => cell.value_kind), [
     'text', 'text', 'number', 'number', 'number', 'number',
   ]);
+  assert.equal(matrix.cells[0][1].negative, true);
 });
 
 test('Cube lifecycle binds an active output and inventories only its Cube cards', async () => {
@@ -225,6 +226,8 @@ test('Cube summary reads the async fact filter independently of matrix headers',
   assert.equal(summary.case_filter.value, 0);
   usable = true;
   assert.equal((await readCubeSummary(base)).hidden_fact_filter, false);
+  fact.get_Usable = async () => false;
+  assert.equal((await readCubeSummary(base)).hidden_fact_filter, true);
   usable = false;
   base.FPivotGrid.FColHeadersRaw[0][0].CaseNode.DisplayFunctionType = 17;
   assert.equal((await readCubeSummary(base)).hidden_fact_filter, false);
@@ -299,6 +302,74 @@ test('Dock reads filter dimensions and native sort and filter settings', async (
   });
   assert.equal(read.output.warnings.includes('dimension_settings_unavailable'), false);
   assert.equal(read.output.fields.find(field => field.name === 'Shop').is_free, false);
+});
+
+test('Dock reports the full matrix dimensions when Studio loads only the first columns', async () => {
+  const ui = await activeCube();
+  ui.dataSource.ColHeaderStore = { ItemsCount: 23 };
+  ui.grid.FColHeadersRaw = Array.from({ length: 8 }, (_, col) => [{ Caption: 'Col ' + col }]);
+  ui.grid.FCellRawData = ui.grid.FRowHeadersRaw.map(() => Array(8).fill('1'));
+
+  const result = await ui.run({ action: 'read', max_cols: 8 });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  const { matrix } = result.output;
+  assert.equal(matrix.cols_total, 23);
+  assert.equal(matrix.cols_truncated, true);
+  assert.equal(matrix.cells_truncated, true);
+});
+
+test('Dock reads the scrolled matrix window at absolute row and column coordinates', async () => {
+  const ui = await activeCube();
+  ui.dataSource.RowHeaderStore = { ItemsCount: 4 };
+  ui.dataSource.ColHeaderStore = { ItemsCount: 8 };
+  Object.assign(ui.grid, {
+    FromRow: 2, FromCol: 3,
+    FRowHeadersRaw: [[{ Caption: 'Row 2' }], [{ Caption: 'Row 3' }]],
+    FColHeadersRaw: Array.from({ length: 5 }, (_, i) => [{ Caption: 'Col ' + (3 + i) }]),
+    FCellRawData: [['23', '24', '25', '26', '27'], ['33', '34', '35', '36', '37']],
+    FCellEls: [[{ textContent: '23 ₽' }], [{ textContent: '33 ₽' }]],
+  });
+
+  const visible = await ui.run({ action: 'read', row_offset: 2, col_offset: 3 });
+  assert.equal(visible.status, 'SUCCEEDED', JSON.stringify(visible));
+  const matrix = visible.output.matrix;
+  assert.equal(matrix.rows_total, 4);
+  assert.equal(matrix.cols_total, 8);
+  assert.equal(matrix.rows[0].parts[0].caption, 'Row 2');
+  assert.equal(matrix.columns[0].parts[0].caption, 'Col 3');
+  assert.deepEqual(matrix.cells[0][0], {
+    row_index: 2, col_index: 3, raw: '23', text: '23 ₽', numeric_value: 23, value_kind: 'number', negative: false,
+  });
+
+  const full = await ui.run({ action: 'read' });
+  assert.equal(full.status, 'SUCCEEDED', JSON.stringify(full));
+  assert.deepEqual(full.output.matrix.rows[0].parts, []);
+  assert.deepEqual(full.output.matrix.columns[0].parts, []);
+  assert.deepEqual(full.output.matrix.cells[0][0], {
+    row_index: 0, col_index: 0, raw: null, text: '', numeric_value: null, value_kind: 'unavailable', negative: false,
+  });
+  assert.equal(full.output.matrix.rows_truncated, true);
+  assert.equal(full.output.matrix.cols_truncated, true);
+  assert.equal(full.output.matrix.cells_truncated, true);
+});
+
+test('Dock keeps viewport DOM text aligned when the raw matrix starts at column zero', async () => {
+  const ui = await activeCube();
+  Object.assign(ui.grid, {
+    FromCol: 3,
+    FColHeadersRaw: Array.from({ length: 5 }, (_, col) => [{ Caption: 'Col ' + col }]),
+    FCellRawData: [['11', '12', '13', '42', '43'], ['21', '22', '23', '52', '53']],
+    FCellEls: [[{ textContent: '42 ₽' }, { textContent: '43 ₽' }]],
+  });
+
+  const result = await ui.run({ action: 'read' });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  const { matrix } = result.output;
+  assert.equal(matrix.cols_total, 5);
+  assert.equal(matrix.cols_truncated, false);
+  assert.equal(matrix.cells[0][0].text, '11');
+  assert.equal(matrix.cells[0][3].text, '42 ₽');
+  assert.equal(matrix.cells[0][3].raw, '42');
 });
 
 test('Dock read filters and sorts the field list without changing the axes', async () => {
@@ -403,6 +474,20 @@ test('Dock sorts by native menu TIDs and treats leaf dimension hierarchy as a no
   }
 });
 
+test('Dock waits for an expanded dimension to appear below a collapsed parent', async () => {
+  const country = { Caption: 'Country', Level: 0, Expandable: true, Expanded: false };
+  const region = { Caption: 'Region', Level: 1, Expandable: true, Expanded: true };
+  const headers = [[{ ...country, Expanded: true }, region, { Caption: 'Shop', Level: 2 }]];
+  const ui = await activeCube(['Country'], headers);
+  ui.rows.splice(0, 1, 'Country', 'Region', 'Shop');
+  ui.grid.FRowHeadersRaw = [[country]];
+
+  const result = await ui.run({ action: 'hierarchy', scope: 'dimension', dimension: 'Region', state: 'expand' });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.hierarchy.target_count, 1);
+  assert.equal(result.output.matrix.rows[0].parts[1].expanded, true);
+});
+
 test('Dock reorders and transfers dimensions by native insertion and refreshes the chips', async () => {
   const ui = await activeCube();
   ui.rows.push('Shop');
@@ -477,6 +562,23 @@ test('Dock reactivates a retained filter dimension and refreshes its chip', asyn
   assert.deepEqual(ui.edits, [['filter_usable', 'Shop', true], ['refresh']]);
 });
 
+for (const [action, filters] of [['reorders', ['C', 'B']], ['inserts', ['B', 'D', 'C']]]) {
+  test('Dock ' + action + ' active filters after retained inactive dimensions', async () => {
+    const ui = await activeCube(['A', 'B', 'C', 'D']);
+    const setup = await ui.run({ action: 'configure', filters: ['A', 'B', 'C'] });
+    assert.equal(setup.status, 'SUCCEEDED', JSON.stringify(setup));
+    const removed = await ui.run({ action: 'configure', filters: ['B', 'C'] });
+    assert.equal(removed.status, 'SUCCEEDED', JSON.stringify(removed));
+    assert.deepEqual(ui.filters, ['A', 'B', 'C']);
+
+    const result = await ui.run({ action: 'configure', filters });
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.deepEqual(result.output.axes.filters.map(dim => dim.name), filters);
+    assert.deepEqual(ui.filters, ['A', ...filters]);
+    assert.equal(result.output.warnings.includes('dim_chip_mismatch'), false);
+  });
+}
+
 test('Dock verifies transpose, the facts receiver, and native display control changes', async () => {
   const ui = await activeCube();
   const layout = await ui.run({ action: 'configure', transpose: true, facts_axis: 'columns' });
@@ -547,7 +649,7 @@ test('Dock drags the visible resize handle for an absolute column index', async 
   assert.deepEqual(ui.widthEdits, []);
 });
 
-async function activeCube() {
+async function activeCube(extraFields = [], expandedRowHeaders) {
   const { createActionRuntime } = await import('../lib/executor.mjs');
   const { findStudioOp } = await import('../lib/studio-ops/registry.mjs');
   const ui = createStudioFixture();
@@ -601,15 +703,15 @@ async function activeCube() {
   const filters = [];
   const inactiveFilters = new Set();
   const sort = new Map();
-  const allFields = ['Region', 'Shop'];
+  const allFields = ['Region', 'Shop', ...extraFields];
+  const activeFilters = () => filters.filter(name => !inactiveFilters.has(name));
   const rpc = name => ({
     get_Name: async () => name, get_SourceName: async () => name, get_DisplayName: async () => name,
-    get_FilterEnabled: async () => filters.includes(name), get_SortOrder: async () => sort.get(name) ?? 2,
+    get_FilterEnabled: async () => activeFilters().includes(name), get_SortOrder: async () => sort.get(name) ?? 2,
     get_FilterUsable: async () => !inactiveFilters.has(name),
     async set_FilterUsable(value) {
       assert.equal(value, true);
       assert.equal(inactiveFilters.delete(name), true);
-      filters.push(name);
       edits.push(['filter_usable', name, value]);
     },
   });
@@ -617,7 +719,7 @@ async function activeCube() {
   const edits = [];
   const axisLists = { rows, columns, filters };
   const dimensions = axis => ({
-    ...collection(() => axis === 'filters' ? [...filters, ...inactiveFilters] : axisLists[axis]),
+    ...collection(() => axisLists[axis]),
     async InsertAt(dim, index) {
       const name = await dim.get_SourceName();
       const source = Object.values(axisLists).find(list => list.includes(name));
@@ -627,7 +729,7 @@ async function activeCube() {
     },
   });
   const fields = allFields.map(name => ({ data: { Name: name, DisplayName: name, DataType: 5,
-    get IsFreeColumn() { return ![...rows, ...columns, ...filters].includes(name); } } }));
+    get IsFreeColumn() { return ![...rows, ...columns, ...activeFilters()].includes(name); } } }));
   const dependencyChecks = [];
   const cache = {
     RowsDimensions: dimensions('rows'), ColsDimensions: dimensions('columns'),
@@ -694,13 +796,15 @@ async function activeCube() {
   };
   const filterChips = new Map();
   const refreshFilterChips = () => {
-    for (const name of filters) {
-      if (filterChips.has(name)) continue;
+    for (const name of activeFilters()) {
+      if (filterChips.has(name)) {
+        cube.appendChild(filterChips.get(name));
+        continue;
+      }
       const tid = cubeTid + ';tlbFilterDimReciever;' + name;
       const chip = addElement(cube, 'div', { tid });
       addElement(chip, 'div', { tid: tid + ';btnCaption' });
       menuButton(tid + ';btnArrow', [['DestroyMniItemId', '', () => {
-        filters.splice(filters.indexOf(name), 1);
         inactiveFilters.add(name);
         filterChips.delete(name);
         chip.remove();
@@ -708,10 +812,13 @@ async function activeCube() {
       filterChips.set(name, chip);
     }
   };
-  let confirmations = 0;
+  let confirmations = 0, rowExpansionPending = false;
   menuButton(cubeTid + ';tlbRowDimReciever;Region;btnArrow', [
     ...['mniAscSort', 'mniDescSort', 'mniUnsort'].map((id, i) => [id, '', () => sort.set('Region', i)]),
-    ['mniExpand', '', () => changeHeaders('rows', true)],
+    ['mniExpand', '', () => {
+      if (expandedRowHeaders) rowExpansionPending = true;
+      else changeHeaders('rows', true);
+    }],
     ['mniCollapse', '', () => changeHeaders('rows', false)],
     ['DestroyMniItemId', '', () => {
       const modal = ui.showCloseConfirm(null, { message: 'Измерение используется в формулах. Продолжить?' });
@@ -720,6 +827,7 @@ async function activeCube() {
       button(modal.dialog, 'msgbox;tlb;no', () => { throw Error('Unexpected cancellation'); });
       position(modal.yesButton).activate = () => {
         rows.splice(0, 1);
+        filters.push('Region');
         inactiveFilters.add('Region');
         region.remove();
         modal.mask.remove();
@@ -796,7 +904,13 @@ async function activeCube() {
   class Clock extends Date { static now() { return time; } }
   const page = {
     evaluate: async code => structuredClone(await runInNewContext(code, { ...globals, Date: Clock })),
-    waitForTimeout: async ms => { time += ms; },
+    waitForTimeout: async ms => {
+      time += ms;
+      if (rowExpansionPending) {
+        rowExpansionPending = false;
+        grid.FRowHeadersRaw = expandedRowHeaders;
+      }
+    },
     mouse: {
       click: async (x, y) => {
         const element = document.elementFromPoint(x, y);
@@ -833,6 +947,7 @@ async function activeCube() {
   };
   return {
     run, view, transforms, dependencyChecks, cache, rows, filters, inactiveFilters, sort, grid, edits, casePositions,
+    dataSource: base.FPivotDataSource,
     widthEdits, widthLookups,
     addGhostChip: () => addElement(cube, 'div', { tid: cubeTid + ';tlbColDimReciever;Ghost;btnCaption' }),
     accepted: () => confirmations, now: () => time,

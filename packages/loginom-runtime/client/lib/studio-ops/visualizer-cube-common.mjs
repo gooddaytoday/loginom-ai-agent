@@ -226,9 +226,10 @@ export async function readCubeSummary(base) {
   )) : null;
   const identity = { name: 'Name', source_name: 'SourceName', label: 'DisplayName' };
   const fn = filter ? await filter.get_CubeFunction() : null;
+  const cs = await fn?.get_CubeCase();
   const [dimension, fact, cube_function, values] = await Promise.all([
     filter ? filter.get_Dimension().then(dim => record(dim, identity)) : null,
-    fn ? fn.get_CubeCase().then(cs => record(cs, { ...identity, custom: 'IsCustomCase' })) : null,
+    record(cs, { ...identity, custom: 'IsCustomCase' }),
     record(fn, { function_type: 'FunctionType', display_function_type: 'DisplayFunctionType' }),
     record(filter, { relation: 'FilterRelation', top_bottom_n: 'TopBottomN', part_of_total: 'PartOfTotal',
       value: 'Value', min: 'Min', max: 'Max' }),
@@ -240,11 +241,12 @@ export async function readCubeSummary(base) {
   let hidden_fact_filter = enabled ? null : false;
   if (inGrid) hidden_fact_filter = false;
   if (enabled && !inGrid && fn && fact) {
+    const caseUsable = typeof cs.get_Usable === 'function' ? await cs.get_Usable() : true;
     const subs = await fn.get_SubFunctions();
     const length = await subs.get_Count();
     if (!Number.isSafeInteger(length) || length < 0) throw Error('Cube subfunctions unavailable');
     const usable = await Promise.all(Array.from({ length }, async (_, i) => (await subs.getItem(i)).get_Usable()));
-    hidden_fact_filter = !usable.some(value => value === true);
+    hidden_fact_filter = !caseUsable || !usable.some(value => value === true);
   }
   const case_filter = filter ? { enabled, dimension, fact, cube_function, ...values } : null;
   const warnings = hidden_fact_filter === null ? ['case_filter_visibility_unavailable'] : [];
