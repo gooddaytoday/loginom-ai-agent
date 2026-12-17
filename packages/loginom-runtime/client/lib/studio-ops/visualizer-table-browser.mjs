@@ -13,15 +13,15 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
     return cmp && !cmp.isDisabled?.() && !cmp.disabled?hitPoint(rt.control(root,tag(el))):null;
   };
   const clear=()=>!classifyOverlays().hasBlockingOverlay;
-  const dataRows=(store,maxItems=10000)=>{
+  const dataRows=(store,maxItems=10000,{allowFiltered=false}={})=>{
     const list=readCompleteStoreRows(store,{maxItems});
     if (list.complete) return list.items;
-    // Local, manually populated dialog stores may not have executed a load.
+    // Local dialog stores may skip loading or retain totalCount after deletions.
     if (!store || store.isLoading?.() || store.isBufferedStore || store.getRemoteFilter?.() || store.getProxy?.()?.enablePaging) return null;
     const records=store.getRange?.();
     return Array.isArray(records) && records.length===store.getCount?.() && records.length<=maxItems
-      && (store.getData?.().getSource?.()?.items?.length??records.length)===records.length
-      && (store.getTotalCount?.()??records.length)<=records.length?records:null;
+      && (allowFiltered || (store.getData?.().getSource?.()?.items?.length??records.length)===records.length)
+      ?records:null;
   };
   const diagram=active===workflow && model instanceof app.ModelForm?model.FDiagram:null;
   const graph=diagram?.FmxGraph;
@@ -197,8 +197,9 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
     if (index>=page_count || store.totalCount!==Math.min(page_size,Math.max(0,row_count-row_offset))) return null;
     return {page:index+1,page_count,page_size,row_count,row_offset};
   };
-  const keys=(rows)=>rows?.map(({data:{Name,SortDirection,CaseSensitive}})=>({
-    column:Name,direction:SortDirection===1?'desc':'asc',case_sensitive:Boolean(CaseSensitive),
+  const keys=(rows)=>rows?.map(({data:{Name,SortDirection,CaseSensitive,DataType}})=>({
+    column:Name,direction:SortDirection===1?'desc':'asc',
+    case_sensitive:[5,6].includes(DataType) && Boolean(CaseSensitive),
   }));
   const sorting=()=>{
     const rows=dataRows(controller?.FSortingStore,9);
@@ -245,7 +246,9 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
     if (step==='sort_add') return button(sortDialog,'btnSortingAdd');
     if (step==='sort_flag') return point(sortDialog,box(arg)+';DisplayEl');
     if (step==='sort_select' || step==='validate_sort') {
-      const fields=component(sortDialog,'grdFields'), records=dataRows(fields?.getStore?.());
+      const fields=component(sortDialog,'grdFields');
+      // Studio hides fields that already appear in the draft.
+      const records=dataRows(fields?.getStore?.(),10000,{allowFiltered:true});
       if (!records) return null;
       const found=records.find(r=>r.data.Name===arg);
       if (step==='validate_sort') {

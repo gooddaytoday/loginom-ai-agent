@@ -124,9 +124,11 @@ export function tableFilter() {
       return cell?hitPoint(one(all('.x-grid-checkcolumn',cell))??cell):null;
     };
     const setInput=(root,value,type,anchor)=>{
+      if (!root) return false;
       const input=one(all('input',root).filter(el=>el.type!=='hidden' &&
         (!anchor || el.closest('[data-tid]')?.getAttribute('data-tid')?.includes(anchor))));
-      const control=globalThis.Ext?.getCmp(input?.getAttribute('componentid'));
+      if (!input) return false;
+      const control=globalThis.Ext?.getCmp(input.getAttribute('componentid'));
       if (!control || control.inputEl?.dom!==input) return false;
       input.focus?.();
       control.setValue(nativeValue(value,type));
@@ -213,28 +215,38 @@ export function tableFilter() {
       const record=rows[arg.index], row=arg.row, column=(itemId)=>grid?.getColumnManager()?.getColumns()
         .find(col=>(col.getItemId?.()??col.itemId)===itemId);
       if (!record || record.data.IsOperatorRecord || !plugin) return null;
-      const editCell=(id,value,isChoice=false)=>{
+      const editCell=(id,value)=>{
         const col=column(id);
         if (!col) return false;
         if (!plugin.editing || plugin.context?.record!==record || plugin.context?.column!==col) plugin.startEdit(record,col);
         const field=plugin.getActiveEditor?.()?.field??plugin.activeEditor?.field;
         if (!plugin.editing || plugin.context?.record!==record || !field) return false;
         if (value===undefined) return true;
-        const combo=field.isXType?.('combobox')?field:field.down?.('combobox');
-        if (isChoice && combo && !combo.getStore()?.findRecord(combo.valueField,value,0,false,true,true)) return false;
-        field.setValue(value);
+        if (id==='colField' || id==='colRelationType') {
+          const combo=field.isXType?.('combobox')?field:field.down?.('combobox');
+          const choice=combo?.getStore()?.findRecord(combo.valueField,value,0,false,true,true);
+          if (!choice) return false;
+          combo.setValue(value);
+          combo.fireEvent('select',combo,choice);
+        } else if (id==='colValue') {
+          if (!setInput(field.el?.dom,value,record.data.DataType)) return false;
+        } else {
+          const checkbox=field.down?.('checkbox');
+          if (!checkbox) return false;
+          checkbox.setValue(value);
+        }
         plugin.completeEdit();
         return true;
       };
       if (step==='filter_condition') {
         const op=task.operators[row.operator], arity=op.arity??1;
         if (row.field===''?record.data.RowNumberer!==1:record.data.Name!==row.field || !record.data.DataType) {
-          if (!editCell('colField',row.field,true)) return null;
+          if (!editCell('colField',row.field)) return null;
         }
-        if (record.data.RelationType!==op.code && !editCell('colRelationType',op.code,true)) return null;
+        if (record.data.RelationType!==op.code && !editCell('colRelationType',op.code)) return null;
         if (arity==='list' || arity===2) return editCell('colValue');
         if (arity===1 && !equal(record.data.CompareValue,row.value,record.data.DataType)
-          && !editCell('colValue',nativeValue(row.value,record.data.DataType))) return null;
+          && !editCell('colValue',row.value)) return null;
       }
       plugin.completeEdit();
       if ([5,6].includes(record.data.DataType) && Boolean(record.data.CaseSensitive)!==Boolean(row.case_sensitive)
@@ -261,7 +273,7 @@ export function tableFilter() {
     const cellKey=col+'%'+row, results=Object.keys(engine?.FSearchResults??{});
     const sameQuery=cached?.SearchText===q.query && cached.CaseSensitive===q.case_sensitive
       && Number(cached.CompareType)===['substring','starts_with','whole'].indexOf(q.match)
-      && Number(cached.SearchMode)===['by_rows','by_columns','in_column'].indexOf(q.scope);
+      && Number(cached.SearchMode)===(q.scope==='by_columns'?1:0);
     if (overlays.menus.some(el=>!menu?.contains(el))) return null;
     if (step==='search_cleanup') {
       const p=noMatch(rt,overlays)??button(menu,'btnSearchCancel');
@@ -289,11 +301,13 @@ export function tableFilter() {
       if (!box) return null;
       if (box.getValue()!==q.case_sensitive) box.setValue(q.case_sensitive);
       if (q.column) {
-        const combo=component(menu,'cbxSearchColumn'), record=combo?.getStore()?.findRecord('Name',q.column,0,false,true,true);
+        const combo=component(menu,'cbxSearchColumn');
+        if (combo?.valueField!=='Name') return null;
+        const record=combo.getStore()?.findRecord(combo.valueField,q.column,0,false,true,true);
         if (!record) return null;
-        const value=record.get(combo.valueField);
-        combo.setValue(value);
-        if (combo.getValue()!==value) return null;
+        combo.setValue(q.column);
+        combo.fireEvent('select',combo,record);
+        if (combo.getValue()!==q.column) return null;
       }
       return input.getValue()===q.query?{previous:sameQuery && results.includes(cellKey)?cellKey:null}:null;
     }
@@ -309,11 +323,15 @@ export function tableFilter() {
       const miss=noMatch(rt,overlays);
       if (miss) return {dismiss:miss,visible_match_count:results.length};
       if (overlays.dialogs.length || overlays.blockingMasks.length) return null;
-      const toast=overlays.infoToasts.find(el=>/(?:не найден|нет совпад|совпадений нет)/i.test(rt.text(el)));
-      const empty=Boolean(toast) || /(?:не найден|не обнаружен|нет совпад|совпадений нет|^0$)/i.test(label);
+      const toast=rt.all('[data-tid="toast"].bg-notify-msg-color-info').find(el=>
+        /(?:совпадений не найдено|нет совпад|совпадений нет)/i.test(rt.text(el)));
+      if (toast && !results.length) {
+        rt.native(toast)?.close?.();
+        return {...q,column:q.column??null,matched:false,visible_match_count:0};
+      }
+      const empty=/(?:не найден|не обнаружен|нет совпад|совпадений нет|^0$)/i.test(label);
       const matched=!empty && results.includes(cellKey) && (!q.column || col===q.column);
       if (!sameQuery || !matched && !empty || matched && q.step==='next' && arg.previous===cellKey) return null;
-      if (toast) rt.native(toast)?.close?.();
       return {...q,column:q.column??null,matched,visible_match_count:results.length};
     }
     return null;

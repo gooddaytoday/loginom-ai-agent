@@ -251,6 +251,10 @@ async function runTable(page,task,runtime,poll,evaluate,surface,groupsMatch,rece
       }
       const groups=q.filter.clear?[]:q.filter.groups??initial.groups;
       const expectedFilter={enabled:q.filter.enabled??(q.filter.groups?true:q.filter.clear?false:initial.enabled),groups};
+      if (expectedFilter.enabled && !groups.length) {
+        await click('cancel_filter');
+        return await refuse('TABLE_FILTER_VALUE_INVALID');
+      }
       if (!groupsMatch(initial.groups,groups,initial.fields)) {
         for (let index=initial.rows-1;index>=0;index--) await click('filter_delete',index);
         let index=0;

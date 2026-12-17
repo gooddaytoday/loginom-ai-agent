@@ -56,6 +56,28 @@ test('a filter type error leaves the editor and saved conditions intact',async()
   assert.equal(fixture.applies(),0);
 });
 
+test('filter editors apply string and integer comparisons before clearing the conditions',async()=>{
+  const fixture=tableFixture();
+  const groups=[[{field:'City',operator:'=',value:'A',case_sensitive:true},
+    {field:'ID',operator:'>',value:100}]];
+  const result=await fixture.run({action:'filter',filter:{groups}});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.filter,{enabled:true,condition_count:2,groups});
+
+  const cleared=await fixture.run({action:'filter',filter:{clear:true}});
+  assert.equal(cleared.status,'SUCCEEDED',JSON.stringify(cleared));
+  assert.deepEqual(cleared.output.filter,{enabled:false,condition_count:0,groups:[]});
+});
+
+test('enabling a filter without conditions is refused before applying',async()=>{
+  const fixture=tableFixture({emptyFilter:true});
+  const result=await fixture.run({action:'filter',filter:{enabled:true}});
+  assert.equal(result.error?.code,'TABLE_FILTER_VALUE_INVALID');
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(fixture.applies(),0);
+});
+
 test('nested list keeps NULL distinct from empty text and confirms the applied condition',async()=>{
   const fixture=tableFixture();
   const result=await fixture.run({action:'filter',filter:{groups:[[
@@ -84,18 +106,29 @@ test('ordered Table sort preserves flags, cancels identical requests, and clears
   assert.deepEqual(cleared.output.sort,{...sort,keys:[]});
 });
 
-test('native search reports the selected cell and closes its menu between steps',async()=>{
-  const fixture=tableFixture();
+test('native search reports the first and next matches within the selected column',async()=>{
+  const fixture=tableFixture({repeatedCity:true});
   const search={query:'A',scope:'in_column',column:'City',match:'whole'};
   const first=await fixture.run({action:'search',search,return_to_scenario:false});
   assert.equal(first.status,'SUCCEEDED',JSON.stringify(first));
   assert.deepEqual(first.output.selected_cell,{row_index:0,column:'City',value:'A'});
-  assert.equal(first.output.search.visible_match_count,1);
+  assert.equal(first.output.search.visible_match_count,2);
   const next=await fixture.run({action:'search',search:{...search,step:'next'}});
   assert.equal(next.status,'SUCCEEDED',JSON.stringify(next));
-  assert.equal(next.output.search.matched,false);
-  assert.equal(next.output.selected_cell,null);
+  assert.equal(next.output.search.matched,true);
+  assert.deepEqual(next.output.selected_cell,{row_index:1,column:'City',value:'A'});
   assert.equal(next.output.returned_to_scenario,true);
+});
+
+test('a Studio search miss closes the info toast and returns no cell',async()=>{
+  const fixture=tableFixture();
+  const result=await fixture.run({action:'search',search:{query:'missing'}});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.search.matched,false);
+  assert.equal(result.output.search.visible_match_count,0);
+  assert.equal(result.output.search.selected_cell,null);
+  assert.equal(result.output.selected_cell,null);
+  assert.equal(fixture.missToastClosed(),true);
 });
 
 test('UTF-8 receipt bounding works in the serialized browser with whole groups and rows',()=>{
@@ -113,7 +146,7 @@ test('UTF-8 receipt bounding works in the serialized browser with whole groups a
   assert.equal(result.output.filter.groups.length,0);
 });
 
-function tableFixture({enabled=false}={}) {
+function tableFixture({enabled=false,emptyFilter=false,repeatedCity=false}={}) {
   const ui=createStudioFixture();
   const {document,globals,controller,workflow,workspaceContext,makeStore}=ui;
   const scenario=controller.FController, prefix='MF;TF-1', nodeTid=prefix+';Graph;Source';
@@ -127,6 +160,9 @@ function tableFixture({enabled=false}={}) {
     return el;
   };
   const dom=el=>({el:{dom:el}});
+  const localStore=(rows,options)=>({...makeStore(rows,options),
+    getRange:()=>options?.visibleRows??rows,
+  });
   const graph=add(document.body,prefix+';ModelForm;cmpDiagram');
   const drawing=add(graph,nodeTid);
   const node={FGuid:'source',FCell:{},data:{Status:4}};
@@ -145,9 +181,10 @@ function tableFixture({enabled=false}={}) {
   class BrowseView {}
   const names=['ID','City'];
   const fields=names.map((name,i)=>({data:{Value:name,DisplayText:name,DataType:i===0?4:5}}));
-  let conditions=[{data:{Name:'ID',RelationType:2,CompareValue:9,DataType:4,RowNumberer:0}}], draftConditions=[];
+  let conditions=emptyFilter?[]:[{data:{Name:'ID',RelationType:2,CompareValue:9,DataType:4,RowNumberer:0}}];
+  let draftConditions=[],draftFilterTotal=0;
   const proxy={FPageIndex:0,FPageSize:2,FRequiredPrepareViewData:false,FViewDataInvalid:false};
-  const records=['A','B',null].map((city,i)=>({data:{$RowIndex:i,ID:{ValueText:String(i+1)},City:{ValueText:city}}}));
+  const records=['A',repeatedCity?'A':'B',null].map((city,i)=>({data:{$RowIndex:i,ID:{ValueText:String(i+1)},City:{ValueText:city}}}));
   let sortRecords=[],locale=true,buffer=false;
   const store={loadCount:0,isLoading:()=>false,getAt:i=>{
     const index=proxy.FPageIndex*2+i;
@@ -203,11 +240,12 @@ function tableFixture({enabled=false}={}) {
   const show=()=>{
     draft=enabled;
     draftConditions=conditions.map(row=>({data:structuredClone(row.data)}));
+    draftFilterTotal=draftConditions.length;
     document.body.appendChild(modal);
   };
   add(table,viewsTid+';BrowseView;btnDataGridFilter',show,{});
   modal=add(document.body,filterTid,null,{Controller:{FModalWindowContent:editor}},'x-window');
-  add(modal,filterTid+';BrowseFilter;chkEnableFilter;DisplayEl',()=>{draft=!draft;});
+  add(modal,filterTid+';BrowseFilter;chkEnableFilter;DisplayEl',()=>{if (draft || draftConditions.length) draft=!draft;});
   add(modal,filterTid+';btnCancel',()=>modal.remove(),{});
   add(modal,filterTid+';btnApply',()=>{
     enabled=draft;
@@ -228,19 +266,54 @@ function tableFixture({enabled=false}={}) {
   const filterGrid=add(modal,filterTid+';BrowseFilter',null,{
     getColumnManager:()=>({getColumns:()=>filterColumns}),getView:()=>({getNode:rowDom}),
   });
-  editor.FFilterItemsStore={getRange:()=>draftConditions,getCount:()=>draftConditions.length};
+  editor.FFilterItemsStore={
+    getRange:()=>draftConditions,getCount:()=>draftConditions.length,getTotalCount:()=>draftFilterTotal,
+  };
   const plugin={
-    startEdit(record,column){this.context={record,column};this.editing=true;},
-    getActiveEditor(){return {field:{setValue:value=>{
-      const {record,column}=this.context, d=record.data;
-      if (column.itemId==='colField') Object.assign(d,{Name:value,DataType:value==='City'?5:4});
-      if (column.itemId==='colRelationType') d.RelationType=value;
-    }}};},
-    completeEdit(){this.editing=false;},
+    startEdit(record,column){
+      this.context={record,column};
+      this.editing=true;
+      const data=record.data;
+      if (column.itemId==='colField' || column.itemId==='colRelationType') {
+        const isField=column.itemId==='colField';
+        const choices=isField?fields:[0,1,2,3,4,10].map(Value=>({data:{Value}}));
+        this.field={
+          isXType:type=>type==='combobox',valueField:'Value',
+          getStore:()=>({findRecord:(key,value)=>choices.find(choice=>choice.data[key]===value)}),
+          setValue:()=>{},
+          fireEvent:(event,combo,choice)=>{
+            if (event!=='select') return;
+            const {Value,DisplayText,DataType}=choice.data;
+            if (isField) Object.assign(data,{Name:Value,DisplayName:DisplayText,DataType});
+            else data.RelationType=Value;
+          },
+        };
+      } else if (column.itemId==='colValue') {
+        this.inputRoot=add(filterGrid,null);
+        const hidden=add(this.inputRoot,null,null,null,'','input');
+        hidden.type='hidden';
+        const input=add(this.inputRoot,filterTid+';VariantPropEdit;ValueContainer;txt',null,{},'','input');
+        const inner=globals.Ext.getCmp(input.id);
+        let value;
+        Object.assign(inner,{inputEl:{dom:input},setValue:v=>{value=v;},checkChange:()=>{data.CompareValue=value;}});
+        input.setAttribute('componentid',input.id);
+        this.field={...dom(this.inputRoot),setValue:()=>{}};
+      } else {
+        this.field={setValue:()=>{},down:type=>type==='checkbox'?
+          {setValue:value=>{data.CaseSensitive=value;}}:null};
+      }
+    },
+    getActiveEditor(){return {field:this.field};},
+    completeEdit(){
+      this.inputRoot?.remove();
+      this.inputRoot=null;
+      this.editing=false;
+    },
   };
   editor.FCellEditing=plugin;
   add(filterGrid,filterTid+';BrowseFilter;btnAdd',()=>{
-    draftConditions.push({data:{Name:'',RowNumberer:0,DataType:0,RelationType:4,CaseSensitive:false}});
+    draftConditions.push({data:{Name:'',DisplayName:'',RowNumberer:0,DataType:0,RelationType:4,CaseSensitive:false}});
+    draftFilterTotal=Math.max(draftFilterTotal,draftConditions.length);
   },{});
   const listTid='MF;ModalWindow_ValueListEditor';
   const list=add(document.body,listTid,null,{},'x-window');
@@ -271,14 +344,16 @@ function tableFixture({enabled=false}={}) {
   const sortDialog=add(document.body,sortTid,null,{},'x-window');
   let selectedField;
   const sortGrid=add(sortDialog,sortTid+';grdSorting',null,{
-    getStore:()=>makeStore(draftKeys),getView:()=>({getNode:row=>row.el}),
+    getStore:()=>localStore(draftKeys,{totalCount:draftSortTotal}),
+    getView:()=>({getNode:row=>row.el}),
   });
   const sortFields=names.map((Name,i)=>({data:{Name,DisplayName:Name,DataType:i===0?4:5}}));
   add(sortDialog,sortTid+';grdFields',null,{
-    getStore:()=>makeStore(sortFields),
+    getStore:()=>localStore(sortFields,{visibleRows:sortFields.filter(field=>
+      !draftKeys.some(key=>key.data.Name===field.data.Name)),filtered:true}),
     getSelectionModel:()=>({select:row=>{selectedField=row;},getSelection:()=>[selectedField]}),
   });
-  let draftKeys=[],draftLocale,draftBuffer;
+  let draftKeys=[],draftSortTotal=0,draftLocale,draftBuffer;
   const addKey=data=>{
     const row={data:{...data}};
     row.el=add(sortGrid,null);
@@ -287,22 +362,25 @@ function tableFixture({enabled=false}={}) {
       ['colCaseSensitive',()=>{row.data.CaseSensitive=!row.data.CaseSensitive;}],
       ['colActionDelete',()=>{draftKeys=draftKeys.filter(key=>key!==row);row.el.remove();}],
     ]) {
+      if (id==='colCaseSensitive' && data.DataType===4) continue;
       const col=add(row.el,null,null,null,'','td');
       col.setAttribute('data-columnid',id);
       add(col,null,change,null,'x-action-col-icon');
     }
     draftKeys.push(row);
+    draftSortTotal=Math.max(draftSortTotal,draftKeys.length);
   };
   add(table,viewsTid+';BrowseView;btnDataGridSort',()=>{
     for (const row of draftKeys) row.el.remove();
     draftKeys=[];
+    draftSortTotal=0;
     for (const row of sortRecords) addKey(row.data);
     draftLocale=locale;
     draftBuffer=buffer;
     document.body.appendChild(sortDialog);
   },{});
   sorting.FBrowseSortingModal={};
-  add(sortDialog,sortTid+';btnSortingAdd',()=>addKey({...selectedField.data,SortDirection:0,CaseSensitive:false}),{});
+  add(sortDialog,sortTid+';btnSortingAdd',()=>addKey({...selectedField.data,SortDirection:0,CaseSensitive:true}),{});
   for (const [name,getValue,toggle] of [
     ['chkLocaleAware',()=>draftLocale,()=>{draftLocale=!draftLocale;}],
     ['chkBufferWhole',()=>draftBuffer,()=>{draftBuffer=!draftBuffer;}],
@@ -336,32 +414,59 @@ function tableFixture({enabled=false}={}) {
       inputValue:String(i),getValue:()=>get()===i,setValue:()=>set(i),
     }))}});
   add(menu,viewsTid+';chbSearchCaseSensitive',null,{getValue:()=>caseSensitive,setValue:value=>{caseSensitive=value;}});
+  let columnValue,selectedColumn,missToast;
   add(menu,viewsTid+';cbxSearchColumn',null,{
-    getStore:()=>({findRecord:()=>({get:()=> 'City'})}),setValue:()=>{},getValue:()=> 'City',
+    valueField:'Name',
+    getStore:()=>({findRecord:(key,value)=>key==='Name' && names.includes(value)?{get:()=>value}:null}),
+    setValue:value=>{if (scope===2) columnValue=value;},
+    getValue:()=>columnValue,
+    fireEvent:(event,combo,record)=>{if (event==='select' && scope===2) selectedColumn=record.get('Name');},
   });
   const label=add(table,viewsTid+';lblSearchResult');
   base.Items.lblSearchResult=dom(label);
   base.FBrowseViewDataGrid={};
   base.FBrowseViewSearch={};
   const find=first=>{
-    base.FBrowseViewSearch.FSearchParamsCached={SearchText:query,CaseSensitive:caseSensitive,SearchMode:scope,CompareType:match};
-    base.FBrowseViewSearch.FSearchResults=first?{'City%0':true}:{};
-    base.FBrowseViewDataGrid.FCurrentSelectedCell=first?[0,'City']:undefined;
-    label.textContent=first?'1':'Совпадений нет';
-    if (!first) menu.remove();
+    const rows=scope===2 && !selectedColumn?[]:records.filter(row=>row.data.City.ValueText===query);
+    const previous=base.FBrowseViewDataGrid.FCurrentSelectedCell?.[0]??-1;
+    const matchRow=rows.find(row=>first || row.data.$RowIndex>previous);
+    if (matchRow) {
+      base.FBrowseViewSearch.FSearchParamsCached={
+        SearchText:query,CaseSensitive:caseSensitive,SearchMode:scope===1?1:0,CompareType:match,
+      };
+      base.FBrowseViewSearch.FSearchResults=Object.fromEntries(rows.map(row=>['City%'+row.data.$RowIndex,true]));
+      base.FBrowseViewDataGrid.FCurrentSelectedCell=[matchRow.data.$RowIndex,'City'];
+      label.textContent=String(rows.length);
+    } else {
+      base.FBrowseViewSearch.FSearchResults={};
+      base.FBrowseViewDataGrid.FCurrentSelectedCell=[0,'$RowIndex'];
+      label.textContent='';
+      missToast=add(document.body,'toast',null,{close:()=>missToast.remove()},'x-window bg-notify-msg-color-info');
+      missToast.textContent='ПоискСовпадений не найдено';
+      menu.remove();
+    }
   };
   add(menu,viewsTid+';btnFind',()=>find(true),{});
-  add(menu,viewsTid+';btnFindAgain',()=>{setTimeout(()=>find(false),20);},{});
+  add(menu,viewsTid+';btnFindAgain',()=>find(false),{});
   add(menu,viewsTid+';btnSearchCancel',()=>menu.remove(),{});
 
+  // Advance the runner clock so an unconfirmed UI state fails without a real timeout.
+  let elapsed=0;
   const page={
     evaluate:async code=>structuredClone(await runInNewContext(code,globals)),
     mouse:{click:async(x,y)=>document.elementFromPoint(x,y).click?.()},
-    waitForTimeout:()=>new Promise(resolve=>setTimeout(resolve,1)),
+    waitForTimeout:async ms=>{elapsed+=ms*100;},
   };
   const runtime=createActionRuntime({studioWorkspace:workspaceContext.studioWorkspace,
-    pinned:{actions:new Map(),selectors:new Map()},execute:code=>runInNewContext(code)(page)});
-  return {applies:()=>applied,run:args=>runtime.runStudioOp(findStudioOp('dock_visualizer_table'),{
-    operation_id:'table-'+ ++operation,document_id:'doc-1',workflow_id:'wf-1',node_id:'source',output_port:'Output_Data-0',...args,
-  })};
+    pinned:{actions:new Map(),selectors:new Map()},execute:code=>{
+      elapsed=0;
+      class PollClock extends Date { static now(){return Date.now()+elapsed;} }
+      return runInNewContext(code,{Date:PollClock})(page);
+    }});
+  return {applies:()=>applied,missToastClosed:()=>missToast?.isConnected===false,
+    run:args=>runtime.runStudioOp(findStudioOp('dock_visualizer_table'),{
+      operation_id:'table-'+ ++operation,document_id:'doc-1',workflow_id:'wf-1',
+      node_id:'source',output_port:'Output_Data-0',...args,
+    }),
+  };
 }
