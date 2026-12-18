@@ -277,7 +277,7 @@ async function runQuality(page, task, runtime, poll, evaluate, surface, open, se
         const readback = await wait('settings', {readOnly: true});
         await click('settings_button', 'btnCancel');
         await wait('settings_closed');
-        if (JSON.stringify(readback.before) !== JSON.stringify(settings)) throw Error(uncertain);
+        if (JSON.stringify(readback.before) !== JSON.stringify(settings)) throw Error(task.uncertain);
       }
     }
     if (plan.selected) {
@@ -374,7 +374,7 @@ async function runQuality(page, task, runtime, poll, evaluate, surface, open, se
       ...snapshot, ...(settings ? {settings} : {}), ...(layout ? {view_layout: layout} : {}),
     }), trim, budget);
     if (q.return_to_scenario) await graph();
-    if (!await inspect('remember', success)) throw Error(uncertain);
+    if (!await inspect('remember', success)) throw Error(task.uncertain);
     return success;
   } catch {
     const failed = stage;
@@ -390,6 +390,6 @@ async function runQuality(page, task, runtime, poll, evaluate, surface, open, se
     } catch {}
     stage = failed;
     return result(changed || !clean ? 'AMBIGUOUS' : 'NOT_APPLIED',
-      changed || !clean ? uncertain : 'VISUALIZER_PREFLIGHT', {}, clean);
+      changed || !clean ? task.uncertain : 'VISUALIZER_PREFLIGHT', {}, clean);
   }
 }

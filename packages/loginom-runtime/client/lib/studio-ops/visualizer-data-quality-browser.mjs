@@ -158,7 +158,8 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     if (!state?.paging) return null;
     if (step === 'detail_paging') return state.paging;
     const {source, store, rows, paging} = state;
-    const pager = source?.FBrowseViewPagingPanel;
+    const pager = source?.FBrowseViewPagingPanel ?? all('[data-tid]', detailRoot())
+      .map(el => native(el)).find(cmp => typeof cmp?.SetPageIndex === 'function');
     need(arg <= paging.page_count && typeof pager?.SetPageIndex === 'function', 'Data Quality paging unavailable');
     prepare.qualityPageLoad = {operation: task.operationId, store, count: store.loadCount, first: rows[0]};
     pager.SetPageIndex(arg - 1);
@@ -329,12 +330,15 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     return {rows: window, row_offset: offset, row_count: total, rows_truncated: window.length < total};
   }
 
-  function embedded() {
+  function embedded(property, store = detailControl('grdData')?.getStore?.()) {
     const scope = detailRoot();
     const root = scope && one([...scope.querySelectorAll('[data-tid]')]
       .filter(el => /;EmbeddedBrowseView(?:-\d+)?$/.test(tid(el))));
-    const cmp = native(root);
-    return cmp?.getController?.() ?? cmp?.controller ?? cmp?.ownerCt?.controller ?? null;
+    const cmp = native(root), preview = base.FPreviewController;
+    return [
+      preview?.FBrowseView, preview?.FActiveView, preview?.FView, cmp, cmp?.Controller, cmp?.ownerCt,
+      cmp?.getController?.(), cmp?.controller, cmp?.ownerCt?.controller, store?.getProxy?.(),
+    ].find(candidate => candidate?.[property]);
   }
 
   function selectedMetric() {
@@ -346,15 +350,16 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     const grid = detailRoot() && one([...detailRoot().querySelectorAll('[data-tid]')]
       .filter(el => /;EmbeddedBrowseView(?:-\d+)?;grdData$/.test(tid(el))));
     const target = native(grid) ?? detailControl('grdData');
-    const source = embedded();
-    const store = target?.getStore?.() ?? source?.FBrowseViewDataSourceController?.FDataStore;
+    const gridStore = target?.getStore?.();
+    const source = embedded('FBrowseViewDataProxyController', gridStore);
+    const store = gridStore ?? source?.FBrowseViewDataSourceController?.FDataStore;
     if (store?.isLoading?.() || store?.updating > 0 || store?.hasPendingLoad?.()) return null;
-    const rows = selected.zero ? [] : store?.getData?.()?.items;
     const mode = modeValue('btnPreviewType');
-    if (!Array.isArray(rows) || !mode) return null;
+    if (!mode) return null;
+    let rows = selected.zero ? [] : store?.getData?.()?.items;
     let paging;
-    if (mode === 'table') {
-      const proxy = source?.FBrowseViewDataProxyController;
+    if (mode === 'table' || store?.isBufferedStore && !selected.zero) {
+      const proxy = source?.FBrowseViewDataProxyController ?? store?.getProxy?.();
       if (selected.zero) {
         paging = {page: 1, page_count: 1, page_size: proxy?.FPageSize ?? 0, row_offset: 0, row_count: 0};
       } else {
@@ -363,10 +368,22 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
         if (![row_count, page_size, index].every(n => Number.isSafeInteger(n) && n >= 0) || !page_size) return null;
         const page_count = Math.max(1, Math.ceil(row_count / page_size));
         const row_offset = index * page_size;
-        if (index >= page_count || rows.length !== Math.min(page_size, row_count - row_offset)) return null;
-        paging = {page: index + 1, page_count, page_size, row_offset, row_count};
+        if (index >= page_count) return null;
+        const pageLength = Math.min(page_size, row_count - row_offset);
+        if (store?.isBufferedStore) {
+          const storeCount = store.getTotalCount?.() ?? store.totalCount;
+          if (pageLength && storeCount !== pageLength && storeCount !== row_count) return null;
+          // Studio fills a page-local cache. A store spanning the result set uses absolute offsets.
+          const start = storeCount === pageLength ? 0 : row_offset;
+          rows = Array.from({length: Math.min(pageLength, q.detail_max_rows)}, (_, i) => store.getAt(start + i));
+          if (rows.some(record => !record?.data)) return null;
+        } else if (rows?.length !== pageLength) {
+          return null;
+        }
+        if (mode === 'table') paging = {page: index + 1, page_count, page_size, row_offset, row_count};
       }
     }
+    if (!Array.isArray(rows)) return null;
     return {target, source, store, rows, mode, paging};
   }
 
@@ -409,7 +426,7 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     if (step === 'search_submit') return button(component(menu, 'btnFind'));
     if (step === 'search_cancel') return button(component(menu, 'btnSearchCancel'));
     if (step === 'search_closed') return !visible(menu);
-    const engine = embedded()?.FBrowseViewSearch;
+    const engine = embedded('FBrowseViewSearch')?.FBrowseViewSearch;
     const toast = overlay.infoToasts.find(el => /(?:не найден|нет совпад)/i.test(rt.text(el)));
     if (toast) return {dismiss: hitPoint(rt.inside(toast, 'toast;p.h;close'))};
     if (engine?.FSearchParamsCached?.SearchText !== q.detail_search) return null;

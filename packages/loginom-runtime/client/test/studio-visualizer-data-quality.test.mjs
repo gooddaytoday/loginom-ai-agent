@@ -204,6 +204,29 @@ test('inspect reads native detail pages and defaults back to the first page', as
   await assert.rejects(ui.run({action: 'inspect', detail_page: 0}), /detail_page/);
 });
 
+test('inspect reads buffered detail pages with local and absolute indexes', async () => {
+  for (const bufferedDetail of ['page', 'absolute']) {
+    const ui = qualityFixture({ready: true, bufferedDetail, detailValues: ['A', null, 'C', null, 'E']});
+    const first = succeeded(await ui.run({action: 'inspect', detail_open: true})).output.detail;
+    assert.deepEqual(first.rows, [{Text: 'A', Amount: '0,00'}, {Text: null, Amount: '0,00'}]);
+    assert.equal(first.row_offset, 0);
+
+    const second = succeeded(await ui.run({action: 'inspect', detail_page: 2})).output.detail;
+    assert.deepEqual(second.rows, [{Text: 'C', Amount: '0,00'}, {Text: null, Amount: '0,00'}]);
+    assert.equal(second.row_offset, 2);
+    assert.equal(second.row_count, 5);
+  }
+});
+
+test('inspect reads an empty buffered detail page', async () => {
+  const ui = qualityFixture({ready: true, bufferedDetail: 'page', detailValues: []});
+  const {detail} = succeeded(await ui.run({action: 'inspect', detail_open: true})).output;
+  assert.deepEqual(detail.rows, []);
+  assert.equal(detail.page, 1);
+  assert.equal(detail.row_count, 0);
+  assert.equal(detail.rows_truncated, false);
+});
+
 test('rejects invalid parameters, unsupported ports, inactive outputs and unavailable data before editing', async () => {
   const ui = qualityFixture();
   const cases = [
@@ -260,13 +283,26 @@ test('a submitted calculation without ready readback remains uncertain without a
   assert.equal(ui.calculations(), 1);
 });
 
+test('a failed calculation click returns the serialized runner receipt with cleanup and stage', async () => {
+  const ui = qualityFixture({failCalculation: true});
+  const result = await ui.run({action: 'calculate'});
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.deepEqual(result.error, {code: 'DQ_RESULT_UNCONFIRMED', message: 'DQ_RESULT_UNCONFIRMED (stage=control)'});
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(ui.calculations(), 1);
+});
+
 function succeeded(result) {
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result).slice(0, 1000));
   assert.equal(result.output.package_saved, false);
   return result;
 }
 
-function qualityFixture({ready = false, startOnGraph = false, stallCalculation = false, detailValues = [null]} = {}) {
+function qualityFixture({
+  ready = false, startOnGraph = false, stallCalculation = false, failCalculation = false,
+  detailValues = [null], bufferedDetail,
+} = {}) {
   const ui = createStudioFixture();
   const {document, controller, workflow, workspaceContext, addElement, components, prepReceipt} = ui;
   const ref = workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref;
@@ -401,6 +437,7 @@ function qualityFixture({ready = false, startOnGraph = false, stallCalculation =
   let calculations = 0;
   items.btnCalculateQualityStatistics = makeButton('btnCalculateQualityStatistics', () => {
     calculations++;
+    if (failCalculation) throw Error('Calculation click failed');
     if (stallCalculation) return;
     const count = fields.filter(row => row.data.Selected).length;
     dataset[1].data.ProgressValue.Text = String(count);
@@ -431,7 +468,20 @@ function qualityFixture({ready = false, startOnGraph = false, stallCalculation =
     Amount: {ValueText: '0,00', IsNull: false},
   }));
   const proxy = {FPageIndex: 0, FPageSize: 2, FTotalRowCount: allDetailRows.length};
-  const detailStore = store(allDetailRows.slice(0, proxy.FPageSize));
+  let detailRows = allDetailRows.slice(0, proxy.FPageSize);
+  const detailStore = store(detailRows);
+  if (bufferedDetail) {
+    const pageMap = {};
+    Object.assign(detailStore, {
+      isBufferedStore: true,
+      getData: () => pageMap,
+      getAt: index => {
+        assert.ok(detailRows.length, 'empty buffered store has no records to read');
+        return detailRows[index - (bufferedDetail === 'absolute' ? proxy.FPageIndex * proxy.FPageSize : 0)];
+      },
+      getCount: () => bufferedDetail === 'absolute' ? allDetailRows.length : detailRows.length,
+    });
+  }
   detailStore.getTotalCount = detailStore.getCount;
   const browse = {FBrowseViewSearch: searchEngine, FBrowseViewDataProxyController: proxy};
   browse.FBrowseViewPagingPanel = {
@@ -439,12 +489,16 @@ function qualityFixture({ready = false, startOnGraph = false, stallCalculation =
     SetPageIndex(index) {
       proxy.FPageIndex = index;
       const offset = index * proxy.FPageSize;
-      detailStore.getData().items = allDetailRows.slice(offset, offset + proxy.FPageSize);
+      detailRows = allDetailRows.slice(offset, offset + proxy.FPageSize);
+      if (!bufferedDetail) detailStore.getData().items = detailRows;
     },
   };
+  const viewController = {};
   const embedded = addElement(detail, 'div', {tid: viewsTid + ';EmbeddedBrowseView',
-    ext: {controller: browse}});
+    ext: {...browse, getController: () => viewController}});
+  browse.FBrowseViewPagingPanel.Owner = components.get(embedded.id);
   make(embedded, 'EmbeddedBrowseView;grdData', {
+    getController: () => viewController,
     getStore: () => detailStore,
     getColumnManager: () => ({getColumns: () => [{dataIndex: 'Text'}, {dataIndex: 'Amount'}]}),
   });
