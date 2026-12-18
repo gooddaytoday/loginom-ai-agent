@@ -43,6 +43,163 @@ test('read can create an empty chart explicitly and returns to the prepared scen
   assert.equal(f.atScenario(),true);
 });
 
+test('a viewport request on an empty chart is refused before creating a card',async()=>{
+  const f=chartFixture();
+  const result=await f.run({viewport:{drag_mode:'pan'}});
+  assert.equal(result.error?.code,'CHART_VIEWPORT_UNAVAILABLE');
+  assert.equal(result.effect_possible,false);
+  assert.deepEqual(f.events,[]);
+});
+
+test('legend toggles the requested series across range traces and duplicates',async()=>{
+  const f=chartFixture();
+  const added=await f.run({series_add:[
+    {type:'area_range',name:'Same',y:'Value',y_max:'Upper'}, {type:'line',name:'Same',y:'Upper'},
+  ]});
+  assert.equal(added.status,'SUCCEEDED',JSON.stringify(added.error));
+  const hidden=await f.run({series_update:[{index:1,visible:false}]});
+  assert.deepEqual(hidden.output.series?.map(row=>row.visible),[true,false]);
+  const all=await f.run({series_update:[{index:0,visible:false}]});
+  assert.deepEqual(all.output.series?.map(row=>row.visible),[false,false]);
+  const show=await f.run({series_update:[{index:1,visible:true}],series_move:{from_index:1,to_index:'back'}});
+  assert.deepEqual(show.output.series?.map(row=>[row.type,row.visible]),[['line',true],['area_range',false]]);
+  const front=await f.run({series_move:{from_index:0,to_index:'front'}});
+  assert.deepEqual(front.output.series?.map(row=>row.type),['area_range','line']);
+  const refused=await f.run({options:{legend:'none'},series_update:[{index:0,visible:true}]});
+  assert.equal(refused.error?.code,'CHART_OPTIONS_CONFLICT');
+  assert.equal(refused.effect_possible,false);
+});
+
+test('viewport zooms, pans, resets, and keeps the selected area on reopen',async()=>{
+  const f=chartFixture();
+  const configure=async viewport=>{
+    const result=await f.run({viewport});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+    return result.output.viewport;
+  };
+  await f.run({series_add:[{y:'Value'},{y:'Upper',axis:'right'}]});
+  const baseline=(await f.run({action:'read'})).output.viewport;
+  const zoomed=await configure({zoom_action:'zoom_in'});
+  assert.deepEqual(zoomed.x_range,[2.5,7.5]);
+  assert.deepEqual(zoomed.right_range,[10,30]);
+  assert.deepEqual((await configure({zoom_action:'zoom_out'})).x_range,baseline.x_range);
+  const xOnly=await configure({box_zoom:{x0:0.25,x1:0.75}});
+  assert.deepEqual(xOnly.x_range,[2.5,7.5]);
+  assert.deepEqual(xOnly.left_range,baseline.left_range);
+  const yOnly=await configure({box_zoom:{y0:0.25,y1:0.75}});
+  assert.deepEqual(yOnly.x_range,xOnly.x_range);
+  assert.deepEqual(yOnly.left_range,[5,15]);
+  assert.deepEqual(yOnly.right_range,[10,30]);
+  const box=await configure({box_zoom:{x0:0.25,x1:0.75,y0:0.25,y1:0.75}});
+  assert.deepEqual(box.x_range,[3.75,6.25]);
+  assert.deepEqual(box.left_range,[7.5,12.5]);
+  const pan=await configure({pan:{dx:0.5,dy:-0.5}});
+  assert.equal(pan.drag_mode,'pan');
+  assert.deepEqual(pan.x_range,[5,7.5]);
+  assert.deepEqual((await f.run({action:'read'})).output.viewport,pan);
+  const resetY=await configure({zoom_action:'reset_y'});
+  assert.deepEqual(resetY.x_range,pan.x_range);
+  assert.deepEqual(resetY.left_range,baseline.left_range);
+  assert.deepEqual(resetY.right_range,baseline.right_range);
+  assert.equal((await configure({drag_mode:'zoom'})).drag_mode,'zoom');
+  assert.deepEqual(await configure({zoom_action:'reset_all'}),baseline);
+});
+
+test('navigator drags each handle and translates the selected interval',async()=>{
+  const f=chartFixture();
+  await f.run({series_add:[{y:'Value'}],options:{navigator:true}});
+  for (const [navigator,range] of [
+    [{left:0.2},[2,10]],[{right:0.6},[2,6]],[{shift:0.6},[4,8]],[{left:0.85,right:0.98},[8.5,9.8]],
+  ]) {
+    const result=await f.run({viewport:{navigator}});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+    assert.deepEqual(result.output.viewport.x_range.map(value=>Number(value.toFixed(5))),range);
+  }
+  const rejected=await f.run({horizontal:true,viewport:{navigator:{left:0.1}}});
+  assert.equal(rejected.error?.code,'CHART_OPTIONS_CONFLICT');
+  assert.equal(rejected.effect_possible,false);
+});
+
+test('invalid viewport combinations and disabled controls make no chart edits',async()=>{
+  const f=chartFixture({viewportDisabled:true});
+  await f.run({series_add:[{y:'Value'}]});
+  for (const viewport of [
+    {drag_mode:'pan',box_zoom:{x0:0.2,x1:0.5}},{drag_mode:'zoom',pan:{dy:0.4}},
+    {box_zoom:{x0:0.2}},{box_zoom:{x0:0.5,x1:0.2}},{pan:{dx:0}},{navigator:{left:0.2}},
+  ]) {
+    const result=await f.run({options:{title:'Keep original'},viewport});
+    assert.equal(result.error?.code,'CHART_OPTIONS_CONFLICT');
+    assert.equal(result.effect_possible,false);
+  }
+  for (const viewport of [{zoom_action:'zoom_in'},{drag_mode:'pan'}]) {
+    const result=await f.run({options:{title:'Keep original'},viewport});
+    assert.equal(result.error?.code,'CHART_VIEWPORT_UNAVAILABLE');
+    assert.equal(result.effect_possible,false);
+  }
+  assert.equal((await f.run({action:'read'})).output.options.title,'');
+});
+
+test('fields panel edits keep the complete source inventory while filtering',async()=>{
+  const f=chartFixture();
+  const panel=async fields_panel=>{
+    const result=await f.run({fields_panel});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+    assert.equal(result.output.fields.length,7);
+    return result.output.fields_panel;
+  };
+  assert.deepEqual(await panel({visible:false}),{
+    visible:false,width:260,sort:'none',search:'',visible_field_names:[],
+  });
+  const refused=await f.run({fields_panel:{width:320}});
+  assert.equal(refused.error?.code,'CHART_OPTIONS_CONFLICT');
+  assert.equal(refused.effect_possible,false);
+  assert.equal((await panel({visible:true,width:320,sort:'asc'})).visible_field_names[0],'City');
+  assert.equal((await panel({sort:'desc'})).visible_field_names[0],'Variant');
+  const filtered=await panel({search:'val'});
+  assert.deepEqual(filtered.visible_field_names,['Value']);
+  assert.deepEqual((await f.run({action:'read'})).output.fields_panel,filtered);
+  assert.deepEqual((await panel({search:'nothing matches'})).visible_field_names,[]);
+  assert.deepEqual(await panel({sort:'none',search:''}),{
+    visible:true,width:320,sort:'none',search:'',
+    visible_field_names:['Step','Value','Upper','Day','City','Flag','Variant'],
+  });
+});
+
+test('bubble receipts expose negative and zero sizes and the rendered templates',async()=>{
+  const templates={texttemplate:'%{customdata:%}<br>44.00',hovertemplate:'ж'.repeat(126)};
+  const f=chartFixture({markerSizes:[null,0,1],templates});
+  const result=await f.run({series_add:[{type:'bubble',y:'Value',size_field:'Upper'}]});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  const [bubble]=result.output.series;
+  assert.deepEqual(bubble.sample_points.map(point=>point.size),[null,0,1]);
+  assert.equal(bubble.text_template,templates.texttemplate);
+  assert.equal(bubble.hover_template,'ж'.repeat(120));
+});
+
+test('receipt validation refuses mismatched viewport, panel and moved-series visibility',async()=>{
+  const op=findStudioOp('dock_visualizer_chart');
+  const f=chartFixture();
+  await f.run({series_add:[{y:'Value'},{y:'Upper'}]});
+  const patch={
+    viewport:{drag_mode:'pan'},fields_panel:{width:320},
+    series_update:[{index:0,visible:false}],series_move:{from_index:0,to_index:'front'},
+  };
+  const result=await f.run(patch);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  const {document_id,workflow_id,node_id,output_port}=result.output;
+  const task={parameters:{...patch,document_id,workflow_id,node_id,output_port,return_to_scenario:true}};
+  op.validateReceipt(task,result);
+  for (const change of [
+    output=>{output.viewport.drag_mode='zoom';},
+    output=>{output.fields_panel.width=260;},
+    output=>{output.series[1].visible=true;},
+  ]) {
+    const wrong=structuredClone(result);
+    change(wrong.output);
+    assert.throws(()=>op.validateReceipt(task,wrong),/differs/);
+  }
+});
+
 test('configure returns axis settings and preserves the legacy X receipt',async()=>{
   const f=chartFixture();
   const x={column:'Step',labels_column:'City',scale:'linear'};
@@ -394,6 +551,8 @@ function assertDelivered(outcome) {
   const reply={...actionReply(result,{userProfile:true}),structuredContent:result};
   const delivered=boundedUserToolReply(reply,{tool,operationId:result.operation_id});
   assert.notEqual(delivered.isError,true,delivered.content[0].text);
+  assert.ok(outcome.output.viewport);
+  assert.ok(outcome.output.fields_panel);
   assert.ok(Buffer.byteLength(JSON.stringify(delivered))<=46_000);
 }
 
@@ -436,12 +595,18 @@ test('wide chart read and configure receipts retain bound fields within the MCP 
   const [column,labels_column,y,y_max,color_field,size_field]=bound;
   assertDelivered(await f.run({
     x:{column,labels_column},
-    series_add:[{type:'area_range',y,y_max,color_field},{type:'bubble',y,size_field}],
+    series_add:[{type:'area_range',y,y_max,color_field},{type:'bubble',y,size_field},
+      ...Array.from({length:12},(_,i)=>({name:'Series '+i,y}))],
   }));
   for (const request of [{action:'read'},{horizontal:true}]) {
     const result=await f.run(request);
     assertDelivered(result);
+    assert.equal(result.output.series_total,14);
+    assert.equal(result.output.series_truncated,false);
     assert.equal(result.output.fields_total,240);
+    const panel=result.output.fields_panel.visible_field_names;
+    assert.ok(panel.length<240);
+    assert.deepEqual(panel,columns.slice(0,panel.length).map(([name])=>name));
     assert.equal(result.output.fields_truncated,true);
     const names=result.output.fields.map(field=>field.name);
     assert.ok(names.length<240);
@@ -566,7 +731,7 @@ const viewGuid='22222222-2222-2222-2222-222222222222';
 
 function chartFixture({
   rowCount=3,heatmapZ=[[5,6,7]],maskSeriesEdits=false,maskDeletedPanel=false,staleSeriesTotal=false,
-  missFirstAddClick=false,tracePoints,unhydratedColorOnReopen=false,
+  missFirstAddClick=false,tracePoints,unhydratedColorOnReopen=false,markerSizes,templates,viewportDisabled=false,
   columns:fieldSpecs=[['Step',4],['Value',3],['Upper',3],['Day',2],['City',5],['Flag',1],['Variant',6]],
 }={}) {
   const ui=createStudioFixture();
@@ -619,7 +784,8 @@ function chartFixture({
   class ChartViewVendor {}
   class ChartView {}
   const base=Object.assign(new ChartView(),{
-    FStatus:4,FView:dom(chartRoot),FGridColumnsController:{GridColumnsStore:makeStore(rows)},
+    FStatus:4,FView:dom(chartRoot),FColumnsStore:{...makeStore(rows),getRange:()=>rows},
+    FGridColumnsController:{GridColumnsStore:makeStore(rows)},
     FParametresLinks:{XDataColumnName:'',LabelsColumnName:''},FParametres:{Data:{Inverted:false}},
     FSeries:{Store:makeStore([])},
   });
@@ -668,6 +834,70 @@ function chartFixture({
   });
 
   const plot=el(chartRoot,viewsTid+';ChartView;plot');
+  let fieldsVisible=true, width=260, search='', direction='';
+  const fieldPanelTid=viewsTid+';ChartView;';
+  const panelCmp={setWidth(value){width=value;},getWidth:()=>width};
+  const fieldsPanel=el(chartRoot,fieldPanelTid+'pnlFields',null,panelCmp);
+  fieldsPanel.checkVisibility=()=>fieldsPanel.isConnected && fieldsVisible;
+  const fieldsToggle=el(chartRoot,fieldPanelTid+'btnShowFieldList',()=>{fieldsVisible=!fieldsVisible;},{});
+  Object.defineProperty(components.get(fieldsToggle.id),'pressed',{get:()=>fieldsVisible});
+  const fieldFilter=el(fieldsPanel,fieldPanelTid+'txtFilterFields');
+  const fieldInput=el(fieldFilter,null,()=>{},null,'input');
+  Object.defineProperty(fieldInput,'value',{get:()=>search});
+  fieldFilter.querySelector=selector=>selector==='input'?fieldInput:null;
+  el(fieldFilter,fieldPanelTid+'txtFilterFields;trg_ClearFilterTrigger',()=>{search='';});
+  const store=base.FGridColumnsController.GridColumnsStore;
+  const sorters={
+    getAt:()=>direction?{getProperty:()=>'DisplayName',getDirection:()=>direction}:undefined,
+    clear:()=>{direction='';},
+  };
+  Object.assign(store,{
+    getSorters:()=>sorters,
+    sort(property,value){assert.equal(property,'DisplayName');direction=value;},
+    isFiltered:()=>Boolean(search),
+    getRange(){
+      const result=rows.filter(row=>row.data.DisplayName.toLowerCase().includes(search.toLowerCase()));
+      return direction?result.sort((a,b)=>(direction==='ASC'?1:-1)*a.data.DisplayName.localeCompare(b.data.DisplayName)):result;
+    },
+  });
+  const dragArea=el(plot,null), sliderBG=el(plot,null), slideBox=el(plot,null);
+  const sliderLeft=el(plot,null), sliderRight=el(plot,null);
+  dragArea.rect={x:170,y:100,width:400,height:300};
+  sliderBG.rect={x:170,y:450,width:400,height:36};
+  const layoutAxes=['xaxis','yaxis','yaxis2'];
+  const initialRanges=[[0,10],[0,20],[0,40]];
+  const viewRanges=initialRanges.map(range=>[...range]);
+  const autorange=[true,true,true];
+  let dragMode='zoom', mousePoint, dragStart;
+  const setRange=(axis,range)=>{
+    viewRanges[axis]=range;
+    autorange[axis]=false;
+  };
+  const zoomBy=factor=>viewRanges.forEach(([min,max],axis)=>{
+    const inset=(max-min)*(1-factor)/2;
+    setRange(axis,[min+inset,max-inset]);
+  });
+  const reset=axes=>axes.forEach(axis=>{
+    viewRanges[axis]=[...initialRanges[axis]];
+    autorange[axis]=true;
+  });
+  for (const [mode,button] of [['zoom','btnPointer'],['pan','btnHand']]) {
+    const control=el(chartRoot,fieldPanelTid+button,()=>{dragMode=mode;rerender();},{
+      isDisabled:()=>viewportDisabled || !series.length,
+    });
+    Object.defineProperty(components.get(control.id),'pressed',{get:()=>dragMode===mode});
+  }
+  for (const [button,action] of [
+    ['btnZoomIn',()=>zoomBy(0.5)],['btnZoomOut',()=>zoomBy(2)],
+    ['btnZoomReset',()=>reset([0,1,2])],['btnZoomYReset',()=>reset([1,2])],
+  ]) {
+    el(chartRoot,fieldPanelTid+button,()=>{action();rerender();},{isDisabled:()=>viewportDisabled || !series.length});
+  }
+  plot.querySelector=selector=>({
+    '.nsewdrag':dragArea,'.rangeslider-bg':sliderBG,'.rangeslider-slidebox':slideBox,
+    '.rangeslider-grabber-min':sliderLeft,'.rangeslider-grabber-max':sliderRight,
+  })[selector]??null;
+  let legend=[];
   const emptyLinks=()=>({YDataColumnName:'',YHighDataColumnName:'',YColorDataColumnName:'',BubbleDataColumnName:''});
   let lastSeriesCount=0;
   const rerender=()=>{
@@ -675,6 +905,8 @@ function chartFixture({
     base.FSeries.Store=makeStore(series,{totalCount});
     lastSeriesCount=series.length;
     const traces=[], owners=[];
+    for (const item of legend) item.remove();
+    legend=[];
     const horizontal=base.FParametres.Data.Inverted;
     for (const row of series) {
       if (!row.data.SerieLinks.YDataColumnName || !rowCount) continue;
@@ -682,8 +914,19 @@ function chartFixture({
       const range=type===4 || type===6;
       const kind=type===3||type===12?'bar':type===9?'waterfall':type===13?'heatmap':'scatter';
       for (let i=0;i<(range?2:1);i++) {
-        const trace={uid:String(traces.length),type:kind,visible:true,
+        const trace={uid:String(traces.length),type:kind,visible:row.data.Visible===false?'legendonly':true,
           x:tracePoints??(horizontal?[20,30,40]:[1,2,3]),y:tracePoints??(horizontal?[1,2,3]:[20,30,40])};
+        if (type===7 && markerSizes) trace.marker={size:markerSizes};
+        if (templates) Object.assign(trace,templates);
+        if (!i && options.legend!==0) {
+          const toggle=el(plot,null,()=>{
+            assert.ok(realMouse,'Click the Plotly legend');
+            row.data.Visible=row.data.Visible===false;
+            rerender();
+          });
+          toggle.__data__=[{trace}];
+          legend.unshift(toggle);
+        }
         if (range) trace.fill=i?'tonexty':'none';
         if (type===10) Object.assign(trace,{mode:'none',error_x:{},error_y:{}});
         if (type===12) trace.base=[10,20,30];
@@ -696,8 +939,17 @@ function chartFixture({
     plot._fullData=traces;
     const axis={type:['linear','log','date'][axes[0].scale],
       ticktext:base.FParametresLinks.LabelsColumnName?['A','B','C']:[]};
-    plot._fullLayout={[horizontal?'yaxis':'xaxis']:axis};
-    plot.querySelectorAll=selector=>traces.filter(trace=>selector.includes('.'+trace.type+'layer')).map(trace=>({
+    plot._fullLayout={dragmode:dragMode,[horizontal?'yaxis':'xaxis']:axis};
+    for (const [i,key] of layoutAxes.entries()) {
+      plot._fullLayout[key]={...plot._fullLayout[key],range:viewRanges[i],autorange:autorange[i]};
+    }
+    plot._fullLayout.xaxis.rangeslider={visible:options.navigator && !horizontal,range:initialRanges[0]};
+    const [min,max]=viewRanges[0].map(value=>170+40*value);
+    sliderLeft.rect={x:min-5,y:450,width:10,height:36};
+    sliderRight.rect={x:max-5,y:450,width:10,height:36};
+    slideBox.rect={x:min+5,y:450,width:max-min-10,height:36};
+    plot.querySelectorAll=selector=>selector==='.legend .traces .legendtoggle'?legend:
+      traces.filter(trace=>trace.visible===true && selector.includes('.'+trace.type+'layer')).map(trace=>({
       classList:{contains:cls=>cls==='trace'+trace.uid},querySelector:()=>({}),
     }));
     base.FChart={View:dom(plot),FSeriesControler:{GetSerieByTraceIndex:i=>owners[i]}};
@@ -963,12 +1215,46 @@ function chartFixture({
       }
       if (observedStep!=='render' || waited++>10) throw Error('Fixture unexpectedly waited');
     },
-    mouse:{click:async(x,y)=>{
-      realMouse=true;
-      try { await document.elementFromPoint(x,y).click(); } finally { realMouse=false; }
-    }},
+    keyboard:{
+      press:async key=>assert.equal(key,'ControlOrMeta+a'),
+      type:async text=>{search=text;},
+    },
+    mouse:{
+      click:async(x,y)=>{
+        realMouse=true;
+        try { await document.elementFromPoint(x,y).click(); } finally { realMouse=false; }
+      },
+      move:async(x,y)=>{mousePoint={x,y};},
+      down:async()=>{dragStart=mousePoint;},
+      up:async()=>{
+        const {x,y}=dragStart, dx=mousePoint.x-x, dy=mousePoint.y-y;
+        const hit=document.elementFromPoint(x,y);
+        const [min,max]=viewRanges[0];
+        if (hit===sliderLeft) setRange(0,[min+dx/40,max]);
+        else if (hit===sliderRight) setRange(0,[min,max+dx/40]);
+        else if (hit===slideBox) setRange(0,[min+dx/40,max+dx/40]);
+        else {
+          assert.equal(hit,dragArea);
+          viewRanges.forEach(([lo,hi],i)=>{
+            const delta=i?dy:dx;
+            if (!delta) return;
+            const size=i?300:400;
+            const shift=(hi-lo)*delta/size;
+            if (dragMode==='pan') setRange(i,[lo+shift,hi+shift]);
+            else {
+              const offset=((i?y-100:x-170)/size)*(hi-lo);
+              setRange(i,[lo+offset,lo+offset+shift]);
+            }
+          });
+        }
+        rerender();
+      },
+    },
   };
-  const execute=async code=>structuredClone(await runInNewContext(code,clock)(page));
+  const execute=async code=>{
+    waited=0;
+    return structuredClone(await runInNewContext(code,clock)(page));
+  };
   const runtime=createActionRuntime({
     ...workspaceContext,pinned:{actions:new Map(),selectors:new Map()},execute,
   });

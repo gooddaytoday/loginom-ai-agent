@@ -124,10 +124,25 @@ export function planChart(task,state,fields,normalize) {
     || request.options?.navigator===true && horizontal) return refusal('CHART_OPTIONS_CONFLICT');
   options.background_color=normalize('background_color',options.background_color);
 
+  const {viewport,fields_panel:panel}=request;
+  if (viewport) {
+    const {box_zoom:box,pan,navigator,drag_mode}=viewport;
+    const validPair=(start,end)=>start===undefined && end===undefined || start<end;
+    if (box && (pan || drag_mode==='pan' || !validPair(box.x0,box.x1)
+        || !validPair(box.y0,box.y1) || box.x0===undefined && box.y0===undefined)
+      || pan && (drag_mode==='zoom' || !pan.dx && !pan.dy)
+      || navigator && (!options.navigator || horizontal || !Object.keys(navigator).length
+        || navigator.left!==undefined && navigator.right!==undefined && navigator.left>=navigator.right))
+      return refusal('CHART_OPTIONS_CONFLICT');
+  }
+  if (panel && (panel.visible??state.fields_panel?.visible)===false
+    && Object.keys(panel).some(key=>key!=='visible')) return refusal('CHART_OPTIONS_CONFLICT');
+
   const series=state.series.map(row=>({...row}));
+  const visibility=state.series.map((_,i)=>({current:state.seriesVisibility?.[i]??true}));
   const updates=[], additions=[];
   for (const patch of [...request.series_update??[],...request.series_add??[]]) {
-    const {index,...changes}=patch;
+    const {index,visible,...changes}=patch;
     const old=index===undefined?null:series[index];
     if (index!==undefined && !old) return refusal('CHART_SERIES_OUT_OF_RANGE');
     const type=changes.type??old?.type??'line';
@@ -151,23 +166,33 @@ export function planChart(task,state,fields,normalize) {
     if (!old) {
       additions.push(row);
       series.push(row);
+      visibility.push({current:true});
     } else {
-      updates.push({index,row:{name:old.name,...changes,type}});
+      if (visible!==undefined) visibility[index].target=visible;
+      if (Object.keys(changes).length) updates.push({index,row:{name:old.name,...changes,type}});
       series[index]=row;
     }
   }
-  const move=request.series_move;
+  const requestedMove=request.series_move;
+  const move=requestedMove && {from_index:requestedMove.from_index,
+    to_index:requestedMove.to_index==='front'?series.length-1:requestedMove.to_index==='back'?0:requestedMove.to_index};
   if (move) {
     if (move.from_index>=series.length || move.to_index>=series.length) return refusal('CHART_SERIES_OUT_OF_RANGE');
     series.splice(move.to_index,0,series.splice(move.from_index,1)[0]);
+    visibility.splice(move.to_index,0,visibility.splice(move.from_index,1)[0]);
   }
   const deletes=request.series_delete==='all'?series.map((_,i)=>i):[...new Set(request.series_delete??[])];
   if (deletes.some(i=>i>=series.length)) return refusal('CHART_SERIES_OUT_OF_RANGE');
   const remaining=series.filter((_,i)=>!deletes.includes(i));
+  const visibilityEdits=visibility.filter((_,i)=>!deletes.includes(i)).flatMap(({current,target},index)=>
+    target===undefined?[]:[{index,current,target}]);
+  if (options.legend==='none' && visibilityEdits.some(({current,target})=>current!==target))
+    return refusal('CHART_OPTIONS_CONFLICT');
+  if (viewport && !remaining.length) return refusal('CHART_VIEWPORT_UNAVAILABLE');
   const heatmap=remaining.some(row=>row.type==='heatmap');
   if (axes.x.scale==='datetime' && heatmap) return refusal('CHART_HEATMAP_DATETIME_UNSUPPORTED');
   return {
-    axes,options,series:remaining,updates,additions,move,deletes,horizontal,
+    axes,options,series:remaining,updates,additions,move,deletes,horizontal,visibilityEdits,
     axesFirst:state.axes.x.scale==='datetime' && heatmap,
   };
 }

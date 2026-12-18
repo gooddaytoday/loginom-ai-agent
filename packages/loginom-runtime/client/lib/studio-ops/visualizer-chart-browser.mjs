@@ -1,5 +1,5 @@
 // Serialized with shared-browser.mjs into the prepared Studio document.
-export async function chartSurface(rt,{task,step,arg,port,view,modal},renderSeries,makeControls) {
+export async function chartSurface(rt,{task,step,arg,port,view,modal},renderSeries,makeControls,inspectUi) {
   const {need,visible,all,exact,one,native,hitPoint,requireSession,classifyOverlays,readCompleteStoreRows}=rt;
   const q=task.parameters;
   let session;
@@ -203,12 +203,20 @@ export async function chartSurface(rt,{task,step,arg,port,view,modal},renderSeri
   if (model.FActiveViewGuid!==view || base?.constructor?.name!=='ChartView' || base.FStatus!==4
     || !root.contains(chartRoot) || !visible(chartRoot) || !/;ChartView(?:-\d+)?$/.test(tag(chartRoot))) return null;
   const horizontal=base.FParametres?.Data?.Inverted;
+  const ui=(name,value)=>inspectUi(rt,name,value,{
+    base,chartRoot,component,ending,button,
+    records:name==='legend'?readSeriesStore(base.FSeries.Store)?.filter(record=>!record.data.Deleted):undefined,
+  });
   if (step==='chart') {
     if (!clear() || typeof horizontal!=='boolean' || typeof arg==='boolean' && arg!==horizontal) return null;
-    const columns=readCompleteStoreRows(base.FGridColumnsController.GridColumnsStore,{maxItems:10000});
+    const columns=readCompleteStoreRows(base.FColumnsStore,{maxItems:10000});
     need(columns.complete,'Chart store is incomplete');
     const fields=columns.items.map(({data:r})=>makeField(r.Name,r.DisplayName,r.DataType));
-    return {horizontal,fields};
+    const series=readSeriesStore(base.FSeries.Store);
+    return series?{horizontal,fields,
+      seriesVisibility:series.filter(record=>!record.data.Deleted).map(record=>record.data.Visible!==false),
+      fields_panel:ui('fields_state'),
+    }:null;
   }
   if (step==='remember') {
     need(clear(),'Chart is obscured');
@@ -217,7 +225,9 @@ export async function chartSurface(rt,{task,step,arg,port,view,modal},renderSeri
   }
   if (step==='recover') {
     need(clear() && proof.base===base
-      && JSON.stringify(renderChart(proof.observation))===JSON.stringify(proof.series),'Chart proof changed');
+      && JSON.stringify(renderChart(proof.observation))===JSON.stringify(proof.series)
+      && JSON.stringify(ui('viewport_state'))===JSON.stringify(proof.viewport)
+      && JSON.stringify(ui('fields_state'))===JSON.stringify(proof.fields_panel),'Chart proof changed');
     return proof.result;
   }
   if (step==='recover_settings') {
@@ -227,6 +237,8 @@ export async function chartSurface(rt,{task,step,arg,port,view,modal},renderSeri
     return proof.result;
   }
   if (step==='render') return clear()?renderChart(arg):null;
+  if (step.startsWith('viewport_') || step.startsWith('field') || ['toolbar','drag_mode','legend','gesture'].includes(step))
+    return clear()?ui(step,arg):null;
   if (step==='invert' || step==='open_editor') {
     if (!clear()) return null;
     const editorButton={axes:'btnAxesOptions',series:'btnSeriesOptions',options:'btnChartOptions'};
