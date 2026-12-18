@@ -67,6 +67,17 @@ test('explicit duplicate addition, rename, clone, copy, cut, paste and scoped de
   assert.equal((await f.run({action:'card_paste'})).error?.code,'DQ_CLIPBOARD_EMPTY');
 });
 
+test('refuses a mixed Cut clipboard before opening Paste or moving either card',async t=>{
+  const f=await fixture(t,{other:true,mixedClipboard:true});
+  const before=f.cardsByPort();
+  const result=await f.run({action:'card_paste',target_output_port:'Output_Data-1'});
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.error?.code,'VISUALIZER_CARD_NOT_FOUND');
+  assert.equal(f.pasteInvocations(),0);
+  assert.deepEqual(f.cardsByPort(),before);
+  assert.deepEqual(await f.clipboardIds(),[first,second]);
+});
+
 test('can add the first card when Studio has no card descriptor collection yet',async t=>{
   const f=await fixture(t,{empty:true});
   assert.equal((await success(f,'cards_list')).cards_total,0);
@@ -105,6 +116,26 @@ test('reports use GUIDs, create nested groups and remove only the registration',
   assert.equal((await success(f,'report_show',{view_guid:first,group_path:[]})).reports.length,2);
 });
 
+test('opens a nested placement from the Reports root when the context menu omits it',async t=>{
+  const f=await fixture(t,{omitNestedReports:true});
+  const group_path=['Quality','Weekly'];
+  await success(f,'report_add',{view_guid:first,group_path});
+  await success(f,'report_delete',{view_guid:first,group_path:['Quality']});
+  const result=await success(f,'report_show',{view_guid:first,group_path});
+  assert.deepEqual(result.group_path,group_path);
+  assert.equal(result.reports_total,1);
+});
+
+test('refuses disabled report reload without waiting for the disabled command',async t=>{
+  const f=await fixture(t,{disabledReload:true});
+  await success(f,'report_add',{view_guid:first});
+  const result=await f.run({action:'report_reload',view_guid:first});
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.error?.code,'VISUALIZER_PREFLIGHT');
+  assert.equal(f.atGraph(),true);
+  assert.deepEqual(f.waitedSteps,[]);
+});
+
 test('CheckedMenu selects XLSX/HTML before the main QualityView click',async t=>{
   const f=await fixture(t);
   for (const [format,target] of [['xlsx','continuous'],['html','summary'],['xlsx','discrete']]) {
@@ -140,6 +171,15 @@ test('detail targets the embedded table and supports a field and metric selectio
   assert.equal((await absent.run({action:'export',format:'xlsx',calculate_if_needed:false})).error?.code,'DQ_EXPORT_UNAVAILABLE');
   assert.equal(absent.downloads(),0);
   assert.deepEqual(await absent.exportFiles(),[]);
+});
+
+test('finds a virtualized field and scrolls to the metric before exporting its detail rows',async t=>{
+  const f=await fixture(t,{offscreenDetail:true});
+  const result=await success(f,'export',{
+    format:'html',target:'detail',field:'Late field',metric:'Пропуски',
+  });
+  assert.equal(await readFile(join(f.artifacts,result.export.relative_path),'utf8'),
+    '<!DOCTYPE html><html><table><tr><td>12</td></tr><tr><td>87</td></tr></table></html>');
 });
 
 test('keeps an open detail selection for a second export of the same view',async t=>{
@@ -231,6 +271,7 @@ async function fixture(t,options={}) {
   t.after(()=>rm(artifacts,{recursive:true,force:true}));
   const metadata=workspaceContext.studioWorkspace.metadata;
   metadata.artifacts=artifacts;
+  Object.assign(globals,{setTimeout,clearTimeout});
   const body=document.body, prefix='MF;TF-1', nodeTid=prefix+';Graph;Source';
   const viewsTid=prefix+';ViewsForm', reportsTid=prefix+';ReportsForm';
   const crumbTid=prefix+';Navigation>Сценарий';
@@ -251,9 +292,10 @@ async function fixture(t,options={}) {
   let resolveDownload, lost=options.disconnect, lastStep;
   const exportSteps=[];
   const menus=[];
-  const sourceClicks=[];
-  let addMenuOpens=0;
+  const sourceClicks=[], waitedSteps=[];
+  let addMenuOpens=0, pasteInvocations=0;
   const dismiss=()=>{ for (const menu of menus.splice(0)) menu.el.dom.remove(); };
+  globals.Ext.menu={Manager:{hideAll:dismiss}};
   const el=(parent,tid,click,{ext={},tag='div',text='',className=''}={})=>{
     const element=ui.addElement(parent,tag,{tid,text,className,ext});
     element.rect={x:20+seq++*26,y:40,width:24,height:24};
@@ -283,6 +325,21 @@ async function fixture(t,options={}) {
   class QualityView {}
   const sourceRows=new Map(options.empty?[]:[[first,{name:'Качество данных',port:0}]]);
   if (options.other) sourceRows.set(second,{name:'Chart',port:0,other:true});
+  function makeClipboard(cut,ids) {
+    return {Cut:cut,Nodes:ids.map(id=>({
+      get_Guid:async()=>id,
+      get_Vendor:async()=>sourceRows.get(id)?.other?new ChartViewVendor():new QualityViewVendor(),
+    }))};
+  }
+  if (options.mixedClipboard) clipboard=makeClipboard(true,[first,second]);
+  globals.bg.viewers={common:{ModelViewsClipboard:{
+    GetBuffer() {
+      const current=clipboard;
+      if (current?.Cut) clipboard=null;
+      return current;
+    },
+    SetBuffer(buffer) { clipboard=buffer; },
+  }}};
   const reportsTree=Object.assign(new ReportsTreeNode(),{ParentNode:pkg,entries:new Set(),children:new Map()});
   const getGroup=(parent,name)=>parent.children.get(name);
   const nextId=()=>second.slice(0,-5)+String(++seq).padStart(5,'0');
@@ -362,6 +419,8 @@ async function fixture(t,options={}) {
     selected=[];
     const model=Object.assign(new ViewsForm(),{FView:dom(viewsRoot),FModelNode:node.data,FCardsContextMenu:{},Items:{},FPortList:{}});
     controller.FController=model;
+    model.FReports=reportsTree;
+    model.DoShowNode=group=>openReport(group);
     for (const [index,port] of ports.entries()) {
       const panel=el(viewsRoot,viewsTid+';cntPorts;'+port.FGuid);
       model.FPortList[port.FGuid]={Panel:{...dom(panel),title:'Port '+index}};
@@ -399,7 +458,7 @@ async function fixture(t,options={}) {
       btnDelete:()=>removeCards([...selected]),btnDeleteAll:()=>removeCards([...sourceRows.keys()]),
     });
     function setClipboard(cut) {
-      clipboard={cut,ids:[...selected]};
+      clipboard=makeClipboard(cut,selected);
       paste.disabled=false;
       paste.menu={};
     }
@@ -409,22 +468,27 @@ async function fixture(t,options={}) {
         openViews();
       });
     }
-    function pasteInto(port) {
+    async function pasteInto(port) {
+      pasteInvocations++;
       dismiss();
       if (port===2) {
         modal('Выбран несовместимый с портом визуализатор','ok',()=>{});
         return;
       }
-      for (const id of clipboard.ids) {
+      for (const card of clipboard.Nodes) {
+        const id=await card.get_Guid();
         const row=sourceRows.get(id);
-        if (clipboard.cut) row.port=port;
+        if (clipboard.Cut) row.port=port;
         else sourceRows.set(nextId(),{...row,port});
       }
-      if (clipboard.cut) clipboard=null;
+      if (clipboard.Cut) clipboard=null;
       openViews();
     }
     const paste=cmp(el(viewsRoot,viewsTid+';btnPaste',()=>pasteInto(0),{ext:{disabled:!clipboard,menu:clipboard?{}:null}}));
-    paste.showMenu=()=>{paste.menu=menu(outputs.map((_,i)=>({label:'Port '+i,invoke:()=>pasteInto(i)})));};
+    paste.showMenu=()=>{
+      pasteInvocations++;
+      paste.menu=menu(outputs.map((_,i)=>({label:'Port '+i,invoke:()=>pasteInto(i)})));
+    };
   }
 
   function openQuality(model,desc,id) {
@@ -436,21 +500,56 @@ async function fixture(t,options={}) {
     model.FActiveViewGuid=id;
     el(qualityRoot,prefix+';Navigation>Визуализаторы',openViews);
     const toolbar=el(qualityRoot,viewTid+';tlbQualityTools');
-    let active='summary', detailSelected=false;
+    let active='summary', detailRows=null;
     const tabs=[];
-    const row=el(qualityRoot,null,undefined,{tag:'tr'});
-    el(row,viewTid+';colOverviewIndex',undefined,{tag:'td',text:'0'});
-    el(row,null,undefined,{tag:'td',text:'Label'});
-    const metric=el(qualityRoot,viewTid+';qvitNullCount_0',()=>{detailSelected=true;});
-    metric.style.display='none';
+    const grids=Object.fromEntries(Object.entries({
+      summary:'grdOverviewFields',discrete:'grdDiscreteFields',continuous:'grdContinueFields',
+    }).map(([target,tid])=>[target,el(qualityRoot,viewTid+';'+tid,undefined,{ext:{}})]));
+    function summaryRow(index,label) {
+      const row=el(grids.summary,null,undefined,{tag:'tr'});
+      el(row,viewTid+';colOverviewIndex',undefined,{tag:'td',text:String(index)});
+      el(row,null,undefined,{tag:'td',text:label});
+      return row;
+    }
+    const row=summaryRow(0,'Label');
+    let lateRow;
+    if (options.offscreenDetail) {
+      const records=[{index:0},{index:29}];
+      Object.assign(cmp(grids.summary),{
+        getStore:()=>({getRange:()=>records}),
+        getView:()=>({getNode:record=>record===records[0]?row:lateRow}),
+        ensureVisible(record,{callback}) {
+          assert.equal(record,records[1]);
+          row.remove();
+          lateRow=summaryRow(29,'Late field');
+          callback?.(true,record,lateRow);
+        },
+      });
+    }
+    const index=options.offscreenDetail?29:0;
+    const metric=el(grids.discrete,viewTid+';qvitNullCount_'+index,()=>{
+      detailRows=options.offscreenDetail?[12,87]:[];
+    });
+    const setTab=target=>{
+      active=target;
+      for (const [name,grid] of Object.entries(grids)) grid.style.display=name===target?'':'none';
+    };
+    setTab(active);
+    if (options.offscreenDetail) {
+      let clipped=true;
+      const elementFromPoint=document.elementFromPoint.bind(document);
+      document.elementFromPoint=(x,y)=>{
+        const hit=elementFromPoint(x,y);
+        return hit===metric && clipped?grids.discrete:hit;
+      };
+      metric.scrollIntoView=()=>{clipped=false;};
+    }
     for (const [target,key] of Object.entries({
       summary:'btnOverview',discrete:'btnDiscreteFields',continuous:'btnContinueFields',
     })) {
       const button=cmp(el(toolbar,viewTid+';'+key,()=>{
-        active=target;
+        setTab(target);
         for (const tab of tabs) tab.pressed=tab===button;
-        row.style.display=active==='summary'?'':'none';
-        metric.style.display=active==='discrete'?'':'none';
       },{ext:{pressed:target==='summary'}}));
       tabs.push(button);
     }
@@ -469,7 +568,12 @@ async function fixture(t,options={}) {
           async saveAs(path) {
             await options.beforeSaveAs?.();
             if (options.stageSymlink) await symlink(options.stageSymlink,path);
-            else await writeFile(path,options.bytes??files[format]);
+            else {
+              const records=detail && detailRows?.length
+                ? '<!DOCTYPE html><html><table>'+detailRows.map(id=>'<tr><td>'+id+'</td></tr>').join('')+'</table></html>'
+                : files[format];
+              await writeFile(path,options.bytes??records);
+            }
           },
           async failure() { return options.downloadFailure?'canceled':null; },
           async delete() { downloadDeletes++; },
@@ -500,7 +604,7 @@ async function fixture(t,options={}) {
     }
     if (options.detail) showDetail();
     el(toolbar,viewTid+';detail',()=>{
-      assert.ok(detailSelected);
+      assert.ok(detailRows);
       showDetail();
     },{ext:{text:'Детализация'}});
   }
@@ -547,8 +651,13 @@ async function fixture(t,options={}) {
       ...(group.entries.has(id)?[group]:[]),
       ...[...group.children.values()].flatMap(placements),
     ];
-    const matches=placements(reportsTree);
-    const choices=[...reportsTree.children].filter(([,group])=>placements(group).length)
+    const visiblePlacements=group=>options.omitNestedReports
+      ? (group.entries.has(id)?[group]:[])
+      : placements(group);
+    const matches=options.omitNestedReports
+      ? [reportsTree,...reportsTree.children.values()].flatMap(visiblePlacements)
+      : placements(reportsTree);
+    const choices=[...reportsTree.children].filter(([,group])=>visiblePlacements(group).length)
       .map(([label,group])=>({label,invoke:()=>openReport(group,id)}));
     if (reportsTree.entries.has(id))
       choices.push({label:'Без группы',invoke:()=>openReport(reportsTree,id)});
@@ -562,7 +671,7 @@ async function fixture(t,options={}) {
     dismiss();
     controller.FController.FViewersContextMenu=menu([
       {label:'Перейти к исходному визуализатору',suffix:'mn.i',invoke:openViews},
-      {label:'Перечитать данные',suffix:'btnReloadViewData',invoke:()=>{
+      {label:'Перечитать данные',suffix:'btnReloadViewData',disabled:options.disabledReload,invoke:()=>{
         modal('Перевыполнение расчетов может занять продолжительное время. Продолжить?','yes',()=>{});
       }},
       {label:'Удалить',suffix:'btnDelete',invoke:()=>{
@@ -616,7 +725,10 @@ async function fixture(t,options={}) {
       const value=typeof code==='string'?runInNewContext(code,globals):runInNewContext('('+code+')()',globals);
       return structuredClone(await value);
     },
-    async waitForTimeout() { throw Error('Fixture unexpectedly waited at '+lastStep); },
+    async waitForTimeout() {
+      waitedSteps.push(lastStep);
+      throw Error('Fixture unexpectedly waited at '+lastStep);
+    },
     waitForEvent() { return new Promise(resolve=>{resolveDownload=resolve;}); },
     mouse:{
       click:async(x,y,options)=>document.elementFromPoint(x,y).click(options),
@@ -648,5 +760,8 @@ async function fixture(t,options={}) {
   const run=(patch,settings)=>runtime.runStudioOp(op(),{operation_id:'manage-'+(++operation),document_id:'doc-1',
     workflow_id:'wf-1',node_id:'source',output_port:'Output_Data-0',...patch},settings);
   return {run,runtime,artifacts,downloads:()=>downloaded,downloadDeletes:()=>downloadDeletes,exportSteps,
+    waitedSteps,pasteInvocations:()=>pasteInvocations,
+    cardsByPort:()=>outputs.map((_,port)=>[...sourceRows].filter(([,row])=>row.port===port).map(([id])=>id)),
+    clipboardIds:()=>Promise.all(clipboard.Nodes.map(card=>card.get_Guid())),
     atGraph:()=>controller.FController===scenario,exportFiles:()=>readdir(join(artifacts,'data-quality-exports'))};
 }

@@ -91,6 +91,26 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
     }
     return added.map(row=>row.view_guid);
   }
+  if (step==='dq_clipboard_check') {
+    if (!clear || model.FActiveViewGuid) return null;
+    const clipboard=globalThis.bg?.viewers?.common?.ModelViewsClipboard;
+    if (typeof clipboard?.GetBuffer!=='function' || typeof clipboard.SetBuffer!=='function')
+      return {refusal:'DQ_CLIPBOARD_EMPTY'};
+    const buffer=clipboard.GetBuffer();
+    // Studio consumes a Cut buffer on read. Restore it before inspecting its nodes.
+    if (buffer?.Cut) clipboard.SetBuffer(buffer);
+    const nodes=buffer?.Nodes;
+    if (!Array.isArray(nodes) || !nodes.length) return {refusal:'DQ_CLIPBOARD_EMPTY'};
+    try {
+      for (const node of nodes) {
+        const vendor=await node?.get_Vendor?.();
+        if (vendor?.constructor?.name!=='QualityViewVendor') return {refusal:'VISUALIZER_CARD_NOT_FOUND'};
+      }
+    } catch {
+      return {refusal:'VISUALIZER_CARD_NOT_FOUND'};
+    }
+    return {checked:true};
+  }
   if (step==='dq_clipboard_ready') {
     const paste=await shared('button_state','btnPaste');
     return paste && !paste.disabled && arg.every(id=>descriptions.some(([key,d])=>
@@ -113,19 +133,51 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
     if (!clear || !button) return null;
     return step==='dq_tab_active'?button.pressed===true:{active:button.pressed===true,point:point(el)};
   }
-  if (step==='dq_field_index') {
+  async function findQualityCell(root,find,deadline) {
+    const rendered=find();
+    if (rendered || !root) return rendered;
+    const inner=one(all('[data-tid$=";grd-1"]',root),'Data Quality grid');
+    const grid=[native(inner),native(root)].find(cmp=>typeof cmp?.ensureVisible==='function');
+    const view=grid?.getView?.();
+    const records=grid?.getStore?.()?.getRange?.();
+    if (!view?.getNode || !records) return null;
+    for (const record of records) {
+      if (view.getNode(record)) continue;
+      const remaining=deadline-Date.now();
+      if (remaining<=0 || classifyOverlays().hasBlockingOverlay) break;
+      // The grid renders buffered rows when ensureVisible completes.
+      let timer;
+      try {
+        await new Promise(resolve=>{
+          timer=setTimeout(resolve,remaining);
+          grid.ensureVisible(record,{select:false,focus:false,callback:resolve});
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+      const cell=find();
+      if (cell) return cell;
+    }
+    return null;
+  }
+  if (step==='dq_field_index' || step==='dq_metric') {
     if (!clear) return null;
-    const indices=all('[data-tid]',scope).filter(el=>/colOverviewIndex(?:[_;-]\d+)?$/.test(tag(el)));
-    const match=indices.filter(el=>{
+    const field=step==='dq_field_index';
+    const grids={summary:'grdOverviewFields',discrete:'grdDiscreteFields',continuous:'grdContinueFields'};
+    const grid=control(scope,grids[field?'summary':arg.tab]);
+    const cell=await findQualityCell(grid,()=>one(all('[data-tid]',grid??scope).filter(el=>{
+      if (!field) return ends(el,arg.id);
+      if (!/colOverviewIndex(?:[_;-]\d+)?$/.test(tag(el))) return false;
       const row=el.closest('tr,[role="row"]');
       return row && all('td,[role="gridcell"]',row).some(cell=>text(cell)===arg);
-    });
-    const index=text(one(match,'Data Quality field index'));
-    return {index:/^\d+$/.test(index)?index:null};
-  }
-  if (step==='dq_metric') {
-    if (!clear) return null;
-    return {point:point(one(all('[data-tid]',scope).filter(el=>ends(el,arg)),'Data Quality metric cell'))};
+    }),field?'Data Quality field index':'Data Quality metric cell'),task.deadline-5000);
+    if (classifyOverlays().hasBlockingOverlay) return null;
+    if (field) {
+      const index=text(cell);
+      return {index:/^\d+$/.test(index)?index:null};
+    }
+    if (cell && !point(cell)) cell.scrollIntoView?.({block:'nearest',inline:'nearest',behavior:'instant'});
+    return {point:point(cell)};
   }
   const preview=control(scope,'pnlPreview');
   const detailGrid=preview && all('[data-tid]',preview)
@@ -166,7 +218,7 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
 }
 
 export async function runQualityManage(page,task,runtime,poll,evaluate,surface,baseSurface,
-  qualityReportSurface,reportSurface,runReport,download,receipt,boundListing) {
+  qualityReportSurface,reportSurface,runReport,runQualityReport,download,receipt,boundListing) {
   const q=task.parameters;
   const {document_id,workflow_id,node_id,output_port,action}=q;
   let changed=false, launched=false, returned=false, stage='scenario', view;
@@ -269,7 +321,7 @@ export async function runQualityManage(page,task,runtime,poll,evaluate,surface,b
       if (exported.refusal) return await refuse(exported.refusal);
       details={view_guid:view,export:exported};
     } else if (action.startsWith('report_')) {
-      details=await runReport(page,task,ui,view);
+      details=await runQualityReport(page,task,ui,view,runReport);
       if (details.refusal) return await refuse(details.refusal.replace(/^CHART_/, 'DQ_'));
     } else if (action==='cards_list') {
       details=boundListing('cards',inventory.cards);
@@ -283,6 +335,8 @@ export async function runQualityManage(page,task,runtime,poll,evaluate,surface,b
     } else if (action==='card_paste') {
       const button=await wait('button_state','btnPaste');
       if (button.disabled) return await refuse('DQ_CLIPBOARD_EMPTY');
+      const clipboard=await wait('dq_clipboard_check');
+      if (clipboard.refusal) return await refuse(clipboard.refusal);
       if (button.hasMenu) {
         await wait('paste_menu');
         await mutate('paste_port');

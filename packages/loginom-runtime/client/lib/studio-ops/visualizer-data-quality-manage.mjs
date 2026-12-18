@@ -7,7 +7,7 @@ import {
 } from './visualizer-data-quality-export.mjs';
 import {chartManageSurface} from './visualizer-chart-manage-browser.mjs';
 import {reportSurface,runChartReport} from './visualizer-chart-reports.mjs';
-import {qualityReportSurface} from './visualizer-data-quality-reports.mjs';
+import {qualityReportSurface,runQualityReport} from './visualizer-data-quality-reports.mjs';
 import {qualityManageSurface,runQualityManage} from './visualizer-data-quality-manage-browser.mjs';
 
 const actionKey='visualizer.data_quality.manage', uncertain='DQ_MANAGE_UNCONFIRMED';
@@ -139,7 +139,7 @@ export const visualizerDataQualityManageOp={
     return prepared;
   },
   browserCode:task=>makeStudioBrowserCode(runQualityManage,task,qualityManageSurface,chartManageSurface,
-    qualityReportSurface,reportSurface,runChartReport,downloadQuality,makeStudioReceipt,boundListing),
+    qualityReportSurface,reportSurface,runChartReport,runQualityReport,downloadQuality,makeStudioReceipt,boundListing),
   beforeExecute:beforeQualityExport,
   finalize:finalizeQualityExport,
   cleanup:cleanupQualityExport,

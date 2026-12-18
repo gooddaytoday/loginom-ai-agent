@@ -171,7 +171,7 @@ export async function downloadQuality(page,task,ui,alreadyOpen=false) {
     let selected=false;
     for (const name of ['discrete','continuous']) {
       if (!await tab(name)) continue;
-      const cell=await ui.wait('dq_metric',id+'_'+index);
+      const cell=await ui.wait('dq_metric',{tab:name,id:id+'_'+index});
       if (!cell.point) continue;
       await ui.mouse(cell.point);
       selected=true;
