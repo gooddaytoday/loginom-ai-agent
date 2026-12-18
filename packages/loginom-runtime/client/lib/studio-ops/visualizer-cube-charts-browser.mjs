@@ -8,6 +8,7 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
   const typeNames = ['ctLines', 'ctArea', 'ctSpline', 'ctColumns', 'ctAreaSpline', 'ctScatter'];
   const typeEnum = globalThis.bg?.TBGCubeChartType ?? globalThis.bg?.TBGChartType;
   const types = typeNames.map((name, i) => typeEnum?.[name] ?? i);
+  const moveMethods = { left: 'MoveLeft', right: 'MoveRight', up: 'MoveUp', down: 'MoveDown', rotate: 'MovePivot' };
   const fields = {
     chart_type: ['ChartType', value => types[task.types.indexOf(value)]],
     series_position: ['SeriesPosition', value => value === 'rows' ? 1 : 0],
@@ -62,10 +63,12 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
         return rect.left >= 0 && rect.top >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight;
       }) };
   };
+  const isLimitWarning = text => /сер[иі]|точ(?:ек|к)|series|points/i.test(text) &&
+    /превыш|лимит|допустим|максим|больше|exceed|limit|too many|maximum/i.test(text);
   const counts = candidate => {
     const panel = panelRoot(candidate);
     const warning = panel && rt.all('.bg-mask-message,.x-mask-msg,[role="alert"]', panel).map(rt.text)
-      .find(text => /(?:сер[иі]|точ(?:ек|к)|series|points)/i.test(text));
+      .find(isLimitWarning);
     return {
       truncated_series: Boolean(warning && /сер[иі]|series/i.test(warning)),
       truncated_points: Boolean(warning && /точ(?:ек|к)|points/i.test(warning)),
@@ -92,6 +95,7 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
         ...(typeof (trace.marker?.color ?? trace.line?.color) === 'string'
           ? { color: hexColor(trace.marker?.color ?? trace.line?.color) } : {}),
       }));
+      const shown = series.filter(item => item.visible);
       const limits = { series: maxSeries, points: maxDots };
       const axis_ranges = ranges(plot, rawRanges);
       return {
@@ -99,7 +103,7 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
         chart_type, series_position, tooltip_mode, show_totals: !hideTotal, show_sublevels: !hideSublevels,
         drag_mode: dragMode === true || dragMode === 1 ? 'pan' : 'zoom',
         panel_width: width, panel_height: height, ...(axis_ranges ? { axis_ranges } : {}),
-        series_count: series.length, points_count: series.reduce((n, item) => n + item.points, 0), series,
+        series_count: shown.length, points_count: shown.reduce((n, item) => n + item.points, 0), series,
       };
     }));
     return charts.every(Boolean) ? { charts, chart_group_position: controller.ChartGroupPosition } : null;
@@ -110,8 +114,20 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
     return traces && buttons.length === traces.length ? buttons : [];
   };
   const addButton = base.Items?.btnChartAdd;
-  if (step === 'snapshot') return clear() || ownedWarningsOnly() ? snapshot() : null;
-  if (step === 'added' && (clear() || ownedWarningsOnly())) {
+  const ready = () => clear() || ownedWarningsOnly();
+  if (step === 'chart_target') {
+    const overlay = rt.classifyOverlays();
+    return onlyChartWarnings(overlay) ? overlay.blockingMasks : null;
+  }
+  if (step === 'chart_breadcrumb') {
+    if (!ready()) return null;
+    const { workflow } = rt.requireSession({ allowNested: true });
+    const tid = task.workflowRef.navigation_path?.at(-1)?.tid;
+    const el = tid ? rt.one(rt.exact(tid)) : null;
+    return rt.native(el)?._node?.data?.node === workflow ? rt.hitPoint(el) : null;
+  }
+  if (step === 'snapshot') return ready() ? snapshot() : null;
+  if (step === 'added' && ready()) {
     const original = admission().cubeChartAdmission;
     if (original?.id !== task.operationId || original.controller !== controller) return null;
     const added = entries.filter(entry => !original.entries.includes(entry));
@@ -120,7 +136,7 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
     return { index: entries.indexOf(added[0]), count: entries.length };
   }
   if (step === 'plan') {
-    if (!clear() && !ownedWarningsOnly()) return null;
+    if (!ready()) return null;
     const before = await snapshot();
     if (!before) return null;
     const { charts } = before;
@@ -143,6 +159,7 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
     const suspended = base.FCachedCubeView?.FSuspendUpdate;
     if (suspended && ['configure', 'move', 'export', 'legend', 'interact'].includes(q.action) ||
       !chart.expanded && ['export', 'legend', 'interact'].includes(q.action)) return refusal('UNAVAILABLE');
+    if (q.action === 'move' && !moveAvailable(entry)) return refusal('UNAVAILABLE');
     if (q.facts) {
       const cases = base.FCachedCubeView?.Cases;
       const records = await Promise.all(Array.from({ length: await cases.get_Count() }, (_, i) => cases.getItem(i)));
@@ -158,8 +175,15 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
       const [a, b] = chart.axis_ranges[axis], [min, max] = q.axis_ranges[axis];
       return Math.abs((b - a) - (max - min)) > 1e-8 * Math.max(1, b - a);
     })) return refusal('AXIS_INVALID');
-    if (q.interaction === 'highlight_cell' && !pivotPoint()) return refusal('POINT_NOT_FOUND');
+    if (q.interaction === 'highlight_cell' &&
+      (!pivotPoint() || !seriesPoint(await entry.Chart.FromPivotIndexes(q.row_index, q.col_index)))) {
+      return refusal('POINT_NOT_FOUND');
+    }
     if (q.point_index !== undefined && !pointFor(entry)) return refusal('POINT_NOT_FOUND');
+    if (q.interaction === 'select_point') {
+      const cell = pivotCell(await entry.Chart.ToPivotIndexes(q.series_index, q.point_index));
+      if (!cell || !pivotElement(cell.row_index, cell.col_index)) return refusal('POINT_NOT_FOUND');
+    }
     if (q.action !== 'read') admission().cubeChartAdmission = { id: task.operationId, controller, entries };
     if (q.action === 'legend' && !['set_color', 'reset_color'].includes(q.legend_action)) {
       const shown = q.legend_action.startsWith('show') ? true : q.legend_action.startsWith('hide') ? false : null;
@@ -179,13 +203,13 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
     const deletion = original?.deletion;
     if (original?.id !== task.operationId || original.controller !== controller || !deletion) return null;
     rt.need(!deletion.failed, 'Cube chart deletion failed');
-    if (step === 'deleted') return deletion.settled && clear() && !entries.includes(deletion.entry);
+    if (step === 'deleted') return deletion.settled && ready() && !entries.includes(deletion.entry);
     if (entry !== deletion.entry || deletion.settled) return null;
     const dialog = rt.one(rt.classifyOverlays().dialogs, 'Cube chart delete confirmation');
     if (!dialog?.matches('.x-message-box')) return null;
     const maskedRoot = root.closest?.('.bg-mask-message:not(.x-mask):not(.x-mask-msg)') ?? root;
     const overlay = rt.classifyOverlays({ expectedModal: dialog, ownedWizard: maskedRoot });
-    if (overlay.hasBlockingOverlay || overlay.errorDialogs.length) return null;
+    if (!onlyChartWarnings(overlay) || overlay.errorDialogs.length) return null;
     const message = deletePromptText(dialog);
     const title = /^Вы действительно хотите удалить диаграмму "(.+)"\?$/.exec(message)?.[1];
     if (!title || (deletion.dialog
@@ -199,8 +223,8 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
     if (original?.id !== task.operationId || original.controller !== controller ||
       entries.length !== original.entries.length || entries.some((item, i) => original.entries[i] !== item)) return null;
   }
-  if (step === 'tooltip_cleared' && entry && clear()) return !tooltip(entry).tooltip_visible;
-  if (step === 'selection' && entry && clear()) {
+  if (step === 'tooltip_cleared' && entry && ready()) return !tooltip(entry).tooltip_visible;
+  if (step === 'selection' && entry && ready()) {
     const grid = base.FPivotGrid;
     const plot_point = q.interaction === 'select_point' ? { series_index: q.series_index, point_index: q.point_index }
       : seriesPoint(await entry.Chart.FromPivotIndexes(q.row_index, q.col_index));
@@ -217,28 +241,28 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
     if (!selected) return null;
     return { pivot_cell, plot_point };
   }
-  if (step === 'hover' && entry && clear()) {
+  if (step === 'hover' && entry && ready()) {
     const { inside, ...result } = tooltip(entry);
     const off = (await read(entry.Chart, 'TooltipMode')) === 2;
     return off ? result.tooltip_visible ? null : result : inside ? result : null;
   }
-  if (step === 'legend_point' && entry && clear()) {
+  if (step === 'legend_point' && entry && ready()) {
     const plot = plotFor(entry);
     const trace = plot?._fullData[arg.series];
     const visibleTraces = plot?._fullData?.filter(item => item.showlegend !== false);
     return rt.hitPoint(legendButtons(plot)[visibleTraces?.indexOf(trace)]);
   }
-  if (step === 'legend_changed' && entry && clear()) {
+  if (step === 'legend_changed' && entry && ready()) {
     const trace = plotFor(entry)?._fullData?.[arg.series];
     return Boolean(trace && ![false, 'legendonly'].includes(trace.visible) !== arg.before);
   }
-  if (step === 'point' && entry && clear()) {
+  if (step === 'point' && entry && ready()) {
     if (q.interaction === 'highlight_cell') return pivotPoint();
     return pointFor(entry);
   }
-  if (step === 'leave_point' && clear()) return rt.hitPoint(dom(base.Items?.btnChartToggle));
+  if (step === 'leave_point' && ready()) return rt.hitPoint(dom(base.Items?.btnChartToggle));
   // The caller retries null only while this step has made no writes.
-  if (step !== 'apply' || !clear() && !ownedWarningsOnly()) return null;
+  if (step !== 'apply' || !ready()) return null;
   const chart = entry?.Chart;
   const panel = entry?.Panel;
   const plot = entry && plotFor(entry);
@@ -252,7 +276,7 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
   }
   if (q.action === 'delete') {
     const deletion = { entry, title: await read(chart, 'Title') };
-    if (!clear() || controller.FCharts[arg.index] !== entry) return null;
+    if (!ready() || controller.FCharts[arg.index] !== entry) return null;
     admission().cubeChartAdmission.deletion = deletion;
     // Studio resolves DeleteChart only after the user responds to the prompt.
     Promise.resolve(controller.DeleteChart(entry)).then(
@@ -277,10 +301,11 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
       .every(value => value === q.expanded);
   }
   if (q.action === 'move') {
-    const methods = { left: 'MoveLeft', right: 'MoveRight', up: 'MoveUp', down: 'MoveDown', rotate: 'MovePivot' };
     const position = await read(chart, 'Position'), group = controller.ChartGroupPosition;
-    await controller[methods[q.direction]](entry);
-    return await read(chart, 'Position') !== position || controller.ChartGroupPosition !== group;
+    if (!moveAvailable(entry)) return refusal('UNAVAILABLE');
+    await controller[moveMethods[q.direction]](entry);
+    if (await read(chart, 'Position') === position && controller.ChartGroupPosition === group) return refusal('UNAVAILABLE');
+    return true;
   }
   if (q.action === 'configure') {
     for (const [field, [name, convert]] of Object.entries(fields)) {
@@ -404,10 +429,23 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
     return rt.text(rt.inside(dialog, 'msgbox;cnt;cnt') ?? dialog);
   }
 
+  function moveAvailable(entry) {
+    const method = moveMethods[q.direction];
+    if (typeof controller[method] !== 'function') return false;
+    const panel = panelRoot(entry);
+    const button = panel && rt.one([...panel.querySelectorAll('[data-tid]')].filter(el =>
+      el.getAttribute('data-tid').split(';').at(-1) === 'btn' + method), 'Cube chart move button');
+    return !button || rt.visible(button) && !button.disabled && rt.native(button)?.disabled !== true &&
+      !button.closest('.x-item-disabled,.x-btn-disabled,.x-menu-item-disabled,[aria-disabled="true"]');
+  }
+
   function ownedWarningsOnly() {
-    const overlays = rt.classifyOverlays();
-    return !overlays.dialogs.length && !overlays.menus.length && overlays.blockingMasks.length > 0 &&
-      overlays.blockingMasks.every(mask => entries.some(entry => panelRoot(entry)?.contains(mask) && counts(entry).warning));
+    return onlyChartWarnings(rt.classifyOverlays());
+  }
+
+  function onlyChartWarnings(overlay) {
+    return !overlay.foreignDialogs.length && !overlay.menus.length && overlay.blockingMasks.every(mask =>
+      isLimitWarning(rt.text(mask)) && entries.some(entry => panelRoot(entry)?.contains(mask)));
   }
 
   function seriesPoint(value) {

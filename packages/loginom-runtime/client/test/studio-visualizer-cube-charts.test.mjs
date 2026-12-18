@@ -156,6 +156,7 @@ test('Cube chart surface binds one chart and measures its tooltip in a browser V
 function createCubeChartsFixture() {
   const { workspaceContext, document, workflow, controller, prepReceipt, addElement, globals, showCloseConfirm } =
     createStudioFixture();
+  const model = controller.FController;
   globals.setTimeout = setTimeout;
   const { document_id, workflow_ref } = workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
   const op = findStudioOp('dock_visualizer_cube_charts');
@@ -201,6 +202,22 @@ function createCubeChartsFixture() {
     FPortList: { [output.FGuid]: { Type: 0, Panel: portPanel } },
     FViewDescList: { [viewId]: { BaseView: base, PortPanel: portPanel, Vendor: new CubeViewVendor() } },
   });
+  const cubeModel = controller.FController;
+  const cubeNode = controller.Node.data.node;
+  const graphRoot = addElement(document.body, 'div', { tid: workflow_ref.prefix + ';ModelForm;cmpDiagram' });
+  graphRoot.style.display = 'none';
+  model.FDiagram = { FmxGraph: { container: graphRoot } };
+  const breadcrumbTid = workflow_ref.prefix + ';workflow';
+  workflow_ref.navigation_path = [{ tid: breadcrumbTid }];
+  const breadcrumb = addElement(document.body, 'button', { tid: breadcrumbTid, ext: { _node: { data: { node: workflow } } } });
+  breadcrumb.rect = { ...breadcrumb.rect, x: 400 };
+  function showCube(open = true) {
+    controller.Node.data.node = open ? cubeNode : workflow;
+    controller.FController = open ? cubeModel : model;
+    if (open) document.body.appendChild(views);
+    else views.remove();
+    graphRoot.style.display = open ? 'none' : '';
+  }
 
   let sequence = 0;
   async function run(parameters, pageOverrides = {}) {
@@ -212,13 +229,18 @@ function createCubeChartsFixture() {
     const evaluate = expression => runInNewContext(expression, globals);
     const page = {
       evaluate: expression => pageOverrides.evaluate ? pageOverrides.evaluate(expression, evaluate) : evaluate(expression),
-      mouse: { click: (x, y) => pageOverrides.click ? pageOverrides.click(document.elementFromPoint(x, y))
-        : charts.push({ Chart, Panel: { el: { dom: addElement(root, 'div') } } }) },
+      mouse: { click(x, y) {
+        const element = document.elementFromPoint(x, y);
+        if (element === breadcrumb) return showCube(false);
+        if (pageOverrides.click) return pageOverrides.click(element);
+        charts.push({ Chart, Panel: { el: { dom: addElement(root, 'div') } } });
+      } },
       keyboard: pageOverrides.keyboard,
       waitForTimeout: pageOverrides.waitForTimeout ?? (ms => new Promise(resolve => setTimeout(resolve, ms))),
     };
     const task = { ...prepared.browserTask, operationId, deadline: Date.now() + 5500 };
     const receipt = await runInNewContext(op.browserCode(task), { page });
+    if (pageOverrides.rawReceipt) return receipt;
     assert.equal(receipt.status, 'SUCCEEDED', receipt.error?.message);
     validateActionParameters(op.action.output_schema, receipt.output, 'output');
     op.validateReceipt({ id: operationId, ...prepared }, receipt);
@@ -226,14 +248,42 @@ function createCubeChartsFixture() {
   }
   return {
     run, writes, fields, charts, chartController: base.FCubeChartController, showCloseConfirm, addElement, base, root, views,
+    globals, showCube, graphRoot,
     addLoadingMask: () => addElement(root, 'div', { className: 'x-mask' }),
   };
 }
 
-test('Cube chart delete waits for a foreign mask and confirms under the ViewsForm mask', async () => {
-  const { run, charts, chartController, showCloseConfirm, addElement, views } = createCubeChartsFixture();
+test('Cube chart read and configure return to the scenario under a chart limit warning', async () => {
+  const { run, charts, fields, addElement, showCube, graphRoot } = createCubeChartsFixture();
+  await run({ action: 'add' });
+  const { Chart, Panel } = charts[0];
+  const showWarning = () => addElement(Panel.el.dom, 'div', {
+    className: 'bg-mask-message', text: 'Число серий (3) превышает допустимое (2)',
+  });
+  Chart.set_MaxSeriesCount = value => { fields.MaxSeriesCount = value; showWarning(); };
+  const configured = await run({ action: 'configure', limits: { series: 2 }, return_to_scenario: true });
+  assert.equal(configured.charts[0].truncated_series, true);
+  assert.equal(configured.returned_to_scenario, true);
+  assert.equal(graphRoot.style.display, '');
+  showCube();
+  const foreignMask = addElement(Panel.el.dom, 'div', { className: 'x-mask-msg', text: 'Загрузка серий' });
+  const blocked = await run({ action: 'configure', limits: { series: 3 } }, { rawReceipt: true });
+  assert.equal(blocked.status, 'NOT_APPLIED');
+  assert.equal(blocked.effect_possible, false);
+  assert.equal(fields.MaxSeriesCount, 2);
+  foreignMask.remove();
+  const result = await run({ action: 'read', return_to_scenario: true });
+  assert.equal(result.charts[0].truncated_series, true);
+  assert.equal(result.returned_to_scenario, true);
+  assert.equal(graphRoot.style.display, '');
+});
+
+test('Cube chart delete allows limit warnings and the ViewsForm mask while waiting for a foreign mask', async () => {
+  const { run, charts, chartController, showCloseConfirm, addElement, views, graphRoot } = createCubeChartsFixture();
   await run({ action: 'add' });
   const [target] = charts;
+  const panel = target.Panel.el.dom;
+  addElement(panel, 'div', { className: 'x-mask-msg', text: 'Превышено допустимое число точек' });
   const calls = [];
   let prompt, confirm, foreignMask;
   chartController.DeleteChart = async entry => {
@@ -242,13 +292,14 @@ test('Cube chart delete waits for a foreign mask and confirms under the ViewsFor
     await new Promise(resolve => {
       prompt = showCloseConfirm(views, { message: 'Вы действительно хотите удалить диаграмму "Диаграмма"?' });
       prompt.yesButton.textContent = 'Удалить';
-      foreignMask = addElement(views, 'div', { className: 'x-mask-msg' });
+      foreignMask = addElement(panel, 'div', { className: 'x-mask-msg', text: 'Загрузка…' });
       confirm = resolve;
     });
     charts.splice(charts.indexOf(entry), 1);
+    panel.remove();
   };
   let closed = false;
-  const result = await run({ action: 'delete' }, {
+  const result = await run({ action: 'delete', return_to_scenario: true }, {
     click(button) {
       assert.equal(foreignMask.isConnected, false);
       assert.equal(button, prompt.yesButton);
@@ -271,6 +322,8 @@ test('Cube chart delete waits for a foreign mask and confirms under the ViewsFor
   assert.deepEqual(calls, [target]);
   assert.equal(closed, true);
   assert.equal(result.charts.length, 0);
+  assert.equal(result.returned_to_scenario, true);
+  assert.equal(graphRoot.style.display, '');
 });
 
 test('Cube chart delete confirms its original panel title after rename and ignores a replacement prompt', async () => {
@@ -330,6 +383,10 @@ test('Cube chart interactions confirm native pivot selection and honor the scrol
       const cell = addElement(root, 'div');
       cell.rect = { ...cell.rect, y: 40, height: 8 };
       const grid = base.FPivotGrid = { FromRow: fromRow, FromCol: fromCol, FCellEls: [[cell]] };
+      if (interaction === 'highlight_cell') {
+        const warning = addElement(Panel.el.dom, 'div', { className: 'x-mask-msg', text: 'Превышено число серий' });
+        warning.rect = { ...warning.rect, x: 300 };
+      }
       Chart.FromPivotIndexes = (row, col) => {
         assert.deepEqual([row, col], [fromRow, fromCol]);
         return [0, 0];
@@ -358,6 +415,42 @@ test('Cube chart interactions confirm native pivot selection and honor the scrol
   }
 });
 
+test('Cube chart refuses unmapped selections before a chart or grid click', async t => {
+  for (const [interaction, indices] of [
+    ['highlight_cell', { row_index: 3, col_index: 5 }],
+    ['select_point', { series_index: 0, point_index: 0 }],
+  ]) {
+    await t.test(interaction, async () => {
+      const { run, charts, base, root, addElement, fields } = createCubeChartsFixture();
+      await run({ action: 'add' });
+      assert.equal(fields.HideTotal, true);
+      const { Chart, Panel } = charts[0];
+      const plot = addElement(Panel.el.dom, 'div', { className: 'js-plotly-plot' });
+      plot.rect = { ...plot.rect, left: plot.rect.x, top: plot.rect.y };
+      plot._fullData = [{ y: [12] }];
+      const axis = { _offset: 0, _length: 28, d2p: () => 10 };
+      plot._fullLayout = { xaxis: axis, yaxis: axis };
+      const cell = addElement(root, 'div');
+      cell.rect = { ...cell.rect, y: 40, height: 8 };
+      base.FPivotGrid = { FromRow: 3, FromCol: 5, FCellEls: [[cell]] };
+      Chart.FromPivotIndexes = () => null;
+      Chart.ToPivotIndexes = () => [2, 5];
+
+      const gestures = [];
+      const receipt = await run({ action: 'interact', interaction, ...indices }, {
+        rawReceipt: true,
+        click: () => gestures.push('click'),
+        keyboard: { down: () => gestures.push('down'), up: () => gestures.push('up') },
+      });
+      assert.equal(receipt.status, 'NOT_APPLIED', receipt.error?.message);
+      assert.equal(receipt.error.code, 'CUBE_CHART_POINT_NOT_FOUND');
+      assert.equal(receipt.effect_possible, false);
+      assert.equal(receipt.cleanup_complete, true);
+      assert.deepEqual(gestures, []);
+    });
+  }
+});
+
 test('Cube chart move and rotate pass the chart controller entry', async () => {
   const { run, fields, charts, chartController } = createCubeChartsFixture();
   await run({ action: 'add' });
@@ -371,6 +464,56 @@ test('Cube chart move and rotate pass the chart controller entry', async () => {
   };
   assert.equal((await run({ action: 'move', direction: 'left' })).charts[0].position, 1);
   assert.equal((await run({ action: 'move', direction: 'rotate' })).chart_group_position, 1);
+});
+
+test('Cube chart refuses unavailable moves and allows subsequent operations in the same session', async () => {
+  const { run, charts, fields, chartController, addElement, showCube, graphRoot } = createCubeChartsFixture();
+  await run({ action: 'add' });
+  let calls = 0;
+  chartController.MoveLeft = () => { calls++; };
+  const button = addElement(charts[0].Panel.el.dom, 'button', { tid: 'ChartPanel;btnMoveLeft' });
+  const move = { action: 'move', direction: 'left' };
+  async function checkRefusal(expectedCalls) {
+    const receipt = await run(move, { rawReceipt: true });
+    assert.equal(receipt.status, 'NOT_APPLIED', receipt.error?.message);
+    assert.equal(receipt.error.code, 'CUBE_CHART_UNAVAILABLE');
+    assert.equal(receipt.effect_possible, false);
+    assert.equal(receipt.cleanup_complete, true);
+    assert.equal(graphRoot.style.display, '');
+    assert.equal(calls, expectedCalls);
+    showCube();
+  }
+  button.disabled = true;
+  await checkRefusal(0);
+  button.disabled = false;
+  button.style.display = 'none';
+  await checkRefusal(0);
+  button.remove();
+  await checkRefusal(1);
+  delete chartController.MoveLeft;
+  await checkRefusal(1);
+  chartController.MoveLeft = () => { fields.Position = 1; };
+  assert.equal((await run(move)).charts[0].position, 1);
+});
+
+test('Cube chart legend counts only shown series and preserves all series indices', async () => {
+  const { run, charts, addElement, globals } = createCubeChartsFixture();
+  await run({ action: 'add' });
+  const plot = addElement(charts[0].Panel.el.dom, 'div', { className: 'js-plotly-plot' });
+  plot._fullData = ['North', 'East', 'West'].map(name => ({ name, y: Array(10).fill(1), visible: true }));
+  globals.Plotly = {
+    restyle(target, { visible }, indices) {
+      indices.forEach((index, i) => { target._fullData[index].visible = visible[i]; });
+    },
+  };
+  const legend = { action: 'legend' };
+  const hidden = (await run({ ...legend, legend_action: 'hide', series_index: 1 })).charts[0];
+  assert.deepEqual([hidden.series_count, hidden.points_count], [2, 20]);
+  assert.deepEqual(Array.from(hidden.series, ({ visible }) => visible), [true, false, true]);
+  const allHidden = (await run({ ...legend, legend_action: 'hide_all' })).charts[0];
+  assert.deepEqual([allHidden.series_count, allHidden.points_count], [0, 0]);
+  assert.deepEqual(Array.from(allHidden.series, ({ index, visible }) => [index, visible]),
+    [[0, false], [1, false], [2, false]]);
 });
 
 test('Cube chart legend uses the native trace menu and waits for rendered colors', async () => {

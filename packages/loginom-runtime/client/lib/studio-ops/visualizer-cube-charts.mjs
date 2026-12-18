@@ -179,9 +179,34 @@ function validateBinding({ id, parameters: q }, outcome) {
     Object.keys(CUBE_IDENTITY_SCHEMA).some(field => q[field] !== out[field])) throw Error(uncertain);
 }
 
-const surface = `(rt,state)=> (${createCubeSurface})(rt,state,${cubeChartsSurface})`;
+const surface = `(rt,state)=> (${createCubeChartsSurface})(rt,state,${createCubeSurface},${cubeChartsSurface})`;
 const browserArgs = [surface, openCubeCard, selectCubeCard, makeStudioReceipt, boundCubeReceipt,
   USER_PREVIEW_WIRE_BUDGET, downloadCubeChart];
+
+async function createCubeChartsSurface(rt, state, cube, charts) {
+  if (state.step === 'chart_breadcrumb' && !state.view) {
+    const { model } = rt.requireSession({ allowNested: true });
+    return cube(rt, { ...state, view: model?.FActiveViewGuid }, charts);
+  }
+  const result = await cube(rt, state, charts);
+  if (state.step !== 'target' || result) return result;
+
+  // Only an already bound Cube can admit its own warning masks at the shared target check.
+  const { task } = state;
+  const { prepare, model } = rt.requireSession({ allowNested: true });
+  const binding = prepare.cubeTarget;
+  const view = model?.FActiveViewGuid;
+  if (!view || binding?.node.FGuid !== task.parameters.node_id ||
+    !binding.outputTid.endsWith(';' + task.parameters.output_port)) return null;
+  const warnings = await cube(rt, { ...state, step: 'chart_target', port: binding.output.FGuid, view }, charts);
+  if (!warnings?.length) return null;
+  return cube({ ...rt, classifyOverlays() {
+    const overlay = rt.classifyOverlays();
+    const hasBlockingOverlay = overlay.foreignDialogs.length > 0 || overlay.menus.length > 0 ||
+      overlay.blockingMasks.some(mask => !warnings.includes(mask));
+    return { ...overlay, hasBlockingOverlay };
+  } }, state, charts);
+}
 
 async function runCubeCharts(page, task, runtime, poll, evaluate, surface, open, select, receipt, bound, budget, download) {
   const q = task.parameters;
@@ -199,7 +224,11 @@ async function runCubeCharts(page, task, runtime, poll, evaluate, surface, open,
     await clickPoint(point);
   };
   const graph = async () => {
-    if (!await inspect('stable_graph')) await clickPoint(await wait('breadcrumb', null, true));
+    if (!await inspect('stable_graph')) {
+      const point = await poll(page, task.deadline, async () =>
+        await inspect('breadcrumb') || await inspect('chart_breadcrumb'), { label: 'breadcrumb' });
+      await clickPoint(point);
+    }
     await wait('stable_graph', null, true);
     returned = true;
   };
@@ -277,6 +306,10 @@ async function runCubeCharts(page, task, runtime, poll, evaluate, surface, open,
     } else if (q.action !== 'read') {
       effect = true;
       applied = await apply();
+      if (q.action === 'move' && applied.refusal) {
+        effect = false;
+        return await refuse(applied.refusal);
+      }
     }
     if (q.action !== 'read') {
       if (q.action === 'delete') {
