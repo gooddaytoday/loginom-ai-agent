@@ -1,4 +1,4 @@
-export async function cubeMeasuresSurface({ base, root, clear, rt, task, step, arg }, tools) {
+export async function cubeMeasuresSurface({ base, root, clear, isPauseMask, rt, task, step, arg }, tools) {
   const { summary, aggregations, displays, types } = tools;
   const { all, one, inside, native, need, hitPoint, text, classifyOverlays, readCompleteStoreRows } = rt;
   const cache = base.FCachedCubeView;
@@ -11,7 +11,7 @@ export async function cubeMeasuresSurface({ base, root, clear, rt, task, step, a
   const clean = (top, ...under) => {
     const { dialogs, blockingMasks, menus } = overlay(top);
     return (!top || dialogs.includes(top)) && dialogs.every(dialog => dialog === top || under.includes(dialog))
-      && !blockingMasks.length && !menus.length;
+      && blockingMasks.every(mask => isPauseMask?.(mask)) && !menus.length;
   };
   const msg = () => one(all('.x-message-box'), 'Cube message');
   const aggregationNames = ['Sum', 'Count', 'Avg', 'Min', 'Max', 'StdDev', 'SumSq', 'UniqueCount', 'NullCount',

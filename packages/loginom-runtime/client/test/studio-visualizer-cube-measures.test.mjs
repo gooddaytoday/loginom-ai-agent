@@ -172,6 +172,31 @@ test('Dock reads complete native facts and applies order and displays without re
   }
 });
 
+test('Dock reads and configures measures under the native Cube pause mask and closes the tune dialog', async () => {
+  const ui = await measuresFixture({ paused: true });
+  const read = await ui.run({ action: 'read' });
+  assert.equal(read.status, 'SUCCEEDED', read.error?.message);
+  assert.equal(read.output.auto_calculate, false);
+  assert.equal(ui.tuneOpen(), false);
+  assert.equal(ui.applies(), 0);
+
+  const changed = await ui.run({ action: 'configure', facts: [{ field: 'CountCase', uncheck_all: true }] });
+  assert.equal(changed.status, 'SUCCEEDED', changed.error?.message);
+  assert.equal(changed.output.auto_calculate, false);
+  assert.equal(changed.output.facts.find(fact => fact.name === 'CountCase').aggregations[0].enabled, false);
+  assert.equal(ui.tuneOpen(), false);
+  assert.equal(ui.applies(), 1);
+});
+
+test('Dock refuses a blocking mask that appears after opening the paused Cube tune dialog', async () => {
+  const ui = await measuresFixture({ paused: true, maskOnTune: true });
+  const blocked = await ui.run({ action: 'configure', facts: [{ field: 'CountCase', uncheck_all: true }] });
+  assert.equal(blocked.status, 'AMBIGUOUS');
+  assert.equal(blocked.error?.code, 'CUBE_RESULT_UNCONFIRMED');
+  assert.equal(blocked.effect_possible, false);
+  assert.equal(ui.applies(), 0);
+});
+
 test('Dock waits for a transient Cube overlay and refuses a persistent overlay without changes', async () => {
   const ui = await measuresFixture();
   ui.mask({ transient: true });
@@ -476,7 +501,7 @@ test('Dock retains the edited fact when enabled displays alone exceed the receip
 
 async function measuresFixture({
   withFilter = false, filteredFact = 'Amount', loseApplyReply = false, rankAmount, numericFacts = 0,
-  allNumericDisplays = false, derivedFormula = 'Amount.Sum',
+  allNumericDisplays = false, derivedFormula = 'Amount.Sum', paused = false, maskOnTune = false,
 } = {}) {
   const { runInNewContext } = await import('node:vm');
   const { createActionRuntime } = await import('../lib/executor.mjs');
@@ -489,6 +514,12 @@ async function measuresFixture({
   const tuneId = cubeId + ';CasesTunePanel', calcId = cubeId + ';CasesCalcPanel';
   const root = addElement(document.body, 'div', { tid: prefix });
   const cube = addElement(root, 'div', { tid: cubeId });
+  if (paused) {
+    const pivot = addElement(cube, 'div', {
+      tid: cubeId + ';cmpPivotGrid', className: 'bg-viewers-cube-monochrome x-item-disabled',
+    });
+    addElement(pivot, 'div', { className: 'x-mask x-border-box' });
+  }
   const view = '22222222-2222-2222-2222-222222222222';
   const node = { FGuid: 'source', FCell: {}, data: { Status: 4 } };
   const socket = { Status: 3 };
@@ -551,7 +582,7 @@ async function measuresFixture({
   };
   const cache = {
     Cases: { get_Count: async () => facts.length, getItem: async i => model(facts[i]) },
-    FHideSingleCaseHeader: true, FSuspendUpdate: false,
+    FHideSingleCaseHeader: true, FSuspendUpdate: paused,
   };
   if (withFilter) {
     const filtered = facts.find(fact => fact.name === filteredFact);
@@ -657,6 +688,7 @@ async function measuresFixture({
     draft = { childNodes: [] };
     draft.childNodes = structuredClone(facts).map(fact => record(fact, draft));
     tune = addElement(document.body, 'div', { tid: tuneId, className: 'x-window' });
+    if (maskOnTune) addElement(cube, 'div', { className: 'x-mask x-border-box' });
     addElement(tune, 'div', { tid: tuneId + ';pnlCases', ext: {
       getStore: () => store, getSelectionModel: () => ({
         select: row => { selected = row; }, getSelection: () => [selected],
@@ -711,6 +743,7 @@ async function measuresFixture({
     execute: code => runInNewContext(code, { Date: Clock })(page),
   });
   return { facts: () => facts, applies: () => applies, additions: () => additions, proof: () => prepReceipt.cubeProof?.result,
+    tuneOpen: () => tune?.isConnected ?? false,
     mask({ transient = false } = {}) {
       const mask = addElement(document.body, 'div', { className: 'x-mask x-border-box' });
       if (transient) transientMask = mask;
