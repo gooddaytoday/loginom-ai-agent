@@ -20,6 +20,7 @@ export function isUnchangedTransformExecution(request,handler){
    ||type==='transform.filter_data'&&request.mode==='conditions'&&Object.keys(p).length===0&&!(request.bindings?.length)&&!(request.variable_inputs?.length)
    ||type==='variables.replace'&&['exact','rules'].includes(request.mode)&&Object.keys(p).length===0&&!(request.variable_inputs?.length)
    ||type==='transform.enrich_data'&&request.mode==='left'&&Object.keys(p).length===0
+   ||type==='transform.union_data'&&request.mode==='append_all'&&Object.keys(p).length===0&&!(request.bindings?.length)&&!(request.variable_inputs?.length)
    ||type==='transform.col_union_data'&&request.mode==='positional'&&Object.keys(p).length===0
    ||type==='transform.join_data'&&['inner','left','right','full','difference'].includes(request.mode)&&Object.keys(p).length===0
    ||type==='transform.reform_columns'&&request.mode==='scalar'&&Object.keys(p).join(',')==='changes'

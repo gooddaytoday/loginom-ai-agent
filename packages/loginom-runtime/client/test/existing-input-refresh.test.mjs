@@ -16,8 +16,8 @@ const workflow={workflow_id:'flow',prefix:'MF;TF',tab_tid:'MF;cntMain;cntWorkspa
 function fixture(type,{savedMode='inner',mode='inner',foreign=false,unknown=false,initialStage='join',missingNext=false,foreignAfterNext=false,unknownNext=false,lostLinks=false,unknownAnswer=false}={}){
  const node={document_id:'doc',workflow_id:'flow',node_id:'saved'},calls=[],records=[];
  const request={operation_id:'saved-apply',contract_revision:'1.0.0',document_id:'doc',workflow_ref:workflow,
-  target:{kind:'existing',type,ref:node},inputs:[],mode:type==='transform.join_data'?mode:'scalar',
-  parameters:type==='transform.join_data'?{}:{changes:[]},mappings:[],finish:'execute',
+  target:{kind:'existing',type,ref:node},inputs:[],mode:type==='transform.join_data'?mode:type==='transform.union_data'?'append_all':'scalar',
+  parameters:type==='transform.join_data'||type==='transform.union_data'?{}:{changes:[]},mappings:[],finish:'execute',
   read:{ports:[0],sample_rows:10,require_exact_numbers:false},budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000}};
  let active=false;
  const owner={...node,node_id:foreign?'other':node.node_id,verified:true};
@@ -78,7 +78,7 @@ function fixture(type,{savedMode='inner',mode='inner',foreign=false,unknown=fals
   control:(s,key,verb)=>s.ui.elements.find(e=>e.tid===s.wizard.root_tid+';'+key&&e.allowed_actions.includes(verb)),
  });
  const configuredSupport=()=>tabularFactory(config,{
-  type,revision:'native-fixture',modes:type==='transform.join_data'?['inner','left']:['scalar'],
+  type,revision:'native-fixture',modes:type==='transform.join_data'?['inner','left']:type==='transform.union_data'?['append_all']:['scalar'],
   validate:real.nodeApplyHandlers.get(type).validate,readback:()=>({}),
   ...(oldHook?{beforeInput:oldHook}:{}),
   configureInputs:async()=>({verified:true,cleanup_complete:true}),
@@ -104,7 +104,7 @@ function fixture(type,{savedMode='inner',mode='inner',foreign=false,unknown=fals
   record:async e=>{records.push(structuredClone(e));return e;}})};
 }
 
-for(const type of ['transform.join_data','transform.reform_columns'])test('D46 whole node.apply executes unchanged inactive '+type+' exactly once',async()=>{
+for(const type of ['transform.join_data','transform.reform_columns','transform.union_data'])test('D46 whole node.apply executes unchanged inactive '+type+' exactly once',async()=>{
  const f=fixture(type),result=await f.run();
  assert.equal(f.calls.filter(x=>x==='Execute').length,1);
  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
@@ -131,6 +131,10 @@ test('D46 unchanged execution predicate excludes every configuration edit and ot
  for(const change of [r=>r.target.kind='new',r=>r.inputs=[{}],r=>r.mappings=[{}],r=>r.finish='done',r=>r.finish='close',
   r=>r.parameters={keys:[]},r=>r.parameters=[],r=>r.mode='leftish',r=>r.target.type='programming.javascript']){
   const r=fixture('transform.join_data').request;change(r);assert.equal(isUnchangedTransformExecution(r),false);
+ }
+ for(const change of [r=>r.target.kind='new',r=>r.inputs=[{}],r=>r.mappings=[{}],r=>r.finish='done',r=>r.finish='close',
+  r=>r.parameters={auto_match:'name_type'},r=>r.parameters=[],r=>r.mode='inner',r=>r.variable_inputs=[{}],r=>r.bindings=[{}]]){
+  const r=fixture('transform.union_data').request;change(r);assert.equal(isUnchangedTransformExecution(r),false);
  }
  for(const change of [r=>r.parameters.changes=[{}],r=>r.parameters.extra=true,r=>r.mode='other']){
   const r=fixture('transform.reform_columns').request;change(r);assert.equal(isUnchangedTransformExecution(r),false);

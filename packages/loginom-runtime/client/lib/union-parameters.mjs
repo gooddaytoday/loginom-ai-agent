@@ -2,6 +2,14 @@ const need=(v,m)=>{if(!v)throw Error(m);};
 const name=v=>typeof v==='string'&&v.length>0&&v.length<=128&&!/[\x00-\x1f]/.test(v);
 export function validateUnionParameters(p,mode,r){
  need(mode==='append_all','Union supports append_all');
+ // parameters:{} keeps the saved tables/prefixes: only an existing Union executed
+ // unchanged (same gate as Join and ColUnion), never a new or edited one.
+ if(p&&typeof p==='object'&&!Array.isArray(p)&&Object.keys(p).length===0){
+  need(r.target.kind==='existing'&&r.finish==='execute'&&r.inputs.length===0&&r.mappings.length===0&&!r.variable_inputs?.length&&!r.bindings?.length,
+   'Explicit union tables and prefixes required; parameters:{} only executes an existing Union unchanged (finish:"execute", inputs:[], mappings:[])');
+  need(r.read.ports.length===1&&r.read.ports[0]===0,'Union execution requires output0');
+  return;
+ }
  need(p&&Object.keys(p).filter(k=>k!=='auto_match').sort().join(',')==='prefixes,tables','Explicit union tables and prefixes required');
  need(p.auto_match===undefined||['name_type','label_type','name_then_label_type'].includes(p.auto_match),'Union auto_match must be name_type, label_type or name_then_label_type');
  need(p.prefixes&&Object.keys(p.prefixes).sort().join(',')==='enabled,label,name'&&typeof p.prefixes.enabled==='boolean'
