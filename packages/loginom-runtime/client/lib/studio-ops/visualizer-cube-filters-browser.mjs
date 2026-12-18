@@ -91,8 +91,16 @@ export async function cubeFiltersSurface(
     if (!clear() || base.FStatus !== 4) return null;
     const fact_filter = state.case_filter;
     if (!state.auto_calculate) state.warnings.push('cube_calculation_suspended');
-    for (const key of ['relation', 'top_bottom_n', 'part_of_total', 'value', 'min', 'max']) {
-      if (fact_filter) fact_filter[key] = scalar(fact_filter[key]);
+    if (fact_filter) {
+      for (const key of ['relation', 'top_bottom_n', 'part_of_total', 'value', 'min', 'max']) {
+        const raw = fact_filter[key];
+        const observed = scalar(raw);
+        fact_filter[key] = observed;
+        if (q.action === 'fact_filter' && raw instanceof Date && typeof q[key] === 'string' && observed !== q[key]) {
+          // Keep the normalization evidence available to the client receipt validator.
+          state.warnings.push('fact_filter_' + key + '_normalized_to_iso');
+        }
+      }
     }
     return {
       dimensions, fact_filter, hidden_fact_filter: state.hidden_fact_filter,

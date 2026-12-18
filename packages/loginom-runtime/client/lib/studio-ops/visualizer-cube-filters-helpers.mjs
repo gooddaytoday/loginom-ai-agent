@@ -154,7 +154,8 @@ export function cubeFactMatches(state, q, args) {
     if (key === 'share_percent') return typeof current.part_of_total === 'number'
       && Math.abs(current.part_of_total - value / 100) < 1e-12;
     const observed = current[key];
-    return observed === value || typeof value === 'string' && /^\d{4}-\d{2}-\d{2}/.test(value)
+    return observed === value || state.warnings?.includes('fact_filter_' + key + '_normalized_to_iso')
+      && typeof value === 'string' && /^\d{4}-\d{2}-\d{2}/.test(value)
       && typeof observed === 'string' && Date.parse(observed) === Date.parse(value);
   });
 }

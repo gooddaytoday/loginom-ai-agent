@@ -305,6 +305,32 @@ test('clipboard write failure and refusal after applying marks remain ambiguous'
   assert.equal(change.error.code, 'CUBE_RESULT_UNCONFIRMED');
 });
 
+test('Dock changes a string fact filter to a distinct date-like string', async () => {
+  const ui = await filterCube();
+  const request = { action: 'fact_filter', dimension: 'Region', fact: 'Amount', agg: 0, relation: 'eq' };
+  const initial = await ui.run({ ...request, value: '2026-01-01T00:00:00.000Z' });
+  assert.equal(initial.status, 'SUCCEEDED', JSON.stringify(initial.error));
+
+  const change = await ui.run({ ...request, value: '2026-01-01' });
+  assert.equal(change.status, 'SUCCEEDED', JSON.stringify(change.error));
+  assert.equal(change.output.fact_filter.value, '2026-01-01');
+  assert.equal(change.effect_possible, true);
+});
+
+test('Dock matches an equivalent date without reapplying a Date fact filter', async () => {
+  const ui = await filterCube({ dateFact: true });
+  const request = { action: 'fact_filter', dimension: 'Region', fact: 'Amount', agg: 0, relation: 'eq' };
+  const initial = await ui.run({ ...request, value: '2026-01-01' });
+  assert.equal(initial.status, 'SUCCEEDED', JSON.stringify(initial.error));
+  assert.equal(initial.output.fact_filter.value, '2026-01-01T00:00:00.000Z');
+  assert.equal(initial.effect_possible, true);
+
+  const equivalent = await ui.run({ ...request, value: '2026-01-01T00:00:00Z' });
+  assert.equal(equivalent.status, 'SUCCEEDED', JSON.stringify(equivalent.error));
+  assert.equal(equivalent.output.fact_filter.value, '2026-01-01T00:00:00.000Z');
+  assert.equal(equivalent.effect_possible, false);
+});
+
 test('Dock refuses an invalid fact date before sending it to the editor', async () => {
   const ui = await filterCube({ dateFact: true });
   const request = { action: 'fact_filter', dimension: 'Region', fact: 'Amount', agg: 0, relation: 'eq' };
