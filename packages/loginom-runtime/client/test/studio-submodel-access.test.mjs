@@ -26,9 +26,9 @@ const emptyTreeFilters = [
 
 function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=false, beforeConfirm,
   svgOverlay=false, selectionOverlay=false, overlayAction, initiallySelected=true, popupTid='frmSelectVisibilityForm',
-  delayedRadio=false, radioInputOnly=false, visibilityFailure, nativeWizardTree=false, treeFilters, searchText='', pickFailure,
-  closeDelayMs=0, wizardOpenDelay=0, interruptOpening=false, targetProof, readOnly=false,
-  nameError, nodeClass=Object, nextRefusal, guidReadOnly=true, guidReadOnlyOnInput=false, activateOnMenu=false,
+  delayedRadio=false, radioInputOnly=false, visibilityFailure, nativeWizardTree=false, lazyBranches=false, treeFilters, searchText='', pickFailure,
+  closeDelayMs=0, closeMaskMs=0, loseFirstCloseClicks=false, wizardOpenDelay=0, interruptOpening=false, targetProof, readOnly=false,
+  nameError, nodeClass=Object, nodeTypes, nextRefusal, guidReadOnly=true, guidReadOnlyOnInput=false, activateOnMenu=false,
   nativeExecute, hiddenControlInput=false, variableOutput=false}={}) {
   const gestures = [];
   const clickPoints = [];
@@ -180,6 +180,9 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   const targetPath = [kind==='reference'?'Родительский модуль':'Узлы в текущем модуле',nativeWizardTree?'Подмодель':'Очистка'];
   const wizardTid = workflowRef.prefix+';WizrdMCF';
   const wizardRoot = add(wizardTid,{when:()=>surface==='wizard' || surface==='done' || surface==='confirm' && (!pickFailure || closeDelayMs>0)});
+  let maskUntil=0;
+  const mask=add('loading-mask',{when:()=>clock<maskUntil});
+  const closeClicks=[], confirmClicks=[];
   let confirmAt;
   const confirm = add('msgbox',{when:()=>surface==='confirm' && clock>=confirmAt});
   confirm.innerText='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет';
@@ -231,6 +234,10 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     components.set(field.id,{
       getValue:()=>field.value,
       setValue:value=>{
+        if (closeMaskMs && field.value && !value) {
+          maskUntil=clock+closeMaskMs;
+          canvas.scrollLeft=40;
+        }
         field.value=value;
         pendingFilter={at:clock+240,index,value};
       },
@@ -244,9 +251,14 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   if (nativeExecute==='vendor') record.data.vendor=referencedVendor;
   let expanded=!nativeWizardTree, loaded=!nativeWizardTree, rowRendered=!nativeWizardTree;
   let renderRequested=false, checkRequested=false, pendingFilter;
+  let branchReadyAt;
+  const expansions=[];
   const branch = {data:{text:targetPath[0]},childNodes:absent||!loaded?[]:[record],
-    isLoaded:()=>loaded,isExpanded:()=>expanded,isLoading:()=>expanded&&!loaded};
-  const packageRoot = {data:{root:true},childNodes:[branch],isLoaded:()=>true,isExpanded:()=>true};
+    isLoaded:()=>loaded,isExpanded:()=>expanded,isLoading:()=>!lazyBranches&&expanded&&!loaded};
+  const emptyBranch={data:{text:'Пустая ветка'},childNodes:[],
+    isLoaded:()=>false,isExpanded:()=>false,isLoading:()=>false};
+  const packageRoot = {data:{root:true},childNodes:lazyBranches?[emptyBranch,branch]:[branch],
+    isLoaded:()=>true,isExpanded:()=>true};
   const root = {childNodes:nativeWizardTree?[packageRoot]:[branch],isLoaded:()=>true,isExpanded:()=>true};
   const grid = {el:{dom:treeElement}, getStore:()=>({getRoot:()=>root,isLoading:()=>false,
     isFiltered:()=>Boolean(treeFilters?.length),getFilters:()=>({items:treeFilters})}),
@@ -257,7 +269,11 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
         return record;
       },
     }),getChecked:()=>record.data.checked?[record]:[],
-    expandNode:()=>{expanded=true;},
+    expandNode:row=>{
+      if (!lazyBranches) {expanded=true; return;}
+      expansions.push(row.data.text);
+      if (row===branch) branchReadyAt??=clock+240;
+    },
     ensureVisible:()=>{renderRequested=true;}};
   wizard.Items.pnlNodesTree=nativeWizardTree?{el:{dom:pane},query:selector=>selector==='treepanel'?[grid]:[]}:grid;
   components.set(pane.id,wizard.Items.pnlNodesTree);
@@ -292,7 +308,12 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
       else record.data.checked=true;
     }});
   row.querySelectorAll=selector=>selector==='[data-tid$=";TreeCheckbox"]'?[checkbox]:[];
-  const close=()=>{node.FLocked=false; surface='graph'; card.Controller={Node:{data:{node:workflow}},FController:model};};
+  const close=()=>{
+    confirmAt=undefined;
+    node.FLocked=false;
+    surface='graph';
+    card.Controller={Node:{data:{node:workflow}},FController:model};
+  };
   const ports=(subtypes,direction)=>subtypes.map(FSubType=>({FType:direction,FSubType}));
   let nextClicked=false;
   add(wizardTid+';btnNext',{parent:wizardRoot,when:pane.when,click:()=>{
@@ -316,10 +337,17 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   }});
   add(wizardTid+';btnDone',{parent:wizardRoot,when:()=>surface==='done',click:close});
   add(wizardTid+';btnClose',{parent:wizardRoot,when:wizardRoot.when,click:()=>{
-    confirmAt=clock+closeDelayMs;
+    closeClicks.push({at:clock,masked:mask.when()});
+    if (mask.when() || loseFirstCloseClicks && closeClicks.length===1) return;
+    confirmAt??=clock+closeDelayMs;
     surface='confirm';
+    if (loseFirstCloseClicks) maskUntil=clock+240;
   }});
-  const yes=add('msgbox;tlb;yes',{parent:confirm,when:confirm.when,click:close});
+  const yes=add('msgbox;tlb;yes',{parent:confirm,when:confirm.when,click:()=>{
+    confirmClicks.push({at:clock,masked:mask.when()});
+    if (mask.when() || loseFirstCloseClicks && confirmClicks.length===1) return;
+    close();
+  }});
   yes.innerText='Да';
   let deactivateDialog=null;
   let cancelBlocked=beforeConfirm==='pending';
@@ -347,6 +375,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   const document = {
     querySelectorAll(selector){
       const visible=[...elements.values()].filter(e=>e.when());
+      if (selector==='.bg-mask-message,.x-mask-msg') return mask.when()?[mask]:[];
       if (selector.includes('[role="dialog"]')) return [
         ...(nativeWizardTree && wizardRoot.when()?[wizardRoot]:[]),
         ...(surface==='name-error'?[popup,validation]:surface==='visibility'?[popup]
@@ -375,6 +404,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
       state:{status:'READY',document_id:'doc',workflow_ref:workflowRef,created_draft:true,
         loginom_account:'worker',package_ref:{read_only:readOnly,persisted:false,path:null},target:{loginom_build:'7.4.2'}}}};
   const browser = {document,Event:class Event {},cast:value=>value,location:{origin,pathname:'/app/'},
+    mx:{node:nodeTypes},
     bg:{app,TBGModelNodeStatus:nodeStatuses,TBGMemberVisibility:{mvPrivate:0,mvProtected:1,mvInternal:2,mvPublic:3,mvPublished:4}},
     Ext:{getCmp:id=>components.get(id)},
     innerWidth:1000,innerHeight:1000,getComputedStyle:()=>({display:'block',visibility:'visible'}),
@@ -420,7 +450,12 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
       }
       if (surface==='menu') selected=node;
       paintedSelection=selected;
-      if (expanded && !loaded) {
+      if (lazyBranches && branchReadyAt!==undefined && clock>=branchReadyAt) {
+        expanded=true;
+        if (!absent) branch.childNodes.push(record);
+        branchReadyAt=undefined;
+      }
+      if (!lazyBranches && expanded && !loaded) {
         loaded=true;
         if (!absent) branch.childNodes.push(record);
       }
@@ -450,7 +485,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     studioWorkspace:{metadata,loginomUrl:origin+'/app/'},execute});
   return {runtime,gestures,node,targetPath,canvas,metadata,execute,clickPoints,getSurface:()=>surface,
     mouseClicks:()=>clickPoints.length,restoreAttempts:()=>restoreAttempts,waitedMs:()=>waitedMs,
-    targetComparisons:()=>targetComparisons,searchFields,
+    targetComparisons:()=>targetComparisons,searchFields,expansions,closeClicks,confirmClicks,
     enableDeactivationCancel:()=>{cancelBlocked=false;},
     run:parameters=>runtime.runStudioOp(findStudioOp(tool),
       Object.fromEntries(Object.entries({...request,...parameters}).filter(([,value])=>value!==undefined)))};
@@ -522,6 +557,22 @@ test('SCN-40 reads a node or the whole read-only canvas without opening a dialog
   assert.equal(absent.status,'NOT_APPLIED');
   assert.equal(absent.error.code,'SUBMODEL_NODE_NOT_FOUND');
   assert.deepEqual(gestures,[]);
+});
+
+test('SCN-40 distinguishes derived instances from execute and loop nodes in the native hierarchy', async () => {
+  class InheritedNode {}
+  class GenericInheritedNode extends InheritedNode {}
+  class ExecuteNode extends InheritedNode {}
+  class LoopNode extends InheritedNode {}
+  const nodeTypes={InheritedNode,GenericInheritedNode,ExecuteNode,LoopNode};
+  for (const [nodeClass,expected] of [
+    [InheritedNode,true],[GenericInheritedNode,true],[ExecuteNode,false],[LoopNode,false],
+  ]) {
+    const ui=fixture({nodeClass,nodeTypes});
+    const result=await ui.run({operation_id:'read-native-class',kind:'read'});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.is_derived_instance,expected,nodeClass.name);
+  }
 });
 
 test('SCN-40 changes the native modifier through the menu under a sibling SVG overlay', async () => {
@@ -672,6 +723,51 @@ test('SCN-41 lists filtered targets and closes the wizard without applying setti
   assert.equal(ui.getSurface(),'graph');
   assert.deepEqual(ui.searchFields.map(field=>field.value),['','']);
   assert.equal(ui.gestures.some(tid=>tid.endsWith(';btnNext') || tid.endsWith(';btnDone') || tid.endsWith(';TreeCheckbox')),false);
+});
+
+test('SCN-41 lists targets from a lazy tree with an empty branch using one expansion per branch', async () => {
+  const ui=fixture({kind:'reference',nativeWizardTree:true,lazyBranches:true});
+  const result=await ui.run({operation_id:'list-lazy',kind:'list_targets',wizard:'reference'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.targets,[{path:ui.targetPath,text:ui.targetPath.at(-1),selectable:true}]);
+  assert.deepEqual(ui.expansions,['Пустая ветка',ui.targetPath[0]]);
+  assert.ok(ui.waitedMs()>=1500 && ui.waitedMs()<3000);
+  assert.equal(ui.getSurface(),'graph');
+});
+
+test('SCN-41 picks the exact target in a lazy tree using one expansion', async () => {
+  const ui=fixture({kind:'reference',nativeWizardTree:true,lazyBranches:true});
+  const result=await ui.run({operation_id:'reference-lazy',kind:'reference',target_path:ui.targetPath});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(ui.expansions,[ui.targetPath[0]]);
+  assert.equal(ui.getSurface(),'graph');
+});
+
+test('SCN-41 waits for loading masks and retries lost wizard dismissal clicks', async () => {
+  const ui=fixture({kind:'reference',closeMaskMs:240,loseFirstCloseClicks:true});
+  const result=await ui.run({operation_id:'list-close-retry',kind:'list_targets',wizard:'reference',text_filter:'Очистка'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.cleanup_complete,true);
+  for (const clicks of [ui.closeClicks,ui.confirmClicks]) {
+    assert.deepEqual(clicks.map(click=>click.masked),[false,false]);
+    assert.ok(clicks[1].at-clicks[0].at>=1200);
+  }
+  assert.equal(ui.getSurface(),'graph');
+  assert.equal(ui.canvas.scrollLeft,0);
+});
+
+test('SCN-41 closes the list wizard after its normal action deadline', async () => {
+  const ui=fixture({kind:'reference',closeMaskMs:30_500});
+  const result=await ui.run({operation_id:'list-close-timeout',kind:'list_targets',wizard:'reference',text_filter:'Очистка'});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'SUBMODEL_ACCESS_PREFLIGHT');
+  assert.match(result.error.message,/Step dismiss/);
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.ok(ui.waitedMs()>30_000);
+  assert.equal(ui.getSurface(),'graph');
+  assert.equal(ui.canvas.scrollLeft,0);
+  assert.equal(ui.runtime.hasUnsettledWork(),false);
 });
 
 test('SCN-41 checks the wizard type and refuses to deactivate a node when listing targets', async () => {

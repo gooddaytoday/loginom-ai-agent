@@ -202,7 +202,7 @@ async function runSubmodelAccess(page,task,accessStep,studioBrowserRuntime) {
     let cleanupComplete=!opened;
     if (opened && !task.verifyOnly) {
       try {
-        const wizardSelection=!visibility && ['menu','pick','apply'].includes(failedStep);
+        const wizardSelection=!visibility && (['menu','pick','apply','dismiss'].includes(failedStep) || kind==='list_targets');
         // The browser call has 5 seconds of transport headroom beyond the action deadline.
         const deadline=wizardSelection || refusal?Math.min(Date.now()+5000,task.deadline+4000):task.deadline;
         const affected=await inspect('affected',deadline);
@@ -278,7 +278,7 @@ async function accessStep({task,step,deadline},studioBrowserRuntime) {
         || dialog.constructor?.name==='SelectVisibilityForm');
   }));
   const buttonIn=(dialog,tid)=>one(byTid(tid).filter(e=>dialog.contains(e)));
-  const closePrompt=record?.closeRequested && one(dialogs.filter(e=>
+  const closePrompt=record?.closeRequestedAt!==undefined && one(dialogs.filter(e=>
     e.innerText?.replace(/\s+/g,' ').includes('Вы действительно хотите закрыть мастер настройки?')
     && buttonIn(e,'msgbox;tlb;yes')?.innerText?.trim()==='Да'));
   const deactivationPrompt=!mod && record?.openRequested && one(dialogs.filter(e=>{
@@ -360,8 +360,8 @@ async function accessStep({task,step,deadline},studioBrowserRuntime) {
   }
   if (step==='dismiss' && closePrompt) {
     const yes=buttonIn(closePrompt,'msgbox;tlb;yes');
-    if (!record.closeConfirmed && enabled(yes)) {
-      record.closeConfirmed=true;
+    if (!masked() && Date.now()-(record.closeConfirmedAt??-Infinity)>=1200 && enabled(yes)) {
+      record.closeConfirmedAt=Date.now();
       click(yes);
     }
     return null;
@@ -373,9 +373,10 @@ async function accessStep({task,step,deadline},studioBrowserRuntime) {
         record.filtersRestored=true;
         for (const {field,original} of record.filters) field.setValue(original);
       }
-      if (!record.closeRequested && enabled(button('btnClose'))) {
-        record.closeRequested=true;
-        click(button('btnClose'));
+      const close=button('btnClose');
+      if (!masked() && Date.now()-(record.closeRequestedAt??-Infinity)>=1200 && enabled(close)) {
+        record.closeRequestedAt=Date.now();
+        click(close);
       }
       return null;
     }
@@ -414,10 +415,20 @@ async function accessStep({task,step,deadline},studioBrowserRuntime) {
     const wrapper=one(children(root));
     let row=wrapper && (wrapper.data?.hidden===true || wrapper.data?.root===true
       || sameProxy(wrapper.data?.node,source.packageNode)) ? wrapper : root;
-    const needsExpansion=row=>row.isExpanded?.()===false && (row.isLoaded?.()===false || children(row).length);
-    const expand=row=>{
-      if (typeof grid.expandNode==='function') grid.expandNode(row);
-      else row.expand?.(false);
+    const branchReady=row=>{
+      if (row.isLoading?.()) return false;
+      const expanded=row.isExpanded?.(), loaded=row.isLoaded?.(), rows=children(row);
+      const requestedAt=record.expanded?.get(row);
+      if (requestedAt!==undefined) {
+        return expanded===true || (rows.length===0 && Date.now()-requestedAt>=1500);
+      }
+      if (expanded===false && (loaded===false || rows.length)) {
+        (record.expanded??=new Map()).set(row,Date.now());
+        if (typeof grid.expandNode==='function') grid.expandNode(row);
+        else row.expand?.(false);
+        return false;
+      }
+      return loaded!==false;
     };
     const targetFor=row=>wizardKind==='execute'?row.data.vendor??row.data.target:row.data.modelNode;
     if (listing) {
@@ -438,12 +449,7 @@ async function accessStep({task,step,deadline},studioBrowserRuntime) {
         return pickPending('pick_tree_loading');
       const targets=[];
       const collect=(parent,path)=>{
-        if (parent.isLoading?.()) return false;
-        if (needsExpansion(parent)) {
-          expand(parent);
-          return false;
-        }
-        if (parent.isLoaded?.()===false) return false;
+        if (!branchReady(parent)) return false;
         for (const child of children(parent)) {
           if (child.get?.('visible')===false || child.data?.visible===false) continue;
           const text=(child.data?.DisplayName??child.data?.text)?.trim();
@@ -475,15 +481,8 @@ async function accessStep({task,step,deadline},studioBrowserRuntime) {
       (input.type==='text' || input.type==='search') && visible(input) && input.value.trim().length>0);
     require(!filtered && !searchEntered, 'Clear the wizard tree filter before configuring the node.','pick_tree_filtered');
     for (const label of target_path) {
-      if (row.isLoading?.()) return pickPending('pick_tree_loading');
-      const loaded=row.isLoaded?.();
-      const rows=children(row);
-      if (needsExpansion(row)) {
-        expand(row);
-        return pickPending('pick_tree_loading');
-      }
-      if (loaded===false) return pickPending('pick_tree_loading');
-      const matches=rows.filter(child=>[child?.data?.text,child?.data?.DisplayName]
+      if (!branchReady(row)) return pickPending('pick_tree_loading');
+      const matches=children(row).filter(child=>[child?.data?.text,child?.data?.DisplayName]
         .some(value=>typeof value==='string' && value.trim()===label));
       if (matches.length!==1) return {error:{
         code:matches.length?'SUBMODEL_TARGET_AMBIGUOUS':'SUBMODEL_TARGET_NOT_VISIBLE',
@@ -566,10 +565,12 @@ async function accessStep({task,step,deadline},studioBrowserRuntime) {
     const tid=shape?.getAttribute('data-tid');
     const icon=tid && one(byTid(tid+';NodeVisibilityIcon').filter(el=>canvas.contains(el)))?.querySelector('image');
     const href=icon?.getAttribute('href')??icon?.getAttribute('xlink:href')??icon?.href?.baseVal;
+    const derived=isNodeType(n,'GenericInheritedNode') || (isNodeType(n,'InheritedNode')
+      && !isNodeType(n,'ExecuteNode') && !isNodeType(n,'LoopNode'));
     return {node_id:n.FGuid,label,modifier:currentModifier,name:await data?.Name??'',
       name_editable:supported && (currentModifier==='public' || currentModifier==='published'),
       guid:normalizeGuid(await data?.Guid),visibility_icon:href?.split('/').at(-1)??null,
-      is_derived_instance:isNodeType(n,'GenericInheritedNode'),supports_visibility:supported};
+      is_derived_instance:derived,supports_visibility:supported};
   };
   if (step==='read') {
     require(originalNavigation && !wizardRoot,'The scenario navigation changed.');

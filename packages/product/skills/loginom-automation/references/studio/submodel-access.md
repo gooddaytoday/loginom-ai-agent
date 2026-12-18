@@ -27,6 +27,9 @@ The optional `name` sets the Studio identifier for `public` or `published`, incl
 
 ## Wizard targets (SCN-41)
 
+`dock_submodel_access` (`list_targets`, `execute`, `reference`) requires an existing «Выполнение узла» or «Узел-ссылка» on the canvas.
+`dock_node_apply` and `dock_action_describe` cannot create a blank wizard node. Use `dock_derived_component` to instantiate a derived component as an Execute Node. If the required wizard node is missing, tell the user and skip `dock_action_describe`.
+
 - Use `kind: "list_targets"` with `node_id` and `wizard: "execute"` or `wizard: "reference"` in a writable scenario. Optional `text_filter` and `description_filter` use the wizard's search fields. The receipt contains up to 200 selectable `targets`, each with `path`, `text`, and `selectable`. The operation closes the wizard, restores the viewport, and leaves node settings alone. If opening the wizard requires deactivation, it returns `SUBMODEL_LIST_REQUIRES_DEACTIVATION` and declines the prompt.
 - Use `kind: "execute"` on «Выполнение узла» and `kind: "reference"` on «Узел-ссылка». Pass `target_path` as the exact branch and target labels from the corresponding wizard, excluding its hidden root. For example, `["Узлы в текущем модуле", "Очистка"]`. Execute Node inherits inputs and outputs, and may return the selected or created `vendor_id`. Reference Node inherits outputs only. Both report `ports: {inputs, outputs}`.
 
