@@ -101,6 +101,20 @@ test('refuses a mixed Cut clipboard before opening Paste or moving either card',
   assert.deepEqual(await f.clipboardIds(),[first,second]);
 });
 
+test('refuses a native clipboard of 41 Quality cards before opening Paste',async t=>{
+  const f=await fixture(t,{nativeCopyCount:41});
+  const before=f.cardsByPort();
+  assert.equal((await f.clipboardIds()).length,41);
+
+  const result=await f.run({action:'card_paste',target_output_port:'Output_Data-1'});
+
+  assert.equal(f.pasteInvocations(),0);
+  assert.deepEqual(f.cardsByPort(),before);
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error?.code,'VISUALIZER_PREFLIGHT');
+  assert.equal(result.effect_possible,false);
+});
+
 test('refuses a Quality Cut from a different source port before opening Paste',async t=>{
   const f=await fixture(t);
   const otherPort='Output_Data-1';
@@ -549,6 +563,12 @@ async function fixture(t,options={}) {
     }))};
   }
   if (options.mixedClipboard) clipboard=makeClipboard(true,[first,second]);
+  if (options.nativeCopyCount) {
+    const ids=Array.from({length:options.nativeCopyCount},(_,index)=>
+      '33333333-3333-4333-8333-'+String(index).padStart(12,'0'));
+    for (const id of ids) sourceRows.set(id,{...sourceRows.get(first)});
+    clipboard=makeClipboard(false,ids);
+  }
   globals.bg.viewers={common:{ModelViewsClipboard:{
     IsPastable() { return Boolean(clipboard && !clipboard.Cut); },
     GetBuffer() {

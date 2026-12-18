@@ -124,6 +124,7 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
     const buffer=peekClipboard()?.buffer;
     const nodes=buffer?.Nodes;
     if (!Array.isArray(nodes) || !nodes.length) return {refusal:'DQ_CLIPBOARD_EMPTY'};
+    if (nodes.length>40) return {refusal:'VISUALIZER_PREFLIGHT'};
     const wrongSource={refusal:'VISUALIZER_CARD_NOT_FOUND'};
     const qualityVendor=globalThis.bg?.IBGQualityViewVendor;
     if (!qualityVendor) return wrongSource;
