@@ -19,6 +19,7 @@ const text = {type: 'string'};
 const name = {...text, minLength: 1};
 const number = {type: 'number'};
 const integer = {type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER};
+const pageNumber = {...integer, minimum: 1};
 const list = items => ({type: 'array', items});
 const choice = (...values) => ({enum: values});
 const viewTab = choice(...Object.keys(QUALITY.tabs));
@@ -49,14 +50,15 @@ const byAction = {
   inspect: {
     tab: viewTab, field: name, metric: name, detail_open: bool, histogram_open: bool,
     detail_mode: detailMode, histogram_mode: histogramMode, show_row_number: bool, show_record_number: bool,
-    detail_search: name, detail_max_rows: cap(50), detail_max_columns: cap(30),
+    detail_search: name, detail_page: pageNumber, detail_max_rows: cap(50), detail_max_columns: cap(30),
     histogram_max_rows: cap(100), histogram_offset: integer,
   },
 };
 const refuseCodes = [
   'VISUALIZER_SCENARIO_REQUIRED', 'VISUALIZER_VARIABLE_PORT', 'VISUALIZER_TREE_PORT', 'VISUALIZER_INACTIVE',
   'VISUALIZER_CARD_NOT_FOUND', 'VISUALIZER_CARD_REQUIRED', 'VISUALIZER_PREFLIGHT', 'DQ_FIELD_UNAVAILABLE',
-  'DQ_INDICATOR_INVALID', 'DQ_SETTING_INVALID', 'DQ_NOT_CALCULATED', 'DQ_TAB_UNAVAILABLE', uncertain,
+  'DQ_INDICATOR_INVALID', 'DQ_SETTING_INVALID', 'DQ_NOT_CALCULATED', 'DQ_TAB_UNAVAILABLE',
+  'VISUALIZER_PAGE_OUT_OF_RANGE', uncertain,
 ];
 const inputSchema = shape({
   operation_id: STUDIO_ID_SCHEMA, ...identity,
@@ -70,6 +72,7 @@ function prepare(request, context) {
   const q = {return_to_scenario: true, row_offset: 0, max_rows: 20, ...request};
   q.create_if_missing ??= ['configure', 'calculate'].includes(q.action);
   if (q.action === 'inspect') {
+    if (q.detail_page !== undefined) q.detail_mode ??= 'table';
     q.detail_max_rows ??= 10;
     q.detail_max_columns ??= 10;
     q.histogram_max_rows ??= 20;
@@ -80,6 +83,7 @@ function prepare(request, context) {
   else if (q.output_port.startsWith('Output_DataTree-')) refusal = 'VISUALIZER_TREE_PORT';
   else if (Object.keys(q).some(key => keys.has(key) && !Object.hasOwn(byAction[q.action] ?? {}, key))
     || q.metric && !q.field || q.field && !q.metric && q.tab === 'summary'
+    || q.detail_page && (q.detail_open === false || q.detail_mode !== 'table')
     || q.selected_fields && [q.select_fields, q.deselect_fields, q.select_all, q.deselect_all].some(Boolean)
     || q.select_all && q.deselect_all
     || q.select_fields?.some(name => q.deselect_fields?.includes(name))
@@ -104,6 +108,11 @@ function validThreshold(key, value) {
 const nullable = schema => ({oneOf: [schema, {const: null}]});
 const row = {type: 'object', additionalProperties: true};
 const window = shape({rows: list(row), row_count: integer, row_offset: integer, rows_truncated: bool});
+const detail = {
+  ...window.properties, mode: detailMode, field: nullable(text), metric: nullable(text),
+  columns: list(text), columns_truncated: bool, show_row_number: nullable(bool), show_record_number: nullable(bool),
+  search: nullable(text),
+};
 const summary = Object.fromEntries(QUALITY.dataset.map(key => [key, nullable(text)]));
 const required = {
   ...identity, port_guid: guid, view_guid: guid, created: bool, returned_to_scenario: bool, package_saved: {const: false},
@@ -115,9 +124,7 @@ const outputSchema = shape({
   ...required, settings: shape({...settings, indicators: shape(
     Object.fromEntries(QUALITY.indicators.map(id => [id, bool])),
   )}), results: shape({...window.properties, tab: choice('discrete', 'continuous')}),
-  detail: shape({...window.properties, mode: detailMode, field: nullable(text), metric: nullable(text),
-    columns: list(text), columns_truncated: bool, show_row_number: nullable(bool), show_record_number: nullable(bool),
-    search: nullable(text)}),
+  detail: shape({...detail, page: pageNumber, page_count: pageNumber, page_size: integer}, Object.keys(detail)),
   histogram: shape({...window.properties, mode: nullable(histogramMode), field: nullable(text)}),
   view_layout: shape({sort: nullable(sort), columns: list(shape({id: text, visible: bool}))}),
 }, Object.keys(required));
@@ -130,6 +137,14 @@ function validateReceipt({parameters: q}, receipt) {
   const validWindow = (w, offset, limit) => !w || w.row_offset === offset
     && w.rows.length <= Math.min(limit, Math.max(0, w.row_count - offset))
     && w.rows_truncated === (w.rows.length < w.row_count);
+  const validDetail = w => {
+    if (w?.mode !== 'table') return !q.detail_page && validWindow(w, 0, q.detail_max_rows);
+    const {page, page_count, page_size, row_count} = w;
+    return same('page', q.detail_page ?? (q.detail_search ? undefined : 1), w)
+      && (page_size > 0 || page_size === 0 && row_count === 0)
+      && page_count === (row_count ? Math.ceil(row_count / page_size) : 1) && page <= page_count
+      && validWindow(w, (page - 1) * page_size, Math.min(q.detail_max_rows, page_size));
+  };
   const matchingSettings = q.discard_dialog || Object.keys(thresholds).concat('outlier_method').every(
     key => same(key, q[key], out.settings),
   ) && Object.entries(q.indicators ?? {}).every(([id, value]) => same(id, value, out.settings?.indicators));
@@ -154,7 +169,7 @@ function validateReceipt({parameters: q}, receipt) {
     || q.action === 'read' && out.ready && q.tab && q.tab !== 'summary' && out.results?.tab !== q.tab
     || q.action === 'inspect' && (!same('detail_open', q.detail_open) || !same('histogram_open', q.histogram_open)
       || out.detail_open !== Boolean(out.detail) || out.histogram_open !== Boolean(out.histogram)
-      || !validWindow(out.detail, 0, q.detail_max_rows)
+      || !validDetail(out.detail)
       || !validWindow(out.histogram, q.histogram_offset, q.histogram_max_rows)
       || out.detail && (!same('field', q.field, out.detail) || !same('metric', q.metric, out.detail)
         || !same('mode', q.detail_mode, out.detail) || !same('search', q.detail_search, out.detail)
@@ -216,9 +231,9 @@ async function runQuality(page, task, runtime, poll, evaluate, surface, open, se
     status, actionKey: task.key, code, output, effectPossible: changed, cleanupComplete,
     message: code ? code + ' (stage=' + stage + ')' : null,
   });
-  const refuse = async code => {
+  const refuse = async (code, settled = false) => {
     if ((opened || view && q.return_to_scenario) && !returned) await graph();
-    return result(changed ? 'AMBIGUOUS' : 'NOT_APPLIED', code);
+    return result(changed ? (settled ? 'FAILED' : 'AMBIGUOUS') : 'NOT_APPLIED', code);
   };
 
   if (task.verifyOnly) return inspect('recover');
@@ -285,7 +300,7 @@ async function runQuality(page, task, runtime, poll, evaluate, surface, open, se
         await wait('ready');
       }
     }
-    let layout;
+    let layout, detailPage;
     if (q.action === 'view' || q.action === 'inspect') {
       const transition = async (button, step, arg) => {
         if (!await inspect(step, arg)) {
@@ -340,9 +355,19 @@ async function runQuality(page, task, runtime, poll, evaluate, surface, open, se
           if (!search.close && !await inspect('search_closed')) await click('search_cancel');
           await wait('search_closed');
         }
+        const current = await wait('detail_paging');
+        if (q.detail_page && !current.page) return await refuse('DQ_SETTING_INVALID', true);
+        if (current.page) {
+          detailPage = q.detail_page ?? (q.detail_search ? current.page : 1);
+          if (detailPage > current.page_count) return await refuse('VISUALIZER_PAGE_OUT_OF_RANGE', true);
+          if (detailPage !== current.page) {
+            changed = true;
+            await wait('detail_change_page', detailPage);
+          }
+        }
       }
     }
-    const snapshot = await wait('snapshot', {plan, layout});
+    const snapshot = await wait('snapshot', {plan, layout, detailPage});
     const success = bound(result('SUCCEEDED', null, {
       document_id: q.document_id, workflow_id: q.workflow_id, node_id: q.node_id, output_port: q.output_port,
       port_guid: port, view_guid: view, created, returned_to_scenario: q.return_to_scenario,

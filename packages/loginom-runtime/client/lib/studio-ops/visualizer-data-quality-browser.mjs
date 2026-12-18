@@ -99,7 +99,7 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
         plan.zero = !(result.Calculated & (1 << bit)) || Boolean(result.NotAvailable & (1 << bit))
           || countMetric && value === 0;
       }
-      plan.detailOpen = q.detail_open ?? (q.detail_mode || q.detail_search || q.show_row_number !== undefined
+      plan.detailOpen = q.detail_open ?? (q.detail_mode || q.detail_search || q.detail_page || q.show_row_number !== undefined
         || q.show_record_number !== undefined ? true : undefined);
       plan.histogramOpen = q.histogram_open ?? (q.histogram_mode ? true : undefined);
       if (q.histogram_mode && plan.tab !== 'discrete') return refusal('DQ_TAB_UNAVAILABLE');
@@ -149,6 +149,21 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
   if (step === 'selection') return selectFields();
   if (step === 'layout') return changeLayout(arg);
   if (step === 'metric' || step === 'metric_selected') return metricStep();
+  if (step === 'detail_paging' || step === 'detail_change_page') {
+    if (!panelOpen('pnlPreview')) return {};
+    const mode = modeValue('btnPreviewType');
+    if (!mode) return null;
+    if (mode !== 'table') return {};
+    const state = detailState(selectedMetric());
+    if (!state?.paging) return null;
+    if (step === 'detail_paging') return state.paging;
+    const {source, store, rows, paging} = state;
+    const pager = source?.FBrowseViewPagingPanel;
+    need(arg <= paging.page_count && typeof pager?.SetPageIndex === 'function', 'Data Quality paging unavailable');
+    prepare.qualityPageLoad = {operation: task.operationId, store, count: store.loadCount, first: rows[0]};
+    pager.SetPageIndex(arg - 1);
+    return true;
+  }
   if (step === 'set_search') {
     const input = detailControl('cbbHeaderSearch'), cmp = detailControl('btnHeaderSearch');
     if (!input || !usable(cmp)) return null;
@@ -161,8 +176,7 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     const out = snapshot({base, items: item, records, panelOpen, activeTab: tab,
       layout: arg.layout, plan: arg.plan, q, quality, project});
     if (!out || q.action !== 'inspect') return out;
-    const proof = prepare.qualitySelection;
-    const selected = proof?.base === base && proof.operation === task.operationId ? proof : {};
+    const selected = selectedMetric();
     if (out.detail_open) {
       const detail = readDetail(selected);
       if (!detail) return null;
@@ -269,30 +283,44 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
   }
 
   function metricStep() {
-    if (tab !== arg.tab || !visible(dom(grid(tab)))) return null;
-    const scope = dom(grid(tab));
+    const targetGrid = grid(tab);
+    if (tab !== arg.tab || !visible(dom(targetGrid))) return null;
+    const scope = dom(targetGrid);
     const metric = arg.metric;
-    const row = grid(tab).getStore().getData().items.find(row => row.data.Name === q.field);
+    const row = targetGrid.getStore().getData().items.find(row => row.data.Name === q.field);
     if (!row || row.data.Index !== arg.index) return null;
-    const cell = element(scope, metric + '_' + arg.index)
-      ?? element(scope, 'col' + (tab === 'discrete' ? 'Discrete' : 'Continue') + metric.slice(4) + '_' + arg.index);
-    if (!cell && arg.zero && !panelOpen('pnlHistogram') && q.histogram_open !== true && !q.histogram_mode) {
+    const columnId = 'col' + (tab === 'discrete' ? 'Discrete' : 'Continue') + metric.slice(4);
+    const metricColumn = findColumn(tab, metric) ?? findColumn(tab, columnId);
+    const metricCell = element(scope, metric + '_' + arg.index)
+      ?? element(scope, columnId + '_' + arg.index);
+    const visibleColumn = col => col && !col.hidden && !col.isHidden?.();
+    const fieldOnly = !q.metric && arg.histogramOpen && !metricCell && !visibleColumn(metricColumn);
+    const available = fieldOnly ? columns(tab).filter(visibleColumn) : [];
+    const column = fieldOnly
+      ? available.find(col => col.dataIndex === 'DisplayName') ?? available[0] : metricColumn;
+    const view = column?.getView?.() ?? targetGrid.getView?.();
+    const cell = metricCell ?? (column && view?.getCell?.(row, column, true));
+    if (!cell && arg.zero && !panelOpen('pnlHistogram') && !arg.histogramOpen) {
       if (step === 'metric') return {empty: true};
       prepare.qualitySelection = {base, operation: task.operationId, field: q.field, metric, zero: true};
       return true;
     }
     if (step === 'metric') {
-      if (!cell) grid(tab).ensureVisible?.(row);
-      return hitPoint(cell);
+      const point = hitPoint(cell);
+      if (point) return point;
+      if (cell?.scrollIntoView) cell.scrollIntoView({block: 'nearest', inline: 'nearest'});
+      else targetGrid.ensureVisible?.(row, {column});
+      return null;
     }
-    const position = grid(tab).getView?.()?.getNavigationModel?.()?.getPosition?.();
+    const position = view?.getNavigationModel?.()?.getPosition?.();
     const target = cell?.closest?.('td') ?? cell;
     const focused = target && (target.contains(document.activeElement)
       || target.matches('.x-grid-item-focused,.x-grid-cell-focused'));
-    const matches = position?.record === row && (position.column?.dataIndex === metric
-      || id(position.column)?.endsWith(metric.slice(4)));
+    const matches = position?.record === row && (fieldOnly ? position.column === column
+      : position.column?.dataIndex === metric || id(position.column)?.endsWith(metric.slice(4)));
     if (!focused && !matches) return null;
-    prepare.qualitySelection = {base, operation: task.operationId, field: q.field, metric, zero: arg.zero};
+    prepare.qualitySelection = {base, operation: task.operationId, field: q.field,
+      metric: fieldOnly ? null : metric, zero: fieldOnly || arg.zero};
     return true;
   }
 
@@ -309,7 +337,12 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     return cmp?.getController?.() ?? cmp?.controller ?? cmp?.ownerCt?.controller ?? null;
   }
 
-  function readDetail(selected) {
+  function selectedMetric() {
+    const proof = prepare.qualitySelection;
+    return proof?.base === base && proof.operation === task.operationId ? proof : {};
+  }
+
+  function detailState(selected) {
     const grid = detailRoot() && one([...detailRoot().querySelectorAll('[data-tid]')]
       .filter(el => /;EmbeddedBrowseView(?:-\d+)?;grdData$/.test(tid(el))));
     const target = native(grid) ?? detailControl('grdData');
@@ -319,12 +352,40 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     const rows = selected.zero ? [] : store?.getData?.()?.items;
     const mode = modeValue('btnPreviewType');
     if (!Array.isArray(rows) || !mode) return null;
+    let paging;
+    if (mode === 'table') {
+      const proxy = source?.FBrowseViewDataProxyController;
+      if (selected.zero) {
+        paging = {page: 1, page_count: 1, page_size: proxy?.FPageSize ?? 0, row_offset: 0, row_count: 0};
+      } else {
+        if (!proxy || proxy.FRequiredPrepareViewData || proxy.FViewDataInvalid) return null;
+        const {FTotalRowCount: row_count, FPageSize: page_size, FPageIndex: index} = proxy;
+        if (![row_count, page_size, index].every(n => Number.isSafeInteger(n) && n >= 0) || !page_size) return null;
+        const page_count = Math.max(1, Math.ceil(row_count / page_size));
+        const row_offset = index * page_size;
+        if (index >= page_count || rows.length !== Math.min(page_size, row_count - row_offset)) return null;
+        paging = {page: index + 1, page_count, page_size, row_offset, row_count};
+      }
+    }
+    return {target, source, store, rows, mode, paging};
+  }
+
+  function readDetail(selected) {
+    const state = detailState(selected);
+    if (!state) return null;
+    const {target, store, rows, mode, paging} = state;
+    if (paging && paging.page !== arg.detailPage) return null;
+    const before = prepare.qualityPageLoad;
+    if (before?.operation === task.operationId && store === before.store
+      && rows.length && rows[0] === before.first && !(store.loadCount > before.count)) return null;
     const cols = (target?.getColumnManager?.().getColumns() ?? target?.headerCt?.getGridColumns?.() ?? [])
       .filter(col => typeof col.dataIndex === 'string' && col.dataIndex && !col.hidden).map(col => col.dataIndex);
     const limited = [...new Set(cols)].slice(0, q.detail_max_columns);
-    const total = selected.zero ? 0 : Math.max(store?.getTotalCount?.() ?? 0, rows.length);
+    const total = paging?.row_count ?? (selected.zero ? 0 : Math.max(store?.getTotalCount?.() ?? 0, rows.length));
+    const window = makeWindow(rows, 0, q.detail_max_rows, 'detail', limited, total);
     return {
-      ...makeWindow(rows, 0, q.detail_max_rows, 'detail', limited, total),
+      ...window, ...paging,
+      rows_truncated: (paging?.row_offset ?? 0) > 0 || window.rows_truncated,
       mode, field: selected.field ?? null, metric: selected.metric ?? null,
       columns: limited, columns_truncated: new Set(cols).size > limited.length,
       show_row_number: pressed(detailControl('btnShowRowNo')), show_record_number: pressed(detailControl('btnShowRecNo')),

@@ -42,7 +42,12 @@ export function projectQualityData(kind, data, config) {
     if (Object.prototype.toString.call(value) !== '[object Object]') return null;
     return Object.fromEntries(Object.entries(value).map(([key, value]) => [key, json(value, depth + 1)]));
   };
-  if (kind === 'detail') return Object.fromEntries(config.map(key => [key, json(data[key])]));
+  if (kind === 'detail') return Object.fromEntries(config.map(key => {
+    const cell = data[key];
+    const value = cell && typeof cell === 'object' && ('ValueText' in cell || 'IsNull' in cell)
+      ? (cell.IsNull ? null : cell.ValueText ?? null) : cell;
+    return [key, json(value)];
+  }));
   if (kind === 'histogram') {
     return {
       index: data.Index, mark: data.ValueType === 5 ? 'Пустое' : json(data.Mark),
