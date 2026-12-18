@@ -53,11 +53,13 @@ export function readDetailPage(browse, maxRows, offset, visibleColumns) {
   }
   const absolute = records[0]?.data.$RowIndex === index * size + offset;
   if (records.some(({ data }, i) => data.$RowIndex !== (absolute ? index * size : 0) + offset + i)) return null;
-  const present = (data, name) => Object.hasOwn(data, name) && data[name] && typeof data[name] === 'object'
-    && (data[name].IsNull === true || data[name].ValueText != null);
+  const present = (data, name) => Object.hasOwn(data, name) && data[name] && typeof data[name] === 'object';
   if (records.some(({ data }) => visibleColumns.some(({ name }) => !present(data, name)))) return null;
   return { ...page, row_offset: offset, rows_truncated: offset > 0 || offset + length < rowCount,
-    rows: records.map(({ data }) => visibleColumns.map(({ name }) => data[name].IsNull ? null : String(data[name].ValueText))) };
+    rows: records.map(({ data }) => visibleColumns.map(({ name }) => {
+      const cell = data[name];
+      return cell.IsNull || cell.ValueText == null ? null : String(cell.ValueText);
+    })) };
 }
 
 export async function editDetailSort({ q, dlg, cmp, rows, rt, readSort, current }) {

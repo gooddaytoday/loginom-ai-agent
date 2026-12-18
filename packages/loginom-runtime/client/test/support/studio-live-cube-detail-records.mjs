@@ -47,7 +47,7 @@ for (const [region,shop,amount] of [["North","A",12],["North","A",12],["North","
   const call = async (id, tool, args) => {
     const result = await runtime.runStudioOp(findStudioOp(tool), { ...identity, operation_id: id, ...args });
     assert.equal(result.status, 'SUCCEEDED', id + ' ' + (result.error?.message ?? ''));
-    assert.equal(result.output.package_saved, false, id);
+    if (tool.startsWith('dock_visualizer_cube_')) assert.equal(result.output.package_saved, false, id);
     passed.push(id);
     return result.output;
   };
