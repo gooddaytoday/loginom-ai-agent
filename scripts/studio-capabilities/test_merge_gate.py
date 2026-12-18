@@ -272,7 +272,7 @@ class MergeGateTest(unittest.TestCase):
     def test_refuses_a_fail_even_with_both_exact_review_passes(self):
         with TemporaryDirectory() as directory:
             evidence = Path(directory) / "reviews.txt"
-            for reviewer in ("CURSOR_REVIEW", "CODEX_REVIEW"):
+            for reviewer in ("CURSOR_REVIEW", "CODEX_REVIEW", "GEMINI_REVIEW"):
                 with self.subTest(reviewer=reviewer):
                     evidence.write_text(
                         f"CURSOR_REVIEW=PASS:{SHA}\nCODEX_REVIEW=PASS:{SHA}\n{reviewer}=FAIL:{SHA}\n",
@@ -283,23 +283,41 @@ class MergeGateTest(unittest.TestCase):
                         command, "--require-code-review", "--review-evidence-file", str(evidence), "--merge",
                     )
                     self.assertEqual(code, 1, message)
-                    self.assertIn(f"{reviewer}=FAIL:{SHA}", message)
+                    self.assertIn(f"REVIEW_FAILED: {reviewer}=FAIL:{SHA}", message)
                     self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
 
     def test_refuses_missing_or_invalid_review_evidence(self):
         with TemporaryDirectory() as directory:
             evidence = Path(directory) / "reviews.txt"
             cursor_pass = f"CURSOR_REVIEW=PASS:{SHA}\n".encode()
+            codex_pass = f"CODEX_REVIEW=PASS:{SHA}\n".encode()
+            gemini_pass = f"GEMINI_REVIEW=PASS:{SHA}\n".encode()
+            quota_exhausted = f"CURSOR_QUOTA_EXHAUSTED=grok-4.7-xhigh:{SHA}\n".encode()
+            fallback_passes = codex_pass + gemini_pass + quota_exhausted
             cases = (
-                ("no option", None, None),
-                ("missing file", evidence, None),
-                ("cannot read directory as file", Path(directory), None),
-                ("invalid UTF-8", evidence, b"\xff"),
-                ("one reviewer", evidence, cursor_pass),
-                ("wrong SHA", evidence, cursor_pass + f"CODEX_REVIEW=PASS:{BASE_SHA}\n".encode()),
-                ("embedded marker", evidence, cursor_pass + f"quoted CODEX_REVIEW=PASS:{SHA}\n".encode()),
+                ("no option", None, None, "REVIEW_REQUIRED"),
+                ("missing file", evidence, None, ""),
+                ("cannot read directory as file", Path(directory), None, ""),
+                ("invalid UTF-8", evidence, b"\xff", ""),
+                ("one reviewer", evidence, cursor_pass, "REVIEW_REQUIRED"),
+                ("wrong SHA", evidence, cursor_pass + f"CODEX_REVIEW=PASS:{BASE_SHA}\n".encode(), "REVIEW_REQUIRED"),
+                ("embedded marker", evidence, cursor_pass + f"quoted CODEX_REVIEW=PASS:{SHA}\n".encode(), "REVIEW_REQUIRED"),
+                ("gemini fallback without quota marker", evidence, codex_pass + gemini_pass, "REVIEW_REQUIRED"),
+                ("gemini fallback with wrong model", evidence,
+                 codex_pass + gemini_pass + f"CURSOR_QUOTA_EXHAUSTED=other-model:{SHA}\n".encode(), "REVIEW_REQUIRED"),
+                ("gemini fallback with stale quota SHA", evidence,
+                 codex_pass + gemini_pass + f"CURSOR_QUOTA_EXHAUSTED=grok-4.7-xhigh:{BASE_SHA}\n".encode(), "REVIEW_REQUIRED"),
+                ("gemini fallback with stale gemini SHA", evidence,
+                 codex_pass + f"GEMINI_REVIEW=PASS:{BASE_SHA}\n".encode() + quota_exhausted, "REVIEW_REQUIRED"),
+                ("gemini fallback without codex pass", evidence, gemini_pass + quota_exhausted, "REVIEW_REQUIRED"),
+                ("gemini fallback with codex fail", evidence,
+                 fallback_passes + f"CODEX_REVIEW=FAIL:{SHA}\n".encode(), f"REVIEW_FAILED: CODEX_REVIEW=FAIL:{SHA}"),
+                ("gemini fallback with cursor fail", evidence,
+                 fallback_passes + f"CURSOR_REVIEW=FAIL:{SHA}\n".encode(), f"REVIEW_FAILED: CURSOR_REVIEW=FAIL:{SHA}"),
+                ("gemini fallback with gemini fail", evidence,
+                 fallback_passes + f"GEMINI_REVIEW=FAIL:{SHA}\n".encode(), f"REVIEW_FAILED: GEMINI_REVIEW=FAIL:{SHA}"),
             )
-            for name, path, content in cases:
+            for name, path, content, expected_error in cases:
                 with self.subTest(case=name):
                     if content is not None:
                         evidence.write_bytes(content)
@@ -307,7 +325,78 @@ class MergeGateTest(unittest.TestCase):
                     options = ("--review-evidence-file", str(path)) if path is not None else ()
                     code, message = self.check_pr(command, "--require-code-review", *options, "--merge")
                     self.assertEqual(code, 1, message)
+                    if expected_error:
+                        self.assertIn(expected_error, message)
                     self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+    def test_merges_with_gemini_fallback_on_cursor_quota_exhaustion(self):
+        with TemporaryDirectory() as directory:
+            evidence = Path(directory) / "reviews.txt"
+            with self.subTest(case="happy path"):
+                evidence.write_text(
+                    f"CODEX_REVIEW=PASS:{SHA}\n"
+                    f"GEMINI_REVIEW=PASS:{SHA}\n"
+                    f"CURSOR_QUOTA_EXHAUSTED=grok-4.7-xhigh:{SHA}\n",
+                    encoding="utf-8",
+                )
+                command, calls = self.services()
+                code, message = self.check_pr(
+                    command, "--require-code-review", "--review-evidence-file", str(evidence), "--merge",
+                )
+                self.assertEqual(code, 0, message)
+                self.assertIn("MERGE_SHA=" + MERGE_SHA, message)
+                self.assertEqual(calls[-2], ("gh", "pr", "merge", "42", "--merge", "--match-head-commit", SHA))
+
+            for reviewer in ("CODEX_REVIEW", "CURSOR_REVIEW", "GEMINI_REVIEW"):
+                with self.subTest(bypass_without_flag=reviewer):
+                    evidence.write_text(
+                        f"CURSOR_REVIEW=PASS:{SHA}\nCODEX_REVIEW=PASS:{SHA}\n{reviewer}=FAIL:{SHA}\n",
+                        encoding="utf-8",
+                    )
+                    command, calls = self.services()
+                    code, message = self.check_pr(
+                        command, "--review-evidence-file", str(evidence), "--merge",
+                    )
+                    self.assertEqual(code, 1, message)
+                    self.assertIn(f"REVIEW_FAILED: {reviewer}=FAIL:{SHA}", message)
+                    self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+        _, git, commit = self.git_fixture()
+        before = SAMPLE_REGISTRY
+        after = self.append_studio_op(before)
+        original_base = commit({REGISTRY: before, STUDIO_OPS + "foo.mjs": "export const fooOp = {};"})
+        previous = commit({"reviewed.txt": "reviewed"})
+        git("checkout", "-q", "--detach", original_base)
+        base = commit({REGISTRY: after})
+        head = commit({"reviewed.txt": "reviewed", SKILL: "Updated index"})
+        with TemporaryDirectory() as directory:
+            evidence = Path(directory) / "reviews.txt"
+            passes = (
+                f"CODEX_REVIEW=PASS:{previous}\n"
+                f"GEMINI_REVIEW=PASS:{previous}\n"
+                f"CURSOR_QUOTA_EXHAUSTED=grok-4.7-xhigh:{previous}\n"
+            )
+            evidence.write_text(passes, encoding="utf-8")
+            review_args = ("--require-code-review", "--review-evidence-file", str(evidence))
+            rebase_args = (*review_args, "--allow-trivial-rebase-from", previous)
+
+            with self.subTest(case="rebase happy path"):
+                command, calls = self.services(git=git, head=head, base=base)
+                self.assertEqual(self.check_pr(command, *review_args, head=head)[0], 1)
+                code, message = self.check_pr(command, *rebase_args, "--merge", head=head)
+                self.assertEqual(code, 0, message)
+                self.assertIn("MERGE_SHA=" + MERGE_SHA, message)
+                self.assertEqual(calls[-2], ("gh", "pr", "merge", "42", "--merge", "--match-head-commit", head))
+
+            for reviewer in ("CODEX_REVIEW", "CURSOR_REVIEW", "GEMINI_REVIEW"):
+                for fail_sha in (head, previous):
+                    with self.subTest(rebase_fail=reviewer, fail_sha=fail_sha):
+                        evidence.write_text(passes + f"{reviewer}=FAIL:{fail_sha}\n", encoding="utf-8")
+                        command, calls = self.services(git=git, head=head, base=base)
+                        code, message = self.check_pr(command, *rebase_args, "--merge", head=head)
+                        self.assertEqual(code, 1, message)
+                        self.assertIn(f"REVIEW_FAILED: {reviewer}=FAIL:{fail_sha}", message)
+                        self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
 
     def test_refuses_a_head_or_base_that_moves_after_the_checks(self):
         for field, failure in (("headRefOid", "HEAD_CHANGED"), ("baseRefOid", "BASE_CHANGED")):

@@ -361,12 +361,21 @@ def verify_code_review(evidence_file, reviewed_sha, previous_sha):
         raise RuntimeError("REVIEW_REQUIRED: provide --review-evidence-file")
     verdict_sha = previous_sha or reviewed_sha
     lines = set(evidence_file.read_text(encoding="utf-8").split("\n"))
-    for reviewer in ("CURSOR_REVIEW", "CODEX_REVIEW"):
+    for reviewer in ("CODEX_REVIEW", "CURSOR_REVIEW", "GEMINI_REVIEW"):
         for sha in (reviewed_sha, verdict_sha):
             if f"{reviewer}=FAIL:{sha}" in lines:
                 raise RuntimeError(f"REVIEW_FAILED: {reviewer}=FAIL:{sha}")
-        if f"{reviewer}=PASS:{verdict_sha}" not in lines:
-            raise RuntimeError(f"REVIEW_REQUIRED: missing {reviewer}=PASS:{verdict_sha}")
+    if f"CODEX_REVIEW=PASS:{verdict_sha}" not in lines:
+        raise RuntimeError(f"REVIEW_REQUIRED: missing CODEX_REVIEW=PASS:{verdict_sha}")
+    if f"CURSOR_REVIEW=PASS:{verdict_sha}" in lines:
+        return
+    if (f"GEMINI_REVIEW=PASS:{verdict_sha}" in lines
+            and f"CURSOR_QUOTA_EXHAUSTED=grok-4.7-xhigh:{verdict_sha}" in lines):
+        return
+    raise RuntimeError(
+        f"REVIEW_REQUIRED: missing CURSOR_REVIEW=PASS:{verdict_sha} "
+        f"(or GEMINI_REVIEW=PASS + CURSOR_QUOTA_EXHAUSTED=grok-4.7-xhigh on {verdict_sha})"
+    )
 
 
 def verify_pr_reviews(pr, reviewed_sha, allow_bot_review_skip=False):
@@ -388,7 +397,7 @@ def check_pr(args):
     if previous_sha is not None and not SHA.fullmatch(previous_sha):
         raise RuntimeError("REVIEW_REQUIRED: provide a 40-character lowercase SHA for --allow-trivial-rebase-from")
     base = pr_base(args.pr, args.reviewed_sha)
-    if args.require_code_review or previous_sha:
+    if args.require_code_review or previous_sha or args.review_evidence_file is not None:
         verify_code_review(args.review_evidence_file, args.reviewed_sha, previous_sha)
     skipped_checks = verify_pr_checks(args.pr, args.reviewed_sha)
     run(
