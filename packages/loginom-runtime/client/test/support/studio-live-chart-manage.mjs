@@ -109,7 +109,7 @@ export async function chartManageSmoke(context) {
   const passed=[];
   try {
     const {dock,seed,applyNode,on,activate,record,deleteNode}=harness(context,artifacts,passed);
-    const shiftAt=await studioServerTime(context.page)+5000;
+    const shiftAt=await studioServerTime(context.page)+60_000;
     const source=await seed('manage-source',160,{shiftAt});
     const seededAt=Date.now();
     const {node_id}=source;
@@ -204,7 +204,7 @@ export async function chartManageSmoke(context) {
     assert.equal((await step('read-source-title','read',{view_guid},chart)).options.title,title);
     const zoomed=await zoomReport(context.page,step,'reload',view_guid,root);
     // Reexecute unchanged code so the report remains active until Reload.
-    await context.page.waitForTimeout(Math.max(0,7000-(Date.now()-seededAt)));
+    await context.page.waitForTimeout(Math.max(0,62_000-(Date.now()-seededAt)));
     const reset=await step('reload-report','report_reload',{view_guid,group_path:root,reset_y:true},manage,['CHART-291']);
     assert.ok(reset.reloaded && reset.y_reset && reset.viewport.left_range);
     assert.deepEqual(reset.viewport.x_range,zoomed.x_range);
@@ -374,7 +374,7 @@ async function manageMultiport({page},{source,applyNode,dock,on,target_node_id,r
     node_id:node.node_id,output_port:dataPort,kind:'table',return_to_scenario:true,
   });
   await run('mixed-inventory','cards_list',{return_to_scenario:false});
-  const beforeProfileIds=await clusterProfileIds(page);
+  const beforeProfileIds=await page.evaluate(clusterProfileIds);
   await page.getByText('Профили кластеров',{exact:true}).filter({visible:true}).click();
   const add=await page.evaluateHandle(()=>{
     const main=globalThis.bg.app.Application.FInstance.FMainForm;
@@ -387,8 +387,10 @@ async function manageMultiport({page},{source,applyNode,dock,on,target_node_id,r
     assert.ok(add.asElement(),'Missing add-card control on the model output');
     await add.asElement().click();
   } finally { await add.dispose(); }
+  const added=await page.waitForFunction(clusterProfileIds,beforeProfileIds.length+1,{timeout:10_000});
+  await added.dispose();
   await run('verify-cluster-profile','cards_list',{return_to_scenario:false});
-  const afterProfileIds=await clusterProfileIds(page);
+  const afterProfileIds=await page.evaluate(clusterProfileIds);
   const profiles=afterProfileIds.filter(id=>!beforeProfileIds.includes(id));
   assert.equal(profiles.length,1);
   await clickCard(page,view_guid);
@@ -414,7 +416,7 @@ async function manageMultiport({page},{source,applyNode,dock,on,target_node_id,r
   assert.deepEqual(copiedY,[3,4,5,6,7,8,9,10],'mixed-chart-settings: target Value samples');
   assert.notDeepEqual(copiedY,originalY,'mixed-chart-settings: source Value samples must differ');
   await run('mixed-source-model-retained','cards_list',{return_to_scenario:false});
-  const retainedProfiles=await clusterProfileIds(page);
+  const retainedProfiles=await page.evaluate(clusterProfileIds);
   assert.deepEqual(retainedProfiles.sort(),afterProfileIds.sort());
   record('mixed-source-retained',['CHART-163']);
 
@@ -423,14 +425,13 @@ async function manageMultiport({page},{source,applyNode,dock,on,target_node_id,r
   assert.equal((await destination('verify-delete-all-target','cards_list')).cards_total,0);
 }
 
-async function clusterProfileIds(page) {
-  return page.evaluate(()=>{
-    const main=globalThis.bg.app.Application.FInstance.FMainForm;
-    const model=main.Items.Workspace.getActiveTab().Controller.FController;
-    const panel=Object.values(model.FPortList??{}).find(port=>port.Type===1)?.Panel;
-    if (!panel) throw Error('Missing Clustering model output');
-    return Object.entries(model.FViewDescList??{}).filter(([,desc])=>desc.PortPanel===panel).map(([id])=>id);
-  });
+function clusterProfileIds(minCount=0) {
+  const main=globalThis.bg.app.Application.FInstance.FMainForm;
+  const model=main.Items.Workspace.getActiveTab().Controller.FController;
+  const panel=Object.values(model.FPortList??{}).find(port=>port.Type===1)?.Panel;
+  if (!panel) throw Error('Missing Clustering model output');
+  const ids=Object.entries(model.FViewDescList??{}).filter(([,desc])=>desc.PortPanel===panel).map(([id])=>id);
+  return ids.length>=minCount?ids:null;
 }
 
 async function zoomReport(page,step,id,view_guid,group_path=[]) {
