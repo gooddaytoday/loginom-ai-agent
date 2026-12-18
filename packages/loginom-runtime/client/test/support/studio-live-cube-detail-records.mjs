@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { runInNewContext } from 'node:vm';
+import { browserDownloadScript } from '../../lib/browser-downloads.mjs';
 import { createActionRuntime } from '../../lib/executor.mjs';
 import { createJavascriptCodeNodeSupport } from '../../lib/javascript-code-node.mjs';
+import { makePackageCleanupCode } from '../../lib/package-cleanup.mjs';
 import { createRedactor } from '../../lib/redact.mjs';
 import { findStudioOp } from '../../lib/studio-ops/registry.mjs';
-import { runLive } from './studio-live.mjs';
+import { makeWorkspacePrepareCode } from '../../lib/workspace.mjs';
+import { safeStudioLogin } from '../../../../../scripts/studio-capabilities/studio-safe-login.mjs';
 
-// Run via the isolated Studio 7.4.2 QA attempt. The shared harness observes Save and Save As.
+// Run via scripts/studio-capabilities/run-cli-attempt.sh in an isolated Studio QA profile.
 async function smoke({ page, state, execute }) {
   const targetBuild = '7.4.2', loginomUrl = page.url(), targetOrigin = new URL(loginomUrl).origin;
   const redactor = createRedactor();
@@ -87,7 +91,10 @@ for (const [region,shop,amount] of [["North","A",12],["North","A",12],["North","
       assert.equal(file.export.temp_cleaned, true);
     }
   }
-  await detail('detail-form-label', { ...open, action: 'configure', mode: 'form', display_mode: 'label' });
+  for (const display_mode of ['name', 'both', 'label']) {
+    const form = await detail('detail-form-' + display_mode, { ...open, action: 'configure', mode: 'form', display_mode });
+    assert.equal(form.display_mode, display_mode);
+  }
   assert.equal((await detail('detail-last', { ...open, action: 'navigate', step: 'last' })).record_index, 2);
   assert.equal((await detail('detail-first', { ...open, action: 'navigate', step: 'first' })).record_index, 1);
   const closed = await detail('detail-close', { action: 'configure', enabled: false });
@@ -96,8 +103,63 @@ for (const [region,shop,amount] of [["North","A",12],["North","A",12],["North","
   return passed;
 }
 
+async function runLive() {
+  const { ATTEMPT_DIR, STUDIO_CONFIG, LOGINOM_DOCK_TEST_BROWSER } = process.env;
+  assert.ok(ATTEMPT_DIR && STUDIO_CONFIG && !process.env.DEBUG, 'Use an isolated attempt without debug logs');
+  const credentials = JSON.parse(await readFile(STUDIO_CONFIG, 'utf8'));
+  const loginomUrl = new URL(credentials.url);
+  loginomUrl.searchParams.set('testable', 'true');
+  const { chromium } = await import('playwright-core');
+  const browser = await chromium.launch({ executablePath: LOGINOM_DOCK_TEST_BROWSER, args: ['--no-proxy-server'] });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1700, height: 1100 }, acceptDownloads: true });
+    await page.addInitScript({ content: browserDownloadScript(loginomUrl.href) });
+    await page.goto(loginomUrl.href, { waitUntil: 'domcontentloaded' });
+    await safeStudioLogin(page, credentials);
+    const execute = code => runInNewContext(code)(page);
+    const sessionId = 'live', operationId = 'prepare';
+    const compatibility = { loginom_build: '7.4.2', profile_id: 'loginom-7.4.2-linux-chromium-ru', platform: 'linux', browser: 'chromium' };
+    const state = await execute(makeWorkspacePrepareCode({ sessionId, operationId, loginomUrl: loginomUrl.href, compatibility }));
+    assert.equal(state.status, 'READY');
+    assert.ok(state.created_draft && state.ownership_verified && state.package_ref.read_only === false);
+    try {
+      const observer = await page.evaluateHandle(() => {
+        const { Session: session } = globalThis.bg.app.Application.FInstance.FMainForm.FMapTree.FServerConnection;
+        const methods = ['SavePackage', 'SavePackageAs'];
+        const originals = methods.map(name => session[name]);
+        if (originals.some(method => typeof method !== 'function')) throw Error('Save observation unavailable');
+        const counts = [0, 0];
+        methods.forEach((name, index) => {
+          session[name] = () => { counts[index]++; throw Error('Unexpected package write'); };
+        });
+        return () => {
+          methods.forEach((name, index) => { session[name] = originals[index]; });
+          return counts;
+        };
+      });
+      let passed;
+      try {
+        passed = await smoke({ page, state, execute });
+        assert.equal(await page.locator('[data-tid$=";WizardModelConnectionForm"]:visible,.x-window:visible').count(), 0);
+      } finally {
+        const counts = await observer.evaluate(stop => stop());
+        await observer.dispose();
+        assert.deepEqual(counts, [0, 0]);
+      }
+      return { passed, save: 0, save_as: 0 };
+    } finally {
+      const closed = await execute(makePackageCleanupCode({ sessionId, documentId: state.document_id,
+        loginomUrl: loginomUrl.href, loginomBuild: compatibility.loginom_build, account: state.loginom_account,
+        tabTid: state.workflow_ref.tab_tid, packagePath: null, unsavedDraft: true, cliDiscard: 'unsaved_mutations' }));
+      assert.ok(closed.package_closed && closed.logged_out, 'Draft cleanup failed');
+    }
+  } finally {
+    await browser.close();
+  }
+}
+
 if (import.meta.main) {
-  runLive(smoke).then(report => console.log(JSON.stringify(report))).catch(error => {
+  runLive().then(report => console.log(JSON.stringify(report))).catch(error => {
     console.error('Studio Cube record detailing smoke failed', error.name, error.message);
     process.exitCode = 1;
   });
