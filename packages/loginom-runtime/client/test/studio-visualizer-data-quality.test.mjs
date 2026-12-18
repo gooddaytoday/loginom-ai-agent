@@ -36,6 +36,64 @@ test('opens the prepared output gallery, creates one card on request, and return
   assert.equal(ui.calculations(), 0);
 });
 
+test('opens the gallery when the selected node needs a click to reveal the launcher', async () => {
+  const ui = qualityFixture({startOnGraph: true, selectedWithHiddenLauncher: true});
+  const {output} = succeeded(await ui.run({action: 'read', create_if_missing: true}));
+  assert.equal(output.created, true);
+});
+
+test('reads an uncalculated QualityView with a static overview mask and returns to the scenario', async () => {
+  const ui = qualityFixture({overviewMask: true});
+  const read = succeeded(await ui.run({action: 'read', include_settings: true})).output;
+  assert.equal(read.ready, false);
+  assert.ok(read.settings);
+  const returned = succeeded(await ui.run({action: 'read', return_to_scenario: true})).output;
+  assert.equal(returned.returned_to_scenario, true);
+  assert.equal(ui.onGraph(), true);
+  assert.equal(ui.calculations(), 0);
+});
+
+test('configures and calculates a QualityView with a static overview mask', async () => {
+  const ui = qualityFixture({overviewMask: true, startOnGraph: true});
+  const edited = succeeded(await ui.run({
+    action: 'configure', max_nulls_percent: 25, calculate: false,
+  })).output;
+  assert.equal(edited.ready, false);
+  assert.equal(edited.settings.max_nulls_percent, 25);
+  const discarded = succeeded(await ui.run({
+    action: 'configure', max_nulls_percent: 40, discard_dialog: true,
+  })).output;
+  assert.equal(discarded.ready, false);
+  assert.equal(discarded.settings.max_nulls_percent, 25);
+  assert.equal(ui.calculations(), 0);
+
+  const calculated = succeeded(await ui.run({action: 'calculate', return_to_scenario: true})).output;
+  assert.equal(calculated.ready, true);
+  assert.equal(calculated.returned_to_scenario, true);
+  assert.equal(ui.onGraph(), true);
+  assert.equal(ui.calculations(), 1);
+});
+
+test('returns to the scenario after a failed calculation with the static overview mask still visible', async () => {
+  const ui = qualityFixture({overviewMask: true, failCalculation: true});
+  const result = await ui.run({action: 'calculate', return_to_scenario: true});
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.message, 'DQ_RESULT_UNCONFIRMED (stage=control)');
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(ui.onGraph(), true);
+  assert.equal(ui.calculations(), 1);
+});
+
+for (const extraMask of ['message', 'foreign', 'ready']) {
+  test(`keeps the ${extraMask} mask blocking Data Quality actions`, async () => {
+    const ui = qualityFixture({ready: extraMask === 'ready', overviewMask: true, extraMask});
+    const result = await ui.run({action: 'calculate'});
+    assert.equal(result.status, 'NOT_APPLIED');
+    assert.equal(result.error.message, 'VISUALIZER_PREFLIGHT (stage=target)');
+    assert.equal(ui.calculations(), 0);
+  });
+}
+
 test('passive reads preserve state and use the exact store indicator indices', async () => {
   const ui = qualityFixture({ready: true});
   const result = await ui.run({action: 'read', tab: 'continuous', include_settings: true});
@@ -341,7 +399,8 @@ function succeeded(result) {
 }
 
 function qualityFixture({
-  ready = false, startOnGraph = false, stallCalculation = false, failCalculation = false,
+  ready = false, startOnGraph = false, selectedWithHiddenLauncher = false,
+  stallCalculation = false, failCalculation = false, overviewMask = false, extraMask,
   detailValues = [null], bufferedDetail, failDetailMode = false, stuckDetailMenu = false,
   failSearch, stallReturn = false,
 } = {}) {
@@ -471,8 +530,23 @@ function qualityFixture({
   };
   const hit = document.elementFromPoint.bind(document);
   document.elementFromPoint = (x, y) => x < 1200 ? hit(x, y) : null;
+  const overviewBody = overviewMask && addElement(items.grdOverviewFields.el.dom, 'div', {
+    tid: viewsTid + ';QualityView;grdOverviewFields;grd-1',
+    className: 'grid-quality-overview empty-mask',
+  });
+  const addMask = (parent, className) => {
+    const element = addElement(parent, 'div', {className});
+    const checkVisibility = element.checkVisibility.bind(element);
+    element.checkVisibility = () => root.checkVisibility() && checkVisibility();
+    return element;
+  };
+  const mask = overviewBody && addMask(overviewBody, 'x-mask x-border-box');
+  if (mask && ready) mask.style.display = 'none';
+  if (extraMask) addMask(extraMask === 'foreign' ? root : overviewBody,
+    extraMask === 'message' ? 'x-mask-msg' : 'x-mask x-border-box');
   base.SetReadyFlag = value => {
     base.FReadyFlag = value;
+    if (mask) mask.style.display = value ? 'none' : '';
     selectTab(value ? activeTab : 'summary');
   };
   selectTab('summary');
@@ -626,7 +700,7 @@ function qualityFixture({
   });
   const graph = addElement(document.body, 'div', {tid: prefix + ';ModelForm;cmpDiagram'});
   const nodeTid = prefix + ';Graph;Source';
-  let nodeSelected = false;
+  let nodeSelected = selectedWithHiddenLauncher;
   const show = isGraph => {
     graph.style.display = isGraph ? '' : 'none';
     viewsRoot.style.display = isGraph ? 'none' : '';
@@ -635,8 +709,12 @@ function qualityFixture({
     controller.FController = isGraph ? scenario : model;
     model.FActiveViewGuid = null;
   };
-  const drawing = el(graph, nodeTid, {}, () => {nodeSelected = true;});
-  el(graph, nodeTid + ';Visualizers', {}, () => show(false));
+  const drawing = el(graph, nodeTid, {}, () => {
+    nodeSelected = true;
+    launcher.style.display = '';
+  });
+  const launcher = el(graph, nodeTid + ';Visualizers', {}, () => show(false));
+  if (selectedWithHiddenLauncher) launcher.style.display = 'none';
   const breadTid = prefix + ';workflow-crumb';
   ref.navigation_path = [{tid: breadTid}];
   el(document.body, breadTid, {_node: {data: {node: workflow}}}, () => {
@@ -676,7 +754,10 @@ function qualityFixture({
       if (typeof code !== 'string') return ui.page.evaluate(code, arg);
       return structuredClone(await runInNewContext(code, ui.globals));
     },
-    mouse: {click: async (x, y) => document.elementFromPoint(x, y)?.activate()},
+    mouse: {
+      click: async (x, y) => document.elementFromPoint(x, y)?.activate(),
+      move: async () => {},
+    },
   };
   const actionRuntime = createActionRuntime({
     studioWorkspace: workspaceContext.studioWorkspace, pinned: {actions: new Map(), selectors: new Map()},

@@ -148,8 +148,6 @@ export async function qualityCardSurface(rt, {task, step, arg, port, view}, oper
   const viewsRoot = dom(model?.FView);
   const viewsTid = prefix + ';ViewsForm';
   const inViews = model?.constructor?.name === 'ViewsForm' && visible(viewsRoot) && tag(viewsRoot) === viewsTid;
-  const overlays = () => classifyOverlays();
-  const clear = () => !overlays().hasBlockingOverlay;
   const binding = prepare.qualityTarget;
   const matches = binding?.node.FGuid === q.node_id && binding?.outputTid.endsWith(';' + q.output_port);
   let ancestor = active;
@@ -169,6 +167,19 @@ export async function qualityCardSurface(rt, {task, step, arg, port, view}, oper
   const root = dom(base?.FView);
   const liveCard = base?.constructor?.name === 'QualityView' && visible(root)
     && viewsRoot.contains(root) && /;QualityView(?:-\d+)?$/.test(tag(root));
+  // Studio leaves an empty placeholder mask in the overview until calculation.
+  const isEmptyOverviewMask = mask => liveCard && base.FStatus === 4 && base.FReadyFlag === false
+    && !base.FCalculating && mask.matches('.x-mask:not(.x-mask-msg)') && !rt.text(mask)
+    && root.contains(mask) && (mask.closest('.grid-quality-overview.empty-mask')
+      || tag(mask.parentElement).endsWith(';grdOverviewFields;grd-1'));
+  const overlays = options => {
+    const overlay = classifyOverlays(options);
+    const blockingMasks = overlay.blockingMasks.filter(mask => !isEmptyOverviewMask(mask));
+    const hasBlockingOverlay = overlay.foreignDialogs.length > 0 || overlay.menus.length > 0
+      || blockingMasks.length > 0;
+    return {...overlay, blockingMasks, hasBlockingOverlay};
+  };
+  const clear = () => !overlays().hasBlockingOverlay;
   const quietRead = () => {
     if (q.action !== 'read' || !liveCard || !base.FCalculating) return false;
     const o = overlays();
@@ -253,7 +264,7 @@ export async function qualityCardSurface(rt, {task, step, arg, port, view}, oper
     if (step === 'launch') return isSelected ? launcher : null;
     if (isSelected && launcher) return {point: null};
     const point = pointFor(drawing);
-    return point ? {point: isSelected ? null : point, hover: isSelected ? point : null} : null;
+    return point ? {point, hover: isSelected ? point : null} : null;
   }
   if (!boundPanel) return null;
   if (['inventory', 'vendor', 'add_card', 'new_card', 'card'].includes(step)) {
@@ -280,5 +291,5 @@ export async function qualityCardSurface(rt, {task, step, arg, port, view}, oper
   }
 
   if (!liveCard || current !== view) return null;
-  return operate({rt, task, step, arg, base, root, prepare});
+  return operate({rt, task, step, arg, base, root, prepare, overlays});
 }
