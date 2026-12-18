@@ -62,7 +62,10 @@ async function smoke(context) {
   };
   const custom_format = '-0.0"p";(0.0)"n"';
   return context.run([
-    entry('cube-format-seed-fact', 'chart_cube', { kind: 'cube', dimension: 'Region', fact: 'Amount' }),
+    {
+      id: 'cube-format-seed-fact', tool: 'dock_visualizer_chart_cube',
+      args: { ...identity, kind: 'cube', dimension: 'Region', fact: 'Amount' }, expected: {},
+    },
     entry('cube-format-axes', 'cube_layout', { action: 'configure', rows: ['Region'], columns: ['Period'] }),
     format('cube-format-read', 'read'),
     format('cube-format-mask-and-axis', 'configure', {

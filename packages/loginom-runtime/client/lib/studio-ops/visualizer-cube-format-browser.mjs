@@ -122,6 +122,19 @@ export async function cubeFormatSurface({ base, root, clear, isPauseMask, rt, ta
   const enabled = numeric || date ? value(active) : null;
   const customMode = value(custom);
   const hasCustomMask = enabled && customMode && Boolean(value(raw));
+  if (date) {
+    const dateStore = dateGrid?.getStore?.();
+    if (!(dateStore?.getCount?.() > 0) || ('FDateFormatStore' in editor && editor.FDateFormatStore !== dateStore)) return null;
+    const dateSelection = dateGrid.getSelectionModel();
+    const { DisplayFormat } = record.data;
+    if (enabled && !customMode && DisplayFormat && !dateSelection.getSelection().length
+      && dateStore.findRecord(items.colDateFormat.dataIndex, DisplayFormat, 0, false, true, true)) {
+      // Selecting the same row again is a no-op after the preset store loads.
+      selection.deselectAll();
+      selection.select(record);
+      if (!dateSelection.getSelection().length) return null;
+    }
+  }
   if (step === 'format_row') {
     const use_custom_format = enabled == null ? null : hasCustomMask;
     const dateFormat = dateGrid.getSelectionModel().getSelection()[0]?.get(items.colDateFormat.dataIndex);

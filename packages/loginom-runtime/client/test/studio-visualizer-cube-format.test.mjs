@@ -209,6 +209,17 @@ test('an exact date preset is reread and verified on a column header', async () 
   ]);
 });
 
+test('date preset verification waits for the grid to load after reopening', async () => {
+  const ui = activeCube({ delayDatePresetsOnReopen: true });
+  const date_format = 'DD MMMM YYYY';
+  const result = await ui.run({ action: 'configure', targets: [{ ...day, date_format }] });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.dimensions.find(row => row.name === 'Day').date_format, date_format);
+  assert.equal(ui.applies(), 1);
+  assert.equal(ui.dialogOpens(), 2);
+  assert.ok(ui.elapsed() > 0);
+});
+
 test('a date mask and its reset work while the disabled date grid has an ExtJS mask', async () => {
   const ui = activeCube({ dateGridMask: true });
   const custom_format = 'YYYY-MM-DD';
@@ -295,7 +306,7 @@ test('an incorrect negative-cell class after Apply leaves the result unconfirmed
 function activeCube({
   wrongColour = false, singleFact = false, rejectMaskOnServer = false, emptyDimensionMask = false,
   exponentialFact = false, periodFormat = {}, sparseFactRows = false, initialMaskMs = 0, paused = false,
-  scroll = null, regionMask = false, dateGridMask = false,
+  scroll = null, regionMask = false, dateGridMask = false, delayDatePresetsOnReopen = false,
 } = {}) {
   const fixture = createStudioFixture();
   const { controller, document, globals, workflow, workspaceContext, prepReceipt, addElement } = fixture;
@@ -356,6 +367,7 @@ function activeCube({
   const dimension = name => ({ get_SourceName: async () => name });
   const collection = items => ({ get_Count: async () => items.length, getItem: async i => items[i] });
   const displayFormatWrites = [];
+  let finishDatePresetLoad;
   const editorTab = (name, data, fact) => {
     addElement(dialog, 'button', { tid: dialogTid + ';pnlCasesDimensions;t.br;' + name });
     const tab = addElement(dialog, 'div');
@@ -367,15 +379,21 @@ function activeCube({
       el.querySelectorAll('.x-mask').find(mask => mask.parentElement === el)?.remove();
       if (disabled) addElement(el, 'div', { className: 'x-mask x-border-box' });
     };
-    const presets = ['DD/MM/YYYY', 'DD MMMM YYYY'].map(format => ({ get: () => format }));
-    let date, selected, draft, store;
+    const presets = ['DD/MM/YYYY', 'DD MMMM YYYY',
+      ...Array.from({ length: 19 }, (_, i) => `DD/MM/YYYY "sample ${i + 1}"`),
+    ].map(format => ({ get: () => format }));
+    const presetStore = {
+      getCount: () => presets.length,
+      findRecord: (_field, format) => presets.find(preset => preset.get() === format),
+    };
+    let date, selected, draft, store, dateStore;
     const controls = {
       cbbHAlignment: field(1), cbNegValuesRedColor: field(true), cntFormat: { checkboxCmp: field(true) },
       cbFormatStr: field(false), edtFormatStr: field(''), edtDecimalDigit: field(0), cbThousand: field(true),
       edtCurrency: field(''), cbScientific: field(false), edtSampleSource: field('1234,5678'), edtSampleResult: field(''),
       grdDateFormat: {
         isDisabled: () => dateGridEl.matches('.x-item-disabled'),
-        getStore: () => ({ findRecord: (_field, format) => presets.find(preset => preset.get() === format) }),
+        getStore: () => dateStore,
         getSelectionModel: () => ({ getSelection: () => date ? [date] : [], select: preset => { date = preset; } }),
       },
       colDateFormat: { dataIndex: 'Format' },
@@ -417,7 +435,7 @@ function activeCube({
         editor.ApplyChanges();
         selected = record;
         const row = draft[records.indexOf(record)];
-        date = presets.find(preset => preset.get() === row.date_format);
+        date = dateStore.findRecord('Format', row.date_format);
         setDisabledMask(formatFields, regionMask && row.type === 5);
         for (const [key, cmp] of Object.entries(byKey)) cmp.setValue(row[key]);
       },
@@ -430,11 +448,12 @@ function activeCube({
     };
     const editor = {
       Items: controls,
+      FDateFormatStore: null,
       ApplyChanges() {
         if (!selected) return;
         const row = draft[records.indexOf(selected)];
         for (const [key, cmp] of Object.entries(byKey)) row[key] = cmp.getValue();
-        row.date_format = date?.get();
+        if (date) row.date_format = date.get();
       },
       async TestDisplayFormat(mask) {
         if (rejectMaskOnServer && mask === invalidMask) throw new Error('Invalid float format');
@@ -443,11 +462,17 @@ function activeCube({
     };
     return {
       ...dom(tab), table: { ...dom(tableEl), getSelectionModel: () => selection, getStore: () => store }, editor,
-      open() {
+      open(delayDatePresets) {
         selected = null;
         setDisabledMask(formatFields, false);
         setDisabledMask(dateGridEl, false);
         draft = structuredClone(data);
+        records.forEach((record, index) => { record.data.DisplayFormat = draft[index].date_format ?? '0'; });
+        editor.FDateFormatStore = null;
+        dateStore = { getCount: () => 0, findRecord: () => undefined };
+        const loadDatePresets = () => { dateStore = editor.FDateFormatStore = presetStore; };
+        if (delayDatePresets && !fact) finishDatePresetLoad = loadDatePresets;
+        else loadDatePresets();
         store = fixture.makeStore(records, { visibleRows: visible, filtered: !fact });
         store.getProxy = () => ({ getCollection: () => collection(items) });
       },
@@ -509,7 +534,7 @@ function activeCube({
   let applies = 0, dialogOpens = 0;
   const openFormat = () => {
     dialogOpens++;
-    tabs.forEach(tab => tab.open());
+    tabs.forEach(tab => tab.open(delayDatePresetsOnReopen && dialogOpens === 2));
     dialog.style.display = '';
   };
   btn(cube, cubeTid + ';btnFormatCube', 200, openFormat);
@@ -552,6 +577,8 @@ function activeCube({
     waitForTimeout: async ms => {
       time += ms;
       if (time - startedAt >= initialMaskMs) initialMask?.remove();
+      finishDatePresetLoad?.();
+      finishDatePresetLoad = undefined;
     },
     mouse: { click: async (x, y) => {
       const el = document.elementFromPoint(x, y);
