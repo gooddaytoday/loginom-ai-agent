@@ -189,7 +189,7 @@ async function createCubeChartsSurface(rt, state, cube, charts) {
     return cube(rt, { ...state, view: model?.FActiveViewGuid }, charts);
   }
   const result = await cube(rt, state, charts);
-  if (state.step !== 'target' || result) return result;
+  if (state.step !== 'target' || (result && !result.busy)) return result;
 
   // Only an already bound Cube can admit its own warning masks at the shared target check.
   const { task } = state;
@@ -197,14 +197,15 @@ async function createCubeChartsSurface(rt, state, cube, charts) {
   const binding = prepare.cubeTarget;
   const view = model?.FActiveViewGuid;
   if (!view || binding?.node.FGuid !== task.parameters.node_id ||
-    !binding.outputTid.endsWith(';' + task.parameters.output_port)) return null;
+    !binding.outputTid.endsWith(';' + task.parameters.output_port)) return result;
   const warnings = await cube(rt, { ...state, step: 'chart_target', port: binding.output.FGuid, view }, charts);
-  if (!warnings?.length) return null;
+  if (!warnings?.length) return result;
   return cube({ ...rt, classifyOverlays() {
     const overlay = rt.classifyOverlays();
+    const blockingMasks = overlay.blockingMasks.filter(mask => !warnings.includes(mask));
     const hasBlockingOverlay = overlay.foreignDialogs.length > 0 || overlay.menus.length > 0 ||
-      overlay.blockingMasks.some(mask => !warnings.includes(mask));
-    return { ...overlay, hasBlockingOverlay };
+      blockingMasks.length > 0;
+    return { ...overlay, blockingMasks, hasBlockingOverlay };
   } }, state, charts);
 }
 
@@ -242,7 +243,14 @@ async function runCubeCharts(page, task, runtime, poll, evaluate, surface, open,
   };
 
   try {
-    const target = await inspect('target');
+    let target = await inspect('target');
+    if (target?.busy) {
+      const deadline = Math.min(task.deadline - 5000, Date.now() + 2000);
+      ({ target } = await poll(page, deadline, async () => {
+        const next = await inspect('target');
+        return next?.busy ? null : { target: next };
+      }, { label: 'target' }));
+    }
     if (!target || target.refusal) return await refuse(target?.refusal ?? 'VISUALIZER_SCENARIO_REQUIRED');
     ({ port } = target);
     opened = target.gallery === true;

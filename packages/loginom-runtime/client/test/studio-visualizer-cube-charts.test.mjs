@@ -270,12 +270,25 @@ test('Cube chart read and configure return to the scenario under a chart limit w
   const blocked = await run({ action: 'configure', limits: { series: 3 } }, { rawReceipt: true });
   assert.equal(blocked.status, 'NOT_APPLIED');
   assert.equal(blocked.effect_possible, false);
+  assert.equal(blocked.error.message, 'VISUALIZER_PREFLIGHT (stage=target)');
   assert.equal(fields.MaxSeriesCount, 2);
   foreignMask.remove();
   const result = await run({ action: 'read', return_to_scenario: true });
   assert.equal(result.charts[0].truncated_series, true);
   assert.equal(result.returned_to_scenario, true);
   assert.equal(graphRoot.style.display, '');
+});
+
+test('Cube chart read waits for a temporary mask during target inspection', async () => {
+  const { run, charts, addElement } = createCubeChartsFixture();
+  await run({ action: 'add' });
+  const panel = charts[0].Panel.el.dom;
+  addElement(panel, 'div', { className: 'x-mask-msg', text: 'Превышено допустимое число точек' });
+  const loading = addElement(panel, 'div', { className: 'x-mask-msg', text: 'Загрузка…' });
+  const result = await run({ action: 'read' }, {
+    waitForTimeout() { loading.remove(); },
+  });
+  assert.equal(result.charts[0].truncated_points, true);
 });
 
 test('Cube chart delete allows limit warnings and the ViewsForm mask while waiting for a foreign mask', async () => {
