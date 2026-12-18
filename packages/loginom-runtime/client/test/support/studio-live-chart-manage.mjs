@@ -7,7 +7,7 @@ import {chromium} from 'playwright-core';
 import {safeStudioLogin} from '../../../../../scripts/studio-capabilities/studio-safe-login.mjs';
 import {createActionRuntime} from '../../lib/executor.mjs';
 import {createCandidateNodeSupport} from '../../lib/node-support.mjs';
-import {createRedactor} from '../../lib/redact.mjs';
+import {createRedactor,createTextRedactor} from '../../lib/redact.mjs';
 import {findStudioOp} from '../../lib/studio-ops/registry.mjs';
 import {makeWorkspacePrepareCode} from '../../lib/workspace.mjs';
 import {runLive} from './studio-live.mjs';
@@ -361,8 +361,13 @@ async function manageMultiport({page},{source,applyNode,dock,on,target_node_id,r
     view_guid:compatible.find(row=>row.kind==='Chart').view_guid,
   },chart);
   const original=await run('mixed-source-settings','read',{view_guid},chart);
-  assert.deepEqual(copied.axes,original.axes);
-  assert.deepEqual(copied.series,original.series);
+  assert.deepEqual(copied.axes,original.axes,'mixed-chart-settings: axes');
+  const seriesSettings=({sample_points,...settings})=>settings;
+  assert.deepEqual(copied.series.map(seriesSettings),original.series.map(seriesSettings),'mixed-chart-settings: series');
+  const copiedY=copied.series[0].sample_points.map(point=>point.y);
+  const originalY=original.series[0].sample_points.map(point=>point.y);
+  assert.deepEqual(copiedY,[3,4,5,6,7,8,9,10],'mixed-chart-settings: target Value samples');
+  assert.notDeepEqual(copiedY,originalY,'mixed-chart-settings: source Value samples must differ');
   assert.equal((await run('mixed-source-model-retained','cards_list',{output_port:tree})).cards_total,profileCards.cards_total);
   record('mixed-source-retained',['CHART-163']);
 
@@ -548,7 +553,13 @@ if (import.meta.main) {
     if (process.env.CHART_LIVE_SAVE_REOPEN==='1') report.save_reopen=await chartSaveReopen();
     console.log(JSON.stringify(report));
   } catch (error) {
-    console.error('Studio Chart Manage smoke failed',error.name,error.message.match(/net::[A-Z_]+|STUDIO_LOGIN_FAILED:\w+/)?.[0]??'');
+    const configPath=process.env.STUDIO_CONFIG;
+    const credentials=configPath?await readFile(configPath,'utf8').then(JSON.parse).catch(()=>null):{};
+    const message=credentials
+      ? createTextRedactor(new Set(Object.values(credentials).filter(value=>typeof value==='string' && value)))
+        .text(String(error?.message??error),true).replace(/\s+/g,' ').slice(0,300)
+      : 'Studio configuration could not be read';
+    console.error('Studio Chart Manage smoke failed',error?.name??'Error',message);
     process.exitCode=1;
   }
 }
