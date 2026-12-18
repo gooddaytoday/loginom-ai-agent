@@ -1,0 +1,357 @@
+export function qualityViewSurface(ctx, quality, planSelection, snapshot, project, validThreshold) {
+  const {rt, task, step, arg, base, root, prepare} = ctx;
+  const {need, visible, all, one, native, hitPoint, classifyOverlays, readCompleteStoreRows} = rt;
+  const q = task.parameters;
+  const refusal = code => ({refusal: code});
+  const dom = cmp => cmp?.el?.dom;
+  const tid = el => el?.getAttribute('data-tid') ?? '';
+  const suffix = (el, id) => tid(el) === id || tid(el).endsWith(';' + id);
+  const element = (scope, id) => scope ? one(all('[data-tid]', scope).filter(el => suffix(el, id)), id) : null;
+  const component = (scope, id) => native(element(scope, id));
+  const item = id => {
+    const cmp = base.Items?.[id];
+    return dom(cmp) && root.contains(dom(cmp)) ? cmp : component(root, id);
+  };
+  const id = cmp => cmp?.getItemId?.() ?? tid(dom(cmp)).split(';').at(-1);
+  const usable = cmp => cmp && !cmp.disabled && !cmp.isDisabled?.();
+  const button = cmp => usable(cmp) ? hitPoint(dom(cmp)) : null;
+  const records = store => {
+    if (!store || store.isLoading?.() || store.updating > 0) return null;
+    const check = readCompleteStoreRows(store, {maxItems: Number.MAX_SAFE_INTEGER});
+    if (check.complete) return check.items;
+    // Local quality stores can acquire their first records without a proxy load.
+    if (check.reason !== 'store_not_loaded' || store.isFiltered?.()) return null;
+    const collection = store.getData?.();
+    const items = collection?.items;
+    return Array.isArray(items) && items.length === store.getCount?.()
+      && (store.getTotalCount?.() ?? items.length) <= items.length
+      && (collection.getSource?.()?.items?.length ?? items.length) === items.length ? items : null;
+  };
+  const tab = Object.keys(quality.tabs).find(tab => item(quality.tabs[tab][0])?.pressed === true);
+  const grid = tab => item(quality.tabs[tab][1]);
+  const columns = tab => {
+    const target = grid(tab);
+    return target?.getColumnManager?.().getColumns() ?? target?.headerCt?.getGridColumns?.() ?? [];
+  };
+  const findColumn = (tab, key) => one(columns(tab).filter(col => id(col) === key || col.dataIndex === key), key);
+  const panelOpen = key => visible(dom(item(key))) && item(key)?.collapsed !== true;
+  const detailRoot = () => dom(item('pnlPreview'));
+  const histogramRoot = () => dom(item('pnlHistogram'));
+  const detailControl = key => component(detailRoot(), key);
+  const histogramControl = key => component(histogramRoot(), key);
+  const pressed = cmp => cmp?.pressed ?? cmp?.checked ?? null;
+  const modeButton = key => key === 'btnPreviewType' ? item(key) : histogramControl(key);
+  const modeValues = key => key === 'btnPreviewType' ? quality.detailModes : quality.histogramModes;
+  const modeMenu = cmp => cmp?.getMenu?.() ?? cmp?.menu;
+  const modeItem = (key, mode) => modeValues(key)[mode];
+  const modeValue = key => {
+    const cmp = modeButton(key);
+    const menuItems = modeMenu(cmp)?.items?.items ?? [];
+    const active = cmp?.getActiveItem?.() ?? menuItems.find(item => item.checked === true);
+    return Object.keys(modeValues(key)).find(mode => modeItem(key, mode) === id(active)) ?? null;
+  };
+  const overlay = classifyOverlays();
+  const settingsDialog = one(overlay.dialogs.filter(el => native(el)?.$className ===
+    'bg.viewers.dataquality.view.QualityViewSettings'
+    || /(?:^|;)(?:ModalWindow_)?QualityViewSettings(?:-\d+)?$/.test(tid(el))), 'Data Quality settings');
+  if (step === 'settings' || step === 'settings_button' || step === 'settings_closed') return settingsStep();
+  if (['menu_mode', 'search_submit', 'search_state', 'search_cancel', 'search_closed'].includes(step)) return menuStep();
+  const ownProgress = q.action === 'read' && base.FCalculating && !overlay.dialogs.length && !overlay.menus.length
+    && overlay.blockingMasks.every(el => root.contains(el));
+  if (overlay.hasBlockingOverlay && !ownProgress || base.FStatus !== 4 || !tab) return null;
+
+  if (step === 'plan') {
+    if (base.FCalculating && q.action !== 'read') return null;
+    const plan = {
+      settings: q.action === 'read' && q.include_settings || q.action === 'configure'
+        && (q.discard_dialog || q.indicators || q.outlier_method || Object.keys(quality.thresholds).some(key => q[key] !== undefined)),
+      calculate: q.action === 'calculate' || q.action === 'configure' && !q.discard_dialog && q.calculate !== false,
+      reset: q.action === 'calculate' && q.recalculate !== false && base.FReadyFlag === true,
+    };
+    if (q.action === 'configure' && ['selected_fields', 'select_fields', 'deselect_fields', 'select_all', 'deselect_all'].some(k => q[k])) {
+      const rows = records(grid('summary')?.getStore?.());
+      if (!rows) return null;
+      plan.selected = planSelection(q, rows);
+      if (!plan.selected) return refusal('DQ_FIELD_UNAVAILABLE');
+      plan.selectionChanges = plan.selected.some(([, value], i) => value !== rows[i].data.Selected);
+    }
+    if (q.action === 'read' || q.action === 'configure' || q.action === 'calculate') return plan;
+    plan.tab = q.tab ?? tab;
+    if (q.action === 'inspect') {
+      if (!base.FReadyFlag) return refusal('DQ_NOT_CALCULATED');
+      if (q.field) {
+        const rows = records(grid('summary')?.getStore?.());
+        if (!rows) return null;
+        const field = rows.find(row => row.data.Name === q.field)?.data;
+        if (!field?.Selected) return refusal('DQ_FIELD_UNAVAILABLE');
+        const fieldTab = {1: 'continuous', 2: 'discrete'}[field.DataKind];
+        if (!fieldTab || q.tab && q.tab !== 'summary' && q.tab !== fieldTab) return refusal('DQ_TAB_UNAVAILABLE');
+        plan.tab = fieldTab;
+        plan.metric = q.metric ?? 'qvitHistogram';
+        const rowsOfKind = records(grid(fieldTab)?.getStore?.());
+        if (!rowsOfKind) return null;
+        const result = rowsOfKind.find(row => row.data.Name === q.field)?.data;
+        if (!result) return refusal('DQ_FIELD_UNAVAILABLE');
+        plan.index = result.Index;
+        const bit = quality.indicators.indexOf(plan.metric);
+        const value = result.StatisticValues?.[bit];
+        const countMetric = /Count$/.test(plan.metric) || plan.metric === 'qvitSpaceEnding';
+        plan.zero = !(result.Calculated & (1 << bit)) || Boolean(result.NotAvailable & (1 << bit))
+          || countMetric && value === 0;
+      }
+      plan.detailOpen = q.detail_open ?? (q.detail_mode || q.detail_search || q.show_row_number !== undefined
+        || q.show_record_number !== undefined ? true : undefined);
+      plan.histogramOpen = q.histogram_open ?? (q.histogram_mode ? true : undefined);
+      if (q.histogram_mode && plan.tab !== 'discrete') return refusal('DQ_TAB_UNAVAILABLE');
+      if (plan.detailOpen === false && (q.detail_mode || q.detail_search || q.show_row_number !== undefined
+        || q.show_record_number !== undefined) || plan.histogramOpen === false && q.histogram_mode)
+        return refusal('DQ_SETTING_INVALID');
+    }
+    if (plan.tab !== tab && !usable(item(quality.tabs[plan.tab][0]))) {
+      return refusal(base.FReadyFlag ? 'DQ_TAB_UNAVAILABLE' : 'DQ_NOT_CALCULATED');
+    }
+    if (q.sort || q.columns) {
+      const keys = [...(q.columns?.show ?? []), ...(q.columns?.hide ?? [])];
+      if (keys.some(key => !findColumn(plan.tab, key))) return refusal('DQ_INDICATOR_INVALID');
+      if (q.sort?.column) {
+        const col = findColumn(plan.tab, q.sort.column);
+        if (!col || col.sortable !== true || !col.dataIndex) return refusal('DQ_INDICATOR_INVALID');
+      }
+    }
+    plan.tabButton = quality.tabs[plan.tab][0];
+    return plan;
+  }
+  if (step === 'ready') return base.FReadyFlag === true && !base.FCalculating;
+  if (step === 'reset') {
+    need(!base.FCalculating, 'Data Quality is calculating');
+    if (base.FReadyFlag) base.SetReadyFlag(false);
+    need(base.FReadyFlag === false, 'Data Quality reset unconfirmed');
+    return true;
+  }
+  if (step === 'control') return button(arg === 'btnHistogramDisplayType' ? modeButton(arg) : item(arg));
+  if (step === 'open_mode') {
+    const cmp = modeButton(arg);
+    need(usable(cmp) && visible(dom(cmp)), 'Data Quality mode control unavailable');
+    cmp.showMenu();
+    return true;
+  }
+  if (step === 'tab') return tab === arg && visible(dom(grid(tab)));
+  if (step === 'units') return item('btnPercentAbsolute')?.pressed === (arg === 'absolute');
+  if (step === 'collapsed') return item('grdDataSetQuality')?.collapsed === arg;
+  if (step === 'splitter') {
+    const splitter = element(root, 'cntOverview;bordersplitter');
+    return splitter ? hitPoint(one(all('.x-collapse-el.x-layout-split-right', splitter))) : null;
+  }
+  if (step === 'panel') return panelOpen(arg[0]) === arg[1];
+  if (step === 'mode') return modeValue(arg[0]) === arg[1];
+  if (step === 'detail_control') return button(detailControl(arg));
+  if (step === 'detail_toggle') return pressed(detailControl(arg[0])) === arg[1];
+  if (step === 'selection') return selectFields();
+  if (step === 'layout') return changeLayout(arg);
+  if (step === 'metric' || step === 'metric_selected') return metricStep();
+  if (step === 'set_search') {
+    const input = detailControl('cbbHeaderSearch'), cmp = detailControl('btnHeaderSearch');
+    if (!input || !usable(cmp)) return null;
+    input.setValue(q.detail_search);
+    need(input.getValue() === q.detail_search, 'Data Quality detail search not set');
+    if (!visible(dom(modeMenu(cmp)))) cmp.showMenu();
+    return true;
+  }
+  if (step === 'snapshot') {
+    const out = snapshot({base, items: item, records, panelOpen, activeTab: tab,
+      layout: arg.layout, plan: arg.plan, q, quality, project});
+    if (!out || q.action !== 'inspect') return out;
+    const proof = prepare.qualitySelection;
+    const selected = proof?.base === base && proof.operation === task.operationId ? proof : {};
+    if (out.detail_open) {
+      const detail = readDetail(selected);
+      if (!detail) return null;
+      out.detail = detail;
+    }
+    if (out.histogram_open) {
+      const store = histogramControl('grdHistogram')?.getStore?.();
+      const rows = records(store);
+      if (!rows) return null;
+      out.histogram = {...makeWindow(rows, q.histogram_offset, q.histogram_max_rows, 'histogram'),
+        mode: modeValue('btnHistogramDisplayType'), field: selected.field ?? null};
+    }
+    return out;
+  }
+  return null;
+
+  function settingsStep() {
+    if (step === 'settings_closed') return !settingsDialog && !overlay.hasBlockingOverlay;
+    if (!settingsDialog || base.FCalculating) return null;
+    const own = classifyOverlays({expectedModal: settingsDialog, ownedWizard: root});
+    if (own.hasBlockingOverlay || own.errorDialogs.length) return null;
+    if (step === 'settings_button') return button(component(settingsDialog, arg));
+    // Both tabs can be mounted while only one is visible. Resolve the settings
+    // controls inside this modal through their component identity.
+    const setting = key => native(one([...settingsDialog.querySelectorAll('[data-tid]')].filter(el =>
+      suffix(el, key)), key));
+    const checks = Object.fromEntries(quality.indicators.map(id => [id, setting('cntIndicators;' + id)]));
+    const fields = Object.fromEntries(Object.entries(quality.thresholds).map(([key, id]) => [key, setting(id)]));
+    const radios = {std: setting('rbDetectSko'), iqr: setting('rbDetectQuartile')};
+    if ([...Object.values(checks), ...Object.values(fields), ...Object.values(radios)].some(c => !c?.getValue)) return null;
+    const read = () => ({
+      indicators: Object.fromEntries(Object.entries(checks).map(([id, cmp]) => [id, cmp.getValue()])),
+      outlier_method: Object.keys(radios).find(method => radios[method].getValue() === true),
+      ...Object.fromEntries(Object.entries(fields).map(([key, cmp]) => [key, cmp.getValue()])),
+    });
+    const before = read();
+    if (arg?.readOnly || q.action === 'read') return {before, after: before, changed: false};
+    for (const [id, value] of Object.entries(q.indicators ?? {})) {
+      if (checks[id].getValue() !== value) checks[id].setValue(value);
+    }
+    if (q.outlier_method && !radios[q.outlier_method].getValue()) radios[q.outlier_method].setValue(true);
+    for (const [key, cmp] of Object.entries(fields)) {
+      if (q[key] !== undefined && cmp.getValue() !== q[key]) cmp.setValue(q[key]);
+    }
+    const after = read();
+    if (!after.outlier_method || Object.entries(fields).some(([key]) => !validThreshold(key, after[key])
+      || q[key] !== undefined && after[key] !== q[key])
+      || Object.entries(q.indicators ?? {}).some(([id, value]) => after.indicators[id] !== value)
+      || q.outlier_method && after.outlier_method !== q.outlier_method) return refusal('DQ_SETTING_INVALID');
+    return {before, after, changed: JSON.stringify(before) !== JSON.stringify(after)};
+  }
+
+  function selectFields() {
+    const rows = records(grid('summary')?.getStore?.());
+    const col = findColumn('summary', 'colOverviewSelected');
+    if (!rows || !col || base.FCalculating) return null;
+    const targets = new Map(arg);
+    need(rows.length === targets.size && rows.every(row => targets.has(row.data.Name)), 'Data Quality fields changed');
+    const edits = rows.filter(row => row.data.Selected !== targets.get(row.data.Name));
+    for (const row of edits) {
+      const value = targets.get(row.data.Name);
+      const index = grid('summary').getStore().indexOf(row);
+      need(index >= 0 && col.fireEvent('beforecheckchange', col, index, value, row) !== false, 'Data Quality field rejected');
+      row.set('Selected', value);
+      col.fireEvent('checkchange', col, index, value, row);
+      need(row.data.Selected === value, 'Data Quality field selection unconfirmed');
+    }
+    if (edits.length && base.FReadyFlag) base.SetReadyFlag(false);
+    return {changed: edits.length > 0};
+  }
+
+  function changeLayout(targetTab) {
+    const target = grid(targetTab);
+    if (tab !== targetTab || !visible(dom(target))) return null;
+    const store = target.getStore();
+    const sorters = store.getSorters();
+    const visibleColumn = col => !(col.isHidden?.() ?? col.hidden);
+    const changes = [['hide', false], ['show', true]].flatMap(([key, show]) =>
+      (q.columns?.[key] ?? []).map(key => ({key, col: findColumn(tab, key), show})));
+    const sortCol = q.sort?.column ? findColumn(tab, q.sort.column) : null;
+    need(changes.every(({col}) => col) && (!q.sort?.column || sortCol), 'Data Quality columns changed');
+    if (q.sort?.clear) {
+      sorters.removeAll();
+      store.sort('Index', 'ASC');
+      sorters.removeAll();
+      for (const col of columns(tab)) col.setSortState?.(null, true, true);
+    } else if (sortCol) {
+      const direction = q.sort.direction.toUpperCase();
+      if (typeof sortCol.sort === 'function') sortCol.sort(direction);
+      else store.sort(sortCol.dataIndex, direction);
+    }
+    for (const {col, show} of changes) if (visibleColumn(col) !== show) col.setHidden(!show);
+    const current = sorters.getAt(0);
+    const sorted = current
+      ? {column: q.sort?.column ?? current.getProperty(), direction: current.getDirection().toLowerCase()} : null;
+    need(!q.sort || (q.sort.clear ? !current : current?.getProperty() === sortCol.dataIndex
+      && sorted?.direction === q.sort.direction), 'Data Quality sort unconfirmed');
+    need(changes.every(({col, show}) => visibleColumn(col) === show), 'Data Quality column visibility unconfirmed');
+    const actualColumns = columns(tab).map(col => ({id: id(col), visible: visibleColumn(col)}));
+    for (const {key, col, show} of changes) {
+      if (!actualColumns.some(column => column.id === key)) actualColumns.push({id: key, visible: show});
+    }
+    return {sort: sorted, columns: actualColumns};
+  }
+
+  function metricStep() {
+    if (tab !== arg.tab || !visible(dom(grid(tab)))) return null;
+    const scope = dom(grid(tab));
+    const metric = arg.metric;
+    const row = grid(tab).getStore().getData().items.find(row => row.data.Name === q.field);
+    if (!row || row.data.Index !== arg.index) return null;
+    const cell = element(scope, metric + '_' + arg.index)
+      ?? element(scope, 'col' + (tab === 'discrete' ? 'Discrete' : 'Continue') + metric.slice(4) + '_' + arg.index);
+    if (!cell && arg.zero && !panelOpen('pnlHistogram') && q.histogram_open !== true && !q.histogram_mode) {
+      if (step === 'metric') return {empty: true};
+      prepare.qualitySelection = {base, operation: task.operationId, field: q.field, metric, zero: true};
+      return true;
+    }
+    if (step === 'metric') {
+      if (!cell) grid(tab).ensureVisible?.(row);
+      return hitPoint(cell);
+    }
+    const position = grid(tab).getView?.()?.getNavigationModel?.()?.getPosition?.();
+    const target = cell?.closest?.('td') ?? cell;
+    const focused = target && (target.contains(document.activeElement)
+      || target.matches('.x-grid-item-focused,.x-grid-cell-focused'));
+    const matches = position?.record === row && (position.column?.dataIndex === metric
+      || id(position.column)?.endsWith(metric.slice(4)));
+    if (!focused && !matches) return null;
+    prepare.qualitySelection = {base, operation: task.operationId, field: q.field, metric, zero: arg.zero};
+    return true;
+  }
+
+  function makeWindow(rows, offset, limit, kind, cols, total = rows.length) {
+    const window = rows.slice(offset, offset + limit).map(row => project(kind, row.data, cols));
+    return {rows: window, row_offset: offset, row_count: total, rows_truncated: window.length < total};
+  }
+
+  function embedded() {
+    const scope = detailRoot();
+    const root = scope && one([...scope.querySelectorAll('[data-tid]')]
+      .filter(el => /;EmbeddedBrowseView(?:-\d+)?$/.test(tid(el))));
+    const cmp = native(root);
+    return cmp?.getController?.() ?? cmp?.controller ?? cmp?.ownerCt?.controller ?? null;
+  }
+
+  function readDetail(selected) {
+    const grid = detailRoot() && one([...detailRoot().querySelectorAll('[data-tid]')]
+      .filter(el => /;EmbeddedBrowseView(?:-\d+)?;grdData$/.test(tid(el))));
+    const target = native(grid) ?? detailControl('grdData');
+    const source = embedded();
+    const store = target?.getStore?.() ?? source?.FBrowseViewDataSourceController?.FDataStore;
+    if (store?.isLoading?.() || store?.updating > 0 || store?.hasPendingLoad?.()) return null;
+    const rows = selected.zero ? [] : store?.getData?.()?.items;
+    const mode = modeValue('btnPreviewType');
+    if (!Array.isArray(rows) || !mode) return null;
+    const cols = (target?.getColumnManager?.().getColumns() ?? target?.headerCt?.getGridColumns?.() ?? [])
+      .filter(col => typeof col.dataIndex === 'string' && col.dataIndex && !col.hidden).map(col => col.dataIndex);
+    const limited = [...new Set(cols)].slice(0, q.detail_max_columns);
+    const total = selected.zero ? 0 : Math.max(store?.getTotalCount?.() ?? 0, rows.length);
+    return {
+      ...makeWindow(rows, 0, q.detail_max_rows, 'detail', limited, total),
+      mode, field: selected.field ?? null, metric: selected.metric ?? null,
+      columns: limited, columns_truncated: new Set(cols).size > limited.length,
+      show_row_number: pressed(detailControl('btnShowRowNo')), show_record_number: pressed(detailControl('btnShowRecNo')),
+      search: q.detail_search ? detailControl('cbbHeaderSearch')?.getValue() ?? null : null,
+    };
+  }
+
+  function menuStep() {
+    const cmp = step === 'menu_mode' ? modeButton(arg[0]) : detailControl('btnHeaderSearch');
+    const menu = dom(modeMenu(cmp));
+    if (overlay.menus.some(el => el !== menu && !menu?.contains(el))) return null;
+    if (step === 'search_state') {
+      const miss = one(overlay.dialogs.filter(el => tid(el) === 'msgbox' && /(?:не найден|нет совпад)/i.test(rt.text(el))));
+      if (miss && !classifyOverlays({expectedModal: miss}).foreignDialogs.length) {
+        const dismiss = hitPoint(rt.inside(miss, 'msgbox;tlb;ok'));
+        if (dismiss) return {dismiss};
+      }
+    }
+    if (overlay.dialogs.length || overlay.blockingMasks.length) return null;
+    if (step === 'menu_mode') return button(component(menu, modeItem(arg[0], arg[1])));
+    if (step === 'search_submit') return button(component(menu, 'btnFind'));
+    if (step === 'search_cancel') return button(component(menu, 'btnSearchCancel'));
+    if (step === 'search_closed') return !visible(menu);
+    const engine = embedded()?.FBrowseViewSearch;
+    const toast = overlay.infoToasts.find(el => /(?:не найден|нет совпад)/i.test(rt.text(el)));
+    if (toast) return {dismiss: hitPoint(rt.inside(toast, 'toast;p.h;close'))};
+    if (engine?.FSearchParamsCached?.SearchText !== q.detail_search) return null;
+    return {close: button(component(menu, 'btnSearchCancel'))};
+  }
+}

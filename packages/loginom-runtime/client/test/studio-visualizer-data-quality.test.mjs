@@ -1,0 +1,467 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {runInNewContext} from 'node:vm';
+import {createActionRuntime} from '../lib/executor.mjs';
+import {QUALITY} from '../lib/studio-ops/visualizer-data-quality-helpers.mjs';
+import {previewWireSize, USER_PREVIEW_WIRE_BUDGET} from '../lib/user-preview-budget.mjs';
+import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {createStudioFixture} from './support/studio-fixture.mjs';
+
+const tool = 'dock_visualizer_data_quality';
+const request = {
+  operation_id: 'quality-1', document_id: 'doc-1', workflow_id: 'wf-1',
+  node_id: 'node-1', output_port: 'Output_Data-0',
+};
+
+test('Dock exposes passive Data Quality reads with creation disabled by default', () => {
+  const {workspaceContext} = createStudioFixture();
+  const op = findStudioOp(tool);
+  assert.ok(op, 'Data Quality is registered');
+  const {parameters} = op.prepare({...request, action: 'read'}, workspaceContext);
+  assert.equal(parameters.create_if_missing, false);
+  assert.equal(parameters.return_to_scenario, true);
+});
+
+test('opens the prepared output gallery, creates one card on request, and returns to the scenario', async () => {
+  const ui = qualityFixture({startOnGraph: true});
+  const missing = await ui.run({action: 'read'});
+  assert.equal(missing.error.code, 'VISUALIZER_CARD_NOT_FOUND');
+  const created = succeeded(await ui.run({action: 'read', create_if_missing: true, return_to_scenario: true})).output;
+  assert.equal(created.created, true);
+  assert.equal(created.ready, false);
+  assert.equal(created.returned_to_scenario, true);
+  const existing = succeeded(await ui.run({action: 'read', view_guid: created.view_guid})).output;
+  assert.equal(existing.created, false);
+  assert.equal(existing.view_guid, created.view_guid);
+  assert.equal(ui.calculations(), 0);
+});
+
+test('passive reads preserve state and use the exact store indicator indices', async () => {
+  const ui = qualityFixture({ready: true});
+  const result = await ui.run({action: 'read', tab: 'continuous', include_settings: true});
+  const {output} = succeeded(result);
+  assert.equal(output.active_tab, 'summary');
+  assert.equal(output.dataset.method, 'Стандартное отклонение');
+  assert.equal(Object.keys(output.dataset).length, 7);
+  assert.equal(output.fields.find(field => field.name === 'Flag').selected, false);
+  assert.equal(output.settings.indicators.qvitMean, false);
+  assert.equal(output.results.tab, 'continuous');
+  assert.equal(output.results.rows[0].metrics.qvitMean.value, 18);
+  assert.equal(output.results.rows[0].metrics.qvitMin.value, 16);
+  assert.equal(output.results.rows[0].metrics.qvitNullCount.value, 0);
+  assert.equal(ui.calculations(), 0);
+});
+
+test('configure uses technical names, supports zero fields, and verifies Apply and Cancel', async () => {
+  const ui = qualityFixture({ready: true});
+  const extra = ['qvitUniqueCount', 'qvitMin', 'qvitMax', 'qvitMean', 'qvitMedian'];
+  const indicators = Object.fromEntries(extra.map(id => [id, true]));
+  const changed = succeeded(await ui.run({
+    action: 'configure', selected_fields: ['Flag'], indicators,
+    outlier_method: 'iqr', iqr_outlier: 2, max_nulls_percent: 100, calculate: false,
+  })).output;
+  assert.equal(changed.ready, false);
+  assert.deepEqual(changed.fields.filter(field => field.selected).map(field => field.name), ['Flag']);
+  for (const id of extra) assert.equal(changed.settings.indicators[id], true);
+  assert.equal(changed.settings.outlier_method, 'iqr');
+  assert.equal(changed.settings.iqr_outlier, 2);
+  assert.equal(changed.settings.max_nulls_percent, 100);
+
+  const canceled = succeeded(await ui.run({
+    action: 'configure', max_nulls_percent: 0, discard_dialog: true,
+  })).output;
+  assert.equal(canceled.settings.max_nulls_percent, 100);
+  assert.equal(ui.calculations(), 0);
+
+  const zero = succeeded(await ui.run({action: 'configure', selected_fields: []})).output;
+  assert.equal(zero.ready, true);
+  assert.equal(zero.dataset.columns, '0');
+  assert.equal(zero.dataset.rpv, '0,00');
+  assert.equal(ui.calculations(), 1);
+  succeeded(await ui.run({action: 'calculate', recalculate: false}));
+  assert.equal(ui.calculations(), 1);
+  succeeded(await ui.run({action: 'calculate'}));
+  assert.equal(ui.calculations(), 2);
+  const all = succeeded(await ui.run({action: 'configure', select_all: true, deselect_fields: ['Flag'], calculate: false})).output;
+  assert.deepEqual(all.fields.filter(field => field.selected).map(field => field.name).sort(), ['Amount', 'Text']);
+  const some = succeeded(await ui.run({
+    action: 'configure', deselect_all: true, select_fields: ['Flag'], calculate: false,
+  })).output;
+  assert.deepEqual(some.fields.filter(field => field.selected).map(field => field.name), ['Flag']);
+});
+
+test('view switches units, sorts and clears in Index order, and checks column and panel state', async () => {
+  const ui = qualityFixture({ready: true});
+  const sorted = succeeded(await ui.run({
+    action: 'view', tab: 'continuous', units: 'absolute', dataset_panel_collapsed: true,
+    sort: {column: 'qvitMean', direction: 'desc'}, columns: {hide: ['qvitMean']},
+  })).output;
+  assert.equal(sorted.units, 'absolute');
+  assert.equal(sorted.dataset_panel_collapsed, true);
+  assert.deepEqual(sorted.view_layout.sort, {column: 'qvitMean', direction: 'desc'});
+  assert.equal(sorted.view_layout.columns.find(col => col.id === 'qvitMean').visible, false);
+  const asc = succeeded(await ui.run({action: 'view', sort: {column: 'qvitMean', direction: 'asc'}})).output;
+  assert.deepEqual(asc.view_layout.sort, {column: 'qvitMean', direction: 'asc'});
+  const cleared = succeeded(await ui.run({
+    action: 'view', units: 'percent', sort: {clear: true}, columns: {show: ['qvitMean']},
+  })).output;
+  assert.equal(cleared.units, 'percent');
+  assert.equal(cleared.view_layout.sort, null);
+  assert.equal(cleared.ready, false);
+  assert.deepEqual(cleared.warnings, ['column_visibility_requires_recalculation']);
+});
+
+test('inspect scopes metric clicks to the active result grid and keeps the two panels independent', async () => {
+  const ui = qualityFixture({ready: true});
+  const empty = succeeded(await ui.run({
+    action: 'inspect', field: 'Amount', metric: 'qvitNullCount', detail_open: true, histogram_open: false,
+  })).output;
+  assert.equal(empty.detail.row_count, 0);
+  assert.deepEqual(empty.detail.rows, []);
+  assert.equal(empty.detail.mode, 'table');
+  assert.equal(empty.histogram_open, false);
+
+  const both = succeeded(await ui.run({
+    action: 'inspect', field: 'Text', metric: 'qvitNullCount', detail_open: true, histogram_open: true,
+    detail_mode: 'form', histogram_mode: 'frequent', show_row_number: true, show_record_number: true,
+    histogram_offset: 1, histogram_max_rows: 1, detail_max_columns: 1,
+  })).output;
+  assert.equal(both.detail.field, 'Text');
+  assert.equal(both.detail.mode, 'form');
+  assert.equal(both.detail.show_row_number, true);
+  assert.equal(both.detail.show_record_number, true);
+  assert.deepEqual(both.detail.rows, [{Text: null}]);
+  assert.equal(both.detail.columns_truncated, true);
+  assert.equal(both.histogram.mode, 'frequent');
+  assert.equal(both.histogram.rows[0].mark, 'Пустое');
+  assert.equal(both.histogram.rows_truncated, true);
+
+  const stats = succeeded(await ui.run({action: 'inspect', detail_mode: 'statistics', histogram_open: false})).output;
+  assert.equal(stats.detail.mode, 'statistics');
+  assert.equal(stats.histogram_open, false);
+  const search = succeeded(await ui.run({action: 'inspect', detail_mode: 'table', detail_search: 'test'})).output;
+  assert.equal(search.detail.search, 'test');
+  assert.equal(ui.searches(), 1);
+  assert.deepEqual(ui.metricClicks, ['continuous', 'discrete']);
+});
+
+test('rejects invalid parameters, unsupported ports, inactive outputs and unavailable data before editing', async () => {
+  const ui = qualityFixture();
+  const cases = [
+    [{action: 'configure', max_nulls_percent: -1}, 'DQ_SETTING_INVALID'],
+    [{action: 'configure', max_nulls_percent: 101}, 'DQ_SETTING_INVALID'],
+    [{action: 'configure', std_extreme: 0}, 'DQ_SETTING_INVALID'],
+    [{action: 'configure', indicators: {qvitUnknown: true}}, 'DQ_INDICATOR_INVALID'],
+    [{action: 'configure', selected_fields: ['missing']}, 'DQ_FIELD_UNAVAILABLE'],
+    [{action: 'inspect', field: 'Text', metric: 'qvitNullCount'}, 'DQ_NOT_CALCULATED'],
+    [{action: 'view', tab: 'discrete'}, 'DQ_NOT_CALCULATED'],
+    [{action: 'read', output_port: 'Output_Var-0'}, 'VISUALIZER_VARIABLE_PORT'],
+    [{action: 'read', output_port: 'Output_DataTree-0'}, 'VISUALIZER_TREE_PORT'],
+  ];
+  for (const [args, code] of cases) {
+    const result = await ui.run(args);
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.error.code, code);
+  }
+  ui.socket.Status = 2;
+  assert.equal((await ui.run({action: 'read'})).error.code, 'VISUALIZER_INACTIVE');
+  ui.socket.Status = 3;
+  ui.model.FActiveViewGuid = null;
+  assert.equal((await ui.run({action: 'read', view_guid: ui.otherGuid})).error.code, 'VISUALIZER_CARD_NOT_FOUND');
+  ui.model.FViewDescList[ui.otherGuid] = ui.model.FViewDescList[ui.viewGuid];
+  assert.equal((await ui.run({action: 'read'})).error.code, 'VISUALIZER_CARD_REQUIRED');
+  assert.equal(ui.calculations(), 0);
+  const calculated = qualityFixture({ready: true});
+  assert.equal((await calculated.run({action: 'inspect', field: 'Amount', histogram_mode: 'rare'})).error.code,
+    'DQ_TAB_UNAVAILABLE');
+  const graph = qualityFixture({startOnGraph: true});
+  assert.equal((await graph.run({action: 'read', node_id: 'missing'})).error.code, 'VISUALIZER_PREFLIGHT');
+  const locked = createStudioFixture({readOnly: true}).workspaceContext;
+  assert.throws(() => findStudioOp(tool).prepare({...request, action: 'read'}, locked), /VISUALIZER_SCENARIO_REQUIRED/);
+});
+
+test('budget drops complete preview rows and receipt validation rejects mismatch', async () => {
+  const ui = qualityFixture({ready: true});
+  ui.text.data.DisplayName = 'я'.repeat(25000);
+  const result = succeeded(await ui.run({action: 'read', tab: 'discrete', row_offset: 0, max_rows: 1}));
+  assert.equal(result.output.fields_truncated, true);
+  assert.equal(result.output.results.rows_truncated, true);
+  assert.equal(result.output.results.row_count, 2);
+  assert.ok(previewWireSize(result) + Buffer.byteLength(JSON.stringify(result)) <= USER_PREVIEW_WIRE_BUDGET - 1000);
+  assert.throws(() => findStudioOp(tool).validateReceipt({parameters: {
+    ...request, row_offset: 0, max_rows: 1, action: 'read', return_to_scenario: false,
+  }}, {...result, output: {...result.output, package_saved: true}}), /DQ_RESULT_UNCONFIRMED/);
+});
+
+test('a submitted calculation without ready readback remains uncertain without a replay', async () => {
+  const ui = qualityFixture({stallCalculation: true});
+  const result = await ui.run({action: 'calculate'});
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.code, 'DQ_RESULT_UNCONFIRMED');
+  assert.equal(ui.calculations(), 1);
+});
+
+function succeeded(result) {
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result).slice(0, 1000));
+  assert.equal(result.output.package_saved, false);
+  return result;
+}
+
+function qualityFixture({ready = false, startOnGraph = false, stallCalculation = false} = {}) {
+  const ui = createStudioFixture();
+  const {document, controller, workflow, workspaceContext, addElement, components, prepReceipt} = ui;
+  const ref = workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref;
+  const scenario = controller.FController;
+  const {prefix} = ref;
+  const portGuid = '11111111-1111-1111-1111-111111111111';
+  const viewGuid = '22222222-2222-2222-2222-222222222222';
+  const otherGuid = '33333333-3333-3333-3333-333333333333';
+  const node = {FGuid: request.node_id, data: {Status: 4}, FCell: {}};
+  const socket = {Status: 3};
+  const output = {FGuid: portGuid, FType: 1, parent: node, data: {Socket: socket}, FCell: {parent: node.FCell}};
+  node.FPorts = [{FCollection: [output]}];
+  prepReceipt.qualityTarget = {node, output, socket, outputTid: prefix + ';Graph;Source;' + request.output_port};
+  const viewsTid = prefix + ';ViewsForm';
+  const viewsRoot = addElement(document.body, 'div', {tid: viewsTid});
+  const root = addElement(viewsRoot, 'div', {tid: viewsTid + ';QualityView'});
+  let x = 20;
+  const el = (parent, tid, props = {}, activate) => {
+    const element = addElement(parent, 'div', {tid, ext: props});
+    element.rect = {x, y: 120, width: 12, height: 12};
+    x += 16;
+    element.activate = activate;
+    return element;
+  };
+  const make = (...args) => components.get(el(...args).id);
+  const panel = make(viewsRoot, viewsTid + ';cntPorts;' + portGuid);
+  class ViewsForm {}
+  class QualityView {}
+  class QualityViewVendor {}
+  const base = Object.assign(new QualityView(), {FView: {el: {dom: root}}, FStatus: 4, FReadyFlag: ready, FCalculating: false, Items: {}});
+  const model = Object.assign(new ViewsForm(), {
+    FView: {el: {dom: viewsRoot}}, FModelNode: node.data, FActiveViewGuid: viewGuid,
+    FPortList: {[portGuid]: {Type: 0, Panel: panel}},
+    FViewDescList: {[viewGuid]: {PortPanel: panel, Vendor: new QualityViewVendor(), BaseView: base}},
+  });
+  controller.Node.data.node = {ParentNode: workflow, FGuid: node.FGuid, FModelNode: node.data};
+  controller.FController = model;
+  const cardContext = controller.Node.data.node;
+
+  const items = base.Items;
+  const makeButton = (id, activate, parent = root, props = {}) => make(parent, id, {pressed: false, ...props}, activate);
+  const store = rows => {
+    let current;
+    const collection = {items: rows};
+    return {
+      isLoaded: () => true, getData: () => collection, getCount: () => collection.items.length,
+      indexOf: row => collection.items.indexOf(row),
+      getSorters: () => ({getAt: () => current, removeAll: () => {current = undefined;}}),
+      sort: (key, direction) => {
+        current = {getProperty: () => key, getDirection: () => direction};
+        collection.items.sort((a, b) => (direction === 'ASC' ? 1 : -1) * (a.data.Index - b.data.Index));
+      },
+    };
+  };
+  const rec = data => ({data, set: (key, value) => {data[key] = value;}});
+  const field = (Name, Index, DataKind = 2, DataType = 5, Selected = true) => rec({
+    Name, DisplayName: Name, Index, DataKind, DataType, Selected, Calculated: (1 << 22) - 1, NotAvailable: 0,
+    StatisticValues: Array.from({length: 22}, (_, i) => i === 1 ? Number(Name === 'Text') : i),
+  });
+  const text = field('Text', 1), amount = field('Amount', 0, 1, 3), flag = field('Flag', 2, 2, 1, false);
+  const fields = [text, flag, amount];
+  const dataset = QUALITY.dataset.map((_, ParamId) => rec({ParamId, ProgressValue: {Text: ParamId === 0 ? 'Стандартное отклонение' : '5'}}));
+  base.FDataSetQualityStore = store(dataset);
+  const grids = {summary: store(fields), discrete: store([text, flag]), continuous: store([amount])};
+  let activeTab = 'summary', position;
+  const selectTab = selected => {
+    activeTab = selected;
+    for (const [tab, [btn, grid]] of Object.entries(QUALITY.tabs)) {
+      items[btn].pressed = tab === selected;
+      items[btn].disabled = !base.FReadyFlag && tab !== 'summary';
+      items[grid].el.dom.style.display = tab === selected ? '' : 'none';
+    }
+  };
+  const column = (tab, key) => ({
+    dataIndex: key, sortable: true, getItemId: () => key, fireEvent: () => true,
+    setHidden(hidden) {
+      this.hidden = hidden;
+      if (!hidden && key === 'qvitMean') base.SetReadyFlag(false);
+    },
+    sort: direction => grids[tab].sort(key, direction),
+  });
+  const metricClicks = [];
+  for (const [tab, [btn, grid]] of Object.entries(QUALITY.tabs)) {
+    const cols = [column(tab, tab === 'summary' ? 'colOverviewSelected' : 'qvitMean')];
+    items[btn] = makeButton(btn, () => selectTab(tab));
+    items[grid] = make(root, grid, {
+      getStore: () => grids[tab], getColumnManager: () => ({getColumns: () => cols}),
+      getView: () => ({getNavigationModel: () => ({getPosition: () => position})}),
+    });
+    for (const row of tab === 'continuous' ? [amount, text] : tab === 'discrete' ? [text, amount] : []) {
+      el(items[grid].el.dom, 'qvitNullCount_' + row.data.Index, {}, () => {
+        assert.equal(activeTab, tab);
+        metricClicks.push(tab);
+        position = {record: row, column: {dataIndex: 'qvitNullCount'}};
+      });
+    }
+  }
+  base.SetReadyFlag = value => {
+    base.FReadyFlag = value;
+    selectTab(value ? activeTab : 'summary');
+  };
+  selectTab('summary');
+  let calculations = 0;
+  items.btnCalculateQualityStatistics = makeButton('btnCalculateQualityStatistics', () => {
+    calculations++;
+    if (stallCalculation) return;
+    const count = fields.filter(row => row.data.Selected).length;
+    dataset[1].data.ProgressValue.Text = String(count);
+    if (!count) dataset[6].data.ProgressValue.Text = '0,00';
+    base.SetReadyFlag(true);
+  });
+  items.btnPercentAbsolute = makeButton('btnPercentAbsolute', () => {items.btnPercentAbsolute.pressed = !items.btnPercentAbsolute.pressed;});
+  items.grdDataSetQuality = make(root, 'grdDataSetQuality', {collapsed: false});
+  const splitter = el(root, 'cntOverview;bordersplitter');
+  el(splitter, 'splitter', {}, () => {items.grdDataSetQuality.collapsed = !items.grdDataSetQuality.collapsed;})
+    .className = 'x-collapse-el x-layout-split-right';
+  for (const [key, btn] of [['pnlPreview', 'btnShowPreview'], ['pnlHistogram', 'btnShowHistogram']]) {
+    const target = items[key] = make(root, key);
+    target.el.dom.style.display = 'none';
+    items[btn] = makeButton(btn, () => {
+      const wasOpen = target.el.dom.style.display !== 'none';
+      target.el.dom.style.display = wasOpen ? 'none' : '';
+    });
+  }
+  const detail = items.pnlPreview.el.dom, histogram = items.pnlHistogram.el.dom;
+  const searchEngine = {};
+  const embedded = addElement(detail, 'div', {tid: viewsTid + ';EmbeddedBrowseView',
+    ext: {controller: {FBrowseViewSearch: searchEngine}}});
+  make(detail, 'EmbeddedBrowseView;grdData', {
+    getStore: () => store([rec({Text: null, Amount: 0})]),
+    getColumnManager: () => ({getColumns: () => [{dataIndex: 'Text'}, {dataIndex: 'Amount'}]}),
+  });
+  for (const key of ['btnShowRowNo', 'btnShowRecNo']) {
+    const button = makeButton(key, () => {button.pressed = !button.pressed;}, detail);
+  }
+  let query, searches = 0;
+  make(embedded, 'cbbHeaderSearch', {getValue: () => query, setValue: value => {query = value;}});
+  const searchMenu = addElement(document.body, 'div', {className: 'x-menu'});
+  searchMenu.style.display = 'none';
+  makeButton('btnHeaderSearch', undefined, embedded, {
+    showMenu: () => {searchMenu.style.display = '';},
+    getMenu: () => ({el: {dom: searchMenu}}),
+  });
+  makeButton('btnFind', () => {
+    searches++;
+    searchEngine.FSearchParamsCached = {SearchText: query};
+  }, searchMenu);
+  makeButton('btnSearchCancel', () => {searchMenu.style.display = 'none';}, searchMenu);
+  make(histogram, 'grdHistogram', {getStore: () => store([
+    rec({Index: 0, Mark: 'A', RefCount: 2, ValueType: 0}), rec({Index: 1, Mark: '', RefCount: 1, ValueType: 5}),
+  ])});
+  const makeMode = (key, modes, parent) => {
+    const menu = addElement(document.body, 'div', {className: 'x-menu'});
+    menu.style.display = 'none';
+    let selected;
+    const cmp = makeButton(key, undefined, parent, {
+      showMenu: () => {menu.style.display = '';},
+      getActiveItem: () => selected,
+      getMenu: () => ({el: {dom: menu}}),
+    });
+    for (const item of Object.values(modes)) {
+      const menuItem = makeButton(item, () => {selected = menuItem; menu.style.display = 'none';}, menu, {getItemId: () => item});
+      selected ??= menuItem;
+    }
+    return cmp;
+  };
+  items.btnPreviewType = makeMode('btnPreviewType', QUALITY.detailModes, detail);
+  makeMode('btnHistogramDisplayType', QUALITY.histogramModes, histogram);
+  const saved = new Map([
+    ...QUALITY.indicators.map((id, i) => ['cntIndicators;' + id, i < 15 || i > 19]),
+    ...Object.values(QUALITY.thresholds).map((id, i) => [id, [3, 5, 1.5, 3, 50][i]]),
+    ['rbDetectSko', true], ['rbDetectQuartile', false],
+  ]);
+  let dialog;
+  items.btnIndicatorsSettings = makeButton('btnIndicatorsSettings', () => {
+    dialog = addElement(document.body, 'div', {
+      className: 'x-window', ext: {$className: 'bg.viewers.dataquality.view.QualityViewSettings'},
+    });
+    const working = new Map(saved);
+    for (const id of saved.keys()) {
+      addElement(dialog, 'div', {tid: id, ext: {
+        getValue: () => working.get(id),
+        setValue: value => {
+          working.set(id, value);
+          if (id.startsWith('rbDetect')) working.set(id === 'rbDetectSko' ? 'rbDetectQuartile' : 'rbDetectSko', !value);
+        },
+      }});
+    }
+    const close = () => {dialog.remove(); x = 740;};
+    x = 740;
+    makeButton('btnApply', () => {
+      for (const [key, value] of working) saved.set(key, value);
+      base.SetReadyFlag(false);
+      close();
+    }, dialog);
+    makeButton('btnCancel', close, dialog);
+  });
+  if (startOnGraph) {
+    const graph = addElement(document.body, 'div', {tid: prefix + ';ModelForm;cmpDiagram'});
+    const nodeTid = prefix + ';Graph;Source';
+    const card = model.FViewDescList[viewGuid];
+    delete model.FViewDescList[viewGuid];
+    let nodeSelected = false, vendorSelected = false;
+    const show = isGraph => {
+      graph.style.display = isGraph ? '' : 'none';
+      viewsRoot.style.display = isGraph ? 'none' : '';
+      root.style.display = 'none';
+      controller.Node.data.node = isGraph ? workflow : cardContext;
+      controller.FController = isGraph ? scenario : model;
+      model.FActiveViewGuid = null;
+    };
+    const drawing = el(graph, nodeTid, {}, () => {nodeSelected = true;});
+    el(graph, nodeTid + ';Visualizers', {}, () => show(false));
+    const breadTid = prefix + ';workflow-crumb';
+    ref.navigation_path = [{tid: breadTid}];
+    el(document.body, breadTid, {_node: {data: {node: workflow}}}, () => show(true));
+    scenario.FDiagram = {
+      FNodes: {FCollection: [node]}, TestIdentifier: {GetId: () => nodeTid + ';' + request.output_port},
+      FmxGraph: {container: graph, getSelectionCells: () => nodeSelected ? [node.FCell] : [],
+        view: {getState: () => ({shape: {node: drawing}})}},
+    };
+    el(viewsRoot, viewsTid + ';colVendors_Визуализаторы>Табличное_представление>Качество_данных;TreeText',
+      {}, () => {vendorSelected = true;});
+    model.FCardsContextMenu = {};
+    model.Items = {pnlVendors: make(viewsRoot, 'pnlVendors', {
+      getSelectionModel: () => ({getSelection: () => vendorSelected
+        ? [{data: {text: 'Качество данных', vendor: true}}] : []}),
+    })};
+    el(panel.el.dom, viewsTid + ';ViewerAddCard', {}, () => {model.FViewDescList[viewGuid] = card;});
+    card.ViewerCard = {FView: make(panel.el.dom, viewsTid + ';ViewerCard', {}, () => {
+      root.style.display = '';
+      model.FActiveViewGuid = viewGuid;
+    })};
+    show(true);
+  }
+  const clock = class extends Date {
+    static current = Date.now();
+    static now() {return this.current += 250;}
+  };
+  const page = {
+    ...ui.page,
+    async evaluate(code, arg) {
+      if (typeof code !== 'string') return ui.page.evaluate(code, arg);
+      return structuredClone(await runInNewContext(code, ui.globals));
+    },
+    mouse: {click: async (x, y) => document.elementFromPoint(x, y)?.activate()},
+  };
+  const actionRuntime = createActionRuntime({
+    studioWorkspace: workspaceContext.studioWorkspace, pinned: {actions: new Map(), selectors: new Map()},
+    execute: code => runInNewContext(code, {Date: clock})(page),
+  });
+  let operation = 0;
+  return {text, socket, model, viewGuid, otherGuid, metricClicks, calculations: () => calculations, searches: () => searches,
+    run: params => actionRuntime.runStudioOp(findStudioOp(tool), {
+      ...request, operation_id: 'quality-' + ++operation, return_to_scenario: false, ...params,
+    })};
+}
