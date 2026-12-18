@@ -19,7 +19,7 @@ test('access management admits read-only module inventory and refuses unsupporte
 
 function fixture(options={}) {
   const f=createStudioFixture(options);
-  const scope=runInNewContext('globalThis',{...f.globals,setTimeout,MouseEvent:class {constructor(type){this.type=type;}}});
+  const scope=runInNewContext('globalThis',{...f.globals,setTimeout});
   f.page.evaluate=async expr=>structuredClone(await scope.eval(expr));
   const prefix=f.workspaceContext.studioWorkspace.metadata.workflowRef.prefix;
   const model=f.controller.FController;
@@ -56,18 +56,18 @@ function fixture(options={}) {
     body(root);
     return root;
   };
-  const makeList=(root,records)=> {
+  const makeList=(root,records,{storeOptions, name="cntTile;ListView", column="title"}={})=> {
     let selected=[];
     const rowNodes=new Map();
-    const list=f.addElement(root,'div',{tid:root.getAttribute('data-tid')+';cntTile;ListView',ext:{
-      getStore:()=>f.makeStore(records),
+    const list=f.addElement(root,'div',{tid:root.getAttribute('data-tid')+';'+name,ext:{
+      getStore:()=>f.makeStore(records,storeOptions),
       getSelectionModel:()=>({getSelection:()=>selected}),
       getNode:record=>rowNodes.get(record),
     }});
     const addRecord=(record,suffix)=>{
       const row=f.addElement(list,'div');
       rowNodes.set(record,row);
-      click(row,'title_'+suffix,()=>{selected=[record];},record.data.Title);
+      click(row,column+'_'+suffix,()=>{selected=[record];},record.data.Title??record.data.Name);
       return row;
     };
     return {addRecord,selected:()=>selected[0]};
@@ -88,10 +88,12 @@ function modules(f) {
     GetNodeName:()=>['Unit1',guid]};
   f.workflow.ParentNode=unit;
   f.pkg.FSubNodes={FItems:[unit]};
-  const records=[{data:{Title:'Scenario',Visibility:3,Data:unit}}];
+  const records=[{data:{Title:'Scenario',Visibility:3,Data:unit.FModelUnit}},
+    ...['Переменные','Ссылки','Отчеты'].map(Title=>({data:{Title,Visibility:null}}))];
   const root=f.makeView(f.pkg,'PackageListForm');
-  const list=f.makeList(root,records);
+  const list=f.makeList(root,records,{storeOptions:{loaded:false,totalCount:0}});
   const row=list.addRecord(records[0],'Scenario');
+  for (const record of records.slice(1)) list.addRecord(record,record.data.Title);
   const cell=f.addElement(row,'div',{tid:'visibility_Scenario',text:'Открытый'});
   return {guid,unit,records,root,list,row,cell};
 }
@@ -151,8 +153,9 @@ function breadcrumbs(f) {
 function activeModuleRenameFixture() {
   const f=fixture(), m=modules(f);
   const crumbs=breadcrumbs(f);
-  f.click(m.root,'btnEdit',()=>f.makeDialog('msgbox',modal=>{
-    f.addElement(modal,'div',{tid:'msgbox;p.h;p.t',text:'Редактирование метки модуля'});
+  f.click(m.root,'btnEdit',()=>f.makeDialog(null,modal=>{
+    const header=f.addElement(modal,'div',{tid:'msgbox;p.h'});
+    f.addElement(header,'div',{tid:'msgbox;p.h;p.t',text:'Редактирование метки модуля'});
     let label=m.unit.DisplayName;
     f.addElement(modal,'input',{tid:'msgbox;cnt;cnt;txt',ext:{setValue:value=>{label=value;},getValue:()=>label}});
     f.click(modal,'msgbox;tlb;ok',()=>{
@@ -231,7 +234,7 @@ for (const remaining of [0,1]) {
       m.list.addRecord(nextRecord,'Next');
       f.addWorkflow(nextWorkflow);
     }
-    f.click(m.root,'btnDelete',()=>f.makeDialog('msgbox',modal=>{
+    f.click(m.root,'btnDelete',()=>f.makeDialog(null,modal=>{
       f.addElement(modal,'div',{tid:'msgbox;cnt;cnt;cmp',text:'Вы действительно хотите удалить модуль "Scenario"?'});
       f.click(modal,'msgbox;tlb;yes',()=>{
         f.pkg.FSubNodes.FItems.shift();
@@ -321,7 +324,7 @@ test('a read-only reference version field refuses the edit and restores the scen
   f.pkg.FSubNodes={FItems:[links]};
   const root=f.makeView(links,'ReferencesListForm');
   const record={data:{Title:'Provider',HintPath:'/packages/provider.lgp',VersionMask:'^1.0.0'}};
-  f.makeList(root,[record]).addRecord(record,0);
+  f.makeList(root,[record],{storeOptions:{loaded:false,totalCount:0}}).addRecord(record,0);
   f.click(root,'btnSetup',()=>f.makeDialog('PackageLinkForm',modal=>{
     f.addElement(modal,'input',{tid:'edtVersion',ext:{readOnly:true,setValue:()=>assert.fail('read-only mask changed')}});
     f.click(modal,'btnCancel',()=>modal.remove());
@@ -336,10 +339,13 @@ test('a read-only reference version field refuses the edit and restores the scen
 function searchFixture({criteria=['По метке','По имени','По GUID'],initialCriterion=0,
   expectedType,expectedCriterion,query,miss,staleToast=false}) {
   const f=fixture({readOnly:true}), body=f.document.body;
-  let selected, navigatorClicks=0, cancels=0, acknowledgments=0;
+  const original={data:{DisplayName:'Package'}};
+  let selected=original, navigatorClicks=0, cancels=0, acknowledgments=0, rightClicks=0;
+  let ensured=false;
   const tree=f.addElement(body,'div',{tid:'MF;MapTreeForm;tree',ext:{
-    getSelectionModel:()=>({getSelection:()=>selected?[selected]:[]}),
-    getView:()=>({getNode:()=>selected?row:null}),
+    getSelectionModel:()=>({getSelection:()=>selected?[selected]:[],select:records=>{[selected]=records;}}),
+    ensureVisible:record=>{assert.equal(record,original);ensured=true;},
+    getView:()=>({getNode:record=>record===original?null:row}),
   }});
   tree.style.display='none';
   f.click(body,'MF;cntMain;tlbMainToolbar;btnNavigator',()=>{
@@ -347,24 +353,32 @@ function searchFixture({criteria=['По метке','По имени','По GUID
     tree.style.display=tree.style.display==='none'?'':'none';
   });
   const row=f.addElement(tree,'div',{tid:'MF;MapTreeForm;colNavigation_Package>Object;TreeText',text:'Result'});
+  row.rect={x:170,y:100,width:120,height:28};
   const choices=labels=>f.makeStore(labels.map((label,value)=>{
     const data={DisplayText:label,Value:value};
     return {data,get:key=>data[key]};
   }));
   const toast=()=>{
-    const root=f.addElement(body,'div',{tid:'toast',className:'x-window bg-notify-msg-color-info',
+    const root=f.addElement(body,'div',{className:'bg-notify-msg bg-notify-msg-color-info',
       text:'Информация Ничего не найдено.'});
     f.addElement(root,'div',{tid:'toast;p.h;p.t',text:'Информация'});
     f.addElement(root,'div',{tid:'toast;cnt;cnt;cmp',text:'Ничего не найдено.'});
   };
   if (staleToast) toast();
-  tree.dispatchEvent=event=>{
-    assert.equal(event.type,'contextmenu');
-    const menu=f.addElement(body,'div',{className:'x-menu'});
+  f.page.mouse={click:async (x,y,options)=>{
+    assert.deepEqual({...options},{button:'right'});
+    assert.equal(f.document.elementFromPoint(x,y),row);
+    assert.ok(ensured);
+    rightClicks++;
+    const menu=f.addElement(body,'div',{tid:'mn',className:'x-menu'});
     f.click(menu,'mn;btnFindNode',()=>{
       menu.remove();
       f.makeDialog('MF;FindNodeForm',modal=>{
-        let type=0, criterion=initialCriterion, entered;
+        modal.className='';
+        let type=0, criterion=initialCriterion, entered, fromSelection=true;
+        f.addElement(modal,'input',{tid:'chkFindFromSelection',ext:{
+          getValue:()=>fromSelection,setValue:value=>{fromSelection=value;},
+        }});
         f.addElement(modal,'div',{tid:'cbxNodeType',ext:{
           getStore:()=>choices(['Все','Узел сценария','Производный компонент','Подключение']),
           select:record=>{
@@ -389,10 +403,11 @@ function searchFixture({criteria=['По метке','По имени','По GUID
           assert.equal(type,expectedType);
           assert.equal(criterion,expectedCriterion);
           assert.equal(entered,query);
+          assert.equal(fromSelection,false);
           if (miss==='toast') return toast();
           if (miss==='msgbox') {
-            return f.makeDialog('msgbox',message=>{
-              message.textContent='Ничего не найдено.';
+            return f.makeDialog(null,message=>{
+              f.addElement(message,'div',{tid:'msgbox;cnt;cnt;cmp',text:'Ничего не найдено.'});
               f.click(message,'msgbox;tlb;ok',()=>{
                 acknowledgments++;
                 message.remove();
@@ -400,14 +415,13 @@ function searchFixture({criteria=['По метке','По имени','По GUID
             });
           }
           setTimeout(()=>{
-            selected={data:{DisplayName:'Result'}};
-            modal.remove();
+            selected={data:{DisplayName:'Result',Name:'Result',Guid:query}};
           },10);
         });
       });
     });
-  };
-  return {...f,tree,events:()=>({navigatorClicks,cancels,acknowledgments})};
+  }};
+  return {...f,tree,originalSelection:()=>selected===original,events:()=>({navigatorClicks,cancels,acknowledgments,rightClicks})};
 }
 
 for (const [object_type,search_by,effective,expectedType,expectedCriterion,guidLabel] of [
@@ -427,7 +441,8 @@ for (const [object_type,search_by,effective,expectedType,expectedCriterion,guidL
     assert.equal(result.output.found,true);
     assert.equal(result.output.label,'Result');
     assert.equal(result.effect_possible,false);
-    assert.deepEqual(f.events(),{navigatorClicks:2,cancels:0,acknowledgments:0});
+    assert.deepEqual(f.events(),{navigatorClicks:2,cancels:1,acknowledgments:0,rightClicks:1});
+    assert.equal(f.originalSelection(),true);
     assert.deepEqual(f.nav,[]);
   });
 }
@@ -443,7 +458,7 @@ for (const miss of ['toast','msgbox']) {
     assert.equal(result.output.applied,false);
     assert.equal(result.effect_possible,false);
     assert.equal(result.cleanup_complete,true);
-    assert.deepEqual(f.events(),{navigatorClicks:2,cancels:1,acknowledgments:Number(miss==='msgbox')});
+    assert.deepEqual(f.events(),{navigatorClicks:2,cancels:1,acknowledgments:Number(miss==='msgbox'),rightClicks:1});
     assert.equal(f.tree.style.display,'none');
     assert.equal(f.document.querySelectorAll('[data-tid="MF;FindNodeForm"],[data-tid="msgbox"]').length,0);
   });
@@ -465,7 +480,7 @@ test('derived definitions list reads item visibility and vendor flags on a read-
   f.page.evaluate=async expr=>structuredClone(await scope.eval(expr));
   const root=f.makeView(vendors,'VendorsListForm');
   const record={data:{Title:'Definition',Data:item,Deletable:false}};
-  f.makeList(root,[record]).addRecord(record,0);
+  f.makeList(root,[record],{storeOptions:{loaded:false,totalCount:0}}).addRecord(record,0);
   const result=await f.runtime.runStudioOp(findStudioOp('dock_derived_component'),{
     operation_id:'definitions',document_id:'doc-1',workflow_id:'wf-1',change:{kind:'list'},
   });
@@ -482,16 +497,19 @@ function packageProperties(f) {
   f.pkg.ParentNode=packages;
   f.pkg.DisplayName='Consumer';
   const root=f.makeView(packages,'PackagesListForm');
-  const record={data:{Title:'Consumer',Data:f.pkg}};
-  f.makeList(root,[record]).addRecord(record,'Consumer');
+  const record={data:{Name:'Consumer',PackageNode:f.pkg}};
+  f.makeList(root,[record],{name:'grdPackagesList',column:'colName'}).addRecord(record,'Consumer');
   let saved={locale:'ru_RU',storage:true}, opens=0;
   f.click(root,'btnEdit',()=>f.makeDialog('PackageForm',modal=>{
     opens++;
     const draft={...saved};
     f.addElement(modal,'input',{tid:'edtVersion',ext:{getValue:()=>'1.0.0',isDisabled:()=>true}});
+    const locales=Array.from({length:624},(_,i)=>({Name:'locale_'+i,DisplayText:'Locale '+i,Value:{}}));
+    locales.push({Name:'en_US',DisplayText:'English (United States)',Value:{}});
     f.addElement(modal,'div',{tid:'cbxLocale',ext:{
-      getStore:()=>f.makeStore([{data:{label:'English',value:'en_US'},get:()=> 'en_US'}]),
-      displayField:'label',valueField:'value',getValue:()=>draft.locale,setValue:value=>{draft.locale=value;},
+      getStore:()=>f.makeStore(locales.map(data=>({data,get:key=>data[key]})),{loaded:false,totalCount:0}),
+      displayField:'DisplayText',valueField:'Value',getValue:()=>draft.locale,
+      select:record=>{draft.locale=record.data.Name;},
     }});
     f.addElement(modal,'div',{tid:'chbUseBasePackageFileStorage',ext:{
       getValue:()=>draft.storage,setValue:value=>{draft.storage=value;},

@@ -21,9 +21,9 @@ Call `dock_access_manage` with the corresponding `action`.
 | `reference_add` | `package_path` or `open_package_name` | Link to a saved provider. A server path adds a link through the form. A draft provider, duplicate link or cycle is refused. |
 | `reference_set_version` | `name` or `hint_path`, `version_mask` | Updated link. If the editor is read-only, Studio refuses the change. |
 | `reference_delete` | `name` or `hint_path`, `confirm_delete: true` | Deleted link and confirmation text. |
-| `find_object` | `object_type` (`node`, `connection`, `component`), `search_by` (`label`, `name`, `guid`), `query` | Navigation selection and `effective_search_by`. Studio switches name searches for connections and components to label searches. |
+| `find_object` | `object_type` (`node`, `connection`, `component`), `search_by` (`label`, `name`, `guid`), `query` | `found`, the result row if found, and `effective_search_by`. Studio switches name searches for connections and components to label searches. The operation restores the original Navigator view. |
 | `package_properties_read` | — | `version`, `locale`, `use_base_package_file_storage` and per-field disabled flags. |
-| `package_properties_set` | `locale` and/or `use_base_package_file_storage` | Reopened properties with the applied values. |
+| `package_properties_set` | `locale` (code or displayed name) and/or `use_base_package_file_storage` | Reopened properties with the applied values. |
 
 After deleting the last module, omit `workflow_id` for `module_list`,
 `module_create`, reference actions, search and package properties. Use the
@@ -53,7 +53,7 @@ and system-boundary nodes cannot be bases. Keep at least one target flag
 enabled. Set `allow_duplicate: true` only when the user requests another
 definition for the same base. External definitions can appear in the palette
 and can be instantiated when their target flags allow it. Configure and delete
-target local definitions. Studio can protect a local definition from deletion.
+target local definitions. Studio checks whether the selected local definition can be deleted and may refuse deletion if it is in use.
 
 For an ambiguous receipt inspect the original operation and observe the
 current Studio view before making further changes.

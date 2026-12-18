@@ -1,5 +1,5 @@
 export async function accessManageInStudio(api) {
-  const {ui,task,context,entry,active,guard,wait,matching,popup,ready,click,press,navigate,close,canvas,refuse,unavailable}=api;
+  const {ui,task,context,entry,active,guard,wait,matching,popup,ready,click,press,navigate,close,canvas,refuse,unavailable,readStoreRows,contextMenu}=api;
   const {pkg,workflow,controller,prep,prepare,prefix}=context;
   const input=task.parameters, action=input.action;
   const normalize=value=>String(value??'').replace(/^\{|\}$/g,'').toLowerCase();
@@ -25,14 +25,15 @@ export async function accessManageInStudio(api) {
     cmp.setValue(value);
     if (cmp.getValue()!==value || cmp.isValid?.()===false) refuse('ACCESS_FIELD_VALUE_UNVERIFIED');
   };
-  const choose=(cmp,predicate)=>{
-    const store=ui.readCompleteStoreRows(cmp.getStore?.());
+  const choose=(cmp,predicate,{maxItems,valueFor=record=>record.get(cmp.valueField)}={})=>{
+    const store=readStoreRows(cmp.getStore?.(),{maxItems});
     const matches=store.items.filter(record=>predicate(record.data));
     if (!store.complete || matches.length!==1 || cmp.readOnly || disabled(cmp)) refuse('ACCESS_CHOICE_UNAVAILABLE');
     guard();
+    const value=valueFor(matches[0]);
     if (typeof cmp.select==='function') cmp.select(matches[0]);
-    else cmp.setValue(matches[0].get(cmp.valueField));
-    if (cmp.getValue()!==matches[0].get(cmp.valueField)) refuse('ACCESS_CHOICE_UNVERIFIED');
+    else cmp.setValue(value);
+    if (cmp.getValue()!==value) refuse('ACCESS_CHOICE_UNVERIFIED');
   };
   const opened=async (root,button,name)=>{
     press(root,button);
@@ -44,7 +45,7 @@ export async function accessManageInStudio(api) {
   };
   const rows=async (root,name='ListView')=>await wait(()=>{
     const cmp=control(root,name);
-    const result=ui.readCompleteStoreRows(cmp?.getStore?.());
+    const result=readStoreRows(cmp?.getStore?.());
     return result.complete ? {cmp,records:result.items} : null;
   },'ACCESS_STORE_INCOMPLETE');
   const cell=(root,column,suffix)=>matching(column+'_'+suffix,root);
@@ -52,7 +53,8 @@ export async function accessManageInStudio(api) {
     const row=(table.cmp.getView?.()??table.cmp).getNode?.(record);
     if (row) return cell(row,column,suffix)??ui.one(ui.all('[data-tid]',row)
       .filter(el=>el.getAttribute('data-tid').split(';').at(-1).startsWith(column+'_')));
-    if (table.records.filter(item=>item.data.Title===record.data.Title).length===1) return cell(root,column,suffix);
+    const key=column==='colName' ? 'Name' : 'Title';
+    if (table.records.filter(item=>item.data[key]===record.data[key]).length===1) return cell(root,column,suffix);
   };
   const selectRow=(table,record,root,column,suffix,modal=null)=>{
     const selection=table.cmp.getSelectionModel?.()??table.cmp.getView?.()?.getSelectionModel?.();
@@ -83,14 +85,16 @@ export async function accessManageInStudio(api) {
     const read=async()=>{
       const table=await rows(root);
       const nodes=children(pkg).filter(node=>node.ParentNode===pkg && node.FWorkflowNode);
-      if (nodes.length!==table.records.length) return null;
+      const moduleRows=table.records.filter(record=>Number.isInteger(record.data?.Visibility));
+      if (nodes.length!==moduleRows.length) return null;
       const records=await Promise.all(nodes.map(async node=>{
         const [module_id,guid]=await node.GetNodeName();
-        const label=node.DisplayName;
-        const matchingRows=table.records.filter(record=>record.data.Title===label);
-        const row=matchingRows.find(record=>record.data.Data===node || node.FModelUnit && record.data.Data===node.FModelUnit)
-          ?? (matchingRows.length===1 && nodes.filter(n=>n.DisplayName===label).length===1 ? matchingRows[0] : null);
-        const unit=await node.FModelUnit;
+        const label=node.DisplayName, unit=await node.FModelUnit;
+        const byIdentity=moduleRows.filter(({data:{Data:source}})=>source===node || unit!=null
+          && (source===unit || (source!=null && globalThis.bg.ObjectEqualsCached?.(source,unit)===true)));
+        const byTitle=moduleRows.filter(record=>record.data.Title===label);
+        const row=byIdentity.length===1 ? byIdentity[0] : !byIdentity.length && byTitle.length===1
+          && nodes.filter(n=>n.DisplayName===label).length===1 ? byTitle[0] : null;
         const nativeLevel=(await unit?.Visibility)??(await node.Visibility)??(await row?.data.Data?.Visibility);
         const level=visibility[row?.data.Visibility];
         if (!row || !level || !/^Unit[0-9]+$/.test(module_id) || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(normalize(guid))) return null;
@@ -282,75 +286,114 @@ export async function accessManageInStudio(api) {
     const navButton=matching('MF;cntMain;tlbMainToolbar;btnNavigator');
     const initiallyOpen=Boolean(tree());
     if (!initiallyOpen) click(navButton);
-    const nav=await wait(tree,'ACCESS_NAVIGATOR_UNAVAILABLE');
-    try {
-      const treeCmp=ui.native(nav);
-      const selected=()=>treeCmp.getSelectionModel?.().getSelection()?.[0];
-      const row=treeCmp.getView?.()?.getNode(selected())??nav;
-      row.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}));
-      const find=await wait(()=>matching('mn;btnFindNode'),'ACCESS_FIND_UNAVAILABLE');
-      click(find,{menu:find.closest('.x-menu,[role="menu"]')});
-      const modal=await dialog('FindNodeForm');
-      const typeLabels={
-        node:/^(?:узел(?:\s+сценария)?|узлы)$/i,
-        connection:/^подключени[ея]$/i,
-        component:/^(?:производн[а-яё]+\s+)?компонент(?:ы)?$/i,
-      };
-      const searchLabels={
-        label:/^по\s+метке$/i,
-        name:/^по\s+имени$/i,
-        guid:/^(?:по\s+)?(?:guid|идентификатору)(?=$|\s|\()/i,
-      };
-      const comboMatch=(cmp,pattern)=>data=>pattern.test(String(data[cmp.displayField]??''));
-      const type=field(modal,'cbxNodeType');
-      choose(type,comboMatch(type,typeLabels[input.object_type]));
-      const criteria=field(modal,'cbxSearchBy');
-      const effective_search_by=input.object_type!=='node' && input.search_by==='name' ? 'label' : input.search_by;
-      const expected=searchLabels[effective_search_by];
-      if (!expected.test(criteria.getRawValue?.()??'')) choose(criteria,comboMatch(criteria,expected));
-      if (!expected.test(criteria.getRawValue?.()??'')) refuse('ACCESS_FIND_CRITERION_UNVERIFIED');
-      const editors={label:'edtLabel',name:'edtName',guid:'edtGUID'};
-      set(field(modal,editors[effective_search_by]),input.query);
-      const before=selected();
-      const toasts=()=>ui.all('[data-tid="toast"]');
-      const previousToasts=new Set(toasts());
-      const notFound=/ничего\s+не\s+найдено/i;
-      press(modal,'btnApply',{modal});
-      const completion=await wait(()=>{
-        const msgbox=matching('msgbox');
-        if (notFound.test(ui.text(msgbox))) return {notFound:true,msgbox};
-        if (!ui.visible(modal)) return {notFound:false};
-        if (toasts().some(el=>!previousToasts.has(el) && notFound.test(ui.text(el)))) return {notFound:true};
-        return null;
-      },'ACCESS_FIND_UNCONFIRMED');
-      if (completion.notFound) {
-        if (completion.msgbox) {
-          entry.dialogs.add(completion.msgbox);
-          await close(completion.msgbox,'msgbox;tlb;ok');
-        }
-        await close(modal);
-        return {object_type:input.object_type,effective_search_by,found:false};
+    let restoreSelection;
+    entry.restoreView=async({click,wait})=>{
+      await restoreSelection?.();
+      if (!initiallyOpen && tree()) {
+        click(navButton);
+        await wait(()=>!tree(),'ACCESS_NAVIGATOR_UNCONFIRMED');
       }
+    };
+    const nav=await wait(tree,'ACCESS_NAVIGATOR_UNAVAILABLE');
+    const treeCmp=ui.native(nav), view=treeCmp?.getView?.();
+    const selection=treeCmp?.getSelectionModel?.();
+    if (!selection || !view) refuse('ACCESS_NAVIGATOR_UNAVAILABLE');
+    const selected=()=>selection.getSelection()[0];
+    const original=selection.getSelection().slice();
+    const scroll=view.getScrollable?.(), position=scroll?.getPosition();
+    const treeRoot=treeCmp.getStore?.()?.getRoot?.();
+    const originallyExpanded=new Set();
+    treeRoot?.cascadeBy(record=>{
+      if (record.isExpanded?.()) originallyExpanded.add(record);
+    });
+    restoreSelection=()=>{
+      const current=selection.getSelection();
+      if (current.length!==original.length || current.some((item,i)=>item!==original[i])) {
+        if (original.length) selection.select(original,false,true);
+        else selection.deselectAll(true);
+      }
+      if (treeRoot) {
+        for (const record of [...current,...original]) {
+          for (let parent=record.parentNode;parent && parent!==treeRoot;parent=parent.parentNode) {
+            if (parent.isExpanded?.() && !originallyExpanded.has(parent)) parent.collapse(false);
+          }
+        }
+      }
+      if (position) scroll.scrollTo(position.x,position.y);
+      const restored=selection.getSelection();
+      if (restored.length!==original.length || restored.some((item,i)=>item!==original[i]))
+        refuse('ACCESS_NAVIGATOR_UNCONFIRMED');
+    };
+    const isNavCell=el=>el?.getAttribute('data-tid')?.startsWith('MF;MapTreeForm;colNavigation_');
+    const navCells=root=>ui.all('[data-tid]',root).filter(isNavCell);
+    if (selected()) treeCmp.ensureVisible?.(selected(),{select:false,focus:false,animate:false});
+    const navCell=await wait(()=>{
+      const row=selected() && view.getNode?.(selected());
+      if (ui.visible(row)) return isNavCell(row)?row:navCells(row)[0];
+      return navCells(nav)[0];
+    },'ACCESS_FIND_UNAVAILABLE');
+    const {control:find,menu}=await contextMenu(navCell,'mn;btnFindNode');
+    click(find,{menu});
+    const modal=await dialog('FindNodeForm');
+    const typeLabels={
+      node:/^(?:узел(?:\s+сценария)?|узлы)$/i,
+      connection:/^подключени[ея]$/i,
+      component:/^(?:производн[а-яё]+\s+)?компонент(?:ы)?$/i,
+    };
+    const searchLabels={
+      label:/^по\s+метке$/i,
+      name:/^по\s+имени$/i,
+      guid:/^(?:по\s+)?(?:guid|идентификатору)(?=$|\s|\()/i,
+    };
+    const comboMatch=(cmp,pattern)=>data=>pattern.test(String(data[cmp.displayField]??''));
+    const type=field(modal,'cbxNodeType');
+    choose(type,comboMatch(type,typeLabels[input.object_type]));
+    const criteria=field(modal,'cbxSearchBy');
+    const effective_search_by=input.object_type!=='node' && input.search_by==='name' ? 'label' : input.search_by;
+    const expected=searchLabels[effective_search_by];
+    if (!expected.test(criteria.getRawValue?.()??'')) choose(criteria,comboMatch(criteria,expected));
+    if (!expected.test(criteria.getRawValue?.()??'')) refuse('ACCESS_FIND_CRITERION_UNVERIFIED');
+    const editors={label:'edtLabel',name:'edtName',guid:'edtGUID'};
+    const fromSelection=control(modal,'chkFindFromSelection');
+    if (fromSelection?.getValue()===true) set(fromSelection,false);
+    set(field(modal,editors[effective_search_by]),input.query);
+    const before=selected();
+    const toasts=()=>ui.all('.bg-notify-msg,[data-tid="toast"]');
+    const previousToasts=new Map(toasts().map(el=>[el,ui.text(el)]));
+    const notFound=/ничего\s+не\s+найдено/i;
+    press(modal,'btnApply',{modal});
+    const completion=await wait(async()=>{
+      const msgbox=popup('msgbox');
+      if (msgbox && notFound.test(message(msgbox)||ui.text(msgbox))) return {found:false,msgbox};
+      if (toasts().some(el=>previousToasts.get(el)!==ui.text(el) && notFound.test(ui.text(el)))) return {found:false};
+      if (msgbox) return null;
       const result=selected();
-      const el=result && treeCmp.getView?.()?.getNode(result);
-      const tid=el?.getAttribute('data-tid')??el?.querySelector('[data-tid$=";TreeText"]')?.getAttribute('data-tid');
-      const object=result?.data?.node??result?.data;
+      if (!result) return null;
+      const row=view.getNode?.(result);
+      const object=result.data?.node??result.data;
       const native=effective_search_by==='guid' ? (await object?.Guid)??object?.FGuid
-        : effective_search_by==='name' ? await object?.Name : object?.DisplayName??ui.text(el);
+        : effective_search_by==='name' ? await object?.Name : object?.DisplayName??ui.text(row);
       const equal=effective_search_by==='guid' ? normalize(native)===normalize(input.query) : native===input.query;
-      const found=Boolean(tid && (result!==before || equal));
-      return {object_type:input.object_type,effective_search_by,found,...(found?{navigation_tid:tid,label:ui.text(el)}:{})};
-    } finally {
-      if (!initiallyOpen && tree() && ready() && ![...entry.dialogs].some(ui.visible)) click(navButton);
-    }
+      if (result===before && !equal) return null;
+      const cells=row ? (isNavCell(row)?[row]:navCells(row))
+        : navCells(nav).filter(el=>ui.text(el)===object?.DisplayName);
+      const cell=ui.one(cells,'Navigator result');
+      const tid=cell?.getAttribute('data-tid')??row?.getAttribute('data-tid');
+      if (!tid) return null;
+      return {found:true,navigation_tid:tid,label:ui.text(cell??row)};
+    },'ACCESS_FIND_UNCONFIRMED');
+    const {msgbox,...result}=completion;
+    if (msgbox) await close(msgbox,'msgbox;tlb;ok');
+    await close(modal);
+    return {object_type:input.object_type,effective_search_by,...result};
   }
 
   await navigate(pkg.ParentNode);
   const root=await form('PackagesListForm');
-  const packages=await rows(root);
-  const ownedRows=packages.records.filter(row=>row.data.Data===pkg);
-  const record=exactly(ownedRows.length ? ownedRows : packages.records.filter(row=>row.data.Title===pkg.DisplayName));
-  selectRow(packages,record,root,'title',record.data.Title);
+  const packages=await rows(root,'grdPackagesList');
+  const ownedRows=packages.records.filter(row=>row.data.PackageNode===pkg || row.data.Data===pkg);
+  const record=exactly(ownedRows.length ? ownedRows : packages.records.filter(row=>row.data.Name===pkg.DisplayName));
+  selectRow(packages,record,root,'colName',record.data.Name);
   const readProperties=modal=>{
     const version=field(modal,'edtVersion'), locale=field(modal,'cbxLocale'), storage=field(modal,'chbUseBasePackageFileStorage');
     return {version:String(version.getValue()??''),locale:locale.getValue()==null?null:String(locale.getValue()),
@@ -361,7 +404,8 @@ export async function accessManageInStudio(api) {
   if (action==='package_properties_read') return readProperties(modal);
   if (input.locale!==undefined) {
     const cmp=field(modal,'cbxLocale');
-    choose(cmp,data=>data[cmp.valueField]===input.locale || data[cmp.displayField]===input.locale);
+    choose(cmp,data=>[data.Name,data.DisplayText,data.text,data[cmp.valueField],data[cmp.displayField]].includes(input.locale),
+      {maxItems:1000,valueFor:record=>record.data.Name??record.get(cmp.valueField)});
   }
   if (input.use_base_package_file_storage!==undefined)
     set(field(modal,'chbUseBasePackageFileStorage'),input.use_base_package_file_storage);

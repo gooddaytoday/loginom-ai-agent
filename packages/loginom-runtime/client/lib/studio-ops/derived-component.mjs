@@ -236,12 +236,15 @@ async function inStudio({task,name}) {
   const normalized=value=>String(value??'').replace(/^\{|\}$/g,'').toLowerCase();
   const valid=value=>typeof value==='string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(value);
   const vendorGuid=async item=>item ? normalized(await item.VendorGuid) : '';
-  const pickVendor=guid=>{
+  const pickVendor=(guid,required=true)=>{
     const candidates=[];
-    panel.getStore().getRoot()?.cascadeBy(record=>{
+    panel?.getStore()?.getRoot()?.cascadeBy(record=>{
       if (model.IsDerivedVendorTreeNode(record) && normalized(record.data.vendorGuid)===normalized(guid)) candidates.push(record);
     });
-    if (candidates.length!==1) throw Error('DERIVED_PALETTE_ITEM_UNAVAILABLE');
+    if (candidates.length!==1) {
+      if (required) throw Error('DERIVED_PALETTE_ITEM_UNAVAILABLE');
+      return null;
+    }
     return candidates[0];
   };
   const target=bg.TBGDerivedModelComponentTarget, flags=globalThis.SetOf;
@@ -757,7 +760,10 @@ async function inStudio({task,name}) {
       return 'vendor_flags_mismatch';
     const metadata={};
     const visibility=['private','protected','internal','public'][await item.Visibility];
-    const displayName=await item.DisplayName, description=(await item.Description)??(await vendor.Description);
+    const displayName=await item.DisplayName;
+    const paletteDescription=pickVendor(entry.vendorId,false)?.data.description;
+    const description=(await item.Description)??(await vendor.Description)??paletteDescription;
+    if (change.description!==undefined && paletteDescription!==change.description) return 'vendor_metadata_mismatch';
     if (visibility) metadata.visibility=visibility;
     if (typeof displayName==='string') metadata.display_name=displayName;
     if (typeof description==='string') metadata.description=description;
@@ -773,9 +779,11 @@ async function inStudio({task,name}) {
     if (added.length!==1 || nodes.length!==entry.ids.length+1) return 'added_count';
     const [instance]=added;
     const types=mx.node;
-    const type={execute:types.ExecuteNode,loop:types.LoopNode,derived:types.GenericInheritedNode}[change.mode];
-    if (!(instance instanceof type) || change.mode==='execute' && (instance instanceof types.LoopNode
-      || instance instanceof types.GenericInheritedNode)) return 'type_mismatch';
+    const execute=instance instanceof types.ExecuteNode, loop=instance instanceof types.LoopNode;
+    const derived=instance instanceof types.GenericInheritedNode
+      || (types.InheritedNode && instance instanceof types.InheritedNode);
+    const matches={execute:execute && !loop,loop,derived:derived && !execute && !loop};
+    if (!matches[change.mode]) return 'type_mismatch';
     if (change.mode==='derived') {
       const vendor=await instance.GetData()?.Vendor;
       const linked=vendor && await model.FModelUnit.GetReferringVendorItem(vendor);
@@ -845,7 +853,7 @@ async function inStudio({task,name}) {
 }
 
 async function manageInStudio(api) {
-  const {ui,task,context,entry,active,guard,wait,matching,popup,ready,click,press,navigate,close,refuse,unavailable}=api;
+  const {ui,task,context,entry,active,guard,wait,matching,popup,ready,click,press,navigate,close,refuse,unavailable,readStoreRows,contextMenu}=api;
   const {change}=task.parameters;
   const {pkg,workflow,controller,model,prefix}=context;
   const {bg,SetOf,safeCast}=globalThis;
@@ -857,6 +865,7 @@ async function manageInStudio(api) {
     if (!Number.isSafeInteger(count) || count<0 || count>200) refuse('DERIVED_VENDORS_UNAVAILABLE');
     return await Promise.all(Array.from({length:count},(_,i)=>source.Items(i)));
   };
+  let canDeleteRow;
   const describe=async (item,record,row)=>{
     const vendor=await safeCast(item ? await item.Vendor : record?.data.vendor,bg.IBGDerivedModelComponentVendor);
     const vendor_id=normalize(item ? await item.VendorGuid : record?.data.vendorGuid);
@@ -870,7 +879,8 @@ async function manageInStudio(api) {
       visibility,allow_execute:SetOf.in(bg.TBGDerivedModelComponentTarget.ctExecNode,mask),
       allow_derived:SetOf.in(bg.TBGDerivedModelComponentTarget.ctDerivedNode,mask),
       ...(requiredId(base_node_id)?{base_node_id}:{}),base_missing:!base || row?.data.BaseNodeDisplayName==='Отсутствует',
-      deletable:Boolean(item && (row?.data.Deletable??(await item.Deletable))===true),is_external:!item};
+      deletable:Boolean(item && (canDeleteRow?.(row)??row?.data.Deletable??(await item.Deletable))===true),
+      is_external:!item};
   };
   const local=await localVendors();
   const panel=model.Items?.pnlDerivedVendors;
@@ -899,13 +909,6 @@ async function manageInStudio(api) {
     press(root,button,{modal:root,effect:true});
     await wait(()=>!ui.visible(root),'DERIVED_APPLY_UNCONFIRMED');
   };
-  const contextMenu=async (el,name)=>{
-    guard();
-    if (!ui.visible(el) || !ready()) refuse('DERIVED_CONTROL_UNAVAILABLE');
-    el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}));
-    return await wait(()=>matching(name),'DERIVED_CONTROL_UNAVAILABLE');
-  };
-  const btnOptions=(el,effect=false)=>({menu:el.closest('.x-menu,[role="menu"]'),effect});
   const inventory=()=>model.FDiagram.FNodes.FCollection;
   if (change.kind==='restore_vendor') {
     const node=unique(inventory().filter(node=>node.FGuid===change.node_id),'DERIVED_NODE_UNAVAILABLE');
@@ -914,8 +917,8 @@ async function manageInStudio(api) {
     model.FDiagram.SelectItems([node],[]);
     if (model.GetOneSelectedNode(false)!==node) refuse('DERIVED_NODE_SELECTION_CHANGED');
     const nodeElement=graph.view.getState(node.FCell)?.shape?.node;
-    const control=await contextMenu(nodeElement??graph.container,'mn;mniRestoreNodeDerivedVendor');
-    click(control,btnOptions(control));
+    const {control,menu}=await contextMenu(nodeElement??graph.container,'mn;mniRestoreNodeDerivedVendor');
+    click(control,{menu});
     const root=await modal('SelectBaseVendorForm');
     const tree=ui.native(matching('pnlVendorTree',root)??matching('pnlVendorTree;tree',root));
     if (!tree) refuse('DERIVED_VENDOR_TREE_UNAVAILABLE');
@@ -969,8 +972,8 @@ async function manageInStudio(api) {
     panel.ensureVisible(record,{select:true,focus:false});
     const row=await wait(()=>ui.visible(view.getNode(record)) && view.getNode(record),'DERIVED_PALETTE_ITEM_UNAVAILABLE');
     const before=new Set(inventory().map(node=>node.FGuid));
-    const control=await contextMenu(row,'mn;mniReCreateNodeForVendor');
-    click(control,btnOptions(control,true));
+    const {control,menu}=await contextMenu(row,'mn;mniReCreateNodeForVendor');
+    click(control,{menu,effect:true});
     return await wait(async()=>{
       const node=inventory().filter(node=>!before.has(node.FGuid));
       const vendor=await safeCast(await item.Vendor,bg.IBGDerivedModelComponentVendor);
@@ -1001,7 +1004,7 @@ async function manageInStudio(api) {
   },'DERIVED_VENDOR_LIST_UNAVAILABLE');
   const rows=async()=>await wait(async()=>{
     const cmp=ui.native(matching('ListView',root));
-    const result=ui.readCompleteStoreRows(cmp?.getStore?.());
+    const result=readStoreRows(cmp?.getStore?.());
     if (!result.complete) return null;
     const records=result.items.filter(row=>!bg.ext?.fakegrouping?.IsFakeRecord(row));
     const values=await Promise.all(records.map(async (row,index)=>{
@@ -1012,6 +1015,13 @@ async function manageInStudio(api) {
     return {cmp,values};
   },'DERIVED_VENDORS_UNAVAILABLE');
   const {cmp,values}=await rows();
+  const selection=cmp.getSelectionModel?.()??cmp.getView?.()?.getSelectionModel?.();
+  const deleteButton=()=>matching('btnDelete',root);
+  canDeleteRow=row=>{
+    if (!row || selection?.getSelection?.()[0]!==row) return undefined;
+    const button=deleteButton();
+    return button ? !unavailable(button) : undefined;
+  };
   const localIds=await Promise.all(local.map(async item=>normalize(await item.VendorGuid)));
   const byId=vendorId=>values.find(row=>row.guid===normalize(vendorId));
   if (change.kind==='list') {
@@ -1023,10 +1033,8 @@ async function manageInStudio(api) {
   }
   const old=byId(change.vendor_id);
   if (!old) refuse('DERIVED_VENDOR_READONLY');
-  if (change.kind==='delete_vendor' && old.row.data.Deletable!==true) refuse('DERIVED_VENDOR_PROTECTED');
   const select=()=>{
     const view=cmp.getView?.()??cmp;
-    const selection=cmp.getSelectionModel?.()??view.getSelectionModel();
     const el=matching('title_'+old.index,root);
     if (!el || (view.getNode?.(old.row) && !view.getNode(old.row).contains(el))) refuse('DERIVED_VENDOR_ROW_UNAVAILABLE');
     if (selection.getSelection()[0]!==old.row) click(el);
@@ -1036,14 +1044,55 @@ async function manageInStudio(api) {
   select();
   if (change.kind==='delete_vendor') {
     if (!change.confirm_delete) refuse('DERIVED_CONFIRM_DELETE_REQUIRED');
-    press(root,'btnDelete');
-    const confirm=await modal('msgbox');
-    const confirmation_text=ui.text(matching('msgbox;cnt;cnt;cmp',confirm));
+    const button=deleteButton();
+    if (!button) refuse('DERIVED_CONTROL_UNAVAILABLE');
+    if (unavailable(button)) refuse('DERIVED_VENDOR_PROTECTED');
+    const errorToasts=()=>ui.all('.bg-notify-msg-color-error');
+    const earlierErrors=new Map(errorToasts().map(el=>[el,ui.text(el)]));
+    const newError=()=>errorToasts().find(el=>earlierErrors.get(el)!==ui.text(el));
+    const vendorPresent=async()=>{
+      const current=(await rows()).values;
+      return current.some(row=>row.guid===normalize(change.vendor_id))
+        && Boolean(await findItem(await localVendors(),change.vendor_id));
+    };
+    const decline=async alert=>{
+      const toast=newError();
+      if (toast && toast!==alert) {
+        const native=ui.native(toast);
+        if (native?.$className==='Ext.window.Toast') native.close?.();
+        await wait(()=>!ui.visible(toast) || ready(alert),'DERIVED_VENDOR_DIALOG_UNVERIFIED');
+      }
+      if (alert) {
+        const dismiss=['msgbox;tlb;ok','msgbox;tlb;no','msgbox;tlb;cancel'].find(name=>matching(name,alert));
+        if (!dismiss) refuse('DERIVED_VENDOR_DIALOG_UNVERIFIED');
+        await close(alert,dismiss);
+      }
+      if (!await vendorPresent()) refuse('DERIVED_VENDOR_DELETE_UNVERIFIED');
+      entry.effect=false;
+      refuse('DERIVED_VENDOR_PROTECTED');
+    };
+    click(button);
+    const prompt=await wait(()=>{
+      const box=popup('msgbox');
+      if (box && ready(box)) return {box};
+      return newError() ? {} : null;
+    },'DERIVED_DIALOG_UNAVAILABLE');
+    const confirm=prompt.box;
+    const yes=confirm && matching('msgbox;tlb;yes',confirm);
+    if (!yes) await decline(confirm);
+    const confirmation_text=ui.text(matching('msgbox;cnt;cnt;cmp',confirm)??matching('msgbox;cnt;cnt',confirm));
     if (!/удалить компонент/i.test(confirmation_text) || !confirmation_text.includes(old.row.data.Title))
       refuse('DERIVED_VENDOR_DIALOG_UNVERIFIED');
-    await apply(confirm,'msgbox;tlb;yes');
-    await wait(async()=>!(await rows()).values.some(row=>row.guid===normalize(change.vendor_id))
-      && !await findItem(await localVendors(),change.vendor_id),'DERIVED_VENDOR_DELETE_UNVERIFIED');
+    click(yes,{modal:confirm,effect:true});
+    const result=await wait(async()=>{
+      const box=popup('msgbox');
+      if (box && !matching('msgbox;tlb;yes',box) && ready(box)) return {refused:true,box};
+      if (newError()) return {refused:true,box};
+      if (!ui.visible(confirm) && !(await rows()).values.some(row=>row.guid===normalize(change.vendor_id))
+        && !await findItem(await localVendors(),change.vendor_id)) return {refused:false};
+      return null;
+    },'DERIVED_VENDOR_DELETE_UNVERIFIED');
+    if (result.refused) await decline(result.box);
     return {vendor_id:change.vendor_id,deleted:true,confirmation_text};
   }
 

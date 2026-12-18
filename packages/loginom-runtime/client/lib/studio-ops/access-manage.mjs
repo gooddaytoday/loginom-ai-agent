@@ -152,15 +152,40 @@ export function makeAccessCode(task,operate,verifyOnly=false) {
 async function runAccess(page,task,runtime,_poll,_evaluate,makeReceipt,session,operate) {
   const actionKey=task.actionKey;
   try {
-    const result=await page.evaluate(`(${session})((${runtime})(${JSON.stringify(task)}),${JSON.stringify(task)},${operate})`);
-    return makeReceipt(task,{actionKey,...result});
+    // Pause browser-side validation only while Playwright delivers a native context click.
+    const key=JSON.stringify(task.operationId);
+    let response=await page.evaluate(`(() => {
+      let sendPoint;
+      const pointReady=new Promise(resolve=>{sendPoint=resolve;});
+      const result=Promise.resolve().then(()=>(${session})((${runtime})(${JSON.stringify(task)}),${JSON.stringify(task)},${operate},
+        (entry,point)=>new Promise(resolve=>{
+          entry.pointer={resume:resolve,result};
+          sendPoint({point});
+        })));
+      return Promise.race([result,pointReady]);
+    })()`);
+    if (response.point) {
+      let clicked=false;
+      try {
+        await page.mouse.click(response.point.x,response.point.y,{button:'right'});
+        clicked=true;
+      } catch {}
+      response=await page.evaluate(`(() => {
+        const entry=globalThis.__loginomDockPreparationV1.accessManagement.get(${key});
+        const {resume,result}=entry.pointer;
+        delete entry.pointer;
+        resume(${clicked});
+        return result;
+      })()`);
+    }
+    return makeReceipt(task,{actionKey,...response});
   } catch {
     return makeReceipt(task,{actionKey,status:'AMBIGUOUS',effectPossible:task.writable,cleanupComplete:false,
       code:'ACCESS_MANAGE_UNCONFIRMED'});
   }
 }
 
-async function accessSession(ui,task,operate) {
+async function accessSession(ui,task,operate,requestPointer) {
   const {writable,parameters,operationId}=task;
   const prep=globalThis.__loginomDockPreparationV1;
   const entries=prep?.accessManagement??new Map();
@@ -194,19 +219,40 @@ async function accessSession(ui,task,operate) {
     } while (Date.now()<limit);
     refuse(label);
   };
+  const readStoreRows=(store,{maxItems=200}={})=>{
+    const result=ui.readCompleteStoreRows(store,{maxItems});
+    // Studio fills these client-side lists without ever issuing a store load.
+    if (result.reason!=='store_not_loaded' || store.isLoaded?.()!==false
+      || store.loadCount!==0 || store.isLoading?.()!==false) return result;
+    const collection=store.getData?.(), items=collection?.items;
+    const count=store.getCount?.(), total=store.getTotalCount?.();
+    if (!Array.isArray(items) || items.length!==count || !(total>=0 && total<=count) || count>maxItems)
+      return result;
+    const source=collection.getSource?.();
+    if (source) {
+      if (!Array.isArray(source.items) || source.items.length!==count) return result;
+      const remaining=new Set(source.items);
+      if (!items.every(record=>remaining.delete(record)) || remaining.size) return result;
+    } else if (store.isFiltered?.()===true) return result;
+    return {complete:true,reason:null,items:[...items]};
+  };
   const matching=(name,root)=>ui.one(ui.all('[data-tid]',root).filter(el=>{
     const tid=el.getAttribute('data-tid');
     return tid===name || tid?.endsWith(';'+name);
   }),name);
   const popup=name=>{
-    const el=matching(name);
+    const el=matching(name)??(name==='msgbox'
+      ? (matching('msgbox;cnt;cnt;cmp')??matching('msgbox;cnt;cnt')??matching('msgbox;p.h')??matching('msgbox;p.h;p.t'))
+        ?.closest('.x-window,.x-message-box,[role="dialog"]')
+      : null);
     if (el) entry.dialogs.add(el);
     return el;
   };
   const ready=(modal=null,menu=null)=>{
     const overlay=ui.classifyOverlays({prep,expectedModal:modal});
     const owns=root=>[...entry.dialogs].some(el=>el===root || el.contains(root) || root.contains(el));
-    return !overlay.blockingMasks.length && (modal ? overlay.foreignDialogs.every(owns) : !overlay.dialogs.length)
+    const masked=overlay.blockingMasks.some(el=>!el.matches('.x-mask:not(.x-mask-msg):not(.bg-mask-message)') || ui.text(el));
+    return !masked && (modal ? overlay.foreignDialogs.every(owns) : !overlay.dialogs.length)
       && overlay.menus.every(el=>el===menu || menu?.contains(el));
   };
   const unavailable=(el,cmp=ui.native(el))=>!ui.visible(el) || el.disabled===true
@@ -220,6 +266,21 @@ async function accessSession(ui,task,operate) {
     el.click();
   };
   const press=(root,name,options)=>click(matching(name,root),options);
+  const contextMenu=async (target,name)=>{
+    const point=await wait(()=>{
+      if (!ui.visible(target) || !ready()) return null;
+      const box=target.getBoundingClientRect();
+      const x=box.x+box.width/2, y=box.y+box.height/2;
+      return target.contains(document.elementFromPoint(x,y)) ? {x,y} : null;
+    },'ACCESS_CONTEXT_TARGET_UNAVAILABLE');
+    if (!await requestPointer(entry,point)) refuse('ACCESS_CONTEXT_CLICK_FAILED');
+    const control=await wait(()=>matching(name),'ACCESS_CONTEXT_MENU_UNAVAILABLE');
+    const root=matching('mn');
+    const menu=root?.matches('.x-menu,[role="menu"]') && root.contains(control)
+      ? root : control.closest('.x-menu,[role="menu"]');
+    entry.menu=menu;
+    return {control,menu};
+  };
   const navigate=async node=>{
     guard();
     if (active()===node) return;
@@ -244,9 +305,13 @@ async function accessSession(ui,task,operate) {
       if (!cancel) return false;
       await close(dialog,cancel);
     }
+    if (ui.visible(entry.menu)) {
+      guard();
+      ui.native(entry.menu)?.hide?.();
+    }
     if (entry.restoreView) {
       guard();
-      entry.restoreView();
+      await entry.restoreView({click,wait});
       delete entry.restoreView;
     }
     await wait(()=>ready(),'ACCESS_NAVIGATION_BLOCKED');
@@ -294,7 +359,7 @@ async function accessSession(ui,task,operate) {
     prep.accessManagement=entries;
     if (entries.size>=128) entries.delete(entries.keys().next().value);
     entries.set(operationId,entry);
-    const fields=await operate({ui,task,context,entry,active,guard,wait,matching,popup,ready,click,press,navigate,close,canvas,refuse,unavailable});
+    const fields=await operate({ui,task,context,entry,active,guard,wait,matching,popup,ready,click,press,navigate,close,canvas,refuse,unavailable,readStoreRows,contextMenu});
     if (!await restore()) refuse('ACCESS_SCENARIO_NOT_READY');
     entry.result=finish('SUCCEEDED',{output:{...output,applied:entry.effect,...fields},effectPossible:entry.effect});
     return entry.result;
