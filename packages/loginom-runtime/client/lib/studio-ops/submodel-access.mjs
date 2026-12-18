@@ -795,7 +795,8 @@ async function accessStep({task,step,deadline},studioBrowserRuntime) {
       if (!sameProxy(await engine.ReferencedNode,record.target)) return null;
       outputs=await (await record.target.OutputPorts).Count;
     }
-    const ports=node.FPorts.flatMap(group=>group.FCollection).filter(port=>port.FSubType!==3 && port.FSubType!==10);
+    const ports=node.FPorts.flatMap(group=>group.FCollection)
+      .filter(port=>!(port.FType===0 && port.FSubType===4) && port.FSubType!==10);
     if (!Number.isInteger(inputs) || !Number.isInteger(outputs)
       || ports.filter(p=>p.FType===0).length!==inputs || ports.filter(p=>p.FType===1).length!==outputs) return null;
     return {changed:true,ports:{inputs,outputs},observed:vendorId?{vendor_id:vendorId}:undefined};

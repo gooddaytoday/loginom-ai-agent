@@ -29,7 +29,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   delayedRadio=false, radioInputOnly=false, visibilityFailure, nativeWizardTree=false, treeFilters, searchText='', pickFailure,
   closeDelayMs=0, wizardOpenDelay=0, interruptOpening=false, targetProof, readOnly=false,
   nameError, nodeClass=Object, nextRefusal, guidReadOnly=true, guidReadOnlyOnInput=false, activateOnMenu=false,
-  nativeExecute}={}) {
+  nativeExecute, hiddenControlInput=false, variableOutput=false}={}) {
   const gestures = [];
   const clickPoints = [];
   let surface = 'graph';
@@ -193,7 +193,8 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     if (surface==='name-error') surface='visibility';
   }});
   const inputCount=nativeExecute?2:1;
-  const outputCount=nativeExecute || nativeWizardTree?1:2;
+  const outputSubtypes=variableOutput?[1,3]:nativeExecute || nativeWizardTree?[1]:[1,1];
+  const outputCount=outputSubtypes.length;
   const portCount=count=>Promise.resolve({Count:Promise.resolve(count)});
   const targetComponent=targetProof==='missing'?undefined:{nativeId:1};
   const baseComponent=targetProof==='missing'?undefined:{nativeId:targetProof==='foreign'?2:1};
@@ -303,12 +304,13 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     }
     if (kind==='execute') node.data.Component.ReferencedVendor=Promise.resolve(referencedVendor);
     else node.data.Component.Engine.ReferencedNode=target;
-    if (nativeExecute) {
+    if (nativeExecute || hiddenControlInput) {
       node.data.InputPorts=portCount(inputCount);
       node.data.OutputPorts=portCount(outputCount);
     }
-    const inputSubtypes=nativeExecute?[1,3,4]:kind==='reference'?[]:[1];
-    node.FPorts=[{FCollection:[...ports(inputSubtypes,0),...ports(Array(outputCount).fill(1),1)]}];
+    // Calculator inputs are DataSource (1), Input_ControlVar (4), Variables (3).
+    const inputSubtypes=nativeExecute?[1,4,3]:kind==='reference'?[]:hiddenControlInput?[1,4]:[1];
+    node.FPorts=[{FCollection:[...ports(inputSubtypes,0),...ports(outputSubtypes,1)]}];
     surface='done';
     if (afterNext) {canvas.scrollLeft=400; afterNext();}
   }});
@@ -784,6 +786,20 @@ for (const [kind,inputCount] of [['execute',1],['reference',0]]) {
     assert.equal(gestures.filter(tid=>/save|btnExecute/i.test(tid)).length,0);
   });
 }
+
+test('SCN-41 verifies Execute with one data input and a hidden control input', async () => {
+  const ui=fixture({kind:'execute',nativeWizardTree:true,hiddenControlInput:true});
+  const result=await ui.run({operation_id:'execute-control-input',kind:'execute',target_path:ui.targetPath});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.ports,{inputs:1,outputs:1});
+});
+
+test('SCN-41 verifies Reference with both data and variable outputs', async () => {
+  const ui=fixture({kind:'reference',nativeWizardTree:true,variableOutput:true});
+  const result=await ui.run({operation_id:'reference-variable-output',kind:'reference',target_path:ui.targetPath});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.ports,{inputs:0,outputs:2});
+});
 
 for (const [nativeExecute,label] of [['node','a model node'],['vendor','a derived component']]) {
   test('SCN-41 verifies Execute data ports when '+label+' has system sockets', async () => {
