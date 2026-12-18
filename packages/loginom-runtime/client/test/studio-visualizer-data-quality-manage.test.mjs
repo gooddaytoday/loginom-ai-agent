@@ -1,0 +1,642 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {createHash} from 'node:crypto';
+import {mkdtemp,readFile,readdir,rm,symlink,writeFile,mkdir} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {runInNewContext} from 'node:vm';
+import {createActionRuntime} from '../lib/executor.mjs';
+import {createStudioFixture} from './support/studio-fixture.mjs';
+import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+
+test('Dock registers the Data Quality companion with all fifteen actions',()=>{
+  const op=findStudioOp('dock_visualizer_data_quality_manage');
+  assert.ok(op);
+  assert.equal(op.action.action_key,'visualizer.data_quality.manage');
+  assert.equal(op.enabled({userProfile:'studio'}),true);
+  assert.equal(op.enabled({}),false);
+  assert.deepEqual(op.tool.inputSchema.properties.action.enum,[
+    'export','cards_list','card_add','card_rename','card_clone','card_copy','card_cut','card_paste',
+    'card_delete','card_delete_all','report_add','report_show','report_rename','report_delete','report_reload',
+  ]);
+  assert.ok(Buffer.byteLength(op.tool.description)<=1024);
+});
+
+
+const op=()=>findStudioOp('dock_visualizer_data_quality_manage');
+const files={
+  xlsx:Buffer.concat([Buffer.from([0x50,0x4b,3,4]),Buffer.from('[Content_Types].xml')]),
+  html:Buffer.from('<!DOCTYPE html><html></html>'),
+};
+const first='11111111-1111-4111-8111-111111111111';
+const second='22222222-2222-4222-8222-222222222222';
+
+async function success(f,action,patch={}) {
+  const result=await f.run({action,...patch});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.package_saved,false);
+  assert.equal(result.output.save,0);
+  assert.equal(result.output.save_as,0);
+  return result.output;
+}
+
+test('explicit duplicate addition, rename, clone, copy, cut, paste and scoped deletion',async t=>{
+  const f=await fixture(t,{other:true});
+  assert.deepEqual((await success(f,'cards_list')).cards.map(row=>row.view_guid),[first]);
+  const duplicate=(await success(f,'card_add')).view_guid;
+  const listed=(await success(f,'cards_list')).cards;
+  assert.deepEqual(listed.map(row=>[row.view_guid,row.name]),[
+    [first,'Качество данных'],[duplicate,'Качество данных'],
+  ]);
+  assert.equal((await f.run({action:'card_clone'})).error?.code,'VISUALIZER_CARD_REQUIRED');
+  assert.equal((await f.run({action:'card_delete',view_guid:second})).error?.code,'VISUALIZER_CARD_NOT_FOUND');
+  await success(f,'card_rename',{view_guid:duplicate,name:'Проверка'});
+  const clone=(await success(f,'card_clone',{view_guid:duplicate})).cloned_view_guid;
+  const target_output_port='Output_Data-1';
+  await success(f,'card_copy',{view_guids:[first,clone]});
+  const copied=(await success(f,'card_paste',{target_output_port})).pasted_view_guids;
+  assert.equal(copied.length,2);
+  await success(f,'card_cut',{view_guid:clone});
+  assert.equal((await success(f,'cards_list')).cards_total,3);
+  assert.deepEqual((await success(f,'card_paste',{target_output_port})).pasted_view_guids,[clone]);
+  assert.equal((await success(f,'cards_list')).cards_total,2);
+  assert.deepEqual((await success(f,'card_delete',{output_port:target_output_port,view_guids:copied})).deleted_view_guids,copied);
+  assert.equal((await success(f,'card_delete_all')).deleted_total,2);
+  assert.equal((await success(f,'cards_list')).cards_total,0);
+  assert.deepEqual((await success(f,'cards_list',{output_port:target_output_port})).cards.map(row=>row.view_guid),[clone]);
+  assert.equal((await f.run({action:'card_paste'})).error?.code,'DQ_CLIPBOARD_EMPTY');
+});
+
+test('refuses variable, tree, inactive and incompatible outputs',async t=>{
+  const f=await fixture(t);
+  for (const [output_port,code] of [['Output_Var-3','VARIABLE_PORT'],['Output_DataTree-2','TREE_PORT']])
+    assert.equal((await f.run({action:'card_add',output_port})).error?.code,'VISUALIZER_'+code);
+  const inactive=await fixture(t,{inactive:true});
+  assert.equal((await inactive.run({action:'cards_list'})).error?.code,'VISUALIZER_INACTIVE');
+  const incompatible=await fixture(t,{incompatible:true});
+  assert.equal((await incompatible.run({action:'card_add'})).error?.code,'VISUALIZER_INCOMPATIBLE_OUTPUT');
+});
+
+test('reports use GUIDs, create nested groups and remove only the registration',async t=>{
+  const f=await fixture(t);
+  const view_guid=(await success(f,'card_add')).view_guid;
+  const group_path=['Quality','Weekly'];
+  assert.equal((await f.run({action:'report_add',view_guid,group_path,create_groups:false})).error?.code,
+    'DQ_REPORT_GROUP_NOT_FOUND');
+  await success(f,'report_add',{view_guid:first});
+  await success(f,'report_add',{view_guid});
+  assert.equal((await success(f,'report_add',{view_guid})).already_in_group,true);
+  await success(f,'report_add',{view_guid,group_path});
+  const shown=await success(f,'report_show',{view_guid,group_path});
+  assert.equal(shown.reports.length,1);
+  assert.equal(shown.reports[0].kind,'Quality');
+  await success(f,'report_rename',{view_guid,group_path,name:'Weekly Quality'});
+  assert.equal((await success(f,'report_reload',{view_guid,group_path})).reloaded,true);
+  assert.equal((await success(f,'report_delete',{view_guid,group_path})).source_card_retained,true);
+  assert.equal((await success(f,'report_show',{view_guid:first,group_path:[]})).reports.length,2);
+});
+
+test('CheckedMenu selects XLSX/HTML before the main QualityView click',async t=>{
+  const f=await fixture(t);
+  for (const [format,target] of [['xlsx','continuous'],['html','summary'],['xlsx','discrete']]) {
+    const patch={format,target,file_name:target,operation_id:'export-'+target};
+    const output=await success(f,'export',patch);
+    const e=output.export, bytes=files[format];
+    assert.deepEqual(e,{
+      format,target,file_name:target+'.'+format,relative_path:'data-quality-exports/'+target+'.'+format,
+      size_bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),
+      signature_verified:true,temp_cleaned:true,format_signature:format==='xlsx'?'zip_ooxml':'html',
+    });
+    assert.deepEqual(await readFile(join(f.artifacts,e.relative_path)),bytes);
+    assert.deepEqual(await success(f,'export',patch),output);
+    assert.equal(f.atGraph(),true);
+  }
+  assert.deepEqual(f.exportSteps,[
+    'calculate','select:xlsx','click:xlsx:continuous','calculate','select:html','click:html:summary',
+    'calculate','select:xlsx','click:xlsx:discrete',
+  ]);
+  assert.equal(f.downloadDeletes(),3);
+  assert.ok((await f.exportFiles()).every(name=>!name.startsWith('.tmp-')));
+});
+
+test('detail targets the embedded table and supports a field and metric selection',async t=>{
+  const selected=await fixture(t);
+  await success(selected,'export',{format:'html',target:'detail',field:'Label',metric:'Пропуски'});
+  assert.deepEqual(selected.exportSteps,['calculate','click:html:detail']);
+  const already=await fixture(t,{detail:true,ready:true});
+  await success(already,'export',{format:'xlsx',target:'detail',calculate_if_needed:false});
+  assert.deepEqual(already.exportSteps,['click:xlsx:detail']);
+  const absent=await fixture(t);
+  assert.equal((await absent.run({action:'export',format:'xlsx',target:'detail'})).error?.code,'DQ_EXPORT_UNAVAILABLE');
+  assert.equal((await absent.run({action:'export',format:'xlsx',calculate_if_needed:false})).error?.code,'DQ_EXPORT_UNAVAILABLE');
+  assert.equal(absent.downloads(),0);
+  assert.deepEqual(await absent.exportFiles(),[]);
+});
+
+test('keeps an open detail selection for a second export of the same view',async t=>{
+  const f=await fixture(t);
+  const firstExport=await success(f,'export',{
+    format:'xlsx',target:'detail',field:'Label',metric:'qvitNullCount',
+    view_guid:first,return_to_scenario:false,
+  });
+  assert.equal(firstExport.returned_to_scenario,false);
+  assert.equal(f.atGraph(),false);
+  await success(f,'export',{format:'html',target:'detail',view_guid:first,calculate_if_needed:false});
+  assert.deepEqual(f.exportSteps,['calculate','click:xlsx:detail','click:html:detail']);
+  assert.equal(f.atGraph(),true);
+});
+
+test('refuses unsafe names and symlinks, preserves existing data and permits explicit overwrite',async t=>{
+  const f=await fixture(t);
+  for (const file_name of ['../test','.hidden','a..b','a\\b','a'.repeat(65),'wrong.xlsx'])
+    await assert.rejects(f.run({action:'export',format:'html',file_name}),/DQ_EXPORT_FILE_NAME_INVALID/);
+  const folder=join(f.artifacts,'data-quality-exports');
+  await mkdir(folder);
+  const name='result.htm', destination=join(folder,name);
+  await writeFile(destination,'original');
+  const patch={action:'export',format:'html',file_name:name};
+  await assert.rejects(f.run(patch),/DQ_EXPORT_EXISTS/);
+  assert.equal(await readFile(destination,'utf8'),'original');
+  assert.equal((await success(f,'export',{...patch,overwrite:true})).export.file_name,name);
+  const outside=join(f.artifacts,'outside');
+  await writeFile(outside,'original');
+  await symlink(outside,join(folder,'other.html'));
+  await assert.rejects(f.run({...patch,file_name:'other',overwrite:true}),/DQ_EXPORT_EXISTS/);
+  assert.equal(await readFile(outside,'utf8'),'original');
+  assert.equal(f.downloads(),1);
+
+  const unsafe=await fixture(t);
+  await symlink(unsafe.artifacts,join(unsafe.artifacts,'data-quality-exports'),'dir');
+  await assert.rejects(unsafe.run(patch),/DQ_EXPORT_DIRECTORY_INVALID/);
+  assert.equal(unsafe.downloads(),0);
+  const staged=await fixture(t,{stageSymlink:outside});
+  assert.equal((await staged.run(patch)).error?.code,'DQ_EXPORT_INVALID_SIGNATURE');
+  assert.deepEqual(await staged.exportFiles(),[]);
+});
+
+test('failed or invalid downloads leave no file and clean temporary directories',async t=>{
+  for (const [options,code] of [
+    [{bytes:Buffer.from('bad')},'DQ_EXPORT_INVALID_SIGNATURE'],
+    [{bytes:Buffer.alloc(0)},'DQ_EXPORT_INVALID_SIGNATURE'],
+    [{downloadFailure:true},'DQ_EXPORT_FAILED'],
+  ]) {
+    const f=await fixture(t,options);
+    const result=await f.run({action:'export',format:'html'});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.error?.code,code);
+    assert.equal(result.cleanup_complete,true);
+    assert.deepEqual(await f.exportFiles(),[]);
+    assert.equal(f.downloadDeletes(),1);
+    assert.equal(f.atGraph(),true);
+  }
+});
+
+test('publication refuses a file created after admission without touching its bytes',async t=>{
+  const f=await fixture(t,{beforeSaveAs:async()=>{
+    await writeFile(join(f.artifacts,'data-quality-exports','data-quality.html'),'concurrent file');
+  }});
+  const result=await f.run({action:'export',format:'html'});
+  assert.equal(result.error?.code,'DQ_EXPORT_EXISTS');
+  assert.equal(result.cleanup_complete,true);
+  assert.deepEqual(await f.exportFiles(),['data-quality.html']);
+  assert.equal(await readFile(join(f.artifacts,'data-quality-exports','data-quality.html'),'utf8'),'concurrent file');
+});
+
+test('inspection resolves a transport interruption after staging cleanup',async t=>{
+  const f=await fixture(t,{disconnect:true});
+  const operation_id='interrupted';
+  const result=await f.run({action:'export',format:'html',operation_id});
+  assert.equal(result.error?.code,'DQ_MANAGE_UNCONFIRMED');
+  assert.deepEqual(await f.exportFiles(),[]);
+  const inspection=await f.runtime.inspect({operationId:operation_id});
+  assert.equal(inspection.output.state,'resolved');
+  assert.equal(inspection.output.outcome.error?.code,'DQ_EXPORT_INTERRUPTED');
+  assert.equal(inspection.output.outcome.cleanup_complete,true);
+  await success(f,'cards_list');
+});
+
+async function fixture(t,options={}) {
+  const ui=createStudioFixture();
+  const {document,globals,controller,workflow,pkg,components,workspaceContext}=ui;
+  const artifacts=await mkdtemp(join(tmpdir(),'quality-manage-'));
+  t.after(()=>rm(artifacts,{recursive:true,force:true}));
+  const metadata=workspaceContext.studioWorkspace.metadata;
+  metadata.artifacts=artifacts;
+  const body=document.body, prefix='MF;TF-1', nodeTid=prefix+';Graph;Source';
+  const viewsTid=prefix+';ViewsForm', reportsTid=prefix+';ReportsForm';
+  const crumbTid=prefix+';Navigation>Сценарий';
+  class TabForm {
+    SetNode(record) {
+      assert.equal(record.data.node,workflow);
+      graphOnly();
+    }
+  }
+  globals.bg.app.TabForm=TabForm;
+  Object.setPrototypeOf(controller,TabForm.prototype);
+  controller.FMapStore={GetNodeByRef:node=>({data:{node}})};
+  metadata.workflowRef.navigation_path=[{tid:crumbTid}];
+  const scenario=controller.FController;
+  const dom=el=>({el:{dom:el}});
+  let seq=0, operation=0, downloaded=0, downloadDeletes=0, qualityEntries=0, menuIds=0, confirmations=0;
+  let viewsRoot, reportRoot, currentReport, qualityRoot, clipboard, dialog, editor, edit, selected=[], control=false;
+  let resolveDownload, lost=options.disconnect, lastStep;
+  const exportSteps=[];
+  const menus=[];
+  const sourceClicks=[];
+  let addMenuOpens=0;
+  const dismiss=()=>{ for (const menu of menus.splice(0)) menu.el.dom.remove(); };
+  const el=(parent,tid,click,{ext={},tag='div',text='',className=''}={})=>{
+    const element=ui.addElement(parent,tag,{tid,text,className,ext});
+    element.rect={x:20+seq++*26,y:40,width:24,height:24};
+    element.click=click??(()=>{});
+    element.querySelector=selector=>element.querySelectorAll(selector)[0]??null;
+    element.focus=()=>{editor=element;};
+    return element;
+  };
+  const cmp=element=>components.get(element.id);
+  const graph=el(body,prefix+';ModelForm;cmpDiagram');
+  const drawing=el(graph,nodeTid);
+  const node={FGuid:'source',FCell:{},data:{Status:options.inactive?1:4}};
+  const outputs=['Output_Data-0','Output_Data-1','Output_DataTree-2','Output_Var-3'];
+  const ports=outputs.map((name,index)=>({
+    FGuid:'port-'+index,FType:1,data:{Socket:{Status:3}},parent:node,FCell:{parent:node.FCell,tid:nodeTid+';'+name},
+  }));
+  node.FPorts=[{FCollection:ports}];
+  scenario.FDiagram={FNodes:{FCollection:[node]},TestIdentifier:{GetId:cell=>cell.tid},
+    FmxGraph:{container:graph,getSelectionCells:()=>[node.FCell],view:{getState:()=>({shape:{node:drawing}})}}};
+  const activeViews={FGuid:'source',FModelNode:node.data,ParentNode:workflow};
+  class ViewsForm {}
+  class ReportsForm {}
+  class ReportsTreeNode {}
+  class ReportsGroupTreeNode {}
+  class QualityViewVendor {}
+  class ChartViewVendor {}
+  class QualityView {}
+  const sourceRows=new Map([[first,{name:'Качество данных',port:0}]]);
+  if (options.other) sourceRows.set(second,{name:'Chart',port:0,other:true});
+  const reportsTree=Object.assign(new ReportsTreeNode(),{ParentNode:pkg,entries:new Set(),children:new Map()});
+  const getGroup=(parent,name)=>parent.children.get(name);
+  const nextId=()=>second.slice(0,-5)+String(++seq).padStart(5,'0');
+
+  function graphOnly() {
+    crumb.style.display='';
+    dismiss();
+    viewsRoot?.remove();
+    reportRoot?.remove();
+    controller.Node.data.node=workflow;
+    controller.FController=scenario;
+    graph.style.display='';
+  }
+  const crumb=el(body,crumbTid,graphOnly,{ext:{_node:{data:{node:workflow}}}});
+  el(graph,nodeTid+';Visualizers',openViews);
+
+  function drawCards(root,model,rows) {
+    model.FViewDescList={};
+    for (const [id,row] of rows) {
+      const panel=model.FPortList?.[ports[row.port].FGuid]?.Panel;
+      const card=el(panel?.el.dom??root,root.getAttribute('data-tid')+';ViewerCard-'+seq,options=>{
+        if (options?.clickCount===2) openQuality(model,desc,id);
+      });
+      const desc={Vendor:row.other?new ChartViewVendor():new QualityViewVendor(),PortPanel:panel,ViewerCard:{FView:dom(card),FGuid:id}};
+      model.FViewDescList[id]=desc;
+      el(card,card.getAttribute('data-tid')+';dspViewerDisplayName',options=>{
+        selected=control?[...selected,id]:[id];
+        sourceClicks.push(options?.button??'left');
+        model.Items.btnAddToReports.disabled=false;
+        if (options?.button==='right') sourceContext(id);
+      },{text:row.name});
+    }
+  }
+
+  function buttons(root,entries) {
+    for (const [key,invoke] of Object.entries(entries)) el(root,root.getAttribute('data-tid')+';'+key,invoke);
+  }
+  function rename(root,redraw) {
+    const field=el(root,root.getAttribute('data-tid')+';fldDisplayName');
+    const input=el(field,null,undefined,{tag:'input'});
+    input.value=sourceRows.get(selected[0]).name;
+    edit=()=>{
+      sourceRows.get(selected[0]).name=input.value;
+      redraw();
+    };
+  }
+  function modal(text,button,invoke,withInput=false) {
+    dismiss();
+    const root=controller.FController.FView.el.dom;
+    root.className='x-panel bg-mask-message';
+    const busy=options.busyDialog?el(root,null,undefined,{className:'x-mask-msg'}):null;
+    dialog=el(body,'dialog',undefined,{className:'x-window x-message-box',text});
+    let input;
+    if (withInput) {
+      const holder=el(dialog,'msgbox;cnt;cnt;txt');
+      input=el(holder,null,()=>input.focus(),{tag:'input'});
+    }
+    el(dialog,'msgbox;tlb;'+button,()=>{
+      confirmations++;
+      dialog.remove();
+      dialog=null;
+      root.className='x-panel';
+      busy?.remove();
+      invoke(input?.value);
+    });
+  }
+  function openViews() {
+    crumb.style.display='';
+    dismiss();
+    viewsRoot?.remove();
+    reportRoot?.remove();
+    qualityRoot=null;
+    graph.style.display='none';
+    viewsRoot=el(body,viewsTid);
+    controller.Node.data.node=activeViews;
+    selected=[];
+    const model=Object.assign(new ViewsForm(),{FView:dom(viewsRoot),FModelNode:node.data,FCardsContextMenu:{},Items:{},FPortList:{}});
+    controller.FController=model;
+    for (const [index,port] of ports.entries()) {
+      const panel=el(viewsRoot,viewsTid+';cntPorts;'+port.FGuid);
+      model.FPortList[port.FGuid]={Panel:{...dom(panel),title:'Port '+index}};
+    }
+    const addToReports=cmp(el(viewsRoot,viewsTid+';btnAddToReports',undefined,{ext:{disabled:true}}));
+    addToReports.showMenu=()=>{
+      addMenuOpens++;
+      addToReports.menu=menu(addGroups(selected[0],reportsTree));
+    };
+    addToReports.hideMenu=()=>{if (menus.includes(addToReports.menu)) dismiss();};
+    model.Items.btnAddToReports=addToReports;
+    let vendorSelected=false;
+    model.Items.pnlVendors={getSelectionModel:()=>({
+      getSelection:()=>vendorSelected?[{data:{text:'Качество данных',vendor:new QualityViewVendor()}}]:[],
+    })};
+    el(viewsRoot,viewsTid+';colVendors_Визуализаторы>Табличное_представление>Качество_данных;TreeText',
+      ()=>{vendorSelected=true;});
+    for (const [index,port] of ports.entries()) {
+      if (options.incompatible) continue;
+      const panel=model.FPortList[port.FGuid].Panel.el.dom;
+      el(panel,panel.getAttribute('data-tid')+';ViewerAddCard',()=>{
+        assert.ok(vendorSelected);
+        sourceRows.set(nextId(),{name:'Качество данных',port:index});
+        openViews();
+      });
+    }
+    drawCards(viewsRoot,model,sourceRows);
+    buttons(viewsRoot,{
+      btnRename:()=>rename(viewsRoot,openViews),
+      btnClone:()=>{
+        sourceRows.set(nextId(),{...sourceRows.get(selected[0])});
+        openViews();
+      },
+      btnCopy:()=>setClipboard(false),btnCut:()=>setClipboard(true),
+      btnDelete:()=>removeCards([...selected]),btnDeleteAll:()=>removeCards([...sourceRows.keys()]),
+    });
+    function setClipboard(cut) {
+      clipboard={cut,ids:[...selected]};
+      paste.disabled=false;
+      paste.menu={};
+    }
+    function removeCards(ids) {
+      modal('Удалить карточки?','yes',()=>{
+        for (const id of ids) sourceRows.delete(id);
+        openViews();
+      });
+    }
+    function pasteInto(port) {
+      dismiss();
+      if (port===2) {
+        modal('Выбран несовместимый с портом визуализатор','ok',()=>{});
+        return;
+      }
+      for (const id of clipboard.ids) {
+        const row=sourceRows.get(id);
+        if (clipboard.cut) row.port=port;
+        else sourceRows.set(nextId(),{...row,port});
+      }
+      if (clipboard.cut) clipboard=null;
+      openViews();
+    }
+    const paste=cmp(el(viewsRoot,viewsTid+';btnPaste',()=>pasteInto(0),{ext:{disabled:!clipboard,menu:clipboard?{}:null}}));
+    paste.showMenu=()=>{paste.menu=menu(outputs.map((_,i)=>({label:'Port '+i,invoke:()=>pasteInto(i)})));};
+  }
+
+  function openQuality(model,desc,id) {
+    qualityEntries++;
+    const viewTid=viewsTid+';QualityView';
+    qualityRoot=el(viewsRoot,viewTid);
+    const base=Object.assign(new QualityView(),{FStatus:4,FView:dom(qualityRoot),FReadyFlag:options.ready??false});
+    desc.BaseView=base;
+    model.FActiveViewGuid=id;
+    el(qualityRoot,prefix+';Navigation>Визуализаторы',openViews);
+    const toolbar=el(qualityRoot,viewTid+';tlbQualityTools');
+    let active='summary', detailSelected=false;
+    const tabs=[];
+    const row=el(qualityRoot,null,undefined,{tag:'tr'});
+    el(row,viewTid+';colOverviewIndex',undefined,{tag:'td',text:'0'});
+    el(row,null,undefined,{tag:'td',text:'Label'});
+    const metric=el(qualityRoot,viewTid+';qvitNullCount_0',()=>{detailSelected=true;});
+    metric.style.display='none';
+    for (const [target,key] of Object.entries({
+      summary:'btnOverview',discrete:'btnDiscreteFields',continuous:'btnContinueFields',
+    })) {
+      const button=cmp(el(toolbar,viewTid+';'+key,()=>{
+        active=target;
+        for (const tab of tabs) tab.pressed=tab===button;
+        row.style.display=active==='summary'?'':'none';
+        metric.style.display=active==='discrete'?'':'none';
+      },{ext:{pressed:target==='summary'}}));
+      tabs.push(button);
+    }
+    el(toolbar,viewTid+';btnCalculateQualityStatistics',()=>{
+      exportSteps.push('calculate');
+      base.FReadyFlag=true;
+      main.disabled=Boolean(options.exportDisabled);
+    });
+    function makeExport(root,tid,detail) {
+      let format='xlsx';
+      function deliver() {
+        exportSteps.push('click:'+format+':'+(detail?'detail':active));
+        assert.ok(resolveDownload,'must subscribe before the main click');
+        downloaded++;
+        resolveDownload({
+          async saveAs(path) {
+            await options.beforeSaveAs?.();
+            if (options.stageSymlink) await symlink(options.stageSymlink,path);
+            else await writeFile(path,options.bytes??files[format]);
+          },
+          async failure() { return options.downloadFailure?'canceled':null; },
+          async delete() { downloadDeletes++; },
+        });
+        resolveDownload=null;
+      }
+      const button=cmp(el(root,tid,deliver,{ext:{disabled:!base.FReadyFlag || options.exportDisabled,text:'XLSX'}}));
+      button.showMenu=()=>{
+        button.menu=menu(Object.keys(files).map((value,index)=>({
+          suffix:index?'mn.ch-1':'mn.ch',
+          label:'Экспорт в '+value.toUpperCase(),
+          invoke:()=>{
+            dismiss();
+            format=value;
+            button.text=value.toUpperCase();
+            if (detail) deliver();
+            else exportSteps.push('select:'+value);
+          },
+        })),tid+';CheckedMenu');
+      };
+      return button;
+    }
+    const main=makeExport(toolbar,viewTid+';tlbQualityTools;btnExport',false);
+    function showDetail() {
+      const panel=el(qualityRoot,viewTid+';pnlPreview');
+      el(panel,viewTid+';pnlPreview;EmbeddedBrowseView;grdData');
+      makeExport(panel,viewTid+';pnlPreview;EmbeddedBrowseView;btnExport',true);
+    }
+    if (options.detail) showDetail();
+    el(toolbar,viewTid+';detail',()=>{
+      assert.ok(detailSelected);
+      showDetail();
+    },{ext:{text:'Детализация'}});
+  }
+
+  function menu(specs,prefix='mn') {
+    const root=el(body,prefix,undefined,{className:'x-menu'});
+    const result={...dom(root),items:{items:[]}};
+    menus.push(result);
+    for (const {label,invoke,children,suffix,disabled} of specs) {
+      const item=cmp(el(root,prefix+';'+(suffix??'mn.i-'+(++menuIds)),invoke,{text:label,ext:{text:label,disabled}}));
+      if (children) {
+        item.menu={};
+        item.showMenu=()=>{item.menu=menu(children());};
+        item.el.dom.hover=()=>{if (!item.menu.el) item.showMenu();};
+      }
+      result.items.items.push(item);
+    }
+    return result;
+  }
+
+  function addGroups(id,parent) {
+    function addHere(group) {
+      dismiss();
+      if (group.entries.has(id)) {
+        const toast=ui.showInfoToast();
+        toast.textContent='Визуализатор уже добавлен';
+        toast.querySelectorAll('[data-tid]').forEach(node=>{node.rect={x:0,y:0,width:0,height:0};});
+      } else group.entries.add(id);
+    }
+    return [
+      {label:'Без группы',invoke:()=>addHere(parent)},
+      {label:'Создать группу...',invoke:()=>modal('Создание группы','ok',name=>{
+        const group=Object.assign(new ReportsGroupTreeNode(),{FDisplayName:name,ParentNode:parent,entries:new Set(),children:new Map()});
+        parent.children.set(name,group);
+        addHere(group);
+      },true)},
+      ...[...parent.children].map(([label,group])=>({label,children:()=>addGroups(id,group)})),
+    ];
+  }
+
+  function sourceContext(id) {
+    dismiss();
+    const placements=group=>[
+      ...(group.entries.has(id)?[group]:[]),
+      ...[...group.children.values()].flatMap(placements),
+    ];
+    const matches=placements(reportsTree);
+    const choices=[...reportsTree.children].filter(([,group])=>placements(group).length)
+      .map(([label,group])=>({label,invoke:()=>openReport(group,id)}));
+    if (reportsTree.entries.has(id))
+      choices.push({label:'Без группы',invoke:()=>openReport(reportsTree,id)});
+    const controls=menu([
+      {label:'Показать в Отчетах',suffix:'ShowInReportsItemId',disabled:!matches.length,
+        invoke:()=>openReport(matches[0],id),children:matches.length>1?()=>choices:undefined},
+    ]);
+    controls.items.items[0].hasMenu=matches.length>1;
+  }
+  function reportContext() {
+    dismiss();
+    controller.FController.FViewersContextMenu=menu([
+      {label:'Перейти к исходному визуализатору',suffix:'mn.i',invoke:openViews},
+      {label:'Перечитать данные',suffix:'btnReloadViewData',invoke:()=>{
+        modal('Перевыполнение расчетов может занять продолжительное время. Продолжить?','yes',()=>{});
+      }},
+      {label:'Удалить',suffix:'btnDelete',invoke:()=>{
+        modal('Вы действительно хотите удалить выделенное?','yes',()=>{
+          for (const id of selected) currentReport.entries.delete(id);
+          openReport(currentReport);
+        });
+      }},
+    ]);
+  }
+  function openReport(group,selectedId) {
+    crumb.style.display='none';
+    dismiss();
+    viewsRoot?.remove();
+    reportRoot?.remove();
+    reportRoot=el(body,reportsTid);
+    currentReport=group;
+    controller.Node.data.node=group;
+    selected=selectedId?[selectedId]:[];
+    const model=Object.assign(new ReportsForm(),{FView:dom(reportRoot),FReportCards:{},FGroupCards:{}});
+    controller.FController=model;
+    for (const id of group.entries) {
+      const reportId='report-'+id;
+      const card=el(reportRoot,reportsTid+';ReportAnalyticCard-'+seq);
+      const name=sourceRows.get(id).name;
+      model.FReportCards[reportId]={
+        FId:reportId,FDisplayName:name,FView:dom(card),FSelectionState:Number(id===selectedId),FStatus:4,
+        FVendor:sourceRows.get(id).other?new ChartViewVendor():new QualityViewVendor(),
+        FData:{get_Guid:async()=>reportId,get_ViewNode:async()=>({get_Guid:async()=>id})},
+      };
+      el(card,card.getAttribute('data-tid')+';dspViewerDisplayName',options=>{
+        selected=[id];
+        if (options?.button==='right') reportContext();
+      },{text:name});
+    }
+    for (const [name,child] of group.children) {
+      const card=el(reportRoot,reportsTid+';ReportGroupCard-'+seq,options=>{
+        if (options?.clickCount===2) openReport(child);
+      });
+      model.FGroupCards[name]={FId:name,FDisplayName:name,FView:dom(card)};
+    }
+    buttons(reportRoot,{
+      btnRename:()=>rename(reportRoot,()=>openReport(currentReport)),
+    });
+    el(reportRoot,reportsTid+';btnReloadViewData').style.display='none';
+  }
+
+  const page={
+    async evaluate(code) {
+      lastStep=typeof code==='string'?code.match(/"step":"([a-z_]+)"/)?.[1]:undefined;
+      const value=typeof code==='string'?runInNewContext(code,globals):runInNewContext('('+code+')()',globals);
+      return structuredClone(await value);
+    },
+    async waitForTimeout() { throw Error('Fixture unexpectedly waited at '+lastStep); },
+    waitForEvent() { return new Promise(resolve=>{resolveDownload=resolve;}); },
+    mouse:{
+      click:async(x,y,options)=>document.elementFromPoint(x,y).click(options),
+      move:async(x,y)=>document.elementFromPoint(x,y).hover?.(),
+    },
+    keyboard:{
+      down:async key=>{assert.equal(key,'Control'); control=true;},
+      up:async key=>{assert.equal(key,'Control'); control=false;},
+      async press(key) {
+        if (key==='Escape') {
+          // A toolbar menu opened with showMenu() has no keyboard focus.
+          if (!menus.includes(controller.FController.Items?.btnAddToReports?.menu)) dismiss();
+        }
+        else if (key==='Control+a') editor.value='';
+        else if (key==='Enter') edit();
+      },
+      async insertText(value) { editor.value=value; },
+    },
+  };
+  const execute=async code=>{
+    const result=await runInNewContext(code)(page);
+    if (lost && result.phase==='downloaded') {
+      lost=false;
+      throw Error('test transport disconnected');
+    }
+    return structuredClone(result);
+  };
+  const runtime=createActionRuntime({...workspaceContext,execute,onRecord:options.onRecord,pinned:{actions:new Map(),selectors:new Map()}});
+  const run=(patch,settings)=>runtime.runStudioOp(op(),{operation_id:'manage-'+(++operation),document_id:'doc-1',
+    workflow_id:'wf-1',node_id:'source',output_port:'Output_Data-0',...patch},settings);
+  return {run,runtime,artifacts,downloads:()=>downloaded,downloadDeletes:()=>downloadDeletes,exportSteps,
+    atGraph:()=>controller.FController===scenario,exportFiles:()=>readdir(join(artifacts,'data-quality-exports'))};
+}

@@ -85,6 +85,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | Chart | [Configure chart data, X, orientation and series](references/studio/visualizer-chart.md) |
 | Chart files, cards and reports | [Export charts and manage cards and reports](references/studio/visualizer-chart-manage.md) |
 | Cube cards, reports and exports | [Manage Cubes and export summaries](references/studio/visualizer-cube-manage.md) |
+| Data Quality cards, reports and files | [Manage Quality cards, reports and local XLSX/HTML exports](references/studio/visualizer-data-quality-manage.md) |
 | Table data | [Read pages, sort, filter and search](references/studio/visualizer-table.md) |
 | Table layout and export | [Columns, Format and local XLSX/HTML](references/studio/visualizer-table-layout-export.md) |
 | Cube layout | [Read the matrix and configure axes, hierarchy, sort and display](references/studio/visualizer-cube-layout.md) |

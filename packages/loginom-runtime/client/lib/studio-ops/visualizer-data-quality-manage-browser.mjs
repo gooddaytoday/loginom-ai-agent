@@ -1,0 +1,354 @@
+// Reuse ViewsForm and ReportsForm navigation and controls across visualizers.
+export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) {
+  const {step,arg,task,view}=state, q=task.parameters;
+  const shared=(name=step,value=arg)=>viewsSurface(rt,{...state,step:name,arg:value},reportSurface);
+  if (step==='bind_graph') {
+    const bound=await shared();
+    const port=q.target_output_port??q.output_port;
+    if (!bound || bound.refusal==='VISUALIZER_PREFLIGHT') return bound;
+    if (port.startsWith('Output_Var-')) return {refusal:'VISUALIZER_VARIABLE_PORT'};
+    if (port.startsWith('Output_DataTree-')) return {refusal:'VISUALIZER_TREE_PORT'};
+    if (bound.refusal) return bound;
+    const {node,port:guid}=rt.requireSession({allowNested:true}).prepare.chartManageBinding;
+    const output=node.FPorts.flatMap(list=>list.FCollection).find(candidate=>candidate.FGuid===guid);
+    const socket=await output?.data?.Socket;
+    if (node.FRunning || await node.data.Status!==4 || await socket?.Status!==3)
+      return {refusal:'VISUALIZER_INACTIVE'};
+    return bound;
+  }
+  if (step==='cards') {
+    const result=await shared();
+    if (!result) return null;
+    const {model,prepare}=rt.requireSession({allowNested:true});
+    prepare.chartManageBinding.qualityGuids=Object.entries(model.FViewDescList)
+      .filter(([,desc])=>desc.Vendor?.constructor?.name==='QualityViewVendor').map(([id])=>id);
+    return {...result,allIds:result.cards.map(row=>row.view_guid),
+      cards:result.cards.filter(row=>row.kind==='Quality')};
+  }
+  if (step==='resume_detail') {
+    if (!await shared('owned_surface')) return null;
+    let session;
+    try { session=rt.requireSession({allowNested:true}); } catch { return null; }
+    const {model,prepare}=session, binding=prepare.chartManageBinding;
+    const id=model.FActiveViewGuid;
+    if (!id || binding?.node?.FGuid!==q.node_id || binding.ports[q.output_port]!==binding.port) return null;
+    const panel=model.FPortList?.[binding.port]?.Panel;
+    const matches=Object.entries(model.FViewDescList).filter(([,desc])=>
+      desc.PortPanel===panel && desc.Vendor?.constructor?.name==='QualityViewVendor');
+    if (q.view_guid?q.view_guid!==id:matches.length!==1) return null;
+    const desc=matches.find(([guid])=>guid===id)?.[1];
+    if (desc?.BaseView?.constructor?.name!=='QualityView' || rt.classifyOverlays().hasBlockingOverlay) return null;
+    binding.id=task.operationId;
+    return id;
+  }
+  if (!step.startsWith('dq_')) return shared();
+
+  const {model,prefix,prepare}=rt.requireSession({allowNested:true});
+  const binding=prepare.chartManageBinding;
+  const root=model?.FView?.el?.dom;
+  const {all,one,visible,native,hitPoint,classifyOverlays,text}=rt;
+  const tag=el=>el?.getAttribute('data-tid')??'';
+  const ends=(el,id)=>tag(el)===id || tag(el).endsWith(';'+id);
+  const control=(scope,id)=>scope?one(all('[data-tid]',scope).filter(el=>ends(el,id)),id):null;
+  const point=el=>native(el)?.isDisabled?.() || native(el)?.disabled ? null : hitPoint(el);
+  const overlays=classifyOverlays();
+  const clear=!overlays.hasBlockingOverlay;
+  if (binding?.id!==task.operationId || !visible(root) || tag(root)!==prefix+';ViewsForm'
+    || model.FModelNode!==binding.node.data) return null;
+  const panel=model.FPortList?.[binding.port]?.Panel;
+  const descriptions=Object.entries(model.FViewDescList??{});
+  const quality=d=>d?.Vendor?.constructor?.name==='QualityViewVendor';
+  const desc=model.FViewDescList?.[view];
+  const selected=quality(desc) && desc.PortPanel===panel;
+  if (step==='dq_vendor') {
+    const tid=tag(root)+';colVendors_Визуализаторы>Табличное_представление>Качество_данных;TreeText';
+    return clear && point(rt.inside(root,tid));
+  }
+  if (step==='dq_add') {
+    const vendor=model.Items?.pnlVendors?.getSelectionModel?.().getSelection();
+    if (!clear || vendor?.length!==1 || vendor[0].data.text!=='Качество данных' || !vendor[0].data.vendor
+      || !visible(panel?.el?.dom)) return null;
+    const tiles=all('[data-tid]',panel.el.dom).filter(el=>/;ViewerAddCard(?:-\d+)?$/.test(tag(el)));
+    const tile=one(tiles,'Data Quality add tile');
+    if (!tile || native(tile)?.disabled || native(tile)?.isDisabled?.())
+      return {refusal:'VISUALIZER_INCOMPATIBLE_OUTPUT'};
+    return point(tile);
+  }
+  if (step==='dq_added' || step==='dq_pasted') {
+    const inventory=await shared('cards');
+    if (!inventory) return null;
+    const added=inventory.cards.filter(row=>!arg.includes(row.view_guid));
+    if (!added.length) return null;
+    rt.need(added.every(row=>row.kind==='Quality'),'Unexpected visualizer kind');
+    if (step==='dq_added') {
+      rt.need(added.length===1 && arg.every(id=>inventory.cards.some(row=>row.view_guid===id)),
+        'Unexpected Data Quality add result');
+      return added[0].view_guid;
+    }
+    return added.map(row=>row.view_guid);
+  }
+  if (step==='dq_clipboard_ready') {
+    const paste=await shared('button_state','btnPaste');
+    return paste && !paste.disabled && arg.every(id=>descriptions.some(([key,d])=>
+      key===id && quality(d) && d.PortPanel===panel));
+  }
+  if (step==='dq_enter') {
+    const card=desc?.ViewerCard?.FView?.el?.dom;
+    return clear && selected && visible(card) && panel.el.dom.contains(card)
+      && /;ViewerCard(?:-\d+)?$/.test(tag(card)) && hitPoint(card,{double:true});
+  }
+  const base=desc?.BaseView, scope=base?.FView?.el?.dom;
+  if (!selected || model.FActiveViewGuid!==view || base?.constructor?.name!=='QualityView'
+    || base.FStatus!==4 || !visible(scope) || !root.contains(scope)) return null;
+  if (step==='dq_ready') return clear && !base.FCalculating && {ready:base.FReadyFlag===true};
+  if (step==='dq_calculate') return clear && {point:point(control(scope,'btnCalculateQualityStatistics'))};
+  if (step==='dq_calculated') return clear && !base.FCalculating && base.FReadyFlag===true;
+  if (step==='dq_tab' || step==='dq_tab_active') {
+    const tabs={summary:'btnOverview',discrete:'btnDiscreteFields',continuous:'btnContinueFields'};
+    const el=control(scope,tabs[arg]), button=native(el);
+    if (!clear || !button) return null;
+    return step==='dq_tab_active'?button.pressed===true:{active:button.pressed===true,point:point(el)};
+  }
+  if (step==='dq_field_index') {
+    if (!clear) return null;
+    const indices=all('[data-tid]',scope).filter(el=>/colOverviewIndex(?:[_;-]\d+)?$/.test(tag(el)));
+    const match=indices.filter(el=>{
+      const row=el.closest('tr,[role="row"]');
+      return row && all('td,[role="gridcell"]',row).some(cell=>text(cell)===arg);
+    });
+    const index=text(one(match,'Data Quality field index'));
+    return {index:/^\d+$/.test(index)?index:null};
+  }
+  if (step==='dq_metric') {
+    if (!clear) return null;
+    return {point:point(one(all('[data-tid]',scope).filter(el=>ends(el,arg)),'Data Quality metric cell'))};
+  }
+  const preview=control(scope,'pnlPreview');
+  const detailGrid=preview && all('[data-tid]',preview)
+    .some(el=>tag(el).includes('EmbeddedBrowseView;') && ends(el,'grdData'));
+  if (step==='dq_detail_grid') return clear && Boolean(detailGrid);
+  if (step==='dq_detail') {
+    if (!clear) return null;
+    if (detailGrid) return {open:true};
+    const toggle=one(all('[data-tid]',scope).filter(el=>{
+      const cmp=native(el);
+      return cmp && ((cmp.getText?.()??cmp.text)==='Детализация'
+        || (cmp.getTooltip?.()??cmp.tooltip)==='Детализация');
+    }),'Data Quality detail control');
+    return {open:false,point:point(toggle)};
+  }
+
+  const toolbar=control(scope,'tlbQualityTools');
+  const button=q.target==='detail'?(detailGrid && control(preview,'EmbeddedBrowseView;btnExport')):
+    (control(toolbar,'btnExport')??one(all('[data-tid]',scope)
+      .filter(el=>ends(el,'btnExport') && !ends(el,'EmbeddedBrowseView;btnExport')),'QualityView export'));
+  const cmp=native(button), menu=cmp?.getMenu?.()??cmp?.menu;
+  if (step==='dq_export_button') return clear && {enabled:Boolean(cmp && point(button))};
+  if (step==='dq_export_open') {
+    if (!clear || !cmp || !point(button)) return null;
+    cmp.showMenu();
+    return true;
+  }
+  if (step==='dq_export_format') {
+    if (!cmp || overlays.dialogs.length || overlays.blockingMasks.length
+      || overlays.menus.length!==1 || overlays.menus[0]!==menu?.el?.dom) return null;
+    return point(control(menu.el.dom,arg==='xlsx'?'mn.ch':'mn.ch-1'));
+  }
+  if (step==='dq_export_trigger') {
+    if (!clear || !cmp || (cmp.getText?.()??cmp.text)!==q.format.toUpperCase() || !point(button)) return null;
+    return hitPoint(cmp.btnEl?.dom??button.querySelector('.x-btn-button')??button);
+  }
+  return null;
+}
+
+export async function runQualityManage(page,task,runtime,poll,evaluate,surface,baseSurface,
+  qualityReportSurface,reportSurface,runReport,download,receipt,boundListing) {
+  const q=task.parameters;
+  const {document_id,workflow_id,node_id,output_port,action}=q;
+  let changed=false, launched=false, returned=false, stage='scenario', view;
+  const surfaceCode={toString:()=>`(rt,args)=>(${surface})(rt,args,${baseSurface},
+    (runtime,args)=>(${qualityReportSurface})(runtime,args,${reportSurface}))`};
+  const read=(step,arg)=>{
+    stage=step;
+    return evaluate(page,task,runtime,surfaceCode,{task,step,arg,view});
+  };
+  const wait=(step,arg,cleanup=false)=>poll(page,task.deadline-(cleanup?0:5000),()=>read(step,arg),{label:step});
+  const mouse=(point,options)=>page.mouse.click(point.x,point.y,{clickCount:point.clickCount??1,...options});
+  const markEffect=()=>{changed=true;};
+  const click=async(step,arg,options)=>mouse(await wait(step,arg),options);
+  const mutate=async(step,arg)=>{
+    const point=await wait(step,arg);
+    markEffect();
+    await mouse(point);
+  };
+  const graph=async()=>{
+    if (!await read('graph')) {
+      if (await read('report_has_card')) await ui.source();
+      const visualizers=await read('views_crumb');
+      if (visualizers) await mouse(visualizers);
+      const crumb=await read('scenario_crumb');
+      if (crumb) await mouse(crumb);
+      else if (!await read('scenario_tree_return')) await mouse(await wait('scenario_crumb',undefined,true));
+      await wait('graph',undefined,true);
+    }
+    returned=true;
+  };
+  const settle=(status,code=null,output={},clean=true,phase=null)=>receipt(task,{
+    actionKey:task.actionKey,status,output:{package_saved:false,save:0,save_as:0,...output},effectPossible:changed,cleanupComplete:clean,code,phase,
+    message:code?code+' (stage='+stage+')':null,
+  });
+  const refuse=async code=>{
+    if (launched && !returned) await graph();
+    if (action==='export') changed=false;
+    return settle(changed?'AMBIGUOUS':'NOT_APPLIED',changed?task.uncertain:code);
+  };
+  const openViews=async()=>{
+    const bound=await wait('bind_graph');
+    if (bound.refusal) return bound;
+    const selected=await wait('select_node');
+    if (selected.hover) await page.mouse.move(selected.hover.x,selected.hover.y);
+    const selection=selected.hover?await wait('select_node'):selected;
+    if (selection.point) await mouse(selection.point);
+    const launch=await wait('launch');
+    launched=true;
+    returned=false;
+    await mouse(launch);
+    return wait('cards');
+  };
+  const ui={read,wait,mouse,click,mutate,markEffect,boundListing,graph,openViews,
+    effect:()=>changed,clearEffect:()=>{changed=false;},
+    async source() {
+      await click('report_name',view,{button:'right'});
+      await click('source',view);
+      await wait('clean_views');
+    },
+  };
+  try {
+    let details;
+    if (action==='export' && q.target==='detail' && !q.field) {
+      view=await read('resume_detail');
+      if (view) launched=true;
+    }
+    if (view) {
+      const exported=await download(page,task,ui,true);
+      if (exported.refusal) return await refuse(exported.refusal);
+      if (q.return_to_scenario) await graph();
+      return settle('SUCCEEDED',null,{document_id,workflow_id,node_id,output_port,action,
+        returned_to_scenario:returned,view_guid:view,export:exported},true,'downloaded');
+    }
+    if (!await read('graph')) {
+      if (!await read('owned_surface')) return settle('NOT_APPLIED','VISUALIZER_SCENARIO_REQUIRED');
+      launched=true;
+      await graph();
+    }
+    const inventory=await openViews();
+    if (inventory.refusal) return await refuse(inventory.refusal);
+    const matches=inventory.cards;
+    const ids=q.view_guids??(q.view_guid?[q.view_guid]:matches.slice(0,1).map(row=>row.view_guid));
+    if (!['cards_list','card_add','card_paste','card_delete_all'].includes(action)) {
+      if (!ids.length || ids.some(id=>!matches.some(row=>row.view_guid===id)))
+        return await refuse('VISUALIZER_CARD_NOT_FOUND');
+      if (!q.view_guid && !q.view_guids && matches.length>1) return await refuse('VISUALIZER_CARD_REQUIRED');
+      view=ids[0];
+    }
+    const rename=async()=>{
+      await click('button_point','btnRename');
+      await wait('rename_field');
+      await page.keyboard.press('Control+a');
+      await page.keyboard.insertText(q.name);
+      markEffect();
+      await page.keyboard.press('Enter');
+    };
+    ui.rename=rename;
+    if (action==='export') {
+      const exported=await download(page,task,ui);
+      if (exported.refusal) return await refuse(exported.refusal);
+      details={view_guid:view,export:exported};
+    } else if (action.startsWith('report_')) {
+      details=await runReport(page,task,ui,view);
+      if (details.refusal) return await refuse(details.refusal.replace(/^CHART_/, 'DQ_'));
+    } else if (action==='cards_list') {
+      details=boundListing('cards',inventory.cards);
+    } else if (action==='card_add') {
+      await click('dq_vendor');
+      const add=await wait('dq_add');
+      if (add.refusal) return await refuse(add.refusal);
+      markEffect();
+      await mouse(add);
+      details={view_guid:await wait('dq_added',inventory.allIds)};
+    } else if (action==='card_paste') {
+      const button=await wait('button_state','btnPaste');
+      if (button.disabled) return await refuse('DQ_CLIPBOARD_EMPTY');
+      if (button.hasMenu) {
+        await wait('paste_menu');
+        await mutate('paste_port');
+      } else {
+        if (button.directPort!==q.target_output_port) return await refuse('VISUALIZER_INCOMPATIBLE_OUTPUT');
+        await mutate('button_point','btnPaste');
+      }
+      const result=await poll(page,task.deadline-5000,async()=>{
+        const notice=await read('paste_result',inventory.allIds);
+        if (notice?.incompatible) return notice;
+        const pasted=await read('dq_pasted',inventory.allIds);
+        return pasted && {ids:pasted};
+      },{label:'Data Quality paste'});
+      if (result.incompatible) {
+        await click('message_ok','incompatible');
+        await wait('clean_views');
+        changed=false;
+        return await refuse('VISUALIZER_INCOMPATIBLE_OUTPUT');
+      }
+      details={target_node_id:q.target_node_id,target_output_port:q.target_output_port,pasted_view_guids:result.ids};
+    } else {
+      const all=action==='card_delete_all';
+      const selected=all?inventory.cards.map(row=>row.view_guid):ids;
+      if (!selected.length) return await refuse('VISUALIZER_CARD_NOT_FOUND');
+      // Studio's Delete All spans every port and visualizer kind on this node.
+      const nativeDeleteAll=all && selected.length===inventory.total;
+      if (!nativeDeleteAll) {
+        for (const [index,id] of selected.entries()) {
+          if (index) await page.keyboard.down('Control');
+          try { await click('card_name',id); }
+          finally { if (index) await page.keyboard.up('Control'); }
+        }
+      }
+      if (action==='card_rename') {
+        await rename();
+        await wait('card_renamed',{id:view,name:q.name});
+        details={view_guid:view,name:q.name};
+      } else if (action==='card_clone') {
+        await mutate('button_point','btnClone');
+        const added=await wait('dq_added',inventory.allIds);
+        details={view_guid:view,cloned_view_guid:added};
+      } else if (action==='card_copy' || action==='card_cut') {
+        await mutate('button_point',action==='card_copy'?'btnCopy':'btnCut');
+        await wait('dq_clipboard_ready',selected);
+        details={view_guids:selected};
+      } else {
+        await click('button_point',nativeDeleteAll?'btnDeleteAll':'btnDelete');
+        await mutate('delete_yes');
+        await wait('deleted',selected);
+        details=all?{deleted_total:selected.length}:{deleted_view_guids:selected};
+      }
+    }
+    if (q.return_to_scenario) await graph();
+    return settle('SUCCEEDED',null,{document_id,workflow_id,node_id,output_port,action,
+      returned_to_scenario:returned,...details},true,action==='export'?'downloaded':null);
+  } catch {
+    const failedStage=stage;
+    let clean=!launched;
+    if (launched) {
+      try {
+        await graph();
+        clean=true;
+      } catch {}
+    }
+    stage=failedStage;
+    if (action==='export' && clean) {
+      changed=false;
+      return settle('NOT_APPLIED','DQ_EXPORT_FAILED');
+    }
+    return changed || !clean?settle('AMBIGUOUS',task.uncertain,{},clean):
+      settle('NOT_APPLIED','VISUALIZER_PREFLIGHT');
+  }
+}
