@@ -270,8 +270,8 @@ test('CheckedMenu selects XLSX/HTML after calculating a QualityView with an empt
     assert.equal(f.atGraph(),true);
   }
   assert.deepEqual(f.exportSteps,[
-    'calculate','select:xlsx','click:xlsx:continuous','calculate','select:html','click:html:summary',
-    'calculate','select:xlsx','click:xlsx:discrete',
+    'calculate','click:xlsx:continuous','calculate','menu:summary','select:html','click:html:summary',
+    'calculate','menu:discrete','select:xlsx','click:xlsx:discrete',
   ]);
   assert.equal(f.downloadDeletes(),3);
   assert.ok((await f.exportFiles()).every(name=>!name.startsWith('.tmp-')));
@@ -284,6 +284,48 @@ test('an empty overview mask permits export to refuse when calculation is disabl
   assert.deepEqual(f.waitedSteps,[]);
   assert.deepEqual(f.exportSteps,[]);
   assert.equal(f.downloads(),0);
+});
+
+test('summary reuses the current export format and switches in both directions',async t=>{
+  const f=await fixture(t,{ready:true});
+  for (const [index,format] of ['xlsx','html','html','xlsx'].entries()) {
+    const result=await success(f,'export',{format,target:'summary',file_name:'summary-'+index});
+    assert.deepEqual(await readFile(join(f.artifacts,result.export.relative_path)),files[format]);
+  }
+  assert.deepEqual(f.exportSteps,[
+    'click:xlsx:summary','menu:summary','select:html','click:html:summary','click:html:summary',
+    'menu:summary','select:xlsx','click:xlsx:summary',
+  ]);
+  assert.equal(f.downloads(),4);
+});
+
+test('closes both export toasts after saving and before leaving QualityView',async t=>{
+  for (const target of ['summary','detail']) {
+    for (const returnToGraph of [false,true]) {
+      const f=await fixture(t,{detail:true,ready:true,exportToast:true});
+      await success(f,'export',{format:'xlsx',target,return_to_scenario:returnToGraph});
+      const expected=['saved:'+target,'closed:'+target];
+      if (returnToGraph) expected.push('views');
+      assert.deepEqual(f.popupSteps,expected);
+      assert.equal(f.atGraph(),returnToGraph);
+    }
+  }
+});
+
+test('hides an open export menu before returning to the graph after a failed switch',async t=>{
+  const f=await fixture(t,{ready:true,missingHtmlChoice:true});
+  const result=await f.run({action:'export',format:'html',target:'summary'});
+  assert.equal(result.error?.code,'DQ_EXPORT_FAILED');
+  assert.equal(result.cleanup_complete,true);
+  assert.deepEqual(f.popupSteps,['menu hidden','views']);
+  assert.equal(f.atGraph(),true);
+});
+
+test('retries selection when the node visualizer launcher has not appeared',async t=>{
+  const f=await fixture(t,{delayedLaunch:true});
+  await success(f,'cards_list');
+  assert.equal(f.nodeSelections(),2);
+  assert.equal(f.atGraph(),true);
 });
 
 test('a loading message or a mask outside the overview grid still blocks calculation',async t=>{
@@ -299,8 +341,10 @@ test('a loading message or a mask outside the overview grid still blocks calcula
 
 test('detail targets the embedded table and supports a field and metric selection',async t=>{
   const selected=await fixture(t);
-  await success(selected,'export',{format:'html',target:'detail',field:'Label',metric:'Пропуски'});
-  assert.deepEqual(selected.exportSteps,['calculate','click:html:detail']);
+  const result=await success(selected,'export',{format:'html',target:'detail',field:'Label',metric:'Пропуски'});
+  assert.deepEqual(await readFile(join(selected.artifacts,result.export.relative_path)),files.html);
+  assert.deepEqual(selected.exportSteps,['calculate','menu:detail','select:html','click:html:detail']);
+  assert.equal(selected.downloads(),1);
   const already=await fixture(t,{detail:true,ready:true});
   await success(already,'export',{format:'xlsx',target:'detail',calculate_if_needed:false});
   assert.deepEqual(already.exportSteps,['click:xlsx:detail']);
@@ -345,7 +389,7 @@ test('keeps an open detail selection for a second export of the same view',async
   assert.equal(firstExport.returned_to_scenario,false);
   assert.equal(f.atGraph(),false);
   await success(f,'export',{format:'html',target:'detail',view_guid:first,calculate_if_needed:false});
-  assert.deepEqual(f.exportSteps,['calculate','click:xlsx:detail','click:html:detail']);
+  assert.deepEqual(f.exportSteps,['calculate','click:xlsx:detail','menu:detail','select:html','click:html:detail']);
   assert.equal(f.atGraph(),true);
 });
 
@@ -444,11 +488,12 @@ async function fixture(t,options={}) {
   let seq=0, operation=0, downloaded=0, downloadDeletes=0, qualityEntries=0, menuIds=0, confirmations=0;
   let viewsRoot, reportRoot, currentReport, qualityRoot, clipboard, dialog, editor, edit, selected=[], control=false;
   let resolveDownload, lost=options.disconnect, lastStep, completePaste, pendingSourceMenu;
+  let finishExportSwitch, qualityExportFormat='xlsx';
   const pendingCut=[];
-  const exportSteps=[];
+  const exportSteps=[], popupSteps=[];
   const menus=[];
   const sourceClicks=[], waitedSteps=[];
-  let addMenuOpens=0, pasteInvocations=0;
+  let addMenuOpens=0, pasteInvocations=0, nodeSelections=0, clockOffset=0;
   const dismiss=()=>{ for (const menu of menus.splice(0)) menu.el.dom.remove(); };
   globals.Ext.menu={Manager:{hideAll:dismiss}};
   const el=(parent,tid,click,{ext={},tag='div',text='',className=''}={})=>{
@@ -470,11 +515,16 @@ async function fixture(t,options={}) {
     item.FPorts=[{FCollection:outputs.map((name,index)=>({
       FGuid:'port-'+index,FType:1,data:{Socket:{Status:3}},parent:item,FCell:{parent:item.FCell,tid:tid+';'+name},
     }))}];
-    drawings.set(item.FCell,el(graph,tid,()=>{ node=item; }));
-    el(graph,tid+';Visualizers',()=>{
+    drawings.set(item.FCell,el(graph,tid,()=>{
+      node=item;
+      nodeSelections++;
+      if (options.delayedLaunch && nodeSelections===2) launcher.style.display='';
+    }));
+    const launcher=el(graph,tid+';Visualizers',()=>{
       assert.equal(node,item);
       openViews();
     });
+    if (options.delayedLaunch) launcher.style.display='none';
     return item;
   });
   node=nodes[0];
@@ -695,7 +745,10 @@ async function fixture(t,options={}) {
     const base=Object.assign(new QualityView(),{FStatus:4,FView:dom(qualityRoot),FReadyFlag:options.ready??false});
     desc.BaseView=base;
     model.FActiveViewGuid=id;
-    el(qualityRoot,prefix+';Navigation>Визуализаторы',openViews);
+    el(qualityRoot,prefix+';Navigation>Визуализаторы',()=>{
+      if (options.exportToast || options.missingHtmlChoice) popupSteps.push('views');
+      openViews();
+    });
     const toolbar=el(qualityRoot,viewTid+';tlbQualityTools');
     let active='summary', detailRows=null;
     const tabs=[];
@@ -778,12 +831,22 @@ async function fixture(t,options={}) {
       main.disabled=Boolean(options.exportDisabled);
     });
     function makeExport(root,tid,detail) {
-      let format='xlsx';
+      let format=detail?'xlsx':qualityExportFormat;
       function deliver() {
-        exportSteps.push('click:'+format+':'+(detail?'detail':active));
-        assert.ok(resolveDownload,'must subscribe before the main click');
         downloaded++;
-        resolveDownload({
+        const target=detail?'detail':active;
+        if (options.exportToast) {
+          const toastTid=viewTid+(detail?';EmbeddedBrowseView':'')+';toast';
+          const toast=ui.showInfoToast(detail?'Экспорт из Таблицы':'Экспорт из Качества данных');
+          toast.setAttribute('data-tid',toastTid);
+          toast.rect={x:20,y:90,width:200,height:28};
+          const close=el(toast,toastTid+';p.h;close',()=>{
+            popupSteps.push('closed:'+target);
+            toast.remove();
+          });
+          close.rect={x:190,y:91,width:20,height:24};
+        }
+        resolveDownload?.({
           async saveAs(path) {
             await options.beforeSaveAs?.();
             if (options.stageSymlink) await symlink(options.stageSymlink,path);
@@ -793,25 +856,51 @@ async function fixture(t,options={}) {
                 : files[format];
               await writeFile(path,options.bytes??records);
             }
+            if (options.exportToast) popupSteps.push('saved:'+target);
           },
           async failure() { return options.downloadFailure?'canceled':null; },
           async delete() { downloadDeletes++; },
         });
         resolveDownload=null;
       }
-      const button=cmp(el(root,tid,deliver,{ext:{disabled:!base.FReadyFlag || options.exportDisabled,text:'XLSX'}}));
+      const wrapper=el(root,tid,undefined,{ext:{
+        disabled:!base.FReadyFlag || options.exportDisabled,text:format.toUpperCase(),
+      }});
+      const button=cmp(wrapper);
+      const mainClick=el(wrapper,null,()=>{
+        exportSteps.push('click:'+format+':'+(detail?'detail':active));
+        if (!finishExportSwitch) deliver();
+      },{className:'x-btn-button'});
+      mainClick.rect={...wrapper.rect};
+      button.btnEl={dom:mainClick};
       button.showMenu=()=>{
-        button.menu=menu(Object.keys(files).map((value,index)=>({
+        exportSteps.push('menu:'+(detail?'detail':active));
+        const formats=options.missingHtmlChoice?['xlsx']:Object.keys(files);
+        button.menu=menu(formats.map((value,index)=>({
           suffix:index?'mn.ch-1':'mn.ch',
           label:'Экспорт в '+value.toUpperCase(),
           invoke:()=>{
             dismiss();
+            if (value===format) {
+              exportSteps.push('early:'+format);
+              deliver();
+              return;
+            }
             format=value;
+            if (!detail) qualityExportFormat=value;
             button.text=value.toUpperCase();
-            if (detail) deliver();
-            else exportSteps.push('select:'+value);
+            exportSteps.push('select:'+value);
+            finishExportSwitch=()=>{
+              wrapper.rect.x+=16;
+              wrapper.rect.width=8;
+              mainClick.rect={...wrapper.rect};
+            };
           },
         })),tid+';CheckedMenu');
+        button.menu.hide=()=>{
+          popupSteps.push('menu hidden');
+          dismiss();
+        };
       };
       return button;
     }
@@ -951,8 +1040,18 @@ async function fixture(t,options={}) {
       const value=typeof code==='string'?runInNewContext(code,globals):runInNewContext('('+code+')()',globals);
       return structuredClone(await value);
     },
-    async waitForTimeout() {
+    async waitForTimeout(ms) {
       waitedSteps.push(lastStep);
+      if (lastStep==='dq_export_done') return;
+      if (lastStep==='launch' && options.delayedLaunch) {
+        clockOffset+=ms;
+        return;
+      }
+      if (lastStep==='dq_export_trigger' && finishExportSwitch && ms>=450) {
+        finishExportSwitch();
+        finishExportSwitch=null;
+        return;
+      }
       if (lastStep==='report_show_button' && pendingSourceMenu) {
         flushSourceMenu();
         return;
@@ -969,7 +1068,16 @@ async function fixture(t,options={}) {
       }
       throw Error('Fixture unexpectedly waited at '+lastStep);
     },
-    waitForEvent() { return new Promise(resolve=>{resolveDownload=resolve;}); },
+    waitForEvent() {
+      return new Promise((resolve,reject)=>{
+        resolveDownload=resolve;
+        setImmediate(()=>{
+          if (resolveDownload!==resolve) return;
+          resolveDownload=null;
+          reject(Error('Fixture download was not triggered'));
+        });
+      });
+    },
     mouse:{
       click:async(x,y,options)=>document.elementFromPoint(x,y).click(options),
       move:async(x,y)=>document.elementFromPoint(x,y).hover?.(),
@@ -989,7 +1097,9 @@ async function fixture(t,options={}) {
     },
   };
   const execute=async code=>{
-    const result=await runInNewContext(code)(page);
+    const result=await runInNewContext(code,{Date:class extends Date {
+      static now() { return Date.now()+clockOffset; }
+    }})(page);
     if (lost && result.phase==='downloaded') {
       lost=false;
       throw Error('test transport disconnected');
@@ -1003,8 +1113,8 @@ async function fixture(t,options={}) {
     ...(group.entries.has(id)?[path]:[]),
     ...[...group.children].flatMap(([name,child])=>reportPlacements(id,child,[...path,name])),
   ];
-  return {run,runtime,artifacts,downloads:()=>downloaded,downloadDeletes:()=>downloadDeletes,exportSteps,
-    waitedSteps,pasteInvocations:()=>pasteInvocations,reportPlacements,
+  return {run,runtime,artifacts,downloads:()=>downloaded,downloadDeletes:()=>downloadDeletes,exportSteps,popupSteps,
+    waitedSteps,pasteInvocations:()=>pasteInvocations,nodeSelections:()=>nodeSelections,reportPlacements,
     cardsByPort:(nodeId='source')=>outputs.map((_,port)=>[...sourceRows]
       .filter(([,row])=>row.node===nodeId && row.port===port).map(([id])=>id)),
     clipboardIds:()=>Promise.all((clipboard?.Nodes??[]).map(card=>card.get_Guid())),

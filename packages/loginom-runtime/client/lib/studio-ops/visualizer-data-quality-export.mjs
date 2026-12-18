@@ -187,11 +187,14 @@ export async function downloadQuality(page,task,ui,alreadyOpen=false) {
   }
   const exportButton=await ui.wait('dq_export_button');
   if (!exportButton.enabled) return unavailable;
-  await ui.wait('dq_export_open');
-  const choice=await ui.wait('dq_export_format',format);
-  // The EmbeddedBrowseView uses the table export command. QualityView's menu only selects a format.
-  if (target!=='detail') await ui.mouse(choice);
-  const button=target==='detail'?choice:await ui.wait('dq_export_trigger');
+  if (exportButton.currentFormat!==format) {
+    await ui.wait('dq_export_open');
+    await ui.mouse(await ui.wait('dq_export_format',format));
+    await ui.wait('dq_export_trigger');
+    // ExtJS suppresses the main click briefly after the split menu closes.
+    await page.waitForTimeout(450);
+  }
+  const button=await ui.wait('dq_export_trigger');
   const timeout=task.deadline-Date.now()-5000;
   if (timeout<=0) throw Error('Data Quality download deadline exceeded');
   const waiting=page.waitForEvent('download',{timeout});
@@ -203,6 +206,7 @@ export async function downloadQuality(page,task,ui,alreadyOpen=false) {
     if (click.status==='rejected') throw click.reason;
     await download.saveAs(task.tempDownloadPath);
     if (await download.failure()) throw Error('Data Quality download failed');
+    await ui.wait('dq_export_done',undefined,true);
     return {format,target,file_name:task.fileName};
   } finally {
     await download.delete();

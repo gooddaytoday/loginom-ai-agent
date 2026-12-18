@@ -44,9 +44,16 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
     return id;
   }
   const exportBack=step==='views_crumb' && q.action==='export' && Boolean(view);
+  const exportDone=step==='dq_export_done';
   if (!step.startsWith('dq_') && !exportBack) return shared();
 
-  const {model,prefix,prepare}=rt.requireSession({allowNested:true});
+  let session;
+  try { session=rt.requireSession({allowNested:true}); }
+  catch (error) {
+    if (exportDone) return true;
+    throw error;
+  }
+  const {model,prefix,prepare}=session;
   const binding=prepare.chartManageBinding;
   const root=model?.FView?.el?.dom;
   const {all,one,visible,native,hitPoint,classifyOverlays,text}=rt;
@@ -56,11 +63,12 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
   const point=el=>native(el)?.isDisabled?.() || native(el)?.disabled ? null : hitPoint(el);
   const overlays=classifyOverlays();
   const clear=!overlays.hasBlockingOverlay;
-  if (binding?.id!==task.operationId || !visible(root) || tag(root)!==prefix+';ViewsForm'
-    || model.FModelNode!==binding.node.data) return null;
+  if (!binding || (!exportDone && binding.id!==task.operationId) || !visible(root)
+    || tag(root)!==prefix+';ViewsForm' || model.FModelNode!==binding.node.data) return exportDone?true:null;
   const panel=model.FPortList?.[binding.port]?.Panel;
   const quality=d=>d?.Vendor?.constructor?.name==='QualityViewVendor';
-  const desc=model.FViewDescList?.[view];
+  const activeView=exportDone?model.FActiveViewGuid:view;
+  const desc=model.FViewDescList?.[activeView];
   const selected=quality(desc) && desc.PortPanel===panel;
   const peekClipboard=()=>{
     const clipboard=globalThis.bg?.viewers?.common?.ModelViewsClipboard;
@@ -156,8 +164,25 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
       && /;ViewerCard(?:-\d+)?$/.test(tag(card)) && hitPoint(card,{double:true});
   }
   const base=desc?.BaseView, scope=base?.FView?.el?.dom;
-  if (!selected || model.FActiveViewGuid!==view || base?.constructor?.name!=='QualityView'
-    || base.FStatus!==4 || !visible(scope) || !root.contains(scope)) return exportBack?shared():null;
+  if (!selected || model.FActiveViewGuid!==activeView || base?.constructor?.name!=='QualityView'
+    || base.FStatus!==4 || !visible(scope) || !root.contains(scope))
+    return exportBack?shared():exportDone?true:null;
+  if (exportDone) {
+    for (const button of all('[data-tid]',scope).filter(el=>ends(el,'btnExport'))) {
+      const cmp=native(button), menu=cmp?.getMenu?.()??cmp?.menu;
+      if (overlays.menus.includes(menu?.el?.dom)) {
+        menu.hide();
+        return false;
+      }
+    }
+    const qualityTid=prefix+';ViewsForm;QualityView';
+    const toast=overlays.infoToasts.find(el=>
+      tag(el)===qualityTid+';toast' || tag(el)===qualityTid+';EmbeddedBrowseView;toast');
+    if (!toast) return true;
+    const close=control(toast,'toast;p.h;close');
+    if (hitPoint(close)) close.click();
+    return false;
+  }
   if (exportBack || step==='dq_ready' || step==='dq_calculate') {
     // Before calculation, Studio keeps a placeholder mask on the empty overview.
     const emptyOverviewMask=base.FReadyFlag===false && !base.FCalculating
@@ -270,7 +295,10 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
     (control(toolbar,'btnExport')??one(all('[data-tid]',scope)
       .filter(el=>ends(el,'btnExport') && !ends(el,'EmbeddedBrowseView;btnExport')),'QualityView export'));
   const cmp=native(button), menu=cmp?.getMenu?.()??cmp?.menu;
-  if (step==='dq_export_button') return clear && {enabled:Boolean(cmp && point(button))};
+  if (step==='dq_export_button') return clear && {
+    enabled:Boolean(cmp && point(button)),
+    currentFormat:(cmp?.getText?.()??cmp?.text)?.trim?.().toLowerCase()??null,
+  };
   if (step==='dq_export_open') {
     if (!clear || !cmp || !point(button)) return null;
     cmp.showMenu();
@@ -311,6 +339,7 @@ export async function runQualityManage(page,task,runtime,poll,evaluate,surface,b
   const graph=async()=>{
     if (!await read('graph')) {
       if (await read('report_has_card')) await ui.source();
+      await wait('dq_export_done',undefined,true);
       const visualizers=await read('views_crumb');
       if (visualizers) await mouse(visualizers);
       const crumb=await read('scenario_crumb');
@@ -332,11 +361,23 @@ export async function runQualityManage(page,task,runtime,poll,evaluate,surface,b
   const openViews=async scope=>{
     const bound=await wait('bind_graph',scope);
     if (bound.refusal) return bound;
-    const selected=await wait('select_node');
-    if (selected.hover) await page.mouse.move(selected.hover.x,selected.hover.y);
-    const selection=selected.hover?await wait('select_node'):selected;
-    if (selection.point) await mouse(selection.point);
-    const launch=await wait('launch');
+    const selectNode=async()=>{
+      const selected=await wait('select_node');
+      if (selected.hover) await page.mouse.move(selected.hover.x,selected.hover.y);
+      const selection=selected.hover?await wait('select_node'):selected;
+      if (selection.point) await mouse(selection.point);
+    };
+    await selectNode();
+    const launchDeadline=task.deadline-5000;
+    let launch=await poll(page,Math.min(launchDeadline,Date.now()+2000),()=>read('launch'),{label:'launch'})
+      .catch(error=>{
+        if (error.message==='Timed out waiting for launch' && Date.now()<launchDeadline) return null;
+        throw error;
+      });
+    if (!launch) {
+      await selectNode();
+      launch=await wait('launch');
+    }
     launched=true;
     returned=false;
     await mouse(launch);
