@@ -66,12 +66,16 @@ export async function changeCubeMeasures(q, before, io, plan, same, readCalculat
     const edits = q.facts ?? [];
     const missing = edits.filter(edit => !before.some(fact => !fact.is_custom && fact.source_name === edit.field));
     const inventory = missing.length ? await wait('fields') : [];
+    const unsupportedByType = {
+      1: ['sum', 'avg', 'stddev', 'sum_sq'],
+      2: ['sum', 'sum_sq'],
+      5: ['sum', 'avg', 'stddev', 'sum_sq'],
+      6: ['sum', 'avg', 'min', 'max', 'stddev', 'sum_sq'],
+    };
     for (const { field, aggregations = [] } of missing) {
       const match = inventory.find(item => item.name === field);
       if (!match || match.free === false || field === 'CountCase') return refuse('CUBE_FIELD_UNAVAILABLE');
-      if ([1, 2, 5].includes(match.type) && aggregations.some(({ agg }) => ['sum', 'avg', 'stddev', 'sum_sq'].includes(agg)))
-        return refuse('CUBE_AGGREGATION_UNSUPPORTED');
-      if (match.type === 6 && aggregations.some(({ agg }) => !['count', 'unique_count', 'null_count', 'first', 'last'].includes(agg)))
+      if (aggregations.some(({ agg }) => unsupportedByType[match.type]?.includes(agg)))
         return refuse('CUBE_AGGREGATION_UNSUPPORTED');
     }
     const names = [...before.map(fact => fact.name), ...missing.map(edit => edit.field)];

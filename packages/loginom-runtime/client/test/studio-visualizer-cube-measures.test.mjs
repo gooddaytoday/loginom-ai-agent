@@ -172,6 +172,20 @@ test('Dock reads complete native facts and applies order and displays without re
   }
 });
 
+test('Dock waits for a transient Cube overlay and refuses a persistent overlay without changes', async () => {
+  const ui = await measuresFixture();
+  ui.mask({ transient: true });
+  const result = await ui.run({ action: 'read' });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+
+  ui.mask();
+  const blocked = await ui.run({ action: 'configure', facts: [{ field: 'Budget' }] });
+  assert.equal(blocked.status, 'NOT_APPLIED');
+  assert.equal(blocked.error?.code, 'VISUALIZER_PREFLIGHT');
+  assert.equal(blocked.effect_possible, false);
+  assert.equal(ui.additions(), 0);
+});
+
 test('Dock refuses unsupported aggregations on a new Variant field before adding any facts', async () => {
   const ui = await measuresFixture();
   for (const agg of ['sum', 'avg', 'min', 'max', 'stddev', 'sum_sq']) {
@@ -198,6 +212,32 @@ test('Dock adds a new Variant field with its supported aggregations', async () =
   const variant = result.output.facts.find(fact => fact.name === 'TextA');
   assert.deepEqual(variant.aggregations.map(({ agg }) => agg), supported);
   assert.ok(variant.aggregations.every(({ displays }) => displays.some(d => d.display === 'value' && d.enabled)));
+  assert.equal(ui.additions(), 1);
+});
+
+test('Dock supports DateTime average and deviation and refuses both sums before adding any facts', async () => {
+  const ui = await measuresFixture();
+  for (const agg of ['sum', 'sum_sq']) {
+    const result = await ui.run({
+      action: 'configure',
+      facts: [{ field: 'Budget' }, { field: 'Day', aggregations: [{ agg, displays: ['value'] }] }],
+    });
+    assert.deepEqual({
+      status: result.status, code: result.error?.code, effect_possible: result.effect_possible, additions: ui.additions(),
+    }, {
+      status: 'NOT_APPLIED', code: 'CUBE_AGGREGATION_UNSUPPORTED', effect_possible: false, additions: 0,
+    }, agg);
+  }
+
+  const result = await ui.run({
+    action: 'configure',
+    facts: [{ field: 'Day', aggregations: ['avg', 'stddev'].map(agg => ({ agg, displays: ['value'] })) }],
+  });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  const fact = result.output.facts.find(fact => fact.name === 'Day');
+  assert.deepEqual(fact.aggregations.map(({ agg }) => agg),
+    ['avg', 'stddev', 'count', 'min', 'max', 'unique_count', 'null_count', 'first', 'last']);
+  assert.ok(fact.aggregations.slice(0, 2).every(({ displays }) => displays.some(d => d.display === 'value' && d.enabled)));
   assert.equal(ui.additions(), 1);
 });
 
@@ -528,14 +568,20 @@ async function measuresFixture({
   class CubeView {}
   class ViewsForm {}
   class CubeViewVendor {}
-  const fields = f.makeStore(Object.entries({ Shop: 5, Budget: 4, RankAmt: 4, TextA: 6 })
+  const fields = f.makeStore(Object.entries({ Shop: 5, Budget: 4, RankAmt: 4, TextA: 6, Day: 2 })
     .map(([Name, DataType]) => ({ data: { Name, DataType } })));
+  const aggregationIndexes = {
+    1: [1, 3, 4, 7, 8, 9, 10],
+    2: [1, 2, 3, 4, 5, 7, 8, 9, 10],
+    5: [1, 3, 4, 7, 8, 9, 10],
+    6: [1, 7, 8, 9, 10],
+  };
   const tp = {
     FCachedCubeView: cache, FCaseStore: store,
     OnAddMenuSelect(menu, field) {
       additions++;
       const { Name, DataType } = field.data;
-      const indexes = DataType === 6 ? [1, 7, 8, 9, 10] : CUBE_AGGREGATIONS.map((_, i) => i);
+      const indexes = aggregationIndexes[DataType] ?? CUBE_AGGREGATIONS.map((_, i) => i);
       const fact = make(Name, DataType, indexes);
       facts.push(fact);
       draft.childNodes.push(record(fact, draft));
@@ -649,10 +695,15 @@ async function measuresFixture({
   });
   render();
   let time = Date.now(), opId = 0;
+  let transientMask;
   class Clock extends Date { static now() { return time; } }
   const page = {
     evaluate: async code => structuredClone(await runInNewContext(code, { ...f.globals, Date: Clock })),
-    waitForTimeout: async ms => { time += ms; },
+    waitForTimeout: async ms => {
+      time += ms;
+      transientMask?.remove();
+      transientMask = undefined;
+    },
     mouse: { click: async (x, y) => document.elementFromPoint(x, y).activate() },
   };
   const runtime = createActionRuntime({
@@ -660,6 +711,10 @@ async function measuresFixture({
     execute: code => runInNewContext(code, { Date: Clock })(page),
   });
   return { facts: () => facts, applies: () => applies, additions: () => additions, proof: () => prepReceipt.cubeProof?.result,
+    mask({ transient = false } = {}) {
+      const mask = addElement(document.body, 'div', { className: 'x-mask x-border-box' });
+      if (transient) transientMask = mask;
+    },
     run: settings => runtime.runStudioOp(findStudioOp('dock_visualizer_cube_measures'), {
       operation_id: 'measures-' + (++opId), document_id, workflow_id: workflow_ref.workflow_id, node_id: node.FGuid,
       output_port: 'Output_Data-0', return_to_scenario: false, ...settings,

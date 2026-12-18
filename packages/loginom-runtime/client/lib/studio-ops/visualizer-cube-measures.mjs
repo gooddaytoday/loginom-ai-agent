@@ -98,7 +98,8 @@ export const CUBE_MEASURES_TOOL = {
     'The response budget can shorten the matrix sample and omit disabled items or whole facts, flagged by matrix.rows_truncated and facts_truncated.',
     'configure accepts facts, fact_order, replace and uncheck_all. Use unambiguous names for fact_order. Hiding keeps the fact and its filter.',
     'Per fact, configure accepts check_all or uncheck_all followed by explicit aggregation displays and display_order.',
-    'Numeric-only aggregations are unavailable on text, dates and booleans. Studio checks aggregation compatibility per field.',
+    'DateTime excludes sum and sum_sq. Boolean and String exclude sum, avg, stddev and sum_sq.',
+    'Variant supports only count, unique_count, null_count, first and last.',
     'add_calculated needs name, data_type and expression. Optional label, agg_icon and displays default to the name, custom_value and [value].',
     'An ordinary and a calculated fact can share a name. Calculated names must be distinct from CountCase and other calculated names, ignoring case.',
     'edit_calculated accepts name and new_name or changes to label, data_type, agg_icon, expression or displays. Omitted values persist.',
@@ -285,7 +286,14 @@ async function runCubeMeasures(page, task, runtime, poll, evaluate, surface, ope
   const io = { wait, click, write, inspect, need, mouse, dirty: () => changed, reset: value => { changed = value; } };
   if (task.verifyOnly) return inspect('recover');
   try {
-    const target = await inspect('target');
+    let target = await inspect('target');
+    if (target?.busy) {
+      const deadline = Math.min(task.deadline - 5000, Date.now() + 2000);
+      ({ target } = await poll(page, deadline, async () => {
+        const next = await inspect('target');
+        return next?.busy ? null : { target: next };
+      }, { label: 'target' }));
+    }
     if (!target || target.refusal) return await refusal(target?.refusal ?? 'VISUALIZER_SCENARIO_REQUIRED');
     ({ port } = target);
     opened = target.gallery === true;

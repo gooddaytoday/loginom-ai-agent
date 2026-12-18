@@ -30,8 +30,9 @@ and is available for `configure` and `add_calculated`.
   lists the displays to place first, including disabled displays.
 - The eleven aggregation keys are `sum`, `count`, `avg`, `min`, `max`,
   `stddev`, `sum_sq`, `unique_count`, `null_count`, `first`, `last`.
-  The built-in `CountCase` supports `count`. Numeric aggregations like
-  `sum`, `avg`, `stddev` and `sum_sq` are unavailable on text, dates and booleans.
+  The built-in `CountCase` supports `count`. `datetime` excludes `sum` and
+  `sum_sq`. `boolean` and `string` also exclude `avg` and `stddev`.
+  `variant` supports only `count`, `unique_count`, `null_count`, `first` and `last`.
 - The display keys are `value`, `pct_row`, `pct_col`, `pct_parent_row`,
   `pct_parent_col` and `pct_total`. An empty `displays` clears the checks.
   Hiding a fact retains its definition, settings and filter. Omitted facts
