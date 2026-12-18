@@ -67,6 +67,15 @@ test('explicit duplicate addition, rename, clone, copy, cut, paste and scoped de
   assert.equal((await f.run({action:'card_paste'})).error?.code,'DQ_CLIPBOARD_EMPTY');
 });
 
+test('can add the first card when Studio has no card descriptor collection yet',async t=>{
+  const f=await fixture(t,{empty:true});
+  assert.equal((await success(f,'cards_list')).cards_total,0);
+  const added=await success(f,'card_add');
+  assert.deepEqual((await success(f,'cards_list')).cards.map(row=>row.view_guid),[added.view_guid]);
+  await success(f,'card_delete',{view_guid:added.view_guid});
+  assert.equal((await success(f,'cards_list')).cards_total,0);
+});
+
 test('refuses variable, tree, inactive and incompatible outputs',async t=>{
   const f=await fixture(t);
   for (const [output_port,code] of [['Output_Var-3','VARIABLE_PORT'],['Output_DataTree-2','TREE_PORT']])
@@ -272,7 +281,7 @@ async function fixture(t,options={}) {
   class QualityViewVendor {}
   class ChartViewVendor {}
   class QualityView {}
-  const sourceRows=new Map([[first,{name:'Качество данных',port:0}]]);
+  const sourceRows=new Map(options.empty?[]:[[first,{name:'Качество данных',port:0}]]);
   if (options.other) sourceRows.set(second,{name:'Chart',port:0,other:true});
   const reportsTree=Object.assign(new ReportsTreeNode(),{ParentNode:pkg,entries:new Set(),children:new Map()});
   const getGroup=(parent,name)=>parent.children.get(name);
@@ -291,6 +300,7 @@ async function fixture(t,options={}) {
   el(graph,nodeTid+';Visualizers',openViews);
 
   function drawCards(root,model,rows) {
+    if (!rows.size && options.empty) return;
     model.FViewDescList={};
     for (const [id,row] of rows) {
       const panel=model.FPortList?.[ports[row.port].FGuid]?.Panel;

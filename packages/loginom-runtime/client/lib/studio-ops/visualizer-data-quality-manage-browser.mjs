@@ -20,7 +20,7 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
     const result=await shared();
     if (!result) return null;
     const {model,prepare}=rt.requireSession({allowNested:true});
-    prepare.chartManageBinding.qualityGuids=Object.entries(model.FViewDescList)
+    prepare.chartManageBinding.qualityGuids=Object.entries(model.FViewDescList??{})
       .filter(([,desc])=>desc.Vendor?.constructor?.name==='QualityViewVendor').map(([id])=>id);
     return {...result,allIds:result.cards.map(row=>row.view_guid),
       cards:result.cards.filter(row=>row.kind==='Quality')};
@@ -33,7 +33,7 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
     const id=model.FActiveViewGuid;
     if (!id || binding?.node?.FGuid!==q.node_id || binding.ports[q.output_port]!==binding.port) return null;
     const panel=model.FPortList?.[binding.port]?.Panel;
-    const matches=Object.entries(model.FViewDescList).filter(([,desc])=>
+    const matches=Object.entries(model.FViewDescList??{}).filter(([,desc])=>
       desc.PortPanel===panel && desc.Vendor?.constructor?.name==='QualityViewVendor');
     if (q.view_guid?q.view_guid!==id:matches.length!==1) return null;
     const desc=matches.find(([guid])=>guid===id)?.[1];
@@ -73,6 +73,10 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
     if (!tile || native(tile)?.disabled || native(tile)?.isDisabled?.())
       return {refusal:'VISUALIZER_INCOMPATIBLE_OUTPUT'};
     return point(tile);
+  }
+  if (step==='dq_deleted') {
+    const inventory=await shared('cards');
+    return inventory && arg.every(id=>!Object.hasOwn(model.FViewDescList??{},id));
   }
   if (step==='dq_added' || step==='dq_pasted') {
     const inventory=await shared('cards');
@@ -327,7 +331,7 @@ export async function runQualityManage(page,task,runtime,poll,evaluate,surface,b
       } else {
         await click('button_point',nativeDeleteAll?'btnDeleteAll':'btnDelete');
         await mutate('delete_yes');
-        await wait('deleted',selected);
+        await wait('dq_deleted',selected);
         details=all?{deleted_total:selected.length}:{deleted_view_guids:selected};
       }
     }
