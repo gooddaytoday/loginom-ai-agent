@@ -105,6 +105,56 @@ test('viewport zooms, pans, resets, and keeps the selected area on reopen',async
   assert.deepEqual(await configure({zoom_action:'reset_all'}),baseline);
 });
 
+test('a box zoom with a subpixel edge is refused before editing the chart',async()=>{
+  const f=chartFixture();
+  const baseline=await f.run({series_add:[{y:'Value'}],viewport:{drag_mode:'pan'}});
+  assert.equal(baseline.status,'SUCCEEDED',JSON.stringify(baseline.error));
+  assert.equal(baseline.output.viewport.drag_mode,'pan');
+  for (const box_zoom of [{x0:0.5,x1:0.5004},{x0:0.25,x1:0.75,y0:0.5,y1:0.5004}]) {
+    const result=await f.run({options:{title:'Keep original'},viewport:{box_zoom}});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.effect_possible,false);
+  }
+  const read=await f.run({action:'read'});
+  assert.equal(read.output.options.title,baseline.output.options.title);
+  assert.deepEqual(read.output.viewport,baseline.output.viewport);
+});
+
+test('horizontal chart reads the category and value ranges from their rotated axes',async()=>{
+  const f=chartFixture();
+  const added=await f.run({horizontal:true,series_add:[{y:'Value'},{y:'Upper',axis:'right'}]});
+  assert.equal(added.status,'SUCCEEDED',JSON.stringify(added.error));
+  const read=await f.run({action:'read'});
+  assert.equal(read.status,'SUCCEEDED',JSON.stringify(read.error));
+  assert.deepEqual(read.output.viewport,{
+    drag_mode:'zoom',x_range:[0,10],left_range:[0,20],right_range:[0,40],
+    x_autorange:true,left_autorange:true,right_autorange:true,
+  });
+});
+
+test('horizontal chart resets value axes and confirms gestures along the screen axes',async()=>{
+  const f=chartFixture();
+  const added=await f.run({
+    horizontal:true,series_add:[{y:'Value'},{y:'Upper',axis:'right'}],viewport:{zoom_action:'zoom_in'},
+  });
+  assert.equal(added.status,'SUCCEEDED',JSON.stringify(added.error));
+  const reset=await f.run({viewport:{zoom_action:'reset_y'}});
+  assert.equal(reset.status,'SUCCEEDED',JSON.stringify(reset.error));
+  assert.deepEqual(reset.output.viewport,{
+    drag_mode:'zoom',x_range:[2.5,7.5],left_range:[0,20],right_range:[0,40],
+    x_autorange:false,left_autorange:true,right_autorange:true,
+  });
+  const box=await f.run({viewport:{box_zoom:{x0:0.25,x1:0.75}}});
+  assert.equal(box.status,'SUCCEEDED',JSON.stringify(box.error));
+  assert.deepEqual(box.output.viewport,{
+    drag_mode:'zoom',x_range:[2.5,7.5],left_range:[5,15],right_range:[10,30],
+    x_autorange:false,left_autorange:false,right_autorange:false,
+  });
+  const pan=await f.run({viewport:{pan:{dy:0.5}}});
+  assert.equal(pan.status,'SUCCEEDED',JSON.stringify(pan.error));
+  assert.deepEqual(pan.output.viewport,{...box.output.viewport,drag_mode:'pan',x_range:[5,10]});
+});
+
 test('navigator drags each handle and translates the selected interval',async()=>{
   const f=chartFixture();
   await f.run({series_add:[{y:'Value'}],options:{navigator:true}});
@@ -864,7 +914,6 @@ function chartFixture({
   const sliderLeft=el(plot,null), sliderRight=el(plot,null);
   dragArea.rect={x:170,y:100,width:400,height:300};
   sliderBG.rect={x:170,y:450,width:400,height:36};
-  const layoutAxes=['xaxis','yaxis','yaxis2'];
   const initialRanges=[[0,10],[0,20],[0,40]];
   const viewRanges=initialRanges.map(range=>[...range]);
   const autorange=[true,true,true];
@@ -940,6 +989,7 @@ function chartFixture({
     const axis={type:['linear','log','date'][axes[0].scale],
       ticktext:base.FParametresLinks.LabelsColumnName?['A','B','C']:[]};
     plot._fullLayout={dragmode:dragMode,[horizontal?'yaxis':'xaxis']:axis};
+    const layoutAxes=horizontal?['yaxis','xaxis','xaxis2']:['xaxis','yaxis','yaxis2'];
     for (const [i,key] of layoutAxes.entries()) {
       plot._fullLayout[key]={...plot._fullLayout[key],range:viewRanges[i],autorange:autorange[i]};
     }
@@ -1235,14 +1285,17 @@ function chartFixture({
         else if (hit===slideBox) setRange(0,[min+dx/40,max+dx/40]);
         else {
           assert.equal(hit,dragArea);
+          const horizontal=base.FParametres.Data.Inverted;
+          const rect=dragArea.rect;
           viewRanges.forEach(([lo,hi],i)=>{
-            const delta=i?dy:dx;
+            const alongY=horizontal?i===0:i!==0;
+            const delta=alongY?dy:dx;
             if (!delta) return;
-            const size=i?300:400;
+            const size=alongY?rect.height:rect.width;
             const shift=(hi-lo)*delta/size;
             if (dragMode==='pan') setRange(i,[lo+shift,hi+shift]);
             else {
-              const offset=((i?y-100:x-170)/size)*(hi-lo);
+              const offset=(alongY?y-rect.y:x-rect.x)/size*(hi-lo);
               setRange(i,[lo+offset,lo+offset+shift]);
             }
           });

@@ -11,7 +11,10 @@ export function chartUi(rt,step,arg,{base,chartRoot,component,ending,button,reco
       typeof value==='string'?value.slice(0,160):Number.isFinite(value)||typeof value==='boolean'?value:null):null,
     auto:typeof axis?.autorange==='boolean'?axis.autorange:null,
   });
-  const x=readAxis(layout?.xaxis), left=readAxis(layout?.yaxis), right=readAxis(layout?.yaxis2);
+  const horizontal=Boolean(base.FParametres?.Data?.Inverted);
+  const x=readAxis(layout?.[horizontal?'yaxis':'xaxis']);
+  const left=readAxis(layout?.[horizontal?'xaxis':'yaxis']);
+  const right=readAxis(layout?.[horizontal?'xaxis2':'yaxis2']);
   const viewport={
     drag_mode:mode==='pan' || !mode && cmp('btnHand')?.pressed?'pan':'zoom',
     x_range:x.range,left_range:left.range,right_range:right.range,
@@ -22,14 +25,16 @@ export function chartUi(rt,step,arg,{base,chartRoot,component,ending,button,reco
     const {before,test}=arg;
     const axes=['x','left','right'];
     const same=axis=>JSON.stringify(before[axis+'_range'])===JSON.stringify(viewport[axis+'_range']);
-    const sameY=same('left') && same('right');
+    const sameX=same('x'), sameY=same('left') && same('right');
     const reset=axis=>!viewport[axis+'_range'] || viewport[axis+'_autorange']===true || !same(axis);
-    if (test==='reset_y') return same('x') && reset('left') && reset('right');
+    if (test==='reset_y') return sameX && reset('left') && reset('right');
     if (test==='reset_all') return axes.every(reset);
-    if (test==='box_x' || test==='pan_x') return !same('x') && sameY;
-    if (test==='box_y' || test==='pan_y') return same('x') && !sameY;
-    if (test==='box_xy' || test==='pan_xy') return !same('x') && !sameY;
-    if (test==='navigator') return !same('x');
+    // Box and pan coordinates follow the screen, even when the logical axes are rotated.
+    const sameWidth=horizontal?sameY:sameX, sameHeight=horizontal?sameX:sameY;
+    if (test==='box_x' || test==='pan_x') return !sameWidth && sameHeight;
+    if (test==='box_y' || test==='pan_y') return sameWidth && !sameHeight;
+    if (test==='box_xy' || test==='pan_xy') return !sameWidth && !sameHeight;
+    if (test==='navigator') return !sameX;
     const span=range=>{
       const numeric=value=>typeof value==='number'?value:Date.parse(value);
       return range?Math.abs(numeric(range[1])-numeric(range[0])):NaN;
@@ -202,7 +207,7 @@ export async function applyChartUi(page,{q,expected,wait,click,mutate}) {
     await observe(before,zoom);
   }
   const drag=async({from,to},test)=>{
-    if (Math.hypot(to.x-from.x,to.y-from.y)<1) return;
+    if (!test.startsWith('box_') && Math.hypot(to.x-from.x,to.y-from.y)<1) return;
     const before=await wait('viewport_state');
     await page.mouse.move(from.x,from.y);
     await mutate(async()=>{

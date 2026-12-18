@@ -127,7 +127,7 @@ export function planChart(task,state,fields,normalize) {
   const {viewport,fields_panel:panel}=request;
   if (viewport) {
     const {box_zoom:box,pan,navigator,drag_mode}=viewport;
-    const validPair=(start,end)=>start===undefined && end===undefined || start<end;
+    const validPair=(start,end)=>start===undefined && end===undefined || end>=start+0.002;
     if (box && (pan || drag_mode==='pan' || !validPair(box.x0,box.x1)
         || !validPair(box.y0,box.y1) || box.x0===undefined && box.y0===undefined)
       || pan && (drag_mode==='zoom' || !pan.dx && !pan.dy)
