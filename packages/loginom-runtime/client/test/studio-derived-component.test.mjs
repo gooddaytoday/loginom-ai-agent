@@ -557,7 +557,7 @@ test('create ignores a targets warning from an earlier Apply',async()=>{
   assert.deepEqual(f.gestures,['select','derive','apply']);
 });
 
-function definitionFixture({nested=false,innerModule=false,warning,deletion,recreate=false}={}) {
+function definitionFixture({nested=false,innerModule=false,warning,deletion,recreate=false,twoVendors=false}={}) {
   const f=createStudioFixture({documentId:'doc',workflowId:'wf'});
   const model=f.controller.FController;
   const {metadata}=f.workspaceContext.studioWorkspace;
@@ -581,14 +581,25 @@ function definitionFixture({nested=false,innerModule=false,warning,deletion,recr
   const records=[{data:{Title:item.DisplayName,Data:item,Deletable:false}}];
   const outerRecords=[{data:{Title:'Outer definition',Data:{VendorGuid:'outer-vendor'},Deletable:true}}];
   let selected=[];
+  if (twoVendors) {
+    const used={...item,VendorGuid:'used-vendor',DisplayName:'Used definition'};
+    items.unshift(used);
+    records.push({data:{Title:used.DisplayName,Data:used,Deletable:false}});
+    selected=[records[1]];
+  }
   f.addElement(root,'div',{tid:'ListView',ext:{
     getStore:()=>f.makeStore(f.controller.Node.data.node===outerVendors?outerRecords:records),
-    getSelectionModel:()=>({getSelection:()=>selected}),
+    getSelectionModel:()=>({
+      getSelection:()=>selected,
+      select:rows=>{selected=Array.isArray(rows)?rows:[rows];},
+      deselectAll:()=>{selected=[];},
+    }),
   }});
   const button=(parent,tid,click)=>{
     f.addElement(parent,'button',{tid,ext:{}}).click=click;
   };
   button(root,'title_0',()=>{selected=[records[0]];});
+  if (twoVendors) button(root,'title_1',()=>{selected=[records[1]];});
   const addWarning=()=>f.addElement(f.document.body,'div',{className:warningClass,text:targetsWarning});
   if (warning==='stale') addWarning();
   button(root,'btnSetup',()=>{
@@ -629,7 +640,9 @@ function definitionFixture({nested=false,innerModule=false,warning,deletion,recr
     records.pop();
   };
   let deleteClicks=0;
-  const deleteButton=f.addElement(root,'button',{tid:'btnDelete',ext:{isDisabled:()=>deletion==='disabled'}});
+  const deleteButton=f.addElement(root,'button',{tid:'btnDelete',ext:{
+    isDisabled:()=>deletion==='disabled' || (twoVendors && selected[0]!==records[0]),
+  }});
   deleteButton.click=()=>{
     deleteClicks++;
     if (deletion==='alert') return refuseDelete();
@@ -695,8 +708,21 @@ function definitionFixture({nested=false,innerModule=false,warning,deletion,recr
   const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},...f.workspaceContext,
     execute:code=>runInNewContext(code)({evaluate:async expr=>structuredClone(await scope.eval(expr)),mouse:{click:pointer}}),
   });
-  return {run:change=>runtime.runStudioOp(op,request(change)),nav,vendors,workflow:f.workflow,item,items,get deleteClicks(){return deleteClicks;},get recreated(){return recreated;}};
+  return {run:change=>runtime.runStudioOp(op,request(change)),nav,vendors,workflow:f.workflow,item,items,
+    get selectedVendorIds(){return selected.map(row=>row.data.Data.VendorGuid);},
+    get deleteClicks(){return deleteClicks;},get recreated(){return recreated;}};
 }
+
+test('list reads the Delete button for each local definition and restores the original selection',async()=>{
+  const f=definitionFixture({twoVendors:true});
+  const result=await f.run({kind:'list'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(Object.fromEntries(result.output.vendors.map(vendor=>[vendor.vendor_id,vendor.deletable])),{
+    vendor:true,'used-vendor':false,
+  });
+  assert.deepEqual(f.selectedVendorIds,['used-vendor']);
+  assert.equal(f.deleteClicks,0);
+});
 
 test('delete_vendor uses the enabled Studio button despite Deletable=false',async()=>{
   const f=definitionFixture();

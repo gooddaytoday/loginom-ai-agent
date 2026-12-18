@@ -1017,20 +1017,44 @@ async function manageInStudio(api) {
   const {cmp,values}=await rows();
   const selection=cmp.getSelectionModel?.()??cmp.getView?.()?.getSelectionModel?.();
   const deleteButton=()=>matching('btnDelete',root);
-  canDeleteRow=row=>{
-    if (!row || selection?.getSelection?.()[0]!==row) return undefined;
-    const button=deleteButton();
-    return button ? !unavailable(button) : undefined;
-  };
   const localIds=await Promise.all(local.map(async item=>normalize(await item.VendorGuid)));
   const byId=vendorId=>values.find(row=>row.guid===normalize(vendorId));
   if (change.kind==='list') {
+    const deletable=new Map();
+    if (pkg.ReadOnly===false) {
+      guard();
+      const original=selection.getSelection().slice();
+      try {
+        for (const id of localIds) {
+          const row=byId(id)?.row;
+          if (!row) continue;
+          const selected=selection.getSelection();
+          if (selected.length!==1 || selected[0]!==row) selection.select(row);
+          const current=selection.getSelection();
+          if (current.length!==1 || current[0]!==row) refuse('DERIVED_VENDOR_SELECTION_UNVERIFIED');
+          const button=deleteButton();
+          deletable.set(row,Boolean(button && !unavailable(button)));
+        }
+      } finally {
+        const selected=selection.getSelection();
+        if (selected.length!==original.length || selected.some((row,i)=>row!==original[i])) {
+          if (original.length) selection.select(original);
+          else selection.deselectAll();
+        }
+      }
+    }
+    canDeleteRow=row=>pkg.ReadOnly===false ? deletable.get(row) : false;
     if (paletteRows) return {vendors:await Promise.all(paletteRows.map(record=>{
       const guid=normalize(record.data.vendorGuid);
       return describe(local[localIds.indexOf(guid)],record,byId(guid)?.row);
     }))};
     return {vendors:await Promise.all(local.map((item,i)=>describe(item,null,byId(localIds[i])?.row)))};
   }
+  canDeleteRow=row=>{
+    if (!row || selection?.getSelection?.()[0]!==row) return undefined;
+    const button=deleteButton();
+    return button ? !unavailable(button) : undefined;
+  };
   const old=byId(change.vendor_id);
   if (!old) refuse('DERIVED_VENDOR_READONLY');
   const select=()=>{
