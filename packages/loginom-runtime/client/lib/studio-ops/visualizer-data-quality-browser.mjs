@@ -1,6 +1,6 @@
 export function qualityViewSurface(ctx, quality, planSelection, snapshot, project, validThreshold) {
-  const {rt, task, step, arg, base, root, prepare} = ctx;
-  const {need, visible, all, one, native, hitPoint, classifyOverlays, readCompleteStoreRows} = rt;
+  const {rt, task, step, arg, base, root, prepare, overlays} = ctx;
+  const {need, visible, all, one, native, hitPoint, readCompleteStoreRows} = rt;
   const q = task.parameters;
   const refusal = code => ({refusal: code});
   const dom = cmp => cmp?.el?.dom;
@@ -50,7 +50,7 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     const active = cmp?.getActiveItem?.() ?? menuItems.find(item => item.checked === true);
     return Object.keys(modeValues(key)).find(mode => modeItem(key, mode) === id(active)) ?? null;
   };
-  const overlay = classifyOverlays();
+  const overlay = overlays();
   const settingsDialog = one(overlay.dialogs.filter(el => native(el)?.$className ===
     'bg.viewers.dataquality.view.QualityViewSettings'
     || /(?:^|;)(?:ModalWindow_)?QualityViewSettings(?:-\d+)?$/.test(tid(el))), 'Data Quality settings');
@@ -210,7 +210,7 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     const dismiss = (kind, point) => point && !arg.includes(kind) ? {kind, point} : null;
     const modal = miss ?? settingsDialog;
     if (modal) {
-      const {foreignDialogs, blockingMasks} = classifyOverlays({expectedModal: modal, ownedWizard: root});
+      const {foreignDialogs, blockingMasks} = overlays({expectedModal: modal, ownedWizard: root});
       if (foreignDialogs.length || blockingMasks.length) return null;
       return miss ? dismiss('message', hitPoint(rt.inside(miss, 'msgbox;tlb;ok')))
         : dismiss('settings', button(component(settingsDialog, 'btnCancel')));
@@ -231,7 +231,7 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
   function settingsStep() {
     if (step === 'settings_closed') return !settingsDialog && !overlay.hasBlockingOverlay;
     if (!settingsDialog || base.FCalculating) return null;
-    const own = classifyOverlays({expectedModal: settingsDialog, ownedWizard: root});
+    const own = overlays({expectedModal: settingsDialog, ownedWizard: root});
     if (own.hasBlockingOverlay || own.errorDialogs.length) return null;
     if (step === 'settings_button') return button(component(settingsDialog, arg));
     // Both tabs can be mounted while only one is visible. Resolve the settings
@@ -450,7 +450,7 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     if (overlay.menus.some(el => el !== menu && !menu?.contains(el))) return null;
     if (step === 'search_state') {
       const miss = searchMessage();
-      if (miss && !classifyOverlays({expectedModal: miss}).foreignDialogs.length) {
+      if (miss && !overlays({expectedModal: miss}).foreignDialogs.length) {
         const dismiss = hitPoint(rt.inside(miss, 'msgbox;tlb;ok'));
         if (dismiss) return {dismiss};
       }

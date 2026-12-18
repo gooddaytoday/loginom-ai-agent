@@ -251,9 +251,10 @@ async function runQuality(page, task, runtime, poll, evaluate, surface, open, se
       port = target.port;
     }
     const card = await open(target, q, {wait, click, select, selectNode: async () => {
-      const {point, hover} = await wait('select_node');
-      if (hover) await page.mouse.move(hover.x, hover.y);
-      if (point) await mouse(point);
+      const selected = await wait('select_node');
+      if (selected.hover) await page.mouse.move(selected.hover.x, selected.hover.y);
+      const selection = selected.hover ? await wait('select_node') : selected;
+      if (selection.point) await mouse(selection.point);
     }});
     if (card.refusal) return await refuse(card.refusal);
     ({view, created} = card);
