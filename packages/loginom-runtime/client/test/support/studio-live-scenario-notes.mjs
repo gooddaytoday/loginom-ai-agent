@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {noteStyles} from '../../lib/studio-ops/scenario-notes-helpers.mjs';
+import {noteStyles, snapNoteGrid} from '../../lib/studio-ops/scenario-notes-helpers.mjs';
 import {runLive} from './studio-live.mjs';
 
 // A clean draft under the existing live runner's Save and Save As counters.
@@ -15,9 +15,14 @@ export async function scenarioNotesCases({page, run}) {
     const app = globalThis.bg.app;
     const controller = app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller;
     const diagram = controller.FController.FDiagram;
+    const calculator = diagram.FNodes.FCollection.find(node => node.FIconCls === 'bg-vendor-icon-calcdata');
+    const owner = calculator?.FCell?.geometry;
+    const offset = calculator?.Comment?.GetNote?.()?.FCell?.geometry?.offset;
     return {
       annotations: diagram.FAnnotation.FCollection.map(note => note.FGuid),
-      calculator: diagram.FNodes.FCollection.find(node => node.FIconCls === 'bg-vendor-icon-calcdata')?.FGuid,
+      calculator: calculator?.FGuid,
+      calculatorPosition: owner && {x: owner.x, y: owner.y},
+      calloutPosition: owner && offset && {x: owner.x + offset.x, y: owner.y + offset.y},
     };
   });
 
@@ -75,6 +80,25 @@ export async function scenarioNotesCases({page, run}) {
     step('comment-preview', 'read', {node_id, include_preview: true}, {preview: {text: 'Выноска'}}),
     step('comment-resize', 'comment_set', {node_id, size: {width: 240, height: 120}},
       {comment: {size: {width: 240, height: 120}}}),
+  );
+  const {calculatorPosition, calloutPosition} = await ids();
+  assert.ok(calculatorPosition && calloutPosition);
+  const size = {width: 240, height: 120};
+  const offset = {dx: 32, dy: 24};
+  await cases(
+    step('comment-offset', 'comment_set', {node_id, offset},
+      {comment: {node_id, size, position: {
+        x: snapNoteGrid(calloutPosition.x + offset.dx), y: snapNoteGrid(calloutPosition.y + offset.dy),
+      }}}),
+  );
+  assert.deepEqual((await ids()).calculatorPosition, calculatorPosition);
+  const position = {x: 800, y: 400};
+  await cases(
+    step('comment-position', 'comment_set', {node_id, position},
+      {comment: {node_id, size, position}}),
+  );
+  assert.deepEqual((await ids()).calculatorPosition, calculatorPosition);
+  await cases(
     step('comment-collapse', 'comment_set', {node_id, expanded: false}, {comment: {expanded: false}}),
     step('comment-expand', 'comment_set', {node_id, expanded: true}, {comment: {expanded: true}}),
     step('comment-min-size', 'comment_set', {node_id, size: {width: 100, height: 40}},

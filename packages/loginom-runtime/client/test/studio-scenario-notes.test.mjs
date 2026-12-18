@@ -448,6 +448,69 @@ test('blank comment is refused and Markdown no-op leaves the package clean', asy
   assert.equal(same.output.changed, false);
 });
 
+test('reads and moves a relative callout without moving its selected owner', async () => {
+  const ui = drawingFixture();
+  const nodeTid = ui.prefix + ';Graph;Calculator';
+  const shape = ui.addElement(ui.graph.container, 'g', {tid: nodeTid});
+  const drawing = ui.addElement(ui.graph.container, 'g', {tid: nodeTid + ';Note'});
+  const geometry = {x: 0, y: 0, relative: true, offset: {x: 80, y: -80}, width: 100, height: 64};
+  const callout = {FRawValue: 'callout', FIsExpanded: true, FCell: {geometry}};
+  const ownerGeometry = {x: 720, y: 480, width: 56, height: 76};
+  const node = {
+    FGuid: 'node-1', FCell: {shape, geometry: ownerGeometry}, Comment: {GetNote: () => callout},
+  };
+  ui.nodes.push(node);
+  ui.graph.container.rect = {x: 0, y: 0, width: 1200, height: 800};
+  drawing.rect = {x: 800, y: 400, width: 100, height: 64};
+  ui.graph.view.scale = 1;
+  let selected = [node.FCell, callout.FCell];
+  const gestures = [];
+  ui.graph.getSelectionCells = () => selected;
+  ui.graph.setSelectionCell = cell => {
+    selected = [cell];
+    gestures.push(['select', cell]);
+  };
+  let start;
+  ui.page.mouse = {
+    move(x, y, options) {
+      if (!options) {
+        start = {x, y};
+        return;
+      }
+      const dx = x - start.x, dy = y - start.y;
+      for (const cell of selected) {
+        const point = cell.geometry.relative ? cell.geometry.offset : cell.geometry;
+        point.x += dx;
+        point.y += dy;
+      }
+      drawing.rect.x += dx;
+      drawing.rect.y += dy;
+    },
+    down() { gestures.push(['drag', ...selected]); },
+    up() {},
+  };
+  ui.globals.setTimeout = () => { throw Error('Callout position did not settle'); };
+
+  const node_id = node.FGuid;
+  const position = {x: 800, y: 400};
+  const read = await run(ui, 'read');
+  assert.equal(read.status, 'SUCCEEDED', read.error?.code);
+  assert.deepEqual(read.output.comments[0].position, position);
+
+  const moved = await run(ui, 'comment_set', {node_id, offset: {dx: 32, dy: 24}});
+  assert.deepEqual(ownerGeometry, {x: 720, y: 480, width: 56, height: 76});
+  assert.deepEqual(gestures, [['select', callout.FCell], ['drag', callout.FCell]]);
+  assert.deepEqual(geometry.offset, {x: 112, y: -56});
+  assert.equal(moved.status, 'SUCCEEDED', moved.error?.code);
+  assert.deepEqual(moved.output.comment.position, {x: 832, y: 424});
+
+  const restored = await run(ui, 'comment_set', {node_id, position});
+  assert.equal(restored.status, 'SUCCEEDED', restored.error?.code);
+  assert.deepEqual(restored.output.comment.position, position);
+  assert.deepEqual(geometry.offset, {x: 80, y: -80});
+  assert.deepEqual(ownerGeometry, {x: 720, y: 480, width: 56, height: 76});
+});
+
 test('an unselected callout resizes to 100 by 40 and stays expanded', async () => {
   const ui = drawingFixture();
   const nodeTid = ui.prefix + ';Graph;Calculator';

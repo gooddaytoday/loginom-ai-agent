@@ -171,19 +171,21 @@ export function createNotesGeometry({rt, graph, canvas, guard, drawing, noteDraw
   };
   const move = async function* (targets, position, delta, commentOwner = null) {
     if (!position && !delta) return;
-    const from = targets.map(item => geometry(item).position);
+    const from = targets.map(item => geometry(item, commentOwner).position);
     const expected = from.map(({x, y}) => ({
       x: grid(position?.x ?? x + delta.dx), y: grid(position?.y ?? y + delta.dy),
     }));
     const {x, y} = expected[0];
-    if (!commentOwner) select([], targets);
+    if (commentOwner) graph.setSelectionCell(targets[0].FCell);
+    else select([], targets);
     if (x !== from[0].x || y !== from[0].y)
       yield* drag(targets[0], {dx: x - from[0].x, dy: y - from[0].y}, false, commentOwner);
-    await wait(() => quiet() && targets.every((item, index) => equal(geometry(item).position, expected[index])));
+    await wait(() => quiet() && targets.every((item, index) =>
+      equal(geometry(item, commentOwner).position, expected[index])));
   };
   const resize = async function* (item, size, commentOwner = null) {
     if (!size) return;
-    const {width, height} = geometry(item).size;
+    const {width, height} = geometry(item, commentOwner).size;
     const target = commentOwner
       ? {width: size.width === 100 ? 100 : grid(size.width), height: grid(size.height)}
       : {width: grid(size.width), height: grid(size.height)};
@@ -194,7 +196,7 @@ export function createNotesGeometry({rt, graph, canvas, guard, drawing, noteDraw
       const dragWidth = commentOwner && target.width === 100 && width !== 100 ? 96 : target.width;
       yield* drag(item, {dx: dragWidth - width, dy: target.height - height}, true, commentOwner);
     }
-    await wait(() => quiet() && equal(geometry(item).size, target));
+    await wait(() => quiet() && equal(geometry(item, commentOwner).size, target));
   };
   return {move, resize};
 }

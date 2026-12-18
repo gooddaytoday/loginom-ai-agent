@@ -120,8 +120,17 @@ export async function notesSurface(rt, {command, operationId, p, sourceOperation
       guard(typeof item?.FRawValue === 'string');
       return item.FRawValue;
     };
-    const geometry = item => {
+    const geometry = (item, commentOwner = null) => {
       const g = item?.FCell?.geometry;
+      if (commentOwner && g?.relative) {
+        const owner = commentOwner.FCell?.geometry;
+        const offset = g.offset;
+        guard(owner && offset && [owner.x, owner.y, offset.x, offset.y, g.width, g.height].every(Number.isFinite));
+        return {
+          position: {x: owner.x + offset.x, y: owner.y + offset.y},
+          size: {width: g.width, height: g.height},
+        };
+      }
       guard(g && [g.x, g.y, g.width, g.height].every(Number.isFinite));
       return {position: {x: g.x, y: g.y}, size: {width: g.width, height: g.height}};
     };
@@ -133,7 +142,7 @@ export async function notesSurface(rt, {command, operationId, p, sourceOperation
     });
     const commentRow = node => {
       const item = note(node);
-      const g = geometry(item);
+      const g = geometry(item, node);
       const expanded = typeof item.FIsExpanded === 'boolean' ? item.FIsExpanded : g.size.height > 40;
       return {node_id: node.FGuid, node_label: label(node), text: source(item),
         visible: rt.visible(noteDrawing(node)), expanded, ...g};
