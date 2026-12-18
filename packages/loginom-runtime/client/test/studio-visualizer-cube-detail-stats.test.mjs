@@ -247,9 +247,10 @@ test('the typed operation waits for the selected statistics and reads native val
   ]);
   let pendingSelection;
   const selectorClicks = [];
+  const selectorApplies = [];
   const selectorBackdrop = addElement(document.body, 'div', { className: 'x-mask' });
   selectorBackdrop.style.display = 'none';
-  let maskViewsOnSelectorOpen = false;
+  let selectorMaskRoot;
   const selectorBlockers = [
     () => addElement(document.body, 'div', { className: 'x-mask-msg' }),
     () => addElement(document.body, 'div', { attrs: { role: 'dialog' } }),
@@ -298,19 +299,20 @@ test('the typed operation waits for the selected statistics and reads native val
     }
     const closeSelector = () => {
       dialog.style.display = 'none';
-      views.classList.remove('bg-mask-message');
+      selectorMaskRoot?.classList.remove('bg-mask-message');
       selectorBackdrop.style.display = 'none';
     };
     addControl('btnApply', () => {
       assert.equal(pendingSelection, undefined, 'Wait for the last checkbox change before applying');
+      selectorApplies.push(key);
       configRecords.forEach(({ data }, index) => { data.Visible = records[index].selected; });
       closeSelector();
     });
     addControl('btnCancel', closeSelector);
     click.set(button, () => {
       dialog.style.display = 'block';
-      if (maskViewsOnSelectorOpen) {
-        views.classList.add('bg-mask-message');
+      if (selectorMaskRoot) {
+        selectorMaskRoot.classList.add('bg-mask-message');
         selectorBackdrop.style.display = 'block';
         activeSelectorBlocker = selectorBlockers.shift()?.();
       }
@@ -511,7 +513,7 @@ test('the typed operation waits for the selected statistics and reads native val
   assert.deepEqual(empty.output.field_stats.map(field => field.values), [{}, {}]);
 
   sliceRows = 2;
-  maskViewsOnSelectorOpen = true;
+  selectorMaskRoot = views;
   const tuned = await runtime.runStudioOp(op, {
     ...request, operation_id: 'detail-tune', action: 'configure', fields: ['Amount'], statistics: [14],
   });
@@ -529,6 +531,25 @@ test('the typed operation waits for the selected statistics and reads native val
   assert.equal(replaced.status, 'SUCCEEDED', JSON.stringify(replaced.error));
   assert.deepEqual(replaced.output.fields, ['Hidden']);
   assert.deepEqual(selectorClicks, ['Hidden', 'Amount']);
+
+  // Studio 7.4.2 masks the nested EmbeddedStatView when the records selector opens.
+  selectorMaskRoot = embedded;
+  selectorBlockers.push(
+    () => addElement(document.body, 'div', { className: 'x-menu' }),
+    () => addElement(detailPanel, 'div', { className: 'bg-mask-message' }),
+  );
+  selectorClicks.length = 0;
+  selectorApplies.length = 0;
+  selectorBlockerWaits = 0;
+  const embeddedTuned = await runtime.runStudioOp(op, {
+    ...request, operation_id: 'detail-tune-embedded', action: 'configure', fields: ['Amount'], statistics: [2, 14],
+  });
+  assert.equal(embeddedTuned.status, 'SUCCEEDED', JSON.stringify(embeddedTuned.error));
+  assert.equal(selectorBlockerWaits, 2, 'The foreign menu and panel mask each block the selector');
+  assert.deepEqual(selectorClicks, ['Amount', 'Hidden', 2]);
+  assert.deepEqual(selectorApplies, ['Name', 'Index']);
+  assert.deepEqual(embeddedTuned.output.fields, ['Amount']);
+  assert.deepEqual(embeddedTuned.output.statistics, [2, 14]);
 
   useStudioSelection = true;
   grid.FCurrentSelectedCell = undefined;
