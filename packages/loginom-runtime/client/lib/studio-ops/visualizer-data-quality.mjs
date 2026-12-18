@@ -369,6 +369,9 @@ async function runQuality(page, task, runtime, poll, evaluate, surface, open, se
       }
     }
     const snapshot = await wait('snapshot', {plan, layout, detailPage});
+    if (q.action === 'configure' && plan.selectionChanges && !plan.calculate && q.return_to_scenario) {
+      snapshot.warnings.push('field_selection_requires_calculate_before_leaving');
+    }
     const success = bound(result('SUCCEEDED', null, {
       document_id: q.document_id, workflow_id: q.workflow_id, node_id: q.node_id, output_port: q.output_port,
       port_guid: port, view_guid: view, created, returned_to_scenario: q.return_to_scenario,
