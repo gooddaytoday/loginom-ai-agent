@@ -378,14 +378,21 @@ async function runQuality(page, task, runtime, poll, evaluate, surface, open, se
     return success;
   } catch {
     const failed = stage;
-    let clean = returned;
+    let clean = false;
     try {
       if (!returned && view) {
-        const cancel = await inspect('settings_button', 'btnCancel');
-        if (cancel) await mouse(cancel);
-        if (failed.startsWith('settings')) await wait('settings_closed', null, true);
+        const dismissed = new Set();
+        await poll(page, task.deadline, async () => {
+          const overlay = await inspect('cleanup_overlay', [...dismissed]);
+          if (overlay === true) return true;
+          if (overlay) {
+            dismissed.add(overlay.kind);
+            if (overlay.point) await mouse(overlay.point);
+          }
+          return false;
+        }, {label: 'Data Quality overlay cleanup'});
       }
-      if (opened && !returned) await graph();
+      if ((opened || view && q.return_to_scenario) && !returned) await graph();
       clean = true;
     } catch {}
     stage = failed;

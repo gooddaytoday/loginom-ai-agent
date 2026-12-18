@@ -54,10 +54,14 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
   const settingsDialog = one(overlay.dialogs.filter(el => native(el)?.$className ===
     'bg.viewers.dataquality.view.QualityViewSettings'
     || /(?:^|;)(?:ModalWindow_)?QualityViewSettings(?:-\d+)?$/.test(tid(el))), 'Data Quality settings');
-  if (step === 'settings' || step === 'settings_button' || step === 'settings_closed') return settingsStep();
-  if (['menu_mode', 'search_submit', 'search_state', 'search_cancel', 'search_closed'].includes(step)) return menuStep();
+  const searchMiss = el => /(?:не найден|нет совпад)/i.test(rt.text(el));
+  const searchMessage = () => one(overlay.dialogs.filter(el => tid(el) === 'msgbox' && searchMiss(el)));
+  const searchToast = () => overlay.infoToasts.find(el => searchMiss(el) && !prepare.qualitySearch?.toasts.has(el));
   const ownProgress = q.action === 'read' && base.FCalculating && !overlay.dialogs.length && !overlay.menus.length
     && overlay.blockingMasks.every(el => root.contains(el));
+  if (step === 'cleanup_overlay') return cleanupOverlay();
+  if (step === 'settings' || step === 'settings_button' || step === 'settings_closed') return settingsStep();
+  if (['menu_mode', 'search_submit', 'search_state', 'search_cancel', 'search_closed'].includes(step)) return menuStep();
   if (overlay.hasBlockingOverlay && !ownProgress || base.FStatus !== 4 || !tab) return null;
 
   if (step === 'plan') {
@@ -168,6 +172,7 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
   if (step === 'set_search') {
     const input = detailControl('cbbHeaderSearch'), cmp = detailControl('btnHeaderSearch');
     if (!input || !usable(cmp)) return null;
+    prepare.qualitySearch = {operation: task.operationId, toasts: new Set(overlay.infoToasts)};
     input.setValue(q.detail_search);
     need(input.getValue() === q.detail_search, 'Data Quality detail search not set');
     if (!visible(dom(modeMenu(cmp)))) cmp.showMenu();
@@ -193,6 +198,35 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     return out;
   }
   return null;
+
+  function cleanupOverlay() {
+    const search = modeMenu(detailControl('btnHeaderSearch'));
+    const menus = [['btnHeaderSearch', search],
+      ...['btnPreviewType', 'btnHistogramDisplayType'].map(key => [key, modeMenu(modeButton(key))])];
+    if (overlay.menus.some(el => !menus.some(([, menu]) => dom(menu)?.contains(el)))) return null;
+
+    const searching = prepare.qualitySearch?.operation === task.operationId;
+    const miss = searching ? searchMessage() : null;
+    const dismiss = (kind, point) => point && !arg.includes(kind) ? {kind, point} : null;
+    const modal = miss ?? settingsDialog;
+    if (modal) {
+      const {foreignDialogs, blockingMasks} = classifyOverlays({expectedModal: modal, ownedWizard: root});
+      if (foreignDialogs.length || blockingMasks.length) return null;
+      return miss ? dismiss('message', hitPoint(rt.inside(miss, 'msgbox;tlb;ok')))
+        : dismiss('settings', button(component(settingsDialog, 'btnCancel')));
+    }
+    if (overlay.dialogs.length || overlay.blockingMasks.length && !ownProgress) return null;
+    const cancelSearch = dismiss('search', button(component(dom(search), 'btnSearchCancel')));
+    if (cancelSearch) return cancelSearch;
+    for (const [key, menu] of menus) {
+      if (!visible(dom(menu))) continue;
+      if (arg.includes(key) || typeof menu.hide !== 'function') return null;
+      menu.hide();
+      return {kind: key};
+    }
+    const toast = searching ? searchToast() : null;
+    return toast ? dismiss('toast', hitPoint(rt.inside(toast, 'toast;p.h;close'))) : true;
+  }
 
   function settingsStep() {
     if (step === 'settings_closed') return !settingsDialog && !overlay.hasBlockingOverlay;
@@ -415,7 +449,7 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     const menu = dom(modeMenu(cmp));
     if (overlay.menus.some(el => el !== menu && !menu?.contains(el))) return null;
     if (step === 'search_state') {
-      const miss = one(overlay.dialogs.filter(el => tid(el) === 'msgbox' && /(?:не найден|нет совпад)/i.test(rt.text(el))));
+      const miss = searchMessage();
       if (miss && !classifyOverlays({expectedModal: miss}).foreignDialogs.length) {
         const dismiss = hitPoint(rt.inside(miss, 'msgbox;tlb;ok'));
         if (dismiss) return {dismiss};
@@ -427,7 +461,7 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     if (step === 'search_cancel') return button(component(menu, 'btnSearchCancel'));
     if (step === 'search_closed') return !visible(menu);
     const engine = embedded('FBrowseViewSearch')?.FBrowseViewSearch;
-    const toast = overlay.infoToasts.find(el => /(?:не найден|нет совпад)/i.test(rt.text(el)));
+    const toast = searchToast();
     if (toast) return {dismiss: hitPoint(rt.inside(toast, 'toast;p.h;close'))};
     if (engine?.FSearchParamsCached?.SearchText !== q.detail_search) return null;
     return {close: button(component(menu, 'btnSearchCancel'))};
