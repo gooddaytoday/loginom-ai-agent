@@ -145,6 +145,65 @@ test('inspect scopes metric clicks to the active result grid and keeps the two p
   assert.deepEqual(ui.metricClicks, ['continuous', 'discrete']);
 });
 
+test('inspect reads displayed browse values and maps Studio null cells to null', async () => {
+  const ui = qualityFixture({ready: true});
+  const {detail} = succeeded(await ui.run({action: 'inspect', detail_open: true})).output;
+  assert.deepEqual(detail.rows, [{Text: null, Amount: '0,00'}]);
+});
+
+test('inspect scrolls an already mounted offscreen metric cell into the viewport', async () => {
+  const ui = qualityFixture({ready: true});
+  const {detail} = succeeded(await ui.run({
+    action: 'inspect', field: 'Text', metric: 'qvitModa', detail_open: true,
+  })).output;
+  assert.equal(detail.metric, 'qvitModa');
+  assert.deepEqual(ui.metricScrolls, [{block: 'nearest', inline: 'nearest'}]);
+});
+
+test('inspect opens the field histogram after disabling its indicator and recalculating', async () => {
+  const ui = qualityFixture({ready: true});
+  const configured = succeeded(await ui.run({action: 'configure', indicators: {qvitHistogram: false}})).output;
+  assert.equal(configured.ready, true);
+  assert.equal(configured.settings.indicators.qvitHistogram, false);
+  const {histogram, histogram_open} = succeeded(await ui.run({
+    action: 'inspect', field: 'Text', histogram_open: true,
+  })).output;
+  assert.equal(histogram_open, true);
+  assert.equal(histogram.field, 'Text');
+  assert.deepEqual(histogram.rows.map(({mark}) => mark), ['A', 'Пустое']);
+});
+
+test('inspect reads native detail pages and defaults back to the first page', async () => {
+  const ui = qualityFixture({ready: true, detailValues: ['A', 'B', 'C', 'D', 'E']});
+  const {detail: second} = succeeded(await ui.run({action: 'inspect', detail_page: 2})).output;
+  assert.deepEqual(second.rows.map(({Text}) => Text), ['C', 'D']);
+  assert.equal(second.page, 2);
+  assert.equal(second.page_count, 3);
+  assert.equal(second.page_size, 2);
+  assert.equal(second.row_offset, 2);
+  assert.equal(second.row_count, 5);
+  assert.equal(second.rows_truncated, true);
+
+  const {detail: last} = succeeded(await ui.run({action: 'inspect', detail_page: 3})).output;
+  assert.deepEqual(last.rows.map(({Text}) => Text), ['E']);
+  assert.equal(last.row_offset, 4);
+  assert.equal(last.rows_truncated, true);
+  assert.equal((await ui.run({action: 'inspect', detail_page: 4})).error.code, 'VISUALIZER_PAGE_OUT_OF_RANGE');
+
+  const {detail: first} = succeeded(await ui.run({action: 'inspect'})).output;
+  assert.deepEqual(first.rows.map(({Text}) => Text), ['A', 'B']);
+  assert.equal(first.page, 1);
+  assert.equal(first.row_offset, 0);
+  assert.equal(first.row_count, 5);
+  assert.equal(first.rows_truncated, true);
+
+  succeeded(await ui.run({action: 'inspect', detail_mode: 'form'}));
+  const {detail: table} = succeeded(await ui.run({action: 'inspect', detail_page: 2})).output;
+  assert.equal(table.mode, 'table');
+  assert.equal(table.page, 2);
+  await assert.rejects(ui.run({action: 'inspect', detail_page: 0}), /detail_page/);
+});
+
 test('rejects invalid parameters, unsupported ports, inactive outputs and unavailable data before editing', async () => {
   const ui = qualityFixture();
   const cases = [
@@ -207,7 +266,7 @@ function succeeded(result) {
   return result;
 }
 
-function qualityFixture({ready = false, startOnGraph = false, stallCalculation = false} = {}) {
+function qualityFixture({ready = false, startOnGraph = false, stallCalculation = false, detailValues = [null]} = {}) {
   const ui = createStudioFixture();
   const {document, controller, workflow, workspaceContext, addElement, components, prepReceipt} = ui;
   const ref = workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref;
@@ -289,14 +348,32 @@ function qualityFixture({ready = false, startOnGraph = false, stallCalculation =
     },
     sort: direction => grids[tab].sort(key, direction),
   });
-  const metricClicks = [];
+  const metricClicks = [], metricScrolls = [];
+  let histogramCell, histogramColumn;
   for (const [tab, [btn, grid]] of Object.entries(QUALITY.tabs)) {
     const cols = [column(tab, tab === 'summary' ? 'colOverviewSelected' : 'qvitMean')];
+    const nameColumn = column(tab, 'DisplayName');
+    let nameCell;
+    if (tab === 'discrete') {
+      histogramColumn = column(tab, 'qvitHistogram');
+      cols.push(nameColumn, histogramColumn);
+    }
     items[btn] = makeButton(btn, () => selectTab(tab));
     items[grid] = make(root, grid, {
       getStore: () => grids[tab], getColumnManager: () => ({getColumns: () => cols}),
-      getView: () => ({getNavigationModel: () => ({getPosition: () => position})}),
+      getView: () => ({
+        getNavigationModel: () => ({getPosition: () => position}),
+        getCell: (row, col) => row === text && col === nameColumn ? nameCell : null,
+      }),
     });
+    if (tab === 'discrete') {
+      nameCell = el(items[grid].el.dom, 'colDiscreteField_1', {}, () => {
+        position = {record: text, column: nameColumn};
+      });
+      histogramCell = el(items[grid].el.dom, 'qvitHistogram_1', {}, () => {
+        position = {record: text, column: histogramColumn};
+      });
+    }
     for (const row of tab === 'continuous' ? [amount, text] : tab === 'discrete' ? [text, amount] : []) {
       el(items[grid].el.dom, 'qvitNullCount_' + row.data.Index, {}, () => {
         assert.equal(activeTab, tab);
@@ -305,6 +382,17 @@ function qualityFixture({ready = false, startOnGraph = false, stallCalculation =
       });
     }
   }
+  const moda = el(items.grdDiscreteFields.el.dom, 'qvitModa_1', {}, () => {
+    position = {record: text, column: {dataIndex: 'qvitModa'}};
+  });
+  const modaX = moda.rect.x;
+  moda.rect.x = 1217;
+  moda.scrollIntoView = ({block, inline}) => {
+    metricScrolls.push({block, inline});
+    if (inline === 'nearest') moda.rect.x = modaX;
+  };
+  const hit = document.elementFromPoint.bind(document);
+  document.elementFromPoint = (x, y) => x < 1200 ? hit(x, y) : null;
   base.SetReadyFlag = value => {
     base.FReadyFlag = value;
     selectTab(value ? activeTab : 'summary');
@@ -317,6 +405,10 @@ function qualityFixture({ready = false, startOnGraph = false, stallCalculation =
     const count = fields.filter(row => row.data.Selected).length;
     dataset[1].data.ProgressValue.Text = String(count);
     if (!count) dataset[6].data.ProgressValue.Text = '0,00';
+    if (!saved.get('cntIndicators;qvitHistogram')) {
+      histogramColumn.hidden = true;
+      histogramCell.remove();
+    }
     base.SetReadyFlag(true);
   });
   items.btnPercentAbsolute = makeButton('btnPercentAbsolute', () => {items.btnPercentAbsolute.pressed = !items.btnPercentAbsolute.pressed;});
@@ -334,10 +426,26 @@ function qualityFixture({ready = false, startOnGraph = false, stallCalculation =
   }
   const detail = items.pnlPreview.el.dom, histogram = items.pnlHistogram.el.dom;
   const searchEngine = {};
+  const allDetailRows = detailValues.map(Text => rec({
+    Text: {ValueText: Text ?? 'Пустое', IsNull: Text === null},
+    Amount: {ValueText: '0,00', IsNull: false},
+  }));
+  const proxy = {FPageIndex: 0, FPageSize: 2, FTotalRowCount: allDetailRows.length};
+  const detailStore = store(allDetailRows.slice(0, proxy.FPageSize));
+  detailStore.getTotalCount = detailStore.getCount;
+  const browse = {FBrowseViewSearch: searchEngine, FBrowseViewDataProxyController: proxy};
+  browse.FBrowseViewPagingPanel = {
+    Owner: browse,
+    SetPageIndex(index) {
+      proxy.FPageIndex = index;
+      const offset = index * proxy.FPageSize;
+      detailStore.getData().items = allDetailRows.slice(offset, offset + proxy.FPageSize);
+    },
+  };
   const embedded = addElement(detail, 'div', {tid: viewsTid + ';EmbeddedBrowseView',
-    ext: {controller: {FBrowseViewSearch: searchEngine}}});
-  make(detail, 'EmbeddedBrowseView;grdData', {
-    getStore: () => store([rec({Text: null, Amount: 0})]),
+    ext: {controller: browse}});
+  make(embedded, 'EmbeddedBrowseView;grdData', {
+    getStore: () => detailStore,
     getColumnManager: () => ({getColumns: () => [{dataIndex: 'Text'}, {dataIndex: 'Amount'}]}),
   });
   for (const key of ['btnShowRowNo', 'btnShowRecNo']) {
@@ -356,9 +464,9 @@ function qualityFixture({ready = false, startOnGraph = false, stallCalculation =
     searchEngine.FSearchParamsCached = {SearchText: query};
   }, searchMenu);
   makeButton('btnSearchCancel', () => {searchMenu.style.display = 'none';}, searchMenu);
-  make(histogram, 'grdHistogram', {getStore: () => store([
+  make(histogram, 'grdHistogram', {getStore: () => store(position?.record === text ? [
     rec({Index: 0, Mark: 'A', RefCount: 2, ValueType: 0}), rec({Index: 1, Mark: '', RefCount: 1, ValueType: 5}),
-  ])});
+  ] : [])});
   const makeMode = (key, modes, parent) => {
     const menu = addElement(document.body, 'div', {className: 'x-menu'});
     menu.style.display = 'none';
@@ -460,7 +568,8 @@ function qualityFixture({ready = false, startOnGraph = false, stallCalculation =
     execute: code => runInNewContext(code, {Date: clock})(page),
   });
   let operation = 0;
-  return {text, socket, model, viewGuid, otherGuid, metricClicks, calculations: () => calculations, searches: () => searches,
+  return {text, socket, model, viewGuid, otherGuid, metricClicks, metricScrolls,
+    calculations: () => calculations, searches: () => searches,
     run: params => actionRuntime.runStudioOp(findStudioOp(tool), {
       ...request, operation_id: 'quality-' + ++operation, return_to_scenario: false, ...params,
     })};

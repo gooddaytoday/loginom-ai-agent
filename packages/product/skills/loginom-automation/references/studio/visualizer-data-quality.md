@@ -33,7 +33,9 @@ Set `action` to one of the following.
   require recalculation when restored. Check `ready` and `warnings` after
   changing visibility.
 - `inspect` selects a technical `field` and a `metric` ID. Omitting
-  `metric` for a field selects its histogram. Open or close either panel
+  `metric` for a field selects its histogram. With `histogram_open: true`,
+  the field's histogram also opens when its indicator column is hidden.
+  Open or close either panel
   with `detail_open` or `histogram_open`. Use `detail_mode: "table"`,
   `"form"` or `"statistics"` and use `show_row_number`,
   `show_record_number` or `detail_search` in the embedded table. For a
@@ -57,7 +59,15 @@ An uncalculated value may be `null` or display «Не вычислено».
 
 Result previews use zero-based `row_offset` and `max_rows` (default 20,
 maximum 50). Detail uses `detail_max_rows` (default 10, maximum 50) and
-`detail_max_columns` (default 10, maximum 30). Histogram uses
+`detail_max_columns` (default 10, maximum 30). Use `detail_page`
+(a positive integer) to open the detail panel in table mode on that page.
+The default is page 1. If `detail_search` is set and `detail_page` is
+omitted, the preview uses the page reached by Studio's search. Requests
+beyond the final page return `VISUALIZER_PAGE_OUT_OF_RANGE`.
+Table detail includes `page`, `page_count`, `page_size`, zero-based
+`row_offset` and the full `row_count`. `rows_truncated` indicates that
+the preview omits rows from the full result. Cells contain their display
+values or `null` for empty values. Histogram uses
 `histogram_offset` and `histogram_max_rows` (default 20, maximum 100).
 Check total counts and truncation flags, since the wire budget can shorten
 the returned windows further.
