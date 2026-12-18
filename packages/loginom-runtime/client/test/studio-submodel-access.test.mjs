@@ -17,6 +17,7 @@ const origin = 'https://studio.example';
 const workflowRef = {workflow_id:'workflow',prefix:'MF;TF-1',tab_tid:'tab',navigation_path:[]};
 const request = {document_id:'doc',workflow_id:'workflow',node_id:'node'};
 const tool = 'dock_submodel_access';
+const guid = '{ABCDEF01-0000-0000-0000-000000000001}';
 const emptyTreeFilters = [
   {getProperty:()=>'text',getValue:()=>''},
   {getId:()=>'description',_value:''},
@@ -25,7 +26,8 @@ const emptyTreeFilters = [
 function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=false, beforeConfirm,
   svgOverlay=false, selectionOverlay=false, overlayAction, initiallySelected=true, popupTid='frmSelectVisibilityForm',
   delayedRadio=false, visibilityFailure, nativeWizardTree=false, treeFilters, searchText='', pickFailure,
-  closeDelayMs=0, wizardOpenDelay=0, interruptOpening=false, targetProof}={}) {
+  closeDelayMs=0, wizardOpenDelay=0, interruptOpening=false, targetProof, readOnly=false,
+  nameError, nodeClass=Object, nextRefusal}={}) {
   const gestures = [];
   const clickPoints = [];
   let surface = 'graph';
@@ -72,7 +74,11 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
       ? {x:380,y:280,width:40,height:40,left:380,top:280,right:420,bottom:320}
       : {left,right:left+40,width:40,top,bottom:top+40,height:40};
   }
-  const node = {FGuid:'node',FCell:{},FLocked:false,data:{Visibility:0},FPorts:[]};
+  const node = Object.assign(new nodeClass(),{FGuid:'node',FCell:{},FLocked:false,
+    data:{Visibility:0,Name:'',Guid:guid.slice(1,-1).toLowerCase()},FPorts:[],FLabel:{FRawValue:'Узел'}});
+  const iconNames=[null,'private_ex','internal','public','published'];
+  const icon=add(canvasNode.tid+';NodeVisibilityIcon',{parent:svg,when:()=>node.data.Visibility!==0});
+  icon.querySelector=selector=>selector==='image'?{getAttribute:()=> '/icons/visibility_'+iconNames[node.data.Visibility]+'.svg'}:null;
   let selected=initiallySelected?node:null;
   let paintedSelection=selected;
   const controlsOwner=selectionOverlay==='foreign' ? {FCell:{}} : node;
@@ -100,7 +106,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   class ModelForm {}
   const model = Object.assign(new ModelForm(),{FDiagram:{FNodes:{FCollection:[node]},FmxGraph:graph},
     GetOneSelectedNode:()=>selected});
-  const pkg = {ReadOnly:false}, workflow = {ParentNode:pkg};
+  const pkg = {ReadOnly:readOnly}, workflow = {ParentNode:pkg};
   const card = {Controller:{Node:{data:{node:workflow}},FController:model}};
   const connection = {Connected:true,Session:{},UserName:'worker'};
   const app = {Version:'7.4.2',ModelForm,Application:{FInstance:{FMainForm:{
@@ -110,20 +116,29 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     gestures.push('hide context menu');
     surface='graph';
   }};
-  const popup = add(popupTid,{when:()=>surface==='visibility'});
+  const popup = add(popupTid,{when:()=>surface==='visibility' || surface==='name-error'});
   const visibilityController = {FNode:node.data,Items:{RadioGroup:{
     getValue:()=>delayedRadio?{memberVisibility:String(selectedVisibility)}:{Visibility:String(selectedVisibility)},
   }}};
   components.set(popup.id,{el:{dom:popup},Controller:visibilityController});
+  const nameField=add(popupTid+';edtName',{parent:popup,when:popup.when});
+  const nameInput={value:'',dispatchEvent(){}};
+  nameField.querySelector=selector=>selector==='input'?nameInput:null;
+  const nameCmp={isDisabled:()=>selectedVisibility<3,getRawValue:()=>nameInput.value,
+    getValue:()=>nameInput.value,setValue:value=>{nameInput.value=value;}};
+  components.set(nameField.id,nameCmp);
+  const selectVisibility=index=>{
+    selectedVisibility=index;
+    nameInput.value=index>=3?node.data.Name || (index===4?'CalcData':''):'';
+  };
   add('mn;mniNodeVisiblity',{parent:menu,when:menu.when,click:()=>{
     assert.equal(selected,node);
     if (visibilityFailure==='menu') throw Error('Fixture details must stay private');
     surface='visibility';
-    selectedVisibility=node.data.Visibility;
+    selectVisibility(node.data.Visibility);
   }});
-  for (const [index,radio] of ['rdoPrivate','rdoPrivateEx','rdoInternal'].entries()) {
-    const field=add(popupTid+';RadioGroup;'+radio,{parent:popup,when:popup.when});
-    const input=add(field.tid+';Input',{parent:field,when:popup.when,click:()=>{
+  for (const [index,radio] of ['rdoPrivate','rdoPrivateEx','rdoInternal','rdoPublic','rdoPublished'].entries()) {
+    const field=add(popupTid+';RadioGroup;'+radio,{parent:popup,when:popup.when,click:()=>{
       if (visibilityFailure) {
         canvas.scrollLeft=50;
         canvas.scrollTop=25;
@@ -131,14 +146,23 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
         return;
       }
       if (delayedRadio) pendingVisibility=index;
-      else selectedVisibility=index;
+      else selectVisibility(index);
     }});
-    Object.defineProperty(input,'checked',{get:()=>selectedVisibility===index});
-    visibilityController.Items[radio]={inputEl:{dom:input}};
+    const input=add(field.tid+';Input',{parent:field,when:popup.when});
+    const cmp={inputEl:{dom:input},getRawValue:()=>selectedVisibility===index};
+    components.set(field.id,cmp);
+    visibilityController.Items[radio]=cmp;
   }
   add(popupTid+';Toolbar;btnApply',{parent:popup,when:popup.when,click:()=>{
     assert.equal(pendingVisibility,undefined);
+    if (nameError) {
+      canvas.scrollLeft=50;
+      canvas.scrollTop=25;
+      surface='name-error';
+      return;
+    }
     node.data.Visibility=selectedVisibility;
+    node.data.Name=nameInput.value;
     surface='graph';
   }});
   add(popupTid+';Toolbar;btnCancel',{parent:popup,when:popup.when,click:()=>{surface='graph';}});
@@ -148,6 +172,15 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   let confirmAt;
   const confirm = add('msgbox',{when:()=>surface==='confirm' && clock>=confirmAt});
   confirm.innerText='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет';
+  const validation=add('msgbox-validation',{when:()=>surface==='name-error' || nextRefusal==='forbidden' && nextClicked});
+  const title=add('msgbox;p.h;p.t',{parent:validation,when:validation.when});
+  title.textContent='Переход запрещен';
+  const message=add('msgbox;cnt;cnt;cmp',{parent:validation,when:validation.when});
+  message.textContent=nameError??'Выполнение компонента Очистка не разрешено';
+  add('msgbox;tlb;ok',{parent:validation,when:validation.when,click:()=>{
+    nextClicked=false;
+    if (surface==='name-error') surface='visibility';
+  }});
   const outputCount=nativeWizardTree?1:2;
   const targetComponent=targetProof==='missing'?undefined:{nativeId:1};
   const baseComponent=targetProof==='missing'?undefined:{nativeId:targetProof==='foreign'?2:1};
@@ -166,16 +199,25 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     FWizardItems:{FItems:[{FWizard:wizard}]}});
   const pane = add(wizardTid+';'+wizardClass.name+';pnlNodesTree',{parent:wizardRoot,when:()=>surface==='wizard'});
   const searchFields=[
-    Object.assign(add('search-text',{parent:pane,when:pane.when}),{type:'text',value:''}),
-    Object.assign(add('search-description',{parent:pane,when:pane.when}),{type:'search',value:searchText}),
+    Object.assign(add(wizardTid+';txtTextFilter',{parent:pane,when:pane.when}),{type:'text',value:''}),
+    Object.assign(add(wizardTid+';txtDescriptionFilter',{parent:pane,when:pane.when}),{type:'search',value:searchText}),
   ];
+  for (const [index,field] of searchFields.entries()) {
+    components.set(field.id,{
+      getValue:()=>field.value,
+      setValue:value=>{
+        field.value=value;
+        pendingFilter={at:clock+240,index,value};
+      },
+    });
+  }
   wizardRoot.querySelectorAll=selector=>selector==='input'?searchFields:[];
   const treeElement=nativeWizardTree?add('tree-panel',{parent:pane,when:pane.when}):pane;
   const row = add('row',{parent:treeElement});
   const record = {data:{text:nativeWizardTree?' <span>Подмодель</span> ':targetPath[1],DisplayName:targetPath[1],
     checked:false,target,modelNode:target},childNodes:[],isLoaded:()=>true,isExpanded:()=>true};
   let expanded=!nativeWizardTree, loaded=!nativeWizardTree, rowRendered=!nativeWizardTree;
-  let renderRequested=false, checkRequested=false;
+  let renderRequested=false, checkRequested=false, pendingFilter;
   const branch = {data:{text:targetPath[0]},childNodes:absent||!loaded?[]:[record],
     isLoaded:()=>loaded,isExpanded:()=>expanded,isLoading:()=>expanded&&!loaded};
   const packageRoot = {data:{root:true},childNodes:[branch],isLoaded:()=>true,isExpanded:()=>true};
@@ -219,9 +261,16 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   row.querySelectorAll=selector=>selector==='[data-tid$=";TreeCheckbox"]'?[checkbox]:[];
   const close=()=>{node.FLocked=false; surface='graph'; card.Controller={Node:{data:{node:workflow}},FController:model};};
   const ports=(count,direction)=>Array.from({length:count},()=>({FType:direction,FSubType:nativeWizardTree?3:1}));
+  let nextClicked=false;
   add(wizardTid+';btnNext',{parent:wizardRoot,when:pane.when,click:()=>{
     assert.equal(record.data.checked,true);
+    if (nextRefusal) {
+      nextClicked=true;
+      canvas.scrollLeft=40;
+      return;
+    }
     if (kind==='execute') node.data.Component.ReferencedVendor=Promise.resolve({
+      Guid:Promise.resolve(guid.slice(1,-1).toLowerCase()),
       BaseComponent:Promise.resolve(baseComponent),
       InputSocketDefs:Promise.resolve({Count:Promise.resolve(1)}),
       OutputSocketDefs:Promise.resolve({Count:Promise.resolve(0)}),
@@ -266,7 +315,9 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
       const visible=[...elements.values()].filter(e=>e.when());
       if (selector.includes('[role="dialog"]')) return [
         ...(nativeWizardTree && wizardRoot.when()?[wizardRoot]:[]),
-        ...(surface==='visibility'?[popup]:surface==='confirm'?[confirm]:surface==='deactivate'&&deactivateDialog?[deactivateDialog]:[]),
+        ...(surface==='name-error'?[popup,validation]:surface==='visibility'?[popup]
+          :surface==='confirm'?[confirm]:surface==='deactivate'&&deactivateDialog?[deactivateDialog]:[]),
+        ...(nextRefusal==='forbidden' && nextClicked?[validation]:[]),
       ];
       const match = selector.match(/^\[data-tid(\^|\$)?=(.*)\]$/);
       if (!match) return [];
@@ -288,8 +339,9 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     clientRevision:'d'.repeat(64),skillRevision:'a'.repeat(64),targetIdentity:{loginom_build:'7.4.2'},
     workspacePreparation:{operation_id:'prepare',attempted:true,identity:'{"intent":"new_draft"}',
       state:{status:'READY',document_id:'doc',workflow_ref:workflowRef,created_draft:true,
-        loginom_account:'worker',package_ref:{read_only:false,persisted:false,path:null},target:{loginom_build:'7.4.2'}}}};
-  const browser = {document,cast:value=>value,location:{origin,pathname:'/app/'},bg:{app,TBGMemberVisibility:{mvPrivate:0,mvProtected:1,mvInternal:2}},Ext:{getCmp:id=>components.get(id)},
+        loginom_account:'worker',package_ref:{read_only:readOnly,persisted:false,path:null},target:{loginom_build:'7.4.2'}}}};
+  const browser = {document,Event:class Event {},cast:value=>value,location:{origin,pathname:'/app/'},
+    bg:{app,TBGMemberVisibility:{mvPrivate:0,mvProtected:1,mvInternal:2,mvPublic:3,mvPublished:4}},Ext:{getCmp:id=>components.get(id)},
     innerWidth:1000,innerHeight:1000,getComputedStyle:()=>({display:'block',visibility:'visible'}),
     Date:{now:()=>clock},__loginomDockPreparationV1:preparation};
   if (kind==='execute') {
@@ -314,7 +366,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   }
   let waitedMs=0;
   const page = {
-    evaluate:async(fn,args)=>runInNewContext('('+fn.toString()+')',browser)(args),
+    evaluate:async expression=>runInNewContext(expression,browser),
     mouse:{click:async(x,y,options)=>{
       clickPoints.push([x,y]);
       assert.equal(options?.button,'right');
@@ -338,8 +390,13 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
       }
       if (renderRequested) rowRendered=true;
       if (checkRequested) record.data.checked=true;
+      if (pendingFilter && clock>=pendingFilter.at) {
+        record.data.visible=(!searchFields[0].value || targetPath[1].includes(searchFields[0].value))
+          && (!searchFields[1].value || 'эталонное описание'.includes(searchFields[1].value));
+        pendingFilter=undefined;
+      }
       if (pendingVisibility!==undefined) {
-        selectedVisibility=pendingVisibility;
+        selectVisibility(pendingVisibility);
         pendingVisibility=undefined;
       }
     },
@@ -357,9 +414,10 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     studioWorkspace:{metadata,loginomUrl:origin+'/app/'},execute});
   return {runtime,gestures,node,targetPath,canvas,metadata,execute,clickPoints,getSurface:()=>surface,
     mouseClicks:()=>clickPoints.length,restoreAttempts:()=>restoreAttempts,waitedMs:()=>waitedMs,
-    targetComparisons:()=>targetComparisons,
+    targetComparisons:()=>targetComparisons,searchFields,
     enableDeactivationCancel:()=>{cancelBlocked=false;},
-    run:parameters=>runtime.runStudioOp(findStudioOp(tool),{...request,...parameters})};
+    run:parameters=>runtime.runStudioOp(findStudioOp(tool),
+      Object.fromEntries(Object.entries({...request,...parameters}).filter(([,value])=>value!==undefined)))};
 }
 
 async function withCli(t, ui, body, {expectPending=false}={}) {
@@ -414,6 +472,22 @@ async function withCli(t, ui, body, {expectPending=false}={}) {
   }
 }
 
+test('SCN-40 reads a node or the whole read-only canvas without opening a dialog', async () => {
+  const {gestures,run}=fixture({readOnly:true});
+  const fields={node_id:'node',modifier:'private',name:'',name_editable:false,guid,visibility_icon:null,
+    is_derived_instance:false,supports_visibility:true};
+  const one=await run({operation_id:'read-one',kind:'read'});
+  assert.equal(one.status,'SUCCEEDED');
+  assert.deepEqual(one.output,{...request,...fields,kind:'read',package_saved:false});
+  const all=await run({operation_id:'read-all',kind:'read',node_id:undefined});
+  assert.equal(all.status,'SUCCEEDED');
+  assert.deepEqual(all.output.nodes,[{...fields,label:'Узел'}]);
+  const absent=await run({operation_id:'read-absent',kind:'read',node_id:'absent'});
+  assert.equal(absent.status,'NOT_APPLIED');
+  assert.equal(absent.error.code,'SUBMODEL_NODE_NOT_FOUND');
+  assert.deepEqual(gestures,[]);
+});
+
 test('SCN-40 changes the native modifier through the menu under a sibling SVG overlay', async () => {
   const {gestures,node,run}=fixture({svgOverlay:true});
   for (const [modifier,native] of [['protected',1],['internal',2],['private',0]]) {
@@ -426,9 +500,132 @@ test('SCN-40 changes the native modifier through the menu under a sibling SVG ov
   assert.equal(gestures.filter(tid=>tid==='mn;mniNodeVisiblity').length,3);
   assert.equal(gestures.filter(tid=>/save/i.test(tid)).length,0);
   const count=gestures.length;
-  for (const modifier of ['public','published','Открытый','Опубликованный'])
+  for (const modifier of ['Открытый','Опубликованный'])
     await assert.rejects(run({operation_id:'out-of-scope',kind:'visibility',modifier}),/modifier/);
   assert.equal(gestures.length,count);
+});
+
+test('SCN-48 applies names and case-only renames and verifies GUID and canvas icon', async () => {
+  const {gestures,run}=fixture({delayedRadio:true});
+  const changes=[
+    [{modifier:'published'},'CalcData','private',''],
+    [{modifier:'published',name:'calcData'},'calcData','published','CalcData'],
+    [{modifier:'public'},'calcData','published','calcData'],
+    [{modifier:'public',name:''},'','public','calcData'],
+    [{modifier:'protected'},'','public',''],
+  ];
+  for (const [i,[args,name,previous_modifier,previous_name]] of changes.entries()) {
+    const result=await run({operation_id:'modify-'+i,kind:'visibility',...args});
+    const icon=args.modifier==='protected'?'private_ex':args.modifier;
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(result.output,{...request,kind:'visibility',modifier:args.modifier,name,guid,
+      visibility_icon:'visibility_'+icon+'.svg',name_editable:args.modifier!=='protected',previous_modifier,
+      previous_name,package_saved:false});
+  }
+  const count=gestures.length;
+  const repeated=await run({operation_id:'same',kind:'visibility',modifier:'protected'});
+  assert.equal(repeated.effect_possible,false);
+  assert.equal(gestures.length,count);
+});
+
+test('SCN-48 rejects local names, empty published names and system boundary edits before clicking', async () => {
+  const {run,gestures}=fixture({nodeClass:class VariablesNode {}});
+  const read=await run({operation_id:'boundary-read',kind:'read'});
+  assert.equal(read.output.supports_visibility,false);
+  const result=await run({operation_id:'boundary',kind:'visibility',modifier:'public'});
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.error.code,'SUBMODEL_ACCESS_UNSUPPORTED_NODE');
+  await assert.rejects(run({operation_id:'local-name',kind:'visibility',modifier:'internal',name:''}),
+    /ACCESS_NAME_NOT_ALLOWED_FOR_LOCAL_MODIFIER/);
+  assert.deepEqual(gestures,[]);
+  const ordinary=fixture();
+  const empty=await ordinary.run({operation_id:'empty-published',kind:'visibility',modifier:'published',name:''});
+  assert.equal(empty.status,'NOT_APPLIED');
+  assert.equal(empty.error.code,'ACCESS_PUBLISHED_NAME_REQUIRED');
+  assert.equal(empty.effect_possible,false);
+  assert.equal(empty.cleanup_complete,true);
+  assert.deepEqual(ordinary.gestures,[]);
+});
+
+for (const [code,nameError] of [
+  ['ACCESS_PUBLISHED_NAME_REQUIRED','Не задано имя опубликованного узла'],
+  ['ACCESS_INVALID_IDENTIFIER','Имя «x y» не является правильным идентификатором'],
+  ['ACCESS_NAME_DUPLICATE_IN_SCOPE','Элемент с именем «Score» уже существует'],
+  ['ACCESS_PUBLISHED_NAME_DUPLICATE','Пакет уже содержит опубликованный узел с именем «Score»'],
+]) {
+  test('SCN-48 cancels the form after '+code+' and keeps the original node state', async () => {
+    const ui=fixture({nameError});
+    const result=await ui.run({operation_id:'invalid',kind:'visibility',modifier:'published',name:'x y'});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.deepEqual(result.error,{code,message:nameError});
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(ui.node.data.Visibility,0);
+    assert.equal(ui.node.data.Name,'');
+    assert.equal(ui.canvas.scrollLeft,0);
+    assert.equal(ui.canvas.scrollTop,0);
+    assert.equal(ui.getSurface(),'graph');
+    assert.deepEqual(ui.gestures.slice(-3),['frmSelectVisibilityForm;Toolbar;btnApply','msgbox;tlb;ok',
+      'frmSelectVisibilityForm;Toolbar;btnCancel']);
+  });
+}
+
+for (const [nextRefusal,code] of [['forbidden','SUBMODEL_EXEC_FORBIDDEN'],['stalled','SUBMODEL_TARGET_UNAVAILABLE']]) {
+  test('SCN-41 closes the target-selection page after '+code, async () => {
+    const ui=fixture({kind:'execute',nextRefusal});
+    const result=await ui.run({operation_id:'rejected-next',kind:'execute',target_path:ui.targetPath});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.error.code,code);
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(ui.gestures.filter(tid=>tid.endsWith(';btnNext')).length,1);
+    assert.equal(ui.gestures.some(tid=>tid.endsWith(';btnDone')),false);
+    assert.equal(ui.gestures.includes('msgbox;tlb;ok'),nextRefusal==='forbidden');
+    assert.equal(ui.getSurface(),'graph');
+    assert.equal(ui.canvas.scrollLeft,0);
+    if (nextRefusal==='stalled') assert.ok(ui.waitedMs()>=2500 && ui.waitedMs()<4000);
+  });
+}
+
+test('SCN-41 lists filtered targets and closes the wizard without applying settings', async () => {
+  const ui=fixture({kind:'reference',nativeWizardTree:true});
+  const first=await ui.run({operation_id:'list-matching',kind:'list_targets',wizard:'reference',
+    text_filter:'Подм',description_filter:'эталонное'});
+  assert.equal(first.status,'SUCCEEDED',JSON.stringify(first));
+  assert.deepEqual(first.output.targets,[{path:ui.targetPath,text:ui.targetPath.at(-1),selectable:true}]);
+  const second=await ui.run({operation_id:'list-hidden',kind:'list_targets',wizard:'reference',description_filter:'Пропустить'});
+  assert.equal(second.status,'SUCCEEDED',JSON.stringify(second));
+  assert.deepEqual(second.output.targets,[]);
+  assert.equal(second.effect_possible,false);
+  assert.equal(second.cleanup_complete,true);
+  assert.equal(ui.getSurface(),'graph');
+  assert.deepEqual(ui.searchFields.map(field=>field.value),['','']);
+  assert.equal(ui.gestures.some(tid=>tid.endsWith(';btnNext') || tid.endsWith(';btnDone') || tid.endsWith(';TreeCheckbox')),false);
+});
+
+test('SCN-41 checks the wizard type and refuses to deactivate a node when listing targets', async () => {
+  const ui=fixture({kind:'execute'});
+  const listed=await ui.run({operation_id:'list-execute',kind:'list_targets',wizard:'execute'});
+  assert.equal(listed.status,'SUCCEEDED',JSON.stringify(listed));
+  assert.deepEqual(listed.output.targets,[{path:ui.targetPath,text:ui.targetPath.at(-1),selectable:true}]);
+  const mismatch=await ui.run({operation_id:'wrong-wizard',kind:'list_targets',wizard:'reference'});
+  assert.equal(mismatch.status,'NOT_APPLIED');
+  assert.equal(mismatch.error.code,'SUBMODEL_WIZARD_TYPE_MISMATCH');
+  assert.equal(mismatch.cleanup_complete,true);
+  const active=fixture({kind:'execute',deactivate:true});
+  const refused=await active.run({operation_id:'list-active',kind:'list_targets',wizard:'execute'});
+  assert.equal(refused.status,'NOT_APPLIED');
+  assert.equal(refused.error.code,'SUBMODEL_LIST_REQUIRES_DEACTIVATION');
+  assert.equal(refused.cleanup_complete,true);
+  assert.ok(active.gestures.includes('msgbox;tlb;cancel'));
+  assert.equal(active.gestures.includes('msgbox;tlb;yes'),false);
+});
+
+test('the node access tool fits its description and schema budgets', () => {
+  const op=findStudioOp(tool);
+  assert.ok(op.tool.description.length<=500);
+  assert.ok(Buffer.byteLength(JSON.stringify(op.tool.inputSchema))<=20_000);
+  assert.ok(Buffer.byteLength(JSON.stringify(op.action.output_schema))<=20_000);
 });
 
 test('SCN-40 changes the modifier again with native NodesControls covering the selected node', async () => {
@@ -467,6 +664,7 @@ for (const [kind,inputCount] of [['execute',1],['reference',0]]) {
     const result=await run({operation_id:kind,kind,target_path:targetPath});
     assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
     assert.deepEqual(result.output.ports,{inputs:inputCount,outputs:2});
+    assert.equal(result.output.vendor_id,kind==='execute'?guid:undefined);
     assert.equal(getSurface(),'graph');
     assert.equal(gestures.filter(tid=>tid.endsWith(';TreeCheckbox')).length,1);
     assert.equal(gestures.filter(tid=>tid.endsWith(';btnDone')).length,1);
@@ -548,7 +746,7 @@ for (const popupTid of ['frmSelectVisibilityForm','MF;SelectVisibilityForm']) {
     assert.equal(node.data.Visibility,1);
     assert.equal(getSurface(),'graph');
     assert.deepEqual(gestures,['context menu','mn;mniNodeVisiblity',
-      popupTid+';RadioGroup;rdoPrivateEx;Input',popupTid+';Toolbar;btnApply']);
+      popupTid+';RadioGroup;rdoPrivateEx',popupTid+';Toolbar;btnApply']);
   });
 }
 
@@ -566,7 +764,7 @@ for (const visibilityFailure of ['error','timeout','menu']) {
       assert.doesNotMatch(result.error.message,/Fixture details/);
       assert.equal(ui.node.data.Visibility,0);
       assert.deepEqual(ui.gestures,['context menu','mn;mniNodeVisiblity',...(visibilityFailure==='menu'
-        ? ['hide context menu'] : [popupTid+';RadioGroup;rdoPrivateEx;Input',popupTid+';Toolbar;btnCancel'])]);
+        ? ['hide context menu'] : [popupTid+';RadioGroup;rdoPrivateEx',popupTid+';Toolbar;btnCancel'])]);
     });
   });
 }
