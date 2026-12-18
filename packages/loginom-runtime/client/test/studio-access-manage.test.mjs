@@ -26,6 +26,7 @@ function fixture(options={}) {
   const canvas=f.addElement(f.document.body,'div',{tid:prefix+';ModelForm;cmpDiagram'});
   model.FDiagram={FmxGraph:{container:canvas}};
   const views=new Map([[f.workflow,model]]);
+  const addWorkflow=workflow=>views.set(workflow,model);
   const nav=[];
   f.controller.FMapStore={GetNodeByRef:node=>views.has(node)?{data:{node}}:null};
   f.controller.DoShowNode=async record=>{
@@ -37,7 +38,7 @@ function fixture(options={}) {
     f.controller.Node=record;
     f.controller.FController=views.get(node);
     f.controller.FController.FView.el.dom.style.display='';
-    if (node===f.workflow) canvas.style.display='';
+    if (f.controller.FController===model) canvas.style.display='';
   };
   const makeView=(node,name)=>{
     const root=f.addElement(f.document.body,'div',{tid:prefix+';'+name});
@@ -78,7 +79,7 @@ function fixture(options={}) {
   const run=(action,fields={})=>runtime.runStudioOp(findStudioOp('dock_access_manage'),{
     operation_id:'access-'+action,document_id:'doc-1',workflow_id:'wf-1',action,...fields,
   });
-  return {...f,prefix,nav,runtime,run,makeView,makeDialog,makeList,click,published,model};
+  return {...f,prefix,nav,runtime,run,addWorkflow,makeView,makeDialog,makeList,click,published,model};
 }
 
 function modules(f) {
@@ -131,8 +132,7 @@ test('module_set_visibility clicks the module radio wrapper, proves row and nati
   assert.deepEqual(f.nav,[f.pkg,f.workflow]);
 });
 
-test('renaming the active module publishes its fresh Studio breadcrumbs',async()=>{
-  const f=fixture(), m=modules(f);
+function breadcrumbs(f) {
   const names=['Server','Packages','Package','Scenario','Сценарий'];
   const crumbs=names.map((label,i)=>{
     const tid=f.prefix+';cnrNaviMode;b.s_'+names.slice(0,i+1).join('>');
@@ -142,6 +142,19 @@ test('renaming the active module publishes its fresh Studio breadcrumbs',async()
   const metadata=f.workspaceContext.studioWorkspace.metadata;
   metadata.workflowRef.navigation_path=crumbs.map(({tid,label})=>({tid,label}));
   metadata.workspacePreparation.state.workflow_ref=metadata.workflowRef;
+  return crumbs;
+}
+
+test('renaming the active module publishes breadcrumbs and replays its saved receipt',async()=>{
+  const f=fixture(), m=modules(f);
+  const crumbs=breadcrumbs(f);
+  const metadata=f.workspaceContext.studioWorkspace.metadata;
+  const evaluate=f.page.evaluate;
+  let browserEvaluations=0;
+  f.page.evaluate=async expr=>{
+    browserEvaluations++;
+    return evaluate(expr);
+  };
   f.click(m.root,'btnEdit',()=>f.makeDialog('msgbox',modal=>{
     f.addElement(modal,'div',{tid:'msgbox;p.h;p.t',text:'Редактирование метки модуля'});
     let label=m.unit.DisplayName;
@@ -154,33 +167,70 @@ test('renaming the active module publishes its fresh Studio breadcrumbs',async()
       modal.remove();
     });
   }));
-  const result=await f.run('module_rename',{module_label:'Scenario',new_label:'Renamed'});
+  const fields={module_label:'Scenario',new_label:'Renamed'};
+  const result=await f.run('module_rename',fields);
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.equal(result.output.module.guid,m.guid);
   assert.equal(result.output.module.visibility,'public');
   assert.equal(result.output.workflow_ref.navigation_path[3].label,'Renamed');
   assert.deepEqual(result.output.workflow_ref,metadata.workflowRef);
+  const evaluationsAfterRename=browserEvaluations;
+  assert.deepEqual(await f.run('module_rename',fields),result);
+  await assert.rejects(f.run('module_rename',{...fields,new_label:'Different'}),/Studio operation ID conflicts/);
+  assert.equal(browserEvaluations,evaluationsAfterRename);
+  assert.deepEqual(f.nav,[f.pkg,f.workflow]);
   assert.equal(f.published.length,1);
 });
 
-test('deleting the last active module leaves the package list and clears the stale workflow',async()=>{
-  const f=fixture(), m=modules(f);
-  f.click(m.root,'btnDelete',()=>f.makeDialog('msgbox',modal=>{
-    f.addElement(modal,'div',{tid:'msgbox;cnt;cnt;cmp',text:'Вы действительно хотите удалить модуль "Scenario"?'});
-    f.click(modal,'msgbox;tlb;yes',()=>{
-      f.pkg.FSubNodes.FItems.length=0;
-      m.records.length=0;
-      m.row.remove();
-      modal.remove();
-    });
-  }));
-  const result=await f.run('module_delete',{module_id:'Unit1',confirm_delete:true});
-  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
-  assert.equal(result.output.remaining_modules,0);
-  assert.equal(result.output.active_scenario_removed,true);
-  assert.equal(f.workspaceContext.studioWorkspace.metadata.workflowRef,null);
-  assert.deepEqual(f.nav,[f.pkg]);
-});
+for (const remaining of [0,1]) {
+  test(`deleting the active module with ${remaining} remaining rejects the stale workflow ID`,async()=>{
+    const f=fixture(), m=modules(f);
+    const crumbs=breadcrumbs(f);
+    const metadata=f.workspaceContext.studioWorkspace.metadata;
+    const nextWorkflow=new f.workflow.constructor();
+    if (remaining) {
+      const nextUnit={ParentNode:f.pkg,FWorkflowNode:nextWorkflow,DisplayName:'Next',FModelUnit:{Visibility:3},
+        GetNodeName:()=>['Unit2','87654321-89ab-cdef-0123-456789abcdef']};
+      nextWorkflow.ParentNode=nextUnit;
+      f.pkg.FSubNodes.FItems.push(nextUnit);
+      const nextRecord={data:{Title:'Next',Visibility:3,Data:nextUnit}};
+      m.records.push(nextRecord);
+      m.list.addRecord(nextRecord,'Next');
+      f.addWorkflow(nextWorkflow);
+    }
+    f.click(m.root,'btnDelete',()=>f.makeDialog('msgbox',modal=>{
+      f.addElement(modal,'div',{tid:'msgbox;cnt;cnt;cmp',text:'Вы действительно хотите удалить модуль "Scenario"?'});
+      f.click(modal,'msgbox;tlb;yes',()=>{
+        f.pkg.FSubNodes.FItems.shift();
+        m.records.shift();
+        m.row.remove();
+        if (remaining) {
+          crumbs[3].el.textContent='Next';
+          for (const {el,tid} of crumbs.slice(3)) el.setAttribute('data-tid',tid.replace('>Scenario','>Next'));
+        }
+        modal.remove();
+      });
+    }));
+    const fields={module_id:'Unit1',confirm_delete:true};
+    const result=await f.run('module_delete',fields);
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.remaining_modules,remaining);
+    assert.equal(result.output.active_scenario_removed,true);
+    const nextRef=metadata.workflowRef;
+    if (remaining) {
+      assert.deepEqual(nextRef,result.output.workflow_ref);
+      assert.notEqual(nextRef.workflow_id,'wf-1');
+      assert.equal(nextRef.navigation_path[3].label,'Next');
+    } else {
+      assert.equal(nextRef,null);
+    }
+    await assert.rejects(f.run('module_delete',fields),/matching writable prepared Studio scenario/);
+    assert.equal(metadata.workflowRef,nextRef);
+    assert.equal(metadata.workspacePreparation.state.workflow_ref,nextRef);
+    assert.equal(f.published.length,1);
+    assert.deepEqual(f.nav,remaining?[f.pkg,nextWorkflow]:[f.pkg]);
+  });
+}
 
 test('a read-only reference version field refuses the edit and restores the scenario',async()=>{
   const f=fixture();
@@ -200,48 +250,121 @@ test('a read-only reference version field refuses the edit and restores the scen
   assert.deepEqual(f.nav,[links,f.workflow]);
 });
 
-test('search rereads the criterion after Studio switches a connection name search to label',async()=>{
+function searchFixture({criteria=['По метке','По имени','По GUID'],initialCriterion=0,
+  expectedType,expectedCriterion,query,miss,staleToast=false}) {
   const f=fixture({readOnly:true}), body=f.document.body;
-  let selected, currentSearch='name', query;
+  let selected, navigatorClicks=0, cancels=0, acknowledgments=0;
   const tree=f.addElement(body,'div',{tid:'MF;MapTreeForm;tree',ext:{
     getSelectionModel:()=>({getSelection:()=>selected?[selected]:[]}),
     getView:()=>({getNode:()=>selected?row:null}),
   }});
-  const row=f.addElement(tree,'div',{tid:'MF;MapTreeForm;colNavigation_Package>Connection;TreeText',text:'Input'});
-  const choices=(values)=>f.makeStore(values.map(([id,text])=>({data:{id,text},get:key=>({id,text})[key]})));
+  tree.style.display='none';
+  f.click(body,'MF;cntMain;tlbMainToolbar;btnNavigator',()=>{
+    navigatorClicks++;
+    tree.style.display=tree.style.display==='none'?'':'none';
+  });
+  const row=f.addElement(tree,'div',{tid:'MF;MapTreeForm;colNavigation_Package>Object;TreeText',text:'Result'});
+  const choices=labels=>f.makeStore(labels.map((label,value)=>{
+    const data={DisplayText:label,Value:value};
+    return {data,get:key=>data[key]};
+  }));
+  const toast=()=>{
+    const root=f.addElement(body,'div',{tid:'toast',className:'x-window bg-notify-msg-color-info',
+      text:'Информация Ничего не найдено.'});
+    f.addElement(root,'div',{tid:'toast;p.h;p.t',text:'Информация'});
+    f.addElement(root,'div',{tid:'toast;cnt;cnt;cmp',text:'Ничего не найдено.'});
+  };
+  if (staleToast) toast();
   tree.dispatchEvent=event=>{
     assert.equal(event.type,'contextmenu');
     const menu=f.addElement(body,'div',{className:'x-menu'});
     f.click(menu,'mn;btnFindNode',()=>{
       menu.remove();
       f.makeDialog('MF;FindNodeForm',modal=>{
-        let type='node';
+        let type=0, criterion=initialCriterion, entered;
         f.addElement(modal,'div',{tid:'cbxNodeType',ext:{
-          getStore:()=>choices([['node','Узел'],['connection','Подключение']]),
-          select:record=>{type=record.data.id;currentSearch='label';},
-          displayField:'text',valueField:'id',getValue:()=>type,
+          getStore:()=>choices(['Все','Узел сценария','Производный компонент','Подключение']),
+          select:record=>{
+            type=record.data.Value;
+            if (type>=2 && criterion===1) criterion=0;
+          },
+          displayField:'DisplayText',valueField:'Value',getValue:()=>type,
         }});
         f.addElement(modal,'div',{tid:'cbxSearchBy',ext:{
-          getRawValue:()=>currentSearch==='label'?'По метке':'По имени',
-          getStore:()=>choices([['label','По метке']]),displayField:'text',valueField:'id',
+          getRawValue:()=>criteria[criterion],
+          getStore:()=>choices(criteria),
+          select:record=>{criterion=record.data.Value;},
+          displayField:'DisplayText',valueField:'Value',getValue:()=>criterion,
         }});
-        f.addElement(modal,'input',{tid:'edtLabel',ext:{setValue:value=>{query=value;},getValue:()=>query}});
-        f.click(modal,'btnApply',()=>{
-          assert.equal(type,'connection');
-          assert.equal(query,'Input');
-          selected={data:{DisplayName:'Input'}};
+        const editor=['edtLabel','edtName','edtGUID'][expectedCriterion];
+        f.addElement(modal,'input',{tid:editor,ext:{setValue:value=>{entered=value;},getValue:()=>entered}});
+        f.click(modal,'btnCancel',()=>{
+          cancels++;
           modal.remove();
+        });
+        f.click(modal,'btnApply',()=>{
+          assert.equal(type,expectedType);
+          assert.equal(criterion,expectedCriterion);
+          assert.equal(entered,query);
+          if (miss==='toast') return toast();
+          if (miss==='msgbox') {
+            return f.makeDialog('msgbox',message=>{
+              message.textContent='Ничего не найдено.';
+              f.click(message,'msgbox;tlb;ok',()=>{
+                acknowledgments++;
+                message.remove();
+              });
+            });
+          }
+          setTimeout(()=>{
+            selected={data:{DisplayName:'Result'}};
+            modal.remove();
+          },10);
         });
       });
     });
   };
-  const result=await f.run('find_object',{object_type:'connection',search_by:'name',query:'Input'});
-  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
-  assert.equal(result.output.effective_search_by,'label');
-  assert.equal(result.output.found,true);
-  assert.equal(result.effect_possible,false);
-  assert.deepEqual(f.nav,[]);
-});
+  return {...f,tree,events:()=>({navigatorClicks,cancels,acknowledgments})};
+}
+
+for (const [object_type,search_by,effective,expectedType,expectedCriterion,guidLabel] of [
+  ['node','name','name',1,1],
+  ['node','guid','guid',1,2],
+  ['component','guid','guid',2,2,'GUID (Уникальный идентификатор узла)'],
+  ['connection','name','label',3,0],
+]) {
+  test(`search selects Studio 7.4.2 labels for ${object_type} by ${guidLabel??search_by}`,async()=>{
+    const query=search_by==='guid'?'01234567-89ab-cdef-0123-456789abcdef':'Result';
+    const f=searchFixture({query,expectedType,expectedCriterion,staleToast:true,
+      initialCriterion:object_type==='connection'?1:0,
+      ...(guidLabel?{criteria:['По метке','По имени',guidLabel]}:{})});
+    const result=await f.run('find_object',{object_type,search_by,query});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.effective_search_by,effective);
+    assert.equal(result.output.found,true);
+    assert.equal(result.output.label,'Result');
+    assert.equal(result.effect_possible,false);
+    assert.deepEqual(f.events(),{navigatorClicks:2,cancels:0,acknowledgments:0});
+    assert.deepEqual(f.nav,[]);
+  });
+}
+
+for (const miss of ['toast','msgbox']) {
+  test(`search closes the find form and navigator after a not-found ${miss}`,async()=>{
+    const query='Missing';
+    const f=searchFixture({query,expectedType:3,expectedCriterion:0,miss});
+    const result=await f.run('find_object',{object_type:'connection',search_by:'label',query});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.found,false);
+    assert.equal(result.output.effective_search_by,'label');
+    assert.equal(result.output.applied,false);
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.cleanup_complete,true);
+    assert.deepEqual(f.events(),{navigatorClicks:2,cancels:1,acknowledgments:Number(miss==='msgbox')});
+    assert.equal(f.tree.style.display,'none');
+    assert.equal(f.document.querySelectorAll('[data-tid="MF;FindNodeForm"],[data-tid="msgbox"]').length,0);
+  });
+}
 
 test('derived definitions list reads item visibility and vendor flags on a read-only package',async()=>{
   const f=fixture({readOnly:true});

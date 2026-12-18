@@ -283,21 +283,46 @@ export async function accessManageInStudio(api) {
       const find=await wait(()=>matching('mn;btnFindNode'),'ACCESS_FIND_UNAVAILABLE');
       click(find,{menu:find.closest('.x-menu,[role="menu"]')});
       const modal=await dialog('FindNodeForm');
-      const typeLabels={node:/^узлы?$/i,connection:/^подключени[ея]$/i,component:/^(?:производные )?компонент(?:ы)?$/i};
-      const searchLabels={label:/^по метке$/i,name:/^по имени$/i,guid:/^по (?:guid|идентификатору)$/i};
-      const comboMatch=(cmp,pattern)=>data=>pattern.test(String(data[cmp.displayField]));
+      const typeLabels={
+        node:/^(?:узел(?:\s+сценария)?|узлы)$/i,
+        connection:/^подключени[ея]$/i,
+        component:/^(?:производн[а-яё]+\s+)?компонент(?:ы)?$/i,
+      };
+      const searchLabels={
+        label:/^по\s+метке$/i,
+        name:/^по\s+имени$/i,
+        guid:/^(?:по\s+)?(?:guid|идентификатору)(?=$|\s|\()/i,
+      };
+      const comboMatch=(cmp,pattern)=>data=>pattern.test(String(data[cmp.displayField]??''));
       const type=field(modal,'cbxNodeType');
       choose(type,comboMatch(type,typeLabels[input.object_type]));
       const criteria=field(modal,'cbxSearchBy');
       const effective_search_by=input.object_type!=='node' && input.search_by==='name' ? 'label' : input.search_by;
       const expected=searchLabels[effective_search_by];
       if (!expected.test(criteria.getRawValue?.()??'')) choose(criteria,comboMatch(criteria,expected));
-      if (criteria.getRawValue && !expected.test(criteria.getRawValue())) refuse('ACCESS_FIND_CRITERION_UNVERIFIED');
+      if (!expected.test(criteria.getRawValue?.()??'')) refuse('ACCESS_FIND_CRITERION_UNVERIFIED');
       const editors={label:'edtLabel',name:'edtName',guid:'edtGUID'};
       set(field(modal,editors[effective_search_by]),input.query);
       const before=selected();
+      const toasts=()=>ui.all('[data-tid="toast"]');
+      const previousToasts=new Set(toasts());
+      const notFound=/ничего\s+не\s+найдено/i;
       press(modal,'btnApply',{modal});
-      await wait(()=>!ui.visible(modal),'ACCESS_FIND_UNCONFIRMED');
+      const completion=await wait(()=>{
+        const msgbox=matching('msgbox');
+        if (notFound.test(ui.text(msgbox))) return {notFound:true,msgbox};
+        if (!ui.visible(modal)) return {notFound:false};
+        if (toasts().some(el=>!previousToasts.has(el) && notFound.test(ui.text(el)))) return {notFound:true};
+        return null;
+      },'ACCESS_FIND_UNCONFIRMED');
+      if (completion.notFound) {
+        if (completion.msgbox) {
+          entry.dialogs.add(completion.msgbox);
+          await close(completion.msgbox,'msgbox;tlb;ok');
+        }
+        await close(modal);
+        return {object_type:input.object_type,effective_search_by,found:false};
+      }
       const result=selected();
       const el=result && treeCmp.getView?.()?.getNode(result);
       const tid=el?.getAttribute('data-tid')??el?.querySelector('[data-tid$=";TreeText"]')?.getAttribute('data-tid');

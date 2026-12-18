@@ -71,6 +71,15 @@ export const accessManageOp = {
   },
   browserCode:task=>makeAccessCode(task,accessManageInStudio),
   verifyCode:task=>makeAccessCode(task,accessManageInStudio,true),
+  matchesPublished(previous,prepared) {
+    const outcome=previous.outcome;
+    const ref=outcome?.output?.workflow_ref;
+    const binding=['sourceOperation','documentId','sessionId','account','origin','pathname','build'];
+    return outcome?.status==='SUCCEEDED' && outcome.output?.action==='module_rename' && Boolean(ref)
+      && JSON.stringify(prepared.parameters)===JSON.stringify(previous.parameters)
+      && binding.every(key=>prepared.checkpoint[key]===previous.checkpoint[key])
+      && JSON.stringify(prepared.checkpoint.workflowRef)===JSON.stringify(ref);
+  },
   validateReceipt({parameters,checkpoint},result) {
     if (result.status!=='SUCCEEDED') return;
     const out=result.output, ref=out.workflow_ref;
