@@ -1471,15 +1471,17 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
     // input never contains a resolver or a recipe. Only a durably recorded,
     // strictly pre-gesture epoch/scan refusal, owned busy mask or proved body replacement
     // permits a new local attempt with unchanged identity and intent.
-    async perform({ condition, ready, resolve, identity, confirmIdentity, timeoutMs = 15000, initialObservation, refreshReplacedBody, refreshWizardBusy, refreshGraphBusy, processControl, settleProcessConsole, preserveJoinMapping=false, variablesUnionInputChange=false }) {
+    async perform({ condition, ready, resolve, identity, confirmIdentity, timeoutMs = 15000, initialObservation, refreshReplacedBody, refreshWizardBusy, refreshGraphBusy, processControl, settleProcessConsole, launchedProcessGesture=false, preserveJoinMapping=false, variablesUnionInputChange=false }) {
       if (typeof resolve !== 'function' || typeof identity !== 'function') {
         throw new Error('A bound action resolver and domain identity are required');
       }
       let binding, intent, bodyRefreshes = 0, launchGeometryRefreshed = false;
       const quietConsole=settleProcessConsole&&launchConfirmed;
+      // Only the driver's own console-row gestures of the launched prepared node opt in.
+      const processGesture=launchedProcessGesture===true&&launchConfirmed&&!!preparedNodeContext;
       const initialPage=initialObservation?.wizard?.import_columns?.page;
       const initialOutputPage=initialObservation?.wizard?.output_columns?.page;
-      for (let attempt = 0; quietConsole || attempt < 3; attempt++) {
+      for (let attempt = 0; quietConsole || attempt < (processGesture ? 8 : 3); attempt++) {
         let observed;
         if (!attempt && initialObservation !== undefined) {
           checkBudget();
@@ -1578,7 +1580,11 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
           const epochRefusal=r.phase==='preconditions'&&r.error?.code==='UI_EPOCH_CHANGED'
             ||r.phase==='observing'&&r.error?.code==='UI_ROOT_STALE';
           const consoleEpochRefusal=quietConsole&&epochRefusal&&r.error?.code==='UI_EPOCH_CHANGED';
-          if(attempt>=2&&!consoleEpochRefusal)throw error;
+          // The console repaints for a while after launch; each refresh waits for two equal epoch samples
+          // (the caller's confirmIdentity), so eight bound attempts cover at least 2.4 s of quiet polling.
+          const processEpochRefusal=processGesture&&['scroll','right_click'].includes(action.verb)&&observed.node_processes?.verified===true
+            &&r.phase==='preconditions'&&r.error?.code==='UI_EPOCH_CHANGED';
+          if(attempt>=(processEpochRefusal?7:2)&&!consoleEpochRefusal)throw error;
           const scanRefusal=timeScanRefusal(r,'ui.act');
           const graphRefusal=action.verb==='execute_graph_node'&&r.phase==='preconditions'
             &&r.error?.code==='GRAPH_EXECUTION_CONTEXT_CHANGED';
@@ -1592,7 +1598,9 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
           const progressReadRefusal=r.phase==='observing'&&action.verb==='click'
             &&observed.ui.elements.find(e=>e.ref===action.ref)?.tid==='MF;cntMain;tlbMainToolbar;btnProgress'
             &&nodeChanges[0]?.event==='prepared_node_surface_mismatch';
-          const nodeLockRefusal=!!preparedNodeContext&&(progressReadRefusal
+          const processLockRefusal=processGesture&&action.verb==='right_click'&&observed.node_processes?.verified===true
+            &&r.phase==='observing'&&nodeChanges[0]?.event==='prepared_node_surface_mismatch';
+          const nodeLockRefusal=!!preparedNodeContext&&(progressReadRefusal||processLockRefusal
             ||r.phase==='preconditions'&&nodeChanges[0]?.event==='prepared_node_context_changed_before_gesture')
             &&r.error?.code==='PREPARED_NODE_CONTEXT_CHANGED'&&nodeChanges.length===1
             &&before?.verified===true&&after?.verified===true&&before.surface==='graph'&&after.surface==='graph'
@@ -1640,6 +1648,8 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
             ...(graphRefusal?{reason:'graph_execution_context_changed'}:{}),
             ...(launchGeometryRefusal?{reason:'graph_execution_geometry_changed'}:{}),
             ...(nodeLockRefusal?{reason:'prepared_node_lock_changed',before:structuredClone(before),after:structuredClone(after)}:{}),
+            ...(processEpochRefusal?{reason:'launched_process_epoch_changed'}:{}),
+            ...(processLockRefusal?{reason:'launched_process_lock_changed'}:{}),
             ...(busyRefusal?{reason:'owned_wizard_busy_mask'}:{}),
             ...(graphBusyRefusal?{reason:'owned_graph_busy_mask'}:{}),
           });

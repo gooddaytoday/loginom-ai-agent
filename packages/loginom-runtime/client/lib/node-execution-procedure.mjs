@@ -79,7 +79,7 @@ export async function revealExecutionControl(channel,node,initial,process,tid,ve
     const delta=direction>0?Math.min(magnitude,owner.scroll.max_top-owner.scroll.top):-Math.min(magnitude,owner.scroll.top);
     requireValue(delta!==0,'Process control unavailable within complete scroll range');
     const previousTop=owner.scroll.top,gridId=owner.process_grid.grid_id;
-    await channel.perform({condition:'reveal exact process control',initialObservation:state,
+    await channel.perform({condition:'reveal exact process control',initialObservation:state,launchedProcessGesture:true,confirmIdentity:s=>s.dom_epoch,
       ready:s=>valid(s)&&s.ui.elements.some(e=>e.ref===owner.ref&&e.process_grid?.grid_id===gridId
         &&e.scroll?.ref===e.ref&&e.scroll.top===previousTop&&e.allowed_actions.includes('scroll')),
       resolve:()=>({verb:'scroll',ref:owner.ref,delta_y:delta}),
@@ -99,6 +99,7 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
     return typeof current==='string'&&current.length?s.ui.elements.filter(e=>consoleTid(e.tid,current)&&e.allowed_actions.includes(verb)):[];};
   const act=async(s,tid,verb='click',identity=()=>node,key)=>channel.perform({condition:'execution control '+tid,
     initialObservation:s,ready:s=>control(s,tid,verb).length===1,
+    ...(typeof tid==='function'&&verb==='right_click'?{launchedProcessGesture:true,confirmIdentity:s=>s.dom_epoch}:{}),
     ...(launched()&&consoleControl&&tid===button&&verb==='click'?{settleProcessConsole:consoleControl}:{}),
     ...(tid===grid?{confirmIdentity:consoleMenuIdentity}:tid==='ConsoleForm;btnUnpin'?{confirmIdentity:s=>s.dom_epoch}:{}),
     resolve:s=>({verb,ref:one(control(s,tid,verb),'Unique execution control required').ref,...(key?{key}:{})}),identity});
