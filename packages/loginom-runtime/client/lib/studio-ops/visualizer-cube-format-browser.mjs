@@ -10,7 +10,13 @@ export async function cubeFormatSurface({ base, root, clear, isPauseMask, rt, ta
   const masked = () => {
     const overlay = rt.classifyOverlays({ expectedModal: dialog });
     return overlay.foreignDialogs.length || overlay.menus.length || overlay.errorDialogs.length
-      || overlay.blockingMasks.some(mask => !isPauseMask?.(mask));
+      || overlay.blockingMasks.some(mask => {
+        if (isPauseMask?.(mask)) return false;
+        // ExtJS masks disabled format controls while leaving the dialog interactive.
+        const disabledControl = mask.parentElement?.closest('.x-item-disabled');
+        return !disabledControl || disabledControl === dialog || !dialog.contains(disabledControl)
+          || !mask.matches('.x-mask.x-border-box') || Boolean(rt.text(mask));
+      });
   };
   const grid = base.FPivotGrid;
   const nameOf = async dim => await dim.get_SourceName() || await dim.get_Name();
@@ -142,7 +148,6 @@ export async function cubeFormatSurface({ base, root, clear, isPauseMask, rt, ta
   if (unsupported) return { refusal: 'CUBE_FORMAT_UNSUPPORTED' };
   const invalid = { refusal: task.invalid };
   if (hasMask && (reset || !patch.custom_format || hasStandardFormat)
-    || patch.format_enabled === false && hasFormat
     || hasFormat && !enabled && patch.format_enabled !== true
     || hasStandardFormat && hasCustomMask && !reset) return invalid;
   const set = (cmp, next) => {
@@ -171,7 +176,6 @@ export async function cubeFormatSurface({ base, root, clear, isPauseMask, rt, ta
   if (hasFormat && (raw.isValid() !== true || await sample() === null)) return invalid;
   // Flush this row into the dialog's local store before selecting any other target.
   editor.ApplyChanges();
-  if (patch.format_enabled === false) record.set('DisplayFormat', '');
   selection.deselectAll();
   return { staged: true };
 

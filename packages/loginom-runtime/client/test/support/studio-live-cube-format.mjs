@@ -26,13 +26,14 @@ async function seed({ page, state, execute }) {
       source_text: `import {OutputTable,DataType} from "builtIn/Data";
 OutputTable.AssignColumns([
   {Name:"Region",DataType:DataType.String},{Name:"Period",DataType:DataType.Integer},
-  {Name:"Amount",DataType:DataType.Integer}
+  {Name:"Amount",DataType:DataType.Integer},{Name:"Day",DataType:DataType.DateTime}
 ]);
 for (const [region,period,amount] of [["North",2025,12],["South",2026,-12]]) {
   OutputTable.Append();
   OutputTable.Set("Region",region);
   OutputTable.Set("Period",period);
   OutputTable.Set("Amount",amount);
+  OutputTable.Set("Day",new Date(2026,0,1));
 }`,
     },
   });
@@ -53,6 +54,12 @@ async function smoke(context) {
   }));
   const fact = { target_type: 'fact', fact: 'Amount', agg, display };
   const dimension = { target_type: 'dimension', dimension: 'Period' };
+  const day = { target_type: 'dimension', dimension: 'Day' };
+  const date_format = 'DD MMMM YYYY';
+  const standardDay = {
+    dimensions: [{ name: 'Day', date_format, format_enabled: true, use_custom_format: false, custom_format: null }],
+    rendered: [{ target_type: 'dimension', name: 'Day', text: '01 января 2026' }],
+  };
   const custom_format = '-0.0"p";(0.0)"n"';
   return context.run([
     entry('cube-format-seed-fact', 'chart_cube', { kind: 'cube', dimension: 'Region', fact: 'Amount' }),
@@ -67,6 +74,22 @@ async function smoke(context) {
     },
     format('cube-format-reset', 'configure', { targets: [{ ...fact, custom_format: null }] },
       { facts: [{ fact: 'Amount', use_custom_format: false }], returned_to_scenario: true }),
+    entry('cube-format-date-axis', 'cube_layout', {
+      action: 'configure', rows: ['Region', 'Period'], columns: ['Day'],
+    }),
+    format('cube-format-date-preset', 'configure', { targets: [{ ...day, date_format }] }, standardDay),
+    format('cube-format-date-mask', 'configure', { targets: [{ ...day, custom_format: 'YYYY-MM-DD' }] }, {
+      dimensions: [{ name: 'Day', custom_format: 'YYYY-MM-DD', use_custom_format: true, date_format: null }],
+      rendered: [{ target_type: 'dimension', name: 'Day', text: '2026-01-01' }],
+    }),
+    format('cube-format-date-reset', 'configure', {
+      targets: [{ ...day, reset_custom_format: true, date_format }],
+    }, standardDay),
+    {
+      ...format('cube-format-date-disable', 'configure', { targets: [{ ...day, format_enabled: false }] }),
+      status: 'NOT_APPLIED', code: 'CUBE_FORMAT_UNSUPPORTED',
+    },
+    format('cube-format-date-after-refusal', 'read', {}, { dimensions: standardDay.dimensions }),
   ]);
 }
 

@@ -96,8 +96,9 @@ export const visualizerCubeFormatOp = {
       'Give document_id, workflow_id, node_id, output_port, operation_id and view_guid if more than one Cube exists.',
       'action=read lists facts (fact, agg, display; use Studio enum IDs from read), axis dimensions, and sample_result.',
       'action=configure takes targets with target_type=fact and fact/agg/display, or target_type=dimension and dimension.',
-      'Settings: ' + Object.keys(settings).join(', ') + '. Null custom_format resets to standard.',
+      'Settings: ' + Object.keys(settings).join(', ') + '. custom_format: null or reset_custom_format: true restores the standard format.',
       'Only numeric and date elements support formatting. Facts alone accept align and negative_red (numeric only).',
+      'Studio 7.4.2 reports format_enabled: true for individual numeric and date targets. Requesting false returns CUBE_FORMAT_UNSUPPORTED.',
       'return_to_scenario defaults to true. package_saved is always false.',
       'Refusals: ' + refusals.join(', '),
     ].join(' '),
@@ -190,6 +191,10 @@ async function runCubeFormat(page, task, runtime, poll, evaluate, surface, open,
     };
   };
   if (task.verifyOnly) return inspect('recover');
+  if (q.targets?.some(patch => patch.format_enabled === false)) {
+    stage = 'format_stage';
+    return result('NOT_APPLIED', 'CUBE_FORMAT_UNSUPPORTED');
+  }
   try {
     let target = await inspect('target');
     if (target?.busy) {

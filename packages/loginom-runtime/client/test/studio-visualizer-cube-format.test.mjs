@@ -20,7 +20,7 @@ test('read lists each display and only dimensions on the axes', async () => {
   assert.equal(result.status, 'SUCCEEDED', result.error?.message);
   assert.deepEqual(result.output.facts.map(({ fact, agg, display }) => [fact, agg, display]),
     [['Amount', 1, 0], ['Amount', 1, 1]]);
-  assert.deepEqual(result.output.dimensions.map(({ name }) => name), ['Period', 'Region', 'Stamp']);
+  assert.deepEqual(result.output.dimensions.map(({ name }) => name), ['Period', 'Region', 'Day']);
   assert.equal(result.output.dimensions[1].format_enabled, null);
   assert.equal(result.output.package_saved, false);
   assert.equal(result.output.returned_to_scenario, true);
@@ -56,6 +56,7 @@ test('read lists the sole active fact when its global index is 1', async () => {
 
 const amount = { target_type: 'fact', fact: 'Amount', agg: 1, display: 0 };
 const period = { target_type: 'dimension', dimension: 'Period' };
+const day = { target_type: 'dimension', dimension: 'Day' };
 const mask = '-0.0"p";(0.0)"n"';
 const invalidMask = '0;0;0;0;0';
 
@@ -71,6 +72,7 @@ test('the format dialog exposes Apply through the pause mask but blocks a foreig
   const ui = activeCube({ paused: true });
   assert.deepEqual(await ui.formatApplyPoint(), { x: 320, y: 292 });
   assert.equal(await ui.formatApplyPoint({ foreignMask: true }), null);
+  assert.equal(await activeCube().formatApplyPoint({ maskText: 'Loading…' }), null);
 });
 
 test('configure refuses before Apply when the paused grid cannot confirm rendering', async () => {
@@ -196,15 +198,54 @@ test('enabling standard formatting clears a disabled dimension’s retained mask
 });
 
 test('an exact date preset is reread and verified on a column header', async () => {
-  const ui = activeCube();
+  const ui = activeCube({ regionMask: true });
   const result = await ui.run({ action: 'configure', targets: [
-    { target_type: 'dimension', dimension: 'Stamp', date_format: 'DD MMMM YYYY' },
+    { ...day, date_format: 'DD MMMM YYYY' },
   ] });
   assert.equal(result.status, 'SUCCEEDED', result.error?.message);
-  assert.equal(result.output.dimensions.find(row => row.name === 'Stamp').date_format, 'DD MMMM YYYY');
+  assert.equal(result.output.dimensions.find(row => row.name === 'Day').date_format, 'DD MMMM YYYY');
   assert.deepEqual(result.output.rendered, [
-    { target_type: 'dimension', name: 'Stamp', text: '01 января 2025', negative_red: null },
+    { target_type: 'dimension', name: 'Day', text: '01 января 2025', negative_red: null },
   ]);
+});
+
+test('a date mask and its reset work while the disabled date grid has an ExtJS mask', async () => {
+  const ui = activeCube({ dateGridMask: true });
+  const custom_format = 'YYYY-MM-DD';
+  const custom = await ui.run({ action: 'configure', targets: [{ ...day, custom_format }] });
+  assert.equal(custom.status, 'SUCCEEDED', custom.error?.message);
+  const customRow = custom.output.dimensions.find(row => row.name === 'Day');
+  assert.equal(customRow.custom_format, custom_format);
+  assert.equal(customRow.use_custom_format, true);
+  assert.equal(customRow.date_format, null);
+  assert.equal(custom.output.rendered[0].text, '2025-01-01');
+
+  const date_format = 'DD MMMM YYYY';
+  const reset = await ui.run({ action: 'configure', targets: [{ ...day, reset_custom_format: true, date_format }] });
+  assert.equal(reset.status, 'SUCCEEDED', reset.error?.message);
+  const standardRow = reset.output.dimensions.find(row => row.name === 'Day');
+  assert.equal(standardRow.custom_format, null);
+  assert.equal(standardRow.use_custom_format, false);
+  assert.equal(standardRow.date_format, date_format);
+  assert.equal(reset.output.rendered[0].text, '01 января 2025');
+  assert.equal(ui.applies(), 2);
+});
+
+test('format_enabled false is refused for numeric facts and dates without staging changes', async () => {
+  for (const targets of [
+    [{ ...amount, format_enabled: false }],
+    [{ ...amount, decimals: 2 }, { ...day, format_enabled: false }],
+    [{ ...day, format_enabled: false, date_format: 'DD MMMM YYYY' }],
+  ]) {
+    const ui = activeCube();
+    const result = await ui.run({ action: 'configure', targets });
+    assert.deepEqual(ui.displayFormatWrites, []);
+    assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+    assert.equal(result.error.code, 'CUBE_FORMAT_UNSUPPORTED');
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(ui.applies(), 0);
+    assert.equal(ui.dialogOpens(), 0);
+  }
 });
 
 test('fact formatting is confirmed when a rendered row is missing from the cell grid', async () => {
@@ -231,14 +272,14 @@ for (const [headers, data, indices] of [
     const result = await ui.run({ action: 'configure', targets: [
       { ...amount, display: 1, custom_format: mask },
       { ...period, decimals: 2 },
-      { target_type: 'dimension', dimension: 'Stamp', date_format: 'DD MMMM YYYY' },
+      { ...day, date_format: 'DD MMMM YYYY' },
     ] });
     assert.equal(result.status, 'SUCCEEDED', result.error?.message);
     assert.equal(ui.applies(), 1);
     assert.deepEqual(result.output.rendered, [
       { target_type: 'fact', name: 'Amount', agg: 1, display: 1, text: '(12,0)n', negative_red: false },
       { target_type: 'dimension', name: 'Period', text: '2 025,00', negative_red: null },
-      { target_type: 'dimension', name: 'Stamp', text: '01 января 2025', negative_red: null },
+      { target_type: 'dimension', name: 'Day', text: '01 января 2025', negative_red: null },
     ]);
   });
 }
@@ -254,7 +295,7 @@ test('an incorrect negative-cell class after Apply leaves the result unconfirmed
 function activeCube({
   wrongColour = false, singleFact = false, rejectMaskOnServer = false, emptyDimensionMask = false,
   exponentialFact = false, periodFormat = {}, sparseFactRows = false, initialMaskMs = 0, paused = false,
-  scroll = null,
+  scroll = null, regionMask = false, dateGridMask = false,
 } = {}) {
   const fixture = createStudioFixture();
   const { controller, document, globals, workflow, workspaceContext, prepReceipt, addElement } = fixture;
@@ -305,7 +346,7 @@ function activeCube({
     ...defaultSettings, name: 'Amount', display, type: 4,
     ...(display === 0 && exponentialFact && { exponential: true, thousands_separator: false }),
   }));
-  const dimensions = [['Period', 4, 1], ['Region', 5, 1], ['Stamp', 2, 0], ['FilterOnly', 4, 2]]
+  const dimensions = [['Period', 4, 1], ['Region', 5, 1], ['Day', 2, 0], ['FilterOnly', 4, 2]]
     .map(([name, type, axis]) => ({ ...defaultSettings, name, type, axis, date_format: 'DD/MM/YYYY',
       ...(name === 'Period' && {
         ...(emptyDimensionMask && { use_custom_format: true, decimals: 2, thousands_separator: false }),
@@ -314,17 +355,26 @@ function activeCube({
     }));
   const dimension = name => ({ get_SourceName: async () => name });
   const collection = items => ({ get_Count: async () => items.length, getItem: async i => items[i] });
+  const displayFormatWrites = [];
   const editorTab = (name, data, fact) => {
     addElement(dialog, 'button', { tid: dialogTid + ';pnlCasesDimensions;t.br;' + name });
     const tab = addElement(dialog, 'div');
     const tableEl = addElement(tab, 'div', { tid: dialogTid + (fact ? ';grdCases' : ';grdDimensions') });
+    const formatFields = addElement(tab, 'div');
+    const dateGridEl = addElement(formatFields, 'div', { tid: dialogTid + ';grdDateFormat' });
+    const setDisabledMask = (el, disabled) => {
+      el.className = disabled ? 'x-item-disabled' : '';
+      el.querySelectorAll('.x-mask').find(mask => mask.parentElement === el)?.remove();
+      if (disabled) addElement(el, 'div', { className: 'x-mask x-border-box' });
+    };
     const presets = ['DD/MM/YYYY', 'DD MMMM YYYY'].map(format => ({ get: () => format }));
-    let date;
+    let date, selected, draft, store;
     const controls = {
       cbbHAlignment: field(1), cbNegValuesRedColor: field(true), cntFormat: { checkboxCmp: field(true) },
       cbFormatStr: field(false), edtFormatStr: field(''), edtDecimalDigit: field(0), cbThousand: field(true),
       edtCurrency: field(''), cbScientific: field(false), edtSampleSource: field('1234,5678'), edtSampleResult: field(''),
       grdDateFormat: {
+        isDisabled: () => dateGridEl.matches('.x-item-disabled'),
         getStore: () => ({ findRecord: (_field, format) => presets.find(preset => preset.get() === format) }),
         getSelectionModel: () => ({ getSelection: () => date ? [date] : [], select: preset => { date = preset; } }),
       },
@@ -336,6 +386,7 @@ function activeCube({
         controls.cbThousand.setValue(true);
       }
       setCustomMode(next);
+      setDisabledMask(dateGridEl, dateGridMask && selected?.data.DataType === 2 && next);
     };
     controls.edtDecimalDigit.isDisabled = () => controls.cbFormatStr.getValue();
     controls.cbThousand.isDisabled = controls.edtCurrency.isDisabled = () => controls.cbScientific.getValue();
@@ -345,15 +396,18 @@ function activeCube({
       custom_format: controls.edtFormatStr, decimals: controls.edtDecimalDigit, thousands_separator: controls.cbThousand,
       currency: controls.edtCurrency, exponential: controls.cbScientific,
     };
-    let selected, draft, store;
     const items = data.map(item => fact ? { get_CubeCase: async () => ({ get_Name: async () => item.name }) }
       : dimension(item.name));
     const records = data.map((item, index) => ({
       data: { Index: fact && singleFact ? 1 : index, DataType: item.type,
         ...(fact && singleFact ? { $self: items[index] } : {}),
         SubFunctionType: item.display, DisplayFunctionType: 1,
-        CaseDisplayName: item.name, DisplayName: item.name, DimensionType: item.axis },
-      set: () => {},
+        CaseDisplayName: item.name, DisplayName: item.name, DimensionType: item.axis,
+        DisplayFormat: item.date_format ?? '0' },
+      set(key, value) {
+        if (key === 'DisplayFormat') displayFormatWrites.push(value);
+        this.data[key] = value;
+      },
     }));
     const visible = records.filter(record => record.data.DimensionType !== 2);
     const selection = {
@@ -364,9 +418,15 @@ function activeCube({
         selected = record;
         const row = draft[records.indexOf(record)];
         date = presets.find(preset => preset.get() === row.date_format);
+        setDisabledMask(formatFields, regionMask && row.type === 5);
         for (const [key, cmp] of Object.entries(byKey)) cmp.setValue(row[key]);
       },
-      deselectAll() { editor.ApplyChanges(); selected = null; },
+      deselectAll() {
+        editor.ApplyChanges();
+        selected = null;
+        setDisabledMask(formatFields, false);
+        setDisabledMask(dateGridEl, false);
+      },
     };
     const editor = {
       Items: controls,
@@ -385,6 +445,8 @@ function activeCube({
       ...dom(tab), table: { ...dom(tableEl), getSelectionModel: () => selection, getStore: () => store }, editor,
       open() {
         selected = null;
+        setDisabledMask(formatFields, false);
+        setDisabledMask(dateGridEl, false);
         draft = structuredClone(data);
         store = fixture.makeStore(records, { visibleRows: visible, filtered: !fact });
         store.getProxy = () => ({ getCollection: () => collection(items) });
@@ -417,7 +479,9 @@ function activeCube({
     const whole = !use_custom_format && thousands_separator ? '2 025' : '2025';
     const caption = !use_custom_format && decimals ? whole + ',' + '0'.repeat(decimals) : whole;
     label.textContent = caption;
-    dateLabel.textContent = dimensions[2].date_format === 'DD MMMM YYYY' ? '01 января 2025' : '01/01/2025';
+    const dayFormat = dimensions[2];
+    dateLabel.textContent = dayFormat.use_custom_format ? '2025-01-01'
+      : dayFormat.date_format === 'DD MMMM YYYY' ? '01 января 2025' : '01/01/2025';
     grid.FColHeadersRaw = facts.map(({ display }, x) => [
       { Level: 0, Caption: scroll && x === 0 ? '31/12/2024' : dateLabel.textContent },
       { CaseNode: { CaseName: 'Amount', DisplayFunctionType: 1, Type: display } }]);
@@ -442,13 +506,17 @@ function activeCube({
     }
   };
   paint();
-  let applies = 0;
+  let applies = 0, dialogOpens = 0;
   const openFormat = () => {
+    dialogOpens++;
     tabs.forEach(tab => tab.open());
     dialog.style.display = '';
   };
   btn(cube, cubeTid + ';btnFormatCube', 200, openFormat);
-  const close = () => { dialog.style.display = 'none'; };
+  const close = () => {
+    dialog.style.display = 'none';
+    dialog.querySelectorAll('.x-mask').forEach(mask => mask.remove());
+  };
   close();
   btn(dialog, dialogTid + ';btnCancel', 250, close);
   btn(dialog, dialogTid + ';btnApply', 300, () => {
@@ -467,7 +535,7 @@ function activeCube({
   const base = Object.assign(new CubeView(), { FView: dom(cube), FStatus: 4, FCubeFormatPanel: panel, FPivotGrid: grid,
     FPivotDataSource: { RowHeaderStore: { ItemsCount: 2 }, ColHeaderStore: { ItemsCount: facts.length } },
     FCachedCubeView: { FSuspendUpdate: paused, RowsDimensions: collection(dimensions.slice(0, 2).map(row => dimension(row.name))),
-      ColsDimensions: collection([dimension('Stamp')]) } });
+      ColsDimensions: collection([dimension('Day')]) } });
   const model = Object.assign(new ViewsForm(), { FView: dom(views), FModelNode: node.data, FActiveViewGuid: view,
     FPortList: { [port.FGuid]: { Type: 0, Panel: portPanel } },
     FViewDescList: { [view]: { PortPanel: portPanel, Vendor: new CubeViewVendor(), BaseView: base } } });
@@ -512,15 +580,20 @@ function activeCube({
   });
   return {
     applies: () => applies,
+    dialogOpens: () => dialogOpens,
+    displayFormatWrites,
     elapsed: () => time - startedAt,
     run(args) {
       showCube();
       return runtime.runStudioOp(op, request(args));
     },
-    formatApplyPoint({ foreignMask = false } = {}) {
+    formatApplyPoint({ foreignMask = false, maskText } = {}) {
       showCube();
       openFormat();
-      if (foreignMask) addElement(cube, 'div', { className: 'x-mask x-border-box' });
+      if (foreignMask || maskText) {
+        const disabled = addElement(foreignMask ? cube : dialog, 'div', { className: 'x-item-disabled' });
+        addElement(disabled, 'div', { className: 'x-mask x-border-box', text: maskText ?? '' });
+      }
       const { browserTask } = op.prepare(request({ action: 'read' }), workspaceContext);
       const task = { ...browserTask, deadline: time + 5000 };
       const payload = { task, port: port.FGuid, view, step: 'format_apply', arg: [0, 0, 0] };
