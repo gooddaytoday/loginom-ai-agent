@@ -70,10 +70,11 @@ const chart = studioObjectSchema({
   show_totals: bool, show_sublevels: bool, tooltip_mode: config.tooltip_mode, drag_mode: config.drag_mode,
   expanded: bool, position: count, panel_width: { type: 'number' }, panel_height: { type: 'number' },
   limits: studioObjectSchema({ series: limit, points: limit }), axis_ranges: axisRanges, series_count: count, points_count: count,
-  truncated_series: bool, truncated_points: bool, warning: text,
+  series_total: count, series_truncated: bool, truncated_series: bool, truncated_points: bool, warning: text,
   series: list(studioObjectSchema({ index: count, name: text, visible: bool, color: text, points: count },
     ['index', 'name', 'visible', 'points']), 1000),
-}, ['index', 'title', 'expanded', 'position', 'limits', 'truncated_series', 'truncated_points']);
+}, ['index', 'title', 'expanded', 'position', 'limits', 'series_count', 'series_total', 'series_truncated', 'series',
+  'truncated_series', 'truncated_points']);
 const outputIdentity = {
   ...CUBE_IDENTITY_SCHEMA, port_guid: CUBE_VIEW_GUID_SCHEMA, view_guid: CUBE_VIEW_GUID_SCHEMA,
   returned_to_scenario: bool, package_saved: { const: false }, action: input.properties.action,
@@ -166,6 +167,9 @@ export const visualizerCubeChartsOp = {
   validateReceipt(operation, outcome) {
     if (outcome.status !== 'SUCCEEDED') return;
     validateBinding(operation, outcome);
+    if (outcome.output.charts.some(chart => chart.series.length > chart.series_total ||
+      chart.series_truncated !== (chart.series.length < chart.series_total) ||
+      chart.series_total < chart.series_count)) throw Error(uncertain);
     if (outcome.phase !== 'verified' || operation.exportPaths && (!operation.verifiedExport ||
       JSON.stringify(outcome.output.export) !== JSON.stringify(operation.verifiedExport))) throw Error(uncertain);
   },
@@ -341,6 +345,7 @@ async function runCubeCharts(page, task, runtime, poll, evaluate, surface, open,
       const largest = output.charts.reduce((a, b) => a?.series?.length >= b.series.length ? a : b, null);
       if (!largest?.series.length) return false;
       largest.series.splice(Math.floor(largest.series.length * 0.75));
+      largest.series_truncated = true;
       return true;
     }, budget);
 

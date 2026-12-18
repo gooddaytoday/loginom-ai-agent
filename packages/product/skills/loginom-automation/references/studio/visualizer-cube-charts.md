@@ -6,7 +6,7 @@ Select a chart with either zero-based `chart_index` (0–2) or exact `chart_titl
 
 | `action` | Parameters and behavior |
 | --- | --- |
-| `read` | Returns chart titles, positions, types, settings, limits, series and axis ranges when available. `series_count` and `points_count` count only visible series and their points. The `series` preview retains original indices and visibility flags for legend commands, including hidden series. |
+| `read` | Returns chart titles, positions, types, settings, limits, series and axis ranges when available. `series_count` and `points_count` count only visible series and their points. The `series` preview retains original indices and visibility flags for legend commands, including hidden series. `series_total` counts all series in the snapshot; `series_truncated` flags omissions from the preview due to the reply budget. |
 | `add` | Adds one chart, optionally with `title`. Studio allows up to three. |
 | `rename` | Changes the target to `title` (1–200 characters). |
 | `delete` | Confirms Studio's delete prompt for the selected chart and verifies that the chart and prompt are gone. |

@@ -49,6 +49,7 @@ test('Cube chart downloads preserve independent artifacts and discard invalid by
       operation_id: id, effect_possible: true, cleanup_complete: true,
       output: {
         document_id, workflow_id, node_id, output_port, action, returned_to_scenario: true, package_saved: false,
+        charts: [],
         export: { format: prepared.parameters.format, file_name: 'cube.' + prepared.parameters.format },
       },
     });
@@ -540,8 +541,26 @@ test('Cube chart legend counts only shown series and preserves all series indice
   assert.deepEqual(Array.from(hidden.series, ({ visible }) => visible), [true, false, true]);
   const allHidden = (await run({ ...legend, legend_action: 'hide_all' })).charts[0];
   assert.deepEqual([allHidden.series_count, allHidden.points_count], [0, 0]);
+  assert.equal(allHidden.series_total, 3);
+  assert.equal(allHidden.series_truncated, false);
   assert.deepEqual(Array.from(allHidden.series, ({ index, visible }) => [index, visible]),
     [[0, false], [1, false], [2, false]]);
+});
+
+test('Cube chart receipt reports omitted hidden series when the inventory exceeds the wire budget', async () => {
+  const { run, charts, addElement } = createCubeChartsFixture();
+  await run({ action: 'add' });
+  const plot = addElement(charts[0].Panel.el.dom, 'div', { className: 'js-plotly-plot' });
+  const total = 1000;
+  plot._fullData = Array.from({ length: total }, (_, index) => ({
+    name: ('Series ' + index).padEnd(200, 'x'), y: [1], visible: 'legendonly',
+  }));
+  const { charts: [chart] } = await run({ action: 'read' });
+  assert.equal(chart.series_count, 0);
+  assert.ok(chart.series.length < total);
+  assert.equal(chart.series_total, total);
+  assert.equal(chart.series_truncated, true);
+  assert.equal(chart.truncated_series, false);
 });
 
 test('Cube chart legend uses the native trace menu and waits for rendered colors', async () => {

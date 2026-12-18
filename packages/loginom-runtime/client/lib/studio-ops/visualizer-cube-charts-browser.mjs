@@ -103,7 +103,8 @@ export async function cubeChartsSurface({ base, root, clear, isPauseMask, rt, ta
         chart_type, series_position, tooltip_mode, show_totals: !hideTotal, show_sublevels: !hideSublevels,
         drag_mode: dragMode === true || dragMode === 1 ? 'pan' : 'zoom',
         panel_width: width, panel_height: height, ...(axis_ranges ? { axis_ranges } : {}),
-        series_count: shown.length, points_count: shown.reduce((n, item) => n + item.points, 0), series,
+        series_count: shown.length, points_count: shown.reduce((n, item) => n + item.points, 0),
+        series_total: series.length, series_truncated: false, series,
       };
     }));
     return charts.every(Boolean) ? { charts, chart_group_position: controller.ChartGroupPosition } : null;
