@@ -3,8 +3,10 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
   const {step,arg,task,view}=state, q=task.parameters;
   const shared=(name=step,value=arg)=>viewsSurface(rt,{...state,step:name,arg:value},reportSurface);
   if (step==='bind_graph') {
-    const bound=await shared();
-    const port=q.target_output_port??q.output_port;
+    const port=arg==='source'?q.output_port:q.target_output_port??q.output_port;
+    const bound=arg==='source'?await viewsSurface(rt,{...state,task:{...task,parameters:{
+      ...q,target_node_id:q.node_id,target_output_port:port,
+    }}},reportSurface):await shared();
     if (!bound || bound.refusal==='VISUALIZER_PREFLIGHT') return bound;
     if (port.startsWith('Output_Var-')) return {refusal:'VISUALIZER_VARIABLE_PORT'};
     if (port.startsWith('Output_DataTree-')) return {refusal:'VISUALIZER_TREE_PORT'};
@@ -60,6 +62,14 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
   const quality=d=>d?.Vendor?.constructor?.name==='QualityViewVendor';
   const desc=model.FViewDescList?.[view];
   const selected=quality(desc) && desc.PortPanel===panel;
+  const peekClipboard=()=>{
+    const clipboard=globalThis.bg?.viewers?.common?.ModelViewsClipboard;
+    if (typeof clipboard?.GetBuffer!=='function' || typeof clipboard.SetBuffer!=='function') return null;
+    const buffer=clipboard.GetBuffer();
+    // Studio consumes a Cut buffer on read. Restore it before inspecting its nodes.
+    if (buffer?.Cut) clipboard.SetBuffer(buffer);
+    return {clipboard,buffer};
+  };
   if (step==='dq_vendor') {
     const tid=tag(root)+';colVendors_Визуализаторы>Табличное_представление>Качество_данных;TreeText';
     return clear && point(rt.inside(root,tid));
@@ -78,38 +88,52 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
     const inventory=await shared('cards');
     return inventory && arg.every(id=>!Object.hasOwn(model.FViewDescList??{},id));
   }
-  if (step==='dq_added' || step==='dq_pasted') {
+  if (step==='dq_added') {
     const inventory=await shared('cards');
     if (!inventory) return null;
     const added=inventory.cards.filter(row=>!arg.includes(row.view_guid));
     if (!added.length) return null;
-    rt.need(added.every(row=>row.kind==='Quality'),'Unexpected visualizer kind');
-    if (step==='dq_added') {
-      rt.need(added.length===1 && arg.every(id=>inventory.cards.some(row=>row.view_guid===id)),
-        'Unexpected Data Quality add result');
-      return added[0].view_guid;
+    rt.need(added.length===1 && arg.every(id=>inventory.cards.some(row=>row.view_guid===id)),
+      'Unexpected Data Quality add result');
+    return added[0].view_guid;
+  }
+  if (step==='dq_pasted') {
+    const inventory=await shared('cards');
+    if (!inventory) return null;
+    const ids=inventory.cards.map(row=>row.view_guid);
+    const added=ids.filter(id=>!arg.existing.includes(id));
+    if (added.length>=arg.expectedCount) return added;
+    if (arg.cut && arg.guids.length===arg.expectedCount
+      && arg.guids.every(id=>arg.existing.includes(id) && ids.includes(id))) {
+      const state=peekClipboard();
+      // IsPastable can be false while a Cut buffer is still populated.
+      if (state && !state.clipboard.IsPastable?.() && !state.buffer?.Nodes?.length) return arg.guids;
     }
-    return added.map(row=>row.view_guid);
+    return null;
   }
   if (step==='dq_clipboard_check') {
     if (!clear || model.FActiveViewGuid) return null;
-    const clipboard=globalThis.bg?.viewers?.common?.ModelViewsClipboard;
-    if (typeof clipboard?.GetBuffer!=='function' || typeof clipboard.SetBuffer!=='function')
-      return {refusal:'DQ_CLIPBOARD_EMPTY'};
-    const buffer=clipboard.GetBuffer();
-    // Studio consumes a Cut buffer on read. Restore it before inspecting its nodes.
-    if (buffer?.Cut) clipboard.SetBuffer(buffer);
+    const buffer=peekClipboard()?.buffer;
     const nodes=buffer?.Nodes;
     if (!Array.isArray(nodes) || !nodes.length) return {refusal:'DQ_CLIPBOARD_EMPTY'};
+    const wrongSource={refusal:'VISUALIZER_CARD_NOT_FOUND'};
     try {
       for (const node of nodes) {
         const vendor=await node?.get_Vendor?.();
-        if (vendor?.constructor?.name!=='QualityViewVendor') return {refusal:'VISUALIZER_CARD_NOT_FOUND'};
+        if (vendor?.constructor?.name!=='QualityViewVendor') return wrongSource;
       }
+      const expectedCount=nodes.length;
+      if (!buffer.Cut) return arg?wrongSource:{cut:false,expectedCount};
+      const guids=await Promise.all(nodes.map(node=>node.get_Guid()));
+      if (binding.node.FGuid===q.node_id) {
+        const source=model.FPortList?.[binding.ports[q.output_port]]?.Panel;
+        if (!source || !guids.every(id=>model.FViewDescList?.[id]?.PortPanel===source)) return wrongSource;
+      }
+      if (arg && (guids.length!==arg.length || !guids.every(id=>arg.includes(id)))) return wrongSource;
+      return {cut:true,guids,expectedCount};
     } catch {
-      return {refusal:'VISUALIZER_CARD_NOT_FOUND'};
+      return wrongSource;
     }
-    return {checked:true};
   }
   if (step==='dq_clipboard_ready') {
     const paste=await shared('button_state','btnPaste');
@@ -258,8 +282,8 @@ export async function runQualityManage(page,task,runtime,poll,evaluate,surface,b
     if (action==='export') changed=false;
     return settle(changed?'AMBIGUOUS':'NOT_APPLIED',changed?task.uncertain:code);
   };
-  const openViews=async()=>{
-    const bound=await wait('bind_graph');
+  const openViews=async scope=>{
+    const bound=await wait('bind_graph',scope);
     if (bound.refusal) return bound;
     const selected=await wait('select_node');
     if (selected.hover) await page.mouse.move(selected.hover.x,selected.hover.y);
@@ -297,7 +321,7 @@ export async function runQualityManage(page,task,runtime,poll,evaluate,surface,b
       launched=true;
       await graph();
     }
-    const inventory=await openViews();
+    let inventory=await openViews();
     if (inventory.refusal) return await refuse(inventory.refusal);
     const matches=inventory.cards;
     const ids=q.view_guids??(q.view_guid?[q.view_guid]:matches.slice(0,1).map(row=>row.view_guid));
@@ -333,10 +357,25 @@ export async function runQualityManage(page,task,runtime,poll,evaluate,surface,b
       await mouse(add);
       details={view_guid:await wait('dq_added',inventory.allIds)};
     } else if (action==='card_paste') {
-      const button=await wait('button_state','btnPaste');
+      let button=await wait('button_state','btnPaste');
       if (button.disabled) return await refuse('DQ_CLIPBOARD_EMPTY');
-      const clipboard=await wait('dq_clipboard_check');
+      let clipboard=await wait('dq_clipboard_check');
       if (clipboard.refusal) return await refuse(clipboard.refusal);
+      if (clipboard.cut && q.target_node_id!==node_id) {
+        // A ViewsForm only exposes card descriptors for its own node.
+        await graph();
+        const source=await openViews('source');
+        if (source.refusal) return await refuse(source.refusal);
+        const checked=await wait('dq_clipboard_check',clipboard.guids);
+        if (checked.refusal) return await refuse(checked.refusal);
+        await graph();
+        inventory=await openViews();
+        if (inventory.refusal) return await refuse(inventory.refusal);
+        clipboard=await wait('dq_clipboard_check',checked.guids);
+        if (clipboard.refusal) return await refuse(clipboard.refusal);
+        button=await wait('button_state','btnPaste');
+        if (button.disabled) return await refuse('DQ_CLIPBOARD_EMPTY');
+      }
       if (button.hasMenu) {
         await wait('paste_menu');
         await mutate('paste_port');
@@ -347,7 +386,7 @@ export async function runQualityManage(page,task,runtime,poll,evaluate,surface,b
       const result=await poll(page,task.deadline-5000,async()=>{
         const notice=await read('paste_result',inventory.allIds);
         if (notice?.incompatible) return notice;
-        const pasted=await read('dq_pasted',inventory.allIds);
+        const pasted=await read('dq_pasted',{existing:inventory.allIds,...clipboard});
         return pasted && {ids:pasted};
       },{label:'Data Quality paste'});
       if (result.incompatible) {

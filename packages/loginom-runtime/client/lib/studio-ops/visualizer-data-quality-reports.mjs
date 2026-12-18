@@ -41,8 +41,23 @@ export async function qualityReportSurface(rt,context,reportSurface) {
 }
 
 export async function runQualityReport(page,task,ui,view,runReport) {
-  const wait=(step,arg)=>ui.wait(step,
-    step==='report_show_button'?{path:task.parameters.group_path}:arg);
+  const {action,group_path}=task.parameters;
+  const createdIntermediatePaths=[];
+  let menuDepth;
+  const waitForPath=(path,step,arg)=>ui.wait(step,step==='report_show_button'?{path}:arg);
+  const wait=async(step,arg)=>{
+    const item=await waitForPath(group_path,step,arg);
+    if (step==='report_add_item') menuDepth=arg.path.length;
+    if (action==='report_add' && step==='report_add_result' && !item.conflict
+      && menuDepth!==undefined && menuDepth<group_path.length-1) {
+      createdIntermediatePaths.push(group_path.slice(0,menuDepth+1));
+      // Studio 7.4.2 only loads the updated group menu in a fresh ViewsForm.
+      await ui.graph();
+      const reopened=await ui.openViews();
+      if (reopened.refusal) throw Error(reopened.refusal);
+    }
+    return item;
+  };
   const mouse=async (point,options)=>{
     if (!point?.openReportsRoot) return ui.mouse(point,options);
     await ui.read('report_hide_menus');
@@ -56,12 +71,23 @@ export async function runQualityReport(page,task,ui,view,runReport) {
     if (point.disabled) throw reloadDisabled;
     await ui.mouse(point,options);
   };
+  let result;
   try {
-    return await runReport(page,task,{...ui,wait,mouse,click},view);
+    result=await runReport(page,task,{...ui,wait,mouse,click},view);
   } catch (error) {
     if (error!==reloadDisabled) throw error;
     await ui.read('report_hide_context_menu');
     await ui.wait('report_clean',undefined,true);
     return {refusal:'VISUALIZER_PREFLIGHT'};
   }
+  if (result.refusal) return result;
+  // Creating a group through Add to Reports also places the card in that group.
+  for (const path of createdIntermediatePaths.reverse()) {
+    const removed=await runReport(page,{
+      ...task,
+      parameters:{...task.parameters,action:'report_delete',group_path:path},
+    },{...ui,wait:(step,arg)=>waitForPath(path,step,arg),mouse},view);
+    if (removed.refusal) throw Error(removed.refusal);
+  }
+  return result;
 }

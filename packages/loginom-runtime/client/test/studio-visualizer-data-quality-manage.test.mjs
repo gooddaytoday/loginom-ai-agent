@@ -78,6 +78,64 @@ test('refuses a mixed Cut clipboard before opening Paste or moving either card',
   assert.deepEqual(await f.clipboardIds(),[first,second]);
 });
 
+test('refuses a Quality Cut from a different source port before opening Paste',async t=>{
+  const f=await fixture(t);
+  const otherPort='Output_Data-1';
+  const foreign=(await success(f,'card_add',{output_port:otherPort})).view_guid;
+  await success(f,'card_cut',{output_port:otherPort,view_guid:foreign});
+  const before=f.cardsByPort();
+
+  const result=await f.run({action:'card_paste'});
+
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error?.code,'VISUALIZER_CARD_NOT_FOUND');
+  assert.equal(f.pasteInvocations(),0);
+  assert.deepEqual(f.cardsByPort(),before);
+  assert.deepEqual(await f.clipboardIds(),[foreign]);
+});
+
+test('cross-node Cut paste requires the declared source node',async t=>{
+  const f=await fixture(t,{secondNode:true});
+  await success(f,'card_cut',{view_guid:first});
+
+  const result=await f.run({action:'card_paste',node_id:'target',target_node_id:'source'});
+  assert.equal(result.error?.code,'VISUALIZER_CARD_NOT_FOUND');
+  assert.equal(result.effect_possible,false);
+  assert.equal(f.pasteInvocations(),0);
+  assert.deepEqual(f.cardsByPort()[0],[first]);
+  assert.deepEqual(f.cardsByPort('target')[0],[]);
+  assert.deepEqual(await f.clipboardIds(),[first]);
+
+  const moved=await success(f,'card_paste',{target_node_id:'target'});
+  assert.deepEqual(moved.pasted_view_guids,[first]);
+  assert.deepEqual(f.cardsByPort()[0],[]);
+  assert.deepEqual(f.cardsByPort('target')[0],[first]);
+});
+
+test('pasting back onto the Cut source waits for the buffer to clear and returns the original GUID',async t=>{
+  const f=await fixture(t,{deferSamePortCut:true});
+  await success(f,'card_cut',{view_guid:first});
+
+  const {pasted_view_guids}=await success(f,'card_paste');
+
+  assert.deepEqual(pasted_view_guids,[first]);
+  assert.deepEqual(f.cardsByPort()[0],[first]);
+  assert.deepEqual(await f.clipboardIds(),[]);
+  assert.ok(f.waitedSteps.includes('dq_pasted'));
+});
+
+test('card_paste returns all copied Quality GUIDs when cards arrive on successive ticks',async t=>{
+  const f=await fixture(t,{staggerPaste:true});
+  const {view_guid}=await success(f,'card_add');
+  await success(f,'card_copy',{view_guids:[first,view_guid]});
+
+  const {pasted_view_guids}=await success(f,'card_paste',{target_output_port:'Output_Data-1'});
+
+  assert.equal(pasted_view_guids.length,2);
+  assert.deepEqual(pasted_view_guids,f.cardsByPort()[1]);
+  assert.ok(f.waitedSteps.includes('dq_pasted'));
+});
+
 test('can add the first card when Studio has no card descriptor collection yet',async t=>{
   const f=await fixture(t,{empty:true});
   assert.equal((await success(f,'cards_list')).cards_total,0);
@@ -116,11 +174,21 @@ test('reports use GUIDs, create nested groups and remove only the registration',
   assert.equal((await success(f,'report_show',{view_guid:first,group_path:[]})).reports.length,2);
 });
 
+test('report_add reopens ViewsForm to find a new parent and places the card only in the leaf',async t=>{
+  const f=await fixture(t,{cacheReportGroups:true,omitNestedReports:true});
+  const group_path=['Quality','Weekly'];
+
+  const added=await success(f,'report_add',{view_guid:first,group_path,return_to_scenario:false});
+
+  assert.deepEqual(added.group_path,group_path);
+  assert.equal(added.returned_to_scenario,false);
+  assert.deepEqual(f.reportPlacements(first),[group_path]);
+});
+
 test('opens a nested placement from the Reports root when the context menu omits it',async t=>{
   const f=await fixture(t,{omitNestedReports:true});
   const group_path=['Quality','Weekly'];
   await success(f,'report_add',{view_guid:first,group_path});
-  await success(f,'report_delete',{view_guid:first,group_path:['Quality']});
   const result=await success(f,'report_show',{view_guid:first,group_path});
   assert.deepEqual(result.group_path,group_path);
   assert.equal(result.reports_total,1);
@@ -272,7 +340,7 @@ async function fixture(t,options={}) {
   const metadata=workspaceContext.studioWorkspace.metadata;
   metadata.artifacts=artifacts;
   Object.assign(globals,{setTimeout,clearTimeout});
-  const body=document.body, prefix='MF;TF-1', nodeTid=prefix+';Graph;Source';
+  const body=document.body, prefix='MF;TF-1';
   const viewsTid=prefix+';ViewsForm', reportsTid=prefix+';ReportsForm';
   const crumbTid=prefix+';Navigation>Сценарий';
   class TabForm {
@@ -289,7 +357,7 @@ async function fixture(t,options={}) {
   const dom=el=>({el:{dom:el}});
   let seq=0, operation=0, downloaded=0, downloadDeletes=0, qualityEntries=0, menuIds=0, confirmations=0;
   let viewsRoot, reportRoot, currentReport, qualityRoot, clipboard, dialog, editor, edit, selected=[], control=false;
-  let resolveDownload, lost=options.disconnect, lastStep;
+  let resolveDownload, lost=options.disconnect, lastStep, completePaste;
   const exportSteps=[];
   const menus=[];
   const sourceClicks=[], waitedSteps=[];
@@ -306,16 +374,25 @@ async function fixture(t,options={}) {
   };
   const cmp=element=>components.get(element.id);
   const graph=el(body,prefix+';ModelForm;cmpDiagram');
-  const drawing=el(graph,nodeTid);
-  const node={FGuid:'source',FCell:{},data:{Status:options.inactive?1:4}};
   const outputs=['Output_Data-0','Output_Data-1','Output_DataTree-2','Output_Var-3'];
-  const ports=outputs.map((name,index)=>({
-    FGuid:'port-'+index,FType:1,data:{Socket:{Status:3}},parent:node,FCell:{parent:node.FCell,tid:nodeTid+';'+name},
-  }));
-  node.FPorts=[{FCollection:ports}];
-  scenario.FDiagram={FNodes:{FCollection:[node]},TestIdentifier:{GetId:cell=>cell.tid},
-    FmxGraph:{container:graph,getSelectionCells:()=>[node.FCell],view:{getState:()=>({shape:{node:drawing}})}}};
-  const activeViews={FGuid:'source',FModelNode:node.data,ParentNode:workflow};
+  let node;
+  const drawings=new Map();
+  const nodes=(options.secondNode?['source','target']:['source']).map(id=>{
+    const tid=prefix+';Graph;'+id;
+    const item={FGuid:id,FCell:{},data:{Status:options.inactive?1:4}};
+    item.FPorts=[{FCollection:outputs.map((name,index)=>({
+      FGuid:'port-'+index,FType:1,data:{Socket:{Status:3}},parent:item,FCell:{parent:item.FCell,tid:tid+';'+name},
+    }))}];
+    drawings.set(item.FCell,el(graph,tid,()=>{ node=item; }));
+    el(graph,tid+';Visualizers',()=>{
+      assert.equal(node,item);
+      openViews();
+    });
+    return item;
+  });
+  node=nodes[0];
+  scenario.FDiagram={FNodes:{FCollection:nodes},TestIdentifier:{GetId:cell=>cell.tid},
+    FmxGraph:{container:graph,getSelectionCells:()=>[node.FCell],view:{getState:cell=>({shape:{node:drawings.get(cell)}})}}};
   class ViewsForm {}
   class ReportsForm {}
   class ReportsTreeNode {}
@@ -323,8 +400,8 @@ async function fixture(t,options={}) {
   class QualityViewVendor {}
   class ChartViewVendor {}
   class QualityView {}
-  const sourceRows=new Map(options.empty?[]:[[first,{name:'Качество данных',port:0}]]);
-  if (options.other) sourceRows.set(second,{name:'Chart',port:0,other:true});
+  const sourceRows=new Map(options.empty?[]:[[first,{name:'Качество данных',port:0,node:'source'}]]);
+  if (options.other) sourceRows.set(second,{name:'Chart',port:0,node:'source',other:true});
   function makeClipboard(cut,ids) {
     return {Cut:cut,Nodes:ids.map(id=>({
       get_Guid:async()=>id,
@@ -333,6 +410,7 @@ async function fixture(t,options={}) {
   }
   if (options.mixedClipboard) clipboard=makeClipboard(true,[first,second]);
   globals.bg.viewers={common:{ModelViewsClipboard:{
+    IsPastable() { return Boolean(clipboard && !clipboard.Cut); },
     GetBuffer() {
       const current=clipboard;
       if (current?.Cut) clipboard=null;
@@ -354,9 +432,8 @@ async function fixture(t,options={}) {
     graph.style.display='';
   }
   const crumb=el(body,crumbTid,graphOnly,{ext:{_node:{data:{node:workflow}}}});
-  el(graph,nodeTid+';Visualizers',openViews);
 
-  function drawCards(root,model,rows) {
+  function drawCards(root,model,rows,ports) {
     if (!rows.size && options.empty) return;
     model.FViewDescList={};
     for (const [id,row] of rows) {
@@ -408,6 +485,8 @@ async function fixture(t,options={}) {
     });
   }
   function openViews() {
+    const ports=node.FPorts[0].FCollection;
+    const rows=[...sourceRows].filter(([,row])=>row.node===node.FGuid);
     crumb.style.display='';
     dismiss();
     viewsRoot?.remove();
@@ -415,7 +494,7 @@ async function fixture(t,options={}) {
     qualityRoot=null;
     graph.style.display='none';
     viewsRoot=el(body,viewsTid);
-    controller.Node.data.node=activeViews;
+    controller.Node.data.node={FGuid:node.FGuid,FModelNode:node.data,ParentNode:workflow};
     selected=[];
     const model=Object.assign(new ViewsForm(),{FView:dom(viewsRoot),FModelNode:node.data,FCardsContextMenu:{},Items:{},FPortList:{}});
     controller.FController=model;
@@ -426,9 +505,10 @@ async function fixture(t,options={}) {
       model.FPortList[port.FGuid]={Panel:{...dom(panel),title:'Port '+index}};
     }
     const addToReports=cmp(el(viewsRoot,viewsTid+';btnAddToReports',undefined,{ext:{disabled:true}}));
+    const newGroups=new Set();
     addToReports.showMenu=()=>{
       addMenuOpens++;
-      addToReports.menu=menu(addGroups(selected[0],reportsTree));
+      addToReports.menu=menu(addGroups(selected[0],reportsTree,newGroups));
     };
     addToReports.hideMenu=()=>{if (menus.includes(addToReports.menu)) dismiss();};
     model.Items.btnAddToReports=addToReports;
@@ -443,11 +523,11 @@ async function fixture(t,options={}) {
       const panel=model.FPortList[port.FGuid].Panel.el.dom;
       el(panel,panel.getAttribute('data-tid')+';ViewerAddCard',()=>{
         assert.ok(vendorSelected);
-        sourceRows.set(nextId(),{name:'Качество данных',port:index});
+        sourceRows.set(nextId(),{name:'Качество данных',port:index,node:node.FGuid});
         openViews();
       });
     }
-    drawCards(viewsRoot,model,sourceRows);
+    drawCards(viewsRoot,model,new Map(rows),ports);
     buttons(viewsRoot,{
       btnRename:()=>rename(viewsRoot,openViews),
       btnClone:()=>{
@@ -455,7 +535,7 @@ async function fixture(t,options={}) {
         openViews();
       },
       btnCopy:()=>setClipboard(false),btnCut:()=>setClipboard(true),
-      btnDelete:()=>removeCards([...selected]),btnDeleteAll:()=>removeCards([...sourceRows.keys()]),
+      btnDelete:()=>removeCards([...selected]),btnDeleteAll:()=>removeCards(rows.map(([id])=>id)),
     });
     function setClipboard(cut) {
       clipboard=makeClipboard(cut,selected);
@@ -475,13 +555,27 @@ async function fixture(t,options={}) {
         modal('Выбран несовместимый с портом визуализатор','ok',()=>{});
         return;
       }
-      for (const card of clipboard.Nodes) {
-        const id=await card.get_Guid();
-        const row=sourceRows.get(id);
-        if (clipboard.Cut) row.port=port;
-        else sourceRows.set(nextId(),{...row,port});
+      if (options.deferSamePortCut && clipboard.Cut) {
+        completePaste=()=>{ clipboard=null; };
+        return;
       }
-      if (clipboard.Cut) clipboard=null;
+      const {Cut,Nodes}=clipboard;
+      const ids=await Promise.all(Nodes.map(card=>card.get_Guid()));
+      const pasteCard=id=>{
+        const row=sourceRows.get(id);
+        if (Cut) Object.assign(row,{port,node:node.FGuid});
+        else sourceRows.set(nextId(),{...row,port,node:node.FGuid});
+      };
+      if (options.staggerPaste && ids.length>1) {
+        pasteCard(ids[0]);
+        completePaste=()=>{
+          ids.slice(1).forEach(pasteCard);
+          openViews();
+        };
+      } else {
+        ids.forEach(pasteCard);
+      }
+      if (Cut) clipboard=null;
       openViews();
     }
     const paste=cmp(el(viewsRoot,viewsTid+';btnPaste',()=>pasteInto(0),{ext:{disabled:!clipboard,menu:clipboard?{}:null}}));
@@ -625,7 +719,7 @@ async function fixture(t,options={}) {
     return result;
   }
 
-  function addGroups(id,parent) {
+  function addGroups(id,parent,newGroups) {
     function addHere(group) {
       dismiss();
       if (group.entries.has(id)) {
@@ -639,9 +733,11 @@ async function fixture(t,options={}) {
       {label:'Создать группу...',invoke:()=>modal('Создание группы','ok',name=>{
         const group=Object.assign(new ReportsGroupTreeNode(),{FDisplayName:name,ParentNode:parent,entries:new Set(),children:new Map()});
         parent.children.set(name,group);
+        if (options.cacheReportGroups) newGroups.add(group);
         addHere(group);
       },true)},
-      ...[...parent.children].map(([label,group])=>({label,children:()=>addGroups(id,group)})),
+      ...[...parent.children].filter(([,group])=>!newGroups.has(group))
+        .map(([label,group])=>({label,children:()=>addGroups(id,group,newGroups)})),
     ];
   }
 
@@ -727,6 +823,12 @@ async function fixture(t,options={}) {
     },
     async waitForTimeout() {
       waitedSteps.push(lastStep);
+      if (lastStep==='dq_pasted' && completePaste) {
+        const complete=completePaste;
+        completePaste=null;
+        complete();
+        return;
+      }
       throw Error('Fixture unexpectedly waited at '+lastStep);
     },
     waitForEvent() { return new Promise(resolve=>{resolveDownload=resolve;}); },
@@ -759,9 +861,14 @@ async function fixture(t,options={}) {
   const runtime=createActionRuntime({...workspaceContext,execute,onRecord:options.onRecord,pinned:{actions:new Map(),selectors:new Map()}});
   const run=(patch,settings)=>runtime.runStudioOp(op(),{operation_id:'manage-'+(++operation),document_id:'doc-1',
     workflow_id:'wf-1',node_id:'source',output_port:'Output_Data-0',...patch},settings);
+  const reportPlacements=(id,group=reportsTree,path=[])=>[
+    ...(group.entries.has(id)?[path]:[]),
+    ...[...group.children].flatMap(([name,child])=>reportPlacements(id,child,[...path,name])),
+  ];
   return {run,runtime,artifacts,downloads:()=>downloaded,downloadDeletes:()=>downloadDeletes,exportSteps,
-    waitedSteps,pasteInvocations:()=>pasteInvocations,
-    cardsByPort:()=>outputs.map((_,port)=>[...sourceRows].filter(([,row])=>row.port===port).map(([id])=>id)),
-    clipboardIds:()=>Promise.all(clipboard.Nodes.map(card=>card.get_Guid())),
+    waitedSteps,pasteInvocations:()=>pasteInvocations,reportPlacements,
+    cardsByPort:(nodeId='source')=>outputs.map((_,port)=>[...sourceRows]
+      .filter(([,row])=>row.node===nodeId && row.port===port).map(([id])=>id)),
+    clipboardIds:()=>Promise.all((clipboard?.Nodes??[]).map(card=>card.get_Guid())),
     atGraph:()=>controller.FController===scenario,exportFiles:()=>readdir(join(artifacts,'data-quality-exports'))};
 }
