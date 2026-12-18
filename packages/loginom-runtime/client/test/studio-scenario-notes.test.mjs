@@ -3,6 +3,7 @@ import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {budgetNotesOutput, notesBudget} from '../lib/studio-ops/scenario-notes-helpers.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 
 function fixture(options) {
@@ -224,6 +225,46 @@ test('read keeps a bounded prefix and the requested preview on a crowded canvas'
   }
 });
 
+for (const text of ['Квартальные продажи', 'я'.repeat(50_000)]) {
+  const long = text.length > 19;
+  test('read budgets ' + (long ? 'a long preview prefix' : 'the full requested preview') + ' before the lists', () => {
+    const budget = notesBudget - 2048;
+    const measure = output => {
+      const json = JSON.stringify(output);
+      return Buffer.byteLength(json) + Buffer.byteLength(JSON.stringify(json));
+    };
+    const geometry = {position: {x: 80, y: 120}, size: {width: 240, height: 120}};
+    const annotations = Array.from({length: 80}, (_, i) => ({
+      annotation_id: 'a2345678-90ab-cdef-0123-' + String(i).padStart(12, '0'),
+      tid: 'Scenario;Graph;Annotation-' + i, style_num: 3, fill: '#e1f0e1', stroke: '#ecedf2',
+      dashed: false, text: 'Annotation ' + i, ...geometry,
+    }));
+    const comments = Array.from({length: 80}, (_, i) => ({
+      node_id: 'b2345678-90ab-cdef-0123-' + String(i).padStart(12, '0'),
+      node_label: 'Calculator ' + i, visible: true, expanded: true, text: 'Callout ' + i, ...geometry,
+    }));
+    const result = budgetNotesOutput({
+      action: 'read', annotations, comments, preview: {text, link_enabled: false, image_enabled: false},
+    }, budget);
+    assert.ok(measure(result) <= budget);
+    assert.equal(result.preview.text_length, long ? 50_000 : 19);
+    assert.equal(result.preview.text_truncated, long);
+    for (const key of ['annotations', 'comments']) {
+      assert.equal(result[key + '_total'], 80);
+      assert.equal(result[key + '_truncated'], true);
+      assert.ok(result[key].length < 80);
+    }
+    if (long) {
+      assert.ok(result.preview.text.length > 0);
+      assert.ok(text.startsWith(result.preview.text));
+      result.preview.text += text[result.preview.text.length];
+      assert.ok(measure({...result, annotations: [], comments: []}) > budget);
+    } else {
+      assert.equal(result.preview.text, text);
+    }
+  });
+}
+
 test('applying a palette style to two annotations preserves a neighboring annotation', async () => {
   const ui = drawingFixture();
   const first = addNote(ui, 'note-1', 'first');
@@ -294,53 +335,92 @@ test('paste refuses an empty clipboard before touching a toolbar item', async ()
   assert.equal(result.effect_possible, false);
 });
 
-test('reading after cut leaves the native clipboard available for exactly one paste', async () => {
+function clipboardFixture() {
   const ui = drawingFixture();
-  const note = addNote(ui, 'note-1', 'cut me');
-  let buffer, inspectedCuts = 0;
-  const clear = () => { buffer = null; ui.model.Items.btnPaste.disabled = true; };
+  const note = addNote(ui, 'note-1', 'clipboard source');
+  const proxy = {note};
+  let buffer;
   const clipboard = ui.globals.bg.app.ModelNodesClipboard = {
     IsPastable: () => Boolean(buffer),
     GetWorkflow: () => buffer?.WorkFlow,
     GetBuffer() {
-      const current = buffer;
-      if (current?.Cut) {
-        inspectedCuts++;
-        clear();
-      }
+      const current = buffer && {...buffer};
+      if (current?.Cut) this.Clear();
       return current;
     },
+    SetBuffer({WorkFlow, Nodes, Annotations, Cut}) {
+      buffer = {WorkFlow, Nodes, Annotations, Cut};
+    },
+    Clear() { buffer = null; },
   };
-  ui.model.Items.btnCut = {handler() {
-    buffer = {Cut: true, WorkFlow: ui.model.FWorkFlow, Annotations: [note]};
-    ui.model.Items.btnPaste.disabled = false;
-  }};
-  ui.model.Items.btnPaste = {disabled: true, handler() {
-    const [original] = clipboard.GetBuffer().Annotations;
-    ui.annotations.splice(ui.annotations.indexOf(original), 1);
-    const pasted = addNote(ui, 'note-2', original.FRawValue);
+  const prepare = Cut => clipboard.SetBuffer({Cut, WorkFlow: ui.model.FWorkFlow, Nodes: [], Annotations: [proxy]});
+  ui.model.Items.btnCopy = {handler: () => prepare(false)};
+  ui.model.Items.btnCut = {handler: () => prepare(true)};
+  let pasteCalls = 0;
+  ui.model.Items.btnPaste = {get disabled() {return !clipboard.IsPastable();}, handler() {
+    pasteCalls++;
+    const {Annotations, Cut} = clipboard.GetBuffer();
+    const original = Annotations[0].note;
+    if (Cut) ui.annotations.splice(ui.annotations.indexOf(original), 1);
+    const pasted = addNote(ui, 'pasted-note', original.FRawValue);
     ui.model.FDiagram.SelectItems([], [pasted]);
   }};
-  // Keep the failure fast if the operation accidentally consumes the cut.
   ui.globals.setTimeout = () => { throw Error('Clipboard did not settle'); };
+  return {ui, clipboard, pasteCalls: () => pasteCalls};
+}
 
+test('reading after cut leaves the native clipboard available for exactly one paste', async () => {
+  const {ui, clipboard, pasteCalls} = clipboardFixture();
   const cut = await run(ui, 'annotation_clipboard', {clipboard_action: 'cut', annotation_ids: ['note-1']});
   assert.equal(cut.status, 'SUCCEEDED');
   assert.equal(cut.output.clipboard_has_annotations, true);
-  const read = await run(ui, 'read');
-  assert.equal(read.output.clipboard_has_annotations, true);
-  assert.equal(read.output.annotations[0].annotation_id, 'note-1');
-  assert.equal(inspectedCuts, 0);
+  for (let i = 0; i < 2; i++) {
+    const read = await run(ui, 'read');
+    assert.equal(read.output.clipboard_has_annotations, true);
+    assert.equal(read.output.annotations[0].annotation_id, 'note-1');
+    assert.equal(clipboard.IsPastable(), true);
+  }
 
   const paste = await run(ui, 'annotation_clipboard', {clipboard_action: 'paste'});
   assert.equal(paste.status, 'SUCCEEDED');
-  assert.deepEqual(paste.output.pasted_annotation_ids, ['note-2']);
+  assert.deepEqual(paste.output.pasted_annotation_ids, ['pasted-note']);
   assert.equal(paste.output.clipboard_has_annotations, false);
-  assert.equal(inspectedCuts, 1);
+  assert.equal(clipboard.IsPastable(), false);
 
   const again = await run(ui, 'annotation_clipboard', {clipboard_action: 'paste'});
   assert.equal(again.error.code, 'NOTES_CLIPBOARD_EMPTY');
+  assert.equal(pasteCalls(), 1);
 });
+
+for (const replacement of ['node', 'different annotation']) {
+  test('read and paste reject the native clipboard overwritten with a ' + replacement, async () => {
+    const {ui, clipboard, pasteCalls} = clipboardFixture();
+    const other = addNote(ui, 'note-2');
+    for (const actions of [['read', 'paste'], ['paste', 'read']]) {
+      const copy = await run(ui, 'annotation_clipboard', {clipboard_action: 'copy', annotation_ids: ['note-1']});
+      assert.equal(copy.status, 'SUCCEEDED');
+      assert.equal(copy.output.clipboard_has_annotations, true);
+
+      clipboard.SetBuffer({
+        WorkFlow: ui.model.FWorkFlow, Cut: false,
+        Nodes: replacement === 'node' ? [{}] : [],
+        Annotations: replacement === 'node' ? [] : [{note: other}],
+      });
+      for (const action of actions) {
+        if (action === 'read') {
+          const read = await run(ui, 'read');
+          assert.equal(read.status, 'SUCCEEDED');
+          assert.equal(read.output.clipboard_has_annotations, false);
+        } else {
+          const paste = await run(ui, 'annotation_clipboard', {clipboard_action: 'paste'});
+          assert.equal(paste.status, 'NOT_APPLIED');
+          assert.equal(paste.error.code, 'NOTES_CLIPBOARD_EMPTY');
+        }
+      }
+    }
+    assert.equal(pasteCalls(), 0);
+  });
+}
 
 for (const [attrs, error] of [
   [{FIconCls: 'bg-vendor-icon-modelvariables'}, 'NOTES_SYSTEM_NODE'],

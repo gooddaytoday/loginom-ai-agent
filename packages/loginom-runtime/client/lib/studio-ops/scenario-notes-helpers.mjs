@@ -65,14 +65,11 @@ export function notesPreflight(p) {
   return null;
 }
 
-// Fit text first, counting both structured and escaped copies of the MCP reply.
+// Count both structured and escaped copies of the MCP reply.
 export function budgetNotesOutput(output, budget) {
   const result = JSON.parse(JSON.stringify(output));
-  const textRows = () => [
-    ...(result.annotations ?? []), ...(result.comments ?? []),
-    ...[result.annotation, result.comment, result.preview].filter(Boolean),
-  ];
-  let rows = textRows();
+  const listRows = () => [...(result.annotations ?? []), ...(result.comments ?? [])];
+  const rows = [...listRows(), ...[result.annotation, result.comment, result.preview].filter(Boolean)];
   const texts = new Map(rows.map(row => [row, row.text]));
   const byteLength = text => {
     let bytes = 0;
@@ -86,7 +83,7 @@ export function budgetNotesOutput(output, budget) {
     const json = JSON.stringify(result);
     return byteLength(json) + byteLength(JSON.stringify(json));
   };
-  const truncate = limit => rows.forEach(row => {
+  const truncate = (rows, limit) => rows.forEach(row => {
     const text = texts.get(row);
     const prefix = text.slice(0, limit);
     row.text = prefix.replace(/[\uD800-\uDBFF]$/u, end => prefix.length < text.length ? '' : end);
@@ -103,27 +100,32 @@ export function budgetNotesOutput(output, budget) {
     }
     apply(low);
   };
-  const maxLength = rows.reduce((max, row) => Math.max(max, texts.get(row).length), 0);
-  truncate(maxLength);
+  const maxLength = rows => rows.reduce((max, row) => Math.max(max, texts.get(row).length), 0);
+  const fitText = rows => fit(limit => truncate(rows, limit), maxLength(rows));
+  truncate(rows, maxLength(rows));
   if (measure() <= budget) return result;
-  truncate(0);
-  if (result.action === 'read' && measure() > budget) {
-    const lists = {annotations: result.annotations, comments: result.comments};
-    fit(limit => {
-      for (const [key, list] of Object.entries(lists)) {
-        result[key] = list.slice(0, limit);
-        if (list.length > limit) {
-          result[key + '_total'] = list.length;
-          result[key + '_truncated'] = true;
-        } else {
-          delete result[key + '_total'];
-          delete result[key + '_truncated'];
+  if (result.action === 'read') {
+    truncate(listRows(), 0);
+    if (measure() > budget) {
+      const lists = {annotations: result.annotations, comments: result.comments};
+      const limitLists = limit => {
+        for (const [key, list] of Object.entries(lists)) {
+          result[key] = list.slice(0, limit);
+          if (list.length > limit) {
+            result[key + '_total'] = list.length;
+            result[key + '_truncated'] = true;
+          } else {
+            delete result[key + '_total'];
+            delete result[key + '_truncated'];
+          }
         }
-      }
-    }, Math.max(lists.annotations.length, lists.comments.length));
-    rows = textRows();
-  }
-  fit(truncate, maxLength);
+      };
+      limitLists(0);
+      if (result.preview && measure() > budget) fitText([result.preview]);
+      fit(limitLists, Math.max(lists.annotations.length, lists.comments.length));
+    }
+    fitText(listRows());
+  } else fitText(rows);
   if (measure() > budget) throw Error('NOTES_PREFLIGHT');
   return result;
 }

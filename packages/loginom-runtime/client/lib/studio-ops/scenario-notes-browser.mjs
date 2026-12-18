@@ -78,13 +78,32 @@ export async function notesSurface(rt, {command, operationId, p, sourceOperation
     const nodes = () => diagram.FNodes.FCollection;
     const clipboard = app.ModelNodesClipboard;
     const pastable = () => clipboard?.IsPastable?.() === true;
-    const notesClipboard = () => {
-      const current = prep.scenarioNotesClipboard;
-      if (!pastable() || (current && clipboard.GetWorkflow?.() !== current.workflow)) {
-        delete prep.scenarioNotesClipboard;
+    const peekBuffer = () => {
+      if (typeof clipboard?.GetBuffer !== 'function' || typeof clipboard?.SetBuffer !== 'function' || !pastable()) {
         return null;
       }
-      return current ?? null;
+      const buffer = clipboard.GetBuffer();
+      // Studio clears a pending cut on GetBuffer, so put it back before yielding.
+      if (buffer?.Cut) clipboard.SetBuffer(buffer);
+      return buffer;
+    };
+    const annotationBuffer = () => {
+      const buffer = peekBuffer();
+      if (!buffer || buffer.Nodes?.some(Boolean) || buffer.Links?.some(Boolean)) return null;
+      return buffer;
+    };
+    const notesClipboard = () => {
+      const current = prep.scenarioNotesClipboard;
+      const buffer = current && annotationBuffer();
+      if (buffer && buffer.WorkFlow === current.workflow && Boolean(buffer.Cut) === current.cut &&
+        buffer.Annotations === current.annotationsRef) {
+        const annotations = (buffer.Annotations ?? []).filter(Boolean);
+        if (annotations.length === current.count && annotations.every((item, i) => item === current.annotations[i])) {
+          return current;
+        }
+      }
+      delete prep.scenarioNotesClipboard;
+      return null;
     };
     const guard = (condition, code = 'NOTES_PREFLIGHT') => rt.need(condition, code);
     const equal = (left, right) => JSON.stringify(left) === JSON.stringify(right);
@@ -323,15 +342,14 @@ export async function notesSurface(rt, {command, operationId, p, sourceOperation
             delete prep.scenarioNotesClipboard;
             mutate();
             send();
-            await wait(() => quiet() && pastable() && clipboard.GetWorkflow?.() === model.FWorkFlow &&
-              model.Items?.btnPaste?.disabled === false);
-            // Studio consumes a pending cut on GetBuffer. Only inspect after our own Copy.
-            if (!cut) {
-              const copied = clipboard.GetBuffer?.();
-              guard(copied?.WorkFlow === model.FWorkFlow && !copied.Cut && !copied.Nodes?.length &&
-                !copied.Links?.length && copied.Annotations?.length === targets.length);
-            }
-            prep.scenarioNotesClipboard = {workflow: model.FWorkFlow, cut, count: targets.length};
+            prep.scenarioNotesClipboard = await wait(() => {
+              if (!quiet() || model.Items?.btnPaste?.disabled !== false) return null;
+              const buffer = annotationBuffer();
+              if (!buffer || buffer.WorkFlow !== model.FWorkFlow || Boolean(buffer.Cut) !== cut) return null;
+              const annotations = (buffer.Annotations ?? []).filter(Boolean);
+              if (annotations.length !== targets.length) return null;
+              return {workflow: buffer.WorkFlow, cut, count: targets.length, annotationsRef: buffer.Annotations, annotations};
+            });
           } else {
             const clip = notesClipboard();
             guard(clip && model.Items?.btnPaste?.disabled !== true, 'NOTES_CLIPBOARD_EMPTY');
