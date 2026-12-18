@@ -207,7 +207,7 @@ export async function chartManageSmoke(context) {
       if (rows===5000) assert.ok(configured.series[0].point_count>0);
     }
 
-    await manageMultiport(context,{source,applyNode,on,target_node_id,record});
+    await manageMultiport(context,{source,applyNode,dock,on,target_node_id,record});
     return passed;
   } finally {
     await rm(artifacts,{recursive:true,force:true});
@@ -294,7 +294,7 @@ async function checkGroupConflict(page,id,group) {
   await conflict.waitFor({state:'hidden'});
 }
 
-async function manageMultiport({page},{source,applyNode,on,target_node_id,record}) {
+async function manageMultiport({page},{source,applyNode,dock,on,target_node_id,record}) {
   const node=await applyNode('manage-clustering',{
     kind:'new',type:'datamining.clustering',position:{x:570,y:480},
   },'k_means',{clusters:2,seed:42,features:[{kind:'input_field',name:'Value'},{kind:'input_field',name:'Size'}]},{
@@ -327,7 +327,9 @@ async function manageMultiport({page},{source,applyNode,on,target_node_id,record
   assert.equal((await run('secondary-is-empty','cards_list',{output_port:secondary})).cards_total,0);
   assert.equal((await run('primary-gained-cut-card','cards_list')).cards_total,3);
 
-  const {view_guid:table}=await run('mixed-table',undefined,{kind:'table',return_to_scenario:true},'dock_visualizer_card');
+  const {view_guid:table}=await dock('mixed-table','dock_visualizer_card',{
+    node_id:node.node_id,output_port:dataPort,kind:'table',return_to_scenario:true,
+  });
   const before=await run('mixed-inventory','cards_list',{output_port:tree,return_to_scenario:false});
   await page.getByText('Профили кластеров',{exact:true}).filter({visible:true}).click();
   const add=await page.evaluateHandle(()=>{
@@ -363,6 +365,10 @@ async function manageMultiport({page},{source,applyNode,on,target_node_id,record
   assert.deepEqual(copied.series,original.series);
   assert.equal((await run('mixed-source-model-retained','cards_list',{output_port:tree})).cards_total,profileCards.cards_total);
   record('mixed-source-retained',['CHART-163']);
+
+  const deleted=await destination('delete-all-target','card_delete_all',{},manage,['CHART-140']);
+  assert.equal(deleted.deleted_total,got.cards_total);
+  assert.equal((await destination('verify-delete-all-target','cards_list')).cards_total,0);
 }
 
 async function zoomReport(page,step,id,view_guid,group_path=[]) {

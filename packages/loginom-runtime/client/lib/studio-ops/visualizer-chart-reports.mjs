@@ -4,7 +4,7 @@ export async function reportSurface(rt,{
 }) {
   const {step,arg,view}=state;
   const {model,active}=session;
-  const {all,one,native,hitPoint,text,classifyOverlays,visible,readCompleteStoreRows}=rt;
+  const {all,one,native,hitPoint,text,classifyOverlays,visible}=rt;
   const ending=(elements,suffix)=>one(elements.filter(el=>(el.getAttribute('data-tid')?.endsWith(suffix) || el.getAttribute('data-tid')===suffix.slice(1))),suffix);
   const items=menu=>menu?.items?.items??[];
   const enabled=cmp=>cmp && !cmp.disabled && !cmp.isDisabled?.();
@@ -62,15 +62,15 @@ export async function reportSurface(rt,{
     globalThis.Ext?.menu?.Manager?.hideAll?.();
     return true;
   }
-  if (step==='report_menu_item') {
-    if ((!views && !reports) || !menuClear) return null;
+  if (step==='report_add_item' || step==='report_add_item_point' || step==='report_move_item') {
+    if (!(step==='report_move_item'?reports:views) || !menuClear) return null;
     const {path,name}=arg;
     const menu=pathMenu(binding.reportMenuOwner?.menu,path);
     if (!visible(menu?.el?.dom)) return null;
     const item=menuItem(menu,name);
     const point=menuPoint(item);
     if (item && enabled(item) && !point) return null;
-    return {exists:Boolean(item),point,hasSub:Boolean(item?.menu)};
+    return step==='report_add_item_point'?point:{exists:Boolean(item),point,hasSub:Boolean(item?.menu)};
   }
   if (step==='report_group_prompt') {
     if (!views) return null;
@@ -134,7 +134,11 @@ export async function reportSurface(rt,{
     const layout=viewer.FChart?.View?.el?.dom?._fullLayout;
     const range=axis=>Array.isArray(axis?.range) && axis.range.length===2 &&
       axis.range.every(value=>typeof value==='string' || Number.isFinite(value))?[...axis.range]:null;
-    const viewport={x_range:range(layout?.xaxis),left_range:range(layout?.yaxis),right_range:range(layout?.yaxis2)};
+    const inverted=Boolean(settings.Inverted);
+    const xAxis=inverted?layout?.yaxis:layout?.xaxis;
+    const leftAxis=inverted?layout?.xaxis:layout?.yaxis;
+    const rightAxis=inverted?layout?.xaxis2:layout?.yaxis2;
+    const viewport={x_range:range(xAxis),left_range:range(leftAxis),right_range:range(rightAxis)};
     const reset=button('btnZoomYReset'), resetEnabled=enabled(native(reset));
     if (step==='report_reset_y') {
       const point=resetEnabled?hitPoint(reset):null;
@@ -144,13 +148,18 @@ export async function reportSurface(rt,{
       const same=(left,right)=>JSON.stringify(left)===JSON.stringify(right);
       if (!layout || !same(viewport.x_range,arg.x_range)) return null;
       const yChanged=!same(viewport.left_range,arg.left_range) || !same(viewport.right_range,arg.right_range);
-      const auto=[layout.yaxis,layout.yaxis2].every(axis=>!range(axis) || axis.autorange===true);
+      const auto=[leftAxis,rightAxis].every(axis=>!range(axis) || axis.autorange===true);
       return yChanged || auto || !resetEnabled?viewport:null;
     }
     if (step==='report_chart') {
-      const series=readCompleteStoreRows(viewer.FSeries?.Store,{maxItems:10000});
-      if (!series.complete) return null;
-      const series_names=series.items.filter(row=>!row.data.Deleted).map(row=>row.data.Name??'');
+      const store=viewer.FSeries?.Store;
+      if (store?.isLoading?.() || store?.isLoaded?.()===false) return null;
+      // ExtJS can retain totalCount from before deletion in these local series stores.
+      const series=store?.getData?.()?.items;
+      if (!Array.isArray(series) || series.length!==store.getCount() || series.length>10000
+        || store.isFiltered?.() || store.getRemoteFilter?.() || store.isBufferedStore
+        || store.getProxy?.()?.enablePaging) return null;
+      const series_names=series.filter(row=>!row.data.Deleted).map(row=>row.data.Name??'');
       return {title,series_count:series_names.length,series_names,viewport};
     }
     return null;
@@ -225,7 +234,6 @@ export async function runChartReport(page,task,ui,view) {
   const noGroup='Без группы', createGroup='Создать группу...';
   const unavailable={refusal:'CHART_REPORT_NOT_FOUND'};
   const hover=point=>page.mouse.move(point.x,point.y);
-  const menu=(path,name)=>ui.wait('report_menu_item',{path,name});
   const dismiss=async()=>{
     await ui.read('report_hide_menus');
     for (let depth=0; depth<5 && !await ui.read('clean_views'); depth++) await page.keyboard.press('Escape');
@@ -263,6 +271,7 @@ export async function runChartReport(page,task,ui,view) {
   }
 
   if (action==='report_add') {
+    const menu=(path,name)=>ui.wait('report_add_item',{path,name});
     let existing=[];
     if (view_guids) {
       for (const id of view_guids) {
@@ -316,10 +325,7 @@ export async function runChartReport(page,task,ui,view) {
       }
       const segment=group_path[parent.length];
       if (segment===undefined) {
-        const item=await menu(parent,noGroup);
-        if (!item.point) throw Error('Report add command unavailable');
-        ui.markEffect();
-        await ui.mouse(item.point);
+        await ui.mutate('report_add_item_point',{path:parent,name:noGroup});
         repeat=(await ui.wait('report_add_result')).repeat??false;
         break;
       }
@@ -393,7 +399,7 @@ export async function runChartReport(page,task,ui,view) {
     await ui.wait('report_move_open');
     const path=target_group_path.length?target_group_path:['Перенести в отчеты'];
     for (const [index,segment] of path.entries()) {
-      const item=await menu(path.slice(0,index),segment);
+      const item=await ui.wait('report_move_item',{path:path.slice(0,index),name:segment});
       const last=index===path.length-1;
       if (!item.point || !last && !item.hasSub) {
         await ui.read('report_hide_menus');

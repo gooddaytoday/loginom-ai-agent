@@ -415,6 +415,29 @@ test('reports open a live chart, edit and clear the shared title, return to its 
     viewport:{x_range:[0,5],left_range:[0,10],right_range:null}});
 });
 
+test('reports read horizontal chart ranges and reset value axes without changing X',async t=>{
+  const f=await fixture(t,{reportInverted:true});
+  assert.equal((await f.run({action:'report_add'})).status,'SUCCEEDED');
+  const opened=await f.run({action:'report_open'});
+  assert.equal(opened.status,'SUCCEEDED',JSON.stringify(opened));
+  assert.deepEqual(opened.output.viewport,{x_range:[0,5],left_range:[2,4],right_range:[20,40]});
+  const reloaded=await f.run({action:'report_reload',reset_y:true});
+  assert.equal(reloaded.status,'SUCCEEDED',JSON.stringify(reloaded));
+  assert.partialDeepStrictEqual(reloaded.output,{reloaded:true,y_reset:true,
+    viewport:{x_range:[0,5],left_range:[0,10],right_range:[0,100]}});
+});
+
+test('reports read and update a chart after a series was removed from its local store',async t=>{
+  const f=await fixture(t,{reportSeriesTotal:2});
+  assert.equal((await f.run({action:'report_add'})).status,'SUCCEEDED');
+  const opened=await f.run({action:'report_open'});
+  assert.equal(opened.status,'SUCCEEDED',JSON.stringify(opened));
+  assert.partialDeepStrictEqual(opened.output,{series_count:1,series_names:['Revenue']});
+  const edited=await f.run({action:'report_set_title',title:'After deletion'});
+  assert.equal(edited.status,'SUCCEEDED',JSON.stringify(edited));
+  assert.equal(edited.output.title,'After deletion');
+});
+
 test('report_set_title requires proof that the underlying chart was updated',async t=>{
   const f=await fixture(t,{reportTitleDetached:true});
   assert.equal((await f.run({action:'report_add'})).status,'SUCCEEDED');
@@ -786,16 +809,25 @@ async function fixture(t,options={}) {
     reportRoot=el(body,prefix+';ReportsView');
     const root=el(reportRoot,prefix+';ReportsView;ChartView');
     const plot=el(root,null);
-    plot._fullLayout={xaxis:{range:[0,5]},yaxis:{range:[2,4],autorange:false}};
+    const categories={range:[0,5]}, left={range:[2,4],autorange:false};
+    plot._fullLayout=options.reportInverted
+      ?{yaxis:categories,xaxis:left,xaxis2:{range:[20,40],autorange:false}}
+      :{xaxis:categories,yaxis:left};
     const series=[{data:{Name:'Revenue'}}];
-    const data={Title:sourceRows.get(id).title??'Initial'};
+    const data={Title:sourceRows.get(id).title??'Initial',Inverted:options.reportInverted??false};
     const viewer=Object.assign(new ChartView(),{FStatus:4,FView:dom(root),FParametres:{Data:data},
-      FSeries:{Store:{isLoaded:()=>true,getData:()=>({items:series}),getCount:()=>series.length}},
+      FSeries:{Store:{isLoaded:()=>true,getData:()=>({items:series}),getCount:()=>series.length,
+        getTotalCount:()=>options.reportSeriesTotal??series.length}},
       FChart:{View:dom(plot)}});
     controller.Node.data.node=Object.assign(new ReportViewTreeNode(),{ParentNode:group});
     controller.FController=Object.assign(new ReportsView(),{FView:dom(reportRoot),FViewer:viewer});
     el(root,root.getAttribute('data-tid')+';btnZoomYReset',()=>{
-      plot._fullLayout.yaxis={range:[0,10],autorange:true};
+      if (data.Inverted) {
+        plot._fullLayout.xaxis={range:[0,10],autorange:true};
+        plot._fullLayout.xaxis2={range:[0,100],autorange:true};
+      } else {
+        plot._fullLayout.yaxis={range:[0,10],autorange:true};
+      }
     });
     el(root,root.getAttribute('data-tid')+';btnChartOptions',()=>{
       const tid=root.getAttribute('data-tid')+';ModalWindow_ParametresEditor';
