@@ -120,10 +120,10 @@ export async function changeCubeMeasures(q, before, io, plan, same, readCalculat
   if (q.action === 'edit_calculated' && !target) return refuse('CUBE_FIELD_UNAVAILABLE');
   const expectedName = q.new_name ?? q.name;
   const name = expectedName.toUpperCase();
-  if (name === 'COUNTCASE' || before.some(fact => fact !== target && fact.name.toUpperCase() === name))
+  const oldName = target?.name.toUpperCase();
+  if (oldName !== name && (name === 'COUNTCASE' || before.some(fact => fact !== target && fact.name.toUpperCase() === name)))
     return refuse('CUBE_CASE_NAME_CONFLICT');
   const warnings = [];
-  const oldName = target?.name.toUpperCase();
   if (oldName !== name) {
     const shadowsColumn = (await wait('fields')).some(field => field.free === true && field.name.toUpperCase() === name);
     const risks = [];

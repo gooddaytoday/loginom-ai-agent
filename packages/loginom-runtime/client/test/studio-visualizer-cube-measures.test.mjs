@@ -407,6 +407,18 @@ test('Dock reads ordinary and calculated RankAmt facts from the same Cube', asyn
   assert.equal(ui.applies(), 0);
 });
 
+test('Dock edits displays of a calculated fact that shares its name with an ordinary fact', async () => {
+  const ui = await measuresFixture({ rankAmount: 'both' });
+  const edited = await ui.run({ action: 'edit_calculated', name: 'RankAmt', displays: ['pct_total'] });
+  assert.equal(edited.status, 'SUCCEEDED', edited.error?.code);
+  const calculated = edited.output.facts.find(fact => fact.name === 'RankAmt' && fact.is_custom);
+  assert.deepEqual(calculated.aggregations[0].displays.filter(d => d.enabled).map(d => d.display), ['pct_total']);
+
+  const renamed = await ui.run({ action: 'edit_calculated', name: 'Derived', new_name: 'RankAmt' });
+  assert.equal(renamed.status, 'NOT_APPLIED');
+  assert.equal(renamed.error?.code, 'CUBE_CASE_NAME_CONFLICT');
+});
+
 test('Dock refuses a calculated name already used by an ordinary fact regardless of consent', async () => {
   const ui = await measuresFixture();
   const before = structuredClone(ui.facts());
