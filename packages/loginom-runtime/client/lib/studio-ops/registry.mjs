@@ -36,6 +36,7 @@ import {visualizerCubeMeasuresOp} from './visualizer-cube-measures.mjs';
 import {visualizerCubeFormatOp} from './visualizer-cube-format.mjs';
 import {visualizerCubeFiltersOp} from './visualizer-cube-filters.mjs';
 import {visualizerCubeChartsOp} from './visualizer-cube-charts.mjs';
+import { scenarioNotesOp } from './scenario-notes.mjs';
 
 export const STUDIO_OPS = Object.freeze([
   storageCopyOp, moduleScenarioOp, scenarioLinkOp, packageVariableOp, scenarioLinkRemoveOp, scenarioCloneNodeOp, connectionCardOp, scenarioRenameOp, scenarioClipboardOp, scenarioLinkRetargetOp,
@@ -69,6 +70,7 @@ export const STUDIO_OPS = Object.freeze([
   visualizerCubeFormatOp,
   visualizerCubeFiltersOp,
   visualizerCubeChartsOp,
+  scenarioNotesOp,
 ]);
 const byTool = new Map(STUDIO_OPS.map(op => [op.tool.name, op]));
 export const findStudioOp = name => byTool.get(name) ?? null;

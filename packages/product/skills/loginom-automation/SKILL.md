@@ -74,6 +74,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | Submodels | [Navigate, collapse, expand, and configure ports](references/studio/submodels.md) |
 | Submodels | [Local node access and Execute/Reference Node configuration](references/studio/submodel-access.md) |
 | Scenario canvas | [Connect, unlink, clone, copy/paste, or rename existing nodes](references/studio/scenario-canvas.md) |
+| Scenario notes and comments | [Edit canvas notes, node callouts and Markdown mode](references/studio/notes-comments.md) |
 | Scenario links | [Retarget a link](references/studio/scenario-links.md) |
 | Scenario execution and Processes | [Run or deactivate nodes, cancel one process, or read an activation error](references/studio/scenario-execution.md) |
 | Scenario placement | [Insert a node or control autolinking](references/studio/scenario-insert-autolink.md) |
