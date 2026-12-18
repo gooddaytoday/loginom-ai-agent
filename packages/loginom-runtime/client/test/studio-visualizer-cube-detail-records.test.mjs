@@ -55,7 +55,15 @@ test('switches mode, reports current form position after a pivot click, and read
     assert.equal((await f.success({ action: 'navigate', step, ...patch })).record_index, expected);
   }
   await f.refuse({ action: 'navigate', step: 'goto', record_index: 5 }, 'CUBE_DETAIL_RANGE');
+  assert.equal((await f.success({ action: 'configure', display_mode: 'both' })).display_mode, 'both');
+  assert.equal((await f.success({ action: 'read' })).display_mode, 'both');
+  const before = f.gestures();
+  assert.equal((await f.success({ action: 'configure', display_mode: 'both' })).display_mode, 'both');
+  assert.deepEqual(f.gestures(), before);
   assert.equal((await f.success({ action: 'configure', display_mode: 'label' })).display_mode, 'label');
+  assert.deepEqual(f.gestures().filter(event => event.startsWith('column')), [
+    'columnshow:colName', 'columnhide:colDetailName', 'columnshow:colDetailName', 'columnhide:colName',
+  ]);
   assert.equal((await f.success({ action: 'read', cell: { row_index: 0, col_index: 1 } })).record_index, null);
   assert.equal((await f.success({ action: 'read', mode: 'table' })).mode, 'table');
 });
@@ -236,14 +244,18 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true) {
     if (form) {
       detail.FViewManagers.push({ FBrowseManager: { FController: browse } });
       rootView.style.display = 'none';
-      const toggle = () => {
-        label.hidden = !label.hidden;
-        technical.hidden = !technical.hidden;
-        label.el.dom.style.display = label.hidden ? 'none' : 'block';
-        technical.el.dom.style.display = technical.hidden ? 'none' : 'block';
-      };
-      const label = control(grid.el.dom, 'colDetailName', { itemId: 'colDetailName', hidden: false }, toggle);
-      const technical = control(grid.el.dom, 'colName', { itemId: 'colName', hidden: true }, toggle);
+      const label = control(grid.el.dom, 'colDetailName', { itemId: 'colDetailName', hidden: false });
+      const technical = control(grid.el.dom, 'colName', { itemId: 'colName', hidden: true });
+      for (const column of [label, technical]) {
+        column.setVisible = visible => {
+          assert.notEqual(column.hidden, !visible, 'Do not write unchanged visibility');
+          column.hidden = !visible;
+          column.el.dom.style.display = visible ? 'block' : 'none';
+          assert.ok(!label.hidden || !technical.hidden, 'Keep at least one name column visible');
+          history.push((visible ? 'columnshow:' : 'columnhide:') + column.itemId);
+        };
+        column.el.dom.click = () => assert.fail('Form column headers do not toggle visibility');
+      }
       const amount = control(grid.el.dom, 'colDetailValue_Amount');
       amount.el.dom.textContent = '<Null>';
       technical.el.dom.style.display = 'none';

@@ -36,6 +36,7 @@ const list = (items, maxItems) => ({ type: 'array', items, maxItems, uniqueItems
 const sequence = items => ({ type: 'array', items });
 const nullable = schema => ({ oneOf: [schema, { const: null }] });
 const mode = choice('table', 'form');
+const displayMode = choice('label', 'name', 'both');
 const identity = { ...CUBE_IDENTITY_SCHEMA, view_guid: CUBE_VIEW_GUID_SCHEMA };
 const cell = shape({ row_index: count, col_index: count });
 const flags = { show_row_number: bool, show_record_number: bool, show_type_icons: bool, show_nulls: bool, wrap_headers: bool };
@@ -50,7 +51,7 @@ const patch = shape({ column: name, visible: bool, width: { ...count, maximum: 1
   reset_width: bool, custom_mask: { ...name, maxLength: 128 }, reset_format: bool }, ['column']);
 const byAction = {
   read: { page: positive, row_offset: { ...count, maximum: 49_999 } },
-  configure: { ...flags, display_mode: choice('name', 'label') },
+  configure: { ...flags, display_mode: displayMode },
   sort: { keys: list(sortKey, 9), locale_aware: bool, clear: bool },
   search: searchOptions,
   navigate: { step: choice('first', 'prev', 'next', 'last', 'goto'), record_index: positive },
@@ -69,7 +70,7 @@ const description = [
   'Studio 7.4.2 embedded Cube detail records on a writable prepared output. Supply operation_id, document_id, workflow_id, node_id, output_port and view_guid if multiple Cubes.',
   'Use enabled and mode (table/form), and either zero-based cell indices or exact cell_path (caption/header ID paths, optional fact/agg/display) for a rendered cell, subtotal or total.',
   'read: table page (1-based, native 50k rows), row_offset within page (0-based), max_rows 1–200 and max_cols 1–100 (both default 20).',
-  'configure: show_row_number/show_record_number (at least one), show_type_icons, show_nulls, wrap_headers (table), display_mode label/name.',
+  'configure: show_row_number/show_record_number (at least one), show_type_icons, show_nulls, wrap_headers (table), display_mode label/name/both (form).',
   'sort (table): keys [{column,direction asc/desc,case_sensitive}], up to 9, locale_aware, clear.',
   'search (table): query, match substring|starts_with|whole, scope by_rows|by_columns|in_column, column only for in_column, case_sensitive. step defaults to first. from_start true/false selects first/next. Both must agree.',
   'navigate (form): step first/prev/next/last/goto, 1-based record_index for goto.',
@@ -86,7 +87,7 @@ const field = shape({ name, label: text, visible: bool, width: nullable(count), 
 const output = shape({
   ...identity, action: choice(...actions), port_guid: CUBE_VIEW_GUID_SCHEMA, cell: nullable(cell), enabled: bool,
   mode: nullable(mode), returned_to_scenario: bool, package_saved: { const: false },
-  flags: shape(flags, []), display_mode: choice('label', 'name'), rows_total: count, rows_truncated: bool,
+  flags: shape(flags, []), display_mode: displayMode, rows_total: count, rows_truncated: bool,
   page: positive, page_count: positive, page_size: positive, row_offset: count,
   columns: sequence(field), cols_total: count, cols_truncated: bool, rows: sequence(sequence(value)),
   record_index: nullable(positive), record_count: count, fields: sequence(field),
@@ -264,7 +265,8 @@ async function runDetailRecords(page, task, runtime, poll, evaluate, surface, op
         }
       }
       if (q.display_mode) {
-        await click('display_mode', q.display_mode, true);
+        markEffect();
+        await wait('display_mode', q.display_mode);
         await wait('display_ready', q.display_mode);
       }
     }

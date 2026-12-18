@@ -113,11 +113,12 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
   const grid = cmp(scope, form ? 'grdDataDetail' : 'grdData');
   const header = id => (grid?.getColumnManager?.().getColumns?.() ?? []).find(column =>
     (column.getItemId?.() ?? column.itemId) === id || tag(dom(column)).endsWith(';' + id)) ?? cmp(scope, id);
+  const hidden = col => col.isHidden?.() ?? col.hidden;
   const display = () => {
     const label = header('colDetailName'), technical = header('colName');
     if (!label || !technical) return null;
-    const hidden = col => col.isHidden?.() ?? col.hidden;
-    return hidden(label) ? 'name' : hidden(technical) ? 'label' : null;
+    if (hidden(label)) return hidden(technical) ? null : 'name';
+    return hidden(technical) ? 'label' : 'both';
   };
   const page = readPage(browse);
   const sortController = browse.FBrowseViewSortingController;
@@ -236,9 +237,14 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
   if (step === 'flag_ready') return flags[arg.flag] === arg.value;
   if (step === 'flag') return flags[arg.flag] === arg.value || button(toolbar, flagIds[arg.flag]) || unavailable;
   if (step === 'display_mode') {
-    const current = display();
-    if (!current) return unavailable;
-    return current === arg || hitPoint(dom(header(current === 'label' ? 'colDetailName' : 'colName'))) || unavailable;
+    const label = header('colDetailName'), technical = header('colName');
+    if (typeof label?.setVisible !== 'function' || typeof technical?.setVisible !== 'function') return unavailable;
+    if (display() === arg) return true;
+    if (arg !== 'name' && hidden(label)) label.setVisible(true);
+    if (arg !== 'label' && hidden(technical)) technical.setVisible(true);
+    if (arg === 'name' && !hidden(technical) && !hidden(label)) label.setVisible(false);
+    if (arg === 'label' && !hidden(label) && !hidden(technical)) technical.setVisible(false);
+    return true;
   }
   if (step === 'display_ready') return display() === arg;
   if (step === 'verify_sort') return JSON.stringify(sort()) === JSON.stringify(arg);
