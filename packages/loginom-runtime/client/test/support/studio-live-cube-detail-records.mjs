@@ -97,6 +97,7 @@ for (const [region,shop,amount] of [["North","A",12],["North","A",12],["North","
   }
   assert.equal((await detail('detail-last', { ...open, action: 'navigate', step: 'last' })).record_index, 2);
   assert.equal((await detail('detail-first', { ...open, action: 'navigate', step: 'first' })).record_index, 1);
+  assert.equal((await detail('detail-goto', { ...open, action: 'navigate', step: 'goto', record_index: 2 })).record_index, 2);
   const closed = await detail('detail-close', { action: 'configure', enabled: false });
   assert.equal(closed.enabled, false);
   assert.equal(closed.returned_to_scenario, true);

@@ -271,22 +271,24 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
   }
   if (step === 'navigation_goal') {
     if (!form) return modeRequired;
-    if (!page.rows_total) return q.step === 'goto' ? range : { index: null };
+    if (!page.rows_total) return q.step === 'goto' ? range : { move: false };
     const record = recordIndex();
     if (!record) return null;
     const targets = { first: 1, prev: Math.max(1, record - 1), next: Math.min(page.rows_total, record + 1),
       last: page.rows_total, goto: q.record_index };
-    return targets[q.step] > page.rows_total ? range : { index: targets[q.step] };
+    const index = targets[q.step], move = index !== record;
+    if (index > page.rows_total) return range;
+    if (move && q.step === 'goto' && typeof browse.FBrowseViewDataGrid?.SelectRow !== 'function') return unavailable;
+    return { index, move };
   }
   if (step === 'record_ready') return recordIndex() === arg;
-  if (step === 'navigate') {
-    const record = recordIndex();
-    if (record === arg) return true;
-    const first = arg === 1, last = arg === page.rows_total;
-    const id = first ? 'First' : last ? 'Last' : arg < record ? 'Prev' : 'Next';
-    const point = button(toolbar, 'btnSelect' + id);
-    return point ? { point, expect: first || last ? arg : record + (id === 'Prev' ? -1 : 1) } : unavailable;
+  if (step === 'goto_record') {
+    const dataGrid = browse.FBrowseViewDataGrid;
+    if (typeof dataGrid?.SelectRow !== 'function') return unavailable;
+    dataGrid.SelectRow(arg - 1);
+    return true;
   }
+  if (step === 'navigate') return button(toolbar, 'btnSelect' + arg[0].toUpperCase() + arg.slice(1)) ?? unavailable;
 
   function flagNames() {
     return form ? { show_row_number: 'btnBrowseDataGridShowRowNo', show_record_number: 'btnBrowseDataGridShowRecNo',
