@@ -1074,6 +1074,7 @@ test("summary --components reports per-component coverage, DOM passport validity
       demo: {
         rows: 5,
         target_required: 3,
+        target_uncovered: 1,
         needs_decision: 0,
         tested: 1,
         code_only: 1,
@@ -1087,6 +1088,7 @@ test("summary --components reports per-component coverage, DOM passport validity
       other: {
         rows: 3,
         target_required: 2,
+        target_uncovered: 1,
         needs_decision: 1,
         tested: 1,
         code_only: 0,
@@ -1103,6 +1105,7 @@ test("summary --components reports per-component coverage, DOM passport validity
       rows: 8,
       unique_actions: 6,
       target_required: 5,
+      target_uncovered: 2,
       needs_decision: 1,
       tested: 2,
       code_only: 1,
@@ -1156,4 +1159,12 @@ test("summary --components reports per-component coverage, DOM passport validity
   const withoutIndex = run(dir, "summary", "--components", dir)
   assert.equal(withoutIndex.status, 0, withoutIndex.stderr)
   assert.deepEqual(JSON.parse(withoutIndex.stdout), expected)
+
+  // Covered component with leftover non-target gap/unknown rows must report target_uncovered === 0.
+  change(dir, actions, "| DEMO-03 | Есть список | Сортировать | Порядок изменён | Подтверждено | Требуется | Частично |",
+    "| DEMO-03 | Есть список | Сортировать | Порядок изменён | Подтверждено | Требуется | Подтверждено |")
+  const covered = JSON.parse(run(dir, "summary", "--components", dir).stdout)
+  assert.equal(covered.components.demo.target_uncovered, 0)
+  assert.equal(covered.components.demo.gap, 1)
+  assert.equal(covered.components.demo.unknown, 1)
 })

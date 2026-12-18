@@ -763,6 +763,10 @@ def components_summary(directory):
         components[folder] = {
             "rows": len(rows),
             "target_required": sum(row[5] == "Требуется" for row in rows),
+            "target_uncovered": sum(
+                row[5] == "Требуется" and row[6] in ("Частично", "Подтверждённый пробел", "Не установлено")
+                for row in rows
+            ),
             "needs_decision": sum(row[5] == "Требует решения" for row in rows),
             "tested": tested,
             "code_only": len(code_only_rows),
@@ -773,7 +777,7 @@ def components_summary(directory):
             "has_dom_passport": has_dom_passport,
             "code_only_ids": [{"id": row[0], "result": row[3], "evidence": row[7]} for row in code_only_rows],
         }
-    sum_fields = ("rows", "target_required", "needs_decision", "tested", "code_only",
+    sum_fields = ("rows", "target_required", "target_uncovered", "needs_decision", "tested", "code_only",
                   "implemented", "partial", "gap", "unknown")
     return {
         "components": components,
