@@ -5,6 +5,15 @@ import { validateActionParameters } from '../lib/action-catalog.mjs';
 import { findStudioOp } from '../lib/studio-ops/registry.mjs';
 import { createStudioFixture } from './support/studio-fixture.mjs';
 
+test('Cube chart descriptions explain how to preserve visibility and zoom through export', () => {
+  const { tool } = findStudioOp('dock_visualizer_cube_charts');
+  for (const description of [tool.description, tool.inputSchema.description]) {
+    assert.match(description, /return_to_scenario: false.*\bexport\b/);
+    assert.match(description, /resets?.*series visibility.*zoom.*CubeView/);
+    assert.match(description, /return_to_scenario: true.*final/);
+  }
+});
+
 test('CUBE-584 rejects both limits before Studio can partially apply them', () => {
   const { workspaceContext } = createStudioFixture();
   const state = workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
@@ -154,9 +163,10 @@ test('Cube chart surface binds one chart and measures its tooltip in a browser V
   assert.equal((await inspect('snapshot')).charts[1].drag_mode, 'pan');
 });
 
-function createCubeChartsFixture() {
+function createCubeChartsFixture({ artifacts } = {}) {
   const { workspaceContext, document, workflow, controller, prepReceipt, addElement, globals, showCloseConfirm } =
     createStudioFixture();
+  if (artifacts) workspaceContext.studioWorkspace.metadata.artifacts = artifacts;
   const model = controller.FController;
   globals.setTimeout = setTimeout;
   const { document_id, workflow_ref } = workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
@@ -245,14 +255,18 @@ function createCubeChartsFixture() {
         charts.push({ Chart, Panel: { el: { dom: addElement(root, 'div') } } });
       } },
       keyboard: pageOverrides.keyboard,
+      waitForEvent: pageOverrides.waitForEvent,
       waitForTimeout: pageOverrides.waitForTimeout ?? (ms => new Promise(resolve => setTimeout(resolve, ms))),
     };
+    const operation = { id: operationId, ...prepared, studioOp: op };
+    if (operation.exportPaths) await op.beforeExecute(operation);
     const task = { ...prepared.browserTask, operationId, deadline: Date.now() + 5500 };
-    const receipt = await runInNewContext(op.browserCode(task), { page });
+    const browserReceipt = await runInNewContext(op.browserCode(task), { page });
+    const receipt = operation.exportPaths ? await op.finalize(operation, browserReceipt) : browserReceipt;
     if (pageOverrides.rawReceipt) return receipt;
     assert.equal(receipt.status, 'SUCCEEDED', receipt.error?.message);
     validateActionParameters(op.action.output_schema, receipt.output, 'output');
-    op.validateReceipt({ id: operationId, ...prepared }, receipt);
+    op.validateReceipt(operation, receipt);
     return receipt.output;
   }
   return {
@@ -545,6 +559,54 @@ test('Cube chart legend counts only shown series and preserves all series indice
   assert.equal(allHidden.series_truncated, false);
   assert.deepEqual(Array.from(allHidden.series, ({ index, visible }) => [index, visible]),
     [[0, false], [1, false], [2, false]]);
+});
+
+test('Cube chart keeps a series hidden through PNG export and restores visibility on reopen', async t => {
+  const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const artifacts = await mkdtemp(join(tmpdir(), 'cube-charts-'));
+  t.after(() => rm(artifacts, { recursive: true, force: true }));
+  const { run, charts, addElement, globals, showCube, graphRoot } = createCubeChartsFixture({ artifacts });
+  await run({ action: 'add' });
+  const { Panel } = charts[0];
+  const plot = addElement(Panel.el.dom, 'div', { className: 'js-plotly-plot' });
+  const initialSeries = () => ['North', 'East'].map(name => ({ name, y: [1], visible: true }));
+  plot._fullData = initialSeries();
+  globals.Plotly = {
+    restyle(target, { visible }, [index]) {
+      target._fullData[index].visible = visible[0];
+    },
+  };
+  let visibilityAtExport;
+  Panel.OnExportPNGClick = () => {
+    assert.equal(graphRoot.style.display, 'none');
+    visibilityAtExport = plot._fullData[0].visible;
+  };
+  const waitForEvent = async event => {
+    assert.equal(event, 'download');
+    return {
+      saveAs: path => writeFile(path, Buffer.from('89504e470d0a1a0a1100', 'hex')),
+      failure: async () => null,
+      delete: async () => {},
+    };
+  };
+
+  const hidden = await run({ action: 'legend', legend_action: 'hide', series_index: 0, return_to_scenario: false });
+  assert.equal(hidden.returned_to_scenario, false);
+  assert.equal(hidden.charts[0].series[0].visible, false);
+  const exported = await run({ action: 'export', format: 'png', return_to_scenario: true }, { waitForEvent });
+  assert.equal(visibilityAtExport, 'legendonly');
+  assert.equal(exported.returned_to_scenario, true);
+  assert.deepEqual(Array.from(exported.charts[0].series, ({ visible }) => visible), [false, true]);
+  assert.equal(exported.export.signature_verified, true);
+  assert.equal(graphRoot.style.display, '');
+
+  // Studio recreates the plot with default visibility on re-entry.
+  plot._fullData = initialSeries();
+  showCube();
+  const reopened = await run({ action: 'read' });
+  assert.deepEqual(Array.from(reopened.charts[0].series, ({ visible }) => visible), [true, true]);
 });
 
 test('Cube chart receipt reports omitted hidden series when the inventory exceeds the wire budget', async () => {

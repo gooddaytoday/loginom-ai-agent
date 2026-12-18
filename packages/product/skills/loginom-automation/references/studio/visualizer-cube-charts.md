@@ -27,6 +27,8 @@ For `interact`:
 
 Image exports go to `artifacts/cube-charts/`. Check the returned relative path, byte count, SHA-256, `signature_verified` and `temp_cleaned`. The client validates the actual download and uses a new filename if one already exists.
 
-`return_to_scenario` defaults to true. Use false to keep the Cube open. Successful receipts always report `package_saved: false`.
+Leaving `CubeView` in Studio 7.4.2 resets temporary legend visibility and zoom/pan. When chaining `legend` or `interact` (zoom, pan or selection) with `export` or `read`, pass `return_to_scenario: false` on every intermediate call to keep the same chart open. Pass `return_to_scenario: true` (the default) only on the final call if the user wants to return to the scenario.
+
+For example, hide a series with `legend_action: hide`, `series_index: 0` and `return_to_scenario: false`, then call `export` with `return_to_scenario: true`. The PNG, JPG, PDF or SVG export uses the chart's current series visibility and zoom/pan before leaving. Successful receipts always report `package_saved: false`.
 
 `CUBE_CHART_REQUIRED` means the chart selector is ambiguous. `CUBE_CHART_NOT_FOUND` means the requested chart is absent. `CUBE_CHART_LIMIT_REACHED` indicates three charts already exist. `CUBE_CHART_LIMIT_INVALID` and `CUBE_CHART_AXIS_INVALID` reject invalid inputs. `CUBE_CHART_UNAVAILABLE` covers disabled commands, suspended calculation or a collapsed/unavailable plot. `CUBE_CHART_FACT_NOT_FOUND`, `CUBE_CHART_SERIES_NOT_FOUND` and `CUBE_CHART_POINT_NOT_FOUND` identify unavailable targets. Missing cards, a missing prepared scenario, an inactive output, variable/tree ports and Studio preflight use the shared Cube refusals. Export failures use `CHART_EXPORT_DIRECTORY_INVALID`, `CHART_EXPORT_FILE_NAME_INVALID`, `CHART_EXPORT_INTERRUPTED` and `CHART_EXPORT_INVALID_SIGNATURE`. For `CUBE_RESULT_UNCONFIRMED`, inspect the original operation and Studio state before retrying.

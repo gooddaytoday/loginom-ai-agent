@@ -57,12 +57,16 @@ const refusals = [
   'CUBE_CHART_SERIES_NOT_FOUND', 'CUBE_CHART_AXIS_INVALID', 'CHART_EXPORT_DIRECTORY_INVALID',
   'CHART_EXPORT_FILE_NAME_INVALID', 'CHART_EXPORT_INTERRUPTED', 'CHART_EXPORT_INVALID_SIGNATURE',
 ].join(', ');
+const cubeViewChain =
+  'Studio 7.4.2 resets temporary series visibility (legend) and zoom/pan when leaving CubeView. ' +
+  'Use return_to_scenario: false on every intermediate chart step, including legend or interact before export or read. ' +
+  'Use return_to_scenario: true (the default) only on the final step to return to the scenario.';
 const input = studioObjectSchema({
   operation_id: STUDIO_ID_SCHEMA, ...CUBE_IDENTITY_SCHEMA, view_guid: CUBE_VIEW_GUID_SCHEMA,
   return_to_scenario: { ...bool, default: true }, action: opt(...Object.keys(actions)),
   ...Object.assign({}, ...Object.values(actions)),
 }, ['operation_id', ...Object.keys(CUBE_IDENTITY_SCHEMA), 'action']);
-input.description = 'Parameters depend on action. Use chart_index 0..2 or exact chart_title. ' + refusals;
+input.description = 'Parameters depend on action. Use chart_index 0..2 or exact chart_title. ' + cubeViewChain + ' ' + refusals;
 
 const list = (items, maxItems) => ({ type: 'array', items, maxItems });
 const chart = studioObjectSchema({
@@ -107,7 +111,8 @@ export const visualizerCubeChartsOp = {
       'interact uses interaction hover_tooltip/select_point (series_index, point_index), highlight_cell (row_index, col_index),',
       'zoom_box/pan_drag (axis_ranges with resulting x/y [min,max]), zoom_in/zoom_out/reset_y/reset_zoom.',
       'Indices are zero-based. export uses format png/jpg/jpeg/pdf/svg and optional simple file_name in artifacts/cube-charts.',
-      'return_to_scenario defaults to true. No package Save.',
+      cubeViewChain,
+      'No package Save.',
       'Refusals: ' + refusals,
     ].join(' '),
     inputSchema: input,
