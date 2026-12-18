@@ -700,6 +700,103 @@ test('callout resize corrects a size overshoot after auto-scroll', async () => {
   assert.deepEqual(result.output.comment.position, {x: 800, y: 288});
 });
 
+function pinnedCalloutFixture({left, scale = 1, resizing = false}) {
+  const ui = drawingFixture();
+  const canvas = ui.graph.container;
+  canvas.rect = {x: 0, y: 0, left: 0, top: 0, right: 950, bottom: 614, width: 950, height: 614};
+  const nodeTid = ui.prefix + ';Graph;Calculator';
+  const shape = ui.addElement(canvas, 'g', {tid: nodeTid});
+  const drawing = ui.addElement(canvas, 'g', {tid: nodeTid + ';Note'});
+  const ownerPosition = {x: 720, y: 368};
+  const owner = {geometry: {...ownerPosition}, shape};
+  const position = {x: 1344, y: 288};
+  const geometry = {
+    relative: true, offset: {x: position.x - ownerPosition.x, y: position.y - ownerPosition.y},
+    width: 100, height: 88,
+  };
+  const callout = {FRawValue: 'callout', FIsExpanded: true, FCell: {geometry}};
+  const node_id = 'node-1';
+  ui.nodes.push({FGuid: node_id, FCell: owner, Comment: {GetNote: () => callout}});
+  const maxScrollLeft = position.x * scale - left, maxScrollTop = 120;
+  let scrollLeft = maxScrollLeft, scrollTop = maxScrollTop;
+  Object.defineProperties(canvas, {
+    scrollLeft: {get: () => scrollLeft, set: value => { scrollLeft = Math.min(maxScrollLeft, Math.max(0, value)); }},
+    scrollTop: {get: () => scrollTop, set: value => { scrollTop = Math.min(maxScrollTop, Math.max(0, value)); }},
+  });
+  drawing.getBoundingClientRect = () => {
+    const x = (owner.geometry.x + geometry.offset.x) * scale - canvas.scrollLeft;
+    const y = (owner.geometry.y + geometry.offset.y) * scale - canvas.scrollTop;
+    const width = geometry.width * scale, height = geometry.height * scale;
+    return {x, y, width, height, right: x + width, bottom: y + height};
+  };
+  if (resizing) {
+    const body = ui.addElement(drawing, 'rect', {attrs: {fill: '#fcf7ae'}});
+    body.getBoundingClientRect = drawing.getBoundingClientRect;
+    const handle = ui.addElement(canvas, 'image', {attrs: {href: 'sizer.svg'}});
+    handle.getBoundingClientRect = () => {
+      const {right, bottom} = body.getBoundingClientRect();
+      return {x: right - 16, y: bottom - 20, width: 10, height: 10};
+    };
+  }
+  ui.graph.view.scale = scale;
+  let selected = owner;
+  ui.graph.getSelectionCells = () => [selected];
+  ui.graph.setSelectionCell = cell => { selected = cell; };
+
+  const drags = [];
+  const snap8 = value => Math.round(value / 8) * 8;
+  let start;
+  ui.page.mouse = {
+    move(x, y, options) {
+      if (!options) {
+        start = {x, y};
+        return;
+      }
+      const dx = x - start.x, dy = y - start.y;
+      drags.push({x: start.x, dx, dy});
+      if (resizing) {
+        geometry.width = Math.max(100, snap8(geometry.width + dx / scale));
+        geometry.height = Math.max(40, snap8(geometry.height + dy / scale));
+      } else {
+        selected.geometry.offset.x += snap8(dx / scale);
+        selected.geometry.offset.y += snap8(dy / scale);
+      }
+    },
+    down() { assert.equal(selected, callout.FCell); },
+    up() {},
+  };
+  ui.globals.setTimeout = () => { throw Error('Callout geometry did not settle'); };
+  return {ui, node_id, position, drags, owner, ownerPosition};
+}
+
+for (const {left, scale, dx, dy, grabX} of [
+  {left: 932, scale: 1, dx: 40, dy: 0, grabX: 940},
+  {left: 940, scale: 1, dx: 40, dy: 0, grabX: 948},
+  {left: 940, scale: 1, dx: 0, dy: 40, grabX: 948},
+  {left: 922, scale: 2, dx: 40, dy: 0, grabX: 930},
+]) {
+  test(`callout move (${dx}, ${dy}) from x=${grabX} at scale ${scale} with scroll pinned`, async () => {
+    const {ui, node_id, position, drags, owner, ownerPosition} = pinnedCalloutFixture({left, scale});
+    const target = {x: position.x + dx, y: position.y + dy};
+    const moved = await run(ui, 'comment_set', {node_id, position: target});
+    assert.deepEqual(drags, [{x: grabX, dx: dx * scale, dy: dy * scale}]);
+    assert.equal(moved.status, 'SUCCEEDED', moved.error?.code);
+    assert.deepEqual(moved.output.comment.position, target);
+    assert.deepEqual(owner.geometry, ownerPosition);
+  });
+}
+
+test('callout resizes from a handle in the right inset with scroll pinned', async () => {
+  const {ui, node_id, position, drags, owner, ownerPosition} = pinnedCalloutFixture({left: 850, resizing: true});
+  const size = {width: 144, height: 88};
+  const resized = await run(ui, 'comment_set', {node_id, size});
+  assert.deepEqual(drags, [{x: 939, dx: 44, dy: 0}]);
+  assert.equal(resized.status, 'SUCCEEDED', resized.error?.code);
+  assert.deepEqual(resized.output.comment.size, size);
+  assert.deepEqual(resized.output.comment.position, position);
+  assert.deepEqual(owner.geometry, ownerPosition);
+});
+
 test('a sent mutation with no confirmed result is ambiguous', async () => {
   const ui = drawingFixture();
   ui.model.Items.btnAddAnnotation = {handler() { throw Error('native dispatch failed'); }};

@@ -201,8 +201,14 @@ export function createNotesGeometry({rt, graph, canvas, guard, drawing, noteDraw
       }
     }
     guard(point);
-    const dx = viewport ? clamp(point.x + mouseDx, viewport.left, viewport.right) - point.x : mouseDx;
-    const dy = viewport ? clamp(point.y + mouseDy, viewport.top, viewport.bottom) - point.y : mouseDy;
+    const clampDelta = (start, delta, min, max) => {
+      if (!delta || !viewport) return delta;
+      const step = Math.min(Math.abs(delta), 8 * scale);
+      if (delta > 0) return max - start >= step ? Math.min(delta, max - start) : delta;
+      return start - min >= step ? Math.max(delta, min - start) : delta;
+    };
+    const dx = clampDelta(point.x, mouseDx, viewport?.left, viewport?.right);
+    const dy = clampDelta(point.y, mouseDy, viewport?.top, viewport?.bottom);
     guard(dx || dy);
     mutate();
     yield {kind: 'drag', ...point, dx, dy};
