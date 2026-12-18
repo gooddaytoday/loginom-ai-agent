@@ -20,6 +20,7 @@ test('Dock registers the Chart companion with all lifecycle actions and a bounde
   assert.deepEqual(op.tool.inputSchema.properties.action.enum,[
     'export','cards_list','card_rename','card_clone','card_copy','card_cut','card_paste',
     'card_delete','card_delete_all','report_add','report_show','report_rename','report_delete','report_reload',
+    'report_move','report_open','report_set_title','report_source',
   ]);
   assert.ok(Buffer.byteLength(op.tool.description)<=1024);
 });
@@ -41,7 +42,7 @@ test('exports all four formats, retries the same operation without downloading, 
     const result=await f.run(patch);
     assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
     assert.deepEqual(result.output.export,{
-      format,file_name:'sales.'+format,relative_path:'chart-exports/sales.'+format,size_bytes:bytes.length,
+      format,button_format:format,file_name:'sales.'+format,relative_path:'chart-exports/sales.'+format,size_bytes:bytes.length,
       sha256:createHash('sha256').update(bytes).digest('hex'),signature_verified:true,temp_cleaned:true,
     });
     assert.deepEqual(await readFile(join(f.artifacts,result.output.export.relative_path)),bytes);
@@ -68,6 +69,13 @@ test('exports all four formats, retries the same operation without downloading, 
   assert.equal(checked.output.outcome.output.export.file_name,'chart.pdf');
   assert.deepEqual(await recovered.exportFiles(),['chart.pdf']);
   assert.equal(recovered.downloads(),1);
+});
+
+test('a download with a different export button format is not published',async t=>{
+  const f=await fixture(t,{exportButtonFormat:'PNG'});
+  const result=await f.run({action:'export',format:'pdf'});
+  assert.equal(result.error?.code,'CHART_EXPORT_FAILED');
+  assert.deepEqual(await f.exportFiles(),[]);
 });
 
 test('rejects invalid bytes and cleans export temporary directories',async t=>{
@@ -181,9 +189,13 @@ test('card lifecycle selects labels, keeps cut originals until paste and support
   const clone=(await a('card_clone')).cloned_view_guid;
   const selection=[first,clone];
   assert.deepEqual((await a('card_copy',{view_guids:selection})).view_guids,selection);
-  assert.equal((await f.run({action:'card_paste',target_output_port:'Output_DataTree-2'})).error?.code,'VISUALIZER_INCOMPATIBLE_OUTPUT');
+  const incompatible=await f.run({action:'card_paste',target_output_port:'Output_DataTree-2'});
+  assert.equal(incompatible.error?.code,'VISUALIZER_INCOMPATIBLE_OUTPUT');
+  assert.equal(incompatible.status,'NOT_APPLIED');
+  assert.equal(incompatible.effect_possible,false);
   const target={target_output_port:'Output_Data-1'};
-  const pasted=(await a('card_paste',target)).pasted_view_guids;
+  const {pasted_view_guids:pasted,incompatible_skipped}=await a('card_paste',target);
+  assert.equal(incompatible_skipped,false);
   assert.equal(pasted.length,2);
   assert.deepEqual((await a('card_cut',{view_guids:selection})).view_guids,selection);
   assert.equal((await a('cards_list')).cards_total,2);
@@ -195,6 +207,29 @@ test('card lifecycle selects labels, keeps cut originals until paste and support
   assert.equal((await f.run({action:'card_paste'})).error?.code,'CHART_CLIPBOARD_EMPTY');
   await assert.rejects(f.run({action:'card_rename',name:'   '}),/CHART_CARD_NAME_INVALID/);
   assert.equal(f.chartEntries(),0);
+});
+
+test('pasting a cut on the same port may keep the existing card GUID',async t=>{
+  const f=await fixture(t);
+  assert.equal((await f.run({action:'card_cut',view_guid:first})).status,'SUCCEEDED');
+  const paste=await f.run({action:'card_paste'});
+  assert.equal(paste.status,'SUCCEEDED',JSON.stringify(paste));
+  assert.deepEqual(paste.output.pasted_view_guids,[]);
+  assert.equal((await f.run({action:'cards_list'})).output.cards[0].view_guid,first);
+  assert.equal((await f.run({action:'card_paste'})).error?.code,'CHART_CLIPBOARD_EMPTY');
+});
+
+test('paste acknowledges incompatible cards and reports the cards actually inserted',async t=>{
+  const f=await fixture(t,{partialPaste:true});
+  const clone=await f.run({action:'card_clone'});
+  const copied=await f.run({action:'card_copy',view_guids:[first,clone.output.cloned_view_guid]});
+  assert.equal(copied.status,'SUCCEEDED');
+  const result=await f.run({action:'card_paste',target_output_port:'Output_Data-1'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.incompatible_skipped,true);
+  const inserted=await f.run({action:'cards_list',output_port:'Output_Data-1'});
+  assert.equal(inserted.output.cards_total,1);
+  assert.deepEqual(result.output.pasted_view_guids,inserted.output.cards.map(row=>row.view_guid));
 });
 
 test('report_add selects the source with a left click before opening the toolbar menu',async t=>{
@@ -311,6 +346,83 @@ test('reports distinguish same-name charts within a subgroup',async t=>{
   assert.deepEqual(remaining.output.reports.map(row=>row.report_id),['report-'+cloneId]);
 });
 
+test('multi-report add partitions requested GUIDs by existing placement',async t=>{
+  const f=await fixture(t);
+  const group_path=['Charts'];
+  const {output:{cloned_view_guid}}=await f.run({action:'card_clone'});
+  const view_guids=[cloned_view_guid,first];
+  assert.equal((await f.run({action:'report_add',view_guid:first,group_path})).status,'SUCCEEDED');
+  await assert.rejects(f.run({action:'report_add',view_guid:first,view_guids,group_path}),/unique view_guids/);
+  await assert.rejects(f.run({action:'report_add',view_guids:[first,first],group_path}),/unique view_guids/);
+  await assert.rejects(f.run({action:'report_add',view_guids:[],group_path}),/view_guids/);
+  await assert.rejects(f.run({action:'report_add',view_guids:Array(41).fill(first),group_path}),/view_guids/);
+  for (const added_view_guids of [[cloned_view_guid],[]]) {
+    const result=await f.run({action:'report_add',view_guids,group_path});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.partialDeepStrictEqual(result.output,{view_guids,group_path,in_reports:true,added_view_guids,
+      already_in_group_view_guids:view_guids.filter(id=>!added_view_guids.includes(id))});
+    assert.equal(result.effect_possible,added_view_guids.length>0);
+  }
+});
+
+test('report_move verifies group, subgroup, root and a conflict with the source retained',async t=>{
+  const f=await fixture(t);
+  const {output:{cloned_view_guid}}=await f.run({action:'card_clone'});
+  const place=async(view_guid,group_path)=>{
+    assert.equal((await f.run({action:'report_add',view_guid,group_path})).status,'SUCCEEDED');
+  };
+  await place(first,[]);
+  await place(cloned_view_guid,['Other','Sub']);
+  const move=(group_path,target_group_path)=>f.run({action:'report_move',view_guid:first,group_path,target_group_path});
+  await assert.rejects(move([],[]),/CHART_REPORT_GROUP_INVALID/);
+  const missing=await move([],['Missing']);
+  assert.equal(missing.status,'NOT_APPLIED',JSON.stringify(missing));
+  assert.equal(missing.error?.code,'CHART_REPORT_GROUP_NOT_FOUND');
+  const conflict=await move([],['Other','Sub']);
+  assert.equal(conflict.status,'NOT_APPLIED',JSON.stringify(conflict));
+  assert.equal(conflict.error?.code,'CHART_REPORT_GROUP_CONFLICT');
+  assert.equal(conflict.effect_possible,false);
+  assert.equal((await f.run({action:'report_show',view_guid:first,group_path:[]})).status,'SUCCEEDED');
+  await f.run({action:'card_rename',view_guid:cloned_view_guid,name:'Distinct'});
+  for (const [source,target] of [[[],['Other']],[['Other'],['Other','Sub']],[['Other','Sub'],[]]]) {
+    const result=await move(source,target);
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.partialDeepStrictEqual(result.output,{view_guid:first,group_path:source,target_group_path:target,in_reports:true});
+  }
+});
+
+test('reports open a live chart, edit and clear the shared title, return to its source and reset Y',async t=>{
+  const f=await fixture(t);
+  const view_guid=first,group_path=['Charts'];
+  const report=async(action,patch={})=>{
+    const result=await f.run({action,view_guid,group_path,...patch});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    return result.output;
+  };
+  await report('report_add');
+  const opened=await report('report_open',{return_to_scenario:false});
+  assert.partialDeepStrictEqual(opened,{title:'Initial',series_count:1,series_names:['Revenue'],
+    viewport:{x_range:[0,5],left_range:[2,4],right_range:null},returned_to_scenario:false});
+  assert.equal(f.atGraph(),false);
+  assert.equal((await report('report_set_title',{title:'Shared'})).title,'Shared');
+  assert.equal((await report('report_set_title',{title:''})).title,'');
+  assert.equal((await report('report_open')).title,'');
+  const source=await report('report_source',{return_to_scenario:false});
+  assert.equal(source.source_name,'Sales');
+  assert.equal(source.returned_to_scenario,false);
+  const reloaded=await report('report_reload',{reset_y:true});
+  assert.partialDeepStrictEqual(reloaded,{reloaded:true,y_reset:true,
+    viewport:{x_range:[0,5],left_range:[0,10],right_range:null}});
+});
+
+test('report_set_title requires proof that the underlying chart was updated',async t=>{
+  const f=await fixture(t,{reportTitleDetached:true});
+  assert.equal((await f.run({action:'report_add'})).status,'SUCCEEDED');
+  const result=await f.run({action:'report_set_title',title:'Detached'});
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.equal(result.error?.code,'CHART_MANAGE_UNCONFIRMED');
+});
+
 test('a progress mask prevents confirming card deletion',async t=>{
   const f=await fixture(t,{busyDialog:true});
   const result=await f.run({action:'card_delete'});
@@ -370,8 +482,10 @@ async function fixture(t,options={}) {
   const activeViews={FGuid:'source',FModelNode:node.data,ParentNode:workflow};
   class ViewsForm {}
   class ReportsForm {}
+  class ReportsView {}
   class ReportsTreeNode {}
   class ReportsGroupTreeNode {}
+  class ReportViewTreeNode {}
   class ChartViewVendor {}
   class ChartView {}
   const sourceRows=new Map([[first,{name:'Sales',port:0}]]);
@@ -404,13 +518,18 @@ async function fixture(t,options={}) {
         selected=control?[...selected,id]:[id];
         sourceClicks.push(options?.button??'left');
         model.Items.btnAddToReports.disabled=false;
+        for (const name of ['btnRename','btnClone']) model.Items[name].disabled=selected.length>1;
         if (options?.button==='right') sourceContext(id);
       },{text:row.name});
     }
   }
 
   function buttons(root,entries) {
-    for (const [key,invoke] of Object.entries(entries)) el(root,root.getAttribute('data-tid')+';'+key,invoke);
+    for (const [key,invoke] of Object.entries(entries)) {
+      const button=cmp(el(root,root.getAttribute('data-tid')+';'+key,invoke));
+      const {Items}=controller.FController;
+      if (Items) Items[key]=button;
+    }
   }
   function rename(root,redraw) {
     const field=el(root,root.getAttribute('data-tid')+';fldDisplayName');
@@ -460,7 +579,7 @@ async function fixture(t,options={}) {
     const addToReports=cmp(el(viewsRoot,viewsTid+';btnAddToReports',undefined,{ext:{disabled:true}}));
     addToReports.showMenu=()=>{
       addMenuOpens++;
-      addToReports.menu=menu(addGroups(selected[0],reportsTree));
+      addToReports.menu=menu(addGroups([...selected],reportsTree));
     };
     addToReports.hideMenu=()=>{if (menus.includes(addToReports.menu)) dismiss();};
     model.Items.btnAddToReports=addToReports;
@@ -491,13 +610,15 @@ async function fixture(t,options={}) {
         modal('Выбран несовместимый с портом визуализатор','ok',()=>{});
         return;
       }
-      for (const id of clipboard.ids) {
+      const partial=options.partialPaste && port===1;
+      for (const id of partial?clipboard.ids.slice(0,1):clipboard.ids) {
         const row=sourceRows.get(id);
         if (clipboard.cut) row.port=port;
         else sourceRows.set(nextId(),{...row,port});
       }
       if (clipboard.cut) clipboard=null;
       openViews();
+      if (partial) modal('Выбран несовместимый с портом визуализатор','ok',()=>{});
     }
     const paste=cmp(el(viewsRoot,viewsTid+';btnPaste',()=>pasteInto(0),{ext:{disabled:!clipboard,menu:clipboard?{}:null}}));
     paste.showMenu=()=>{paste.menu=menu(outputs.map((_,i)=>({label:'Port '+i,invoke:()=>pasteInto(i)})));};
@@ -506,13 +627,16 @@ async function fixture(t,options={}) {
   function openChart(model,desc,id) {
     chartEntries++;
     chartRoot=el(viewsRoot,viewsTid+';ChartView');
-    desc.BaseView=Object.assign(new ChartView(),{FStatus:4,FView:dom(chartRoot)});
+    desc.BaseView=Object.assign(new ChartView(),{FStatus:4,FView:dom(chartRoot),
+      FParametres:{Data:{Title:sourceRows.get(id).title??'Initial'}}});
     model.FActiveViewGuid=id;
     el(chartRoot,prefix+';Navigation>Визуализаторы',openViews);
     const button=cmp(el(chartRoot,viewsTid+';ChartView;spltBtnExport',undefined,{ext:{disabled:options.exportDisabled??false}}));
     button.showMenu=()=>{
       button.menu=menu(Object.keys(files).map(format=>({label:'Экспорт в '+format.toUpperCase(),invoke:()=>{
         dismiss();
+        button.text=options.exportButtonFormat??format.toUpperCase();
+        button.getText=()=>button.text;
         downloaded++;
         resolveDownload({
           async saveAs(path) {
@@ -544,14 +668,15 @@ async function fixture(t,options={}) {
     return result;
   }
 
-  function addGroups(id,parent) {
+  function addGroups(ids,parent) {
     function addHere(group) {
       dismiss();
-      if (group.entries.has(id)) {
+      if (ids.some(id=>group.entries.has(id))) {
         const toast=ui.showInfoToast();
         toast.textContent='Визуализатор уже добавлен';
         toast.querySelectorAll('[data-tid]').forEach(node=>{node.rect={x:0,y:0,width:0,height:0};});
-      } else group.entries.add(id);
+      }
+      for (const id of ids) group.entries.add(id);
     }
     return [
       {label:'Без группы',invoke:()=>addHere(parent)},
@@ -560,7 +685,7 @@ async function fixture(t,options={}) {
         parent.children.set(name,group);
         addHere(group);
       },true)},
-      ...[...parent.children].map(([label,group])=>({label,children:()=>addGroups(id,group)})),
+      ...[...parent.children].map(([label,group])=>({label,children:()=>addGroups(ids,group)})),
     ];
   }
 
@@ -609,7 +734,9 @@ async function fixture(t,options={}) {
     controller.FController=model;
     for (const id of group.entries) {
       const reportId='report-'+id;
-      const card=el(reportRoot,reportsTid+';ReportAnalyticCard-'+seq);
+      const card=el(reportRoot,reportsTid+';ReportAnalyticCard-'+seq,options=>{
+        if (options?.clickCount===2) openReportChart(id,group);
+      });
       const name=sourceRows.get(id).name;
       model.FReportCards[reportId]={
         FId:reportId,FDisplayName:name,FView:dom(card),FSelectionState:Number(id===selectedId),FStatus:4,
@@ -629,7 +756,60 @@ async function fixture(t,options={}) {
     buttons(reportRoot,{
       btnRename:()=>rename(reportRoot,()=>openReport(currentReport)),
     });
+    const move=cmp(el(reportRoot,reportsTid+';btnMoveData',()=>move.showMenu()));
+    function moveTo(target) {
+      dismiss();
+      const [id]=selected;
+      if ([...target.entries].some(other=>sourceRows.get(other).name===sourceRows.get(id).name)) {
+        const toast=el(body,'toast',undefined,{className:'bg-notify-msg-color-error',
+          text:'ОшибкаЭлемент с именем "'+sourceRows.get(id).name+'" уже существует в этой группе'});
+        toast.rect={x:0,y:0,width:1,height:1};
+        return;
+      }
+      currentReport.entries.delete(id);
+      target.entries.add(id);
+      openReport(currentReport);
+    }
+    const moveChoices=parent=>[...parent.children].map(([label,group])=>({
+      label,invoke:()=>moveTo(group),children:group.children.size?()=>moveChoices(group):undefined,
+    }));
+    move.showMenu=()=>{move.menu=menu([
+      {label:'Перенести в отчеты',invoke:()=>moveTo(reportsTree)},...moveChoices(reportsTree),
+    ]);};
+    move.hideMenu=dismiss;
     el(reportRoot,reportsTid+';btnReloadViewData').style.display='none';
+  }
+
+  function openReportChart(id,group) {
+    dismiss();
+    reportRoot.remove();
+    reportRoot=el(body,prefix+';ReportsView');
+    const root=el(reportRoot,prefix+';ReportsView;ChartView');
+    const plot=el(root,null);
+    plot._fullLayout={xaxis:{range:[0,5]},yaxis:{range:[2,4],autorange:false}};
+    const series=[{data:{Name:'Revenue'}}];
+    const data={Title:sourceRows.get(id).title??'Initial'};
+    const viewer=Object.assign(new ChartView(),{FStatus:4,FView:dom(root),FParametres:{Data:data},
+      FSeries:{Store:{isLoaded:()=>true,getData:()=>({items:series}),getCount:()=>series.length}},
+      FChart:{View:dom(plot)}});
+    controller.Node.data.node=Object.assign(new ReportViewTreeNode(),{ParentNode:group});
+    controller.FController=Object.assign(new ReportsView(),{FView:dom(reportRoot),FViewer:viewer});
+    el(root,root.getAttribute('data-tid')+';btnZoomYReset',()=>{
+      plot._fullLayout.yaxis={range:[0,10],autorange:true};
+    });
+    el(root,root.getAttribute('data-tid')+';btnChartOptions',()=>{
+      const tid=root.getAttribute('data-tid')+';ModalWindow_ParametresEditor';
+      dialog=el(body,tid,undefined,{className:'x-window'});
+      let value=data.Title;
+      el(dialog,tid+';ParametresEditor;edtChartTitle',undefined,{ext:{
+        getValue:()=>value,setValue:next=>{value=next;},
+      }});
+      el(dialog,tid+';btnApply',()=>{
+        data.Title=value;
+        if (!options.reportTitleDetached) sourceRows.get(id).title=value;
+        dialog.remove();
+      });
+    });
   }
 
   const page={

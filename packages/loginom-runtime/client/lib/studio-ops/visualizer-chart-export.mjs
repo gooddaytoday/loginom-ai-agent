@@ -110,7 +110,8 @@ export async function finalizeChartExport(operation,outcome) {
     await unlink(join(exportDir,name));
     throw error;
   }
-  operation.verifiedExport={format,file_name:name,relative_path:'chart-exports/'+name,size_bytes:data.length,
+  operation.verifiedExport={format,button_format:outcome.output.export.button_format,
+    file_name:name,relative_path:'chart-exports/'+name,size_bytes:data.length,
     sha256:hash(data),signature_verified:true,temp_cleaned:true};
   return verified();
 }
@@ -135,7 +136,9 @@ export async function downloadChart(page,task,ui,view) {
     if (click.status==='rejected') throw click.reason;
     await download.saveAs(task.tempDownloadPath);
     if (await download.failure()) throw Error('Chart download failed');
-    return {export:{format:task.parameters.format,file_name:task.fileName,suggested_filename:download.suggestedFilename()}};
+    const format=task.parameters.format;
+    const button_format=await ui.wait('export_button_format',format);
+    return {export:{format,button_format,file_name:task.fileName,suggested_filename:download.suggestedFilename()}};
   } finally {
     await download.delete().catch(()=>{});
   }
