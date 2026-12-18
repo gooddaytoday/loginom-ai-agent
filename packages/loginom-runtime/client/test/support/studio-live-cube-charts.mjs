@@ -75,8 +75,14 @@ async function cubeCharts(context) {
     entry('cube-charts-collapse', 'toggle', { expanded: false }),
     entry('cube-charts-expand', 'toggle', { expanded: true }),
     entry('cube-charts-second', 'add'),
-    entry('cube-charts-third', 'add'),
+    entry('cube-charts-third', 'add', { title: 'Bottom' }),
     { ...entry('cube-charts-fourth', 'add'), status: 'NOT_APPLIED', code: 'CUBE_CHART_LIMIT_REACHED', expected: {} },
+    entry('cube-charts-move-bottom', 'move', { chart_title: 'Bottom', direction: 'down', return_to_scenario: false }),
+    entry('cube-charts-rotate-grouped', 'move', { chart_title: 'Regions', direction: 'rotate', return_to_scenario: false }),
+    {
+      ...entry('cube-charts-rotate-ungrouped', 'move', { chart_title: 'Bottom', direction: 'rotate' }),
+      status: 'NOT_APPLIED', code: 'CUBE_CHART_UNAVAILABLE', expected: {},
+    },
   ]);
   const { page, state, execute } = context;
   const artifacts = join(process.env.ATTEMPT_DIR, 'artifacts');

@@ -437,6 +437,13 @@ export async function cubeChartsSurface({ base, root, clear, isPauseMask, rt, ta
   function moveAvailable(entry) {
     const method = moveMethods[q.direction];
     if (typeof controller[method] !== 'function') return false;
+    controller.UpdateMenuMoveItems?.(entry.Panel);
+    const item = entry.Panel?.Items?.['mni' + method];
+    if (item?.disabled === true || item?.isDisabled?.() === true) return false;
+    if (q.direction === 'rotate' && typeof controller.GetPivotedPosition === 'function' && entry.Panel?.Position !== undefined) {
+      const next = controller.GetPivotedPosition(entry.Panel.Position, entry.Panel.InGroupPosition);
+      if (!next || next.Position === undefined || next.GroupPosition === undefined) return false;
+    }
     const panel = panelRoot(entry);
     const button = panel && rt.one([...panel.querySelectorAll('[data-tid]')].filter(el =>
       el.getAttribute('data-tid').split(';').at(-1) === 'btn' + method), 'Cube chart move button');

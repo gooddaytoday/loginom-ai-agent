@@ -509,6 +509,57 @@ test('Cube chart move and rotate pass the chart controller entry', async () => {
   assert.equal((await run({ action: 'move', direction: 'rotate' })).chart_group_position, 1);
 });
 
+test('Cube chart refuses rotation disabled by the refreshed Studio menu or missing a group destination', async t => {
+  for (const disabled of [true, false]) {
+    await t.test(disabled ? 'disabled menu item' : 'undefined group destination', async () => {
+      const { run, charts, fields, chartController } = createCubeChartsFixture();
+      await run({ action: 'add' });
+      const { Panel } = charts[0];
+      fields.Position = 6;
+      Object.assign(Panel, { Position: 6, InGroupPosition: 0, Items: { mniMovePivot: { disabled: false } } });
+      chartController.UpdateMenuMoveItems = panel => {
+        assert.equal(panel, Panel);
+        panel.Items.mniMovePivot.disabled = disabled;
+      };
+      chartController.GetPivotedPosition = (position, inGroupPosition) => {
+        assert.equal(position, 6);
+        assert.equal(inGroupPosition, 0);
+        return { Position: position, GroupPosition: undefined };
+      };
+      let pivots = 0;
+      chartController.MovePivot = () => {
+        pivots++;
+        throw new Error('Missing group position');
+      };
+
+      const receipt = await run({ action: 'move', direction: 'rotate' }, { rawReceipt: true });
+      assert.equal(receipt.status, 'NOT_APPLIED', receipt.error?.code);
+      assert.equal(receipt.error.code, 'CUBE_CHART_UNAVAILABLE');
+      assert.equal(receipt.effect_possible, false);
+      assert.equal(pivots, 0);
+    });
+  }
+});
+
+test('Cube chart rotates a chart in a group when Studio permits it', async () => {
+  const { run, charts, fields, chartController } = createCubeChartsFixture();
+  await run({ action: 'add' });
+  const { Panel } = charts[0];
+  fields.Position = 3;
+  Object.assign(Panel, { Position: 3, InGroupPosition: 1, Items: { mniMovePivot: { disabled: false } } });
+  chartController.GetPivotedPosition = () => ({ Position: 3, GroupPosition: 1 });
+  let pivots = 0;
+  chartController.MovePivot = entry => {
+    assert.equal(entry, charts[0]);
+    pivots++;
+    chartController.ChartGroupPosition = 1;
+  };
+
+  const result = await run({ action: 'move', direction: 'rotate' });
+  assert.equal(result.chart_group_position, 1);
+  assert.equal(pivots, 1);
+});
+
 test('Cube chart refuses unavailable moves and allows subsequent operations in the same session', async () => {
   const { run, charts, fields, chartController, addElement, showCube, graphRoot } = createCubeChartsFixture();
   await run({ action: 'add' });
