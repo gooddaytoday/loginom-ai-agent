@@ -145,16 +145,9 @@ function breadcrumbs(f) {
   return crumbs;
 }
 
-test('renaming the active module publishes breadcrumbs and replays its saved receipt',async()=>{
+function activeModuleRenameFixture() {
   const f=fixture(), m=modules(f);
   const crumbs=breadcrumbs(f);
-  const metadata=f.workspaceContext.studioWorkspace.metadata;
-  const evaluate=f.page.evaluate;
-  let browserEvaluations=0;
-  f.page.evaluate=async expr=>{
-    browserEvaluations++;
-    return evaluate(expr);
-  };
   f.click(m.root,'btnEdit',()=>f.makeDialog('msgbox',modal=>{
     f.addElement(modal,'div',{tid:'msgbox;p.h;p.t',text:'Редактирование метки модуля'});
     let label=m.unit.DisplayName;
@@ -167,6 +160,17 @@ test('renaming the active module publishes breadcrumbs and replays its saved rec
       modal.remove();
     });
   }));
+  return {f,m,metadata:f.workspaceContext.studioWorkspace.metadata};
+}
+
+test('renaming the active module publishes breadcrumbs and replays its saved receipt',async()=>{
+  const {f,m,metadata}=activeModuleRenameFixture();
+  const evaluate=f.page.evaluate;
+  let browserEvaluations=0;
+  f.page.evaluate=async expr=>{
+    browserEvaluations++;
+    return evaluate(expr);
+  };
   const fields={module_label:'Scenario',new_label:'Renamed'};
   const result=await f.run('module_rename',fields);
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
@@ -180,6 +184,32 @@ test('renaming the active module publishes breadcrumbs and replays its saved rec
   assert.equal(browserEvaluations,evaluationsAfterRename);
   assert.deepEqual(f.nav,[f.pkg,f.workflow]);
   assert.equal(f.published.length,1);
+});
+
+test('repeating an active module rename with reordered keys replays its saved receipt',async()=>{
+  const {f,metadata}=activeModuleRenameFixture();
+  const result=await f.run('module_rename',{module_label:'Scenario',new_label:'Renamed'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  const {workflow_id,prefix,tab_tid,navigation_path}=metadata.workflowRef;
+  metadata.workflowRef={navigation_path,tab_tid,prefix,workflow_id};
+  metadata.workspacePreparation.state.workflow_ref=metadata.workflowRef;
+  f.page.evaluate=()=>assert.fail('The replay entered the browser');
+  const replay=await f.runtime.runStudioOp(findStudioOp('dock_access_manage'),{
+    operation_id:'access-module_rename',workflow_id:'wf-1',document_id:'doc-1',action:'module_rename',
+    new_label:'Renamed',module_label:'Scenario',
+  });
+  assert.deepEqual(replay,result);
+});
+
+test('repeating an active module rename after the package path changes conflicts',async()=>{
+  const {f,metadata}=activeModuleRenameFixture();
+  const fields={module_label:'Scenario',new_label:'Renamed'};
+  const result=await f.run('module_rename',fields);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  const preparation=metadata.workspacePreparation;
+  metadata.workspacePreparation={...preparation,state:{...preparation.state,
+    package_ref:{...preparation.state.package_ref,path:'/packages/renamed.lgp'}}};
+  await assert.rejects(f.run('module_rename',fields),/Studio operation ID conflicts with an existing operation/);
 });
 
 for (const remaining of [0,1]) {

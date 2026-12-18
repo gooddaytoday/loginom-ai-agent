@@ -1,3 +1,4 @@
+import {isDeepStrictEqual} from 'node:util';
 import {
   STUDIO_ID_SCHEMA, studioObjectSchema, prepareStudioScenario, makeStudioBrowserCode,
   makeStudioVerifyCode, makeStudioReceipt,
@@ -74,11 +75,13 @@ export const accessManageOp = {
   matchesPublished(previous,prepared) {
     const outcome=previous.outcome;
     const ref=outcome?.output?.workflow_ref;
-    const binding=['sourceOperation','documentId','sessionId','account','origin','pathname','build'];
     return outcome?.status==='SUCCEEDED' && outcome.output?.action==='module_rename' && Boolean(ref)
-      && JSON.stringify(prepared.parameters)===JSON.stringify(previous.parameters)
-      && binding.every(key=>prepared.checkpoint[key]===previous.checkpoint[key])
-      && JSON.stringify(prepared.checkpoint.workflowRef)===JSON.stringify(ref);
+      && isDeepStrictEqual(prepared.parameters,previous.parameters)
+      && isDeepStrictEqual(
+        {...prepared.checkpoint,workflowRef:null},
+        {...previous.checkpoint,workflowRef:null},
+      )
+      && isDeepStrictEqual(prepared.checkpoint.workflowRef,ref);
   },
   validateReceipt({parameters,checkpoint},result) {
     if (result.status!=='SUCCEEDED') return;
