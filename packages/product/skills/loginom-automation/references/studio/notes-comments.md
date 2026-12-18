@@ -12,6 +12,9 @@ node `comments`, and `clipboard_has_annotations`. Use the annotation GUID
 `annotation_id` and the node's `node_id` from fresh observation. The temporary
 SVG `tid` can change after navigation and reopening. Texts are source values.
 `text_length` counts UTF-16 units. `text_truncated: true` marks a text prefix.
+On crowded canvases, `annotations_truncated` or `comments_truncated` marks
+a partial list. The corresponding `annotations_total` or `comments_total`
+gives the full count. A requested Markdown preview is kept in the reply.
 
 For rendered Markdown, give `include_preview: true` with exactly one
 `annotation_id` or `node_id`. With Markdown enabled the tool opens the
@@ -34,8 +37,8 @@ Reading does not dirty the package.
   of exactly that selection of notes. The tool refuses a dialog involving
   nodes or any unexpected selection.
 - `annotation_clipboard` uses `clipboard_action` `copy`, `cut`, or `paste`.
-  Give `annotation_ids` to copy or cut. For paste, use the native note-only
-  buffer and optionally position the first pasted note at `{x, y}`. A cut
+  Give `annotation_ids` to copy or cut through this tool before pasting.
+  Paste can optionally position the first pasted note at `{x, y}`. A cut
   leaves the originals in place until the first confirmed paste. A new copy
   replaces the pending cut. Ordinary copy supports repeated paste. Read the
   active canvas again for `pasted_annotation_ids` and their geometry.

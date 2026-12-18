@@ -14,7 +14,10 @@ export async function runScenarioNotes(page, task, runtime, poll, evaluate, surf
       let failed = false;
       try {
         if (kind === 'hover') await page.mouse.move(x, y);
-        if (kind === 'click') await page.mouse.click(x, y, {clickCount, button});
+        if (kind === 'click') {
+          if (clickCount === 2) await page.mouse.dblclick(x, y, {button});
+          else await page.mouse.click(x, y, {button});
+        }
         if (kind === 'drag') {
           await page.mouse.move(x, y);
           await page.mouse.down();
@@ -73,8 +76,16 @@ export async function notesSurface(rt, {command, operationId, p, sourceOperation
     const editorTid = windowTid + ';MarkdownEditor;';
     const annotations = () => diagram.FAnnotation.FCollection;
     const nodes = () => diagram.FNodes.FCollection;
-    const buffer = () => app.ModelNodesClipboard?.GetBuffer?.();
-    const hasNotes = () => Boolean(buffer()?.Annotations?.length);
+    const clipboard = app.ModelNodesClipboard;
+    const pastable = () => clipboard?.IsPastable?.() === true;
+    const notesClipboard = () => {
+      const current = prep.scenarioNotesClipboard;
+      if (!pastable() || (current && clipboard.GetWorkflow?.() !== current.workflow)) {
+        delete prep.scenarioNotesClipboard;
+        return null;
+      }
+      return current ?? null;
+    };
     const guard = (condition, code = 'NOTES_PREFLIGHT') => rt.need(condition, code);
     const equal = (left, right) => JSON.stringify(left) === JSON.stringify(right);
     const normal = id => id.replace(/[{}]/g, '').toLowerCase();
@@ -104,10 +115,11 @@ export async function notesSurface(rt, {command, operationId, p, sourceOperation
     const commentRow = node => {
       const item = note(node);
       const g = geometry(item);
+      const expanded = typeof item.FIsExpanded === 'boolean' ? item.FIsExpanded : g.size.height > 40;
       return {node_id: node.FGuid, node_label: label(node), text: source(item),
-        visible: rt.visible(noteDrawing(node)), expanded: g.size.height > 40, ...g};
+        visible: rt.visible(noteDrawing(node)), expanded, ...g};
     };
-    const blockers = expectedModal => rt.classifyOverlays({prep, expectedModal}).hasBlockingOverlay;
+    const blockers = expectedModal => rt.classifyOverlays({prep, ownedWizard: form, expectedModal}).hasBlockingOverlay;
     const quiet = () => !blockers() && !canvas?.closest('.x-masked') &&
       !graph?.isMouseDown && !(model?.FSynchronizeCount > 0) && !(graph?.model?.updateLevel > 0);
     const sameCanvas = () => {
@@ -142,7 +154,7 @@ export async function notesSurface(rt, {command, operationId, p, sourceOperation
       el.click();
     };
     const setCleanup = fn => { cleanup = fn; };
-    const edit = createEditor({rt, pkg, graph, guard, rendered, windowTid, editorTid, dialog, plain,
+    const edit = createEditor({rt, pkg, graph, guard, drawing, rendered, windowTid, editorTid, dialog, plain,
       wait, blockers, sameCanvas, clickControl, mutate, quiet, setCleanup});
     const {move, resize} = createGeometry({rt, graph, canvas, guard, drawing, noteDrawing, rendered,
       select, mutate, wait, quiet, geometry, grid, equal});
@@ -217,7 +229,7 @@ export async function notesSurface(rt, {command, operationId, p, sourceOperation
           }
           output.annotations = annotations().map(annotationRow);
           output.comments = nodes().filter(note).map(commentRow);
-          output.clipboard_has_annotations = hasNotes();
+          output.clipboard_has_annotations = Boolean(notesClipboard());
           break;
         }
         case 'annotation_create':
@@ -227,7 +239,12 @@ export async function notesSurface(rt, {command, operationId, p, sourceOperation
             const create = button('btnAddAnnotation');
             mutate();
             create();
-            targets.push(await wait(() => added().length === 1 && added()[0]));
+            targets.push(await wait(() => {
+              const matches = added();
+              if (!quiet() || matches.length !== 1) return null;
+              const label = rendered(matches[0], ';Label');
+              return label && label.getBoundingClientRect().width > 0 && matches[0];
+            }));
             if (dialog() || plain()) yield* edit(targets[0], p.text ?? '', {alreadyOpen: true});
           }
           for (const ann of targets) {
@@ -299,25 +316,28 @@ export async function notesSurface(rt, {command, operationId, p, sourceOperation
           const kind = p.clipboard_action;
           output.clipboard_action = kind;
           if (kind !== 'paste') {
-            if (kind === 'cut') guard(targets.every(ann => !ann.FLocked));
+            const cut = kind === 'cut';
+            if (cut) guard(targets.every(ann => !ann.FLocked));
             select([], targets);
-            const send = button(kind === 'copy' ? 'btnCopy' : 'btnCut');
+            const send = button(cut ? 'btnCut' : 'btnCopy');
+            delete prep.scenarioNotesClipboard;
             mutate();
             send();
-            await wait(() => {
-              const clip = buffer();
-              return quiet() && clip?.WorkFlow === model.FWorkFlow && !clip.Nodes?.length && !clip.Links?.length &&
-                clip.Annotations?.length === targets.length && Boolean(clip.Cut) === (kind === 'cut');
-            });
+            await wait(() => quiet() && pastable() && clipboard.GetWorkflow?.() === model.FWorkFlow &&
+              model.Items?.btnPaste?.disabled === false);
+            // Studio consumes a pending cut on GetBuffer. Only inspect after our own Copy.
+            if (!cut) {
+              const copied = clipboard.GetBuffer?.();
+              guard(copied?.WorkFlow === model.FWorkFlow && !copied.Cut && !copied.Nodes?.length &&
+                !copied.Links?.length && copied.Annotations?.length === targets.length);
+            }
+            prep.scenarioNotesClipboard = {workflow: model.FWorkFlow, cut, count: targets.length};
           } else {
-            const clip = buffer();
-            guard(clip?.Annotations?.length && !(clip.Cut && model.Items?.btnPaste?.disabled === true),
-              'NOTES_CLIPBOARD_EMPTY');
-            guard(!clip.Nodes?.length && !clip.Links?.length && clip.Annotations.length <= 50);
+            const clip = notesClipboard();
+            guard(clip && model.Items?.btnPaste?.disabled !== true, 'NOTES_CLIPBOARD_EMPTY');
             const paste = button('btnPaste');
-            const cut = Boolean(clip.Cut);
-            const movingHere = cut && clip.WorkFlow === model.FWorkFlow;
-            const count = clip.Annotations.length;
+            const {cut, count, workflow} = clip;
+            const movingHere = cut && workflow === model.FWorkFlow;
             mutate();
             const settled = paste();
             if (settled?.then) await settled;
@@ -325,10 +345,11 @@ export async function notesSurface(rt, {command, operationId, p, sourceOperation
               if (!quiet()) return null;
               const selected = diagram.GetSelectedAnnotations();
               if (selected.length !== count || diagram.GetSelectedNodes().length) return null;
-              if (cut && hasNotes() && model.Items.btnPaste.disabled !== true) return null;
+              if (cut && pastable() && model.Items.btnPaste.disabled !== true) return null;
               if (movingHere) return selected;
               return selected.every(ann => !oldIds.has(ann.FGuid)) ? selected : null;
             });
+            if (cut) delete prep.scenarioNotesClipboard;
             if (movingHere) {
               const removedRows = before.filter(row => !annotationById(row.annotation_id));
               const created = pasted.filter(ann => !oldIds.has(ann.FGuid));
@@ -342,7 +363,7 @@ export async function notesSurface(rt, {command, operationId, p, sourceOperation
             }
             output.pasted_annotation_ids = pasted.map(ann => ann.FGuid);
           }
-          output.clipboard_has_annotations = hasNotes();
+          output.clipboard_has_annotations = Boolean(notesClipboard());
           break;
         }
         case 'comment_set':
@@ -408,12 +429,12 @@ export async function notesSurface(rt, {command, operationId, p, sourceOperation
       const stamp = action !== 'set_markdown' ? JSON.stringify([
         nodeStamp(), annotations().map(annotationRow), nodes().filter(note).map(commentRow),
       ]) : null;
-      const clipboard = action === 'annotation_clipboard' ? buffer() : undefined;
+      const clip = action === 'annotation_clipboard' ? notesClipboard() : null;
       state.proof = requireSession => {
         const now = requireSession();
         if (now.active !== active || now.pkg.MarkdownEnabled !== output.markdown_enabled || blockers()) return null;
         if (action === 'set_markdown') return now.model?.GetMarkdownEnabled?.() === output.markdown_enabled && result;
-        if (now.model !== model || !quiet() || plain() || (action === 'annotation_clipboard' && buffer() !== clipboard)) return null;
+        if (now.model !== model || !quiet() || plain() || (action === 'annotation_clipboard' && notesClipboard() !== clip)) return null;
         return stamp === JSON.stringify([
           nodeStamp(), annotations().map(annotationRow), nodes().filter(note).map(commentRow),
         ]) && result;

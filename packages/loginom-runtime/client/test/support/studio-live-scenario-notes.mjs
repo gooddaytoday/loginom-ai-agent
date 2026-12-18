@@ -77,6 +77,11 @@ export async function scenarioNotesCases({page, run}) {
       {comment: {size: {width: 240, height: 120}}}),
     step('comment-collapse', 'comment_set', {node_id, expanded: false}, {comment: {expanded: false}}),
     step('comment-expand', 'comment_set', {node_id, expanded: true}, {comment: {expanded: true}}),
+    step('comment-min-size', 'comment_set', {node_id, size: {width: 100, height: 40}},
+      {comment: {expanded: true, size: {width: 100, height: 40}}}),
+    step('comment-read-min-size', 'read', {}, {comments: [{node_id, expanded: true, size: {width: 100, height: 40}}]}),
+    step('comment-keep-expanded', 'comment_set', {node_id, expanded: true},
+      {comment: {expanded: true, size: {width: 100, height: 40}}}),
     step('comment-delete', 'comment_delete', {node_id}, {node_id}),
     step('comment-absent', 'comment_delete', {node_id}, {}, 'NOTES_COMMENT_NOT_FOUND'),
   );

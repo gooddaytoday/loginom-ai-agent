@@ -65,38 +65,65 @@ export function notesPreflight(p) {
   return null;
 }
 
-// Keep IDs and geometry in every row. Fit the source texts together so one
-// long note cannot hide the rest, including content escaped in the MCP reply.
+// Fit text first, counting both structured and escaped copies of the MCP reply.
 export function budgetNotesOutput(output, budget) {
-  const result = structuredClone(output);
-  const rows = [
+  const result = JSON.parse(JSON.stringify(output));
+  const textRows = () => [
     ...(result.annotations ?? []), ...(result.comments ?? []),
     ...[result.annotation, result.comment, result.preview].filter(Boolean),
   ];
-  const texts = rows.map(row => row.text);
-  const encoder = new TextEncoder();
+  let rows = textRows();
+  const texts = new Map(rows.map(row => [row, row.text]));
+  const byteLength = text => {
+    let bytes = 0;
+    for (const character of text) {
+      const code = character.codePointAt(0);
+      bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+    }
+    return bytes;
+  };
   const measure = () => {
     const json = JSON.stringify(result);
-    return encoder.encode(json).length + encoder.encode(JSON.stringify(json)).length;
+    return byteLength(json) + byteLength(JSON.stringify(json));
   };
-  const truncate = limit => rows.forEach((row, i) => {
-    const prefix = texts[i].slice(0, limit);
-    row.text = prefix.replace(/[\uD800-\uDBFF]$/u, end => prefix.length < texts[i].length ? '' : end);
-    row.text_length = texts[i].length;
+  const truncate = limit => rows.forEach(row => {
+    const text = texts.get(row);
+    const prefix = text.slice(0, limit);
+    row.text = prefix.replace(/[\uD800-\uDBFF]$/u, end => prefix.length < text.length ? '' : end);
+    row.text_length = text.length;
     row.text_truncated = row.text.length < row.text_length;
   });
-  const maxLength = texts.reduce((max, text) => Math.max(max, text.length), 0);
+  const fit = (apply, high) => {
+    let low = 0;
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+      apply(middle);
+      if (measure() <= budget) low = middle;
+      else high = middle - 1;
+    }
+    apply(low);
+  };
+  const maxLength = rows.reduce((max, row) => Math.max(max, texts.get(row).length), 0);
   truncate(maxLength);
   if (measure() <= budget) return result;
-  let low = 0;
-  let high = maxLength;
-  while (low < high) {
-    const middle = Math.ceil((low + high) / 2);
-    truncate(middle);
-    if (measure() <= budget) low = middle;
-    else high = middle - 1;
+  truncate(0);
+  if (result.action === 'read' && measure() > budget) {
+    const lists = {annotations: result.annotations, comments: result.comments};
+    fit(limit => {
+      for (const [key, list] of Object.entries(lists)) {
+        result[key] = list.slice(0, limit);
+        if (list.length > limit) {
+          result[key + '_total'] = list.length;
+          result[key + '_truncated'] = true;
+        } else {
+          delete result[key + '_total'];
+          delete result[key + '_truncated'];
+        }
+      }
+    }, Math.max(lists.annotations.length, lists.comments.length));
+    rows = textRows();
   }
-  truncate(low);
+  fit(truncate, maxLength);
   if (measure() > budget) throw Error('NOTES_PREFLIGHT');
   return result;
 }

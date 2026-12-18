@@ -30,6 +30,7 @@ const comment = studioObjectSchema({node_id: id, node_label: string, ...textInfo
 const output_schema = studioObjectSchema({
   ...identity, markdown_enabled: bool, package_saved: {type: 'boolean', const: false},
   annotations: {type: 'array', items: annotation}, comments: {type: 'array', items: comment}, annotation, comment,
+  annotations_total: integer, annotations_truncated: bool, comments_total: integer, comments_truncated: bool,
   node_id: id, deleted_ids: ids, clipboard_has_annotations: bool, clipboard_action: clipboardAction,
   pasted_annotation_ids: ids, changed: bool,
   preview: studioObjectSchema({...textInfo, has_link: bool, has_image: bool, link_enabled: bool, image_enabled: bool}),
@@ -49,9 +50,13 @@ export const scenarioNotesOp = {
   enabled: ({userProfile}) => Boolean(userProfile),
   connectionGuard: 'in-receipt',
   prepare(request, context) {
+    const normalized = {...request};
+    for (const key of ['text', 'expected_text']) {
+      if (typeof normalized[key] === 'string') normalized[key] = normalized[key].replace(/\r\n?/g, '\n');
+    }
     try {
-      return prepareStudioScenario(request, context, {
-        writable: request.action !== 'read', extraTask: {refusal: notesPreflight(request)},
+      return prepareStudioScenario(normalized, context, {
+        writable: normalized.action !== 'read', extraTask: {refusal: notesPreflight(normalized)},
       });
     } catch {
       throw Error('NOTES_SCENARIO_REQUIRED');
@@ -59,6 +64,25 @@ export const scenarioNotesOp = {
   },
   browserCode: task => makeStudioBrowserCode(runScenarioNotes, task, ...browserArgs),
   verifyCode: task => makeStudioVerifyCode(runScenarioNotes, task, ...browserArgs),
+  redactForLog(record) {
+    const safe = {...record};
+    if (record.parameters) {
+      const {text, expected_text, ...parameters} = record.parameters;
+      safe.parameters = parameters;
+    }
+    if (record.output) {
+      const {annotation, comment, preview, annotations, comments, ...output} = record.output;
+      const omitText = ({text, ...metadata}) => metadata;
+      safe.output = {...output,
+        ...(annotation && {annotation: omitText(annotation)}),
+        ...(comment && {comment: omitText(comment)}),
+        ...(preview && {preview: omitText(preview)}),
+        ...(annotations && {annotations: annotations.map(omitText)}),
+        ...(comments && {comments: comments.map(omitText)}),
+      };
+    }
+    return safe;
+  },
   validateReceipt({parameters: p}, {output: o, status, effect_possible: effect}) {
     if (status !== 'SUCCEEDED') return;
     const require = condition => {
@@ -107,29 +131,40 @@ export const scenarioNotesOp = {
   inspectInstruction: 'Inspect the original notes operation and read the active canvas before trying another mutation.',
 };
 
-function createNotesEditor({rt, pkg, graph, guard, rendered, windowTid, editorTid, dialog, plain,
+function createNotesEditor({rt, pkg, graph, guard, drawing, rendered, windowTid, editorTid, dialog, plain,
   wait, blockers, sameCanvas, clickControl, mutate, quiet, setCleanup}) {
   return async function* (item, target, {alreadyOpen = false, preview = false} = {}) {
     const markdown = pkg.MarkdownEnabled;
     if (!alreadyOpen) {
-      const point = rt.hitPoint(rendered(item, ';Label'), {double: true});
-      if (point) yield {kind: 'click', ...point};
+      const label = rendered(item, ';Label');
+      const shape = drawing(item);
+      const target = label || shape;
+      const rect = target?.getBoundingClientRect();
+      const x = rect?.x + rect?.width / 2;
+      const y = rect?.y + rect?.height / 2;
+      const hit = rt.visible(target) && document.elementFromPoint(x, y);
+      if (hit && (label?.contains(hit) || shape?.contains(hit))) yield {kind: 'click', x, y, clickCount: 2};
       else {
-        guard(item?.FCell && typeof graph.startEditingAtCell === 'function');
-        graph.startEditingAtCell(item.FCell);
+        guard(typeof item?.StartEdit === 'function');
+        item.StartEdit();
       }
     }
-    const root = await wait(markdown ? dialog : plain);
-    guard(!blockers(markdown ? root : null));
+    const root = await wait(() => {
+      const editor = markdown ? dialog() : plain();
+      return editor && !blockers(markdown ? editor : null) && editor;
+    });
     if (!markdown) {
       setCleanup(async () => {
         sameCanvas();
         if (plain() === root) graph.cellEditor.stopEditing(true);
         await wait(() => !plain() && quiet(), {cleanup: true});
       });
+      root.focus();
       root.value = target;
       guard(root.value === target);
       mutate();
+      root.dispatchEvent(new Event('input', {bubbles: true}));
+      root.dispatchEvent(new Event('change', {bubbles: true}));
       root.blur();
       if (plain() === root) graph.cellEditor.stopEditing(false);
       await wait(() => !plain());
@@ -152,7 +187,7 @@ function createNotesEditor({rt, pkg, graph, guard, rendered, windowTid, editorTi
       clickControl(root, editorTid + 'tabPreview');
       const panel = await wait(() => rt.inside(root, editorTid + 'pnlPreview'));
       const body = await wait(() => rt.one(rt.all('.x-panel-body [data-ref="innerCt"]', panel)));
-      const result = {text: body.innerText ?? body.textContent, has_link: Boolean(body.querySelector('a')),
+      const result = {text: (body.innerText ?? body.textContent ?? '').trim(), has_link: Boolean(body.querySelector('a')),
         has_image: Boolean(body.querySelector('img')), link_enabled, image_enabled};
       await cancel();
       setCleanup(null);
