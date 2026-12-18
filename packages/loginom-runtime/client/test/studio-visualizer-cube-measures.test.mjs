@@ -328,6 +328,24 @@ test('Dock adds and edits a formula, returns Studio errors and verifies the unch
   assert.equal(ui.applies(), 3);
 });
 
+test('Dock closes an unnumbered formula error and accepts a corrected add in the same session', async () => {
+  const ui = await measuresFixture();
+  const input = { action: 'add_calculated', name: 'CalcB', data_type: 'float' };
+  const invalid = await ui.run({ ...input, expression: 'Amount.Sum + )' });
+  assert.equal(invalid.status, 'NOT_APPLIED', invalid.error?.message);
+  assert.equal(invalid.error.code, 'CUBE_FORMULA_INVALID');
+  assert.match(invalid.error.message, /Неправильно расставлены скобки/);
+  assert.equal(invalid.effect_possible, false);
+  assert.equal(invalid.cleanup_complete, true);
+  assert.equal(ui.tuneOpen(), false);
+  assert.equal(ui.applies(), 0);
+
+  const corrected = await ui.run({ ...input, expression: 'Amount.Sum + 1' });
+  assert.equal(corrected.status, 'SUCCEEDED', corrected.error?.message);
+  assert.equal(corrected.output.facts.at(-1).formula, 'Amount.Sum + 1');
+  assert.equal(corrected.output.package_saved, false);
+});
+
 test('Dock requires consent for rename dependants and verifies the renamed fact after reopening', async () => {
   const ui = await measuresFixture({ dependants: [
     ['Dependent', 'dErIvEd + 1'],
@@ -384,8 +402,11 @@ test('Dock declines dependency deletion, then confirms it and returns the actual
   assert.equal(ui.applies(), 1);
 });
 
-test('Dock reports a filter reset when deletion disables a fact used indirectly by the filter', async () => {
-  const ui = await measuresFixture({ withFilter: true, filteredFact: 'Derived' });
+test('Dock handles a numbered deletion dialog and reports a filter reset for a dependent fact', async () => {
+  const ui = await measuresFixture({ withFilter: true, filteredFact: 'Derived', deleteMessageTid: 'msgbox-1' });
+  const declined = await ui.run({ action: 'delete_fact', name: 'Amount' });
+  assert.equal(declined.status, 'NOT_APPLIED', declined.error?.message);
+  assert.equal(declined.error.code, 'CUBE_DEPENDANTS_CONFIRMATION_REQUIRED');
   const deleted = await ui.run({ action: 'delete_fact', name: 'Amount', confirm_dependants: true });
   assert.equal(deleted.status, 'SUCCEEDED', deleted.error?.message);
   assert.equal(deleted.output.case_filter_reset, true);
@@ -608,6 +629,7 @@ test('Dock retains the edited fact when enabled displays alone exceed the receip
 async function measuresFixture({
   withFilter = false, filteredFact = 'Amount', loseApplyReply = false, rankAmount, numericFacts = 0,
   allNumericDisplays = false, derivedFormula = 'Amount.Sum', paused = false, maskOnTune = false, dependants = [],
+  deleteMessageTid = null,
 } = {}) {
   const { runInNewContext } = await import('node:vm');
   const { createActionRuntime } = await import('../lib/executor.mjs');
@@ -778,6 +800,10 @@ async function measuresFixture({
         message('msgbox-1', 'Факт с именем "NativeTaken" уже существует', { ok() {} });
         return;
       }
+      if (formula === 'Amount.Sum + )') {
+        message('msgbox', 'Неправильно расставлены скобки', { ok() {} });
+        return;
+      }
       if (formula.includes(']')) {
         message('msgbox-1', 'Недопустимый символ ]', { ok() {} });
         return;
@@ -819,7 +845,7 @@ async function measuresFixture({
         if (name === 'Amount') cache.CaseFilter = null;
         cancel.className = 'x-btn-disabled';
       };
-      if (name === 'Amount') message(null, 'При удалении обычного факта произойдут следующие изменения состояния Куба: • станет неактивным зависимый от него другой вычисляемый факт Продолжить действие?', { yes: remove, no() {} });
+      if (name === 'Amount') message(deleteMessageTid, 'При удалении обычного факта произойдут следующие изменения состояния Куба: • станет неактивным зависимый от него другой вычисляемый факт Продолжить действие?', { yes: remove, no() {} });
       else remove();
     });
     cancel = button(tune, tuneId + ';btnCancel', () => tune.remove());

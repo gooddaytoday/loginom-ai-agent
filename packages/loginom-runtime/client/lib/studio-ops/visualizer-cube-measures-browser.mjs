@@ -100,12 +100,14 @@ export async function cubeMeasuresSurface({ base, root, clear, isPauseMask, rt, 
     if (!dialog) return inCalc ? !calc && clean(tune) && { closed: true } : clean(tune)
       && !treeRoot?.childNodes.some(record => factKey(record) === arg) && { closed: true };
     if (!clean(dialog, tune, ...(inCalc && calc ? [calc] : []))) return null;
-    const messageTid = inCalc ? 'msgbox-1' : 'msgbox';
+    // Studio can omit the delete dialog's TID while keeping the msgbox button prefix.
+    const messageTid = dialog.getAttribute('data-tid') ?? (inCalc ? '' : 'msgbox');
+    if (!/^msgbox(?:-\d+)?$/.test(messageTid)) return null;
     const body = inside(dialog, messageTid + ';cnt;cnt;cmp') ?? inside(dialog, messageTid + ';cnt;cnt') ?? dialog;
     const message = text(body).replace(/\s+/g, ' ').trim();
     if (inCalc) {
-      if (!calc || dialog.getAttribute('data-tid') !== 'msgbox-1') return null;
-      const button = inside(dialog, 'msgbox-1;tlb;ok');
+      if (!calc) return null;
+      const button = inside(dialog, messageTid + ';tlb;ok');
       const code = /Факт с именем .+ уже существует/i.test(message)
         ? 'CUBE_CASE_NAME_CONFLICT' : 'CUBE_FORMULA_INVALID';
       const target = hitPoint(button);
@@ -113,8 +115,8 @@ export async function cubeMeasuresSurface({ base, root, clear, isPauseMask, rt, 
     }
     if (!/При удалении .*факта произойдут следующие изменения состояния Куба:/i.test(message)
       || !message.includes('Продолжить действие?')) return null;
-    const yes = inside(dialog, 'msgbox;tlb;yes');
-    const no = inside(dialog, 'msgbox;tlb;no');
+    const yes = inside(dialog, messageTid + ';tlb;yes');
+    const no = inside(dialog, messageTid + ';tlb;no');
     if (!yes || !no) return null;
     const target = hitPoint(task.parameters.confirm_dependants ? yes : no);
     return target && { target, code: 'CUBE_DEPENDANTS_CONFIRMATION_REQUIRED', message };
