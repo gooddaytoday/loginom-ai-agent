@@ -268,7 +268,7 @@ async function runChart(page,task,runtime,poll,evaluate,surface,plan,normalize,p
     const target=await wait('target');
     if (target.refusal) return await refuse(target.refusal);
     port=target.guid;
-    const source=await inspect('source');
+    const source=await wait('source');
     const position=await wait('select_node');
     if (position.hover) {
       await page.mouse.move(position.hover.x,position.hover.y);

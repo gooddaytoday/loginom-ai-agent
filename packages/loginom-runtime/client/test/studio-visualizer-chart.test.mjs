@@ -43,6 +43,17 @@ test('read can create an empty chart explicitly and returns to the prepared scen
   assert.equal(f.atScenario(),true);
 });
 
+test('chart inventory waits for the switch from the scenario to ViewsForm',async()=>{
+  const f=chartFixture({deferViewsForm:true});
+  const absent=await f.run({action:'read'});
+  assert.equal(absent.error?.code,'VISUALIZER_CARD_NOT_FOUND',JSON.stringify(absent.error));
+  assert.equal(absent.cleanup_complete,true);
+  assert.equal(f.atScenario(),true);
+  const result=await f.run({action:'read',create_if_missing:true});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.equal(f.atScenario(),true);
+});
+
 test('a viewport request on an empty chart is refused before creating a card',async()=>{
   const f=chartFixture();
   const result=await f.run({viewport:{drag_mode:'pan'}});
@@ -189,29 +200,34 @@ test('invalid viewport combinations and disabled controls make no chart edits',a
   assert.equal((await f.run({action:'read'})).output.options.title,'');
 });
 
-test('fields panel edits keep the complete source inventory while filtering',async()=>{
+test('fields panel searches and sorts its chained store while keeping the complete source inventory',async()=>{
   const f=chartFixture();
   const panel=async fields_panel=>{
     const result=await f.run({fields_panel});
     assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
     assert.equal(result.output.fields.length,7);
+    assert.equal(result.output.fields.at(-1).data_type,'dtVariant');
     return result.output.fields_panel;
   };
+  const filtered=await panel({search:'val'});
+  assert.deepEqual(filtered.visible_field_names,['Value']);
+  assert.deepEqual((await f.run({action:'read'})).output.fields_panel,filtered);
+  assert.deepEqual((await panel({search:'no match'})).visible_field_names,[]);
+  assert.deepEqual((await panel({search:''})).visible_field_names,
+    ['Step','Value','Upper','Day','City','Flag']);
   assert.deepEqual(await panel({visible:false}),{
     visible:false,width:260,sort:'none',search:'',visible_field_names:[],
   });
   const refused=await f.run({fields_panel:{width:320}});
   assert.equal(refused.error?.code,'CHART_OPTIONS_CONFLICT');
   assert.equal(refused.effect_possible,false);
-  assert.equal((await panel({visible:true,width:320,sort:'asc'})).visible_field_names[0],'City');
-  assert.equal((await panel({sort:'desc'})).visible_field_names[0],'Variant');
-  const filtered=await panel({search:'val'});
-  assert.deepEqual(filtered.visible_field_names,['Value']);
-  assert.deepEqual((await f.run({action:'read'})).output.fields_panel,filtered);
-  assert.deepEqual((await panel({search:'nothing matches'})).visible_field_names,[]);
-  assert.deepEqual(await panel({sort:'none',search:''}),{
+  assert.deepEqual((await panel({visible:true,width:320,sort:'asc'})).visible_field_names,
+    ['City','Day','Flag','Step','Upper','Value']);
+  assert.deepEqual((await panel({sort:'desc'})).visible_field_names,
+    ['Value','Upper','Step','Flag','Day','City']);
+  assert.deepEqual(await panel({sort:'none'}),{
     visible:true,width:320,sort:'none',search:'',
-    visible_field_names:['Step','Value','Upper','Day','City','Flag','Variant'],
+    visible_field_names:['Step','Value','Upper','Day','City','Flag'],
   });
 });
 
@@ -782,6 +798,7 @@ const viewGuid='22222222-2222-2222-2222-222222222222';
 function chartFixture({
   rowCount=3,heatmapZ=[[5,6,7]],maskSeriesEdits=false,maskDeletedPanel=false,staleSeriesTotal=false,
   missFirstAddClick=false,tracePoints,unhydratedColorOnReopen=false,markerSizes,templates,viewportDisabled=false,
+  deferViewsForm=false,
   columns:fieldSpecs=[['Step',4],['Value',3],['Upper',3],['Day',2],['City',5],['Flag',1],['Variant',6]],
 }={}) {
   const ui=createStudioFixture();
@@ -835,7 +852,7 @@ function chartFixture({
   class ChartView {}
   const base=Object.assign(new ChartView(),{
     FStatus:4,FView:dom(chartRoot),FColumnsStore:{...makeStore(rows),getRange:()=>rows},
-    FGridColumnsController:{GridColumnsStore:makeStore(rows)},
+    FGridColumnsController:{GridColumnsStore:{...makeStore(rows),getRange:()=>rows,getSorters:()=>({getAt:()=>null})}},
     FParametresLinks:{XDataColumnName:'',LabelsColumnName:''},FParametres:{Data:{Inverted:false}},
     FSeries:{Store:makeStore([])},
   });
@@ -854,11 +871,17 @@ function chartFixture({
       getSelection:()=>vendorSelected,
     })}},
   });
-  el(graph,nodeTid+';Visualizers',()=>{
+  let openingViews=false;
+  const openViews=()=>{
+    openingViews=false;
     graph.remove();
     document.body.appendChild(root);
     controller.FController=views;
     controller.Node.data.node={ParentNode:workflow,FGuid:'source',FModelNode:nativeNode.data};
+  };
+  el(graph,nodeTid+';Visualizers',()=>{
+    if (deferViewsForm) openingViews=true;
+    else openViews();
   });
   const crumbTid='MF;SourceBreadcrumb';
   el(document.body,crumbTid,()=>{
@@ -896,20 +919,26 @@ function chartFixture({
   Object.defineProperty(fieldInput,'value',{get:()=>search});
   fieldFilter.querySelector=selector=>selector==='input'?fieldInput:null;
   el(fieldFilter,fieldPanelTid+'txtFilterFields;trg_ClearFilterTrigger',()=>{search='';});
-  const store=base.FGridColumnsController.GridColumnsStore;
+  const sourceStore=base.FGridColumnsController.GridColumnsStore;
+  const searchFilter={getId:()=>'filterfield_DisplayName',getValue:()=>search};
+  const commonTypesFilter={getId:()=>'commonTypes'};
   const sorters={
     getAt:()=>direction?{getProperty:()=>'DisplayName',getDirection:()=>direction}:undefined,
     clear:()=>{direction='';},
   };
-  Object.assign(store,{
+  const gridStore={
+    getSource:()=>sourceStore,
+    getFilters:()=>({items:search?[commonTypesFilter,searchFilter]:[commonTypesFilter]}),
     getSorters:()=>sorters,
     sort(property,value){assert.equal(property,'DisplayName');direction=value;},
-    isFiltered:()=>Boolean(search),
+    isFiltered:()=>true,
     getRange(){
-      const result=rows.filter(row=>row.data.DisplayName.toLowerCase().includes(search.toLowerCase()));
+      const result=sourceStore.getRange().filter(row=>row.data.DataType!==6
+        && row.data.DisplayName.toLowerCase().includes(search.toLowerCase()));
       return direction?result.sort((a,b)=>(direction==='ASC'?1:-1)*a.data.DisplayName.localeCompare(b.data.DisplayName)):result;
     },
-  });
+  };
+  el(fieldsPanel,fieldPanelTid+'grdFields',null,{getStore:()=>gridStore});
   const dragArea=el(plot,null), sliderBG=el(plot,null), slideBox=el(plot,null);
   const sliderLeft=el(plot,null), sliderRight=el(plot,null);
   dragArea.rect={x:170,y:100,width:400,height:300};
@@ -1250,7 +1279,9 @@ function chartFixture({
   const page={
     evaluate:async code=>{
       observedStep=code.match(/"step":"([a-z_]+)"/)?.[1];
-      return structuredClone(await runInNewContext(code,globals));
+      const evaluation=runInNewContext(code,globals);
+      if (openingViews && observedStep==='inventory') openViews();
+      return structuredClone(await evaluation);
     },
     waitForTimeout:async ms=>{
       if (redrawMask) {
@@ -1263,6 +1294,7 @@ function chartFixture({
         menuWait+=ms;
         return;
       }
+      if (deferViewsForm && observedStep==='inventory' && controller.FController===views && waited++===0) return;
       if (observedStep!=='render' || waited++>10) throw Error('Fixture unexpectedly waited');
     },
     keyboard:{

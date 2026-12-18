@@ -128,11 +128,10 @@ export async function chartSurface(rt,{task,step,arg,port,view,modal},renderSeri
     if (onGraph && clear()) prepare.chartProof={operation:task.operationId,signature,result:arg};
     return true;
   }
-  if (step!=='breadcrumb' && step!=='cancel' && step!=='editor_present' && step!=='editor_closed')
+  if (step==='source' || step==='launch' || step==='select_node') {
+    if (!onGraph || !clear()) return null;
     await checkPort();
-  if (step==='source') return readSource();
-  if (step==='launch' || step==='select_node') {
-    need(onGraph && clear(),'Chart graph unavailable');
+    if (step==='source') return readSource();
     const {node,tid}=target;
     const launch=rt.inside(graphRoot,tid+';Visualizers');
     const selected=graph.getSelectionCells();
@@ -169,6 +168,7 @@ export async function chartSurface(rt,{task,step,arg,port,view,modal},renderSeri
     return native(el)?._node?.data?.node===workflow?hitPoint(el):null;
   }
 
+  if (step!=='cancel' && step!=='editor_present' && step!=='editor_closed') await checkPort();
   const panel=model.FPortList?.[port];
   const portRoot=panel?.Panel?.el?.dom;
   if (panel?.Type!==0 || !root.contains(portRoot) || tag(portRoot)!==viewsTid+';cntPorts;'+port) return null;

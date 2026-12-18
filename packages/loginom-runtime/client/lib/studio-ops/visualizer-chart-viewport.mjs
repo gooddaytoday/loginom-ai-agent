@@ -114,7 +114,8 @@ export function chartUi(rt,step,arg,{base,chartRoot,component,ending,button,reco
   const panel=rt.native(fieldElement('pnlFields')), toggle=cmp('btnShowFieldList');
   const field=fieldElement('txtFilterFields');
   const input=field?.querySelector('input');
-  const store=base.FGridColumnsController?.GridColumnsStore;
+  const grid=rt.native(fieldElement('grdFields'));
+  const store=grid?.getStore?.()??base.FGridColumnsController?.GridColumnsStore;
   const sorters=store?.getSorters?.();
   const sorter=sorters?.getAt(0);
   const sort=sorter?.getProperty()==='DisplayName'?sorter.getDirection().toLowerCase():'none';
@@ -136,10 +137,16 @@ export function chartUi(rt,step,arg,{base,chartRoot,component,ending,button,reco
   if (step==='field_search_input') return arg===''?hitPoint(ending(chartRoot,'trg_ClearFilterTrigger')):hitPoint(input);
   if (step==='field_search_done') {
     const search=arg.toLowerCase();
-    const expected=base.FColumnsStore.getRange().map(record=>record.data.DisplayName||record.data.Name)
+    const source=store.getSource?.();
+    const searchFilter=store.getFilters?.()?.items?.find(filter=>String(filter.getId?.()??'').startsWith('filterfield_'));
+    const searchApplied=source || searchFilter
+      ?(searchFilter?.getValue?.()??'')===arg
+      :!arg || store.isFiltered();
+    const expected=(source??base.FColumnsStore).getRange().filter(record=>record.data.DataType!==6)
+      .map(record=>record.data.DisplayName||record.data.Name)
       .filter(name=>name.toLowerCase().includes(search));
     const actual=fields.visible_field_names;
-    return fields.search===arg && (!arg || store.isFiltered()) && actual.length===expected.length
+    return fields.search===arg && searchApplied && actual.length===expected.length
       && JSON.stringify([...actual].sort())===JSON.stringify(expected.sort());
   }
   need(step==='field_panel_settings' && shown,'Chart fields panel unavailable');

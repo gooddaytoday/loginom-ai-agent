@@ -57,7 +57,7 @@ const types=findStudioOp(tool).tool.inputSchema.properties.series_add.items.prop
 const kindsWithUpper=['area_range','area_spline_range','waterfall','error_bar','column_range'];
 const common={returned_to_scenario:true,package_saved:false};
 const sourceOrder=['Step','Repeat','Value','Upper','Other','Size','AltSize','Delta','Zero',
-  'NegSize','ZeroBase','Day','City','Flag','Mixed'];
+  'NegSize','ZeroBase','Day','City','Flag'];
 
 function casesFor(node_id) {
   const identity={node_id,output_port:'Output_Data-0'};
