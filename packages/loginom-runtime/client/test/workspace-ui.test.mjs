@@ -7010,19 +7010,20 @@ test('native process console joins bounded grids and keeps ownership and executi
   }
 });
 
+let lostBox='msgbox';
 function lostLinksPrompt(page,mode='lost_links') {
   const prompt=page.add('div',null,'',{x:410,y:331,width:459,height:138});prompt.attrs.class='x-window';
   page.add('h1',null,mode==='lost_links_title'?'Другой вопрос':'Loginom '+build,undefined,prompt).attrs.role='heading';
   page.add('span',null,mode==='lost_links_text'?'Удалить выбранные поля?':'Обнаружены связи с несуществующими объектами. Вы хотите удалить все потерянные связи и продолжить?',undefined,prompt);
   for(const [name,label,x] of [['yes','Удалить и продолжить',480],['no','Не удалять и продолжить',620],['cancel','Отмена',780]]){
-    const button=page.add('button','msgbox;tlb;'+name,mode==='lost_links_button'&&name==='yes'?'Продолжить':label,{x,y:430,width:120,height:28},prompt);
+    const button=page.add('button',lostBox+';tlb;'+name,mode==='lost_links_button'&&name==='yes'?'Продолжить':label,{x,y:430,width:120,height:28},prompt);
     if(mode==='lost_links_disabled'&&name==='yes')button.disabled=true;
-    if(mode==='lost_links_duplicate'&&name==='yes')page.add('button','msgbox;tlb;yes',label,button.box,prompt);
+    if(mode==='lost_links_duplicate'&&name==='yes')page.add('button',lostBox+';tlb;yes',label,button.box,prompt);
   }
   return prompt;
 }
 
-test('saved Join Next preserves links only for its exact owned question, with no repeated gesture',async()=>{
+for(const box of ['msgbox','msgbox-1'])test('saved Join Next preserves links only for its exact owned question, with no repeated gesture'+(box==='msgbox'?'':' [numbered '+box+', D48b]'),async()=>{lostBox=box;try{
  for(const fault of ['none','delayed','no-private-read','other-question','foreign-node','foreign-owner','busy','lost-reply','repeat','epoch']){
   const clock=fixtureClock(),page=new Page({clock:clock.Date}),c=wizardStepFixture(page);
   c.form.box={x:48,y:71,width:1232,height:729};c.button.box={x:1208,y:380,width:64,height:64};
@@ -7051,7 +7052,7 @@ test('saved Join Next preserves links only for its exact owned question, with no
    await click(...args);clicks++;
    if(clicks===1){if(fault==='delayed')pendingPrompt=true;else showPrompt();}
    else{
-    const no=page.document.querySelectorAll('[data-tid="msgbox;tlb;no"]')[0];
+    const no=page.document.querySelectorAll('[data-tid="'+lostBox+';tlb;no"]')[0];
     assert.ok(args[0]>=no.box.x&&args[0]<=no.box.x+no.box.width,'must answer No, never delete links');
     if(fault==='lost-reply')throw Error('Lost No reply');
     if(fault==='repeat')return;
@@ -7073,8 +7074,8 @@ test('saved Join Next preserves links only for its exact owned question, with no
   if(['none','delayed'].includes(fault))assert.equal(result.output.wizard.stage,'join');
   assert.equal(result.trace.filter(e=>e.event==='saved_join_mapping_preserved').length,['none','delayed','repeat'].includes(fault)?1:0,fault);
  }
-});
-test('LAB-2775 union Next answers only the exact owned lost-links question, with a new budget for Yes',async()=>{
+}finally{lostBox='msgbox';}});
+for(const box of ['msgbox','msgbox-1'])test('LAB-2775 union Next answers only the exact owned lost-links question, with a new budget for Yes'+(box==='msgbox'?'':' [numbered '+box+', D48b]'),async()=>{lostBox=box;try{
  for(const fault of ['none','delayed','no-policy','other-question','foreign-node','foreign-owner','port','busy','lost-reply','repeat','epoch','own-budget','operation-deadline','yes-deadline']){
   const timed=['own-budget','operation-deadline','yes-deadline'].includes(fault);
   const clock=fixtureClock(),page=new Page({clock:clock.Date}),c=wizardStepFixture(page);
@@ -7098,7 +7099,7 @@ test('LAB-2775 union Next answers only the exact owned lost-links question, with
     if(timed)clock.advance(19000);
     if(fault==='delayed')pendingPrompt=true;else showPrompt();
    }
-   else{const yes=page.document.querySelectorAll('[data-tid="msgbox;tlb;yes"]')[0];assert.ok(args[0]>=yes.box.x&&args[0]<=yes.box.x+yes.box.width,'authorized answer must be Yes');
+   else{const yes=page.document.querySelectorAll('[data-tid="'+lostBox+';tlb;yes"]')[0];assert.ok(args[0]>=yes.box.x&&args[0]<=yes.box.x+yes.box.width,'authorized answer must be Yes');
     if(fault==='lost-reply')throw Error('Lost Yes reply');if(fault==='repeat')return;
     if(timed)clock.advance(fault==='yes-deadline'?21000:2000);
     prompt.remove();c.form.attrs.class='';c.marker.remove();page.add('div',c.base+';DoneWizard;edtDisplayName','',undefined,c.form);}
@@ -7117,7 +7118,7 @@ test('LAB-2775 union Next answers only the exact owned lost-links question, with
   assert.equal(clicks,timed||['none','delayed','lost-reply','repeat'].includes(fault)?2:1,fault);
   assert.equal(result.trace.filter(e=>e.event==='wizard_lost_links_deleted').length,timed||['none','delayed','repeat'].includes(fault)?1:0,fault);
  }
-});
+}finally{lostBox='msgbox';}});
 test('union continues the observed unmapped-variable warning with one fresh Next after its only Yes',async()=>{
  for(const fault of ['none','no-policy','warning-without-yes','other-warning','missing-error','wrong-next-tip','foreign-owner','foreign-node','changed-epoch','second-question','still-warning','lost-next-reply']){
   const clock=fixtureClock(),page=new Page({clock:clock.Date}),c=wizardStepFixture(page);
@@ -7147,7 +7148,7 @@ test('union continues the observed unmapped-variable warning with one fresh Next
     if(fault==='warning-without-yes'){showWarning();return;}
     prompt=lostLinksPrompt(page);prompt.children[0].ownText='Loginom 7.4.2';c.form.attrs.class='bg-mask-message';
    }else if(clicks===2&&fault!=='warning-without-yes'){
-    const yes=page.document.querySelectorAll('[data-tid="msgbox;tlb;yes"]')[0];assert.ok(args[0]>=yes.box.x&&args[0]<=yes.box.x+yes.box.width);
+    const yes=page.document.querySelectorAll('[data-tid="'+lostBox+';tlb;yes"]')[0];assert.ok(args[0]>=yes.box.x&&args[0]<=yes.box.x+yes.box.width);
     answered=true;prompt.remove();c.form.attrs.class='';showWarning();
    }else{
     assert.ok(args[0]>=c.button.box.x&&args[0]<=c.button.box.x+c.button.box.width,'repeat only the same native Next');
@@ -7384,7 +7385,7 @@ for(const mode of ['join_caption','join_caption_foreign_node','join_caption_fore
   });
 }
 
-test('input-port Done confirms the exact lost-links question once and retains all refusal cases',async()=>{
+for(const box of ['msgbox','msgbox-1'])test('input-port Done confirms the exact lost-links question once and retains all refusal cases'+(box==='msgbox'?'':' [numbered '+box+', D48b]'),async()=>{lostBox=box;try{
   for(const mode of ['lost_links','lost_links_native','lost_links_text','lost_links_title','lost_links_button','lost_links_disabled','lost_links_duplicate','lost_links_workflow','lost_links_mask','lost_links_native_foreign','lost_links_repeat','lost_links_lost_reply']){
     const {page}=await inputPortFinishFixture(mode),snapshot=await page.observe();
     const done=snapshot.ui.elements.find(e=>e.wizard_finish?.mode==='input_port');assert.ok(done,mode);
@@ -7394,7 +7395,7 @@ test('input-port Done confirms the exact lost-links question once and retains al
     assert.equal(result.trace.filter(e=>e.event==='wizard_lost_links_deleted').length,success||mode==='lost_links_repeat'?1:0,mode);
     if(success)assert.ok(result.trace.some(e=>e.event==='input_port_finish_verified'));
   }
-});
+}finally{lostBox='msgbox';}});
 test('ordinary input Done click never confirms a lost-links question',async()=>{
   const {page}=await inputPortFinishFixture('lost_links'),snapshot=await page.observe();
   const done=snapshot.ui.elements.find(e=>e.wizard_finish?.mode==='input_port');

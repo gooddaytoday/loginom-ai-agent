@@ -149,7 +149,7 @@ test('an unverified deletion stays ambiguous and is never repeated',async()=>{
 
 // Native gesture: select exactly the node cell, toolbar Delete, confirm.
 function page({selected=true,alreadySelected=false,text='Удалить выделенный узел?',locked=false,extraEdges=0,
- toolbarHidden=false,toolbarCovered=false,toolbarDisabled=false,toolbarForeign=false,graphFocused=true,editDuringConfirmation=false,advanceClock=()=>{}}={}) {
+ toolbarHidden=false,toolbarCovered=false,toolbarDisabled=false,toolbarForeign=false,graphFocused=true,editDuringConfirmation=false,advanceClock=()=>{},box='msgbox'}={}) {
  let graph=chain(),selection=alreadySelected?['b']:[],clicks=[],dialog=false;
  const value={graph:()=>graph,clicks,
   evaluate:async(fn,arg)=>{
@@ -168,9 +168,9 @@ function page({selected=true,alreadySelected=false,text='Удалить выде
    throw Error('Unexpected evaluate '+source.slice(0,80));
   },
   locator:selector=>{
-   const box=selector.includes('msgbox;'),removeButton=selector.includes('btnRemoveSelected'),canvas=selector.includes('cmpDiagram');
-   return {locator:child=>value.locator(child),count:async()=>!box||dialog?1:0,
-    isVisible:async()=>removeButton?!(toolbarHidden&&selection.length===1):!box||dialog,isEnabled:async()=>true,
+   const isBox=/msgbox(?:-\d+)?;|data-tid\^="msgbox"/.test(selector),removeButton=selector.includes('btnRemoveSelected'),canvas=selector.includes('cmpDiagram');
+   return {locator:child=>value.locator(child),count:async()=>!isBox||dialog?1:0,
+    isVisible:async()=>removeButton?!(toolbarHidden&&selection.length===1):!isBox||dialog,getAttribute:async k=>k==='data-tid'?box+';cnt;cnt;cmp':null,isEnabled:async()=>true,
     evaluate:async(fn,arg)=>{
      if(canvas){const element={ownerDocument:{}};element.ownerDocument.activeElement=graphFocused?element:null;return fn(element);}
      if(removeButton&&arg){
@@ -185,7 +185,7 @@ function page({selected=true,alreadySelected=false,text='Удалить выде
     click:async()=>{clicks.push(selector);if(removeButton){
       dialog=true;
       if(editDuringConfirmation){graph.nodes.find(n=>n.ref.node_id==='b').label='Edited by hand';selection=[];}
-     }if(selector.includes('msgbox;tlb;'))dialog=false;if(selector.includes('msgbox;tlb;yes'))graph=remove(graph,'b');}};
+     }if(/msgbox(?:-\d+)?;tlb;/.test(selector))dialog=false;if(selector.includes(box+';tlb;yes'))graph=remove(graph,'b');}};
   },
   mouse:{click:async()=>{clicks.push('body');if(selected)selection=['b'];},move:async()=>{}},
   keyboard:{press:async()=>{}},waitForTimeout:async ms=>advanceClock(ms),
@@ -399,4 +399,22 @@ for(const shared of [false,true])test('deleting a REST names its connection refe
  const warnings=result.outcome.output.warnings.join(' ');
  if(shared)assert.doesNotMatch(warnings,/connection reference/);
  else assert.match(warnings,/connection reference "↶Httpbin requests" \(conn\) is now unused by any REST.*dock_node_delete \(NodeRef only, no label\)/);
+});
+
+// D48b: after a native error box the shared question box is numbered (msgbox-1); its own yes/no are numbered with it.
+test('D48b numbered msgbox-1 node deletion confirms once with its own Yes',async()=>{
+ const {receipt,clicks,graph,before}=await gesture({box:'msgbox-1'});
+ assert.equal(receipt.status,'SUCCEEDED',receipt.error);
+ assert.deepEqual(clicks,['body','[data-tid="MF;TF-1;ModelForm;btnRemoveSelected"]','[data-tid="msgbox-1;tlb;yes"]']);
+ assert.ok(verifyNodeTargetEffect({kind:'delete_node',parameters:{ref:ref('b')},before},graph));
+});
+test('D48b numbered msgbox-1 confirmation is cancelled with its own No when the node is edited',async()=>{
+ const {receipt,clicks}=await gesture({box:'msgbox-1',editDuringConfirmation:true});
+ assert.equal(receipt.status,'AMBIGUOUS');assert.equal(clicks.at(-1),'[data-tid="msgbox-1;tlb;no"]');assert.ok(!clicks.some(c=>c.includes('tlb;yes')));
+});
+for(const text of ['Сохранить изменения?','Удалить выделенные узлы?'])
+ test('D48b a foreign numbered msgbox-1 confirmation is cancelled without deleting: '+text,async()=>{
+ const {receipt,clicks,graph}=await gesture({box:'msgbox-1',text});
+ assert.equal(receipt.status,'NOT_APPLIED');assert.match(receipt.error,/confirmation unavailable/);
+ assert.ok(clicks.includes('[data-tid="msgbox-1;tlb;no"]'));assert.ok(!clicks.some(c=>c.includes('tlb;yes')));assert.equal(graph.nodes.length,4);
 });

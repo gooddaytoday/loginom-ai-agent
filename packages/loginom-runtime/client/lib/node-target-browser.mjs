@@ -433,6 +433,9 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
     if(p?.document!==document||p.id!==request.document_id||!r||tab.length!==1||tab[0]!==r.tab||!tab[0].classList.contains('x-tab-active')||root.length!==1||p.nodeTargetDomEpochs?.objects.get(root[0])!==epoch)throw new Error('Node target document/workflow/DOM epoch changed');
   },{request:task.request,epoch:task.effect.before.dom_epoch});
   const find=value=>{const selector='[data-tid='+JSON.stringify(value)+']';return value.startsWith(task.request.workflow_ref.prefix+';Graph;')?page.locator('[data-tid='+JSON.stringify(task.request.workflow_ref.prefix+';ModelForm;cmpDiagram')+']').locator(selector):page.locator(selector);};
+  // Loginom numbers the shared MessageBox (msgbox-1) after its native error box took the plain tid; only a visible box counts.
+  const questionLocator=()=>page.locator('[data-tid^="msgbox"][data-tid$=";cnt;cnt;cmp"]:visible');
+  const questionPrefix=async()=>{const tid=await questionLocator().getAttribute('data-tid');if(!/^msgbox(?:-\d+)?;cnt;cnt;cmp$/.test(tid??''))throw new Error('Confirmation box identity unavailable');return tid.split(';')[0];};
   const wait=async(name,probe,reserve=0,ownedSettlement=false)=>{const end=ownedSettlement?task.deadline-reserve:Math.min(task.deadline-reserve,Date.now()+15000);while(remaining() && Date.now()<end){await ensureContext();const v=await probe();if(v)return v;await page.waitForTimeout(Math.max(0,Math.min(80,end-Date.now())));}throw new Error('Readiness timeout: '+name);};
   const targetTid=async ref=>page.evaluate(id=>{
     const d=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController.FDiagram;
@@ -777,10 +780,10 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       // native link GUIDs and exact single-edge selection have been preserved.
       gestureBefore=selectedGraph;
       await owned.issue(command,remaining());transient='delete';
-      const message=find('msgbox;cnt;cnt;cmp');
+      const message=questionLocator();
       await message.waitFor({state:'visible',timeout:Math.min(15000,remaining())});
       if((await message.textContent()).trim()!=='Удалить выделенную связь?')throw new Error('Exact single-link confirmation unavailable');
-      const yes=find('msgbox;tlb;yes');
+      const box=await questionPrefix(),yes=find(box+';tlb;yes');
       await wait('single_link_confirmation_reachable',async()=>{try{await point(yes);return true;}catch{return false;}});
       if((await message.textContent()).trim()!=='Удалить выделенную связь?')throw new Error('Single-link confirmation changed');
       if(p.edge.native_link_guid){
@@ -836,18 +839,19 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       gestureBefore=selectedGraph;
       effectPossible=true;transient='delete';
       await issue(command,timeout);
-      const message=find('msgbox;cnt;cnt;cmp');
+      const message=questionLocator();
       await message.waitFor({state:'visible',timeout:Math.min(15000,remaining())});
+      const box=await questionPrefix();
       // Observed Loginom 7.4.2 single-node text only; any other dialog is cancelled.
       const text=(await message.textContent()).trim();
-      if(text!=='Удалить выделенный узел?'||await page.locator('[data-tid="msgbox;cnt;cnt;cmp"]').count()!==1){
-        const no=find('msgbox;tlb;no');await point(no);await no.click({timeout:remaining()});transient=false;
+      if(text!=='Удалить выделенный узел?'||await message.count()!==1){
+        const no=find(box+';tlb;no');await point(no);await no.click({timeout:remaining()});transient=false;
         await wait('foreign_confirmation_closed',async()=>await message.count()===0||!await message.isVisible());
         // Cancel is a proven non-dispatch only if the complete graph is unchanged.
         if(sameGraph(gestureBefore,await read(page,task)))effectPossible=false;
         throw new Error('Single node deletion confirmation unavailable: '+text.slice(0,200));
       }
-      const yes=find('msgbox;tlb;yes');
+      const yes=find(box+';tlb;yes');
       await wait('single_node_confirmation_reachable',async()=>{try{await point(yes);return true;}catch{return false;}});
       if((await message.textContent()).trim()!==text||!await selection())throw new Error('Single node confirmation or selection changed');
       deletion={confirmation_text:text.slice(0,200)};
@@ -914,7 +918,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
     }
     outcome={status:'SUCCEEDED',effect_possible:true,after,...(addOnly?{drop_link_guids:dropLinkGuids}:{})};
   }catch(error){if(error.placement_navigation_unverified){effectPossible=true;placementNavigationUncertain=true;}outcome={...outcome,status:effectPossible?'AMBIGUOUS':'NOT_APPLIED',effect_possible:effectPossible,error:String(error.message),...(!effectPossible&&error.code==='NODE_GRAPH_CONFLICT'?{error_code:error.code}:{}),...(placementRefusal?{placement_refusal:placementRefusal}:{})};}
-  finally{try{if(held){await page.mouse.up();held=false;}if(transient==='delete'){const cancel=find('msgbox;tlb;no');if(await cancel.isVisible())await cancel.click({timeout:3000});}else if(transient){
+  finally{try{if(held){await page.mouse.up();held=false;}if(transient==='delete'){const open=await questionLocator().count()===1?await questionPrefix():null,cancel=find((open??'msgbox')+';tlb;no');if(open&&await cancel.isVisible())await cancel.click({timeout:3000});}else if(transient){
     if(outcome.error_code==='NODE_GRAPH_CONFLICT')throw Error('Transient UI ownership is unconfirmed after a graph conflict');
     await page.keyboard.press('Escape');
   }transient=false;outcome.cleanup_complete=true;}catch(error){outcome={...outcome,status:'AMBIGUOUS',cleanup_complete:false,cleanup_error:String(error.message)};}}

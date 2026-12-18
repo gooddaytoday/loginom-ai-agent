@@ -15,7 +15,7 @@ export async function configureMissingValues(channel,p){
  const wantedOrdered=p.fields===undefined?baseline.ordered:p.ordered;
  const plan=resolveMissingValuesParameters({fields:requested},baseline.input_fields,wantedOrdered);
  need(plan.length>0,'Missing values requires supported nonempty processing fields');
- const control=(s,tid,verb='click')=>{const es=s.ui.elements.filter(e=>e.tid===tid&&e.allowed_actions.includes(verb));need(es.length===1,'Missing values control unavailable: '+tid);return es[0];};
+ const control=(s,tid,verb='click')=>{const es=s.ui.elements.filter(e=>e.tid?.replace(/^msgbox-\d+;/,'msgbox;')===tid&&e.allowed_actions.includes(verb));need(es.length===1,'Missing values control unavailable: '+tid);return es[0];};
  const fieldControl=(s,name,part)=>{const es=s.ui.elements.filter(e=>e.missing_values_field?.field_key===name&&e.missing_values_field.part===part&&e.allowed_actions.includes('click'));need(es.length===1,'Missing values field unavailable: '+name+'/'+part);return es[0];};
  const reveal=async(name,part)=>{
   let s=await observe('missing values field readiness');
@@ -80,7 +80,7 @@ export async function configureMissingValues(channel,p){
     await act(s,'open constant editor '+field.name,s=>fieldControl(s,field.name,'constant'),{verb:'click'});
     s=await observe('constant value dialog');
     const dialog=s=>{const ds=s.ui.dialogs.filter(d=>d.title==='Редактирование значения замены для пропусков');need(ds.length===1&&same(s.node_missing_values.method_context,owner),'Constant dialog owner differs');return ds[0].ref;};
-    const input=s=>{const ref=dialog(s),es=s.ui.elements.filter(e=>e.signature?.dialog_ref===ref&&e.identity?.anchor_tid==='msgbox;cnt;cnt;txt'&&e.allowed_actions.includes('fill'));need(es.length===1,'Constant input unavailable');return es[0];};
+    const input=s=>{const ref=dialog(s),es=s.ui.elements.filter(e=>e.signature?.dialog_ref===ref&&e.identity?.anchor_tid?.replace(/^msgbox-\d+;/,'msgbox;')==='msgbox;cnt;cnt;txt'&&e.allowed_actions.includes('fill'));need(es.length===1,'Constant input unavailable');return es[0];};
     await act(s,'set string constant '+field.name,input,{verb:'fill',text:wanted.value});
     s=await observe('constant ready to accept');dialog(s);
     await act(s,'accept string constant '+field.name,s=>control(s,'msgbox;tlb;ok'),{verb:'click'});

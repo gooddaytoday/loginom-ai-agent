@@ -194,7 +194,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
     &&state.node_missing_values?.verified===true&&state.node_missing_values.method_context
     &&dialog.title==='Редактирование значения замены для пропусков'
     &&state.node_missing_values.fields.some(f=>f.record_id===state.node_missing_values.method_context.record_id&&f.name===state.node_missing_values.method_context.field_name&&f.used&&f.method==='constant'&&f.type==='string')
-    &&['msgbox;cnt;cnt;txt','msgbox;tlb;ok','msgbox;tlb;cancel'].every(tid=>state.ui.elements.some(e=>(e.tid===tid||e.identity?.anchor_tid===tid)&&e.signature?.dialog_ref===dialog.ref));
+    &&['msgbox;cnt;cnt;txt','msgbox;tlb;ok','msgbox;tlb;cancel'].every(tid=>state.ui.elements.some(e=>(e.tid?.replace(/^msgbox-\d+;/,'msgbox;')===tid||e.identity?.anchor_tid?.replace(/^msgbox-\d+;/,'msgbox;')===tid)&&e.signature?.dialog_ref===dialog.ref));
   // An owned filter modal may paint its loading mask before its native editor
   // record is available. This permits waiting only; it cannot satisfy readiness.
   const pendingFilterDialog=(dialog,state)=>{
@@ -220,7 +220,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
     &&state.node_logregression.kind==='normalization'&&state.node_logregression.editor?.root_tid===state.wizard.root_tid+';ColumnsEditForm'
     &&dialog.identity?.anchor_tid===state.node_logregression.editor.root_tid
     &&state.node_logregression.editor.record_ids.length>0&&state.node_logregression.editor.record_ids.every(id=>state.node_logregression.selected.includes(id));
-  const allowedTreeConversionEditor=(dialog,state)=>{const c=state.node_tree,portal=c?.editor??c?.delete_confirmation;return state.wizard?.stage==='table_tree'&&c?.verified===true&&portal&&c.selected.length===1&&c.selected[0]===portal.selected_record_id&&(portal.root_tid==='msgbox'?state.ui.elements.some(e=>e.tid==='msgbox;tlb;yes'&&e.signature?.dialog_ref===dialog.ref):dialog.identity?.anchor_tid===portal.root_tid);};
+  const allowedTreeConversionEditor=(dialog,state)=>{const c=state.node_tree,portal=c?.editor??c?.delete_confirmation;return state.wizard?.stage==='table_tree'&&c?.verified===true&&portal&&c.selected.length===1&&c.selected[0]===portal.selected_record_id&&(/^msgbox(?:-\d+)?$/.test(portal.root_tid??'')?state.ui.elements.some(e=>e.tid===portal.root_tid+';tlb;yes'&&e.signature?.dialog_ref===dialog.ref):dialog.identity?.anchor_tid===portal.root_tid);};
   const allowedNodeEditor=(dialog,state)=>allowedLogRegressionEditor(dialog,state)||allowedSamplingFactorEditor(dialog,state)||allowedTreeConversionEditor(dialog,state)||allowedClusteringEditor(dialog,state)||allowedCrossTableEditor(dialog,state)||allowedMissingValuesEditor(dialog,state)||allowedFilterEditor(dialog,state)||allowedExpressionEditor(dialog,state)||allowedFactorEditor(dialog,state)||allowedDataToVarFactorEditor(dialog,state)||allowedPreview(dialog,state)||allowedCalculatorPreview(dialog,state)||allowedReformEditor(dialog,state);
   const assertContext = (state, allowTransient = false, tableDialog = null, rootsOnly = false, wizardConfirmation = null) => {
     if(preparedNodeContext) {
@@ -743,7 +743,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
         if(joinMenus.length>1)throw Error('Join link menu is ambiguous');
         const unionMenus=readUnion&&wizard?.stage==='union'?(roots.output.ui?.elements??[]).filter(e=>e.tid==='mnUnionGrid'):[];
         if(unionMenus.length>1)throw Error('Union automatic menu is ambiguous');
-        const missingValuesDialogs=readMissingValues&&wizard?.stage==='missing_values'?(roots.output.ui?.elements??[]).filter(e=>e.tid==='msgbox'):[];
+        const missingValuesDialogs=readMissingValues&&wizard?.stage==='missing_values'?(roots.output.ui?.elements??[]).filter(e=>/^msgbox(?:-\d+)?$/.test(e.tid??'')):[];
         if(missingValuesDialogs.length>1)throw Error('Missing values dialog is ambiguous');
         const crossTableEditors=readCrossTable&&wizard?.stage==='crosstable'?(roots.output.ui?.elements??[]).filter(e=>
           ['ColumnEditDialog','FactorEditDialog'].some(name=>e.tid===wizard.root_tid+';'+name)):[];
@@ -1367,7 +1367,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       if(snapshotWizardConfirmation && (action.verb!==(mappingConflict||cancelOpening?'click':snapshotWizardConfirmation.kind==='close'?'confirm_wizard_close':'confirm_wizard_deactivation')
         || !(snapshotWizardConfirmation.kind==='close'&&!mappingConflict
           ? /^msgbox(?:-1)?;tlb;yes$/.test(snapshot.ui.elements.find(e=>e.ref===action.ref)?.tid??'')
-          : (mappingConflict?snapshot.ui.elements.find(e=>e.ref===action.ref)?.tid:snapshot.ui.elements.find(e=>e.ref===action.ref)?.tid?.replace(/^msgbox-\d+;/,'msgbox;'))===(mappingConflict||cancelOpening?'msgbox;tlb;cancel':'msgbox;tlb;yes'))))throw Error('Only the bound wizard confirmation can answer this question');
+          : snapshot.ui.elements.find(e=>e.ref===action.ref&&e.signature?.dialog_ref===snapshot.ui.dialogs[0]?.ref)?.tid?.replace(/^msgbox-\d+;/,'msgbox;')===(mappingConflict||cancelOpening?'msgbox;tlb;cancel':'msgbox;tlb;yes'))))throw Error('Only the bound wizard confirmation can answer this question');
       const step = nextStep(), id = operation.id + ':n' + step;
       const before = snapshot;
       const launchStartedAt=now();

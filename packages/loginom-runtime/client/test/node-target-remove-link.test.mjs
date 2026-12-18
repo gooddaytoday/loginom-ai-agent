@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import {createNodeTargetBrowserAdapter} from '../lib/node-target-browser.mjs';
 import {verifyNodeTargetEffect} from '../lib/node-target.mjs';
 
-function fixture({budget=180000,bend=true,duplicate=false,wrongSelection=false,contextLost=false,inputPort=0,outputPort=0,bindingsFault=null,selectionChange=null,selectionGuidChanged=false,service=false,selectionMasks=0,maskSelectionChanged=false,miss=null,toolbarHidden=false}={}) {
+function fixture({budget=180000,bend=true,duplicate=false,wrongSelection=false,contextLost=false,inputPort=0,outputPort=0,bindingsFault=null,selectionChange=null,selectionGuidChanged=false,service=false,selectionMasks=0,maskSelectionChanged=false,miss=null,toolbarHidden=false,box='msgbox',text='Удалить выделенную связь?'}={}) {
   const start=Date.now();let clock=start,clicked=0,deleted=0,contextChecks=0,masked=0,hitTests=0,reveals=0;const commands=[];
   const request={document_id:'doc',workflow_ref:{workflow_id:'wf',prefix:'MF;TF-1'}};
   const edge={source:'source',output:0,target:'target',input:0};
@@ -51,9 +51,9 @@ function fixture({budget=180000,bend=true,duplicate=false,wrongSelection=false,c
         return {x:100,y:100};
       },
       waitFor:async()=>{},
-      textContent:async()=> 'Удалить выделенную связь?',
+      textContent:async()=>text,getAttribute:async k=>k==='data-tid'?box+';cnt;cnt;cmp':null,
       press:async key=>{commands.push(selector.includes(';ModelForm;cmpDiagram')?'diagram:'+key:'other:'+key);},
-      click:async()=>{if(selector.includes('btnRemoveSelected'))commands.push('toolbar');if(selector.includes('msgbox;tlb;yes')){deleted++;graph.links=[];if(service){graph.foreign_links=[];graph.rest_connection_links=[];}}},
+      click:async()=>{if(selector.includes('btnRemoveSelected'))commands.push('toolbar');if(selector.includes(box+';tlb;yes')){deleted++;graph.links=[];if(service){graph.foreign_links=[];graph.rest_connection_links=[];}}},
     }),
     mouse:{click:async()=>{clicked++;selectionChange?.(graph);},move:async()=>{}},
     waitForTimeout:async ms=>{clock+=ms;},
@@ -193,4 +193,13 @@ for(const [options,reason] of [
  const f=await run(options);
  assert.equal(f.receipt.status,'AMBIGUOUS');assert.equal(f.stats().deleted,0);
  assert.match(f.receipt.error,/^Owned link selection or graph changed before deletion: /);assert.match(f.receipt.error,reason);
+});
+
+// D48b: the shared question box is numbered (msgbox-1) after Loginom's native error box took the plain tid.
+test('D48b numbered msgbox-1 link deletion confirms with its own Yes',async()=>{
+  const f=await run({box:'msgbox-1'});assert.equal(f.receipt.status,'SUCCEEDED',f.receipt.error);
+  assert.equal(f.stats().deleted,1);assert.ok(verifyNodeTargetEffect(f.effect,f.graph));
+});
+test('D48b a numbered msgbox-1 box with another question is never answered Yes',async()=>{
+  const f=await run({box:'msgbox-1',text:'Удалить выделенные связи?'});assert.equal(f.receipt.status,'AMBIGUOUS');assert.equal(f.stats().deleted,0);
 });

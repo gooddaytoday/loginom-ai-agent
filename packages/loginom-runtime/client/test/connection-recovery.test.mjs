@@ -10,7 +10,7 @@ test('passive connection timeline timestamps native loss without a server call o
  const connection={Connected:true,FRemoteSession:{},FSession:{}};
  const form={FMapTree:{FServerConnection:connection},FReconnecting:false};
  const context=vm.createContext({location:{origin:'https://loginom.invalid'},
-  document:{querySelector:()=>null},bg:{app:{Application:{FInstance:{FMainForm:form}}}},
+  document:{querySelectorAll:()=>[]},bg:{app:{Application:{FInstance:{FMainForm:form}}}},
   Date:{now:()=>at},setInterval:(callback,ms)=>{assert.equal(ms,1000);intervals++;tick=callback;}});
  const script=connectionTimelineScript('https://loginom.invalid/app/');
  vm.runInContext(script,context);vm.runInContext(script,context);assert.equal(intervals,1);
@@ -23,17 +23,19 @@ test('passive connection timeline timestamps native loss without a server call o
  assert.equal(samples.length,128);assert.equal(context.__loginomConnectionTimelineV1.dropped,74);
 });
 
-function fixture(){
+function fixture(box='msgbox'){
  const c={Connected:true,UserName:'mimo',FRemoteSession:{},FSession:{}};
  const packageNode={PackageFileName:'/mimo/result.lgp'}, packages=[packageNode];
  const form={FReconnecting:false,FMapTree:{FServerConnection:c,PackageNodes:{get Count(){return packages.length;},Items:i=>packages[i]}}};
  const globals={document:{},Ext:{Msg:{cfg:{}}},location:{origin:'http://test.local'},bg:{app:{Version:'7.4.2',Application:{FInstance:{FMainForm:form}}}},__loginomDockPreparationV1:{id:'doc'}};
  const binding=createStorageBinding({sessionId:'s',origin:globals.location.origin,build:'7.4.2',documentId:'doc',account:'mimo',directories:{packages:'/mimo',inputs:'/mimo',exports:'/mimo'}});
- const state={clicks:0,effects:0,timeout:false,title:'Восстановление сессии',content:'Обнаружен разрыв связи. Восстановить сессию?',onWait:()=>{},onClick:()=>{c.Connected=true;form.FReconnecting=false;}};
+ const state={box,clicks:0,effects:0,timeout:false,title:'Восстановление сессии',content:'Обнаружен разрыв связи. Восстановить сессию?',onWait:()=>{},onClick:()=>{c.Connected=true;form.FReconnecting=false;}};
  const evaluate=async(fn,arg)=>vm.runInNewContext('('+fn.toString()+')(input)',{...globals,input:arg});
  const page={evaluate,effect:()=>++state.effects,
   locator:selector=>({waitFor:async()=>{},count:async()=>1,isVisible:async()=>true,
-   innerText:async()=>selector.includes('p.h;p.t')?state.title:selector.includes('tlb;yes')?'Восстановить':state.content,
+   getAttribute:async()=>state.box+';p.h;p.t',
+   innerText:async()=>{if(selector.includes('tlb;yes')||selector.includes(';cnt'))assert.ok(selector.includes('"'+state.box+';'),'the prompt\'s own box tid: '+selector);
+    return selector.includes('p.h;p.t')?state.title:selector.includes('tlb;yes')?'Восстановить':state.content;},
    click:async()=>{state.clicks++;await state.onClick();}}),
   waitForFunction:async fn=>{await state.onWait();if(state.timeout||!await evaluate(fn))throw Error('timeout');}};
  const run=vm.runInNewContext('('+withStorageIdentity('async page=>page.effect()',binding)+')');
@@ -100,4 +102,29 @@ test('recovery never presses a restore prompt dock_prepare already answered',asy
  const f=fixture();await f.run();f.c.Connected=false;f.form.FReconnecting=true;
  f.globals.__loginomDockPreparationV1.receipts=new Map([['prepare',{restore:{prompt:f.globals.Ext.Msg.cfg,pending:true}}]]);
  await assert.rejects(f.run(),/attempted/);assert.equal(f.state.clicks,0);assert.equal(f.state.effects,1);
+});
+
+// D48b: after Loginom's native error box took the plain tid, the shared restore prompt is msgbox-1 (title, text and Yes numbered together).
+test('D48b numbered msgbox-1 restore prompt is answered once through its own Yes',async()=>{
+ const f=fixture('msgbox-1');await f.run();f.c.Connected=false;f.form.FReconnecting=true;
+ assert.equal(await f.run(),2);assert.equal(f.state.clicks,1);
+});
+test('D48b numbered msgbox-1 prompt with a foreign title is never answered',async()=>{
+ const f=fixture('msgbox-1');await f.run();f.c.Connected=false;f.state.title='Loginom 7.4.2';
+ await assert.rejects(f.run());assert.equal(f.state.clicks,0);
+});
+test('D48b numbered msgbox-1 prompt with a foreign text is never answered',async()=>{
+ const f=fixture('msgbox-1');await f.run();f.c.Connected=false;f.state.content='Удалить пакет?';
+ await assert.rejects(f.run());assert.equal(f.state.clicks,0);
+});
+test('D48b passive timeline flags a visible numbered restore prompt and ignores a hidden one',()=>{
+ for(const visible of [true,false]){
+  const title=(tid,show)=>({getAttribute:()=>tid,textContent:' Восстановление сессии ',checkVisibility:()=>show});
+  const connection={Connected:false,FRemoteSession:{},FSession:{}},form={FMapTree:{FServerConnection:connection},FReconnecting:true};
+  let tick;const context=vm.createContext({location:{origin:'https://loginom.invalid'},
+   document:{querySelectorAll:()=>[title('msgbox;p.h;p.t',false),title('msgbox-1;p.h;p.t',visible)]},bg:{app:{Application:{FInstance:{FMainForm:form}}}},
+   Date:{now:()=>1000},setInterval:callback=>{tick=callback;}});
+  vm.runInContext(connectionTimelineScript('https://loginom.invalid/app/'),context);tick();
+  assert.equal(context.__loginomConnectionTimelineV1.samples[0].restore_prompt,visible);
+ }
 });

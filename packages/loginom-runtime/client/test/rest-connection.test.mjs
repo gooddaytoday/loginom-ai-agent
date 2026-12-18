@@ -27,8 +27,11 @@ for(const stage of ['placement_still_full','placement_before_drag'])for(const fa
 for(const method of ['POST','PUT','PATCH','DELETE'])cases['c1_'+method]='C1 saves and independently rereads native '+method+' and request Content-Type';
 for(const mime of ['text/plain','application/xml'])cases['c5_request_'+mime]='C5 persists request MIME '+mime;
 for(const mime of ['text/plain','*/*'])cases['c5_response_'+mime]='C5 persists response MIME '+mime;
+Object.assign(cases,{confirm_numbered:'D48b REST confirms its deactivation question numbered msgbox-1',confirm_numbered_wronglabel:'D48b REST refuses a numbered deactivation question whose Yes label differs',confirm_wronglabel:'D48b REST refuses an unnumbered deactivation question whose Yes label differs'});
 for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
- const [stage,fault]=scenario.split(':');
+ const [rawStage,fault]=scenario.split(':');
+ // D48b: after a native error box the shared question is msgbox-1 (numbered); _wronglabel gives its Yes a foreign label.
+ const box=rawStage.includes('_numbered')?'msgbox-1':'msgbox',wrongLabel=rawStage.endsWith('_wronglabel'),stage=rawStage.replace(/_numbered|_wronglabel/g,'');
  const reusing=stage.startsWith('reuse'),c1=stage.startsWith('c1_'),soap=stage.startsWith('reuse_soap');
  const referenceIcon=soap?'bg-vendor-icon-wsdlclientconnection':'bg-vendor-icon-restclientconnection';
  let soapReads=0,soapCreations=0;
@@ -64,13 +67,13 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
   bg:{app:{Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{Node:{data:{node:stage==='refresh_foreign'?{}:recoveryWorkflow}},FController:new ModelForm()}})}}}}}}},
   Ext:{getCmp:()=>({el:{dom:recoveryTree},getStore:()=>({getRoot:()=>({data:{loaded:true,expanded:true},childNodes:[{}]})}),refresh:()=>{refreshes++;}})}};
  const form=prefix+';ConnectionsViewWizard',root={isConnected:true},tree={},connection={ParentNode:stage==='foreign'?{}:tree},wizardNode={ParentNode:connection};
- const controls=Object.fromEntries(Object.entries({yes:'Да',no:'Да, больше не спрашивать',cancel:'Нет'}).map(([key,textContent])=>['msgbox;tlb;'+key,{id:key,textContent,checkVisibility:()=>true,isConnected:true}]));
+ const controls=Object.fromEntries(Object.entries({yes:wrongLabel?'Продолжить':'Да',no:'Да, больше не спрашивать',cancel:'Нет'}).map(([key,textContent])=>[box+';tlb;'+key,{id:key,textContent,getAttribute:()=>box+';tlb;'+key,checkVisibility:()=>true,isConnected:true}]));
  const nodeElement={id:'connection',textContent:'Echo'},wizardElement={id:'wizard',textContent:'Настройка'};
  const dialog={id:'question',isConnected:true,checkVisibility:()=>true,innerText:'Loginom 7.4.2 Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел? Да Да, больше не спрашивать Нет',contains:e=>Object.values(controls).includes(e)};
  class ConnectionsViewWizard{constructor(){this.FView={el:{dom:root}};}}
  const controller={FController:new ConnectionsViewWizard(),Node:{data:{node:tree}}};
  const native=new Map([[dialog.id,{el:{dom:dialog}}],[nodeElement.id,{el:{dom:nodeElement},_node:{data:{node:connection}}}],[wizardElement.id,{el:{dom:wizardElement},_node:{data:{node:wizardNode}}}],...Object.values(controls).map(e=>[e.id,{el:{dom:e},disabled:false}])]);
- const scope=vm.createContext({bg:{app:{Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:controller})}}}}}}},Ext:{getCmp:id=>native.get(id)},document:{querySelectorAll:s=>s==='.x-window'?[dialog]:s.startsWith('[data-tid^=')?[nodeElement,wizardElement]:s==='[data-tid='+JSON.stringify(form)+']'?[root]:Object.entries(controls).filter(([tid])=>s==='[data-tid='+JSON.stringify(tid)+']').map(([,e])=>e)}});
+ const scope=vm.createContext({bg:{app:{Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:controller})}}}}}}},Ext:{getCmp:id=>native.get(id)},document:{querySelectorAll:s=>s==='.x-window'?[dialog]:s==='[data-tid^="msgbox"]'?Object.values(controls):s.startsWith('[data-tid^=')?[nodeElement,wizardElement]:s==='[data-tid='+JSON.stringify(form)+']'?[root]:Object.entries(controls).filter(([tid])=>s==='[data-tid='+JSON.stringify(tid)+']').map(([,e])=>e)}});
  const nativeRead=(fn,arg)=>vm.runInContext('('+fn.toString()+')',scope)(arg);
  const previous={document:globalThis.document,innerWidth:globalThis.innerWidth,innerHeight:globalThis.innerHeight};
  globalThis.innerWidth=1280;globalThis.innerHeight=800;
@@ -147,7 +150,7 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
   },
   press:async()=>{},
  });
- const page={locator,mouse:{click:async()=>{if(lastSelector.includes('pedVerb;ValueControl;boundlist;'))method=stage.startsWith('c5_request_')?'POST':stage.slice(3);if(lastSelector.includes(';ReferenceInfo'))sourceController.FController.constructor.name='ConnectionsViewWizard';if(lastSelector.includes('pnlVendorsContainer;p.h;p.t'))vendorRestores++;if(lastSelector.includes(';WizardModelConnectionForm;btnDone')){if(stage==='plain_label')settleFields();wizardCloses++;}if(lastSelector.includes('btnAdd'))added=true;if(lastSelector.includes('btnConfigConnection')&&['confirm','foreign'].includes(stage))opening=true;if(lastSelector.includes('msgbox;tlb;yes')){confirmations++;assert.equal(confirmations,1);}},dblclick:async()=>{if(soap&&lastSelector.includes('SOAP-сервис')){soapCreations++;throw Error('fixture saw an unexpected SOAP connection creation');}},
+ const page={locator,mouse:{click:async()=>{if(lastSelector.includes('pedVerb;ValueControl;boundlist;'))method=stage.startsWith('c5_request_')?'POST':stage.slice(3);if(lastSelector.includes(';ReferenceInfo'))sourceController.FController.constructor.name='ConnectionsViewWizard';if(lastSelector.includes('pnlVendorsContainer;p.h;p.t'))vendorRestores++;if(lastSelector.includes(';WizardModelConnectionForm;btnDone')){if(stage==='plain_label')settleFields();wizardCloses++;}if(lastSelector.includes('btnAdd'))added=true;if(lastSelector.includes('btnConfigConnection')&&['confirm','foreign'].includes(stage))opening=true;if(lastSelector.includes(box+';tlb;yes')){confirmations++;assert.equal(confirmations,1);}},dblclick:async()=>{if(soap&&lastSelector.includes('SOAP-сервис')){soapCreations++;throw Error('fixture saw an unexpected SOAP connection creation');}},
   move:async(x,y)=>{pointer={x,y};if(!held&&reusing)referenceMoves++;if(held){dragMoves++;}},
   // Two equal hit-tested reads after the zero-size one, plus the check just before the press.
   down:async()=>{assert.equal(pointer.y,112,'press at the settled row centre');assert.equal(palettePoints,stage==='slide'?7:4);if(stage==='palette')throw Error('fixture stopped before the sole palette drag');held=true;downCount++;},
@@ -156,6 +159,7 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
    const code=fn.toString();if(reusing&&(code.includes('REST connection reference changed')||code.includes('REST reference source owner differs')||code.includes('actual=b.node.FConnectionNode')))return sourceRead(fn,arg);if(code.includes('packageNode=false')&&checkpointPending&&fault==='owner')return false;
    if(code.includes('Prepared graph document changed'))return structuredClone(placementGraph);if(code.includes('FNodes.FCollection.map'))return [{id:'existing',y:stage.startsWith('placement_')?1500:100}];
    if(code.includes('connection palette owner changed'))return vm.runInNewContext('('+code+')',recoveryScope)(arg);
+   if(code.includes('q.yesTid'))return arg.yesTid;
    if(code.includes('q.dialog.isConnected'))return nativeRead(fn,arg);
    if(code.includes('Unexpected graph additions')){assert.equal(dragMoves,1);assert.equal(downCount,1);assert.equal(upCount,1);if(['render_wait','wrongref'].includes(stage)){
     const graph={FNodes:{FCollection:[{FGuid:'existing'},{FGuid:'rest-reference',FPorts:[{FCollection:[{FCell:{}}]}]}]},FmxGraph:{view:{getState:()=>++referenceReads<3?null:{shape:{node:{getAttribute:()=>stage==='wrongref'?'node;Output_Table-0':'node;Output_Connection-0'}}}}}};
@@ -229,6 +233,7 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
    assert.ok(Math.abs(result.placement_navigation.point.y-843.3274620201366)<.001);
    assert.equal(result.placement_navigation.view.scroll.y,0);return;
   }
+  if(wrongLabel){assert.equal(result.verified,false);assert.match(result.error,/Connection confirmation controls differ/);assert.equal(confirmations,0);return;}
   if(stage==='plain_label'){assert.equal(result.verified,true,result.error);assert.deepEqual(result.connection.query_parameters,[]);assert.equal(queryFills,0);return;}
   assert.equal(result.verified,['slide','animation','expander','confirm','mime','refresh','render_wait','placement_below','placement_scrolled','placement_crowded','placement_native'].includes(stage),result.error);
   if(['slide','animation','expander','confirm','mime','refresh','render_wait','placement_below','placement_scrolled','placement_crowded','placement_native'].includes(stage)){assert.equal(result.connection.reference_node_id,'rest-reference');assert.equal(result.cleanup_complete,true);}

@@ -5376,7 +5376,7 @@ function readRenderedInputMapping(observation) {
             const prompt=await readUi();
             const title='Loginom '+current.loginom_build,shown=prompt.ui.dialogs;
             const buttons=Object.entries({yes:'Удалить и продолжить',no:'Не удалять и продолжить',cancel:'Отмена'}).map(([name,label])=>
-              prompt.ui.elements.filter(e=>e.tid==='msgbox;tlb;'+name&&e.label===label&&e.signature?.dialog_ref===dialog.ref&&e.allowed_actions.includes('click')));
+              prompt.ui.elements.filter(e=>e.tid?.replace(/^msgbox-\d+;/,'msgbox;')==='msgbox;tlb;'+name&&e.label===label&&e.signature?.dialog_ref===dialog.ref&&e.allowed_actions.includes('click')));
             if(!owned(prompt)||shown.length!==1||shown[0].ref!==dialog.ref||shown[0].title!==title||buttons.some(b=>b.length!==1)
               ||shown[0].text!==title+' Обнаружены связи с несуществующими объектами. Вы хотите удалить все потерянные связи и продолжить? Удалить и продолжить Не удалять и продолжить Отмена'){
               if(reverified)fail('UI_EPOCH_CHANGED','The lost-links question changed before confirmation');
@@ -5396,7 +5396,7 @@ function readRenderedInputMapping(observation) {
             });
             if(!same(checked.dom_epoch,epoch)&&await moved())continue;
             lostLinksDeleted=true;await clickAt(target,1);
-            record('wizard_lost_links_deleted',{dialog_ref:dialog.ref,button:'msgbox;tlb;yes'});
+            record('wizard_lost_links_deleted',{dialog_ref:dialog.ref,button:buttons[0][0].tid});
             return true;
             }
           }finally{postActionRoot=wizardRoot;}
@@ -5971,7 +5971,7 @@ function readRenderedInputMapping(observation) {
               try{
                 const prompt=await readUi(),title='Loginom 7.4.2';
                 const buttons=Object.entries({yes:'Удалить и продолжить',no:'Не удалять и продолжить',cancel:'Отмена'}).map(([name,label])=>
-                  prompt.ui.elements.filter(e=>e.tid==='msgbox;tlb;'+name&&e.label===label&&e.signature?.dialog_ref===dialog.ref&&e.allowed_actions.includes('click')));
+                  prompt.ui.elements.filter(e=>e.tid?.replace(/^msgbox-\d+;/,'msgbox;')==='msgbox;tlb;'+name&&e.label===label&&e.signature?.dialog_ref===dialog.ref&&e.allowed_actions.includes('click')));
                 if(owned(prompt)&&prompt.ui.dialogs[0].title===title&&buttons.every(b=>b.length===1)
                   &&prompt.ui.dialogs[0].text===title+' Обнаружены связи с несуществующими объектами. Вы хотите удалить все потерянные связи и продолжить? Удалить и продолжить Не удалять и продолжить Отмена'){
                   const checked=await readUi();
@@ -5983,7 +5983,7 @@ function readRenderedInputMapping(observation) {
                     if(!state?.observer)return null;state.captureMutations(state.observer.takeRecords());return {document:state.epoch,revision:state.revision};});
                   if(!same(checked.dom_epoch,epoch))fail('UI_EPOCH_CHANGED','The saved Join question changed before continuing');
                   savedJoinQuestionAnswered=true;await clickAt(target,1);
-                  record('saved_join_mapping_preserved',{dialog_ref:dialog.ref,button:'msgbox;tlb;no',settings_applied:false});
+                  record('saved_join_mapping_preserved',{dialog_ref:dialog.ref,button:buttons[1][0].tid,settings_applied:false});
                 }
               }finally{postActionRoot=wizardRoot;}
               observed=await readUi();

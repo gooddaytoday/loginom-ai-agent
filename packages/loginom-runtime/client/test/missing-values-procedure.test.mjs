@@ -16,15 +16,16 @@ test('unsupported saved methods, variables and incompatible types are rejected b
 test('dropped membership edits and unrelated schema mutations cannot produce verified configuration',async()=>{
  for(const flag of ['dropGesture','sideEffect','ownerChanged']){const f=fixture();f.flags[flag]=true;await assert.rejects(f.run({ordered:false,max_nulls_percent:50,fields:[{field:{kind:'input_field',name:'Amount'},method:'mean'}]}));}
 });
-test('constant dialog uses retained field context after cell editing ends and rejects owner changes',async()=>{
+for(const box of ['msgbox','msgbox-1'])
+test('constant dialog uses retained field context after cell editing ends and rejects owner changes'+(box==='msgbox'?'':' [numbered '+box+', D48b]'),async()=>{
  for(const foreign of [false,true]){
   const f=fixture(),base='root;DataRecoveryWizard;',editorBase=base+'grdColumnsSettings;tbl;celleditor;cbx';let dialog=false;
   const owner={field_name:'Note',record_id:'b',property:'method'},actions=[];
   const snapshot=()=>({wizard:{stage:'missing_values',root_tid:'root'},node_missing_values:structuredClone(f.c),ui:{dialogs:dialog?[{ref:'dialog',title:'Редактирование значения замены для пропусков'}]:[],elements:[
    ...f.c.fields.flatMap(field=>['usage','method','constant'].map(part=>({ref:field.name+':'+part,missing_values_field:{field_key:field.name,part},allowed_actions:['click','press']}))),
    {tid:editorBase+';boundlist;Заменять_заданным_значением',ref:'option',allowed_actions:['click']},
-   {ref:'input',signature:{dialog_ref:'dialog'},identity:{anchor_tid:'msgbox;cnt;cnt;txt'},allowed_actions:['fill']},
-   {tid:'msgbox;tlb;ok',ref:'okay',allowed_actions:['click']} ]}});
+   {ref:'input',signature:{dialog_ref:'dialog'},identity:{anchor_tid:box+';cnt;cnt;txt'},allowed_actions:['fill']},
+   {tid:box+';tlb;ok',ref:'okay',allowed_actions:['click']} ]}});
   const channel={observe:async()=>snapshot(),perform:async spec=>{
    const a=spec.resolve(snapshot());actions.push(a);
    if(a.ref==='Note:method'){f.c.editor=owner;f.c.method_context=owner;}

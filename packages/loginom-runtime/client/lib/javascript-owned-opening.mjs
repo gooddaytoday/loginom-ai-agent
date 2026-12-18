@@ -41,7 +41,7 @@ export async function finishJavascriptWizardOpening(page,{binding,node,reference
     lifecycle.deactivationDispatched=true;
     await channel.perform({condition:'confirm only privately opened JavaScript node deactivation',initialObservation:state,
       ready:s=>boundWizardDeactivationConfirmation(s,confirmation),identity:()=>confirmation,
-      resolve:s=>({verb:'confirm_wizard_deactivation',ref:s.ui.elements.find(e=>e.tid==='msgbox;tlb;yes').ref})});
+      resolve:s=>({verb:'confirm_wizard_deactivation',ref:s.ui.elements.find(e=>/^msgbox(?:-\d+)?;tlb;yes$/.test(e.tid??'')&&e.signature?.dialog_ref===s.ui.dialogs[0].ref).ref})});
     await waitJavascriptWizardSettlement(page,{binding,prepared,deadline,record,allowDeactivation:false,targetOrigin,targetBuild});
   }
   const after=await channel.observe({condition:'private JavaScript wizard native owner',ready:s=>s.wizard?.status==='observed'

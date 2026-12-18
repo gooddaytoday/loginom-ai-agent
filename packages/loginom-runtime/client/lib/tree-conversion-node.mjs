@@ -91,7 +91,8 @@ export function createTreeConversionNodeSupport(config,{table}){
       await observe('conversion structure before replacement');const child=s.node_tree.nodes.find(n=>n.parent===0);if(!child)break;
       await act(child.tid);await act(child.delete_tid);
       await observe('conversion deletion confirmation',c=>c.delete_confirmation?.path===child.path);
-      await act('msgbox;tlb;yes');await observe('conversion deleted child',c=>!c.nodes.some(n=>n.path===child.path));
+      const yes=s.node_tree.delete_confirmation.yes_tid;need(/^msgbox(?:-\d+)?;tlb;yes$/.test(yes??''),'Conversion deletion confirmation control unavailable');
+      await act(yes);await observe('conversion deleted child',c=>!c.nodes.some(n=>n.path===child.path));
      }
      for(const node of p.nodes.slice(1)){
       await observe('conversion parent');const parent=s.node_tree.nodes.find(n=>n.path===node.path.slice(0,node.path.lastIndexOf('/')));need(parent?.tid,'Conversion parent not rendered');

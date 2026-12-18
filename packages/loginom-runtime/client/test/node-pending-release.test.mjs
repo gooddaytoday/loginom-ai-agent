@@ -548,7 +548,7 @@ for(const fault of [null,'foreign wizard','lost browser reply','changed connecti
  let restores=0,fills=0;
  const page={evaluate:async(fn,arg)=>vm.runInNewContext('('+fn.toString()+')(input)',{...globals,input:arg}),
   waitForFunction:async()=>{throw Error('native reconnect still pending');},
-  locator:selector=>({waitFor:async()=>{},isVisible:async()=>true,count:async()=>1,click:async()=>{restores++;},
+  locator:selector=>({waitFor:async()=>{},isVisible:async()=>true,count:async()=>1,click:async()=>{restores++;},getAttribute:async()=>'msgbox;p.h;p.t',
    innerText:async()=>selector.includes('p.h;p.t')?'Восстановление сессии':selector.includes('tlb;yes')
     ?'Восстановить':'Обнаружен разрыв связи. Восстановить сессию?'})};
  const snapshot={origin,loginom_build:build,workflow_ref:workflow,dom_epoch:{document:'doc'},scan:{complete:true},

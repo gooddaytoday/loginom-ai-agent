@@ -11,7 +11,7 @@ export function connectionTimelineScript(url) {
    const form=globalThis.bg?.app?.Application?.FInstance?.FMainForm,c=form?.FMapTree?.FServerConnection;
    const flags={connected:typeof c?.Connected==='boolean'?c.Connected:null,reconnecting:form?.FReconnecting===true,
     remote_session:!!c?.FRemoteSession,local_session:!!c?.FSession,
-    restore_prompt:document.querySelector('[data-tid="msgbox;p.h;p.t"]')?.textContent?.trim()==='Восстановление сессии'};
+    restore_prompt:[...document.querySelectorAll('[data-tid^="msgbox"]')].some(e=>/^msgbox(?:-\d+)?;p\.h;p\.t$/.test(e.getAttribute('data-tid')??'')&&e.checkVisibility({checkVisibilityCSS:true})&&e.textContent?.trim()==='Восстановление сессии')};
    const signature=JSON.stringify(flags);if(signature===previous)return;previous=signature;
    if(timeline.samples.length<128)timeline.samples.push({at:Date.now(),...flags});else timeline.dropped++;
   };
@@ -94,11 +94,16 @@ export async function guardLoginomConnection(page, binding, storage) {
  if(before.reason)fail(before.reason);
  if(before.connected)return;
  if(!before.pending){
-  const title=page.locator('[data-tid="msgbox;p.h;p.t"]');
-  const button=page.locator('[data-tid="msgbox;tlb;yes"]');
+  // The shared MessageBox is numbered (msgbox-1) once Loginom's native error box took the plain tid; only the visible one counts.
+  const title=page.locator('[data-tid^="msgbox"][data-tid$=";p.h;p.t"]:visible');
+  let button;
   try{
    await title.waitFor({state:'visible',timeout:3000});
-   const content=page.locator('[data-tid="msgbox;cnt"]');
+   const titleTid=await title.getAttribute('data-tid');
+   if(!/^msgbox(?:-\d+)?;p\.h;p\.t$/.test(titleTid??''))throw Error('dialog');
+   const box=titleTid.split(';')[0];
+   button=page.locator('[data-tid='+JSON.stringify(box+';tlb;yes')+']');
+   const content=page.locator('[data-tid='+JSON.stringify(box+';cnt')+']');
    if(await title.count()!==1||await button.count()!==1||!await button.isVisible()
     ||(await title.innerText()).trim()!=='Восстановление сессии'
     ||(await button.innerText()).trim()!=='Восстановить'

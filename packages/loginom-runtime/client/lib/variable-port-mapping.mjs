@@ -197,7 +197,12 @@ export async function configureVariablePortMapping(page,task,readNode,openPort,d
   await page.waitForFunction(root=>!document.querySelector('[data-tid='+JSON.stringify(root)+']')?.checkVisibility({checkVisibilityCSS:true})
     ||[...document.querySelectorAll('[role="dialog"],.x-message-box')].some(e=>e.checkVisibility({checkVisibilityCSS:true})),root,{timeout:remaining()});
   if(task.read_only&&await at(root).count()){
-   const yes=at('msgbox;tlb;yes');if(await yes.count()!==1||!await page.evaluate(()=>[...document.querySelectorAll('[role="dialog"],.x-message-box')].filter(e=>e.checkVisibility({checkVisibilityCSS:true})).some(e=>e.innerText.replace(/\s+/g,' ').trim()==='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет')))throw Error('Owned variable mapping cancellation required');await yes.click({timeout:remaining()});
+   // Loginom numbers the shared MessageBox (msgbox-1) once its native error box took the plain tid: click only the visible Yes inside the one verified dialog.
+   const yesTid=await page.evaluate(()=>{const visible=e=>e.checkVisibility({checkVisibilityCSS:true});
+    const ds=[...document.querySelectorAll('[role="dialog"],.x-message-box')].filter(e=>visible(e)&&e.innerText.replace(/\s+/g,' ').trim()==='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет');
+    const ys=ds.length===1?[...ds[0].querySelectorAll('[data-tid^="msgbox"]')].filter(e=>/^msgbox(?:-\d+)?;tlb;yes$/.test(e.getAttribute('data-tid')??'')&&visible(e)):[];
+    return ys.length===1?ys[0].getAttribute('data-tid'):null;});
+   const yes=yesTid&&at(yesTid);if(!yes||await yes.count()!==1)throw Error('Owned variable mapping cancellation required');await yes.click({timeout:remaining()});
   }
   await page.waitForFunction(root=>!document.querySelector('[data-tid='+JSON.stringify(root)+']')?.checkVisibility({checkVisibilityCSS:true})
    &&![...document.querySelectorAll('[role="dialog"],.bg-mask-message,.x-mask-msg')].some(e=>e.checkVisibility({checkVisibilityCSS:true})),root,{timeout:remaining()});

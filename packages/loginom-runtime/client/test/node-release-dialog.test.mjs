@@ -24,7 +24,7 @@ test('D48 '+type+' release cancels its own numbered msgbox-1 deactivation questi
  if(fault){await assert.rejects(f.run());assert.equal(f.gestures.length,0);}
  else{const proof=await f.run();assert.equal(proof.cleanup_complete,true);assert.deepEqual(f.gestures,[{verb:'click',ref:'ui-cancel'}]);assert.equal(proof.node_context.surface,'graph');}
 });
-function fixture(kind,fault,nodeWizard=false){
+function fixture(kind,fault,nodeWizard=false,box='msgbox'){
  let mode=kind,lastAction;const gestures=[],events=[];
  const operation={id:'apply',action:{action_key:'node.apply',revision:'1'},deadline:10000,lastReceipt:{id:'apply:opening'},
   nodeApply:{node,pending:{phase:'input_mapping'},request:{document_id:'doc',workflow_ref:workflow}},
@@ -42,7 +42,7 @@ function fixture(kind,fault,nodeWizard=false){
     masks:dialog?[{kind:fault==='busy'?'busy':'modal_background',ref:'ui-wizard'}]:[],
     elements:[...(!graph?[{ref:'ui-close',tid:'W;btnClose',allowed_actions:dialog?[]:['click']}]:[]),
      ...(dialog&&portal?Object.entries(conflict?{yes:'Удалить и продолжить',no:'Не удалять и продолжить',cancel:'Отмена'}:{yes:'Да',no:'Нет'}).map(([name,label])=>
-      ({ref:'ui-'+name,tid:'msgbox;tlb;'+name,label,signature:{dialog_ref:fault==='foreign-control'?'other':'ui-dialog'},allowed_actions:['click',...(name==='yes'&&!conflict?['confirm_wizard_close']:[])]})):[])]}};
+      ({ref:'ui-'+name,tid:box+';tlb;'+name,label,signature:{dialog_ref:fault==='foreign-control'?'other':'ui-dialog'},allowed_actions:['click',...(name==='yes'&&!conflict?['confirm_wizard_close']:[])]})):[])]}};
  };
  const channel=createNodeProcedure({operation,now:()=>1,wait:async()=>{},preparedNodeContext:{document_id:'doc',workflow_ref:workflow,node},
   targetOrigin:'http://example.test',targetBuild:'7.4.2',
@@ -95,4 +95,21 @@ test('LAB-666 releases only its receipted deactivation question: '+fault,async()
   const proof=await f.run();assert.equal(proof.cleanup_complete,true);assert.equal(proof.effect_possible,true);
   assert.deepEqual(f.gestures,[{verb:'click',ref:'ui-cancel'}]);assert.equal(proof.node_context.surface,'graph');
  }
+});
+
+// D48b: the same shared MessageBox questions arrive numbered (msgbox-1;tlb;*) once Loginom's native error box took the plain tid.
+for(const nodeWizard of [false,true]){
+ test('D48b release cancels the numbered msgbox-1 lost-links question before closing its wizard (node input page: '+nodeWizard+')',async()=>{
+  const f=fixture('conflict',null,nodeWizard,'msgbox-1'),proof=await f.run();
+  assert.equal(proof.verified,true);assert.equal(proof.cleanup.wizard_closed,true);
+  assert.deepEqual(f.gestures,[{verb:'click',ref:'ui-cancel'},{verb:'click',ref:'ui-close'},{verb:'confirm_wizard_close',ref:'ui-yes'}]);
+ });
+ for(const fault of ['foreign-node','other-question','foreign-control','busy'])
+ test('D48b numbered msgbox-1 lost-links question still refuses foreign or uncertain context: '+fault+' (node input page: '+nodeWizard+')',async()=>{
+  const f=fixture('conflict',fault,nodeWizard,'msgbox-1');await assert.rejects(f.run());assert.deepEqual(f.gestures,[]);
+ });
+}
+test('D48b release finishes an already-open numbered msgbox-1 Close confirmation',async()=>{
+ const f=fixture('confirmation',null,false,'msgbox-1'),proof=await f.run();assert.equal(proof.verified,true);
+ assert.deepEqual(f.gestures,[{verb:'confirm_wizard_close',ref:'ui-yes'}]);
 });

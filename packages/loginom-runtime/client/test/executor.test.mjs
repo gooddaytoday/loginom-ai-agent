@@ -342,7 +342,7 @@ test('a retained preparation cannot mask a settled node worker using the same ID
 });
 
 for(const action of ['package.save_checkpoint','package.save_as'])
-for(const fault of ['none','retry-restore','recover-owner','recover-awaiting','reopened','stale-navigation','path','graph','guid','type','account','document','native-session','dirty',
+for(const fault of ['none','numbered-prompt','retry-restore','recover-owner','recover-awaiting','reopened','stale-navigation','path','graph','guid','type','account','document','native-session','dirty',
  'deadline','deadline-native-session','deadline-dirty','deadline-slow-title','deadline-late-prompt','deadline-manual','deadline-foreign-connected',
  'deadline-observed-foreign','deadline-lost-foreign','deadline-open-dialog',
  'first-reconcile-link','second-reconcile-link','navigation-return-link','inspect-large-graph','inspect-private-label','journal-caption','caption'])
@@ -418,16 +418,17 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
   if(key==='Escape'&&form.FReconnecting){cancelledRecovery++;connection.UserName='';}
   return press(key);
  };
- const locator=page.locator.bind(page);
+ const locator=page.locator.bind(page),box=fault==='numbered-prompt'?'msgbox-1':'msgbox';
  page.locator=query=>{
-  if(query==='[data-tid="msgbox;p.h;p.t"]')return {count:async()=>{
+  // D48b: after Loginom's native error box the shared prompt is msgbox-1 (title, text and Yes numbered together).
+  if(query==='[data-tid^="msgbox"][data-tid$=";p.h;p.t"]:visible')return {getAttribute:async()=>box+';p.h;p.t',count:async()=>{
    if(fault==='deadline-slow-title'&&++titleReads===1)
     await new Promise(resolve=>setImmediate(()=>{page.clock=deadlineAt+1500;resolve();}));
    return Number(form.FReconnecting);
   },isVisible:async()=>form.FReconnecting,
    innerText:async()=>form.FReconnecting?'Восстановление сессии':'',waitFor:async()=>{}};
-  if(query==='[data-tid="msgbox;cnt"]')return {innerText:async()=>page.conflictText};
-  if(query==='[data-tid="msgbox;tlb;yes"]'&&form.FReconnecting)return {count:async()=>1,isVisible:async()=>true,
+  if(query==='[data-tid="'+box+';cnt"]')return {innerText:async()=>page.conflictText};
+  if(query==='[data-tid="'+box+';tlb;yes"]'&&form.FReconnecting)return {count:async()=>1,isVisible:async()=>true,
    innerText:async()=>'Восстановить',click:async()=>{
     restores++;
     if(restoring)return;

@@ -80,7 +80,7 @@ test('Excel Next rejects an existing exact destination with one No and never rep
   let clicked=false,question=false;const gestures=[];
   const node={verified:true,surface:'wizard',node_id:'sink'},before={verified:true,stage:'excel_export',values:{destination:{value:'/test-2/cells.xlsx'}},node_context:node};
   const task={operation_id:'excel-next',origin:'https://example.test',deadline:Date.now()+5000,overwrite:'reject',destination:'/test-2/cells.xlsx',before,binding:{node:{node_id:'sink'},workflow_ref:{prefix:'MF;TF-1'}}};
-  const page={evaluate:async(fn,arg)=>fn.toString().includes('location.origin')?true:{present:question,exact:question},locator:selector=>({count:async()=>1,elementHandle:async()=>({evaluate:async()=>true,dispose:async()=>{},click:async()=>{
+  const page={evaluate:async(fn,arg)=>fn.toString().includes('location.origin')?true:{present:question,exact:question,box:'msgbox'},locator:selector=>({count:async()=>1,elementHandle:async()=>({evaluate:async()=>true,dispose:async()=>{},click:async()=>{
    gestures.push(selector);if(fault)throw Error('unknown click');if(clicked)question=false;else{clicked=true;question=true;}
   }})}),waitForTimeout:async()=>{}};
   const r=await excelExportNext(page,task,async()=>node,async()=>structuredClone(before),()=>{},{});

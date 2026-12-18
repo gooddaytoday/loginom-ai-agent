@@ -2359,7 +2359,7 @@ for(const intent of ['new_draft','open_package'])for(const owner of ['native','f
 });
 
 // Loginom 7.4.2 restore prompt, observed on app.loginom.ai (LAB-1960 1943/a-3).
-function sessionRestoreFixture(intent,{fault='none'}={}){
+function sessionRestoreFixture(intent,{fault='none',boxTid='msgbox'}={}){
  const f=pageFixture({authenticated:true}),c=f.context,query=c.document.querySelectorAll,getCmp=c.Ext.getCmp,locator=f.page.locator,evaluate=f.page.evaluate;
  const connection=c.bg.app.Application.FInstance.FMainForm.FMapTree.FServerConnection,form=c.bg.app.Application.FInstance.FMainForm;
  if(fault!=='no baseline'){connection.FSession={};connection.FRemoteSession={};}
@@ -2369,7 +2369,8 @@ function sessionRestoreFixture(intent,{fault='none'}={}){
   getBoundingClientRect:()=>({width:100,height:20}),matches:()=>false,closest:()=>null});
  const title=text('Восстановление сессии'),body=text(fault==='retry text'?'Ошибка при попытке восстановить сессию Восстановить сессию?':'Обнаружен разрыв связи. Восстановить сессию?');
  const yes=text('Восстановить'),no=text(fault==='foreign buttons'?'OK':'Закрыть');
- yes.getAttribute=k=>k==='data-tid'?'msgbox;tlb;yes':null;no.getAttribute=k=>k==='data-tid'?'msgbox;tlb;no':null;
+ // boxTid: the shared MessageBox tid (msgbox, or msgbox-1 once the native error box took the plain tid); both buttons share it.
+ yes.getAttribute=k=>k==='data-tid'?boxTid+';tlb;yes':null;no.getAttribute=k=>k==='data-tid'?(fault==='mixed buttons'?'msgbox;tlb;no':boxTid+';tlb;no'):null;
  const box={...text('Восстановление сессии Обнаружен разрыв связи. Восстановить сессию? Восстановить Закрыть'),id:'messagebox-1001',
   getAttribute:k=>k==='class'?'x-window x-message-box x-layer':null,contains:e=>[title,body,yes,no].includes(e),querySelector:()=>null,querySelectorAll:()=>[yes,no]};
  const second={...box,id:'messagebox-1002'};
@@ -2378,7 +2379,7 @@ function sessionRestoreFixture(intent,{fault='none'}={}){
  const secondNative={...native,el:{dom:second}};
  c.Ext.getCmp=id=>id===box.id?native:id===second.id?secondNative:getCmp(id);
  c.Ext.Msg=fault==='foreign message box'?{el:{dom:box},cfg:state.cfg}:native;
- c.document.querySelectorAll=q=>q==='[data-tid="msgbox;tlb;yes"]'?(state.shown?[yes]:[])
+ c.document.querySelectorAll=q=>q==='[data-tid="'+boxTid+';tlb;yes"]'?(state.shown?[yes]:[])
   :state.shown&&q.startsWith('[role=')?(state.fault==='second window'?[mask,box,second]:[mask,box])
   :state.busy&&q.startsWith('[role=')?[mask]:query(q);
  c.document.createTreeWalker=e=>{let read=false;return {nextNode:()=>read?null:(read=true,{textContent:e.innerText,parentElement:e})};};
@@ -2389,7 +2390,7 @@ function sessionRestoreFixture(intent,{fault='none'}={}){
  // Loginom swaps the first prompt for its retry error with the same buttons.
  state.retryPrompt=()=>{body.innerText='Ошибка при попытке восстановить сессию Восстановить сессию?';state.cfg={};};
  f.page.locator=q=>{
-  if(q==='[data-tid="msgbox;tlb;yes"]')return {count:async()=>state.shown?1:0,isVisible:async()=>state.shown&&state.fault!=='yes hidden',
+  if(q==='[data-tid="'+boxTid+';tlb;yes"]')return {count:async()=>state.shown?1:0,isVisible:async()=>state.shown&&state.fault!=='yes hidden',
    innerText:async()=>{if(state.fault==='prompt swapped at click')state.retryPrompt();return 'Восстановить';},
    click:async()=>{if(state.fault==='click lost')throw Error('click reply lost');
     state.restores++;state.shown=false;if(state.fault==='reload at click')runInContext('delete globalThis.__loginomDockPreparationV1',c);
@@ -2743,4 +2744,16 @@ test('a deadline after the click of a gesture-free preparation keeps its operati
  assert.equal(op2.connection_restore,'awaiting_original_attempt',JSON.stringify(op2));
  await assert.rejects(prepareWith('op3'),/operation conflict/);
  assert.equal(s.state.restores,1);assert.equal(s.gestures(),1);
+});
+
+// D48b: after Loginom's native error box took the plain tid the shared restore prompt is msgbox-1 with msgbox-1;tlb;yes/no.
+for(const intent of ['new_draft','open_package'])test('D48b numbered msgbox-1 restore prompt is answered once and verified again: '+intent,async()=>{
+ const s=sessionRestoreFixture(intent,{boxTid:'msgbox-1'});
+ const r=await s.run();
+ assert.equal(r.status,'READY',JSON.stringify(r));assert.equal(s.state.restores,1);assert.equal(s.gestures(),1);
+});
+for(const intent of ['new_draft','open_package'])for(const fault of ['retry text','foreign buttons','mixed buttons','no baseline'])test('D48b numbered msgbox-1 prompt is never answered when unproven or different: '+intent+' '+fault,async()=>{
+ const s=sessionRestoreFixture(intent,{fault,boxTid:'msgbox-1'});
+ const r=await s.run();
+ assert.equal(r.status,'NOT_READY');assert.equal(r.reason,'NATIVE_MESSAGE_BOX_BLOCKED');assert.equal(s.state.restores,0);
 });

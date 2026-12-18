@@ -15,7 +15,7 @@ export async function configureDatabaseImportBrowser(page,t,readContext){
   const nativeError=async()=>{
    const error=find(root+';btnError');
    if(await error.count()===1&&await error.isVisible())throw Error('Database import: '+((await error.getAttribute('data-qtip'))??'Loginom refused this wizard page'));
-   const boxes=page.locator('[data-tid="msgbox;cnt"]:visible');
+   const boxes=page.locator('[data-tid^="msgbox"][data-tid$=";cnt"]:not([data-tid$=";cnt;cnt"]):visible');
    if(await boxes.count()===1)throw Error('Database import: '+(await boxes.innerText()).replace(/\s+/g,' ').trim().slice(0,500));
   };
   const wait=async(label,read,until=t.deadline)=>{while(Date.now()<until){await guard();await nativeError();const r=await read();if(r)return r;await page.waitForTimeout(Math.min(80,until-Date.now()));}throw Error('Database import: '+label+' did not settle');};

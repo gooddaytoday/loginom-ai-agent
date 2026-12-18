@@ -78,12 +78,21 @@ test('database SQL configuration waits for its editor on the first mode switch',
 // D4b: on macOS Control+A only moves the CodeMirror caret to the line start, so
 // replacing the SQL of an EXISTING node inserted the new query before the old
 // one and «SQL text» never settled. This page keeps macOS key semantics.
-test('replacing the SQL of an existing node leaves exactly the new query',async t=>{
+// D48b: the native error box can hold the plain tid, so a message box shown later is msgbox-1;cnt.
+const tidTerms=selector=>[...selector.matchAll(/\[data-tid([\^$]?)=("(?:[^"\\]|\\.)*")\]/g)].map(([,mode,value])=>[mode,JSON.parse(value)]);
+const selectorMatches=(selector,tid)=>{
+ const hit=([mode,key])=>mode==='^'?tid.startsWith(key):mode==='$'?tid.endsWith(key):tid===key;
+ const negated=[...selector.matchAll(/:not\((\[[^\]]*\])\)/g)].flatMap(m=>tidTerms(m[1]));
+ return tidTerms(selector.replace(/:not\(\[[^\]]*\]\)/g,'')).every(hit)&&!negated.some(hit);
+};
+for(const [box,refused] of [[null,false],['msgbox;cnt',true],['msgbox-1;cnt',true],['msgbox-1;cnt;cnt',false],['msgbox-1;tlb;ok',false]])
+test('replacing the SQL of an existing node leaves exactly the new query'+(box?' (message box '+box+')':''),async t=>{
  let clock=Date.now();t.mock.method(Date,'now',()=>clock);
  const prefix='MF;TF-1',root=prefix+';WizrdMCF',wiz=root+';DBImportWizard;';
  const ui={page:root+';DBImportWizard',sql:'SELECT 1 AS one',caret:null,selected:false,pointed:null};
  const tidOf=selector=>JSON.parse(selector.match(/^\[data-tid=("(?:[^"\\]|\\.)*")\]/)?.[1]??'""');
- const locator=selector=>({count:async()=>selector.includes('btnError')||selector.includes('msgbox;cnt')||selector.includes('x-mask')?0:1,
+ const locator=selector=>({count:async()=>selector.includes('btnError')||selector.includes('x-mask')?0:selector.includes('msgbox')?(box&&selectorMatches(selector,box)?1:0):1,
+  innerText:async()=>'Ошибка соединения',
   isVisible:async()=>true,getAttribute:async()=>null,locator:child=>locator(selector+' '+child),
   evaluate:async()=>{ui.pointed=selector;return {x:1,y:1};}});
  const page={locator,waitForTimeout:async ms=>{clock+=ms;},
@@ -98,6 +107,7 @@ test('replacing the SQL of an existing node leaves exactly the new query',async 
  const task={document_id:'doc',workflow_ref:{workflow_id:'flow',prefix},node,database_path:'/own/people.db',mode:'sql',sql:'SELECT 2 AS two',
   origin:'http://database.test',build:'7.4.2',deadline:clock+60000};
  const r=await configureDatabaseImportBrowser(page,task,async()=>({verified:true,surface:'wizard'}));
+ if(refused){assert.equal(r.verified,false);assert.match(r.error,/Database import: Ошибка соединения/);return;}
  assert.equal(r.verified,true,r.error);
  assert.equal(ui.sql,'SELECT 2 AS two');
  assert.equal(r.configuration.sql,'SELECT 2 AS two');

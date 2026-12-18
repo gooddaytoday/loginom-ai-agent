@@ -14,13 +14,14 @@ const graph={complete:true,interaction_ready:true,document_id,workflow_ref:flow,
 const testTitle='Тестирование соединения',passed='Тестирование соединения прошло успешно';
 const missing=path=>'Файл "'+path+'" не найден';
 
-async function runConnection(t,fault,deadlineMs=1000) {
+// box: tid of the shared MessageBox (the native error box takes the other one); 'msgbox-1' after an earlier native error box.
+async function runConnection(t,fault,deadlineMs=1000,box='msgbox') {
  const calls=[],elements=[],components=new Map();
  // D4: the second import of one SQLite file reuses its active saved connection
  // and drags it onto the graph again. Each browser reply costs time while the
  // palette accordion slides open (sliding) or Loginom drops nothing (ignored).
  const drag=['palette slide','drop ignored'].includes(fault),sliding=fault==='palette slide';
- const existing=['direct close','deactivation','silent deactivation'].includes(fault)||drag;
+ const existing=['direct close','deactivation','silent deactivation','deactivation wrong label'].includes(fault)||drag;
  const activation=fault==='silent deactivation'||drag;
  const differentSelection=fault==='selection instance differs'||fault==='selection module differs';
  let surface='graph',visibleDialog=null,selection=[],readsSincePick=0,picked,activeWizard;
@@ -64,8 +65,8 @@ async function runConnection(t,fault,deadlineMs=1000) {
   components.set(root.id,native);
   return native;
  }
- const prompt=dialog('msgbox',{yes:'Да',no:'Да, больше не спрашивать',cancel:'Нет',ok:'OK'});
- const errorBox=dialog('msgbox-1',{ok:'OK'});
+ const prompt=dialog(box,{yes:'Да',no:'Да, больше не спрашивать',cancel:'Нет',ok:'OK'});
+ const errorBox=dialog(box==='msgbox'?'msgbox-1':'msgbox',{ok:'OK'});
  ext.Msg=prompt;
  function show(native,title,message,body=message,button='ok',after=()=>{},fresh=true) {
   if(fresh)native.cfg={title};
@@ -77,7 +78,7 @@ async function runConnection(t,fault,deadlineMs=1000) {
  }
  for(const native of [prompt,errorBox]){
   for(const el of [native.el.dom,native.msg.el.dom,...Object.values(native.msgButtons).map(c=>c.el.dom)]){
-   el.checkVisibility=()=>visibleDialog===native&&(el.tid!=='msgbox;tlb;ok'||prompt.cfg.title===testTitle);
+   el.checkVisibility=()=>visibleDialog===native&&(el.tid!==box+';tlb;ok'||prompt.cfg.title===testTitle);
   }
  }
  const listRoot=element(form,'','list');
@@ -165,7 +166,8 @@ async function runConnection(t,fault,deadlineMs=1000) {
  element(form+';tbrActions;btnConfigConnection','','list',()=>{
   const record=fault==='wizard owns another record'||differentSelection?prior:picked;
   prepareWizard(record);
-  if(fault==='deactivation'||drag&&record.data.ConnectionStatus===1){
+  if(fault==='deactivation wrong label')prompt.msgButtons.yes.el.dom.textContent='Продолжить';
+  if(fault==='deactivation'||fault==='deactivation wrong label'||drag&&record.data.ConnectionStatus===1){
    show(prompt,'Loginom '+build,'Настройка узла приведет к его деактивации',
     'Loginom '+build+' Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел? Да Да, больше не спрашивать Нет','yes',
     ()=>{calls.push('consent to deactivation');record.data.ConnectionStatus=0;activeWizard();});
@@ -265,8 +267,9 @@ test('an unchanged existing SQLite connection closes directly without pressing a
  for(const gesture of ['fill','confirm wizard close','open deletion'])assert.ok(!calls.includes(gesture));
 });
 
-for(const fault of ['deactivation','silent deactivation'])test('a possibly deactivated existing connection keeps cleanup unconfirmed for '+fault,async t=>{
- const {result,calls}=await runConnection(t,fault);
+for(const box of ['msgbox','msgbox-1'])
+for(const fault of ['deactivation','silent deactivation'])test('a possibly deactivated existing connection keeps cleanup unconfirmed for '+fault+(box==='msgbox'?'':' ('+box+' question)'),async t=>{
+ const {result,calls}=await runConnection(t,fault,1000,box);
  assert.equal(result.cleanup_complete,false);
  assert.equal(result.pre_target_checkpoint,undefined);
  assert.match(result.error,/may have been deactivated.*activity.*unconfirmed/i);
@@ -283,6 +286,14 @@ for(const [fault,message] of [
  assert.match(result.error,message);
  assert.equal(calls.includes('dismiss test result'),true);
  for(const gesture of ['close wizard','open deletion','commit settings'])assert.ok(!calls.includes(gesture));
+});
+
+// D48b: a numbered question still needs its own exact Yes label inside the one verified dialog.
+for(const box of ['msgbox','msgbox-1'])test('a deactivation question with a foreign Yes label is not confirmed ('+box+')',async t=>{
+ const {result,calls}=await runConnection(t,'deactivation wrong label',1000,box);
+ assert.equal(calls.includes('consent to deactivation'),false);
+ assert.equal(result.cleanup_complete,false);
+ assert.match(result.error,/Connection confirmation controls differ/);
 });
 
 test('the exact native SQLite success text admits the settings commit',async t=>{

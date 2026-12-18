@@ -832,8 +832,10 @@ async function prepareWorkspace(page, options) {
         ||globalThis.Ext.getCmp?.(element.id)!==msg||msg.el?.dom!==element
         ||box.title!=='Восстановление сессии'||box.text!=='Обнаружен разрыв связи. Восстановить сессию?'
         ||box.title_truncated||box.text_truncated||box.buttons_truncated
-        ||JSON.stringify(box.buttons.map(b=>[b.tid,b.label,b.label_truncated]))!==JSON.stringify([['msgbox;tlb;yes','Восстановить',false],['msgbox;tlb;no','Закрыть',false]]))return null;
-      return {element,prompt:msg.cfg};
+        // The shared MessageBox is numbered (msgbox-1) once Loginom's native error box took the plain tid; both buttons share the number.
+        ||!/^msgbox(?:-\d+)?;tlb;yes$/.test(box.buttons[0]?.tid??'')
+        ||JSON.stringify(box.buttons.map(b=>[b.tid,b.label,b.label_truncated]))!==JSON.stringify([[box.buttons[0].tid,'Восстановить',false],[box.buttons[0].tid.replace(/;yes$/,';no'),'Закрыть',false]]))return null;
+      return {element,prompt:msg.cfg,yes_tid:box.buttons[0].tid};
     };
     // One gesture per Ext.Msg configuration across preparations and the
     // per-call connection guard, including a pending or lost click.
@@ -844,7 +846,7 @@ async function prepareWorkspace(page, options) {
     if(mode==='restore_reserve'){
       // Reserve immediately before the click, on the prompt verify observed.
       if(options.bindOpenOnly)return {error:'NATIVE_MESSAGE_BOX_BLOCKED',connection_restore:'bind_only'};
-      const match=restorePrompt(),yes=exact('msgbox;tlb;yes');
+      const match=restorePrompt(),yes=exact(match?.yes_tid??'');
       if(!current||!match||match.prompt!==current.restoreCandidate||yes.length!==1||!match.element.contains(yes[0])||!visible(yes[0]))
         return {error:'NATIVE_MESSAGE_BOX_BLOCKED',connection_restore:'dialog'};
       const refused=restoreRefused(match.prompt);
@@ -1010,7 +1012,7 @@ async function prepareWorkspace(page, options) {
         const refused=restoreRefused(match.prompt);
         if(refused)return {error:'NATIVE_MESSAGE_BOX_BLOCKED',connection_restore:refused,blocking_windows:blockingWindows};
         current.restoreCandidate=match.prompt;
-        return {session_restore:true,blocking_windows:blockingWindows};
+        return {session_restore:true,yes_tid:match.yes_tid,blocking_windows:blockingWindows};
       }
       // Buttonless native progress windows may settle on their own.
       if(blockingWindows?.windows.some(w=>w.message_box?.buttons.length>0))return {error:'NATIVE_MESSAGE_BOX_BLOCKED',
@@ -1313,7 +1315,8 @@ async function prepareWorkspace(page, options) {
     const restoreSession=async observed=>{
       const failed=reason=>{if(restorePressed)restorePressed=reason;
         return {error:'NATIVE_MESSAGE_BOX_BLOCKED',connection_restore:reason,blocking_windows:observed.blocking_windows};};
-      const yes=tid('msgbox;tlb;yes');
+      if(!/^msgbox(?:-\d+)?;tlb;yes$/.test(observed.yes_tid??''))return failed('dialog');
+      const yes=tid(observed.yes_tid);
       try{
         if(await yes.count()!==1||!await yes.isVisible()||(await yes.innerText()).trim()!=='Восстановить')return failed('dialog');
       }catch(error){if(error.message==='DEADLINE')throw error;return failed('dialog');}

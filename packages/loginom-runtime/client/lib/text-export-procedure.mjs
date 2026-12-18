@@ -61,14 +61,16 @@ export async function exportNext(page,task,readNode,readContext,readBrowser,fiel
    const question=await page.evaluate(destination=>{
     const windows=[...document.querySelectorAll('.x-window')].filter(e=>e.checkVisibility({checkVisibilityCSS:true}));
     if(!windows.length)return {present:false};if(windows.length!==1)return {present:true,exact:false};
-    const w=windows[0],q=w.querySelector('[data-tid="msgbox;cnt;cnt;cmp"]'),title=w.querySelector('[data-tid="msgbox;p.h;p.t"]');
-    return {present:true,exact:title?.textContent.trim()==='Loginom 7.4.2'&&q?.textContent.trim()==='Файл с именем '+destination+' существует. Записать поверх?'};
+    // The shared MessageBox is numbered (msgbox-1) once Loginom's native error box took the plain tid.
+    const w=windows[0],own=part=>[...w.querySelectorAll('[data-tid^="msgbox"]')].filter(e=>new RegExp('^msgbox(?:-\\d+)?;'+part+'$').test(e.getAttribute('data-tid')??'')),
+     qs=own('cnt;cnt;cmp'),titles=own('p\\.h;p\\.t'),q=qs[0],title=titles[0],box=q?.getAttribute('data-tid').split(';')[0];
+    return {present:true,box,exact:qs.length===1&&titles.length===1&&title.getAttribute('data-tid').split(';')[0]===box&&title.textContent.trim()==='Loginom 7.4.2'&&q.textContent.trim()==='Файл с именем '+destination+' существует. Записать поверх?'};
    },task.destination);
    remaining();
    if(question.present){
-    if(!question.exact||answered)throw Error('unexpected export dialog');
+    if(!question.exact||answered||!/^msgbox(?:-\d+)?$/.test(question.box??''))throw Error('unexpected export dialog');
     const current=await read();if(!same(current,before))throw Error('export parameters changed before decision');
-    decision=task.overwrite;answered=true;await click('msgbox;tlb;'+(decision==='replace'?'yes':'no'),decision==='replace'?'Да':'Нет');
+    decision=task.overwrite;answered=true;await click(question.box+';tlb;'+(decision==='replace'?'yes':'no'),decision==='replace'?'Да':'Нет');
     continue;
    }
    const current=await read();

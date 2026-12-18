@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {finishJavascriptWizardOpening} from '../lib/javascript-owned-opening.mjs';
 import {wizardOpenBinding,boundWizardDeactivationConfirmation,openPreparedWizard} from '../lib/node-wizard-open.mjs';
 import {makeWorkspaceUiCode} from '../lib/workspace-ui.mjs';
 import {workspaceUiCapability} from '../lib/workspace-ui.mjs';
@@ -59,7 +60,7 @@ test(source.name+' hidden native pending breadcrumb uses the existing deactivati
   assert.equal(confirmed.status,'SUCCEEDED',JSON.stringify(confirmed.error));assert.equal(confirmed.output.wizard.stage,source.stage);assert.equal(page.events.filter(e=>e==='click').length,2);
  }
 });
-const fixture=()=>{
+const fixture=(box='msgbox')=>{
  const node={verified:true,surface:'graph',document_id:'doc',workflow_id:'flow',node_id:'node',tid:'MF;TF-1;Graph;Import'};
  const path=[{tid:'flow',label:'Scenario'}];
  const state={loginom_build:'7.4.2',prepared_node_context:node,wizard:{status:'absent'},navigation_context:{status:'observed',path},
@@ -67,7 +68,7 @@ const fixture=()=>{
  const binding=wizardOpenBinding(state);
  state.wizard_pending_owner={status:'observed',node:{tid:'flow>Import'},path:[...path,{tid:'flow>Import',label:'Import'},{tid:'flow>Import>Settings',label:'Settings'}]};
  state.ui.dialogs=[{ref:'question',title:'Loginom 7.4.2',text:'Loginom 7.4.2 Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел? Да Да, больше не спрашивать Нет'}];
- state.ui.elements=Object.entries({yes:'Да',no:'Да, больше не спрашивать',cancel:'Нет'}).map(([id,label])=>({tid:'msgbox;tlb;'+id,label,signature:{dialog_ref:'question'},allowed_actions:['click']}));
+ state.ui.elements=Object.entries({yes:'Да',no:'Да, больше не спрашивать',cancel:'Нет'}).map(([id,label])=>({tid:box+';tlb;'+id,ref:'ui-'+id,label,signature:{dialog_ref:'question'},allowed_actions:['click']}));
  return {state,binding};
 };
 test('deactivation requires the exact prepared graph, workflow, question and three button meanings',()=>{
@@ -424,4 +425,24 @@ for(const fault of [null,'twice','effect'])test('reopen selects a body replaced 
  assert.deepEqual(clicks,[f.tid,f.tid+';Setting'],'one body selection click, then one settings click');
  assert.equal(refresh().length,1);assert.equal(refresh()[0].reason,'prepared_graph_body_replaced');
  assert.equal(stale().length,1);assert.equal(stale()[0].outcome.effect_possible,false);assert.equal(stale()[0].outcome.phase,'preconditions');
+});
+
+// D48b: the private JavaScript opening resolves its Yes button from the same bound question; a numbered msgbox-1 box must not crash the lookup.
+for(const box of ['msgbox','msgbox-1'])for(const fault of [null,'foreign-dialog','extra-dialog'])
+test('D48b private JavaScript opening answers the deactivation question of '+box+(fault?' only for its own dialog: '+fault:''),async()=>{
+ const {state,binding}=fixture(box);
+ if(fault==='foreign-dialog')state.ui.elements[0].signature.dialog_ref='foreign';
+ if(fault==='extra-dialog')state.ui.dialogs.push({ref:'other',title:'Other',text:'Other'});
+ const node=state.prepared_node_context,reference={document_id:'doc',workflow_id:'flow',node_id:'node'};
+ const wizard={wizard:{status:'observed',owner_context:{status:'observed'}},prepared_node_context:{...node,surface:'wizard'},ui:{dialogs:[],masks:[],elements:[]}};
+ let current=state;const actions=[];
+ const channel={observe:async({ready})=>{assert.equal(ready(current),true,'observation returned an unready state');return structuredClone(current);},
+  perform:async({ready,resolve,initialObservation})=>{assert.equal(ready(initialObservation),true);actions.push(resolve(initialObservation));current=wizard;}};
+ const page={evaluate:async()=>({ready:true,deactivation:true})};
+ const lifecycle={openingDispatched:true,confirmation:binding};
+ const open=()=>finishJavascriptWizardOpening(page,{binding:{},node:{id:'node'},reference,prepared:{},deadline:Date.now()+5000,record:async()=>{},channel,lifecycle});
+ if(fault){await assert.rejects(open());assert.deepEqual(actions,[]);return;}
+ const result=await open();
+ assert.equal(result.verified,true);assert.equal(result.deactivation_required,true);
+ assert.deepEqual(actions,[{verb:'confirm_wizard_deactivation',ref:'ui-yes'}]);
 });

@@ -47,7 +47,7 @@ export function boundInputMappingConflict(state,binding,requireControls=true) {
   ||dialog.text!=='Loginom 7.4.2 Обнаружены связи с несуществующими объектами. Вы хотите удалить все потерянные связи и продолжить? Удалить и продолжить Не удалять и продолжить Отмена')return false;
  if(!requireControls)return true;
  return Object.entries({yes:'Удалить и продолжить',no:'Не удалять и продолжить',cancel:'Отмена'}).every(([name,label])=>
-  ui.elements.filter(e=>e.tid==='msgbox;tlb;'+name&&e.label===label&&e.signature?.dialog_ref===dialog.ref&&e.allowed_actions?.includes('click')).length===1);
+  ui.elements.filter(e=>e.tid?.replace(/^msgbox-\d+;/,'msgbox;')==='msgbox;tlb;'+name&&e.label===label&&e.signature?.dialog_ref===dialog.ref&&e.allowed_actions?.includes('click')).length===1);
 }
 
 export function cancelledWizardReady(state,binding) {
@@ -90,7 +90,7 @@ export async function closePreparedWizard(channel,{initialObservation}={}) {
   // is a cleanup action, since both continue the unfinished mapping.
   await channel.perform({condition:'cancel the owned lost-links mapping question',initialObservation:s,
    ready:s=>boundInputMappingConflict(s,binding),identity:()=>binding,
-   resolve:s=>({verb:'click',ref:s.ui.elements.find(e=>e.tid==='msgbox;tlb;cancel').ref})});
+   resolve:s=>({verb:'click',ref:s.ui.elements.find(e=>/^msgbox(?:-\d+)?;tlb;cancel$/.test(e.tid??'')&&e.signature?.dialog_ref===s.ui.dialogs[0].ref).ref})});
   s=await channel.observe({condition:'mapping question cancelled without continuing',
    ready:s=>cancelledWizardReady(s,binding)||s.wizard?.status==='observed'&&same(wizardCloseBinding(s),binding)
     &&s.ui.dialogs.length===0&&s.ui.masks.length===0});

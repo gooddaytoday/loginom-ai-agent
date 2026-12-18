@@ -8,7 +8,7 @@ const task=()=>({binding,before,destination:'/test-2/a.csv',overwrite:'replace',
 function fixture({exists=false,interrupt,expire=false,pending=false}={}){
  let stage='params',waits=0;const clicks=[],t=task(),page={};
  const hit=at=>{if(at===interrupt){if(expire)t.deadline=Date.now()-1;else page[Symbol.for('loginom-dock.text-export-cancel')]=new Set([t.operation_id]);}};
- page.evaluate=async fn=>{if(fn.toString().includes('new URL')){hit('origin');return true;}hit('question');return {present:stage==='question',exact:true};};
+ page.evaluate=async fn=>{if(fn.toString().includes('new URL')){hit('origin');return true;}hit('question');return {present:stage==='question',exact:true,box:'msgbox'};};
  page.locator=selector=>({count:async()=>{hit('count');return 1;},elementHandle:async()=>{hit('handle');return {evaluate:async()=>{hit('hit');return true;},dispose:async()=>{},click:async()=>{clicks.push(selector);if(selector.includes('btnNext')){stage=pending?'pending':exists?'question':'format';hit('next');}else {stage=selector.includes(';yes')?'format':'params';hit('answer');}}};}});
  page.waitForTimeout=async()=>{if(pending&&++waits>=(Array.isArray(pending)?pending.length:1))t.deadline=Date.now()-1;};
  const readContext=async()=>{hit('read');return stage==='pending'&&pending!=='params'?{verified:false,reason:Array.isArray(pending)?pending[waits]:pending}:stage==='format'?{verified:true,stage:'text_export_format'}:structuredClone(before);};

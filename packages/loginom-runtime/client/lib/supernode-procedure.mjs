@@ -158,10 +158,16 @@ export async function configureSupernodeVariablesBrowser(page,t,readNode,openPor
   // Close a read-only inspection; Done commits only the newly created defaults.
   await click(root+(t.parameters.read_only?';btnClose':';btnDone'));
   if(t.parameters.read_only){
-   await page.waitForFunction(root=>!document.querySelector('[data-tid='+JSON.stringify(root)+']')?.checkVisibility({checkVisibilityCSS:true})||document.querySelector('[data-tid="msgbox;tlb;yes"]')?.checkVisibility({checkVisibilityCSS:true}),root,{timeout:remaining()});
+   await page.waitForFunction(root=>!document.querySelector('[data-tid='+JSON.stringify(root)+']')?.checkVisibility({checkVisibilityCSS:true})||[...document.querySelectorAll('[data-tid^="msgbox"]')].some(e=>/^msgbox(?:-\d+)?;tlb;yes$/.test(e.getAttribute('data-tid')??'')&&e.checkVisibility({checkVisibilityCSS:true})),root,{timeout:remaining()});
    if(await at(root).count()){
-    need(await page.locator('[data-tid="msgbox;cnt;cnt"]').textContent()==='Вы действительно хотите закрыть мастер настройки?','owned Close confirmation required');
-    effect=true;await at('msgbox;tlb;yes').click({timeout:remaining()});
+    // The shared MessageBox is numbered (msgbox-1) once Loginom's native error box took the plain tid; only visible boxes count.
+    const box=await page.evaluate(()=>{const visible=e=>e.checkVisibility({checkVisibilityCSS:true});
+     const cs=[...document.querySelectorAll('[data-tid^="msgbox"]')].filter(e=>/^msgbox(?:-\d+)?;cnt;cnt$/.test(e.getAttribute('data-tid')??'')&&visible(e));
+     if(cs.length!==1||cs[0].textContent!=='Вы действительно хотите закрыть мастер настройки?')return null;
+     const prefix=cs[0].getAttribute('data-tid').split(';')[0];
+     return [...document.querySelectorAll('[data-tid='+JSON.stringify(prefix+';tlb;yes')+']')].filter(visible).length===1?prefix:null;});
+    need(box,'owned Close confirmation required');
+    effect=true;await at(box+';tlb;yes').click({timeout:remaining()});
    }
   }
   await page.locator('[data-tid='+JSON.stringify(root)+']').waitFor({state:'hidden',timeout:remaining()});

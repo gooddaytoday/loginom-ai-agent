@@ -127,3 +127,33 @@ test('independent readback after finish repeats no removal',()=>{
  assert.ok(code.includes("{...task,variables:[],remove:[],finish:'close'"));
  assert.ok(code.includes('"remove":["empty"]'));
 });
+
+// D48b: the shared MessageBox is numbered (msgbox-1) once Loginom's native error box took the plain tid. The in-page checks (exact
+// dialog text, Yes inside that one visible dialog) have no honest seam here: they run inside a native-Ext-bound evaluate. These tests pin the
+// host side: the Yes that is pressed is the very control the in-page check reported, never a literal msgbox;tlb;yes.
+for(const box of ['msgbox','msgbox-1'])
+test('D48b user variable delete confirmation presses the reported '+box+' Yes',async()=>{
+ let inventory=removeInventory(),pressed=false;const calls=[];
+ const page={locator:s=>({count:async()=>0,click:async()=>{calls.push(s);if(s.includes(';tlb;yes'))pressed=true;}}),waitForFunction:async()=>{},mouse:{click:async(x,y)=>{if(x===10)inventory=inventory.filter(v=>v.id!==2).map((v,index)=>({...v,index}));}},
+  evaluate:async(_fn,{mode,extra})=>{
+   if(mode==='dirty')return false;
+   if(mode==='inventory')return {port_guid:'port',variables:structuredClone(inventory)};
+   if(mode==='row')return {x:1,y:2};
+   if(mode==='delete')return {x:10,y:20};
+   if(mode==='confirm')return {gone:!inventory.some(v=>v.id===2),present:!pressed,text:'Удалить переменную?',yes:true,yes_tid:box+';tlb;yes'};
+   throw Error('unexpected '+mode);
+  }};
+ const result=await readUserVariablesSnapshot(page,{binding,deadline:Date.now()+5000,operation_id:'rm',finish:'done',variables:[],remove:['empty']},
+  async()=>({verified:true,surface:'graph',locked:false}),async()=>({status:'SUCCEEDED',effect_possible:true}),()=>{},()=>{});
+ assert.equal(result.status,'SUCCEEDED',result.error);
+ assert.deepEqual(calls.filter(c=>c.includes('tlb;yes')),['[data-tid="'+box+';tlb;yes"]:visible']);
+});
+for(const box of ['msgbox','msgbox-1'])
+test('D48b read-only cancel confirmation presses the reported '+box+' Yes',async()=>{
+ const calls=[];let reads=0;const rootSel='[data-tid="MF;TF-1;WizrdMCF"]:visible';
+ const page={locator:s=>({count:async()=>s===rootSel?1:0,click:async()=>{calls.push(s);}}),waitForFunction:async()=>{},
+  evaluate:async(_fn,arg)=>arg===undefined?box+';tlb;yes':arg.mode==='dirty'?(++reads,false):{port_guid:'port',variables:[],count:0,complete:true,completeness:{loaded:true,count:0,store_count:0,unique_ids:0}}};
+ const open=async()=>({status:'SUCCEEDED',effect_possible:true});
+ await readUserVariablesSnapshot(page,{binding,deadline:Date.now()+5000,operation_id:'read'},async()=>({verified:true,surface:'graph',locked:false}),open,()=>{},()=>{});
+ assert.deepEqual(calls.filter(c=>c.includes('tlb;yes')),['[data-tid="'+box+';tlb;yes"]:visible']);
+});

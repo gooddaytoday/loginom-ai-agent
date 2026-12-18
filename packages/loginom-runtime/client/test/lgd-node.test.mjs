@@ -99,7 +99,7 @@ test('LGD Next rejects an existing destination and never repeats an uncertain cl
   let clicked=false,question=false;const gestures=[];
   const node={verified:true,surface:'wizard',node_id:'sink'},before={verified:true,stage:'lgd_export',values:{destination:{value:'/test-2/out.lgd'}},node_context:node};
   const task={operation_id:'lgd-next',origin:'https://example.test',deadline:Date.now()+5000,overwrite:'reject',destination:'/test-2/out.lgd',before,binding:{node:{node_id:'sink'},workflow_ref:{prefix:'MF;TF-1'}}};
-  const page={evaluate:async fn=>fn.toString().includes('location.origin')?true:{present:question,exact:question},locator:selector=>({count:async()=>1,elementHandle:async()=>({evaluate:async()=>true,dispose:async()=>{},click:async()=>{
+  const page={evaluate:async fn=>fn.toString().includes('location.origin')?true:{present:question,exact:question,box:'msgbox'},locator:selector=>({count:async()=>1,elementHandle:async()=>({evaluate:async()=>true,dispose:async()=>{},click:async()=>{
    gestures.push(selector);if(uncertain)throw Error('unknown click');if(clicked)question=false;else{clicked=true;question=true;}
   }})}),waitForTimeout:async()=>{}};
   const r=await lgdExportNext(page,task,async()=>node,async()=>structuredClone(before),()=>{},{});
@@ -148,7 +148,7 @@ test('LGD Next replaces only the exact file after explicit authorization',async(
  let question=false,done=false;const gestures=[];
  const node={verified:true,surface:'wizard',node_id:'sink'},before={verified:true,stage:'lgd_export',values:{destination:{value:'/test-2/out.lgd'}},node_context:node};
  const task={operation_id:'lgd-replace',origin:'https://example.test',deadline:Date.now()+5000,overwrite:'replace',destination:'/test-2/out.lgd',before,binding:{node:{node_id:'sink'},workflow_ref:{prefix:'MF;TF-1'}}};
- const page={evaluate:async fn=>fn.toString().includes('location.origin')?true:{present:question,exact:question},locator:selector=>({count:async()=>1,elementHandle:async()=>({evaluate:async()=>true,dispose:async()=>{},click:async()=>{
+ const page={evaluate:async fn=>fn.toString().includes('location.origin')?true:{present:question,exact:question,box:'msgbox'},locator:selector=>({count:async()=>1,elementHandle:async()=>({evaluate:async()=>true,dispose:async()=>{},click:async()=>{
   gestures.push(selector);if(gestures.length===1)question=true;else{question=false;done=true;}
  }})}),waitForTimeout:async()=>{}};
  const result=await lgdExportNext(page,task,async()=>node,async()=>done?{verified:true,stage:'done',node_context:node}:structuredClone(before),()=>{},{});

@@ -27,7 +27,7 @@ test('W1 mapping kind has an independent ordinal namespace and table handlers re
 // Execute the serialized production reader against native UI records. The old
 // journals identify the two failures but contain no intermediate inventories;
 // delayed updates below are explicit timing hypotheses, not recorded snapshots.
-function mappingFixture({delay=240,cover=null,drift=false,readback=false,unstable=false,graphDelay=0,type=4,value=7,isNull=false,name='Amount',opened=false}={}){
+function mappingFixture({delay=240,cover=null,drift=false,readback=false,unstable=false,graphDelay=0,type=4,value=7,isNull=false,name='Amount',opened=false,confirm=null,confirmText='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет',yesTid=null}={}){
  const clock=fixtureClock(),document=new Document(),components=new Map(),clicks=[];
  document.querySelector=selector=>document.querySelectorAll(selector)[0]??null;
  const root=workflow.prefix+';WizrdMCF',form=root+';TuneVariablesMappingWizard';
@@ -43,6 +43,13 @@ function mappingFixture({delay=240,cover=null,drift=false,readback=false,unstabl
  const grid=components.get(gridEl.id);grid.getStore=()=>store;
  const auto=add(form+';btnAutoSyncThroughColumns',panel),button=components.get(auto.id);button.pressed=true;
  const done=add(root+';btnDone',wizard),close=add(root+';btnClose',wizard);
+ // confirm: the shared MessageBox Close question with this tid prefix (msgbox or msgbox-1); a hidden plain-tid twin must not interfere.
+ let question=null;
+ if(confirm){
+  const twin=add('twin');twin.attrs.role='dialog';twin.style.display='none';twin.innerText='twin';add('msgbox;tlb;yes',twin);
+  question=add('question');question.attrs.role='dialog';question.attrs.class='x-message-box';question.style.display='none';question.innerText=confirmText;
+  add(yesTid??confirm+';tlb;yes',question);add(confirm+';tlb;no',question);
+ }
  const header=cover==='disabled-header'?add(form+';colTargetDelete',panel):null;
  if(header)Object.assign(components.get(header.id),{$className:'Ext.grid.column.Action',disabled:true});
  const mask=cover==='owned-root'?wizard:cover?add('mask',cover==='foreign'?document.body:header??panel,'x-mask'):null;
@@ -69,9 +76,14 @@ function mappingFixture({delay=240,cover=null,drift=false,readback=false,unstabl
  const page={evaluate:async(fn,arg)=>{context.arg=arg;return vm.runInContext('('+fn.toString()+')(arg)',context);},
   waitForTimeout:async ms=>advance(ms),
   waitForFunction:async(fn,arg,{timeout})=>{const end=clock.Date.now()+timeout;while(!await page.evaluate(fn,arg)){if(clock.Date.now()>=end)throw Error('Timeout');advance(40);}},
-  locator:()=>({count:async()=>0}),mouse:{click:async(x,y)=>{
+  locator:selector=>{
+   if(!confirm)return {count:async()=>0};
+   const tid=JSON.parse(selector.match(/^\[data-tid=("(?:[^"\\]|\\.)*")\]/)[1]),found=()=>document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']').filter(e=>e.checkVisibility());
+   return {count:async()=>found().length,click:async()=>{clicks.push(tid);if(tid.endsWith(';tlb;yes')){question.style.display='none';wizard.style.display='none';graphEl.style.display='';card.Controller.FController=graphModel;closed=clock.Date.now();}}};
+  },mouse:{click:async(x,y)=>{
    const e=document.elementFromPoint(x,y);clicks.push(e?.getAttribute('data-tid'));
    if(e===auto)pending=clock.Date.now()+delay;
+   if(confirm&&e===close){question.style.display='';return;}
    if(e===done||e===close){wizard.style.display='none';graphEl.style.display='';card.Controller.FController=graphModel;closed=clock.Date.now();}
   }}};
  const task={binding:{document_id:'doc',workflow_ref:workflow,node:ref},mapping:{direction:'input',kind:'variables',port:0,autosync:false},origin:'https://loginom.test',build:'7.4.2',operation_id:'map',deadline:10000,read_only:readback};
@@ -243,4 +255,15 @@ test('a refused mapping cancel closes only its own open wizard without another o
   }
   assert.equal(JSON.stringify(f.record),before);
  }
+});
+
+// D48b: the read-only cancel of a refused mapping answers the shared MessageBox question; after Loginom's native error box took the
+// plain tid that question is msgbox-1. Only the visible Yes inside the one dialog with the exact text is pressed.
+for(const [confirm,fault] of [['msgbox',null],['msgbox-1',null],['msgbox-1','text'],['msgbox-1','foreign-yes']])
+test('D48b mapping cancel confirmation '+confirm+(fault?' refuses '+fault:' is answered with its own Yes'),async()=>{
+ const f=mappingFixture({opened:true,confirm,...(fault==='text'?{confirmText:'Удалить пакет? Да Нет'}:{}),...(fault==='foreign-yes'?{yesTid:'foreign;tlb;yes'}:{})});
+ Object.assign(f.task,{operation_id:'map:n9',read_only:true,cancel_open:true,opening_operation_id:'map:port'});
+ const r=await f.run();
+ if(fault){assert.notEqual(r.status,'SUCCEEDED');assert.ok(!f.clicks.some(c=>c?.endsWith(';tlb;yes')),JSON.stringify(f.clicks));}
+ else{assert.equal(r.status,'SUCCEEDED',r.error);assert.deepEqual(f.clicks,['MF;TF-1;WizrdMCF;btnClose',confirm+';tlb;yes']);assert.notEqual(f.closed(),null);}
 });

@@ -149,9 +149,9 @@ export async function readUserVariablesSnapshot(page,task,readNode,openPort,read
    throw Error('Native user variable delete control unresolved; row='+cells.map(short).join('|').slice(0,160)+'; buttons='+[...roots[0].querySelectorAll('[data-tid]')].map(short).filter(t=>/^btn|Delete|Remove/.test(t)).join('|').slice(0,200));
   }
   if(mode==='confirm'){
-   const gone=!grid.getStore().getData().items.some(v=>v.data.ID===extra.id),ds=[...document.querySelectorAll('[role="dialog"],.x-message-box')].filter(visible),yes=exact('msgbox;tlb;yes').filter(visible);
+   const gone=!grid.getStore().getData().items.some(v=>v.data.ID===extra.id),ds=[...document.querySelectorAll('[role="dialog"],.x-message-box')].filter(visible),yes=[...document.querySelectorAll('[data-tid^="msgbox"]')].filter(e=>/^msgbox(?:-\d+)?;tlb;yes$/.test(e.getAttribute('data-tid')??'')&&visible(e));
    if(ds.length>1)throw Error('Several dialogs after user variable delete');
-   return {gone,present:ds.length===1,text:ds.length?ds[0].innerText.replace(/\s+/g,' ').trim().slice(0,200):'',yes:ds.length===1&&yes.length===1&&ds[0].contains(yes[0])};
+   return {gone,present:ds.length===1,text:ds.length?ds[0].innerText.replace(/\s+/g,' ').trim().slice(0,200):'',yes:ds.length===1&&yes.length===1&&ds[0].contains(yes[0]),yes_tid:ds.length===1&&yes.length===1&&ds[0].contains(yes[0])?yes[0].getAttribute('data-tid'):null};
   }
   const ds=exact('EditVariableForm').filter(visible),dialogs=[...document.querySelectorAll('[role="dialog"],.x-window,.bg-dialog')].filter(visible);
   const cmp=t=>{const es=exact('EditVariableForm;'+t);return es.length===1&&Ext.getCmp(es[0].id)?.el.dom===es[0]?Ext.getCmp(es[0].id):null;};
@@ -195,7 +195,7 @@ export async function readUserVariablesSnapshot(page,task,readNode,openPort,read
      if(state.gone&&!state.present)break;
      if(state.present&&!confirmed){
       if(!state.yes||!/удал/i.test(state.text))throw Error('Unexpected user variable delete dialog: '+state.text);
-      await at('msgbox;tlb;yes').click({timeout:remaining()});confirmed=true;continue;
+      await at(state.yes_tid).click({timeout:remaining()});confirmed=true;continue;
      }
      await page.waitForTimeout(Math.min(100,remaining()));
     }
@@ -236,9 +236,9 @@ export async function readUserVariablesSnapshot(page,task,readNode,openPort,read
   await page.waitForFunction(t=>!document.querySelector('[data-tid='+JSON.stringify(t)+']')?.checkVisibility({checkVisibilityCSS:true})
    ||[...document.querySelectorAll('[role="dialog"],.x-message-box')].some(e=>e.checkVisibility({checkVisibilityCSS:true})),root,{timeout:remaining()});
   if(!done&&await at(root).count()){
-   const yes=await page.evaluate(()=>{const visible=e=>e.checkVisibility({checkVisibilityCSS:true}),ds=[...document.querySelectorAll('[role="dialog"],.x-message-box')].filter(visible),es=[...document.querySelectorAll('[data-tid="msgbox;tlb;yes"]')].filter(visible);
-    if(ds.length!==1||ds[0].innerText.replace(/\s+/g,' ').trim()!=='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет'||es.length!==1||!ds[0].contains(es[0]))throw Error('Owned untouched wizard cancellation confirmation required');return true;});
-   if(yes)await at('msgbox;tlb;yes').click({timeout:remaining()});
+   const yes=await page.evaluate(()=>{const visible=e=>e.checkVisibility({checkVisibilityCSS:true}),ds=[...document.querySelectorAll('[role="dialog"],.x-message-box')].filter(visible),es=[...document.querySelectorAll('[data-tid^="msgbox"]')].filter(e=>/^msgbox(?:-\d+)?;tlb;yes$/.test(e.getAttribute('data-tid')??'')&&visible(e));
+    if(ds.length!==1||ds[0].innerText.replace(/\s+/g,' ').trim()!=='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет'||es.length!==1||!ds[0].contains(es[0]))throw Error('Owned untouched wizard cancellation confirmation required');return es[0].getAttribute('data-tid');});
+   if(yes)await at(yes).click({timeout:remaining()});
   }
   await page.waitForFunction(t=>{const a=bg.app,m=a.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController;return m instanceof a.ModelForm
    &&!document.querySelector('[data-tid='+JSON.stringify(t)+']')?.checkVisibility({checkVisibilityCSS:true})
@@ -376,7 +376,7 @@ export async function configureLocalVariables(page,task,readNode,openPort){
   if(mode==='cancel_confirmation'){
    const dialogs=[...document.querySelectorAll('[role="dialog"],.x-message-box')].filter(visible);
    if(dialogs.length!==1||dialogs[0].innerText.replace(/\s+/g,' ').trim()!=='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет')fail('cancel confirmation');
-   const es=exact('msgbox;tlb;yes').filter(visible);if(es.length!==1||!dialogs[0].contains(es[0])||es[0].textContent!=='Да')fail('cancel yes');return point(es[0]);
+   const es=[...document.querySelectorAll('[data-tid^="msgbox"]')].filter(e=>/^msgbox(?:-\d+)?;tlb;yes$/.test(e.getAttribute('data-tid')??'')&&visible(e));if(es.length!==1||!dialogs[0].contains(es[0])||es[0].textContent!=='Да')fail('cancel yes');return point(es[0]);
   }
   const dialogs=[...document.querySelectorAll('[role="dialog"],.x-window,.bg-dialog')].filter(visible),ds=exact('EditTuneVariableForm').filter(visible);
   if(ds.length!==1||dialogs.length!==1||ds[0]!==dialogs[0]||Ext.getCmp(ds[0].id)?.$className!=='bg.wizards.variables.view.EditVariableForm')fail('nested editor');

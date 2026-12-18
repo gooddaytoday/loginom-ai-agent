@@ -171,3 +171,24 @@ for(const transient of [true,false])test('variable boundary waits for a retiring
  assert.equal(await page.evaluate(()=>window.closes),transient?1:0);
  if(transient)assert.equal(out.variable_boundary.definitions[0].id,7);
 });
+
+// D48b: a read-only inspection's Close asks the shared MessageBox question. After Loginom's native error box took the plain tid it is
+// msgbox-1 (msgbox-1;cnt;cnt, msgbox-1;tlb;yes); a hidden plain-tid twin must neither help nor block.
+for(const [box,text] of [['msgbox','Вы действительно хотите закрыть мастер настройки?'],['msgbox-1','Вы действительно хотите закрыть мастер настройки?'],['msgbox-1','Удалить пакет?']])
+test('D48b read-only supernode inspection answers its own '+box+' Close question only for the exact text: '+text,async t=>{
+ const f=await fixture(t),page=f.page,ok=text.startsWith('Вы');
+ await page.setContent(`<div data-tid="${root}" style="display:none"><button data-tid="${root};btnClose">Close</button></div>
+ <div role="dialog" class="x-message-box" style="display:none"><div data-tid="msgbox;cnt;cnt">hidden twin</div><button data-tid="msgbox;tlb;yes">Да</button></div>
+ <div id="q" role="dialog" class="x-message-box" style="display:none"><div data-tid="${box};cnt;cnt">${text}</div><button id="yes" data-tid="${box};tlb;yes">Да</button></div>`);
+ await page.evaluate(root=>{
+  window.graph=true;window.closes=0;window.yes=0;
+  document.querySelector('[data-tid='+JSON.stringify(root+';btnClose')+']').onclick=()=>{window.closes++;document.getElementById('q').style.display='block';};
+  document.getElementById('yes').onclick=()=>{window.yes++;window.graph=true;document.getElementById('q').style.display='none';document.querySelector('[data-tid='+JSON.stringify(root)+']').style.display='none';};
+ },root);
+ const readNode=()=>page.evaluate(()=>({verified:true,surface:window.graph?'graph':'wizard',node_id:'node',...(!window.graph?{input_port:{port:0}}:{})}));
+ const openPort=async()=>{await page.evaluate(root=>{window.graph=false;document.querySelector('[data-tid='+JSON.stringify(root)+']').style.display='block';},root);return {status:'SUCCEEDED',effect_possible:true};};
+ const readVariables=()=>({port_guid:'input',kind:'variables',native_index:0,definitions:[{id:7,index:0,name:'Page',label:'Page',type:'integer',value:99,is_null:false}]});
+ const out=await configureSupernodeVariablesBrowser(page,{binding:{node:{node_id:'node'},workflow_ref:{prefix:'MF;TF-1'}},operation_id:'read',deadline:Date.now()+(ok?10000:1500),parameters:{read_only:true,definitions:[{value:99,type:'integer',name:'Page'}]}},readNode,openPort,readVariables);
+ assert.equal(out.status,ok?'SUCCEEDED':'AMBIGUOUS',JSON.stringify(out));
+ assert.equal(await page.evaluate(()=>window.yes),ok?1:0);
+});

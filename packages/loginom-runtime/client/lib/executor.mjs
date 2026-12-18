@@ -2133,8 +2133,9 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       && !(await visible(page.locator(blockers))).length;
   };
   const readSaveReconnectPrompt = async () => {
-    const title = page.locator('[data-tid="msgbox;p.h;p.t"]');
+    const title = page.locator('[data-tid^="msgbox"][data-tid$=";p.h;p.t"]:visible');
     return await title.count() === 1 && await title.isVisible()
+      && /^msgbox(?:-\d+)?;p\.h;p\.t$/.test(await title.getAttribute('data-tid') ?? '')
       && (await title.innerText()).trim() === 'Восстановление сессии';
   };
   const captureSaveDeadline = async (lastStage, checkReconnect = false) => {

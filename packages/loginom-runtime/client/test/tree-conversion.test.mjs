@@ -163,7 +163,7 @@ for(const invalid of [null,'field','large'])test('existing table conversion with
  }
 });
 
-for(const type of ['integer','datetime','variant'])test('replacement maps new '+type+' leaves without opening Clear Links confirmation',async()=>{
+for(const box of ['msgbox','msgbox-1'])for(const type of ['integer','datetime','variant'])test('replacement maps new '+type+' leaves without opening Clear Links confirmation'+(box==='msgbox'?'':' [numbered '+box+', D48b]'),async()=>{
  const implementation=await conversionImplementation(true),wanted=structuredClone(nodes.slice(0,3));
  wanted[2].type=type;const typeLabel={integer:'Целый',datetime:'Дата/Время',variant:'Переменный'}[type];
  const tree={verified:true,inventory_complete:true,base:'W;',nodes:structuredClone(wanted).map(n=>({...n,...(n.source_field?{source_field:'old'}:{})})),source_fields:[{name:'RowID',type,tid:'source'}]};
@@ -173,7 +173,7 @@ for(const type of ['integer','datetime','variant'])test('replacement maps new '+
  const render=()=>{
   tree.nodes.forEach((n,i)=>Object.assign(n,{tid:n.path+';TreeText',delete_tid:n.path+';Delete',parent:i===0?null:tree.nodes.findIndex(p=>p.path===n.path.slice(0,n.path.lastIndexOf('/')))}));
   state.ui.elements=[control('W;btnNext',['wizard_step']),control('W;btnAddChild'),control('source',['drag']),
-   ...tree.nodes.flatMap(n=>[control(n.tid,['click','drag']),control(n.delete_tid)]),...(tree.delete_confirmation?[control('msgbox;tlb;yes')]:[])];
+   ...tree.nodes.flatMap(n=>[control(n.tid,['click','drag']),control(n.delete_tid)]),...(tree.delete_confirmation?[control(box+';tlb;yes')]:[])];
   if(tree.editor)state.ui.elements.push(...['edtName','edtDisplayName'].map(k=>control('EditDataTreeNodeDefForm;'+k,['fill','press'])),
    ...['cbxDataType;trg_picker','cbxDataType;boundlist;'+typeLabel,'chbIsContainer;DisplayEl','chbIsArray;DisplayEl','btnApply'].map(k=>control('EditDataTreeNodeDefForm;'+k)));
  };
@@ -182,8 +182,8 @@ for(const type of ['integer','datetime','variant'])test('replacement maps new '+
   if(a.verb==='wizard_step')state.wizard.stage='done';
   else if(a.verb==='drag')tree.nodes.find(n=>n.tid===a.target_ref).source_field='RowID';
   else if(a.ref.endsWith(';TreeText'))selected=tree.nodes.find(n=>n.tid===a.ref).path;
-  else if(a.ref.endsWith(';Delete'))tree.delete_confirmation={path:selected};
-  else if(a.ref==='msgbox;tlb;yes'){tree.nodes=tree.nodes.filter(n=>n.path!==selected&&!n.path.startsWith(selected+'/'));delete tree.delete_confirmation;}
+  else if(a.ref.endsWith(';Delete'))tree.delete_confirmation={path:selected,root_tid:box,yes_tid:box+';tlb;yes'};
+  else if(a.ref===box+';tlb;yes'){tree.nodes=tree.nodes.filter(n=>n.path!==selected&&!n.path.startsWith(selected+'/'));delete tree.delete_confirmation;}
   else if(a.ref==='W;btnAddChild')tree.editor={add:true,name:'',label:'',type:'string',is_container:false,is_array:false};
   else if(a.verb==='fill')e[a.ref.endsWith(';edtName')?'name':'label']=a.text;
   else if(a.ref.endsWith(';boundlist;'+typeLabel))e.type=type;
@@ -194,4 +194,22 @@ for(const type of ['integer','datetime','variant'])test('replacement maps new '+
  const result=await implementation.configure(channel,{nodes:wanted},{request:{...request,finish:'execute'}});
  assert.equal(result.verified,true);assert.equal(tree.nodes[2].source_field,'RowID');
  assert.equal(actions.some(a=>a.ref==='W;btnClearLinks'),false);
+});
+
+// D48b: the delete confirmation must carry the exact yes control of its own box; a foreign tid is never clicked.
+test('D48b conversion refuses a delete confirmation whose yes control is not a msgbox button',async()=>{
+ const implementation=await conversionImplementation(true),wanted=structuredClone(nodes.slice(0,3));
+ const tree={verified:true,inventory_complete:true,base:'W;',nodes:structuredClone(nodes).map(n=>({...n,tid:n.path+';TreeText',delete_tid:n.path+';Delete'})),source_fields:[]};
+ let selected='',clicked=[];
+ const state={prepared_node_context:{verified:true,surface:'wizard'},wizard:{stage:'table_tree',root_tid:'W'},node_tree:tree,ui:{elements:[]}};
+ const control=tid=>({tid,ref:tid,allowed_actions:['click','drag']});
+ const render=()=>{tree.nodes.forEach((n,i)=>Object.assign(n,{parent:i===0?null:tree.nodes.findIndex(p=>p.path===n.path.slice(0,n.path.lastIndexOf('/')))}));
+  state.ui.elements=[control('W;btnNext'),...tree.nodes.flatMap(n=>[control(n.tid),control(n.delete_tid)]),control('other;tlb;yes'),control('msgbox-1;tlb;yes')];};
+ const channel={observe:async options=>{render();return structuredClone(state);},perform:async options=>{
+  const a=options.resolve(state);clicked.push(a.ref);
+  if(a.ref.endsWith(';TreeText'))selected=tree.nodes.find(n=>n.tid===a.ref).path;
+  else if(a.ref.endsWith(';Delete'))tree.delete_confirmation={path:selected,root_tid:'other',yes_tid:'other;tlb;yes'};
+ }};
+ await assert.rejects(implementation.configure(channel,{nodes:wanted},{request:{finish:'execute'}}),/deletion confirmation control unavailable/);
+ assert.ok(!clicked.some(r=>r.endsWith(';tlb;yes')));
 });

@@ -28,7 +28,7 @@ test('whole-workbook replace answers only the exact destination question once',a
  for(const exact of [true,false]){
   let question=false,done=false;const gestures=[];
   const node={verified:true,surface:'wizard',node_id:'sink'},before={verified:true,stage:'excel_export',values:{destination:{value:'/test-2/existing.xls'}},node_context:node};
-  const page={evaluate:async fn=>fn.toString().includes('location.origin')?true:{present:question,exact},locator:selector=>({count:async()=>1,elementHandle:async()=>({evaluate:async()=>true,dispose:async()=>{},click:async()=>{gestures.push(selector);if(question){question=false;done=true;}else question=true;}})}),waitForTimeout:async()=>{}};
+  const page={evaluate:async fn=>fn.toString().includes('location.origin')?true:{present:question,exact,box:'msgbox'},locator:selector=>({count:async()=>1,elementHandle:async()=>({evaluate:async()=>true,dispose:async()=>{},click:async()=>{gestures.push(selector);if(question){question=false;done=true;}else question=true;}})}),waitForTimeout:async()=>{}};
   const task={operation_id:'replace',origin:'https://example.test',deadline:Date.now()+5000,overwrite:'replace',destination:'/test-2/existing.xls',before,binding:{node:{node_id:'sink'},workflow_ref:{prefix:'MF;TF-1'}}};
   const r=await excelExportNext(page,task,async()=>node,async()=>done?{verified:true,stage:'done',node_context:node}:structuredClone(before),()=>{},{});
   assert.equal(r.status,exact?'SUCCEEDED':'AMBIGUOUS');assert.equal(gestures.length,exact?2:1);

@@ -86,16 +86,20 @@ export async function databaseConnectionCapability(page,t,readPlacementGraph=rea
       const nodeElement=crumbs.at(-2),wizardElement=crumbs.at(-1),nc=nodeElement&&Ext.getCmp(nodeElement.id),wc=wizardElement&&Ext.getCmp(wizardElement.id);
       const node=nc?._node?.data?.node,wizardNode=wc?._node?.data?.node;
       if(normalize(nodeElement?.textContent??'')!==normalize(t.connection.name)||normalize(wizardElement?.textContent??'')!=='Настройка'||nc.el.dom!==nodeElement||wc.el.dom!==wizardElement||wizardNode.ParentNode!==node||node.ParentNode!==b.node)throw Error('Pending connection wizard owner differs');
-      let yes;
+      let yes;const boxes=new Set();
       for(const [key,label] of Object.entries({yes:'Да',no:'Да, больше не спрашивать',cancel:'Нет'})){
-       const es=document.querySelectorAll('[data-tid='+JSON.stringify('msgbox;tlb;'+key)+']'),e=es[0],control=e&&Ext.getCmp(e.id);
-       if(es.length!==1||!dialog.contains(e)||!visible(e)||normalize(e.textContent)!==label||control?.el?.dom!==e||control.disabled)throw Error('Connection confirmation controls differ');
+       // The shared MessageBox is numbered (msgbox-1) after Loginom's native error box took the plain tid; a hidden one never counts.
+       const es=[...document.querySelectorAll('[data-tid^="msgbox"]')].filter(x=>new RegExp('^msgbox(?:-\\d+)?;tlb;'+key+'$').test(x.getAttribute('data-tid')??'')&&visible(x)),e=es[0],control=e&&Ext.getCmp(e.id);
+       if(es.length!==1||!dialog.contains(e)||normalize(e.textContent)!==label||control?.el?.dom!==e||control.disabled)throw Error('Connection confirmation controls differ');
+       boxes.add(e.getAttribute('data-tid').split(';')[0]);
        if(key==='yes')yes=e;
       }
-      return {dialog,native,yes,nodeElement,wizardElement,node,wizardNode,text,controller:c.FController,tree:b.node};
+      if(boxes.size!==1)throw Error('Connection confirmation controls differ');
+      return {dialog,native,yes,yesTid:yes.getAttribute('data-tid'),nodeElement,wizardElement,node,wizardNode,text,controller:c.FController,tree:b.node};
      },{b:opening,t});
      try{
-      const p=await point(find('msgbox;tlb;yes'));await guard();
+      const yesTid=await page.evaluate(q=>q.yesTid,question);need(/^msgbox(?:-\d+)?;tlb;yes$/.test(yesTid??''),'Connection confirmation controls differ');
+      const p=await point(find(yesTid));await guard();
       need(await page.evaluate(q=>{const c=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller;return q.dialog.isConnected&&Ext.getCmp(q.dialog.id)===q.native&&q.native.el.dom===q.dialog&&q.dialog.innerText.replace(/\s+/g,' ').trim()===q.text&&q.yes.isConnected&&q.dialog.contains(q.yes)&&Ext.getCmp(q.yes.id)?.disabled!==true&&c.FController===q.controller&&c.Node.data.node===q.tree&&Ext.getCmp(q.nodeElement.id)?._node?.data?.node===q.node&&Ext.getCmp(q.wizardElement.id)?._node?.data?.node===q.wizardNode&&q.wizardNode.ParentNode===q.node;},question),'Connection confirmation changed before click');
       // Record the possible effect before dispatch, including a lost reply.
       deactivationLabel=t.connection.name;
