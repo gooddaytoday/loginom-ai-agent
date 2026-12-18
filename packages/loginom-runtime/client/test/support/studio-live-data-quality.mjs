@@ -59,9 +59,13 @@ export function dataQualityCases(node_id) {
     step('empty-fields', 'configure', {selected_fields: []}, {ready: true, dataset: {columns: '0', rpv: '0,00'}}),
     step('configure', 'configure', {
       selected_fields: ['Flag', 'Category', 'Amount'], indicators, outlier_method: 'iqr',
-      iqr_outlier: 2, max_nulls_percent: 75, calculate: false,
-    }, {ready: false, settings: {indicators, outlier_method: 'iqr', iqr_outlier: 2, max_nulls_percent: 75}}),
-    step('calculate', 'calculate', {}, {ready: true, dataset: {rows: '5'}}),
+      iqr_outlier: 2, max_nulls_percent: 75, calculate: false, return_to_scenario: false,
+    }, {ready: false, returned_to_scenario: false,
+      settings: {indicators, outlier_method: 'iqr', iqr_outlier: 2, max_nulls_percent: 75}}),
+    step('calculate', 'calculate', {}, {
+      ready: true, dataset: {rows: '5', columns: '3'},
+      fields: ['Category', 'Amount', 'Flag'].map(name => ({name, selected: true})),
+    }),
     step('passive-continuous', 'read', {tab: 'continuous', max_rows: 1}, {results: {tab: 'continuous'}}),
     step('absolute', 'view', {tab: 'summary', units: 'absolute', dataset_panel_collapsed: true}, {
       units: 'absolute', dataset_panel_collapsed: true,

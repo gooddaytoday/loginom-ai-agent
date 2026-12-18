@@ -148,6 +148,47 @@ test('configure uses technical names, supports zero fields, and verifies Apply a
   assert.deepEqual(some.fields.filter(field => field.selected).map(field => field.name), ['Flag']);
 });
 
+test('reads and applies settings with the quality settings tab unrendered', async () => {
+  const ui = qualityFixture({deferredSettings: true});
+  const before = succeeded(await ui.run({action: 'read', include_settings: true})).output.settings;
+  assert.equal(before.outlier_method, 'std');
+  assert.equal(before.max_nulls_percent, 50);
+  const changes = {
+    indicators: {qvitMean: true}, outlier_method: 'iqr', std_outlier: 4, std_extreme: 6,
+    iqr_outlier: 2, iqr_extreme: 4, max_nulls_percent: 75,
+  };
+  const edited = succeeded(await ui.run({action: 'configure', ...changes, calculate: false})).output.settings;
+  const expected = {...before, ...changes, indicators: {...before.indicators, ...changes.indicators}};
+  assert.deepEqual(edited, expected);
+  assert.deepEqual(succeeded(await ui.run({action: 'read', include_settings: true})).output.settings, expected);
+});
+
+test('reads, views and inspects filtered result tabs backed by the complete overview store', async () => {
+  const ui = qualityFixture({ready: true, chainedTabs: true});
+  for (const [tab, rowCount] of [['continuous', 1], ['discrete', 2]]) {
+    const {output} = succeeded(await ui.run({action: 'read', tab}));
+    assert.equal(output.active_tab, 'summary');
+    assert.equal(output.results.tab, tab);
+    assert.equal(output.results.row_count, rowCount);
+  }
+  const viewed = succeeded(await ui.run({action: 'view', tab: 'continuous'})).output;
+  assert.equal(viewed.active_tab, 'continuous');
+  assert.equal(viewed.results.row_count, 1);
+  const inspected = succeeded(await ui.run({
+    action: 'inspect', field: 'Text', metric: 'qvitNullCount', detail_open: true, histogram_open: true,
+  })).output;
+  assert.equal(inspected.active_tab, 'discrete');
+  assert.equal(inspected.detail.row_count, 1);
+  assert.equal(inspected.histogram.row_count, 2);
+});
+
+test('refuses a result tab when the chained source is incomplete', async () => {
+  const ui = qualityFixture({ready: true, chainedTabs: true, overviewTotal: 4});
+  const result = await ui.run({action: 'read', tab: 'discrete'});
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.message, 'VISUALIZER_PREFLIGHT (stage=snapshot)');
+});
+
 test('view switches units, sorts and clears in Index order, and checks column and panel state', async () => {
   const ui = qualityFixture({ready: true});
   const sorted = succeeded(await ui.run({
@@ -167,6 +208,66 @@ test('view switches units, sorts and clears in Index order, and checks column an
   assert.equal(cleared.view_layout.sort, null);
   assert.equal(cleared.ready, false);
   assert.deepEqual(cleared.warnings, ['column_visibility_requires_recalculation']);
+});
+
+test('warns when leaving with changed field selection pending calculation', async () => {
+  const warning = 'field_selection_requires_calculate_before_leaving';
+  const ui = qualityFixture({startOnGraph: true});
+  const left = succeeded(await ui.run({
+    action: 'configure', selected_fields: ['Flag'], calculate: false, return_to_scenario: true,
+  })).output;
+  assert.deepEqual(left.warnings, [warning]);
+  assert.equal(left.returned_to_scenario, true);
+
+  const stayed = succeeded(await ui.run({action: 'configure', select_all: true, calculate: false})).output;
+  assert.deepEqual(stayed.warnings, []);
+  assert.equal(stayed.returned_to_scenario, false);
+  const calculated = succeeded(await ui.run({action: 'calculate', return_to_scenario: true})).output;
+  assert.deepEqual(calculated.warnings, []);
+  assert.equal(calculated.dataset.columns, '3');
+  assert.deepEqual(calculated.fields.filter(field => field.selected).map(field => field.name).sort(),
+    ['Amount', 'Flag', 'Text']);
+});
+
+test('collapses and expands the dataset panel with the ExtJS collapse direction', async () => {
+  const ui = qualityFixture({ready: true});
+  const collapsed = succeeded(await ui.run({action: 'view', dataset_panel_collapsed: true})).output;
+  assert.equal(collapsed.dataset_panel_collapsed, true);
+  assert.equal(succeeded(await ui.run({action: 'read'})).output.dataset_panel_collapsed, true);
+  const expanded = succeeded(await ui.run({action: 'view', dataset_panel_collapsed: false})).output;
+  assert.equal(expanded.dataset_panel_collapsed, false);
+});
+
+test('waits for the pressed tab to move onscreen and ignores offscreen metric cells', async () => {
+  const ui = qualityFixture({ready: true, offsetTabs: true});
+  const viewed = succeeded(await ui.run({
+    action: 'view', tab: 'continuous', sort: {column: 'qvitMean', direction: 'asc'},
+  })).output;
+  assert.equal(viewed.active_tab, 'continuous');
+  assert.deepEqual(viewed.view_layout.sort, {column: 'qvitMean', direction: 'asc'});
+  const {output} = succeeded(await ui.run({
+    action: 'inspect', field: 'Text', metric: 'qvitNullCount', detail_open: true,
+  }));
+  assert.equal(output.detail.field, 'Text');
+  assert.deepEqual(ui.metricClicks, ['discrete']);
+});
+
+test('finds detail search and paging through the active view manager and grid owner', async () => {
+  const ui = qualityFixture({
+    ready: true, managedDetail: true, bufferedDetail: 'absolute', detailValues: ['First', 'Second', 'Third'],
+  });
+  const {output} = succeeded(await ui.run({
+    action: 'inspect', field: 'Text', metric: 'qvitNullCount',
+    detail_mode: 'table', detail_search: 'Third', detail_page: 2,
+  }));
+  assert.equal(output.detail.search, 'Third');
+  assert.equal(output.detail.page, 2);
+  assert.equal(output.detail.row_count, 3);
+  assert.deepEqual(output.detail.rows, [{Text: 'Third', Amount: '0,00'}]);
+  for (const mode of ['form', 'statistics']) {
+    const {output} = succeeded(await ui.run({action: 'inspect', detail_mode: mode}));
+    assert.equal(output.detail.mode, mode);
+  }
 });
 
 test('inspect scopes metric clicks to the active result grid and keeps the two panels independent', async () => {
@@ -401,8 +502,8 @@ function succeeded(result) {
 function qualityFixture({
   ready = false, startOnGraph = false, selectedWithHiddenLauncher = false,
   stallCalculation = false, failCalculation = false, overviewMask = false, extraMask,
-  detailValues = [null], bufferedDetail, failDetailMode = false, stuckDetailMenu = false,
-  failSearch, stallReturn = false,
+  detailValues = [null], bufferedDetail, managedDetail = false, failDetailMode = false, stuckDetailMenu = false,
+  failSearch, stallReturn = false, deferredSettings = false, chainedTabs = false, overviewTotal, offsetTabs = false,
 } = {}) {
   const ui = createStudioFixture();
   const {document, controller, workflow, workspaceContext, addElement, components, prepReceipt} = ui;
@@ -424,6 +525,10 @@ function qualityFixture({
   const el = (parent, tid, props = {}, activate) => {
     const element = addElement(parent, 'div', {tid, ext: props});
     element.rect = {x, y: 120, width: 12, height: 12};
+    element.getBoundingClientRect = () => {
+      const {x, y, width, height} = element.rect;
+      return {x, y, width, height, top: y, right: x + width, bottom: y + height};
+    };
     x += 16;
     element.activate = activate;
     return element;
@@ -467,15 +572,30 @@ function qualityFixture({
   const fields = [text, flag, amount];
   const dataset = QUALITY.dataset.map((_, ParamId) => rec({ParamId, ProgressValue: {Text: ParamId === 0 ? 'Стандартное отклонение' : '5'}}));
   base.FDataSetQualityStore = store(dataset);
+  base.FDataSetQualityStore.getTotalCount = () => 0;
   const grids = {summary: store(fields), discrete: store([text, flag]), continuous: store([amount])};
-  let activeTab = 'summary', position;
+  if (chainedTabs) {
+    grids.summary.getTotalCount = () => overviewTotal ?? fields.length;
+    for (const chained of [grids.discrete, grids.continuous]) {
+      chained.isFiltered = () => true;
+      chained.getSource = () => grids.summary;
+      chained.getData().getSource = () => grids.summary.getData();
+    }
+  }
+  let activeTab = 'summary', position, tabFrames = 0;
+  const updateTabOffsets = () => {
+    for (const [tab, [, grid]] of Object.entries(QUALITY.tabs)) {
+      items[grid].el.dom.rect.y = tab === activeTab && !tabFrames ? 120 : -9895;
+    }
+  };
   const selectTab = selected => {
     activeTab = selected;
     for (const [tab, [btn, grid]] of Object.entries(QUALITY.tabs)) {
       items[btn].pressed = tab === selected;
       items[btn].disabled = !base.FReadyFlag && tab !== 'summary';
-      items[grid].el.dom.style.display = tab === selected ? '' : 'none';
+      if (!offsetTabs) items[grid].el.dom.style.display = tab === selected ? '' : 'none';
     }
+    if (offsetTabs) updateTabOffsets();
   };
   const column = (tab, key) => ({
     dataIndex: key, sortable: true, getItemId: () => key, fireEvent: () => true,
@@ -483,7 +603,10 @@ function qualityFixture({
       this.hidden = hidden;
       if (!hidden && key === 'qvitMean') base.SetReadyFlag(false);
     },
-    sort: direction => grids[tab].sort(key, direction),
+    sort: direction => {
+      assert.equal(tabFrames, 0, 'sort must wait for the tab to move onscreen');
+      grids[tab].sort(key, direction);
+    },
   });
   const metricClicks = [], metricScrolls = [];
   let histogramCell, histogramColumn;
@@ -495,7 +618,10 @@ function qualityFixture({
       histogramColumn = column(tab, 'qvitHistogram');
       cols.push(nameColumn, histogramColumn);
     }
-    items[btn] = makeButton(btn, () => selectTab(tab));
+    items[btn] = makeButton(btn, () => {
+      if (offsetTabs) tabFrames = 3;
+      selectTab(tab);
+    });
     items[grid] = make(root, grid, {
       getStore: () => grids[tab], getColumnManager: () => ({getColumns: () => cols}),
       getView: () => ({
@@ -504,6 +630,10 @@ function qualityFixture({
       }),
     });
     if (tab === 'discrete') {
+      if (offsetTabs) {
+        el(items[grid].el.dom, 'qvitNullCount');
+        el(items[grid].el.dom, 'qvitNullCount_1').rect.y = -9895;
+      }
       nameCell = el(items[grid].el.dom, 'colDiscreteField_1', {}, () => {
         position = {record: text, column: nameColumn};
       });
@@ -567,8 +697,13 @@ function qualityFixture({
   items.btnPercentAbsolute = makeButton('btnPercentAbsolute', () => {items.btnPercentAbsolute.pressed = !items.btnPercentAbsolute.pressed;});
   items.grdDataSetQuality = make(root, 'grdDataSetQuality', {collapsed: false});
   const splitter = el(root, 'cntOverview;bordersplitter');
-  el(splitter, 'splitter', {}, () => {items.grdDataSetQuality.collapsed = !items.grdDataSetQuality.collapsed;})
-    .className = 'x-collapse-el x-layout-split-right';
+  const collapseHandle = el(splitter, 'splitter', {}, () => {
+    const collapsed = items.grdDataSetQuality.collapsed ? false : 'right';
+    items.grdDataSetQuality.collapsed = collapsed;
+    collapseHandle.className = 'x-collapse-el x-layout-split-' + (collapsed ? 'left' : 'right');
+  });
+  collapseHandle.className = 'x-collapse-el x-layout-split-right';
+  Object.assign(collapseHandle.rect, {width: 4, height: 15});
   for (const [key, btn] of [['pnlPreview', 'btnShowPreview'], ['pnlHistogram', 'btnShowHistogram']]) {
     const target = items[key] = make(root, key);
     target.el.dom.style.display = 'none';
@@ -611,9 +746,19 @@ function qualityFixture({
   };
   const viewController = {};
   const embedded = addElement(detail, 'div', {tid: viewsTid + ';EmbeddedBrowseView',
-    ext: {...browse, getController: () => viewController}});
+    ext: {...(managedDetail ? {} : browse), getController: () => viewController}});
   browse.FBrowseViewPagingPanel.Owner = components.get(embedded.id);
+  if (managedDetail) {
+    base.FPreviewController = {
+      FDetailingType: 1,
+      FViewManagers: {
+        0: {FBrowseView: {FBrowseViewSearch: {}}},
+        1: {FView: {FBrowseViewSearch: searchEngine, FBrowseViewDataProxyController: proxy}},
+      },
+    };
+  }
   make(embedded, 'EmbeddedBrowseView;grdData', {
+    ownerCt: managedDetail ? {Controller: {FBrowseViewPagingPanel: browse.FBrowseViewPagingPanel}} : undefined,
     getController: () => viewController,
     getStore: () => detailStore,
     getColumnManager: () => ({getColumns: () => [{dataIndex: 'Text'}, {dataIndex: 'Amount'}]}),
@@ -676,18 +821,27 @@ function qualityFixture({
   ]);
   let dialog;
   items.btnIndicatorsSettings = makeButton('btnIndicatorsSettings', () => {
+    const controls = new Map();
     dialog = addElement(document.body, 'div', {
-      className: 'x-window', ext: {$className: 'bg.viewers.dataquality.view.QualityViewSettings'},
+      className: 'x-window', ext: {
+        $className: 'bg.viewers.dataquality.view.QualityViewSettings',
+        ...(deferredSettings && {query: selector => controls.get(selector) ?? []}),
+      },
     });
     const working = new Map(saved);
     for (const id of saved.keys()) {
-      addElement(dialog, 'div', {tid: id, ext: {
+      const control = {
         getValue: () => working.get(id),
         setValue: value => {
           working.set(id, value);
           if (id.startsWith('rbDetect')) working.set(id === 'rbDetectSko' ? 'rbDetectQuartile' : 'rbDetectSko', !value);
         },
-      }});
+      };
+      const itemId = id.split(';').at(-1);
+      if (deferredSettings) controls.set('[itemId=' + itemId + ']', [control]);
+      if (!deferredSettings || id.startsWith('cntIndicators;')) {
+        addElement(dialog, 'div', {tid: id, ext: control});
+      }
     }
     const close = () => {dialog.remove(); x = 740;};
     x = 740;
@@ -752,7 +906,9 @@ function qualityFixture({
     ...ui.page,
     async evaluate(code, arg) {
       if (typeof code !== 'string') return ui.page.evaluate(code, arg);
-      return structuredClone(await runInNewContext(code, ui.globals));
+      const result = await runInNewContext(code, ui.globals);
+      if (tabFrames && --tabFrames === 0) updateTabOffsets();
+      return structuredClone(result);
     },
     mouse: {
       click: async (x, y) => document.elementFromPoint(x, y)?.activate(),

@@ -21,8 +21,13 @@ Set `action` to one of the following.
   Optional thresholds are `std_outlier`, `std_extreme`, `iqr_outlier`,
   `iqr_extreme` (finite and greater than zero), and `max_nulls_percent`
   (0 through 100 inclusive). Calculation defaults on. Use `calculate: false`
-  to leave changed settings pending calculation. `discard_dialog: true` uses
-  Cancel and verifies the previous dialog values.
+  to defer calculation. If you leave the card before calculating, Studio 7.4.2
+  restores the last calculated field selection when you reopen it. A changed selection with
+  `calculate: false` and `return_to_scenario: true` returns the warning
+  `field_selection_requires_calculate_before_leaving`. To retain the new
+  selection, use `calculate: true` (the default) or keep the card open with
+  `return_to_scenario: false` until a subsequent `calculate`.
+  `discard_dialog: true` uses Cancel and verifies the previous dialog values.
 - `calculate` waits for results from Studio. Set `recalculate: false` to
   keep an already ready calculation.
 - `view` switches `tab` (`summary`, `discrete`, `continuous`), `units`

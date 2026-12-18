@@ -6,7 +6,8 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
   const dom = cmp => cmp?.el?.dom;
   const tid = el => el?.getAttribute('data-tid') ?? '';
   const suffix = (el, id) => tid(el) === id || tid(el).endsWith(';' + id);
-  const element = (scope, id) => scope ? one(all('[data-tid]', scope).filter(el => suffix(el, id)), id) : null;
+  const element = (scope, id, eligible) => scope ? one(all('[data-tid]', scope)
+    .filter(el => suffix(el, id) && (!eligible || eligible(el))), id) : null;
   const component = (scope, id) => native(element(scope, id));
   const item = id => {
     const cmp = base.Items?.[id];
@@ -17,6 +18,13 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
   const button = cmp => usable(cmp) ? hitPoint(dom(cmp)) : null;
   const records = store => {
     if (!store || store.isLoading?.() || store.updating > 0) return null;
+    const source = store.getSource?.();
+    if (source) {
+      // Discrete and continuous tabs are filtered projections of the overview.
+      if (source.isFiltered?.() || !records(source)) return null;
+      const items = store.getData?.()?.items;
+      return Array.isArray(items) && items.length === store.getCount?.() ? items : null;
+    }
     const check = readCompleteStoreRows(store, {maxItems: Number.MAX_SAFE_INTEGER});
     if (check.complete) return check.items;
     // Local quality stores can acquire their first records without a proxy load.
@@ -29,12 +37,22 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
   };
   const tab = Object.keys(quality.tabs).find(tab => item(quality.tabs[tab][0])?.pressed === true);
   const grid = tab => item(quality.tabs[tab][1]);
+  const gridOnscreen = target => {
+    const el = dom(target);
+    if (!visible(el)) return false;
+    // ExtJS can hide inactive cards by moving them far above the viewport.
+    const {top, bottom, right} = el.getBoundingClientRect();
+    return top >= 0 && bottom > 0 && right > 0;
+  };
   const columns = tab => {
     const target = grid(tab);
     return target?.getColumnManager?.().getColumns() ?? target?.headerCt?.getGridColumns?.() ?? [];
   };
   const findColumn = (tab, key) => one(columns(tab).filter(col => id(col) === key || col.dataIndex === key), key);
-  const panelOpen = key => visible(dom(item(key))) && item(key)?.collapsed !== true;
+  const panelOpen = key => {
+    const panel = item(key);
+    return visible(dom(panel)) && !panel.collapsed;
+  };
   const detailRoot = () => dom(item('pnlPreview'));
   const histogramRoot = () => dom(item('pnlHistogram'));
   const detailControl = key => component(detailRoot(), key);
@@ -139,12 +157,12 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     cmp.showMenu();
     return true;
   }
-  if (step === 'tab') return tab === arg && visible(dom(grid(tab)));
+  if (step === 'tab') return tab === arg && gridOnscreen(grid(tab));
   if (step === 'units') return item('btnPercentAbsolute')?.pressed === (arg === 'absolute');
-  if (step === 'collapsed') return item('grdDataSetQuality')?.collapsed === arg;
+  if (step === 'collapsed') return Boolean(item('grdDataSetQuality')?.collapsed) === arg;
   if (step === 'splitter') {
     const splitter = element(root, 'cntOverview;bordersplitter');
-    return splitter ? hitPoint(one(all('.x-collapse-el.x-layout-split-right', splitter))) : null;
+    return splitter ? hitPoint(one(all('.x-collapse-el', splitter))) : null;
   }
   if (step === 'panel') return panelOpen(arg[0]) === arg[1];
   if (step === 'mode') return modeValue(arg[0]) === arg[1];
@@ -161,8 +179,8 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     const state = detailState(selectedMetric());
     if (!state?.paging) return null;
     if (step === 'detail_paging') return state.paging;
-    const {source, store, rows, paging} = state;
-    const pager = source?.FBrowseViewPagingPanel ?? all('[data-tid]', detailRoot())
+    const {store, rows, paging} = state;
+    const pager = embedded('FBrowseViewPagingPanel', store)?.FBrowseViewPagingPanel ?? all('[data-tid]', detailRoot())
       .map(el => native(el)).find(cmp => typeof cmp?.SetPageIndex === 'function');
     need(arg <= paging.page_count && typeof pager?.SetPageIndex === 'function', 'Data Quality paging unavailable');
     prepare.qualityPageLoad = {operation: task.operationId, store, count: store.loadCount, first: rows[0]};
@@ -234,11 +252,11 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     const own = overlays({expectedModal: settingsDialog, ownedWizard: root});
     if (own.hasBlockingOverlay || own.errorDialogs.length) return null;
     if (step === 'settings_button') return button(component(settingsDialog, arg));
-    // Both tabs can be mounted while only one is visible. Resolve the settings
-    // controls inside this modal through their component identity.
-    const setting = key => native(one([...settingsDialog.querySelectorAll('[data-tid]')].filter(el =>
-      suffix(el, key)), key));
-    const checks = Object.fromEntries(quality.indicators.map(id => [id, setting('cntIndicators;' + id)]));
+    // The second tab's controls exist before ExtJS renders their DOM.
+    const dialog = native(settingsDialog);
+    const setting = (key, domKey = key) => one(dialog?.query?.('[itemId=' + key + ']') ?? [], key)
+      ?? native(one([...settingsDialog.querySelectorAll('[data-tid]')].filter(el => suffix(el, domKey)), key));
+    const checks = Object.fromEntries(quality.indicators.map(id => [id, setting(id, 'cntIndicators;' + id)]));
     const fields = Object.fromEntries(Object.entries(quality.thresholds).map(([key, id]) => [key, setting(id)]));
     const radios = {std: setting('rbDetectSko'), iqr: setting('rbDetectQuartile')};
     if ([...Object.values(checks), ...Object.values(fields), ...Object.values(radios)].some(c => !c?.getValue)) return null;
@@ -285,7 +303,7 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
 
   function changeLayout(targetTab) {
     const target = grid(targetTab);
-    if (tab !== targetTab || !visible(dom(target))) return null;
+    if (tab !== targetTab || !gridOnscreen(target)) return null;
     const store = target.getStore();
     const sorters = store.getSorters();
     const visibleColumn = col => !(col.isHidden?.() ?? col.hidden);
@@ -319,22 +337,24 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
 
   function metricStep() {
     const targetGrid = grid(tab);
-    if (tab !== arg.tab || !visible(dom(targetGrid))) return null;
+    if (tab !== arg.tab || !gridOnscreen(targetGrid)) return null;
     const scope = dom(targetGrid);
     const metric = arg.metric;
     const row = targetGrid.getStore().getData().items.find(row => row.data.Name === q.field);
     if (!row || row.data.Index !== arg.index) return null;
     const columnId = 'col' + (tab === 'discrete' ? 'Discrete' : 'Continue') + metric.slice(4);
     const metricColumn = findColumn(tab, metric) ?? findColumn(tab, columnId);
-    const metricCell = element(scope, metric + '_' + arg.index)
-      ?? element(scope, columnId + '_' + arg.index);
+    const belowTop = el => el?.getBoundingClientRect().bottom > 0;
+    const metricCell = element(scope, metric + '_' + arg.index, belowTop)
+      ?? element(scope, columnId + '_' + arg.index, belowTop);
     const visibleColumn = col => col && !col.hidden && !col.isHidden?.();
     const fieldOnly = !q.metric && arg.histogramOpen && !metricCell && !visibleColumn(metricColumn);
     const available = fieldOnly ? columns(tab).filter(visibleColumn) : [];
     const column = fieldOnly
       ? available.find(col => col.dataIndex === 'DisplayName') ?? available[0] : metricColumn;
     const view = column?.getView?.() ?? targetGrid.getView?.();
-    const cell = metricCell ?? (column && view?.getCell?.(row, column, true));
+    const candidate = metricCell ?? (column && view?.getCell?.(row, column, true));
+    const cell = belowTop(candidate) ? candidate : null;
     if (!cell && arg.zero && !panelOpen('pnlHistogram') && !arg.histogramOpen) {
       if (step === 'metric') return {empty: true};
       prepare.qualitySelection = {base, operation: task.operationId, field: q.field, metric, zero: true};
@@ -369,9 +389,14 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     const root = scope && one([...scope.querySelectorAll('[data-tid]')]
       .filter(el => /;EmbeddedBrowseView(?:-\d+)?$/.test(tid(el))));
     const cmp = native(root), preview = base.FPreviewController;
+    const managers = preview?.FViewManagers ?? {};
+    const active = managers[preview?.FDetailingType];
+    const views = manager => [manager?.FBrowseView, manager?.FView, manager?.FActiveView, manager];
     return [
+      ...views(active), detailControl('grdData')?.ownerCt?.Controller,
       preview?.FBrowseView, preview?.FActiveView, preview?.FView, cmp, cmp?.Controller, cmp?.ownerCt,
-      cmp?.getController?.(), cmp?.controller, cmp?.ownerCt?.controller, store?.getProxy?.(),
+      cmp?.getController?.(), cmp?.controller, cmp?.ownerCt?.controller,
+      ...Object.values(managers).filter(manager => manager !== active).flatMap(views), store?.getProxy?.(),
     ].find(candidate => candidate?.[property]);
   }
 
@@ -418,7 +443,7 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
       }
     }
     if (!Array.isArray(rows)) return null;
-    return {target, source, store, rows, mode, paging};
+    return {target, store, rows, mode, paging};
   }
 
   function readDetail(selected) {

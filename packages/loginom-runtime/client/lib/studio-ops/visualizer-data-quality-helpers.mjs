@@ -94,7 +94,7 @@ export function drawQualitySnapshot({base, items, records, panelOpen, activeTab,
   }));
   const out = {
     ready, calculating, active_tab: activeTab, units: items('btnPercentAbsolute')?.pressed ? 'absolute' : 'percent',
-    dataset_panel_collapsed: items('grdDataSetQuality')?.collapsed === true,
+    dataset_panel_collapsed: Boolean(items('grdDataSetQuality')?.collapsed),
     detail_open: panelOpen('pnlPreview'), histogram_open: panelOpen('pnlHistogram'),
     dataset, fields: fields.slice(0, q.max_rows).map(row => project('summary', row.data, quality)),
     fields_total: fields.length, fields_truncated: fields.length > q.max_rows,
