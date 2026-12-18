@@ -735,6 +735,61 @@ def frozen_action_ids(directory):
     return result
 
 
+def components_summary(directory):
+    if not directory.is_dir():
+        raise ValueError(f"{directory}: каталог карты не найден")
+    components = {}
+    unique_ids = set()
+    for path in sorted(directory.glob("components/*/actions.md")):
+        if not path.is_file():
+            continue
+        folder = path.parent.name
+        rel = path.relative_to(directory).as_posix()
+        rows = table({rel: path.read_text(encoding="utf-8", errors="replace")}, rel, ACTION)
+        tech_path = path.parent / "technical.md"
+        has_dom_passport = False
+        if tech_path.is_file():
+            tech_rel = tech_path.relative_to(directory).as_posix()
+            try:
+                has_dom_passport = validate_dom_passport(
+                    {tech_rel: tech_path.read_text(encoding="utf-8", errors="replace")},
+                    tech_rel,
+                )
+            except ValueError:
+                has_dom_passport = False
+        tested = sum(row[6] == "Подтверждено" for row in rows)
+        code_only_rows = [row for row in rows if row[6] == "Реализовано по коду"]
+        unique_ids.update(row[0] for row in rows if row[10] == "—" and row[5] != "Покрывается другим способом")
+        components[folder] = {
+            "rows": len(rows),
+            "target_required": sum(row[5] == "Требуется" for row in rows),
+            "target_uncovered": sum(
+                row[5] == "Требуется" and row[6] in ("Частично", "Подтверждённый пробел", "Не установлено")
+                for row in rows
+            ),
+            "needs_decision": sum(row[5] == "Требует решения" for row in rows),
+            "tested": tested,
+            "code_only": len(code_only_rows),
+            "implemented": tested + len(code_only_rows),
+            "partial": sum(row[6] == "Частично" for row in rows),
+            "gap": sum(row[6] == "Подтверждённый пробел" for row in rows),
+            "unknown": sum(row[6] == "Не установлено" for row in rows),
+            "has_dom_passport": has_dom_passport,
+            "code_only_ids": [{"id": row[0], "result": row[3], "evidence": row[7]} for row in code_only_rows],
+        }
+    sum_fields = ("rows", "target_required", "target_uncovered", "needs_decision", "tested", "code_only",
+                  "implemented", "partial", "gap", "unknown")
+    return {
+        "components": components,
+        "totals": {
+            "components": len(components),
+            "unique_actions": len(unique_ids),
+            "with_dom_passport": sum(item["has_dom_passport"] for item in components.values()),
+            **{field: sum(item[field] for item in components.values()) for field in sum_fields},
+        },
+    }
+
+
 def main():
     cli = argparse.ArgumentParser(description="Работа с картой возможностей Loginom Studio")
     commands = cli.add_subparsers(dest="command", required=True)
@@ -748,7 +803,9 @@ def main():
                             help="каталог замороженной карты до ревью (проверить сохранность ID и запретить новые локальные дубли)")
     validation.add_argument("--require-dom-passport", action="append", default=[], metavar="COMPONENT",
                             help="требовать раздел «Паспорт DOM / ExtJS» в technical.md для указанного компонента (или all)")
-    commands.add_parser("summary").add_argument("directory", type=Path)
+    summary = commands.add_parser("summary")
+    summary.add_argument("directory", type=Path)
+    summary.add_argument("--components", action="store_true", help="сводка покрытия по компонентам")
     selection = commands.add_parser("next")
     selection.add_argument("directory", type=Path)
     selection.add_argument("--last-loginom-merge-sha")
@@ -773,6 +830,8 @@ def main():
                 for file in args.directory.rglob("*") if file.is_file()
             }, preserved_ids(root, prefix), frozen_action_ids(args.frozen) if args.frozen else None,
                  args.require_dom_passport)
+        elif args.command == "summary" and args.components:
+            print(json.dumps(components_summary(args.directory), ensure_ascii=False, separators=(",", ":"), sort_keys=True))
         else:
             rows = index_rows((args.directory / "index.tsv").read_text(encoding="utf-8"))
             result = ({field: Counter(row[field] for row in rows) for field in ("status", "priority")}

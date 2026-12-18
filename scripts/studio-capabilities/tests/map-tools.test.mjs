@@ -1042,3 +1042,129 @@ test("lint requires A/K/LAB evidence for non-unknown Agent ratings and validates
   assert.equal(refAnchorErr.status, 1)
   assert.match(refAnchorErr.stderr, /битая ссылка или якорь.*technical\.md#нет-такого/)
 })
+
+test("summary --components reports per-component coverage, DOM passport validity, code_only_ids, and deduplicated totals", (t) => {
+  const dir = twoComponents(t, true)
+  writeFileSync(join(dir, technical), domPassportBlock() + "\n" + readFileSync(join(dir, technical), "utf8"))
+  change(
+    dir,
+    actions,
+    /[^\n]*DEMO-01[^\n]*/,
+    [
+      "| DEMO-01 | Есть строка | Выбрать | Видно выделение | Подтверждено | Требуется | Подтверждено | E01, A01 | T01 | — | — |",
+      "| DEMO-02 | Есть фильтр | Применить | Список отфильтрован | Подтверждено | Требуется | Реализовано по коду | E02, K01 | T01 | — | — |",
+      "| DEMO-03 | Есть список | Сортировать | Порядок изменён | Подтверждено | Требуется | Частично | E03, A02 | T01 | — | — |",
+      "| DEMO-04 | Есть кнопка | Сбросить | Выделение снято | Подтверждено | Покрывается другим способом | Подтверждённый пробел | E04, A03 | T01 | DEMO-01 | — |",
+      "| DEMO-05 | Есть подсказка | Навести | Показан текст | Подтверждено | Не требуется | Не установлено | E05 | T01 | kit decision example | — |",
+    ].join("\n"),
+  )
+  change(
+    dir,
+    "components/other/actions.md",
+    /[^\n]*OTHER-01[^\n]*/,
+    [
+      "| OTHER-01 | Есть строка | Выбрать | Видно выделение | Подтверждено | Требуется | Подтверждено | E01, A01 | T01 | — | DEMO-01 |",
+      "| OTHER-02 | Спорная кнопка | Открыть | Открыт диалог | Подтверждено | Требует решения | Подтверждённый пробел | E02, A01 | T01 | Открытый вопрос | — |",
+      "| OTHER-03 | Новая опция | Проверить | Состояние видно | Подтверждено | Требуется | Не установлено | E03 | T01 | — | — |",
+    ].join("\n"),
+  )
+
+  const expected = {
+    components: {
+      demo: {
+        rows: 5,
+        target_required: 3,
+        target_uncovered: 1,
+        needs_decision: 0,
+        tested: 1,
+        code_only: 1,
+        implemented: 2,
+        partial: 1,
+        gap: 1,
+        unknown: 1,
+        has_dom_passport: true,
+        code_only_ids: [{ id: "DEMO-02", result: "Список отфильтрован", evidence: "E02, K01" }],
+      },
+      other: {
+        rows: 3,
+        target_required: 2,
+        target_uncovered: 1,
+        needs_decision: 1,
+        tested: 1,
+        code_only: 0,
+        implemented: 1,
+        partial: 0,
+        gap: 1,
+        unknown: 1,
+        has_dom_passport: false,
+        code_only_ids: [],
+      },
+    },
+    totals: {
+      components: 2,
+      rows: 8,
+      unique_actions: 6,
+      target_required: 5,
+      target_uncovered: 2,
+      needs_decision: 1,
+      tested: 2,
+      code_only: 1,
+      implemented: 3,
+      partial: 1,
+      gap: 2,
+      unknown: 2,
+      with_dom_passport: 1,
+    },
+  }
+
+  const result = run(dir, "summary", "--components", dir)
+  assert.equal(result.status, 0, result.stderr)
+  const parsed = JSON.parse(result.stdout)
+  assert.deepEqual(parsed, expected)
+  assert.equal("ready_for_dev" in parsed.components.demo, false)
+  assert.equal("ready_for_dev" in parsed.components.other, false)
+  assert.equal("ready_for_dev" in parsed.totals, false)
+
+  // Ordinary summary without --components keeps the legacy index.tsv JSON format.
+  const plain = run(dir, "summary", dir)
+  assert.equal(plain.status, 0, plain.stderr)
+  assert.deepEqual(JSON.parse(plain.stdout), {
+    status: { "Поддержано": 1 },
+    priority: { 2: 1 },
+  })
+
+  // Malformed or empty DOM passport heading must report has_dom_passport: false.
+  const otherTech = join(dir, "components/other/technical.md")
+  const baseOtherTech = readFileSync(otherTech, "utf8")
+  for (const broken of [
+    "## Паспорт DOM / ExtJS\n\n" + baseOtherTech,
+    domPassportBlock({ controls: "| Диалог примера | Поле имени | — | Ввод текста |" }) + "\n" + baseOtherTech,
+  ]) {
+    writeFileSync(otherTech, broken)
+    const malformed = run(dir, "summary", "--components", dir)
+    assert.equal(malformed.status, 0, malformed.stderr)
+    const malformedParsed = JSON.parse(malformed.stdout)
+    assert.equal(malformedParsed.components.other.has_dom_passport, false)
+    assert.equal(malformedParsed.totals.with_dom_passport, 1)
+  }
+
+  // Missing technical.md also reports has_dom_passport: false.
+  rmSync(otherTech)
+  const missingTech = run(dir, "summary", "--components", dir)
+  assert.equal(missingTech.status, 0, missingTech.stderr)
+  assert.equal(JSON.parse(missingTech.stdout).components.other.has_dom_passport, false)
+
+  // summary --components works even without index.tsv in the map directory.
+  rmSync(join(dir, "index.tsv"))
+  const withoutIndex = run(dir, "summary", "--components", dir)
+  assert.equal(withoutIndex.status, 0, withoutIndex.stderr)
+  assert.deepEqual(JSON.parse(withoutIndex.stdout), expected)
+
+  // Covered component with leftover non-target gap/unknown rows must report target_uncovered === 0.
+  change(dir, actions, "| DEMO-03 | Есть список | Сортировать | Порядок изменён | Подтверждено | Требуется | Частично |",
+    "| DEMO-03 | Есть список | Сортировать | Порядок изменён | Подтверждено | Требуется | Подтверждено |")
+  const covered = JSON.parse(run(dir, "summary", "--components", dir).stdout)
+  assert.equal(covered.components.demo.target_uncovered, 0)
+  assert.equal(covered.components.demo.gap, 1)
+  assert.equal(covered.components.demo.unknown, 1)
+})
