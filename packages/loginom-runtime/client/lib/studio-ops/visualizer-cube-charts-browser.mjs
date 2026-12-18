@@ -1,5 +1,5 @@
 // Serialized with createCubeSurface. All chart lookups stay within the bound Cube.
-export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg }) {
+export async function cubeChartsSurface({ base, root, clear, isPauseMask, rt, task, step, arg }) {
   const q = task.parameters;
   const controller = base.FCubeChartController;
   if (!Array.isArray(controller?.FCharts) || base.FStatus !== 4 && !base.FCachedCubeView?.FSuspendUpdate) return null;
@@ -117,7 +117,8 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
   const ready = () => clear() || ownedWarningsOnly();
   if (step === 'chart_target') {
     const overlay = rt.classifyOverlays();
-    return onlyChartWarnings(overlay) ? overlay.blockingMasks : null;
+    const warnings = overlay.blockingMasks.filter(mask => !isPauseMask?.(mask));
+    return onlyChartWarnings(overlay) && warnings.length ? warnings : null;
   }
   if (step === 'chart_breadcrumb') {
     if (!ready()) return null;
@@ -445,7 +446,7 @@ export async function cubeChartsSurface({ base, root, clear, rt, task, step, arg
 
   function onlyChartWarnings(overlay) {
     return !overlay.foreignDialogs.length && !overlay.menus.length && overlay.blockingMasks.every(mask =>
-      isLimitWarning(rt.text(mask)) && entries.some(entry => panelRoot(entry)?.contains(mask)));
+      isPauseMask?.(mask) || (isLimitWarning(rt.text(mask)) && entries.some(entry => panelRoot(entry)?.contains(mask))));
   }
 
   function seriesPoint(value) {

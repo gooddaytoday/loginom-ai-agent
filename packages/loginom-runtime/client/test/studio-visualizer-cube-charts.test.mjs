@@ -218,6 +218,14 @@ function createCubeChartsFixture() {
     else views.remove();
     graphRoot.style.display = open ? 'none' : '';
   }
+  function pauseCube() {
+    base.FCachedCubeView = { FSuspendUpdate: true };
+    const pivot = addElement(root, 'div', {
+      tid: viewsTid + ';CubeView;cmpPivotGrid',
+      className: 'bg-viewers-cube-monochrome x-item-disabled',
+    });
+    addElement(pivot, 'div', { className: 'x-mask x-border-box' });
+  }
 
   let sequence = 0;
   async function run(parameters, pageOverrides = {}) {
@@ -248,7 +256,7 @@ function createCubeChartsFixture() {
   }
   return {
     run, writes, fields, charts, chartController: base.FCubeChartController, showCloseConfirm, addElement, base, root, views,
-    globals, showCube, graphRoot,
+    globals, showCube, graphRoot, pauseCube,
     addLoadingMask: () => addElement(root, 'div', { className: 'x-mask' }),
   };
 }
@@ -279,24 +287,30 @@ test('Cube chart read and configure return to the scenario under a chart limit w
   assert.equal(graphRoot.style.display, '');
 });
 
-test('Cube chart read waits for a temporary mask during target inspection', async () => {
-  const { run, charts, addElement } = createCubeChartsFixture();
+test('Paused Cube chart read admits its limit warning and waits for a foreign mask', async () => {
+  const { run, charts, addElement, pauseCube } = createCubeChartsFixture();
   await run({ action: 'add' });
+  pauseCube();
   const panel = charts[0].Panel.el.dom;
   addElement(panel, 'div', { className: 'x-mask-msg', text: 'Превышено допустимое число точек' });
   const loading = addElement(panel, 'div', { className: 'x-mask-msg', text: 'Загрузка…' });
   const result = await run({ action: 'read' }, {
-    waitForTimeout() { loading.remove(); },
+    waitForTimeout(ms) {
+      if (loading.isConnected) loading.remove();
+      else return new Promise(resolve => setTimeout(resolve, ms));
+    },
   });
+  assert.equal(loading.isConnected, false);
   assert.equal(result.charts[0].truncated_points, true);
 });
 
-test('Cube chart delete allows limit warnings and the ViewsForm mask while waiting for a foreign mask', async () => {
-  const { run, charts, chartController, showCloseConfirm, addElement, views, graphRoot } = createCubeChartsFixture();
+test('Paused Cube chart delete confirms through its limit warning and waits for a foreign mask', async () => {
+  const { run, charts, chartController, showCloseConfirm, addElement, views, graphRoot, pauseCube } =
+    createCubeChartsFixture();
   await run({ action: 'add' });
+  pauseCube();
   const [target] = charts;
   const panel = target.Panel.el.dom;
-  addElement(panel, 'div', { className: 'x-mask-msg', text: 'Превышено допустимое число точек' });
   const calls = [];
   let prompt, confirm, foreignMask;
   chartController.DeleteChart = async entry => {
@@ -305,6 +319,7 @@ test('Cube chart delete allows limit warnings and the ViewsForm mask while waiti
     await new Promise(resolve => {
       prompt = showCloseConfirm(views, { message: 'Вы действительно хотите удалить диаграмму "Диаграмма"?' });
       prompt.yesButton.textContent = 'Удалить';
+      addElement(panel, 'div', { className: 'x-mask-msg', text: 'Превышено допустимое число точек' });
       foreignMask = addElement(panel, 'div', { className: 'x-mask-msg', text: 'Загрузка…' });
       confirm = resolve;
     });
