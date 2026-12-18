@@ -80,13 +80,13 @@ test('plain GET accepts an empty query list and no table input through schema an
  assert.throws(()=>validateRestRequestParameters(parameters(),'request',{...request,inputs:[]}),/one table input/);
 });
 test('REST response Content-Type is an explicit optional connection setting',()=>{
- for(const response_content_type of ['application/json','text/html','text/plain','*/*']){
+ for(const response_content_type of ['application/json','text/html','text/plain','*/*','application/xml','text/html; charset=utf-8']){
   const p=parameters();p.connection.response_content_type=response_content_type;
   assert.doesNotThrow(()=>validateRestRequestParameters(p,'request',request));
   delete p.connection.base_url;
   assert.doesNotThrow(()=>validateRestRequestParameters(p,'request',request));
  }
- for(const response_content_type of [null,true,1,'','application/xml','text/html; charset=utf-8','text/*']){
+ for(const response_content_type of [null,true,1,'','text/*','*/json']){
   const p=parameters();p.connection.response_content_type=response_content_type;
   assert.throws(()=>validateRestRequestParameters(p,'request',request),/response_content_type/);
  }
@@ -144,6 +144,12 @@ for(const name of ['X-Api-Key','api-key','X-Auth-Token','x-access-token','X-CSRF
 test('C2 refuses credential header before mutation: '+name,()=>{
  assert.throws(()=>validateRestRequestParameters({...parameters(),headers:[{name,value:'private'}]},'request',request),/credential headers/);
 });
+test('C2 refuses credential literals under otherwise permitted names',()=>{
+ for(const value of ['Bearer fixture~label','prefix Basic dGVzdC1sYWJlbA==']){
+  const headers=[{name:'X-Custom',value}];
+  assert.throws(()=>validateRestRequestParameters({...parameters(),headers},'request',request),/credential header values/);
+ }
+});
 for(const name of ['Content-Type','content-length','HOST'])test('C2 refuses native transport header before mutation: '+name,()=>{
  assert.throws(()=>validateRestRequestParameters({...parameters(),headers:[{name,value:'override'}]},'request',request),/transport headers/);
 });
@@ -155,18 +161,49 @@ for(const method of ['POST','PUT','PATCH'])test('C5 validates raw XML bodies for
  const p={connection:{name:'XML',method,request_content_type:'application/xml'},query_parameters:[],body_field:'Body'};
  assert.equal(new AjvJsonSchemaValidator().getValidator(restRequestParametersSchema)(p).valid,true);
  assert.doesNotThrow(()=>validateRestRequestParameters(p,'request',request));
- for(const request_content_type of ['text/xml','*/*','application/xml; charset=UTF-8'])
+ for(const request_content_type of ['text/xml','application/xml; charset=UTF-8'])
+  assert.doesNotThrow(()=>validateRestRequestParameters({...p,connection:{...p.connection,request_content_type}},'request',request));
+ for(const request_content_type of ['*/*','text/*','application/xml;\ncharset=UTF-8'])
   assert.throws(()=>validateRestRequestParameters({...p,connection:{...p.connection,request_content_type}},'request',request),/request_content_type/);
 });
 test('C5 public readback accepts observed MIME values with simulation and variable headers',()=>{
  const validate=new AjvJsonSchemaValidator().getValidator(nodeApplyResultSchema.properties.configuration.properties.readback);
- for(const response_content_type of ['application/json','text/html','text/plain','*/*']){
+ const legacy={url_mode:'query',authentication:'none',verify_server_certificate:true,request_content_type:'application/xml'};
+ const reused={verify_server_certificate:false,request_content_type:'application/vnd.lab+json',response_content_type:'application/xml'};
+ const cases=['application/json','text/html','text/plain','*/*'].map(response_content_type=>({...legacy,response_content_type}));
+ for(const [authentication,timeout_ms] of ['none','user_password','basic','oauth','client_cert_files'].map((mode,i)=>[mode,i===4?2147483647:i])){
+  for(const url_mode of ['segments','replace'])cases.push({...reused,authentication,timeout_ms,url_mode});
+ }
+ for(const settings of cases){
   const node={document_id:'d',workflow_id:'w',node_id:'n'};
-  const connection={name:'XML',base_url:'https://httpbin.org/anything',method:'POST',url_mode:'query',authentication:'none',verify_server_certificate:true,query_parameters:[],reference_node_id:'ref',request_content_type:'application/xml',response_content_type};
-  const phases=[{phase:'configure',status:'verified',receipt_id:'c5:configure',value:{configuration:{verified:true,node_context:node,method:'POST',body_field:'Body',query_parameters:[],connection,simulation:{enabled:false,file_path:''},headers:[{name:'X-Cycle',value:{variable:'Cycle'}}]}}},
+  const connection={name:'XML',base_url:'https://example.invalid/anything',method:'POST',
+   query_parameters:['id'],reference_node_id:'ref',...settings};
+  const phases=[{phase:'configure',status:'verified',receipt_id:'c5:configure',value:{configuration:{verified:true,node_context:node,method:'POST',body_field:'Body',query_parameters:[{name:'id',field:'ItemID'}],connection,produce_error_descriptions:true,simulation:{enabled:false,file_path:''},headers:[{name:'X-Cycle',value:{variable:'Cycle'}}]}}},
    {phase:'node_finish',status:'verified',receipt_id:'c5:node_finish',value:{settings_applied:true,mode:'done',node_context:node}}];
   const readback=restRequestReadback({node,phases,operation_id:'c5'});
   assert.deepEqual(readback.connection,connection);
-  assert.equal(validate(readback).valid,true,JSON.stringify(validate(readback).errors));
+  assert.equal(validate(readback).valid,true,`readback for ${settings.url_mode}/${settings.authentication}`);
+  for(const invalid of [{authentication:'client_cert_store'},{verify_server_certificate:0},
+   {timeout_ms:-1},{timeout_ms:1.5},{timeout_ms:2147483648},{request_content_type:'*/*'},
+   {response_content_type:'application/xml;\ncharset=UTF-8'},{password:'example'}]){
+   assert.equal(validate({...readback,connection:{...connection,...invalid}}).valid,false);
+  }
+ }
+});
+
+test('REST reuses the saved method with a body, custom MIME types and timeout',()=>{
+ const validate=new AjvJsonSchemaValidator().getValidator(restRequestParametersSchema);
+ const p={connection:{name:'Echo',request_content_type:'application/vnd.lab+json',response_content_type:'application/xml',timeout_ms:2147483647},query_parameters:[],body_field:'Body'};
+ assert.equal(validate(p).valid,true);
+ assert.doesNotThrow(()=>validateRestRequestParameters(p,'request',request));
+ assert.doesNotThrow(()=>validateRestRequestParameters({...p,connection:{name:'Echo'}},'request',request));
+ assert.throws(()=>validateRestRequestParameters(p,'request',{...request,inputs:[]}),/table input/);
+ for(const method of ['GET','DELETE'])
+  assert.throws(()=>validateRestRequestParameters({...p,connection:{...p.connection,method}},'request',request),/request_content_type/);
+ for(const patch of [{request_content_type:'*/*'},{response_content_type:'application/json;\u0001x'},
+  {timeout_ms:-1},{timeout_ms:1.5},{timeout_ms:2147483648},{auth:{mode:'basic'}}]){
+  const rejected={...p,connection:{...p.connection,...patch}};
+  assert.equal(validate(rejected).valid,false);
+  assert.throws(()=>validateRestRequestParameters(rejected,'request',request));
  }
 });
