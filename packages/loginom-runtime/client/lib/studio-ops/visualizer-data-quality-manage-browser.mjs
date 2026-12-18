@@ -43,7 +43,8 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
     binding.id=task.operationId;
     return id;
   }
-  if (!step.startsWith('dq_')) return shared();
+  const exportBack=step==='views_crumb' && q.action==='export' && Boolean(view);
+  if (!step.startsWith('dq_') && !exportBack) return shared();
 
   const {model,prefix,prepare}=rt.requireSession({allowNested:true});
   const binding=prepare.chartManageBinding;
@@ -117,10 +118,12 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
     const nodes=buffer?.Nodes;
     if (!Array.isArray(nodes) || !nodes.length) return {refusal:'DQ_CLIPBOARD_EMPTY'};
     const wrongSource={refusal:'VISUALIZER_CARD_NOT_FOUND'};
+    const qualityVendor=globalThis.bg?.IBGQualityViewVendor;
+    if (!qualityVendor) return wrongSource;
     try {
       for (const node of nodes) {
         const vendor=await node?.get_Vendor?.();
-        if (vendor?.constructor?.name!=='QualityViewVendor') return wrongSource;
+        if (!await vendor?.QueryInterface?.(qualityVendor)) return wrongSource;
       }
       const expectedCount=nodes.length;
       if (!buffer.Cut) return arg?wrongSource:{cut:false,expectedCount};
@@ -147,9 +150,26 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
   }
   const base=desc?.BaseView, scope=base?.FView?.el?.dom;
   if (!selected || model.FActiveViewGuid!==view || base?.constructor?.name!=='QualityView'
-    || base.FStatus!==4 || !visible(scope) || !root.contains(scope)) return null;
-  if (step==='dq_ready') return clear && !base.FCalculating && {ready:base.FReadyFlag===true};
-  if (step==='dq_calculate') return clear && {point:point(control(scope,'btnCalculateQualityStatistics'))};
+    || base.FStatus!==4 || !visible(scope) || !root.contains(scope)) return exportBack?shared():null;
+  if (exportBack || step==='dq_ready' || step==='dq_calculate') {
+    // Before calculation, Studio keeps a placeholder mask on the empty overview.
+    const emptyOverviewMask=base.FReadyFlag===false && !base.FCalculating
+      && !overlays.dialogs.length && !overlays.menus.length && overlays.blockingMasks.every(mask=>{
+        if (!mask.matches('.x-mask:not(.x-mask-msg)') || text(mask) || !scope.contains(mask)) return false;
+        const grid=mask.closest('.empty-mask');
+        return (scope.contains(grid) && ends(grid,'grdOverviewFields'))
+          || ends(mask.parentElement,'grdOverviewFields;grd-1');
+      });
+    const dqClear=clear || emptyOverviewMask;
+    if (exportBack) {
+      if (clear || !dqClear) return shared();
+      return viewsSurface({...rt,classifyOverlays:()=>({
+        ...overlays,blockingMasks:[],hasBlockingOverlay:false,
+      })},state,reportSurface);
+    }
+    if (step==='dq_ready') return dqClear && !base.FCalculating && {ready:base.FReadyFlag===true};
+    return dqClear && {point:point(control(scope,'btnCalculateQualityStatistics'))};
+  }
   if (step==='dq_calculated') return clear && !base.FCalculating && base.FReadyFlag===true;
   if (step==='dq_tab' || step==='dq_tab_active') {
     const tabs={summary:'btnOverview',discrete:'btnDiscreteFields',continuous:'btnContinueFields'};

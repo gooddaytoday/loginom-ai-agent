@@ -8,8 +8,6 @@ export async function qualityReportSurface(rt,context,reportSurface) {
     await model.DoShowNode(model.FReports);
     return true;
   }
-  if (step==='report_show_button' && arg?.path?.length>1 && canOpenRoot && menuClear)
-    return {disabled:false,hasMenu:false,point:{openReportsRoot:true}};
   if (step==='report_hide_context_menu') {
     if (!reports) return null;
     globalThis.Ext?.menu?.Manager?.hideAll?.();
@@ -24,6 +22,13 @@ export async function qualityReportSurface(rt,context,reportSurface) {
     }),arg);
     const cmp=rt.native(item);
     if (cmp?.disabled || cmp?.isDisabled?.()) return {disabled:true};
+  }
+  if (arg?.path?.length>1 && canOpenRoot && menuClear) {
+    // Studio 7.4.2 omits nested placements from Show in Reports.
+    if (step==='report_show_button' && result?.disabled===true)
+      return {disabled:false,hasMenu:false,point:{openReportsRoot:true}};
+    if (step==='report_show_choice' && result?.point===null)
+      return {point:{openReportsRoot:true}};
   }
   if (step!=='report_inventory' || !result?.rows) return result;
   const target=binding.reportTarget.id;
@@ -44,7 +49,8 @@ export async function runQualityReport(page,task,ui,view,runReport) {
   const {action,group_path}=task.parameters;
   const createdIntermediatePaths=[];
   let menuDepth;
-  const waitForPath=(path,step,arg)=>ui.wait(step,step==='report_show_button'?{path}:arg);
+  const waitForPath=(path,step,arg)=>ui.wait(step,
+    step==='report_show_button' || step==='report_show_choice'?{...arg,path}:arg);
   const wait=async(step,arg)=>{
     const item=await waitForPath(group_path,step,arg);
     if (step==='report_add_item') menuDepth=arg.path.length;

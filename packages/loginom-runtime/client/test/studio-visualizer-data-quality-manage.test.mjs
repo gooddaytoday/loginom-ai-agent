@@ -67,6 +67,17 @@ test('explicit duplicate addition, rename, clone, copy, cut, paste and scoped de
   assert.equal((await f.run({action:'card_paste'})).error?.code,'DQ_CLIPBOARD_EMPTY');
 });
 
+test('pastes a single Quality card copied through the vendor RPC proxy',async t=>{
+  const f=await fixture(t);
+  await success(f,'card_copy',{view_guid:first});
+
+  const {pasted_view_guids}=await success(f,'card_paste');
+
+  assert.equal(pasted_view_guids.length,1);
+  assert.notEqual(pasted_view_guids[0],first);
+  assert.deepEqual(f.cardsByPort()[0],[first,...pasted_view_guids]);
+});
+
 test('refuses a mixed Cut clipboard before opening Paste or moving either card',async t=>{
   const f=await fixture(t,{other:true,mixedClipboard:true});
   const before=f.cardsByPort();
@@ -194,6 +205,33 @@ test('opens a nested placement from the Reports root when the context menu omits
   assert.equal(result.reports_total,1);
 });
 
+test('nested report reload waits for the source menu before falling back to the Reports root',async t=>{
+  let deferMenu=false;
+  const f=await fixture(t,{omitNestedReports:true,deferSourceMenu:()=>deferMenu});
+  const group_path=['Quality','Weekly'];
+  await success(f,'report_add',{view_guid:first,group_path});
+  deferMenu=true;
+
+  const result=await success(f,'report_reload',{view_guid:first,group_path});
+
+  assert.equal(result.reloaded,true);
+  assert.deepEqual(result.group_path,group_path);
+  assert.deepEqual(f.waitedSteps,['report_show_button']);
+});
+
+test('opens the nested report from the root when the choices omit its top-level group',async t=>{
+  const f=await fixture(t,{omitNestedReports:true});
+  const group_path=['Quality','Weekly'];
+  await success(f,'report_add',{view_guid:first,group_path});
+  await success(f,'report_add',{view_guid:first,group_path:[]});
+  await success(f,'report_add',{view_guid:first,group_path:['Other']});
+
+  const result=await success(f,'report_show',{view_guid:first,group_path});
+
+  assert.deepEqual(result.group_path,group_path);
+  assert.equal(result.reports_total,1);
+});
+
 test('refuses disabled report reload without waiting for the disabled command',async t=>{
   const f=await fixture(t,{disabledReload:true});
   await success(f,'report_add',{view_guid:first});
@@ -204,8 +242,8 @@ test('refuses disabled report reload without waiting for the disabled command',a
   assert.deepEqual(f.waitedSteps,[]);
 });
 
-test('CheckedMenu selects XLSX/HTML before the main QualityView click',async t=>{
-  const f=await fixture(t);
+test('CheckedMenu selects XLSX/HTML after calculating a QualityView with an empty overview mask',async t=>{
+  const f=await fixture(t,{overviewMask:true});
   for (const [format,target] of [['xlsx','continuous'],['html','summary'],['xlsx','discrete']]) {
     const patch={format,target,file_name:target,operation_id:'export-'+target};
     const output=await success(f,'export',patch);
@@ -225,6 +263,26 @@ test('CheckedMenu selects XLSX/HTML before the main QualityView click',async t=>
   ]);
   assert.equal(f.downloadDeletes(),3);
   assert.ok((await f.exportFiles()).every(name=>!name.startsWith('.tmp-')));
+});
+
+test('an empty overview mask permits export to refuse when calculation is disabled',async t=>{
+  const f=await fixture(t,{overviewMask:true});
+  const result=await f.run({action:'export',format:'xlsx',calculate_if_needed:false});
+  assert.equal(result.error?.code,'DQ_EXPORT_UNAVAILABLE');
+  assert.deepEqual(f.waitedSteps,[]);
+  assert.deepEqual(f.exportSteps,[]);
+  assert.equal(f.downloads(),0);
+});
+
+test('a loading message or a mask outside the overview grid still blocks calculation',async t=>{
+  for (const blockingMask of ['loading','outside']) {
+    const f=await fixture(t,{overviewMask:true,blockingMask});
+    const result=await f.run({action:'export',format:'xlsx'});
+    assert.equal(result.error?.message,'DQ_MANAGE_UNCONFIRMED (stage=dq_ready)');
+    assert.equal(f.waitedSteps[0],'dq_ready');
+    assert.deepEqual(f.exportSteps,[]);
+    assert.equal(f.downloads(),0);
+  }
 });
 
 test('detail targets the embedded table and supports a field and metric selection',async t=>{
@@ -357,7 +415,7 @@ async function fixture(t,options={}) {
   const dom=el=>({el:{dom:el}});
   let seq=0, operation=0, downloaded=0, downloadDeletes=0, qualityEntries=0, menuIds=0, confirmations=0;
   let viewsRoot, reportRoot, currentReport, qualityRoot, clipboard, dialog, editor, edit, selected=[], control=false;
-  let resolveDownload, lost=options.disconnect, lastStep, completePaste;
+  let resolveDownload, lost=options.disconnect, lastStep, completePaste, pendingSourceMenu;
   const exportSteps=[];
   const menus=[];
   const sourceClicks=[], waitedSteps=[];
@@ -402,10 +460,13 @@ async function fixture(t,options={}) {
   class QualityView {}
   const sourceRows=new Map(options.empty?[]:[[first,{name:'Качество данных',port:0,node:'source'}]]);
   if (options.other) sourceRows.set(second,{name:'Chart',port:0,node:'source',other:true});
+  globals.bg.IBGQualityViewVendor=Symbol('IBGQualityViewVendor');
   function makeClipboard(cut,ids) {
     return {Cut:cut,Nodes:ids.map(id=>({
       get_Guid:async()=>id,
-      get_Vendor:async()=>sourceRows.get(id)?.other?new ChartViewVendor():new QualityViewVendor(),
+      get_Vendor:async()=>({
+        QueryInterface:async iface=>iface===globals.bg.IBGQualityViewVendor && !sourceRows.get(id)?.other,
+      }),
     }))};
   }
   if (options.mixedClipboard) clipboard=makeClipboard(true,[first,second]);
@@ -434,6 +495,7 @@ async function fixture(t,options={}) {
   const crumb=el(body,crumbTid,graphOnly,{ext:{_node:{data:{node:workflow}}}});
 
   function drawCards(root,model,rows,ports) {
+    const {deferSourceMenu}=options;
     if (!rows.size && options.empty) return;
     model.FViewDescList={};
     for (const [id,row] of rows) {
@@ -447,7 +509,10 @@ async function fixture(t,options={}) {
         selected=control?[...selected,id]:[id];
         sourceClicks.push(options?.button??'left');
         model.Items.btnAddToReports.disabled=false;
-        if (options?.button==='right') sourceContext(id);
+        if (options?.button==='right') {
+          if (deferSourceMenu?.()) pendingSourceMenu=()=>sourceContext(id);
+          else sourceContext(id);
+        }
       },{text:row.name});
     }
   }
@@ -499,7 +564,11 @@ async function fixture(t,options={}) {
     const model=Object.assign(new ViewsForm(),{FView:dom(viewsRoot),FModelNode:node.data,FCardsContextMenu:{},Items:{},FPortList:{}});
     controller.FController=model;
     model.FReports=reportsTree;
-    model.DoShowNode=group=>openReport(group);
+    model.DoShowNode=group=>{
+      openReport(group);
+      // A late menu can still appear after navigation has already started.
+      flushSourceMenu();
+    };
     for (const [index,port] of ports.entries()) {
       const panel=el(viewsRoot,viewsTid+';cntPorts;'+port.FGuid);
       model.FPortList[port.FGuid]={Panel:{...dom(panel),title:'Port '+index}};
@@ -599,6 +668,15 @@ async function fixture(t,options={}) {
     const grids=Object.fromEntries(Object.entries({
       summary:'grdOverviewFields',discrete:'grdDiscreteFields',continuous:'grdContinueFields',
     }).map(([target,tid])=>[target,el(qualityRoot,viewTid+';'+tid,undefined,{ext:{}})]));
+    let overviewMask;
+    if (options.overviewMask && !base.FReadyFlag) {
+      const grid=el(grids.summary,viewTid+';grdOverviewFields;grd-1',undefined,{
+        className:'x-panel grid-quality-overview empty-mask',
+      });
+      overviewMask=el(grid,null,undefined,{className:'x-mask x-border-box'});
+      if (options.blockingMask==='loading') el(grid,null,undefined,{className:'x-mask-msg'});
+      if (options.blockingMask==='outside') el(qualityRoot,null,undefined,{className:'x-mask'});
+    }
     function summaryRow(index,label) {
       const row=el(grids.summary,null,undefined,{tag:'tr'});
       el(row,viewTid+';colOverviewIndex',undefined,{tag:'td',text:String(index)});
@@ -650,6 +728,7 @@ async function fixture(t,options={}) {
     el(toolbar,viewTid+';btnCalculateQualityStatistics',()=>{
       exportSteps.push('calculate');
       base.FReadyFlag=true;
+      overviewMask?.remove();
       main.disabled=Boolean(options.exportDisabled);
     });
     function makeExport(root,tid,detail) {
@@ -741,6 +820,11 @@ async function fixture(t,options={}) {
     ];
   }
 
+  function flushSourceMenu() {
+    const open=pendingSourceMenu;
+    pendingSourceMenu=null;
+    open?.();
+  }
   function sourceContext(id) {
     dismiss();
     const placements=group=>[
@@ -823,6 +907,10 @@ async function fixture(t,options={}) {
     },
     async waitForTimeout() {
       waitedSteps.push(lastStep);
+      if (lastStep==='report_show_button' && pendingSourceMenu) {
+        flushSourceMenu();
+        return;
+      }
       if (lastStep==='dq_pasted' && completePaste) {
         const complete=completePaste;
         completePaste=null;
