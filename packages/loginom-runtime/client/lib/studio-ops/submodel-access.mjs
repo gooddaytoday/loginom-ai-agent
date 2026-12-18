@@ -293,14 +293,36 @@ async function accessStep({task,step,deadline},studioBrowserRuntime) {
     [/Элемент с именем .* уже существует/,'ACCESS_NAME_DUPLICATE_IN_SCOPE'],
     [/Пакет уже содержит опубликованный узел с именем/,'ACCESS_PUBLISHED_NAME_DUPLICATE'],
   ];
-  const rejection=(popup && record.modified || ownedWizard && kind==='execute' && record.nextAt) && one(dialogs.flatMap(dialog=>{
+  const checkingExecuteRefusal=ownedWizard && kind==='execute' && record.nextAt && !record.advanced;
+  const errorBox=checkingExecuteRefusal && b.ext?.errormessage?.ErrorMsg?.FInstance?.FMessageBox;
+  const errorRoot=errorBox?.el?.dom;
+  const rejection=(popup && record.modified || checkingExecuteRefusal) && one(dialogs.flatMap(dialog=>{
     const button=buttonIn(dialog,'msgbox;tlb;ok');
     const message=['msgbox;cnt;cnt;cmp','msgbox;cnt;cnt;txt','msgbox;cnt;cnt;MessagesView','msgbox;cnt;cnt']
       .map(tid=>buttonIn(dialog,tid)?.textContent?.trim()).find(Boolean);
-    const title=buttonIn(dialog,'msgbox;p.h;p.t')?.textContent?.trim();
-    const forbidden=ownedWizard && !record.advanced && title==='Переход запрещен'
-      && /^Выполнение компонента .+ не разрешено[.!]?$/.test(message?.replace(/\s+/g,' ')??'');
-    const code=forbidden?'SUBMODEL_EXEC_FORBIDDEN':popup && message && validationMessages.find(([pattern])=>pattern.test(message))?.[1];
+    if (checkingExecuteRefusal) {
+      const native=dialog===errorRoot;
+      const title=buttonIn(dialog,'msgbox;p.h;p.t')?.textContent?.trim()
+        || (native && (errorBox.cfg?.title ?? errorBox.title ?? dialog.querySelector?.('.x-title-text')?.textContent?.trim()));
+      const rawText=(dialog.innerText??dialog.textContent??'').replace(/\s+/g,' ').trim();
+      const forbiddenTitle=/Переход запрещ[её]н/i;
+      if (forbiddenTitle.test(title??'') || native && forbiddenTitle.test(rawText)) {
+        const forbiddenMessage=/Выполнение компонента .+ не разрешено[.!]?/;
+        const match=message?.replace(/\s+/g,' ').match(forbiddenMessage) ?? rawText.match(forbiddenMessage);
+        if (match) {
+          let ok=button;
+          if (!ok && native) {
+            const nativeOk=(errorBox.getButton?.('ok')??errorBox.msgButtons?.ok)?.el?.dom;
+            ok=visible(nativeOk) && dialog.contains(nativeOk) ? nativeOk
+              : one([...dialog.querySelectorAll('.x-btn,button,[role="button"]')].filter(e=>
+                visible(e) && /^(?:OK|ОК)$/i.test((e.innerText??e.textContent??'').trim())))
+                ?? dialog.querySelector?.('.x-tool-close');
+          }
+          return ok?[{dialog,button:ok,error:{code:'SUBMODEL_EXEC_FORBIDDEN',message:match[0]}}]:[];
+        }
+      }
+    }
+    const code=popup && message && validationMessages.find(([pattern])=>pattern.test(message))?.[1];
     return button && code?[{dialog,button,error:{code,message}}]:[];
   }));
   require(dialogs.every(e=>e===popup || e===closePrompt || e===deactivationPrompt || e===rejection?.dialog || ownedWizard && e===wizardRoot),
@@ -338,15 +360,19 @@ async function accessStep({task,step,deadline},studioBrowserRuntime) {
     return null;
   }
 
-  const masked=()=>find('.bg-mask-message,.x-mask-msg').length>0;
+  const isWizardRootMask=e=>ownedWizard && e===wizardRoot
+    && e.matches?.('.bg-mask-message:not(.x-mask):not(.x-mask-msg)');
+  const masked=()=>find('.bg-mask-message,.x-mask-msg')
+    .some(e=>!((closePrompt || rejection) && isWizardRootMask(e)));
   if (rejection) {
     if (step==='visibility_result') return {error:rejection.error};
     if (step==='done' && rejection.error.code==='SUBMODEL_EXEC_FORBIDDEN') {
       record.modified=false;
       return {error:rejection.error};
     }
-    if (step==='dismiss' && !record.messageDismissed && enabled(rejection.button)) {
-      record.messageDismissed=true;
+    if (step==='dismiss' && (!checkingExecuteRefusal || !masked())
+      && Date.now()-(record.messageDismissedAt??-Infinity)>=1200 && enabled(rejection.button)) {
+      record.messageDismissedAt=Date.now();
       click(rejection.button);
     }
     if (step!=='affected') return null;

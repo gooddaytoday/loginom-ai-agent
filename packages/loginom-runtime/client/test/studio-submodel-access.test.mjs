@@ -27,7 +27,8 @@ const emptyTreeFilters = [
 function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=false, beforeConfirm,
   svgOverlay=false, selectionOverlay=false, overlayAction, initiallySelected=true, popupTid='frmSelectVisibilityForm',
   delayedRadio=false, radioInputOnly=false, visibilityFailure, nativeWizardTree=false, lazyBranches=false, treeFilters, searchText='', pickFailure,
-  closeDelayMs=0, closeMaskMs=0, loseFirstCloseClicks=false, wizardOpenDelay=0, interruptOpening=false, targetProof, readOnly=false,
+  closeDelayMs=0, closeMaskMs=0, maskedWizardRoot=false, extraConfirmMask, loseFirstCloseClicks=false,
+  wizardOpenDelay=0, interruptOpening=false, targetProof, readOnly=false,
   nameError, nodeClass=Object, nodeTypes, nextRefusal, guidReadOnly=true, guidReadOnlyOnInput=false, activateOnMenu=false,
   nativeExecute, hiddenControlInput=false, variableOutput=false}={}) {
   const gestures = [];
@@ -186,12 +187,27 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   let confirmAt;
   const confirm = add('msgbox',{when:()=>surface==='confirm' && clock>=confirmAt});
   confirm.innerText='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет';
-  const validation=add('msgbox-validation',{when:()=>surface==='name-error' || nextRefusal==='forbidden' && nextClicked});
-  const title=add('msgbox;p.h;p.t',{parent:validation,when:validation.when});
-  title.textContent='Переход запрещен';
-  const message=add('msgbox;cnt;cnt;cmp',{parent:validation,when:validation.when});
-  message.textContent=nameError??'Выполнение компонента Очистка не разрешено';
-  add('msgbox;tlb;ok',{parent:validation,when:validation.when,click:()=>{
+  const extraMaskVisible=()=>confirm.when() && clock<confirmAt+480;
+  const confirmMask=extraConfirmMask && add(extraConfirmMask,{
+    parent:extraConfirmMask==='x-mask-msg'?wizardRoot:undefined,when:extraMaskVisible,
+  });
+  wizardRoot.matches=selector=>selector==='.bg-mask-message:not(.x-mask):not(.x-mask-msg)'
+    && maskedWizardRoot && confirm.when();
+  const nativeRefusal=nextRefusal==='native-forbidden';
+  const refusalClicks=[];
+  const validation=add('msgbox-validation',{when:()=>surface==='name-error'
+    || (nativeRefusal || nextRefusal==='forbidden') && nextClicked});
+  if (nativeRefusal) {
+    validation.innerText='Переход запрещен\nВыполнение компонента Подмодель не разрешено\nOK';
+  } else {
+    const title=add('msgbox;p.h;p.t',{parent:validation,when:validation.when});
+    title.textContent='Переход запрещен';
+    const message=add('msgbox;cnt;cnt;cmp',{parent:validation,when:validation.when});
+    message.textContent=nameError??'Выполнение компонента Очистка не разрешено';
+  }
+  const refusalOk=add(nativeRefusal?'native-error-ok':'msgbox;tlb;ok',{parent:validation,when:validation.when,click:()=>{
+    refusalClicks.push(clock);
+    if (nativeRefusal && refusalClicks.length===1) return;
     nextClicked=false;
     if (surface==='name-error') surface='visibility';
   }});
@@ -344,8 +360,9 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     if (loseFirstCloseClicks) maskUntil=clock+240;
   }});
   const yes=add('msgbox;tlb;yes',{parent:confirm,when:confirm.when,click:()=>{
-    confirmClicks.push({at:clock,masked:mask.when()});
-    if (mask.when() || loseFirstCloseClicks && confirmClicks.length===1) return;
+    const blocked=mask.when() || Boolean(confirmMask?.when());
+    confirmClicks.push({at:clock,masked:blocked});
+    if (blocked || loseFirstCloseClicks && confirmClicks.length===1) return;
     close();
   }});
   yes.innerText='Да';
@@ -375,12 +392,16 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   const document = {
     querySelectorAll(selector){
       const visible=[...elements.values()].filter(e=>e.when());
-      if (selector==='.bg-mask-message,.x-mask-msg') return mask.when()?[mask]:[];
+      if (selector==='.bg-mask-message,.x-mask-msg') return [
+        ...(mask.when()?[mask]:[]),
+        ...(maskedWizardRoot && confirm.when()?[wizardRoot]:[]),
+        ...(confirmMask?.when()?[confirmMask]:[]),
+      ];
       if (selector.includes('[role="dialog"]')) return [
         ...(nativeWizardTree && wizardRoot.when()?[wizardRoot]:[]),
         ...(surface==='name-error'?[popup,validation]:surface==='visibility'?[popup]
           :surface==='confirm'?[confirm]:surface==='deactivate'&&deactivateDialog?[deactivateDialog]:[]),
-        ...(nextRefusal==='forbidden' && nextClicked?[validation]:[]),
+        ...(surface!=='name-error' && validation.when()?[validation]:[]),
       ];
       const match = selector.match(/^\[data-tid(\^|\$)?=(.*)\]$/);
       if (!match) return [];
@@ -409,6 +430,11 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     Ext:{getCmp:id=>components.get(id)},
     innerWidth:1000,innerHeight:1000,getComputedStyle:()=>({display:'block',visibility:'visible'}),
     Date:{now:()=>clock},__loginomDockPreparationV1:preparation};
+  if (nativeRefusal) {
+    browser.bg.ext={errormessage:{ErrorMsg:{FInstance:{FMessageBox:{
+      el:{dom:validation},getButton:name=>name==='ok'?{el:{dom:refusalOk}}:undefined,
+    }}}}};
+  }
   if (kind==='execute') {
     const execType=Symbol('IBGExecNodeComponent'), vendorType=Symbol('IBGDerivedModelComponentVendor');
     Object.assign(browser.bg,{
@@ -485,7 +511,8 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     studioWorkspace:{metadata,loginomUrl:origin+'/app/'},execute});
   return {runtime,gestures,node,targetPath,canvas,metadata,execute,clickPoints,getSurface:()=>surface,
     mouseClicks:()=>clickPoints.length,restoreAttempts:()=>restoreAttempts,waitedMs:()=>waitedMs,
-    targetComparisons:()=>targetComparisons,searchFields,expansions,closeClicks,confirmClicks,
+    targetComparisons:()=>targetComparisons,searchFields,expansions,closeClicks,confirmClicks,refusalClicks,
+    isValidationOpen:validation.when,
     enableDeactivationCancel:()=>{cancelBlocked=false;},
     run:parameters=>runtime.runStudioOp(findStudioOp(tool),
       Object.fromEntries(Object.entries({...request,...parameters}).filter(([,value])=>value!==undefined)))};
@@ -696,6 +723,21 @@ for (const [nextRefusal,code] of [['forbidden','SUBMODEL_EXEC_FORBIDDEN'],['stal
   });
 }
 
+test('ACCESS-82 dismisses the native ErrorMsg refusal and closes the masked wizard', async () => {
+  const ui=fixture({kind:'execute',nativeWizardTree:true,nextRefusal:'native-forbidden',maskedWizardRoot:true});
+  const result=await ui.run({operation_id:'native-execute-refusal',kind:'execute',target_path:ui.targetPath});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.deepEqual(result.error,{code:'SUBMODEL_EXEC_FORBIDDEN',message:'Выполнение компонента Подмодель не разрешено'});
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(ui.refusalClicks.length,2);
+  assert.ok(ui.refusalClicks[1]-ui.refusalClicks[0]>=1200);
+  assert.equal(ui.isValidationOpen(),false);
+  assert.equal(ui.getSurface(),'graph');
+  assert.equal(ui.canvas.scrollLeft,0);
+  assert.equal(ui.gestures.some(tid=>/btnDone|btnExecute|save/i.test(tid)),false);
+});
+
 test('SCN-41 closes the wizard if the checked target disappears before apply', async () => {
   const ui=fixture({kind:'reference',pickFailure:'target_disappears'});
   const result=await ui.run({operation_id:'target-disappears',kind:'reference',target_path:ui.targetPath});
@@ -755,6 +797,18 @@ test('SCN-41 waits for loading masks and retries lost wizard dismissal clicks', 
   assert.equal(ui.getSurface(),'graph');
   assert.equal(ui.canvas.scrollLeft,0);
 });
+
+for (const extraConfirmMask of [undefined,'x-mask-msg','bg-mask-message']) {
+  test('SCN-41 confirms close with a masked wizard root and '+(extraConfirmMask??'no extra mask'), async () => {
+    const ui=fixture({kind:'reference',nativeWizardTree:true,maskedWizardRoot:true,extraConfirmMask});
+    const result=await ui.run({operation_id:'list-masked-root',kind:'list_targets',wizard:'reference'});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(result.effect_possible,false);
+    assert.deepEqual(ui.confirmClicks.map(click=>click.masked),[false]);
+    assert.equal(ui.getSurface(),'graph');
+  });
+}
 
 test('SCN-41 closes the list wizard after its normal action deadline', async () => {
   const ui=fixture({kind:'reference',closeMaskMs:30_500});
