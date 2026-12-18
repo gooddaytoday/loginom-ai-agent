@@ -656,6 +656,7 @@ async function inStudio({task,name}) {
     if (exec.getValue()!==change.allow_execute || derived.getValue()!==change.allow_derived
       || form()!==dialog || dialog.down('#btnApply')!==button || button.disabled || !visible(target)) return null;
     entry.vendorId=guid;
+    entry.priorWarnings=new Set(document.querySelectorAll('.bg-notify-msg-color-warning'));
     entry.applySent=true;
     target.click();
     return true;
@@ -721,8 +722,8 @@ async function inStudio({task,name}) {
   if (name!=='proof') throw Error('DERIVED_PHASE_UNAVAILABLE');
   rejectDialog();
   if (change.kind==='create' && entry.applySent && form()
-    && [...document.querySelectorAll('.bg-notify-msg-color-warning')].some(el=>visible(el)
-      && el.textContent.includes('Необходимо установить хотя бы один из флагов'))) {
+    && [...document.querySelectorAll('.bg-notify-msg-color-warning')].some(el=>!entry.priorWarnings.has(el)
+      && visible(el) && el.textContent.includes('Необходимо установить хотя бы один из флагов'))) {
     entry.targetWarning=true;
     entry.refusal='DERIVED_TARGETS_EMPTY';
     await cancelForm();
@@ -841,7 +842,7 @@ async function inStudio({task,name}) {
 async function manageInStudio(api) {
   const {ui,task,context,entry,active,guard,wait,matching,popup,ready,click,press,navigate,close,refuse,unavailable}=api;
   const {change}=task.parameters;
-  const {workflow,controller,model,prefix}=context;
+  const {pkg,workflow,controller,model,prefix}=context;
   const {bg,SetOf,safeCast}=globalThis;
   const levels=['private','protected','internal','public'];
   const normalize=value=>String(value??'').replace(/^\{|\}$/g,'').toLowerCase();
@@ -978,7 +979,9 @@ async function manageInStudio(api) {
   if (change.kind!=='list' && !item) refuse('DERIVED_VENDOR_READONLY');
   const paletteRows=change.kind==='list' && change.scope==='palette' ? palette() : null;
   if (change.kind==='list' && !local.length) return {vendors:await Promise.all((paletteRows??[]).map(record=>describe(null,record)))};
-  const unitNode=workflow.ParentNode;
+  let node=workflow;
+  while (node?.ParentNode && node.ParentNode!==pkg) node=node.ParentNode;
+  const unitNode=node?.ParentNode===pkg ? node : workflow.ParentNode;
   const target=unique((unitNode?.FSubNodes?.FItems??[]).filter(node=>node.constructor.name==='VendorsTreeNode'
     || node.DisplayName==='Компоненты'),'DERIVED_VENDOR_LIST_UNAVAILABLE');
   await navigate(target);
@@ -1063,14 +1066,23 @@ async function manageInStudio(api) {
     if (component.getRawValue()!==true) click(component.el.dom,{modal:editor});
     if (component.getRawValue()!==true) refuse('DERIVED_VENDOR_VISIBILITY_UNVERIFIED');
   }
+  const beforeApply=await describe(item,null,old.row);
+  const priorWarnings=new Set(document.querySelectorAll('.bg-notify-msg-color-warning'));
   press(editor,'btnApply',{modal:editor,effect:true});
   const warning=await wait(()=>{
-    const warned=ui.all('.bg-notify-msg-color-warning').some(el=>
-      ui.text(el).includes('Необходимо установить хотя бы один из флагов'));
-    return warned ? {warned} : !ui.visible(editor) ? {} : null;
+    if (!ui.visible(editor)) return {warned:false};
+    if (ui.all('.bg-notify-msg-color-warning').some(el=>!priorWarnings.has(el)
+      && ui.text(el).includes('Необходимо установить хотя бы один из флагов'))) return {warned:true};
+    return null;
   },'DERIVED_APPLY_UNCONFIRMED');
   if (warning.warned && ui.visible(editor)) {
     await close(editor);
+    const current=await findItem(await localVendors(),change.vendor_id);
+    const currentRow=(await rows()).values.find(row=>row.guid===normalize(change.vendor_id));
+    const afterApply=current && currentRow && await describe(current,null,currentRow.row);
+    guard();
+    if (!afterApply || !['visibility','display_name','description','allow_execute','allow_derived']
+      .every(field=>afterApply[field]===beforeApply[field])) refuse('DERIVED_APPLY_UNCONFIRMED');
     entry.effect=false;
     refuse('DERIVED_TARGETS_EMPTY');
   }

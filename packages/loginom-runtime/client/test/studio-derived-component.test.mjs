@@ -22,6 +22,7 @@ import {createArtifactStore} from '../lib/artifacts.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {closeManagedResources} from '../../src/managed-resources-close.mjs';
 import {createBundledSkillFixture} from './support/bundled-skill-fixture.mjs';
+import {createStudioFixture} from './support/studio-fixture.mjs';
 
 const op=findStudioOp('dock_derived_component');
 const origin='https://studio.example';
@@ -29,6 +30,8 @@ const workflowRef={workflow_id:'wf',prefix:'MF;TF',tab_tid:'tab',navigation_path
 const savedPackagePath='/worker/fixture.lgp';
 const savedWorkflowRef={...workflowRef,tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb',
   navigation_path:[{tid:'scenario',label:'Scenario'}]};
+const targetsWarning='Необходимо установить хотя бы один из флагов';
+const warningClass='bg-notify-msg-color-warning';
 const formTid='MF;TF;ModelForm;ConfigureDerivedVendorForm';
 const canvasTid='MF;TF;ModelForm;cmpDiagram';
 const wizardTid='MF;TF;WizrdMCF';
@@ -49,7 +52,7 @@ function fixture({
   wrapDroppedNode=false,droppedNodeClass,dropLinkChange,wrongVendor=false,inheritanceLinks=false,exportInheritanceLink=true,
   viewport=[1060,740],canvasBounds=[260,30,800,700],canvasScroll=[13,27],nodeBounds={},
   socketCanvas,vendorModified=socketCanvas===undefined,ignoreWizardClose=false,socketGraphChange,savedPackage=false,
-  modelFormQueueAtCommand,externalVendor=false,duplicateVendor=false,
+  modelFormQueueAtCommand,externalVendor=false,duplicateVendor=false,staleTargetWarning=false,
 }={}) {
   const gestures=[], dom=new Map(), components=new Map(), keyState=new Set();
   const modelFormQueue={IsEmpty:true,FLast:null};
@@ -160,6 +163,8 @@ function fixture({
     return cmp;
   };
   const closeForm=()=>dom.delete(formTid);
+  let finishApply;
+  if (staleTargetWarning) dom.set(warningClass,{...el('old-warning'),textContent:targetsWarning});
   const formButton=(id,handler)=>({
     el:{dom:{...el(id),click:handler}},
     fireEvent:()=>{throw Error('Ext button events do not invoke the handler');},
@@ -206,9 +211,13 @@ function fixture({
         btnCancel:formButton('cancel',()=>{gestures.push('cancel');referring=duplicateVendor?previousVendor:null;closeForm();}),
         btnApply:formButton('apply',()=>{
           gestures.push('apply');
-          vendorItem.Vendor.Targets=Number(fields.chbAllowExecNode.getValue())+2*Number(fields.chbAllowDerivedNode.getValue());
-          if (duplicateVendor) stagedVendor=vendorItem;
-          closeForm();
+          const commit=()=>{
+            vendorItem.Vendor.Targets=Number(fields.chbAllowExecNode.getValue())+2*Number(fields.chbAllowDerivedNode.getValue());
+            if (duplicateVendor) stagedVendor=vendorItem;
+            closeForm();
+          };
+          if (staleTargetWarning) finishApply=commit;
+          else commit();
         }),
       };
       dom.set(formTid,root);
@@ -366,6 +375,7 @@ function fixture({
     document:{
       contains:element=>element?.isConnected===true,
       querySelectorAll:selector=>{
+        if (selector==='.'+warningClass) return [dom.get(warningClass)].filter(Boolean);
         if (selector.startsWith('[data-tid=')) return [dom.get(JSON.parse(selector.slice(10,-1)))].filter(Boolean);
         if (selector.endsWith('cnt;cnt;cmp"]')) return [dom.get('cli-save-prompt')].filter(Boolean);
         if (selector.endsWith('tlb;no"]')) return [dom.get('cli-discard')].filter(Boolean);
@@ -405,6 +415,10 @@ function fixture({
     },
     waitForTimeout:async ()=>{
       finishPortLoad?.();
+      if (finishApply) {
+        finishApply();
+        finishApply=undefined;
+      }
       if (phase==='command' && modelFormQueueAtCommand==='transient') modelFormQueue.IsEmpty=true;
       if (expirePhase && phase===expirePhase && (!expireGesture || gestures.includes(expireGesture))) {
         expirePhase=undefined;
@@ -521,6 +535,131 @@ test('SCN-37 applies both ConfigureDerivedVendorForm flags through the DOM butto
   assert.equal(f.mask,2);
   assert.deepEqual(f.gestures,['select','derive','apply']);
 });
+
+test('create ignores a targets warning from an earlier Apply',async()=>{
+  const f=fixture({staleTargetWarning:true});
+  const result=await f.runtime.runStudioOp(op,request(create));
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(f.mask,2);
+  assert.deepEqual(f.gestures,['select','derive','apply']);
+});
+
+function definitionFixture({nested=false,warning}={}) {
+  const f=createStudioFixture({documentId:'doc',workflowId:'wf'});
+  const model=f.controller.FController;
+  const {metadata}=f.workspaceContext.studioWorkspace;
+  const {prefix}=metadata.workflowRef;
+  const vendors=new (class VendorsTreeNode {})();
+  const unit={ParentNode:f.pkg,FSubNodes:{FItems:[vendors]}};
+  vendors.ParentNode=unit;
+  f.workflow.ParentNode=nested?{ParentNode:unit}:unit;
+
+  const item={VendorGuid:'vendor',DisplayName:'Definition',Visibility:3,Description:'Original',
+    Vendor:{Targets:1,BaseComponent:{ParentNode:{Guid:'base'}}}};
+  const items=[item];
+  model.FModelUnit={Vendors:{get Count(){return items.length;},Items:index=>items[index]}};
+  const canvas=f.addElement(f.document.body,'div',{tid:prefix+';ModelForm;cmpDiagram'});
+  model.FDiagram={FmxGraph:{container:canvas}};
+  const root=f.addElement(f.document.body,'div',{tid:prefix+';VendorsListForm'});
+  root.style.display='none';
+  const records=[{data:{Title:item.DisplayName,Data:item,Deletable:true}}];
+  let selected=[];
+  f.addElement(root,'div',{tid:'ListView',ext:{
+    getStore:()=>f.makeStore(records),
+    getSelectionModel:()=>({getSelection:()=>selected}),
+  }});
+  const button=(parent,tid,click)=>{
+    f.addElement(parent,'button',{tid,ext:{}}).click=click;
+  };
+  button(root,'title_0',()=>{selected=[records[0]];});
+  const addWarning=()=>f.addElement(f.document.body,'div',{className:warningClass,text:targetsWarning});
+  if (warning==='stale') addWarning();
+  button(root,'btnSetup',()=>{
+    let displayName=item.DisplayName;
+    const fields={edtGUID:{getValue:()=>item.VendorGuid},fldDisplayName:{
+      getValue:()=>displayName,setValue:value=>{displayName=value;}},
+      chbAllowExecNode:{getValue:()=>true},chbAllowDerivedNode:{getValue:()=>false}};
+    const editor=f.addElement(f.document.body,'div',{tid:'ConfigureDerivedVendorForm',className:'x-window',ext:{
+      itemId:'frmConfigureDerivedVendorForm',modal:true,down:key=>fields[key.slice(1)],
+    }});
+    button(editor,'btnApply',()=>{
+      if (warning==='fresh' || warning==='changed') {
+        if (warning==='changed') item.Description='Studio changed the definition';
+        addWarning();
+        return;
+      }
+      setTimeout(()=>{
+        item.DisplayName=displayName;
+        editor.remove();
+      },0);
+    });
+    button(editor,'btnCancel',()=>editor.remove());
+  });
+  button(root,'btnDelete',()=>{
+    const dialog=f.addElement(f.document.body,'div',{tid:'msgbox',className:'x-window',ext:{modal:true}});
+    f.addElement(dialog,'div',{tid:'msgbox;cnt;cnt;cmp',text:'Удалить компонент Definition?'});
+    button(dialog,'msgbox;tlb;yes',()=>{items.pop();records.pop();dialog.remove();});
+  });
+
+  const nav=[];
+  f.controller.FMapStore={GetNodeByRef:node=>[f.workflow,vendors].includes(node)?{data:{node}}:null};
+  f.controller.DoShowNode=async record=>{
+    const node=record.data.node;
+    nav.push(node);
+    f.controller.Node=record;
+    f.controller.FController=node===vendors?{FView:{el:{dom:root}}}:model;
+    root.style.display=node===vendors?'':'none';
+    canvas.style.display=node===vendors?'none':'';
+  };
+  const globals={...f.globals,setTimeout,safeCast:async value=>value,SetOf:{in:(bit,mask)=>Boolean((1<<bit)&mask)}};
+  Object.assign(globals.bg,{TBGDerivedModelComponentTarget:{ctExecNode:0,ctDerivedNode:1}});
+  const scope=runInNewContext('globalThis',globals);
+  const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},...f.workspaceContext,
+    execute:code=>runInNewContext(code)({evaluate:async expr=>structuredClone(await scope.eval(expr))}),
+  });
+  return {run:change=>runtime.runStudioOp(op,request(change)),nav,vendors,workflow:f.workflow,item,items};
+}
+
+const renameDefinition={kind:'configure',vendor_id:'vendor',display_name:'Renamed'};
+
+test('configure ignores a targets warning from an earlier Apply',async()=>{
+  const f=definitionFixture({warning:'stale'});
+  const result=await f.run(renameDefinition);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.vendor.display_name,'Renamed');
+  assert.equal(f.item.DisplayName,'Renamed');
+});
+
+test('configure refuses a fresh targets warning after verifying native state',async()=>{
+  const f=definitionFixture({warning:'fresh'});
+  const result=await f.run(renameDefinition);
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'DERIVED_TARGETS_EMPTY');
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(f.item.DisplayName,'Definition');
+});
+
+test('configure keeps a fresh targets warning ambiguous when native state changed',async()=>{
+  const f=definitionFixture({warning:'changed'});
+  const result=await f.run(renameDefinition);
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.error.code,'DERIVED_APPLY_UNCONFIRMED');
+  assert.equal(result.effect_possible,true);
+  assert.equal(f.item.Description,'Studio changed the definition');
+});
+
+for (const change of [{kind:'list'},renameDefinition,{kind:'delete_vendor',vendor_id:'vendor',confirm_delete:true}]) {
+  test(change.kind+' uses the owning module definitions and returns to the nested scenario',async()=>{
+    const f=definitionFixture({nested:true});
+    const result=await f.run(change);
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(f.nav,[f.vendors,f.workflow]);
+    if (change.kind==='list') assert.equal(result.output.vendors[0].vendor_id,'vendor');
+    if (change.kind==='configure') assert.equal(f.item.DisplayName,'Renamed');
+    if (change.kind==='delete_vendor') assert.deepEqual(f.items,[]);
+  });
+}
 
 test('ACCESS-44 creates a definition from an ordinary Studio node',async()=>{
   const f=fixture({sourceClass:'Node'});

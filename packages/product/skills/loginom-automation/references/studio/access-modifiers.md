@@ -25,6 +25,11 @@ Call `dock_access_manage` with the corresponding `action`.
 | `package_properties_read` | — | `version`, `locale`, `use_base_package_file_storage` and per-field disabled flags. |
 | `package_properties_set` | `locale` and/or `use_base_package_file_storage` | Reopened properties with the applied values. |
 
+After deleting the last module, omit `workflow_id` for `module_list`,
+`module_create`, reference actions, search and package properties. Use the
+same prepared `document_id`. Creating a module in this state opens its
+scenario and returns the `workflow_ref` to use in subsequent calls.
+
 Use the module's `UnitN` or GUID when labels repeat. For package links use a
 selector that identifies exactly one row. The list, search and properties read
 actions can run on a read-only prepared package.

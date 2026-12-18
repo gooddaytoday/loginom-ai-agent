@@ -101,6 +101,30 @@ export async function accessManageInStudio(api) {
     };
     const inventory=await wait(read,'ACCESS_MODULES_UNVERIFIED');
     if (action==='module_list') return {modules:inventory.records.map(item=>item.output)};
+    const source=task.workflowRef??task.packageTab;
+    const replaceWorkflow=(workflowId,targetWorkflow,crumbs)=>{
+      for (const receipt of prep.receipts.values()) if (receipt.workflowId===prepare.workflowId) receipt.phase='superseded';
+      prep.receipts.set(task.operationId,{...prepare,phase:'verified',workflowId,nodeTargetWorkflowNode:targetWorkflow,
+        stepWorkflowNode:targetWorkflow,crumbs});
+    };
+    const workflowReference=async (targetWorkflow,label,switched)=>{
+      entry.returnTo=targetWorkflow;
+      await navigate(targetWorkflow);
+      await wait(canvas,'ACCESS_SCENARIO_NOT_READY');
+      const breadcrumbs=await wait(()=>{
+        const path=ui.all('[data-tid]').filter(el=>el.getAttribute('data-tid').startsWith(prefix+';cnrNaviMode;b.s_'))
+          .map(el=>({tid:el.getAttribute('data-tid'),label:ui.text(el)}));
+        return path.length>=5 && source.navigation_path.slice(0,3).every((crumb,i)=>crumb.tid===path[i].tid && crumb.label===path[i].label)
+          && path[3].label===label ? path : null;
+      },'ACCESS_BREADCRUMBS_UNVERIFIED');
+      const workflow_id=switched ? prep.id+'-'+(prep.sequence=(prep.sequence??0)+1) : task.workflowRef.workflow_id;
+      if (switched) {
+        replaceWorkflow(workflow_id,targetWorkflow,breadcrumbs);
+      } else {
+        for (const receipt of prep.receipts.values()) if (receipt.workflowId===workflow_id) receipt.crumbs=breadcrumbs;
+      }
+      return {...source,workflow_id,navigation_path:breadcrumbs};
+    };
     if (action==='module_create') {
       press(root,'btnAdd',{effect:true});
       const added=await wait(async()=>{
@@ -110,7 +134,8 @@ export async function accessManageInStudio(api) {
           && newItems[0].output.visibility==='public' ? newItems[0] : null;
       },'ACCESS_MODULE_CREATE_UNVERIFIED');
       const {module_id,label,visibility}=added.output;
-      return {module_id,label,visibility};
+      return {module_id,label,visibility,
+        ...(!workflow?{workflow_ref:await workflowReference(added.node.FWorkflowNode,label,true)}:{})};
     }
     const target=exactly(inventory.records.filter(({output})=>input.module_id
       ? output.module_id===input.module_id || output.guid===normalize(input.module_id) : output.label===input.module_label));
@@ -138,27 +163,6 @@ export async function accessManageInStudio(api) {
       },'ACCESS_MODULE_VISIBILITY_UNVERIFIED');
       return {module:changed};
     }
-    const workflowReference=async (targetWorkflow,label,switched)=>{
-      entry.returnTo=targetWorkflow;
-      await navigate(targetWorkflow);
-      await wait(canvas,'ACCESS_SCENARIO_NOT_READY');
-      const breadcrumbs=await wait(()=>{
-        const path=ui.all('[data-tid]').filter(el=>el.getAttribute('data-tid').startsWith(prefix+';cnrNaviMode;b.s_'))
-          .map(el=>({tid:el.getAttribute('data-tid'),label:ui.text(el)}));
-        const source=task.workflowRef.navigation_path;
-        return path.length>=5 && source.slice(0,3).every((crumb,i)=>crumb.tid===path[i].tid && crumb.label===path[i].label)
-          && path[3].label===label ? path : null;
-      },'ACCESS_BREADCRUMBS_UNVERIFIED');
-      const workflow_id=switched ? prep.id+'-'+(prep.sequence=(prep.sequence??0)+1) : task.workflowRef.workflow_id;
-      if (switched) {
-        for (const receipt of prep.receipts.values()) if (receipt.workflowId===task.workflowRef.workflow_id) receipt.phase='superseded';
-        prep.receipts.set(task.operationId,{...prepare,phase:'verified',workflowId:workflow_id,nodeTargetWorkflowNode:targetWorkflow,
-          stepWorkflowNode:targetWorkflow,crumbs:breadcrumbs});
-      } else {
-        for (const receipt of prep.receipts.values()) if (receipt.workflowId===workflow_id) receipt.crumbs=breadcrumbs;
-      }
-      return {...task.workflowRef,workflow_id,navigation_path:breadcrumbs};
-    };
     if (action==='module_rename') {
       const modal=await opened(root,'btnEdit','msgbox');
       if (ui.text(matching('msgbox;p.h;p.t',modal))!=='Редактирование метки модуля')
@@ -185,6 +189,7 @@ export async function accessManageInStudio(api) {
         && !current.some(item=>item.output.guid===previous.guid) ? current : null;
     },'ACCESS_MODULE_DELETE_UNVERIFIED');
     const next=previous.is_active && remaining[0];
+    if (previous.is_active && !next) replaceWorkflow(null,null,source.navigation_path.slice(0,3));
     return {module_id:previous.module_id,deleted:true,confirmation_text,remaining_modules:remaining.length,
       active_scenario_removed:previous.is_active,
       ...(next?{workflow_ref:await workflowReference(next.node.FWorkflowNode,next.output.label,true)}:{})};

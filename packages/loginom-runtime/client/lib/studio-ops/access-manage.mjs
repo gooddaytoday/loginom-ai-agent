@@ -18,7 +18,7 @@ const properties = {locale:text,use_base_package_file_storage:bool};
 const types = {enum:['node','connection','component']};
 const criteria = {enum:['label','name','guid']};
 const variant = (action, fields={}, required=Object.keys(fields)) =>
-  studioObjectSchema({...base,action:{const:action},...fields},[...Object.keys(base),'action',...required]);
+  studioObjectSchema({...base,action:{const:action},...fields},['operation_id','document_id','action',...required]);
 const selected = (action, selector, fields) => Object.keys(selector).map(field =>
   variant(action,{[field]:selector[field],...fields}));
 const inputs = [
@@ -32,8 +32,12 @@ const inputs = [
   ...selected('reference_delete',linkSelector,deletion),
   variant('find_object',{object_type:types,search_by:criteria,query:text}),
   variant('package_properties_read'),
-  {...variant('package_properties_set',properties,[]),minProperties:5},
+  {...variant('package_properties_set',properties,[]),minProperties:4},
 ];
+const packageActions = new Set([
+  'module_list','module_create','reference_list','reference_add','reference_set_version',
+  'reference_delete','find_object','package_properties_read','package_properties_set',
+]);
 const reads = new Set(['module_list','reference_list','find_object','package_properties_read']);
 const moduleResult = studioObjectSchema({
   module_id:id,guid:id,label:text,visibility,is_active:bool,available_actions:{type:'array',items:text},
@@ -50,7 +54,7 @@ const actionKey = 'access.manage';
 
 export const accessManageOp = {
   tool:{name:'dock_access_manage',
-    description:'List and manage modules and package references, find objects in Studio navigation, and read or set package properties. Use the prepared document and workflow IDs. Changes are in memory. See references/studio/access-modifiers.md.',
+    description:'List and manage modules and package references, find objects in Studio navigation, and read or set package properties. Use the prepared document and workflow IDs. Omit the workflow ID for package actions after deleting the last module. Changes are in memory. See references/studio/access-modifiers.md.',
     inputSchema:{type:'object',oneOf:inputs},
     annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:false}},
   action:{action_key:actionKey,capability:actionKey,revision:'1',timeout_ms:30_000,
@@ -59,7 +63,7 @@ export const accessManageOp = {
       references:{type:'array',items:linkResult},reference:linkResult,module_id:id,label:value,visibility,deleted:bool,
       remaining_modules:{type:'integer',minimum:0},active_scenario_removed:bool,confirmation_text:value,workflow_ref:workflowRef,
       object_type:types,effective_search_by:criteria,found:bool,navigation_tid:value,...propertyResult},
-    ['document_id','workflow_id','action','applied','package_saved'])},
+    ['document_id','action','applied','package_saved'])},
   enabled:({userProfile})=>userProfile,
   connectionGuard:'in-receipt',
   prepare(request,context) {
@@ -68,7 +72,24 @@ export const accessManageOp = {
     if (request.action==='package_properties_set' && request.locale===undefined && request.use_base_package_file_storage===undefined)
       throw Error('ACCESS_PACKAGE_PROPERTIES_REQUIRED');
     const writable=!reads.has(request.action);
-    return prepareStudioScenario(request,context,{writable,extraTask:{writable,actionKey}});
+    const {metadata,loginomUrl}=context.studioWorkspace;
+    const source=metadata.workspacePreparation;
+    const state=source?.state;
+    const extraTask={writable,actionKey};
+    if (request.workflow_id!==undefined) return prepareStudioScenario(request,context,{writable,extraTask});
+    if (metadata.workflowRef===null && state?.workflow_ref===null && packageActions.has(request.action)
+      && metadata.workspaceReady && state.status==='READY'
+      && state.document_id===request.document_id && state.package_tab && state.loginom_account
+      && state.target?.loginom_build==='7.4.2' && (!writable || state.package_ref?.read_only===false)) {
+      const {operation_id: _operationId,...parameters}=request;
+      const {origin,pathname}=new URL(loginomUrl);
+      const checkpoint={sourceOperation:source.operation_id,documentId:state.document_id,workflowRef:null,
+        packageTab:state.package_tab,sessionId:metadata.sessionId,account:state.loginom_account,
+        build:state.target.loginom_build,packagePath:state.package_ref?.path??null,origin,pathname};
+      return {parameters,checkpoint,browserTask:{...checkpoint,parameters,...extraTask}};
+    }
+    throw Error(writable ? 'A matching writable prepared Studio scenario is required'
+      : 'A matching prepared Studio scenario is required');
   },
   browserCode:task=>makeAccessCode(task,accessManageInStudio),
   verifyCode:task=>makeAccessCode(task,accessManageInStudio,true),
@@ -86,10 +107,11 @@ export const accessManageOp = {
   validateReceipt({parameters,checkpoint},result) {
     if (result.status!=='SUCCEEDED') return;
     const out=result.output, ref=out.workflow_ref;
+    const source=checkpoint.workflowRef??checkpoint.packageTab;
     if (out.action!==parameters.action || out.document_id!==parameters.document_id
       || out.workflow_id!==parameters.workflow_id || out.applied!==result.effect_possible
       || reads.has(out.action) && out.applied
-      || ref && (ref.prefix!==checkpoint.workflowRef.prefix || ref.tab_tid!==checkpoint.workflowRef.tab_tid))
+      || ref && (ref.prefix!==source.prefix || ref.tab_tid!==source.tab_tid))
       throw Error('Access management receipt differs from the admitted request');
   },
   async publish(operation,{output},{metadata,remember,save}) {
@@ -99,10 +121,16 @@ export const accessManageOp = {
     if (previous?.operation_id!==operation.checkpoint.sourceOperation
       || previous.state.document_id!==output.document_id || metadata.workflowRef?.workflow_id!==output.workflow_id)
       throw Error('The prepared access management source changed');
-    const switched=next && next.workflow_id!==output.workflow_id;
+    const switched=!next || next.workflow_id!==output.workflow_id;
     const state={...previous.state,workflow_ref:next??null};
+    if (!next) {
+      const {prefix,tab_tid,navigation_path}=previous.state.workflow_ref;
+      state.package_tab={prefix,tab_tid,navigation_path:navigation_path.slice(0,3)};
+    } else {
+      delete state.package_tab;
+    }
     const identity=previous.identity ? JSON.parse(previous.identity) : null;
-    if (identity?.intent==='existing_workflow' && next) identity.workflow_ref={document_id:state.document_id,...next};
+    if (identity?.intent==='existing_workflow') identity.workflow_ref=next?{document_id:state.document_id,...next}:null;
     if (switched) state.operation_id=operation.id;
     if (switched && identity) identity.operation_id=operation.id;
     metadata.workspacePreparation={...previous,operation_id:state.operation_id??previous.operation_id,state,
@@ -141,7 +169,7 @@ async function accessSession(ui,task,operate) {
   const finish=(status,details={})=>({status,...details});
   const refuse=code=>{throw Error(code);};
   const active=()=>context.controller.Node?.data?.node;
-  const guard=()=>{
+  const guard=(routes=entry.routes)=>{
     const {app,prepare,owner,main,conn,pkg,card,tab,controller}=context;
     const path=pkg.PackageFileName ? '/'+pkg.PackageFileName.replaceAll('\\','/').replace(/^\/+/, '') : null;
     if (Date.now()>=task.deadline || location.origin!==task.origin || location.pathname!==task.pathname
@@ -154,7 +182,7 @@ async function accessSession(ui,task,operate) {
       || conn.FSession!==owner.local || conn.UserName!==task.account || (writable && pkg.ReadOnly!==false)
       || path!==task.packagePath || main.Items.Workspace.getActiveTab()!==card || card.Controller!==controller
       || card.tab.el.dom!==tab || !ui.visible(tab) || !tab.classList.contains('x-tab-active')
-      || !entry.routes.has(active())) refuse('ACCESS_WORKSPACE_CHANGED');
+      || !routes.has(active())) refuse('ACCESS_WORKSPACE_CHANGED');
   };
   const wait=async (check,label,ms=3800)=>{
     const limit=Math.min(Date.now()+ms,task.deadline-150);
@@ -225,7 +253,8 @@ async function accessSession(ui,task,operate) {
     await navigate(entry.returnTo);
     return await wait(()=>ready() && (entry.returnTo===context.pkg || canvas()),'ACCESS_SCENARIO_NOT_READY');
   };
-  const output={document_id:parameters.document_id,workflow_id:parameters.workflow_id,
+  const output={document_id:parameters.document_id,
+    ...(parameters.workflow_id===undefined ? {} : {workflow_id:parameters.workflow_id}),
     ...(parameters.change ? {kind:parameters.change.kind} : {action:parameters.action})};
   try {
     if (task.verifyOnly) {
@@ -237,9 +266,31 @@ async function accessSession(ui,task,operate) {
       return finish('AMBIGUOUS',{code:'ACCESS_UNCONFIRMED',effectPossible:entry.effect,cleanupComplete:false});
     }
     if (entry) refuse('ACCESS_CHECKPOINT_UNAVAILABLE');
-    context=ui.requireSession({writable});
-    entry={context,routes:new Set([context.workflow]),returnTo:context.workflow,dialogs:new Set(),effect:false};
-    if (!canvas() || !ready()) return finish('NOT_APPLIED',{code:'ACCESS_WORKSPACE_BUSY'});
+    if (task.workflowRef===null) {
+      const app=globalThis.bg?.app;
+      const main=app?.Application?.FInstance?.FMainForm;
+      const conn=main?.FMapTree?.FServerConnection;
+      const prepare=prep?.receipts?.get(task.sourceOperation);
+      const owner=prepare?.stepSession;
+      const pkg=prepare?.packageNode;
+      const card=main?.Items?.Workspace?.getActiveTab?.();
+      const controller=card?.Controller;
+      const {prefix,tab_tid}=task.packageTab;
+      const tab=ui.one(ui.exact(tab_tid),'active package tab');
+      if (prep?.id!==task.documentId || prepare?.phase!=='verified' || prepare.workflowId!==null
+        || !owner || !conn?.Session || owner.connection!==conn || owner.account!==task.account
+        || JSON.parse(prepare.request??'null')?.session!==task.sessionId || !pkg || !controller
+        || !tab || tab!==prepare.tab || (prepare.boundPackagePath!==undefined && prepare.boundPackagePath!==task.packagePath))
+        refuse('ACCESS_WORKSPACE_CHANGED');
+      context={prep,app,prepare,owner,main,conn,pkg,card,tab,controller,prefix,workflow:null};
+      const routes=new Set([pkg]);
+      guard(routes);
+      entry={context,routes,returnTo:pkg,dialogs:new Set(),effect:false};
+    } else {
+      context=ui.requireSession({writable});
+      entry={context,routes:new Set([context.workflow]),returnTo:context.workflow,dialogs:new Set(),effect:false};
+    }
+    if ((context.workflow && !canvas()) || !ready()) return finish('NOT_APPLIED',{code:'ACCESS_WORKSPACE_BUSY'});
     prep.accessManagement=entries;
     if (entries.size>=128) entries.delete(entries.keys().next().value);
     entries.set(operationId,entry);

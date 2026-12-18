@@ -259,6 +259,56 @@ for (const remaining of [0,1]) {
     assert.equal(metadata.workspacePreparation.state.workflow_ref,nextRef);
     assert.equal(f.published.length,1);
     assert.deepEqual(f.nav,remaining?[f.pkg,nextWorkflow]:[f.pkg]);
+    if (remaining) return;
+
+    assert.equal(metadata.workspacePreparation.operation_id,'access-module_delete');
+    assert.equal(metadata.workspacePreparation.state.operation_id,'access-module_delete');
+    const runPackage=(action,fields={})=>f.runtime.runStudioOp(findStudioOp('dock_access_manage'),{
+      operation_id:'package-'+action,document_id:'doc-1',action,...fields,
+    });
+    const list=await runPackage('module_list');
+    assert.equal(list.status,'SUCCEEDED',JSON.stringify(list));
+    assert.deepEqual(list.output.modules,[]);
+    assert.equal(Object.hasOwn(list.output,'workflow_id'),false);
+    assert.equal(f.controller.Node.data.node,f.pkg);
+    await assert.rejects(runPackage('module_rename',{module_id:'Unit1',new_label:'Other'}),/matching writable prepared Studio scenario/);
+
+    f.pkg.ReadOnly=true;
+    const refused=await runPackage('module_create',{operation_id:'read-only-create'});
+    assert.equal(refused.status,'NOT_APPLIED',JSON.stringify(refused));
+    assert.equal(refused.error.code,'ACCESS_WORKSPACE_CHANGED');
+    assert.equal(refused.effect_possible,false);
+    f.pkg.ReadOnly=false;
+
+    packageProperties(f);
+    const properties=await runPackage('package_properties_read');
+    assert.equal(properties.status,'SUCCEEDED',JSON.stringify(properties));
+    assert.equal(properties.output.locale,'ru_RU');
+    assert.equal(f.controller.Node.data.node,f.pkg);
+
+    f.click(m.root,'btnAdd',()=>{
+      const unit={ParentNode:f.pkg,FWorkflowNode:nextWorkflow,DisplayName:'New',FModelUnit:{Visibility:3},
+        GetNodeName:()=>['Unit2','87654321-89ab-cdef-0123-456789abcdef']};
+      nextWorkflow.ParentNode=unit;
+      f.pkg.FSubNodes.FItems.push(unit);
+      const record={data:{Title:'New',Visibility:3,Data:unit}};
+      m.records.push(record);
+      m.list.addRecord(record,'New');
+      f.addWorkflow(nextWorkflow);
+      crumbs[3].el.textContent='New';
+      for (const {el,tid} of crumbs.slice(3)) el.setAttribute('data-tid',tid.replace('>Scenario','>New'));
+    });
+    const created=await runPackage('module_create');
+    assert.equal(created.status,'SUCCEEDED',JSON.stringify(created));
+    const ref=created.output.workflow_ref;
+    assert.notEqual(ref.workflow_id,'wf-1');
+    assert.deepEqual(metadata.workflowRef,ref);
+    assert.deepEqual(metadata.workspacePreparation.state.workflow_ref,ref);
+    assert.equal(f.controller.Node.data.node,nextWorkflow);
+    await assert.rejects(runPackage('reference_list'),/matching prepared Studio scenario/);
+    const after=await f.run('module_list',{workflow_id:ref.workflow_id});
+    assert.equal(after.status,'SUCCEEDED',JSON.stringify(after));
+    assert.equal(after.output.modules[0].is_active,true);
   });
 }
 
@@ -424,8 +474,7 @@ test('derived definitions list reads item visibility and vendor flags on a read-
   assert.deepEqual(f.nav,[vendors,f.workflow]);
 });
 
-test('package properties report disabled flags separately and reopen to verify a changed draft',async()=>{
-  const f=fixture();
+function packageProperties(f) {
   const packages={};
   f.pkg.ParentNode=packages;
   f.pkg.DisplayName='Consumer';
@@ -447,12 +496,18 @@ test('package properties report disabled flags separately and reopen to verify a
     f.click(modal,'btnCancel',()=>modal.remove());
     f.click(modal,'btnApply',()=>{saved=draft;modal.remove();});
   }));
+  return {packages,get opens(){return opens;}};
+}
+
+test('package properties report disabled flags separately and reopen to verify a changed draft',async()=>{
+  const f=fixture();
+  const properties=packageProperties(f);
   const result=await f.run('package_properties_set',{locale:'en_US',use_base_package_file_storage:false});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.equal(result.output.version,'1.0.0');
   assert.equal(result.output.locale,'en_US');
   assert.equal(result.output.use_base_package_file_storage,false);
   assert.deepEqual(result.output.disabled,{version:true,locale:false,use_base_package_file_storage:false});
-  assert.equal(opens,2);
-  assert.deepEqual(f.nav,[packages,f.workflow]);
+  assert.equal(properties.opens,2);
+  assert.deepEqual(f.nav,[properties.packages,f.workflow]);
 });
