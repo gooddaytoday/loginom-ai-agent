@@ -237,7 +237,14 @@ async function runCubeDetailStats(page, task, runtime, poll, evaluate, surface, 
   }, { label: 'settled statistics' });
   let address, histogramOpen = false, dialogOpen = false, transposed = false;
   try {
-    const target = await inspect('target');
+    let target = await inspect('target');
+    if (target?.busy) {
+      const deadline = Math.min(task.deadline - 8000, Date.now() + 2000);
+      ({ target } = await poll(page, deadline, async () => {
+        const next = await inspect('target');
+        return next?.busy ? null : { target: next };
+      }, { label: 'target' }));
+    }
     if (!target || target.refusal) throw Error(target?.refusal ?? 'VISUALIZER_SCENARIO_REQUIRED');
     ({ port } = target);
     opened = target.gallery === true;

@@ -58,7 +58,7 @@ test('Detail row count keeps zero distinct from a missing or inconsistent Studio
   assert.equal(readCubeDetailRowCount('Кол-во строк данных: 2 из 20', 2), null);
 });
 
-test('the typed operation waits for the selected statistics and reads native values without inventing Variant numbers', async () => {
+test('the typed operation waits for the selected statistics and reads native values without inventing Variant numbers', async t => {
   const { runInNewContext } = await import('node:vm');
   const { createActionRuntime } = await import('../lib/executor.mjs');
   const { createStudioFixture } = await import('./support/studio-fixture.mjs');
@@ -109,6 +109,31 @@ test('the typed operation waits for the selected statistics and reads native val
     ext: { enableToggle: false, isDisabled: () => true } });
   const histogram = addElement(embedded, 'section', { tid: statTid + ';pnlSideHistogram' });
   histogram.style.display = 'none';
+  const addBound = (tid, enabled, editorKey) => {
+    let value = 0;
+    const numberfield = {
+      xtype: 'numberfield',
+      getValue: () => value,
+      setValue: next => {
+        value = next;
+        apply.style.display = 'block';
+      },
+      isValid: () => Number.isFinite(value),
+    };
+    const wrapper = {};
+    if (enabled) wrapper[editorKey] = numberfield;
+    addElement(histogram, 'div', { tid: statTid + ';pnlSideHistogram;' + tid, ext: {
+      getValue: () => enabled,
+      setValue: next => {
+        enabled = next;
+        wrapper[editorKey] = next ? numberfield : undefined;
+      },
+    } });
+    return wrapper;
+  };
+  const lowerBound = addBound('chkBottomBound', true, 'CurrentEditor');
+  const upperBound = addBound('chkUpperBound', false, 'FCurrentEditor');
+  let bottomEditor = lowerBound.CurrentEditor;
   let bins = 4;
   addElement(histogram, 'div', { tid: statTid + ';pnlSideHistogram;fldIntervalCount', ext: {
     getValue: () => bins,
@@ -161,7 +186,11 @@ test('the typed operation waits for the selected statistics and reads native val
         { data: { Index: 3, Name: 'Hidden2', Visible: false } },
       ]),
     },
-    FStatisticsStore: makeStore([]), FHistogramGridController: {},
+    FStatisticsStore: makeStore([]),
+    FHistogramGridController: {
+      GetBottomBoundEditor: () => bottomEditor,
+      GetUpperBoundEditor: () => upperBound,
+    },
   };
   const original = { Status: 4 };
   const manager = { FState: original, FAppliedState: original, FController: st };
@@ -322,6 +351,10 @@ test('the typed operation waits for the selected statistics and reads native val
   addSelector(tuneStatistics, st.FConfigController.FStatIndicatorsConfig, 'Index', true);
   let sliceRows = 2;
   let amountExtra = {};
+  let targetMask, holdTargetMask, targetTime;
+  globals.Date = class extends Date {
+    static now() { return targetTime ?? Date.now(); }
+  };
   const page = {
     ...f.page,
     async evaluate(code, arg) {
@@ -332,7 +365,15 @@ test('the typed operation waits for the selected statistics and reads native val
       assert.equal(activeSelectorBlocker, undefined, 'Wait for the foreign overlay before clicking');
       click.get(document.elementFromPoint(x, y))();
     } },
-    waitForTimeout: async () => {
+    waitForTimeout: async ms => {
+      if (targetMask) {
+        targetTime += ms;
+        if (!holdTargetMask) {
+          targetMask.remove();
+          targetMask = undefined;
+        }
+        return;
+      }
       if (activeSelectorBlocker) {
         activeSelectorBlocker.remove();
         activeSelectorBlocker = undefined;
@@ -403,6 +444,33 @@ test('the typed operation waits for the selected statistics and reads native val
   assert.deepEqual(result.output.cell, request.cell);
   assert.deepEqual(await runtime.runStudioOp(op, request), result);
   const { cell: coordinates, ...readRequest } = request;
+  for (const persistent of [false, true]) {
+    await t.test(persistent ? 'refuses a persistent mask at target' : 'waits for the initial mask to clear', async () => {
+      const mask = targetMask = addElement(views, 'div', { className: 'x-mask-msg' });
+      holdTargetMask = persistent;
+      const started = targetTime = Date.now();
+      const clicksBefore = cellClicks;
+      try {
+        const result = await runtime.runStudioOp(op, {
+          ...readRequest, operation_id: persistent ? 'target-mask-timeout' : 'target-mask-clears',
+        });
+        if (persistent) {
+          assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+          assert.match(result.error.message, /\(stage=target\)$/);
+          assert.equal(result.effect_possible, false);
+          assert.equal(targetTime - started, 2000);
+          assert.equal(cellClicks, clicksBefore);
+        } else {
+          assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+          assert.equal(result.output.port_guid, portGuid);
+          assert.equal(targetMask, undefined);
+        }
+      } finally {
+        mask.remove();
+        targetMask = targetTime = undefined;
+      }
+    });
+  }
   const cell_path = { row_path: ['South'], col_path: ['Amount'] };
   for (const viewportHeaders of [false, true]) {
     if (viewportHeaders) {
@@ -459,16 +527,19 @@ test('the typed operation waits for the selected statistics and reads native val
   assert.equal(configured.status, 'SUCCEEDED', JSON.stringify(configured.error));
   assert.equal(configured.output.stats_in_rows, true);
   const warmup = await runtime.runStudioOp(op, {
-    ...request, operation_id: 'histogram-page-load', action: 'histogram', field: 'Amount',
+    ...request, operation_id: 'histogram-page-load', action: 'histogram', field: 'Amount', min: 5,
   });
   assert.equal(warmup.status, 'SUCCEEDED', JSON.stringify(warmup.error));
   assert.equal(histogramWaits, 3);
   assert.deepEqual(warmup.output.histogram.intervals.map(({ frequency }) => frequency), [1, 3]);
+  bottomEditor = lowerBound;
   const chart = await runtime.runStudioOp(op, {
     ...request, operation_id: 'detail-histogram', action: 'histogram',
-    field: 'Amount', bins: 2, sort: 'frequency_desc', display: ['frequency', 'cumulative'],
+    field: 'Amount', min: 12, max: 28, bins: 2, sort: 'frequency_desc', display: ['frequency', 'cumulative'],
   });
   assert.equal(chart.status, 'SUCCEEDED', JSON.stringify(chart.error));
+  assert.equal(chart.output.histogram.min, 12);
+  assert.equal(chart.output.histogram.max, 28);
   assert.equal(chart.output.histogram.bins, 2);
   assert.equal(chart.output.histogram.sort, 'frequency_desc');
   assert.deepEqual(chart.output.histogram.intervals.map(({ frequency, cumulative }) => [frequency, cumulative]),

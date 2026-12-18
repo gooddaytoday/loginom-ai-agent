@@ -272,11 +272,15 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
       min: cmp('chkBottomBound'), max: cmp('chkUpperBound'),
       bins: cmp('fldIntervalCount'), include_null: cmp('chkIncludeNullValue'),
     };
-    const editor = { min: controller.GetBottomBoundEditor?.(), max: controller.GetUpperBoundEditor?.() };
+    const boundEditor = raw => typeof raw?.setValue === 'function' ? raw : raw?.CurrentEditor ?? raw?.FCurrentEditor ?? null;
+    const editor = {
+      min: () => boundEditor(controller.GetBottomBoundEditor?.()),
+      max: () => boundEditor(controller.GetUpperBoundEditor?.()),
+    };
     const numeric = value => value == null || value === '' ? NaN : Number(value);
     const read = () => ({
-      min: widget.min?.getValue() ? numeric(editor.min?.getValue()) : null,
-      max: widget.max?.getValue() ? numeric(editor.max?.getValue()) : null,
+      min: widget.min?.getValue() ? numeric(editor.min()?.getValue?.()) : null,
+      max: widget.max?.getValue() ? numeric(editor.max()?.getValue?.()) : null,
       bins: widget.bins ? numeric(widget.bins.getValue()) : null,
       include_null: widget.include_null ? Boolean(widget.include_null.getValue()) : null,
     });
@@ -295,20 +299,29 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
       && sorter()?.getDirection?.() === direction?.toUpperCase();
     if (step === 'detail_histogram_edit') {
       if (params.some(key => !widget[key] || widget[key].disabled || typeof widget[key].setValue !== 'function'
-        || key in editor && q[key] !== null && typeof editor[key]?.setValue !== 'function')) return fail;
+        || key in editor && q[key] !== null && widget[key].getValue()
+          && typeof editor[key]()?.setValue !== 'function')) return fail;
       if (q.sort && (!dataKey(sortColumn) || typeof sortColumn.sort !== 'function')) return fail;
       if (q.display && [frequency, percentage].some(c => typeof c?.setHidden !== 'function')) return fail;
       const before = read();
       const edits = params.filter(key => before[key] !== q[key]);
       for (const key of edits) {
         if (key in editor) {
-          widget[key].setValue(q[key] !== null);
-          if (q[key] !== null && read()[key] !== q[key]) editor[key].setValue(q[key]);
+          const enabled = q[key] !== null;
+          if (widget[key].getValue() !== enabled) widget[key].setValue(enabled);
+          if (enabled) {
+            const field = editor[key]();
+            if (typeof field?.setValue !== 'function') return fail;
+            if (numeric(field.getValue?.()) !== q[key]) {
+              if (field.disabled) return fail;
+              field.setValue(q[key]);
+            }
+          }
         } else if (read()[key] !== q[key]) widget[key].setValue(q[key]);
       }
       const after = read();
       if (params.some(key => after[key] !== q[key] || widget[key].isValid?.() === false
-        || key in editor && q[key] !== null && editor[key].isValid?.() === false)) return fail;
+        || key in editor && q[key] !== null && editor[key]()?.isValid?.() === false)) return fail;
       return { edited: edits.length > 0 };
     }
     if (editable(apply) || store.isLoading?.()) return null;
