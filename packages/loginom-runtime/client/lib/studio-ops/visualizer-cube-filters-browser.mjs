@@ -33,7 +33,7 @@ export async function cubeFilterInventory(cache, need, details = false) {
 }
 
 export async function cubeFiltersSurface(
-  { base, root, clear, rt, task, step, arg }, inventory, summary, readMatrix, members, valueOf, memberWindow,
+  { base, root, clear, isPauseMask, rt, task, step, arg }, inventory, summary, readMatrix, members, valueOf, memberWindow,
   valueChecks, writeClipboard, scalar, settings,
 ) {
   const q = task.parameters;
@@ -49,11 +49,13 @@ export async function cubeFiltersSurface(
   const allowed = () => {
     const overlay = rt.classifyOverlays({ expectedModal: panel });
     // ExtJS masks disabled controls inside the editor even when it is ready.
-    return !overlay.foreignDialogs.length && overlay.blockingMasks.every(mask => {
+    const disabledControlMask = mask => {
       const owner = mask.parentElement;
       return owner !== panel && panel?.contains(owner) && owner.classList.contains('x-item-disabled')
         && mask.matches('.x-mask:not(.x-mask-msg)') && !rt.text(mask);
-    })
+    };
+    return !overlay.foreignDialogs.length && !overlay.errorDialogs.length
+      && overlay.blockingMasks.every(mask => isPauseMask?.(mask) || disabledControlMask(mask))
       && overlay.menus.every(menu => panel && (menu.contains(panel) || panel.contains(menu)));
   };
   if (step === 'cancel') {
@@ -85,6 +87,7 @@ export async function cubeFiltersSurface(
     const dimensions = (await inventory(cache, rt.need, true)).map(({ dimension, ...entry }) => entry);
     if (!clear() || base.FStatus !== 4) return null;
     const fact_filter = state.case_filter;
+    if (!state.auto_calculate) state.warnings.push('cube_calculation_suspended');
     for (const key of ['relation', 'top_bottom_n', 'part_of_total', 'value', 'min', 'max']) {
       if (fact_filter) fact_filter[key] = scalar(fact_filter[key]);
     }

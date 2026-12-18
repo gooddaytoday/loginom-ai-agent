@@ -94,6 +94,29 @@ test('Cube filters are available through the local Studio action registry', asyn
   assert.equal(typeof op.browserCode, 'function');
 });
 
+test('Dock retries the bound Cube target after a transient mask', async () => {
+  const ui = await filterCube();
+  const mask = ui.addMask();
+  ui.onNextWait(() => mask.remove());
+
+  const result = await ui.run({ action: 'read' });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(mask.isConnected, false);
+});
+
+test('Dock refuses a persistently masked Cube target without entering node selection', async () => {
+  const ui = await filterCube();
+  ui.addMask();
+  const start = ui.now();
+
+  const result = await ui.run({ action: 'read' });
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result.error));
+  assert.equal(result.error.code, 'VISUALIZER_PREFLIGHT');
+  assert.match(result.error.message, /stage=target\)/);
+  assert.equal(result.effect_possible, false);
+  assert.equal(ui.now() - start, 2000);
+});
+
 test('Dock reads buffered members, confirms applied marks and steps a single selection', async () => {
   const ui = await filterCube();
   const read = await ui.run({ action: 'read', dimension: 'Region', search: 'ou', limit: 1 });
@@ -139,6 +162,38 @@ test('Dock applies a hidden fact filter with the initially disabled facts grid a
   assert.equal(clear.output.matrix.cells[0][0].numeric_value, 80);
   assert.equal(clear.output.returned_to_scenario, true);
   assert.equal(clear.output.package_saved, false);
+});
+
+test('Dock reads and applies dimension filters with the Cube pause mask visible', async () => {
+  const ui = await filterCube({ paused: true });
+  const read = await ui.run({ action: 'read', dimension: 'Region' });
+  assert.equal(read.status, 'SUCCEEDED', JSON.stringify(read.error));
+  assert.equal(read.output.values.total, 2);
+
+  const applied = await ui.run({ action: 'dimension_values', dimension: 'Region', set_values: ['North'] });
+  assert.equal(applied.status, 'SUCCEEDED', JSON.stringify(applied.error));
+  assert.equal(applied.output.dimensions[0].checked_count, 1);
+  assert.equal(applied.output.auto_calculate, false);
+  assert.ok(applied.output.warnings.includes('cube_calculation_suspended'));
+  assert.equal(applied.output.matrix.cells[0][0].numeric_value, 80);
+});
+
+test('Dock applies and verifies a fact filter with the Cube pause mask visible', async () => {
+  const ui = await filterCube({ paused: true });
+  const result = await ui.run({ action: 'fact_filter', dimension: 'Region', fact: 'Amount', agg: 0, relation: 'lt', value: 10 });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.fact_filter.enabled, true);
+  assert.equal(result.output.fact_filter.value, 10);
+  assert.equal(result.output.auto_calculate, false);
+  assert.equal(result.output.matrix.cells[0][0].numeric_value, 80);
+});
+
+test('Dock blocks a foreign editor mask even when the Cube is paused', async () => {
+  const ui = await filterCube({ paused: true, foreignEditorMask: true });
+  const result = await ui.run({ action: 'fact_filter', dimension: 'Region', fact: 'Amount', agg: 0, relation: 'lt', value: 10 });
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.match(result.error.message, /stage=editor\)/);
+  assert.equal(result.effect_possible, false);
 });
 
 test('Dock refuses to apply a fact filter while the disabled facts grid shows a loading mask', async () => {
@@ -226,7 +281,7 @@ test('an invalid date from Studio has a Cube read-back error', async () => {
 
 async function filterCube({
   factMaskClass = 'x-mask x-border-box', factMaskText = '', names = ['North', 'South'], values = names, dataType = 5,
-  secureClipboard = true, clipboardWriteFails = false, dateFact = false,
+  secureClipboard = true, clipboardWriteFails = false, dateFact = false, paused = false, foreignEditorMask = false,
 } = {}) {
   const { createActionRuntime } = await import('../lib/executor.mjs');
   const { findStudioOp } = await import('../lib/studio-ops/registry.mjs');
@@ -251,6 +306,12 @@ async function filterCube({
   const portPanel = dom(addElement(root, 'div', { tid: viewsTid + ';cntPorts;' + port.FGuid }));
   const cubeTid = viewsTid + ';CubeView';
   const cube = addElement(root, 'div', { tid: cubeTid });
+  if (paused) {
+    const pivot = addElement(cube, 'div', {
+      tid: cubeTid + ';cmpPivotGrid', className: 'bg-viewers-cube-monochrome x-item-disabled',
+    });
+    addElement(pivot, 'div', { className: 'x-mask x-border-box' });
+  }
   let serial = 0;
   const button = (parent, tid, click, ext = {}) => {
     const el = addElement(parent, 'button', { tid, ext });
@@ -275,13 +336,14 @@ async function filterCube({
   let applied = names.map(() => true), draft = [...applied], mode = 0, exclusive = false, loop = false, selected = 0;
   let activeFact = false, relation = 3, operand = 0;
   const included = i => mode === 0 ? applied[i] : i === selected;
+  const cells = () => [[72 * (included(0) && (!activeFact || 72 < operand))
+    + 8 * (included(1) && (!activeFact || 8 < operand))]];
+  const pausedCells = paused ? cells() : null;
   const matrix = {
     FRowHeadersRaw: [[{ Caption: 'Total' }]], FColHeadersRaw: [[{ Caption: 'Amount',
       CaseNode: { CaseName: 'Amount', DisplayFunctionType: 1, Type: 0 } }]],
     FRowTotalIdx: [true], FColTotalIdx: [true],
-    get FCellRawData() {
-      return [[72 * (included(0) && (!activeFact || 72 < operand)) + 8 * (included(1) && (!activeFact || 8 < operand))]];
-    },
+    get FCellRawData() { return pausedCells ?? cells(); },
   };
   const records = items => ({ get_Count: async () => items.length, getItem: async i => items[i] });
   const maskCalls = [];
@@ -333,6 +395,7 @@ async function filterCube({
     SubFunctions: records([rpc({ Usable: false })]),
   });
   const cache = {
+    FSuspendUpdate: paused,
     RowsDimensions: records([dim]), ColsDimensions: records([]), FreeDimensions: records([]),
     CaseFilter: rpc({
       Enabled: async () => activeFact, Dimension: dim, CubeFunction: sum, FilterRelation: async () => relation,
@@ -436,6 +499,7 @@ async function filterCube({
   button(cube, cubeTid + ';btnFilterCase', () => {
     setFactsDisabled(!activeFact);
     show(panel);
+    if (foreignEditorMask) addElement(cube, 'div', { className: 'x-mask x-border-box' });
   });
   const closeFactPanel = () => {
     hide(factMask);
@@ -463,11 +527,16 @@ async function filterCube({
     FPortList: { [port.FGuid]: { Type: 0, Panel: portPanel } },
     FViewDescList: { [view]: { PortPanel: portPanel, Vendor: new CubeViewVendor(), BaseView: base } },
   });
-  let time = Date.now(), opId = 0;
+  let time = Date.now(), opId = 0, onNextWait;
   class Clock extends Date { static now() { return time; } }
   const page = {
     evaluate: async code => structuredClone(await runInNewContext(code, { ...globals, Date: Clock })),
-    waitForTimeout: async ms => { time += ms; },
+    waitForTimeout: async ms => {
+      time += ms;
+      const callback = onNextWait;
+      onNextWait = undefined;
+      callback?.();
+    },
     context: () => ({ grantPermissions: async () => {} }),
     mouse: { click: async (x, y) => document.elementFromPoint(x, y).activate() },
   };
@@ -475,7 +544,9 @@ async function filterCube({
     studioWorkspace: workspaceContext.studioWorkspace, pinned: { actions: new Map(), selectors: new Map() },
     execute: code => runInNewContext(code, { Date: Clock })(page),
   });
-  return { maskCalls, getClipboard: () => clipboard, setClipboard: value => { clipboard = value; }, run: patch => {
+  const addMask = () => addElement(document.body, 'div', { className: 'x-mask x-border-box' });
+  return { maskCalls, addMask, now: () => time, onNextWait: callback => { onNextWait = callback; },
+    getClipboard: () => clipboard, setClipboard: value => { clipboard = value; }, run: patch => {
     root.style.display = '';
     graph.style.display = 'none';
     controller.Node.data.node = { ParentNode: workflow, FGuid: node.FGuid, FModelNode: node.data };

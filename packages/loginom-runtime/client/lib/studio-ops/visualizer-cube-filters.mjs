@@ -245,7 +245,14 @@ async function runCubeFilters(page, task, runtime, poll, evaluate, surface, open
     return result('NOT_APPLIED', 'VISUALIZER_PREFLIGHT');
   }
   try {
-    const target = await inspect('target');
+    let target = await inspect('target');
+    if (target?.busy) {
+      const deadline = Math.min(task.deadline - 5000, Date.now() + 2000);
+      ({ target } = await poll(page, deadline, async () => {
+        const next = await inspect('target');
+        return next?.busy ? null : { target: next };
+      }, { label: 'target' }));
+    }
     if (!target || target.refusal) throw Error(target?.refusal ?? 'VISUALIZER_SCENARIO_REQUIRED');
     ({ port } = target);
     opened = target.gallery === true;
@@ -268,7 +275,7 @@ async function runCubeFilters(page, task, runtime, poll, evaluate, surface, open
     const already = factRequest && factMatches(before, q, task.fact);
     const preview = q.action === 'dimension_mask' && q.apply === false;
     if (!factRequest && q.dimension && !selected) throw Error('CUBE_FILTER_DIMENSION_UNAVAILABLE');
-    if (!before.auto_calculate && !dimensionRead && !preview && !already) throw Error('VISUALIZER_PREFLIGHT');
+    if (!before.auto_calculate && stepRequest) throw Error('VISUALIZER_PREFLIGHT');
     if (stepRequest && selected.mode === 'multiple') throw Error('CUBE_FILTER_INVALID');
     if (q.copy_selected || q.paste_values) {
       await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: task.origin });
