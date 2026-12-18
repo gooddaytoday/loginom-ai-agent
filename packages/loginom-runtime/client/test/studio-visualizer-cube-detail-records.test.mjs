@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { findStudioOp } from '../lib/studio-ops/registry.mjs';
-import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readdir, readFile, rm, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
@@ -66,6 +66,16 @@ test('switches mode, reports current form position after a pivot click, and read
   ]);
   assert.equal((await f.success({ action: 'read', cell: { row_index: 0, col_index: 1 } })).record_index, null);
   assert.equal((await f.success({ action: 'read', mode: 'table' })).mode, 'table');
+});
+
+test('goto selects record 25001 of 50001 through a single native call', async () => {
+  const f = fixture(50_001, undefined, true, { expectNativeGoto: true });
+  await f.success({ action: 'read', mode: 'form' });
+  const before = f.gestures().length;
+  const output = await f.success({ action: 'navigate', step: 'goto', record_index: 25001 });
+  assert.equal(output.record_count, 50_001);
+  assert.equal(output.record_index, 25_001);
+  assert.deepEqual(f.gestures().slice(before), ['SelectRow:25000']);
 });
 
 test('refuses invalid addresses and action options before changing the Cube', async () => {
@@ -138,10 +148,43 @@ test('exports XLSX and HTML from both CheckedMenus and replays verified receipts
   assert.equal((await fixture(4, artifacts, false).success({ action: 'export', format: 'html' })).export.format, 'html');
 });
 
+test('inspect recovers a lost export reply without downloading again and unblocks reads', async t => {
+  const artifacts = await mkdtemp(join(tmpdir(), 'cube-detail-'));
+  t.after(() => rm(artifacts, { recursive: true, force: true }));
+  const f = fixture(4, artifacts, true, { disconnect: true });
+  const operation_id = 'interrupted-detail-export';
+  const result = await f.run({ operation_id, action: 'export', mode: 'form', format: 'html' });
+  assert.equal(result.error?.code, 'CUBE_DETAIL_RECORDS_UNCONFIRMED');
+  const { output: { state, outcome } } = await f.runtime.inspect({ operationId: operation_id });
+  assert.equal(state, 'resolved', JSON.stringify(outcome));
+  assert.equal(outcome.status, 'SUCCEEDED');
+  assert.equal(outcome.output.export.temp_cleaned, true);
+  assert.match(await readFile(join(artifacts, outcome.output.export.relative_path), 'utf8'), /Detail/);
+  assert.equal(f.gestures().filter(id => id === 'mn.ch-1').length, 1);
+  assert.equal((await f.success({ action: 'read' })).mode, 'form');
+});
+
+test('refusing an oversized export reports whether the Cube detail panel changed', async t => {
+  const artifacts = await mkdtemp(join(tmpdir(), 'cube-detail-'));
+  t.after(() => rm(artifacts, { recursive: true, force: true }));
+  const f = fixture(4, artifacts, true, { oversized: true });
+  for (const [mode, status, effectPossible] of [['table', 'NOT_APPLIED', false], ['form', 'AMBIGUOUS', true]]) {
+    const result = await f.run({ action: 'export', mode, format: 'html' });
+    assert.equal(result.error?.code, 'CUBE_EXPORT_INVALID_SIGNATURE');
+    assert.equal(result.status, status);
+    assert.equal(result.effect_possible, effectPossible);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(Object.hasOwn(result, 'panelMutated'), false);
+    assert.deepEqual(await readdir(join(artifacts, 'cube-exports')), []);
+  }
+  assert.equal(f.gestures().filter(id => id === 'dtForm').length, 1);
+});
+
 const workbook = new URL('../../../../docs/node-development/nodes/imports-excel/acceptance/excel-import-binding/data/sales-a.xlsx',
   import.meta.url);
 
-function fixture(total = 50_001, artifacts, nativeExportIds = true) {
+function fixture(total = 50_001, artifacts, nativeExportIds = true,
+  { disconnect = false, expectNativeGoto = false, oversized = false } = {}) {
   const f = createStudioFixture();
   const { globals, document, addElement, components, controller, workflow, workspaceContext, makeStore } = f;
   const { metadata } = workspaceContext.studioWorkspace;
@@ -243,6 +286,10 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true) {
         ['btnDataGridShowNulls', false], ['btnHeaderWordWrap', false]]) flag(id, on);
     if (form) {
       detail.FViewManagers.push({ FBrowseManager: { FController: browse } });
+      browse.FBrowseViewDataGrid.SelectRow = index => {
+        history.push('SelectRow:' + index);
+        position = index;
+      };
       rootView.style.display = 'none';
       const label = control(grid.el.dom, 'colDetailName', { itemId: 'colDetailName', hidden: false });
       const technical = control(grid.el.dom, 'colName', { itemId: 'colName', hidden: true });
@@ -261,7 +308,10 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true) {
       technical.el.dom.style.display = 'none';
       grid.getColumnManager = () => ({ getColumns: () => [label, technical] });
       for (const [id, move] of [['First', () => 0], ['Prev', () => position - 1], ['Next', () => position + 1], ['Last', () => count - 1]])
-        control(toolbar, 'btnSelect' + id, {}, () => { position = move(); });
+        control(toolbar, 'btnSelect' + id, {}, () => {
+          assert.ok(!expectNativeGoto, 'goto must select the indexed row directly');
+          position = move();
+        });
     } else {
       detail.FViewManagers.push({ FController: browse });
       addSort(toolbar, browse);
@@ -277,7 +327,10 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true) {
     });
     for (const [id, format, saveAs] of [
       ['mn.ch', 'XLSX', path => copyFile(workbook, path)],
-      ['mn.ch-1', 'HTML', path => writeFile(path, '<!DOCTYPE html><html><title>Detail</title><table></table></html>')],
+      ['mn.ch-1', 'HTML', async path => {
+        await writeFile(path, '<!DOCTYPE html><html><title>Detail</title><table></table></html>');
+        if (oversized) await truncate(path, 25 * 1024 * 1024 + 1);
+      }],
     ]) control(exportMenu.el.dom, nativeExportIds ? id : format, {
       xtype: 'menucheckitem', isXType: t => ['menucheckitem', 'menuitem'].includes(t), text: 'Экспорт в ' + format,
     }, () => {
@@ -430,7 +483,14 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true) {
     mouse: { click: (x, y2) => document.elementFromPoint(x, y2).click() },
   };
   const runtime = createActionRuntime({ ...workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
-    execute: async code => structuredClone(await runInNewContext(code)(page)) });
+    execute: async code => {
+      const result = structuredClone(await runInNewContext(code)(page));
+      if (disconnect && result.phase === 'downloaded') {
+        disconnect = false;
+        throw Error('Lost download response');
+      }
+      return result;
+    } });
   let id = 0;
   const run = patch => {
     controller.FController = viewsModel;
@@ -442,7 +502,7 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true) {
     output_port: 'Output_Data-0', return_to_scenario: false, ...patch,
     });
   };
-  return { run, gestures: () => [...history],
+  return { run, runtime, gestures: () => [...history],
     async success(patch) {
       const result = await run(patch);
       assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));

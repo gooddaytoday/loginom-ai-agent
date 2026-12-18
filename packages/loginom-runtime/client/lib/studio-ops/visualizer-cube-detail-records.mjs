@@ -84,6 +84,7 @@ const input = shape({ ...common, ...Object.assign({}, ...Object.values(byAction)
 const value = nullable(text);
 const field = shape({ name, label: text, visible: bool, width: nullable(count), display_format: value, value },
   ['name', 'label', 'visible', 'width', 'display_format']);
+const downloaded = { format: choice(...cubeExportFormats), file_name: text, repeat_headers: bool };
 const output = shape({
   ...identity, action: choice(...actions), port_guid: CUBE_VIEW_GUID_SCHEMA, cell: nullable(cell), enabled: bool,
   mode: nullable(mode), returned_to_scenario: bool, package_saved: { const: false },
@@ -93,9 +94,9 @@ const output = shape({
   record_index: nullable(positive), record_count: count, fields: sequence(field),
   sorting: shape({ keys: list(sortKey, 9), locale_aware: bool }),
   search: shape({ matched: bool, visible_match_count: count, row_index: nullable(count), column: value }),
-  export: shape({ format: choice(...cubeExportFormats), file_name: text, relative_path: text,
-    size_bytes: { ...positive, maximum: cubeExportMaxSize }, repeat_headers: bool,
-    sha256: { ...text, pattern: '^[0-9a-f]{64}$' }, signature_verified: { const: true }, temp_cleaned: { const: true } }),
+  export: { oneOf: [shape(downloaded), shape({ ...downloaded, relative_path: text,
+    size_bytes: { ...positive, maximum: cubeExportMaxSize },
+    sha256: { ...text, pattern: '^[0-9a-f]{64}$' }, signature_verified: { const: true }, temp_cleaned: { const: true } })] },
 }, [...Object.keys(identity), 'action', 'port_guid', 'cell', 'enabled', 'mode', 'returned_to_scenario', 'package_saved']);
 const surface = `(rt,state) => (${createCubeSurface})(rt,state,ctx =>
   (${detailRecordsSurface})(ctx,${resolveDetailCell},${normalizeCubeHeaderId},${readDetailPage},
@@ -162,7 +163,19 @@ export const visualizerCubeDetailRecordsOp = {
   },
   browserCode: task => makeStudioBrowserCode(runDetailRecords, task, ...extras),
   verifyCode: task => makeStudioVerifyCode(runDetailRecords, task, ...extras),
-  beforeExecute: beforeCubeExport, finalize: finalizeCubeExport, cleanup: cleanupCubeExport,
+  beforeExecute: beforeCubeExport,
+  async finalize(operation, outcome) {
+    const { panelMutated, ...receipt } = outcome;
+    const finalized = await finalizeCubeExport(operation, receipt);
+    if (panelMutated === true && finalized.status === 'NOT_APPLIED') {
+      return { ...finalized, status: 'AMBIGUOUS', effect_possible: true };
+    }
+    return finalized;
+  },
+  cleanup(operation) {
+    // Keep the staged download until inspect can confirm the original browser receipt.
+    if (!operation.transportUncertain) return cleanupCubeExport(operation);
+  },
   validateDownload(operation, outcome) {
     checkBinding(operation, outcome);
     const file = outcome.output.export;
@@ -173,6 +186,10 @@ export const visualizerCubeDetailRecordsOp = {
   },
   validateReceipt(operation, outcome) {
     if (outcome.status !== 'SUCCEEDED') return;
+    if (outcome.phase === 'downloaded' && operation.exportPaths && operation.transportUncertain) {
+      this.validateDownload(operation, outcome);
+      return;
+    }
     checkBinding(operation, outcome);
     if (outcome.phase !== 'verified') throw Error(uncertain);
     if (operation.exportPaths) validateCubeExport(operation, outcome.output.export);
@@ -256,6 +273,7 @@ async function runDetailRecords(page, task, runtime, poll, evaluate, surface, op
       if (targetCell.cell) await click('select_cell', targetCell.cell, true);
     }
     const context = await wait('detail_ready', targetCell.cell);
+    const panelMutated = changed;
     const payload = {};
     if (context.enabled && q.action === 'configure') {
       for (const value of [true, false]) {
@@ -301,12 +319,14 @@ async function runDetailRecords(page, task, runtime, poll, evaluate, surface, op
     }
     if (q.action === 'navigate') {
       const goal = await wait('navigation_goal');
-      for (;;) {
-        const move = await wait('navigate', goal.index);
-        if (move === true) break;
-        markEffect();
-        await mouse(move.point);
-        await wait('record_ready', move.expect);
+      if (goal.move) {
+        if (q.step === 'goto') {
+          markEffect();
+          await wait('goto_record', goal.index);
+        } else {
+          await click('navigate', q.step, true);
+        }
+        await wait('record_ready', goal.index);
       }
     }
     if (q.action === 'export') {
@@ -318,10 +338,12 @@ async function runDetailRecords(page, task, runtime, poll, evaluate, surface, op
     }
     const snapshot = await wait(q.action === 'export' ? 'export_state' : 'snapshot', targetCell.cell);
     if (q.return_to_scenario) await back();
-    const result = bound(answer('SUCCEEDED', { ...snapshot, ...payload, action: q.action, port_guid: port, view_guid: view,
+    const result = answer('SUCCEEDED', { ...snapshot, ...payload, action: q.action, port_guid: port, view_guid: view,
       document_id: q.document_id, workflow_id: q.workflow_id, node_id: q.node_id, output_port: q.output_port,
-      returned_to_scenario: returned }), trim, budget);
-    if (q.action !== 'export') await inspect('remember', { result });
+      returned_to_scenario: returned });
+    if (q.action === 'export') result.panelMutated = panelMutated;
+    bound(result, trim, budget);
+    await inspect('remember', { result });
     return result;
   } catch (error) {
     const failedStage = stage;
