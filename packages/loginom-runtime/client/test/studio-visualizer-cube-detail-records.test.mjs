@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { findStudioOp } from '../lib/studio-ops/registry.mjs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
@@ -44,7 +44,7 @@ test('enables both numbering switches in safe order and refuses disabling the la
 
 test('switches mode, reports current form position after a pivot click, and reads technical names', async () => {
   const f = fixture(4);
-  const output = await f.success({ action: 'configure', mode: 'form', display_mode: 'name' });
+  const output = await f.success({ action: 'configure', mode: 'form', display_mode: 'name', show_nulls: true });
   assert.equal(output.record_index, 1);
   assert.equal(output.display_mode, 'name');
   assert.deepEqual(output.fields.map(({ name, label, value }) => [name, label, value]),
@@ -86,13 +86,18 @@ test('applies multi-sort priorities, case sensitivity, locale and clear', async 
   assert.deepEqual(result.sorting, { keys: [], locale_aware: true });
 });
 
-test('sets native search options and returns the selected result', async () => {
+test('starts and continues native search while preserving the substring comparison', async () => {
   const f = fixture(4);
-  for (const [step, row] of [['first', 0], ['next', 1]]) {
+  for (const [trigger, row] of [[{ step: 'first' }, 0], [{ step: 'next' }, 1],
+    [{ from_start: true }, 0], [{ from_start: false }, 1], [{ match: 'whole' }, 0]]) {
     const found = await f.success({ action: 'search', query: 'A', scope: 'in_column', column: 'Group',
-      case_sensitive: true, match: 'whole', step });
+      case_sensitive: true, ...trigger });
     assert.deepEqual(found.search, { matched: true, row_index: row, column: 'Group', visible_match_count: 1 });
   }
+  assert.deepEqual(f.gestures().filter(id => id.startsWith('btnFind')),
+    ['btnFind', 'btnFindAgain', 'btnFind', 'btnFindAgain', 'btnFind']);
+  for (const [step, from_start] of [['first', false], ['next', true]])
+    await assert.rejects(f.run({ action: 'search', query: 'A', step, from_start }), /CUBE_DETAIL_INVALID/);
   await f.refuse({ action: 'search', query: 'A', scope: 'in_column', column: 'Unknown' }, 'VISUALIZER_FIELD_UNAVAILABLE');
 });
 
@@ -104,21 +109,31 @@ test('applies native format order and restores source order', async () => {
   assert.deepEqual(restored.columns.map(col => col.name), ['Amount', 'Group']);
 });
 
-test('replays a verified receipt without opening a fresh download', async t => {
+test('exports XLSX and HTML from both CheckedMenus and replays verified receipts', async t => {
   const artifacts = await mkdtemp(join(tmpdir(), 'cube-detail-'));
   t.after(() => rm(artifacts, { recursive: true, force: true }));
   const f = fixture(4, artifacts);
-  const request = { operation_id: 'detail-download', action: 'export', format: 'html' };
-  const out = await f.success(request);
-  assert.equal(out.export.relative_path, 'cube-exports/cube.html');
-  assert.equal(out.export.signature_verified, true);
-  assert.equal(out.export.temp_cleaned, true);
-  assert.match(await readFile(join(artifacts, out.export.relative_path), 'utf8'), /Detail/);
-  assert.deepEqual(await f.success(request), out);
-  assert.deepEqual(f.gestures(), ['html']);
+  for (const mode of ['table', 'form']) {
+    for (const format of ['xlsx', 'html']) {
+      const request = { operation_id: 'download-' + mode + '-' + format, action: 'export', mode, format, file_name: mode };
+      const out = await f.success(request);
+      assert.equal(out.export.relative_path, 'cube-exports/' + mode + '.' + format);
+      assert.equal(out.export.signature_verified, true);
+      assert.equal(out.export.temp_cleaned, true);
+      if (format === 'html') assert.match(await readFile(join(artifacts, out.export.relative_path), 'utf8'), /Detail/);
+      const gestures = f.gestures();
+      assert.deepEqual(await f.success(request), out);
+      assert.deepEqual(f.gestures(), gestures);
+    }
+  }
+  assert.deepEqual(f.gestures().filter(id => id.startsWith('mn.ch')), ['mn.ch', 'mn.ch-1', 'mn.ch', 'mn.ch-1']);
+  assert.equal((await fixture(4, artifacts, false).success({ action: 'export', format: 'html' })).export.format, 'html');
 });
 
-function fixture(total = 50_001, artifacts) {
+const workbook = new URL('../../../../docs/node-development/nodes/imports-excel/acceptance/excel-import-binding/data/sales-a.xlsx',
+  import.meta.url);
+
+function fixture(total = 50_001, artifacts, nativeExportIds = true) {
   const f = createStudioFixture();
   const { globals, document, addElement, components, controller, workflow, workspaceContext, makeStore } = f;
   const { metadata } = workspaceContext.studioWorkspace;
@@ -190,7 +205,8 @@ function fixture(total = 50_001, artifacts) {
     getAt(i) {
       if (i < 0 || i >= this.totalCount) return null;
       const index = i + pageIndex * 50_000;
-      return { data: { $RowIndex: index, Amount: index ? { ValueText: String(index + 1) } : { IsNull: true }, Group: { ValueText: 'A' } } };
+      return { data: { $RowIndex: index, Amount: index ? { ValueText: String(index + 1) } : { HorizontalAlignment: 2, Style: 2 },
+        Group: { ValueText: 'A' } } };
     },
   };
   const browseRoots = [];
@@ -200,7 +216,7 @@ function fixture(total = 50_001, artifacts) {
     const toolbar = addElement(rootView, 'div', { tid: rootView.getAttribute('data-tid') + (form ? ';tlbTop' : ';tbrBrowseViewTop') });
     const grid = control(rootView, form ? 'grdDataDetail' : 'grdData', { getStore: () => columnStore });
     const browse = {
-      FStatus: 4, FView: { el: { dom: rootView } }, ViewColumnsStore: columnStore,
+      FStatus: 4, FView: { el: { dom: browseRoots[0] } }, ViewColumnsStore: columnStore,
       FBrowseViewDataSourceController: { FDataStore: store },
       FBrowseViewDataProxyController: {
         FRequiredPrepareViewData: false, FViewDataInvalid: false, FPageSize: 50_000,
@@ -218,7 +234,7 @@ function fixture(total = 50_001, artifacts) {
       : [['btnShowRowNo', true], ['btnShowRecNo', false], ['btnDataGridDataTypeIcon', false],
         ['btnDataGridShowNulls', false], ['btnHeaderWordWrap', false]]) flag(id, on);
     if (form) {
-      detail.FViewManagers.push({ FBrowseManager: { FController: browse }, FAppliedState: { Status: 4 } });
+      detail.FViewManagers.push({ FBrowseManager: { FController: browse } });
       rootView.style.display = 'none';
       const toggle = () => {
         label.hidden = !label.hidden;
@@ -228,6 +244,8 @@ function fixture(total = 50_001, artifacts) {
       };
       const label = control(grid.el.dom, 'colDetailName', { itemId: 'colDetailName', hidden: false }, toggle);
       const technical = control(grid.el.dom, 'colName', { itemId: 'colName', hidden: true }, toggle);
+      const amount = control(grid.el.dom, 'colDetailValue_Amount');
+      amount.el.dom.textContent = '<Null>';
       technical.el.dom.style.display = 'none';
       grid.getColumnManager = () => ({ getColumns: () => [label, technical] });
       for (const [id, move] of [['First', () => 0], ['Prev', () => position - 1], ['Next', () => position + 1], ['Last', () => count - 1]])
@@ -238,17 +256,21 @@ function fixture(total = 50_001, artifacts) {
       addFormat(toolbar);
       addSearch(toolbar, rootView, browse);
     }
-    const exportMenu = control(rootView, 'exportMenu');
+    const exportMenu = control(toolbar, (form ? 'b.s' : 'btnExport') + ';CheckedMenu');
     exportMenu.el.dom.className = 'x-menu';
     const hide = () => { exportMenu.el.dom.style.display = 'none'; };
     hide();
     control(toolbar, form ? 'b.s' : 'btnExport', {
       showMenu: () => { exportMenu.el.dom.style.display = 'block'; }, menu: { el: exportMenu.el, hide },
     });
-    control(exportMenu.el.dom, 'html', { isXType: t => t === 'menuitem', text: 'HTML' }, () => {
+    for (const [id, format, saveAs] of [
+      ['mn.ch', 'XLSX', path => copyFile(workbook, path)],
+      ['mn.ch-1', 'HTML', path => writeFile(path, '<!DOCTYPE html><html><title>Detail</title><table></table></html>')],
+    ]) control(exportMenu.el.dom, nativeExportIds ? id : format, {
+      xtype: 'menucheckitem', isXType: t => ['menucheckitem', 'menuitem'].includes(t), text: 'Экспорт в ' + format,
+    }, () => {
       hide();
-      download({ saveAs: path => writeFile(path, '<!DOCTYPE html><html><title>Detail</title><table></table></html>'),
-        failure: async () => null, delete: async () => {} });
+      download({ saveAs, failure: async () => null, delete: async () => {} });
     });
   }
 
@@ -331,30 +353,34 @@ function fixture(total = 50_001, artifacts) {
       return { name, getValue: () => current, setValue: next => { current = next; }, ...extra };
     };
     const mode = [0, 1, 2].map(inputValue => value('mode', false, { inputValue }));
-    const match = [0, 1, 2].map(inputValue => value('match', false, { inputValue }));
     const searchText = control(toolbar, 'cbbHeaderSearch', value('query', '', { inputEl: { dom: {} } }));
     const scope = control(menu, 'cbxSearchColumn', value('column', '', {
       valueField: 'Name', getStore: () => localStore(columns.map(data => ({ data }))), fireEvent() {},
     }));
     control(menu, 'rgpSearchMode', { items: { items: mode } });
-    control(menu, 'rgpSearchCompareType', { items: { items: match } });
+    const compareGroup = control(menu, 'rgpSearchCompareType');
+    let compareType = 0;
+    compareGroup.items = { items: ['содержит', 'с начала', 'точное совпадение'].map((boxLabel, inputValue) =>
+      control(compareGroup.el.dom, 'radiofield-' + inputValue, {
+        boxLabel, inputValue, getValue: () => compareType === inputValue,
+        setValue: checked => { if (checked) compareType = inputValue; },
+      })) };
     const sensitive = control(menu, 'chbSearchCaseSensitive', value('case', false));
-    const from = control(menu, 'chbSearchFromStart', value('from', false, { boxLabel: 'С начала' }));
     browse.FBrowseViewSearch = {};
     let selectedColumn = 'Amount';
     Object.defineProperty(browse.FBrowseViewDataGrid, 'FCurrentSelectedCell',
       { get: () => [position, selectedColumn] });
-    const submit = () => {
-      position = from.getValue() ? 0 : position + 1;
+    const submit = fromStart => {
+      position = fromStart ? 0 : position + 1;
       selectedColumn = scope.getValue();
       Object.assign(browse.FBrowseViewSearch, {
         FSearchParamsCached: { SearchText: searchText.getValue(), CaseSensitive: sensitive.getValue(),
-          CompareType: match.findIndex(r => r.getValue()), SearchMode: mode[1].getValue() ? 1 : 0 },
+          CompareType: compareType, SearchMode: mode[1].getValue() ? 1 : 0 },
         FSearchResults: { [selectedColumn + '%' + position]: true },
       });
     };
-    control(menu, 'btnFind', {}, submit);
-    control(menu, 'btnFindAgain', {}, submit);
+    control(menu, 'btnFind', { text: 'Искать с начала' }, () => submit(true));
+    control(menu, 'btnFindAgain', { text: 'Поиск' }, () => submit(false));
     control(menu, 'btnSearchCancel', {}, () => { menu.style.display = 'none'; });
     control(toolbar, 'btnHeaderSearch', { menu: { el: { dom: menu } }, showMenu: () => { menu.style.display = 'block'; } });
   }

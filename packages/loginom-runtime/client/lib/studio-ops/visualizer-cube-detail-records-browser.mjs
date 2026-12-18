@@ -29,7 +29,7 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
   const form = mode === 'form';
   const manager = mode && detail.FViewManagers?.[form ? 1 : 0];
   const browse = form ? manager?.FBrowseManager?.FController : manager?.FController;
-  const panel = dom(browse?.FView);
+  const panel = form ? end(root, 'EmbeddedBrowseForm') : dom(browse?.FView);
   const scope = panel && root.contains(panel) && visible(panel)
     && tag(panel).startsWith(cubeTag + ';') && tag(panel).endsWith(form ? ';EmbeddedBrowseForm' : ';EmbeddedBrowseView') ? panel : null;
   const toolbar = end(scope, form ? 'tlbTop' : 'tbrBrowseViewTop');
@@ -106,8 +106,8 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
         ? { enabled, mode, cell, flags: {}, rows_total: 0, rows_truncated: false } : cellRequired;
   }
   if (!enabled) return step === 'detail_ready' ? disabled : null;
-  if (!scope || !toolbar || browse.FStatus !== 4 || detail.FCoordsDirty || detail.FShowDirty || detail.FDetailingTypeDirty
-    || form && manager.FAppliedState?.Status !== 4 || manager.FDisposed) return null;
+  if (!scope || !toolbar || browse?.FStatus !== 4 || detail.FCoordsDirty || detail.FShowDirty || detail.FDetailingTypeDirty
+    || (form && manager.FAppliedState && manager.FAppliedState.Status !== 4) || manager.FDisposed) return null;
   const flagIds = flagNames();
   const flags = Object.fromEntries(Object.entries(flagIds).map(([key, id]) => [key, cmp(toolbar, id)?.pressed]));
   const grid = cmp(scope, form ? 'grdDataDetail' : 'grdData');
@@ -153,17 +153,7 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
       return arg && Number.isSafeInteger(row) && typeof column === 'string' ? { row_index: row, column }
         : arg ? null : { row_index: null, column: null };
     }
-    const result = search(nav);
-    if (step === 'search_settings' && result) {
-      const menu = dom(cmp(toolbar, 'btnHeaderSearch')?.menu);
-      const box = one((menu ? all('[data-tid]', menu) : []).map(native).filter(c =>
-        typeof c?.getValue === 'function' && typeof c.setValue === 'function'
-        && /^(?:С начала|Искать с начала|Поиск с начала|From start)$/iu.test(c.boxLabel ?? '')));
-      if (!box) return unavailable;
-      if (box.getValue() !== q.search.from_start && usable(box)) box.setValue(q.search.from_start);
-      if (box.getValue() !== q.search.from_start) return unavailable;
-    }
-    return result;
+    return search(nav);
   }
 
   const formatButton = () => cmp(scope, 'btnDataGridFormat') ?? one(all('[data-tid]', toolbar).map(native).filter(c =>
@@ -184,11 +174,10 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
     const control = exportControl(), menu = dom(control?.getMenu?.() ?? control?.menu);
     const o = overlays();
     if (!menu || o.menus.length !== 1 || o.menus[0] !== menu || o.dialogs.length || o.blockingMasks.length) return null;
-    const item = one(all('[data-tid]', menu).filter(el => {
-      const c = native(el);
-      return c?.isXType?.('menuitem') && c.text?.trim()?.toLowerCase() === arg;
-    }));
-    return hitPoint(item) ?? button(menu, arg === 'xlsx' ? 'mn.ch' : 'mn.ch-1');
+    const item = cmp(menu, arg === 'xlsx' ? 'mn.ch' : 'mn.ch-1')
+      ?? one(all('[data-tid]', menu).map(native).filter(c => c?.isXType?.('menuitem')
+        && [arg, 'экспорт в ' + arg].includes(c.text?.trim()?.toLowerCase())));
+    return usable(item) ? hitPoint(dom(item)) : null;
   }
   if (!clean()) return null;
   if (step === 'enter_view') return true;
@@ -236,7 +225,8 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
       const raw = source?.[data.Name];
       const element = end(dom(grid), 'colDetailValue_' + data.Name);
       const inner = element?.querySelector?.('.x-grid-cell-inner');
-      const value = !record || raw?.IsNull ? null : raw?.ValueText ?? inner?.textContent ?? element?.textContent;
+      const value = !record || raw?.IsNull ? null
+        : raw && typeof raw === 'object' ? raw.ValueText ?? null : inner?.textContent ?? element?.textContent;
       return { ...field(data), value: value == null ? value : String(value) };
     });
     if (fields.some(field => field.value === undefined)) return null;

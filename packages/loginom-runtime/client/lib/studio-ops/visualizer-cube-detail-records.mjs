@@ -71,7 +71,7 @@ const description = [
   'read: table page (1-based, native 50k rows), row_offset within page (0-based), max_rows 1–200 and max_cols 1–100 (both default 20).',
   'configure: show_row_number/show_record_number (at least one), show_type_icons, show_nulls, wrap_headers (table), display_mode label/name.',
   'sort (table): keys [{column,direction asc/desc,case_sensitive}], up to 9, locale_aware, clear.',
-  'search (table): query, match substring|starts_with|whole, scope by_rows|by_columns|in_column, column only for in_column, case_sensitive, from_start, step first|next.',
+  'search (table): query, match substring|starts_with|whole, scope by_rows|by_columns|in_column, column only for in_column, case_sensitive. step defaults to first. from_start true/false selects first/next. Both must agree.',
   'navigate (form): step first/prev/next/last/goto, 1-based record_index for goto.',
   'format: columns [{column,visible,width,reset_width,custom_mask,reset_format}], full order, restore_order, reset_all_widths, reset_all_formats. Width 0 restores auto.',
   'export: format xlsx/html, safe file_name, max 25 MiB, artifacts/cube-exports. No Save. return_to_scenario defaults to true.',
@@ -115,11 +115,11 @@ function normalize(request) {
     || mode === 'table' && action === 'navigate') throw Error('CUBE_DETAIL_MODE_REQUIRED');
   const q = { return_to_scenario: true, max_rows: 20, max_cols: 20, ...request };
   if (action === 'search') {
-    const { query, match = 'substring', scope = 'by_rows', column, case_sensitive = false, step = 'first',
-      from_start = step === 'first' } = q;
-    if (!query || !['first', 'next'].includes(step) || (scope === 'in_column') !== Boolean(column))
+    const { query, match = 'substring', scope = 'by_rows', column, case_sensitive = false,
+      step = q.from_start === false ? 'next' : 'first', from_start = step === 'first' } = q;
+    if (!query || !['first', 'next'].includes(step) || from_start !== (step === 'first') || (scope === 'in_column') !== Boolean(column))
       throw Error('CUBE_DETAIL_INVALID');
-    q.search = { query, match, scope, column, case_sensitive, step, from_start };
+    q.search = { query, match, scope, column, case_sensitive, step };
   }
   if (action === 'navigate' && (!q.step || (q.step === 'goto') !== (q.record_index !== undefined))
     || action === 'sort' && (q.clear && q.keys?.length || !q.clear && !q.keys && q.locale_aware === undefined))
