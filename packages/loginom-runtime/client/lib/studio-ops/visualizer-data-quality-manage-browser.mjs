@@ -59,7 +59,6 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
   if (binding?.id!==task.operationId || !visible(root) || tag(root)!==prefix+';ViewsForm'
     || model.FModelNode!==binding.node.data) return null;
   const panel=model.FPortList?.[binding.port]?.Panel;
-  const descriptions=Object.entries(model.FViewDescList??{});
   const quality=d=>d?.Vendor?.constructor?.name==='QualityViewVendor';
   const desc=model.FViewDescList?.[view];
   const selected=quality(desc) && desc.PortPanel===panel;
@@ -139,9 +138,17 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
     }
   }
   if (step==='dq_clipboard_ready') {
+    if (!clear || model.FActiveViewGuid || !panel) return null;
     const paste=await shared('button_state','btnPaste');
-    return paste && !paste.disabled && arg.every(id=>descriptions.some(([key,d])=>
-      key===id && quality(d) && d.PortPanel===panel));
+    if (!paste || paste.disabled) return null;
+    const buffer=peekClipboard()?.buffer;
+    if (!Array.isArray(buffer?.Nodes) || buffer.Nodes.length!==arg.count || Boolean(buffer.Cut)!==arg.cut)
+      return null;
+    const guids=new Set(await Promise.all(buffer.Nodes.map(node=>node?.get_Guid?.())));
+    return arg.ids.every(id=>{
+      const card=model.FViewDescList?.[id];
+      return guids.has(id) && quality(card) && card.PortPanel===panel;
+    });
   }
   if (step==='dq_enter') {
     const card=desc?.ViewerCard?.FView?.el?.dom;
@@ -209,11 +216,31 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
     const field=step==='dq_field_index';
     const grids={summary:'grdOverviewFields',discrete:'grdDiscreteFields',continuous:'grdContinueFields'};
     const grid=control(scope,grids[field?'summary':arg.tab]);
+    if (field && grid) {
+      const inner=control(grid,'grd-1');
+      const store=native(inner)?.getStore?.()??native(grid)?.getStore?.();
+      const {complete,items}=rt.readCompleteStoreRows(store,{maxItems:Infinity});
+      if (complete) {
+        const rows=items.map(record=>record?.data??{});
+        if (rows.every(({Index,Name,DisplayName})=>
+          ((Number.isInteger(Index) && Index>=0) || (typeof Index==='string' && /^\d+$/.test(Index)))
+          && (typeof Name==='string' || typeof DisplayName==='string'))) {
+          const matches=rows.filter(data=>data.DisplayName===arg || data.Name===arg);
+          if (matches.length===1) return {index:String(matches[0].Index)};
+        }
+      }
+    }
     const cell=await findQualityCell(grid,()=>one(all('[data-tid]',grid??scope).filter(el=>{
       if (!field) return ends(el,arg.id);
       if (!/colOverviewIndex(?:[_;-]\d+)?$/.test(tag(el))) return false;
       const row=el.closest('tr,[role="row"]');
-      return row && all('td,[role="gridcell"]',row).some(cell=>text(cell)===arg);
+      if (!row) return false;
+      const cells=all('td,[role="gridcell"]',row);
+      const named=cells.find(cell=>/colOverviewName(?:[_;-]\d+)?$/.test(tag(cell)));
+      if (named) return text(named)===arg;
+      const labels=cells.filter(cell=>cell!==el
+        && !/colOverview(?:Index|Selected|DataType|Problems)(?:[_;-]\d+)?$/.test(tag(cell)));
+      return labels.length===1 && text(labels[0])===arg;
     }),field?'Data Quality field index':'Data Quality metric cell'),task.deadline-5000);
     if (classifyOverlays().hasBlockingOverlay) return null;
     if (field) {
@@ -439,7 +466,7 @@ export async function runQualityManage(page,task,runtime,poll,evaluate,surface,b
         details={view_guid:view,cloned_view_guid:added};
       } else if (action==='card_copy' || action==='card_cut') {
         await mutate('button_point',action==='card_copy'?'btnCopy':'btnCut');
-        await wait('dq_clipboard_ready',selected);
+        await wait('dq_clipboard_ready',{ids:selected,count:selected.length,cut:action==='card_cut'});
         details={view_guids:selected};
       } else {
         await click('button_point',nativeDeleteAll?'btnDeleteAll':'btnDelete');

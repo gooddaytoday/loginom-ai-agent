@@ -67,6 +67,18 @@ test('explicit duplicate addition, rename, clone, copy, cut, paste and scoped de
   assert.equal((await f.run({action:'card_paste'})).error?.code,'DQ_CLIPBOARD_EMPTY');
 });
 
+test('card_cut waits for the selected GUID and Cut flag when Paste is already enabled',async t=>{
+  const f=await fixture(t,{staggerCut:true});
+  const {view_guid}=await success(f,'card_add');
+  await success(f,'card_copy',{view_guid:first});
+
+  await success(f,'card_cut',{view_guid});
+
+  assert.deepEqual(await f.clipboardIds(),[view_guid]);
+  assert.deepEqual((await success(f,'card_paste',{target_output_port:'Output_Data-1'})).pasted_view_guids,[view_guid]);
+  assert.deepEqual(f.cardsByPort().slice(0,2),[[first],[view_guid]]);
+});
+
 test('pastes a single Quality card copied through the vendor RPC proxy',async t=>{
   const f=await fixture(t);
   await success(f,'card_copy',{view_guid:first});
@@ -299,6 +311,22 @@ test('detail targets the embedded table and supports a field and metric selectio
   assert.deepEqual(await absent.exportFiles(),[]);
 });
 
+test('detail export uses the numeric field label when the overview store is incomplete',async t=>{
+  const f=await fixture(t,{numericField:true,overviewStore:'partial'});
+  const result=await success(f,'export',{
+    format:'html',target:'detail',field:'0',metric:'Пропуски',
+  });
+  assert.match(await readFile(join(f.artifacts,result.export.relative_path),'utf8'),/<td>87<\/td>/);
+});
+
+test('detail export resolves the exact field name in the overview store',async t=>{
+  const f=await fixture(t,{numericField:true,overviewStore:'complete'});
+  const result=await success(f,'export',{
+    format:'html',target:'detail',field:'NumericField',metric:'Пропуски',
+  });
+  assert.match(await readFile(join(f.artifacts,result.export.relative_path),'utf8'),/<td>87<\/td>/);
+});
+
 test('finds a virtualized field and scrolls to the metric before exporting its detail rows',async t=>{
   const f=await fixture(t,{offscreenDetail:true});
   const result=await success(f,'export',{
@@ -416,6 +444,7 @@ async function fixture(t,options={}) {
   let seq=0, operation=0, downloaded=0, downloadDeletes=0, qualityEntries=0, menuIds=0, confirmations=0;
   let viewsRoot, reportRoot, currentReport, qualityRoot, clipboard, dialog, editor, edit, selected=[], control=false;
   let resolveDownload, lost=options.disconnect, lastStep, completePaste, pendingSourceMenu;
+  const pendingCut=[];
   const exportSteps=[];
   const menus=[];
   const sourceClicks=[], waitedSteps=[];
@@ -607,6 +636,11 @@ async function fixture(t,options={}) {
       btnDelete:()=>removeCards([...selected]),btnDeleteAll:()=>removeCards(rows.map(([id])=>id)),
     });
     function setClipboard(cut) {
+      if (cut && options.staggerCut) {
+        assert.ok(!paste.disabled && clipboard && !clipboard.Cut);
+        pendingCut.push(makeClipboard(false,selected),{...clipboard,Cut:true},makeClipboard(true,selected));
+        return;
+      }
       clipboard=makeClipboard(cut,selected);
       paste.disabled=false;
       paste.menu={};
@@ -679,11 +713,22 @@ async function fixture(t,options={}) {
     }
     function summaryRow(index,label) {
       const row=el(grids.summary,null,undefined,{tag:'tr'});
-      el(row,viewTid+';colOverviewIndex',undefined,{tag:'td',text:String(index)});
-      el(row,null,undefined,{tag:'td',text:label});
+      el(row,viewTid+';colOverviewIndex_'+index,undefined,{tag:'td',text:String(index)});
+      el(row,viewTid+';colOverviewName_'+index,undefined,{tag:'td',text:label});
       return row;
     }
-    const row=summaryRow(0,'Label');
+    const row=summaryRow(0,options.numericField?'Customer':'Label');
+    if (options.numericField) summaryRow(1,'0');
+    if (options.overviewStore) {
+      const records=options.overviewStore==='partial'?[{data:{Index:0,Name:'0',DisplayName:'Customer'}}]:[
+        {data:{Index:0,Name:'Customer',DisplayName:'Customer'}},
+        {data:{Index:'1',Name:'NumericField',DisplayName:'0'}},
+      ];
+      cmp(grids.summary).getStore=()=>({
+        isLoaded:()=>true,getCount:()=>records.length,getTotalCount:()=>2,
+        getData:()=>({items:records}),getRange:()=>records,
+      });
+    }
     let lateRow;
     if (options.offscreenDetail) {
       const records=[{index:0},{index:29}];
@@ -702,6 +747,7 @@ async function fixture(t,options={}) {
     const metric=el(grids.discrete,viewTid+';qvitNullCount_'+index,()=>{
       detailRows=options.offscreenDetail?[12,87]:[];
     });
+    if (options.numericField) el(grids.discrete,viewTid+';qvitNullCount_1',()=>{detailRows=[87];});
     const setTab=target=>{
       active=target;
       for (const [name,grid] of Object.entries(grids)) grid.style.display=name===target?'':'none';
@@ -909,6 +955,10 @@ async function fixture(t,options={}) {
       waitedSteps.push(lastStep);
       if (lastStep==='report_show_button' && pendingSourceMenu) {
         flushSourceMenu();
+        return;
+      }
+      if (lastStep==='dq_clipboard_ready' && pendingCut.length) {
+        clipboard=pendingCut.shift();
         return;
       }
       if (lastStep==='dq_pasted' && completePaste) {
