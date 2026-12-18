@@ -386,20 +386,27 @@ async function runChart(page,task,runtime,poll,evaluate,surface,plan,normalize,p
         await close(enabled);
         rows=await readEditor('series','series_state');
       }
-      if (!expected.axesFirst) await applyAxes();
+      let optionsApplied=false;
       if (q.options) {
         const patch=Object.fromEntries(Object.keys(q.options).map(key=>[key,expected.options[key]]));
         await editor('options');
         await applyFields('set_options',{patch,horizontal:expected.horizontal});
-        await close((await wait('apply_enabled')).enabled);
+        optionsApplied=(await wait('apply_enabled')).enabled;
+        await close(optionsApplied);
         options=await readEditor('options','options_state');
         horizontal=(await wait('chart',expected.horizontal)).horizontal;
         if (Object.entries(patch).some(([key,value])=>options[key]!==value)) throw Error('Unexpected chart options');
       } else if (horizontal!==expected.horizontal) {
         await click('invert',null,{mutation:true});
+        optionsApplied=true;
         horizontal=(await wait('chart',expected.horizontal)).horizontal;
         options=await readEditor('options','options_state');
       }
+      if (optionsApplied) {
+        axes=await readEditor('axes','axis_state');
+        x=projectX(axes.x);
+      }
+      if (!expected.axesFirst || optionsApplied) await applyAxes();
       if (JSON.stringify(axes)!==JSON.stringify(expected.axes) || expected.series.length!==rows.length
         || expected.series.some((row,i)=>Object.entries(row).some(([key,value])=>rows[i][key]!==value)))
         throw Error('Unexpected chart settings');

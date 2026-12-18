@@ -479,6 +479,42 @@ test('general settings and legend round-trip and background reset uses undo',asy
   assert.equal(f.events.filter(event=>event==='apply-options').length,3);
 });
 
+test('configure keeps manual bounds after changing stacking and orientation',async()=>{
+  const f=chartFixture();
+  const left={min:0,max:30,user_range:true};
+  const options={stacking:'normal',background_color:'#F3E9D7'};
+  const configured=await f.run({horizontal:true,options,axes:{left}});
+  assert.equal(configured.status,'SUCCEEDED',JSON.stringify(configured));
+  assert.partialDeepStrictEqual(configured.output.axes.left,left);
+
+  const read=await f.run({action:'read'});
+  assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
+  assert.equal(read.output.horizontal,true);
+  assert.partialDeepStrictEqual(read.output.options,options);
+  assert.partialDeepStrictEqual(read.output.axes.left,left);
+  assert.deepEqual(f.events.filter(event=>['apply-axes','apply-options'].includes(event)),
+    ['apply-options','apply-axes']);
+});
+
+test('inverting the chart restores bounds applied before creating a heatmap',async()=>{
+  const f=chartFixture();
+  const before=await f.run({axes:{x:{column:'Day',scale:'datetime'}}});
+  assert.equal(before.status,'SUCCEEDED',JSON.stringify(before));
+
+  const left={min:0,max:30,user_range:true};
+  const configured=await f.run({
+    horizontal:true,axes:{x:{column:'Step',scale:'linear'},left},series_add:[{y:'Value',type:'heatmap'}],
+  });
+  assert.equal(configured.status,'SUCCEEDED',JSON.stringify(configured));
+  const mutations=f.events.filter(event=>event.startsWith('apply-') || event==='invert');
+  assert.deepEqual(mutations.slice(-4),['apply-axes','apply-series','invert','apply-axes']);
+
+  const read=await f.run({action:'read'});
+  assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
+  assert.equal(read.output.horizontal,true);
+  assert.partialDeepStrictEqual(read.output.axes.left,left);
+});
+
 test('the final stacking and orientation control conflicts before chart or series changes',async()=>{
   const f=chartFixture();
   for (const patch of [{options:{stacking:'normal',grouping:false}},{horizontal:true,options:{navigator:true}}]) {
@@ -918,6 +954,9 @@ function chartFixture({
   const blankAxis={grid:true,title:'',scale:0,manual:false,min:null,max:null,dynamic:0};
   const defaultColor=()=>({r:0,g:0,b:0,a:0,mask:128});
   let axes=Array.from({length:3},()=>({...blankAxis}));
+  const resetManualRanges=()=>{
+    axes=axes.map(axis=>({...axis,manual:false,min:null,max:null}));
+  };
   let options={title:'',decimation:0,scheme:'',color:defaultColor(),stacking:0,grouping:true,
     rationing:false,labels:1,tooltip:2,shared:false,legend:5,navigator:false,inverted:false};
   let series=[], vendorSelected=[];
@@ -1103,7 +1142,10 @@ function chartFixture({
   };
   rerender();
   el(chartRoot,viewsTid+';ChartView;btnInvert',()=>{
-    base.FParametres.Data.Inverted=options.inverted=!options.inverted;rerender();
+    base.FParametres.Data.Inverted=options.inverted=!options.inverted;
+    resetManualRanges();
+    events.push('invert');
+    rerender();
   },{});
 
   for (const suffix of ['btnSave','btnSaveAs']) {
@@ -1120,6 +1162,7 @@ function chartFixture({
         base.FParametresLinks=links;
         axes=draftAxes.map(axis=>axis.manual && (axis.min==null || axis.max==null)?{...axis,manual:false}:axis);
       } else if (kind==='ParametresEditor') {
+        if (options.stacking!==draftOptions.stacking || options.inverted!==draftOptions.inverted) resetManualRanges();
         options=draftOptions;
         base.FParametres.Data.Inverted=options.inverted;
       } else series=draft.filter(row=>!row.data.Deleted);
