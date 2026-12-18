@@ -82,7 +82,10 @@ export async function cubeFiltersSurface(
   const valueMissing = () => refusal('CUBE_FILTER_VALUE_NOT_FOUND');
 
   if (step === 'snapshot') {
-    if (panel || !clear() || !base.FPivotGrid?.FCellRawData) return null;
+    const grid = base.FPivotGrid;
+    if (panel || !clear() || !grid) return null;
+    // Studio leaves raw cell data unset for a calculated empty slice.
+    if (grid.FRowHeadersRaw?.length > 0 && grid.FColHeadersRaw?.length > 0 && !grid.FCellRawData) return null;
     const state = await summary(base);
     const dimensions = (await inventory(cache, rt.need, true)).map(({ dimension, ...entry }) => entry);
     if (!clear() || base.FStatus !== 4) return null;
@@ -94,7 +97,7 @@ export async function cubeFiltersSurface(
     return {
       dimensions, fact_filter, hidden_fact_filter: state.hidden_fact_filter,
       warnings: state.warnings, auto_calculate: state.auto_calculate,
-      matrix: readMatrix(base.FPivotGrid, { row_offset: 0, col_offset: 0, max_rows: 8, max_cols: 8 }),
+      matrix: readMatrix(grid, { row_offset: 0, col_offset: 0, max_rows: 8, max_cols: 8 }),
     };
   }
   if (step === 'open_filter') {

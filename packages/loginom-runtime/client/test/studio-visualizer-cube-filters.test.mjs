@@ -164,6 +164,48 @@ test('Dock applies a hidden fact filter with the initially disabled facts grid a
   assert.equal(clear.output.package_saved, false);
 });
 
+test('Dock confirms an empty slice after a case-sensitive dimension mask and can restore it', async () => {
+  const ui = await filterCube();
+  const mask = await ui.run({ action: 'dimension_mask', dimension: 'Region', pattern: 'south',
+    condition: 'starts_with', mask_action: 'check', case_sensitive: true, apply: true });
+  assert.equal(mask.status, 'SUCCEEDED', JSON.stringify(mask.error));
+  assert.deepEqual(mask.output.mask, { applied: true, checked_count: 0, total: 2 });
+  assert.partialDeepStrictEqual(mask.output, {
+    dimensions: [{ name: 'Region', enabled: true, checked_count: 0 }],
+    fact_filter: { enabled: false }, hidden_fact_filter: false,
+    matrix: { rows_total: 0, cols_total: 0, cells: [] },
+  });
+
+  const read = await ui.run({ action: 'read', dimension: 'Region' });
+  assert.equal(read.status, 'SUCCEEDED', JSON.stringify(read.error));
+  assert.deepEqual(read.output.matrix, mask.output.matrix);
+  assert.equal(read.output.values.items.filter(item => item.checked).length, 0);
+
+  const restore = await ui.run({ action: 'dimension_values', dimension: 'Region', select_all: true });
+  assert.equal(restore.status, 'SUCCEEDED', JSON.stringify(restore.error));
+  assert.equal(restore.output.dimensions[0].checked_count, 2);
+  assert.equal(restore.output.matrix.cells[0][0].numeric_value, 80);
+});
+
+test('Dock confirms an empty slice and the active fact filter when no groups match', async () => {
+  const ui = await filterCube();
+  const apply = await ui.run({ action: 'fact_filter', dimension: 'Region', fact: 'Amount', agg: 0, relation: 'lt', value: 8 });
+  assert.equal(apply.status, 'SUCCEEDED', JSON.stringify(apply.error));
+  assert.partialDeepStrictEqual(apply.output, {
+    dimensions: [{ name: 'Region', enabled: false, checked_count: 2 }],
+    fact_filter: {
+      enabled: true, dimension: { name: 'Region' }, fact: { name: 'Amount' },
+      cube_function: { display_function_type: 0 }, relation: 3, value: 8,
+    },
+    hidden_fact_filter: true, matrix: { rows_total: 0, cols_total: 0, cells: [] },
+  });
+
+  const clear = await ui.run({ action: 'fact_filter', clear: true });
+  assert.equal(clear.status, 'SUCCEEDED', JSON.stringify(clear.error));
+  assert.equal(clear.output.fact_filter.enabled, false);
+  assert.equal(clear.output.matrix.cells[0][0].numeric_value, 80);
+});
+
 test('Dock reads and applies dimension filters with the Cube pause mask visible', async () => {
   const ui = await filterCube({ paused: true });
   const read = await ui.run({ action: 'read', dimension: 'Region' });
@@ -336,14 +378,19 @@ async function filterCube({
   let applied = names.map(() => true), draft = [...applied], mode = 0, exclusive = false, loop = false, selected = 0;
   let activeFact = false, relation = 3, operand = 0;
   const included = i => mode === 0 ? applied[i] : i === selected;
-  const cells = () => [[72 * (included(0) && (!activeFact || 72 < operand))
-    + 8 * (included(1) && (!activeFact || 8 < operand))]];
+  const amounts = [72, 8];
+  const retained = i => included(i) && (!activeFact || amounts[i] < operand);
+  const cells = () => [[amounts.reduce((sum, amount, i) => sum + amount * retained(i), 0)]];
+  const empty = () => !paused && !names.some((_, i) => retained(i));
   const pausedCells = paused ? cells() : null;
   const matrix = {
-    FRowHeadersRaw: [[{ Caption: 'Total' }]], FColHeadersRaw: [[{ Caption: 'Amount',
-      CaseNode: { CaseName: 'Amount', DisplayFunctionType: 1, Type: 0 } }]],
+    get FRowHeadersRaw() { return empty() ? [] : [[{ Caption: 'Total' }]]; },
+    get FColHeadersRaw() {
+      return empty() ? [] : [[{ Caption: 'Amount',
+        CaseNode: { CaseName: 'Amount', DisplayFunctionType: 1, Type: 0 } }]];
+    },
     FRowTotalIdx: [true], FColTotalIdx: [true],
-    get FCellRawData() { return pausedCells ?? cells(); },
+    get FCellRawData() { return empty() ? null : pausedCells ?? cells(); },
   };
   const records = items => ({ get_Count: async () => items.length, getItem: async i => items[i] });
   const maskCalls = [];
