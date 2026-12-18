@@ -19,8 +19,14 @@ export async function preflightUngroup(options,ctx,config){
   // read or changed yet: refuse before the target with the run route, as for «Дерево в таблицу» (D30).
   const graph=await options.operation.nodeTargetAdapter.observe(request,ctx.deadline,ctx.signal),history=options.nodeHistory?.()??[];
   const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-  const ran=source=>{const latest=history.filter(h=>same(h.outcome?.output?.node,source)).at(-1),outcome=latest?.outcome,out=outcome?.output;
-   return latest?.cleanup_confirmed===true&&outcome.status==='SUCCEEDED'&&outcome.cleanup_complete===true&&out?.cleanup_complete===true&&out.execution?.status==='completed';};
+  const confirmed=h=>{const outcome=h.outcome,out=outcome?.output;
+   return h.cleanup_confirmed===true&&outcome.status==='SUCCEEDED'&&outcome.cleanup_complete===true&&out?.cleanup_complete===true&&out.execution?.status==='completed';};
+  const ranOwn=source=>{const latest=history.filter(h=>same(h.outcome?.output?.node,source)).at(-1);return !!latest&&confirmed(latest);};
+  // D59: Loginom also runs the ancestors of an executed node, so a source whose descendant ran in this session counts as run.
+  // Strict: the source->descendant path must exist in the current observed links (history has no link epoch).
+  const feeds=(source,node)=>{const seen=new Set(),walk=id=>{if(id===node.node_id)return true;if(seen.has(id))return false;seen.add(id);return graph.links.some(e=>e.source===id&&walk(e.target));};
+   return graph.links.some(e=>e.source===source.node_id&&walk(e.target));};
+  const ran=source=>ranOwn(source)||graph.nodes.some(n=>feeds(source,n.ref)&&n.ref.node_id!==source.node_id&&ranOwn(n.ref));
   const waiting=[0,1].filter(input=>{
    const link=graph.links.find(e=>e.target===request.target.ref.node_id&&e.input===input);
    const source=request.inputs.find(i=>i.input===input)?.source??(link&&graph.nodes.find(n=>n.ref.node_id===link.source)?.ref);

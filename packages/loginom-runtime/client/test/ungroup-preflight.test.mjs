@@ -52,3 +52,40 @@ test('D32 an existing Ungroup whose input sources have not run in this session i
  const options={operation:{id:'op',parameters:request,nodeTargetAdapter:{observe:async()=>structuredClone(graph)}},nodeHistory:()=>[ran('text'),ran('calc')],now:Date.now,onRecord:async event=>event,execute:async()=>({})};
  assert.equal((await createUngroupNodeSupport({targetOrigin:'http://example.test',targetBuild:'7.4.2'}).nodeApplyDriverFactory(options).beforeTarget({deadline:Date.now()+10000}))?.not_applicable??true,true);
 });
+
+// D59: «Объединение» feeding input 1 never had its own apply (its card needs the saved mapping), but the confirmed run of its
+// descendant «Группировка» executed it. An ancestor of a run node is run; an unrelated source stays refused.
+test('D59 an Ungroup source run transitively through a confirmed descendant is accepted; a non-ancestor is still refused',async()=>{
+ const ref={document_id:'doc',workflow_id:'wf',node_id:'ug'},node=id=>({document_id:'doc',workflow_id:'wf',node_id:id});
+ const request={document_id:'doc',workflow_ref:{workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',
+  navigation_path:[{tid:'path',label:'Scenario'}]},target:{kind:'existing',type:'transform.ungroup_data',ref},inputs:[],mappings:[],mode:'computed',parameters:{},finish:'execute'};
+ const graph={nodes:['budget','imp','union','group','other',ref.node_id].map(id=>({ref:node(id)})),links:[{source:'budget',target:'ug',input:0,output:0},
+  {source:'imp',target:'union',input:0,output:0},{source:'union',target:'group',input:0,output:0},{source:'union',target:'ug',input:1,output:0},{source:'other',target:'ug',input:1,output:0}]};
+ const ran=id=>({cleanup_confirmed:true,request:{target:{type:'x'}},outcome:{status:'SUCCEEDED',cleanup_complete:true,output:{node:node(id),cleanup_complete:true,execution:{status:'completed',execution_id:'e-'+id}}}});
+ const run=(history,g=graph)=>{const options={operation:{id:'op',parameters:request,nodeTargetAdapter:{observe:async()=>structuredClone(g)}},nodeHistory:()=>history,now:Date.now,onRecord:async event=>event,execute:async()=>({})};
+  return createUngroupNodeSupport({targetOrigin:'http://example.test',targetBuild:'7.4.2'}).nodeApplyDriverFactory(options).beforeTarget({deadline:Date.now()+10000});};
+ const links=(from)=>graph.links.filter(e=>!(e.source===from&&e.target==='ug'&&e.input===1));
+ // Input 1 comes from «Объединение» (run through «Группировка»), input 0 from an imported budget run by its own apply.
+ const g1={...graph,links:links('other')};
+ assert.equal((await run([ran('budget'),ran('group')],g1))?.not_applicable??true,true);
+ // Input 0 is still checked by its own apply.
+ await assert.rejects(run([ran('group')],g1),/feeding input 0 via dock_node_apply/);
+ // A source that is no ancestor of any run node is refused as before.
+ const g2={...graph,links:links('union')};
+ await assert.rejects(run([ran('budget'),ran('group')],g2),/feeding input 1 via dock_node_apply/);
+ // The descendant run must be confirmed, and the path must exist in the observed links.
+ const bad=ran('group');bad.outcome.output.execution.status='failed';
+ await assert.rejects(run([ran('budget'),bad],g1),/feeding input 1/);
+ await assert.rejects(run([ran('budget'),ran('group')],{...g1,links:g1.links.filter(e=>e.target!=='group')}),/feeding input 1/);
+});
+
+// D59 guard: a source that is no ancestor of any run node is still refused (green before and after the fix).
+test('D59 guard: an Ungroup source that feeds no run node is still refused with the run route',async()=>{
+ const ref={document_id:'doc',workflow_id:'wf',node_id:'ug'},node=id=>({document_id:'doc',workflow_id:'wf',node_id:id});
+ const request={document_id:'doc',workflow_ref:{workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',
+  navigation_path:[{tid:'path',label:'Scenario'}]},target:{kind:'existing',type:'transform.ungroup_data',ref},inputs:[],mappings:[],mode:'computed',parameters:{},finish:'execute'};
+ const graph={nodes:['budget','union','group'].map(id=>({ref:node(id)})).concat([{ref}]),links:[{source:'budget',target:'ug',input:0,output:0},{source:'union',target:'ug',input:1,output:0}]};
+ const ran=id=>({cleanup_confirmed:true,request:{target:{type:'x'}},outcome:{status:'SUCCEEDED',cleanup_complete:true,output:{node:node(id),cleanup_complete:true,execution:{status:'completed',execution_id:'e-'+id}}}});
+ const options={operation:{id:'op',parameters:request,nodeTargetAdapter:{observe:async()=>structuredClone(graph)}},nodeHistory:()=>[ran('budget'),ran('group')],now:Date.now,onRecord:async event=>event,execute:async()=>({})};
+ await assert.rejects(createUngroupNodeSupport({targetOrigin:'http://example.test',targetBuild:'7.4.2'}).nodeApplyDriverFactory(options).beforeTarget({deadline:Date.now()+10000}),/feeding input 1 via dock_node_apply/);
+});
