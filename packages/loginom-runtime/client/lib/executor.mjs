@@ -3474,7 +3474,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         await remember(operation, 'studio_op_admitted');
         signal?.throwIfAborted();
         if (op.beforeExecute) {
-          await op.beforeExecute(operation, studioWorkspace);
+          await op.beforeExecute(operation, studioWorkspace, redactor);
           signal?.throwIfAborted();
         }
         const code = op.browserCode({...prepared.browserTask, operationId: id, deadline: operation.deadline});

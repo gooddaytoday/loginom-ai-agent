@@ -10,6 +10,7 @@ import {scenarioLinkRetargetOp} from './scenario-link-retarget.mjs';
 import {connectionCardOp} from './connection-card.mjs';
 import {connectionManageOp} from './connection-manage.mjs';
 import {connectionPostgresOp} from './connection-postgres.mjs';
+import {connectionRestWizardOp} from './connection-rest-wizard.mjs';
 import {scenarioPortsOrderOp} from './scenario-ports-order.mjs';
 import {scenarioVariableReadOp} from './scenario-variable-read.mjs';
 import {variablesMappingOp} from './variables-mapping.mjs';
@@ -53,6 +54,7 @@ export const STUDIO_OPS = Object.freeze([
   visualizerTableOp,
   connectionPostgresOp,
   visualizerTableLayoutOp,
+  connectionRestWizardOp,
 ]);
 const byTool = new Map(STUDIO_OPS.map(op => [op.tool.name, op]));
 export const findStudioOp = name => byTool.get(name) ?? null;
