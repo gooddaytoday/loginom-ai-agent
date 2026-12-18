@@ -13,7 +13,7 @@ Select a chart with either zero-based `chart_index` (0–2) or exact `chart_titl
 | `toggle` | Requires `expanded: true/false`. |
 | `move` | Requires `direction: left/right/up/down/rotate`. Directions unavailable in the current panel arrangement return `CUBE_CHART_UNAVAILABLE`. |
 | `configure` | Changes only supplied settings. See below. |
-| `legend` | `legend_action: show/hide/toggle/set_color/reset_color` takes `series_index`. Use `color: "#RRGGBB"` with `set_color`. Studio's native `reset_color` is confirmed by a change in the rendered series color. `show_all/hide_all/invert` apply to the entire legend. |
+| `legend` | `legend_action: show/hide/toggle/set_color/reset_color` takes `series_index`. Use `color: "#RRGGBB"` with `set_color`. Native `reset_color` confirms the rendered palette default, including when the series already renders in that color. `show_all/hide_all/invert` apply to the entire legend. |
 | `interact` | Requires `interaction`. See below. |
 | `export` | `format: png/jpg/jpeg/pdf/svg` (`jpeg` is normalized to `jpg`), optional `file_name` using 1–64 ASCII letters, digits, dots, underscores or hyphens, with no leading dot or consecutive dots. |
 

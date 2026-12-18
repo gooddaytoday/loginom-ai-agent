@@ -625,6 +625,35 @@ test('Cube chart receipt reports omitted hidden series when the inventory exceed
   assert.equal(chart.truncated_series, false);
 });
 
+test('Cube chart legend resets a series already rendered in its default color', async t => {
+  for (const [name, override] of [['default color', null], ['custom color matching the default', '#1f77b4ff']]) {
+    await t.test(name, async () => {
+      const { run, charts, addElement } = createCubeChartsFixture();
+      await run({ action: 'add' });
+      const { Panel } = charts[0];
+      const plot = addElement(Panel.el.dom, 'div', { className: 'js-plotly-plot' });
+      const defaultColor = '#1f77b4';
+      const trace = { name: 'Amount', type: 'bar', y: [12], marker: { color: override ?? defaultColor } };
+      plot.data = plot._fullData = [trace];
+      Panel.FTheme = { ColorWay: [defaultColor] };
+      Panel.FClickedTraceInfo = null;
+      let savedColor = override;
+      let resets = 0;
+      Panel.OnTraceColorReset = () => {
+        assert.equal(Panel.FClickedTraceInfo.TraceIndex, 0);
+        trace.marker.color = defaultColor;
+        savedColor = null;
+        resets++;
+      };
+
+      const result = await run({ action: 'legend', legend_action: 'reset_color', series_index: 0 });
+      assert.equal(result.charts[0].series[0].color, defaultColor);
+      assert.equal(savedColor, null);
+      assert.equal(resets, 1);
+    });
+  }
+});
+
 test('Cube chart legend uses the native trace menu and waits for rendered colors', async () => {
   const { run, charts, addElement } = createCubeChartsFixture();
   await run({ action: 'add' });
@@ -636,6 +665,7 @@ test('Cube chart legend uses the native trace menu and waits for rendered colors
   plot._fullData = [bars, line];
   plot.data = [bars, inputLine];
   Chart.GetSeriesParams = () => [];
+  Panel.FTheme = { ColorWay: ['#1f77b4', '#ff7f0e'] };
   Panel.FClickedTraceInfo = null;
   const calls = [];
   let restyle;
@@ -650,12 +680,16 @@ test('Cube chart legend uses the native trace menu and waits for rendered colors
     assert.equal(Panel.FClickedTraceInfo.TraceIndex, 1);
     assert.equal(Panel.FClickedTraceInfo.DotIndex, 0);
     calls.push(['reset']);
-    restyle = () => { line.line.color = '#ff7f0e'; };
+    restyle = () => {
+      line.line.color = '#ffffff';
+      restyle = () => { line.line.color = '#ff7f0e'; };
+    };
   };
   const waitForTimeout = () => {
     assert.equal(typeof restyle, 'function');
-    restyle();
+    const render = restyle;
     restyle = undefined;
+    render();
   };
   const legend = { action: 'legend', series_index: 1 };
   const set = await run({ ...legend, legend_action: 'set_color', color: '#123456' }, { waitForTimeout });

@@ -374,8 +374,11 @@ export async function cubeChartsSurface({ base, root, clear, isPauseMask, rt, ta
       if (trace && 'FClickedTraceInfo' in panel && typeof panel[handler] === 'function') {
         panel.FClickedTraceInfo = { Trace: reset ? plot.data?.[index] ?? trace : trace, TraceIndex: index, DotIndex: 0 };
         if (reset) {
+          const palette = panel.FTheme?.ColorWay;
+          const defaultColor = hexColor(palette?.[index % palette.length]);
+          if (!defaultColor) return false;
           await panel.OnTraceColorReset();
-          return { nativeColorReset: true };
+          return { defaultColor };
         }
         await panel.OnTraceColorApply(null, q.color);
         return true;

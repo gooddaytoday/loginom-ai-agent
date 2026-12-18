@@ -366,9 +366,8 @@ async function runCubeCharts(page, task, runtime, poll, evaluate, surface, open,
       if (q.action === 'legend' && q.legend_action === 'set_color') {
         return selected?.series[q.series_index]?.color === q.color.toLowerCase();
       }
-      if (applied?.nativeColorReset) {
-        const color = selected?.series[q.series_index]?.color;
-        return typeof color === 'string' && color !== before.charts[index].series[q.series_index].color;
+      if (applied?.defaultColor) {
+        return selected?.series[q.series_index]?.color === applied.defaultColor;
       }
       if (q.action === 'interact') {
         const axes = selected?.axis_ranges;
