@@ -368,23 +368,64 @@ test('blank comment is refused and Markdown no-op leaves the package clean', asy
   assert.equal(same.output.changed, false);
 });
 
-test('a 100 by 40 callout stays expanded without another BottomLine click', async () => {
+test('an unselected callout resizes to 100 by 40 and stays expanded', async () => {
   const ui = drawingFixture();
   const nodeTid = ui.prefix + ';Graph;Calculator';
   const shape = ui.addElement(ui.graph.container, 'g', {tid: nodeTid});
-  ui.addElement(ui.graph.container, 'g', {tid: nodeTid + ';Note'});
+  const drawing = ui.addElement(ui.graph.container, 'g', {tid: nodeTid + ';Note'});
   const callout = {
     FRawValue: 'callout', FIsExpanded: true,
-    FCell: {geometry: {x: 80, y: 120, width: 100, height: 40}},
+    FCell: {geometry: {x: 80, y: 120, width: 240, height: 120}},
   };
   ui.nodes.push({FGuid: 'node-1', FCell: {shape}, Comment: {GetNote: () => callout}});
+  const bounds = {x: 80, y: 120, width: 240, height: 120, right: 320, bottom: 240};
+  ui.graph.container.rect = {x: 0, y: 0, width: 800, height: 600};
+  drawing.rect = bounds;
+  ui.addElement(drawing, 'rect', {attrs: {fill: '#fcf7ae'}}).rect = bounds;
+  ui.graph.view.scale = 1;
+  ui.graph.setSelectionCell = cell => {
+    assert.equal(cell, callout.FCell);
+    ui.graph.getSelectionCells = () => [cell];
+    const handle = ui.addElement(ui.graph.container, 'image', {attrs: {href: 'sizer.svg'}});
+    handle.rect = {x: bounds.right - 16, y: bounds.bottom - 20, width: 10, height: 10};
+  };
+  assert.deepEqual(ui.graph.getSelectionCells(), []);
+  assert.equal(ui.graph.container.querySelectorAll('image').length, 0);
+
+  const snap8 = value => Math.round(value / 8) * 8;
+  const geometry = callout.FCell.geometry;
+  const resizeWidth = dx => Math.max(100, snap8(geometry.width + dx));
+  assert.equal(resizeWidth(-140), 104);
+  let start, drag;
+  ui.page.mouse = {
+    move(x, y, options) {
+      if (!options) {
+        start = {x, y};
+        return;
+      }
+      drag = {dx: x - start.x, dy: y - start.y};
+      geometry.width = resizeWidth(drag.dx);
+      geometry.height = Math.max(40, snap8(geometry.height + drag.dy));
+    },
+    down() {},
+    up() {},
+  };
+  ui.globals.setTimeout = () => { throw Error('Callout size did not settle'); };
+
+  const size = {width: 100, height: 40};
+  const resized = await run(ui, 'comment_set', {node_id: 'node-1', size});
+  assert.equal(resized.status, 'SUCCEEDED', resized.error?.code);
+  assert.deepEqual(drag, {dx: -144, dy: -80});
+  assert.deepEqual(resized.output.comment.size, size);
+  assert.equal(resized.output.comment.expanded, true);
+
   const read = await run(ui, 'read');
   assert.equal(read.output.comments[0].expanded, true);
 
   const update = await run(ui, 'comment_set', {node_id: 'node-1', expanded: true});
   assert.equal(update.status, 'SUCCEEDED');
   assert.equal(update.output.comment.expanded, true);
-  assert.deepEqual(update.output.comment.size, {width: 100, height: 40});
+  assert.deepEqual(update.output.comment.size, size);
 });
 
 test('a sent mutation with no confirmed result is ambiguous', async () => {

@@ -186,8 +186,11 @@ export function createNotesGeometry({rt, graph, canvas, guard, drawing, noteDraw
       ? {width: size.width === 100 ? 100 : grid(size.width), height: grid(size.height)}
       : {width: grid(size.width), height: grid(size.height)};
     if (!equal({width, height}, target)) {
-      if (!commentOwner) select([], [item]);
-      yield* drag(item, {dx: target.width - width, dy: target.height - height}, true, commentOwner);
+      if (commentOwner) graph.setSelectionCell(item.FCell);
+      else select([], [item]);
+      // Studio snaps to 8 px before clamping a callout's width to 100 px.
+      const dragWidth = commentOwner && target.width === 100 && width !== 100 ? 96 : target.width;
+      yield* drag(item, {dx: dragWidth - width, dy: target.height - height}, true, commentOwner);
     }
     await wait(() => quiet() && equal(geometry(item).size, target));
   };
