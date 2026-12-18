@@ -2968,6 +2968,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   const receiptOptions = (operation, id, key, signature) => {
     const state=operation.nodeApply;
     operation.lastReceipt = { id, signature, action_key: key, operation_id: id };
+    // D60: recent step references let a stopped release prove that no gesture after its own console menu right click changed the menu.
+    operation.receiptTrail = [...operation.receiptTrail ?? [], operation.lastReceipt].slice(-24);
     return { receipt_namespace: receiptNamespace, receipt_id: id, receipt_signature: signature,
       ...(retainedWorkspace&&['ui.act','node.input_port.open.internal','node.output_port.open.internal'].includes(key)&&state?.node&&!operation.releaseDraftKey?{retained_workspace:{...retainedWorkspace,
         binding:{document_id:state.request.document_id,workflow_ref:state.request.workflow_ref,node:state.node}}}:{}),

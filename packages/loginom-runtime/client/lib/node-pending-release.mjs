@@ -128,8 +128,8 @@ export class NodeReleaseBlocked extends Error {
 // operation's own last right click opened on its console grid or process row.
 // The menu has no domain effect; Escape closes it before the quiet-graph proof.
 const processFilter='mnContextMenu;mniShowCompletedProcesses';
-const ownProcessConsoleMenu=(operation,r)=>{
- const ref=operation.lastReceipt,trace=Array.isArray(r?.trace)?r.trace:[];
+const ownProcessConsoleMenu=(operation,r,ref=operation.lastReceipt)=>{
+ const trace=Array.isArray(r?.trace)?r.trace:[];
  const checked=trace.filter(e=>e.event==='ui_preconditions_verified'),applied=trace.filter(e=>e.event==='ui_gesture_applied');
  const target=checked.length===1&&checked[0].refs?.length===1?(r.output?.ui?.elements??[]).filter(e=>e.ref===checked[0].refs[0]):[];
  return !operation.transportUncertain&&ref?.action_key==='ui.act'&&typeof ref.operation_id==='string'
@@ -138,6 +138,29 @@ const ownProcessConsoleMenu=(operation,r)=>{
   &&applied.length===1&&applied[0].verb==='right_click'&&target.length===1
   &&/^(?:MF;)?ConsoleForm;ProgressForm;(?:trpProgress;grd;tbl$|colProcess_)/.test(target[0].tid??'');
 };
+// D60: Escape on this menu was refused before its gesture (the console kept repainting), so the
+// operation's last receipt is not the right click. The menu is still its own when every receipt after
+// its own successful console right click is such a no-effect refusal that observed the menu still open.
+const menuKeptByRefusal=(operation,ref,r)=>{
+ const trace=Array.isArray(r?.trace)?r.trace:[];
+ return ref?.action_key==='ui.act'&&typeof ref.operation_id==='string'&&ref.operation_id.startsWith(operation.id+':n')
+  &&r?.operation_id===ref.operation_id&&r.action_key==='ui.act'&&r.status==='NOT_APPLIED'&&r.effect_possible===false
+  &&r.cleanup_complete===true&&r.phase==='preconditions'&&r.error?.code==='UI_EPOCH_CHANGED'
+  &&!trace.some(e=>['ui_preconditions_verified','ui_gesture_applied'].includes(e.event))
+  &&(r.output?.ui?.elements??[]).filter(e=>e.tid===processFilter&&e.allowed_actions?.includes('press')).length===1;
+};
+async function ownMenuBehindRefusedEscape(operation,r,readReceipt){
+ const trail=operation.receiptTrail,last=operation.lastReceipt;
+ if(operation.transportUncertain||!Array.isArray(trail)||trail.at(-1)?.operation_id!==last?.operation_id)return false;
+ for(let i=trail.length-1;i>=0;i--){
+  const ref=trail[i];let receipt=r;
+  if(i<trail.length-1){const response=await readReceipt(ref);receipt=response?.state==='completed'?response.receipt:null;}
+  if(!receipt)return false;
+  if(i<trail.length-1&&ownProcessConsoleMenu(operation,receipt,ref))return true;
+  if(!menuKeptByRefusal(operation,ref,receipt))return false;
+ }
+ return false;
+}
 async function closeOwnProcessConsoleMenu(channel,node){
  const items=s=>(s.ui?.elements??[]).filter(e=>e.tid===processFilter&&e.allowed_actions?.includes('press'));
  const graph=s=>s.wizard?.status==='absent'&&sameNode(s.prepared_node_context,node)&&s.prepared_node_context.surface==='graph';
@@ -238,6 +261,7 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
   variableDraft=calculatorVariableMappingRefusal(operation,r);
   // Escape has its own receipt; a later release must still own this menu.
   if(ownProcessConsoleMenu(operation,r))operation.processConsoleMenuRelease=true;
+  else if(!operation.processConsoleMenuRelease&&await ownMenuBehindRefusedEscape(operation,r,readReceipt))operation.processConsoleMenuRelease=true;
   consoleMenu=operation.processConsoleMenuRelease===true;
   const ref=operation.lastReceipt,inputOpening=stoppedInputOpening(operation,r);
   if(ref.action_key==='node.input_port.open.internal'&&trace.some(e=>e.event==='input_port_menu_closed'

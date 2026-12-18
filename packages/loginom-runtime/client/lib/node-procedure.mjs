@@ -1471,7 +1471,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
     // input never contains a resolver or a recipe. Only a durably recorded,
     // strictly pre-gesture epoch/scan refusal, owned busy mask or proved body replacement
     // permits a new local attempt with unchanged identity and intent.
-    async perform({ condition, ready, resolve, identity, confirmIdentity, timeoutMs = 15000, initialObservation, refreshReplacedBody, refreshWizardBusy, refreshGraphBusy, processControl, settleProcessConsole, launchedProcessGesture=false, preserveJoinMapping=false, variablesUnionInputChange=false }) {
+    async perform({ condition, ready, resolve, identity, confirmIdentity, timeoutMs = 15000, initialObservation, refreshReplacedBody, refreshWizardBusy, refreshGraphBusy, processControl, settleProcessConsole, launchedProcessGesture=false, consoleMenuGesture=false, preserveJoinMapping=false, variablesUnionInputChange=false }) {
       if (typeof resolve !== 'function' || typeof identity !== 'function') {
         throw new Error('A bound action resolver and domain identity are required');
       }
@@ -1479,9 +1479,12 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       const quietConsole=settleProcessConsole&&launchConfirmed;
       // Only the driver's own console-row gestures of the launched prepared node opt in.
       const processGesture=launchedProcessGesture===true&&launchConfirmed&&!!preparedNodeContext;
+      // D60: before the launch, the node's own console menu gestures (grid right click, filter click or Escape)
+      // get the same quiet-console refresh; only a refusal before the gesture is ever refreshed.
+      const menuGesture=consoleMenuGesture===true&&!launchConfirmed&&!!preparedNodeContext;
       const initialPage=initialObservation?.wizard?.import_columns?.page;
       const initialOutputPage=initialObservation?.wizard?.output_columns?.page;
-      for (let attempt = 0; quietConsole || attempt < (processGesture ? 8 : 3); attempt++) {
+      for (let attempt = 0; quietConsole || attempt < (processGesture||menuGesture ? 8 : 3); attempt++) {
         let observed;
         if (!attempt && initialObservation !== undefined) {
           checkBudget();
@@ -1584,7 +1587,9 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
           // (the caller's confirmIdentity), so eight bound attempts cover at least 2.4 s of quiet polling.
           const processEpochRefusal=processGesture&&['scroll','right_click'].includes(action.verb)&&observed.node_processes?.verified===true
             &&r.phase==='preconditions'&&r.error?.code==='UI_EPOCH_CHANGED';
-          if(attempt>=(processEpochRefusal?7:2)&&!consoleEpochRefusal)throw error;
+          const menuEpochRefusal=menuGesture&&['right_click','press','click'].includes(action.verb)
+            &&r.phase==='preconditions'&&r.error?.code==='UI_EPOCH_CHANGED';
+          if(attempt>=(processEpochRefusal||menuEpochRefusal?7:2)&&!consoleEpochRefusal)throw error;
           const scanRefusal=timeScanRefusal(r,'ui.act');
           const graphRefusal=action.verb==='execute_graph_node'&&r.phase==='preconditions'
             &&r.error?.code==='GRAPH_EXECUTION_CONTEXT_CHANGED';
@@ -1649,6 +1654,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
             ...(launchGeometryRefusal?{reason:'graph_execution_geometry_changed'}:{}),
             ...(nodeLockRefusal?{reason:'prepared_node_lock_changed',before:structuredClone(before),after:structuredClone(after)}:{}),
             ...(processEpochRefusal?{reason:'launched_process_epoch_changed'}:{}),
+            ...(menuEpochRefusal?{reason:'process_console_menu_epoch_changed'}:{}),
             ...(processLockRefusal?{reason:'launched_process_lock_changed'}:{}),
             ...(busyRefusal?{reason:'owned_wizard_busy_mask'}:{}),
             ...(graphBusyRefusal?{reason:'owned_graph_busy_mask'}:{}),

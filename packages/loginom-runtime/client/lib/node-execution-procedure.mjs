@@ -101,7 +101,9 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
     initialObservation:s,ready:s=>control(s,tid,verb).length===1,
     ...(typeof tid==='function'&&verb==='right_click'?{launchedProcessGesture:true,confirmIdentity:s=>s.dom_epoch}:{}),
     ...(launched()&&consoleControl&&tid===button&&verb==='click'?{settleProcessConsole:consoleControl}:{}),
-    ...(tid===grid?{confirmIdentity:consoleMenuIdentity}:tid==='ConsoleForm;btnUnpin'?{confirmIdentity:s=>s.dom_epoch}:{}),
+    ...(tid===grid?{confirmIdentity:consoleMenuIdentity}:tid==='ConsoleForm;btnUnpin'||tid===filter&&!launched()?{confirmIdentity:s=>s.dom_epoch}:{}),
+    // D60: menu gestures before the launch wait for a quiet console between refused attempts.
+    ...(!launched()&&(tid===grid&&verb==='right_click'||tid===filter)?{consoleMenuGesture:true}:{}),
     resolve:s=>({verb,ref:one(control(s,tid,verb),'Unique execution control required').ref,...(key?{key}:{})}),identity});
   const consoleVisible=s=>s.ui.elements.filter(e=>consoleTid(e.tid,grid)).length===1;
   async function openConsole(condition='process console visible',ready=()=>true,extra={}) {
