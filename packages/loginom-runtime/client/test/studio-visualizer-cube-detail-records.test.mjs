@@ -1,0 +1,421 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { findStudioOp } from '../lib/studio-ops/registry.mjs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runInNewContext } from 'node:vm';
+import { createActionRuntime } from '../lib/executor.mjs';
+import { createStudioFixture } from './support/studio-fixture.mjs';
+
+test('Cube detail records is registered as an independent Studio operation', () => {
+  const operation = findStudioOp('dock_visualizer_cube_detail_records');
+  assert.ok(operation, 'Cube detail records must be discoverable through the Studio registry');
+});
+
+test('reads a native page of 50,000 rows and distinguishes a NULL record from an empty intersection', async () => {
+  const f = fixture();
+  const first = await f.success({ action: 'read', cell_path: { row_path: ['1:2:3:4'], col_path: ['Total'] } });
+  assert.equal(first.rows_total, 50_001);
+  assert.deepEqual(first.rows[0], [null, 'A']);
+  assert.equal(first.rows_truncated, true);
+  const last = await f.success({ action: 'read', page: 2 });
+  assert.equal(last.page_count, 2);
+  assert.deepEqual(last.rows, [['50001', 'A']]);
+  assert.equal(last.rows_truncated, false);
+  const empty = await f.success({ action: 'read', cell: { row_index: 0, col_index: 1 } });
+  assert.equal(empty.rows_total, 0);
+  assert.deepEqual(empty.rows, []);
+});
+
+test('enables both numbering switches in safe order and refuses disabling the last one', async () => {
+  const f = fixture();
+  await f.refuse({ action: 'configure', show_row_number: false }, 'CUBE_DETAIL_NUMBERING_REQUIRED');
+  const output = await f.success({ action: 'configure', show_row_number: false, show_record_number: true, wrap_headers: true });
+  assert.deepEqual(output.flags, { show_row_number: false, show_record_number: true, show_type_icons: false,
+    show_nulls: false, wrap_headers: true });
+  assert.deepEqual(f.gestures().filter(id => id.startsWith('btn')), ['btnShowRecNo', 'btnHeaderWordWrap', 'btnShowRowNo']);
+  const before = f.gestures().length;
+  await f.success({ action: 'configure', show_row_number: false, show_record_number: true, wrap_headers: true });
+  assert.equal(f.gestures().length, before);
+  assert.equal((await f.success({ action: 'configure', enabled: false })).enabled, false);
+  assert.equal((await f.success({ action: 'read', enabled: true })).enabled, true);
+});
+
+test('switches mode, reports current form position after a pivot click, and reads technical names', async () => {
+  const f = fixture(4);
+  const output = await f.success({ action: 'configure', mode: 'form', display_mode: 'name' });
+  assert.equal(output.record_index, 1);
+  assert.equal(output.display_mode, 'name');
+  assert.deepEqual(output.fields.map(({ name, label, value }) => [name, label, value]),
+    [['Amount', 'Сумма', null], ['Group', 'Группа', 'A']]);
+  for (const [step, record_index, expected] of [['last', undefined, 4], ['prev', undefined, 3], ['first', undefined, 1],
+    ['next', undefined, 2], ['goto', 3, 3]]) {
+    const patch = record_index === undefined ? {} : { record_index };
+    assert.equal((await f.success({ action: 'navigate', step, ...patch })).record_index, expected);
+  }
+  await f.refuse({ action: 'navigate', step: 'goto', record_index: 5 }, 'CUBE_DETAIL_RANGE');
+  assert.equal((await f.success({ action: 'configure', display_mode: 'label' })).display_mode, 'label');
+  assert.equal((await f.success({ action: 'read', cell: { row_index: 0, col_index: 1 } })).record_index, null);
+  assert.equal((await f.success({ action: 'read', mode: 'table' })).mode, 'table');
+});
+
+test('refuses invalid addresses and action options before changing the Cube', async () => {
+  const f = fixture();
+  await f.refuse({ action: 'read', cell: { row_index: 9, col_index: 9 } }, 'CUBE_CELL_NOT_FOUND');
+  await f.refuse({ action: 'read', cell_path: { row_path: ['duplicate'], col_path: ['Total'] } }, 'CUBE_CELL_AMBIGUOUS');
+  await f.refuse({ action: 'read', page: 3 }, 'CUBE_DETAIL_RANGE');
+  for (const [patch, code] of [
+    [{ action: 'read', enabled: false, mode: 'form' }, 'CUBE_DETAIL_INVALID'],
+    [{ action: 'configure', show_row_number: false, show_record_number: false }, 'CUBE_DETAIL_NUMBERING_REQUIRED'],
+    [{ action: 'search', query: 'A', scope: 'in_column' }, 'CUBE_DETAIL_INVALID'],
+    [{ action: 'format', order: ['Amount'], restore_order: true }, 'CUBE_DETAIL_INVALID'],
+    [{ action: 'sort', keys: [{ column: 'Amount', direction: 'asc' }], clear: true }, 'CUBE_DETAIL_INVALID'],
+    [{ action: 'navigate', mode: 'table', step: 'prev' }, 'CUBE_DETAIL_MODE_REQUIRED'],
+    [{ action: 'export' }, 'CUBE_EXPORT_FORMAT_INVALID'],
+    [{ action: 'read', document_id: 'changed' }, 'VISUALIZER_PREFLIGHT'],
+  ]) await assert.rejects(f.run(patch), new RegExp(code));
+});
+
+test('applies multi-sort priorities, case sensitivity, locale and clear', async () => {
+  const f = fixture(4);
+  const keys = [{ column: 'Group', direction: 'desc', case_sensitive: true }, { column: 'Amount', direction: 'asc' }];
+  const output = await f.success({ action: 'sort', keys, locale_aware: true });
+  assert.deepEqual(output.sorting, { keys: [keys[0], { ...keys[1], case_sensitive: false }], locale_aware: true });
+  const result = await f.success({ action: 'sort', clear: true });
+  assert.deepEqual(result.sorting, { keys: [], locale_aware: true });
+});
+
+test('sets native search options and returns the selected result', async () => {
+  const f = fixture(4);
+  for (const [step, row] of [['first', 0], ['next', 1]]) {
+    const found = await f.success({ action: 'search', query: 'A', scope: 'in_column', column: 'Group',
+      case_sensitive: true, match: 'whole', step });
+    assert.deepEqual(found.search, { matched: true, row_index: row, column: 'Group', visible_match_count: 1 });
+  }
+  await f.refuse({ action: 'search', query: 'A', scope: 'in_column', column: 'Unknown' }, 'VISUALIZER_FIELD_UNAVAILABLE');
+});
+
+test('applies native format order and restores source order', async () => {
+  const f = fixture(4);
+  const ordered = await f.success({ action: 'format', order: ['Group', 'Amount'] });
+  assert.deepEqual(ordered.columns.map(col => col.name), ['Group', 'Amount']);
+  const restored = await f.success({ action: 'format', restore_order: true, reset_all_widths: true, reset_all_formats: true });
+  assert.deepEqual(restored.columns.map(col => col.name), ['Amount', 'Group']);
+});
+
+test('replays a verified receipt without opening a fresh download', async t => {
+  const artifacts = await mkdtemp(join(tmpdir(), 'cube-detail-'));
+  t.after(() => rm(artifacts, { recursive: true, force: true }));
+  const f = fixture(4, artifacts);
+  const request = { operation_id: 'detail-download', action: 'export', format: 'html' };
+  const out = await f.success(request);
+  assert.equal(out.export.relative_path, 'cube-exports/cube.html');
+  assert.equal(out.export.signature_verified, true);
+  assert.equal(out.export.temp_cleaned, true);
+  assert.match(await readFile(join(artifacts, out.export.relative_path), 'utf8'), /Detail/);
+  assert.deepEqual(await f.success(request), out);
+  assert.deepEqual(f.gestures(), ['html']);
+});
+
+function fixture(total = 50_001, artifacts) {
+  const f = createStudioFixture();
+  const { globals, document, addElement, components, controller, workflow, workspaceContext, makeStore } = f;
+  const { metadata } = workspaceContext.studioWorkspace;
+  metadata.artifacts = artifacts;
+  const prefix = metadata.workflowRef.prefix, viewsTid = prefix + ';ViewsForm';
+  const cubeTid = viewsTid + ';CubeView';
+  const guid = '11111111-1111-4111-8111-111111111111', port = '22222222-2222-4222-8222-222222222222';
+  const node = { FGuid: 'source', FCell: {}, data: { Status: 4 } };
+  const socket = { Status: 3 };
+  const output = { FGuid: port, parent: node, FCell: { parent: node.FCell }, data: { Socket: socket } };
+  node.FPorts = [{ FCollection: [output] }];
+  globals.__loginomDockPreparationV1.receipts.get('prep-1').cubeTarget = { node, output, socket, outputTid: prefix + ';Graph;Source;Output_Data-0' };
+  const scenario = controller.FController;
+  const graph = addElement(document.body, 'div', { tid: prefix + ';ModelForm;cmpDiagram' });
+  graph.style.display = 'none';
+  scenario.FDiagram = { FmxGraph: { container: graph } };
+  const views = addElement(document.body, 'div', { tid: viewsTid });
+  const panel = { el: { dom: addElement(views, 'div', { tid: viewsTid + ';cntPorts;' + port }) } };
+  const root = addElement(views, 'div', { tid: cubeTid });
+  let y = 35, download;
+  const history = [];
+  const control = (parent, name, ext = {}, click) => {
+    const el = addElement(parent, 'button', { tid: parent.getAttribute('data-tid') + ';' + name, ext });
+    el.rect = { x: 200, y: y += 14, width: 120, height: 12 };
+    el.click = click && (() => { history.push(name); click(); });
+    return components.get(el.id);
+  };
+  const detail = { FDetailingType: 0, FViewManagers: [] };
+  const pivot = {
+    FRowHeadersRaw: [[{ Caption: 'duplicate', Level: 0, HeaderID: { DW0: 1, DW1: 2, DW2: 3, DW3: 4 } }],
+      [{ Caption: 'duplicate', Level: 0 }]],
+    FColHeadersRaw: [[{ Caption: 'Total', Level: 0, Total: true }], [{ Caption: 'West', Level: 0 }]],
+  };
+  let position = 0, pageIndex = 0, count = total, loads = 0;
+  pivot.FCellEls = [0, 1].map(row => [0, 1].map(col => control(root, 'pivot_' + row + '_' + col, {}, () => {
+    pivot.FSelectedEl = pivot.FCellEls[row][col];
+    detail.FCoords = pivot.FSelection = { x: col, y: row };
+    count = col ? 0 : total;
+    pageIndex = position = 0;
+    loads++;
+  }).el.dom));
+  detail.FCoords = pivot.FSelection = { x: 0, y: 0 };
+  pivot.FSelectedEl = pivot.FCellEls[0][0];
+  const enable = control(root, 'btnDetailing', { pressed: true }, () => { enable.pressed = !enable.pressed; });
+  const type = control(root, 'btnDetailingType', {}, () => { type.menu.el.dom.style.display = 'block'; });
+  const modeMenu = control(root, 'modeMenu');
+  modeMenu.el.dom.className = 'x-menu';
+  type.menu = { el: modeMenu.el, hide: () => { modeMenu.el.dom.style.display = 'none'; } };
+  for (const [index, id] of ['dtBrowse', 'dtForm'].entries()) control(modeMenu.el.dom, id, {}, () => {
+    detail.FDetailingType = index;
+    modeMenu.el.dom.style.display = 'none';
+    browseRoots.forEach((root, n) => { root.style.display = n === index ? 'block' : 'none'; });
+  });
+  type.menu.hide();
+  const columns = [{ Name: 'Amount', DisplayName: 'Сумма', InGrid: true, InDetail: true, Index: 0, DataType: 3 },
+    { Name: 'Group', DisplayName: 'Группа', InGrid: true, InDetail: true, Index: 1, DataType: 5 }];
+  const columnStore = makeStore(columns.map(data => ({ data })));
+  const localStore = records => ({
+    ...makeStore(records), getRange: () => [...records], indexOf: row => records.indexOf(row),
+    getCount: () => records.length, getTotalCount: () => records.length,
+    getData: () => ({ items: records }), findRecord: (property, value) => records.find(r => r.data[property] === value),
+  });
+  const sortable = [];
+  const sortStore = localStore(sortable);
+  const store = {
+    isLoading: () => false,
+    get loadCount() { return loads; },
+    get totalCount() { return Math.min(50_000, Math.max(0, count - pageIndex * 50_000)); },
+    getAt(i) {
+      if (i < 0 || i >= this.totalCount) return null;
+      const index = i + pageIndex * 50_000;
+      return { data: { $RowIndex: index, Amount: index ? { ValueText: String(index + 1) } : { IsNull: true }, Group: { ValueText: 'A' } } };
+    },
+  };
+  const browseRoots = [];
+  for (const form of [false, true]) {
+    const rootView = addElement(root, 'div', { tid: cubeTid + (form ? ';EmbeddedBrowseForm' : ';EmbeddedBrowseView') });
+    browseRoots.push(rootView);
+    const toolbar = addElement(rootView, 'div', { tid: rootView.getAttribute('data-tid') + (form ? ';tlbTop' : ';tbrBrowseViewTop') });
+    const grid = control(rootView, form ? 'grdDataDetail' : 'grdData', { getStore: () => columnStore });
+    const browse = {
+      FStatus: 4, FView: { el: { dom: rootView } }, ViewColumnsStore: columnStore,
+      FBrowseViewDataSourceController: { FDataStore: store },
+      FBrowseViewDataProxyController: {
+        FRequiredPrepareViewData: false, FViewDataInvalid: false, FPageSize: 50_000,
+        get FTotalRowCount() { return count; }, get FPageIndex() { return pageIndex; },
+      },
+      FBrowseViewDataGrid: { get FCurrentSelectedCell() { return [position, 'Amount']; } },
+      FBrowseViewSortingController: { FSortingStore: sortStore, FLocaleAware: false },
+    };
+    browse.FBrowseViewPagingPanel = { Owner: browse, SetPageIndex(index) { pageIndex = index; loads++; } };
+    const flag = (id, pressed) => {
+      const component = control(toolbar, id, { pressed }, () => { component.pressed = !component.pressed; });
+    };
+    for (const [id, on] of form ? [['btnBrowseDataGridShowRowNo', true], ['btnBrowseDataGridShowRecNo', false],
+      ['btnBrowseDataGridDataTypeIcon', false], ['btnFormDataGridShowNulls', false]]
+      : [['btnShowRowNo', true], ['btnShowRecNo', false], ['btnDataGridDataTypeIcon', false],
+        ['btnDataGridShowNulls', false], ['btnHeaderWordWrap', false]]) flag(id, on);
+    if (form) {
+      detail.FViewManagers.push({ FBrowseManager: { FController: browse }, FAppliedState: { Status: 4 } });
+      rootView.style.display = 'none';
+      const toggle = () => {
+        label.hidden = !label.hidden;
+        technical.hidden = !technical.hidden;
+        label.el.dom.style.display = label.hidden ? 'none' : 'block';
+        technical.el.dom.style.display = technical.hidden ? 'none' : 'block';
+      };
+      const label = control(grid.el.dom, 'colDetailName', { itemId: 'colDetailName', hidden: false }, toggle);
+      const technical = control(grid.el.dom, 'colName', { itemId: 'colName', hidden: true }, toggle);
+      technical.el.dom.style.display = 'none';
+      grid.getColumnManager = () => ({ getColumns: () => [label, technical] });
+      for (const [id, move] of [['First', () => 0], ['Prev', () => position - 1], ['Next', () => position + 1], ['Last', () => count - 1]])
+        control(toolbar, 'btnSelect' + id, {}, () => { position = move(); });
+    } else {
+      detail.FViewManagers.push({ FController: browse });
+      addSort(toolbar, browse);
+      addFormat(toolbar);
+      addSearch(toolbar, rootView, browse);
+    }
+    const exportMenu = control(rootView, 'exportMenu');
+    exportMenu.el.dom.className = 'x-menu';
+    const hide = () => { exportMenu.el.dom.style.display = 'none'; };
+    hide();
+    control(toolbar, form ? 'b.s' : 'btnExport', {
+      showMenu: () => { exportMenu.el.dom.style.display = 'block'; }, menu: { el: exportMenu.el, hide },
+    });
+    control(exportMenu.el.dom, 'html', { isXType: t => t === 'menuitem', text: 'HTML' }, () => {
+      hide();
+      download({ saveAs: path => writeFile(path, '<!DOCTYPE html><html><title>Detail</title><table></table></html>'),
+        failure: async () => null, delete: async () => {} });
+    });
+  }
+
+  function modal(name, extra = {}) {
+    const dlg = addElement(document.body, 'div', { tid: cubeTid + ';ModalWindow_' + name,
+      className: 'x-window', attrs: { role: 'dialog', 'aria-modal': 'true' }, ext: { modal: true, ...extra } });
+    const mask = addElement(document.body, 'div', { className: 'x-mask x-border-box' });
+    return { dlg, close() { dlg.remove(); mask.remove(); } };
+  }
+  function modelSelection() {
+    let selected;
+    return { select: record => { selected = record; }, getSelection: () => selected ? [selected] : [] };
+  }
+  function addSort(toolbar, browse) {
+    control(toolbar, 'btnDataGridSort', {}, () => {
+      const { dlg, close } = modal('BrowseSorting');
+      const draft = sortable.map(r => ({ data: { ...r.data } }));
+      const selection = modelSelection();
+      const offered = localStore(columns.map(data => ({ data })));
+      control(dlg, 'grdFields', { getStore: () => offered, getSelectionModel: () => selection });
+      const rowElements = new Map();
+      const render = record => {
+        const icons = {
+          colActionDelete: () => { draft.splice(draft.indexOf(record), 1); },
+          colSortDirection: () => { record.data.SortDirection = 1 - record.data.SortDirection; },
+          colCaseSensitive: () => { record.data.CaseSensitive = !record.data.CaseSensitive; },
+        };
+        const points = Object.fromEntries(Object.entries(icons).map(([id, click]) => [id, control(dlg, id, {}, click).el.dom]));
+        rowElements.set(record, { querySelector: selector => points[selector.split('"')[1]] });
+      };
+      for (const record of draft) render(record);
+      control(dlg, 'grdSorting', { getStore: () => localStore(draft), getView: () => ({ getNode: row => rowElements.get(row) }) });
+      control(dlg, 'btnSortingAdd', {}, () => {
+        const record = { data: { ...selection.getSelection()[0].data, SortDirection: 0, CaseSensitive: false } };
+        draft.push(record);
+        render(record);
+      });
+      const ctrl = browse.FBrowseViewSortingController;
+      let locale = ctrl.FLocaleAware;
+      control(dlg, 'chkLocaleAware', { getValue: () => locale, setValue: value => { locale = value; } });
+      control(dlg, 'btnApply', {}, () => {
+        sortable.splice(0, sortable.length, ...draft);
+        ctrl.FLocaleAware = locale;
+        close();
+      });
+      control(dlg, 'btnCancel', {}, close);
+    });
+  }
+  function addFormat(toolbar) {
+    control(toolbar, 'btnDataGridFormat', {}, () => {
+      const draft = columns.map(data => ({ data: { ...data } })).sort((a, b) => a.data.Index - b.data.Index);
+      const selection = modelSelection();
+      const format = {
+        FFormatPanelController: {},
+        RestoreFieldOrderHandler() { draft.sort((a, b) => columns.findIndex(c => c.Name === a.data.Name)
+          - columns.findIndex(c => c.Name === b.data.Name)); },
+        MoveSelectedRecords([record], delta) {
+          const index = draft.indexOf(record);
+          draft.splice(index, 1);
+          draft.splice(index + delta, 0, record);
+        },
+        ResetWidthsHandler() { for (const { data } of draft) data.Width = 0; },
+        ResetFormatsHandler() { for (const { data } of draft) data.DisplayFormat = ''; },
+      };
+      const { dlg, close } = modal('BrowseFormat', { Controller: { FModalWindowContent: format } });
+      control(dlg, 'grdFields', { getStore: () => localStore(draft), getSelectionModel: () => selection });
+      control(dlg, 'btnApply', {}, () => {
+        draft.forEach(({ data }, Index) => Object.assign(columns.find(c => c.Name === data.Name), data, { Index }));
+        close();
+      });
+      control(dlg, 'btnCancel', {}, close);
+    });
+  }
+  function addSearch(toolbar, rootView, browse) {
+    const menu = control(rootView, 'searchMenu').el.dom;
+    menu.className = 'x-menu';
+    menu.style.display = 'none';
+    const value = (name, initial, extra = {}) => {
+      let current = initial;
+      return { name, getValue: () => current, setValue: next => { current = next; }, ...extra };
+    };
+    const mode = [0, 1, 2].map(inputValue => value('mode', false, { inputValue }));
+    const match = [0, 1, 2].map(inputValue => value('match', false, { inputValue }));
+    const searchText = control(toolbar, 'cbbHeaderSearch', value('query', '', { inputEl: { dom: {} } }));
+    const scope = control(menu, 'cbxSearchColumn', value('column', '', {
+      valueField: 'Name', getStore: () => localStore(columns.map(data => ({ data }))), fireEvent() {},
+    }));
+    control(menu, 'rgpSearchMode', { items: { items: mode } });
+    control(menu, 'rgpSearchCompareType', { items: { items: match } });
+    const sensitive = control(menu, 'chbSearchCaseSensitive', value('case', false));
+    const from = control(menu, 'chbSearchFromStart', value('from', false, { boxLabel: 'С начала' }));
+    browse.FBrowseViewSearch = {};
+    let selectedColumn = 'Amount';
+    Object.defineProperty(browse.FBrowseViewDataGrid, 'FCurrentSelectedCell',
+      { get: () => [position, selectedColumn] });
+    const submit = () => {
+      position = from.getValue() ? 0 : position + 1;
+      selectedColumn = scope.getValue();
+      Object.assign(browse.FBrowseViewSearch, {
+        FSearchParamsCached: { SearchText: searchText.getValue(), CaseSensitive: sensitive.getValue(),
+          CompareType: match.findIndex(r => r.getValue()), SearchMode: mode[1].getValue() ? 1 : 0 },
+        FSearchResults: { [selectedColumn + '%' + position]: true },
+      });
+    };
+    control(menu, 'btnFind', {}, submit);
+    control(menu, 'btnFindAgain', {}, submit);
+    control(menu, 'btnSearchCancel', {}, () => { menu.style.display = 'none'; });
+    control(toolbar, 'btnHeaderSearch', { menu: { el: { dom: menu } }, showMenu: () => { menu.style.display = 'block'; } });
+  }
+  class CubeViewVendor {}
+  class CubeView {}
+  class ViewsForm {}
+  const view = Object.assign(new CubeView(), { FStatus: 4, FView: { el: { dom: root } },
+    FPivotGrid: pivot, FDetailingController: detail });
+  const active = { ParentNode: workflow, FGuid: node.FGuid, FModelNode: node.data };
+  const viewsModel = Object.assign(new ViewsForm(), {
+    FView: { el: { dom: views } }, FModelNode: node.data, FActiveViewGuid: guid,
+    FPortList: { [port]: { Type: 0, Panel: panel } },
+    FViewDescList: { [guid]: { BaseView: view, PortPanel: panel, Vendor: new CubeViewVendor() } },
+  });
+  const crumbTid = prefix + ';Navigation>Scenario';
+  metadata.workspacePreparation.state.workflow_ref.navigation_path = [{ tid: crumbTid }];
+  const crumb = control(views, 'crumb', { _node: { data: { node: workflow } } }, () => {
+    controller.FController = scenario;
+    controller.Node.data.node = workflow;
+    graph.style.display = 'block';
+    views.style.display = 'none';
+  });
+  crumb.el.dom.setAttribute('data-tid', crumbTid);
+  controller.FController = viewsModel;
+  controller.Node.data.node = active;
+  let stage;
+  const page = {
+    async evaluate(source) {
+      const state = source.match(/,"step":"([^"]+)"/g);
+      stage = state?.at(-1) ?? stage;
+      return structuredClone(await runInNewContext(source, globals));
+    },
+    waitForTimeout() { throw Error('Fixture unexpectedly waited at ' + stage); },
+    waitForEvent() { return new Promise(resolve => { download = resolve; }); },
+    mouse: { click: (x, y2) => document.elementFromPoint(x, y2).click() },
+  };
+  const runtime = createActionRuntime({ ...workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
+    execute: async code => structuredClone(await runInNewContext(code)(page)) });
+  let id = 0;
+  const run = patch => {
+    controller.FController = viewsModel;
+    controller.Node.data.node = active;
+    graph.style.display = 'none';
+    views.style.display = 'block';
+    return runtime.runStudioOp(findStudioOp('dock_visualizer_cube_detail_records'), {
+    operation_id: 'detail-' + (++id), document_id: 'doc-1', workflow_id: 'wf-1', node_id: 'source',
+    output_port: 'Output_Data-0', return_to_scenario: false, ...patch,
+    });
+  };
+  return { run, gestures: () => [...history],
+    async success(patch) {
+      const result = await run(patch);
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+      assert.equal(result.output.package_saved, false);
+      return result.output;
+    },
+    async refuse(patch, code, { status = 'NOT_APPLIED' } = {}) {
+      const result = await run(patch);
+      assert.equal(result.status, status, JSON.stringify(result));
+      assert.equal(result.error?.code, code);
+      assert.equal(result.cleanup_complete, true);
+    },
+  };
+}
