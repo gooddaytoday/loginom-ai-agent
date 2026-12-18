@@ -1,4 +1,4 @@
-export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg }, resolveCell, normalize, readCount) {
+export function cubeDetailStatsSurface({ base, root, clear, isPauseMask, rt, task, step, arg }, resolveCell, normalize, readCount) {
   const { all, one, exact, inside, native, visible, hitPoint, text, classifyOverlays, readCompleteStoreRows } = rt;
   const q = task.parameters;
   const grid = base.FPivotGrid;
@@ -30,7 +30,8 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
     const item = one(tagged(document, ';dtStatistics').filter(el => tag(el).startsWith(cubeTag + ';')));
     if (!item) return null;
     const overlay = classifyOverlays();
-    if (overlay.dialogs.length || overlay.blockingMasks.length || overlay.menus.some(menu => !menu.contains(item))) return null;
+    if (overlay.dialogs.length || overlay.blockingMasks.some(mask => !isPauseMask?.(mask))
+      || overlay.menus.some(menu => !menu.contains(item))) return null;
     return point(item);
   }
   if (step.startsWith('detail_tune_') && step !== 'detail_tune_open') {
@@ -41,7 +42,9 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
     const ownedWizard = statRoot?.matches?.(maskSelector)
       ? statRoot
       : root.closest?.(maskSelector) ?? statRoot ?? root;
-    if (classifyOverlays({ expectedModal: dialog, ownedWizard }).hasBlockingOverlay) return null;
+    const overlay = classifyOverlays({ expectedModal: dialog, ownedWizard });
+    if (overlay.foreignDialogs.length || overlay.menus.length || overlay.errorDialogs.length
+      || overlay.blockingMasks.some(mask => !isPauseMask?.(mask))) return null;
     if (step === 'detail_tune_apply') {
       const apply = suffix(dialog, 'btnApply');
       return point(disabled(apply) ? null : apply);
@@ -264,9 +267,25 @@ export function cubeDetailStatsSurface({ base, root, clear, rt, task, step, arg 
     const apply = suffix(panel, 'btnModifyOk');
     const editable = button => visible(button) && !disabled(button);
     if (step === 'detail_histogram_apply' || step === 'detail_histogram_cancel') {
-      const button = step === 'detail_histogram_apply' ? apply : suffix(panel, 'btnModifyCancel');
-      if (step === 'detail_histogram_apply' && !arg) return editable(button) ? fail : true;
-      return editable(button) ? hitPoint(button) : step === 'detail_histogram_apply' ? fail : true;
+      const applying = step === 'detail_histogram_apply';
+      const button = applying ? apply : suffix(panel, 'btnModifyCancel');
+      if (applying && !arg) return editable(button) ? fail : true;
+      if (!editable(button)) return applying ? fail : true;
+      const initialPoint = hitPoint(button);
+      if (initialPoint) return initialPoint;
+      button.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      const scrolledPoint = hitPoint(button);
+      if (scrolledPoint) return scrolledPoint;
+
+      const bottom = button.getBoundingClientRect().bottom;
+      const overflow = Math.ceil(Math.max(bottom - panel.getBoundingClientRect().bottom, bottom - innerHeight));
+      const detail = suffix(root, 'pnlDetailing');
+      if (overflow > 0 && typeof native(detail)?.setHeight === 'function') {
+        const height = Math.round(detail.getBoundingClientRect().height);
+        const expanded = Math.min(Math.floor(innerHeight * 0.75), height + overflow + 48);
+        if (expanded > height) return { expand_height: expanded };
+      }
+      return applying ? { refusal: 'CUBE_DETAIL_CONTROL_UNAVAILABLE' } : null;
     }
     const widget = {
       min: cmp('chkBottomBound'), max: cmp('chkUpperBound'),

@@ -86,7 +86,7 @@ test('the typed operation waits for the selected statistics and reads native val
   const enableDetailing = addElement(cube, 'button', { tid: cubeTid + ';btnDetailing',
     ext: { enableToggle: true, pressed: true } });
   const detailingButton = globals.Ext.getCmp(enableDetailing.id);
-  const detailPanel = addElement(cube, 'div', { tid: cubeTid + ';pnlDetailing' });
+  const detailPanel = addElement(cube, 'div', { tid: cubeTid + ';pnlDetailing', ext: {} });
   const embedded = addElement(detailPanel, 'div', { tid: statTid });
   const toolbar = addElement(embedded, 'div', { tid: statTid + ';tlbTopToolBar' });
   const label = addElement(toolbar, 'span', { tid: statTid + ';lblRowCount', text: 'Кол-во строк данных: 99' });
@@ -549,6 +549,74 @@ test('the typed operation waits for the selected statistics and reads native val
   assert.equal(chart.output.stats_in_rows, true);
   assert.equal(chart.output.package_saved, false);
 
+  await t.test('reveals clipped histogram buttons and restores the splitter after apply or cancel', async () => {
+    const detailCmp = globals.Ext.getCmp(detailPanel.id);
+    const hit = document.elementFromPoint;
+    const originalRects = [detailPanel, histogram, apply, cancel].map(el => el.rect);
+    const heights = [];
+    const clicks = [];
+    const viewportHeight = 1100;
+    const resize = height => {
+      detailPanel.rect = { ...detailPanel.rect, height };
+      histogram.rect = { ...histogram.rect, bottom: 1097 };
+      for (const button of [apply, cancel]) {
+        const y = 1199 - (height - 150);
+        button.rect = { ...button.rect, y, height: 26, bottom: y + 26 };
+      }
+    };
+    globals.innerHeight = viewportHeight;
+    document.elementFromPoint = (x, y) => {
+      const el = hit(x, y);
+      return (el === apply || el === cancel) && (y >= viewportHeight || y >= histogram.rect.bottom) ? null : el;
+    };
+    detailCmp.setHeight = height => {
+      heights.push(height);
+      resize(height);
+    };
+    const applyClick = click.get(apply);
+    const cancelClick = click.get(cancel);
+    click.set(apply, () => { clicks.push('apply'); applyClick(); });
+    click.set(cancel, () => { clicks.push('cancel'); cancelClick(); });
+    try {
+      for (const cancelEdit of [false, true]) {
+        resize(150);
+        const operationId = cancelEdit ? 'clipped-histogram-cancel' : 'clipped-histogram-apply';
+        const { browserTask } = op.prepare({
+          ...request, operation_id: operationId, action: 'histogram', field: 'Amount', bins: cancelEdit ? 4 : 3,
+        }, workspaceContext);
+        const code = op.browserCode({ ...browserTask, operationId, deadline: Date.now() + 15000 });
+        const receipt = await runInNewContext(code, {
+          ...globals,
+          page: {
+            ...page,
+            evaluate: (code, arg) => {
+              if (cancelEdit && code.includes('"step":"detail_histogram_apply"')) throw Error('CUBE_HISTOGRAM_UNAVAILABLE');
+              return page.evaluate(code, arg);
+            },
+          },
+        });
+        assert.equal(receipt.status, cancelEdit ? 'AMBIGUOUS' : 'SUCCEEDED', JSON.stringify(receipt.error));
+        assert.equal(receipt.cleanup_complete, true);
+        if (!cancelEdit) {
+          assert.equal(receipt.output.histogram.bins, 3);
+          assert.equal(receipt.output.splitter_height, 150);
+        }
+        assert.deepEqual(heights.splice(0), [326, 150]);
+        assert.deepEqual(clicks.splice(0), [cancelEdit ? 'cancel' : 'apply']);
+        assert.equal(histogram.style.display, 'none');
+      }
+    } finally {
+      delete globals.innerHeight;
+      delete detailCmp.setHeight;
+      document.elementFromPoint = hit;
+      [detailPanel, histogram, apply, cancel].forEach((el, i) => { el.rect = originalRects[i]; });
+      click.set(apply, applyClick);
+      click.set(cancel, cancelClick);
+    }
+    controller.Node.data.node = viewsNode;
+    controller.FController = viewsModel;
+  });
+
   const columnsAgain = await runtime.runStudioOp(op, {
     ...request, operation_id: 'detail-configure-columns', action: 'configure', stats_in_rows: false,
   });
@@ -632,4 +700,66 @@ test('the typed operation waits for the selected statistics and reads native val
   assert.equal(nativeRead.status, 'SUCCEEDED', JSON.stringify(nativeRead.error));
   assert.deepEqual(nativeRead.output.cell, request.cell);
   assert.equal(nativeRead.output.row_count, 3, 'Wait for detail coordinates before reading statistics');
+
+  await t.test('returns an ambiguous browser receipt when remember fails after a change', async () => {
+    const operationId = 'detail-remember-refused';
+    const { browserTask } = op.prepare({
+      ...request, operation_id: operationId, action: 'configure', stats_in_rows: true,
+    }, workspaceContext);
+    const code = op.browserCode({ ...browserTask, operationId, deadline: Date.now() + 15000 });
+    const receipt = await runInNewContext(code, {
+      ...globals,
+      page: {
+        ...page,
+        evaluate: (code, arg) => code.includes('"step":"remember"') ? false : page.evaluate(code, arg),
+      },
+    });
+    assert.equal(rows.classList.contains('x-hidden-offsets'), false);
+    assert.equal(receipt.status, 'AMBIGUOUS');
+    assert.equal(receipt.error.code, 'CUBE_RESULT_UNCONFIRMED');
+  });
+
+  await t.test('allows a paused pivot during mode and records selection while blocking foreign masks', async () => {
+    controller.Node.data.node = viewsNode;
+    controller.FController = viewsModel;
+    const pivot = addElement(cube, 'div', {
+      tid: cubeTid + ';cmpPivotGrid', className: 'bg-viewers-cube-monochrome x-item-disabled',
+    });
+    addElement(pivot, 'div', { className: 'x-mask x-border-box' });
+    base.FCachedCubeView = { FSuspendUpdate: true };
+    const mode = addElement(cube, 'button', { tid: cubeTid + ';btnDetailingType' });
+    const menu = addElement(document.body, 'div', { className: 'x-menu' });
+    menu.style.display = 'none';
+    const statisticsMode = addElement(menu, 'button', { tid: cubeTid + ';dtStatistics' });
+    for (const element of [mode, statisticsMode]) {
+      element.rect = { x: 100 + 50 * controls.length, y: 120, width: 30, height: 15 };
+      controls.push(element);
+    }
+    const foreignMask = () => addElement(cube, 'div', { className: 'x-mask-msg' });
+    click.set(mode, () => {
+      menu.style.display = 'block';
+      activeSelectorBlocker = foreignMask();
+    });
+    click.set(statisticsMode, () => {
+      menu.style.display = 'none';
+      det.FDetailingType = 2;
+    });
+    det.FDetailingType = 1;
+    selectorBlockers.push(foreignMask);
+    selectorBlockerWaits = 0;
+    selectorClicks.length = 0;
+    try {
+      const paused = await runtime.runStudioOp(op, {
+        ...request, operation_id: 'detail-paused-pivot', action: 'configure', fields: ['Amount', 'V'],
+      });
+      assert.equal(paused.status, 'SUCCEEDED', JSON.stringify(paused.error));
+      assert.equal(det.FDetailingType, 2);
+      assert.deepEqual(selectorClicks, ['V']);
+      assert.deepEqual(paused.output.fields, ['Amount', 'V']);
+      assert.equal(selectorBlockerWaits, 2, 'The foreign mask blocks both the mode menu and the records selector');
+    } finally {
+      pivot.remove();
+      menu.remove();
+    }
+  });
 });

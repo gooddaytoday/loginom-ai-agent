@@ -209,10 +209,10 @@ async function runCubeDetailStats(page, task, runtime, poll, evaluate, surface, 
   const wait = (step, arg, cleanup = false) => poll(page, task.deadline - (cleanup ? 0 : 8000),
     () => inspect(step, arg), { label: step });
   const clickPoint = point => page.mouse.click(point.x, point.y, point.clickCount ? { clickCount: point.clickCount } : undefined);
-  const control = async (step, arg, cleanup) => {
+  const control = async (step, arg, cleanup, trackChange = true) => {
     const next = await wait(step, arg, cleanup);
     if (next.refusal) throw Error(next.refusal);
-    changed ||= next.changed === true || next.edited === true;
+    changed ||= trackChange && (next.changed === true || next.edited === true);
     if (next.x !== undefined) {
       changed ||= ['detail_tune_set', 'detail_tune_apply', 'detail_histogram_apply'].includes(step)
         || step === 'detail_toggle' && q.action === 'configure';
@@ -235,7 +235,7 @@ async function runCubeDetailStats(page, task, runtime, poll, evaluate, surface, 
     if (state?.refusal) throw Error(state.refusal);
     return state && predicate(state) ? state : null;
   }, { label: 'settled statistics' });
-  let address, histogramOpen = false, dialogOpen = false, transposed = false;
+  let address, state, restoredHeight, histogramOpen = false, dialogOpen = false, transposed = false;
   try {
     let target = await inspect('target');
     if (target?.busy) {
@@ -263,7 +263,7 @@ async function runCubeDetailStats(page, task, runtime, poll, evaluate, surface, 
     await control('detail_enable');
     if ((await control('detail_mode')) !== true) await control('detail_mode_item');
     if (address) await control('detail_cell', address);
-    let state = await settled(() => true);
+    state = await settled(() => true);
     if (q.splitter_height !== undefined) {
       await control('detail_height', q.splitter_height);
       state = await settled(s => s.splitter_height === q.splitter_height);
@@ -300,12 +300,14 @@ async function runCubeDetailStats(page, task, runtime, poll, evaluate, surface, 
       await control('detail_histogram_field', q.field);
       await control('detail_histogram_open', q.field);
       const { edited } = await control('detail_histogram_edit');
-      await control('detail_histogram_apply', edited);
+      await histogramButton('detail_histogram_apply', edited);
       await control('detail_histogram_layout');
       histogram = await control('detail_histogram_read');
       await closeHistogram();
+      await restoreHeight();
       if (transposed) await restoreOrientation();
-      state = await settled(() => true);
+      state = await settled(s => restoredHeight == null || s.splitter_height === restoredHeight);
+      restoredHeight = null;
     }
     const success = bound(result('SUCCEEDED', null, {
       document_id: q.document_id, workflow_id: q.workflow_id, node_id: q.node_id, output_port: q.output_port,
@@ -313,7 +315,7 @@ async function runCubeDetailStats(page, task, runtime, poll, evaluate, surface, 
       ...(histogram ? { histogram } : {}),
     }), trim, budget);
     if (q.return_to_scenario) await graph();
-    if (!await inspect('remember', { result: success })) throw Error(uncertain);
+    if (!await inspect('remember', { result: success })) throw Error(task.uncertain);
     return success;
   } catch (error) {
     const failed = stage;
@@ -323,20 +325,41 @@ async function runCubeDetailStats(page, task, runtime, poll, evaluate, surface, 
         await control('detail_tune_cancel', null, true);
         await wait('detail_tune_closed', null, true);
       }
-      if (histogramOpen) await closeHistogram(true);
+      try {
+        if (histogramOpen) await closeHistogram(true);
+      } finally {
+        await restoreHeight();
+      }
       if (transposed) await restoreOrientation(true);
       if (opened && !returned) await graph();
     } catch { clean = false; }
     stage = failed;
     const code = error instanceof Error && /^[A-Z][A-Z_]+$/.test(error.message) ? error.message : 'VISUALIZER_PREFLIGHT';
-    return result(changed || !clean ? 'AMBIGUOUS' : 'NOT_APPLIED', changed || !clean ? uncertain : code, {}, clean);
+    return result(changed || !clean ? 'AMBIGUOUS' : 'NOT_APPLIED', changed || !clean ? task.uncertain : code, {}, clean);
+  }
+
+  async function histogramButton(step, arg, cleanup = false) {
+    let height = 0;
+    while (true) {
+      const { expand_height: next } = await control(step, arg, cleanup);
+      if (next === undefined) return;
+      restoredHeight ??= state.splitter_height;
+      if (restoredHeight == null || next <= height) throw Error('CUBE_DETAIL_CONTROL_UNAVAILABLE');
+      await control('detail_height', next, cleanup, false);
+      height = next;
+    }
   }
 
   async function closeHistogram(cancel = false) {
-    if (cancel) await control('detail_histogram_cancel', null, true);
+    if (cancel) await histogramButton('detail_histogram_cancel', null, true);
     await control('detail_histogram_close', null, true);
     await wait('detail_histogram_closed', null, true);
     histogramOpen = false;
+  }
+
+  async function restoreHeight() {
+    if (restoredHeight == null) return;
+    await control('detail_height', restoredHeight, true, false);
   }
 
   async function restoreOrientation(cleanup = false) {
