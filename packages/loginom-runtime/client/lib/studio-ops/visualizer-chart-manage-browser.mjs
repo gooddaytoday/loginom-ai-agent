@@ -90,7 +90,7 @@ export async function chartManageSurface(rt,state,reportSurface) {
     if (step==='launch') return isSelected?graphPoint(launch):null;
     if (isSelected && graphPoint(launch)) return {point:null};
     const point=graphPoint(binding.drawing);
-    return point?(isSelected?{point,hover:point}:{point}):null;
+    return point?{point}:null;
   }
 
   const root=model?.FView?.el?.dom;
@@ -138,7 +138,7 @@ export async function chartManageSurface(rt,state,reportSurface) {
   if (step==='delete_yes') return (views||reports)?dialog(/удал/i,'yes'):null;
   if (step==='reload_yes') return reports?dialog(/перевыполнен|пересч[еёи]т|расч[её]т|обнов|перечит/i,'yes'):null;
   if (step==='message_ok') {
-    if (arg==='incompatible' && views) return dialog(/несовместим/i,'ok');
+    if (arg==='incompatible' && views) return dialog(/не\s*совместим/i,'ok');
     if (arg==='group_conflict' && views) return dialog(/групп[ауы].*(?:уже существует|уже есть)|(?:имя|названи).*(?:занято|уже существует)/i,'ok');
     if (arg==='group_created' && views) return dialog(/Создание группы/,'ok');
     return null;
@@ -149,6 +149,7 @@ export async function chartManageSurface(rt,state,reportSurface) {
     const el=button(arg);
     if (!el) return null;
     const cmp=native(el);
+    if (arg==='btnPaste') binding.pasteSeenToasts=new Set(overlay.infoToasts);
     const directPort=Object.keys(binding.ports).find(name=>!name.startsWith('Output_Var-'));
     return {disabled:!hitPoint(el) || cmp?.disabled===true || cmp?.isDisabled?.()===true,
       hasMenu:Boolean(cmp?.menu),directPort};
@@ -214,12 +215,13 @@ export async function chartManageSurface(rt,state,reportSurface) {
     const items=menu?.items?.items??[];
     const match=items.filter(item=>{
       const name=String(item.getText?.()??item.text??'').trim();
-      return name===portName || Boolean(label)&&name===String(label).trim();
+      return item.itemId===binding.port || tag(item.el?.dom).endsWith(';btnPasteMenu;'+binding.port)
+        || name===portName || Boolean(label)&&name===String(label).trim();
     });
     return hitPoint(one(match,'paste target port')?.el?.dom);
   }
-  if (step==='paste_result' && dialog(/несовместим/i,'ok')) {
-    return {incompatible:true};
+  if (step==='paste_result' && dialog(/не\s*совместим/i,'ok')) {
+    return {incompatible:true,dialog:true};
   }
   if (!clear || model.FActiveViewGuid) return null;
   if (step==='cards') {
@@ -240,7 +242,9 @@ export async function chartManageSurface(rt,state,reportSurface) {
     const paste=component('btnPaste');
     const cutConsumed=arg.length>0 && arg.every(id=>byPort.some(([current])=>current===id))
       && (paste?.disabled===true || paste?.isDisabled?.()===true);
-    return added.length || step==='paste_partial' || cutConsumed?{ids:added}:null;
+    const warning=step==='paste_result' && overlay.infoToasts.some(toast=>
+      !binding.pasteSeenToasts?.has(toast) && /не\s*совместим/i.test(text(toast)));
+    return added.length || warning || step==='paste_partial' || cutConsumed?{ids:added,incompatible:warning}:null;
   }
   if (step==='clipboard_ready') return arg.every(id=>Boolean(getName(id)));
   if (step==='deleted') return arg.every(id=>!Object.hasOwn(model.FViewDescList,id));

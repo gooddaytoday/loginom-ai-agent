@@ -4,6 +4,8 @@ import {mkdir,readFile,readdir,rm} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {runInNewContext} from 'node:vm';
 import {chromium} from 'playwright-core';
+import catalogActions from '../../../executor/catalog/actions.json' with {type:'json'};
+import catalogSelectors from '../../../executor/catalog/selectors.json' with {type:'json'};
 import {safeStudioLogin} from '../../../../../scripts/studio-capabilities/studio-safe-login.mjs';
 import {createActionRuntime} from '../../lib/executor.mjs';
 import {createCandidateNodeSupport} from '../../lib/node-support.mjs';
@@ -15,6 +17,10 @@ import {runLive} from './studio-live.mjs';
 const manage='dock_visualizer_chart_manage';
 const chart='dock_visualizer_chart';
 const dataPort='Output_Data-0';
+const pinned={
+  actions:new Map(catalogActions.actions.map(action=>[action.action_key,action])),
+  selectors:new Map(catalogSelectors.selectors.map(selector=>[selector.symbol,selector])),
+};
 const compatibility={loginom_build:'7.4.2',profile_id:'loginom-7.4.2-linux-chromium-ru',platform:'linux',browser:'chromium'};
 
 function harness({page,state,execute,operationId='prepare'},artifacts,passed) {
@@ -23,7 +29,7 @@ function harness({page,state,execute,operationId='prepare'},artifacts,passed) {
   const metadata={sessionId:'live',workspaceReady:true,workflowRef:state.workflow_ref,artifacts,
     workspacePreparation:{operation_id:operationId,state}};
   const runtime=createActionRuntime({targetBuild,targetOrigin,redactor,allowCandidate:true,
-    pinned:{actions:new Map(),selectors:new Map()},execute,studioWorkspace:{metadata,loginomUrl:page.url()},
+    pinned,execute,studioWorkspace:{metadata,loginomUrl:page.url()},
     onRecord:async event=>event,...createCandidateNodeSupport({targetBuild,targetOrigin,redactor}),
   });
   const record=(id,chart_ids)=>passed.push({id,chart_ids});
@@ -40,39 +46,60 @@ function harness({page,state,execute,operationId='prepare'},artifacts,passed) {
     record(id,chart_ids);
     return result.output;
   }
-  async function applyNode(id,target,mode,parameters,{inputs=[],ports=[0]}={}) {
+  async function applyNode(id,target,mode,parameters,{inputs=[],ports=[0],variable_ports}={}) {
     const result=await runtime.runNodeApply({
       operation_id:id,contract_revision:'1.0.0',document_id:state.document_id,workflow_ref:state.workflow_ref,
       target,mode,parameters,inputs,mappings:[],finish:'execute',
-      read:{ports,sample_rows:2,require_exact_numbers:false},
+      read:{ports,...(variable_ports?{variable_ports}:{}),sample_rows:2,require_exact_numbers:false},
       budgets:{configure_ms:180000,execute_ms:60000,total_ms:300000},
     });
     assert.equal(result.status,'SUCCEEDED',id+' '+(result.error?.code??''));
     return result.output.node;
   }
-  function javascript(id,target,{rows=12,variant=false,delta=0}={}) {
+  function javascript(id,target,{rows=12,variant=false,shiftAt}={}) {
     const source_text=variant?`import {OutputTable,DataType} from "builtIn/Data";
 OutputTable.AssignColumns([{Name:"Variant",DataType:DataType.Variant}]);
 OutputTable.Append();
 OutputTable.Set("Variant","sample");`:`import {OutputTable,DataType} from "builtIn/Data";
 OutputTable.AssignColumns(["Step","Value","Upper","Size","Other"].map(Name=>({Name,DataType:DataType.Integer})));
+const shift = ${shiftAt===undefined?'0':'Date.now() >= '+shiftAt+' ? 100 : 0'};
 for (let step=1;step<=${rows};step++) {
   OutputTable.Append();
   OutputTable.Set("Step",step);
-  OutputTable.Set("Value",step%13+2+${delta});
-  OutputTable.Set("Upper",step%13+12+${delta});
+  OutputTable.Set("Value",step%13+2+shift);
+  OutputTable.Set("Upper",step%13+12+shift);
   OutputTable.Set("Size",step%5+1);
   OutputTable.Set("Other",step%3+1);
 }`;
     return applyNode(id,{...target,type:'programming.javascript'},'script',
       {schema_mode:'code',input_state:'unconnected',source_text});
   }
-  const seed=(id,y,options)=>javascript(id,{kind:'new',position:{x:240,y}},options);
-  const shiftData=(id,node_id)=>javascript(id,{kind:'existing',ref:{...identity,node_id}},{delta:100});
+  const seed=(id,position,options)=>javascript(id,{
+    kind:'new',label:id,position:typeof position==='number'?{x:240,y:position}:position,
+  },options);
+  async function deleteNode(id,node_id) {
+    console.log('CASE',id);
+    const {outcome}=await runtime.deleteNode({
+      operation_id:id,document_id:state.document_id,workflow_ref:state.workflow_ref,node:{...identity,node_id},
+    });
+    assert.equal(outcome.status,'SUCCEEDED',id+' '+(outcome.error?.code??''));
+    assert.equal(outcome.output.deleted_node.ref.node_id,node_id);
+  }
   const on=node_id=>(id,action,patch={},tool=manage,chart_ids=[],code)=>
     dock(id,tool,{node_id,output_port:dataPort,action,...patch},chart_ids,code);
-  const activate=(id,node_id)=>dock(id,'dock_scenario_execution',{mode:'activate_node',node_id,wait_ms:30_000});
-  return {dock,seed,applyNode,on,activate,record,shiftData};
+  const activate=(id,node_id)=>dock(id,'dock_scenario_execution',{
+    mode:'activate_node',node_id,wait_ms:30_000,confirm_external_effects:true,
+  });
+  return {dock,seed,applyNode,on,activate,record,deleteNode};
+}
+
+async function studioServerTime(page) {
+  const response=await page.request.head(page.url(),{timeout:5000}).catch(()=>null);
+  if (!response) return Date.now();
+  try {
+    const serverNow=Date.parse(response.headers().date);
+    return Number.isFinite(serverNow)?serverNow:Date.now();
+  } finally { await response.dispose(); }
 }
 
 // Run via scripts/studio-capabilities/run-cli-attempt.sh with the isolated Studio QA profile.
@@ -81,15 +108,18 @@ export async function chartManageSmoke(context) {
   await mkdir(artifacts,{mode:0o700});
   const passed=[];
   try {
-    const {dock,seed,applyNode,on,activate,record,shiftData}=harness(context,artifacts,passed);
-    const source=await seed('manage-source',160);
+    const {dock,seed,applyNode,on,activate,record,deleteNode}=harness(context,artifacts,passed);
+    const shiftAt=await studioServerTime(context.page)+5000;
+    const source=await seed('manage-source',160,{shiftAt});
+    const seededAt=Date.now();
     const {node_id}=source;
-    const {node_id:target_node_id}=await seed('manage-target',320);
+    const {node_id:target_node_id}=await seed('manage-target',{x:640,y:160});
     const step=on(node_id);
-    const {view_guid}=await step('create-chart','configure',{
+    const {view_guid,series}=await step('create-chart','configure',{
       x:{column:'Step'},options:{title:'Original chart'},
       series_add:[{name:'Revenue',y:'Value'},{name:'Ceiling',y:'Upper',axis:'right'}],
     },chart);
+    assert.equal(series[0].sample_points[0]?.y,3,'Initial source data must be evaluated before the shift');
     const magic={svg:null,png:'89504e470d0a1a0a',jpg:'ffd8ff',pdf:'255044462d'};
     for (const [format,signature] of Object.entries(magic)) {
       const result=await step('export-'+format,'export',{format,view_guid},manage,['CHART-280']);
@@ -126,6 +156,8 @@ export async function chartManageSmoke(context) {
     assert.equal(secondPaste.length,2);
     const six=await step('verify-six','cards_list');
     assert.equal(six.cards_total,6);
+    assert.equal(six.cards_truncated,false);
+    assert.equal(six.cards.length,6);
     await step('cut-same','card_cut',{view_guid:firstPaste[0]});
     await step('paste-same','card_paste',{},manage,['CHART-131']);
     assert.equal((await step('verify-same-count','cards_list')).cards_total,6);
@@ -171,7 +203,8 @@ export async function chartManageSmoke(context) {
     await step('verify-source-list','cards_list');
     assert.equal((await step('read-source-title','read',{view_guid},chart)).options.title,title);
     const zoomed=await zoomReport(context.page,step,'reload',view_guid,root);
-    await shiftData('increase-source-values',node_id);
+    // Reexecute unchanged code so the report remains active until Reload.
+    await context.page.waitForTimeout(Math.max(0,7000-(Date.now()-seededAt)));
     const reset=await step('reload-report','report_reload',{view_guid,group_path:root,reset_y:true},manage,['CHART-291']);
     assert.ok(reset.reloaded && reset.y_reset && reset.viewport.left_range);
     assert.deepEqual(reset.viewport.x_range,zoomed.x_range);
@@ -180,7 +213,7 @@ export async function chartManageSmoke(context) {
     await step('rename-report','report_rename',{view_guid,group_path:group,name:'Shared smoke name'});
     const removed=await step('delete-report','report_delete',{view_guid,group_path:group});
     assert.equal(removed.source_card_retained,true);
-    await copyNodes({dock,step,on,activate,node_id,view_guid,cloned_view_guid,title});
+    await copyNodes({dock,step,on,activate,deleteNode,node_id,view_guid,cloned_view_guid,title});
     await step('restore-group-for-cascade','report_add',{view_guid,group_path:group});
     await step('add-for-cascade','report_add',{view_guid,group_path:sub});
     await step('delete-source','card_delete',{view_guid},manage,['CHART-153']);
@@ -214,11 +247,12 @@ export async function chartManageSmoke(context) {
   }
 }
 
-async function copyNodes({dock,step,on,activate,node_id,view_guid,cloned_view_guid,title}) {
+async function copyNodes({dock,step,on,activate,deleteNode,node_id,view_guid,cloned_view_guid,title}) {
   const {clone_node_id}=await dock('clone-node','dock_scenario_clone_node',{node_id},['CHART-137']);
   await activate('activate-clone',clone_node_id);
   const cloned=await on(clone_node_id)('cloned-card-names','cards_list');
   assert.deepEqual(cloned.cards.map(row=>row.name).sort(),['Manage smoke','Shared smoke name']);
+  await deleteNode('delete-clone-node',clone_node_id);
   const {pasted_node_ids:[copy]}=await dock('copy-node','dock_scenario_clipboard',{node_ids:[node_id]},['CHART-138']);
   await activate('activate-copy',copy);
   const other=on(copy);
@@ -238,6 +272,7 @@ async function copyNodes({dock,step,on,activate,node_id,view_guid,cloned_view_gu
   assert.equal(unchanged.options.title,title);
   for (const field of ['options','axes','series']) assert.deepEqual(unchanged[field],original[field]);
   assert.equal((await step('verify-neighbor','read',{view_guid:cloned_view_guid},chart)).options.title,'Original chart');
+  await deleteNode('delete-copy-node',copy);
 }
 
 // Use the card descriptors bound by the preceding cards_list in this draft.
@@ -281,16 +316,18 @@ async function repeatPdf(page,artifacts,size) {
 
 async function checkGroupConflict(page,id,group) {
   await clickCard(page,id);
-  await suffix(page,';ViewsForm;btnAddToReports').evaluate(button=>globalThis.Ext.getCmp(button.id).showMenu());
+  await suffix(page,';ViewsForm;btnAddToReports').evaluate(button=>{
+    globalThis.Ext.getCmp(button.id).showMenu();
+  });
   await page.getByText('Создать группу...',{exact:true}).filter({visible:true}).click();
   const dialog=page.locator('.x-message-box:visible').filter({hasText:'Создание группы'});
   const input=dialog.locator('input:visible');
   await input.fill(group);
   await tid(dialog,'msgbox;tlb;ok').click();
-  const conflict=page.locator('.x-message-box:visible').filter({
+  const conflict=page.locator('.bg-notify-msg-color-error:visible').filter({
     hasText:/групп[ауы].*(?:уже существует|уже есть)|(?:имя|названи).*(?:занято|уже существует)/i,
   });
-  await tid(conflict,'msgbox;tlb;ok').click();
+  await conflict.waitFor({state:'visible'});
   await conflict.waitFor({state:'hidden'});
 }
 
@@ -308,9 +345,8 @@ async function manageMultiport({page},{source,applyNode,dock,on,target_node_id,r
     const bindings=[...globalThis.__loginomDockPreparationV1.receipts.values()];
     return Object.keys(bindings.find(receipt=>receipt.chartManageBinding)?.chartManageBinding?.ports??{});
   });
-  const secondary=ports.find(port=>port.startsWith('Output_Data-') && port!==dataPort);
-  const tree=ports.find(port=>port.startsWith('Output_DataTree-'));
-  assert.ok(secondary && tree,'Clustering needs two tabular outputs and a model output');
+  assert.deepEqual(ports.sort(),[dataPort,'Output_Data-1']);
+  const secondary='Output_Data-1';
   await run('copy-for-multiport','card_copy',{view_guid});
   const chosen=await run('paste-selected-port','card_paste',{target_output_port:secondary},manage,['CHART-133']);
   assert.equal(chosen.target_output_port,secondary);
@@ -320,8 +356,15 @@ async function manageMultiport({page},{source,applyNode,dock,on,target_node_id,r
   await page.keyboard.press('Control+v');
   const firstPort=await run('verify-default-port','cards_list',{},manage,['CHART-134']);
   assert.equal(firstPort.cards_total,2);
-  await run('paste-incompatible','card_paste',{target_output_port:tree},manage,
-    ['CHART-136'],'VISUALIZER_INCOMPATIBLE_OUTPUT');
+  const variables=await applyNode('manage-variables',{
+    kind:'new',type:'variables.from_table',label:'manage-variables',position:{x:920,y:160},
+  },'aggregate',{fields:[{field:{kind:'input_field',name:'Value'},aggregations:['count']}]},{
+    inputs:[{source:{document_id:source.document_id,workflow_id:source.workflow_id,node_id:target_node_id},output:0,input:0}],
+    ports:[],variable_ports:[0],
+  });
+  await run('paste-incompatible','card_paste',{
+    target_node_id:variables.node_id,target_output_port:'Output_Var-0',
+  },manage,['CHART-136'],'VISUALIZER_INCOMPATIBLE_OUTPUT');
   await run('cut-secondary','card_cut',{output_port:secondary,view_guid:chosen.pasted_view_guids[0]});
   await run('paste-from-secondary','card_paste',{target_output_port:dataPort},manage,['CHART-135']);
   assert.equal((await run('secondary-is-empty','cards_list',{output_port:secondary})).cards_total,0);
@@ -330,25 +373,27 @@ async function manageMultiport({page},{source,applyNode,dock,on,target_node_id,r
   const {view_guid:table}=await dock('mixed-table','dock_visualizer_card',{
     node_id:node.node_id,output_port:dataPort,kind:'table',return_to_scenario:true,
   });
-  const before=await run('mixed-inventory','cards_list',{output_port:tree,return_to_scenario:false});
+  await run('mixed-inventory','cards_list',{return_to_scenario:false});
+  const beforeProfileIds=await clusterProfileIds(page);
   await page.getByText('Профили кластеров',{exact:true}).filter({visible:true}).click();
   const add=await page.evaluateHandle(()=>{
-    const receipts=[...globalThis.__loginomDockPreparationV1.receipts.values()];
-    const binding=receipts.find(r=>r.chartManageBinding)?.chartManageBinding;
-    const model=binding?.session.controller.FController;
-    const portRoot=model?.FPortList?.[binding.port]?.Panel?.el?.dom;
+    const main=globalThis.bg.app.Application.FInstance.FMainForm;
+    const model=main.Items.Workspace.getActiveTab().Controller.FController;
+    const componentPort=Object.values(model.FPortList??{}).find(port=>port.Type===1);
+    const portRoot=componentPort?.Panel?.el?.dom;
     return portRoot?.querySelector('[data-tid$=";ViewerAddCard"],[data-tid*=";ViewerAddCard-"]')??null;
   });
   try {
     assert.ok(add.asElement(),'Missing add-card control on the model output');
     await add.asElement().click();
   } finally { await add.dispose(); }
-  const profileCards=await run('verify-cluster-profile','cards_list',{output_port:tree,return_to_scenario:false});
-  const profiles=profileCards.cards.filter(row=>!before.cards.some(card=>card.view_guid===row.view_guid));
+  await run('verify-cluster-profile','cards_list',{return_to_scenario:false});
+  const afterProfileIds=await clusterProfileIds(page);
+  const profiles=afterProfileIds.filter(id=>!beforeProfileIds.includes(id));
   assert.equal(profiles.length,1);
   await clickCard(page,view_guid);
   await clickCard(page,table,['Control']);
-  await clickCard(page,profiles[0].view_guid,['Control']);
+  await clickCard(page,profiles[0],['Control']);
   await suffix(page,';ViewsForm;btnCopy').click();
   const destination=on(target_node_id);
   const pasted=await destination('paste-mixed','card_paste',{},manage,['CHART-163']);
@@ -356,7 +401,7 @@ async function manageMultiport({page},{source,applyNode,dock,on,target_node_id,r
   assert.equal(pasted.pasted_view_guids.length,2);
   const got=await destination('mixed-destination','cards_list');
   const compatible=got.cards.filter(row=>pasted.pasted_view_guids.includes(row.view_guid));
-  assert.deepEqual(compatible.map(row=>row.kind).sort(),['Chart','Table']);
+  assert.deepEqual(compatible.map(row=>row.kind).sort(),['Browse','Chart']);
   const copied=await destination('mixed-chart-settings','read',{
     view_guid:compatible.find(row=>row.kind==='Chart').view_guid,
   },chart);
@@ -368,12 +413,24 @@ async function manageMultiport({page},{source,applyNode,dock,on,target_node_id,r
   const originalY=original.series[0].sample_points.map(point=>point.y);
   assert.deepEqual(copiedY,[3,4,5,6,7,8,9,10],'mixed-chart-settings: target Value samples');
   assert.notDeepEqual(copiedY,originalY,'mixed-chart-settings: source Value samples must differ');
-  assert.equal((await run('mixed-source-model-retained','cards_list',{output_port:tree})).cards_total,profileCards.cards_total);
+  await run('mixed-source-model-retained','cards_list',{return_to_scenario:false});
+  const retainedProfiles=await clusterProfileIds(page);
+  assert.deepEqual(retainedProfiles.sort(),afterProfileIds.sort());
   record('mixed-source-retained',['CHART-163']);
 
   const deleted=await destination('delete-all-target','card_delete_all',{},manage,['CHART-140']);
   assert.equal(deleted.deleted_total,got.cards_total);
   assert.equal((await destination('verify-delete-all-target','cards_list')).cards_total,0);
+}
+
+async function clusterProfileIds(page) {
+  return page.evaluate(()=>{
+    const main=globalThis.bg.app.Application.FInstance.FMainForm;
+    const model=main.Items.Workspace.getActiveTab().Controller.FController;
+    const panel=Object.values(model.FPortList??{}).find(port=>port.Type===1)?.Panel;
+    if (!panel) throw Error('Missing Clustering model output');
+    return Object.entries(model.FViewDescList??{}).filter(([,desc])=>desc.PortPanel===panel).map(([id])=>id);
+  });
 }
 
 async function zoomReport(page,step,id,view_guid,group_path=[]) {

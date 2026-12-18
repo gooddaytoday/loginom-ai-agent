@@ -180,7 +180,7 @@ export const visualizerChartManageOp={
 function boundListing(prefix,rows) {
   const visible=[];
   // Bound both row count and escaped text before returning through the MCP wrapper.
-  let budget=1800;
+  let budget=5000;
   for (const row of rows.slice(0,40)) {
     const cost=JSON.stringify(row).length*3;
     if (cost>budget) break;
@@ -232,9 +232,7 @@ async function runChartManage(page,task,runtime,poll,evaluate,surface,reportSurf
   const openViews=async()=>{
     const bound=await wait('bind_graph');
     if (bound.refusal) return bound;
-    const selected=await wait('select_node');
-    if (selected.hover) await page.mouse.move(selected.hover.x,selected.hover.y);
-    const selection=selected.hover?await wait('select_node'):selected;
+    const selection=await wait('select_node');
     if (selection.point) await mouse(selection.point);
     const launch=await wait('launch');
     launched=true;
@@ -307,15 +305,25 @@ async function runChartManage(page,task,runtime,poll,evaluate,surface,reportSurf
         await mutate('button_point','btnPaste');
       }
       const before=inventory.cards.map(row=>row.view_guid);
-      const result=await wait('paste_result',before);
+      let result=await wait('paste_result',before);
+      if (!result.dialog) {
+        // Studio can insert cards and display the warning in separate UI updates.
+        await page.waitForTimeout(500);
+        const settled=await read('paste_result',before);
+        if (settled) result={
+          ids:settled.ids??result.ids??[],
+          incompatible:Boolean(result.incompatible || settled.incompatible),
+          dialog:Boolean(result.dialog || settled.dialog),
+        };
+      }
       let pasted=result.ids;
-      if (result.incompatible) {
+      if (result.dialog) {
         await click('message_ok','incompatible');
         pasted=(await wait('paste_partial',before)).ids;
-        if (!pasted.length) {
-          changed=false;
-          return await refuse('VISUALIZER_INCOMPATIBLE_OUTPUT');
-        }
+      }
+      if (result.incompatible && !pasted.length) {
+        changed=false;
+        return await refuse('VISUALIZER_INCOMPATIBLE_OUTPUT');
       }
       details={target_node_id:q.target_node_id,target_output_port:q.target_output_port,
         pasted_view_guids:pasted,incompatible_skipped:Boolean(result.incompatible)};

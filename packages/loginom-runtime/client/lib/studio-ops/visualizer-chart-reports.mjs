@@ -20,6 +20,9 @@ export async function reportSurface(rt,{
   const add=()=>[model.Items?.btnAddToReports,contextItem(';mn;btnAddToReports')]
     .find(item=>enabled(item)&&visible(item.el?.dom)) ?? model.Items?.btnAddToReports;
   const show=()=>contextItem(';mn;ShowInReportsItemId');
+  const groupConflict=/групп[ауы].*(?:уже существует|уже есть)|(?:имя|названи).*(?:занято|уже существует)/i;
+  const errorToasts=()=>all('.bg-notify-msg-color-error')
+    .filter(el=>!el.matches('.x-message-box,[aria-modal="true"]'));
   const cardElement=(desc,tid)=>{
     const card=desc?.FView?.el?.dom;
     return visible(card) && root.contains(card) && tid.test(card.getAttribute('data-tid'))?card:null;
@@ -52,6 +55,7 @@ export async function reportSurface(rt,{
     if (!enabled(control) || typeof control.showMenu!=='function') return null;
     binding.reportMenuOwner=control;
     binding.reportSeenToasts=new Set(classifyOverlays().infoToasts);
+    binding.reportSeenErrors=new Set(errorToasts());
     control.showMenu();
     return true;
   }
@@ -81,8 +85,11 @@ export async function reportSurface(rt,{
   if (step==='report_add_result') {
     if (!views) return null;
     const {infoToasts,dialogs}=classifyOverlays();
-    if (dialogs.length===1 && /групп[ауы].*(?:уже существует|уже есть)|(?:имя|названи).*(?:занято|уже существует)/i.test(text(dialogs[0])))
-      return {conflict:true};
+    const errors=errorToasts();
+    if (errors.some(toast=>!binding.reportSeenErrors?.has(toast) && groupConflict.test(text(toast))))
+      return {conflict:true,modal:false};
+    if (dialogs.length===1 && !errors.includes(dialogs[0]) && groupConflict.test(text(dialogs[0])))
+      return {conflict:true,modal:true};
     if (!clear) return null;
     const repeat=infoToasts.some(toast=>!binding.reportSeenToasts?.has(toast)
       && /уже\s+(?:добавлен|присутствует|содержится|существует)/i.test(text(toast)));
@@ -159,7 +166,7 @@ export async function reportSurface(rt,{
       if (!Array.isArray(series) || series.length!==store.getCount() || series.length>10000
         || store.isFiltered?.() || store.getRemoteFilter?.() || store.isBufferedStore
         || store.getProxy?.()?.enablePaging) return null;
-      const series_names=series.filter(row=>!row.data.Deleted).map(row=>row.data.Name??'');
+      const series_names=series.filter(row=>!row.data.Deleted).map(row=>row.data.DisplayName??row.data.Name??'');
       return {title,series_count:series_names.length,series_names,viewport};
     }
     return null;
@@ -200,7 +207,7 @@ export async function reportSurface(rt,{
   if (step==='report_name') return clear?hitPoint(label(entry)):null;
   if (step==='report_enter') return clear?hitPoint(cardElement(entry,/;ReportAnalyticCard(?:-\d+)?$/),{double:true}):null;
   const conflictToast=toast=>/уже существует в этой группе/i.test(text(toast));
-  const moveToasts=()=>all('[data-tid="toast"].bg-notify-msg-color-error').filter(conflictToast);
+  const moveToasts=()=>errorToasts().filter(conflictToast);
   if (step==='report_move_open') {
     if (!clear || !label(entry)) return null;
     const toolbar=rt.inside(root,root.getAttribute('data-tid')+';btnMoveData') ??
@@ -345,7 +352,7 @@ export async function runChartReport(page,task,ui,view) {
       await ui.mouse(ok);
       const result=await ui.wait('report_add_result');
       if (result.conflict) {
-        await ui.click('message_ok','group_conflict');
+        if (result.modal) await ui.click('message_ok','group_conflict');
         await ui.wait('clean_views');
         if (!hadEffect) ui.clearEffect();
         return {refusal:'CHART_REPORT_GROUP_CONFLICT'};
@@ -353,14 +360,12 @@ export async function runChartReport(page,task,ui,view) {
       parent.push(segment);
       if (parent.length===group_path.length) break;
     }
+    await restoreSingle();
     const proof=await show(group_path);
     if (proof.refusal) return proof;
     if (view_guids?.some(id=>!proof.guids.includes(id))) throw Error('Report placement is incomplete');
     await ui.source();
-    if (view_guids) {
-      await restoreSingle();
-      return result;
-    }
+    if (view_guids) return result;
     return {view_guid:view,group_path,in_reports:true,already_in_group:repeat};
   }
 
@@ -397,7 +402,7 @@ export async function runChartReport(page,task,ui,view) {
   if (action==='report_move') {
     await ui.click('report_name');
     await ui.wait('report_move_open');
-    const path=target_group_path.length?target_group_path:['Перенести в отчеты'];
+    const path=target_group_path.length?target_group_path:['Перенести в "Отчеты"'];
     for (const [index,segment] of path.entries()) {
       const item=await ui.wait('report_move_item',{path:path.slice(0,index),name:segment});
       const last=index===path.length-1;
