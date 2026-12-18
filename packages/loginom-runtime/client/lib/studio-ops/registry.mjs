@@ -32,6 +32,7 @@ import {visualizerTableLayoutOp} from './visualizer-table-layout.mjs';
 import {visualizerCubeLayoutOp} from './visualizer-cube-layout.mjs';
 import {visualizerCubeManageOp} from './visualizer-cube-manage.mjs';
 import {visualizerCubeDetailStatsOp} from './visualizer-cube-detail-stats.mjs';
+import {visualizerCubeDetailRecordsOp} from './visualizer-cube-detail-records.mjs';
 import {visualizerCubeMeasuresOp} from './visualizer-cube-measures.mjs';
 import {visualizerCubeFormatOp} from './visualizer-cube-format.mjs';
 import {visualizerCubeFiltersOp} from './visualizer-cube-filters.mjs';
@@ -68,6 +69,7 @@ export const STUDIO_OPS = Object.freeze([
   visualizerCubeLayoutOp,
   visualizerCubeManageOp,
   visualizerCubeDetailStatsOp,
+  visualizerCubeDetailRecordsOp,
   visualizerCubeMeasuresOp,
   visualizerCubeFormatOp,
   visualizerCubeFiltersOp,
