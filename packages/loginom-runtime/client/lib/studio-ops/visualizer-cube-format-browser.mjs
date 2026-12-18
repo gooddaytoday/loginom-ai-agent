@@ -1,5 +1,5 @@
 // Serialized with the shared Cube surface and executed in the prepared document.
-export async function cubeFormatSurface({ base, root, clear, rt, task, step, arg }) {
+export async function cubeFormatSurface({ base, root, clear, isPauseMask, rt, task, step, arg }) {
   const panel = base.FCubeFormatPanel;
   const dialog = panel?.View?.el?.dom;
   const tid = el => el?.getAttribute('data-tid');
@@ -7,7 +7,11 @@ export async function cubeFormatSurface({ base, root, clear, rt, task, step, arg
   const owned = tid(dialog) === dialogTid && rt.visible(dialog);
   const control = (parent, suffix) => rt.one(rt.all('[data-tid]', parent)
     .filter(el => tid(el).endsWith(';' + suffix)), suffix);
-  const masked = () => rt.classifyOverlays({ expectedModal: dialog }).hasBlockingOverlay;
+  const masked = () => {
+    const overlay = rt.classifyOverlays({ expectedModal: dialog });
+    return overlay.foreignDialogs.length || overlay.menus.length || overlay.errorDialogs.length
+      || overlay.blockingMasks.some(mask => !isPauseMask?.(mask));
+  };
   const grid = base.FPivotGrid;
   const nameOf = async dim => await dim.get_SourceName() || await dim.get_Name();
   const cache = base.FCachedCubeView;

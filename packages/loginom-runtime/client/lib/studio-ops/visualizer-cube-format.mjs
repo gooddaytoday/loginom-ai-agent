@@ -191,7 +191,14 @@ async function runCubeFormat(page, task, runtime, poll, evaluate, surface, open,
   };
   if (task.verifyOnly) return inspect('recover');
   try {
-    const target = await inspect('target');
+    let target = await inspect('target');
+    if (target?.busy) {
+      const deadline = Math.min(task.deadline - 5000, Date.now() + 2000);
+      ({ target } = await poll(page, deadline, async () => {
+        const next = await inspect('target');
+        return next?.busy ? null : { target: next };
+      }, { label: 'target' }));
+    }
     if (!target || target.refusal) return await refuse(target?.refusal ?? 'VISUALIZER_SCENARIO_REQUIRED');
     ({ port } = target);
     opened = target.gallery === true;
@@ -258,6 +265,7 @@ async function runCubeFormat(page, task, runtime, poll, evaluate, surface, open,
     return success;
   } catch {
     const failed = stage;
+    if (failed === 'target') return result('NOT_APPLIED', 'VISUALIZER_PREFLIGHT');
     let clean = !modal && (!opened || !q.return_to_scenario);
     try {
       if (modal) await close();

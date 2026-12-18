@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { createActionRuntime } from '../lib/executor.mjs';
+import { studioBrowserRuntime } from '../lib/studio-ops/shared-browser.mjs';
+import { createCubeSurface } from '../lib/studio-ops/visualizer-cube-common.mjs';
+import { cubeFormatSurface } from '../lib/studio-ops/visualizer-cube-format-browser.mjs';
 import { createStudioFixture } from './support/studio-fixture.mjs';
 import { findStudioOp } from '../lib/studio-ops/registry.mjs';
 
@@ -24,6 +27,24 @@ test('read lists each display and only dimensions on the axes', async () => {
   assert.equal(ui.applies(), 0);
 });
 
+test('read waits for a temporary mask before resolving the Cube target', async () => {
+  const ui = activeCube({ initialMaskMs: 160 });
+  const result = await ui.run({ action: 'read' });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(ui.elapsed(), 160);
+  assert.equal(result.output.facts[0].fact, 'Amount');
+});
+
+test('a persistent target mask refuses at preflight before selecting a node', async () => {
+  const ui = activeCube({ initialMaskMs: Infinity });
+  const result = await ui.run({ action: 'read' });
+  assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+  assert.equal(result.error.code, 'VISUALIZER_PREFLIGHT');
+  assert.match(result.error.message, /stage=target/);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(ui.elapsed(), 2000);
+});
+
 test('read lists the sole active fact when its global index is 1', async () => {
   const ui = activeCube({ singleFact: true });
   const result = await ui.run({ action: 'read' });
@@ -37,6 +58,29 @@ const amount = { target_type: 'fact', fact: 'Amount', agg: 1, display: 0 };
 const period = { target_type: 'dimension', dimension: 'Period' };
 const mask = '-0.0"p";(0.0)"n"';
 const invalidMask = '0;0;0;0;0';
+
+test('read opens and closes the format dialog on a paused Cube', async () => {
+  const ui = activeCube({ paused: true });
+  const result = await ui.run({ action: 'read' });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.facts[0].fact, 'Amount');
+  assert.equal(result.output.returned_to_scenario, true);
+});
+
+test('the format dialog exposes Apply through the pause mask but blocks a foreign mask', async () => {
+  const ui = activeCube({ paused: true });
+  assert.deepEqual(await ui.formatApplyPoint(), { x: 320, y: 292 });
+  assert.equal(await ui.formatApplyPoint({ foreignMask: true }), null);
+});
+
+test('configure refuses before Apply when the paused grid cannot confirm rendering', async () => {
+  const ui = activeCube({ paused: true });
+  const result = await ui.run({ action: 'configure', targets: [{ ...amount, decimals: 2 }] });
+  assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+  assert.equal(result.error.code, 'CUBE_RESULT_UNCONFIRMED');
+  assert.match(result.error.message, /stage=format_render_baseline/);
+  assert.equal(ui.applies(), 0);
+});
 
 test('batch applies once, rereads both targets and verifies colour from rendered sign', async () => {
   const ui = activeCube();
@@ -184,7 +228,7 @@ test('an incorrect negative-cell class after Apply leaves the result unconfirmed
 
 function activeCube({
   wrongColour = false, singleFact = false, rejectMaskOnServer = false, emptyDimensionMask = false,
-  exponentialFact = false, periodFormat = {}, sparseFactRows = false,
+  exponentialFact = false, periodFormat = {}, sparseFactRows = false, initialMaskMs = 0, paused = false,
 } = {}) {
   const fixture = createStudioFixture();
   const { controller, document, globals, workflow, workspaceContext, prepReceipt, addElement } = fixture;
@@ -209,6 +253,12 @@ function activeCube({
   const portPanel = dom(addElement(views, 'div', { tid: viewsTid + ';cntPorts;' + port.FGuid }));
   const cubeTid = viewsTid + ';CubeView';
   const cube = addElement(views, 'div', { tid: cubeTid });
+  if (paused) {
+    const pivot = addElement(cube, 'div', {
+      tid: cubeTid + ';cmpPivotGrid', className: 'bg-viewers-cube-monochrome x-item-disabled',
+    });
+    addElement(pivot, 'div', { className: 'x-mask x-border-box' });
+  }
   const dialogTid = cubeTid + ';CubeFormatPanel';
   const dialog = addElement(document.body, 'div', { tid: dialogTid, className: 'x-window' });
   const btn = (parent, tid, x, activate) => {
@@ -357,10 +407,11 @@ function activeCube({
   };
   paint();
   let applies = 0;
-  btn(cube, cubeTid + ';btnFormatCube', 200, () => {
+  const openFormat = () => {
     tabs.forEach(tab => tab.open());
     dialog.style.display = '';
-  });
+  };
+  btn(cube, cubeTid + ';btnFormatCube', 200, openFormat);
   const close = () => { dialog.style.display = 'none'; };
   close();
   btn(dialog, dialogTid + ';btnCancel', 250, close);
@@ -378,7 +429,7 @@ function activeCube({
   class CubeViewVendor {}
   const view = '22222222-2222-2222-2222-222222222222';
   const base = Object.assign(new CubeView(), { FView: dom(cube), FStatus: 4, FCubeFormatPanel: panel, FPivotGrid: grid,
-    FCachedCubeView: { RowsDimensions: collection(dimensions.slice(0, 2).map(row => dimension(row.name))),
+    FCachedCubeView: { FSuspendUpdate: paused, RowsDimensions: collection(dimensions.slice(0, 2).map(row => dimension(row.name))),
       ColsDimensions: collection([dimension('Stamp')]) } });
   const model = Object.assign(new ViewsForm(), { FView: dom(views), FModelNode: node.data, FActiveViewGuid: view,
     FPortList: { [port.FGuid]: { Type: 0, Panel: portPanel } },
@@ -387,15 +438,20 @@ function activeCube({
     TBGDataType: { dtInteger: 4, dtFloat: 3, dtDateTime: 2, dtString: 5 },
     TBGCubeDimensionType: { cdtCols: 0, cdtRows: 1, cdtFree: 2 },
   });
-  let time = Date.now(), opId = 0;
+  const startedAt = Date.now();
+  const initialMask = initialMaskMs ? addElement(document.body, 'div', { className: 'x-mask x-border-box' }) : null;
+  let time = startedAt, opId = 0;
   class Clock extends Date { static now() { return time; } }
   const page = {
     evaluate: async code => structuredClone(await runInNewContext(code, { ...globals, Date: Clock })),
-    waitForTimeout: async ms => { time += ms; },
+    waitForTimeout: async ms => {
+      time += ms;
+      if (time - startedAt >= initialMaskMs) initialMask?.remove();
+    },
     mouse: { click: async (x, y) => {
       const el = document.elementFromPoint(x, y);
       if (el === crumb) {
-        views.style.display = 'none';
+        views.remove();
         graph.style.display = '';
         controller.Node.data.node = workflow;
         controller.FController = scenario;
@@ -406,14 +462,34 @@ function activeCube({
     studioWorkspace: workspaceContext.studioWorkspace, pinned: { actions: new Map(), selectors: new Map() },
     now: () => time, execute: code => runInNewContext(code, { Date: Clock })(page),
   });
-  return { applies: () => applies, run(args) {
-    views.style.display = '';
+  const showCube = () => {
+    if (!views.isConnected) document.body.appendChild(views);
     graph.style.display = 'none';
     controller.Node.data.node = { ParentNode: workflow, FGuid: node.FGuid, FModelNode: node.data };
     controller.FController = model;
-    return runtime.runStudioOp(findStudioOp(tool), {
-      operation_id: 'format-' + (++opId), document_id: state.document_id, workflow_id: state.workflow_ref.workflow_id,
-      node_id: node.FGuid, output_port: 'Output_Data-0', ...args,
-    });
-  } };
+  };
+  const op = findStudioOp(tool);
+  const request = args => ({
+    operation_id: 'format-' + (++opId), document_id: state.document_id, workflow_id: state.workflow_ref.workflow_id,
+    node_id: node.FGuid, output_port: 'Output_Data-0', ...args,
+  });
+  return {
+    applies: () => applies,
+    elapsed: () => time - startedAt,
+    run(args) {
+      showCube();
+      return runtime.runStudioOp(op, request(args));
+    },
+    formatApplyPoint({ foreignMask = false } = {}) {
+      showCube();
+      openFormat();
+      if (foreignMask) addElement(cube, 'div', { className: 'x-mask x-border-box' });
+      const { browserTask } = op.prepare(request({ action: 'read' }), workspaceContext);
+      const task = { ...browserTask, deadline: time + 5000 };
+      const payload = { task, port: port.FGuid, view, step: 'format_apply', arg: [0, 0, 0] };
+      return page.evaluate(
+        `(${createCubeSurface})((${studioBrowserRuntime})(${JSON.stringify(task)}), ${JSON.stringify(payload)}, ${cubeFormatSurface})`,
+      );
+    },
+  };
 }
