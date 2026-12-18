@@ -74,6 +74,7 @@ export function renderChartSeries({chart,chartRoot,store,visible,extras,x,rows,r
   const plot=chart?.View?.el?.dom;
   const traces=plot?._fullData??[], controller=chart?.FSeriesControler;
   const rendered=new Set();
+  const hasPoint=value=>value!=null && (typeof value!=='number' || Number.isFinite(value));
   if (rows.some((row,i)=>row.y && store[i].data.Visible!==false) && rowCount) {
     if (!visible(plot) || !chartRoot.contains(plot) || !controller) return null;
     const axis=plot._fullLayout?.[horizontal?'yaxis':'xaxis'];
@@ -100,9 +101,17 @@ export function renderChartSeries({chart,chartRoot,store,visible,extras,x,rows,r
     const type=row.type;
     const ranges=type==='area_range'||type==='area_spline_range';
     const kind=type==='column'||type==='column_range'?'bar':type==='waterfall'||type==='heatmap'?type:'scatter';
-    if (own.length!==(ranges?2:1) || own.some(trace=>trace.type!==kind || shown(trace)&&!rendered.has(trace))) return null;
-    const trace=own[0];
-    if ((ranges && (trace.fill!=='none' || own[1].fill!=='tonexty' && !(horizontal && own[1].fill==='tonextx'))) ||
+    const minTraces=ranges && row.y_max!==''?2:1;
+    const maxTraces=ranges?2:1;
+    const hasData=trace=>{
+      if (kind!=='heatmap') return (horizontal?trace.x:trace.y)?.some(hasPoint);
+      return trace.z?.some(values=>Array.isArray(values) || ArrayBuffer.isView(values)
+        ?values.some(hasPoint):hasPoint(values));
+    };
+    if (own.length<minTraces || own.length>maxTraces ||
+      own.some(trace=>trace.type!==kind || shown(trace) && hasData(trace) && !rendered.has(trace))) return null;
+    const [trace,upper]=own;
+    if ((ranges && (trace.fill!=='none' || upper && upper.fill!=='tonexty' && !(horizontal && upper.fill==='tonextx'))) ||
       (type==='error_bar' && (trace.mode!=='none' || !(horizontal?trace.error_x:trace.error_y))) ||
       (type==='column_range' && trace.base==null) ||
       (horizontal && (kind==='bar'||kind==='waterfall') && trace.orientation!=='h')) return null;

@@ -216,7 +216,7 @@ test('fields panel searches and sorts its chained store while keeping the comple
   assert.deepEqual((await panel({search:''})).visible_field_names,
     ['Step','Value','Upper','Day','City','Flag']);
   assert.deepEqual(await panel({visible:false}),{
-    visible:false,width:260,sort:'none',search:'',visible_field_names:[],
+    visible:false,width:0,sort:'none',search:'',visible_field_names:[],
   });
   const refused=await f.run({fields_panel:{width:320}});
   assert.equal(refused.error?.code,'CHART_OPTIONS_CONFLICT');
@@ -229,6 +229,16 @@ test('fields panel searches and sorts its chained store while keeping the comple
     visible:true,width:320,sort:'none',search:'',
     visible_field_names:['Step','Value','Upper','Day','City','Flag'],
   });
+});
+
+test('reading a hidden fields panel reports a numeric zero width',async()=>{
+  const f=chartFixture();
+  const hidden=await f.run({fields_panel:{visible:false}});
+  assert.equal(hidden.status,'SUCCEEDED',JSON.stringify(hidden.error));
+  assert.equal(hidden.output.fields_panel.width,0);
+  const read=await f.run({action:'read'});
+  assert.equal(read.status,'SUCCEEDED',JSON.stringify(read.error));
+  assert.partialDeepStrictEqual(read.output.fields_panel,{visible:false,width:0});
 });
 
 test('bubble receipts expose negative and zero sizes and the rendered templates',async()=>{
@@ -520,6 +530,31 @@ test('configure confirms the order and rendering of all 14 series including dupl
   assert.equal(f.atScenario(),true);
 });
 
+for (const trace_count of [1,2]) {
+  test(`clearing a range upper bound confirms rendering with ${trace_count} trace(s)`,async()=>{
+    const f=chartFixture({emptyRangeUpperTrace:trace_count===2});
+    const setup=await f.run({series_add:[{type:'area_range',y:'Value',y_max:'Upper'}]});
+    assert.equal(setup.status,'SUCCEEDED',JSON.stringify(setup.error));
+    assert.equal(setup.output.series[0].trace_count,2);
+    const result=await f.run({series_update:[{index:0,y_max:null}]});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.partialDeepStrictEqual(result.output.series[0],{type:'area_range',y_max:'',trace_count,point_count:3});
+    assert.deepEqual(result.output.series[0].sample_points.map(point=>point.y),[20,30,40]);
+  });
+}
+
+test('percent dynamics at a zero base confirm rendering with null points',async()=>{
+  const f=chartFixture({rowCount:4,columns:[['ZeroBase',3]]});
+  const setup=await f.run({series_add:[{y:'ZeroBase'}]});
+  assert.equal(setup.status,'SUCCEEDED',JSON.stringify(setup.error));
+  assert.deepEqual(setup.output.series[0].sample_points.map(point=>point.y),[0,-1,2,null]);
+  const result=await f.run({axes:{left:{dynamic_data:'percent'}}});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.axes.left.dynamic_data,'percent');
+  assert.partialDeepStrictEqual(result.output.series[0],{trace_count:1,point_count:4});
+  assert.deepEqual(result.output.series[0].sample_points.map(point=>point.y),[null,null,null,null]);
+});
+
 test('heatmap reports points from a flat Plotly trace',async()=>{
   const f=chartFixture({heatmapZ:[5,6,7]});
   const result=await f.run({series_add:[{y:'Value',type:'heatmap'}]});
@@ -798,7 +833,7 @@ const viewGuid='22222222-2222-2222-2222-222222222222';
 function chartFixture({
   rowCount=3,heatmapZ=[[5,6,7]],maskSeriesEdits=false,maskDeletedPanel=false,staleSeriesTotal=false,
   missFirstAddClick=false,tracePoints,unhydratedColorOnReopen=false,markerSizes,templates,viewportDisabled=false,
-  deferViewsForm=false,
+  deferViewsForm=false,emptyRangeUpperTrace=false,
   columns:fieldSpecs=[['Step',4],['Value',3],['Upper',3],['Day',2],['City',5],['Flag',1],['Variant',6]],
 }={}) {
   const ui=createStudioFixture();
@@ -909,7 +944,7 @@ function chartFixture({
   const plot=el(chartRoot,viewsTid+';ChartView;plot');
   let fieldsVisible=true, width=260, search='', direction='';
   const fieldPanelTid=viewsTid+';ChartView;';
-  const panelCmp={setWidth(value){width=value;},getWidth:()=>width};
+  const panelCmp={setWidth(value){width=value;},getWidth:()=>fieldsVisible?width:0};
   const fieldsPanel=el(chartRoot,fieldPanelTid+'pnlFields',null,panelCmp);
   fieldsPanel.checkVisibility=()=>fieldsPanel.isConnected && fieldsVisible;
   const fieldsToggle=el(chartRoot,fieldPanelTid+'btnShowFieldList',()=>{fieldsVisible=!fieldsVisible;},{});
@@ -987,13 +1022,21 @@ function chartFixture({
     legend=[];
     const horizontal=base.FParametres.Data.Inverted;
     for (const row of series) {
-      if (!row.data.SerieLinks.YDataColumnName || !rowCount) continue;
+      const {YDataColumnName,YHighDataColumnName}=row.data.SerieLinks;
+      if (!YDataColumnName || !rowCount) continue;
       const type=row.data.Type;
       const range=type===4 || type===6;
       const kind=type===3||type===12?'bar':type===9?'waterfall':type===13?'heatmap':'scatter';
-      for (let i=0;i<(range?2:1);i++) {
+      const traceCount=range && (YHighDataColumnName || emptyRangeUpperTrace)?2:1;
+      for (let i=0;i<traceCount;i++) {
         const trace={uid:String(traces.length),type:kind,visible:row.data.Visible===false?'legendonly':true,
           x:tracePoints??(horizontal?[20,30,40]:[1,2,3]),y:tracePoints??(horizontal?[1,2,3]:[20,30,40])};
+        const valueAxis=horizontal?'x':'y';
+        if (range && i===1 && !YHighDataColumnName) trace[valueAxis]=Array(rowCount).fill(null);
+        if (YDataColumnName==='ZeroBase') {
+          trace[horizontal?'y':'x']=[1,2,3,4];
+          trace[valueAxis]=axes[row.data.axis].dynamic===2?[null,null,null,null]:[0,-1,2,null];
+        }
         if (type===7 && markerSizes) trace.marker={size:markerSizes};
         if (templates) Object.assign(trace,templates);
         if (!i && options.legend!==0) {
@@ -1029,7 +1072,8 @@ function chartFixture({
     slideBox.rect={x:min+5,y:450,width:max-min-10,height:36};
     plot.querySelectorAll=selector=>selector==='.legend .traces .legendtoggle'?legend:
       traces.filter(trace=>trace.visible===true && selector.includes('.'+trace.type+'layer')).map(trace=>({
-      classList:{contains:cls=>cls==='trace'+trace.uid},querySelector:()=>({}),
+      classList:{contains:cls=>cls==='trace'+trace.uid},
+      querySelector:()=>trace[horizontal?'x':'y'].every(value=>value===null)?null:{},
     }));
     base.FChart={View:dom(plot),FSeriesControler:{GetSerieByTraceIndex:i=>owners[i]}};
   };

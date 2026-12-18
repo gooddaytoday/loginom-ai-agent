@@ -123,7 +123,7 @@ export function chartUi(rt,step,arg,{base,chartRoot,component,ending,button,reco
   const shown=toggle.pressed;
   const names=()=>store.getRange().map(record=>record.data.DisplayName||record.data.Name);
   const fields={
-    visible:shown,width:panel.getWidth()||panel.width,sort,search:input?.value??'',visible_field_names:shown?names():[],
+    visible:shown,width:panel.getWidth()||panel.width||0,sort,search:input?.value??'',visible_field_names:shown?names():[],
   };
   if (step==='fields_state') return fields;
   if (step==='fields_confirm') {

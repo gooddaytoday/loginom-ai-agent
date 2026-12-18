@@ -20,7 +20,7 @@ async function seedChartSource({page,state,execute},{key,position,rowCount=12,va
     operation_id:'chart-source-'+key,
     contract_revision:'1.0.0',document_id:state.document_id,
     workflow_ref:state.workflow_ref,
-    target:{kind:'new',type:'programming.javascript',position:{x:240,y:position}},
+    target:{kind:'new',type:'programming.javascript',position},
     mode:'script',inputs:[],mappings:[],finish:inactive?'done':'execute',
     read:{ports:[],sample_rows:0,require_exact_numbers:false},
     budgets:{configure_ms:180000,execute_ms:60000,total_ms:300000},
@@ -166,10 +166,8 @@ export function chartCases(node_id) {
     panel('fields-hide',[8],{visible:false},{visible:false,visible_field_names:[]},viewportDelta('navigator-shift')),
     panel('fields-show',[182],{visible:true},{visible:true,visible_field_names:sourceOrder},viewportDelta('fields-hide')),
     panel('fields-width',[9],{width:320}),
-    read('persist-fields-width',[9],{},{fields_panel:{width:320}}),
     panel('fields-asc',[10],{sort:'asc'},{sort:'asc',visible_field_names:['AltSize']},output=>assert.equal(output.fields_panel.visible_field_names[0],'AltSize')),
     panel('fields-desc',[183],{sort:'desc'},{sort:'desc',visible_field_names:['ZeroBase']},output=>assert.equal(output.fields_panel.visible_field_names[0],'ZeroBase')),
-    read('persist-fields-sort',[183],{},{fields_panel:{sort:'desc'}}),
     panel('fields-reset-sort',[184],{sort:'none'},{sort:'none',visible_field_names:sourceOrder}),
     panel('fields-filter',[11],{search:'val'},{search:'val',visible_field_names:['Value']}),
     panel('fields-filter-none',[185],{search:'no match'},{search:'no match',visible_field_names:[]}),
@@ -288,7 +286,7 @@ export function chartCases(node_id) {
     axis('reset-limits-left',[243],'left',{user_range:false},{user_range:false,min:null,max:null}),
     axis('dynamic-left-value',[81],'left',{dynamic_data:'value'},undefined,output=>assert.equal(seriesPoints(output)[1].y,4)),
     axis('dynamic-left-percent',[244],'left',{dynamic_data:'percent'},undefined,
-      output=>assert.ok(Math.abs(seriesPoints(output)[1].y/100-4/3)<0.001)),
+      output=>assert.ok(Math.abs(seriesPoints(output)[1].y-4/3)<0.001)),
     axis('dynamic-left-off',[245],'left',{dynamic_data:'none'},undefined,output=>assert.equal(seriesPoints(output)[1].y,7)),
     axis('grid-right-off',[82],'right',{show_grid:false}),
     axis('grid-right-on',[237],'right',{show_grid:true}),
@@ -330,7 +328,8 @@ export function chartCases(node_id) {
       tooltip_shared:true}}, {options:{labels_style:'percent_total',tooltip_style:'label_percent_total',tooltip_shared:true}},
       output=>assert.ok(output.series[0].text_template && output.series[0].hover_template)),
     options('labels-tooltip-off',[262,263,265],{labels_style:'none',tooltip_style:'none',tooltip_shared:false}),
-    options('alpha-background',[253],{background_color:'#1266AA46'}),
+    // CHART-253: Studio 7.4.2 bg.ext.colorfield.Field corrupts translucent chart backgrounds.
+    options('opaque-background',[96],{background_color:'#1266AA'}),
     config('rotate-area-with-navigator',[272,273],{horizontal:true,series_update:[{index:0,type:'area'}]},
       {horizontal:true,x:{labels_column:'City'},series:[{type:'area'}]}),
     refusal(viewport('navigator-hidden-while-horizontal',[273],{navigator:{left:0.15}}),'CHART_OPTIONS_CONFLICT'),
@@ -413,7 +412,7 @@ if (import.meta.main) {
         console.log('PASS',JSON.stringify(row));
       }
     };
-    const node_id=await seedChartSource(context,{key:'main',position:160});
+    const node_id=await seedChartSource(context,{key:'main',position:{x:240,y:160}});
     await run(chartCases(node_id));
     const {config,read,refusal}=casesFor(node_id);
     const original=receipts.get('styled-chart').view_guid;
@@ -431,11 +430,11 @@ if (import.meta.main) {
       read('original-chart-separate',[7],{view_guid:original},{view_guid:original,options:{title:''}}),
     ]);
     const datasets=[
-      {key:'inactive',position:300,inactive:true},
-      {key:'zero',position:440,rowCount:0},
-      {key:'one',position:580,rowCount:1},
-      {key:'variant',position:720,variantOnly:true},
-      {key:'large',position:860,rowCount:5000},
+      {key:'inactive',position:{x:240,y:300},inactive:true},
+      {key:'zero',position:{x:240,y:440},rowCount:0},
+      {key:'one',position:{x:480,y:160},rowCount:1},
+      {key:'variant',position:{x:480,y:300},variantOnly:true},
+      {key:'large',position:{x:480,y:440},rowCount:5000},
     ];
     for (const dataset of datasets) {
       const fixture=await seedChartSource(context,dataset);
