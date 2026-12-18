@@ -342,7 +342,7 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
  if(openingConfirmation){
   await channel.perform({condition:'cancel only the stopped opening deactivation question',initialObservation:current,
    ready:s=>boundWizardDeactivationConfirmation(s,openingConfirmation),identity:()=>openingConfirmation,
-   resolve:s=>({verb:'click',ref:s.ui.elements.find(e=>e.tid==='msgbox;tlb;cancel').ref})});
+   resolve:s=>({verb:'click',ref:s.ui.elements.find(e=>/^msgbox(?:-\d+)?;tlb;cancel$/.test(e.tid??'')&&e.signature?.dialog_ref===s.ui.dialogs[0].ref).ref})});
  }
  if(draftReceipt)requireValue(current.ui?.dialogs?.length===0&&current.ui?.masks?.length===0,
   'The stopped draft has a blocking dialog or mask');

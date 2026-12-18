@@ -92,7 +92,7 @@ export function boundWizardDeactivationConfirmation(state,binding,requireControl
  const ui=state.ui,d=ui.dialogs[0],title='Loginom '+state.loginom_build;
  if(d.title!==title||d.text!==title+' '+question)return false;
  return !requireControls||Object.entries({yes:'Да',no:'Да, больше не спрашивать',cancel:'Нет'}).every(([name,label])=>
-  ui.elements.filter(e=>e.tid==='msgbox;tlb;'+name&&e.label===label&&e.signature?.dialog_ref===d.ref
+  ui.elements.filter(e=>e.tid?.replace(/^msgbox-\d+;/,'msgbox;')==='msgbox;tlb;'+name&&e.label===label&&e.signature?.dialog_ref===d.ref
     &&e.allowed_actions?.includes('click')).length===1);
 }
 
@@ -150,7 +150,7 @@ export async function openPreparedWizard(channel) {
  if(deactivationRequired){
   const confirmation=await channel.perform({condition:'confirm only this node deactivation',initialObservation:s,
    ready:s=>boundWizardDeactivationConfirmation(s,binding),identity:()=>binding,
-   resolve:s=>({verb:'confirm_wizard_deactivation',ref:s.ui.elements.find(e=>e.tid==='msgbox;tlb;yes').ref})});
+   resolve:s=>({verb:'confirm_wizard_deactivation',ref:s.ui.elements.find(e=>/^msgbox(?:-\d+)?;tlb;yes$/.test(e.tid??'')&&e.signature?.dialog_ref===s.ui.dialogs[0].ref).ref})});
   s=openedByReceipt(confirmation)??await channel.observe({condition:'prepared node wizard opened',ready:wizardReady});
  }
  const after=s;

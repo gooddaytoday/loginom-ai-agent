@@ -5,7 +5,7 @@ import {workspaceUiCapability} from '../lib/workspace-ui.mjs';
 import {openPreparedWizard} from '../lib/node-wizard-open.mjs';
 import {Page,clone,origin} from './support/workspace-ui-fixture.mjs';
 
-function fixture(fault,fullBreadcrumb=false) {
+function fixture(fault,fullBreadcrumb=false,box='msgbox') {
  const page=new Page(),base='MF;TF-1;',build='7.4.2';page.app.Version=build;
  const panel=page.add('div',base+'NavigationBar;NavigationPanel');
  const path=[];let name='',phase='graph',question,nodeCrumb,confirmDrift=false;
@@ -42,7 +42,7 @@ function fixture(fault,fullBreadcrumb=false) {
    page.add('h1',null,'Loginom '+build,undefined,question).attrs.role='heading';
    page.add('span',null,fault==='question'?'Удалить пакет?':'Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел?',undefined,question);
    Object.entries({yes:'Да',no:'Да, больше не спрашивать',cancel:'Нет'}).forEach(([id,label],i)=>
-    page.add('button','msgbox;tlb;'+id,label,{x:450+i*140,y:300,width:130,height:30},question));
+    page.add('button',box+';tlb;'+id,label,{x:450+i*140,y:300,width:130,height:30},question));
    if(fault==='path')nodeCrumb.attrs['data-tid']=path.at(-1).tid+'>Other';
    if(fault==='package')page.document.querySelector('[data-tid="'+path[2].tid+'"]').ownText='Other';
    if(fault==='tab'){page.tab.remove();page.add('div','MF;cntMain;cntWorkspace;Workspace;t.br;tb-1','Scenario').attrs.class='x-tab-active';}
@@ -51,7 +51,7 @@ function fixture(fault,fullBreadcrumb=false) {
    if(fault==='extra-dialog')page.add('div','foreign-dialog','Other').attrs.class='x-window';
    if(fault==='expired')page.clock.advance(120000);
   }else{
-   assert.equal(phase,'question');assert.equal(page.document.activeElement.attrs['data-tid'],'msgbox;tlb;yes');
+   assert.equal(phase,'question');assert.equal(page.document.activeElement.attrs['data-tid'],box+';tlb;yes');
    phase='wizard';question.remove();background.attrs.class='';graph.remove();if(!fullBreadcrumb)settings();
    const wizard=page.add('div',base+'WizrdMCF');page.add('input',base+'WizrdMCF;ImportTextFilePreviewWizard;edtFileName','',undefined,wizard);
   }
@@ -82,4 +82,16 @@ test('LAB-666 :562-563 accepts its exact deactivation question before Settings i
 for(const fault of ['node','document','workflow','dom','tab','package','path','question','busy','extra-dialog','missing-native','other-pending-node','other-label','expired','confirm-native','confirm-question','confirm-dialog'])
 test('early deactivation question refuses foreign or incomplete context: '+fault,async()=>{
  const f=fixture(fault);await assert.rejects(f.open());assert.equal(f.page.clickedPoints.length,1);
+});
+
+// D48 (live B15 switch-csv, 2026-12-18, Loginom 7.4.2): a calculator error box earlier in the page keeps the tid msgbox, so the shared
+// question box messagebox-1001 shows up as msgbox-1 with msgbox-1;tlb;yes/no/cancel (403x138, modal_background on MF;TF-1).
+// The begin_wizard gesture then ended AMBIGUOUS WIZARD_CONTEXT_CHANGED instead of confirming the node's own deactivation.
+for(const fullBreadcrumb of [false,true])
+test('D48 numbered msgbox-1 deactivation question is confirmed (Settings breadcrumb '+(fullBreadcrumb?'visible':'not yet rendered')+')',async()=>{
+ const f=fixture(null,fullBreadcrumb,'msgbox-1');assert.equal((await f.open()).deactivation_required,true);assert.equal(f.page.clickedPoints.length,2);
+});
+for(const fault of ['question','extra-dialog','busy','dom','confirm-question','confirm-dialog'])
+test('D48 numbered msgbox-1 question still refuses foreign or incomplete context: '+fault,async()=>{
+ const f=fixture(fault,false,'msgbox-1');await assert.rejects(f.open());
 });

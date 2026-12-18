@@ -1367,7 +1367,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       if(snapshotWizardConfirmation && (action.verb!==(mappingConflict||cancelOpening?'click':snapshotWizardConfirmation.kind==='close'?'confirm_wizard_close':'confirm_wizard_deactivation')
         || !(snapshotWizardConfirmation.kind==='close'&&!mappingConflict
           ? /^msgbox(?:-1)?;tlb;yes$/.test(snapshot.ui.elements.find(e=>e.ref===action.ref)?.tid??'')
-          : snapshot.ui.elements.find(e=>e.ref===action.ref)?.tid===(mappingConflict||cancelOpening?'msgbox;tlb;cancel':'msgbox;tlb;yes'))))throw Error('Only the bound wizard confirmation can answer this question');
+          : (mappingConflict?snapshot.ui.elements.find(e=>e.ref===action.ref)?.tid:snapshot.ui.elements.find(e=>e.ref===action.ref)?.tid?.replace(/^msgbox-\d+;/,'msgbox;'))===(mappingConflict||cancelOpening?'msgbox;tlb;cancel':'msgbox;tlb;yes'))))throw Error('Only the bound wizard confirmation can answer this question');
       const step = nextStep(), id = operation.id + ':n' + step;
       const before = snapshot;
       const launchStartedAt=now();

@@ -3,7 +3,7 @@ import {releasePendingNode} from '../../lib/node-pending-release.mjs';
 
 // LAB-666: main-execution-events.jsonl:562-570, including the node-only
 // breadcrumb and absent wizard_pending_owner of the deactivation question.
-export function stoppedImportOpen(operation,fault,{workflowOnly=false}={}) {
+export function stoppedImportOpen(operation,fault,{workflowOnly=false,box='msgbox'}={}) {
  const node=operation.nodeApply.node,workflow=operation.nodeApply.request.workflow_ref;
  const path=workflow.navigation_path,tid=workflow.prefix+';Graph;Source';
  let open=true,lastAction;const gestures=[],events=[];
@@ -18,7 +18,7 @@ export function stoppedImportOpen(operation,fault,{workflowOnly=false}={}) {
    dialogs:open?[{ref:'ui-question',title:'Loginom 7.4.2',text:'Loginom 7.4.2 Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел? Да Да, больше не спрашивать Нет'}]:[],
    masks:open?[{ref:'ui-mask',kind:'modal_background',target_tid:workflow.prefix,dialog_ref:null}]:[],
    elements:open?Object.entries({yes:'Да',no:'Да, больше не спрашивать',cancel:'Нет'}).map(([name,label])=>
-    ({ref:'ui-'+name,tid:'msgbox;tlb;'+name,label,signature:{dialog_ref:'ui-question'},allowed_actions:['click']})):[]}});
+    ({ref:'ui-'+name,tid:box+';tlb;'+name,label,signature:{dialog_ref:'ui-question'},allowed_actions:['click']})):[]}});
  const receipt={operation_id:operation.id+':n6',action_key:'ui.act',status:'AMBIGUOUS',effect_possible:true,cleanup_complete:true,
   error:{code:'WIZARD_CONTEXT_CHANGED'},trace:[{event:'ui_preconditions_verified',verb:'begin_wizard'},
    {event:'ui_gesture_applied',verb:'begin_wizard'}],output:structuredClone(state())};

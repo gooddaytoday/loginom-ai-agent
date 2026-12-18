@@ -3920,7 +3920,7 @@ function readRenderedInputMapping(observation) {
         && dialogs[0].text==='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет'
         ? {root_ref:wizard.root_ref,root_tid:wizard.root_tid,stage:wizard.stage,
           owner:inputCloseOwner??outputCloseOwner??wizard.owner_context,...(inputCloseOwner?{input_port:preparedInputPort}:outputCloseOwner?{output_port:preparedOutputPort}:{}),dialog_ref:dialogs[0].ref}:null;
-      const deactivationConfirmation=tid==='msgbox;tlb;yes' && wizard.status==='absent' && pendingWizardOwner.status==='observed'
+      const deactivationConfirmation=/^msgbox(?:-\d+)?;tlb;yes$/.test(tid??'') && wizard.status==='absent' && pendingWizardOwner.status==='observed'
         && dialogs.length===1 && dialogs[0].ref===dialogRef(element)
         && dialogs[0].title==='Loginom '+(globalThis.bg?.app?.Version??'')
         && dialogs[0].text==='Loginom '+(globalThis.bg?.app?.Version??'')+' Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел? Да Да, больше не спрашивать Нет'
@@ -5114,7 +5114,7 @@ function readRenderedInputMapping(observation) {
               ||typeof n.pending_wizard_node?.tid==='string'
                 &&same(current.wizard_pending_owner.path.map(({tid,label})=>({tid,label})),[...binding.opening.workflow_path,n.pending_wizard_node]))
             ||current.ui.dialogs.length!==1||!Object.entries({yes:'Да',no:'Да, больше не спрашивать',cancel:'Нет'}).every(([name,label])=>
-              current.ui.elements.filter(e=>e.tid==='msgbox;tlb;'+name&&e.label===label
+              current.ui.elements.filter(e=>e.tid?.replace(/^msgbox-\d+;/,'msgbox;')==='msgbox;tlb;'+name&&e.label===label
                 &&e.signature?.dialog_ref===current.ui.dialogs[0].ref&&e.allowed_actions.includes('click')).length===1))
             fail('WIZARD_DEACTIVATION_CONTEXT_CHANGED','The exact prepared node deactivation confirmation is unavailable');
         }
@@ -5335,7 +5335,7 @@ function readRenderedInputMapping(observation) {
           &&['document_id','workflow_id','node_id','tid'].every(k=>fresh.prepared_node_context[k]===current.prepared_node_context[k])
           &&fresh.ui.masks.every(m=>m.kind==='modal_background'&&m.target_tid===current.workflow_ref.prefix&&m.dialog_ref===null)
           &&fresh.ui.dialogs.length===1&&fresh.ui.elements.filter(e=>e.wizard_deactivation_confirmation
-            &&e.tid==='msgbox;tlb;yes'&&e.allowed_actions.includes('confirm_wizard_deactivation')).length===1;
+            &&/^msgbox(?:-\d+)?;tlb;yes$/.test(e.tid??'')&&e.allowed_actions.includes('confirm_wizard_deactivation')).length===1;
         const lifecycleContextMatches=(fresh,allowToasts=false)=>fresh.authenticated && fresh.origin===current.origin && fresh.loginom_build===current.loginom_build
           && same(fresh.workflow_ref,current.workflow_ref) && same(fresh.package_identity,current.package_identity)
           && fresh.active_tab_ref===current.active_tab_ref && !!current.active_tab_ref

@@ -14,6 +14,16 @@ test(type+' release cancels only its receipted deactivation before the overflow 
  if(fault&&fault!=='overflow-visible'){await assert.rejects(f.run());assert.equal(f.gestures.length,fault==='lost-reply'?1:0);}
  else{const proof=await f.run();assert.equal(proof.cleanup_complete,true);assert.deepEqual(f.gestures,[{verb:'click',ref:'ui-cancel'}]);assert.equal(proof.node_context.surface,'graph');}
 });
+// D48 (live B15 switch-csv, 2026-12-18): after a native error box Ext numbers the shared question box, so the same
+// deactivation question arrives as messagebox-1001 with msgbox-1;tlb;yes/no/cancel. It is still this operation's own question.
+for(const type of ['imports.text','imports.excel'])
+for(const fault of [null,'other-question','foreign-control'])
+test('D48 '+type+' release cancels its own numbered msgbox-1 deactivation question: '+fault,async()=>{
+ const operation={id:'switch-csv',deadline:10000,action:{action_key:'node.apply',revision:'1'},nodeApply:{node,pending:{phase:'open'},request:{document_id:'doc',workflow_ref:workflow,target:{type}}}}
+ const f=stoppedImportOpen(operation,fault,{workflowOnly:true,box:'msgbox-1'});
+ if(fault){await assert.rejects(f.run());assert.equal(f.gestures.length,0);}
+ else{const proof=await f.run();assert.equal(proof.cleanup_complete,true);assert.deepEqual(f.gestures,[{verb:'click',ref:'ui-cancel'}]);assert.equal(proof.node_context.surface,'graph');}
+});
 function fixture(kind,fault,nodeWizard=false){
  let mode=kind,lastAction;const gestures=[],events=[];
  const operation={id:'apply',action:{action_key:'node.apply',revision:'1'},deadline:10000,lastReceipt:{id:'apply:opening'},
