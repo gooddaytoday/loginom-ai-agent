@@ -421,10 +421,11 @@ test('the typed operation waits for the selected statistics and reads native val
       ]);
     },
   };
-  const runtime = createActionRuntime({
+  const makeRuntime = () => createActionRuntime({
     ...workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     execute: code => runInNewContext(code, globals)(page),
   });
+  const runtime = makeRuntime();
   const op = findStudioOp('dock_visualizer_cube_detail_stats');
   const request = {
     operation_id: 'detail-read', document_id, workflow_id: workflow_ref.workflow_id,
@@ -760,6 +761,67 @@ test('the typed operation waits for the selected statistics and reads native val
     } finally {
       pivot.remove();
       menu.remove();
+    }
+  });
+
+  await t.test('reads the discrete <Null> bin and rejects invalid negative indices', async () => {
+    const kind = { data: { Name: 'Kind', DataType: 'String' } };
+    const kindLabel = addElement(columns, 'span', { tid: statTid + ';grdStatisticsInColumns;colDisplayName_Kind' });
+    kindLabel.rect = { x: 100 + 50 * controls.length, y: 120, width: 30, height: 15 };
+    controls.push(kindLabel);
+    click.set(kindLabel, () => { selected.splice(0, 1, kind); });
+    fieldStore = st.FStatisticsStore = makeStore([kind]);
+    ['Index', 'Mark', 'CountOf', 'Percentage'].forEach((key, index) => {
+      histogramColumns[index].dataIndex = key;
+    });
+    const discreteBins = [
+      { Index: -1, Mark: '<Null>', IsNull: true, CountOf: 1, Weight: 0.5, Percentage: 25 },
+      { Index: 0, Mark: 'X', IsNull: false, CountOf: 2, Percentage: 50 },
+      { Index: 1, Mark: 'Y', IsNull: false, CountOf: 1, Percentage: 25 },
+    ];
+    let includeNull = false;
+    addElement(histogram, 'div', { tid: statTid + ';pnlSideHistogram;chkIncludeNullValue', ext: {
+      getValue: () => includeNull,
+      setValue: value => {
+        includeNull = value;
+        apply.style.display = 'block';
+      },
+    } });
+    click.set(apply, () => {
+      assert.equal(includeNull, true);
+      records.splice(0, records.length, ...discreteBins.map(data => ({ get: key => data[key] })));
+      apply.style.display = 'none';
+    });
+    const discrete = {
+      ...request, action: 'histogram', field: 'Kind', include_null: true,
+      display: ['frequency', 'percentage', 'cumulative'],
+    };
+    const receipt = await runtime.runStudioOp(op, { ...discrete, operation_id: 'histogram-null-bin' });
+    assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt.error));
+    assert.deepEqual(receipt.output.histogram.display, discrete.display);
+    assert.deepEqual(receipt.output.histogram.intervals, [
+      { index: -1, mark: '<Null>', frequency: 1, percentage: 25, cumulative: 1 },
+      { index: 0, mark: 'X', frequency: 2, percentage: 50, cumulative: 3 },
+      { index: 1, mark: 'Y', frequency: 1, percentage: 25, cumulative: 4 },
+    ]);
+    assert.equal(histogram.style.display, 'none');
+
+    for (const [operation_id, row, invalidIndex] of [
+      ['histogram-negative-ordinary-bin', discreteBins[1], -1],
+      ['histogram-negative-null-bin', discreteBins[0], -2],
+    ]) {
+      const originalIndex = row.Index;
+      row.Index = invalidIndex;
+      includeNull = false;
+      controller.Node.data.node = viewsNode;
+      controller.FController = viewsModel;
+      const refused = await makeRuntime().runStudioOp(op, { ...discrete, operation_id });
+      row.Index = originalIndex;
+      assert.equal(refused.status, 'AMBIGUOUS', JSON.stringify(refused.error));
+      assert.equal(refused.error.code, 'CUBE_RESULT_UNCONFIRMED');
+      assert.match(refused.error.message, /stage=detail_histogram_read/);
+      assert.equal(refused.cleanup_complete, true);
+      assert.equal(histogram.style.display, 'none');
     }
   });
 });

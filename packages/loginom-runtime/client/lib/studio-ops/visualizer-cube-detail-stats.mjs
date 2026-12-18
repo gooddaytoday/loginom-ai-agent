@@ -63,7 +63,7 @@ const fieldResult = studioObjectSchema({
   ].map(key => [key, scalar])), []),
 });
 const bin = studioObjectSchema({
-  index: count, mark: scalar, frequency: count, percentage: scalar, cumulative: count,
+  index: { ...count, minimum: -1 }, mark: scalar, frequency: count, percentage: scalar, cumulative: count,
 }, ['index', 'mark', 'frequency']);
 const output = studioObjectSchema({
   ...identity, port_guid: CUBE_VIEW_GUID_SCHEMA, cell: nullable(cell), row_count: count,

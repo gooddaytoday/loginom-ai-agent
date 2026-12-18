@@ -379,7 +379,8 @@ export function cubeDetailStatsSurface({ base, root, clear, isPauseMask, rt, tas
       frequency: numeric(record.get(dataKey(frequency))),
       ...(display.includes('percentage') ? { percentage: scalar(record.get(dataKey(percentage))) } : {}),
     }));
-    if (intervals.some(bin => !Number.isSafeInteger(bin.index) || bin.index < 0
+    if (intervals.some((bin, rowIndex) => !Number.isSafeInteger(bin.index) || bin.index < -1
+      || (bin.index === -1 && records[rowIndex].get('IsNull') !== true)
       || !Number.isSafeInteger(bin.frequency) || bin.frequency < 0)) return fail;
     if (display.includes('cumulative')) {
       let total = 0;
