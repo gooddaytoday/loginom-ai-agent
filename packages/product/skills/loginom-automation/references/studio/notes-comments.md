@@ -65,7 +65,9 @@ preset. Fill styles have no border. Border styles have a transparent fill.
 ## Node callouts and Markdown mode
 
 `comment_set` takes `node_id`. For a new callout, give nonblank `text` (up
-to 100,000 UTF-16 units). Existing callouts can also receive `visible`,
+to 100,000 UTF-16 units). Pass only `node_id` and `text` for a new callout unless
+the user explicitly asks to move or resize it.
+Existing callouts can also receive `visible`,
 `expanded`, absolute `position` or relative `offset: {dx, dy}`, and `size`.
 The size range is 100 × 40 to 1280 × 720. Editing a hidden callout restores
 its visibility unless `visible` was requested. `comment_delete` removes only

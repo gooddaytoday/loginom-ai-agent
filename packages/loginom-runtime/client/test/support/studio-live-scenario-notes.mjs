@@ -92,12 +92,30 @@ export async function scenarioNotesCases({page, run}) {
       }}}),
   );
   assert.deepEqual((await ids()).calculatorPosition, calculatorPosition);
-  const position = {x: 800, y: 400};
+  const position = {x: 800, y: 288};
   await cases(
     step('comment-position', 'comment_set', {node_id, position},
       {comment: {node_id, size, position}}),
   );
   assert.deepEqual((await ids()).calculatorPosition, calculatorPosition);
+  const viewport = page.viewportSize();
+  assert.ok(viewport);
+  try {
+    await page.setViewportSize({width: 1280, height: 720});
+    const edge = {x: 840, y: 240};
+    await cases(step('comment-position-cli-edge', 'comment_set', {node_id, position: edge},
+      {comment: {node_id, size, position: edge}}));
+    const atEdge = await ids();
+    assert.deepEqual(atEdge.calloutPosition, edge);
+    assert.deepEqual(atEdge.calculatorPosition, calculatorPosition);
+    await cases(step('comment-position-cli-return', 'comment_set', {node_id, position},
+      {comment: {node_id, size, position}}));
+    const restored = await ids();
+    assert.deepEqual(restored.calloutPosition, position);
+    assert.deepEqual(restored.calculatorPosition, calculatorPosition);
+  } finally {
+    await page.setViewportSize(viewport);
+  }
   await cases(
     step('comment-collapse', 'comment_set', {node_id, expanded: false}, {comment: {expanded: false}}),
     step('comment-expand', 'comment_set', {node_id, expanded: true}, {comment: {expanded: true}}),

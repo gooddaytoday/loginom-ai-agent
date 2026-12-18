@@ -132,42 +132,80 @@ export function budgetNotesOutput(output, budget) {
 
 export function createNotesGeometry({rt, graph, canvas, guard, drawing, noteDrawing, rendered,
   select, mutate, wait, quiet, geometry, grid, equal}) {
+  const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+  const center = el => {
+    const {x, y, width, height} = el.getBoundingClientRect();
+    return {x: x + width / 2, y: y + height / 2};
+  };
   const drag = async function* (item, change, resizing = false, commentOwner = null) {
     const el = commentOwner ? noteDrawing(commentOwner) : drawing(item);
-    const bounds = el?.getBoundingClientRect();
-    guard(bounds && rt.visible(el));
+    const scale = graph.view.scale;
+    guard(el && rt.visible(el) && Number.isFinite(scale) && scale > 0);
+    const mouseDx = change.dx * scale, mouseDy = change.dy * scale;
+    const cr = canvas.getBoundingClientRect?.();
+    const inset = 16;
+    const viewport = cr?.width > 2 * inset && cr.height > 2 * inset &&
+      [cr.left, cr.right, cr.top, cr.bottom].every(Number.isFinite)
+      ? {left: cr.left + inset, right: cr.right - inset, top: cr.top + inset, bottom: cr.bottom - inset}
+      : null;
+    const scrollGrabIntoView = ({x, y}) => {
+      if (!viewport) return;
+      const {left, right, top, bottom} = viewport;
+      // Leave room for one grid step in the requested direction after scrolling.
+      const scroll = (axis, start, min, max, delta) => {
+        const room = Math.min(8 * scale, (max - min) / 2);
+        const anchor = clamp(start, min + (delta < 0 ? room : 0), max - (delta > 0 ? room : 0));
+        if (start !== anchor && Number.isFinite(canvas[axis]))
+          canvas[axis] = Math.max(0, canvas[axis] + start - anchor);
+      };
+      scroll('scrollLeft', x, left, right, change.dx);
+      scroll('scrollTop', y, top, bottom, change.dy);
+    };
     let point;
     if (resizing) {
       const asset = commentOwner ? 'sizer.svg' : 'resize_default.svg';
       const images = rt.all('image', canvas).filter(image =>
         (image.getAttribute('href') ?? image.getAttribute('xlink:href') ?? '').endsWith(asset));
+      let handle;
       if (commentOwner) {
-        const scale = graph.view.scale;
         const rects = rt.all('rect', el);
         const body = rects.find(rect => rect.getAttribute('fill') === '#fcf7ae') ?? rects[0];
-        const rect = body?.getBoundingClientRect() ?? bounds;
-        point = images.map(image => rt.hitPoint(image)).find(point => point &&
-          Math.abs(point.x - (rect.right - 11 * scale)) < 3 &&
-          Math.abs(point.y - (rect.bottom - 15 * scale)) < 3);
+        const rect = (body ?? el).getBoundingClientRect();
+        handle = images.find(image => {
+          const {x, y} = center(image);
+          return Math.abs(x - (rect.right - 11 * scale)) < 3 &&
+            Math.abs(y - (rect.bottom - 15 * scale)) < 3;
+        });
       } else {
-        point = rt.hitPoint(rt.one(images, 'note resize handle'));
+        handle = rt.one(images, 'note resize handle');
       }
+      guard(handle);
+      scrollGrabIntoView(center(handle));
+      point = rt.hitPoint(handle);
     } else {
+      const {x, y} = el.getBoundingClientRect();
+      scrollGrabIntoView({x: x + 8, y: y + 8});
+      const bounds = el.getBoundingClientRect();
       const labelEl = commentOwner ? rendered(commentOwner, ';Note;Label') : rendered(item, ';Label');
-      for (const [ox, oy] of [[8, 8], [16, 8], [8, 16]]) {
+      for (const [ox, oy] of [[8, 8], [16, 8], [8, 16], [16, 16]]) {
         const x = bounds.x + ox, y = bounds.y + oy;
         const hit = document.elementFromPoint(x, y);
         if (hit && (el.contains(hit) || labelEl?.contains(hit))) {
-          point = {x, y};
-          break;
+          point ??= {x, y};
+          if (!viewport || (x + mouseDx >= viewport.left && x + mouseDx <= viewport.right &&
+              y + mouseDy >= viewport.top && y + mouseDy <= viewport.bottom)) {
+            point = {x, y};
+            break;
+          }
         }
       }
     }
-    guard(point && Number.isFinite(graph.view.scale) && graph.view.scale > 0);
-    if (change.dx || change.dy) {
-      mutate();
-      yield {kind: 'drag', ...point, dx: change.dx * graph.view.scale, dy: change.dy * graph.view.scale};
-    }
+    guard(point);
+    const dx = viewport ? clamp(point.x + mouseDx, viewport.left, viewport.right) - point.x : mouseDx;
+    const dy = viewport ? clamp(point.y + mouseDy, viewport.top, viewport.bottom) - point.y : mouseDy;
+    guard(dx || dy);
+    mutate();
+    yield {kind: 'drag', ...point, dx, dy};
   };
   const move = async function* (targets, position, delta, commentOwner = null) {
     if (!position && !delta) return;
@@ -175,26 +213,34 @@ export function createNotesGeometry({rt, graph, canvas, guard, drawing, noteDraw
     const expected = from.map(({x, y}) => ({
       x: grid(position?.x ?? x + delta.dx), y: grid(position?.y ?? y + delta.dy),
     }));
-    const {x, y} = expected[0];
-    if (commentOwner) graph.setSelectionCell(targets[0].FCell);
-    else select([], targets);
-    if (x !== from[0].x || y !== from[0].y)
-      yield* drag(targets[0], {dx: x - from[0].x, dy: y - from[0].y}, false, commentOwner);
+    for (let step = 0; step < 6; step++) {
+      const current = targets.map(item => geometry(item, commentOwner).position);
+      if (current.every((position, index) => equal(position, expected[index]))) break;
+      if (commentOwner) graph.setSelectionCell(targets[0].FCell);
+      else select([], targets);
+      const dx = expected[0].x - current[0].x, dy = expected[0].y - current[0].y;
+      if (!dx && !dy) break;
+      yield* drag(targets[0], {dx, dy}, false, commentOwner);
+      await wait(() => quiet() && !equal(geometry(targets[0], commentOwner).position, current[0]));
+    }
     await wait(() => quiet() && targets.every((item, index) =>
       equal(geometry(item, commentOwner).position, expected[index])));
   };
   const resize = async function* (item, size, commentOwner = null) {
     if (!size) return;
-    const {width, height} = geometry(item, commentOwner).size;
     const target = commentOwner
       ? {width: size.width === 100 ? 100 : grid(size.width), height: grid(size.height)}
       : {width: grid(size.width), height: grid(size.height)};
-    if (!equal({width, height}, target)) {
+    for (let step = 0; step < 6; step++) {
+      const current = geometry(item, commentOwner).size;
+      if (equal(current, target)) break;
+      const {width, height} = current;
       if (commentOwner) graph.setSelectionCell(item.FCell);
       else select([], [item]);
       // Studio snaps to 8 px before clamping a callout's width to 100 px.
       const dragWidth = commentOwner && target.width === 100 && width !== 100 ? 96 : target.width;
       yield* drag(item, {dx: dragWidth - width, dy: target.height - height}, true, commentOwner);
+      await wait(() => quiet() && !equal(geometry(item, commentOwner).size, current));
     }
     await wait(() => quiet() && equal(geometry(item, commentOwner).size, target));
   };

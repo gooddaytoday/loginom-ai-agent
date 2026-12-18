@@ -511,6 +511,83 @@ test('reads and moves a relative callout without moving its selected owner', asy
   assert.deepEqual(ownerGeometry, {x: 720, y: 480, width: 56, height: 76});
 });
 
+test('callout move corrects auto-scroll and keeps the drag inside the canvas', async () => {
+  const ui = drawingFixture();
+  const canvas = ui.graph.container;
+  canvas.rect = {x: 0, y: 0, left: 0, top: 0, right: 950, bottom: 614, width: 950, height: 614};
+  canvas.scrollLeft = 0;
+  const nodeTid = ui.prefix + ';Graph;Calculator';
+  const shape = ui.addElement(canvas, 'g', {tid: nodeTid});
+  const drawing = ui.addElement(canvas, 'g', {tid: nodeTid + ';Note'});
+  const ownerPosition = {x: 720, y: 368};
+  const owner = {geometry: {...ownerPosition}, shape};
+  const geometry = {relative: true, offset: {x: 80, y: -80}, width: 100, height: 64};
+  const callout = {FRawValue: 'callout', FIsExpanded: true, FCell: {geometry}};
+  const node_id = 'node-1';
+  ui.nodes.push({FGuid: node_id, FCell: owner, Comment: {GetNote: () => callout}});
+  drawing.getBoundingClientRect = () => ({
+    x: owner.geometry.x + geometry.offset.x - canvas.scrollLeft,
+    y: owner.geometry.y + geometry.offset.y, width: geometry.width, height: geometry.height,
+  });
+  ui.graph.view.scale = 1;
+  let selected = [owner, callout.FCell];
+  ui.graph.getSelectionCells = () => selected;
+  ui.graph.setSelectionCell = cell => { selected = [cell]; };
+
+  const drags = [];
+  let start;
+  ui.page.mouse = {
+    move(x, y, options) {
+      if (!options) {
+        start = {x, y};
+        return;
+      }
+      const dx = x - start.x, dy = y - start.y;
+      drags.push({x, dx, dy, scrollLeft: canvas.scrollLeft});
+      if (drags.length === 1) canvas.scrollLeft = 27;
+      if (drags.length === 3) canvas.scrollLeft = 430;
+      for (const cell of selected) {
+        const point = cell.geometry.relative ? cell.geometry.offset : cell.geometry;
+        const overshoot = drags.length === 1 ? 16 : drags.length === 3 ? 568 - dx : 0;
+        point.x += dx + overshoot;
+        point.y += dy;
+      }
+    },
+    down() {},
+    up() {},
+  };
+  ui.globals.setTimeout = () => { throw Error('Callout position did not settle'); };
+
+  const position = {x: 840, y: 240};
+  const moved = await run(ui, 'comment_set', {node_id, position});
+  assert.equal(moved.status, 'SUCCEEDED', moved.error?.code);
+  assert.deepEqual(moved.output.comment.position, position);
+  assert.deepEqual(drags, [
+    {x: 848, dx: 40, dy: -48, scrollLeft: 0},
+    {x: 821, dx: -16, dy: 0, scrollLeft: 27},
+  ]);
+  assert.deepEqual(owner.geometry, ownerPosition);
+
+  const farther = {x: 1048, y: 240};
+  const movedFarther = await run(ui, 'comment_set', {node_id, position: farther});
+  assert.equal(movedFarther.status, 'SUCCEEDED', movedFarther.error?.code);
+  assert.deepEqual(movedFarther.output.comment.position, farther);
+  assert.equal(drags.length, 4);
+  assert.equal(drags[2].x, 934);
+  assert.equal(drags[3].dx, -360);
+  assert.ok(drags[3].scrollLeft > 430, 'the second grab needs to scroll into view');
+  assert.deepEqual(owner.geometry, ownerPosition);
+
+  // A callout on the top edge needs a deeper grab to keep a horizontal drag horizontal.
+  canvas.scrollLeft = 0;
+  Object.assign(geometry.offset, {x: 112 - ownerPosition.x, y: -ownerPosition.y});
+  const top = {x: 152, y: 0};
+  const movedAtTop = await run(ui, 'comment_set', {node_id, position: top});
+  assert.equal(movedAtTop.status, 'SUCCEEDED', movedAtTop.error?.code);
+  assert.deepEqual(movedAtTop.output.comment.position, top);
+  assert.equal(drags[4].dy, 0);
+});
+
 test('an unselected callout resizes to 100 by 40 and stays expanded', async () => {
   const ui = drawingFixture();
   const nodeTid = ui.prefix + ';Graph;Calculator';
@@ -569,6 +646,58 @@ test('an unselected callout resizes to 100 by 40 and stays expanded', async () =
   assert.equal(update.status, 'SUCCEEDED');
   assert.equal(update.output.comment.expanded, true);
   assert.deepEqual(update.output.comment.size, size);
+});
+
+test('callout resize corrects a size overshoot after auto-scroll', async () => {
+  const ui = drawingFixture();
+  const canvas = ui.graph.container;
+  canvas.rect = {x: 0, y: 0, left: 0, top: 0, right: 950, bottom: 614, width: 950, height: 614};
+  canvas.scrollLeft = 0;
+  const nodeTid = ui.prefix + ';Graph;Calculator';
+  const shape = ui.addElement(canvas, 'g', {tid: nodeTid});
+  const drawing = ui.addElement(canvas, 'g', {tid: nodeTid + ';Note'});
+  const body = ui.addElement(drawing, 'rect', {attrs: {fill: '#fcf7ae'}});
+  const geometry = {x: 800, y: 288, width: 100, height: 88};
+  const callout = {FRawValue: 'callout', FIsExpanded: true, FCell: {geometry}};
+  ui.nodes.push({FGuid: 'node-1', FCell: {shape}, Comment: {GetNote: () => callout}});
+  body.getBoundingClientRect = () => {
+    const x = geometry.x - canvas.scrollLeft;
+    return {...geometry, x, right: x + geometry.width, bottom: geometry.y + geometry.height};
+  };
+  drawing.getBoundingClientRect = body.getBoundingClientRect;
+  const handle = ui.addElement(canvas, 'image', {attrs: {href: 'sizer.svg'}});
+  handle.getBoundingClientRect = () => {
+    const {right, bottom} = body.getBoundingClientRect();
+    return {x: right - 16, y: bottom - 20, width: 10, height: 10};
+  };
+  ui.graph.view.scale = 1;
+  ui.graph.setSelectionCell = cell => { assert.equal(cell, callout.FCell); };
+
+  const drags = [];
+  let start;
+  ui.page.mouse = {
+    move(x, y, options) {
+      if (!options) {
+        start = {x, y};
+        return;
+      }
+      const dx = x - start.x, dy = y - start.y;
+      drags.push({dx, dy});
+      if (drags.length === 1) canvas.scrollLeft = 27;
+      geometry.width += dx + (drags.length === 1 ? 16 : 0);
+      geometry.height += dy;
+    },
+    down() {},
+    up() {},
+  };
+  ui.globals.setTimeout = () => { throw Error('Callout size did not settle'); };
+
+  const size = {width: 144, height: 40};
+  const result = await run(ui, 'comment_set', {node_id: 'node-1', size});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+  assert.deepEqual(drags, [{dx: 44, dy: -48}, {dx: -16, dy: 0}]);
+  assert.deepEqual(result.output.comment.size, size);
+  assert.deepEqual(result.output.comment.position, {x: 800, y: 288});
 });
 
 test('a sent mutation with no confirmed result is ambiguous', async () => {
