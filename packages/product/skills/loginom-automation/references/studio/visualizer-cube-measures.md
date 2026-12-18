@@ -57,7 +57,9 @@ and is available for `configure` and `add_calculated`.
   `float`, `integer`, `string` and `variant`.
 - Adding or renaming a calculated fact to match a free source column can
   leave other calculated facts with unqualified references such as `Extra.Sum`
-  empty. The tool lists the affected facts and refuses before applying unless
+  empty. Renaming a referenced calculated fact can also leave dependants
+  empty because Studio keeps their formulas as written. The tool lists
+  the affected facts and refuses before applying unless
   `confirm_dependants: true` is supplied with user consent. The default is
   `false`. A confirmed change lists the affected facts in `warnings`.
 - Use native Studio formulas. References include `Amount.Sum`,

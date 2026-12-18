@@ -40,13 +40,13 @@ export function planCubeMeasureConfiguration(current, request) {
 }
 
 export function sameCubeMeasures(left, right) {
-  return JSON.stringify(left.map(({ formula, agg_icon, ...fact }) => fact))
-    === JSON.stringify(right.map(({ formula, agg_icon, ...fact }) => fact));
+  return JSON.stringify(left.map(({ formula, agg_icon, tree_key, ...fact }) => fact))
+    === JSON.stringify(right.map(({ formula, agg_icon, tree_key, ...fact }) => fact));
 }
 
 export async function readCalculatedFacts(facts, controls) {
   for (const fact of facts.filter(fact => fact.is_custom)) {
-    await controls.click('edit_calc', { key: fact.key });
+    await controls.click('edit_calc', { tree_key: fact.tree_key });
     const details = await controls.wait('calc_read');
     controls.need(details.name === fact.name && details.label === fact.label && details.data_type === fact.data_type);
     fact.agg_icon = details.agg_icon;
@@ -100,8 +100,8 @@ export async function changeCubeMeasures(q, before, io, plan, same, readCalculat
     if (matches.length !== 1) return refuse('CUBE_FIELD_UNAVAILABLE');
     const [target] = matches;
     const wasDirty = dirty();
-    await click('delete', { key: target.key }, true);
-    const result = await wait('delete_result', target.key);
+    await click('delete', { tree_key: target.tree_key }, true);
+    const result = await wait('delete_result', target.tree_key);
     if (result.target) {
       await io.mouse(result.target);
       await wait('tune_ready');
@@ -123,23 +123,29 @@ export async function changeCubeMeasures(q, before, io, plan, same, readCalculat
   if (name === 'COUNTCASE' || before.some(fact => fact !== target && fact.name.toUpperCase() === name))
     return refuse('CUBE_CASE_NAME_CONFLICT');
   const warnings = [];
-  if (target?.name.toUpperCase() !== name
-    && (await wait('fields')).some(field => field.free === true && field.name.toUpperCase() === name)) {
+  const oldName = target?.name.toUpperCase();
+  if (oldName !== name) {
+    const shadowsColumn = (await wait('fields')).some(field => field.free === true && field.name.toUpperCase() === name);
+    const risks = [];
+    if (target) risks.push([oldName, 'renamed_fact_dependants', `Renaming ${target.name} to ${expectedName}`]);
+    if (shadowsColumn) risks.push([name, 'shadowed_fact_formulas', `Shadowing ${expectedName}`]);
     const others = before.filter(fact => fact !== target && fact.is_custom);
-    await readCalculated(others.filter(fact => typeof fact.formula !== 'string'), io);
-    const affected = others.filter(fact => {
-      // Match comments and strings together so delimiters inside either are ignored.
-      const expression = fact.formula.replace(/\/\/[^\n]*|\/\*.*?\*\/|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/gs, ' ');
-      const references = expression.match(/(?:\.\s*)?[\p{L}\p{M}\p{N}_$]+/gu) ?? [];
-      return references.some(reference => reference.toUpperCase() === name);
-    }).map(fact => fact.name);
-    if (affected.length) {
-      const message = `Shadowing ${expectedName} can leave these calculated facts empty: ${affected.join(', ')}`;
-      if (q.confirm_dependants !== true) return refuse('CUBE_DEPENDANTS_CONFIRMATION_REQUIRED', message);
-      warnings.push(`shadowed_fact_formulas: ${message}`);
+    if (risks.length) await readCalculated(others.filter(fact => typeof fact.formula !== 'string'), io);
+    for (const [referenceName, warning, action] of risks) {
+      const affected = others.filter(fact => {
+        // Match comments and strings together so delimiters inside either are ignored.
+        const expression = fact.formula.replace(/\/\/[^\n]*|\/\*.*?\*\/|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/gs, ' ');
+        const references = expression.match(/(?:\.\s*)?[\p{L}\p{M}\p{N}_$]+/gu) ?? [];
+        return references.some(reference => reference.toUpperCase() === referenceName);
+      }).map(fact => fact.name);
+      if (affected.length) {
+        const message = `${action} can leave these calculated facts empty: ${affected.join(', ')}`;
+        if (q.confirm_dependants !== true) return refuse('CUBE_DEPENDANTS_CONFIRMATION_REQUIRED', message);
+        warnings.push(`${warning}: ${message}`);
+      }
     }
   }
-  await click(target ? 'edit_calc' : 'add_calc', target && { key: target.key });
+  await click(target ? 'edit_calc' : 'add_calc', target && { tree_key: target.tree_key });
   const original = await wait('calc_read');
   const expected = {
     name: expectedName, label: q.label ?? original.label, data_type: q.data_type ?? original.data_type,
@@ -163,7 +169,8 @@ export async function changeCubeMeasures(q, before, io, plan, same, readCalculat
       return refuse(result.code, result.message);
     }
   }
-  facts = await wait('inventory_facts', null, list => list.some(fact => fact.name === expected.name && fact.is_custom));
+  const rename = target && target.name !== expected.name ? { from: target.name, to: expected.name } : null;
+  facts = await wait('inventory_facts', rename, list => list.some(fact => fact.name === expected.name && fact.is_custom));
   const row = facts.find(fact => fact.is_custom && fact.name === expected.name);
   need(row.label === expected.label && row.data_type === expected.data_type
     && same(facts.filter(fact => fact !== row), before.filter(fact => fact !== target)));
@@ -188,7 +195,7 @@ export async function changeCubeMeasures(q, before, io, plan, same, readCalculat
     }) };
   }
   calculated = { ...configured, ...expected };
-  return { facts: facts.map(fact => fact === row ? configured : fact), calculated, warnings };
+  return { facts: facts.map(fact => fact === row ? configured : fact), calculated, rename, warnings };
 }
 
 export async function applyCubeMeasureTree(desired, current, { write, click, wait, need }) {
@@ -203,18 +210,18 @@ export async function applyCubeMeasureTree(desired, current, { write, click, wai
       }
     }
   };
-  await order(desired, 'key', {});
+  await order(desired, 'tree_key', {});
   for (const fact of desired) {
-    const { key } = fact;
-    const existing = current.find(row => row.key === key);
-    await order(fact.aggregations, 'agg', { key });
+    const existing = current.find(row => row.key === fact.key);
+    const { tree_key } = existing;
+    await order(fact.aggregations, 'agg', { tree_key });
     for (const group of fact.aggregations) {
       const { agg } = group;
       const previous = existing.aggregations.find(item => item.agg === agg);
-      await order(group.displays, 'display', { key, agg });
+      await order(group.displays, 'display', { tree_key, agg });
       for (const { display, enabled } of group.displays) {
         if (previous.displays.find(item => item.display === display).enabled !== enabled)
-          await write('check', { key, agg, display, enabled });
+          await write('check', { tree_key, agg, display, enabled });
       }
     }
   }

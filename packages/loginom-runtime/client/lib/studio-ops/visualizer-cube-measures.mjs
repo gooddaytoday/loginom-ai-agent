@@ -104,7 +104,7 @@ export const CUBE_MEASURES_TOOL = {
     'Calculated names matching CountCase or an existing fact, ignoring case, return CUBE_CASE_NAME_CONFLICT. An edit excludes the fact being edited.',
     'A calculated fact can take the name of a free source column. If you then add the ordinary fact, formulas distinguish the calculated Name from $Cols.Name.',
     'edit_calculated accepts name and new_name or changes to label, data_type, agg_icon, expression or displays. Omitted values persist.',
-    'Adding or renaming a calculated fact that shadows references to a free source column requires confirm_dependants: true. The receipt warns which calculated facts can become empty.',
+    'Renaming a referenced calculated fact or shadowing references to a free source column requires confirm_dependants: true. The receipt warns which calculated facts can become empty.',
     'delete_fact needs name. Supply is_custom for a shared name, and confirm_dependants to authorize changes to dependent formulas or filters. CountCase is protected.',
     'create_if_missing is available for configure and add_calculated. Return to scenario defaults on. No package Save.',
     'Refusals: ' + refusals,
@@ -314,7 +314,7 @@ async function runCubeMeasures(page, task, runtime, poll, evaluate, surface, ope
       return await refusal('VISUALIZER_PREFLIGHT', 'Enable Cube recalculation before editing a calculated fact.');
     await openTune();
     const before = await wait('inventory_facts');
-    let expected = before, calculated = null, deleted = null;
+    let expected = before, calculated = null, deleted = null, rename = null;
     let warnings = [];
     if (q.action !== 'read') {
       const result = await change(q, before, io, plan, same, readCalculated);
@@ -322,10 +322,11 @@ async function runCubeMeasures(page, task, runtime, poll, evaluate, surface, ope
       expected = result.facts;
       calculated = result.calculated ?? null;
       deleted = result.deleted ?? null;
+      rename = result.rename ?? null;
       warnings = result.warnings ?? [];
-      await applyTree(expected, await wait('inventory_facts'), io);
+      await applyTree(expected, await wait('inventory_facts', rename), io);
     }
-    need(same(await wait('inventory_facts'), expected));
+    need(same(await wait('inventory_facts', rename), expected));
     if (changed) {
       await closeTune('apply');
       await openTune();
@@ -346,7 +347,7 @@ async function runCubeMeasures(page, task, runtime, poll, evaluate, surface, ope
     if (q.action === 'configure') need(JSON.stringify(state.case_filter) === JSON.stringify(prior.case_filter));
     const original = new Map(before.map(fact => [fact.key, fact]));
     const preferred = new Set();
-    const facts = verified.map(({ key, ...fact }) => {
+    const facts = verified.map(({ key, tree_key, ...fact }) => {
       const row = {
         ...fact, aggregations: fact.aggregations.map(agg => ({ ...agg, enabled: agg.displays.some(d => d.enabled) })),
       };

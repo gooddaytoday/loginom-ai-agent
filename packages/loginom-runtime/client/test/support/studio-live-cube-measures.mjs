@@ -50,6 +50,11 @@ export function cubeMeasuresCases(node_id) {
     ...entry(id, action, settings), status: 'NOT_APPLIED', code, expected: {},
   });
   const derived = { name: 'Derived', data_type: 'float', expression: 'Amount.Sum * 2' };
+  const rename = {
+    name: 'Derived', new_name: 'DerivedAgain', label: 'Revised', data_type: 'integer',
+    agg_icon: 'max', expression: 'Amount.Sum * 3', displays: ['value', 'pct_total'],
+  };
+  const dependent = { name: 'Dependent', data_type: 'float', expression: 'Derived + 1' };
   return [
     entry('add-amount', 'configure', {
       create_if_missing: true, facts: [{ field: 'Amount', aggregations: [{ agg: 'sum', displays: ['value'] }] }],
@@ -66,8 +71,21 @@ export function cubeMeasuresCases(node_id) {
       'CUBE_CASE_NAME_CONFLICT'),
     entry('add-free-column-name', 'add_calculated', { name: 'Extra', data_type: 'float', expression: '6' },
       { facts: [{ name: 'Extra', formula: '6', is_custom: true }] }),
-    entry('edit-derived', 'edit_calculated', { name: 'Derived', label: 'New label', expression: 'Amount.Sum * 3' },
-      { facts: [{ name: 'Derived', label: 'New label', formula: 'Amount.Sum * 3' }] }),
+    entry('edit-derived', 'edit_calculated', { name: 'Derived', label: 'New label', expression: 'Amount.Sum * 4' },
+      { facts: [{ name: 'Derived', label: 'New label', formula: 'Amount.Sum * 4' }] }),
+    entry('add-dependent', 'add_calculated', dependent,
+      { facts: [{ name: 'Dependent', formula: dependent.expression }] }),
+    refusal('rename-without-consent', 'edit_calculated', rename, 'CUBE_DEPENDANTS_CONFIRMATION_REQUIRED'),
+    entry('read-after-refused-rename', 'read', {},
+      { facts: [{ name: 'Derived', label: 'New label', formula: 'Amount.Sum * 4' },
+        { name: 'Dependent', formula: dependent.expression }] }),
+    entry('rename-with-consent', 'edit_calculated', { ...rename, confirm_dependants: true, include_matrix: true }, {
+      facts: [{ name: 'DerivedAgain', label: rename.label, data_type: rename.data_type,
+        agg_icon: rename.agg_icon, formula: rename.expression, aggregations: [{ agg: 'max', displays: [
+          { display: 'value', enabled: true }, { display: 'pct_total', enabled: true },
+        ] }] }, { name: 'Dependent', formula: dependent.expression }],
+      warnings: ['renamed_fact_dependants: Renaming Derived to DerivedAgain can leave these calculated facts empty: Dependent'],
+    }),
     entry('hide-amount', 'configure', { facts: [{ field: 'Amount', uncheck_all: true }] },
       { facts: [{ source_name: 'Amount', aggregations: [{ agg: 'sum', enabled: false }] }] }),
     refusal('delete-protected', 'delete_fact', { name: 'CountCase' }, 'CUBE_BUILTIN_FACT_PROTECTED'),

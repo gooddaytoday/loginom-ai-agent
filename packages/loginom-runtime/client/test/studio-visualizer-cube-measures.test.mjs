@@ -172,6 +172,36 @@ test('Dock reads complete native facts and applies order and displays without re
   }
 });
 
+test('Dock reads absolute Cube rows without reusing the scrolled viewport cell', async () => {
+  const ui = await measuresFixture();
+  const configured = await ui.run({ action: 'configure', replace: true, facts: [{ field: 'Amount' }] });
+  assert.equal(configured.status, 'SUCCEEDED', configured.error?.message);
+  ui.setGrid({
+    FromRow: 1, FRowHeadersRaw: [[{ Caption: 'North' }], [{ Caption: 'South' }]],
+    FColHeadersRaw: [[{ CaseNode: { CaseName: 'Amount' } }]],
+    FCellRawData: [[10], [20]], FCellEls: [[{ textContent: '20' }]],
+  });
+  const result = await ui.run({ action: 'read', include_matrix: true });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.matrix, {
+    rows_total: 2, cols_total: 1, rows_truncated: false, sample: [
+      { row: 0, column: 0, fact: 'Amount', text: '10' },
+      { row: 1, column: 0, fact: 'Amount', text: '20' },
+    ],
+  });
+
+  ui.setGrid({
+    FromRow: 6, FromCol: 8, FRowHeadersRaw: [[{ Caption: 'North' }]],
+    FCellRawData: [[30]], FCellEls: [[{ textContent: '30.00' }]],
+  });
+  const scrolled = await ui.run({ action: 'read', include_matrix: true });
+  assert.equal(scrolled.status, 'SUCCEEDED', scrolled.error?.message);
+  assert.deepEqual(scrolled.output.matrix, {
+    rows_total: 7, cols_total: 9, rows_truncated: true,
+    sample: [{ row: 6, column: 8, fact: 'Amount', text: '30.00' }],
+  });
+});
+
 test('Dock reads and configures measures under the native Cube pause mask and closes the tune dialog', async () => {
   const ui = await measuresFixture({ paused: true });
   const read = await ui.run({ action: 'read' });
@@ -296,6 +326,43 @@ test('Dock adds and edits a formula, returns Studio errors and verifies the unch
   assert.equal(nativeConflict.error.code, 'CUBE_CASE_NAME_CONFLICT');
   assert.equal(ui.facts().at(-1).formula, expression);
   assert.equal(ui.applies(), 3);
+});
+
+test('Dock requires consent for rename dependants and verifies the renamed fact after reopening', async () => {
+  const ui = await measuresFixture({ dependants: [
+    ['Dependent', 'dErIvEd + 1'],
+    ['Unrelated', '$Cols.Derived + 1 /* Derived */ + "Derived" // Derived'],
+  ] });
+  const edit = {
+    action: 'edit_calculated', name: 'Derived', new_name: 'DerivedAgain', label: 'Revised',
+    data_type: 'integer', agg_icon: 'max', expression: 'Amount.Sum * 3', displays: ['value', 'pct_total'],
+    include_matrix: true,
+  };
+  const before = structuredClone(ui.facts());
+  const refused = await ui.run(edit);
+  assert.equal(refused.status, 'NOT_APPLIED', refused.error?.message);
+  assert.equal(refused.error.code, 'CUBE_DEPENDANTS_CONFIRMATION_REQUIRED');
+  assert.match(refused.error.message, /Dependent$/);
+  assert.equal(refused.effect_possible, false);
+  assert.equal(ui.applies(), 0);
+  assert.deepEqual(ui.facts(), before);
+
+  const edited = await ui.run({ ...edit, confirm_dependants: true });
+  assert.equal(edited.status, 'SUCCEEDED', edited.error?.message);
+  const fact = edited.output.facts.find(fact => fact.name === 'DerivedAgain');
+  assert.deepEqual(fact, {
+    name: 'DerivedAgain', source_name: 'DerivedAgain', label: 'Revised', data_type: 'integer',
+    is_custom: true, agg_icon: 'max', formula: 'Amount.Sum * 3',
+    aggregations: [{ agg: 'max', enabled: true, displays: [
+      { display: 'value', enabled: true }, { display: 'pct_row', enabled: false },
+      { display: 'pct_col', enabled: false }, { display: 'pct_parent_row', enabled: false },
+      { display: 'pct_parent_col', enabled: false }, { display: 'pct_total', enabled: true },
+    ] }],
+  });
+  assert.equal(edited.output.facts.find(fact => fact.name === 'Dependent').formula, 'dErIvEd + 1');
+  assert.match(edited.output.warnings.find(warning => warning.startsWith('renamed_fact_dependants:')) ?? '', /Dependent$/);
+  assert.ok(edited.output.matrix.sample.some(cell => cell.fact === 'DerivedAgain'));
+  assert.equal(ui.applies(), 1);
 });
 
 test('Dock declines dependency deletion, then confirms it and returns the actual reset filter', async () => {
@@ -528,7 +595,7 @@ test('Dock retains the edited fact when enabled displays alone exceed the receip
 
 async function measuresFixture({
   withFilter = false, filteredFact = 'Amount', loseApplyReply = false, rankAmount, numericFacts = 0,
-  allNumericDisplays = false, derivedFormula = 'Amount.Sum', paused = false, maskOnTune = false,
+  allNumericDisplays = false, derivedFormula = 'Amount.Sum', paused = false, maskOnTune = false, dependants = [],
 } = {}) {
   const { runInNewContext } = await import('node:vm');
   const { createActionRuntime } = await import('../lib/executor.mjs');
@@ -586,7 +653,7 @@ async function measuresFixture({
     })),
   });
   let facts = [make('CountCase', 4, [1]), make('Amount', 4, CUBE_AGGREGATIONS.map((_, i) => i)),
-    make('Derived', 3, [11], derivedFormula)];
+    make('Derived', 3, [11], derivedFormula), ...dependants.map(([name, formula]) => make(name, 3, [11], formula))];
   if (rankAmount === 'ordinary' || rankAmount === 'both') facts.push(make('RankAmt', 4, [0, 1]));
   if (rankAmount === 'calculated' || rankAmount === 'both') facts.push(make('RankAmt', 3, [11], '6'));
   for (let i = 1; i <= numericFacts; i++) {
@@ -707,7 +774,9 @@ async function measuresFixture({
       const index = previous ? draft.childNodes.findIndex(row => row.fact === previous) : draft.childNodes.length;
       const modelIndex = previous ? facts.findIndex(fact => fact.name === previous.name && fact.formula !== null) : facts.length;
       facts.splice(modelIndex, previous ? 1 : 0, structuredClone(edited));
-      draft.childNodes.splice(index, previous ? 1 : 0, record(edited, draft));
+      const updated = record(edited, draft);
+      if (previous) updated.data.SourceName = draft.childNodes[index].data.SourceName;
+      draft.childNodes.splice(index, previous ? 1 : 0, updated);
       calc.remove();
     });
   }
@@ -771,6 +840,7 @@ async function measuresFixture({
   });
   return { facts: () => facts, applies: () => applies, additions: () => additions, proof: () => prepReceipt.cubeProof?.result,
     tuneOpen: () => tune?.isConnected ?? false,
+    setGrid: properties => Object.assign(grid, properties),
     mask({ transient = false } = {}) {
       const mask = addElement(document.body, 'div', { className: 'x-mask x-border-box' });
       if (transient) transientMask = mask;

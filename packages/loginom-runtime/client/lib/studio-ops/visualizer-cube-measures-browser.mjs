@@ -40,14 +40,39 @@ export async function cubeMeasuresSurface({ base, root, clear, isPauseMask, rt, 
     if (!state.ready || !clear() || base.FCachedCubeView !== cache || base.FStatus !== 4) return null;
     const grid = base.FPivotGrid;
     const rows = grid.FRowHeadersRaw ?? [], cols = grid.FColHeadersRaw ?? [];
+    const fromRow = Number.isInteger(grid.FromRow) && grid.FromRow > 0 ? grid.FromRow : 0;
+    const fromCol = Number.isInteger(grid.FromCol) && grid.FromCol > 0 ? grid.FromCol : 0;
+    const elements = grid.FCellEls;
+    const source = base.FPivotDataSource;
+    // Raw headers can cover the whole axis or just the viewport.
+    const rawAxis = (length, from, visible, storeCount) => {
+      const count = Number.isSafeInteger(storeCount) ? storeCount : 0;
+      const full = count <= length && (visible > 0 ? length >= from + visible : count > 0 && count === length);
+      const start = full ? 0 : from;
+      return { start, total: Math.max(start + length, count) };
+    };
+    const { start: rawFromRow, total: rows_total } = rawAxis(rows.length, fromRow,
+      elements?.length, source?.RowHeaderStore?.ItemsCount);
+    const { start: rawFromCol, total: cols_total } = rawAxis(cols.length, fromCol,
+      elements?.[0]?.length ?? grid.FColumnWidths?.length, source?.ColHeaderStore?.ItemsCount);
+    const readCell = (r, c) => {
+      const elRow = rawFromRow + r - fromRow, elCol = rawFromCol + c - fromCol;
+      return {
+        element: elRow >= 0 && elCol >= 0 ? elements?.[elRow]?.[elCol] : undefined,
+        raw: grid.FCellRawData?.[r]?.[c],
+      };
+    };
+    const factAt = (row, col) => (row.at(-1)?.CaseNode ?? col.at(-1)?.CaseNode)?.CaseName ?? null;
     const headerNodes = [...rows, ...cols].flatMap(parts => parts.flatMap(part => part.CaseNode ?? []));
-    const nativeMeasures = base.FPivotDataSource?.CaseStore?.SubFunctions ?? headerNodes;
-    const matrix = { rows_total: rows.length, cols_total: cols.length, rows_truncated: false, sample: [] };
+    const nativeMeasures = source?.CaseStore?.SubFunctions ?? headerNodes;
+    const matrix = { rows_total, cols_total, rows_truncated: rows_total > 5 || cols_total > 8, sample: [] };
     for (let r = 0; r < Math.min(rows.length, 5); r++) {
       for (let c = 0; c < Math.min(cols.length, 8); c++) {
-        const node = rows[r].at(-1)?.CaseNode ?? cols[c].at(-1)?.CaseNode;
-        const value = grid.FCellEls?.[r]?.[c]?.textContent ?? grid.FCellRawData?.[r]?.[c];
-        if (value != null) matrix.sample.push({ row: r, column: c, fact: node?.CaseName ?? null, text: String(value) });
+        const { element, raw } = readCell(r, c);
+        const value = element?.textContent ?? raw;
+        if (value != null) matrix.sample.push({
+          row: rawFromRow + r, column: rawFromCol + c, fact: factAt(rows[r], cols[c]), text: String(value),
+        });
       }
     }
     const proof = arg?.facts.filter(fact => fact.aggregations.some(agg => agg.displays.some(d => d.enabled))) ?? [];
@@ -58,9 +83,11 @@ export async function cubeMeasuresSurface({ base, root, clear, isPauseMask, rt, 
       const enabled = arg.calculated.aggregations.flatMap(agg => agg.displays.filter(d => d.enabled));
       if (enabled.some(d => !confirmed.some(measure => measure.DisplayFunctionType === aggregations.indexOf(arg.calculated.agg_icon)
         && measure.Type === displays.indexOf(d.display)))) return null;
-      if (headerNodes.some(node => node.CaseName === arg.calculated.name) && !rows.some((row, r) => cols.some((col, c) =>
-        (row.at(-1)?.CaseNode ?? col.at(-1)?.CaseNode)?.CaseName === arg.calculated.name
-        && (grid.FCellEls?.[r]?.[c] || grid.FCellRawData?.[r]?.[c] !== undefined)))) return null;
+      if (headerNodes.some(node => node.CaseName === arg.calculated.name) && !rows.some((row, r) => cols.some((col, c) => {
+        if (factAt(row, col) !== arg.calculated.name) return false;
+        const { element, raw } = readCell(r, c);
+        return element || raw !== undefined;
+      }))) return null;
     }
     const { case_filter, hidden_fact_filter, hide_single_fact, auto_calculate, warnings } = state;
     return { case_filter, hidden_fact_filter, hide_single_fact, auto_calculate, warnings,
@@ -155,12 +182,19 @@ export async function cubeMeasuresSurface({ base, root, clear, isPauseMask, rt, 
     return records.map(record => {
       const { NodeType, SourceName, text: label, iconCls } = record.data;
       const is_custom = NodeType === 2;
-      const item = one(model.filter(cs => {
+      const matched = one(model.filter(cs => {
         // Studio 7.4.2 reports the built-in CountCase as custom in the cache.
         if (NodeType === 3) return cs.name === 'CountCase';
         return cs.custom === is_custom
           && (is_custom ? cs.name === SourceName && cs.name !== 'CountCase' : cs.source === SourceName);
       }), 'cached Cube fact');
+      // The calculator renames the cached case before OK refreshes the tree's SourceName.
+      const renamed = !matched && is_custom && arg && SourceName === arg.from
+        && records.filter(row => row.data.NodeType === 2 && row.data.SourceName === arg.from).length === 1
+        && !records.some(row => row.data.NodeType === 2 && row.data.SourceName === arg.to);
+      const item = matched ?? (renamed
+        ? one(model.filter(cs => cs.custom && cs.name !== 'CountCase' && cs.name === arg.to), 'renamed Cube fact')
+        : null);
       need(item && [1, 2, 3].includes(NodeType), 'Cube fact differs from model');
       const name = item.name, source_name = NodeType === 3 ? 'CountCase' : item.source ?? null;
       const data_type = NodeType === 3 ? 'integer'
@@ -177,7 +211,8 @@ export async function cubeMeasuresSurface({ base, root, clear, isPauseMask, rt, 
         });
         return { agg, displays };
       });
-      return { key: factKey(record), name, source_name, label, is_custom, data_type,
+      return { key: NodeType + ':' + (is_custom ? name : SourceName), tree_key: factKey(record),
+        name, source_name, label, is_custom, data_type,
         agg_icon: NodeType === 3 ? 'count' : null, formula: null, aggregations };
     });
   }
@@ -199,7 +234,7 @@ export async function cubeMeasuresSurface({ base, root, clear, isPauseMask, rt, 
     return true;
   }
 
-  const record = find(arg.key, arg.agg, arg.display);
+  const record = find(arg.tree_key, arg.agg, arg.display);
   if (!record) return null;
   if (step === 'check') {
     if (record.data.checked !== arg.enabled) {
