@@ -106,14 +106,17 @@ test('module_list reads the bound package on a read-only tab and restores its ca
   assert.deepEqual(f.nav,[f.pkg,f.workflow]);
 });
 
-test('module_set_visibility clicks the module radio wrapper, proves row and native state, and returns',async()=>{
+test('module_set_visibility clicks the module radio input, proves row and native state, and returns',async()=>{
   const f=fixture(), m=modules(f);
   const events=[];
   f.click(m.root,'btnVisibility',()=>f.makeDialog('SelectVisibilityForm',modal=>{
     let selected='rdoPublic';
     for (const id of ['rdoPrivate','rdoInternal','rdoPublic']) {
-      const radio=f.addElement(modal,'div',{tid:id,ext:{getRawValue:()=>selected===id}});
-      radio.click=()=>{events.push(id);selected=id;};
+      const inputEl={};
+      const radio=f.addElement(modal,'div',{tid:id,ext:{inputEl,getRawValue:()=>selected===id}});
+      radio.click=()=>{};
+      inputEl.dom=f.addElement(radio,'input',{tid:id+';InputEl'});
+      inputEl.dom.click=()=>{events.push(id);selected=id;};
     }
     f.click(modal,'btnApply',()=>{
       assert.equal(selected,'rdoInternal');

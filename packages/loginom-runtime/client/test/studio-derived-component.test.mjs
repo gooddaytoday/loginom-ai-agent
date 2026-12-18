@@ -207,12 +207,19 @@ function fixture({
         referring=vendorItem;
       }
       const root=el('form');
+      let internal=false;
       const fields={chbAllowExecNode:checkbox('execute',true),chbAllowDerivedNode:checkbox('derived',false),edtGUID:field('{vendor}'),
+        rdoInternal:{
+          el:{dom:{...el('internal-radio'),click:()=>{}}},
+          inputEl:{dom:{...el('internal-input',box(0,0,18,18)),click:()=>{internal=true;}}},
+          getRawValue:()=>internal,
+        },
         btnCancel:formButton('cancel',()=>{gestures.push('cancel');referring=duplicateVendor?previousVendor:null;closeForm();}),
         btnApply:formButton('apply',()=>{
           gestures.push('apply');
           const commit=()=>{
             vendorItem.Vendor.Targets=Number(fields.chbAllowExecNode.getValue())+2*Number(fields.chbAllowDerivedNode.getValue());
+            if (internal) vendorItem.Visibility=2;
             if (duplicateVendor) stagedVendor=vendorItem;
             closeForm();
           };
@@ -544,13 +551,16 @@ test('create ignores a targets warning from an earlier Apply',async()=>{
   assert.deepEqual(f.gestures,['select','derive','apply']);
 });
 
-function definitionFixture({nested=false,warning}={}) {
+function definitionFixture({nested=false,innerModule=false,warning}={}) {
   const f=createStudioFixture({documentId:'doc',workflowId:'wf'});
   const model=f.controller.FController;
   const {metadata}=f.workspaceContext.studioWorkspace;
   const {prefix}=metadata.workflowRef;
   const vendors=new (class VendorsTreeNode {})();
-  const unit={ParentNode:f.pkg,FSubNodes:{FItems:[vendors]}};
+  const outerVendors=new (class VendorsTreeNode {})();
+  const outerUnit={ParentNode:f.pkg,FSubNodes:{FItems:[outerVendors]}};
+  outerVendors.ParentNode=outerUnit;
+  const unit={ParentNode:innerModule?{ParentNode:outerUnit}:f.pkg,FSubNodes:{FItems:[vendors]}};
   vendors.ParentNode=unit;
   f.workflow.ParentNode=nested?{ParentNode:unit}:unit;
 
@@ -563,9 +573,10 @@ function definitionFixture({nested=false,warning}={}) {
   const root=f.addElement(f.document.body,'div',{tid:prefix+';VendorsListForm'});
   root.style.display='none';
   const records=[{data:{Title:item.DisplayName,Data:item,Deletable:true}}];
+  const outerRecords=[{data:{Title:'Outer definition',Data:{VendorGuid:'outer-vendor'},Deletable:true}}];
   let selected=[];
   f.addElement(root,'div',{tid:'ListView',ext:{
-    getStore:()=>f.makeStore(records),
+    getStore:()=>f.makeStore(f.controller.Node.data.node===outerVendors?outerRecords:records),
     getSelectionModel:()=>({getSelection:()=>selected}),
   }});
   const button=(parent,tid,click)=>{
@@ -576,12 +587,18 @@ function definitionFixture({nested=false,warning}={}) {
   if (warning==='stale') addWarning();
   button(root,'btnSetup',()=>{
     let displayName=item.DisplayName;
+    let visibility=item.Visibility;
     const fields={edtGUID:{getValue:()=>item.VendorGuid},fldDisplayName:{
       getValue:()=>displayName,setValue:value=>{displayName=value;}},
       chbAllowExecNode:{getValue:()=>true},chbAllowDerivedNode:{getValue:()=>false}};
     const editor=f.addElement(f.document.body,'div',{tid:'ConfigureDerivedVendorForm',className:'x-window',ext:{
       itemId:'frmConfigureDerivedVendorForm',modal:true,down:key=>fields[key.slice(1)],
     }});
+    const radio=f.addElement(editor,'div',{tid:'rdoPrivateEx'});
+    radio.click=()=>{};
+    const input=f.addElement(radio,'input',{tid:'rdoPrivateEx;InputEl'});
+    input.click=()=>{visibility=1;};
+    fields.rdoPrivateEx={el:{dom:radio},inputEl:{dom:input},getRawValue:()=>visibility===1};
     button(editor,'btnApply',()=>{
       if (warning==='fresh' || warning==='changed') {
         if (warning==='changed') item.Description='Studio changed the definition';
@@ -590,6 +607,7 @@ function definitionFixture({nested=false,warning}={}) {
       }
       setTimeout(()=>{
         item.DisplayName=displayName;
+        item.Visibility=visibility;
         editor.remove();
       },0);
     });
@@ -602,14 +620,15 @@ function definitionFixture({nested=false,warning}={}) {
   });
 
   const nav=[];
-  f.controller.FMapStore={GetNodeByRef:node=>[f.workflow,vendors].includes(node)?{data:{node}}:null};
+  f.controller.FMapStore={GetNodeByRef:node=>[f.workflow,vendors,outerVendors].includes(node)?{data:{node}}:null};
   f.controller.DoShowNode=async record=>{
     const node=record.data.node;
     nav.push(node);
     f.controller.Node=record;
-    f.controller.FController=node===vendors?{FView:{el:{dom:root}}}:model;
-    root.style.display=node===vendors?'':'none';
-    canvas.style.display=node===vendors?'none':'';
+    const showList=node!==f.workflow;
+    f.controller.FController=showList?{FView:{el:{dom:root}}}:model;
+    root.style.display=showList?'':'none';
+    canvas.style.display=showList?'none':'';
   };
   const globals={...f.globals,setTimeout,safeCast:async value=>value,SetOf:{in:(bit,mask)=>Boolean((1<<bit)&mask)}};
   Object.assign(globals.bg,{TBGDerivedModelComponentTarget:{ctExecNode:0,ctDerivedNode:1}});
@@ -621,6 +640,14 @@ function definitionFixture({nested=false,warning}={}) {
 }
 
 const renameDefinition={kind:'configure',vendor_id:'vendor',display_name:'Renamed'};
+
+test('configure selects visibility through the radio input and verifies the definition',async()=>{
+  const f=definitionFixture();
+  const result=await f.run({kind:'configure',vendor_id:'vendor',visibility:'protected'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.vendor.visibility,'protected');
+  assert.equal(f.item.Visibility,1);
+});
 
 test('configure ignores a targets warning from an earlier Apply',async()=>{
   const f=definitionFixture({warning:'stale'});
@@ -659,6 +686,16 @@ for (const change of [{kind:'list'},renameDefinition,{kind:'delete_vendor',vendo
     if (change.kind==='configure') assert.equal(f.item.DisplayName,'Renamed');
     if (change.kind==='delete_vendor') assert.deepEqual(f.items,[]);
   });
+
+  test(change.kind+' uses the nearest component list and returns to the inner module scenario',async()=>{
+    const f=definitionFixture({innerModule:true});
+    const result=await f.run(change);
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(f.nav,[f.vendors,f.workflow]);
+    if (change.kind==='list') assert.equal(result.output.vendors[0].vendor_id,'vendor');
+    if (change.kind==='configure') assert.equal(f.item.DisplayName,'Renamed');
+    if (change.kind==='delete_vendor') assert.deepEqual(f.items,[]);
+  });
 }
 
 test('ACCESS-44 creates a definition from an ordinary Studio node',async()=>{
@@ -666,6 +703,14 @@ test('ACCESS-44 creates a definition from an ordinary Studio node',async()=>{
   const result=await f.runtime.runStudioOp(op,request(create));
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.equal(result.output.vendor_id,'vendor');
+  assert.deepEqual(f.gestures,['select','derive','apply']);
+});
+
+test('create selects visibility through the radio input and verifies the definition',async()=>{
+  const f=fixture();
+  const result=await f.runtime.runStudioOp(op,request({...create,visibility:'internal'}));
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.visibility,'internal');
   assert.deepEqual(f.gestures,['select','derive','apply']);
 });
 

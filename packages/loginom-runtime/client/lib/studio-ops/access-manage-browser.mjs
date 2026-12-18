@@ -148,7 +148,10 @@ export async function accessManageInStudio(api) {
       const levels={private:'rdoPrivate',internal:'rdoInternal',public:'rdoPublic'};
       if (!Object.values(levels).every(name=>control(modal,name))) refuse('ACCESS_MODULE_VISIBILITY_UNSUPPORTED');
       const radio=field(modal,levels[input.visibility]);
-      if (radio.getRawValue()!==true) click(radio.el.dom,{modal});
+      const wrapper=radio.el?.dom;
+      if (unavailable(wrapper,radio)) refuse('ACCESS_CONTROL_UNAVAILABLE');
+      const targetEl=radio.inputEl?.dom ?? wrapper.querySelector?.('[data-tid$=";InputEl"],input') ?? wrapper;
+      if (radio.getRawValue()!==true) click(targetEl,{modal});
       if (radio.getRawValue()!==true) refuse('ACCESS_MODULE_VISIBILITY_UNVERIFIED');
       await apply(modal);
       const changed=await wait(async()=>{

@@ -641,8 +641,13 @@ async function inStudio({task,name}) {
     if (change.visibility!==undefined) {
       const field=dialog.down('#'+['rdoPrivate','rdoPrivateEx','rdoInternal','rdoPublic'][
         ['private','protected','internal','public'].indexOf(change.visibility)]);
-      if (!visible(field?.el?.dom) || field.isDisabled?.()) return null;
-      if (field.getRawValue()!==true) field.el.dom.click();
+      const wrapper=field?.el?.dom;
+      if (!visible(wrapper) || field.isDisabled?.()) return null;
+      if (field.getRawValue()!==true) {
+        const targetEl=field.inputEl?.dom ?? wrapper.querySelector?.('[data-tid$=";InputEl"],input') ?? wrapper;
+        if (!visible(targetEl) || targetEl.disabled) return null;
+        targetEl.click();
+      }
       if (field.getRawValue()!==true) return null;
     }
     for (const [name,id] of [['display_name','fldDisplayName'],['description','txtDescription']]) {
@@ -979,11 +984,16 @@ async function manageInStudio(api) {
   if (change.kind!=='list' && !item) refuse('DERIVED_VENDOR_READONLY');
   const paletteRows=change.kind==='list' && change.scope==='palette' ? palette() : null;
   if (change.kind==='list' && !local.length) return {vendors:await Promise.all((paletteRows??[]).map(record=>describe(null,record)))};
-  let node=workflow;
-  while (node?.ParentNode && node.ParentNode!==pkg) node=node.ParentNode;
-  const unitNode=node?.ParentNode===pkg ? node : workflow.ParentNode;
-  const target=unique((unitNode?.FSubNodes?.FItems??[]).filter(node=>node.constructor.name==='VendorsTreeNode'
-    || node.DisplayName==='Компоненты'),'DERIVED_VENDOR_LIST_UNAVAILABLE');
+  let target=null;
+  for (let node=workflow.ParentNode; node && node!==pkg; node=node.ParentNode) {
+    const matches=(node.FSubNodes?.FItems??[]).filter(child=>child.constructor.name==='VendorsTreeNode'
+      || child.DisplayName==='Компоненты');
+    if (matches.length) {
+      target=unique(matches,'DERIVED_VENDOR_LIST_UNAVAILABLE');
+      break;
+    }
+  }
+  if (!target) refuse('DERIVED_VENDOR_LIST_UNAVAILABLE');
   await navigate(target);
   const root=await wait(()=>{
     const el=matching(prefix+';VendorsListForm');
@@ -1062,8 +1072,10 @@ async function manageInStudio(api) {
   }
   if (change.visibility!==undefined) {
     const component=field(['rdoPrivate','rdoPrivateEx','rdoInternal','rdoPublic'][levels.indexOf(change.visibility)]);
-    if (!component) refuse('DERIVED_VENDOR_READONLY');
-    if (component.getRawValue()!==true) click(component.el.dom,{modal:editor});
+    const wrapper=component?.el?.dom;
+    if (!component || unavailable(wrapper,component)) refuse('DERIVED_VENDOR_READONLY');
+    const targetEl=component.inputEl?.dom ?? wrapper.querySelector?.('[data-tid$=";InputEl"],input') ?? wrapper;
+    if (component.getRawValue()!==true) click(targetEl,{modal:editor});
     if (component.getRawValue()!==true) refuse('DERIVED_VENDOR_VISIBILITY_UNVERIFIED');
   }
   const beforeApply=await describe(item,null,old.row);
