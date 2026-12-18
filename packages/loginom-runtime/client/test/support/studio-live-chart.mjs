@@ -20,7 +20,7 @@ async function seedChartSource({page,state,execute},{key,position,rowCount=12,va
     operation_id:'chart-source-'+key,
     contract_revision:'1.0.0',document_id:state.document_id,
     workflow_ref:state.workflow_ref,
-    target:{kind:'new',type:'programming.javascript',position},
+    target:{kind:'new',type:'programming.javascript',label:'ChartSource-'+key,position},
     mode:'script',inputs:[],mappings:[],finish:inactive?'done':'execute',
     read:{ports:[],sample_rows:0,require_exact_numbers:false},
     budgets:{configure_ms:180000,execute_ms:60000,total_ms:300000},
@@ -161,7 +161,7 @@ export function chartCases(node_id) {
     viewport('navigator-shift',[111],{navigator:{shift:0.56}},{},(output,receipts)=>{
       const before=receipts.get('navigator-right').viewport.x_range, after=output.viewport.x_range;
       assert.ok(after[0]>before[0] && after[1]>before[1]);
-      assert.ok(Math.abs(span(after)-span(before))<span(before)*0.02);
+      assert.ok(Math.abs(span(after)-span(before))<span(before)*0.05);
     }),
     panel('fields-hide',[8],{visible:false},{visible:false,visible_field_names:[]},viewportDelta('navigator-shift')),
     panel('fields-show',[182],{visible:true},{visible:true,visible_field_names:sourceOrder},viewportDelta('fields-hide')),

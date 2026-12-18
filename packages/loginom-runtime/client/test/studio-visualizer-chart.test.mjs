@@ -316,6 +316,17 @@ test('all axes preserve their own scale, bounds, grid, title and dynamics',async
     right:{...axes.right,title:'',user_range:false,min:null,max:null}});
 });
 
+test('switching X from linear to log clears its previous manual range',async()=>{
+  const f=chartFixture();
+  const before=await f.run({axes:{x:{user_range:true,min:1,max:10}}});
+  assert.equal(before.status,'SUCCEEDED',JSON.stringify(before));
+  assert.partialDeepStrictEqual(before.output.axes.x,{scale:'linear',user_range:true,min:1,max:10});
+
+  const result=await f.run({axes:{x:{scale:'log'}}});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.partialDeepStrictEqual(result.output.axes.x,{scale:'log',user_range:false,min:null,max:null});
+});
+
 test('switching X between numbers and dates resets implicit bounds and validates explicit bounds',async()=>{
   const numeric={scale:'linear',user_range:true,min:1,max:10};
   const dates={user_range:true,min:'2026-03-01',max:'2026-03-02'};
@@ -343,6 +354,18 @@ test('switching X between numbers and dates resets implicit bounds and validates
   assert.partialDeepStrictEqual(result.output.axes.x,{
     scale:'datetime',user_range:true,min:'2026-03-01T00:00:00.000Z',max:'2026-03-02T00:00:00.000Z',
   });
+});
+
+test('switching a manual right axis to datetime reapplies the explicit bounds',async()=>{
+  const f=chartFixture();
+  const before=await f.run({axes:{right:{scale:'linear',user_range:true,min:1,max:10}}});
+  assert.equal(before.status,'SUCCEEDED',JSON.stringify(before));
+  assert.partialDeepStrictEqual(before.output.axes.right,{scale:'linear',user_range:true,min:1,max:10});
+
+  const right={scale:'datetime',user_range:true,min:'2026-03-01T00:00:00.000Z',max:'2026-03-02T00:00:00.000Z'};
+  const result=await f.run({axes:{right}});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.partialDeepStrictEqual(result.output.axes.right,right);
 });
 
 test('range and axis input errors are rejected before creating a card or applying an editor',async()=>{
@@ -842,6 +865,7 @@ function chartFixture({
   const prefix='MF;TF-1', nodeTid=prefix+';Graph;Source', viewsTid=prefix+';ViewsForm';
   const events=[];
   let seq=0, operation=0;
+  let axisRangeReset;
   let realMouse=false;
   let returnedToScenario=false;
   const el=(parent,tid,click,ext=null,tag='div')=>{
@@ -1165,7 +1189,11 @@ function chartFixture({
         const id=i?'AxisEditor-'+i:'AxisEditor';
         const field=(tid,key,choices=[])=>input(id+';'+tid,()=>axis[key],value=>{axis[key]=value;},choices);
         const controls=[
-          field('chbShowGrid','grid'),field('edtAxisTitle','title'),field('cbxAxisType','scale',enumRows(3)),
+          field('chbShowGrid','grid'),field('edtAxisTitle','title'),
+          input(id+';cbxAxisType',()=>axis.scale,value=>{
+            if (axis.scale!==value && axis.manual) axisRangeReset=axis;
+            axis.scale=value;
+          },enumRows(3)),
           field('chbUserRange','manual'),
         ];
         for (const [prefix,date] of [['dtfld',true],['nmbr',false]]) {
@@ -1324,10 +1352,15 @@ function chartFixture({
     evaluate:async code=>{
       observedStep=code.match(/"step":"([a-z_]+)"/)?.[1];
       const evaluation=runInNewContext(code,globals);
+      if (axisRangeReset) {
+        Object.assign(axisRangeReset,{manual:false,min:null,max:null});
+        axisRangeReset=undefined;
+      }
       if (openingViews && observedStep==='inventory') openViews();
       return structuredClone(await evaluation);
     },
     waitForTimeout:async ms=>{
+      if (observedStep==='set_axis') return;
       if (redrawMask) {
         redrawMask.remove();
         redrawMask=undefined;

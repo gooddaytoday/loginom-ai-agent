@@ -331,6 +331,13 @@ async function runChart(page,task,runtime,poll,evaluate,surface,plan,normalize,p
             await wait('axis_tab','x');
             await setLinks({LinkEditor:patch.column,'LinkEditor-1':patch.labels_column});
           }
+          if (('scale' in patch || 'dynamic_data' in patch) && target.user_range) {
+            const {min=target.min,max=target.max,...settings}=patch;
+            // Studio can clear manual bounds after processing a scale or dynamics change.
+            await wait('set_axis',{name,patch:{...settings,user_range:false}});
+            await page.waitForTimeout?.(150);
+            Object.assign(patch,{min,max});
+          }
           await wait('set_axis',{name,patch:{...patch,scale:target.scale,user_range:target.user_range}});
         }
         await close((await wait('apply_enabled')).enabled);

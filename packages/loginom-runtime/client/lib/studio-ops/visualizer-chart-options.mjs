@@ -102,7 +102,7 @@ export function planChart(task,state,fields,normalize) {
     }
     const hasLimits=Object.hasOwn(patch,'min') || Object.hasOwn(patch,'max');
     const changedDomain=(old.scale==='datetime')!==(axis.scale==='datetime');
-    if (changedDomain && patch.user_range===undefined && !hasLimits) axis.user_range=false;
+    if (old.scale!==axis.scale && patch.user_range===undefined && !hasLimits) axis.user_range=false;
     const invalid=()=>refusal('CHART_AXIS_RANGE_INVALID');
     if (!axis.user_range) {
       if (hasLimits) return invalid();
