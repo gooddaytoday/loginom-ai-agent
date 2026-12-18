@@ -218,6 +218,31 @@ test('fact formatting is confirmed when a rendered row is missing from the cell 
   assert.equal(ui.applies(), 1);
 });
 
+for (const [headers, data, indices] of [
+  ['full', 'full', 'absolute'],
+  ['full', 'viewport', 'local'],
+  ['viewport', 'full', 'absolute'],
+  ['viewport', 'viewport', 'local'],
+]) {
+  test(`configure verifies scrolled Cube with ${headers} headers, ${data} raw data and ${indices} header indices`, async () => {
+    const ui = activeCube({ scroll: {
+      fullHeaders: headers === 'full', fullData: data === 'full', absoluteHeaderIndices: indices === 'absolute',
+    } });
+    const result = await ui.run({ action: 'configure', targets: [
+      { ...amount, display: 1, custom_format: mask },
+      { ...period, decimals: 2 },
+      { target_type: 'dimension', dimension: 'Stamp', date_format: 'DD MMMM YYYY' },
+    ] });
+    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+    assert.equal(ui.applies(), 1);
+    assert.deepEqual(result.output.rendered, [
+      { target_type: 'fact', name: 'Amount', agg: 1, display: 1, text: '(12,0)n', negative_red: false },
+      { target_type: 'dimension', name: 'Period', text: '2 025,00', negative_red: null },
+      { target_type: 'dimension', name: 'Stamp', text: '01 января 2025', negative_red: null },
+    ]);
+  });
+}
+
 test('an incorrect negative-cell class after Apply leaves the result unconfirmed', async () => {
   const ui = activeCube({ wrongColour: true });
   const result = await ui.run({ action: 'configure', targets: [{ ...amount, custom_format: mask }] });
@@ -229,6 +254,7 @@ test('an incorrect negative-cell class after Apply leaves the result unconfirmed
 function activeCube({
   wrongColour = false, singleFact = false, rejectMaskOnServer = false, emptyDimensionMask = false,
   exponentialFact = false, periodFormat = {}, sparseFactRows = false, initialMaskMs = 0, paused = false,
+  scroll = null,
 } = {}) {
   const fixture = createStudioFixture();
   const { controller, document, globals, workflow, workspaceContext, prepReceipt, addElement } = fixture;
@@ -373,15 +399,17 @@ function activeCube({
     FCasesFormatPanelController: tabs[0].editor, FDimensionsFormatPanelController: tabs[1].editor };
   const cells = addElement(cube, 'table');
   const headers = addElement(cube, 'table');
-  const header = addElement(headers, 'td', { attrs: { 'data-x': '0', 'data-y': '0' } });
+  const headerAttrs = { 'data-x': scroll?.absoluteHeaderIndices ? '1' : '0', 'data-y': '0' };
+  const header = addElement(headers, 'td', { attrs: headerAttrs });
   const label = addElement(header, 'div');
   const columnHeaders = addElement(cube, 'table');
-  const dateHeader = addElement(columnHeaders, 'td', { attrs: { 'data-x': '0', 'data-y': '0' } });
+  const dateHeader = addElement(columnHeaders, 'td', { attrs: { ...headerAttrs } });
   const dateLabel = addElement(dateHeader, 'div');
   const grid = {
     Elements: { CellsContentEl: cells, RowHeaderTableEl: headers, ColHeaderTableEl: columnHeaders },
     FCellStoreVersion: 0, FRowHeaderStoreVersion: 0, FColHeaderStoreVersion: 0,
-    FCellEls: [[], []],
+    FromRow: scroll ? 1 : 0, FromCol: scroll ? 1 : 0,
+    FCellEls: scroll ? [[]] : [[], []],
   };
   if (sparseFactRows) delete grid.FCellEls[0];
   const paint = () => {
@@ -390,20 +418,28 @@ function activeCube({
     const caption = !use_custom_format && decimals ? whole + ',' + '0'.repeat(decimals) : whole;
     label.textContent = caption;
     dateLabel.textContent = dimensions[2].date_format === 'DD MMMM YYYY' ? '01 января 2025' : '01/01/2025';
-    grid.FColHeadersRaw = facts.map(({ display }) => [{ Level: 0, Caption: dateLabel.textContent },
+    grid.FColHeadersRaw = facts.map(({ display }, x) => [
+      { Level: 0, Caption: scroll && x === 0 ? '31/12/2024' : dateLabel.textContent },
       { CaseNode: { CaseName: 'Amount', DisplayFunctionType: 1, Type: display } }]);
-    grid.FRowHeadersRaw = [[{ Level: 0, Caption: caption }], [{ Level: 0, Caption: caption }]];
+    grid.FRowHeadersRaw = [[{ Level: 0, Caption: scroll ? '2024' : caption }], [{ Level: 0, Caption: caption }]];
+    if (scroll && !scroll.fullHeaders) {
+      grid.FRowHeadersRaw = grid.FRowHeadersRaw.slice(grid.FromRow);
+      grid.FColHeadersRaw = grid.FColHeadersRaw.slice(grid.FromCol);
+    }
     grid.FCellRawData = [12, -12].map((n, y) => facts.map((fact, x) => {
-      const row = grid.FCellEls[y];
-      if (!row) return null;
-      const cell = row[x] ??= addElement(cells, 'td');
+      const row = grid.FCellEls[y - grid.FromRow];
       const text = fact.use_custom_format ? (n > 0 ? '-12,0p' : '(12,0)n') : String(n);
+      if (!row || x < grid.FromCol) return scroll ? text : null;
+      const cell = row[x - grid.FromCol] ??= addElement(cells, 'td');
       cell.textContent = text;
       cell.style.textAlign = ['left', 'right', 'center'][fact.align];
       cell.className = fact.negative_red && text.startsWith('-') && !wrongColour
         ? 'bg-viewers-cube-pivot-negativecell' : '';
       return text;
     }));
+    if (scroll && !scroll.fullData) {
+      grid.FCellRawData = grid.FCellRawData.slice(grid.FromRow).map(row => row.slice(grid.FromCol));
+    }
   };
   paint();
   let applies = 0;
@@ -429,6 +465,7 @@ function activeCube({
   class CubeViewVendor {}
   const view = '22222222-2222-2222-2222-222222222222';
   const base = Object.assign(new CubeView(), { FView: dom(cube), FStatus: 4, FCubeFormatPanel: panel, FPivotGrid: grid,
+    FPivotDataSource: { RowHeaderStore: { ItemsCount: 2 }, ColHeaderStore: { ItemsCount: facts.length } },
     FCachedCubeView: { FSuspendUpdate: paused, RowsDimensions: collection(dimensions.slice(0, 2).map(row => dimension(row.name))),
       ColsDimensions: collection([dimension('Stamp')]) } });
   const model = Object.assign(new ViewsForm(), { FView: dom(views), FModelNode: node.data, FActiveViewGuid: view,

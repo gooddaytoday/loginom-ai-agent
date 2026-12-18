@@ -195,6 +195,25 @@ export async function cubeFormatSurface({ base, root, clear, isPauseMask, rt, ta
     const result = [];
     const elements = grid?.Elements;
     if (!elements) return null;
+    const cellEls = grid.FCellEls ?? [];
+    const rowHeaders = grid.FRowHeadersRaw ?? [];
+    const colHeaders = grid.FColHeadersRaw ?? [];
+    const rawData = grid.FCellRawData ?? [];
+    const fromRow = Number.isInteger(grid.FromRow) && grid.FromRow > 0 ? grid.FromRow : 0;
+    const fromCol = Number.isInteger(grid.FromCol) && grid.FromCol > 0 ? grid.FromCol : 0;
+    const visibleRows = cellEls.length;
+    const visibleCols = cellEls[0]?.length ?? grid.FColumnWidths?.length;
+    const rowCount = base.FPivotDataSource?.RowHeaderStore?.ItemsCount;
+    const colCount = base.FPivotDataSource?.ColHeaderStore?.ItemsCount;
+    // Match readCubeMatrix's origin rule, independently for headers and values.
+    const rawStart = (length, from, visible, storeCount) => {
+      const count = Number.isSafeInteger(storeCount) ? storeCount : 0;
+      const full = count <= length && (visible > 0 ? length >= from + visible : count > 0 && count === length);
+      return full ? 0 : from;
+    };
+    const rawFromRow = rawStart(rowHeaders.length, fromRow, visibleRows, rowCount);
+    const rawFromCol = rawStart(colHeaders.length, fromCol, visibleCols, colCount);
+    const rawDataFromRow = rawStart(rawData.length, fromRow, visibleRows, rowCount);
     const sameFact = (node, target) => node?.CaseName === target.fact
       && node.DisplayFunctionType === target.agg && node.Type === target.display;
     for (const target of targets) {
@@ -204,12 +223,17 @@ export async function cubeFormatSurface({ base, root, clear, isPauseMask, rt, ta
         if (!rt.visible(owner) || !root.contains(owner)) return null;
         const format = settings?.find(row => row.fact === target.fact && row.agg === target.agg
           && row.display === target.display);
-        for (const [y, cells] of (grid.FCellEls ?? []).entries()) {
+        for (const [y, cells] of cellEls.entries()) {
           if (!Array.isArray(cells)) continue;
+          const absRow = fromRow + y;
+          const rowFact = rowHeaders[absRow - rawFromRow]?.at(-1)?.CaseNode;
+          const dataRow = rawData[absRow - rawDataFromRow];
+          const rawDataFromCol = rawStart(dataRow?.length ?? 0, fromCol, visibleCols, colCount);
           for (const [x, cell] of cells.entries()) {
-            const node = grid.FRowHeadersRaw?.[y]?.at(-1)?.CaseNode ?? grid.FColHeadersRaw?.[x]?.at(-1)?.CaseNode;
+            const absCol = fromCol + x;
+            const node = rowFact ?? colHeaders[absCol - rawFromCol]?.at(-1)?.CaseNode;
             if (!sameFact(node, target) || !rt.visible(cell) || !owner.contains(cell)) continue;
-            const source = grid.FCellRawData?.[y]?.[x];
+            const source = dataRow?.[absCol - rawDataFromCol];
             const text = cell.textContent;
             if (source == null || text === '') continue;
             const negative_red = cell.classList.contains('bg-viewers-cube-pivot-negativecell');
@@ -223,9 +247,9 @@ export async function cubeFormatSurface({ base, root, clear, isPauseMask, rt, ta
           }
         }
       } else {
-        for (const [axis, dims, owner, headers] of [
-          ['rows', cache.RowsDimensions, elements.RowHeaderTableEl, grid.FRowHeadersRaw],
-          ['columns', cache.ColsDimensions, elements.ColHeaderTableEl, grid.FColHeadersRaw],
+        for (const [axis, dims, owner, headers, from, rawFrom, visible] of [
+          ['rows', cache.RowsDimensions, elements.RowHeaderTableEl, rowHeaders, fromRow, rawFromRow, visibleRows],
+          ['columns', cache.ColsDimensions, elements.ColHeaderTableEl, colHeaders, fromCol, rawFromCol, visibleCols],
         ]) {
           const count = await dims?.get_Count();
           if (!Number.isSafeInteger(count) || count < 0) return null;
@@ -233,9 +257,16 @@ export async function cubeFormatSurface({ base, root, clear, isPauseMask, rt, ta
           const level = names.indexOf(target.dimension);
           if (level < 0 || !rt.visible(owner) || !root.contains(owner)) continue;
           for (const cell of rt.all(`td[data-y="${level}"][data-x]`, owner)) {
-            const part = headers?.[Number(cell.getAttribute('data-x'))]?.find(part => part.Level === level);
+            const index = Number(cell.getAttribute('data-x'));
             const text = [...cell.children].find(child => child.tagName === 'DIV')?.textContent;
-            if (!part || part.Total || !text || text !== part.Caption) continue;
+            if (!text || !Number.isInteger(index) || index < 0) continue;
+            // Header cells can expose a viewport-local or absolute data-x.
+            const confirmed = [from + index, index].some(absolute => {
+              if (absolute < from || visible > 0 && absolute >= from + visible) return false;
+              const part = headers[absolute - rawFrom]?.find(part => part.Level === level);
+              return part && !part.Total && text === part.Caption;
+            });
+            if (!confirmed) continue;
             samples.push({ target_type: 'dimension', name: target.dimension, text, negative_red: null, axis });
             break;
           }
