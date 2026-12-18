@@ -26,9 +26,10 @@ const emptyTreeFilters = [
 
 function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=false, beforeConfirm,
   svgOverlay=false, selectionOverlay=false, overlayAction, initiallySelected=true, popupTid='frmSelectVisibilityForm',
-  delayedRadio=false, visibilityFailure, nativeWizardTree=false, treeFilters, searchText='', pickFailure,
+  delayedRadio=false, radioInputOnly=false, visibilityFailure, nativeWizardTree=false, treeFilters, searchText='', pickFailure,
   closeDelayMs=0, wizardOpenDelay=0, interruptOpening=false, targetProof, readOnly=false,
-  nameError, nodeClass=Object, nextRefusal, guidReadOnly=true, guidReadOnlyOnInput=false, activateOnMenu=false}={}) {
+  nameError, nodeClass=Object, nextRefusal, guidReadOnly=true, guidReadOnlyOnInput=false, activateOnMenu=false,
+  nativeExecute}={}) {
   const gestures = [];
   const clickPoints = [];
   let surface = 'graph';
@@ -143,7 +144,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     selectVisibility(node.data.Visibility);
   }});
   for (const [index,radio] of ['rdoPrivate','rdoPrivateEx','rdoInternal','rdoPublic','rdoPublished'].entries()) {
-    const field=add(popupTid+';RadioGroup;'+radio,{parent:popup,when:popup.when,click:()=>{
+    const click=()=>{
       if (visibilityFailure) {
         canvas.scrollLeft=50;
         canvas.scrollTop=25;
@@ -152,9 +153,14 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
       }
       if (delayedRadio) pendingVisibility=index;
       else selectVisibility(index);
-    }});
-    const input=add(field.tid+';Input',{parent:field,when:popup.when});
-    const cmp={inputEl:{dom:input},getRawValue:()=>selectedVisibility===index};
+    };
+    const tid=popupTid+(radioInputOnly?';':';RadioGroup;')+radio;
+    const field=add(tid,{parent:popup,when:popup.when,click:radioInputOnly?undefined:click});
+    const cmp={getRawValue:()=>selectedVisibility===index};
+    if (radioInputOnly) {
+      const input=add(tid+';InputEl',{parent:field,when:popup.when,click});
+      cmp.inputEl={dom:input};
+    }
     components.set(field.id,cmp);
     visibilityController.Items[radio]=cmp;
   }
@@ -186,16 +192,29 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     nextClicked=false;
     if (surface==='name-error') surface='visibility';
   }});
-  const outputCount=nativeWizardTree?1:2;
+  const inputCount=nativeExecute?2:1;
+  const outputCount=nativeExecute || nativeWizardTree?1:2;
+  const portCount=count=>Promise.resolve({Count:Promise.resolve(count)});
   const targetComponent=targetProof==='missing'?undefined:{nativeId:1};
   const baseComponent=targetProof==='missing'?undefined:{nativeId:targetProof==='foreign'?2:1};
   let targetComparisons=0;
   const target = {Component:targetComponent,InputPorts:{Count:1},OutputPorts:{Count:outputCount}};
   if (kind==='execute') Object.assign(target,{
     Component:Promise.resolve(targetComponent),
-    InputPorts:Promise.resolve({Count:Promise.resolve(1)}),
-    OutputPorts:Promise.resolve({Count:Promise.resolve(outputCount)}),
+    InputPorts:portCount(inputCount),
+    OutputPorts:portCount(outputCount),
   });
+  const socketDefs=names=>Promise.resolve({
+    Count:Promise.resolve(names.length),
+    Items:async index=>({Name:Promise.resolve(names[index])}),
+  });
+  const referencedVendor={
+    Guid:Promise.resolve(guid.slice(1,-1).toLowerCase()),
+    BaseComponent:Promise.resolve(baseComponent),
+    InputSocketDefs:nativeExecute==='vendor'
+      ? socketDefs(['DataSource','ControlVariables','Variables','BaseNode']) : portCount(1),
+    OutputSocketDefs:nativeExecute==='vendor'?socketDefs(['DataSource']):portCount(0),
+  };
   node.data.Component=kind==='reference'?{Engine:{}}:{};
   const formClass = class WizardModelComponentForm {};
   const wizardClass = kind==='execute'?class ExecNodeComponentWizard {}:class ReferenceNodeComponentWizard {};
@@ -221,6 +240,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   const row = add('row',{parent:treeElement});
   const record = {data:{text:nativeWizardTree?' <span>Подмодель</span> ':targetPath[1],DisplayName:targetPath[1],
     checked:false,target,modelNode:target},childNodes:[],isLoaded:()=>true,isExpanded:()=>true};
+  if (nativeExecute==='vendor') record.data.vendor=referencedVendor;
   let expanded=!nativeWizardTree, loaded=!nativeWizardTree, rowRendered=!nativeWizardTree;
   let renderRequested=false, checkRequested=false, pendingFilter;
   const branch = {data:{text:targetPath[0]},childNodes:absent||!loaded?[]:[record],
@@ -272,7 +292,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     }});
   row.querySelectorAll=selector=>selector==='[data-tid$=";TreeCheckbox"]'?[checkbox]:[];
   const close=()=>{node.FLocked=false; surface='graph'; card.Controller={Node:{data:{node:workflow}},FController:model};};
-  const ports=(count,direction)=>Array.from({length:count},()=>({FType:direction,FSubType:nativeWizardTree?3:1}));
+  const ports=(subtypes,direction)=>subtypes.map(FSubType=>({FType:direction,FSubType}));
   let nextClicked=false;
   add(wizardTid+';btnNext',{parent:wizardRoot,when:pane.when,click:()=>{
     assert.equal(record.data.checked,true);
@@ -281,14 +301,14 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
       canvas.scrollLeft=40;
       return;
     }
-    if (kind==='execute') node.data.Component.ReferencedVendor=Promise.resolve({
-      Guid:Promise.resolve(guid.slice(1,-1).toLowerCase()),
-      BaseComponent:Promise.resolve(baseComponent),
-      InputSocketDefs:Promise.resolve({Count:Promise.resolve(1)}),
-      OutputSocketDefs:Promise.resolve({Count:Promise.resolve(0)}),
-    });
+    if (kind==='execute') node.data.Component.ReferencedVendor=Promise.resolve(referencedVendor);
     else node.data.Component.Engine.ReferencedNode=target;
-    node.FPorts=[{FCollection:[...ports(kind==='reference'?0:1,0),...ports(outputCount,1)]}];
+    if (nativeExecute) {
+      node.data.InputPorts=portCount(inputCount);
+      node.data.OutputPorts=portCount(outputCount);
+    }
+    const inputSubtypes=nativeExecute?[1,3,4]:kind==='reference'?[]:[1];
+    node.FPorts=[{FCollection:[...ports(inputSubtypes,0),...ports(Array(outputCount).fill(1),1)]}];
     surface='done';
     if (afterNext) {canvas.scrollLeft=400; afterNext();}
   }});
@@ -583,13 +603,15 @@ test('SCN-48 rejects local names, empty published names and system boundary edit
 
 for (const [code,nameError] of [
   ['ACCESS_PUBLISHED_NAME_REQUIRED','Не задано имя опубликованного узла'],
-  ['ACCESS_INVALID_IDENTIFIER','Имя «x y» не является правильным идентификатором'],
+  ['ACCESS_INVALID_IDENTIFIER','Имя «123 bad!» не является правильным идентификатором'],
   ['ACCESS_NAME_DUPLICATE_IN_SCOPE','Элемент с именем «Score» уже существует'],
   ['ACCESS_PUBLISHED_NAME_DUPLICATE','Пакет уже содержит опубликованный узел с именем «Score»'],
 ]) {
   test('SCN-48 cancels the form after '+code+' and keeps the original node state', async () => {
-    const ui=fixture({nameError});
-    const result=await ui.run({operation_id:'invalid',kind:'visibility',modifier:'published',name:'x y'});
+    const radioInputOnly=code==='ACCESS_INVALID_IDENTIFIER';
+    const ui=fixture({nameError,radioInputOnly});
+    const result=await ui.run({operation_id:'invalid',kind:'visibility',modifier:'published',
+      name:radioInputOnly?'123 bad!':'x y'});
     assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
     assert.deepEqual(result.error,{code,message:nameError});
     assert.equal(result.effect_possible,false);
@@ -763,6 +785,16 @@ for (const [kind,inputCount] of [['execute',1],['reference',0]]) {
   });
 }
 
+for (const [nativeExecute,label] of [['node','a model node'],['vendor','a derived component']]) {
+  test('SCN-41 verifies Execute data ports when '+label+' has system sockets', async () => {
+    const ui=fixture({kind:'execute',nativeWizardTree:true,nativeExecute});
+    const result=await ui.run({operation_id:'execute-'+nativeExecute,kind:'execute',target_path:ui.targetPath});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(result.output.ports,{inputs:2,outputs:1});
+    assert.equal(result.output.vendor_id,guid);
+  });
+}
+
 for (const [targetProof,label] of [
   ['missing','both native components are missing'],
   ['foreign','the native component belongs to a different node with matching port counts'],
@@ -814,6 +846,22 @@ for (const [label,options] of [
     assert.equal(result.error.message,'The native node shape is obscured.');
     assert.deepEqual(gestures,[]);
     assert.equal(node.data.Visibility,0);
+  });
+}
+
+for (const [modifier,native,name,radio] of [
+  ['protected',1,'','rdoPrivateEx'],
+  ['published',4,'CalcData','rdoPublished'],
+]) {
+  test('SCN-40 selects '+modifier+' through the radio input in SelectVisibilityForm', async () => {
+    const popupTid='MF;SelectVisibilityForm';
+    const {gestures,node,run}=fixture({popupTid,radioInputOnly:true});
+    const result=await run({operation_id:modifier,kind:'visibility',modifier});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.modifier,modifier);
+    assert.equal(result.output.name,name);
+    assert.equal(node.data.Visibility,native);
+    assert.deepEqual(gestures.slice(-2),[popupTid+';'+radio+';InputEl',popupTid+';Toolbar;btnApply']);
   });
 }
 

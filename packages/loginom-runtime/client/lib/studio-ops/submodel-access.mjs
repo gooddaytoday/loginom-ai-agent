@@ -688,9 +688,10 @@ async function accessStep({task,step,deadline},studioBrowserRuntime) {
       const selected=typeof radio?.getRawValue==='function'?radio.getRawValue()===true
         : radio?.getValue?.()===true || radio?.inputEl?.dom?.checked===true;
       if (!selected) {
-        if (!record.radioClicked && enabled(wrapper)) {
+        const radioTarget=radio?.inputEl?.dom ?? wrapper?.querySelector?.('[data-tid$=";InputEl"],input') ?? wrapper;
+        if (!record.radioClicked && enabled(wrapper) && !radio?.isDisabled?.() && enabled(radioTarget)) {
           record.radioClicked=true;
-          click(wrapper);
+          click(radioTarget);
         }
         return null;
       }
@@ -754,8 +755,18 @@ async function accessStep({task,step,deadline},studioBrowserRuntime) {
       if (record.vendor) {
         if (!sameProxy(vendor,record.target)) return null;
         const derived=await lookup(vendor,b.IBGDerivedModelComponentVendor);
-        inputs=await (await derived.InputSocketDefs).Count;
-        outputs=await (await derived.OutputSocketDefs).Count;
+        const countSockets=async defs=>{
+          const count=await defs.Count;
+          if (!Number.isInteger(count) || count<0 || typeof defs.Items!=='function') return count;
+          let sockets=0;
+          for (let i=0;i<count;i++) {
+            const name=await (await defs.Items(i)).Name;
+            if (name!=='ControlVariables' && name!=='BaseNode') sockets++;
+          }
+          return sockets;
+        };
+        inputs=await countSockets(await derived.InputSocketDefs);
+        outputs=await countSockets(await derived.OutputSocketDefs);
       } else {
         const derived=await lookup(vendor,b.IBGDerivedModelComponentVendor);
         const baseComponent=await derived.BaseComponent;
@@ -765,6 +776,9 @@ async function accessStep({task,step,deadline},studioBrowserRuntime) {
         inputs=await (await record.target.InputPorts).Count;
         outputs=await (await record.target.OutputPorts).Count;
       }
+      const inputPorts=await data.InputPorts, outputPorts=await data.OutputPorts;
+      if ((inputPorts && await inputPorts.Count!==inputs)
+        || (outputPorts && await outputPorts.Count!==outputs)) return null;
       try {
         vendorId=normalizeGuid(await vendor.Guid ?? await vendor.VendorGuid);
         if (!vendorId) {
@@ -781,7 +795,7 @@ async function accessStep({task,step,deadline},studioBrowserRuntime) {
       if (!sameProxy(await engine.ReferencedNode,record.target)) return null;
       outputs=await (await record.target.OutputPorts).Count;
     }
-    const ports=node.FPorts.flatMap(group=>group.FCollection).filter(port=>port.FSubType!==10);
+    const ports=node.FPorts.flatMap(group=>group.FCollection).filter(port=>port.FSubType!==3 && port.FSubType!==10);
     if (!Number.isInteger(inputs) || !Number.isInteger(outputs)
       || ports.filter(p=>p.FType===0).length!==inputs || ports.filter(p=>p.FType===1).length!==outputs) return null;
     return {changed:true,ports:{inputs,outputs},observed:vendorId?{vendor_id:vendorId}:undefined};
