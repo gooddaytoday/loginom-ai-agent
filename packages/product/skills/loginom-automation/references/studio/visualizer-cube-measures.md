@@ -45,21 +45,27 @@ and is available for `configure` and `add_calculated`.
 - `add_calculated` takes `name`, `data_type` and `expression`.
   `label` defaults to the name. `agg_icon` accepts the aggregation keys plus
   `custom_value` (the default). `displays` defaults to `["value"]`.
-  An ordinary and a calculated fact can share a name. Calculated names must
-  be distinct from `CountCase` and other calculated names, ignoring case.
+  Studio 7.4.2 returns `CUBE_CASE_NAME_CONFLICT` for names matching
+  `CountCase` or any existing fact, ignoring case. An edit excludes the
+  fact being edited. A calculated fact can take the name of a free source
+  column. Add the ordinary fact afterward to use both. In formulas,
+  `Name` selects the calculated fact and `$Cols.Name` the source column
+  (CUBE-235 and CUBE-236).
 - `edit_calculated` takes the existing `name` and any of `new_name`,
   `label`, `data_type`, `agg_icon`, `expression` or `displays`. Omitted
   properties are preserved. Types are `none`, `boolean`, `datetime`,
   `float`, `integer`, `string` and `variant`.
-- Adding or renaming a calculated fact to match an ordinary fact's name can
-  leave other calculated facts with unqualified references such as `RankAmt.Sum`
+- Adding or renaming a calculated fact to match a free source column can
+  leave other calculated facts with unqualified references such as `Extra.Sum`
   empty. The tool lists the affected facts and refuses before applying unless
   `confirm_dependants: true` is supplied with user consent. The default is
   `false`. A confirmed change lists the affected facts in `warnings`.
 - Use native Studio formulas. References include `Amount.Sum`,
   `CountCase.Count`, `Amount.Sum.Total.Shop`, `$Cols.Amount` and dimension
-  properties such as `.Value`, `.Count`, `.IsTotal` and `.IsNull`. Read the
-  fact and matrix after applying. Studio determines expression validity.
+  properties such as `.Value`, `.Count`, `.IsTotal` and `.IsNull`. After
+  `add_calculated` or `configure`, check the resulting values with
+  `include_matrix: true` or `dock_visualizer_cube_layout`. Studio determines
+  expression validity.
 - `delete_fact` takes the existing `name`. For a shared name specify
   `is_custom: true` for the calculated fact or `is_custom: false` for the
   ordinary fact. Set `confirm_dependants: true`

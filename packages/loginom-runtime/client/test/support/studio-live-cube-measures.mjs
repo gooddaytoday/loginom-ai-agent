@@ -23,11 +23,16 @@ async function seedCubeSource({ page, state, execute }) {
     parameters: {
       schema_mode: 'code', input_state: 'unconnected',
       source_text: `import {OutputTable,DataType} from "builtIn/Data";
-OutputTable.AssignColumns([{Name:"Shop",DataType:DataType.String},{Name:"Amount",DataType:DataType.Integer}]);
+OutputTable.AssignColumns([
+  {Name:"Shop",DataType:DataType.String},
+  {Name:"Amount",DataType:DataType.Integer},
+  {Name:"Extra",DataType:DataType.Integer},
+]);
 for (const [shop,amount] of [["North",12],["North",0],["South",32],["South",null]]) {
   OutputTable.Append();
   OutputTable.Set("Shop",shop);
   OutputTable.Set("Amount",amount);
+  OutputTable.Set("Extra",1);
 }`,
     },
   });
@@ -57,6 +62,10 @@ export function cubeMeasuresCases(node_id) {
       { facts: [{ name: 'Derived', formula: derived.expression, is_custom: true }] }),
     refusal('invalid-expression', 'edit_calculated', { name: 'Derived', expression: '4]' }, 'CUBE_FORMULA_INVALID'),
     refusal('name-conflict', 'add_calculated', derived, 'CUBE_CASE_NAME_CONFLICT'),
+    refusal('ordinary-name-conflict', 'add_calculated', { name: 'Amount', data_type: 'float', expression: '50' },
+      'CUBE_CASE_NAME_CONFLICT'),
+    entry('add-free-column-name', 'add_calculated', { name: 'Extra', data_type: 'float', expression: '6' },
+      { facts: [{ name: 'Extra', formula: '6', is_custom: true }] }),
     entry('edit-derived', 'edit_calculated', { name: 'Derived', label: 'New label', expression: 'Amount.Sum * 3' },
       { facts: [{ name: 'Derived', label: 'New label', formula: 'Amount.Sum * 3' }] }),
     entry('hide-amount', 'configure', { facts: [{ field: 'Amount', uncheck_all: true }] },

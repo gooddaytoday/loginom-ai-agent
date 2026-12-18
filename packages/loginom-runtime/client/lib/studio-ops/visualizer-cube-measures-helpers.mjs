@@ -120,10 +120,11 @@ export async function changeCubeMeasures(q, before, io, plan, same, readCalculat
   if (q.action === 'edit_calculated' && !target) return refuse('CUBE_FIELD_UNAVAILABLE');
   const expectedName = q.new_name ?? q.name;
   const name = expectedName.toUpperCase();
-  if (name === 'COUNTCASE' || before.some(fact => fact.is_custom && fact !== target && fact.name.toUpperCase() === name))
+  if (name === 'COUNTCASE' || before.some(fact => fact !== target && fact.name.toUpperCase() === name))
     return refuse('CUBE_CASE_NAME_CONFLICT');
   const warnings = [];
-  if (target?.name.toUpperCase() !== name && before.some(fact => !fact.is_custom && fact.name.toUpperCase() === name)) {
+  if (target?.name.toUpperCase() !== name
+    && (await wait('fields')).some(field => field.free === true && field.name.toUpperCase() === name)) {
     const others = before.filter(fact => fact !== target && fact.is_custom);
     await readCalculated(others.filter(fact => typeof fact.formula !== 'string'), io);
     const affected = others.filter(fact => {
