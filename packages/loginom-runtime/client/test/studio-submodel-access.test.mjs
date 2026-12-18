@@ -18,6 +18,7 @@ const workflowRef = {workflow_id:'workflow',prefix:'MF;TF-1',tab_tid:'tab',navig
 const request = {document_id:'doc',workflow_id:'workflow',node_id:'node'};
 const tool = 'dock_submodel_access';
 const guid = '{ABCDEF01-0000-0000-0000-000000000001}';
+const nodeStatuses = {mnsActive:4,mnsVendorMalfunction:5};
 const emptyTreeFilters = [
   {getProperty:()=>'text',getValue:()=>''},
   {getId:()=>'description',_value:''},
@@ -27,7 +28,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   svgOverlay=false, selectionOverlay=false, overlayAction, initiallySelected=true, popupTid='frmSelectVisibilityForm',
   delayedRadio=false, visibilityFailure, nativeWizardTree=false, treeFilters, searchText='', pickFailure,
   closeDelayMs=0, wizardOpenDelay=0, interruptOpening=false, targetProof, readOnly=false,
-  nameError, nodeClass=Object, nextRefusal}={}) {
+  nameError, nodeClass=Object, nextRefusal, guidReadOnly=true, guidReadOnlyOnInput=false, activateOnMenu=false}={}) {
   const gestures = [];
   const clickPoints = [];
   let surface = 'graph';
@@ -75,7 +76,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
       : {left,right:left+40,width:40,top,bottom:top+40,height:40};
   }
   const node = Object.assign(new nodeClass(),{FGuid:'node',FCell:{},FLocked:false,
-    data:{Visibility:0,Name:'',Guid:guid.slice(1,-1).toLowerCase()},FPorts:[],FLabel:{FRawValue:'Узел'}});
+    data:{Visibility:0,Name:'',Guid:guid.slice(1,-1).toLowerCase(),Status:2,Locked:false},FPorts:[],FLabel:{FRawValue:'Узел'}});
   const iconNames=[null,'private_ex','internal','public','published'];
   const icon=add(canvasNode.tid+';NodeVisibilityIcon',{parent:svg,when:()=>node.data.Visibility!==0});
   icon.querySelector=selector=>selector==='image'?{getAttribute:()=> '/icons/visibility_'+iconNames[node.data.Visibility]+'.svg'}:null;
@@ -127,6 +128,10 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   const nameCmp={isDisabled:()=>selectedVisibility<3,getRawValue:()=>nameInput.value,
     getValue:()=>nameInput.value,setValue:value=>{nameInput.value=value;}};
   components.set(nameField.id,nameCmp);
+  const guidField=add(popupTid+';edtGUID',{parent:popup,when:popup.when});
+  const guidInput={readOnly:guidReadOnly};
+  guidField.querySelector=selector=>selector==='input'?guidInput:null;
+  if (!guidReadOnlyOnInput) components.set(guidField.id,{readOnly:guidReadOnly});
   const selectVisibility=index=>{
     selectedVisibility=index;
     nameInput.value=index>=3?node.data.Name || (index===4?'CalcData':''):'';
@@ -224,7 +229,13 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   const root = {childNodes:nativeWizardTree?[packageRoot]:[branch],isLoaded:()=>true,isExpanded:()=>true};
   const grid = {el:{dom:treeElement}, getStore:()=>({getRoot:()=>root,isLoading:()=>false,
     isFiltered:()=>Boolean(treeFilters?.length),getFilters:()=>({items:treeFilters})}),
-    getView:()=>({getNode:r=>r===record&&rowRendered?row:null,getRecord:()=>record}),getChecked:()=>record.data.checked?[record]:[],
+    getView:()=>({
+      getNode:r=>r===record&&rowRendered?row:null,
+      getRecord:()=>{
+        if (pickFailure==='target_disappears' && record.data.checked) branch.childNodes=[];
+        return record;
+      },
+    }),getChecked:()=>record.data.checked?[record]:[],
     expandNode:()=>{expanded=true;},
     ensureVisible:()=>{renderRequested=true;}};
   wizard.Items.pnlNodesTree=nativeWizardTree?{el:{dom:pane},query:selector=>selector==='treepanel'?[grid]:[]}:grid;
@@ -246,6 +257,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
       if (beforeConfirm==='error') throw Error('Fixture interrupted the setup menu after opening the prompt');
       return;
     }
+    if (node.data.Status===nodeStatuses.mnsActive) node.data.Status=2;
     if (wizardOpenDelay) {
       surface='graph';
       wizardOpensAt=clock+wizardOpenDelay;
@@ -341,7 +353,8 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
       state:{status:'READY',document_id:'doc',workflow_ref:workflowRef,created_draft:true,
         loginom_account:'worker',package_ref:{read_only:readOnly,persisted:false,path:null},target:{loginom_build:'7.4.2'}}}};
   const browser = {document,Event:class Event {},cast:value=>value,location:{origin,pathname:'/app/'},
-    bg:{app,TBGMemberVisibility:{mvPrivate:0,mvProtected:1,mvInternal:2,mvPublic:3,mvPublished:4}},Ext:{getCmp:id=>components.get(id)},
+    bg:{app,TBGModelNodeStatus:nodeStatuses,TBGMemberVisibility:{mvPrivate:0,mvProtected:1,mvInternal:2,mvPublic:3,mvPublished:4}},
+    Ext:{getCmp:id=>components.get(id)},
     innerWidth:1000,innerHeight:1000,getComputedStyle:()=>({display:'block',visibility:'visible'}),
     Date:{now:()=>clock},__loginomDockPreparationV1:preparation};
   if (kind==='execute') {
@@ -373,6 +386,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
       gestures.push('context menu');
       if (controlsVisible()) return;
       surface='menu';
+      if (activateOnMenu) node.data.Status=nodeStatuses.mnsActive;
       if (svgOverlay) assert.deepEqual([x,y],[35,20]);
     }},
     waitForTimeout:async ms=>{
@@ -528,6 +542,26 @@ test('SCN-48 applies names and case-only renames and verifies GUID and canvas ic
   assert.equal(gestures.length,count);
 });
 
+test('SCN-48 cancels an access form with an editable GUID before changing the modifier', async () => {
+  const ui=fixture({guidReadOnly:false});
+  const result=await ui.run({operation_id:'editable-guid',kind:'visibility',modifier:'protected'});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'SUBMODEL_GUID_NOT_READ_ONLY');
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(ui.node.data.Visibility,0);
+  assert.equal(ui.gestures.some(tid=>tid.endsWith(';btnApply')),false);
+  assert.equal(ui.gestures.at(-1),'frmSelectVisibilityForm;Toolbar;btnCancel');
+  assert.equal(ui.getSurface(),'graph');
+});
+
+test('SCN-48 accepts a GUID protected by the DOM input readOnly flag', async () => {
+  const ui=fixture({guidReadOnlyOnInput:true});
+  const result=await ui.run({operation_id:'readonly-guid',kind:'visibility',modifier:'protected'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.guid,guid);
+});
+
 test('SCN-48 rejects local names, empty published names and system boundary edits before clicking', async () => {
   const {run,gestures}=fixture({nodeClass:class VariablesNode {}});
   const read=await run({operation_id:'boundary-read',kind:'read'});
@@ -587,6 +621,19 @@ for (const [nextRefusal,code] of [['forbidden','SUBMODEL_EXEC_FORBIDDEN'],['stal
   });
 }
 
+test('SCN-41 closes the wizard if the checked target disappears before apply', async () => {
+  const ui=fixture({kind:'reference',pickFailure:'target_disappears'});
+  const result=await ui.run({operation_id:'target-disappears',kind:'reference',target_path:ui.targetPath});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'SUBMODEL_TARGET_NOT_VISIBLE');
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.ok(ui.gestures.some(tid=>tid.endsWith(';TreeCheckbox')));
+  assert.ok(ui.gestures.some(tid=>tid.endsWith(';btnClose')));
+  assert.equal(ui.gestures.some(tid=>tid.endsWith(';btnNext') || tid.endsWith(';btnDone')),false);
+  assert.equal(ui.getSurface(),'graph');
+});
+
 test('SCN-41 lists filtered targets and closes the wizard without applying settings', async () => {
   const ui=fixture({kind:'reference',nativeWizardTree:true});
   const first=await ui.run({operation_id:'list-matching',kind:'list_targets',wizard:'reference',
@@ -619,6 +666,38 @@ test('SCN-41 checks the wizard type and refuses to deactivate a node when listin
   assert.equal(refused.cleanup_complete,true);
   assert.ok(active.gestures.includes('msgbox;tlb;cancel'));
   assert.equal(active.gestures.includes('msgbox;tlb;yes'),false);
+});
+
+for (const [label,status,locked] of [
+  ['active without a deactivation prompt',nodeStatuses.mnsActive,false],
+  ['vendor malfunction',nodeStatuses.mnsVendorMalfunction,false],
+  ['locked',2,true],
+  ['unreadable status',undefined,false],
+]) {
+  test('SCN-41 refuses to list targets before opening setup for a node with '+label, async () => {
+    const ui=fixture({kind:'execute'});
+    Object.assign(ui.node.data,{Status:status,Locked:locked});
+    const result=await ui.run({operation_id:'list-guard',kind:'list_targets',wizard:'execute'});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.error.code,'SUBMODEL_LIST_TARGETS_ACTIVE_NODE');
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(ui.node.data.Status,status);
+    assert.equal(ui.gestures.includes('mn;mniSetupNode'),false);
+    assert.equal(ui.getSurface(),'graph');
+  });
+}
+
+test('SCN-41 dismisses the menu if the node becomes active before the setup click', async () => {
+  const ui=fixture({kind:'execute',activateOnMenu:true});
+  const result=await ui.run({operation_id:'list-became-active',kind:'list_targets',wizard:'execute'});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'SUBMODEL_LIST_TARGETS_ACTIVE_NODE');
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(ui.node.data.Status,nodeStatuses.mnsActive);
+  assert.deepEqual(ui.gestures,['context menu','hide context menu']);
+  assert.equal(ui.getSurface(),'graph');
 });
 
 test('the node access tool fits its description and schema budgets', () => {

@@ -161,18 +161,20 @@ async function runSubmodelAccess(page,task,accessStep,studioBrowserRuntime) {
       opened=true;
       stage='menu';
       await page.mouse.click(point.x,point.y,{button:'right'});
-      await wait('menu',preflightDeadline);
+      const menu=await wait('menu',preflightDeadline);
+      refusal=menu.error;
+      if (refusal) throw Error('Studio refused to open the node setup.');
       if (visibility) {
-        await wait('visibility',preflightDeadline);
-        const applied=await wait('visibility_result',preflightDeadline);
-        refusal=applied.error;
+        const applied=await wait('visibility',preflightDeadline);
+        refusal=applied.error??(await wait('visibility_result',preflightDeadline)).error;
       } else {
         const picked=await wait('pick',preflightDeadline);
         refusal=picked.error;
         if (!refusal && kind==='list_targets') await wait('dismiss',preflightDeadline);
         if (!refusal && kind!=='list_targets') {
           const advance=await wait('apply',preflightDeadline);
-          if (advance.next) refusal=(await wait('done',preflightDeadline)).error;
+          if (advance?.error) refusal=advance.error;
+          else if (advance.next) refusal=(await wait('done',preflightDeadline)).error;
         }
       }
       if (refusal) throw Error('Studio refused the requested change.');
@@ -582,6 +584,20 @@ async function accessStep({task,step,deadline},studioBrowserRuntime) {
   const editable=data && !node.FLocked && !node.FRunning && !graph.cellEditor?.editingCell;
   if (!mod && record?.openRequested && (step==='dismiss' || step==='restore') && (!originalNavigation || !editable)) return null;
   require(originalNavigation, 'The scenario navigation changed.');
+  if (listing && data && (step==='start' || step==='menu')) {
+    const {mnsActive,mnsVendorMalfunction}=b.TBGModelNodeStatus??{};
+    let status, locked;
+    try {
+      status=await data.Status;
+      locked=await data.Locked;
+    } catch {
+      status=undefined;
+    }
+    // Setup can deactivate the node or refresh its vendor without a confirmation prompt.
+    if (!Number.isInteger(status) || !Number.isInteger(mnsActive) || !Number.isInteger(mnsVendorMalfunction)
+      || status===mnsActive || status===mnsVendorMalfunction || locked===true)
+      return {error:{code:'SUBMODEL_LIST_TARGETS_ACTIVE_NODE',message:'The node status or lock prevents safely listing targets.'}};
+  }
   require(editable, 'The requested editable node is unavailable.');
   if (step==='start') {
     require(!record && !dialogs.length && !menus.length
@@ -662,6 +678,11 @@ async function accessStep({task,step,deadline},studioBrowserRuntime) {
     record.dialog=popup;
     const control=tid=>one(find('[data-tid$='+JSON.stringify(';'+tid)+']').filter(e=>popup.contains(e)));
     if (step==='visibility') {
+      if (masked()) return null;
+      const guidField=control('edtGUID');
+      if (!guidField) return null;
+      const readOnly=component(guidField)?.readOnly??guidField.readOnly??guidField.querySelector('input')?.readOnly;
+      if (readOnly!==true) return {error:{code:'SUBMODEL_GUID_NOT_READ_ONLY',message:'The access modifier dialog has an editable GUID field.'}};
       const wrapper=control(mod[1]);
       const radio=component(wrapper)??dialog.Items[mod[1]];
       const selected=typeof radio?.getRawValue==='function'?radio.getRawValue()===true
@@ -673,7 +694,6 @@ async function accessStep({task,step,deadline},studioBrowserRuntime) {
         }
         return null;
       }
-      if (masked()) return null;
       const editor=control('edtName'), field=component(editor), input=editor?.querySelector('input');
       const named=modifier==='public' || modifier==='published';
       const value=field?.getRawValue?.()??field?.getValue?.();
