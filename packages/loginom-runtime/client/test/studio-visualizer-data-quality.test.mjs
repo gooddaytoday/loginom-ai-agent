@@ -293,6 +293,47 @@ test('a failed calculation click returns the serialized runner receipt with clea
   assert.equal(ui.calculations(), 1);
 });
 
+test('a failed detail mode change closes the menu and leaves the reused card open', async () => {
+  const ui = qualityFixture({ready: true, failDetailMode: true});
+  const result = await ui.run({action: 'inspect', detail_mode: 'form', return_to_scenario: false});
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.code, 'DQ_RESULT_UNCONFIRMED');
+  assert.equal(ui.detailMenuOpen(), false);
+  assert.equal(ui.model.FActiveViewGuid, ui.viewGuid);
+  assert.equal(result.cleanup_complete, true);
+});
+
+for (const feedback of ['message', 'toast']) {
+  test(`a failed search closes its ${feedback} and menu before returning from the reused card to the scenario`, async () => {
+    const ui = qualityFixture({ready: true, failSearch: feedback});
+    const result = await ui.run({action: 'inspect', detail_search: 'missing', return_to_scenario: true});
+    assert.equal(result.status, 'AMBIGUOUS');
+    assert.equal(result.error.code, 'DQ_RESULT_UNCONFIRMED');
+    assert.equal(ui.searchOverlaysOpen(), false);
+    assert.equal(ui.onGraph(), true);
+    assert.equal(result.cleanup_complete, true);
+  });
+}
+
+test('an unclosed menu on the reused card leaves cleanup unconfirmed', async () => {
+  const ui = qualityFixture({ready: true, failDetailMode: true, stuckDetailMenu: true});
+  const result = await ui.run({action: 'inspect', detail_mode: 'form', return_to_scenario: false});
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.code, 'DQ_RESULT_UNCONFIRMED');
+  assert.equal(ui.detailMenuOpen(), true);
+  assert.equal(result.cleanup_complete, false);
+});
+
+test('an unconfirmed return from the reused card leaves cleanup unconfirmed after closing the menu', async () => {
+  const ui = qualityFixture({ready: true, failDetailMode: true, stallReturn: true});
+  const result = await ui.run({action: 'inspect', detail_mode: 'form', return_to_scenario: true});
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.code, 'DQ_RESULT_UNCONFIRMED');
+  assert.equal(ui.detailMenuOpen(), false);
+  assert.equal(ui.onGraph(), false);
+  assert.equal(result.cleanup_complete, false);
+});
+
 function succeeded(result) {
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result).slice(0, 1000));
   assert.equal(result.output.package_saved, false);
@@ -301,7 +342,8 @@ function succeeded(result) {
 
 function qualityFixture({
   ready = false, startOnGraph = false, stallCalculation = false, failCalculation = false,
-  detailValues = [null], bufferedDetail,
+  detailValues = [null], bufferedDetail, failDetailMode = false, stuckDetailMenu = false,
+  failSearch, stallReturn = false,
 } = {}) {
   const ui = createStudioFixture();
   const {document, controller, workflow, workspaceContext, addElement, components, prepReceipt} = ui;
@@ -505,7 +547,7 @@ function qualityFixture({
   for (const key of ['btnShowRowNo', 'btnShowRecNo']) {
     const button = makeButton(key, () => {button.pressed = !button.pressed;}, detail);
   }
-  let query, searches = 0;
+  let query, searchFeedback, searches = 0;
   make(embedded, 'cbbHeaderSearch', {getValue: () => query, setValue: value => {query = value;}});
   const searchMenu = addElement(document.body, 'div', {className: 'x-menu'});
   searchMenu.style.display = 'none';
@@ -515,6 +557,14 @@ function qualityFixture({
   });
   makeButton('btnFind', () => {
     searches++;
+    if (failSearch) {
+      const modal = failSearch === 'message';
+      searchFeedback = addElement(document.body, 'div', modal
+        ? {tid: 'msgbox', className: 'x-message-box'} : {className: 'x-window bg-notify-msg-color-info'});
+      searchFeedback.textContent = 'Совпадений не найдено';
+      makeButton(modal ? 'msgbox;tlb;ok' : 'toast;p.h;close', () => searchFeedback.remove(), searchFeedback);
+      throw Error('Search click failed');
+    }
     searchEngine.FSearchParamsCached = {SearchText: query};
   }, searchMenu);
   makeButton('btnSearchCancel', () => {searchMenu.style.display = 'none';}, searchMenu);
@@ -522,16 +572,23 @@ function qualityFixture({
     rec({Index: 0, Mark: 'A', RefCount: 2, ValueType: 0}), rec({Index: 1, Mark: '', RefCount: 1, ValueType: 5}),
   ] : [])});
   const makeMode = (key, modes, parent) => {
-    const menu = addElement(document.body, 'div', {className: 'x-menu'});
-    menu.style.display = 'none';
+    const menuEl = addElement(document.body, 'div', {className: 'x-menu'});
+    menuEl.style.display = 'none';
+    const menu = {el: {dom: menuEl}, hide: () => {
+      if (!stuckDetailMenu || key !== 'btnPreviewType') menuEl.style.display = 'none';
+    }};
     let selected;
     const cmp = makeButton(key, undefined, parent, {
-      showMenu: () => {menu.style.display = '';},
+      showMenu: () => {menuEl.style.display = '';},
       getActiveItem: () => selected,
-      getMenu: () => ({el: {dom: menu}}),
+      getMenu: () => menu,
     });
     for (const item of Object.values(modes)) {
-      const menuItem = makeButton(item, () => {selected = menuItem; menu.style.display = 'none';}, menu, {getItemId: () => item});
+      const menuItem = makeButton(item, () => {
+        if (failDetailMode && key === 'btnPreviewType') throw Error('Detail mode click failed');
+        selected = menuItem;
+        menu.hide();
+      }, menuEl, {getItemId: () => item});
       selected ??= menuItem;
     }
     return cmp;
@@ -567,30 +624,34 @@ function qualityFixture({
     }, dialog);
     makeButton('btnCancel', close, dialog);
   });
+  const graph = addElement(document.body, 'div', {tid: prefix + ';ModelForm;cmpDiagram'});
+  const nodeTid = prefix + ';Graph;Source';
+  let nodeSelected = false;
+  const show = isGraph => {
+    graph.style.display = isGraph ? '' : 'none';
+    viewsRoot.style.display = isGraph ? 'none' : '';
+    root.style.display = 'none';
+    controller.Node.data.node = isGraph ? workflow : cardContext;
+    controller.FController = isGraph ? scenario : model;
+    model.FActiveViewGuid = null;
+  };
+  const drawing = el(graph, nodeTid, {}, () => {nodeSelected = true;});
+  el(graph, nodeTid + ';Visualizers', {}, () => show(false));
+  const breadTid = prefix + ';workflow-crumb';
+  ref.navigation_path = [{tid: breadTid}];
+  el(document.body, breadTid, {_node: {data: {node: workflow}}}, () => {
+    if (!stallReturn) show(true);
+  });
+  scenario.FDiagram = {
+    FNodes: {FCollection: [node]}, TestIdentifier: {GetId: () => nodeTid + ';' + request.output_port},
+    FmxGraph: {container: graph, getSelectionCells: () => nodeSelected ? [node.FCell] : [],
+      view: {getState: () => ({shape: {node: drawing}})}},
+  };
+  graph.style.display = 'none';
   if (startOnGraph) {
-    const graph = addElement(document.body, 'div', {tid: prefix + ';ModelForm;cmpDiagram'});
-    const nodeTid = prefix + ';Graph;Source';
     const card = model.FViewDescList[viewGuid];
     delete model.FViewDescList[viewGuid];
-    let nodeSelected = false, vendorSelected = false;
-    const show = isGraph => {
-      graph.style.display = isGraph ? '' : 'none';
-      viewsRoot.style.display = isGraph ? 'none' : '';
-      root.style.display = 'none';
-      controller.Node.data.node = isGraph ? workflow : cardContext;
-      controller.FController = isGraph ? scenario : model;
-      model.FActiveViewGuid = null;
-    };
-    const drawing = el(graph, nodeTid, {}, () => {nodeSelected = true;});
-    el(graph, nodeTid + ';Visualizers', {}, () => show(false));
-    const breadTid = prefix + ';workflow-crumb';
-    ref.navigation_path = [{tid: breadTid}];
-    el(document.body, breadTid, {_node: {data: {node: workflow}}}, () => show(true));
-    scenario.FDiagram = {
-      FNodes: {FCollection: [node]}, TestIdentifier: {GetId: () => nodeTid + ';' + request.output_port},
-      FmxGraph: {container: graph, getSelectionCells: () => nodeSelected ? [node.FCell] : [],
-        view: {getState: () => ({shape: {node: drawing}})}},
-    };
+    let vendorSelected = false;
     el(viewsRoot, viewsTid + ';colVendors_Визуализаторы>Табличное_представление>Качество_данных;TreeText',
       {}, () => {vendorSelected = true;});
     model.FCardsContextMenu = {};
@@ -624,6 +685,9 @@ function qualityFixture({
   let operation = 0;
   return {text, socket, model, viewGuid, otherGuid, metricClicks, metricScrolls,
     calculations: () => calculations, searches: () => searches,
+    detailMenuOpen: () => items.btnPreviewType.getMenu().el.dom.style.display !== 'none',
+    searchOverlaysOpen: () => searchFeedback?.isConnected === true || searchMenu.style.display !== 'none',
+    onGraph: () => graph.style.display !== 'none',
     run: params => actionRuntime.runStudioOp(findStudioOp(tool), {
       ...request, operation_id: 'quality-' + ++operation, return_to_scenario: false, ...params,
     })};
