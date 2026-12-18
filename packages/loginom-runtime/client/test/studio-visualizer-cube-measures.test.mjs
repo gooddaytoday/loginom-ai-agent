@@ -172,6 +172,35 @@ test('Dock reads complete native facts and applies order and displays without re
   }
 });
 
+test('Dock refuses unsupported aggregations on a new Variant field before adding any facts', async () => {
+  const ui = await measuresFixture();
+  for (const agg of ['sum', 'avg', 'min', 'max', 'stddev', 'sum_sq']) {
+    const result = await ui.run({
+      action: 'configure',
+      facts: [{ field: 'Budget' }, { field: 'TextA', aggregations: [{ agg, displays: ['value'] }] }],
+    });
+    assert.deepEqual({
+      status: result.status, code: result.error?.code, effect_possible: result.effect_possible, additions: ui.additions(),
+    }, {
+      status: 'NOT_APPLIED', code: 'CUBE_AGGREGATION_UNSUPPORTED', effect_possible: false, additions: 0,
+    }, agg);
+  }
+});
+
+test('Dock adds a new Variant field with its supported aggregations', async () => {
+  const ui = await measuresFixture();
+  const supported = ['count', 'unique_count', 'null_count', 'first', 'last'];
+  const result = await ui.run({
+    action: 'configure',
+    facts: [{ field: 'TextA', aggregations: supported.map(agg => ({ agg, displays: ['value'] })) }],
+  });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  const variant = result.output.facts.find(fact => fact.name === 'TextA');
+  assert.deepEqual(variant.aggregations.map(({ agg }) => agg), supported);
+  assert.ok(variant.aggregations.every(({ displays }) => displays.some(d => d.display === 'value' && d.enabled)));
+  assert.equal(ui.additions(), 1);
+});
+
 test('Dock adds and edits a formula, returns Studio errors and verifies the unchanged expression after refusal', async () => {
   const ui = await measuresFixture();
   const expression = 'Amount.Sum.Total.Shop + $Cols.Amount';
@@ -499,12 +528,15 @@ async function measuresFixture({
   class CubeView {}
   class ViewsForm {}
   class CubeViewVendor {}
-  const fields = f.makeStore(['Shop', 'Budget', 'RankAmt'].map(Name => ({ data: { Name, DataType: Name === 'Shop' ? 5 : 4 } })));
+  const fields = f.makeStore(Object.entries({ Shop: 5, Budget: 4, RankAmt: 4, TextA: 6 })
+    .map(([Name, DataType]) => ({ data: { Name, DataType } })));
   const tp = {
     FCachedCubeView: cache, FCaseStore: store,
     OnAddMenuSelect(menu, field) {
       additions++;
-      const fact = make(field.data.Name, field.data.DataType, CUBE_AGGREGATIONS.map((_, i) => i));
+      const { Name, DataType } = field.data;
+      const indexes = DataType === 6 ? [1, 7, 8, 9, 10] : CUBE_AGGREGATIONS.map((_, i) => i);
+      const fact = make(Name, DataType, indexes);
       facts.push(fact);
       draft.childNodes.push(record(fact, draft));
       cancel.className = 'x-btn-disabled';

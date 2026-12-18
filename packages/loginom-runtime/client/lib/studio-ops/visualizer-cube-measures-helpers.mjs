@@ -71,6 +71,8 @@ export async function changeCubeMeasures(q, before, io, plan, same, readCalculat
       if (!match || match.free === false || field === 'CountCase') return refuse('CUBE_FIELD_UNAVAILABLE');
       if ([1, 2, 5].includes(match.type) && aggregations.some(({ agg }) => ['sum', 'avg', 'stddev', 'sum_sq'].includes(agg)))
         return refuse('CUBE_AGGREGATION_UNSUPPORTED');
+      if (match.type === 6 && aggregations.some(({ agg }) => !['count', 'unique_count', 'null_count', 'first', 'last'].includes(agg)))
+        return refuse('CUBE_AGGREGATION_UNSUPPORTED');
     }
     const names = [...before.map(fact => fact.name), ...missing.map(edit => edit.field)];
     if (q.fact_order?.some(name => names.filter(candidate => candidate === name).length !== 1))
