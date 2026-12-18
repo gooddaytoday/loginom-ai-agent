@@ -1,3 +1,6 @@
+import {makeAccessCode} from './access-manage.mjs';
+import {prepareStudioScenario} from './shared-browser.mjs';
+
 const key = 'scenario.derived_component';
 const id = {type:'string',pattern:'^[A-Za-z0-9_.:-]{1,128}$'};
 const text = {type:'string',minLength:1,maxLength:128};
@@ -6,9 +9,21 @@ const shape = (properties,required=Object.keys(properties)) => ({type:'object',a
 const ids = {type:'array',items:id,maxItems:200,uniqueItems:true};
 const removed = {type:'array',items:shape({node_id:id,previous_global_node_id:id}),maxItems:200};
 const linkIds = shape({source_node_id:id,source_port_id:id,target_node_id:id,target_port_id:id});
+const visibilities = ['private','protected','internal','public'];
+const definitionFields = {visibility:{enum:visibilities},display_name:text,description:{type:'string',maxLength:4096},
+  allow_execute:bool,allow_derived:bool};
+const definition = shape({vendor_id:id,...definitionFields,base_node_id:id,base_missing:bool,deletable:bool,is_external:bool},
+  ['vendor_id','display_name','description','visibility','allow_execute','allow_derived','base_missing','deletable','is_external']);
+const manageKinds = new Set(['list','configure','delete_vendor','recreate_base','restore_vendor']);
 const modes = ['execute','loop','derived'];
 const variants = {
-  create:shape({kind:{const:'create'},node_id:id,allow_execute:bool,allow_derived:bool}),
+  create:shape({kind:{const:'create'},node_id:id,...definitionFields,allow_duplicate:bool},
+    ['kind','node_id','allow_execute','allow_derived']),
+  list:shape({kind:{const:'list'},scope:{enum:['module','palette']}},['kind']),
+  configure:{...shape({kind:{const:'configure'},vendor_id:id,...definitionFields},['kind','vendor_id']),minProperties:3},
+  delete_vendor:shape({kind:{const:'delete_vendor'},vendor_id:id,confirm_delete:{const:true}}),
+  recreate_base:shape({kind:{const:'recreate_base'},vendor_id:id}),
+  restore_vendor:shape({kind:{const:'restore_vendor'},node_id:id,vendor_path:{type:'array',minItems:1,maxItems:32,items:text}}),
   instantiate:shape({kind:{const:'instantiate'},vendor_id:id,mode:{enum:modes}}),
   update:shape({kind:{const:'update'},node_id:id,locally_deleted_node_ids:ids,base_deleted_node_ids:ids,
     locally_deleted_links:{type:'array',items:linkIds,maxItems:400}},['kind','node_id','locally_deleted_node_ids']),
@@ -17,39 +32,49 @@ const variants = {
     ['kind','direction']),
 };
 const output = shape({document_id:id,workflow_id:id,kind:{enum:Object.keys(variants)},applied:bool,package_saved:{const:false},
-  node_id:id,vendor_id:id,mode:{enum:modes},allow_execute:bool,allow_derived:bool,configuration_verified:{const:false},
+  node_id:id,vendor_id:id,mode:{enum:modes},...definitionFields,configuration_verified:{const:false},
+  vendors:{type:'array',items:definition},vendor:definition,deleted:bool,confirmation_text:{type:'string',maxLength:4096},
   restored_nodes:{type:'array',items:shape({node_id:id,global_node_id:id}),maxItems:200}},
 ['document_id','workflow_id','kind','applied','package_saved']);
 
 export const derivedComponentOp = {
   tool:{name:'dock_derived_component',
-    description:'Create a derived component from a submodel, drag an instance from the derived palette, or update/reset an inherited submodel in the active writable scenario. Check inherited socket protection directly on the canvas or inside the derived submodel. Use observed native GUIDs. See references/studio/derived-components.md.',
+    description:'Create, list, configure and delete derived definitions, restore base links, place instances or update/reset inherited submodels. Use observed native GUIDs and the prepared scenario IDs. See references/studio/derived-components.md and references/studio/access-modifiers.md.',
     inputSchema:shape({operation_id:id,document_id:id,workflow_id:id,change:{oneOf:Object.values(variants)}}),
     annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:false}},
   action:{action_key:key,capability:key,revision:'1',timeout_ms:30_000,output_schema:output},
   enabled:({userProfile})=>userProfile,
   connectionGuard:'in-receipt',
-  prepare({operation_id,...parameters},{studioWorkspace:{metadata,loginomUrl}}) {
+  prepare({operation_id,...parameters},context) {
+    const {studioWorkspace:{metadata,loginomUrl}}=context;
+    const change=parameters.change;
+    if (['create','configure'].includes(change.kind) && change.allow_execute===false && change.allow_derived===false)
+      throw Error('DERIVED_TARGETS_EMPTY: The component must allow at least one target kind');
+    if (manageKinds.has(change.kind)) {
+      if (change.kind==='configure' && !Object.keys(definitionFields).some(field=>Object.hasOwn(change,field)))
+        throw Error('DERIVED_CONFIGURATION_REQUIRED');
+      const writable=change.kind!=='list';
+      return prepareStudioScenario({operation_id,...parameters},context,{writable,extraTask:{writable,actionKey:key}});
+    }
     const source=metadata.workspacePreparation, state=source?.state, workflowRef=state?.workflow_ref;
     if (!metadata.workspaceReady || state?.status!=='READY' || state.document_id!==parameters.document_id
       || workflowRef?.workflow_id!==parameters.workflow_id || metadata.workflowRef?.workflow_id!==parameters.workflow_id
       || state.package_ref?.read_only!==false || !state.loginom_account || state.target?.loginom_build!=='7.4.2')
       throw Error('A matching writable Studio 7.4.2 scenario is required');
-    if (parameters.change.kind==='create' && !parameters.change.allow_execute && !parameters.change.allow_derived)
-      throw Error('The component must allow at least one target kind');
     const {origin,pathname}=new URL(loginomUrl);
     const checkpoint={sourceOperation:source.operation_id,workflowRef,sessionId:metadata.sessionId,
       account:state.loginom_account,packagePath:state.package_ref.path,build:state.target.loginom_build,origin,pathname};
     return {parameters,checkpoint,browserTask:{...checkpoint,parameters}};
   },
-  browserCode:task=>`(${run})(page,${JSON.stringify(task)},${inStudio})`,
-  verifyCode:task=>`async page=>(${run})(page,${JSON.stringify({...task,verifyOnly:true})},${inStudio})`,
+  browserCode:task=>manageKinds.has(task.parameters.change.kind)?makeAccessCode(task,manageInStudio):`(${run})(page,${JSON.stringify(task)},${inStudio})`,
+  verifyCode:task=>manageKinds.has(task.parameters.change.kind)?makeAccessCode(task,manageInStudio,true):`async page=>(${run})(page,${JSON.stringify({...task,verifyOnly:true})},${inStudio})`,
   validateReceipt({parameters},outcome) {
     if (outcome.status!=='SUCCEEDED') return;
     const {change,document_id,workflow_id}=parameters, out=outcome.output;
     if (out.document_id!==document_id || out.workflow_id!==workflow_id || out.kind!==change.kind
-      || out.applied!==outcome.effect_possible || ['node_id','vendor_id','mode','allow_execute','allow_derived']
-        .some(field=>Object.hasOwn(change,field) && out[field]!==change[field])
+      || out.applied!==outcome.effect_possible || ['node_id','vendor_id','mode','visibility','display_name','description','allow_execute','allow_derived']
+        .some(field=>Object.hasOwn(change,field) && (out[field]??out.vendor?.[field])!==change[field]
+          && !(field==='vendor_id' && String(out.vendor_id??out.vendor?.vendor_id).toLowerCase()===change.vendor_id.toLowerCase()))
       || out.configuration_verified===false && (change.kind!=='update' || !out.applied))
       throw Error('Derived component receipt differs from the admitted request');
   },
@@ -403,8 +428,14 @@ async function inStudio({task,name}) {
     const ids=before.nodes.map(n=>n.FGuid);
     let readback, record;
     if (change.kind==='create') {
-      if (!(found instanceof mx.node.GenericNode)) return {refusal:'DERIVED_SOURCE_UNSUPPORTED'};
-      if (await model.FModelUnit.FindReferringVendor(node)) return {refusal:'DERIVED_ALREADY_EXISTS'};
+      const types=mx.node;
+      const isType=type=>typeof types[type]==='function' && found instanceof types[type];
+      const prohibited=['ExecuteNode','LoopNode','ReferenceNode','ConnectionReference','SideNode',
+        'GenericInputNode','GenericOutputNode','VariablesNode'];
+      if (!node || !(isType('Node') || isType('GenericNode') || isType('GenericInheritedNode'))
+        || prohibited.some(isType) || prohibited.includes(nativeType(found))) return {refusal:'DERIVED_SOURCE_UNSUPPORTED'};
+      readback=await vendorGuid(await model.FModelUnit.FindReferringVendor(node));
+      if (readback && !change.allow_duplicate) return {refusal:'DERIVED_ALREADY_EXISTS'};
     } else if (change.kind==='instantiate') {
       if (ids.length>=200) return {refusal:'DERIVED_NODE_LIMIT'};
       record=pickVendor(change.vendor_id);
@@ -472,11 +503,12 @@ async function inStudio({task,name}) {
   };
   const ownedForm=async()=>{
     const dialog=form(), guid=normalized(dialog?.down('#edtGUID')?.getValue());
-    if (!valid(guid) || !entry.commandDone) return null;
+    if (!valid(guid) || /^0+(?:-0+)*$/.test(guid) || !entry.commandDone) return null;
     const item=await model.FModelUnit.FindReferringVendor(entry.node);
     const itemGuid=await vendorGuid(item);
     assertOwner();
-    return itemGuid===guid && form()===dialog ? {dialog,guid} : null;
+    return (itemGuid===guid || entry.readback && entry.duplicateConfirmed && guid!==entry.readback)
+      && form()===dialog ? {dialog,guid} : null;
   };
   const rejectDialog=()=>{
     if (change.kind!=='create' || !entry.commandStarted || entry.applySent) return false;
@@ -489,7 +521,7 @@ async function inStudio({task,name}) {
     return true;
   };
   const cancelForm=async()=>{
-    if (change.kind!=='create' || !entry.commandStarted || entry.applySent || entry.cancelSent || entry.commandPending) return;
+    if (change.kind!=='create' || !entry.commandStarted || entry.applySent && !entry.targetWarning || entry.cancelSent || entry.commandPending) return;
     const owned=await ownedForm();
     const button=owned?.dialog.down('#btnCancel');
     const target=button?.el?.dom;
@@ -584,6 +616,16 @@ async function inStudio({task,name}) {
     return true;
   }
   if (name==='apply') {
+    if (entry.readback && !entry.duplicateConfirmed) {
+      const prompts=exact('msgbox;cnt;cnt;cmp').filter(visible);
+      const prompt=prompts.length===1 && prompts[0];
+      if (prompt && /^У данного узла уже существует производный компонент .+Вы действительно хотите создать ещ[её] один компонент\?$/s.test(prompt.textContent.trim())) {
+        const choices=exact('msgbox;tlb;yes').filter(visible);
+        if (choices.length!==1 || !prompt.closest('.x-window')?.contains(choices[0])) return null;
+        entry.duplicateConfirmed=true;
+        choices[0].click();
+      }
+    }
     rejectDialog();
     if (entry.refusal) return true;
     const owned=await ownedForm();
@@ -591,8 +633,25 @@ async function inStudio({task,name}) {
     const {dialog,guid}=owned;
     const exec=dialog.down('#chbAllowExecNode'), derived=dialog.down('#chbAllowDerivedNode'), button=dialog.down('#btnApply');
     if (!exec || !derived || !button || button.disabled || entry.applySent) return null;
-    exec.setValue(change.allow_execute);
-    derived.setValue(change.allow_derived);
+    for (const [field,value] of [[exec,change.allow_execute],[derived,change.allow_derived]]) {
+      if (field.getValue()===value) continue;
+      const display=field.DisplayEl?.dom ?? field.el?.dom?.querySelector('[data-tid$=";DisplayEl"]');
+      if (visible(display) && !field.isDisabled?.()) display.click();
+    }
+    if (change.visibility!==undefined) {
+      const field=dialog.down('#'+['rdoPrivate','rdoPrivateEx','rdoInternal','rdoPublic'][
+        ['private','protected','internal','public'].indexOf(change.visibility)]);
+      if (!visible(field?.el?.dom) || field.isDisabled?.()) return null;
+      if (field.getRawValue()!==true) field.el.dom.click();
+      if (field.getRawValue()!==true) return null;
+    }
+    for (const [name,id] of [['display_name','fldDisplayName'],['description','txtDescription']]) {
+      if (change[name]===undefined) continue;
+      const field=dialog.down('#'+id);
+      if (!field || field.readOnly || field.isDisabled?.()) return null;
+      field.setValue(change[name]);
+      if (field.getValue()!==change[name] || field.isValid?.()===false) return null;
+    }
     const target=button.el?.dom;
     if (exec.getValue()!==change.allow_execute || derived.getValue()!==change.allow_derived
       || form()!==dialog || dialog.down('#btnApply')!==button || button.disabled || !visible(target)) return null;
@@ -661,13 +720,27 @@ async function inStudio({task,name}) {
   }
   if (name!=='proof') throw Error('DERIVED_PHASE_UNAVAILABLE');
   rejectDialog();
+  if (change.kind==='create' && entry.applySent && form()
+    && [...document.querySelectorAll('.bg-notify-msg-color-warning')].some(el=>visible(el)
+      && el.textContent.includes('Необходимо установить хотя бы один из флагов'))) {
+    entry.targetWarning=true;
+    entry.refusal='DERIVED_TARGETS_EMPTY';
+    await cancelForm();
+  }
   if (task.verifyOnly) await cancelForm();
   const blocker=readbackBlocker();
   if (blocker) return blocker;
   if (change.kind==='create') {
-    const item=await model.FModelUnit.FindReferringVendor(entry.node);
+    let item=await model.FModelUnit.FindReferringVendor(entry.node);
+    if (entry.duplicateConfirmed && entry.vendorId && await vendorGuid(item)!==entry.vendorId) {
+      const vendors=await model.FModelUnit.Vendors, count=await vendors?.Count;
+      for (let i=0;i<count;i++) {
+        const candidate=await vendors.Items(i);
+        if (await vendorGuid(candidate)===entry.vendorId) { item=candidate; break; }
+      }
+    }
     assertOwner();
-    if ((entry.refusal || entry.cancelSent) && !item) return task.verifyOnly
+    if ((entry.refusal || entry.cancelSent) && (await vendorGuid(item))===(entry.readback??'')) return task.verifyOnly
       ? {applied:false,node_id:change.node_id,allow_execute:change.allow_execute,allow_derived:change.allow_derived}
       : {refusal:entry.refusal};
     if (!entry.applySent) return 'apply_unconfirmed';
@@ -676,7 +749,16 @@ async function inStudio({task,name}) {
     assertOwner();
     if (mask==null || allows(mask,'execute')!==change.allow_execute || allows(mask,'derived')!==change.allow_derived)
       return 'vendor_flags_mismatch';
-    return {applied:true,node_id:change.node_id,vendor_id:entry.vendorId,allow_execute:change.allow_execute,allow_derived:change.allow_derived};
+    const metadata={};
+    const visibility=['private','protected','internal','public'][await item.Visibility];
+    const displayName=await item.DisplayName, description=(await item.Description)??(await vendor.Description);
+    if (visibility) metadata.visibility=visibility;
+    if (typeof displayName==='string') metadata.display_name=displayName;
+    if (typeof description==='string') metadata.description=description;
+    if (['visibility','display_name','description'].some(field=>change[field]!==undefined && change[field]!==metadata[field]))
+      return 'vendor_metadata_mismatch';
+    return {applied:true,node_id:change.node_id,vendor_id:entry.vendorId,allow_execute:change.allow_execute,
+      allow_derived:change.allow_derived,...metadata};
   }
   const {nodes,links}=inventory();
   if (change.kind==='instantiate') {
@@ -691,7 +773,7 @@ async function inStudio({task,name}) {
     if (change.mode==='derived') {
       const vendor=await instance.GetData()?.Vendor;
       const linked=vendor && await model.FModelUnit.GetReferringVendorItem(vendor);
-      if (await vendorGuid(linked)!==normalized(change.vendor_id)) return 'vendor_mismatch';
+      if ((linked ? await vendorGuid(linked) : normalized((await vendor?.Guid)??(await vendor?.VendorGuid)))!==normalized(change.vendor_id)) return 'vendor_mismatch';
     }
     assertOwner();
     const originalLinks=new Set(entry.links.map(([id])=>id));
@@ -754,4 +836,253 @@ async function inStudio({task,name}) {
     || !same(current.nodes.map(n=>n.FGuid).sort(),[...entry.ids].sort()) || !same(current.links,entry.links)
     || !sameSnapshot(actual,observed)) return 'configuration_changed';
   return {applied:true,node_id:change.node_id,configuration_verified:false};
+}
+
+async function manageInStudio(api) {
+  const {ui,task,context,entry,active,guard,wait,matching,popup,ready,click,press,navigate,close,refuse,unavailable}=api;
+  const {change}=task.parameters;
+  const {workflow,controller,model,prefix}=context;
+  const {bg,SetOf,safeCast}=globalThis;
+  const levels=['private','protected','internal','public'];
+  const normalize=value=>String(value??'').replace(/^\{|\}$/g,'').toLowerCase();
+  const requiredId=value=>/^[A-Za-z0-9_.:-]{1,128}$/.test(value) && !/^0+(?:-0+)*$/.test(value);
+  const localVendors=async()=>{
+    const source=await model.FModelUnit.Vendors, count=await source?.Count;
+    if (!Number.isSafeInteger(count) || count<0 || count>200) refuse('DERIVED_VENDORS_UNAVAILABLE');
+    return await Promise.all(Array.from({length:count},(_,i)=>source.Items(i)));
+  };
+  const describe=async (item,record,row)=>{
+    const vendor=await safeCast(item ? await item.Vendor : record?.data.vendor,bg.IBGDerivedModelComponentVendor);
+    const vendor_id=normalize(item ? await item.VendorGuid : record?.data.vendorGuid);
+    const base=await vendor?.BaseComponent, mask=await vendor?.Targets;
+    const base_node_id=normalize(await (await base?.ParentNode)?.Guid);
+    const metadata=item??record?.data.vendorItem??await model.FModelUnit.GetReferringVendorItem?.(vendor);
+    const visibility=levels[(await metadata?.Visibility)??record?.data.visibility??(await vendor?.Visibility)];
+    if (!requiredId(vendor_id) || mask==null || !visibility) refuse('DERIVED_VENDOR_UNVERIFIED');
+    return {vendor_id,display_name:String((await metadata?.DisplayName)??record?.data.text??''),
+      description:String((await metadata?.Description)??(await vendor.Description)??row?.data.Description??record?.data.description??''),
+      visibility,allow_execute:SetOf.in(bg.TBGDerivedModelComponentTarget.ctExecNode,mask),
+      allow_derived:SetOf.in(bg.TBGDerivedModelComponentTarget.ctDerivedNode,mask),
+      ...(requiredId(base_node_id)?{base_node_id}:{}),base_missing:!base || row?.data.BaseNodeDisplayName==='Отсутствует',
+      deletable:Boolean(item && (row?.data.Deletable??(await item.Deletable))===true),is_external:!item};
+  };
+  const local=await localVendors();
+  const panel=model.Items?.pnlDerivedVendors;
+  const palette=()=>{
+    if (!panel) refuse('DERIVED_PALETTE_ITEM_UNAVAILABLE');
+    const items=[];
+    panel.getStore().getRoot()?.cascadeBy(record=>{
+      if (model.IsDerivedVendorTreeNode(record)) items.push(record);
+    });
+    if (items.length>200) refuse('DERIVED_VENDORS_UNAVAILABLE');
+    return items;
+  };
+  const unique=(items,code)=>{
+    if (items.length!==1) refuse(code);
+    return items[0];
+  };
+  const findItem=async (items,vendorId)=>{
+    const guids=await Promise.all(items.map(item=>item.VendorGuid));
+    return items.find((item,i)=>normalize(guids[i])===normalize(vendorId));
+  };
+  const modal=async name=>await wait(()=>{
+    const root=popup(name);
+    return root && ready(root) ? root : null;
+  },'DERIVED_DIALOG_UNAVAILABLE');
+  const apply=async (root,button)=>{
+    press(root,button,{modal:root,effect:true});
+    await wait(()=>!ui.visible(root),'DERIVED_APPLY_UNCONFIRMED');
+  };
+  const contextMenu=async (el,name)=>{
+    guard();
+    if (!ui.visible(el) || !ready()) refuse('DERIVED_CONTROL_UNAVAILABLE');
+    el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}));
+    return await wait(()=>matching(name),'DERIVED_CONTROL_UNAVAILABLE');
+  };
+  const btnOptions=(el,effect=false)=>({menu:el.closest('.x-menu,[role="menu"]'),effect});
+  const inventory=()=>model.FDiagram.FNodes.FCollection;
+  if (change.kind==='restore_vendor') {
+    const node=unique(inventory().filter(node=>node.FGuid===change.node_id),'DERIVED_NODE_UNAVAILABLE');
+    const graph=model.FDiagram.FmxGraph, selected=graph.getSelectionCells();
+    entry.restoreView=()=>graph.setSelectionCells(selected.filter(cell=>graph.model.contains(cell)));
+    model.FDiagram.SelectItems([node],[]);
+    if (model.GetOneSelectedNode(false)!==node) refuse('DERIVED_NODE_SELECTION_CHANGED');
+    const nodeElement=graph.view.getState(node.FCell)?.shape?.node;
+    const control=await contextMenu(nodeElement??graph.container,'mn;mniRestoreNodeDerivedVendor');
+    click(control,btnOptions(control));
+    const root=await modal('SelectBaseVendorForm');
+    const tree=ui.native(matching('pnlVendorTree',root)??matching('pnlVendorTree;tree',root));
+    if (!tree) refuse('DERIVED_VENDOR_TREE_UNAVAILABLE');
+    const path=[...change.vendor_path];
+    if (path[0]==='Root') path.shift();
+    let record=tree.getStore?.().getRoot();
+    for (const label of path) {
+      record?.expand?.();
+      const parent=record;
+      record=await wait(()=>{
+        const children=parent?.childNodes?.filter(child=>child.get('text')===label)??[];
+        if (children.length>1) refuse('DERIVED_VENDOR_PATH_AMBIGUOUS');
+        return children[0];
+      },'DERIVED_VENDOR_PATH_UNAVAILABLE');
+    }
+    const selectedGuid=normalize(record?.data.vendorGuid??(await record?.data.vendor?.Guid)??(await record?.data.vendor?.VendorGuid));
+    if (!record?.isLeaf?.() || !requiredId(selectedGuid)) refuse('DERIVED_VENDOR_PATH_UNAVAILABLE');
+    tree.getSelectionModel().select(record);
+    if (tree.getSelectionModel().getSelection()[0]!==record) refuse('DERIVED_VENDOR_SELECTION_UNVERIFIED');
+    await apply(root,'btnApply');
+    await wait(async()=>{
+      const current=inventory().find(node=>node.FGuid===change.node_id);
+      const vendor=await current?.GetData()?.Vendor;
+      const item=vendor && await model.FModelUnit.GetReferringVendorItem(vendor);
+      return normalize((await item?.VendorGuid)??(await vendor?.Guid)??(await vendor?.VendorGuid))===selectedGuid;
+    },'DERIVED_VENDOR_RESTORE_UNVERIFIED');
+    return {node_id:change.node_id,vendor_id:selectedGuid};
+  }
+
+  const item=change.vendor_id ? await findItem(local,change.vendor_id) : null;
+  if (change.kind==='recreate_base') {
+    if (!item) refuse('DERIVED_VENDOR_READONLY');
+    if (!(await describe(item)).base_missing) refuse('DERIVED_BASE_ALREADY_PRESENT');
+    const record=unique(palette().filter(record=>normalize(record.data.vendorGuid)===normalize(change.vendor_id)),
+      'DERIVED_PALETTE_ITEM_UNAVAILABLE');
+    const section=model.Items.pnlDerivedVendorsContainer, accordion=model.Items.pnlVendorsAccordeon;
+    const sectionClosed=section.collapsed, accordionClosed=accordion.collapsed;
+    const selected=panel.getSelection(), view=panel.getView(), scroll=view.getScrollable?.(), position=scroll?.getPosition();
+    const collapsed=[];
+    for (let parent=record.parentNode;parent;parent=parent.parentNode) if (!parent.isExpanded()) collapsed.push(parent);
+    entry.restoreView=()=>{
+      panel.getSelectionModel().deselectAll();
+      if (selected.length) panel.getSelectionModel().select(selected);
+      for (const parent of collapsed) parent.collapse(false);
+      if (position) scroll.scrollTo(position.x,position.y);
+      if (sectionClosed) section.collapse(null,false);
+      if (accordionClosed) accordion.collapse(null,false);
+    };
+    accordion.expand(false);
+    section.expand(false);
+    panel.ensureVisible(record,{select:true,focus:false});
+    const row=await wait(()=>ui.visible(view.getNode(record)) && view.getNode(record),'DERIVED_PALETTE_ITEM_UNAVAILABLE');
+    const before=new Set(inventory().map(node=>node.FGuid));
+    const control=await contextMenu(row,'mn;mniReCreateNodeForVendor');
+    click(control,btnOptions(control,true));
+    return await wait(async()=>{
+      const node=inventory().filter(node=>!before.has(node.FGuid));
+      const vendor=await safeCast(await item.Vendor,bg.IBGDerivedModelComponentVendor);
+      const base=await vendor?.BaseComponent;
+      if (node.length!==1 || !base) return null;
+      const currentId=normalize(await (await base.ParentNode)?.Guid);
+      return requiredId(node[0].FGuid) && (normalize(node[0].FGuid)===currentId
+        || await node[0].GetData()?.Component===base) ? {node_id:node[0].FGuid,vendor_id:change.vendor_id} : null;
+    },'DERIVED_BASE_RECREATE_UNVERIFIED');
+  }
+  if (change.kind!=='list' && !item) refuse('DERIVED_VENDOR_READONLY');
+  const paletteRows=change.kind==='list' && change.scope==='palette' ? palette() : null;
+  if (change.kind==='list' && !local.length) return {vendors:await Promise.all((paletteRows??[]).map(record=>describe(null,record)))};
+  const unitNode=workflow.ParentNode;
+  const target=unique((unitNode?.FSubNodes?.FItems??[]).filter(node=>node.constructor.name==='VendorsTreeNode'
+    || node.DisplayName==='Компоненты'),'DERIVED_VENDOR_LIST_UNAVAILABLE');
+  await navigate(target);
+  const root=await wait(()=>{
+    const el=matching(prefix+';VendorsListForm');
+    return active()===target && controller.FController?.FView?.el?.dom===el && el && ready() ? el : null;
+  },'DERIVED_VENDOR_LIST_UNAVAILABLE');
+  const rows=async()=>await wait(async()=>{
+    const cmp=ui.native(matching('ListView',root));
+    const result=ui.readCompleteStoreRows(cmp?.getStore?.());
+    if (!result.complete) return null;
+    const records=result.items.filter(row=>!bg.ext?.fakegrouping?.IsFakeRecord(row));
+    const values=await Promise.all(records.map(async (row,index)=>{
+      const data=row.data.Data;
+      const guid=normalize(await (data?.VendorGuid??data?.Guid));
+      return {row,index,guid};
+    }));
+    return {cmp,values};
+  },'DERIVED_VENDORS_UNAVAILABLE');
+  const {cmp,values}=await rows();
+  const localIds=await Promise.all(local.map(async item=>normalize(await item.VendorGuid)));
+  const byId=vendorId=>values.find(row=>row.guid===normalize(vendorId));
+  if (change.kind==='list') {
+    if (paletteRows) return {vendors:await Promise.all(paletteRows.map(record=>{
+      const guid=normalize(record.data.vendorGuid);
+      return describe(local[localIds.indexOf(guid)],record,byId(guid)?.row);
+    }))};
+    return {vendors:await Promise.all(local.map((item,i)=>describe(item,null,byId(localIds[i])?.row)))};
+  }
+  const old=byId(change.vendor_id);
+  if (!old) refuse('DERIVED_VENDOR_READONLY');
+  if (change.kind==='delete_vendor' && old.row.data.Deletable!==true) refuse('DERIVED_VENDOR_PROTECTED');
+  const select=()=>{
+    const view=cmp.getView?.()??cmp;
+    const selection=cmp.getSelectionModel?.()??view.getSelectionModel();
+    const el=matching('title_'+old.index,root);
+    if (!el || (view.getNode?.(old.row) && !view.getNode(old.row).contains(el))) refuse('DERIVED_VENDOR_ROW_UNAVAILABLE');
+    if (selection.getSelection()[0]!==old.row) click(el);
+    if (selection.getSelection().length!==1 || selection.getSelection()[0]!==old.row)
+      refuse('DERIVED_VENDOR_SELECTION_UNVERIFIED');
+  };
+  select();
+  if (change.kind==='delete_vendor') {
+    if (!change.confirm_delete) refuse('DERIVED_CONFIRM_DELETE_REQUIRED');
+    press(root,'btnDelete');
+    const confirm=await modal('msgbox');
+    const confirmation_text=ui.text(matching('msgbox;cnt;cnt;cmp',confirm));
+    if (!/удалить компонент/i.test(confirmation_text) || !confirmation_text.includes(old.row.data.Title))
+      refuse('DERIVED_VENDOR_DIALOG_UNVERIFIED');
+    await apply(confirm,'msgbox;tlb;yes');
+    await wait(async()=>!(await rows()).values.some(row=>row.guid===normalize(change.vendor_id))
+      && !await findItem(await localVendors(),change.vendor_id),'DERIVED_VENDOR_DELETE_UNVERIFIED');
+    return {vendor_id:change.vendor_id,deleted:true,confirmation_text};
+  }
+
+  const setup=matching('btnSetup',root);
+  if (unavailable(setup)) refuse('DERIVED_VENDOR_READONLY');
+  click(setup);
+  const editor=await modal('ConfigureDerivedVendorForm');
+  const form=ui.native(editor);
+  const field=name=>form?.down('#'+name);
+  if (form?.itemId!=='frmConfigureDerivedVendorForm' || normalize(field('edtGUID')?.getValue())!==normalize(change.vendor_id))
+    refuse('DERIVED_VENDOR_DIALOG_UNVERIFIED');
+  const execute=field('chbAllowExecNode'), derived=field('chbAllowDerivedNode');
+  const allow_execute=change.allow_execute??execute.getValue(), allow_derived=change.allow_derived??derived.getValue();
+  if (!allow_execute && !allow_derived) refuse('DERIVED_TARGETS_EMPTY');
+  for (const [component,value] of [[execute,allow_execute],[derived,allow_derived]]) {
+    if (component.getValue()!==value) click(component.DisplayEl?.dom??matching('DisplayEl',component.el.dom),{modal:editor});
+    if (component.getValue()!==value) refuse('DERIVED_TARGETS_UNVERIFIED');
+  }
+  for (const [name,id] of [['display_name','fldDisplayName'],['description','txtDescription']]) {
+    if (change[name]===undefined) continue;
+    const component=field(id);
+    if (!component || component.readOnly || component.isDisabled?.()) refuse('DERIVED_VENDOR_READONLY');
+    guard();
+    component.setValue(change[name]);
+    if (component.getValue()!==change[name] || component.isValid?.()===false) refuse('DERIVED_VENDOR_FIELD_UNVERIFIED');
+  }
+  if (change.visibility!==undefined) {
+    const component=field(['rdoPrivate','rdoPrivateEx','rdoInternal','rdoPublic'][levels.indexOf(change.visibility)]);
+    if (!component) refuse('DERIVED_VENDOR_READONLY');
+    if (component.getRawValue()!==true) click(component.el.dom,{modal:editor});
+    if (component.getRawValue()!==true) refuse('DERIVED_VENDOR_VISIBILITY_UNVERIFIED');
+  }
+  press(editor,'btnApply',{modal:editor,effect:true});
+  const warning=await wait(()=>{
+    const warned=ui.all('.bg-notify-msg-color-warning').some(el=>
+      ui.text(el).includes('Необходимо установить хотя бы один из флагов'));
+    return warned ? {warned} : !ui.visible(editor) ? {} : null;
+  },'DERIVED_APPLY_UNCONFIRMED');
+  if (warning.warned && ui.visible(editor)) {
+    await close(editor);
+    entry.effect=false;
+    refuse('DERIVED_TARGETS_EMPTY');
+  }
+  const vendor=await wait(async()=>{
+    const changed=await findItem(await localVendors(),change.vendor_id);
+    if (!changed) return null;
+    const current=(await rows()).values.find(row=>row.guid===normalize(change.vendor_id));
+    if (!current) return null;
+    const result=await describe(changed,null,current.row);
+    return result.allow_execute===allow_execute && result.allow_derived===allow_derived
+      && ['visibility','display_name','description'].every(field=>change[field]===undefined || change[field]===result[field])
+      ? result : null;
+  },'DERIVED_VENDOR_CONFIGURATION_UNVERIFIED');
+  return {vendor_id:change.vendor_id,vendor};
 }

@@ -1,0 +1,247 @@
+import {
+  STUDIO_ID_SCHEMA, studioObjectSchema, prepareStudioScenario, makeStudioBrowserCode,
+  makeStudioVerifyCode, makeStudioReceipt,
+} from './shared-browser.mjs';
+import {accessManageInStudio} from './access-manage-browser.mjs';
+
+const id = STUDIO_ID_SCHEMA;
+const text = {type:'string',minLength:1,maxLength:240};
+const value = {type:'string',maxLength:4096};
+const bool = {type:'boolean'};
+const visibility = {enum:['private','internal','public']};
+const base = {operation_id:id,document_id:id,workflow_id:id};
+const moduleSelector = {module_id:{type:'string',pattern:'^(?:Unit[0-9]+|\\{?[0-9a-fA-F-]{36}\\}?)$'},module_label:text};
+const linkSelector = {name:text,hint_path:value};
+const deletion = {confirm_delete:{const:true}};
+const properties = {locale:text,use_base_package_file_storage:bool};
+const types = {enum:['node','connection','component']};
+const criteria = {enum:['label','name','guid']};
+const variant = (action, fields={}, required=Object.keys(fields)) =>
+  studioObjectSchema({...base,action:{const:action},...fields},[...Object.keys(base),'action',...required]);
+const selected = (action, selector, fields) => Object.keys(selector).map(field =>
+  variant(action,{[field]:selector[field],...fields}));
+const inputs = [
+  variant('module_list'), variant('module_create'),
+  ...selected('module_set_visibility',moduleSelector,{visibility:{enum:[...visibility.enum,'protected','published']}}),
+  ...selected('module_rename',moduleSelector,{new_label:text}),
+  ...selected('module_delete',moduleSelector,deletion),
+  variant('reference_list'), variant('reference_add',{package_path:{...value,minLength:1}}),
+  variant('reference_add',{open_package_name:text}),
+  ...selected('reference_set_version',linkSelector,{version_mask:value}),
+  ...selected('reference_delete',linkSelector,deletion),
+  variant('find_object',{object_type:types,search_by:criteria,query:text}),
+  variant('package_properties_read'),
+  {...variant('package_properties_set',properties,[]),minProperties:5},
+];
+const reads = new Set(['module_list','reference_list','find_object','package_properties_read']);
+const moduleResult = studioObjectSchema({
+  module_id:id,guid:id,label:text,visibility,is_active:bool,available_actions:{type:'array',items:text},
+});
+const linkResult = studioObjectSchema({name:text,hint_path:value,version_mask:value});
+const workflowRef = studioObjectSchema({
+  workflow_id:id,prefix:text,tab_tid:text,navigation_path:{type:'array',items:studioObjectSchema({tid:value,label:value})},
+});
+const propertyResult = {
+  version:value,locale:{oneOf:[value,{const:null}]},use_base_package_file_storage:bool,
+  disabled:studioObjectSchema({version:bool,locale:bool,use_base_package_file_storage:bool}),
+};
+const actionKey = 'access.manage';
+
+export const accessManageOp = {
+  tool:{name:'dock_access_manage',
+    description:'List and manage modules and package references, find objects in Studio navigation, and read or set package properties. Use the prepared document and workflow IDs. Changes are in memory. See references/studio/access-modifiers.md.',
+    inputSchema:{type:'object',oneOf:inputs},
+    annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:false}},
+  action:{action_key:actionKey,capability:actionKey,revision:'1',timeout_ms:30_000,
+    output_schema:studioObjectSchema({document_id:id,workflow_id:id,action:{enum:[...new Set(inputs.map(s=>s.properties.action.const))]},
+      applied:bool,package_saved:{const:false},modules:{type:'array',items:moduleResult},module:moduleResult,
+      references:{type:'array',items:linkResult},reference:linkResult,module_id:id,label:value,visibility,deleted:bool,
+      remaining_modules:{type:'integer',minimum:0},active_scenario_removed:bool,confirmation_text:value,workflow_ref:workflowRef,
+      object_type:types,effective_search_by:criteria,found:bool,navigation_tid:value,...propertyResult},
+    ['document_id','workflow_id','action','applied','package_saved'])},
+  enabled:({userProfile})=>userProfile,
+  connectionGuard:'in-receipt',
+  prepare(request,context) {
+    if (request.action==='module_set_visibility' && !visibility.enum.includes(request.visibility))
+      throw Error('ACCESS_MODULE_VISIBILITY_UNSUPPORTED');
+    if (request.action==='package_properties_set' && request.locale===undefined && request.use_base_package_file_storage===undefined)
+      throw Error('ACCESS_PACKAGE_PROPERTIES_REQUIRED');
+    const writable=!reads.has(request.action);
+    return prepareStudioScenario(request,context,{writable,extraTask:{writable,actionKey}});
+  },
+  browserCode:task=>makeAccessCode(task,accessManageInStudio),
+  verifyCode:task=>makeAccessCode(task,accessManageInStudio,true),
+  validateReceipt({parameters,checkpoint},result) {
+    if (result.status!=='SUCCEEDED') return;
+    const out=result.output, ref=out.workflow_ref;
+    if (out.action!==parameters.action || out.document_id!==parameters.document_id
+      || out.workflow_id!==parameters.workflow_id || out.applied!==result.effect_possible
+      || reads.has(out.action) && out.applied
+      || ref && (ref.prefix!==checkpoint.workflowRef.prefix || ref.tab_tid!==checkpoint.workflowRef.tab_tid))
+      throw Error('Access management receipt differs from the admitted request');
+  },
+  async publish(operation,{output},{metadata,remember,save}) {
+    const next=output.workflow_ref;
+    if (!next && !output.active_scenario_removed) return;
+    const previous=metadata.workspacePreparation;
+    if (previous?.operation_id!==operation.checkpoint.sourceOperation
+      || previous.state.document_id!==output.document_id || metadata.workflowRef?.workflow_id!==output.workflow_id)
+      throw Error('The prepared access management source changed');
+    const switched=next && next.workflow_id!==output.workflow_id;
+    const state={...previous.state,workflow_ref:next??null};
+    const identity=previous.identity ? JSON.parse(previous.identity) : null;
+    if (identity?.intent==='existing_workflow' && next) identity.workflow_ref={document_id:state.document_id,...next};
+    if (switched) state.operation_id=operation.id;
+    if (switched && identity) identity.operation_id=operation.id;
+    metadata.workspacePreparation={...previous,operation_id:state.operation_id??previous.operation_id,state,
+      ...(identity?{identity:JSON.stringify(identity)}:{})};
+    metadata.workflowRef=next??null;
+    try { await save(); }
+    catch (error) { metadata.workspacePreparation=previous; metadata.workflowRef=previous.state.workflow_ref; throw error; }
+    remember({...state,previous_workflow_ref:previous.state.workflow_ref});
+  },
+  uncertainCode:'ACCESS_MANAGE_UNCONFIRMED',
+  inspectInstruction:'Inspect the original access management receipt and the current Studio view before making more changes.',
+};
+
+export function makeAccessCode(task,operate,verifyOnly=false) {
+  const args=[makeStudioReceipt,accessSession,operate];
+  return verifyOnly ? makeStudioVerifyCode(runAccess,task,...args) : makeStudioBrowserCode(runAccess,task,...args);
+}
+
+async function runAccess(page,task,runtime,_poll,_evaluate,makeReceipt,session,operate) {
+  const actionKey=task.actionKey;
+  try {
+    const result=await page.evaluate(`(${session})((${runtime})(${JSON.stringify(task)}),${JSON.stringify(task)},${operate})`);
+    return makeReceipt(task,{actionKey,...result});
+  } catch {
+    return makeReceipt(task,{actionKey,status:'AMBIGUOUS',effectPossible:task.writable,cleanupComplete:false,
+      code:'ACCESS_MANAGE_UNCONFIRMED'});
+  }
+}
+
+async function accessSession(ui,task,operate) {
+  const {writable,parameters,operationId}=task;
+  const prep=globalThis.__loginomDockPreparationV1;
+  const entries=prep?.accessManagement??new Map();
+  const old=entries.get(operationId);
+  let entry=old, context=old?.context;
+  const finish=(status,details={})=>({status,...details});
+  const refuse=code=>{throw Error(code);};
+  const active=()=>context.controller.Node?.data?.node;
+  const guard=()=>{
+    const {app,prepare,owner,main,conn,pkg,card,tab,controller}=context;
+    const path=pkg.PackageFileName ? '/'+pkg.PackageFileName.replaceAll('\\','/').replace(/^\/+/, '') : null;
+    if (Date.now()>=task.deadline || location.origin!==task.origin || location.pathname!==task.pathname
+      || globalThis.__loginomDockPreparationV1!==prep || prep.document!==document || prep.stepActivation
+      || prep.receipts.get(task.sourceOperation)!==prepare || prepare.stepSession!==owner
+      || prep.connectionGuard?.get(task.sessionId)?.pending
+      || [...prep.receipts.values()].some(r=>r.restore?.pending || r.restore?.replaced)
+      || app.Version!==task.build || main.FMapTree.FServerConnection!==conn || conn.Connected!==true
+      || main.FReconnecting===true || conn.Session!==owner.nativeSession || conn.FRemoteSession!==owner.remote
+      || conn.FSession!==owner.local || conn.UserName!==task.account || (writable && pkg.ReadOnly!==false)
+      || path!==task.packagePath || main.Items.Workspace.getActiveTab()!==card || card.Controller!==controller
+      || card.tab.el.dom!==tab || !ui.visible(tab) || !tab.classList.contains('x-tab-active')
+      || !entry.routes.has(active())) refuse('ACCESS_WORKSPACE_CHANGED');
+  };
+  const wait=async (check,label,ms=3800)=>{
+    const limit=Math.min(Date.now()+ms,task.deadline-150);
+    do {
+      guard();
+      const result=await check();
+      if (result!==null && result!==undefined && result!==false) return result;
+      await new Promise(resolve=>setTimeout(resolve,35));
+    } while (Date.now()<limit);
+    refuse(label);
+  };
+  const matching=(name,root)=>ui.one(ui.all('[data-tid]',root).filter(el=>{
+    const tid=el.getAttribute('data-tid');
+    return tid===name || tid?.endsWith(';'+name);
+  }),name);
+  const popup=name=>{
+    const el=matching(name);
+    if (el) entry.dialogs.add(el);
+    return el;
+  };
+  const ready=(modal=null,menu=null)=>{
+    const overlay=ui.classifyOverlays({prep,expectedModal:modal});
+    const owns=root=>[...entry.dialogs].some(el=>el===root || el.contains(root) || root.contains(el));
+    return !overlay.blockingMasks.length && (modal ? overlay.foreignDialogs.every(owns) : !overlay.dialogs.length)
+      && overlay.menus.every(el=>el===menu || menu?.contains(el));
+  };
+  const unavailable=(el,cmp=ui.native(el))=>!ui.visible(el) || el.disabled===true
+    || cmp?.isDisabled?.()===true || cmp?.disabled===true
+    || Boolean(el.closest('.x-item-disabled,.x-btn-disabled,.x-menu-item-disabled,[aria-disabled="true"]'));
+  const click=(el,{modal=null,menu=null,effect=false}={})=>{
+    guard();
+    if (unavailable(el) || !ready(modal,menu))
+      refuse('ACCESS_CONTROL_UNAVAILABLE');
+    if (effect) entry.effect=true;
+    el.click();
+  };
+  const press=(root,name,options)=>click(matching(name,root),options);
+  const navigate=async node=>{
+    guard();
+    if (active()===node) return;
+    if (!ready() || [...entry.dialogs].some(ui.visible)) refuse('ACCESS_NAVIGATION_BLOCKED');
+    const record=context.controller.FMapStore?.GetNodeByRef(node);
+    if (!record || record.data?.node!==node) refuse('ACCESS_NAVIGATION_UNAVAILABLE');
+    entry.routes.add(node);
+    await context.controller.DoShowNode(record);
+    await wait(()=>active()===node,'ACCESS_NAVIGATION_UNCONFIRMED');
+  };
+  const canvas=()=>context.controller.FController instanceof context.app.ModelForm
+    && context.controller.FController.FDiagram?.FmxGraph?.container===matching(context.prefix+';ModelForm;cmpDiagram')
+    && Boolean(matching(context.prefix+';ModelForm;cmpDiagram'));
+  const close=async (dialog,button='btnCancel')=>{
+    if (!ui.visible(dialog)) return;
+    press(dialog,button,{modal:dialog});
+    await wait(()=>!ui.visible(dialog),'ACCESS_DIALOG_OPEN');
+  };
+  const restore=async()=>{
+    for (const dialog of [...entry.dialogs].reverse().filter(ui.visible)) {
+      const cancel=['btnCancel','msgbox;tlb;cancel','msgbox;tlb;no'].find(name=>matching(name,dialog));
+      if (!cancel) return false;
+      await close(dialog,cancel);
+    }
+    if (entry.restoreView) {
+      guard();
+      entry.restoreView();
+      delete entry.restoreView;
+    }
+    await wait(()=>ready(),'ACCESS_NAVIGATION_BLOCKED');
+    await navigate(entry.returnTo);
+    return await wait(()=>ready() && (entry.returnTo===context.pkg || canvas()),'ACCESS_SCENARIO_NOT_READY');
+  };
+  const output={document_id:parameters.document_id,workflow_id:parameters.workflow_id,
+    ...(parameters.change ? {kind:parameters.change.kind} : {action:parameters.action})};
+  try {
+    if (task.verifyOnly) {
+      if (!entry || !context) return finish('AMBIGUOUS',{code:'ACCESS_CHECKPOINT_UNAVAILABLE',cleanupComplete:false});
+      guard();
+      if (entry.result && active()===entry.returnTo && (entry.returnTo===context.pkg || canvas()) && ready()
+        && ![...entry.dialogs].some(ui.visible)) return entry.result;
+      if (!entry.effect && await restore()) return finish('NOT_APPLIED',{code:'ACCESS_NOT_APPLIED'});
+      return finish('AMBIGUOUS',{code:'ACCESS_UNCONFIRMED',effectPossible:entry.effect,cleanupComplete:false});
+    }
+    if (entry) refuse('ACCESS_CHECKPOINT_UNAVAILABLE');
+    context=ui.requireSession({writable});
+    entry={context,routes:new Set([context.workflow]),returnTo:context.workflow,dialogs:new Set(),effect:false};
+    if (!canvas() || !ready()) return finish('NOT_APPLIED',{code:'ACCESS_WORKSPACE_BUSY'});
+    prep.accessManagement=entries;
+    if (entries.size>=128) entries.delete(entries.keys().next().value);
+    entries.set(operationId,entry);
+    const fields=await operate({ui,task,context,entry,active,guard,wait,matching,popup,ready,click,press,navigate,close,canvas,refuse,unavailable});
+    if (!await restore()) refuse('ACCESS_SCENARIO_NOT_READY');
+    entry.result=finish('SUCCEEDED',{output:{...output,applied:entry.effect,...fields},effectPossible:entry.effect});
+    return entry.result;
+  } catch (error) {
+    let clean=!entry;
+    try { if (entry && context) clean=await restore(); } catch {}
+    const effectPossible=entry?.effect===true;
+    const code=/^(?:ACCESS|DERIVED)_[A-Z_]+$/.test(error.message) ? error.message : 'ACCESS_UNCONFIRMED';
+    const result=finish(!effectPossible && clean ? 'NOT_APPLIED' : 'AMBIGUOUS',{code,effectPossible,cleanupComplete:clean});
+    if (entry && clean && !effectPossible) entry.result=result;
+    return result;
+  }
+}

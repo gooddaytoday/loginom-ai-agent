@@ -49,7 +49,7 @@ function fixture({
   wrapDroppedNode=false,droppedNodeClass,dropLinkChange,wrongVendor=false,inheritanceLinks=false,exportInheritanceLink=true,
   viewport=[1060,740],canvasBounds=[260,30,800,700],canvasScroll=[13,27],nodeBounds={},
   socketCanvas,vendorModified=socketCanvas===undefined,ignoreWizardClose=false,socketGraphChange,savedPackage=false,
-  modelFormQueueAtCommand,
+  modelFormQueueAtCommand,externalVendor=false,duplicateVendor=false,
 }={}) {
   const gestures=[], dom=new Map(), components=new Map(), keyState=new Set();
   const modelFormQueue={IsEmpty:true,FLast:null};
@@ -84,8 +84,9 @@ function fixture({
   const component=flow=>({Engine:{Model:{WorkFlow:flow}}});
   const sort=node('sort','sort','Sorting'), filter=node('filter','filter','Filter v2'), grouping=node('group','group','Group');
   const baseComponent=component(workflow([sort,filter,grouping],[edge(sort,filter),edge(filter,grouping)]));
-  const derivedVendor={Targets:3,BaseComponent:baseComponent};
-  let referring;
+  const derivedVendor={Targets:3,BaseComponent:baseComponent,...(externalVendor?{Guid:'{VENDOR}'}:{})};
+  const previousVendor={VendorGuid:'previous',Vendor:{Targets:1}};
+  let referring=duplicateVendor?previousVendor:null, stagedVendor;
   const vendorItem={VendorGuid:'vendor',Vendor:derivedVendor};
   const items=[
     {data:{vendorGuid:'vendor',vendor:derivedVendor},getTreeStore:()=>store},
@@ -118,7 +119,7 @@ function fixture({
   class ExecuteNode extends GraphNode {}
   class LoopNode extends ExecuteNode {}
   class ReferenceNode extends GraphNode {}
-  const classes={GenericNode,GenericInheritedNode,ExecuteNode,LoopNode,ReferenceNode};
+  const classes={Node:GraphNode,GenericNode,GenericInheritedNode,ExecuteNode,LoopNode,ReferenceNode};
   const original=new classes[sourceClass??(linked?'GenericInheritedNode':'GenericNode')]('base');
   const instanceFilter=node('filter','local-filter','Old filter');
   const formerBaseNode=node('removed-in-base','inherited-copy','Removed upstream');
@@ -153,6 +154,11 @@ function fixture({
   const diagram={FmxGraph:graph,FNodes:{FCollection:nodes},FLinks:{FCollection:graphLinks},FAnnotation:{FCollection:[]},
     SelectItems:chosen=>{gestures.push('select');selection=chosen.map(n=>n.FCell);}};
   const field=value=>({getValue:()=>value,setValue:v=>{value=v;}});
+  const checkbox=(id,value)=>{
+    const cmp=field(value);
+    cmp.DisplayEl={dom:{...el(id),click:()=>cmp.setValue(!cmp.getValue())}};
+    return cmp;
+  };
   const closeForm=()=>dom.delete(formTid);
   const formButton=(id,handler)=>({
     el:{dom:{...el(id),click:handler}},
@@ -174,13 +180,34 @@ function fixture({
         dom.set('msgbox',root);dom.set('msgbox;cnt;cnt;cmp',msg);dom.set('msgbox;tlb;ok',button);
         return;
       }
-      referring=vendorItem;
+      if (duplicateVendor) {
+        const accepted=await new Promise(resolve=>{
+          const message=el('duplicate-message'), root=el('duplicate'), yes=el('duplicate-yes');
+          message.textContent='У данного узла уже существует производный компонент "Previous". Вы действительно хотите создать ещё один компонент?';
+          message.closest=()=>root;
+          root.contains=target=>target===yes;
+          yes.click=()=>{
+            gestures.push('confirm-duplicate');
+            dom.delete('msgbox;cnt;cnt;cmp');
+            dom.delete('msgbox;tlb;yes');
+            dom.delete('msgbox');
+            resolve(true);
+          };
+          dom.set('msgbox;cnt;cnt;cmp',message);
+          dom.set('msgbox;tlb;yes',yes);
+          dom.set('msgbox',root);
+        });
+        if (!accepted) return;
+      } else {
+        referring=vendorItem;
+      }
       const root=el('form');
-      const fields={chbAllowExecNode:field(true),chbAllowDerivedNode:field(false),edtGUID:field('{vendor}'),
-        btnCancel:formButton('cancel',()=>{gestures.push('cancel');referring=null;closeForm();}),
+      const fields={chbAllowExecNode:checkbox('execute',true),chbAllowDerivedNode:checkbox('derived',false),edtGUID:field('{vendor}'),
+        btnCancel:formButton('cancel',()=>{gestures.push('cancel');referring=duplicateVendor?previousVendor:null;closeForm();}),
         btnApply:formButton('apply',()=>{
           gestures.push('apply');
-          referring.Vendor.Targets=Number(fields.chbAllowExecNode.getValue())+2*Number(fields.chbAllowDerivedNode.getValue());
+          vendorItem.Vendor.Targets=Number(fields.chbAllowExecNode.getValue())+2*Number(fields.chbAllowDerivedNode.getValue());
+          if (duplicateVendor) stagedVendor=vendorItem;
           closeForm();
         }),
       };
@@ -225,7 +252,10 @@ function fixture({
   model.FNodeContextMenu={getComponent:name=>control({mniUpdateConfiguration:model.OnUpdateConfiguration,
     mniResetConfiguration:model.OnResetConfiguration}[name])};
   model.FModelUnit={FindReferringVendor:async data=>data===source.data?referring:null,
-    GetReferringVendorItem:async vendor=>vendor===derivedVendor?vendorItem:null};
+    GetReferringVendorItem:async vendor=>!externalVendor && vendor===derivedVendor?vendorItem:null};
+  if (duplicateVendor) Object.defineProperty(model.FModelUnit,'Vendors',{
+    get:()=>collection(stagedVendor?[previousVendor,stagedVendor]:[previousVendor]),
+  });
   const sockets=collection([{Name:'Sales',SocketType:0,Rank:0}]);
   if (socketCanvas==='inside') {
     diagram.FIsSubmodel=true;
@@ -492,6 +522,25 @@ test('SCN-37 applies both ConfigureDerivedVendorForm flags through the DOM butto
   assert.deepEqual(f.gestures,['select','derive','apply']);
 });
 
+test('ACCESS-44 creates a definition from an ordinary Studio node',async()=>{
+  const f=fixture({sourceClass:'Node'});
+  const result=await f.runtime.runStudioOp(op,request(create));
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.vendor_id,'vendor');
+  assert.deepEqual(f.gestures,['select','derive','apply']);
+});
+
+test('ACCESS-48 confirms the duplicate prompt and verifies the new GUID rather than the first definition',async()=>{
+  const f=fixture({duplicateVendor:true});
+  const blocked=await f.runtime.runStudioOp(op,request(create,'duplicate-refused'));
+  assert.equal(blocked.error.code,'DERIVED_ALREADY_EXISTS');
+  assert.deepEqual(f.gestures,[]);
+  const result=await f.runtime.runStudioOp(op,request({...create,allow_duplicate:true}));
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.vendor_id,'vendor');
+  assert.deepEqual(f.gestures,['select','derive','confirm-duplicate','apply']);
+});
+
 for (const sourceClass of ['LoopNode','ExecuteNode','ReferenceNode']) {
   test('SCN-37 refuses '+sourceClass+' before any gesture',async()=>{
     const f=fixture({sourceClass});
@@ -662,6 +711,13 @@ test('derived instantiate requires the dropped node to refer to the requested ve
   assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
   assert.equal(result.error.code,'DERIVED_READBACK_TIMEOUT');
   assert.match(result.error.message,/proof \(vendor_mismatch\)/);
+});
+
+test('ACCESS-123 verifies an external derived instance by its native vendor GUID',async()=>{
+  const f=fixture({externalVendor:true});
+  const result=await f.runtime.runStudioOp(op,request({kind:'instantiate',mode:'derived',vendor_id:'vendor'}));
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.node_id,'new-node');
 });
 
 test('a pointer failure before the drag leaves the graph untouched and restores the palette',async()=>{

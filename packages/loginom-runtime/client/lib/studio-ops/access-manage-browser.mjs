@@ -1,0 +1,340 @@
+export async function accessManageInStudio(api) {
+  const {ui,task,context,entry,active,guard,wait,matching,popup,ready,click,press,navigate,close,canvas,refuse,unavailable}=api;
+  const {pkg,workflow,controller,prep,prepare,prefix}=context;
+  const input=task.parameters, action=input.action;
+  const normalize=value=>String(value??'').replace(/^\{|\}$/g,'').toLowerCase();
+  const appView=()=>controller.FController?.FView?.el?.dom;
+  const form=async name=>await wait(()=>{
+    const root=matching(prefix+';'+name);
+    return root && root===appView() && ready() ? root : null;
+  },'ACCESS_LIST_UNAVAILABLE');
+  const dialog=async name=>await wait(()=>{
+    const root=popup(name);
+    return root && ready(root) ? root : null;
+  },'ACCESS_DIALOG_UNAVAILABLE');
+  const control=(root,name)=>ui.native(matching(name,root));
+  const field=(root,name)=>{
+    const cmp=control(root,name);
+    if (!cmp) refuse('ACCESS_FIELD_UNAVAILABLE');
+    return cmp;
+  };
+  const disabled=cmp=>unavailable(cmp.el.dom,cmp);
+  const set=(cmp,value)=>{
+    guard();
+    if (disabled(cmp) || cmp.readOnly || cmp.inputEl?.dom?.readOnly) refuse('ACCESS_FIELD_READONLY');
+    cmp.setValue(value);
+    if (cmp.getValue()!==value || cmp.isValid?.()===false) refuse('ACCESS_FIELD_VALUE_UNVERIFIED');
+  };
+  const choose=(cmp,predicate)=>{
+    const store=ui.readCompleteStoreRows(cmp.getStore?.());
+    const matches=store.items.filter(record=>predicate(record.data));
+    if (!store.complete || matches.length!==1 || cmp.readOnly || disabled(cmp)) refuse('ACCESS_CHOICE_UNAVAILABLE');
+    guard();
+    if (typeof cmp.select==='function') cmp.select(matches[0]);
+    else cmp.setValue(matches[0].get(cmp.valueField));
+    if (cmp.getValue()!==matches[0].get(cmp.valueField)) refuse('ACCESS_CHOICE_UNVERIFIED');
+  };
+  const opened=async (root,button,name)=>{
+    press(root,button);
+    return await dialog(name);
+  };
+  const apply=async (root,button='btnApply')=>{
+    press(root,button,{modal:root,effect:true});
+    await wait(()=>!ui.visible(root),'ACCESS_APPLY_UNCONFIRMED');
+  };
+  const rows=async (root,name='ListView')=>await wait(()=>{
+    const cmp=control(root,name);
+    const result=ui.readCompleteStoreRows(cmp?.getStore?.());
+    return result.complete ? {cmp,records:result.items} : null;
+  },'ACCESS_STORE_INCOMPLETE');
+  const cell=(root,column,suffix)=>matching(column+'_'+suffix,root);
+  const rowCell=(table,record,root,column,suffix)=>{
+    const row=(table.cmp.getView?.()??table.cmp).getNode?.(record);
+    if (row) return cell(row,column,suffix)??ui.one(ui.all('[data-tid]',row)
+      .filter(el=>el.getAttribute('data-tid').split(';').at(-1).startsWith(column+'_')));
+    if (table.records.filter(item=>item.data.Title===record.data.Title).length===1) return cell(root,column,suffix);
+  };
+  const selectRow=(table,record,root,column,suffix,modal=null)=>{
+    const selection=table.cmp.getSelectionModel?.()??table.cmp.getView?.()?.getSelectionModel?.();
+    if (selection?.getSelection?.().length===1 && selection.getSelection()[0]===record) return;
+    const target=rowCell(table,record,root,column,suffix);
+    if (!target) refuse('ACCESS_ROW_UNAVAILABLE');
+    click(target,{modal});
+    const selected=selection?.getSelection?.();
+    if (selected?.length!==1 || selected[0]!==record) refuse('ACCESS_SELECTION_UNVERIFIED');
+  };
+  const exactly=(items,code='ACCESS_TARGET_NOT_UNIQUE')=>{
+    if (items.length!==1) refuse(code);
+    return items[0];
+  };
+  const message=root=>ui.text(matching('msgbox;cnt;cnt;cmp',root)??matching('msgbox;cnt;cnt',root));
+  const visibility=['private',null,'internal','public'];
+  const children=node=>node?.FSubNodes?.FItems??[];
+  const byType=(node,type)=>exactly(children(node).filter(child=>child.constructor.name===type));
+  const rootModule=node=>{
+    while (node && node.ParentNode!==pkg) node=node.ParentNode;
+    return node;
+  };
+  const oldModule=rootModule(workflow);
+
+  if (action.startsWith('module_')) {
+    await navigate(pkg);
+    const root=await form('PackageListForm');
+    const read=async()=>{
+      const table=await rows(root);
+      const nodes=children(pkg).filter(node=>node.ParentNode===pkg && node.FWorkflowNode);
+      if (nodes.length!==table.records.length) return null;
+      const records=await Promise.all(nodes.map(async node=>{
+        const [module_id,guid]=await node.GetNodeName();
+        const label=node.DisplayName;
+        const matchingRows=table.records.filter(record=>record.data.Title===label);
+        const row=matchingRows.find(record=>record.data.Data===node || node.FModelUnit && record.data.Data===node.FModelUnit)
+          ?? (matchingRows.length===1 && nodes.filter(n=>n.DisplayName===label).length===1 ? matchingRows[0] : null);
+        const unit=await node.FModelUnit;
+        const nativeLevel=(await unit?.Visibility)??(await node.Visibility)??(await row?.data.Data?.Visibility);
+        const level=visibility[row?.data.Visibility];
+        if (!row || !level || !/^Unit[0-9]+$/.test(module_id) || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(normalize(guid))) return null;
+        return {node,row,nativeLevel,output:{module_id,guid:normalize(guid),label,visibility:level,is_active:node===oldModule,
+          available_actions:pkg.ReadOnly===false ? ['module_set_visibility','module_rename','module_delete'] : []}};
+      }));
+      return records.every(Boolean) && new Set(records.map(item=>item.row)).size===nodes.length ? {table,records} : null;
+    };
+    const inventory=await wait(read,'ACCESS_MODULES_UNVERIFIED');
+    if (action==='module_list') return {modules:inventory.records.map(item=>item.output)};
+    if (action==='module_create') {
+      press(root,'btnAdd',{effect:true});
+      const added=await wait(async()=>{
+        const current=await read();
+        const newItems=current?.records.filter(item=>!inventory.records.some(old=>old.output.guid===item.output.guid));
+        return current?.records.length===inventory.records.length+1 && newItems?.length===1
+          && newItems[0].output.visibility==='public' ? newItems[0] : null;
+      },'ACCESS_MODULE_CREATE_UNVERIFIED');
+      const {module_id,label,visibility}=added.output;
+      return {module_id,label,visibility};
+    }
+    const target=exactly(inventory.records.filter(({output})=>input.module_id
+      ? output.module_id===input.module_id || output.guid===normalize(input.module_id) : output.label===input.module_label));
+    const previous=target.output;
+    selectRow(inventory.table,target.row,root,'title',previous.label);
+    if (action==='module_set_visibility') {
+      const modal=await opened(root,'btnVisibility','SelectVisibilityForm');
+      if (['rdoPrivateEx','rdoPublished','edtName','edtGUID'].some(name=>matching(name,modal)))
+        refuse('ACCESS_MODULE_VISIBILITY_UNSUPPORTED');
+      const levels={private:'rdoPrivate',internal:'rdoInternal',public:'rdoPublic'};
+      if (!Object.values(levels).every(name=>control(modal,name))) refuse('ACCESS_MODULE_VISIBILITY_UNSUPPORTED');
+      const radio=field(modal,levels[input.visibility]);
+      if (radio.getRawValue()!==true) click(radio.el.dom,{modal});
+      if (radio.getRawValue()!==true) refuse('ACCESS_MODULE_VISIBILITY_UNVERIFIED');
+      await apply(modal);
+      const changed=await wait(async()=>{
+        const snapshot=await read();
+        const current=snapshot?.records.find(item=>item.output.guid===previous.guid);
+        const rendered=current && rowCell(snapshot.table,current.row,root,'visibility',previous.label);
+        const label=ui.text(rendered) || rendered?.getAttribute('title') || '';
+        const observed=label.match(/^(закрыт|внутрен|открыт)/i)?.[1]?.toLowerCase();
+        const expected={private:'закрыт',internal:'внутрен',public:'открыт'}[input.visibility];
+        return current?.output.visibility===input.visibility && visibility[current.nativeLevel]===input.visibility
+          && rendered && (!observed || observed===expected) ? current.output : null;
+      },'ACCESS_MODULE_VISIBILITY_UNVERIFIED');
+      return {module:changed};
+    }
+    const workflowReference=async (targetWorkflow,label,switched)=>{
+      entry.returnTo=targetWorkflow;
+      await navigate(targetWorkflow);
+      await wait(canvas,'ACCESS_SCENARIO_NOT_READY');
+      const breadcrumbs=await wait(()=>{
+        const path=ui.all('[data-tid]').filter(el=>el.getAttribute('data-tid').startsWith(prefix+';cnrNaviMode;b.s_'))
+          .map(el=>({tid:el.getAttribute('data-tid'),label:ui.text(el)}));
+        const source=task.workflowRef.navigation_path;
+        return path.length>=5 && source.slice(0,3).every((crumb,i)=>crumb.tid===path[i].tid && crumb.label===path[i].label)
+          && path[3].label===label ? path : null;
+      },'ACCESS_BREADCRUMBS_UNVERIFIED');
+      const workflow_id=switched ? prep.id+'-'+(prep.sequence=(prep.sequence??0)+1) : task.workflowRef.workflow_id;
+      if (switched) {
+        for (const receipt of prep.receipts.values()) if (receipt.workflowId===task.workflowRef.workflow_id) receipt.phase='superseded';
+        prep.receipts.set(task.operationId,{...prepare,phase:'verified',workflowId:workflow_id,nodeTargetWorkflowNode:targetWorkflow,
+          stepWorkflowNode:targetWorkflow,crumbs:breadcrumbs});
+      } else {
+        for (const receipt of prep.receipts.values()) if (receipt.workflowId===workflow_id) receipt.crumbs=breadcrumbs;
+      }
+      return {...task.workflowRef,workflow_id,navigation_path:breadcrumbs};
+    };
+    if (action==='module_rename') {
+      const modal=await opened(root,'btnEdit','msgbox');
+      if (ui.text(matching('msgbox;p.h;p.t',modal))!=='Редактирование метки модуля')
+        refuse('ACCESS_MODULE_DIALOG_UNVERIFIED');
+      set(field(modal,'msgbox;cnt;cnt;txt'),input.new_label);
+      await apply(modal,'msgbox;tlb;ok');
+      const changed=await wait(async()=>{
+        const current=(await read())?.records.find(item=>item.output.guid===previous.guid);
+        return current?.output.label===input.new_label && current.output.visibility===previous.visibility
+          && current.output.module_id===previous.module_id && current.nativeLevel===target.nativeLevel ? current.output : null;
+      },'ACCESS_MODULE_RENAME_UNVERIFIED');
+      return {module:changed,...(previous.is_active?{workflow_ref:await workflowReference(workflow,changed.label,false)}:{})};
+    }
+    if (!input.confirm_delete) refuse('ACCESS_CONFIRM_DELETE_REQUIRED');
+    const modal=await opened(root,'btnDelete','msgbox');
+    const confirmation_text=message(modal);
+    if (confirmation_text!==`Вы действительно хотите удалить модуль "${previous.label}"?`)
+      refuse('ACCESS_MODULE_DIALOG_UNVERIFIED');
+    if (previous.is_active) entry.returnTo=pkg;
+    await apply(modal,'msgbox;tlb;yes');
+    const remaining=await wait(async()=>{
+      const current=(await read())?.records;
+      return current?.length===inventory.records.length-1
+        && !current.some(item=>item.output.guid===previous.guid) ? current : null;
+    },'ACCESS_MODULE_DELETE_UNVERIFIED');
+    const next=previous.is_active && remaining[0];
+    return {module_id:previous.module_id,deleted:true,confirmation_text,remaining_modules:remaining.length,
+      active_scenario_removed:previous.is_active,
+      ...(next?{workflow_ref:await workflowReference(next.node.FWorkflowNode,next.output.label,true)}:{})};
+  }
+
+  if (action.startsWith('reference_')) {
+    await navigate(byType(pkg,'ReferencesTreeNode'));
+    const root=await form('ReferencesListForm');
+    const read=async()=>{
+      const table=await rows(root);
+      return {table,records:table.records.map((row,index)=>({row,index,output:{
+        name:row.data.Title??ui.text(cell(root,'title',index)),
+        hint_path:row.data.HintPath??ui.text(cell(root,'hintpath',index)),
+        version_mask:row.data.VersionMask??ui.text(cell(root,'versionmask',index)),
+      }}))};
+    };
+    const before=await read();
+    if (action==='reference_list') return {references:before.records.map(item=>item.output)};
+    if (action==='reference_add') {
+      const modal=await opened(root,'btnAdd','AddPackageLinkForm');
+      if (input.package_path) set(field(modal,'edtPath'),input.package_path);
+      else {
+        const table=await rows(modal,'grdOpenPackages');
+        const record=exactly(table.records.filter((row,index)=>ui.text(cell(modal,'colPackage',index))===input.open_package_name));
+        selectRow(table,record,modal,'colPackage',table.records.indexOf(record),modal);
+        if (ui.text(modal).includes('Пакет не сохранён')) {
+          await close(modal);
+          refuse('ACCESS_DRAFT_PROVIDER_FORBIDDEN');
+        }
+      }
+      press(modal,'btnApply',{modal,effect:true});
+      const prompt=await wait(()=>{
+        const error=popup('msgbox');
+        return error && ready(error) ? {error} : !ui.visible(modal) ? {} : null;
+      },'ACCESS_REFERENCE_ADD_UNCONFIRMED');
+      if (prompt.error) {
+        const msg=message(prompt.error);
+        const code=/цикл|циклич/i.test(msg) ? 'ACCESS_REFERENCE_CYCLE'
+          : /уже (?:существует|добавлен)|повтор/i.test(msg) ? 'ACCESS_REFERENCE_DUPLICATE'
+          : /не сохран[её]н/i.test(msg) ? 'ACCESS_DRAFT_PROVIDER_FORBIDDEN' : null;
+        if (!code) refuse('ACCESS_REFERENCE_ADD_UNCONFIRMED');
+        await close(prompt.error,'msgbox;tlb;ok');
+        await close(modal);
+        if (JSON.stringify((await read()).records.map(item=>item.output))===JSON.stringify(before.records.map(item=>item.output)))
+          entry.effect=false;
+        refuse(code);
+      }
+      const result=await wait(async()=>{
+        const current=(await read()).records;
+        const added=current.filter(item=>!before.records.some(old=>old.output.name===item.output.name
+          && old.output.hint_path===item.output.hint_path));
+        return current.length===before.records.length+1 && added.length===1 ? added[0].output : null;
+      },'ACCESS_REFERENCE_ADD_UNVERIFIED');
+      return {reference:result};
+    }
+    const matches=records=>records.filter(({output})=>input.name!==undefined
+      ? output.name===input.name : output.hint_path===input.hint_path);
+    const target=exactly(matches(before.records));
+    selectRow(before.table,target.row,root,'title',target.index);
+    if (action==='reference_set_version') {
+      const modal=await opened(root,'btnSetup','PackageLinkForm');
+      const version=field(modal,'edtVersion');
+      if (version.readOnly || version.inputEl?.dom?.readOnly || disabled(version)) refuse('ACCESS_VERSION_MASK_READONLY');
+      set(version,input.version_mask);
+      await apply(modal);
+      const changed=await wait(async()=>{
+        const current=matches((await read()).records);
+        return current.length===1 && current[0].output.version_mask===input.version_mask ? current[0].output : null;
+      },'ACCESS_VERSION_MASK_UNVERIFIED');
+      return {reference:changed};
+    }
+    if (!input.confirm_delete) refuse('ACCESS_CONFIRM_DELETE_REQUIRED');
+    const modal=await opened(root,'btnDelete','msgbox');
+    const confirmation_text=message(modal);
+    if (!/удалить/i.test(confirmation_text) || !confirmation_text.includes(target.output.name))
+      refuse('ACCESS_REFERENCE_DIALOG_UNVERIFIED');
+    await apply(modal,'msgbox;tlb;yes');
+    await wait(async()=>{
+      const current=(await read()).records;
+      return current.length===before.records.length-1 && matches(current).length===0;
+    },'ACCESS_REFERENCE_DELETE_UNVERIFIED');
+    return {reference:target.output,deleted:true,confirmation_text};
+  }
+
+  if (action==='find_object') {
+    const tree=()=>matching('MF;MapTreeForm;tree');
+    const navButton=matching('MF;cntMain;tlbMainToolbar;btnNavigator');
+    const initiallyOpen=Boolean(tree());
+    if (!initiallyOpen) click(navButton);
+    const nav=await wait(tree,'ACCESS_NAVIGATOR_UNAVAILABLE');
+    try {
+      const treeCmp=ui.native(nav);
+      const selected=()=>treeCmp.getSelectionModel?.().getSelection()?.[0];
+      const row=treeCmp.getView?.()?.getNode(selected())??nav;
+      row.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}));
+      const find=await wait(()=>matching('mn;btnFindNode'),'ACCESS_FIND_UNAVAILABLE');
+      click(find,{menu:find.closest('.x-menu,[role="menu"]')});
+      const modal=await dialog('FindNodeForm');
+      const typeLabels={node:/^узлы?$/i,connection:/^подключени[ея]$/i,component:/^(?:производные )?компонент(?:ы)?$/i};
+      const searchLabels={label:/^по метке$/i,name:/^по имени$/i,guid:/^по (?:guid|идентификатору)$/i};
+      const comboMatch=(cmp,pattern)=>data=>pattern.test(String(data[cmp.displayField]));
+      const type=field(modal,'cbxNodeType');
+      choose(type,comboMatch(type,typeLabels[input.object_type]));
+      const criteria=field(modal,'cbxSearchBy');
+      const effective_search_by=input.object_type!=='node' && input.search_by==='name' ? 'label' : input.search_by;
+      const expected=searchLabels[effective_search_by];
+      if (!expected.test(criteria.getRawValue?.()??'')) choose(criteria,comboMatch(criteria,expected));
+      if (criteria.getRawValue && !expected.test(criteria.getRawValue())) refuse('ACCESS_FIND_CRITERION_UNVERIFIED');
+      const editors={label:'edtLabel',name:'edtName',guid:'edtGUID'};
+      set(field(modal,editors[effective_search_by]),input.query);
+      const before=selected();
+      press(modal,'btnApply',{modal});
+      await wait(()=>!ui.visible(modal),'ACCESS_FIND_UNCONFIRMED');
+      const result=selected();
+      const el=result && treeCmp.getView?.()?.getNode(result);
+      const tid=el?.getAttribute('data-tid')??el?.querySelector('[data-tid$=";TreeText"]')?.getAttribute('data-tid');
+      const object=result?.data?.node??result?.data;
+      const native=effective_search_by==='guid' ? (await object?.Guid)??object?.FGuid
+        : effective_search_by==='name' ? await object?.Name : object?.DisplayName??ui.text(el);
+      const equal=effective_search_by==='guid' ? normalize(native)===normalize(input.query) : native===input.query;
+      const found=Boolean(tid && (result!==before || equal));
+      return {object_type:input.object_type,effective_search_by,found,...(found?{navigation_tid:tid,label:ui.text(el)}:{})};
+    } finally {
+      if (!initiallyOpen && tree() && ready() && ![...entry.dialogs].some(ui.visible)) click(navButton);
+    }
+  }
+
+  await navigate(pkg.ParentNode);
+  const root=await form('PackagesListForm');
+  const packages=await rows(root);
+  const ownedRows=packages.records.filter(row=>row.data.Data===pkg);
+  const record=exactly(ownedRows.length ? ownedRows : packages.records.filter(row=>row.data.Title===pkg.DisplayName));
+  selectRow(packages,record,root,'title',record.data.Title);
+  const readProperties=modal=>{
+    const version=field(modal,'edtVersion'), locale=field(modal,'cbxLocale'), storage=field(modal,'chbUseBasePackageFileStorage');
+    return {version:String(version.getValue()??''),locale:locale.getValue()==null?null:String(locale.getValue()),
+      use_base_package_file_storage:storage.getValue()===true,
+      disabled:{version:disabled(version),locale:disabled(locale),use_base_package_file_storage:disabled(storage)}};
+  };
+  const modal=await opened(root,'btnEdit','PackageForm');
+  if (action==='package_properties_read') return readProperties(modal);
+  if (input.locale!==undefined) {
+    const cmp=field(modal,'cbxLocale');
+    choose(cmp,data=>data[cmp.valueField]===input.locale || data[cmp.displayField]===input.locale);
+  }
+  if (input.use_base_package_file_storage!==undefined)
+    set(field(modal,'chbUseBasePackageFileStorage'),input.use_base_package_file_storage);
+  const expected=readProperties(modal);
+  await apply(modal);
+  const persisted=readProperties(await opened(root,'btnEdit','PackageForm'));
+  if (JSON.stringify(persisted)!==JSON.stringify(expected)) refuse('ACCESS_PACKAGE_PROPERTIES_UNVERIFIED');
+  return persisted;
+}
