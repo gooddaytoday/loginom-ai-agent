@@ -451,11 +451,16 @@ test('Cube chart zoom updates Studio state and resets must restore the rendered 
   const defaultX = [-0.5, 1.5], defaultY = [0, 26.32];
   const xaxis = { range: defaultX }, yaxis = { range: defaultY };
   plot._fullLayout = { xaxis, yaxis };
-  Panel.DefaultDotAxisRange = defaultX;
-  Panel.FState = { DotAxisRange: defaultX, ValueAxisRange: null };
+  Panel.FState = { DefaultDotAxisRange: defaultX, DotAxisRange: defaultX, ValueAxisRange: null };
   Panel.SetDotAxisRange = (...range) => { xaxis.range = range; };
   Panel.SetValueAxisRange = (...range) => { yaxis.range = range; };
-  Panel.OnAxisRangesChanged = (x, y) => assert.ok(x && y);
+  let axisUpdateFinished = false;
+  Panel.OnAxisRangesChangedAsync = async (...axes) => {
+    assert.deepEqual(axes, [true, true]);
+    await new Promise(resolve => setImmediate(resolve));
+    axisUpdateFinished = true;
+  };
+  Panel.UpdateZoomControls = () => assert.equal(axisUpdateFinished, true);
   let redraw = false;
   Panel.OnZoomYResetClick = () => {
     if (Panel.FState.ValueAxisRange === null) return;
@@ -484,6 +489,7 @@ test('Cube chart zoom updates Studio state and resets must restore the rendered 
 
   redraw = true;
   await zoom();
+  assert.equal(axisUpdateFinished, true);
   assert.deepEqual([...Panel.FState.DotAxisRange], axis_ranges.x);
   assert.deepEqual([...Panel.FState.ValueAxisRange], axis_ranges.y);
   assert.deepEqual(structuredClone((await reset('reset_y')).axis_ranges), { x: axis_ranges.x, y: defaultY });
@@ -523,19 +529,22 @@ test('Cube chart reset_zoom confirms the native reset without a default dot rang
   }
 });
 
-test('Cube chart interactions confirm native pivot selection and honor the scrolled grid window', async t => {
-  for (const [interaction, signal, fromRow, fromCol] of [
-    ['select_point', 'element', 0, 0],
-    ['select_point', 'class', 3, 5],
-    ['highlight_cell', 'coordinates', 3, 5],
+test('Cube chart interactions map columns before rows and honor the scrolled grid window', async t => {
+  for (const [interaction, source, signal, fromRow, fromCol] of [
+    ['select_point', 'store', 'element', 1, 0],
+    ['highlight_cell', 'store', 'coordinates', 1, 0],
+    ['select_point', 'chart', 'class', 1, 0],
+    ['highlight_cell', 'chart', 'coordinates', 1, 0],
+    ['select_point', 'object', 'element', 3, 5],
+    ['highlight_cell', 'object', 'coordinates', 3, 5],
   ]) {
-    await t.test(interaction + ' by ' + signal, async () => {
+    await t.test(interaction + ' via ' + source, async () => {
       const { run, charts, base, root, addElement } = createCubeChartsFixture();
       await run({ action: 'add' });
       const { Chart, Panel } = charts[0];
       const plot = addElement(Panel.el.dom, 'div', { className: 'js-plotly-plot' });
       plot.rect = { ...plot.rect, left: plot.rect.x, top: plot.rect.y };
-      plot._fullData = [{ y: [12] }];
+      plot._fullData = [{ y: [8, 12] }];
       const axis = { _offset: 0, _length: 28, d2p: () => 10 };
       plot._fullLayout = { xaxis: axis, yaxis: axis };
 
@@ -546,22 +555,37 @@ test('Cube chart interactions confirm native pivot selection and honor the scrol
         const warning = addElement(Panel.el.dom, 'div', { className: 'x-mask-msg', text: 'Превышено число серий' });
         warning.rect = { ...warning.rect, x: 300 };
       }
-      Chart.FromPivotIndexes = (row, col, seriesRef, dotRef) => {
-        assert.deepEqual([row, col], [fromRow, fromCol]);
+      Chart.FromPivotIndexes = (col, row, seriesRef, dotRef) => {
+        assert.deepEqual([col, row], [fromCol, fromRow]);
+        assert.notEqual(source, 'store');
+        if (source === 'object') return { SerieIndex: 0, DotIndex: 1 };
         assert.deepEqual([seriesRef.$, dotRef.$], [-1, -1]);
         seriesRef.$ = 0;
-        dotRef.$ = 0;
+        dotRef.$ = 1;
       };
-      Chart.ToPivotIndexes = (series, point, rowRef, colRef) => {
-        assert.deepEqual([series, point], [0, 0]);
-        if (signal === 'element') return [fromRow, fromCol];
-        assert.deepEqual([rowRef.$, colRef.$], [-1, -1]);
-        rowRef.$ = fromRow;
+      Chart.ToPivotIndexes = (series, point, colRef, rowRef) => {
+        assert.deepEqual([series, point], [0, 1]);
+        assert.notEqual(source, 'store');
+        if (source === 'object') return { RowIndex: fromRow, ColIndex: fromCol };
+        assert.deepEqual([colRef.$, rowRef.$], [-1, -1]);
         colRef.$ = fromCol;
+        rowRef.$ = fromRow;
       };
+      if (source === 'store') {
+        Panel.FStore = {
+          ToPivotIndexes(series, point) {
+            assert.deepEqual([series, point], [0, 1]);
+            return [fromCol, fromRow];
+          },
+          FromPivotIndexes(col, row) {
+            assert.deepEqual([col, row], [fromCol, fromRow]);
+            return [0, 1];
+          },
+        };
+      }
 
       const selecting = interaction === 'select_point';
-      const params = selecting ? { series_index: 0, point_index: 0 } : { row_index: fromRow, col_index: fromCol };
+      const params = selecting ? { series_index: 0, point_index: 1 } : { row_index: fromRow, col_index: fromCol };
       const keys = [];
       const result = await run({ action: 'interact', interaction, ...params }, {
         keyboard: { down: key => keys.push(key), up: key => keys.push(key) },
@@ -574,7 +598,7 @@ test('Cube chart interactions confirm native pivot selection and honor the scrol
       });
       assert.deepEqual(keys, selecting ? ['Alt', 'Alt'] : []);
       assert.deepEqual(structuredClone(result.pivot_cell), { row_index: fromRow, col_index: fromCol });
-      assert.deepEqual(structuredClone(result.plot_point), { series_index: 0, point_index: 0 });
+      assert.deepEqual(structuredClone(result.plot_point), { series_index: 0, point_index: 1 });
     });
   }
 });
@@ -598,7 +622,7 @@ test('Cube chart refuses unmapped selections before a chart or grid click', asyn
       cell.rect = { ...cell.rect, y: 40, height: 8 };
       base.FPivotGrid = { FromRow: 3, FromCol: 5, FCellEls: [[cell]] };
       Chart.FromPivotIndexes = () => null;
-      Chart.ToPivotIndexes = () => [2, 5];
+      Chart.ToPivotIndexes = () => ({ RowIndex: 2, ColIndex: 5 });
 
       const gestures = [];
       const receipt = await run({ action: 'interact', interaction, ...indices }, {
@@ -1073,6 +1097,74 @@ test('Cube chart add, configure and read use Studio boolean DragMode', async () 
   assert.deepEqual(writes, [['DragMode', true], ['DragMode', false]]);
 });
 
+test('Cube chart configure refreshes native headers before applying facts and plot modes', async () => {
+  const { run, charts, fields, globals, addElement } = createCubeChartsFixture();
+  await run({ action: 'add' });
+  const { Chart, Panel } = charts[0];
+  const calls = [];
+  Panel.FState = { SubFunctionIndexes: [] };
+  Panel.FTooltip = { AnchorMode: 0 };
+  Panel.FStore = { Clear: () => calls.push('clear') };
+  Panel.FPivotDataSource = { CaseStore: { SubFunctions: [{ CaseName: 'Amount', SubFunctionIndex: 0 }] } };
+  for (const name of ['HideTotal', 'HideSubLevels', 'SeriesPosition']) {
+    Chart['set_' + name] = value => { fields[name] = value; };
+    Panel.FStore['Set' + name] = async value => {
+      await Promise.resolve();
+      fields[name] = value;
+      calls.push(name);
+    };
+  }
+  for (const name of ['ChartType', 'MaxSeriesCount', 'MaxDotsCount', 'TooltipMode']) {
+    Chart['set_' + name] = value => { fields[name] = value; };
+  }
+  Panel.UpdateDefaultDotAxisRange = () => {
+    assert.equal(Panel.FState.ChartType, 0);
+    calls.push('default X');
+  };
+  let plot = addElement(Panel.el.dom, 'div', { className: 'js-plotly-plot' });
+  plot._fullLayout = { hovermode: 'closest' };
+  Panel.UpdateChart = async refresh => {
+    assert.equal(refresh, true);
+    assert.equal(Panel.FState.MaxSeriesCount, 5);
+    assert.equal(Panel.FState.MaxDotsCount, 10);
+    assert.equal(Panel.FState.DragMode, true);
+    await new Promise(resolve => setImmediate(resolve));
+    plot.remove();
+    plot = addElement(Panel.el.dom, 'div', { className: 'js-plotly-plot' });
+    plot._fullLayout = { hovermode: 'closest' };
+    calls.push('refresh');
+  };
+  Panel.OnCaseCheckChange = (_item, index, enabled) => {
+    assert.equal(enabled, true);
+    Panel.FState.SubFunctionIndexes.push(index);
+    calls.push('fact');
+  };
+  Panel.SetTooltipDisabled = disabled => {
+    assert.equal(disabled, false);
+    assert.equal(Panel.FState.TooltipMode, 0);
+    assert.equal(Panel.FTooltip.AnchorMode, 1);
+    calls.push('tooltip');
+  };
+  globals.Plotly = {
+    relayout(target, changes) {
+      assert.equal(target, plot);
+      Object.assign(target._fullLayout, changes);
+    },
+  };
+
+  const result = await run({
+    action: 'configure', chart_type: 'lines', series_position: 'rows', show_totals: true, show_sublevels: false,
+    limits: { series: 5, points: 10 }, facts: ['Amount'], tooltip_mode: 'group', drag_mode: 'pan',
+  });
+  assert.deepEqual(calls, ['default X', 'SeriesPosition', 'clear', 'HideTotal', 'HideSubLevels', 'refresh', 'fact', 'tooltip']);
+  const [chart] = result.charts;
+  assert.equal(chart.series_position, 'rows');
+  assert.equal(chart.show_totals, true);
+  assert.equal(chart.show_sublevels, false);
+  assert.equal(plot._fullLayout.hovermode, 'x unified');
+  assert.equal(plot._fullLayout.dragmode, 'pan');
+});
+
 test('Cube chart tooltip mode changes Plotly and the visible tooltip without reopening', async () => {
   const { run, charts, fields, globals, base, root, addElement } = createCubeChartsFixture();
   Object.assign(globals, { innerWidth: 500, innerHeight: 400 });
@@ -1135,13 +1227,23 @@ test('Cube chart tooltip mode changes Plotly and the visible tooltip without reo
   assert.equal(stale.error.code, 'CUBE_RESULT_UNCONFIRMED');
 });
 
-test('Cube chart add waits out a loading mask before applying the title once', async () => {
-  const { run, writes, addLoadingMask } = createCubeChartsFixture();
+test('Cube chart add waits out a loading mask and add and rename refresh the panel title', async () => {
+  const { run, writes, charts, fields, addLoadingMask } = createCubeChartsFixture();
+  const titles = [];
   let mask;
   const result = await run({ action: 'add', title: 'Выручка' }, {
     async evaluate(expression, evaluate) {
       const state = await evaluate(expression);
-      if (state?.count === 1 && state.index === 0) mask = addLoadingMask();
+      if (state?.count === 1 && state.index === 0) {
+        mask = addLoadingMask();
+        const { Panel } = charts[0];
+        Panel.FState = { Title: fields.Title };
+        Panel.UpdateChart = async refresh => {
+          assert.equal(refresh, true);
+          await new Promise(resolve => setImmediate(resolve));
+          titles.push(Panel.FState.Title);
+        };
+      }
       return state;
     },
     waitForTimeout(ms) {
@@ -1156,4 +1258,8 @@ test('Cube chart add waits out a loading mask before applying the title once', a
   assert.equal(result.charts.length, 1);
   assert.equal(result.charts[0].title, 'Выручка');
   assert.deepEqual(writes, [['Title', 'Выручка']]);
+  assert.deepEqual(titles, ['Выручка']);
+  const renamed = await run({ action: 'rename', title: 'Продажи' });
+  assert.equal(renamed.charts[0].title, 'Продажи');
+  assert.deepEqual(titles, ['Выручка', 'Продажи']);
 });

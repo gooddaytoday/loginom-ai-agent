@@ -10,13 +10,11 @@ export async function cubeChartsSurface({ base, root, clear, isPauseMask, rt, ta
   const types = typeNames.map((name, i) => typeEnum?.[name] ?? i);
   const hoverModes = ['x unified', 'closest', false];
   const moveMethods = { left: 'MoveLeft', right: 'MoveRight', up: 'MoveUp', down: 'MoveDown', rotate: 'MovePivot' };
-  const fields = {
+  const dataFields = {
     chart_type: ['ChartType', value => types[task.types.indexOf(value)]],
     series_position: ['SeriesPosition', value => value === 'rows' ? 1 : 0],
     show_totals: ['HideTotal', value => !value],
     show_sublevels: ['HideSubLevels', value => !value],
-    tooltip_mode: ['TooltipMode', value => ['group', 'single', 'none'].indexOf(value)],
-    drag_mode: ['DragMode', value => value === 'pan'],
   };
   const read = (chart, key) => chart['get_' + key]();
   const write = (chart, key, value) => chart['set_' + key](value);
@@ -105,7 +103,7 @@ export async function cubeChartsSurface({ base, root, clear, isPauseMask, rt, ta
         nativeAxes: Boolean(axisState),
         valueAxisReset: axisState?.ValueAxisRange == null,
         dotRange: axisState?.DotAxisRange,
-        defaultDotRange: entry.Panel?.DefaultDotAxisRange,
+        defaultDotRange: axisState?.DefaultDotAxisRange ?? entry.Panel?.DefaultDotAxisRange,
         xAuto: plot?._fullLayout?.xaxis?.autorange === true,
         yAuto: plot?._fullLayout?.yaxis?.autorange === true,
         tooltipSynced: !plot || plot._fullLayout?.hovermode === hoverModes[tooltipMode],
@@ -195,12 +193,12 @@ export async function cubeChartsSurface({ base, root, clear, isPauseMask, rt, ta
       return Math.abs((b - a) - (max - min)) > 1e-8 * Math.max(1, b - a);
     })) return refusal('AXIS_INVALID');
     if (q.interaction === 'highlight_cell' &&
-      (!pivotPoint() || !seriesPoint(await fromPivot(entry.Chart, q.row_index, q.col_index)))) {
+      (!pivotPoint() || !seriesPoint(await fromPivot(entry, q.row_index, q.col_index)))) {
       return refusal('POINT_NOT_FOUND');
     }
     if (q.point_index !== undefined && !pointFor(entry)) return refusal('POINT_NOT_FOUND');
     if (q.interaction === 'select_point') {
-      const cell = pivotCell(await toPivot(entry.Chart, q.series_index, q.point_index));
+      const cell = pivotCell(await toPivot(entry, q.series_index, q.point_index));
       if (!cell || !pivotElement(cell.row_index, cell.col_index)) return refusal('POINT_NOT_FOUND');
     }
     if (q.action !== 'read') admission().cubeChartAdmission = { id: task.operationId, controller, entries };
@@ -246,10 +244,10 @@ export async function cubeChartsSurface({ base, root, clear, isPauseMask, rt, ta
   if (step === 'selection' && entry && ready()) {
     const grid = base.FPivotGrid;
     const plot_point = q.interaction === 'select_point' ? { series_index: q.series_index, point_index: q.point_index }
-      : seriesPoint(await fromPivot(entry.Chart, q.row_index, q.col_index));
+      : seriesPoint(await fromPivot(entry, q.row_index, q.col_index));
     if (!plot_point) return null;
     const pivot_cell = q.interaction === 'highlight_cell' ? { row_index: q.row_index, col_index: q.col_index }
-      : pivotCell(await toPivot(entry.Chart, q.series_index, q.point_index));
+      : pivotCell(await toPivot(entry, q.series_index, q.point_index));
     const cell = pivot_cell && pivotElement(pivot_cell.row_index, pivot_cell.col_index);
     if (!cell) return null;
     const selected = grid.FSelectedEl === cell ||
@@ -290,7 +288,11 @@ export async function cubeChartsSurface({ base, root, clear, isPauseMask, rt, ta
     return true;
   }
   if (q.action === 'add' || q.action === 'rename') {
-    if (await read(chart, 'Title') !== q.title) await write(chart, 'Title', q.title);
+    if (await read(chart, 'Title') !== q.title) {
+      await write(chart, 'Title', q.title);
+      if (panel?.FState) panel.FState.Title = q.title;
+      if (typeof panel?.UpdateChart === 'function') await panel.UpdateChart(true);
+    }
     return await read(chart, 'Title') === q.title;
   }
   if (q.action === 'delete') {
@@ -329,16 +331,42 @@ export async function cubeChartsSurface({ base, root, clear, isPauseMask, rt, ta
     return true;
   }
   if (q.action === 'configure') {
-    for (const [field, [name, convert]] of Object.entries(fields)) {
+    const state = panel?.FState;
+    const store = panel?.FStore;
+    let dirtyData = false;
+    for (const [field, [name, convert]] of Object.entries(dataFields)) {
       if (q[field] === undefined) continue;
-      await setVerified(name, convert(q[field]));
+      const value = convert(q[field]);
+      const setter = 'Set' + name;
+      if (name !== 'ChartType' && typeof store?.[setter] === 'function') {
+        await store[setter](value);
+        if (name === 'SeriesPosition') store.Clear?.();
+        rt.need(await read(chart, name) === value, 'Cube chart setting not confirmed');
+      } else {
+        await setVerified(name, value);
+      }
+      if (name === 'ChartType') {
+        if (state) state.ChartType = value;
+        panel?.UpdateDefaultDotAxisRange?.();
+      }
+      dirtyData = true;
     }
     for (const [field, name] of [['series', 'MaxSeriesCount'], ['points', 'MaxDotsCount']]) {
-      if (q.limits?.[field] !== undefined) await setVerified(name, q.limits[field]);
+      if (q.limits?.[field] === undefined) continue;
+      await setVerified(name, q.limits[field]);
+      if (state) state[name] = q.limits[field];
+      dirtyData = true;
     }
+    const pan = q.drag_mode === 'pan';
+    if (q.drag_mode !== undefined) {
+      await setVerified('DragMode', pan);
+      if (state) state.DragMode = pan;
+    }
+    // Chart data requests require the native store to reload its header names after these settings.
+    if (dirtyData && typeof panel?.UpdateChart === 'function') await panel.UpdateChart(true);
     if (q.facts !== undefined) {
       const facts = await chartFacts(panel);
-      const active = activeFactIndexes(panel, plot, facts);
+      const active = activeFactIndexes(panel, plotFor(entry), facts);
       for (const { CaseName, SubFunctionIndex } of facts) {
         const wanted = q.facts.includes(CaseName);
         if (wanted === active.includes(SubFunctionIndex)) continue;
@@ -350,12 +378,20 @@ export async function cubeChartsSurface({ base, root, clear, isPauseMask, rt, ta
       }
     }
     if (q.tooltip_mode !== undefined) {
-      const value = fields.tooltip_mode[1](q.tooltip_mode);
+      const value = ['group', 'single', 'none'].indexOf(q.tooltip_mode);
+      await setVerified('TooltipMode', value);
       if (panel?.FState) panel.FState.TooltipMode = value;
+      if (panel?.FTooltip) panel.FTooltip.AnchorMode = value === 0 ? 1 : 0;
       await panel?.SetTooltipDisabled?.(value === 2);
       const currentPlot = plotFor(entry);
       if (currentPlot && globalThis.Plotly?.relayout) {
         await globalThis.Plotly.relayout(currentPlot, { hovermode: hoverModes[value] });
+      }
+    }
+    if (q.drag_mode !== undefined) {
+      const currentPlot = plotFor(entry);
+      if (currentPlot && globalThis.Plotly?.relayout) {
+        await globalThis.Plotly.relayout(currentPlot, { dragmode: pan ? 'pan' : 'zoom' });
       }
     }
     return true;
@@ -439,12 +475,14 @@ export async function cubeChartsSurface({ base, root, clear, isPauseMask, rt, ta
       const scale = ([lo, hi]) => [lo - (hi - lo) * (factor - 1) / 2, hi + (hi - lo) * (factor - 1) / 2];
       const next = q.axis_ranges ?? { x: scale(before.x), y: scale(before.y) };
       if (panel.FState && typeof panel.SetDotAxisRange === 'function' &&
-        typeof panel.SetValueAxisRange === 'function' && typeof panel.OnAxisRangesChanged === 'function') {
+        typeof panel.SetValueAxisRange === 'function' &&
+        (typeof panel.OnAxisRangesChangedAsync === 'function' || typeof panel.OnAxisRangesChanged === 'function')) {
         panel.FState.DotAxisRange = [...next.x];
         panel.FState.ValueAxisRange = [...next.y];
         await panel.SetDotAxisRange(...next.x);
         await panel.SetValueAxisRange(...next.y);
-        await panel.OnAxisRangesChanged(true, true);
+        if (typeof panel.OnAxisRangesChangedAsync === 'function') await panel.OnAxisRangesChangedAsync(true, true);
+        else await panel.OnAxisRangesChanged(true, true);
         await panel.UpdateZoomControls?.();
       } else if (globalThis.Plotly?.relayout && plot) {
         await globalThis.Plotly.relayout(plot, { 'xaxis.range': next.x, 'yaxis.range': next.y });
@@ -514,15 +552,19 @@ export async function cubeChartsSurface({ base, root, clear, isPauseMask, rt, ta
       isPauseMask?.(mask) || (isLimitWarning(rt.text(mask)) && entries.some(entry => panelRoot(entry)?.contains(mask))));
   }
 
-  async function toPivot(chart, series, point) {
-    const row = { $: -1 }, col = { $: -1 };
-    const result = await chart.ToPivotIndexes(series, point, row, col);
+  async function toPivot(entry, series, point) {
+    const store = entry.Panel?.FStore;
+    if (typeof store?.ToPivotIndexes === 'function') return store.ToPivotIndexes(series, point);
+    const col = { $: -1 }, row = { $: -1 };
+    const result = await entry.Chart.ToPivotIndexes(series, point, col, row);
     return result ?? { RowIndex: row.$, ColIndex: col.$ };
   }
 
-  async function fromPivot(chart, row, col) {
+  async function fromPivot(entry, row, col) {
+    const store = entry.Panel?.FStore;
+    if (typeof store?.FromPivotIndexes === 'function') return store.FromPivotIndexes(col, row);
     const series = { $: -1 }, point = { $: -1 };
-    const result = await chart.FromPivotIndexes(row, col, series, point);
+    const result = await entry.Chart.FromPivotIndexes(col, row, series, point);
     return result ?? { SerieIndex: series.$, DotIndex: point.$ };
   }
 
@@ -533,8 +575,8 @@ export async function cubeChartsSurface({ base, root, clear, isPauseMask, rt, ta
   }
 
   function pivotCell(value) {
-    const row_index = value?.RowIndex ?? value?.[0];
-    const col_index = value?.ColIndex ?? value?.ColumnIndex ?? value?.[1];
+    const row_index = value?.RowIndex ?? value?.[1];
+    const col_index = value?.ColIndex ?? value?.ColumnIndex ?? value?.[0];
     return [row_index, col_index].every(n => Number.isInteger(n) && n >= 0) ? { row_index, col_index } : null;
   }
 
