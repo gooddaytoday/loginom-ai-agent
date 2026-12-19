@@ -411,7 +411,7 @@ function restFixture({ refuseFill = false, blockDeactivation = false, skipDeacti
       }
       if (row.statusAfterTest !== undefined) row.data.ConnectionStatus = row.statusAfterTest;
       if (row.missingTestResult) return;
-      const problem = urlError(draft.url);
+      const problem = urlError(draft.url) ?? row.wizardTestError;
       if (problem) box('Loginom 7.4.2', problem, [['ok', 'OK']], true);
       else box('Тестирование соединения', 'Тестирование соединения прошло успешно', [['ok', 'OK']]);
     });
@@ -535,6 +535,23 @@ test('tests and activates an existing REST card through the toolbar without open
   await assert.rejects(() => fixture.run('test', { ...target, settings: {} }), /Invalid arguments/);
   await assert.rejects(() => fixture.run('test', { ...target, auth: { mode: 'none' } }), /Invalid arguments/);
   assert.equal(fixture.configureClicks(), afterUpdate);
+});
+
+test('closes the wizard after a network test error and returns only a safe diagnostic', async () => {
+  const fixture = restFixture();
+  const base_url = 'https://example.invalid/b';
+  const created = await fixture.run('create', { settings: { base_url } });
+  const savesBefore = fixture.saves();
+  fixture.rows[0].wizardTestError = 'Не удалось установить соединение в течении 3000 мс. ' +
+    'Причина: Name or service not known\nAuthorization: Bearer secret-fixture';
+
+  const tested = await fixture.run('test', { connection_id: created.output.connection_id, scope: 'wizard' });
+  assert.equal(tested.status, 'SUCCEEDED', JSON.stringify(tested));
+  assert.partialDeepStrictEqual(tested.output, { test_passed: false, test_message: 'Не удалось установить соединение',
+    settings: { base_url }, tested_settings: { base_url }, package_saved: false });
+  assert.equal(fixture.saves(), savesBefore);
+  assert.doesNotMatch(JSON.stringify({ receipt: tested, journal: fixture.journal }),
+    /Name or service not known|Authorization|secret-fixture/);
 });
 
 test('diagnoses a draft URL in the wizard and only saves it with explicit consent', async () => {

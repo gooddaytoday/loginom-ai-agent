@@ -8,7 +8,7 @@ Use `dock_connection_rest` with the `document_id` and `workflow_id` of the prepa
 | `read` | Returns settings, the displayed example URL, authentication indicators and enabled controls. |
 | `update` | Patches settings or authentication, finishes the wizard and verifies the reopened settings. `refresh_title: true` resets a custom title to the Studio default and keeps custom mode. |
 | `cancel` | Tries a patch, closes without applying it and verifies the original settings. |
-| `test` | Returns `test_passed` and sanitized `test_message`. Default `scope: "wizard"` checks current or trial URL syntax without network traffic and returns `tested_settings` and original `settings`. With `scope: "list"` Studio checks connectivity/DNS for the configured host and sets `status: "off"` or `"error"`. List test requires an inactive card and accepts neither `settings` nor `auth`. |
+| `test` | Returns `test_passed` and sanitized `test_message`. Default `scope: "wizard"` tests the current or trial URL and returns `tested_settings` and original `settings`. URL, connection or certificate errors can return `test_passed: false` with a safe diagnostic. With `scope: "list"` Studio checks connectivity/DNS for the configured host and sets `status: "off"` or `"error"`. List test requires an inactive card and accepts neither `settings` nor `auth`. |
 | `connect` | Activates an inactive card and verifies `status: "on"`. Default `scope: "wizard"` uses the wizard. `scope: "list"` uses the list toolbar. |
 | `disconnect` | Deactivates an active card. An inactive card requires no change. |
 

@@ -50,12 +50,15 @@ function createHarness({ page, state, execute }, { operationId = 'prepare', pinn
     return result.output;
   }
   const tool = name => (id, ...args) => step(id, name, ...args);
-  return { runtime, passed, rest: tool('dock_connection_rest'), manage: tool('dock_connection_manage') };
+  const rest = tool('dock_connection_rest');
+  const wizardTest = (id, card, base_url, test_passed, test_message) =>
+    rest(id, 'test', { ...card, settings: { base_url } }, { test_passed, test_message, tested_settings: { base_url } });
+  return { runtime, passed, rest, wizardTest, manage: tool('dock_connection_manage') };
 }
 
 async function draftMatrix(context, mockURL) {
   const harness = createHarness(context);
-  const { rest, manage, passed } = harness;
+  const { rest, manage, passed, wizardTest } = harness;
   const create = async (id, args, expected = {}) =>
     target((await rest(id, 'create', args, { active: false, ...expected })).connection_id);
   const patch = (id, card, settings, expected = settings) =>
@@ -63,8 +66,6 @@ async function draftMatrix(context, mockURL) {
   const read = (id, card, expected) => rest(id, 'read', card, expected);
   const listTest = (id, card, test_passed, test_message) =>
     rest(id, 'test', { ...card, ...listScope }, { test_passed, test_message, status: test_passed ? 'off' : 'error' });
-  const wizardTest = (id, card, base_url, test_passed, test_message) =>
-    rest(id, 'test', { ...card, settings: { base_url } }, { test_passed, test_message, tested_settings: { base_url } });
 
   const empty = await create('REST-08', { accept_empty: true }, { settings: { base_url: '' } });
   await listTest('REST-249', empty, false, 'Не указан URL сервиса');
@@ -181,7 +182,7 @@ async function draftMatrix(context, mockURL) {
     { auth: { auth_mode: 'oauth' } });
   await rest('REST-226', 'update', { ...original, auth: { mode: 'client_cert_files', cert_path: '', key_path: '' } },
     { auth: { auth_mode: 'client_cert_files', client_cert_configured: false } });
-  await wizardTest('REST-252', original, base_url, true, success);
+  await wizardTest('REST-252-unreachable', original, base_url, false, 'Не удалось установить соединение');
   await manage('REST-256', 'deactivate_all', { confirm_deactivate_all: true }, { deactivated_count: 0, active_after: 0 });
   await rest('REST-116', 'connect', { ...template, ...listScope }, { status: 'on', active: true });
   await rest('REST-116-active-test', 'test', { ...template, ...listScope }, {}, 'REST_EDIT_UNAVAILABLE');
@@ -214,7 +215,7 @@ function parseMockURL(value) {
 }
 
 async function mockMatrix(context, harness, mockURL) {
-  const { rest, manage, passed } = harness;
+  const { rest, manage, passed, wizardTest } = harness;
   const { state } = context;
   const { runtime } = createHarness(context, { pinned: await loadPinned(), nodeSupport: true });
   const base = { document_id: state.document_id, workflow_ref: state.workflow_ref, contract_revision: '1.0.0',
@@ -231,6 +232,7 @@ async function mockMatrix(context, harness, mockURL) {
   }, ...(auth && { auth }) }, { active: false })).connection_id);
   const a = await create(id + '-A', { label_mode: 'custom', title: label });
   const b = await create(id + '-B', { label_mode: 'custom', title: label + ' B' });
+  await wizardTest('REST-252-mock', a, mockURL, true, success);
   await rest('REST-115-253', 'test', { ...a, ...listScope },
     { test_passed: true, test_message: success, status: 'off', active: false });
   if (stoppedURL) {

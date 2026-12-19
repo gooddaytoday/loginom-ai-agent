@@ -896,7 +896,7 @@ function restSurface(task, runtime, guid, spec, redactText, classifyRestURL) {
     // ErrorMsg can include native details and server text with credentials. Return known diagnostics only.
     const dialogText = error ? ui.text(dialog) : '';
     const urlError = dialogText.match(/Не указан URL сервиса|Неверный формат URL сервиса/)?.[0];
-    const testFailed = error && (listTest || (wizardTest && urlError && dialogText.includes('Тестирование соединения')));
+    const testFailed = error && (listTest || wizardTest);
     const connectFailed = error && ((armed('btnExecute') && (wizard || where === 'list')) ||
       (where === 'list' && task.parameters.action === 'connect' && armed('btnConnect')));
     const msg = (button, caption) => {
