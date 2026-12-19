@@ -549,6 +549,24 @@ test('DQ-181 reads open detail when selecting a field for a hidden histogram ind
   assert.equal(detail.metric, 'qvitQualityIndex');
 });
 
+test('DQ-181 reads detail when opening it with a hidden histogram indicator', async () => {
+  for (const options of [{detail_open: true}, {detail_search: 'Test value'}]) {
+    const ui = qualityFixture({ready: true, lockableHistogram: true, detailValues: ['Test value']});
+    const configured = succeeded(await ui.run({action: 'configure', indicators: {qvitHistogram: false}})).output;
+    assert.equal(configured.settings.indicators.qvitHistogram, false);
+    assert.equal(configured.detail_open, false);
+
+    const {detail, histogram, detail_open} = succeeded(await ui.run({
+      action: 'inspect', field: 'Text', histogram_open: true, ...options, return_to_scenario: false,
+    })).output;
+    assert.equal(detail_open, true);
+    assert.equal(histogram.rows.length, 2);
+    assert.equal(detail.row_count, 1);
+    assert.deepEqual(detail.rows, [{Text: 'Test value', Amount: '0,00'}]);
+    assert.equal(detail.search, options.detail_search ?? null);
+  }
+});
+
 for (const detail_open of [undefined, true, false]) {
   test(`DQ-181 requests the hidden histogram metric with detail already open (detail_open: ${detail_open})`, async () => {
     const ui = qualityFixture({ready: true, lockableHistogram: true});

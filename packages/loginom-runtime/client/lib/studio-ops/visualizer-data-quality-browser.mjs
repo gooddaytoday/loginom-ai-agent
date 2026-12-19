@@ -427,7 +427,7 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
       : position?.record === row
         && (position.column?.dataIndex === metric || id(position.column)?.endsWith(metric.slice(4)));
     if (!focused && !matches) return null;
-    const detailStaysOpen = fieldOnly && arg.detailOpen !== false && panelOpen('pnlPreview');
+    const detailStaysOpen = fieldOnly && (arg.detailOpen === true || arg.detailOpen !== false && panelOpen('pnlPreview'));
     const clickedMetric = detailStaysOpen
       ? quality.indicators.find(ind => column?.dataIndex === ind || id(column)?.endsWith(ind.slice(4))) ?? null
       : null;
