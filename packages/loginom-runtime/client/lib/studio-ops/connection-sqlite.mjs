@@ -155,7 +155,7 @@ async function configureSqlite({page,patch,initial,read,wait,remaining,safeDatab
   const titleReady=settings=>settings.label_mode!=='auto' || settings.title===(settings.database || 'SQLite');
   let settings=initial;
   // Apply the label mode before editing a custom title.
-  const deferred=dedicated && Object.hasOwn(patch,'single_session');
+  const deferred=Object.hasOwn(patch,'single_session');
   const keys=[...Object.keys(initial).filter(key=>key!=='title' && (!deferred || key!=='single_session')),'title'];
   if (deferred && patch.single_session) keys.push('single_session');
   if (deferred && !patch.single_session) {
@@ -309,12 +309,18 @@ function sqliteSurface({task,phase,args,field,native,selector,exact,opening,wiza
         const grid=exact('OpenDialogForm;pnlFileStorage');
         const filter_value=filter?.getValue?.(), filter_label=filter?.getRawValue?.(), path_kind=path?.getRawValue?.();
         if (!grid || !dialog.contains(grid) || ![filter_value,filter_label,path_kind].every(v=>typeof v==='string')) return null;
+        const gridCmp=native(grid), gridStore=gridCmp?.getStore?.();
+        if (!gridStore || gridStore.isLoading?.() || gridStore.isLoaded?.() === false) return null;
+        const gridView=gridCmp.getView?.();
         const visible_files=ui.all('[data-tid*=";colName_"]',grid).flatMap(cell=>{
           const name=ui.text(cell);
-          if (!name || /[\/\\]/u.test(name)) return [];
+          if (!name || name==='.' || name==='..' || /[\/\\]/u.test(name)) return [];
+          const row=gridView?.findItemByChild?.(cell) ?? cell.closest('[data-recordid]');
+          const record=row && gridView?.getRecord?.(row);
+          if (record?.data?.type===2 || record?.data?.IsDirectory===true) return [];
           const type=/\.([a-z0-9]+)$/iu.exec(name)?.[1]?.toLowerCase() ?? '';
           return [{name,type}];
-        });
+        }).sort((a,b)=>a.name.localeCompare(b.name));
         return {filter_value,filter_label,path_kind,visible_files};
       }
       const cancel=args.control==='cancel';

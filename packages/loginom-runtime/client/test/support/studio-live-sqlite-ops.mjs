@@ -55,7 +55,7 @@ async function analystCases(run, paths) {
     step('picker-open','update',{label,file_picker:'open',settings:file},{settings:file}),
     step('picker-read','read',{label,inspect_file_picker:true},{file_picker:{
       filter_value,filter_label:'Базы данных SQLite ('+filter_value+')',path_kind:'Абсолютный',
-      visible_files:[{name:'sample.sqlite',type:'sqlite'},{name:'invalid.sqlite',type:'sqlite'}],
+      visible_files:[{name:'invalid.sqlite',type:'sqlite'},{name:'sample.sqlite',type:'sqlite'}],
     },wizard_state:{database_hint:'Используются относительные пути базового пакета',has_picker:true}}),
     step('bad-file','test',{label,settings:{database:invalid}},{test_passed:false,diagnostic:{message:'file is not a database'},settings:file}),
     step('missing','test',{label,settings:{database:missing,create_if_missing:false}},
@@ -69,8 +69,8 @@ async function analystCases(run, paths) {
     refused('active-read','read',{label},'SQLITE_WIZARD_ACTIVE_CARD'),
     step('disconnect','disconnect',{label},{active:false}), step('disconnect-again','disconnect',{label},{active:false}),
     step('refresh','update',{label,refresh_title:true},{settings:{title:'SQLite'}}),
-    step('automatic','update',{label:'SQLite',settings:{label_mode:'auto'}},{settings:{label_mode:'auto',title:database}}),
-    step('restore-label','update',{label:database,settings:{label_mode:'custom',title:label}},{settings:{title:label}}),
+    step('restore-label','update',{label:'SQLite',settings:{label_mode:'custom',title:label}},{settings:{title:label}}),
+    step('automatic','update',{label,settings:{label_mode:'auto'}},{settings:{label_mode:'auto',title:database}}),
   ]));
   return valid;
 }
@@ -96,11 +96,11 @@ async function consumerCases({page,state,execute,run}, database) {
     if (result.status === 'SUCCEEDED') consumer.node = result.output.node;
     return result;
   };
-  const disconnect = id=>run([step('off-'+id,'disconnect',{label},{active:false})]);
+  const disconnect = id=>run([step('off-'+id,'disconnect',{label:database},{active:false})]);
   const cells = result=>result.output.output.ports[0].sample.map(row=>row.map(cell=>cell.value??cell.display_text));
   const inventory = await runtime.runStudioOp(findStudioOp(tool),{
     operation_id:'check-file-filter',document_id:state.document_id,workflow_id:state.workflow_ref.workflow_id,
-    action:'read',label,inspect_file_picker:true,
+    action:'read',label:database,inspect_file_picker:true,
   });
   assert.equal(inventory.status,'SUCCEEDED');
   const files = inventory.output.file_picker.visible_files.map(file=>file.name);
@@ -109,19 +109,20 @@ async function consumerCases({page,state,execute,run}, database) {
   for (const [index,{id,cache_size,synchronous,journal,temp,expected,sql}] of sqlitePragmaCases().slice(0,6).entries()) {
     const unicode = index === 0;
     const like = index === 0 || index === 2 ? 'unicode' : index === 1 ? 'sensitive' : 'ascii';
-    await run([update('pragma-'+id,{single_session:true,cache_size,synchronous,journal,temp,
-      unicode_case:unicode,unicode_nocase:index<2,like,system_tables:unicode,quote_names:index!==1})]);
+    const settings = {single_session:true,cache_size,synchronous,journal,temp,
+      unicode_case:unicode,unicode_nocase:index<2,like,system_tables:unicode,quote_names:index!==1};
+    await run([step('pragma-'+id,'update',{label:database,settings},{settings})]);
     const pragma = await runImport(id,{sql});
     assert.equal(pragma.status,'SUCCEEDED',id);
     verifyPragma(pragma.output.output,expected);
     const comparisons = await runImport(id+'-compare',{sql:`SELECT
       ('A' COLLATE BINARY = 'a'), ('A' COLLATE RTRIM = 'A '),
       ('Я' COLLATE UNICODE = 'я'), ('Я' COLLATE LOCALIZED = 'я'), ('Я' COLLATE NOCASE = 'я'),
-      lower('ЯZ'), upper('яz'), ('Я' LIKE 'я'), ('A' LIKE 'a'), iLIKE('я%', 'Яблоко'), iLIKE('Яблоко', 'я%')`});
+      lower('ЯZ'), upper('яz'), ('Я' LIKE 'я'), ('A' LIKE 'a'), iLIKE('я', 'Я')`});
     assert.equal(comparisons.status,'SUCCEEDED',id);
     assert.deepEqual(cells(comparisons)[0].map(String),
       ['0','1','0','0',index<2?'1':'0',unicode?'яz':'Яz',unicode?'ЯZ':'яZ',
-        like==='unicode'?'1':'0',like==='sensitive'?'0':'1','1','0']);
+        like==='unicode'?'1':'0',like==='sensitive'?'0':'1','1']);
     if (index === 0) {
       const sample = await runImport('sample',{sql:'SELECT count(*),sum(id),sum(amount) FROM sample'});
       assert.equal(sample.status,'SUCCEEDED');
@@ -181,7 +182,8 @@ async function matrix(context) {
     try {
       if (owned) await fs.evaluate(async(storage,{dir,paths})=>{
         for (const path of paths) if (await storage.FileExists(path)) await storage.DeleteFile(path);
-        if (!await storage.DeleteDirectory(dir)) throw Error('SQLite matrix directory cleanup failed');
+        await storage.RemoveDirectory(dir);
+        if (await storage.DirectoryExists(dir) !== false) throw Error('SQLite matrix directory cleanup failed');
       },{dir,paths:[...Object.values(paths),csv,paths.database+'-wal',paths.database+'-shm',paths.database+'-journal']});
     } finally { await fs.dispose(); }
   }

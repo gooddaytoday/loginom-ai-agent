@@ -239,18 +239,34 @@ function sqliteConnectionSurface(task, runtime, guid, safeDatabase, driver) {
       return {names:providers.map(ui.text),collapsed:!expanded};
     }
     if (phase === 'expand') return !expanded && selector(expander);
-    const store = ext.GetStoreSource(view.Store);
-    const readRows = () => ui.readCompleteStoreRows(store);
+    const store = view.Store;
+    const storeReady = () => store && !store.isLoading?.() && store.isLoaded?.() !== false &&
+      !store.getRemoteFilter?.() && !store.isBufferedStore && !store.getProxy?.()?.enablePaging;
+    if (!storeReady()) return null;
+    const source = ext.GetStoreSource(store);
+    const readRows = () => {
+      const incomplete = {complete:false,items:[]};
+      const result = ui.readCompleteStoreRows(source,{maxItems:200});
+      if (result.complete) return result;
+      // Studio can return an Ext collection without load tracking for a local store.
+      if (result.reason !== 'store_not_loaded' || source.isLoaded !== undefined ||
+        source.complete !== undefined || source.loadCount !== undefined || source.isFiltered?.()) return incomplete;
+      const range = source.getRange?.();
+      if (!Array.isArray(range) || range.length !== source.getCount?.() || range.length > 200 ||
+        source.getTotalCount?.() > range.length || (store.getTotalCount?.() ?? store.totalCount) > range.length) return incomplete;
+      return {complete:true,items:[...range]};
+    };
     const snapshot = readRows();
-    if (!snapshot.complete || view.Store.isLoading?.() || view.Store.getRemoteFilter?.()) return null;
+    if (!snapshot.complete) return null;
     const rows = await Promise.all(snapshot.items.map(async ({data})=>({
       connection_id:await id(data.Data), label:data.Title, database:data.ConnectionPath,
       sqlite:data.IconCls === 'bg-vendor-icon-sqliteunidacdbconnection',
       status:['untested','on','off','error'][data.ConnectionStatus], active:data.ConnectionStatus === 1,
     })));
     guard();
+    if (!stable() || view.Store !== store || !storeReady() || ext.GetStoreSource(store) !== source) return null;
     const currentRows = readRows();
-    if (!stable() || ext.GetStoreSource(view.Store) !== store || !currentRows.complete ||
+    if (!currentRows.complete ||
       currentRows.items.length !== rows.length || currentRows.items.some((record,i)=>record !== snapshot.items[i]) ||
       rows.some(row=>!row.connection_id || !row.status || typeof row.label !== 'string') ||
       new Set(rows.map(row=>row.connection_id)).size !== rows.length) return null;
@@ -284,10 +300,15 @@ async function runSqlite(page, task, runtime, poll, surface, receipt, guid, safe
   const capture = (phase,args)=>state.handle.evaluateHandle((fn,input)=>fn(...input),[phase,args]);
   const remaining = ()=>Math.max(1, Math.min(5000, task.deadline-Date.now()-(state.restoring?0:9000)));
   const wait = fn=>poll(page,Date.now()+remaining(),fn);
+  const stage = phase=>{ if (!state.restoring) state.phase = phase; };
+  const waitAt = (phase,fn = ()=>read(phase))=>{
+    stage(phase);
+    return wait(fn);
+  };
   const where = ()=>read('where');
-  const at = location=>wait(async()=>await where() === location && await read('quiet'));
+  const at = location=>waitAt(location,async()=>await where() === location && await read('quiet'));
   const gesture = async (phase,args = {},{opening,method = 'click',mutation,beforeClick} = {})=>{
-    if (!state.restoring) state.phase = phase;
+    stage(phase);
     const get = async()=>{
       const value = await read(phase,args,opening);
       return typeof value === 'string' ? value : value?.selector;
@@ -307,8 +328,8 @@ async function runSqlite(page, task, runtime, poll, surface, receipt, guid, safe
     }
     await at('module');
   };
-  const rows = ()=>wait(()=>read('rows'));
-  const settings = ()=>wait(()=>read('sqliteSettings'));
+  const rows = ()=>waitAt('rows');
+  const settings = ()=>waitAt('sqliteSettings');
   const same = (left,right)=>JSON.stringify(left) === JSON.stringify(right);
   const close = async()=>{
     await gesture('close',{}, {beforeClick:()=>read('armClose')});
@@ -343,10 +364,10 @@ async function runSqlite(page, task, runtime, poll, surface, receipt, guid, safe
     } finally { await holder.opening?.dispose(); }
   };
   const providers = async()=>{
-    const current = await wait(()=>read('providers'));
+    const current = await waitAt('providers');
     if (!current.collapsed) return current.names;
     await gesture('expand');
-    return await wait(async()=>{
+    return await waitAt('providers',async()=>{
       const next = await read('providers');
       return next && !next.collapsed ? next.names : null;
     });
