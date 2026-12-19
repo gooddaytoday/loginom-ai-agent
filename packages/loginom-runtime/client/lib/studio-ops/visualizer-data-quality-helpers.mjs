@@ -231,9 +231,13 @@ export async function qualityCardSurface(rt, {task, step, arg, port, view}, oper
   if (step === 'remember' || step === 'recover') {
     const proof = prepare.qualityProof;
     const result = step === 'remember' ? arg : proof?.result;
-    need(result && matches && (clear() || quietRead()) && binding.output.FGuid === result.output.port_guid
+    need(result && matches && binding.output.FGuid === result.output.port_guid
       && (result.output.returned_to_scenario ? onGraph : liveCard && current === result.output.view_guid),
     'Data Quality evidence unavailable');
+    if (!clear() && !quietRead()) {
+      need(step === 'remember', 'Data Quality evidence unavailable');
+      return null;
+    }
     if (step === 'recover') {
       need(proof.id === task.operationId && proof.request === JSON.stringify(q), 'Data Quality receipt changed');
       return result;
