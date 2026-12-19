@@ -19,13 +19,12 @@ test('dedicated SQLite tool exposes only analyst actions and rejects invalid set
   assert.throws(() => op.prepare({...request, settings:{login_prompt:false}}, context), /SQLITE_SAVED_PASSWORD_UNSUPPORTED/);
 });
 
-function connectionsFixture(readOnly) {
-  const fixture = createStudioFixture({readOnly});
+function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missingDatabase} = {}) {
+  const fixture = createStudioFixture({readOnly, packagePath});
   const {workflow,pkg,controller,document,globals,makeStore,workspaceContext} = fixture;
   const addElement = (...args) => {
     const element = fixture.addElement(...args), matches = element.matches.bind(element);
     element.matches = selector => {
-      if (selector.startsWith('#')) return element.id === selector.slice(1);
       const operators = [...selector.matchAll(/\[data-tid([*^$])="([^"]*)"\]/g)];
       if (!operators.length) return matches(selector);
       const value = element.getAttribute('data-tid') ?? '';
@@ -68,6 +67,113 @@ function connectionsFixture(readOnly) {
     controller.Node.data.node = node;
     controller.FController = view;
   };
+  if (savedSqlite) {
+    const record = {
+      data:{Title:savedSqlite.DatabasePath,IconCls:'bg-vendor-icon-sqliteunidacdbconnection',ConnectionStatus:0,
+        ConnectionPath:savedSqlite.DatabasePath,Data:{Guid:'10000000-0000-4000-8000-000000000003'}},
+    };
+    records.push(record);
+    Object.assign(store,makeStore(records));
+    const row = action(listRoot,'SQLite;row',record.data.Title,()=>{ selected = [record]; });
+    let selected = [], saved = {SingleConnectionMode:false,ClearPoolOnDeactivate:false,...savedSqlite};
+    listView.ListView = {getNode:()=>row,getRecord:()=>record};
+    globals.bg.ext.GetSelectedGridRecords = ()=>selected;
+    const wizardNode = {ParentNode:{ParentNode:connections,FConnectionNode:record.data.Data,Guid:record.data.Data.Guid}};
+    action(listRoot,'Example;tbrActions;btnConfigConnection','Настроить',()=>{
+      const base = ids.prefix+';WizardModelConnectionForm';
+      const draft = {...saved};
+      const wizard = addElement(document.body,'div',{tid:base});
+      const field = (name,ext)=>addElement(wizard,'div',{tid:base+';'+name,ext});
+      const editor = name=>name.startsWith('fld') || name.startsWith('cbx') ? name : 'ped'+name+';ValueControl';
+      const useValue = name=>({getValue:()=>draft[name],disabled:false});
+      const choices = {
+        cbxConnectionTitleMode:['Автоматическая метка','Пользовательская метка'],
+        PragmaSynchronous:['По умолчанию','Отключена','Нормальный','Полная','Экстра'],
+        PragmaJournalMode:['По умолчанию','Удаление файла','Очистка содержимого','Обнуление заголовка','Хранение в памяти','Упреждающая запись'],
+        PragmaTempStore:['По умолчанию','Файловая система','Оперативная память'],
+        LikeMode:['Без учёта регистра ASCII символов','С учётом регистра','Без учёта регистра Unicode'],
+      };
+      for (const [name,labels] of Object.entries(choices)) {
+        const values = labels.map(label=>({get:()=>label}));
+        const options = makeStore(values);
+        field(editor(name),{getStore:()=>options,getSelection:()=>values[0],getRawValue:()=>labels[0]});
+      }
+      field('fldLabel',{getValue:()=>draft.DatabasePath});
+      field('fldDescription',{getValue:()=>''});
+      field(editor('PragmaCacheSize'),{getValue:()=>0});
+      const timeout = useValue('BusyTimeout'), clearPool = useValue('ClearPoolOnDeactivate');
+      clearPool.disabled = draft.SingleConnectionMode;
+      const input = (name,control,parse)=>{
+        const host = field(editor(name),control);
+        const node = addElement(host,'input',{tid:base+';'+editor(name)+';input'});
+        node.value = String(draft[name]);
+        node.commit = ()=>{ draft[name] = parse(node.value); };
+        fixture.components.get(host.id).inputEl = {dom:node};
+        return fixture.components.get(host.id);
+      };
+      const timeoutControl = input('BusyTimeout',timeout,Number);
+      input('DatabasePath',useValue('DatabasePath'),String);
+      const checkbox = (name,control,toggle)=>{
+        const host = field(editor(name),control);
+        const node = action(host,base+';'+editor(name)+';checkbox',name,toggle);
+        const component = fixture.components.get(host.id);
+        component.displayEl = {dom:node};
+        return component;
+      };
+      const poolControl = checkbox('ClearPoolOnDeactivate',clearPool,()=>{
+        draft.ClearPoolOnDeactivate = !draft.ClearPoolOnDeactivate;
+      });
+      checkbox('SingleConnectionMode',useValue('SingleConnectionMode'),()=>{
+        draft.SingleConnectionMode = !draft.SingleConnectionMode;
+        timeoutControl.disabled = !draft.SingleConnectionMode;
+        poolControl.disabled = draft.SingleConnectionMode;
+      });
+      for (const name of ['InMemoryDB','WithoutClient','CreateDBIfNotExists','NoCaseAsUnicode','LowUpUnicode',
+        'SystemTables','QuotedObjectNames','UseEncryption','LoginPrompt']) {
+        field(editor(name),{ getValue:()=>draft[name] ?? false });
+      }
+      const leave = ()=>{
+        wizard.remove();
+        nav(connections,listView);
+      };
+      action(wizard,base+';btnClose','Закрыть',()=>{
+        if (Object.keys(draft).every(key=>draft[key] === saved[key])) return leave();
+        const confirmation = fixture.showCloseConfirm(wizard);
+        const box = fixture.components.get(confirmation.dialog.id);
+        box.cfg = {};
+        globals.Ext.Msg = box;
+        confirmation.yesButton.onClick = ()=>{
+          confirmation.mask.remove();
+          confirmation.dialog.remove();
+          leave();
+        };
+      });
+      const done = action(wizard,base+';btnDone','Готово',()=>{
+        assert.equal(done.textContent,'Готово');
+        if (missingDatabase && draft.DatabasePath === missingDatabase && !draft.CreateDBIfNotExists) {
+          done.textContent = 'Всё равно продолжить';
+          const warning = `Файл «${missingDatabase}» не найден`;
+          const details = action(wizard,base+';btnError','Подробнее...',()=>{
+            const dialog = fixture.showErrorDialog(warning);
+            dialog.textContent = warning;
+            const ok = action(dialog,'msgbox;tlb;ok','OK',()=>dialog.remove(),{disabled:false});
+            addElement(dialog,'button',{tid:'msgbox;btnDetais'});
+            const box = fixture.components.get(dialog.id);
+            box.cfg = {title:'Loginom 7.4.2'};
+            box.msgButtons = {ok:fixture.components.get(ok.id)};
+            globals.bg.ext.errormessage = {ErrorMsg:{FInstance:{FMessageBox:box}}};
+          });
+          details.setAttribute('data-qtip',warning);
+          return;
+        }
+        saved = draft;
+        record.data.Title = draft.DatabasePath;
+        record.data.ConnectionPath = draft.DatabasePath;
+        leave();
+      },{disabled:false});
+      nav(wizardNode,{FModelNode:record.data.Data});
+    });
+  }
   action(document.body,ids.prefix+';cnrNaviMode;b.s_module','Module',()=>nav(module,moduleView),{_node:{data:{node:module}}});
   action(moduleRoot,'Example;ListView;headercontainer;title_Connections','Подключения',()=>nav(connections,listView));
   action(moduleRoot,'Example;ListView;headercontainer;title_Scenario','Scenario',()=>nav(workflow,scenarioView));
@@ -84,19 +190,30 @@ function connectionsFixture(readOnly) {
   globals.CSS = {escape:value=>value};
   const page = {
     ...fixture.page,
+    waitForTimeout:ms=>new Promise(resolve=>setTimeout(resolve,ms)),
     evaluateHandle:async expr=>wrap(runInNewContext(expr,globals)),
     locator(selector) {
+      const get = ()=>{
+        const node = selector.startsWith('#') ? fixture.components.get(selector.slice(1))?.el.dom
+          : document.querySelectorAll(selector)[0];
+        assert.ok(node?.isConnected,selector);
+        return node;
+      };
       const click = ({trial} = {}) => {
-        const node = document.querySelectorAll(selector)[0];
+        const node = get();
         assert.ok(node?.onClick, selector);
         if (!trial) { gestures.push(node.textContent || 'Expand'); node.onClick(); }
       };
-      return {click,dblclick:click};
+      return {
+        click,dblclick:click,
+        fill(value) { get().value = value; },
+        press(key) { assert.equal(key,'Tab'); get().commit(); },
+      };
     },
   };
   const runtime = createActionRuntime({
     ...workspaceContext,pinned:{actions:new Map(),selectors:new Map()},
-    execute:code=>runInNewContext(code)(page),
+    execute:code=>runInNewContext(code)(page),onRecord,
   });
   return {runtime,gestures,controller,workflow};
 }
@@ -113,6 +230,21 @@ test('provider inspection expands the database tree and restores a read-only sce
   await assert.rejects(fixture.runtime.runStudioOp(op,{...scope,operation_id:'create',action:'create'}),/writable/);
 });
 
+test('provider inspection keeps the saved package path out of every journal record', async () => {
+  const packagePath = '/<user>/secret-dir/sample.lgp';
+  const records = [];
+  const fixture = connectionsFixture(true, {packagePath, onRecord: record => records.push(record)});
+  const result = await fixture.runtime.runStudioOp(findStudioOp('dock_connection_sqlite'), {
+    document_id:'doc-1',workflow_id:'wf-1',operation_id:'saved-providers',action:'check_provider',
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.ok(records.some(record => record.phase === 'studio_op_admitted'));
+  assert.ok(records.some(record => record.phase === 'studio_op_completed'));
+  for (const record of records) {
+    assert.ok(!JSON.stringify(record).includes(packagePath), `Package path leaked in ${record.phase}`);
+  }
+});
+
 test('read refuses an active SQLite card without selecting or disconnecting it', async () => {
   const fixture = connectionsFixture(false), op = findStudioOp('dock_connection_sqlite');
   const result = await fixture.runtime.runStudioOp(op,{
@@ -122,6 +254,45 @@ test('read refuses an active SQLite card without selecting or disconnecting it',
   assert.equal(result.error.code,'SQLITE_WIZARD_ACTIVE_CARD');
   assert.equal(result.cleanup_complete,true);
   assert.deepEqual(fixture.gestures,['Module','Подключения','Module','Scenario']);
+});
+
+test('update reports a missing database warning, closes its details, and discards the edit', async () => {
+  const missingDatabase = '/fixture/private/missing.db';
+  const originalDatabase = '/fixture/existing.db';
+  const fixture = connectionsFixture(false, {
+    savedSqlite:{DatabasePath:originalDatabase,BusyTimeout:27},
+    missingDatabase,
+  });
+  const op = findStudioOp('dock_connection_sqlite');
+  const scope = {document_id:'doc-1',workflow_id:'wf-1',label:originalDatabase};
+  const result = await fixture.runtime.runStudioOp(op, {
+    ...scope,operation_id:'missing-database',action:'update',
+    settings:{database:missingDatabase,create_if_missing:false},
+  });
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result.error));
+  assert.equal(result.error.code,'SQLITE_WIZARD_WARNING',JSON.stringify({error:result.error,gestures:fixture.gestures}));
+  assert.equal(result.cleanup_complete,true);
+  assert.deepEqual(result.output.diagnostic,{message:'Файл не найден',has_technical_details:true});
+  assert.ok(!JSON.stringify(result).includes(missingDatabase));
+  assert.ok(fixture.gestures.includes('OK'));
+  assert.equal(fixture.controller.Node.data.node,fixture.workflow);
+  assert.equal(fixture.gestures.filter(gesture=>gesture === 'Настроить').length,2);
+});
+
+test('update applies timeout and clear pool across both single-session transitions', async () => {
+  const fixture = connectionsFixture(false, {
+    savedSqlite:{DatabasePath:'Demo',InMemoryDB:true,SingleConnectionMode:true,BusyTimeout:27},
+  });
+  const op = findStudioOp('dock_connection_sqlite');
+  const scope = {document_id:'doc-1',workflow_id:'wf-1',label:'Demo',action:'update'};
+  for (const [operation_id,settings] of [
+    ['single-session-off',{single_session:false,timeout:42,clear_pool:true}],
+    ['single-session-on',{single_session:true,clear_pool:false,timeout:15}],
+  ]) {
+    const result = await fixture.runtime.runStudioOp(op, {...scope,operation_id,settings});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+    for (const [key,value] of Object.entries(settings)) assert.equal(result.output.settings[key],value,key);
+  }
 });
 
 test('blank create adds one inactive card and repeats only the receipt on the same operation ID', async () => {

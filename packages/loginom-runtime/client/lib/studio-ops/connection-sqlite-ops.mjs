@@ -96,7 +96,8 @@ export const connectionSqliteOp = {
     if (typeof readOnly !== 'boolean') throw Error('Studio package access is unknown.');
     const prepared = prepareStudioScenario(request, context, {writable, extraTask:{sqliteWizard:true,writable,readOnly}});
     const {document_id, workflow_id, action, connection_id} = prepared.parameters;
-    return {...prepared, parameters:{document_id, workflow_id, action, ...(connection_id && {connection_id})}};
+    return {...prepared, checkpoint:{...prepared.checkpoint, packagePath:null},
+      parameters:{document_id, workflow_id, action, ...(connection_id && {connection_id})}};
   },
   browserCode(task) {
     return `(${runSqlite})(page,${JSON.stringify(task)},${studioBrowserRuntime},${pollStudioUntil},${sqliteConnectionSurface},${makeStudioReceipt},${guid},${sqliteValue},${sqliteCode()})`;
@@ -120,7 +121,8 @@ export const connectionSqliteOp = {
   },
   redactForLog(outcome) {
     const {label, settings, tested_settings, file_picker, trial_title, ...output} = outcome.output ?? {};
-    return {...outcome, output};
+    const checkpoint = outcome.checkpoint;
+    return {...outcome, ...(checkpoint && {checkpoint:{...checkpoint, packagePath:null}}), output};
   },
 };
 
@@ -175,11 +177,16 @@ function sqliteConnectionSurface(task, runtime, guid, safeDatabase, driver) {
       globalThis.Ext.Msg?.cfg !== state.close.prior) return selector(ui.findCloseConfirmDialog({prep,ownedWizard:wizard})?.yesButton);
     if (phase === 'detailsOK' && wizard && state.details?.wizard === wizard) {
       const [dialog] = dialogs, box = errorBox(), ok = box?.msgButtons?.ok?.el?.dom;
-      if (dialogs.length !== 1 || dialog !== box?.el?.dom || box.cfg === state.details.prior ||
-        !ui.text(dialog).includes('Не указана строка подключения') ||
+      if (dialogs.length !== 1 || dialog !== box?.el?.dom || !box.cfg || box.cfg === state.details.prior ||
         ui.classifyOverlays({prep,ownedWizard:wizard,expectedModal:dialog}).hasBlockingOverlay) return null;
       const button = ok && dialog.contains(ok) && ui.text(ok) === 'OK' && selector(ok);
-      return button ? {selector:button,has_technical_details:Boolean(inside(dialog,'btnDetais'))} : null;
+      if (!button) return null;
+      // Studio can include private paths in both the tooltip and the dialog.
+      const detail = ui.text(dialog) + ' ' + (field('btnError')?.getAttribute('data-qtip') ?? '');
+      const message = /Не указана строка подключения/iu.test(detail) ? 'Не указана строка подключения'
+        : /не найден|не существует|no such file|not found|does not exist/iu.test(detail) ? 'Файл не найден'
+        : 'Предупреждение мастера SQLite';
+      return {selector:button,diagnostic:{message,has_technical_details:Boolean(inside(dialog,'btnDetais'))}};
     }
     if (phase === 'fieldValidation' && wizard && opening?.wizard === wizard && dialogs.length === 1) {
       const [dialog] = dialogs, box = ui.native(dialog), button = box?.msgButtons?.ok?.el?.dom;
@@ -203,7 +210,7 @@ function sqliteConnectionSurface(task, runtime, guid, safeDatabase, driver) {
       if (phase === 'details') {
         const button = field('btnError');
         return ui.text(field('btnDone')) === 'Всё равно продолжить' && ui.text(button) === 'Подробнее...' &&
-          button?.getAttribute('data-qtip') === 'Не указана строка подключения' ? selector(button) : null;
+          selector(button);
       }
       if (phase.startsWith('sqlite')) return adapt(wizardCard.FConnectionNode);
     }
@@ -462,16 +469,15 @@ async function runSqlite(page, task, runtime, poll, surface, receipt, guid, safe
       }
       if (result === 'warning') {
         if (!p.accept_empty) {
-          const message = 'Не указана строка подключения';
           await gesture('details',{}, {beforeClick:()=>read('armDetails')});
-          const details = await wait(()=>read('detailsOK'));
+          const {diagnostic} = await wait(()=>read('detailsOK'));
           await gesture('detailsOK');
           await close();
           await open(id);
           if (!same(await settings(),initial)) throw Error('SQLite warning did not preserve the original settings');
           await close();
           state.effect = effectBeforeSubmit;
-          state.output.diagnostic = {message,has_technical_details:details.has_technical_details};
+          state.output.diagnostic = diagnostic;
           throw refusal('SQLITE_WIZARD_WARNING');
         }
         await gesture('sqliteAcceptEmpty',{target,settings:trial},{mutation:true});

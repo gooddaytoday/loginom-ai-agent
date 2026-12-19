@@ -158,7 +158,12 @@ async function configureSqlite({page,patch,initial,read,wait,remaining,safeDatab
   const deferred=dedicated && Object.hasOwn(patch,'single_session');
   const keys=[...Object.keys(initial).filter(key=>key!=='title' && (!deferred || key!=='single_session')),'title'];
   if (deferred && patch.single_session) keys.push('single_session');
-  if (deferred && !patch.single_session) keys.unshift('single_session');
+  if (deferred && !patch.single_session) {
+    keys.unshift('single_session');
+    // Studio disables BusyTimeout as soon as single-session mode is turned off.
+    if (initial.single_session && Object.hasOwn(expected,'timeout'))
+      keys.unshift(...keys.splice(keys.indexOf('timeout'),1));
+  }
   for (const key of keys) {
     if (key==='database' && picker) {
       stage('sqlite_picker');
