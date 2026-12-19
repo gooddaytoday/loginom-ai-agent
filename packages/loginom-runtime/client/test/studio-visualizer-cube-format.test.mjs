@@ -220,6 +220,19 @@ test('date preset verification waits for the grid to load after reopening', asyn
   assert.ok(ui.elapsed() > 0);
 });
 
+test('a date preset is confirmed when an unchanged fact gets a new index on reopening', async () => {
+  const ui = activeCube({ singleFact: true, renumberFactsOnReopen: true });
+  const date_format = 'DD MMMM YYYY';
+  const result = await ui.run({ action: 'configure', targets: [{ ...day, date_format }] });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(ui.applies(), 1);
+  assert.equal(ui.dialogOpens(), 2);
+  assert.equal(result.output.dimensions.find(row => row.name === 'Day').date_format, date_format);
+  assert.deepEqual(result.output.facts.map(({ fact, agg, display, decimals }) => [fact, agg, display, decimals]),
+    [['Amount', 1, 0, 0]]);
+  assert.equal(result.output.rendered[0].text, '01 января 2025');
+});
+
 test('a date mask and its reset work while the disabled date grid has an ExtJS mask', async () => {
   const ui = activeCube({ dateGridMask: true });
   const custom_format = 'YYYY-MM-DD';
@@ -307,6 +320,7 @@ function activeCube({
   wrongColour = false, singleFact = false, rejectMaskOnServer = false, emptyDimensionMask = false,
   exponentialFact = false, periodFormat = {}, sparseFactRows = false, initialMaskMs = 0, paused = false,
   scroll = null, regionMask = false, dateGridMask = false, delayDatePresetsOnReopen = false,
+  renumberFactsOnReopen = false,
 } = {}) {
   const fixture = createStudioFixture();
   const { controller, document, globals, workflow, workspaceContext, prepReceipt, addElement } = fixture;
@@ -462,12 +476,15 @@ function activeCube({
     };
     return {
       ...dom(tab), table: { ...dom(tableEl), getSelectionModel: () => selection, getStore: () => store }, editor,
-      open(delayDatePresets) {
+      open(delayDatePresets, renumberFacts) {
         selected = null;
         setDisabledMask(formatFields, false);
         setDisabledMask(dateGridEl, false);
         draft = structuredClone(data);
-        records.forEach((record, index) => { record.data.DisplayFormat = draft[index].date_format ?? '0'; });
+        records.forEach((record, index) => {
+          record.data.DisplayFormat = draft[index].date_format ?? '0';
+          if (fact && renumberFacts) record.data.Index++;
+        });
         editor.FDateFormatStore = null;
         dateStore = { getCount: () => 0, findRecord: () => undefined };
         const loadDatePresets = () => { dateStore = editor.FDateFormatStore = presetStore; };
@@ -534,7 +551,8 @@ function activeCube({
   let applies = 0, dialogOpens = 0;
   const openFormat = () => {
     dialogOpens++;
-    tabs.forEach(tab => tab.open(delayDatePresetsOnReopen && dialogOpens === 2));
+    tabs.forEach(tab => tab.open(delayDatePresetsOnReopen && dialogOpens === 2,
+      renumberFactsOnReopen && dialogOpens > 1));
     dialog.style.display = '';
   };
   btn(cube, cubeTid + ';btnFormatCube', 200, openFormat);

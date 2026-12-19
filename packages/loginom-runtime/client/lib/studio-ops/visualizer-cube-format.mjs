@@ -238,7 +238,7 @@ async function runCubeFormat(page, task, runtime, poll, evaluate, surface, open,
         if (!actual) return false;
         const patch = patches.get(targetKey(row));
         const values = patch ? expected(patch, row) : Object.fromEntries(
-          Object.entries(row).filter(([field]) => field !== 'sample_result'));
+          Object.entries(row).filter(([field]) => field !== 'sample_result' && field !== 'index'));
         return Object.entries(values).every(([field, value]) => actual[field] === value);
       });
       const staged = await read();
