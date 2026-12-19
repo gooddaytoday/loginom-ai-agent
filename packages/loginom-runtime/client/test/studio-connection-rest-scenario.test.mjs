@@ -1,0 +1,389 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { mkdtempSync, symlinkSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createActionRuntime } from '../lib/executor.mjs';
+import { findStudioOp } from '../lib/studio-ops/registry.mjs';
+import { createStudioFixture } from './support/studio-fixture.mjs';
+
+const op = () => findStudioOp('dock_connection_rest_scenario');
+const scope = { operation_id: 'scenario', document_id: 'doc-1', workflow_id: 'wf-1' };
+const connectionId = 'c0ffee00-1000-4000-8000-000000000001';
+
+test('REST scenario is registered and only observation is admitted in read-only packages', () => {
+  const { workspaceContext } = createStudioFixture({ readOnly: true });
+  assert.equal(op()?.action.action_key, 'connection.rest.scenario');
+  const prepared = op().prepare({ ...scope, action: 'inspect_scenario' }, workspaceContext);
+  assert.equal(prepared.browserTask.parameters.action, 'inspect_scenario');
+  assert.throws(() => op().prepare({ ...scope, action: 'add_derived', connection_id: connectionId }, workspaceContext),
+    /writable prepared Studio scenario/);
+});
+
+test('rejects ambiguous targets, unsafe authentication and force-delete without explicit consent', () => {
+  const { workspaceContext } = createStudioFixture();
+  const invalid = [
+    { action: 'force_delete', connection_id: connectionId },
+    { action: 'force_delete', connection_ids: [connectionId, '{' + connectionId.toUpperCase() + '}'], confirm_force_delete: true },
+    { action: 'force_delete', connection_ids: [], confirm_force_delete: true },
+    { action: 'link_consumer', target_node_id: 'target', source_node_id: 'source', connection_id: connectionId },
+    { action: 'retarget_reference', node_id: 'ref', connection_id: connectionId, clear_source: true },
+    { action: 'update_derived', node_id: 'derived', auth: { mode: 'oauth', token: 'direct' } },
+    { action: 'update_derived', node_id: 'derived', settings: { base_url: 'https://example.invalid/?access_token=fixture' } },
+    { action: 'update_derived', node_id: 'derived', auth: { mode: 'oauth', token_ref: { file: '../fixture' } } },
+    { action: 'update_derived', node_id: 'derived', settings: { timeout_ms: 10 },
+      variable_bindings: { timeout_ms: { mode: 'variable', variable: 'time' } } },
+  ];
+  for (const patch of invalid) assert.throws(() => op().prepare({ ...scope, ...patch }, workspaceContext));
+  const prepare = op().prepare({ ...scope, action: 'update_derived', node_id: 'derived',
+    settings: { base_url: 'https://example.invalid/items' },
+    auth: { mode: 'basic', password_ref: { env: 'LOGINOM_REST_SECRET_FIXTURE' } },
+    variable_bindings: { timeout_ms: { mode: 'variable', variable: 'time' } },
+  }, workspaceContext);
+  assert.deepEqual(prepare.parameters, { document_id: 'doc-1', workflow_id: 'wf-1', action: 'update_derived', node_id: 'derived' });
+});
+
+function scenarioFixture(readOnly = false, twoCards = false) {
+  const f = createStudioFixture({ readOnly });
+  const { controller, workflow, pkg, document, globals, addElement, makeStore } = f;
+  const model = controller.FController;
+  const { workflow_ref: ref } = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
+  ref.navigation_path = [{ label: 'Module A' }, { label: 'Scenario' }];
+  const prefix = ref.prefix;
+  let clock = Date.now(), index = 0, selection = [], selectedCells = [], confirmations = 0;
+  const handlers = new Map(), journal = [];
+  const add = (tid, text, click, ext, root = document.body) => {
+    const element = addElement(root, 'div', { tid, text, ext });
+    element.rect = { x: 30 + 140 * (index % 8), y: 80 + 45 * Math.floor(index++ / 8), width: 120, height: 28 };
+    handlers.set(element, click);
+    return element;
+  };
+  const exposeSelectors = root => {
+    const original = root.querySelectorAll.bind(root);
+    root.querySelectorAll = css => {
+      const match = /^\[data-tid([\^$*])="([^"]*)"\]$/.exec(css);
+      if (!match) return original(css);
+      const method = { '^': 'startsWith', '$': 'endsWith', '*': 'includes' }[match[1]];
+      return original('[data-tid]').filter(el => el.getAttribute('data-tid')[method](match[2]));
+    };
+  };
+  exposeSelectors(document.body);
+  const canvas = add(prefix + ';ModelForm;cmpDiagram');
+  const restIcon = 'bg-vendor-icon-restclientconnection';
+  const module = { ParentNode: pkg, FWorkflowNode: workflow, FConnectionsNode: {} };
+  workflow.ParentNode = module;
+  let referenced = connectionId;
+  const refInterface = {};
+  globals.bg.IBGReferenceNodeComponent = refInterface;
+  globals.safeCast = (component, type) => component.type === type ? component : null;
+  const makeNode = (node, id, label, icon, pairs) => {
+    Object.assign(node, { FGuid: id, FLabel: { FRawValue: label }, FIconCls: icon, FCell: { geometry: { x: index++, y: 10 } } });
+    node.FPorts = [{ FCollection: pairs.map(([FType, FSubType]) => ({
+      parent: node, FType, FSubType, FPortIndex: 0, FCell: { parent: node.FCell },
+    })) }];
+    return node;
+  };
+  class ConnectionReference {}
+  class InheritedNode {}
+  const reference = makeNode(new ConnectionReference(), 'ref', 'Bearer demo-value', restIcon, [[1, 6]]);
+  const referenceData = { Component: { type: refInterface, Engine: {
+    get ReferencedNode() { return referenced && { Guid: referenced }; },
+  } } };
+  reference.GetData = () => referenceData;
+  const derived = makeNode(new InheritedNode(), 'derived', 'Derived', restIcon, [[0, 3], [1, 6]]);
+  derived.GetData = () => ({ VendorModified: Promise.resolve(true) });
+  const target = makeNode({}, 'target', 'REST', 'bg-vendor-icon-restclient', [[0, 6]]);
+  const free = makeNode({}, 'free', 'REST 2', 'bg-vendor-icon-restclient', [[0, 6]]);
+  const [out] = reference.FPorts[0].FCollection, [input] = target.FPorts[0].FCollection;
+  const link = { FGuid: 'link', FSourcePort: out, FTargetPort: input, FCell: { source: out.FCell, target: input.FCell } };
+  const nodes = [reference, derived, target, free], links = [link];
+  model.FDiagram = {
+    FNodes: { FCollection: nodes }, FLinks: { FCollection: links },
+    FmxGraph: { container: canvas, getSelectionCells: () => selectedCells },
+    SelectItems: (nodes, links) => { selectedCells = [...nodes, ...links].map(item => item.FCell); },
+  };
+
+  const records = [{ data: { Data: { Guid: connectionId }, Title: 'REST https://example.invalid/private',
+    ConnectionPath: 'https://example.invalid/private', GeneratedTitle: true, ConnectionStatus: 0, Deletable: false, IconCls: restIcon } }];
+  const otherId = 'c0ffee00-1000-4000-8000-000000000002';
+  if (twoCards) records.push({ data: { Data: { Guid: otherId }, Title: 'Second REST card',
+    ConnectionPath: '', GeneratedTitle: false, ConnectionStatus: 0, Deletable: true, IconCls: restIcon } });
+  globals.bg.ext = { GetStoreSource: store => store, GetSelectedGridRecords: () => selection };
+  class ConnectionsViewWizard {}
+  const listRoot = add(prefix + ';ConnectionsViewWizard');
+  const moduleRoot = add(prefix + ';Module');
+  exposeSelectors(moduleRoot);
+  const moduleView = { FView: { el: { dom: moduleRoot } } };
+  const switchTo = (node, view) => {
+    controller.Node.data.node = node;
+    controller.FController = view;
+    canvas.style.display = node === workflow ? '' : 'none';
+    moduleRoot.style.display = node === module ? '' : 'none';
+    listRoot.style.display = node === module.FConnectionsNode ? '' : 'none';
+  };
+  const listView = Object.assign(new ConnectionsViewWizard(), {
+    FView: { el: { dom: listRoot } },
+  });
+  Object.defineProperty(listView, 'Store', { get: () => makeStore(records) });
+  const row = add(prefix + ';cardRow', '', () => { selection = [...records]; }, null, listRoot);
+  listView.ListView = { getNode: () => row, getRecord: () => records[0] };
+  add(prefix + ';cnrNaviMode;b.s_module', 'Module A', () => switchTo(module, moduleView), { _node: { data: { node: module } } });
+  add(prefix + ';ListView;headercontainer;title_Connections', 'Подключения', () => switchTo(module.FConnectionsNode, listView), null, moduleRoot);
+  add(prefix + ';ListView;headercontainer;title_Scenario', 'Scenario', () => switchTo(workflow, model), null, moduleRoot);
+
+  const dialog = (title, message, yesCaption, confirm) => {
+    const root = addElement(document.body, 'div', { className: 'x-window' });
+    root.rect = { x: 0, y: 0, width: 1280, height: 800 };
+    const close = () => root.remove();
+    globals.Ext.Msg = { el: { dom: root }, cfg: { title, message } };
+    add('msgbox;tlb;yes', yesCaption, () => { confirmations++; confirm(); close(); }, {}, root);
+    add('msgbox;tlb;no', 'Нет', close, {}, root);
+  };
+  add(prefix + ';ConnectionsViewWizard;tbrActions;btnDeleteConnection', '', () => {
+    dialog('Удаление подключения', 'Действительно удалить подключение ' + records[0].data.Title + '?', 'Удалить', () => {
+      records.length = 0;
+      referenced = null;
+      out.FSubType = 0;
+    });
+  }, {}, listRoot);
+  add(prefix + ';ModelForm;btnRemoveSelected', '', () => {
+    dialog('Подтвердить', 'Удалить выделенный узел?', 'Да', () => {
+      assert.deepEqual(selectedCells, [reference.FCell]);
+      nodes.splice(nodes.indexOf(reference), 1);
+      links.length = 0;
+    });
+  }, {});
+  let savedBinding = { mode: 'direct', variable: null };
+  function openDerived() {
+    const base = prefix + ';WizrdMCF', form = base + ';ConnectionWizard';
+    const root = add(base), data = derived.GetData();
+    const owner = { FModelNode: data, ParentNode: workflow };
+    const wizard = { ParentNode: owner };
+    class WizardModelComponentForm {
+      FModelNode = data;
+      FWizardItems = ['ConnectionWizard'];
+      FView = { el: { dom: root } };
+    }
+    const view = new WizardModelComponentForm();
+    const draft = { ...savedBinding };
+    const leave = () => { root.remove(); switchTo(workflow, model); };
+    const field = (name, value) => add(form + ';' + name + ';ValueControl', '', null, { getValue: () => value }, root);
+    for (const [name, value] of Object.entries({ pedURL: 'https://example.invalid/items', pedVerb: 0, pedFieldType: 0,
+      pedRequestContentType: 'application/json', pedResponseContentType: '*/*', pedTimeOut: 1, pedIgnoreCertificateErrors: false }))
+      field(name, value);
+    add(form + ';txtExampleURL', '', null, { getValue: () => 'https://example.invalid/items' }, root);
+    add(form + ';grdParams', '', null, { getStore: () => makeStore([]), getColumnManager: () => ({
+      getColumns: () => [{ getItemId: () => 'colName', dataIndex: 'n' }, { getItemId: () => 'colDataType', dataIndex: 't' }],
+    }) }, root);
+    const switchTid = form + ';pedTimeOut;SwitchButton';
+    const toggle = add(switchTid, '', () => {
+      const component = globals.Ext.getCmp(toggle.id);
+      component.pressed = !component.pressed;
+      draft.mode = component.pressed ? 'variable' : 'direct';
+      if (!component.pressed) draft.variable = null;
+    }, { pressed: draft.mode === 'variable' }, root);
+    const variableTid = form + ';pedTimeOut;VariableControl';
+    const record = { get: () => 'RestTimeout' };
+    let picker, item;
+    const fieldElement = add(variableTid, '', null, { getRawValue: () => draft.variable ?? '', getStore: () => makeStore([record]),
+      getPicker: () => ({ el: { dom: picker }, getNode: () => item }), displayField: 'field2',
+    }, root);
+    add(variableTid + ';trg_picker', '', () => {
+      const cmp = globals.Ext.getCmp(fieldElement.id);
+      cmp.isExpanded = true;
+      picker = add('list-picker', '', null, {}, root);
+      item = add('list-option', 'RestTimeout', () => { draft.variable = 'RestTimeout'; picker.remove(); cmp.isExpanded = false; }, {}, picker);
+    }, {}, fieldElement);
+    const auth = () => {
+      const tid = base + ';AuthModalWindow';
+      const modal = add(tid, '', null, {}, root);
+      modal.classList.add('x-window');
+      add(tid + ';AuthenticationForm;pedAuthMode;ValueControl', '', null, { getValue: () => 0 }, modal);
+      add(tid + ';btnCancel', 'Отмена', () => modal.remove(), {}, modal);
+    };
+    add(form + ';txtAuth;trg_triggerAuthSettings', '', auth, {}, root);
+    add(base + ';btnClose', 'Закрыть', () => {
+      if (JSON.stringify(draft) === JSON.stringify(savedBinding)) leave();
+      else dialog('Подтвердить', 'Вы действительно хотите закрыть мастер настройки?', 'Да', leave);
+    }, {}, root);
+    add(base + ';btnDone', 'Готово', () => { savedBinding = draft; leave(); }, {}, root);
+    switchTo(wizard, view);
+  }
+  const clickedReferences = [];
+  function openReference() {
+    const base = prefix + ';WizrdMCF';
+    const root = add(base);
+    const data = reference.GetData();
+    const owner = { FModelNode: data, ParentNode: workflow };
+    const wizard = { ParentNode: owner };
+    class WizardModelComponentForm {
+      FModelNode = data;
+      FWizardItems = ['ConnectionReferenceComponentWizard', 'DoneWizard'];
+      FView = { el: { dom: root } };
+    }
+    const group = { data: { text: 'Текущий модуль' }, isExpanded: () => true };
+    const records = [connectionId, otherId].map(Guid => ({
+      data: { node: { Guid }, checked: referenced === Guid }, parentNode: group,
+    }));
+    group.childNodes = records;
+    const elements = new Map(), wizardChanges = [];
+    const tree = add(base + ';ConnectionReferenceComponentWizard;tree', '', null, {
+      isXType: type => type === 'treepanel',
+      getView: () => ({ getNode: record => elements.get(record), getRecord: el => [...elements].find(([, row]) => row === el)?.[0] }),
+      getStore: () => ({ getRoot: () => ({ childNodes: [group], cascadeBy: callback => records.forEach(callback) }) }),
+    }, root);
+    for (const record of records) {
+      const row = add('reference-row', '', null, {}, tree);
+      elements.set(record, row);
+      const checkbox = add('checkbox', '', () => {
+        const checked = !record.data.checked;
+        clickedReferences.push(record.data.node.Guid);
+        if (checked) records.forEach(row => { row.data.checked = false; });
+        record.data.checked = checked;
+        wizardChanges.push(record.data.node.Guid);
+      }, {}, row);
+      checkbox.classList.add('x-tree-checkbox');
+    }
+    const leave = () => { root.remove(); switchTo(workflow, model); };
+    const done = add(base + ';btnDone', 'Готово', () => {
+      const target = records.find(record => record.data.checked);
+      if (target || wizardChanges.includes(otherId)) referenced = target?.data.node.Guid ?? null;
+      out.FSubType = referenced ? 6 : 0;
+      leave();
+    }, {}, root);
+    done.style.display = 'none';
+    add(base + ';btnClose', 'Закрыть', leave, {}, root);
+    const next = add(base + ';btnNext', 'Далее', () => {
+      if (!records.some(record => record.data.checked) && wizardChanges.includes(otherId) && next.textContent === 'Далее') {
+        next.textContent = 'Всё равно далее';
+        add(base + ';btnError', '', null, { disabled: true }, root).setAttribute('data-qtip', 'Не выбран целевой узел.');
+        return;
+      }
+      done.style.display = '';
+      next.style.display = 'none';
+    }, {}, root);
+    switchTo(wizard, new WizardModelComponentForm());
+  }
+
+  const derivedData = { VendorModified: Promise.resolve(true) };
+  derived.GetData = () => derivedData;
+  model.GetOneSelectedNode = () => nodes.find(node => selectedCells.includes(node.FCell));
+  model.FNodeContextMenu = { getComponent: name => name === 'mniSetupNode' && { scope: model,
+    handler: () => model.GetOneSelectedNode(false) === reference ? openReference() : openDerived(),
+  } };
+  switchTo(workflow, model);
+  Object.assign(globals, { Date: { now: () => clock }, URL, URLSearchParams });
+  const page = {
+    async evaluateHandle(code) {
+      const dispatch = runInNewContext(code, globals);
+      return { evaluate: async (fn, args) => structuredClone(await fn(dispatch, args)), async dispose() {} };
+    },
+    waitForTimeout(ms) { clock += ms; },
+    mouse: {
+      async click(x, y) {
+        const element = document.elementFromPoint(x, y);
+        const handler = handlers.get(element);
+        assert.equal(typeof handler, 'function', element?.getAttribute('data-tid'));
+        await handler();
+      },
+    },
+  };
+  const runtime = createActionRuntime({ ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
+    now: () => clock, execute: code => runInNewContext(code, { Date: globals.Date })(page), onRecord: record => journal.push(record) });
+  return { runtime, journal, clickedReferences, otherId, confirmations: () => confirmations, onScenario: () => controller.Node.data.node === workflow };
+}
+
+test('reads cards, typed ports, native reference binding and consumers on a read-only scenario', async () => {
+  const f = scenarioFixture(true);
+  const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'inspect_scenario' });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(f.onScenario(), true);
+  assert.equal(result.output.package_saved, false);
+  assert.deepEqual(result.output.connections, [{ connection_id: connectionId, label: null, label_redacted: true,
+    status: 'untested', active: false, deletable: false }]);
+  assert.deepEqual(result.output.references, [{ node_id: 'ref', node_kind: 'reference', canvas_label: '[redacted]',
+    orphaned: false, connection_id: connectionId, output_port: 'Output_Connection-0',
+    consumers: [{ target_node_id: 'target', target_port_id: 'Input_Connection-0', link_id: 'link' }] }]);
+  assert.partialDeepStrictEqual(result.output.derived_nodes, [{ node_id: 'derived', has_control_variables_port: true, update_available: true }]);
+  assert.deepEqual(result.output.consumers.map(c => [c.node_id, c.status, c.source_node_id]),
+    [['free', 'free', null], ['target', 'occupied', 'ref']]);
+  assert.doesNotMatch(JSON.stringify(result), /demo-value|example\.invalid\/private/);
+  assert.doesNotMatch(JSON.stringify(f.journal), /demo-value|example\.invalid\/private|"canvas_label"|"label"/);
+});
+
+test('force-delete keeps the requests and removes only a newly orphaned reference when requested', async () => {
+  const f = scenarioFixture();
+  const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'force_delete', connection_id: connectionId,
+    confirm_force_delete: true, cleanup_orphans: true });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(f.onScenario(), true);
+  assert.equal(f.confirmations(), 2);
+  assert.deepEqual(result.output.deleted_connection_ids, [connectionId]);
+  assert.deepEqual(result.output.removed_orphans, ['ref']);
+  assert.partialDeepStrictEqual(result.output.affected_consumers, [{ node_id: 'target', status: 'free' }]);
+  assert.equal(result.output.package_saved, false);
+});
+
+test('persists a selected derived variable and verifies the previous binding after cancelling a direct switch', async () => {
+  const f = scenarioFixture();
+  const result = await f.runtime.runStudioOp(op(), { ...scope, node_id: 'derived', action: 'update_derived',
+    variable_bindings: { timeout_ms: { mode: 'variable', variable: 'RestTimeout' } } });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.variable_bindings.timeout_ms, { mode: 'variable', variable: 'RestTimeout', switch_available: true });
+  assert.deepEqual(result.output.available_variables.timeout_ms, ['RestTimeout']);
+  const cancelled = await f.runtime.runStudioOp(op(), { ...scope, operation_id: 'cancel-binding', node_id: 'derived', action: 'cancel_derived',
+    variable_bindings: { timeout_ms: { mode: 'direct' } } });
+  assert.equal(cancelled.status, 'SUCCEEDED', JSON.stringify(cancelled));
+  assert.deepEqual(cancelled.output.variable_bindings.timeout_ms, result.output.variable_bindings.timeout_ms);
+  assert.equal(f.onScenario(), true);
+  assert.equal(f.confirmations(), 1);
+});
+
+test('resolves bounded UTF-8 secret files privately and rejects symlinks before browser dispatch', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'rest-scenario-fixture-'));
+  const previous = process.env.LOGINOM_REST_SECRETS_DIR;
+  process.env.LOGINOM_REST_SECRETS_DIR = directory;
+  t.after(() => {
+    if (previous === undefined) delete process.env.LOGINOM_REST_SECRETS_DIR;
+    else process.env.LOGINOM_REST_SECRETS_DIR = previous;
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const synthetic = 'fixture-auth-value';
+  writeFileSync(join(directory, 'fixture.txt'), synthetic + '\n');
+  writeFileSync(join(directory, 'large.txt'), 'a'.repeat(4097));
+  writeFileSync(join(directory, 'invalid.txt'), Buffer.from([0xc3, 0x28]));
+  if (process.platform !== 'win32') symlinkSync(join(directory, 'fixture.txt'), join(directory, 'link.txt'));
+
+  const { workspaceContext } = createStudioFixture();
+  const operation = file => ({ id: 'secret-fixture', ...op().prepare({ ...scope, action: 'update_derived', node_id: 'derived',
+    auth: { mode: 'oauth', token_ref: { file } },
+  }, workspaceContext) });
+  const badFiles = ['large.txt', 'invalid.txt'];
+  if (process.platform !== 'win32') badFiles.push('link.txt');
+  for (const file of badFiles)
+    assert.throws(() => op().beforeExecute(operation(file)), { code: 'REST_SECRET_REF_UNAVAILABLE' });
+
+  const admitted = operation('fixture.txt');
+  const redacted = [];
+  op().beforeExecute(admitted, null, { prime: value => redacted.push(value) });
+  assert.deepEqual(redacted, [{ secret: synthetic }]);
+  assert.doesNotMatch(JSON.stringify(admitted.parameters), /fixture/);
+  const code = op().browserCode({ ...admitted.browserTask, operationId: admitted.id, deadline: Date.now() + 5000 });
+  assert.doesNotMatch(code, /fixture\.txt/);
+  assert.throws(() => op().browserCode({ ...admitted.browserTask, operationId: admitted.id }), { code: 'REST_SECRET_REF_UNAVAILABLE' });
+});
+
+test('clearing an existing reference selects and unchecks a second REST source before confirming', async () => {
+  const f = scenarioFixture(false, true);
+  const cleared = await f.runtime.runStudioOp(op(), { ...scope, node_id: 'ref', action: 'retarget_reference',
+    clear_source: true });
+  assert.equal(cleared.status, 'SUCCEEDED', JSON.stringify(cleared));
+  assert.deepEqual(f.clickedReferences, [f.otherId, f.otherId]);
+  assert.equal(cleared.output.connection_id, null);
+  assert.equal(cleared.output.output_port, 'Output_Undefined-0');
+  const restored = await f.runtime.runStudioOp(op(), { ...scope, operation_id: 'restore-reference', node_id: 'ref',
+    action: 'retarget_reference', connection_id: connectionId });
+  assert.equal(restored.status, 'SUCCEEDED', JSON.stringify(restored));
+  assert.equal(restored.output.connection_id, connectionId);
+});

@@ -118,6 +118,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | PostgreSQL references and labels | [Inspect references, force-delete cards, replace references, and reset labels in bulk](references/studio/connections-postgresql-manage.md) |
 | REST service | [Configure, verify, connect, or disconnect a REST card with indirect secrets](references/studio/connections-rest.md) |
 | XSD schema set | [Configure paths and manage XSD schema-set cards](references/studio/connections-xsd.md) |
+| REST scenario | [Inspect REST nodes, configure derived settings, link requests, or delete REST cards](references/studio/connections-rest-scenario.md) |
 | Submodel and port variables | [Edit local variables, control defaults, and port mappings](references/studio/variables-mapping.md) |
 | Variable port connections | [Connect, replace or remove variable links](references/studio/variables-scenario-link.md) |
 | Port variables | [Copy variables with a conflict policy in isolated CLI](references/studio/variables-copy.md) |
