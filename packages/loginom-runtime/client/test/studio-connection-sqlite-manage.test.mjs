@@ -421,6 +421,55 @@ test('inventory and reference receipts redact labels that contain hidden SQLite 
   assert.doesNotMatch(JSON.stringify(inspection), /private-dir|qa-dir/i);
 });
 
+test('inspection redacts reference labels containing the linked SQLite path', async () => {
+  for (const [path, inInventory] of [
+    ['/Fixtures/../example.db', true],
+    ['/Fixtures/[draft]/example.db', true],
+    ['/Fixtures/[draft]/example.db', false],
+  ]) {
+    const label = 'Backup ' + path;
+    const f = studio({ readOnly: true, moduleLabel: 'Safe module label' });
+    f.original.data.ConnectionPath = path;
+    f.original.data.Title = label;
+    const source = f.graphNodes.find(node => node.FGuid === 'ref');
+    source.FLabel.FRawValue = label;
+    source.data.SourceNode.ParentNode = { ParentNode: { DisplayName: label } };
+    if (!inInventory) {
+      f.original.data.IconCls = 'other';
+      source.data.SourceNode.ConnectionPath = Promise.resolve(path);
+    }
+
+    const result = await f.run({ action: 'inspect_references' });
+    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+    const ref = result.output.references.find(node => node.node_id === 'ref');
+    assert.equal(ref.canvas_label, null);
+    assert.equal(ref.module_label, null);
+    assert.equal(ref.label_redacted, true);
+    assert.equal(JSON.stringify(result).includes(path), false);
+    const copy = result.output.references.find(node => node.node_id === 'copy');
+    assert.equal(copy.module_label, 'Safe module label');
+    assert.equal(Object.hasOwn(copy, 'label_redacted'), false);
+  }
+});
+
+test('inspection redacts traversal in an orphan label without a SQLite card', async () => {
+  const f = studio();
+  const deletion = await f.run({ action: 'force_delete', connection_id: connectionId,
+    confirm_force_delete: true });
+  assert.equal(deletion.status, 'SUCCEEDED', deletion.error?.message);
+  const path = '/Fixtures/../example.db';
+  f.graphNodes.find(node => node.FGuid === 'ref').FLabel.FRawValue = 'Backup ' + path;
+
+  const result = await f.run({ action: 'inspect_references' });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  const ref = result.output.references.find(node => node.node_id === 'ref');
+  assert.equal(ref.orphaned, true);
+  assert.equal(ref.canvas_label, null);
+  assert.equal(ref.module_label, null);
+  assert.equal(ref.label_redacted, true);
+  assert.equal(JSON.stringify(result).includes(path), false);
+});
+
 test('inspection expands the reference property tree, reads import properties and restores the inspector', async () => {
   for (const inspectorOpen of [false, true]) {
     const f = studio({ readOnly: true, inspectorOpen });

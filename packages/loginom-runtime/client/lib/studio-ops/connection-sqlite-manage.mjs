@@ -22,11 +22,12 @@ const card = { connection_id: guid, label: nullable, label_redacted: { const: tr
   status: { enum: ['untested', 'active', 'inactive', 'error', 'unknown'] } };
 const reference = studioObjectSchema({
   node_id: id, canvas_label: nullable, connection_id: nullable, orphaned: bool, module_label: nullable,
+  label_redacted: { const: true },
   card_active: bool, output_port: out, consumers: array(studioObjectSchema({
     ...consumer, input_port: { const: 'Input_Connection-0' }, link_tid: text,
     other_input_links_count: { type: 'integer', minimum: 0 },
   })),
-});
+}, ['node_id', 'canvas_label', 'connection_id', 'orphaned', 'module_label', 'card_active', 'output_port', 'consumers']);
 const args = {
   list_cards: { query: { type: 'string', minLength: 1, maxLength: 512 }, scope: { enum: ['everywhere', 'label', 'path'] } },
   inspect_references: { inspect_node_id: id, include_properties: bool },
@@ -198,12 +199,12 @@ async function runSqliteManagement(page, task, runtime, poll, _evaluate, open, r
         || (p.scope !== 'label' && (c.database ?? c.database_basename)?.toLowerCase().includes(query)));
       return outcome('SUCCEEDED', { connections });
     }
-    const moduleLabel = await read('moduleLabel');
     const refs = graph => graph.nodes.filter(n => n.sqlite).map(n => {
       const card = cards.find(c => c.connection_id === n.connection_id);
       const consumerLinks = graph.links.filter(l => l.source === n.node_id && l.input === 'Input_Connection-0');
       return { node_id: n.node_id, canvas_label: n.label, connection_id: n.connection_id, orphaned: n.orphaned,
-        module_label: n.module_label ?? (card && !n.orphaned ? moduleLabel : null), card_active: card?.active ?? n.card_active, output_port: n.port,
+        module_label: n.module_label, ...(n.label_redacted ? { label_redacted: true } : {}),
+        card_active: card?.active ?? n.card_active, output_port: n.port,
         consumers: consumerLinks.flatMap(l => {
           const consumer = graph.nodes.find(n => n.node_id === l.target)?.consumer;
           return consumer ? [{ ...consumer, input_port: l.input, link_tid: l.tid,
@@ -213,7 +214,8 @@ async function runSqliteManagement(page, task, runtime, poll, _evaluate, open, r
     if (p.action === 'force_delete') {
       stage = 'delete_card';
       need(card?.deletable === true);
-      const targets = refs(before).filter(n => n.connection_id === card.connection_id && !n.orphaned).map(n => n.node_id);
+      const targets = before.nodes.filter(n => n.sqlite && n.connection_id === card.connection_id && !n.orphaned)
+        .map(n => n.node_id);
       await ready('captureCard');
       await click('cardRow');
       await click('deleteCard');
@@ -257,9 +259,10 @@ async function runSqliteManagement(page, task, runtime, poll, _evaluate, open, r
     await restore();
     need(same(await ready('graph'), before));
     if (p.action === 'inspect_references') {
+      const graph = await ready('inspectionGraph');
       stage = 'properties';
-      const references = refs(before);
-      const unconnected_consumers = before.nodes.filter(n => n.consumer && !before.links.some(l =>
+      const references = refs(graph);
+      const unconnected_consumers = graph.nodes.filter(n => n.consumer && !graph.links.some(l =>
         l.target === n.node_id && l.input === 'Input_Connection-0')).map(n => n.consumer);
       const eligible = [...references.map(n => n.node_id), ...new Set(references.flatMap(r =>
         r.consumers.filter(c => c.node_type === 'imports.database').map(c => c.node_id)))];

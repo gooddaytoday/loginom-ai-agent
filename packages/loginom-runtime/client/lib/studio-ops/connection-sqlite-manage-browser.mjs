@@ -17,8 +17,9 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
     if (typeof value !== 'string' || value.length > 512 || sensitive(value)
       || /^(?:[/\\]|[a-z]:[/\\]|www\.)/i.test(value)) return null;
     const text = normalizePathText(value);
-    if (text.split('/').slice(1, -1).some(part => privateRoots.has(part))
-      || (path && text.includes(normalizePathText(path)))) return null;
+    if (/(?:^|\/)\.\.(?:\/|$)/.test(text)
+      || text.split('/').slice(1, -1).some(part => privateRoots.has(part))
+      || (typeof path === 'string' && path.trim() && text.includes(normalizePathText(path.trim())))) return null;
     return value;
   };
   const safeSegment = part => part.length <= 512 && part.trim() === part && part !== '.' && part !== '..'
@@ -102,7 +103,7 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
       const database = databaseFields(row.ConnectionPath);
       const path = row.ConnectionPath.trim();
       const label = safeLabel(row.Title, database.database === null || /[/\\]/.test(path) ? path : '');
-      return { record, title: row.Title, output: { connection_id, label, ...(label === null ? { label_redacted: true } : {}),
+      return { record, title: row.Title, path: row.ConnectionPath, output: { connection_id, label, ...(label === null ? { label_redacted: true } : {}),
         generated_title: row.GeneratedTitle, ...database,
         status, active: status === 'active', access_modifier, deletable: row.Deletable } };
     }));
@@ -114,7 +115,7 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
     return inventory.map(r => r.output).sort((a, b) => a.connection_id.localeCompare(b.connection_id));
   };
 
-  const readGraph = async (view, graph, canvas) => {
+  const readGraph = async (view, graph, canvas, inventory) => {
     const diagram = view.FDiagram;
     const nativeNodes = diagram.FNodes?.FCollection;
     const nativeLinks = diagram.FLinks?.FCollection;
@@ -130,12 +131,12 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
       const consumerType = icon === 'bg-vendor-icon-dbimport' ? 'imports.database'
         : icon === 'bg-vendor-icon-dbexport' ? 'exports.database' : null;
       const consumer = consumerType && ports.some(p => portName(graph, p) === 'Input_Connection-0');
-      const label = safeLabel(n.FLabel?.FRawValue);
+      const canvasLabel = n.FLabel?.FRawValue;
       const sqlite = icon === sqliteIcon;
       const port = ports.length === 1 && portName(graph, ports[0]);
       const reference = ['Output_Connection-0', 'Output_Undefined-0'].includes(port);
       if (!sqlite) return { node_id: n.FGuid, icon, reference,
-        ...(consumer ? { consumer: { node_id: n.FGuid, node_type: consumerType, label } } : {}) };
+        ...(consumer ? { consumer: { node_id: n.FGuid, node_type: consumerType, label: safeLabel(canvasLabel) } } : {}) };
       ui.need(reference, 'SQLite reference output unavailable');
       const data = port === 'Output_Undefined-0' ? n.data : await n.GetData?.() ?? n.data;
       const direct = await (data?.SourceNode ?? n.SourceNode);
@@ -145,9 +146,16 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
       const source = direct ?? await (await ref?.Engine)?.ReferencedNode;
       const connection_id = await idOf(source);
       const originalSource = connection_id ?? await idOf(data?.SourceNodeId);
-      const moduleLabel = await source?.ParentNode?.ParentNode?.DisplayName;
+      const cardRow = inventory?.find(row => row.output.connection_id === originalSource);
+      const cardPath = cardRow?.path ?? await source?.ConnectionPath ?? '';
+      const orphaned = port === 'Output_Undefined-0' || !connection_id;
+      const moduleLabel = await source?.ParentNode?.ParentNode?.DisplayName
+        ?? (cardRow && !orphaned ? task.workflowRef.navigation_path?.at(-2)?.label : null);
+      const label = safeLabel(canvasLabel, cardPath);
+      const module_label = safeLabel(moduleLabel, cardPath);
       return { node_id: n.FGuid, icon, sqlite, reference, label, port, connection_id: originalSource,
-        orphaned: port === 'Output_Undefined-0' || !connection_id, module_label: safeLabel(moduleLabel),
+        orphaned, module_label,
+        ...((canvasLabel && label === null) || (moduleLabel && module_label === null) ? { label_redacted: true } : {}),
         card_active: await source?.Active === true };
     }));
     const linkState = links.map(link => {
@@ -192,7 +200,6 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
     const root = view?.FView?.el?.dom;
     const overlay = ui.classifyOverlays();
     if (phase === 'where') return where;
-    if (phase === 'moduleLabel') return safeLabel(task.workflowRef.navigation_path?.at(-2)?.label);
     const list = view?.ListView, render = list?.getView?.() ?? list;
     const selected = () => selection(list)?.length === 1 && selection(list)[0] === target?.record;
     const rowMatches = () => target?.record.data.IconCls === sqliteIcon && target.record.data.Deletable === true
@@ -268,6 +275,7 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
     if (!scenario) return null;
     const readyGraph = () => readGraph(view, graph, canvas);
     if (phase === 'graph') return readyGraph();
+    if (phase === 'inspectionGraph') return readGraph(view, graph, canvas, rows);
     const node = id => view.FDiagram.FNodes.FCollection.find(n => n.FGuid === id);
     if (phase === 'points' || phase === 'selectRemoval') {
       ui.need(same(await readyGraph(), value.expected), 'Graph changed before gesture');
