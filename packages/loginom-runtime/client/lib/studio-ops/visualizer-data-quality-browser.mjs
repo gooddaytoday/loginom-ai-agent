@@ -51,6 +51,8 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     return target?.getColumnManager?.().getColumns() ?? target?.headerCt?.getGridColumns?.() ?? [];
   };
   const findColumn = (tab, key) => one(columns(tab).filter(col => id(col) === key || col.dataIndex === key), key);
+  const metricColumnId = (tab, metric) => 'col' + (tab === 'discrete' ? 'Discrete' : 'Continue') + metric.slice(4);
+  const visibleColumn = col => col && !col.hidden && !col.isHidden?.();
   const panelOpen = key => {
     const panel = item(key);
     return visible(dom(panel)) && !panel.collapsed;
@@ -127,11 +129,7 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
         const result = rowsOfKind.find(row => row.data.Name === q.field)?.data;
         if (!result) return refusal('DQ_FIELD_UNAVAILABLE');
         plan.index = result.Index;
-        const bit = quality.indicators.indexOf(plan.metric);
-        const value = result.StatisticValues?.[bit];
-        const countMetric = /Count$/.test(plan.metric) || plan.metric === 'qvitSpaceEnding';
-        plan.zero = !(result.Calculated & (1 << bit)) || Boolean(result.NotAvailable & (1 << bit))
-          || countMetric && value === 0;
+        plan.zero = metricEmpty(result, plan.metric);
       }
       plan.detailOpen = q.detail_open ?? (q.detail_mode || q.detail_search || q.detail_page || q.show_row_number !== undefined
         || q.show_record_number !== undefined ? true : undefined);
@@ -140,6 +138,10 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
       if (plan.detailOpen === false && (q.detail_mode || q.detail_search || q.show_row_number !== undefined
         || q.show_record_number !== undefined) || plan.histogramOpen === false && q.histogram_mode)
         return refusal('DQ_SETTING_INVALID');
+      if (q.metric === 'qvitHistogram' && (plan.detailOpen ?? panelOpen('pnlPreview'))
+        && !visibleColumn(findColumn(plan.tab, q.metric) ?? findColumn(plan.tab, metricColumnId(plan.tab, q.metric)))) {
+        return refusal('DQ_INDICATOR_INVALID');
+      }
     }
     if (plan.tab !== tab && !usable(item(quality.tabs[plan.tab][0]))) {
       return refusal(base.FReadyFlag ? 'DQ_TAB_UNAVAILABLE' : 'DQ_NOT_CALCULATED');
@@ -371,6 +373,13 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     return {sort: sorted, columns: actualColumns};
   }
 
+  function metricEmpty(data, metric) {
+    const bit = quality.indicators.indexOf(metric);
+    const countMetric = /Count$/.test(metric) || metric === 'qvitSpaceEnding';
+    return !(data.Calculated & (1 << bit)) || Boolean(data.NotAvailable & (1 << bit))
+      || countMetric && data.StatisticValues?.[bit] === 0;
+  }
+
   function metricStep() {
     const targetGrid = grid(tab);
     if (tab !== arg.tab || !gridOnscreen(targetGrid)) return null;
@@ -378,12 +387,11 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     const metric = arg.metric;
     const row = targetGrid.getStore().getData().items.find(row => row.data.Name === q.field);
     if (!row || row.data.Index !== arg.index) return null;
-    const columnId = 'col' + (tab === 'discrete' ? 'Discrete' : 'Continue') + metric.slice(4);
+    const columnId = metricColumnId(tab, metric);
     const metricColumn = findColumn(tab, metric) ?? findColumn(tab, columnId);
     const belowTop = el => el?.getBoundingClientRect().bottom > 0;
     const metricCell = element(scope, metric + '_' + arg.index, belowTop)
       ?? element(scope, columnId + '_' + arg.index, belowTop);
-    const visibleColumn = col => col && !col.hidden && !col.isHidden?.();
     const histogramOnly = !arg.detailOpen && !q.detail_mode && !q.detail_search && !q.detail_page;
     const fieldOnly = arg.histogramOpen && !metricCell && !visibleColumn(metricColumn)
       && (!q.metric || q.metric === 'qvitHistogram' && histogramOnly);
@@ -419,8 +427,13 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
       : position?.record === row
         && (position.column?.dataIndex === metric || id(position.column)?.endsWith(metric.slice(4)));
     if (!focused && !matches) return null;
+    const detailStaysOpen = fieldOnly && arg.detailOpen !== false && panelOpen('pnlPreview');
+    const clickedMetric = detailStaysOpen
+      ? quality.indicators.find(ind => column?.dataIndex === ind || id(column)?.endsWith(ind.slice(4))) ?? null
+      : null;
     prepare.qualitySelection = {base, operation: task.operationId, field: q.field,
-      metric: fieldOnly ? null : metric, zero: fieldOnly || arg.zero};
+      metric: fieldOnly ? clickedMetric : metric,
+      zero: fieldOnly ? !detailStaysOpen || Boolean(clickedMetric && metricEmpty(row.data, clickedMetric)) : arg.zero};
     return true;
   }
 

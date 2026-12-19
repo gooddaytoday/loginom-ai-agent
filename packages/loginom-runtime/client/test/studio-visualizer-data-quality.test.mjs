@@ -532,6 +532,49 @@ for (const metric of [undefined, 'qvitHistogram']) {
   });
 }
 
+test('DQ-181 reads open detail when selecting a field for a hidden histogram indicator', async () => {
+  const ui = qualityFixture({ready: true, lockableHistogram: true});
+  succeeded(await ui.run({action: 'configure', indicators: {qvitHistogram: false}}));
+  const {detail: initialDetail} = succeeded(await ui.run({
+    action: 'inspect', field: 'Text', metric: 'qvitNullCount', detail_open: true, return_to_scenario: false,
+  })).output;
+  assert.equal(initialDetail.row_count, 1);
+
+  const {detail, histogram} = succeeded(await ui.run({
+    action: 'inspect', field: 'Text', histogram_open: true, return_to_scenario: false,
+  })).output;
+  assert.equal(histogram.rows.length, 2);
+  assert.equal(detail.row_count, 1);
+  assert.deepEqual(detail.rows, initialDetail.rows);
+  assert.equal(detail.metric, 'qvitQualityIndex');
+});
+
+for (const detail_open of [undefined, true, false]) {
+  test(`DQ-181 requests the hidden histogram metric with detail already open (detail_open: ${detail_open})`, async () => {
+    const ui = qualityFixture({ready: true, lockableHistogram: true});
+    succeeded(await ui.run({action: 'configure', indicators: {qvitHistogram: false}}));
+    succeeded(await ui.run({
+      action: 'inspect', field: 'Text', metric: 'qvitNullCount', detail_open: true, return_to_scenario: false,
+    }));
+
+    const result = await ui.run({
+      action: 'inspect', field: 'Text', metric: 'qvitHistogram', histogram_open: true,
+      ...(detail_open !== undefined && {detail_open}), return_to_scenario: false,
+    });
+    if (detail_open === false) {
+      const {output} = succeeded(result);
+      assert.equal(output.detail_open, false);
+      assert.equal(output.histogram_open, true);
+      assert.equal(output.histogram.rows.length, 2);
+    } else {
+      assert.equal(result.status, 'NOT_APPLIED');
+      assert.equal(result.error.code, 'DQ_INDICATOR_INVALID');
+      assert.equal(result.effect_possible, false);
+      assert.equal(result.cleanup_complete, true);
+    }
+  });
+}
+
 test('inspect accepts an empty local histogram before a field is selected', async () => {
   const ui = qualityFixture({ready: true, lockableHistogram: true});
   const {histogram} = succeeded(await ui.run({
