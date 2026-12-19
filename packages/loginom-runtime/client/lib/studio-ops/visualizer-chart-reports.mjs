@@ -115,6 +115,12 @@ export async function reportSurface(rt,{
     if (item && enabled(item) && !point) return null;
     return {point};
   }
+  if (step==='report_open_reports_root') {
+    if (!views || !clear) return null;
+    if (!model.FReports || typeof model.DoShowNode!=='function') return {opened:false};
+    await model.DoShowNode(model.FReports);
+    return {opened:true};
+  }
   if (reportView) {
     const viewer=model.FViewer;
     const chart=viewer?.FView?.el?.dom;
@@ -247,24 +253,30 @@ export async function runChartReport(page,task,ui,view) {
     await ui.wait('clean_views');
   };
   async function show(path,id=view) {
+    const nested=path?.length>1;
+    const openReportsRoot=async()=>Boolean((await ui.wait('report_open_reports_root'))?.opened);
     await ui.click('report_card',id,{button:'right'});
     const button=await ui.wait('report_show_button');
-    if (button.disabled) {
-      await dismiss();
-      return unavailable;
-    }
-    if (!button.hasMenu) {
-      await ui.mouse(button.point);
-    } else {
+    let point=button.disabled?null:button.point;
+    if (!button.disabled && button.hasMenu) {
       await hover(button.point);
       const item=await ui.wait('report_show_choice',{name:path?path[0]??noGroup:null});
-      if (!item.point) {
-        await dismiss();
-        return unavailable;
-      }
-      await ui.mouse(item.point);
+      point=item.point;
+    }
+    if (point) {
+      await ui.mouse(point);
+    } else {
+      await dismiss();
+      // Studio's Show in Reports menu can omit placements in nested groups.
+      if (!nested || !(await openReportsRoot())) return unavailable;
     }
     let current=await ui.wait('report_path');
+    if (nested && !current.every((name,i)=>name===path[i])) {
+      await ui.graph();
+      const reopened=await ui.openViews();
+      if (reopened?.refusal || !(await openReportsRoot())) return unavailable;
+      current=await ui.wait('report_path');
+    }
     while (path && current.length<path.length && current.every((name,i)=>name===path[i])) {
       const group=await ui.wait('report_group_card',path[current.length]);
       if (!group.point) return unavailable;

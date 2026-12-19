@@ -209,6 +209,36 @@ test('card lifecycle selects labels, keeps cut originals until paste and support
   assert.equal(f.chartEntries(),0);
 });
 
+test('copy and cut cache the clipboard workflow ObjectIds for draft cleanup',async t=>{
+  const f=await fixture(t,{nativeClipboard:true});
+  for (const action of ['card_copy','card_cut']) {
+    const result=await f.run({action,view_guid:first});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    f.assertClipboardReady();
+  }
+});
+
+for (const partialPaste of [false,true]) {
+  test(`paste after native toolbar copy caches workflow ObjectIds (partial=${partialPaste})`,async t=>{
+    const f=await fixture(t,{nativeClipboard:true,partialPaste});
+    const clone=await f.run({action:'card_clone'});
+    f.copyViaToolbar([first,clone.output.cloned_view_guid]);
+    const result=await f.run({action:'card_paste',target_output_port:'Output_Data-1'});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.incompatible_skipped,partialPaste);
+    assert.equal(result.output.pasted_view_guids.length,partialPaste?1:2);
+    f.assertClipboardReady();
+  });
+}
+
+for (const missing of ['ModelViewsClipboard','selectAsyncValue']) {
+  test(`copy and paste succeed without ${missing}`,async t=>{
+    const f=await fixture(t,{nativeClipboard:true,missing});
+    assert.equal((await f.run({action:'card_copy',view_guid:first})).status,'SUCCEEDED');
+    assert.equal((await f.run({action:'card_paste'})).status,'SUCCEEDED');
+  });
+}
+
 test('pasting a cut on the same port may keep the existing card GUID',async t=>{
   const f=await fixture(t);
   assert.equal((await f.run({action:'card_cut',view_guid:first})).status,'SUCCEEDED');
@@ -402,6 +432,60 @@ test('multi-report add partitions requested GUIDs by existing placement',async t
   }
 });
 
+test('report_move moves the only placement from a parent report group into its child',async t=>{
+  const f=await fixture(t,{topLevelReportsOnly:true});
+  const group_path=['Сводка'], target_group_path=['Сводка','Детали'];
+  const {output:{cloned_view_guid}}=await f.run({action:'card_clone'});
+  assert.equal((await f.run({action:'card_rename',view_guid:cloned_view_guid,name:'Seed chart'})).status,'SUCCEEDED');
+  const add=await f.run({action:'report_add',view_guid:cloned_view_guid,group_path:target_group_path});
+  assert.equal(add.status,'SUCCEEDED',JSON.stringify(add));
+  assert.equal((await f.run({action:'report_add',view_guid:first,group_path})).status,'SUCCEEDED');
+  const moved=await f.run({action:'report_move',view_guid:first,group_path,target_group_path});
+  assert.equal(moved.status,'SUCCEEDED',JSON.stringify(moved));
+  assert.deepEqual(moved.output.target_group_path,target_group_path);
+  const shown=await f.run({action:'report_show',view_guid:first,group_path:target_group_path});
+  assert.equal(shown.status,'SUCCEEDED',JSON.stringify(shown));
+  assert.deepEqual(shown.output.group_path,target_group_path);
+  assert.ok(shown.output.reports.some(row=>row.report_id==='report-'+first));
+  assert.equal((await f.run({action:'report_show',view_guid:first,group_path})).error?.code,'CHART_REPORT_NOT_FOUND');
+});
+
+for (const [menu,placements] of [
+  ['disabled',[]],
+  ['missing the target group',[['Other'],[]]],
+  ['linked directly to another group',[['Other']]],
+]) {
+  test(`report_add and report_show confirm a nested placement when Show in Reports is ${menu}`,async t=>{
+    const f=await fixture(t,{topLevelReportsOnly:true});
+    const group_path=['Сводка','Детали'];
+    const {output:{cloned_view_guid}}=await f.run({action:'card_clone'});
+    assert.equal((await f.run({action:'report_add',view_guid:cloned_view_guid,group_path})).status,'SUCCEEDED');
+    for (const path of [...placements,group_path]) {
+      const added=await f.run({action:'report_add',view_guid:first,group_path:path});
+      assert.equal(added.status,'SUCCEEDED',JSON.stringify(added));
+    }
+    const shown=await f.run({action:'report_show',view_guid:first,group_path});
+    assert.equal(shown.status,'SUCCEEDED',JSON.stringify(shown));
+    assert.deepEqual(shown.output.group_path,group_path);
+    assert.ok(shown.output.reports.some(row=>row.report_id==='report-'+first));
+  });
+}
+
+for (const noReportsRoot of [false,true]) {
+  test(`report_show refuses a missing nested placement (root unavailable=${noReportsRoot})`,async t=>{
+    const f=await fixture(t,{topLevelReportsOnly:true,noReportsRoot});
+    // Both groups exist. Creating a subgroup places the clone in its parent as well.
+    const group_path=['Сводка','Детали'];
+    const {output:{cloned_view_guid}}=await f.run({action:'card_clone'});
+    const added=await f.run({action:'report_add',view_guid:cloned_view_guid,group_path});
+    assert.equal(added.status,'SUCCEEDED',JSON.stringify(added));
+    const shown=await f.run({action:'report_show',view_guid:first,group_path});
+    assert.equal(shown.status,'NOT_APPLIED',JSON.stringify(shown));
+    assert.equal(shown.error?.code,'CHART_REPORT_NOT_FOUND');
+    assert.equal(f.atGraph(),true);
+  });
+}
+
 test('report_add recognizes a numbered error toast when group creation conflicts',async t=>{
   const f=await fixture(t,{groupConflict:true});
   const result=await f.run({action:'report_add',group_path:['Charts']});
@@ -566,6 +650,22 @@ async function fixture(t,options={}) {
   const reportsTree=Object.assign(new ReportsTreeNode(),{ParentNode:pkg,entries:new Set(),children:new Map()});
   const getGroup=(parent,name)=>parent.children.get(name);
   const nextId=()=>second.slice(0,-5)+String(++seq).padStart(5,'0');
+  const objectIds=new Set();
+  const clipboardWorkflow={};
+  if (options.nativeClipboard) {
+    const {bg}=globals;
+    Object.assign(globals,{setTimeout,clearTimeout});
+    bg.viewers={common:{}};
+    if (options.missing!=='ModelViewsClipboard')
+      bg.viewers.common.ModelViewsClipboard={WorkFlow:clipboardWorkflow,GetWorkflow:()=>clipboardWorkflow};
+    bg.objectId=value=>value;
+    if (options.missing!=='selectAsyncValue') {
+      bg.selectAsyncValue=async (value,select,ready)=>{
+        objectIds.add(select(value)[0]);
+        ready();
+      };
+    }
+  }
 
   function graphOnly() {
     crumb.style.display='';
@@ -650,6 +750,8 @@ async function fixture(t,options={}) {
     controller.Node.data.node=activeViews;
     selected=[];
     const model=Object.assign(new ViewsForm(),{FView:dom(viewsRoot),FModelNode:node.data,FCardsContextMenu:{},Items:{},FPortList:{}});
+    model.FReports=reportsTree;
+    if (!options.noReportsRoot) model.DoShowNode=openReport;
     controller.FController=model;
     for (const [index,port] of ports.entries()) {
       const panel=el(viewsRoot,viewsTid+';cntPorts;'+port.FGuid);
@@ -673,6 +775,7 @@ async function fixture(t,options={}) {
       btnDelete:()=>removeCards([...selected]),btnDeleteAll:()=>removeCards([...sourceRows.keys()]),
     });
     function setClipboard(cut) {
+      objectIds.clear();
       clipboard={cut,ids:[...selected]};
       paste.disabled=false;
       paste.menu={};
@@ -798,8 +901,12 @@ async function fixture(t,options={}) {
       ...(group.entries.has(id)?[group]:[]),
       ...[...group.children.values()].flatMap(placements),
     ];
-    const matches=placements(reportsTree);
-    const choices=[...reportsTree.children].filter(([,group])=>placements(group).length)
+    const matches=options.topLevelReportsOnly
+      ? [reportsTree,...reportsTree.children.values()].filter(group=>group.entries.has(id))
+      : placements(reportsTree);
+    const choices=[...reportsTree.children].filter(([,group])=>options.topLevelReportsOnly
+      ? group.entries.has(id)
+      : placements(group).length)
       .map(([label,group])=>({label,invoke:()=>openReport(group,id)}));
     if (reportsTree.entries.has(id))
       choices.push({label:'Без группы',invoke:()=>openReport(reportsTree,id)});
@@ -973,7 +1080,14 @@ async function fixture(t,options={}) {
   const runtime=createActionRuntime({...workspaceContext,execute,onRecord:options.onRecord,pinned:{actions:new Map(),selectors:new Map()}});
   const run=(patch,settings)=>runtime.runStudioOp(op(),{operation_id:'manage-'+(++operation),document_id:'doc-1',
     workflow_id:'wf-1',node_id:'source',output_port:'Output_Data-0',...patch},settings);
+  const copyViaToolbar=ids=>{
+    openViews();
+    selected=ids;
+    controller.FController.Items.btnCopy.el.dom.click();
+    graphOnly();
+  };
   return {run,runtime,artifacts,browserCall:()=>interruptedBrowserCall,downloads:()=>downloaded,downloadDeletes:()=>downloadDeletes,chartEntries:()=>chartEntries,
+    copyViaToolbar,assertClipboardReady:()=>assert.deepEqual([...objectIds],[clipboardWorkflow,workflow]),
     confirmations:()=>confirmations,sourceClicks,addMenuOpens:()=>addMenuOpens,
     dynamicIds:()=>menuIds,atGraph:()=>controller.FController===scenario,exportFiles:()=>readdir(join(artifacts,'chart-exports'))};
 }

@@ -42,6 +42,23 @@ export async function chartManageSurface(rt,state,reportSurface) {
   }
 
   const {app,active,workflow,model,prefix,prepare}=session;
+  async function warmClipboardWorkflow(workflow) {
+    let timer;
+    try {
+      const bg=globalThis.bg, clipboard=bg?.viewers?.common?.ModelViewsClipboard;
+      if (!clipboard || typeof bg.selectAsyncValue!=='function' || typeof bg.objectId!=='function') return;
+      const flows=new Set([clipboard.WorkFlow,clipboard.GetWorkflow?.(),workflow].filter(Boolean));
+      // Closing a draft compares clipboard workflows synchronously by cached ObjectId.
+      const reads=Array.from(flows,flow=>new Promise(resolve=>{
+        Promise.resolve(bg.selectAsyncValue(flow,v=>[bg.objectId(v)],()=>resolve())).catch(resolve);
+      }));
+      await Promise.race([Promise.allSettled(reads),new Promise(resolve=>{timer=setTimeout(resolve,1500);})]);
+    } catch {
+      // Cache warming is best effort.
+    } finally {
+      if (timer!==undefined) clearTimeout(timer);
+    }
+  }
   const binding=prepare.chartManageBinding;
   const nodeId=q.target_node_id??q.node_id, portName=q.target_output_port??q.output_port;
   const modelForm=active===workflow && model instanceof app.ModelForm;
@@ -244,9 +261,15 @@ export async function chartManageSurface(rt,state,reportSurface) {
       && (paste?.disabled===true || paste?.isDisabled?.()===true);
     const warning=step==='paste_result' && overlay.infoToasts.some(toast=>
       !binding.pasteSeenToasts?.has(toast) && /не\s*совместим/i.test(text(toast)));
-    return added.length || warning || step==='paste_partial' || cutConsumed?{ids:added,incompatible:warning}:null;
+    if (!added.length && !warning && step!=='paste_partial' && !cutConsumed) return null;
+    await warmClipboardWorkflow(workflow);
+    return {ids:added,incompatible:warning};
   }
-  if (step==='clipboard_ready') return arg.every(id=>Boolean(getName(id)));
+  if (step==='clipboard_ready') {
+    if (!arg.every(id=>Boolean(getName(id)))) return false;
+    await warmClipboardWorkflow(workflow);
+    return true;
+  }
   if (step==='deleted') return arg.every(id=>!Object.hasOwn(model.FViewDescList,id));
   return null;
 }

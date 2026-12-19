@@ -183,6 +183,23 @@ export async function chartManageSmoke(context) {
     await step('move-to-branch','report_move',{view_guid,group_path:root,target_group_path:branch},manage,['CHART-151']);
     await step('move-to-subgroup','report_move',{view_guid,group_path:branch,target_group_path:sub},manage,['CHART-151']);
     await step('move-to-root','report_move',{view_guid,group_path:sub,target_group_path:root},manage,['CHART-151']);
+
+    // Reproduce a move whose only placement ends up hidden from Show in Reports.
+    const {cloned_view_guid:onlyInGroup}=await step('clone-for-only-subgroup','card_clone',{view_guid});
+    const nestedName='Nested-only chart';
+    await step('name-for-only-subgroup','card_rename',{view_guid:onlyInGroup,name:nestedName});
+    await step('add-only-to-parent','report_add',{view_guid:onlyInGroup,group_path:group});
+    const moved=await step('move-only-to-own-subgroup','report_move',{
+      view_guid:onlyInGroup,group_path:group,target_group_path:sub,
+    },manage,['CHART-151']);
+    assert.deepEqual(moved.target_group_path,sub);
+    const nested=await step('show-only-in-subgroup','report_show',{view_guid:onlyInGroup,group_path:sub});
+    assert.deepEqual(nested.group_path,sub);
+    assert.ok(nested.reports.some(row=>row.name===nestedName));
+    await step('absent-from-parent','report_show',{view_guid:onlyInGroup,group_path:group},manage,[],'CHART_REPORT_NOT_FOUND');
+    await step('delete-only-subgroup-report','report_delete',{view_guid:onlyInGroup,group_path:sub});
+    await step('delete-only-subgroup-source','card_delete',{view_guid:onlyInGroup});
+
     await step('same-report-name','card_rename',{view_guid:cloned_view_guid,name:'Manage smoke'});
     await step('move-conflict','report_move',{view_guid,group_path:root,target_group_path:sub},manage,
       ['CHART-292'],'CHART_REPORT_GROUP_CONFLICT');
