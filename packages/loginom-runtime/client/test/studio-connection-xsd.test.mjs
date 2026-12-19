@@ -29,7 +29,8 @@ const xsdAction = (action, args) => ({ ...request, action, ...args });
 
 function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], subItems = [],
   mismatchAfterDone = false, skipDeactivatePrompt = false, hidePicker = false,
-  delayedPath = 0, deferredToolbar = false, expandPackageFilePath = false } = {}) {
+  delayedPath = 0, deferredToolbar = false, expandPackageFilePath = false,
+  addLock = 0, pickerOpenDelay = 0, pickerCloseDelay = 0, wizardOverlay } = {}) {
   const f = createStudioFixture({ packagePath: saved ? '/fixture/package.lgp' : null });
   const { globals, document, components, controller, pkg, workflow, workspaceContext } = f;
   const { workflow_ref: ref } = workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
@@ -55,12 +56,14 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
   class ConnectionsViewWizard {}
   const view = Object.assign(new ConnectionsViewWizard(), { FView: { el: { dom: listRoot } } });
   let clock = Date.now(), index = 0, selected = [], working, wizard, activeRow, fileGrid, fileRecords = [];
-  let fileIndex = -1, picker, menu, dialog, updateFiles, updateRows;
+  let fileIndex = -1, picker, activePicker, menu, dialog, updateFiles, updateRows;
+  const lockKey = Symbol('LockQueue');
   const hoverActions = new Map(), deferred = [];
   const defer = (fn, delay = 160) => deferred.push({ at: clock + delay, fn });
   globals.Date = { now: () => clock };
   globals.CSS = { escape: value => value };
   globals.Ext.Msg = {};
+  globals.Ext.WindowManager = { getActive: () => activePicker };
   globals.bg.IBGReferenceNodeComponent = {};
   globals.safeCast = component => component.reference ?? null;
   const errorBox = {}, errorInstance = { FMessageBox: errorBox };
@@ -194,7 +197,7 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
     activeRow = row;
     working = structuredClone(row.settings);
     fileIndex = -1;
-    wizard = section(wizardTid);
+    wizard = el(body, wizardTid, '', { ext: {} });
     state({ ParentNode: row.data.Data.ParentNode }, { FModelNode: row.data.Data, FView: { el: { dom: wizard } } });
     const auto = field(wizard, 'cbxConnectionTitleMode', working.auto, { choices: [
       ['Автоматическая метка', true], ['Пользовательская метка', false],
@@ -207,6 +210,8 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
     control(wizard, wizardTid + ';fldLabel;trg_trgReturnDefaultConnectionTitle', '', () => title.set(defaultTitle));
     const gridHost = el(wizard, wizardTid + ';grdXsdFiles', '', { ext: {} });
     fileGrid = cmp(gridHost);
+    const panel = { ownerCt: cmp(wizard), [lockKey]: { IsEmpty: true } };
+    fileGrid.ownerCt = panel;
     const fileTable = el(gridHost, wizardTid + ';grdXsdFiles;tbl');
     const header = el(gridHost, wizardTid + ';grdXsdFiles;colFileName', '', {
       className: saved ? 'bg-gridheader-icon bg-usebasefilestorage-before' : '',
@@ -238,8 +243,13 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
       getCell: (record, column) => column === cmp(remove) ? cells[fileRecords.indexOf(record)] : null,
     });
     updateFiles();
-    const wizardButton = (name, fn) => control(wizard, wizardTid + ';' + name, '', fn);
-    wizardButton('btnAdd', () => openPicker(false));
+    const wizardButton = (name, fn) => control(wizard, wizardTid + ';' + name, '', () => {
+      if (panel[lockKey].IsEmpty && !activePicker) fn();
+    });
+    wizardButton('btnAdd', () => {
+      if (pickerOpenDelay) defer(() => openPicker(false), pickerOpenDelay);
+      else openPicker(false);
+    });
     wizardButton('btnEdit', () => openPicker(true));
     for (const [name, delta] of [['btnUp', -1], ['btnDown', 1]]) wizardButton(name, () => {
       const next = fileIndex + delta;
@@ -265,6 +275,12 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
       if (row.data.ConnectionPath.startsWith('missing-directory/')) row.data.ConnectionStatus = 0;
       else listResult(false, true);
     });
+    if (wizardOverlay) {
+      const overlay = el(body, 'foreign-overlay', '', { className: wizardOverlay });
+      defer(() => overlay.remove(), 4600);
+      panel[lockKey].IsEmpty = false;
+      defer(() => { panel[lockKey].IsEmpty = true; }, 5000);
+    }
   }
 
   function openPicker(edit) {
@@ -277,6 +293,7 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
     picker.style.display = '';
     let open = true;
     cmp(picker).isVisible = () => open;
+    activePicker = cmp(picker);
     wizard.classList.add('bg-mask-message');
     const mask = el(body, null, '', { className: 'x-mask' });
     const updateAdjusted = () => {
@@ -303,6 +320,8 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
       open = false;
       if (hidePicker === 'css') picker.style.display = 'none';
       else if (!hidePicker) picker.remove();
+      if (pickerCloseDelay) defer(() => { activePicker = null; }, pickerCloseDelay);
+      else activePicker = null;
       mask.remove();
       wizard.classList.remove('bg-mask-message');
     };
@@ -318,6 +337,11 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
       else working.files.push(path);
       close();
       updateFiles();
+      if (!edit && addLock) {
+        const queue = fileGrid.ownerCt[lockKey];
+        queue.IsEmpty = false;
+        defer(() => { queue.IsEmpty = true; }, addLock);
+      }
     });
   }
 
@@ -442,6 +466,50 @@ test('a retained file picker can be reopened for create, add and cancel', async 
     assert.equal(cancelled.cancelled, true);
     assert.deepEqual(cancelled.settings.files, added.settings.files);
     assert.equal(wizardOpen(), false);
+  }
+});
+
+test('adding two schemas waits for the wizard queue and the closing picker', async () => {
+  const { run, gestures } = xsdFixture({ saved: true, hidePicker: 'native', addLock: 480, pickerCloseDelay: 320 });
+  const result = await run('create', { settings: { files: ['first.xsd', 'second.xsd'] } });
+  assert.deepEqual(result.settings.files, ['first.xsd', 'second.xsd']);
+  assert.equal(gestures.filter(tid => tid.endsWith(';btnAdd')).length, 2);
+  assert.equal(gestures.filter(tid => tid === 'OpenDialogForm;btnOpen').length, 2);
+});
+
+test('an asynchronously opening picker receives one Add click', async () => {
+  const { run, gestures } = xsdFixture({ saved: true, hidePicker: 'css', pickerOpenDelay: 240, pickerCloseDelay: 320 });
+  const result = await run('create', { settings: { files: ['first.xsd'] } });
+  assert.deepEqual(result.settings.files, ['first.xsd']);
+  assert.equal(gestures.filter(tid => tid.endsWith(';btnAdd')).length, 1);
+  assert.equal(gestures.filter(tid => tid === 'OpenDialogForm;btnOpen').length, 1);
+});
+
+test('a queue busy through the operation deadline rolls back create and update', async () => {
+  for (const action of ['create', 'update']) {
+    // The operation has 4500 ms to settle; cleanup has its own budget to close the wizard.
+    const { run, records, gestures, wizardOpen } = xsdFixture({ saved: true, addLock: 4700,
+      cards: [{ files: ['original.xsd'] }] });
+    await run(action, {
+      ...(action === 'update' ? { connection_id: id(1) } : {}),
+      settings: { comment: 'Trial change' },
+      file_ops: [{ op: 'add', path: 'first.xsd' }, { op: 'add', path: 'second.xsd' }],
+    }, 'XSD_UNCONFIRMED');
+    assert.equal(wizardOpen(), false, action);
+    assert.deepEqual(records.map(row => [row.data.Data.Guid, row.settings.comment, row.settings.files]),
+      [[id(1), '', ['original.xsd']]], action);
+    assert.equal(gestures.filter(tid => tid.endsWith(';btnAdd')).length, 1, action);
+    assert.ok(!gestures.some(tid => tid.endsWith(';btnDone')), action);
+  }
+});
+
+test('a foreign dialog, mask or menu prevents any Add click', async () => {
+  for (const wizardOverlay of ['x-window', 'x-mask', 'x-menu']) {
+    const { run, records, gestures, wizardOpen } = xsdFixture({ wizardOverlay, cards: [{ files: ['original.xsd'] }] });
+    await run('update', { connection_id: id(1), file_ops: [{ op: 'add', path: 'blocked.xsd' }] }, 'XSD_UNCONFIRMED');
+    assert.equal(gestures.filter(tid => tid.endsWith(';btnAdd')).length, 0, wizardOverlay);
+    assert.equal(wizardOpen(), false, wizardOverlay);
+    assert.deepEqual(records[0].settings.files, ['original.xsd'], wizardOverlay);
   }
 });
 

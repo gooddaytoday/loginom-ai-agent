@@ -22,6 +22,8 @@ export function xsdSurface(task, runtime, guid, statuses) {
     const node = record && render?.getNode?.(record);
     return node && root?.contains(node) && render.getRecord?.(node) === record ? node : null;
   };
+  const lockQueueIdle = scopes => scopes.every(scope => !scope ||
+    Object.getOwnPropertySymbols(scope).every(sym => sym.description !== 'LockQueue' || scope[sym]?.IsEmpty !== false));
   let targets = [], submission;
   const fileFields = ['edtFileName', 'cbbPathKind', 'edtAdjustedFileName', 'cbxFileType'];
   const wizardFields = ['cbxConnectionTitleMode', 'fldLabel', 'fldDescription'];
@@ -74,13 +76,32 @@ export function xsdSurface(task, runtime, guid, statuses) {
     const normal = globalThis.Ext.Msg, error = errorInstance?.FMessageBox;
     const overlay = ui.classifyOverlays();
     const armed = operation => submission?.operation === operation;
-    const pickerEl = exact('OpenDialogForm'), fileForm = ui.native(pickerEl);
+    const wm = globalThis.Ext?.WindowManager, activeWindow = wm?.getActive?.();
+    const activeEl = activeWindow?.el?.dom;
+    const pickerEl = exact('OpenDialogForm') ??
+      (activeEl?.isConnected && tid(activeEl) === 'OpenDialogForm' ? activeEl : null);
+    const fileForm = ui.native(pickerEl);
     const nativePicker = fileForm?.$className === 'bg.filedialog.view.OpenDialogForm' && fileForm.modal === true;
-    const hiddenPicker = nativePicker && fileForm.isVisible?.() === false ? pickerEl : null;
-    const picker = wizard && pickerEl !== hiddenPicker ? pickerEl : null;
+    const pickerHidden = nativePicker && fileForm.isVisible?.() === false;
+    const pickerClosing = pickerHidden && activeWindow === fileForm;
+    const hiddenPicker = pickerHidden && !pickerClosing ? pickerEl : null;
+    const picker = wizard && !pickerHidden ? pickerEl : null;
     const pickerOwned = picker && nativePicker && ['file', 'fileSubmit'].includes(submission?.operation);
-    const blocked = overlay.foreignDialogs.some(el => el !== hiddenPicker) ||
+    const blocked = pickerClosing || overlay.foreignDialogs.some(el => el !== hiddenPicker) ||
       overlay.menus.length > 0 || overlay.blockingMasks.length > 0;
+    const uncoveredWizard = !blocked && !picker ? wizard : null;
+    const gridEl = within(uncoveredWizard, 'grdXsdFiles'), gridView = within(uncoveredWizard, 'grdXsdFiles;tbl');
+    const nativeView = ui.native(gridView), gridCmp = ui.native(gridEl);
+    const grid = gridCmp?.getStore ? gridCmp : nativeView?.ownerGrid ?? nativeView;
+    let quiet = !blocked && !picker;
+    if (uncoveredWizard) {
+      const nativeWizard = ui.native(wizard), activeWizard = view?.FActiveWizard;
+      const scopes = [view, view?.FView, view?.View, view?.GetUserFormView?.(), activeWizard,
+        activeWizard?.View, activeWizard?.GetUserFormView?.(), view?.FChildWizard, nativeWizard];
+      // Studio can defer toolbar updates on the same queue without showing a mask.
+      for (let owner = grid; owner && owner !== nativeWizard; owner = owner.ownerCt) scopes.push(owner);
+      quiet = lockQueueIdle(scopes);
+    }
     const allowed = dialog => {
       const classified = ui.classifyOverlays({ ownedWizard: wizard ?? root, expectedModal: dialog });
       return !classified.menus.length && classified.blockingMasks.every(mask =>
@@ -115,7 +136,7 @@ export function xsdSurface(task, runtime, guid, statuses) {
     const [command, name, argument] = Array.isArray(value) ? value : [value];
 
     if (phase === 'where') return where;
-    if (phase === 'quiet') return !blocked && !picker;
+    if (phase === 'quiet') return quiet;
     if (phase === 'consumers' && where === 'scenario' && !blocked) {
       const nodes = view?.FDiagram?.FNodes?.FCollection;
       const subItems = workflow.FSubNodes ? workflow.FSubNodes.FItems : [];
@@ -163,7 +184,7 @@ export function xsdSurface(task, runtime, guid, statuses) {
     if (phase === 'picker') return Boolean(pickerOwned && !boxEl && allowed(picker));
 
     const inPicker = pickerOwned && !boxEl && allowed(picker);
-    const wizardReady = wizard && !picker && !blocked;
+    const wizardReady = wizard && quiet;
     const field = name => fileFields.includes(name) && inPicker ? ui.native(within(picker, name))
       : wizardFields.includes(name) && wizardReady ? ui.native(within(wizard, name)) : null;
     if (phase === 'field') {
@@ -207,9 +228,6 @@ export function xsdSurface(task, runtime, guid, statuses) {
     }
 
     if (wizardReady) {
-      const gridEl = within(wizard, 'grdXsdFiles'), gridView = within(wizard, 'grdXsdFiles;tbl');
-      const nativeView = ui.native(gridView), gridCmp = ui.native(gridEl);
-      const grid = gridCmp?.getStore ? gridCmp : nativeView?.ownerGrid ?? nativeView;
       const render = grid?.getView?.() ?? nativeView;
       const store = grid?.getStore?.() ?? render?.getStore?.();
       const records = fileRows(store);
