@@ -22,7 +22,8 @@ const xsd = 'bg-vendor-icon-xsdfilesconnection';
 const id = n => 'd0000000-0000-4000-8000-' + String(n).padStart(12, '0');
 
 function connectionFixture({ cards = [{}], readOnly = false, consumer, submodel, accessError = false,
-  testResult = 'success', deleteMessage, missingCrumb = false, storeOptions } = {}) {
+  testResult = 'success', deleteMessage, missingCrumb = false, storeOptions, filtered = [], collapsed = [],
+  lock = false, menuBuffer = false, recycleRow = false } = {}) {
   const f = createStudioFixture({ readOnly });
   const { document, globals, pkg, workflow, controller, components } = f;
   const model = controller.FController;
@@ -39,7 +40,7 @@ function connectionFixture({ cards = [{}], readOnly = false, consumer, submodel,
   const nodes = [{ data: new VariablesNode() }];
   if (submodel === 'tree') treeItems.push(new ModelGenericNodeTreeNode());
   if (submodel === 'diagram') nodes.push({ FIconCls: 'bg-vendor-icon-modelgeneric', data: {} });
-  if (consumer) nodes.push({ GetData: async () => ({ Component: {} }) });
+  if (consumer) nodes.push({ FGuid: id(90), GetData: async () => ({ Component: {} }) });
   workflow.FSubNodes = { FItems: submodel === 'unavailable' ? undefined : treeItems };
   model.FDiagram = { FNodes: { FCollection: nodes } };
   globals.bg.IBGReferenceNodeComponent = {};
@@ -61,7 +62,8 @@ function connectionFixture({ cards = [{}], readOnly = false, consumer, submodel,
   const el = (parent, tid, text = '', options = {}) => adapt(f.addElement(parent, 'div', { tid, text, ...options }));
   const cmp = element => components.get(element.id);
   const body = document.body, gestures = [];
-  let tick = Date.now(), chosen, nextId = cards.length + 1;
+  let tick = Date.now(), chosen = [], nextId = cards.length + 1, menuAttempts = 0;
+  let lockedUntil = 0, modalLock = false;
   globals.Date = { now: () => tick };
   globals.CSS = { escape: value => value };
   const handlers = new Map();
@@ -72,23 +74,34 @@ function connectionFixture({ cards = [{}], readOnly = false, consumer, submodel,
   };
   const moduleRoot = el(body, 'module');
   const listRoot = el(body, 'connections');
+  const listEl = control(listRoot, prefix + ';ConnectionsViewWizard;cntTile;ListView', '', () => openMenu());
+  const tabCard = el(body, 'MF;TF-1');
+  f.card.el = { dom: tabCard };
   const modal = (tid, text, options) => {
     const node = el(body, tid, text, options);
     listRoot.classList.add('bg-mask-message');
+    if (lock) tabCard.classList.add('bg-mask-message');
+    modalLock = lock;
     return [node, () => {
       node.remove();
-      if (!body.querySelectorAll('.x-window').some(window => window.checkVisibility()))
+      if (!body.querySelectorAll('.x-window').some(window => window.checkVisibility())) {
         listRoot.classList.remove('bg-mask-message');
+        tabCard.classList.remove('bg-mask-message');
+        modalLock = false;
+      }
     }];
   };
   class ConnectionsViewWizard {}
   const view = Object.assign(new ConnectionsViewWizard(), { FView: { el: { dom: listRoot } }, FCustomItems: {} });
+  const lockQueue = Symbol('LockQueue');
+  view.FView[lockQueue] = { get IsEmpty() { return !modalLock && tick >= lockedUntil; } };
   const moduleView = { FView: { el: { dom: moduleRoot } } };
   const navigate = (node, form) => {
     controller.Node.data.node = node;
     controller.FController = form;
     moduleRoot.style.display = node === module ? '' : 'none';
     listRoot.style.display = node === connections ? '' : 'none';
+    if (node === connections && lock) lockedUntil = tick + 240;
     gestures.push(node === workflow ? 'scenario' : node === module ? 'module' : 'connections');
   };
   const rowElements = new Map(), records = [];
@@ -96,25 +109,32 @@ function connectionFixture({ cards = [{}], readOnly = false, consumer, submodel,
   function addCard(spec, n) {
     const {
       guid = id(n), title = 'Cache', group = 'SQLite', icon = sqlite, status = 0, path = '',
-      deletable = true, auto = false, visibility = 0,
+      deletable = true, auto = false, visibility = 0, hasName = false, publicName = '', activationError = false,
     } = spec;
     const record = { data: { Title: title, Group: group, IconCls: icon, ConnectionStatus: status, ConnectionPath: path,
-      Deletable: deletable, GeneratedTitle: auto, Data: { Guid: Promise.resolve('{' + guid.toUpperCase() + '}'), Visibility: Promise.resolve(visibility) } } };
+      Deletable: deletable, GeneratedTitle: auto, hasName, publicName, activationError, Data: { Guid: Promise.resolve('{' + guid.toUpperCase() + '}'), Visibility: Promise.resolve(visibility) } } };
     records.push(record);
-    const node = control(listRoot, 'row-' + n, title, opts => {
-      chosen = record;
+    const node = control(listEl, 'row-' + n, title, opts => {
+      assert.ok(view.FView[lockQueue].IsEmpty);
+      if (opts.button !== 'right' || !chosen.includes(record)) chosen = [record];
       if (opts.button === 'right') openMenu();
     });
+    if (collapsed.includes(n)) node.style.display = 'none';
     rowElements.set(record, node);
     return record;
   }
   cards.forEach((card, i) => addCard(card, i + 1));
-  view.ListView = { getView: () => ({ getNode: record => rowElements.get(record) }) };
-  Object.defineProperty(view, 'Store', { get: () => f.makeStore(records, storeOptions) });
+  if (recycleRow) rowElements.get(records[0]).scrollIntoView = () => rowElements.set(records[0], rowElements.get(records[1]));
+  const render = { getNode: record => rowElements.get(record),
+    getRecord: node => [...rowElements].filter(([, el]) => el === node).at(-1)?.[0] };
+  const selection = { select: rows => { chosen = [...rows]; }, deselectAll: () => { chosen = []; } };
+  view.ListView = { getView: () => render, getSelectionModel: () => selection };
+  Object.defineProperty(view, 'Store', { get: () => ({ ...f.makeStore(records, storeOptions),
+    getRange: () => records.filter((_, i) => !filtered.includes(i + 1)) }) });
   // Studio returns an Ext.util.Collection with a stable identity.
   const source = { getRange: () => [...records], getCount: () => records.length };
   const nativeError = { FMessageBox: null };
-  globals.bg.ext = { GetStoreSource: () => source, GetSelectedGridRecords: () => chosen ? [chosen] : [],
+  globals.bg.ext = { GetStoreSource: () => source, GetSelectedGridRecords: () => [...chosen],
     errormessage: { ErrorMsg: { FInstance: nativeError } } };
   navigate(workflow, model);
   gestures.length = 0;
@@ -144,8 +164,9 @@ function connectionFixture({ cards = [{}], readOnly = false, consumer, submodel,
   hidden.style.display = 'none';
   control(hidden, 'mn;btnDeactivateAll', 'Деактивировать все', () => assert.fail('hidden menu item clicked')).style.display = 'none';
   function openMenu() {
+    if (menuBuffer && ++menuAttempts === 1) return;
     const menu = el(body, 'mn', '', { className: 'x-menu', ext: { hide: () => menu.remove() } });
-    const data = chosen.data;
+    const data = chosen[0]?.data;
     const item = (name, caption, fn, native) => control(menu, 'mn;' + name, caption, () => {
       assert.equal(visibleMenu(), menu);
       if (name !== 'btnToggleGenerateTitleMode') menu.remove();
@@ -161,15 +182,22 @@ function connectionFixture({ cards = [{}], readOnly = false, consumer, submodel,
     item('btnToggleGenerateTitleMode', 'Автоматическая метка', () => {
       data.GeneratedTitle = !data.GeneratedTitle;
       data.Title = 'SQLite';
-    }, { checked: data.GeneratedTitle });
+    }, { checked: data?.GeneratedTitle });
+    item('mniAutogenerateSelectedTitles', 'Сгенерировать автоматические метки', () => {
+      for (const { data } of chosen.length ? chosen : records) {
+        data.GeneratedTitle = true;
+        data.Title = data.ConnectionPath || 'SQLite';
+      }
+    });
     item('btnDeactivateAll', 'Деактивировать все', () => {
       for (const record of records) if (record.data.ConnectionStatus === 1) record.data.ConnectionStatus = 2;
     });
   }
   const toolbar = (name, action) => {
     const button = control(listRoot, prefix + ';ConnectionsViewWizard;tbrActions;' + name, name, async () => {
+      assert.ok(view.FView[lockQueue].IsEmpty);
       gestures.push(name);
-      await action(chosen.data);
+      await action(chosen[0].data);
     });
     view.FCustomItems[name] = cmp(button);
   };
@@ -181,15 +209,32 @@ function connectionFixture({ cards = [{}], readOnly = false, consumer, submodel,
     let selected = await data.Data.Visibility;
     const guid = await data.Data.Guid;
     control(form, formTid + ';edtGUID', '', undefined, { readOnly: true, getValue: () => guid });
+    const descriptions = ['Текущий модуль', 'Модуль и подмодели', 'Весь пакет', 'Все пакеты'];
+    let nameField;
     ['rdoPrivate', 'rdoPrivateEx', 'rdoInternal', 'rdoPublic'].forEach((name, i) =>
-      control(form, formTid + ';' + name, name, () => { selected = i; }, { getValue: () => selected === i }));
+      control(form, formTid + ';' + name, descriptions[i], () => {
+        selected = i;
+        if (nameField) cmp(nameField).disabled = i !== 3;
+      }, { getValue: () => selected === i }));
+    if (data.hasName) {
+      nameField = control(form, formTid + ';edtName', '', () => {}, {
+        disabled: selected !== 3, getValue: () => nameField.value,
+      });
+      nameField.value = data.publicName;
+    }
     control(form, formTid + ';btnCancel', 'Отмена', close);
     control(form, formTid + ';btnApply', 'OK', () => {
-      if (accessError) openBox('Loginom 7.4.2', 'Unexpected error', { error: true, buttons: { ok: ['OK'] } });
-      else { data.Data.Visibility = Promise.resolve(selected); close(); }
+      const duplicate = nameField?.value && records.some(record => record.data !== data && record.data.publicName === nameField.value);
+      if (accessError || duplicate) openBox('Loginom 7.4.2', duplicate ? 'Элемент с таким именем уже существует' : 'Unexpected error',
+        { error: true, buttons: { ok: ['OK'] } });
+      else {
+        data.Data.Visibility = Promise.resolve(selected);
+        if (nameField) data.publicName = nameField.value;
+        close();
+      }
     });
   });
-  toolbar('btnTestConnection', data => {
+  toolbar('btnTestConnection', () => {
     if (testResult === 'password') {
       const [form, close] = modal('DBLoginPromptForm', '', { className: 'x-window' });
       control(form, 'DBLoginPromptForm;btnCancel', 'Отмена', () => {
@@ -199,18 +244,29 @@ function connectionFixture({ cards = [{}], readOnly = false, consumer, submodel,
       });
       return;
     }
-    const error = testResult === 'error';
+    const error = testResult === 'error' || testResult === 'partial';
     openBox('Loginom 7.4.2', error ? 'Private diagnostic text' : 'Тестирование соединения прошло успешно', {
-      error, buttons: { ok: ['OK', () => { data.ConnectionStatus = error ? 3 : 2; }] },
+      error, buttons: { ok: ['OK', () => {
+        chosen.forEach(({ data }, i) => { data.ConnectionStatus = testResult === 'error' || (error && i === 0) ? 3 : 2; });
+      }] },
     });
   });
-  toolbar('btnDeleteConnection', data => {
-    const record = chosen;
-    openBox('Удаление подключения', deleteMessage ?? 'Действительно удалить подключение ' + data.Title + '?', {
+  toolbar('btnConnect', () => {
+    const pressed = chosen.some(record => record.data.ConnectionStatus === 1);
+    for (const { data } of chosen) {
+      if (!pressed) data.ConnectionStatus = data.activationError ? 3 : 1;
+      else if (data.ConnectionStatus === 1) data.ConnectionStatus = 2;
+    }
+  });
+  toolbar('btnDeleteConnection', () => {
+    const selection = [...chosen];
+    openBox('Удаление подключения', deleteMessage ?? 'Действительно удалить подключение ' + selection.map(row => row.data.Title).join(', ') + '?', {
       buttons: { no: ['Нет', () => gestures.push('cancel delete')], yes: ['Удалить', () => {
         gestures.push('confirm delete');
-        rowElements.get(record).remove();
-        records.splice(records.indexOf(record), 1);
+        for (const record of selection) {
+          rowElements.get(record).remove();
+          records.splice(records.indexOf(record), 1);
+        }
       }] },
     });
   });
@@ -230,7 +286,10 @@ function connectionFixture({ cards = [{}], readOnly = false, consumer, submodel,
         return node;
       };
       const click = async opts => { const node = check(); if (!opts.trial) await handlers.get(node)(opts); };
-      return { click, dblclick: click, fill: async value => { check().value = value; } };
+      return { click, dblclick: click, dispatchEvent: (type, options) => {
+        assert.equal(type, 'contextmenu');
+        return click(options);
+      }, fill: async value => { check().value = value; } };
     },
   };
   const journal = [];
@@ -519,4 +578,180 @@ test('prepare rejects invalid action arguments and suppresses labels in action r
     'CONNECTION_TEST_USE_SQLITE_WIZARD', 'CONNECTION_EXTERNAL_TEST_BLOCKED', 'CONNECTION_PASSWORD_PROMPT_REQUIRED']) {
     assert.ok(op().tool.description.includes(term), term);
   }
+});
+
+test('read_access opens and cancels the GUID-bound dialog in a read-only package', async () => {
+  const f = connectionFixture({ readOnly: true, cards: [{ visibility: 3 }] });
+  const result = await f.run('read_access', { connection_id: id(1) });
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.effect_possible, false);
+  assert.partialDeepStrictEqual(result.output, {
+    connection_id: id(1), access_modifier: 'public', public_name_available: false, public_name: null,
+  });
+});
+
+test('batch_set_active activates only the inactive members of a mixed selection', async () => {
+  const f = connectionFixture({ cards: [{ icon: xsd, status: 1 }, { icon: xsd }, { icon: xsd }] });
+  const result = await f.run('batch_set_active', { connection_ids: [id(1), id(2)], active: true });
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.deepEqual(result.output.results.map(row => [row.connection_id, row.status]), [[id(1), 'on'], [id(2), 'on']]);
+  assert.equal(f.records[2].data.ConnectionStatus, 0);
+});
+
+test('batch_test returns partial results by GUID and omits labels and diagnostics from the journal', async () => {
+  const f = connectionFixture({ testResult: 'partial', lock: true, cards: [
+    { title: 'First fixture' }, { title: 'Second fixture', icon: xsd }, { title: 'Neighbor' },
+  ] });
+  const result = await f.run('batch_test', { labels: ['First fixture', 'Second fixture'] });
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.output.all_passed, false);
+  assert.deepEqual(result.output.results.map(row => [row.connection_id, row.status, row.test_passed]),
+    [[id(1), 'error', false], [id(2), 'off', true]]);
+  assert.equal(f.records[2].data.ConnectionStatus, 0);
+  assert.equal(f.gestures.filter(name => name === 'btnTestConnection').length, 1);
+  assert.doesNotMatch(JSON.stringify(f.journal), /First fixture|Second fixture|Private diagnostic text/);
+  assert.doesNotMatch(JSON.stringify(result), /Private diagnostic text/);
+});
+
+test('batch_test cancels a password prompt under both native masks and the modal lock', async () => {
+  const f = connectionFixture({ testResult: 'password', lock: true, cards: [{}, {}] });
+  const result = await f.run('batch_test', { connection_ids: [id(1), id(2)] });
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error?.code, 'CONNECTION_PASSWORD_PROMPT_REQUIRED');
+  assert.ok(f.gestures.includes('cancel password'));
+});
+
+test('batch_test refuses duplicate or missing labels and filtered, collapsed, or recycled rows', async () => {
+  const cards = [{ title: 'One' }, { title: 'Two' }];
+  const cases = [
+    [{ cards }, { labels: ['One', 'One'] }, 'LABEL_AMBIGUOUS'],
+    [{ cards: [cards[0], cards[0]] }, { labels: ['One'] }, 'LABEL_AMBIGUOUS'],
+    [{ cards }, { labels: ['One', 'Unknown'] }, 'NOT_FOUND'],
+    [{ cards, filtered: [2] }, { connection_ids: [id(1), id(2)] }, 'HIDDEN_BY_VIEW_FILTER'],
+    [{ cards, collapsed: [2] }, { connection_ids: [id(1), id(2)] }, 'HIDDEN_BY_VIEW_FILTER'],
+    [{ cards, recycleRow: true }, { connection_ids: [id(1), id(2)] }, 'HIDDEN_BY_VIEW_FILTER'],
+    [{ cards: [cards[0], { status: 1 }] }, { connection_ids: [id(1), id(2)] }, 'TEST_UNAVAILABLE'],
+    [{ cards: [cards[0], { icon: rest, path: 'example.invalid/rest' }] },
+      { connection_ids: [id(1), id(2)] }, 'EXTERNAL_TEST_BLOCKED'],
+  ];
+  for (const [options, selector, code] of cases) {
+    const f = connectionFixture(options);
+    const result = await f.run('batch_test', selector);
+    assert.equal(result.status, 'NOT_APPLIED');
+    assert.equal(result.error?.code, 'CONNECTION_' + code);
+    assert.ok(!f.gestures.includes('btnTestConnection'));
+  }
+});
+
+test('batch activation proves every changed SQLite mode before touching the selection', async t => {
+  const cardOp = findStudioOp('dock_connection_card');
+  let secondMode = 'file';
+  t.mock.method(cardOp, 'browserCode', ({ parameters }) => {
+    assert.equal(parameters.action, 'read_sqlite');
+    return `({ status: 'SUCCEEDED', cleanup_complete: true, output: { connection_id: null,
+      settings: { mode: connectionId === ${JSON.stringify(id(1))} ? 'memory' : ${JSON.stringify(secondMode)} } } })`
+      .replace('connection_id: null', '"connection_id":null');
+  });
+  const f = connectionFixture({ cards: [{ path: 'First' }, { path: 'Second', activationError: true }] });
+  const input = { connection_ids: [id(1), id(2)], active: true };
+  const denied = await f.run('batch_set_active', input);
+  assert.equal(denied.error?.code, 'CONNECTION_EXTERNAL_ACTIVATION');
+  assert.ok(!f.gestures.includes('btnConnect'));
+  secondMode = 'memory';
+  const activated = await f.run('batch_set_active', input);
+  assert.equal(activated.status, 'SUCCEEDED');
+  assert.deepEqual(activated.output.results.map(row => row.status), ['on', 'error']);
+});
+
+test('set_active deactivates an external connection and refuses to activate it or empty SQLite', async () => {
+  const f = connectionFixture({ cards: [{ icon: rest, path: 'example.invalid/rest', status: 1 }, {}] });
+  assert.partialDeepStrictEqual((await f.run('set_active', { connection_id: id(1), active: false })).output,
+    { active: false, status: 'off' });
+  for (const n of [1, 2]) {
+    const denied = await f.run('set_active', { connection_id: id(n), active: true });
+    assert.equal(denied.error?.code, 'CONNECTION_EXTERNAL_ACTIVATION');
+  }
+  assert.equal(f.gestures.filter(name => name === 'btnConnect').length, 1);
+});
+
+test('batch_reset_label retries the native menu and supports selected rows or the background', async () => {
+  const f = connectionFixture({ menuBuffer: true, cards: [{ title: 'One', path: 'Relative' }, { title: 'Two' }, { title: 'Keep' }] });
+  const selected = await f.run('batch_reset_label', { connection_ids: [id(2), id(1)] });
+  assert.equal(selected.status, 'SUCCEEDED');
+  assert.deepEqual(selected.output.connections.map(row => [row.connection_id, row.generated_title]),
+    [[id(2), true], [id(1), true]]);
+  assert.equal(selected.output.connections[1].label_redacted, true);
+  assert.equal(f.records[2].data.Title, 'Keep');
+  const all = await f.run('batch_reset_label', { all: true });
+  assert.equal(all.status, 'SUCCEEDED');
+  assert.equal(all.output.connections.length, 3);
+  assert.ok(all.output.connections.every(row => row.generated_title));
+});
+
+test('batch_delete uses selection order in the exact prompt and requires explicit force for root consumers', async () => {
+  const cards = [{ title: 'One' }, { title: 'Two' }, { title: 'Keep' }];
+  const f = connectionFixture({ cards, consumer: id(1) });
+  const args = { connection_ids: [id(2), id(1)], confirm_delete: true };
+  const denied = await f.run('batch_delete', args);
+  assert.equal(denied.error?.code, 'CONNECTION_HAS_CONSUMERS');
+  assert.ok(!f.gestures.includes('btnDeleteConnection'));
+  const deleted = await f.run('batch_delete', { ...args, force_delete: true });
+  assert.equal(deleted.status, 'SUCCEEDED');
+  assert.partialDeepStrictEqual(deleted.output, {
+    deleted_ids: [id(2), id(1)], affected_consumer_ids: [id(90)], deleted: true,
+  });
+  assert.deepEqual(f.records.map(row => row.data.Title), ['Keep']);
+  const unexpected = connectionFixture({ cards, deleteMessage: 'Действительно удалить подключение One, Two?' });
+  const refused = await unexpected.run('batch_delete', args);
+  assert.equal(refused.error?.code, 'CONNECTION_DELETE_UNAVAILABLE');
+  assert.ok(unexpected.gestures.includes('cancel delete'));
+  assert.equal(unexpected.records.length, 3);
+});
+
+test('force_delete preserves the single-card receipt and refuses an unverifiable submodel', async () => {
+  const args = { connection_id: id(1), confirm_delete: true, force_delete: true };
+  const f = connectionFixture({ consumer: id(1) });
+  assert.partialDeepStrictEqual((await f.run('delete', args)).output, {
+    connection_id: id(1), deleted_ids: [id(1)], affected_consumer_ids: [id(90)], deleted: true,
+  });
+  const nested = connectionFixture({ consumer: id(1), submodel: 'tree' });
+  const denied = await nested.run('delete', args);
+  assert.equal(denied.error?.code, 'CONNECTION_CONSUMERS_UNVERIFIABLE');
+  assert.ok(!nested.gestures.includes('btnDeleteConnection'));
+});
+
+test('set_access verifies public name changes and clearing, with safe failure and journal redaction', async () => {
+  const f = connectionFixture({ lock: true, cards: [{ hasName: true }, { visibility: 3, hasName: true, publicName: 'Taken' }, {}] });
+  const args = { connection_id: id(1), access_modifier: 'public' };
+  const invalid = await f.run('set_access', { ...args, public_name: '1Name' });
+  assert.equal(invalid.error?.code, 'CONNECTION_PUBLIC_NAME_INVALID');
+  const duplicate = await f.run('set_access', { ...args, public_name: 'Taken' });
+  assert.equal(duplicate.error?.code, 'CONNECTION_PUBLIC_NAME_DUPLICATE');
+  assert.equal(duplicate.effect_possible, false);
+  assert.equal(await f.records[0].data.Data.Visibility, 0);
+  const unavailable = await f.run('set_access', { ...args, connection_id: id(3), public_name: 'PublishDemo' });
+  assert.equal(unavailable.error?.code, 'CONNECTION_PUBLIC_NAME_UNAVAILABLE');
+  assert.equal(await f.records[2].data.Data.Visibility, 0);
+  const named = await f.run('set_access', { ...args, public_name: 'PublishDemo' });
+  assert.equal(named.status, 'SUCCEEDED');
+  assert.partialDeepStrictEqual(named.output, { public_name_available: true, public_name: 'PublishDemo' });
+  const read = await f.run('read_access', { connection_id: id(1) });
+  assert.partialDeepStrictEqual(read.output, { visibility_description: 'Все пакеты', public_name: 'PublishDemo' });
+  const cleared = await f.run('set_access', { ...args, public_name: '' });
+  assert.equal(cleared.output.public_name, '');
+  assert.doesNotMatch(JSON.stringify(f.journal), /PublishDemo|Taken|1Name/);
+});
+
+test('prepare enforces exact batch selector forms and unique normalized GUIDs', () => {
+  const context = createStudioFixture().workspaceContext;
+  for (const input of [
+    { action: 'batch_test', connection_ids: [] },
+    { action: 'batch_test', connection_ids: [id(1), '{' + id(1).toUpperCase() + '}'] },
+    { action: 'batch_test', connection_ids: Array.from({ length: 201 }, (_, n) => id(n)) },
+    { action: 'batch_test', labels: ['safe|unsafe'] },
+    { action: 'batch_test', connection_ids: [id(1)], labels: ['One'] },
+    { action: 'batch_reset_label', all: true, labels: ['One'] },
+    { action: 'batch_delete', connection_ids: [id(1)], force_delete: true },
+    { action: 'set_access', connection_id: id(1), access_modifier: 'protected', public_name: 'Publishing' },
+  ]) assert.throws(() => op().prepare({ ...request, ...input }, context));
 });
