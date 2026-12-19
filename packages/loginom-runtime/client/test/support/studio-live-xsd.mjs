@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+import { createActionRuntime } from '../../lib/executor.mjs';
+import { findStudioOp } from '../../lib/studio-ops/registry.mjs';
+import { runLive } from './studio-live.mjs';
+
+// Optional fixture paths identify two distinct synthetic, standalone schemas in Studio storage.
+export async function smokeXsd(first = process.env.STUDIO_XSD_PATH, second = process.env.STUDIO_XSD_SECOND_PATH) {
+  const files = first || second ? [first, second] : [];
+  assert.ok(files.every(path => /^\/(?!\/).+\.xsd$/i.test(path ?? '')) && new Set(files).size === files.length,
+    'Supply two distinct standalone Studio schema fixtures or omit both variables');
+  return runLive(async ({ page, state, execute }) => {
+    const tool = findStudioOp('dock_connection_xsd');
+    const metadata = { sessionId: 'live', workspaceReady: true, workflowRef: state.workflow_ref,
+      workspacePreparation: { operation_id: 'prepare', state } };
+    const runtime = createActionRuntime({ studioWorkspace: { metadata, loginomUrl: page.url() },
+      pinned: { actions: new Map(), selectors: new Map() }, execute });
+    const passed = [];
+    const step = async (id, action, args, expected, code) => {
+      const result = await runtime.runStudioOp(tool, { ...args, action, operation_id: id,
+        document_id: state.document_id, workflow_id: state.workflow_ref.workflow_id });
+      assert.equal(result.error?.code, code, id);
+      assert.equal(result.status, code ? 'NOT_APPLIED' : 'SUCCEEDED', id);
+      assert.equal(result.cleanup_complete, true, id);
+      assert.equal(result.output.package_saved, false, id);
+      assert.deepEqual(Object.fromEntries(Object.keys(expected).map(name => [name, result.output[name]])), expected, id);
+      passed.push(id);
+      return result.output;
+    };
+    const firstCard = await step('create-xsd', 'create', { settings: { title: 'XSD smoke', files } }, { active: false });
+    const secondCard = await step('create-empty-xsd', 'create', { settings: { title: 'XSD empty' } }, { active: false });
+    const target = { connection_id: firstCard.connection_id };
+    const group = { connection_ids: [secondCard.connection_id, firstCard.connection_id] };
+    const read = await step('read-original', 'read', target, {});
+    assert.deepEqual(read.settings.files, files);
+    if (files.length) {
+      const moved = await step('move-down', 'update', { ...target, file_ops: [{ op: 'move_down', index: 0 }] }, {});
+      assert.deepEqual(moved.settings.files, [second, first]);
+      await step('refuse-duplicate', 'update', { ...target, file_ops: [{ op: 'add', path: second }] },
+        {}, 'XSD_DUPLICATE_PATH');
+    }
+    const before = await step('read-before-cancel', 'read', target, {});
+    await step('cancel-trial', 'cancel', { ...target, verify_stay_open: true, settings: { title: '', files: [] } },
+      { settings: before.settings, cancelled: true });
+    const tested = await step('test-both', 'test', group, { test_passed: true });
+    assert.deepEqual(tested.cards.map(card => card.connection_id), group.connection_ids);
+    await step('connect-wizard', 'connect', { ...target, from_wizard: true }, { active: true });
+    await step('refuse-active-read', 'read', target, {}, 'XSD_ACTIVE_DEACTIVATE_REQUIRED');
+    await step('allow-active-read', 'read', { ...target, allow_deactivate: true }, { active: false });
+    const connected = await step('connect-both', 'connect', group, {});
+    assert.ok(connected.cards.every(card => card.active));
+    const disconnected = await step('disconnect-both', 'disconnect', group, {});
+    assert.ok(disconnected.cards.every(card => !card.active));
+    const labels = await step('reset-both-labels', 'reset_labels', group, {});
+    assert.ok(labels.cards.every(card => card.generated_title));
+    await step('decline-delete', 'delete', { ...group, cancel: true }, { deleted: false });
+    await step('delete-both', 'delete', { ...group, confirm_delete: true }, { deleted: true });
+    return passed;
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
+  console.log(JSON.stringify(await smokeXsd()));

@@ -1,0 +1,437 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { createActionRuntime } from '../lib/executor.mjs';
+import { findStudioOp } from '../lib/studio-ops/registry.mjs';
+import { createStudioFixture } from './support/studio-fixture.mjs';
+
+const request = { operation_id: 'xsd', document_id: 'doc-1', workflow_id: 'wf-1' };
+const op = () => findStudioOp('dock_connection_xsd');
+
+test('Dock admits an empty XSD wizard and blocks external paths before opening Studio', () => {
+  const { workspaceContext } = createStudioFixture();
+  assert.ok(op(), 'dock_connection_xsd is registered');
+  assert.equal(op().action.action_key, 'connection.xsd');
+  assert.deepEqual(op().prepare({ ...request, action: 'create', settings: { files: [] } }, workspaceContext)
+    .browserTask.parameters.settings.files, []);
+  const files = Array.from({ length: 201 }, (_, index) => 'schema-' + index + '.xsd');
+  assert.deepEqual(op().prepare({ ...request, action: 'create', settings: { files } }, workspaceContext)
+    .browserTask.parameters.settings.files, files);
+  for (const path of ['https://schema.invalid/a.xsd', '\\\\server\\share\\a.xsd', '//server/share/a.xsd']) {
+    assert.throws(() => op().prepare({ ...request, action: 'create', file_ops: [{ op: 'add', path }] },
+      workspaceContext), /XSD_EXTERNAL_PATH_BLOCKED/);
+  }
+});
+
+const id = n => 'd0000000-0000-4000-8000-' + String(n).padStart(12, '0');
+const defaultTitle = 'Набор XSD-схем';
+const xsdAction = (action, args) => ({ ...request, action, ...args });
+
+function xsdFixture({ cards = [], saved = false, foreign } = {}) {
+  const f = createStudioFixture({ packagePath: saved ? '/fixture/package.lgp' : null });
+  const { globals, document, components, controller, pkg, workflow, workspaceContext } = f;
+  const { workflow_ref: ref } = workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
+  ref.navigation_path = [{ label: 'Module' }, { label: 'Scenario' }];
+  const prefix = ref.prefix;
+  const listTid = prefix + ';ConnectionsViewWizard', wizardTid = prefix + ';WizardModelConnectionForm';
+  const module = { ParentNode: pkg, FWorkflowNode: workflow, FConnectionsNode: {} };
+  const connections = module.FConnectionsNode;
+  workflow.ParentNode = module;
+  const model = controller.FController;
+  const body = document.body, gestures = [], controls = new Map();
+  const el = (parent, tid, text = '', extra = {}) => f.addElement(parent, 'div', { tid, text, ...extra });
+  const cmp = element => components.get(element.id);
+  const control = (parent, tid, text, click, ext = {}) => {
+    const node = el(parent, tid, text, { ext });
+    controls.set(node, click);
+    return node;
+  };
+  const section = name => el(body, name);
+  const moduleRoot = section('module'), listRoot = section(listTid);
+  class ConnectionsViewWizard {}
+  const view = Object.assign(new ConnectionsViewWizard(), { FView: { el: { dom: listRoot } } });
+  let clock = Date.now(), index = 0, selected = [], working, wizard, activeRow, fileGrid, fileRecords = [];
+  let fileIndex = -1, picker, menu, dialog, updateFiles, updateRows;
+  globals.Date = { now: () => clock };
+  globals.CSS = { escape: value => value };
+  globals.Ext.Msg = {};
+  const errorBox = {};
+  globals.bg.ext = {
+    GetStoreSource: store => store,
+    GetSelectedGridRecords: grid => grid === fileGrid ? fileRecords.slice(fileIndex, fileIndex + 1) : selected,
+    errormessage: { ErrorMsg: { FInstance: { FMessageBox: errorBox } } },
+  };
+  const state = (node, form) => {
+    controller.Node.data.node = node;
+    controller.FController = form;
+    moduleRoot.style.display = node === module ? '' : 'none';
+    listRoot.style.display = node === connections ? '' : 'none';
+  };
+  const showList = () => { state(connections, view); updateRows(); };
+  const toModule = () => state(module, { FView: { el: { dom: moduleRoot } } });
+  control(body, prefix + ';cnrNaviMode;b.s_fixture', 'Module', toModule, { _node: { data: { node: module } } });
+  control(moduleRoot, 'Module;ListView;headercontainer;title_Connections', 'Подключения', showList);
+  control(moduleRoot, 'Module;ListView;headercontainer;title_Scenario', 'Scenario', () => state(workflow, model));
+
+  const msg = (title, text, buttons, { error = false, name = 'msgbox-42' } = {}) => {
+    const box = error ? errorBox : globals.Ext.Msg;
+    dialog = el(body, name, '', { className: 'x-window x-message-box', ext: { modal: true } });
+    box.el = { dom: dialog };
+    box.cfg = { title };
+    box.msg = { el: { dom: el(dialog, name + ';cnt;cnt', text) } };
+    for (const [action, caption, fn] of buttons) {
+      control(dialog, name + ';tlb;' + action, caption, () => { dialog.remove(); fn?.(); });
+    }
+  };
+  const ok = [['ok', 'OK']];
+  const field = (root, name, value, { choices, disabled = false, change } = {}) => {
+    const tid = root.getAttribute('data-tid') + ';' + name;
+    let current = value, choiceList;
+    const element = el(root, tid, '', { ext: { disabled, getValue: () => current } });
+    const native = cmp(element);
+    const set = next => { current = next; change?.(next); };
+    if (choices) {
+      native.getPicker = () => ({ el: { dom: choiceList } });
+      control(element, tid + ';trg_picker', '', () => {
+        native.isExpanded = true;
+        choiceList = el(root, null);
+        for (const [caption, option] of choices) {
+          const item = control(choiceList, null, caption, () => {
+            set(option);
+            native.isExpanded = false;
+            choiceList.remove();
+          });
+          item.classList.add('x-boundlist-item');
+        }
+      });
+    } else {
+      const input = f.addElement(element, 'input', { ext: {} });
+      native.inputEl = { dom: input };
+      controls.set(input, set);
+    }
+    return { get: () => current, set };
+  };
+
+  const records = [];
+  const child = data => {
+    const n = ++index, { files = [], title = defaultTitle, auto = true, status = 0, icon = 'bg-vendor-icon-xsdfilesconnection' } = data;
+    const node = { Guid: id(n) }, connection = { ParentNode: connections, FConnectionNode: node };
+    node.ParentNode = connection;
+    const record = { data: { Data: node, IconCls: icon, Title: title, GeneratedTitle: auto,
+      ConnectionStatus: status, ConnectionPath: files[0] ?? '', Deletable: true },
+    settings: { title, auto, comment: '', files: [...files] } };
+    records.push(record);
+    return record;
+  };
+  cards.forEach(child);
+  let rowNodes = [];
+  updateRows = () => {
+    rowNodes.forEach(node => node.remove());
+    rowNodes = records.map(record => control(listRoot, null, record.data.Title, opts => {
+      if (opts?.button === 'right') {
+        menu = el(body, foreign === 'menu' ? 'foreign-mn-6' : 'mn-6', '', { className: 'x-menu' });
+        control(menu, menu.getAttribute('data-tid') + ';btnToggleGenerateTitleMode', 'Сгенерировать автоматические метки', () => {
+          for (const row of selected) {
+            row.data.GeneratedTitle = row.settings.auto = true;
+            row.data.Title = row.settings.title = defaultTitle;
+          }
+          menu.remove();
+        }, { checked: false });
+      } else if (opts?.modifiers?.includes('Control')) selected.push(record);
+      else selected = [record];
+    }));
+  };
+  view.Store = { getRange: () => records, getCount: () => records.length };
+  view.ListView = { getNode: record => rowNodes[records.indexOf(record)], getRecord: node => records[rowNodes.indexOf(node)] };
+  control(listRoot, listTid + ';pnlConnectionsTree;headercontainer;text_Источники_данных>Хранилища_данных>Набор_XSD-схем;TreeText',
+    defaultTitle, () => { child({}); updateRows(); });
+  const listButton = (name, fn) => control(listRoot, listTid + ';tbrActions;' + name, '', fn);
+  const listResult = (test, wizardLaunch = false) => {
+    const errors = [];
+    for (const row of wizardLaunch ? [activeRow] : selected) {
+      if (test && row.data.ConnectionStatus === 1) continue;
+      if (row.settings.files.some(file => file.endsWith('broken.xsd'))) {
+        row.data.ConnectionStatus = 3;
+        errors.push('Ошибка схемы "/fixture/private folder/broken.xsd", строка 10, позиция 3, libxml2 3050');
+      } else row.data.ConnectionStatus = test || row.data.ConnectionStatus === 1 ? 2 : 1;
+    }
+    if (errors.length || test) msg(test && !errors.length ? 'Тестирование соединения' : 'Loginom 7.4.2',
+      errors.length ? errors.join('\n') : 'Тестирование соединения прошло успешно', ok, { error: Boolean(errors.length) });
+  };
+  listButton('btnConfigConnection', () => {
+    const row = selected[0];
+    const open = () => { if (row.data.ConnectionStatus === 1) row.data.ConnectionStatus = 2; openWizard(row); };
+    if (row.data.ConnectionStatus !== 1) return open();
+    msg('Loginom 7.4.2', 'Настройка узла приведет к его деактивации.',
+      [['yes', 'Да', open], ['cancel', 'Нет']]);
+  });
+  listButton('btnTestConnection', () => listResult(true));
+  listButton('btnConnect', () => listResult(false));
+  listButton('btnDeleteConnection', () => msg('Удаление подключения', 'Удалить выбранные подключения?',
+    [['yes', 'Удалить', () => { for (const row of selected) records.splice(records.indexOf(row), 1); selected = []; updateRows(); }],
+      ['no', 'Нет']], { name: foreign === 'delete' ? 'foreign-msgbox-9' : 'msgbox-9' }));
+
+  function openWizard(row) {
+    activeRow = row;
+    working = structuredClone(row.settings);
+    fileIndex = -1;
+    wizard = section(wizardTid);
+    state({ ParentNode: row.data.Data.ParentNode }, { FModelNode: row.data.Data, FView: { el: { dom: wizard } } });
+    const auto = field(wizard, 'cbxConnectionTitleMode', working.auto, { choices: [
+      ['Автоматическая метка', true], ['Пользовательская метка', false],
+    ], change: value => { working.auto = value; } });
+    const title = field(wizard, 'fldLabel', working.title, { change: value => {
+      working.title = value;
+      if (auto.get()) auto.set(false);
+    } });
+    field(wizard, 'fldDescription', working.comment, { change: value => { working.comment = value; } });
+    control(wizard, wizardTid + ';fldLabel;trg_trgReturnDefaultConnectionTitle', '', () => title.set(defaultTitle));
+    const gridHost = el(wizard, wizardTid + ';grdXsdFiles', '', { ext: {} });
+    fileGrid = cmp(gridHost);
+    const fileTable = el(gridHost, wizardTid + ';grdXsdFiles;tbl');
+    const header = el(gridHost, wizardTid + ';grdXsdFiles;colFileName', '', {
+      className: saved ? 'bg-gridheader-icon bg-usebasefilestorage-before' : '',
+    });
+    const remove = control(header, wizardTid + ';grdXsdFiles;colRemoveFile', '', () =>
+      msg('Удаление', 'Вы действительно хотите удалить все?', [
+        ['yes', 'Удалить', () => { working.files = []; updateFiles(); }], ['no', 'Нет'],
+      ]));
+    let widgets = [], cells = [];
+    updateFiles = () => {
+      widgets.forEach(node => node.remove());
+      fileRecords = working.files.map(FileName => ({ data: { FileName } }));
+      cells = [];
+      widgets = fileRecords.map((record, i) => {
+        const node = control(fileTable, null, record.data.FileName, () => { fileIndex = i; });
+        const cell = el(node, null);
+        cells.push(cell);
+        const icon = control(cell, null, '', () => { working.files.splice(i, 1); fileIndex = -1; updateFiles(); });
+        icon.classList.add('bg-icon-delete');
+        return node;
+      });
+    };
+    Object.assign(fileGrid, {
+      getStore: () => saved ? { getRange: () => fileRecords, getCount: () => fileRecords.length } : f.makeStore(fileRecords),
+      getView: () => fileGrid, getNode: record => widgets[fileRecords.indexOf(record)],
+      getRecord: node => fileRecords[widgets.indexOf(node)],
+      getCell: (record, column) => column === cmp(remove) ? cells[fileRecords.indexOf(record)] : null,
+    });
+    updateFiles();
+    const wizardButton = (name, fn) => control(wizard, wizardTid + ';' + name, '', fn);
+    wizardButton('btnAdd', () => openPicker(false));
+    wizardButton('btnEdit', () => openPicker(true));
+    for (const [name, delta] of [['btnUp', -1], ['btnDown', 1]]) wizardButton(name, () => {
+      const next = fileIndex + delta;
+      [working.files[fileIndex], working.files[next]] = [working.files[next], working.files[fileIndex]];
+      fileIndex = next;
+      updateFiles();
+    });
+    const leave = () => { wizard.remove(); wizard = null; showList(); };
+    wizardButton('btnClose', () => msg('Подтвердить', 'Вы действительно хотите закрыть мастер настройки?',
+      [['yes', 'Да', leave], ['no', 'Нет']]));
+    wizardButton('btnDone', () => {
+      row.settings = working;
+      row.data.Title = working.title;
+      row.data.GeneratedTitle = working.auto;
+      row.data.ConnectionPath = working.files[0] ?? '';
+      leave();
+    });
+    wizardButton('btnExecute', () => { leave(); listResult(false, true); });
+  }
+
+  function openPicker(edit) {
+    picker = el(body, 'OpenDialogForm', '', { className: 'x-window',
+      ext: { modal: true, $className: 'bg.filedialog.view.OpenDialogForm' } });
+    wizard.classList.add('bg-mask-message');
+    const mask = el(body, null, '', { className: 'x-mask' });
+    const name = field(picker, 'edtFileName', edit ? working.files[fileIndex] : '');
+    const mode = field(picker, 'cbbPathKind', saved ? 1 : 0, { disabled: !saved,
+      choices: [['Абсолютный', 0], ['Относительный', 1]] });
+    field(picker, 'cbxFileType', 'MASK_XSD_FILES', {
+      choices: [['Схемы (*.xsd)', 'MASK_XSD_FILES'], ['Все файлы (*.*)', 'MASK_ALL_FILES']],
+    });
+    const adjusted = () => saved && mode.get() === 1 ? name.get().replace(/^\/fixture\//, '') : name.get();
+    el(picker, 'OpenDialogForm;edtAdjustedFileName', '', { ext: { disabled: true, getValue: adjusted } });
+    const close = () => { picker.remove(); mask.remove(); wizard.classList.remove('bg-mask-message'); };
+    control(picker, 'OpenDialogForm;btnCancel', 'Отмена', close);
+    control(picker, 'OpenDialogForm;btnOpen', 'Открыть', () => {
+      const path = adjusted();
+      if (working.files.some((file, i) => file === path && (!edit || i !== fileIndex))) {
+        msg('Loginom 7.4.2', 'Файл с именем "' + path +
+          '" не может быть добавлен, вероятно он уже есть в списке', ok, { error: true });
+        return;
+      }
+      if (edit) working.files[fileIndex] = path;
+      else working.files.push(path);
+      close();
+      updateFiles();
+    });
+  }
+
+  state(workflow, model);
+  f.page.evaluateHandle = async code => {
+    const dispatch = runInNewContext(code, globals);
+    return { evaluate: async (fn, value) => structuredClone(await fn(dispatch, value)), async dispose() {} };
+  };
+  f.page.waitForTimeout = async ms => { clock += ms; };
+  f.page.locator = selector => {
+    const find = () => selector.startsWith('#') ? components.get(selector.slice(1))?.el.dom
+      : document.querySelectorAll(selector)[0];
+    const click = async opts => {
+      clock++;
+      const node = find();
+      assert.ok(node?.checkVisibility(), selector);
+      if (opts?.trial) return;
+      gestures.push(node.getAttribute('data-tid') ?? node.textContent);
+      controls.get(node)?.(opts);
+    };
+    return { click, dblclick: click, fill: async input => controls.get(find())(input), press: async () => {} };
+  };
+  const runtime = createActionRuntime({ ...workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
+    execute: code => runInNewContext(code, { Date: globals.Date })(f.page) });
+  let sequence = 0;
+  const run = async (action, args, code) => {
+    clock = Date.now();
+    const result = await runtime.runStudioOp(op(), xsdAction(action, { ...args, operation_id: 'xsd-' + ++sequence }));
+    assert.equal(result.error?.code, code, JSON.stringify({result, gestures}));
+    assert.equal(result.status, code ? 'NOT_APPLIED' : 'SUCCEEDED');
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(result.output.package_saved, false);
+    return result.output;
+  };
+  return { run, records, gestures, workspaceContext };
+}
+
+test('create, read and cancel confirm persisted settings and restore the scenario', async () => {
+  const { run, records, gestures } = xsdFixture();
+  const title = 'Я'.repeat(321);
+  const created = await run('create', { settings: { title, comment: 'initial', files: ['a.xsd', 'b.xsd'] } });
+  assert.equal(created.active, false);
+  assert.equal(created.settings.title, title);
+  assert.deepEqual(created.settings.files, ['a.xsd', 'b.xsd']);
+  const read = await run('read', { label: title });
+  assert.deepEqual(read.settings, created.settings);
+  assert.equal(read.enabled.finish, true);
+  assert.equal(read.enabled.clear_all, true);
+  const cancelled = await run('cancel', { connection_id: created.connection_id, verify_stay_open: true,
+    settings: { title: '', files: [] } });
+  assert.deepEqual(cancelled.settings, created.settings);
+  assert.equal(gestures.filter(tid => tid === 'msgbox-42;tlb;no').length, 1);
+  assert.equal(records.length, 1);
+});
+
+test('updates use the file picker, row icons and toolbar ordering with a persisted reread', async () => {
+  const { run, gestures } = xsdFixture({ saved: true, cards: [{ files: ['a.xsd', 'b.xsd', 'c.xsd'] }] });
+  const result = await run('update', { connection_id: id(1), settings: { title: '', comment: 'Комментарий' },
+    file_ops: [
+      { op: 'move_up', index: 1 }, { op: 'move_down', index: 1 }, { op: 'remove', index: 1 },
+      { op: 'edit', index: 1, path: '/fixture/relative.xsd', path_mode: 'relative' },
+      { op: 'add', path: '/fixture/other.txt', path_mode: 'absolute', file_filter: 'all' },
+      { op: 'add', path: 'cancelled.xsd', cancel: true },
+    ] });
+  assert.deepEqual(result.settings, { title: '', label_mode: 'custom', comment: 'Комментарий',
+    files: ['b.xsd', 'relative.xsd', '/fixture/other.txt'], use_base_file_storage_icon: true });
+  assert.ok(gestures.some(tid => tid.endsWith(';btnUp')));
+  assert.ok(gestures.some(tid => tid.endsWith(';btnDown')));
+  const replaced = await run('update', { connection_id: id(1), refresh_title: true,
+    settings: { comment: '', files: ['/fixture/other.txt', '%PackageFilePath%/schema.xsd'] } });
+  assert.deepEqual(replaced.settings, { title: defaultTitle, label_mode: 'custom', comment: '',
+    files: ['/fixture/other.txt', '%PackageFilePath%/schema.xsd'], use_base_file_storage_icon: true });
+});
+
+test('duplicate add or edit rolls back earlier trial edits and closes both dialogs', async () => {
+  const { run, gestures } = xsdFixture({ cards: [{ files: ['a.xsd', 'b.xsd'] }] });
+  for (const duplicate of [{ op: 'add', path: 'a.xsd' }, { op: 'edit', index: 0, path: 'a.xsd' }]) {
+    await run('update', { connection_id: id(1), settings: { title: 'trial' },
+      file_ops: [{ op: 'move_down', index: 0 }, duplicate] },
+    'XSD_DUPLICATE_PATH');
+    assert.deepEqual((await run('read', { connection_id: id(1) })).settings.files, ['a.xsd', 'b.xsd']);
+  }
+  assert.equal(gestures.filter(tid => tid === 'OpenDialogForm;btnCancel').length, 2);
+});
+
+test('ordered settings recognize an existing path after Studio converts it to relative', async () => {
+  const { run } = xsdFixture({ saved: true, cards: [{ files: ['a.xsd', 'b.xsd'] }] });
+  const updated = await run('update', { connection_id: id(1), settings: {
+    files: [{ path: '/fixture/b.xsd', path_mode: 'relative' }, 'a.xsd'],
+  } });
+  assert.deepEqual(updated.settings.files, ['b.xsd', 'a.xsd']);
+});
+
+test('clear all supports No and Yes with rows and also confirms an empty list', async () => {
+  const { run, gestures } = xsdFixture({ cards: [{ files: ['a.xsd'] }] });
+  const update = confirm => run('update', { connection_id: id(1), file_ops: [{ op: 'clear_all', confirm }] });
+  assert.deepEqual((await update(false)).settings.files, ['a.xsd']);
+  assert.deepEqual((await update(true)).settings.files, []);
+  assert.deepEqual((await update(true)).settings.files, []);
+  assert.equal(gestures.filter(tid => tid.endsWith(';colRemoveFile')).length, 3);
+});
+
+test('from-wizard connect and active configuration use the owned Yes and Cancel', async () => {
+  const { run, gestures, records } = xsdFixture({ cards: [{}] });
+  assert.equal((await run('connect', { connection_id: id(1), from_wizard: true })).active, true);
+  await run('test', { connection_id: id(1) }, 'XSD_TEST_UNAVAILABLE');
+  await run('read', { connection_id: id(1) }, 'XSD_ACTIVE_DEACTIVATE_REQUIRED');
+  assert.equal(records[0].data.ConnectionStatus, 1);
+  assert.equal((await run('read', { connection_id: id(1), allow_deactivate: true })).status, 'off');
+  assert.ok(gestures.some(tid => tid.endsWith(';btnExecute')));
+  assert.ok(gestures.includes('msgbox-42;tlb;cancel'));
+  assert.ok(gestures.includes('msgbox-42;tlb;yes'));
+});
+
+test('batch lifecycle keeps target order, partial errors and non-selected cards', async () => {
+  const { run, records } = xsdFixture({ cards: [
+    { title: 'one', auto: false }, { title: 'two', files: ['broken.xsd'], auto: false },
+    { title: 'neighbor', icon: 'bg-vendor-icon-other' },
+  ] });
+  const ids = { connection_ids: [id(2), id(1)] };
+  const failed = await run('test', ids);
+  assert.equal(failed.test_passed, false);
+  assert.match(failed.diagnostic, /строка 10, позиция 3, libxml2 3050/);
+  assert.doesNotMatch(failed.diagnostic, /fixture|private folder/);
+  assert.deepEqual(failed.cards.map(card => card.status), ['error', 'off']);
+  assert.equal((await run('test', { connection_id: id(1) })).test_passed, true);
+  assert.deepEqual((await run('connect', ids)).cards.map(card => card.status), ['error', 'on']);
+  assert.deepEqual((await run('disconnect', ids)).cards.map(card => card.status), ['error', 'off']);
+  assert.deepEqual((await run('reset_labels', ids)).cards.map(card => card.label), [defaultTitle, defaultTitle]);
+  assert.equal((await run('delete', { ...ids, cancel: true })).deleted, false);
+  assert.equal(records.length, 3);
+  assert.equal((await run('delete', { ...ids, confirm_delete: true })).deleted, true);
+  assert.deepEqual(records.map(record => record.data.Title), ['neighbor']);
+});
+
+test('lookups, mode-specific inputs and logging fail closed', async () => {
+  const { run, workspaceContext } = xsdFixture({ cards: [{}, {}] });
+  await run('read', { label: defaultTitle }, 'CONNECTION_LABEL_AMBIGUOUS');
+  await run('read', { connection_id: id(7) }, 'CONNECTION_NOT_FOUND');
+  assert.throws(() => op().prepare(xsdAction('test', { connection_id: id(1), settings: {} }), workspaceContext));
+  assert.throws(() => op().prepare(xsdAction('connect', { connection_ids: [id(1), '{' + id(1).toUpperCase() + '}'] }), workspaceContext));
+  assert.deepEqual(op().redactForLog({ output: { diagnostic: 'private', label: 'private', cards: [{ label: 'private',
+    status: 'off' }], settings: { title: 'private', comment: 'private', files: ['private'], label_mode: 'custom' } } }),
+  { output: { cards: [{ status: 'off' }], settings: { label_mode: 'custom' } } });
+});
+
+test('similar dialog and menu identifiers cannot dispatch a destructive command', async () => {
+  for (const foreign of ['menu', 'delete']) {
+    const { run, records } = xsdFixture({ cards: [{ title: 'keep', auto: false }], foreign });
+    await assert.rejects(run(foreign === 'menu' ? 'reset_labels' : 'delete',
+      foreign === 'menu' ? { connection_ids: [id(1)] } : { connection_id: id(1), confirm_delete: true }), /XSD_UNCONFIRMED/);
+    assert.deepEqual(records.map(record => record.data.Title), ['keep']);
+  }
+});
+
+test('existing cards are checked for a network path beyond the first schema before test or activation', async () => {
+  const { run, gestures } = xsdFixture({ cards: [{ files: ['safe.xsd', '//server/share/unsafe.xsd'] }] });
+  await run('test', { connection_id: id(1) }, 'XSD_EXTERNAL_PATH_BLOCKED');
+  await run('connect', { connection_id: id(1) }, 'XSD_EXTERNAL_PATH_BLOCKED');
+  assert.ok(!gestures.some(tid => /;btn(?:TestConnection|Connect|Execute)$/.test(tid)));
+});
+
+test('create refuses at capacity and removes only its provisional card on a duplicate', async () => {
+  const full = xsdFixture({ cards: Array.from({ length: 200 }, () => ({})) });
+  await full.run('create', {}, 'CONNECTION_CAPACITY');
+  assert.equal(full.records.length, 200);
+  const draft = xsdFixture({ cards: [{}] });
+  await draft.run('create', { settings: { files: ['a.xsd', 'a.xsd'] } }, 'XSD_DUPLICATE_PATH');
+  assert.deepEqual(draft.records.map(record => record.data.Data.Guid), [id(1)]);
+});

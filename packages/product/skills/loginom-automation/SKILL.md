@@ -116,6 +116,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | PostgreSQL | [Configure, verify, connect, or disconnect a PostgreSQL card with SSL](references/studio/connections-postgresql.md) |
 | PostgreSQL references and labels | [Inspect references, force-delete cards, replace references, and reset labels in bulk](references/studio/connections-postgresql-manage.md) |
 | REST service | [Configure, verify, connect, or disconnect a REST card with indirect secrets](references/studio/connections-rest.md) |
+| XSD schema set | [Configure paths and manage XSD schema-set cards](references/studio/connections-xsd.md) |
 | Submodel and port variables | [Edit local variables, control defaults, and port mappings](references/studio/variables-mapping.md) |
 | Port variables | [Copy variables with a conflict policy in isolated CLI](references/studio/variables-copy.md) |
 | Quick Preview | [Read active table, record form, variable, and tree outputs](references/studio/scenario-preview.md) |

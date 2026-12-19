@@ -1,0 +1,271 @@
+export function xsdSurface(task, runtime, guid, statuses) {
+  const ui = runtime(task);
+  const { workflow, pkg, prep, prepare, main, conn, card, prefix, app, owner, tab } = ui.requireSession();
+  const module = workflow.ParentNode, connections = module?.FConnectionsNode, packageFile = pkg.PackageFileName;
+  ui.need(connections && module.FWorkflowNode === workflow && module.ParentNode === pkg &&
+    card.Controller.FController?.FDiagram?.FIsSubmodel !== true, 'A prepared root scenario is required');
+  const ext = globalThis.bg.ext;
+  const listTid = prefix + ';ConnectionsViewWizard', wizardTid = prefix + ';WizardModelConnectionForm';
+  const tagged = root => root ? ui.all('[data-tid]', root) : [];
+  const exact = tid => ui.one(ui.exact(tid));
+  const tid = el => el?.getAttribute('data-tid');
+  const within = (root, suffix) => ui.one(tagged(root).filter(el => tid(el).endsWith(';' + suffix)));
+  const selector = (el, cmp = ui.native(el)) => {
+    if (!ui.visible(el) || el.disabled || cmp?.disabled || cmp?.readOnly ||
+        el.closest('.x-item-disabled,.x-btn-disabled,.x-menu-item-disabled,[aria-disabled="true"]')) return null;
+    return el.id ? '#' + CSS.escape(el.id) : tid(el) && exact(tid(el)) === el
+      ? '[data-tid=' + JSON.stringify(tid(el)) + ']' : null;
+  };
+  const id = async node => guid(await node?.Guid) ?? guid(await node?.FConnectionNode?.Guid);
+  const errorBox = () => ext.errormessage?.ErrorMsg?.FInstance?.FMessageBox;
+  const selected = grid => ext.GetSelectedGridRecords?.(grid) ?? grid?.getSelectionModel?.()?.getSelection?.() ?? [];
+  const ownedRow = (render, record, root) => {
+    const node = record && render?.getNode?.(record);
+    return node && root?.contains(node) && render.getRecord?.(node) === record ? node : null;
+  };
+  let targets = [], submission;
+  const fileFields = ['edtFileName', 'cbbPathKind', 'edtAdjustedFileName', 'cbxFileType'];
+  const wizardFields = ['cbxConnectionTitleMode', 'fldLabel', 'fldDescription'];
+  const tools = { add: 'btnAdd', edit: 'btnEdit', up: 'btnUp', down: 'btnDown', connect: 'btnExecute', finish: 'btnDone' };
+  const toolbar = ['btnConfigConnection', 'btnTestConnection', 'btnConnect', 'btnDeleteConnection'];
+
+  function inventory(view) {
+    const store = view?.Store, source = store && ext.GetStoreSource(store);
+    if (!source || store.isLoading?.() || source.isLoading?.() || store.isBufferedStore || source.isBufferedStore ||
+        store.getRemoteFilter?.() || store.getProxy?.()?.enablePaging || source.getRemoteFilter?.() ||
+        source.getProxy?.()?.enablePaging) return null;
+    const records = source.getRange?.();
+    return Array.isArray(records) && records.length <= 200 && records.length === source.getCount?.() &&
+      !(source.getTotalCount?.() > records.length) ? [...records] : null;
+  }
+
+  function fileRows(store) {
+    const complete = ui.readCompleteStoreRows(store, { maxItems: Infinity });
+    if (complete.complete) return complete.items;
+    // Local Studio grid sources can expose getRange without load tracking.
+    const rows = store?.getRange?.();
+    return complete.reason === 'store_not_loaded' && store?.isLoaded === undefined &&
+      store?.complete === undefined && store?.loadCount === undefined && !store?.isFiltered?.() &&
+      Array.isArray(rows) && rows.length === store?.getCount?.() &&
+      !(store?.getTotalCount?.() > rows.length) ? rows : null;
+  }
+
+  return async (phase, value) => {
+    ui.need(Date.now() < task.deadline && location.origin === task.origin && location.pathname === task.pathname &&
+      globalThis.bg.app === app && app.Version === task.build && globalThis.__loginomDockPreparationV1 === prep &&
+      prep.receipts.get(task.sourceOperation) === prepare && prepare.packageNode === pkg && !prep.stepActivation &&
+      !prep.connectionGuard?.get(task.sessionId)?.pending &&
+      ![...prep.receipts.values()].some(entry => entry.restore?.pending || entry.restore?.replaced) &&
+      main.Items.Workspace.getActiveTab() === card && ui.visible(tab) && tab.classList.contains('x-tab-active') &&
+      pkg.ReadOnly === false && pkg.PackageFileName === packageFile && main.FReconnecting !== true &&
+      main.FMapTree.FServerConnection === conn && conn.Connected === true && conn.UserName === task.account &&
+      conn.Session === owner.nativeSession && conn.FRemoteSession === owner.remote && conn.FSession === owner.local,
+    'The original Studio session is unavailable');
+    const controller = card.Controller, current = controller?.Node?.data?.node, view = controller?.FController;
+    const stable = () => card.Controller === controller && controller.Node?.data?.node === current && controller.FController === view;
+    const parent = current?.ParentNode;
+    const where = current === workflow ? 'scenario' : current === module ? 'module'
+      : current === connections && view?.constructor?.name === 'ConnectionsViewWizard' ? 'list'
+      : targets.length === 1 && parent?.ParentNode === connections && view?.FModelNode === parent.FConnectionNode &&
+        await id(parent) === targets[0] ? 'wizard' : null;
+    if (!stable()) return null;
+
+    const root = view?.FView?.el?.dom, wizard = where === 'wizard' ? exact(wizardTid) : null;
+    const normal = globalThis.Ext.Msg, error = errorBox();
+    const overlay = ui.classifyOverlays();
+    const armed = operation => submission?.operation === operation;
+    const picker = wizard && exact('OpenDialogForm');
+    const fileForm = ui.native(picker);
+    const pickerOwned = fileForm?.$className === 'bg.filedialog.view.OpenDialogForm' && fileForm.modal === true &&
+      ['file', 'fileSubmit'].includes(submission?.operation);
+    const allowed = dialog => {
+      const classified = ui.classifyOverlays({ ownedWizard: wizard ?? root, expectedModal: dialog });
+      return !classified.menus.length && classified.blockingMasks.every(mask =>
+        mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)') &&
+        ((where === 'list' && root && mask.contains(root)) || (armed('fileSubmit') && mask === picker))) &&
+        classified.foreignDialogs.every(el => armed('fileSubmit') && pickerOwned && el === picker);
+    };
+    const box = [normal, error].find(cmp => cmp && overlay.dialogs.includes(cmp.el?.dom));
+    const boxEl = box?.el?.dom;
+    const boxOwned = boxEl && submission && box.cfg !== (box === normal ? submission.normal : submission.error) && allowed(boxEl);
+    const title = box?.cfg?.title ?? box?.title;
+    const message = ui.text(box?.msg?.el?.dom ?? boxEl);
+    const duplicate = boxOwned && armed('fileSubmit') && box === error &&
+      /^Файл с именем .+ не может быть добавлен,\s*вероятно он уже есть в списке[.!]?$/.test(message);
+    const passed = boxOwned && armed('test') && box === normal &&
+      ['Тестирование соединения', 'Loginom ' + task.build].includes(title) &&
+      message === 'Тестирование соединения прошло успешно';
+    const failed = boxOwned && box === error && (armed('test') || armed('connect') || armed('disconnect')) &&
+      title === 'Loginom ' + task.build && Boolean(message);
+    const answer = (name, caption) => {
+      const match = new RegExp('^msgbox(?:-\\d+)?;tlb;' + name + '$');
+      const el = ui.one(tagged(boxEl).filter(el => match.test(tid(el))));
+      return ui.text(el) === caption && ui.native(el) ? selector(el) : null;
+    };
+    const [command, name, argument] = Array.isArray(value) ? value : [value];
+
+    if (phase === 'where') return where;
+    if (phase === 'quiet') return !overlay.hasBlockingOverlay && !picker;
+    if (phase === 'targets') { targets = value; return true; }
+    if (phase === 'arm') {
+      submission = { operation: value, normal: normal?.cfg, error: error?.cfg };
+      return true;
+    }
+    if (phase === 'result' && (passed || failed)) return { passed: Boolean(passed), message };
+    if (phase === 'picker') return Boolean(pickerOwned && !boxEl && allowed(picker));
+
+    const inPicker = pickerOwned && !boxEl && allowed(picker);
+    const wizardReady = wizard && !picker && !overlay.hasBlockingOverlay;
+    const field = name => fileFields.includes(name) && inPicker ? ui.native(within(picker, name))
+      : wizardFields.includes(name) && wizardReady ? ui.native(within(wizard, name)) : null;
+    if (phase === 'field') {
+      const cmp = field(value), raw = cmp?.getValue?.();
+      if (value === 'cbxFileType' && typeof raw === 'string') {
+        if (/\.xsd\b/i.test(raw)) return 'MASK_XSD_FILES';
+        if (raw.includes('*.*')) return 'MASK_ALL_FILES';
+      }
+      return raw ?? (cmp && value === 'fldDescription' ? '' : null);
+    }
+    if (phase === 'control') {
+      if (inPicker && command === 'fileCancel') return selector(within(picker, 'btnCancel'));
+      if (inPicker && command === 'fileOpen') return selector(within(picker, 'btnOpen'));
+      if (command === 'input') {
+        const input = field(name)?.inputEl?.dom;
+        return input?.type !== 'password' ? selector(input, field(name)) : null;
+      }
+      if (command === 'picker') return selector(within(field(name)?.el?.dom, 'trg_picker'), field(name));
+      if (command === 'option') {
+        const cmp = field(name), picker = cmp?.isExpanded && cmp.getPicker?.();
+        if (!picker) return null;
+        const items = ui.all('.x-boundlist-item', picker.el?.dom);
+        const option = ui.one(items.filter(item => {
+          if (argument === 'xsd') return /\.xsd\b/i.test(ui.text(item));
+          if (argument === 'all') return ui.text(item).includes('*.*');
+          return ui.text(item) === argument;
+        }));
+        return selector(option);
+      }
+      if (command === 'answer' && boxOwned) {
+        if ((duplicate || passed || failed) && name === 'ok') return answer(name, 'OK');
+        if (box === normal && wizard && armed('clear') && title === 'Удаление' &&
+            message === 'Вы действительно хотите удалить все?') return ['yes', 'no'].includes(name)
+          ? answer(name, name === 'yes' ? 'Удалить' : 'Нет') : null;
+        if (box === normal && wizard && armed('close') && title === 'Подтвердить' &&
+            message.includes('Вы действительно хотите закрыть мастер настройки?')) return ['yes', 'no'].includes(name)
+          ? answer(name, name === 'yes' ? 'Да' : 'Нет') : null;
+        if (box === normal && where === 'list' && armed('configure') && title === 'Loginom ' + task.build &&
+            message.includes('Настройка узла приведет к его деактивации.')) return ['yes', 'cancel'].includes(name)
+          ? answer(name, name === 'yes' ? 'Да' : 'Нет') : null;
+      }
+    }
+
+    if (wizardReady) {
+      const gridEl = within(wizard, 'grdXsdFiles'), gridView = within(wizard, 'grdXsdFiles;tbl');
+      const nativeView = ui.native(gridView), gridCmp = ui.native(gridEl);
+      const grid = gridCmp?.getStore ? gridCmp : nativeView?.ownerGrid ?? nativeView;
+      const render = grid?.getView?.() ?? nativeView;
+      const store = grid?.getStore?.() ?? render?.getStore?.();
+      const records = fileRows(store);
+      if (!records || records.some(record => typeof record.data?.FileName !== 'string')) return null;
+      const files = records.map(record => record.data.FileName);
+      const column = within(wizard, 'colRemoveFile'), header = within(wizard, 'colFileName');
+      const refreshTitle = within(wizard, 'fldLabel;trg_trgReturnDefaultConnectionTitle');
+      if (phase === 'files') return files;
+      if (phase === 'fileSelected') {
+        const selectedRecords = selected(grid);
+        return selectedRecords.length === 1 && selectedRecords[0] === records[value];
+      }
+      if (phase === 'snapshot') {
+        const auto = field('cbxConnectionTitleMode')?.getValue?.();
+        const title = field('fldLabel')?.getValue?.(), comment = field('fldDescription')?.getValue?.() ?? '';
+        if (typeof auto !== 'boolean' || typeof title !== 'string' || typeof comment !== 'string' || !header) return null;
+        return {
+          settings: { label_mode: auto ? 'auto' : 'custom', title, comment, files,
+            use_base_file_storage_icon: header.classList.contains('bg-usebasefilestorage-before') },
+          enabled: {
+            ...Object.fromEntries(Object.entries(tools).map(([key, name]) => [key, Boolean(selector(within(wizard, name)))])),
+            clear_all: Boolean(selector(column)), refresh_title: Boolean(selector(refreshTitle)),
+          },
+        };
+      }
+      if (phase !== 'control') return null;
+      if (command === 'clearAll') return selector(column);
+      if (command === 'refreshTitle') return selector(refreshTitle);
+      if (command === 'button' && [...Object.values(tools), 'btnClose'].includes(name)) return selector(within(wizard, name));
+      if (command === 'fileRow' || command === 'remove') {
+        const row = ownedRow(render, records[name], gridView ?? gridEl);
+        if (command === 'fileRow') return selector(row);
+        const col = ui.native(column);
+        const cell = row && col && render?.getCell?.(records[name], col);
+        const remove = ui.one(row && cell ? ui.all('.bg-icon-delete', cell.dom ?? cell) : []);
+        return selector(remove);
+      }
+      return null;
+    }
+
+    if (!overlay.hasBlockingOverlay && !picker && phase === 'control') {
+      if (['scenario', 'list'].includes(where)) {
+        if (command === 'crumb') return selector(ui.one(tagged(document).filter(el =>
+          tid(el).startsWith(prefix + ';cnrNaviMode;b.s_') && ui.native(el)?._node?.data?.node === module)));
+        const tree = exact('MF;MapTreeForm;tree');
+        if (command === 'navigator') return !tree && selector(exact('MF;cntMain;tlbMainToolbar;btnNavigator'));
+        if (command === 'navigatorRow' && tree) {
+          const cmp = ui.native(tree), render = cmp?.getView?.() ?? cmp;
+          return selector(ui.one(tagged(tree).filter(el => tid(el).endsWith(';TreeText') &&
+            render?.getRecord?.(render.findItemByChild?.(el) ?? el.closest('[data-recordid]'))?.data?.node === module)));
+        }
+      }
+      if (where === 'module' && ['connections', 'scenario'].includes(command)) {
+        const caption = command === 'connections' ? 'Подключения' : task.workflowRef.navigation_path.at(-1).label;
+        return selector(ui.one(tagged(root).filter(el => tid(el).includes(';ListView;headercontainer;title_') && ui.text(el) === caption)));
+      }
+    }
+
+    if (where !== 'list' || !ui.visible(root)) return null;
+    const records = inventory(view);
+    if (!records) return null;
+    const rows = await Promise.all(records.map(async ({ data }) => {
+      const xsd = data.IconCls === 'bg-vendor-icon-xsdfilesconnection' ||
+        /^bg-vendor-icon-(?:xsd|xsdschema)(?:connection|set)?$/.test(data.IconCls);
+      const status = statuses[data.ConnectionStatus];
+      return { connection_id: await id(data.Data), xsd, label: data.Title, path: data.ConnectionPath,
+        status, active: status === 'on', generated_title: data.GeneratedTitle, deletable: data.Deletable,
+        blank: xsd && data.Title === 'Набор XSD-схем' && data.ConnectionPath === '' &&
+          data.GeneratedTitle === true && status === 'untested' && data.Deletable === true };
+    }));
+    const currentRecords = inventory(view);
+    if (!stable() || currentRecords?.length !== records.length || !records.every((record, i) => currentRecords[i] === record) ||
+        rows.some(row => !row.connection_id || !row.status || typeof row.label !== 'string') ||
+        new Set(rows.map(row => row.connection_id)).size !== rows.length) return null;
+    if (phase === 'rows') return !overlay.hasBlockingOverlay ? rows : null;
+    const list = view.ListView, render = list?.getView?.() ?? list;
+    const chosen = selected(list).map(record => rows[records.indexOf(record)]?.connection_id ?? null);
+    const selectionMatches = chosen.length === targets.length && targets.length > 0 &&
+      targets.every(id => chosen.includes(id) && rows.some(row => row.connection_id === id && row.xsd));
+    if (phase === 'selected') return chosen.includes(null) ? null : targets.filter(id => chosen.includes(id)).length === chosen.length
+      ? targets.filter(id => chosen.includes(id)) : null;
+    if (phase !== 'control') return null;
+    if (command === 'answer' && boxOwned && armed('delete') && box === normal && selectionMatches && title === 'Удаление подключения') {
+      return ['yes', 'no'].includes(name) ? answer(name, name === 'yes' ? 'Удалить' : 'Нет') : null;
+    }
+    if (command === 'resetLabels' && armed('menu') && selectionMatches && overlay.menus.length === 1 &&
+        !overlay.dialogs.length && !overlay.blockingMasks.length) {
+      const menu = overlay.menus[0];
+      if (!/^mn(?:-\d+)?$/.test(tid(menu))) return null;
+      const el = within(menu, 'btnToggleGenerateTitleMode');
+      return ui.text(el) === 'Сгенерировать автоматические метки' && ui.native(el)?.checked !== true ? selector(el) : null;
+    }
+    if (overlay.hasBlockingOverlay) return null;
+    if (command === 'vendor' && rows.length < 200) return selector(exact(listTid +
+      ';pnlConnectionsTree;headercontainer;text_Источники_данных>Хранилища_данных>Набор_XSD-схем;TreeText'));
+    if (command === 'row' && targets.includes(name)) {
+      const index = rows.findIndex(row => row.xsd && row.connection_id === name);
+      return selector(ownedRow(render, records[index], root));
+    }
+    if (command === 'toolbar' && toolbar.includes(name) && selectionMatches) {
+      const el = exact(listTid + ';tbrActions;' + name);
+      return el && root.contains(el) && ui.native(el) ? selector(el) : null;
+    }
+    return null;
+  };
+}
