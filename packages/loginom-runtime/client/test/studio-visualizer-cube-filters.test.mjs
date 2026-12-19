@@ -305,6 +305,32 @@ test('clipboard write failure and refusal after applying marks remain ambiguous'
   assert.equal(change.error.code, 'CUBE_RESULT_UNCONFIRMED');
 });
 
+test('Dock confirms a share filter read back as float32', async () => {
+  const ui = await filterCube();
+  const fact = { action: 'fact_filter', dimension: 'Region', fact: 'Amount', agg: 0 };
+  const initial = await ui.run({ ...fact, relation: 'lt', value: 10 });
+  assert.equal(initial.status, 'SUCCEEDED', JSON.stringify(initial.error));
+
+  const request = { ...fact, relation: 'share_percent', share_percent: 20 };
+  const change = await ui.run(request);
+  assert.equal(change.status, 'SUCCEEDED', JSON.stringify(change.error));
+  assert.equal(change.output.fact_filter.part_of_total, Math.fround(0.2));
+  assert.equal(change.effect_possible, true);
+
+  const repeat = await ui.run(request);
+  assert.equal(repeat.status, 'SUCCEEDED', JSON.stringify(repeat.error));
+  assert.equal(repeat.effect_possible, false);
+});
+
+test('Dock refuses to confirm a different share read back from Studio', async () => {
+  const ui = await filterCube({ readPartOfTotal: () => Math.fround(0.2001) });
+  const result = await ui.run({
+    action: 'fact_filter', dimension: 'Region', fact: 'Amount', agg: 0, relation: 'share_percent', share_percent: 20,
+  });
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.code, 'CUBE_RESULT_UNCONFIRMED');
+});
+
 test('Dock changes a string fact filter to a distinct date-like string', async () => {
   const ui = await filterCube();
   const request = { action: 'fact_filter', dimension: 'Region', fact: 'Amount', agg: 0, relation: 'eq' };
@@ -350,6 +376,7 @@ test('an invalid date from Studio has a Cube read-back error', async () => {
 async function filterCube({
   factMaskClass = 'x-mask x-border-box', factMaskText = '', names = ['North', 'South'], values = names, dataType = 5,
   secureClipboard = true, clipboardWriteFails = false, dateFact = false, paused = false, foreignEditorMask = false,
+  readPartOfTotal = Math.fround,
 } = {}) {
   const { createActionRuntime } = await import('../lib/executor.mjs');
   const { findStudioOp } = await import('../lib/studio-ops/registry.mjs');
@@ -403,6 +430,7 @@ async function filterCube({
   ]));
   let applied = names.map(() => true), draft = [...applied], mode = 0, exclusive = false, loop = false, selected = 0;
   let activeFact = false, relation = 3, operand = 0;
+  let partOfTotal = 0;
   const included = i => mode === 0 ? applied[i] : i === selected;
   const amounts = [72, 8];
   const retained = i => included(i) && (!activeFact || amounts[i] < operand);
@@ -472,7 +500,7 @@ async function filterCube({
     RowsDimensions: records([dim]), ColsDimensions: records([]), FreeDimensions: records([]),
     CaseFilter: rpc({
       Enabled: async () => activeFact, Dimension: dim, CubeFunction: sum, FilterRelation: async () => relation,
-      Value: async () => operand, TopBottomN: 0, PartOfTotal: 0, Min: null, Max: null,
+      Value: async () => operand, TopBottomN: 0, PartOfTotal: async () => partOfTotal, Min: null, Max: null,
     }),
   };
   const dfpTid = cubeTid + ';DimensionsFilterPanel';
@@ -556,6 +584,10 @@ async function filterCube({
       grdCases: { setSelection: row => { cfp.FCachedFilter.CubeFunction = row; } },
       cbbRelation: { getStore: () => ({ findRecord: () => true }),
         setValue: value => { cfp.FCachedFilter.FilterRelation = value; } },
+      edtPartOfTotal: {
+        setValue: value => { cfp.FCachedFilter.SharePercent = value; },
+        getValue: () => cfp.FCachedFilter.SharePercent,
+      },
     },
     CheckInputValidity: () => true,
     ValueEditor: { CurrentEditor: {
@@ -583,6 +615,7 @@ async function filterCube({
     if (activeFact) {
       relation = cfp.FCachedFilter.FilterRelation;
       operand = cfp.FCachedFilter.Value;
+      if (relation === 2) partOfTotal = readPartOfTotal(cfp.FCachedFilter.SharePercent / 100);
     }
     closeFactPanel();
   });
@@ -703,17 +736,24 @@ test('the native list reader takes complete range batches outside the rendered w
   assert.deepEqual(calls.at(-1), [49_152, 50_001]);
 });
 
-test('a missing share read-back cannot confirm a zero-percent filter', async () => {
+test('share read-back matches the requested fraction, including 0% and 100%', async () => {
   const { factFilterArguments, cubeFactMatches } = await import('../lib/studio-ops/visualizer-cube-filters-helpers.mjs');
-  const q = { dimension: 'Region', fact: 'Amount', agg: 0, relation: 'share_percent', share_percent: 0 };
-  const current = {
+  const request = { dimension: 'Region', fact: 'Amount', agg: 0, relation: 'share_percent' };
+  const fact = {
     enabled: true, dimension: { name: 'Region' }, fact: { name: 'Amount' },
-    cube_function: { display_function_type: 0 }, relation: 2, part_of_total: null,
+    cube_function: { display_function_type: 0 }, relation: 2,
   };
-  const fact = factFilterArguments(q);
-  assert.equal(cubeFactMatches({ fact_filter: current }, q, fact), false);
-  current.part_of_total = 0;
-  assert.equal(cubeFactMatches({ fact_filter: current }, q, fact), true);
+  for (const [share_percent, part_of_total, matches] of [
+    [0, null, false],
+    [0, 0, true],
+    [20, 0.2, true],
+    [20, 0.20001, false],
+    [100, 1, true],
+  ]) {
+    const q = { ...request, share_percent };
+    const state = { fact_filter: { ...fact, part_of_total } };
+    assert.equal(cubeFactMatches(state, q, factFilterArguments(q)), matches, `${share_percent}% vs ${part_of_total}`);
+  }
 });
 
 test('all fact relations use their native IDs and verify only their applicable operands', async () => {
