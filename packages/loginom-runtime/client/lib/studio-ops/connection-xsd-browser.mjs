@@ -196,6 +196,9 @@ export function xsdSurface(task, runtime, guid, statuses) {
       return raw ?? (cmp && value === 'fldDescription' ? '' : null);
     }
     if (phase === 'control') {
+      if (command === 'button' && name === 'btnClose' && argument === 'rollback' && uncoveredWizard) {
+        return selector(within(uncoveredWizard, name));
+      }
       if (inPicker && command === 'fileCancel') return selector(within(picker, 'btnCancel'));
       if (inPicker && command === 'fileOpen') return selector(within(picker, 'btnOpen'));
       if (command === 'input') {

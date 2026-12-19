@@ -244,7 +244,7 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
     });
     updateFiles();
     const wizardButton = (name, fn) => control(wizard, wizardTid + ';' + name, '', () => {
-      if (panel[lockKey].IsEmpty && !activePicker) fn();
+      if ((name === 'btnClose' || panel[lockKey].IsEmpty) && !activePicker) fn();
     });
     wizardButton('btnAdd', () => {
       if (pickerOpenDelay) defer(() => openPicker(false), pickerOpenDelay);
@@ -258,8 +258,11 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
       updateFiles();
     });
     const leave = () => { wizard.remove(); wizard = null; showList(); };
-    wizardButton('btnClose', () => msg('Подтвердить', 'Вы действительно хотите закрыть мастер настройки?',
-      [['yes', 'Да', leave], ['no', 'Нет']]));
+    const overlay = wizardOverlay && el(body, 'foreign-overlay', '', { className: wizardOverlay });
+    wizardButton('btnClose', () => {
+      assert.ok(!overlay?.isConnected, 'Close clicked while the wizard was covered');
+      msg('Подтвердить', 'Вы действительно хотите закрыть мастер настройки?', [['yes', 'Да', leave], ['no', 'Нет']]);
+    });
     wizardButton('btnDone', () => {
       if (mismatchAfterDone) working.comment = '';
       row.settings = working;
@@ -275,8 +278,7 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
       if (row.data.ConnectionPath.startsWith('missing-directory/')) row.data.ConnectionStatus = 0;
       else listResult(false, true);
     });
-    if (wizardOverlay) {
-      const overlay = el(body, 'foreign-overlay', '', { className: wizardOverlay });
+    if (overlay) {
       defer(() => overlay.remove(), 4600);
       panel[lockKey].IsEmpty = false;
       defer(() => { panel[lockKey].IsEmpty = true; }, 5000);
@@ -485,25 +487,30 @@ test('an asynchronously opening picker receives one Add click', async () => {
   assert.equal(gestures.filter(tid => tid === 'OpenDialogForm;btnOpen').length, 1);
 });
 
-test('a queue busy through the operation deadline rolls back create and update', async () => {
-  for (const action of ['create', 'update']) {
-    // The operation has 4500 ms to settle; cleanup has its own budget to close the wizard.
-    const { run, records, gestures, wizardOpen } = xsdFixture({ saved: true, addLock: 4700,
+for (const action of ['create', 'update']) {
+  test(`a queue busy through cleanup rolls back ${action}`, async () => {
+    const { runReceipt, records, gestures, wizardOpen } = xsdFixture({ saved: true, addLock: 60000,
       cards: [{ files: ['original.xsd'] }] });
-    await run(action, {
+    const result = await runReceipt(action, {
       ...(action === 'update' ? { connection_id: id(1) } : {}),
       settings: { comment: 'Trial change' },
       file_ops: [{ op: 'add', path: 'first.xsd' }, { op: 'add', path: 'second.xsd' }],
-    }, 'XSD_UNCONFIRMED');
+    });
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify({
+      status: result.status, cleanup_complete: result.cleanup_complete, wizardOpen: wizardOpen(), cards: records.length,
+    }));
+    assert.equal(result.error?.code, 'XSD_UNCONFIRMED');
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(result.output.package_saved, false);
     assert.equal(wizardOpen(), false, action);
     assert.deepEqual(records.map(row => [row.data.Data.Guid, row.settings.comment, row.settings.files]),
       [[id(1), '', ['original.xsd']]], action);
     assert.equal(gestures.filter(tid => tid.endsWith(';btnAdd')).length, 1, action);
     assert.ok(!gestures.some(tid => tid.endsWith(';btnDone')), action);
-  }
-});
+  });
+}
 
-test('a foreign dialog, mask or menu prevents any Add click', async () => {
+test('a foreign dialog, mask or menu blocks Add and Close while covering the wizard', async () => {
   for (const wizardOverlay of ['x-window', 'x-mask', 'x-menu']) {
     const { run, records, gestures, wizardOpen } = xsdFixture({ wizardOverlay, cards: [{ files: ['original.xsd'] }] });
     await run('update', { connection_id: id(1), file_ops: [{ op: 'add', path: 'blocked.xsd' }] }, 'XSD_UNCONFIRMED');

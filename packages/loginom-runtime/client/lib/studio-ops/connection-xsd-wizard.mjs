@@ -215,7 +215,7 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
       await answer('no');
       await state('wizard');
     }
-    await button('btnClose', { arm: 'close' });
+    await gesture(['button', 'btnClose', restoring ? 'rollback' : undefined], { arm: 'close' });
     if (await wait(async () => await control(['answer', 'yes']) ? 'confirm'
       : await dispatch('where') === 'list' && await dispatch('quiet') && 'list') === 'confirm') await answer('yes');
     await state('list');
