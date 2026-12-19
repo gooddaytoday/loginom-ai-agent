@@ -24,7 +24,8 @@ const ids = {type: 'array', uniqueItems: true, items: id};
 const label = {oneOf: [{type: 'string'}, {const: null}]};
 const reference = studioObjectSchema({
   node_id: id, canvas_label: label, connection_id: {oneOf: [guid, {const: null}]}, orphaned: bool,
-  module_label: label, card_active: bool, consumer_node_ids: ids, output_port: {const: 'Output_Connection-0'},
+  module_label: label, card_active: bool, consumer_node_ids: ids,
+  output_port: {enum: ['Output_Connection-0', 'Output_Undefined-0']},
 });
 const updated = studioObjectSchema({connection_id: guid, generated_title: {const: true}, label});
 const resultFields = {
@@ -118,6 +119,7 @@ async function runManage(page, task, runtime, poll, _evaluate, surface, receipt,
   compare, sameGraph, link, validateLink, safeLabel) {
   const {action, document_id, workflow_id, connection_id, target_node_id, cleanup_orphans} = task.parameters;
   const flow = task.workflowRef, graphTask = {request: {document_id, workflow_ref: flow}, origin: task.origin, build: task.build, types};
+  const graphPrefix = flow.prefix + ';Graph;';
   const need = (condition, message) => {if (!condition) throw Error(message);};
   const equal = (before, after) => compare(before, after, sameGraph);
   let handle, changed = false, clean = false, cleanupUncertain = false, output, failure, ownedOverlay, restoring = false;
@@ -147,20 +149,38 @@ async function runManage(page, task, runtime, poll, _evaluate, surface, receipt,
   };
   const rows = () => until('complete connection inventory', () => read('rows'));
   const byId = (cards, id) => cards.find(row => row.id === id);
-  const edges = g => (g.rest_connection_links ?? []).filter(e => e.input === 'connection:0' && e.output === 'connection:0');
-  const consumers = (g, id) => [...new Set(edges(g).filter(e => e.source === id).map(e => e.target))];
-  const deletionTarget = (g, node_id) => ({node_id,
-    known: [...g.links, ...g.variable_links ?? [], ...edges(g)].filter(e => e.source === node_id || e.target === node_id).length});
-  const references = (g, cards, bindings) => g.nodes.filter(n => n.type === icon).map(n => {
+  const liveEdges = g => (g.rest_connection_links ?? []).filter(e => e.input === 'connection:0' && e.output === 'connection:0');
+  const connectionEdges = async g => {
+    const edges = liveEdges(g);
+    const orphanLinks = g.foreign_links.filter(tid => tid.startsWith(graphPrefix) && tid.includes('|Output_Undefined-0|'));
+    if (!orphanLinks.length) return edges;
+    const tids = await read('nodeTids', g.nodes.map(n => n.ref.node_id));
+    const nodesByTid = new Map(g.nodes.map((node, i) => [tids[i], node]));
+    for (const tid of orphanLinks) {
+      const endpoints = /^([^|]+)\|Output_Undefined-0\|([^|]+)\|Input_Connection-0$/.exec(tid.slice(graphPrefix.length));
+      if (!endpoints) continue;
+      const source = nodesByTid.get(graphPrefix + endpoints[1]), target = nodesByTid.get(graphPrefix + endpoints[2]);
+      if (source?.type === icon && target)
+        edges.push({tid, source: source.ref.node_id, target: target.ref.node_id});
+    }
+    return edges;
+  };
+  const consumers = (edges, id) => [...new Set(edges.filter(e => e.source === id).map(e => e.target))];
+  const incident = (edges, id) => edges.filter(e => e.source === id || e.target === id);
+  const deletionTarget = (g, edges, node_id) => ({node_id,
+    known: incident([...g.links, ...g.variable_links ?? [], ...edges], node_id).length});
+  const references = (g, edges, cards, bindings) => g.nodes.filter(n => n.type === icon).map(n => {
     const node_id = n.ref.node_id, card = byId(cards, bindings[node_id]);
     need(!card || card.postgres, 'PostgreSQL reference points to an unexpected card type');
     return {node_id, canvas_label: cards.some(row => row.hiddenCanvas.includes(node_id)) ? null : safeLabel(n.label),
       module_label: card?.label ?? null,
       connection_id: card?.id ?? null, orphaned: !card, card_active: card?.status === 1,
-      consumer_node_ids: consumers(g, node_id), output_port: 'Output_Connection-0'};
+      consumer_node_ids: consumers(edges, node_id),
+      output_port: n.other_ports.includes('Output_Undefined-0') ? 'Output_Undefined-0' : 'Output_Connection-0'};
   });
   const remove = async (before, node_id) => {
-    const target = deletionTarget(before, node_id);
+    const edges = await connectionEdges(before);
+    const target = deletionTarget(before, edges, node_id);
     if (!await read('selectedNode', target)) await click('graphNode', target);
     await until('single selected reference', () => read('selectedNode', target));
     need(equal(before, await graph()), 'Graph changed before reference deletion');
@@ -173,7 +193,8 @@ async function runManage(page, task, runtime, poll, _evaluate, surface, receipt,
     } else await click('deleteNode', target);
     await click('dialog', {kind: 'node', target}, {effect: true});
     const after = await graph(g => g.nodes.every(n => n.ref.node_id !== node_id));
-    need(compare(before, after, sameGraph, {remove: node_id}), 'Reference deletion changed an unexpected part of the graph');
+    const removeEdges = incident(edges, node_id).map(e => e.tid);
+    need(compare(before, after, sameGraph, {remove: node_id, removeEdges}), 'Reference deletion changed an unexpected part of the graph');
     ownedOverlay = null;
     return after;
   };
@@ -181,12 +202,13 @@ async function runManage(page, task, runtime, poll, _evaluate, surface, receipt,
   try {
     handle = await page.evaluateHandle(`(${surface})(${JSON.stringify(task)},${runtime},${guid},${JSON.stringify(icon)},${safeLabel})`);
     const before = await graph();
+    const edges = action === 'batch_reset_labels' ? [] : await connectionEdges(before);
     const targets = before.nodes.filter(n => n.type === 'imports.database');
     const target = targets.find(n => n.ref.node_id === target_node_id);
     const occupied = async node => {
       const tid = await read('nodeTid', node.ref.node_id);
-      need(tid?.startsWith(flow.prefix + ';Graph;'), 'Import input drawing unavailable');
-      const suffix = '|' + tid.slice((flow.prefix + ';Graph;').length) + '|Input_Connection-0';
+      need(tid?.startsWith(graphPrefix), 'Import input drawing unavailable');
+      const suffix = '|' + tid.slice(graphPrefix.length) + '|Input_Connection-0';
       return before.foreign_links.filter(tid => tid.endsWith(suffix));
     };
     let old, free, bindings;
@@ -197,10 +219,12 @@ async function runManage(page, task, runtime, poll, _evaluate, surface, receipt,
     }
     if (action === 'replace_reference') {
       need(target?.other_ports.includes('Input_Connection-0'), 'Target is not an import with a connection input');
-      const incoming = edges(before).filter(e => e.target === target_node_id);
-      need(incoming.length === 1 && (await occupied(target)).length === 1, 'Expected one recognized PostgreSQL link on the import input');
+      const incoming = edges.filter(e => e.target === target_node_id);
+      const drawings = await occupied(target);
+      need(incoming.length === 1 && drawings.length === 1 && drawings[0] === incoming[0].tid,
+        'Expected one recognized PostgreSQL link on the import input');
       old = before.nodes.find(n => n.ref.node_id === incoming[0].source);
-      need(old?.type === icon && !old.locked && consumers(before, old.ref.node_id).length === 1,
+      need(old?.type === icon && !old.locked && consumers(edges, old.ref.node_id).length === 1,
         'Expected an unlocked PostgreSQL reference used only by the requested import');
     }
     const referenceNodes = before.nodes.filter(n => n.type === icon);
@@ -210,17 +234,25 @@ async function runManage(page, task, runtime, poll, _evaluate, surface, receipt,
       await read('canvasLabels', referenceNodes.map(n => [n.ref.node_id, n.label]));
     if (cleanup_orphans)
       for (const id of ids.filter(id => bindings[id] === connection_id))
-        need(await read('canRemove', deletionTarget(before, id)), 'An affected reference is locked or has an unrecognized edge');
+        need(await read('canRemove', deletionTarget(before, edges, id)), 'An affected reference is locked or has an unrecognized edge');
 
     await click('crumb'); await ready('module');
     await tile('Подключения'); await ready('connections');
     const cards = await rows(), card = byId(cards, connection_id);
     if (connection_id) need(card?.postgres, 'PostgreSQL card not found in the current module');
-    if (action === 'inspect_references') output = {references: references(before, cards, bindings), unconnected_imports: free};
+    if (action === 'inspect_references') output = {references: references(before, edges, cards, bindings), unconnected_imports: free};
     if (action === 'force_delete') {
       need(card.deletable, 'PostgreSQL card cannot be deleted');
-      const affected = references(before, cards, bindings).filter(ref => ref.connection_id === connection_id);
+      const affected = references(before, edges, cards, bindings).filter(ref => ref.connection_id === connection_id);
       const orphaned = affected.map(ref => ref.node_id);
+      const orphanedLinks = new Set(liveEdges(before).filter(e => orphaned.includes(e.source)).map(e => e.tid));
+      const expected = {...before,
+        nodes: before.nodes.map(node => orphaned.includes(node.ref.node_id)
+          ? {...node, other_ports: node.other_ports.map(port => port === 'Output_Connection-0' ? 'Output_Undefined-0' : port).sort()}
+          : node),
+        rest_connection_links: (before.rest_connection_links ?? []).filter(e => !orphanedLinks.has(e.tid)),
+        foreign_links: before.foreign_links.map(tid => orphanedLinks.has(tid)
+          ? tid.replace('|Output_Connection-0|', '|Output_Undefined-0|') : tid).sort()};
       await click('row', connection_id);
       ownedOverlay = 'card';
       await click('deleteCard', connection_id);
@@ -232,8 +264,7 @@ async function runManage(page, task, runtime, poll, _evaluate, surface, receipt,
       need(after.length === cards.length - 1 && after.every(row => byId(cards, row.id)), 'Unexpected module card removal');
       ownedOverlay = null;
       await restore();
-      let current = await graph();
-      need(equal(before, current), 'Scenario graph changed when the module card was deleted');
+      let current = await graph(g => equal(expected, g));
       const orphanBindings = await read('bindings', ids);
       need(orphaned.every(id => !orphanBindings[id] || orphanBindings[id] === connection_id), 'Affected reference identity changed');
       if (cleanup_orphans) for (const id of orphaned) current = await remove(current, id);
@@ -261,8 +292,8 @@ async function runManage(page, task, runtime, poll, _evaluate, surface, receipt,
       cleanupUncertain = linked.cleanup_complete !== true;
       need(linked.verified && linked.cleanup_complete, 'Replacement connection edge could not be verified');
       const final = await graph();
-      const newEdge = edges(final).find(e => e.source === new_reference_node_id && e.target === target_node_id);
-      need(newEdge && compare(final, placed, sameGraph, {removeEdge: newEdge.tid}), 'Unexpected graph change when linking the replacement');
+      const newEdge = liveEdges(final).find(e => e.source === new_reference_node_id && e.target === target_node_id);
+      need(newEdge && compare(final, placed, sameGraph, {removeEdges: [newEdge.tid]}), 'Unexpected graph change when linking the replacement');
       output = {connection_id, target_node_id, old_reference_node_id, new_reference_node_id};
     }
     if (action === 'batch_reset_labels') {
@@ -305,8 +336,8 @@ async function runManage(page, task, runtime, poll, _evaluate, surface, receipt,
     effectPossible: changed, cleanupComplete: clean, code: failure});
 }
 
-function compareGraph(before, after, sameGraph, {remove, removeEdge, ignorePositions} = {}) {
-  const keep = e => e.source !== remove && e.target !== remove && (!removeEdge || e.tid !== removeEdge);
+function compareGraph(before, after, sameGraph, {remove, removeEdges = [], ignorePositions} = {}) {
+  const keep = e => e.source !== remove && e.target !== remove && !removeEdges.includes(e.tid);
   const project = (g, filter) => {
     const connections = g.rest_connection_links ?? [];
     const nodes = filter && remove ? g.nodes.filter(n => n.ref.node_id !== remove) : g.nodes;
@@ -315,7 +346,7 @@ function compareGraph(before, after, sameGraph, {remove, removeEdge, ignorePosit
       variable_links: (g.variable_links ?? []).filter(e => !filter || keep(e)),
       rest_connection_links: connections.filter(e => !filter || keep(e))
         .map(e => JSON.stringify([e.source, e.output, e.target, e.input])).sort(),
-      foreign_links: g.foreign_links.filter(tid => !connections.some(e => e.tid === tid))};
+      foreign_links: g.foreign_links.filter(tid => (!filter || !removeEdges.includes(tid)) && !connections.some(e => e.tid === tid))};
   };
   return sameGraph(project(before, true), project(after, false));
 }
@@ -482,6 +513,7 @@ function openSurface(task, runtime, guid, icon, safeLabel) {
     if (phase === 'tile') return where === 'module' && root && selector(ui.one(ui.all('[data-tid]', root)
       .filter(el => tid(el).includes(';ListView;headercontainer;title_') && ui.text(el) === value)));
     if (phase === 'nodeTid') return tid(drawing(findNode(value)));
+    if (phase === 'nodeTids') return value.map(id => tid(drawing(findNode(id))));
     if (phase === 'canvasLabels') {canvasLabels = value; return true;}
     if (phase === 'bindings') {
       const nodes = value.map(findNode);

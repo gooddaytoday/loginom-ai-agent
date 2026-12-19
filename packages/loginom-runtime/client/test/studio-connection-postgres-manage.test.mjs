@@ -105,12 +105,21 @@ function fixture({readOnly = false, foreignMenu = false, sharedReference = false
     add(root, 'msgbox-4;tlb;yes', caption, () => {dispatch(); root.remove();});
     add(root, 'msgbox-4;tlb;no', 'Нет', () => root.remove());
   }
-  add(listRoot, prefix + ';ConnectionsViewWizard;tbrActions;btnDeleteConnection', '', () => {
+  add(listRoot, prefix + ';ConnectionsViewWizard;tbrActions;btnDeleteConnection', '', async () => {
     const [record] = selected;
+    const deletedGuid = await record.data.Data.Guid;
     confirm('Удаление подключения', 'Действительно удалить подключение ' + record.data.Title + '?', 'Удалить', () => {
       gestures.push('delete card');
       cards.splice(cards.indexOf(record), 1);
       cardRows.get(record).remove();
+      for (const reference of nodes.filter(node => node.FReferenceGuid === deletedGuid)) {
+        reference.SourceNode = null;
+        const [port] = reference.FPorts[0].FCollection;
+        for (const cell of [port.FCell, ...port.FCell.edges]) {
+          const element = states.get(cell).shape.node;
+          element.setAttribute('data-tid', element.getAttribute('data-tid').replace('Output_Connection-0', 'Output_Undefined-0'));
+        }
+      }
     });
   });
 
@@ -138,10 +147,11 @@ function fixture({readOnly = false, foreignMenu = false, sharedReference = false
   function node(nodeId, label, FIconCls, portName, FReferenceGuid) {
     const FCell = {geometry: {x: 100, y: 120}};
     const node = {FGuid: nodeId, FIconCls, FCell, FReferenceGuid};
-    const drawing = add(canvas, graphPrefix + nodeId, label, () => {selectedNode = node;});
+    const drawingName = nodeId === 'reference' ? '↶Canvas_label@0' : nodeId;
+    const drawing = add(canvas, graphPrefix + drawingName, label, () => {selectedNode = node;});
     const portCell = {parent: FCell, id: nodeId, edges: []};
     const port = {parent: node, FCell: portCell};
-    const portEl = add(canvas, graphPrefix + nodeId + ';' + portName);
+    const portEl = add(canvas, graphPrefix + drawingName + ';' + portName);
     drawing.rect = {x: 640 + 160 * (nodes.length % 2), y: 170 + 130 * Math.floor(nodes.length / 2), width: 55, height: 70};
     portEl.rect = {x: drawing.rect.x + 55, y: drawing.rect.y + 35, width: 12, height: 12};
     node.FLabel = {parent: node, FCell: {parent: FCell}, FRawValue: label};
@@ -151,18 +161,20 @@ function fixture({readOnly = false, foreignMenu = false, sharedReference = false
     nodes.push(node);
     return portCell;
   }
-  const output = node('reference', 'Canvas label', icon, 'Output_Connection-0', id(orphanedTarget ? 99 : 1));
-  node('orphan', 'Old label', icon, 'Output_Connection-0', id(99));
+  const output = node('reference', 'Canvas label', icon,
+    orphanedTarget ? 'Output_Undefined-0' : 'Output_Connection-0', id(orphanedTarget ? 99 : 1));
+  node('orphan', 'Old label', icon, 'Output_Undefined-0', id(99));
   const input = node('import', 'Import', 'bg-vendor-icon-dbimport', 'Input_Connection-0');
   const free = node('free', 'Free import', 'bg-vendor-icon-dbimport', 'Input_Connection-0');
-  function connect(source, target, targetName) {
+  function connect(source, target) {
     const edge = {source, target};
     source.edges.push(edge); target.edges.push(edge);
-    const drawing = add(canvas, graphPrefix + source.id + '|Output_Connection-0|' + targetName + '|Input_Connection-0');
+    const terminal = cell => states.get(cell).shape.node.getAttribute('data-tid').slice(graphPrefix.length).replace(';', '|');
+    const drawing = add(canvas, graphPrefix + terminal(source) + '|' + terminal(target));
     states.set(edge, {shape: {node: drawing}});
   }
-  connect(output, input, 'import');
-  if (sharedReference) connect(output, free, 'free');
+  connect(output, input);
+  if (sharedReference) connect(output, free);
   add(body, prefix + ';ModelForm;btnRemoveSelected', '', () => {
     confirm('', 'Удалить выделенный узел?', 'Да', () => {
       gestures.push('delete reference');
@@ -235,7 +247,7 @@ function fixture({readOnly = false, foreignMenu = false, sharedReference = false
           gestures.push('place reference');
         } else if (replacement && mouseSource === states.get(replacement).shape.node
           && document.elementFromPoint(mousePoint.x, mousePoint.y) === states.get(input).shape.node) {
-          connect(replacement, input, 'import');
+          connect(replacement, input);
           gestures.push('link reference');
         }
         mouseSource = null;
@@ -259,7 +271,7 @@ test('inspection resolves live and orphaned GUIDs in a read-only scenario and re
   assert.equal(result.effect_possible, false);
   assert.deepEqual(result.output.references, [
     {node_id: 'orphan', canvas_label: 'Old label', connection_id: null, module_label: null,
-      orphaned: true, card_active: false, consumer_node_ids: [], output_port: 'Output_Connection-0'},
+      orphaned: true, card_active: false, consumer_node_ids: [], output_port: 'Output_Undefined-0'},
     {node_id: 'reference', canvas_label: 'Canvas label', connection_id: id(1), module_label: 'Card 1',
       orphaned: false, card_active: true, consumer_node_ids: ['import'], output_port: 'Output_Connection-0'},
   ]);
@@ -283,6 +295,11 @@ test('force deletion preserves import nodes, and only optionally removes the aff
     const after = await run('inspect_references');
     assert.deepEqual(after.output.unconnected_imports, cleanup_orphans ? ['free', 'import'] : ['free']);
     assert.ok(after.output.references.every(ref => ref.orphaned));
+    if (!cleanup_orphans) {
+      const orphan = after.output.references.find(ref => ref.node_id === 'reference');
+      assert.equal(orphan.output_port, 'Output_Undefined-0');
+      assert.deepEqual(orphan.consumer_node_ids, ['import']);
+    }
   });
 });
 
@@ -300,12 +317,14 @@ test('batch generation changes exactly the selected GUIDs and hides generated ad
   assert.doesNotMatch(JSON.stringify(journal), /Card 1|pg\.example\.test/);
 });
 
-test('replacement refuses a shared reference before dispatching deletion', async () => {
-  const {run, gestures} = fixture({sharedReference: true});
-  const result = await run('replace_reference', {target_node_id: 'import', connection_id: id(2)});
-  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
-  assert.equal(result.effect_possible, false);
-  assert.deepEqual(gestures, []);
+test('replacement refuses a shared reference before dispatching deletion', async t => {
+  for (const orphanedTarget of [false, true]) await t.test(String(orphanedTarget), async () => {
+    const {run, gestures} = fixture({sharedReference: true, orphanedTarget});
+    const result = await run('replace_reference', {target_node_id: 'import', connection_id: id(2)});
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.effect_possible, false);
+    assert.deepEqual(gestures, []);
+  });
 });
 
 

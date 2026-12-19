@@ -108,6 +108,7 @@ async function resolvePostgresDatabaseConnection(page,t,read,runtime,poll,refere
   need(idle(entryGraph),'Complete idle graph required');
   let edge,linkedId,from='workflow';
   if(t.existing_target){
+   const orphanError='Existing PostgreSQL link is orphaned. Use dock_connection_postgres_manage(action: "replace_reference").';
    const target=entryGraph.nodes.find(n=>n.ref.node_id===t.existing_target.node_id);
    need(target?.type==='imports.database'&&target.ref.document_id===t.document_id&&target.ref.workflow_id===flow.workflow_id,'Existing import identity changed');
    const edges=(entryGraph.rest_connection_links??[]).filter(e=>e.target===target.ref.node_id&&e.input==='connection:0');
@@ -119,6 +120,15 @@ async function resolvePostgresDatabaseConnection(page,t,read,runtime,poll,refere
    need(tid?.startsWith(prefix+';Graph;'),'Existing import is not rendered');
    const suffix='|'+tid.slice((prefix+';Graph;').length)+'|Input_Connection-0';
    const occupied=entryGraph.foreign_links.filter(link=>link.endsWith(suffix));
+   if(edges.length===0&&occupied.length===1&&occupied[0].startsWith(prefix+';Graph;')){
+    const source=/^([^|]+)\|Output_Undefined-0\|[^|]+\|Input_Connection-0$/.exec(occupied[0].slice((prefix+';Graph;').length))?.[1];
+    if(source&&await page.evaluate(({sourceTid,ids})=>{
+     const d=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController.FDiagram;
+     return d.FNodes.FCollection.some(node=>ids.includes(node.FGuid)
+      &&d.FmxGraph.view.getState(node.FCell)?.shape?.node?.getAttribute('data-tid')===sourceTid);
+    },{sourceTid:prefix+';Graph;'+source,ids:entryGraph.nodes.filter(n=>n.type===icon).map(n=>n.ref.node_id)}))
+     throw Error(orphanError);
+   }
    need(occupied.length===edges.length&&edges.length<=1,'Existing connection input has an unrecognized or ambiguous link');
    edge=edges[0];
    if(edge){
@@ -147,7 +157,7 @@ async function resolvePostgresDatabaseConnection(page,t,read,runtime,poll,refere
      if(await surface('reference'))await returnToWorkflow('reference');
      else if(await surface('module'))await returnToWorkflow('module');
      else {await ready('workflow');navigating=false;}
-     throw Error('Existing PostgreSQL link is orphaned. Use dock_connection_postgres_manage(action: "replace_reference").');
+     throw Error(orphanError);
     }
     from='reference';await ready(from);
     linkedId=await page.evaluate('('+readId.toString()+')(bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.Node.data.node,'+normalize.toString()+')');

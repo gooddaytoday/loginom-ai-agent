@@ -7,9 +7,10 @@ success. Changes live in the open package until a separate save.
 
 - `inspect_references` works in read-only packages. It reports each PostgreSQL
   reference's node ID, canvas label, module card GUID, module label, card
-  activity, and import consumers. When the card is missing, `orphaned` is true
-  and the card GUID and module label are null. `unconnected_imports` lists
-  database imports with a free `Input_Connection-0` port.
+  activity, and consumers. `output_port` reports `Output_Connection-0` for a
+  live output or `Output_Undefined-0` for an orphaned output. When the card is
+  missing, `orphaned` is true and the card GUID and module label are null.
+  `unconnected_imports` lists database imports with a free `Input_Connection-0` port.
 - `force_delete` requires `connection_id` and `confirm_force_delete: true`.
   It deletes a deletable PostgreSQL card even if it is in use. By default
   it leaves its scenario references and their edges in place as orphans.

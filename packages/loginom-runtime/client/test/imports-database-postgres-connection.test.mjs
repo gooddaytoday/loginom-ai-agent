@@ -32,10 +32,13 @@ async function connectionFixture(t,browser,scenario){
  const ref=node_id=>({document_id:'doc',workflow_id:flow.workflow_id,node_id});
  const edge={tid:flow.prefix+';Graph;Source|Output_Connection-0|Import|Input_Connection-0',source:'source',target:'import',output:'connection:0',input:'connection:0'};
  const existing=scenario==='reuse'||scenario.startsWith('orphan');
- const source={ref:ref('source'),type:row.IconCls,locked:false,position:{x:800,y:128},other_ports:['Output_Connection-0']};
+ const undefinedOutput=scenario==='orphan undefined output';
+ const source={ref:ref('source'),type:row.IconCls,locked:false,position:{x:800,y:128},
+  other_ports:[undefinedOutput?'Output_Undefined-0':'Output_Connection-0']};
  const target={ref:ref('import'),type:'imports.database',locked:false,position:{x:600,y:64}};
  const graph={complete:true,interaction_ready:true,document_id:'doc',workflow_ref:flow,dom_epoch:1,
-  nodes:existing?[source,target]:[target],links:[],rest_connection_links:existing?[edge]:[],foreign_links:existing?[edge.tid]:[]};
+  nodes:existing?[source,target]:[target],links:[],rest_connection_links:existing&&!undefinedOutput?[edge]:[],
+  foreign_links:undefinedOutput?[edge.tid.replace('Output_Connection-0','Output_Undefined-0')]:existing?[edge.tid]:[]};
  const thirdReference=scenario==='third reference';
  const firstLinkTid=edge.tid.replace('Source|','↶Demo@0|');
  const secondEdge={...edge,source:'reference-2',target:'import-2',tid:edge.tid.replace('Source|','↶Demo@1|').replace('|Import|','|Import-2|')};
@@ -63,7 +66,7 @@ async function connectionFixture(t,browser,scenario){
   const workflowTile=make(title+'flow','Scenario',()=>{audit.workflow++;show(workflow,'ModelForm');},'ondblclick');
   make('module','Module',()=>show(module,'ListViewForm'));
   const tid=flow.prefix+';Graph;';
-  make(tid+'Source','Source');
+  const source=make(tid+'Source','Source');
   const target=make(tid+'Import','Import');
   make(tid+'Source;ReferenceInfo','Info',()=>{
    audit.reference++;
@@ -79,7 +82,9 @@ async function connectionFixture(t,browser,scenario){
    show(reference,'ConnectionsViewWizard');
   });
   const nativeTarget={FGuid:'import',FCell:{}};
-  const diagram={FNodes:{FCollection:[nativeTarget]},FmxGraph:{view:{getState:()=>({shape:{node:target}})}}};
+  const nativeSource={FGuid:'source',FCell:{}};
+  const diagram={FNodes:{FCollection:[nativeTarget,nativeSource]},
+   FmxGraph:{view:{getState:cell=>({shape:{node:cell===nativeTarget.FCell?target:source}})}}};
   let pnlConnections;
   if(scenario!=='reuse'){
    const model=flow.prefix+';ModelForm;';
@@ -200,7 +205,7 @@ test('existing PostgreSQL link is reused after ReferenceInfo proves its GUID',as
 
 test('orphaned PostgreSQL links leave a clean pre-target checkpoint',async t=>{
  const browser=await launchBrowser(t);
- for(const scenario of ['orphan silent','orphan dialog'])await t.test(scenario,async t=>{
+ for(const scenario of ['orphan silent','orphan dialog','orphan undefined output'])await t.test(scenario,async t=>{
   const {page,invoke}=await connectionFixture(t,browser,scenario);
   const result=await invoke({connection_id:id});
   assert.equal(result.verified,false);
@@ -210,6 +215,8 @@ test('orphaned PostgreSQL links leave a clean pre-target checkpoint',async t=>{
   assert.match(result.error,/orphaned.*replace_reference/);
   assert.equal(await page.locator('.x-message-box').count(),0);
   assert.equal(await page.evaluate(()=>window.audit.drags),undefined);
+  if(scenario==='orphan undefined output')
+   assert.deepEqual(await page.evaluate(()=>window.audit),{reference:0,listing:0,workflow:0});
  });
 });
 
