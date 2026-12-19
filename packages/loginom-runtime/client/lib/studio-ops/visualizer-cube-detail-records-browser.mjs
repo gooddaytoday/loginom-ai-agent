@@ -40,6 +40,10 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
   const sameCell = (left, right) => left?.row_index === right?.row_index && left?.col_index === right?.col_index;
   const element = address => cube.FCellEls?.[address.row_index - (cube.FromRow ?? 0)]?.[address.col_index - (cube.FromCol ?? 0)];
   const selected = el => cube.FSelectedEl === el || el?.classList?.contains('bg-viewers-cube-pivot-cell-item-selected');
+  const pivotSelection = cube.FSelection;
+  const selectedCell = Number.isSafeInteger(pivotSelection?.x) && pivotSelection.x >= 0
+    && Number.isSafeInteger(pivotSelection?.y) && pivotSelection.y >= 0
+    ? { row_index: pivotSelection.y, col_index: pivotSelection.x } : cell;
   const resolve = () => resolveCell(cube, q, normalize,
     { rows: base.FPivotDataSource?.RowHeaderStore?.ItemsCount, cols: base.FPivotDataSource?.ColHeaderStore?.ItemsCount });
   const clean = () => clear() && !overlays().hasBlockingOverlay;
@@ -105,14 +109,22 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
     return point ? { want, point } : unavailable;
   }
   if (step === 'mode_ready') return clean() && panelMode === arg && !detail.FDetailingTypeDirty;
-  if (step === 'select_cell') {
-    if (!clean() || !enabled || !mode) return null;
-    const target = resolve();
-    if (target.refusal) return target;
-    if (!sameCell(target, arg)) return null;
+  if (step === 'selection_state') {
+    if (!clean() || arg && !sameCell(selectedCell, arg.cell)) return null;
+    if (selectedCell && mode && enabled && (detail.FCoordsDirty || !sameCell(cell, selectedCell))) return null;
+    if (!selectedCell || !enabled || !form) return { cell: selectedCell, record_index: null };
+  }
+  if (step === 'select_cell' || step === 'restore_cell') {
+    if (!clean()) return null;
+    if (step === 'select_cell') {
+      if (!enabled || !mode) return null;
+      const target = resolve();
+      if (target.refusal) return target;
+      if (!sameCell(target, arg)) return null;
+    }
     const el = element(arg);
     if (!el || !root.contains(el)) return unavailable;
-    if (sameCell(cell, arg) && selected(el)) return true;
+    if (sameCell(selectedCell, arg) && selected(el)) return true;
     if (!hitPoint(el)) el.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     return hitPoint(el) ?? unavailable;
   }
@@ -160,6 +172,10 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
     const start = (page.page - 1) * page.page_size;
     return Number.isSafeInteger(index) && index >= 0 && start + index < page.rows_total ? start + index + 1 : null;
   };
+  if (step === 'selection_state') {
+    const record = recordIndex();
+    return page && (record || page.rows_total === 0) ? { cell: selectedCell, record_index: record } : null;
+  }
 
   if (step.startsWith('search_') || step === 'cleanup_editor' || step === 'editor_closed' && arg === 'search') {
     if (form) return modeRequired;
@@ -264,6 +280,7 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
   if (step === 'detail_ready' || step === 'snapshot') {
     if (!cell || arg && (!sameCell(cell, arg) || !selected(element(arg))
       || cube.FSelection && (cube.FSelection.x !== arg.col_index || cube.FSelection.y !== arg.row_index))) return null;
+    if (step === 'detail_ready' && arg?.restoring) return clean();
     if (Object.values(flags).some(value => typeof value !== 'boolean')) return null;
     if (form && (q.page || q.row_offset !== undefined || q.wrap_headers !== undefined) || !form && q.display_mode)
       return modeRequired;
@@ -351,8 +368,9 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
     if (move && q.step === 'goto' && typeof browse.FBrowseViewDataGrid?.SelectRow !== 'function') return unavailable;
     return { index, move };
   }
-  if (step === 'record_ready') return recordIndex() === arg;
+  if (step === 'record_ready') return clean() && recordIndex() === arg;
   if (step === 'goto_record') {
+    if (!clean()) return null;
     const dataGrid = browse.FBrowseViewDataGrid;
     if (typeof dataGrid?.SelectRow !== 'function') return unavailable;
     dataGrid.SelectRow(arg - 1);
