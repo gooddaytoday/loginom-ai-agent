@@ -43,6 +43,239 @@ test('read can create an empty chart explicitly and returns to the prepared scen
   assert.equal(f.atScenario(),true);
 });
 
+test('chart inventory waits for the switch from the scenario to ViewsForm',async()=>{
+  const f=chartFixture({deferViewsForm:true});
+  const absent=await f.run({action:'read'});
+  assert.equal(absent.error?.code,'VISUALIZER_CARD_NOT_FOUND',JSON.stringify(absent.error));
+  assert.equal(absent.cleanup_complete,true);
+  assert.equal(f.atScenario(),true);
+  const result=await f.run({action:'read',create_if_missing:true});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.equal(f.atScenario(),true);
+});
+
+test('a viewport request on an empty chart is refused before creating a card',async()=>{
+  const f=chartFixture();
+  const result=await f.run({viewport:{drag_mode:'pan'}});
+  assert.equal(result.error?.code,'CHART_VIEWPORT_UNAVAILABLE');
+  assert.equal(result.effect_possible,false);
+  assert.deepEqual(f.events,[]);
+});
+
+test('legend toggles the requested series across range traces and duplicates',async()=>{
+  const f=chartFixture();
+  const added=await f.run({series_add:[
+    {type:'area_range',name:'Same',y:'Value',y_max:'Upper'}, {type:'line',name:'Same',y:'Upper'},
+  ]});
+  assert.equal(added.status,'SUCCEEDED',JSON.stringify(added.error));
+  const hidden=await f.run({series_update:[{index:1,visible:false}]});
+  assert.deepEqual(hidden.output.series?.map(row=>row.visible),[true,false]);
+  const all=await f.run({series_update:[{index:0,visible:false}]});
+  assert.deepEqual(all.output.series?.map(row=>row.visible),[false,false]);
+  const show=await f.run({series_update:[{index:1,visible:true}],series_move:{from_index:1,to_index:'back'}});
+  assert.deepEqual(show.output.series?.map(row=>[row.type,row.visible]),[['line',true],['area_range',false]]);
+  const front=await f.run({series_move:{from_index:0,to_index:'front'}});
+  assert.deepEqual(front.output.series?.map(row=>row.type),['area_range','line']);
+  const refused=await f.run({options:{legend:'none'},series_update:[{index:0,visible:true}]});
+  assert.equal(refused.error?.code,'CHART_OPTIONS_CONFLICT');
+  assert.equal(refused.effect_possible,false);
+});
+
+test('viewport zooms, pans, resets, and keeps the selected area on reopen',async()=>{
+  const f=chartFixture();
+  const configure=async viewport=>{
+    const result=await f.run({viewport});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+    return result.output.viewport;
+  };
+  await f.run({series_add:[{y:'Value'},{y:'Upper',axis:'right'}]});
+  const baseline=(await f.run({action:'read'})).output.viewport;
+  const zoomed=await configure({zoom_action:'zoom_in'});
+  assert.deepEqual(zoomed.x_range,[2.5,7.5]);
+  assert.deepEqual(zoomed.right_range,[10,30]);
+  assert.deepEqual((await configure({zoom_action:'zoom_out'})).x_range,baseline.x_range);
+  const xOnly=await configure({box_zoom:{x0:0.25,x1:0.75}});
+  assert.deepEqual(xOnly.x_range,[2.5,7.5]);
+  assert.deepEqual(xOnly.left_range,baseline.left_range);
+  const yOnly=await configure({box_zoom:{y0:0.25,y1:0.75}});
+  assert.deepEqual(yOnly.x_range,xOnly.x_range);
+  assert.deepEqual(yOnly.left_range,[5,15]);
+  assert.deepEqual(yOnly.right_range,[10,30]);
+  const box=await configure({box_zoom:{x0:0.25,x1:0.75,y0:0.25,y1:0.75}});
+  assert.deepEqual(box.x_range,[3.75,6.25]);
+  assert.deepEqual(box.left_range,[7.5,12.5]);
+  const pan=await configure({pan:{dx:0.5,dy:-0.5}});
+  assert.equal(pan.drag_mode,'pan');
+  assert.deepEqual(pan.x_range,[5,7.5]);
+  assert.deepEqual((await f.run({action:'read'})).output.viewport,pan);
+  const resetY=await configure({zoom_action:'reset_y'});
+  assert.deepEqual(resetY.x_range,pan.x_range);
+  assert.deepEqual(resetY.left_range,baseline.left_range);
+  assert.deepEqual(resetY.right_range,baseline.right_range);
+  assert.equal((await configure({drag_mode:'zoom'})).drag_mode,'zoom');
+  assert.deepEqual(await configure({zoom_action:'reset_all'}),baseline);
+});
+
+test('a box zoom with a subpixel edge is refused before editing the chart',async()=>{
+  const f=chartFixture();
+  const baseline=await f.run({series_add:[{y:'Value'}],viewport:{drag_mode:'pan'}});
+  assert.equal(baseline.status,'SUCCEEDED',JSON.stringify(baseline.error));
+  assert.equal(baseline.output.viewport.drag_mode,'pan');
+  for (const box_zoom of [{x0:0.5,x1:0.5004},{x0:0.25,x1:0.75,y0:0.5,y1:0.5004}]) {
+    const result=await f.run({options:{title:'Keep original'},viewport:{box_zoom}});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.effect_possible,false);
+  }
+  const read=await f.run({action:'read'});
+  assert.equal(read.output.options.title,baseline.output.options.title);
+  assert.deepEqual(read.output.viewport,baseline.output.viewport);
+});
+
+test('horizontal chart reads the category and value ranges from their rotated axes',async()=>{
+  const f=chartFixture();
+  const added=await f.run({horizontal:true,series_add:[{y:'Value'},{y:'Upper',axis:'right'}]});
+  assert.equal(added.status,'SUCCEEDED',JSON.stringify(added.error));
+  const read=await f.run({action:'read'});
+  assert.equal(read.status,'SUCCEEDED',JSON.stringify(read.error));
+  assert.deepEqual(read.output.viewport,{
+    drag_mode:'zoom',x_range:[0,10],left_range:[0,20],right_range:[0,40],
+    x_autorange:true,left_autorange:true,right_autorange:true,
+  });
+});
+
+test('horizontal chart resets value axes and confirms gestures along the screen axes',async()=>{
+  const f=chartFixture();
+  const added=await f.run({
+    horizontal:true,series_add:[{y:'Value'},{y:'Upper',axis:'right'}],viewport:{zoom_action:'zoom_in'},
+  });
+  assert.equal(added.status,'SUCCEEDED',JSON.stringify(added.error));
+  const reset=await f.run({viewport:{zoom_action:'reset_y'}});
+  assert.equal(reset.status,'SUCCEEDED',JSON.stringify(reset.error));
+  assert.deepEqual(reset.output.viewport,{
+    drag_mode:'zoom',x_range:[2.5,7.5],left_range:[0,20],right_range:[0,40],
+    x_autorange:false,left_autorange:true,right_autorange:true,
+  });
+  const box=await f.run({viewport:{box_zoom:{x0:0.25,x1:0.75}}});
+  assert.equal(box.status,'SUCCEEDED',JSON.stringify(box.error));
+  assert.deepEqual(box.output.viewport,{
+    drag_mode:'zoom',x_range:[2.5,7.5],left_range:[5,15],right_range:[10,30],
+    x_autorange:false,left_autorange:false,right_autorange:false,
+  });
+  const pan=await f.run({viewport:{pan:{dy:0.5}}});
+  assert.equal(pan.status,'SUCCEEDED',JSON.stringify(pan.error));
+  assert.deepEqual(pan.output.viewport,{...box.output.viewport,drag_mode:'pan',x_range:[5,10]});
+});
+
+test('navigator drags each handle and translates the selected interval',async()=>{
+  const f=chartFixture();
+  await f.run({series_add:[{y:'Value'}],options:{navigator:true}});
+  for (const [navigator,range] of [
+    [{left:0.2},[2,10]],[{right:0.6},[2,6]],[{shift:0.6},[4,8]],[{left:0.85,right:0.98},[8.5,9.8]],
+  ]) {
+    const result=await f.run({viewport:{navigator}});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+    assert.deepEqual(result.output.viewport.x_range.map(value=>Number(value.toFixed(5))),range);
+  }
+  const rejected=await f.run({horizontal:true,viewport:{navigator:{left:0.1}}});
+  assert.equal(rejected.error?.code,'CHART_OPTIONS_CONFLICT');
+  assert.equal(rejected.effect_possible,false);
+});
+
+test('invalid viewport combinations and disabled controls make no chart edits',async()=>{
+  const f=chartFixture({viewportDisabled:true});
+  await f.run({series_add:[{y:'Value'}]});
+  for (const viewport of [
+    {drag_mode:'pan',box_zoom:{x0:0.2,x1:0.5}},{drag_mode:'zoom',pan:{dy:0.4}},
+    {box_zoom:{x0:0.2}},{box_zoom:{x0:0.5,x1:0.2}},{pan:{dx:0}},{navigator:{left:0.2}},
+  ]) {
+    const result=await f.run({options:{title:'Keep original'},viewport});
+    assert.equal(result.error?.code,'CHART_OPTIONS_CONFLICT');
+    assert.equal(result.effect_possible,false);
+  }
+  for (const viewport of [{zoom_action:'zoom_in'},{drag_mode:'pan'}]) {
+    const result=await f.run({options:{title:'Keep original'},viewport});
+    assert.equal(result.error?.code,'CHART_VIEWPORT_UNAVAILABLE');
+    assert.equal(result.effect_possible,false);
+  }
+  assert.equal((await f.run({action:'read'})).output.options.title,'');
+});
+
+test('fields panel searches and sorts its chained store while keeping the complete source inventory',async()=>{
+  const f=chartFixture();
+  const panel=async fields_panel=>{
+    const result=await f.run({fields_panel});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+    assert.equal(result.output.fields.length,7);
+    assert.equal(result.output.fields.at(-1).data_type,'dtVariant');
+    return result.output.fields_panel;
+  };
+  const filtered=await panel({search:'val'});
+  assert.deepEqual(filtered.visible_field_names,['Value']);
+  assert.deepEqual((await f.run({action:'read'})).output.fields_panel,filtered);
+  assert.deepEqual((await panel({search:'no match'})).visible_field_names,[]);
+  assert.deepEqual((await panel({search:''})).visible_field_names,
+    ['Step','Value','Upper','Day','City','Flag']);
+  assert.deepEqual(await panel({visible:false}),{
+    visible:false,width:0,sort:'none',search:'',visible_field_names:[],
+  });
+  const refused=await f.run({fields_panel:{width:320}});
+  assert.equal(refused.error?.code,'CHART_OPTIONS_CONFLICT');
+  assert.equal(refused.effect_possible,false);
+  assert.deepEqual((await panel({visible:true,width:320,sort:'asc'})).visible_field_names,
+    ['City','Day','Flag','Step','Upper','Value']);
+  assert.deepEqual((await panel({sort:'desc'})).visible_field_names,
+    ['Value','Upper','Step','Flag','Day','City']);
+  assert.deepEqual(await panel({sort:'none'}),{
+    visible:true,width:320,sort:'none',search:'',
+    visible_field_names:['Step','Value','Upper','Day','City','Flag'],
+  });
+});
+
+test('reading a hidden fields panel reports a numeric zero width',async()=>{
+  const f=chartFixture();
+  const hidden=await f.run({fields_panel:{visible:false}});
+  assert.equal(hidden.status,'SUCCEEDED',JSON.stringify(hidden.error));
+  assert.equal(hidden.output.fields_panel.width,0);
+  const read=await f.run({action:'read'});
+  assert.equal(read.status,'SUCCEEDED',JSON.stringify(read.error));
+  assert.partialDeepStrictEqual(read.output.fields_panel,{visible:false,width:0});
+});
+
+test('bubble receipts expose negative and zero sizes and the rendered templates',async()=>{
+  const templates={texttemplate:'%{customdata:%}<br>44.00',hovertemplate:'ж'.repeat(126)};
+  const f=chartFixture({markerSizes:[null,0,1],templates});
+  const result=await f.run({series_add:[{type:'bubble',y:'Value',size_field:'Upper'}]});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  const [bubble]=result.output.series;
+  assert.deepEqual(bubble.sample_points.map(point=>point.size),[null,0,1]);
+  assert.equal(bubble.text_template,templates.texttemplate);
+  assert.equal(bubble.hover_template,'ж'.repeat(120));
+});
+
+test('receipt validation refuses mismatched viewport, panel and moved-series visibility',async()=>{
+  const op=findStudioOp('dock_visualizer_chart');
+  const f=chartFixture();
+  await f.run({series_add:[{y:'Value'},{y:'Upper'}]});
+  const patch={
+    viewport:{drag_mode:'pan'},fields_panel:{width:320},
+    series_update:[{index:0,visible:false}],series_move:{from_index:0,to_index:'front'},
+  };
+  const result=await f.run(patch);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  const {document_id,workflow_id,node_id,output_port}=result.output;
+  const task={parameters:{...patch,document_id,workflow_id,node_id,output_port,return_to_scenario:true}};
+  op.validateReceipt(task,result);
+  for (const change of [
+    output=>{output.viewport.drag_mode='zoom';},
+    output=>{output.fields_panel.width=260;},
+    output=>{output.series[1].visible=true;},
+  ]) {
+    const wrong=structuredClone(result);
+    change(wrong.output);
+    assert.throws(()=>op.validateReceipt(task,wrong),/differs/);
+  }
+});
+
 test('configure returns axis settings and preserves the legacy X receipt',async()=>{
   const f=chartFixture();
   const x={column:'Step',labels_column:'City',scale:'linear'};
@@ -83,6 +316,17 @@ test('all axes preserve their own scale, bounds, grid, title and dynamics',async
     right:{...axes.right,title:'',user_range:false,min:null,max:null}});
 });
 
+test('switching X from linear to log clears its previous manual range',async()=>{
+  const f=chartFixture();
+  const before=await f.run({axes:{x:{user_range:true,min:1,max:10}}});
+  assert.equal(before.status,'SUCCEEDED',JSON.stringify(before));
+  assert.partialDeepStrictEqual(before.output.axes.x,{scale:'linear',user_range:true,min:1,max:10});
+
+  const result=await f.run({axes:{x:{scale:'log'}}});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.partialDeepStrictEqual(result.output.axes.x,{scale:'log',user_range:false,min:null,max:null});
+});
+
 test('switching X between numbers and dates resets implicit bounds and validates explicit bounds',async()=>{
   const numeric={scale:'linear',user_range:true,min:1,max:10};
   const dates={user_range:true,min:'2026-03-01',max:'2026-03-02'};
@@ -110,6 +354,18 @@ test('switching X between numbers and dates resets implicit bounds and validates
   assert.partialDeepStrictEqual(result.output.axes.x,{
     scale:'datetime',user_range:true,min:'2026-03-01T00:00:00.000Z',max:'2026-03-02T00:00:00.000Z',
   });
+});
+
+test('switching a manual right axis to datetime reapplies the explicit bounds',async()=>{
+  const f=chartFixture();
+  const before=await f.run({axes:{right:{scale:'linear',user_range:true,min:1,max:10}}});
+  assert.equal(before.status,'SUCCEEDED',JSON.stringify(before));
+  assert.partialDeepStrictEqual(before.output.axes.right,{scale:'linear',user_range:true,min:1,max:10});
+
+  const right={scale:'datetime',user_range:true,min:'2026-03-01T00:00:00.000Z',max:'2026-03-02T00:00:00.000Z'};
+  const result=await f.run({axes:{right}});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.partialDeepStrictEqual(result.output.axes.right,right);
 });
 
 test('range and axis input errors are rejected before creating a card or applying an editor',async()=>{
@@ -223,6 +479,42 @@ test('general settings and legend round-trip and background reset uses undo',asy
   assert.equal(f.events.filter(event=>event==='apply-options').length,3);
 });
 
+test('configure keeps manual bounds after changing stacking and orientation',async()=>{
+  const f=chartFixture();
+  const left={min:0,max:30,user_range:true};
+  const options={stacking:'normal',background_color:'#F3E9D7'};
+  const configured=await f.run({horizontal:true,options,axes:{left}});
+  assert.equal(configured.status,'SUCCEEDED',JSON.stringify(configured));
+  assert.partialDeepStrictEqual(configured.output.axes.left,left);
+
+  const read=await f.run({action:'read'});
+  assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
+  assert.equal(read.output.horizontal,true);
+  assert.partialDeepStrictEqual(read.output.options,options);
+  assert.partialDeepStrictEqual(read.output.axes.left,left);
+  assert.deepEqual(f.events.filter(event=>['apply-axes','apply-options'].includes(event)),
+    ['apply-options','apply-axes']);
+});
+
+test('inverting the chart restores bounds applied before creating a heatmap',async()=>{
+  const f=chartFixture();
+  const before=await f.run({axes:{x:{column:'Day',scale:'datetime'}}});
+  assert.equal(before.status,'SUCCEEDED',JSON.stringify(before));
+
+  const left={min:0,max:30,user_range:true};
+  const configured=await f.run({
+    horizontal:true,axes:{x:{column:'Step',scale:'linear'},left},series_add:[{y:'Value',type:'heatmap'}],
+  });
+  assert.equal(configured.status,'SUCCEEDED',JSON.stringify(configured));
+  const mutations=f.events.filter(event=>event.startsWith('apply-') || event==='invert');
+  assert.deepEqual(mutations.slice(-4),['apply-axes','apply-series','invert','apply-axes']);
+
+  const read=await f.run({action:'read'});
+  assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
+  assert.equal(read.output.horizontal,true);
+  assert.partialDeepStrictEqual(read.output.axes.left,left);
+});
+
 test('the final stacking and orientation control conflicts before chart or series changes',async()=>{
   const f=chartFixture();
   for (const patch of [{options:{stacking:'normal',grouping:false}},{horizontal:true,options:{navigator:true}}]) {
@@ -295,6 +587,31 @@ test('configure confirms the order and rendering of all 14 series including dupl
   assert.equal(emptied.output.view_guid,viewGuid);
   assert.equal(emptied.output.created,false);
   assert.equal(f.atScenario(),true);
+});
+
+for (const trace_count of [1,2]) {
+  test(`clearing a range upper bound confirms rendering with ${trace_count} trace(s)`,async()=>{
+    const f=chartFixture({emptyRangeUpperTrace:trace_count===2});
+    const setup=await f.run({series_add:[{type:'area_range',y:'Value',y_max:'Upper'}]});
+    assert.equal(setup.status,'SUCCEEDED',JSON.stringify(setup.error));
+    assert.equal(setup.output.series[0].trace_count,2);
+    const result=await f.run({series_update:[{index:0,y_max:null}]});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.partialDeepStrictEqual(result.output.series[0],{type:'area_range',y_max:'',trace_count,point_count:3});
+    assert.deepEqual(result.output.series[0].sample_points.map(point=>point.y),[20,30,40]);
+  });
+}
+
+test('percent dynamics at a zero base confirm rendering with null points',async()=>{
+  const f=chartFixture({rowCount:4,columns:[['ZeroBase',3]]});
+  const setup=await f.run({series_add:[{y:'ZeroBase'}]});
+  assert.equal(setup.status,'SUCCEEDED',JSON.stringify(setup.error));
+  assert.deepEqual(setup.output.series[0].sample_points.map(point=>point.y),[0,-1,2,null]);
+  const result=await f.run({axes:{left:{dynamic_data:'percent'}}});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.axes.left.dynamic_data,'percent');
+  assert.partialDeepStrictEqual(result.output.series[0],{trace_count:1,point_count:4});
+  assert.deepEqual(result.output.series[0].sample_points.map(point=>point.y),[null,null,null,null]);
 });
 
 test('heatmap reports points from a flat Plotly trace',async()=>{
@@ -394,6 +711,8 @@ function assertDelivered(outcome) {
   const reply={...actionReply(result,{userProfile:true}),structuredContent:result};
   const delivered=boundedUserToolReply(reply,{tool,operationId:result.operation_id});
   assert.notEqual(delivered.isError,true,delivered.content[0].text);
+  assert.ok(outcome.output.viewport);
+  assert.ok(outcome.output.fields_panel);
   assert.ok(Buffer.byteLength(JSON.stringify(delivered))<=46_000);
 }
 
@@ -436,12 +755,18 @@ test('wide chart read and configure receipts retain bound fields within the MCP 
   const [column,labels_column,y,y_max,color_field,size_field]=bound;
   assertDelivered(await f.run({
     x:{column,labels_column},
-    series_add:[{type:'area_range',y,y_max,color_field},{type:'bubble',y,size_field}],
+    series_add:[{type:'area_range',y,y_max,color_field},{type:'bubble',y,size_field},
+      ...Array.from({length:12},(_,i)=>({name:'Series '+i,y}))],
   }));
   for (const request of [{action:'read'},{horizontal:true}]) {
     const result=await f.run(request);
     assertDelivered(result);
+    assert.equal(result.output.series_total,14);
+    assert.equal(result.output.series_truncated,false);
     assert.equal(result.output.fields_total,240);
+    const panel=result.output.fields_panel.visible_field_names;
+    assert.ok(panel.length<240);
+    assert.deepEqual(panel,columns.slice(0,panel.length).map(([name])=>name));
     assert.equal(result.output.fields_truncated,true);
     const names=result.output.fields.map(field=>field.name);
     assert.ok(names.length<240);
@@ -566,7 +891,8 @@ const viewGuid='22222222-2222-2222-2222-222222222222';
 
 function chartFixture({
   rowCount=3,heatmapZ=[[5,6,7]],maskSeriesEdits=false,maskDeletedPanel=false,staleSeriesTotal=false,
-  missFirstAddClick=false,tracePoints,unhydratedColorOnReopen=false,
+  missFirstAddClick=false,tracePoints,unhydratedColorOnReopen=false,markerSizes,templates,viewportDisabled=false,
+  deferViewsForm=false,emptyRangeUpperTrace=false,
   columns:fieldSpecs=[['Step',4],['Value',3],['Upper',3],['Day',2],['City',5],['Flag',1],['Variant',6]],
 }={}) {
   const ui=createStudioFixture();
@@ -575,6 +901,7 @@ function chartFixture({
   const prefix='MF;TF-1', nodeTid=prefix+';Graph;Source', viewsTid=prefix+';ViewsForm';
   const events=[];
   let seq=0, operation=0;
+  let axisRangeReset;
   let realMouse=false;
   let returnedToScenario=false;
   const el=(parent,tid,click,ext=null,tag='div')=>{
@@ -619,13 +946,17 @@ function chartFixture({
   class ChartViewVendor {}
   class ChartView {}
   const base=Object.assign(new ChartView(),{
-    FStatus:4,FView:dom(chartRoot),FGridColumnsController:{GridColumnsStore:makeStore(rows)},
+    FStatus:4,FView:dom(chartRoot),FColumnsStore:{...makeStore(rows),getRange:()=>rows},
+    FGridColumnsController:{GridColumnsStore:{...makeStore(rows),getRange:()=>rows,getSorters:()=>({getAt:()=>null})}},
     FParametresLinks:{XDataColumnName:'',LabelsColumnName:''},FParametres:{Data:{Inverted:false}},
     FSeries:{Store:makeStore([])},
   });
   const blankAxis={grid:true,title:'',scale:0,manual:false,min:null,max:null,dynamic:0};
   const defaultColor=()=>({r:0,g:0,b:0,a:0,mask:128});
   let axes=Array.from({length:3},()=>({...blankAxis}));
+  const resetManualRanges=()=>{
+    axes=axes.map(axis=>({...axis,manual:false,min:null,max:null}));
+  };
   let options={title:'',decimation:0,scheme:'',color:defaultColor(),stacking:0,grouping:true,
     rationing:false,labels:1,tooltip:2,shared:false,legend:5,navigator:false,inverted:false};
   let series=[], vendorSelected=[];
@@ -638,11 +969,17 @@ function chartFixture({
       getSelection:()=>vendorSelected,
     })}},
   });
-  el(graph,nodeTid+';Visualizers',()=>{
+  let openingViews=false;
+  const openViews=()=>{
+    openingViews=false;
     graph.remove();
     document.body.appendChild(root);
     controller.FController=views;
     controller.Node.data.node={ParentNode:workflow,FGuid:'source',FModelNode:nativeNode.data};
+  };
+  el(graph,nodeTid+';Visualizers',()=>{
+    if (deferViewsForm) openingViews=true;
+    else openViews();
   });
   const crumbTid='MF;SourceBreadcrumb';
   el(document.body,crumbTid,()=>{
@@ -668,6 +1005,75 @@ function chartFixture({
   });
 
   const plot=el(chartRoot,viewsTid+';ChartView;plot');
+  let fieldsVisible=true, width=260, search='', direction='';
+  const fieldPanelTid=viewsTid+';ChartView;';
+  const panelCmp={setWidth(value){width=value;},getWidth:()=>fieldsVisible?width:0};
+  const fieldsPanel=el(chartRoot,fieldPanelTid+'pnlFields',null,panelCmp);
+  fieldsPanel.checkVisibility=()=>fieldsPanel.isConnected && fieldsVisible;
+  const fieldsToggle=el(chartRoot,fieldPanelTid+'btnShowFieldList',()=>{fieldsVisible=!fieldsVisible;},{});
+  Object.defineProperty(components.get(fieldsToggle.id),'pressed',{get:()=>fieldsVisible});
+  const fieldFilter=el(fieldsPanel,fieldPanelTid+'txtFilterFields');
+  const fieldInput=el(fieldFilter,null,()=>{},null,'input');
+  Object.defineProperty(fieldInput,'value',{get:()=>search});
+  fieldFilter.querySelector=selector=>selector==='input'?fieldInput:null;
+  el(fieldFilter,fieldPanelTid+'txtFilterFields;trg_ClearFilterTrigger',()=>{search='';});
+  const sourceStore=base.FGridColumnsController.GridColumnsStore;
+  const searchFilter={getId:()=>'filterfield_DisplayName',getValue:()=>search};
+  const commonTypesFilter={getId:()=>'commonTypes'};
+  const sorters={
+    getAt:()=>direction?{getProperty:()=>'DisplayName',getDirection:()=>direction}:undefined,
+    clear:()=>{direction='';},
+  };
+  const gridStore={
+    getSource:()=>sourceStore,
+    getFilters:()=>({items:search?[commonTypesFilter,searchFilter]:[commonTypesFilter]}),
+    getSorters:()=>sorters,
+    sort(property,value){assert.equal(property,'DisplayName');direction=value;},
+    isFiltered:()=>true,
+    getRange(){
+      const result=sourceStore.getRange().filter(row=>row.data.DataType!==6
+        && row.data.DisplayName.toLowerCase().includes(search.toLowerCase()));
+      return direction?result.sort((a,b)=>(direction==='ASC'?1:-1)*a.data.DisplayName.localeCompare(b.data.DisplayName)):result;
+    },
+  };
+  el(fieldsPanel,fieldPanelTid+'grdFields',null,{getStore:()=>gridStore});
+  const dragArea=el(plot,null), sliderBG=el(plot,null), slideBox=el(plot,null);
+  const sliderLeft=el(plot,null), sliderRight=el(plot,null);
+  dragArea.rect={x:170,y:100,width:400,height:300};
+  sliderBG.rect={x:170,y:450,width:400,height:36};
+  const initialRanges=[[0,10],[0,20],[0,40]];
+  const viewRanges=initialRanges.map(range=>[...range]);
+  const autorange=[true,true,true];
+  let dragMode='zoom', mousePoint, dragStart;
+  const setRange=(axis,range)=>{
+    viewRanges[axis]=range;
+    autorange[axis]=false;
+  };
+  const zoomBy=factor=>viewRanges.forEach(([min,max],axis)=>{
+    const inset=(max-min)*(1-factor)/2;
+    setRange(axis,[min+inset,max-inset]);
+  });
+  const reset=axes=>axes.forEach(axis=>{
+    viewRanges[axis]=[...initialRanges[axis]];
+    autorange[axis]=true;
+  });
+  for (const [mode,button] of [['zoom','btnPointer'],['pan','btnHand']]) {
+    const control=el(chartRoot,fieldPanelTid+button,()=>{dragMode=mode;rerender();},{
+      isDisabled:()=>viewportDisabled || !series.length,
+    });
+    Object.defineProperty(components.get(control.id),'pressed',{get:()=>dragMode===mode});
+  }
+  for (const [button,action] of [
+    ['btnZoomIn',()=>zoomBy(0.5)],['btnZoomOut',()=>zoomBy(2)],
+    ['btnZoomReset',()=>reset([0,1,2])],['btnZoomYReset',()=>reset([1,2])],
+  ]) {
+    el(chartRoot,fieldPanelTid+button,()=>{action();rerender();},{isDisabled:()=>viewportDisabled || !series.length});
+  }
+  plot.querySelector=selector=>({
+    '.nsewdrag':dragArea,'.rangeslider-bg':sliderBG,'.rangeslider-slidebox':slideBox,
+    '.rangeslider-grabber-min':sliderLeft,'.rangeslider-grabber-max':sliderRight,
+  })[selector]??null;
+  let legend=[];
   const emptyLinks=()=>({YDataColumnName:'',YHighDataColumnName:'',YColorDataColumnName:'',BubbleDataColumnName:''});
   let lastSeriesCount=0;
   const rerender=()=>{
@@ -675,15 +1081,36 @@ function chartFixture({
     base.FSeries.Store=makeStore(series,{totalCount});
     lastSeriesCount=series.length;
     const traces=[], owners=[];
+    for (const item of legend) item.remove();
+    legend=[];
     const horizontal=base.FParametres.Data.Inverted;
     for (const row of series) {
-      if (!row.data.SerieLinks.YDataColumnName || !rowCount) continue;
+      const {YDataColumnName,YHighDataColumnName}=row.data.SerieLinks;
+      if (!YDataColumnName || !rowCount) continue;
       const type=row.data.Type;
       const range=type===4 || type===6;
       const kind=type===3||type===12?'bar':type===9?'waterfall':type===13?'heatmap':'scatter';
-      for (let i=0;i<(range?2:1);i++) {
-        const trace={uid:String(traces.length),type:kind,visible:true,
+      const traceCount=range && (YHighDataColumnName || emptyRangeUpperTrace)?2:1;
+      for (let i=0;i<traceCount;i++) {
+        const trace={uid:String(traces.length),type:kind,visible:row.data.Visible===false?'legendonly':true,
           x:tracePoints??(horizontal?[20,30,40]:[1,2,3]),y:tracePoints??(horizontal?[1,2,3]:[20,30,40])};
+        const valueAxis=horizontal?'x':'y';
+        if (range && i===1 && !YHighDataColumnName) trace[valueAxis]=Array(rowCount).fill(null);
+        if (YDataColumnName==='ZeroBase') {
+          trace[horizontal?'y':'x']=[1,2,3,4];
+          trace[valueAxis]=axes[row.data.axis].dynamic===2?[null,null,null,null]:[0,-1,2,null];
+        }
+        if (type===7 && markerSizes) trace.marker={size:markerSizes};
+        if (templates) Object.assign(trace,templates);
+        if (!i && options.legend!==0) {
+          const toggle=el(plot,null,()=>{
+            assert.ok(realMouse,'Click the Plotly legend');
+            row.data.Visible=row.data.Visible===false;
+            rerender();
+          });
+          toggle.__data__=[{trace}];
+          legend.unshift(toggle);
+        }
         if (range) trace.fill=i?'tonexty':'none';
         if (type===10) Object.assign(trace,{mode:'none',error_x:{},error_y:{}});
         if (type===12) trace.base=[10,20,30];
@@ -696,15 +1123,29 @@ function chartFixture({
     plot._fullData=traces;
     const axis={type:['linear','log','date'][axes[0].scale],
       ticktext:base.FParametresLinks.LabelsColumnName?['A','B','C']:[]};
-    plot._fullLayout={[horizontal?'yaxis':'xaxis']:axis};
-    plot.querySelectorAll=selector=>traces.filter(trace=>selector.includes('.'+trace.type+'layer')).map(trace=>({
-      classList:{contains:cls=>cls==='trace'+trace.uid},querySelector:()=>({}),
+    plot._fullLayout={dragmode:dragMode,[horizontal?'yaxis':'xaxis']:axis};
+    const layoutAxes=horizontal?['yaxis','xaxis','xaxis2']:['xaxis','yaxis','yaxis2'];
+    for (const [i,key] of layoutAxes.entries()) {
+      plot._fullLayout[key]={...plot._fullLayout[key],range:viewRanges[i],autorange:autorange[i]};
+    }
+    plot._fullLayout.xaxis.rangeslider={visible:options.navigator && !horizontal,range:initialRanges[0]};
+    const [min,max]=viewRanges[0].map(value=>170+40*value);
+    sliderLeft.rect={x:min-5,y:450,width:10,height:36};
+    sliderRight.rect={x:max-5,y:450,width:10,height:36};
+    slideBox.rect={x:min+5,y:450,width:max-min-10,height:36};
+    plot.querySelectorAll=selector=>selector==='.legend .traces .legendtoggle'?legend:
+      traces.filter(trace=>trace.visible===true && selector.includes('.'+trace.type+'layer')).map(trace=>({
+      classList:{contains:cls=>cls==='trace'+trace.uid},
+      querySelector:()=>trace[horizontal?'x':'y'].every(value=>value===null)?null:{},
     }));
     base.FChart={View:dom(plot),FSeriesControler:{GetSerieByTraceIndex:i=>owners[i]}};
   };
   rerender();
   el(chartRoot,viewsTid+';ChartView;btnInvert',()=>{
-    base.FParametres.Data.Inverted=options.inverted=!options.inverted;rerender();
+    base.FParametres.Data.Inverted=options.inverted=!options.inverted;
+    resetManualRanges();
+    events.push('invert');
+    rerender();
   },{});
 
   for (const suffix of ['btnSave','btnSaveAs']) {
@@ -721,6 +1162,7 @@ function chartFixture({
         base.FParametresLinks=links;
         axes=draftAxes.map(axis=>axis.manual && (axis.min==null || axis.max==null)?{...axis,manual:false}:axis);
       } else if (kind==='ParametresEditor') {
+        if (options.stacking!==draftOptions.stacking || options.inverted!==draftOptions.inverted) resetManualRanges();
         options=draftOptions;
         base.FParametres.Data.Inverted=options.inverted;
       } else series=draft.filter(row=>!row.data.Deleted);
@@ -790,7 +1232,11 @@ function chartFixture({
         const id=i?'AxisEditor-'+i:'AxisEditor';
         const field=(tid,key,choices=[])=>input(id+';'+tid,()=>axis[key],value=>{axis[key]=value;},choices);
         const controls=[
-          field('chbShowGrid','grid'),field('edtAxisTitle','title'),field('cbxAxisType','scale',enumRows(3)),
+          field('chbShowGrid','grid'),field('edtAxisTitle','title'),
+          input(id+';cbxAxisType',()=>axis.scale,value=>{
+            if (axis.scale!==value && axis.manual) axisRangeReset=axis;
+            axis.scale=value;
+          },enumRows(3)),
           field('chbUserRange','manual'),
         ];
         for (const [prefix,date] of [['dtfld',true],['nmbr',false]]) {
@@ -948,9 +1394,16 @@ function chartFixture({
   const page={
     evaluate:async code=>{
       observedStep=code.match(/"step":"([a-z_]+)"/)?.[1];
-      return structuredClone(await runInNewContext(code,globals));
+      const evaluation=runInNewContext(code,globals);
+      if (axisRangeReset) {
+        Object.assign(axisRangeReset,{manual:false,min:null,max:null});
+        axisRangeReset=undefined;
+      }
+      if (openingViews && observedStep==='inventory') openViews();
+      return structuredClone(await evaluation);
     },
     waitForTimeout:async ms=>{
+      if (observedStep==='set_axis') return;
       if (redrawMask) {
         redrawMask.remove();
         redrawMask=undefined;
@@ -961,14 +1414,52 @@ function chartFixture({
         menuWait+=ms;
         return;
       }
+      if (deferViewsForm && observedStep==='inventory' && controller.FController===views && waited++===0) return;
       if (observedStep!=='render' || waited++>10) throw Error('Fixture unexpectedly waited');
     },
-    mouse:{click:async(x,y)=>{
-      realMouse=true;
-      try { await document.elementFromPoint(x,y).click(); } finally { realMouse=false; }
-    }},
+    keyboard:{
+      press:async key=>assert.equal(key,'ControlOrMeta+a'),
+      type:async text=>{search=text;},
+    },
+    mouse:{
+      click:async(x,y)=>{
+        realMouse=true;
+        try { await document.elementFromPoint(x,y).click(); } finally { realMouse=false; }
+      },
+      move:async(x,y)=>{mousePoint={x,y};},
+      down:async()=>{dragStart=mousePoint;},
+      up:async()=>{
+        const {x,y}=dragStart, dx=mousePoint.x-x, dy=mousePoint.y-y;
+        const hit=document.elementFromPoint(x,y);
+        const [min,max]=viewRanges[0];
+        if (hit===sliderLeft) setRange(0,[min+dx/40,max]);
+        else if (hit===sliderRight) setRange(0,[min,max+dx/40]);
+        else if (hit===slideBox) setRange(0,[min+dx/40,max+dx/40]);
+        else {
+          assert.equal(hit,dragArea);
+          const horizontal=base.FParametres.Data.Inverted;
+          const rect=dragArea.rect;
+          viewRanges.forEach(([lo,hi],i)=>{
+            const alongY=horizontal?i===0:i!==0;
+            const delta=alongY?dy:dx;
+            if (!delta) return;
+            const size=alongY?rect.height:rect.width;
+            const shift=(hi-lo)*delta/size;
+            if (dragMode==='pan') setRange(i,[lo+shift,hi+shift]);
+            else {
+              const offset=(alongY?y-rect.y:x-rect.x)/size*(hi-lo);
+              setRange(i,[lo+offset,lo+offset+shift]);
+            }
+          });
+        }
+        rerender();
+      },
+    },
   };
-  const execute=async code=>structuredClone(await runInNewContext(code,clock)(page));
+  const execute=async code=>{
+    waited=0;
+    return structuredClone(await runInNewContext(code,clock)(page));
+  };
   const runtime=createActionRuntime({
     ...workspaceContext,pinned:{actions:new Map(),selectors:new Map()},execute,
   });

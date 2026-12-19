@@ -93,3 +93,5 @@ chosen type. `CHART_AXIS_RANGE_INVALID` means missing or incompatible bounds.
 resulting chart settings. `CHART_HEATMAP_DATETIME_UNSUPPORTED` prevents a Studio 7.4.2
 rendering failure. Inspect the original operation after
 `CHART_CONFIGURATION_UNCONFIRMED` before applying any further changes.
+
+[Масштаб и поля](visualizer-chart-extras.md).

@@ -21,6 +21,7 @@ export function boundChartReceipt(receipt,budget) {
   if (fits()) return result;
 
   output.fields=[];
+  if (output.fields_panel) output.fields_panel={...output.fields_panel,visible_field_names:[]};
   output.series=[];
   if (!fits()) {
     // Existing Studio titles can exhaust the budget even without fields or series.
@@ -28,6 +29,7 @@ export function boundChartReceipt(receipt,budget) {
       ? {...settings,title:Array.from(settings.title).slice(0,200).join('')}
       : settings;
     output.options=trimTitle(output.options);
+    if (output.fields_panel?.search.length>100) output.fields_panel.search=output.fields_panel.search.slice(0,100);
     if (output.axes) {
       output.axes=Object.fromEntries(Object.entries(output.axes).map(([name,axis])=>[name,trimTitle(axis)]));
     }
@@ -60,6 +62,9 @@ export function boundChartReceipt(receipt,budget) {
   for (const field of fields) {
     if (!bound.has(field.name) && !add(output.fields,field)) break;
   }
+  for (const name of receipt.output.fields_panel?.visible_field_names??[]) {
+    if (!add(output.fields_panel.visible_field_names,name)) break;
+  }
   output.fields_truncated=output.fields.length<output.fields_total;
   return result;
 }
@@ -69,7 +74,8 @@ export function renderChartSeries({chart,chartRoot,store,visible,extras,x,rows,r
   const plot=chart?.View?.el?.dom;
   const traces=plot?._fullData??[], controller=chart?.FSeriesControler;
   const rendered=new Set();
-  if (rows.some(row=>row.y) && rowCount) {
+  const hasPoint=value=>value!=null && (typeof value!=='number' || Number.isFinite(value));
+  if (rows.some((row,i)=>row.y && store[i].data.Visible!==false) && rowCount) {
     if (!visible(plot) || !chartRoot.contains(plot) || !controller) return null;
     const axis=plot._fullLayout?.[horizontal?'yaxis':'xaxis'];
     if (traces.some(trace=>trace.visible!==false && trace.visible!=='legendonly')) {
@@ -95,17 +101,29 @@ export function renderChartSeries({chart,chartRoot,store,visible,extras,x,rows,r
     const type=row.type;
     const ranges=type==='area_range'||type==='area_spline_range';
     const kind=type==='column'||type==='column_range'?'bar':type==='waterfall'||type==='heatmap'?type:'scatter';
-    if (own.length!==(ranges?2:1) || own.some(trace=>trace.type!==kind || shown(trace)&&!rendered.has(trace))) return null;
-    const trace=own[0];
-    if ((ranges && (trace.fill!=='none' || own[1].fill!=='tonexty' && !(horizontal && own[1].fill==='tonextx'))) ||
+    const minTraces=ranges && row.y_max!==''?2:1;
+    const maxTraces=ranges?2:1;
+    const hasData=trace=>{
+      if (kind!=='heatmap') return (horizontal?trace.x:trace.y)?.some(hasPoint);
+      return trace.z?.some(values=>Array.isArray(values) || ArrayBuffer.isView(values)
+        ?values.some(hasPoint):hasPoint(values));
+    };
+    if (own.length<minTraces || own.length>maxTraces ||
+      own.some(trace=>trace.type!==kind || shown(trace) && hasData(trace) && !rendered.has(trace))) return null;
+    const [trace,upper]=own;
+    if ((ranges && (trace.fill!=='none' || upper && upper.fill!=='tonexty' && !(horizontal && upper.fill==='tonextx'))) ||
       (type==='error_bar' && (trace.mode!=='none' || !(horizontal?trace.error_x:trace.error_y))) ||
       (type==='column_range' && trace.base==null) ||
       (horizontal && (kind==='bar'||kind==='waterfall') && trace.orientation!=='h')) return null;
     const scalar=value=>typeof value==='string'?value.slice(0,160):
       Number.isFinite(value)||typeof value==='boolean'?value:null;
+    for (const [key,template] of [['text_template',trace.texttemplate],['hover_template',trace.hovertemplate]]) {
+      if (typeof template==='string') info[key]=template.slice(0,120);
+    }
     const point=(i,j=i)=>({
       x:scalar(trace.x?trace.x[i]:!horizontal && !x.column?i:null),
       y:scalar(trace.y?trace.y[j]:horizontal && !x.column?j:null),
+      ...(type==='bubble'?{size:Number.isFinite(trace.marker?.size?.[i])?trace.marker.size[i]:null}:{}),
     });
     info.trace_count=own.length;
     if (kind==='heatmap') {
