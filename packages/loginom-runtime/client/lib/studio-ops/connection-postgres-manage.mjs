@@ -264,7 +264,7 @@ async function runManage(page, task, runtime, poll, _evaluate, surface, receipt,
       need(after.length === cards.length - 1 && after.every(row => byId(cards, row.id)), 'Unexpected module card removal');
       ownedOverlay = null;
       await restore();
-      let current = await graph(g => equal(expected, g));
+      let current = await graph(g => equal(before, g) || equal(expected, g));
       const orphanBindings = await read('bindings', ids);
       need(orphaned.every(id => !orphanBindings[id] || orphanBindings[id] === connection_id), 'Affected reference identity changed');
       if (cleanup_orphans) for (const id of orphaned) current = await remove(current, id);
@@ -472,22 +472,25 @@ function openSurface(task, runtime, guid, icon, safeLabel) {
     };
     const dialog = ui.one(overlay.dialogs);
     const menu = ui.one(overlay.menus);
-    const boxReady = dialog && msgbox.test(tid(dialog)) && ui.native(dialog)
-      && !ui.classifyOverlays({ownedWizard: root, expectedModal: dialog}).hasBlockingOverlay;
+    const maskedRoot = root?.closest('.bg-mask-message:not(.x-mask):not(.x-mask-msg)') ?? root;
+    const hasMsgbox = dialog && (msgbox.test(tid(dialog) ?? '')
+      || ui.all('[data-tid]', dialog).some(el => /^msgbox(?:-\d+)?;tlb(?:;|$)/.test(tid(el))));
+    const box = hasMsgbox && !ui.classifyOverlays({ownedWizard: maskedRoot, expectedModal: dialog}).hasBlockingOverlay
+      ? ui.native(dialog) : null;
     const menuReady = menu && menuPattern.test(tid(menu)) && !overlay.dialogs.length && !overlay.blockingMasks.length;
     const boxButton = name => dialog && selector(ui.one(ui.all('[data-tid]', dialog)
       .filter(el => new RegExp('^msgbox(?:-\\d+)?;tlb;' + name + '$').test(tid(el)))));
-    const text = boxReady ? ui.text(child(dialog, 'cnt;cnt;cmp') ?? child(dialog, 'cnt;cnt')) : '';
-    const box = boxReady && ui.native(dialog);
+    const text = box ? ui.text(child(dialog, 'cnt;cnt;cmp') ?? child(dialog, 'cnt;cnt')) : '';
     const boxTitle = box?.cfg?.title ?? box?.title ?? box?.getTitle?.();
     if (phase === 'dismiss') {
-      if (value === 'card' && where === 'connections' && boxTitle === 'Удаление подключения') return boxButton('no');
-      if (value === 'node' && where === 'workflow' && text === 'Удалить выделенный узел?') return boxButton('no');
+      if ((value === 'card' && where === 'connections' && boxTitle === 'Удаление подключения')
+        || (value === 'node' && where === 'workflow' && text === 'Удалить выделенный узел?'))
+        return boxButton('no') ?? boxButton('cancel');
       if (value === 'menu' && where === 'connections' && menuReady && child(menu, 'mniAutogenerateSelectedTitles')) ui.native(menu)?.hide?.();
       return null;
     }
     if (phase === 'dialog') {
-      if (!boxReady) return null;
+      if (!box) return null;
       if (value.kind === 'node' && text === 'Удалить выделенный узел?' && selectedNode(value.target)) return boxButton('yes');
       if (value.kind !== 'card' || where !== 'connections' || boxTitle !== 'Удаление подключения') return null;
       const records = ext.GetSelectedGridRecords(view.ListView), row = records?.[0]?.data;

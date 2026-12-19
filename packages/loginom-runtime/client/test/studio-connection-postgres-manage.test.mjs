@@ -24,7 +24,8 @@ test('PostgreSQL management requires explicit delete confirmation and distinct n
     connection_ids: [id(1), '{' + id(1).toUpperCase() + '}']}, workspaceContext), /unique/);
 });
 
-function fixture({readOnly = false, foreignMenu = false, sharedReference = false, orphanedTarget = false} = {}) {
+function fixture({readOnly = false, foreignMenu = false, sharedReference = false, orphanedTarget = false,
+  refuseConfirmation = false, retainConnectionOutput = false} = {}) {
   const f = createStudioFixture({readOnly});
   const {globals, document, workflow, pkg, controller, components} = f;
   const body = document.body, model = controller.FController;
@@ -99,21 +100,32 @@ function fixture({readOnly = false, foreignMenu = false, sharedReference = false
   view.Store = {getRange: () => cards, getCount: () => cards.length, getAt: i => cards[i]};
   globals.bg.ext = {GetStoreSource: store => store, GetSelectedGridRecords: () => selected};
 
-  function confirm(title, message, caption, dispatch) {
-    const root = add(body, 'msgbox-4', '', undefined, {className: 'x-message-box', ext: {title}});
-    add(root, 'msgbox-4;cnt;cnt;cmp', message);
-    add(root, 'msgbox-4;tlb;yes', caption, () => {dispatch(); root.remove();});
-    add(root, 'msgbox-4;tlb;no', 'Нет', () => root.remove());
+  function confirm(maskedRoot, title, message, caption, dispatch) {
+    const root = add(body, null, '', undefined, {className: 'x-message-box', ext: {title}});
+    const prefix = title ? 'msgbox' : 'msgbox-4';
+    const close = () => {
+      maskedRoot.classList.remove('bg-mask-message');
+      root.remove();
+    };
+    maskedRoot.classList.add('bg-mask-message');
+    add(root, prefix + ';cnt;cnt;cmp', message);
+    add(root, prefix + ';tlb;yes', caption, () => {dispatch(); close();});
+    add(root, prefix + (title ? ';tlb;no' : ';tlb;cancel'), 'Отмена', () => {
+      gestures.push('dismiss');
+      close();
+    });
   }
   add(listRoot, prefix + ';ConnectionsViewWizard;tbrActions;btnDeleteConnection', '', async () => {
     const [record] = selected;
     const deletedGuid = await record.data.Data.Guid;
-    confirm('Удаление подключения', 'Действительно удалить подключение ' + record.data.Title + '?', 'Удалить', () => {
+    const caption = refuseConfirmation ? 'Да' : 'Удалить';
+    confirm(listRoot, 'Удаление подключения', 'Действительно удалить подключение ' + record.data.Title + '?', caption, () => {
       gestures.push('delete card');
       cards.splice(cards.indexOf(record), 1);
       cardRows.get(record).remove();
       for (const reference of nodes.filter(node => node.FReferenceGuid === deletedGuid)) {
         reference.SourceNode = null;
+        if (retainConnectionOutput) continue;
         const [port] = reference.FPorts[0].FCollection;
         for (const cell of [port.FCell, ...port.FCell.edges]) {
           const element = states.get(cell).shape.node;
@@ -123,7 +135,9 @@ function fixture({readOnly = false, foreignMenu = false, sharedReference = false
     });
   });
 
-  const canvas = add(body, prefix + ';ModelForm;cmpDiagram');
+  const graphContainer = add(body, 'diagram-container');
+  const canvas = add(graphContainer, prefix + ';ModelForm;cmpDiagram');
+  model.FView.el.dom = canvas;
   Object.assign(canvas, {rect: {x: 240, y: 120, width: 900, height: 610}, scrollLeft: 0, scrollTop: 0});
   Object.assign(globals, {innerWidth: 1280, innerHeight: 800});
   globals.getComputedStyle = el => ({...el.style, overflowX: 'visible', overflowY: 'visible'});
@@ -176,7 +190,7 @@ function fixture({readOnly = false, foreignMenu = false, sharedReference = false
   connect(output, input);
   if (sharedReference) connect(output, free);
   add(body, prefix + ';ModelForm;btnRemoveSelected', '', () => {
-    confirm('', 'Удалить выделенный узел?', 'Да', () => {
+    confirm(graphContainer, '', 'Удалить выделенный узел?', 'Да', () => {
       gestures.push('delete reference');
       const [port] = selectedNode.FPorts[0].FCollection;
       for (const edge of port.FCell.edges) {
@@ -188,6 +202,7 @@ function fixture({readOnly = false, foreignMenu = false, sharedReference = false
       nodes.splice(nodes.indexOf(selectedNode), 1);
       selectedNode = null;
     });
+    if (refuseConfirmation) selectedNode = null;
   });
   show(workflow, model);
 
@@ -282,25 +297,28 @@ test('inspection resolves live and orphaned GUIDs in a read-only scenario and re
 });
 
 test('force deletion preserves import nodes, and only optionally removes the affected reference', async t => {
-  for (const cleanup_orphans of [false, true]) await t.test(String(cleanup_orphans), async () => {
-    const {run, nodes, cards, gestures} = fixture();
-    const result = await run('force_delete', {connection_id: id(1), confirm_force_delete: true, cleanup_orphans});
-    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
-    assert.deepEqual(result.output.orphaned_references, cleanup_orphans ? [] : ['reference']);
-    assert.deepEqual(result.output.removed_references, cleanup_orphans ? ['reference'] : []);
-    assert.deepEqual(result.output.affected_consumers, ['import']);
-    assert.equal(cards.length, 2);
-    assert.deepEqual(nodes.map(node => node.FGuid), cleanup_orphans ? ['orphan', 'import', 'free'] : ['reference', 'orphan', 'import', 'free']);
-    assert.deepEqual(gestures, cleanup_orphans ? ['delete card', 'delete reference'] : ['delete card']);
-    const after = await run('inspect_references');
-    assert.deepEqual(after.output.unconnected_imports, cleanup_orphans ? ['free', 'import'] : ['free']);
-    assert.ok(after.output.references.every(ref => ref.orphaned));
-    if (!cleanup_orphans) {
-      const orphan = after.output.references.find(ref => ref.node_id === 'reference');
-      assert.equal(orphan.output_port, 'Output_Undefined-0');
-      assert.deepEqual(orphan.consumer_node_ids, ['import']);
-    }
-  });
+  for (const [retainConnectionOutput, cleanup_orphans] of [[false, false], [false, true], [true, false], [true, true]]) {
+    const port = retainConnectionOutput ? 'Output_Connection-0' : 'Output_Undefined-0';
+    await t.test(port + ' with cleanup_orphans=' + cleanup_orphans, async () => {
+      const {run, nodes, cards, gestures} = fixture({retainConnectionOutput});
+      const result = await run('force_delete', {connection_id: id(1), confirm_force_delete: true, cleanup_orphans});
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+      assert.deepEqual(result.output.orphaned_references, cleanup_orphans ? [] : ['reference']);
+      assert.deepEqual(result.output.removed_references, cleanup_orphans ? ['reference'] : []);
+      assert.deepEqual(result.output.affected_consumers, ['import']);
+      assert.equal(cards.length, 2);
+      assert.deepEqual(nodes.map(node => node.FGuid), cleanup_orphans ? ['orphan', 'import', 'free'] : ['reference', 'orphan', 'import', 'free']);
+      assert.deepEqual(gestures, cleanup_orphans ? ['delete card', 'delete reference'] : ['delete card']);
+      const after = await run('inspect_references');
+      assert.deepEqual(after.output.unconnected_imports, cleanup_orphans ? ['free', 'import'] : ['free']);
+      assert.ok(after.output.references.every(ref => ref.orphaned));
+      if (!cleanup_orphans) {
+        const orphan = after.output.references.find(ref => ref.node_id === 'reference');
+        assert.equal(orphan.output_port, port);
+        assert.deepEqual(orphan.consumer_node_ids, ['import']);
+      }
+    });
+  }
 });
 
 test('batch generation changes exactly the selected GUIDs and hides generated addresses', async () => {
@@ -350,5 +368,21 @@ test('replacement reconnects imports with live and orphaned references to the ex
     const replacement = inspected.output.references.find(ref => ref.node_id === 'new-reference');
     assert.equal(replacement.connection_id, id(2));
     assert.deepEqual(replacement.consumer_node_ids, ['import']);
+  });
+});
+
+test('unconfirmed PostgreSQL deletions dismiss their message box without mutating the package', async t => {
+  for (const [action, params] of [
+    ['force_delete', {connection_id: id(1), confirm_force_delete: true}],
+    ['replace_reference', {target_node_id: 'import', connection_id: id(2)}],
+  ]) await t.test(action, async () => {
+    const {run, gestures} = fixture({refuseConfirmation: true});
+    const result = await run(action, params, false);
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.effect_possible, false);
+    assert.equal(result.cleanup_complete, true);
+    assert.deepEqual(gestures, ['dismiss']);
+    const inspected = await run('inspect_references');
+    assert.equal(inspected.status, 'SUCCEEDED', JSON.stringify(inspected));
   });
 });

@@ -137,7 +137,9 @@ async function resolvePostgresDatabaseConnection(page,t,read,runtime,poll,refere
     navigating=true;
     const body=find(source);
     need(await body.count()===1,'Existing connection reference is ambiguous');
-    await body.hover({timeout:remaining()});
+    const controls=find(source+';NodesControls').filter({visible:true});
+    const hoverTarget=await controls.count()===1?controls:body;
+    await hoverTarget.hover({timeout:remaining()});
     await click(source+';ReferenceInfo','workflow');
     const end=Math.min(Date.now()+2200,t.deadline-350);
     let status;

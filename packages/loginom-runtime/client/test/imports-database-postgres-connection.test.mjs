@@ -31,7 +31,8 @@ async function connectionFixture(t,browser,scenario){
  const flow={workflow_id:'wf',tab_tid:'tab',prefix:'MF;TF-1',navigation_path:[{tid:'module',label:'Module'},{tid:'flow',label:'Scenario'}]};
  const ref=node_id=>({document_id:'doc',workflow_id:flow.workflow_id,node_id});
  const edge={tid:flow.prefix+';Graph;Source|Output_Connection-0|Import|Input_Connection-0',source:'source',target:'import',output:'connection:0',input:'connection:0'};
- const existing=scenario==='reuse'||scenario.startsWith('orphan');
+ const reuse=scenario.startsWith('reuse');
+ const existing=reuse||scenario.startsWith('orphan');
  const undefinedOutput=scenario==='orphan undefined output';
  const source={ref:ref('source'),type:row.IconCls,locked:false,position:{x:800,y:128},
   other_ports:[undefinedOutput?'Output_Undefined-0':'Output_Connection-0']};
@@ -48,7 +49,7 @@ async function connectionFixture(t,browser,scenario){
   graph.rest_connection_links=[{...edge,source:'reference-1',tid:firstLinkTid},secondEdge];
   graph.foreign_links=graph.rest_connection_links.map(link=>link.tid);
  }
- await page.evaluate(({flow,row,scenario,other})=>{
+ await page.evaluate(({flow,row,scenario,other,reuse})=>{
   const make=(tid,label,handler,gesture='onclick')=>{
    const e=document.createElement('button');e.dataset.tid=tid;e.textContent=label;e[gesture]=handler;document.body.append(e);return e;
   };
@@ -66,9 +67,9 @@ async function connectionFixture(t,browser,scenario){
   const workflowTile=make(title+'flow','Scenario',()=>{audit.workflow++;show(workflow,'ModelForm');},'ondblclick');
   make('module','Module',()=>show(module,'ListViewForm'));
   const tid=flow.prefix+';Graph;';
-  const source=make(tid+'Source','Source');
+  let source=make(tid+'Source','Source');
   const target=make(tid+'Import','Import');
-  make(tid+'Source;ReferenceInfo','Info',()=>{
+  const info=make(tid+'Source;ReferenceInfo','Info',()=>{
    audit.reference++;
    if(scenario==='orphan silent')return;
    if(scenario==='orphan dialog'){
@@ -81,12 +82,36 @@ async function connectionFixture(t,browser,scenario){
    }
    show(reference,'ConnectionsViewWizard');
   });
+  if(scenario==='reuse with NodesControls'){
+   source.remove();
+   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+   svg.setAttribute('width','80');
+   svg.setAttribute('height','50');
+   document.body.append(svg);
+   const group=(suffix,fill)=>{
+    const g=document.createElementNS(svg.namespaceURI,'g');
+    g.dataset.tid=tid+'Source'+suffix;
+    const rect=document.createElementNS(svg.namespaceURI,'rect');
+    rect.setAttribute('width','80');
+    rect.setAttribute('height','50');
+    rect.setAttribute('fill',fill);
+    rect.setAttribute('stroke','none');
+    rect.setAttribute('pointer-events','all');
+    g.append(rect);
+    svg.append(g);
+    return g;
+   };
+   source=group('','silver');
+   const controls=group(';NodesControls','none');
+   info.hidden=true;
+   controls.onpointerenter=()=>{info.hidden=false;};
+  }
   const nativeTarget={FGuid:'import',FCell:{}};
   const nativeSource={FGuid:'source',FCell:{}};
   const diagram={FNodes:{FCollection:[nativeTarget,nativeSource]},
    FmxGraph:{view:{getState:cell=>({shape:{node:cell===nativeTarget.FCell?target:source}})}}};
   let pnlConnections;
-  if(scenario!=='reuse'){
+  if(!reuse){
    const model=flow.prefix+';ModelForm;';
    const root=model+'pnlConnections;headercontainer;text_Root>Текущий_модуль';
    const rootText=make(root+';TreeText','Current module');
@@ -156,7 +181,7 @@ async function connectionFixture(t,browser,scenario){
    ext:{GetStoreSource:viewStore=>viewStore}};
   window.__loginomDockPreparationV1={id:'doc',document,receipts:new Map([['workflow',{phase:'verified',workflowId:flow.workflow_id,
    nodeTargetWorkflowNode:workflow,tab,packageNode:module.ParentNode}]])};
- },{flow,row,scenario,other});
+ },{flow,row,scenario,other,reuse});
  let dropReads=0;
  const boundPage={
   evaluate:async(fn,input)=>{
@@ -201,6 +226,15 @@ test('existing PostgreSQL link is reused after ReferenceInfo proves its GUID',as
  assert.equal(refused.verified,false);assert.equal(refused.cleanup_complete,true);
  assert.equal(refused.pre_target_checkpoint.postgres_refused,true);
  assert.deepEqual(await page.evaluate(()=>window.audit),{reference:2,listing:2,workflow:2});
+});
+
+test('existing PostgreSQL link opens ReferenceInfo when NodesControls intercepts pointer events',async t=>{
+ const {page,invoke}=await connectionFixture(t,await launchBrowser(t),'reuse with NodesControls');
+ const reused=await invoke({connection_id:id});
+ assert.equal(reused.verified,true,JSON.stringify(reused));
+ assert.deepEqual(reused.connection,{...match,reference_node_id:'source'});
+ assert.equal(reused.effect_possible,false);
+ assert.deepEqual(await page.evaluate(()=>window.audit),{reference:1,listing:1,workflow:1});
 });
 
 test('orphaned PostgreSQL links leave a clean pre-target checkpoint',async t=>{
