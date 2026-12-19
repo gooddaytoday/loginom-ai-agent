@@ -159,9 +159,13 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
   const wait = fn => poll(page, deadline(), fn);
   const state = where => wait(async () => await dispatch('where') === where && await dispatch('quiet'));
   const control = command => dispatch('control', command);
-  const gesture = async (command, { method = 'click', options, input, arm, changes = false } = {}) => {
+  const gesture = async (command, { method = 'click', options, input, arm, changes = false, unavailable } = {}) => {
     const end = deadline();
-    const selector = await poll(page, end, () => control(command), { label: String(command) });
+    const label = String(command);
+    const selector = await poll(page, end, () => control(command), { label }).catch(error => {
+      if (unavailable && error.message === `Timed out waiting for ${label}`) refuse(unavailable);
+      throw error;
+    });
     const locator = page.locator(selector);
     if (method === 'click' || method === 'dblclick') await locator[method]({ ...options, trial: true, timeout: end - Date.now() });
     if (await control(command) !== selector || Date.now() >= end) throw Error('Studio control changed');
@@ -196,8 +200,9 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
     const row = await wait(async () => (await rows()).find(row => row.xsd && row.connection_id === connectionId));
     if (row.status === 'on' && !p.allow_deactivate) refuse('XSD_ACTIVE_DEACTIVATE_REQUIRED');
     await select([connectionId]);
-    if (!await control(['toolbar', 'btnConfigConnection'])) refuse('XSD_EDIT_UNAVAILABLE');
-    await gesture(['toolbar', 'btnConfigConnection'], { arm: 'configure', changes: row.active });
+    await gesture(['toolbar', 'btnConfigConnection'], {
+      arm: 'configure', changes: row.active, unavailable: 'XSD_EDIT_UNAVAILABLE',
+    });
     if (row.active && await wait(async () => await control(['answer', 'yes']) ? 'confirm'
       : await dispatch('where') === 'wizard' && await dispatch('quiet') && 'wizard') === 'confirm') {
       await answer('yes');
@@ -234,10 +239,25 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
     await wait(() => dispatch('picker'));
     if (op.file_filter) await edit('cbxFileType', op.file_filter === 'xsd' ? 'MASK_XSD_FILES' : 'MASK_ALL_FILES',
       op.file_filter === 'xsd' ? 'xsd' : 'all');
-    if (op.path_mode) await edit('cbbPathKind', op.path_mode === 'absolute' ? 0 : 1,
-      op.path_mode === 'absolute' ? 'Абсолютный' : 'Относительный');
-    await edit('edtFileName', op.path);
-    const adjusted = (await field('edtAdjustedFileName')) || op.path;
+    const priorFile = await field('edtFileName');
+    const priorMode = await field('cbbPathKind');
+    const mode = op.path_mode ? (op.path_mode === 'absolute' ? 0 : 1) : priorMode;
+    let adjusted = await field('edtAdjustedFileName');
+    const adjustedAfter = (previous, pathMode) => wait(async () => {
+      const current = await field('edtAdjustedFileName');
+      return current && (current !== previous || (pathMode === 0 && op.path.startsWith('/') && current === op.path))
+        ? current : null;
+    });
+    // Let each change settle before starting the next path conversion.
+    if (op.path !== priorFile) {
+      await edit('edtFileName', op.path);
+      if (!op.cancel) adjusted = await adjustedAfter(adjusted, priorMode);
+    }
+    if (mode !== priorMode) {
+      await edit('cbbPathKind', mode, mode === 0 ? 'Абсолютный' : 'Относительный');
+      if (!op.cancel) adjusted = await adjustedAfter(adjusted, mode);
+    }
+    adjusted ||= op.path;
     if (external(adjusted)) refuse('XSD_EXTERNAL_PATH_BLOCKED');
     const existing = reuseFrom === undefined ? -1 : before.indexOf(adjusted, reuseFrom);
     if (op.cancel || existing !== -1 || (op.op === 'edit' && before[op.index] === adjusted)) {
@@ -270,6 +290,7 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
       await answer(op.confirm === false ? 'no' : 'yes');
       if (op.confirm !== false) expected.length = 0;
     } else if (op.op === 'remove') {
+      await gesture(['fileRow', op.index], { method: 'hover' });
       await gesture(['remove', op.index]);
       expected.splice(op.index, 1);
     } else {
@@ -371,8 +392,9 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
           await gesture('resetLabels', { changes: true });
         } else {
           const command = ['toolbar', action === 'test' ? 'btnTestConnection' : 'btnConnect'];
-          if (action === 'test' && !await control(command)) refuse('XSD_TEST_UNAVAILABLE');
-          await gesture(command, { arm: action, changes: true });
+          await gesture(command, {
+            arm: action, changes: true, unavailable: action === 'test' ? 'XSD_TEST_UNAVAILABLE' : undefined,
+          });
         }
       }
       let previousWizardRow;

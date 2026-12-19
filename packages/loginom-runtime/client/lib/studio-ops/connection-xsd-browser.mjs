@@ -17,7 +17,6 @@ export function xsdSurface(task, runtime, guid, statuses) {
       ? '[data-tid=' + JSON.stringify(tid(el)) + ']' : null;
   };
   const id = async node => guid(node) ?? guid(await node?.Guid) ?? guid(await node?.FConnectionNode?.Guid);
-  const errorBox = () => ext.errormessage?.ErrorMsg?.FInstance?.FMessageBox;
   const selected = grid => ext.GetSelectedGridRecords?.(grid) ?? grid?.getSelectionModel?.()?.getSelection?.() ?? [];
   const ownedRow = (render, record, root) => {
     const node = record && render?.getNode?.(record);
@@ -71,32 +70,40 @@ export function xsdSurface(task, runtime, guid, statuses) {
     if (!stable()) return null;
 
     const root = view?.FView?.el?.dom, wizard = where === 'wizard' ? exact(wizardTid) : null;
-    const normal = globalThis.Ext.Msg, error = errorBox();
+    const errorInstance = ext.errormessage?.ErrorMsg?.FInstance;
+    const normal = globalThis.Ext.Msg, error = errorInstance?.FMessageBox;
     const overlay = ui.classifyOverlays();
     const armed = operation => submission?.operation === operation;
-    const picker = wizard && exact('OpenDialogForm');
-    const fileForm = ui.native(picker);
-    const pickerOwned = fileForm?.$className === 'bg.filedialog.view.OpenDialogForm' && fileForm.modal === true &&
-      ['file', 'fileSubmit'].includes(submission?.operation);
+    const pickerEl = exact('OpenDialogForm'), fileForm = ui.native(pickerEl);
+    const nativePicker = fileForm?.$className === 'bg.filedialog.view.OpenDialogForm' && fileForm.modal === true;
+    const hiddenPicker = nativePicker && fileForm.isVisible?.() === false ? pickerEl : null;
+    const picker = wizard && pickerEl !== hiddenPicker ? pickerEl : null;
+    const pickerOwned = picker && nativePicker && ['file', 'fileSubmit'].includes(submission?.operation);
+    const blocked = overlay.foreignDialogs.some(el => el !== hiddenPicker) ||
+      overlay.menus.length > 0 || overlay.blockingMasks.length > 0;
     const allowed = dialog => {
       const classified = ui.classifyOverlays({ ownedWizard: wizard ?? root, expectedModal: dialog });
       return !classified.menus.length && classified.blockingMasks.every(mask =>
         mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)') &&
         ((where === 'list' && root && mask.contains(root)) || (armed('fileSubmit') && mask === picker))) &&
-        classified.foreignDialogs.every(el => armed('fileSubmit') && pickerOwned && el === picker);
+        classified.foreignDialogs.every(el => el === hiddenPicker || (armed('fileSubmit') && pickerOwned && el === picker));
     };
     const box = [normal, error].find(cmp => cmp && overlay.dialogs.includes(cmp.el?.dom));
     const boxEl = box?.el?.dom;
     const boxOwned = boxEl && submission && box.cfg !== (box === normal ? submission.normal : submission.error) && allowed(boxEl);
     const title = box?.cfg?.title ?? box?.title;
-    const message = ui.text(box?.msg?.el?.dom ?? boxEl);
+    const msg = ui.text(box?.msg?.el?.dom ?? boxEl);
+    const errorBody = box && box === error
+      ? ui.text(errorInstance.FMessages?.el?.dom) || ui.text(box.promptContainer?.el?.dom) : '';
+    const message = errorBody && msg && !errorBody.includes(msg) ? msg + ' ' + errorBody
+      : errorBody || msg || (box === error ? ui.text(boxEl) : '');
     const duplicate = boxOwned && armed('fileSubmit') && box === error &&
-      /^Файл с именем .+ не может быть добавлен,\s*вероятно он уже есть в списке[.!]?$/.test(message);
+      /^Файл с именем .+ не может быть добавлен,\s*вероятно он уже есть в списке[.!]?$/.test(errorBody || message);
     const passed = boxOwned && armed('test') && box === normal &&
       ['Тестирование соединения', 'Loginom ' + task.build].includes(title) &&
       message === 'Тестирование соединения прошло успешно';
     const failed = boxOwned && box === error && (armed('test') || armed('connect') || armed('disconnect')) &&
-      title === 'Loginom ' + task.build && Boolean(message);
+      typeof title === 'string' && Boolean(title.trim() && message);
     const answer = (name, caption) => {
       const match = new RegExp('^msgbox(?:-\\d+)?;tlb;' + name + '$');
       const el = ui.one(tagged(boxEl).filter(el => match.test(tid(el))));
@@ -105,8 +112,8 @@ export function xsdSurface(task, runtime, guid, statuses) {
     const [command, name, argument] = Array.isArray(value) ? value : [value];
 
     if (phase === 'where') return where;
-    if (phase === 'quiet') return !overlay.hasBlockingOverlay && !picker;
-    if (phase === 'consumers' && where === 'scenario' && !overlay.hasBlockingOverlay) {
+    if (phase === 'quiet') return !blocked && !picker;
+    if (phase === 'consumers' && where === 'scenario' && !blocked) {
       const nodes = view?.FDiagram?.FNodes?.FCollection;
       const subItems = workflow.FSubNodes ? workflow.FSubNodes.FItems : [];
       if (!Array.isArray(nodes) || nodes.length > 200) return { ids: [], incomplete: true };
@@ -152,7 +159,7 @@ export function xsdSurface(task, runtime, guid, statuses) {
     if (phase === 'picker') return Boolean(pickerOwned && !boxEl && allowed(picker));
 
     const inPicker = pickerOwned && !boxEl && allowed(picker);
-    const wizardReady = wizard && !picker && !overlay.hasBlockingOverlay;
+    const wizardReady = wizard && !picker && !blocked;
     const field = name => fileFields.includes(name) && inPicker ? ui.native(within(picker, name))
       : wizardFields.includes(name) && wizardReady ? ui.native(within(wizard, name)) : null;
     if (phase === 'field') {
@@ -239,7 +246,7 @@ export function xsdSurface(task, runtime, guid, statuses) {
       return null;
     }
 
-    if (!overlay.hasBlockingOverlay && !picker && phase === 'control') {
+    if (!blocked && !picker && phase === 'control') {
       if (['scenario', 'list'].includes(where)) {
         if (command === 'crumb') return selector(ui.one(tagged(document).filter(el =>
           tid(el).startsWith(prefix + ';cnrNaviMode;b.s_') && ui.native(el)?._node?.data?.node === module)));
@@ -273,7 +280,7 @@ export function xsdSurface(task, runtime, guid, statuses) {
     if (!stable() || currentRecords?.length !== records.length || !records.every((record, i) => currentRecords[i] === record) ||
         rows.some(row => !row.connection_id || !row.status || typeof row.label !== 'string') ||
         new Set(rows.map(row => row.connection_id)).size !== rows.length) return null;
-    if (phase === 'rows') return !overlay.hasBlockingOverlay ? rows : null;
+    if (phase === 'rows') return !blocked ? rows : null;
     const list = view.ListView, render = list?.getView?.() ?? list;
     const chosen = selected(list).map(record => rows[records.indexOf(record)]?.connection_id ?? null);
     const selectionMatches = chosen.length === targets.length && targets.length > 0 &&
@@ -285,13 +292,13 @@ export function xsdSurface(task, runtime, guid, statuses) {
       return ['yes', 'no'].includes(name) ? answer(name, name === 'yes' ? 'Удалить' : 'Нет') : null;
     }
     if (command === 'resetLabels' && armed('menu') && selectionMatches && overlay.menus.length === 1 &&
-        !overlay.dialogs.length && !overlay.blockingMasks.length) {
+        overlay.dialogs.every(el => el === hiddenPicker) && !overlay.blockingMasks.length) {
       const menu = overlay.menus[0];
       if (!/^mn(?:-\d+)?$/.test(tid(menu))) return null;
-      const el = within(menu, 'btnToggleGenerateTitleMode');
-      return ui.text(el) === 'Сгенерировать автоматические метки' && ui.native(el)?.checked !== true ? selector(el) : null;
+      const el = within(menu, 'mniAutogenerateSelectedTitles');
+      return ui.text(el) === 'Сгенерировать автоматические метки' ? selector(el) : null;
     }
-    if (overlay.hasBlockingOverlay) return null;
+    if (blocked) return null;
     if (command === 'vendor' && rows.length < 200) return selector(exact(listTid +
       ';pnlConnectionsTree;headercontainer;text_Источники_данных>Хранилища_данных>Набор_XSD-схем;TreeText'));
     if (command === 'row' && targets.includes(name)) {
