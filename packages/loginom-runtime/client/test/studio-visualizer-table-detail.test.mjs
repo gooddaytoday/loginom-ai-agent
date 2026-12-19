@@ -33,16 +33,22 @@ test('Dock admits a read of an existing Table in the prepared writable scenario'
 
 function fixture({
   count=3,columns=['ID','City','Amount'],hiddenFields=[],rowNoVisible=true,recNoVisible=false,
-  limit=count,clipboard=true,nullMarker=false,timeoutGoTo=false,
+  limit=count,clipboard=true,clipboardDenied=false,ignoreDetailClick=false,
+  nullMarker=false,timeoutGoTo=false,detailLag=0,syncGridMoves=true,
 }={}) {
   const ui=createStudioFixture();
   const {document,globals,controller,workflow,workspaceContext}=ui;
   const scenario=controller.FController, prefix='MF;TF-1', nodeTid=prefix+';Graph;Source';
   const viewsTid=prefix+';ViewsForm', tableTid=viewsTid+';BrowseView';
   const port='11111111-1111-4111-8111-111111111111', view='22222222-2222-4222-8222-222222222222';
-  let serial=0, seq=0, elapsed=0, menu, modal, copiedCell, copyListener, requestedRow, cancels=0;
+  let serial=0, seq=0, elapsed=0, menu, modal, copiedCell, requestedRow, cancels=0;
   let open=false, selected=count?0:-1, selectedColumn='ID';
+  let detailValueRow=selected, detailUpdatesLeft=0;
+  const copyEvents=[];
+  let clipboardText=clipboardDenied?'Alpha':null, showClipboardError=false, clipboardAcks=0, clipboardMask;
   const order=columns.filter(name=>!hiddenFields.includes(name));
+  const detailOrder=[...order], moves=[];
+  let detailSelection=[];
   const tagged=(parent,tid,click,ext=null,className='')=>{
     const el=ui.addElement(parent,'div',{tid,ext,className});
     el.rect={x:20+serial++*28,y:80,width:24,height:24};
@@ -86,7 +92,7 @@ function fixture({
       InGrid:!hiddenFields.includes(name),InDetail:!hiddenFields.includes(name)},
   }]));
   const detailRecords=()=>{
-    const dataRows=[...order];
+    const dataRows=[...detailOrder];
     for (const name of hiddenFields) dataRows.splice(columns.indexOf(name),0,name);
     return [...systemRows,...dataRows.map(name=>detailRows.get(name))];
   };
@@ -101,15 +107,21 @@ function fixture({
       fn();
     },{disabled});
     if (isDetail) {
-      const index=order.indexOf(name);
-      const move=delta=>()=>{
+      const index=detailOrder.indexOf(name);
+      const move=(item,to)=>()=>{
         assert.equal(copiedCell.name,name);
-        [order[index],order[index+delta]]=[order[index+delta],order[index]];
+        moves.push({item,name});
+        detailOrder.splice(index,1);
+        detailOrder.splice(to,0,name);
+        if (syncGridMoves) {
+          order.splice(order.indexOf(name),1);
+          order.splice(to,0,name);
+        }
       };
       add('mn.ch',()=>{detailColumns[0].hidden=!detailColumns[0].hidden;},detailColumns[1].hidden);
       add('mn.ch-1',()=>{detailColumns[1].hidden=!detailColumns[1].hidden;},detailColumns[0].hidden);
-      add('mn.i',move(-1),index<=0);
-      add('mn.i-1',move(1),index<0 || index===order.length-1);
+      add('mn.i',move('mn.i',index-1),index<=0);
+      add('mn.i-1',move('mn.i-1',index+2),index<0 || index===detailOrder.length-1);
     } else {
       add('mn.i-2',()=>{
         const tid=tableTid+';ModalWindow_BrowseGoToLine';
@@ -120,6 +132,8 @@ function fixture({
           modal.remove();
           modal=null;
           selected=requestedRow-1;
+          detailUpdatesLeft=detailLag;
+          if (!detailUpdatesLeft) detailValueRow=selected;
         },{});
         tagged(modal,tid+';btnCancel',()=>{
           cancels++;
@@ -131,13 +145,15 @@ function fixture({
   }
   const mainCells=new Map(), detailCells=new Map();
   function getCell(record,col,isDetail) {
-    if (isDetail && record.data.InDetail===false) return null;
+    if (isDetail) assert.notEqual(record.data.InDetail,false,'Hidden detail records have no ExtJS cell');
     const name=isDetail?record.data.Name:col.dataIndex;
     const i=isDetail?selected:mainRecords.indexOf(record);
     const cellMap=isDetail?detailCells:mainCells, key=isDetail?name:i+':'+name;
     if (!cellMap.has(key)) {
       const el=tagged(isDetail?detailRoot:table,'cell-'+key,()=>{
-        if (!isDetail) {
+        if (isDetail) {
+          if (!ignoreDetailClick) detailSelection=[record];
+        } else {
           selected=i;
           selectedColumn=name;
         }
@@ -147,7 +163,7 @@ function fixture({
       cellMap.set(key,el);
     }
     const el=cellMap.get(key);
-    const value=mainRecords[i]?.data[name];
+    const value=mainRecords[isDetail?detailValueRow:i]?.data[name];
     el.textContent=name==='RowNo'?(i<0?'':String(i+1)):
       name==='RecNo'?(i<0?'':String(i+11)):value?.ValueText??(values[i]?.[name]===null && nullMarker?'NULL':'');
     return el;
@@ -156,6 +172,7 @@ function fixture({
     grdData:{normalGrid:{headerCt:{getGridColumns:()=>order.map(name=>mainColumns.find(col=>col.dataIndex===name))},
       getView:()=>({getCell:(record,col)=>getCell(record,col,false)})}},
     grdDataDetail:{headerCt:{getGridColumns:()=>detailColumns},
+      getSelectionModel:()=>({getSelection:()=>detailSelection}),
       getView:()=>({getCell:(record,col)=>getCell(record,col,true)})},
   },FBrowseViewDataGridDetail:{
     IsVisible:()=>open,IsRowNoVisible:()=>rowNoVisible,IsRecNoVisible:()=>recNoVisible,GetSystemRowCount:()=>2,
@@ -165,7 +182,10 @@ function fixture({
   FBrowseViewDataSourceController:{FDataStore:{isLoading:()=>false,totalCount:count,getAt:i=>mainRecords[i]}},
   FBrowseViewDataProxyController:{FRequiredPrepareViewData:false,FViewDataInvalid:false,FTotalRowCount:count,FPageSize:100,FPageIndex:0},
   });
-  tagged(table,tableTid+';btnDataGridDetail',()=>{open=!open;},{});
+  tagged(table,tableTid+';btnDataGridDetail',()=>{
+    open=!open;
+    detailSelection=open && rowNoVisible?[systemRows[0]]:[];
+  },{});
   const card={PortPanel:panel,Vendor:new BrowseViewVendor(),BaseView:base};
   const views=Object.assign(new ViewsForm(),{
     FModelNode:node.data,FView:dom(root),FPortList:{[port]:{Type:0,Panel:panel}},
@@ -191,20 +211,14 @@ function fixture({
     controller.Node.data.node=workflow;
   },{_node:{data:{node:workflow}}});
   workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref.navigation_path=[{tid:crumb}];
-  document.addEventListener=(type,listener,options)=>{
-    assert.equal(type,'copy');
-    assert.equal(options.once,true);
-    assert.ok(!copyListener);
-    copyListener=listener;
-  };
-  document.removeEventListener=(_type,listener)=>{
-    if (copyListener===listener) copyListener=null;
-  };
   Object.assign(globals,{setTimeout,clearTimeout});
-  globals.navigator={clipboard:{readText:async()=>{throw Error('Permission denied');}}};
+  globals.navigator={clipboard:{readText:async()=>clipboardText}};
   class PollClock extends Date {static now(){return Date.now()+elapsed;}}
   globals.Date=PollClock;
   const page={
+    context:()=>({grantPermissions:async(permissions,options)=>{
+      copyEvents.push(structuredClone({permissions,options}));
+    }}),
     evaluate:async code=>structuredClone(await runInNewContext(code,globals)),
     mouse:{click:async(x,y,options)=>{
       const el=document.elementFromPoint(x,y);
@@ -217,11 +231,29 @@ function fixture({
         menu=null;
       } else {
         assert.equal(key,'Control+c');
-        assert.ok(copyListener);
-        if (clipboard) copyListener({clipboardData:{types:['text/plain'],getData:()=>copiedCell.text}});
+        copyEvents.push(key);
+        if (clipboardDenied) showClipboardError=true;
+        else if (clipboard) clipboardText=copiedCell.text;
       }
     }},
     waitForTimeout:async ms=>{
+      if (detailUpdatesLeft>0 && --detailUpdatesLeft===0) detailValueRow=selected;
+      if (clipboardMask && !modal) {
+        clipboardMask.remove();
+        clipboardMask=null;
+      }
+      if (showClipboardError) {
+        showClipboardError=false;
+        clipboardMask=tagged(document.body,'clipboard-mask',null,null,'x-mask');
+        modal=tagged(document.body,'msgbox',null,null,'x-window x-message-box');
+        modal.textContent="Loginom 7.4.2: Failed to execute 'write' on 'Clipboard': Write permission denied";
+        tagged(modal,'msgbox;tlb;ok',()=>{
+          clipboardAcks++;
+          modal.remove();
+          modal=null;
+          // The backdrop remains until the next poll.
+        },{});
+      }
       elapsed+=timeoutGoTo && modal?operation().action.timeout_ms+1:ms*150;
     },
   };
@@ -232,7 +264,8 @@ function fixture({
     }});
   return {
     run:args=>runtime.runStudioOp(operation(),{...identity,operation_id:'detail-'+ ++seq,...args}),
-    cleanCopy:()=>!copyListener && !document.__loginomTableDetailCopy,
+    moves,selectedDetail:()=>detailSelection[0]?.data.Name,
+    copyEvents,clipboardAcks:()=>clipboardAcks,
     cancels:()=>cancels,modalOpen:()=>Boolean(modal),onScenario:()=>controller.FController===scenario,
   };
 }
@@ -303,6 +336,13 @@ test('moves fields in both surfaces, stops at boundaries and refuses unavailable
   const down=await success(ui,{action:'configure',move_field:{column:'Amount',direction:'down'}});
   assert.deepEqual(down.field_order,['ID','Amount','City']);
   assert.equal(down.moved,true);
+  assert.deepEqual(ui.moves.at(-1),{item:'mn.i',name:'ID'});
+  assert.equal(ui.selectedDetail(),'Amount');
+  const last=await success(ui,{action:'configure',move_field:{column:'Amount',direction:'down',steps:2}});
+  assert.deepEqual(last.field_order,['ID','City','Amount']);
+  const lastBoundary=await success(ui,{action:'configure',move_field:{column:'Amount',direction:'down'}});
+  assert.equal(lastBoundary.moved,false);
+  assert.deepEqual(ui.moves.map(move=>move.item),['mn.i','mn.i','mn.i','mn.i']);
 });
 
 test('goes to a one-based row and reports the new detail values',async()=>{
@@ -317,6 +357,33 @@ test('goes to a one-based row and reports the new detail values',async()=>{
   await refusal(limited,{action:'go_to_row',row:3},'TABLE_ROW_OUT_OF_RANGE');
   assert.equal(limited.cancels(),1);
   assert.equal(limited.modalOpen(),false);
+});
+
+test('requires a field move to reach the independent grid order',async()=>{
+  const ui=fixture({syncGridMoves:false});
+  await success(ui,{action:'configure',open:true});
+  const result=await ui.run({action:'configure',move_field:{column:'ID',direction:'down'}});
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.equal(result.cleanup_complete,true);
+  assert.match(result.error.message,/reason=field_order_mismatch/);
+});
+
+test('waits for detail values after RowNo changes and skips hidden RecNo cells',async()=>{
+  const ui=fixture({detailLag:2});
+  await success(ui,{action:'configure',open:true});
+  const result=await success(ui,{action:'go_to_row',row:2});
+  assert.equal(result.selected_row,2);
+  assert.equal(result.rows.find(row=>row.name==='City').display_value,'<b>tag</b>');
+  assert.equal(result.rows.some(row=>row.name==='RecNo'),false);
+});
+
+test('reports an unresolved panel row mismatch without exposing cell text',async()=>{
+  const ui=fixture({detailLag:Infinity});
+  await success(ui,{action:'configure',open:true});
+  const result=await ui.run({action:'go_to_row',row:2});
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(result.error.message,'TABLE_DETAIL_UNCONFIRMED (stage=state, reason=panel_row_mismatch)');
 });
 
 test('cancels go-to and returns to the scenario after the operation deadline expires',async()=>{
@@ -363,14 +430,52 @@ test('copies grid and detail text literally and distinguishes null and empty str
   for (const [args,expected] of cases) {
     const result=await success(ui,{action:'copy_cell',...args});
     assert.partialDeepStrictEqual(result,{surface:args.surface??'grid',column:args.column,value_truncated:false,...expected});
-    assert.equal(ui.cleanCopy(),true);
   }
   const markers=fixture({nullMarker:true});
   assert.partialDeepStrictEqual(await success(markers,{action:'copy_cell',column:'City',row:3}),
     {display_text:'NULL',copied_text:'',is_null:true});
-  const denied=fixture({clipboard:false});
-  assert.equal((await success(denied,{action:'copy_cell',column:'City'})).copied_text,'Alpha');
-  assert.equal(denied.cleanCopy(),true);
+});
+
+test('grants clipboard permissions for the prepared origin before Control+c',async()=>{
+  const ui=fixture();
+  const {browserTask:{origin}}=operation().prepare(
+    {...identity,action:'copy_cell',column:'City'},createStudioFixture().workspaceContext);
+  assert.ok(origin);
+  await success(ui,{action:'copy_cell',column:'City'});
+  assert.deepEqual(ui.copyEvents,[
+    {permissions:['clipboard-read','clipboard-write'],options:{origin}},
+    'Control+c',
+  ]);
+});
+
+test('acknowledges a clipboard write error and refuses even when stale clipboard text matches',async()=>{
+  const ui=fixture({clipboardDenied:true});
+  const result=await ui.run({action:'copy_cell',column:'City'});
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.error.message,'TABLE_DETAIL_UNCONFIRMED (stage=clipboard, reason=clipboard_denied)');
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(ui.clipboardAcks(),1);
+  assert.equal(ui.modalOpen(),false);
+  assert.equal(ui.onScenario(),true);
+});
+
+test('refuses to copy when the requested detail record did not receive selection',async()=>{
+  const ui=fixture({ignoreDetailClick:true});
+  await success(ui,{action:'configure',open:true});
+  assert.equal(ui.selectedDetail(),'RowNo');
+  const result=await ui.run({action:'copy_cell',column:'City',surface:'detail'});
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.match(result.error.message,/reason=detail_selection_mismatch/);
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(ui.copyEvents.includes('Control+c'),false);
+});
+
+test('does not substitute rendered cell text when clipboard contents cannot be confirmed',async()=>{
+  const ui=fixture({clipboard:false});
+  const result=await ui.run({action:'copy_cell',column:'City'});
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.match(result.error.message,/reason=clipboard_unconfirmed/);
+  assert.equal(result.cleanup_complete,true);
 });
 
 test('truncates to 512 characters and bounds both serialized copies of the receipt',async()=>{

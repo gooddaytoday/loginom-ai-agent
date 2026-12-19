@@ -11,14 +11,6 @@ export async function detailSurface(rt,state,navigate) {
     const masks=o.blockingMasks.filter(el=>el!==root || !el.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)'));
     return {...o,blocked:Boolean(o.foreignDialogs.length || masks.length)};
   };
-  if (step==='copy_stop') {
-    const capture=document.__loginomTableDetailCopy;
-    if (capture?.id!==task.operationId) return null;
-    document.removeEventListener('copy',capture.handler);
-    delete document.__loginomTableDetailCopy;
-    return {text:capture.text??null};
-  }
-
   let session;
   try { session=requireSession({allowNested:true}); }
   catch (error) {
@@ -64,7 +56,29 @@ export async function detailSurface(rt,state,navigate) {
   if (['inventory','card'].includes(step) && !inViews) return null;
   if (['select_node','launch'].includes(step) && !(model instanceof app.ModelForm)) return null;
   if (['stable_graph','select_node','launch','inventory','card'].includes(step)) return navigate(rt,state);
-  if (!await navigate(rt,{...state,step:'preflight'})) return null;
+  const clipboardOverlay=()=>{
+    const o=overlays(root);
+    if (!o.blocked && !o.menus.length) return null;
+    const box=o.dialogs.length===1 && o.dialogs[0];
+    const message=box && rt.text(box);
+    if (box && ends(box,'msgbox') && /clipboard|буфер обмена/i.test(message)
+      && /denied|notallowederror|failed to execute ['"]write|запис|отказ/i.test(message)) {
+      return {box};
+    }
+    return {pending:'table_overlay_blocked'};
+  };
+  if (['clipboard','clipboard_dialog','clipboard_cleared'].includes(step)) {
+    if (!root || !visible(root) || model.FActiveViewGuid!==view) return {pending:'table_preflight_pending'};
+    const blocker=clipboardOverlay();
+    if (step==='clipboard_cleared') return !blocker || {pending:'table_overlay_blocked'};
+    if (blocker?.box) {
+      if (step==='clipboard') return {denied:true};
+      const point=hitPoint(rt.inside(blocker.box,'msgbox;tlb;ok'));
+      return point?{point}:{pending:'clipboard_denied'};
+    }
+    if (blocker || step==='clipboard_dialog') return blocker??true;
+  }
+  if (!await navigate(rt,{...state,step:'preflight'})) return {pending:'table_preflight_pending'};
 
   const base=model.FViewDescList[view].BaseView;
   const {grdData:grid,grdDataDetail:detailGrid}=base.Items;
@@ -79,12 +93,13 @@ export async function detailSurface(rt,state,navigate) {
   const labelColumn=detailColumns.find(col=>columnId(col)==='colDetailName');
   const nameColumn=detailColumns.find(col=>columnId(col)==='colName');
   const valueColumn=detailColumns.find(col=>columnId(col)==='colDetailValue');
-  if (typeof open!=='boolean' || !labelColumn || !nameColumn || !valueColumn) return null;
+  if (typeof open!=='boolean' || !labelColumn || !nameColumn || !valueColumn)
+    return {pending:'detail_grid_unavailable'};
 
   const dialog=one(classifyOverlays().dialogs.filter(el=>ends(el,'ModalWindow_BrowseGoToLine')),'go-to-row dialog');
   const menu=one(classifyOverlays().menus.filter(el=>['mnContextData','mnContextDataDetail'].some(id=>ends(el,id))));
   const o=overlays(root,dialog);
-  if (o.blocked || o.menus.some(el=>el!==menu)) return null;
+  if (o.blocked || o.menus.some(el=>el!==menu)) return {pending:'table_overlay_blocked'};
   if (step==='menu') {
     if (!menu || dialog || !ends(menu,arg.menu)) return null;
     const item=component(menu,arg.menu+';'+arg.item);
@@ -113,12 +128,13 @@ export async function detailSurface(rt,state,navigate) {
 
   const {FTotalRowCount:row_count,FPageSize:pageSize,FPageIndex:pageIndex}=proxy??{};
   if (store?.isLoading?.()!==false || proxy?.FRequiredPrepareViewData!==false || proxy.FViewDataInvalid!==false
-    || ![row_count,pageSize,pageIndex].every(n=>Number.isSafeInteger(n) && n>=0) || pageSize===0) return null;
+    || ![row_count,pageSize,pageIndex].every(n=>Number.isSafeInteger(n) && n>=0) || pageSize===0)
+    return {pending:'grid_data_pending'};
   const offset=pageSize*pageIndex, pageRows=Math.min(pageSize,Math.max(0,row_count-offset));
-  if (store.totalCount!==pageRows) return null;
+  if (store.totalCount!==pageRows) return {pending:'grid_row_count_mismatch'};
   const index=Number.isSafeInteger(select?.[0]) && select[0]>=0 && select[0]<pageRows?select[0]:null;
   const selected=index===null?null:store.getAt(index);
-  if (index!==null && !selected) return null;
+  if (index!==null && !selected) return {pending:'grid_selection_mismatch'};
   const selected_row=selected?offset+index+1:null;
   const parts=[grid?.lockedGrid,grid?.normalGrid].filter(Boolean);
   if (!parts.length) parts.push(grid);
@@ -135,20 +151,27 @@ export async function detailSurface(rt,state,navigate) {
     !detailStore?.isLoading?.() && !detailStore?.isBufferedStore && !detailStore?.getRemoteFilter?.()
       && !detailStore?.isFiltered?.() && detailStore?.getRange?.()):[];
   if (!Array.isArray(records) || open && (records.length!==detailStore.getCount()
-    || !Number.isSafeInteger(systemCount) || systemCount<0 || systemCount>records.length)) return null;
+    || !Number.isSafeInteger(systemCount) || systemCount<0 || systemCount>records.length))
+    return {pending:'detail_store_unavailable'};
   const inDetail=row=>row.data.InDetail!==false;
+  const detailSelected=record=>{
+    const selection=detailGrid.getSelectionModel?.()?.getSelection?.();
+    return selection?.length===1 && selection[0]===record;
+  };
   const systemRows=records.slice(0,systemCount).filter(inDetail);
   const fieldRows=records.slice(systemCount).filter(inDetail);
   const numberRow=systemRows.find(row=>row.data.Name==='RowNo');
   if (open && (systemRows.some(row=>!Object.hasOwn(systemKinds,row.data.Name))
     || Boolean(numberRow)!==detail.IsRowNoVisible()
-    || systemRows.some(row=>row.data.Name==='RecNo')!==detail.IsRecNoVisible()
-    || JSON.stringify(fieldRows.map(row=>row.data.Name))!==JSON.stringify(field_order))) return null;
+    || systemRows.some(row=>row.data.Name==='RecNo')!==detail.IsRecNoVisible()))
+    return {pending:'detail_system_rows_mismatch'};
+  if (open && (fieldRows.length!==field_order.length || fieldRows.some((row,i)=>row.data.Name!==field_order[i])))
+    return {pending:'field_order_mismatch'};
 
   const panel={open,show_labels:Boolean(shown(labelColumn)),show_names:Boolean(shown(nameColumn)),row_count,selected_row};
-  if (step==='state') return {...panel,field_order};
   if (step==='toggle') return hitPoint(dom(component(root,'BrowseView;btnDataGridDetail')));
   const cell=(part,record,col)=>{
+    if (part===detailGrid && record && !inDetail(record)) return null;
     const found=record && col?(col.getView?.()??part?.getView?.())?.getCell?.(record,col,true):null;
     return found?.dom??found;
   };
@@ -171,17 +194,19 @@ export async function detailSurface(rt,state,navigate) {
   const panelRowMatches=()=>{
     if (!open || !selected) return true;
     const renderedNumber=cellText(cell(detailGrid,numberRow,valueColumn));
-    if (renderedNumber!==undefined)
-      return [String(selected_row),String(index+1)].includes(renderedNumber.trim());
-    if (panelRow===selected || panelRow===selected.data || panelRow===index) return true;
-    const rendered=fields.flatMap(({col,part},i)=>{
+    if (renderedNumber!==undefined && ![String(selected_row),String(index+1)].includes(renderedNumber.trim())) return false;
+    let compared=false;
+    for (const [i,{col,part}] of fields.entries()) {
       const expected=cellText(cell(part,selected,col));
       const actual=cellText(cell(detailGrid,fieldRows[i],valueColumn));
-      return expected===undefined || actual===undefined?[]:[expected===actual];
-    });
-    return rendered.length>0 && rendered.every(Boolean);
+      if (expected===undefined || actual===undefined) continue;
+      if (expected!==actual) return false;
+      compared=true;
+    }
+    return compared || renderedNumber!==undefined || panelRow===selected || panelRow===selected.data || panelRow===index;
   };
-  if (!panelRowMatches()) return null;
+  if (!panelRowMatches()) return {pending:'panel_row_mismatch'};
+  if (step==='state') return {...panel,field_order};
   if (step==='snapshot') {
     const rows=[...systemRows,...fieldRows].map((record,i)=>{
       const {Name:name,DisplayName:label}=record.data;
@@ -200,7 +225,7 @@ export async function detailSurface(rt,state,navigate) {
   }
   const isDetail=arg?.surface==='detail';
   const field=fields.find(({col})=>col.dataIndex===arg?.column);
-  if (step==='cell' || step==='copy_start') {
+  if (step==='cell' || step==='copy_start' || step==='clipboard') {
     if (arg.column!==undefined && !field) return {refusal:'VISUALIZER_FIELD_UNAVAILABLE'};
     const target=isDetail?{part:detailGrid,col:valueColumn}
       :field??fields.find(({col})=>col.dataIndex===select?.[1])??fields[0]??gridColumns[0];
@@ -215,38 +240,39 @@ export async function detailSurface(rt,state,navigate) {
       target.part.ensureVisible?.(record,{column:target.col});
       return null;
     }
-    if (!visible(el) || !selected || selected_row!==arg.row
-      || !isDetail && select?.[1]!==arg.column) return null;
+    if (!visible(el)) return {pending:'cell_not_rendered'};
+    if (!selected || selected_row!==arg.row || !isDetail && select?.[1]!==arg.column)
+      return {pending:'grid_selection_mismatch'};
+    if (isDetail && !detailSelected(record)) return {pending:'detail_selection_mismatch'};
     const value=nativeValue(arg.column);
-    if (!value) return null;
+    if (!value) return {pending:'cell_value_unavailable'};
     const is_null=isNullValue(value);
-    const display=bounded(cellText(el)??'');
-    const capture={id:task.operationId,handler:event=>{
-      const text=event.clipboardData?.getData('text/plain');
-      if (typeof text==='string' && (text!=='' || event.clipboardData.types?.includes('text/plain')))
-        capture.text=bounded(text);
-    }};
-    document.__loginomTableDetailCopy=capture;
-    document.addEventListener('copy',capture.handler,{once:true});
-    return {
-      surface:arg.surface,row_index:selected_row,column:arg.column,label:field.col.text??arg.column,
-      display_text:display.text,copied_text:is_null?'':display.text,is_null,value_truncated:display.truncated,
-    };
-  }
-  if (step==='clipboard') {
-    try {
-      if (arg.value_truncated || typeof navigator.clipboard?.readText!=='function') return null;
-      let timer;
+    const rendered=cellText(el)??'';
+    const display=bounded(rendered);
+    if (step==='clipboard') {
+      let timer,text;
       try {
-        const text=await Promise.race([
-          navigator.clipboard.readText(),
-          new Promise(resolve=>{timer=setTimeout(()=>resolve(null),250);}),
+        text=await Promise.race([
+          navigator.clipboard?.readText?.(),
+          new Promise(resolve=>{timer=setTimeout(resolve,250);}),
         ]);
-        return text===arg.copied_text?bounded(text):null;
+      } catch {
+        return {pending:'clipboard_unconfirmed'};
       } finally {
         clearTimeout(timer);
       }
-    } catch { return null; }
+      const blocker=clipboardOverlay();
+      if (blocker) return blocker.box?{denied:true}:blocker;
+      return text===(is_null?'':rendered)?bounded(text):{pending:'clipboard_unconfirmed'};
+    }
+    return {
+      surface:arg.surface,row_index:selected_row,column:arg.column,label:field.col.text??arg.column,
+      display_text:display.text,is_null,value_truncated:display.truncated,
+    };
+  }
+  if (step==='detail_selection') {
+    const record=fieldRows.find(row=>row.data.Name===arg.column);
+    return record && detailSelected(record)?true:{pending:'detail_selection_mismatch'};
   }
   return null;
 }
@@ -254,10 +280,13 @@ export async function detailSurface(rt,state,navigate) {
 export async function runTableDetail(page,task,runtime,poll,evaluate,surface,receipt) {
   const q=task.parameters;
   let browserTask=task;
-  let port,view,opened=false,changed=false,returned=false,ownedMenu,dialog=false,stage='target';
-  const step=(name,arg)=>{
+  let port,view,opened=false,changed=false,returned=false,ownedMenu,dialog=false,stage='target',reason;
+  let copyAttempted=false;
+  const step=async(name,arg)=>{
     stage=name;
-    return evaluate(page,browserTask,runtime,surface,{task:browserTask,step:name,arg,port,view});
+    const value=await evaluate(page,browserTask,runtime,surface,{task:browserTask,step:name,arg,port,view});
+    reason=value?.pending;
+    return reason?null:value;
   };
   const wait=(fn,cleanup=false)=>poll(page,cleanup?browserTask.deadline:task.deadline-5000,fn,
     {label:'Table details '+stage});
@@ -274,21 +303,24 @@ export async function runTableDetail(page,task,runtime,poll,evaluate,surface,rec
   };
   const outcome=(status,output={},code=null,cleanupComplete=true)=>receipt(task,{
     actionKey:task.actionKey,status,output:{...output,package_saved:false},code,
-    effectPossible:changed,cleanupComplete,message:code?code+' (stage='+stage+')':null,
+    effectPossible:changed,cleanupComplete,message:code?code+' (stage='+stage+(reason?', reason='+reason:'')+')':null,
   });
-  const panelState=async predicate=>wait(async()=>{
+  const panelState=async (predicate,mismatch)=>wait(async()=>{
     const result=await step('state');
-    return result && predicate(result)?result:null;
+    if (!result || predicate(result)) return result;
+    reason=mismatch;
+    return null;
   });
   const toggle=async open=>{
     const point=await get('toggle');
     changed=true;
     await click(point);
-    return panelState(state=>state.open===open);
+    return panelState(state=>state.open===open,'detail_visibility_mismatch');
   };
   const menuItem=async(cell,menu,item,select=false)=>{
     if (select) {
       await click(await get('cell',cell));
+      await get('detail_selection',cell);
     }
     const point=await get('cell',cell);
     ownedMenu=menu;
@@ -313,7 +345,7 @@ export async function runTableDetail(page,task,runtime,poll,evaluate,surface,rec
     await get('clear');
     dialog=false;
     ownedMenu=null;
-    return panelState(state=>state.selected_row===row);
+    return panelState(state=>state.selected_row===row,'grid_selection_mismatch');
   };
 
   if (task.verifyOnly) return step('recover');
@@ -362,25 +394,29 @@ export async function runTableDetail(page,task,runtime,poll,evaluate,surface,rec
         changed=true;
         await click(item);
         await closeMenu();
-        before=await panelState(state=>state[flag]===value);
+        before=await panelState(state=>state[flag]===value,'detail_columns_mismatch');
       }
       let moved=false;
       for (let i=0;move && i<(move.steps??1);i++) {
         const order=[...before.field_order];
-        const from=order.indexOf(move.column), to=from+(move.direction==='up'?-1:1);
-        const item=await menuItem({surface:'detail',column:move.column},'mnContextDataDetail',
-          move.direction==='up'?'mn.i':'mn.i-1',true);
-        if (item.disabled) {
-          await closeMenu();
-          break;
-        }
-        if (to<0 || to>=order.length) throw Error('TABLE_DETAIL_INVALID');
+        const down=move.direction==='down';
+        const from=order.indexOf(move.column), to=from+(down?1:-1);
+        if (from<0) throw Error('VISUALIZER_FIELD_UNAVAILABLE');
+        if (to<0 || to>=order.length) break;
+        // Studio 7.4.2 MoveSelectedRecords case 1 overshoots, so move the lower field up.
+        const item=await menuItem({surface:'detail',column:order[down?to:from]},'mnContextDataDetail','mn.i',true);
+        if (item.disabled) throw Error('TABLE_DETAIL_INVALID');
         [order[from],order[to]]=[order[to],order[from]];
         changed=true;
         await click(item);
         await closeMenu();
-        before=await panelState(state=>JSON.stringify(state.field_order)===JSON.stringify(order));
+        before=await panelState(state=>JSON.stringify(state.field_order)===JSON.stringify(order),'field_order_mismatch');
         moved=true;
+      }
+      if (moved && open && move.direction==='down') {
+        const cell={surface:'detail',column:move.column};
+        await click(await get('cell',cell));
+        await get('detail_selection',cell);
       }
       if (open!==before.open) before=await toggle(open);
       result={...await get('snapshot'),field_order:before.field_order,moved};
@@ -398,19 +434,36 @@ export async function runTableDetail(page,task,runtime,poll,evaluate,surface,rec
       if (row!==before.selected_row) await goTo(row,before);
       const cell={surface,column:q.column,row};
       await click(await get('cell',cell));
-      let capture;
+      stage='clipboard';
       try {
-        result=await get('copy_start',cell);
-        changed=true;
-        await page.keyboard.press('Control+c');
-      } finally {
-        capture=await step('copy_stop');
+        await page.context?.()?.grantPermissions(['clipboard-read','clipboard-write'],{origin:task.origin});
+      } catch {
+        reason='clipboard_denied';
+        throw Error(task.uncertain);
       }
-      const copied=capture?.text??await step('clipboard',result);
-      if (copied) {
-        result.copied_text=copied.text;
-        result.value_truncated||=copied.truncated;
+      result=await get('copy_start',cell);
+      const changedBeforeCopy=changed;
+      copyAttempted=true;
+      changed=true;
+      await page.keyboard.press('Control+c');
+      let matched=false;
+      const copied=await wait(async()=>{
+        const proof=await step('clipboard',cell);
+        // Give Studio's asynchronous write rejection a poll before accepting matching clipboard text.
+        const confirming=proof?.text!==undefined;
+        if (proof?.denied || matched && confirming) return proof;
+        matched=confirming;
+        if (confirming) reason='clipboard_unconfirmed';
+        return null;
+      });
+      if (copied.denied) {
+        changed=changedBeforeCopy;
+        reason='clipboard_denied';
+        throw Error(task.uncertain);
       }
+      copyAttempted=false;
+      result.copied_text=copied.text;
+      result.value_truncated||=copied.truncated;
     } else {
       result=await get('snapshot');
     }
@@ -440,11 +493,16 @@ export async function runTableDetail(page,task,runtime,poll,evaluate,surface,rec
     await step('remember',answer);
     return answer;
   } catch (error) {
-    const failedStage=stage;
+    const failedStage=stage, failedReason=reason;
     // Both polling and the browser-side session check need the cleanup deadline.
     browserTask={...task,deadline:Math.max(task.deadline,Date.now()+5000)};
     let clean=true;
     try {
+      if (copyAttempted) {
+        const clipboardDialog=await get('clipboard_dialog',null,true);
+        if (clipboardDialog.point) await click(clipboardDialog.point);
+        await get('clipboard_cleared',null,true);
+      }
       if (dialog && !await step('clear')) {
         const cancel=await step('cancel');
         if (cancel) await click(cancel);
@@ -453,6 +511,7 @@ export async function runTableDetail(page,task,runtime,poll,evaluate,surface,rec
       if (opened) await back();
     } catch { clean=false; }
     stage=failedStage;
+    reason=failedReason;
     const code=/^(?:VISUALIZER_|TABLE_)[A-Z_]+$/.test(error.message)?error.message:task.uncertain;
     const answer=outcome(changed || !clean?'AMBIGUOUS':'NOT_APPLIED',{},code,clean);
     if (clean && opened && !changed) await step('remember',answer);
