@@ -518,6 +518,7 @@ async function browserIdentity(cmd: string[], env: Record<string, string>) {
 export async function superviseProcess(input: {
   cmd: string[]; cwd: string; env: Record<string, string>; timeoutMs: number | null
   profileDir?: string; outDir?: string; stdin?: string | ReadableStream<Uint8Array>; stdout?: WritableStream<Uint8Array>; signal?: AbortSignal; sandbox?: string[]; captureSecrets?: string[]
+  terminal?: boolean
   observationMode?: "continuous" | "unit_after_exit"
   owner?: ProcessOwner
 }) {
@@ -555,7 +556,7 @@ export async function superviseProcess(input: {
   const capsule = await mkdtemp(path.join(os.tmpdir(), "evals-launcher-"))
   const nonce = crypto.randomUUID()
   await writeFile(path.join(capsule, "command.json"), JSON.stringify({ cmd: input.sandbox ?? input.cmd, cwd: input.cwd, nonce,
-    sandbox: Boolean(input.sandbox) }), { mode: 0o600 })
+    sandbox: Boolean(input.sandbox), terminal: input.terminal }), { mode: 0o600 })
   const dispatchedAt = new Date().toISOString()
   const proc = spawn(process.execPath, [path.join(import.meta.dir, "process-launcher.ts"), capsule], { cwd: input.cwd, env: input.env,
     detached: true, stdio: [input.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"] })
