@@ -1576,6 +1576,33 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
         try { return await channel.act(action,processControl,{preserveJoinMapping,variablesUnionInputChange}); }
         catch (error) {
           const r = error instanceof NodeProcedureStepError ? error.receipt : null;
+          // D61: Loginom drops the lock of the finished launched node while the observation after the
+          // console reveal scroll runs. The scroll has no domain effect and is already applied, so this
+          // exact lock-only release (true to false, same node, one mismatch) completes the step without
+          // a replay; the caller re-observes. Any other change keeps the AMBIGUOUS refusal.
+          const lockReleased=processGesture&&action.verb==='scroll'&&observed.node_processes?.verified===true
+            &&r?.status==='AMBIGUOUS'&&r.action_key==='ui.act'&&r.phase==='observing'&&r.effect_possible===true&&r.cleanup_complete===true
+            &&r.error?.code==='PREPARED_NODE_CONTEXT_CHANGED'&&Array.isArray(r.trace)
+            &&r.trace.filter(e=>e.event==='ui_gesture_applied').length===1
+            &&r.trace.filter(e=>e.event==='prepared_node_surface_mismatch').length===1
+            &&!r.trace.some(e=>e.event==='prepared_node_context_changed_before_gesture')
+            &&(()=>{
+              const m=r.trace.find(e=>e.event==='prepared_node_surface_mismatch'),b=m.before,a=m.after,o=observed.prepared_node_context;
+              return b?.verified===true&&a?.verified===true&&b.surface==='graph'&&a.surface==='graph'&&b.locked===true&&a.locked===false
+                &&b.document_id===preparedNodeContext.document_id&&b.workflow_id===preparedNodeContext.workflow_ref?.workflow_id
+                &&b.node_id===preparedNodeContext.node.node_id
+                &&JSON.stringify(canonical(b))===JSON.stringify(canonical(o))
+                &&JSON.stringify(canonical({...b,locked:false}))===JSON.stringify(canonical(a));
+            })();
+          if(lockReleased){
+            const m=r.trace.find(e=>e.event==='prepared_node_surface_mismatch');
+            const event=await entry('node_step_lock_release_accepted',{step:operation.nodeStepSequence,internal_operation_id:r.operation_id,
+              condition,binding_sha256:binding,intent_sha256:intent,effect_possible:true,reason:'launched_process_scroll_lock_released',
+              before:structuredClone(m.before),after:structuredClone(m.after)});
+            if(event?.internal_operation_id!==r.operation_id||event.binding_sha256!==binding||event.intent_sha256!==intent)
+              throw new Error('Lock release acceptance was not durably preserved');
+            return structuredClone(r);
+          }
           if (launchGeometryRefreshed || r?.status !== 'NOT_APPLIED'
             || r.effect_possible !== false || r.cleanup_complete !== true
             || r.trace?.some(e => ['ui_preconditions_verified','ui_gesture_applied'].includes(e.event))
