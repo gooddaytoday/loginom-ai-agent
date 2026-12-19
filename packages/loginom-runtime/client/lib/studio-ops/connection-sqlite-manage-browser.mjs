@@ -14,11 +14,12 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
   const privateRoots = new Set([task.account.toLowerCase(), 'home', 'users', 'root', 'var', 'etc', 'tmp', 'mnt', 'opt']);
   const normalizePathText = value => value.toLowerCase().replace(/\\/g, '/');
   const safeLabel = (value, path = '') => {
-    if (typeof value !== 'string' || value.length > 512 || sensitive(value)
-      || /^(?:[/\\]|[a-z]:[/\\]|www\.)/i.test(value)) return null;
+    if (typeof value !== 'string' || value.length > 512 || sensitive(value)) return null;
     const text = normalizePathText(value);
-    if (/(?:^|\/)\.\.(?:\/|$)/.test(text)
-      || text.split('/').slice(1, -1).some(part => privateRoots.has(part))
+    if (text.startsWith('/')
+      || /(?:^|[\s([{"'=:,;/])\.\.(?:\/|[\s)\]}"'=:,;]|$)/.test(text)
+      || /(?:^|[\s([{"'=:,;])(?:\/[^\s/]|[a-z]:\/|www\.)/.test(text)
+      || text.split('/').slice(0, -1).some(part => privateRoots.has(part.split(/[\s([{"'=:,;]+/).at(-1)))
       || (typeof path === 'string' && path.trim() && text.includes(normalizePathText(path.trim())))) return null;
     return value;
   };
