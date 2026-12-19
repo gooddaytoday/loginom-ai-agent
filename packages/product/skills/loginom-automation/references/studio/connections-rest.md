@@ -8,8 +8,8 @@ Use `dock_connection_rest` with the `document_id` and `workflow_id` of the prepa
 | `read` | Returns settings, the displayed example URL, authentication indicators and enabled controls. |
 | `update` | Patches settings or authentication, finishes the wizard and verifies the reopened settings. `refresh_title: true` resets a custom title to the Studio default and keeps custom mode. |
 | `cancel` | Tries a patch, closes without applying it and verifies the original settings. |
-| `test` | Checks current or trial URL syntax with Studio's Test button, then closes and verifies original settings. Returns `test_passed`, `tested_settings` and original `settings`. This check sends no HTTP request. |
-| `connect` | Activates an inactive card and verifies `status: "on"`. |
+| `test` | Returns `test_passed` and sanitized `test_message`. Default `scope: "wizard"` checks current or trial URL syntax without network traffic and returns `tested_settings` and original `settings`. With `scope: "list"` Studio checks connectivity/DNS for the configured host and sets `status: "off"` or `"error"`. List test requires an inactive card and accepts neither `settings` nor `auth`. |
+| `connect` | Activates an inactive card and verifies `status: "on"`. Default `scope: "wizard"` uses the wizard. `scope: "list"` uses the list toolbar. |
 | `disconnect` | Deactivates an active card. An inactive card requires no change. |
 
 The operation leaves package Save and Save As to an explicit package action. With `read`, `update`, `cancel` and `test`, Studio prompts before opening an active card. The default is to answer No and verify that it stays active. Pass `allow_deactivate: true` when the user authorizes deactivation and clearing the card's previous verification status. This deactivation survives cancellation of wizard edits.
@@ -18,11 +18,11 @@ The operation leaves package Save and Save As to an explicit package action. Wit
 
 Pass a partial `settings` object on create, update, cancel or test. Omit settings to retain current values.
 
-- `base_url` accepts HTTP or HTTPS with optional `:name` placeholders, query and fragment. Userinfo is prohibited. Saving an empty base URL on create or update requires `accept_empty: true`. Cancel and test accept an empty trial URL.
+- `base_url` accepts HTTP(S), `:name` placeholders, query and fragment. Userinfo is prohibited. Wizard test and cancel accept malformed trial URLs. Create and update require `accept_empty: true` for an empty URL or `accept_invalid_url: true` for a malformed draft URL.
 - `label_mode` is `auto` or `custom`. Use `title` in custom mode. Supply either `title` or `refresh_title`. Use `comment` for the description.
 - `method` supports GET, POST, PUT, PATCH and DELETE. Set `request_content_type` only with POST, PUT or PATCH. Use a concrete MIME type. `response_content_type` also accepts `*/*`. Both accept custom MIME types such as `application/vnd.lab+json`.
-- `timeout_ms` is an integer from 0 to 2147483647. `skip_cert_verify` controls Studio's certificate verification checkbox.
-- `url_param_mode` selects `query`, `segments` or `replace`. In query and segments, `url_parameters` replaces the table with the supplied ordered list (up to 32 entries). Use `[]` to clear it. Each row has a case-insensitively unique `name` and optional `type` (`boolean`, `datetime`, `real`, `integer`, `string`, or `variant`). Omitted type defaults to `string`.
+- `timeout_ms` is 0–2147483647. Zero clears the timeout. `skip_cert_verify` controls Studio's certificate verification checkbox.
+- `url_param_mode` selects `query`, `segments` or `replace`. In query and segments, `url_parameters` sets the ordered list (up to 32 entries). Use `[]` to clear it. Each row has a case-insensitively unique `name` and optional `type` (`boolean`, `datetime`, `real`, `integer`, `string`, or `variant`). With `rename_from` in query or segments the existing row is renamed in place and keeps its type unless specified. Otherwise omitted type defaults to `string`.
 - In replace mode, `extract_url_params: true` extracts placeholders from the current URL. An accompanying `url_parameters` changes the order and types of the extracted names. Without extraction the names must match the existing table.
 - `refresh_example: true` clicks Refresh when enabled. `example_url` reports the text displayed by the wizard.
 
