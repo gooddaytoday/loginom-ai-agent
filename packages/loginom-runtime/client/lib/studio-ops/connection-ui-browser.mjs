@@ -1043,7 +1043,7 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields) {
       const candidates = filtered.filter(matches);
       const hidden = item => state.groups.some(group => group.collapsed && group.records.includes(item));
       const selectedMatch = candidates.includes(record);
-      const hiddenMatch = records.length === 0 && candidates.length > 0 && candidates.every(hidden);
+      const hiddenMatch = records.length === 0 && candidates.length > 0 && hidden(candidates[0]);
       if (!selectedMatch && !hiddenMatch && candidates.length) return null;
       const id = ids.get(record);
       return { matched: selectedMatch || hiddenMatch, ...(id ? { selected_connection_id: id } : {}),

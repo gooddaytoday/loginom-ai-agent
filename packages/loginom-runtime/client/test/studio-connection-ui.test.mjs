@@ -397,6 +397,18 @@ test('configures table ordering and reports a found card in a collapsed group', 
   assert.equal(expanded.output.visible_count, 3);
 });
 
+test('reports the hidden first search match when a later match is visible', async () => {
+  const f = workbenchFixture({ initial: [{ title: 'Beta archive' }, { title: 'Beta live' }] });
+  const grouped = await f.run('configure_view', { group_by: 'label', collapsed_groups: ['Beta archive'] });
+  assert.equal(grouped.status, 'SUCCEEDED', JSON.stringify(grouped));
+  assert.deepEqual(grouped.output.visible_connections.map(row => row.label), ['Beta live']);
+
+  const found = await f.run('search', { scope: 'label', query: 'Beta' });
+  assert.equal(found.status, 'SUCCEEDED', JSON.stringify(found));
+  assert.partialDeepStrictEqual(found.output, { matched: true, hidden_in_collapsed_group: true, visible_count: 1 });
+  assert.equal(Object.hasOwn(found.output, 'selected_connection_id'), false);
+});
+
 function scenarioFixture({ duplicate = false, derivedPosition } = {}) {
   const f = workbenchFixture();
   const { model, workflow, globals, document, el, cmp, control, navigate } = f;
