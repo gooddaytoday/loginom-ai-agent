@@ -7,7 +7,7 @@ import {
 } from './visualizer-cube-common.mjs';
 import { applyCubeAxes, applyCubeHierarchy, cubeLayoutSurface } from './visualizer-cube-layout-browser.mjs';
 import {
-  cubeHierarchyState, normalizeCubeHeaderId, planCubeAxes, readCubeMatrix, trimCubeMatrix,
+  cubeHierarchyState, normalizeCubeHeaderId, planCubeAxes, readCubeMatrix, revealCubeCell, trimCubeMatrix,
 } from './visualizer-cube-layout-helpers.mjs';
 import { previewWireSize, USER_PREVIEW_WIRE_BUDGET } from '../user-preview-budget.mjs';
 
@@ -153,7 +153,7 @@ const outputSchema = shape({
 const surface = `(rt,state)=> {
   const normalizeCubeHeaderId = ${normalizeCubeHeaderId};
   return (${createCubeSurface})(rt,state,ctx=>
-    (${cubeLayoutSurface})(ctx,${readCubeSummary},${readCubeMatrix},${planCubeAxes},${cubeHierarchyState}));
+    (${cubeLayoutSurface})(ctx,${readCubeSummary},${readCubeMatrix},${planCubeAxes},${cubeHierarchyState},${revealCubeCell}));
 }`;
 const args = [surface, openCubeCard, selectCubeCard, makeStudioReceipt, boundCubeReceipt, trimCubeMatrix,
   USER_PREVIEW_WIRE_BUDGET, applyCubeAxes, applyCubeHierarchy];

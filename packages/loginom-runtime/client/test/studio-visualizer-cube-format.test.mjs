@@ -84,6 +84,30 @@ test('configure refuses before Apply when the paused grid cannot confirm renderi
   assert.equal(ui.applies(), 0);
 });
 
+test('format preview evaluates the supplied sample and cancels the draft without Apply', async () => {
+  const ui = activeCube({ paused: true });
+  const result = await ui.run({ action: 'configure', apply: false, sample_value: 0,
+    targets: [{ ...amount, custom_format: mask }] });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.applied, false);
+  assert.equal(result.output.facts[0].custom_format, mask);
+  assert.equal(result.output.facts[0].sample_result, '0,0p');
+  assert.equal(ui.applies(), 0);
+  const live = await ui.run({ action: 'read' });
+  assert.equal(live.status, 'SUCCEEDED', live.error?.message);
+  assert.equal(live.output.facts[0].custom_format, null);
+});
+
+test('applied format returns the result for the supplied sample', async () => {
+  const ui = activeCube();
+  const result = await ui.run({ action: 'configure', sample_value: '0',
+    targets: [{ ...amount, custom_format: mask }] });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.applied, true);
+  assert.equal(result.output.facts[0].sample_result, '0,0p');
+  assert.equal(ui.applies(), 1);
+});
+
 test('batch applies once, rereads both targets and verifies colour from rendered sign', async () => {
   const ui = activeCube();
   const result = await ui.run({ action: 'configure', return_to_scenario: false, targets: [
@@ -471,7 +495,8 @@ function activeCube({
       },
       async TestDisplayFormat(mask) {
         if (rejectMaskOnServer && mask === invalidMask) throw new Error('Invalid float format');
-        controls.edtSampleResult.setValue(mask ? '-1234,6p' : '1 235');
+        const source = controls.edtSampleSource.getValue();
+        controls.edtSampleResult.setValue(source === '0' && mask ? '0,0p' : mask ? '-1234,6p' : '1 235');
       },
     };
     return {

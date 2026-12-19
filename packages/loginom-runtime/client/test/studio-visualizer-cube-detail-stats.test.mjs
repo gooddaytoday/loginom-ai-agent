@@ -36,17 +36,21 @@ test('Cube detail addresses a unique subtotal by exact header identity and disti
     { refusal: 'CUBE_CELL_NOT_FOUND' });
 });
 
-test('Cube detail matches a merged dimension and fact with the native aggregation type', async () => {
+test('Cube detail matches a merged dimension and both native displays of a fact', async () => {
   const { resolveCubeDetailCell } = await import('../lib/studio-ops/visualizer-cube-detail-stats.mjs');
   const grid = {
-    FRowHeadersRaw: [[{ Caption: 'A', Level: 0, CaseNode: { CaseName: 'Amount', Type: 0, DisplayFunctionType: 1 } }]],
+    FRowHeadersRaw: [0, 1].map(Type => [
+      { Caption: 'A', Level: 0, CaseNode: { CaseName: 'Amount', Type, DisplayFunctionType: 1 } },
+    ]),
     FColHeadersRaw: [[{ Caption: 'Total', Level: 0, Total: true }]],
-    FCellEls: [[{}]],
+    FCellEls: [[{}], [{}]],
   };
-  const cell_path = { row_path: ['A'], col_path: ['Total'], fact: 'Amount', agg: 0, display: 1 };
-  assert.deepEqual(resolveCubeDetailCell(grid, { cell_path }, normalizeCubeHeaderId), { row_index: 0, col_index: 0 });
-  assert.deepEqual(resolveCubeDetailCell(grid, { cell_path: { ...cell_path, agg: 1 } }, normalizeCubeHeaderId),
-    { refusal: 'CUBE_CELL_NOT_FOUND' });
+  const cell_path = { row_path: ['A'], col_path: ['Total'], fact: 'Amount', agg: 1 };
+  for (const display of [0, 1]) {
+    assert.deepEqual(resolveCubeDetailCell(grid, { cell_path: { ...cell_path, display } }, normalizeCubeHeaderId),
+      { row_index: display, col_index: 0 });
+  }
+  assert.deepEqual(resolveCubeDetailCell(grid, { cell_path }, normalizeCubeHeaderId), { refusal: 'CUBE_CELL_AMBIGUOUS' });
 });
 
 test('Detail row count keeps zero distinct from a missing or inconsistent Studio result', async () => {
@@ -472,6 +476,27 @@ test('the typed operation waits for the selected statistics and reads native val
       }
     });
   }
+  await t.test('scrolls to an off-screen statistics cell before clicking', async () => {
+    const original = grid.FCellEls;
+    grid.FromRow = 0;
+    grid.FCellEls = [[null]];
+    const moves = [];
+    grid.ScrollToCell = (col, row) => {
+      moves.push([col, row]);
+      grid.FromRow = row;
+      grid.FCellEls = original;
+    };
+    try {
+      const result = await runtime.runStudioOp(op, { ...readRequest, cell: coordinates, operation_id: 'scroll-stats' });
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+      assert.deepEqual(result.output.cell, coordinates);
+      assert.deepEqual(moves, [[1, 1]]);
+    } finally {
+      delete grid.ScrollToCell;
+      grid.FromRow = 1;
+      grid.FCellEls = original;
+    }
+  });
   const cell_path = { row_path: ['South'], col_path: ['Amount'] };
   for (const viewportHeaders of [false, true]) {
     if (viewportHeaders) {

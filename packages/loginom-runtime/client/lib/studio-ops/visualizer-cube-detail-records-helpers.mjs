@@ -1,24 +1,24 @@
 // Functions below run inside the authenticated Studio document.
-export function resolveDetailCell(grid, q, normalize, totals) {
+export function resolveDetailCell(grid, q, normalize, totals = {}) {
   const fromRow = grid.FromRow ?? 0, fromCol = grid.FromCol ?? 0;
   const cells = grid.FCellEls;
   const rendered = (row, col) => Boolean(cells?.[row - fromRow]?.[col - fromCol]);
   const missing = { refusal: 'CUBE_CELL_NOT_FOUND' };
   if (q.cell) return rendered(q.cell.row_index, q.cell.col_index) ? q.cell : missing;
   const path = q.cell_path;
-  const axis = (headers, wanted, from, visible, total) => {
+  const axis = (headers, wanted, from, visible, total = 0) => {
     const origin = total <= headers.length && headers.length >= from + visible ? 0 : from;
     return headers.flatMap((parts, index) => {
       const names = parts.filter(part => part.Level >= 0 || !part.CaseNode && (part.Caption || part.Total));
       return names.length === wanted.length && names.every((part, i) =>
-        part.Caption === wanted[i] || normalize(part.HeaderID) === wanted[i]) ? [{ parts, index: index + origin }] : [];
+        part.Caption === wanted[i] || String(normalize(part.HeaderID) ?? '') === wanted[i]) ? [{ parts, index: index + origin }] : [];
     });
   };
   const rows = axis(grid.FRowHeadersRaw ?? [], path.row_path, fromRow, cells?.length ?? 0, totals.rows);
-  const cols = axis(grid.FColHeadersRaw ?? [], path.col_path, fromCol, cells?.[0]?.length ?? 0, totals.cols);
+  const cols = axis(grid.FColHeadersRaw ?? [], path.col_path, fromCol, cells?.[0]?.length ?? grid.FColumnWidths?.length ?? 0, totals.cols);
   const fact = ({ CaseNode: node }) => node && (path.fact === undefined || node.CaseName === path.fact)
-    && (path.agg === undefined || (node.FunctionType ?? node.Type) === path.agg)
-    && (path.display === undefined || node.DisplayFunctionType === path.display);
+    && (path.agg === undefined || (node.DisplayFunctionType ?? node.FunctionType) === path.agg)
+    && (path.display === undefined || (node.Type ?? node.SubFunctionType) === path.display);
   const withFact = ['fact', 'agg', 'display'].some(k => path[k] !== undefined);
   let result;
   for (const row of rows) {

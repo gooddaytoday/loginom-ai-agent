@@ -11,7 +11,7 @@ Use one selector or leave both out to use the current Cube selection:
 - `cell: {row_index, col_index}` uses zero-based coordinates, including subtotal and total cells. Use the absolute indices from the current Cube matrix.
 - `cell_path: {row_path, col_path, fact?, agg?, display?}` uses exact header captions or IDs, ordered from outer to inner, excluding fact headers. Include the displayed subtotal or total caption when present. Use `[]` for an axis without header parts. Header IDs use `DW0:DW1:DW2:DW3`. `fact` uses the technical fact name, `agg` the Studio function ordinal and `display` the display-function ordinal. If the path has multiple matches, use a distinguishing fact/function or select the cell by indices.
 
-Both selectors require a cell in the current viewport. The tool confirms the selection before reading the slice and returns its absolute matrix coordinates in `cell`.
+Absolute coordinates can scroll the pivot grid. A cell still missing after scrolling returns `CUBE_CELL_NOT_FOUND`. A `cell_path` resolves in the current viewport. Use `aggregation` from the matrix header as `agg` and `type` as `display`. The tool confirms the selection before reading the slice and returns its absolute matrix coordinates in `cell`.
 
 All actions can request a positive integer `splitter_height` in CSS pixels. Studio must accept the requested height. The receipt includes the observed height.
 

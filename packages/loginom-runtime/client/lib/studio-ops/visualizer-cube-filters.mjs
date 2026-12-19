@@ -69,7 +69,7 @@ export const CUBE_FILTERS_TOOL = {
     'dimension_values requires dimension. Use mode (multiple/single/combined), policy (include/exclude), loop,',
     'select_all, clear_all, invert, include_values, exclude_values, set_values, apply_values, paste_values or copy_selected.',
     'dimension_mask uses dimension, pattern, condition (' + MASK_CONDITIONS.join('/') + '),',
-    'mask_action (check/uncheck/add/remove), case_sensitive (default false) and apply (default true).',
+    'mask_action (check/uncheck/add/remove), case_sensitive (default false) and apply (default true). Preview returns up to 100 typed checked_items.',
     'dimension_step uses dimension, direction (next/prev), steps (default 1) and optional loop.',
     'fact_filter accepts clear=true or dimension, fact, agg, relation (' + FACT_RELATIONS.join('/') + '),',
     'with the applicable value, min/max, top_n or share_percent (up to two decimal places, in 0.01% increments).',
@@ -114,7 +114,9 @@ export function prepareCubeFilters(request, context) {
 
 const nullable = schema => ({ oneOf: [schema, { const: null }] });
 const array = items => ({ type: 'array', items });
-const item = studioObjectSchema({ index: count, label: text, value: scalar, checked: bool });
+const memberFields = { index: count, label: text, value: scalar };
+const item = studioObjectSchema({ ...memberFields, checked: bool });
+const maskPreviewLimit = 100;
 const identity = { name: text, source_name: nullable(text), label: text };
 const required = {
   ...CUBE_IDENTITY_SCHEMA, port_guid: CUBE_VIEW_GUID_SCHEMA, view_guid: CUBE_VIEW_GUID_SCHEMA,
@@ -145,12 +147,17 @@ const outputSchema = studioObjectSchema({
     total: count, offset: count, items: array(item), items_truncated: bool, match: nullable(item), search_matches: count,
   }),
   copied: bool,
-  mask: studioObjectSchema({ applied: bool, checked_count: count, total: count }),
+  mask: studioObjectSchema({
+    applied: bool, checked_count: count, total: count,
+    checked_items: { ...array(studioObjectSchema({ ...memberFields, is_null: bool })), maxItems: maskPreviewLimit },
+    checked_items_truncated: bool,
+  }, ['applied', 'checked_count', 'total']),
   steps_moved: count,
 }, Object.keys(required));
 
 const settings = {
   modes: byAction.dimension_values.mode.enum,
+  maskPreviewLimit,
   maskActions: ['add', 'remove', 'check', 'uncheck'],
   maskConditions: {
     contains: 0, not_contains: 1, equals: 2, not_equals: 3,
@@ -326,7 +333,13 @@ async function runCubeFilters(page, task, runtime, poll, evaluate, surface, open
     const success = bound(result('SUCCEEDED', null, {
       document_id: q.document_id, workflow_id: q.workflow_id, node_id: q.node_id, output_port: q.output_port,
       port_guid: port, view_guid: view, returned_to_scenario: q.return_to_scenario, ...snapshot, ...extra,
-    }), output => trimValues(output) || trimMatrix(output), budget);
+    }), output => {
+      if (trimValues(output) || trimMatrix(output)) return true;
+      if (!output.mask?.checked_items?.length) return false;
+      output.mask.checked_items.pop();
+      output.mask.checked_items_truncated = true;
+      return true;
+    }, budget);
     if (q.return_to_scenario) await graph();
     if (!await inspect('remember', { result: success })) throw Error(task.uncertain);
     return success;

@@ -10,7 +10,7 @@ import {
   beforeCubeExport, cleanupCubeExport, cubeExportFilePattern, cubeExportFormats, cubeExportMaxSize,
   downloadCubeExport, finalizeCubeExport, prepareCubeExport, validateCubeExport,
 } from './visualizer-cube-export.mjs';
-import { normalizeCubeHeaderId } from './visualizer-cube-layout-helpers.mjs';
+import { normalizeCubeHeaderId, revealCubeCell } from './visualizer-cube-layout-helpers.mjs';
 import { tableFilter } from './visualizer-table-helpers.mjs';
 import { editFormat, formatKeys } from './visualizer-table-layout-helpers.mjs';
 import { detailRecordsSurface } from './visualizer-cube-detail-records-browser.mjs';
@@ -101,7 +101,7 @@ const output = studioObjectSchema({
 }, [...Object.keys(identity), 'action', 'port_guid', 'cell', 'enabled', 'mode', 'returned_to_scenario', 'package_saved']);
 const surface = `(rt,state) => (${createCubeSurface})(rt,state,ctx =>
   (${detailRecordsSurface})(ctx,${resolveDetailCell},${normalizeCubeHeaderId},${readDetailPage},
-    ${editDetailSort},${editDetailFormat},(${tableFilter})().search,${editFormat},${JSON.stringify(formatKeys)}))`;
+    ${editDetailSort},${editDetailFormat},(${tableFilter})().search,${editFormat},${JSON.stringify(formatKeys)},${revealCubeCell}))`;
 const extras = [surface, openCubeCard, selectCubeCard, makeStudioReceipt, boundCubeReceipt, trimReceipt,
   downloadDetailRecords, downloadCubeExport, cubeExportMaxSize, USER_PREVIEW_WIRE_BUDGET, refusals];
 function normalize(request) {
@@ -279,8 +279,19 @@ async function runDetailRecords(page, task, runtime, poll, evaluate, surface, op
     if (card.refusal) throw Error(card.refusal);
     view = card.view;
     opened = true;
-    const targetCell = await wait('resolve_cell');
+    let renderBy;
+    const targetCell = await poll(page, task.deadline - 5000, async () => {
+      const target = await inspect('resolve_cell');
+      if (!target?.rendering) return target;
+      renderBy ??= Date.now() + 800;
+      return Date.now() >= renderBy ? { refusal: 'CUBE_CELL_NOT_FOUND' } : null;
+    }, { label: 'resolve_cell' });
+    if (targetCell.refusal) throw Error(targetCell.refusal);
     originalPanel = await wait('panel_state');
+    if (!originalPanel.enabled && q.enabled !== true && !targetCell.cell
+      && ['sort', 'format', 'search', 'navigate', 'export'].includes(q.action)) {
+      throw Error('CUBE_DETAIL_DISABLED');
+    }
     if (alreadyOpen) originalSelection = await wait('selection_state');
     await setEnabled(q.enabled !== false);
     if (q.enabled !== false) {

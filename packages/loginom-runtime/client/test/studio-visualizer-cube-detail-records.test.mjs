@@ -30,6 +30,37 @@ test('reads a native page of 50,000 rows and distinguishes a NULL record from an
   assert.deepEqual(empty.rows, []);
 });
 
+test('finds both displays of the same fact by cell_path', async () => {
+  const f = fixture();
+  for (const display of [0, 1]) {
+    const output = await f.success({ action: 'read', cell_path: {
+      row_path: ['duplicate'], col_path: ['Total'], fact: 'Amount', agg: 1, display,
+    } });
+    assert.deepEqual(output.cell, { row_index: display, col_index: 0 });
+  }
+});
+
+test('refuses detail actions without enabling a disabled panel implicitly', async t => {
+  const artifacts = await mkdtemp(join(tmpdir(), 'cube-detail-'));
+  t.after(() => rm(artifacts, { recursive: true, force: true }));
+  const f = fixture(4, artifacts);
+  await f.success({ action: 'configure', enabled: false });
+  const before = f.gestures();
+  for (const action of [{ action: 'sort', clear: true }, { action: 'format', columns: [{ column: 'Group', visible: false }] }, { action: 'format' },
+    { action: 'search', query: 'A' }, { action: 'navigate', step: 'first' }, { action: 'export', format: 'html' }]) {
+    await f.refuse(action, 'CUBE_DETAIL_DISABLED');
+  }
+  assert.deepEqual(f.gestures(), before);
+});
+
+test('scrolls to an off-screen detail records cell before clicking it', async () => {
+  const f = fixture(4, undefined, true, { offscreen: true });
+  const cell = { row_index: 1, col_index: 0 };
+  const result = await f.success({ action: 'read', cell });
+  assert.deepEqual(result.cell, cell);
+  assert.deepEqual(f.gestures().filter(id => id.startsWith('pivot_')), ['pivot_1_0']);
+});
+
 test('waits for the nonempty Cube grid to render before reading a target cell', async () => {
   const f = fixture(4, undefined, true, { fromScenario: true, delayGridRender: true });
   const cell = { row_index: 1, col_index: 0 };
@@ -341,7 +372,7 @@ const workbook = new URL('../../../../docs/node-development/nodes/imports-excel/
 function fixture(total = 50_001, artifacts, nativeExportIds = true,
   { disconnect = false, expectNativeGoto = false, oversized = false, loseFirstFindClick = false,
     delaySearchColumn = false, searchStartedWith, fromScenario = false,
-    formFormatFixture = false, formFormatDisabled = false, delayGridRender = false } = {}) {
+    formFormatFixture = false, formFormatDisabled = false, delayGridRender = false, offscreen = false } = {}) {
   const f = createStudioFixture();
   const { globals, document, addElement, components, controller, workflow, workspaceContext, makeStore } = f;
   const { metadata } = workspaceContext.studioWorkspace;
@@ -370,19 +401,24 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true,
   };
   const detail = { FDetailingType: 0, FViewManagers: [] };
   const pivot = {
-    FRowHeadersRaw: [[{ Caption: 'duplicate', Level: 0, HeaderID: { DW0: 1, DW1: 2, DW2: 3, DW3: 4 } }],
-      [{ Caption: 'duplicate', Level: 0 }]],
+    FRowHeadersRaw: [[{ Caption: 'duplicate', Level: 0, HeaderID: { DW0: 1, DW1: 2, DW2: 3, DW3: 4 },
+      CaseNode: { CaseName: 'Amount', DisplayFunctionType: 1, Type: 0 } }],
+      [{ Caption: 'duplicate', Level: 0, CaseNode: { CaseName: 'Amount', DisplayFunctionType: 1, Type: 1 } }]],
     FColHeadersRaw: [[{ Caption: 'Total', Level: 0, Total: true }], [{ Caption: 'West', Level: 0 }]],
   };
   let position = 0, pageIndex = 0, count = total, loads = 0;
   const cells = [0, 1].map(row => [0, 1].map(col => control(root, 'pivot_' + row + '_' + col, {}, () => {
-    pivot.FSelectedEl = pivot.FCellEls[row][col];
+    pivot.FSelectedEl = pivot.FCellEls[row - (pivot.FromRow ?? 0)][col];
     detail.FCoords = pivot.FSelection = { x: col, y: row };
     count = col ? 0 : total;
     pageIndex = position = 0;
     loads++;
   }).el.dom));
-  pivot.FCellEls = cells;
+  pivot.FCellEls = offscreen ? [cells[0]] : cells;
+  if (offscreen) pivot.ScrollToRow = row => {
+    pivot.FromRow = row;
+    pivot.FCellEls = [cells[row]];
+  };
   detail.FCoords = pivot.FSelection = { x: 0, y: 0 };
   pivot.FSelectedEl = pivot.FCellEls[0][0];
   const enable = control(root, 'btnDetailing', { pressed: true }, () => { enable.pressed = !enable.pressed; });

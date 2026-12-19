@@ -1,5 +1,5 @@
 // Functions passed here are serialized into the prepared Studio document.
-export async function cubeLayoutSurface({ base, root, clear, isPauseMask, rt, task, step, arg }, summary, matrix, planAxes, hierarchy) {
+export async function cubeLayoutSurface({ base, root, clear, isPauseMask, rt, task, step, arg }, summary, matrix, planAxes, hierarchy, reveal) {
   const cache = base.FCachedCubeView;
   const grid = base.FPivotGrid;
   const q = task.parameters;
@@ -159,10 +159,34 @@ export async function cubeLayoutSurface({ base, root, clear, isPauseMask, rt, ta
     if (!state.auto_calculate) state.warnings.push('cube_calculation_suspended');
     if (Object.values(axes).flat().some(dim => dim.sort === null || dim.is_filtered === null))
       state.warnings.push('dimension_settings_unavailable');
+    const totals = headerTotals();
+    let window = matrix(grid, q, totals, q.action === 'read');
+    if (q.action === 'read' && window.cells.some(row => row.some(cell => cell.value_kind === 'unavailable'))) {
+      const rowOrigin = grid.FromRow ?? 0, colOrigin = grid.FromCol ?? 0;
+      const { FCellRawData: raw, FRowHeadersRaw: rows, FColHeadersRaw: cols } = grid;
+      const rawFirst = raw?.[0], rowFirst = rows?.[0], colFirst = cols?.[0];
+      const ready = () => {
+        const rowMoved = (grid.FromRow ?? 0) !== rowOrigin;
+        const colMoved = (grid.FromCol ?? 0) !== colOrigin;
+        // A viewport origin may move before Studio publishes the corresponding arrays.
+        if (rowMoved && rows?.length < totals.rows && grid.FRowHeadersRaw === rows && rows?.[0] === rowFirst
+          || colMoved && cols?.length < totals.cols && grid.FColHeadersRaw === cols && cols?.[0] === colFirst
+          || (rowMoved || colMoved) && (raw?.length < totals.rows || rawFirst?.length < totals.cols)
+            && grid.FCellRawData === raw && raw?.[0] === rawFirst) return false;
+        const next = matrix(grid, q, totals, true);
+        if (!next.cells[0]?.[0] || next.cells[0][0].value_kind === 'unavailable') return false;
+        window = next;
+        return rowMoved || colMoved || next.cells.every(row => row.every(cell => cell.value_kind !== 'unavailable'));
+      };
+      await reveal(grid, root, { row_index: q.row_offset, col_index: q.col_offset }, totals, ready, clear,
+        task.deadline - 5000);
+      if (!clear()) return null;
+    }
+    const widthOffset = grid.FromCol ?? 0;
     return { ...state, axes, fields, fields_total: fields.length, fields_truncated: false,
       facts, facts_axis, fields_panel_open: fieldsOpen(),
-      ...(fromCol > 0 ? { column_widths_offset: fromCol } : {}),
-      column_widths: [...widths()], rows_panel_width: rowWidth(), matrix: matrix(grid, q, headerTotals()) };
+      ...(widthOffset > 0 ? { column_widths_offset: widthOffset } : {}),
+      column_widths: [...widths()], rows_panel_width: rowWidth(), matrix: window };
   }
 
   function resizeColumn(index, width) {

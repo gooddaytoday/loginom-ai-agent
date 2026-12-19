@@ -418,6 +418,42 @@ test('Dock reports the full matrix dimensions when Studio loads only the first c
   assert.equal(matrix.cells_truncated, true);
 });
 
+for (const mode of ['native', 'DOM']) {
+  test(`Dock waits for an off-screen matrix window after ${mode} pivot scrolling`, async () => {
+    const ui = await activeCube();
+    ui.dataSource.RowHeaderStore = { ItemsCount: 40 };
+    ui.dataSource.ColHeaderStore = { ItemsCount: 30 };
+    const moves = [];
+    const scroll = (col, row) => {
+      moves.push([col, row]);
+      Object.assign(ui.grid, { FromRow: row, FromCol: col });
+      ui.onScrollTick(() => Object.assign(ui.grid, {
+        FRowHeadersRaw: [[{ Caption: 'Row ' + row }]],
+        FColHeadersRaw: [[{ Caption: 'Col ' + col }]],
+        FCellRawData: [[125]],
+        FCellEls: [[{ textContent: '125 ₽' }]],
+      }));
+    };
+    if (mode === 'native') ui.grid.ScrollToCell = scroll;
+    else {
+      const pane = ui.addPivotScroller();
+      pane.dispatchEvent = event => {
+        assert.equal(event.type, 'scroll');
+        assert.equal(pane.scrollTop, 200);
+        assert.equal(pane.scrollLeft, 150);
+        scroll(pane.scrollLeft / 10, pane.scrollTop / 10);
+      };
+      ui.grid.FCellEls = [[pane.querySelectorAll('td')[0]]];
+    }
+    const result = await ui.run({ action: 'read', row_offset: 20, col_offset: 15, max_rows: 1, max_cols: 1 });
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+    assert.deepEqual(moves, [[15, 20]]);
+    assert.equal(result.output.matrix.rows[0].parts[0].caption, 'Row 20');
+    assert.equal(result.output.matrix.columns[0].parts[0].caption, 'Col 15');
+    assert.equal(result.output.matrix.cells[0][0].numeric_value, 125);
+  });
+}
+
 test('Dock reads the scrolled matrix window at absolute row and column coordinates', async () => {
   const ui = await activeCube();
   ui.dataSource.RowHeaderStore = { ItemsCount: 4 };
@@ -1227,6 +1263,16 @@ async function activeCube(extraFields = [], expandedRowHeaders, refreshPivot) {
       output_port: 'Output_Data-0', return_to_scenario: false, ...patch,
     });
   };
+  let scrollTick;
+  const style = globals.getComputedStyle;
+  globals.getComputedStyle = el => ({ ...style(el), overflowX: el.style.overflow, overflowY: el.style.overflow });
+  globals.Event = Event;
+  globals.setTimeout = callback => {
+    const tick = scrollTick;
+    scrollTick = undefined;
+    tick?.();
+    callback();
+  };
   return {
     run, view, transforms, dependencyChecks, cache, rows, filters, inactiveFilters, sort, grid, edits, casePositions,
     dataSource: base.FPivotDataSource, hierarchyMenus,
@@ -1234,6 +1280,14 @@ async function activeCube(extraFields = [], expandedRowHeaders, refreshPivot) {
     pauseMask: () => pauseMask, pauseToggles: () => pauseToggles,
     addMask: () => addElement(document.body, 'div', { className: 'x-mask x-border-box' }),
     onNextWait: callback => { onNextWait = callback; },
+    onScrollTick: callback => { scrollTick = callback; },
+    addPivotScroller: () => {
+      const pane = addElement(cube, 'div', { tid: cubeTid + ';cmpPivotGrid' });
+      addElement(pane, 'td');
+      pane.style.overflow = 'auto';
+      return Object.assign(pane, { scrollTop: 0, scrollLeft: 0,
+        clientHeight: 10, scrollHeight: 400, clientWidth: 10, scrollWidth: 300 });
+    },
     addGhostChip: () => addElement(cube, 'div', { tid: cubeTid + ';tlbColDimReciever;Ghost;btnCaption' }),
     accepted: () => confirmations, now: () => time,
   };

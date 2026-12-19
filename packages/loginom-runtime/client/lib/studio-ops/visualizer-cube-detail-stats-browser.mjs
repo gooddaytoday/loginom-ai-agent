@@ -1,4 +1,4 @@
-export function cubeDetailStatsSurface({ base, root, clear, isPauseMask, rt, task, step, arg }, resolveCell, normalize, readCount) {
+export async function cubeDetailStatsSurface({ base, root, clear, isPauseMask, rt, task, step, arg }, resolveCell, normalize, readCount, reveal) {
   const { all, one, exact, inside, native, visible, hitPoint, text, classifyOverlays, readCompleteStoreRows } = rt;
   const q = task.parameters;
   const grid = base.FPivotGrid;
@@ -58,19 +58,29 @@ export function cubeDetailStatsSurface({ base, root, clear, isPauseMask, rt, tas
   const detailingPressed = detailingButton?.pressed === true;
   const detailingOpen = detailingPressed ? Boolean(suffix(root, 'pnlDetailing'))
     : !detailingButton?.enableToggle && det.FDetailing === true;
-  const resolveTarget = () => resolveCell(grid, q, normalize, {
+  const totals = {
     rows: base.FPivotDataSource?.RowHeaderStore?.ItemsCount,
     cols: base.FPivotDataSource?.ColHeaderStore?.ItemsCount,
-  });
+  };
+  const resolveTarget = () => resolveCell(grid, q, normalize, totals);
+  const revealTarget = () => reveal(grid, root, q.cell, totals, null, clear, task.deadline - 8000);
   switch (step) {
     case 'detail_target': {
       if (!q.cell && !q.cell_path) return { cell: null };
+      if (q.cell && !cellAt(q.cell) && !await revealTarget()) {
+        return clear() ? { refusal: 'CUBE_CELL_NOT_FOUND' } : null;
+      }
+      if (!clear()) return null;
       const target = resolveTarget();
       return target.refusal ? target : { cell: target };
     }
     case 'detail_enable': return detailingOpen || (detailingPressed ? null : point(detailingControl));
     case 'detail_mode': return detailingOpen ? det.FDetailingType === 2 || point(suffix(root, 'btnDetailingType')) : null;
     case 'detail_cell': {
+      if (q.cell && !cellAt(q.cell) && !await revealTarget()) {
+        return clear() ? { refusal: 'CUBE_CELL_NOT_FOUND' } : null;
+      }
+      if (!clear()) return null;
       const current = resolveTarget();
       if (current.refusal) return current;
       if (current.row_index !== arg.row_index || current.col_index !== arg.col_index) return null;

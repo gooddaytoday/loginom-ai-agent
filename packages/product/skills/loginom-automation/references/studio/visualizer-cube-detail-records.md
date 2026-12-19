@@ -9,7 +9,7 @@ Use one of these addresses, or keep the current selection.
 - `cell: {row_index, col_index}` uses zero-based coordinates from a Cube matrix read.
 - `cell_path: {row_path, col_path, fact?, agg?, display?}` uses exact sequences of header captions or normalized `DW0:DW1:DW2:DW3` header IDs. Use the complete sequence shown for the subtotal or total. The optional selectors disambiguate the fact name, aggregation ID and display ID.
 
-A target must resolve to one currently rendered pivot cell. An empty intersection returns zero records. A NULL aggregate can still have source records, and NULL source values remain JSON null.
+Absolute coordinates can scroll the pivot grid. A cell still missing after scrolling returns `CUBE_CELL_NOT_FOUND`. A `cell_path` must resolve to one currently rendered cell. Use `aggregation` from the matrix header as `agg` and `type` as `display`. With the panel off and no cell address, sort, format (including column changes), search, navigate and export return `CUBE_DETAIL_DISABLED` unless `enabled: true` explicitly opens the panel. An empty intersection returns zero records. A NULL aggregate can still have source records, and NULL source values remain JSON null.
 
 ## Actions
 

@@ -12,7 +12,7 @@ Use `action: "read"` for technical field names, labels, data types and free stat
 
 Use zero-based `row_offset` and `col_offset` (both default to 0). `max_rows` defaults to 20 with a limit of 50. `max_cols` defaults to 10 with a limit of 20. Check `rows_total`, `cols_total`, the three truncation flags, and `warnings` before using the result. A `dim_chip_mismatch` warning means the model and dimension chips disagree. Use the model's field assignments.
 
-Matrix rows, columns and cells use absolute zero-based coordinates and retain total markers on the headers. Use `numeric_value` for a confirmed numeric raw value, including zero. A blank sum can mean a null value or a missing intersection. An absent intersection needs separate evidence from the model. A Cube with an unready source reports its Studio status. With recalculation paused, the returned matrix is the last rendered result.
+Matrix rows, columns and cells use absolute zero-based coordinates and retain total markers on the headers. An in-range offset can move the pivot grid to load the requested window. Cells still outside the loaded window have `value_kind: "unavailable"` and set `cells_truncated: true`. Use `numeric_value` for a confirmed numeric raw value, including zero. A blank sum can mean a null value or a missing intersection. An absent intersection needs separate evidence from the model. A Cube with an unready source reports its Studio status. With recalculation paused, the returned matrix is the last rendered result.
 
 ## Configure
 

@@ -1,4 +1,4 @@
-export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage, editSort, editFields, search, editFormat, formatKeys) {
+export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage, editSort, editFields, search, editFormat, formatKeys, reveal) {
   const { base, root, clear, isPauseMask, rt, task, step, arg } = ctx;
   const { all, one, native, visible, hitPoint, classifyOverlays, readCompleteStoreRows, need } = rt;
   const q = task.parameters, cube = base.FPivotGrid, detail = base.FDetailingController;
@@ -46,9 +46,12 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
     ? { row_index: pivotSelection.y, col_index: pivotSelection.x } : cell;
   const rowsTotal = base.FPivotDataSource?.RowHeaderStore?.ItemsCount;
   const colsTotal = base.FPivotDataSource?.ColHeaderStore?.ItemsCount;
-  const resolve = () => resolveCell(cube, q, normalize, { rows: rowsTotal, cols: colsTotal });
+  const totals = { rows: rowsTotal, cols: colsTotal };
+  const resolve = () => resolveCell(cube, q, normalize, totals);
   const clean = () => clear() && !overlays().hasBlockingOverlay;
 
+  const revealAddress = (address, restoring = false) => reveal(cube, root, address, totals, null, clean,
+    task.deadline - (restoring ? 0 : 5000));
   const editorName = kind => kind === 'sort' ? 'BrowseSorting' : 'BrowseFormat';
   const dialog = kind => one(overlays().dialogs.filter(el => tag(el) === cubeTag + ';ModalWindow_' + editorName(kind)));
   const menuPoint = (owner, suffix) => {
@@ -92,7 +95,14 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
   if (step === 'resolve_cell') {
     if (!clean()) return null;
     if (!q.cell && !q.cell_path) return { cell: null };
-    if (rowsTotal > 0 && colsTotal > 0 && !(cube.FCellEls?.length > 0 && cube.FCellEls[0]?.length > 0)) return null;
+    if (q.cell && !element(q.cell) && !await revealAddress(q.cell)) {
+      if (!clean()) return null;
+      if (!cube.FCellEls?.[0]?.length && q.cell.row_index < rowsTotal && q.cell.col_index < colsTotal) {
+        return { rendering: true };
+      }
+      return { refusal: 'CUBE_CELL_NOT_FOUND' };
+    }
+    if (!clean() || q.cell_path && rowsTotal > 0 && colsTotal > 0 && !cube.FCellEls?.[0]?.length) return null;
     const address = resolve();
     return address.refusal ? address : { cell: address };
   }
@@ -118,8 +128,12 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
   }
   if (step === 'select_cell' || step === 'restore_cell') {
     if (!clean()) return null;
+    if (step === 'select_cell' && (!enabled || !mode)) return null;
+    if (!element(arg) && (q.cell || step === 'restore_cell') && !await revealAddress(arg, step === 'restore_cell')) {
+      return clean() ? { refusal: 'CUBE_CELL_NOT_FOUND' } : null;
+    }
+    if (!clean()) return null;
     if (step === 'select_cell') {
-      if (!enabled || !mode) return null;
       const target = resolve();
       if (target.refusal) return target;
       if (!sameCell(target, arg)) return null;

@@ -98,7 +98,7 @@ export async function cubeFormatSurface({ base, root, clear, isPauseMask, rt, ta
     return rows;
   }
 
-  const { index, ...identity } = arg.row ?? arg;
+  const { index, sample_value, ...identity } = arg.row ?? arg;
   const record = rt.one(shown.filter(record => record.data.Index === index), 'Cube format item');
   if (!record || record.data.DataType !== identity.data_type) return null;
   const selection = table.getSelectionModel();
@@ -147,7 +147,7 @@ export async function cubeFormatSurface({ base, root, clear, isPauseMask, rt, ta
       date_format: date && enabled && !customMode ? dateFormat ?? null : null,
       ...Object.fromEntries(Object.entries(numbers)
         .map(([key, cmp]) => [key, numeric && enabled && !customMode ? value(cmp) : null])),
-      sample_result: await sample(),
+      sample_result: await sample(sample_value),
     };
   }
   const { patch } = arg;
@@ -186,14 +186,22 @@ export async function cubeFormatSurface({ base, root, clear, isPauseMask, rt, ta
     if (key !== 'exponential' && !set(numbers[key], patch[key])) return invalid;
   }
   if (patch.exponential === true && !set(numbers.exponential, true)) return invalid;
-  if (hasFormat && (raw.isValid() !== true || await sample() === null)) return invalid;
+  if (hasFormat && (raw.isValid() !== true || await sample(task.parameters.sample_value) === null)) return invalid;
   // Flush this row into the dialog's local store before selecting any other target.
   editor.ApplyChanges();
   selection.deselectAll();
   return { staged: true };
 
-  async function sample() {
-    if ((!numeric && !date) || raw.isValid?.() === false || !value(items.edtSampleSource)) return null;
+  async function sample(sampleValue) {
+    if ((!numeric && !date) || raw.isValid?.() === false) return null;
+    const source = items.edtSampleSource;
+    if (sampleValue !== undefined) {
+      const requested = String(sampleValue);
+      if (disabled(source)) return null;
+      source.setValue(requested);
+      if (value(source) !== requested || source.isValid?.() === false) return null;
+    }
+    if (!value(source)) return null;
     // The sample field's change callback is async. Await a preview of this exact mask.
     try {
       await editor.TestDisplayFormat(value(raw) ?? '');
