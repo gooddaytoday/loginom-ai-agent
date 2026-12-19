@@ -24,7 +24,7 @@ test('already linked import only admits the exact requested source GUID',async()
  await assert.rejects(select([row],{connection_id:id},other),/different connection/);
 });
 
-async function connectionFixture(t,browser,scenario,refusal){
+async function connectionFixture(t,browser,scenario){
  const page=await browser.newPage();t.after(()=>page.close());
  await page.route('http://database.test/**',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><body></body>'}));
  await page.goto('http://database.test/');
@@ -49,7 +49,7 @@ async function connectionFixture(t,browser,scenario,refusal){
   graph.rest_connection_links=[{...edge,source:'reference-1',tid:firstLinkTid},secondEdge];
   graph.foreign_links=graph.rest_connection_links.map(link=>link.tid);
  }
- await page.evaluate(({flow,row,scenario,other,reuse,refusal})=>{
+ await page.evaluate(({flow,row,scenario,other,reuse})=>{
   const make=(tid,label,handler,gesture='onclick')=>{
    const e=document.createElement('button');e.dataset.tid=tid;e.textContent=label;e[gesture]=handler;document.body.append(e);return e;
   };
@@ -61,7 +61,8 @@ async function connectionFixture(t,browser,scenario,refusal){
   const reference={ParentNode:module.FConnectionsNode,FConnectionNode:{Guid:row.Guid}};
   const record={data:{...row,Data:reference}};
   const duplicate=scenario==='duplicate GUID labels'||scenario==='duplicate fallback labels';
-  const records=duplicate?[{data:{...row,Data:{Guid:other}}},record]:[record];
+  const otherTitle=scenario==='reuse mismatched selector'?'Other':row.Title;
+  const records=duplicate||scenario==='reuse mismatched selector'?[{data:{...row,Title:otherTitle,Data:{Guid:other}}},record]:[record];
   const store={getRange:()=>records,getCount:()=>records.length,getAt:index=>records[index]};
   const controller={Node:{data:{}},FController:null};
   const audit=window.audit={reference:0,listing:0,workflow:0};
@@ -72,49 +73,8 @@ async function connectionFixture(t,browser,scenario,refusal){
   const tid=flow.prefix+';Graph;';
   let source=make(tid+'Source','Source');
   const target=make(tid+'Import','Import');
-  const info=make(tid+'Source;ReferenceInfo','Info',()=>{
-   audit.reference++;
-   if(scenario==='orphan silent')return;
-   if(refusal){
-    const box=document.createElement('div');
-    box.setAttribute('role','dialog');
-    const message=refusal.foreign?'Ошибка сохранения':'Невозможно найти исходный узел';
-    const msgbox=refusal.legacy?'msgbox-1':'msgbox';
-    if(refusal.toast){
-     box.className='x-window bg-notify-msg-color-info';
-     box.textContent='Информация '+message;
-     document.body.append(box);
-     if(!refusal.sticky)setTimeout(()=>box.remove(),3000);
-     return;
-    }
-    box.className='x-message-box';
-    if(refusal.legacy)box.dataset.tid=msgbox;
-    const content=document.createElement('div');
-    content.dataset.tid=msgbox+';cnt;cnt;cmp';
-    content.textContent=message;
-    box.append(content);
-    if(refusal.mask)cardRoot.classList.add('bg-mask-message');
-    const ok=make(msgbox+';tlb;ok','OK',()=>{
-     audit.ok=(audit.ok??0)+1;
-     if(!refusal.sticky)setTimeout(()=>{
-      box.remove();cardRoot.classList.remove('bg-mask-message');
-     },150);
-    });
-    ok.disabled=refusal.disabled===true;
-    box.append(ok);
-    document.body.append(box);
-    if(refusal.overlay){
-     const overlay=document.createElement('div');
-     overlay.className=refusal.overlay;
-     overlay.textContent='Unrelated overlay';
-     if(refusal.overlay==='x-window')overlay.setAttribute('role','dialog');
-     document.body.append(overlay);
-    }
-    return;
-   }
-   show(reference,'ConnectionsViewWizard');
-  });
-  if(scenario==='reuse with NodesControls'){
+  const info=make(tid+'Source;ReferenceInfo','Info',()=>{audit.reference++;});
+  if(scenario==='reuse with hidden SVG duplicate'){
    source.remove();
    const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
    svg.setAttribute('width','80');
@@ -134,12 +94,23 @@ async function connectionFixture(t,browser,scenario,refusal){
     return g;
    };
    source=group('','silver');
+   group('','silver').style.display='none';
    const controls=group(';NodesControls','none');
    info.hidden=true;
-   controls.onpointerenter=()=>{info.hidden=false;};
+   controls.onpointerenter=()=>{audit.referenceHover=true;info.hidden=false;};
   }
   const nativeTarget={FGuid:'import',FCell:{}};
-  const nativeSource={FGuid:'source',FCell:{}};
+  const nativeSource={FGuid:'source',FCell:{},Guid:other};
+  if(scenario==='orphan null')nativeSource.FConnectionNode=null;
+  if(scenario==='reuse'||scenario==='reuse mismatched selector'||scenario==='orphan stale GUID')nativeSource.FReferenceGuid=row.Guid;
+  if(scenario==='reuse missing known card')nativeSource.FReferenceGuid=other;
+  const referenceType={};
+  if(['orphan stale GUID','reuse with hidden SVG duplicate','reuse other module','reuse other module without parent'].includes(scenario)){
+   const referencedNode=scenario==='orphan stale GUID'?null:scenario==='reuse other module'?{Guid:other,ParentNode:{}}
+    :scenario==='reuse other module without parent'?{Guid:other}:reference;
+   nativeSource.GetData=()=>({Component:{Engine:{ReferencedNode:Promise.resolve(referencedNode)}}});
+   window.safeCast=(component,type)=>type===referenceType?component:null;
+  }
   const diagram={FNodes:{FCollection:[nativeTarget,nativeSource]},
    FmxGraph:{view:{getState:cell=>({shape:{node:cell===nativeTarget.FCell?target:source}})}}};
   let pnlConnections;
@@ -209,18 +180,16 @@ async function connectionFixture(t,browser,scenario,refusal){
    tile.hidden=workflowTile.hidden=node!==module;
   }
   show(workflow,'ModelForm');
-  window.bg={app:{Version:'7.4.2',Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:controller,el:{dom:cardRoot}})}}}}}},
+  window.bg={IBGReferenceNodeComponent:referenceType,app:{Version:'7.4.2',Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:controller,el:{dom:cardRoot}})}}}}}},
    ext:{GetStoreSource:viewStore=>viewStore}};
   window.__loginomDockPreparationV1={id:'doc',document,receipts:new Map([['workflow',{phase:'verified',workflowId:flow.workflow_id,
    nodeTargetWorkflowNode:workflow,tab,packageNode:module.ParentNode}]])};
- },{flow,row,scenario,other,reuse,refusal});
+ },{flow,row,scenario,other,reuse});
  let dropReads=0;
  const boundPage={
   evaluate:async(fn,input)=>{
    if(!input?.types)return page.evaluate(fn,input);
    if(await page.locator(':is([role="dialog"],.bg-mask-message,.x-mask-msg):visible').count())throw Error('Graph is blocked');
-   if(refusal?.graphChanged&&await page.evaluate(()=>window.audit.reference))
-    return {...graph,nodes:[target],rest_connection_links:[],foreign_links:[]};
    const dropped=await page.evaluate(()=>window.audit.dropped);
    if(!dropped)return graph;
    if(!thirdReference)return {...graph,nodes:[...graph.nodes,source]};
@@ -237,10 +206,10 @@ async function connectionFixture(t,browser,scenario,refusal){
  const {makePostgresDatabaseConnectionCode}=await import('../lib/imports-database-postgres-connection.mjs');
  const invoke=selector=>{
   const code=makePostgresDatabaseConnectionCode({document_id:'doc',workflow_ref:flow,origin:'http://database.test',build:'7.4.2',
-   connection:selector,existing_target:existing?ref('import'):undefined,deadline:Date.now()+(scenario.startsWith('orphan')?4500:2500)});
+   connection:selector,existing_target:existing?ref('import'):undefined,deadline:Date.now()+4500});
   return new Function('page','return ('+code+')(page)')(boundPage);
  };
- return {page,invoke};
+ return {page,invoke,graph};
 }
 
 async function launchBrowser(t){
@@ -250,78 +219,66 @@ async function launchBrowser(t){
  return browser;
 }
 
-test('existing PostgreSQL link is reused after ReferenceInfo proves its GUID',async t=>{
+test('existing PostgreSQL link is reused using its stored GUID',async t=>{
  const {page,invoke}=await connectionFixture(t,await launchBrowser(t),'reuse');
  const reused=await invoke({connection_label:'Demo'});
  assert.equal(reused.verified,true,JSON.stringify(reused));
  assert.deepEqual(reused.connection,{...match,reference_node_id:'source'});
  assert.equal(reused.effect_possible,false);
- const refused=await invoke({connection_id:other});
- assert.equal(refused.verified,false);assert.equal(refused.cleanup_complete,true);
- assert.equal(refused.pre_target_checkpoint.postgres_refused,true);
- assert.deepEqual(await page.evaluate(()=>window.audit),{reference:2,listing:2,workflow:2});
+ assert.deepEqual(await page.evaluate(()=>window.audit),{reference:0,listing:1,workflow:1});
 });
 
-test('existing PostgreSQL link opens ReferenceInfo when NodesControls intercepts pointer events',async t=>{
- const {page,invoke}=await connectionFixture(t,await launchBrowser(t),'reuse with NodesControls');
+test('existing PostgreSQL link is reused with a hidden SVG duplicate and overlapping NodesControls',async t=>{
+ const {page,invoke}=await connectionFixture(t,await launchBrowser(t),'reuse with hidden SVG duplicate');
  const reused=await invoke({connection_id:id});
  assert.equal(reused.verified,true,JSON.stringify(reused));
  assert.deepEqual(reused.connection,{...match,reference_node_id:'source'});
  assert.equal(reused.effect_possible,false);
- assert.deepEqual(await page.evaluate(()=>window.audit),{reference:1,listing:1,workflow:1});
+ assert.deepEqual(await page.evaluate(()=>window.audit),{reference:0,listing:1,workflow:1});
 });
+
+function assertCleanRefusal(result,graph,error){
+ assert.equal(result.verified,false,JSON.stringify(result));
+ assert.equal(result.cleanup_complete,true,JSON.stringify(result));
+ assert.equal(result.effect_possible,false);
+ assert.equal(result.pre_target_checkpoint.postgres_refused,true);
+ assert.deepEqual(result.pre_target_checkpoint.graph,graph);
+ assert.match(result.error,error);
+}
 
 test('orphaned PostgreSQL links leave a clean pre-target checkpoint',async t=>{
  const browser=await launchBrowser(t);
- for(const scenario of ['orphan silent','orphan undefined output'])await t.test(scenario,async t=>{
-  const {page,invoke}=await connectionFixture(t,browser,scenario);
-  const result=await invoke({connection_id:id});
-  assert.equal(result.verified,false);
-  assert.equal(result.cleanup_complete,true,JSON.stringify(result));
-  assert.equal(result.effect_possible,false);
-  assert.equal(result.pre_target_checkpoint.postgres_refused,true);
-  assert.match(result.error,/orphaned.*replace_reference/);
-  assert.equal(await page.locator('.x-message-box').count(),0);
-  assert.equal(await page.evaluate(()=>window.audit.drags),undefined);
-  if(scenario==='orphan undefined output')
-   assert.deepEqual(await page.evaluate(()=>window.audit),{reference:0,listing:0,workflow:0});
+ const cases=[['orphan null',0],['orphan stale GUID',0],['orphan undefined output',0],['reuse missing known card',1]];
+ for(const [scenario,visits] of cases)await t.test(scenario,async t=>{
+  const {page,invoke,graph}=await connectionFixture(t,browser,scenario);
+  assertCleanRefusal(await invoke({connection_id:id}),graph,/orphaned.*replace_reference/);
+  assert.equal(await page.locator('[role="dialog"]:visible').count(),0);
+  assert.deepEqual(await page.evaluate(()=>window.audit),{reference:0,listing:visits,workflow:visits});
  });
 });
 
-test('ReferenceInfo refusal requires a clean workflow and unchanged graph',async t=>{
+test('a live link to another module is refused without treating it as orphaned',async t=>{
  const browser=await launchBrowser(t);
- const cases=[
-  {name:'Studio toast auto-closes',toast:true,clean:true},
-  {name:'persistent refusal toast',toast:true,sticky:true},
-  {name:'MessageBox without a root data-tid',clean:true,clicks:1},
-  {name:'MessageBox with the active tab masked',mask:true,clean:true,clicks:1},
-  {name:'legacy MessageBox',legacy:true,clean:true,clicks:1},
-  {name:'unrelated MessageBox with OK',legacy:true,foreign:true},
-  {name:'second dialog',legacy:true,overlay:'x-window'},
-  {name:'open menu',legacy:true,overlay:'x-menu'},
-  {name:'loading mask',legacy:true,overlay:'x-mask-msg'},
-  {name:'unrelated tab mask',legacy:true,mask:true,overlay:'bg-mask-message'},
-  {name:'disabled OK',legacy:true,disabled:true},
-  {name:'MessageBox stays open after OK',sticky:true,clicks:1},
-  {name:'graph changed after dismissal',legacy:true,graphChanged:true,clicks:1},
- ];
- for(const refusal of cases)await t.test(refusal.name,async t=>{
-  const {page,invoke}=await connectionFixture(t,browser,'orphan refusal',refusal);
+ for(const [scenario,visits] of [['reuse other module',0],['reuse other module without parent',1]])await t.test(scenario,async t=>{
+  const {page,invoke,graph}=await connectionFixture(t,browser,scenario);
   const result=await invoke({connection_id:id});
-  assert.equal(result.verified,false);
-  assert.equal(result.cleanup_complete,Boolean(refusal.clean),JSON.stringify(result));
-  assert.equal(result.effect_possible,!refusal.clean);
-  assert.equal(result.pre_target_checkpoint?.postgres_refused,refusal.clean);
-  if(refusal.clean){
-   assert.match(result.error,/orphaned.*replace_reference/);
-   assert.equal(await page.locator('[role="dialog"]:visible').count(),0);
-  }else{
-   assert.doesNotMatch(result.error,/orphaned.*replace_reference/);
-  }
-  const {ok=0,...audit}=await page.evaluate(()=>window.audit);
-  assert.equal(ok,refusal.clicks??0);
-  assert.deepEqual(audit,{reference:1,listing:0,workflow:0});
+  assertCleanRefusal(result,graph,/belongs to another module/);
+  assert.doesNotMatch(result.error,/orphaned|replace_reference/);
+  assert.deepEqual(await page.evaluate(()=>window.audit),{reference:0,listing:visits,workflow:visits});
  });
+});
+
+test('an existing PostgreSQL link refuses a different card in the same inventory',async t=>{
+ const {page,invoke,graph}=await connectionFixture(t,await launchBrowser(t),'reuse mismatched selector');
+ for(const selector of [{connection_id:other},{connection_label:'Other'},{connection_id:'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'}])
+  assertCleanRefusal(await invoke(selector),graph,/Import already links to a different connection/);
+ assert.deepEqual(await page.evaluate(()=>window.audit),{reference:0,listing:3,workflow:3});
+});
+
+test('a PostgreSQL link with unavailable identity is refused on the workflow',async t=>{
+ const {page,invoke,graph}=await connectionFixture(t,await launchBrowser(t),'reuse unknown identity');
+ assertCleanRefusal(await invoke({connection_id:id}),graph,/PostgreSQL reference identity unavailable/);
+ assert.deepEqual(await page.evaluate(()=>window.audit),{reference:0,listing:0,workflow:0});
 });
 
 test('adds one PostgreSQL reference from the palette to a reachable canvas point',async t=>{

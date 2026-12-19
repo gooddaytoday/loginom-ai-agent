@@ -3,7 +3,7 @@ import {
   makeStudioReceipt, makeStudioBrowserCode,
 } from './shared-browser.mjs';
 import {
-  makePostgresDatabaseConnectionCode, normalizePostgresGuid, POSTGRES_CONNECTION_ICON,
+  makePostgresDatabaseConnectionCode, normalizePostgresGuid, readPostgresReferenceBinding, POSTGRES_CONNECTION_ICON,
 } from '../imports-database-postgres-connection.mjs';
 import {readGraph} from '../node-target-browser.mjs';
 import {NODE_TYPES} from '../node-contracts.mjs';
@@ -84,7 +84,7 @@ export const connectionPostgresManageOp = {
   browserCode(task) {
     const code = makeStudioBrowserCode(runManage, task, openSurface, makeStudioReceipt, normalizePostgresGuid,
       POSTGRES_CONNECTION_ICON, readGraph, NODE_TYPES, compareGraph, samePlacementGraph,
-      restLinkCapability, readNodeTargetLinkValidation, safeLabel);
+      restLinkCapability, readNodeTargetLinkValidation, safeLabel, readPostgresReferenceBinding);
     if (task.parameters.action !== 'replace_reference') return code;
     const place = makePostgresDatabaseConnectionCode({
       document_id: task.documentId, workflow_ref: task.workflowRef, origin: task.origin, build: task.build,
@@ -116,7 +116,7 @@ export const connectionPostgresManageOp = {
 };
 
 async function runManage(page, task, runtime, poll, _evaluate, surface, receipt, guid, icon, readGraph, types,
-  compare, sameGraph, link, validateLink, safeLabel) {
+  compare, sameGraph, link, validateLink, safeLabel, readBinding) {
   const {action, document_id, workflow_id, connection_id, target_node_id, cleanup_orphans} = task.parameters;
   const flow = task.workflowRef, graphTask = {request: {document_id, workflow_ref: flow}, origin: task.origin, build: task.build, types};
   const graphPrefix = flow.prefix + ';Graph;';
@@ -200,7 +200,7 @@ async function runManage(page, task, runtime, poll, _evaluate, surface, receipt,
   };
 
   try {
-    handle = await page.evaluateHandle(`(${surface})(${JSON.stringify(task)},${runtime},${guid},${JSON.stringify(icon)},${safeLabel})`);
+    handle = await page.evaluateHandle(`(${surface})(${JSON.stringify(task)},${runtime},${guid},${JSON.stringify(icon)},${safeLabel},${readBinding})`);
     const before = await graph();
     const edges = action === 'batch_reset_labels' ? [] : await connectionEdges(before);
     const targets = before.nodes.filter(n => n.type === 'imports.database');
@@ -359,7 +359,7 @@ function safeLabel(label) {
   return label;
 }
 
-function openSurface(task, runtime, guid, icon, safeLabel) {
+function openSurface(task, runtime, guid, icon, safeLabel, readBinding) {
   const ui = runtime(task), ext = bg.ext;
   const writable = task.parameters.action !== 'inspect_references';
   const session = ui.requireSession({writable});
@@ -423,30 +423,6 @@ function openSurface(task, runtime, guid, icon, safeLabel) {
     return guard()[1] === view && ext.GetStoreSource(view.Store) === source && current?.length === records.length
       && records.every((record, i) => record === current[i]) && new Set(rows.map(row => row.id)).size === rows.length ? rows : null;
   };
-  const nodeBinding = async node => {
-    const direct = guid(await node.FReferenceGuid) ?? guid(await node.FConnectionNode?.Guid);
-    if (direct) return direct;
-    const data = await node.GetData?.() ?? node.data;
-    const stored = guid(await data?.FReferenceGuid) ?? guid(await data?.FConnectionNode?.Guid);
-    if (stored) return stored;
-    if (node.FConnectionNode === null || data?.FConnectionNode === null) return null;
-    const source = await (data?.SourceNode ?? node.SourceNode);
-    const id = guid(source) ?? await cardId(source);
-    if (id) return id;
-    const component = await data?.Component;
-    if (component && bg.IBGReferenceNodeComponent && typeof globalThis.safeCast === 'function') {
-      const reference = await globalThis.safeCast(component, bg.IBGReferenceNodeComponent);
-      const engine = await reference?.Engine;
-      if (engine && 'ReferencedNode' in engine) {
-        const referenced = await engine.ReferencedNode;
-        if (referenced == null) return null;
-        const id = guid(referenced) ?? await cardId(referenced);
-        if (id) return id;
-      }
-    }
-    throw Error('PostgreSQL reference identity unavailable');
-  };
-
   return async (phase, value) => {
     const [where, view] = guard();
     const root = view?.FView?.el?.dom, overlay = ui.classifyOverlays();
@@ -521,9 +497,9 @@ function openSurface(task, runtime, guid, icon, safeLabel) {
     if (phase === 'bindings') {
       const nodes = value.map(findNode);
       ui.need(nodes.every(node => node?.FIconCls === icon), 'PostgreSQL reference nodes changed');
-      const bindings = await Promise.all(nodes.map(nodeBinding));
+      const bindings = await Promise.all(nodes.map(node => readBinding(node, connections, guid, cardId)));
       ui.need(guard()[1] === view && value.every((id, i) => findNode(id) === nodes[i]), 'Reference inventory changed');
-      return Object.fromEntries(value.map((id, i) => [id, bindings[i]]));
+      return Object.fromEntries(value.map((id, i) => [id, bindings[i].status === 'orphan' ? null : bindings[i].connection_id]));
     }
     if (phase === 'canRemove') return Boolean(canRemove(value));
     if (phase === 'selectedNode') return selectedNode(value);
