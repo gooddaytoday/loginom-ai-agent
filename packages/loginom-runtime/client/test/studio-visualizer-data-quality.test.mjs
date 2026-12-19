@@ -366,6 +366,38 @@ test('waits for the pressed tab to move onscreen and ignores offscreen metric ce
   assert.deepEqual(ui.metricClicks, ['discrete']);
 });
 
+test('inspect re-clicks the metric after a mask absorbs the first click', async () => {
+  const ui = qualityFixture({ready: true, metricBlock: 'transient'});
+  const {detail} = succeeded(await ui.run({
+    action: 'inspect', field: 'Text', metric: 'qvitNullCount', detail_open: true,
+  })).output;
+  assert.equal(detail.field, 'Text');
+  assert.equal(detail.metric, 'qvitNullCount');
+  assert.deepEqual(ui.metricClicks, ['discrete']);
+});
+
+test('inspect stays ambiguous when metric clicks never select a cell', async () => {
+  const ui = qualityFixture({ready: true, metricBlock: 'unconfirmed'});
+  const result = await ui.run({action: 'inspect', field: 'Text', metric: 'qvitNullCount'});
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.code, 'DQ_RESULT_UNCONFIRMED');
+  assert.match(result.error.message, /stage=metric_selected/);
+  assert.equal(result.effect_possible, true);
+  assert.ok(ui.metricClicks.length > 1);
+});
+
+test('inspect reports a preflight refusal when a mask blocks every metric click', async () => {
+  const ui = qualityFixture({ready: true, metricBlock: 'permanent'});
+  succeeded(await ui.run({action: 'view', tab: 'discrete'}));
+  const result = await ui.run({action: 'inspect', field: 'Text', metric: 'qvitNullCount'});
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.code, 'VISUALIZER_PREFLIGHT');
+  assert.match(result.error.message, /stage=metric\)/);
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, false);
+  assert.deepEqual(ui.metricClicks, []);
+});
+
 test('finds detail search and paging through the active view manager and grid owner', async () => {
   const ui = qualityFixture({
     ready: true, managedDetail: true, bufferedDetail: 'absolute', detailValues: ['First', 'Second', 'Third'],
@@ -396,6 +428,38 @@ test('confirms a detail search miss and closes both the toast and the menu', asy
   assert.equal(ui.onGraph(), true);
   assert.equal(result.cleanup_complete, true);
 });
+
+test('detail search retries reopening the menu and preserves the toast baseline for a miss', async () => {
+  const ui = qualityFixture({ready: true, managedDetail: true, searchMiss: 'missing', menuVetoes: {btnHeaderSearch: 2}});
+  const first = succeeded(await ui.run({action: 'inspect', detail_search: 'test'}));
+  assert.equal(first.output.detail.search, 'test');
+  const next = succeeded(await ui.run({action: 'inspect', detail_search: 'missing'}));
+  assert.equal(next.output.detail.search, 'missing');
+  assert.equal(ui.searches(), 2);
+  assert.equal(ui.searchOverlaysOpen(), false);
+  const [firstBaseline, ...missBaselines] = ui.searchToastBaselines;
+  assert.equal(missBaselines.length, 3);
+  assert.notEqual(missBaselines[0], firstBaseline);
+  assert.ok(missBaselines.every(baseline => baseline === missBaselines[0]));
+});
+
+for (const vetoes of [2, Infinity]) {
+  test(`histogram mode handles ${vetoes} vetoes reopening its menu`, async () => {
+    const ui = qualityFixture({ready: true, menuVetoes: {btnHistogramDisplayType: vetoes}});
+    const first = succeeded(await ui.run({action: 'inspect', tab: 'discrete', histogram_mode: 'rare'}));
+    assert.equal(first.output.histogram.mode, 'rare');
+
+    const next = await ui.run({action: 'inspect', histogram_mode: 'frequent'});
+    if (vetoes === 2) {
+      assert.equal(succeeded(next).output.histogram.mode, 'frequent');
+    } else {
+      assert.equal(next.status, 'AMBIGUOUS');
+      assert.equal(next.error.code, 'DQ_RESULT_UNCONFIRMED');
+      assert.match(next.error.message, /stage=open_mode/);
+      assert.equal(next.cleanup_complete, true);
+    }
+  });
+}
 
 test('detail search waits for a transient mask before recording its result', async () => {
   const ui = qualityFixture({ready: true, managedDetail: true, rememberMask: true});
@@ -775,6 +839,7 @@ function qualityFixture({
   detailValues = [null], bufferedDetail, managedDetail = false, failDetailMode = false, stuckDetailMenu = false,
   failSearch, searchMiss = false, stallReturn = false, deferredSettings = false, chainedTabs = false, overviewTotal, delayedOverview = false, emptyOverview = false, offsetTabs = false,
   customSorters = false, hiddenPreviewType = false, staleMasksOnSort = false, activeContainerMask, rejectSetting = false, lockableHistogram = false, rememberMask = false,
+  menuVetoes = {}, metricBlock,
 } = {}) {
   const ui = createStudioFixture();
   const {document, controller, workflow, workspaceContext, addElement, components, prepReceipt} = ui;
@@ -831,6 +896,10 @@ function qualityFixture({
 
   const items = base.Items;
   const makeButton = (id, activate, parent = root, props = {}) => make(parent, id, {pressed: false, ...props}, activate);
+  const canOpenMenu = key => {
+    let attempts = 0;
+    return () => ++attempts === 1 || attempts > 1 + (menuVetoes[key] ?? 0);
+  };
   const store = rows => {
     let current;
     const collection = {items: rows};
@@ -959,7 +1028,7 @@ function qualityFixture({
       el(items[grid].el.dom, 'qvitNullCount_' + row.data.Index, {}, () => {
         assert.equal(activeTab, tab);
         metricClicks.push(tab);
-        position = {record: row, column: {dataIndex: 'qvitNullCount'}};
+        if (metricBlock !== 'unconfirmed') position = {record: row, column: {dataIndex: 'qvitNullCount'}};
       });
     }
   }
@@ -1092,14 +1161,19 @@ function qualityFixture({
   }});
   const searchMenu = addElement(document.body, 'div', {className: 'x-menu'});
   searchMenu.style.display = 'none';
+  const canOpenSearch = canOpenMenu('btnHeaderSearch');
+  const searchToastBaselines = [];
   const searchButton = makeButton('btnHeaderSearch', undefined, embedded, {
     disabled: true,
-    showMenu: () => {searchMenu.style.display = '';},
+    showMenu: () => {
+      searchToastBaselines.push(prepReceipt.qualitySearch.toasts);
+      if (canOpenSearch()) searchMenu.style.display = '';
+    },
     getMenu: () => ({el: {dom: searchMenu}}),
   });
   makeButton('btnFind', () => {
     searches++;
-    if (failSearch || searchMiss) {
+    if (failSearch || searchMiss === true || searchMiss === query) {
       const modal = failSearch === 'message';
       searchFeedback = addElement(document.body, 'div', modal
         ? {tid: 'msgbox', className: 'x-message-box'} : {tid: 'toast', className: 'x-window bg-notify-msg-color-info'});
@@ -1126,10 +1200,11 @@ function qualityFixture({
       if (!stuckDetailMenu || key !== 'btnPreviewType') menuEl.style.display = 'none';
     }};
     let selected = null;
+    const canOpen = canOpenMenu(key);
     const cmp = makeButton(key, undefined, parent, {
       showMenu: () => {
         if (key === 'btnPreviewType') detailMenuOpens++;
-        menuEl.style.display = '';
+        if (canOpen()) menuEl.style.display = '';
       },
       getActiveItem: () => selected,
       getMenu: () => menu,
@@ -1247,8 +1322,12 @@ function qualityFixture({
     static now() {return this.current += 250;}
   };
   let transientMask, maskTicks = 2;
+  let metricMask, metricMaskTicks = 4, metricPlanned = false;
   const page = {
     ...ui.page,
+    async waitForTimeout() {
+      if (metricBlock === 'transient' && metricMask && --metricMaskTicks === 0) metricMask.remove();
+    },
     async evaluate(code, arg) {
       if (typeof code !== 'string') return ui.page.evaluate(code, arg);
       const result = await runInNewContext(code, ui.globals);
@@ -1257,10 +1336,22 @@ function qualityFixture({
       if (rememberMask && !transientMask && result && code.includes('"step":"snapshot"')) {
         transientMask = addMask(root, 'x-mask x-border-box');
       }
+      if (metricBlock === 'permanent' && result?.metric && code.includes('"step":"plan"')) metricPlanned = true;
+      if (metricPlanned && result && code.includes('"step":"tab"')) {
+        metricMask = addMask(root, 'bg-mask-message');
+        metricPlanned = false;
+      }
       return structuredClone(result);
     },
     mouse: {
-      click: async (x, y) => document.elementFromPoint(x, y)?.activate(),
+      click: async (x, y) => {
+        const target = document.elementFromPoint(x, y);
+        if (metricBlock === 'transient' && !metricMask && target?.getAttribute('data-tid') === 'qvitNullCount_1') {
+          metricMask = addMask(root, 'bg-mask-message');
+          metricMask.rect = target.rect;
+        }
+        return document.elementFromPoint(x, y)?.activate?.();
+      },
       move: async () => {},
     },
   };
@@ -1269,7 +1360,7 @@ function qualityFixture({
     execute: code => runInNewContext(code, {Date: clock})(page),
   });
   let operation = 0;
-  return {text, socket, model, viewGuid, otherGuid, metricClicks, metricScrolls,
+  return {text, socket, model, viewGuid, otherGuid, metricClicks, metricScrolls, searchToastBaselines,
     calculations: () => calculations, searches: () => searches, indicatorRejects: () => indicatorRejects,
     detailMenuOpens: () => detailMenuOpens,
     detailMenuOpen: () => items.btnPreviewType.getMenu().el.dom.style.display !== 'none',

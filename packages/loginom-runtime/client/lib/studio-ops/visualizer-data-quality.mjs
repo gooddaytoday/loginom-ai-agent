@@ -326,12 +326,23 @@ async function runQuality(page, task, runtime, poll, evaluate, surface, open, se
       } else {
         await transition(plan.tabButton, 'tab', plan.tab);
         if (q.field) {
-          const point = await wait('metric', plan);
-          if (!point.empty) {
-            changed = true;
-            await mouse(point);
-          }
-          await wait('metric_selected', plan);
+          let clicked = false, waits = 0;
+          await poll(page, task.deadline - 5000, async () => {
+            if (clicked) {
+              if (await inspect('metric_selected', plan)) return true;
+              // Give Studio time to apply focus before repeating the click.
+              if (++waits < 3) return false;
+            }
+            const point = await inspect('metric', plan);
+            if (clicked) stage = 'metric_selected';
+            if (!point || (clicked && point.empty)) return false;
+            if (!point.empty) {
+              changed = clicked = true;
+              waits = 0;
+              await mouse(point);
+            }
+            return Boolean(await inspect('metric_selected', plan));
+          }, {label: 'Data Quality metric selection'});
         }
         if (plan.detailOpen !== undefined) await transition('btnShowPreview', 'panel', ['pnlPreview', plan.detailOpen]);
         if (plan.histogramOpen !== undefined) await transition('btnShowHistogram', 'panel', ['pnlHistogram', plan.histogramOpen]);
@@ -410,7 +421,9 @@ async function runQuality(page, task, runtime, poll, evaluate, surface, open, se
       clean = true;
     } catch {}
     stage = failed;
-    return result(changed || !clean ? 'AMBIGUOUS' : 'NOT_APPLIED',
-      changed || !clean ? task.uncertain : 'VISUALIZER_PREFLIGHT', {}, clean);
+    // A pre-existing card can remain masked without this operation having acted.
+    const preflight = !changed && (clean || (failed === 'metric' && !opened));
+    return result(preflight ? 'NOT_APPLIED' : 'AMBIGUOUS',
+      preflight ? 'VISUALIZER_PREFLIGHT' : task.uncertain, {}, clean);
   }
 }

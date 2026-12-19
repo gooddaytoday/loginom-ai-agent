@@ -168,8 +168,8 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
   if (step === 'open_mode') {
     const cmp = modeButton(arg);
     need(usable(cmp) && visible(dom(cmp)), 'Data Quality mode control unavailable');
-    cmp.showMenu();
-    return true;
+    if (!visible(dom(modeMenu(cmp)))) cmp.showMenu();
+    return visible(dom(modeMenu(cmp)));
   }
   if (step === 'tab') return tab === arg && gridOnscreen(grid(tab));
   if (step === 'units') return item('btnPercentAbsolute')?.pressed === (arg === 'absolute');
@@ -219,7 +219,7 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
       prepare.qualitySearch = {operation: task.operationId, toasts: new Set(overlay.infoToasts)};
     }
     if (!visible(dom(modeMenu(cmp)))) cmp.showMenu();
-    return true;
+    return visible(dom(modeMenu(cmp)));
   }
   if (step === 'snapshot') {
     const out = snapshot({base, items: item, records, panelOpen, activeTab: tab,
