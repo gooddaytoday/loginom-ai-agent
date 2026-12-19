@@ -365,10 +365,11 @@ export async function accessManageInStudio(api) {
     const fromSelection=control(modal,'chkFindFromSelection');
     if (fromSelection?.getValue()===true) set(fromSelection,false);
     set(await wait(()=>control(modal,editors[effective_search_by]),'ACCESS_FIELD_UNAVAILABLE'),input.query);
-    const before=selected();
     const toasts=()=>ui.all('.bg-notify-msg,[data-tid="toast"]');
     const previousToasts=new Map(toasts().map(el=>[el,ui.text(el)]));
     const notFound=/ничего\s+не\s+найдено/i;
+    selection.deselectAll?.(true);
+    const stale=selected();
     press(modal,'btnApply',{modal});
     const completion=await wait(async()=>{
       const msgbox=popup('msgbox');
@@ -376,18 +377,23 @@ export async function accessManageInStudio(api) {
       if (toasts().some(el=>previousToasts.get(el)!==ui.text(el) && notFound.test(ui.text(el)))) return {found:false};
       if (msgbox) return null;
       const result=selected();
-      if (!result) return null;
+      if (!result || result===stale) return null;
       const row=view.getNode?.(result);
       const object=result.data?.node??result.data;
       const native=effective_search_by==='guid' ? (await object?.Guid)??object?.FGuid
         : effective_search_by==='name' ? await object?.Name : object?.DisplayName??ui.text(row);
       const equal=effective_search_by==='guid' ? normalize(native)===normalize(input.query) : native===input.query;
-      if (result===before && !equal) return null;
+      if (!equal) return null;
       const cells=row ? (isNavCell(row)?[row]:navCells(row))
         : navCells(nav).filter(el=>ui.text(el)===object?.DisplayName);
       const cell=ui.one(cells,'Navigator result');
       const tid=cell?.getAttribute('data-tid')??row?.getAttribute('data-tid');
       if (!tid) return null;
+      const classes=[object?.constructor?.name,object?.ParentNode?.constructor?.name];
+      const component=tid.includes('>Компоненты>') || classes.some(name=>/Vendor/i.test(name));
+      const connection=tid.includes('>Подключения>') || classes.some(name=>/Connection/i.test(name));
+      const typeMatches={node:!component && !connection,component,connection};
+      if (!typeMatches[input.object_type]) return null;
       return {found:true,navigation_tid:tid,label:ui.text(cell??row)};
     },'ACCESS_FIND_UNCONFIRMED');
     const {msgbox,...result}=completion;

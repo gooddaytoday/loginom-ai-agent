@@ -241,6 +241,7 @@ async function accessSession(ui,task,operate,requestPointer) {
     return tid===name || tid?.endsWith(';'+name);
   }),name);
   const popup=name=>{
+    entry.expectedDialogs.add(name);
     const el=matching(name)??(name==='msgbox'
       ? (matching('msgbox;cnt;cnt;cmp')??matching('msgbox;cnt;cnt')??matching('msgbox;p.h')??matching('msgbox;p.h;p.t'))
         ?.closest('.x-window,.x-message-box,[role="dialog"]')
@@ -310,12 +311,11 @@ async function accessSession(ui,task,operate,requestPointer) {
       ui.native(entry.menu)?.hide?.();
       await wait(()=>!ui.visible(entry.menu),'ACCESS_NAVIGATION_BLOCKED');
     }
-    const forms=['SelectVisibilityForm','PackageForm','PackageLinkForm','AddPackageLinkForm','FindNodeForm',
-      'ConfigureDerivedVendorForm','SelectBaseVendorForm'];
-    // Classified windows are in DOM order. Use it for nested prompts, including untracked ones.
+    // Keep nested prompts in DOM order, including expected windows that were not yet tracked.
     const windows=ui.classifyOverlays({prep}).dialogs.filter(dialog=>entry.dialogs.has(dialog)
-      || ui.all('[data-tid]',dialog).some(el=>el.getAttribute('data-tid').startsWith('msgbox;'))
-      || forms.includes(dialog.getAttribute('data-tid')?.split(';').at(-1)));
+      || (entry.expectedDialogs.has('msgbox')
+        && ui.all('[data-tid]',dialog).some(el=>el.getAttribute('data-tid').startsWith('msgbox;')))
+      || entry.expectedDialogs.has(dialog.getAttribute('data-tid')?.split(';').at(-1)));
     const dialogs=new Set([...entry.dialogs].filter(dialog=>ui.visible(dialog) && !windows.includes(dialog)));
     for (const dialog of windows) {
       dialogs.add(dialog);
@@ -372,10 +372,11 @@ async function accessSession(ui,task,operate,requestPointer) {
       context={prep,app,prepare,owner,main,conn,pkg,card,tab,controller,prefix,workflow:null};
       const routes=new Set([pkg]);
       guard(routes);
-      entry={context,routes,returnTo:pkg,dialogs:new Set(),effect:false};
+      entry={context,routes,returnTo:pkg,dialogs:new Set(),expectedDialogs:new Set(),effect:false};
     } else {
       context=ui.requireSession({writable});
-      entry={context,routes:new Set([context.workflow]),returnTo:context.workflow,dialogs:new Set(),effect:false};
+      entry={context,routes:new Set([context.workflow]),returnTo:context.workflow,dialogs:new Set(),
+        expectedDialogs:new Set(),effect:false};
     }
     if ((context.workflow && !canvas()) || !ready()) return finish('NOT_APPLIED',{code:'ACCESS_WORKSPACE_BUSY'});
     prep.accessManagement=entries;

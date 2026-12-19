@@ -108,6 +108,25 @@ test('module_list reads the bound package on a read-only tab and restores its ca
   assert.deepEqual(f.nav,[f.pkg,f.workflow]);
 });
 
+test('module_list leaves a user-opened rename dialog in place',async()=>{
+  const f=fixture(), m=modules(f);
+  const getNodeName=m.unit.GetNodeName;
+  let rename;
+  m.unit.GetNodeName=async()=>{
+    rename=f.makeDialog(null,modal=>{
+      f.addElement(modal,'div',{tid:'msgbox;p.h;p.t',text:'Редактирование метки модуля'});
+      f.click(modal,'msgbox;tlb;cancel',()=>modal.remove());
+    });
+    return getNodeName();
+  };
+  const result=await f.run('module_list');
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.cleanup_complete,false);
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.error.code,'ACCESS_NAVIGATION_BLOCKED');
+  assert.equal(f.document.querySelectorAll('.x-window')[0],rename);
+});
+
 for (const [visibility,radioId,level,label] of [
   ['private','rdoPrivate',0,'Закрытый'], ['internal','rdoInternal',2,'Внутренний'],
 ]) {
@@ -379,7 +398,7 @@ test('reference_delete confirms while Studio dims the references list',async()=>
 });
 
 for (const dismiss of ['msgbox;tlb;ok','.x-tool-close']) {
-  test('cleanup dismisses an unregistered message with '+dismiss+' before its forms',async()=>{
+  test('cleanup dismisses an expected unregistered message with '+dismiss+' before its dialog',async()=>{
     const f=fixture(), m=modules(f);
     const closed=[];
     f.click(m.root,'btnEdit',()=>f.makeDialog('msgbox',rename=>{
@@ -387,9 +406,6 @@ for (const dismiss of ['msgbox;tlb;ok','.x-tool-close']) {
       f.click(rename,'msgbox;tlb;cancel',()=>{closed.push('rename');rename.remove();});
       const field=f.addElement(rename,'input',{tid:'msgbox;cnt;cnt;txt',ext:{}});
       Object.defineProperty(f.globals.Ext.getCmp(field.id),'readOnly',{get(){
-        f.makeDialog('PackageForm',form=>{
-          f.click(form,'btnCancel',()=>{closed.push('form');form.remove();});
-        });
         f.makeDialog(null,notice=>{
           const button=f.click(notice,'msgbox;tlb;ok',()=>{closed.push('notice');notice.remove();});
           if (dismiss==='.x-tool-close') {
@@ -404,20 +420,26 @@ for (const dismiss of ['msgbox;tlb;ok','.x-tool-close']) {
     assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
     assert.equal(result.error.code,'ACCESS_FIELD_READONLY');
     assert.equal(result.cleanup_complete,true);
-    assert.deepEqual(closed,['notice','form','rename']);
+    assert.deepEqual(closed,['notice','rename']);
     assert.deepEqual(f.nav,[f.pkg,f.workflow]);
   });
 }
 
 function searchFixture({criteria=['По метке','По имени','По GUID'],initialCriterion=0,
-  expectedType,expectedCriterion,query,miss,staleToast=false}) {
+  expectedType,expectedCriterion,query,miss,staleToast=false,
+  initialLabel='Package',resultBranch=['','Сценарий','Компоненты','Подключения'][expectedType],
+  unexpectedResult}) {
   const f=fixture({readOnly:true}), body=f.document.body;
-  const original={data:{DisplayName:'Package'}};
+  const original={data:{DisplayName:initialLabel}};
   let selected=original, navigatorClicks=0, cancels=0, acknowledgments=0, rightClicks=0;
+  let selectionCleared;
   let ensured=false;
   let treeRootRead=false;
   const panel=f.addElement(body,'div',{tid:'MF;MapTreeForm',ext:{
-    getSelectionModel:()=>({getSelection:()=>selected?[selected]:[],select:records=>{[selected]=records;}}),
+    getSelectionModel:()=>({
+      getSelection:()=>selected?[selected]:[],select:records=>{[selected]=records;},
+      deselectAll:()=>{selected=null;},
+    }),
     getStore:()=>({getRoot:()=>({cascadeBy(){treeRootRead=true;}})}),
     ensureVisible:record=>{assert.equal(record,original);ensured=true;},
     getView:()=>view,
@@ -429,7 +451,10 @@ function searchFixture({criteria=['По метке','По имени','По GUID
     navigatorClicks++;
     panel.style.display=tree.style.display=tree.style.display==='none'?'':'none';
   });
-  const row=f.addElement(tree,'div',{tid:'MF;MapTreeForm;colNavigation_Package>Object;TreeText',text:'Result'});
+  const rowLabel=unexpectedResult??(miss ? initialLabel : 'Result');
+  const row=f.addElement(tree,'div',{
+    tid:`MF;MapTreeForm;colNavigation_Package>${resultBranch}>${rowLabel};TreeText`,text:rowLabel,
+  });
   row.rect={x:170,y:100,width:120,height:28};
   const choices=labels=>f.makeStore(labels.map((label,value)=>{
     const data={DisplayText:label,Value:value};
@@ -493,7 +518,9 @@ function searchFixture({criteria=['По метке','По имени','По GUID
           assert.equal(criterion,expectedCriterion);
           assert.equal(entered,query);
           assert.equal(fromSelection,false);
-          if (miss==='toast') return toast();
+          selectionCleared=!selected;
+          if (unexpectedResult) selected={data:{DisplayName:unexpectedResult}};
+          if (miss==='toast') return setTimeout(toast,10);
           if (miss==='msgbox') {
             return f.makeDialog(null,message=>{
               f.addElement(message,'div',{tid:'msgbox;cnt;cnt;cmp',text:'Ничего не найдено.'});
@@ -510,7 +537,30 @@ function searchFixture({criteria=['По метке','По имени','По GUID
       });
     });
   }};
-  return {...f,tree:panel,originalSelection:()=>selected===original,events:()=>({navigatorClicks,cancels,acknowledgments,rightClicks})};
+  return {...f,tree:panel,originalSelection:()=>selected===original,selectionCleared:()=>selectionCleared,
+    events:()=>({navigatorClicks,cancels,acknowledgments,rightClicks})};
+}
+
+test('component search with the same label as the selected scenario node waits for not found',async()=>{
+  const query='Same';
+  const f=searchFixture({query,expectedType:2,expectedCriterion:0,miss:'toast',
+    initialLabel:query,resultBranch:'Сценарий'});
+  const result=await f.run('find_object',{object_type:'component',search_by:'label',query});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.found,false);
+  assert.equal(f.selectionCleared(),true);
+  assert.equal(f.originalSelection(),true);
+});
+
+for (const [resultBranch,unexpectedResult] of [['Сценарий','Same'],['Компоненты','Other']]) {
+  test(`component search rejects a fresh selection of ${resultBranch}>${unexpectedResult}`,async()=>{
+    const query='Same';
+    const f=searchFixture({query,expectedType:2,expectedCriterion:0,miss:'toast',resultBranch,unexpectedResult});
+    const result=await f.run('find_object',{object_type:'component',search_by:'label',query});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.found,false);
+    assert.equal(f.originalSelection(),true);
+  });
 }
 
 for (const [object_type,search_by,effective,expectedType,expectedCriterion,guidLabel] of [
