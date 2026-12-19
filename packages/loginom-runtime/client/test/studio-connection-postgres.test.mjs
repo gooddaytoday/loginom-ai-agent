@@ -36,7 +36,7 @@ test('rejects credentials, unsafe SSL paths, read-only patches and inapplicable 
   assert.throws(() => op().prepare({ ...request, action: 'create' }, createStudioFixture({ readOnly: true }).workspaceContext));
 });
 
-function postgresFixture({ delayTitles = false, resultDelay = 0 } = {}) {
+function postgresFixture({ delayTitles = false, delaySession = false, delaySummary = false, resultDelay = 0, deactivateDuringEdit = false } = {}) {
   const f = createStudioFixture();
   const { document, globals, controller, workflow, pkg, components } = f;
   const ref = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref;
@@ -46,7 +46,7 @@ function postgresFixture({ delayTitles = false, resultDelay = 0 } = {}) {
   workflow.ParentNode = module;
   const handlers = new Map(), fields = new Map(), records = [], journal = [];
   let tick = Date.now(), chosen, next = 0, operation = 0, tabbed = 0, nativeTest = 'pass', failOpen = false, pendingTitle;
-  let connectionClicks = 0, pendingResult;
+  let connectionClicks = 0, pendingResult, refreshSummary;
   globals.Date = { now: () => tick };
   globals.CSS = { escape: value => value };
   const errorBox = {};
@@ -87,6 +87,7 @@ function postgresFixture({ delayTitles = false, resultDelay = 0 } = {}) {
     if (error) errorBox.FMessageBox = component;
     else globals.Ext.Msg = component;
     button(root, 'msgbox-2;tlb;' + (caption === 'OK' ? 'ok' : 'yes'), caption, () => { root.remove(); after(); });
+    return root;
   }
   function editor(root, suffix, values, key, options = {}) {
     const tid = root.getAttribute('data-tid') + ';' + suffix;
@@ -139,23 +140,54 @@ function postgresFixture({ delayTitles = false, resultDelay = 0 } = {}) {
   button(listRoot, listTid + ';pnlConnectionsTree;headercontainer;text_Источники_данных>Базы_данных>PostgreSQL;TreeText',
     'PostgreSQL', add);
   toolbar('btnConnect', row => setStatus(row, 2));
+  let inspector;
+  const inspectorToggle = button(listRoot, listTid + ';btnShowDescription', 'Свойства', () => {
+    inspectorToggle.classList.remove('x-btn-pressed');
+    if (inspector) {
+      inspector.remove();
+      inspector = undefined;
+      return;
+    }
+    inspectorToggle.classList.add('x-btn-pressed');
+    inspector = el(listRoot, listTid + ';PropertyInspector;trpInspector', { ext: {} });
+    el(inspector, tid(inspector) + ';DisplayValue_PostgreSQL>Подключение>Настройки_подключения_к_БД>Настройка_кавычек',
+      { text: '""' });
+  });
   toolbar('btnDeleteConnection', row => box('Удаление подключения', 'Действительно удалить подключение PostgreSQL?', 'Удалить', () => {
     records.splice(records.indexOf(row), 1);
     row.element.remove();
   }));
   toolbar('btnConfigConnection', row => {
     if (failOpen) return;
+    if (row.data.ConnectionStatus === 1 || (deactivateDuringEdit && operation > 1)) {
+      if (deactivateDuringEdit) setStatus(row, 1);
+      const root = box('Loginom 7.4.2', 'Настройка узла приведет к его деактивации. Продолжить?', 'Да', () => {
+        setStatus(row, 2);
+        openWizard(row);
+      });
+      button(root, 'msgbox-2;tlb;cancel', 'Нет', () => root.remove());
+      return;
+    }
+    openWizard(row);
+  });
+  function openWizard(row) {
     const data = row.data, draft = { ...row.config };
+    let invalidAddress = false;
     const setDefaultTitle = () => {
       const update = () => { draft.fldLabel = draft.DatabasePath || 'PostgreSQL'; };
       if (delayTitles) pendingTitle = update;
       else update();
     };
     let tls = { ...row.tls };
+    let summary = tls.UseSSL ? 'SSL /demo/summary-only.crt' : '';
+    const openedAt = tick, initialSingleSession = draft.SingleConnectionMode;
     const wizard = el(document.body, wizardTid);
     navigate({ ParentNode: data.Data }, { FModelNode: data.Data.FConnectionNode });
     const exit = () => { wizard.remove(); navigate(connections, view); };
     const done = () => {
+      pendingTitle?.();
+      pendingTitle = undefined;
+      if (draft.fldLabel === '') draft.fldLabel = 'PostgreSQL';
       if (draft.SingleConnectionMode) draft.ClearPoolOnDeactivate = false;
       Object.assign(data, { Title: draft.fldLabel, ConnectionPath: draft.DatabasePath, GeneratedTitle: draft.cbxConnectionTitleMode });
       row.config = draft;
@@ -170,29 +202,48 @@ function postgresFixture({ delayTitles = false, resultDelay = 0 } = {}) {
         choices: pick, disabled: name === 'WithoutClient', numeric: name.endsWith('Timeout'),
       });
       if (name === 'ClearPoolOnDeactivate')
-        Object.defineProperty(cmp(input.parentElement), 'disabled', { get: () => draft.SingleConnectionMode });
+        Object.defineProperty(cmp(input.parentElement), 'disabled', { get: () =>
+          delaySession && tick < openedAt + 1000 ? initialSingleSession : draft.SingleConnectionMode });
+      if (name === 'DatabasePath') cmp(input.parentElement).isValid = () => !invalidAddress;
       if (name === 'DatabasePath') input.tab = () => {
-        if (draft.cbxConnectionTitleMode) setDefaultTitle();
+        if (draft.cbxConnectionTitleMode || delayTitles) setDefaultTitle();
         tabbed++;
       };
     }
     button(wizard, wizardTid + ';fldLabel;trg_trgReturnDefaultConnectionTitle', '', setDefaultTitle);
+    const unreadablePassword = { getValue: () => assert.fail('Password values must stay unread') };
+    el(wizard, wizardTid + ';DBConnectionWizard;pedPassword;ValueControl', { ext: {
+      ...unreadablePassword, get disabled() { return draft.LoginPrompt; },
+    } });
+    el(wizard, wizardTid + ';edtSSLParams', { ext: { getValue: () => summary, readOnly: true } });
     button(wizard, wizardTid + ';edtSSLParams;trg_btnSSLOpenParams', '', () => {
+      if (delaySummary) assert.equal(Boolean(summary), tls.UseSSL, 'Wait for the asynchronous SSL summary');
       const root = modal(wizardTid + ';SSLParamsForm', 'Настройки SSL', 'bg.wizards.connection.view.SSLParamsForm'), copy = { ...tls };
       for (const name of Object.keys(tls)) editor(root, 'ped' + name + ';ValueControl', copy, name, {
         choices: name === 'CertCheckMode' ? [['Отключена', 0], ['Только подпись', 1], ['Полная', 2]] : null,
       });
+      el(root, tid(root) + ';pedSSLKeyPassword;ValueControl', { ext: {
+        ...unreadablePassword, get readOnly() { return !copy.UseSSL; },
+      } });
       button(root, tid(root) + ';btnCancel', 'Отмена', () => root.remove());
-      button(root, tid(root) + ';btnApply', 'OK', () => { tls = copy; root.remove(); });
+      button(root, tid(root) + ';btnApply', 'OK', () => {
+        tls = copy;
+        const update = () => { summary = tls.UseSSL ? 'SSL /demo/summary-only.crt' : ''; };
+        if (delaySummary) refreshSummary = update;
+        else update();
+        root.remove();
+      });
     });
     button(wizard, wizardTid + ';DBConnectionWizard;pedDatabasePath;ValueControl;trg_picker', '', () => {
       const root = modal(wizardTid + ';DBConnectionWizard;pedDatabasePath;DatabasePathForm',
         'Строка подключения', 'bg.wizards.connection.view.DatabasePathForm');
-      const path = { server: '', database: '' };
+      const [server = '', database = ''] = draft.DatabasePath.split(':');
+      const path = { server, database };
       editor(root, 'cbxPathServer', path, 'server');
       editor(root, 'txtPathTable', path, 'database');
       button(root, tid(root) + ';btnApply', 'OK', () => {
         draft.DatabasePath = path.database ? path.server + ':' + path.database : path.server;
+        if (delayTitles) setDefaultTitle();
         root.remove();
       });
       button(root, tid(root) + ';btnCancel', 'Отмена', () => root.remove());
@@ -211,13 +262,19 @@ function postgresFixture({ delayTitles = false, resultDelay = 0 } = {}) {
     };
     button(wizard, wizardTid + ';btnTestConnection', 'Тестировать', () => {
       connectionClicks++;
-      if (draft.LoginPrompt) {
+      if (draft.LoginPrompt && nativeTest !== 'defer') {
         password();
         if (nativeTest === 'interrupt-test') throw Error('Opened the prompt before losing the click response');
         return;
       }
       const showResult = () => {
-        if (nativeTest === 'fail') box('Loginom 7.4.2', 'Тестирование соединения', 'OK', undefined, true);
+        if (typeof nativeTest === 'object') {
+          const root = box('Loginom 7.4.2', 'Тестирование соединения', 'OK', undefined, true);
+          const details = button(root, 'msgbox-2;cnt;DetailPanel;btnDetais', 'Подробнее', () => {
+            el(root, 'msgbox-2;cnt;cnt;MessagesView', { text: nativeTest.details });
+            details.setAttribute('aria-expanded', 'true');
+          });
+        } else if (nativeTest === 'fail') box('Loginom 7.4.2', 'Тестирование соединения', 'OK', undefined, true);
         else box('Тестирование соединения', 'Тестирование соединения прошло успешно', 'OK');
       };
       if (!resultDelay) return showResult();
@@ -226,15 +283,22 @@ function postgresFixture({ delayTitles = false, resultDelay = 0 } = {}) {
     });
     button(wizard, wizardTid + ';btnExecute', 'Подключить', () => {
       connectionClicks++;
-      if (draft.LoginPrompt && nativeTest !== 'defer') password();
-      else { done(); setStatus(row, 1); }
+      done();
+      setStatus(row, 1);
     });
-    button(wizard, wizardTid + ';btnDone', 'Готово', done);
+    button(wizard, wizardTid + ';btnDone', 'Готово', () => {
+      if (draft.DatabasePath.endsWith(':65536')) { invalidAddress = true; return; }
+      if (draft.Login === 'invalid_actor') {
+        box('Loginom 7.4.2', 'Invalid login invalid_actor', 'OK', undefined, true);
+        return;
+      }
+      done();
+    });
     button(wizard, wizardTid + ';btnClose', 'Закрыть', () => {
       if (JSON.stringify(draft) === JSON.stringify(row.config) && JSON.stringify(tls) === JSON.stringify(row.tls)) exit();
       else box('Подтвердить', 'Вы действительно хотите закрыть мастер настройки?', 'Да', exit);
     });
-  });
+  }
   const tid = el => el.getAttribute('data-tid');
   const query = document.body.querySelectorAll.bind(document.body);
   document.body.querySelectorAll = css => adapt(css, query);
@@ -259,6 +323,8 @@ function postgresFixture({ delayTitles = false, resultDelay = 0 } = {}) {
       tick += ms;
       pendingTitle?.();
       pendingTitle = undefined;
+      refreshSummary?.();
+      refreshSummary = undefined;
       if (pendingResult && tick >= pendingResult.at) {
         pendingResult.show();
         pendingResult = undefined;
@@ -274,7 +340,8 @@ function postgresFixture({ delayTitles = false, resultDelay = 0 } = {}) {
   };
   const runtime = createActionRuntime({ ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page), onRecord: record => journal.push(record) });
-  return { records, journal, tabbed: () => tabbed, connectionClicks: () => connectionClicks,
+  return { records, journal, inspectorOpen: () => Boolean(inspector),
+    toggleInspector: () => handlers.get(inspectorToggle)(), tabbed: () => tabbed, connectionClicks: () => connectionClicks,
     failOpen: () => { failOpen = true; }, testResult: value => { nativeTest = value; },
     async run(action, parameters) {
       const receipt = await runtime.runStudioOp(op(), { ...request, operation_id: 'postgres-' + ++operation, action, ...parameters });
@@ -404,7 +471,7 @@ test('enforces the effective connection timeout only when testing or connecting'
 });
 
 test('switches between clearing the pool and using a single session', async () => {
-  const f = postgresFixture();
+  const f = postgresFixture({ delaySession: true });
   const created = await f.run('create', { settings: { clear_pool: true } });
   const select = { connection_id: created.output.connection_id };
   const single = await f.run('update', { ...select,
@@ -438,13 +505,18 @@ test('updates and activates an existing card, then disconnects it idempotently',
   assert.equal(updated.output.settings.title, 'PostgreSQL');
   assert.equal(updated.output.settings.connection_string, '');
   assert.equal(updated.output.settings.login_prompt, true);
+  const before = f.connectionClicks();
   const prompt = await f.run('connect', select);
   assert.equal(prompt.status, 'NOT_APPLIED', JSON.stringify(prompt));
   assert.equal(prompt.error.code, 'POSTGRES_PASSWORD_PROMPT_REQUIRED');
+  assert.equal(f.connectionClicks() - before, 1);
+  assert.equal(f.records[0].data.ConnectionStatus, 0);
   f.testResult('defer');
   const active = await f.run('connect', select);
   assert.equal(active.output.active, true);
   assert.equal(active.output.status, 'on');
+  assert.equal(active.output.live_verified, true);
+  assert.equal(f.connectionClicks() - before, 3);
   assert.equal((await f.run('update', select)).error.code, 'POSTGRES_EDIT_UNAVAILABLE');
   const off = await f.run('disconnect', select);
   assert.equal(off.output.active, false);
@@ -481,4 +553,186 @@ test('failed creation rolls back only the provisional blank card', async () => {
   assert.equal(failure.effect_possible, false);
   assert.equal(f.records.length, 1);
   assert.equal(await f.records[0].data.Data.Guid, created.output.connection_id);
+});
+
+test('PG-31 restores the automatic title when only the mode changes', async () => {
+  for (const connection_string of ['', 'pg.example.test:5432:demo']) {
+    const f = postgresFixture({ delayTitles: true });
+    const created = await f.run('create', { settings: { label_mode: 'custom', title: 'Demo', connection_string } });
+    const select = { connection_id: created.output.connection_id };
+    const updated = await f.run('update', { ...select, settings: { label_mode: 'auto' } });
+    assert.equal(updated.status, 'SUCCEEDED', JSON.stringify(updated));
+    assert.equal(updated.output.settings.title, connection_string || 'PostgreSQL');
+    assert.deepEqual((await f.run('read', select)).output.settings, updated.output.settings);
+  }
+});
+
+test('PG-73 refuses activation after a failed connection test', async () => {
+  const f = postgresFixture();
+  const created = await f.run('create');
+  const select = { connection_id: created.output.connection_id };
+  f.testResult({ details: 'SSL certificate verify failed: synthetic_ca' });
+  const refused = await f.run('connect', select);
+  assert.equal(refused.status, 'NOT_APPLIED', JSON.stringify(refused));
+  assert.equal(refused.error.code, 'POSTGRES_CONNECT_TEST_FAILED');
+  assert.match(refused.error.message, /\bssl_cert_verify_failed\b/);
+  assert.deepEqual(refused.output, { test_passed: false, test_error_category: 'ssl_cert_verify_failed' });
+  assert.doesNotMatch(JSON.stringify([refused, f.journal]), /synthetic_ca|certificate verify failed/);
+  assert.equal(f.connectionClicks(), 1);
+  assert.equal(f.records[0].data.ConnectionStatus, 0);
+  assert.deepEqual((await f.run('read', select)).output.settings, created.output.settings);
+});
+
+test('PG-16–19 reads the Studio path dialog and preserves omitted fields', async () => {
+  const f = postgresFixture();
+  const created = await f.run('create', { settings: { connection_string: 'pg.example.test:5432:demo' } });
+  const select = { connection_id: created.output.connection_id };
+  const initial = { initial_server: 'pg.example.test', initial_database: '5432' };
+  const inspected = await f.run('read', { ...select, connection_dialog: { action: 'inspect' } });
+  assert.deepEqual(inspected.output.connection_dialog_state, { ...initial, applied_server: null, applied_database: null });
+  assert.equal(inspected.output.settings.connection_string, 'pg.example.test:5432:demo');
+  const cancelled = await f.run('update', { ...select, connection_dialog: { action: 'cancel', database: 'cancelled_db' } });
+  assert.deepEqual(cancelled.output.connection_dialog_state, inspected.output.connection_dialog_state);
+  assert.equal(cancelled.output.settings.connection_string, inspected.output.settings.connection_string);
+  const applied = await f.run('update', { ...select, connection_dialog: {} });
+  assert.deepEqual(applied.output.connection_dialog_state, {
+    ...initial, applied_server: 'pg.example.test', applied_database: '5432',
+  });
+  assert.equal(applied.output.settings.connection_string, 'pg.example.test:5432');
+  const changed = await f.run('update', { ...select, connection_dialog: { database: 'other_db' } });
+  assert.deepEqual(changed.output.connection_dialog_state, {
+    ...initial, applied_server: 'pg.example.test', applied_database: 'other_db',
+  });
+  assert.equal(changed.output.settings.connection_string, 'pg.example.test:other_db');
+  assert.doesNotMatch(JSON.stringify(f.journal), /pg\.example\.test|other_db|initial_server|applied_database/);
+  await assert.rejects(() => f.run('read', { ...select, connection_dialog: { action: 'inspect', server: '' } }));
+  await assert.rejects(() => f.run('read', { ...select, connection_dialog: {} }));
+});
+
+test('PG-22–24 reports rejected validation and rolls back create and update', async () => {
+  const f = postgresFixture();
+  const created = await f.run('create');
+  const select = { connection_id: created.output.connection_id };
+  const failedCreate = await f.run('create', { settings: { connection_string: 'pg.example.test:65536' } });
+  assert.equal(failedCreate.status, 'NOT_APPLIED', JSON.stringify(failedCreate));
+  assert.equal(failedCreate.error.code, 'POSTGRES_VALIDATION_FAILED');
+  assert.match(failedCreate.error.message, /connection_string/);
+  assert.deepEqual(failedCreate.output.invalid_fields, ['connection_string']);
+  assert.equal(f.records.length, 1);
+  const failedUpdate = await f.run('update', { ...select, settings: { login: 'invalid_actor' } });
+  assert.equal(failedUpdate.status, 'NOT_APPLIED', JSON.stringify(failedUpdate));
+  assert.equal(failedUpdate.error.code, 'POSTGRES_VALIDATION_FAILED');
+  assert.deepEqual(failedUpdate.output.invalid_fields, []);
+  assert.doesNotMatch(JSON.stringify(failedUpdate), /invalid_actor/);
+  assert.deepEqual((await f.run('read', select)).output.settings, created.output.settings);
+});
+
+test('PG-92 and PG-94 read an empty lock timeout and accept numeric infinity', async () => {
+  const f = postgresFixture();
+  const created = await f.run('create', { settings: { lock_timeout: 2147483647 } });
+  assert.equal(created.output.settings.lock_timeout, 'infinite');
+  const select = { connection_id: created.output.connection_id };
+  f.records[0].config.LockTimeout = '';
+  assert.equal((await f.run('read', select)).output.settings.lock_timeout, 'empty');
+  const updated = await f.run('update', { ...select, settings: { comment: 'demo note' } });
+  assert.equal(updated.output.settings.lock_timeout, 'empty');
+});
+
+test('PG-29, PG-32 and PG-33 preserve manual titles across address changes and reopen by GUID', async () => {
+  const f = postgresFixture({ delayTitles: true });
+  const created = await f.run('create');
+  const select = { connection_id: created.output.connection_id };
+  const title = 'Demo ' + 'x'.repeat(4995);
+  const updated = await f.run('update', { ...select, settings: { title, label_mode: 'custom' },
+    connection_dialog: { server: 'pg.example.test:5432', database: 'demo' } });
+  assert.equal(updated.status, 'SUCCEEDED', JSON.stringify(updated));
+  assert.equal(updated.output.settings.title, title);
+  const changed = await f.run('update', { ...select, settings: { title: 'After Tab', connection_string: 'other.example.test:5432' } });
+  assert.equal(changed.output.settings.title, 'After Tab');
+  assert.equal((await f.run('read', select)).output.label, 'After Tab');
+  const empty = await f.run('update', { ...select, settings: { title: '' } });
+  assert.equal(empty.output.settings.title, 'PostgreSQL');
+  assert.equal(empty.output.settings.label_mode, 'custom');
+  await assert.rejects(() => f.run('update', { ...select, settings: { title: title + 'x' } }));
+  await assert.rejects(() => f.run('read', { label: '' }));
+});
+
+test('PG-04, PG-05, PG-38, PG-56 and PG-63 expose inspector and SSL state without reading passwords', async () => {
+  const f = postgresFixture({ delaySummary: true });
+  const created = await f.run('create', { ssl: { use_ssl: true }, settings: { login_prompt: true } });
+  assert.equal(created.status, 'SUCCEEDED', JSON.stringify(created));
+  const select = { connection_id: created.output.connection_id };
+  const enabled = await f.run('read', { ...select, include_properties: true });
+  assert.deepEqual(enabled.output.properties, { quote_setting: '""' });
+  assert.equal(enabled.output.enabled.password, false);
+  assert.equal(enabled.output.enabled.ssl.key_password, true);
+  assert.equal(enabled.output.ssl_summary_present, true);
+  assert.equal(f.inspectorOpen(), false);
+  assert.doesNotMatch(JSON.stringify(enabled), /summary-only/);
+  f.toggleInspector();
+  await f.run('update', { ...select, ssl: { use_ssl: false }, settings: { login_prompt: false } });
+  const disabled = await f.run('read', { ...select, include_properties: true });
+  assert.equal(disabled.output.enabled.password, true);
+  assert.equal(disabled.output.enabled.ssl.key_password, false);
+  assert.equal(disabled.output.ssl_summary_present, false);
+  assert.equal(f.inspectorOpen(), true);
+  await assert.rejects(() => f.run('update', { ...select, include_properties: false }));
+});
+
+test('PG-100 and PG-147 require explicit opt-in to deactivate while opening the wizard', async () => {
+  const f = postgresFixture();
+  const created = await f.run('create');
+  const select = { connection_id: created.output.connection_id };
+  for (const action of ['read', 'update', 'cancel', 'test']) {
+    assert.equal((await f.run('connect', select)).output.status, 'on');
+    const refused = await f.run(action, select);
+    assert.equal(refused.error.code, 'POSTGRES_EDIT_UNAVAILABLE');
+    assert.equal(f.records[0].data.ConnectionStatus, 1);
+    const deactivated = await f.run(action, { ...select, allow_deactivate: true });
+    assert.equal(deactivated.status, 'SUCCEEDED', JSON.stringify(deactivated));
+    assert.equal(deactivated.output.deactivated_for_edit, true);
+    assert.equal(deactivated.output.status, 'off');
+    assert.deepEqual(deactivated.output.settings, created.output.settings);
+  }
+  assert.equal((await f.run('read', { ...select, allow_deactivate: true })).output.deactivated_for_edit, undefined);
+  await assert.rejects(() => f.run('connect', { ...select, allow_deactivate: false }));
+});
+
+test('declines an unexpected edit deactivation prompt without touching the active card', async () => {
+  const f = postgresFixture({ deactivateDuringEdit: true });
+  const created = await f.run('create');
+  const result = await f.run('update', { connection_id: created.output.connection_id });
+  assert.equal(result.error.code, 'POSTGRES_EDIT_UNAVAILABLE');
+  assert.equal(f.records.length, 1);
+  assert.equal(f.records[0].data.ConnectionStatus, 1);
+});
+
+test('test diagnostics expose only a closed category, including when details start collapsed', async () => {
+  const cases = [
+    ['Порт указан неверно', 'invalid_port'],
+    ['could not connect to server: Name or service not known', 'unknown_host'],
+    ['ECONNREFUSED', 'connection_refused'],
+    ['database "private_db" does not exist', 'database_not_found'],
+    ['role "" does not exist', 'missing_login'],
+    ['SCRAM: no password supplied', 'auth_failed'],
+    ['server does not support SSL', 'ssl_unavailable'],
+    ['SSL certificate: IP address mismatch', 'ssl_cert_verify_failed'],
+    ['private key does not match the certificate', 'ssl_key_mismatch'],
+    ['SSL certificate: No such file /demo/private-ca.crt', 'ssl_file_missing'],
+    ['PEM routines: bad decrypt', 'ssl_key_password_required'],
+    ['could not connect to server: timed out', 'timeout'],
+    ['unrecognized error', 'other'],
+  ];
+  const f = postgresFixture();
+  const created = await f.run('create');
+  const select = { connection_id: created.output.connection_id };
+  for (const [message, category] of cases) {
+    f.testResult({ details: message + ' diagnostic_fixture_marker' });
+    const receipt = await f.run('test', select);
+    assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
+    assert.equal(receipt.output.test_passed, false);
+    assert.equal(receipt.output.test_error_category, category);
+    assert.doesNotMatch(JSON.stringify(receipt), /diagnostic_fixture_marker|private_db|private-ca/);
+  }
+  assert.doesNotMatch(JSON.stringify(f.journal), /diagnostic_fixture_marker|private_db|private-ca/);
 });
