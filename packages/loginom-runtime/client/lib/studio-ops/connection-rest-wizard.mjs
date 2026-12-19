@@ -375,10 +375,12 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
   createTextRedactor, createRestTextRedactor, classifyRestURL) {
   const p = task.parameters, patch = p.settings ?? {}, credentials = p.auth;
   const { action, document_id, workflow_id } = p;
-  let handle, initial, target, result, failure, created = false, committed = false;
+  let handle, initial, target, result, failure, cancelBaseline, created = false, committed = false;
   let effect = false, clean = false, restoring = false, secretApplied = false;
+  let resultAcknowledged = false, closeClick;
   const send = (phase, value) => handle.evaluate((dispatch, args) => dispatch(...args), [phase, value]);
   const wait = step => poll(page, Math.min(Date.now() + 4000, task.deadline - (restoring ? 0 : 8000)), step);
+  const waitNetwork = step => poll(page, task.deadline - 8000, step);
   const control = name => send('control', name);
   const requireState = where => wait(async () => await send('where') === where && await send('quiet'));
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
@@ -404,6 +406,8 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
     else await locator[method](options);
   }
 
+  const acknowledgeResult = () => gesture('resultOK', 'click', undefined, () => { resultAcknowledged = true; });
+
   async function toModule() {
     if (await control('crumb')) await gesture('crumb');
     else {
@@ -424,6 +428,7 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
       return false;
     }
     await select(row);
+    closeClick = undefined;
     await gesture('btnConfigConnection');
     const stage = await wait(async () => await send('where') === 'wizard' ? 'wizard'
       : await control('deactivateNo') ? 'deactivate' : null);
@@ -443,14 +448,18 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
     return true;
   }
   async function close() {
-    if (await control('authCancel')) {
-      await gesture('authCancel');
-      await requireState('wizard');
+    if (!closeClick) {
+      if (await control('authCancel')) {
+        await gesture('authCancel');
+        await requireState('wizard');
+      }
+      await gesture('btnClose', 'click', undefined, () => { closeClick = 'btnClose'; });
     }
-    await gesture('btnClose');
-    const stage = await wait(async () => await send('where') === 'list' ? 'list'
-      : await control('closeYes') ? 'confirm' : null);
-    if (stage === 'confirm') await gesture('closeYes');
+    if (closeClick === 'btnClose') {
+      const stage = await wait(async () => await send('where') === 'list' ? 'list'
+        : await control('closeYes') ? 'confirm' : null);
+      if (stage === 'confirm') await gesture('closeYes', 'click', undefined, () => { closeClick = 'closeYes'; });
+    }
     await requireState('list');
   }
 
@@ -512,6 +521,18 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
     const actual = await snapshot();
     await close();
     if (!sameSaved(actual, expected)) throw Error('REST_UNCONFIRMED');
+    return actual;
+  }
+
+  async function verifyCancelled(expected) {
+    cancelBaseline = undefined;
+    const previousEffect = effect;
+    effect = true;
+    const row = await currentRow();
+    if (row.titleVersion !== target.titleVersion || row.status === 'on' ||
+        (target.status !== 'on' && row.status !== target.status)) throw Error('REST_UNCONFIRMED');
+    const actual = await verifySaved(expected);
+    effect = previousEffect;
     return actual;
   }
 
@@ -669,44 +690,45 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
       failure = 'REST_EDIT_UNAVAILABLE';
       return;
     }
-    if (action === 'disconnect') {
-      if (target.status === 'on') {
-        await select(target);
-        await gesture('btnConnect', 'click', undefined, () => { effect = true; });
-        await wait(async () => (await currentRow()).status === 'off');
-      }
+    if (action === 'disconnect' && target.status !== 'on') {
       result = {};
       return;
     }
-    if (p.scope === 'list') {
+    if (p.scope === 'list' || action === 'disconnect') {
       await select(target);
       const testing = action === 'test';
+      const expectedStatus = action === 'disconnect' ? 'off' : 'on';
       await gesture(testing ? 'btnTestConnection' : 'btnConnect', 'click', undefined, () => { effect = true; });
-      const observed = await poll(page, task.deadline - 8000, async () => {
+      const observed = await waitNetwork(async () => {
         const dialog = await send('result');
         if (dialog) return dialog;
         if (!testing && await send('quiet') && (await send('rows'))?.some(row =>
-          row.connection_id === target.connection_id && row.status === 'on')) return { connected: true };
+          row.connection_id === target.connection_id && row.status === expectedStatus)) return { completed: true };
         return null;
       });
-      if (!observed.connected) await gesture('resultOK');
-      if (!testing && !observed.connected) {
-        effect = (await currentRow()).status !== target.status;
-        throw Error('REST_UNCONFIRMED');
+      if (!observed.completed) {
+        await acknowledgeResult();
+        await requireState('list');
+        if (!testing) {
+          effect = (await currentRow()).status !== target.status;
+          throw Error('REST_UNCONFIRMED');
+        }
+        await waitNetwork(async () => (await send('rows'))?.some(row =>
+          row.connection_id === target.connection_id && row.status === (observed.test_passed ? 'off' : 'error')));
       }
-      if (testing) await wait(async () => (await currentRow()).status === (observed.test_passed ? 'off' : 'error'));
       result = testing ? observed : {};
       return;
     }
     if (!await open(target)) return;
     if (action === 'connect') {
       await gesture('btnExecute', 'click', undefined, () => { effect = true; });
-      const stage = await wait(() => send('result'));
+      const stage = await waitNetwork(() => send('result'));
       if (stage !== 'list') {
-        await gesture('resultOK');
+        await acknowledgeResult();
         throw Error('REST_UNCONFIRMED');
       }
-      await wait(async () => (await currentRow()).status === 'on');
+      await waitNetwork(async () => (await send('rows'))?.some(row =>
+        row.connection_id === target.connection_id && row.status === 'on'));
       result = {};
       return;
     }
@@ -716,6 +738,7 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
       result = before;
       return;
     }
+    if (action === 'cancel') cancelBaseline = before;
     const trial = Object.keys(patch).length || credentials || p.refresh_title ? await configure(before) : before;
     if (['create', 'update'].includes(action)) {
       const urlKind = await wait(() => send('urlKind'));
@@ -740,15 +763,15 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
     let tested;
     if (action === 'test') {
       await gesture('btnURLTest', 'click', undefined, () => { effect = true; });
-      tested = await wait(() => send('result'));
-      await gesture('resultOK');
+      tested = await waitNetwork(() => send('result'));
+      await acknowledgeResult();
     }
     await close();
-    if ((await currentRow()).titleVersion !== target.titleVersion) {
-      effect = true;
-      throw Error('REST_UNCONFIRMED');
+    if (action === 'cancel') result = await verifyCancelled(before);
+    else {
+      if ((await currentRow()).titleVersion !== target.titleVersion) throw Error('REST_UNCONFIRMED');
+      result = await verifySaved(before);
     }
-    result = await verifySaved(before);
     delete result.enabled;
     if (tested) Object.assign(result, tested, { tested_settings: trial.settings });
   }
@@ -763,17 +786,24 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
     restoring = true;
     try {
       if (handle) {
-        if (await control('resultOK')) await gesture('resultOK');
+        if (!resultAcknowledged && await control('resultOK')) await acknowledgeResult();
         if (await control('deactivateNo')) await gesture('deactivateNo');
         if (await send('where') === 'wizard') await close();
         if (failure && created && !committed) {
-          if (!same(initial, await rows())) {
-            await select(await wait(newBlank));
-            await gesture('btnDeleteConnection');
-            await gesture('deleteCardYes');
-            await wait(async () => same(initial, await rows()));
+          if (!target) failure = 'REST_UNCONFIRMED';
+          else {
+            if (!same(initial, await rows())) {
+              await select(await wait(newBlank));
+              await gesture('btnDeleteConnection');
+              await gesture('deleteCardYes');
+              await wait(async () => same(initial, await rows()));
+            }
+            effect = false;
           }
-          effect = false;
+        }
+        if (failure && cancelBaseline && await send('where') === 'list') {
+          try { await verifyCancelled(cancelBaseline); }
+          catch { failure = 'REST_UNCONFIRMED'; }
         }
         const row = result && !failure ? await currentRow() : null;
         if (await send('where') === 'list') await toModule();
@@ -794,7 +824,10 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
             provider: 'rest', label: row.label, status: row.status, active: row.status === 'on' });
           if (p.scope) result.scope = p.scope;
           delete result.settingsVersion;
-          if (result.auth && ['create', 'update'].includes(action)) result.auth.secret_applied = secretApplied;
+          if (result.auth) {
+            delete result.auth.version;
+            if (['create', 'update'].includes(action)) result.auth.secret_applied = secretApplied;
+          }
         }
       }
       clean = true;
@@ -847,7 +880,7 @@ function restSurface(task, runtime, guid, spec, redactText, classifyRestURL) {
     return null;
   }
 
-  const settingsVersions = new Map(), titleVersions = new Map();
+  const settingsVersions = new Map(), titleVersions = new Map(), authVersions = new Map();
   let target, submission;
   return async (phase, value) => {
     const controller = card.Controller, current = controller?.Node?.data?.node, view = controller?.FController;
@@ -881,9 +914,9 @@ function restSurface(task, runtime, guid, spec, redactText, classifyRestURL) {
     const owned = modalOverlays && !modalOverlays.foreignDialogs.length && !modalOverlays.menus.length &&
       modalOverlays.blockingMasks.every(mask => where === 'list' && root &&
         mask.matches?.('.bg-mask-message:not(.x-mask):not(.x-mask-msg)') &&
-        (mask === card.el?.dom || mask === root || mask.contains(root)));
+        (mask === card.el?.dom || mask === root));
     const form = owned && ui.native(dialog), title = form?.cfg?.title ?? form?.title;
-    const message = ui.text(form?.msg?.el?.dom ?? dialog);
+    const message = ui.text(form?.msg?.el?.dom ?? exact('msgbox;cnt;cnt;cmp', dialog ?? null) ?? dialog);
     const authWindow = wizard && form?.$className === 'bg.connections.webservice.view.AuthModalWindow' &&
       dialog === exact(authTid) && title === 'Настройка аутентификации' ? dialog : null;
     const normal = form && form === globalThis.Ext.Msg && form.cfg !== submission?.normal;
@@ -891,14 +924,14 @@ function restSurface(task, runtime, guid, spec, redactText, classifyRestURL) {
     const armed = button => submission?.button === button;
     const listTest = where === 'list' && armed('btnTestConnection');
     const wizardTest = wizard && armed('btnURLTest');
-    const testPassed = (wizardTest || listTest) && normal && title === 'Тестирование соединения' &&
-      message === 'Тестирование соединения прошло успешно';
+    const testPassed = normal && message === 'Тестирование соединения прошло успешно' &&
+      ((wizardTest && title === 'Тестирование соединения') || (listTest && title === 'Loginom ' + task.build));
     // ErrorMsg can include native details and server text with credentials. Return known diagnostics only.
     const dialogText = error ? ui.text(dialog) : '';
     const urlError = dialogText.match(/Не указан URL сервиса|Неверный формат URL сервиса/)?.[0];
     const testFailed = error && (listTest || wizardTest);
     const connectFailed = error && ((armed('btnExecute') && (wizard || where === 'list')) ||
-      (where === 'list' && task.parameters.action === 'connect' && armed('btnConnect')));
+      (where === 'list' && ['connect', 'disconnect'].includes(task.parameters.action) && armed('btnConnect')));
     const msg = (button, caption) => {
       const match = new RegExp('^msgbox(?:-\\d+)?;tlb;' + button + '$');
       const el = dialog && ui.one(ui.all('[data-tid]', dialog).filter(node => match.test(tid(node))));
@@ -926,14 +959,14 @@ function restSurface(task, runtime, guid, spec, redactText, classifyRestURL) {
     const [command, name, argument] = Array.isArray(value) ? value : [value];
     if (phase === 'control') {
       if (command === 'resultOK') return (testPassed || testFailed || connectFailed) && msg('ok', 'OK');
-      if (command === 'closeYes' && wizard && armed('btnClose')) {
+      if (command === 'closeYes' && wizard && armed('btnClose') && normal) {
         const confirm = ui.findCloseConfirmDialog({ prep, ownedWizard: wizard });
-        return confirm ? selector(confirm.yesButton) : normal && title === 'Подтвердить' &&
+        return confirm ? selector(confirm.yesButton) : title === 'Подтвердить' &&
           message.includes('Вы действительно хотите закрыть мастер настройки?') && msg('yes', 'Да');
       }
       if (['deactivateNo', 'deactivateYes'].includes(command) && where === 'list' && armed('btnConfigConnection') &&
           normal && title === 'Loginom ' + task.build && message.includes('Настройка узла приведет к его деактивации.')) {
-        return command === 'deactivateNo' ? msg('cancel', 'Нет') : msg('yes', 'Да');
+        return command === 'deactivateNo' ? msg('no', 'Нет') ?? msg('cancel', 'Нет') : msg('yes', 'Да');
       }
       if (command === 'deleteCardYes' && where === 'list' && armed('btnDeleteConnection') &&
           normal && title === 'Удаление подключения' && message === 'Действительно удалить подключение REST-сервис?') {
@@ -976,11 +1009,16 @@ function restSurface(task, runtime, guid, spec, redactText, classifyRestURL) {
     if (phase === 'auth' && authWindow) {
       const auth_mode = state('mode')?.value;
       if (!auth_mode) return null;
+      const username = state('username')?.value;
+      const certPath = state('cert_path')?.value, keyPath = state('key_path')?.value;
+      // Compare non-secret fields in the page and return only the snapshot identity.
+      const key = JSON.stringify([auth_mode, username, certPath, keyPath]);
+      if (!authVersions.has(key)) authVersions.set(key, authVersions.size);
       return {
-        auth_mode, username_set: ['basic', 'user_password'].includes(auth_mode) && Boolean(state('username')?.value),
-        client_cert_configured: auth_mode === 'client_cert_files' &&
-          Boolean(state('cert_path')?.value && state('key_path')?.value),
+        auth_mode, username_set: ['basic', 'user_password'].includes(auth_mode) && Boolean(username),
+        client_cert_configured: auth_mode === 'client_cert_files' && Boolean(certPath && keyPath),
         secret_applied: false,
+        version: authVersions.get(key),
       };
     }
 

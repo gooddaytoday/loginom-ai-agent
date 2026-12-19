@@ -94,7 +94,7 @@ test('accepts a bounded UTF-8 file and refuses symlinks, oversized or malformed 
 });
 
 function restFixture({ refuseFill = false, blockDeactivation = false, skipDeactivation = false, deferExample = false,
-  lock = false, stuckQueueOnTest } = {}) {
+  lock = false, stuckQueueOnTest, failVendorClick = false, deactivationNo = 'cancel' } = {}) {
   const f = createStudioFixture();
   const { document, globals, controller, card, workflow, pkg, components } = f;
   const ref = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref;
@@ -107,6 +107,12 @@ function restFixture({ refuseFill = false, blockDeactivation = false, skipDeacti
   const clicks = new Map(), inputs = new Map(), rows = [], journal = [], paramActions = [];
   let tick = Date.now(), chosen, next = 0, operation = 0, dispatched = 0, pendingTitle, pendingRename, pendingExtract;
   let saved = 0, secretsRead = 0, configureClicks = 0, deactivationRefusals = 0, pendingExample;
+  const deleted = [], attempts = { resultOK: 0, close: 0, closeYes: 0 };
+  let pendingNetwork;
+  const afterNetwork = (delay, complete) => {
+    if (delay) pendingNetwork = { at: tick + delay, complete };
+    else complete();
+  };
   const lockQueue = Symbol('LockQueue');
   let wizardQueue, gridQueue, stuckQueue;
   globals.Date = { now: () => tick };
@@ -124,6 +130,7 @@ function restFixture({ refuseFill = false, blockDeactivation = false, skipDeacti
   const cardRoot = el(document.body, prefix, { className: 'x-panel' });
   const listPanel = el(cardRoot, listTid + ';container', { className: 'x-panel' });
   const listRoot = el(listPanel, listTid);
+  globals.Ext.Msg = { cfg: {} };
   card.el = { dom: cardRoot };
   const shell = controller.FController;
   const viewRoot = FView => ({ FView: { el: { dom: FView } } });
@@ -150,12 +157,16 @@ function restFixture({ refuseFill = false, blockDeactivation = false, skipDeacti
   move(workflow, shell);
 
   const modal = (tid, title, type) => el(document.body, tid, { className: 'x-window', ext: { title, $className: type, modal: true } });
-  function box(title, message, buttons, failed = false, wizardError = failed) {
-    const root = modal('msgbox', title);
+  function box(title, message, buttons, failed = false, wizardError = failed, listSuccess = false) {
+    const root = modal(listSuccess ? null : 'msgbox', title);
     const form = cmp(root);
     form.cfg = { title };
     const heading = wizardError ? 'Тестирование соединения' : message;
-    form.msg = { el: { dom: el(root, 'msgbox;cnt;cnt', { text: heading }) } };
+    if (listSuccess) {
+      assert.equal(root.getAttribute('data-tid'), null);
+      el(root, 'msgbox;cnt;cnt;cmp', { text: heading });
+      root.textContent = title + ' ' + message + ' OK';
+    } else form.msg = { el: { dom: el(root, 'msgbox;cnt;cnt', { text: heading }) } };
     if (failed) {
       error.FMessageBox = form;
       el(root, 'msgbox;cnt;details', { text: message });
@@ -164,6 +175,7 @@ function restFixture({ refuseFill = false, blockDeactivation = false, skipDeacti
     } else globals.Ext.Msg = form;
     for (const [id, label, action] of buttons)
       button(root, 'msgbox;tlb;' + id, label, () => { root.remove(); action?.(); });
+    return form;
   }
   const urlError = url => !url ? 'Не указан URL сервиса'
     : /^https?:\/\/[^/]/i.test(url) && URL.canParse(url) ? null : 'Неверный формат URL сервиса';
@@ -201,7 +213,7 @@ function restFixture({ refuseFill = false, blockDeactivation = false, skipDeacti
     return field;
   }
 
-  function add() {
+  function addBlank() {
     const data = {
       IconCls: 'bg-vendor-icon-restclientconnection', Group: 'REST-сервис', Title: 'REST-сервис',
       ConnectionPath: '', GeneratedTitle: true, ConnectionStatus: 0, Deletable: true,
@@ -219,26 +231,32 @@ function restFixture({ refuseFill = false, blockDeactivation = false, skipDeacti
     });
     rows.push(row);
   }
-  button(listRoot, listTid + ';pnlConnectionsTree;headercontainer;text_Источники_данных>Веб-сервисы>REST-сервис;TreeText', 'REST-сервис', add);
+  button(listRoot, listTid + ';pnlConnectionsTree;headercontainer;text_Источники_данных>Веб-сервисы>REST-сервис;TreeText', 'REST-сервис', () => {
+    addBlank();
+    if (failVendorClick) throw Error('Vendor click did not complete');
+  });
   function listResult(test) {
-    const problem = urlError(chosen.config.url) ?? chosen.listError;
-    if (!test && !problem) {
-      chosen.data.ConnectionStatus = chosen.data.ConnectionStatus === 1 ? 2 : 1;
-      return;
-    }
-    if (test) chosen.data.ConnectionStatus = problem ? 3 : 2;
-    cardRoot.classList.add('bg-mask-message');
-    listRoot.classList.add('bg-mask-message');
-    box(problem ? 'Loginom 7.4.2' : 'Тестирование соединения',
-      problem ?? 'Тестирование соединения прошло успешно', [['ok', 'OK', () => {
-        cardRoot.classList.remove('bg-mask-message');
-        listRoot.classList.remove('bg-mask-message');
-      }]], Boolean(problem), false);
+    const row = chosen;
+    afterNetwork(row.listDelayMs, () => {
+      const problem = urlError(row.config.url) ?? row.listError;
+      if (!test && !problem) {
+        row.data.ConnectionStatus = row.data.ConnectionStatus === 1 ? 2 : 1;
+        return;
+      }
+      if (test) row.data.ConnectionStatus = problem ? 3 : 2;
+      const masks = [cardRoot, listRoot];
+      if (row.foreignParentMask) masks.push(listPanel);
+      for (const mask of masks) mask.classList.add('bg-mask-message');
+      box('Loginom 7.4.2', problem ?? 'Тестирование соединения прошло успешно', [['ok', 'OK', () => {
+        for (const mask of masks) mask.classList.remove('bg-mask-message');
+      }]], Boolean(problem), false, !problem);
+    });
   }
   button(listRoot, listTid + ';tbrActions;btnConnect', 'Подключить', () => listResult(false));
   button(listRoot, listTid + ';tbrActions;btnTestConnection', 'Тестировать', () => listResult(true));
   button(listRoot, listTid + ';tbrActions;btnDeleteConnection', 'Удалить', () =>
     box('Удаление подключения', 'Действительно удалить подключение REST-сервис?', [['yes', 'Удалить', () => {
+      deleted.push(chosen);
       rows.splice(rows.indexOf(chosen), 1);
       chosen.el.remove();
     }]]));
@@ -250,17 +268,17 @@ function restFixture({ refuseFill = false, blockDeactivation = false, skipDeacti
       return open(chosen);
     }
     cardRoot.classList.add('bg-mask-message');
-    listPanel.classList.add('bg-mask-message');
+    listRoot.classList.add('bg-mask-message');
     const backdrop = el(document.body, null, { className: 'x-mask' });
     if (blockDeactivation) el(listRoot, null, { className: 'x-mask-msg', text: 'Загрузка...' });
     const clearMasks = () => {
       cardRoot.classList.remove('bg-mask-message');
-      listPanel.classList.remove('bg-mask-message');
+      listRoot.classList.remove('bg-mask-message');
       backdrop.remove();
     };
     box('Loginom 7.4.2', 'Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел?', [
       ['yes', 'Да', () => { clearMasks(); chosen.data.ConnectionStatus = 0; open(chosen); }],
-      ['cancel', 'Нет', () => { deactivationRefusals++; clearMasks(); }],
+      [deactivationNo, 'Нет', () => { deactivationRefusals++; clearMasks(); }],
     ]);
   });
 
@@ -411,9 +429,16 @@ function restFixture({ refuseFill = false, blockDeactivation = false, skipDeacti
       }
       if (row.statusAfterTest !== undefined) row.data.ConnectionStatus = row.statusAfterTest;
       if (row.missingTestResult) return;
-      const problem = urlError(draft.url) ?? row.wizardTestError;
-      if (problem) box('Loginom 7.4.2', problem, [['ok', 'OK']], true);
-      else box('Тестирование соединения', 'Тестирование соединения прошло успешно', [['ok', 'OK']]);
+      afterNetwork(row.wizardDelayMs, () => {
+        const problem = urlError(draft.url) ?? row.wizardTestError;
+        if (problem) box('Loginom 7.4.2', problem, [['ok', 'OK']], true);
+        else {
+          const previous = globals.Ext.Msg.cfg;
+          const form = box(row.wizardTestTitle ?? 'Тестирование соединения',
+            'Тестирование соединения прошло успешно', [['ok', 'OK']]);
+          if (row.staleWizardTest) form.cfg = previous;
+        }
+      });
     });
     const done = button(wizard, wizardTid + ';btnDone', 'Готово', () => {
       const problem = urlError(draft.url);
@@ -423,15 +448,24 @@ function restFixture({ refuseFill = false, blockDeactivation = false, skipDeacti
         el(wizard, wizardTid + ';btnError', { attrs: { 'data-qtip': problem } });
       }
     });
-    button(wizard, wizardTid + ';btnExecute', 'Подключить', () => { row.data.ConnectionStatus = 1; returnToList(); });
+    button(wizard, wizardTid + ';btnExecute', 'Подключить', () => afterNetwork(row.wizardDelayMs, () => {
+      row.data.ConnectionStatus = 1;
+      returnToList();
+    }));
     button(wizard, wizardTid + ';btnClose', 'Закрыть', () => {
       const discard = () => {
+        row.onDiscard?.(row.config);
         if (row.corruptCachedTitle) row.data.Title = draft.title;
         if (row.statusAfterClose !== undefined) row.data.ConnectionStatus = row.statusAfterClose;
         returnToList();
       };
       if (JSON.stringify(draft) === JSON.stringify(row.config)) discard();
-      else box('Подтвердить', 'Вы действительно хотите закрыть мастер настройки?', [['yes', 'Да', discard]]);
+      else {
+        const previous = globals.Ext.Msg.cfg;
+        const form = box('Подтвердить', 'Вы действительно хотите закрыть мастер настройки?',
+          [['yes', 'Да', () => { attempts.closeYes++; discard(); }]]);
+        if (row.staleClose) form.cfg = previous;
+      }
     });
   }
 
@@ -458,6 +492,11 @@ function restFixture({ refuseFill = false, blockDeactivation = false, skipDeacti
     },
     async waitForTimeout(ms) {
       tick += ms;
+      if (pendingNetwork?.at <= tick) {
+        const { complete } = pendingNetwork;
+        pendingNetwork = undefined;
+        complete();
+      }
       if (wizardQueue !== stuckQueue && wizardQueue?.IsEmpty === false) wizardQueue.IsEmpty = true;
       else if (gridQueue !== stuckQueue && gridQueue?.IsEmpty === false) gridQueue.IsEmpty = true;
       pendingTitle?.();
@@ -477,7 +516,16 @@ function restFixture({ refuseFill = false, blockDeactivation = false, skipDeacti
         const tid = found.getAttribute('data-tid');
         if (tid?.startsWith(wizardTid) && tid !== wizardTid + ';btnClose' && !options.trial)
           assert.ok(wizardQueue?.IsEmpty && gridQueue?.IsEmpty, 'wizard interaction must wait for both queues');
-        if (!options.trial) await (typeof handler === 'function' ? handler : handler[method])();
+        if (options.trial) return;
+        if (tid === 'msgbox;tlb;ok') {
+          attempts.resultOK++;
+          if (chosen?.failResultClick) throw Error('Unknown outcome of OK click');
+        }
+        if (tid === wizardTid + ';btnClose') {
+          attempts.close++;
+          if (chosen?.failCloseClick) throw Error('Unknown outcome of Close click');
+        }
+        await (typeof handler === 'function' ? handler : handler[method])();
       };
       return { click: click('click'), dblclick: click('dblclick'), fill: async value => inputs.get(found)(value),
         async press(key) { if (key === 'Enter') found.commit?.(); } };
@@ -489,7 +537,7 @@ function restFixture({ refuseFill = false, blockDeactivation = false, skipDeacti
       dispatched++;
       return runInNewContext(code, { Date: globals.Date })(page);
     }, onRecord: record => journal.push(record) });
-  return { rows, journal, redactor, paramActions, saves: () => saved, secretsRead: () => secretsRead, dispatches: () => dispatched,
+  return { rows, journal, redactor, paramActions, addBlank, deleted, attempts, saves: () => saved, secretsRead: () => secretsRead, dispatches: () => dispatched,
     configureClicks: () => configureClicks, deactivationRefusals: () => deactivationRefusals,
     async run(action, parameters, { cleanupComplete = true } = {}) {
       const result = await runtime.runStudioOp(op(), { ...request, operation_id: 'rest-' + ++operation, action, ...parameters });
@@ -535,6 +583,120 @@ test('tests and activates an existing REST card through the toolbar without open
   await assert.rejects(() => fixture.run('test', { ...target, settings: {} }), /Invalid arguments/);
   await assert.rejects(() => fixture.run('test', { ...target, auth: { mode: 'none' } }), /Invalid arguments/);
   assert.equal(fixture.configureClicks(), afterUpdate);
+});
+
+test('accepts only a fresh wizard test dialog with the wizard title', async t => {
+  for (const [name, overrides, accepted] of [
+    ['wizard title after a five-second response', { wizardDelayMs: 5000 }, true],
+    ['list title', { wizardTestTitle: 'Loginom 7.4.2' }, false],
+    ['stale configuration', { staleWizardTest: true }, false],
+  ]) {
+    await t.test(name, async () => {
+      const fixture = restFixture();
+      const created = await fixture.run('create', { settings: { base_url: 'https://example.invalid' } });
+      Object.assign(fixture.rows[0], overrides);
+      const result = await fixture.run('test', { connection_id: created.output.connection_id },
+        { cleanupComplete: accepted });
+      assert.equal(result.status, accepted ? 'SUCCEEDED' : 'AMBIGUOUS');
+      assert.equal(result.output.test_passed, accepted ? true : undefined);
+      assert.equal(fixture.attempts.resultOK, Number(accepted));
+    });
+  }
+});
+
+test('waits for delayed list connect and disconnect results and acknowledges each ErrorMsg', async t => {
+  for (const action of ['connect', 'disconnect']) {
+    await t.test(action, async () => {
+      const fixture = restFixture();
+      const created = await fixture.run('create', { settings: { base_url: 'https://example.invalid' } });
+      const row = fixture.rows[0];
+      const target = { connection_id: created.output.connection_id, ...(action === 'connect' ? { scope: 'list' } : {}) };
+      const before = action === 'connect' ? 2 : 1;
+      row.data.ConnectionStatus = before;
+      row.listDelayMs = 5000;
+      row.listError = 'Не удалось установить соединение';
+      const rejected = await fixture.run(action, target);
+      assert.equal(rejected.status, 'NOT_APPLIED', JSON.stringify(rejected));
+      assert.equal(rejected.error.code, 'REST_UNCONFIRMED');
+      assert.equal(row.data.ConnectionStatus, before);
+      assert.equal(fixture.attempts.resultOK, 1);
+
+      delete row.listError;
+      const accepted = await fixture.run(action, target);
+      assert.equal(accepted.status, 'SUCCEEDED', JSON.stringify(accepted));
+      assert.equal(accepted.output.status, action === 'connect' ? 'on' : 'off');
+    });
+  }
+});
+
+test('waits for wizard activation after a five-second network response', async () => {
+  const fixture = restFixture();
+  const created = await fixture.run('create', { settings: { base_url: 'https://example.invalid' } });
+  fixture.rows[0].wizardDelayMs = 5000;
+  const connected = await fixture.run('connect', { connection_id: created.output.connection_id });
+  assert.equal(connected.status, 'SUCCEEDED', JSON.stringify(connected));
+  assert.equal(connected.output.status, 'on');
+});
+
+test('leaves a REST result dialog untouched when a foreign parent mask covers the list', async () => {
+  const fixture = restFixture();
+  const created = await fixture.run('create', { settings: { base_url: 'https://example.invalid' } });
+  Object.assign(fixture.rows[0], { foreignParentMask: true, listError: 'Не удалось установить соединение' });
+  const result = await fixture.run('test', { connection_id: created.output.connection_id, scope: 'list' },
+    { cleanupComplete: false });
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(fixture.attempts.resultOK, 0);
+});
+
+test('does not retry result OK or wizard Close after an uncertain click', async t => {
+  for (const [action, flag, button] of [
+    ['test', 'failResultClick', 'resultOK'], ['read', 'failCloseClick', 'close'],
+  ]) {
+    await t.test(button, async () => {
+      const fixture = restFixture();
+      const created = await fixture.run('create', { settings: { base_url: 'https://example.invalid' } });
+      const before = fixture.attempts[button];
+      fixture.rows[0][flag] = true;
+      const result = await fixture.run(action, { connection_id: created.output.connection_id },
+        { cleanupComplete: false });
+      assert.equal(result.status, 'AMBIGUOUS');
+      assert.equal(fixture.attempts[button] - before, 1);
+    });
+  }
+});
+
+test('leaves a stale close confirmation untouched', async () => {
+  const fixture = restFixture();
+  const created = await fixture.run('create', { settings: { base_url: 'https://example.invalid' } });
+  fixture.rows[0].staleClose = true;
+  const result = await fixture.run('cancel', { connection_id: created.output.connection_id,
+    settings: { comment: 'unsaved draft' },
+  }, { cleanupComplete: false });
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(fixture.attempts.closeYes, 0);
+});
+
+test('keeps a concurrently added blank REST card when the vendor click has no confirmed GUID', async () => {
+  const fixture = restFixture({ failVendorClick: true });
+  const result = await fixture.run('create', { accept_empty: true });
+  assert.equal(fixture.deleted.length, 0);
+  assert.equal(fixture.rows.length, 1);
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.effect_possible, true);
+});
+
+test('rolls back only its confirmed blank REST card after a draft edit fails', async () => {
+  const fixture = restFixture();
+  fixture.addBlank();
+  const existing = fixture.rows[0];
+  const result = await fixture.run('create', { settings: {
+    base_url: 'https://example.invalid', request_content_type: 'text/plain',
+  } });
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.effect_possible, false);
+  assert.deepEqual(fixture.rows, [existing]);
+  assert.equal(fixture.deleted.length, 1);
+  assert.notEqual(fixture.deleted[0], existing);
 });
 
 test('closes the wizard after a network test error and returns only a safe diagnostic', async () => {
@@ -656,8 +818,8 @@ test('leaves the REST card active when a loading mask blocks the deactivation di
 });
 
 test('refuses active REST reads before configuring and declines a late deactivation prompt', async () => {
-  for (const skipDeactivation of [true, false]) {
-    const fixture = restFixture({ skipDeactivation });
+  for (const [skipDeactivation, deactivationNo] of [[true, 'cancel'], [false, 'cancel'], [false, 'no']]) {
+    const fixture = restFixture({ skipDeactivation, deactivationNo });
     const created = await fixture.run('create', { settings: { base_url: 'https://example.invalid' } });
     const selected = { connection_id: created.output.connection_id };
     const row = fixture.rows[0];
@@ -831,6 +993,35 @@ test('waits for wizard queues, clears the timeout and verifies cancellation of U
   const corrupt = await fixture.run('cancel', trial);
   assert.equal(corrupt.status, 'AMBIGUOUS');
   assert.equal(corrupt.error.code, 'REST_UNCONFIRMED');
+});
+
+test('reports exact saved settings and auth drift after cancel without exposing field values', async t => {
+  for (const [field, auth] of [
+    ['comment', { mode: 'none' }],
+    ['username', { mode: 'basic', username: 'fixture-user-before' }],
+    ['cert_path', { mode: 'client_cert_files', cert_path: '/demo/before.crt', key_path: '/demo/before.key' }],
+    ['key_path', { mode: 'client_cert_files', cert_path: '/demo/before.crt', key_path: '/demo/before.key' }],
+  ]) {
+    await t.test(field, async () => {
+      const fixture = restFixture();
+      const created = await fixture.run('create', { settings: {
+        base_url: 'https://example.invalid/saved', comment: 'Bearer fixture-before',
+      }, auth });
+      const row = fixture.rows[0];
+      const changed = 'Bearer fixture-after';
+      row.config.auth.password = 'fixture-unread-password';
+      row.config.auth.token = 'fixture-unread-token';
+      row.config.auth.key_password = 'fixture-unread-key';
+      row.onDiscard = config => { (field === 'comment' ? config : config.auth)[field] = changed; };
+      const result = await fixture.run('cancel', { connection_id: created.output.connection_id,
+        settings: { base_url: 'https://example.invalid/trial' } });
+      assert.equal(result.status, 'AMBIGUOUS', field + ' ' + JSON.stringify(result));
+      assert.equal(result.effect_possible, true, field);
+      assert.deepEqual(result.output, {});
+      assert.equal(fixture.secretsRead(), 0);
+      assert.doesNotMatch(JSON.stringify({ result, journal: fixture.journal }), /fixture-(?:before|after|unread)/);
+    });
+  }
 });
 
 test('primes redaction, never reads the OAuth field, and cleans up a failed secret fill', async t => {
