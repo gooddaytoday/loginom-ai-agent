@@ -110,7 +110,8 @@ export async function finalizeChartExport(operation,outcome) {
     await unlink(join(exportDir,name));
     throw error;
   }
-  operation.verifiedExport={format,button_format:outcome.output.export.button_format,
+  const buttonFormat=outcome.output.export?.button_format;
+  operation.verifiedExport={format,...(buttonFormat!==undefined?{button_format:buttonFormat}:{}),
     file_name:name,relative_path:'chart-exports/'+name,size_bytes:data.length,
     sha256:hash(data),signature_verified:true,temp_cleaned:true};
   return verified();

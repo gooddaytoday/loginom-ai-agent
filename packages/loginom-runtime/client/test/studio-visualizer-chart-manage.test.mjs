@@ -9,6 +9,7 @@ import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {runInNewContext} from 'node:vm';
 import {createActionRuntime} from '../lib/executor.mjs';
+import {beforeChartExport,finalizeChartExport,prepareChartExport} from '../lib/studio-ops/visualizer-chart-export.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 
 test('Dock registers the Chart companion with all lifecycle actions and a bounded description',()=>{
@@ -34,6 +35,25 @@ const files={
 };
 const first='11111111-1111-4111-8111-111111111111';
 const second='22222222-2222-4222-8222-222222222222';
+
+test('finalizeChartExport preserves button_format only when provided',async t=>{
+  const artifacts=await mkdtemp(join(tmpdir(),'chart-export-'));
+  t.after(()=>rm(artifacts,{recursive:true,force:true}));
+  const parameters={format:'png',operation_id:'export-png'};
+  for (const metadata of [{}, {button_format:'png'}]) {
+    const operation={
+      parameters,
+      exportPaths:prepareChartExport(parameters,{artifacts,sessionId:'test-session'}),
+      studioOp:{validateDownload() {}},
+    };
+    await beforeChartExport(operation);
+    await writeFile(operation.exportPaths.tempDownloadPath,files.png);
+    const outcome={status:'SUCCEEDED',output:{export:{format:'png',...metadata}}};
+    assert.equal((await finalizeChartExport(operation,outcome)).status,'SUCCEEDED');
+    assert.equal(Object.hasOwn(operation.verifiedExport,'button_format'),Object.hasOwn(metadata,'button_format'));
+    assert.equal(operation.verifiedExport.button_format,metadata.button_format);
+  }
+});
 
 test('exports all four formats, retries the same operation without downloading, and preserves earlier files',async t=>{
   const f=await fixture(t);
