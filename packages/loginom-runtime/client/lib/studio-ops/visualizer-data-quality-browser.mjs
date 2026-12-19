@@ -101,6 +101,10 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     plan.tab = q.tab ?? tab;
     if (q.action === 'inspect') {
       if (!base.FReadyFlag) return refusal('DQ_NOT_CALCULATED');
+      if (q.detail_mode && q.detail_mode !== modeValue('btnPreviewType')) {
+        const btn = modeButton('btnPreviewType');
+        if (!usable(btn) || !visible(dom(btn))) return refusal('DQ_TAB_UNAVAILABLE');
+      }
       if (q.field) {
         const rows = records(grid('summary')?.getStore?.());
         if (!rows) return null;
@@ -166,6 +170,13 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
   }
   if (step === 'panel') return panelOpen(arg[0]) === arg[1];
   if (step === 'mode') return modeValue(arg[0]) === arg[1];
+  if (step === 'detail_numbers_check') {
+    const rowNo = pressed(detailControl('btnShowRowNo'));
+    const recordNo = pressed(detailControl('btnShowRecNo'));
+    if (rowNo === null || recordNo === null) return null;
+    return (q.show_row_number ?? rowNo) || (q.show_record_number ?? recordNo)
+      ? true : refusal('DQ_SETTING_INVALID');
+  }
   if (step === 'detail_control') return button(detailControl(arg));
   if (step === 'detail_toggle') return pressed(detailControl(arg[0])) === arg[1];
   if (step === 'selection') return selectFields();
@@ -189,10 +200,13 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
   }
   if (step === 'set_search') {
     const input = detailControl('cbbHeaderSearch'), cmp = detailControl('btnHeaderSearch');
-    if (!input || !usable(cmp)) return null;
-    prepare.qualitySearch = {operation: task.operationId, toasts: new Set(overlay.infoToasts)};
-    input.setValue(q.detail_search);
+    if (!input || !cmp) return null;
+    if (input.getValue() !== q.detail_search) input.setValue(q.detail_search);
     need(input.getValue() === q.detail_search, 'Data Quality detail search not set');
+    if (!usable(cmp)) return null;
+    if (prepare.qualitySearch?.operation !== task.operationId) {
+      prepare.qualitySearch = {operation: task.operationId, toasts: new Set(overlay.infoToasts)};
+    }
     if (!visible(dom(modeMenu(cmp)))) cmp.showMenu();
     return true;
   }
@@ -323,9 +337,10 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     }
     for (const {col, show} of changes) if (visibleColumn(col) !== show) col.setHidden(!show);
     const current = sorters.getAt(0);
+    const sorterKey = current?.getProperty?.() ?? current?.getId?.() ?? null;
     const sorted = current
-      ? {column: q.sort?.column ?? current.getProperty(), direction: current.getDirection().toLowerCase()} : null;
-    need(!q.sort || (q.sort.clear ? !current : current?.getProperty() === sortCol.dataIndex
+      ? {column: q.sort?.column ?? sorterKey, direction: current.getDirection().toLowerCase()} : null;
+    need(!q.sort || (q.sort.clear ? !current : (sorterKey === sortCol.dataIndex || sorterKey === id(sortCol))
       && sorted?.direction === q.sort.direction), 'Data Quality sort unconfirmed');
     need(changes.every(({col, show}) => visibleColumn(col) === show), 'Data Quality column visibility unconfirmed');
     const actualColumns = columns(tab).map(col => ({id: id(col), visible: visibleColumn(col)}));
@@ -391,7 +406,7 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     const cmp = native(root), preview = base.FPreviewController;
     const managers = preview?.FViewManagers ?? {};
     const active = managers[preview?.FDetailingType];
-    const views = manager => [manager?.FBrowseView, manager?.FView, manager?.FActiveView, manager];
+    const views = manager => [manager?.FController, manager?.FBrowseView, manager?.FView, manager?.FActiveView, manager];
     return [
       ...views(active), detailControl('grdData')?.ownerCt?.Controller,
       preview?.FBrowseView, preview?.FActiveView, preview?.FView, cmp, cmp?.Controller, cmp?.ownerCt,
@@ -465,7 +480,8 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
       mode, field: selected.field ?? null, metric: selected.metric ?? null,
       columns: limited, columns_truncated: new Set(cols).size > limited.length,
       show_row_number: pressed(detailControl('btnShowRowNo')), show_record_number: pressed(detailControl('btnShowRecNo')),
-      search: q.detail_search ? detailControl('cbbHeaderSearch')?.getValue() ?? null : null,
+      // A requested search already reached a confirmed hit or miss before the snapshot.
+      search: q.detail_search ?? null,
     };
   }
 
@@ -483,12 +499,18 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     if (overlay.dialogs.length || overlay.blockingMasks.length) return null;
     if (step === 'menu_mode') return button(component(menu, modeItem(arg[0], arg[1])));
     if (step === 'search_submit') return button(component(menu, 'btnFind'));
-    if (step === 'search_cancel') return button(component(menu, 'btnSearchCancel'));
-    if (step === 'search_closed') return !visible(menu);
+    if (step === 'search_cancel') {
+      if (!visible(menu)) return {};
+      const point = button(component(menu, 'btnSearchCancel'));
+      return point ? {point} : null;
+    }
+    if (step === 'search_closed') return !visible(menu) && !searchToast();
     const engine = embedded('FBrowseViewSearch')?.FBrowseViewSearch;
     const toast = searchToast();
-    if (toast) return {dismiss: hitPoint(rt.inside(toast, 'toast;p.h;close'))};
-    if (engine?.FSearchParamsCached?.SearchText !== q.detail_search) return null;
-    return {close: button(component(menu, 'btnSearchCancel'))};
+    if (toast) {
+      const dismiss = hitPoint(rt.inside(toast, 'toast;p.h;close'));
+      return dismiss ? {dismiss} : null;
+    }
+    return engine?.FSearchParamsCached?.SearchText === q.detail_search ? {} : null;
   }
 }

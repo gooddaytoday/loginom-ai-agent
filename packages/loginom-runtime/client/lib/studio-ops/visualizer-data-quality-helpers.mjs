@@ -44,7 +44,8 @@ export function projectQualityData(kind, data, config) {
   };
   if (kind === 'detail') return Object.fromEntries(config.map(key => {
     const cell = data[key];
-    const value = cell && typeof cell === 'object' && ('ValueText' in cell || 'IsNull' in cell)
+    const value = cell && typeof cell === 'object'
+      && ('ValueText' in cell || 'IsNull' in cell || 'Style' in cell || 'HorizontalAlignment' in cell)
       ? (cell.IsNull ? null : cell.ValueText ?? null) : cell;
     return [key, json(value)];
   }));

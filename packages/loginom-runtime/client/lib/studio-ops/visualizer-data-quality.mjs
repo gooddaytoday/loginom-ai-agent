@@ -83,6 +83,7 @@ function prepare(request, context) {
   else if (q.output_port.startsWith('Output_DataTree-')) refusal = 'VISUALIZER_TREE_PORT';
   else if (Object.keys(q).some(key => keys.has(key) && !Object.hasOwn(byAction[q.action] ?? {}, key))
     || q.metric && !q.field || q.field && !q.metric && q.tab === 'summary'
+    || q.show_row_number === false && q.show_record_number === false
     || q.detail_page && (q.detail_open === false || q.detail_mode !== 'table')
     || q.selected_fields && [q.select_fields, q.deselect_fields, q.select_all, q.deselect_all].some(Boolean)
     || q.select_all && q.deselect_all
@@ -341,8 +342,14 @@ async function runQuality(page, task, runtime, poll, evaluate, surface, open, se
             await wait('mode', [button, mode]);
           }
         }
-        for (const [value, button] of [[q.show_row_number, 'btnShowRowNo'], [q.show_record_number, 'btnShowRecNo']]) {
-          if (value === undefined || await inspect('detail_toggle', [button, value])) continue;
+        const toggles = [[q.show_row_number, 'btnShowRowNo'], [q.show_record_number, 'btnShowRecNo']]
+          .filter(([value]) => value !== undefined).sort(([a], [b]) => Number(b) - Number(a));
+        if (toggles.length) {
+          const numbers = await wait('detail_numbers_check');
+          if (numbers.refusal) return await refuse(numbers.refusal, true);
+        }
+        for (const [value, button] of toggles) {
+          if (await inspect('detail_toggle', [button, value])) continue;
           await click('detail_control', button, true);
           await wait('detail_toggle', [button, value]);
         }
@@ -352,8 +359,8 @@ async function runQuality(page, task, runtime, poll, evaluate, surface, open, se
           await click('search_submit');
           const search = await wait('search_state');
           if (search.dismiss) await mouse(search.dismiss);
-          if (search.close) await mouse(search.close);
-          if (!search.close && !await inspect('search_closed')) await click('search_cancel');
+          const cancel = await wait('search_cancel');
+          if (cancel.point) await mouse(cancel.point);
           await wait('search_closed');
         }
         const current = await wait('detail_paging');

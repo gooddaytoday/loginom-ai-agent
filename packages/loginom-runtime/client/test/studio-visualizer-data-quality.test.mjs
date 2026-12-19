@@ -189,6 +189,18 @@ test('refuses a result tab when the chained source is incomplete', async () => {
   assert.equal(result.error.message, 'VISUALIZER_PREFLIGHT (stage=snapshot)');
 });
 
+test('sorts and clears custom Studio sorters in both ChainedStore tabs', async () => {
+  const ui = qualityFixture({ready: true, chainedTabs: true, customSorters: true});
+  for (const [tab, column, direction] of [
+    ['continuous', 'qvitMean', 'asc'], ['discrete', 'qvitNullCount', 'desc'],
+  ]) {
+    const {view_layout} = succeeded(await ui.run({action: 'view', tab, sort: {column, direction}})).output;
+    assert.deepEqual(view_layout.sort, {column, direction});
+    const {view_layout: cleared} = succeeded(await ui.run({action: 'view', tab, sort: {clear: true}})).output;
+    assert.equal(cleared.sort, null);
+  }
+});
+
 test('view switches units, sorts and clears in Index order, and checks column and panel state', async () => {
   const ui = qualityFixture({ready: true});
   const sorted = succeeded(await ui.run({
@@ -264,10 +276,81 @@ test('finds detail search and paging through the active view manager and grid ow
   assert.equal(output.detail.page, 2);
   assert.equal(output.detail.row_count, 3);
   assert.deepEqual(output.detail.rows, [{Text: 'Third', Amount: '0,00'}]);
+  assert.equal(ui.searchOverlaysOpen(), false);
   for (const mode of ['form', 'statistics']) {
     const {output} = succeeded(await ui.run({action: 'inspect', detail_mode: mode}));
     assert.equal(output.detail.mode, mode);
   }
+});
+
+test('confirms a detail search miss and closes both the toast and the menu', async () => {
+  const ui = qualityFixture({ready: true, managedDetail: true, searchMiss: true});
+  const result = await ui.run({action: 'inspect', detail_search: 'missing', return_to_scenario: true});
+  const {detail} = succeeded(result).output;
+  assert.equal(detail.search, 'missing');
+  assert.deepEqual(detail.rows, [{Text: null, Amount: '0,00'}]);
+  assert.equal(ui.searches(), 1);
+  assert.equal(ui.searchOverlaysOpen(), false);
+  assert.equal(ui.onGraph(), true);
+  assert.equal(result.cleanup_complete, true);
+});
+
+test('refuses unavailable detail modes before selecting a field or opening the panel', async () => {
+  const ui = qualityFixture({ready: true, hiddenPreviewType: true});
+  for (const detail_mode of ['form', 'statistics']) {
+    const result = await ui.run({action: 'inspect', field: 'Text', metric: 'qvitNullCount', detail_mode});
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.error.code, 'DQ_TAB_UNAVAILABLE');
+    assert.equal(result.effect_possible, false);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(ui.detailMenuOpen(), false);
+  }
+  assert.deepEqual(ui.metricClicks, []);
+  const {output} = succeeded(await ui.run({action: 'read'}));
+  assert.equal(output.active_tab, 'summary');
+  assert.equal(output.detail_open, false);
+  const table = succeeded(await ui.run({action: 'inspect', detail_mode: 'table'})).output;
+  assert.equal(table.detail.mode, 'table');
+});
+
+test('refuses to disable both detail number columns before making changes', async () => {
+  const ui = qualityFixture({ready: true});
+  const result = await ui.run({action: 'inspect', show_row_number: false, show_record_number: false});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'DQ_SETTING_INVALID');
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(succeeded(await ui.run({action: 'read'})).output.detail_open, false);
+});
+
+test('refuses to disable the only active detail number column', async () => {
+  const ui = qualityFixture({ready: true});
+  const first = await ui.run({action: 'inspect', show_row_number: false});
+  assert.equal(first.status, 'FAILED', JSON.stringify(first));
+  assert.equal(first.error.code, 'DQ_SETTING_INVALID');
+  assert.equal(first.cleanup_complete, true);
+  const retry = await ui.run({action: 'inspect', show_row_number: false});
+  assert.equal(retry.status, 'NOT_APPLIED', JSON.stringify(retry));
+  assert.equal(retry.error.code, 'DQ_SETTING_INVALID');
+  assert.equal(retry.effect_possible, false);
+  assert.equal(retry.cleanup_complete, true);
+});
+
+test('enables the other detail number column before disabling the active one', async () => {
+  const ui = qualityFixture({ready: true});
+  for (const show_row_number of [false, true]) {
+    const {detail} = succeeded(await ui.run({
+      action: 'inspect', show_row_number, show_record_number: !show_row_number,
+    })).output;
+    assert.equal(detail.show_row_number, show_row_number);
+    assert.equal(detail.show_record_number, !show_row_number);
+  }
+});
+
+test('serializes a style-only detail cell as null', async () => {
+  const ui = qualityFixture({ready: true, detailValues: [{HorizontalAlignment: 2, Style: 2}]});
+  const {detail} = succeeded(await ui.run({action: 'inspect', detail_open: true})).output;
+  assert.deepEqual(detail.rows, [{Text: null, Amount: '0,00'}]);
 });
 
 test('inspect scopes metric clicks to the active result grid and keeps the two panels independent', async () => {
@@ -503,7 +586,8 @@ function qualityFixture({
   ready = false, startOnGraph = false, selectedWithHiddenLauncher = false,
   stallCalculation = false, failCalculation = false, overviewMask = false, extraMask,
   detailValues = [null], bufferedDetail, managedDetail = false, failDetailMode = false, stuckDetailMenu = false,
-  failSearch, stallReturn = false, deferredSettings = false, chainedTabs = false, overviewTotal, offsetTabs = false,
+  failSearch, searchMiss = false, stallReturn = false, deferredSettings = false, chainedTabs = false, overviewTotal, offsetTabs = false,
+  customSorters = false, hiddenPreviewType = false,
 } = {}) {
   const ui = createStudioFixture();
   const {document, controller, workflow, workspaceContext, addElement, components, prepReceipt} = ui;
@@ -558,7 +642,11 @@ function qualityFixture({
       indexOf: row => collection.items.indexOf(row),
       getSorters: () => ({getAt: () => current, removeAll: () => {current = undefined;}}),
       sort: (key, direction) => {
-        current = {getProperty: () => key, getDirection: () => direction};
+        current = {
+          getProperty: () => customSorters && key !== 'Index' ? null : key,
+          getId: () => key,
+          getDirection: () => direction,
+        };
         collection.items.sort((a, b) => (direction === 'ASC' ? 1 : -1) * (a.data.Index - b.data.Index));
       },
     };
@@ -616,7 +704,7 @@ function qualityFixture({
     let nameCell;
     if (tab === 'discrete') {
       histogramColumn = column(tab, 'qvitHistogram');
-      cols.push(nameColumn, histogramColumn);
+      cols.push(nameColumn, histogramColumn, column(tab, 'qvitNullCount'));
     }
     items[btn] = makeButton(btn, () => {
       if (offsetTabs) tabFrames = 3;
@@ -715,7 +803,7 @@ function qualityFixture({
   const detail = items.pnlPreview.el.dom, histogram = items.pnlHistogram.el.dom;
   const searchEngine = {};
   const allDetailRows = detailValues.map(Text => rec({
-    Text: {ValueText: Text ?? 'Пустое', IsNull: Text === null},
+    Text: Text && typeof Text === 'object' ? Text : {ValueText: Text ?? 'Пустое', IsNull: Text === null},
     Amount: {ValueText: '0,00', IsNull: false},
   }));
   const proxy = {FPageIndex: 0, FPageSize: 2, FTotalRowCount: allDetailRows.length};
@@ -753,7 +841,7 @@ function qualityFixture({
       FDetailingType: 1,
       FViewManagers: {
         0: {FBrowseView: {FBrowseViewSearch: {}}},
-        1: {FView: {FBrowseViewSearch: searchEngine, FBrowseViewDataProxyController: proxy}},
+        1: {FController: {FBrowseViewSearch: searchEngine}, FView: {FBrowseViewDataProxyController: proxy}},
       },
     };
   }
@@ -763,26 +851,36 @@ function qualityFixture({
     getStore: () => detailStore,
     getColumnManager: () => ({getColumns: () => [{dataIndex: 'Text'}, {dataIndex: 'Amount'}]}),
   });
-  for (const key of ['btnShowRowNo', 'btnShowRecNo']) {
-    const button = makeButton(key, () => {button.pressed = !button.pressed;}, detail);
+  const rowNo = makeButton('btnShowRowNo', () => toggleNumber(rowNo), detail, {pressed: true, disabled: true});
+  const recNo = makeButton('btnShowRecNo', () => toggleNumber(recNo), detail);
+  function toggleNumber(button) {
+    assert.equal(Boolean(button.disabled), false);
+    button.pressed = !button.pressed;
+    rowNo.disabled = !recNo.pressed;
+    recNo.disabled = !rowNo.pressed;
   }
   let query, searchFeedback, searches = 0;
-  make(embedded, 'cbbHeaderSearch', {getValue: () => query, setValue: value => {query = value;}});
+  make(embedded, 'cbbHeaderSearch', {getValue: () => query, setValue(value) {
+    query = value;
+    searchButton.disabled = !value;
+  }});
   const searchMenu = addElement(document.body, 'div', {className: 'x-menu'});
   searchMenu.style.display = 'none';
-  makeButton('btnHeaderSearch', undefined, embedded, {
+  const searchButton = makeButton('btnHeaderSearch', undefined, embedded, {
+    disabled: true,
     showMenu: () => {searchMenu.style.display = '';},
     getMenu: () => ({el: {dom: searchMenu}}),
   });
   makeButton('btnFind', () => {
     searches++;
-    if (failSearch) {
+    if (failSearch || searchMiss) {
       const modal = failSearch === 'message';
       searchFeedback = addElement(document.body, 'div', modal
-        ? {tid: 'msgbox', className: 'x-message-box'} : {className: 'x-window bg-notify-msg-color-info'});
+        ? {tid: 'msgbox', className: 'x-message-box'} : {tid: 'toast', className: 'x-window bg-notify-msg-color-info'});
       searchFeedback.textContent = 'Совпадений не найдено';
       makeButton(modal ? 'msgbox;tlb;ok' : 'toast;p.h;close', () => searchFeedback.remove(), searchFeedback);
-      throw Error('Search click failed');
+      if (failSearch) throw Error('Search click failed');
+      return;
     }
     searchEngine.FSearchParamsCached = {SearchText: query};
   }, searchMenu);
@@ -813,6 +911,7 @@ function qualityFixture({
     return cmp;
   };
   items.btnPreviewType = makeMode('btnPreviewType', QUALITY.detailModes, detail);
+  if (hiddenPreviewType) items.btnPreviewType.el.dom.style.display = 'none';
   makeMode('btnHistogramDisplayType', QUALITY.histogramModes, histogram);
   const saved = new Map([
     ...QUALITY.indicators.map((id, i) => ['cntIndicators;' + id, i < 15 || i > 19]),

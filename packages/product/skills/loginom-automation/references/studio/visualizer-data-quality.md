@@ -41,9 +41,11 @@ Set `action` to one of the following.
   `metric` for a field selects its histogram. With `histogram_open: true`,
   the field's histogram also opens when its indicator column is hidden.
   Open or close either panel
-  with `detail_open` or `histogram_open`. Use `detail_mode: "table"`,
-  `"form"` or `"statistics"` and use `show_row_number`,
-  `show_record_number` or `detail_search` in the embedded table. For a
+  with `detail_open` or `histogram_open`. Studio 7.4.2 exposes only
+  `detail_mode: "table"` in Data Quality. Requests for `"form"` or
+  `"statistics"` return `NOT_APPLIED / DQ_TAB_UNAVAILABLE`.
+  Use `show_row_number`, `show_record_number` or `detail_search` in the
+  embedded table. Keep at least one numbering column enabled. For a
   discrete histogram, set `histogram_mode` to `all`, `frequent`, `rare`
   or `frequent_and_rare`. An unavailable indicator or empty detail result
   can return zero rows.
