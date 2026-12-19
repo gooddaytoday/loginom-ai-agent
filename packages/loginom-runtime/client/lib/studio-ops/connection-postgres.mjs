@@ -639,9 +639,13 @@ function postgresSurface(task, runtime, guid, safeAddress, fields) {
     const wizard = where === 'wizard' ? exact(wizardTid) : null, root = view?.FView?.el?.dom;
     const overlays = ui.classifyOverlays();
     const [dialog] = overlays.dialogs;
-    const maskedRoot = wizard ?? root?.closest?.('.bg-mask-message:not(.x-mask):not(.x-mask-msg)') ?? root;
+    const rootMask = '.bg-mask-message:not(.x-mask):not(.x-mask-msg)';
+    const cardRoot = card?.el?.dom;
+    const ownedWizard = where === 'list' && cardRoot?.matches?.(rootMask)
+      ? cardRoot
+      : wizard ?? root?.closest?.(rootMask) ?? root;
     const owned = dialog && overlays.dialogs.length === 1 &&
-      !ui.classifyOverlays({ ownedWizard: maskedRoot, expectedModal: dialog }).hasBlockingOverlay;
+      !ui.classifyOverlays({ ownedWizard, expectedModal: dialog }).hasBlockingOverlay;
     const form = owned && ui.native(dialog), title = form?.cfg?.title ?? form?.title;
     const sslForm = wizard && form?.$className === 'bg.wizards.connection.view.SSLParamsForm' &&
       dialog === exact(wizardTid + ';SSLParamsForm') && title === 'Настройки SSL';
@@ -716,7 +720,7 @@ function postgresSurface(task, runtime, guid, safeAddress, fields) {
         const el = field(name), cmp = ui.native(el);
         if (!enabled(cmp)) return false;
         if (cmp.isValid?.() === false || cmp.getActiveErrors?.()?.length > 0) return true;
-        const container = el.closest('.propedit, .x-form-item');
+        const container = el.closest('.propedit') ?? el.closest('.x-form-item');
         return container && ui.all('.x-form-invalid-icon[data-errorqtip], .x-form-error-msg[data-errorqtip]', container)
           .some(icon => icon.getAttribute('data-errorqtip')?.trim());
       });
@@ -749,7 +753,11 @@ function postgresSurface(task, runtime, guid, safeAddress, fields) {
       if (value === 'resultDetails') return detailsButton && !ui.visible(details) &&
         detailsButton.getAttribute('aria-expanded') !== 'true' && selector(detailsButton);
       if (deactivateModal && value === 'deactivateNo') return msg('cancel', 'Нет');
-      if (deactivateModal && value === 'deactivateYes') return msg('yes', 'Да');
+      if (deactivateModal && value === 'deactivateYes') {
+        const [record, ...others] = ext.GetSelectedGridRecords(view.ListView) ?? [];
+        return record && !others.length && await id(record.data.Data) === target &&
+          postgres(record.data) && status(record.data) === 'on' && msg('yes', 'Да');
+      }
       if (value === 'validationOK') return validationModal && msg('ok', 'OK');
       if (value === 'resultOK') return (passed || failed) && msg('ok', 'OK');
       if (value === 'confirm') return wizard && messageBox && submission?.button === 'btnClose' && form === globalThis.Ext.Msg &&

@@ -36,15 +36,19 @@ test('rejects credentials, unsafe SSL paths, read-only patches and inapplicable 
   assert.throws(() => op().prepare({ ...request, action: 'create' }, createStudioFixture({ readOnly: true }).workspaceContext));
 });
 
-function postgresFixture({ delayTitles = false, delaySession = false, resultDelay = 0, deactivateDuringEdit = false } = {}) {
+function postgresFixture({
+  delayTitles = false, delaySession = false, resultDelay = 0, deactivateDuringEdit = false,
+  tabMask = false, changeSelection = false, foreignOverlay,
+} = {}) {
   const f = createStudioFixture();
-  const { document, globals, controller, workflow, pkg, components } = f;
+  const { document, globals, controller, workflow, pkg, components, card } = f;
   const ref = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref;
   ref.navigation_path = [{ label: 'Module A' }, { label: 'Scenario' }];
   const prefix = ref.prefix, listTid = prefix + ';ConnectionsViewWizard', wizardTid = prefix + ';WizardModelConnectionForm';
   const module = { ParentNode: pkg, FWorkflowNode: workflow, FConnectionsNode: {} }, connections = module.FConnectionsNode;
   workflow.ParentNode = module;
   const handlers = new Map(), fields = new Map(), records = [], journal = [];
+  const deactivationClicks = { yes: 0, no: 0 };
   let tick = Date.now(), chosen, next = 0, operation = 0, tabbed = 0, nativeTest = 'pass', failOpen = false, pendingTitle;
   let connectionClicks = 0, pendingResult, interruptClose = false;
   globals.Date = { now: () => tick };
@@ -58,6 +62,8 @@ function postgresFixture({ delayTitles = false, delaySession = false, resultDela
     return node;
   };
   const moduleRoot = el(document.body, 'module'), listRoot = el(document.body, listTid);
+  const tabPanel = el(document.body, prefix);
+  card.el = { dom: tabPanel };
   const scenarioView = controller.FController;
   const moduleView = { FView: { el: { dom: moduleRoot } } };
   const render = { getNode: record => record.element, getRecord: element => records.find(record => record.element === element) };
@@ -176,18 +182,25 @@ function postgresFixture({ delayTitles = false, delaySession = false, resultDela
     if (failOpen) return;
     if (row.data.ConnectionStatus === 1 || (deactivateDuringEdit && operation > 1)) {
       if (deactivateDuringEdit) setStatus(row, 1);
-      listRoot.classList.add('bg-mask-message');
-      const backdrop = el(listRoot, undefined, { className: 'x-mask' });
+      const masked = tabMask ? tabPanel : listRoot;
+      masked.classList.add('bg-mask-message');
+      const backdrop = el(masked, undefined, { className: 'x-mask' });
       const unmask = () => {
         backdrop.remove();
-        listRoot.classList.remove('bg-mask-message');
+        masked.classList.remove('bg-mask-message');
       };
       const root = box('Loginom 7.4.2', 'Настройка узла приведет к его деактивации. Продолжить?', 'Да', () => {
+        deactivationClicks.yes++;
         unmask();
         setStatus(row, 2);
         openWizard(row);
       });
-      button(root, 'msgbox;tlb;cancel', 'Нет', () => { root.remove(); unmask(); });
+      button(root, 'msgbox;tlb;cancel', 'Нет', () => {
+        deactivationClicks.no++;
+        root.remove();
+        unmask();
+      });
+      if (foreignOverlay) el(document.body, undefined, { className: foreignOverlay });
       return;
     }
     openWizard(row);
@@ -217,8 +230,8 @@ function postgresFixture({ delayTitles = false, delaySession = false, resultDela
       const pick = name === 'cbxConnectionTitleMode' ? [['Автоматическая метка', true], ['Пользовательская метка', false]]
         : name === 'LockTimeout' ? [['По умолчанию', -1], ['∞', 2147483647]] : null;
       const suffix = /^(fld|cbx)/.test(name) ? name : 'ped' + name + ';ValueControl';
-      const parent = name === 'DatabasePath'
-        ? el(wizard, wizardTid + ';DBConnectionWizard;pedDatabasePath', { className: 'propedit' })
+      const parent = ['DatabasePath', 'Login'].includes(name)
+        ? el(wizard, wizardTid + ';DBConnectionWizard;ped' + name, { className: 'propedit' })
         : wizard;
       const input = editor(parent, parent === wizard ? 'DBConnectionWizard;' + suffix : 'ValueControl', draft, name, {
         choices: pick, disabled: name === 'WithoutClient', numeric: name.endsWith('Timeout'),
@@ -229,6 +242,7 @@ function postgresFixture({ delayTitles = false, delaySession = false, resultDela
       if (name === 'BusyTimeout')
         Object.defineProperty(cmp(input.parentElement), 'disabled', { get: () => !draft.SingleConnectionMode });
       if (name === 'DatabasePath') {
+        input.parentElement.classList.add('x-form-item');
         Object.assign(cmp(input.parentElement), { isValid: () => true, getActiveErrors: () => [] });
         input.tab = () => {
           if (draft.cbxConnectionTitleMode || delayTitles) setDefaultTitle();
@@ -311,10 +325,12 @@ function postgresFixture({ delayTitles = false, delaySession = false, resultDela
       setStatus(row, 1);
     });
     button(wizard, wizardTid + ';btnDone', 'Готово', () => {
-      if (/:(?:65536|-1|abc):demo$/.test(draft.DatabasePath)) {
-        const propEdit = wizard.querySelectorAll('.propedit')[0];
-        const icon = el(propEdit, undefined, { className: 'x-form-error-msg x-form-invalid-icon' });
-        icon.setAttribute('data-errorqtip', '<ul class="x-list-plain"><li>Порт указан неверно</li></ul>');
+      const invalidPort = /:(?:65536|-1|abc):demo$/.test(draft.DatabasePath);
+      if (invalidPort || draft.Login === 'invalid_neighbor') {
+        const propTid = wizardTid + ';DBConnectionWizard;ped' + (invalidPort ? 'DatabasePath' : 'Login');
+        const propEdit = wizard.querySelectorAll('[data-tid=' + JSON.stringify(propTid) + ']')[0];
+        const message = invalidPort ? 'Порт указан неверно' : 'Укажите имя пользователя';
+        el(propEdit, undefined, { className: 'x-form-invalid-icon', attrs: { 'data-errorqtip': '<ul><li>' + message + '</li></ul>' } });
         return;
       }
       if (draft.Login === 'invalid_actor') {
@@ -368,20 +384,25 @@ function postgresFixture({ delayTitles = false, delaySession = false, resultDela
         : document.querySelectorAll(byId);
       const node = candidates.find(node => node.checkVisibility());
       assert.ok(node, selector);
-      const click = async options => { if (!options.trial) await handlers.get(node)(); };
+      const click = async options => {
+        if (!options.trial) return handlers.get(node)();
+        if (changeSelection && tid(node) === 'msgbox;tlb;yes' && chosen?.data.ConnectionStatus === 1)
+          chosen = records.find(record => record !== chosen);
+      };
       return { click, dblclick: click, fill: async value => fields.get(node)(value), focus: async () => {}, press: async () => node.tab?.() };
     },
   };
   const runtime = createActionRuntime({ ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page), onRecord: record => journal.push(record) });
-  return { records, journal, inspectorOpen: () => Boolean(inspector), inspectorExpands: () => inspectorExpands,
+  return { records, journal, deactivationClicks, inspectorOpen: () => Boolean(inspector), inspectorExpands: () => inspectorExpands,
     toggleInspector: () => handlers.get(inspectorToggle)(), tabbed: () => tabbed, connectionClicks: () => connectionClicks,
     interruptClose: () => { interruptClose = true; },
     failOpen: () => { failOpen = true; }, testResult: value => { nativeTest = value; },
-    async run(action, parameters) {
+    async run(action, parameters, { cleanup = true } = {}) {
       const receipt = await runtime.runStudioOp(op(), { ...request, operation_id: 'postgres-' + ++operation, action, ...parameters });
+      assert.equal(receipt.cleanup_complete, cleanup, JSON.stringify(receipt));
+      if (!cleanup) return receipt;
       assert.equal(controller.Node.data.node, workflow);
-      assert.equal(receipt.cleanup_complete, true, JSON.stringify(receipt));
       assert.equal(document.querySelectorAll('.x-window').filter(node => node.checkVisibility()).length, 0);
       return receipt;
     },
@@ -779,6 +800,102 @@ test('PG-100 and PG-147 require explicit opt-in to deactivate while opening the 
   }
   assert.equal((await f.run('read', { ...select, allow_deactivate: true })).output.deactivated_for_edit, undefined);
   await assert.rejects(() => f.run('connect', { ...select, allow_deactivate: false }));
+});
+
+test('B4 attributes nested inline validation to the owning PostgreSQL property', async () => {
+  const f = postgresFixture();
+  const created = await f.run('create', { settings: { connection_string: 'pg.example.test:5432:demo' } });
+  const select = { connection_id: created.output.connection_id };
+  const settings = { connection_string: 'pg.example.test:65536:demo' };
+
+  const failedCreate = await f.run('create', { settings });
+  assert.equal(failedCreate.status, 'NOT_APPLIED', JSON.stringify(failedCreate));
+  assert.equal(failedCreate.error.code, 'POSTGRES_VALIDATION_FAILED');
+  assert.deepEqual(failedCreate.output.invalid_fields, ['connection_string']);
+  assert.equal(f.records.length, 1);
+
+  const failedUpdate = await f.run('update', { ...select, settings });
+  assert.equal(failedUpdate.status, 'NOT_APPLIED', JSON.stringify(failedUpdate));
+  assert.equal(failedUpdate.error.code, 'POSTGRES_VALIDATION_FAILED');
+  assert.deepEqual(failedUpdate.output.invalid_fields, ['connection_string']);
+  assert.deepEqual((await f.run('read', select)).output.settings, created.output.settings);
+
+  const neighbor = await f.run('update', { ...select, settings: { login: 'invalid_neighbor' } });
+  assert.equal(neighbor.error.code, 'POSTGRES_VALIDATION_FAILED');
+  assert.deepEqual(neighbor.output.invalid_fields, ['login']);
+
+  assert.equal((await f.run('connect', select)).output.status, 'on');
+  const deactivated = await f.run('update', { ...select, settings, allow_deactivate: true });
+  assert.equal(deactivated.status, 'FAILED', JSON.stringify(deactivated));
+  assert.equal(deactivated.error.code, 'POSTGRES_VALIDATION_FAILED');
+  assert.deepEqual(deactivated.output.invalid_fields, ['connection_string']);
+  assert.equal(deactivated.output.deactivated_for_edit, true);
+  const read = await f.run('read', select);
+  assert.equal(read.output.status, 'off');
+  assert.deepEqual(read.output.settings, created.output.settings);
+});
+
+test('C10/B2 handles the tab panel mask and verifies the selected card before confirming', async t => {
+  await t.test('confirms with explicit consent and reads the unchanged settings afterward', async () => {
+    const f = postgresFixture({ tabMask: true });
+    const created = await f.run('create');
+    const select = { connection_id: created.output.connection_id };
+    assert.equal((await f.run('connect', select)).output.status, 'on');
+
+    const cancelled = await f.run('cancel', { ...select, allow_deactivate: true, settings: { comment: 'unsaved edit' } });
+    assert.equal(cancelled.status, 'SUCCEEDED', JSON.stringify(cancelled));
+    assert.equal(cancelled.output.deactivated_for_edit, true);
+    assert.deepEqual(f.deactivationClicks, { yes: 1, no: 0 });
+    const read = await f.run('read', select);
+    assert.equal(read.status, 'SUCCEEDED');
+    assert.equal(read.output.status, 'off');
+    assert.deepEqual(read.output.settings, created.output.settings);
+  });
+
+  await t.test('declines the prompt when the card becomes active during opening', async () => {
+    const f = postgresFixture({ tabMask: true, deactivateDuringEdit: true });
+    const created = await f.run('create');
+    const refused = await f.run('cancel', { connection_id: created.output.connection_id, allow_deactivate: false });
+    assert.equal(refused.status, 'NOT_APPLIED', JSON.stringify(refused));
+    assert.equal(refused.error.code, 'POSTGRES_EDIT_UNAVAILABLE');
+    assert.deepEqual(f.deactivationClicks, { yes: 0, no: 1 });
+    assert.equal(f.records[0].data.ConnectionStatus, 1);
+  });
+
+  await t.test('declines when the selection changes to another active card during the trial click', async () => {
+    const f = postgresFixture({ tabMask: true, changeSelection: true });
+    const other = await f.run('create', { settings: { comment: 'other card' } });
+    assert.equal((await f.run('connect', { connection_id: other.output.connection_id })).output.status, 'on');
+    const created = await f.run('create');
+    const select = { connection_id: created.output.connection_id };
+    assert.equal((await f.run('connect', select)).output.status, 'on');
+
+    const refused = await f.run('read', { ...select, allow_deactivate: true });
+    assert.deepEqual(f.deactivationClicks, { yes: 0, no: 1 });
+    assert.deepEqual(f.records.map(record => record.data.ConnectionStatus), [1, 1]);
+    assert.equal(refused.error.code, 'POSTGRES_UNCONFIRMED');
+  });
+});
+
+test('tab panel mask ownership does not allow foreign overlays during PostgreSQL deactivation', async t => {
+  for (const foreignOverlay of [undefined, 'x-mask-msg', 'bg-mask-message', 'x-window']) {
+    await t.test(foreignOverlay ?? 'only the expected tab panel mask and dialog', async () => {
+      const f = postgresFixture({ tabMask: true, foreignOverlay });
+      const created = await f.run('create');
+      const select = { connection_id: created.output.connection_id };
+      assert.equal((await f.run('connect', select)).output.status, 'on');
+
+      const receipt = await f.run('read', { ...select, allow_deactivate: true }, { cleanup: !foreignOverlay });
+      if (foreignOverlay) {
+        assert.equal(receipt.status, 'AMBIGUOUS');
+        assert.deepEqual(f.deactivationClicks, { yes: 0, no: 0 });
+        assert.equal(f.records[0].data.ConnectionStatus, 1);
+      } else {
+        assert.equal(receipt.output.status, 'off');
+        assert.deepEqual(f.deactivationClicks, { yes: 1, no: 0 });
+      }
+    });
+  }
 });
 
 for (const { action, settings, code } of [
