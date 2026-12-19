@@ -18,7 +18,7 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
     const text = normalizePathText(value);
     if (text.startsWith('/')
       || /(?:^|[\s([{"'=:,;/])\.\.(?:\/|[\s)\]}"'=:,;]|$)/.test(text)
-      || /(?:^|[\s([{"'=:,;])(?:\/[^\s/]|[a-z]:\/|www\.)/.test(text)
+      || /(?:^|[\s([{"'=:,;])(?:\/+[^\s/]|[a-z]:\/|www\.)/.test(text)
       || text.split('/').slice(0, -1).some(part => privateRoots.has(part.split(/[\s([{"'=:,;]+/).at(-1)))
       || (typeof path === 'string' && path.trim() && text.includes(normalizePathText(path.trim())))) return null;
     return value;
@@ -65,7 +65,13 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
     return [active === workflow ? 'scenario' : active === module ? 'module' : 'list', controller.FController];
   };
   const shape = (graph, cell) => graph.view.getState(cell)?.shape?.node;
-  const portName = (graph, port) => tid(shape(graph, port.FCell))?.split(';').at(-1);
+  const portCache = new WeakMap();
+  const portName = (graph, port) => {
+    const observed = tid(shape(graph, port?.FCell))?.split(';').at(-1);
+    if (!observed) return portCache.get(port);
+    portCache.set(port, observed);
+    return observed;
+  };
   const portObjects = node => (node.FPorts ?? []).flatMap(group => group.FCollection ?? []);
   const selection = list => ext.GetSelectedGridRecords(list);
   let rows, target, cardOpening, graphOpening, inspectorOpening, drag;
@@ -74,7 +80,7 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
     const store = view.Store;
     const source = ext.GetStoreSource(store);
     const read = () => {
-      if (store?.isLoading?.() || store?.isLoaded?.() === false || store?.getRemoteFilter?.()
+      if (store?.isLoading?.() || store?.updating > 0 || store?.getRemoteFilter?.()
         || store?.isBufferedStore || store?.getProxy?.()?.enablePaging) return null;
       const result = ui.readCompleteStoreRows(source);
       let items = result.items;
@@ -189,8 +195,12 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
     const msg = box.cfg?.message ?? box.cfg?.msg ?? ui.text(box.msg?.el?.dom);
     if (msg !== message) return null;
     const buttons = Object.fromEntries(Object.entries(captions).map(([name, label]) => {
-      const element = ui.one(ui.all('[data-tid]', dialog).filter(el => new RegExp('^msgbox(?:-\\d+)?;tlb;' + name + '$').test(tid(el))));
-      return [name, ui.native(element) && ui.text(element) === label ? selector(element) : null];
+      const button = box.msgButtons?.[name];
+      const element = button?.el?.dom;
+      const buttonName = /^msgbox(?:-\d+)?;tlb;(yes|no)$/.exec(tid(element))?.[1];
+      const matches = element && dialog.contains(element) && ui.native(element) === button
+        && button.disabled === false && ui.text(element) === label && buttonName === name;
+      return [name, matches ? selector(element) : null];
     }));
     return Object.values(buttons).every(Boolean) ? buttons[answer] : null;
   };
@@ -220,7 +230,7 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
     if (phase === 'graphConfirm') {
       if (!scenario || graphOpening?.graph !== graph || !singleton(graphOpening.cell)
         || (value.id && (value.id !== graphOpening.id || value.kind !== graphOpening.kind))) return null;
-      return dialogControl(root, graphOpening, value.answer, { yes: 'Да', no: 'Нет' },
+      return dialogControl(root, graphOpening, value.answer, { yes: 'Удалить', no: 'Нет' },
         graphOpening.kind === 'edge' ? 'Удалить выделенную связь?' : 'Удалить выделенный узел?');
     }
     if (overlay.hasBlockingOverlay) return null;
@@ -308,17 +318,11 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
       ui.need(compatible !== false, 'SQLite link is incompatible');
       if (compatible !== true) return null;
       const drawing = shape(graph, targetCell);
-      let point = ui.hitPoint(drawing);
-      const icon = handler.currentState?.cell === targetCell && handler.selectedIcon?.node;
-      if (!point && enabled(drawing) && icon) {
-        const { x, y, width, height } = drawing.getBoundingClientRect();
-        const center = { x: x + width / 2, y: y + height / 2 };
-        const top = document.elementFromPoint(center.x, center.y);
-        const hit = top && icon.contains(top)
-          && document.elementsFromPoint(center.x, center.y).find(el => !icon.contains(el));
-        if (hit && drawing.contains(hit)) point = center;
-      }
-      return point && { point, ready: handler.error == null && handler.marker?.validState?.cell === targetCell };
+      if (!enabled(drawing)) return null;
+      const { x, y, width, height } = drawing.getBoundingClientRect();
+      if (!(width > 0 && height > 0)) return null;
+      const point = { x: x + width / 2, y: y + height / 2 };
+      return { point, ready: handler.error == null && handler.marker?.validState?.cell === targetCell };
     }
     if (phase === 'remove') {
       if (graphOpening?.graph !== graph || graphOpening.id !== value.id
@@ -387,7 +391,9 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
         return [{ name, value: safeLabel(rendered) }];
       });
       if (!values.length) return null;
-      if (node(value).FIconCls !== sqliteIcon) return values.some(row => row.name === 'Тип запроса') ? { node_id: value, values } : null;
+      if (node(value).FIconCls !== sqliteIcon) {
+        return values.some(row => row.name === 'Тип строки запроса') ? { node_id: value, values } : null;
+      }
       const locale = values.find(row => row.name === 'Локаль');
       const binary = values.find(row => row.name === 'Бинарное сравнение строковых уникальных значений');
       const normalized = binary?.value?.toLowerCase();

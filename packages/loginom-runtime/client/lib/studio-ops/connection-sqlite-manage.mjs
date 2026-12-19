@@ -318,20 +318,17 @@ async function runSqliteManagement(page, task, runtime, poll, _evaluate, open, r
     stage = 'connect';
     const points = await wait(endpoints);
     await page.mouse.move(points.from.x, points.from.y);
-    need(same(await endpoints(), points));
     changed = true;
     await page.mouse.down();
     try {
       await page.mouse.move(points.to.x, points.to.y, { steps: 16 });
-      let cursor = points.to;
-      await wait(async () => {
-        const drop = await read('dropReady');
-        if (!drop) return false;
-        if (same(cursor, drop.point)) return drop.ready;
-        cursor = drop.point;
-        await page.mouse.move(cursor.x, cursor.y);
-        return false;
-      });
+      let drop = await wait(() => read('dropReady'));
+      // Moving again at the ready target can clear the mxGraph marker.
+      if (!drop.ready || !same(points.to, drop.point)) {
+        await page.mouse.move(drop.point.x, drop.point.y);
+        drop = await wait(() => read('dropReady'));
+      }
+      need(drop?.ready);
     } catch (error) {
       await page.mouse.move(points.from.x, points.from.y);
       throw error;

@@ -77,7 +77,9 @@ export async function sqliteManageMatrix({ page, state, execute }) {
       const root = form + ';colVendors_Компоненты>' + group;
       const item = page.locator('[data-tid=' + JSON.stringify(root + '>База_данных;TreeText') + ']');
       const groupRow = page.locator('[data-tid=' + JSON.stringify(root + ';TreeText') + ']');
-      if (!await item.isVisible() && await groupRow.isVisible()) await groupRow.dblclick();
+      await groupRow.scrollIntoViewIfNeeded({ timeout: 5000 });
+      if (!await item.isVisible()) await groupRow.dblclick();
+      await item.scrollIntoViewIfNeeded({ timeout: 5000 });
       const paletteIcon = await item.boundingBox({ timeout: 5000 });
       const bounds = await canvas.boundingBox();
       assert.ok(paletteIcon && bounds, 'Expected visible palette item and canvas');
@@ -101,13 +103,46 @@ export async function sqliteManageMatrix({ page, state, execute }) {
       assert.ok(tid, 'Expected native ' + suffix + ' port');
       return canvas.locator('[data-tid=' + JSON.stringify(tid) + ']');
     };
-    const from = await port(importer, 'Output_Data-0').boundingBox();
-    const to = await port(exporter, 'Input_Data-0').boundingBox();
-    assert.ok(from && to, 'Expected visible data ports');
-    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
-    await page.mouse.down();
-    try { await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 16 }); }
-    finally { await page.mouse.up(); }
+    const fromPort = port(importer, 'Output_Data-0');
+    const toPort = port(exporter, 'Input_Data-1');
+    await fromPort.waitFor({ state: 'visible', timeout: 5000 });
+    await toPort.waitFor({ state: 'visible', timeout: 5000 });
+    const from = await fromPort.boundingBox();
+    const targetPort = await toPort.elementHandle({ timeout: 5000 });
+    const center = box => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    const markerReady = element => {
+      const diagram = globalThis.bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController.FDiagram;
+      const graph = diagram.FmxGraph;
+      const handler = graph.connectionHandler;
+      const state = handler.marker?.validState;
+      return state && handler.error == null && graph.view.getState(state.cell)?.shape?.node === element;
+    };
+    try {
+      const to = await targetPort.boundingBox();
+      assert.ok(from && to, 'Expected visible data ports');
+      const start = center(from);
+      const end = center(to);
+      await page.mouse.move(start.x, start.y);
+      await page.mouse.down();
+      try {
+        await page.mouse.move(end.x, end.y, { steps: 16 });
+        if (!await targetPort.evaluate(markerReady)) {
+          const current = await targetPort.boundingBox();
+          assert.ok(current, 'Expected visible target during drag');
+          const point = center(current);
+          await page.mouse.move(point.x, point.y);
+        }
+        await page.waitForFunction(markerReady, targetPort, { timeout: 5000 });
+      } catch (error) {
+        await page.mouse.move(start.x, start.y);
+        throw error;
+      } finally { await page.mouse.up(); }
+    } finally { await targetPort.dispose(); }
+    await page.waitForFunction(({ from, to }) => {
+      const diagram = globalThis.bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController.FDiagram;
+      const links = diagram.FLinks.FCollection;
+      return links.length === 1 && links[0].FSourcePort.parent.FGuid === from && links[0].FTargetPort.parent.FGuid === to;
+    }, { from: importer.id, to: exporter.id }, { timeout: 5000 });
     const { data } = await nativeGraph();
     assert.equal(data.length, 1, 'Expected one independent table-data link');
 
