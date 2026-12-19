@@ -31,10 +31,21 @@ test('Dock admits a read of an existing Table in the prepared writable scenario'
   assert.equal(parameters.return_to_scenario,true);
 });
 
+test('only copy_cell requires an isolated headless CLI browser',()=>{
+  const op=operation();
+  const {workspaceContext}=createStudioFixture();
+  workspaceContext.studioWorkspace.metadata.browserWindowMode='headed';
+  assert.throws(()=>op.prepare({...identity,action:'copy_cell',column:'City'},workspaceContext),
+    /requires an isolated headless CLI browser/);
+  for (const request of [{action:'read'},{action:'configure',open:true},{action:'go_to_row',row:1}]) {
+    assert.equal(op.prepare({...identity,...request},workspaceContext).parameters.action,request.action);
+  }
+});
+
 function fixture({
   count=3,columns=['ID','City','Amount'],hiddenFields=[],rowNoVisible=true,recNoVisible=false,
   limit=count,clipboard=true,clipboardDenied=false,ignoreDetailClick=false,
-  nullMarker=false,timeoutGoTo=false,detailLag=0,syncGridMoves=true,
+  nullMarker=false,timeoutGoTo=false,detailLag=0,syncGridMoves=true,firstCity='Alpha',
 }={}) {
   const ui=createStudioFixture();
   const {document,globals,controller,workflow,workspaceContext}=ui;
@@ -73,7 +84,7 @@ function fixture({
   class BrowseViewVendor {}
   class BrowseView {}
   const values=[
-    {ID:'1',City:'Alpha',Amount:'1 234,50'},
+    {ID:'1',City:firstCity,Amount:'1 234,50'},
     {ID:'2',City:'<b>tag</b>',Amount:'5'},
     {ID:'3',City:null,Amount:''},
   ];
@@ -157,15 +168,17 @@ function fixture({
           selected=i;
           selectedColumn=name;
         }
-        copiedCell={name,text:values[i]?.[name]===null?'':el.textContent};
+        copiedCell={name,text:mainRecords[isDetail?detailValueRow:i]?.data[name]?.ValueText??''};
       });
       el.right=()=>showMenu(isDetail,name);
       cellMap.set(key,el);
     }
     const el=cellMap.get(key);
     const value=mainRecords[isDetail?detailValueRow:i]?.data[name];
-    el.textContent=name==='RowNo'?(i<0?'':String(i+1)):
+    const text=name==='RowNo'?(i<0?'':String(i+1)):
       name==='RecNo'?(i<0?'':String(i+11)):value?.ValueText??(values[i]?.[name]===null && nullMarker?'NULL':'');
+    el.innerHTML=text===' '?'&nbsp;':undefined;
+    el.textContent=text===' '?'\u00a0':text.replaceAll('\r\n','\n');
     return el;
   }
   const base=Object.assign(new BrowseView(),{FStatus:4,FView:dom(table),Items:{
@@ -435,6 +448,17 @@ test('copies grid and detail text literally and distinguishes null and empty str
   assert.partialDeepStrictEqual(await success(markers,{action:'copy_cell',column:'City',row:3}),
     {display_text:'NULL',copied_text:'',is_null:true});
 });
+
+for (const [name,nativeText,displayText] of [
+  ['one ASCII space',' ',''],
+  ['a CRLF line break','line 1\r\nline 2','line 1\nline 2'],
+]) {
+  test('confirms native clipboard text for '+name,async()=>{
+    const ui=fixture({firstCity:nativeText});
+    const result=await success(ui,{action:'copy_cell',column:'City'});
+    assert.partialDeepStrictEqual(result,{display_text:displayText,copied_text:nativeText,is_null:false});
+  });
+}
 
 test('grants clipboard permissions for the prepared origin before Control+c',async()=>{
   const ui=fixture();

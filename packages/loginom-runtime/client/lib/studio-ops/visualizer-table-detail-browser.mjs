@@ -263,7 +263,8 @@ export async function detailSurface(rt,state,navigate) {
       }
       const blocker=clipboardOverlay();
       if (blocker) return blocker.box?{denied:true}:blocker;
-      return text===(is_null?'':rendered)?bounded(text):{pending:'clipboard_unconfirmed'};
+      const expected=is_null?'':String(value.ValueText??rendered);
+      return text===expected?bounded(text):{pending:'clipboard_unconfirmed'};
     }
     return {
       surface:arg.surface,row_index:selected_row,column:arg.column,label:field.col.text??arg.column,

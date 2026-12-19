@@ -67,8 +67,11 @@ export const visualizerTableDetailOp={
   inspectInstruction:'Inspect the original Table details operation before repeating any change.',
   prepare(request,context) {
     try {
-      return prepareStudioScenario({return_to_scenario:true,...request},context,{extraTask:{actionKey:key,uncertain,budget}});
+      return prepareStudioScenario({return_to_scenario:true,...request},context,{
+        headlessOnly:request.action==='copy_cell',extraTask:{actionKey:key,uncertain,budget},
+      });
     } catch (error) {
+      if (error.message==='This Studio operation requires an isolated headless CLI browser') throw error;
       throw Error('VISUALIZER_SCENARIO_REQUIRED: prepare the matching writable Studio 7.4.2 scenario',{cause:error});
     }
   },
