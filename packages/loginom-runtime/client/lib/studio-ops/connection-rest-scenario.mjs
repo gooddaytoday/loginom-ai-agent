@@ -3,7 +3,7 @@ import { isAbsolute, join, relative } from 'node:path';
 import { validateActionParameters } from '../action-catalog.mjs';
 import { createTextRedactor } from '../redact.mjs';
 import { connectionRestWizardOp } from './connection-rest-wizard.mjs';
-import { runRestScenario, openRestScenario, wizardAction, wizardSurface } from './connection-rest-scenario-browser.mjs';
+import { runRestScenario, openRestScenario, wizardAction, wizardSurface, restUrlCredentials } from './connection-rest-scenario-browser.mjs';
 import {
   STUDIO_ID_SCHEMA, STUDIO_GUID_SCHEMA, studioObjectSchema,
   prepareStudioScenario, makeStudioBrowserCode, makeStudioReceipt,
@@ -122,8 +122,8 @@ export const connectionRestScenarioOp = {
       throw Error('Use unique REST connection GUIDs or a nonempty exact label');
     const url = settings.base_url ? URL.parse(settings.base_url) : null;
     const { secretField } = createTextRedactor();
-    if (url && [...url.searchParams].some(([name, value]) => value &&
-      (secretField(name) || /^(?:auth|code|key|sig|signature|credential)$/i.test(name))))
+    const { sensitiveName, sensitiveFragment } = restUrlCredentials(secretField);
+    if (url && ([...url.searchParams.keys()].some(sensitiveName) || sensitiveFragment(url.hash)))
       throw Error('Use an indirect reference for REST authentication');
     const writable = action !== 'inspect_scenario';
     const normalized = { ...request, ...(draft && { settings }), ...(accept_empty !== undefined && { accept_empty }) };
@@ -161,7 +161,7 @@ export const connectionRestScenarioOp = {
       parameters.auth = Object.fromEntries(Object.entries(auth).filter(([name]) => !name.endsWith('_ref')));
     }
     return makeStudioBrowserCode(runRestScenario, { ...task, parameters }, openRestScenario, wizardAction, wizardSurface, makeStudioReceipt,
-      normalizeGuid, createTextRedactor, { key, fields, authFields, status }, values);
+      normalizeGuid, createTextRedactor, restUrlCredentials, { key, fields, authFields, status }, values);
   },
   cleanup(operation) { resolved.delete(operation.browserTask.parameters); },
   validateReceipt({ parameters }, outcome) {

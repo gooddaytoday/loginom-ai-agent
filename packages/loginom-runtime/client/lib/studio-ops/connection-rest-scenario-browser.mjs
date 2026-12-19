@@ -1,4 +1,17 @@
-export async function runRestScenario(page, task, runtime, poll, _evaluate, surface, wizardAction, wizardSurface, receipt, guid, createRedactor, spec, secrets) {
+// Shared by argument validation and the serialized browser redactor.
+export function restUrlCredentials(secretField) {
+  const credentialName = /(?:^|[_-])(?:auth|key|sig|signature|credential|code)(?:$|[_-])/i;
+  const sensitiveName = key => secretField(key) || credentialName.test(key.replace(/([a-z])([A-Z])/g, '$1_$2'));
+  const sensitiveFragment = hash => {
+    let fragment;
+    try { fragment = decodeURIComponent(hash); } catch { return true; }
+    return /token|password|passwd|secret|key|auth|sig|credential|cookie/i.test(fragment) ||
+      [...fragment.matchAll(/[?&#;/]([^?&#;/=]+)=/g)].some(([, key]) => sensitiveName(key));
+  };
+  return { sensitiveName, sensitiveFragment };
+}
+
+export async function runRestScenario(page, task, runtime, poll, _evaluate, surface, wizardAction, wizardSurface, receipt, guid, createRedactor, urlCredentials, spec, secrets) {
   const p = task.parameters;
   const { action, document_id, workflow_id } = p;
   const deadline = (reserve = 7000) => Math.min(Date.now() + 4500, task.deadline - reserve);
@@ -218,7 +231,7 @@ export async function runRestScenario(page, task, runtime, poll, _evaluate, surf
   }
 
   try {
-    browser = await page.evaluateHandle(`(${surface})(${JSON.stringify(task)},${runtime},${guid},${createRedactor},${JSON.stringify(spec)},${JSON.stringify(Object.values(secrets))},${wizardSurface})`);
+    browser = await page.evaluateHandle(`(${surface})(${JSON.stringify(task)},${runtime},${guid},${createRedactor},${urlCredentials},${JSON.stringify(spec)},${JSON.stringify(Object.values(secrets))},${wizardSurface})`);
     await wait('quiet');
     output = await execute();
     clean = true;
@@ -243,7 +256,7 @@ export async function runRestScenario(page, task, runtime, poll, _evaluate, surf
     output: output ? { document_id, workflow_id, action, ...output } : {}, cleanupComplete: clean && (Boolean(output) || !effect), effectPossible: effect, code: error });
 }
 
-export function openRestScenario(task, runtime, guid, createRedactor, spec, known, wizardSurface) {
+export function openRestScenario(task, runtime, guid, createRedactor, urlCredentials, spec, known, wizardSurface) {
   const ui = runtime(task), p = task.parameters;
   const writable = p.action !== 'inspect_scenario';
   const session = ui.requireSession({ writable });
@@ -265,6 +278,7 @@ export function openRestScenario(task, runtime, guid, createRedactor, spec, know
   const vendor = 'bg-vendor-icon-restclientconnection', input = 'Input_Connection-0';
   const ext = globalThis.bg.ext;
   const { text, secretField } = createRedactor(new Set(known));
+  const { sensitiveName, sensitiveFragment } = urlCredentials(secretField);
   const redact = value => String(value ?? '').replace(/https?:\/\/[^\s<>"`]+/gi, raw => {
     try {
       const url = new URL(raw);
@@ -273,10 +287,10 @@ export function openRestScenario(task, runtime, guid, createRedactor, spec, know
         /(?:^|[;\/])(?:key|sig|signature|credential)=/i.test(path)) return url.origin + '/';
       url.username = '';
       url.password = '';
-      for (const name of url.searchParams.keys()) {
-        if (secretField(name) || /^(?:auth|code|key|sig|signature|credential)$/i.test(name)) url.searchParams.set(name, '[redacted]');
+      for (const name of [...url.searchParams.keys()]) {
+        if (sensitiveName(name)) url.searchParams.set(name, '[redacted]');
       }
-      if (/token|secret|password|auth|key|sig|credential/i.test(decodeURIComponent(url.hash))) url.hash = '[redacted]';
+      if (sensitiveFragment(url.hash)) url.hash = '[redacted]';
       return text(url.href === new URL(raw).href ? raw : url.href);
     } catch { return '[redacted]'; }
   }).split(/(https?:\/\/[^\s<>"`]+)/gi).map((part, index) => index % 2 ? part : text(part)).join('');
@@ -325,11 +339,18 @@ export function openRestScenario(task, runtime, guid, createRedactor, spec, know
       : active === connectionTree && view?.constructor?.name === 'ConnectionsViewWizard' ? 'list' : null };
   }
 
+  const InheritanceLink = globalThis.mx?.link?.InheritanceLink;
+  const nativeType = value => value && Object.getPrototypeOf(value)?.constructor?.name;
+  const isInheritanceLink = link => typeof InheritanceLink === 'function' ? link instanceof InheritanceLink
+    : nativeType(link) === 'InheritanceLink' && nativeType(link.FSourcePort) === 'InheritancePort' &&
+      nativeType(link.FTargetPort) === 'InheritancePort';
+
   function graphState() {
-    const nodes = diagram.FNodes?.FCollection, links = diagram.FLinks?.FCollection;
-    ui.need(Array.isArray(nodes) && nodes.length <= 200 && Array.isArray(links) && links.length <= 400 &&
-      new Set(nodes.map(n => n.FGuid)).size === nodes.length && new Set(links.map(l => l.FGuid)).size === links.length,
+    const nodes = diagram.FNodes?.FCollection, allLinks = diagram.FLinks?.FCollection;
+    ui.need(Array.isArray(nodes) && nodes.length <= 200 && Array.isArray(allLinks) && allLinks.length <= 400 &&
+      new Set(nodes.map(n => n.FGuid)).size === nodes.length && new Set(allLinks.map(l => l.FGuid)).size === allLinks.length,
     'REST_GRAPH_UNAVAILABLE');
+    const links = allLinks.filter(link => !isInheritanceLink(link));
     for (const link of links) ui.need(nodes.includes(link.FSourcePort?.parent) && nodes.includes(link.FTargetPort?.parent) &&
       link.FCell?.source === link.FSourcePort.FCell && link.FCell?.target === link.FTargetPort.FCell,
     'REST_GRAPH_UNAVAILABLE');
@@ -507,7 +528,7 @@ export function openRestScenario(task, runtime, guid, createRedactor, spec, know
       const { id, kind } = value;
       const caption = kind === 'link' ? 'Удалить выделенную связь?' : 'Удалить выделенный узел?';
       return where === 'scenario' && pendingDelete?.id === id && onlyCell(pendingDelete.cell) &&
-        normal?.cfg !== pendingDelete.cfg && modalClear(null, normal) && message(normal) === caption ? choice(normal, 'yes', 'Да') : null;
+        normal?.cfg !== pendingDelete.cfg && modalClear(root, normal) && message(normal) === caption ? choice(normal, 'yes', 'Да') : null;
     }
 
     if (phase === 'deleteCardsYes') {
@@ -962,9 +983,12 @@ export async function wizardSurface(env) {
   }
   if (phase === 'wizard' && missing()) return 'missing';
 
+  const closing = phase === 'dismiss' || phase === 'wizAfterClose' ||
+    (phase === 'wizControl' && (value === 'btnClose' || value === 'closeYes'));
   if (view?.constructor?.name !== 'WizardModelComponentForm' || root !== exact(wizardTid) ||
     !root || view.FModelNode !== wizardData || active?.ParentNode?.ParentNode !== workflow ||
-    (active.ParentNode.FModelNode && active.ParentNode.FModelNode !== wizardData) || locked(view, ui.native(root))) return null;
+    (active.ParentNode.FModelNode && active.ParentNode.FModelNode !== wizardData) ||
+    (!closing && locked(view, ui.native(root)))) return null;
 
   const items = view.FWizardItems;
   const wizardType = item => typeof item === 'string' ? item : item?.constructor?.name;

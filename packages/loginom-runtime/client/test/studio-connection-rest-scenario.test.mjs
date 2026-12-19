@@ -44,7 +44,23 @@ test('rejects ambiguous targets, unsafe authentication and force-delete without 
   assert.deepEqual(prepare.parameters, { document_id: 'doc-1', workflow_id: 'wf-1', action: 'update_derived', node_id: 'derived' });
 });
 
-function scenarioFixture(readOnly = false, twoCards = false) {
+const sensitiveQueryNames = ['X-Amz-Signature', 'access_token', 'api_key', 'authKey', 'user_auth', 'auth_key', 'my_key'];
+
+test('rejects credentials in derived base URL queries and fragments before dispatch', () => {
+  const { workspaceContext } = createStudioFixture();
+  const prepare = base_url => op().prepare({ ...scope, node_id: 'derived', action: 'update_derived',
+    settings: { base_url } }, workspaceContext);
+  const fragments = ['#access_token=fixture', '#callback?code=fixture', '#%61uthKey=fixture'];
+  for (const suffix of [...sensitiveQueryNames.map(name => '?' + name + '=fixture'), ...fragments]) {
+    assert.throws(() => prepare('https://example.invalid/items' + suffix), /indirect reference/, suffix);
+  }
+  const ordinaryUrl = 'https://example.invalid/items?page=1#section';
+  assert.equal(prepare(ordinaryUrl).browserTask.parameters.settings.base_url, ordinaryUrl);
+});
+
+function scenarioFixture(readOnly = false, twoCards = false, {
+  lockOnSwitch = false, derivedUrl = 'https://example.invalid/items',
+} = {}) {
   const f = createStudioFixture({ readOnly });
   const { controller, workflow, pkg, document, globals, addElement, makeStore } = f;
   const model = controller.FController;
@@ -69,7 +85,9 @@ function scenarioFixture(readOnly = false, twoCards = false) {
     };
   };
   exposeSelectors(document.body);
-  const canvas = add(prefix + ';ModelForm;cmpDiagram');
+  const modelRoot = add(prefix + ';ModelForm');
+  model.FView.el.dom = modelRoot;
+  const canvas = add(prefix + ';ModelForm;cmpDiagram', '', null, {}, modelRoot);
   const restIcon = 'bg-vendor-icon-restclientconnection';
   const module = { ParentNode: pkg, FWorkflowNode: workflow, FConnectionsNode: {} };
   workflow.ParentNode = module;
@@ -86,6 +104,15 @@ function scenarioFixture(readOnly = false, twoCards = false) {
   };
   class ConnectionReference {}
   class InheritedNode {}
+  class InheritancePort {
+    FGuid = 'inheritance-port';
+    parent = {};
+  }
+  class InheritanceLink {
+    FGuid = 'inheritance';
+    FSourcePort = new InheritancePort();
+    FTargetPort = new InheritancePort();
+  }
   const reference = makeNode(new ConnectionReference(), 'ref', 'Bearer demo-value', restIcon, [[1, 6]]);
   const referenceData = { Component: { type: refInterface, Engine: {
     get ReferencedNode() { return referenced && { Guid: referenced }; },
@@ -97,7 +124,7 @@ function scenarioFixture(readOnly = false, twoCards = false) {
   const free = makeNode({}, 'free', 'REST 2', 'bg-vendor-icon-restclient', [[0, 6]]);
   const [out] = reference.FPorts[0].FCollection, [input] = target.FPorts[0].FCollection;
   const link = { FGuid: 'link', FSourcePort: out, FTargetPort: input, FCell: { source: out.FCell, target: input.FCell } };
-  const nodes = [reference, derived, target, free], links = [link];
+  const nodes = [reference, derived, target, free], links = [link, new InheritanceLink()];
   model.FDiagram = {
     FNodes: { FCollection: nodes }, FLinks: { FCollection: links },
     FmxGraph: { container: canvas, getSelectionCells: () => selectedCells },
@@ -118,7 +145,7 @@ function scenarioFixture(readOnly = false, twoCards = false) {
   const switchTo = (node, view) => {
     controller.Node.data.node = node;
     controller.FController = view;
-    canvas.style.display = node === workflow ? '' : 'none';
+    modelRoot.style.display = node === workflow ? '' : 'none';
     moduleRoot.style.display = node === module ? '' : 'none';
     listRoot.style.display = node === module.FConnectionsNode ? '' : 'none';
   };
@@ -132,10 +159,14 @@ function scenarioFixture(readOnly = false, twoCards = false) {
   add(prefix + ';ListView;headercontainer;title_Connections', 'Подключения', () => switchTo(module.FConnectionsNode, listView), null, moduleRoot);
   add(prefix + ';ListView;headercontainer;title_Scenario', 'Scenario', () => switchTo(workflow, model), null, moduleRoot);
 
-  const dialog = (title, message, yesCaption, confirm) => {
+  const dialog = (title, message, yesCaption, confirm, masked = null) => {
+    masked?.classList.add('bg-mask-message');
     const root = addElement(document.body, 'div', { className: 'x-window' });
     root.rect = { x: 0, y: 0, width: 1280, height: 800 };
-    const close = () => root.remove();
+    const close = () => {
+      root.remove();
+      masked?.classList.remove('bg-mask-message');
+    };
     globals.Ext.Msg = { el: { dom: root }, cfg: { title, message } };
     add('msgbox;tlb;yes', yesCaption, () => { confirmations++; confirm(); close(); }, {}, root);
     add('msgbox;tlb;no', 'Нет', close, {}, root);
@@ -151,8 +182,8 @@ function scenarioFixture(readOnly = false, twoCards = false) {
     dialog('Подтвердить', 'Удалить выделенный узел?', 'Да', () => {
       assert.deepEqual(selectedCells, [reference.FCell]);
       nodes.splice(nodes.indexOf(reference), 1);
-      links.length = 0;
-    });
+      links.splice(links.indexOf(link), 1);
+    }, modelRoot);
   }, {});
   let savedBinding = { mode: 'direct', variable: null };
   function openDerived() {
@@ -169,10 +200,10 @@ function scenarioFixture(readOnly = false, twoCards = false) {
     const draft = { ...savedBinding };
     const leave = () => { root.remove(); switchTo(workflow, model); };
     const field = (name, value) => add(form + ';' + name + ';ValueControl', '', null, { getValue: () => value }, root);
-    for (const [name, value] of Object.entries({ pedURL: 'https://example.invalid/items', pedVerb: 0, pedFieldType: 0,
+    for (const [name, value] of Object.entries({ pedURL: derivedUrl, pedVerb: 0, pedFieldType: 0,
       pedRequestContentType: 'application/json', pedResponseContentType: '*/*', pedTimeOut: 1, pedIgnoreCertificateErrors: false }))
       field(name, value);
-    add(form + ';txtExampleURL', '', null, { getValue: () => 'https://example.invalid/items' }, root);
+    add(form + ';txtExampleURL', '', null, { getValue: () => derivedUrl }, root);
     add(form + ';grdParams', '', null, { getStore: () => makeStore([]), getColumnManager: () => ({
       getColumns: () => [{ getItemId: () => 'colName', dataIndex: 'n' }, { getItemId: () => 'colDataType', dataIndex: 't' }],
     }) }, root);
@@ -182,6 +213,7 @@ function scenarioFixture(readOnly = false, twoCards = false) {
       component.pressed = !component.pressed;
       draft.mode = component.pressed ? 'variable' : 'direct';
       if (!component.pressed) draft.variable = null;
+      if (lockOnSwitch) view[Symbol('LockQueue')] = { IsEmpty: false };
     }, { pressed: draft.mode === 'variable' }, root);
     const variableTid = form + ';pedTimeOut;VariableControl';
     const record = { get: () => 'RestTimeout' };
@@ -294,7 +326,7 @@ function scenarioFixture(readOnly = false, twoCards = false) {
   return { runtime, journal, clickedReferences, otherId, confirmations: () => confirmations, onScenario: () => controller.Node.data.node === workflow };
 }
 
-test('reads cards, typed ports, native reference binding and consumers on a read-only scenario', async () => {
+test('reads REST consumers alongside a native inheritance line on a read-only scenario', async () => {
   const f = scenarioFixture(true);
   const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'inspect_scenario' });
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
@@ -312,7 +344,7 @@ test('reads cards, typed ports, native reference binding and consumers on a read
   assert.doesNotMatch(JSON.stringify(f.journal), /demo-value|example\.invalid\/private|"canvas_label"|"label"/);
 });
 
-test('force-delete keeps the requests and removes only a newly orphaned reference when requested', async () => {
+test('force-delete removes only the newly orphaned reference under the native ModelForm mask', async () => {
   const f = scenarioFixture();
   const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'force_delete', connection_id: connectionId,
     confirm_force_delete: true, cleanup_orphans: true });
@@ -338,6 +370,35 @@ test('persists a selected derived variable and verifies the previous binding aft
   assert.deepEqual(cancelled.output.variable_bindings.timeout_ms, result.output.variable_bindings.timeout_ms);
   assert.equal(f.onScenario(), true);
   assert.equal(f.confirmations(), 1);
+});
+
+test('rolls back a derived draft while the wizard LockQueue is busy', async () => {
+  const f = scenarioFixture(false, false, { lockOnSwitch: true });
+  const result = await f.runtime.runStudioOp(op(), { ...scope, node_id: 'derived', action: 'update_derived',
+    variable_bindings: { timeout_ms: { mode: 'variable', variable: 'RestTimeout' } } });
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(f.onScenario(), true);
+  assert.equal(f.confirmations(), 1);
+});
+
+test('masks credential query values and fragments in derived URL receipts', async () => {
+  const query = new URLSearchParams(sensitiveQueryNames.map(name => [name, 'fixture']));
+  query.append('page', '1');
+  query.append('authKey', 'fixture-duplicate');
+  const derivedUrl = 'https://example.invalid/items?' + query + '#callback?code=fixture';
+  for (const action of ['read_derived', 'update_derived', 'cancel_derived']) {
+    const { runtime } = scenarioFixture(false, false, { derivedUrl });
+    const result = await runtime.runStudioOp(op(), { ...scope, node_id: 'derived', action });
+    assert.equal(result.status, 'SUCCEEDED', action);
+    for (const value of [result.output.settings.base_url, result.output.example_url]) {
+      const url = new URL(value);
+      for (const name of sensitiveQueryNames)
+        assert.deepEqual(url.searchParams.getAll(name), ['[redacted]'], action + ': ' + name);
+      assert.equal(url.searchParams.get('page'), '1');
+      assert.equal(decodeURIComponent(url.hash), '#[redacted]');
+    }
+  }
 });
 
 test('resolves bounded UTF-8 secret files privately and rejects symlinks before browser dispatch', t => {
