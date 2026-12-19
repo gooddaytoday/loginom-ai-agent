@@ -44,7 +44,7 @@ export function cubeFilterCases(node_id) {
   return [
     { id: 'cube-filters-card', tool: 'dock_visualizer_chart_cube',
       args: { ...identity, kind: 'cube', dimension: 'Region', fact: 'Amount' },
-      expected: { package_saved: false } },
+      expected: { created: true, returned_to_scenario: true } },
     entry('cube-filters-search', 'read', { dimension: 'Region', search: 'outh', limit: 1 },
       { values: { total: 2, items_truncated: true, match: { label: 'South' } } }),
     entry('cube-filters-mask-preview', 'dimension_mask',

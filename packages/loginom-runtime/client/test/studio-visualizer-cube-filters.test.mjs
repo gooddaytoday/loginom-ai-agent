@@ -322,6 +322,20 @@ test('Dock confirms a share filter read back as float32', async () => {
   assert.equal(repeat.effect_possible, false);
 });
 
+test('Dock applies a nearby share filter when its float32 value differs', async () => {
+  const ui = await filterCube();
+  const request = { action: 'fact_filter', dimension: 'Region', fact: 'Amount', agg: 0, relation: 'share_percent' };
+  const initial = await ui.run({ ...request, share_percent: 20 });
+  assert.equal(initial.status, 'SUCCEEDED', JSON.stringify(initial.error));
+  assert.equal(initial.output.fact_filter.part_of_total, Math.fround(0.2));
+
+  const sharePercent = 20.000005;
+  const change = await ui.run({ ...request, share_percent: sharePercent });
+  assert.equal(change.status, 'SUCCEEDED', JSON.stringify(change.error));
+  assert.equal(change.effect_possible, true);
+  assert.equal(change.output.fact_filter.part_of_total, Math.fround(sharePercent / 100));
+});
+
 test('Dock refuses to confirm a different share read back from Studio', async () => {
   const ui = await filterCube({ readPartOfTotal: () => Math.fround(0.2001) });
   const result = await ui.run({
@@ -748,6 +762,7 @@ test('share read-back matches the requested fraction, including 0% and 100%', as
     [0, 0, true],
     [20, 0.2, true],
     [20, 0.20001, false],
+    [33.33, Math.fround(33.33 / 100), true],
     [100, 1, true],
   ]) {
     const q = { ...request, share_percent };
