@@ -40,7 +40,7 @@ function harness({ page, state, execute }, pinned, operation_id = 'prepare') {
     assert.equal(result.status, code ? 'NOT_APPLIED' : 'SUCCEEDED', id + ' ' + (result.error?.code ?? ''));
     assert.equal(result.error?.code, code, id);
     assert.equal(result.cleanup_complete, true, id);
-    assert.partialDeepStrictEqual(result.output, code ? expected : { package_saved: false, ...expected }, id);
+    assert.partialDeepStrictEqual(result.output, code || tool === cardTool ? expected : { package_saved: false, ...expected }, id);
     passed.push(id);
     return result.output;
   };

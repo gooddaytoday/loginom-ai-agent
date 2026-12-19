@@ -55,10 +55,23 @@ export async function runRestScenario(page, task, runtime, poll, _evaluate, surf
   }
 
   async function add(id, command) {
-    await wait('expandPalette');
+    const opening = await wait('expandPalette');
+    if (opening.header) {
+      await page.mouse.click(opening.header.x, opening.header.y);
+      await wait('paletteVisible');
+    }
     const before = await wait('graph');
     require(before.nodes.length < 200, 'REST_SCENARIO_CAPACITY');
-    await point('paletteRow', id, { button: 'right' });
+    let missing = false;
+    const position = await poll(page, deadline(), async () => {
+      const row = await read('paletteRow', id);
+      missing = row?.missing === true;
+      return missing ? null : row;
+    }, { label: 'paletteRow' }).catch(failure => {
+      if (missing && failure.message === 'Timed out waiting for paletteRow') throw Error('REST_CONNECTION_NOT_FOUND');
+      throw failure;
+    });
+    await page.mouse.click(position.x, position.y, { button: 'right' });
     await page.waitForTimeout(260);
     const menu = await wait('paletteMenu', command);
     effect = true;
@@ -476,13 +489,14 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
   };
 
   const versions = new Map();
-  let paletteRecord, wizardNode, wizardData, pendingDelete, openedMenu, closeArmed, setupBox, listed;
+  let paletteRecord, refreshedPaletteRecord, wizardNode, wizardData, pendingDelete, openedMenu, closeArmed, setupBox, listed;
   let commandPending = false, commandFailed = false;
   const palette = () => model.Items?.pnlConnections;
+  const isCollapsed = value => value === true || (typeof value === 'string' && value.length > 0);
   async function paletteRows() {
     const tree = palette();
     const store = tree?.getStore?.(), root = store?.getRoot?.();
-    if (!root?.data?.loaded || store.isLoading?.()) return null;
+    if (root?.data?.loaded !== true || store.isLoading?.()) return null;
     const render = tree.getView?.();
     const group = ui.one(root.childNodes.filter(record => ['Текущий модуль', 'Текущий_модуль'].includes(
       record.data?.text ?? record.data?.Title ?? ui.text(within(render?.getNode(record), 'TreeText')))), 'current module');
@@ -492,11 +506,13 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
     const records = [...group.childNodes];
     const rows = await Promise.all(records.map(async record => {
       const data = record.data;
-      const id = await bindingId(data.node) ?? await bindingId(data.Data) ?? await bindingId(data) ??
+      const id = await bindingId(data.modelNode) ?? await bindingId(data.node) ?? await bindingId(data.Data) ?? await bindingId(data) ??
         [data.guid, data.FGuid, data.connectionGuid, data.ConnectionGuid, data.objectGuid, data.nodeGuid, data.id].map(guid).find(Boolean);
       return { record, id };
     }));
-    return guard().where === 'scenario' && tree.getStore().getRoot() === root &&
+    return guard().where === 'scenario' && palette() === tree && tree.getStore() === store &&
+      store.getRoot() === root && root.data.loaded === true && !store.isLoading?.() &&
+      root.childNodes.includes(group) && group.isExpanded() && !group.isLoading?.() && group.data?.loaded !== false &&
       records.length === group.childNodes.length && records.every((record, i) => record === group.childNodes[i]) ? rows : null;
   }
 
@@ -637,23 +653,37 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
     }
     if (phase === 'graph') return snapshot();
     if (phase === 'inspectGraph') return inspectGraph();
-    if (phase === 'expandPalette') {
-      const items = model.Items;
-      if (items?.pnlVendorsAccordeon?.collapsed) items.pnlVendorsAccordeon.expand(false);
-      if (items?.pnlConnectionsContainer?.collapsed) items.pnlConnectionsContainer.expand(false);
-      return ui.visible(palette()?.el?.dom);
+    if (phase === 'expandPalette' || phase === 'paletteVisible') {
+      const accordion = model.Items?.pnlVendorsAccordeon;
+      const section = model.Items?.pnlConnectionsContainer;
+      if (phase === 'expandPalette' && isCollapsed(accordion?.collapsed)) accordion.expand(false);
+      if (accordion?.collapsed !== false) return null;
+      if (phase === 'expandPalette' && isCollapsed(section?.collapsed)) {
+        const header = root && hit(exact(prefix + ';ModelForm;pnlConnectionsContainer;p.h;p.t', root));
+        return header && { header };
+      }
+      return section?.collapsed === false && ui.visible(palette()?.el?.dom);
     }
     if (phase === 'paletteRow') {
       const rows = await paletteRows();
       if (!rows) return null;
       const row = ui.one(rows.filter(row => row.id === value), 'REST connection card');
-      if (!row) fail('REST_CONNECTION_NOT_FOUND');
+      // The completed module list can precede the palette's update after navigation.
+      if (!row) return { missing: true };
       const tree = palette(), render = tree.getView();
       const el = render.getNode(row.record);
-      if (!el) { tree.ensureVisible?.(row.record, { animate: false }); return null; }
-      if (!tree.el.dom.contains(el) || render.getRecord(el) !== row.record) return null;
+      const position = el && tree.el.dom.contains(el) && render.getRecord(el) === row.record &&
+        reveal(within(el, 'TreeText') ?? el);
+      if (!position) {
+        if (refreshedPaletteRecord !== row.record) {
+          refreshedPaletteRecord = row.record;
+          render.refresh?.();
+          tree.ensureVisible?.(row.record, { animate: false });
+        }
+        return null;
+      }
       paletteRecord = row.record;
-      return reveal(within(el, 'TreeText') ?? el);
+      return position;
     }
     const { nodes, links } = graphState();
     if (phase === 'added') {
@@ -1020,8 +1050,12 @@ export async function wizardSurface(env) {
   const items = view.FWizardItems;
   const wizardType = item => typeof item === 'string' ? item : item?.constructor?.name;
   const types = Array.isArray(items) ? items.map(wizardType) : [];
-  const reference = types.includes('ConnectionReferenceComponentWizard') && types.includes('DoneWizard');
-  const derived = types.includes('ConnectionWizard') || Boolean(exact(formTid + ';txtAuth', root));
+  const referenceTid = wizardTid + ';ConnectionReferenceComponentWizard';
+  // The reference tree is hidden when the wizard advances to Done.
+  const reference = [referenceTid, referenceTid + ';pnlNodesTree'].some(id =>
+    root.querySelectorAll('[data-tid=' + JSON.stringify(id) + ']').length > 0) ||
+    (types.includes('ConnectionReferenceComponentWizard') && types.includes('DoneWizard'));
+  const derived = Boolean(exact(formTid, root) || exact(formTid + ';txtAuth', root)) || types.includes('ConnectionWizard');
   if (!reference && !derived) return null;
   const auth = exact(authTid);
   const overlay = ui.classifyOverlays({ ownedWizard: root, expectedModal: auth ?? root });
@@ -1072,7 +1106,7 @@ export async function wizardSurface(env) {
     const checked = ui.one(records.filter(record => record.data.checked), 'reference source');
     const identify = async record => {
       const data = record?.data;
-      return data && (await bindingId(data.node) ?? await bindingId(data.Data) ?? await bindingId(data) ??
+      return data && (await bindingId(data.modelNode) ?? await bindingId(data.node) ?? await bindingId(data.Data) ?? await bindingId(data) ??
         [data.guid, data.FGuid, data.ConnectionGuid, data.id].map(guid).find(Boolean));
     };
     if (phase === 'wizReferenceSelection') return { checked: Boolean(checked) };

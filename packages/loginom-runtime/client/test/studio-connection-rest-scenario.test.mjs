@@ -60,6 +60,7 @@ test('rejects credentials in derived base URL queries and fragments before dispa
 
 function scenarioFixture(readOnly = false, twoCards = false, {
   lockOnSwitch = false, derivedUrl = 'https://example.invalid/items', responseType = '*/*', dragTarget,
+  referenceTargetUnavailable = false, paletteOutsideModule = false,
 } = {}) {
   const f = createStudioFixture({ readOnly });
   const { controller, workflow, pkg, document, globals, addElement, makeStore } = f;
@@ -136,6 +137,44 @@ function scenarioFixture(readOnly = false, twoCards = false, {
   const otherId = 'c0ffee00-1000-4000-8000-000000000002';
   if (twoCards) records.push({ data: { Data: { Guid: otherId }, Title: 'Second REST card',
     ConnectionPath: '', GeneratedTitle: false, ConnectionStatus: 0, Deletable: true, IconCls: restIcon } });
+  const paletteRecord = { data: { modelNode: { Guid: Promise.resolve(connectionId) } } };
+  const paletteGroup = { data: { text: 'Текущий модуль', loaded: false }, childNodes: [], isExpanded: () => true };
+  const otherPaletteGroup = { data: { text: 'Другой модуль' }, childNodes: [] };
+  const paletteRoot = { data: { loaded: false }, childNodes: [paletteGroup, otherPaletteGroup] };
+  const accordion = { collapsed: 'left', expand() { this.collapsed = false; } };
+  const section = { collapsed: 'top', expand() {} };
+  let paletteTick = 0, paletteRow, paletteSelection = [];
+  add(prefix + ';ModelForm;pnlConnectionsContainer;p.h;p.t', 'Подключения', () => {
+    assert.equal(accordion.collapsed, false);
+    section.collapsed = false;
+    paletteElement.style.display = '';
+    paletteTick = 1;
+  }, {}, modelRoot);
+  const paletteElement = add(prefix + ';ModelForm;pnlConnections', '', null, {}, modelRoot);
+  paletteElement.style.display = 'none';
+  const paletteView = {
+    getNode: record => record === paletteRecord ? paletteRow : null,
+    getRecord: element => element === paletteRow ? paletteRecord : null,
+    refresh() {
+      paletteRow = add('palette-rest', '', options => {
+        assert.equal(options?.button, 'right');
+        paletteSelection = [paletteRecord];
+        const menu = add('palette-menu', '', null, { hide: () => menu.remove() });
+        menu.classList.add('x-menu');
+        add('palette-menu;mniAddConnectionInheritedNode', '', () => {
+          const added = makeNode(new InheritedNode(), 'derived-new', 'Derived', restIcon, [[0, 3], [1, 6]]);
+          added.GetData = () => ({ SourceNode: paletteRecord.data.modelNode });
+          nodes.push(added);
+          menu.remove();
+        }, {}, menu);
+      }, {}, paletteElement);
+    },
+  };
+  const paletteStore = { getRoot: () => paletteRoot, isLoading: () => paletteTick === 2 };
+  model.Items = { pnlVendorsAccordeon: accordion, pnlConnectionsContainer: section, pnlConnections: {
+    el: { dom: paletteElement }, getStore: () => paletteStore, getView: () => paletteView,
+    getSelectionModel: () => ({ getSelection: () => paletteSelection }),
+  } };
   globals.bg.ext = { GetStoreSource: store => store, GetSelectedGridRecords: () => selection };
   class ConnectionsViewWizard {}
   const listRoot = add(prefix + ';ConnectionsViewWizard');
@@ -186,6 +225,7 @@ function scenarioFixture(readOnly = false, twoCards = false, {
     }, modelRoot);
   }, {});
   let savedBinding = { mode: 'direct', variable: null };
+  class TBGWizardItem {}
   function openDerived() {
     const base = prefix + ';WizrdMCF', form = base + ';ConnectionWizard';
     const root = add(base), data = derived.GetData();
@@ -193,12 +233,13 @@ function scenarioFixture(readOnly = false, twoCards = false, {
     const wizard = { ParentNode: owner };
     class WizardModelComponentForm {
       FModelNode = data;
-      FWizardItems = ['ConnectionWizard'];
+      FWizardItems = [new TBGWizardItem()];
       FView = { el: { dom: root } };
     }
     const view = new WizardModelComponentForm();
     const draft = { ...savedBinding };
     const leave = () => { root.remove(); switchTo(workflow, model); };
+    add(form, '', null, {}, root);
     const field = (name, value) => add(form + ';' + name + ';ValueControl', '', null, { getValue: () => value }, root);
     for (const [name, value] of Object.entries({ pedURL: derivedUrl, pedVerb: 0, pedFieldType: 0,
       pedRequestContentType: 'application/json', pedResponseContentType: responseType, pedTimeOut: 1, pedIgnoreCertificateErrors: false }))
@@ -237,7 +278,7 @@ function scenarioFixture(readOnly = false, twoCards = false, {
     add(form + ';txtAuth;trg_triggerAuthSettings', '', auth, {}, root);
     add(base + ';btnClose', 'Закрыть', () => {
       if (JSON.stringify(draft) === JSON.stringify(savedBinding)) leave();
-      else dialog('Подтвердить', 'Вы действительно хотите закрыть мастер настройки?', 'Да', leave);
+      else dialog('Подтвердить', 'Вы действительно хотите закрыть мастер настройки?', 'Да', leave, root);
     }, {}, root);
     add(base + ';btnDone', 'Готово', () => { savedBinding = draft; leave(); }, {}, root);
     switchTo(wizard, view);
@@ -251,16 +292,16 @@ function scenarioFixture(readOnly = false, twoCards = false, {
     const wizard = { ParentNode: owner };
     class WizardModelComponentForm {
       FModelNode = data;
-      FWizardItems = ['ConnectionReferenceComponentWizard', 'DoneWizard'];
+      FWizardItems = [new TBGWizardItem(), new TBGWizardItem()];
       FView = { el: { dom: root } };
     }
     const group = { data: { text: 'Текущий модуль' }, isExpanded: () => true };
-    const records = [connectionId, otherId].map(Guid => ({
-      data: { node: { Guid }, checked: referenced === Guid }, parentNode: group,
+    const records = (referenceTargetUnavailable ? [connectionId] : [connectionId, otherId]).map(Guid => ({
+      data: { modelNode: { Guid: Promise.resolve(Guid) }, checked: referenced === Guid }, parentNode: group,
     }));
     group.childNodes = records;
     const elements = new Map(), wizardChanges = [];
-    const tree = add(base + ';ConnectionReferenceComponentWizard;tree', '', null, {
+    const tree = add(base + ';ConnectionReferenceComponentWizard;pnlNodesTree', '', null, {
       isXType: type => type === 'treepanel',
       getView: () => ({ getNode: record => elements.get(record), getRecord: el => [...elements].find(([, row]) => row === el)?.[0] }),
       getStore: () => ({ getRoot: () => ({ childNodes: [group], cascadeBy: callback => records.forEach(callback) }) }),
@@ -268,30 +309,34 @@ function scenarioFixture(readOnly = false, twoCards = false, {
     for (const record of records) {
       const row = add('reference-row', '', null, {}, tree);
       elements.set(record, row);
-      const checkbox = add('checkbox', '', () => {
+      const checkbox = add('checkbox', '', async () => {
+        const guid = await record.data.modelNode.Guid;
         const checked = !record.data.checked;
-        clickedReferences.push(record.data.node.Guid);
+        clickedReferences.push(guid);
         if (checked) records.forEach(row => { row.data.checked = false; });
         record.data.checked = checked;
-        wizardChanges.push(record.data.node.Guid);
+        wizardChanges.push(guid);
       }, {}, row);
       checkbox.classList.add('x-tree-checkbox');
     }
     const leave = () => { root.remove(); switchTo(workflow, model); };
-    const done = add(base + ';btnDone', 'Готово', () => {
+    const done = add(base + ';btnDone', 'Готово', async () => {
       const target = records.find(record => record.data.checked);
-      if (target || wizardChanges.includes(otherId)) referenced = target?.data.node.Guid ?? null;
+      if (target || wizardChanges.includes(otherId)) referenced = await (target?.data.modelNode.Guid ?? null);
       out.FSubType = referenced ? 6 : 0;
       leave();
     }, {}, root);
     done.style.display = 'none';
-    add(base + ';btnClose', 'Закрыть', leave, {}, root);
+    add(base + ';btnClose', 'Закрыть', () => {
+      dialog('Подтвердить', 'Вы действительно хотите закрыть мастер настройки?', 'Да', leave, root);
+    }, {}, root);
     const next = add(base + ';btnNext', 'Далее', () => {
       if (!records.some(record => record.data.checked) && wizardChanges.includes(otherId) && next.textContent === 'Далее') {
         next.textContent = 'Всё равно далее';
         add(base + ';btnError', '', null, { disabled: true }, root).setAttribute('data-qtip', 'Не выбран целевой узел.');
         return;
       }
+      tree.style.display = 'none';
       done.style.display = '';
       next.style.display = 'none';
     }, {}, root);
@@ -366,14 +411,23 @@ function scenarioFixture(readOnly = false, twoCards = false, {
       clock += ms;
       finishValidation?.();
       finishValidation = null;
+      if (paletteTick && paletteTick < 5) {
+        paletteTick++;
+        if (paletteTick === 2) paletteRoot.data.loaded = true;
+        if (paletteTick === 3) paletteGroup.data.loaded = true;
+        if (paletteTick === 5) {
+          const group = paletteOutsideModule ? otherPaletteGroup : paletteGroup;
+          group.childNodes.push(paletteRecord);
+        }
+      }
     },
     mouse: {
       ...dragMouse,
-      async click(x, y) {
+      async click(x, y, options) {
         const element = document.elementFromPoint(x, y);
         const handler = handlers.get(element);
         assert.equal(typeof handler, 'function', element?.getAttribute('data-tid'));
-        await handler();
+        await handler(options);
       },
     },
   };
@@ -382,6 +436,25 @@ function scenarioFixture(readOnly = false, twoCards = false, {
   return { runtime, journal, clickedReferences, otherId, confirmations: () => confirmations,
     onScenario: () => controller.Node.data.node === workflow, targetMoved: () => targetMoved };
 }
+
+test('adds a derived node after the Studio connections accordion opens and the palette row renders', async () => {
+  const f = scenarioFixture();
+  const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'add_derived', connection_id: connectionId });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.partialDeepStrictEqual(result.output, {
+    node_id: 'derived-new', node_kind: 'derived', connection_id: connectionId, has_control_variables_port: true, package_saved: false,
+  });
+  assert.equal(f.onScenario(), true);
+});
+
+test('rejects a matching REST palette GUID outside the current module', async () => {
+  const f = scenarioFixture(false, false, { paletteOutsideModule: true });
+  const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'add_derived', connection_id: connectionId });
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error?.code, 'REST_CONNECTION_NOT_FOUND');
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(f.onScenario(), true);
+});
 
 test('reads REST consumers alongside a native inheritance line on a read-only scenario', async () => {
   const f = scenarioFixture(true);
@@ -551,4 +624,15 @@ test('clearing an existing reference selects and unchecks a second REST source b
     action: 'retarget_reference', connection_id: connectionId });
   assert.equal(restored.status, 'SUCCEEDED', JSON.stringify(restored));
   assert.equal(restored.output.connection_id, connectionId);
+});
+
+test('confirms closing the reference wizard when its tree lacks the selected REST card', async () => {
+  const f = scenarioFixture(false, true, { referenceTargetUnavailable: true });
+  const result = await f.runtime.runStudioOp(op(), { ...scope, node_id: 'ref', action: 'retarget_reference',
+    connection_id: f.otherId });
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(f.clickedReferences, []);
+  assert.equal(f.confirmations(), 1);
+  assert.equal(f.onScenario(), true);
 });
