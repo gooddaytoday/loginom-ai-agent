@@ -185,6 +185,33 @@ test('discards indicator and threshold edits with one Cancel and confirms the pr
   assert.equal(ui.indicatorRejects(), 1);
 });
 
+for (const rejectSetting of [false, true]) {
+  test(`preserves pending indicators when settings are ${rejectSetting ? 'refused' : 'discarded'}`, async () => {
+    const ui = qualityFixture({ready: true, rejectSetting});
+    const applied = succeeded(await ui.run({
+      action: 'configure', indicators: {qvitMean: true}, calculate: false,
+    })).output.settings;
+    assert.equal(applied.indicators.qvitMean, true);
+    assert.equal(applied.indicators.qvitMin, false);
+
+    const result = await ui.run({
+      action: 'configure', indicators: {qvitMin: true}, outlier_method: 'iqr',
+      std_outlier: 4, max_nulls_percent: 75, calculate: false, discard_dialog: !rejectSetting,
+    });
+    const readback = succeeded(await ui.run({action: 'read', include_settings: true}));
+    assert.deepEqual(readback.output.settings, applied);
+    if (rejectSetting) {
+      assert.equal(result.status, 'NOT_APPLIED');
+      assert.equal(result.error.code, 'DQ_SETTING_INVALID');
+    } else {
+      assert.deepEqual(succeeded(result).output.settings, applied);
+    }
+    assert.equal(result.effect_possible, false);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(ui.indicatorRejects(), 0);
+  });
+}
+
 test('reads, views and inspects filtered result tabs backed by the complete overview store', async () => {
   const ui = qualityFixture({ready: true, chainedTabs: true});
   for (const [tab, rowCount] of [['continuous', 1], ['discrete', 2]]) {
@@ -634,7 +661,7 @@ function qualityFixture({
   stallCalculation = false, failCalculation = false, overviewMask = false, extraMask,
   detailValues = [null], bufferedDetail, managedDetail = false, failDetailMode = false, stuckDetailMenu = false,
   failSearch, searchMiss = false, stallReturn = false, deferredSettings = false, chainedTabs = false, overviewTotal, offsetTabs = false,
-  customSorters = false, hiddenPreviewType = false, staleMasksOnSort = false, activeContainerMask,
+  customSorters = false, hiddenPreviewType = false, staleMasksOnSort = false, activeContainerMask, rejectSetting = false,
 } = {}) {
   const ui = createStudioFixture();
   const {document, controller, workflow, workspaceContext, addElement, components, prepReceipt} = ui;
@@ -981,6 +1008,9 @@ function qualityFixture({
     ['rbDetectSko', true], ['rbDetectQuartile', false],
   ]);
   const committedIndicators = new Map([...saved].filter(([key]) => key.startsWith('cntIndicators;')));
+  base.FIndicatorsStore = {
+    getModifiedRecords: () => [...committedIndicators.keys()].filter(key => saved.get(key) !== committedIndicators.get(key)),
+  };
   let indicatorRejects = 0;
   let dialog;
   items.btnIndicatorsSettings = makeButton('btnIndicatorsSettings', () => {
@@ -996,7 +1026,7 @@ function qualityFixture({
       const control = {
         getValue: () => working.get(id),
         setValue: value => {
-          working.set(id, value);
+          working.set(id, rejectSetting && id === QUALITY.thresholds.max_nulls_percent && value === 75 ? 70 : value);
           if (id.startsWith('rbDetect')) working.set(id === 'rbDetectSko' ? 'rbDetectQuartile' : 'rbDetectSko', !value);
         },
       };

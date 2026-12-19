@@ -76,6 +76,8 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
   const settingsDialog = one(overlay.dialogs.filter(el => native(el)?.$className ===
     'bg.viewers.dataquality.view.QualityViewSettings'
     || /(?:^|;)(?:ModalWindow_)?QualityViewSettings(?:-\d+)?$/.test(tid(el))), 'Data Quality settings');
+  const hasPendingIndicators = () => Boolean(base.FIndicatorsStore?.getModifiedRecords?.()?.length
+    || base.FIndicatorsStore?.getData?.()?.items?.some(record => record.dirty));
   const searchMiss = el => /(?:не найден|нет совпад)/i.test(rt.text(el));
   const searchMessage = () => one(overlay.dialogs.filter(el => tid(el) === 'msgbox' && searchMiss(el)));
   const searchToast = () => overlay.infoToasts.find(el => searchMiss(el) && !prepare.qualitySearch?.toasts.has(el));
@@ -249,8 +251,10 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     if (modal) {
       const {foreignDialogs, blockingMasks} = overlays({expectedModal: modal, ownedWizard: root});
       if (foreignDialogs.length || blockingMasks.length) return null;
-      return miss ? dismiss('message', hitPoint(rt.inside(miss, 'msgbox;tlb;ok')))
-        : dismiss('settings', button(component(settingsDialog, 'btnCancel')));
+      if (miss) return dismiss('message', hitPoint(rt.inside(miss, 'msgbox;tlb;ok')));
+      // Cancel rejects pending changes from earlier settings dialogs too.
+      if (hasPendingIndicators()) return null;
+      return dismiss('settings', button(component(settingsDialog, 'btnCancel')));
     }
     if (overlay.dialogs.length || overlay.blockingMasks.length && !ownProgress) return null;
     const cancelSearch = dismiss('search', button(component(dom(search), 'btnSearchCancel')));
@@ -278,7 +282,8 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     const checks = Object.fromEntries(quality.indicators.map(id => [id, setting(id, 'cntIndicators;' + id)]));
     const fields = Object.fromEntries(Object.entries(quality.thresholds).map(([key, id]) => [key, setting(id)]));
     const radios = {std: setting('rbDetectSko'), iqr: setting('rbDetectQuartile')};
-    if ([...Object.values(checks), ...Object.values(fields), ...Object.values(radios)].some(c => !c?.getValue)) return null;
+    const controls = [...Object.values(checks), ...Object.values(fields), ...Object.values(radios)];
+    if (controls.some(c => !c?.getValue)) return null;
     const read = () => ({
       indicators: Object.fromEntries(Object.entries(checks).map(([id, cmp]) => [id, cmp.getValue()])),
       outlier_method: Object.keys(radios).find(method => radios[method].getValue() === true),
@@ -286,6 +291,7 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     });
     const before = read();
     if (arg?.readOnly || q.action === 'read') return {before, after: before, changed: false};
+    const originalValues = hasPendingIndicators() && controls.map(cmp => cmp.getValue());
     for (const [id, value] of Object.entries(q.indicators ?? {})) {
       if (checks[id].getValue() !== value) checks[id].setValue(value);
     }
@@ -294,10 +300,18 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
       if (q[key] !== undefined && cmp.getValue() !== q[key]) cmp.setValue(q[key]);
     }
     const after = read();
-    if (!after.outlier_method || Object.entries(fields).some(([key]) => !validThreshold(key, after[key])
+    const invalid = !after.outlier_method || Object.entries(fields).some(([key]) => !validThreshold(key, after[key])
       || q[key] !== undefined && after[key] !== q[key])
       || Object.entries(q.indicators ?? {}).some(([id, value]) => after.indicators[id] !== value)
-      || q.outlier_method && after.outlier_method !== q.outlier_method) return refusal('DQ_SETTING_INVALID');
+      || q.outlier_method && after.outlier_method !== q.outlier_method;
+    if ((invalid || q.discard_dialog) && originalValues) {
+      controls.forEach((cmp, i) => {
+        if (!Object.is(cmp.getValue(), originalValues[i])) cmp.setValue(originalValues[i]);
+      });
+      need(controls.every((cmp, i) => Object.is(cmp.getValue(), originalValues[i])), 'Data Quality settings rollback unconfirmed');
+      return {before, after: before, changed: false, restored: true, ...(invalid && refusal('DQ_SETTING_INVALID'))};
+    }
+    if (invalid) return refusal('DQ_SETTING_INVALID');
     return {before, after, changed: JSON.stringify(before) !== JSON.stringify(after)};
   }
 
