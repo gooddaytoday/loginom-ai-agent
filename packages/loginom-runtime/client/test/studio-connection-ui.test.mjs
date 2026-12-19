@@ -1,0 +1,464 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { createActionRuntime } from '../lib/executor.mjs';
+import { findStudioOp } from '../lib/studio-ops/registry.mjs';
+import { createStudioFixture } from './support/studio-fixture.mjs';
+
+const request = { operation_id: 'connection-ui', document_id: 'doc-1', workflow_id: 'wf-1' };
+const op = () => findStudioOp('dock_connection_ui');
+
+test('Dock admits connection workbench inspection on a read-only prepared scenario', () => {
+  const { workspaceContext } = createStudioFixture({ readOnly: true });
+  assert.ok(op(), 'dock_connection_ui is registered');
+  assert.equal(op().action.action_key, 'connection.ui');
+  assert.doesNotThrow(() => op().prepare({ ...request, action: 'inspect_workbench' }, workspaceContext));
+  assert.throws(() => op().prepare({ ...request, action: 'create_blank', provider_name: 'SQLite' }, workspaceContext),
+    /writable/);
+});
+
+const id = n => 'd0000000-0000-4000-8000-' + String(n).padStart(12, '0');
+const provider = 'ClickHouse', icon = 'bg-vendor-icon-clickhouseconnection';
+
+function workbenchFixture({ readOnly = false, initial = [], filters = {}, remoteFilter = false } = {}) {
+  const f = createStudioFixture({ readOnly });
+  const { document, globals, pkg, workflow, controller, components } = f;
+  const model = controller.FController;
+  const ref = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref;
+  ref.navigation_path = [{ label: 'Module' }, { label: 'Scenario' }];
+  const prefix = ref.prefix, base = prefix + ';ConnectionsViewWizard', body = document.body;
+  const connections = {}, module = { ParentNode: pkg, FWorkflowNode: workflow, FConnectionsNode: connections };
+  workflow.ParentNode = module;
+  model.FDiagram = { FNodes: { FCollection: [] }, FLinks: { FCollection: [] } };
+  const handlers = new Map(), journal = [], clicks = [];
+  const el = (parent, tid, text, ext, className) => f.addElement(parent, 'div', { tid, text, ext, className });
+  const cmp = element => components.get(element.id);
+  const control = (parent, tid, caption, fn, native = {}) => {
+    const node = el(parent, tid, caption, native);
+    handlers.set(node, fn ?? (() => {}));
+    return node;
+  };
+  const moduleRoot = el(body, 'module');
+  const root = el(body, base);
+  class ConnectionsViewWizard {}
+  const view = Object.assign(new ConnectionsViewWizard(), { FView: { el: { dom: root } } });
+  const queue = Symbol('LockQueue');
+  view.FView[queue] = { IsEmpty: true };
+  const navigate = (node, form) => {
+    controller.Node.data.node = node;
+    controller.FController = form;
+    moduleRoot.style.display = node === module ? '' : 'none';
+    root.style.display = node === connections ? '' : 'none';
+  };
+  const enterModule = () => navigate(module, { FView: { el: { dom: moduleRoot } } });
+  control(body, prefix + ';cnrNaviMode;b.s_0', 'Module', enterModule, { _node: { data: { node: module } } });
+  control(moduleRoot, prefix + ';ListView;headercontainer;title_1', 'Подключения', () => navigate(connections, view));
+  control(moduleRoot, prefix + ';ListView;headercontainer;title_2', 'Scenario', () => navigate(workflow, model));
+
+  const storeRecords = [], rowNodes = new Map(), rowRecords = new Map();
+  const fieldFor = { 'Группа': 'Group', 'Метка': 'Title', 'Путь подключения': 'ConnectionPath' };
+  const options = Object.keys(fieldFor);
+  let picked = [], sorter, grouped;
+  const groupHeaders = new Map(), collapsed = new Set();
+  const getVisible = () => {
+    const visible = storeRecords.filter(record => Object.entries(filters).every(([caption, setting]) =>
+      !setting.enabled || record.data[fieldFor[caption]].toLowerCase().includes(setting.text.toLowerCase())));
+    return sorter ? [...visible].sort((a, b) => String(a.data[sorter.property]).localeCompare(String(b.data[sorter.property]))
+      * (sorter.direction === 'DESC' ? -1 : 1)) : visible;
+  };
+  const addCard = ({ title = provider, group = provider, path = '', generated = true, status = 0 } = {}) => {
+    const record = { data: { Data: { Guid: Promise.resolve(id(storeRecords.length + 1)) }, Title: title,
+      IconCls: icon, Group: group, ConnectionPath: path, GeneratedTitle: generated, ConnectionStatus: status } };
+    storeRecords.push(record);
+    const row = control(root, 'row-' + storeRecords.length, title, opts => {
+      picked = [record];
+      if (opts.button === 'right') openCardMenu(record);
+    });
+    rowNodes.set(record, row);
+    rowRecords.set(row, record);
+    return record;
+  };
+  initial.forEach(addCard);
+  const source = { getRange: () => storeRecords.slice(), getCount: () => storeRecords.length };
+  const store = {
+    getRange: getVisible, getCount: () => getVisible().length,
+    getData: () => ({ items: getVisible(), getSource: () => ({ items: storeRecords }) }),
+    isLoading: () => false, isLoaded: () => true, isFiltered: () => getVisible().length !== storeRecords.length,
+    getRemoteFilter: () => remoteFilter,
+    sort: (property, direction) => { sorter = { property, direction }; },
+    getSorters: () => ({ items: sorter ? [{ getProperty: () => sorter.property, getDirection: () => sorter.direction }] : [] }),
+    getGrouper: () => grouped && { getProperty: () => grouped },
+    getGroups: () => ({ items: [...new Set(getVisible().map(record => record.data[grouped]))].sort().map(key => ({
+      getGroupKey: () => key, items: getVisible().filter(record => record.data[grouped] === key),
+    })) }),
+    group: property => {
+      grouped = property;
+      for (const header of groupHeaders.values()) header.remove();
+      groupHeaders.clear();
+      collapsed.clear();
+      if (grouped) for (const group of store.getGroups().items) {
+        const key = group.getGroupKey();
+        groupHeaders.set(key, control(root, 'group-' + key, key, () => {
+          if (collapsed.has(key)) collapsed.delete(key);
+          else collapsed.add(key);
+        }));
+      }
+    },
+  };
+  view.Store = store;
+  view.ListView = {
+    el: { dom: root }, getView: () => ({ getNode: record => rowNodes.get(record), getRecord: row => rowRecords.get(row),
+      findFeature: () => ({ getHeaderNode: key => groupHeaders.get(key), isExpanded: key => !collapsed.has(key) }),
+    }),
+    getSelectionModel: () => ({ deselectAll: () => { picked = []; }, select: records => { picked = records; } }),
+  };
+  globals.bg.ext = { GetStoreSource: () => source, GetSelectedGridRecords: () => picked };
+  const family = { data: { text: 'Хранилища данных' } };
+  const leaf = { data: { text: provider, iconCls: icon }, parentNode: family, isLeaf: () => true };
+  const treeRoot = { childNodes: [family], cascadeBy: visit => [treeRoot, family, leaf].forEach(visit) };
+  const catalog = el(root, base + ';pnlConnectionsTree', '', {});
+  const vendor = control(catalog, base + ';pnlConnectionsTree;ClickHouse;TreeText', provider, opts => {
+    assert.equal(opts.double, true);
+    addCard();
+  });
+  Object.assign(cmp(catalog), { getStore: () => ({ getRoot: () => treeRoot }),
+    getView: () => ({ getNode: () => vendor, getRecord: row => row === vendor ? leaf : null }) });
+  view.Items = { pnlConnectionsTree: cmp(catalog) };
+
+  const rename = record => {
+    const release = el(body, 'msgbox', 'Метка:', { cfg: { title: 'Переименование подключения', message: 'Метка:' } }, 'x-window');
+    globals.Ext.Msg = cmp(release);
+    const field = control(release, 'msgbox;cnt;cnt;txt', '', null);
+    control(release, 'msgbox;tlb;ok', 'OK', () => {
+      record.data.Title = field.value;
+      record.data.GeneratedTitle = false;
+      release.remove();
+    });
+  };
+  const inspector = () => root.querySelectorAll('[data-tid=' + JSON.stringify(base + ';PropertyInspector;trpInspector') + ']')[0];
+  const openCardMenu = record => {
+    const menu = el(body, 'mn', '', {}, 'x-menu');
+    control(menu, 'mn;btnRenameConnection', 'Переименовать', () => { menu.remove(); rename(record); });
+    control(menu, 'mn;btnShowDescription', 'Инспектор свойств', () => {
+      menu.remove();
+      if (inspector()) return inspector().remove();
+      const names = [
+        { text: 'Подключение', Value: 'sensitive-placeholder' },
+        { text: 'Управляющие переменные', Value: true },
+      ];
+      const root = {};
+      const records = names.map(data => ({ data, parentNode: root }));
+      root.childNodes = records;
+      root.cascadeBy = fn => [root, ...records].forEach(fn);
+      el(view.FView.el.dom, base + ';PropertyInspector;trpInspector', '', { getStore: () => ({ getRoot: () => root }) });
+    });
+  };
+  const toolbar = (name, fn, ext) => control(root, base + ';tbrActions;' + name, name, fn, ext);
+  for (const name of ['btnConfigConnection', 'btnAccessModification', 'btnCloneConnection', 'btnTestConnection', 'btnConnect', 'btnDeleteConnection'])
+    toolbar(name, null, { disabled: true });
+  const table = control(root, base + ';btnTable', 'Table', () => { cmp(table).pressed = true; }, { pressed: false });
+  control(root, base + ';btnMedium', 'Tiles', () => { cmp(table).pressed = false; });
+  toolbar('btnShowVendors', () => { catalog.style.display = catalog.style.display ? '' : 'none'; });
+  toolbar('btnSortConnections', null, { showMenu: () => {
+    const menu = el(body, base + ';tbrActions;btnSortConnections;mn', '', {}, 'x-menu');
+    control(menu, menu.getAttribute('data-tid') + ';mn.i', 'Сброс сортировки', () => { sorter = undefined; menu.remove(); });
+  } });
+
+  let remembered = { filter: 'Группа', search: 'Везде' };
+  function openForm(kind) {
+    const filtering = kind === 'filter', names = filtering ? options : ['Везде', ...options];
+    const tid = base + ';GridMenuItemController' + (filtering ? '-1' : '');
+    const panel = el(body, tid, '', {}, 'x-menu');
+    let display = remembered[kind], checked = false;
+    const field = control(panel, tid + ';fldInput', '', null, { getRawValue: () => field.value });
+    if (filtering) control(panel, tid + ';chkItem', '', () => { checked = !checked; }, { getValue: () => checked });
+    const load = () => {
+      const current = filters[display];
+      field.value = filtering ? current?.text ?? '' : '';
+      checked = current?.enabled ?? false;
+    };
+    load();
+    control(panel, tid + ';cbxColumns', '', null, { displayField: 'DisplayText',
+      getStore: () => ({ getRange: () => names.map(DisplayText => ({ data: { DisplayText } })) }),
+      getRawValue: () => display, getValue: () => ({ DisplayText: display }),
+      select: record => { display = record.data.DisplayText; remembered[kind] = display; load(); },
+    });
+    control(panel, tid + ';btnApply', filtering ? 'Фильтровать' : 'Найти', () => {
+      if (filtering) filters[display] = { enabled: checked, text: field.value };
+      else {
+        const match = getVisible().find(record => (display === 'Везде' ? Object.values(fieldFor) : [fieldFor[display]])
+          .some(fieldName => record.data[fieldName].toLowerCase().includes(field.value.toLowerCase())));
+        if (match) picked = [match];
+      }
+      panel.remove();
+    });
+    handlers.set(panel, () => panel.remove());
+  }
+  toolbar('btnFilterConnections', () => openForm('filter'));
+  toolbar('btnFindConnection', () => openForm('search'));
+
+  let tick = Date.now(), index = 0;
+  globals.Date = { now: () => tick };
+  globals.CSS = { escape: value => value };
+  navigate(workflow, model);
+  const page = {
+    ...f.page,
+    async evaluateHandle(code) {
+      const dispatch = runInNewContext(code, globals);
+      return { evaluate: async (fn, arg) => structuredClone(await fn(dispatch, arg)), dispose: async () => {} };
+    },
+    async waitForTimeout(ms) { tick += ms; },
+    locator(value) {
+      const locate = () => {
+        const query = value.startsWith('#') ? '[id=' + JSON.stringify(value.slice(1, -8)) + ']' : value.slice(0, -8);
+        const node = document.querySelectorAll(query).find(el => el.checkVisibility());
+        assert.ok(node, 'Locator points to a visible fixture control');
+        return node;
+      };
+      const click = async (opts, double = false) => {
+        const node = locate();
+        if (opts.trial) return;
+        clicks.push(node.getAttribute('data-tid'));
+        await handlers.get(node)({ ...opts, double });
+      };
+      return { click, dblclick: opts => click(opts, true), fill: async value => { locate().value = value; },
+        press: async key => {
+          assert.equal(key, 'Escape');
+          const menu = locate().closest('.x-menu');
+          assert.ok(menu);
+          handlers.get(menu)();
+        },
+      };
+    },
+  };
+  const runtime = createActionRuntime({ ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
+    now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page), onRecord: record => journal.push(record) });
+  return { ...f, journal, clicks, model, records: storeRecords, catalog, view, filters, el, cmp, handlers, control, navigate,
+    async run(action, args = {}) {
+      const outcome = await runtime.runStudioOp(op(), { ...request, operation_id: 'ui-' + ++index, action, ...args });
+      assert.equal(outcome.cleanup_complete, true, JSON.stringify(outcome));
+      assert.equal(controller.Node.data.node, workflow);
+      assert.equal(document.querySelectorAll('.x-window,.x-menu').filter(el => el.checkVisibility()).length, 0);
+      assert.ok(!clicks.some(tid => /btnSave|btnConnect|btnTestConnection/.test(tid)));
+      return outcome;
+    },
+  };
+}
+
+test('reads the catalog and both filtered and total counts in a read-only package', async () => {
+  const f = workbenchFixture({ readOnly: true, initial: [
+    { title: 'Manual card', generated: false, group: 'Local' },
+    { title: 'Automatic label', path: 'example.private.invalid/opaque', group: 'Local' },
+    { title: 'Another card', group: 'Remote' },
+  ], filters: { Группа: { enabled: true, text: 'Local' } } });
+  const result = await f.run('inspect_workbench');
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.effect_possible, false);
+  assert.partialDeepStrictEqual(result.output, {
+    catalog: [{ family: 'Хранилища данных', provider_name: provider, icon_cls: icon }],
+    view_mode: 'tiles', group_by: 'none', tree_visible: true, package_saved: false,
+    visible_count: 2, total_count: 3, hidden_count: 1,
+    filters: [{ field: 'group', enabled: true, active: true }, { field: 'label', enabled: false, active: false },
+      { field: 'path', enabled: false, active: false }],
+  });
+  assert.equal(result.output.visible_connections[0].label, 'Manual card');
+  assert.equal(result.output.visible_connections[1].label_redacted, true);
+  assert.doesNotMatch(JSON.stringify([result, f.journal]), /example\.private|Automatic label/);
+  const remote = workbenchFixture({ remoteFilter: true });
+  assert.equal((await remote.run('inspect_workbench')).status, 'NOT_APPLIED');
+});
+
+test('creates exactly one untested card using the catalog leaf and optionally renames it', async () => {
+  const f = workbenchFixture();
+  f.catalog.style.display = 'none';
+  const result = await f.run('create_blank', { provider_name: provider, label: 'QA demo card' });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.effect_possible, true);
+  assert.partialDeepStrictEqual(result.output, {
+    provider_name: provider, connection_id: id(1), status: 'untested', active: false, label: 'QA demo card', package_saved: false,
+  });
+  assert.equal(f.records.length, 1);
+  assert.equal(f.catalog.style.display, 'none');
+  assert.doesNotMatch(JSON.stringify(f.journal), /QA demo card/);
+});
+
+test('clears all applied filters and searches the restored list without echoing the query', async () => {
+  const f = workbenchFixture({ initial: [{ title: 'First item', group: 'Local' }, { title: 'Second item', group: 'Remote' }],
+    filters: { Группа: { enabled: true, text: 'Local' }, Метка: { enabled: true, text: 'First' } } });
+  const clear = await f.run('filter', { clear_all: true });
+  assert.equal(clear.status, 'SUCCEEDED', JSON.stringify(clear));
+  assert.equal(clear.output.visible_count, 2);
+  assert.ok(clear.output.filters.every(entry => !entry.enabled && !entry.active));
+  const search = await f.run('search', { scope: 'label', query: 'Second' });
+  assert.equal(search.status, 'SUCCEEDED', JSON.stringify(search));
+  assert.equal(search.output.matched, true);
+  assert.equal(search.output.selected_connection_id, id(2));
+  assert.equal(search.effect_possible, false);
+  assert.equal((await f.run('search', { scope: 'label', query: 'missing' })).output.matched, false);
+  assert.doesNotMatch(JSON.stringify(f.journal), /Second|missing/);
+});
+
+test('inspects property metadata and restores the inspector in a read-only scenario', async () => {
+  const f = workbenchFixture({ readOnly: true, initial: [{}, {}] });
+  const result = await f.run('inspect_properties', { connection_id: id(2) });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.properties, [
+    { name: 'Подключение', depth: 0, type: 'section', value_redacted: true },
+    { name: 'Управляющие переменные', depth: 0, type: 'section', value: true },
+  ]);
+  assert.equal(result.effect_possible, false);
+  assert.doesNotMatch(JSON.stringify([result, f.journal]), /sensitive-placeholder/);
+  assert.equal((await f.run('inspect_properties', { label: provider })).error.code, 'CONNECTION_LABEL_AMBIGUOUS');
+});
+
+test('configures table ordering and reports a found card in a collapsed group', async () => {
+  const f = workbenchFixture({ initial: [{ title: 'Gamma' }, { title: 'Alpha' }, { title: 'Beta' }] });
+  const result = await f.run('configure_view', { view_mode: 'table', tree_visible: false,
+    sort: { field: 'label', direction: 'desc' } });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.tree_visible, false);
+  assert.deepEqual(result.output.visible_connections.map(row => row.label), ['Gamma', 'Beta', 'Alpha']);
+
+  const grouped = await f.run('configure_view', { group_by: 'label', collapsed_groups: ['Beta'] });
+  assert.equal(grouped.status, 'SUCCEEDED', JSON.stringify(grouped));
+  assert.deepEqual(grouped.output.groups.map(group => [group.label, group.collapsed]),
+    [['Alpha', false], ['Beta', true], ['Gamma', false]]);
+  const found = await f.run('search', { scope: 'label', query: 'Beta' });
+  assert.partialDeepStrictEqual(found.output, { matched: true, selected_connection_id: id(3),
+    hidden_in_collapsed_group: true, visible_count: 2 });
+  const expanded = await f.run('configure_view', { expand_all_groups: true, sort: 'reset' });
+  assert.equal(expanded.output.sort, null);
+  assert.equal(expanded.output.visible_count, 3);
+});
+
+function scenarioFixture({ duplicate = false } = {}) {
+  const f = workbenchFixture();
+  const { model, workflow, globals, document, el, cmp, control, navigate } = f;
+  const prefix = f.workspaceContext.studioWorkspace.metadata.workflowRef.prefix, body = document.body;
+  const diagram = model.FDiagram, nodes = diagram.FNodes.FCollection, links = diagram.FLinks.FCollection;
+  const canvas = el(body, prefix + ';ModelForm;cmpDiagram');
+  const shapes = new Map();
+  diagram.FmxGraph = {
+    container: canvas, view: { getState: cell => ({ shape: { node: shapes.get(cell) } }) },
+    isCellMovable: () => true, moveCells: ([cell], dx, dy) => { cell.geometry.x += dx; cell.geometry.y += dy; },
+  };
+  globals.bg.IBGReferenceNodeComponent = {};
+  globals.safeCast = async component => component.reference ? component : null;
+  let refSource = null, selectedNode;
+  const addNode = (number, { ref = false, derived = false } = {}) => {
+    const component = ref ? { reference: true, Engine: { get ReferencedNode() { return refSource; } } } : {};
+    const data = { Component: component }, cell = { geometry: { x: 64, y: 64, width: 40, height: 20 } };
+    const node = { FGuid: id(number), FCell: cell, GetData: () => data, FModelNode: data };
+    const shape = control(canvas, prefix + ';Graph;node-' + number, '', () => {
+      selectedNode = node;
+      const menu = el(body, 'mn', '', {}, 'x-menu');
+      model.FNodeContextMenu = cmp(menu);
+      control(menu, 'mn;mniSetupNode', 'Настроить', () => { menu.remove(); openWizard(node); });
+    });
+    shapes.set(cell, shape);
+    node.FPorts = [{ FCollection: (derived ? ['Output_Connection-0', 'Input_ControlVar'] : ref ? ['Output_Connection-0'] : [])
+      .map(port => {
+        const cell = { parent: node.FCell };
+        shapes.set(cell, el(canvas, prefix + ';Graph;node-' + number + ';' + port));
+        const isControl = port === 'Input_ControlVar';
+        return { parent: node, FCell: cell, FType: isControl ? 0 : 1, FSubType: isControl ? 4 : 6, FPortIndex: 0 };
+      }) }];
+    nodes.push(node);
+    return node;
+  };
+  model.GetOneSelectedNode = () => selectedNode;
+  const ref = addNode(50, { ref: true }), consumer = addNode(51);
+  links.push({ FGuid: id(52), FSourcePort: { parent: ref, FPortIndex: 0 }, FTargetPort: { parent: consumer, FPortIndex: 1 } });
+
+  let paletteSelection = [];
+  const accordion = { collapsed: 'left', expand() { this.collapsed = false; }, collapse() { this.collapsed = 'left'; } };
+  const section = { collapsed: true, expand() { this.collapsed = false; }, collapse() { this.collapsed = true; } };
+
+  function treeAt(parent, tid, includeOther, contextMenu) {
+    const panel = el(parent, tid, '', {});
+    const current = { data: { text: 'Текущий модуль' }, expand() { this.expanded = true; },
+      collapse() { this.expanded = false; }, isExpanded() { return this.expanded ?? false; } };
+    const other = { data: { text: 'Другой модуль' } };
+    const card = (parentNode, number) => ({ data: { Title: 'Demo connection', node: { Guid: id(number) },
+      ConnectionPath: '', checked: false, leaf: true }, parentNode, isLeaf: () => true });
+    const first = card(current, 1);
+    const cards = duplicate ? [first, card(current, 2)] : [first];
+    const external = card(other, 3);
+    const root = { childNodes: includeOther ? [current, other] : [current] };
+    current.cascadeBy = fn => [current, ...cards].forEach(fn);
+    root.cascadeBy = fn => [root, current, ...cards, ...(includeOther ? [other, external] : [])].forEach(fn);
+    const rows = new Map(), records = new Map();
+    for (const record of [...cards, external]) {
+      const row = control(panel, tid + ';row-' + record.data.node.Guid, '', () => contextMenu(record));
+      rows.set(record, row);
+      records.set(row, record);
+      control(row, tid + ';row-' + record.data.node.Guid + ';TreeCheckbox', '', () => { record.data.checked = true; });
+    }
+    const tree = cmp(panel);
+    Object.assign(tree, { getStore: () => ({ getRoot: () => root }), getView: () => ({
+      getNode: record => rows.get(record), getRecord: row => records.get(row),
+    }), getSelectionModel: () => ({
+      getSelection: () => paletteSelection, deselectAll: () => { paletteSelection = []; },
+      select: records => { paletteSelection = records; },
+    }), getChecked: () => cards.filter(record => record.data.checked) });
+    return { tree, first };
+  }
+
+  const palette = treeAt(body, prefix + ';ModelForm;pnlConnections', true, record => {
+    paletteSelection = [record];
+    const menu = el(body, 'mn', '', {}, 'x-menu');
+    control(menu, 'mn;mniAddConnectionInheritedNode', 'Добавить узел подключения', () => {
+      menu.remove();
+      addNode(53, { derived: true });
+    });
+  });
+  model.Items = { pnlConnections: palette.tree, pnlVendorsAccordeon: accordion, pnlConnectionsContainer: section };
+  class WizardTreeNode {}
+  globals.bg.app.WizardTreeNode = WizardTreeNode;
+  class WizardModelComponentForm {}
+  function openWizard(node) {
+    const tid = prefix + ';WizrdMCF';
+    const root = el(body, tid, '', {});
+    const form = Object.assign(new WizardModelComponentForm(), { FView: cmp(root), FModelNode: node.FModelNode });
+    const active = Object.assign(new WizardTreeNode(), { ParentNode: { FGuid: node.FGuid, ParentNode: workflow } });
+    const { tree, first } = treeAt(root, tid + ';ReferenceNodeComponentWizard;pnlNodesTree', false, () => {});
+    const close = () => { root.remove(); navigate(workflow, model); };
+    control(root, tid + ';btnClose', 'Закрыть', close);
+    control(root, tid + ';btnNext', 'Далее', () => { assert.equal(first.data.checked, true); tree.el.dom.remove(); });
+    control(root, tid + ';btnDone', 'Готово', () => { refSource = { Guid: first.data.node.Guid }; close(); });
+    navigate(active, form);
+  }
+  return { ...f, currentClosed: () => accordion.collapsed === 'left' && section.collapsed, nodeCount: () => nodes.length };
+}
+
+test('targets the current module when adding a derived node and restores the palette', async () => {
+  const f = scenarioFixture();
+  const before = await f.run('inspect_scenario_connections');
+  assert.equal(before.status, 'SUCCEEDED', JSON.stringify(before));
+  assert.equal(before.effect_possible, false);
+  assert.deepEqual(before.output.palette.map(row => row.connection_id), [id(1)]);
+  assert.partialDeepStrictEqual(before.output.references[0], { broken: true,
+    consumers: [{ link_id: id(52), node_id: id(51), input_index: 1 }] });
+  const added = await f.run('add_derived', { label: 'Demo connection' });
+  assert.equal(added.status, 'SUCCEEDED', JSON.stringify(added));
+  assert.partialDeepStrictEqual(added.output, { source_connection_id: id(1), node_id: id(53),
+    ports: ['Output_Connection-0', 'Input_ControlVar'] });
+  assert.equal(f.currentClosed(), true);
+  assert.equal(f.nodeCount(), 3);
+
+  const duplicate = scenarioFixture({ duplicate: true });
+  assert.equal((await duplicate.run('add_derived', { label: 'Demo connection' })).error.code, 'CONNECTION_LABEL_AMBIGUOUS');
+  assert.equal(duplicate.nodeCount(), 2);
+});
+
+test('repairs a broken reference in place and preserves its consumer', async () => {
+  const f = scenarioFixture();
+  const result = await f.run('repair_reference', { node_id: id(50), target_connection_id: id(1) });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.partialDeepStrictEqual(result.output, { node_id: id(50), target_connection_id: id(1), consumers_preserved: true });
+  assert.equal(f.nodeCount(), 2);
+  const after = await f.run('inspect_scenario_connections');
+  assert.partialDeepStrictEqual(after.output.references[0], { source_connection_id: id(1), broken: false,
+    consumers: [{ link_id: id(52), node_id: id(51), input_index: 1 }] });
+  assert.equal(f.currentClosed(), true);
+});
