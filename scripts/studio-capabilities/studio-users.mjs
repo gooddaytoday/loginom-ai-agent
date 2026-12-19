@@ -439,33 +439,45 @@ async function opDeleteUser(page, opts) {
   }, { username: opts.username })
 }
 
+export async function closeIdleSessionInBrowser({ username, sessionName }) {
+  const session = await bg.app.Application.FInstance.FServerConnection.ServerContainer.Session
+  const curUser = await session.CurrentUser
+  if (!(await curUser.IsAdmin) || (await curUser.Name).toLowerCase() === username.toLowerCase()) {
+    throw new Error("ADMIN_IDENTITY_INVALID")
+  }
+  if (!sessionName.startsWith(`${username}:`)) {
+    throw new Error("SESSION_USERNAME_MISMATCH")
+  }
+  const manager = await (await bg.ScopeGetObjectAsync(session, bg.IBGDeductorSessionsManagerContainer)).GetSessionsManager()
+  await manager.UpdateSessionInfos()
+  const matches = []
+  for (let i = 0; i < (await manager.Count); i += 1) {
+    const row = await manager.SessionInfo(i)
+    if ((await row.Name) === sessionName) {
+      matches.push(row)
+    }
+  }
+  if (matches.length === 0) {
+    return { action: "close-idle-session", session: sessionName, closed: false, reason: "not_found" }
+  }
+  if (matches.length > 1) {
+    throw new Error("SESSION_IDENTITY_AMBIGUOUS")
+  }
+  const match = matches[0]
+  if ((await match.PendingDisconnect) !== true) {
+    throw new Error("SESSION_NOT_IDLE")
+  }
+  // PendingDisconnect can still be true while a backend package operation is running;
+  // conservatively refuse closing any session that retains packages.
+  if ((await match.Count) !== 0) {
+    throw new Error("SESSION_HAS_PACKAGES")
+  }
+  const ok = await manager.CloseSession(match, 5000)
+  return { action: "close-idle-session", session: sessionName, closed: Boolean(ok) }
+}
+
 async function opCloseIdleSession(page, opts) {
-  return page.evaluate(async ({ username, sessionName }) => {
-    const session = await bg.app.Application.FInstance.FServerConnection.ServerContainer.Session
-    const curUser = await session.CurrentUser
-    if (!(await curUser.IsAdmin) || (await curUser.Name).toLowerCase() === username.toLowerCase()) {
-      throw new Error("ADMIN_IDENTITY_INVALID")
-    }
-    if (!sessionName.startsWith(`${username}:`)) {
-      throw new Error("SESSION_USERNAME_MISMATCH")
-    }
-    const manager = await (await bg.ScopeGetObjectAsync(session, bg.IBGDeductorSessionsManagerContainer)).GetSessionsManager()
-    await manager.UpdateSessionInfos()
-    let match = null
-    for (let i = 0; i < (await manager.Count); i += 1) {
-      const row = await manager.SessionInfo(i)
-      if ((await row.Name) === sessionName) {
-        match = row
-        break
-      }
-    }
-    if (!match) return { action: "close-idle-session", session: sessionName, closed: false, reason: "not_found" }
-    if ((await match.PendingDisconnect) !== true) {
-      throw new Error("SESSION_NOT_IDLE")
-    }
-    const ok = await manager.CloseSession(match, 5000)
-    return { action: "close-idle-session", session: sessionName, closed: Boolean(ok) }
-  }, { username: opts.username, sessionName: opts.session })
+  return page.evaluate(closeIdleSessionInBrowser, { username: opts.username, sessionName: opts.session })
 }
 
 async function main() {

@@ -3,9 +3,11 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import test from "node:test"
+import vm from "node:vm"
 import {
   PERMANENT_ACCOUNT_SPECS,
   adminNavigationUrl,
+  closeIdleSessionInBrowser,
   parseCliArgs,
   roleFlags,
   isProtectedPermanentUser,
@@ -119,4 +121,61 @@ test("parseCliArgs rejects ensure-user --rotate without --password-out so creden
     "/tmp/tmp-v1.json",
   ])
   assert.equal(ok.passwordOut, "/tmp/tmp-v1.json")
+})
+
+test("closeIdleSessionInBrowser refuses disconnected sessions with retained packages and closes only empty idle sessions", async () => {
+  function runInBrowser(rows) {
+    const closed = []
+    const manager = {
+      get Count() {
+        return rows.length
+      },
+      async SessionInfo(index) {
+        return rows[index]
+      },
+      async UpdateSessionInfos() {},
+      async CloseSession(row, timeout) {
+        closed.push({ name: row.Name, timeout })
+        return true
+      },
+    }
+    const bg = {
+      IBGDeductorSessionsManagerContainer: Symbol("mgr"),
+      app: {
+        Application: {
+          FInstance: {
+            FServerConnection: {
+              ServerContainer: {
+                Session: { CurrentUser: { IsAdmin: true, Name: "studio-admin" } },
+              },
+            },
+          },
+        },
+      },
+      async ScopeGetObjectAsync() {
+        return { async GetSessionsManager() { return manager } }
+      },
+    }
+    const fn = vm.runInNewContext(`(${closeIdleSessionInBrowser.toString()})`, { bg })
+    return { fn, closed }
+  }
+
+  const retained = runInBrowser([{ Name: "qa-r6:7", PendingDisconnect: true, Count: 1 }])
+  await assert.rejects(
+    () => retained.fn({ username: "qa-r6", sessionName: "qa-r6:7" }),
+    /SESSION_HAS_PACKAGES/,
+  )
+  assert.deepEqual(retained.closed, [])
+
+  const active = runInBrowser([{ Name: "qa-r6:7", PendingDisconnect: false, Count: 0 }])
+  await assert.rejects(
+    () => active.fn({ username: "qa-r6", sessionName: "qa-r6:7" }),
+    /SESSION_NOT_IDLE/,
+  )
+  assert.deepEqual(active.closed, [])
+
+  const emptyIdle = runInBrowser([{ Name: "qa-r6:7", PendingDisconnect: true, Count: 0 }])
+  const res = await emptyIdle.fn({ username: "qa-r6", sessionName: "qa-r6:7" })
+  assert.deepEqual({ ...res }, { action: "close-idle-session", session: "qa-r6:7", closed: true })
+  assert.deepEqual(emptyIdle.closed, [{ name: "qa-r6:7", timeout: 5000 }])
 })
