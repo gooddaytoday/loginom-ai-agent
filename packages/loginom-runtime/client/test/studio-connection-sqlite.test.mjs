@@ -21,7 +21,10 @@ test('dedicated SQLite tool exposes only analyst actions and rejects invalid set
 
 function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missingDatabase, connectError,
   collection = false, storeLoading = false, storeLoaded = true, storeRemoteFilter = false, storeUpdating = 0,
-  incompleteCollection = false, filePicker = false, timeoutValidation = false, timeoutRequiresSingleSession = false} = {}) {
+  incompleteCollection = false, filePicker = false, timeoutValidation = false, timeoutRequiresSingleSession = false,
+  saveDisabledPool = false, detailsFailure = false, staleDetails = false, connectWarning = false,
+  connectList = false, connectChangesSettings = false, failSecondSave = false, queueScope,
+  databaseHint = 'File path', rowDatabase, dragOpensExisting = false, createFromBlank = false} = {}) {
   const fixture = createStudioFixture({readOnly, packagePath});
   const {workflow,pkg,controller,document,globals,makeStore,workspaceContext} = fixture;
   const addElement = (...args) => {
@@ -51,6 +54,9 @@ function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missi
   const moduleView = Object.assign(new ListViewForm(),{FView:{el:{dom:moduleRoot}}});
   class ConnectionsViewWizard {}
   const gestures = [];
+  const savedSteps = [];
+  const lock = {IsEmpty:!queueScope};
+  const pageView = queueScope === 'page' ? {[Symbol('LockQueues')]:{[Symbol('WizardQueue')]:lock}} : {};
   const records = [{
     data:{Title:'Active SQLite',IconCls:'bg-vendor-icon-sqliteunidacdbconnection',ConnectionStatus:1,
       ConnectionPath:'Demo',Data:{Guid:'10000000-0000-4000-8000-000000000001'}},
@@ -58,7 +64,9 @@ function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missi
   const makeViewStore = () => makeStore(records,{loading:storeLoading,loaded:storeLoaded,remoteFilter:storeRemoteFilter});
   const store = makeViewStore();
   store.updating = storeUpdating;
+  let insertConfiguredBlank;
   const insertBlank = () => {
+    if (insertConfiguredBlank) return insertConfiguredBlank();
     const row = {data:{Title:'SQLite',IconCls:'bg-vendor-icon-sqliteunidacdbconnection',ConnectionStatus:0,
       ConnectionPath:'',Data:{Guid:'10000000-0000-4000-8000-000000000002'}}};
     records.push(row);
@@ -84,22 +92,31 @@ function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missi
       msgButtons:{[verb]:fixture.components.get(button.id)},
     });
   };
-  const showNativeError = message => {
-    const dialog = fixture.showErrorDialog(message);
-    dialog.textContent = message;
+  const showNativeError = (message,heading = '',stale = false) => {
+    const priorInfo = globals.bg.ext.errormessage?.ErrorMsg.FInstance.FErrorMessageInfo;
+    const dialog = fixture.showErrorDialog(heading);
+    dialog.children[0].style.display = heading ? 'block' : 'none';
+    const messages = addElement(dialog,'div',{text:message});
     dialog.querySelector = selector=>dialog.querySelectorAll(selector)[0] ?? null;
     const ok = action(dialog,null,'OK',()=>dialog.remove(),{disabled:false});
     addElement(dialog,'button',{tid:'msgbox;btnDetais'});
     const box = bindMessageBox(dialog,'ok',ok);
-    globals.bg.ext.errormessage = {ErrorMsg:{FInstance:{FMessageBox:box}}};
+    globals.bg.ext.errormessage = {ErrorMsg:{FInstance:{
+      FMessageBox:box,FMessages:{el:{dom:messages}},FErrorMessageInfo:stale ? priorInfo : {},
+    }}};
   };
+  let configureExisting;
   if (savedSqlite) {
     const record = {
-      data:{Title:savedSqlite.DatabasePath,IconCls:'bg-vendor-icon-sqliteunidacdbconnection',ConnectionStatus:0,
-        ConnectionPath:savedSqlite.DatabasePath,Data:{Guid:'10000000-0000-4000-8000-000000000003'}},
+      data:{Title:savedSqlite.DatabasePath || 'SQLite',IconCls:'bg-vendor-icon-sqliteunidacdbconnection',ConnectionStatus:0,
+        ConnectionPath:rowDatabase ?? savedSqlite.DatabasePath,Data:{Guid:'10000000-0000-4000-8000-000000000003'}},
     };
-    records.push(record);
-    Object.assign(store,makeViewStore());
+    const insert = ()=>{
+      records.push(record);
+      Object.assign(store,makeViewStore());
+    };
+    if (createFromBlank) insertConfiguredBlank = insert;
+    else insert();
     const row = action(listRoot,'SQLite;row',record.data.Title,()=>{ selected = [record]; },{});
     let selected = [], saved = {SingleConnectionMode:false,ClearPoolOnDeactivate:false,...savedSqlite};
     listView.ListView = {getNode:()=>row,getRecord:()=>record};
@@ -108,13 +125,18 @@ function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missi
     const configure = action(listRoot,'Example;tbrActions;btnConfigConnection','Настроить',()=>{
       const base = ids.prefix+';WizardModelConnectionForm';
       const draft = {...saved};
-      const wizard = addElement(document.body,'div',{tid:base});
+      const wizard = addElement(document.body,'div',{tid:base,ext:queueScope === 'wizard' ? {
+        [Symbol('LockQueue')]:lock,
+      } : {}});
       const form = addElement(wizard,'div',{tid:base+';SQLiteUniDACDBConnectionWizard'});
       Object.assign(form,{scrollHeight:100,clientHeight:100});
-      addElement(form,'div',{tid:base+';SQLiteUniDACDBConnectionWizard;pedDatabasePath',attrs:{'data-qtip':'File path'}});
+      addElement(form,'div',{tid:base+';SQLiteUniDACDBConnectionWizard;pedDatabasePath',attrs:{'data-qtip':databaseHint}});
       const field = (name,ext)=>addElement(wizard,'div',{tid:base+';'+name,ext});
       const editor = name=>name.startsWith('fld') || name.startsWith('cbx') ? name : 'ped'+name+';ValueControl';
-      const useValue = name=>({getValue:()=>draft[name],disabled:false});
+      const useValue = name=>({getValue:()=>{
+        assert.ok(lock.IsEmpty,'SQLite wizard read before its queue was released');
+        return draft[name];
+      },disabled:false});
       const choices = {
         cbxConnectionTitleMode:['Автоматическая метка','Пользовательская метка'],
         PragmaSynchronous:['По умолчанию','Отключена','Нормальный','Полная','Экстра'],
@@ -127,8 +149,8 @@ function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missi
         const options = makeStore(values);
         field(editor(name),{getStore:()=>options,getSelection:()=>values[0],getRawValue:()=>labels[0]});
       }
-      field('fldLabel',{getValue:()=>draft.DatabasePath});
-      field('fldDescription',{getValue:()=>''});
+      field('fldLabel',{getValue:()=>draft.DatabasePath || 'SQLite'});
+      field('fldDescription',{getValue:()=>draft.Comment ?? ''});
       field(editor('PragmaCacheSize'),{getValue:()=>0});
       const timeout = useValue('BusyTimeout'), clearPool = useValue('ClearPoolOnDeactivate');
       timeout.disabled = timeoutRequiresSingleSession && !draft.SingleConnectionMode;
@@ -221,24 +243,43 @@ function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missi
           leave();
         };
       });
-      if (connectError) action(wizard,base+';btnExecute','Подключиться',
-        ()=>showNativeError(connectError),{disabled:false});
+      const warn = () => {
+        done.textContent = 'Всё равно продолжить';
+        const warning = missingDatabase ? `Файл «${missingDatabase}» не найден` : 'Не указана строка подключения';
+        if (staleDetails) globals.bg.ext.errormessage = {ErrorMsg:{FInstance:{FErrorMessageInfo:{}}}};
+        const details = action(wizard,base+';btnError','Подробнее...',()=>showNativeError(warning,'',staleDetails));
+        details.setAttribute('data-qtip',warning);
+      };
+      if (connectError || connectWarning) action(wizard,base+';btnExecute','Подключиться',()=>{
+        if (connectWarning) return warn();
+        if (connectChangesSettings) saved.BusyTimeout++;
+        if (connectList) {
+          selected = [];
+          leave();
+        }
+        showNativeError(connectError,connectList ? '' : 'Переход запрещен');
+      },{disabled:false});
       const done = action(wizard,base+';btnDone','Готово',()=>{
-        assert.equal(done.textContent,'Готово');
-        if (missingDatabase && draft.DatabasePath === missingDatabase && !draft.CreateDBIfNotExists) {
-          done.textContent = 'Всё равно продолжить';
-          const warning = `Файл «${missingDatabase}» не найден`;
-          const details = action(wizard,base+';btnError','Подробнее...',()=>showNativeError(warning));
-          details.setAttribute('data-qtip',warning);
+        const acceptingEmpty = done.textContent === 'Всё равно продолжить';
+        if (failSecondSave && draft.SingleConnectionMode) {
+          showNativeError('Значение не может быть больше 2073600');
           return;
         }
-        saved = draft;
-        record.data.Title = draft.DatabasePath;
+        if (!acceptingEmpty && missingDatabase !== undefined &&
+          draft.DatabasePath === missingDatabase && !draft.CreateDBIfNotExists) {
+          warn();
+          return;
+        }
+        saved = {...draft, ClearPoolOnDeactivate:poolControl.disabled && !saveDisabledPool
+          ? saved.ClearPoolOnDeactivate : draft.ClearPoolOnDeactivate};
+        savedSteps.push(saved);
+        record.data.Title = draft.DatabasePath || 'SQLite';
         record.data.ConnectionPath = draft.DatabasePath;
         leave();
       },{disabled:false});
-      nav(wizardNode,{FModelNode:record.data.Data});
+      nav(wizardNode,{FModelNode:record.data.Data,GetActivePage:()=>({View:pageView})});
     },{disabled:false});
+    configureExisting = configure.onClick;
     listView.FCustomItems = {btnConfigConnection:fixture.components.get(configure.id)};
   }
   action(document.body,ids.prefix+';cnrNaviMode;b.s_module','Module',()=>nav(module,moduleView),{_node:{data:{node:module}}});
@@ -249,11 +290,19 @@ function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missi
     action(listRoot,branch+'>PostgreSQL;TreeText','PostgreSQL',()=>assert.fail('Wrong SQLite provider'));
     action(listRoot,branch+'>SQLite;TreeText','SQLite',insertBlank);
   });
+  let failDetailsRead = detailsFailure;
+  addElement(listRoot,'div',{tid:'Connections;cntTile;ListView'});
   const handles = new WeakMap();
   const unwrap = input=>Array.isArray(input) ? input.map(unwrap) : handles.get(input) ?? input;
   const wrap = value => {
     const handle = {
-      evaluate:(fn,input)=>fn(value,unwrap(input)),
+      evaluate(fn,input) {
+        if (failDetailsRead && input?.[0] === 'detailsOK') {
+          failDetailsRead = false;
+          throw Error('Details observation interrupted');
+        }
+        return fn(value,unwrap(input));
+      },
       evaluateHandle:async(fn,input)=>wrap(await fn(value,unwrap(input))),
       dispose:async()=>{},
     };
@@ -264,7 +313,14 @@ function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missi
   const page = {
     ...fixture.page,
     evaluate:async expr=>structuredClone(await runInNewContext(expr,globals)),
-    waitForTimeout:ms=>new Promise(resolve=>setTimeout(resolve,ms)),
+    waitForTimeout:ms=>{
+      lock.IsEmpty = true;
+      return new Promise(resolve=>setTimeout(resolve,ms));
+    },
+    mouse:{move:async()=>{},down:async()=>{},up:async()=>{
+      assert.ok(dragOpensExisting);
+      configureExisting();
+    }},
     evaluateHandle:async expr=>wrap(runInNewContext(expr,globals)),
     locator(selector) {
       const get = ()=>{
@@ -280,6 +336,8 @@ function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missi
       };
       return {
         click,dblclick:click,
+        scrollIntoViewIfNeeded:async()=>{},
+        boundingBox:async()=>get().getBoundingClientRect(),
         fill(value) { get().value = value; },
         press(key) { assert.equal(key,'Tab'); get().commit(); },
       };
@@ -289,7 +347,7 @@ function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missi
     ...workspaceContext,pinned:{actions:new Map(),selectors:new Map()},
     execute:code=>runInNewContext(code)(page),onRecord,
   });
-  return {runtime,gestures,controller,workflow};
+  return {runtime,gestures,controller,workflow,savedSteps};
 }
 
 test('provider inspection expands the database tree and restores a read-only scenario', async () => {
@@ -330,8 +388,9 @@ test('read refuses an active SQLite card without selecting or disconnecting it',
   assert.deepEqual(fixture.gestures,['Module','Подключения','Module','Scenario']);
 });
 
-test('update reports a missing database warning, closes its details, and discards the edit', async () => {
-  const missingDatabase = '/fixture/private/missing.db';
+for (const [missingDatabase,message] of [
+  ['/fixture/private/missing.db','Файл не найден'], ['','Не указана строка подключения'],
+]) test(`update reports the SQLite warning "${message}", closes details and discards the edit`, async () => {
   const originalDatabase = '/fixture/existing.db';
   const fixture = connectionsFixture(false, {
     savedSqlite:{DatabasePath:originalDatabase,BusyTimeout:27},
@@ -346,13 +405,30 @@ test('update reports a missing database warning, closes its details, and discard
   assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result.error));
   assert.equal(result.error.code,'SQLITE_WIZARD_WARNING',JSON.stringify({error:result.error,gestures:fixture.gestures}));
   assert.equal(result.cleanup_complete,true);
-  assert.deepEqual(result.output.diagnostic,{message:'Файл не найден',has_technical_details:true});
-  assert.ok(!JSON.stringify(result).includes(missingDatabase));
+  assert.deepEqual(result.output.diagnostic,{message,has_technical_details:true});
+  if (missingDatabase) assert.ok(!JSON.stringify(result).includes(missingDatabase));
   assert.ok(fixture.gestures.includes('OK'));
   assert.ok(fixture.gestures.includes('Да'));
   assert.equal(fixture.controller.Node.data.node,fixture.workflow);
   assert.equal(fixture.gestures.filter(gesture=>gesture === 'Настроить').length,2);
 });
+
+for (const staleDetails of [true,false]) {
+  test(staleDetails ? 'does not dismiss stale SQLite error details' : 'finally dismisses owned details after an observation error', async () => {
+    const fixture = connectionsFixture(false,{
+      savedSqlite:{DatabasePath:'/fixture/sample.sqlite',BusyTimeout:27},
+      missingDatabase:'',staleDetails,detailsFailure:!staleDetails,
+    });
+    const result = await fixture.runtime.runStudioOp(findStudioOp('dock_connection_sqlite'),{
+      document_id:'doc-1',workflow_id:'wf-1',operation_id:'details-error',
+      action:'update',label:'/fixture/sample.sqlite',settings:{database:''},
+    });
+    assert.equal(result.status,'AMBIGUOUS');
+    assert.equal(result.cleanup_complete,!staleDetails);
+    assert.deepEqual(fixture.gestures.filter(gesture=>['OK','Закрыть'].includes(gesture)),
+      staleDetails ? [] : ['OK','Закрыть']);
+  });
+}
 
 test('connect closes its native error and the wizard with a redacted diagnostic', async t => {
   const database = '/fixture/private/sample.sqlite';
@@ -372,11 +448,38 @@ test('connect closes its native error and the wizard with a redacted diagnostic'
       assert.equal(result.cleanup_complete,true);
       assert.deepEqual(result.output.diagnostic,{message,has_technical_details:true});
       assert.ok(!JSON.stringify(result).includes(database));
-      assert.deepEqual(fixture.gestures.slice(-5),['Подключиться','OK','Закрыть','Module','Scenario']);
+      assert.deepEqual(fixture.gestures.slice(-8),
+        ['Подключиться','OK','Закрыть',database,'Настроить','Закрыть','Module','Scenario']);
       assert.equal(fixture.controller.Node.data.node,fixture.workflow);
     });
   }
 });
+
+for (const [name, options, status] of [
+  ['a wizard warning',{connectWarning:true},'NOT_APPLIED'],
+  ['an activation error over the list',{connectList:true},'NOT_APPLIED'],
+  ['an unknown error',{connectError:'Ошибка соединения'},'AMBIGUOUS'],
+  ['settings changed after a known error',{connectChangesSettings:true},'AMBIGUOUS'],
+]) {
+  test(`connect handles ${name} with a verified refusal or an ambiguous outcome`, async () => {
+    const database = '/fixture/private/missing.sqlite';
+    const fixture = connectionsFixture(false,{
+      savedSqlite:{DatabasePath:database,BusyTimeout:27},missingDatabase:database,
+      connectError:`Файл «${database}» не найден`,...options,
+    });
+    const result = await fixture.runtime.runStudioOp(findStudioOp('dock_connection_sqlite'),{
+      document_id:'doc-1',workflow_id:'wf-1',operation_id:'connect-missing',action:'connect',label:database,
+    });
+    assert.equal(result.status,status,JSON.stringify({error:result.error,gestures:fixture.gestures}));
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(fixture.gestures.filter(gesture=>gesture === 'OK').length,1);
+    assert.ok(!fixture.gestures.includes('Всё равно продолжить'));
+    if (status === 'NOT_APPLIED') {
+      assert.equal(result.error.code,'SQLITE_WIZARD_VALIDATION');
+      assert.equal(fixture.gestures.filter(gesture=>gesture === 'Настроить').length,2);
+    }
+  });
+}
 
 test('update acknowledges native timeout validation on an untagged Ext.Msg with a numbered OK button', async () => {
   const fixture = connectionsFixture(false, {
@@ -414,7 +517,7 @@ test('update can enable clear pool and single session before setting a disabled 
   const fixture = connectionsFixture(false,{
     savedSqlite:{DatabasePath:'Demo',InMemoryDB:true,BusyTimeout:27},timeoutRequiresSingleSession:true,
   });
-  const settings = {single_session:true,clear_pool:true,timeout:15};
+  const settings = {single_session:true,clear_pool:true,timeout:31};
   const result = await fixture.runtime.runStudioOp(findStudioOp('dock_connection_sqlite'),{
     document_id:'doc-1',workflow_id:'wf-1',operation_id:'enable-single-with-timeout',
     action:'update',label:'Demo',settings,
@@ -422,6 +525,120 @@ test('update can enable clear pool and single session before setting a disabled 
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
   assert.equal(result.cleanup_complete,true);
   assert.partialDeepStrictEqual(result.output.settings,settings);
+  const steps = fixture.gestures.filter(gesture=>['ClearPoolOnDeactivate','SingleConnectionMode','Готово'].includes(gesture));
+  assert.deepEqual(steps,['ClearPoolOnDeactivate','Готово','SingleConnectionMode','Готово']);
+});
+
+test('configured create can save clear pool while the new address is still empty', async () => {
+  const fixture = connectionsFixture(false,{
+    savedSqlite:{DatabasePath:'',BusyTimeout:0},missingDatabase:'',createFromBlank:true,timeoutRequiresSingleSession:true,
+  });
+  const settings = {database:'/fixture/sample.sqlite',single_session:true,clear_pool:true,timeout:31};
+  const result = await fixture.runtime.runStudioOp(findStudioOp('dock_connection_sqlite'),{
+    document_id:'doc-1',workflow_id:'wf-1',operation_id:'create-single-with-pool',action:'create',settings,
+  });
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.equal(result.cleanup_complete,true);
+  assert.partialDeepStrictEqual(result.output.settings,settings);
+  assert.equal(fixture.savedSteps.length,2);
+  assert.partialDeepStrictEqual(fixture.savedSteps[0],{
+    DatabasePath:'',SingleConnectionMode:false,ClearPoolOnDeactivate:true,BusyTimeout:0,
+  });
+});
+
+test('update reports a partial save when the second pool step is refused', async () => {
+  const fixture = connectionsFixture(false,{
+    savedSqlite:{DatabasePath:'Demo',InMemoryDB:true,BusyTimeout:27},timeoutRequiresSingleSession:true,failSecondSave:true,
+  });
+  const op = findStudioOp('dock_connection_sqlite');
+  const scope = {document_id:'doc-1',workflow_id:'wf-1',label:'Demo'};
+  const result = await fixture.runtime.runStudioOp(op,{
+    ...scope,operation_id:'pool-partial',action:'update',settings:{single_session:true,clear_pool:true,timeout:31},
+  });
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result.error));
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(fixture.savedSteps.length,1);
+  assert.partialDeepStrictEqual(fixture.savedSteps[0],{SingleConnectionMode:false,ClearPoolOnDeactivate:true,BusyTimeout:27});
+});
+
+test('update refuses a change to an already disabled clear-pool editor before editing', async () => {
+  const fixture = connectionsFixture(false,{
+    savedSqlite:{DatabasePath:'Demo',InMemoryDB:true,SingleConnectionMode:true,BusyTimeout:27},
+  });
+  const result = await fixture.runtime.runStudioOp(findStudioOp('dock_connection_sqlite'),{
+    document_id:'doc-1',workflow_id:'wf-1',operation_id:'pool-disabled',
+    action:'update',label:'Demo',settings:{clear_pool:true,timeout:31},
+  });
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.error.code,'SQLITE_POOL_SETTINGS_CHANGED');
+  assert.equal(result.cleanup_complete,true);
+  assert.deepEqual(fixture.gestures,['Module','Подключения','Demo','Настроить','Закрыть','Module','Scenario']);
+});
+
+test('read by GUID omits stored title and comment and redacts the database hint in journals', async () => {
+  const database = '/fixture/private/sample.sqlite', databaseHint = '/fixture/private/package/database';
+  const records = [];
+  const fixture = connectionsFixture(false,{
+    savedSqlite:{DatabasePath:database,BusyTimeout:27,Comment:'Private comment'},
+    databaseHint,onRecord:record=>records.push(record),
+  });
+  const op = findStudioOp('dock_connection_sqlite');
+  const result = await fixture.runtime.runStudioOp(op,{
+    document_id:'doc-1',workflow_id:'wf-1',operation_id:'private-read',
+    action:'read',connection_id:'10000000-0000-4000-8000-000000000003',
+  });
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.ok(!Object.hasOwn(result.output.settings,'title'));
+  assert.ok(!Object.hasOwn(result.output.settings,'comment'));
+  assert.equal(result.output.wizard_state.database_hint,databaseHint);
+  const completed = records.find(record=>record.phase === 'studio_op_completed');
+  assert.ok(completed);
+  for (const value of [database,databaseHint,'Private comment','wizard_state']) {
+    assert.ok(!JSON.stringify(records).includes(value),value);
+  }
+  assert.deepEqual(op.redactForLog({output:{database_hint:databaseHint,'data-qtip':databaseHint}}).output,{});
+});
+
+for (const queueScope of ['wizard','page']) {
+  test(`SQLite waits for the ${queueScope} lock queue before reading and editing`, async () => {
+    const fixture = connectionsFixture(false,{
+      savedSqlite:{DatabasePath:'Demo',InMemoryDB:true,BusyTimeout:27},queueScope,
+    });
+    const result = await fixture.runtime.runStudioOp(findStudioOp('dock_connection_sqlite'),{
+      document_id:'doc-1',workflow_id:'wf-1',operation_id:'locked-wizard',
+      action:'update',label:'Demo',settings:{clear_pool:true},
+    });
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+    assert.equal(result.output.settings.clear_pool,true);
+  });
+}
+
+test('update refuses a wizard whose database differs from its list row', async () => {
+  const fixture = connectionsFixture(false,{
+    savedSqlite:{DatabasePath:'Other',InMemoryDB:true,BusyTimeout:27},rowDatabase:'Demo',
+  });
+  const result = await fixture.runtime.runStudioOp(findStudioOp('dock_connection_sqlite'),{
+    document_id:'doc-1',workflow_id:'wf-1',operation_id:'mismatch',
+    action:'update',label:'Other',settings:{clear_pool:true},
+  });
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.cleanup_complete,true);
+  assert.match(result.error.message,/sqliteSettings/u);
+  assert.ok(!fixture.gestures.includes('ClearPoolOnDeactivate'));
+  assert.ok(!fixture.gestures.includes('Готово'));
+});
+
+test('drag never adopts or closes the wizard of an existing card', async () => {
+  const fixture = connectionsFixture(false,{
+    savedSqlite:{DatabasePath:'Demo',InMemoryDB:true,BusyTimeout:27},dragOpensExisting:true,
+  });
+  const result = await fixture.runtime.runStudioOp(findStudioOp('dock_connection_sqlite'),{
+    document_id:'doc-1',workflow_id:'wf-1',operation_id:'foreign-drag',action:'create',gesture:'drag',
+  });
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.equal(result.cleanup_complete,false);
+  assert.match(result.error.message,/at wizard/u);
+  assert.ok(!fixture.gestures.includes('Закрыть'));
 });
 
 test('blank create adds one inactive card and repeats only the receipt on the same operation ID', async () => {
@@ -494,7 +711,7 @@ test('read waits for FileStorage and excludes directories with either type field
 
 test('dock_connection_card applies clear pool before enabling single-session mode', async () => {
   const fixture = connectionsFixture(false, {
-    collection:true, savedSqlite:{DatabasePath:'Demo',InMemoryDB:true,BusyTimeout:27},
+    collection:true, saveDisabledPool:true, savedSqlite:{DatabasePath:'Demo',InMemoryDB:true,BusyTimeout:27},
   });
   const settings = {clear_pool:true,single_session:true};
   const result = await fixture.runtime.runStudioOp(findStudioOp('dock_connection_card'),{

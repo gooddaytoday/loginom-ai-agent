@@ -13,11 +13,17 @@ with `package_saved: false`.
 - `read` returns the settings, enabled controls, and wizard state of an inactive
   SQLite card. Set `inspect_file_picker: true` to inspect and close the picker in
   file mode. Read and provider inspection also work with read-only packages.
+  A GUID-only request omits stored title and comment from the settings receipt.
 - `update` applies a partial settings patch and verifies it after reopening.
   For a file, use `file_picker: "open"` with the requested database path.
   An empty address produces `SQLITE_WIZARD_WARNING` unless the request explicitly
   specifies `database: ""` and `accept_empty: true`. Use `refresh_title: true`
   to reset the manual title, without supplying a competing title.
+  When enabling `single_session` and changing `clear_pool` together, Studio
+  verifies a separate clear-pool save first. If the second save fails, the
+  operation is `AMBIGUOUS` and the clear-pool change can remain in the draft.
+  Changing `clear_pool` while keeping `single_session` enabled returns
+  `SQLITE_POOL_SETTINGS_CHANGED`.
 - `cancel` tries a settings patch, discards it, and verifies the original values.
   Use `file_picker: "cancel"` to observe the file picker cancellation.
 - `test` tries the current settings or a partial patch. Inspect `test_passed`

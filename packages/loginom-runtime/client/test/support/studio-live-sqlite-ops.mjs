@@ -49,6 +49,8 @@ async function analystCases({run,runtime,state}, paths) {
     update('pool',{clear_pool:true,timeout:27}),
     step('single','update',{label,settings:{single_session:true}},{settings:{single_session:true,clear_pool:true,timeout:27}}),
     step('pooled','update',{label,settings:{single_session:false}},{settings:{single_session:false,clear_pool:true,timeout:27}}),
+    update('pool-reset',{clear_pool:false}),
+    update('pool-joint',{single_session:true,clear_pool:true,timeout:31}),
     refused('empty-warning','update',{label,settings:{mode:'file',database:''}},'SQLITE_WIZARD_WARNING',
       {diagnostic:{message:'Не указана строка подключения',has_technical_details:true}}),
     step('empty-accepted','update',{label,settings:{mode:'file',database:''},accept_empty:true},{settings:{mode:'file',database:''}}),
@@ -109,24 +111,83 @@ async function checkImportRefusals(page, state, node) {
   const importRoot = root+';DBImportWizard;';
   const graphNode = visibleTid(shape.tid);
   const wizard = visibleTid(root);
-  const confirm = page.locator('.x-window:visible [data-tid$=";tlb;yes"]:visible');
-  const ok = page.locator('.x-window:visible [data-tid$=";tlb;ok"]:visible');
-  const error = visibleTid('msgbox;cnt').or(visibleTid(root+';btnError'));
+  const windows = page.locator('.x-window:visible');
+  const messageBoxes = windows.and(page.locator('.x-message-box'));
+  const deactivation = messageBoxes.filter({
+    hasText:/^Loginom 7\.4\.2\s+Настройка узла приведет к его деактивации\. Вы действительно хотите начать настраивать узел\?\s+Да\s*Да, больше не спрашивать\s*Нет$/u,
+  });
+  const discard = messageBoxes.filter({
+    hasText:/^Подтвердить\s+Вы действительно хотите закрыть мастер настройки\?\s+Да\s*Нет$/u,
+  });
+  const yes = dialog=>dialog.locator('[data-tid$=";tlb;yes"]:visible').filter({hasText:/^Да$/u});
   const next = visibleTid(root+';btnNext');
   const tableMode = visibleTid(importRoot+'rbTable;DisplayEl');
+  const fields = visibleTid(importRoot+'grdTableFields').locator('[data-recordid]:visible');
   const tree = importRoot+'pnlDBObjects;headercontainer;text_0>';
   const tables = tree+'Таблицы';
   const sample = visibleTid(tables+'>sample;TreeText');
   const order = visibleTid(tables+'>order;TreeText');
-  const closeError = async()=>{
-    if (await ok.count()) await ok.click({timeout});
+  const pin = ()=>page.evaluateHandle(()=>{
+    const controller = bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController;
+    const instance = bg.ext.errormessage?.ErrorMsg?.FInstance;
+    return {controller,exception:controller.FException,cfg:instance?.FMessageBox?.cfg,info:instance?.FErrorMessageInfo};
+  });
+  const outcome = (before, token, {allowFields = false, detailsOnly = false} = {})=>page.waitForFunction(
+    ({before,root,importRoot,token,allowFields,detailsOnly})=>{
+      const visible = el=>el?.checkVisibility({checkVisibilityCSS:true});
+      const tid = value=>document.querySelector('[data-tid='+JSON.stringify(value)+']');
+      const controller = bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController;
+      const wizard = tid(root);
+      if (controller !== before.controller || !visible(wizard) || !wizard.contains(tid(importRoot+'rbTable;DisplayEl'))) return null;
+      const dialogs = [...document.querySelectorAll('.x-window')].filter(visible);
+      if (dialogs.length) {
+        const [dialog] = dialogs, instance = bg.ext.errormessage?.ErrorMsg?.FInstance, box = instance?.FMessageBox;
+        const messages = instance?.FMessages?.el?.dom, ok = box?.msgButtons?.ok, button = ok?.el?.dom;
+        const detail = messages?.textContent ?? '';
+        if (dialogs.length !== 1 || box?.el?.dom !== dialog || Ext.getCmp(dialog.id) !== box ||
+          box.cfg?.title !== 'Loginom 7.4.2' || box.cfg === before.cfg ||
+          !instance.FErrorMessageInfo || instance.FErrorMessageInfo === before.info ||
+          !visible(messages) || !dialog.contains(messages) || !/syntax error|ошибка синтаксиса/iu.test(detail) ||
+          !detail.toLowerCase().includes(token) || !dialog.contains(button) || !visible(button) ||
+          ok.disabled !== false || !/^msgbox(?:-\d+)?;tlb;ok$/u.test(button.getAttribute('data-tid')) ||
+          button.textContent.trim() !== 'OK') return null;
+        return {kind:'dialog',button};
+      }
+      const warning = tid(root+';btnError');
+      if (!detailsOnly && controller.FException && controller.FException !== before.exception &&
+        visible(warning) && wizard.contains(warning)) return {kind:'warning',button:warning};
+      const table = tid(importRoot+'grdTableFields');
+      if (allowFields && visible(table) && table.querySelector('[data-recordid]')) return {kind:'fields'};
+      return null;
+    },{before,root,importRoot,token,allowFields,detailsOnly},{timeout});
+  const acknowledge = async (result,before,token)=>{
+    const kind = await result.evaluate(value=>value.kind);
+    const button = (await result.getProperty('button')).asElement();
+    try { await button.click({timeout}); }
+    finally { await button.dispose(); }
+    if (kind === 'warning') {
+      const details = await outcome(before,token,{detailsOnly:true});
+      try { await acknowledge(details,before,token); }
+      finally { await details.dispose(); }
+    }
+    await messageBoxes.waitFor({state:'hidden',timeout});
   };
 
+  let ownsWizard = false;
   try {
-    await graphNode.click({button:'right',timeout});
-    await page.locator('.x-menu:visible .x-menu-item-text').filter({hasText:/^Настроить$/u}).click({timeout});
-    await tableMode.or(confirm).first().waitFor({state:'visible',timeout});
-    if (await confirm.count()) await confirm.click({timeout});
+    assert.equal(await windows.count(),0,'open import settings from the prepared graph');
+    await graphNode.click({timeout});
+    await visibleTid(shape.tid+';Setting').click({timeout});
+    await tableMode.or(deactivation).first().waitFor({state:'visible',timeout});
+    if (await deactivation.count()) {
+      const pending = await readPreparedNodeContext(page,{document_id,workflow_ref,node});
+      assert.ok(pending.verified && pending.pending_wizard_node,'deactivation must belong to the selected import node');
+      await yes(deactivation).click({timeout});
+    }
+    await tableMode.waitFor({state:'visible',timeout});
+    const opened = await readPreparedNodeContext(page,{document_id,workflow_ref,node});
+    assert.ok(opened.verified && opened.surface === 'wizard' && opened.tid === root,'wrong import wizard');
+    ownsWizard = true;
     await tableMode.click({timeout});
     if (!await sample.count()) await visibleTid(tables+';TreeExpander').click({timeout});
     await sample.waitFor({state:'visible',timeout});
@@ -136,29 +197,41 @@ async function checkImportRefusals(page, state, node) {
     const names = treeItems.map(text=>text.trim());
     assert.ok(names.includes('sample') && names.includes('order') && !names.includes('sqlite_master'),'system-hidden');
 
-    await order.dblclick({timeout});
-    const fields = visibleTid(importRoot+'grdTableFields').locator('[data-recordid]:visible');
-    await error.or(fields).first().waitFor({state:'visible',timeout});
-    if (!await error.count()) await next.click({timeout});
-    await error.first().waitFor({state:'visible',timeout});
-    await closeError();
+    const beforeTable = await pin();
+    try {
+      await order.dblclick({timeout});
+      const first = await outcome(beforeTable,'order',{allowFields:true});
+      try {
+        if (await first.evaluate(value=>value.kind) === 'fields') {
+          await fields.first().waitFor({state:'visible',timeout});
+          await next.click({timeout});
+          const result = await outcome(beforeTable,'order');
+          try { await acknowledge(result,beforeTable,'order'); }
+          finally { await result.dispose(); }
+        } else {
+          await acknowledge(first,beforeTable,'order');
+        }
+      } finally { await first.dispose(); }
+    } finally { await beforeTable.dispose(); }
 
     await visibleTid(importRoot+'rbSQL;DisplayEl').click({timeout});
     const editor = visibleTid(importRoot+'cmpQueryCM').locator('.CodeMirror:visible');
     await editor.click({timeout});
     await page.keyboard.press('Control+A');
     await page.keyboard.insertText("SELECT 'Яблоко' iLIKE 'я%'");
-    await error.first().waitFor({state:'hidden',timeout});
-    await next.click({timeout});
-    await error.first().waitFor({state:'visible',timeout});
-    await closeError();
+    const beforeQuery = await pin();
+    try {
+      await next.click({timeout});
+      const result = await outcome(beforeQuery,'я%');
+      try { await acknowledge(result,beforeQuery,'я%'); }
+      finally { await result.dispose(); }
+    } finally { await beforeQuery.dispose(); }
   } finally {
-    await closeError();
-    if (await wizard.count()) {
+    if (ownsWizard && await wizard.count() && !await windows.count()) {
       await visibleTid(root+';btnClose').click({timeout});
       const closed = page.locator('body').filter({hasNot:wizard});
-      await closed.or(confirm).first().waitFor({state:'visible',timeout});
-      if (await confirm.count()) await confirm.click({timeout});
+      await closed.or(discard).first().waitFor({state:'visible',timeout});
+      if (await discard.count()) await yes(discard).click({timeout});
     }
     await wizard.waitFor({state:'hidden',timeout});
     await page.locator('.x-window:visible,.x-mask-msg:visible').first().waitFor({state:'hidden',timeout});

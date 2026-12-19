@@ -120,7 +120,8 @@ export const connectionSqliteOp = {
 
   },
   redactForLog(outcome) {
-    const {label, settings, tested_settings, file_picker, trial_title, ...output} = outcome.output ?? {};
+    const {label, settings, tested_settings, file_picker, trial_title, wizard_state,
+      database_hint, 'data-qtip':qtip, ...output} = outcome.output ?? {};
     const checkpoint = outcome.checkpoint;
     return {...outcome, ...(checkpoint && {checkpoint:{...checkpoint, packagePath:null}}), output};
   },
@@ -133,7 +134,8 @@ function sqliteConnectionSurface(task, runtime, guid, safeDatabase, driver) {
   const module = workflow?.ParentNode, connections = module?.FConnectionsNode, packageFile = pkg.PackageFileName;
   ui.need(connections && module.FWorkflowNode === workflow && module.ParentNode === pkg &&
     card.Controller.FController?.FDiagram?.FIsSubmodel !== true, 'A prepared module scenario is required');
-  const errorBox = () => ext.errormessage?.ErrorMsg?.FInstance?.FMessageBox;
+  const errorInstance = () => ext.errormessage?.ErrorMsg?.FInstance;
+  const errorBox = () => errorInstance()?.FMessageBox;
   const id = async node => guid(await node?.Guid) || guid(await node?.FConnectionNode?.Guid);
   const tid = el => el?.getAttribute('data-tid');
   const exact = name => ui.one(ui.exact(name));
@@ -155,7 +157,14 @@ function sqliteConnectionSurface(task, runtime, guid, safeDatabase, driver) {
       main.FReconnecting !== true && conn.Session === owner.nativeSession &&
       conn.FRemoteSession === owner.remote && conn.FSession === owner.local, 'The original Studio session is unavailable');
   };
-  const state = {target:null, drag:false, close:null, details:null};
+  const queueBusy = queue=>queue?.IsEmpty === false || Boolean(queue?.FLast);
+  const scopeBusy = scope=>Object.getOwnPropertySymbols(scope).some(symbol=>{
+    if (symbol.description === 'LockQueue') return queueBusy(scope[symbol]);
+    if (symbol.description !== 'LockQueues') return false;
+    const queues = scope[symbol];
+    return queues && Reflect.ownKeys(queues).some(key=>queueBusy(queues[key]));
+  });
+  const state = {target:null, drag:false, beforeIds:new Set(), close:null, details:null};
   return async (phase, args = {}, opening = null) => {
     guard();
     const controller = card.Controller, current = controller.Node?.data?.node, view = controller.FController;
@@ -165,36 +174,46 @@ function sqliteConnectionSurface(task, runtime, guid, safeDatabase, driver) {
     guard();
     const stable = () => card.Controller === controller && controller.Node?.data?.node === current && controller.FController === view;
     if (!stable()) return null;
-    const wizard = wizardId && (state.target === wizardId || state.drag) && exact(prefix+';WizardModelConnectionForm');
+    const wizard = wizardId && (state.drag ? !state.beforeIds.has(wizardId) : state.target === wizardId)
+      && exact(prefix+';WizardModelConnectionForm');
     const where = current === workflow ? 'scenario' : current === module ? 'module'
       : current === connections && view?.constructor?.name === 'ConnectionsViewWizard' ? 'list' : wizard ? 'wizard' : null;
     if (phase === 'where') return where;
     const overlays = ui.classifyOverlays({prep,ownedWizard:wizard});
     const {dialogs,hasBlockingOverlay} = overlays;
-    if (phase === 'quiet') return !hasBlockingOverlay;
+    const busy = wizard && [ui.native(wizard),view,view?.GetActivePage?.()?.View].filter(Boolean).some(scopeBusy);
+    if (phase === 'quiet') return !hasBlockingOverlay && !busy;
     const field = name => inside(wizard,name);
-    const messageBox = (box, previousConfigs, verb) => {
-      const [dialog] = dialogs, message = box?.msg?.el?.dom;
+    const messageBox = (box, previousConfigs, verb, priorInfo) => {
+      const [dialog] = dialogs;
+      const instance = box && box === errorBox() ? errorInstance() : null;
+      const info = instance?.FErrorMessageInfo;
+      const banner = box?.msg?.el?.dom;
+      const message = ui.visible(banner) ? banner : instance?.FMessages?.el?.dom;
       const control = box?.msgButtons?.[verb], button = control?.el?.dom;
       if (dialogs.length !== 1 || box?.el?.dom !== dialog || ui.native(dialog) !== box ||
-        !box.cfg || previousConfigs.includes(box.cfg) ||
-        !dialog.contains(message) || !ui.visible(message) ||
-        !dialog.contains(button) || ui.native(button) !== control ||
+        !box.cfg || previousConfigs.includes(box.cfg) || instance && (!info || info === priorInfo) ||
+        !ui.visible(message) || !dialog.contains(message) ||
+        !dialog.contains(button) || ui.native(button) !== control || (verb === 'ok' && control.disabled !== false) ||
         /^msgbox(?:-\d+)?;tlb;(yes|no|ok)$/.exec(tid(button))?.[1] !== verb ||
         ui.classifyOverlays({prep,ownedWizard:wizard,expectedModal:dialog}).hasBlockingOverlay) return null;
       const target = selector(button);
-      return target && {dialog,message:ui.text(message),caption:ui.text(button),selector:target};
+      return target && {dialog,message,caption:ui.text(button),selector:target,cfg:box.cfg,info};
     };
     if (phase === 'confirm' && wizard && state.close?.wizard === wizard) {
       const box = messageBox(globalThis.Ext.Msg,[state.close.prior],'yes');
-      return box?.caption === 'Да' && box.message.includes('Вы действительно хотите закрыть мастер настройки?')
+      return box?.caption === 'Да' && ui.text(box.message).includes('Вы действительно хотите закрыть мастер настройки?')
         ? box.selector : null;
     }
-    if (phase === 'detailsOK' && wizard && state.details?.wizard === wizard) {
-      const box = messageBox(errorBox(),[state.details.prior],'ok');
+    if (phase === 'detailsOK' && wizard && state.details?.wizard === wizard && !state.details.dismissed) {
+      const details = state.details;
+      const box = messageBox(errorBox(),[details.prior],'ok',details.priorInfo);
       if (box?.caption !== 'OK') return null;
-      // Studio can include private paths in both the tooltip and the dialog.
-      const detail = box.message + ' ' + (field('btnError')?.getAttribute('data-qtip') ?? '');
+      details.result ??= {cfg:box.cfg, info:box.info};
+      if (box.cfg !== details.result.cfg || box.info !== details.result.info) return null;
+      if (args.dismiss) details.dismissed = true;
+      if (args.cleanup || args.dismiss) return box.selector;
+      const detail = ui.text(box.message);
       const message = /Не указана строка подключения/iu.test(detail) ? 'Не указана строка подключения'
         : /не найден|не существует|no such file|not found|does not exist/iu.test(detail) ? 'Файл не найден'
         : 'Предупреждение мастера SQLite';
@@ -202,22 +221,27 @@ function sqliteConnectionSurface(task, runtime, guid, safeDatabase, driver) {
     }
     if (phase === 'fieldValidation' && wizard && opening?.wizard === wizard) {
       const nativeBox = dialogs[0] === globalThis.Ext.Msg?.el?.dom ? globalThis.Ext.Msg : errorBox();
-      const box = messageBox(nativeBox,[opening.normal,opening.error],'ok');
+      const box = messageBox(nativeBox,[opening.normal,opening.error],'ok',opening.priorInfo);
       if (box?.caption !== 'OK' || nativeBox.cfg.title !== 'Loginom '+task.build) return null;
+      const message = ui.text(box.message);
       const invalid = args.key === 'timeout'
-        ? /Значение не может быть отрицательным|не может быть больше 2073600/u.test(box.message)
-        : args.key === 'cache_size' && /свойства ["«]CacheSize["»].*диапазон/iu.test(box.message);
+        ? /Значение не может быть отрицательным|не может быть больше 2073600/u.test(message)
+        : args.key === 'cache_size' && /свойства ["«]CacheSize["»].*диапазон/iu.test(message);
       return invalid ? box.selector : null;
     }
     const modal = ['sqliteDialog','sqlitePickerDialog','sqlitePasswordPrompt'].includes(phase);
     const adapt = nativeCard => driver.surface({task,phase,args,field,native:ui.native,selector,exact,
       opening,wizard:wizard || undefined,windows:dialogs,view,card:nativeCard,errorBox,fields:driver.fields,runtime,safeDatabase});
-    if (wizard && (modal || !hasBlockingOverlay)) {
+    if (wizard && (modal || !hasBlockingOverlay && !busy)) {
       if (phase === 'wizardId') return wizardId;
-      if (phase === 'armValidation') return {wizard,normal:globalThis.Ext.Msg?.cfg,error:errorBox()?.cfg};
+      if (phase === 'armValidation') return {wizard,normal:globalThis.Ext.Msg?.cfg,error:errorBox()?.cfg,
+        priorInfo:errorInstance()?.FErrorMessageInfo};
       if (phase === 'close') return selector(field('btnClose'));
       if (phase === 'armClose') { state.close = {wizard,prior:globalThis.Ext.Msg?.cfg}; return true; }
-      if (phase === 'armDetails') { state.details = {wizard,prior:errorBox()?.cfg}; return true; }
+      if (phase === 'armDetails') {
+        state.details = {wizard,prior:errorBox()?.cfg,priorInfo:errorInstance()?.FErrorMessageInfo};
+        return true;
+      }
       if (phase === 'details') {
         const button = field('btnError');
         return ui.text(field('btnDone')) === 'Всё равно продолжить' && ui.text(button) === 'Подробнее...' &&
@@ -284,14 +308,21 @@ function sqliteConnectionSurface(task, runtime, guid, safeDatabase, driver) {
     if (phase === 'rows') return rows;
     if (phase === 'vendor' || phase === 'drop' || phase === 'armDrag') {
       if (rows.length >= 200 || JSON.stringify(rows) !== JSON.stringify(args.before)) return null;
-      if (phase === 'armDrag') { state.drag = true; return true; }
+      if (phase === 'armDrag') {
+        state.drag = true;
+        state.beforeIds = new Set(rows.map(row=>row.connection_id));
+        return true;
+      }
       return selector(phase === 'drop' ? inside(root,'cntTile;ListView')
         : ui.one(providers.filter(el=>tid(el).endsWith(branch+'>SQLite;TreeText'))));
     }
     if (phase === 'target') { state.target = args.id; state.drag = false; return true; }
     const index = rows.findIndex(row=>row.connection_id === state.target && row.sqlite), record = snapshot.items[index];
     if (!record) return null;
-    const row = rows[index], render = list.getView?.() ?? list, element = render.getNode?.(record);
+    const row = rows[index];
+    if (phase === 'sqliteConnected') return row.active;
+    if (phase === 'sqliteDialog' && args.phase === 'sqliteConnect') return adapt(record.data.Data);
+    const render = list.getView?.() ?? list, element = render.getNode?.(record);
     const owned = element && root.contains(element) && render.getRecord?.(element) === record;
     if (phase === 'row') return owned ? selector(element) : null;
     const selected = ext.GetSelectedGridRecords(list);
@@ -348,14 +379,26 @@ async function runSqlite(page, task, runtime, poll, surface, receipt, guid, safe
     if (result === 'confirm') await gesture('confirm');
     await at('list');
   };
+  const dismissDetails = async()=>{
+    await gesture('detailsOK',{cleanup:true},{beforeClick:async selector=>{
+      if (await read('detailsOK',{dismiss:true}) !== selector) throw Error('SQLite details changed');
+    }});
+    await at('wizard');
+  };
   const select = async id=>{
-    await read('target',{id});
+    await wait(()=>read('target',{id}));
     await gesture('row');
   };
   const open = async id=>{
+    const target = (await rows()).find(row=>row.connection_id === id);
+    if (!target?.sqlite || target.active) throw Error('SQLite card is unavailable');
     await select(id);
     await gesture('configure');
     await at('wizard');
+    return await waitAt('sqliteSettings',async()=>{
+      const current = await read('sqliteSettings');
+      return current?.database === target.database ? current : null;
+    });
   };
   const picker = async inspect=>{
     const args = {kind:'picker',control:'name'};
@@ -449,11 +492,11 @@ async function runSqlite(page, task, runtime, poll, surface, receipt, guid, safe
     if (target.active) throw refusal('SQLITE_WIZARD_ACTIVE_CARD');
     outputRow(target);
     if (action === 'create' && !p.settings) return;
-    await open(id);
-    const initial = await settings();
+    const initial = await open(id);
+    if (initial.database !== target.database) throw Error('SQLite row changed before opening');
     if (action === 'read') {
       const {login,password,...enabled} = await wait(()=>read('sqliteEnabled'));
-      Object.assign(state.output,{settings:initial,enabled,wizard_state:await wait(()=>read('sqliteWizardState'))});
+      Object.assign(state.output,{settings:driver.receiptSettings(p,initial),enabled,wizard_state:await wait(()=>read('sqliteWizardState'))});
       if (p.inspect_file_picker && initial.mode === 'file') state.output.file_picker = await picker(true);
       return;
     }
@@ -467,7 +510,78 @@ async function runSqlite(page, task, runtime, poll, surface, receipt, guid, safe
       throw refusal('SQLITE_MODE_DATABASE_MISMATCH');
     if (desired.label_mode === 'custom' && !desired.title?.trim()) throw refusal('SQLITE_CUSTOM_TITLE_REQUIRED');
     if (desired.encrypted !== desired.login_prompt) throw refusal('SQLITE_SAVED_PASSWORD_UNSUPPORTED');
-    const trial = configure ? await driver.configure({...controls,patch,
+    const proveRefusal = async (beforeEffect,code)=>{
+      if (await where() === 'wizard') await close();
+      await verifyRow(false);
+      if (!same(await open(id),initial)) throw Error('SQLite settings changed after refusal');
+      await close();
+      state.effect = beforeEffect;
+      throw refusal(code);
+    };
+    const configureDraft = async (initial,patch,options)=>{
+      try {
+        return await driver.configure({...controls,initial,patch,...options});
+      } catch (error) {
+        if (error.sqliteCode !== 'SQLITE_WIZARD_VALIDATION') throw error;
+        const beforeEffect = state.effect;
+        state.effect = true;
+        return await proveRefusal(beforeEffect,error.sqliteCode);
+      }
+    };
+    const submit = async (phase,baseline,trial,{acceptEmpty = false, preserveEmptyDatabase = false} = {})=>{
+      const beforeEffect = state.effect;
+      const result = await driver.submit({...controls,initial:baseline,phase,settings:trial});
+      if (result === 'password_required') return await proveRefusal(beforeEffect,'SQLITE_PASSWORD_PROMPT_REQUIRED');
+      if (result === 'list') return;
+      if (result === 'warning') {
+        if (acceptEmpty) {
+          await gesture('sqliteAcceptEmpty',{target,settings:trial},{mutation:true});
+          return;
+        }
+        await gesture('details',{}, {beforeClick:()=>read('armDetails')});
+        const {diagnostic} = await wait(()=>read('detailsOK'));
+        await dismissDetails();
+        if (preserveEmptyDatabase && diagnostic.message === 'Не указана строка подключения') {
+          await gesture('sqliteAcceptEmpty',{target,settings:trial,preserveEmptyDatabase},{mutation:true});
+          return;
+        }
+        state.output.diagnostic = diagnostic;
+        if (diagnostic.message === 'Предупреждение мастера SQLite')
+          throw Error('Unknown SQLite wizard warning');
+        return await proveRefusal(beforeEffect,phase === 'sqliteConnect' ? 'SQLITE_WIZARD_VALIDATION' : 'SQLITE_WIZARD_WARNING');
+      }
+      if (phase === 'sqliteTest') {
+        const {tested_settings,...test} = result;
+        Object.assign(state.output,{policy_warning_seen:false,...test,tested_settings:driver.receiptSettings(p,tested_settings)});
+        return;
+      }
+      state.output.diagnostic = result.diagnostic;
+      if (!result.diagnostic || result.diagnostic.message === 'SQLite connection failed')
+        throw Error('Unknown SQLite wizard error');
+      return await proveRefusal(beforeEffect,'SQLITE_WIZARD_VALIDATION');
+    };
+    const applying = action === 'create' || action === 'update';
+    const poolChanged = desired.clear_pool !== initial.clear_pool;
+    if (applying && poolChanged && initial.single_session && desired.single_session)
+      throw refusal('SQLITE_POOL_SETTINGS_CHANGED');
+
+    let baseline = initial;
+    let pending = patch;
+    if (applying && poolChanged && !initial.single_session && desired.single_session) {
+      // SaveConfig skips the clear-pool editor once single-session disables it.
+      if (initial.encrypted !== initial.login_prompt) throw refusal('SQLITE_SAVED_PASSWORD_UNSUPPORTED');
+      if (driver.effects(initial).file_creation_possible && patch.create_if_missing !== true)
+        throw refusal('SQLITE_CREATION_REQUIRES_PERMISSION');
+      const pool = await configureDraft(initial,{clear_pool:desired.clear_pool});
+      // A new card can still have an empty address on the clear-pool-only save.
+      await submit('sqliteFinish',initial,pool,{preserveEmptyDatabase:initial.database === '' && desired.database !== ''});
+      await at('list');
+      baseline = await open(id);
+      if (!same(baseline,pool)) throw Error('SQLite clear-pool setting differs after reopening');
+      const {clear_pool,...remainingPatch} = patch;
+      pending = remainingPatch;
+    }
+    const trial = configure ? await configureDraft(baseline,pending,{
       picker:p.file_picker === 'open' ? 'open' : undefined,refresh:p.refresh_title}) : initial;
     if (patch.single_session !== undefined && (trial.clear_pool !== desired.clear_pool || trial.timeout !== desired.timeout))
       throw refusal('SQLITE_POOL_SETTINGS_CHANGED');
@@ -485,55 +599,22 @@ async function runSqlite(page, task, runtime, poll, surface, receipt, guid, safe
     }
     if (action === 'connect' && (!safeDatabase(initial.database,initial.mode,false,true)
       || patch.create_if_missing && !effects.file_creation_possible)) throw refusal('SQLITE_MODE_DATABASE_MISMATCH');
-    const applying = action === 'create' || action === 'update';
     if (applying || action === 'connect' || action === 'test') {
-      const effectBeforeSubmit = state.effect;
       const phase = applying ? 'sqliteFinish' : action === 'connect' ? 'sqliteConnect' : 'sqliteTest';
-      const result = await driver.submit({...controls,phase,settings:trial});
-      if (result === 'password_required') {
-        if (await where() === 'wizard') await close();
-        await open(id);
-        if (!same(await settings(),initial)) throw Error('SQLite settings changed after password prompt');
-        await close();
-        await verifyRow(false);
-        state.effect = effectBeforeSubmit;
-        throw refusal('SQLITE_PASSWORD_PROMPT_REQUIRED');
-      }
-      if (result === 'warning') {
-        if (!p.accept_empty) {
-          await gesture('details',{}, {beforeClick:()=>read('armDetails')});
-          const {diagnostic} = await wait(()=>read('detailsOK'));
-          await gesture('detailsOK');
-          await close();
-          await open(id);
-          if (!same(await settings(),initial)) throw Error('SQLite warning did not preserve the original settings');
-          await close();
-          state.effect = effectBeforeSubmit;
-          state.output.diagnostic = diagnostic;
-          throw refusal('SQLITE_WIZARD_WARNING');
-        }
-        await gesture('sqliteAcceptEmpty',{target,settings:trial},{mutation:true});
-      } else if (action === 'test') {
-        Object.assign(state.output,{policy_warning_seen:false,...result});
-      } else if (result !== 'list') {
-        state.output.diagnostic = result.diagnostic;
-        state.effect = effectBeforeSubmit;
-        throw refusal('SQLITE_WIZARD_VALIDATION');
-      }
+      await submit(phase,baseline,trial,{acceptEmpty:applying && p.accept_empty});
     }
     if (action === 'connect') {
       await at('list');
       outputRow(await verifyRow(true));
-      state.output.settings = initial;
+      state.output.settings = driver.receiptSettings(p,initial);
       return;
     }
     if (!applying) await close();
     await at('list');
-    await open(id);
-    const actual = await settings();
+    const actual = await open(id);
     if (!same(actual,applying?trial:initial)) throw Error('SQLite settings differ after reopening');
     await close();
-    state.output.settings = actual;
+    state.output.settings = driver.receiptSettings(p,actual);
     outputRow(await verifyRow(false));
   };
   try { await run(); }
@@ -541,6 +622,7 @@ async function runSqlite(page, task, runtime, poll, surface, receipt, guid, safe
   finally {
     state.restoring = true;
     try {
+      if (state.handle && await read('detailsOK',{cleanup:true})) await dismissDetails();
       if (await where() === 'wizard') await close();
       if (await where() === 'list') await module();
       if (await where() === 'module') await gesture('tile',{label:task.workflowRef.navigation_path.at(-1).label},{method:'dblclick'});
