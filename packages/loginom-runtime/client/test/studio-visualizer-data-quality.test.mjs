@@ -36,6 +36,37 @@ test('opens the prepared output gallery, creates one card on request, and return
   assert.equal(ui.calculations(), 0);
 });
 
+test('configure waits for the overview source to load after creating a card', async () => {
+  const ui = qualityFixture({startOnGraph: true, delayedOverview: true});
+  const {output} = succeeded(await ui.run({
+    action: 'configure', create_if_missing: true, selected_fields: ['Flag'], return_to_scenario: true,
+  }));
+  assert.equal(output.created, true);
+  assert.equal(output.ready, true);
+  assert.deepEqual(output.fields.filter(field => field.selected).map(field => field.name), ['Flag']);
+  assert.equal(ui.onGraph(), true);
+});
+
+test('read waits for overview rows and accepts a loaded store with zero fields', async () => {
+  for (const emptyOverview of [false, true]) {
+    const ui = qualityFixture({startOnGraph: true, delayedOverview: true, emptyOverview});
+    const {output} = succeeded(await ui.run({action: 'read', create_if_missing: true}));
+    assert.equal(output.fields_total, emptyOverview ? 0 : 3);
+  }
+});
+
+test('configure settles a missing field refusal after creating a card and returning to the graph', async () => {
+  const ui = qualityFixture({startOnGraph: true});
+  const result = await ui.run({action: 'configure', create_if_missing: true, selected_fields: ['Missing']});
+  assert.equal(result.error.code, 'DQ_FIELD_UNAVAILABLE');
+  assert.equal(result.status, 'FAILED');
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(ui.onGraph(), true);
+  assert.equal(ui.calculations(), 0);
+  succeeded(await ui.run({action: 'read', view_guid: ui.viewGuid, return_to_scenario: true}));
+});
+
 test('opens the gallery when the selected node needs a click to reveal the launcher', async () => {
   const ui = qualityFixture({startOnGraph: true, selectedWithHiddenLauncher: true});
   const {output} = succeeded(await ui.run({action: 'read', create_if_missing: true}));
@@ -366,6 +397,16 @@ test('confirms a detail search miss and closes both the toast and the menu', asy
   assert.equal(result.cleanup_complete, true);
 });
 
+test('detail search waits for a transient mask before recording its result', async () => {
+  const ui = qualityFixture({ready: true, managedDetail: true, rememberMask: true});
+  const result = await ui.run({action: 'inspect', detail_search: 'test'});
+  const {detail} = succeeded(result).output;
+  assert.equal(detail.search, 'test');
+  assert.equal(ui.searches(), 1);
+  assert.equal(ui.onGraph(), false);
+  assert.equal(result.cleanup_complete, true);
+});
+
 test('opens the default table with a hidden, uninitialized mode selector and refuses other modes', async () => {
   const ui = qualityFixture({ready: true, hiddenPreviewType: true});
   for (const detail_mode of ['form', 'statistics']) {
@@ -476,17 +517,28 @@ test('inspect scrolls an already mounted offscreen metric cell into the viewport
   assert.deepEqual(ui.metricScrolls, [{block: 'nearest', inline: 'nearest'}]);
 });
 
-test('inspect opens the field histogram after disabling its indicator and recalculating', async () => {
-  const ui = qualityFixture({ready: true});
-  const configured = succeeded(await ui.run({action: 'configure', indicators: {qvitHistogram: false}})).output;
-  assert.equal(configured.ready, true);
-  assert.equal(configured.settings.indicators.qvitHistogram, false);
-  const {histogram, histogram_open} = succeeded(await ui.run({
-    action: 'inspect', field: 'Text', histogram_open: true,
+for (const metric of [undefined, 'qvitHistogram']) {
+  test(`DQ-181 opens the field histogram with a hidden indicator (metric: ${metric})`, async () => {
+    const ui = qualityFixture({ready: true, lockableHistogram: true});
+    const configured = succeeded(await ui.run({action: 'configure', indicators: {qvitHistogram: false}})).output;
+    assert.equal(configured.ready, true);
+    assert.equal(configured.settings.indicators.qvitHistogram, false);
+    const {histogram, histogram_open} = succeeded(await ui.run({
+      action: 'inspect', field: 'Text', ...(metric && {metric}), histogram_open: true,
+    })).output;
+    assert.equal(histogram_open, true);
+    assert.equal(histogram.field, 'Text');
+    assert.deepEqual(histogram.rows.map(({mark}) => mark), ['A', 'Пустое']);
+  });
+}
+
+test('inspect accepts an empty local histogram before a field is selected', async () => {
+  const ui = qualityFixture({ready: true, lockableHistogram: true});
+  const {histogram} = succeeded(await ui.run({
+    action: 'inspect', tab: 'discrete', histogram_open: true,
   })).output;
-  assert.equal(histogram_open, true);
-  assert.equal(histogram.field, 'Text');
-  assert.deepEqual(histogram.rows.map(({mark}) => mark), ['A', 'Пустое']);
+  assert.equal(histogram.row_count, 0);
+  assert.deepEqual(histogram.rows, []);
 });
 
 test('inspect reads native detail pages and defaults back to the first page', async () => {
@@ -660,8 +712,8 @@ function qualityFixture({
   ready = false, startOnGraph = false, selectedWithHiddenLauncher = false,
   stallCalculation = false, failCalculation = false, overviewMask = false, extraMask,
   detailValues = [null], bufferedDetail, managedDetail = false, failDetailMode = false, stuckDetailMenu = false,
-  failSearch, searchMiss = false, stallReturn = false, deferredSettings = false, chainedTabs = false, overviewTotal, offsetTabs = false,
-  customSorters = false, hiddenPreviewType = false, staleMasksOnSort = false, activeContainerMask, rejectSetting = false,
+  failSearch, searchMiss = false, stallReturn = false, deferredSettings = false, chainedTabs = false, overviewTotal, delayedOverview = false, emptyOverview = false, offsetTabs = false,
+  customSorters = false, hiddenPreviewType = false, staleMasksOnSort = false, activeContainerMask, rejectSetting = false, lockableHistogram = false, rememberMask = false,
 } = {}) {
   const ui = createStudioFixture();
   const {document, controller, workflow, workspaceContext, addElement, components, prepReceipt} = ui;
@@ -746,6 +798,21 @@ function qualityFixture({
   base.FDataSetQualityStore = store(dataset);
   base.FDataSetQualityStore.getTotalCount = () => 0;
   const grids = {summary: store(fields), discrete: store([text, flag]), continuous: store([amount])};
+  if (delayedOverview) {
+    const source = store([]);
+    const collection = source.getData();
+    let attempts = 0;
+    source.loadCount = 0;
+    source.isLoaded = () => {
+      if (++attempts === 3) {
+        collection.items = emptyOverview ? [] : fields;
+        source.loadCount = 1;
+      }
+      return source.loadCount > 0;
+    };
+    base.FColumnsStatsStore = source;
+    grids.summary = {...source, getSource: () => source};
+  }
   if (chainedTabs) {
     grids.summary.getTotalCount = () => overviewTotal ?? fields.length;
     for (const chained of [grids.discrete, grids.continuous]) {
@@ -782,14 +849,19 @@ function qualityFixture({
     },
   });
   const metricClicks = [], metricScrolls = [];
-  let histogramCell, histogramColumn;
+  let histogramCell, histogramColumn, histogramSelection;
   for (const [tab, [btn, grid]] of Object.entries(QUALITY.tabs)) {
     const cols = [column(tab, tab === 'summary' ? 'colOverviewSelected' : 'qvitMean')];
     const nameColumn = column(tab, 'DisplayName');
-    let nameCell;
+    const qualityColumn = column(tab, 'qvitQualityIndex');
+    let nameCell, qualityCell;
     if (tab === 'discrete') {
       histogramColumn = column(tab, 'qvitHistogram');
       cols.push(nameColumn, histogramColumn, column(tab, 'qvitNullCount'));
+      if (lockableHistogram) {
+        nameColumn.locked = true;
+        cols.splice(0, 1, qualityColumn);
+      }
     }
     items[btn] = makeButton(btn, () => {
       if (offsetTabs) tabFrames = 3;
@@ -797,9 +869,14 @@ function qualityFixture({
     });
     items[grid] = make(root, grid, {
       getStore: () => grids[tab], getColumnManager: () => ({getColumns: () => cols}),
+      getSelectionModel: () => ({getSelection: () => histogramSelection ? [histogramSelection] : []}),
       getView: () => ({
         getNavigationModel: () => ({getPosition: () => position}),
-        getCell: (row, col) => row === text && col === nameColumn ? nameCell : null,
+        getCell: (row, col) => {
+          if (row !== text) return null;
+          const cell = col === nameColumn ? nameCell : col === qualityColumn ? qualityCell : null;
+          return lockableHistogram && cell ? {dom: cell} : cell;
+        },
       }),
     });
     if (tab === 'discrete') {
@@ -808,8 +885,11 @@ function qualityFixture({
         el(items[grid].el.dom, 'qvitNullCount_1').rect.y = -9895;
       }
       nameCell = el(items[grid].el.dom, 'colDiscreteField_1', {}, () => {
-        position = {record: text, column: nameColumn};
+        if (!lockableHistogram) position = {record: text, column: nameColumn};
       });
+      if (lockableHistogram) {
+        qualityCell = el(items[grid].el.dom, 'quality-index-cell', {}, () => {histogramSelection = text;});
+      }
       histogramCell = el(items[grid].el.dom, 'qvitHistogram_1', {}, () => {
         position = {record: text, column: histogramColumn};
       });
@@ -970,9 +1050,13 @@ function qualityFixture({
     searchEngine.FSearchParamsCached = {SearchText: query};
   }, searchMenu);
   makeButton('btnSearchCancel', () => {searchMenu.style.display = 'none';}, searchMenu);
-  make(histogram, 'grdHistogram', {getStore: () => store(position?.record === text ? [
-    rec({Index: 0, Mark: 'A', RefCount: 2, ValueType: 0}), rec({Index: 1, Mark: '', RefCount: 1, ValueType: 5}),
-  ] : [])});
+  make(histogram, 'grdHistogram', {getStore: () => {
+    const selected = lockableHistogram ? histogramSelection : position?.record;
+    if (selected === text) return store([
+      rec({Index: 0, Mark: 'A', RefCount: 2, ValueType: 0}), rec({Index: 1, Mark: '', RefCount: 1, ValueType: 5}),
+    ]);
+    return {...store([]), isLoaded: () => false, loadCount: 0};
+  }});
   let detailMenuOpens = 0;
   const makeMode = (key, modes, parent) => {
     const menuEl = addElement(document.body, 'div', {className: 'x-menu'});
@@ -1101,12 +1185,17 @@ function qualityFixture({
     static current = Date.now();
     static now() {return this.current += 250;}
   };
+  let transientMask, maskTicks = 2;
   const page = {
     ...ui.page,
     async evaluate(code, arg) {
       if (typeof code !== 'string') return ui.page.evaluate(code, arg);
       const result = await runInNewContext(code, ui.globals);
       if (tabFrames && --tabFrames === 0) updateTabOffsets();
+      if (transientMask && maskTicks > 0 && --maskTicks === 0) transientMask.remove();
+      if (rememberMask && !transientMask && result && code.includes('"step":"snapshot"')) {
+        transientMask = addMask(root, 'x-mask x-border-box');
+      }
       return structuredClone(result);
     },
     mouse: {

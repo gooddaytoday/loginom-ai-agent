@@ -260,7 +260,7 @@ async function runQuality(page, task, runtime, poll, evaluate, surface, open, se
     if (card.refusal) return await refuse(card.refusal);
     ({view, created} = card);
     const plan = await wait('plan');
-    if (plan.refusal) return await refuse(plan.refusal);
+    if (plan.refusal) return await refuse(plan.refusal, created && plan.refusal === 'DQ_FIELD_UNAVAILABLE');
 
     let settings;
     if (plan.settings) {
@@ -388,7 +388,7 @@ async function runQuality(page, task, runtime, poll, evaluate, surface, open, se
       ...snapshot, ...(settings ? {settings} : {}), ...(layout ? {view_layout: layout} : {}),
     }), trim, budget);
     if (q.return_to_scenario) await graph();
-    if (!await inspect('remember', success)) throw Error(task.uncertain);
+    await wait('remember', success, true);
     return success;
   } catch {
     const failed = stage;

@@ -31,6 +31,8 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     if (check.reason !== 'store_not_loaded' || store.isFiltered?.()) return null;
     const collection = store.getData?.();
     const items = collection?.items;
+    if (items?.length === 0 && (store === base.FColumnsStatsStore || store === grid('summary')?.getStore?.())
+      && !store.isLoaded?.() && !(store.loadCount > 0)) return null;
     return Array.isArray(items) && items.length === store.getCount?.()
       && (store.getTotalCount?.() ?? items.length) <= items.length
       && (collection.getSource?.()?.items?.length ?? items.length) === items.length ? items : null;
@@ -382,13 +384,20 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     const metricCell = element(scope, metric + '_' + arg.index, belowTop)
       ?? element(scope, columnId + '_' + arg.index, belowTop);
     const visibleColumn = col => col && !col.hidden && !col.isHidden?.();
-    const fieldOnly = !q.metric && arg.histogramOpen && !metricCell && !visibleColumn(metricColumn);
+    const histogramOnly = !arg.detailOpen && !q.detail_mode && !q.detail_search && !q.detail_page;
+    const fieldOnly = arg.histogramOpen && !metricCell && !visibleColumn(metricColumn)
+      && (!q.metric || q.metric === 'qvitHistogram' && histogramOnly);
     const available = fieldOnly ? columns(tab).filter(visibleColumn) : [];
     const column = fieldOnly
-      ? available.find(col => col.dataIndex === 'DisplayName') ?? available[0] : metricColumn;
+      ? available.find(col => !col.locked) ?? available.find(col => col.dataIndex === 'DisplayName') ?? available[0]
+      : metricColumn;
     const view = column?.getView?.() ?? targetGrid.getView?.();
-    const candidate = metricCell ?? (column && view?.getCell?.(row, column, true));
-    const cell = belowTop(candidate) ? candidate : null;
+    const candidate = metricCell ?? (column && (
+      element(scope, id(column) + '_' + arg.index, belowTop)
+      ?? element(scope, column.dataIndex + '_' + arg.index, belowTop)
+      ?? view?.getCell?.(row, column, true)));
+    const rawDom = candidate?.dom ?? candidate;
+    const cell = belowTop(rawDom) ? rawDom : null;
     if (!cell && arg.zero && !panelOpen('pnlHistogram') && !arg.histogramOpen) {
       if (step === 'metric') return {empty: true};
       prepare.qualitySelection = {base, operation: task.operationId, field: q.field, metric, zero: true};
@@ -405,8 +414,10 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     const target = cell?.closest?.('td') ?? cell;
     const focused = target && (target.contains(document.activeElement)
       || target.matches('.x-grid-item-focused,.x-grid-cell-focused'));
-    const matches = position?.record === row && (fieldOnly ? position.column === column
-      : position.column?.dataIndex === metric || id(position.column)?.endsWith(metric.slice(4)));
+    const matches = fieldOnly
+      ? position?.record === row || targetGrid.getSelectionModel?.()?.getSelection?.()?.includes(row)
+      : position?.record === row
+        && (position.column?.dataIndex === metric || id(position.column)?.endsWith(metric.slice(4)));
     if (!focused && !matches) return null;
     prepare.qualitySelection = {base, operation: task.operationId, field: q.field,
       metric: fieldOnly ? null : metric, zero: fieldOnly || arg.zero};
