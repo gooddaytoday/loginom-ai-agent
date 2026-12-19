@@ -1,0 +1,526 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {runInNewContext} from 'node:vm';
+import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {createActionRuntime} from '../lib/executor.mjs';
+import {createStudioFixture} from './support/studio-fixture.mjs';
+
+const tool = 'dock_connection_xsd_scenario';
+const ids = {document_id:'doc-1',workflow_id:'wf-1'};
+
+async function run(fixture, action, args = {}) {
+  const op = findStudioOp(tool);
+  assert.ok(op, 'The XSD scenario tool is available through Dock');
+  const operationId = action + '-' + (fixture.sequence = (fixture.sequence ?? 0) + 1);
+  const page = {...fixture.page,evaluate:async expression=>structuredClone(await runInNewContext(expression,fixture.globals))};
+  const runtime = createActionRuntime({...fixture.workspaceContext,pinned:{actions:new Map(),selectors:new Map()},
+    now:()=>Date.now()-57_000,execute:code=>runInNewContext(code)(page)});
+  return runtime.runStudioOp(op,{...ids,operation_id:operationId,action,...args});
+}
+
+test('inspect_nodes reads the active nested XSD diagram in a read-only package', async () => {
+  const fixture = createStudioFixture({readOnly:true});
+  fixture.controller.Node.data.node = {ParentNode:fixture.workflow};
+  const model = fixture.controller.FController;
+  const canvas = fixture.addElement(fixture.document.body,'div',{tid:'MF;TF-1;ModelForm;cmpDiagram'});
+  const shape = fixture.addElement(canvas,'div',{tid:'MF;TF-1;Graph;Schema;Output_Connection-0'});
+  const node = {FGuid:'schema-ref', FIconCls:'bg-vendor-icon-xsdfilesconnection',
+    FLabel:{FRawValue:'Schema'}, FCell:{}, data:{Status:2}};
+  const port = {FGuid:'schema-port',parent:node,FType:1,FSubType:6,FPortIndex:0,FCell:{parent:node.FCell}};
+  node.FPorts = [{FCollection:[port]}];
+  model.FDiagram = {FNodes:{FCollection:[node]},FLinks:{FCollection:[]},
+    FmxGraph:{container:canvas,view:{getState:cell=>cell===port.FCell?{shape:{node:shape}}:null}}};
+  fixture.globals.bg.TBGModelNodeStatus = {mnsConfigured:2};
+
+  const result = await run(fixture,'inspect_nodes');
+  assert.equal(result.status,'SUCCEEDED');
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.output.package_saved,false);
+  assert.partialDeepStrictEqual(result.output.nodes,[{node_id:'schema-ref',label:'Schema',
+    node_kind:'reference',status:{value:2,name:'configured'},ports:['Output_Connection-0']}]);
+});
+
+function scenario(options) {
+  const ui = createStudioFixture(options);
+  const model = ui.controller.FController, nodes = [], links = [], shapes = new Map();
+  const canvas = ui.addElement(ui.document.body,'div',{tid:'MF;TF-1;ModelForm;cmpDiagram'});
+  canvas.rect = {x:5,y:5,width:900,height:550};
+  let selection = [];
+  const graph = {container:canvas,view:{getState:cell=>({shape:{node:shapes.get(cell)}})},
+    getSelectionCells:()=>selection,setSelectionCells:cells=>{selection=cells;},
+    isCellMovable:()=>true,moveCells:([cell],dx,dy)=>{
+      cell.geometry.x+=dx;
+      cell.geometry.y+=dy;
+    }};
+  const diagram = {FNodes:{FCollection:nodes},FLinks:{FCollection:links},FmxGraph:graph,
+    SelectItems:(selectedNodes,selectedLinks)=>{selection=[...selectedNodes,...selectedLinks].map(item=>item.FCell);}};
+  model.FDiagram = diagram;
+  const draw = (item,tid) => {
+    const element = ui.addElement(canvas,'div',{tid});
+    element.rect = {x:50+shapes.size*25,y:120,width:20,height:20};
+    shapes.set(item.FCell,element);
+    return element;
+  };
+  const makeNode = (id,kind='reference',icon='bg-vendor-icon-xsdfilesconnection')=>{
+    const node = {FGuid:id,FCell:{id,geometry:{x:120,y:80,width:40,height:30}},FPorts:[{FCollection:[]}],FIconCls:icon,
+      FLabel:{FRawValue:id},data:{Status:2}};
+    const element = draw(node,'MF;TF-1;Graph;'+id);
+    nodes.push(node);
+    const port = (token,name,type,subtype,i=0)=>{
+      const FGuid = id+'-'+name;
+      const p = {FGuid,FName:name,FType:type,FSubType:subtype,FPortIndex:i,parent:node,FCell:{id:FGuid,parent:node.FCell}};
+      node.FPorts[0].FCollection.push(p);
+      draw(p,'MF;TF-1;Graph;'+id+';'+token);
+      return p;
+    };
+    if (icon==='bg-vendor-icon-xsdfilesconnection') port('Output_Connection-0','Connection',1,6).FStatus=0;
+    if (kind==='derived') port('Input_ControlVar','ControlVariables',0,4);
+    return {node,element,port};
+  };
+  function button(root,tid,text,click,{disabled=false}={}) {
+    const el = ui.addElement(root,'button',{tid,text,ext:{disabled}});
+    el.click = click;
+    return el;
+  }
+  function menu(tid, commands) {
+    const root = ui.addElement(ui.document.body,'div',{tid,className:'x-menu',ext:{hide:()=>root.remove()}});
+    for (const [command,handler] of Object.entries(commands)) {
+      const item = button(root,tid+';'+command,command,()=>{root.remove();handler();});
+      Object.assign(ui.components.get(item.id),{handler,scope:model});
+    }
+    return root;
+  }
+  const mouse = {async click(x,y,options) {
+    const el = ui.document.elementFromPoint(x,y);
+    if (options?.button==='right') el.contextmenu?.();
+    else if (options?.clickCount===2) el.dblclick?.();
+    else el.click?.();
+  }};
+  ui.globals.bg.TBGModelNodeStatus = {mnsConfigured:2,mnsActive:3};
+  ui.globals.bg.TBGModelPortStatus = {mpsInactive:0,mpsActive:1,mpsError:2};
+  ui.page.mouse = mouse;
+  ui.page.keyboard = {async press(key) {
+    assert.equal(key,'Escape');
+    ui.document.querySelectorAll('.x-menu').forEach(element=>element.remove());
+  }};
+  return {...ui,model,graph,canvas,diagram,nodes,links,shapes,makeNode,button,menu};
+}
+
+function palette(ui) {
+  const icon = 'bg-vendor-icon-xsdfilesconnection';
+  function record(data, children = []) {
+    const r = {data:{...data,loaded:true},childNodes:children,isExpanded:()=>r.data.expanded===true,
+      expand:()=>{r.data.expanded=true;},collapse:()=>{r.data.expanded=false;}};
+    children.forEach(child=>{child.parentNode=r;});
+    return r;
+  }
+  const local = record({text:'Schema',IconCls:icon,connection_id:'11111111-2222-4333-8444-555555555555'});
+  const external = record({text:'Schema',IconCls:icon});
+  const current = record({text:'Текущий модуль'},[local]);
+  const module = record({text:'Shared module'},[external]);
+  const base = record({text:'Base package'},[module]);
+  const root = record({text:'Root',expanded:true},[current,base]);
+  const treeElement = ui.addElement(ui.document.body,'div',{tid:'MF;TF-1;ModelForm;pnlConnections'});
+  treeElement.rect = {x:8,y:265,width:160,height:150};
+  let selected = [];
+  const rows = new Map();
+  for (const [i,r] of [local,external].entries()) {
+    const row = ui.addElement(treeElement,'div',{tid:'palette-row-'+i,text:r.data.text});
+    row.rect = {x:10,y:280+i*25,width:120,height:20};
+    row.click = ()=>{selected = [r];};
+    row.contextmenu = ()=>{
+      ui.menu('mn-3',{
+        mniAddConnectionReferenceNode:()=>ui.makeNode('reference-'+i),
+        mniAddConnectionInheritedNode:()=>ui.makeNode('derived-'+i,'derived'),
+      });
+    };
+    rows.set(r,row);
+  }
+  const section = {collapsed:true,expand(){this.collapsed=false;},collapse(){this.collapsed=true;}};
+  const accordion = {...section,collapsed:'left'};
+  const other = {collapsed:false,expand(){this.collapsed=false;},collapse(){this.collapsed=true;}};
+  ui.model.Items = {pnlConnectionsContainer:section,pnlVendorsAccordeon:accordion,pnlVendorsContainer:other,
+    pnlConnections:{el:{dom:treeElement},getStore:()=>({getRoot:()=>root,isLoading:()=>false}),
+      getView:()=>({getNode:r=>rows.get(r),getRecord:row=>[...rows].find(([,el])=>el===row)?.[0]}),
+      getSelectionModel:()=>({getSelection:()=>selected})}};
+  const restored = ()=>{
+    assert.equal(Boolean(accordion.collapsed),true);
+    assert.equal(section.collapsed,true);
+    assert.equal(other.collapsed,false);
+    assert.ok([current,base,module].every(r=>!r.isExpanded()));
+  };
+  return {local,restored};
+}
+
+test('palette lists current and external XSD cards and restores its original expansion',async ()=>{
+  const ui = scenario({readOnly:true}), {restored} = palette(ui);
+  const result = await run(ui,'list_palette');
+  assert.equal(result.status,'SUCCEEDED');
+  assert.deepEqual(result.output.connections,[
+    {label:'Schema',scope:'current_module',connection_id:'11111111-2222-4333-8444-555555555555'},
+    {label:'Schema',scope:'external_package',package_name:'Base package',module_name:'Shared module'},
+  ]);
+  restored();
+});
+
+test('palette selects by ID or package and refuses ambiguous captions',async ()=>{
+  const ui = scenario(), {local,restored} = palette(ui);
+  ui.controller.Node.data.node = {ParentNode:{ParentNode:ui.workflow}};
+  assert.equal((await run(ui,'add_reference',{label:'Schema'})).error?.code,'XSD_PALETTE_AMBIGUOUS');
+  assert.equal((await run(ui,'add_derived',{label:'Missing'})).error?.code,'XSD_PALETTE_NOT_FOUND');
+  restored();
+  const reference = await run(ui,'add_reference',{connection_id:local.data.connection_id});
+  assert.equal(reference.status,'SUCCEEDED');
+  assert.partialDeepStrictEqual(reference.output,{node_id:'reference-0',node_kind:'reference',port:'Output_Connection-0'});
+  const derived = await run(ui,'add_derived',{label:'Schema',package_name:'Base package',module_name:'Shared module'});
+  assert.equal(derived.status,'SUCCEEDED');
+  assert.partialDeepStrictEqual(derived.output,{node_id:'derived-1',node_kind:'derived',has_control_variables_port:true});
+  assert.equal(ui.nodes[0].FCell.geometry.x,120);
+  assert.ok(ui.nodes[1].FCell.geometry.x>160);
+  restored();
+});
+
+function connect(ui,from,to) {
+  const edge = {FGuid:'edge-'+from.FGuid+'-'+to.FGuid,FCell:{edge:true},FSourcePort:from,FTargetPort:to};
+  ui.links.push(edge);
+  return edge;
+}
+
+function wireUi(ui, dialogTid='msgbox-9') {
+  const hit = (x,y)=>[...ui.shapes].find(([,el])=>el===ui.document.elementFromPoint(x,y))?.[0];
+  const port = cell=>ui.nodes.flatMap(node=>node.FPorts[0].FCollection).find(port=>port.FCell===cell);
+  let hover, source;
+  Object.assign(ui.page.mouse,{
+    async move(x,y) {hover=port(hit(x,y));},
+    async down() {source=hover;},
+    async up() {
+      if (source && hover && source!==hover) {
+        const previous = ui.links.find(link=>link.FTargetPort===hover);
+        if (previous) ui.links.splice(ui.links.indexOf(previous),1);
+        connect(ui,source,hover);
+      }
+      source = undefined;
+    },
+  });
+  const diagramBlock = ()=>ui.canvas.classList.add('bg-mask-message');
+  const unblock = ()=>ui.canvas.classList.remove('bg-mask-message');
+  const dialog = ui.button(ui.document.body,'MF;TF-1;ModelForm;btnRemoveSelected','Удалить',()=>{
+    const [cell] = ui.graph.getSelectionCells();
+    assert.equal(ui.graph.getSelectionCells().length,1);
+    const root = ui.addElement(ui.document.body,'div',{tid:dialogTid,className:'x-window x-message-box',ext:{}});
+    const message = cell.edge?'Удалить выделенную связь?':'Удалить выделенный узел?';
+    ui.addElement(root,'div',{tid:dialogTid+';cnt;cnt;cmp',text:message});
+    diagramBlock();
+    const remove = ui.button(root,dialogTid+';tlb;yes','Удалить',()=>{
+      const node = ui.nodes.find(node=>node.FCell===cell);
+      for (const edge of [...ui.links]) if (edge.FCell===cell || edge.FSourcePort.parent===node || edge.FTargetPort.parent===node)
+        ui.links.splice(ui.links.indexOf(edge),1);
+      if (node) ui.nodes.splice(ui.nodes.indexOf(node),1);
+      root.remove();
+      unblock();
+    });
+    const cancel = ui.button(root,dialogTid+';tlb;no','Нет',()=>{root.remove();unblock();});
+    const cmp = ui.components.get(root.id);
+    Object.assign(cmp,{cfg:{},msgButtons:{yes:ui.components.get(remove.id),no:ui.components.get(cancel.id)}});
+    ui.globals.Ext.Msg = cmp;
+  });
+  dialog.rect = {x:940,y:80,width:90,height:25};
+}
+
+test('link_xsd finds the named inputs for all four XML consumers and replaces only the selected edge',async ()=>{
+  const ui = scenario();
+  wireUi(ui);
+  const a = ui.makeNode('schema-a'), b = ui.makeNode('schema-b','derived');
+  for (const [label,icon,index] of [
+    ['xml-import','bg-vendor-icon-importxml',1],['xml-export','bg-vendor-icon-exportxml',1],
+    ['xml-parse','bg-vendor-icon-extractxml',0],['xml-build','bg-vendor-icon-datatoxml',0],
+  ]) {
+    const target = ui.makeNode(label,'xml',icon);
+    if (index) target.port('Input_Connection-0','Connection',0,6);
+    target.port('Input_Connection-'+index,'XSDConnection',0,6,index);
+    target.port('Input_Data-0','Data',0,1);
+    const endpoints = {source_node_id:a.node.FGuid,target_node_id:label};
+    const incompatible = await run(ui,'link_xsd',{...endpoints,target_port_tid:'Input_Data-0'});
+    assert.equal(incompatible.status,'NOT_APPLIED');
+    assert.equal(incompatible.error.code,'XSD_INCOMPATIBLE_PORT');
+    const linked = await run(ui,'link_xsd',endpoints);
+    assert.equal(linked.status,'SUCCEEDED');
+    assert.ok(linked.output.target_port_tid.endsWith(';Input_Connection-'+index));
+  }
+  const otherEdges = ui.links.filter(link=>link.FTargetPort.parent.FGuid!=='xml-import');
+  const endpoints = {source_node_id:b.node.FGuid,target_node_id:'xml-import'};
+  assert.equal((await run(ui,'link_xsd',endpoints)).error?.code,'XSD_SCENARIO_UNAVAILABLE');
+  const replaced = await run(ui,'link_xsd',{...endpoints,retarget:true});
+  assert.equal(replaced.status,'SUCCEEDED');
+  assert.equal(replaced.output.retargeted,true);
+  assert.equal(ui.links.length,4);
+  assert.ok(otherEdges.every(edge=>ui.links.includes(edge)));
+});
+
+test('link_xsd can resolve an unnamed port by exact rendering and native compatibility',async ()=>{
+  const ui = scenario();
+  wireUi(ui);
+  const {node} = ui.makeNode('schema');
+  const target = ui.makeNode('import','xml','bg-vendor-icon-importxml');
+  const file = target.port('Input_Connection-0','Connection',0,6);
+  const schema = target.port('Input_Connection-1','XSDConnection',0,6,1);
+  delete schema.FName;
+  const from = node.FPorts[0].FCollection[0];
+  ui.diagram.FValidatedConnectionsCache = {FCache:{[from.FCell.id]:{[file.FCell.id]:false,[schema.FCell.id]:true}}};
+  const linked = await run(ui,'link_xsd',{source_node_id:'schema',target_node_id:'import',target_port_tid:'Input_Connection-1'});
+  assert.equal(linked.status,'SUCCEEDED');
+  assert.equal(ui.links[0].FTargetPort,schema);
+});
+
+test('delete_node does not answer a message box outside the numeric msgbox namespace',async ()=>{
+  const ui = scenario();
+  wireUi(ui,'msgbox-unrelated');
+  const {node} = ui.makeNode('schema');
+  const result = await run(ui,'delete_node',{node_id:node.FGuid,confirm_delete:true});
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.equal(result.error.code,'XSD_SCENARIO_UNCONFIRMED');
+  assert.ok(ui.nodes.includes(node));
+  assert.equal(ui.document.querySelectorAll('.x-message-box').length,1);
+});
+
+test('ControlVariables can be shown and linked, and exact XSD removals require the selected answer',async ()=>{
+  const ui = scenario();
+  wireUi(ui);
+  const source = ui.makeNode('derived','derived'), neighbor = ui.makeNode('reference');
+  const control = source.node.FPorts[0].FCollection[1];
+  ui.shapes.get(control.FCell).style.display='none';
+  source.element.contextmenu = ()=>{
+    ui.diagram.SelectItems([source.node],[]);
+    ui.menu('mn-7',{
+      mniShowControlVariablesPort:()=>{ui.shapes.get(control.FCell).style.display='block';},
+    });
+  };
+  const variables = ui.makeNode('package-vars','variables','bg-vendor-icon-modelvariables');
+  for (let i=0;i<5;i++) variables.port('Output_Var-'+i,i===3?'PackageVariables':'Variables'+i,1,3,i);
+  const target = ui.makeNode('xml','xml','bg-vendor-icon-importxml');
+  const xsd = target.port('Input_Connection-1','XSDConnection',0,6,1);
+  const other = ui.makeNode('other','xml','bg-vendor-icon-extractxml');
+  const keeper = connect(ui,neighbor.node.FPorts[0].FCollection[0],other.port('Input_Connection-0','XSDConnection',0,6));
+  const outgoing = connect(ui,source.node.FPorts[0].FCollection[0],xsd);
+  const names = {source_node_id:'derived',target_node_id:'xml'};
+  assert.equal((await run(ui,'link_control_variables',{source_node_id:'package-vars',target_node_id:'derived'})).status,'SUCCEEDED');
+  const inspection = await run(ui,'inspect_nodes');
+  const [derived] = inspection.output.nodes;
+  assert.equal(derived.incoming_control_variables.length,1);
+  assert.equal(derived.incoming_control_variables[0].source_port,'Output_Var-3');
+  assert.equal(derived.outgoing_xsd.length,1);
+  assert.equal((await run(ui,'unlink_xsd',{...names,cancel:true})).output.cancelled,true);
+  assert.ok(ui.links.includes(outgoing));
+  const unlinked = await run(ui,'unlink_xsd',{...names,confirm:true});
+  assert.equal(unlinked.status,'SUCCEEDED');
+  assert.equal(unlinked.output.linked,false);
+  assert.ok(!ui.links.includes(outgoing));
+  assert.equal((await run(ui,'unlink_xsd',{...names,confirm:true})).error?.code,'XSD_LINK_NOT_FOUND');
+  connect(ui,source.node.FPorts[0].FCollection[0],xsd);
+  const cancelled = await run(ui,'delete_node',{node_id:'derived',cancel:true});
+  assert.equal(cancelled.status,'SUCCEEDED');
+  assert.equal(cancelled.effect_possible,false);
+  assert.equal(ui.links.length,3);
+  assert.equal((await run(ui,'delete_node',{node_id:'derived',confirm_delete:true})).output.deleted,true);
+  assert.ok(!ui.nodes.includes(source.node));
+  assert.deepEqual(ui.links,[keeper]);
+  assert.equal((await run(ui,'delete_node',{node_id:'reference',confirm_delete:true})).output.deleted,true);
+  assert.equal(ui.links.length,0);
+  assert.ok(ui.nodes.includes(other.node) && ui.nodes.includes(target.node));
+});
+
+function wizard(ui, useBase) {
+  const xsd = ui.makeNode('derived','derived'), {node,element} = xsd;
+  const settings = {label_mode:'auto',title:'Derived schema',comment:'',files:[{path:'base.xsd',path_mode:'relative'}]};
+  const scenarioTree = {ParentNode:ui.workflow};
+  ui.controller.Node.data.node = scenarioTree;
+  const ownerTree = {FGuid:node.FGuid,ParentNode:scenarioTree,FModelNode:node.data};
+  const wizardTree = {ParentNode:ownerTree};
+  const wizardTid = 'MF;TF-1;WizrdMCF';
+  let modified = false, base = [{path:'base.xsd',path_mode:'relative'}];
+  ui.model.OnResetConfiguration = ()=>{settings.files=structuredClone(base);};
+  ui.model.OnUpdateConfiguration = ()=>{
+    settings.files=structuredClone(base);
+    node.FPorts[0].FCollection[0].FStatus=0;
+    modified=false;
+  };
+  const moves = [];
+  function replaceBase(files) {
+    base = structuredClone(files);
+    modified = true;
+  }
+  element.contextmenu = ()=>{
+    ui.diagram.SelectItems([node],[]);
+    const commands = {mniResetConfiguration:ui.model.OnResetConfiguration};
+    if (modified) commands.mniUpdateConfiguration=ui.model.OnUpdateConfiguration;
+    ui.menu('mn-4',commands);
+  };
+  function field(root,id,value,onChange) {
+    const el = ui.addElement(root,'input',{tid:root.getAttribute('data-tid')+';'+id,ext:{
+      getValue:()=>value,setValue:newValue=>{value=newValue;onChange?.(value);},
+    }});
+    return ui.components.get(el.id);
+  }
+  function showWizard() {
+    const draft = structuredClone(settings);
+    const root = ui.addWizard();
+    const leave = ()=>{
+      root.remove();
+      ui.controller.FController = ui.model;
+      ui.controller.Node.data.node = scenarioTree;
+    };
+    ui.controller.FController = {FModelNode:node.data,FView:{el:{dom:root}},constructor:{name:'WizardModelComponentForm'}};
+    ui.controller.Node.data.node = wizardTree;
+    field(root,'cbxConnectionTitleMode',draft.label_mode==='auto',value=>{draft.label_mode=value?'auto':'custom';});
+    const label = field(root,'fldLabel',draft.title,value=>{draft.title=value;});
+    field(root,'fldDescription',draft.comment,value=>{draft.comment=value;});
+    ui.button(root,wizardTid+';trg_trgReturnDefaultConnectionTitle','Сброс',()=>label.setValue('Derived schema'));
+    let selected;
+    const columns = [];
+    const gridRoot = ui.addElement(root,'div',{tid:wizardTid+';XSDFilesConnectionWizard;grdXsdFiles'});
+    let rows = [];
+    const store = {
+      getData:()=>({items:rows}),getCount:()=>rows.length,getTotalCount:()=>rows.length,isLoaded:()=>true,
+    };
+    const sel = {select:row=>{selected=row;},getSelection:()=>[selected]};
+    const grid = ui.addElement(gridRoot,'div',{tid:gridRoot.getAttribute('data-tid')+';tbl',ext:{
+      getStore:()=>store,getColumnManager:()=>({getColumns:()=>columns}),getSelectionModel:()=>sel,
+      getView:()=>({getNode:row=>row.el,getRecord:el=>rows.find(row=>row.el===el)}),
+    }});
+    const head = ui.addElement(grid,'div',{tid:gridRoot.getAttribute('data-tid')+';colFileName',text:'Имя файла',
+      className:useBase?'bg-gridheader-icon bg-usebasefilestorage-before':''});
+    columns.push({itemId:'colFileName',text:'Имя файла',dataIndex:'FileName',el:{dom:head}});
+    function sync() {
+      for (const row of rows) row.el.remove();
+      rows = draft.files.map(({path,path_mode},i)=>{
+        const el = ui.addElement(grid,'div',{tid:'row-'+i});
+        ui.button(el,'row-'+i+';colRemoveFile','Удалить',()=>{draft.files.splice(i,1);sync();});
+        return {el,data:{FileName:path,PathKind:path_mode==='absolute'?0:1}};
+      });
+    }
+    const picker = index=>{
+      const dialog = ui.addElement(ui.document.body,'div',{tid:'OpenDialogForm',className:'x-window',ext:{}});
+      const saved = index===undefined?null:draft.files[index];
+      const pathKind = field(dialog,'cbbPathKind',saved?.path_mode==='absolute'?0:1);
+      const filename = field(dialog,'edtFileName',saved?.path??'');
+      field(dialog,'cbxFileType','xsd');
+      ui.button(dialog,'OpenDialogForm;btnOpen','Открыть',()=>{
+        const value = {path:filename.getValue(),path_mode:Number(pathKind.getValue())===0?'absolute':'relative'};
+        if (index===undefined) draft.files.push(value);
+        else draft.files[index]=value;
+        dialog.remove();
+        sync();
+      });
+      ui.button(dialog,'OpenDialogForm;btnCancel','Отмена',()=>dialog.remove());
+    };
+    const set = (id,text,handler)=>ui.button(root,wizardTid+';'+id,text,handler);
+    set('btnAdd','Добавить',()=>picker());
+    set('btnEdit','Изменить',()=>picker(rows.indexOf(selected)));
+    for (const [command,delta] of [['btnUp',-1],['btnDown',1]])
+      set(command,command,()=>{
+        const i = rows.indexOf(selected);
+        moves.push(command);
+        [draft.files[i],draft.files[i+delta]]=[draft.files[i+delta],draft.files[i]];
+        sync();
+      });
+    set('btnDone','Готово',()=>{Object.assign(settings,draft);leave();});
+    set('btnExecute','Выполнить',()=>{
+      Object.assign(settings,draft);
+      node.data.Status=3;
+      node.FPorts[0].FCollection[0].FStatus=1;
+      leave();
+    });
+    set('btnView','Просмотр',()=>{
+      leave();
+      const views = ui.addElement(ui.document.body,'div',{tid:'MF;TF-1;ViewsForm'});
+      ui.controller.FController = {FModelNode:node.data,FView:{el:{dom:views}},constructor:{name:'ViewsForm'}};
+      ui.controller.Node.data.node = {ParentNode:ownerTree};
+      const crumb = ui.button(ui.document.body,'MF;TF-1;cnrNaviMode;b.s_Сценарий','Сценарий',()=>{
+        crumb.remove();views.remove();leave();
+      });
+      ui.components.get(crumb.id)._node = {data:{node:scenarioTree}};
+    });
+    set('btnClose','Закрыть',leave);
+    sync();
+  }
+  ui.globals.bg.app.MapTreeNodeType = {Wizard:10};
+  ui.controller.NodeMapping = modelNode=>modelNode===node.data?{MapNode:ownerTree,Node:{data:{node:ownerTree}}}:null;
+  ui.controller.SetNode = (record,type)=>{
+    assert.equal(record.data.node,ownerTree);
+    assert.equal(type,10);
+    showWizard();
+  };
+  return {settings,replaceBase,moves};
+}
+
+for (const visible of [true,false]) test('read_node reports the real base-storage header icon '+visible,async ()=>{
+  const ui = scenario();
+  wizard(ui,visible);
+  const read = await run(ui,'read_node',{node_id:'derived'});
+  assert.equal(read.status,'SUCCEEDED');
+  assert.equal(read.effect_possible,false);
+  assert.equal(read.output.use_base_file_storage_icon,visible);
+  assert.deepEqual(read.output.enabled,{done:true,execute:true,view:true});
+  assert.deepEqual(read.output.settings.files,[{path:'base.xsd',path_mode:'relative'}]);
+  assert.equal(ui.controller.FController,ui.model);
+});
+
+test('derived wizard stages edits, reorders with buttons, executes, and returns from ViewsForm',async ()=>{
+  const ui = scenario(), {settings,moves} = wizard(ui,true);
+  const node_id = 'derived';
+  const patch = await run(ui,'update_node',{node_id,refresh_title:true,settings:{label_mode:'custom',comment:'Local'},
+    file_ops:[
+      {op:'add',path:'%PackageFilePath%/same.xsd',path_mode:'relative'},
+      {op:'edit',index:0,path:'%DerivedPackageFilePath%/kid.xsd',path_mode:'absolute'},
+      {op:'move',index:0,to_index:1},
+      {op:'add',path:'remove.xsd',path_mode:'relative'},
+      {op:'remove',index:2},
+    ]});
+  assert.equal(patch.status,'SUCCEEDED');
+  const expected = [{path:'%PackageFilePath%/same.xsd',path_mode:'relative'},
+    {path:'%DerivedPackageFilePath%/kid.xsd',path_mode:'absolute'}];
+  assert.deepEqual(patch.output.settings.files,expected);
+  assert.deepEqual(settings.files,expected);
+  assert.deepEqual(moves,['btnDown']);
+  const execute = await run(ui,'update_node',{node_id,finish:'execute'});
+  assert.equal(execute.status,'SUCCEEDED');
+  assert.deepEqual(execute.output.output_status,{value:1,name:'active'});
+  const view = await run(ui,'view_node',{node_id});
+  assert.equal(view.status,'SUCCEEDED');
+  assert.equal(view.output.viewed,true);
+  assert.equal(ui.controller.FController,ui.model);
+});
+
+test('restore and refresh reread native configuration, and unavailable refresh has no effect',async ()=>{
+  const ui = scenario(), {settings,replaceBase} = wizard(ui,false);
+  const node_id = 'derived';
+  const unavailable = await run(ui,'refresh_node',{node_id});
+  assert.equal(unavailable.status,'NOT_APPLIED');
+  assert.equal(unavailable.error.code,'XSD_SCENARIO_UNAVAILABLE');
+  settings.files = [{path:'local.xsd',path_mode:'relative'}];
+  assert.deepEqual((await run(ui,'restore_node',{node_id})).output.files,[{path:'base.xsd',path_mode:'relative'}]);
+  replaceBase([{path:'replacement.xsd',path_mode:'relative'}]);
+  const refreshed = await run(ui,'refresh_node',{node_id});
+  assert.equal(refreshed.status,'SUCCEEDED');
+  assert.deepEqual(refreshed.output.files,[{path:'replacement.xsd',path_mode:'relative'}]);
+  assert.equal(refreshed.output.output_status.value,0);
+});
+
+test('blocked external and duplicate paths leave the original files unchanged and are redacted',async ()=>{
+  const ui = scenario(), {settings} = wizard(ui,false);
+  const node_id = 'derived';
+  for (const path of ['https://example.invalid/schema.xsd','//example.invalid/share/schema.xsd',
+    String.raw`\\example.invalid\share\schema.xsd`]) {
+    const refused = await run(ui,'update_node',{node_id,file_ops:[{op:'add',path,path_mode:'relative'}]});
+    assert.equal(refused.status,'NOT_APPLIED');
+    assert.equal(refused.error.code,'XSD_EXTERNAL_PATH_BLOCKED');
+    assert.equal(refused.effect_possible,false);
+  }
+  const duplicate = await run(ui,'update_node',{node_id,file_ops:[{op:'add',path:'./base.xsd',path_mode:'relative'}]});
+  assert.equal(duplicate.error.code,'XSD_DUPLICATE_PATH');
+  assert.equal(duplicate.cleanup_complete,true);
+  assert.deepEqual(settings.files,[{path:'base.xsd',path_mode:'relative'}]);
+  const op = findStudioOp(tool);
+  assert.deepEqual(op.redactForLog({output:{settings:{comment:'private',files:[{path:'personal.xsd',path_mode:'relative'}]}}}),
+    {output:{settings:{comment:'[redacted]',files:[{path:'[redacted]',path_mode:'relative'}]}}});
+});
