@@ -247,50 +247,45 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
       await edit('cbbPathKind', mode, mode === 0 ? 'Абсолютный' : 'Относительный');
     }
     if (op.path !== priorFile) await edit('edtFileName', op.path);
-    let adjusted = priorAdjusted;
-    if (!op.cancel && (op.path !== priorFile || mode !== priorMode)) {
-      const basename = path => path?.split(/[/\\]/).pop();
-      const name = basename(op.path);
-      const sameName = name === basename(priorAdjusted);
-      let last, stable = 0;
-      adjusted = await wait(async () => {
-        const current = await field('edtAdjustedFileName');
-        if (!current) {
-          stable = 0;
-          return false;
-        }
-        if (mode === 0 && op.path.startsWith('/')) return current === op.path && current;
-        if (mode !== 1 || !sameName) return current !== priorAdjusted && basename(current) === name && current;
-        // A new spelling can resolve to the previous relative path after the deferred update.
-        stable = current === last ? stable + 1 : 1;
-        last = current;
-        return stable >= 3 && current;
-      });
-    }
-    adjusted ||= op.path;
-    if (external(adjusted)) refuse('XSD_EXTERNAL_PATH_BLOCKED');
-    const existing = reuseFrom === undefined ? -1 : before.indexOf(adjusted, reuseFrom);
-    if (op.cancel || existing !== -1 || (op.op === 'edit' && before[op.index] === adjusted)) {
+    const unchanged = op.path === priorFile && mode === priorMode;
+    const existing = unchanged && reuseFrom !== undefined ? before.indexOf(priorAdjusted, reuseFrom) : -1;
+    if (op.cancel || existing !== -1 || (unchanged && op.op === 'edit' && before[op.index] === priorAdjusted)) {
       await gesture('fileCancel');
       await state('wizard');
       await wait(async () => same(await currentFiles(), before));
       return existing === -1 ? op.index : existing;
     }
+    // Studio resolves the submitted file independently of the asynchronous preview.
     await gesture('fileOpen', { arm: 'fileSubmit' });
     const closeResult = await wait(async () => await control(['answer', 'ok']) ? 'duplicate'
       : await dispatch('where') === 'wizard' && await dispatch('quiet') && 'wizard');
     if (closeResult === 'duplicate') {
+      const message = await dispatch('duplicateMessage');
+      const dupPath = /"([^"]+)"/.exec(message ?? '')?.[1];
       await answer('ok');
       if (await dispatch('picker')) await gesture('fileCancel');
       await state('wizard');
       await wait(async () => same(await currentFiles(), before));
+      const existing = reuseFrom === undefined ? -1 : before.indexOf(dupPath, reuseFrom);
+      if (existing !== -1) return existing;
       refuse('XSD_DUPLICATE_PATH');
     }
-    const expected = [...before];
-    if (op.op === 'edit') expected[op.index] = adjusted;
-    else expected.push(adjusted);
-    await wait(async () => same(await currentFiles(), expected));
-    return op.index ?? before.length;
+    const after = await currentFiles();
+    const index = op.index ?? before.length;
+    if (after.length !== before.length + Number(op.op === 'add') ||
+        !before.every((path, i) => i === index || after[i] === path)) {
+      throw Error('Unexpected XSD file list after submission');
+    }
+    const resolved = after[index];
+    if (external(resolved)) refuse('XSD_EXTERNAL_PATH_BLOCKED');
+    const basename = path => path.split(/[/\\]/).pop();
+    const absolute = /^[\\/]|^[A-Za-z]:[\\/]/.test(resolved);
+    if (!resolved.trim() || basename(resolved) !== basename(op.path) ||
+        (mode === 0 && (!absolute || (op.path.startsWith('/') && resolved !== op.path))) ||
+        (mode === 1 && absolute)) {
+      throw Error('Unexpected XSD file path after submission');
+    }
+    return index;
   };
   const fileEdit = async (op, reuseFrom) => {
     const before = await currentFiles(), expected = [...before];

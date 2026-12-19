@@ -29,7 +29,7 @@ const xsdAction = (action, args) => ({ ...request, action, ...args });
 
 function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], subItems = [],
   mismatchAfterDone = false, skipDeactivatePrompt = false, hidePicker = false,
-  delayedPath = false, deferredToolbar = false } = {}) {
+  delayedPath = 0, deferredToolbar = false } = {}) {
   const f = createStudioFixture({ packagePath: saved ? '/fixture/package.lgp' : null });
   const { globals, document, components, controller, pkg, workflow, workspaceContext } = f;
   const { workflow_ref: ref } = workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
@@ -57,7 +57,7 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
   let clock = Date.now(), index = 0, selected = [], working, wizard, activeRow, fileGrid, fileRecords = [];
   let fileIndex = -1, picker, menu, dialog, updateFiles, updateRows;
   const hoverActions = new Map(), deferred = [];
-  const defer = fn => deferred.push({ at: clock + 160, fn });
+  const defer = (fn, delay = 160) => deferred.push({ at: clock + delay, fn });
   globals.Date = { now: () => clock };
   globals.CSS = { escape: value => value };
   globals.Ext.Msg = {};
@@ -281,7 +281,7 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
     const mask = el(body, null, '', { className: 'x-mask' });
     const updateAdjusted = () => {
       const next = adjusted();
-      if (delayedPath) defer(() => { displayedPath = next; });
+      if (delayedPath) defer(() => { displayedPath = next; }, delayedPath);
       else displayedPath = next;
     };
     const name = field(picker, 'edtFileName', edit ? working.files[fileIndex] : '', { change: updateAdjusted });
@@ -290,7 +290,11 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
     field(picker, 'cbxFileType', 'MASK_XSD_FILES', {
       choices: [['Схемы (*.xsd)', 'MASK_XSD_FILES'], ['Все файлы (*.*)', 'MASK_ALL_FILES']],
     });
-    const adjusted = () => saved && mode.get() === 1 ? name.get().replace(/^\/fixture\//, '') : name.get();
+    const adjusted = () => {
+      const path = name.get();
+      if (mode.get() === 1) return path.replace(/^\/fixture\//, '');
+      return !path || path.startsWith('/') ? path : '/fixture/' + path;
+    };
     let displayedPath = adjusted();
     el(picker, 'OpenDialogForm;edtAdjustedFileName', '', { ext: { disabled: true, getValue: () => displayedPath } });
     const close = () => {
@@ -365,7 +369,7 @@ test('create, read and cancel confirm persisted settings and restore the scenari
   const created = await run('create', { settings: { title, comment: 'initial', files: ['a.xsd', 'b.xsd'] } });
   assert.equal(created.active, false);
   assert.equal(created.settings.title, title);
-  assert.deepEqual(created.settings.files, ['a.xsd', 'b.xsd']);
+  assert.deepEqual(created.settings.files, ['/fixture/a.xsd', '/fixture/b.xsd']);
   const read = await run('read', { label: title });
   assert.deepEqual(read.settings, created.settings);
   assert.equal(read.enabled.finish, true);
@@ -427,10 +431,10 @@ test('a retained file picker can be reopened for create, add and cancel', async 
   for (const hidePicker of ['css', 'native']) {
     const { run, wizardOpen } = xsdFixture({ hidePicker });
     const created = await run('create', { settings: { files: ['first.xsd', 'second.xsd'] } });
-    assert.deepEqual(created.settings.files, ['first.xsd', 'second.xsd']);
+    assert.deepEqual(created.settings.files, ['/fixture/first.xsd', '/fixture/second.xsd']);
     const target = { connection_id: created.connection_id };
     const added = await run('update', { ...target, file_ops: [{ op: 'add', path: 'third.xsd' }] });
-    assert.deepEqual(added.settings.files, ['first.xsd', 'second.xsd', 'third.xsd']);
+    assert.deepEqual(added.settings.files, ['/fixture/first.xsd', '/fixture/second.xsd', '/fixture/third.xsd']);
     const cancelled = await run('cancel', { ...target, verify_stay_open: true,
       file_ops: [{ op: 'add', path: 'trial.xsd' }] });
     assert.equal(cancelled.cancelled, true);
@@ -439,8 +443,8 @@ test('a retained file picker can be reopened for create, add and cancel', async 
   }
 });
 
-test('editing a path waits for the asynchronous adjusted name before submitting', async () => {
-  const { run, gestures } = xsdFixture({ delayedPath: true, saved: true, cards: [{ files: ['first.xsd'] }] });
+test('editing a path submits once for repeated input even with deferred preview', async () => {
+  const { run, gestures } = xsdFixture({ delayedPath: 500, saved: true, cards: [{ files: ['first.xsd'] }] });
   const replace = path => run('update', { connection_id: id(1),
     file_ops: [{ op: 'edit', index: 0, path, file_filter: 'all' }] });
   assert.deepEqual((await replace('second.xsd')).settings.files, ['second.xsd']);
@@ -453,7 +457,7 @@ test('editing a path waits for the asynchronous adjusted name before submitting'
   assert.deepEqual(converted.settings.files, ['/fixture/third.xsd', 'fourth.xsd']);
 });
 
-for (const delayedPath of [false, true]) {
+for (const delayedPath of [0, 500]) {
   for (const input of ['file_ops', 'settings.files']) {
     const updatePath = file => input === 'file_ops'
       ? { file_ops: [{ op: 'edit', index: 0, ...file }] }
@@ -468,21 +472,21 @@ for (const delayedPath of [false, true]) {
     });
 
     test(`${input} accepts the same relative schema with ${preview} preview`, async () => {
-      const { run } = xsdFixture({ saved: true, delayedPath, cards: [{ files: ['a.xsd'] }] });
+      const { run, gestures } = xsdFixture({ saved: true, delayedPath, cards: [{ files: ['a.xsd'] }] });
       const updated = await run('update', { connection_id: id(1),
         ...updatePath({ path: '/fixture/a.xsd', path_mode: 'relative' }) });
       assert.deepEqual(updated.settings.files, ['a.xsd']);
+      assert.equal(gestures.filter(tid => tid === 'OpenDialogForm;btnOpen').length, 1);
+    });
+
+    test(`${input} moves a relative schema without renaming it with ${preview} preview`, async () => {
+      const { run } = xsdFixture({ saved: true, delayedPath, cards: [{ files: ['a.xsd'] }] });
+      const updated = await run('update', { connection_id: id(1),
+        ...updatePath({ path: '/fixture/subdir/a.xsd', path_mode: 'relative' }) });
+      assert.deepEqual(updated.settings.files, ['subdir/a.xsd']);
     });
   }
 }
-
-test('a deferred relative preview can move a schema without renaming it', async () => {
-  const { run } = xsdFixture({ saved: true, delayedPath: true, cards: [{ files: ['a.xsd'] }] });
-  const updated = await run('update', { connection_id: id(1), file_ops: [
-    { op: 'edit', index: 0, path: '/fixture/subdir/a.xsd', path_mode: 'relative' },
-  ] });
-  assert.deepEqual(updated.settings.files, ['subdir/a.xsd']);
-});
 
 test('removing a file reveals its row icon before clicking', async () => {
   const { run } = xsdFixture({ cards: [{ files: ['first.xsd', 'second.xsd'] }] });
@@ -491,7 +495,9 @@ test('removing a file reveals its row icon before clicking', async () => {
 });
 
 test('duplicate add or edit rolls back earlier trial edits and closes both dialogs', async () => {
-  const { run, gestures, wizardOpen } = xsdFixture({ cards: [{ files: ['a.xsd', 'b.xsd'] }], hidePicker: 'css' });
+  const { run, gestures, wizardOpen } = xsdFixture({
+    saved: true, cards: [{ files: ['a.xsd', 'b.xsd'] }], hidePicker: 'css',
+  });
   for (const duplicate of [{ op: 'add', path: 'a.xsd' }, { op: 'edit', index: 0, path: 'a.xsd' }]) {
     await run('update', { connection_id: id(1), settings: { title: 'trial' },
       file_ops: [{ op: 'move_down', index: 0 }, duplicate] },
@@ -502,12 +508,14 @@ test('duplicate add or edit rolls back earlier trial edits and closes both dialo
   assert.equal(gestures.filter(tid => tid === 'OpenDialogForm;btnCancel').length, 2);
 });
 
-test('ordered settings recognize an existing path after Studio converts it to relative', async () => {
-  const { run } = xsdFixture({ saved: true, cards: [{ files: ['a.xsd', 'b.xsd'] }] });
+test('ordered settings reuse a file identified by the duplicate dialog with deferred preview', async () => {
+  const { run, gestures } = xsdFixture({ saved: true, delayedPath: 500, cards: [{ files: ['a.xsd', 'b.xsd'] }] });
   const updated = await run('update', { connection_id: id(1), settings: {
     files: [{ path: '/fixture/b.xsd', path_mode: 'relative' }, 'a.xsd'],
   } });
   assert.deepEqual(updated.settings.files, ['b.xsd', 'a.xsd']);
+  assert.equal(gestures.filter(tid => tid === 'OpenDialogForm;btnOpen').length, 1);
+  assert.ok(gestures.includes('msgbox-42;tlb;ok'));
 });
 
 test('clear all supports No and Yes with rows and also confirms an empty list', async () => {

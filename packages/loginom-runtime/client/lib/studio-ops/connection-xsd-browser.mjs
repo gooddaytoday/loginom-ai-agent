@@ -156,6 +156,7 @@ export function xsdSurface(task, runtime, guid, statuses) {
       return true;
     }
     if (phase === 'result' && (passed || failed)) return { passed: Boolean(passed), message };
+    if (phase === 'duplicateMessage' && duplicate) return errorBody || message;
     if (phase === 'picker') return Boolean(pickerOwned && !boxEl && allowed(picker));
 
     const inPicker = pickerOwned && !boxEl && allowed(picker);
