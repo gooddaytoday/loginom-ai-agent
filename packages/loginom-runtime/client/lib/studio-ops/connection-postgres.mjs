@@ -475,6 +475,28 @@ async function runPostgres(page, task, runtime, poll, _evaluate, surface, receip
         if (result.modal) await gesture('validationOK');
         await close();
         if (action === 'update') {
+          // Studio can cache the generated title before validation and leave it after rollback.
+          if (before.settings.label_mode === 'auto') {
+            const row = await rowAfter();
+            const expectedRow = deactivatedForEdit && row.status !== 'on' ? { ...target, status: row.status } : target;
+            if (row.label !== expectedRow.label && same({ ...row, label: expectedRow.label }, expectedRow)) {
+              if (!await open(row)) throw Error('Could not reopen the PostgreSQL card');
+              const actual = await read();
+              if (actual.settings.label_mode !== 'auto' ||
+                actual.settings.connection_string !== before.settings.connection_string ||
+                !same({ ...actual.settings, title: before.settings.title }, before.settings)) {
+                await close();
+                throw Error('Reopened PostgreSQL settings differ');
+              }
+              if (actual.settings.title !== before.settings.title) {
+                await edit('label_mode', 'custom');
+                await edit('label_mode', 'auto');
+                await wait(async () => (await dispatch('common'))?.settings?.title === before.settings.title);
+              }
+              await gesture('btnDone');
+              if (await wait(() => dispatch('done')) !== 'list') throw Error('Could not restore PostgreSQL generated title');
+            }
+          }
           await requireSettings(before.settings);
           await requireUnchangedRow();
           effect = deactivatedForEdit;
@@ -644,8 +666,14 @@ function postgresSurface(task, runtime, guid, safeAddress, fields) {
     const ownedWizard = where === 'list' && cardRoot?.matches?.(rootMask)
       ? cardRoot
       : wizard ?? root?.closest?.(rootMask) ?? root;
-    const owned = dialog && overlays.dialogs.length === 1 &&
-      !ui.classifyOverlays({ ownedWizard, expectedModal: dialog }).hasBlockingOverlay;
+    const listMasks = where === 'list'
+      ? new Set([cardRoot, root?.closest?.(rootMask) ?? root].filter(el => el?.matches?.(rootMask)))
+      : null;
+    const overlayCheck = dialog ? ui.classifyOverlays({ ownedWizard, expectedModal: dialog }) : null;
+    const owned = dialog && overlays.dialogs.length === 1 && overlayCheck && (listMasks
+      ? overlayCheck.foreignDialogs.length === 0 && overlayCheck.menus.length === 0 &&
+        overlayCheck.blockingMasks.every(mask => listMasks.has(mask))
+      : !overlayCheck.hasBlockingOverlay);
     const form = owned && ui.native(dialog), title = form?.cfg?.title ?? form?.title;
     const sslForm = wizard && form?.$className === 'bg.wizards.connection.view.SSLParamsForm' &&
       dialog === exact(wizardTid + ';SSLParamsForm') && title === 'Настройки SSL';
@@ -704,6 +732,18 @@ function postgresSurface(task, runtime, guid, safeAddress, fields) {
       return { settings: Object.fromEntries(states.map(([name, state]) => [name, state.value])),
         enabled: Object.fromEntries(states.map(([name, state]) => [name, state.enabled])) };
     };
+    const fieldInvalid = name => {
+      const el = field(name), cmp = ui.native(el);
+      if (!enabled(cmp)) return false;
+      if (cmp.isValid?.() === false || cmp.getActiveErrors?.()?.length > 0) return true;
+      const container = el.closest('.propedit') ?? el.closest('.x-form-item');
+      if (!container) return false;
+      const editor = ui.native(container);
+      return editor?.hasActiveError?.() === true || editor?.getActiveErrors?.()?.length > 0 ||
+        container.classList.contains('propedit-invalid') ||
+        ui.all('.x-form-invalid-icon[data-errorqtip], .x-form-error-msg[data-errorqtip]', container)
+          .some(icon => icon.getAttribute('data-errorqtip')?.trim());
+    };
 
     if (phase === 'where') return where;
     if (phase === 'quiet') return !overlays.hasBlockingOverlay;
@@ -716,14 +756,7 @@ function postgresSurface(task, runtime, guid, safeAddress, fields) {
     if (phase === 'done') {
       if (where === 'list' && !overlays.hasBlockingOverlay && submission?.button === 'btnDone') return 'list';
       if (!wizard || (overlays.hasBlockingOverlay && !validationModal)) return null;
-      const invalid = fields.common.filter(name => {
-        const el = field(name), cmp = ui.native(el);
-        if (!enabled(cmp)) return false;
-        if (cmp.isValid?.() === false || cmp.getActiveErrors?.()?.length > 0) return true;
-        const container = el.closest('.propedit') ?? el.closest('.x-form-item');
-        return container && ui.all('.x-form-invalid-icon[data-errorqtip], .x-form-error-msg[data-errorqtip]', container)
-          .some(icon => icon.getAttribute('data-errorqtip')?.trim());
-      });
+      const invalid = fields.common.filter(fieldInvalid);
       return invalid.length || validationModal ? { fields: invalid, modal: Boolean(validationModal) } : null;
     }
     if (phase === 'result') {
