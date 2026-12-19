@@ -173,30 +173,41 @@ function sqliteConnectionSurface(task, runtime, guid, safeDatabase, driver) {
     const {dialogs,hasBlockingOverlay} = overlays;
     if (phase === 'quiet') return !hasBlockingOverlay;
     const field = name => inside(wizard,name);
-    if (phase === 'confirm' && wizard && state.close?.wizard === wizard &&
-      globalThis.Ext.Msg?.cfg !== state.close.prior) return selector(ui.findCloseConfirmDialog({prep,ownedWizard:wizard})?.yesButton);
-    if (phase === 'detailsOK' && wizard && state.details?.wizard === wizard) {
-      const [dialog] = dialogs, box = errorBox(), ok = box?.msgButtons?.ok?.el?.dom;
-      if (dialogs.length !== 1 || dialog !== box?.el?.dom || !box.cfg || box.cfg === state.details.prior ||
+    const messageBox = (box, previousConfigs, verb) => {
+      const [dialog] = dialogs, message = box?.msg?.el?.dom;
+      const control = box?.msgButtons?.[verb], button = control?.el?.dom;
+      if (dialogs.length !== 1 || box?.el?.dom !== dialog || ui.native(dialog) !== box ||
+        !box.cfg || previousConfigs.includes(box.cfg) ||
+        !dialog.contains(message) || !ui.visible(message) ||
+        !dialog.contains(button) || ui.native(button) !== control ||
+        /^msgbox(?:-\d+)?;tlb;(yes|no|ok)$/.exec(tid(button))?.[1] !== verb ||
         ui.classifyOverlays({prep,ownedWizard:wizard,expectedModal:dialog}).hasBlockingOverlay) return null;
-      const button = ok && dialog.contains(ok) && ui.text(ok) === 'OK' && selector(ok);
-      if (!button) return null;
+      const target = selector(button);
+      return target && {dialog,message:ui.text(message),caption:ui.text(button),selector:target};
+    };
+    if (phase === 'confirm' && wizard && state.close?.wizard === wizard) {
+      const box = messageBox(globalThis.Ext.Msg,[state.close.prior],'yes');
+      return box?.caption === 'Да' && box.message.includes('Вы действительно хотите закрыть мастер настройки?')
+        ? box.selector : null;
+    }
+    if (phase === 'detailsOK' && wizard && state.details?.wizard === wizard) {
+      const box = messageBox(errorBox(),[state.details.prior],'ok');
+      if (box?.caption !== 'OK') return null;
       // Studio can include private paths in both the tooltip and the dialog.
-      const detail = ui.text(dialog) + ' ' + (field('btnError')?.getAttribute('data-qtip') ?? '');
+      const detail = box.message + ' ' + (field('btnError')?.getAttribute('data-qtip') ?? '');
       const message = /Не указана строка подключения/iu.test(detail) ? 'Не указана строка подключения'
         : /не найден|не существует|no such file|not found|does not exist/iu.test(detail) ? 'Файл не найден'
         : 'Предупреждение мастера SQLite';
-      return {selector:button,diagnostic:{message,has_technical_details:Boolean(inside(dialog,'btnDetais'))}};
+      return {selector:box.selector,diagnostic:{message,has_technical_details:Boolean(inside(box.dialog,'btnDetais'))}};
     }
-    if (phase === 'fieldValidation' && wizard && opening?.wizard === wizard && dialogs.length === 1) {
-      const [dialog] = dialogs, box = ui.native(dialog), button = box?.msgButtons?.ok?.el?.dom;
-      const text = ui.text(dialog);
-      if ((box !== globalThis.Ext.Msg && box !== errorBox()) || !box.cfg ||
-        box.cfg === opening.normal || box.cfg === opening.error || box.cfg.title !== 'Loginom '+task.build ||
-        ui.classifyOverlays({prep,ownedWizard:wizard,expectedModal:dialog}).hasBlockingOverlay) return null;
-      const invalid = args.key === 'timeout' ? /Значение не может быть отрицательным|не может быть больше 2073600/u.test(text)
-        : args.key === 'cache_size' && /свойства ["«]CacheSize["»].*диапазон/iu.test(text);
-      return invalid && dialog.contains(button) && ui.text(button) === 'OK' ? selector(button) : null;
+    if (phase === 'fieldValidation' && wizard && opening?.wizard === wizard) {
+      const nativeBox = dialogs[0] === globalThis.Ext.Msg?.el?.dom ? globalThis.Ext.Msg : errorBox();
+      const box = messageBox(nativeBox,[opening.normal,opening.error],'ok');
+      if (box?.caption !== 'OK' || nativeBox.cfg.title !== 'Loginom '+task.build) return null;
+      const invalid = args.key === 'timeout'
+        ? /Значение не может быть отрицательным|не может быть больше 2073600/u.test(box.message)
+        : args.key === 'cache_size' && /свойства ["«]CacheSize["»].*диапазон/iu.test(box.message);
+      return invalid ? box.selector : null;
     }
     const modal = ['sqliteDialog','sqlitePickerDialog','sqlitePasswordPrompt'].includes(phase);
     const adapt = nativeCard => driver.surface({task,phase,args,field,native:ui.native,selector,exact,
@@ -240,7 +251,7 @@ function sqliteConnectionSurface(task, runtime, guid, safeDatabase, driver) {
     }
     if (phase === 'expand') return !expanded && selector(expander);
     const store = view.Store;
-    const storeReady = () => store && !store.isLoading?.() && store.isLoaded?.() !== false &&
+    const storeReady = () => store && !store.isLoading?.() && !(store.updating > 0) &&
       !store.getRemoteFilter?.() && !store.isBufferedStore && !store.getProxy?.()?.enablePaging;
     if (!storeReady()) return null;
     const source = ext.GetStoreSource(store);

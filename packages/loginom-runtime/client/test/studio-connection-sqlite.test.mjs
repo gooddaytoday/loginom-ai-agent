@@ -20,7 +20,8 @@ test('dedicated SQLite tool exposes only analyst actions and rejects invalid set
 });
 
 function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missingDatabase,
-  collection = false, storeLoading = false, incompleteCollection = false, filePicker = false} = {}) {
+  collection = false, storeLoading = false, storeLoaded = true, storeRemoteFilter = false, storeUpdating = 0,
+  incompleteCollection = false, filePicker = false, timeoutValidation = false} = {}) {
   const fixture = createStudioFixture({readOnly, packagePath});
   const {workflow,pkg,controller,document,globals,makeStore,workspaceContext} = fixture;
   const addElement = (...args) => {
@@ -54,13 +55,14 @@ function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missi
     data:{Title:'Active SQLite',IconCls:'bg-vendor-icon-sqliteunidacdbconnection',ConnectionStatus:1,
       ConnectionPath:'Demo',Data:{Guid:'10000000-0000-4000-8000-000000000001'}},
   }];
-  const store = makeStore(records,{loading:storeLoading});
+  const makeViewStore = () => makeStore(records,{loading:storeLoading,loaded:storeLoaded,remoteFilter:storeRemoteFilter});
+  const store = makeViewStore();
+  store.updating = storeUpdating;
   const insertBlank = () => {
     const row = {data:{Title:'SQLite',IconCls:'bg-vendor-icon-sqliteunidacdbconnection',ConnectionStatus:0,
       ConnectionPath:'',Data:{Guid:'10000000-0000-4000-8000-000000000002'}}};
     records.push(row);
-    const next = makeStore(records);
-    Object.assign(store,next);
+    Object.assign(store,makeViewStore());
   };
   const listView = Object.assign(new ConnectionsViewWizard(),{FView:{el:{dom:listRoot}},Store:store});
   const source = {getRange:()=>records, getCount:()=>records.length+Number(incompleteCollection)};
@@ -74,13 +76,21 @@ function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missi
     controller.Node.data.node = node;
     controller.FController = view;
   };
+  const bindMessageBox = (dialog,verb,button) => {
+    assert.equal(dialog.getAttribute('data-tid'),null);
+    button.setAttribute('data-tid','msgbox-2;tlb;'+verb);
+    return Object.assign(fixture.components.get(dialog.id),{
+      cfg:{title:'Loginom 7.4.2'},msg:{el:{dom:dialog.children[0]}},
+      msgButtons:{[verb]:fixture.components.get(button.id)},
+    });
+  };
   if (savedSqlite) {
     const record = {
       data:{Title:savedSqlite.DatabasePath,IconCls:'bg-vendor-icon-sqliteunidacdbconnection',ConnectionStatus:0,
         ConnectionPath:savedSqlite.DatabasePath,Data:{Guid:'10000000-0000-4000-8000-000000000003'}},
     };
     records.push(record);
-    Object.assign(store,makeStore(records));
+    Object.assign(store,makeViewStore());
     const row = action(listRoot,'SQLite;row',record.data.Title,()=>{ selected = [record]; },{});
     let selected = [], saved = {SingleConnectionMode:false,ClearPoolOnDeactivate:false,...savedSqlite};
     listView.ListView = {getNode:()=>row,getRecord:()=>record};
@@ -117,7 +127,15 @@ function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missi
         const host = field(editor(name),control);
         const node = addElement(host,'input',{tid:base+';'+editor(name)+';input'});
         node.value = String(draft[name]);
-        node.commit = ()=>{ draft[name] = parse(node.value); };
+        node.commit = ()=>{
+          if (timeoutValidation && name === 'BusyTimeout') {
+            const dialog = fixture.showErrorDialog('Значение не может быть больше 2073600');
+            const ok = action(dialog,null,'OK',()=>dialog.remove(),{disabled:false});
+            globals.Ext.Msg = bindMessageBox(dialog,'ok',ok);
+            return;
+          }
+          draft[name] = parse(node.value);
+        };
         fixture.components.get(host.id).inputEl = {dom:node};
         return fixture.components.get(host.id);
       };
@@ -183,9 +201,7 @@ function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missi
       action(wizard,base+';btnClose','Закрыть',()=>{
         if (Object.keys(draft).every(key=>draft[key] === saved[key])) return leave();
         const confirmation = fixture.showCloseConfirm(wizard);
-        const box = fixture.components.get(confirmation.dialog.id);
-        box.cfg = {};
-        globals.Ext.Msg = box;
+        globals.Ext.Msg = bindMessageBox(confirmation.dialog,'yes',confirmation.yesButton);
         confirmation.yesButton.onClick = ()=>{
           confirmation.mask.remove();
           confirmation.dialog.remove();
@@ -199,12 +215,9 @@ function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missi
           const warning = `Файл «${missingDatabase}» не найден`;
           const details = action(wizard,base+';btnError','Подробнее...',()=>{
             const dialog = fixture.showErrorDialog(warning);
-            dialog.textContent = warning;
-            const ok = action(dialog,'msgbox;tlb;ok','OK',()=>dialog.remove(),{disabled:false});
+            const ok = action(dialog,null,'OK',()=>dialog.remove(),{disabled:false});
             addElement(dialog,'button',{tid:'msgbox;btnDetais'});
-            const box = fixture.components.get(dialog.id);
-            box.cfg = {title:'Loginom 7.4.2'};
-            box.msgButtons = {ok:fixture.components.get(ok.id)};
+            const box = bindMessageBox(dialog,'ok',ok);
             globals.bg.ext.errormessage = {ErrorMsg:{FInstance:{FMessageBox:box}}};
           });
           details.setAttribute('data-qtip',warning);
@@ -327,8 +340,25 @@ test('update reports a missing database warning, closes its details, and discard
   assert.deepEqual(result.output.diagnostic,{message:'Файл не найден',has_technical_details:true});
   assert.ok(!JSON.stringify(result).includes(missingDatabase));
   assert.ok(fixture.gestures.includes('OK'));
+  assert.ok(fixture.gestures.includes('Да'));
   assert.equal(fixture.controller.Node.data.node,fixture.workflow);
   assert.equal(fixture.gestures.filter(gesture=>gesture === 'Настроить').length,2);
+});
+
+test('update acknowledges native timeout validation on an untagged Ext.Msg with a numbered OK button', async () => {
+  const fixture = connectionsFixture(false, {
+    savedSqlite:{DatabasePath:'Demo',InMemoryDB:true,BusyTimeout:27},timeoutValidation:true,
+  });
+  const result = await fixture.runtime.runStudioOp(findStudioOp('dock_connection_sqlite'),{
+    document_id:'doc-1',workflow_id:'wf-1',operation_id:'timeout-validation',action:'update',
+    label:'Demo',settings:{timeout:2073600},
+  });
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result.error));
+  assert.equal(result.error.code,'SQLITE_WIZARD_VALIDATION');
+  assert.equal(result.cleanup_complete,true);
+  assert.ok(fixture.gestures.includes('OK'));
+  assert.ok(!fixture.gestures.includes('Готово'));
+  assert.equal(fixture.controller.Node.data.node,fixture.workflow);
 });
 
 test('update applies timeout and clear pool across both single-session transitions', async () => {
@@ -360,9 +390,9 @@ test('blank create adds one inactive card and repeats only the receipt on the sa
   assert.deepEqual(fixture.gestures,['Module','Подключения','Expand','SQLite','Module','Scenario']);
 });
 
-test('create, read and update accept a complete Ext collection without load flags', async () => {
+test('create, read and update accept a complete Ext collection from a local store with isLoaded false', async () => {
   const fixture = connectionsFixture(false, {
-    collection:true, savedSqlite:{DatabasePath:'Demo',InMemoryDB:true,BusyTimeout:27},
+    collection:true, storeLoaded:false, savedSqlite:{DatabasePath:'Demo',InMemoryDB:true,BusyTimeout:27},
   });
   const op = findStudioOp('dock_connection_sqlite');
   const scope = {document_id:'doc-1',workflow_id:'wf-1'};
@@ -381,6 +411,8 @@ test('create, read and update accept a complete Ext collection without load flag
 
 for (const [description, options] of [
   ['the backing store is loading',{storeLoading:true}],
+  ['the backing store uses remote filtering',{storeRemoteFilter:true}],
+  ['the local store is rebuilding its rows',{storeUpdating:1}],
   ['the collection count differs from its range',{incompleteCollection:true}],
 ]) {
   test(`create refuses an incomplete snapshot at rows when ${description}`, async () => {

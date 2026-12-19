@@ -6,8 +6,9 @@ import {DatabaseSync} from 'node:sqlite';
 import {createActionRuntime} from '../../lib/executor.mjs';
 import {findStudioOp} from '../../lib/studio-ops/registry.mjs';
 import {pinActionCatalog,BUNDLED_CATALOG_RELEASES} from '../../lib/action-catalog.mjs';
+import {readPreparedNodeContext} from '../../lib/node-context.mjs';
 import {createCandidateNodeSupport} from '../../lib/node-support.mjs';
-import {runLive} from './studio-live.mjs';
+import {runLive,runMatrix} from './studio-live.mjs';
 import {sqlitePragmaCases,verifyPragma} from './studio-live-sqlite.mjs';
 
 const tool = 'dock_connection_sqlite', label = 'SQLite QA';
@@ -19,7 +20,7 @@ const fields = ('InMemoryDB DatabasePath Login Password LoginPrompt UseEncryptio
   'LikeMode SystemTables QuotedObjectNames WithoutClient ClearPoolOnDeactivate SingleConnectionMode BusyTimeout').split(' ');
 const filter_value = '*.db; *.sdb; *.sqlite; *.db3; *.s3db; *.sqlite3; *.sl3';
 
-async function analystCases(run, paths) {
+async function analystCases({run,runtime,state}, paths) {
   const {database,invalid,missing,created} = paths;
   const memory = {mode:'memory',database:'QA',label_mode:'custom',title:label};
   const file = {mode:'file',database,create_if_missing:false};
@@ -68,24 +69,75 @@ async function analystCases(run, paths) {
     step('connect','connect',{label},{active:true}),
     refused('active-read','read',{label},'SQLITE_WIZARD_ACTIVE_CARD'),
     step('disconnect','disconnect',{label},{active:false}), step('disconnect-again','disconnect',{label},{active:false}),
-    step('refresh','update',{label,refresh_title:true},{settings:{title:'SQLite'}}),
-    step('restore-label','update',{label:'SQLite',settings:{label_mode:'custom',title:label}},{settings:{title:label}}),
+  ]));
+  const refreshed = await runtime.runStudioOp(findStudioOp(tool),{
+    operation_id:'refresh',document_id:state.document_id,workflow_id:state.workflow_ref.workflow_id,
+    action:'update',label,refresh_title:true,
+  });
+  assert.equal(refreshed.status,'SUCCEEDED','refresh');
+  assert.partialDeepStrictEqual(refreshed.output,{package_saved:false,settings:{title:'SQLite'}},'refresh');
+  valid.push('refresh',...await run([
+    step('restore-label','update',{connection_id:refreshed.output.connection_id,
+      settings:{label_mode:'custom',title:label}},{settings:{title:label}}),
     step('automatic','update',{label,settings:{label_mode:'auto'}},{settings:{label_mode:'auto',title:database}}),
   ]));
   return valid;
 }
 
-async function consumerCases({page,state,execute,run}, database) {
+async function createMatrixRuntime({page,state,execute}) {
   const release = JSON.parse(await readFile(new URL('../../../../product/loginom-release.json',import.meta.url),'utf8'));
   const pinned = await pinActionCatalog(null,{manifestUri:release.actionManifestUri,manifestSha256:release.actionManifestSha256,
     allowCandidate:true,releases:BUNDLED_CATALOG_RELEASES});
   const targetOrigin = new URL(page.url()).origin, targetBuild = pinned.compatibility.loginom_build;
   const metadata = {sessionId:'live',workspaceReady:true,workflowRef:state.workflow_ref,
     workspacePreparation:{operation_id:'prepare',state}};
-  const runtime = createActionRuntime({pinned,allowCandidate:true,targetOrigin,targetBuild,execute,
-    studioWorkspace:{metadata,loginomUrl:page.url()}, ...createCandidateNodeSupport({targetOrigin,targetBuild}),getPreparationReceipt:()=>state,
+  return createActionRuntime({pinned,allowCandidate:true,targetOrigin,targetBuild,execute,
+    studioWorkspace:{metadata,loginomUrl:page.url()}, ...createCandidateNodeSupport({targetOrigin,targetBuild}),
+    getPreparationReceipt:id=>id === 'prepare' ? state : null,
     getNodeContractPins:()=>({...pinned.pins,skillRevision:'live',loginomProfile:pinned.compatibility}),
     onRecord:async record=>record});
+}
+
+async function checkSystemTablesHidden(page, state, node) {
+  const {document_id,workflow_ref} = state;
+  const shape = await readPreparedNodeContext(page,{document_id,workflow_ref,node});
+  assert.ok(shape.verified && shape.surface === 'graph','system-hidden requires the configured import node');
+
+  const timeout = 15000;
+  const visibleTid = tid=>page.locator('[data-tid='+JSON.stringify(tid)+']:visible');
+  const root = workflow_ref.prefix+';WizrdMCF';
+  const wizard = visibleTid(root);
+  const confirm = page.locator('.x-window:visible [data-tid$=";tlb;yes"]:visible');
+  const tableMode = visibleTid(root+';DBImportWizard;rbTable;DisplayEl');
+  const tree = root+';DBImportWizard;pnlDBObjects;headercontainer;text_0>';
+  const tables = tree+'Таблицы';
+  const sample = visibleTid(tables+'>sample;TreeText');
+
+  await visibleTid(shape.tid).click({button:'right',timeout});
+  try {
+    await page.locator('.x-menu:visible .x-menu-item-text').filter({hasText:/^Настроить$/u}).click({timeout});
+    await tableMode.or(confirm).first().waitFor({state:'visible',timeout});
+    if (await confirm.count()) await confirm.click({timeout});
+    await tableMode.click({timeout});
+    if (!await sample.count()) await visibleTid(tables+';TreeExpander').click({timeout});
+    await sample.waitFor({state:'visible',timeout});
+    const treeItems = await page.locator('[data-tid^='+JSON.stringify(tree)+'][data-tid$=";TreeText"]:visible')
+      .allTextContents();
+    const names = treeItems.map(text=>text.trim());
+    assert.ok(names.includes('sample') && !names.includes('sqlite_master'),'system-hidden');
+  } finally {
+    if (await wizard.count()) {
+      await visibleTid(root+';btnClose').click({timeout});
+      const closed = page.locator('body').filter({hasNot:wizard});
+      await closed.or(confirm).first().waitFor({state:'visible',timeout});
+      if (await confirm.count()) await confirm.click({timeout});
+    }
+    await wizard.waitFor({state:'hidden',timeout});
+    await page.locator('.x-window:visible,.x-mask-msg:visible').first().waitFor({state:'hidden',timeout});
+  }
+}
+
+async function consumerCases({page,state,run,runtime}, database) {
   const consumer = {};
   const runImport = async(id, predicate)=>{
     const result = await runtime.runNodeApply({document_id:state.document_id,workflow_ref:state.workflow_ref,
@@ -132,14 +184,18 @@ async function consumerCases({page,state,execute,run}, database) {
     }
     if (index === 1) {
       for (const [kind,predicate] of [
-        ['system-hidden',{table:'sqlite_master'}],
         ['without-quotes',{table:'order'}],
         ['ilike-operator',{sql:"SELECT 'Яблоко' iLIKE 'я%'"}],
       ]) {
         const failed = await runImport(kind,predicate);
         assert.ok(['FAILED','NOT_APPLIED'].includes(failed.status),kind);
+        assert.equal(failed.cleanup_complete,true,kind);
+        assert.doesNotMatch(typeof failed.error === 'string' ? failed.error : failed.error?.message ?? '',
+          /Workflow activation blocked/u,kind);
         checked.push(kind);
       }
+      await checkSystemTablesHidden(page,state,consumer.node);
+      checked.push('system-hidden');
     }
     if (index === 2) {
       const quoted = await runImport('quoted',{table:'order'});
@@ -152,7 +208,7 @@ async function consumerCases({page,state,execute,run}, database) {
 }
 
 async function matrix(context) {
-  const {page,run} = context, parent = process.env.STUDIO_QA_DIRECTORY;
+  const {page,state} = context, parent = process.env.STUDIO_QA_DIRECTORY;
   assert.ok(parent?.startsWith('/') && !parent.includes('..'));
   const dir = parent+'/sqlite-ops-'+randomUUID();
   const paths = {database:dir+'/sample.sqlite',invalid:dir+'/invalid.sqlite',missing:dir+'/missing.sqlite',created:dir+'/created.sqlite'};
@@ -175,7 +231,9 @@ async function matrix(context) {
         finally { await ReleaseObject(file,true); }
       },{path,content});
     }
-    const result = (await analystCases(run,paths)).concat(await consumerCases(context,paths.database));
+    const runtime = await createMatrixRuntime(context);
+    const matrixContext = {page,state,runtime,run:cases=>runMatrix(runtime,state,cases)};
+    const result = (await analystCases(matrixContext,paths)).concat(await consumerCases(matrixContext,paths.database));
     assert.equal(await fs.evaluate((storage,path)=>storage.FileExists(path),paths.created),true);
     return result;
   } finally {
