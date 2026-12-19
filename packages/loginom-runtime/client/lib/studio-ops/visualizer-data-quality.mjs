@@ -266,7 +266,7 @@ async function runQuality(page, task, runtime, poll, evaluate, surface, open, se
     if (plan.settings) {
       await click('control', 'btnIndicatorsSettings');
       const dialog = await wait('settings');
-      if (dialog.refusal || q.discard_dialog) {
+      if ((dialog.refusal || q.discard_dialog) && !dialog.restored) {
         await click('settings_button', 'btnCancel');
       } else {
         // Applying an unchanged dialog preserves pending indicators in Studio.
