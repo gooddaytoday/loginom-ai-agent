@@ -68,6 +68,29 @@ test('switches mode, reports current form position after a pivot click, and read
   assert.equal((await f.success({ action: 'read', mode: 'table' })).mode, 'table');
 });
 
+test('out-of-range goto preserves the open Form and reports a changed cell', async () => {
+  const f = fixture(4);
+  const cell = { row_index: 0, col_index: 0 };
+  await f.success({ action: 'navigate', step: 'goto', record_index: 3, cell });
+  const goto = { action: 'navigate', step: 'goto', record_index: 999, return_to_scenario: false };
+  const before = f.gestures().length;
+
+  const sameCell = await f.run({ ...goto, cell });
+  assert.equal(sameCell.status, 'NOT_APPLIED', JSON.stringify(sameCell));
+  assert.equal(sameCell.error?.code, 'CUBE_DETAIL_RANGE');
+  assert.equal(sameCell.effect_possible, false);
+  assert.deepEqual(f.gestures().slice(before), []);
+  assert.equal((await f.success({ action: 'read' })).record_index, 3);
+
+  const nextCell = { row_index: 1, col_index: 0 };
+  const changedCell = await f.run({ ...goto, cell: nextCell });
+  assert.equal(changedCell.status, 'AMBIGUOUS', JSON.stringify(changedCell));
+  assert.equal(changedCell.error?.code, 'CUBE_DETAIL_RANGE');
+  assert.equal(changedCell.effect_possible, true);
+  assert.equal(changedCell.cleanup_complete, true);
+  assert.deepEqual(f.gestures().slice(before), ['pivot_1_0']);
+});
+
 for (const initial of ['form', 'table', 'disabled']) {
   test(`out-of-range goto from the scenario restores ${initial} and allows the next read`, async () => {
     const f = fixture(2, undefined, true, { fromScenario: true });
@@ -79,6 +102,7 @@ for (const initial of ['form', 'table', 'disabled']) {
     const result = await f.run({ action: 'navigate', step: 'goto', record_index: 999,
       cell, return_to_scenario: true });
     assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.error?.code, 'CUBE_DETAIL_RANGE');
     assert.match(result.error?.message, /CUBE_DETAIL_RANGE \(stage=navigation_goal\)/);
     assert.equal(result.effect_possible, false);
     assert.equal(result.cleanup_complete, true);
@@ -246,6 +270,23 @@ test('refusing an oversized export reports whether the Cube detail panel changed
     assert.deepEqual(await readdir(join(artifacts, 'cube-exports')), []);
   }
   assert.equal(f.gestures().filter(id => id === 'dtForm').length, 1);
+});
+
+test('refusing an oversized export reports the new cell in the open Form as an effect', async t => {
+  const artifacts = await mkdtemp(join(tmpdir(), 'cube-detail-'));
+  t.after(() => rm(artifacts, { recursive: true, force: true }));
+  const f = fixture(4, artifacts, true, { oversized: true });
+  await f.success({ action: 'navigate', step: 'goto', record_index: 3, cell: { row_index: 0, col_index: 0 } });
+  const before = f.gestures().length;
+
+  const cell = { row_index: 1, col_index: 0 };
+  const result = await f.run({ action: 'export', format: 'html', cell, return_to_scenario: false });
+  assert.equal(result.error?.code, 'CUBE_EXPORT_INVALID_SIGNATURE');
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(await readdir(join(artifacts, 'cube-exports')), []);
+  assert.deepEqual(f.gestures().slice(before).filter(id => id.startsWith('pivot_') || id === 'crumb'), ['pivot_1_0']);
 });
 
 const workbook = new URL('../../../../docs/node-development/nodes/imports-excel/acceptance/excel-import-binding/data/sales-a.xlsx',
