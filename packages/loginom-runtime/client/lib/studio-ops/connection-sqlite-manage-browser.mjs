@@ -11,11 +11,18 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
   const form = prefix + ';ModelForm';
   const packageFile = pkg.PackageFileName;
   const tid = el => el?.getAttribute('data-tid');
-  const safeLabel = value => typeof value === 'string' && value.length <= 512 && !sensitive(value)
-    && !/^(?:[/\\]|[a-z]:[/\\]|www\.)/i.test(value) ? value : null;
+  const privateRoots = new Set([task.account.toLowerCase(), 'home', 'users', 'root', 'var', 'etc', 'tmp', 'mnt', 'opt']);
+  const normalizePathText = value => value.toLowerCase().replace(/\\/g, '/');
+  const safeLabel = (value, path = '') => {
+    if (typeof value !== 'string' || value.length > 512 || sensitive(value)
+      || /^(?:[/\\]|[a-z]:[/\\]|www\.)/i.test(value)) return null;
+    const text = normalizePathText(value);
+    if (text.split('/').slice(1, -1).some(part => privateRoots.has(part))
+      || (path && text.includes(normalizePathText(path)))) return null;
+    return value;
+  };
   const safeSegment = part => part.length <= 512 && part.trim() === part && part !== '.' && part !== '..'
     && /^[\p{L}\p{N}_.! -]+$/u.test(part) && !sensitive(part);
-  const privateRoots = new Set([task.account.toLowerCase(), 'home', 'users', 'root', 'var', 'etc', 'tmp', 'mnt', 'opt']);
   const databaseFields = path => {
     if (!path.trim()) return { database: '', mode_hint: 'empty' };
     const parts = path.replace(/^\//, '').split('/');
@@ -92,9 +99,11 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
       const status = row.ConnectionStatus === 1 ? 'active' : row.ConnectionStatus === (statusCodes?.Tested ?? 2) ? 'inactive'
         : row.ConnectionStatus === (statusCodes?.Untested ?? 0) ? 'untested'
           : row.ConnectionStatus === (statusCodes?.Error ?? 3) ? 'error' : 'unknown';
-      const label = safeLabel(row.Title);
+      const database = databaseFields(row.ConnectionPath);
+      const path = row.ConnectionPath.trim();
+      const label = safeLabel(row.Title, database.database === null || /[/\\]/.test(path) ? path : '');
       return { record, title: row.Title, output: { connection_id, label, ...(label === null ? { label_redacted: true } : {}),
-        generated_title: row.GeneratedTitle, ...databaseFields(row.ConnectionPath),
+        generated_title: row.GeneratedTitle, ...database,
         status, active: status === 'active', access_modifier, deletable: row.Deletable } };
     }));
     const current = read();

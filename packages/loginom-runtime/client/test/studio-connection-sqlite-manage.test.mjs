@@ -42,7 +42,7 @@ function studio(options = {}) {
   const { document, globals, pkg, workflow, controller, components } = f;
   const { workflow_ref: ref } = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
   const prefix = ref.prefix;
-  ref.navigation_path = [{ label: 'Module' }, { label: 'Scenario' }];
+  ref.navigation_path = [{ label: options.moduleLabel ?? 'Module' }, { label: 'Scenario' }];
   const form = prefix + ';ModelForm';
   const actions = new Map(), gestures = [];
   let tick = Date.now();
@@ -351,6 +351,7 @@ test('inventory hides personal and OS directories and searches their safe basena
     assert.equal(result.status, 'SUCCEEDED', result.error?.message);
     assert.deepEqual(result.output.connections.map(row => row.connection_id), [connectionId, copyId]);
     for (const row of result.output.connections) {
+      assert.equal(row.label, 'Shared DB');
       assert.equal(row.mode_hint, 'file');
       assert.equal(row.database, null);
       assert.equal(row.database_redacted, true);
@@ -377,6 +378,47 @@ test('inventory classifies empty and memory addresses and retains safe relative 
   assert.equal(result.status, 'SUCCEEDED', result.error?.message);
   assert.deepEqual(result.output.connections.map(row => [row.database, row.mode_hint]),
     [['', 'empty'], [':memory:', 'memory'], ['Relative folder/demo.db', 'unknown']]);
+});
+
+test('inventory and reference receipts redact labels that contain hidden SQLite directories', async () => {
+  const personalPath = '/analyst/private-dir/demo.db';
+  const osPath = ['', 'home', 'example', 'qa-dir', 'copy.db'].join('/');
+  const f = studio({ readOnly: true, account: 'analyst', moduleLabel: 'Module ' + osPath.toUpperCase() });
+  f.original.data.ConnectionPath = personalPath;
+  f.original.data.Title = 'Backup ' + personalPath.toUpperCase();
+  f.copy.data.ConnectionPath = osPath;
+  f.copy.data.Title = 'Copy ' + osPath.toUpperCase();
+  const other = f.records[2].data;
+  other.ConnectionPath = '/Fixtures/../example.db';
+  other.Title = 'Backup ' + other.ConnectionPath.toUpperCase();
+  const source = f.graphNodes.find(node => node.FGuid === 'ref');
+  source.FLabel.FRawValue = f.original.data.Title;
+  source.data.SourceNode.ParentNode = { ParentNode: { DisplayName: 'Module /ANALYST/private-dir/' } };
+
+  const all = await f.run({ action: 'list_cards' });
+  assert.equal(all.status, 'SUCCEEDED', all.error?.message);
+  assert.equal(all.output.connections.length, 3);
+  for (const row of all.output.connections) {
+    assert.equal(row.database, null);
+    assert.equal(row.database_redacted, true);
+    assert.equal(row.label, null);
+    assert.equal(row.label_redacted, true);
+  }
+  assert.doesNotMatch(JSON.stringify(all), /private-dir|qa-dir|fixtures/i);
+  for (const query of ['private-dir', 'qa-dir']) {
+    for (const scope of ['label', 'everywhere', undefined]) {
+      const result = await f.run({ action: 'list_cards', query, ...(scope ? { scope } : {}) });
+      assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+      assert.deepEqual(result.output.connections, []);
+      assert.doesNotMatch(JSON.stringify(result), /private-dir|qa-dir/i);
+    }
+  }
+
+  const inspection = await f.run({ action: 'inspect_references' });
+  assert.equal(inspection.status, 'SUCCEEDED', inspection.error?.message);
+  assert.equal(inspection.output.references.find(ref => ref.node_id === 'ref').canvas_label, null);
+  assert.ok(inspection.output.references.every(ref => ref.module_label === null));
+  assert.doesNotMatch(JSON.stringify(inspection), /private-dir|qa-dir/i);
 });
 
 test('inspection expands the reference property tree, reads import properties and restores the inspector', async () => {
