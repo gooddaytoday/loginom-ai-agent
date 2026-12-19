@@ -248,7 +248,7 @@ function createCubeChartsFixture({ artifacts } = {}) {
     const evaluate = expression => runInNewContext(expression, globals);
     const page = {
       evaluate: expression => pageOverrides.evaluate ? pageOverrides.evaluate(expression, evaluate) : evaluate(expression),
-      mouse: { click(x, y) {
+      mouse: { move: pageOverrides.move, click(x, y) {
         const element = document.elementFromPoint(x, y);
         if (element === breadcrumb) return showCube(false);
         if (pageOverrides.click) return pageOverrides.click(element);
@@ -588,6 +588,74 @@ test('Cube chart refuses unavailable moves and allows subsequent operations in t
   await checkRefusal(1);
   chartController.MoveLeft = () => { fields.Position = 1; };
   assert.equal((await run(move)).charts[0].position, 1);
+});
+
+test('Cube chart single tooltip appears over the selected grouped bar', async () => {
+  const { run, charts, base, root, addElement, globals } = createCubeChartsFixture();
+  Object.assign(globals, { innerWidth: 500, innerHeight: 400 });
+  await run({ action: 'add' });
+  const { Panel } = charts[0];
+  const toggle = addElement(root, 'button');
+  toggle.rect = { x: 110, y: 38, width: 25, height: 10 };
+  base.Items.btnChartToggle = { el: { dom: toggle } };
+
+  const plot = addElement(Panel.el.dom, 'div', { className: 'js-plotly-plot' });
+  plot.rect = { ...plot.rect, left: 20, top: 20 };
+  plot._fullData = ['A', 'B'].map(name => ({ name, type: 'bar', x: ['North'], y: [10] }));
+  plot.calcdata = [[{ x: -0.225, p: 0, b: 0, s: 10 }], [{ x: 0.225, p: 0, b: 0, s: 10 }]];
+  const xToPixel = value => 60 + value * 100;
+  plot._fullLayout = {
+    xaxis: { c2p: xToPixel, _offset: 0, _length: 120 },
+    yaxis: { c2p: value => 25 - value * 2, _offset: 0, _length: 28 },
+  };
+  const tip = addElement(Panel.el.dom, 'div', { className: 'bg-plotly-tooltip', text: 'North A 10' });
+  tip.rect = { x: 25, y: 21, width: 60, height: 12, left: 25, top: 21, right: 85, bottom: 33 };
+  Panel.FTooltip = { FPanel: { el: { dom: tip } } };
+  tip.style.display = 'none';
+
+  const request = { action: 'interact', interaction: 'hover_tooltip', series_index: 0, point_index: 0 };
+  const hover = async barCenter => {
+    const result = await run(request, {
+      move(x, y) {
+        const hit = Math.abs(x - (plot.rect.left + xToPixel(barCenter))) <= 10 && y >= 25 && y <= 45;
+        tip.style.display = hit ? '' : 'none';
+      },
+    });
+    assert.equal(result.tooltip_visible, true);
+    assert.equal(result.tooltip_text, 'North A 10');
+  };
+  await hover(-0.225);
+  plot.calcdata[0][0].x = Infinity;
+  await hover(0);
+});
+
+test('Cube chart toggle all reconciles Show for the bottom panel', async t => {
+  for (const expanded of [true, false]) {
+    await t.test(expanded ? 'expand all' : 'collapse all', async () => {
+      const { run, charts, fields, chartController, root, addElement } = createCubeChartsFixture();
+      await run({ action: 'add' });
+      fields.Show = !expanded;
+      let bottomShown = !expanded;
+      const actions = [];
+      charts[0].Chart.set_Show = () => assert.fail('Show is already in sync for the first chart');
+      charts.push({
+        Chart: {
+          ...charts[0].Chart,
+          get_Title: () => 'Bottom',
+          get_Position: () => 8,
+          get_Show: () => bottomShown,
+          set_Show: value => { actions.push('bottom Show'); bottomShown = value; },
+        },
+        Panel: { el: { dom: addElement(root, 'div') } },
+      });
+      const method = expanded ? 'ExpandAllCharts' : 'CollapseAllCharts';
+      chartController[method] = () => { actions.push(method); fields.Show = expanded; };
+
+      const result = await run({ action: 'toggle', expanded });
+      assert.deepEqual(Array.from(result.charts, chart => chart.expanded), [expanded, expanded]);
+      assert.deepEqual(actions, [method, 'bottom Show']);
+    });
+  }
 });
 
 test('Cube chart legend counts only shown series and preserves all series indices', async () => {

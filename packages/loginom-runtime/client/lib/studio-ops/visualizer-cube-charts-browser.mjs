@@ -294,12 +294,14 @@ export async function cubeChartsSurface({ base, root, clear, isPauseMask, rt, ta
     return true;
   }
   if (q.action === 'toggle') {
-    if (entry) {
-      if (await read(chart, 'Show') !== q.expanded) await write(chart, 'Show', q.expanded);
-    } else {
+    if (!entry) {
       await controller[q.expanded ? 'ExpandAllCharts' : 'CollapseAllCharts']();
     }
-    return (await Promise.all((entry ? [entry] : controller.FCharts).map(({ Chart }) => read(Chart, 'Show'))))
+    const targets = entry ? [entry] : controller.FCharts;
+    for (const { Chart } of targets) {
+      if (await read(Chart, 'Show') !== q.expanded) await write(Chart, 'Show', q.expanded);
+    }
+    return (await Promise.all(targets.map(({ Chart }) => read(Chart, 'Show'))))
       .every(value => value === q.expanded);
   }
   if (q.action === 'move') {
@@ -488,7 +490,7 @@ export async function cubeChartsSurface({ base, root, clear, isPauseMask, rt, ta
     const index = q.point_index;
     const { xaxis, yaxis } = plot._fullLayout;
     const bar = trace.type === 'bar' && plot.calcdata?.[q.series_index]?.[index];
-    const xValue = bar?.p ?? trace.x?.[index] ?? index;
+    const xValue = Number.isFinite(bar?.x) ? bar.x : bar?.p ?? trace.x?.[index] ?? index;
     const yValue = bar ? bar.b + bar.s / 2 : trace.y?.[index];
     if (yValue == null) return null;
     const px = (axis, value, calculated) => calculated ? axis.c2p(value) : axis.d2p(value);
