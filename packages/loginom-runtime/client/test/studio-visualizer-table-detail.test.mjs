@@ -2,15 +2,25 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {createActionRuntime} from '../lib/executor.mjs';
+import {validateTextImportNodeParameters} from '../lib/text-import-node.mjs';
 import {previewWireSize,USER_PREVIEW_WIRE_BUDGET} from '../lib/user-preview-budget.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
+import {tableDetailImport} from './support/studio-live-table-detail.mjs';
 
 const identity={
   operation_id:'table-detail-test',document_id:'doc-1',workflow_id:'wf-1',
   node_id:'00000000-0000-4000-8000-000000000001',output_port:'Output_Data-0',
 };
 const operation=()=>findStudioOp('dock_visualizer_table_detail');
+
+test('live table detail source passes imports.text admission',()=>{
+  const {state}=createStudioFixture().workspaceContext.studioWorkspace.metadata.workspacePreparation;
+  const source={artifact_id:'detail-csv',upload_operation_id:'detail-delivery:upload',destination:'/test/detail.csv'};
+  const request=tableDetailImport(state,source);
+  validateTextImportNodeParameters(request.parameters,request.mode,request);
+  assert.equal(request.parameters.settings.source.source_path,source.destination);
+});
 
 test('Dock admits a read of an existing Table in the prepared writable scenario',()=>{
   const op=operation();
@@ -21,14 +31,14 @@ test('Dock admits a read of an existing Table in the prepared writable scenario'
   assert.equal(parameters.return_to_scenario,true);
 });
 
-function fixture({count=3,columns=['ID','City','Amount'],limit=count,clipboard=true,nullMarker=false}={}) {
+function fixture({count=3,columns=['ID','City','Amount'],hideDataFields=false,limit=count,clipboard=true,nullMarker=false}={}) {
   const ui=createStudioFixture();
   const {document,globals,controller,workflow,workspaceContext}=ui;
   const scenario=controller.FController, prefix='MF;TF-1', nodeTid=prefix+';Graph;Source';
   const viewsTid=prefix+';ViewsForm', tableTid=viewsTid+';BrowseView';
   const port='11111111-1111-4111-8111-111111111111', view='22222222-2222-4222-8222-222222222222';
   let serial=0, seq=0, elapsed=0, menu, modal, copiedCell, copyListener, requestedRow, cancels=0;
-  let open=false, selected=count?0:-1, selectedColumn='ID', order=[...columns];
+  let open=false, selected=count?0:-1, selectedColumn='ID', order=hideDataFields?[]:[...columns];
   const tagged=(parent,tid,click,ext=null,className='')=>{
     const el=ui.addElement(parent,'div',{tid,ext,className});
     el.rect={x:20+serial++*28,y:80,width:24,height:24};
@@ -59,7 +69,7 @@ function fixture({count=3,columns=['ID','City','Amount'],limit=count,clipboard=t
   ];
   const mainRecords=Array.from({length:count},(_,i)=>({data:Object.fromEntries(columns.map(name=>{
     const value=Object.hasOwn(values[i]??{},name)?values[i][name]:'Я"\\'.repeat(220);
-    return [name,{ValueText:value,IsNull:value===null}];
+    return [name,value===null?{Style:2,HorizontalAlignment:2}:{ValueText:value}];
   }))}));
   const mainColumns=columns.map(name=>({dataIndex:name,text:name==='City'?'City name':name}));
   const detailColumns=[{itemId:'colDetailName'},{itemId:'colName',hidden:true},{itemId:'colDetailValue'}];
@@ -116,14 +126,14 @@ function fixture({count=3,columns=['ID','City','Amount'],limit=count,clipboard=t
           selected=i;
           selectedColumn=name;
         }
-        copiedCell={name,text:mainRecords[i]?.data[name]?.IsNull?'':el.textContent};
+        copiedCell={name,text:values[i]?.[name]===null?'':el.textContent};
       });
       el.right=()=>showMenu(isDetail,name);
       cellMap.set(key,el);
     }
     const el=cellMap.get(key);
     const value=mainRecords[i]?.data[name];
-    el.textContent=name==='RowNo'?(i<0?'':String(i+1)):value?.ValueText??(value?.IsNull && nullMarker?'NULL':'');
+    el.textContent=name==='RowNo'?(i<0?'':String(i+1)):value?.ValueText??(values[i]?.[name]===null && nullMarker?'NULL':'');
     return el;
   }
   const base=Object.assign(new BrowseView(),{FStatus:4,FView:dom(table),Items:{
@@ -237,6 +247,13 @@ test('reads details and chains open, labels, names and close',async()=>{
   assert.partialDeepStrictEqual(closed,{open:false,show_labels:true,show_names:false,rows:[]});
 });
 
+test('configures detail names from a system row when all data fields are hidden',async()=>{
+  const ui=fixture({hideDataFields:true});
+  const result=await success(ui,{action:'configure',open:true,show_names:true});
+  assert.partialDeepStrictEqual(result,{open:true,show_labels:true,show_names:true,field_order:[],
+    rows:[{kind:'row_number',name:'RowNo'}]});
+});
+
 test('moves fields in both surfaces, stops at boundaries and refuses unavailable fields',async()=>{
   const ui=fixture();
   await refusal(ui,{action:'configure',move_field:{column:'Amount',direction:'up'}},'TABLE_DETAIL_INVALID');
@@ -276,11 +293,21 @@ test('keeps detail fields in an empty table and refuses navigation and copying',
   await refusal(ui,{action:'copy_cell',column:'City'},'TABLE_EMPTY');
 });
 
+test('reads cached null and empty string as distinct values',async()=>{
+  const ui=fixture();
+  await success(ui,{action:'go_to_row',row:3,open_detail:true});
+  const {rows}=await success(ui,{action:'read'});
+  assert.partialDeepStrictEqual(rows.find(row=>row.name==='City'),{display_value:'',is_null:true});
+  assert.partialDeepStrictEqual(rows.find(row=>row.name==='Amount'),{display_value:'',is_null:false});
+  assert.equal(rows.find(row=>row.name==='RowNo').is_null,false);
+});
+
 test('copies grid and detail text literally and distinguishes null and empty string',async()=>{
   const ui=fixture();
   const cases=[
     [{column:'Amount'},{display_text:'1 234,50',copied_text:'1 234,50',is_null:false,row_index:1}],
     [{column:'City',row:2},{display_text:'<b>tag</b>',copied_text:'<b>tag</b>',is_null:false,row_index:2}],
+    [{column:'City',row:3},{display_text:'',copied_text:'',is_null:true,row_index:3}],
     [{column:'City',row:3,surface:'detail'},{display_text:'',copied_text:'',is_null:true,row_index:3}],
     [{column:'Amount',surface:'detail'},{display_text:'',copied_text:'',is_null:false,row_index:3}],
   ];

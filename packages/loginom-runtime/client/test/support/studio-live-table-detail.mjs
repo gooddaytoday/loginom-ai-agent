@@ -12,15 +12,20 @@ export const tableDetailCsv=[
   '',
 ].join('\n');
 
-export function tableDetailImport(state,source) {
+export function tableDetailImport(state,{destination,...source}) {
   return {
     operation_id:'detail-native-source',contract_revision:'1.0.0',document_id:state.document_id,
     workflow_ref:state.workflow_ref,target:{kind:'new',type:'imports.text',label:'Detail source',position:{x:240,y:160}},
     mode:'delimited',inputs:[],mappings:[],finish:'execute',read:{ports:[0],sample_rows:5,require_exact_numbers:false},
     budgets:{configure_ms:180000,execute_ms:60000,total_ms:300000},
     parameters:{source,settings:{
-      source:{encoding:'UTF-8 (65001)',rows_to_skip:0,first_line_as_title:true},
+      source:{source_path:destination,encoding:'UTF-8 (65001)',rows_to_skip:0,first_line_as_title:true},
       format:{delimiter:',',decimal_separator:'.',null_marker:'?',text_qualifier:'"'},
+      columns:[
+        {name:'ID',label:'ID',type:'integer',data_kind:'Дискретный',used:true},
+        {name:'City',label:'City',type:'string',data_kind:'Дискретный',used:true},
+        {name:'Amount',label:'Amount',type:'real',data_kind:'Непрерывный',used:true},
+      ],
     }},
   };
 }
