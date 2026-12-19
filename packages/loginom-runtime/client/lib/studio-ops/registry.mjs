@@ -29,6 +29,7 @@ import {scenarioPreviewOp} from './scenario-preview.mjs';
 import {scenarioExecutionOp} from './scenario-execution.mjs';
 import {visualizerTableOp} from './visualizer-table.mjs';
 import {visualizerTableLayoutOp} from './visualizer-table-layout.mjs';
+import {visualizerTableDetailOp} from './visualizer-table-detail.mjs';
 import {visualizerCubeLayoutOp} from './visualizer-cube-layout.mjs';
 import {visualizerCubeManageOp} from './visualizer-cube-manage.mjs';
 import {visualizerCubeDetailStatsOp} from './visualizer-cube-detail-stats.mjs';
@@ -64,6 +65,7 @@ export const STUDIO_OPS = Object.freeze([
   visualizerTableOp,
   connectionPostgresOp,
   visualizerTableLayoutOp,
+  visualizerTableDetailOp,
   connectionRestWizardOp,
   visualizerCubeLayoutOp,
   visualizerCubeManageOp,
