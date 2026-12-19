@@ -25,7 +25,8 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
   };
   const detailButton = cmp(root, 'btnDetailing'), enabled = detailButton?.pressed;
   const typeButton = cmp(root, 'btnDetailingType');
-  const mode = ['table', 'form'][detail.FDetailingType] ?? null;
+  const panelMode = ['table', 'form', 'statistics'][detail.FDetailingType];
+  const mode = panelMode === 'statistics' ? null : panelMode ?? null;
   const form = mode === 'form';
   const manager = mode && detail.FViewManagers?.[form ? 1 : 0];
   const browse = form ? manager?.FBrowseManager?.FController : manager?.FController;
@@ -53,8 +54,10 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
       || o.menus.some(el => !el.contains(item)) || !menu?.contains(item)) return null;
     return hitPoint(item);
   };
+  const formatMenu = () => form && one(rt.exact('mnContextDataDetail'));
   const exportControl = () => cmp(toolbar, form ? 'b.s' : 'btnExport');
-  if (step === 'mode_item') return menuPoint(typeButton, arg === 'form' ? 'dtForm' : 'dtBrowse');
+  if (step === 'mode_item')
+    return menuPoint(typeButton, { table: 'dtBrowse', form: 'dtForm', statistics: 'dtStatistics' }[arg]);
   if (step === 'cleanup_editor') {
     if (arg === 'mode' || arg === 'export') {
       const owner = arg === 'mode' ? typeButton : exportControl();
@@ -62,6 +65,16 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
       if (o.dialogs.length || o.blockingMasks.length || o.menus.some(el => el !== dom(menu))) return null;
       if (o.menus.length) menu.hide();
       return {};
+    }
+    if (arg === 'format') {
+      const menu = formatMenu();
+      if (menu) {
+        const o = overlays(dialog(arg));
+        const component = native(menu);
+        if (o.menus.length !== 1 || o.menus[0] !== menu || o.foreignDialogs.length || o.blockingMasks.length
+          || typeof component?.hide !== 'function') return null;
+        component.hide();
+      }
     }
     if (arg !== 'search') {
       const dlg = dialog(arg);
@@ -77,17 +90,21 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
     const address = resolve();
     return address.refusal ? address : { cell: address };
   }
+  if (step === 'panel_state') {
+    if (!clean() || typeof enabled !== 'boolean' || !panelMode || detail.FDetailingTypeDirty) return null;
+    return !arg || arg.enabled === enabled && arg.mode === panelMode ? { enabled, mode: panelMode } : null;
+  }
   if (step === 'enable') return clean() && typeof enabled === 'boolean'
     ? enabled === arg || button(root, 'btnDetailing') || unavailable : null;
   if (step === 'enabled') return clean() && enabled === arg;
   if (step === 'mode') {
     if (!clean() || !enabled) return null;
     const want = arg ?? mode ?? 'table';
-    if (want === mode) return { want };
+    if (want === panelMode) return { want };
     const point = button(root, 'btnDetailingType');
     return point ? { want, point } : unavailable;
   }
-  if (step === 'mode_ready') return clean() && mode === arg && !detail.FDetailingTypeDirty;
+  if (step === 'mode_ready') return clean() && panelMode === arg && !detail.FDetailingTypeDirty;
   if (step === 'select_cell') {
     if (!clean() || !enabled || !mode) return null;
     const target = resolve();
@@ -194,11 +211,27 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
     return point;
   }
 
-  const formatButton = () => cmp(scope, 'btnDataGridFormat') ?? one(all('[data-tid]', toolbar).map(native).filter(c =>
+  const formatButton = () => cmp(toolbar, 'btnDataGridFormat') ?? one(all('[data-tid]', toolbar).map(native).filter(c =>
     typeof c?.isXType === 'function' && c.isXType('button') && /^(?:Формат|Формат полей)$/u.test(c.getText?.() || c.tooltip || '')));
   if (step === 'open_editor' && clean()) {
     const control = arg === 'sort' ? cmp(toolbar, 'btnDataGridSort') : formatButton();
+    if (arg === 'format' && form && !control) {
+      const gridRoot = dom(grid);
+      if (!gridRoot) return unavailable;
+      for (const row of all('.x-grid-row', gridRoot)) {
+        const point = hitPoint(row);
+        if (point) return { ...point, button: 'right' };
+      }
+      return unavailable;
+    }
     return usable(control) && hitPoint(dom(control)) || unavailable;
+  }
+  if (step === 'format_menu_item') {
+    const menu = formatMenu(), o = overlays();
+    if (!menu || o.menus.length !== 1 || o.menus[0] !== menu || o.dialogs.length || o.blockingMasks.length
+      || o.infoToasts.length || all('[data-tid="toast"]').length) return null;
+    const item = cmp(menu, 'btnDataGridFormat');
+    return usable(item) && hitPoint(dom(item)) || unavailable;
   }
   if (['edit_sort', 'edit_format', 'apply_editor', 'cancel_editor'].includes(step)) {
     const kind = step === 'edit_sort' ? 'sort' : step === 'edit_format' ? 'format' : arg;
@@ -288,7 +321,7 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
   if (step === 'verify_format') {
     const data = metadata();
     return data?.length === arg.length && arg.every((want, i) => {
-      const row = { ...field(data[i]), visible: Boolean(data[i].InGrid) };
+      const row = field(data[i]);
       return ['name', 'visible', 'width', 'display_format'].every(key => want[key] === row[key]);
     });
   }
