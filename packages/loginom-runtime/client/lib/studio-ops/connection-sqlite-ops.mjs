@@ -574,7 +574,10 @@ async function runSqlite(page, task, runtime, poll, surface, receipt, guid, safe
         throw refusal('SQLITE_CREATION_REQUIRES_PERMISSION');
       const pool = await configureDraft(initial,{clear_pool:desired.clear_pool});
       // A new card can still have an empty address on the clear-pool-only save.
-      await submit('sqliteFinish',initial,pool,{preserveEmptyDatabase:initial.database === '' && desired.database !== ''});
+      await submit('sqliteFinish',initial,pool,{
+        acceptEmpty:Boolean(p.accept_empty),
+        preserveEmptyDatabase:initial.database === '' && desired.database !== '',
+      });
       await at('list');
       baseline = await open(id);
       if (!same(baseline,pool)) throw Error('SQLite clear-pool setting differs after reopening');

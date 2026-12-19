@@ -529,6 +529,32 @@ test('update can enable clear pool and single session before setting a disabled 
   assert.deepEqual(steps,['ClearPoolOnDeactivate','Готово','SingleConnectionMode','Готово']);
 });
 
+for (const acceptEmpty of [true,false,undefined]) {
+  test(`two-step update on a blank SQLite card with accept_empty=${acceptEmpty}`, async () => {
+    const fixture = connectionsFixture(false,{
+      savedSqlite:{DatabasePath:'',SingleConnectionMode:false,ClearPoolOnDeactivate:false,BusyTimeout:0},
+      missingDatabase:'',timeoutRequiresSingleSession:true,
+    });
+    const settings = {database:'',clear_pool:true,single_session:true,timeout:31};
+    const result = await fixture.runtime.runStudioOp(findStudioOp('dock_connection_sqlite'),{
+      document_id:'doc-1',workflow_id:'wf-1',operation_id:'update-blank-with-pool',
+      action:'update',label:'SQLite',settings,
+      ...(acceptEmpty === undefined ? {} : {accept_empty:acceptEmpty}),
+    });
+    if (acceptEmpty) {
+      assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+      assert.equal(fixture.savedSteps.length,2);
+      assert.partialDeepStrictEqual(result.output.settings,settings);
+      assert.equal(result.output.package_saved,false);
+    } else {
+      assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result.error));
+      assert.equal(result.error.code,'SQLITE_WIZARD_WARNING');
+      assert.equal(fixture.savedSteps.length,0);
+    }
+    assert.equal(result.cleanup_complete,true);
+  });
+}
+
 test('configured create can save clear pool while the new address is still empty', async () => {
   const fixture = connectionsFixture(false,{
     savedSqlite:{DatabasePath:'',BusyTimeout:0},missingDatabase:'',createFromBlank:true,timeoutRequiresSingleSession:true,
