@@ -24,7 +24,8 @@ export function xsdSurface(task, runtime, guid, statuses) {
   };
   const lockQueueIdle = scopes => scopes.every(scope => !scope ||
     Object.getOwnPropertySymbols(scope).every(sym => sym.description !== 'LockQueue' || scope[sym]?.IsEmpty !== false));
-  let targets = [], submission;
+  let targets = [], submission, listView, removal, resetMenu;
+  const removeIcon = 'img.x-action-col-icon.x-action-col-0.bg-icon-delete.bg-hidable-gridicon';
   const fileFields = ['edtFileName', 'cbbPathKind', 'edtAdjustedFileName', 'cbxFileType'];
   const wizardFields = ['cbxConnectionTitleMode', 'fldLabel', 'fldDescription'];
   const tools = { add: 'btnAdd', edit: 'btnEdit', up: 'btnUp', down: 'btnDown', connect: 'btnExecute', finish: 'btnDone' };
@@ -32,6 +33,7 @@ export function xsdSurface(task, runtime, guid, statuses) {
 
   function inventory(view) {
     const store = view?.Store, source = store && ext.GetStoreSource(store);
+    if (store?.updating > 0 || source?.updating > 0) return null;
     if (!source || store.isLoading?.() || source.isLoading?.() || store.isBufferedStore || source.isBufferedStore ||
         store.getRemoteFilter?.() || store.getProxy?.()?.enablePaging || source.getRemoteFilter?.() ||
         source.getProxy?.()?.enablePaging) return null;
@@ -41,6 +43,8 @@ export function xsdSurface(task, runtime, guid, statuses) {
   }
 
   function fileRows(store) {
+    const source = store && ext.GetStoreSource(store);
+    if (store?.updating > 0 || source?.updating > 0) return null;
     const complete = ui.readCompleteStoreRows(store, { maxItems: Infinity });
     if (complete.complete) return complete.items;
     // Local Studio grid sources can expose getRange without load tracking.
@@ -70,6 +74,7 @@ export function xsdSurface(task, runtime, guid, statuses) {
       : targets.length === 1 && parent?.ParentNode === connections && view?.FModelNode === parent.FConnectionNode &&
         await id(parent) === targets[0] ? 'wizard' : null;
     if (!stable()) return null;
+    if (where === 'list') listView = view;
 
     const root = view?.FView?.el?.dom, wizard = where === 'wizard' ? exact(wizardTid) : null;
     const errorInstance = ext.errormessage?.ErrorMsg?.FInstance;
@@ -106,7 +111,8 @@ export function xsdSurface(task, runtime, guid, statuses) {
       const classified = ui.classifyOverlays({ ownedWizard: wizard ?? root, expectedModal: dialog });
       return !classified.menus.length && classified.blockingMasks.every(mask =>
         mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)') &&
-        ((where === 'list' && root && mask.contains(root)) || (armed('fileSubmit') && mask === picker))) &&
+        ((where === 'list' && (mask === root || (armed('configure') && (mask === tab || mask === card.el?.dom)))) ||
+          (armed('fileSubmit') && mask === picker))) &&
         classified.foreignDialogs.every(el => el === hiddenPicker || (armed('fileSubmit') && pickerOwned && el === picker));
     };
     const box = [normal, error].find(cmp => cmp && overlay.dialogs.includes(cmp.el?.dom));
@@ -126,8 +132,23 @@ export function xsdSurface(task, runtime, guid, statuses) {
     const passed = boxOwned && armed('test') && box === normal &&
       ['Тестирование соединения', 'Loginom ' + task.build].includes(title) &&
       message === 'Тестирование соединения прошло успешно';
-    const failed = boxOwned && box === error && (armed('test') || armed('connect') || armed('disconnect')) &&
-      typeof title === 'string' && Boolean(title.trim() && message);
+    let failed = false;
+    if (boxOwned && box === error && (!activeWindow || activeWindow === error) &&
+        (armed('test') || armed('connect') || armed('disconnect')) && typeof title === 'string' &&
+        title.trim() && message && targets.length && targets === submission.targets) {
+      const records = inventory(listView);
+      if (records) {
+        const entries = await Promise.all(records.map(async record => ({ record, id: await id(record.data?.Data) })));
+        const observed = targets.map(id => entries.find(entry => entry.id === id)?.record);
+        const chosen = selected(listView.ListView);
+        const currentRecords = inventory(listView);
+        failed = stable() && error.el?.dom === boxEl && box.cfg !== submission.error &&
+          currentRecords?.length === records.length && records.every((record, i) => currentRecords[i] === record) &&
+          observed.every(Boolean) &&
+          observed.some(record => statuses[record.data.ConnectionStatus] === 'error') &&
+          (submission.fromWizard || (chosen.length === observed.length && observed.every(record => chosen.includes(record))));
+      }
+    }
     const answer = (name, caption) => {
       const match = new RegExp('^msgbox(?:-\\d+)?;tlb;' + name + '$');
       const el = ui.one(tagged(boxEl).filter(el => match.test(tid(el))));
@@ -163,20 +184,25 @@ export function xsdSurface(task, runtime, guid, statuses) {
               }
             }
           }
-          const sourceId = await id(source);
-          if (source != null ? !sourceId : !data) incomplete = true;
-          return sourceId;
+          const port = await (node.GetInheritanceInputPort?.() ?? data?.GetInheritanceInputPort?.());
+          const link = await port?.InputLink;
+          const sourcePort = await link?.SourcePort;
+          const sourceParent = await sourcePort?.Parent;
+          const inherited = await sourceParent?.ParentNode;
+          const sourceId = await id(source), inheritedId = await id(inherited);
+          if ((source != null ? !sourceId : !data) || (link != null && !inheritedId)) incomplete = true;
+          return [sourceId, inheritedId].filter(Boolean);
         } catch {
           incomplete = true;
-          return null;
+          return [];
         }
       }));
-      return { ids: ids.filter(Boolean), incomplete: incomplete || !stable() || nodes !== view.FDiagram?.FNodes?.FCollection ||
+      return { ids: ids.flat(), incomplete: incomplete || !stable() || nodes !== view.FDiagram?.FNodes?.FCollection ||
         observedNodes.length !== nodes.length || observedNodes.some((node, i) => node !== nodes[i]) };
     }
     if (phase === 'targets') { targets = value; return true; }
     if (phase === 'arm') {
-      submission = { operation: value, normal: normal?.cfg, error: error?.cfg };
+      submission = { operation: value, normal: normal?.cfg, error: error?.cfg, targets, fromWizard: where === 'wizard' };
       return true;
     }
     if (phase === 'result' && (passed || failed)) return { passed: Boolean(passed), message };
@@ -196,9 +222,6 @@ export function xsdSurface(task, runtime, guid, statuses) {
       return raw ?? (cmp && value === 'fldDescription' ? '' : null);
     }
     if (phase === 'control') {
-      if (command === 'button' && name === 'btnClose' && argument === 'rollback' && uncoveredWizard) {
-        return selector(within(uncoveredWizard, name));
-      }
       if (inPicker && command === 'fileCancel') return selector(within(picker, 'btnCancel'));
       if (inPicker && command === 'fileOpen') return selector(within(picker, 'btnOpen'));
       if (command === 'input') {
@@ -237,6 +260,29 @@ export function xsdSurface(task, runtime, guid, statuses) {
       if (!records || records.some(record => typeof record.data?.FileName !== 'string')) return null;
       const files = records.map(record => record.data.FileName);
       const column = within(wizard, 'colRemoveFile'), header = within(wizard, 'colFileName');
+      const col = ui.native(column), gridRoot = gridView ?? gridEl;
+      if (phase === 'prepareRemove') {
+        const [index, path] = value, record = records[index];
+        if (!record || record.data.FileName !== path || !col) return null;
+        if (removal?.record !== record) {
+          removal = { record, index, path };
+          grid?.ensureVisible?.(record, { animate: false });
+        }
+        const row = ownedRow(render, record, gridRoot);
+        if (!row) return null;
+        row.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        const current = ownedRow(render, record, gridRoot);
+        const cell = current && render.getCell?.(record, col);
+        const cellDom = cell?.dom ?? cell;
+        if (!cellDom || !current.contains(cellDom)) return null;
+        const rect = cellDom.getBoundingClientRect();
+        if (rect.left < 0 || rect.top < 0 || rect.right > globalThis.innerWidth || rect.bottom > globalThis.innerHeight) {
+          cellDom.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        }
+        if (ownedRow(render, record, gridRoot) !== current) return null;
+        removal.row = current;
+        return true;
+      }
       const refreshTitle = within(wizard, 'fldLabel;trg_trgReturnDefaultConnectionTitle');
       if (phase === 'files') return files;
       if (phase === 'fileSelected') {
@@ -260,13 +306,21 @@ export function xsdSurface(task, runtime, guid, statuses) {
       if (command === 'clearAll') return selector(column);
       if (command === 'refreshTitle') return selector(refreshTitle);
       if (command === 'button' && [...Object.values(tools), 'btnClose'].includes(name)) return selector(within(wizard, name));
-      if (command === 'fileRow' || command === 'remove') {
-        const row = ownedRow(render, records[name], gridView ?? gridEl);
-        if (command === 'fileRow') return selector(row);
-        const col = ui.native(column);
-        const cell = row && col && render?.getCell?.(records[name], col);
-        const remove = ui.one(row && cell ? ui.all('.bg-icon-delete', cell.dom ?? cell) : []);
-        return selector(remove);
+      if (command === 'fileRow') return selector(ownedRow(render, records[name], gridRoot));
+      if (command === 'removeRow' || command === 'remove') {
+        const record = records[name], row = ownedRow(render, record, gridRoot);
+        if (!row || row !== removal?.row || record !== removal.record || removal.index !== name ||
+            record.data.FileName !== removal.path) return null;
+        const anchor = selector(row);
+        if (command === 'removeRow' || !anchor) return anchor;
+        const cell = col && render.getCell?.(record, col);
+        const remove = ui.one([...row.querySelectorAll(removeIcon)]);
+        if (!ui.visible(remove) || remove.disabled ||
+            remove.closest('.x-action-col-disabled,.x-item-disabled,.x-btn-disabled,[aria-disabled="true"]') ||
+            !(cell?.dom ?? cell)?.contains(remove) || Number(globalThis.getComputedStyle(remove).opacity) === 0) return null;
+        const sel = anchor + ' ' + removeIcon;
+        const matches = ui.all(sel);
+        return matches.length === 1 && matches[0] === remove ? sel : null;
       }
       return null;
     }
@@ -313,13 +367,23 @@ export function xsdSurface(task, runtime, guid, statuses) {
     if (phase === 'selected') return chosen.includes(null) ? null : targets.filter(id => chosen.includes(id)).length === chosen.length
       ? targets.filter(id => chosen.includes(id)) : null;
     if (phase !== 'control') return null;
-    if (command === 'answer' && boxOwned && armed('delete') && box === normal && selectionMatches && title === 'Удаление подключения') {
+    if (command === 'answer' && boxOwned && armed('delete') && box === normal && selectionMatches &&
+        title === 'Удаление подключения' && chosen.every((id, i) => id === targets[i]) &&
+        box.msg?.el?.dom?.textContent?.trim() ===
+          'Действительно удалить подключение ' + chosen.map(id => rows.find(row => row.connection_id === id).label).join(', ') + '?') {
       return ['yes', 'no'].includes(name) ? answer(name, name === 'yes' ? 'Удалить' : 'Нет') : null;
     }
-    if (command === 'resetLabels' && armed('menu') && selectionMatches && overlay.menus.length === 1 &&
+    if (['resetLabels', 'resetMenu'].includes(command) && armed('menu') && selectionMatches && overlay.menus.length === 1 &&
         overlay.dialogs.every(el => el === hiddenPicker) && !overlay.blockingMasks.length) {
       const menu = overlay.menus[0];
       if (!/^mn(?:-\d+)?$/.test(tid(menu))) return null;
+      if (command === 'resetMenu') return menu === resetMenu ? selector(menu) : null;
+      if (targets.length === 1) {
+        const el = within(menu, 'btnToggleGenerateTitleMode');
+        if (ui.text(el) !== 'Автоматическая метка' || ui.native(el)?.checked !== false) return null;
+        resetMenu = menu;
+        return selector(el);
+      }
       const el = within(menu, 'mniAutogenerateSelectedTitles');
       return ui.text(el) === 'Сгенерировать автоматические метки' ? selector(el) : null;
     }
@@ -331,10 +395,17 @@ export function xsdSurface(task, runtime, guid, statuses) {
       return selector(ownedRow(render, records[index], root));
     }
     if (command === 'toolbar' && toolbar.includes(name) && selectionMatches) {
+      if (name === 'btnDeleteConnection' && chosen.some((id, i) => id !== targets[i])) return null;
       if (name === 'btnConfigConnection' && !task.parameters.allow_deactivate &&
           rows.some(row => row.active && targets.includes(row.connection_id))) return null;
       const el = exact(listTid + ';tbrActions;' + name);
-      return el && root.contains(el) && ui.native(el) ? selector(el) : null;
+      const cmp = ui.native(el);
+      if (name === 'btnConnect') {
+        const disconnect = task.parameters.action === 'disconnect';
+        if (cmp?.pressed !== disconnect ||
+            rows.some(row => targets.includes(row.connection_id) && row.active !== disconnect)) return null;
+      }
+      return el && root.contains(el) && cmp ? selector(el) : null;
     }
     return null;
   };

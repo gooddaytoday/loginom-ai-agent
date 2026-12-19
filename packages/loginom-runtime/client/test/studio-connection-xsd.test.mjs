@@ -26,11 +26,16 @@ test('Dock admits an empty XSD wizard and blocks external paths before opening S
 const id = n => 'd0000000-0000-4000-8000-' + String(n).padStart(12, '0');
 const defaultTitle = 'Набор XSD-схем';
 const xsdAction = (action, args) => ({ ...request, action, ...args });
+const removeIconClass = 'x-action-col-icon x-action-col-0 bg-icon-delete bg-hidable-gridicon';
 
 function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], subItems = [],
   mismatchAfterDone = false, skipDeactivatePrompt = false, hidePicker = false,
   delayedPath = 0, deferredToolbar = false, expandPackageFilePath = false,
-  addLock = 0, pickerOpenDelay = 0, pickerCloseDelay = 0, wizardOverlay } = {}) {
+  addLock = 0, pickerOpenDelay = 0, pickerCloseDelay = 0, wizardOverlay,
+  removeFault, offscreenFiles = false, loseDoneReply = false, updating,
+  pickerDirectory = '/fixture', wrongSubmittedPath, duplicateAfterHide = false,
+  activationDelay = 0, wrongPressed = false, foreignError = false, deactivateMasks = 0,
+  wrongDeleteText = false } = {}) {
   const f = createStudioFixture({ packagePath: saved ? '/fixture/package.lgp' : null });
   const { globals, document, components, controller, pkg, workflow, workspaceContext } = f;
   const { workflow_ref: ref } = workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
@@ -44,6 +49,17 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
   model.FDiagram = { FNodes: { FCollection: scenarioNodes } };
   workflow.FSubNodes = { FItems: subItems };
   const body = document.body, gestures = [], controls = new Map();
+  const query = document.querySelectorAll.bind(document);
+  document.querySelectorAll = selector => {
+    const [anchor, descendant] = selector.split(' ');
+    if (!anchor.startsWith('#')) return query(selector);
+    const row = query('[id]').find(node => node.id === anchor.slice(1));
+    return descendant ? row?.querySelectorAll(descendant) ?? [] : row ? [row] : [];
+  };
+  globals.innerWidth = 1280;
+  globals.innerHeight = 800;
+  const computedStyle = globals.getComputedStyle;
+  globals.getComputedStyle = node => ({ ...computedStyle(node), opacity: node.style.opacity ?? '1' });
   const el = (parent, tid, text = '', extra = {}) => f.addElement(parent, 'div', { tid, text, ...extra });
   const cmp = element => components.get(element.id);
   const control = (parent, tid, text, click, ext = {}) => {
@@ -53,13 +69,18 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
   };
   const section = name => el(body, name);
   const moduleRoot = section('module'), listRoot = section(listTid);
+  const outerMask = deactivateMasks > 2 ? section('foreign-list-wrapper') : null;
+  outerMask?.appendChild(listRoot);
   class ConnectionsViewWizard {}
   const view = Object.assign(new ConnectionsViewWizard(), { FView: { el: { dom: listRoot } } });
   let clock = Date.now(), index = 0, selected = [], working, wizard, activeRow, fileGrid, fileRecords = [];
   let fileIndex = -1, picker, activePicker, menu, dialog, updateFiles, updateRows;
   const lockKey = Symbol('LockQueue');
   const hoverActions = new Map(), deferred = [];
-  const defer = (fn, delay = 160) => deferred.push({ at: clock + delay, fn });
+  const defer = (fn, delay = 160) => {
+    deferred.push({ at: clock + delay, fn });
+    deferred.sort((a, b) => a.at - b.at);
+  };
   globals.Date = { now: () => clock };
   globals.CSS = { escape: value => value };
   globals.Ext.Msg = {};
@@ -68,7 +89,7 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
   globals.safeCast = component => component.reference ?? null;
   const errorBox = {}, errorInstance = { FMessageBox: errorBox };
   globals.bg.ext = {
-    GetStoreSource: store => store,
+    GetStoreSource: store => store.source ?? store,
     GetSelectedGridRecords: grid => grid === fileGrid ? fileRecords.slice(fileIndex, fileIndex + 1) : selected,
     errormessage: { ErrorMsg: { FInstance: errorInstance } },
   };
@@ -84,9 +105,9 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
   control(moduleRoot, 'Module;ListView;headercontainer;title_Connections', 'Подключения', showList);
   control(moduleRoot, 'Module;ListView;headercontainer;title_Scenario', 'Scenario', () => state(workflow, model));
 
-  const msg = (title, text, buttons, { error = false, name = 'msgbox-42' } = {}) => {
+  const msg = (title, text, buttons, { error = false, name = 'msgbox-42', rootTid = true } = {}) => {
     const box = error ? errorBox : globals.Ext.Msg;
-    dialog = el(body, name, '', { className: 'x-window x-message-box', ext: { modal: true } });
+    dialog = el(body, rootTid ? name : null, '', { className: 'x-window x-message-box', ext: { modal: true } });
     box.el = { dom: dialog };
     box.cfg = { title };
     box.msg = { el: { dom: el(dialog, name + ';cnt;cnt', error ? '' : text) } };
@@ -108,12 +129,13 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
         native.isExpanded = true;
         choiceList = el(root, null);
         for (const [caption, option] of choices) {
-          const item = control(choiceList, null, caption, () => {
+          const item = f.addElement(choiceList, 'li', { tid: tid + ';option_' + option,
+            text: caption, className: 'x-boundlist-item' });
+          controls.set(item, () => {
             set(option);
             native.isExpanded = false;
             choiceList.remove();
           });
-          item.classList.add('x-boundlist-item');
         }
       });
     } else {
@@ -125,6 +147,18 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
   };
 
   const records = [];
+  const storeFor = (read, scope) => {
+    const store = { getRange: () => read(), getCount: () => read().length };
+    if (!updating?.startsWith(scope)) return store;
+    const source = { getRange: store.getRange, getCount: store.getCount };
+    store.source = source;
+    const busy = updating.endsWith('source') ? source : store;
+    busy.updating = 1;
+    store.getRange = source.getRange = () => busy.updating ? [] : read();
+    store.getCount = source.getCount = () => store.getRange().length;
+    defer(() => { busy.updating = 0; }, 480);
+    return store;
+  };
   const child = data => {
     const n = ++index, { files = [], title = defaultTitle, auto = true, status = 0, icon = 'bg-vendor-icon-xsdfilesconnection' } = data;
     const node = { Guid: id(n) }, connection = { ParentNode: connections, FConnectionNode: node };
@@ -143,16 +177,22 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
     rowNodes = records.map(record => control(listRoot, null, record.data.Title, opts => {
       if (opts?.button === 'right') {
         menu = el(body, foreign === 'menu' ? 'foreign-mn-6' : 'mn-6', '', { className: 'x-menu' });
-        control(menu, menu.getAttribute('data-tid') + ';mniAutogenerateSelectedTitles', 'Сгенерировать автоматические метки', () => {
+        const generate = () => {
           for (const row of selected) {
             row.data.GeneratedTitle = row.settings.auto = true;
             row.data.Title = row.settings.title = defaultTitle;
           }
-          menu.remove();
-        });
+        };
+        const multi = control(menu, menu.getAttribute('data-tid') + ';mniAutogenerateSelectedTitles',
+          'Сгенерировать автоматические метки', () => { generate(); menu.remove(); });
+        multi.style.display = selected.length === 1 ? 'none' : '';
+        control(menu, menu.getAttribute('data-tid') + ';btnToggleGenerateTitleMode', 'Автоматическая метка',
+          generate, { checked: selected[0].data.GeneratedTitle, disabled: selected.length !== 1 });
       } else {
         if (opts?.modifiers?.includes('Control')) selected.push(record);
         else selected = [record];
+        connectButton.pressed = wrongPressed ? !selected.every(row => row.data.ConnectionStatus === 1)
+          : selected.every(row => row.data.ConnectionStatus === 1);
         if (deferredToolbar) {
           for (const button of deferredButtons) button.disabled = true;
           defer(() => { for (const button of deferredButtons) button.disabled = false; });
@@ -160,12 +200,16 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
       }
     }));
   };
-  view.Store = { getRange: () => records, getCount: () => records.length };
+  view.Store = storeFor(() => records, 'list');
   view.ListView = { getNode: record => rowNodes[records.indexOf(record)], getRecord: node => records[rowNodes.indexOf(node)] };
   control(listRoot, listTid + ';pnlConnectionsTree;headercontainer;text_Источники_данных>Хранилища_данных>Набор_XSD-схем;TreeText',
     defaultTitle, () => { child({}); updateRows(); });
   const listButton = (name, fn) => control(listRoot, listTid + ';tbrActions;' + name, '', fn);
   const listResult = (test, wizardLaunch = false) => {
+    if (foreignError) {
+      msg('Ошибка', 'Посторонняя ошибка', ok, { error: true });
+      return;
+    }
     const errors = [];
     for (const row of wizardLaunch ? [activeRow] : selected) {
       if (test && row.data.ConnectionStatus === 1) continue;
@@ -184,12 +228,17 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
     const row = selected[0];
     const open = () => { if (row.data.ConnectionStatus === 1) row.data.ConnectionStatus = 2; openWizard(row); };
     if (row.data.ConnectionStatus !== 1 || skipDeactivatePrompt) return open();
+    const tab = f.card.tab.el.dom;
+    const masked = deactivateMasks ? [listRoot, tab, outerMask].filter(Boolean) : [];
+    masked.forEach(node => node.classList.add('bg-mask-message'));
     msg('Loginom 7.4.2', 'Настройка узла приведет к его деактивации.',
-      [['yes', 'Да', open], ['cancel', 'Нет']]);
+      [['yes', 'Да', () => { masked.forEach(node => node.classList.remove('bg-mask-message')); open(); }], ['cancel', 'Нет']]);
   })));
   deferredButtons.push(cmp(listButton('btnTestConnection', () => listResult(true))));
-  listButton('btnConnect', () => listResult(false));
-  listButton('btnDeleteConnection', () => msg('Удаление подключения', 'Удалить выбранные подключения?',
+  const connectButton = cmp(listButton('btnConnect', () => listResult(false)));
+  listButton('btnDeleteConnection', () => msg('Удаление подключения',
+    'Действительно удалить подключение ' + (wrongDeleteText ? [...selected].reverse() : selected)
+      .map(row => row.data.Title).join(', ') + '?',
     [['yes', 'Удалить', () => { for (const row of selected) records.splice(records.indexOf(row), 1); selected = []; updateRows(); }],
       ['no', 'Нет']], { name: foreign === 'delete' ? 'foreign-msgbox-9' : 'msgbox-9' }));
 
@@ -219,32 +268,58 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
     const remove = control(header, wizardTid + ';grdXsdFiles;colRemoveFile', '', () =>
       msg('Удаление', 'Вы действительно хотите удалить все?', [
         ['yes', 'Удалить', () => { working.files = []; updateFiles(); }], ['no', 'Нет'],
-      ]));
+      ], { rootTid: false }));
     let widgets = [], cells = [];
+    let rendered = offscreenFiles ? 11 : Infinity;
     updateFiles = () => {
       widgets.forEach(node => { hoverActions.delete(node); node.remove(); });
       fileRecords = working.files.map(FileName => ({ data: { FileName } }));
       cells = [];
       widgets = fileRecords.map((record, i) => {
-        const node = control(fileTable, null, record.data.FileName, () => { fileIndex = i; });
-        const cell = el(node, null);
+        const node = f.addElement(fileTable, 'table', { ext: { id: 'tableview-fixture-record-' + i },
+          text: record.data.FileName });
+        controls.set(node, () => { fileIndex = i; });
+        const cell = f.addElement(node, 'td', { attrs: { id: 'ext-element-' + i },
+          tid: wizardTid + ';colRemoveFile_' + record.data.FileName });
         cells.push(cell);
-        const icon = control(cell, null, '', () => { working.files.splice(i, 1); fileIndex = -1; updateFiles(); });
-        icon.classList.add('bg-hidable-gridicon', 'bg-icon-delete');
-        icon.style.visibility = 'hidden';
-        hoverActions.set(node, () => { icon.style.visibility = 'visible'; });
+        const host = removeFault === 'wrong-cell' ? f.addElement(node, 'td') : cell;
+        const icon = f.addElement(host, 'img', { className: removeIconClass });
+        controls.set(icon, () => {
+          assert.equal(icon.style.opacity, '1');
+          working.files.splice(i, 1);
+          fileIndex = -1;
+          updateFiles();
+        });
+        if (removeFault === 'duplicate-icon') f.addElement(cell, 'img', { className: removeIconClass });
+        icon.style.opacity = '0';
+        hoverActions.set(node, () => {
+          defer(() => { icon.style.opacity = '1'; }, 300);
+          if (removeFault === 'replace-row') updateFiles();
+        });
+        if (i >= 11 && offscreenFiles) {
+          cell.rect.x = 1300;
+          cell.getBoundingClientRect = () => ({ ...cell.rect, right: cell.rect.x + cell.rect.width });
+          cell.scrollIntoView = () => { cell.rect.x = 20; };
+          node.rect.y = 900;
+          node.scrollIntoView = () => { node.rect.y = 20; };
+        }
         return node;
       });
     };
+    const fileStore = storeFor(() => fileRecords, 'file');
     Object.assign(fileGrid, {
-      getStore: () => saved ? { getRange: () => fileRecords, getCount: () => fileRecords.length } : f.makeStore(fileRecords),
-      getView: () => fileGrid, getNode: record => widgets[fileRecords.indexOf(record)],
+      getStore: () => saved || updating ? fileStore : f.makeStore(fileRecords),
+      getView: () => fileGrid, getNode: record => {
+        const i = fileRecords.indexOf(record);
+        return i < rendered ? widgets[i] : null;
+      },
+      ensureVisible: record => { rendered = Math.max(rendered, fileRecords.indexOf(record) + 1); },
       getRecord: node => fileRecords[widgets.indexOf(node)],
       getCell: (record, column) => column === cmp(remove) ? cells[fileRecords.indexOf(record)] : null,
     });
     updateFiles();
     const wizardButton = (name, fn) => control(wizard, wizardTid + ';' + name, '', () => {
-      if ((name === 'btnClose' || panel[lockKey].IsEmpty) && !activePicker) fn();
+      if (panel[lockKey].IsEmpty && !activePicker) fn();
     });
     wizardButton('btnAdd', () => {
       if (pickerOpenDelay) defer(() => openPicker(false), pickerOpenDelay);
@@ -265,6 +340,7 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
     });
     wizardButton('btnDone', () => {
       if (mismatchAfterDone) working.comment = '';
+      if (!working.auto) working.title = title.get();
       row.settings = working;
       row.data.Title = working.title;
       row.data.GeneratedTitle = working.auto;
@@ -276,6 +352,7 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
       row.settings = working;
       leave();
       if (row.data.ConnectionPath.startsWith('missing-directory/')) row.data.ConnectionStatus = 0;
+      else if (activationDelay) defer(() => listResult(false, true), activationDelay);
       else listResult(false, true);
     });
     if (overlay) {
@@ -313,8 +390,8 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
     const adjusted = () => {
       const path = expandPackageFilePath ? name.get().replace('%PackageFilePath%', '/fixture') : name.get();
       if (/%[^%/\\]+%/.test(path)) return path;
-      if (mode.get() === 1) return path.replace(/^\/fixture\//, '');
-      return !path || path.startsWith('/') ? path : '/fixture/' + path;
+      const absolute = !path || path.startsWith('/') ? path : pickerDirectory + '/' + path;
+      return mode.get() === 1 ? absolute.replace(/^\/fixture\//, '') : absolute;
     };
     let displayedPath = adjusted();
     el(picker, 'OpenDialogForm;edtAdjustedFileName', '', { ext: { disabled: true, getValue: () => displayedPath } });
@@ -329,8 +406,9 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
     };
     control(picker, 'OpenDialogForm;btnCancel', 'Отмена', close);
     control(picker, 'OpenDialogForm;btnOpen', 'Открыть', () => {
-      const path = adjusted();
+      const path = wrongSubmittedPath ?? adjusted();
       if (working.files.some((file, i) => file === path && (!edit || i !== fileIndex))) {
+        if (duplicateAfterHide) close();
         msg('Loginom 7.4.2', 'Файл с именем "' + path +
           '" не может быть добавлен, вероятно он уже есть в списке', ok, { error: true });
         return;
@@ -357,21 +435,24 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
     while (deferred.length && deferred[0].at <= clock) deferred.shift().fn();
   };
   f.page.locator = selector => {
-    const find = () => selector.startsWith('#') ? components.get(selector.slice(1))?.el.dom
-      : document.querySelectorAll(selector)[0];
+    const find = () => document.querySelectorAll(selector)[0];
     const click = async opts => {
       clock++;
       const node = find();
-      assert.ok(node?.checkVisibility(), selector);
+      assert.ok(node?.checkVisibility() && node.rect.x < globals.innerWidth && node.rect.y < globals.innerHeight, selector);
+      if (node.tagName === 'IMG' && node.style.opacity !== '1') throw Error('Remove icon was not revealed');
       if (opts?.trial) return;
-      gestures.push(node.getAttribute('data-tid') ?? node.textContent);
+      gestures.push(node.tagName === 'IMG' ? 'remove-icon' : node.getAttribute('data-tid') ?? node.textContent);
       controls.get(node)?.(opts);
+      if (loseDoneReply && node.getAttribute('data-tid')?.endsWith(';btnDone')) throw Error('Lost Done reply');
     };
     return { click, dblclick: click, hover: async () => {
       const node = find();
       assert.ok(node?.checkVisibility(), selector);
       hoverActions.get(node)?.();
-    }, fill: async input => controls.get(find())(input), press: async () => {} };
+    }, fill: async input => controls.get(find())(input), press: async key => {
+      if (key === 'Escape' && menu?.contains(find())) menu.remove();
+    } };
   };
   const runtime = createActionRuntime({ ...workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     execute: code => runInNewContext(code, { Date: globals.Date })(f.page) });
@@ -488,26 +569,30 @@ test('an asynchronously opening picker receives one Add click', async () => {
 });
 
 for (const action of ['create', 'update']) {
-  test(`a queue busy through cleanup rolls back ${action}`, async () => {
-    const { runReceipt, records, gestures, wizardOpen } = xsdFixture({ saved: true, addLock: 60000,
-      cards: [{ files: ['original.xsd'] }] });
-    const result = await runReceipt(action, {
-      ...(action === 'update' ? { connection_id: id(1) } : {}),
-      settings: { comment: 'Trial change' },
-      file_ops: [{ op: 'add', path: 'first.xsd' }, { op: 'add', path: 'second.xsd' }],
+  for (const addLock of [5000, 60000]) {
+    const releases = addLock === 5000;
+    test(`a busy queue ${releases ? 'releases during cleanup of' : 'blocks cleanup of'} ${action}`, async () => {
+      const { runReceipt, records, gestures, wizardOpen } = xsdFixture({ saved: true, addLock,
+        cards: [{ files: ['original.xsd'] }] });
+      const result = await runReceipt(action, {
+        ...(action === 'update' ? { connection_id: id(1) } : {}),
+        settings: { comment: 'Trial change' },
+        file_ops: [{ op: 'add', path: 'first.xsd' }, { op: 'add', path: 'second.xsd' }],
+      });
+      assert.equal(result.status, releases ? 'NOT_APPLIED' : 'AMBIGUOUS', JSON.stringify({
+        status: result.status, cleanup_complete: result.cleanup_complete, wizardOpen: wizardOpen(), cards: records.length,
+      }));
+      assert.equal(result.error?.code, 'XSD_UNCONFIRMED');
+      assert.equal(result.cleanup_complete, releases);
+      assert.equal(result.output.package_saved, false);
+      assert.equal(wizardOpen(), !releases, action);
+      assert.deepEqual(records[0].settings.files, ['original.xsd'], action);
+      assert.equal(records.length, !releases && action === 'create' ? 2 : 1);
+      assert.equal(gestures.some(tid => tid.endsWith(';btnClose')), releases);
+      assert.equal(gestures.filter(tid => tid.endsWith(';btnAdd')).length, 1, action);
+      assert.ok(!gestures.some(tid => tid.endsWith(';btnDone')), action);
     });
-    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify({
-      status: result.status, cleanup_complete: result.cleanup_complete, wizardOpen: wizardOpen(), cards: records.length,
-    }));
-    assert.equal(result.error?.code, 'XSD_UNCONFIRMED');
-    assert.equal(result.cleanup_complete, true);
-    assert.equal(result.output.package_saved, false);
-    assert.equal(wizardOpen(), false, action);
-    assert.deepEqual(records.map(row => [row.data.Data.Guid, row.settings.comment, row.settings.files]),
-      [[id(1), '', ['original.xsd']]], action);
-    assert.equal(gestures.filter(tid => tid.endsWith(';btnAdd')).length, 1, action);
-    assert.ok(!gestures.some(tid => tid.endsWith(';btnDone')), action);
-  });
+  }
 }
 
 test('a foreign dialog, mask or menu blocks Add and Close while covering the wizard', async () => {
@@ -582,10 +667,70 @@ for (const delayedPath of [0, 500]) {
   }
 }
 
-test('removing a file reveals its row icon before clicking', async () => {
-  const { run } = xsdFixture({ cards: [{ files: ['first.xsd', 'second.xsd'] }] });
-  const updated = await run('update', { connection_id: id(1), file_ops: [{ op: 'remove', index: 1 }] });
-  assert.deepEqual(updated.settings.files, ['first.xsd']);
+test('removing files reveals the ID-less icon and scrolls the long list first', async () => {
+  const files = Array.from({ length: 14 }, (_, i) => 'schema-' + i + '.xsd');
+  const { run, gestures } = xsdFixture({ cards: [{ files }], offscreenFiles: true });
+  const updated = await run('update', { connection_id: id(1),
+    file_ops: [{ op: 'remove', index: 2 }, { op: 'remove', index: 11 }] });
+  assert.deepEqual(updated.settings.files, files.filter((_, i) => i !== 2 && i !== 12));
+  assert.equal(gestures.filter(tid => tid === 'remove-icon').length, 2);
+});
+
+for (const removeFault of ['duplicate-icon', 'wrong-cell', 'replace-row']) {
+  test('remove refuses ' + removeFault + ' before clicking', async () => {
+    const files = ['first.xsd', 'second.xsd'];
+    const { run, records, gestures } = xsdFixture({ cards: [{ files }], removeFault });
+    await run('update', { connection_id: id(1), file_ops: [{ op: 'remove', index: 1 }] }, 'XSD_UNCONFIRMED');
+    assert.deepEqual(records[0].settings.files, files);
+    assert.ok(!gestures.includes('remove-icon'));
+  });
+}
+
+for (const updating of ['list-store', 'list-source', 'file-store', 'file-source']) {
+  test('read waits for updating ' + updating, async () => {
+    const { run } = xsdFixture({ cards: [{ files: ['a.xsd'] }], saved: true, updating });
+    assert.deepEqual((await run('read', { connection_id: id(1) })).settings.files, ['a.xsd']);
+  });
+}
+
+test('XSD-164 resolves paths from the picker subdirectory and checks the full submitted path', async () => {
+  const fixture = { cards: [{ files: ['/fixture/sub/a.xsd'] }], saved: true, delayedPath: 500,
+    pickerDirectory: '/fixture/sub' };
+  const { run } = xsdFixture(fixture);
+  const replace = (run, path, path_mode, code) => run('update', { connection_id: id(1),
+    file_ops: [{ op: 'edit', index: 0, path, path_mode }] }, code);
+  assert.deepEqual((await replace(run, 'a.xsd', 'relative')).settings.files, ['sub/a.xsd']);
+  assert.deepEqual((await replace(run, 'a.xsd', 'absolute')).settings.files, ['/fixture/sub/a.xsd']);
+  const wrong = xsdFixture({ ...fixture, wrongSubmittedPath: 'sub/sub/a.xsd' });
+  await replace(wrong.run, '/fixture/sub/a.xsd', 'relative', 'XSD_UNCONFIRMED');
+  assert.deepEqual(wrong.records[0].settings.files, ['/fixture/sub/a.xsd']);
+});
+
+test('duplicate uses the raw ErrorMsg text after the picker hides', async () => {
+  const { run, gestures } = xsdFixture({ saved: true, cards: [{ files: ['a.xsd'] }],
+    hidePicker: 'css', duplicateAfterHide: true });
+  await run('update', { connection_id: id(1), file_ops: [{ op: 'add', path: 'a.xsd' }] }, 'XSD_DUPLICATE_PATH');
+  assert.ok(gestures.includes('msgbox-42;tlb;ok'));
+  assert.ok(!gestures.includes('OpenDialogForm;btnCancel'));
+});
+
+test('comment-only update preserves an existing empty custom title', async () => {
+  const { run, records } = xsdFixture({ cards: [{ title: '', auto: false }] });
+  const updated = await run('update', { connection_id: id(1), settings: { comment: 'Edited' } });
+  assert.equal(updated.label, '');
+  assert.equal(updated.settings.title, '');
+  assert.equal(updated.settings.label_mode, 'custom');
+  assert.equal(records[0].settings.comment, 'Edited');
+});
+
+test('create with a lost Done reply leaves the applied card in place', async () => {
+  const { runReceipt, records, gestures } = xsdFixture({ loseDoneReply: true });
+  const result = await runReceipt('create', {});
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(records.length, 1);
+  assert.ok(!gestures.some(tid => tid.endsWith(';btnDeleteConnection')));
 });
 
 test('duplicate add or edit rolls back earlier trial edits and closes both dialogs', async () => {
@@ -639,7 +784,7 @@ test('configure and test wait for deferred toolbar updates after selecting a car
 });
 
 test('from-wizard connect and permitted active configuration use the owned Yes', async () => {
-  const { run, gestures, records } = xsdFixture({ cards: [{}] });
+  const { run, gestures, records } = xsdFixture({ cards: [{}], activationDelay: 480, deactivateMasks: 2 });
   assert.equal((await run('connect', { connection_id: id(1), from_wizard: true })).active, true);
   await run('test', { connection_id: id(1) }, 'XSD_TEST_UNAVAILABLE');
   await run('read', { connection_id: id(1) }, 'XSD_ACTIVE_DEACTIVATE_REQUIRED');
@@ -647,6 +792,28 @@ test('from-wizard connect and permitted active configuration use the owned Yes',
   assert.equal((await run('read', { connection_id: id(1), allow_deactivate: true })).status, 'off');
   assert.ok(gestures.some(tid => tid.endsWith(';btnExecute')));
   assert.ok(gestures.includes('msgbox-42;tlb;yes'));
+});
+
+test('active configuration refuses a third mask from outside the list and tab', async () => {
+  const { runReceipt, gestures, records } = xsdFixture({ cards: [{ status: 1 }], deactivateMasks: 3 });
+  const result = await runReceipt('read', { connection_id: id(1), allow_deactivate: true });
+  assert.notEqual(result.status, 'SUCCEEDED');
+  assert.ok(!gestures.some(tid => tid.endsWith(';tlb;yes')));
+  assert.equal(records[0].data.ConnectionStatus, 1);
+});
+
+for (const action of ['connect', 'disconnect']) {
+  test(action + ' refuses an inconsistent pressed state before clicking', async () => {
+    const { run, gestures } = xsdFixture({ cards: [{ status: action === 'connect' ? 0 : 1 }], wrongPressed: true });
+    await run(action, { connection_id: id(1) }, 'XSD_UNCONFIRMED');
+    assert.ok(!gestures.some(tid => tid.endsWith(';btnConnect')));
+  });
+}
+
+test('test cannot accept an ErrorMsg without a result on its target', async () => {
+  const { runReceipt, gestures } = xsdFixture({ cards: [{}], foreignError: true });
+  assert.notEqual((await runReceipt('test', { connection_id: id(1) })).status, 'SUCCEEDED');
+  assert.ok(!gestures.some(tid => tid.endsWith(';tlb;ok')));
 });
 
 test('from-wizard connect can apply the path and return an untested inactive card without a dialog', async () => {
@@ -711,6 +878,16 @@ test('batch reset uses the menu item to generate both labels', async () => {
     [[defaultTitle, true], [defaultTitle, true]]);
 });
 
+for (const mixed of [false, true]) {
+  test('reset labels closes the singleton CheckItem menu' + (mixed ? ' after filtering the auto card' : ''), async () => {
+    const { run, gestures } = xsdFixture({ cards: [{ title: 'manual', auto: false }, {}] });
+    const result = await run('reset_labels', { connection_ids: mixed ? [id(2), id(1)] : [id(1)] });
+    assert.ok(result.cards.every(card => card.generated_title));
+    assert.ok(gestures.includes('mn-6;btnToggleGenerateTitleMode'));
+    assert.ok(!gestures.includes('mn-6;mniAutogenerateSelectedTitles'));
+  });
+}
+
 test('testing a missing file reads the ErrorMsg body and dismisses the dialog', async () => {
   const { run, gestures, wizardOpen } = xsdFixture({ cards: [{ files: ['missing.xsd'] }] });
   const result = await run('test', { connection_id: id(1) });
@@ -720,8 +897,11 @@ test('testing a missing file reads the ErrorMsg body and dismisses the dialog', 
   assert.equal(wizardOpen(), false);
 });
 
-test('confirmed batch delete refuses direct and component references before opening confirmation', async () => {
+test('confirmed batch delete refuses direct, component and inheritance references before opening confirmation', async () => {
   const nodes = [
+    { data: {}, GetInheritanceInputPort: async () => ({ InputLink: Promise.resolve({
+      SourcePort: { Parent: { ParentNode: { Guid: Promise.resolve(id(2)) } } },
+    }) }) },
     { data: { SourceNode: { FConnectionNode: { Guid: id(2) } } } },
     { GetData: async () => ({ Component: { reference: { Engine: { ReferencedNode: { Guid: id(2) } } } } }) },
   ];
@@ -741,11 +921,20 @@ test('confirmed delete refuses scenarios whose consumers cannot be verified', as
     { scenarioNodes: [{ data: { SourceNode: {} } }] },
     { scenarioNodes: Array.from({ length: 201 }, () => ({ data: {} })) },
   ]) {
-    const { run, records, gestures } = xsdFixture({ cards: [{}], ...scenario });
-    await run('delete', { connection_id: id(1), confirm_delete: true }, 'CONNECTION_CONSUMERS_UNVERIFIABLE');
+    const { run, records, gestures } = xsdFixture({ cards: [{}, {}], ...scenario });
+    await run('delete', { connection_ids: [id(2), id(1)], confirm_delete: true }, 'CONNECTION_CONSUMERS_UNVERIFIABLE');
     assert.ok(!gestures.some(tid => tid.endsWith(';btnDeleteConnection')));
-    assert.equal(records.length, 1);
+    assert.equal(records.length, 2);
   }
+});
+
+test('delete refuses a confirmation whose labels are in a different order', async () => {
+  const { runReceipt, records, gestures } = xsdFixture({ cards: [{ title: 'first' }, { title: 'second' }],
+    wrongDeleteText: true });
+  assert.notEqual((await runReceipt('delete', { connection_ids: [id(2), id(1)], confirm_delete: true })).status,
+    'SUCCEEDED');
+  assert.equal(records.length, 2);
+  assert.ok(!gestures.some(tid => tid.endsWith(';tlb;yes')));
 });
 
 test('lookups, mode-specific inputs and logging fail closed', async () => {
