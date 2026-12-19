@@ -112,6 +112,11 @@ async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt,pl
   const output = {action,document_id,workflow_id,package_saved:false};
   const finish = (status,state,data={},code)=>receipt(task,{actionKey:task.actionKey,status,
     effectPossible:state.effect,cleanupComplete:state.clean,output:{...output,...data},code});
+  const maxFileSteps = 400;
+  const explicitFileSteps = request.file_ops?.reduce((count,{op,index,to_index})=>
+    count+(op==='move'?Math.abs(to_index-index):1),0) ?? 0;
+  if (explicitFileSteps>maxFileSteps)
+    return finish('NOT_APPLIED',{effect:false,clean:true},{},'XSD_SCENARIO_UNAVAILABLE');
   const settle = async ()=>{
     const transient = await call('dismiss');
     if (transient?.menu) await page.keyboard.press('Escape');
@@ -203,7 +208,7 @@ async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt,pl
           data = {node_id,viewed:true};
         }
         if (action==='update_node') {
-          const plan = planFiles(initial.settings.files,request);
+          const plan = planFiles(initial.settings.files,request,maxFileSteps);
           await call('wizard_fields',{settings:request.settings??{}});
           for (const edit of plan.steps) {
             await wait('file_edit',{edit});
@@ -237,7 +242,7 @@ async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt,pl
   }
 }
 
-function filePlan(original,request) {
+function filePlan(original,request,maxSteps) {
   const files = [...original], steps = [];
   const clean = ({path,path_mode})=>({path,path_mode});
   const pathKey = path=>path.replaceAll('\\','/').replace(/^(?:\.\/)+/,'').replace(/\/\.\//g,'/');
@@ -249,7 +254,10 @@ function filePlan(original,request) {
   const checkDuplicates = list=>{
     if (new Set(list.map(file=>pathKey(file.path))).size!==list.length) throw Error('XSD_DUPLICATE_PATH');
   };
-  const addStep = edit=>steps.push({...edit,expected:[...files]});
+  const addStep = edit=>{
+    if (files.length>200 || steps.length>=maxSteps) throw Error('XSD_SCENARIO_UNAVAILABLE');
+    steps.push({...edit,expected:[...files]});
+  };
   const apply = edit=>{
     const {op,index,to_index} = edit;
     if (op!=='add' && (!Number.isInteger(index) || index<0 || index>=files.length)
@@ -268,11 +276,11 @@ function filePlan(original,request) {
     if (op==='add') files.push(clean(edit));
     if (op==='edit') files[index] = clean(edit);
     if (op!=='remove') checkDuplicates(files);
-    if (files.length>200 || steps.length>=400) throw Error('XSD_SCENARIO_UNAVAILABLE');
     addStep(edit);
   };
   const requested = request.settings?.files;
   if (requested) {
+    if (requested.length>200) throw Error('XSD_SCENARIO_UNAVAILABLE');
     requested.forEach(({path})=>checkPath(path));
     checkDuplicates(requested);
     const equal = (a,b)=>a.path===b.path && a.path_mode===b.path_mode;

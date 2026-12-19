@@ -322,10 +322,13 @@ export async function xsdScenarioSurface(rt,args) {
       || other.x+other.width+16<=x || y+height+16<=other.y || other.y+other.height+16<=y);
     if (!free(rect)) {
       need(!state.placementSent && graph.isCellMovable(node.FCell),'XSD_SCENARIO_UNCONFIRMED');
-      const right = Math.ceil(Math.max(...occupied.map(r=>r.x+r.width+32),64)/8)*8;
-      const below = Math.ceil(Math.max(...occupied.map(r=>r.y+r.height+32),64)/8)*8;
-      const [x,y] = right<=10000?[right,rect.y]:[rect.x,below];
-      need(x<=10000 && y<=10000 && free({...rect,x,y}),'XSD_SCENARIO_UNCONFIRMED');
+      const snap = value=>Math.ceil(Math.max(value,64)/8)*8;
+      const right = snap(Math.max(...occupied.map(r=>r.x+r.width+32)));
+      const below = snap(Math.max(...occupied.map(r=>r.y+r.height+32)));
+      const spot = [[right,snap(rect.y)],[snap(rect.x),below],[right,below],[64,below]]
+        .find(([x,y])=>x>=64 && x<=10000 && y>=64 && y<=10000 && free({...rect,x,y}));
+      need(spot,'XSD_SCENARIO_UNCONFIRMED');
+      const [x,y] = spot;
       state.placementSent = true;
       graph.moveCells([node.FCell],x-rect.x,y-rect.y);
       return null;
@@ -431,8 +434,13 @@ export async function xsdScenarioSurface(rt,args) {
     if (step==='drag_guard') {
       if (validated!==true || !graph.isMouseDown || !handler?.first
         || handler.previous?.cell!==from.FCell || handler.error!=null) return null;
-      const target = hitPoint(drawing(to));
-      if (!target) return null;
+      const targetEl = drawing(to);
+      if (!visible(targetEl)) return null;
+      const box = targetEl.getBoundingClientRect();
+      const canvasBox = graph.container.getBoundingClientRect();
+      const target = {x:box.x+box.width/2,y:box.y+box.height/2};
+      if (!(box.width>0 && box.height>0 && target.x>=canvasBox.x && target.x<canvasBox.x+canvasBox.width
+        && target.y>=canvasBox.y && target.y<canvasBox.y+canvasBox.height)) return null;
       if (!args.point || target.x!==args.point.x || target.y!==args.point.y) return {ready:false,point:target};
       return handler.marker?.validState?.cell===to.FCell ? {ready:true} : null;
     }
@@ -526,7 +534,10 @@ export async function xsdScenarioSurface(rt,args) {
       return {status:status(nodeStatus,globalThis.bg.TBGModelNodeStatus),output_status};
     }
     const {controller,app} = session;
-    need(data && await data.VendorModified!==true && await data.Locked!==true,'XSD_SCENARIO_UNAVAILABLE');
+    const nodeStatus = await data?.Status;
+    const {mnsActive,mnsVendorMalfunction} = globalThis.bg?.TBGModelNodeStatus ?? {};
+    need(Number.isInteger(nodeStatus) && nodeStatus!==mnsActive && nodeStatus!==mnsVendorMalfunction
+      && await data.VendorModified!==true && await data.Locked!==true,'XSD_SCENARIO_UNAVAILABLE');
     const binding = await controller.NodeMapping(data);
     const ownerTree = binding?.MapNode, record = binding?.Node, type = app.MapTreeNodeType?.Wizard;
     need(requireSession({writable:task.writable,allowNested:true}).model===model && clear()

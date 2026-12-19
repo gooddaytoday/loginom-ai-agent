@@ -12,9 +12,13 @@ async function run(fixture, action, args = {}) {
   const op = findStudioOp(tool);
   assert.ok(op, 'The XSD scenario tool is available through Dock');
   const operationId = action + '-' + (fixture.sequence = (fixture.sequence ?? 0) + 1);
-  const page = {...fixture.page,evaluate:async expression=>structuredClone(await runInNewContext(expression,fixture.globals))};
+  fixture.globals.Date = Date;
+  const page = {...fixture.page,evaluate:async expression=>{
+    fixture.evaluations = (fixture.evaluations ?? 0) + 1;
+    return structuredClone(await runInNewContext(expression,fixture.globals));
+  }};
   const runtime = createActionRuntime({...fixture.workspaceContext,pinned:{actions:new Map(),selectors:new Map()},
-    now:()=>Date.now()-57_000,execute:code=>runInNewContext(code)(page)});
+    now:()=>Date.now()-57_000,execute:code=>runInNewContext(code,{Date})(page)});
   return runtime.runStudioOp(op,{...ids,operation_id:operationId,action,...args});
 }
 
@@ -180,6 +184,33 @@ test('palette selects by ID or package and refuses ambiguous captions',async ()=
   restored();
 });
 
+for (const {start,obstacle,expected} of [
+  {start:{x:120,y:0},expected:{x:192,y:64}},
+  {start:{x:0,y:80},obstacle:{x:9999,y:80},expected:{x:64,y:144}},
+  {start:{x:0,y:0},obstacle:{x:9999,y:9999}},
+]) test(`palette relocates an overlapping node from (${start.x}, ${start.y}) within the placement bounds`,async ()=>{
+  const ui = scenario(), {local,restored} = palette(ui);
+  const existing = ui.makeNode('existing').node;
+  Object.assign(existing.FCell.geometry,start);
+  if (obstacle) Object.assign(ui.makeNode('obstacle').node.FCell.geometry,obstacle);
+  const makeNode = ui.makeNode;
+  ui.makeNode = (...args)=>{
+    const added = makeNode(...args);
+    Object.assign(added.node.FCell.geometry,start);
+    return added;
+  };
+  const result = await run(ui,'add_reference',{connection_id:local.data.connection_id});
+  const geometry = ui.nodes.at(-1).FCell.geometry;
+  assert.partialDeepStrictEqual(geometry,expected??start);
+  assert.partialDeepStrictEqual(existing.FCell.geometry,start);
+  if (expected) assert.equal(result.status,'SUCCEEDED');
+  else {
+    assert.equal(result.status,'AMBIGUOUS');
+    assert.equal(result.error.code,'XSD_SCENARIO_UNCONFIRMED');
+  }
+  restored();
+});
+
 function connect(ui,from,to) {
   const edge = {FGuid:'edge-'+from.FGuid+'-'+to.FGuid,FCell:{edge:true},FSourcePort:from,FTargetPort:to};
   ui.links.push(edge);
@@ -187,7 +218,8 @@ function connect(ui,from,to) {
 }
 
 function wireUi(ui, dialogTid='msgbox-9') {
-  const hit = (x,y)=>[...ui.shapes].find(([,el])=>el===ui.document.elementFromPoint(x,y))?.[0];
+  const hitTest = ui.document.elementFromPoint.bind(ui.document);
+  const hit = (x,y)=>[...ui.shapes].find(([,el])=>el===hitTest(x,y))?.[0];
   const port = cell=>ui.nodes.flatMap(node=>node.FPorts[0].FCollection).find(port=>port.FCell===cell);
   const handler = {marker:{}};
   ui.graph.connectionHandler = handler;
@@ -255,7 +287,9 @@ function wireUi(ui, dialogTid='msgbox-9') {
   return {handler,validate,moves,presses,releases};
 }
 
-for (const mode of ['stationary','shifted','shifted without a marker']) test(`link_xsd waits for the exact marker on a ${mode} target`,async ()=>{
+for (const mode of ['stationary','shifted','shifted without a marker','stationary under the drag icon',
+  'shifted under the drag icon']) test(`link_xsd waits for the exact marker on a ${mode} target`,async t=>{
+  t.mock.timers.enable({apis:['Date']});
   const ui = scenario(), {handler,validate,moves,presses,releases} = wireUi(ui);
   const {node} = ui.makeNode('schema');
   const from = node.FPorts[0].FCollection[0];
@@ -265,7 +299,17 @@ for (const mode of ['stationary','shifted','shifted without a marker']) test(`li
     return {x:x+width/2,y:y+height/2};
   };
   const start = center(from), original = center(to);
-  const shifted = mode!=='stationary', missingMarker = mode==='shifted without a marker';
+  const shifted = mode.startsWith('shifted'), missingMarker = mode==='shifted without a marker';
+  if (mode.endsWith('drag icon')) {
+    const icon = ui.addElement(ui.canvas,'div',{});
+    icon.rect = {x:0,y:0,width:0,height:0};
+    handler.selectedIcon = {node:icon};
+    const hit = ui.document.elementFromPoint.bind(ui.document);
+    ui.document.elementFromPoint = (x,y)=>{
+      const current = center(to);
+      return ui.graph.isMouseDown && x===current.x && y===current.y ? icon : hit(x,y);
+    };
+  }
   ui.validateConnection = ()=>{};
   let polls = 0;
   ui.page.waitForTimeout = async wait=>{
@@ -279,10 +323,10 @@ for (const mode of ['stationary','shifted','shifted without a marker']) test(`li
       const {x,y} = center(to);
       if (moves.at(-1).x===x && moves.at(-1).y===y) handler.marker.validState = {cell:to.FCell};
     }
-    if (polls>2 && !handler.marker.validState) await new Promise(resolve=>setTimeout(resolve,wait));
+    t.mock.timers.tick(wait);
   };
   const linked = await run(ui,'link_xsd',{source_node_id:'schema',target_node_id:'xml'});
-  assert.equal(linked.status,missingMarker?'NOT_APPLIED':'SUCCEEDED');
+  assert.equal(linked.status,missingMarker?'NOT_APPLIED':'SUCCEEDED',JSON.stringify({linked,polls,moves,pressed:presses.length,released:releases.length}));
   assert.deepEqual(presses,[from]);
   assert.deepEqual(moves,[start,original,...(shifted?[center(to)]:[]),...(missingMarker?[start]:[])]);
   if (missingMarker) {
@@ -294,6 +338,7 @@ for (const mode of ['stationary','shifted','shifted without a marker']) test(`li
     return;
   }
   assert.deepEqual(releases,[{port:to,validation:true,marker:{cell:to.FCell}}]);
+  assert.equal(ui.links.length,1);
   assert.equal(ui.links[0].FTargetPort,to);
 });
 
@@ -548,6 +593,47 @@ function wizard(ui, useBase, onExecute) {
   return {node,settings,replaceBase,moves};
 }
 
+for (const mode of ['file_ops','settings.files']) test(`update_node refuses over 400 steps from ${mode}`,async t=>{
+  t.mock.timers.enable({apis:['Date']});
+  const ui = scenario(), {settings,moves} = wizard(ui,false);
+  const original = Array.from({length:30},(_,index)=>({path:`schema-${index}.xsd`,path_mode:'relative'}));
+  settings.files = original;
+  const args = mode==='file_ops'
+    ? {file_ops:Array.from({length:14},()=>({op:'move',index:0,to_index:29}))}
+    : {settings:{files:original.toReversed()}};
+  const result = await run(ui,'update_node',{node_id:'derived',...args});
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.error.code,'XSD_SCENARIO_UNAVAILABLE');
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.strictEqual(settings.files,original);
+  assert.deepEqual(moves,[]);
+  if (mode==='file_ops') assert.equal(ui.evaluations??0,0);
+});
+
+for (const [action,state] of [
+  ['read_node','mnsActive'],['update_node','mnsActive'],
+  ['read_node','mnsVendorMalfunction'],['update_node','mnsVendorMalfunction'],
+]) test(`${action} refuses ${state} before SetNode`,async t=>{
+  t.mock.timers.enable({apis:['Date']});
+  const ui = scenario(), {node} = wizard(ui,false);
+  ui.page.waitForTimeout = async wait=>t.mock.timers.tick(wait);
+  const {TBGModelNodeStatus:statuses} = ui.globals.bg;
+  statuses.mnsVendorMalfunction = 5;
+  node.data.Status = Promise.resolve(statuses[state]);
+  const originalSetNode = ui.controller.SetNode;
+  let openings = 0;
+  ui.controller.SetNode = (...args)=>{
+    openings++;
+    return originalSetNode(...args);
+  };
+  const args = action==='update_node'?{finish:'execute'}:{};
+  const result = await run(ui,action,{node_id:'derived',...args});
+  assert.equal(openings,0);
+  assert.partialDeepStrictEqual(result,{status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,
+    error:{code:'XSD_SCENARIO_UNAVAILABLE'}});
+});
+
 for (const visible of [true,false]) test('read_node reports the real base-storage header icon '+visible,async ()=>{
   const ui = scenario();
   wizard(ui,visible);
@@ -560,7 +646,7 @@ for (const visible of [true,false]) test('read_node reports the real base-storag
   assert.equal(ui.controller.FController,ui.model);
 });
 
-test('derived wizard stages edits, reorders with buttons, executes, and returns from ViewsForm',async ()=>{
+test('derived wizard stages edits, reorders with buttons, returns from ViewsForm, and executes',async ()=>{
   const ui = scenario(), {settings,moves} = wizard(ui,true);
   const node_id = 'derived';
   const patch = await run(ui,'update_node',{node_id,refresh_title:true,settings:{label_mode:'custom',comment:'Local'},
@@ -577,13 +663,13 @@ test('derived wizard stages edits, reorders with buttons, executes, and returns 
   assert.deepEqual(patch.output.settings.files,expected);
   assert.deepEqual(settings.files,expected);
   assert.deepEqual(moves,['btnDown']);
-  const execute = await run(ui,'update_node',{node_id,finish:'execute'});
-  assert.equal(execute.status,'SUCCEEDED');
-  assert.deepEqual(execute.output.output_status,{value:1,name:'active'});
   const view = await run(ui,'view_node',{node_id});
   assert.equal(view.status,'SUCCEEDED');
   assert.equal(view.output.viewed,true);
   assert.equal(ui.controller.FController,ui.model);
+  const execute = await run(ui,'update_node',{node_id,finish:'execute'});
+  assert.equal(execute.status,'SUCCEEDED');
+  assert.deepEqual(execute.output.output_status,{value:1,name:'active'});
 });
 
 for (const [id,nodeStatus,outputStatus] of [
@@ -707,16 +793,21 @@ test('finish execute accepts a blocking mask observed after the wizard closed',a
 test('finish execute times out when the wizard closes but execution never starts',async t=>{
   t.mock.timers.enable({apis:['Date']});
   const ui = scenario();
-  let close, polls = 0;
+  let close, closedAt, polls = 0;
   wizard(ui,false,(_node,leave)=>{close = leave;});
   ui.page.waitForTimeout = async wait=>{
-    if (++polls===3) close();
+    if (++polls===3) {
+      close();
+      assert.equal(ui.controller.FController,ui.model);
+      closedAt = Date.now();
+    }
     t.mock.timers.tick(wait);
   };
   const result = await run(ui,'update_node',{node_id:'derived',finish:'execute'});
   assert.equal(result.status,'AMBIGUOUS');
   assert.equal(result.error.code,'XSD_SCENARIO_UNCONFIRMED');
   assert.equal(result.effect_possible,true);
+  assert.ok(closedAt<Date.now() && polls>3);
   assert.equal(ui.controller.FController,ui.model);
 });
 
