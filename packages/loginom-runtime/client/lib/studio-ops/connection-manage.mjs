@@ -239,19 +239,20 @@ async function runManage(page, task, runtime, poll, _evaluate, surface, receipt,
     await until(() => read('selected'));
   };
   const menu = async (fromBackground = false) => {
-    await until(async () => {
+    // ExtJS buffers menu clicks for 250 ms.
+    await poll(page, deadline(), async () => {
       if (await read('menuOpened')) return true;
       if (fromBackground) {
         const background = await read('background');
         if (!background) return false;
         await read('arm', 'menu');
-        await page.locator(background).dispatchEvent('contextmenu', { button: 2, bubbles: true });
+        await page.locator(background).dispatchEvent('contextmenu', { button: 2, bubbles: true, cancelable: true });
       } else {
         if (!await read('row')) return false;
         await step('row', null, { options: { button: 'right' }, arm: 'menu' });
       }
       return read('menuOpened');
-    });
+    }, fromBackground ? { intervalMs: 260 } : undefined);
   };
   const close = async () => {
     for (let i = 0; i < 3; i++) {
@@ -533,7 +534,8 @@ function openSurface(task, runtime, guid, sensitive, access, statuses, publicNam
       }
       return true;
     }
-    const menu = selectOne(ui.exact('mn'));
+    const menu = overlay.menus.length === 1 && /^mn(?:-\d+)?$/.test(tid(overlay.menus[0]))
+      ? overlay.menus[0] : null;
     const form = root && selectOne(ui.all('[data-tid$=";ConnectionsViewWizard;SelectVisibilityForm"]'));
     const formCmp = ui.native(form);
     const normal = globalThis.Ext.Msg, error = errorBox();
@@ -559,7 +561,7 @@ function openSurface(task, runtime, guid, sensitive, access, statuses, publicNam
       return ui.native(button) && (!caption || ui.text(button) === caption) ? selector(button) : null;
     };
     if (phase === 'dismiss') {
-      if (menuOpened && menu && overlay.menus.length === 1 && overlay.menus[0] === menu) ui.native(menu)?.hide?.();
+      if (menuOpened && menu) ui.native(menu)?.hide?.();
       if (promptOwned && clearExcept(prompt)) return selector(within(prompt, 'btnCancel'));
       if (boxOwned && expected === 'entry') {
         const publicNamePattern = /^[A-Za-z_][A-Za-z0-9_]{0,127}(?![\s\S])/.source;
@@ -652,11 +654,10 @@ const label = task.workflowRef.navigation_path.at(-2)?.label;
       const input = ui.native(field)?.inputEl?.dom ?? field;
       return value === 'txt' ? selector(input) : input?.value === new_label ? msgControl('ok', 'OK') : null;
     }
-    if (phase === 'menuOpened') return menuOpened && overlay.menus.length === 1 && overlay.menus[0] === menu;
+    if (phase === 'menuOpened') return menuOpened && Boolean(menu);
     if (phase === 'menuItem') {
-      if (!menuOpened || !menu || overlay.menus.length !== 1 || overlay.menus[0] !== menu
-        || overlay.dialogs.length || overlay.blockingMasks.length || !ready()) return null;
-      const el = selectOne(ui.exact('mn;' + value)), cmp = ui.native(el);
+      if (!menuOpened || !menu || overlay.dialogs.length || overlay.blockingMasks.length || !ready()) return null;
+      const el = selectOne(ui.exact(tid(menu) + ';' + value, menu)), cmp = ui.native(el);
       if (!cmp || !selectionMatches(selectedRecords(view))) return null;
       if (value === 'btnToggleGenerateTitleMode' && (cmp.checked !== false || target.record.data.GeneratedTitle !== false)) return null;
       if (value === 'btnDeactivateAll' && ui.text(el) !== 'Деактивировать все') return null;
@@ -690,8 +691,11 @@ const label = task.workflowRef.navigation_path.at(-2)?.label;
             if (component) {
               ui.need(globalThis.bg.IBGReferenceNodeComponent && typeof globalThis.safeCast === 'function', 'Reference lookup unavailable');
               const ref = await globalThis.safeCast(component, globalThis.bg.IBGReferenceNodeComponent);
-              if (ref) source = await (await ref.Engine)?.ReferencedNode;
-              if (ref && source == null) consumers.incomplete = true;
+              if (ref) {
+                const engine = await ref.Engine;
+                source = engine ? await engine.ReferencedNode : undefined;
+                if (source === undefined) consumers.incomplete = true;
+              }
             }
           }
           const id = await cardGuid(source);
@@ -744,9 +748,11 @@ const label = task.workflowRef.navigation_path.at(-2)?.label;
       return true;
     }
     if (phase === 'selected') return selectionMatches(selectedRecords(view));
-    if (phase === 'background') return action === 'batch_reset_label' && selectedTargets.length <= 1
-      && selectionMatches(selectedRecords(view))
-      && selector(selectOne(ui.exact(prefix + ';ConnectionsViewWizard;cntTile;ListView', root)));
+    if (phase === 'background') {
+      if (action !== 'batch_reset_label' || selectedTargets.length > 1 || !selectionMatches(selectedRecords(view))) return null;
+      const bgEl = render.el?.dom ?? list.el?.dom;
+      return bgEl && root.contains(bgEl) && selector(bgEl);
+    }
     if (phase === 'row') {
       const row = selectedTargets[0];
       if (!row || !inStore(row)) return null;

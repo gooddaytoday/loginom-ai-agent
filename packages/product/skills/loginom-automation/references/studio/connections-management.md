@@ -44,6 +44,7 @@ duplicate identifier (`CONNECTION_PUBLIC_NAME_INVALID`,
 `CONNECTION_PUBLIC_NAME_DUPLICATE`) or hide the field
 (`CONNECTION_PUBLIC_NAME_UNAVAILABLE`). `read_access` reports
 `public_name_available` and returns null for an unavailable name.
+Call `read_access` before supplying `public_name` and omit it when `public_name_available` is false.
 
 For `test` and `batch_test`, use local memory
 or blank SQLite, local XSD, or a blank external card. The tool reads the SQLite

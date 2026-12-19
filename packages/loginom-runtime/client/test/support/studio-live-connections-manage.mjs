@@ -29,6 +29,7 @@ export async function smokeConnectionManagement() {
     const first = await create(1, 'Batch smoke first');
     const second = await create(2, 'Batch smoke second');
     const neighbor = await create(3, 'Batch smoke neighbor');
+    const neighborTarget = { connection_id: neighbor.connection_id };
     const target = { connection_id: first.connection_id };
     const pair = { connection_ids: [second.connection_id, first.connection_id] };
     const tested = await manage('test-pair', 'batch_test', { labels: ['Batch smoke second', 'Batch smoke first'] },
@@ -44,6 +45,11 @@ export async function smokeConnectionManagement() {
     const reset = await manage('reset-pair', 'batch_reset_label', pair);
     assert.deepEqual(reset.connections.map(row => row.connection_id), pair.connection_ids);
     assert.ok(reset.connections.every(row => row.generated_title && row.label_redacted));
+    const resetOne = await manage('reset-neighbor', 'batch_reset_label', { connection_ids: [neighbor.connection_id] });
+    assert.deepEqual(resetOne.connections.map(row => [row.connection_id, row.generated_title, row.label_redacted]),
+      [[neighbor.connection_id, true, true]]);
+    await manage('rename-neighbor', 'rename', { ...neighborTarget, new_label: 'Batch smoke manual neighbor' },
+      { generated_title: false });
     const resetAll = await manage('reset-all', 'batch_reset_label', { all: true });
     assert.deepEqual(new Set(resetAll.connections.map(row => row.connection_id)),
       new Set([...pair.connection_ids, neighbor.connection_id]));
@@ -68,6 +74,8 @@ export async function smokeConnectionManagement() {
     assert.deepEqual(new Set(deleted.deleted_ids), new Set(pair.connection_ids));
     const remaining = await manage('remaining-inventory', 'list', {});
     assert.deepEqual(remaining.connections.map(row => row.connection_id), [neighbor.connection_id]);
+    await manage('delete-neighbor-after-force-delete', 'delete', { ...neighborTarget, confirm_delete: true },
+      { ...neighborTarget, deleted: true, package_saved: false });
     return passed;
   });
 }
