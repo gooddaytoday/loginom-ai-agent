@@ -211,8 +211,12 @@ async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt,pl
           const plan = planFiles(initial.settings.files,request,maxFileSteps);
           await call('wizard_fields',{settings:request.settings??{}});
           for (const edit of plan.steps) {
-            await wait('file_edit',{edit});
-            if (edit.path!==undefined) await wait('file_accept',{edit});
+            const point = await wait('file_edit',{edit});
+            if (edit.op==='remove') {
+              await page.mouse.move(point.x,point.y);
+              const icon = await wait('file_remove_point',{edit});
+              await page.mouse.click(icon.x,icon.y);
+            } else if (edit.path!==undefined) await wait('file_accept',{edit});
             await wait('wizard_read',{files:edit.expected});
           }
           if (request.refresh_title) await call('wizard_button',{name:'trg_trgReturnDefaultConnectionTitle'});

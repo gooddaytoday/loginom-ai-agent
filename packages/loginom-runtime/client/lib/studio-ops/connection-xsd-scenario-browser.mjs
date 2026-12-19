@@ -14,8 +14,8 @@ export async function xsdScenarioSurface(rt,args) {
   const portName = port=>tag(drawing(port))?.split(';').at(-1);
   const outputPort = node=>ports(node).find(port=>port.FType===1 && port.FSubType===6
     && (port.FPortIndex===0 || portName(port)===outputName));
-  const controls = node=>ports(node).find(port=>port.FType===0 && (port.FSubType===4
-    || port.FName==='ControlVariables' || portName(port)==='Input_ControlVar'));
+  const controls = node=>ports(node).find(port=>port.FType===0 && (port.FSubType===3 || port.FSubType===4
+    || port.FName==='ControlVariables' || /^Input_(?:Var-\d+|ControlVar)$/.test(portName(port)??'')));
   const modelNode = node=>node.GetData?.()??node.data;
   const lastActivationErrorTime = async data=>{
     if (typeof data.GetLastActivateExceptionInfo!=='function' || typeof Out!=='function') return null;
@@ -26,13 +26,16 @@ export async function xsdScenarioSurface(rt,args) {
   };
   const isXsd = node=>node?.FIconCls===xsdIcon && Boolean(outputPort(node));
   const isDerived = node=>{
-    const Inherited = globalThis.mx?.node?.GenericInheritedNode;
-    return Boolean(controls(node) || Inherited && node instanceof Inherited || prepare.xsdDerivedNodes?.has(node));
+    const {InheritedNode,GenericInheritedNode} = globalThis.mx?.node??{};
+    return Boolean(controls(node) || node?.constructor?.name==='InheritedNode'
+      || InheritedNode && node instanceof InheritedNode || GenericInheritedNode && node instanceof GenericInheritedNode
+      || prepare.xsdDerivedNodes?.has(node));
   };
   const canvas = ()=>visible(graph?.container) && tag(graph.container)===prefix+';ModelForm;cmpDiagram';
   const status = (value, enumeration, fallback='unconfigured')=>{
     need(Number.isInteger(value),'XSD_SCENARIO_UNCONFIRMED');
-    const key = String(enumeration?.[value]??Object.keys(enumeration??{}).find(name=>enumeration[name]===value)??'');
+    const key = String(enumeration?.[value]
+      ??Object.getOwnPropertyNames(enumeration??{}).find(name=>enumeration[name]===value)??'');
     const name = /error|malfunction|invalid/i.test(key)?'error':/unconfigured|not.*config|notready|undefined/i.test(key)?'unconfigured'
       : /configured|inactive|ready/i.test(key)?'configured':/active/i.test(key)?'active':fallback;
     return {value,name};
@@ -148,10 +151,11 @@ export async function xsdScenarioSurface(rt,args) {
     return button;
   };
   const suffix = (root,name)=>root && one(all('[data-tid]',root).filter(element=>tag(element)?.endsWith(';'+name)),name);
-  const picker = wizard && state.pickerRequested ? one(exact('OpenDialogForm')) : null;
+  const picker = wizard && state.pickerRequested ? one(exact('OpenDialogForm').filter(visible)) : null;
   const wizardReady = (dialog=wizard)=>wizard && !classifyOverlays({ownedWizard:wizard,expectedModal:dialog}).hasBlockingOverlay;
   const field = (root,name)=>native(suffix(root,name));
   const setValue = (component,value)=>{
+    if (component?.getValue?.()===value) return;
     need(enabled(component?.el?.dom) && !component.readOnly && typeof component.setValue==='function',
       'XSD_SCENARIO_UNAVAILABLE');
     component.setValue(value);
@@ -205,9 +209,16 @@ export async function xsdScenarioSurface(rt,args) {
     if (!clear() || !onScenario) return null;
     const palette = state.palette;
     if (palette) {
-      for (const record of [...palette.expanded].reverse()) if (record.isExpanded()) record.collapse(false);
+      const view = palette.tree.getView?.();
+      const origAnimate = view?.animate;
+      try {
+        if (origAnimate !== undefined) view.animate = false;
+        for (const record of [...palette.expanded].reverse()) if (record.isExpanded()) record.collapse(false);
+      } finally {
+        if (origAnimate !== undefined) view.animate = origAnimate;
+      }
       if (palette.activeSection && collapsed(palette.activeSection)) palette.activeSection.expand(false);
-      if (palette.sectionClosed && !collapsed(palette.section)) palette.section.collapse(null,false);
+      else if (palette.sectionClosed && !collapsed(palette.section)) palette.section.collapse(null,false);
       if (palette.accordionClosed && !collapsed(palette.accordion)) palette.accordion.collapse(null,false);
       if (palette.filter?.getValue()!==palette.filterValue) palette.filter.setValue(palette.filterValue);
       if (collapsed(palette.section)!==palette.sectionClosed || collapsed(palette.accordion)!==palette.accordionClosed
@@ -253,7 +264,8 @@ export async function xsdScenarioSurface(rt,args) {
         const [group,module] = parents;
         const local = branchLabel(group)==='Текущий модуль';
         const connection = data.node??data.Data;
-        const candidate = data.connection_id??await connection?.Guid??await (await connection?.FConnectionNode)?.Guid
+        const candidate = data.connection_id??await data.modelNode?.Guid
+          ??await connection?.Guid??await (await connection?.FConnectionNode)?.Guid
           ??data.connectionGuid??data.Guid??data.FGuid??data.id;
         const guid = typeof candidate==='string' && /^\{?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}?$/i.test(candidate)
           ? candidate.replace(/[{}]/g,'').toLowerCase() : null;
@@ -277,8 +289,11 @@ export async function xsdScenarioSurface(rt,args) {
     }
     need(requireSession({writable:task.writable,allowNested:true}).model===model && palette.tree.getStore().getRoot()===root,
       'XSD_SCENARIO_UNCONFIRMED');
-    if (action==='list_palette') return {connections:rows.map(({row})=>row)};
-    const selected = rows.filter(({row})=>['connection_id','label','package_name','module_name']
+    const localIds = new Set(rows.filter(({row})=>row.scope==='current_module').map(({row})=>row.connection_id));
+    const connections = rows.filter(({row})=>row.scope==='current_module'
+      || !(row.connection_id && localIds.has(row.connection_id)));
+    if (action==='list_palette') return {connections:connections.map(({row})=>row)};
+    const selected = connections.filter(({row})=>['connection_id','label','package_name','module_name']
       .every(field=>request[field]===undefined || row[field]===(field==='connection_id'
         ? request[field].replace(/[{}]/g,'').toLowerCase() : request[field])));
     need(selected.length===1,selected.length?'XSD_PALETTE_AMBIGUOUS':'XSD_PALETTE_NOT_FOUND');
@@ -536,7 +551,8 @@ export async function xsdScenarioSurface(rt,args) {
     const {controller,app} = session;
     const nodeStatus = await data?.Status;
     const {mnsActive,mnsVendorMalfunction} = globalThis.bg?.TBGModelNodeStatus ?? {};
-    need(Number.isInteger(nodeStatus) && nodeStatus!==mnsActive && nodeStatus!==mnsVendorMalfunction
+    need(Number.isInteger(nodeStatus) && Number.isInteger(mnsActive) && Number.isInteger(mnsVendorMalfunction)
+      && nodeStatus!==mnsActive && nodeStatus!==mnsVendorMalfunction
       && await data.VendorModified!==true && await data.Locked!==true,'XSD_SCENARIO_UNAVAILABLE');
     const binding = await controller.NodeMapping(data);
     const ownerTree = binding?.MapNode, record = binding?.Node, type = app.MapTreeNodeType?.Wizard;
@@ -587,7 +603,7 @@ export async function xsdScenarioSurface(rt,args) {
     if (comment!==undefined) setValue(field(wizard,'fldDescription'),comment);
     return true;
   }
-  if (step==='wizard_read' || step==='file_edit') {
+  if (['wizard_read','file_edit','file_remove_point'].includes(step)) {
     if (!wizardReady()) return null;
     state.pickerRequested = false;
     const gridRoot = suffix(wizard,'grdXsdFiles');
@@ -615,6 +631,19 @@ export async function xsdScenarioSurface(rt,args) {
       const absolute = kind===undefined ? /^[\\/]|^[A-Za-z]:[\\/]/.test(path) : String(kind)==='0';
       return {path,path_mode:absolute?'absolute':'relative'};
     });
+    if (step==='file_remove_point') {
+      const {record,grid: owner} = state.fileRemoval;
+      const selection = grid.getSelectionModel?.()?.getSelection?.();
+      need(grid===owner && items[args.edit.index]===record && selection?.length===1 && selection[0]===record,
+        'XSD_SCENARIO_UNCONFIRMED');
+      const view = grid.getView(), row = view.getNode(record);
+      if (!row || view.getRecord(row)!==record) return null;
+      const column = one(columns.filter(col=>col.itemId==='colRemoveFile'),'XSD remove column');
+      const rendered = column && view.getCell?.(record,column);
+      const cell = rendered?.dom??rendered;
+      if (!cell || !row.contains(cell)) return null;
+      return hitPoint(one(all('.x-action-col-icon',cell),'remove file icon'));
+    }
     if (step==='file_edit') {
       const {edit} = args, {op,index} = edit;
       if (op!=='add') {
@@ -624,9 +653,10 @@ export async function xsdScenarioSurface(rt,args) {
         need(selection.getSelection()?.length===1 && selection.getSelection()[0]===record,'XSD_SCENARIO_UNCONFIRMED');
         if (op==='remove') {
           const view = grid.getView(), row = view.getNode(record);
-          const cell = suffix(row,'colRemoveFile');
-          need(row && view.getRecord(row)===record,'XSD_SCENARIO_UNAVAILABLE');
-          return click(one(all('.x-action-col-icon',cell??row),'remove file icon')??cell);
+          if (!row || view.getRecord(row)!==record) return null;
+          const point = hitPoint(row);
+          if (point) state.fileRemoval = {record,grid};
+          return point;
         }
       }
       const name = {add:'btnAdd',edit:'btnEdit',up:'btnUp',down:'btnDown'}[op];

@@ -7,6 +7,8 @@ import {createStudioFixture} from './support/studio-fixture.mjs';
 
 const tool = 'dock_connection_xsd_scenario';
 const ids = {document_id:'doc-1',workflow_id:'wf-1'};
+class InheritedNode {}
+class ConnectionReference {}
 
 async function run(fixture, action, args = {}) {
   const op = findStudioOp(tool);
@@ -79,6 +81,11 @@ function scenario(options) {
     };
     if (icon==='bg-vendor-icon-xsdfilesconnection') port('Output_Connection-0','Connection',1,6).FStatus=0;
     if (kind==='derived') port('Input_ControlVar','ControlVariables',0,4);
+    if (kind==='studio-derived') {
+      Object.setPrototypeOf(node,InheritedNode.prototype);
+      port('Input_Var-0','Variables',0,3);
+    }
+    if (kind==='reference') Object.setPrototypeOf(node,ConnectionReference.prototype);
     return {node,element,port};
   };
   function button(root,tid,text,click,{disabled=false}={}) {
@@ -100,7 +107,7 @@ function scenario(options) {
     else if (options?.clickCount===2) el.dblclick?.();
     else el.click?.();
   }};
-  ui.globals.bg.TBGModelNodeStatus = {mnsConfigured:2,mnsError:3,mnsActive:4};
+  ui.globals.bg.TBGModelNodeStatus = {mnsConfigured:2,mnsError:3,mnsActive:4,mnsVendorMalfunction:5};
   ui.globals.bg.TBGModelPortStatus = {mpsInactive:0,mpsActive:1,mpsError:2};
   ui.page.mouse = mouse;
   ui.page.keyboard = {async press(key) {
@@ -135,7 +142,7 @@ function palette(ui) {
     row.contextmenu = ()=>{
       ui.menu('mn-3',{
         mniAddConnectionReferenceNode:()=>ui.makeNode('reference-'+i),
-        mniAddConnectionInheritedNode:()=>ui.makeNode('derived-'+i,'derived'),
+        mniAddConnectionInheritedNode:()=>ui.makeNode('derived-'+i,'studio-derived'),
       });
     };
     rows.set(r,row);
@@ -153,8 +160,79 @@ function palette(ui) {
     assert.equal(other.collapsed,false);
     assert.ok([current,base,module].every(r=>!r.isExpanded()));
   };
-  return {local,restored};
+  return {local,external,current,module,section,other,restored};
 }
+
+test('palette restores an animated tree and reopens the original accordion section once',async ()=>{
+  const ui = scenario(), {current,section,other,restored} = palette(ui);
+  const tree = ui.model.Items.pnlConnections, view = {...tree.getView(),animate:true};
+  tree.getView = ()=>view;
+  const collapse = current.collapse;
+  current.collapse = recursive=>{
+    assert.equal(view.animate,false);
+    collapse(recursive);
+  };
+  const collapseSection = section.collapse.bind(section);
+  let reopening = false;
+  section.collapse = ()=>{
+    assert.equal(reopening,false,'the accordion already owns the collapse');
+    collapseSection();
+  };
+  section.expand = ()=>{section.collapsed=false;other.collapsed=true;};
+  other.expand = ()=>{
+    reopening = true;
+    other.collapsed = false;
+    // ExtJS may update the collapsed flag after the expand command returns.
+  };
+  ui.page.waitForTimeout = async ()=>{if (reopening) collapseSection();};
+
+  assert.equal((await run(ui,'list_palette')).status,'SUCCEEDED');
+  assert.equal(view.animate,true);
+  restored();
+});
+
+test('palette restores animation even when a branch collapse throws',async ()=>{
+  const ui = scenario(), {module} = palette(ui);
+  const tree = ui.model.Items.pnlConnections, view = {...tree.getView(),animate:true};
+  tree.getView = ()=>view;
+  const duringCollapse = [];
+  module.collapse = ()=>{
+    duringCollapse.push(view.animate);
+    throw Error('TreeView collapse failed');
+  };
+  const result = await run(ui,'list_palette');
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.deepEqual(duringCollapse,[false,false]);
+  assert.equal(view.animate,true);
+});
+
+for (const shadow of [true,false]) test(`palette ${shadow?'deduplicates the current module shadow':'keeps a different GUID with the same label'}`,async ()=>{
+  const ui = scenario(), {local,external,restored} = palette(ui);
+  const localId = local.data.connection_id, externalId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  delete local.data.connection_id;
+  local.data.modelNode = {Guid:Promise.resolve(localId)};
+  external.data.modelNode = {Guid:Promise.resolve(shadow?localId:externalId)};
+
+  const listed = await run(ui,'list_palette');
+  const expected = [{label:'Schema',scope:'current_module',connection_id:localId}];
+  if (!shadow) expected.push({label:'Schema',scope:'external_package',connection_id:externalId,
+    package_name:'Base package',module_name:'Shared module'});
+  assert.deepEqual(listed.output.connections,expected);
+  const reference = await run(ui,'add_reference',{label:'Schema'});
+  if (shadow) {
+    assert.equal(reference.status,'SUCCEEDED');
+    assert.equal(reference.output.node_id,'reference-0');
+    const derived = await run(ui,'add_derived',{connection_id:localId});
+    assert.equal(derived.status,'SUCCEEDED');
+    assert.equal(derived.output.node_id,'derived-0');
+    assert.equal(derived.output.has_control_variables_port,true);
+  } else {
+    assert.equal(reference.status,'NOT_APPLIED');
+    assert.equal(reference.error.code,'XSD_PALETTE_AMBIGUOUS');
+    assert.equal(ui.nodes.length,0);
+  }
+  restored();
+});
 
 test('palette lists current and external XSD cards and restores its original expansion',async ()=>{
   const ui = scenario({readOnly:true}), {restored} = palette(ui);
@@ -422,6 +500,26 @@ test('delete_node does not answer a message box outside the numeric msgbox names
   assert.equal(ui.document.querySelectorAll('.x-message-box').length,1);
 });
 
+test('cold inspection and linking recognize Studio InheritedNode and Input_Var-0',async ()=>{
+  const ui = scenario();
+  wireUi(ui);
+  const {node} = ui.makeNode('derived','studio-derived');
+  ui.makeNode('reference');
+  const hidden = ui.makeNode('inherited-without-control');
+  Object.setPrototypeOf(hidden.node,InheritedNode.prototype);
+  const variables = ui.makeNode('package-vars','variables','bg-vendor-icon-modelvariables');
+  variables.port('Output_Var-3','PackageVariables',1,3,3);
+  const inspection = await run(ui,'inspect_nodes');
+  assert.partialDeepStrictEqual(inspection.output.nodes,[
+    {node_id:'derived',node_kind:'derived',ports:['Output_Connection-0','ControlVariables']},
+    {node_id:'reference',node_kind:'reference',ports:['Output_Connection-0']},
+    {node_id:'inherited-without-control',node_kind:'derived',ports:['Output_Connection-0']},
+  ]);
+  const result = await run(ui,'link_control_variables',{source_node_id:'package-vars',target_node_id:node.FGuid});
+  assert.equal(result.status,'SUCCEEDED');
+  assert.equal(result.output.link.target_port,'Input_Var-0');
+});
+
 test('ControlVariables can be shown and linked, and exact XSD removals require the selected answer',async ()=>{
   const ui = scenario();
   wireUi(ui);
@@ -468,7 +566,7 @@ test('ControlVariables can be shown and linked, and exact XSD removals require t
   assert.ok(ui.nodes.includes(other.node) && ui.nodes.includes(target.node));
 });
 
-function wizard(ui, useBase, onExecute) {
+function wizard(ui, useBase, onExecute, {hidePicker=false,draftOnly=false}={}) {
   const xsd = ui.makeNode('derived','derived'), {node,element} = xsd;
   const settings = {label_mode:'auto',title:'Derived schema',comment:'',files:[{path:'base.xsd',path_mode:'relative'}]};
   const scenarioTree = {ParentNode:ui.workflow};
@@ -512,7 +610,8 @@ function wizard(ui, useBase, onExecute) {
     ui.controller.Node.data.node = wizardTree;
     field(root,'cbxConnectionTitleMode',draft.label_mode==='auto',value=>{draft.label_mode=value?'auto':'custom';});
     const label = field(root,'fldLabel',draft.title,value=>{draft.title=value;});
-    field(root,'fldDescription',draft.comment,value=>{draft.comment=value;});
+    const comment = field(root,'fldDescription',draft.comment,value=>{draft.comment=value;});
+    if (draftOnly) comment.disabled = true;
     ui.button(root,wizardTid+';trg_trgReturnDefaultConnectionTitle','Сброс',()=>label.setValue('Derived schema'));
     let selected;
     const columns = [];
@@ -524,33 +623,51 @@ function wizard(ui, useBase, onExecute) {
     const sel = {select:row=>{selected=row;},getSelection:()=>[selected]};
     const grid = ui.addElement(gridRoot,'div',{tid:gridRoot.getAttribute('data-tid')+';tbl',ext:{
       getStore:()=>store,getColumnManager:()=>({getColumns:()=>columns}),getSelectionModel:()=>sel,
-      getView:()=>({getNode:row=>row.el,getRecord:el=>rows.find(row=>row.el===el)}),
+      getView:()=>({getNode:row=>row.el,getRecord:el=>rows.find(row=>row.el===el),
+        getCell:(row,column)=>column.itemId==='colRemoveFile'?row.removeCell:null}),
     }});
+    root.rect = gridRoot.rect = grid.rect = {x:400,y:50,width:300,height:230};
     const head = ui.addElement(grid,'div',{tid:gridRoot.getAttribute('data-tid')+';colFileName',text:'Имя файла',
       className:useBase?'bg-gridheader-icon bg-usebasefilestorage-before':''});
     columns.push({itemId:'colFileName',text:'Имя файла',dataIndex:'FileName',el:{dom:head}});
+    columns.push({itemId:'colRemoveFile'});
+    ui.page.mouse.move = async (x,y)=>{
+      const hit = ui.document.elementFromPoint(x,y);
+      for (const row of rows) row.removeIcon.style.visibility = row.el.contains(hit)?'visible':'hidden';
+    };
     function sync() {
       for (const row of rows) row.el.remove();
       rows = draft.files.map(({path,path_mode},i)=>{
         const el = ui.addElement(grid,'div',{tid:'row-'+i});
-        ui.button(el,'row-'+i+';colRemoveFile','Удалить',()=>{draft.files.splice(i,1);sync();});
-        return {el,data:{FileName:path,PathKind:path_mode==='absolute'?0:1}};
+        el.rect = {x:415,y:75+i*26,width:270,height:24};
+        const removeCell = ui.addElement(el,'td');
+        removeCell.rect = {x:660,y:el.rect.y,width:25,height:24};
+        const removeIcon = ui.button(removeCell,null,'Удалить',()=>{draft.files.splice(i,1);sync();});
+        removeIcon.rect = removeCell.rect;
+        removeIcon.className = 'x-action-col-icon bg-hidable-gridicon';
+        removeIcon.style.visibility = 'hidden';
+        return {el,removeCell,removeIcon,data:{FileName:path,PathKind:path_mode==='absolute'?0:1}};
       });
     }
     const picker = index=>{
       const dialog = ui.addElement(ui.document.body,'div',{tid:'OpenDialogForm',className:'x-window',ext:{}});
       const saved = index===undefined?null:draft.files[index];
-      const pathKind = field(dialog,'cbbPathKind',saved?.path_mode==='absolute'?0:1);
+      const pathKind = field(dialog,'cbbPathKind',draftOnly || saved?.path_mode==='absolute'?0:1);
       const filename = field(dialog,'edtFileName',saved?.path??'');
+      if (draftOnly) {
+        pathKind.disabled = true;
+        if (saved) filename.disabled = true;
+      }
       field(dialog,'cbxFileType','xsd');
+      const closePicker = ()=>{if (hidePicker) dialog.style.display='none'; else dialog.remove();};
       ui.button(dialog,'OpenDialogForm;btnOpen','Открыть',()=>{
         const value = {path:filename.getValue(),path_mode:Number(pathKind.getValue())===0?'absolute':'relative'};
         if (index===undefined) draft.files.push(value);
         else draft.files[index]=value;
-        dialog.remove();
+        closePicker();
         sync();
       });
-      ui.button(dialog,'OpenDialogForm;btnCancel','Отмена',()=>dialog.remove());
+      ui.button(dialog,'OpenDialogForm;btnCancel','Отмена',closePicker);
     };
     const set = (id,text,handler)=>ui.button(root,wizardTid+';'+id,text,handler);
     set('btnAdd','Добавить',()=>picker());
@@ -630,6 +747,63 @@ for (const [action,state] of [
   const args = action==='update_node'?{finish:'execute'}:{};
   const result = await run(ui,action,{node_id:'derived',...args});
   assert.equal(openings,0);
+  assert.partialDeepStrictEqual(result,{status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,
+    error:{code:'XSD_SCENARIO_UNAVAILABLE'}});
+});
+
+test('WizrdMCF ignores hidden file pickers when adding and editing again',async ()=>{
+  const ui = scenario(), {settings} = wizard(ui,false,undefined,{hidePicker:true});
+  const result = await run(ui,'update_node',{node_id:'derived',file_ops:[
+    {op:'add',path:'add.xsd',path_mode:'relative'},
+    {op:'edit',index:0,path:'edited.xsd',path_mode:'relative'},
+  ]});
+  assert.equal(result.status,'SUCCEEDED');
+  assert.deepEqual(settings.files,[
+    {path:'edited.xsd',path_mode:'relative'},{path:'add.xsd',path_mode:'relative'},
+  ]);
+  assert.equal(ui.document.querySelectorAll('[data-tid="OpenDialogForm"]').filter(el=>el.style.display==='none').length,2);
+});
+
+test('WizrdMCF leaves unchanged disabled fields alone on an absolute-path draft',async ()=>{
+  const ui = scenario(), {settings} = wizard(ui,false,undefined,{draftOnly:true});
+  const file = {path:'/schema.xsd',path_mode:'absolute'};
+  const result = await run(ui,'update_node',{node_id:'derived',settings:{comment:''},file_ops:[
+    {op:'add',...file},{op:'edit',index:1,...file},
+  ]});
+  assert.equal(result.status,'SUCCEEDED');
+  assert.deepEqual(settings.files,[{path:'base.xsd',path_mode:'relative'},file]);
+});
+
+test('WizrdMCF removes a file using the icon revealed by hovering its row',async ()=>{
+  const ui = scenario(), {settings} = wizard(ui,false);
+  settings.files.push({path:'keep.xsd',path_mode:'relative'});
+  const result = await run(ui,'update_node',{node_id:'derived',file_ops:[{op:'remove',index:0}]});
+  assert.equal(result.status,'SUCCEEDED');
+  assert.deepEqual(settings.files,[{path:'keep.xsd',path_mode:'relative'}]);
+});
+
+test('WizrdMCF reads non-enumerable node and port status values from function enums',async ()=>{
+  const ui = scenario();
+  wizard(ui,false,(node,leave)=>{
+    node.data.Status=7;
+    node.FPorts[0].FCollection[0].FStatus=8;
+    leave();
+  });
+  ui.globals.bg.TBGModelNodeStatus = Object.defineProperties(function NodeStatus(){},{
+    mnsConfigured:{value:2},mnsActive:{value:7},mnsVendorMalfunction:{value:9},
+  });
+  ui.globals.bg.TBGModelPortStatus = Object.defineProperty(function PortStatus(){},'mpsActive',{value:8});
+  const result = await run(ui,'update_node',{node_id:'derived',finish:'execute'});
+  assert.equal(result.status,'SUCCEEDED');
+  assert.deepEqual(result.output.status,{value:7,name:'active'});
+  assert.deepEqual(result.output.output_status,{value:8,name:'active'});
+});
+
+for (const missing of ['mnsActive','mnsVendorMalfunction']) test(`WizrdMCF refuses to open when ${missing} is unknown`,async ()=>{
+  const ui = scenario();
+  wizard(ui,false);
+  delete ui.globals.bg.TBGModelNodeStatus[missing];
+  const result = await run(ui,'read_node',{node_id:'derived'});
   assert.partialDeepStrictEqual(result,{status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,
     error:{code:'XSD_SCENARIO_UNAVAILABLE'}});
 });
