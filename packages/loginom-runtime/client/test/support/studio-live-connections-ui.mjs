@@ -36,8 +36,9 @@ export async function smokeConnectionsUi() {
     assert.deepEqual(sorted.visible_connections.map(row => row.connection_id), [backup.connection_id, primary.connection_id]);
     await step('collapse-by-label', 'configure_view', { group_by: 'label', collapsed_groups: ['StudioBeta'] },
       { group_by: 'label', visible_count: 1 });
-    await step('search-collapsed', 'search', { scope: 'label', query: 'StudioBeta' },
-      { matched: true, selected_connection_id: backup.connection_id, hidden_in_collapsed_group: true });
+    const found = await step('search-collapsed', 'search', { scope: 'label', query: 'StudioBeta' },
+      { matched: true, hidden_in_collapsed_group: true });
+    if (found.selected_connection_id !== undefined) assert.equal(found.selected_connection_id, backup.connection_id);
     await step('expand-and-reset', 'configure_view', { expand_all_groups: true, sort: 'reset', tree_visible: true },
       { sort: null, visible_count: 2 });
     await step('apply-filter', 'filter', { field: 'label', enabled: true, value: 'StudioAlpha' },

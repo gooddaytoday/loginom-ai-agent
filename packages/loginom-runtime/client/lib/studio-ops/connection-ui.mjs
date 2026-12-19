@@ -83,6 +83,9 @@ function normalizeGuid(value) {
 
 function sensitive(value) {
   return /[/\\]|\b(?:https?|ftp|mailto|file|data):|\bwww\.|[^\s@]+@[^\s@]+|:\d{2,}\b|\b\d{1,3}(?:\.\d{1,3}){3}\b/iu.test(value)
+    || /[^\s:@]+:[^\s:@]+@|^\s*REST:\s*\S/iu.test(value)
+    || /(?:^|[^\p{L}\p{N}_])(?:auth(?:orization)?|key)\s*[:=]/iu.test(value)
+    || /(?:^|[^\p{L}\p{N}_.-])(?:localhost|[a-z0-9]+(?:[.-][a-z0-9]+)+):\w/iu.test(value)
     || /\b(?:[a-z0-9-]+\.)+(?:local|com|net|org|io|db|sqlite3?|lgp|lgx|xsd)\b/iu.test(value)
     || /(?:pass(?:word|wd)?|pwd|token|secret|(?:api|access|private)[ _-]?key|authorization|парол[ья]|токен|секрет|ключ|connection\s*string|строка\s*подключения)\s*[:=]|bearer\s+\S/iu.test(value);
 }
@@ -148,10 +151,12 @@ export const connectionUiOp = {
     const o = outcome.output;
     const allowed = [...Object.keys(scope), 'package_saved', ...Object.keys(outputFor[p.action])];
     const args = browserTask.parameters;
+    const labels = [o, ...(o.visible_connections ?? []), ...(o.groups ?? []), ...(o.palette ?? [])];
     if (o.document_id !== p.document_id || o.workflow_id !== p.workflow_id || o.action !== p.action || o.package_saved !== false
       || !outcome.cleanup_complete || (readable.includes(p.action) && outcome.effect_possible !== false)
       || requiredFor(p.action).some(name => !Object.hasOwn(o, name))
       || Object.keys(o).some(name => !allowed.includes(name))
+      || labels.some(item => Object.hasOwn(item, 'label') && sensitive(item.label))
       || (o.visible_connections && (o.visible_connections.length !== o.visible_count
         || o.visible_count + o.hidden_count !== o.total_count))
       || (args.connection_id && (o.connection_id ?? o.source_connection_id) !== normalizeGuid(args.connection_id))

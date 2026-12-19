@@ -16,7 +16,9 @@ export async function runConnectionUi(page, task, runtime, poll, _evaluate, bind
     if (await read(command, value) !== target || Date.now() >= end) throw Error('Studio control changed');
     if (arm) await read('arm', arm);
     if (edit) changed = true;
-    if (method === 'fill' || method === 'press') await locator[method](options, { timeout: end - Date.now() });
+    if (method === 'contextmenu') {
+      await locator.dispatchEvent('contextmenu', { button: 2, bubbles: true, cancelable: true }, { timeout: end - Date.now() });
+    } else if (method === 'fill' || method === 'press') await locator[method](options, { timeout: end - Date.now() });
     else await locator[method]({ ...options, timeout: end - Date.now() });
   };
   const button = (name, options) => click('button', name, options);
@@ -39,15 +41,16 @@ export async function runConnectionUi(page, task, runtime, poll, _evaluate, bind
     }
     await until('at', 'module');
   };
-  const openMenu = async (command, value, item, { edit, arm } = {}) => {
+  const openMenu = async (command, value, item, { edit, arm, method } = {}) => {
     for (let attempt = 0; attempt < 2; attempt++) {
-      await click(command, value, { options: { button: 'right' }, arm: 'menu' });
+      await click(command, value, { method, options: { button: 'right' }, arm: 'menu' });
       if (await read('menuOpened')) break;
       await page.waitForTimeout(260);
       if (await read('menuOpened')) break;
     }
     await click('menuItem', item, { edit, arm });
   };
+  const toggleInspector = arm => openMenu('listBackground', undefined, 'btnShowDescription', { method: 'contextmenu', arm });
   const readField = async (kind, field, setting) => {
     const filter = kind === 'filter';
     if (!await read('formOpen', kind)) await button(filter ? 'btnFilterConnections' : 'btnFindConnection', { arm: kind });
@@ -100,7 +103,7 @@ export async function runConnectionUi(page, task, runtime, poll, _evaluate, bind
       await click('cardRow', undefined, { arm: 'selection' });
       await until('selectedCard');
       if (!await read('inspectorOpen')) {
-        await openMenu('cardRow', undefined, 'btnShowDescription', { arm: 'restoreInspector' });
+        await toggleInspector('restoreInspector');
       }
       return { connection_id: selection.connection_id, properties: await until('properties') };
     },
@@ -195,7 +198,7 @@ export async function runConnectionUi(page, task, runtime, poll, _evaluate, bind
     if (handle) {
       try {
         await closeTransient();
-        if (await read('restoreInspector')) await openMenu('cardRow', undefined, 'btnShowDescription');
+        if (await read('restoreInspector')) await toggleInspector();
         if (await read('restoreCatalog')) await button('btnShowVendors');
         if (await read('at', 'list')) {
           await until('restoreExposure');
@@ -320,6 +323,17 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields) {
     node = view.getNode?.(record);
     return ui.visible(node) && grid.el?.dom?.contains(node) && view.getRecord?.(node) === record ? node : null;
   };
+  const withoutTreeAnimation = (tree, fn) => {
+    const render = tree.getView?.();
+    if (!render) return fn();
+    const animate = render.animate;
+    render.animate = false;
+    try {
+      return fn();
+    } finally {
+      render.animate = animate;
+    }
+  };
   const treeRows = tree => {
     const store = tree?.getStore?.(), root = store?.getRoot?.();
     if (!root || store.isLoading?.() || !Array.isArray(root.childNodes) || root.isLoaded?.() === false) return null;
@@ -327,10 +341,22 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields) {
     root.cascadeBy(record => { if (record !== root) rows.push(record); });
     return rows;
   };
+  const expandedTreeRows = tree => {
+    const rows = treeRows(tree);
+    if (!rows || rows.some(record => record.isLoading?.())) return null;
+    const branches = rows.filter(record => !(record.isLeaf?.() ?? record.data.leaf === true));
+    const collapsed = branches.filter(record => record.isExpanded?.() === false);
+    if (collapsed.length) {
+      withoutTreeAnimation(tree, () => {
+        for (const record of collapsed) record.expand(false);
+      });
+      return null;
+    }
+    return branches.some(record => record.isLoaded?.() === false) ? null : rows;
+  };
   const catalog = view => {
-    const tree = catalogTree(view), rows = treeRows(tree);
+    const rows = expandedTreeRows(catalogTree(view));
     if (!rows) return null;
-    if (rows.some(record => record.isLoading?.() || (!record.isLeaf?.() && record.isLoaded?.() === false))) return null;
     return rows.filter(record => record.isLeaf?.() ?? record.data.leaf === true).map(record => ({
       record, provider_name: treeText(record.data), family: treeText(record.parentNode.data),
       icon_cls: record.data.iconCls ?? record.data.IconCls,
@@ -427,18 +453,22 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields) {
     return typeof enabled === 'boolean' && typeof value === 'string' ? { field, enabled, value } : null;
   };
   const columnName = combo => combo?.getRawValue?.() || combo?.getValue?.()?.DisplayText;
-  const catalogLeaf = (tree, record) => {
+  const expandAncestors = (tree, record) => {
     const parents = [];
     for (let parent = record.parentNode; parent; parent = parent.parentNode) parents.unshift(parent);
     const collapsed = parents.find(parent => parent.isExpanded?.() === false);
-    if (collapsed) {
-      collapsed.expand(false);
-      return null;
-    }
+    if (!collapsed) return true;
+    if (!collapsed.isLoading?.()) withoutTreeAnimation(tree, () => collapsed.expand(false));
+    return false;
+  };
+  const catalogLeaf = (tree, record) => {
+    if (!expandAncestors(tree, record)) return null;
     const row = rowDom(tree, record);
     return row && (ending(row, ';TreeText') ?? row);
   };
   const jsonEqual = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const sortMatches = (actual, expected) => expected === 'reset' ? actual === null
+    : actual?.field === expected.field && actual?.direction === expected.direction;
   const portNames = node => {
     const graph = model.FDiagram.FmxGraph;
     return (node.FPorts ?? []).flatMap(group => group.FCollection ?? []).map(port => {
@@ -490,7 +520,7 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields) {
     if (group.isLoading?.()) return null;
     if (group.isLoaded?.() === false) {
       if (palette?.tree === tree && group.isExpanded?.() === false) palette.expanded.add(group);
-      group.expand(false);
+      withoutTreeAnimation(tree, () => group.expand(false));
       return null;
     }
     const candidates = [];
@@ -509,7 +539,9 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields) {
     if (command === 'restorePalette') {
       if (!palette) return true;
       if (palette.tree !== tree || palette.accordion !== accordion || palette.section !== section) return null;
-      for (const record of [...palette.expanded].reverse()) if (record.isExpanded?.()) record.collapse(false);
+      withoutTreeAnimation(tree, () => {
+        for (const record of [...palette.expanded].reverse()) if (record.isExpanded?.()) record.collapse(false);
+      });
       if (palette.active?.collapsed) palette.active.expand(false);
       if (palette.sectionClosed && !section.collapsed) section.collapse(null, false);
       if (palette.accordionClosed && !accordion.collapsed) accordion.collapse(null, false);
@@ -542,13 +574,26 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields) {
     const position = geometry(node), occupied = existing.map(geometry);
     ui.need([position, ...occupied].every(g => g && [g.x, g.y, g.width, g.height].every(Number.isFinite)),
       'Scenario geometry unavailable');
-    const free = (x, y) => occupied.every(r => x + position.width + 16 <= r.x || r.x + r.width + 16 <= x
-      || y + position.height + 16 <= r.y || r.y + r.height + 16 <= y);
+    const inBounds = value => value >= 64 && value <= 10000;
+    const free = (x, y) => inBounds(x) && inBounds(y)
+      && occupied.every(r => x + position.width + 16 <= r.x || r.x + r.width + 16 <= x
+        || y + position.height + 16 <= r.y || r.y + r.height + 16 <= y);
     if (free(position.x, position.y)) return true;
     const x = Math.ceil(Math.max(64, ...occupied.map(r => r.x + r.width + 32)) / 8) * 8;
     const y = Math.ceil(Math.max(64, ...occupied.map(r => r.y + r.height + 32)) / 8) * 8;
-    const next = [[x, Math.max(64, position.y)], [Math.max(64, position.x), y]]
-      .find(([nx, ny]) => nx <= 10000 && ny <= 10000 && free(nx, ny));
+    const clamp = value => Math.min(10000, Math.max(64, value));
+    let next = [[x, clamp(position.y)], [clamp(position.x), y]].find(([nx, ny]) => free(nx, ny));
+    if (!next) {
+      const columns = [64, ...occupied.map(r => r.x + r.width + 16)].filter(inBounds);
+      const rows = [64, ...occupied.map(r => r.y + r.height + 16)].filter(inBounds);
+      for (const ny of rows) {
+        const nx = columns.find(nx => free(nx, ny));
+        if (nx !== undefined) {
+          next = [nx, ny];
+          break;
+        }
+      }
+    }
     ui.need(next && graph?.isCellMovable(node.FCell), 'No free position for the connection node');
     graph.moveCells([node.FCell], next[0] - position.x, next[1] - position.y);
     return false;
@@ -659,7 +704,8 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields) {
       ui.need(!repairRecord || (repairRecord === row && tree === repairTree), 'Reference target row changed');
       repairRecord = row;
       repairTree = tree;
-      if (command === 'wizardCheckbox') return !row.data.checked && selector(ending(rowDom(tree, row), ';TreeCheckbox'));
+      if (command === 'wizardCheckbox') return !row.data.checked && expandAncestors(tree, row)
+        && selector(ending(rowDom(tree, row), ';TreeCheckbox'));
       if (command === 'wizardNext') {
         return row.data.checked === true && tree.getChecked?.().length === 1 && tree.getChecked()[0] === row
           && selector(ending(wizardRoot, ';btnNext'));
@@ -834,7 +880,7 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields) {
     }
     if (command === 'properties') {
       if (selected(list).length !== 1 || selected(list)[0] !== target) return null;
-      const rows = treeRows(inspectTree(root));
+      const rows = expandedTreeRows(inspectTree(root));
       if (!rows?.length || rows.length > 400) return null;
       return rows.map(record => {
         const data = record.data, name = treeText(data) ?? data.Name ?? data.name;
@@ -883,7 +929,7 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields) {
       return true;
     }
     if (command === 'setSort') {
-      if (jsonEqual(viewState(view, list, store).sort, value)) return true;
+      if (sortMatches(viewState(view, list, store).sort, value)) return true;
       if (!sortApplied) {
         sortApplied = true;
         const column = (list.getColumns?.() ?? list.headerCt?.getGridColumns?.() ?? [])
@@ -924,6 +970,12 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields) {
     }
     if (command === 'selectedCard') return selected(list).length === 1 && selected(list)[0] === target;
     if (command === 'cardRow') return selector(rowDom(list, target));
+    if (command === 'listBackground') {
+      const background = list.getView?.()?.el?.dom ?? list.el?.dom;
+      // Target the view container so the context menu never lands on a rendered card.
+      return root.contains(background) && selected(list).length === 1 && selected(list)[0] === target
+        && selector(background);
+    }
 
     const state = workbench(view, data);
     if (!state) return null;
@@ -968,8 +1020,7 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields) {
       if (args.view_mode && actual.view_mode !== args.view_mode
         || args.tree_visible !== undefined && actual.tree_visible !== args.tree_visible
         || args.group_by && actual.group_by !== args.group_by
-        || args.sort === 'reset' && actual.sort !== null
-        || args.sort && args.sort !== 'reset' && !jsonEqual(actual.sort, args.sort)
+        || args.sort && !sortMatches(actual.sort, args.sort)
         || args.expand_all_groups && groups.some(group => group.collapsed)
         || requestedGroups.some(name => !groups.some(group => group.key === name && group.collapsed))) return null;
       const order = new Map(state.ordered.map((record, index) => [record, index]));
@@ -989,11 +1040,14 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields) {
       const records = selected(list), record = records.length === 1 ? records[0] : null;
       const scopes = args.scope === 'everywhere' ? Object.values(fields) : [fields[args.scope]];
       const matches = item => scopes.some(field => sourceContains(item.data[field], args.query));
-      const matched = record && filtered.includes(record) && matches(record);
-      if (!matched && filtered.some(matches)) return null;
+      const candidates = filtered.filter(matches);
+      const hidden = item => state.groups.some(group => group.collapsed && group.records.includes(item));
+      const selectedMatch = candidates.includes(record);
+      const hiddenMatch = records.length === 0 && candidates.length > 0 && candidates.every(hidden);
+      if (!selectedMatch && !hiddenMatch && candidates.length) return null;
       const id = ids.get(record);
-      return { matched: Boolean(matched), ...(id ? { selected_connection_id: id } : {}),
-        hidden_in_collapsed_group: Boolean(record && state.groups.some(group => group.collapsed && group.records.includes(record))),
+      return { matched: selectedMatch || hiddenMatch, ...(id ? { selected_connection_id: id } : {}),
+        hidden_in_collapsed_group: hiddenMatch || Boolean(record && hidden(record)),
         visible_count: state.output.visible_count,
       };
     }
@@ -1003,7 +1057,7 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields) {
         return after?.enabled !== setting.enabled || after?.value !== setting.value;
       })) return null;
       const expected = all.filter(record => [...filterRead.values()].every(({ field, enabled, value }) =>
-        !enabled || value === '' || sourceContains(record.data[fields[field]], value)));
+        !enabled || (value !== '' && sourceContains(record.data[fields[field]], value))));
       return expected.length === filtered.length && expected.every(record => filtered.includes(record)) ? state.output : null;
     }
     return null;
