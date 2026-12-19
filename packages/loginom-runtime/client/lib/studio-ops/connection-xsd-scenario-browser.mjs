@@ -86,6 +86,17 @@ export async function xsdScenarioSurface(rt,args) {
     && visible(form) && tag(form)===prefix+';WizrdMCF' ? form : null;
   const views = owned && state.nodeData && model?.FModelNode===state.nodeData && ownedChild()
     && visible(form) && tag(form)===prefix+';ViewsForm' ? form : null;
+  const executing = owned && state.wizardExit==='btnExecute';
+  const executionBlocked = ()=>{
+    const root = visible(state.executeWizard)?state.executeWizard:null;
+    const overlay = classifyOverlays({ownedWizard:root,expectedModal:root});
+    need(!overlay.foreignDialogs.length,'XSD_SCENARIO_UNCONFIRMED');
+    return Boolean(root || overlay.hasBlockingOverlay);
+  };
+  if (executing && ['node_status','settle'].includes(step) && executionBlocked()) {
+    state.executionIdle = false;
+    return null;
+  }
   if (owned && !onScenario && !wizard && !views && state.nodeData
     && (active===state.active || ownedChild())) return null;
   need(onScenario || wizard || views,'XSD_SCENARIO_UNCONFIRMED');
@@ -147,6 +158,7 @@ export async function xsdScenarioSurface(rt,args) {
       state.wizardExit = name;
       state.closePrior = globalThis.Ext?.Msg?.cfg;
     }
+    if (name==='btnExecute') state.executeWizard = wizard;
     return click(button);
   };
   const returnFromViews = async ()=>{
@@ -378,7 +390,7 @@ export async function xsdScenarioSurface(rt,args) {
     if (args.command==='mniShowControlVariablesPort') state.showedControl = true;
     return click(button);
   }
-  if (['drag_points','drag_begin','drag_guard','link_proof'].includes(step)) {
+  if (['drag_points','drag_begin','drag_guard','drag_cancelled','link_proof'].includes(step)) {
     if (!clear()) return null;
     const {from,to,before,previous,existing,targetTid} = state.binding;
     const current = graphState(), observed = snapshot(current);
@@ -395,9 +407,25 @@ export async function xsdScenarioSurface(rt,args) {
       return {source_node_id:from.parent.FGuid,target_node_id:to.parent.FGuid,target_port_tid:targetTid,
         linked:true,retargeted:Boolean(previous && !existing),link:edges(link)};
     }
-    need(same(observed,before) && cache(from,to)!==false,'XSD_SCENARIO_UNCONFIRMED');
-    if (step==='drag_begin') {state.effect = true; return true;}
-    if (step==='drag_guard') return true;
+    need(same(observed,before),'XSD_SCENARIO_UNCONFIRMED');
+    const handler = graph.connectionHandler;
+    if (step==='drag_cancelled') {
+      if (graph.isMouseDown || handler?.first) return null;
+      state.effect = state.binding.effectBeforeDrag;
+      return true;
+    }
+    const validated = cache(from,to);
+    need(validated!==false,'XSD_INCOMPATIBLE_PORT');
+    if (step==='drag_begin') {
+      state.binding.effectBeforeDrag = state.effect;
+      state.effect = true;
+      return true;
+    }
+    if (step==='drag_guard') {
+      return validated===true && graph.isMouseDown && handler?.first
+        && handler.previous?.cell===from.FCell && handler.error==null
+        && handler.marker?.validState?.cell===to.FCell ? true : null;
+    }
     for (const port of [from,to]) if (!hitPoint(drawing(port))) graph.scrollCellToVisible?.(port.FCell);
     const start = hitPoint(drawing(from)), end = hitPoint(drawing(to));
     return start && end?{from:start,to:end}:null;
@@ -457,17 +485,29 @@ export async function xsdScenarioSurface(rt,args) {
       :{source_node_id:node.FGuid,target_node_id:request.target_node_id,linked:cancelled,cancelled};
   }
   if (step==='node_find' || step==='wizard_open' || step==='node_status') {
-    if (!onScenario || !clear()) return null;
+    if (!onScenario || !clear()) {
+      if (executing) state.executionIdle = false;
+      return null;
+    }
     const node = findNode(request.node_id,true);
     need(isDerived(node),'XSD_NODE_NOT_FOUND');
     if (step==='node_find') {state.node = node; return true;}
     const data = await modelNode(node);
     if (step==='node_status') {
+      const nodeStatus = await data.Status;
       const port = outputPort(node), value = port?.FStatus;
-      if (node.FRunning || !Number.isInteger(value)) return null;
+      if (node.FRunning || !Number.isInteger(value) || !Number.isInteger(nodeStatus)
+        || executing && (executionBlocked() || requireSession({allowNested:true}).model!==model)) {
+        if (executing) state.executionIdle = false;
+        return null;
+      }
+      // Returning to the canvas can precede the start of execution.
+      if (executing && !state.executionIdle) {
+        state.executionIdle = true;
+        return null;
+      }
       const output_status = status(value,globalThis.bg.TBGModelPortStatus,['configured','active','error'][value]);
-      if (state.wizardExit==='btnExecute' && !['active','error'].includes(output_status.name)) return null;
-      return {status:status(await data.Status,globalThis.bg.TBGModelNodeStatus),output_status};
+      return {status:status(nodeStatus,globalThis.bg.TBGModelNodeStatus),output_status};
     }
     const {controller,app} = session;
     need(data && await data.VendorModified!==true && await data.Locked!==true,'XSD_SCENARIO_UNAVAILABLE');

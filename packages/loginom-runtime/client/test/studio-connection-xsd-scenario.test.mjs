@@ -189,17 +189,42 @@ function connect(ui,from,to) {
 function wireUi(ui, dialogTid='msgbox-9') {
   const hit = (x,y)=>[...ui.shapes].find(([,el])=>el===ui.document.elementFromPoint(x,y))?.[0];
   const port = cell=>ui.nodes.flatMap(node=>node.FPorts[0].FCollection).find(port=>port.FCell===cell);
+  const handler = {marker:{}};
+  ui.graph.connectionHandler = handler;
+  ui.diagram.FValidatedConnectionsCache = {FCache:{}};
+  const validation = (from,to)=>ui.diagram.FValidatedConnectionsCache.FCache[from.FCell.id]?.[to.FCell.id];
+  const validate = (from,to)=>{
+    const cache = ui.diagram.FValidatedConnectionsCache.FCache;
+    (cache[from.FCell.id]??={})[to.FCell.id] = true;
+    handler.marker.validState = {cell:to.FCell};
+  };
+  ui.validateConnection = validate;
+  const releases = [];
   let hover, source;
   Object.assign(ui.page.mouse,{
-    async move(x,y) {hover=port(hit(x,y));},
-    async down() {source=hover;},
+    async move(x,y) {
+      hover=port(hit(x,y));
+      handler.marker.validState = null;
+      if (source && hover && source!==hover) ui.validateConnection(source,hover);
+    },
+    async down() {
+      source=hover;
+      ui.graph.isMouseDown = true;
+      handler.first = {x:0,y:0};
+      handler.previous = {cell:source.FCell};
+    },
     async up() {
-      if (source && hover && source!==hover) {
+      releases.push({port:hover,validation:source && hover && validation(source,hover),marker:handler.marker.validState});
+      if (source && hover && source!==hover && validation(source,hover)===true
+        && handler.marker.validState?.cell===hover.FCell) {
         const previous = ui.links.find(link=>link.FTargetPort===hover);
         if (previous) ui.links.splice(ui.links.indexOf(previous),1);
         connect(ui,source,hover);
       }
       source = undefined;
+      ui.graph.isMouseDown = false;
+      handler.first = null;
+      handler.previous = null;
     },
   });
   const diagramBlock = ()=>ui.canvas.classList.add('bg-mask-message');
@@ -225,7 +250,54 @@ function wireUi(ui, dialogTid='msgbox-9') {
     ui.globals.Ext.Msg = cmp;
   });
   dialog.rect = {x:940,y:80,width:90,height:25};
+  return {handler,validate,releases};
 }
+
+test('link_xsd keeps the button held until the cold cache and exact marker confirm the link',async ()=>{
+  const ui = scenario(), {handler,validate,releases} = wireUi(ui);
+  const {node} = ui.makeNode('schema');
+  const from = node.FPorts[0].FCollection[0];
+  const to = ui.makeNode('xml','xml','bg-vendor-icon-importxml').port('Input_Connection-1','XSDConnection',0,6,1);
+  ui.validateConnection = ()=>{};
+  let polls = 0;
+  ui.page.waitForTimeout = async ()=>{
+    if (!ui.graph.isMouseDown) return;
+    assert.equal(releases.length,0);
+    if (++polls===2) {
+      validate(from,to);
+      handler.marker.validState = {cell:from.FCell};
+    }
+    if (polls===3) handler.marker.validState = {cell:to.FCell};
+  };
+  const linked = await run(ui,'link_xsd',{source_node_id:'schema',target_node_id:'xml'});
+  assert.equal(linked.status,'SUCCEEDED');
+  assert.deepEqual(releases,[{port:to,validation:true,marker:{cell:to.FCell}}]);
+  assert.equal(ui.links[0].FTargetPort,to);
+});
+
+for (const rejection of [true,false]) test(`link_xsd cancels over the source when validation ${rejection?'rejects':'times out'}`,async ()=>{
+  const ui = scenario(), {releases} = wireUi(ui);
+  const {node} = ui.makeNode('schema');
+  const from = node.FPorts[0].FCollection[0];
+  const oldSource = ui.makeNode('previous').node.FPorts[0].FCollection[0];
+  const to = ui.makeNode('xml','xml','bg-vendor-icon-importxml').port('Input_Connection-1','XSDConnection',0,6,1);
+  const previous = connect(ui,oldSource,to);
+  ui.validateConnection = ()=>{};
+  let polls = 0;
+  ui.page.waitForTimeout = async wait=>{
+    if (!ui.graph.isMouseDown) return;
+    assert.equal(releases.length,0);
+    if (rejection && ++polls===2) ui.diagram.FValidatedConnectionsCache.FCache[from.FCell.id] = {[to.FCell.id]:false};
+    if (!rejection) await new Promise(resolve=>setTimeout(resolve,wait));
+  };
+  const result = await run(ui,'link_xsd',{source_node_id:'schema',target_node_id:'xml',retarget:true});
+  assert.deepEqual(releases.map(release=>release.port),[from]);
+  assert.deepEqual(ui.links,[previous]);
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.error.code,rejection?'XSD_INCOMPATIBLE_PORT':'XSD_SCENARIO_UNCONFIRMED');
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+});
 
 test('link_xsd finds the named inputs for all four XML consumers and replaces only the selected edge',async ()=>{
   const ui = scenario();
@@ -329,7 +401,7 @@ test('ControlVariables can be shown and linked, and exact XSD removals require t
   assert.ok(ui.nodes.includes(other.node) && ui.nodes.includes(target.node));
 });
 
-function wizard(ui, useBase) {
+function wizard(ui, useBase, onExecute) {
   const xsd = ui.makeNode('derived','derived'), {node,element} = xsd;
   const settings = {label_mode:'auto',title:'Derived schema',comment:'',files:[{path:'base.xsd',path_mode:'relative'}]};
   const scenarioTree = {ParentNode:ui.workflow};
@@ -426,6 +498,7 @@ function wizard(ui, useBase) {
     set('btnDone','Готово',()=>{Object.assign(settings,draft);leave();});
     set('btnExecute','Выполнить',()=>{
       Object.assign(settings,draft);
+      if (onExecute) return onExecute(node,leave);
       node.data.Status=3;
       node.FPorts[0].FCollection[0].FStatus=1;
       leave();
@@ -489,6 +562,50 @@ test('derived wizard stages edits, reorders with buttons, executes, and returns 
   assert.equal(view.status,'SUCCEEDED');
   assert.equal(view.output.viewed,true);
   assert.equal(ui.controller.FController,ui.model);
+});
+
+test('XSD-245 reports a configured output after the wizard closes and execution settles',async ()=>{
+  const ui = scenario();
+  const mask = 'bg-mask-message';
+  let polls = 0, finished = false;
+  let tick;
+  ui.page.waitForTimeout = async ()=>tick?.();
+  wizard(ui,false,(node,leave)=>{
+    tick = ()=>{
+      switch (++polls) {
+        case 1: leave(); break;
+        case 2: node.FRunning = true; break;
+        case 3: node.FRunning = false; ui.canvas.classList.add(mask); break;
+        case 4: ui.canvas.classList.remove(mask); finished = true; break;
+      }
+    };
+  });
+  const result = await run(ui,'update_node',{node_id:'derived',finish:'execute',
+    settings:{files:[{path:'%MissingPeer%',path_mode:'relative'}]}});
+  assert.equal(result.status,'SUCCEEDED');
+  assert.equal(finished,true);
+  assert.deepEqual(result.output.status,{value:2,name:'configured'});
+  assert.deepEqual(result.output.output_status,{value:0,name:'configured'});
+  assert.equal(result.output.package_saved,false);
+  assert.equal(result.cleanup_complete,true);
+});
+
+test('finish execute leaves an unexpected error dialog for inspection',async ()=>{
+  const ui = scenario();
+  let dialog, polls = 0;
+  ui.page.waitForTimeout = async ()=>{
+    assert.equal(++polls,1);
+  };
+  wizard(ui,false,(_node,leave)=>{
+    leave();
+    dialog = ui.addElement(ui.document.body,'div',{tid:'msgbox-4',className:'x-window x-message-box'});
+  });
+  const result = await run(ui,'update_node',{node_id:'derived',finish:'execute'});
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.equal(result.error.code,'XSD_SCENARIO_UNCONFIRMED');
+  assert.equal(result.cleanup_complete,false);
+  assert.equal(dialog.isConnected,true);
+  assert.equal(polls,0);
 });
 
 test('restore and refresh reread native configuration, and unavailable refresh has no effect',async ()=>{

@@ -159,10 +159,11 @@ async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt,pl
           await wait('drag_guard');
         } catch (error) {
           await page.mouse.move(from.x,from.y);
-          throw error;
-        } finally {
           await page.mouse.up();
+          await wait('drag_cancelled',{},400);
+          throw error;
         }
+        await page.mouse.up();
       }
       data = await wait('link_proof');
     }
