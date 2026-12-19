@@ -31,7 +31,7 @@ async function connectionFixture(t,browser,scenario){
  const flow={workflow_id:'wf',tab_tid:'tab',prefix:'MF;TF-1',navigation_path:[{tid:'module',label:'Module'},{tid:'flow',label:'Scenario'}]};
  const ref=node_id=>({document_id:'doc',workflow_id:flow.workflow_id,node_id});
  const edge={tid:flow.prefix+';Graph;Source|Output_Connection-0|Import|Input_Connection-0',source:'source',target:'import',output:'connection:0',input:'connection:0'};
- const existing=scenario==='reuse';
+ const existing=scenario==='reuse'||scenario.startsWith('orphan');
  const source={ref:ref('source'),type:row.IconCls,locked:false,position:{x:800,y:128},other_ports:['Output_Connection-0']};
  const target={ref:ref('import'),type:'imports.database',locked:false,position:{x:600,y:64}};
  const graph={complete:true,interaction_ready:true,document_id:'doc',workflow_ref:flow,dom_epoch:1,
@@ -65,7 +65,19 @@ async function connectionFixture(t,browser,scenario){
   const tid=flow.prefix+';Graph;';
   make(tid+'Source','Source');
   const target=make(tid+'Import','Import');
-  make(tid+'Source;ReferenceInfo','Info',()=>{audit.reference++;show(reference,'ConnectionsViewWizard');});
+  make(tid+'Source;ReferenceInfo','Info',()=>{
+   audit.reference++;
+   if(scenario==='orphan silent')return;
+   if(scenario==='orphan dialog'){
+    const box=document.createElement('div');
+    box.className='x-message-box';
+    box.dataset.tid='msgbox-1';
+    box.append(make('msgbox-1;tlb;ok','OK',()=>box.remove()));
+    document.body.append(box);
+    return;
+   }
+   show(reference,'ConnectionsViewWizard');
+  });
   const nativeTarget={FGuid:'import',FCell:{}};
   const diagram={FNodes:{FCollection:[nativeTarget]},FmxGraph:{view:{getState:()=>({shape:{node:target}})}}};
   let pnlConnections;
@@ -161,7 +173,7 @@ async function connectionFixture(t,browser,scenario){
  const {makePostgresDatabaseConnectionCode}=await import('../lib/imports-database-postgres-connection.mjs');
  const invoke=selector=>{
   const code=makePostgresDatabaseConnectionCode({document_id:'doc',workflow_ref:flow,origin:'http://database.test',build:'7.4.2',
-   connection:selector,existing_target:existing?ref('import'):undefined,deadline:Date.now()+2500});
+   connection:selector,existing_target:existing?ref('import'):undefined,deadline:Date.now()+(scenario.startsWith('orphan')?4500:2500)});
   return new Function('page','return ('+code+')(page)')(boundPage);
  };
  return {page,invoke};
@@ -184,6 +196,21 @@ test('existing PostgreSQL link is reused after ReferenceInfo proves its GUID',as
  assert.equal(refused.verified,false);assert.equal(refused.cleanup_complete,true);
  assert.equal(refused.pre_target_checkpoint.postgres_refused,true);
  assert.deepEqual(await page.evaluate(()=>window.audit),{reference:2,listing:2,workflow:2});
+});
+
+test('orphaned PostgreSQL links leave a clean pre-target checkpoint',async t=>{
+ const browser=await launchBrowser(t);
+ for(const scenario of ['orphan silent','orphan dialog'])await t.test(scenario,async t=>{
+  const {page,invoke}=await connectionFixture(t,browser,scenario);
+  const result=await invoke({connection_id:id});
+  assert.equal(result.verified,false);
+  assert.equal(result.cleanup_complete,true,JSON.stringify(result));
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.pre_target_checkpoint.postgres_refused,true);
+  assert.match(result.error,/orphaned.*replace_reference/);
+  assert.equal(await page.locator('.x-message-box').count(),0);
+  assert.equal(await page.evaluate(()=>window.audit.drags),undefined);
+ });
 });
 
 test('adds one PostgreSQL reference from the palette to a reachable canvas point',async t=>{

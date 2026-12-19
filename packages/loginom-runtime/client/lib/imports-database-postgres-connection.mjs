@@ -5,15 +5,16 @@ import {pollStudioUntil,studioBrowserRuntime} from './studio-ops/shared-browser.
 
 export const POSTGRES_CONNECTION_ICON='bg-vendor-icon-postgresunidacdbconnection';
 
-async function postgresGuid(node){
- const normalize=value=>{
-  const match=typeof value==='string'&&/^(\{?)([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(\}?)$/i.exec(value);
-  return match&&Boolean(match[1])===Boolean(match[3])?match[2].toLowerCase():null;
- };
+export function normalizePostgresGuid(value){
+ const match=typeof value==='string'&&/^(\{?)([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(\}?)$/i.exec(value);
+ return match&&Boolean(match[1])===Boolean(match[3])?match[2].toLowerCase():null;
+}
+
+async function postgresGuid(node,normalize){
  return normalize(await node?.Guid)??normalize(await node?.FConnectionNode?.Guid);
 }
 
-export async function selectPostgresConnection(rows,selector,linkedId,readId=postgresGuid,icon=POSTGRES_CONNECTION_ICON){
+export async function selectPostgresConnection(rows,selector,linkedId,readId=node=>postgresGuid(node,normalizePostgresGuid),icon=POSTGRES_CONNECTION_ICON){
  const id=selector.connection_id?.replace(/[{}]/g,'').toLowerCase()??(selector.connection_label===undefined?linkedId:null);
  const matches=[];
  for(const row of rows){
@@ -32,15 +33,16 @@ export async function selectPostgresConnection(rows,selector,linkedId,readId=pos
 }
 
 export function makePostgresDatabaseConnectionCode(task){
- const deps=[readGraph,studioBrowserRuntime,pollStudioUntil,readPostgresInventory,selectPostgresConnection,postgresGuid,
+ const deps=[readGraph,studioBrowserRuntime,pollStudioUntil,referenceErrorControl,readPostgresInventory,selectPostgresConnection,postgresGuid,
   nodePlacementViewport,nodePlacementPoint,nodePlacementOverflow,nodePlacementGap,revealNodePlacement,samePlacementGraph,
-  visibleReferencePlacement];
+  visibleReferencePlacement,normalizePostgresGuid];
  return 'async page=>('+resolvePostgresDatabaseConnection.toString()+')(page,'+JSON.stringify(task)+','+
   [...deps.map(fn=>fn.toString()),JSON.stringify(NODE_TYPES),JSON.stringify(POSTGRES_CONNECTION_ICON)].join(',')+')';
 }
 
 // This procedure reads module cards and creates only a diagram reference.
-async function resolvePostgresDatabaseConnection(page,t,read,runtime,poll,inventory,select,readId,viewport,project,overflow,gap,reveal,sameGraph,visiblePlacement,types,icon){
+async function resolvePostgresDatabaseConnection(page,t,read,runtime,poll,referenceErrorControl,inventory,select,readId,viewport,project,overflow,gap,reveal,sameGraph,visiblePlacement,normalize,types,icon){
+ const guid=node=>readId(node,normalize);
  const need=(v,m)=>{if(!v)throw Error(m);};
  const remaining=()=>{const ms=t.deadline-Date.now();need(ms>0,'deadline elapsed');return ms;};
  const flow=t.workflow_ref, prefix=flow.prefix, graphTid=prefix+';ModelForm;cmpDiagram';
@@ -127,8 +129,28 @@ async function resolvePostgresDatabaseConnection(page,t,read,runtime,poll,invent
     need(await body.count()===1,'Existing connection reference is ambiguous');
     await body.hover({timeout:remaining()});
     await click(source+';ReferenceInfo','workflow');
+    const end=Math.min(Date.now()+2200,t.deadline-350);
+    let status;
+    do{
+     const dialog=await page.evaluate('('+referenceErrorControl.toString()+')('+runtime.toString()+')');
+     if(dialog){
+      await find(dialog).click({timeout:remaining()});
+      status='orphan';
+      break;
+     }
+     if(await surface('reference')){status='reference';break;}
+     const delay=end-Date.now();
+     if(delay>0)await page.waitForTimeout(Math.min(delay,80));
+    }while(Date.now()<end);
+    if(status!=='reference'){
+     await quiet();
+     if(await surface('reference'))await returnToWorkflow('reference');
+     else if(await surface('module'))await returnToWorkflow('module');
+     else {await ready('workflow');navigating=false;}
+     throw Error('Existing PostgreSQL link is orphaned. Use dock_connection_postgres_manage(action: "replace_reference").');
+    }
     from='reference';await ready(from);
-    linkedId=await page.evaluate('('+readId.toString()+')(bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.Node.data.node)');
+    linkedId=await page.evaluate('('+readId.toString()+')(bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.Node.data.node,'+normalize.toString()+')');
     if(!linkedId){
      await returnToWorkflow(from);
      throw Error('Existing reference does not identify a module connection');
@@ -141,7 +163,7 @@ async function resolvePostgresDatabaseConnection(page,t,read,runtime,poll,invent
   await click(await entry('Подключения'),'module',true);await ready('connections');
   let connection;
   try{
-   connection=await page.evaluate('('+inventory.toString()+')('+select.toString()+','+readId.toString()+','+JSON.stringify(t.connection)+','+JSON.stringify(linkedId??null)+','+JSON.stringify(icon)+')');
+   connection=await page.evaluate('('+inventory.toString()+')('+select.toString()+','+'(node=>('+readId.toString()+')(node,'+normalize.toString()+')),'+JSON.stringify(t.connection)+','+JSON.stringify(linkedId??null)+','+JSON.stringify(icon)+')');
   }finally{await returnToWorkflow('connections');}
   need(same(entryGraph,await graph()),'Original graph changed during card lookup');
 
@@ -155,28 +177,28 @@ async function resolvePostgresDatabaseConnection(page,t,read,runtime,poll,invent
     await wait('module connection palette',()=>find(root+';TreeText').isVisible());
     if(!await rows.count())await click(root+';TreeExpander','workflow');
     const sourceRow=await wait('unique connection palette item',async()=>{
-     const entries=await rows.evaluateAll(async els=>{
+     const entries=await rows.evaluateAll(async (els,exactGuid)=>{
       const controller=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController;
       const render=controller.Items?.pnlConnections?.getView?.();
       return Promise.all(els.map(async el=>{
        const row=el.closest('[data-recordid]');
        const data=row&&render?.getRecord?.(row)?.data;
-       const ids=data?await Promise.all([
+       const ids=exactGuid?[await data?.modelNode?.Guid]:data?await Promise.all([
         ...[data.modelNode,data.node,data.Data,data].flatMap(node=>[node?.Guid,node?.FConnectionNode?.Guid]),
         data.node,data.Data,data.guid,data.FGuid,data.connectionGuid,data.ConnectionGuid,data.objectGuid,data.nodeGuid,data.id,
        ]):[];
        return {ids:ids.filter(value=>typeof value==='string'),recordId:row?.getAttribute('data-recordid'),
         label:el.textContent.trim(),tid:el.getAttribute('data-tid')};
       }));
-     });
+     },t.require_palette_guid===true);
      const ids=await Promise.all(entries.map(async entry=>{
       for(const value of entry.ids){
-       const id=await readId({Guid:value});
+       const id=await guid({Guid:value});
        if(id)return id;
       }
       return null;
      }));
-     const byGuid=ids.some(Boolean);
+     const byGuid=t.require_palette_guid||ids.some(Boolean);
      const matches=entries.filter((entry,i)=>byGuid?ids[i]===connection.connection_id:entry.label===connection.label);
      need(matches.length<=1,byGuid?'Connection palette GUID is ambiguous':'Connection palette label is ambiguous');
      const [item]=matches;
@@ -256,6 +278,17 @@ async function resolvePostgresDatabaseConnection(page,t,read,runtime,poll,invent
   }
   return {verified:false,cleanup_complete:!entryGraph,effect_possible:changed||navigating||palette,error:'PostgreSQL import: '+String(error.message).slice(0,400)};
  }finally{await owner?.dispose();}
+}
+
+function referenceErrorControl(runtime){
+ const ui=runtime({});
+ const [dialog]=ui.classifyOverlays().dialogs;
+ if(!dialog||!/^msgbox(?:-\d+)?$/.test(dialog.getAttribute('data-tid')))return null;
+ const overlay=ui.classifyOverlays({expectedModal:dialog});
+ if(overlay.hasBlockingOverlay)return null;
+ const ok=ui.one(ui.all('[data-tid]',dialog).filter(el=>/^msgbox(?:-\d+)?;tlb;ok$/.test(el.getAttribute('data-tid'))));
+ if(ok&&ui.text(ok)==='OK'&&ui.hitPoint(ok))return ok.getAttribute('data-tid');
+ return null;
 }
 
 function visibleReferencePlacement(tid,requested,viewport,project,overflow,gap){
