@@ -453,6 +453,37 @@ test('editing a path waits for the asynchronous adjusted name before submitting'
   assert.deepEqual(converted.settings.files, ['/fixture/third.xsd', 'fourth.xsd']);
 });
 
+for (const delayedPath of [false, true]) {
+  for (const input of ['file_ops', 'settings.files']) {
+    const updatePath = file => input === 'file_ops'
+      ? { file_ops: [{ op: 'edit', index: 0, ...file }] }
+      : { settings: { files: [file] } };
+    const preview = delayedPath ? 'deferred' : 'immediate';
+
+    test(`${input} converts the same schema to an absolute path with ${preview} preview`, async () => {
+      const { run } = xsdFixture({ saved: true, delayedPath, cards: [{ files: ['first.xsd'] }] });
+      const updated = await run('update', { connection_id: id(1),
+        ...updatePath({ path: '/fixture/first.xsd', path_mode: 'absolute' }) });
+      assert.deepEqual(updated.settings.files, ['/fixture/first.xsd']);
+    });
+
+    test(`${input} accepts the same relative schema with ${preview} preview`, async () => {
+      const { run } = xsdFixture({ saved: true, delayedPath, cards: [{ files: ['a.xsd'] }] });
+      const updated = await run('update', { connection_id: id(1),
+        ...updatePath({ path: '/fixture/a.xsd', path_mode: 'relative' }) });
+      assert.deepEqual(updated.settings.files, ['a.xsd']);
+    });
+  }
+}
+
+test('a deferred relative preview can move a schema without renaming it', async () => {
+  const { run } = xsdFixture({ saved: true, delayedPath: true, cards: [{ files: ['a.xsd'] }] });
+  const updated = await run('update', { connection_id: id(1), file_ops: [
+    { op: 'edit', index: 0, path: '/fixture/subdir/a.xsd', path_mode: 'relative' },
+  ] });
+  assert.deepEqual(updated.settings.files, ['subdir/a.xsd']);
+});
+
 test('removing a file reveals its row icon before clicking', async () => {
   const { run } = xsdFixture({ cards: [{ files: ['first.xsd', 'second.xsd'] }] });
   const updated = await run('update', { connection_id: id(1), file_ops: [{ op: 'remove', index: 1 }] });

@@ -241,21 +241,31 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
       op.file_filter === 'xsd' ? 'xsd' : 'all');
     const priorFile = await field('edtFileName');
     const priorMode = await field('cbbPathKind');
+    const priorAdjusted = await field('edtAdjustedFileName');
     const mode = op.path_mode ? (op.path_mode === 'absolute' ? 0 : 1) : priorMode;
-    let adjusted = await field('edtAdjustedFileName');
-    const adjustedAfter = (previous, pathMode) => wait(async () => {
-      const current = await field('edtAdjustedFileName');
-      return current && (current !== previous || (pathMode === 0 && op.path.startsWith('/') && current === op.path))
-        ? current : null;
-    });
-    // Let each change settle before starting the next path conversion.
-    if (op.path !== priorFile) {
-      await edit('edtFileName', op.path);
-      if (!op.cancel) adjusted = await adjustedAfter(adjusted, priorMode);
-    }
     if (mode !== priorMode) {
       await edit('cbbPathKind', mode, mode === 0 ? 'Абсолютный' : 'Относительный');
-      if (!op.cancel) adjusted = await adjustedAfter(adjusted, mode);
+    }
+    if (op.path !== priorFile) await edit('edtFileName', op.path);
+    let adjusted = priorAdjusted;
+    if (!op.cancel && (op.path !== priorFile || mode !== priorMode)) {
+      const basename = path => path?.split(/[/\\]/).pop();
+      const name = basename(op.path);
+      const sameName = name === basename(priorAdjusted);
+      let last, stable = 0;
+      adjusted = await wait(async () => {
+        const current = await field('edtAdjustedFileName');
+        if (!current) {
+          stable = 0;
+          return false;
+        }
+        if (mode === 0 && op.path.startsWith('/')) return current === op.path && current;
+        if (mode !== 1 || !sameName) return current !== priorAdjusted && basename(current) === name && current;
+        // A new spelling can resolve to the previous relative path after the deferred update.
+        stable = current === last ? stable + 1 : 1;
+        last = current;
+        return stable >= 3 && current;
+      });
     }
     adjusted ||= op.path;
     if (external(adjusted)) refuse('XSD_EXTERNAL_PATH_BLOCKED');
