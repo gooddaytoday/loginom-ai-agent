@@ -429,9 +429,12 @@ export async function xsdScenarioSurface(rt,args) {
       return true;
     }
     if (step==='drag_guard') {
-      return validated===true && graph.isMouseDown && handler?.first
-        && handler.previous?.cell===from.FCell && handler.error==null
-        && handler.marker?.validState?.cell===to.FCell ? true : null;
+      if (validated!==true || !graph.isMouseDown || !handler?.first
+        || handler.previous?.cell!==from.FCell || handler.error!=null) return null;
+      const target = hitPoint(drawing(to));
+      if (!target) return null;
+      if (!args.point || target.x!==args.point.x || target.y!==args.point.y) return {ready:false,point:target};
+      return handler.marker?.validState?.cell===to.FCell ? {ready:true} : null;
     }
     for (const port of [from,to]) if (!hitPoint(drawing(port))) graph.scrollCellToVisible?.(port.FCell);
     const start = hitPoint(drawing(from)), end = hitPoint(drawing(to));

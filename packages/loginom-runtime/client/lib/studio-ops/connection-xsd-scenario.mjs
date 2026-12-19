@@ -155,8 +155,14 @@ async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt,pl
         await call('drag_begin');
         await page.mouse.down();
         try {
-          await page.mouse.move(to.x,to.y,{steps:10});
-          await wait('drag_guard');
+          let destination = to;
+          await page.mouse.move(destination.x,destination.y,{steps:10});
+          for (;;) {
+            const guard = await wait('drag_guard',{point:destination});
+            if (guard.ready) break;
+            destination = guard.point;
+            await page.mouse.move(destination.x,destination.y);
+          }
         } catch (error) {
           await page.mouse.move(from.x,from.y);
           await page.mouse.up();

@@ -199,16 +199,18 @@ function wireUi(ui, dialogTid='msgbox-9') {
     handler.marker.validState = {cell:to.FCell};
   };
   ui.validateConnection = validate;
-  const releases = [];
+  const moves = [], presses = [], releases = [];
   let hover, source;
   Object.assign(ui.page.mouse,{
     async move(x,y) {
+      moves.push({x,y});
       hover=port(hit(x,y));
       handler.marker.validState = null;
       if (source && hover && source!==hover) ui.validateConnection(source,hover);
     },
     async down() {
       source=hover;
+      presses.push(source);
       ui.graph.isMouseDown = true;
       handler.first = {x:0,y:0};
       handler.previous = {cell:source.FCell};
@@ -250,27 +252,47 @@ function wireUi(ui, dialogTid='msgbox-9') {
     ui.globals.Ext.Msg = cmp;
   });
   dialog.rect = {x:940,y:80,width:90,height:25};
-  return {handler,validate,releases};
+  return {handler,validate,moves,presses,releases};
 }
 
-test('link_xsd keeps the button held until the cold cache and exact marker confirm the link',async ()=>{
-  const ui = scenario(), {handler,validate,releases} = wireUi(ui);
+for (const mode of ['stationary','shifted','shifted without a marker']) test(`link_xsd waits for the exact marker on a ${mode} target`,async ()=>{
+  const ui = scenario(), {handler,validate,moves,presses,releases} = wireUi(ui);
   const {node} = ui.makeNode('schema');
   const from = node.FPorts[0].FCollection[0];
   const to = ui.makeNode('xml','xml','bg-vendor-icon-importxml').port('Input_Connection-1','XSDConnection',0,6,1);
+  const center = port=>{
+    const {x,y,width,height} = ui.shapes.get(port.FCell).rect;
+    return {x:x+width/2,y:y+height/2};
+  };
+  const start = center(from), original = center(to);
+  const shifted = mode!=='stationary', missingMarker = mode==='shifted without a marker';
   ui.validateConnection = ()=>{};
   let polls = 0;
-  ui.page.waitForTimeout = async ()=>{
+  ui.page.waitForTimeout = async wait=>{
     if (!ui.graph.isMouseDown) return;
     assert.equal(releases.length,0);
     if (++polls===2) {
       validate(from,to);
-      handler.marker.validState = {cell:from.FCell};
+      if (shifted) ui.shapes.get(to.FCell).rect.x+=24;
+      handler.marker.validState = shifted?null:{cell:from.FCell};
+    } else if (polls>2 && !missingMarker) {
+      const {x,y} = center(to);
+      if (moves.at(-1).x===x && moves.at(-1).y===y) handler.marker.validState = {cell:to.FCell};
     }
-    if (polls===3) handler.marker.validState = {cell:to.FCell};
+    if (polls>2 && !handler.marker.validState) await new Promise(resolve=>setTimeout(resolve,wait));
   };
   const linked = await run(ui,'link_xsd',{source_node_id:'schema',target_node_id:'xml'});
-  assert.equal(linked.status,'SUCCEEDED');
+  assert.equal(linked.status,missingMarker?'NOT_APPLIED':'SUCCEEDED');
+  assert.deepEqual(presses,[from]);
+  assert.deepEqual(moves,[start,original,...(shifted?[center(to)]:[]),...(missingMarker?[start]:[])]);
+  if (missingMarker) {
+    assert.deepEqual(releases.map(release=>release.port),[from]);
+    assert.deepEqual(ui.links,[]);
+    assert.equal(linked.error.code,'XSD_SCENARIO_UNCONFIRMED');
+    assert.equal(linked.effect_possible,false);
+    assert.equal(linked.cleanup_complete,true);
+    return;
+  }
   assert.deepEqual(releases,[{port:to,validation:true,marker:{cell:to.FCell}}]);
   assert.equal(ui.links[0].FTargetPort,to);
 });
