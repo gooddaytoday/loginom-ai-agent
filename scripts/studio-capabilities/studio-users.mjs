@@ -322,66 +322,74 @@ async function opInspect(page) {
   })
 }
 
+export async function ensureUserInBrowser({ username, flags, password, rotate, hasPasswordOut }) {
+  const session = await bg.app.Application.FInstance.FServerConnection.ServerContainer.Session
+  const curUser = await session.CurrentUser
+  if (!(await curUser.IsAdmin)) throw new Error("ADMIN_REQUIRED")
+  const users = await session.GetUsers()
+  const enumerator = await users.GetEnumerator(bg.TBGDeductorUserKinds.dukAll)
+  let existing = null
+  try {
+    while (await enumerator.MoveNext()) {
+      const item = await enumerator.Current
+      if ((await item.Name).toLowerCase() === username.toLowerCase()) {
+        existing = item
+        break
+      }
+    }
+  } finally {
+    await ReleaseObject(enumerator, true)
+  }
+
+  const created = !existing
+  const passwordSet = created || rotate
+  if (passwordSet && !hasPasswordOut) {
+    throw new Error("PASSWORD_OUT_REQUIRED")
+  }
+  const user = await cast(
+    created ? await users.Add(username, bg.TBGDeductorUserKind.dukUser) : existing,
+    bg.IBGDeductorUser,
+  )
+  // Only switch AuthMode to Local when creating an account or explicitly rotating
+  // its password; converting an existing non-local user during a role-only update
+  // would reset its credentials without assigning/persisting a replacement.
+  if (passwordSet && (await user.AuthMode) !== bg.TBGDeductorUserAuthMode.uamLocal) {
+    await user.set_AuthMode(bg.TBGDeductorUserAuthMode.uamLocal)
+  }
+  if (passwordSet) {
+    await user.SetPassword(password)
+  }
+  for (const [key, value] of Object.entries(flags)) {
+    if ((await user[key]) !== value) {
+      await user[`set_${key}`](value)
+    }
+  }
+  return {
+    created,
+    passwordSet,
+    user: {
+      name: await user.Name,
+      isAdmin: await user.IsAdmin,
+      isDesigner: await user.IsDesigner,
+      isViewer: await user.IsViewer,
+      allowPublish: await user.AllowPublish,
+      blocked: await user.Blocked,
+      useGlobalFileStorage: await user.UseGlobalFileStorage,
+      schedulerFullAccess: await user.SchedulerFullAccess,
+    },
+  }
+}
+
 async function opEnsureUser(page, opts) {
   const flags = roleFlags(opts.role)
   const generatedPassword = crypto.randomBytes(18).toString("base64url")
-  const result = await page.evaluate(
-    async ({ username, flags, password, rotate, hasPasswordOut }) => {
-      const session = await bg.app.Application.FInstance.FServerConnection.ServerContainer.Session
-      const curUser = await session.CurrentUser
-      if (!(await curUser.IsAdmin)) throw new Error("ADMIN_REQUIRED")
-      const users = await session.GetUsers()
-      const enumerator = await users.GetEnumerator(bg.TBGDeductorUserKinds.dukAll)
-      let existing = null
-      try {
-        while (await enumerator.MoveNext()) {
-          const item = await enumerator.Current
-          if ((await item.Name).toLowerCase() === username.toLowerCase()) {
-            existing = item
-            break
-          }
-        }
-      } finally {
-        await ReleaseObject(enumerator, true)
-      }
-
-      const created = !existing
-      const passwordSet = created || rotate
-      if (passwordSet && !hasPasswordOut) {
-        throw new Error("PASSWORD_OUT_REQUIRED")
-      }
-      const user = await cast(
-        created ? await users.Add(username, bg.TBGDeductorUserKind.dukUser) : existing,
-        bg.IBGDeductorUser,
-      )
-      if ((await user.AuthMode) !== bg.TBGDeductorUserAuthMode.uamLocal) {
-        await user.set_AuthMode(bg.TBGDeductorUserAuthMode.uamLocal)
-      }
-      if (passwordSet) {
-        await user.SetPassword(password)
-      }
-      for (const [key, value] of Object.entries(flags)) {
-        if ((await user[key]) !== value) {
-          await user[`set_${key}`](value)
-        }
-      }
-      return {
-        created,
-        passwordSet,
-        user: {
-          name: await user.Name,
-          isAdmin: await user.IsAdmin,
-          isDesigner: await user.IsDesigner,
-          isViewer: await user.IsViewer,
-          allowPublish: await user.AllowPublish,
-          blocked: await user.Blocked,
-          useGlobalFileStorage: await user.UseGlobalFileStorage,
-          schedulerFullAccess: await user.SchedulerFullAccess,
-        },
-      }
-    },
-    { username: opts.username, flags, password: generatedPassword, rotate: opts.rotate, hasPasswordOut: Boolean(opts.passwordOut) },
-  )
+  const result = await page.evaluate(ensureUserInBrowser, {
+    username: opts.username,
+    flags,
+    password: generatedPassword,
+    rotate: opts.rotate,
+    hasPasswordOut: Boolean(opts.passwordOut),
+  })
 
   let configWritten = null
   if (opts.passwordOut) {

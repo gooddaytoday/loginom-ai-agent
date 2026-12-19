@@ -8,6 +8,7 @@ import {
   PERMANENT_ACCOUNT_SPECS,
   adminNavigationUrl,
   closeIdleSessionInBrowser,
+  ensureUserInBrowser,
   parseCliArgs,
   roleFlags,
   isProtectedPermanentUser,
@@ -178,4 +179,135 @@ test("closeIdleSessionInBrowser refuses disconnected sessions with retained pack
   const res = await emptyIdle.fn({ username: "qa-r6", sessionName: "qa-r6:7" })
   assert.deepEqual({ ...res }, { action: "close-idle-session", session: "qa-r6:7", closed: true })
   assert.deepEqual(emptyIdle.closed, [{ name: "qa-r6:7", timeout: 5000 }])
+})
+
+test("ensureUserInBrowser preserves non-local AuthMode on role-only update and switches to uamLocal only when setting password", async () => {
+  function makeEnv(initialUsers) {
+    const events = []
+    const items = initialUsers.map((u) => {
+      const state = { ...u }
+      return {
+        state,
+        get Name() { return state.Name },
+        get AuthMode() { return state.AuthMode },
+        get IsAdmin() { return state.IsAdmin },
+        get IsDesigner() { return state.IsDesigner },
+        get IsViewer() { return state.IsViewer },
+        get AllowPublish() { return state.AllowPublish },
+        get Blocked() { return state.Blocked },
+        get UseGlobalFileStorage() { return state.UseGlobalFileStorage },
+        get SchedulerFullAccess() { return state.SchedulerFullAccess },
+        async set_AuthMode(v) { events.push(["set_AuthMode", state.Name, v]); state.AuthMode = v },
+        async SetPassword(v) { events.push(["SetPassword", state.Name, Boolean(v)]) },
+        async set_IsAdmin(v) { state.IsAdmin = v },
+        async set_IsDesigner(v) { state.IsDesigner = v },
+        async set_IsViewer(v) { state.IsViewer = v },
+        async set_AllowPublish(v) { state.AllowPublish = v },
+        async set_Blocked(v) { state.Blocked = v },
+        async set_UseGlobalFileStorage(v) { state.UseGlobalFileStorage = v },
+        async set_SchedulerFullAccess(v) { state.SchedulerFullAccess = v },
+      }
+    })
+    const users = {
+      async GetEnumerator() {
+        let idx = -1
+        return {
+          async MoveNext() { idx += 1; return idx < items.length },
+          get Current() { return items[idx] },
+        }
+      },
+      async Add(name) {
+        events.push(["Add", name])
+        throw new Error("UNEXPECTED_ADD")
+      },
+    }
+    const bg = {
+      TBGDeductorUserKinds: { dukAll: 0 },
+      TBGDeductorUserKind: { dukUser: 1 },
+      TBGDeductorUserAuthMode: { uamLocal: "uamLocal" },
+      IBGDeductorUser: Symbol("user"),
+      app: {
+        Application: {
+          FInstance: {
+            FServerConnection: {
+              ServerContainer: {
+                Session: {
+                  CurrentUser: { IsAdmin: true, Name: "studio-admin" },
+                  async GetUsers() { return users },
+                },
+              },
+            },
+          },
+        },
+      },
+    }
+    const fn = vm.runInNewContext(`(${ensureUserInBrowser.toString()})`, {
+      bg,
+      ReleaseObject: async () => {},
+      cast: async (x) => x,
+    })
+    return { fn, items, events }
+  }
+
+  const roleOnly = makeEnv([{
+    Name: "ext-user",
+    AuthMode: "uamOpenId",
+    IsAdmin: false,
+    IsDesigner: true,
+    IsViewer: true,
+    AllowPublish: true,
+    Blocked: false,
+    UseGlobalFileStorage: false,
+    SchedulerFullAccess: false,
+  }])
+  const res1 = await roleOnly.fn({
+    username: "ext-user",
+    flags: roleFlags("viewer"),
+    password: "ignored",
+    rotate: false,
+    hasPasswordOut: false,
+  })
+  assert.equal(res1.passwordSet, false)
+  assert.equal(roleOnly.items[0].state.AuthMode, "uamOpenId")
+  assert.equal(roleOnly.items[0].state.IsDesigner, false)
+  assert.equal(roleOnly.items[0].state.IsViewer, true)
+  assert.deepEqual(roleOnly.events, [])
+
+  const newMissingOut = makeEnv([])
+  await assert.rejects(
+    () => newMissingOut.fn({
+      username: "brand-new",
+      flags: roleFlags("viewer"),
+      password: "secret",
+      rotate: false,
+      hasPasswordOut: false,
+    }),
+    /PASSWORD_OUT_REQUIRED/,
+  )
+  assert.deepEqual(newMissingOut.events, [])
+
+  const rotateExt = makeEnv([{
+    Name: "ext-user",
+    AuthMode: "uamOpenId",
+    IsAdmin: false,
+    IsDesigner: false,
+    IsViewer: true,
+    AllowPublish: false,
+    Blocked: false,
+    UseGlobalFileStorage: false,
+    SchedulerFullAccess: false,
+  }])
+  const res2 = await rotateExt.fn({
+    username: "ext-user",
+    flags: roleFlags("viewer"),
+    password: "new-password",
+    rotate: true,
+    hasPasswordOut: true,
+  })
+  assert.equal(res2.passwordSet, true)
+  assert.equal(rotateExt.items[0].state.AuthMode, "uamLocal")
+  assert.deepEqual(rotateExt.events, [
+    ["set_AuthMode", "ext-user", "uamLocal"],
+    ["SetPassword", "ext-user", true],
+  ])
 })
