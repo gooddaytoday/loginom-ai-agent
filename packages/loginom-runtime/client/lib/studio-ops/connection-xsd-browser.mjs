@@ -97,8 +97,11 @@ export function xsdSurface(task, runtime, guid, statuses) {
       ? ui.text(errorInstance.FMessages?.el?.dom) || ui.text(box.promptContainer?.el?.dom) : '';
     const message = errorBody && msg && !errorBody.includes(msg) ? msg + ' ' + errorBody
       : errorBody || msg || (box === error ? ui.text(boxEl) : '');
-    const duplicate = boxOwned && armed('fileSubmit') && box === error &&
-      /^Файл с именем .+ не может быть добавлен,\s*вероятно он уже есть в списке[.!]?$/.test(errorBody || message);
+    const duplicateMessage = boxOwned && armed('fileSubmit') && box === error && (
+      errorInstance.FMessages?.el?.dom?.textContent?.trim() || box.promptContainer?.el?.dom?.textContent?.trim() ||
+      box.msg?.el?.dom?.textContent?.trim() || boxEl.textContent?.trim());
+    const duplicate = /^Файл с именем "(.+)" не может быть добавлен,\s*вероятно он уже есть в списке[.!]?$/
+      .test(duplicateMessage ?? '');
     const passed = boxOwned && armed('test') && box === normal &&
       ['Тестирование соединения', 'Loginom ' + task.build].includes(title) &&
       message === 'Тестирование соединения прошло успешно';
@@ -156,7 +159,7 @@ export function xsdSurface(task, runtime, guid, statuses) {
       return true;
     }
     if (phase === 'result' && (passed || failed)) return { passed: Boolean(passed), message };
-    if (phase === 'duplicateMessage' && duplicate) return errorBody || message;
+    if (phase === 'duplicateMessage' && duplicate) return duplicateMessage;
     if (phase === 'picker') return Boolean(pickerOwned && !boxEl && allowed(picker));
 
     const inPicker = pickerOwned && !boxEl && allowed(picker);

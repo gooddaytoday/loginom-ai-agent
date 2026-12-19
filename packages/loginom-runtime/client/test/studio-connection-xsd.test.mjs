@@ -29,7 +29,7 @@ const xsdAction = (action, args) => ({ ...request, action, ...args });
 
 function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], subItems = [],
   mismatchAfterDone = false, skipDeactivatePrompt = false, hidePicker = false,
-  delayedPath = 0, deferredToolbar = false } = {}) {
+  delayedPath = 0, deferredToolbar = false, expandPackageFilePath = false } = {}) {
   const f = createStudioFixture({ packagePath: saved ? '/fixture/package.lgp' : null });
   const { globals, document, components, controller, pkg, workflow, workspaceContext } = f;
   const { workflow_ref: ref } = workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
@@ -284,14 +284,16 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
       if (delayedPath) defer(() => { displayedPath = next; }, delayedPath);
       else displayedPath = next;
     };
-    const name = field(picker, 'edtFileName', edit ? working.files[fileIndex] : '', { change: updateAdjusted });
-    const mode = field(picker, 'cbbPathKind', saved ? 1 : 0, { disabled: !saved,
+    const initialPath = edit ? working.files[fileIndex] : '';
+    const name = field(picker, 'edtFileName', initialPath, { change: updateAdjusted });
+    const mode = field(picker, 'cbbPathKind', saved && !initialPath.startsWith('/') ? 1 : 0, { disabled: !saved,
       choices: [['Абсолютный', 0], ['Относительный', 1]], change: updateAdjusted });
     field(picker, 'cbxFileType', 'MASK_XSD_FILES', {
       choices: [['Схемы (*.xsd)', 'MASK_XSD_FILES'], ['Все файлы (*.*)', 'MASK_ALL_FILES']],
     });
     const adjusted = () => {
-      const path = name.get();
+      const path = expandPackageFilePath ? name.get().replace('%PackageFilePath%', '/fixture') : name.get();
+      if (/%[^%/\\]+%/.test(path)) return path;
       if (mode.get() === 1) return path.replace(/^\/fixture\//, '');
       return !path || path.startsWith('/') ? path : '/fixture/' + path;
     };
@@ -457,6 +459,23 @@ test('editing a path submits once for repeated input even with deferred preview'
   assert.deepEqual(converted.settings.files, ['/fixture/third.xsd', 'fourth.xsd']);
 });
 
+test('a draft accepts a path expression in absolute mode', async () => {
+  const { run } = xsdFixture({ saved: false });
+  const path = '%PackageFilePath%/schema.xsd';
+  const created = await run('create', { settings: { files: [path] } });
+  assert.deepEqual(created.settings.files, [path]);
+});
+
+for (const expandPackageFilePath of [false, true]) {
+  const expected = expandPackageFilePath ? '/fixture/schema.xsd' : '%PackageFilePath%/schema.xsd';
+  test('editing an absolute path accepts ' + expected + ' after submission', async () => {
+    const { run } = xsdFixture({ saved: true, expandPackageFilePath, cards: [{ files: ['/fixture/a.xsd'] }] });
+    const updated = await run('update', { connection_id: id(1),
+      file_ops: [{ op: 'edit', index: 0, path: '%PackageFilePath%/schema.xsd' }] });
+    assert.deepEqual(updated.settings.files, [expected]);
+  });
+}
+
 for (const delayedPath of [0, 500]) {
   for (const input of ['file_ops', 'settings.files']) {
     const updatePath = file => input === 'file_ops'
@@ -516,6 +535,14 @@ test('ordered settings reuse a file identified by the duplicate dialog with defe
   assert.deepEqual(updated.settings.files, ['b.xsd', 'a.xsd']);
   assert.equal(gestures.filter(tid => tid === 'OpenDialogForm;btnOpen').length, 1);
   assert.ok(gestures.includes('msgbox-42;tlb;ok'));
+});
+
+test('ordered settings reuse the duplicate with the exact spaces in its path', async () => {
+  const { run } = xsdFixture({ saved: true, cards: [{ files: ['a.xsd', 'sub dir/b.xsd', 'sub  dir/b.xsd'] }] });
+  const updated = await run('update', { connection_id: id(1), settings: {
+    files: [{ path: '/fixture/sub  dir/b.xsd', path_mode: 'relative' }, 'a.xsd'],
+  } });
+  assert.deepEqual(updated.settings.files, ['sub  dir/b.xsd', 'a.xsd']);
 });
 
 test('clear all supports No and Yes with rows and also confirms an empty list', async () => {

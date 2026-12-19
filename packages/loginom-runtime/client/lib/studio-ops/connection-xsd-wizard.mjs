@@ -261,7 +261,8 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
       : await dispatch('where') === 'wizard' && await dispatch('quiet') && 'wizard');
     if (closeResult === 'duplicate') {
       const message = await dispatch('duplicateMessage');
-      const dupPath = /"([^"]+)"/.exec(message ?? '')?.[1];
+      const dupPath = /^Файл с именем "(.+)" не может быть добавлен,\s*вероятно он уже есть в списке[.!]?$/
+        .exec(message ?? '')?.[1];
       await answer('ok');
       if (await dispatch('picker')) await gesture('fileCancel');
       await state('wizard');
@@ -280,9 +281,12 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
     if (external(resolved)) refuse('XSD_EXTERNAL_PATH_BLOCKED');
     const basename = path => path.split(/[/\\]/).pop();
     const absolute = /^[\\/]|^[A-Za-z]:[\\/]/.test(resolved);
+    const expression = /%[^%/\\]+%/.test(op.path);
+    const modeMatches = mode === 0
+      ? absolute && (expression || !op.path.startsWith('/') || resolved === op.path)
+      : !absolute;
     if (!resolved.trim() || basename(resolved) !== basename(op.path) ||
-        (mode === 0 && (!absolute || (op.path.startsWith('/') && resolved !== op.path))) ||
-        (mode === 1 && absolute)) {
+        !(modeMatches || (expression && resolved === op.path))) {
       throw Error('Unexpected XSD file path after submission');
     }
     return index;
