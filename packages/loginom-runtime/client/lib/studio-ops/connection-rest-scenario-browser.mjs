@@ -55,27 +55,41 @@ export async function runRestScenario(page, task, runtime, poll, _evaluate, surf
   }
 
   async function add(id, command) {
-    const opening = await wait('expandPalette');
-    if (opening.header) {
-      await page.mouse.click(opening.header.x, opening.header.y);
-      await wait('paletteVisible');
-    }
     const before = await wait('graph');
     require(before.nodes.length < 200, 'REST_SCENARIO_CAPACITY');
-    let missing = false;
-    const position = await poll(page, deadline(), async () => {
-      const row = await read('paletteRow', id);
-      missing = row?.missing === true;
-      return missing ? null : row;
-    }, { label: 'paletteRow' }).catch(failure => {
-      if (missing && failure.message === 'Timed out waiting for paletteRow') throw Error('REST_CONNECTION_NOT_FOUND');
-      throw failure;
-    });
-    await page.mouse.click(position.x, position.y, { button: 'right' });
-    await page.waitForTimeout(260);
-    const menu = await wait('paletteMenu', command);
-    effect = true;
-    await page.mouse.click(menu.x, menu.y);
+    async function stableRow() {
+      let missing, previous;
+      return poll(page, deadline(), async () => {
+        const row = await read('paletteRow', id);
+        missing = row?.missing === true;
+        const current = missing ? null : row;
+        const stable = current && previous && same(current, previous);
+        previous = current;
+        return stable && current;
+      }, { label: 'paletteRow' }).catch(failure => {
+        if (missing && failure.message === 'Timed out waiting for paletteRow') throw Error('REST_CONNECTION_NOT_FOUND');
+        throw failure;
+      });
+    }
+    try {
+      const opening = await wait('expandPalette');
+      if (opening.header) {
+        await page.mouse.click(opening.header.x, opening.header.y);
+        await wait('paletteVisible');
+      }
+      const position = await stableRow();
+      await page.mouse.click(position.x, position.y);
+      const selected = await stableRow();
+      await page.mouse.click(selected.x, selected.y, { button: 'right' });
+      const menuClickBuffer = 260;
+      await wait('paletteMenu', command);
+      await page.waitForTimeout(menuClickBuffer);
+      const menu = await wait('paletteMenu', command);
+      effect = true;
+      await page.mouse.click(menu.x, menu.y);
+    } finally {
+      await read('restorePaletteAnimation');
+    }
     const node = await wait('added', { before, id, command });
     await wait('placeAdded', node.node_id);
     return node;
@@ -85,20 +99,30 @@ export async function runRestScenario(page, task, runtime, poll, _evaluate, surf
     const selection = await wait('nodeMenu', { id, name });
     if (selection.disabled) return false;
     effect ||= changes;
-    await read('invokeNode', { id, name });
+    require(await read('invokeNode', { id, name }), 'REST_NODE_COMMAND_UNAVAILABLE');
     return true;
   }
 
   async function deleteItem(id, kind) {
     await wait('selectDelete', { id, kind });
-    await point('removeSelected');
-    const yes = await wait('graphDeleteYes', { id, kind });
-    effect = true;
-    await page.mouse.click(yes.x, yes.y);
-    await poll(page, deadline(), async () => {
+    const absent = async () => {
       const now = await read('graph');
       return now && !now[kind === 'node' ? 'nodes' : 'links'].some(item => item[0] === id);
-    });
+    };
+    await confirmRemoval('removeSelected', 'graphDeleteYes', { id, kind }, absent);
+    await poll(page, deadline(), absent);
+  }
+
+  async function confirmRemoval(button, confirmation, args, removed) {
+    const position = await wait(button, args);
+    effect = true;
+    try {
+      await page.mouse.click(position.x, position.y);
+      await point(confirmation, args);
+    } catch (failure) {
+      if (await removed().catch(() => false)) throw Error('REST_DELETE_EFFECT_OBSERVED');
+      throw failure;
+    }
   }
 
   async function editLinks() {
@@ -122,15 +146,17 @@ export async function runRestScenario(page, task, runtime, poll, _evaluate, surf
     if (p.source_node_id)
       require(sources.some(node => node.node_id === p.source_node_id && !node.orphaned), 'REST_SOURCE_UNAVAILABLE');
     require(removing || p.connection_id || p.source_node_id !== consumer.source_node_id, 'REST_SOURCE_UNCHANGED');
-    const source = p.connection_id ? (await add(await resolveCard(p.connection_id), 'mniAddConnectionReferenceNode')).node_id : p.source_node_id;
+    const connection_id = p.connection_id ? await resolveCard(p.connection_id) : null;
+    const source = connection_id ? (await add(connection_id, 'mniAddConnectionReferenceNode')).node_id : p.source_node_id;
     if (removing) await deleteItem(consumer.link_id, 'link');
     else {
       const endpoints = { source, target: p.target_node_id, old: consumer.link_id };
       const { from, to } = await wait('linkPoints', endpoints);
+      const beforeDrag = await wait('graph');
       let ready = false;
       await page.mouse.move(from.x, from.y);
-      await page.mouse.down();
       try {
+        await page.mouse.down();
         await page.mouse.move(to.x, to.y, { steps: 16 });
         let cursor = to;
         await poll(page, deadline(), async () => {
@@ -147,11 +173,19 @@ export async function runRestScenario(page, task, runtime, poll, _evaluate, surf
         effect = true;
         ready = true;
       } finally {
-        if (!ready) {
-          await read('cancelDrag').catch(() => null);
-          await page.mouse.move(from.x, from.y);
+        try {
+          if (!ready) await read('cancelDrag');
+        } finally {
+          try {
+            await page.mouse.up();
+          } finally {
+            const settled = await read('dragSettled').catch(() => null);
+            if (!settled || (!ready && !same(beforeDrag, settled))) {
+              effect = true;
+              throw Error('REST_LINK_DRAG_UNCONFIRMED');
+            }
+          }
         }
-        await page.mouse.up();
       }
     }
 
@@ -172,14 +206,18 @@ export async function runRestScenario(page, task, runtime, poll, _evaluate, surf
     const remaining = before.nodes.filter(([id]) => !p.remove_old_reference || id !== old.node_id);
     const existing = after.nodes.filter(([id]) => !p.connection_id || id !== source);
     require(same(remaining, existing), 'REST_UNEXPECTED_GRAPH_DELTA');
-    return { target_node_id: consumer.node_id, source_node_id: result.source_node_id, link_id: result.link_id };
+    return { target_node_id: consumer.node_id, source_node_id: result.source_node_id, link_id: result.link_id,
+      ...(connection_id && { connection_id }) };
   }
 
   async function forceDelete() {
     const before = await wait('inspectGraph');
     const graph = await wait('graph');
-    const rows = await list();
     const ids = (p.connection_ids ?? [p.connection_id]).map(guid);
+    const bindings = new Map(await wait('connectionBindings'));
+    const affectedByDeletion = node => !node.orphaned && ids.includes(bindings.get(node.node_id));
+    const dependents = new Set([...before.references, ...before.derived_nodes].filter(affectedByDeletion).map(node => node.node_id));
+    const rows = await list();
     require(ids.every(id => rows.some(row => row.connection_id === id)), 'REST_CONNECTION_NOT_FOUND');
     await point('listRow', ids[0]);
     if (ids.length > 1) {
@@ -188,10 +226,10 @@ export async function runRestScenario(page, task, runtime, poll, _evaluate, surf
         for (const id of ids.slice(1)) await point('listRow', id);
       } finally { await page.keyboard.up('Control'); }
     }
-    await point('deleteCards', ids);
-    const yes = await wait('deleteCardsYes', ids);
-    effect = true;
-    await page.mouse.click(yes.x, yes.y);
+    await confirmRemoval('deleteCards', 'deleteCardsYes', ids, async () => {
+      const current = await read('inventory');
+      return current && ids.some(id => !current.some(row => row.connection_id === id));
+    });
     await poll(page, deadline(), async () => {
       const after = await read('inventory');
       return after && after.length === rows.length - ids.length &&
@@ -200,25 +238,35 @@ export async function runRestScenario(page, task, runtime, poll, _evaluate, surf
     await toScenario();
     const after = await poll(page, deadline(), async () => {
       const inventory = await read('inspectGraph');
-      return inventory && inventory.references.every(node => !ids.includes(node.connection_id)) && inventory;
+      return inventory && [...inventory.references, ...inventory.derived_nodes]
+        .every(node => !dependents.has(node.node_id) || node.orphaned) && inventory;
     });
     const afterGraph = await wait('graph');
     require(same(graph.nodes, afterGraph.nodes), 'REST_UNEXPECTED_GRAPH_DELTA');
-    const newOrphans = (current, original) => current.filter(node =>
-      node.orphaned && original.some(previous => previous.node_id === node.node_id && !previous.orphaned));
-    const references = newOrphans(after.references, before.references);
-    const derived = newOrphans(after.derived_nodes, before.derived_nodes);
+    const unchanged = nodes => nodes.filter(node => !dependents.has(node.node_id));
+    const unaffectedLinks = state => state.links.filter(link => !dependents.has(link[1]));
+    const originalLinks = new Set(graph.links.map(link => JSON.stringify(link)));
+    const expectedLinks = state => state.links.every(link => originalLinks.has(JSON.stringify(link))) &&
+      same(unaffectedLinks(graph), unaffectedLinks(state));
+    for (const kind of ['references', 'derived_nodes'])
+      require(same(unchanged(after[kind]), unchanged(before[kind])), 'REST_UNEXPECTED_GRAPH_DELTA');
+    require(expectedLinks(afterGraph), 'REST_UNEXPECTED_GRAPH_DELTA');
+    const references = after.references.filter(node => node.orphaned && dependents.has(node.node_id));
+    const derived = after.derived_nodes.filter(node => node.orphaned && dependents.has(node.node_id));
     const removed = [];
     if (p.cleanup_orphans) for (const node of references) {
+      const current = (await wait('inspectGraph')).references.find(ref => ref.node_id === node.node_id);
+      require(current?.orphaned && current.connection_id === null, 'REST_REFERENCE_STILL_IN_USE');
       await deleteItem(node.node_id, 'node');
       removed.push(node.node_id);
     }
     const final = await wait('inspectGraph'), finalGraph = await wait('graph');
     const deletedNodes = new Set(removed);
     const orphanIds = new Set([...references, ...derived].map(node => node.node_id));
-    const unaffectedLinks = state => state.links.filter(link => !orphanIds.has(link[1]) && !orphanIds.has(link[4]));
     require(same(graph.nodes.filter(([id]) => !deletedNodes.has(id)), finalGraph.nodes) &&
-      same(unaffectedLinks(graph), unaffectedLinks(finalGraph)), 'REST_UNEXPECTED_GRAPH_DELTA');
+      expectedLinks(finalGraph), 'REST_UNEXPECTED_GRAPH_DELTA');
+    for (const kind of ['references', 'derived_nodes'])
+      require(same(unchanged(final[kind]), unchanged(before[kind])), 'REST_UNEXPECTED_GRAPH_DELTA');
     const affected = new Set(before.consumers.filter(consumer => orphanIds.has(consumer.source_node_id)).map(c => c.node_id));
     require(final.consumers.length === before.consumers.length && before.consumers.every(consumer =>
       final.consumers.some(after => after.node_id === consumer.node_id &&
@@ -260,7 +308,10 @@ export async function runRestScenario(page, task, runtime, poll, _evaluate, surf
     output = await execute();
     clean = true;
   } catch (failure) {
-    error = String(failure?.message).match(/\bREST_[A-Z_]+\b/)?.[0] ?? 'REST_SCENARIO_UNCONFIRMED';
+    const message = String(failure?.message);
+    const timeoutPhase = /^Timed out waiting for (expandPalette|paletteVisible|paletteRow|paletteMenu|added|placeAdded)$/.exec(message)?.[1];
+    error = message.match(/\bREST_[A-Z_]+\b/)?.[0] ??
+      (timeoutPhase ? 'REST_TIMEOUT_' + timeoutPhase.replace(/[A-Z]/g, letter => '_' + letter).toUpperCase() : 'REST_SCENARIO_UNCONFIRMED');
     recovering = true;
     if (browser) {
       try {
@@ -406,7 +457,18 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
 
   async function sourceId(node) {
     const data = await node.GetData();
-    if (nodeKind(node) === 'derived') return bindingId(await (data?.SourceNode ?? node.SourceNode));
+    if (nodeKind(node) === 'derived') {
+      const vendor = await data?.Vendor;
+      const { bg, safeCast } = globalThis;
+      if (vendor && typeof safeCast === 'function') {
+        for (const type of [bg.IBGVendorInfo, bg.IBGModelComponentVendorInfo]) {
+          if (!type) continue;
+          const id = await bindingId(await safeCast(vendor, type));
+          if (id) return id;
+        }
+      }
+      return await bindingId(await data?.SourceNode) ?? await bindingId(await node.SourceNode);
+    }
     const component = await data?.Component;
     if (!component && !port(node, 1, 6)) return null;
     ui.need(component && globalThis.bg.IBGReferenceNodeComponent && typeof globalThis.safeCast === 'function', 'REST_BINDING_UNAVAILABLE');
@@ -489,8 +551,8 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
   };
 
   const versions = new Map();
-  let paletteRecord, refreshedPaletteRecord, wizardNode, wizardData, pendingDelete, openedMenu, closeArmed, setupBox, listed;
-  let commandPending = false, commandFailed = false;
+  let paletteRecord, refreshedPaletteRecord, paletteAnimation, wizardNode, wizardData, pendingDelete, openedMenu, closeArmed, setupBox, listed;
+  let commandPending = false, commandFailed = false, invokedCommand;
   const palette = () => model.Items?.pnlConnections;
   const isCollapsed = value => value === true || (typeof value === 'string' && value.length > 0);
   async function paletteRows() {
@@ -532,8 +594,21 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
       overlay.blockingMasks.every(mask => mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)') &&
         (mask === listRoot || mask === card.el?.dom || mask === listRoot?.closest('.bg-mask-message')));
   };
+  const modelFormQueueBusy = () => {
+    const scope = typeof model.GetUserFormView === 'function' ? model.GetUserFormView() : (model.View ?? model.FView);
+    const ownSymbol = (object, name) => object && Object.getOwnPropertySymbols(object).find(key => key.description === name);
+    const queues = scope?.[ownSymbol(scope, 'LockQueues')];
+    const queue = queues?.[ownSymbol(queues, 'ModelFormQueue')];
+    return queue?.IsEmpty === false || Boolean(queue?.FLast);
+  };
+  const nodeIdle = async (node, data) => await data?.Locked === false && node.FLocked !== true && !modelFormQueueBusy();
 
   return async (phase, value) => {
+    if (phase === 'restorePaletteAnimation') {
+      if (paletteAnimation) paletteAnimation.layout.animate = paletteAnimation.animate;
+      paletteAnimation = undefined;
+      return true;
+    }
     const { view, active, where } = guard(), root = view?.FView?.el?.dom;
     const normal = globalThis.Ext.Msg;
     const overlays = ui.classifyOverlays();
@@ -544,15 +619,19 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
         openedMenu.hide();
         return null;
       }
-      if (pendingDelete && normal?.cfg !== pendingDelete.cfg && modalClear(root, normal, root))
+      if (pendingDelete && normal?.cfg && normal.cfg !== pendingDelete.cfg &&
+        message(normal) === pendingDelete.message && (!pendingDelete.view || boxTitle(normal) === 'Удаление подключения') &&
+        modalClear(root, normal, pendingDelete.view && root))
         return choice(normal, 'no', 'Нет');
     }
 
     if (phase === 'cancelDrag' && where === 'scenario' && drag?.graph === graph) {
       const handler = graph.connectionHandler;
-      if (handler.previous?.cell === drag.from.FCell) handler.reset();
+      if (handler?.previous?.cell === drag.from.FCell) handler.reset();
       return true;
     }
+    if (phase === 'dragSettled' && where === 'scenario' && drag?.graph === graph)
+      return !graph.isMouseDown && !graph.connectionHandler?.first && snapshot();
     if (phase === 'linkDropState' && where === 'scenario' && drag?.graph === graph) {
       const { from, to } = drag, handler = graph.connectionHandler;
       const previous = ui.one(graphState().links.filter(link => link.FTargetPort === to), 'REST input link');
@@ -597,7 +676,8 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
     if (phase === 'wizard' || phase.startsWith('wiz') || phase === 'dismiss') {
       const outcome = await wizardSurface({ phase, value, ui, guard, view, active, root, model, where, prefix,
         workflow, wizardNode, wizardData, p, spec, redact, guid, bindingId, exact, within, hit, tid, completeRows,
-        normal, choice, message, boxTitle, modalClear, closeArmed, setupBox, versions, armClose: () => { closeArmed = normal?.cfg; } });
+        normal, choice, message, modalClear, closeArmed, setupBox, versions, commandPending, commandFailed, invokedCommand, nodeIdle,
+        armClose: () => { closeArmed = { cfg: normal?.cfg }; } });
       if (outcome || phase !== 'dismiss') return outcome;
     }
 
@@ -641,7 +721,8 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
         const selected = ext.GetSelectedGridRecords(view.ListView);
         if (selected?.length !== value.length || !selected.every(record => rows.some(row => row.record === record && value.includes(row.id))))
           return null;
-        pendingDelete = { view, cfg: normal?.cfg };
+        pendingDelete = { view, cfg: normal?.cfg,
+          message: 'Действительно удалить подключение ' + selected.map(record => record.data.Title).join(', ') + '?' };
         return hit(exact(prefix + ';ConnectionsViewWizard;tbrActions;btnDeleteConnection', root));
       }
       return null;
@@ -653,9 +734,19 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
     }
     if (phase === 'graph') return snapshot();
     if (phase === 'inspectGraph') return inspectGraph();
+    if (phase === 'connectionBindings') {
+      const { nodes } = graphState();
+      const bindings = await Promise.all(nodes.filter(nodeKind).map(async node => [node.FGuid, await sourceId(node)]));
+      return guard().where === 'scenario' ? bindings : null;
+    }
     if (phase === 'expandPalette' || phase === 'paletteVisible') {
       const accordion = model.Items?.pnlVendorsAccordeon;
       const section = model.Items?.pnlConnectionsContainer;
+      const layout = accordion?.getLayout?.();
+      if (phase === 'expandPalette' && !paletteAnimation && layout?.animate === true) {
+        paletteAnimation = { layout, animate: layout.animate };
+        layout.animate = false;
+      }
       if (phase === 'expandPalette' && isCollapsed(accordion?.collapsed)) accordion.expand(false);
       if (accordion?.collapsed !== false) return null;
       if (phase === 'expandPalette' && isCollapsed(section?.collapsed)) {
@@ -683,7 +774,8 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
         return null;
       }
       paletteRecord = row.record;
-      return position;
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return { ...position, row: [x, y, width, height] };
     }
     const { nodes, links } = graphState();
     if (phase === 'added') {
@@ -697,19 +789,26 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
       if (nodeKind(node) !== (derived ? 'derived' : 'reference') || !port(node, 1, 6) ||
         (derived && !port(node, 0, 3))) return null;
       const source = await sourceId(node);
-      if (((!derived || source !== null) && source !== value.id) || guard().where !== 'scenario') return null;
+      if (source !== value.id || guard().where !== 'scenario') return null;
       return { node_id: node.FGuid, output_port: 'Output_Connection-0', has_control_variables_port: derived };
     }
     if (phase === 'placeAdded') {
       const node = nodes.find(node => node.FGuid === value);
       const geometry = node?.FCell?.geometry;
-      if (!geometry) return null;
+      const valid = rect => rect && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) &&
+        rect.width > 0 && rect.height > 0;
+      if (!valid(geometry)) return null;
       const others = nodes.filter(candidate => node !== candidate).map(n => n.FCell.geometry);
-      if (others.some(r => geometry.x < r.x + r.width + 16 && r.x < geometry.x + geometry.width + 16 &&
-        geometry.y < r.y + r.height + 16 && r.y < geometry.y + geometry.height + 16)) {
+      if (!others.every(valid)) return null;
+      const overlaps = g => others.some(r => g.x < r.x + r.width + 16 && r.x < g.x + g.width + 16 &&
+        g.y < r.y + r.height + 16 && r.y < g.y + g.height + 16);
+      if (overlaps(geometry)) {
         const x = Math.ceil(Math.max(...others.map(r => r.x + r.width + 32), 64) / 8) * 8;
         if (x > 10000 || !graph.isCellMovable(node.FCell)) fail('REST_NODE_POSITION_UNAVAILABLE');
+        const { y } = geometry;
         graph.moveCells([node.FCell], x - geometry.x, 0);
+        const placed = node.FCell.geometry;
+        if (!valid(placed) || placed.x !== x || placed.y !== y || overlaps(placed)) fail('REST_NODE_POSITION_UNAVAILABLE');
       }
       return true;
     }
@@ -735,7 +834,8 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
       if (guard().where !== 'scenario') return null;
       diagram.SelectItems(value.kind === 'node' ? [item] : [], value.kind === 'link' ? [item] : []);
       if (!onlyCell(item.FCell)) return null;
-      pendingDelete = { id: value.id, kind: value.kind, cell: item.FCell, cfg: normal?.cfg };
+      pendingDelete = { id: value.id, kind: value.kind, cell: item.FCell, cfg: normal?.cfg,
+        message: value.kind === 'link' ? 'Удалить выделенную связь?' : 'Удалить выделенный узел?' };
       return true;
     }
     if (phase === 'removeSelected') return pendingDelete?.cell && onlyCell(pendingDelete.cell) &&
@@ -746,22 +846,26 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
       if (!kind || (p.action === 'retarget_reference' ? kind !== 'reference' : kind !== 'derived'))
         fail('REST_NODE_NOT_FOUND');
       const menu = model.FNodeContextMenu, command = menu?.getComponent?.(value.name);
+      const data = await node.GetData();
+      if (commandPending || !await nodeIdle(node, data) || guard().where !== 'scenario') return null;
       if (phase === 'nodeMenu') {
         diagram.SelectItems([node], []);
         if (!onlyCell(node.FCell) || model.GetOneSelectedNode(false) !== node || !command) return null;
         const update = value.name === 'mniUpdateConfiguration';
-        const modified = update && await (await node.GetData())?.VendorModified;
+        const modified = update && await data?.VendorModified;
         return { disabled: command.disabled === true || (update && modified !== true) };
       }
       if (!onlyCell(node.FCell) || model.GetOneSelectedNode(false) !== node || command?.scope !== model ||
         typeof command.handler !== 'function' || command.disabled === true) fail('REST_NODE_COMMAND_UNAVAILABLE');
       wizardNode = node;
-      wizardData = await node.GetData();
+      wizardData = data;
       ui.need(guard().where === 'scenario' && onlyCell(node.FCell) && wizardData, 'REST_NODE_COMMAND_UNAVAILABLE');
       setupBox = [normal?.cfg, ext?.errormessage?.ErrorMsg?.FInstance?.FMessageBox?.cfg];
+      closeArmed = undefined;
+      invokedCommand = value.name;
       commandFailed = false;
       commandPending = true;
-      Promise.resolve(command.handler.call(model, command))
+      Promise.resolve().then(() => command.handler.call(model, command))
         .catch(() => { commandFailed = true; }).finally(() => { commandPending = false; });
       return true;
     }
@@ -821,6 +925,7 @@ export async function wizardAction({ p, alternatives, wait, read, point, page, n
     mark();
     await page.mouse.click(done.x, done.y);
     await wait('quiet');
+    await wait('wizNodeIdle');
     const current = (await wait('inspectGraph')).references.find(item => item.node_id === node_id);
     require(current?.connection_id === expected && (current.output_port === 'Output_Connection-0') === Boolean(expected),
       'REST_REFERENCE_SOURCE_UNVERIFIED');
@@ -834,17 +939,8 @@ export async function wizardAction({ p, alternatives, wait, read, point, page, n
   }
 
   require(node.node_kind === 'derived', 'REST_NODE_NOT_FOUND');
-  if (action === 'restore_derived' || action === 'update_derived_from_base') {
-    const update = action === 'update_derived_from_base';
-    require(!node.orphaned, 'REST_DERIVED_BASE_MISSING');
-    require(await nodeMenu(node_id, update ? 'mniUpdateConfiguration' : 'mniResetConfiguration', true),
-      update ? 'REST_DERIVED_UPDATE_UNAVAILABLE' : 'REST_NODE_COMMAND_UNAVAILABLE');
-    const settled = await wait('wizAfterReset', update);
-    if (settled === 'confirm') await control('resetYes');
-    await wait('commandSettled');
-    await wait('quiet');
-  }
-
+  const reconfigure = action === 'restore_derived' || action === 'update_derived_from_base';
+  if (reconfigure) require(!node.orphaned, 'REST_DERIVED_BASE_MISSING');
   const fill = async (control, value, commit = 'Tab') => {
     const selector = await wait('wizInput', control);
     const editor = page.locator(selector);
@@ -898,8 +994,10 @@ export async function wizardAction({ p, alternatives, wait, read, point, page, n
       if (bindings[name]) await bind(name, bindings[name]);
       const direct = credentials?.[name] ?? secrets[name] ?? (credentials?.['clear_' + name] ? '' : undefined);
       if (direct !== undefined) {
-        if (secretAuthFields.includes(name)) await fill(name, direct);
-        else await edit(name, direct);
+        if (secretAuthFields.includes(name)) {
+          await fill(name, direct);
+          await wait('wizSecretEdited', [name, direct !== '']);
+        } else await edit(name, direct);
       }
     }
     const state = await wait('wizAuth');
@@ -969,6 +1067,27 @@ export async function wizardAction({ p, alternatives, wait, read, point, page, n
 
   await open();
   const original = await snapshot();
+  if (reconfigure) {
+    const update = action === 'update_derived_from_base';
+    await close();
+    require(await nodeMenu(node_id, update ? 'mniUpdateConfiguration' : 'mniResetConfiguration', true),
+      update ? 'REST_DERIVED_UPDATE_UNAVAILABLE' : 'REST_NODE_COMMAND_UNAVAILABLE');
+    const settled = await wait('wizAfterReset', node.update_available).catch(failure => {
+      if (failure.message === 'Timed out waiting for wizAfterReset') return 'unverified';
+      throw failure;
+    });
+    if (settled === 'confirm') await control('resetYes');
+    await wait('commandSettled');
+    await wait('quiet');
+    await wait('wizNodeIdle');
+    const changed = node.update_available && await read('wizVendorReset');
+    await open();
+    const { versions, ...result } = await snapshot();
+    await close();
+    require(changed || !same(original.versions, versions), 'REST_DERIVED_CONFIGURATION_UNVERIFIED');
+    require(same(graph, await wait('graph')), 'REST_UNEXPECTED_GRAPH_DELTA');
+    return { node_id, ...result };
+  }
   const editing = action === 'update_derived' || action === 'cancel_derived';
   if (!editing) {
     await close();
@@ -991,7 +1110,10 @@ export async function wizardAction({ p, alternatives, wait, read, point, page, n
     }
   }
   if (settings.url_parameters) await synchronize(settings.url_parameters.map(row => ({ name: row.name, type: row.type ?? 'string' })));
-  if (settings.refresh_example && await read('wizControl', 'btnExampleURLRefresh')) await control('btnExampleURLRefresh');
+  if (settings.refresh_example && await read('wizControl', 'btnExampleURLRefresh')) {
+    await control('btnExampleURLRefresh');
+    await wait('wizExampleRefreshed');
+  }
   const expected = await snapshot();
   if (action === 'cancel_derived') await close();
   else {
@@ -1004,6 +1126,7 @@ export async function wizardAction({ p, alternatives, wait, read, point, page, n
       await control('acceptEmpty');
       await wait('quiet');
     }
+    await wait('wizNodeIdle');
   }
   await open();
   const actual = await snapshot();
@@ -1018,8 +1141,8 @@ export async function wizardAction({ p, alternatives, wait, read, point, page, n
 
 export async function wizardSurface(env) {
   const { phase, value, ui, guard, view, active, root, where, prefix, workflow, wizardNode, wizardData, spec, redact,
-    bindingId, exact, within, hit, tid, completeRows, normal, choice, message, modalClear, closeArmed,
-    setupBox, versions, armClose } = env;
+    guid, bindingId, exact, within, hit, tid, completeRows, normal, choice, message, modalClear, closeArmed,
+    setupBox, versions, armClose, commandPending, commandFailed, invokedCommand, nodeIdle } = env;
   if (!wizardNode) return null;
   const wizardTid = prefix + ';WizrdMCF', formTid = wizardTid + ';ConnectionWizard';
   const authTid = wizardTid + ';AuthModalWindow';
@@ -1027,12 +1150,22 @@ export async function wizardSurface(env) {
   const locked = (...scopes) => scopes.some(scope => scope && Object.getOwnPropertySymbols(scope)
     .some(symbol => symbol.description === 'LockQueue' && scope[symbol]?.IsEmpty === false));
   const errorBox = ext?.errormessage?.ErrorMsg?.FInstance?.FMessageBox;
-  const missing = () => where === 'scenario' && [errorBox, normal].find((box, index) =>
-    box && box.cfg !== setupBox?.[index === 0 ? 1 : 0] && modalClear(null, box) &&
+  const missing = () => invokedCommand === 'mniSetupNode' && where === 'scenario' && [errorBox, normal].find((box, index) =>
+    box?.cfg && box.cfg !== setupBox?.[index === 0 ? 1 : 0] && modalClear(null, box) &&
     /компонент[^.!?]{0,80}не задан|не задан[^.!?]{0,80}компонент/i.test(String(message(box))));
-  const confirmation = where === 'scenario' && normal?.cfg !== setupBox?.[0] && modalClear(null, normal) &&
+  const confirmation = invokedCommand === 'mniResetConfiguration' && where === 'scenario' &&
+    normal?.cfg && normal.cfg !== setupBox?.[0] && modalClear(null, normal) &&
     /^Восстановить исходную конфигурацию (?:выделенного )?узла\?$/i.test(String(message(normal)));
-  if (phase === 'wizAfterReset') return confirmation ? 'confirm' : where === 'scenario' && !ui.classifyOverlays().hasBlockingOverlay ? 'closed' : null;
+  const idle = async () => where === 'scenario' && !commandPending && !ui.classifyOverlays().hasBlockingOverlay &&
+    await nodeIdle(wizardNode, await wizardNode.GetData());
+  const vendorReset = async () => (await (await wizardNode.GetData())?.VendorModified) === false;
+  if (phase === 'wizAfterReset') {
+    if (commandFailed) throw Error('REST_NODE_COMMAND_UNCONFIRMED');
+    if (confirmation) return 'confirm';
+    return value && await idle() && await vendorReset() ? 'closed' : null;
+  }
+  if (phase === 'wizNodeIdle') return idle();
+  if (phase === 'wizVendorReset') return vendorReset();
   if (phase === 'wizControl' && value === 'resetYes') return confirmation && choice(normal, 'yes', 'Да');
   if (phase === 'wizControl' && value === 'missingOK') return choice(missing(), 'ok', 'OK');
   if (phase === 'wizAfterClose' || phase === 'wizSubmitted') {
@@ -1063,11 +1196,8 @@ export async function wizardSurface(env) {
   const btn = name => exact(wizardTid + ';' + name, root);
   const action = (control, expected) => ui.native(control) && (!expected || ui.text(control) === expected) && hit(control);
   const errorTip = () => within(root, 'btnError')?.getAttribute('data-qtip') ?? '';
-  const closeDialog = normal?.cfg !== closeArmed && (
-    ui.findCloseConfirmDialog({ ownedWizard: root }) ||
-    (modalClear(root, normal) && String(message(normal)).includes('Вы действительно хотите закрыть мастер настройки?')
-      && { yesButton: null }));
-  const closeYes = () => closeDialog && (hit(closeDialog.yesButton) ?? choice(normal, 'yes', 'Да'));
+  const closeYes = () => closeArmed && normal?.cfg && normal.cfg !== closeArmed.cfg && modalClear(root, normal) &&
+    message(normal) === 'Вы действительно хотите закрыть мастер настройки?' && choice(normal, 'yes', 'Да');
   if (phase === 'wizAfterClose') return closeYes() && 'confirm';
   if (phase === 'dismiss') {
     if (closeYes()) return closeYes();
@@ -1192,6 +1322,7 @@ export async function wizardSurface(env) {
     return row && picker.el.dom.contains(row) && hit(row);
   }
   if (!clean) return null;
+  if (phase === 'wizExampleRefreshed') return !auth && !action(within(root, 'btnExampleURLRefresh'));
   if (phase === 'wizSubmitted') return ui.text(btn('btnDone')) === 'Всё равно продолжить' && errorTip().includes('Не указан URL сервиса') && 'empty';
   if (phase === 'wizControl') {
     if (command === 'btnClose') { armClose(); return action(btn('btnClose')); }
@@ -1214,6 +1345,10 @@ export async function wizardSurface(env) {
   if (phase === 'wizFieldMatches') return { matches: rawMatches(command, name),
     kind: enums[command] ? 'choice' : command === 'skip_cert_verify' ? 'check' : 'input' };
   if (phase === 'wizFieldVerified') return rawMatches(command, name);
+  if (phase === 'wizSecretEdited') {
+    const current = direct(command);
+    return auth && current !== undefined && bindings(command).mode === 'direct' && Boolean(current) === name;
+  }
   if (phase === 'wizBinding') return bindings(value);
   if (phase === 'wizBindingMatches') {
     const current = bindings(command);

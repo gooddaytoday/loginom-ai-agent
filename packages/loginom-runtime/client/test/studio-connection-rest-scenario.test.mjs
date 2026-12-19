@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { createActionRuntime } from '../lib/executor.mjs';
 import { findStudioOp } from '../lib/studio-ops/registry.mjs';
 import { createStudioFixture } from './support/studio-fixture.mjs';
+import { saveRestScenarioCopy, verifyRestVariableLink } from './support/studio-live-rest-scenario.mjs';
 
 const op = () => findStudioOp('dock_connection_rest_scenario');
 const scope = { operation_id: 'scenario', document_id: 'doc-1', workflow_id: 'wf-1' };
@@ -60,7 +61,12 @@ test('rejects credentials in derived base URL queries and fragments before dispa
 
 function scenarioFixture(readOnly = false, twoCards = false, {
   lockOnSwitch = false, derivedUrl = 'https://example.invalid/items', responseType = '*/*', dragTarget,
-  referenceTargetUnavailable = false, paletteOutsideModule = false,
+  referenceTargetUnavailable = false, paletteOutsideModule = false, animatedPalette = false, noPaletteRow = false,
+  addedSource = connectionId, blockedPlacement = false,
+  unrelatedOrphan = false, deleteWithoutDialog = false, derivedDependencies = false,
+  dragFailure,
+  lockAfterDone = false, resetMode, guidInReferenceTree = false, foreignClose = false,
+  refreshExample = false,
 } = {}) {
   const f = createStudioFixture({ readOnly });
   const { controller, workflow, pkg, document, globals, addElement, makeStore } = f;
@@ -95,9 +101,11 @@ function scenarioFixture(readOnly = false, twoCards = false, {
   let referenced = connectionId;
   const refInterface = {};
   globals.bg.IBGReferenceNodeComponent = refInterface;
+  const vendorInterface = globals.bg.IBGVendorInfo = {};
   globals.safeCast = (component, type) => component.type === type ? component : null;
   const makeNode = (node, id, label, icon, pairs) => {
-    Object.assign(node, { FGuid: id, FLabel: { FRawValue: label }, FIconCls: icon, FCell: { geometry: { x: index++, y: 10 } } });
+    Object.assign(node, { FGuid: id, FLabel: { FRawValue: label }, FIconCls: icon,
+      FCell: { geometry: { x: index++ * 100, y: 10, width: 40, height: 40 } } });
     node.FPorts = [{ FCollection: pairs.map(([FType, FSubType]) => ({
       parent: node, FType, FSubType, FPortIndex: 0, FCell: { parent: node.FCell },
     })) }];
@@ -115,7 +123,7 @@ function scenarioFixture(readOnly = false, twoCards = false, {
     FTargetPort = new InheritancePort();
   }
   const reference = makeNode(new ConnectionReference(), 'ref', 'Bearer demo-value', restIcon, [[1, 6]]);
-  const referenceData = { Component: { type: refInterface, Engine: {
+  const referenceData = { Locked: false, Component: { type: refInterface, Engine: {
     get ReferencedNode() { return referenced && { Guid: referenced }; },
   } } };
   reference.GetData = () => referenceData;
@@ -128,24 +136,36 @@ function scenarioFixture(readOnly = false, twoCards = false, {
   const nodes = [reference, derived, target, free], links = [link, new InheritanceLink()];
   model.FDiagram = {
     FNodes: { FCollection: nodes }, FLinks: { FCollection: links },
-    FmxGraph: { container: canvas, getSelectionCells: () => selectedCells },
+    FmxGraph: { container: canvas, getSelectionCells: () => selectedCells, isCellMovable: () => true,
+      moveCells([cell], dx) { if (!blockedPlacement) cell.geometry.x += dx; } },
     SelectItems: (nodes, links) => { selectedCells = [...nodes, ...links].map(item => item.FCell); },
   };
 
   const records = [{ data: { Data: { Guid: connectionId }, Title: 'REST https://example.invalid/private',
     ConnectionPath: 'https://example.invalid/private', GeneratedTitle: true, ConnectionStatus: 0, Deletable: false, IconCls: restIcon } }];
   const otherId = 'c0ffee00-1000-4000-8000-000000000002';
+  const otherReference = makeNode(new ConnectionReference(), 'ref-b', 'Other reference', restIcon, [[1, 6]]);
+  let otherReferenced = otherId;
+  otherReference.GetData = () => ({ Component: { type: refInterface, Engine: {
+    get ReferencedNode() { return otherReferenced && { Guid: otherReferenced }; },
+  } } });
+  if (unrelatedOrphan || derivedDependencies) nodes.push(otherReference);
+  const otherDerived = makeNode(new InheritedNode(), 'derived-b', 'Other derived', restIcon, [[0, 3], [1, 6]]);
+  otherDerived.GetData = () => ({ Vendor: { type: vendorInterface, Guid: otherId }, VendorModified: false });
+  if (derivedDependencies) nodes.push(otherDerived);
   if (twoCards) records.push({ data: { Data: { Guid: otherId }, Title: 'Second REST card',
     ConnectionPath: '', GeneratedTitle: false, ConnectionStatus: 0, Deletable: true, IconCls: restIcon } });
   const paletteRecord = { data: { modelNode: { Guid: Promise.resolve(connectionId) } } };
   const paletteGroup = { data: { text: 'Текущий модуль', loaded: false }, childNodes: [], isExpanded: () => true };
   const otherPaletteGroup = { data: { text: 'Другой модуль' }, childNodes: [] };
   const paletteRoot = { data: { loaded: false }, childNodes: [paletteGroup, otherPaletteGroup] };
-  const accordion = { collapsed: 'left', expand() { this.collapsed = false; } };
+  const layout = { animate: true };
+  const accordion = { collapsed: 'left', getLayout: () => layout, expand() { this.collapsed = false; } };
   const section = { collapsed: 'top', expand() {} };
   let paletteTick = 0, paletteRow, paletteSelection = [];
   add(prefix + ';ModelForm;pnlConnectionsContainer;p.h;p.t', 'Подключения', () => {
     assert.equal(accordion.collapsed, false);
+    if (animatedPalette) assert.equal(layout.animate, false);
     section.collapsed = false;
     paletteElement.style.display = '';
     paletteTick = 1;
@@ -156,18 +176,29 @@ function scenarioFixture(readOnly = false, twoCards = false, {
     getNode: record => record === paletteRecord ? paletteRow : null,
     getRecord: element => element === paletteRow ? paletteRecord : null,
     refresh() {
+      if (noPaletteRow) return;
       paletteRow = add('palette-rest', '', options => {
+        if (options?.button !== 'right') { paletteSelection = [paletteRecord]; return; }
         assert.equal(options?.button, 'right');
         paletteSelection = [paletteRecord];
         const menu = add('palette-menu', '', null, { hide: () => menu.remove() });
         menu.classList.add('x-menu');
         add('palette-menu;mniAddConnectionInheritedNode', '', () => {
           const added = makeNode(new InheritedNode(), 'derived-new', 'Derived', restIcon, [[0, 3], [1, 6]]);
-          added.GetData = () => ({ SourceNode: paletteRecord.data.modelNode });
+          added.GetData = () => ({ Vendor: Promise.resolve({ type: vendorInterface, Guid: Promise.resolve(addedSource) }) });
+          added.FCell.geometry.x = reference.FCell.geometry.x;
           nodes.push(added);
           menu.remove();
         }, {}, menu);
       }, {}, paletteElement);
+      if (animatedPalette) {
+        const getRect = paletteRow.getBoundingClientRect.bind(paletteRow);
+        let reads = 0;
+        paletteRow.getBoundingClientRect = () => {
+          if (reads++ < 3) paletteRow.rect.x += 20;
+          return getRect();
+        };
+      }
     },
   };
   const paletteStore = { getRoot: () => paletteRoot, isLoading: () => paletteTick === 2 };
@@ -192,7 +223,7 @@ function scenarioFixture(readOnly = false, twoCards = false, {
     FView: { el: { dom: listRoot } },
   });
   Object.defineProperty(listView, 'Store', { get: () => makeStore(records) });
-  const row = add(prefix + ';cardRow', '', () => { selection = [...records]; }, null, listRoot);
+  const row = add(prefix + ';cardRow', '', () => { selection = records.slice(0, 1); }, null, listRoot);
   listView.ListView = { getNode: () => row, getRecord: () => records[0] };
   add(prefix + ';cnrNaviMode;b.s_module', 'Module A', () => switchTo(module, moduleView), { _node: { data: { node: module } } });
   add(prefix + ';ListView;headercontainer;title_Connections', 'Подключения', () => switchTo(module.FConnectionsNode, listView), null, moduleRoot);
@@ -211,11 +242,18 @@ function scenarioFixture(readOnly = false, twoCards = false, {
     add('msgbox;tlb;no', 'Нет', close, {}, root);
   };
   add(prefix + ';ConnectionsViewWizard;tbrActions;btnDeleteConnection', '', () => {
-    dialog('Удаление подключения', 'Действительно удалить подключение ' + records[0].data.Title + '?', 'Удалить', () => {
-      records.length = 0;
+    const remove = () => {
+      records.shift();
       referenced = null;
       out.FSubType = 0;
-    });
+      if (derivedDependencies) derived.FPorts[0].FCollection[1].FSubType = 0;
+      if (unrelatedOrphan) {
+        otherReferenced = null;
+        otherReference.FPorts[0].FCollection[0].FSubType = 0;
+      }
+    };
+    if (deleteWithoutDialog) remove();
+    else dialog('Удаление подключения', 'Действительно удалить подключение ' + records[0].data.Title + '?', 'Удалить', remove);
   }, {}, listRoot);
   add(prefix + ';ModelForm;btnRemoveSelected', '', () => {
     dialog('Подтвердить', 'Удалить выделенный узел?', 'Да', () => {
@@ -224,7 +262,10 @@ function scenarioFixture(readOnly = false, twoCards = false, {
       links.splice(links.indexOf(link), 1);
     }, modelRoot);
   }, {});
-  let savedBinding = { mode: 'direct', variable: null };
+  let savedBinding = { mode: 'direct', variable: null }, releaseLocks, lateDialog, setupCalls = 0;
+  let refreshAt, exampleURL = derivedUrl;
+  const modelQueue = { IsEmpty: true };
+  model.FView[Symbol('LockQueues')] = { [Symbol('ModelFormQueue')]: modelQueue };
   class TBGWizardItem {}
   function openDerived() {
     const base = prefix + ';WizrdMCF', form = base + ';ConnectionWizard';
@@ -244,7 +285,12 @@ function scenarioFixture(readOnly = false, twoCards = false, {
     for (const [name, value] of Object.entries({ pedURL: derivedUrl, pedVerb: 0, pedFieldType: 0,
       pedRequestContentType: 'application/json', pedResponseContentType: responseType, pedTimeOut: 1, pedIgnoreCertificateErrors: false }))
       field(name, value);
-    add(form + ';txtExampleURL', '', null, { getValue: () => derivedUrl }, root);
+    add(form + ';txtExampleURL', '', null, { getValue: () => exampleURL }, root);
+    if (refreshExample && exampleURL === derivedUrl) {
+      const refresh = add(form + ';btnExampleURLRefresh', '', () => { refreshAt = clock + 250; }, {}, root);
+      const tick = handlers.get(refresh);
+      handlers.set(refresh, () => { tick(); refreshButton = refresh; });
+    }
     add(form + ';grdParams', '', null, { getStore: () => makeStore([]), getColumnManager: () => ({
       getColumns: () => [{ getItemId: () => 'colName', dataIndex: 'n' }, { getItemId: () => 'colDataType', dataIndex: 't' }],
     }) }, root);
@@ -277,10 +323,22 @@ function scenarioFixture(readOnly = false, twoCards = false, {
     };
     add(form + ';txtAuth;trg_triggerAuthSettings', '', auth, {}, root);
     add(base + ';btnClose', 'Закрыть', () => {
+      if (foreignClose) {
+        dialog('Подтвердить', 'Постороннее сообщение: Вы действительно хотите закрыть мастер настройки?', 'Да', leave, root);
+        return;
+      }
       if (JSON.stringify(draft) === JSON.stringify(savedBinding)) leave();
       else dialog('Подтвердить', 'Вы действительно хотите закрыть мастер настройки?', 'Да', leave, root);
     }, {}, root);
-    add(base + ';btnDone', 'Готово', () => { savedBinding = draft; leave(); }, {}, root);
+    add(base + ';btnDone', 'Готово', () => {
+      savedBinding = draft;
+      if (lockAfterDone) {
+        data.Locked = derived.FLocked = true;
+        modelQueue.IsEmpty = false;
+        releaseLocks = clock + 250;
+      }
+      leave();
+    }, {}, root);
     switchTo(wizard, view);
   }
   const clickedReferences = [];
@@ -297,7 +355,8 @@ function scenarioFixture(readOnly = false, twoCards = false, {
     }
     const group = { data: { text: 'Текущий модуль' }, isExpanded: () => true };
     const records = (referenceTargetUnavailable ? [connectionId] : [connectionId, otherId]).map(Guid => ({
-      data: { modelNode: { Guid: Promise.resolve(Guid) }, checked: referenced === Guid }, parentNode: group,
+      data: { ...(guidInReferenceTree ? { guid: Guid } : { modelNode: { Guid: Promise.resolve(Guid) } }),
+        checked: referenced === Guid }, parentNode: group,
     }));
     group.childNodes = records;
     const elements = new Map(), wizardChanges = [];
@@ -310,7 +369,7 @@ function scenarioFixture(readOnly = false, twoCards = false, {
       const row = add('reference-row', '', null, {}, tree);
       elements.set(record, row);
       const checkbox = add('checkbox', '', async () => {
-        const guid = await record.data.modelNode.Guid;
+        const guid = record.data.guid ?? await record.data.modelNode.Guid;
         const checked = !record.data.checked;
         clickedReferences.push(guid);
         if (checked) records.forEach(row => { row.data.checked = false; });
@@ -322,7 +381,7 @@ function scenarioFixture(readOnly = false, twoCards = false, {
     const leave = () => { root.remove(); switchTo(workflow, model); };
     const done = add(base + ';btnDone', 'Готово', async () => {
       const target = records.find(record => record.data.checked);
-      if (target || wizardChanges.includes(otherId)) referenced = await (target?.data.modelNode.Guid ?? null);
+      if (target || wizardChanges.includes(otherId)) referenced = target?.data.guid ?? await (target?.data.modelNode.Guid ?? null);
       out.FSubType = referenced ? 6 : 0;
       leave();
     }, {}, root);
@@ -343,15 +402,25 @@ function scenarioFixture(readOnly = false, twoCards = false, {
     switchTo(wizard, new WizardModelComponentForm());
   }
 
-  const derivedData = { VendorModified: Promise.resolve(true) };
+  const derivedData = { VendorModified: Promise.resolve(true), Locked: false,
+    ...(derivedDependencies && { Vendor: { type: vendorInterface, Guid: connectionId } }) };
   derived.GetData = () => derivedData;
   model.GetOneSelectedNode = () => nodes.find(node => selectedCells.includes(node.FCell));
-  model.FNodeContextMenu = { getComponent: name => name === 'mniSetupNode' && { scope: model,
-    handler: () => model.GetOneSelectedNode(false) === reference ? openReference() : openDerived(),
-  } };
+  model.FNodeContextMenu = { getComponent: name => ({
+    scope: model,
+    handler() {
+      if (name === 'mniSetupNode') {
+        setupCalls++;
+        if (derivedData.Locked || derived.FLocked || !modelQueue.IsEmpty) return;
+        if (model.GetOneSelectedNode(false) === reference) openReference();
+        else openDerived();
+      }
+      if (name === 'mniResetConfiguration' && ['late', 'foreign'].includes(resetMode)) lateDialog = clock + 250;
+    },
+  }) };
   switchTo(workflow, model);
   Object.assign(globals, { Date: { now: () => clock }, URL, URLSearchParams });
-  let finishValidation, targetMoved = false;
+  let finishValidation, targetMoved = false, releases = 0, refreshButton;
   const dragMouse = {};
   if (dragTarget) {
     const diagram = model.FDiagram, graph = diagram.FmxGraph;
@@ -377,6 +446,10 @@ function scenarioFixture(readOnly = false, twoCards = false, {
       move(x, y) {
         pointer = document.elementFromPoint(x, y);
         if (!graph.isMouseDown || pointer !== targetEl) return;
+        if (dragFailure === 'move' || dragFailure === 'move-changed') {
+          if (dragFailure === 'move-changed') links.splice(0, 1);
+          throw Error('move failed');
+        }
         if (validation.out.in !== true) finishValidation = () => {
           targetEl.rect = rect(425, 30);
           validation.out.in = true;
@@ -389,8 +462,11 @@ function scenarioFixture(readOnly = false, twoCards = false, {
         graph.isMouseDown = true;
         handler.first = {};
         handler.previous = { cell: sourcePort.FCell };
+        if (dragFailure === 'down') throw Error('down failed');
       },
       up() {
+        releases++;
+        if (dragFailure === 'up') throw Error('up failed');
         if (marker.validState?.cell === targetPort.FCell && pointer === targetEl) {
           const previous = links.find(edge => edge.FTargetPort === targetPort);
           if (previous) links.splice(links.indexOf(previous), 1);
@@ -409,6 +485,22 @@ function scenarioFixture(readOnly = false, twoCards = false, {
     },
     waitForTimeout(ms) {
       clock += ms;
+      if (refreshAt && clock >= refreshAt) {
+        exampleURL += '?refreshed=true';
+        refreshButton.remove();
+        refreshAt = undefined;
+      }
+      if (releaseLocks && clock >= releaseLocks) {
+        derivedData.Locked = derived.FLocked = false;
+        modelQueue.FLast = true;
+        modelQueue.IsEmpty = true;
+        releaseLocks = undefined;
+      } else if (modelQueue.FLast) modelQueue.FLast = null;
+      if (lateDialog && clock >= lateDialog) {
+        lateDialog = undefined;
+        const text = resetMode === 'foreign' ? 'Постороннее сообщение' : 'Восстановить исходную конфигурацию узла?';
+        dialog('Подтвердить', text, 'Да', () => { derivedData.VendorModified = false; });
+      }
       finishValidation?.();
       finishValidation = null;
       if (paletteTick && paletteTick < 5) {
@@ -433,8 +525,8 @@ function scenarioFixture(readOnly = false, twoCards = false, {
   };
   const runtime = createActionRuntime({ ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     now: () => clock, execute: code => runInNewContext(code, { Date: globals.Date })(page), onRecord: record => journal.push(record) });
-  return { runtime, journal, clickedReferences, otherId, confirmations: () => confirmations,
-    onScenario: () => controller.Node.data.node === workflow, targetMoved: () => targetMoved };
+  return { runtime, journal, clickedReferences, otherId, layout, confirmations: () => confirmations, setupCalls: () => setupCalls,
+    onScenario: () => controller.Node.data.node === workflow, targetMoved: () => targetMoved, releases: () => releases };
 }
 
 test('adds a derived node after the Studio connections accordion opens and the palette row renders', async () => {
@@ -445,6 +537,29 @@ test('adds a derived node after the Studio connections accordion opens and the p
     node_id: 'derived-new', node_kind: 'derived', connection_id: connectionId, has_control_variables_port: true, package_saved: false,
   });
   assert.equal(f.onScenario(), true);
+});
+
+test('stabilizes palette geometry and restores accordion animation on success and timeout', async () => {
+  for (const noPaletteRow of [false, true]) {
+    const f = scenarioFixture(false, false, { animatedPalette: true, noPaletteRow });
+    const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'add_derived', connection_id: connectionId });
+    assert.equal(result.status, noPaletteRow ? 'NOT_APPLIED' : 'SUCCEEDED', JSON.stringify(result));
+    if (noPaletteRow) assert.equal(result.error.code, 'REST_TIMEOUT_PALETTE_ROW');
+    assert.equal(f.layout.animate, true);
+  }
+});
+
+test('requires the native derived source GUID and verifies that placement took effect', async () => {
+  for (const [options, code] of [
+    [{}, undefined], [{ addedSource: null }, 'REST_TIMEOUT_ADDED'],
+    [{ addedSource: 'c0ffee00-1000-4000-8000-000000000002' }, 'REST_TIMEOUT_ADDED'],
+    [{ blockedPlacement: true }, 'REST_NODE_POSITION_UNAVAILABLE'],
+  ]) {
+    const f = scenarioFixture(false, false, options);
+    const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'add_derived', connection_id: connectionId });
+    assert.equal(result.status, code ? 'AMBIGUOUS' : 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.error?.code, code);
+  }
 });
 
 test('rejects a matching REST palette GUID outside the current module', async () => {
@@ -488,6 +603,18 @@ test('links REST consumers after asynchronous validation moves the target port',
   }
 });
 
+test('attempts mouse release after drag failures and requires a settled, unchanged cancellation', async () => {
+  for (const dragFailure of ['down', 'move', 'move-changed', 'up']) {
+    const f = scenarioFixture(false, false, { dragTarget: 'free', dragFailure });
+    const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'link_consumer',
+      source_node_id: 'derived', target_node_id: 'free' });
+    assert.equal(f.releases(), 1, dragFailure);
+    const unchanged = ['down', 'move'].includes(dragFailure);
+    assert.equal(result.cleanup_complete, unchanged, dragFailure);
+    assert.equal(result.status, unchanged ? 'NOT_APPLIED' : 'AMBIGUOUS', dragFailure);
+  }
+});
+
 test('force-delete removes only the newly orphaned reference under the native ModelForm mask', async () => {
   const f = scenarioFixture();
   const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'force_delete', connection_id: connectionId,
@@ -499,6 +626,27 @@ test('force-delete removes only the newly orphaned reference under the native Mo
   assert.deepEqual(result.output.removed_orphans, ['ref']);
   assert.partialDeepStrictEqual(result.output.affected_consumers, [{ node_id: 'target', status: 'free' }]);
   assert.equal(result.output.package_saved, false);
+});
+
+test('force-delete detects silent deletion and never cleans up an unrelated orphan', async () => {
+  for (const options of [{ unrelatedOrphan: true }, { deleteWithoutDialog: true }]) {
+    const f = scenarioFixture(false, false, options);
+    const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'force_delete',
+      connection_id: connectionId, confirm_force_delete: true, cleanup_orphans: true });
+    assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+    assert.equal(result.error.code, options.unrelatedOrphan ? 'REST_UNEXPECTED_GRAPH_DELTA' : 'REST_DELETE_EFFECT_OBSERVED');
+    assert.equal(result.cleanup_complete, false);
+    assert.equal(f.confirmations(), Number(Boolean(options.unrelatedOrphan)));
+  }
+  const f = scenarioFixture(false, true, { derivedDependencies: true });
+  const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'force_delete',
+    connection_id: connectionId, confirm_force_delete: true, cleanup_orphans: true });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.orphaned_derived_nodes.map(node => node.node_id), ['derived']);
+  assert.deepEqual(result.output.removed_orphans, ['ref']);
+  const after = await f.runtime.runStudioOp(op(), { ...scope, operation_id: 'inspect-after', action: 'inspect_scenario' });
+  assert.partialDeepStrictEqual(after.output, { references: [{ node_id: 'ref-b', orphaned: false }],
+    derived_nodes: [{ node_id: 'derived', orphaned: true }, { node_id: 'derived-b', orphaned: false }] });
 });
 
 test('persists a selected derived variable and verifies the previous binding after cancelling a direct switch', async () => {
@@ -524,6 +672,99 @@ test('rolls back a derived draft while the wizard LockQueue is busy', async () =
   assert.equal(result.cleanup_complete, true);
   assert.equal(f.onScenario(), true);
   assert.equal(f.confirmations(), 1);
+});
+
+test('waits for node and ModelFormQueue locks before reopening a submitted wizard', async () => {
+  const f = scenarioFixture(false, false, { lockAfterDone: true });
+  const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'update_derived', node_id: 'derived',
+    variable_bindings: { timeout_ms: { mode: 'variable', variable: 'RestTimeout' } } });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(f.setupCalls(), 2);
+});
+
+test('requires a verified reset or update and waits for delayed reset confirmation', async () => {
+  for (const [action, resetMode, success] of [
+    ['restore_derived', 'empty', false], ['update_derived_from_base', 'empty', false], ['restore_derived', 'late', true],
+  ]) {
+    const f = scenarioFixture(false, false, { resetMode });
+    const result = await f.runtime.runStudioOp(op(), { ...scope, action, node_id: 'derived' });
+    assert.equal(result.status, success ? 'SUCCEEDED' : 'AMBIGUOUS', JSON.stringify(result));
+    if (!success) assert.equal(result.error.code, 'REST_DERIVED_CONFIGURATION_UNVERIFIED');
+    assert.equal(f.confirmations(), Number(success));
+  }
+});
+
+test('identifies reference records by guid and leaves foreign close messages untouched', async () => {
+  const ref = scenarioFixture(false, true, { guidInReferenceTree: true });
+  const changed = await ref.runtime.runStudioOp(op(), { ...scope, action: 'retarget_reference',
+    node_id: 'ref', connection_id: ref.otherId });
+  assert.equal(changed.status, 'SUCCEEDED', JSON.stringify(changed));
+  const f = scenarioFixture(false, false, { foreignClose: true });
+  const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'read_derived', node_id: 'derived' });
+  assert.equal(result.cleanup_complete, false, JSON.stringify(result));
+  assert.equal(f.confirmations(), 0);
+  const restore = scenarioFixture(false, false, { resetMode: 'foreign' });
+  const ignored = await restore.runtime.runStudioOp(op(), { ...scope, action: 'restore_derived', node_id: 'derived' });
+  assert.equal(ignored.status, 'AMBIGUOUS', JSON.stringify(ignored));
+  assert.equal(ignored.cleanup_complete, false);
+  assert.equal(restore.confirmations(), 0);
+});
+
+test('verifies receipt identities, keeps only auth flags in logs and waits for URL refresh', async t => {
+  const operation = op();
+  const verify = (action, args, output) => operation.validateReceipt({ parameters: { ...scope, action, ...args } },
+    { status: 'SUCCEEDED', output: { ...scope, action, package_saved: false, ...output } });
+  const secondId = 'c0ffee00-1000-4000-8000-000000000002';
+  await t.test('verifies successful mutation identities', () => {
+    assert.throws(() => verify('add_derived', { connection_id: connectionId },
+      { node_id: 'node', node_kind: 'derived', connection_id: secondId }));
+    assert.throws(() => verify('add_derived', { connection_id: connectionId },
+      { node_id: 'node', node_kind: 'reference', connection_id: connectionId }));
+    assert.throws(() => verify('retarget_reference', { node_id: 'ref', clear_source: true },
+      { node_id: 'ref', node_kind: 'reference', connection_id: secondId }));
+    assert.throws(() => verify('link_consumer', { source_node_id: 'derived', target_node_id: 'free' },
+      { source_node_id: 'ref', target_node_id: 'free', link_id: 'link' }));
+    assert.throws(() => verify('force_delete', { connection_ids: [connectionId, secondId] },
+      { deleted_connection_ids: [connectionId, connectionId] }));
+    assert.doesNotThrow(() => verify('force_delete', { connection_ids: [connectionId, secondId] },
+      { deleted_connection_ids: [secondId, connectionId] }));
+  });
+  await t.test('removes private context and credentials from the log', () => {
+    const output = { account: 'private', origin: 'private', pathname: 'private',
+      auth: { username: 'private', token: 'private', secret_applied: true, username_set: true } };
+    assert.deepEqual(operation.redactForLog({ output }), { output: { auth: { secret_applied: true, username_set: true } } });
+  });
+  await t.test('reads the refreshed example after the native action settles', async () => {
+    const f = scenarioFixture(false, false, { refreshExample: true });
+    const result = await f.runtime.runStudioOp(operation, { ...scope, action: 'update_derived', node_id: 'derived',
+      settings: { refresh_example: true } });
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.example_url, 'https://example.invalid/items?refreshed=true');
+  });
+});
+
+test('live harness proves variable endpoints and rejects an existing path before any Save As', async t => {
+  await t.test('verifies both native node and port GUIDs', () => {
+    const endpoints = { source: 'source', target: 'target', source_port_guid: 'out', target_port_guid: 'in', kind: 'variables' };
+    const receipt = { status: 'SUCCEEDED' };
+    verifyRestVariableLink(receipt, { variable_links: [endpoints] }, endpoints);
+    for (const field of ['source', 'target', 'source_port_guid', 'target_port_guid']) {
+      assert.throws(() => verifyRestVariableLink(receipt, { variable_links: [{ ...endpoints, [field]: 'other' }] }, endpoints));
+    }
+  });
+  await t.test('keeps the Save As count at zero when the destination exists', async () => {
+    const packagePath = '/qa/rest-scenario-disposable.lgp';
+    const events = [];
+    const runtime = { async run(action, parameters) {
+      events.push(action);
+      assert.deepEqual(parameters, { path: packagePath, conflict_policy: 'fail' });
+      return { status: 'SUCCEEDED', output: { reopened: true, package_ref: { path: packagePath, active_identity: packagePath } } };
+    } };
+    await assert.rejects(saveRestScenarioCopy(runtime, packagePath, async () => true), /already exists/);
+    assert.deepEqual(events, []);
+    await saveRestScenarioCopy(runtime, packagePath, async () => false);
+    assert.deepEqual(events, ['package.save_as']);
+  });
 });
 
 test('masks credential query values and fragments in derived URL receipts', async () => {

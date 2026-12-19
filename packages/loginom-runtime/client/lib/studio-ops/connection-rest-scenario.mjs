@@ -167,14 +167,34 @@ export const connectionRestScenarioOp = {
   validateReceipt({ parameters }, outcome) {
     if (outcome.status !== 'SUCCEEDED') return;
     const result = outcome.output;
+    const reject = () => { throw Error('REST scenario receipt differs from admitted action'); };
+    const { action, connection_id, connection_ids, node_id, target_node_id, source_node_id } = parameters;
     if (['document_id', 'workflow_id', 'action'].some(name => result[name] !== parameters[name]) ||
-      (parameters.node_id && result.node_id !== parameters.node_id) ||
-      (parameters.target_node_id && result.target_node_id !== parameters.target_node_id))
-      throw Error('REST scenario receipt differs from admitted action');
+      result.package_saved !== false || (node_id && result.node_id !== node_id) ||
+      (target_node_id && result.target_node_id !== target_node_id)) reject();
+
+    const requested = normalizeGuid(connection_id);
+    if (action === 'add_derived' && (result.node_kind !== 'derived' || !result.node_id ||
+      !normalizeGuid(result.connection_id) || (requested && normalizeGuid(result.connection_id) !== requested))) reject();
+    if (action === 'retarget_reference' && (result.node_kind !== 'reference' ||
+      (parameters.clear_source ? result.connection_id !== null : !requested || normalizeGuid(result.connection_id) !== requested))) reject();
+    if (action === 'link_consumer' || action === 'replace_consumer_link') {
+      if (!result.source_node_id || !result.link_id ||
+        (source_node_id && result.source_node_id !== source_node_id) ||
+        (requested && normalizeGuid(result.connection_id) !== requested)) reject();
+    }
+    if (action === 'unlink_consumer' && (result.source_node_id !== null || result.link_id !== null)) reject();
+    if (action === 'force_delete') {
+      const expected = (connection_ids ?? [connection_id]).map(normalizeGuid);
+      const actual = result.deleted_connection_ids?.map(normalizeGuid);
+      if (!actual || actual.length !== expected.length || actual.includes(null) ||
+        !expected.every(guid => actual.includes(guid))) reject();
+    }
   },
   redactForLog(outcome) {
     const privateKeys = new Set(['label', 'canvas_label', 'module_label', 'title', 'comment', 'path',
-      'base_url', 'example_url', 'username', 'cert_path', 'key_path', 'variable', 'available_variables', 'packagePath']);
+      'base_url', 'example_url', 'username', 'cert_path', 'key_path', 'variable', 'available_variables',
+      'account', 'origin', 'pathname', 'authorization', 'packagePath']);
     const strip = value => Array.isArray(value) ? value.map(strip) : value && typeof value === 'object'
       ? Object.fromEntries(Object.entries(value).filter(([name]) =>
         !privateKeys.has(name) && (!/secret|password|token/i.test(name) || name === 'secret_applied'))

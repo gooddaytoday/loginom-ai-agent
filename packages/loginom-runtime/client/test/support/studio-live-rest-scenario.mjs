@@ -16,6 +16,22 @@ const scenarioTool = 'dock_connection_rest_scenario', restTool = 'dock_connectio
 const baseURL = 'https://example.invalid/items';
 const variableURL = 'https://example.invalid/variable/:id';
 
+export function verifyRestVariableLink(connected, graph, expected) {
+  assert.equal(connected.status, 'SUCCEEDED', connected.error?.code);
+  const links = (graph.variable_links ?? []).filter(link => Object.entries(expected).every(([key, value]) => link[key] === value));
+  assert.equal(links.length, 1, 'Expected one native link between the requested variable ports');
+}
+
+export async function saveRestScenarioCopy(runtime, packagePath, exists) {
+  assert.equal(await exists(), false, 'Disposable QA destination already exists');
+  const save = await runtime.run('package.save_as', { path: packagePath, conflict_policy: 'fail' },
+    { operationId: 'rest-copy-save-reopen' });
+  assert.equal(save.status, 'SUCCEEDED', save.error?.code);
+  assert.equal(save.output.reopened, true);
+  assert.equal(save.output.package_ref.path, packagePath);
+  assert.equal(save.output.package_ref.active_identity, packagePath);
+}
+
 async function pins(directory) {
   const [{ actions }, { selectors }] = await Promise.all(['actions', 'selectors'].map(name =>
     readFile(new URL('../../../executor/catalog/' + name + '.json', import.meta.url), 'utf8').then(JSON.parse)));
@@ -57,8 +73,9 @@ function harness({ page, state, execute }, pinned, operation_id = 'prepare') {
   async function attachVariables(nodeId) {
     const inventory = () => graphAdapter.observe(graphRequest, Date.now() + 30_000);
     const { nodes } = await inventory();
-    const [source] = nodes.filter(node => node.type === 'variables.user');
-    assert.ok(source, 'User variable source is unavailable');
+    const sources = nodes.filter(node => node.type === 'variables.user');
+    assert.equal(sources.length, 1, 'Expected one user variable source');
+    const [source] = sources;
     const changed = await runtime.runNodeApply({ ...graphRequest, operation_id: 'rest-seed-variables', contract_revision: '1.0.0',
       target: { kind: 'existing', type: 'variables.user', ref: source.ref }, mode: 'values', finish: 'done', inputs: [], mappings: [],
       parameters: { variables: [{ name: 'RestUrl', type: 'string', value: variableURL },
@@ -66,15 +83,22 @@ function harness({ page, state, execute }, pinned, operation_id = 'prepare') {
       read: { ports: [], sample_rows: 0, require_exact_numbers: false },
       budgets: { configure_ms: 60_000, execute_ms: 20_000, total_ms: 90_000 } });
     assert.equal(changed.status, 'SUCCEEDED', changed.error?.code);
-    const target = (await inventory()).nodes.find(node => node.ref.node_id === nodeId);
-    const output = source.variable_outputs.find(port => port.kind === 'variables' && port.native_index === 4);
-    assert.ok(target && output, 'Derived control variable endpoint is unavailable');
+    const current = (await inventory()).nodes;
+    const target = current.find(node => node.ref.node_id === nodeId);
+    const output = current.find(node => node.ref.node_id === source.ref.node_id)?.variable_outputs
+      ?.find(port => port.kind === 'variables' && port.native_index === 4);
+    const input = target?.variable_inputs?.find(port => port.kind === 'variables' && port.native_index === 0);
+    assert.ok(target?.other_ports.includes('Input_Var-0') && input?.port_guid && output?.port_guid,
+      'Derived control variable endpoint is unavailable');
     const workflow_ref = { tab_tid: state.workflow_ref.tab_tid, prefix: state.workflow_ref.prefix };
     const byLabel = node => ({ kind: 'node', node_label: node.label, workflow_ref });
     const connected = await runtime.run('link.create', { source_node: byLabel(source), target_node: byLabel(target),
       source_port: { kind: 'var', index: output.native_index }, target_port: { kind: 'var', index: 0 } },
     { operationId: 'rest-attach-variables' });
-    assert.equal(connected.status, 'SUCCEEDED', connected.error?.code);
+    verifyRestVariableLink(connected, await inventory(), {
+      source: source.ref.node_id, target: nodeId, source_port_guid: output.port_guid,
+      target_port_guid: input.port_guid, kind: 'variables',
+    });
     passed.push('rest-attach-variables');
   }
   return { runtime, api, rest, card, consumer, attachVariables, passed };
@@ -154,7 +178,7 @@ export async function restScenarioSaveReopen() {
   url.searchParams.set('testable', 'true');
   const browser = await chromium.launch({ executablePath: LOGINOM_DOCK_TEST_BROWSER, args: ['--no-proxy-server'] });
   const page = await browser.newPage({ viewport: { width: 1700, height: 1100 } });
-  let state, mayHaveSaved = false;
+  let state, ownsCopy = false;
   const execute = code => runInNewContext(code)(page);
   const prepare = async (operationId, open) => {
     const result = await execute(makeWorkspacePrepareCode({ loginomUrl: url.href, compatibility, sessionId: 'live', operationId,
@@ -163,14 +187,14 @@ export async function restScenarioSaveReopen() {
     assert.equal(result.package_ref.path, open ? packagePath : null);
     return result;
   };
-  const storage = remove => page.evaluate(async ({ packagePath, directory, remove }) => {
+  const storage = (remove, draftOpen = false) => page.evaluate(async ({ packagePath, directory, remove, draftOpen }) => {
     const map = globalThis.bg.app.Application.FInstance.FMainForm.FMapTree;
-    if (map.PackageNodes.Count !== 0) throw Error('Expected an isolated Studio session');
+    if (map.PackageNodes.Count !== (draftOpen ? 1 : 0)) throw Error('Expected an isolated Studio session');
     const store = await map.FServerConnection.Session.get_FileStorage();
     if (!await store.DirectoryExists(directory)) throw Error('QA directory unavailable');
     if (remove && await store.FileExists(packagePath)) await store.DeleteFile(packagePath);
     return store.FileExists(packagePath);
-  }, { packagePath, directory, remove });
+  }, { packagePath, directory, remove, draftOpen });
   try {
     await page.goto(url.href, { waitUntil: 'domcontentloaded' });
     await safeStudioLogin(page, credentials);
@@ -181,11 +205,8 @@ export async function restScenarioSaveReopen() {
     const retained = await draft.api('inspect-before-save', 'inspect_scenario');
     const expected = await draft.api('edit-before-save', 'update_derived', { node_id: draft.d, settings: { timeout_ms: 73 } },
       { settings: { timeout_ms: 73 } });
-    mayHaveSaved = true;
-    const save = await draft.runtime.run('package.save_as', { path: packagePath, conflict_policy: 'fail' }, { operationId: 'rest-copy-save-reopen' });
-    assert.equal(save.status, 'SUCCEEDED', save.error?.code);
-    assert.equal(save.output.reopened, true);
-    assert.equal(save.output.package_ref.path, packagePath);
+    await saveRestScenarioCopy(draft.runtime, packagePath, () => storage(false, true));
+    ownsCopy = true;
     state = await prepare('rest-copy-open', true);
     const reopened = harness({ page, state, execute }, pinned, 'rest-copy-open');
     const actual = await reopened.api('inspect-after-save', 'inspect_scenario');
@@ -204,7 +225,7 @@ export async function restScenarioSaveReopen() {
           ...(state.package_ref.path ? { cliDiscard: 'require_clean' } : { unsavedDraft: true, cliDiscard: 'unsaved_mutations' }) }));
         assert.ok(closed.package_closed && closed.logged_out, 'Disposable REST scenario cleanup failed');
       }
-      if (mayHaveSaved) {
+      if (ownsCopy) {
         await safeStudioLogin(page, credentials);
         assert.equal(await storage(true), false, 'Disposable QA file cleanup failed');
         await page.locator('[data-tid="MF;cntMain;tlbMainToolbar;btnAvatar"]').click();
