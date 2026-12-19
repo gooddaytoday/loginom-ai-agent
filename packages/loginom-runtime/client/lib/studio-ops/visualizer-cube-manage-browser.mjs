@@ -99,7 +99,8 @@ export async function cubeManageSteps(rt, context) {
 }
 
 export async function runCubeManage(page, task, runtime, poll, evaluate, surface, cubeSteps,
-  reportSurface, cubeReportSteps, runChartReport, runReport, download, receipt) {
+  reportSurface, cubeReportSteps, runChartReport, runReport, download, receipt,
+  layout, matrix, normalizeHeaderId, bound, trimMatrix, wireBudget) {
   const boundListing = (prefix, rows) => {
     const visible = [];
     let budget = 1800;
@@ -117,7 +118,10 @@ export async function runCubeManage(page, task, runtime, poll, evaluate, surface
     (context.state.step.startsWith('report_export_') || context.state.step.startsWith('report_clipboard_')
       || context.state.step === 'report_paste_result')
       ? (${cubeSteps})(runtime,context)
-      : (${cubeReportSteps})(runtime,context,${reportSurface}))`};
+      : (${cubeReportSteps})(runtime,context,${reportSurface},${layout},(grid,options,totals)=>{
+        const normalizeCubeHeaderId=${normalizeHeaderId};
+        return (${matrix})(grid,options,totals);
+      }))`};
   const read=(step,arg)=>{
     stage=step;
     const nativeStep = step === 'enter_view' ? 'enter_chart' : step.startsWith('export_') ? 'report_' + step : step;
@@ -286,8 +290,9 @@ export async function runCubeManage(page, task, runtime, poll, evaluate, surface
       }
     }
     if (q.return_to_scenario) await graph();
-    return settle('SUCCEEDED',null,{document_id,workflow_id,node_id,output_port,action,
+    const success=settle('SUCCEEDED',null,{document_id,workflow_id,node_id,output_port,action,
       returned_to_scenario:returned,...details},true,action==='export'?'downloaded':null);
+    return action==='report_open'?bound(success,trimMatrix,wireBudget):success;
   } catch {
     const failedStage=stage;
     const exportFailed=action==='export' && (failedStage==='enter_view' || failedStage.startsWith('export_'));

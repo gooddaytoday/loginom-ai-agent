@@ -1,7 +1,38 @@
 // The native ReportsForm is shared. The card driver has already admitted a Cube
 // GUID on the selected port and ReportsForm resolves each placement by source GUID.
-export async function cubeReportSteps(rt, context, reportSurface) {
-  const {state: {step, arg}, session: {model}, views, reports, clear, menuClear} = context;
+export async function cubeReportSteps(rt, context, reportSurface, layout, matrix) {
+  const {state: {step, arg, task}, session: {model, prefix}, binding, reportView,
+    views, reports, clear, menuClear} = context;
+  if (step === 'report_cube_state' || step === 'report_cube_transpose') {
+    if (!reportView || !clear) return null;
+    const base = model.FViewer;
+    const root = base?.FView?.el?.dom;
+    const tid = root?.getAttribute('data-tid');
+    const target = binding.reportTarget;
+    if (!target || base?.constructor?.name !== 'CubeView'
+      || base.FStatus !== 4 || !base.FCachedCubeView || !base.FPivotGrid || !rt.visible(root)
+      || !tid?.startsWith(prefix + ';ReportsView;CubeView') || target.viewer && target.viewer !== base) return null;
+    if (step === 'report_cube_transpose') {
+      const button = rt.inside(root, tid + ';btnTranspose');
+      return target.viewer === base ? rt.hitPoint(button) : null;
+    }
+    const grid = base.FPivotGrid;
+    const cache = base.FCachedCubeView;
+    const totals = {
+      rows: base.FPivotDataSource?.RowHeaderStore?.ItemsCount,
+      cols: base.FPivotDataSource?.ColHeaderStore?.ItemsCount,
+    };
+    if (!Array.isArray(grid.FRowHeadersRaw) || !Array.isArray(grid.FColHeadersRaw)
+      || totals.rows > 0 && !grid.FRowHeadersRaw.length || totals.cols > 0 && !grid.FColHeadersRaw.length
+      || grid.FRowHeadersRaw.length && grid.FColHeadersRaw.length
+        && !grid.FCellEls?.length && !grid.FCellRawData?.length) return null;
+    const isClear = () => !rt.classifyOverlays().hasBlockingOverlay;
+    const state = await layout({base, root, clear:isClear, rt, task, step:'layout_state'});
+    if (!state || model.FViewer !== base || base.FPivotGrid !== grid || base.FCachedCubeView !== cache
+      || base.FStatus !== 4 || !isClear()) return null;
+    target.viewer = base;
+    return {...state, matrix:matrix(grid, {...task.parameters,row_offset:0,col_offset:0}, totals)};
+  }
   const canOpenRoot = views && model.FReports && typeof model.DoShowNode === 'function';
   if (step === 'report_open_root') {
     if (!canOpenRoot || !clear) return null;
@@ -49,7 +80,8 @@ export async function runCubeReport(page, task, ui, view, runReport) {
     await ui.wait('report_open_root');
   };
   const wait = async (step, arg) => {
-    const item = await waitForPath(group_path, step, arg);
+    const nativeStep = action === 'report_open' && step === 'report_chart' ? 'report_cube_state' : step;
+    const item = await waitForPath(group_path, nativeStep, arg);
     if (step === 'report_add_item') menuDepth = arg.path.length;
     if (action === 'report_add' && step === 'report_add_result' && !item.conflict
       && menuDepth !== undefined && menuDepth < group_path.length - 1) {
@@ -79,6 +111,22 @@ export async function runCubeReport(page, task, ui, view, runReport) {
   }
   if (result.refusal) {
     return {refusal: result.refusal.replace(/^CHART_REPORT_/, 'CUBE_REPORT_')};
+  }
+  if (action === 'report_open') {
+    const {facts_axis, ...opened} = result;
+    if (!task.parameters.transpose) return opened;
+    await ui.mutate('report_cube_transpose');
+    const {rows, columns, filters} = opened.axes;
+    const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const sameDimensions = equal(rows, columns);
+    const transposed = await ui.pollStep('report_cube_state', async () => {
+      const current = await ui.read('report_cube_state');
+      if (!current || !equal(current.axes.rows, columns) || !equal(current.axes.columns, rows)
+        || !equal(current.axes.filters, filters)) return null;
+      if (sameDimensions && (!facts_axis || !current.facts_axis || current.facts_axis === facts_axis)) return null;
+      return current;
+    });
+    return {...opened, axes:transposed.axes, matrix:transposed.matrix};
   }
   // Creating a group through Add to Reports also places the Cube in that group.
   for (const path of createdIntermediatePaths.reverse()) {

@@ -66,7 +66,9 @@ const input = studioObjectSchema({
   return_to_scenario: { ...bool, default: true }, action: opt(...Object.keys(actions)),
   ...Object.assign({}, ...Object.values(actions)),
 }, ['operation_id', ...Object.keys(CUBE_IDENTITY_SCHEMA), 'action']);
-input.description = 'Parameters depend on action. Use chart_index 0..2 or exact chart_title. ' + cubeViewChain + ' ' + refusals;
+const highlightTargets = 'highlight_cell targets every expanded chart when chart_index and chart_title are omitted.';
+input.description = 'Parameters depend on action. Use chart_index 0..2 or exact chart_title. ' +
+  highlightTargets + ' ' + cubeViewChain + ' ' + refusals;
 
 const list = (items, maxItems) => ({ type: 'array', items, maxItems });
 const chart = studioObjectSchema({
@@ -83,10 +85,15 @@ const outputIdentity = {
   ...CUBE_IDENTITY_SCHEMA, port_guid: CUBE_VIEW_GUID_SCHEMA, view_guid: CUBE_VIEW_GUID_SCHEMA,
   returned_to_scenario: bool, package_saved: { const: false }, action: input.properties.action,
 };
+const plotPoint = studioObjectSchema({ series_index: count, point_index: count });
 const outputSchema = studioObjectSchema({
   ...outputIdentity, chart_index: chartIndex, charts: list(chart, 3), chart_group_position: count, axis_ranges: axisRanges,
   tooltip_visible: bool, tooltip_text: text, tooltip_truncated: bool, tooltip_position: studioObjectSchema({ x: count, y: count }),
-  plot_point: studioObjectSchema({ series_index: count, point_index: count }),
+  plot_point: plotPoint,
+  highlighted_charts: list(studioObjectSchema({
+    chart_index: chartIndex, title: text, highlighted: bool, skipped_hidden: bool,
+    plot_point: { oneOf: [plotPoint, { const: null }] },
+  }), 3),
   pivot_cell: studioObjectSchema({ row_index: count, col_index: count }),
   export: studioObjectSchema({
     format: opt(...cubeChartFormats.filter(format => format !== 'jpeg')), file_name: text,
@@ -109,6 +116,8 @@ export const visualizerCubeChartsOp = {
       'legend uses legend_action show/hide/toggle/set_color/reset_color (series_index; color #RRGGBB for set_color)',
       'or show_all/hide_all/invert.',
       'interact uses interaction hover_tooltip/select_point (series_index, point_index), highlight_cell (row_index, col_index),',
+      highlightTargets,
+      'highlighted_charts reports visible mapped points and hidden series skipped by the Alt-click.',
       'zoom_box/pan_drag (axis_ranges with resulting x/y [min,max]), zoom_in/zoom_out/reset_y/reset_zoom.',
       'Indices are zero-based. export uses format png/jpg/jpeg/pdf/svg and optional simple file_name in artifacts/cube-charts.',
       cubeViewChain,
@@ -315,9 +324,9 @@ async function runCubeCharts(page, task, runtime, poll, evaluate, surface, open,
         extra = await wait('hover', { index });
       } else {
         effect = true;
-        if (q.interaction === 'select_point') await page.keyboard.down('Alt');
+        await page.keyboard.down('Alt');
         try { await clickPoint(point); }
-        finally { if (q.interaction === 'select_point') await page.keyboard.up('Alt'); }
+        finally { await page.keyboard.up('Alt'); }
         extra = await wait('selection', { index });
       }
     } else if (q.action !== 'read') {
@@ -374,6 +383,7 @@ async function runCubeCharts(page, task, runtime, poll, evaluate, surface, open,
         return selected?.series[q.series_index]?.color === applied.defaultColor;
       }
       if (q.action === 'interact') {
+        if (q.interaction === 'highlight_cell') return true;
         const axes = selected?.axis_ranges;
         if (!axes) return false;
         const previous = before.charts[index];

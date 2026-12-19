@@ -18,7 +18,7 @@ test('Dock registers the Cube tool with all lifecycle actions and XLSX/HTML expo
   assert.equal(op().action.action_key, 'visualizer.cube.manage');
   assert.deepEqual(op().tool.inputSchema.properties.action.enum, [
     'export', 'cards_list', 'card_rename', 'card_clone', 'card_copy', 'card_cut', 'card_paste',
-    'card_delete', 'card_delete_all', 'report_add', 'report_show', 'report_rename', 'report_delete', 'report_reload',
+    'card_delete', 'card_delete_all', 'report_add', 'report_show', 'report_open', 'report_rename', 'report_delete', 'report_reload',
   ]);
   assert.deepEqual(op().tool.inputSchema.properties.format.enum, ['xlsx', 'html']);
 });
@@ -305,6 +305,28 @@ test('nested report lifecycle works after intermediate placements are removed', 
   await f.refuse({action:'report_show', group_path}, 'CUBE_REPORT_NOT_FOUND');
 });
 
+test('report_open reads and transposes the placed Cube independently of its source', async t => {
+  const f = await fixture(t);
+  const group_path = ['Cube smoke', 'Weekly'];
+  await f.success({action:'report_add', view_guid:first, group_path});
+  const request = {action:'report_open', view_guid:first, group_path, max_rows:1, max_cols:1};
+  const opened = await f.success({...request, return_to_scenario:false});
+  assert.equal(f.atReportView(), true);
+  assert.deepEqual(opened.axes, {rows:['Region'],columns:[],filters:['Year']});
+  assert.equal(opened.matrix.rows_total, 2);
+  assert.equal(opened.matrix.rows_truncated, true);
+  assert.equal(opened.matrix.rows[0].parts[0].caption, 'East');
+  assert.equal(opened.matrix.cells[0][0].numeric_value, 80);
+  const transposed = await f.success({...request, transpose:true});
+  assert.deepEqual(transposed.axes, {rows:[],columns:['Region'],filters:['Year']});
+  assert.equal(transposed.matrix.cols_total, 2);
+  assert.equal(transposed.matrix.cols_truncated, true);
+  assert.equal(transposed.matrix.columns[0].parts[0].caption, 'East');
+  assert.equal(transposed.matrix.cells[0][0].numeric_value, 80);
+  assert.deepEqual(f.sourceAxes, {rows:['Region'],columns:[],filters:['Year']});
+  assert.equal(f.atGraph(), true);
+});
+
 test('report_reload refuses the disabled Studio command and closes its menu', async t => {
   const f = await fixture(t, {reloadDisabled:true});
   const group_path = ['Weekly'];
@@ -449,6 +471,8 @@ async function fixture(t,options={}) {
       view:{getState:cell=>({shape:{node:cell.drawing}})}}};
   class ViewsForm {}
   class ReportsForm {}
+  class ReportsView {}
+  class ReportViewTreeNode {}
   class ReportsTreeNode {}
   class ReportsGroupTreeNode {}
   const cubeVendorInterface=Symbol('IBGCubeViewVendor');
@@ -460,6 +484,7 @@ async function fixture(t,options={}) {
     async QueryInterface() { return null; }
   }
   class CubeView {}
+  const sourceAxes={rows:['Region'],columns:[],filters:['Year']};
   const sourceRows=new Map([[first,{name:'Sales',port:0,node:'source'}]]);
   if (options.otherCard) sourceRows.set(other,{name:'Sales',port:0,node:'source',chart:true});
   const clipboardBuffer=(ids,Cut)=>({Cut,Nodes:ids.map(id=>({
@@ -734,6 +759,36 @@ async function fixture(t,options={}) {
       }},
     ]);
   }
+  function openReportCube(group) {
+    reportRoot.remove();
+    reportRoot=el(body,prefix+';ReportsView');
+    const root=el(reportRoot,prefix+';ReportsView;CubeView');
+    const viewer=Object.assign(new CubeView(),{FStatus:3,FView:dom(root)});
+    let axes={...sourceAxes};
+    const collection=names=>({
+      get_Count:()=>names.length,
+      getItem:i=>({get_SourceName:()=>names[i]}),
+    });
+    function update() {
+      viewer.FCachedCubeView={RowsDimensions:collection(axes.rows),ColsDimensions:collection(axes.columns),
+        FreeDimensions:collection(axes.filters)};
+      const regions=[[{Caption:'East'}],[{Caption:'West'}]], summary=[[{Caption:'Sales'}]];
+      viewer.FPivotGrid={
+        FRowHeadersRaw:axes.rows.length?regions:summary,
+        FColHeadersRaw:axes.columns.length?regions:summary,
+        FCellRawData:axes.rows.length?[[80],[32]]:[[80,32]],
+      };
+      viewer.FStatus=4;
+    }
+    pendingStudioUpdates.push(update);
+    el(root,root.getAttribute('data-tid')+';btnTranspose',()=>{
+      axes={...axes,rows:axes.columns,columns:axes.rows};
+      pendingStudioUpdates.push(update);
+    });
+    controller.Node.data.node=Object.assign(new ReportViewTreeNode(),{ParentNode:group});
+    controller.FController=Object.assign(new ReportsView(),{FView:dom(reportRoot),FViewer:viewer});
+  }
+
   function openReport(group,selectedId) {
     crumb.style.display='none';
     dismiss();
@@ -747,7 +802,9 @@ async function fixture(t,options={}) {
     controller.FController=model;
     for (const id of group.entries) {
       const reportId='report-'+id;
-      const card=el(reportRoot,reportsTid+';ReportAnalyticCard-'+seq);
+      const card=el(reportRoot,reportsTid+';ReportAnalyticCard-'+seq,options=>{
+        if (options?.clickCount===2) openReportCube(group);
+      });
       const name=sourceRows.get(id).name;
       model.FReportCards[reportId]={
         FId:reportId,FDisplayName:name,FView:dom(card),FSelectionState:Number(id===selectedId),FStatus:4,
@@ -851,6 +908,7 @@ async function fixture(t,options={}) {
   };
   return {run,success,refuse,runtime,artifacts,browserCall:()=>interruptedCall,browserCalls:()=>browserCalls,downloads:()=>downloaded,
     downloadDeletes:()=>downloadDeletes,atGraph:()=>controller.FController===scenario,
+    sourceAxes,atReportView:()=>controller.FController instanceof ReportsView,
     atViews:()=>controller.FController instanceof ViewsForm,hasOpenMenu:()=>menus.length>0,
     showActivationMask() {
       const mask=el(body,undefined,undefined,{className:'x-mask-msg'});

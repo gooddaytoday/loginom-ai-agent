@@ -596,11 +596,61 @@ test('Cube chart interactions map columns before rows and honor the scrolled gri
           if (signal === 'coordinates') grid.FSelection = { x: fromCol, y: fromRow };
         },
       });
-      assert.deepEqual(keys, selecting ? ['Alt', 'Alt'] : []);
+      assert.deepEqual(keys, ['Alt', 'Alt']);
       assert.deepEqual(structuredClone(result.pivot_cell), { row_index: fromRow, col_index: fromCol });
       assert.deepEqual(structuredClone(result.plot_point), { series_index: 0, point_index: 1 });
     });
   }
+});
+
+test('Alt-click highlights all expanded charts and skips a hidden series', async () => {
+  const { run, charts, base, root, addElement } = createCubeChartsFixture();
+  await run({ action: 'add' });
+  const first = charts.pop();
+  const plots = [];
+  for (const [title, expanded] of [
+    ['Right', true], ['Middle', false], ['Bottom', true],
+  ]) {
+    const entry = {
+      Chart: { ...first.Chart, get_Title: () => title, get_Show: () => expanded },
+      Panel: charts.length ? { el: { dom: addElement(root, 'div') } } : first.Panel,
+    };
+    charts.push(entry);
+    entry.Panel.FStore = { FromPivotIndexes: () => [0, 0] };
+    const plot = addElement(entry.Panel.el.dom, 'div', { className: 'js-plotly-plot' });
+    plot._fullData = [{ name: 'East', y: [-4.5] }];
+    plots.push(plot);
+  }
+  const cell = addElement(root, 'div');
+  cell.rect = { ...cell.rect, y: 40, height: 8 };
+  const grid = base.FPivotGrid = { FCellEls: [[cell]] };
+  const steps = [];
+  const clickCell = {
+    keyboard: { down: key => steps.push('down:' + key), up: key => steps.push('up:' + key) },
+    click(element) {
+      assert.equal(element, cell);
+      steps.push('click');
+      grid.FSelectedEl = cell;
+    },
+  };
+  const request = { action: 'interact', interaction: 'highlight_cell', row_index: 0, col_index: 0 };
+  const point = { series_index: 0, point_index: 0 };
+  const highlighted = { chart_index: 0, title: 'Right', highlighted: true, skipped_hidden: false, plot_point: point };
+  const hidden = { chart_index: 2, title: 'Bottom', highlighted: false, skipped_hidden: true, plot_point: null };
+  const both = await run(request, clickCell);
+  assert.deepEqual(structuredClone(both.highlighted_charts), [
+    highlighted, { ...highlighted, chart_index: 2, title: 'Bottom' },
+  ]);
+  plots[2]._fullData[0].visible = 'legendonly';
+  steps.length = 0;
+  const result = await run(request, clickCell);
+  assert.deepEqual(steps, ['down:Alt', 'click', 'up:Alt']);
+  assert.deepEqual(structuredClone(result.pivot_cell), { row_index: 0, col_index: 0 });
+  assert.deepEqual(structuredClone(result.plot_point), point);
+  assert.deepEqual(structuredClone(result.highlighted_charts), [highlighted, hidden]);
+  const selected = await run({ ...request, chart_title: 'Bottom' }, clickCell);
+  assert.deepEqual(structuredClone(selected.highlighted_charts), [hidden]);
+  assert.deepEqual(structuredClone(selected.plot_point), point);
 });
 
 test('Cube chart refuses unmapped selections before a chart or grid click', async t => {
