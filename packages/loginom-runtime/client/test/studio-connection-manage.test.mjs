@@ -74,7 +74,7 @@ function connectionFixture({ cards = [{}], readOnly = false, consumer, submodel,
   };
   const moduleRoot = el(body, 'module');
   const listRoot = el(body, 'connections');
-  const listEl = control(listRoot, prefix + ';ConnectionsViewWizard;cntTile;ListView', '', () => openMenu());
+  const listEl = control(listRoot, prefix + ';ConnectionsViewWizard;cntTile;ListView', '', () => openMenu(true));
   const tabCard = el(body, 'MF;TF-1');
   f.card.el = { dom: tabCard };
   const modal = (tid, text, options) => {
@@ -163,7 +163,7 @@ function connectionFixture({ cards = [{}], readOnly = false, consumer, submodel,
   const hidden = el(body, 'mn', '', { className: 'x-menu' });
   hidden.style.display = 'none';
   control(hidden, 'mn;btnDeactivateAll', 'Деактивировать все', () => assert.fail('hidden menu item clicked')).style.display = 'none';
-  function openMenu() {
+  function openMenu(background = false) {
     if (menuBuffer && ++menuAttempts === 1) return;
     const menu = el(body, 'mn', '', { className: 'x-menu', ext: { hide: () => menu.remove() } });
     const data = chosen[0]?.data;
@@ -183,12 +183,14 @@ function connectionFixture({ cards = [{}], readOnly = false, consumer, submodel,
       data.GeneratedTitle = !data.GeneratedTitle;
       data.Title = 'SQLite';
     }, { checked: data?.GeneratedTitle });
-    item('mniAutogenerateSelectedTitles', 'Сгенерировать автоматические метки', () => {
-      for (const { data } of chosen.length ? chosen : records) {
-        data.GeneratedTitle = true;
-        data.Title = data.ConnectionPath || 'SQLite';
-      }
-    });
+    if (background || chosen.length > 1) {
+      item('mniAutogenerateSelectedTitles', 'Сгенерировать автоматические метки', () => {
+        for (const { data } of chosen.length ? chosen : records) {
+          data.GeneratedTitle = true;
+          data.Title = data.ConnectionPath || 'SQLite';
+        }
+      });
+    }
     item('btnDeactivateAll', 'Деактивировать все', () => {
       for (const record of records) if (record.data.ConnectionStatus === 1) record.data.ConnectionStatus = 2;
     });
@@ -598,6 +600,13 @@ test('batch_set_active activates only the inactive members of a mixed selection'
   assert.equal(f.records[2].data.ConnectionStatus, 0);
 });
 
+test('batch_set_active activates a local XSD alongside an already active REST connection', async () => {
+  const f = connectionFixture({ cards: [{ icon: rest, status: 1 }, { icon: xsd }] });
+  const result = await f.run('batch_set_active', { connection_ids: [id(1), id(2)], active: true });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+  assert.deepEqual(result.output.results.map(row => [row.connection_id, row.status]), [[id(1), 'on'], [id(2), 'on']]);
+});
+
 test('batch_test returns partial results by GUID and omits labels and diagnostics from the journal', async () => {
   const f = connectionFixture({ testResult: 'partial', lock: true, cards: [
     { title: 'First fixture' }, { title: 'Second fixture', icon: xsd }, { title: 'Neighbor' },
@@ -686,6 +695,34 @@ test('batch_reset_label retries the native menu and supports selected rows or th
   assert.equal(all.status, 'SUCCEEDED');
   assert.equal(all.output.connections.length, 3);
   assert.ok(all.output.connections.every(row => row.generated_title));
+});
+
+test('batch_reset_label resets only the requested card when a single row is selected', async () => {
+  const f = connectionFixture({ cards: [{ title: 'Keep' }, { title: 'Reset' }] });
+  const result = await f.run('batch_reset_label', { connection_ids: [id(2)] });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+  assert.deepEqual(result.output.connections.map(row => [row.connection_id, row.generated_title]), [[id(2), true]]);
+  assert.equal(f.records[0].data.Title, 'Keep');
+});
+
+test('batch_reset_label with all resets the full source despite an active filter', async t => {
+  for (const [name, filtered] of [['one hidden row', [2]], ['no visible rows', [1, 2]]]) {
+    await t.test(name, async () => {
+      const f = connectionFixture({ cards: [{ title: 'One' }, { title: 'Two' }], filtered });
+      const result = await f.run('batch_reset_label', { all: true });
+      assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+      assert.deepEqual(result.output.connections.map(row => [row.connection_id, row.generated_title]),
+        [[id(1), true], [id(2), true]]);
+    });
+  }
+});
+
+test('batch_reset_label refuses an explicitly requested card hidden by the view filter', async () => {
+  const f = connectionFixture({ cards: [{ title: 'One' }, { title: 'Two' }], filtered: [2] });
+  const result = await f.run('batch_reset_label', { labels: ['Two'] });
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error?.code, 'CONNECTION_HIDDEN_BY_VIEW_FILTER');
+  assert.equal(f.records[1].data.Title, 'Two');
 });
 
 test('batch_delete uses selection order in the exact prompt and requires explicit force for root consumers', async () => {

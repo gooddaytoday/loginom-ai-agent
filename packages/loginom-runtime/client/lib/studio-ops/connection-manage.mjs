@@ -193,7 +193,7 @@ export const connectionManageOp = {
 };
 
 async function runManage(page, task, runtime, poll, _evaluate, surface, receipt, guid, sensitive, access, statuses, publicNamePattern) {
-  const { action, document_id, workflow_id, new_label, access_modifier, public_name, all } = task.parameters;
+  const { action, document_id, workflow_id, new_label, access_modifier, public_name, all, connection_ids, labels } = task.parameters;
   const batch = action.startsWith('batch_');
   const deleting = action === 'delete' || action === 'batch_delete';
   const activation = action === 'set_active' || action === 'batch_set_active';
@@ -238,10 +238,10 @@ async function runManage(page, task, runtime, poll, _evaluate, surface, receipt,
     } else await step('row');
     await until(() => read('selected'));
   };
-  const menu = async () => {
+  const menu = async (fromBackground = false) => {
     await until(async () => {
       if (await read('menuOpened')) return true;
-      if (all) {
+      if (fromBackground) {
         const background = await read('background');
         if (!background) return false;
         await read('arm', 'menu');
@@ -315,7 +315,7 @@ async function runManage(page, task, runtime, poll, _evaluate, surface, receipt,
           await close();
           break;
         case 'batch_reset_label':
-          await menu();
+          await menu(all || (connection_ids ?? labels)?.length === 1);
           await step('menuItem', 'mniAutogenerateSelectedTitles', { edit: true });
           await close();
           break;
@@ -660,8 +660,13 @@ const label = task.workflowRef.navigation_path.at(-2)?.label;
       if (!cmp || !selectionMatches(selectedRecords(view))) return null;
       if (value === 'btnToggleGenerateTitleMode' && (cmp.checked !== false || target.record.data.GeneratedTitle !== false)) return null;
       if (value === 'btnDeactivateAll' && ui.text(el) !== 'Деактивировать все') return null;
-      if (value === 'mniAutogenerateSelectedTitles' && (ui.text(el) !== 'Сгенерировать автоматические метки'
-        || !(all ? targets : selectedTargets).every(row => view.Store.getRange().includes(row.record)))) return null;
+      if (value === 'mniAutogenerateSelectedTitles') {
+        // With no selection, Studio applies this command to the full source, even under a view filter.
+        const records = all ? ext.GetStoreSource(view.Store)?.getRange?.() : view.Store.getRange();
+        if (ui.text(el) !== 'Сгенерировать автоматические метки' || !Array.isArray(records)
+          || (all && records.length !== targets.length)
+          || !(all ? targets : selectedTargets).every(row => records.includes(row.record))) return null;
+      }
       return selector(el, cmp);
     }
     if (overlay.hasBlockingOverlay || !ready()) return null;
@@ -719,7 +724,7 @@ const label = task.workflowRef.navigation_path.at(-2)?.label;
       return el && root.contains(el) && render.getRecord?.(el) === row.record && ui.visible(el) ? el : null;
     };
     if (phase === 'checkRows') {
-      for (const row of all ? targets : selectedTargets) {
+      for (const row of selectedTargets) {
         if (!inStore(row)) return inventoryError('HIDDEN_BY_VIEW_FILTER');
         let el = visibleRow(row);
         if (!el && list.ensureVisible) {
@@ -739,7 +744,8 @@ const label = task.workflowRef.navigation_path.at(-2)?.label;
       return true;
     }
     if (phase === 'selected') return selectionMatches(selectedRecords(view));
-    if (phase === 'background') return all && selectionMatches(selectedRecords(view))
+    if (phase === 'background') return action === 'batch_reset_label' && selectedTargets.length <= 1
+      && selectionMatches(selectedRecords(view))
       && selector(selectOne(ui.exact(prefix + ';ConnectionsViewWizard;cntTile;ListView', root)));
     if (phase === 'row') {
       const row = selectedTargets[0];
@@ -801,7 +807,7 @@ const label = task.workflowRef.navigation_path.at(-2)?.label;
       if (testing && targets.some(row => row.active)) return inventoryError('TEST_UNAVAILABLE');
       const sqlite = [];
       if (testing || (activation && active)) {
-        for (const row of targets) {
+        for (const row of batch ? selectedTargets : targets) {
           const path = row.path.trim();
           if (row.provider === 'sqlite') {
             if ((activation && !path) || /^(?:[/\\]|[a-z]:[/\\])/i.test(path))
