@@ -32,8 +32,8 @@
 
 `settings` содержит `label_mode: "auto" | "custom"`, `title`, `comment` и
 упорядоченные `files` с полями `path`, `path_mode: "relative" | "absolute"`.
-В `update_node` можно передать `settings.files` целиком или применить
-`file_ops` последовательно. `refresh_title: true` использует кнопку сброса метки.
+В `update_node` передайте `settings.files` целиком или примените
+`file_ops` последовательно. `refresh_title: true` сбрасывает ручную метку до стандартной.
 
 | `file_ops[].op` | Поля |
 | --- | --- |

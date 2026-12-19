@@ -159,23 +159,27 @@ async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt,pl
         const {from,to} = await wait('drag_points');
         await page.mouse.move(from.x,from.y);
         await call('drag_begin');
-        await page.mouse.down();
         try {
-          let destination = to;
-          await page.mouse.move(destination.x,destination.y,{steps:10});
-          for (;;) {
-            const guard = await wait('drag_guard',{point:destination});
-            if (guard.ready) break;
-            destination = guard.point;
-            await page.mouse.move(destination.x,destination.y);
+          try {
+            await page.mouse.down();
+            let destination = to;
+            await page.mouse.move(destination.x,destination.y,{steps:10});
+            for (;;) {
+              const guard = await wait('drag_guard',{point:destination});
+              if (guard.ready) break;
+              destination = guard.point;
+              await page.mouse.move(destination.x,destination.y);
+            }
+          } catch (error) {
+            await page.keyboard.press('Escape');
+            throw error;
+          } finally {
+            await page.mouse.up();
           }
         } catch (error) {
-          await page.mouse.move(from.x,from.y);
-          await page.mouse.up();
           await wait('drag_cancelled',{},400);
           throw error;
         }
-        await page.mouse.up();
       }
       data = await wait('link_proof');
     }
@@ -255,8 +259,11 @@ async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt,pl
         try { await call('palette_release'); } catch { /* The browser may have disconnected. */ }
       }
     }
-    const code = error?.message?.match(/\bXSD_[A-Z_]+\b/)?.[0] ?? 'XSD_SCENARIO_UNCONFIRMED';
-    return finish(state.effect || !state.clean ? 'AMBIGUOUS' : 'NOT_APPLIED',state,{},code);
+    const fallback = 'XSD_SCENARIO_UNCONFIRMED';
+    const errorCodes = new Set([fallback,'XSD_SCENARIO_UNAVAILABLE','XSD_PALETTE_NOT_FOUND','XSD_PALETTE_AMBIGUOUS',
+      'XSD_NODE_NOT_FOUND','XSD_LINK_NOT_FOUND','XSD_INCOMPATIBLE_PORT','XSD_DUPLICATE_PATH','XSD_EXTERNAL_PATH_BLOCKED']);
+    const code = error?.message?.match(/\bXSD_[A-Z_]+\b/)?.[0];
+    return finish(state.effect || !state.clean ? 'AMBIGUOUS' : 'NOT_APPLIED',state,{},errorCodes.has(code)?code:fallback);
   }
 }
 

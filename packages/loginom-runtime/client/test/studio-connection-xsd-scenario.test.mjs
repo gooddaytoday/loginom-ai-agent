@@ -36,7 +36,7 @@ test('inspect_nodes reads the active nested XSD diagram in a read-only package',
   node.FPorts = [{FCollection:[port]}];
   model.FDiagram = {FNodes:{FCollection:[node]},FLinks:{FCollection:[]},
     FmxGraph:{container:canvas,view:{getState:cell=>cell===port.FCell?{shape:{node:shape}}:null}}};
-  fixture.globals.bg.TBGModelNodeStatus = {mnsConfigured:2};
+  fixture.globals.bg.TBGModelNodeStatus = {mnsInactive:2};
 
   const result = await run(fixture,'inspect_nodes');
   assert.equal(result.status,'SUCCEEDED');
@@ -114,8 +114,7 @@ function scenario(options) {
     IsInheritanceNode:node=>node instanceof InheritedNode,
     IsConnectionReferenceNode:node=>node instanceof ConnectionReference,
   }};
-  ui.globals.bg.TBGModelNodeStatus = {mnsConfigured:2,mnsError:3,mnsActive:4,mnsVendorMalfunction:5};
-  ui.globals.bg.TBGModelPortStatus = {mpsInactive:0,mpsActive:1,mpsError:2};
+  ui.globals.bg.TBGModelNodeStatus = {mnsInactive:2,mnsInactiveError:3,mnsActive:4,mnsVendorMalfunction:1};
   ui.page.mouse = mouse;
   ui.page.keyboard = {async press(key) {
     assert.equal(key,'Escape');
@@ -124,7 +123,7 @@ function scenario(options) {
   return {...ui,model,graph,canvas,diagram,nodes,links,shapes,makeNode,button,menu};
 }
 
-function palette(ui) {
+function palette(ui, resolveCard=record=>record.data.modelNode??{Guid:record.data.connection_id}) {
   const icon = 'bg-vendor-icon-xsdfilesconnection';
   function record(data, children = []) {
     const r = {data:{...data,loaded:true},childNodes:children,isExpanded:()=>r.data.expanded===true,
@@ -134,6 +133,7 @@ function palette(ui) {
   }
   const local = record({text:'Schema',IconCls:icon,connection_id:'11111111-2222-4333-8444-555555555555'});
   const external = record({text:'Schema',IconCls:icon});
+  external.data.modelNode = {};
   const current = record({text:'Текущий модуль'},[local]);
   const module = record({text:'Shared module'},[external]);
   const base = record({text:'Base package'},[module]);
@@ -147,19 +147,26 @@ function palette(ui) {
     row.rect = {x:10,y:280+i*25,width:120,height:20};
     row.click = ()=>{selected = [r];};
     row.contextmenu = ()=>{
+      const add = derived=>{
+        const {node} = derived?ui.makeNode('derived-'+i,'studio-derived'):ui.makeNode('reference-'+i);
+        const parent = {get ParentNode(){return resolveCard(r);}};
+        const port = {GetData:()=>({InputLink:{SourcePort:{Parent:parent}}})};
+        node[derived?'GetInheritanceInputPort':'GetReferenceInputPort'] = ()=>port;
+      };
       ui.menu('mn-3',{
-        mniAddConnectionReferenceNode:()=>ui.makeNode('reference-'+i),
-        mniAddConnectionInheritedNode:()=>ui.makeNode('derived-'+i,'studio-derived'),
+        mniAddConnectionReferenceNode:()=>add(false),
+        mniAddConnectionInheritedNode:()=>add(true),
       });
     };
     rows.set(r,row);
   }
   const section = {collapsed:true,expand(){this.collapsed=false;},collapse(){this.collapsed=true;}};
-  const accordion = {...section,collapsed:'left'};
+  const layout = {animate:true};
+  const accordion = {...section,collapsed:'left',getLayout:()=>layout};
   const other = {collapsed:false,expand(){this.collapsed=false;},collapse(){this.collapsed=true;}};
   ui.model.Items = {pnlConnectionsContainer:section,pnlVendorsAccordeon:accordion,pnlVendorsContainer:other,
     pnlConnections:{el:{dom:treeElement},getStore:()=>({getRoot:()=>root,isLoading:()=>false}),
-      getView:()=>({getNode:r=>rows.get(r),getRecord:row=>[...rows].find(([,el])=>el===row)?.[0]}),
+      getView:()=>({el:{dom:treeElement},getNode:r=>rows.get(r),getRecord:row=>[...rows].find(([,el])=>el===row)?.[0]}),
       getSelectionModel:()=>({getSelection:()=>selected})}};
   const restored = ()=>{
     assert.equal(Boolean(accordion.collapsed),true);
@@ -167,16 +174,18 @@ function palette(ui) {
     assert.equal(other.collapsed,false);
     assert.ok([current,base,module].every(r=>!r.isExpanded()));
   };
-  return {local,external,current,module,section,other,restored};
+  ui.globals.innerHeight = 800;
+  return {local,external,current,module,section,other,accordion,layout,rows,restored};
 }
 
 for (const action of ['add_reference','add_derived','missing']) test(`collapsed palette disables animation throughout ${action}`,async ()=>{
-  const ui = scenario(), {local,current,restored} = palette(ui);
+  const ui = scenario(), {local,current,layout,restored} = palette(ui);
   const tree = ui.model.Items.pnlConnections, view = {...tree.getView(),animate:true};
   tree.getView = ()=>view;
   let filter = 'original', idle;
   ui.model.Items.txtConnectionFilterField = {getValue:()=>filter,setValue:value=>{
     assert.equal(view.animate,false);
+    assert.equal(layout.animate,false);
     filter = value;
   }};
   const expand = current.expand;
@@ -197,12 +206,13 @@ for (const action of ['add_reference','add_derived','missing']) test(`collapsed 
   else assert.equal(result.status,'SUCCEEDED',result.error?.code);
   assert.equal(result.cleanup_complete,true);
   assert.equal(view.animate,true);
+  assert.equal(layout.animate,true);
   assert.equal(filter,'original');
   restored();
 });
 
 test('read-only palette cleanup failure preserves the original refusal and has no effect',async ()=>{
-  const ui = scenario({readOnly:true}), {module} = palette(ui);
+  const ui = scenario({readOnly:true}), {module,layout} = palette(ui);
   const tree = ui.model.Items.pnlConnections, view = {...tree.getView(),animate:true};
   tree.getView = ()=>view;
   module.collapse = ()=>{throw Error('TreeView collapse failed');};
@@ -257,18 +267,69 @@ test('palette restores an animated tree and reopens the original accordion secti
 });
 
 test('palette restores animation even when a branch collapse throws',async ()=>{
-  const ui = scenario(), {module} = palette(ui);
+  const ui = scenario(), {module,layout} = palette(ui);
   const tree = ui.model.Items.pnlConnections, view = {...tree.getView(),animate:true};
   tree.getView = ()=>view;
   const duringCollapse = [];
   module.collapse = ()=>{
-    duringCollapse.push(view.animate);
+    duringCollapse.push([view.animate,layout.animate]);
     throw Error('TreeView collapse failed');
   };
   const result = await run(ui,'list_palette');
   assert.equal(result.status,'AMBIGUOUS');
-  assert.deepEqual(duringCollapse,[false,false]);
+  assert.deepEqual(duringCollapse,[[false,false],[false,false]]);
   assert.equal(view.animate,true);
+  assert.equal(layout.animate,true);
+});
+
+test('palette waits for animation, a visible hit, and two stable coordinates before clicking',async ()=>{
+  const ui = scenario(), {local,accordion,rows} = palette(ui);
+  const row = rows.get(local);
+  const obstruction = ui.addElement(ui.document.body,'div');
+  row.rect.y = 420;
+  let polls = 0, scrolls = 0;
+  accordion.el = {getActiveAnimation:()=>polls===0?{}:null};
+  row.scrollIntoView = ({block})=>{assert.equal(block,'nearest');scrolls++;};
+  ui.page.waitForTimeout = async ()=>{
+    switch (++polls) {
+      case 2:
+        row.rect.y = 330;
+        obstruction.rect = {...row.rect};
+        break;
+      case 3:
+        obstruction.remove();
+        break;
+      case 4:
+        row.rect.y = 352;
+        break;
+    }
+  };
+  const clicks = [];
+  const click = ui.page.mouse.click;
+  ui.page.mouse.click = async (x,y,options)=>{
+    clicks.push({x,y,polls,button:options?.button});
+    await click(x,y,options);
+  };
+  const result = await run(ui,'add_reference',{connection_id:local.data.connection_id});
+  assert.equal(result.status,'SUCCEEDED');
+  assert.ok(scrolls>0);
+  assert.deepEqual(clicks,[{x:70,y:362,polls:5,button:undefined},{x:70,y:362,polls:6,button:'right'}]);
+});
+
+for (const action of ['add_reference','add_derived']) test(`palette confirms the source card for ${action}`,async ()=>{
+  let source;
+  const ui = scenario(), {external} = palette(ui,()=>source);
+  const guid = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  delete external.data.modelNode;
+  external.data.remoteNode = {Guid:guid};
+  ui.page.waitForTimeout = async ()=>{if (ui.nodes.length && !source) source={Guid:'{'+guid.toUpperCase()+'}'};};
+  const args = {connection_id:guid};
+  const accepted = await run(ui,action,args);
+  assert.equal(accepted.status,'SUCCEEDED');
+  source = {Guid:'bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee'};
+  const rejected = await run(ui,action,args);
+  assert.partialDeepStrictEqual(rejected,{status:'AMBIGUOUS',cleanup_complete:true,
+    error:{code:'XSD_SCENARIO_UNCONFIRMED'}});
 });
 
 for (const shadow of [true,false]) test(`palette ${shadow?'deduplicates the current module shadow':'keeps a different GUID with the same label'}`,async ()=>{
@@ -313,6 +374,7 @@ test('palette lists current and external XSD cards and restores its original exp
 test('palette reads the external connection GUID from remoteNode without modelNode',async ()=>{
   const ui = scenario({readOnly:true}), {external} = palette(ui);
   const connection_id = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  delete external.data.modelNode;
   external.data.remoteNode = {Guid:Promise.resolve(connection_id)};
 
   const result = await run(ui,'list_palette');
@@ -447,6 +509,11 @@ function wireUi(ui, dialogTid='msgbox-9', confirmation={}) {
       handler.previous = null;
     },
   });
+  const escape = ui.page.keyboard.press;
+  ui.page.keyboard.press = async key=>{
+    if (ui.graph.isMouseDown) handler.marker.validState = null;
+    await escape(key);
+  };
   const modelForm = ui.addElement(ui.document.body,'div',{tid:'MF;TF-1;ModelForm'});
   ui.canvas.remove();
   modelForm.appendChild(ui.canvas);
@@ -513,9 +580,9 @@ for (const mode of ['stationary','shifted','shifted without a marker','stationar
   const linked = await run(ui,'link_xsd',{source_node_id:'schema',target_node_id:'xml'});
   assert.equal(linked.status,missingMarker?'NOT_APPLIED':'SUCCEEDED',JSON.stringify({linked,polls,moves,pressed:presses.length,released:releases.length}));
   assert.deepEqual(presses,[from]);
-  assert.deepEqual(moves,[start,original,...(shifted?[center(to)]:[]),...(missingMarker?[start]:[])]);
+  assert.deepEqual(moves,[start,original,...(shifted?[center(to)]:[])]);
   if (missingMarker) {
-    assert.deepEqual(releases.map(release=>release.port),[from]);
+    assert.deepEqual(releases.map(release=>release.port),[to]);
     assert.deepEqual(ui.links,[]);
     assert.equal(linked.error.code,'XSD_SCENARIO_UNCONFIRMED');
     assert.equal(linked.effect_possible,false);
@@ -527,7 +594,7 @@ for (const mode of ['stationary','shifted','shifted without a marker','stationar
   assert.equal(ui.links[0].FTargetPort,to);
 });
 
-for (const rejection of [true,false]) test(`link_xsd cancels over the source when validation ${rejection?'rejects':'times out'}`,async ()=>{
+for (const rejection of [true,false]) test(`link_xsd cancels without revisiting the source when validation ${rejection?'rejects':'times out'}`,async ()=>{
   const ui = scenario(), {releases} = wireUi(ui);
   const {node} = ui.makeNode('schema');
   const from = node.FPorts[0].FCollection[0];
@@ -539,16 +606,49 @@ for (const rejection of [true,false]) test(`link_xsd cancels over the source whe
   ui.page.waitForTimeout = async wait=>{
     if (!ui.graph.isMouseDown) return;
     assert.equal(releases.length,0);
-    if (rejection && ++polls===2) ui.diagram.FValidatedConnectionsCache.FCache[from.FCell.id] = {[to.FCell.id]:false};
+    if (rejection && ++polls===2) {
+      ui.shapes.get(from.FCell).rect.x+=40;
+      ui.diagram.FValidatedConnectionsCache.FCache[from.FCell.id] = {[to.FCell.id]:false};
+    }
     if (!rejection) await new Promise(resolve=>setTimeout(resolve,wait));
   };
   const result = await run(ui,'link_xsd',{source_node_id:'schema',target_node_id:'xml',retarget:true});
-  assert.deepEqual(releases.map(release=>release.port),[from]);
+  assert.deepEqual(releases.map(release=>release.port),[to]);
   assert.deepEqual(ui.links,[previous]);
   assert.equal(result.status,'NOT_APPLIED');
   assert.equal(result.error.code,rejection?'XSD_INCOMPATIBLE_PORT':'XSD_SCENARIO_UNCONFIRMED');
   assert.equal(result.effect_possible,false);
   assert.equal(result.cleanup_complete,true);
+});
+
+for (const fault of ['mouse.down','mouse.move','stuck']) test(`link_xsd releases after ${fault} and verifies idle drag state`,async t=>{
+  t.mock.timers.enable({apis:['Date']});
+  const ui = scenario(), {validate,handler,releases} = wireUi(ui);
+  const from = ui.makeNode('schema').node.FPorts[0].FCollection[0];
+  const to = ui.makeNode('xml','xml','bg-vendor-icon-importxml').port('Input_Connection-1','XSDConnection',0,6,1);
+  ui.validateConnection = ()=>{
+    validate(from,to);
+    handler.marker.validState = {cell:to.FCell};
+  };
+  const {down,move,up} = ui.page.mouse;
+  ui.page.mouse.down = async ()=>{
+    await down();
+    if (fault==='mouse.down') throw Error('Lost mouse-down reply');
+  };
+  ui.page.mouse.move = async (x,y)=>{
+    await move(x,y);
+    if (fault==='mouse.move' && ui.graph.isMouseDown) throw Error('Lost mouse-move reply');
+  };
+  ui.page.mouse.up = async ()=>{
+    await up();
+    if (fault==='stuck') ui.graph.isMouseDown = true;
+  };
+  ui.page.waitForTimeout = async wait=>t.mock.timers.tick(wait);
+  const result = await run(ui,'link_xsd',{source_node_id:'schema',target_node_id:'xml'});
+  assert.equal(releases.length,1);
+  assert.equal(ui.links.length,fault==='stuck'?1:0);
+  assert.partialDeepStrictEqual(result,fault==='stuck'
+    ? {status:'AMBIGUOUS',cleanup_complete:false} : {status:'NOT_APPLIED',cleanup_complete:true});
 });
 
 test('link_xsd finds the named inputs for all four XML consumers and replaces only the selected edge',async ()=>{
@@ -701,7 +801,7 @@ test('showing an already linked control port does not start a second drag',async
 });
 
 function wizard(ui, useBase, onExecute, {
-  hidePicker=false,draftOnly=false,fileQueue,confirmation,busyStore,onOpen,onDone,modelQueue,
+  hidePicker=false,draftOnly=false,fileQueue,confirmation,busyStore,onOpen,onDone,modelQueue,onPicker,onView,
 }={}) {
   const xsd = ui.makeNode('derived','derived'), {node,element} = xsd;
   const settings = {label_mode:'auto',title:'Derived schema',comment:'',files:[{path:'base.xsd',path_mode:'relative'}]};
@@ -711,6 +811,8 @@ function wizard(ui, useBase, onExecute, {
   const wizardTree = {ParentNode:ownerTree};
   const wizardTid = 'MF;TF-1;WizrdMCF';
   let modified = false, base = [{path:'base.xsd',path_mode:'relative'}];
+  if (modelQueue) ui.model.GetUserFormView = ()=>ui.model.FView;
+  if (modelQueue) ui.model.FView[Symbol('LockQueues')] = {[Symbol('ModelFormQueue')]:modelQueue};
   ui.model.OnResetConfiguration = ()=>{
     if (modelQueue && !modelQueue.IsEmpty) return;
     return Promise.resolve().then(()=>{settings.files=structuredClone(base);});
@@ -835,6 +937,7 @@ function wizard(ui, useBase, onExecute, {
         }
       });
       ui.button(dialog,'OpenDialogForm;btnCancel','Отмена',closePicker);
+      onPicker?.(dialog,closePicker);
     };
     const set = (id,text,handler)=>ui.button(root,wizardTid+';'+id,text,()=>{
       if (fileQueue && ['btnAdd','btnEdit','btnUp','btnDown','btnDone','btnClose'].includes(id)
@@ -865,7 +968,7 @@ function wizard(ui, useBase, onExecute, {
       node.FPorts[0].FCollection[0].FStatus=1;
       leave();
     });
-    set('btnView','Просмотр',()=>{
+    const showViews = ()=>{
       leave();
       const views = ui.addElement(ui.document.body,'div',{tid:'MF;TF-1;ViewsForm'});
       ui.controller.FController = {FModelNode:node.data,FView:{el:{dom:views}},constructor:{name:'ViewsForm'}};
@@ -874,7 +977,8 @@ function wizard(ui, useBase, onExecute, {
         crumb.remove();views.remove();leave();
       });
       ui.components.get(crumb.id)._node = {data:{node:scenarioTree}};
-    });
+    };
+    set('btnView','Просмотр',()=>onView ? onView(root,showViews) : showViews());
     set('btnClose','Закрыть',()=>{
       if (!confirmation) return leave();
       if (fileQueue) fileQueue.IsEmpty = false;
@@ -885,6 +989,14 @@ function wizard(ui, useBase, onExecute, {
       },confirmation);
     });
     sync();
+    if (busyStore?.unloaded) {
+      const loaded = rows;
+      rows = [];
+      const source = {...store,isLoaded:()=>busyStore.loaded===true,getRange:()=>rows};
+      Object.assign(store,{isLoaded:()=>false,getRange:()=>rows});
+      ui.globals.bg.ext = {GetStoreSource:()=>source};
+      busyStore.complete = ()=>{rows=loaded;busyStore.loaded=true;};
+    }
     if (busyStore?.updating) {
       const loaded = rows;
       rows = [];
@@ -928,7 +1040,6 @@ for (const [action,state] of [
   const ui = scenario(), {node} = wizard(ui,false);
   ui.page.waitForTimeout = async wait=>t.mock.timers.tick(wait);
   const {TBGModelNodeStatus:statuses} = ui.globals.bg;
-  statuses.mnsVendorMalfunction = 5;
   node.data.Status = Promise.resolve(statuses[state]);
   const originalSetNode = ui.controller.SetNode;
   let openings = 0;
@@ -1057,6 +1168,54 @@ test('update_node waits for Done and returns the reopened wizard state',async ()
   assert.equal(ui.controller.FController,ui.model);
 });
 
+test('update_node waits for both locks and NodeMapping after Done before reopening',async ()=>{
+  const ui = scenario();
+  let returning = false, polls = 0, openings = 0;
+  const {node} = wizard(ui,false,undefined,{onDone:(_settings,leave)=>{
+    returning = node.FLocked = node.data.Locked = true;
+    leave();
+  },onOpen:()=>{openings++;}});
+  const map = ui.controller.NodeMapping;
+  ui.controller.NodeMapping = data=>returning && polls<3?null:map(data);
+  ui.page.waitForTimeout = async ()=>{
+    assert.equal(openings,1);
+    if (++polls===1) node.FLocked = false;
+    if (polls===2) node.data.Locked = false;
+  };
+  const result = await run(ui,'update_node',{node_id:'derived',finish:'done'});
+  assert.partialDeepStrictEqual(result,{status:'SUCCEEDED',cleanup_complete:true});
+  assert.equal(openings,2);
+  assert.equal(polls,3);
+});
+
+test('read_node refuses an externally locked node before opening its wizard',async ()=>{
+  const ui = scenario();
+  const {node} = wizard(ui,false,undefined,{onOpen:()=>assert.fail('Opened a locked node')});
+  node.data.Locked = true;
+  const result = await run(ui,'read_node',{node_id:'derived'});
+  assert.partialDeepStrictEqual(result,{status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,
+    error:{code:'XSD_SCENARIO_UNAVAILABLE'}});
+});
+
+for (const [mode,title,vendor,availability,expected] of [
+  ['auto','Generated','Derived schema','hidden','SUCCEEDED'],
+  ['custom','Derived schema','Derived schema','hidden','SUCCEEDED'],
+  ['custom','Different','Derived schema','hidden','NOT_APPLIED'],
+  ['custom','Derived schema','Derived schema','disabled','NOT_APPLIED'],
+]) test(`refresh_title in ${mode} mode with a ${availability} trigger and title "${title}"`,async ()=>{
+  const ui = scenario(), {settings} = wizard(ui,false,undefined,{onOpen:(_number,root)=>{
+    const trigger = root.querySelectorAll('[data-tid="MF;TF-1;WizrdMCF;trg_trgReturnDefaultConnectionTitle"]')[0];
+    if (availability==='hidden') trigger.style.display = 'none';
+    else trigger.disabled = true;
+    ui.controller.FController.FActiveWizard = {FVendorCaption:vendor};
+  }});
+  Object.assign(settings,{label_mode:mode,title});
+  const result = await run(ui,'update_node',{node_id:'derived',finish:'done',refresh_title:true});
+  assert.partialDeepStrictEqual(result,{status:expected,cleanup_complete:true});
+  if (expected==='SUCCEEDED') assert.equal(result.output.settings.title,title);
+  else assert.equal(result.error.code,'XSD_SCENARIO_UNAVAILABLE');
+});
+
 test('update_node closes the second wizard after detecting a settings mismatch',async ()=>{
   const ui = scenario(), answers = [];
   let openings = 0;
@@ -1107,22 +1266,27 @@ test('WizrdMCF removes the twelfth file after scrolling to its rerendered row',a
   assert.deepEqual(settings.files,retained);
 });
 
-test('WizrdMCF reads non-enumerable node and port status values from function enums',async ()=>{
-  const ui = scenario();
-  wizard(ui,false,(node,leave)=>{
-    node.data.Status=7;
-    node.FPorts[0].FCollection[0].FStatus=8;
-    leave();
+for (const [value,name] of [[0,'configured'],[1,'active'],[2,'partially_configured'],[3,'unconfigured'],[99,null]]) {
+  test(`WizrdMCF reads visual port status ${value} and callable Studio node statuses`,async ()=>{
+    const ui = scenario();
+    wizard(ui,false,(node,leave)=>{
+      node.data.Status=value===0?1:4;
+      node.FPorts[0].FCollection[0].FStatus=value;
+      leave();
+    });
+    ui.globals.bg.TBGModelNodeStatus = Object.defineProperties(function NodeStatus(value){},{
+      mnsInactive:{value:2},mnsActive:{value:4},mnsVendorMalfunction:{value:1},
+    });
+    const result = await run(ui,'update_node',{node_id:'derived',finish:'execute'});
+    if (name===null) {
+      assert.partialDeepStrictEqual(result,{status:'AMBIGUOUS',error:{code:'XSD_SCENARIO_UNCONFIRMED'}});
+    } else {
+      assert.equal(result.status,'SUCCEEDED');
+      assert.deepEqual(result.output.status,value===0?{value:1,name:'error'}:{value:4,name:'active'});
+      assert.deepEqual(result.output.output_status,{value,name});
+    }
   });
-  ui.globals.bg.TBGModelNodeStatus = Object.defineProperties(function NodeStatus(){},{
-    mnsConfigured:{value:2},mnsActive:{value:7},mnsVendorMalfunction:{value:9},
-  });
-  ui.globals.bg.TBGModelPortStatus = Object.defineProperty(function PortStatus(){},'mpsActive',{value:8});
-  const result = await run(ui,'update_node',{node_id:'derived',finish:'execute'});
-  assert.equal(result.status,'SUCCEEDED');
-  assert.deepEqual(result.output.status,{value:7,name:'active'});
-  assert.deepEqual(result.output.output_status,{value:8,name:'active'});
-});
+}
 
 for (const missing of ['mnsActive','mnsVendorMalfunction']) test(`WizrdMCF refuses to open when ${missing} is unknown`,async ()=>{
   const ui = scenario();
@@ -1232,16 +1396,23 @@ for (const [nodeStatus,outputStatus] of [
   assert.equal(polls,0);
 });
 
-const activationFailure = 'Ошибка при загрузке XSD-файлов: No such file or directory';
-function activationError(ui,node,time) {
+const activationFailure = 'Ошибка при загрузке XSD-файлов';
+const innerFailure = 'Не удалось прочитать файл';
+const leafFailure = 'No such file or directory';
+const activationException = {Message:activationFailure,InnerExceptions:{
+  Count:1,Items:()=>({Message:innerFailure,InnerExceptions:{
+    get_Count:()=>1,getItem:()=>({Message:leafFailure,InnerExceptions:[]}),
+  }}),
+}};
+function activationError(ui,node,time,rendered=()=>true) {
   ui.globals.Out = class {};
   node.Label = {GetValue:()=>node.FLabel.FRawValue};
-  node.GetErrorMsg = ()=>time()===null?'':activationFailure;
-  node.Info = {FStatus:{get FError(){return time()===null?null:activationFailure;}}};
+  node.GetErrorMsg = ()=>time()===null || !rendered()?'':node.FLabel.FRawValue+': '+activationFailure;
+  node.Info = {FStatus:{get FError(){return time()===null || !rendered()?null:activationException;}}};
   node.data.GetLastActivateExceptionInfo = async (ref,when)=>{
     when.$ = time();
     if (when.$===null) return false;
-    ref.value = activationFailure;
+    ref.value = activationException;
     return true;
   };
 }
@@ -1252,23 +1423,30 @@ function errorToast(ui,label,message,onClose) {
   ui.addElement(toast,'div',{tid:'toast;cnt;cnt;cmp',text:label+':'});
   const messages = ui.addElement(toast,'div',{tid:'toast;cnt;cnt;MessagesView',className:'bg-error-messages'});
   const list = ui.addElement(messages,'ul',{className:'bg-error-list'});
-  ui.addElement(list,'li',{className:'bg-error-item',text:message});
+  const outer = ui.addElement(list,'li',{className:'bg-error-item',text:message});
+  const inner = ui.addElement(outer,'li',{className:'bg-error-item',text:'1. '+innerFailure});
+  const leaf = ui.addElement(inner,'li',{className:'bg-error-item',text:'1. '+leafFailure});
+  Object.defineProperty(messages,'textContent',{get:()=>outer.textContent+inner.textContent+leaf.textContent});
   ui.button(toast,'toast;p.h;close','',()=>{toast.remove();onClose();});
   return toast;
 }
 
-for (const fault of [null,'caption','message','multiple','stale','old','modal','mask']) {
+for (const fault of [null,'delayed','hidden','caption','message','multiple','stale','old','modal','mask']) {
   test(`XSD-245 verifies execution and only dismisses a fresh owned toast (${fault??'valid'})`,async t=>{
     t.mock.timers.enable({apis:['Date']});
     const ui = scenario();
-    let time = 100, clicks = 0;
-    ui.page.waitForTimeout = async wait=>t.mock.timers.tick(wait);
+    let time = 100, clicks = 0, polls = 0, reveal;
+    ui.page.waitForTimeout = async wait=>{
+      if (++polls===1 && fault==='delayed') time++;
+      if (polls===3) reveal?.();
+      t.mock.timers.tick(wait);
+    };
     const show = (label='derived',message=activationFailure)=>errorToast(ui,label,message,()=>{clicks++;});
     const old = fault==='old'?show():null;
     if (old) old.style.display='none';
     const {node} = wizard(ui,false,(_node,leave)=>{
       leave();
-      if (fault!=='stale') time++;
+      if (!['stale','delayed'].includes(fault)) time++;
       if (old) {
         old.style.display='block';
         return;
@@ -1278,14 +1456,20 @@ for (const fault of [null,'caption','message','multiple','stale','old','modal','
         ui.button(box,'msgbox;tlb;ok','OK',()=>{clicks++;box.remove();});
         return;
       }
-      show(fault==='caption'?'Other node':'derived',fault==='message'?'Other error':activationFailure);
+      const toast = show(fault==='caption'?'Other node':'derived',fault==='message'?'Other error':activationFailure);
+      if (fault==='delayed') {
+        const close = toast.querySelectorAll('[data-tid="toast;p.h;close"]')[0];
+        close.style.display = 'none';
+        reveal = ()=>{close.style.display = 'block';};
+      }
+      if (fault==='hidden') show().style.display = 'none';
       if (fault==='multiple') show();
       if (fault==='mask') ui.addElement(ui.document.body,'div',{className:'x-mask-msg'});
     });
-    activationError(ui,node,()=>time);
+    activationError(ui,node,()=>time,()=>fault!=='delayed' || polls>=2);
     const result = await run(ui,'update_node',{node_id:'derived',finish:'execute',
       settings:{files:[{path:'%MissingPeer%.xsd',path_mode:'relative'}]}});
-    if (fault) {
+    if (fault && !['delayed','hidden'].includes(fault)) {
       assert.partialDeepStrictEqual(result,{status:'AMBIGUOUS',cleanup_complete:false});
       assert.equal(clicks,0);
       assert.ok(ui.document.querySelectorAll('.x-window').length);
@@ -1293,21 +1477,11 @@ for (const fault of [null,'caption','message','multiple','stale','old','modal','
       assert.partialDeepStrictEqual(result,{status:'SUCCEEDED',cleanup_complete:true,
         output:{output_status:{value:0,name:'configured'}}});
       assert.equal(clicks,1);
-      assert.equal(ui.document.querySelectorAll('.x-window').length,0);
+      assert.equal(ui.document.querySelectorAll('.x-window').length,fault==='hidden'?1:0);
+      if (fault==='delayed') assert.ok(polls>=3);
     }
   });
 }
-
-test('finish execute reports native partially configured port status',async ()=>{
-  const ui = scenario();
-  ui.globals.bg.TBGModelPortStatus = {mpsInactive:0,mpsActive:1,mpsPartiallyConfigured:2};
-  wizard(ui,false,(node,leave)=>{
-    node.FPorts[0].FCollection[0].FStatus=2;
-    leave();
-  });
-  const result = await run(ui,'update_node',{node_id:'derived',finish:'execute'});
-  assert.deepEqual(result.output.output_status,{value:2,name:'partially_configured'});
-});
 
 test('finish execute reports an error that arrives while reading its activation time',async ()=>{
   const ui = scenario();
@@ -1321,7 +1495,7 @@ test('finish execute reports an error that arrives while reading its activation 
   node.data.GetLastActivateExceptionInfo = async (ref,time)=>{
     if (!executed) return false;
     await Promise.resolve();
-    node.data.Status = ui.globals.bg.TBGModelNodeStatus.mnsError;
+    node.data.Status = ui.globals.bg.TBGModelNodeStatus.mnsInactiveError;
     return getError(ref,time);
   };
 
@@ -1335,7 +1509,7 @@ test('finish execute waits for a new activation error on an already erroneous no
   const ui = scenario();
   let errorTime = 100, polls = 0;
   const {node} = wizard(ui,false,(_node,leave)=>leave());
-  node.data.Status = ui.globals.bg.TBGModelNodeStatus.mnsError;
+  node.data.Status = ui.globals.bg.TBGModelNodeStatus.mnsInactiveError;
   activationError(ui,node,()=>errorTime);
   ui.page.waitForTimeout = async ()=>{
     if (++polls===3) errorTime++;
@@ -1428,6 +1602,78 @@ for (const action of ['restore_node','refresh_node']) test(`${action} waits for 
   };
   const result = await run(ui,action,{node_id:'derived'});
   assert.partialDeepStrictEqual(result,{status:'SUCCEEDED',cleanup_complete:true,output:{files}});
+});
+
+for (const action of ['restore_node','refresh_node']) test(`${action} waits for the queue and dispatches once even when the handler returns undefined`,async ()=>{
+  const ui = scenario(), modelQueue = {IsEmpty:false};
+  const {replaceBase} = wizard(ui,false,undefined,{modelQueue});
+  replaceBase([{path:'replacement.xsd',path_mode:'relative'}]);
+  const method = action==='restore_node'?'OnResetConfiguration':'OnUpdateConfiguration';
+  const calls = [];
+  ui.model[method] = ()=>{calls.push(modelQueue.IsEmpty);};
+  let polls = 0;
+  ui.page.waitForTimeout = async ()=>{
+    modelQueue.IsEmpty = true;
+    if (++polls>2) ui.document.querySelectorAll('.x-menu').forEach(element=>element.remove());
+  };
+  const result = await run(ui,action,{node_id:'derived'});
+  assert.deepEqual(calls,[true]);
+  assert.partialDeepStrictEqual(result,{status:'AMBIGUOUS',effect_possible:true,cleanup_complete:true,
+    error:{code:'XSD_SCENARIO_UNCONFIRMED'}});
+});
+
+test('settle clicks Cancel once while the file picker closes',async ()=>{
+  const ui = scenario();
+  let cancels = 0, polls = 0, close;
+  wizard(ui,false,undefined,{onPicker:(dialog,closePicker)=>{
+    dialog.querySelectorAll('[data-tid="OpenDialogForm;btnOpen"]')[0].disabled = true;
+    dialog.querySelectorAll('[data-tid="OpenDialogForm;btnCancel"]')[0].click = ()=>{
+      cancels++;
+      close = closePicker;
+    };
+  }});
+  ui.page.waitForTimeout = async ()=>{if (++polls===3) close?.();};
+  const result = await run(ui,'update_node',{node_id:'derived',file_ops:[{op:'add',path:'add.xsd',path_mode:'relative'}]});
+  assert.equal(cancels,1);
+  assert.partialDeepStrictEqual(result,{status:'NOT_APPLIED',cleanup_complete:true});
+});
+
+test('settle returns from a ViewsForm that appears after dismiss',async t=>{
+  t.mock.timers.enable({apis:['Date']});
+  const ui = scenario();
+  let started, views, returned = 0;
+  wizard(ui,false,undefined,{onView:(root,show)=>{root.style.display='none';views=show;started=Date.now();}});
+  ui.page.waitForTimeout = async wait=>{
+    t.mock.timers.tick(wait);
+    if (views && Date.now()-started>850) {
+      views();
+      views = null;
+      const crumb = ui.document.querySelectorAll('[data-tid="MF;TF-1;cnrNaviMode;b.s_Сценарий"]')[0];
+      const click = crumb.click;
+      crumb.click = ()=>{returned++;click();};
+    }
+  };
+  const result = await run(ui,'view_node',{node_id:'derived'});
+  assert.equal(returned,1);
+  assert.partialDeepStrictEqual(result,{status:'NOT_APPLIED',cleanup_complete:true});
+});
+
+for (const empty of [false,true]) test(`read_node waits for empty uninitialized storage (${empty?'ends empty':'populates'})`,async ()=>{
+  const ui = scenario(), busyStore = {unloaded:true};
+  const {settings} = wizard(ui,false,undefined,{busyStore});
+  if (empty) settings.files = [];
+  let polls = 0;
+  ui.page.waitForTimeout = async ()=>{polls++;busyStore.complete();};
+  const result = await run(ui,'read_node',{node_id:'derived'});
+  assert.ok(polls>0);
+  assert.partialDeepStrictEqual(result,{status:'SUCCEEDED',output:{settings:{files:settings.files}}});
+});
+
+test('XSD scenario maps unrecognized native error codes to XSD_SCENARIO_UNCONFIRMED',async ()=>{
+  const ui = scenario(), {node} = wizard(ui,false);
+  Object.defineProperty(node.data,'Status',{get(){throw Error('Studio rejected XSD_FAKE_CODE');}});
+  const result = await run(ui,'read_node',{node_id:'derived'});
+  assert.partialDeepStrictEqual(result,{status:'NOT_APPLIED',error:{code:'XSD_SCENARIO_UNCONFIRMED'}});
 });
 
 test('blocked external and duplicate paths leave the original files unchanged and are redacted',async ()=>{
