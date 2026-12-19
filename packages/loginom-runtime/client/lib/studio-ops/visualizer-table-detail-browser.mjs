@@ -169,7 +169,7 @@ export async function detailSurface(rt,state,navigate) {
     return {pending:'field_order_mismatch'};
 
   const panel={open,show_labels:Boolean(shown(labelColumn)),show_names:Boolean(shown(nameColumn)),row_count,selected_row};
-  if (step==='toggle') return hitPoint(dom(component(root,'BrowseView;btnDataGridDetail')));
+  if (step==='toggle') return hitPoint(dom(component(root,tag(root)?tag(root)+';btnDataGridDetail':'btnDataGridDetail')));
   const cell=(part,record,col)=>{
     if (part===detailGrid && record && !inDetail(record)) return null;
     const found=record && col?(col.getView?.()??part?.getView?.())?.getCell?.(record,col,true):null;

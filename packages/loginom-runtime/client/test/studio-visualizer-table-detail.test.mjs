@@ -45,12 +45,12 @@ test('only copy_cell requires an isolated headless CLI browser',()=>{
 function fixture({
   count=3,columns=['ID','City','Amount'],hiddenFields=[],rowNoVisible=true,recNoVisible=false,
   limit=count,clipboard=true,clipboardDenied=false,ignoreDetailClick=false,
-  nullMarker=false,timeoutGoTo=false,detailLag=0,syncGridMoves=true,firstCity='Alpha',
+  nullMarker=false,timeoutGoTo=false,detailLag=0,syncGridMoves=true,firstCity='Alpha',tableId='BrowseView',
 }={}) {
   const ui=createStudioFixture();
   const {document,globals,controller,workflow,workspaceContext}=ui;
   const scenario=controller.FController, prefix='MF;TF-1', nodeTid=prefix+';Graph;Source';
-  const viewsTid=prefix+';ViewsForm', tableTid=viewsTid+';BrowseView';
+  const viewsTid=prefix+';ViewsForm', tableTid=viewsTid+';'+tableId;
   const port='11111111-1111-4111-8111-111111111111', view='22222222-2222-4222-8222-222222222222';
   let serial=0, seq=0, elapsed=0, menu, modal, copiedCell, requestedRow, cancels=0;
   let open=false, selected=count?0:-1, selectedColumn='ID';
@@ -310,6 +310,20 @@ test('reads details and chains open, labels, names and close',async()=>{
   await refusal(ui,{action:'configure',show_labels:false,show_names:false},'TABLE_DETAIL_INVALID');
   const closed=await success(ui,{action:'configure',open:false,show_labels:true,show_names:false});
   assert.partialDeepStrictEqual(closed,{open:false,show_labels:true,show_names:false,rows:[]});
+});
+
+test('opens details on a numbered BrowseView card',async t=>{
+  await t.test('configure opens the panel',async()=>{
+    const ui=fixture({tableId:'BrowseView-1'});
+    const result=await success(ui,{action:'configure',open:true});
+    assert.partialDeepStrictEqual(result,{open:true,selected_row:1});
+  });
+  await t.test('go_to_row opens the panel and selects the requested row',async()=>{
+    const ui=fixture({tableId:'BrowseView-1'});
+    const result=await success(ui,{action:'go_to_row',row:2,open_detail:true});
+    assert.partialDeepStrictEqual(result,{open:true,selected_row:2});
+    assert.equal(result.rows.find(row=>row.name==='City').display_value,'<b>tag</b>');
+  });
 });
 
 test('configures detail names from a system row when all data fields are hidden',async()=>{
