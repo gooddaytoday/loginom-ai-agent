@@ -264,7 +264,7 @@ export async function xsdScenarioSurface(rt,args) {
         const [group,module] = parents;
         const local = branchLabel(group)==='Текущий модуль';
         const connection = data.node??data.Data;
-        const candidate = data.connection_id??await data.modelNode?.Guid
+        const candidate = data.connection_id??await data.modelNode?.Guid??await data.remoteNode?.Guid
           ??await connection?.Guid??await (await connection?.FConnectionNode)?.Guid
           ??data.connectionGuid??data.Guid??data.FGuid??data.id;
         const guid = typeof candidate==='string' && /^\{?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}?$/i.test(candidate)
@@ -652,9 +652,18 @@ export async function xsdScenarioSurface(rt,args) {
         selection.select(record);
         need(selection.getSelection()?.length===1 && selection.getSelection()[0]===record,'XSD_SCENARIO_UNCONFIRMED');
         if (op==='remove') {
+          grid.ensureVisible?.(record,{animate:false});
           const view = grid.getView(), row = view.getNode(record);
           if (!row || view.getRecord(row)!==record) return null;
-          const point = hitPoint(row);
+          const scrollOptions = {block:'nearest',inline:'nearest'};
+          row.scrollIntoView?.(scrollOptions);
+          const removeColumn = one(columns.filter(col=>col.itemId==='colRemoveFile'),'XSD remove column');
+          const rendered = removeColumn && view.getCell?.(record,removeColumn);
+          const cell = rendered?.dom??rendered;
+          if (cell && !hitPoint(cell)) cell.scrollIntoView?.(scrollOptions);
+          const refreshed = view.getNode(record);
+          if (!refreshed || view.getRecord(refreshed)!==record) return null;
+          const point = hitPoint(refreshed);
           if (point) state.fileRemoval = {record,grid};
           return point;
         }

@@ -245,6 +245,19 @@ test('palette lists current and external XSD cards and restores its original exp
   restored();
 });
 
+test('palette reads the external connection GUID from remoteNode without modelNode',async ()=>{
+  const ui = scenario({readOnly:true}), {external} = palette(ui);
+  const connection_id = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  external.data.remoteNode = {Guid:Promise.resolve(connection_id)};
+
+  const result = await run(ui,'list_palette');
+
+  assert.equal(result.status,'SUCCEEDED');
+  assert.deepEqual(result.output.connections.find(row=>row.scope==='external_package'),{
+    label:'Schema',scope:'external_package',connection_id,package_name:'Base package',module_name:'Shared module',
+  });
+});
+
 test('palette selects by ID or package and refuses ambiguous captions',async ()=>{
   const ui = scenario(), {local,restored} = palette(ui);
   ui.controller.Node.data.node = {ParentNode:{ParentNode:ui.workflow}};
@@ -635,18 +648,29 @@ function wizard(ui, useBase, onExecute, {hidePicker=false,draftOnly=false}={}) {
       const hit = ui.document.elementFromPoint(x,y);
       for (const row of rows) row.removeIcon.style.visibility = row.el.contains(hit)?'visible':'hidden';
     };
+    function renderRow(row, index, y) {
+      const el = ui.addElement(grid,'div',{tid:'row-'+index});
+      el.rect = {x:415,y,width:270,height:24};
+      const removeCell = ui.addElement(el,'td');
+      removeCell.rect = {x:660,y,width:25,height:24};
+      const removeIcon = ui.button(removeCell,null,'Удалить',()=>{draft.files.splice(index,1);sync();});
+      removeIcon.rect = removeCell.rect;
+      removeIcon.className = 'x-action-col-icon bg-hidable-gridicon';
+      removeIcon.style.visibility = 'hidden';
+      el.scrollIntoView = ()=>{
+        const bottom = grid.rect.y + grid.rect.height;
+        if (y + el.rect.height <= bottom) return;
+        el.remove();
+        renderRow(row,index,bottom-el.rect.height);
+      };
+      Object.assign(row,{el,removeCell,removeIcon});
+    }
     function sync() {
       for (const row of rows) row.el.remove();
-      rows = draft.files.map(({path,path_mode},i)=>{
-        const el = ui.addElement(grid,'div',{tid:'row-'+i});
-        el.rect = {x:415,y:75+i*26,width:270,height:24};
-        const removeCell = ui.addElement(el,'td');
-        removeCell.rect = {x:660,y:el.rect.y,width:25,height:24};
-        const removeIcon = ui.button(removeCell,null,'Удалить',()=>{draft.files.splice(i,1);sync();});
-        removeIcon.rect = removeCell.rect;
-        removeIcon.className = 'x-action-col-icon bg-hidable-gridicon';
-        removeIcon.style.visibility = 'hidden';
-        return {el,removeCell,removeIcon,data:{FileName:path,PathKind:path_mode==='absolute'?0:1}};
+      rows = draft.files.map(({path,path_mode},index)=>{
+        const row = {data:{FileName:path,PathKind:path_mode==='absolute'?0:1}};
+        renderRow(row,index,75+index*26);
+        return row;
       });
     }
     const picker = index=>{
@@ -780,6 +804,24 @@ test('WizrdMCF removes a file using the icon revealed by hovering its row',async
   const result = await run(ui,'update_node',{node_id:'derived',file_ops:[{op:'remove',index:0}]});
   assert.equal(result.status,'SUCCEEDED');
   assert.deepEqual(settings.files,[{path:'keep.xsd',path_mode:'relative'}]);
+});
+
+test('WizrdMCF removes the twelfth file after scrolling to its rerendered row',async ()=>{
+  const ui = scenario(), {settings} = wizard(ui,false);
+  const retained = Array.from({length:11},(_,index)=>({path:`keep-${index}.xsd`,path_mode:'relative'}));
+  settings.files = [...retained,{path:'remove.xsd',path_mode:'relative'}];
+  const elementFromPoint = ui.document.elementFromPoint;
+  ui.document.elementFromPoint = (x,y)=>{
+    const hit = elementFromPoint.call(ui.document,x,y);
+    const grid = hit?.closest('[data-tid="MF;TF-1;WizrdMCF;XSDFilesConnectionWizard;grdXsdFiles;tbl"]');
+    return grid && y > grid.rect.y + grid.rect.height ? null : hit;
+  };
+
+  const result = await run(ui,'update_node',{node_id:'derived',file_ops:[{op:'remove',index:11}]});
+
+  assert.equal(result.status,'SUCCEEDED',result.error?.code);
+  assert.deepEqual(result.output.settings.files,retained);
+  assert.deepEqual(settings.files,retained);
 });
 
 test('WizrdMCF reads non-enumerable node and port status values from function enums',async ()=>{
