@@ -31,14 +31,14 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   confirmPrefix='msgbox', rejectionPrefix='msgbox', menuTid='mn',
   wizardOpenDelay=0, interruptOpening=false, targetProof, readOnly=false,
   nameError, nodeClass=Object, nodeTypes, nextRefusal, guidReadOnly=true, guidReadOnlyOnInput=false, activateOnMenu=false,
-  nativeExecute, hiddenControlInput=false, variableOutput=false}={}) {
+  nativeExecute, hiddenControlInput=false, variableOutput=false, duplicateNodeTid=false}={}) {
   const gestures = [];
   const clickPoints = [];
   let surface = 'graph';
   let selectedVisibility = 0;
   let pendingVisibility;
   let clock = Date.now();
-  const elements = new Map(), components = new Map();
+  const elements = [], components = new Map();
   const add = (tid,{parent,when=()=>true,click=()=>{}}={}) => {
     const element = {id:tid,tid,parent,when,classList:{contains:cls=>cls==='x-tab-active'},
       isConnected:true, checkVisibility:when, getAttribute:()=>tid, querySelectorAll:()=>[],
@@ -46,7 +46,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
       getBoundingClientRect:()=>({x:10,y:10,width:100,height:20,left:10,top:10,right:110,bottom:30}),
       matches:()=>false, closest:()=>null,
       click(){gestures.push(tid);return click();}};
-    elements.set(tid,element);
+    elements.push(element);
     return element;
   };
   const tab = add('tab');
@@ -67,7 +67,8 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     },
   });
   const svg=add('graph-svg',{parent:canvas});
-  const canvasNode = add(workflowRef.prefix+';Graph;Узел',{parent:svg});
+  const label=duplicateNodeTid?'Калькулятор':'Узел';
+  const canvasNode = add(workflowRef.prefix+';Graph;'+label,{parent:svg});
   const overlay=add('node-state-icon',{parent:svg});
   canvasNode.ownerSVGElement=overlay.ownerSVGElement=svg;
   if (pointFault) {
@@ -79,10 +80,29 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
       : {left,right:left+40,width:40,top,bottom:top+40,height:40};
   }
   const node = Object.assign(new nodeClass(),{FGuid:'node',FCell:{},FLocked:false,
-    data:{Visibility:0,Name:'',Guid:guid.slice(1,-1).toLowerCase(),Status:2,Locked:false},FPorts:[],FLabel:{FRawValue:'Узел'}});
+    data:{Visibility:0,Name:'',Guid:guid.slice(1,-1).toLowerCase(),Status:2,Locked:false},FPorts:[],FLabel:{FRawValue:label}});
+  const nodes=[node];
+  const cellShapes=new Map([[node.FCell,canvasNode]]);
   const iconNames=[null,'private_ex','internal','public','published'];
-  const icon=add(canvasNode.tid+';NodeVisibilityIcon',{parent:svg,when:()=>node.data.Visibility!==0});
-  icon.querySelector=selector=>selector==='image'?{getAttribute:()=> '/icons/visibility_'+iconNames[node.data.Visibility]+'.svg'}:null;
+  const addVisibilityIcon=(owner,shape)=>{
+    const icon=add(shape.tid+';NodeVisibilityIcon',{parent:svg,when:()=>owner.data.Visibility!==0});
+    icon.querySelector=selector=>selector==='image'
+      ? {getAttribute:()=>'/icons/visibility_'+iconNames[owner.data.Visibility]+'.svg'}:null;
+    if (duplicateNodeTid) {
+      const child={parent:owner.FCell};
+      owner.FCell.children=[child];
+      cellShapes.set(child,icon);
+    }
+  };
+  addVisibilityIcon(node,canvasNode);
+  if (duplicateNodeTid) {
+    const neighborShape=add(canvasNode.tid,{parent:svg});
+    const neighbor={FGuid:'neighbor',FCell:{},FLabel:{FRawValue:label},
+      data:{Visibility:2,Name:'',Guid:'abcdef01-0000-0000-0000-000000000002'}};
+    nodes.unshift(neighbor);
+    cellShapes.set(neighbor.FCell,neighborShape);
+    addVisibilityIcon(neighbor,neighborShape);
+  }
   let selected=initiallySelected?node:null;
   let paintedSelection=selected;
   const controlsOwner=selectionOverlay==='foreign' ? {FCell:{}} : node;
@@ -97,7 +117,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   if (selectionOverlay) node.FControls={parent:controlsOwner,FCell:{parent:controlsOwner.FCell}};
   const controlsVisible=()=>selectionOverlay && (paintedSelection===node || selectionOverlay==='foreign');
   const graph = {container:canvas,view:{
-    getState:cell=>({shape:{node:cell===node.FControls?.FCell?controlsEl:canvasNode}}),
+    getState:cell=>({shape:{node:cell===node.FControls?.FCell?controlsEl:cellShapes.get(cell)}}),
     scale:1,translate:{x:0,y:0}},
     getCellAt:(x,y)=>{
       if (controlsVisible()) return node.FControls.FCell;
@@ -108,7 +128,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   canvas.scrollLeft = 0;
   canvas.scrollTop = 0;
   class ModelForm {}
-  const model = Object.assign(new ModelForm(),{FDiagram:{FNodes:{FCollection:[node]},FmxGraph:graph},
+  const model = Object.assign(new ModelForm(),{FDiagram:{FNodes:{FCollection:nodes},FmxGraph:graph},
     GetOneSelectedNode:()=>selected});
   const pkg = {ReadOnly:readOnly}, workflow = {ParentNode:pkg};
   const card = {Controller:{Node:{data:{node:workflow}},FController:model}};
@@ -393,7 +413,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   }
   const document = {
     querySelectorAll(selector){
-      const visible=[...elements.values()].filter(e=>e.when());
+      const visible=elements.filter(e=>e.when());
       if (selector==='.bg-mask-message,.x-mask-msg') return [
         ...(mask.when()?[mask]:[]),
         ...(maskedWizardRoot && confirm.when()?[wizardRoot]:[]),
@@ -647,6 +667,22 @@ test('SCN-48 applies names and case-only renames and verifies GUID and canvas ic
   const repeated=await run({operation_id:'same',kind:'visibility',modifier:'protected'});
   assert.equal(repeated.effect_possible,false);
   assert.equal(gestures.length,count);
+});
+
+test('SCN-48 verifies each visibility icon when two nodes share a canvas data-tid', async () => {
+  const {run}=fixture({duplicateNodeTid:true});
+  for (const [modifier,icon] of [['public','visibility_public.svg'],['private',null]]) {
+    const changed=await run({operation_id:modifier,kind:'visibility',modifier});
+    assert.equal(changed.status,'SUCCEEDED',JSON.stringify(changed));
+    assert.equal(changed.output.visibility_icon,icon);
+
+    const read=await run({operation_id:'read-'+modifier,kind:'read',node_id:undefined});
+    assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
+    assert.deepEqual(read.output.nodes.map(n=>[n.node_id,n.modifier,n.visibility_icon]),[
+      ['neighbor','internal','visibility_internal.svg'],
+      ['node',modifier,icon],
+    ]);
+  }
 });
 
 test('SCN-48 cancels an access form with an editable GUID before changing the modifier', async () => {

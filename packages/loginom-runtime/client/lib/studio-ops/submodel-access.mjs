@@ -595,7 +595,11 @@ async function accessStep({task,step,deadline},studioBrowserRuntime) {
     const label=String(n.FLabel?.FRawValue??await data?.DisplayName??'');
     const shape=graph.view.getState(n.FCell)?.shape?.node;
     const tid=shape?.getAttribute('data-tid');
-    const icon=tid && one(byTid(tid+';NodeVisibilityIcon').filter(el=>canvas.contains(el)))?.querySelector('image');
+    const iconEl=Array.isArray(n.FCell?.children)
+      ? one(n.FCell.children.map(child=>graph.view.getState(child)?.shape?.node)
+        .filter(el=>visible(el) && canvas.contains(el) && el.getAttribute('data-tid')?.endsWith(';NodeVisibilityIcon')))
+      : one(tid ? byTid(tid+';NodeVisibilityIcon').filter(el=>canvas.contains(el)) : []);
+    const icon=iconEl?.querySelector('image');
     const href=icon?.getAttribute('href')??icon?.getAttribute('xlink:href')??icon?.href?.baseVal;
     const derived=isNodeType(n,'GenericInheritedNode') || (isNodeType(n,'InheritedNode')
       && !isNodeType(n,'ExecuteNode') && !isNodeType(n,'LoopNode'));
