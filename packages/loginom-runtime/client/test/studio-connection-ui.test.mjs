@@ -88,7 +88,7 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
   const store = {
     getRange: getVisible, getCount: () => getVisible().length,
     getData: () => ({ items: getVisible(), getSource: () => ({ items: storeRecords }) }),
-    isLoading: () => false, isLoaded: () => true, isFiltered: () => getVisible().length !== storeRecords.length,
+    isLoading: () => false, isLoaded: () => false, complete: false, isFiltered: () => getVisible().length !== storeRecords.length,
     getRemoteFilter: () => remoteFilter,
     sort: (property, direction) => { sorter = { property, direction }; },
     getSorters: () => ({ items: sorter ? [{ getProperty: () => sorter.property, getDirection: () => sorter.direction }] : [] }),
@@ -103,18 +103,22 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
       collapsed.clear();
       if (grouped) for (const group of store.getGroups().items) {
         const key = group.getGroupKey();
-        groupHeaders.set(key, control(root, 'group-' + key, key, () => {
+        const header = control(listBackground, 'group-' + key, options.find(caption => fieldFor[caption] === grouped) + ': ' + key, () => {
           if (collapsed.has(key)) collapsed.delete(key);
           else collapsed.add(key);
-        }));
+        });
+        header.className = 'x-grid-group-hd';
+        groupHeaders.set(key, header);
       }
     },
   };
   view.Store = store;
   view.ListView = {
+    isGrouping: false,
+    getColumns: () => [{ dataIndex: 'ConnectionPath' }],
     el: { dom: listBackground }, getView: () => ({ el: { dom: listBackground },
       getNode: record => rowNodes.get(record), getRecord: row => rowRecords.get(row),
-      findFeature: () => ({ getHeaderNode: key => groupHeaders.get(key), isExpanded: key => !collapsed.has(key) }),
+      findFeature: () => ({ isExpanded: key => !collapsed.has(key) }),
     }),
     getSelectionModel: () => ({ deselectAll: () => { picked = []; }, select: records => { picked = records; } }),
   };
@@ -122,12 +126,12 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
   const treeView = { animate: true };
   const catalogExpansion = [];
   let familyExpanded = false;
-  const family = { data: { text: 'Хранилища данных' }, isExpanded: () => familyExpanded, expand() {
+  const family = { data: { text: 'Хранилища данных' }, isLoaded: () => false, isExpanded: () => familyExpanded, expand() {
     catalogExpansion.push(treeView.animate);
     familyExpanded = true;
   } };
   const leaf = { data: { text: provider, iconCls: icon }, parentNode: family, isLeaf: () => true };
-  const treeRoot = { childNodes: [family],
+  const treeRoot = { childNodes: [family], isLoaded: () => false,
     cascadeBy: visit => (familyExpanded ? [treeRoot, family, leaf] : [treeRoot, family]).forEach(visit) };
   const catalog = el(root, base + ';pnlConnectionsTree', '', {});
   const vendor = control(catalog, base + ';pnlConnectionsTree;ClickHouse;TreeText', provider, opts => {
@@ -135,7 +139,7 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
     addCard();
   });
   Object.assign(treeView, { getNode: () => vendor, getRecord: row => row === vendor ? leaf : null });
-  Object.assign(cmp(catalog), { getStore: () => ({ getRoot: () => treeRoot }), getView: () => treeView });
+  Object.assign(cmp(catalog), { getStore: () => ({ getRoot: () => treeRoot, getProxy: () => ({ type: 'memory' }) }), getView: () => treeView });
   view.Items = { pnlConnectionsTree: cmp(catalog) };
 
   const rename = record => {
@@ -175,6 +179,10 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
     toolbar(name, null, { disabled: true });
   const table = control(root, base + ';btnTable', 'Table', () => { cmp(table).pressed = true; }, { pressed: false });
   control(root, base + ';btnMedium', 'Tiles', () => { cmp(table).pressed = false; });
+  toolbar('btnGroupConnections', () => {
+    view.ListView.isGrouping = !view.ListView.isGrouping;
+    if (view.ListView.isGrouping) store.group('Group');
+  });
   toolbar('btnShowVendors', () => { catalog.style.display = catalog.style.display ? '' : 'none'; });
   toolbar('btnSortConnections', null, { showMenu: () => {
     const menu = el(body, base + ';tbrActions;btnSortConnections;mn', '', {}, 'x-menu');
@@ -195,10 +203,17 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
       checked = current?.enabled ?? false;
     };
     load();
-    control(panel, tid + ';cbxColumns', '', null, { displayField: 'DisplayText',
-      getStore: () => ({ getRange: () => names.map(DisplayText => ({ data: { DisplayText } })) }),
-      getRawValue: () => display, getValue: () => ({ DisplayText: display }),
-      select: record => { display = record.data.DisplayText; remembered[kind] = display; load(); },
+    const changeColumn = value => { display = value; remembered[kind] = value; load(); };
+    control(panel, tid + ';cbxColumns', '', null, { displayField: 'DisplayText', valueField: 'value',
+      getStore: () => ({ getRange: () => names.map(DisplayText => ({
+        data: { DisplayText, value: DisplayText }, get: field => field === 'value' ? DisplayText : undefined,
+      })) }),
+      getRawValue: () => display, getValue: () => display,
+      getPicker: () => ({ getSelectionModel: () => ({ select() {} }) }),
+      select: record => {
+        if (record.data.DisplayText !== 'Путь подключения') changeColumn(record.data.DisplayText);
+      },
+      setValue: changeColumn,
     });
     control(panel, tid + ';btnApply', filtering ? 'Фильтровать' : 'Найти', () => {
       if (filtering) filters[display] = { enabled: checked, text: field.value };
@@ -225,10 +240,19 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
       return { evaluate: async (fn, arg) => structuredClone(await fn(dispatch, arg)), dispose: async () => {} };
     },
     async waitForTimeout(ms) { tick += ms; },
+    mouse: { async click(x, y, { button }) {
+      assert.equal(button, 'right');
+      await handlers.get(document.elementFromPoint(x, y))({ button });
+    } },
     locator(value) {
       const locate = () => {
-        const query = value.startsWith('#') ? '[id=' + JSON.stringify(value.slice(1, -8)) + ']' : value.slice(0, -8);
-        const node = document.querySelectorAll(query).find(el => el.checkVisibility());
+        const [target, child] = value.slice(0, -8).split(' ');
+        const query = target.startsWith('#') ? '[id=' + JSON.stringify(target.slice(1)) + ']' : target;
+        let nodes = document.querySelectorAll(query);
+        if (child) nodes = nodes.flatMap(row => child === '.x-tree-checkbox'
+          ? row.querySelectorAll(child) : row.querySelectorAll('[data-tid]')
+            .filter(el => el.getAttribute('data-tid').endsWith(';TreeCheckbox')));
+        const node = nodes.find(el => el.checkVisibility());
         assert.ok(node, 'Locator points to a visible fixture control');
         return node;
       };
@@ -266,7 +290,7 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
   };
 }
 
-test('reads the catalog and both filtered and total counts in a read-only package', async () => {
+test('reads the memory catalog and client-populated counts in a read-only package', async () => {
   const f = workbenchFixture({ readOnly: true, initial: [
     { title: 'Manual card', generated: false, group: 'Local' },
     { title: 'Automatic label', path: 'example.private.invalid/opaque', group: 'Local' },
@@ -337,6 +361,8 @@ test('clears all applied filters and searches the restored list without echoing 
   assert.equal(clear.status, 'SUCCEEDED', JSON.stringify(clear));
   assert.equal(clear.output.visible_count, 2);
   assert.ok(clear.output.filters.every(entry => !entry.enabled && !entry.active));
+  assert.equal(f.filters.Группа.enabled, false);
+  assert.equal(f.filters.Метка.enabled, false);
   const search = await f.run('search', { scope: 'label', query: 'Second' });
   assert.equal(search.status, 'SUCCEEDED', JSON.stringify(search));
   assert.equal(search.output.matched, true);
@@ -395,6 +421,9 @@ test('configures table ordering and reports a found card in a collapsed group', 
   const expanded = await f.run('configure_view', { expand_all_groups: true, sort: 'reset' });
   assert.equal(expanded.output.sort, null);
   assert.equal(expanded.output.visible_count, 3);
+  const ungrouped = await f.run('configure_view', { view_mode: 'tiles', group_by: 'none' });
+  assert.equal(ungrouped.status, 'SUCCEEDED', JSON.stringify(ungrouped));
+  assert.partialDeepStrictEqual(ungrouped.output, { view_mode: 'tiles', group_by: 'none', groups: [] });
 });
 
 test('reports the hidden first search match when a later match is visible', async () => {
@@ -409,12 +438,13 @@ test('reports the hidden first search match when a later match is visible', asyn
   assert.equal(Object.hasOwn(found.output, 'selected_connection_id'), false);
 });
 
-function scenarioFixture({ duplicate = false, derivedPosition } = {}) {
+function scenarioFixture({ duplicate = false, derivedPosition, onePage = false, sourceId } = {}) {
   const f = workbenchFixture();
   const { model, workflow, globals, document, el, cmp, control, navigate } = f;
   const prefix = f.workspaceContext.studioWorkspace.metadata.workflowRef.prefix, body = document.body;
   const diagram = model.FDiagram, nodes = diagram.FNodes.FCollection, links = diagram.FLinks.FCollection;
   const canvas = el(body, prefix + ';ModelForm;cmpDiagram');
+  canvas.rect = { x: 200, y: 200, width: 400, height: 300 };
   const shapes = new Map();
   diagram.FmxGraph = {
     container: canvas, view: { getState: cell => ({ shape: { node: shapes.get(cell) } }) },
@@ -422,24 +452,26 @@ function scenarioFixture({ duplicate = false, derivedPosition } = {}) {
   };
   globals.bg.IBGReferenceNodeComponent = {};
   globals.safeCast = async component => component.reference ? component : null;
-  let refSource = null, selectedNode;
+  let refSource = sourceId ? { Guid: sourceId } : null, selectedNode;
   const addNode = (number, { ref = false, derived = false } = {}) => {
     const component = ref ? { reference: true, Engine: { get ReferencedNode() { return refSource; } } } : {};
     const data = { Component: component }, cell = { geometry: { x: 64, y: 64, width: 40, height: 20 } };
     const node = { FGuid: id(number), FCell: cell, GetData: () => data, FModelNode: data };
-    const shape = control(canvas, prefix + ';Graph;node-' + number, '', () => {
+    const shape = f.addElement(canvas, 'g');
+    shape.rect = { x: 210 + (number - 50) * 55, y: 210, width: 40, height: 20 };
+    f.handlers.set(shape, () => {
       selectedNode = node;
       const menu = el(body, 'mn', '', {}, 'x-menu');
       model.FNodeContextMenu = cmp(menu);
       control(menu, 'mn;mniSetupNode', 'Настроить', () => { menu.remove(); openWizard(node); });
     });
     shapes.set(cell, shape);
-    node.FPorts = [{ FCollection: (derived ? ['Output_Connection-0', 'Input_ControlVar'] : ref ? ['Output_Connection-0'] : [])
+    node.FPorts = [{ FCollection: (derived ? ['Output_Connection-0', 'Input_Var-0'] : ref ? ['Output_Connection-0'] : [])
       .map(port => {
         const cell = { parent: node.FCell };
         shapes.set(cell, el(canvas, prefix + ';Graph;node-' + number + ';' + port));
-        const isControl = port === 'Input_ControlVar';
-        return { parent: node, FCell: cell, FType: isControl ? 0 : 1, FSubType: isControl ? 4 : 6, FPortIndex: 0 };
+        const isVariable = port === 'Input_Var-0';
+        return { parent: node, FCell: cell, FType: isVariable ? 0 : 1, FSubType: isVariable ? 1 : 6, FPortIndex: 0 };
       }) }];
     nodes.push(node);
     return node;
@@ -464,7 +496,7 @@ function scenarioFixture({ duplicate = false, derivedPosition } = {}) {
     const card = (parentNode, number) => ({ data: { Title: 'Demo connection', node: { Guid: id(number) },
       ConnectionPath: '', checked: false, leaf: true }, parentNode, isLeaf: () => true });
     const first = card(current, 1);
-    const cards = duplicate ? [first, card(current, 2)] : [first];
+    const cards = duplicate || !includeOther ? [first, card(current, 2)] : [first];
     const external = card(other, 3);
     const root = { childNodes: includeOther ? [current, other] : [current] };
     current.cascadeBy = fn => [current, ...cards].forEach(fn);
@@ -474,7 +506,11 @@ function scenarioFixture({ duplicate = false, derivedPosition } = {}) {
       const row = control(panel, tid + ';row-' + record.data.node.Guid, '', () => contextMenu(record));
       rows.set(record, row);
       records.set(row, record);
-      control(row, tid + ';row-' + record.data.node.Guid + ';TreeCheckbox', '', () => { record.data.checked = true; });
+      const checkbox = f.addElement(row, 'span', {
+        tid: onePage ? null : tid + ';TreeCheckbox',
+        className: 'x-tree-checkbox',
+      });
+      f.handlers.set(checkbox, () => { record.data.checked = true; });
     }
     const tree = cmp(panel);
     Object.assign(render, {
@@ -484,7 +520,7 @@ function scenarioFixture({ duplicate = false, derivedPosition } = {}) {
       getSelection: () => paletteSelection, deselectAll: () => { paletteSelection = []; },
       select: records => { paletteSelection = records; },
     }), getChecked: () => cards.filter(record => record.data.checked) });
-    return { tree, first };
+    return { tree };
   }
 
   const palette = treeAt(body, prefix + ';ModelForm;pnlConnections', true, record => {
@@ -505,11 +541,22 @@ function scenarioFixture({ duplicate = false, derivedPosition } = {}) {
     const root = el(body, tid, '', {});
     const form = Object.assign(new WizardModelComponentForm(), { FView: cmp(root), FModelNode: node.FModelNode });
     const active = Object.assign(new WizardTreeNode(), { ParentNode: { FGuid: node.FGuid, ParentNode: workflow } });
-    const { tree, first } = treeAt(root, tid + ';ReferenceNodeComponentWizard;pnlNodesTree', false, () => {});
+    const { tree } = treeAt(root, tid + ';ReferenceNodeComponentWizard;pnlNodesTree', false, () => {});
+    let nextClicked = false;
     const close = () => { root.remove(); navigate(workflow, model); };
     control(root, tid + ';btnClose', 'Закрыть', close);
-    control(root, tid + ';btnNext', 'Далее', () => { assert.equal(first.data.checked, true); tree.el.dom.remove(); });
-    control(root, tid + ';btnDone', 'Готово', () => { refSource = { Guid: first.data.node.Guid }; close(); });
+    if (!onePage) control(root, tid + ';btnNext', 'Далее', () => {
+      assert.equal(tree.getChecked().length, 1);
+      nextClicked = true;
+      tree.el.dom.remove();
+    });
+    control(root, tid + ';btnDone', 'Готово', () => {
+      assert.equal(nextClicked, !onePage);
+      const [checked] = tree.getChecked();
+      assert.equal(tree.getChecked().length, 1);
+      refSource = { Guid: checked.data.node.Guid };
+      close();
+    });
     navigate(active, form);
   }
   return { ...f, treeAnimation, currentClosed: () => accordion.collapsed === 'left' && section.collapsed, nodeCount: () => nodes.length };
@@ -526,7 +573,10 @@ test('targets the current module when adding a derived node and restores the pal
   const added = await f.run('add_derived', { label: 'Demo connection' });
   assert.equal(added.status, 'SUCCEEDED', JSON.stringify(added));
   assert.partialDeepStrictEqual(added.output, { source_connection_id: id(1), node_id: id(53),
-    ports: ['Output_Connection-0', 'Input_ControlVar'] });
+    ports: ['Output_Connection-0', 'Input_Var-0'] });
+  const after = await f.run('inspect_scenario_connections');
+  assert.equal(after.status, 'SUCCEEDED', JSON.stringify(after));
+  assert.deepEqual(after.output.derived_nodes, [{ node_id: added.output.node_id, ports: added.output.ports }]);
   assert.equal(f.currentClosed(), true);
   assert.deepEqual(f.treeAnimation, [false, false]);
   assert.equal(f.model.Items.pnlConnections.getView().animate, true);
@@ -548,13 +598,30 @@ test('moves a derived node whose default position is outside the canvas bounds',
 });
 
 test('repairs a broken reference in place and preserves its consumer', async () => {
-  const f = scenarioFixture();
-  const result = await f.run('repair_reference', { node_id: id(50), target_connection_id: id(1) });
+  await assertReferenceRepair(scenarioFixture({ duplicate: true }));
+});
+
+test('repairs an existing reference in a single-page wizard', async () => {
+  await assertReferenceRepair(scenarioFixture({ duplicate: true, onePage: true, sourceId: id(1) }));
+});
+
+test('leaves a reference untouched when a different element covers the node shape', async () => {
+  const f = scenarioFixture({ duplicate: true, sourceId: id(1) });
+  const blocker = f.addElement(f.document.body, 'div');
+  blocker.rect = { x: 210, y: 210, width: 40, height: 20 };
+  const result = await f.run('repair_reference', { node_id: id(50), target_connection_id: id(2) });
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.effect_possible, false);
+  assert.equal((await f.run('inspect_scenario_connections')).output.references[0].source_connection_id, id(1));
+});
+
+async function assertReferenceRepair(f) {
+  const result = await f.run('repair_reference', { node_id: id(50), target_connection_id: id(2) });
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
-  assert.partialDeepStrictEqual(result.output, { node_id: id(50), target_connection_id: id(1), consumers_preserved: true });
+  assert.partialDeepStrictEqual(result.output, { node_id: id(50), target_connection_id: id(2), consumers_preserved: true });
   assert.equal(f.nodeCount(), 2);
   const after = await f.run('inspect_scenario_connections');
-  assert.partialDeepStrictEqual(after.output.references[0], { source_connection_id: id(1), broken: false,
+  assert.partialDeepStrictEqual(after.output.references[0], { source_connection_id: id(2), broken: false,
     consumers: [{ link_id: id(52), node_id: id(51), input_index: 1 }] });
   assert.equal(f.currentClosed(), true);
-});
+}

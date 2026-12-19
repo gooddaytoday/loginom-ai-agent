@@ -48,7 +48,8 @@ export async function smokeConnectionsUi() {
     assert.deepEqual(new Set(initial.palette.map(row => row.connection_id)), new Set([primary.connection_id, backup.connection_id]));
     const derived = await step('add-derived', 'add_derived', { connection_id: backup.connection_id },
       { source_connection_id: backup.connection_id });
-    assert.ok(derived.ports.includes('Output_Connection-0') && derived.ports.includes('Input_ControlVar'));
+    assert.ok(derived.ports.includes('Output_Connection-0')
+      && (derived.ports.includes('Input_Var-0') || derived.ports.includes('Input_ControlVar')));
     const reference = await step('add-reference', 'add_reference', { connection_id: primary.connection_id },
       { port: 'Output_Connection-0' }, 'dock_connection_card');
     await step('repair-reference', 'repair_reference',

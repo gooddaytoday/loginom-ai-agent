@@ -15,8 +15,8 @@ search also work in read-only packages.
 | `search` | Pass `scope: "everywhere"\|"group"\|"label"\|"path"` and a nonempty safe `query`. Returns `matched`, the selected GUID when present and `hidden_in_collapsed_group`. A found row can remain hidden until its group is expanded. |
 | `filter` | Pass `{field, enabled, value?}` using `group\|label\|path`, or `clear_all: true`. Returns updated counts, visible cards and per-field flags. Use `clear_all` to restore the complete filtered list if Studio reapplies a filter after closing a wizard. Group collapse can still hide rows. |
 | `inspect_scenario_connections` | Read connection references with source GUIDs, broken state and consumer links, derived connection nodes with ports, and the current module palette. |
-| `add_derived` | Pass `connection_id` or exact `label`. Adds one derived connection node from `Текущий модуль` and returns the node GUID, source GUID and ports. |
-| `repair_reference` | Pass the existing reference's `node_id` and `target_connection_id` or exact `target_label`. Use a target in the current module. The repaired node retains its GUID and consumer links. |
+| `add_derived` | Pass `connection_id` or exact `label`. Adds one derived connection node from `Текущий модуль` and returns the node GUID, source GUID and ports. In Studio 7.4.2 the ports include `Input_Var-0` and `Output_Connection-0`. |
+| `repair_reference` | Pass the existing reference's `node_id` and `target_connection_id` or exact `target_label`. Use a target in the current module. Use it for existing bindings and broken references. The repaired node retains its GUID and consumer links. |
 
 Use GUIDs when labels are duplicated or redacted. Keep manual labels and
 search/filter text to 200 characters. Use ordinary names or nonsecret

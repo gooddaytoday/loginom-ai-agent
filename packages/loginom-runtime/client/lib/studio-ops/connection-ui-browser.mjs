@@ -9,6 +9,13 @@ export async function runConnectionUi(page, task, runtime, poll, _evaluate, bind
   const click = async (command, value, { method = 'click', options, edit = false, arm } = {}) => {
     const end = deadline();
     const target = await poll(page, end, () => read(command, value), { label: command });
+    if (method === 'point') {
+      if (arm) await read('arm', arm);
+      const point = await read(command, value);
+      if (!point || point.x !== target.x || point.y !== target.y || Date.now() >= end) throw Error('Studio control changed');
+      await page.mouse.click(point.x, point.y, options);
+      return;
+    }
     const locator = page.locator(target);
     if (method === 'click' || method === 'dblclick') {
       await locator[method]({ ...options, trial: true, timeout: end - Date.now() });
@@ -117,7 +124,7 @@ export async function runConnectionUi(page, task, runtime, poll, _evaluate, bind
       }
       if (args.group_by !== undefined) {
         const { group_by } = await until('inventory');
-        if ((group_by === 'none' && args.group_by === 'group') || (group_by === 'group' && args.group_by === 'none')) {
+        if ((group_by === 'none') !== (args.group_by === 'none')) {
           await button('btnGroupConnections');
         }
         await until('setGrouping', args.group_by);
@@ -174,9 +181,9 @@ export async function runConnectionUi(page, task, runtime, poll, _evaluate, bind
       await until('paletteTarget');
       await until('restorePalette');
       if (await until('repairBaseline') === 'unchanged') return until('verifyRepair');
-      await openMenu('graphNode', undefined, 'mniSetupNode', { arm: 'wizard' });
+      await openMenu('graphNode', undefined, 'mniSetupNode', { arm: 'wizard', method: 'point' });
       if (!(await until('wizardTarget')).checked) await click('wizardCheckbox');
-      await click('wizardNext');
+      if (await until('wizardAdvance') === 'next') await click('wizardNext');
       await click('wizardDone', undefined, { edit: true });
       return until('verifyRepair');
     },
@@ -336,7 +343,8 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields) {
   };
   const treeRows = tree => {
     const store = tree?.getStore?.(), root = store?.getRoot?.();
-    if (!root || store.isLoading?.() || !Array.isArray(root.childNodes) || root.isLoaded?.() === false) return null;
+    if (!root || store.isLoading?.() || !Array.isArray(root.childNodes)
+      || (store.getProxy?.()?.type !== 'memory' && root.isLoaded?.() === false)) return null;
     const rows = [];
     root.cascadeBy(record => { if (record !== root) rows.push(record); });
     return rows;
@@ -352,7 +360,8 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields) {
       });
       return null;
     }
-    return branches.some(record => record.isLoaded?.() === false) ? null : rows;
+    return tree.getStore().getProxy?.()?.type !== 'memory' && branches.some(record => record.isLoaded?.() === false)
+      ? null : rows;
   };
   const catalog = view => {
     const rows = expandedTreeRows(catalogTree(view));
@@ -365,14 +374,14 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields) {
 
   const inventory = async view => {
     const store = view.Store, source = store && storeSource(store), list = view.ListView;
-    if (!list || !source || store.isLoading?.() || source.isLoading?.()
+    if (!list || !source || !lockIdle(view.FView) || store.isLoading?.() || source.isLoading?.()
       || store.isBufferedStore || source.isBufferedStore || store.getRemoteFilter?.() || store.getProxy?.()?.enablePaging) return null;
     const all = source.getRange?.(), filtered = store.getRange?.() ?? store.getData?.()?.items;
     if (!Array.isArray(all) || !Array.isArray(filtered) || all.length !== source.getCount?.()
       || source.getTotalCount?.() > all.length || source.getSource?.() || filtered.length !== store.getCount?.()
       || filtered.some(record => !all.includes(record))) return null;
     if (all.length > 200) throw Error('CONNECTION_CAPACITY');
-    if (store.isLoaded?.() === false || store.complete === false) return null;
+    // Studio fills this client store with add(), without a load cycle.
     const fullStore = ui.readCompleteStoreRows(store);
     if (!store.isFiltered?.() && !fullStore.complete && fullStore.reason !== 'store_not_loaded') return null;
     const ids = await Promise.all(all.map(record => idOf(record.data.Data)));
@@ -388,33 +397,36 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields) {
   const fieldFor = name => Object.keys(fields).find(field => fields[field] === name);
   const viewState = (view, list, store) => {
     const root = view.FView.el.dom;
-    const isTable = [...(list.getColumns?.() ?? list.headerCt?.getGridColumns?.() ?? [])]
-      .some(column => (column.getDataIndex?.() ?? column.dataIndex) === 'ConnectionPath');
     const table = ui.native(toolbar(root, 'btnTable'))?.pressed;
-    const group = store.getGrouper?.()?.getProperty?.();
+    const tableMode = globalThis.bg?.listview?.ViewMode?.Table;
+    const isTable = typeof table === 'boolean' ? table : tableMode !== undefined && list.viewMode === tableMode;
+    const group = list.isGrouping === false ? null : store.getGrouper?.()?.getProperty?.();
     const sorter = store.getSorters?.()?.first?.() ?? store.getSorters?.()?.items?.[0];
     const property = sorter?.getProperty?.();
     const direction = sorter?.getDirection?.()?.toLowerCase();
     const tree = catalogTree(view);
-    return { view_mode: (table === true || isTable) ? 'table' : 'tiles',
+    return { view_mode: isTable ? 'table' : 'tiles',
       tree_visible: ui.visible(tree?.el?.dom) && !tree?.hidden && !tree?.collapsed,
       group_by: group ? fieldFor(group) === 'path' ? 'other' : fieldFor(group) ?? 'other' : 'none',
       sort: property && ['asc', 'desc'].includes(direction) ? { field: fieldFor(property) ?? safeName(property), direction } : null };
   };
   const groupsOf = (view, list, store) => {
     const grouped = store.getGrouper?.();
-    if (!grouped) return [];
+    if (list.isGrouping === false || !grouped) return [];
     const render = list.getView?.() ?? list;
     const feature = render.findFeature?.('grouping') ?? render.getFeatures?.()?.find?.(feature => feature.ftype === 'grouping')
       ?? render.features?.find?.(feature => feature.ftype === 'grouping');
     const headers = ui.all('.x-grid-group-hd', list.el?.dom ?? view.FView.el.dom);
     const groups = store.getGroups?.()?.items ?? [];
     if (!groups.length && store.getCount?.()) return null;
+    const caption = captions[fieldFor(grouped.getProperty?.())];
     const result = groups.map(group => {
       const key = String(group.getGroupKey?.() ?? group.getKey?.() ?? '');
       const records = group.getRange?.() ?? group.items;
-      const header = feature?.getHeaderNode?.(key) ?? headers.find(el =>
-        el.getAttribute('data-groupname') === key || ui.text(el.querySelector?.('.x-grid-group-title') ?? el) === key);
+      const header = feature?.getHeaderNode?.(key) ?? headers.find(el => {
+        const text = ui.text(el.querySelector?.('.x-grid-group-title') ?? el);
+        return el.getAttribute('data-groupname') === key || text === key || (caption && text === caption + ': ' + key);
+      });
       const expanded = feature?.isExpanded?.(key);
       if (!Array.isArray(records) || (!header && typeof expanded !== 'boolean')) return null;
       const collapsed = typeof expanded === 'boolean' ? !expanded : header.getAttribute('aria-expanded') === 'false'
@@ -481,7 +493,8 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields) {
         ? name : null;
     }).filter(Boolean);
   };
-  const derivedPorts = ports => ports.includes('Output_Connection-0') && ports.includes('Input_ControlVar');
+  const derivedPorts = ports => ports.includes('Output_Connection-0')
+    && (ports.includes('Input_Var-0') || ports.includes('Input_ControlVar'));
   const graphState = () => {
     const diagram = model.FDiagram, nodes = diagram.FNodes?.FCollection, links = diagram.FLinks?.FCollection;
     ui.need(Array.isArray(nodes) && nodes.length <= 200 && Array.isArray(links) && links.length <= 400,
@@ -692,9 +705,8 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields) {
       if (!wizardRoot || !ui.visible(wizardRoot) || overlay.hasBlockingOverlay || !lockIdle(ui.native(wizardRoot))
         || !lockIdle(view.FView)) return null;
       const pane = ending(wizardRoot, ';ReferenceNodeComponentWizard;pnlNodesTree');
-      if (command === 'wizardDone') return !pane && repairRecord?.data.checked === true
-        && selector(ending(wizardRoot, ';btnDone'));
-      if (!pane) return null;
+      const done = () => selector(ending(wizardRoot, ';btnDone'));
+      if (!pane) return command === 'wizardDone' && repairRecord?.data.checked === true && done();
       const native = ui.native(pane);
       const tree = native?.getStore && native.getView ? native
         : ui.one((native?.query?.('treepanel') ?? []).filter(tree => ui.visible(tree.el?.dom)));
@@ -704,13 +716,24 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields) {
       ui.need(!repairRecord || (repairRecord === row && tree === repairTree), 'Reference target row changed');
       repairRecord = row;
       repairTree = tree;
-      if (command === 'wizardCheckbox') return !row.data.checked && expandAncestors(tree, row)
-        && selector(ending(rowDom(tree, row), ';TreeCheckbox'));
-      if (command === 'wizardNext') {
-        return row.data.checked === true && tree.getChecked?.().length === 1 && tree.getChecked()[0] === row
-          && selector(ending(wizardRoot, ';btnNext'));
+      if (command === 'wizardTarget') return { checked: row.data.checked === true };
+      if (command === 'wizardCheckbox') {
+        if (row.data.checked || !expandAncestors(tree, row)) return null;
+        const rowEl = rowDom(tree, row);
+        if (!rowEl?.id) return null;
+        const tagged = ending(rowEl, ';TreeCheckbox');
+        const checkbox = tagged ?? ui.one(ui.all('.x-tree-checkbox', rowEl));
+        if (!enabled(checkbox)) return null;
+        const checkboxSelector = tagged ? '[data-tid$=";TreeCheckbox"]' : '.x-tree-checkbox';
+        return '#' + CSS.escape(rowEl.id) + ' ' + checkboxSelector + ':visible';
       }
-      return { checked: row.data.checked === true };
+      const checked = tree.getChecked?.();
+      if (row.data.checked !== true || checked?.length !== 1 || checked[0] !== row) return null;
+      const next = ending(wizardRoot, ';btnNext');
+      if (command === 'wizardNext') return selector(next);
+      if (command === 'wizardAdvance') return selector(next) ? 'next' : !next && done() ? 'done' : null;
+      if (command === 'wizardDone' && !next) return done();
+      return null;
     }
 
     if (where === 'scenario' && quiet) {
@@ -777,11 +800,22 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields) {
         return binding.source_connection_id === repairId ? 'unchanged' : 'ready';
       }
       if (command === 'graphNode') {
-        const graph = model.FDiagram.FmxGraph;
+        const graph = model.FDiagram.FmxGraph, canvas = graph?.container;
         const node = graph?.view.getState(repairNode.FCell)?.shape?.node;
-        if (!graph?.container?.contains(node)) return null;
+        if (!ui.visible(node) || !canvas?.contains(node)) return null;
         node.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-        return selector(graph.view.getState(repairNode.FCell)?.shape?.node);
+        const box = node.getBoundingClientRect(), bounds = canvas.getBoundingClientRect();
+        for (const [dx, dy] of [[.5, .5], [.25, .5], [.75, .5], [.5, .25], [.5, .75]]) {
+          const x = box.x + box.width * dx, y = box.y + box.height * dy;
+          if (!(x > bounds.x && x < bounds.x + bounds.width && y > bounds.y && y < bounds.y + bounds.height)) continue;
+          const hit = document.elementFromPoint(x, y);
+          if (!hit || !canvas.contains(hit)) continue;
+          if (node.contains(hit) || (node.ownerSVGElement && node.ownerSVGElement === hit.ownerSVGElement
+            && graph.getCellAt?.(x - bounds.x + canvas.scrollLeft, y - bounds.y + canvas.scrollTop) === repairNode.FCell)) {
+            return { x, y };
+          }
+        }
+        return null;
       }
       if (command === 'verifyRepair') {
         const { ids, edges, nodes } = graphState();
@@ -814,10 +848,9 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields) {
           (record.get?.(combo.displayField) ?? record.data?.[combo.displayField] ?? record.data?.DisplayText) === captions[field]);
         const match = ui.one(matches ?? [], 'connection column');
         if (match) {
-          const picker = combo.getPicker?.();
-          const selection = picker?.getSelectionModel?.();
-          if (selection) selection.select(match);
-          else combo.select(match);
+          combo.select(match);
+          const columnValue = match.get?.(combo.valueField) ?? match.data?.[combo.valueField];
+          if (columnValue !== undefined && combo.getValue?.() !== columnValue) combo.setValue?.(columnValue);
         }
         return null;
       }
