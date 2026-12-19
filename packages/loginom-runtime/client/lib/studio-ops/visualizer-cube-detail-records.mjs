@@ -209,7 +209,8 @@ function trimReceipt(output) {
 }
 async function runDetailRecords(page, task, runtime, poll, evaluate, surface, open, select, receipt, bound, trim, download, budget, codes) {
   const q = task.parameters;
-  let port, view, opened = false, returned = false, changed = false, stage, editor;
+  let port, view, opened = false, returned = false, stage, editor, originalPanel;
+  let panelChanged = false, actionChanged = false;
   const inspect = (step, arg) => {
     stage = step;
     return evaluate(page, task, runtime, surface, { task, step, arg, port, view });
@@ -219,14 +220,29 @@ async function runDetailRecords(page, task, runtime, poll, evaluate, surface, op
     if (result.refusal) throw Error(result.refusal);
     return result;
   };
-  const mouse = point => page.mouse.click(point.x, point.y, point.clickCount ? { clickCount: point.clickCount } : undefined);
-  const markEffect = () => { changed = true; };
-  const click = async (step, arg, effect = false) => {
-    const point = await wait(step, arg);
+  const mouse = ({ x, y, button, clickCount }) => page.mouse.click(x, y, { button, clickCount });
+  const markEffect = () => { actionChanged = true; };
+  const click = async (step, arg, effect = false, cleanup = false) => {
+    const point = await wait(step, arg, cleanup);
     opened ||= step === 'launch';
     if (point === true) return;
-    if (effect) markEffect();
+    if (effect === 'panel') panelChanged = true;
+    else if (effect) markEffect();
     await mouse(point);
+    return point;
+  };
+  const setEnabled = async (enabled, cleanup = false) => {
+    await click('enable', enabled, 'panel', cleanup);
+    await wait('enabled', enabled, cleanup);
+  };
+  const setMode = async (wanted, cleanup = false) => {
+    const mode = await wait('mode', wanted, cleanup);
+    if (!mode.point) return;
+    editor = 'mode';
+    await mouse(mode.point);
+    await click('mode_item', mode.want, 'panel', cleanup);
+    await wait('mode_ready', mode.want, cleanup);
+    editor = null;
   };
   const back = async () => {
     if (!await inspect('stable_graph')) await mouse(await wait('breadcrumb', null, true));
@@ -234,7 +250,7 @@ async function runDetailRecords(page, task, runtime, poll, evaluate, surface, op
     returned = true;
   };
   const answer = (status, output = {}, code = null, cleanupComplete = true) => receipt(task, {
-    status, actionKey: task.key, output, effectPossible: changed, cleanupComplete, code,
+    status, actionKey: task.key, output, effectPossible: panelChanged || actionChanged, cleanupComplete, code,
     phase: status === 'SUCCEEDED' && q.action === 'export' ? 'downloaded' : null,
     message: code && code + ' (stage=' + stage + ')',
   });
@@ -259,21 +275,13 @@ async function runDetailRecords(page, task, runtime, poll, evaluate, surface, op
     view = card.view;
     opened = true;
     const targetCell = await wait('resolve_cell');
-    await click('enable', q.enabled !== false, true);
-    await wait('enabled', q.enabled !== false);
+    originalPanel = await wait('panel_state');
+    await setEnabled(q.enabled !== false);
     if (q.enabled !== false) {
-      const mode = await wait('mode', q.mode ?? (q.action === 'navigate' ? 'form' : ['sort', 'search'].includes(q.action) ? 'table' : null));
-      if (mode.point) {
-        editor = 'mode';
-        await mouse(mode.point);
-        await click('mode_item', mode.want, true);
-        await wait('mode_ready', mode.want);
-        editor = null;
-      }
-      if (targetCell.cell) await click('select_cell', targetCell.cell, true);
+      await setMode(q.mode ?? (q.action === 'navigate' ? 'form' : ['sort', 'search'].includes(q.action) ? 'table' : null));
+      if (targetCell.cell) await click('select_cell', targetCell.cell);
     }
     const context = await wait('detail_ready', targetCell.cell);
-    const panelMutated = changed;
     const payload = {};
     if (context.enabled && q.action === 'configure') {
       for (const value of [true, false]) {
@@ -295,7 +303,8 @@ async function runDetailRecords(page, task, runtime, poll, evaluate, surface, op
     }
     if (q.action === 'sort' || q.action === 'format') {
       editor = q.action;
-      await click('open_editor', editor);
+      const control = await click('open_editor', editor);
+      if (control?.button === 'right') await click('format_menu_item');
       const draft = await wait('edit_' + editor);
       await click(draft.unchanged ? 'cancel_editor' : 'apply_editor', editor, !draft.unchanged);
       await wait('editor_closed', editor);
@@ -359,7 +368,7 @@ async function runDetailRecords(page, task, runtime, poll, evaluate, surface, op
     const result = answer('SUCCEEDED', { ...snapshot, ...payload, action: q.action, port_guid: port, view_guid: view,
       document_id: q.document_id, workflow_id: q.workflow_id, node_id: q.node_id, output_port: q.output_port,
       returned_to_scenario: returned });
-    if (q.action === 'export') result.panelMutated = panelMutated;
+    if (q.action === 'export') result.panelMutated = panelChanged;
     bound(result, trim, budget);
     await inspect('remember', { result });
     return result;
@@ -372,11 +381,22 @@ async function runDetailRecords(page, task, runtime, poll, evaluate, surface, op
         if (close.point) await mouse(close.point);
         await wait('editor_closed', editor, true);
       }
+      const restorePanel = panelChanged && !actionChanged;
+      if (restorePanel) {
+        const current = await wait('panel_state', null, true);
+        if (current.mode !== originalPanel.mode) {
+          if (!current.enabled) await setEnabled(true, true);
+          await setMode(originalPanel.mode, true);
+        }
+        await setEnabled(originalPanel.enabled, true);
+        await wait('panel_state', originalPanel, true);
+      }
       if (opened && !returned) await back();
+      if (restorePanel) panelChanged = false;
     } catch {
       clean = false;
     }
     stage = failedStage;
-    return answer(changed || !clean ? 'AMBIGUOUS' : 'NOT_APPLIED', {}, codes.includes(error.message) ? error.message : task.uncertain, clean);
+    return answer(panelChanged || actionChanged || !clean ? 'AMBIGUOUS' : 'NOT_APPLIED', {}, codes.includes(error.message) ? error.message : task.uncertain, clean);
   }
 }

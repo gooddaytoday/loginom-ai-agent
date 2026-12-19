@@ -68,6 +68,31 @@ test('switches mode, reports current form position after a pivot click, and read
   assert.equal((await f.success({ action: 'read', mode: 'table' })).mode, 'table');
 });
 
+for (const initial of ['form', 'table', 'disabled']) {
+  test(`out-of-range goto from the scenario restores ${initial} and allows the next read`, async () => {
+    const f = fixture(2, undefined, true, { fromScenario: true });
+    const cell = { row_index: 0, col_index: 0 };
+    if (initial !== 'table') {
+      await f.success({ action: 'read', ...(initial === 'form' ? { mode: 'form', cell } : { enabled: false }),
+        return_to_scenario: true });
+    }
+    const result = await f.run({ action: 'navigate', step: 'goto', record_index: 999,
+      cell, return_to_scenario: true });
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.match(result.error?.message, /CUBE_DETAIL_RANGE \(stage=navigation_goal\)/);
+    assert.equal(result.effect_possible, false);
+    assert.equal(result.cleanup_complete, true);
+
+    const beforeRead = f.gestures().length;
+    const restored = await f.success({ action: 'read', ...(initial === 'disabled' ? { enabled: false } : { cell }),
+      return_to_scenario: true });
+    assert.equal(restored.mode, initial === 'disabled' ? null : initial);
+    assert.equal(restored.enabled, initial !== 'disabled');
+    assert.ok(!f.gestures().slice(beforeRead).includes('btnDetailing'), 'Read finds the original panel state');
+    if (initial === 'disabled') assert.equal((await f.success({ action: 'read', cell })).mode, 'table');
+  });
+}
+
 test('goto selects record 25001 of 50001 through a single native call', async () => {
   const f = fixture(50_001, undefined, true, { expectNativeGoto: true });
   await f.success({ action: 'read', mode: 'form' });
@@ -150,6 +175,26 @@ test('applies native format order and restores source order', async () => {
   assert.deepEqual(restored.columns.map(col => col.name), ['Amount', 'Group']);
 });
 
+test('formats and reorders form fields through the grid context menu', async () => {
+  const f = fixture(4, undefined, true, { formFormatFixture: true });
+  const ordered = await f.success({ action: 'format', mode: 'form', order: ['Group', 'Amount'] });
+  assert.deepEqual(ordered.fields.map(field => field.name), ['Group', 'Amount']);
+  const hidden = await f.success({ action: 'format', columns: [{ column: 'Amount', visible: false }] });
+  assert.deepEqual(hidden.fields.map(field => field.name), ['Group']);
+  assert.deepEqual((await f.success({ action: 'read', mode: 'table' })).columns.map(column => column.name), ['Amount']);
+});
+
+test('closes the form context menu when its format command is unavailable', async () => {
+  const f = fixture(4, undefined, true, { formFormatDisabled: true });
+  const result = await f.run({ action: 'format', mode: 'form', order: ['Group', 'Amount'] });
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error?.code, 'CUBE_DETAIL_CONTROL_UNAVAILABLE');
+  assert.match(result.error?.message, /stage=format_menu_item/);
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal((await f.success({ action: 'read' })).mode, 'table');
+});
+
 test('exports XLSX and HTML from both CheckedMenus and replays verified receipts', async t => {
   const artifacts = await mkdtemp(join(tmpdir(), 'cube-detail-'));
   t.after(() => rm(artifacts, { recursive: true, force: true }));
@@ -208,7 +253,8 @@ const workbook = new URL('../../../../docs/node-development/nodes/imports-excel/
 
 function fixture(total = 50_001, artifacts, nativeExportIds = true,
   { disconnect = false, expectNativeGoto = false, oversized = false, loseFirstFindClick = false,
-    delaySearchColumn = false, searchStartedWith } = {}) {
+    delaySearchColumn = false, searchStartedWith, fromScenario = false,
+    formFormatFixture = false, formFormatDisabled = false } = {}) {
   const f = createStudioFixture();
   const { globals, document, addElement, components, controller, workflow, workspaceContext, makeStore } = f;
   const { metadata } = workspaceContext.studioWorkspace;
@@ -224,7 +270,6 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true,
   const scenario = controller.FController;
   const graph = addElement(document.body, 'div', { tid: prefix + ';ModelForm;cmpDiagram' });
   graph.style.display = 'none';
-  scenario.FDiagram = { FmxGraph: { container: graph } };
   const views = addElement(document.body, 'div', { tid: viewsTid });
   const panel = { el: { dom: addElement(views, 'div', { tid: viewsTid + ';cntPorts;' + port }) } };
   const root = addElement(views, 'div', { tid: cubeTid });
@@ -264,7 +309,7 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true,
   });
   type.menu.hide();
   const columns = [{ Name: 'Amount', DisplayName: 'Сумма', InGrid: true, InDetail: true, Index: 0, DataType: 3 },
-    { Name: 'Group', DisplayName: 'Группа', InGrid: true, InDetail: true, Index: 1, DataType: 5 }];
+    { Name: 'Group', DisplayName: 'Группа', InGrid: !formFormatFixture, InDetail: true, Index: 1, DataType: 5 }];
   const columnStore = makeStore(columns.map(data => ({ data })));
   const localStore = records => ({
     ...makeStore(records), getRange: () => [...records], indexOf: row => records.indexOf(row),
@@ -327,6 +372,16 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true,
         };
         column.el.dom.click = () => assert.fail('Form column headers do not toggle visibility');
       }
+      const row = control(grid.el.dom, 'form-row').el.dom;
+      row.className = 'x-grid-row';
+      const menu = control(document.body, 'mnContextDataDetail', {
+        hide() { menu.el.dom.style.display = 'none'; },
+      });
+      menu.el.dom.setAttribute('data-tid', 'mnContextDataDetail');
+      menu.el.dom.className = 'x-menu';
+      menu.hide();
+      row.contextmenu = () => { menu.el.dom.style.display = 'block'; };
+      addFormat(menu.el.dom, menu);
       const amount = control(grid.el.dom, 'colDetailValue_Amount');
       amount.el.dom.textContent = '<Null>';
       technical.el.dom.style.display = 'none';
@@ -408,9 +463,11 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true,
       control(dlg, 'btnCancel', {}, close);
     });
   }
-  function addFormat(toolbar) {
-    control(toolbar, 'btnDataGridFormat', {}, () => {
-      const draft = columns.map(data => ({ data: { ...data } })).sort((a, b) => a.data.Index - b.data.Index);
+  function addFormat(parent, menu) {
+    control(parent, 'btnDataGridFormat', { disabled: Boolean(menu && formFormatDisabled) }, () => {
+      menu?.hide();
+      const draft = columns.map(data => ({ data: { ...data, InGrid: menu ? data.InDetail ?? data.InGrid : data.InGrid } }))
+        .sort((a, b) => a.data.Index - b.data.Index);
       const selection = modelSelection();
       const format = {
         FFormatPanelController: {},
@@ -425,9 +482,14 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true,
         ResetFormatsHandler() { for (const { data } of draft) data.DisplayFormat = ''; },
       };
       const { dlg, close } = modal('BrowseFormat', { Controller: { FModalWindowContent: format } });
-      control(dlg, 'grdFields', { getStore: () => localStore(draft), getSelectionModel: () => selection });
+      const icons = new Map(draft.map(record => [record, control(dlg, 'visibility-' + record.data.Name, {}, () => {
+        record.data.InGrid = !record.data.InGrid;
+      }).el.dom]));
+      control(dlg, 'grdFields', { getStore: () => localStore(draft), getSelectionModel: () => selection,
+        getView: () => ({ getNode: record => ({ querySelector: () => icons.get(record) }) }) });
       control(dlg, 'btnApply', {}, () => {
-        draft.forEach(({ data }, Index) => Object.assign(columns.find(c => c.Name === data.Name), data, { Index }));
+        draft.forEach(({ data: { InGrid, ...data } }, Index) =>
+          Object.assign(columns.find(c => c.Name === data.Name), data, { Index, [menu ? 'InDetail' : 'InGrid']: InGrid }));
         close();
       });
       control(dlg, 'btnCancel', {}, close);
@@ -507,8 +569,30 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true,
   const viewsModel = Object.assign(new ViewsForm(), {
     FView: { el: { dom: views } }, FModelNode: node.data, FActiveViewGuid: guid,
     FPortList: { [port]: { Type: 0, Panel: panel } },
+    FCardsContextMenu: {}, Items: { pnlVendors: { el: { dom: addElement(views, 'div') } } },
     FViewDescList: { [guid]: { BaseView: view, PortPanel: panel, Vendor: new CubeViewVendor() } },
   });
+  const nodeTid = prefix + ';Graph;Source';
+  const drawing = addElement(graph, 'div', { tid: nodeTid });
+  output.FType = 1;
+  scenario.FDiagram = {
+    FNodes: { FCollection: [node] }, TestIdentifier: { GetId: () => nodeTid + ';Output_Data-0' },
+    FmxGraph: { container: graph, getSelectionCells: () => [node.FCell],
+      view: { getState: () => ({ shape: { node: drawing } }) } },
+  };
+  const launch = control(graph, 'launcher', {}, () => {
+    controller.FController = viewsModel;
+    controller.Node.data.node = active;
+    viewsModel.FActiveViewGuid = null;
+    root.style.display = graph.style.display = 'none';
+    views.style.display = 'block';
+  });
+  launch.el.dom.setAttribute('data-tid', nodeTid + ';Visualizers');
+  const viewerCard = control(panel.el.dom, 'ViewerCard', {}, () => {
+    viewsModel.FActiveViewGuid = guid;
+    root.style.display = 'block';
+  });
+  viewsModel.FViewDescList[guid].ViewerCard = { FView: viewerCard };
   const crumbTid = prefix + ';Navigation>Scenario';
   metadata.workspacePreparation.state.workflow_ref.navigation_path = [{ tid: crumbTid }];
   const crumb = control(views, 'crumb', { _node: { data: { node: workflow } } }, () => {
@@ -516,10 +600,12 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true,
     controller.Node.data.node = workflow;
     graph.style.display = 'block';
     views.style.display = 'none';
+    if (fromScenario) detail.FCoords = pivot.FSelection = pivot.FSelectedEl = null;
   });
   crumb.el.dom.setAttribute('data-tid', crumbTid);
   controller.FController = viewsModel;
   controller.Node.data.node = active;
+  if (fromScenario) crumb.el.dom.click();
   let stage, elapsed = 0, searchTick;
   class FixtureDate extends Date {
     static now() { return Date.now() + elapsed; }
@@ -539,7 +625,11 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true,
       throw Error('Fixture unexpectedly waited at ' + stage);
     },
     waitForEvent() { return new Promise(resolve => { download = resolve; }); },
-    mouse: { click: (x, y2) => document.elementFromPoint(x, y2).click() },
+    mouse: { click: (x, y2, options) => {
+      const target = document.elementFromPoint(x, y2);
+      if (options?.button === 'right') target.contextmenu();
+      else target.click();
+    } },
   };
   const runtime = createActionRuntime({ ...workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     execute: async code => {
@@ -553,10 +643,12 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true,
   let id = 0;
   const run = patch => {
     elapsed = 0;
-    controller.FController = viewsModel;
-    controller.Node.data.node = active;
-    graph.style.display = 'none';
-    views.style.display = 'block';
+    if (!fromScenario) {
+      controller.FController = viewsModel;
+      controller.Node.data.node = active;
+      graph.style.display = 'none';
+      views.style.display = 'block';
+    }
     return runtime.runStudioOp(findStudioOp('dock_visualizer_cube_detail_records'), {
     operation_id: 'detail-' + (++id), document_id: 'doc-1', workflow_id: 'wf-1', node_id: 'source',
     output_port: 'Output_Data-0', return_to_scenario: false, ...patch,
