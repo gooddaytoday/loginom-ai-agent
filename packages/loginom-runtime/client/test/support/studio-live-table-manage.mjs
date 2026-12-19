@@ -15,6 +15,15 @@ const tool = 'dock_visualizer_table_manage';
 const group_path = ['Table QA', 'Daily'];
 const compatibility = {loginom_build:'7.4.2', profile_id:'loginom-7.4.2-linux-chromium-ru',
   platform:'linux', browser:'chromium'};
+const isUserVariableOutput = port => port.kind === 'variables' && port.native_index === 4;
+
+export function tableSeedOutputRequest(base, source) {
+  const output = source.variable_outputs.find(isUserVariableOutput);
+  return {...base,operation_id:'table-seed-output',
+    target:{kind:'new',type:'variables.to_table',position:{x:240,y:160}},mode:'columns',finish:'execute',
+    variable_inputs:[{source:source.ref,output:output.port,input:0,kind:'variables'}],parameters:{},
+    read:{ports:[0],sample_rows:1,require_exact_numbers:true}};
+}
 
 function harness({page,state,execute,operationId='prepare',pinned={actions:new Map(),selectors:new Map()}}) {
   const loginomUrl = page.url();
@@ -41,7 +50,7 @@ function harness({page,state,execute,operationId='prepare',pinned={actions:new M
     const adapter = createNodeTargetBrowserAdapter({execute,origin:targetOrigin,build:targetBuild,pinned});
     const graph = await adapter.observe(graphRequest,Date.now()+30_000);
     const variables = graph.nodes.filter(node => node.type === 'variables.user' &&
-      node.variable_outputs?.some(port => port.kind === 'variables' && port.native_index === 4));
+      node.variable_outputs?.some(isUserVariableOutput));
     assert.equal(graph.complete,true);
     assert.equal(variables.length,1,'Expected the prepared scenario variable node and its user port');
     const source = variables[0].ref;
@@ -52,10 +61,7 @@ function harness({page,state,execute,operationId='prepare',pinned={actions:new M
       parameters:{variables:[{name:'Region',type:'string',value:'North'},{name:'Amount',type:'integer',value:40}]},
       read:{ports:[],sample_rows:0,require_exact_numbers:false}});
     assert.equal(edited.status,'SUCCEEDED',edited.error?.code);
-    const table = await runtime.runNodeApply({...base,operation_id:'table-seed-output',
-      target:{kind:'new',type:'variables.to_table',position:{x:240,y:160}},mode:'columns',finish:'execute',
-      variable_inputs:[{source,output:4,input:0,kind:'variables'}],parameters:{},
-      read:{ports:[0],sample_rows:1,require_exact_numbers:true}});
+    const table = await runtime.runNodeApply(tableSeedOutputRequest(base,variables[0]));
     assert.equal(table.status,'SUCCEEDED',table.error?.code);
     return table.output.node.node_id;
   }
