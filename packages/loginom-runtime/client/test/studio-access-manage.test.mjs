@@ -17,7 +17,7 @@ test('access management admits read-only module inventory and refuses unsupporte
     visibility:'published'},f.workspaceContext),/ACCESS_MODULE_VISIBILITY_UNSUPPORTED/);
 });
 
-function fixture(options={}) {
+function fixture({publish=true,...options}={}) {
   const f=createStudioFixture(options);
   const scope=runInNewContext('globalThis',{...f.globals,setTimeout});
   f.page.evaluate=async expr=>structuredClone(await scope.eval(expr));
@@ -74,7 +74,7 @@ function fixture(options={}) {
   };
   const execute=code=>runInNewContext(code)(f.page);
   const published=[];
-  Object.assign(f.workspaceContext.studioWorkspace,{remember:state=>published.push(state),save:async()=>{}});
+  if (publish) Object.assign(f.workspaceContext.studioWorkspace,{remember:state=>published.push(state),save:async()=>{}});
   const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},execute,...f.workspaceContext});
   const run=(action,fields={})=>runtime.runStudioOp(findStudioOp('dock_access_manage'),{
     operation_id:'access-'+action,document_id:'doc-1',workflow_id:'wf-1',action,...fields,
@@ -130,7 +130,7 @@ test('module_list leaves a user-opened rename dialog in place',async()=>{
 for (const [visibility,radioId,level,label] of [
   ['private','rdoPrivate',0,'Закрытый'], ['internal','rdoInternal',2,'Внутренний'],
 ]) {
-  test('module_set_visibility applies '+visibility+' while Studio dims the modal',async()=>{
+  test('module_set_visibility applies '+visibility+' after Studio unlocks the modal',async()=>{
     const f=fixture(), m=modules(f);
     const events=[];
     f.click(m.root,'btnVisibility',()=>f.makeDialog('SelectVisibilityForm',modal=>{
@@ -140,9 +140,15 @@ for (const [visibility,radioId,level,label] of [
         const radio=f.addElement(modal,'div',{tid:id,ext:{inputEl,getRawValue:()=>selected===id}});
         radio.click=()=>{};
         inputEl.dom=f.addElement(radio,'input',{tid:id+';InputEl'});
-        inputEl.dom.click=()=>{events.push(id);selected=id;modal.className+=' bg-mask-message';};
+        inputEl.dom.click=()=>{
+          events.push(id);
+          selected=id;
+          modal.classList.add('bg-mask-message');
+          setTimeout(()=>modal.classList.remove('bg-mask-message'),100);
+        };
       }
       f.click(modal,'btnApply',()=>{
+        if (modal.classList.contains('bg-mask-message')) return;
         assert.equal(selected,radioId);
         m.records[0].data.Visibility=level;
         m.unit.FModelUnit.Visibility=level;
@@ -160,6 +166,27 @@ for (const [visibility,radioId,level,label] of [
   });
 }
 
+test('visibility cleanup dismisses the modal after a locked radio update fails readback',async()=>{
+  const f=fixture(), m=modules(f);
+  f.click(m.root,'btnVisibility',()=>f.makeDialog('SelectVisibilityForm',modal=>{
+    for (const id of ['rdoPrivate','rdoInternal','rdoPublic']) {
+      const radio=f.addElement(modal,'button',{tid:id,ext:{getRawValue:()=>id==='rdoPublic'}});
+      radio.click=()=>{
+        modal.classList.add('bg-mask-message');
+        setTimeout(()=>modal.classList.remove('bg-mask-message'),100);
+      };
+    }
+    f.click(modal,'btnCancel',()=>{
+      if (!modal.classList.contains('bg-mask-message')) modal.remove();
+    });
+  }));
+  const result=await f.run('module_set_visibility',{module_id:m.guid,visibility:'internal'});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'ACCESS_MODULE_VISIBILITY_UNVERIFIED');
+  assert.equal(result.cleanup_complete,true);
+  assert.deepEqual(f.nav,[f.pkg,f.workflow]);
+});
+
 function breadcrumbs(f) {
   const names=['Server','Packages','Package','Scenario','Сценарий'];
   const crumbs=names.map((label,i)=>{
@@ -173,8 +200,8 @@ function breadcrumbs(f) {
   return crumbs;
 }
 
-function activeModuleRenameFixture({mask='bg-mask-message',foreign=false}={}) {
-  const f=fixture(), m=modules(f);
+function activeModuleRenameFixture({mask='bg-mask-message',foreign=false,...options}={}) {
+  const f=fixture(options), m=modules(f);
   const crumbs=breadcrumbs(f);
   f.click(m.root,'btnEdit',()=>f.makeDialog(null,modal=>{
     const dimmed=foreign ? f.addElement(f.document.body,'div') : m.root;
@@ -220,9 +247,30 @@ test('renaming the active module publishes breadcrumbs and replays its saved rec
   assert.equal(f.published.length,1);
 });
 
+test('a saved package rename verifies its breadcrumbs without persistence callbacks',async()=>{
+  const {f,metadata}=activeModuleRenameFixture({packagePath:'/packages/demo.lgp',publish:false});
+  const result=await f.run('module_rename',{module_id:'Unit1',new_label:'Renamed'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(metadata.workflowRef,result.output.workflow_ref);
+  assert.deepEqual(metadata.workflowRef.navigation_path.map(({label})=>label),
+    ['Server','Packages','Package','Renamed','Сценарий']);
+});
+
+test('a failed persistence callback restores the previous workspace preparation',async()=>{
+  const {f,metadata}=activeModuleRenameFixture();
+  const previous=metadata.workspacePreparation;
+  const previousRef=metadata.workflowRef;
+  f.workspaceContext.studioWorkspace.save=async()=>{throw Error('Persistence failed');};
+  const result=await f.run('module_rename',{module_id:'Unit1',new_label:'Renamed'});
+  assert.equal(result.error?.code,'ACCESS_MANAGE_UNCONFIRMED',JSON.stringify(result));
+  assert.equal(metadata.workspacePreparation,previous);
+  assert.equal(metadata.workflowRef,previousRef);
+  assert.deepEqual(f.published,[]);
+});
+
 for (const [mask,foreign] of [['x-mask-msg',false],['bg-mask-message',true]]) {
   test('module rename waits for '+(foreign?'a foreign ': '')+mask,async()=>{
-    const {f}=activeModuleRenameFixture({mask,foreign});
+    const {f}=activeModuleRenameFixture({mask,foreign,publish:false});
     const result=await f.run('module_rename',{module_id:'Unit1',new_label:'Renamed'});
     assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
     assert.equal(result.output.module.label,'Renamed');
@@ -257,7 +305,7 @@ test('repeating an active module rename after the package path changes conflicts
 
 for (const remaining of [0,1]) {
   test(`deleting the active module with ${remaining} remaining rejects the stale workflow ID`,async()=>{
-    const f=fixture(), m=modules(f);
+    const f=fixture({publish:remaining===1}), m=modules(f);
     const crumbs=breadcrumbs(f);
     const metadata=f.workspaceContext.studioWorkspace.metadata;
     const nextWorkflow=new f.workflow.constructor();
@@ -302,10 +350,12 @@ for (const remaining of [0,1]) {
     await assert.rejects(f.run('module_delete',fields),/matching writable prepared Studio scenario/);
     assert.equal(metadata.workflowRef,nextRef);
     assert.equal(metadata.workspacePreparation.state.workflow_ref,nextRef);
-    assert.equal(f.published.length,1);
+    assert.equal(f.published.length,remaining);
     assert.deepEqual(f.nav,remaining?[f.pkg,nextWorkflow]:[f.pkg]);
     if (remaining) return;
 
+    assert.deepEqual(metadata.workspacePreparation.state.package_tab.navigation_path,
+      crumbs.slice(0,3).map(({tid,label})=>({tid,label})));
     assert.equal(metadata.workspacePreparation.operation_id,'access-module_delete');
     assert.equal(metadata.workspacePreparation.state.operation_id,'access-module_delete');
     const runPackage=(action,fields={})=>f.runtime.runStudioOp(findStudioOp('dock_access_manage'),{
@@ -349,6 +399,7 @@ for (const remaining of [0,1]) {
     assert.notEqual(ref.workflow_id,'wf-1');
     assert.deepEqual(metadata.workflowRef,ref);
     assert.deepEqual(metadata.workspacePreparation.state.workflow_ref,ref);
+    assert.equal(metadata.workspacePreparation.state.package_tab,undefined);
     assert.equal(f.controller.Node.data.node,nextWorkflow);
     await assert.rejects(runPackage('reference_list'),/matching prepared Studio scenario/);
     const after=await f.run('module_list',{workflow_id:ref.workflow_id});
@@ -375,27 +426,50 @@ test('a read-only reference version field refuses the edit and restores the scen
   assert.deepEqual(f.nav,[links,f.workflow]);
 });
 
-test('reference_delete confirms while Studio dims the references list',async()=>{
-  const f=fixture();
-  const links=new (class ReferencesTreeNode {})();
-  f.pkg.FSubNodes={FItems:[links]};
-  const root=f.makeView(links,'ReferencesListForm');
-  const records=[{data:{Title:'Provider',HintPath:'/packages/provider.lgp',VersionMask:'^1.0.0'}}];
-  f.makeList(root,records).addRecord(records[0],0);
-  f.click(root,'btnDelete',()=>f.makeDialog(null,modal=>{
-    root.className='bg-mask-message';
-    f.addElement(modal,'div',{tid:'msgbox;cnt;cnt;cmp',text:'Удалить ссылку на пакет "Provider"?'});
-    f.click(modal,'msgbox;tlb;yes',()=>{
-      records.pop();
-      root.className='';
-      modal.remove();
+for (const dropped of [false,true]) {
+  test('reference_delete accepts the Studio prompt'+(dropped?' after one dropped click':''),async()=>{
+    const f=fixture();
+    const links=new (class ReferencesTreeNode {})();
+    f.pkg.FSubNodes={FItems:[links]};
+    const root=f.makeView(links,'ReferencesListForm');
+    const record={data:{Title:'Provider',HintPath:'/packages/provider.lgp',VersionMask:'^1.0.0'}};
+    const records=[record];
+    const list=f.makeList(root,records);
+    const row=list.addRecord(record,0);
+    const [cell]=row.querySelectorAll('[data-tid="title_0"]');
+    const select=cell.click;
+    cell.click=()=>{
+      select();
+      const lock=f.addElement(root,'div',{className:'bg-mask-message'});
+      setTimeout(()=>lock.remove(),65);
+    };
+    let attempts=0, confirmations=0;
+    f.click(root,'btnDelete',()=>{
+      assert.equal(list.selected(),record);
+      assert.equal(root.querySelectorAll('.bg-mask-message').length,0);
+      if (++attempts===1 && dropped) return;
+      f.makeDialog(null,modal=>{
+        root.classList.add('bg-mask-message');
+        const lock=f.addElement(root,'div',{className:'bg-mask-message'});
+        f.addElement(modal,'div',{tid:'msgbox;cnt;cnt;cmp',text:'Удалить ссылку?'});
+        f.click(modal,'msgbox;tlb;yes',()=>{
+          confirmations++;
+          records.pop();
+          root.classList.remove('bg-mask-message');
+          lock.remove();
+          modal.remove();
+        });
+      });
     });
-  }));
-  const result=await f.run('reference_delete',{name:'Provider',confirm_delete:true});
-  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
-  assert.equal(result.output.deleted,true);
-  assert.deepEqual(f.nav,[links,f.workflow]);
-});
+    const result=await f.run('reference_delete',{name:'Provider',confirm_delete:true});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.deleted,true);
+    assert.equal(result.output.confirmation_text,'Удалить ссылку?');
+    assert.equal(attempts,dropped?2:1);
+    assert.equal(confirmations,1);
+    assert.deepEqual(f.nav,[links,f.workflow]);
+  });
+}
 
 for (const dismiss of ['msgbox;tlb;ok','.x-tool-close']) {
   test('cleanup dismisses an expected unregistered message with '+dismiss+' before its dialog',async()=>{
@@ -433,14 +507,16 @@ function searchFixture({criteria=['По метке','По имени','По GUID
   const original={data:{DisplayName:initialLabel}};
   let selected=original, navigatorClicks=0, cancels=0, acknowledgments=0, rightClicks=0;
   let selectionCleared;
-  let ensured=false;
+  let ensured=false, originallyCollapsed=true;
+  const treeRoot={cascadeBy(){treeRootRead=true;}};
+  const branch={parentNode:treeRoot,isExpanded:()=>!originallyCollapsed,collapse:()=>{originallyCollapsed=true;}};
   let treeRootRead=false;
   const panel=f.addElement(body,'div',{tid:'MF;MapTreeForm',ext:{
     getSelectionModel:()=>({
       getSelection:()=>selected?[selected]:[],select:records=>{[selected]=records;},
       deselectAll:()=>{selected=null;},
     }),
-    getStore:()=>({getRoot:()=>({cascadeBy(){treeRootRead=true;}})}),
+    getStore:()=>({getRoot:()=>treeRoot}),
     ensureVisible:record=>{assert.equal(record,original);ensured=true;},
     getView:()=>view,
   }});
@@ -452,10 +528,12 @@ function searchFixture({criteria=['По метке','По имени','По GUID
     panel.style.display=tree.style.display=tree.style.display==='none'?'':'none';
   });
   const rowLabel=unexpectedResult??(miss ? initialLabel : resultLabel);
-  const row=f.addElement(tree,'div',{
-    tid:`MF;MapTreeForm;colNavigation_Сервер>Пакеты>Package1>${resultBranch}>${rowLabel};TreeText`,text:rowLabel,
-  });
-  row.rect={x:170,y:100,width:120,height:28};
+  const row=f.addElement(tree,'tr');
+  const tid=`MF;MapTreeForm;colNavigation_Сервер>Пакеты>Package1>${resultBranch}>${rowLabel}`;
+  const cell=f.addElement(row,'td',{tid,text:rowLabel});
+  f.addElement(cell,'img',{tid:tid+';TreeExpander'});
+  f.addElement(cell,'span',{tid:tid+';TreeText',text:rowLabel});
+  cell.rect={x:170,y:100,width:120,height:28};
   const choices=labels=>f.makeStore(labels.map((label,value)=>{
     const data={DisplayText:label,Value:value};
     return {data,get:key=>data[key]};
@@ -469,7 +547,7 @@ function searchFixture({criteria=['По метке','По имени','По GUID
   if (staleToast) toast();
   f.page.mouse={click:async (x,y,options)=>{
     assert.deepEqual({...options},{button:'right'});
-    assert.equal(f.document.elementFromPoint(x,y),row);
+    assert.equal(f.document.elementFromPoint(x,y),cell);
     assert.ok(ensured && treeRootRead);
     rightClicks++;
     const menu=f.addElement(body,'div',{tid:'mn',className:'x-menu'});
@@ -487,7 +565,7 @@ function searchFixture({criteria=['По метке','По имени','По GUID
           fireEvent:(event,cmp,record)=>{
             assert.equal(event,'select');
             assert.equal(record.data.Value,cmp.getValue());
-            if (type>=2 && criterion===1) {
+            if (type>=2 && criterion!==0) {
               criterion=0;
               showEditor();
             }
@@ -506,14 +584,21 @@ function searchFixture({criteria=['По метке','По имени','По GUID
           displayField:'DisplayText',valueField:'Value',getValue:()=>criterion,
         }});
         const editors=['edtLabel','edtName','edtGUID'].map(tid=>
-          f.addElement(modal,'input',{tid,ext:{setValue:value=>{entered=value;},getValue:()=>entered}}));
+          f.addElement(modal,'input',{tid,ext:{
+            setValue:value=>{
+              entered=value;
+              if (value===query) setTimeout(()=>{apply.disabled=false;},45);
+            },
+            getValue:()=>entered,
+            isValid:()=>entered===query,
+          }}));
         const showEditor=()=>editors.forEach((editor,index)=>{editor.style.display=index===criterion?'':'none';});
         showEditor();
         f.click(modal,'btnCancel',()=>{
           cancels++;
           modal.remove();
         });
-        f.click(modal,'btnApply',()=>{
+        const apply=f.click(modal,'btnApply',()=>{
           assert.equal(type,expectedType);
           assert.equal(criterion,expectedCriterion);
           assert.equal(entered,query);
@@ -531,14 +616,20 @@ function searchFixture({criteria=['По метке','По имени','По GUID
             });
           }
           setTimeout(()=>{
-            Object.assign(resultNode,{DisplayName:resultLabel,Name:'Result',Guid:query});
-            selected={data:{node:resultNode},parentNode:resultParentNode && {data:{node:resultParentNode}}};
+            resultNode.DisplayName=resultLabel;
+            if (expectedType===2) resultNode.Vendor={VendorGuid:Promise.resolve(query)};
+            else resultNode.ModelNode=Promise.resolve({Name:Promise.resolve('Result'),GlobalNodeID:Promise.resolve(query)});
+            branch.data={node:resultParentNode};
+            originallyCollapsed=false;
+            selected={data:{node:resultNode},parentNode:branch};
+            modal.remove();
           },10);
         });
+        apply.disabled=true;
       });
     });
   }};
-  return {...f,tree:panel,originalSelection:()=>selected===original,selectionCleared:()=>selectionCleared,
+  return {...f,tree:panel,originalSelection:()=>selected===original,selectionCleared:()=>selectionCleared,branchCollapsed:()=>originallyCollapsed,
     events:()=>({navigatorClicks,cancels,acknowledgments,rightClicks})};
 }
 
@@ -618,19 +709,22 @@ for (const [object_type,search_by,effective,expectedType,expectedCriterion,guidL
   ['node','guid','guid',1,2],
   ['component','guid','guid',2,2,'GUID (Уникальный идентификатор узла)'],
   ['connection','name','label',3,0],
+  ['connection','guid','guid',3,2],
 ]) {
   test(`search selects Studio 7.4.2 labels for ${object_type} by ${guidLabel??search_by}`,async()=>{
     const query=search_by==='guid'?'01234567-89ab-cdef-0123-456789abcdef':'Result';
     const f=searchFixture({query,expectedType,expectedCriterion,staleToast:true,
-      initialCriterion:object_type==='connection'?1:0,
+      initialCriterion:object_type==='connection'?(search_by==='guid'?2:1):0,
       ...(guidLabel?{criteria:['По метке','По имени',guidLabel]}:{})});
     const result=await f.run('find_object',{object_type,search_by,query});
     assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
     assert.equal(result.output.effective_search_by,effective);
     assert.equal(result.output.found,true);
     assert.equal(result.output.label,'Result');
+    assert.match(result.output.navigation_tid,/>Result$/);
     assert.equal(result.effect_possible,false);
-    assert.deepEqual(f.events(),{navigatorClicks:2,cancels:1,acknowledgments:0,rightClicks:1});
+    assert.equal(f.branchCollapsed(),true);
+    assert.deepEqual(f.events(),{navigatorClicks:2,cancels:0,acknowledgments:0,rightClicks:1});
     assert.equal(f.originalSelection(),true);
     assert.deepEqual(f.nav,[]);
   });

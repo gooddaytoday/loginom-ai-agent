@@ -554,7 +554,19 @@ async function inStudio({task,name}) {
       } catch {
         // Ext can replace the selected records while rebuilding the palette.
       }
-      for (const parent of view.collapsed) if (parent.isExpanded()) parent.collapse(false);
+      const paletteView=panel.getView(), animate=paletteView.animate;
+      paletteView.animate=false;
+      try {
+        for (const parent of view.collapsed) {
+          try {
+            if (parent.isExpanded()) parent.collapse(false);
+          } catch {
+            // Ext can replace palette records while rebuilding the tree.
+          }
+        }
+      } finally {
+        paletteView.animate=animate;
+      }
       try {
         if (view.position) view.scroll?.scrollTo?.(view.position.x,view.position.y);
       } catch {
@@ -678,19 +690,37 @@ async function inStudio({task,name}) {
     if (entry.effect || busy() || dialogs().length || pickVendor(change.vendor_id)!==entry.record)
       throw Error('DERIVED_PALETTE_ITEM_UNAVAILABLE');
     const view=panel.getView();
-    if (!entry.palette) {
+    const opening=!entry.palette;
+    if (opening) {
       const scroll=view.getScrollable(), collapsed=[];
-      for (let parent=entry.record.parentNode;parent;parent=parent.parentNode) if (!parent.isExpanded()) collapsed.push(parent);
+      const root=panel.getStore().getRoot();
+      for (let parent=entry.record.parentNode;parent && parent!==root;parent=parent.parentNode) {
+        if (!parent.isExpanded()) collapsed.push(parent);
+      }
       const activeSection=[native.pnlVendorsContainer,panelSection,native.pnlConnectionsContainer].find(p=>p && !p.collapsed);
       entry.palette={scroll,position:scroll?.getPosition(),collapsed,selection:panel.getSelection(),activeSection,
         section:panelSection.collapsed,accordion:accordion.collapsed};
-      if (accordion.collapsed) accordion.expand(false);
-      if (panelSection.collapsed) panelSection.expand(false);
-      panel.ensureVisible(entry.record,{animate:false});
-      return null;
     }
     const row=view.getNode(entry.record);
-    if (!visible(row)) return null;
+    if (!entry.palette.positioned || !visible(row)) {
+      if (accordion.collapsed) accordion.expand(false);
+      if (accordion.collapsed) return null;
+      if (panelSection.collapsed) panelSection.expand(false);
+      if (panelSection.collapsed) return null;
+      const animate=view.animate;
+      view.animate=false;
+      try {
+        for (const parent of [...entry.palette.collapsed].reverse()) {
+          if (!parent.isExpanded() && !parent.isLoading?.()) parent.expand(false);
+          if (!parent.isExpanded() || parent.isLoading?.()) return null;
+        }
+        panel.ensureVisible(entry.record,{animate:false});
+        entry.palette.positioned=true;
+      } finally {
+        view.animate=animate;
+      }
+      return null;
+    }
     const box=row.getBoundingClientRect(), from={x:box.x+box.width/2,y:box.y+box.height/2};
     if (!row.contains(document.elementFromPoint(from.x,from.y)) || view.getRecord(row)!==entry.record) return null;
     const {nodes,links}=inventory();
@@ -905,34 +935,58 @@ async function manageInStudio(api) {
     if (items.length>200) refuse('DERIVED_VENDORS_UNAVAILABLE');
     return items;
   };
+  const withoutPaletteAnimation=async (view,action)=>{
+    const animate=view.animate;
+    view.animate=false;
+    try {
+      return await action();
+    } finally {
+      view.animate=animate;
+    }
+  };
+  const collapsePalette=async (view,records)=>withoutPaletteAnimation(view,()=>{
+    for (const record of records) {
+      try {
+        if (record.isExpanded?.()) record.collapse(false);
+      } catch {
+        // Ext can replace palette records while rebuilding the tree.
+      }
+    }
+  });
+  const expandContainer=async container=>{
+    if (!container?.collapsed) return;
+    guard();
+    container.expand(false);
+    await wait(()=>!container.collapsed,'DERIVED_PALETTE_ITEM_UNAVAILABLE');
+  };
+  const expandRecord=async record=>{
+    if (record.isExpanded?.()===false && !record.isLoading?.()) {
+      guard();
+      record.expand(false);
+    }
+    await wait(()=>record.isExpanded?.()!==false && !record.isLoading?.(),'DERIVED_PALETTE_ITEM_UNAVAILABLE');
+  };
   const readPalette=async()=>{
     if (!panel) refuse('DERIVED_PALETTE_ITEM_UNAVAILABLE');
     const {pnlDerivedVendorsContainer:section,pnlVendorsAccordeon:accordion}=model.Items;
     const closed=[accordion,section].filter(container=>container?.collapsed);
-    const scroll=panel.getView?.()?.getScrollable?.(), position=scroll?.getPosition();
-    const expanded=[];
-    entry.restoreView=()=>{
-      for (const record of [...expanded].reverse()) record.collapse(false);
+    const view=panel.getView(), scroll=view.getScrollable?.(), position=scroll?.getPosition();
+    const root=panel.getStore().getRoot(), expanded=[];
+    entry.restoreView=async()=>{
+      await collapsePalette(view,[...expanded].reverse());
       for (const container of [...closed].reverse()) container.collapse(null,false);
       if (position) scroll.scrollTo(position.x,position.y);
     };
-    guard();
-    for (const container of closed) container.expand(false);
+    for (const container of closed) await expandContainer(container);
     const expand=async record=>{
       if (record.isLeaf?.()) return;
-      if (record.isExpanded?.()===false) {
-        guard();
-        let complete=false;
-        expanded.push(record);
-        record.expand(false,()=>{complete=true;});
-        await wait(()=>complete && record.isExpanded(),'DERIVED_PALETTE_ITEM_UNAVAILABLE');
-      }
+      if (record!==root && record.isExpanded?.()===false) expanded.push(record);
+      if (record.isExpanded?.()===false || record.isLoading?.()) await expandRecord(record);
       for (const child of record.childNodes??[]) await expand(child);
     };
-    const root=panel.getStore().getRoot();
-    if (root) await expand(root);
+    if (root) await withoutPaletteAnimation(view,()=>expand(root));
     const records=palette();
-    entry.restoreView();
+    await entry.restoreView();
     delete entry.restoreView;
     return records;
   };
@@ -1000,32 +1054,51 @@ async function manageInStudio(api) {
     const section=model.Items.pnlDerivedVendorsContainer, accordion=model.Items.pnlVendorsAccordeon;
     const sectionClosed=section.collapsed, accordionClosed=accordion.collapsed;
     const selected=panel.getSelection(), view=panel.getView(), scroll=view.getScrollable?.(), position=scroll?.getPosition();
-    const collapsed=[];
-    for (let parent=record.parentNode;parent;parent=parent.parentNode) if (!parent.isExpanded()) collapsed.push(parent);
-    entry.restoreView=()=>{
+    const root=panel.getStore().getRoot(), collapsed=[];
+    for (let parent=record.parentNode;parent && parent!==root;parent=parent.parentNode) {
+      if (!parent.isExpanded()) collapsed.push(parent);
+    }
+    entry.restoreView=async()=>{
       panel.getSelectionModel().deselectAll();
       if (selected.length) panel.getSelectionModel().select(selected);
-      for (const parent of collapsed) parent.collapse(false);
+      await collapsePalette(view,collapsed);
       if (position) scroll.scrollTo(position.x,position.y);
       if (sectionClosed) section.collapse(null,false);
       if (accordionClosed) accordion.collapse(null,false);
     };
-    accordion.expand(false);
-    section.expand(false);
-    panel.ensureVisible(record,{select:true,focus:false});
-    const row=await wait(()=>ui.visible(view.getNode(record)) && view.getNode(record),'DERIVED_PALETTE_ITEM_UNAVAILABLE');
+    await expandContainer(accordion);
+    await expandContainer(section);
+    const ensureVisible=()=>panel.ensureVisible(record,{select:true,focus:false,animate:false});
+    await withoutPaletteAnimation(view,async()=>{
+      for (const parent of [...collapsed].reverse()) await expandRecord(parent);
+      ensureVisible();
+    });
+    const row=await wait(()=>{
+      const el=view.getNode(record);
+      if (ui.visible(el)) return el;
+      ensureVisible();
+      return null;
+    },'DERIVED_PALETTE_ITEM_UNAVAILABLE');
     const before=new Set(inventory().map(node=>node.FGuid));
     const {control,menu}=await contextMenu(row,'mn;mniReCreateNodeForVendor');
     await wait(()=>!unavailable(control) && ready(null,menu),'ACCESS_CONTROL_UNAVAILABLE');
     click(control,{menu,effect:true});
     return await wait(async()=>{
-      const node=inventory().filter(node=>!before.has(node.FGuid));
-      const vendor=await safeCast(await item.Vendor,bg.IBGDerivedModelComponentVendor);
+      const added=inventory().filter(node=>!before.has(node.FGuid));
+      if (added.length!==1 || !requiredId(added[0].FGuid)) return null;
+      const [node]=added;
+      const current=await findItem(await localVendors(),change.vendor_id);
+      if (!current) return null;
+      const vendor=await safeCast(await current.Vendor,bg.IBGDerivedModelComponentVendor);
       const base=await vendor?.BaseComponent;
-      if (node.length!==1 || !base) return null;
+      if (!base) return null;
       const currentId=normalize(await (await base.ParentNode)?.Guid);
-      return requiredId(node[0].FGuid) && (normalize(node[0].FGuid)===currentId
-        || await node[0].GetData()?.Component===base) ? {node_id:node[0].FGuid,vendor_id:change.vendor_id} : null;
+      const data=node.GetData?.();
+      if (normalize(node.FGuid)!==currentId && await data?.Component!==base) {
+        const referring=data && await model.FModelUnit.FindReferringVendor?.(data);
+        if (normalize(await referring?.VendorGuid)!==normalize(change.vendor_id)) return null;
+      }
+      return {node_id:node.FGuid,vendor_id:change.vendor_id};
     },'DERIVED_BASE_RECREATE_UNVERIFIED');
   }
   if (change.kind!=='list' && !item) refuse('DERIVED_VENDOR_READONLY');

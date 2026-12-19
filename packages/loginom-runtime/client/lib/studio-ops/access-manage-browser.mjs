@@ -38,16 +38,18 @@ export async function accessManageInStudio(api) {
     else cmp.setValue(value);
     if (cmp.getValue()!==value) refuse('ACCESS_CHOICE_UNVERIFIED');
   };
+  const availableButton=(root,name,modal=null)=>{
+    const el=matching(name,root);
+    return el && !unavailable(el) && ready(modal) ? el : null;
+  };
   const opened=async (root,button,name)=>{
-    const target=await wait(()=>{
-      const el=matching(button,root);
-      return el && !unavailable(el) && ready() ? el : null;
-    },'ACCESS_CONTROL_UNAVAILABLE');
+    const target=await wait(()=>availableButton(root,button),'ACCESS_CONTROL_UNAVAILABLE');
     click(target);
     return await dialog(name);
   };
   const apply=async (root,button='btnApply')=>{
-    press(root,button,{modal:root,effect:true});
+    const target=await wait(()=>availableButton(root,button,root),'ACCESS_CONTROL_UNAVAILABLE');
+    click(target,{modal:root,effect:true});
     await wait(()=>!ui.visible(root) && ready(),'ACCESS_APPLY_UNCONFIRMED');
   };
   const rows=async (root,name='ListView')=>await wait(()=>{
@@ -276,9 +278,32 @@ export async function accessManageInStudio(api) {
       return {reference:changed};
     }
     if (!input.confirm_delete) refuse('ACCESS_CONFIRM_DELETE_REQUIRED');
-    const modal=await opened(root,'btnDelete','msgbox');
+    const deleteButton=()=>availableButton(root,'btnDelete');
+    const button=await wait(deleteButton,'ACCESS_CONTROL_UNAVAILABLE');
+    const selection=before.table.cmp.getSelectionModel?.()??before.table.cmp.getView?.()?.getSelectionModel?.();
+    const openConfirmation=targetButton=>{
+      const selected=selection?.getSelection?.();
+      if (selected?.length!==1 || selected[0]!==target.row) refuse('ACCESS_SELECTION_UNVERIFIED');
+      click(targetButton);
+    };
+    openConfirmation(button);
+    const retryAt=Date.now()+800;
+    let retried=false;
+    const modal=await wait(()=>{
+      const prompt=popup('msgbox');
+      if (prompt) return ready(prompt) ? prompt : null;
+      if (!retried && Date.now()>=retryAt) {
+        const retry=deleteButton();
+        if (retry) {
+          openConfirmation(retry);
+          retried=true;
+        }
+      }
+      return null;
+    },'ACCESS_DIALOG_UNAVAILABLE');
     const confirmation_text=message(modal);
-    if (!/удалить/i.test(confirmation_text) || !confirmation_text.includes(target.output.name))
+    if (!/^удалить\s+ссылку\s*\?$/i.test(confirmation_text)
+      && (!/удалить/i.test(confirmation_text) || !confirmation_text.includes(target.output.name)))
       refuse('ACCESS_REFERENCE_DIALOG_UNVERIFIED');
     await apply(modal,'msgbox;tlb;yes');
     await wait(async()=>{
@@ -332,7 +357,11 @@ export async function accessManageInStudio(api) {
       if (restored.length!==original.length || restored.some((item,i)=>item!==original[i]))
         refuse('ACCESS_NAVIGATOR_UNCONFIRMED');
     };
-    const isNavCell=el=>el?.getAttribute('data-tid')?.startsWith('MF;MapTreeForm;colNavigation_');
+    const isNavCell=el=>{
+      const tid=el?.getAttribute('data-tid');
+      return tid?.startsWith('MF;MapTreeForm;colNavigation_')
+        && !tid.endsWith(';TreeExpander') && !tid.endsWith(';TreeText');
+    };
     const navCells=root=>ui.all('[data-tid]',root).filter(isNavCell);
     if (selected()) (panelCmp??treeCmp)?.ensureVisible?.(selected(),{select:false,focus:false,animate:false});
     const navCell=await wait(()=>{
@@ -364,13 +393,18 @@ export async function accessManageInStudio(api) {
     const editors={label:'edtLabel',name:'edtName',guid:'edtGUID'};
     const fromSelection=control(modal,'chkFindFromSelection');
     if (fromSelection?.getValue()===true) set(fromSelection,false);
-    set(await wait(()=>control(modal,editors[effective_search_by]),'ACCESS_FIELD_UNAVAILABLE'),input.query);
+    const editor=await wait(()=>{
+      const cmp=control(modal,editors[effective_search_by]);
+      return cmp && !disabled(cmp) && ready(modal) ? cmp : null;
+    },'ACCESS_FIELD_UNAVAILABLE');
+    set(editor,input.query);
     const toasts=()=>ui.all('.bg-notify-msg,[data-tid="toast"]');
     const previousToasts=new Map(toasts().map(el=>[el,ui.text(el)]));
     const notFound=/ничего\s+не\s+найдено/i;
     selection.deselectAll?.(true);
     const stale=selected();
-    press(modal,'btnApply',{modal});
+    const applyButton=await wait(()=>availableButton(modal,'btnApply',modal),'ACCESS_CONTROL_UNAVAILABLE');
+    click(applyButton,{modal});
     const completion=await wait(async()=>{
       const msgbox=popup('msgbox');
       if (msgbox && notFound.test(message(msgbox)||ui.text(msgbox))) return {found:false,msgbox};
@@ -380,15 +414,22 @@ export async function accessManageInStudio(api) {
       if (!result || result===stale) return null;
       const row=view.getNode?.(result);
       const object=result.data?.node??result.data;
-      const native=effective_search_by==='guid' ? (await object?.Guid)??object?.FGuid
-        : effective_search_by==='name' ? await object?.Name : object?.DisplayName??ui.text(row);
-      const equal=effective_search_by==='guid' ? normalize(native)===normalize(input.query) : native===input.query;
-      if (!equal) return null;
-      const cells=row ? (isNavCell(row)?[row]:navCells(row))
-        : navCells(nav).filter(el=>ui.text(el)===object?.DisplayName);
+      const displayName=await object?.DisplayName;
+      const cells=row ? (isNavCell(row)?[row]:navCells(row)) : navCells(nav).filter(el=>ui.text(el)===displayName);
       const cell=ui.one(cells,'Navigator result');
       const tid=cell?.getAttribute('data-tid')??row?.getAttribute('data-tid');
       if (!tid) return null;
+      const label=displayName??ui.text(cell??row);
+      let native=label;
+      if (effective_search_by==='guid') {
+        native=(await (await object?.Vendor)?.VendorGuid)??(await (await object?.ModelNode)?.GlobalNodeID)
+          ??(await object?.FModelNode?.GlobalNodeID)??(await object?.Guid)??object?.FGuid;
+      } else if (effective_search_by==='name') {
+        native=(await object?.Name)??(await (await object?.ModelNode)?.Name)
+          ??(await object?.FModelNode?.Name)??(await object?.GetNodeName?.())?.[0];
+      }
+      const equal=effective_search_by==='guid' ? normalize(native)===normalize(input.query) : native===input.query;
+      if (!equal) return null;
       const classes=[
         object?.constructor?.name,
         object?.ParentNode?.constructor?.name,

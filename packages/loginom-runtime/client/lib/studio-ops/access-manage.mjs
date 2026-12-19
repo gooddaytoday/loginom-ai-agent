@@ -136,9 +136,9 @@ export const accessManageOp = {
     metadata.workspacePreparation={...previous,operation_id:state.operation_id??previous.operation_id,state,
       ...(identity?{identity:JSON.stringify(identity)}:{})};
     metadata.workflowRef=next??null;
-    try { await save(); }
+    try { if (typeof save==='function') await save(); }
     catch (error) { metadata.workspacePreparation=previous; metadata.workflowRef=previous.state.workflow_ref; throw error; }
-    remember({...state,previous_workflow_ref:previous.state.workflow_ref});
+    remember?.({...state,previous_workflow_ref:previous.state.workflow_ref});
   },
   uncertainCode:'ACCESS_MANAGE_UNCONFIRMED',
   inspectInstruction:'Inspect the original access management receipt and the current Studio view before making more changes.',
@@ -255,7 +255,8 @@ async function accessSession(ui,task,operate,requestPointer) {
     const view=context.controller.FController?.FView?.el?.dom;
     const masked=overlay.blockingMasks.some(el=>{
       const backdrop=el.matches('.x-mask:not(.x-mask-msg):not(.bg-mask-message)') && !ui.text(el);
-      const dimmed=modal && (el===modal || el===view) && el.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)');
+      const dimmed=modal && !modal.contains(el) && view?.contains(el)
+        && el.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)');
       return !backdrop && !dimmed;
     });
     return !masked && (modal ? overlay.foreignDialogs.every(owns) : !overlay.dialogs.length)

@@ -52,7 +52,7 @@ function fixture({
   wrapDroppedNode=false,droppedNodeClass,dropLinkChange,wrongVendor=false,inheritanceLinks=false,exportInheritanceLink=true,
   viewport=[1060,740],canvasBounds=[260,30,800,700],canvasScroll=[13,27],nodeBounds={},
   socketCanvas,vendorModified=socketCanvas===undefined,ignoreWizardClose=false,socketGraphChange,savedPackage=false,
-  modelFormQueueAtCommand,externalVendor=false,duplicateVendor=false,staleTargetWarning=false,
+  modelFormQueueAtCommand,externalVendor=false,duplicateVendor=false,staleTargetWarning=false,strictPalette=false,
 }={}) {
   const gestures=[], dom=new Map(), components=new Map(), keyState=new Set();
   const modelFormQueue={IsEmpty:true,FLast:null};
@@ -98,19 +98,44 @@ function fixture({
       return store;
     }},
   ];
-  items[0].parentNode={isExpanded:()=>!folderCollapsed,collapse:()=>{folderCollapsed=true;}};
+  items[0].parentNode={
+    isExpanded:()=>!folderCollapsed,
+    expand(){
+      assert.equal(paletteView.animate,false);
+      folderCollapsed=false;
+    },
+    collapse(){
+      if (strictPalette) assert.equal(paletteView.animate,false);
+      folderCollapsed=true;
+    },
+  };
   let folderCollapsed=true, vendorSelection=[items[1]], offset={x:0,y:5};
-  const store={getRoot:()=>({cascadeBy:fn=>items.forEach(fn)})};
+  const treeRoot={isExpanded:()=>true,cascadeBy:fn=>items.forEach(fn)};
+  items[0].parentNode.parentNode=treeRoot;
+  const store={getRoot:()=>treeRoot};
   const section=()=>({collapsed:true,expand(){this.collapsed=false;},collapse(){this.collapsed=true;}});
   const panelSection=section(), accordion=section();
   const scroller={getPosition:()=>offset,scrollTo:(x,y)=>{offset={x,y};}};
   if (stalePalette) delete scroller.scrollTo;
+  let ensureCalls=0;
+  const paletteView={
+    animate:true,
+    getNode:()=>!strictPalette || (!folderCollapsed && ensureCalls>=2) ? row : null,
+    getRecord:()=>items[0],
+    getScrollable:()=>scroller,
+  };
   const panel={
     getStore:()=>store,getSelection:()=>vendorSelection,getSelectionModel:()=>({
       deselectAll:()=>{vendorSelection=[];},select:records=>{vendorSelection=records;},
     }),
-    ensureVisible:()=>{folderCollapsed=false;offset={x:0,y:100};},
-    getView:()=>({getNode:()=>row,getRecord:()=>items[0],getScrollable:()=>scroller}),
+    ensureVisible:()=>{
+      if (!strictPalette) folderCollapsed=false;
+      if (!folderCollapsed && !accordion.collapsed && !panelSection.collapsed) {
+        ensureCalls++;
+        offset={x:0,y:100};
+      }
+    },
+    getView:()=>paletteView,
   };
 
   class GraphNode {
@@ -412,7 +437,7 @@ function fixture({
   };
   state.document=context.document;
   const vm=runInNewContext('globalThis',context);
-  let dragging=false, dropped=false, dropPoint, phase, expirePhase, expireGesture, clockOffset=0;
+  let dragging=false, dropped=false, dropPoint, phase, expirePhase, expireGesture, clockOffset=0, dragTicks=0;
   const page={
     evaluate:async (fn,data)=>{
       phase=data?.name;
@@ -433,6 +458,7 @@ function fixture({
         finishApply=undefined;
       }
       if (phase==='command' && modelFormQueueAtCommand==='transient') modelFormQueue.IsEmpty=true;
+      if (strictPalette && phase==='drag' && ++dragTicks===5) clockOffset=60_000;
       if (expirePhase && phase===expirePhase && (!expireGesture || gestures.includes(expireGesture))) {
         expirePhase=undefined;
         clockOffset=60_000;
@@ -533,7 +559,7 @@ function fixture({
     get onCanvas(){return controller.FController===model && canvas.isConnected;},
     get packageReadOnly(){return pkg.ReadOnly;},
     get dropPoint(){return dropPoint;},get view(){return [canvas.scrollTop,canvas.scrollLeft,offset.y,accordion.collapsed,
-    panelSection.collapsed,folderCollapsed,vendorSelection[0]?.data.vendorGuid];},allowRestore:()=>{restoreFails=false;},
+    panelSection.collapsed,folderCollapsed,vendorSelection[0]?.data.vendorGuid,paletteView.animate];},allowRestore:()=>{restoreFails=false;},
     get mask(){return derivedVendor.Targets;},get scenario(){return original.data.Component.Engine.Model.WorkFlow;},
     runtime:createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},
       studioWorkspace:{metadata,loginomUrl:origin+'/app/'},execute})};
@@ -557,7 +583,7 @@ test('create ignores a targets warning from an earlier Apply',async()=>{
   assert.deepEqual(f.gestures,['select','derive','apply']);
 });
 
-function definitionFixture({nested=false,innerModule=false,warning,deletion,recreate=false,twoVendors=false,asyncGuid=false,externalPalette=false}={}) {
+function definitionFixture({nested=false,innerModule=false,warning,deletion,recreate=false,referringReadback=false,twoVendors=false,asyncGuid=false,externalPalette=false}={}) {
   const f=createStudioFixture({documentId:'doc',workflowId:'wf'});
   const model=f.controller.FController;
   const {metadata}=f.workspaceContext.studioWorkspace;
@@ -676,9 +702,20 @@ function definitionFixture({nested=false,innerModule=false,warning,deletion,recr
     mask.rect={x:400,y:400,width:100,height:40};
     model.IsDerivedVendorTreeNode=value=>value===record;
     const section={collapsed:false,expand(){}};
+    const view={animate:true,getNode:()=>positioned?row:null};
+    const treeRoot={cascadeBy:visit=>visit(record)};
+    let expanded=false, positioned=false;
+    const branch={
+      parentNode:treeRoot,isExpanded:()=>expanded,
+      expand(){assert.equal(view.animate,false);expanded=true;},
+      collapse(){assert.equal(view.animate,false);expanded=false;},
+    };
+    record.parentNode=branch;
+    model.paletteBranch=branch;
     model.Items={pnlDerivedVendorsContainer:section,pnlVendorsAccordeon:section,pnlDerivedVendors:{
-      getStore:()=>({getRoot:()=>({cascadeBy:visit=>visit(record)})}),
-      getSelection:()=>[],getSelectionModel:()=>({deselectAll(){}}),getView:()=>({getNode:()=>row}),ensureVisible(){},
+      getStore:()=>({getRoot:()=>treeRoot}),
+      getSelection:()=>[],getSelectionModel:()=>({deselectAll(){}}),getView:()=>view,
+      ensureVisible(){if (expanded) positioned=true;},
     }};
     model.FDiagram.FNodes={FCollection:[]};
     pointer=async (x,y,options)=>{
@@ -687,8 +724,16 @@ function definitionFixture({nested=false,innerModule=false,warning,deletion,recr
       const menu=f.addElement(f.document.body,'div',{tid:'mn',className:'x-menu'});
       button(menu,'mn;mniReCreateNodeForVendor',()=>{
         menu.remove();
-        item.Vendor.BaseComponent={ParentNode:{Guid:'restored-base'}};
-        model.FDiagram.FNodes.FCollection.push({FGuid:'restored-base'});
+        const node={FGuid:'restored-base'};
+        if (referringReadback) {
+          const base={}, data={Component:{}};
+          items[0]={...item,Vendor:{...item.Vendor,BaseComponent:base}};
+          node.GetData=()=>data;
+          model.FModelUnit.FindReferringVendor=async candidate=>candidate===data ? items[0] : null;
+        } else {
+          item.Vendor.BaseComponent={ParentNode:{Guid:'restored-base'}};
+        }
+        model.FDiagram.FNodes.FCollection.push(node);
         recreated=true;
       });
       const busy=f.addElement(f.document.body,'div',{className:'x-mask-msg'});
@@ -703,16 +748,23 @@ function definitionFixture({nested=false,innerModule=false,warning,deletion,recr
           get Description(){throw Error('Description unavailable');}}},
       isLeaf:()=>true,
     };
+    const view={animate:true};
     const branch={
-      expanded:false,childNodes:[],isLeaf:()=>false,isExpanded:()=>branch.expanded,
-      expand(_deep,done){
+      expanded:false,loading:false,childNodes:[],isLeaf:()=>false,isExpanded:()=>branch.expanded,
+      isLoading:()=>branch.loading,
+      expand(){
+        assert.equal(view.animate,false);
+        branch.expanded=branch.loading=true;
         setTimeout(()=>{
-          branch.expanded=true;
           branch.childNodes=[external];
-          done?.();
+          branch.loading=false;
         },15);
       },
-      collapse(){branch.expanded=false;branch.childNodes=[];},
+      collapse(){
+        assert.equal(view.animate,false);
+        branch.expanded=false;
+        branch.childNodes=[];
+      },
     };
     const treeRoot={
       childNodes:[branch],isLeaf:()=>false,isExpanded:()=>true,
@@ -720,7 +772,7 @@ function definitionFixture({nested=false,innerModule=false,warning,deletion,recr
     };
     const section=()=>({collapsed:true,expand(){this.collapsed=false;},collapse(){this.collapsed=true;}});
     model.Items={pnlDerivedVendorsContainer:section(),pnlVendorsAccordeon:section(),pnlDerivedVendors:{
-      getStore:()=>({getRoot:()=>treeRoot}),
+      getStore:()=>({getRoot:()=>treeRoot}),getView:()=>view,
     }};
     model.FModelUnit.GetReferringVendorItem=()=>{throw Error('External vendor has no local item');};
     model.IsDerivedVendorTreeNode=value=>value===external;
@@ -747,7 +799,7 @@ function definitionFixture({nested=false,innerModule=false,warning,deletion,recr
   return {run:change=>runtime.runStudioOp(op,request(change)),nav,vendors,workflow:f.workflow,item,items,
     get selectedVendorIds(){return selected.map(row=>row.data.Data.VendorGuid);},
     paletteState:()=>[model.Items.pnlVendorsAccordeon.collapsed,model.Items.pnlDerivedVendorsContainer.collapsed,
-      model.paletteBranch.expanded],
+      model.paletteBranch.isExpanded(),model.Items.pnlDerivedVendors.getView().animate],
     get deleteClicks(){return deleteClicks;},get recreated(){return recreated;}};
 }
 
@@ -794,6 +846,17 @@ test('recreate_base opens the palette menu despite an empty background mask',asy
   assert.equal(result.output.node_id,'restored-base');
   assert.equal(result.cleanup_complete,true);
   assert.equal(f.recreated,true);
+  assert.deepEqual(f.paletteState(),[false,false,false,true]);
+});
+
+test('recreate_base verifies a recreated node through its referring vendor GUID',async()=>{
+  const f=definitionFixture({recreate:true,referringReadback:true});
+  const result=await f.run({kind:'recreate_base',vendor_id:'vendor'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.node_id,'restored-base');
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(f.recreated,true);
+  assert.deepEqual(f.paletteState(),[false,false,false,true]);
 });
 
 const renameDefinition={kind:'configure',vendor_id:'vendor',display_name:'Renamed'};
@@ -806,7 +869,7 @@ test('palette list reads an external definition from a collapsed branch and rest
     vendor_id:'external-vendor',display_name:'External definition',description:'From palette',visibility:'public',
     allow_execute:true,allow_derived:true,base_node_id:'external-base',base_missing:false,deletable:false,is_external:true,
   }]);
-  assert.deepEqual(f.paletteState(),[true,true,false]);
+  assert.deepEqual(f.paletteState(),[true,true,false,true]);
 });
 
 test('configure waits for the selected vendor GUID to arrive',async()=>{
@@ -954,7 +1017,7 @@ test('recovery DOM-clicks Cancel on the original unsubmitted form and verifies i
 
 for (const mode of ['execute','loop','derived']) {
   test('SCN-38 drags '+mode+' from the derived palette, verifies its FGuid and restores the view',async()=>{
-    const f=fixture();
+    const f=fixture({strictPalette:true});
     const before=f.view;
     const result=await f.runtime.runStudioOp(op,request({kind:'instantiate',mode,vendor_id:'vendor'}));
     assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
