@@ -94,7 +94,7 @@ test('accepts a bounded UTF-8 file and refuses symlinks, oversized or malformed 
 });
 
 function restFixture({ refuseFill = false, blockDeactivation = false, skipDeactivation = false, deferExample = false,
-  lock = false } = {}) {
+  lock = false, stuckQueueOnTest } = {}) {
   const f = createStudioFixture();
   const { document, globals, controller, card, workflow, pkg, components } = f;
   const ref = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref;
@@ -108,7 +108,7 @@ function restFixture({ refuseFill = false, blockDeactivation = false, skipDeacti
   let tick = Date.now(), chosen, next = 0, operation = 0, dispatched = 0, pendingTitle, pendingRename, pendingExtract;
   let saved = 0, secretsRead = 0, configureClicks = 0, deactivationRefusals = 0, pendingExample;
   const lockQueue = Symbol('LockQueue');
-  let wizardQueue, gridQueue;
+  let wizardQueue, gridQueue, stuckQueue;
   globals.Date = { now: () => tick };
   globals.CSS = { escape: value => value };
   globals.URL = URL;
@@ -405,6 +405,10 @@ function restFixture({ refuseFill = false, blockDeactivation = false, skipDeacti
       button(dialog, authTid + ';btnCancel', 'Отмена', () => dialog.remove());
     });
     button(wizard, inner + 'btnURLTest', 'Тестировать', () => {
+      if (stuckQueueOnTest) {
+        stuckQueue = stuckQueueOnTest === 'wizard' ? wizardQueue : gridQueue;
+        stuckQueue.IsEmpty = false;
+      }
       if (row.statusAfterTest !== undefined) row.data.ConnectionStatus = row.statusAfterTest;
       if (row.missingTestResult) return;
       const problem = urlError(draft.url);
@@ -454,8 +458,8 @@ function restFixture({ refuseFill = false, blockDeactivation = false, skipDeacti
     },
     async waitForTimeout(ms) {
       tick += ms;
-      if (wizardQueue?.IsEmpty === false) wizardQueue.IsEmpty = true;
-      else if (gridQueue?.IsEmpty === false) gridQueue.IsEmpty = true;
+      if (wizardQueue !== stuckQueue && wizardQueue?.IsEmpty === false) wizardQueue.IsEmpty = true;
+      else if (gridQueue !== stuckQueue && gridQueue?.IsEmpty === false) gridQueue.IsEmpty = true;
       pendingTitle?.();
       pendingTitle = undefined;
       pendingRename?.();
@@ -470,7 +474,8 @@ function restFixture({ refuseFill = false, blockDeactivation = false, skipDeacti
       assert.ok(found);
       const click = method => async options => {
         const handler = clicks.get(found);
-        if (found.getAttribute('data-tid')?.startsWith(wizardTid) && !options.trial)
+        const tid = found.getAttribute('data-tid');
+        if (tid?.startsWith(wizardTid) && tid !== wizardTid + ';btnClose' && !options.trial)
           assert.ok(wizardQueue?.IsEmpty && gridQueue?.IsEmpty, 'wizard interaction must wait for both queues');
         if (!options.trial) await (typeof handler === 'function' ? handler : handler[method])();
       };
@@ -749,6 +754,25 @@ test('reports actual REST status and possible effects after a URL test', async (
   const unconfirmed = await fixture.run('test', selected);
   assert.equal(unconfirmed.status, 'AMBIGUOUS');
   assert.equal(unconfirmed.effect_possible, true);
+});
+
+test('discards a draft after a failed REST test even when the wizard or grid queue is stuck', async () => {
+  for (const stuckQueueOnTest of ['wizard', 'grid']) {
+    const fixture = restFixture({ stuckQueueOnTest });
+    const created = await fixture.run('create', { settings: { base_url: 'https://example.invalid/saved' } });
+    assert.equal(created.status, 'SUCCEEDED');
+    const row = fixture.rows[0];
+    const before = structuredClone(row.config);
+    row.missingTestResult = true;
+
+    const outcome = await fixture.run('test', { connection_id: created.output.connection_id,
+      settings: { base_url: 'https://example.invalid/trial' } });
+
+    assert.equal(outcome.status, 'AMBIGUOUS');
+    assert.equal(outcome.error.code, 'REST_UNCONFIRMED');
+    assert.deepEqual(row.config, before);
+    assert.equal(fixture.saves(), 1);
+  }
 });
 
 test('reports unexpected status changes when reading or discarding a draft', async () => {

@@ -951,7 +951,8 @@ function restSurface(task, runtime, guid, spec, redactText, classifyRestURL) {
       const suffix = field.startsWith('ped') ? field + ';ValueControl' : field;
       return exact(inner + suffix, wizard) ?? exact(wizardTid + ';' + suffix, wizard);
     };
-    if (!wizardIdle && !authWindow) return null;
+    // Closing must remain available when a stuck queue prevents normal wizard actions.
+    if (!wizardIdle && !authWindow && !(phase === 'control' && command === 'btnClose')) return null;
     const renderGrid = grid?.getView?.() ?? ui.native(gridView);
     const editor = name => {
       const kind = name === 'typeEditor' ? 'cbx' : 'txt';
