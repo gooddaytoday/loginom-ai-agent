@@ -202,6 +202,27 @@ test('Dock reads absolute Cube rows without reusing the scrolled viewport cell',
   });
 });
 
+for (const [axis, row, column] of [['row', 1, 0], ['column', 0, 1]]) {
+  test(`Dock flags a Cube matrix sampled from a scrolled ${axis} viewport as truncated`, async () => {
+    const ui = await measuresFixture();
+    const configured = await ui.run({ action: 'configure', replace: true, facts: [{ field: 'Amount' }] });
+    assert.equal(configured.status, 'SUCCEEDED', configured.error?.message);
+    ui.setHeaderCounts(row + 1, column + 1);
+    ui.setGrid({
+      FromRow: row, FromCol: column,
+      FRowHeadersRaw: [[{ Caption: 'North' }]],
+      FColHeadersRaw: [[{ CaseNode: { CaseName: 'Amount' } }]],
+      FCellRawData: [[20]], FCellEls: [[{ textContent: '20' }]],
+    });
+    const result = await ui.run({ action: 'read', include_matrix: true });
+    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+    assert.deepEqual(result.output.matrix, {
+      rows_total: row + 1, cols_total: column + 1, rows_truncated: true,
+      sample: [{ row, column, fact: 'Amount', text: '20' }],
+    });
+  });
+}
+
 test('Dock reads and configures measures under the native Cube pause mask and closes the tune dialog', async () => {
   const ui = await measuresFixture({ paused: true });
   const read = await ui.run({ action: 'read' });
@@ -879,6 +900,12 @@ async function measuresFixture({
   return { facts: () => facts, applies: () => applies, additions: () => additions, proof: () => prepReceipt.cubeProof?.result,
     tuneOpen: () => tune?.isConnected ?? false,
     setGrid: properties => Object.assign(grid, properties),
+    setHeaderCounts(rows, columns) {
+      base.FPivotDataSource = {
+        RowHeaderStore: { ItemsCount: rows },
+        ColHeaderStore: { ItemsCount: columns },
+      };
+    },
     mask({ transient = false } = {}) {
       const mask = addElement(document.body, 'div', { className: 'x-mask x-border-box' });
       if (transient) transientMask = mask;

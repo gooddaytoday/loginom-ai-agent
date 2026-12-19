@@ -65,9 +65,14 @@ export async function cubeMeasuresSurface({ base, root, clear, isPauseMask, rt, 
     const factAt = (row, col) => (row.at(-1)?.CaseNode ?? col.at(-1)?.CaseNode)?.CaseName ?? null;
     const headerNodes = [...rows, ...cols].flatMap(parts => parts.flatMap(part => part.CaseNode ?? []));
     const nativeMeasures = source?.CaseStore?.SubFunctions ?? headerNodes;
-    const matrix = { rows_total, cols_total, rows_truncated: rows_total > 5 || cols_total > 8, sample: [] };
-    for (let r = 0; r < Math.min(rows.length, 5); r++) {
-      for (let c = 0; c < Math.min(cols.length, 8); c++) {
+    const sampledRows = Math.min(rows.length, 5), sampledCols = Math.min(cols.length, 8);
+    const matrix = {
+      rows_total, cols_total,
+      rows_truncated: rawFromRow > 0 || sampledRows < rows_total || rawFromCol > 0 || sampledCols < cols_total,
+      sample: [],
+    };
+    for (let r = 0; r < sampledRows; r++) {
+      for (let c = 0; c < sampledCols; c++) {
         const { element, raw } = readCell(r, c);
         const value = element?.textContent ?? raw;
         if (value != null) matrix.sample.push({
