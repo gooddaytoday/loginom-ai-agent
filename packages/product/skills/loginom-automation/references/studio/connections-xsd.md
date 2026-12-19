@@ -7,16 +7,16 @@ Use dock_connection_xsd (connection.xsd) on the prepared writable Studio 7.4.2 m
 - update applies settings and file_ops, then reopens the wizard to verify the result. refresh_title true uses the wizard's refresh control in custom mode.
 - cancel can try the same edits and discard them. verify_stay_open true first declines closing, then accepts and rereads the original settings.
 - test checks the applied settings from the connections list. Supply only the target. An all-active selection cannot be tested. Inspect test_passed, diagnostic and cards.
-- connect activates the current configuration. from_wizard true uses the single-card wizard's Connect button. Inspect each card in a batch because activation can partially succeed.
+- connect activates the current configuration. from_wizard true uses the single-card wizard's Connect button. A successful wizard receipt can report an inactive card, for example untested when the path was applied and the directory is missing. Read status, active and any diagnostic. Inspect each card in a batch because activation can partially succeed.
 - disconnect turns off active cards and reports each target's resulting status, including errors already present on inactive cards.
 - reset_labels requires connection_ids and selects automatic label mode in the list. This differs from refresh_title in the wizard, which keeps custom label mode.
-- delete takes either confirm_delete true or cancel true. The latter declines the confirmation and verifies the inventory.
+- delete takes either confirm_delete true or cancel true. Confirmed deletion is refused with CONNECTION_HAS_CONSUMERS if a target is referenced and with CONNECTION_CONSUMERS_UNVERIFIABLE if the scenario references cannot be fully checked. cancel true declines the confirmation and verifies the inventory.
 
 Use connection_ids for a batch of 2–20 distinct GUIDs in test, connect, disconnect and delete. reset_labels accepts 1–20. The receipt reports cards in request order. Each card reports status as untested, on, off or error.
 
 ## Settings and file operations
 
-settings accepts label_mode (auto or custom), title (up to 512 characters, including an explicit empty string), comment (including an empty string to clear it) and files (an ordered target list). Supplying title selects custom mode unless already custom. Do not combine title with auto mode or refresh_title.
+settings accepts label_mode (auto or custom), title (up to 512 characters), comment (including an empty string to clear it) and files (an ordered target list). Supplying title selects custom mode unless already custom. An explicit empty title requires allow_empty_title true. Studio leaves the list label empty and can display “Набор XSD-схем” in the custom title field when reopened. Do not combine title with auto mode or refresh_title.
 
 Each file entry is a path string or an object with path and optional path_mode (absolute or relative) and file_filter (xsd or all). Supply local Studio storage paths, including supported expressions such as %PackageFilePath%/schema.xsd. The wizard reports the stored path and the base file storage icon. The path-kind control can be disabled in an unsaved draft. URLs and UNC paths are refused with XSD_EXTERNAL_PATH_BLOCKED. Only use schemas and dependencies that the user has authorized.
 

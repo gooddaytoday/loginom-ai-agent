@@ -85,6 +85,9 @@ export const connectionXsdWizardOp = {
   prepare(request, context) {
     try { validateActionParameters(inputSchema, request); } catch { throw Error('Invalid XSD request'); }
     const { action, connection_id, connection_ids, label, settings, file_ops } = request;
+    if (settings?.title === '' && request.allow_empty_title !== true) {
+      throw Error('Empty XSD title requires allow_empty_title: true');
+    }
     const ids = (connection_ids ?? (connection_id === undefined ? [] : [connection_id])).map(xsdGuid);
     const group = ['test', 'connect', 'disconnect', 'reset_labels', 'delete'].includes(action);
     const patch = ['create', 'update', 'cancel'].includes(action);
@@ -118,10 +121,13 @@ export const connectionXsdWizardOp = {
     if (outcome.status !== 'SUCCEEDED') return;
     const o = outcome.output;
     const ids = p.connection_ids?.map(xsdGuid) ?? (p.connection_id ? [xsdGuid(p.connection_id)] : null);
-    const actual = o.cards?.map(card => card.connection_id) ?? (o.connection_id ? [o.connection_id] : []);
+    const cards = o.cards ?? (o.connection_id ? [o] : []);
+    const actual = cards.map(card => card.connection_id);
     if (o.document_id !== p.document_id || o.workflow_id !== p.workflow_id || o.action !== p.action ||
         (ids && JSON.stringify(ids) !== JSON.stringify(actual)) ||
-        (o.cards ?? (o.connection_id ? [o] : [])).some(card => card.active !== (card.status === 'on')) ||
+        cards.some(card => card.active !== (card.status === 'on')) ||
+        (p.action === 'connect' && (!cards.length ||
+          (!p.from_wizard && o.diagnostic === undefined && cards.some(card => !card.active)))) ||
         Boolean(o.settings) !== ['create', 'read', 'update', 'cancel'].includes(p.action) ||
         Boolean(o.enabled) !== (p.action === 'read') || (typeof o.test_passed === 'boolean') !== (p.action === 'test')) {
       throw Error('XSD receipt differs from the admitted action');
@@ -144,8 +150,8 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
   const defaults = 'Набор XSD-схем';
   const base = { action, workflow_id, document_id, provider: 'xsd' };
   const { text: redact } = makeRedactor();
-  let handle, initial, target, created, original, output, failure;
-  let effect = false, clean = false, restoring = false;
+  let handle, initial, target, created, original, output, failure, consumers;
+  let effect = false, doneClicked = false, clean = false, restoring = false;
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const refuse = code => { throw Object.assign(Error(code), { refusal: code }); };
   const dispatch = (phase, value) => handle.evaluate((fn, args) => fn(...args), [phase, value]);
@@ -186,17 +192,15 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
       await wait(async () => same(await dispatch('selected'), ids.slice(0, i + 1)));
     }
   };
-  const open = async row => {
-    await select([row.connection_id]);
+  const open = async connectionId => {
+    const row = await wait(async () => (await rows()).find(row => row.xsd && row.connection_id === connectionId));
+    if (row.status === 'on' && !p.allow_deactivate) refuse('XSD_ACTIVE_DEACTIVATE_REQUIRED');
+    await select([connectionId]);
     if (!await control(['toolbar', 'btnConfigConnection'])) refuse('XSD_EDIT_UNAVAILABLE');
-    await gesture(['toolbar', 'btnConfigConnection'], { arm: 'configure' });
-    if (row.active) {
-      await answer(p.allow_deactivate ? 'yes' : 'cancel', { changes: Boolean(p.allow_deactivate) });
-      if (!p.allow_deactivate) {
-        await state('list');
-        await wait(async () => (await rows()).some(now => now.connection_id === row.connection_id && now.active));
-        refuse('XSD_ACTIVE_DEACTIVATE_REQUIRED');
-      }
+    await gesture(['toolbar', 'btnConfigConnection'], { arm: 'configure', changes: row.active });
+    if (row.active && await wait(async () => await control(['answer', 'yes']) ? 'confirm'
+      : await dispatch('where') === 'wizard' && await dispatch('quiet') && 'wizard') === 'confirm') {
+      await answer('yes');
     }
     await state('wizard');
   };
@@ -331,6 +335,10 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
     let diagnostic, test_passed;
     const paths = selected.map(row => row.path).filter(path => typeof path === 'string');
     if (action === 'delete') {
+      if (p.confirm_delete && !p.cancel) {
+        if (ids.some(id => consumers.ids.includes(id))) refuse('CONNECTION_HAS_CONSUMERS');
+        if (consumers.incomplete) refuse('CONNECTION_CONSUMERS_UNVERIFIABLE');
+      }
       await removeCards(ids, !p.cancel);
       return { ...(selected.length === 1 ? card(selected[0]) : {}),
         deleted: !p.cancel, cancelled: Boolean(p.cancel),
@@ -343,14 +351,14 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
     if (affected.length) {
       const runIds = affected.map(row => row.connection_id);
       if (p.from_wizard) {
-        await open(affected[0]);
+        await open(affected[0].connection_id);
         paths.push(...await currentFiles());
         if (paths.some(external)) refuse('XSD_EXTERNAL_PATH_BLOCKED');
         await button('btnExecute', { arm: 'connect', changes: true });
       } else {
         if (action === 'test' || action === 'connect') {
           for (const row of affected.filter(row => !row.active)) {
-            await open(row);
+            await open(row.connection_id);
             const files = await currentFiles();
             await close();
             if (files.some(external)) refuse('XSD_EXTERNAL_PATH_BLOCKED');
@@ -367,11 +375,19 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
           await gesture(command, { arm: action, changes: true });
         }
       }
+      let previousWizardRow;
       const result = await poll(page, task.deadline - 8000, async () => {
         const modal = await dispatch('result');
         if (modal) return modal;
-        if (action === 'test' || await dispatch('where') !== 'list' || !await dispatch('quiet')) return null;
-        const actual = targetsIn(await rows(), runIds);
+        const inventory = action !== 'test' && await dispatch('where') === 'list' && await dispatch('rows');
+        if (p.from_wizard) {
+          const current = inventory ? targetsIn(inventory, runIds)[0] : null;
+          const stable = current?.xsd && same(current, previousWizardRow);
+          previousWizardRow = current;
+          return stable && { passed: true };
+        }
+        if (!inventory) return null;
+        const actual = targetsIn(inventory, runIds);
         return actual.every(row => row && (action === 'connect' ? row.active : action === 'disconnect'
           ? row.status === 'off' : row.generated_title)) && { passed: true };
       });
@@ -390,7 +406,7 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
         initial.filter(row => !ids.includes(row.connection_id)))) return null;
       const settled = action === 'test'
         ? now.every((row, i) => selected[i].active ? row.active : ['off', 'error'].includes(row.status))
-        : action === 'connect' ? now.every(row => row.active || diagnostic !== undefined)
+        : action === 'connect' ? p.from_wizard || now.every(row => row.active || diagnostic !== undefined)
         : action === 'disconnect' ? now.every((row, i) => row.status === (selected[i].active ? 'off' : selected[i].status))
         : now.every(row => row.generated_title);
       return settled && now;
@@ -403,6 +419,7 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
     handle = await page.evaluateHandle('(' + surface + ')(' + JSON.stringify(task) + ',' + runtime + ',' + guid +
       ',' + JSON.stringify(spec.statuses) + ')');
     await state('scenario');
+    if (action === 'delete' && p.confirm_delete && !p.cancel) consumers = await wait(() => dispatch('consumers'));
     await module();
     await gesture('connections', { method: 'dblclick' });
     await state('list');
@@ -426,7 +443,7 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
       if (['test', 'connect', 'disconnect', 'reset_labels', 'delete'].includes(action)) output = await lifecycle(selected);
     }
     if (!output) {
-      await open(target);
+      await open(target.connection_id);
       const before = await snapshot();
       original = before.settings;
       if (action === 'read') {
@@ -438,15 +455,21 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
         if (action === 'cancel') await close(p.verify_stay_open);
         else {
           await button('btnDone', { changes: true });
+          doneClicked = true;
           await state('list');
         }
-        await open({ ...target, active: false });
+        await open(target.connection_id);
         const actual = await snapshot();
-        if (!same(actual.settings, expected)) throw Error('XSD settings changed after reopening');
+        const normalized = action !== 'cancel' && patch.title === '' && actual.settings.label_mode === 'custom' &&
+          actual.settings.title === defaults ? { ...actual.settings, title: '' } : actual.settings;
+        if (!same(normalized, expected)) throw Error('XSD settings changed after reopening');
         await close();
         output = { settings: actual.settings, ...(action === 'cancel' ? { cancelled: true } : {}) };
       }
       const after = await wait(async () => (await rows()).find(row => row.connection_id === target.connection_id && row.xsd && !row.active));
+      if (['create', 'update'].includes(action) && patch.title === '' && after.label !== '') {
+        throw Error('Empty XSD label was not persisted');
+      }
       output = { ...card(after), ...output };
     }
   } catch (error) {
@@ -459,11 +482,11 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
         if (await control('fileCancel')) await gesture('fileCancel');
         if (await dispatch('where') === 'wizard') await close();
         if (failure === 'XSD_DUPLICATE_PATH' && !created && original && await dispatch('where') === 'list') {
-          await open({ ...target, active: false });
+          await open(target.connection_id);
           if (!same((await snapshot()).settings, original)) throw Error('XSD wizard rollback unconfirmed');
           await close();
         }
-        if (failure && created && await dispatch('where') === 'list') {
+        if (failure && created && !doneClicked && await dispatch('where') === 'list') {
           const current = await rows();
           const extra = current.find(row => row.connection_id === created.connection_id);
           if (extra?.blank && same(current.filter(row => row !== extra), initial)) {
@@ -483,8 +506,8 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
   }
   if (output && clean && !failure) return receipt(task, { actionKey: spec.key, status: 'SUCCEEDED',
     output: { ...base, ...output }, effectPossible: effect });
-  const uncertain = !clean || (effect && failure === 'XSD_UNCONFIRMED');
-  const status = !clean ? 'AMBIGUOUS' : effect ? 'FAILED' : 'NOT_APPLIED';
+  const uncertain = !clean || doneClicked || (effect && failure === 'XSD_UNCONFIRMED');
+  const status = uncertain ? 'AMBIGUOUS' : effect ? 'FAILED' : 'NOT_APPLIED';
   return receipt(task, { actionKey: spec.key, status,
     output: { ...base, package_saved: false }, code: uncertain ? 'XSD_UNCONFIRMED' : failure,
     effectPossible: effect, cleanupComplete: clean });

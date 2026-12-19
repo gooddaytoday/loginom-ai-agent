@@ -40,7 +40,7 @@ export async function smokeXsd(first = process.env.STUDIO_XSD_PATH, second = pro
         {}, 'XSD_DUPLICATE_PATH');
     }
     const before = await step('read-before-cancel', 'read', target, {});
-    await step('cancel-trial', 'cancel', { ...target, verify_stay_open: true, settings: { title: '', files: [] } },
+    await step('cancel-trial', 'cancel', { ...target, verify_stay_open: true, allow_empty_title: true, settings: { title: '', files: [] } },
       { settings: before.settings, cancelled: true });
     const tested = await step('test-both', 'test', group, { test_passed: true });
     assert.deepEqual(tested.cards.map(card => card.connection_id), group.connection_ids);

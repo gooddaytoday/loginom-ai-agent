@@ -16,7 +16,7 @@ export function xsdSurface(task, runtime, guid, statuses) {
     return el.id ? '#' + CSS.escape(el.id) : tid(el) && exact(tid(el)) === el
       ? '[data-tid=' + JSON.stringify(tid(el)) + ']' : null;
   };
-  const id = async node => guid(await node?.Guid) ?? guid(await node?.FConnectionNode?.Guid);
+  const id = async node => guid(node) ?? guid(await node?.Guid) ?? guid(await node?.FConnectionNode?.Guid);
   const errorBox = () => ext.errormessage?.ErrorMsg?.FInstance?.FMessageBox;
   const selected = grid => ext.GetSelectedGridRecords?.(grid) ?? grid?.getSelectionModel?.()?.getSelection?.() ?? [];
   const ownedRow = (render, record, root) => {
@@ -106,6 +106,43 @@ export function xsdSurface(task, runtime, guid, statuses) {
 
     if (phase === 'where') return where;
     if (phase === 'quiet') return !overlay.hasBlockingOverlay && !picker;
+    if (phase === 'consumers' && where === 'scenario' && !overlay.hasBlockingOverlay) {
+      const nodes = view?.FDiagram?.FNodes?.FCollection;
+      const subItems = workflow.FSubNodes ? workflow.FSubNodes.FItems : [];
+      if (!Array.isArray(nodes) || nodes.length > 200) return { ids: [], incomplete: true };
+      const observedNodes = [...nodes];
+      const isSubmodel = node => node?.FIsSubmodel === true || node?.FIconCls === 'bg-vendor-icon-modelgeneric';
+      let incomplete = !Array.isArray(subItems) || observedNodes.some(isSubmodel) || subItems.some(item =>
+        isSubmodel(item) || Boolean(item?.UnitTreeNode?.WorkflowNode)
+        || (typeof app.ModelGenericNodeTreeNode === 'function' && item instanceof app.ModelGenericNodeTreeNode)
+        || (typeof app.WorkFlowTreeNode === 'function' && item instanceof app.WorkFlowTreeNode));
+      const ids = await Promise.all(observedNodes.map(async node => {
+        try {
+          const data = await node.GetData?.() ?? node.data;
+          let source = await (data?.SourceNode ?? node.data?.SourceNode ?? node.SourceNode);
+          if (source == null) {
+            const component = await data?.Component;
+            if (component) {
+              ui.need(globalThis.bg.IBGReferenceNodeComponent && typeof globalThis.safeCast === 'function',
+                'Reference lookup unavailable');
+              const reference = await globalThis.safeCast(component, globalThis.bg.IBGReferenceNodeComponent);
+              if (reference) {
+                source = await (await reference.Engine)?.ReferencedNode;
+                if (source == null) incomplete = true;
+              }
+            }
+          }
+          const sourceId = await id(source);
+          if (source != null ? !sourceId : !data) incomplete = true;
+          return sourceId;
+        } catch {
+          incomplete = true;
+          return null;
+        }
+      }));
+      return { ids: ids.filter(Boolean), incomplete: incomplete || !stable() || nodes !== view.FDiagram?.FNodes?.FCollection ||
+        observedNodes.length !== nodes.length || observedNodes.some((node, i) => node !== nodes[i]) };
+    }
     if (phase === 'targets') { targets = value; return true; }
     if (phase === 'arm') {
       submission = { operation: value, normal: normal?.cfg, error: error?.cfg };
@@ -154,8 +191,7 @@ export function xsdSurface(task, runtime, guid, statuses) {
             message.includes('Вы действительно хотите закрыть мастер настройки?')) return ['yes', 'no'].includes(name)
           ? answer(name, name === 'yes' ? 'Да' : 'Нет') : null;
         if (box === normal && where === 'list' && armed('configure') && title === 'Loginom ' + task.build &&
-            message.includes('Настройка узла приведет к его деактивации.')) return ['yes', 'cancel'].includes(name)
-          ? answer(name, name === 'yes' ? 'Да' : 'Нет') : null;
+            message.includes('Настройка узла приведет к его деактивации.') && name === 'yes') return answer(name, 'Да');
       }
     }
 
@@ -263,6 +299,8 @@ export function xsdSurface(task, runtime, guid, statuses) {
       return selector(ownedRow(render, records[index], root));
     }
     if (command === 'toolbar' && toolbar.includes(name) && selectionMatches) {
+      if (name === 'btnConfigConnection' && !task.parameters.allow_deactivate &&
+          rows.some(row => row.active && targets.includes(row.connection_id))) return null;
       const el = exact(listTid + ';tbrActions;' + name);
       return el && root.contains(el) && ui.native(el) ? selector(el) : null;
     }
