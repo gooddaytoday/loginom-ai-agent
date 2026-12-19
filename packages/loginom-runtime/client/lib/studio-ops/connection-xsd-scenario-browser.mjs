@@ -498,8 +498,8 @@ export async function xsdScenarioSurface(rt,args) {
     if (step==='node_find') {state.node = node; return true;}
     const data = await modelNode(node);
     if (step==='node_status') {
-      const nodeStatus = await data.Status;
-      const port = outputPort(node), value = port?.FStatus;
+      let nodeStatus = await data.Status;
+      let value = outputPort(node)?.FStatus;
       if (executing) {
         const baseline = state.executeBaseline;
         // Returning to the canvas can precede the start of execution.
@@ -507,6 +507,14 @@ export async function xsdScenarioSurface(rt,args) {
         if (!proved) {
           const errorTime = await lastActivationErrorTime(data);
           proved = errorTime!==null && errorTime!==baseline.errorTime;
+          if (proved) {
+            nodeStatus = await data.Status;
+            value = outputPort(node)?.FStatus;
+          }
+        }
+        if (node.FRunning) {
+          state.executionSeen = true;
+          return null;
         }
         if (executionBlocked() || !proved || requireSession({allowNested:true}).model!==model) return null;
       }

@@ -624,6 +624,28 @@ for (const [nodeStatus,outputStatus] of [
   assert.equal(polls,0);
 });
 
+test('finish execute reports an error that arrives while reading its activation time',async ()=>{
+  const ui = scenario();
+  let executed = false;
+  const {node} = wizard(ui,false,(_node,leave)=>{
+    executed = true;
+    leave();
+  });
+  ui.globals.Out = class {};
+  node.data.GetLastActivateExceptionInfo = async (_ref,time)=>{
+    if (!executed) return false;
+    await Promise.resolve();
+    node.data.Status = ui.globals.bg.TBGModelNodeStatus.mnsError;
+    time.$ = 100;
+    return true;
+  };
+
+  const result = await run(ui,'update_node',{node_id:'derived',finish:'execute'});
+  assert.equal(result.status,'SUCCEEDED');
+  assert.deepEqual(result.output.status,{value:3,name:'error'});
+  assert.deepEqual(result.output.output_status,{value:0,name:'configured'});
+});
+
 test('finish execute waits for a new activation error on an already erroneous node',async ()=>{
   const ui = scenario();
   let errorTime = 100, polls = 0;
