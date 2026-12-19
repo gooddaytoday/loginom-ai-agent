@@ -444,6 +444,29 @@ test('keeps an open detail selection for a second export of the same view',async
   assert.equal(f.atGraph(),true);
 });
 
+test('exports detail again after returning to the graph while the pressed preview loads',async t=>{
+  const f=await fixture(t,{detailReentry:'async'});
+  const detail={target:'detail',field:'Label',metric:'qvitNullCount',return_to_scenario:true};
+  await success(f,'export',{...detail,format:'xlsx'});
+  assert.equal(f.atGraph(),true);
+  const result=await success(f,'export',{...detail,format:'html'});
+  assert.deepEqual(await readFile(join(f.artifacts,result.export.relative_path)),files.html);
+  assert.deepEqual(f.previewClicks,[true]);
+  assert.equal(f.downloads(),2);
+  assert.equal(f.atGraph(),true);
+});
+
+test('reopens the pressed preview once if its detail grid stays empty',async t=>{
+  const f=await fixture(t,{detailReentry:'retoggle'});
+  const detail={target:'detail',field:'Label',metric:'qvitNullCount',return_to_scenario:true};
+  await success(f,'export',{...detail,format:'xlsx'});
+  const result=await success(f,'export',{...detail,format:'html'});
+  assert.deepEqual(await readFile(join(f.artifacts,result.export.relative_path)),files.html);
+  assert.deepEqual(f.previewClicks,[true,false,true]);
+  assert.equal(f.downloads(),2);
+  assert.equal(f.atGraph(),true);
+});
+
 test('refuses unsafe names and symlinks, preserves existing data and permits explicit overwrite',async t=>{
   const f=await fixture(t);
   for (const file_name of ['../test','.hidden','a..b','a\\b','a'.repeat(65),'wrong.xlsx'])
@@ -540,6 +563,8 @@ async function fixture(t,options={}) {
   let viewsRoot, reportRoot, currentReport, qualityRoot, clipboard, dialog, editor, edit, selected=[], control=false;
   let resolveDownload, lost=options.disconnect, lastStep, completePaste, pendingSourceMenu;
   let finishExportSwitch, qualityExportFormat='xlsx';
+  let previewPressed=false, flushPreview, finishPreviewToggle;
+  const previewClicks=[];
   const pendingCut=[];
   const exportSteps=[], popupSteps=[];
   const menus=[];
@@ -883,9 +908,17 @@ async function fixture(t,options={}) {
     }
     const index=options.offscreenDetail?29:0;
     const metric=el(grids.discrete,viewTid+';qvitNullCount_'+index,()=>{
+      metric.className='x-grid-cell-focused';
       detailRows=options.offscreenDetail?[12,87]:[];
+      if (options.detailReentry==='async' && previewPressed)
+        flushPreview=()=>{if (previewPressed) showDetail();};
     });
-    if (options.numericField) el(grids.discrete,viewTid+';qvitNullCount_1',()=>{detailRows=[87];});
+    if (options.numericField) {
+      const numeric=el(grids.discrete,viewTid+';qvitNullCount_1',()=>{
+        numeric.className='x-grid-cell-focused';
+        detailRows=[87];
+      });
+    }
     const setTab=target=>{
       active=target;
       for (const [name,grid] of Object.entries(grids)) grid.style.display=name===target?'':'none';
@@ -995,17 +1028,31 @@ async function fixture(t,options={}) {
       return button;
     }
     const main=makeExport(toolbar,viewTid+';tlbQualityTools;btnExport',false);
+    let panel;
     function showDetail() {
-      const panel=el(qualityRoot,viewTid+';pnlPreview');
+      panel=el(qualityRoot,viewTid+';pnlPreview');
       const browseTid=viewTid+';pnlPreview;EmbeddedBrowseView'+(options.suffixedDetail?'-1':'');
       el(panel,browseTid+';grdData');
       makeExport(panel,browseTid+';btnExport',true);
     }
     if (options.detail) showDetail();
-    el(toolbar,viewTid+';detail',()=>{
+    const previewToggle=cmp(el(toolbar,viewTid+';btnShowPreview',()=>{
       assert.ok(detailRows);
-      showDetail();
-    },{ext:{text:'Детализация'}});
+      const next=!previewToggle.pressed;
+      previewClicks.push(next);
+      const apply=()=>{
+        previewToggle.pressed=previewPressed=next;
+        if (next) showDetail();
+        else panel?.remove();
+      };
+      if (options.detailReentry==='retoggle' && qualityEntries>1) {
+        assert.ok(clockOffset>=3000,'preview was toggled before the grid had time to load');
+        finishPreviewToggle=()=>{
+          apply();
+          previewToggle.el.dom.rect.x=20+seq++*26;
+        };
+      } else apply();
+    },{ext:{text:'Детализация',pressed:previewPressed || Boolean(options.detail)}}));
   }
 
   function menu(specs,prefix='mn') {
@@ -1134,6 +1181,19 @@ async function fixture(t,options={}) {
     async waitForTimeout(ms) {
       waitedSteps.push(lastStep);
       if (lastStep==='dq_export_done') return;
+      if (lastStep==='dq_detail_grid' && options.detailReentry) {
+        clockOffset+=ms;
+        const flush=flushPreview;
+        flushPreview=null;
+        flush?.();
+        return;
+      }
+      if (lastStep==='dq_detail_pressed' && finishPreviewToggle) {
+        const finish=finishPreviewToggle;
+        finishPreviewToggle=null;
+        finish();
+        return;
+      }
       if (lastStep==='launch' && options.delayedLaunch) {
         clockOffset+=ms;
         return;
@@ -1205,7 +1265,7 @@ async function fixture(t,options={}) {
     ...[...group.children].flatMap(([name,child])=>reportPlacements(id,child,[...path,name])),
   ];
   return {run,runtime,artifacts,downloads:()=>downloaded,downloadDeletes:()=>downloadDeletes,exportSteps,popupSteps,
-    waitedSteps,pasteInvocations:()=>pasteInvocations,nodeSelections:()=>nodeSelections,reportPlacements,
+    waitedSteps,previewClicks,pasteInvocations:()=>pasteInvocations,nodeSelections:()=>nodeSelections,reportPlacements,
     cardsByPort:(nodeId='source')=>outputs.map((_,port)=>[...sourceRows]
       .filter(([,row])=>row.node===nodeId && row.port===port).map(([id])=>id)),
     clipboardIds:()=>Promise.all((clipboard?.Nodes??[]).map(card=>card.get_Guid())),

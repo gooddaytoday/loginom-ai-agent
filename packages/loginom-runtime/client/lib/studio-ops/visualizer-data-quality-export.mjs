@@ -171,19 +171,33 @@ export async function downloadQuality(page,task,ui,alreadyOpen=false) {
     let selected=false;
     for (const name of ['discrete','continuous']) {
       if (!await tab(name)) continue;
-      const cell=await ui.wait('dq_metric',{tab:name,id:id+'_'+index});
+      const metricCell={tab:name,id:id+'_'+index};
+      const cell=await ui.wait('dq_metric',metricCell);
       if (!cell.point) continue;
       await ui.mouse(cell.point);
+      await ui.wait('dq_metric_selected',metricCell);
       selected=true;
       break;
     }
     if (!selected) return unavailable;
-    const detail=await ui.wait('dq_detail');
-    if (!detail.open) {
+    let detail=await ui.wait('dq_detail');
+    if (!detail.open && detail.pressed) {
+      // Studio can keep the toggle pressed while remounting the preview.
+      await ui.waitForPreview();
+      detail=await ui.wait('dq_detail');
+      if (!detail.open && detail.pressed) {
+        if (!detail.point) return unavailable;
+        await ui.mouse(detail.point);
+        await ui.wait('dq_detail_pressed',false);
+        detail=await ui.wait('dq_detail');
+      }
+    }
+    if (!detail.open && !detail.pressed) {
       if (!detail.point) return unavailable;
       await ui.mouse(detail.point);
-      await ui.wait('dq_detail_grid');
+      await ui.wait('dq_detail_pressed',true);
     }
+    await ui.wait('dq_detail_grid');
   }
   const exportButton=await ui.wait('dq_export_button');
   if (!exportButton.enabled) return unavailable;

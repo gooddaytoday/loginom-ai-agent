@@ -278,11 +278,18 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
     }
     return null;
   }
-  if (step==='dq_field_index' || step==='dq_metric') {
+  if (step==='dq_field_index' || step==='dq_metric' || step==='dq_metric_selected') {
     if (!clear) return null;
     const field=step==='dq_field_index';
     const grids={summary:'grdOverviewFields',discrete:'grdDiscreteFields',continuous:'grdContinueFields'};
     const grid=control(scope,grids[field?'summary':arg.tab]);
+    if (step==='dq_metric_selected') {
+      if (!grid) return null;
+      const cell=control(grid,arg.id);
+      const target=cell?.closest('td')??cell;
+      return target && (target.contains(document.activeElement)
+        || target.matches('.x-grid-item-focused,.x-grid-cell-focused'));
+    }
     if (field && grid) {
       const inner=control(grid,'grd-1');
       const store=native(inner)?.getStore?.()??native(grid)?.getStore?.();
@@ -318,18 +325,19 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
     return {point:point(cell)};
   }
   const preview=control(scope,'pnlPreview');
-  const detailGrid=preview && all('[data-tid]',preview)
+  const detailGrid=visible(preview) && !native(preview)?.collapsed && all('[data-tid]',preview)
     .some(el=>/(?:^|;)EmbeddedBrowseView(?:-\d+)?;grdData$/.test(tag(el)));
-  if (step==='dq_detail_grid') return clear && Boolean(detailGrid);
-  if (step==='dq_detail') {
+  if (step==='dq_detail_grid') return clear && detailGrid;
+  if (step==='dq_detail' || step==='dq_detail_pressed') {
     if (!clear) return null;
-    if (detailGrid) return {open:true};
-    const toggle=one(all('[data-tid]',scope).filter(el=>{
+    const toggle=control(scope,'btnShowPreview')??one(all('[data-tid]',scope).filter(el=>{
       const cmp=native(el);
       return cmp && ((cmp.getText?.()??cmp.text)==='Детализация'
         || (cmp.getTooltip?.()??cmp.tooltip)==='Детализация');
     }),'Data Quality detail control');
-    return {open:false,point:point(toggle)};
+    const cmp=native(toggle);
+    if (step==='dq_detail_pressed') return cmp?.pressed===arg;
+    return detailGrid?{open:true}:{open:false,pressed:cmp?.pressed===true,point:point(toggle)};
   }
 
   const toolbar=control(scope,'tlbQualityTools');
@@ -377,6 +385,11 @@ export async function runQualityManage(page,task,runtime,poll,evaluate,surface,b
     return evaluate(page,task,runtime,surfaceCode,{task,step,arg,view});
   };
   const wait=(step,arg,cleanup=false)=>poll(page,task.deadline-(cleanup?0:5000),()=>read(step,arg),{label:step});
+  const waitForPreview=()=>{
+    const graceEnd=Date.now()+3500;
+    return poll(page,task.deadline-5000,
+      async()=>await read('dq_detail_grid') || Date.now()>=graceEnd,{label:'dq_detail_grid'});
+  };
   const mouse=(point,options)=>page.mouse.click(point.x,point.y,{clickCount:point.clickCount??1,...options});
   const markEffect=()=>{changed=true;};
   const click=async(step,arg,options)=>mouse(await wait(step,arg),options);
@@ -431,7 +444,7 @@ export async function runQualityManage(page,task,runtime,poll,evaluate,surface,b
     await mouse(launch);
     return wait('cards');
   };
-  const ui={read,wait,mouse,click,mutate,markEffect,boundListing,graph,openViews,
+  const ui={read,wait,waitForPreview,mouse,click,mutate,markEffect,boundListing,graph,openViews,
     effect:()=>changed,clearEffect:()=>{changed=false;},
     async source() {
       await click('report_name',view,{button:'right'});
