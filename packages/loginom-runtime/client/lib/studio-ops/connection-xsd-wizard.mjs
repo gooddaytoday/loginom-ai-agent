@@ -269,14 +269,22 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
     }
     const requested = slash(op.path);
     const expression = /%[^%/]+%/.test(requested);
+    const previewSettledAfter = Date.now() + 800;
     const expected = absolute(requested) && !expression ? (mode === 0 ? requested : relativeToPackage(requested))
       : await wait(async () => {
         const preview = await field('edtAdjustedFileName');
-        if (typeof preview !== 'string' || !preview.trim() || (!unchanged && preview === priorAdjusted)) return null;
+        if (typeof preview !== 'string' || !preview.trim()) return null;
         const path = slash(preview);
         if (external(path)) refuse('XSD_EXTERNAL_PATH_BLOCKED');
-        if (mode === 0 && expression && path === requested) return path;
         const suffix = expression ? requested.replace(/^%PackageFilePath%\//i, '') : requested.replace(/^\.\//, '');
+        if (!unchanged && preview === priorAdjusted) {
+          // Give Studio time to recalculate if it opened the picker in a different directory.
+          const sameFile = op.op === 'edit' && mode === 0 && !expression && !suffix.includes('/') &&
+            before[op.index] === preview && path.endsWith('/' + suffix);
+          if (!sameFile || Date.now() < previewSettledAfter ||
+              await field('edtFileName') !== op.path || await field('cbbPathKind') !== mode) return null;
+        }
+        if (mode === 0 && expression && path === requested) return path;
         return absolute(path) === (mode === 0) && (path === suffix || path.endsWith('/' + suffix)) ? path : null;
       });
     await gesture('fileOpen', { arm: 'fileSubmit' });
@@ -428,15 +436,24 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
           });
         }
       }
+      let quietSince, quietRows;
       const result = await poll(page, task.deadline - 8000, async () => {
         const modal = await dispatch('result');
         if (modal) return modal;
         const inventory = action !== 'test' && await dispatch('where') === 'list' && await dispatch('rows');
         if (p.from_wizard) {
           const current = inventory ? targetsIn(inventory, runIds)[0] : null;
-          return current?.xsd && (current.active ||
-            (current.status === 'untested' && affected[0].status !== 'untested')) &&
-            { passed: true, wizardStatus: current.status };
+          if (current?.xsd && current.active) return { passed: true, wizardStatus: current.status };
+          if (!current?.xsd || current.status !== 'untested' || !await dispatch('quiet', 'list')) {
+            quietSince = quietRows = undefined;
+            return null;
+          }
+          if (affected[0].status !== 'untested') return { passed: true, wizardStatus: current.status };
+          if (!same(inventory, quietRows)) {
+            quietRows = inventory;
+            quietSince = Date.now();
+          }
+          return Date.now() - quietSince >= 800 ? { passed: true, wizardStatus: current.status } : null;
         }
         if (!inventory) return null;
         const actual = targetsIn(inventory, runIds);

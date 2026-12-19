@@ -28,7 +28,9 @@ export async function smokeXsd(first = process.env.STUDIO_XSD_PATH, second = pro
       passed.push(id);
       return result.output;
     };
-    const firstCard = await step('create-xsd', 'create', { settings: { title: 'XSD smoke', files } }, { active: false });
+    const absoluteFiles = files.map(path => ({ path, path_mode: 'absolute' }));
+    const firstCard = await step('create-xsd', 'create',
+      { settings: { title: 'XSD smoke', files: absoluteFiles } }, { active: false });
     const secondCard = await step('create-empty-xsd', 'create', { settings: { title: 'XSD empty' } }, { active: false });
     const target = { connection_id: firstCard.connection_id };
     const group = { connection_ids: [secondCard.connection_id, firstCard.connection_id] };
@@ -37,8 +39,8 @@ export async function smokeXsd(first = process.env.STUDIO_XSD_PATH, second = pro
     if (files.length) {
       const moved = await step('move-down', 'update', { ...target, file_ops: [{ op: 'move_down', index: 0 }] }, {});
       assert.deepEqual(moved.settings.files, [second, first, ...files.slice(2)]);
-      await step('refuse-duplicate', 'update', { ...target, file_ops: [{ op: 'add', path: second }] },
-        {}, 'XSD_DUPLICATE_PATH');
+      await step('refuse-duplicate', 'update',
+        { ...target, file_ops: [{ op: 'add', ...absoluteFiles[1] }] }, {}, 'XSD_DUPLICATE_PATH');
       const removed = await step('remove-last-file', 'update', { ...target,
         file_ops: [{ op: 'remove', index: files.length - 1 }] }, {});
       assert.deepEqual(removed.settings.files, moved.settings.files.slice(0, -1));
@@ -62,7 +64,8 @@ export async function smokeXsd(first = process.env.STUDIO_XSD_PATH, second = pro
       }
       const cleared = await step('clear-all-files', 'update', { ...target, file_ops: [{ op: 'clear_all' }] }, {});
       assert.deepEqual(cleared.settings.files, []);
-      const restored = await step('restore-fixture-files', 'update', { ...target, settings: { files } }, {});
+      const restored = await step('restore-fixture-files', 'update',
+        { ...target, settings: { files: absoluteFiles } }, {});
       assert.deepEqual(restored.settings.files, files);
     }
     const before = await step('read-before-cancel', 'read', target, {});

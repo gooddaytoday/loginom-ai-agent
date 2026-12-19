@@ -157,7 +157,12 @@ export function xsdSurface(task, runtime, guid, statuses) {
     const [command, name, argument] = Array.isArray(value) ? value : [value];
 
     if (phase === 'where') return where;
-    if (phase === 'quiet') return quiet;
+    if (phase === 'quiet') {
+      if (value !== 'list') return quiet;
+      if (!quiet || where !== 'list' || !ui.visible(root)) return false;
+      const scopes = [current, view, view.FView, view.ListView, ui.native(root)];
+      return lockQueueIdle(scopes) && scopes.every(scope => !scope?.FRunning);
+    }
     if (phase === 'consumers' && where === 'scenario' && !blocked) {
       const nodes = view?.FDiagram?.FNodes?.FCollection;
       const subItems = workflow.FSubNodes ? workflow.FSubNodes.FItems : [];
@@ -306,7 +311,13 @@ export function xsdSurface(task, runtime, guid, statuses) {
       if (command === 'clearAll') return selector(column);
       if (command === 'refreshTitle') return selector(refreshTitle);
       if (command === 'button' && [...Object.values(tools), 'btnClose'].includes(name)) return selector(within(wizard, name));
-      if (command === 'fileRow') return selector(ownedRow(render, records[name], gridRoot));
+      if (command === 'fileRow') {
+        const record = records[name];
+        if (!record) return null;
+        if (!ownedRow(render, record, gridRoot)) grid?.ensureVisible?.(record, { animate: false });
+        ownedRow(render, record, gridRoot)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        return selector(ownedRow(render, record, gridRoot));
+      }
       if (command === 'removeRow' || command === 'remove') {
         const record = records[name], row = ownedRow(render, record, gridRoot);
         if (!row || row !== removal?.row || record !== removal.record || removal.index !== name ||

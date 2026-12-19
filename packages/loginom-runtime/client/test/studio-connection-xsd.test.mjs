@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { createActionRuntime } from '../lib/executor.mjs';
 import { findStudioOp } from '../lib/studio-ops/registry.mjs';
 import { createStudioFixture } from './support/studio-fixture.mjs';
+import { smokeXsd } from './support/studio-live-xsd.mjs';
 
 const request = { operation_id: 'xsd', document_id: 'doc-1', workflow_id: 'wf-1' };
 const op = () => findStudioOp('dock_connection_xsd');
@@ -34,9 +35,10 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
   addLock = 0, pickerOpenDelay = 0, pickerCloseDelay = 0, wizardOverlay,
   removeFault, offscreenFiles = false, loseDoneReply = false, updating,
   pickerDirectory = '/fixture', wrongSubmittedPath, duplicateAfterHide = false,
-  activationDelay = 0, wrongPressed = false, foreignError = false, deactivateMasks = 0,
+  activationDelay = 0, activationLock = false, wrongPressed = false, foreignError = false, deactivateMasks = 0,
   wrongDeleteText = false } = {}) {
-  const f = createStudioFixture({ packagePath: saved ? '/fixture/package.lgp' : null });
+  const f = createStudioFixture({ packagePath: saved ? '/fixture/package.lgp' : null,
+    sessionId: 'live', sourceOperation: 'prepare' });
   const { globals, document, components, controller, pkg, workflow, workspaceContext } = f;
   const { workflow_ref: ref } = workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
   ref.navigation_path = [{ label: 'Module' }, { label: 'Scenario' }];
@@ -351,6 +353,11 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
       row.data.ConnectionPath = working.files[0] ?? '';
       row.settings = working;
       leave();
+      if (activationLock) {
+        view[lockKey] = { IsEmpty: true };
+        defer(() => { view[lockKey].IsEmpty = false; }, 320);
+        defer(() => { view[lockKey].IsEmpty = true; }, 640);
+      }
       if (row.data.ConnectionPath.startsWith('missing-directory/')) row.data.ConnectionStatus = 0;
       else if (activationDelay) defer(() => listResult(false, true), activationDelay);
       else listResult(false, true);
@@ -469,7 +476,12 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
     assert.equal(result.output.package_saved, false);
     return result.output;
   };
-  return { run, runReceipt, records, gestures, workspaceContext, wizardOpen: () => Boolean(wizard) };
+  const runSmoke = callback => callback({
+    page: { url: () => workspaceContext.studioWorkspace.loginomUrl },
+    state: workspaceContext.studioWorkspace.metadata.workspacePreparation.state,
+    execute: code => runInNewContext(code, { Date: globals.Date })(f.page),
+  });
+  return { run, runReceipt, runSmoke, records, gestures, workspaceContext, wizardOpen: () => Boolean(wizard) };
 }
 
 test('create, read and cancel confirm persisted settings and restore the scenario', async () => {
@@ -676,6 +688,20 @@ test('removing files reveals the ID-less icon and scrolls the long list first', 
   assert.equal(gestures.filter(tid => tid === 'remove-icon').length, 2);
 });
 
+for (const op of ['edit', 'move_up']) {
+  test(op + ' materializes file row 12 before selecting it', async () => {
+    const files = Array.from({ length: 14 }, (_, i) => '/fixture/schema-' + i + '.xsd');
+    const { run } = xsdFixture({ cards: [{ files }], offscreenFiles: true });
+    const path = '/fixture/replacement.xsd';
+    const fileOp = op === 'edit' ? { op, index: 12, path } : { op, index: 12 };
+    const updated = await run('update', { connection_id: id(1), file_ops: [fileOp] });
+    const expected = [...files];
+    if (op === 'edit') expected[12] = path;
+    if (op === 'move_up') [expected[11], expected[12]] = [expected[12], expected[11]];
+    assert.deepEqual(updated.settings.files, expected);
+  });
+}
+
 for (const removeFault of ['duplicate-icon', 'wrong-cell', 'replace-row']) {
   test('remove refuses ' + removeFault + ' before clicking', async () => {
     const files = ['first.xsd', 'second.xsd'];
@@ -704,6 +730,30 @@ test('XSD-164 resolves paths from the picker subdirectory and checks the full su
   const wrong = xsdFixture({ ...fixture, wrongSubmittedPath: 'sub/sub/a.xsd' });
   await replace(wrong.run, '/fixture/sub/a.xsd', 'relative', 'XSD_UNCONFIRMED');
   assert.deepEqual(wrong.records[0].settings.files, ['/fixture/sub/a.xsd']);
+});
+
+test('XSD-47 submits an equivalent absolute path even when the preview stays unchanged', async () => {
+  const files = ['/fixture/sub/a.xsd'];
+  const { run, gestures } = xsdFixture({ cards: [{ files }], saved: true, pickerDirectory: '/fixture/sub' });
+  const updated = await run('update', { connection_id: id(1),
+    file_ops: [{ op: 'edit', index: 0, path: 'a.xsd', path_mode: 'absolute' }] });
+  assert.deepEqual(updated.settings.files, files);
+  assert.ok(gestures.includes('OpenDialogForm;btnOpen'));
+});
+
+test('XSD-47 waits when a basename resolves to a different directory', async () => {
+  const { run } = xsdFixture({ cards: [{ files: ['/fixture/sub/a.xsd'] }], saved: true, delayedPath: 500 });
+  const updated = await run('update', { connection_id: id(1),
+    file_ops: [{ op: 'edit', index: 0, path: 'a.xsd', path_mode: 'absolute' }] });
+  assert.deepEqual(updated.settings.files, ['/fixture/a.xsd']);
+});
+
+test('saved-package XSD smoke reads the original paths and exercises both XSD-164 modes', async () => {
+  const { runSmoke } = xsdFixture({ saved: true });
+  const passed = await smokeXsd('/fixture/sub/a.xsd', '/fixture/b.xsd', { run: runSmoke });
+  assert.ok(passed.includes('read-original'));
+  assert.ok(passed.includes('xsd-164-relative'));
+  assert.ok(passed.includes('xsd-164-absolute'));
 });
 
 test('duplicate uses the raw ErrorMsg text after the picker hides', async () => {
@@ -816,8 +866,8 @@ test('test cannot accept an ErrorMsg without a result on its target', async () =
   assert.ok(!gestures.some(tid => tid.endsWith(';tlb;ok')));
 });
 
-test('from-wizard connect can apply the path and return an untested inactive card without a dialog', async () => {
-  const { run, records, gestures } = xsdFixture({ cards: [{ files: ['missing-directory/schema.xsd'], status: 2 }] });
+test('XSD-72 from-wizard connect can finish with the card still untested and no dialog', async () => {
+  const { run, records, gestures } = xsdFixture({ cards: [{ files: ['missing-directory/schema.xsd'] }] });
   const target = { connection_id: id(1), from_wizard: true };
   const result = await run('connect', target);
   assert.equal(result.status, 'untested');
@@ -829,8 +879,14 @@ test('from-wizard connect can apply the path and return an untested inactive car
   assert.ok(!gestures.some(tid => tid.endsWith(';tlb;ok')));
 });
 
+test('from-wizard connect restarts the quiet window after a list lock', async () => {
+  const { run } = xsdFixture({ cards: [{}], activationDelay: 1000, activationLock: true });
+  const result = await run('connect', { connection_id: id(1), from_wizard: true });
+  assert.equal(result.status, 'on');
+});
+
 test('from-wizard connect reads and dismisses an error dialog', async () => {
-  const { run, gestures } = xsdFixture({ cards: [{ files: ['broken.xsd'] }] });
+  const { run, gestures } = xsdFixture({ cards: [{ files: ['broken.xsd'] }], activationDelay: 480 });
   const result = await run('connect', { connection_id: id(1), from_wizard: true });
   assert.equal(result.status, 'error');
   assert.equal(result.active, false);
