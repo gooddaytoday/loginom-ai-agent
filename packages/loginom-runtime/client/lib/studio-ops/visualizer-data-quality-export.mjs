@@ -187,23 +187,35 @@ export async function downloadQuality(page,task,ui,alreadyOpen=false) {
   }
   const exportButton=await ui.wait('dq_export_button');
   if (!exportButton.enabled) return unavailable;
-  if (exportButton.currentFormat!==format) {
-    await ui.wait('dq_export_open');
-    await ui.mouse(await ui.wait('dq_export_format',format));
-    await ui.wait('dq_export_trigger');
-    // ExtJS suppresses the main click briefly after the split menu closes.
-    await page.waitForTimeout(450);
-  }
-  const button=await ui.wait('dq_export_trigger');
   const timeout=task.deadline-Date.now()-5000;
   if (timeout<=0) throw Error('Data Quality download deadline exceeded');
+  let item;
+  if (exportButton.currentFormat!==format) {
+    await ui.wait('dq_export_open');
+    item=await ui.wait('dq_export_format',format);
+  }
+  let button=item?null:await ui.wait('dq_export_trigger');
   const waiting=page.waitForEvent('download',{timeout});
+  waiting.catch(()=>{});
   ui.markEffect();
-  const [delivery,click]=await Promise.allSettled([waiting,ui.mouse(button)]);
+  let delivery, click;
+  if (item) {
+    await ui.mouse(item);
+    await ui.wait('dq_export_trigger');
+    // EmbeddedBrowseView downloads from its menu. QualityView only switches formats and has a click cooldown.
+    delivery=await Promise.race([
+      waiting.then(value=>({status:'fulfilled',value}),reason=>({status:'rejected',reason})),
+      page.waitForTimeout(700).then(()=>null),
+    ]);
+  }
+  if (!delivery) {
+    button??=await ui.wait('dq_export_trigger');
+    [delivery,click]=await Promise.allSettled([waiting,ui.mouse(button)]);
+  }
   if (delivery.status==='rejected') return {refusal:'DQ_EXPORT_INTERRUPTED'};
   const download=delivery.value;
   try {
-    if (click.status==='rejected') throw click.reason;
+    if (click?.status==='rejected') throw click.reason;
     await download.saveAs(task.tempDownloadPath);
     if (await download.failure()) throw Error('Data Quality download failed');
     await ui.wait('dq_export_done',undefined,true);

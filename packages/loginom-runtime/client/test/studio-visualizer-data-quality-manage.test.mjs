@@ -79,6 +79,22 @@ test('card_cut waits for the selected GUID and Cut flag when Paste is already en
   assert.deepEqual(f.cardsByPort().slice(0,2),[[first],[view_guid]]);
 });
 
+test('caches the clipboard workflow ObjectId on copy and on paste without clearing it',async t=>{
+  const reads=[];
+  const f=await fixture(t,{readClipboardWorkflow:flow=>reads.push(flow)});
+  await success(f,'card_copy',{view_guid:first});
+  assert.equal(reads.length,1);
+  assert.deepEqual(await f.clipboardIds(),[first]);
+  await success(f,'card_paste',{target_output_port:'Output_Data-1'});
+  assert.equal(reads.length,2);
+  assert.equal(reads[0],reads[1]);
+  assert.deepEqual(await f.clipboardIds(),[first]);
+  await success(f,'card_cut',{view_guid:first});
+  assert.equal(reads.length,3);
+  assert.equal(reads[2],reads[0]);
+  assert.deepEqual(await f.clipboardIds(),[first]);
+});
+
 test('pastes a single Quality card copied through the vendor RPC proxy',async t=>{
   const f=await fixture(t);
   await success(f,'card_copy',{view_guid:first});
@@ -342,6 +358,14 @@ test('retries selection when the node visualizer launcher has not appeared',asyn
   assert.equal(f.atGraph(),true);
 });
 
+test('opens Visualizers on a selected node after NodesControls appears over its drawing',async t=>{
+  const f=await fixture(t,{coveredLauncher:true});
+  await success(f,'card_add');
+  assert.equal(f.nodeSelections(),1);
+  assert.equal(f.cardsByPort()[0].length,2);
+  assert.equal(f.atGraph(),true);
+});
+
 test('a loading message or a mask outside the overview grid still blocks calculation',async t=>{
   for (const blockingMask of ['loading','outside']) {
     const f=await fixture(t,{overviewMask:true,blockingMask});
@@ -357,7 +381,7 @@ test('detail targets the embedded table and supports a field and metric selectio
   const selected=await fixture(t);
   const result=await success(selected,'export',{format:'html',target:'detail',field:'Label',metric:'Пропуски'});
   assert.deepEqual(await readFile(join(selected.artifacts,result.export.relative_path)),files.html);
-  assert.deepEqual(selected.exportSteps,['calculate','menu:detail','select:html','click:html:detail']);
+  assert.deepEqual(selected.exportSteps,['calculate','menu:detail','select:html','early:html']);
   assert.equal(selected.downloads(),1);
   const already=await fixture(t,{detail:true,ready:true});
   await success(already,'export',{format:'xlsx',target:'detail',calculate_if_needed:false});
@@ -375,6 +399,13 @@ test('detail export uses the numeric field label when the overview store is inco
     format:'html',target:'detail',field:'0',metric:'Пропуски',
   });
   assert.match(await readFile(join(f.artifacts,result.export.relative_path),'utf8'),/<td>87<\/td>/);
+});
+
+test('finds a suffixed EmbeddedBrowseView and the export menu item by its label',async t=>{
+  const f=await fixture(t,{detail:true,ready:true,suffixedDetail:true});
+  const result=await success(f,'export',{format:'html',target:'detail'});
+  assert.deepEqual(await readFile(join(f.artifacts,result.export.relative_path)),files.html);
+  assert.deepEqual(f.exportSteps,['menu:detail','select:html','early:html']);
 });
 
 test('detail export resolves the exact field name in the overview store',async t=>{
@@ -402,8 +433,14 @@ test('keeps an open detail selection for a second export of the same view',async
   });
   assert.equal(firstExport.returned_to_scenario,false);
   assert.equal(f.atGraph(),false);
-  await success(f,'export',{format:'html',target:'detail',view_guid:first,calculate_if_needed:false});
-  assert.deepEqual(f.exportSteps,['calculate','click:xlsx:detail','menu:detail','select:html','click:html:detail']);
+  const secondExport=await success(f,'export',{
+    format:'html',target:'detail',view_guid:first,calculate_if_needed:false,
+  });
+  assert.deepEqual(await readFile(join(f.artifacts,secondExport.export.relative_path)),files.html);
+  assert.deepEqual(f.exportSteps,['calculate','click:xlsx:detail','menu:detail','select:html','early:html']);
+  assert.equal(f.downloads(),2);
+  assert.equal(f.downloadDeletes(),2);
+  assert.deepEqual((await f.exportFiles()).sort(),['data-quality.html','data-quality.xlsx']);
   assert.equal(f.atGraph(),true);
 });
 
@@ -520,30 +557,46 @@ async function fixture(t,options={}) {
   };
   const cmp=element=>components.get(element.id);
   const graph=el(body,prefix+';ModelForm;cmpDiagram');
+  graph.scrollLeft=graph.scrollTop=0;
   const outputs=['Output_Data-0','Output_Data-1','Output_DataTree-2','Output_Var-3'];
   let node;
   const drawings=new Map();
+  const hitCells=new Map();
   const nodes=(options.secondNode?['source','target']:['source']).map(id=>{
     const tid=prefix+';Graph;'+id;
     const item={FGuid:id,FCell:{},data:{Status:options.inactive?1:4}};
     item.FPorts=[{FCollection:outputs.map((name,index)=>({
       FGuid:'port-'+index,FType:1,data:{Socket:{Status:3}},parent:item,FCell:{parent:item.FCell,tid:tid+';'+name},
     }))}];
-    drawings.set(item.FCell,el(graph,tid,()=>{
+    const drawing=el(graph,tid,()=>{
       node=item;
       nodeSelections++;
       if (options.delayedLaunch && nodeSelections===2) launcher.style.display='';
-    }));
-    const launcher=el(graph,tid+';Visualizers',()=>{
+      if (options.coveredLauncher) {
+        launcher.style.display='';
+        const controls=el(graph,tid+';NodesControls',undefined,{tag:'g'});
+        controls.rect={...drawing.rect};
+        const controlsCell={parent:item.FCell,tid:tid+';NodesControls'};
+        hitCells.set(controls,controlsCell);
+        const launchHit=el(controls,null,open,{tag:'path'});
+        launchHit.rect={...launcher.rect};
+        hitCells.set(launchHit,{parent:controlsCell,tid:tid+';Visualizers'});
+      }
+    },{tag:'g'});
+    drawings.set(item.FCell,drawing);
+    const open=()=>{
       assert.equal(node,item);
       openViews();
-    });
-    if (options.delayedLaunch) launcher.style.display='none';
+    };
+    const launcher=el(graph,tid+';Visualizers',open,{tag:'g'});
+    if (options.delayedLaunch || options.coveredLauncher) launcher.style.display='none';
     return item;
   });
   node=nodes[0];
   scenario.FDiagram={FNodes:{FCollection:nodes},TestIdentifier:{GetId:cell=>cell.tid},
-    FmxGraph:{container:graph,getSelectionCells:()=>[node.FCell],view:{getState:cell=>({shape:{node:drawings.get(cell)}})}}};
+    FmxGraph:{container:graph,getSelectionCells:()=>[node.FCell],view:{getState:cell=>({shape:{node:drawings.get(cell)}})},
+      getCellAt:(x,y)=>hitCells.get(document.elementFromPoint(x+graph.rect.x,y+graph.rect.y)),
+    }};
   class ViewsForm {}
   class ReportsForm {}
   class ReportsTreeNode {}
@@ -554,8 +607,20 @@ async function fixture(t,options={}) {
   const sourceRows=new Map(options.empty?[]:[[first,{name:'Качество данных',port:0,node:'source'}]]);
   if (options.other) sourceRows.set(second,{name:'Chart',port:0,node:'source',other:true});
   globals.bg.IBGQualityViewVendor=Symbol('IBGQualityViewVendor');
+  if (options.readClipboardWorkflow) {
+    globals.bg.objectId=flow=>{
+      assert.equal(flow,workflow);
+      return 'workflow-object-id';
+    };
+    globals.bg.selectAsyncValue=async(flow,select,callback)=>{
+      assert.equal(flow,workflow);
+      assert.equal(select(flow)[0],'workflow-object-id');
+      options.readClipboardWorkflow(flow);
+      callback(flow);
+    };
+  }
   function makeClipboard(cut,ids) {
-    return {Cut:cut,Nodes:ids.map(id=>({
+    return {Cut:cut,WorkFlow:workflow,Nodes:ids.map(id=>({
       get_Guid:async()=>id,
       get_Vendor:async()=>({
         QueryInterface:async iface=>iface===globals.bg.IBGQualityViewVendor && !sourceRows.get(id)?.other,
@@ -895,7 +960,8 @@ async function fixture(t,options={}) {
       button.btnEl={dom:mainClick};
       button.showMenu=()=>{
         exportSteps.push('menu:'+(detail?'detail':active));
-        const formats=options.missingHtmlChoice?['xlsx']:Object.keys(files);
+        const formats=options.missingHtmlChoice?['xlsx']
+          :detail && options.suffixedDetail?['html','xlsx']:Object.keys(files);
         button.menu=menu(formats.map((value,index)=>({
           suffix:index?'mn.ch-1':'mn.ch',
           label:'Экспорт в '+value.toUpperCase(),
@@ -915,6 +981,10 @@ async function fixture(t,options={}) {
               wrapper.rect.width=8;
               mainClick.rect={...wrapper.rect};
             };
+            if (detail) {
+              exportSteps.push('early:'+format);
+              deliver();
+            }
           },
         })),tid+';CheckedMenu');
         button.menu.hide=()=>{
@@ -927,8 +997,9 @@ async function fixture(t,options={}) {
     const main=makeExport(toolbar,viewTid+';tlbQualityTools;btnExport',false);
     function showDetail() {
       const panel=el(qualityRoot,viewTid+';pnlPreview');
-      el(panel,viewTid+';pnlPreview;EmbeddedBrowseView;grdData');
-      makeExport(panel,viewTid+';pnlPreview;EmbeddedBrowseView;btnExport',true);
+      const browseTid=viewTid+';pnlPreview;EmbeddedBrowseView'+(options.suffixedDetail?'-1':'');
+      el(panel,browseTid+';grdData');
+      makeExport(panel,browseTid+';btnExport',true);
     }
     if (options.detail) showDetail();
     el(toolbar,viewTid+';detail',()=>{

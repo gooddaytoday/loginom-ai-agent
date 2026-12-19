@@ -2,6 +2,7 @@
 export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) {
   const {step,arg,task,view}=state, q=task.parameters;
   const shared=(name=step,value=arg)=>viewsSurface(rt,{...state,step:name,arg:value},reportSurface);
+  const tag=el=>el?.getAttribute('data-tid')??'';
   if (step==='bind_graph') {
     const port=arg==='source'?q.output_port:q.target_output_port??q.output_port;
     const bound=arg==='source'?await viewsSurface(rt,{...state,task:{...task,parameters:{
@@ -17,6 +18,38 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
     if (node.FRunning || await node.data.Status!==4 || await socket?.Status!==3)
       return {refusal:'VISUALIZER_INACTIVE'};
     return bound;
+  }
+  if (step==='select_node' || step==='launch') {
+    const {app,active,workflow,model,prefix,prepare}=rt.requireSession({allowNested:true});
+    const binding=prepare.chartManageBinding;
+    const diagram=active===workflow && model instanceof app.ModelForm?model.FDiagram:null;
+    const graph=diagram?.FmxGraph, canvas=graph?.container;
+    if (binding?.id!==task.operationId || !rt.visible(canvas) || tag(canvas)!==prefix+';ModelForm;cmpDiagram'
+      || rt.classifyOverlays().hasBlockingOverlay || !diagram.FNodes.FCollection.includes(binding.node)) return null;
+    const nodeCell=binding.node.FCell;
+    const selection=graph.getSelectionCells();
+    const isSelected=selection.length===1 && selection[0]===nodeCell;
+    const graphPoint=(element,launcher=false)=>{
+      if (!rt.visible(element) || !canvas.contains(element)) return null;
+      const point=rt.hitPoint(element);
+      if (point) return point;
+      const rect=element.getBoundingClientRect(), box=canvas.getBoundingClientRect();
+      const x=rect.x+rect.width/2, y=rect.y+rect.height/2;
+      if (!canvas.contains(document.elementFromPoint(x,y))) return null;
+      const cell=graph.getCellAt?.(x-box.x+canvas.scrollLeft,y-box.y+canvas.scrollTop);
+      const belongs=cell===nodeCell || cell?.parent===nodeCell;
+      const matches=launcher
+        ? (belongs || cell?.parent?.parent===nodeCell) && diagram.TestIdentifier?.GetId(cell)===tag(element)
+        : belongs;
+      return matches?{x,y}:null;
+    };
+    const launch=rt.inside(canvas,binding.tid+';Visualizers');
+    const launchPoint=isSelected?graphPoint(launch,true):null;
+    if (step==='launch') return launchPoint;
+    if (launchPoint) return {point:null};
+    const drawing=graph.view.getState(nodeCell)?.shape?.node;
+    const point=tag(drawing)===binding.tid?graphPoint(drawing):null;
+    return point?{point}:null;
   }
   if (step==='cards') {
     const result=await shared();
@@ -57,7 +90,6 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
   const binding=prepare.chartManageBinding;
   const root=model?.FView?.el?.dom;
   const {all,one,visible,native,hitPoint,classifyOverlays,text}=rt;
-  const tag=el=>el?.getAttribute('data-tid')??'';
   const ends=(el,id)=>tag(el)===id || tag(el).endsWith(';'+id);
   const control=(scope,id)=>scope?one(all('[data-tid]',scope).filter(el=>ends(el,id)),id):null;
   const point=el=>native(el)?.isDisabled?.() || native(el)?.disabled ? null : hitPoint(el);
@@ -77,6 +109,12 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
     // Studio consumes a Cut buffer on read. Restore it before inspecting its nodes.
     if (buffer?.Cut) clipboard.SetBuffer(buffer);
     return {clipboard,buffer};
+  };
+  const warmClipboardWorkflow=async buffer=>{
+    const bg=globalThis.bg;
+    if (!buffer?.WorkFlow || typeof bg?.selectAsyncValue!=='function' || typeof bg?.objectId!=='function') return;
+    // Studio compares the clipboard workflow's cached ObjectId when closing the package.
+    try { await bg.selectAsyncValue(buffer.WorkFlow,wf=>[bg.objectId(wf)],()=>{}); } catch {}
   };
   if (step==='dq_vendor') {
     const tid=tag(root)+';colVendors_Визуализаторы>Табличное_представление>Качество_данных;TreeText';
@@ -122,6 +160,7 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
   if (step==='dq_clipboard_check') {
     if (!clear || model.FActiveViewGuid) return null;
     const buffer=peekClipboard()?.buffer;
+    await warmClipboardWorkflow(buffer);
     const nodes=buffer?.Nodes;
     if (!Array.isArray(nodes) || !nodes.length) return {refusal:'DQ_CLIPBOARD_EMPTY'};
     if (nodes.length>40) return {refusal:'VISUALIZER_PREFLIGHT'};
@@ -154,10 +193,12 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
     if (!Array.isArray(buffer?.Nodes) || buffer.Nodes.length!==arg.count || Boolean(buffer.Cut)!==arg.cut)
       return null;
     const guids=new Set(await Promise.all(buffer.Nodes.map(node=>node?.get_Guid?.())));
-    return arg.ids.every(id=>{
+    const matches=arg.ids.every(id=>{
       const card=model.FViewDescList?.[id];
       return guids.has(id) && quality(card) && card.PortPanel===panel;
     });
+    if (matches) await warmClipboardWorkflow(buffer);
+    return matches;
   }
   if (step==='dq_enter') {
     const card=desc?.ViewerCard?.FView?.el?.dom;
@@ -278,7 +319,7 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
   }
   const preview=control(scope,'pnlPreview');
   const detailGrid=preview && all('[data-tid]',preview)
-    .some(el=>tag(el).includes('EmbeddedBrowseView;') && ends(el,'grdData'));
+    .some(el=>/(?:^|;)EmbeddedBrowseView(?:-\d+)?;grdData$/.test(tag(el)));
   if (step==='dq_detail_grid') return clear && Boolean(detailGrid);
   if (step==='dq_detail') {
     if (!clear) return null;
@@ -292,9 +333,10 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
   }
 
   const toolbar=control(scope,'tlbQualityTools');
-  const button=q.target==='detail'?(detailGrid && control(preview,'EmbeddedBrowseView;btnExport')):
+  const button=q.target==='detail'?(detailGrid && (control(preview,'EmbeddedBrowseView;btnExport')
+    ??one(all('[data-tid]',preview).filter(el=>ends(el,'btnExport')),'detail export'))):
     (control(toolbar,'btnExport')??one(all('[data-tid]',scope)
-      .filter(el=>ends(el,'btnExport') && !ends(el,'EmbeddedBrowseView;btnExport')),'QualityView export'));
+      .filter(el=>ends(el,'btnExport') && !preview?.contains(el)),'QualityView export'));
   const cmp=native(button), menu=cmp?.getMenu?.()??cmp?.menu;
   if (step==='dq_export_button') return clear && {
     enabled:Boolean(cmp && point(button)),
@@ -308,6 +350,12 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
   if (step==='dq_export_format') {
     if (!cmp || overlays.dialogs.length || overlays.blockingMasks.length
       || overlays.menus.length!==1 || overlays.menus[0]!==menu?.el?.dom) return null;
+    const format=arg==='xlsx'?/xlsx/i:/html/i;
+    for (const item of menu.items?.items??[]) {
+      if (!format.test(item.getText?.()??item.text)) continue;
+      const itemPoint=point(item.el?.dom);
+      if (itemPoint) return itemPoint;
+    }
     return point(control(menu.el.dom,arg==='xlsx'?'mn.ch':'mn.ch-1'));
   }
   if (step==='dq_export_trigger') {
@@ -364,17 +412,16 @@ export async function runQualityManage(page,task,runtime,poll,evaluate,surface,b
     if (bound.refusal) return bound;
     const selectNode=async()=>{
       const selected=await wait('select_node');
-      if (selected.hover) await page.mouse.move(selected.hover.x,selected.hover.y);
-      const selection=selected.hover?await wait('select_node'):selected;
-      if (selection.point) await mouse(selection.point);
+      if (selected.point) await mouse(selected.point);
     };
     await selectNode();
     const launchDeadline=task.deadline-5000;
-    let launch=await poll(page,Math.min(launchDeadline,Date.now()+2000),()=>read('launch'),{label:'launch'})
+    let launch=await poll(page,Math.min(launchDeadline,Date.now()+5000),()=>read('launch'),{label:'launch'})
       .catch(error=>{
         if (error.message==='Timed out waiting for launch' && Date.now()<launchDeadline) return null;
         throw error;
       });
+    launch??=await read('launch');
     if (!launch) {
       await selectNode();
       launch=await wait('launch');
