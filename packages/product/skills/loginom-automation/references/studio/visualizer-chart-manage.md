@@ -17,7 +17,7 @@ the scenario when Studio confirms the navigation.
   extension. Dock adds a numeric suffix if that name already exists.
 - Files land under the runtime session's `artifacts/chart-exports` directory.
   The verified receipt returns `relative_path` relative to `artifacts`,
-  `file_name`, `format`, `size_bytes`, `sha256`, `signature_verified` and
+  `file_name`, `format`, `button_format`, `size_bytes`, `sha256`, `signature_verified` and
   `temp_cleaned`. The max size is 25 MiB. No local destination parameter is
   accepted.
 - Studio controls export availability. An active Export button can work with
@@ -46,7 +46,10 @@ the scenario when Studio confirms the navigation.
   `pasted_view_guids`. `target_node_id` and `target_output_port` default
   to `node_id` and `output_port`. The selected destination determines
   compatibility. The operation reports `CHART_CLIPBOARD_EMPTY` if Studio
-  disables paste and `VISUALIZER_INCOMPATIBLE_OUTPUT` if Studio declines the port.
+  disables paste and `VISUALIZER_INCOMPATIBLE_OUTPUT` if no card can be inserted.
+  `incompatible_skipped: true` means Studio inserted the listed cards and
+  skipped incompatible ones. A same-port cut can consume the clipboard
+  while retaining existing GUIDs.
 - `card_delete` and `card_delete_all` confirm Studio's deletion dialog and
   verify which cards disappeared. `card_delete_all` affects the requested
   port and returns `deleted_total`. Both affect cards in the package draft.
@@ -64,15 +67,26 @@ parent to child, with at most 12 segments. The operation uses Studio's
 «Без группы» within the selected menu.
 
 - `report_add` defaults to the root and to `create_groups: true`.
-  It returns `in_reports` and `already_in_group`. Creating an intermediate
-  group also adds the Chart there as part of Studio's group creation.
+  With one `view_guid`, it returns `in_reports` and `already_in_group`.
+  Alternatively give 1–40 distinct Chart `view_guids` on the port. The receipt
+  splits them into `added_view_guids` and `already_in_group_view_guids`.
+  Creating an intermediate group also adds the selection there.
+- `report_move` uses `group_path` and a different `target_group_path`.
+  The destination must exist. A name conflict leaves the source in place.
+- `report_open` returns the graph title, series names/count, and X/left/right ranges.
+  With `return_to_scenario: false`, it leaves the report chart open.
+- `report_set_title` takes `title` of up to 200 characters. An empty string
+  clears it. Dock checks both the report and the original chart.
+- `report_source` returns `source_name`. With `return_to_scenario: false`,
+  it leaves the source cards open.
 - `report_show` opens the placement and lists that group's report cards.
   With no path it uses the single placement or the first available placement.
   Each row contains `report_id`, `name`, and `kind`. The top-level `view_guid`
   identifies the source Chart.
   See `reports_total` and `reports_truncated` for receipt bounds.
 - `report_rename` takes `name` and verifies that the linked source card was
-  renamed as well. `report_reload` confirms Studio's data refresh.
+  renamed as well. `report_reload` confirms Studio's data refresh. Set
+  `reset_y: true` to reset Y and return `y_reset` and the resulting `viewport`.
 - `report_delete` removes the selected report entry and verifies
   `source_card_retained: true` by checking the originating ViewsForm.
 - Refusals include `CHART_REPORT_NOT_FOUND`, `CHART_REPORT_GROUP_INVALID`,

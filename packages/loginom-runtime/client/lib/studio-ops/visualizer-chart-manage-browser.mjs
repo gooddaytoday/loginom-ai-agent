@@ -9,7 +9,7 @@ export async function chartManageSurface(rt,state,reportSurface) {
   const menuClear=!overlay.dialogs.length&&!overlay.blockingMasks.length;
   const prepared=globalThis.__loginomDockPreparationV1?.receipts?.get(task.sourceOperation);
   const nodeClass=node=>node?.activeNodeCls??node?.constructor?.name;
-  const isReportsNode=node=>['ReportsTreeNode','ReportsGroupTreeNode'].includes(nodeClass(node));
+  const isReportsNode=node=>['ReportsTreeNode','ReportsGroupTreeNode','ReportViewTreeNode'].includes(nodeClass(node));
   const inPackage=(node,pkg)=>{
     for (let depth=0; node && depth<32; node=node.ParentNode,depth++)
       if (node===pkg) return true;
@@ -42,6 +42,23 @@ export async function chartManageSurface(rt,state,reportSurface) {
   }
 
   const {app,active,workflow,model,prefix,prepare}=session;
+  async function warmClipboardWorkflow(workflow) {
+    let timer;
+    try {
+      const bg=globalThis.bg, clipboard=bg?.viewers?.common?.ModelViewsClipboard;
+      if (!clipboard || typeof bg.selectAsyncValue!=='function' || typeof bg.objectId!=='function') return;
+      const flows=new Set([clipboard.WorkFlow,clipboard.GetWorkflow?.(),workflow].filter(Boolean));
+      // Closing a draft compares clipboard workflows synchronously by cached ObjectId.
+      const reads=Array.from(flows,flow=>new Promise(resolve=>{
+        Promise.resolve(bg.selectAsyncValue(flow,v=>[bg.objectId(v)],()=>resolve())).catch(resolve);
+      }));
+      await Promise.race([Promise.allSettled(reads),new Promise(resolve=>{timer=setTimeout(resolve,1500);})]);
+    } catch {
+      // Cache warming is best effort.
+    } finally {
+      if (timer!==undefined) clearTimeout(timer);
+    }
+  }
   const binding=prepare.chartManageBinding;
   const nodeId=q.target_node_id??q.node_id, portName=q.target_output_port??q.output_port;
   const modelForm=active===workflow && model instanceof app.ModelForm;
@@ -90,7 +107,7 @@ export async function chartManageSurface(rt,state,reportSurface) {
     if (step==='launch') return isSelected?graphPoint(launch):null;
     if (isSelected && graphPoint(launch)) return {point:null};
     const point=graphPoint(binding.drawing);
-    return point?(isSelected?{point,hover:point}:{point}):null;
+    return point?{point}:null;
   }
 
   const root=model?.FView?.el?.dom;
@@ -98,13 +115,15 @@ export async function chartManageSurface(rt,state,reportSurface) {
     && model.FModelNode===binding.node.data;
   const reports=model?.constructor?.name==='ReportsForm' && visible(root) && tag(root)===prefix+';ReportsForm'
     && isReportsNode(active) && inPackage(active,session.pkg);
-  if (step==='owned_surface') return views || reports;
+  const reportView=nodeClass(active)==='ReportViewTreeNode' && inPackage(active,session.pkg);
+  if (step==='owned_surface') return views || reports || reportView;
+  if (step==='reports_navigation') return reports || reportView;
   if (step==='views_crumb') {
     if (!views || !clear || !model.FActiveViewGuid) return null;
     return hitPoint(one(all('[data-tid]').filter(el=>tag(el).endsWith('>Визуализаторы')),'visualizers link'));
   }
   if (step==='scenario_crumb') {
-    if (!clear || (!views && !reports)) return null;
+    if (!clear || (!views && !reports && !reportView)) return null;
     const crumb=task.workflowRef.navigation_path?.at(-1)?.tid;
     const original=crumb?one(exact(crumb)):null;
     if (native(original)?._node?.data?.node===workflow) return hitPoint(original);
@@ -115,7 +134,7 @@ export async function chartManageSurface(rt,state,reportSurface) {
 
   if (step==='scenario_tree_return') {
     const {controller}=session;
-    if (!reports || !clear || !app.TabForm || !(controller instanceof app.TabForm)
+    if ((!reports && !reportView) || !clear || !app.TabForm || !(controller instanceof app.TabForm)
       || typeof controller.SetNode!=='function' || controller.SetNode!==app.TabForm.prototype.SetNode) return null;
     const record=controller.FMapStore?.GetNodeByRef(workflow);
     if (record?.data?.node!==workflow) return null;
@@ -136,7 +155,7 @@ export async function chartManageSurface(rt,state,reportSurface) {
   if (step==='delete_yes') return (views||reports)?dialog(/удал/i,'yes'):null;
   if (step==='reload_yes') return reports?dialog(/перевыполнен|пересч[еёи]т|расч[её]т|обнов|перечит/i,'yes'):null;
   if (step==='message_ok') {
-    if (arg==='incompatible' && views) return dialog(/несовместим/i,'ok');
+    if (arg==='incompatible' && views) return dialog(/не\s*совместим/i,'ok');
     if (arg==='group_conflict' && views) return dialog(/групп[ауы].*(?:уже существует|уже есть)|(?:имя|названи).*(?:занято|уже существует)/i,'ok');
     if (arg==='group_created' && views) return dialog(/Создание группы/,'ok');
     return null;
@@ -147,8 +166,10 @@ export async function chartManageSurface(rt,state,reportSurface) {
     const el=button(arg);
     if (!el) return null;
     const cmp=native(el);
+    if (arg==='btnPaste') binding.pasteSeenToasts=new Set(overlay.infoToasts);
     const directPort=Object.keys(binding.ports).find(name=>!name.startsWith('Output_Var-'));
-    return {disabled:!hitPoint(el) || cmp?.isDisabled?.()===true,hasMenu:Boolean(cmp?.menu),directPort};
+    return {disabled:!hitPoint(el) || cmp?.disabled===true || cmp?.isDisabled?.()===true,
+      hasMenu:Boolean(cmp?.menu),directPort};
   }
   if (step==='button_point') return (views||reports)&&clear?hitPoint(button(arg)):null;
   if (step==='rename_field') {
@@ -174,17 +195,24 @@ export async function chartManageSurface(rt,state,reportSurface) {
   const menuItem=(menu,name)=>one((menu?.items?.items??[]).filter(item=>String(item.getText?.()??item.text??'').trim()===name),'menu item');
 
   if (step.startsWith('report_') || step==='source')
-    return reportSurface(rt,{state,session,binding,root,views,reports,getName,clear,menuClear,menuItem,ownedDialog,nodeClass});
+    return reportSurface(rt,{state,session,binding,root,views,reports,reportView,
+      getName,clear,menuClear,menuItem,ownedDialog,nodeClass});
   if (!views) return null;
   const chart=model.FViewDescList?.[view]?.BaseView;
   const chartRoot=chart?.FView?.el?.dom;
   const chartOpen=model.FActiveViewGuid===view && chart?.constructor?.name==='ChartView'
     && visible(chartRoot) && root.contains(chartRoot);
   if (step==='chart_ready') return clear && chartOpen && chart.FStatus===4;
-  if (step==='export_button' || step==='export_menu' || step==='export_format') {
+  if (step==='chart_title') return clear && chartOpen && chart.FStatus===4
+    && chart.FParametres?.Data && (chart.FParametres.Data.Title??'')===arg;
+  if (step.startsWith('export_')) {
     if (!chartOpen || !menuClear) return null;
     const el=suffix(chartRoot,'spltBtnExport'), cmp=native(el);
     if (!el || !cmp) return null;
+    if (step==='export_button_format') {
+      const selected=String(cmp.getText?.() || text(el)).trim().toLowerCase();
+      return clear && selected===arg?selected:null;
+    }
     if (step==='export_button') return {disabled:cmp.disabled===true || cmp.isDisabled?.()===true || !hitPoint(el)};
     if (step==='export_menu' && clear && hitPoint(el)) { cmp.showMenu(); return true; }
     const label='Экспорт в '+arg.toUpperCase();
@@ -204,12 +232,13 @@ export async function chartManageSurface(rt,state,reportSurface) {
     const items=menu?.items?.items??[];
     const match=items.filter(item=>{
       const name=String(item.getText?.()??item.text??'').trim();
-      return name===portName || Boolean(label)&&name===String(label).trim();
+      return item.itemId===binding.port || tag(item.el?.dom).endsWith(';btnPasteMenu;'+binding.port)
+        || name===portName || Boolean(label)&&name===String(label).trim();
     });
     return hitPoint(one(match,'paste target port')?.el?.dom);
   }
-  if (step==='paste_result' && dialog(/несовместим/i,'ok')) {
-    return {incompatible:byPort.every(([id])=>arg.includes(id)) && byPort.length===arg.length};
+  if (step==='paste_result' && dialog(/не\s*совместим/i,'ok')) {
+    return {incompatible:true,dialog:true};
   }
   if (!clear || model.FActiveViewGuid) return null;
   if (step==='cards') {
@@ -220,15 +249,27 @@ export async function chartManageSurface(rt,state,reportSurface) {
   if (step==='card_name') return hitPoint(getName(arg));
   if (step==='enter_chart') return hitPoint(viewerCard(model.FViewDescList?.[arg]),{double:true});
   if (step==='card_renamed') return Boolean(getName(arg.id))&&getName(arg.id).textContent.trim()===arg.name;
-  if (step==='cloned' || step==='paste_result') {
+  if (step==='cloned' || step==='paste_result' || step==='paste_partial') {
     const added=byPort.map(([id])=>id).filter(id=>!arg.includes(id));
     if (step==='cloned') {
       need(added.length<=1 && arg.every(id=>byPort.some(([current])=>current===id)),'Unexpected clone result');
       return added[0]??null;
     }
-    return added.length?{ids:added}:null;
+    if (byPort.some(([,desc])=>!nameEl(desc))) return null;
+    const paste=component('btnPaste');
+    const cutConsumed=arg.length>0 && arg.every(id=>byPort.some(([current])=>current===id))
+      && (paste?.disabled===true || paste?.isDisabled?.()===true);
+    const warning=step==='paste_result' && overlay.infoToasts.some(toast=>
+      !binding.pasteSeenToasts?.has(toast) && /не\s*совместим/i.test(text(toast)));
+    if (!added.length && !warning && step!=='paste_partial' && !cutConsumed) return null;
+    await warmClipboardWorkflow(workflow);
+    return {ids:added,incompatible:warning};
   }
-  if (step==='clipboard_ready') return arg.every(id=>Boolean(getName(id)));
+  if (step==='clipboard_ready') {
+    if (!arg.every(id=>Boolean(getName(id)))) return false;
+    await warmClipboardWorkflow(workflow);
+    return true;
+  }
   if (step==='deleted') return arg.every(id=>!Object.hasOwn(model.FViewDescList,id));
   return null;
 }
