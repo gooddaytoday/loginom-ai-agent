@@ -60,7 +60,7 @@ async function resolvePostgresDatabaseConnection(page,t,read,runtime,poll,refere
    foreign_links:g.foreign_links.filter(tid=>!connections.some(link=>link.tid===tid))};
  };
  const vendors=prefix+';ModelForm;pnlVendorsContainer;p.h;p.t';
- let owner,entryGraph,changed=false,navigating=false,palette=false;
+ let owner,entryGraph,changed=false,navigating=false,palette=false,referenceRefused=false;
  try{
   owner=await page.evaluateHandle(({document_id,workflow_ref})=>{
    const prep=globalThis.__loginomDockPreparationV1;
@@ -141,24 +141,27 @@ async function resolvePostgresDatabaseConnection(page,t,read,runtime,poll,refere
     const hoverTarget=await controls.count()===1?controls:body;
     await hoverTarget.hover({timeout:remaining()});
     await click(source+';ReferenceInfo','workflow');
+    const referenceOverlay=()=>page.evaluate('('+referenceErrorControl.toString()+')('+runtime.toString()+')');
     const end=Math.min(Date.now()+2200,t.deadline-350);
     let status;
     do{
-     const dialog=await page.evaluate('('+referenceErrorControl.toString()+')('+runtime.toString()+')');
-     if(dialog){
-      await find(dialog).click({timeout:remaining()});
-      status='orphan';
+     const overlay=await referenceOverlay();
+     if(overlay.kind==='toast'||overlay.kind==='dialog'){
+      const cleanupDeadline=Math.min(t.deadline,Date.now()+8000);
+      if(overlay.kind==='dialog')
+       await find(overlay.okTid).filter({visible:true}).click({timeout:Math.max(1,cleanupDeadline-Date.now())});
+      await poll(page,cleanupDeadline,async()=>(await referenceOverlay()).kind==='clear',
+       {label:'ReferenceInfo '+overlay.kind+' to disappear and Studio overlays to clear'});
       break;
      }
-     if(await surface('reference')){status='reference';break;}
+     if(overlay.kind==='clear'&&await surface('reference')){status='reference';break;}
      const delay=end-Date.now();
      if(delay>0)await page.waitForTimeout(Math.min(delay,80));
     }while(Date.now()<end);
     if(status!=='reference'){
-     await quiet();
-     if(await surface('reference'))await returnToWorkflow('reference');
-     else if(await surface('module'))await returnToWorkflow('module');
-     else {await ready('workflow');navigating=false;}
+     need((await referenceOverlay()).kind==='clear','ReferenceInfo left a visible Studio overlay');
+     need(await surface('workflow'),'ReferenceInfo did not restore the original workflow');
+     referenceRefused=true;
      throw Error(orphanError);
     }
     from='reference';await ready(from);
@@ -283,10 +286,11 @@ async function resolvePostgresDatabaseConnection(page,t,read,runtime,poll,refere
   return {verified:true,cleanup_complete:true,effect_possible:changed,
    connection:{...connection,reference_node_id:referenceId},document_id:t.document_id,workflow_id:flow.workflow_id};
  }catch(error){
-  if(!navigating&&!palette&&!changed&&entryGraph){
+  if((!navigating||referenceRefused)&&!palette&&!changed&&entryGraph){
    const after=await graph().catch(()=>null);
    if(after&&same(entryGraph,after))return {verified:false,cleanup_complete:true,effect_possible:false,
     pre_target_checkpoint:{graph:after,postgres_refused:true},error:'PostgreSQL import: '+error.message};
+   if(referenceRefused)error=Error('ReferenceInfo did not confirm the original graph');
   }
   return {verified:false,cleanup_complete:!entryGraph,effect_possible:changed||navigating||palette,error:'PostgreSQL import: '+String(error.message).slice(0,400)};
  }finally{await owner?.dispose();}
@@ -294,13 +298,32 @@ async function resolvePostgresDatabaseConnection(page,t,read,runtime,poll,refere
 
 function referenceErrorControl(runtime){
  const ui=runtime({});
- const [dialog]=ui.classifyOverlays().dialogs;
- if(!dialog||!/^msgbox(?:-\d+)?$/.test(dialog.getAttribute('data-tid')))return null;
- const overlay=ui.classifyOverlays({expectedModal:dialog});
- if(overlay.hasBlockingOverlay)return null;
- const ok=ui.one(ui.all('[data-tid]',dialog).filter(el=>/^msgbox(?:-\d+)?;tlb;ok$/.test(el.getAttribute('data-tid'))));
- if(ok&&ui.text(ok)==='OK'&&ui.hitPoint(ok))return ok.getAttribute('data-tid');
- return null;
+ const refusal='Невозможно найти исходный узел';
+ const overlay=ui.classifyOverlays();
+ const visibleDialogs=ui.all('[role="dialog"]');
+ const [toast]=overlay.infoToasts;
+ if(!overlay.hasBlockingOverlay&&overlay.infoToasts.length===1&&ui.text(toast).includes(refusal)
+  &&visibleDialogs.every(el=>el===toast))return {kind:'toast'};
+ if(!overlay.hasBlockingOverlay&&!overlay.infoToasts.length&&!visibleDialogs.length)return {kind:'clear'};
+
+ const blocked={kind:'blocked'};
+ const [dialog]=overlay.dialogs;
+ if(overlay.dialogs.length!==1||overlay.infoToasts.length||visibleDialogs.some(el=>el!==dialog))return blocked;
+ const controls=ui.all('[data-tid]',dialog);
+ const ok=ui.one(controls.filter(el=>/^msgbox(?:-\d+)?;tlb;ok$/.test(el.getAttribute('data-tid'))),'MessageBox OK');
+ const dialogTid=dialog.getAttribute('data-tid');
+ if(!ok||(dialogTid!==null&&!/^msgbox(?:-\d+)?$/.test(dialogTid)))return blocked;
+ const card=globalThis.bg?.app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab();
+ const root=card?.el?.dom;
+ const maskedRoot=root?.closest('.bg-mask-message:not(.x-mask):not(.x-mask-msg)')??root;
+ if(ui.classifyOverlays({expectedModal:dialog,ownedWizard:maskedRoot}).hasBlockingOverlay)return blocked;
+
+ const okTid=ok.getAttribute('data-tid');
+ const content=suffix=>controls.find(el=>el.getAttribute('data-tid')===okTid.replace('tlb;ok',suffix));
+ const cfg=ui.native(dialog)?.cfg;
+ const message=ui.text(content('cnt;cnt;cmp'))||ui.text(content('cnt;cnt'))||cfg?.message||cfg?.msg;
+ if(message!==refusal||ui.text(ok)!=='OK'||!ui.hitPoint(ok)||ui.exact(okTid).length!==1)return blocked;
+ return {kind:'dialog',okTid};
 }
 
 function visibleReferencePlacement(tid,requested,viewport,project,overflow,gap){

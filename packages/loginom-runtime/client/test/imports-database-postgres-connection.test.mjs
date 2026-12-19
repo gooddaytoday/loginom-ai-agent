@@ -24,7 +24,7 @@ test('already linked import only admits the exact requested source GUID',async()
  await assert.rejects(select([row],{connection_id:id},other),/different connection/);
 });
 
-async function connectionFixture(t,browser,scenario){
+async function connectionFixture(t,browser,scenario,refusal){
  const page=await browser.newPage();t.after(()=>page.close());
  await page.route('http://database.test/**',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><body></body>'}));
  await page.goto('http://database.test/');
@@ -49,11 +49,14 @@ async function connectionFixture(t,browser,scenario){
   graph.rest_connection_links=[{...edge,source:'reference-1',tid:firstLinkTid},secondEdge];
   graph.foreign_links=graph.rest_connection_links.map(link=>link.tid);
  }
- await page.evaluate(({flow,row,scenario,other,reuse})=>{
+ await page.evaluate(({flow,row,scenario,other,reuse,refusal})=>{
   const make=(tid,label,handler,gesture='onclick')=>{
    const e=document.createElement('button');e.dataset.tid=tid;e.textContent=label;e[gesture]=handler;document.body.append(e);return e;
   };
   const tab=make('tab','Scenario');tab.className='x-tab-active';
+  const cardRoot=document.createElement('div');
+  cardRoot.textContent='Active workflow';
+  document.body.append(cardRoot);
   const module={ParentNode:{ReadOnly:false},FConnectionsNode:{}},workflow={ParentNode:module};
   const reference={ParentNode:module.FConnectionsNode,FConnectionNode:{Guid:row.Guid}};
   const record={data:{...row,Data:reference}};
@@ -72,12 +75,41 @@ async function connectionFixture(t,browser,scenario){
   const info=make(tid+'Source;ReferenceInfo','Info',()=>{
    audit.reference++;
    if(scenario==='orphan silent')return;
-   if(scenario==='orphan dialog'){
+   if(refusal){
     const box=document.createElement('div');
+    box.setAttribute('role','dialog');
+    const message=refusal.foreign?'Ошибка сохранения':'Невозможно найти исходный узел';
+    const msgbox=refusal.legacy?'msgbox-1':'msgbox';
+    if(refusal.toast){
+     box.className='x-window bg-notify-msg-color-info';
+     box.textContent='Информация '+message;
+     document.body.append(box);
+     if(!refusal.sticky)setTimeout(()=>box.remove(),3000);
+     return;
+    }
     box.className='x-message-box';
-    box.dataset.tid='msgbox-1';
-    box.append(make('msgbox-1;tlb;ok','OK',()=>box.remove()));
+    if(refusal.legacy)box.dataset.tid=msgbox;
+    const content=document.createElement('div');
+    content.dataset.tid=msgbox+';cnt;cnt;cmp';
+    content.textContent=message;
+    box.append(content);
+    if(refusal.mask)cardRoot.classList.add('bg-mask-message');
+    const ok=make(msgbox+';tlb;ok','OK',()=>{
+     audit.ok=(audit.ok??0)+1;
+     if(!refusal.sticky)setTimeout(()=>{
+      box.remove();cardRoot.classList.remove('bg-mask-message');
+     },150);
+    });
+    ok.disabled=refusal.disabled===true;
+    box.append(ok);
     document.body.append(box);
+    if(refusal.overlay){
+     const overlay=document.createElement('div');
+     overlay.className=refusal.overlay;
+     overlay.textContent='Unrelated overlay';
+     if(refusal.overlay==='x-window')overlay.setAttribute('role','dialog');
+     document.body.append(overlay);
+    }
     return;
    }
    show(reference,'ConnectionsViewWizard');
@@ -177,16 +209,18 @@ async function connectionFixture(t,browser,scenario){
    tile.hidden=workflowTile.hidden=node!==module;
   }
   show(workflow,'ModelForm');
-  window.bg={app:{Version:'7.4.2',Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:controller})}}}}}},
+  window.bg={app:{Version:'7.4.2',Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:controller,el:{dom:cardRoot}})}}}}}},
    ext:{GetStoreSource:viewStore=>viewStore}};
   window.__loginomDockPreparationV1={id:'doc',document,receipts:new Map([['workflow',{phase:'verified',workflowId:flow.workflow_id,
    nodeTargetWorkflowNode:workflow,tab,packageNode:module.ParentNode}]])};
- },{flow,row,scenario,other,reuse});
+ },{flow,row,scenario,other,reuse,refusal});
  let dropReads=0;
  const boundPage={
   evaluate:async(fn,input)=>{
    if(!input?.types)return page.evaluate(fn,input);
-   if(await page.locator('.x-mask-msg:visible').count())throw Error('Graph is blocked');
+   if(await page.locator(':is([role="dialog"],.bg-mask-message,.x-mask-msg):visible').count())throw Error('Graph is blocked');
+   if(refusal?.graphChanged&&await page.evaluate(()=>window.audit.reference))
+    return {...graph,nodes:[target],rest_connection_links:[],foreign_links:[]};
    const dropped=await page.evaluate(()=>window.audit.dropped);
    if(!dropped)return graph;
    if(!thirdReference)return {...graph,nodes:[...graph.nodes,source]};
@@ -239,7 +273,7 @@ test('existing PostgreSQL link opens ReferenceInfo when NodesControls intercepts
 
 test('orphaned PostgreSQL links leave a clean pre-target checkpoint',async t=>{
  const browser=await launchBrowser(t);
- for(const scenario of ['orphan silent','orphan dialog','orphan undefined output'])await t.test(scenario,async t=>{
+ for(const scenario of ['orphan silent','orphan undefined output'])await t.test(scenario,async t=>{
   const {page,invoke}=await connectionFixture(t,browser,scenario);
   const result=await invoke({connection_id:id});
   assert.equal(result.verified,false);
@@ -251,6 +285,42 @@ test('orphaned PostgreSQL links leave a clean pre-target checkpoint',async t=>{
   assert.equal(await page.evaluate(()=>window.audit.drags),undefined);
   if(scenario==='orphan undefined output')
    assert.deepEqual(await page.evaluate(()=>window.audit),{reference:0,listing:0,workflow:0});
+ });
+});
+
+test('ReferenceInfo refusal requires a clean workflow and unchanged graph',async t=>{
+ const browser=await launchBrowser(t);
+ const cases=[
+  {name:'Studio toast auto-closes',toast:true,clean:true},
+  {name:'persistent refusal toast',toast:true,sticky:true},
+  {name:'MessageBox without a root data-tid',clean:true,clicks:1},
+  {name:'MessageBox with the active tab masked',mask:true,clean:true,clicks:1},
+  {name:'legacy MessageBox',legacy:true,clean:true,clicks:1},
+  {name:'unrelated MessageBox with OK',legacy:true,foreign:true},
+  {name:'second dialog',legacy:true,overlay:'x-window'},
+  {name:'open menu',legacy:true,overlay:'x-menu'},
+  {name:'loading mask',legacy:true,overlay:'x-mask-msg'},
+  {name:'unrelated tab mask',legacy:true,mask:true,overlay:'bg-mask-message'},
+  {name:'disabled OK',legacy:true,disabled:true},
+  {name:'MessageBox stays open after OK',sticky:true,clicks:1},
+  {name:'graph changed after dismissal',legacy:true,graphChanged:true,clicks:1},
+ ];
+ for(const refusal of cases)await t.test(refusal.name,async t=>{
+  const {page,invoke}=await connectionFixture(t,browser,'orphan refusal',refusal);
+  const result=await invoke({connection_id:id});
+  assert.equal(result.verified,false);
+  assert.equal(result.cleanup_complete,Boolean(refusal.clean),JSON.stringify(result));
+  assert.equal(result.effect_possible,!refusal.clean);
+  assert.equal(result.pre_target_checkpoint?.postgres_refused,refusal.clean);
+  if(refusal.clean){
+   assert.match(result.error,/orphaned.*replace_reference/);
+   assert.equal(await page.locator('[role="dialog"]:visible').count(),0);
+  }else{
+   assert.doesNotMatch(result.error,/orphaned.*replace_reference/);
+  }
+  const {ok=0,...audit}=await page.evaluate(()=>window.audit);
+  assert.equal(ok,refusal.clicks??0);
+  assert.deepEqual(audit,{reference:1,listing:0,workflow:0});
  });
 });
 
