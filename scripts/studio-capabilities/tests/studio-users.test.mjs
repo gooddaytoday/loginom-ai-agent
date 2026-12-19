@@ -102,3 +102,21 @@ test("adminNavigationUrl appends ?testable=true so safeStudioLogin data-tid sele
   assert.equal(adminNavigationUrl("http://127.0.0.1:18500/app/"), "http://127.0.0.1:18500/app/?testable=true")
   assert.equal(adminNavigationUrl("http://127.0.0.1:18535/app/?testable=true"), "http://127.0.0.1:18535/app/?testable=true")
 })
+
+test("parseCliArgs rejects ensure-user --rotate without --password-out so credentials are never lost", () => {
+  assert.throws(
+    () => parseCliArgs(["ensure-user", "--username", "tmp-v1", "--role", "viewer", "--rotate"]),
+    /PASSWORD_OUT_REQUIRED/,
+  )
+  const ok = parseCliArgs([
+    "ensure-user",
+    "--username",
+    "tmp-v1",
+    "--role",
+    "viewer",
+    "--rotate",
+    "--password-out",
+    "/tmp/tmp-v1.json",
+  ])
+  assert.equal(ok.passwordOut, "/tmp/tmp-v1.json")
+})

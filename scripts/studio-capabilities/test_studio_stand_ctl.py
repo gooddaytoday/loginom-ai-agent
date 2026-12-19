@@ -60,16 +60,21 @@ class FakeRunner:
         return self.http_status, "a" * 64
 
 
-def make_container(cid, name, image, status, network, host_port=None, labels=None):
+def make_container(cid, name, image, status, network, host_port=None, labels=None, stopped_clears_runtime_ports=False):
     ports = {}
+    port_bindings = {}
     if host_port is not None:
-        ports = {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(host_port)}]}
+        binding = [{"HostIp": "127.0.0.1", "HostPort": str(host_port)}]
+        port_bindings = {"80/tcp": binding}
+        if not (stopped_clears_runtime_ports and status != "running"):
+            ports = {"80/tcp": binding}
     return {
         "Id": cid,
         "Name": "/" + name,
         "Image": "sha256:" + cid,
         "State": {"Status": status, "Running": status == "running", "StartedAt": "2026-12-19T00:00:00Z"},
         "Config": {"Image": image, "Labels": labels or {}},
+        "HostConfig": {"PortBindings": port_bindings},
         "NetworkSettings": {"Networks": {network: {}}, "Ports": ports},
         "Mounts": [],
     }
@@ -243,6 +248,65 @@ class StudioStandCtlTests(unittest.TestCase):
         self.assertEqual(env["XDG_CONFIG_HOME"], "/tmp/isolated-home")
         self.assertEqual(env["XDG_CACHE_HOME"], "/tmp/isolated-home")
         self.assertEqual(env["STUDIO_USERS_ADMIN_FILE"], "/var/lib/studio-stand-admin/shared-admin.json")
+
+    def test_legacy_start_rediscovers_stopped_stand_via_hostconfig_port_bindings(self):
+        ctl = load_module()
+        inspect_map = {
+            "loginom-lab2715-dev1394277-server": make_container(
+                "4" * 64, "loginom-lab2715-dev1394277-server", "img-s", "exited", "loginom-lab2715-dev1394277-net",
+            ),
+            "loginom-lab2715-dev1394277-studio": make_container(
+                "3" * 64, "loginom-lab2715-dev1394277-studio", "img-c", "exited", "loginom-lab2715-dev1394277-net",
+                18515, stopped_clears_runtime_ports=True,
+            ),
+        }
+        fake = FakeRunner(inspect_map=inspect_map, ps_rows=list(inspect_map.keys()))
+        with tempfile.TemporaryDirectory() as tmp:
+            res = ctl.start_legacy_stand(fake, port=18515, reason="rollback", state_dir=Path(tmp))
+            self.assertEqual(res["action"], "legacy_started")
+            self.assertEqual(res["port"], 18515)
+            self.assertIn(["docker", "start", "loginom-lab2715-dev1394277-server", "loginom-lab2715-dev1394277-studio"], fake.calls)
+
+    def test_temp_create_rejects_port_mismatch_when_reusing_existing_slug(self):
+        ctl = load_module()
+        inspect_map = {
+            "loginom-studio-temp-probe-server": make_container(
+                "a" * 64, "loginom-studio-temp-probe-server", "img-s", "exited", "loginom-studio-temp-probe-net",
+            ),
+            "loginom-studio-temp-probe-studio": make_container(
+                "b" * 64, "loginom-studio-temp-probe-studio", "img-c", "exited", "loginom-studio-temp-probe-net",
+                18531, stopped_clears_runtime_ports=True,
+            ),
+        }
+        fake = FakeRunner(inspect_map=inspect_map, ps_rows=list(inspect_map.keys()))
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ctl.StandError):
+                ctl.create_temp_stand(fake, slug="probe", port=18532, reason="port clash", state_dir=Path(tmp))
+            self.assertNotIn(["docker", "start", "loginom-studio-temp-probe-server"], fake.calls)
+
+    def test_backup_allocates_unique_archive_paths_within_same_second(self):
+        ctl = load_module()
+        fake = FakeRunner()
+        with tempfile.TemporaryDirectory() as tmp:
+            b1 = ctl.backup_container_workdir(fake, "loginom-studio-shared-server", "same-label", Path(tmp))
+            b2 = ctl.backup_container_workdir(fake, "loginom-studio-shared-server", "same-label", Path(tmp))
+            self.assertNotEqual(b1["path"], b2["path"])
+            self.assertTrue(Path(b1["path"]).is_file())
+            self.assertTrue(Path(b2["path"]).is_file())
+
+    def test_audit_mutating_users_action_writes_sanitized_audit_entry(self):
+        ctl = load_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            ctl.audit_users_action(state, ["ensure-user", "--username", "tmp1", "--role", "viewer", "--password-out", "/tmp/x.json"], 0)
+            ctl.audit_users_action(state, ["inspect"], 0)
+            lines = (state / "audit.jsonl").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 1)
+            entry = json.loads(lines[0])
+            self.assertEqual(entry["action"], "users:ensure-user")
+            self.assertEqual(entry["username"], "tmp1")
+            self.assertEqual(entry["role"], "viewer")
+            self.assertEqual(entry["returncode"], 0)
 
 
 if __name__ == "__main__":

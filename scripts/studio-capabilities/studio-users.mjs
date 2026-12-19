@@ -145,6 +145,9 @@ export function parseCliArgs(argv) {
   if (action === "close-idle-session" && !out.session) {
     throw new Error("MISSING_SESSION")
   }
+  if (action === "ensure-user" && out.rotate && !out.passwordOut) {
+    throw new Error("PASSWORD_OUT_REQUIRED")
+  }
   return out
 }
 
@@ -323,7 +326,7 @@ async function opEnsureUser(page, opts) {
   const flags = roleFlags(opts.role)
   const generatedPassword = crypto.randomBytes(18).toString("base64url")
   const result = await page.evaluate(
-    async ({ username, flags, password, rotate }) => {
+    async ({ username, flags, password, rotate, hasPasswordOut }) => {
       const session = await bg.app.Application.FInstance.FServerConnection.ServerContainer.Session
       const curUser = await session.CurrentUser
       if (!(await curUser.IsAdmin)) throw new Error("ADMIN_REQUIRED")
@@ -343,6 +346,10 @@ async function opEnsureUser(page, opts) {
       }
 
       const created = !existing
+      const passwordSet = created || rotate
+      if (passwordSet && !hasPasswordOut) {
+        throw new Error("PASSWORD_OUT_REQUIRED")
+      }
       const user = await cast(
         created ? await users.Add(username, bg.TBGDeductorUserKind.dukUser) : existing,
         bg.IBGDeductorUser,
@@ -350,7 +357,6 @@ async function opEnsureUser(page, opts) {
       if ((await user.AuthMode) !== bg.TBGDeductorUserAuthMode.uamLocal) {
         await user.set_AuthMode(bg.TBGDeductorUserAuthMode.uamLocal)
       }
-      const passwordSet = created || rotate
       if (passwordSet) {
         await user.SetPassword(password)
       }
@@ -374,7 +380,7 @@ async function opEnsureUser(page, opts) {
         },
       }
     },
-    { username: opts.username, flags, password: generatedPassword, rotate: opts.rotate },
+    { username: opts.username, flags, password: generatedPassword, rotate: opts.rotate, hasPasswordOut: Boolean(opts.passwordOut) },
   )
 
   let configWritten = null

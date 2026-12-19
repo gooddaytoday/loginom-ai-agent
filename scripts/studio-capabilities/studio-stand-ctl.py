@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -80,12 +81,15 @@ class SystemRunner:
 
 
 def _container_port(info):
-    ports = info.get("NetworkSettings", {}).get("Ports") or {}
-    bindings = ports.get("80/tcp") or []
-    for binding in bindings:
-        host_port = binding.get("HostPort")
-        if host_port and str(host_port).isdigit():
-            return int(host_port)
+    for section in (
+        (info.get("NetworkSettings") or {}).get("Ports") or {},
+        (info.get("HostConfig") or {}).get("PortBindings") or {},
+    ):
+        bindings = section.get("80/tcp") or []
+        for binding in bindings:
+            host_port = binding.get("HostPort")
+            if host_port and str(host_port).isdigit():
+                return int(host_port)
     return None
 
 
@@ -384,12 +388,31 @@ def backup_container_workdir(runner, server_name, tag, state_dir):
     os.chmod(state_dir, 0o700)
     os.chmod(backups_dir, 0o700)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    archive_path = backups_dir / f"{tag}-{stamp}.tar.gz"
-    with tempfile.TemporaryDirectory(prefix="studio-backup-") as tmp:
-        stage = Path(tmp) / "workdir"
-        runner.run(["docker", "cp", f"{server_name}:/workdir", str(stage)])
-        with tarfile.open(archive_path, "w:gz") as tar:
-            tar.add(stage, arcname="workdir")
+    archive_path = None
+    fd = None
+    for _ in range(16):
+        candidate = backups_dir / f"{tag}-{stamp}-{secrets.token_hex(4)}.tar.gz"
+        try:
+            fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            archive_path = candidate
+            break
+        except FileExistsError:
+            continue
+    if fd is None or archive_path is None:
+        raise StandError("failed to allocate unique backup archive path")
+    try:
+        with tempfile.TemporaryDirectory(prefix="studio-backup-") as tmp:
+            stage = Path(tmp) / "workdir"
+            runner.run(["docker", "cp", f"{server_name}:/workdir", str(stage)])
+            with os.fdopen(fd, "wb") as fh:
+                fd = None
+                with tarfile.open(fileobj=fh, mode="w:gz") as tar:
+                    tar.add(stage, arcname="workdir")
+    except Exception:
+        if fd is not None:
+            os.close(fd)
+        archive_path.unlink(missing_ok=True)
+        raise
     os.chmod(archive_path, 0o600)
     sha256 = hashlib.sha256(archive_path.read_bytes()).hexdigest()
     return {
@@ -415,11 +438,17 @@ def _wait_for_http_200(runner, port, timeout_s=30):
 
 
 def _provision_pair(runner, *, network, server_name, studio_name, port, labels, restart_policy, server_image, client_image):
+    existing_containers = set(runner.run(["docker", "ps", "-a", "--format", "{{.Names}}"], check=False).splitlines())
+    if studio_name in existing_containers:
+        existing_studio = json.loads(runner.run(["docker", "inspect", studio_name]))[0]
+        existing_port = _container_port(existing_studio)
+        if existing_port != port:
+            raise StandError(f"existing container {studio_name} is bound to port {existing_port}, expected {port}")
+
     existing_net = runner.run(["docker", "network", "ls", "--format", "{{.Name}}"], check=False).splitlines()
     if network not in existing_net:
         runner.run(["docker", "network", "create", network])
 
-    existing_containers = set(runner.run(["docker", "ps", "-a", "--format", "{{.Names}}"], check=False).splitlines())
     label_args = []
     for k, v in labels.items():
         label_args.extend(["--label", f"{k}={v}"])
@@ -737,6 +766,27 @@ def build_users_env(cfg, isolated_home):
     return env
 
 
+def audit_users_action(state_dir, cleaned_args, returncode):
+    if not cleaned_args or cleaned_args[0] == "inspect":
+        return
+    record = {"action": f"users:{cleaned_args[0]}", "returncode": returncode}
+    i = 1
+    while i < len(cleaned_args):
+        tok = cleaned_args[i]
+        if tok in {"--username", "--role", "--session", "--url"} and i + 1 < len(cleaned_args):
+            record[tok.lstrip("-")] = cleaned_args[i + 1]
+            i += 2
+            continue
+        if tok == "--password-out" and i + 1 < len(cleaned_args):
+            record["config_name"] = Path(cleaned_args[i + 1]).name
+            i += 2
+            continue
+        if tok in {"--rotate", "--testable", "--force-permanent"}:
+            record[tok.lstrip("-").replace("-", "_")] = True
+        i += 1
+    _append_audit(state_dir, record)
+
+
 def run_users_subcommand(extra_args, *, state_dir, libexec_dir):
     cfg_path = state_dir / "runtime-config.json"
     if not cfg_path.is_file():
@@ -750,6 +800,7 @@ def run_users_subcommand(extra_args, *, state_dir, libexec_dir):
         os.chmod(isolated_home, 0o700)
         env = build_users_env(cfg, isolated_home)
         proc = subprocess.run([node_bin, users_script] + cleaned, env=env, check=False)
+        audit_users_action(state_dir, cleaned, proc.returncode)
         return proc.returncode
 
 
