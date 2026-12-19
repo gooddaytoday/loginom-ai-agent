@@ -74,10 +74,18 @@ export function dataQualityCases(node_id) {
       active_tab: 'continuous', units: 'percent', view_layout: {sort: {column: 'qvitMean', direction: 'desc'}},
     }),
     step('sort-clear', 'view', {tab: 'continuous', sort: {clear: true}}, {view_layout: {sort: null}}),
+    refuse('detail-form-hidden', 'inspect', {detail_mode: 'form'}, 'DQ_TAB_UNAVAILABLE'),
+    refuse('detail-statistics-hidden', 'inspect', {detail_mode: 'statistics'}, 'DQ_TAB_UNAVAILABLE'),
+    refuse('detail-no-numbering', 'inspect', {
+      show_row_number: false, show_record_number: false,
+    }, 'DQ_SETTING_INVALID'),
     step('detail', 'inspect', {
       field: 'Category', metric: 'qvitNullCount', detail_open: true, detail_mode: 'table', histogram_open: true,
-      histogram_mode: 'all', show_row_number: true, show_record_number: true,
-    }, {detail: {mode: 'table', row_count: 1}, histogram: {mode: 'all'}}),
+      histogram_mode: 'all', show_row_number: false, show_record_number: true,
+    }, {
+      detail: {mode: 'table', row_count: 1, rows: [{Category: null}], show_row_number: false, show_record_number: true},
+      histogram: {mode: 'all'},
+    }),
     step('histogram', 'inspect', {
       field: 'Category', metric: 'qvitHistogram', detail_open: false, histogram_open: true, histogram_mode: 'frequent',
     }, {detail_open: false, histogram: {mode: 'frequent'}}),
