@@ -39,7 +39,7 @@ test('rejects credentials, unsafe SSL paths, read-only patches and inapplicable 
 function postgresFixture({
   delayTitles = false, delaySession = false, resultDelay = 0, deactivateDuringEdit = false,
   tabMask = false, dualMasks = false, changeSelection = false, foreignOverlay,
-  portRollback, validationMarker = 'icon',
+  portRollback, validationMarker = 'icon', validatePortOnTab = false,
 } = {}) {
   const f = createStudioFixture();
   const { document, globals, controller, workflow, pkg, components, card } = f;
@@ -252,7 +252,9 @@ function postgresFixture({
         input.parentElement.classList.add('x-form-item');
         Object.assign(cmp(input.parentElement), { isValid: () => true, getActiveErrors: () => [] });
         input.tab = () => {
-          if (draft.cbxConnectionTitleMode || delayTitles) setDefaultTitle();
+          if (validatePortOnTab && invalidPortPattern.test(draft.DatabasePath))
+            parent.classList.add('propedit-invalid');
+          else if (draft.cbxConnectionTitleMode || delayTitles) setDefaultTitle();
           tabbed++;
         };
       }
@@ -893,6 +895,64 @@ test('C04/B4 restores the cached automatic PostgreSQL title after native port va
       assert.deepEqual(read.output.settings, created.output.settings);
     });
   }
+});
+
+test('C04/B4 reports inline port validation on Tab before the automatic title changes', async t => {
+  for (const active of [false, true]) {
+    await t.test(active ? 'B4 active' : 'C04 inactive', async () => {
+      const f = postgresFixture({ dualMasks: true, validatePortOnTab: true });
+      const created = await f.run('create', { settings: { connection_string: 'pg.example.test:5432:demo' } });
+      assert.equal(created.status, 'SUCCEEDED');
+      const select = { connection_id: created.output.connection_id };
+      if (active) assert.equal((await f.run('connect', select)).output.status, 'on');
+      const row = { ...f.records[0].data };
+      const doneBefore = f.doneClicks();
+
+      const refused = await f.run('update', { ...select, allow_deactivate: active,
+        settings: { connection_string: 'pg.example.test:65536:demo' } });
+      assert.equal(refused.status, active ? 'FAILED' : 'NOT_APPLIED', JSON.stringify(refused));
+      assert.equal(refused.error.code, 'POSTGRES_VALIDATION_FAILED', JSON.stringify(refused));
+      assert.equal(refused.effect_possible, active);
+      assert.equal(refused.cleanup_complete, true);
+      assert.equal(refused.output.deactivated_for_edit, active ? true : undefined);
+      assert.deepEqual(refused.output.invalid_fields, ['connection_string']);
+      assert.equal(f.doneClicks() - doneBefore, 0);
+      assert.deepEqual(f.records[0].data, active ? { ...row, ConnectionStatus: 2 } : row);
+      const read = await f.run('read', select);
+      assert.equal(read.status, 'SUCCEEDED');
+      assert.equal(read.output.active, false);
+      assert.equal(read.output.label, row.Title);
+      assert.equal(Object.hasOwn(read.output, 'invalid'), false);
+      assert.deepEqual(read.output.settings, created.output.settings);
+    });
+  }
+});
+
+test('restores a blank PostgreSQL card after native port validation poisons its title', async () => {
+  const f = postgresFixture({ portRollback: 'title' });
+  const created = await f.run('create');
+  assert.equal(created.status, 'SUCCEEDED');
+  const select = { connection_id: created.output.connection_id };
+  const row = { ...f.records[0].data };
+  assert.equal(row.Title, 'PostgreSQL');
+  assert.equal(row.ConnectionPath, '');
+  assert.equal(row.ConnectionStatus, 0);
+  assert.equal(row.GeneratedTitle, true);
+  assert.equal(row.Deletable, true);
+
+  const doneBefore = f.doneClicks();
+  const refused = await f.run('update', { ...select, settings: { connection_string: 'pg.example.test:65536:demo' } });
+  assert.equal(refused.status, 'NOT_APPLIED', JSON.stringify(refused));
+  assert.equal(refused.error.code, 'POSTGRES_VALIDATION_FAILED');
+  assert.equal(refused.effect_possible, false);
+  assert.equal(refused.cleanup_complete, true);
+  assert.deepEqual(refused.output.invalid_fields, ['connection_string']);
+  assert.equal(f.doneClicks() - doneBefore, 2);
+  assert.deepEqual(f.records[0].data, row);
+  const read = await f.run('read', select);
+  assert.equal(read.status, 'SUCCEEDED');
+  assert.equal(read.output.label, 'PostgreSQL');
+  assert.deepEqual(read.output.settings, created.output.settings);
 });
 
 test('cached PostgreSQL title recovery requires unchanged settings and matching list readback', async t => {

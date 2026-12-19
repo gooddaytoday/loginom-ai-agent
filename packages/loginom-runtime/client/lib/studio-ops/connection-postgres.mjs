@@ -372,9 +372,10 @@ async function runPostgres(page, task, runtime, poll, _evaluate, surface, receip
       await gesture(['input', 'connection_string'], 'focus');
     const autoTitle = expected.label_mode === 'auto' &&
       (switchedToAuto || appliedDialog || Object.hasOwn(patch, 'connection_string'));
+    const checkInlineValidation = action === 'create' || action === 'update';
     const { settings } = await wait(async () => {
-      const current = await dispatch('common');
-      if (!current || (!autoTitle && !p.refresh_title)) return current;
+      const current = await dispatch('common', checkInlineValidation);
+      if (!current || current.invalid || (!autoTitle && !p.refresh_title)) return current;
       const { title } = current.settings;
       return title === defaultTitle || (p.refresh_title && title === 'PostgreSQL') ? current : null;
     });
@@ -465,8 +466,8 @@ async function runPostgres(page, task, runtime, poll, _evaluate, surface, receip
     const editRequested = Object.keys(patch).length || Object.keys(tls).length || p.connection_dialog || p.refresh_title;
     const trial = editRequested ? await configure(before.settings) : before.settings;
     if (action === 'create' || action === 'update') {
-      // A disabled Done button can already have an inline error from the last field edit.
-      let result = await wait(async () => await control('btnDone') ? 'ready' : dispatch('done'));
+      // The last field edit can invalidate the wizard while Done is still enabled.
+      let result = await wait(async () => (await dispatch('done')) ?? (await control('btnDone') ? 'ready' : null));
       if (result === 'ready') {
         await gesture('btnDone', 'click', undefined, () => { effect = true; committed = true; });
         result = await wait(() => dispatch('done'));
@@ -479,7 +480,8 @@ async function runPostgres(page, task, runtime, poll, _evaluate, surface, receip
           if (before.settings.label_mode === 'auto') {
             const row = await rowAfter();
             const expectedRow = deactivatedForEdit && row.status !== 'on' ? { ...target, status: row.status } : target;
-            if (row.label !== expectedRow.label && same({ ...row, label: expectedRow.label }, expectedRow)) {
+            if (row.label !== expectedRow.label &&
+              same({ ...row, label: expectedRow.label, blank: expectedRow.blank }, expectedRow)) {
               if (!await open(row)) throw Error('Could not reopen the PostgreSQL card');
               const actual = await read();
               if (actual.settings.label_mode !== 'auto' ||
@@ -828,6 +830,7 @@ function postgresSurface(task, runtime, guid, safeAddress, fields) {
         data.ssl_summary_present = sslSummary();
         data.enabled.password = enabled(ui.native(within(wizard, 'pedPassword;ValueControl')));
         data.enabled.connection_dialog = Boolean(selector(within(wizard, 'pedDatabasePath;ValueControl;trg_picker')));
+        if (value) data.invalid = fields.common.some(fieldInvalid);
         return data;
       }
       if (phase === 'control' && command === 'input') {
