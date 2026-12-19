@@ -119,7 +119,18 @@ export async function runRestScenario(page, task, runtime, poll, _evaluate, surf
       await page.mouse.down();
       try {
         await page.mouse.move(to.x, to.y, { steps: 16 });
-        await wait('linkDropReady', endpoints);
+        let cursor = to;
+        await poll(page, deadline(), async () => {
+          const target = await read('linkDropState', endpoints);
+          if (!target) return false;
+          const moved = target.x !== cursor.x || target.y !== cursor.y;
+          if (!moved && target.ready) return true;
+          if (moved || target.validated) {
+            await page.mouse.move(target.x, target.y);
+            cursor = target;
+          }
+          return false;
+        }, { label: 'REST link target' });
         effect = true;
         ready = true;
       } finally {
@@ -279,21 +290,33 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
   const ext = globalThis.bg.ext;
   const { text, secretField } = createRedactor(new Set(known));
   const { sensitiveName, sensitiveFragment } = urlCredentials(secretField);
-  const redact = value => String(value ?? '').replace(/https?:\/\/[^\s<>"`]+/gi, raw => {
+  const marker = '[redacted]';
+  const scrub = raw => text(raw.replace(/\b(?:Bearer|Basic)\s+[^\s,;&}#]+/gi, marker));
+  const parts = /(https?:\/\/[^\s<>"`]+|\b(?:access[_-]?token|token|api[_-]?key|password|passwd|secret|auth|key|sig|signature|credential)\s*=\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&}]+))/gi;
+  const redact = value => String(value ?? '').split(parts).map((part, index) => {
+    if (index % 2 === 0) return scrub(part);
+    if (!/^https?:\/\//i.test(part)) return part.slice(0, part.indexOf('=') + 1) + marker;
     try {
-      const url = new URL(raw);
-      const path = decodeURIComponent(url.pathname);
-      if (path.split('/').some(part => secretField(part.split('=')[0])) ||
-        /(?:^|[;\/])(?:key|sig|signature|credential)=/i.test(path)) return url.origin + '/';
+      const url = new URL(part);
+      const original = url.href;
       url.username = '';
       url.password = '';
-      for (const name of [...url.searchParams.keys()]) {
-        if (sensitiveName(name)) url.searchParams.set(name, '[redacted]');
+      for (const segment of url.pathname.split('/')) {
+        const decoded = decodeURIComponent(segment);
+        if (secretField(decoded.split('=')[0]) ||
+          [...decoded.matchAll(/(?:^|;)([^;=]+)=/g)].some(([, key]) => sensitiveName(key)))
+          return text(url.origin + '/');
       }
-      if (sensitiveFragment(url.hash)) url.hash = '[redacted]';
-      return text(url.href === new URL(raw).href ? raw : url.href);
-    } catch { return '[redacted]'; }
-  }).split(/(https?:\/\/[^\s<>"`]+)/gi).map((part, index) => index % 2 ? part : text(part)).join('');
+      for (const name of new Set(url.searchParams.keys())) {
+        if (sensitiveName(name)) url.searchParams.set(name, marker);
+      }
+      const query = new URLSearchParams(Array.from(url.searchParams, ([key, value]) => [key, scrub(value)])).toString();
+      if (query !== url.searchParams.toString()) url.search = query;
+      const fragment = decodeURIComponent(url.hash);
+      if (sensitiveFragment(url.hash) || scrub(fragment) !== fragment) url.hash = marker;
+      return text(url.href === original ? part : url.href).replaceAll('%5Bredacted%5D', marker);
+    } catch { return '[URL omitted: invalid]'; }
+  }).join('');
   const privateLabel = value => /https?:\/\//i.test(value) || /(?:^|\s)(?:[A-Za-z]:[\\/]|\/[^\s/])/.test(value) || redact(value) !== value;
   const tid = el => el?.getAttribute('data-tid');
   const within = (root, suffix) => root && ui.one(ui.all('[data-tid]', root).filter(el => tid(el)?.endsWith(';' + suffix)));
@@ -514,14 +537,18 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
       if (handler.previous?.cell === drag.from.FCell) handler.reset();
       return true;
     }
-    if (phase === 'linkDropReady' && where === 'scenario' && drag?.graph === graph) {
+    if (phase === 'linkDropState' && where === 'scenario' && drag?.graph === graph) {
       const { from, to } = drag, handler = graph.connectionHandler;
       const previous = ui.one(graphState().links.filter(link => link.FTargetPort === to), 'REST input link');
       if ((previous?.FGuid ?? null) !== value.old || handler.previous?.cell !== from.FCell || !handler.first ||
         !graph.isMouseDown || overlays.hasBlockingOverlay) fail('REST_LINK_DRAG_CHANGED');
       const valid = diagram.FValidatedConnectionsCache?.FCache?.[from.FCell.id]?.[to.FCell.id];
       if (valid === false) fail('REST_LINK_REJECTED');
-      return valid === true && handler.error == null && handler.marker?.validState?.cell === to.FCell;
+      const target = draw(to.FCell);
+      if (!canvas.contains(target) || !ui.visible(target) || !tid(target)?.endsWith(';' + input)) return null;
+      const { x, y, width, height } = target.getBoundingClientRect();
+      return { x: x + width / 2, y: y + height / 2, validated: valid === true,
+        ready: valid === true && handler.error == null && handler.marker?.validState?.cell === to.FCell };
     }
 
     if (phase === 'graphDeleteYes') {

@@ -59,7 +59,7 @@ test('rejects credentials in derived base URL queries and fragments before dispa
 });
 
 function scenarioFixture(readOnly = false, twoCards = false, {
-  lockOnSwitch = false, derivedUrl = 'https://example.invalid/items',
+  lockOnSwitch = false, derivedUrl = 'https://example.invalid/items', responseType = '*/*', dragTarget,
 } = {}) {
   const f = createStudioFixture({ readOnly });
   const { controller, workflow, pkg, document, globals, addElement, makeStore } = f;
@@ -201,7 +201,7 @@ function scenarioFixture(readOnly = false, twoCards = false, {
     const leave = () => { root.remove(); switchTo(workflow, model); };
     const field = (name, value) => add(form + ';' + name + ';ValueControl', '', null, { getValue: () => value }, root);
     for (const [name, value] of Object.entries({ pedURL: derivedUrl, pedVerb: 0, pedFieldType: 0,
-      pedRequestContentType: 'application/json', pedResponseContentType: '*/*', pedTimeOut: 1, pedIgnoreCertificateErrors: false }))
+      pedRequestContentType: 'application/json', pedResponseContentType: responseType, pedTimeOut: 1, pedIgnoreCertificateErrors: false }))
       field(name, value);
     add(form + ';txtExampleURL', '', null, { getValue: () => derivedUrl }, root);
     add(form + ';grdParams', '', null, { getStore: () => makeStore([]), getColumnManager: () => ({
@@ -306,13 +306,69 @@ function scenarioFixture(readOnly = false, twoCards = false, {
   } };
   switchTo(workflow, model);
   Object.assign(globals, { Date: { now: () => clock }, URL, URLSearchParams });
+  let finishValidation, targetMoved = false;
+  const dragMouse = {};
+  if (dragTarget) {
+    const diagram = model.FDiagram, graph = diagram.FmxGraph;
+    const sourcePort = derived.FPorts[0].FCollection[1];
+    const targetPort = (dragTarget === 'free' ? free : target).FPorts[0].FCollection[0];
+    const marker = {};
+    const handler = { marker, reset() { this.first = this.previous = marker.validState = null; } };
+    const rect = (x, width) => ({ x, y: 360, width, height: 20 });
+    const sourceEl = add(prefix + ';Graph;derived;Output_Connection-0', '', null, {}, canvas);
+    const targetEl = add(prefix + ';Graph;' + dragTarget + ';Input_Connection-0', '', null, {}, canvas);
+    modelRoot.rect = canvas.rect = { x: 0, y: 0, width: 900, height: 600 };
+    sourceEl.rect = rect(100, 20);
+    targetEl.rect = rect(380, 20);
+    sourcePort.FCell.id = 'out';
+    targetPort.FCell.id = 'in';
+    const rendered = new Map([[sourcePort.FCell, sourceEl], [targetPort.FCell, targetEl]]);
+    graph.view = { getState: cell => ({ shape: { node: rendered.get(cell) } }) };
+    graph.connectionHandler = handler;
+    const validation = { out: {} };
+    diagram.FValidatedConnectionsCache = { FCache: validation };
+    let pointer;
+    Object.assign(dragMouse, {
+      move(x, y) {
+        pointer = document.elementFromPoint(x, y);
+        if (!graph.isMouseDown || pointer !== targetEl) return;
+        if (validation.out.in !== true) finishValidation = () => {
+          targetEl.rect = rect(425, 30);
+          validation.out.in = true;
+          targetMoved = true;
+        };
+        else if (x === targetEl.rect.x + targetEl.rect.width / 2) marker.validState = { cell: targetPort.FCell };
+      },
+      down() {
+        assert.equal(pointer, sourceEl);
+        graph.isMouseDown = true;
+        handler.first = {};
+        handler.previous = { cell: sourcePort.FCell };
+      },
+      up() {
+        if (marker.validState?.cell === targetPort.FCell && pointer === targetEl) {
+          const previous = links.find(edge => edge.FTargetPort === targetPort);
+          if (previous) links.splice(links.indexOf(previous), 1);
+          links.push({ FGuid: 'new-link', FSourcePort: sourcePort, FTargetPort: targetPort,
+            FCell: { source: sourcePort.FCell, target: targetPort.FCell } });
+        }
+        graph.isMouseDown = false;
+        handler.reset();
+      },
+    });
+  }
   const page = {
     async evaluateHandle(code) {
       const dispatch = runInNewContext(code, globals);
       return { evaluate: async (fn, args) => structuredClone(await fn(dispatch, args)), async dispose() {} };
     },
-    waitForTimeout(ms) { clock += ms; },
+    waitForTimeout(ms) {
+      clock += ms;
+      finishValidation?.();
+      finishValidation = null;
+    },
     mouse: {
+      ...dragMouse,
       async click(x, y) {
         const element = document.elementFromPoint(x, y);
         const handler = handlers.get(element);
@@ -323,7 +379,8 @@ function scenarioFixture(readOnly = false, twoCards = false, {
   };
   const runtime = createActionRuntime({ ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     now: () => clock, execute: code => runInNewContext(code, { Date: globals.Date })(page), onRecord: record => journal.push(record) });
-  return { runtime, journal, clickedReferences, otherId, confirmations: () => confirmations, onScenario: () => controller.Node.data.node === workflow };
+  return { runtime, journal, clickedReferences, otherId, confirmations: () => confirmations,
+    onScenario: () => controller.Node.data.node === workflow, targetMoved: () => targetMoved };
 }
 
 test('reads REST consumers alongside a native inheritance line on a read-only scenario', async () => {
@@ -342,6 +399,20 @@ test('reads REST consumers alongside a native inheritance line on a read-only sc
     [['free', 'free', null], ['target', 'occupied', 'ref']]);
   assert.doesNotMatch(JSON.stringify(result), /demo-value|example\.invalid\/private/);
   assert.doesNotMatch(JSON.stringify(f.journal), /demo-value|example\.invalid\/private|"canvas_label"|"label"/);
+});
+
+test('links REST consumers after asynchronous validation moves the target port', async t => {
+  for (const [action, target_node_id] of [['link_consumer', 'free'], ['replace_consumer_link', 'target']]) {
+    await t.test(action, async () => {
+      const { runtime, targetMoved } = scenarioFixture(false, false, { dragTarget: target_node_id });
+      const result = await runtime.runStudioOp(op(), { ...scope, action, target_node_id, source_node_id: 'derived' });
+      assert.equal(targetMoved(), true, 'native validation moved the target during the drag');
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+      assert.equal(result.output.source_node_id, 'derived');
+      assert.equal(result.output.link_id, 'new-link');
+      assert.equal(result.output.package_saved, false);
+    });
+  }
 });
 
 test('force-delete removes only the newly orphaned reference under the native ModelForm mask', async () => {
@@ -397,6 +468,39 @@ test('masks credential query values and fragments in derived URL receipts', asyn
         assert.deepEqual(url.searchParams.getAll(name), ['[redacted]'], action + ': ' + name);
       assert.equal(url.searchParams.get('page'), '1');
       assert.equal(decodeURIComponent(url.hash), '#[redacted]');
+    }
+  }
+});
+
+test('masks REST matrix parameters, authorization schemes and token values in derived receipts', async () => {
+  const origin = 'https://example.invalid';
+  const base = origin + '/api/:code';
+  const fixtureSuffix = 'fixture'.repeat(3);
+  const cases = [
+    [origin + '/v1;authKey=fixture-val/items', origin + '/'],
+    [origin + '/v1;my_key=fixture-val/items', origin + '/'],
+    [origin + '/items?q=Bearer%20fixture-bearer&page=1#Bearer%20abc123',
+      origin + '/items?q=[redacted]&page=1#[redacted]'],
+    [base + '?q=Bearer%20~synthetic-tilde-token#Bearer%20~synthetic-tilde-token', base + '?q=[redacted]#[redacted]'],
+    [base + '?q=Basic%20synthetic~value#Bearer%20~synthetic-fragment', base + '?q=[redacted]#[redacted]'],
+    [base + '?q=Basic%20synthetic~value#Basic%20~synthetic-fragment', base + '?q=[redacted]#[redacted]'],
+    [base + '?code=fixture-code&authKey=fixture-key&q=Bearer%20fixture-bearer&q=plain'
+      + '&basic=Basic%20fixture-basic&client=sk-' + fixtureSuffix + '&git=glpat-' + fixtureSuffix
+      + '#ghp_' + fixtureSuffix,
+    base + '?code=[redacted]&authKey=[redacted]&q=[redacted]&q=plain'
+      + '&basic=[redacted]&client=[redacted]&git=[redacted]#[redacted]'],
+    [base + ';code=fixture-matrix', origin + '/'],
+  ];
+  for (const [derivedUrl, expected] of cases) {
+    for (const action of ['read_derived', 'update_derived', 'cancel_derived']) {
+      const { runtime } = scenarioFixture(false, false, {
+        derivedUrl, responseType: 'application/json; sig=fixture-sig; Basic synthetic~value',
+      });
+      const result = await runtime.runStudioOp(op(), { ...scope, node_id: 'derived', action });
+      assert.equal(result.status, 'SUCCEEDED', action);
+      assert.equal(result.output.settings.base_url, expected, action);
+      assert.equal(result.output.example_url, expected, action);
+      assert.equal(result.output.settings.response_content_type, 'application/json; sig=[redacted]; [redacted]', action);
     }
   }
 });
