@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { findStudioOp } from '../lib/studio-ops/registry.mjs';
+import { createReadStream } from 'node:fs';
 import { copyFile, mkdtemp, readdir, readFile, rm, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import { runInNewContext } from 'node:vm';
 import { createActionRuntime } from '../lib/executor.mjs';
 import { createStudioFixture } from './support/studio-fixture.mjs';
@@ -68,7 +70,7 @@ test('switches mode, reports current form position after a pivot click, and read
   assert.equal((await f.success({ action: 'read', mode: 'table' })).mode, 'table');
 });
 
-test('out-of-range goto preserves the open Form and reports a changed cell', async () => {
+test('out-of-range goto restores the open Form and allows the next read', async () => {
   const f = fixture(4);
   const cell = { row_index: 0, col_index: 0 };
   await f.success({ action: 'navigate', step: 'goto', record_index: 3, cell });
@@ -84,11 +86,14 @@ test('out-of-range goto preserves the open Form and reports a changed cell', asy
 
   const nextCell = { row_index: 1, col_index: 0 };
   const changedCell = await f.run({ ...goto, cell: nextCell });
-  assert.equal(changedCell.status, 'AMBIGUOUS', JSON.stringify(changedCell));
+  assert.equal(changedCell.status, 'NOT_APPLIED', JSON.stringify(changedCell));
   assert.equal(changedCell.error?.code, 'CUBE_DETAIL_RANGE');
-  assert.equal(changedCell.effect_possible, true);
+  assert.equal(changedCell.effect_possible, false);
   assert.equal(changedCell.cleanup_complete, true);
-  assert.deepEqual(f.gestures().slice(before), ['pivot_1_0']);
+  assert.ok(f.cubeOpen());
+  const restored = await f.success({ action: 'read' });
+  assert.deepEqual(restored.cell, cell);
+  assert.equal(restored.record_index, 3);
 });
 
 for (const initial of ['form', 'table', 'disabled']) {
@@ -256,38 +261,45 @@ test('inspect recovers a lost export reply without downloading again and unblock
   assert.equal((await f.success({ action: 'read' })).mode, 'form');
 });
 
-test('refusing an oversized export reports whether the Cube detail panel changed', async t => {
+test('refusing an oversized export restores the Cube detail panel', async t => {
   const artifacts = await mkdtemp(join(tmpdir(), 'cube-detail-'));
   t.after(() => rm(artifacts, { recursive: true, force: true }));
   const f = fixture(4, artifacts, true, { oversized: true });
-  for (const [mode, status, effectPossible] of [['table', 'NOT_APPLIED', false], ['form', 'AMBIGUOUS', true]]) {
+  for (const mode of ['table', 'form']) {
     const result = await f.run({ action: 'export', mode, format: 'html' });
     assert.equal(result.error?.code, 'CUBE_EXPORT_INVALID_SIGNATURE');
-    assert.equal(result.status, status);
-    assert.equal(result.effect_possible, effectPossible);
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.effect_possible, false);
     assert.equal(result.cleanup_complete, true);
     assert.equal(Object.hasOwn(result, 'panelMutated'), false);
     assert.deepEqual(await readdir(join(artifacts, 'cube-exports')), []);
   }
   assert.equal(f.gestures().filter(id => id === 'dtForm').length, 1);
+  assert.equal((await f.success({ action: 'read' })).mode, 'table');
 });
 
-test('refusing an oversized export reports the new cell in the open Form as an effect', async t => {
-  const artifacts = await mkdtemp(join(tmpdir(), 'cube-detail-'));
-  t.after(() => rm(artifacts, { recursive: true, force: true }));
-  const f = fixture(4, artifacts, true, { oversized: true });
-  await f.success({ action: 'navigate', step: 'goto', record_index: 3, cell: { row_index: 0, col_index: 0 } });
-  const before = f.gestures().length;
+for (const mode of ['form', 'table']) {
+  test(`refusing an oversized ${mode} export restores the open Form selection and allows the next read`, async t => {
+    const artifacts = await mkdtemp(join(tmpdir(), 'cube-detail-'));
+    t.after(() => rm(artifacts, { recursive: true, force: true }));
+    const f = fixture(4, artifacts, true, { oversized: true });
+    const cell = { row_index: 0, col_index: 0 };
+    await f.success({ action: 'navigate', step: 'goto', record_index: 3, cell });
 
-  const cell = { row_index: 1, col_index: 0 };
-  const result = await f.run({ action: 'export', format: 'html', cell, return_to_scenario: false });
-  assert.equal(result.error?.code, 'CUBE_EXPORT_INVALID_SIGNATURE');
-  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
-  assert.equal(result.effect_possible, true);
-  assert.equal(result.cleanup_complete, true);
-  assert.deepEqual(await readdir(join(artifacts, 'cube-exports')), []);
-  assert.deepEqual(f.gestures().slice(before).filter(id => id.startsWith('pivot_') || id === 'crumb'), ['pivot_1_0']);
-});
+    const result = await f.run({ action: 'export', format: 'html', mode,
+      cell: { row_index: 1, col_index: 0 }, return_to_scenario: false });
+    assert.equal(result.error?.code, 'CUBE_EXPORT_INVALID_SIGNATURE');
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.effect_possible, false);
+    assert.equal(result.cleanup_complete, true);
+    assert.deepEqual(await readdir(join(artifacts, 'cube-exports')), []);
+    assert.ok(f.cubeOpen());
+    const restored = await f.success({ action: 'read' });
+    assert.equal(restored.mode, 'form');
+    assert.deepEqual(restored.cell, cell);
+    assert.equal(restored.record_index, 3);
+  });
+}
 
 const workbook = new URL('../../../../docs/node-development/nodes/imports-excel/acceptance/excel-import-binding/data/sales-a.xlsx',
   import.meta.url);
@@ -445,17 +457,27 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true,
     control(toolbar, form ? 'b.s' : 'btnExport', {
       showMenu: () => { exportMenu.el.dom.style.display = 'block'; }, menu: { el: exportMenu.el, hide },
     });
-    for (const [id, format, saveAs] of [
-      ['mn.ch', 'XLSX', path => copyFile(workbook, path)],
+    const html = '<!DOCTYPE html><html><title>Detail</title><table></table></html>';
+    const oversizedLength = 25 * 1024 * 1024 + 1;
+    for (const [id, format, saveAs, stream] of [
+      ['mn.ch', 'XLSX', path => copyFile(workbook, path), () => createReadStream(workbook)],
       ['mn.ch-1', 'HTML', async path => {
-        await writeFile(path, '<!DOCTYPE html><html><title>Detail</title><table></table></html>');
-        if (oversized) await truncate(path, 25 * 1024 * 1024 + 1);
-      }],
+        await writeFile(path, html);
+        if (oversized) await truncate(path, oversizedLength);
+      }, () => Readable.from((function* () {
+        yield Buffer.from(html);
+        if (oversized) {
+          const chunk = Buffer.alloc(1024 * 1024);
+          for (let remaining = oversizedLength - Buffer.byteLength(html); remaining > 0; remaining -= chunk.length) {
+            yield chunk.subarray(0, remaining);
+          }
+        }
+      })())],
     ]) control(exportMenu.el.dom, nativeExportIds ? id : format, {
       xtype: 'menucheckitem', isXType: t => ['menucheckitem', 'menuitem'].includes(t), text: 'Экспорт в ' + format,
     }, () => {
       hide();
-      download({ saveAs, failure: async () => null, delete: async () => {} });
+      download({ saveAs, createReadStream: stream, failure: async () => null, delete: async () => {} });
     });
   }
 
@@ -696,6 +718,7 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true,
     });
   };
   return { run, runtime, gestures: () => [...history],
+    cubeOpen: () => controller.FController === viewsModel && viewsModel.FActiveViewGuid === guid,
     async success(patch) {
       const result = await run(patch);
       assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));

@@ -14,6 +14,7 @@ import { normalizeCubeHeaderId } from './visualizer-cube-layout-helpers.mjs';
 import { tableFilter } from './visualizer-table-helpers.mjs';
 import { editFormat, formatKeys } from './visualizer-table-layout-helpers.mjs';
 import { detailRecordsSurface } from './visualizer-cube-detail-records-browser.mjs';
+import { downloadDetailRecords } from './visualizer-cube-detail-records-export.mjs';
 import { resolveDetailCell, readDetailPage, editDetailSort, editDetailFormat } from './visualizer-cube-detail-records-helpers.mjs';
 import { USER_PREVIEW_WIRE_BUDGET } from '../user-preview-budget.mjs';
 const key = 'visualizer.cube.detail_records';
@@ -102,7 +103,7 @@ const surface = `(rt,state) => (${createCubeSurface})(rt,state,ctx =>
   (${detailRecordsSurface})(ctx,${resolveDetailCell},${normalizeCubeHeaderId},${readDetailPage},
     ${editDetailSort},${editDetailFormat},(${tableFilter})().search,${editFormat},${JSON.stringify(formatKeys)}))`;
 const extras = [surface, openCubeCard, selectCubeCard, makeStudioReceipt, boundCubeReceipt, trimReceipt,
-  downloadCubeExport, USER_PREVIEW_WIRE_BUDGET, refusals];
+  downloadDetailRecords, downloadCubeExport, cubeExportMaxSize, USER_PREVIEW_WIRE_BUDGET, refusals];
 function normalize(request) {
   const { action, cell, cell_path, mode, enabled, show_row_number, show_record_number, wrap_headers } = request;
   if (!byAction[action] || Object.keys(request).some(k => !(Object.hasOwn(common, k) || k === 'action' || Object.hasOwn(byAction[action], k)))
@@ -207,9 +208,11 @@ function trimReceipt(output) {
   output.cols_truncated = true;
   return true;
 }
-async function runDetailRecords(page, task, runtime, poll, evaluate, surface, open, select, receipt, bound, trim, download, budget, codes) {
+async function runDetailRecords(page, task, runtime, poll, evaluate, surface, open, select, receipt, bound, trim,
+  download, downloadCube, maxSize, budget, codes) {
   const q = task.parameters;
   let port, view, opened = false, alreadyOpen = false, returned = false, stage, editor, originalPanel;
+  let originalSelection;
   let panelChanged = false, selectionChanged = false, actionChanged = false;
   const inspect = (step, arg) => {
     stage = step;
@@ -278,6 +281,7 @@ async function runDetailRecords(page, task, runtime, poll, evaluate, surface, op
     opened = true;
     const targetCell = await wait('resolve_cell');
     originalPanel = await wait('panel_state');
+    if (alreadyOpen) originalSelection = await wait('selection_state');
     await setEnabled(q.enabled !== false);
     if (q.enabled !== false) {
       await setMode(q.mode ?? (q.action === 'navigate' ? 'form' : ['sort', 'search'].includes(q.action) ? 'table' : null));
@@ -360,8 +364,10 @@ async function runDetailRecords(page, task, runtime, poll, evaluate, surface, op
     }
     if (q.action === 'export') {
       editor = 'export';
-      Object.assign(payload, await download(page, task, { click, wait, mouse, markEffect }, view));
-      if (payload.refusal) throw Error(payload.refusal);
+      const result = await download(page, task, { click, wait, mouse, markEffect }, view, downloadCube, maxSize);
+      if (result.oversized) actionChanged = false;
+      if (result.refusal) throw Error(result.refusal);
+      Object.assign(payload, result);
       await wait('editor_closed', editor);
       editor = null;
     }
@@ -383,18 +389,32 @@ async function runDetailRecords(page, task, runtime, poll, evaluate, surface, op
         if (close.point) await mouse(close.point);
         await wait('editor_closed', editor, true);
       }
-      const restorePanel = panelChanged && !actionChanged;
-      if (restorePanel) {
-        const current = await wait('panel_state', null, true);
-        if (current.mode !== originalPanel.mode) {
-          if (!current.enabled) await setEnabled(true, true);
-          await setMode(originalPanel.mode, true);
+      if (!actionChanged && (panelChanged || selectionChanged)) {
+        if (panelChanged) {
+          const current = await wait('panel_state', null, true);
+          if (current.mode !== originalPanel.mode) {
+            if (!current.enabled) await setEnabled(true, true);
+            await setMode(originalPanel.mode, true);
+          }
+          await setEnabled(originalPanel.enabled, true);
+          await wait('panel_state', originalPanel, true);
         }
-        await setEnabled(originalPanel.enabled, true);
-        await wait('panel_state', originalPanel, true);
+        if (originalSelection) {
+          const { cell, record_index } = originalSelection;
+          if (cell) await click('restore_cell', cell, false, true);
+          if (cell && originalPanel.enabled && originalPanel.mode !== 'statistics') {
+            await wait('detail_ready', { ...cell, restoring: true }, true);
+          }
+          const restored = await wait('selection_state', { cell }, true);
+          if (record_index !== restored.record_index) {
+            if (record_index === null) throw Error(task.uncertain);
+            await wait('goto_record', record_index, true);
+            await wait('record_ready', record_index, true);
+          }
+        }
+        selectionChanged = panelChanged = false;
       }
       if (opened && !alreadyOpen && !returned) await back();
-      if (restorePanel) panelChanged = false;
     } catch {
       clean = false;
     }
