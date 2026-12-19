@@ -17,10 +17,10 @@ const testErrors = {
   database_not_found: /database "[^"]*" does not exist|база данных [^\n]+ не существует/i,
   missing_login: /no postgresql user name specified|не указано имя пользователя|role "" does not exist/i,
   ssl_key_mismatch: /key values mismatch|private key[^\n]*mismatch|does not match the certificate/i,
-  ssl_file_missing: /(?=[^\n]*(?:certificate|private key|\bca\b|сертификат|ключ))(?=[^\n]*(?:no such file|файл не найден|cannot open|не существует))/i,
+  ssl_file_missing: /(?=[^\n]*(?:certificate|private key|\bca\b|сертификат|ключ))(?=[^\n]*(?:no such file|файл не найден|cannot open|не существует))|файл [^\n]+ не найден/i,
   ssl_key_password_required: /bad decrypt|wrong password|pass phrase|pem[^\n]*decrypt/i,
-  ssl_unavailable: /does not support ssl|не поддерживает ssl|ssl is not enabled/i,
-  ssl_cert_verify_failed: /certificate verify failed|ip address mismatch|hostname|self.signed|unknown ca|ssl certificate/i,
+  ssl_unavailable: /does not support ssl|не поддерживает ssl|ssl is not enabled|ssl connection is not allowed/i,
+  ssl_cert_verify_failed: /certificate verify failed|ip address mismatch|hostname|self.signed|unknown ca|ssl certificate|failed to verify ssl connection|x509_v error|unable to get local issuer certificate/i,
   auth_failed: /password authentication failed|no password supplied|authentication failed|\bscram\b|\bmd5\b/i,
   timeout: /\btimeout\b|timed out|истекло время/i,
   connection_refused: /connection refused|could not connect to server|econnrefused/i,
@@ -292,9 +292,8 @@ async function runPostgres(page, task, runtime, poll, _evaluate, surface, receip
       if (tls.use_ssl === true) await edit('use_ssl', true);
       for (const [name, value] of Object.entries(tls)) if (name !== 'use_ssl') await edit(name, value);
       if (tls.use_ssl === false) await edit('use_ssl', false);
-      const useSSL = (await wait(() => dispatch('field', 'use_ssl'))).value;
       await gesture('sslApply');
-      await wait(async () => await dispatch('sslSummary') === useSSL, 2500);
+      await requireState('wizard');
       await gesture('sslOpen');
     }
     const result = await wait(() => dispatch('ssl'));
@@ -325,7 +324,10 @@ async function runPostgres(page, task, runtime, poll, _evaluate, surface, receip
     const autoDialogTitle = appliedDialog && (patch.label_mode ?? before.label_mode) === 'auto';
     if (singleSession && patch.clear_pool) throw Error('clear_pool requires pool mode');
     if (Object.hasOwn(patch, 'label_mode')) await edit('label_mode', patch.label_mode);
-    // The session mode controls whether clear_pool and session_timeout are editable.
+    const leavingSingleSession = before.single_session && !singleSession;
+    const editsSessionTimeout = Object.hasOwn(patch, 'session_timeout');
+    // Apply the timeout while its control is still enabled when returning to pool mode.
+    if (leavingSingleSession && editsSessionTimeout) await edit('session_timeout', patch.session_timeout);
     if (singleSession !== before.single_session) {
       await edit('single_session', singleSession);
       await wait(async () => (await dispatch('field', 'clear_pool'))?.enabled === !singleSession, 2500);
@@ -335,7 +337,7 @@ async function runPostgres(page, task, runtime, poll, _evaluate, surface, receip
       if (['label_mode', 'title', 'single_session', 'session_timeout'].includes(name) || (name === 'clear_pool' && singleSession)) continue;
       await edit(name, name === 'lock_timeout' ? lockTimeout : value);
     }
-    if (Object.hasOwn(patch, 'session_timeout')) await edit('session_timeout', patch.session_timeout);
+    if (!leavingSingleSession && editsSessionTimeout) await edit('session_timeout', patch.session_timeout);
     if (p.connection_dialog) {
       pathState = await pathDialog(p.connection_dialog);
       if (autoDialogTitle) await gesture(['input', 'connection_string'], 'focus');
@@ -356,6 +358,8 @@ async function runPostgres(page, task, runtime, poll, _evaluate, surface, receip
     if (manualTitle !== undefined) expected.title = manualTitle;
     if (Object.hasOwn(patch, 'lock_timeout')) expected.lock_timeout = lockTimeout;
     if (singleSession) expected.clear_pool = false;
+    // The disabled field in the original snapshot masks the saved pool flag.
+    if (leavingSingleSession && !Object.hasOwn(patch, 'clear_pool')) delete expected.clear_pool;
     delete expected.ssl;
     if (p.refresh_title || (expected.label_mode === 'auto' && !Object.hasOwn(patch, 'title'))) delete expected.title;
     if (appliedDialog) {
@@ -402,6 +406,10 @@ async function runPostgres(page, task, runtime, poll, _evaluate, surface, receip
     const button = await wait(() => dispatch('inspector'));
     try {
       if (!button.pressed) await gesture('inspectorToggle');
+      const properties = await wait(async () => await dispatch('properties') ??
+        (await control('inspectorExpand') ? 'expand' : null));
+      if (properties !== 'expand') return properties;
+      await gesture('inspectorExpand');
       return await wait(() => dispatch('properties'));
     } finally {
       if (!button.pressed && (await dispatch('inspector'))?.pressed) {
@@ -539,6 +547,7 @@ async function runPostgres(page, task, runtime, poll, _evaluate, surface, receip
         if (await control('deactivateNo')) await gesture('deactivateNo');
         if (await control('validationOK')) await gesture('validationOK');
         for (const name of ['sslCancel', 'pathCancel']) if (await control(name)) await gesture(name);
+        if (await control('confirm')) await gesture('confirm');
         if (await dispatch('where') === 'wizard') await close();
         else if (await control('resultOK')) await gesture('resultOK');
         if (failure && attemptedCreate && !committed) {
@@ -630,8 +639,9 @@ function postgresSurface(task, runtime, guid, safeAddress, fields) {
     const wizard = where === 'wizard' ? exact(wizardTid) : null, root = view?.FView?.el?.dom;
     const overlays = ui.classifyOverlays();
     const [dialog] = overlays.dialogs;
+    const maskedRoot = wizard ?? root?.closest?.('.bg-mask-message:not(.x-mask):not(.x-mask-msg)') ?? root;
     const owned = dialog && overlays.dialogs.length === 1 &&
-      !ui.classifyOverlays({ ownedWizard: wizard, expectedModal: dialog }).hasBlockingOverlay;
+      !ui.classifyOverlays({ ownedWizard: maskedRoot, expectedModal: dialog }).hasBlockingOverlay;
     const form = owned && ui.native(dialog), title = form?.cfg?.title ?? form?.title;
     const sslForm = wizard && form?.$className === 'bg.wizards.connection.view.SSLParamsForm' &&
       dialog === exact(wizardTid + ';SSLParamsForm') && title === 'Настройки SSL';
@@ -646,7 +656,8 @@ function postgresSurface(task, runtime, guid, safeAddress, fields) {
       (promptAddress === submission.connectionString || promptAddress === '') &&
       ui.native(within(dialog, 'edtPassword'))?.inputType === 'password' &&
       ui.text(within(dialog, 'btnCancel')) === 'Отмена' && ui.text(within(dialog, 'btnApply')) === 'Подключиться';
-    const messageBox = form && messageBoxTid.test(tid(dialog));
+    const messageBox = form && (messageBoxTid.test(tid(dialog) ?? '') ||
+      ui.all('[data-tid]', dialog).some(el => /^msgbox(?:-\d+)?;tlb(?:;|$)/.test(tid(el))));
     const error = messageBox && form === errorBox() && submission && form.cfg !== submission.error && title === 'Loginom ' + task.build;
     const message = ui.text(form?.msg?.el?.dom ?? dialog);
     const passed = messageBox && form === globalThis.Ext.Msg && submission?.button === 'btnTestConnection' &&
@@ -702,8 +713,12 @@ function postgresSurface(task, runtime, guid, safeAddress, fields) {
       if (where === 'list' && !overlays.hasBlockingOverlay && submission?.button === 'btnDone') return 'list';
       if (!wizard || (overlays.hasBlockingOverlay && !validationModal)) return null;
       const invalid = fields.common.filter(name => {
-        const cmp = ui.native(field(name));
-        return enabled(cmp) && (cmp.isValid?.() === false || cmp.getActiveErrors?.()?.length > 0);
+        const el = field(name), cmp = ui.native(el);
+        if (!enabled(cmp)) return false;
+        if (cmp.isValid?.() === false || cmp.getActiveErrors?.()?.length > 0) return true;
+        const container = el.closest('.propedit, .x-form-item');
+        return container && ui.all('.x-form-invalid-icon[data-errorqtip], .x-form-error-msg[data-errorqtip]', container)
+          .some(icon => icon.getAttribute('data-errorqtip')?.trim());
       });
       return invalid.length || validationModal ? { fields: invalid, modal: Boolean(validationModal) } : null;
     }
@@ -758,7 +773,6 @@ function postgresSurface(task, runtime, guid, safeAddress, fields) {
         const server = fieldState('server')?.value, database = fieldState('database')?.value;
         return safeAddress(server) && safeAddress(database) ? { server, database } : null;
       }
-      if (phase === 'sslSummary' && wizard) return sslSummary();
       if (phase === 'ssl' && sslForm) {
         const data = snapshot(fields.ssl);
         if (!data) return null;
@@ -842,22 +856,31 @@ function postgresSurface(task, runtime, guid, safeAddress, fields) {
       Boolean(element.matches('.bg-icon-connection_' + value) || ui.all('.bg-icon-connection_' + value, element).length);
     if (phase === 'control' && value === 'row') return ownedRow && selector(element);
     const inspectorButton = within(root, 'ConnectionsViewWizard;btnShowDescription');
-    if (inspectorButton && ['inspector', 'properties', 'inspectorToggle'].includes(phase === 'control' ? value : phase)) {
+    if (inspectorButton && ['inspector', 'properties', 'inspectorToggle', 'inspectorExpand'].includes(phase === 'control' ? value : phase)) {
       const selected = ext.GetSelectedGridRecords(list);
       if (selected?.length !== 1 || selected[0] !== record) return null;
       const pressed = inspectorButton.classList.contains('x-btn-pressed');
       if (phase === 'inspector') return { pressed };
-      if (phase === 'control') return selector(inspectorButton);
+      if (phase === 'control' && value === 'inspectorToggle') return selector(inspectorButton);
       const tree = within(root, 'PropertyInspector;trpInspector');
       if (!pressed || !ui.visible(tree)) return null;
       const name = 'Настройка кавычек';
-      const cell = within(tree, 'DisplayValue_PostgreSQL>Подключение>Настройки_подключения_к_БД>Настройка_кавычек');
-      if (ui.visible(cell)) return { quote_setting: ui.text(cell) };
+      const branch = 'DisplayValue_PostgreSQL>Подключение>Настройки_подключения_к_БД';
+      const cell = within(tree, branch + '>Настройка_кавычек');
+      if (phase === 'control') {
+        if (cell) return null;
+        const branchCell = within(tree, branch), row = branchCell?.closest('tr');
+        if (!row || row.getAttribute('aria-expanded') === 'true' || row.closest('.x-grid-tree-node-expanded')) return null;
+        const expander = ui.one(ui.all('.x-tree-expander', row));
+        const anchor = selector(branchCell);
+        return expander && anchor ? `tr:has(${anchor}) .x-tree-expander` : null;
+      }
+      if (cell) return { quote_setting: ui.text(cell) };
       const cmp = ui.native(tree), matches = [];
       const rootNode = cmp?.getStore?.()?.getRoot?.() ?? cmp?.getRootNode?.();
       rootNode?.cascadeBy?.(node => {
         if (node.get('text') === name || node.get('name') === name) {
-          const value = node.get('displayValue') ?? node.get('value');
+          const value = node.get('DisplayValue') ?? node.get('displayValue') ?? node.get('TuneValue') ?? node.get('value');
           if (typeof value === 'string') matches.push(value);
         }
       });
