@@ -110,7 +110,7 @@ test('passive reads preserve state and use the exact store indicator indices', a
   assert.equal(ui.calculations(), 0);
 });
 
-test('configure uses technical names, supports zero fields, and verifies Apply and Cancel', async () => {
+test('configure uses technical names, supports zero fields, and verifies Apply', async () => {
   const ui = qualityFixture({ready: true});
   const extra = ['qvitUniqueCount', 'qvitMin', 'qvitMax', 'qvitMean', 'qvitMedian'];
   const indicators = Object.fromEntries(extra.map(id => [id, true]));
@@ -125,10 +125,6 @@ test('configure uses technical names, supports zero fields, and verifies Apply a
   assert.equal(changed.settings.iqr_outlier, 2);
   assert.equal(changed.settings.max_nulls_percent, 100);
 
-  const canceled = succeeded(await ui.run({
-    action: 'configure', max_nulls_percent: 0, discard_dialog: true,
-  })).output;
-  assert.equal(canceled.settings.max_nulls_percent, 100);
   assert.equal(ui.calculations(), 0);
 
   const zero = succeeded(await ui.run({action: 'configure', selected_fields: []})).output;
@@ -161,6 +157,32 @@ test('reads and applies settings with the quality settings tab unrendered', asyn
   const expected = {...before, ...changes, indicators: {...before.indicators, ...changes.indicators}};
   assert.deepEqual(edited, expected);
   assert.deepEqual(succeeded(await ui.run({action: 'read', include_settings: true})).output.settings, expected);
+});
+
+test('preserves applied indicators through settings readback, passive reads and unchanged configure', async () => {
+  const ui = qualityFixture({ready: true});
+  const params = {action: 'configure', indicators: {qvitMean: true}, calculate: false};
+  const configured = succeeded(await ui.run(params));
+  assert.equal(configured.output.settings.indicators.qvitMean, true);
+  const read = succeeded(await ui.run({action: 'read', include_settings: true}));
+  assert.equal(read.output.settings.indicators.qvitMean, true);
+  assert.equal(read.effect_possible, false);
+  const unchanged = succeeded(await ui.run(params));
+  assert.equal(unchanged.output.settings.indicators.qvitMean, true);
+  assert.equal(unchanged.effect_possible, false);
+  assert.equal(ui.indicatorRejects(), 0);
+});
+
+test('discards indicator and threshold edits with one Cancel and confirms the previous values', async () => {
+  const ui = qualityFixture({ready: true});
+  const discarded = succeeded(await ui.run({
+    action: 'configure', indicators: {qvitMean: true}, max_nulls_percent: 0, discard_dialog: true,
+  }));
+  assert.equal(discarded.output.settings.indicators.qvitMean, false);
+  assert.equal(discarded.output.settings.max_nulls_percent, 50);
+  assert.equal(discarded.output.ready, true);
+  assert.equal(discarded.effect_possible, false);
+  assert.equal(ui.indicatorRejects(), 1);
 });
 
 test('reads, views and inspects filtered result tabs backed by the complete overview store', async () => {
@@ -200,6 +222,28 @@ test('sorts and clears custom Studio sorters in both ChainedStore tabs', async (
     assert.equal(cleared.sort, null);
   }
 });
+
+test('reads the sort result and reuses the card after Studio leaves unmasked containers marked', async () => {
+  const ui = qualityFixture({ready: true, chainedTabs: true, staleMasksOnSort: true});
+  succeeded(await ui.run({action: 'view', tab: 'continuous', sort: {column: 'qvitMean', direction: 'asc'}}));
+  const {view_layout} = succeeded(await ui.run({
+    action: 'view', tab: 'discrete', sort: {column: 'qvitNullCount', direction: 'desc'},
+  })).output;
+  assert.deepEqual(view_layout.sort, {column: 'qvitNullCount', direction: 'desc'});
+  const {output} = succeeded(await ui.run({action: 'read', return_to_scenario: true}));
+  assert.equal(output.active_tab, 'discrete');
+  assert.equal(ui.onGraph(), true);
+});
+
+for (const mask of ['viewsRoot', 'root', 'message']) {
+  test(`keeps an active ${mask} mask blocking even with the container markers`, async () => {
+    const ui = qualityFixture({ready: true, activeContainerMask: mask});
+    const result = await ui.run({action: 'view', tab: 'discrete'});
+    assert.equal(result.status, 'NOT_APPLIED');
+    assert.equal(result.error.message, 'VISUALIZER_PREFLIGHT (stage=target)');
+    assert.equal(result.effect_possible, false);
+  });
+}
 
 test('view switches units, sorts and clears in Index order, and checks column and panel state', async () => {
   const ui = qualityFixture({ready: true});
@@ -295,7 +339,7 @@ test('confirms a detail search miss and closes both the toast and the menu', asy
   assert.equal(result.cleanup_complete, true);
 });
 
-test('refuses unavailable detail modes before selecting a field or opening the panel', async () => {
+test('opens the default table with a hidden, uninitialized mode selector and refuses other modes', async () => {
   const ui = qualityFixture({ready: true, hiddenPreviewType: true});
   for (const detail_mode of ['form', 'statistics']) {
     const result = await ui.run({action: 'inspect', field: 'Text', metric: 'qvitNullCount', detail_mode});
@@ -309,8 +353,11 @@ test('refuses unavailable detail modes before selecting a field or opening the p
   const {output} = succeeded(await ui.run({action: 'read'}));
   assert.equal(output.active_tab, 'summary');
   assert.equal(output.detail_open, false);
-  const table = succeeded(await ui.run({action: 'inspect', detail_mode: 'table'})).output;
+  const table = succeeded(await ui.run({
+    action: 'inspect', field: 'Text', metric: 'qvitNullCount', detail_mode: 'table',
+  })).output;
   assert.equal(table.detail.mode, 'table');
+  assert.equal(ui.detailMenuOpens(), 0);
 });
 
 test('refuses to disable both detail number columns before making changes', async () => {
@@ -587,7 +634,7 @@ function qualityFixture({
   stallCalculation = false, failCalculation = false, overviewMask = false, extraMask,
   detailValues = [null], bufferedDetail, managedDetail = false, failDetailMode = false, stuckDetailMenu = false,
   failSearch, searchMiss = false, stallReturn = false, deferredSettings = false, chainedTabs = false, overviewTotal, offsetTabs = false,
-  customSorters = false, hiddenPreviewType = false,
+  customSorters = false, hiddenPreviewType = false, staleMasksOnSort = false, activeContainerMask,
 } = {}) {
   const ui = createStudioFixture();
   const {document, controller, workflow, workspaceContext, addElement, components, prepReceipt} = ui;
@@ -603,8 +650,18 @@ function qualityFixture({
   node.FPorts = [{FCollection: [output]}];
   prepReceipt.qualityTarget = {node, output, socket, outputTid: prefix + ';Graph;Source;' + request.output_port};
   const viewsTid = prefix + ';ViewsForm';
-  const viewsRoot = addElement(document.body, 'div', {tid: viewsTid});
-  const root = addElement(viewsRoot, 'div', {tid: viewsTid + ';QualityView'});
+  const viewsRoot = addElement(document.body, 'div', {
+    tid: viewsTid, ext: {isMasked: () => activeContainerMask === 'viewsRoot'},
+  });
+  const root = addElement(viewsRoot, 'div', {
+    tid: viewsTid + ';QualityView', ext: {isMasked: () => activeContainerMask === 'root'},
+  });
+  const markContainers = () => {
+    viewsRoot.classList.add('bg-mask-message');
+    root.classList.add('bg-mask-message');
+  };
+  if (activeContainerMask) markContainers();
+  if (activeContainerMask === 'message') addElement(root, 'div', {className: 'x-mask-msg'});
   let x = 20;
   const el = (parent, tid, props = {}, activate) => {
     const element = addElement(parent, 'div', {tid, ext: props});
@@ -694,6 +751,7 @@ function qualityFixture({
     sort: direction => {
       assert.equal(tabFrames, 0, 'sort must wait for the tab to move onscreen');
       grids[tab].sort(key, direction);
+      if (staleMasksOnSort && tab === 'discrete') markContainers();
     },
   });
   const metricClicks = [], metricScrolls = [];
@@ -845,7 +903,7 @@ function qualityFixture({
       },
     };
   }
-  make(embedded, 'EmbeddedBrowseView;grdData', {
+  make(embedded, viewsTid + ';EmbeddedBrowseView;grdData', {
     ownerCt: managedDetail ? {Controller: {FBrowseViewPagingPanel: browse.FBrowseViewPagingPanel}} : undefined,
     getController: () => viewController,
     getStore: () => detailStore,
@@ -888,15 +946,19 @@ function qualityFixture({
   make(histogram, 'grdHistogram', {getStore: () => store(position?.record === text ? [
     rec({Index: 0, Mark: 'A', RefCount: 2, ValueType: 0}), rec({Index: 1, Mark: '', RefCount: 1, ValueType: 5}),
   ] : [])});
+  let detailMenuOpens = 0;
   const makeMode = (key, modes, parent) => {
     const menuEl = addElement(document.body, 'div', {className: 'x-menu'});
     menuEl.style.display = 'none';
     const menu = {el: {dom: menuEl}, hide: () => {
       if (!stuckDetailMenu || key !== 'btnPreviewType') menuEl.style.display = 'none';
     }};
-    let selected;
+    let selected = null;
     const cmp = makeButton(key, undefined, parent, {
-      showMenu: () => {menuEl.style.display = '';},
+      showMenu: () => {
+        if (key === 'btnPreviewType') detailMenuOpens++;
+        menuEl.style.display = '';
+      },
       getActiveItem: () => selected,
       getMenu: () => menu,
     });
@@ -906,7 +968,7 @@ function qualityFixture({
         selected = menuItem;
         menu.hide();
       }, menuEl, {getItemId: () => item});
-      selected ??= menuItem;
+      if (key !== 'btnPreviewType' || !hiddenPreviewType) selected ??= menuItem;
     }
     return cmp;
   };
@@ -918,6 +980,8 @@ function qualityFixture({
     ...Object.values(QUALITY.thresholds).map((id, i) => [id, [3, 5, 1.5, 3, 50][i]]),
     ['rbDetectSko', true], ['rbDetectQuartile', false],
   ]);
+  const committedIndicators = new Map([...saved].filter(([key]) => key.startsWith('cntIndicators;')));
+  let indicatorRejects = 0;
   let dialog;
   items.btnIndicatorsSettings = makeButton('btnIndicatorsSettings', () => {
     const controls = new Map();
@@ -945,11 +1009,17 @@ function qualityFixture({
     const close = () => {dialog.remove(); x = 740;};
     x = 740;
     makeButton('btnApply', () => {
-      for (const [key, value] of working) saved.set(key, value);
-      base.SetReadyFlag(false);
+      if ([...working].some(([key, value]) => saved.get(key) !== value)) {
+        for (const [key, value] of working) saved.set(key, value);
+        base.SetReadyFlag(false);
+      }
       close();
     }, dialog);
-    makeButton('btnCancel', close, dialog);
+    makeButton('btnCancel', () => {
+      for (const [key, value] of committedIndicators) saved.set(key, value);
+      indicatorRejects++;
+      close();
+    }, dialog);
   });
   const graph = addElement(document.body, 'div', {tid: prefix + ';ModelForm;cmpDiagram'});
   const nodeTid = prefix + ';Graph;Source';
@@ -1020,7 +1090,8 @@ function qualityFixture({
   });
   let operation = 0;
   return {text, socket, model, viewGuid, otherGuid, metricClicks, metricScrolls,
-    calculations: () => calculations, searches: () => searches,
+    calculations: () => calculations, searches: () => searches, indicatorRejects: () => indicatorRejects,
+    detailMenuOpens: () => detailMenuOpens,
     detailMenuOpen: () => items.btnPreviewType.getMenu().el.dom.style.display !== 'none',
     searchOverlaysOpen: () => searchFeedback?.isConnected === true || searchMenu.style.display !== 'none',
     onGraph: () => graph.style.display !== 'none',

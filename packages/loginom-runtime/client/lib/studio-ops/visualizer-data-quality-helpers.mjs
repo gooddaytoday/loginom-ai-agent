@@ -173,9 +173,12 @@ export async function qualityCardSurface(rt, {task, step, arg, port, view}, oper
     && !base.FCalculating && mask.matches('.x-mask:not(.x-mask-msg)') && !rt.text(mask)
     && root.contains(mask) && (mask.closest('.grid-quality-overview.empty-mask')
       || tag(mask.parentElement).endsWith(';grdOverviewFields;grd-1'));
+  const isUnmaskedContainer = mask => (mask === root || mask === viewsRoot)
+    && mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)')
+    && !native(mask)?.isMasked?.();
   const overlays = options => {
     const overlay = classifyOverlays(options);
-    const blockingMasks = overlay.blockingMasks.filter(mask => !isEmptyOverviewMask(mask));
+    const blockingMasks = overlay.blockingMasks.filter(mask => !isEmptyOverviewMask(mask) && !isUnmaskedContainer(mask));
     const hasBlockingOverlay = overlay.foreignDialogs.length > 0 || overlay.menus.length > 0
       || blockingMasks.length > 0;
     return {...overlay, blockingMasks, hasBlockingOverlay};
