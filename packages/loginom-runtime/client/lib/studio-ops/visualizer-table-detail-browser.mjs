@@ -127,15 +127,23 @@ export async function detailSurface(rt,state,navigate) {
   const fields=gridColumns.filter(({col})=>base.FBrowseViewColumnsController?.FColumnNames?.includes(col.dataIndex));
   const field_order=fields.map(({col})=>col.dataIndex);
   const systemCount=detail.GetSystemRowCount();
-  const systemKinds=[...(detail.IsRowNoVisible()?['row_number']:[]),...(detail.IsRecNoVisible()?['record_number']:[])];
+  const systemKinds={RowNo:'row_number',RecNo:'record_number'};
   const detailStore=detail.FBrowseViewDataDetailStore;
   const list=open?readCompleteStoreRows(detailStore,{maxItems:10002}):null;
   // This is a local store populated when the panel opens, without a proxy load.
   const records=open?(list.complete?list.items:
     !detailStore?.isLoading?.() && !detailStore?.isBufferedStore && !detailStore?.getRemoteFilter?.()
       && !detailStore?.isFiltered?.() && detailStore?.getRange?.()):[];
-  if (!Array.isArray(records) || open && (records.length!==detailStore.getCount() || systemCount!==systemKinds.length
-    || JSON.stringify(records.slice(systemCount).map(row=>row.data.Name))!==JSON.stringify(field_order))) return null;
+  if (!Array.isArray(records) || open && (records.length!==detailStore.getCount()
+    || !Number.isSafeInteger(systemCount) || systemCount<0 || systemCount>records.length)) return null;
+  const inDetail=row=>row.data.InDetail!==false;
+  const systemRows=records.slice(0,systemCount).filter(inDetail);
+  const fieldRows=records.slice(systemCount).filter(inDetail);
+  const numberRow=systemRows.find(row=>row.data.Name==='RowNo');
+  if (open && (systemRows.some(row=>!Object.hasOwn(systemKinds,row.data.Name))
+    || Boolean(numberRow)!==detail.IsRowNoVisible()
+    || systemRows.some(row=>row.data.Name==='RecNo')!==detail.IsRecNoVisible()
+    || JSON.stringify(fieldRows.map(row=>row.data.Name))!==JSON.stringify(field_order))) return null;
 
   const panel={open,show_labels:Boolean(shown(labelColumn)),show_names:Boolean(shown(nameColumn)),row_count,selected_row};
   if (step==='state') return {...panel,field_order};
@@ -162,23 +170,22 @@ export async function detailSurface(rt,state,navigate) {
   const panelRow=detail.SelectedRow;
   const panelRowMatches=()=>{
     if (!open || !selected) return true;
-    const numberRow=records[systemKinds.indexOf('row_number')];
     const renderedNumber=cellText(cell(detailGrid,numberRow,valueColumn));
     if (renderedNumber!==undefined)
       return [String(selected_row),String(index+1)].includes(renderedNumber.trim());
     if (panelRow===selected || panelRow===selected.data || panelRow===index) return true;
     const rendered=fields.flatMap(({col,part},i)=>{
       const expected=cellText(cell(part,selected,col));
-      const actual=cellText(cell(detailGrid,records[systemCount+i],valueColumn));
+      const actual=cellText(cell(detailGrid,fieldRows[i],valueColumn));
       return expected===undefined || actual===undefined?[]:[expected===actual];
     });
     return rendered.length>0 && rendered.every(Boolean);
   };
   if (!panelRowMatches()) return null;
   if (step==='snapshot') {
-    const rows=records.map((record,i)=>{
+    const rows=[...systemRows,...fieldRows].map((record,i)=>{
       const {Name:name,DisplayName:label}=record.data;
-      const kind=systemKinds[i]??'field';
+      const kind=i<systemRows.length?systemKinds[name]:'field';
       const value=nativeValue(name);
       const el=cell(detailGrid,record,valueColumn);
       const systemColumn=kind==='record_number'
@@ -198,7 +205,7 @@ export async function detailSurface(rt,state,navigate) {
     const target=isDetail?{part:detailGrid,col:valueColumn}
       :field??fields.find(({col})=>col.dataIndex===select?.[1])??fields[0]??gridColumns[0];
     const record=isDetail
-      ? arg.column===undefined?records[0]:records.slice(systemCount).find(row=>row.data.Name===arg.column)
+      ? arg.column===undefined?records.find(inDetail):fieldRows.find(row=>row.data.Name===arg.column)
       : selected??store.getAt(0);
     if (!record || !target) return null;
     const el=cell(target.part,record,target.col);
@@ -246,12 +253,14 @@ export async function detailSurface(rt,state,navigate) {
 
 export async function runTableDetail(page,task,runtime,poll,evaluate,surface,receipt) {
   const q=task.parameters;
+  let browserTask=task;
   let port,view,opened=false,changed=false,returned=false,ownedMenu,dialog=false,stage='target';
   const step=(name,arg)=>{
     stage=name;
-    return evaluate(page,task,runtime,surface,{task,step:name,arg,port,view});
+    return evaluate(page,browserTask,runtime,surface,{task:browserTask,step:name,arg,port,view});
   };
-  const wait=(fn,cleanup=false)=>poll(page,task.deadline-(cleanup?0:5000),fn,{label:'Table details '+stage});
+  const wait=(fn,cleanup=false)=>poll(page,cleanup?browserTask.deadline:task.deadline-5000,fn,
+    {label:'Table details '+stage});
   const get=async(name,arg,cleanup=false)=>{
     const value=await wait(()=>step(name,arg),cleanup);
     if (value.refusal) throw Error(value.refusal);
@@ -432,6 +441,8 @@ export async function runTableDetail(page,task,runtime,poll,evaluate,surface,rec
     return answer;
   } catch (error) {
     const failedStage=stage;
+    // Both polling and the browser-side session check need the cleanup deadline.
+    browserTask={...task,deadline:Math.max(task.deadline,Date.now()+5000)};
     let clean=true;
     try {
       if (dialog && !await step('clear')) {

@@ -62,10 +62,12 @@ export function tableDetailCases(node_id,{view_guid,reopened=false}={}) {
     {id:'detail-format',tool:'dock_visualizer_table_layout',
       args:{...target,action:'format',format:{columns:[{column:'Amount',decimals:0}]}},expected:{package_saved:false}},
     copy('formatted','Amount',1,'grid',{copied_text:'1',is_null:false}),
-    table('zero-filter','filter',{filter:{groups:[[{field:'ID',operator:'>',value:100}]]}},{paging:{row_count:0}}),
-    action('zero-read','read',{}, {open:true,row_count:0,selected_row:null}),
+    table('zero-filter','filter',{filter:{groups:[[{field:'ID',operator:'>',value:100}]]}},
+      {paging:{row_count:0},returned_to_scenario:true}),
+    action('zero-read','read',{}, {open:true,row_count:0,selected_row:null,returned_to_scenario:true}),
     refuse('empty','go_to_row',{row:1},'TABLE_EMPTY'),
-    table('clear-filter','filter',{filter:{clear:true,enabled:false}},{paging:{row_count:5}}),
+    table('clear-filter','filter',{filter:{clear:true,enabled:false}},
+      {paging:{row_count:5},filter:{enabled:false,condition_count:0},returned_to_scenario:true}),
     action('close','configure',{open:false},{open:false}),
   ];
 }
