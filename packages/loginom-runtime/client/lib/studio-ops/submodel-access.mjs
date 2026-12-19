@@ -270,14 +270,20 @@ async function accessStep({task,step,deadline},studioBrowserRuntime) {
     && model?.constructor?.name==='WizardModelComponentForm' && model.FView?.el?.dom===wizardRoot;
   const dialogSelector='[role="dialog"],[role="alertdialog"],.x-window,.bg-dialog,.x-message-box';
   const dialogs=find(dialogSelector).filter(e=>!isInfoToast(e) && !isHiddenOwnedOpenDialog(e,prep));
-  const menus=byTid('mn');
+  const menus=find('[data-tid="mn"],[data-tid^="mn-"]')
+    .filter(e=>/^mn(?:-\d+)?$/.test(e.getAttribute('data-tid')??''));
   const popup=mod && record?.openRequested && one(dialogs.filter(e=>{
     const native=component(e), dialog=native?.Controller;
     return native?.el?.dom===e && dialog?.Items?.RadioGroup && sameProxy(dialog.FNode,record.nodeData)
       && (/(?:^|;)(?:frm)?SelectVisibilityForm$/.test(e.getAttribute('data-tid')??'')
         || dialog.constructor?.name==='SelectVisibilityForm');
   }));
-  const buttonIn=(dialog,tid)=>one(byTid(tid).filter(e=>dialog.contains(e)));
+  const buttonIn=(dialog,tid)=>{
+    if (!tid.startsWith('msgbox;')) return one(byTid(tid).filter(e=>dialog.contains(e)));
+    const suffix=tid.slice('msgbox'.length);
+    return one(find('[data-tid$='+JSON.stringify(suffix)+']').filter(e=>dialog.contains(e)
+      && /^msgbox(?:-\d+)?$/.test(e.getAttribute('data-tid')?.slice(0,-suffix.length)??'')));
+  };
   const closePrompt=record?.closeRequestedAt!==undefined && one(dialogs.filter(e=>
     e.innerText?.replace(/\s+/g,' ').includes('Вы действительно хотите закрыть мастер настройки?')
     && buttonIn(e,'msgbox;tlb;yes')?.innerText?.trim()==='Да'));
@@ -694,8 +700,10 @@ async function accessStep({task,step,deadline},studioBrowserRuntime) {
     require(!popup && menu && model.FNodeContextMenu?.el?.dom===menu,
       'The context menu does not belong to the requested node.');
     if (model.GetOneSelectedNode(false)!==node) return null;
-    const item=one(byTid(mod?'mn;mniNodeVisiblity':'mn;mniSetupNode'));
-    require(item && menu.contains(item), 'The requested node menu item is unavailable.');
+    const menuTid=menu.getAttribute('data-tid');
+    const item=menuTid && one(byTid(menuTid+';'+(mod?'mniNodeVisiblity':'mniSetupNode'))
+      .filter(e=>menu.contains(e)));
+    require(item, 'The requested node menu item is unavailable.');
     record.openRequested=true;
     return click(item);
   }

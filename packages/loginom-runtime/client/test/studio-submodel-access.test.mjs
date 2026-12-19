@@ -28,6 +28,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   svgOverlay=false, selectionOverlay=false, overlayAction, initiallySelected=true, popupTid='frmSelectVisibilityForm',
   delayedRadio=false, radioInputOnly=false, visibilityFailure, nativeWizardTree=false, lazyBranches=false, treeFilters, searchText='', pickFailure,
   closeDelayMs=0, closeMaskMs=0, maskedWizardRoot=false, extraConfirmMask, loseFirstCloseClicks=false,
+  confirmPrefix='msgbox', rejectionPrefix='msgbox', menuTid='mn',
   wizardOpenDelay=0, interruptOpening=false, targetProof, readOnly=false,
   nameError, nodeClass=Object, nodeTypes, nextRefusal, guidReadOnly=true, guidReadOnlyOnInput=false, activateOnMenu=false,
   nativeExecute, hiddenControlInput=false, variableOutput=false}={}) {
@@ -114,7 +115,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   const connection = {Connected:true,Session:{},UserName:'worker'};
   const app = {Version:'7.4.2',ModelForm,Application:{FInstance:{FMainForm:{
     Items:{Workspace:{getActiveTab:()=>card}}, FMapTree:{FServerConnection:connection}}}}};
-  const menu = add('mn',{when:()=>surface==='menu'});
+  const menu = add(menuTid,{when:()=>surface==='menu'});
   model.FNodeContextMenu = {el:{dom:menu},hide:()=>{
     gestures.push('hide context menu');
     surface='graph';
@@ -138,7 +139,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     selectedVisibility=index;
     nameInput.value=index>=3?node.data.Name || (index===4?'CalcData':''):'';
   };
-  add('mn;mniNodeVisiblity',{parent:menu,when:menu.when,click:()=>{
+  add(menuTid+';mniNodeVisiblity',{parent:menu,when:menu.when,click:()=>{
     assert.equal(selected,node);
     if (visibilityFailure==='menu') throw Error('Fixture details must stay private');
     surface='visibility';
@@ -186,6 +187,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   const closeClicks=[], confirmClicks=[];
   let confirmAt;
   const confirm = add('msgbox',{when:()=>surface==='confirm' && clock>=confirmAt});
+  if (confirmPrefix!=='msgbox') confirm.getAttribute=()=>null;
   confirm.innerText='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет';
   const extraMaskVisible=()=>confirm.when() && clock<confirmAt+480;
   const confirmMask=extraConfirmMask && add(extraConfirmMask,{
@@ -200,12 +202,12 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   if (nativeRefusal) {
     validation.innerText='Переход запрещен\nВыполнение компонента Подмодель не разрешено\nOK';
   } else {
-    const title=add('msgbox;p.h;p.t',{parent:validation,when:validation.when});
+    const title=add(rejectionPrefix+';p.h;p.t',{parent:validation,when:validation.when});
     title.textContent='Переход запрещен';
-    const message=add('msgbox;cnt;cnt;cmp',{parent:validation,when:validation.when});
+    const message=add(rejectionPrefix+';cnt;cnt;cmp',{parent:validation,when:validation.when});
     message.textContent=nameError??'Выполнение компонента Очистка не разрешено';
   }
-  const refusalOk=add(nativeRefusal?'native-error-ok':'msgbox;tlb;ok',{parent:validation,when:validation.when,click:()=>{
+  const refusalOk=add(nativeRefusal?'native-error-ok':rejectionPrefix+';tlb;ok',{parent:validation,when:validation.when,click:()=>{
     refusalClicks.push(clock);
     if (nativeRefusal && refusalClicks.length===1) return;
     nextClicked=false;
@@ -300,7 +302,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     const nodeOwner={ParentNode:{FGuid:'node',FModelNode:node.data,ParentNode:workflow}};
     card.Controller={Node:{data:{node:pickFailure==='wizard_binding'?workflow:nodeOwner}},FController:form};
   };
-  add('mn;mniSetupNode',{parent:menu,when:menu.when,click:()=>{
+  add(menuTid+';mniSetupNode',{parent:menu,when:menu.when,click:()=>{
     if (deactivate) {
       surface='deactivate';
       if (beforeConfirm) {
@@ -359,7 +361,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     surface='confirm';
     if (loseFirstCloseClicks) maskUntil=clock+240;
   }});
-  const yes=add('msgbox;tlb;yes',{parent:confirm,when:confirm.when,click:()=>{
+  const yes=add(confirmPrefix+';tlb;yes',{parent:confirm,when:confirm.when,click:()=>{
     const blocked=mask.when() || Boolean(confirmMask?.when());
     confirmClicks.push({at:clock,masked:blocked});
     if (blocked || loseFirstCloseClicks && confirmClicks.length===1) return;
@@ -381,11 +383,11 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
       showWizard();
     };
     Object.defineProperty(yes,'parent',{configurable:true,get:()=>surface==='deactivate'?deactivateDialog:confirm});
-    const no=add('msgbox;tlb;no',{parent:deactivateDialog,when:()=>surface==='deactivate',click:()=>{
+    const no=add(confirmPrefix+';tlb;no',{parent:deactivateDialog,when:()=>surface==='deactivate',click:()=>{
       throw Error('Clicked «Да, больше не спрашивать», which confirms deactivation and disables future warnings');
     }});
     no.innerText='Да, больше не спрашивать';
-    const cancel=add('msgbox;tlb;cancel',{parent:deactivateDialog,when:()=>surface==='deactivate',click:close});
+    const cancel=add(confirmPrefix+';tlb;cancel',{parent:deactivateDialog,when:()=>surface==='deactivate',click:close});
     cancel.innerText='Нет';
     cancel.closest=()=>cancelBlocked?cancel:null;
   }
@@ -403,10 +405,15 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
           :surface==='confirm'?[confirm]:surface==='deactivate'&&deactivateDialog?[deactivateDialog]:[]),
         ...(surface!=='name-error' && validation.when()?[validation]:[]),
       ];
-      const match = selector.match(/^\[data-tid(\^|\$)?=(.*)\]$/);
-      if (!match) return [];
-      const value = JSON.parse(match[2]);
-      return visible.filter(e=>match[1]==='^'?e.tid.startsWith(value):match[1]==='$'?e.tid.endsWith(value):e.tid===value);
+      return [...new Set(selector.split(',').flatMap(part=>{
+        const match = part.match(/^\[data-tid(\^|\$)?=(.*)\]$/);
+        if (!match) return [];
+        const value = JSON.parse(match[2]);
+        return visible.filter(e=>{
+          const tid=e.getAttribute('data-tid');
+          return match[1]==='^'?tid?.startsWith(value):match[1]==='$'?tid?.endsWith(value):tid===value;
+        });
+      }))];
     },
     elementFromPoint:(x,y)=>{
       if (pointFault && revealNode) return canvas;
@@ -723,6 +730,32 @@ for (const [nextRefusal,code] of [['forbidden','SUBMODEL_EXEC_FORBIDDEN'],['stal
   });
 }
 
+test('SCN-48 cancels the form after an indexed duplicate published name rejection', async () => {
+  const nameError='Пакет уже содержит опубликованный узел с именем «Score»';
+  const ui=fixture({nameError,rejectionPrefix:'msgbox-1'});
+  const result=await ui.run({operation_id:'indexed-duplicate-name',kind:'visibility',modifier:'published',name:'Score'});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.deepEqual(result.error,{code:'ACCESS_PUBLISHED_NAME_DUPLICATE',message:nameError});
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(result.effect_possible,false);
+  assert.equal(ui.node.data.Visibility,0);
+  assert.equal(ui.node.data.Name,'');
+  assert.ok(ui.gestures.includes('msgbox-1;tlb;ok'));
+  assert.equal(ui.getSurface(),'graph');
+});
+
+test('ACCESS-82 closes the masked wizard after an indexed execute refusal', async () => {
+  const ui=fixture({kind:'execute',nativeWizardTree:true,nextRefusal:'forbidden',rejectionPrefix:'msgbox-1',maskedWizardRoot:true});
+  const result=await ui.run({operation_id:'indexed-execute-refusal',kind:'execute',target_path:ui.targetPath});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.deepEqual(result.error,{code:'SUBMODEL_EXEC_FORBIDDEN',message:'Выполнение компонента Очистка не разрешено'});
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(result.effect_possible,false);
+  assert.ok(ui.gestures.includes('msgbox-1;tlb;ok'));
+  assert.equal(ui.isValidationOpen(),false);
+  assert.equal(ui.getSurface(),'graph');
+});
+
 test('ACCESS-82 dismisses the native ErrorMsg refusal and closes the masked wizard', async () => {
   const ui=fixture({kind:'execute',nativeWizardTree:true,nextRefusal:'native-forbidden',maskedWizardRoot:true});
   const result=await ui.run({operation_id:'native-execute-refusal',kind:'execute',target_path:ui.targetPath});
@@ -809,6 +842,57 @@ for (const extraConfirmMask of [undefined,'x-mask-msg','bg-mask-message']) {
     assert.equal(ui.getSurface(),'graph');
   });
 }
+
+test('SCN-41 closes the masked execute wizard with an indexed confirmation', async () => {
+  const ui=fixture({kind:'execute',nativeWizardTree:true,maskedWizardRoot:true,confirmPrefix:'msgbox-1'});
+  const result=await ui.run({operation_id:'list-indexed-confirm',kind:'list_targets',wizard:'execute'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(result.effect_possible,false);
+  assert.deepEqual(ui.confirmClicks.map(click=>click.masked),[false]);
+  assert.equal(ui.getSurface(),'graph');
+});
+
+for (const confirmPrefix of ['other;msgbox','msgbox;extra']) {
+  test('SCN-41 refuses a close confirmation with prefix '+confirmPrefix, async () => {
+    const ui=fixture({kind:'execute',nativeWizardTree:true,maskedWizardRoot:true,confirmPrefix});
+    const result=await ui.run({operation_id:'list-unrelated-confirm',kind:'list_targets',wizard:'execute'});
+    assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+    assert.equal(result.error.code,'SUBMODEL_ACCESS_UNCONFIRMED');
+    assert.equal(result.cleanup_complete,false);
+    assert.deepEqual(ui.confirmClicks,[]);
+    assert.equal(ui.getSurface(),'confirm');
+  });
+}
+
+test('SCN-41 cancels an indexed deactivation prompt when listing execute targets', async () => {
+  const ui=fixture({kind:'execute',deactivate:true,confirmPrefix:'msgbox-1'});
+  const result=await ui.run({operation_id:'indexed-list-active',kind:'list_targets',wizard:'execute'});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'SUBMODEL_LIST_REQUIRES_DEACTIVATION');
+  assert.equal(result.cleanup_complete,true);
+  assert.deepEqual(ui.gestures,['context menu','mn;mniSetupNode','msgbox-1;tlb;cancel']);
+  assert.equal(ui.getSurface(),'graph');
+});
+
+test('SCN-41 opens the execute wizard from an indexed node menu', async () => {
+  const ui=fixture({kind:'execute',menuTid:'mn-1'});
+  const result=await ui.run({operation_id:'list-indexed-menu',kind:'list_targets',wizard:'execute'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.cleanup_complete,true);
+  assert.ok(ui.gestures.includes('mn-1;mniSetupNode'));
+  assert.equal(ui.getSurface(),'graph');
+});
+
+test('SCN-48 opens the visibility form from an indexed node menu', async () => {
+  const ui=fixture({menuTid:'mn-1'});
+  const result=await ui.run({operation_id:'visibility-indexed-menu',kind:'visibility',modifier:'protected'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.cleanup_complete,true);
+  assert.ok(ui.gestures.includes('mn-1;mniNodeVisiblity'));
+  assert.equal(ui.node.data.Visibility,1);
+  assert.equal(ui.getSurface(),'graph');
+});
 
 test('SCN-41 closes the list wizard after its normal action deadline', async () => {
   const ui=fixture({kind:'reference',closeMaskMs:30_500});
