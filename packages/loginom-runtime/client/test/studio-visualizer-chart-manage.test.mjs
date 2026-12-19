@@ -369,6 +369,22 @@ test('report operations handle dynamic menus, both show shapes, and preserve the
   assert.ok(f.dynamicIds()>10);
 });
 
+test('report_reload refuses the disabled Studio command immediately and closes its menu',async t=>{
+  const f=await fixture(t,{reloadDisabled:true});
+  const group_path=['Weekly'];
+  assert.equal((await f.run({action:'report_add',group_path})).status,'SUCCEEDED');
+  for (const return_to_scenario of [false,true]) {
+    const result=await f.run({action:'report_reload',group_path,return_to_scenario});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.error?.code,'VISUALIZER_PREFLIGHT');
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(f.reportCommandWaits(),0);
+    assert.equal(f.hasOpenMenu(),false);
+    assert.equal(f.atGraph(),return_to_scenario);
+  }
+});
+
 test('report_delete refuses a subgroup containing only a different chart with the same name',async t=>{
   const f=await fixture(t);
   assert.equal((await f.run({action:'card_rename',name:'Диаграмма'})).status,'SUCCEEDED');
@@ -613,6 +629,7 @@ async function fixture(t,options={}) {
   const menus=[];
   const sourceClicks=[];
   let addMenuOpens=0, errorToast;
+  let reportCommandWaits=0;
   const dismiss=()=>{ for (const menu of menus.splice(0)) menu.el.dom.remove(); };
   const el=(parent,tid,click,{ext={},tag='div',text='',className=''}={})=>{
     const element=ui.addElement(parent,tag,{tid,text,className,ext});
@@ -920,7 +937,7 @@ async function fixture(t,options={}) {
     dismiss();
     controller.FController.FViewersContextMenu=menu([
       {label:'Перейти к исходному визуализатору',suffix:'mn.i',invoke:openViews},
-      {label:'Перечитать данные',suffix:'btnReloadViewData',invoke:()=>{
+      {label:'Перечитать данные',suffix:'btnReloadViewData',disabled:options.reloadDisabled,invoke:()=>{
         modal('Перевыполнение расчетов может занять продолжительное время. Продолжить?','yes',()=>{});
       }},
       {label:'Удалить',suffix:'btnDelete',invoke:()=>{
@@ -930,6 +947,7 @@ async function fixture(t,options={}) {
         });
       }},
     ]);
+    controller.FController.FViewersContextMenu.hide=dismiss;
   }
   function openReport(group,selectedId) {
     crumb.style.display='none';
@@ -1036,6 +1054,7 @@ async function fixture(t,options={}) {
       return structuredClone(await value);
     },
     async waitForTimeout(ms) {
+      if (lastStep==='report_command') reportCommandWaits++;
       if (errorToast && ['clean_views','scenario_tree_return','scenario_crumb'].includes(lastStep)) {
         errorToast.remove();
         errorToast=undefined;
@@ -1089,5 +1108,6 @@ async function fixture(t,options={}) {
   return {run,runtime,artifacts,browserCall:()=>interruptedBrowserCall,downloads:()=>downloaded,downloadDeletes:()=>downloadDeletes,chartEntries:()=>chartEntries,
     copyViaToolbar,assertClipboardReady:()=>assert.deepEqual([...objectIds],[clipboardWorkflow,workflow]),
     confirmations:()=>confirmations,sourceClicks,addMenuOpens:()=>addMenuOpens,
+    reportCommandWaits:()=>reportCommandWaits,hasOpenMenu:()=>menus.length>0,
     dynamicIds:()=>menuIds,atGraph:()=>controller.FController===scenario,exportFiles:()=>readdir(join(artifacts,'chart-exports'))};
 }

@@ -210,6 +210,7 @@ async function runChartManage(page,task,runtime,poll,evaluate,surface,reportSurf
   };
   const graph=async()=>{
     if (!await read('graph')) {
+      await read('report_hide_menus');
       if (await read('report_has_card')) await ui.source();
       const visualizers=await read('views_crumb');
       if (visualizers) await mouse(visualizers);

@@ -63,6 +63,7 @@ export async function reportSurface(rt,{
     if (!views && !reports) return null;
     binding.reportMenuOwner?.hideMenu?.();
     model.FCardsContextMenu?.hide?.();
+    model.FViewersContextMenu?.hide?.();
     globalThis.Ext?.menu?.Manager?.hideAll?.();
     return true;
   }
@@ -235,7 +236,12 @@ export async function reportSurface(rt,{
     return menuClear && String(item?.getText?.()??item?.text??'').trim()==='Перейти к исходному визуализатору'
       ?menuPoint(item):null;
   }
-  if (step==='report_command') return entry && menuClear?menuPoint(contextItem(';mn;'+arg)):null;
+  if (step==='report_command') {
+    if (!entry || !menuClear) return null;
+    const item=contextItem(';mn;'+arg);
+    if (arg==='btnReloadViewData' && item && !enabled(item)) return {disabled:true};
+    return menuPoint(item);
+  }
   if (step==='report_renamed') return clear && entry?.FDisplayName===arg && label(entry)?.textContent.trim()===arg;
   if (step==='report_removed') return clear && Boolean(sameGroup && model.FReportCards) && !entry;
   if (step==='report_reloaded') return clear && Boolean(label(entry)) && entry.FStatus===4;
@@ -449,7 +455,13 @@ export async function runChartReport(page,task,ui,view) {
   }
   await ui.click('report_name',view,{button:'right'});
   if (action==='report_reload') {
-    await ui.click('report_command','btnReloadViewData');
+    const command=await ui.wait('report_command','btnReloadViewData');
+    if (command.disabled) {
+      await ui.read('report_hide_menus');
+      await ui.wait('report_has_card');
+      return {refusal:'VISUALIZER_PREFLIGHT'};
+    }
+    await ui.mouse(command);
     await ui.mutate('reload_yes');
     await ui.wait('report_reloaded');
     if (reset_y) {
