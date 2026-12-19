@@ -68,8 +68,12 @@ export function cubeFilterCases(node_id) {
     entry('cube-filters-multiple', 'dimension_values', { dimension: 'Region', mode: 'multiple', select_all: true }),
     entry('cube-filters-fact', 'fact_filter', { dimension: 'Region', fact: 'Amount', agg: 0, relation: 'lt', value: 10 },
       { fact_filter: { enabled: true, relation: 3, value: 10 }, hidden_fact_filter: false }),
-    entry('cube-filters-share', 'fact_filter', { dimension: 'Region', fact: 'Amount', agg: 0, relation: 'share_percent', share_percent: 20 },
+    entry('cube-filters-share', 'fact_filter',
+      { dimension: 'Region', fact: 'Amount', agg: 0, relation: 'share_percent', share_percent: 20, return_to_scenario: true },
       { fact_filter: { enabled: true, relation: 2, part_of_total: Math.fround(0.2) }, hidden_fact_filter: false }),
+    entry('cube-filters-share-change', 'fact_filter',
+      { dimension: 'Region', fact: 'Amount', agg: 0, relation: 'share_percent', share_percent: 35, return_to_scenario: true },
+      { fact_filter: { enabled: true, relation: 2, part_of_total: Math.fround(0.35) }, hidden_fact_filter: false }),
     entry('cube-filters-clear-fact', 'fact_filter', { clear: true },
       { fact_filter: { enabled: false }, hidden_fact_filter: false }),
   ];

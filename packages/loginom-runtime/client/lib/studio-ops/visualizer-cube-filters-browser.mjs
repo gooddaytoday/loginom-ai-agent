@@ -327,6 +327,9 @@ export async function cubeFiltersSurface(
         component.setValue(date ? new Date(value) : value);
         const observed = scalar(component.getValue());
         if (date ? Date.parse(observed) !== Date.parse(value) : observed !== value) return invalid();
+        // ExtJS can omit validitychange when both values are valid, leaving the panel's cached validity stale.
+        component.fireEvent?.('validitychange', component,
+          typeof component.isValid === 'function' ? Boolean(component.isValid()) : true);
       }
     }
     if (!ctrl.CheckInputValidity() || apply.disabled || apply.isDisabled?.()) return invalid();

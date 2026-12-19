@@ -72,7 +72,7 @@ export const CUBE_FILTERS_TOOL = {
     'mask_action (check/uncheck/add/remove), case_sensitive (default false) and apply (default true).',
     'dimension_step uses dimension, direction (next/prev), steps (default 1) and optional loop.',
     'fact_filter accepts clear=true or dimension, fact, agg, relation (' + FACT_RELATIONS.join('/') + '),',
-    'with the applicable value, min/max, top_n or share_percent.',
+    'with the applicable value, min/max, top_n or share_percent (up to two decimal places, in 0.01% increments).',
     'Refusals: ' + refusals,
   ].join(' '),
   inputSchema,

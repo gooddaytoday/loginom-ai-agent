@@ -322,18 +322,57 @@ test('Dock confirms a share filter read back as float32', async () => {
   assert.equal(repeat.effect_possible, false);
 });
 
-test('Dock applies a nearby share filter when its float32 value differs', async () => {
+for (const [relation, operand, before, after, output, expected] of [
+  ['share_percent', 'share_percent', 20, 35, 'part_of_total', Math.fround(0.35)],
+  ['top_n', 'top_n', 2, 3, 'top_bottom_n', 3],
+]) {
+  test(`Dock updates ${relation} after returning to the scenario`, async () => {
+    const ui = await filterCube();
+    const request = {
+      action: 'fact_filter', dimension: 'Region', fact: 'Amount', agg: 0, relation, return_to_scenario: true,
+    };
+    const initial = await ui.run({ ...request, [operand]: before });
+    assert.equal(initial.status, 'SUCCEEDED', JSON.stringify(initial.error));
+    assert.equal(initial.output.returned_to_scenario, true);
+
+    const change = await ui.run({ ...request, [operand]: after });
+    assert.equal(change.status, 'SUCCEEDED', JSON.stringify(change.error));
+    assert.equal(change.effect_possible, true);
+    assert.equal(change.output.fact_filter[output], expected);
+    assert.equal(change.output.returned_to_scenario, true);
+  });
+}
+
+test('Dock refuses a share percentage that Studio rounds to two decimal places', async () => {
   const ui = await filterCube();
   const request = { action: 'fact_filter', dimension: 'Region', fact: 'Amount', agg: 0, relation: 'share_percent' };
   const initial = await ui.run({ ...request, share_percent: 20 });
   assert.equal(initial.status, 'SUCCEEDED', JSON.stringify(initial.error));
   assert.equal(initial.output.fact_filter.part_of_total, Math.fround(0.2));
 
-  const sharePercent = 20.000005;
-  const change = await ui.run({ ...request, share_percent: sharePercent });
-  assert.equal(change.status, 'SUCCEEDED', JSON.stringify(change.error));
-  assert.equal(change.effect_possible, true);
-  assert.equal(change.output.fact_filter.part_of_total, Math.fround(sharePercent / 100));
+  const change = await ui.run({ ...request, share_percent: 20.000005 });
+  assert.equal(change.status, 'NOT_APPLIED', JSON.stringify(change.error));
+  assert.equal(change.error.code, 'CUBE_FILTER_INVALID');
+  assert.match(change.error.message, /stage=edit_fact\)/);
+  assert.equal(change.effect_possible, false);
+  assert.equal((await ui.run({ action: 'read' })).output.fact_filter.part_of_total, Math.fround(0.2));
+});
+
+test('Dock refuses a replacement value when the reopened field is invalid', async () => {
+  const ui = await filterCube({ isShareValid: value => value !== 35 });
+  const request = {
+    action: 'fact_filter', dimension: 'Region', fact: 'Amount', agg: 0,
+    relation: 'share_percent', return_to_scenario: true,
+  };
+  const initial = await ui.run({ ...request, share_percent: 20 });
+  assert.equal(initial.status, 'SUCCEEDED', JSON.stringify(initial.error));
+
+  const change = await ui.run({ ...request, share_percent: 35 });
+  assert.equal(change.status, 'NOT_APPLIED', JSON.stringify(change.error));
+  assert.equal(change.error.code, 'CUBE_FILTER_INVALID');
+  assert.match(change.error.message, /stage=edit_fact\)/);
+  assert.equal(change.effect_possible, false);
+  assert.equal((await ui.run({ action: 'read' })).output.fact_filter.part_of_total, Math.fround(0.2));
 });
 
 test('Dock refuses to confirm a different share read back from Studio', async () => {
@@ -390,7 +429,7 @@ test('an invalid date from Studio has a Cube read-back error', async () => {
 async function filterCube({
   factMaskClass = 'x-mask x-border-box', factMaskText = '', names = ['North', 'South'], values = names, dataType = 5,
   secureClipboard = true, clipboardWriteFails = false, dateFact = false, paused = false, foreignEditorMask = false,
-  readPartOfTotal = Math.fround,
+  readPartOfTotal = Math.fround, isShareValid = () => true,
 } = {}) {
   const { createActionRuntime } = await import('../lib/executor.mjs');
   const { findStudioOp } = await import('../lib/studio-ops/registry.mjs');
@@ -444,7 +483,7 @@ async function filterCube({
   ]));
   let applied = names.map(() => true), draft = [...applied], mode = 0, exclusive = false, loop = false, selected = 0;
   let activeFact = false, relation = 3, operand = 0;
-  let partOfTotal = 0;
+  let partOfTotal = 0, topBottomN = 0;
   const included = i => mode === 0 ? applied[i] : i === selected;
   const amounts = [72, 8];
   const retained = i => included(i) && (!activeFact || amounts[i] < operand);
@@ -514,7 +553,8 @@ async function filterCube({
     RowsDimensions: records([dim]), ColsDimensions: records([]), FreeDimensions: records([]),
     CaseFilter: rpc({
       Enabled: async () => activeFact, Dimension: dim, CubeFunction: sum, FilterRelation: async () => relation,
-      Value: async () => operand, TopBottomN: 0, PartOfTotal: async () => partOfTotal, Min: null, Max: null,
+      Value: async () => operand, TopBottomN: async () => topBottomN,
+      PartOfTotal: async () => partOfTotal, Min: null, Max: null,
     }),
   };
   const dfpTid = cubeTid + ';DimensionsFilterPanel';
@@ -587,27 +627,59 @@ async function filterCube({
   const disabled = { data: { Index: -1, DisplayName: '(Не фильтровать)' } };
   const region = { data: { Index: 0, SourceName: 'Region', $self: dim } };
   const fact = { data: { Self: sum, DisplayFunctionType: 0, CaseDisplayName: 'Amount' } };
+  const apply = { disabled: false };
+  const refreshApply = () => {
+    cfp.FPreviousValidity = cfp.CheckInputValidity(false);
+    apply.disabled = !cfp.FPreviousValidity;
+  };
+  const factField = (key, normalize, isValid = () => true) => ({
+    setValue(value) {
+      cfp.FCachedFilter[key] = normalize(value);
+      apply.disabled = !cfp.CheckInputValidity(true);
+    },
+    getValue: () => cfp.FCachedFilter[key],
+    isValid: () => isValid(cfp.FCachedFilter[key]),
+    fireEvent(event, field, valid) {
+      assert.equal(event, 'validitychange');
+      assert.equal(field, this);
+      assert.equal(valid, this.isValid());
+      refreshApply();
+    },
+  });
   const cfp = {
     FDisabledFilterRecord: disabled, FDimensionStore: ui.makeStore([]), FCaseStore: ui.makeStore([]),
-    FCachedFilter: {},
+    FCachedFilter: {}, FPreviousValidity: false,
     Items: {
-      btnApply: {}, grdDimensions: { setSelection: row => {
+      btnApply: apply, grdDimensions: { setSelection: row => {
+        if (cfp.FCachedFilter.Dimension === row) return;
         cfp.FCachedFilter.Dimension = row;
         setFactsDisabled(row === disabled);
+        refreshApply();
       } },
-      grdCases: { setSelection: row => { cfp.FCachedFilter.CubeFunction = row; } },
+      grdCases: { setSelection: row => {
+        if (cfp.FCachedFilter.CubeFunction === row) return;
+        cfp.FCachedFilter.CubeFunction = row;
+        refreshApply();
+      } },
       cbbRelation: { getStore: () => ({ findRecord: () => true }),
-        setValue: value => { cfp.FCachedFilter.FilterRelation = value; } },
-      edtPartOfTotal: {
-        setValue: value => { cfp.FCachedFilter.SharePercent = value; },
-        getValue: () => cfp.FCachedFilter.SharePercent,
-      },
+        setValue: value => {
+          if (cfp.FCachedFilter.FilterRelation === value) return;
+          cfp.FCachedFilter.FilterRelation = value;
+          refreshApply();
+        } },
+      edtPartOfTotal: factField('PartOfTotal', value => Number(value.toFixed(2)), isShareValid),
+      edtTopBottom: factField('TopBottomN', value => value, value => Number.isInteger(value) && value >= 0),
     },
-    CheckInputValidity: () => true,
+    CheckInputValidity(useCached) {
+      if (useCached) return this.FPreviousValidity;
+      if (this.FCachedFilter.Dimension === disabled) return true;
+      if (this.FCachedFilter.FilterRelation === 2) return this.Items.edtPartOfTotal.isValid();
+      if ([0, 1].includes(this.FCachedFilter.FilterRelation)) return this.Items.edtTopBottom.isValid();
+      return true;
+    },
     ValueEditor: { CurrentEditor: {
+      ...factField('Value', value => value),
       isXType: type => dateFact && type === 'datefield',
-      setValue: value => { cfp.FCachedFilter.Value = value; },
-      getValue: () => cfp.FCachedFilter.Value,
     } },
   };
   for (const [store, items] of [[cfp.FDimensionStore, [disabled, region]], [cfp.FCaseStore, [fact]]]) {
@@ -616,6 +688,12 @@ async function filterCube({
     store.getTotalCount = store.getCount;
   }
   button(cube, cubeTid + ';btnFilterCase', () => {
+    cfp.FCachedFilter = activeFact ? {
+      Dimension: region, CubeFunction: fact, FilterRelation: relation, Value: operand,
+      PartOfTotal: Number((partOfTotal * 100).toFixed(2)), TopBottomN: topBottomN,
+    } : { PartOfTotal: 0, TopBottomN: 0 };
+    cfp.FPreviousValidity = false;
+    apply.disabled = true;
     setFactsDisabled(!activeFact);
     show(panel);
     if (foreignEditorMask) addElement(cube, 'div', { className: 'x-mask x-border-box' });
@@ -625,11 +703,13 @@ async function filterCube({
     hide(panel);
   };
   button(panel, cfpTid + ';btnApply', () => {
+    assert.equal(apply.disabled, false);
     activeFact = cfp.FCachedFilter.Dimension !== disabled;
     if (activeFact) {
       relation = cfp.FCachedFilter.FilterRelation;
       operand = cfp.FCachedFilter.Value;
-      if (relation === 2) partOfTotal = readPartOfTotal(cfp.FCachedFilter.SharePercent / 100);
+      if (relation === 2) partOfTotal = readPartOfTotal(cfp.FCachedFilter.PartOfTotal / 100);
+      if (relation === 0 || relation === 1) topBottomN = cfp.FCachedFilter.TopBottomN;
     }
     closeFactPanel();
   });
