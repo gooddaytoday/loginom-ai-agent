@@ -381,6 +381,12 @@ for (const remaining of [0,1]) {
     assert.equal(properties.output.locale,'ru_RU');
     assert.equal(f.controller.Node.data.node,f.pkg);
 
+    const unavailable=await runPackage('module_create',{operation_id:'missing-add-button'});
+    assert.equal(unavailable.status,'NOT_APPLIED',JSON.stringify(unavailable));
+    assert.equal(unavailable.effect_possible,false);
+    assert.equal(unavailable.cleanup_complete,true);
+    assert.equal(f.controller.Node.data.node,f.pkg);
+
     f.click(m.root,'btnAdd',()=>{
       const unit={ParentNode:f.pkg,FWorkflowNode:nextWorkflow,DisplayName:'New',FModelUnit:{Visibility:3},
         GetNodeName:()=>['Unit2','87654321-89ab-cdef-0123-456789abcdef']};
@@ -389,7 +395,9 @@ for (const remaining of [0,1]) {
       const record={data:{Title:'New',Visibility:3,Data:unit}};
       m.records.push(record);
       m.list.addRecord(record,'New');
-      f.addWorkflow(nextWorkflow);
+      const mask=f.addElement(m.root,'div',{className:'bg-mask-message'});
+      setTimeout(()=>mask.remove(),80);
+      setTimeout(()=>f.addWorkflow(nextWorkflow),160);
       crumbs[3].el.textContent='New';
       for (const {el,tid} of crumbs.slice(3)) el.setAttribute('data-tid',tid.replace('>Scenario','>New'));
     });
@@ -426,8 +434,8 @@ test('a read-only reference version field refuses the edit and restores the scen
   assert.deepEqual(f.nav,[links,f.workflow]);
 });
 
-for (const dropped of [false,true]) {
-  test('reference_delete accepts the Studio prompt'+(dropped?' after one dropped click':''),async()=>{
+for (const [box,dropped] of [['msgbox',false],['msgbox-1',true],['other;msgbox',false],['msgbox;extra',false]]) {
+  test('reference_delete checks the Studio prompt namespace '+box,async()=>{
     const f=fixture();
     const links=new (class ReferencesTreeNode {})();
     f.pkg.FSubNodes={FItems:[links]};
@@ -443,6 +451,7 @@ for (const dropped of [false,true]) {
       const lock=f.addElement(root,'div',{className:'bg-mask-message'});
       setTimeout(()=>lock.remove(),65);
     };
+    const foreign=box!=='msgbox' && box!=='msgbox-1';
     let attempts=0, confirmations=0;
     f.click(root,'btnDelete',()=>{
       assert.equal(list.selected(),record);
@@ -451,8 +460,13 @@ for (const dropped of [false,true]) {
       f.makeDialog(null,modal=>{
         root.classList.add('bg-mask-message');
         const lock=f.addElement(root,'div',{className:'bg-mask-message'});
-        f.addElement(modal,'div',{tid:'msgbox;cnt;cnt;cmp',text:'Удалить ссылку?'});
-        f.click(modal,'msgbox;tlb;yes',()=>{
+        f.addElement(modal,'div',{tid:(foreign?'msgbox-1':box)+';cnt;cnt;cmp',text:'Удалить ссылку?'});
+        if (foreign) f.click(modal,'msgbox-1;tlb;no',()=>{
+          root.classList.remove('bg-mask-message');
+          lock.remove();
+          modal.remove();
+        });
+        f.click(modal,box+';tlb;yes',()=>{
           confirmations++;
           records.pop();
           root.classList.remove('bg-mask-message');
@@ -462,6 +476,15 @@ for (const dropped of [false,true]) {
       });
     });
     const result=await f.run('reference_delete',{name:'Provider',confirm_delete:true});
+    if (foreign) {
+      assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+      assert.equal(result.error.code,'ACCESS_CONTROL_UNAVAILABLE');
+      assert.equal(result.effect_possible,false);
+      assert.equal(result.cleanup_complete,true);
+      assert.equal(confirmations,0);
+      assert.deepEqual(records,[record]);
+      return;
+    }
     assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
     assert.equal(result.output.deleted,true);
     assert.equal(result.output.confirmation_text,'Удалить ссылку?');

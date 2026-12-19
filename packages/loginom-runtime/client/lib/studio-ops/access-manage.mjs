@@ -236,10 +236,14 @@ async function accessSession(ui,task,operate,requestPointer) {
     } else if (store.isFiltered?.()===true) return result;
     return {complete:true,reason:null,items:[...items]};
   };
-  const matching=(name,root)=>ui.one(ui.all('[data-tid]',root).filter(el=>{
-    const tid=el.getAttribute('data-tid');
-    return tid===name || tid?.endsWith(';'+name);
-  }),name);
+  const matching=(name,root)=>{
+    const floating=/^(?:msgbox|mn)(?:;|$)/.test(name);
+    return ui.one(ui.all('[data-tid]',root).filter(el=>{
+      const tid=el.getAttribute('data-tid');
+      if (floating) return tid?.replace(/^(msgbox|mn)-\d+(?=;|$)/,'$1')===name;
+      return tid===name || tid?.endsWith(';'+name);
+    }),name);
+  };
   const popup=name=>{
     entry.expectedDialogs.add(name);
     const el=matching(name)??(name==='msgbox'
@@ -291,9 +295,12 @@ async function accessSession(ui,task,operate,requestPointer) {
   const navigate=async node=>{
     guard();
     if (active()===node) return;
-    if (!ready() || [...entry.dialogs].some(ui.visible)) refuse('ACCESS_NAVIGATION_BLOCKED');
-    const record=context.controller.FMapStore?.GetNodeByRef(node);
-    if (!record || record.data?.node!==node) refuse('ACCESS_NAVIGATION_UNAVAILABLE');
+    const navigationReady=()=>ready() && ![...entry.dialogs].some(ui.visible);
+    await wait(navigationReady,'ACCESS_NAVIGATION_BLOCKED');
+    const record=await wait(()=>{
+      const current=context.controller.FMapStore?.GetNodeByRef(node);
+      return current?.data?.node===node && navigationReady() ? current : null;
+    },'ACCESS_NAVIGATION_UNAVAILABLE');
     entry.routes.add(node);
     await context.controller.DoShowNode(record);
     await wait(()=>active()===node,'ACCESS_NAVIGATION_UNCONFIRMED');
@@ -315,7 +322,7 @@ async function accessSession(ui,task,operate,requestPointer) {
     // Keep nested prompts in DOM order, including expected windows that were not yet tracked.
     const windows=ui.classifyOverlays({prep}).dialogs.filter(dialog=>entry.dialogs.has(dialog)
       || (entry.expectedDialogs.has('msgbox')
-        && ui.all('[data-tid]',dialog).some(el=>el.getAttribute('data-tid').startsWith('msgbox;')))
+        && ui.all('[data-tid]',dialog).some(el=>/^msgbox(?:-\d+)?;/.test(el.getAttribute('data-tid')??'')))
       || entry.expectedDialogs.has(dialog.getAttribute('data-tid')?.split(';').at(-1)));
     const dialogs=new Set([...entry.dialogs].filter(dialog=>ui.visible(dialog) && !windows.includes(dialog)));
     for (const dialog of windows) {

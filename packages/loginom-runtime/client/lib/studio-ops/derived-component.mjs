@@ -173,6 +173,8 @@ async function inStudio({task,name}) {
   const main=app?.Application?.FInstance?.FMainForm, conn=main?.FMapTree?.FServerConnection;
   const controller=main?.Items?.Workspace?.getActiveTab()?.Controller, tree=controller?.Node?.data?.node, model=controller?.FController;
   const exact=tid=>[...document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']')];
+  const messageBoxControls=suffix=>[...document.querySelectorAll('[data-tid^="msgbox"]')].filter(el=>
+    el.getAttribute('data-tid')?.replace(/^msgbox-\d+(?=;)/,'msgbox')==='msgbox;'+suffix);
   const visible=e=>e?.isConnected && e.getBoundingClientRect().width>0 && e.getBoundingClientRect().height>0
     && e.checkVisibility?.({checkVisibilityCSS:true})!==false && getComputedStyle(e).visibility!=='hidden';
   const [tab,...otherTabs]=exact(ref.tab_tid);
@@ -366,9 +368,9 @@ async function inStudio({task,name}) {
         entry.messageConfig=Ext.Msg?.cfg;
         button.click();
       } else if (entry.closeSent && !entry.confirmSent && blockers.length) {
-        const [message,...otherMessages]=exact('msgbox;cnt;cnt;cmp').filter(visible);
+        const [message,...otherMessages]=messageBoxControls('cnt;cnt;cmp').filter(visible);
         const dialog=message?.closest('.x-window');
-        const [yes,...otherButtons]=exact('msgbox;tlb;yes').filter(visible);
+        const [yes,...otherButtons]=messageBoxControls('tlb;yes').filter(visible);
         const box=Ext.Msg;
         if (!dialog || blockers.some(window=>window!==dialog && !dialog.contains(window))
           || !blockers.includes(dialog) || otherMessages.length || otherButtons.length || !yes || !dialog.contains(yes)
@@ -515,9 +517,9 @@ async function inStudio({task,name}) {
   };
   const rejectDialog=()=>{
     if (change.kind!=='create' || !entry.commandStarted || entry.applySent) return false;
-    const msg=exact('msgbox;cnt;cnt;cmp').filter(visible);
+    const msg=messageBoxControls('cnt;cnt;cmp').filter(visible);
     if (msg.length!==1 || !/^Создание производного компонента по данному узлу невозможно[.!]?$/.test(msg[0].textContent.trim())) return false;
-    const dialog=msg[0].closest('.x-window'), buttons=exact('msgbox;tlb;ok').filter(visible);
+    const dialog=msg[0].closest('.x-window'), buttons=messageBoxControls('tlb;ok').filter(visible);
     if (buttons.length!==1 || !dialog?.contains(buttons[0])) return false;
     buttons[0].click();
     entry.refusal='DERIVED_SOURCE_UNSUPPORTED';
@@ -632,10 +634,10 @@ async function inStudio({task,name}) {
   }
   if (name==='apply') {
     if (entry.readback && !entry.duplicateConfirmed) {
-      const prompts=exact('msgbox;cnt;cnt;cmp').filter(visible);
+      const prompts=messageBoxControls('cnt;cnt;cmp').filter(visible);
       const prompt=prompts.length===1 && prompts[0];
       if (prompt && /^У данного узла уже существует производный компонент .+Вы действительно хотите создать ещ[её] один компонент\?$/s.test(prompt.textContent.trim())) {
-        const choices=exact('msgbox;tlb;yes').filter(visible);
+        const choices=messageBoxControls('tlb;yes').filter(visible);
         if (choices.length!==1 || !prompt.closest('.x-window')?.contains(choices[0])) return null;
         entry.duplicateConfirmed=true;
         choices[0].click();
@@ -890,24 +892,63 @@ async function manageInStudio(api) {
   const levels=['private','protected','internal','public'];
   const normalize=value=>String(value??'').replace(/^\{|\}$/g,'').toLowerCase();
   const requiredId=value=>/^[A-Za-z0-9_.:-]{1,128}$/.test(value) && !/^0+(?:-0+)*$/.test(value);
-  const localVendors=async()=>{
-    const source=await model.FModelUnit.Vendors, count=await source?.Count;
-    if (!Number.isSafeInteger(count) || count<0 || count>200) refuse('DERIVED_VENDORS_UNAVAILABLE');
+  const readVendors=async unit=>{
+    const source=await unit?.Vendors, count=await source?.Count;
+    if (!Number.isSafeInteger(count) || count<0 || count>200) return null;
     return await Promise.all(Array.from({length:count},(_,i)=>source.Items(i)));
   };
+  const localVendors=async()=>{
+    const items=await readVendors(model.FModelUnit);
+    if (!items) refuse('DERIVED_VENDORS_UNAVAILABLE');
+    return items;
+  };
+  let siblingVendors;
+  const readSiblingVendors=async()=>{
+    const modules=(pkg.FSubNodes?.FItems??[]).filter(node=>node.FWorkflowNode && node.FWorkflowNode!==workflow);
+    const siblings=new Map();
+    for (const module of modules) {
+      const unit=await module.FModelUnit;
+      if (unit===model.FModelUnit) continue;
+      for (const item of (await readVendors(unit))??[]) {
+        const guid=normalize(await item?.VendorGuid);
+        if (guid) siblings.set(guid,item);
+      }
+    }
+    return siblings;
+  };
+  const derivedVendor=async item=>safeCast(await item.Vendor,bg.IBGDerivedModelComponentVendor);
+  const vendorInUse=async vendor=>{
+    try {
+      const nodes=await vendor?.GetDerivedNodesList?.();
+      const count=await nodes?.Count;
+      return Number.isInteger(count) && count>0;
+    } catch {
+      return false; // The native deletion prompt can still report dependent nodes.
+    }
+  };
   let canDeleteRow;
-  const describe=async (item,record,row)=>{
-    const vendor=await safeCast(item ? await item.Vendor : record?.data.vendor,bg.IBGDerivedModelComponentVendor);
+  const describe=async (item,record,row,{settling=false}={})=>{
     const vendor_id=normalize(item ? await item.VendorGuid : record?.data.vendorGuid);
+    const sibling=item ? null : (await (siblingVendors??=readSiblingVendors())).get(vendor_id);
+    const definition=item??sibling;
+    const vendor=definition ? await derivedVendor(definition) : await safeCast(record?.data.vendor,bg.IBGDerivedModelComponentVendor);
     const base=await vendor?.BaseComponent, mask=await vendor?.Targets;
     const base_node_id=normalize(await (await base?.ParentNode)?.Guid);
     const is_external=!item;
-    let metadata=item??record?.data.vendorItem;
+    let metadata=definition??record?.data.vendorItem;
     if (!metadata) {
       try { metadata=await model.FModelUnit.GetReferringVendorItem?.(vendor); } catch {}
     }
     let level=(await metadata?.Visibility)??record?.data.visibility;
-    let description=await metadata?.Description;
+    let caption, nativeDescription;
+    if (item && bg.IBGDescriptionInfo) {
+      try {
+        const info=await safeCast(await item.Vendor,bg.IBGDescriptionInfo);
+        caption=await info?.Caption;
+        nativeDescription=await info?.Description;
+      } catch {}
+    }
+    let description=nativeDescription??(settling ? row?.data?.Description : null)??await metadata?.Description;
     if (level==null) {
       try { level=await vendor?.Visibility; } catch (error) { if (!is_external) throw error; }
     }
@@ -915,13 +956,17 @@ async function manageInStudio(api) {
       try { description=await vendor?.Description; } catch (error) { if (!is_external) throw error; }
     }
     const visibility=level==null && is_external ? 'public' : levels[level];
-    if (!requiredId(vendor_id) || mask==null || !visibility) refuse('DERIVED_VENDOR_UNVERIFIED');
-    return {vendor_id,display_name:String((await metadata?.DisplayName)??record?.data.text??''),
-      description:String(description??row?.data.Description??record?.data.description??''),
+    if (!requiredId(vendor_id) || mask==null || !visibility) {
+      if (settling) return null;
+      refuse('DERIVED_VENDOR_UNVERIFIED');
+    }
+    return {vendor_id,display_name:String(caption??(await metadata?.DisplayName)??record?.data.text??''),
+      description:String(description??row?.data?.Description??record?.data.description??''),
       visibility,allow_execute:SetOf.in(bg.TBGDerivedModelComponentTarget.ctExecNode,mask),
       allow_derived:SetOf.in(bg.TBGDerivedModelComponentTarget.ctDerivedNode,mask),
-      ...(requiredId(base_node_id)?{base_node_id}:{}),base_missing:!base || row?.data.BaseNodeDisplayName==='Отсутствует',
-      deletable:Boolean(item && (canDeleteRow?.(row)??row?.data.Deletable??(await item.Deletable))===true),
+      ...(requiredId(base_node_id)?{base_node_id}:{}),base_missing:!base || row?.data?.BaseNodeDisplayName==='Отсутствует',
+      deletable:Boolean(item && pkg.ReadOnly===false && !await vendorInUse(vendor)
+        && (canDeleteRow?.(row)??row?.data?.Deletable??(await item.Deletable))===true),
       is_external};
   };
   const local=await localVendors();
@@ -995,7 +1040,7 @@ async function manageInStudio(api) {
     return items[0];
   };
   const findItem=async (items,vendorId)=>{
-    const guids=await Promise.all(items.map(item=>item.VendorGuid));
+    const guids=await Promise.all(items.map(item=>item?.VendorGuid));
     return items.find((item,i)=>normalize(guids[i])===normalize(vendorId));
   };
   const modal=async name=>await wait(()=>{
@@ -1125,7 +1170,7 @@ async function manageInStudio(api) {
     if (!result.complete) return null;
     const records=result.items.filter(row=>!bg.ext?.fakegrouping?.IsFakeRecord(row));
     const values=await Promise.all(records.map(async (row,index)=>{
-      const data=row.data.Data;
+      const data=row.data?.Data;
       const guid=normalize(await (data?.VendorGuid??data?.Guid));
       return {row,index,guid};
     }));
@@ -1185,10 +1230,14 @@ async function manageInStudio(api) {
   select();
   if (change.kind==='delete_vendor') {
     if (!change.confirm_delete) refuse('DERIVED_CONFIRM_DELETE_REQUIRED');
+    if (await vendorInUse(await derivedVendor(item))) refuse('DERIVED_VENDOR_PROTECTED');
     const button=deleteButton();
     if (!button) refuse('DERIVED_CONTROL_UNAVAILABLE');
     if (unavailable(button)) refuse('DERIVED_VENDOR_PROTECTED');
-    const errorToasts=()=>ui.all('.bg-notify-msg-color-error');
+    const errorToasts=()=>[
+      ...ui.all('.bg-notify-msg-color-error'),
+      ...ui.all('.bg-notify-msg-color-warning').filter(el=>/Невозможно удалить компонент/i.test(ui.text(el))),
+    ];
     const earlierErrors=new Map(errorToasts().map(el=>[el,ui.text(el)]));
     const newError=()=>errorToasts().find(el=>earlierErrors.get(el)!==ui.text(el));
     const vendorPresent=async()=>{
@@ -1204,7 +1253,8 @@ async function manageInStudio(api) {
         await wait(()=>!ui.visible(toast) || ready(alert),'DERIVED_VENDOR_DIALOG_UNVERIFIED');
       }
       if (alert) {
-        const dismiss=['msgbox;tlb;ok','msgbox;tlb;no','msgbox;tlb;cancel'].find(name=>matching(name,alert));
+        const dismiss=matching('msgbox;tlb;no',alert)??matching('msgbox;tlb;cancel',alert)
+          ??(!matching('msgbox;tlb;yes',alert) ? matching('msgbox;tlb;ok',alert) : null);
         if (!dismiss) refuse('DERIVED_VENDOR_DIALOG_UNVERIFIED');
         await close(alert,dismiss);
       }
@@ -1220,8 +1270,12 @@ async function manageInStudio(api) {
     },'DERIVED_DIALOG_UNAVAILABLE');
     const confirm=prompt.box;
     const yes=confirm && matching('msgbox;tlb;yes',confirm);
-    if (!yes) await decline(confirm);
+    if (!yes || newError()) await decline(confirm);
     const confirmation_text=ui.text(matching('msgbox;cnt;cnt;cmp',confirm)??matching('msgbox;cnt;cnt',confirm));
+    const usageText=confirmation_text.split(/Вы действительно хотите удалить компонент/i,1)[0];
+    const reportsUsage=/В открытых пакетах найдено\s+\d+\s+узл/i.test(usageText)
+      || /ссыла(?:ется|ются|ющ)/i.test(usageText.replace(/не ссылается ни одного узла/i,''));
+    if (reportsUsage) await decline(confirm);
     if (!/удалить компонент/i.test(confirmation_text) || !confirmation_text.includes(old.row.data.Title))
       refuse('DERIVED_VENDOR_DIALOG_UNVERIFIED');
     click(yes,{modal:confirm,effect:true});
@@ -1243,8 +1297,12 @@ async function manageInStudio(api) {
   const editor=await modal('ConfigureDerivedVendorForm');
   const form=ui.native(editor);
   const field=name=>form?.down('#'+name);
+  const visibilityField=['rdoPrivate','rdoPrivateEx','rdoInternal','rdoPublic'][levels.indexOf(change.visibility)];
   await wait(()=>form?.itemId==='frmConfigureDerivedVendorForm'
     && normalize(field('edtGUID')?.getValue())===normalize(change.vendor_id)
+    && field('fldDisplayName') && field('txtDescription')
+    && field('chbAllowExecNode') && field('chbAllowDerivedNode')
+    && (!visibilityField || ui.visible(field(visibilityField)?.el?.dom))
     && ready(editor),'DERIVED_VENDOR_DIALOG_UNVERIFIED');
   const execute=field('chbAllowExecNode'), derived=field('chbAllowDerivedNode');
   const allow_execute=change.allow_execute??execute.getValue(), allow_derived=change.allow_derived??derived.getValue();
@@ -1262,7 +1320,7 @@ async function manageInStudio(api) {
     if (component.getValue()!==change[name] || component.isValid?.()===false) refuse('DERIVED_VENDOR_FIELD_UNVERIFIED');
   }
   if (change.visibility!==undefined) {
-    const component=field(['rdoPrivate','rdoPrivateEx','rdoInternal','rdoPublic'][levels.indexOf(change.visibility)]);
+    const component=field(visibilityField);
     const wrapper=component?.el?.dom;
     if (!component || unavailable(wrapper,component)) refuse('DERIVED_VENDOR_READONLY');
     const targetEl=component.inputEl?.dom ?? wrapper.querySelector?.('[data-tid$=";InputEl"],input') ?? wrapper;
@@ -1294,8 +1352,8 @@ async function manageInStudio(api) {
     if (!changed) return null;
     const current=(await rows()).values.find(row=>row.guid===normalize(change.vendor_id));
     if (!current) return null;
-    const result=await describe(changed,null,current.row);
-    return result.allow_execute===allow_execute && result.allow_derived===allow_derived
+    const result=await describe(changed,null,current.row,{settling:true});
+    return result && result.allow_execute===allow_execute && result.allow_derived===allow_derived
       && ['visibility','display_name','description'].every(field=>change[field]===undefined || change[field]===result[field])
       ? result : null;
   },'DERIVED_VENDOR_CONFIGURATION_UNVERIFIED');

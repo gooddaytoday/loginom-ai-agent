@@ -52,7 +52,7 @@ function fixture({
   wrapDroppedNode=false,droppedNodeClass,dropLinkChange,wrongVendor=false,inheritanceLinks=false,exportInheritanceLink=true,
   viewport=[1060,740],canvasBounds=[260,30,800,700],canvasScroll=[13,27],nodeBounds={},
   socketCanvas,vendorModified=socketCanvas===undefined,ignoreWizardClose=false,socketGraphChange,savedPackage=false,
-  modelFormQueueAtCommand,externalVendor=false,duplicateVendor=false,staleTargetWarning=false,strictPalette=false,
+  modelFormQueueAtCommand,externalVendor=false,duplicateVendor=false,duplicateBox='msgbox',staleTargetWarning=false,strictPalette=false,
 }={}) {
   const gestures=[], dom=new Map(), components=new Map(), keyState=new Set();
   const modelFormQueue={IsEmpty:true,FLast:null};
@@ -219,13 +219,13 @@ function fixture({
           root.contains=target=>target===yes;
           yes.click=()=>{
             gestures.push('confirm-duplicate');
-            dom.delete('msgbox;cnt;cnt;cmp');
-            dom.delete('msgbox;tlb;yes');
+            dom.delete(duplicateBox+';cnt;cnt;cmp');
+            dom.delete(duplicateBox+';tlb;yes');
             dom.delete('msgbox');
             resolve(true);
           };
-          dom.set('msgbox;cnt;cnt;cmp',message);
-          dom.set('msgbox;tlb;yes',yes);
+          dom.set(duplicateBox+';cnt;cnt;cmp',message);
+          dom.set(duplicateBox+';tlb;yes',yes);
           dom.set('msgbox',root);
         });
         if (!accepted) return;
@@ -412,6 +412,12 @@ function fixture({
       contains:element=>element?.isConnected===true,
       querySelectorAll:selector=>{
         if (selector==='.'+warningClass) return [dom.get(warningClass)].filter(Boolean);
+        if (selector==='[data-tid^="msgbox"]') {
+          return [...dom].filter(([tid])=>tid.startsWith('msgbox')).map(([tid,element])=>{
+            element.getAttribute=name=>name==='data-tid'?tid:null;
+            return element;
+          });
+        }
         if (selector.startsWith('[data-tid=')) return [dom.get(JSON.parse(selector.slice(10,-1)))].filter(Boolean);
         if (selector.endsWith('cnt;cnt;cmp"]')) return [dom.get('cli-save-prompt')].filter(Boolean);
         if (selector.endsWith('tlb;no"]')) return [dom.get('cli-discard')].filter(Boolean);
@@ -583,7 +589,7 @@ test('create ignores a targets warning from an earlier Apply',async()=>{
   assert.deepEqual(f.gestures,['select','derive','apply']);
 });
 
-function definitionFixture({nested=false,innerModule=false,warning,deletion,recreate=false,referringReadback=false,twoVendors=false,asyncGuid=false,externalPalette=false}={}) {
+function definitionFixture({nested=false,innerModule=false,warning,deletion,usedCount,box='msgbox',recreate=false,referringReadback=false,menuId='mn',twoVendors=false,asyncGuid=false,asyncRadios=false,asyncReload=false,externalPalette=false,siblingPalette=false}={}) {
   const f=createStudioFixture({documentId:'doc',workflowId:'wf'});
   const model=f.controller.FController;
   const {metadata}=f.workspaceContext.studioWorkspace;
@@ -598,6 +604,7 @@ function definitionFixture({nested=false,innerModule=false,warning,deletion,recr
 
   const item={VendorGuid:'vendor',DisplayName:'Definition',Visibility:3,Description:'Original',
     Vendor:{Targets:1,BaseComponent:{ParentNode:{Guid:'base'}}}};
+  if (usedCount!==undefined) item.Vendor.GetDerivedNodesList=async()=>({Count:Promise.resolve(usedCount)});
   const items=externalPalette?[]:[item];
   model.FModelUnit={Vendors:{get Count(){return items.length;},Items:index=>items[index]}};
   const canvas=f.addElement(f.document.body,'div',{tid:prefix+';ModelForm;cmpDiagram'});
@@ -629,28 +636,48 @@ function definitionFixture({nested=false,innerModule=false,warning,deletion,recr
   const addWarning=()=>f.addElement(f.document.body,'div',{className:warningClass,text:targetsWarning});
   if (warning==='stale') addWarning();
   button(root,'btnSetup',()=>{
-    let displayName=item.DisplayName;
+    let displayName=item.DisplayName, description=item.Description;
     let visibility=item.Visibility;
     let guidReads=0;
     const fields={edtGUID:{getValue:()=>asyncGuid && ++guidReads===1?'':item.VendorGuid},fldDisplayName:{
       getValue:()=>displayName,setValue:value=>{displayName=value;}},
+      txtDescription:{getValue:()=>description,setValue:value=>{description=value;}},
       chbAllowExecNode:{getValue:()=>true},chbAllowDerivedNode:{getValue:()=>false}};
     const editor=f.addElement(f.document.body,'div',{tid:'ConfigureDerivedVendorForm',className:'x-window',ext:{
       itemId:'frmConfigureDerivedVendorForm',modal:true,down:key=>fields[key.slice(1)],
     }});
-    const radio=f.addElement(editor,'div',{tid:'rdoPrivateEx'});
-    radio.click=()=>{};
-    const input=f.addElement(radio,'input',{tid:'rdoPrivateEx;InputEl'});
-    input.click=()=>{visibility=1;};
-    fields.rdoPrivateEx={el:{dom:radio},inputEl:{dom:input},getRawValue:()=>visibility===1};
+    const addRadios=()=>{
+      for (const [level,id] of ['rdoPrivate','rdoPrivateEx','rdoInternal','rdoPublic'].entries()) {
+        const radio=f.addElement(editor,'div',{tid:id});
+        radio.click=()=>{};
+        const input=f.addElement(radio,'input',{tid:id+';InputEl'});
+        input.click=()=>{visibility=level;};
+        fields[id]={el:{dom:radio},inputEl:{dom:input},getRawValue:()=>visibility===level};
+      }
+    };
+    if (asyncRadios) setTimeout(addRadios,70);
+    else addRadios();
     button(editor,'btnApply',()=>{
       if (warning==='fresh' || warning==='changed') {
         if (warning==='changed') item.Description='Studio changed the definition';
         addWarning();
         return;
       }
+      if (asyncReload) {
+        item.Visibility=undefined;
+        records[0].data={Data:{VendorGuid:item.VendorGuid}};
+        editor.remove();
+        setTimeout(()=>{
+          item.Visibility=visibility;
+          item.Vendor.Caption=displayName;
+          item.Vendor.Description=description;
+          records[0].data={Title:displayName,Data:item,Description:description,Deletable:false};
+        },90);
+        return;
+      }
       setTimeout(()=>{
         item.DisplayName=displayName;
+        item.Description=description;
         item.Visibility=visibility;
         editor.remove();
       },0);
@@ -666,25 +693,34 @@ function definitionFixture({nested=false,innerModule=false,warning,deletion,recr
     items.pop();
     records.pop();
   };
-  let deleteClicks=0;
+  let deleteClicks=0, deleteConfirmations=0;
   const deleteButton=f.addElement(root,'button',{tid:'btnDelete',ext:{
     isDisabled:()=>deletion==='disabled' || (twoVendors && selected[0]!==records[0]),
   }});
   deleteButton.click=()=>{
     deleteClicks++;
     if (deletion==='alert') return refuseDelete();
-    if (deletion==='toast') {
+    if (deletion==='toast' || deletion==='locked-warning') {
       let toast;
-      toast=f.addElement(f.document.body,'div',{className:'x-window bg-notify-msg-color-error',text:'Компонент используется.',
+      toast=f.addElement(f.document.body,'div',{className:'x-window '+(deletion==='toast'?'bg-notify-msg-color-error':warningClass),
+        text:deletion==='toast'?'Компонент используется.':'Невозможно удалить компонент "Definition". Некоторые из производных узлов в данный момент заблокированы.',
         ext:{$className:'Ext.window.Toast',close:()=>toast.remove()}});
       return;
     }
     const dialog=f.addElement(f.document.body,'div',{className:'x-window',ext:{modal:true}});
     root.className='bg-mask-message';
-    f.addElement(dialog,'div',{tid:'msgbox;cnt;cnt;cmp',
-      text:'На данный компонент не ссылается ни одного узла. Вы действительно хотите удалить компонент "Definition"?'});
-    button(dialog,'msgbox;tlb;no',()=>dialog.remove());
-    button(dialog,'msgbox;tlb;yes',()=>{
+    const notice=deletion==='used-prompt'
+      ? 'В открытых пакетах найдено 3 узлов, которые ссылаются на данный компонент.'
+      : deletion==='public' ? 'Данный компонент имеет модификатор доступа Открытый и может использоваться в других пакетах.'
+        : 'На данный компонент не ссылается ни одного узла.';
+    f.addElement(dialog,'div',{tid:box+';cnt;cnt;cmp',
+      text:notice+'\nВы действительно хотите удалить компонент "Definition"?'});
+    button(dialog,box+';tlb;no',()=>{
+      root.className='';
+      dialog.remove();
+    });
+    button(dialog,box+';tlb;yes',()=>{
+      deleteConfirmations++;
       root.className='';
       dialog.remove();
       if (deletion==='after-confirm') return refuseDelete();
@@ -721,8 +757,8 @@ function definitionFixture({nested=false,innerModule=false,warning,deletion,recr
     pointer=async (x,y,options)=>{
       assert.equal(f.document.elementFromPoint(x,y),row);
       assert.equal(options.button,'right');
-      const menu=f.addElement(f.document.body,'div',{tid:'mn',className:'x-menu'});
-      button(menu,'mn;mniReCreateNodeForVendor',()=>{
+      const menu=f.addElement(f.document.body,'div',{tid:menuId,className:'x-menu'});
+      button(menu,menuId+';mniReCreateNodeForVendor',()=>{
         menu.remove();
         const node={FGuid:'restored-base'};
         if (referringReadback) {
@@ -748,6 +784,13 @@ function definitionFixture({nested=false,innerModule=false,warning,deletion,recr
           get Description(){throw Error('Description unavailable');}}},
       isLeaf:()=>true,
     };
+    if (siblingPalette) {
+      const siblingItem={VendorGuid:'external-vendor',Visibility:2,DisplayName:'Adjacent definition',Description:'From owner',
+        Vendor:external.data.vendor};
+      f.pkg.FSubNodes={FItems:[unit,{FWorkflowNode:{},FModelUnit:Promise.resolve({
+        Vendors:Promise.resolve({Count:1,Items:()=>siblingItem}),
+      })}]};
+    }
     const view={animate:true};
     const branch={
       expanded:false,loading:false,childNodes:[],isLeaf:()=>false,isExpanded:()=>branch.expanded,
@@ -791,16 +834,16 @@ function definitionFixture({nested=false,innerModule=false,warning,deletion,recr
     canvas.style.display=showList?'none':'';
   };
   const globals={...f.globals,setTimeout,safeCast:async value=>value,SetOf:{in:(bit,mask)=>Boolean((1<<bit)&mask)}};
-  Object.assign(globals.bg,{TBGDerivedModelComponentTarget:{ctExecNode:0,ctDerivedNode:1}});
+  Object.assign(globals.bg,{IBGDescriptionInfo:{},TBGDerivedModelComponentTarget:{ctExecNode:0,ctDerivedNode:1}});
   const scope=runInNewContext('globalThis',globals);
   const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},...f.workspaceContext,
     execute:code=>runInNewContext(code)({evaluate:async expr=>structuredClone(await scope.eval(expr)),mouse:{click:pointer}}),
   });
-  return {run:change=>runtime.runStudioOp(op,request(change)),nav,vendors,workflow:f.workflow,item,items,
+  return {run:(change,operationId)=>runtime.runStudioOp(op,request(change,operationId)),nav,vendors,workflow:f.workflow,item,items,
     get selectedVendorIds(){return selected.map(row=>row.data.Data.VendorGuid);},
     paletteState:()=>[model.Items.pnlVendorsAccordeon.collapsed,model.Items.pnlDerivedVendorsContainer.collapsed,
       model.paletteBranch.isExpanded(),model.Items.pnlDerivedVendors.getView().animate],
-    get deleteClicks(){return deleteClicks;},get recreated(){return recreated;}};
+    get deleteClicks(){return deleteClicks;},get deleteConfirmations(){return deleteConfirmations;},get recreated(){return recreated;}};
 }
 
 test('list reads the Delete button for each local definition and restores the original selection',async()=>{
@@ -839,6 +882,39 @@ for (const deletion of ['disabled','alert','toast','after-confirm']) {
   });
 }
 
+for (const [scenario,options,clicks] of [
+  ['native use count',{usedCount:3},0],
+  ['confirmation listing dependent nodes',{deletion:'used-prompt'},1],
+  ['warning about locked derived nodes',{deletion:'locked-warning'},1],
+]) {
+  test('delete_vendor protects used definitions via '+scenario,async()=>{
+    const f=definitionFixture(options);
+    if (options.usedCount) {
+      const list=await f.run({kind:'list'},'list-used-definition');
+      assert.equal(list.status,'SUCCEEDED',JSON.stringify(list));
+      assert.equal(list.output.vendors[0].deletable,false);
+    }
+    const result=await f.run({kind:'delete_vendor',vendor_id:'vendor',confirm_delete:true});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.error.code,'DERIVED_VENDOR_PROTECTED');
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(f.deleteClicks,clicks);
+    assert.equal(f.deleteConfirmations,0);
+    assert.deepEqual(f.items,[f.item]);
+  });
+}
+
+test('delete_vendor confirms the public warning for an unused definition',async()=>{
+  const f=definitionFixture({usedCount:0,deletion:'public',box:'msgbox-1'});
+  const result=await f.run({kind:'delete_vendor',vendor_id:'vendor',confirm_delete:true});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.deleted,true);
+  assert.match(result.output.confirmation_text,/модификатор доступа Открытый/);
+  assert.equal(f.deleteConfirmations,1);
+  assert.equal(f.items.length,0);
+});
+
 test('recreate_base opens the palette menu despite an empty background mask',async()=>{
   const f=definitionFixture({recreate:true});
   const result=await f.run({kind:'recreate_base',vendor_id:'vendor'});
@@ -850,7 +926,7 @@ test('recreate_base opens the palette menu despite an empty background mask',asy
 });
 
 test('recreate_base verifies a recreated node through its referring vendor GUID',async()=>{
-  const f=definitionFixture({recreate:true,referringReadback:true});
+  const f=definitionFixture({recreate:true,referringReadback:true,menuId:'mn-1'});
   const result=await f.run({kind:'recreate_base',vendor_id:'vendor'});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.equal(result.output.node_id,'restored-base');
@@ -871,6 +947,27 @@ test('palette list reads an external definition from a collapsed branch and rest
   }]);
   assert.deepEqual(f.paletteState(),[true,true,false,true]);
 });
+
+test('palette list reads the visibility and metadata of a definition from a sibling module',async()=>{
+  const f=definitionFixture({externalPalette:true,siblingPalette:true});
+  const result=await f.run({kind:'list',scope:'palette'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.vendors,[{
+    vendor_id:'external-vendor',display_name:'Adjacent definition',description:'From owner',visibility:'internal',
+    allow_execute:true,allow_derived:true,base_node_id:'external-base',base_missing:false,deletable:false,is_external:true,
+  }]);
+});
+
+for (const timing of ['asyncRadios','asyncReload']) {
+  test('configure waits for Studio '+timing,async()=>{
+    const f=definitionFixture({[timing]:true});
+    const result=await f.run({kind:'configure',vendor_id:'vendor',visibility:'internal',display_name:'Updated',description:'New description'});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.vendor.visibility,'internal');
+    assert.equal(result.output.vendor.display_name,'Updated');
+    assert.equal(result.output.vendor.description,'New description');
+  });
+}
 
 test('configure waits for the selected vendor GUID to arrive',async()=>{
   const f=definitionFixture({asyncGuid:true});
@@ -960,7 +1057,7 @@ test('create waits for the description to appear in the palette',async()=>{
 });
 
 test('ACCESS-48 confirms the duplicate prompt and verifies the new GUID rather than the first definition',async()=>{
-  const f=fixture({duplicateVendor:true});
+  const f=fixture({duplicateVendor:true,duplicateBox:'msgbox-1'});
   const blocked=await f.runtime.runStudioOp(op,request(create,'duplicate-refused'));
   assert.equal(blocked.error.code,'DERIVED_ALREADY_EXISTS');
   assert.deepEqual(f.gestures,[]);
