@@ -40,6 +40,7 @@ import {visualizerCubeFiltersOp} from './visualizer-cube-filters.mjs';
 import {visualizerCubeChartsOp} from './visualizer-cube-charts.mjs';
 import { scenarioNotesOp } from './scenario-notes.mjs';
 import {accessManageOp} from './access-manage.mjs';
+import {visualizerDataQualityOp} from './visualizer-data-quality.mjs';
 import {visualizerDataQualityManageOp} from './visualizer-data-quality-manage.mjs';
 
 export const STUDIO_OPS = Object.freeze([
@@ -78,6 +79,7 @@ export const STUDIO_OPS = Object.freeze([
   visualizerCubeChartsOp,
   scenarioNotesOp,
   accessManageOp,
+  visualizerDataQualityOp,
   visualizerDataQualityManageOp,
 ]);
 const byTool = new Map(STUDIO_OPS.map(op => [op.tool.name, op]));
