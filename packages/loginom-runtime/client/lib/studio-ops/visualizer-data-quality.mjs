@@ -266,10 +266,11 @@ async function runQuality(page, task, runtime, poll, evaluate, surface, open, se
     if (plan.settings) {
       await click('control', 'btnIndicatorsSettings');
       const dialog = await wait('settings');
-      if (dialog.refusal || q.discard_dialog || q.action === 'read' || !dialog.changed) {
+      if (dialog.refusal || q.discard_dialog) {
         await click('settings_button', 'btnCancel');
       } else {
-        await click('settings_button', 'btnApply', true);
+        // Applying an unchanged dialog preserves pending indicators in Studio.
+        await click('settings_button', 'btnApply', dialog.changed);
       }
       await wait('settings_closed');
       if (dialog.refusal) return await refuse(dialog.refusal);
@@ -277,7 +278,7 @@ async function runQuality(page, task, runtime, poll, evaluate, surface, open, se
       if (q.discard_dialog || dialog.changed && q.action !== 'read') {
         await click('control', 'btnIndicatorsSettings');
         const readback = await wait('settings', {readOnly: true});
-        await click('settings_button', 'btnCancel');
+        await click('settings_button', 'btnApply');
         await wait('settings_closed');
         if (JSON.stringify(readback.before) !== JSON.stringify(settings)) throw Error(task.uncertain);
       }
@@ -336,9 +337,11 @@ async function runQuality(page, task, runtime, poll, evaluate, surface, open, se
         if (plan.histogramOpen !== undefined) await transition('btnShowHistogram', 'panel', ['pnlHistogram', plan.histogramOpen]);
         for (const [mode, button] of [[q.detail_mode, 'btnPreviewType'], [q.histogram_mode, 'btnHistogramDisplayType']]) {
           if (mode && !await inspect('mode', [button, mode])) {
-            changed = true;
-            await wait('open_mode', button);
-            await click('menu_mode', [button, mode], true);
+            if (button !== 'btnPreviewType' || mode !== 'table' || !await inspect('mode_button_hidden', button)) {
+              changed = true;
+              await wait('open_mode', button);
+              await click('menu_mode', [button, mode], true);
+            }
             await wait('mode', [button, mode]);
           }
         }

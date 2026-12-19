@@ -54,6 +54,8 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     return visible(dom(panel)) && !panel.collapsed;
   };
   const detailRoot = () => dom(item('pnlPreview'));
+  const detailGrid = () => one([...detailRoot()?.querySelectorAll('[data-tid]') ?? []]
+    .filter(el => /;EmbeddedBrowseView(?:-\d+)?;grdData$/.test(tid(el))));
   const histogramRoot = () => dom(item('pnlHistogram'));
   const detailControl = key => component(detailRoot(), key);
   const histogramControl = key => component(histogramRoot(), key);
@@ -66,6 +68,8 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     const cmp = modeButton(key);
     const menuItems = modeMenu(cmp)?.items?.items ?? [];
     const active = cmp?.getActiveItem?.() ?? menuItems.find(item => item.checked === true);
+    if (!active && key === 'btnPreviewType' && !visible(dom(cmp))
+      && panelOpen('pnlPreview') && visible(detailGrid())) return 'table';
     return Object.keys(modeValues(key)).find(mode => modeItem(key, mode) === id(active)) ?? null;
   };
   const overlay = overlays();
@@ -101,7 +105,7 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     plan.tab = q.tab ?? tab;
     if (q.action === 'inspect') {
       if (!base.FReadyFlag) return refusal('DQ_NOT_CALCULATED');
-      if (q.detail_mode && q.detail_mode !== modeValue('btnPreviewType')) {
+      if (q.detail_mode && q.detail_mode !== 'table' && q.detail_mode !== modeValue('btnPreviewType')) {
         const btn = modeButton('btnPreviewType');
         if (!usable(btn) || !visible(dom(btn))) return refusal('DQ_TAB_UNAVAILABLE');
       }
@@ -170,6 +174,7 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
   }
   if (step === 'panel') return panelOpen(arg[0]) === arg[1];
   if (step === 'mode') return modeValue(arg[0]) === arg[1];
+  if (step === 'mode_button_hidden') return !visible(dom(modeButton(arg)));
   if (step === 'detail_numbers_check') {
     const rowNo = pressed(detailControl('btnShowRowNo'));
     const recordNo = pressed(detailControl('btnShowRecNo'));
@@ -421,9 +426,7 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
   }
 
   function detailState(selected) {
-    const grid = detailRoot() && one([...detailRoot().querySelectorAll('[data-tid]')]
-      .filter(el => /;EmbeddedBrowseView(?:-\d+)?;grdData$/.test(tid(el))));
-    const target = native(grid) ?? detailControl('grdData');
+    const target = native(detailGrid()) ?? detailControl('grdData');
     const gridStore = target?.getStore?.();
     const source = embedded('FBrowseViewDataProxyController', gridStore);
     const store = gridStore ?? source?.FBrowseViewDataSourceController?.FDataStore;
