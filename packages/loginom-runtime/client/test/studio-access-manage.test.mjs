@@ -427,8 +427,8 @@ for (const dismiss of ['msgbox;tlb;ok','.x-tool-close']) {
 
 function searchFixture({criteria=['По метке','По имени','По GUID'],initialCriterion=0,
   expectedType,expectedCriterion,query,miss,staleToast=false,
-  initialLabel='Package',resultBranch=['','Сценарий','Компоненты','Подключения'][expectedType],
-  unexpectedResult}) {
+  initialLabel='Package',resultLabel='Result',resultBranch=['','Сценарий','Компоненты','Подключения'][expectedType],
+  resultNode={},resultParentNode,unexpectedResult}) {
   const f=fixture({readOnly:true}), body=f.document.body;
   const original={data:{DisplayName:initialLabel}};
   let selected=original, navigatorClicks=0, cancels=0, acknowledgments=0, rightClicks=0;
@@ -451,9 +451,9 @@ function searchFixture({criteria=['По метке','По имени','По GUID
     navigatorClicks++;
     panel.style.display=tree.style.display=tree.style.display==='none'?'':'none';
   });
-  const rowLabel=unexpectedResult??(miss ? initialLabel : 'Result');
+  const rowLabel=unexpectedResult??(miss ? initialLabel : resultLabel);
   const row=f.addElement(tree,'div',{
-    tid:`MF;MapTreeForm;colNavigation_Package>${resultBranch}>${rowLabel};TreeText`,text:rowLabel,
+    tid:`MF;MapTreeForm;colNavigation_Сервер>Пакеты>Package1>${resultBranch}>${rowLabel};TreeText`,text:rowLabel,
   });
   row.rect={x:170,y:100,width:120,height:28};
   const choices=labels=>f.makeStore(labels.map((label,value)=>{
@@ -531,7 +531,8 @@ function searchFixture({criteria=['По метке','По имени','По GUID
             });
           }
           setTimeout(()=>{
-            selected={data:{DisplayName:'Result',Name:'Result',Guid:query}};
+            Object.assign(resultNode,{DisplayName:resultLabel,Name:'Result',Guid:query});
+            selected={data:{node:resultNode},parentNode:resultParentNode && {data:{node:resultParentNode}}};
           },10);
         });
       });
@@ -539,6 +540,55 @@ function searchFixture({criteria=['По метке','По имени','По GUID
   }};
   return {...f,tree:panel,originalSelection:()=>selected===original,selectionCleared:()=>selectionCleared,
     events:()=>({navigatorClicks,cancels,acknowledgments,rightClicks})};
+}
+
+for (const resultBranch of ['Подключения>Сценарий','Компоненты>Сценарий','Компоненты>Сценарий>Sub1']) {
+  test(`node search finds Result under ${resultBranch}`,async()=>{
+    const query='Result';
+    const f=searchFixture({query,expectedType:1,expectedCriterion:0,resultBranch});
+    const result=await f.run('find_object',{object_type:'node',search_by:'label',query});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.found,true);
+  });
+}
+
+const nestedConnectionBranch='Модуль1>Сценарий>Sub1>Модуль>Подключения';
+for (const [object_type,expectedType,resultBranch,query] of [
+  ['connection',3,nestedConnectionBranch,'Conn1'],
+  ['component',2,'Модуль1>Компоненты','Comp1'],
+  ['node',1,'Модуль1>Сценарий','Подключения'],
+]) {
+  test(`${object_type} search finds ${query} under ${resultBranch}`,async()=>{
+    const f=searchFixture({query,expectedType,expectedCriterion:0,resultBranch,resultLabel:query});
+    const result=await f.run('find_object',{object_type,search_by:'label',query});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.found,true);
+  });
+}
+
+test('node search rejects a same-label connection inside a submodel',async()=>{
+  const query='Conn1';
+  const f=searchFixture({query,expectedType:1,expectedCriterion:0,resultBranch:nestedConnectionBranch,
+    unexpectedResult:query,miss:'toast'});
+  const result=await f.run('find_object',{object_type:'node',search_by:'label',query});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.found,false);
+  assert.equal(f.originalSelection(),true);
+});
+
+for (const [object_type,expectedType,resultBranch,native] of [
+  ['node',1,'Модуль1>Подключения',{resultNode:new (class ModelNode {})()}],
+  ['node',1,'Модуль1>Компоненты',{resultParentNode:new (class WorkflowTreeNode {})()}],
+  ['component',2,'Модуль1>Сценарий',{resultParentNode:new (class VendorsTreeNode {})()}],
+  ['connection',3,'Модуль1>Сценарий',{resultNode:{ParentNode:new (class ConnectionsTreeNode {})()}}],
+]) {
+  test(`${object_type} search trusts native type under ${resultBranch}`,async()=>{
+    const query='Result';
+    const f=searchFixture({query,expectedType,expectedCriterion:0,resultBranch,...native});
+    const result=await f.run('find_object',{object_type,search_by:'label',query});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.found,true);
+  });
 }
 
 test('component search with the same label as the selected scenario node waits for not found',async()=>{

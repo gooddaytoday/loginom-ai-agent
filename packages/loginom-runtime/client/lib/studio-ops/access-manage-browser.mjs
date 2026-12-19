@@ -389,11 +389,26 @@ export async function accessManageInStudio(api) {
       const cell=ui.one(cells,'Navigator result');
       const tid=cell?.getAttribute('data-tid')??row?.getAttribute('data-tid');
       if (!tid) return null;
-      const classes=[object?.constructor?.name,object?.ParentNode?.constructor?.name];
-      const component=tid.includes('>Компоненты>') || classes.some(name=>/Vendor/i.test(name));
-      const connection=tid.includes('>Подключения>') || classes.some(name=>/Connection/i.test(name));
-      const typeMatches={node:!component && !connection,component,connection};
-      if (!typeMatches[input.object_type]) return null;
+      const classes=[
+        object?.constructor?.name,
+        object?.ParentNode?.constructor?.name,
+        result.parentNode?.data?.node?.constructor?.name,
+      ];
+      const component=classes.some(name=>/Vendor/i.test(name));
+      const connection=classes.some(name=>/Connection/i.test(name));
+      let resultType;
+      if (component!==connection) {
+        resultType=component?'component':'connection';
+      } else if (!component && classes.some(name=>/Workflow/i.test(name) || (/Node/i.test(name) && !/TreeNode/i.test(name)))) {
+        resultType='node';
+      }
+      if (!resultType) {
+        const sectionTypes={'Сценарий':'node','Компоненты':'component','Подключения':'connection'};
+        const parents=tid.replace(/^MF;MapTreeForm;colNavigation_/,'').split('>').slice(0,-1);
+        const section=parents.reverse().find(label=>Object.hasOwn(sectionTypes,label));
+        resultType=sectionTypes[section]??'node';
+      }
+      if (resultType!==input.object_type) return null;
       return {found:true,navigation_tid:tid,label:ui.text(cell??row)};
     },'ACCESS_FIND_UNCONFIRMED');
     const {msgbox,...result}=completion;
