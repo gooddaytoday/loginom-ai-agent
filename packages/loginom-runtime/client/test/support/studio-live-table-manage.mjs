@@ -25,12 +25,26 @@ export function tableSeedOutputRequest(base, source) {
     read:{ports:[0],sample_rows:1,require_exact_numbers:true}};
 }
 
-function harness({page,state,execute,operationId='prepare',pinned={actions:new Map(),selectors:new Map()}}) {
+async function loadPinnedActions(...keys) {
+  const [{actions},{selectors}] = await Promise.all([
+    readFile(new URL('../../../executor/catalog/actions.json',import.meta.url),'utf8').then(JSON.parse),
+    readFile(new URL('../../../executor/catalog/selectors.json',import.meta.url),'utf8').then(JSON.parse),
+  ]);
+  return {actions:new Map(keys.map(key => {
+    const action = actions.find(row => row.action_key === key);
+    assert.ok(action,'Missing pinned '+key);
+    return [key,action];
+  })), selectors:new Map(selectors.map(row => [row.symbol,row]))};
+}
+
+async function harness({page,state,execute,operationId='prepare',pinned}) {
+  pinned ??= await loadPinnedActions('link.create');
   const loginomUrl = page.url();
   const targetOrigin = new URL(loginomUrl).origin, targetBuild = compatibility.loginom_build;
   const metadata = {sessionId:'live', workspaceReady:true, workflowRef:state.workflow_ref,
     workspacePreparation:{operation_id:operationId,state}};
   const runtime = createActionRuntime({targetOrigin,targetBuild,execute,pinned,allowCandidate:true,
+    onRecord:event => JSON.parse(JSON.stringify(event)),
     studioWorkspace:{metadata,loginomUrl}, ...createCandidateNodeSupport({targetOrigin,targetBuild})});
   const identity = {document_id:state.document_id, workflow_id:state.workflow_ref.workflow_id};
   const graphRequest = {document_id:state.document_id, workflow_ref:state.workflow_ref};
@@ -38,11 +52,21 @@ function harness({page,state,execute,operationId='prepare',pinned={actions:new M
   async function step(node_id, action, options={}) {
     const operation_id = action+'-'+passed.length;
     console.log('CASE', operation_id);
+    const started = performance.now();
     const result = await runtime.runStudioOp(findStudioOp(tool),
       {operation_id,...identity,node_id,output_port:'Output_Data-0',action,...options});
-    assert.equal(result.status,'SUCCEEDED',result.error?.message);
-    assert.equal(result.output.package_saved,false);
-    assert.equal(result.output.returned_to_scenario,true);
+    if (action === 'report_reload') {
+      // Studio 7.4.2 disables btnReloadViewData for this freshly executed source.
+      assert.equal(result.status,'NOT_APPLIED',result.error?.message);
+      assert.equal(result.error?.code,'VISUALIZER_PREFLIGHT');
+      assert.equal(result.effect_possible,false);
+      assert.equal(result.cleanup_complete,true);
+      assert.ok(performance.now()-started < 15_000,'Disabled report reload should refuse promptly');
+    } else {
+      assert.equal(result.status,'SUCCEEDED',result.error?.message);
+      assert.equal(result.output.package_saved,false);
+      assert.equal(result.output.returned_to_scenario,true);
+    }
     passed.push(operation_id);
     return result.output;
   }
@@ -69,7 +93,7 @@ function harness({page,state,execute,operationId='prepare',pinned={actions:new M
 }
 
 export async function tableManageSmoke(context) {
-  const {step,seed,passed} = harness(context);
+  const {step,seed,passed} = await harness(context);
   const node = await seed();
   const {view_guid} = await step(node,'card_create',{name:'Table QA source'});
   const extra = await step(node,'card_create');
@@ -105,14 +129,11 @@ export async function tableManageSaveReopen() {
     directory.split('/').slice(1).every(part => part && part !== '.' && part !== '..' && !part.includes('\\')),
     'Use a dedicated directory in the isolated QA account');
   const packagePath = directory+'/table-manage-'+randomUUID()+'.lgp';
-  const [{actions},{selectors},{chromium}] = await Promise.all([
-    readFile(new URL('../../../executor/catalog/actions.json',import.meta.url),'utf8').then(JSON.parse),
-    readFile(new URL('../../../executor/catalog/selectors.json',import.meta.url),'utf8').then(JSON.parse),
+  const [pinned,{chromium}] = await Promise.all([
+    loadPinnedActions('link.create','package.save_as'),
     import('playwright-core'),
   ]);
-  const save = actions.find(action => action.action_key === 'package.save_as');
-  save.effect.allowed_roots = [directory];
-  const pinned = {actions:new Map([[save.action_key,save]]), selectors:new Map(selectors.map(row => [row.symbol,row]))};
+  pinned.actions.get('package.save_as').effect.allowed_roots = [directory];
   const url = new URL(credentials.url);
   url.searchParams.set('testable','true');
   const browser = await chromium.launch({executablePath:LOGINOM_DOCK_TEST_BROWSER,args:['--no-proxy-server']});
@@ -140,7 +161,7 @@ export async function tableManageSaveReopen() {
     assert.equal(await storageCheck(),false);
     try {
       state = await prepare('prepare');
-      const draft = harness({page,state,execute,pinned});
+      const draft = await harness({page,state,execute,pinned});
       const node = await draft.seed();
       const {view_guid} = await draft.step(node,'card_create',{name:'Saved Table QA'});
       await draft.step(node,'report_add',{view_guid,group_path});
@@ -151,7 +172,7 @@ export async function tableManageSaveReopen() {
       assert.equal(receipt.output.package_ref.path,packagePath);
       saved = true;
       state = await prepare('table-qa-open',true);
-      const reopened = harness({page,state,execute,operationId:'table-qa-open'});
+      const reopened = await harness({page,state,execute,operationId:'table-qa-open',pinned});
       const list = await reopened.step(node,'cards_list');
       assert.ok(list.cards.some(row => row.view_guid === view_guid && row.name === 'Saved Table QA'));
       const report = await reopened.step(node,'report_show',{view_guid,group_path});
