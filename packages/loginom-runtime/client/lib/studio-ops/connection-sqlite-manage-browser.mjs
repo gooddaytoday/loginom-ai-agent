@@ -48,10 +48,10 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
     return tid(el) && ui.exact(tid(el)).length === 1 ? '[data-tid=' + JSON.stringify(tid(el)) + ']:visible' : null;
   };
   const exact = (name, root) => ui.one(ui.exact(name, root));
-  const guard = () => {
+  const guard = (deadline = task.deadline) => {
     const controller = card.Controller;
     const active = controller?.Node?.data?.node;
-    ui.need(Date.now() < task.deadline && location.origin === task.origin && location.pathname === task.pathname
+    ui.need(Date.now() < deadline && location.origin === task.origin && location.pathname === task.pathname
       && globalThis.bg.app === app && app.Version === task.build && globalThis.__loginomDockPreparationV1 === prep
       && prep.receipts.get(task.sourceOperation) === prepare && !prep.stepActivation
       && !prep.connectionGuard?.get(task.sessionId)?.pending
@@ -74,7 +74,216 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
   };
   const portObjects = node => (node.FPorts ?? []).flatMap(group => group.FCollection ?? []);
   const selection = list => ext.GetSelectedGridRecords(list);
-  let rows, target, cardOpening, graphOpening, inspectorOpening, drag;
+  let rows, target, cardOpening, graphOpening, inspectorOpening, drag, palette;
+
+  const referenceSource = async (node, data) => {
+    const rawSource = await Promise.resolve(data?.SourceNode ?? node.data?.SourceNode ?? node.SourceNode);
+    if (rawSource != null) return rawSource;
+    const type = globalThis.bg.IBGReferenceNodeComponent;
+    const component = await (data ?? node.data)?.Component;
+    if (!component || !type || typeof globalThis.safeCast !== 'function') return null;
+    const reference = await globalThis.safeCast(component, type);
+    return await (await reference?.Engine)?.ReferencedNode;
+  };
+
+  const geometry = node => {
+    const { x, y, width, height } = node.FCell.geometry;
+    ui.need([x, y, width, height].every(Number.isFinite), 'Graph position unavailable');
+    return { x, y, width, height };
+  };
+  const graphNodes = diagram => diagram.FNodes.FCollection
+    .filter(node => node !== diagram.GenericInputNode && node !== diagram.GenericOutputNode);
+  const positionSnapshot = nodes => nodes.map(node => [node.FGuid, geometry(node)])
+    .sort(([a], [b]) => a.localeCompare(b));
+  const graphDelta = diagram => {
+    const nodes = graphNodes(diagram);
+    const added = nodes.filter(node => !palette.nodes.includes(node));
+    const links = diagram.FLinks.FCollection;
+    ui.need(palette.diagram === diagram && added.length <= 1
+      && same(positionSnapshot(nodes.filter(node => palette.nodes.includes(node))), palette.positions)
+      && links.length === palette.links.length && links.every((link, index) => link === palette.links[index]),
+      'Pre-existing graph changed during SQLite reference creation');
+    return added[0];
+  };
+
+  const collapsed = value => value === true || typeof value === 'string' && value.length > 0;
+  const paletteSections = ['pnlVendorsContainer', 'pnlDerivedVendorsContainer', 'pnlConnectionsContainer'];
+  const header = (name, root) => selector(exact(form + ';' + name + ';p.h;p.t', root));
+  const menuItem = () => exact('mn;mniAddConnectionReferenceNode');
+  const ownsMenu = overlay => {
+    const item = menuItem();
+    return palette?.row && item && overlay.menus.length === 1 && overlay.menus[0].contains(item);
+  };
+
+  const runPalette = async (phase, view, root, overlay) => {
+    if (phase === 'paletteCapture') {
+      if (overlay.hasBlockingOverlay || !ui.visible(root)) return null;
+      const items = view.Items;
+      const tree = items?.pnlConnections, accordion = items?.pnlVendorsAccordeon, section = items?.pnlConnectionsContainer;
+      const layout = accordion?.getLayout?.();
+      const card = rows?.find(row => row.output.connection_id === task.parameters.connection_id);
+      if (!tree?.getStore || !layout || !section || !card) return null;
+      if ([accordion, section].some(panel => panel.collapsed !== false && !collapsed(panel.collapsed))) return null;
+      const diagram = view.FDiagram;
+      if (diagram.FNodes.FCollection.length >= 200) return null;
+      const nodes = graphNodes(diagram);
+      palette = { view, tree, accordion, section, layout, animate: layout.animate, card, diagram, nodes,
+        positions: positionSnapshot(nodes), links: [...diagram.FLinks.FCollection],
+        accordionCollapsed: collapsed(accordion.collapsed), sectionCollapsed: collapsed(section.collapsed),
+        activeSection: paletteSections.find(name => items[name]?.collapsed === false), parents: [] };
+      return true;
+    }
+    if (phase === 'paletteMenuOpen') return Boolean(ownsMenu(overlay));
+    if (phase === 'paletteRestore' && !palette) return true;
+    if (palette?.view !== view) return null;
+    const { tree, accordion, section, layout } = palette;
+    if (phase === 'paletteMenu') {
+      if (!ownsMenu(overlay) || overlay.dialogs.length || overlay.blockingMasks.length) return null;
+      const item = menuItem(), button = ui.native(item);
+      const selected = tree.getSelectionModel?.().getSelection?.() ?? tree.getView?.().getSelectionModel?.().getSelection?.();
+      ui.need(!graphDelta(view.FDiagram), 'Unexpected SQLite reference before the add gesture');
+      return selected?.length === 1 && selected[0] === palette.record && button?.el?.dom === item ? selector(item) : null;
+    }
+    if (overlay.hasBlockingOverlay) return null;
+    if (phase === 'paletteExpand') {
+      layout.animate = false;
+      if (collapsed(accordion.collapsed)) accordion.expand(false);
+      return accordion.collapsed === false ? { needsHeader: collapsed(section.collapsed) } : null;
+    }
+    if (phase === 'paletteHeader') return collapsed(section.collapsed) && header('pnlConnectionsContainer', root);
+    if (phase === 'paletteRestore') {
+      for (const parent of palette.parents.toReversed()) {
+        if (parent.isExpanded()) parent.collapse(false);
+      }
+      const active = palette.activeSection;
+      if (active && collapsed(view.Items[active]?.collapsed)) return header(active, root);
+      if (palette.sectionCollapsed && section.collapsed === false) section.collapse(null, false);
+      if (palette.accordionCollapsed && accordion.collapsed === false) accordion.collapse(null, false);
+      return collapsed(accordion.collapsed) === palette.accordionCollapsed
+        && collapsed(section.collapsed) === palette.sectionCollapsed && palette.parents.every(parent => !parent.isExpanded());
+    }
+    if (phase !== 'paletteRow' || section.collapsed !== false || !ui.visible(tree.el?.dom)) return null;
+    const store = tree.getStore(), treeRoot = store?.getRoot?.(), render = tree.getView?.();
+    if (!treeRoot?.data?.loaded || !treeRoot.data.expanded || !treeRoot.childNodes || !render || store.isLoading?.()) return null;
+    const rowFor = record => {
+      const row = render.getNode(record);
+      return row && tree.el.dom.contains(row) && render.getRecord(row) === record ? row : null;
+    };
+    const groupTid = form + ';pnlConnections;headercontainer;text_Root>Текущий_модуль;TreeText';
+    const groups = treeRoot.childNodes.filter(record => record.data?.text === 'Текущий модуль'
+      || record.data?.Title === 'Текущий модуль' || rowFor(record)?.contains(exact(groupTid, tree.el.dom)));
+    if (groups.length !== 1) return null;
+    const [group] = groups;
+    const expand = record => {
+      if (record.isExpanded()) return true;
+      if (!palette.parents.includes(record)) {
+        palette.parents.push(record);
+        record.expand(false);
+      }
+      return record.isExpanded();
+    };
+    if (!expand(group)) return null;
+    const candidates = [];
+    treeRoot.cascadeBy(record => {
+      if (record === group || record === treeRoot) return;
+      for (let parent = record.parentNode; parent; parent = parent.parentNode) {
+        if (parent !== group) continue;
+        candidates.push(record);
+        break;
+      }
+    });
+    const ids = await Promise.all(candidates.map(async ({ data }) =>
+      await idOf(data?.node) ?? await idOf(data?.Data) ?? await idOf(data)
+      ?? [data?.guid, data?.FGuid, data?.connectionGuid, data?.ConnectionGuid, data?.objectGuid, data?.nodeGuid, data?.id]
+        .map(guid).find(Boolean)));
+    if (guard()[1] !== view || tree.getStore()?.getRoot?.() !== treeRoot || store.isLoading?.()) return null;
+    const treeText = '[data-tid$=";TreeText"]';
+    const matches = candidates.filter((_, index) => ids[index] === palette.card.output.connection_id);
+    const title = palette.card.title;
+    const sameTitles = matches.length ? [] : candidates.filter(record => record.parentNode === group
+      && (record.data?.text === title || record.data?.Title === title
+        || rowFor(record)?.querySelector(treeText)?.textContent.trim() === title));
+    const record = matches.length === 1 ? matches[0]
+      : !matches.length && sameTitles.length === 1 && !ids[candidates.indexOf(sameTitles[0])] ? sameTitles[0] : null;
+    if (!record || (palette.record && (palette.record !== record || palette.treeRoot !== treeRoot))) return null;
+    const parents = [];
+    for (let parent = record.parentNode; parent && parent !== group; parent = parent.parentNode) parents.unshift(parent);
+    if (!parents.every(expand)) return null;
+    if (!palette.record) {
+      palette.record = record;
+      palette.treeRoot = treeRoot;
+      tree.ensureVisible?.(record, { animate: false });
+    }
+    const row = rowFor(record);
+    if (!row && !palette.refreshed && render.refresh) {
+      palette.refreshed = true;
+      render.refresh();
+    }
+    const visibleRow = row && ui.hitPoint(row);
+    const rect = visibleRow && row.getBoundingClientRect();
+    const bounds = rect && [rect.x, rect.y, rect.width, rect.height];
+    const stable = row === palette.row && bounds && same(bounds, palette.rowBounds);
+    palette.row = row;
+    palette.rowBounds = bounds;
+    if (!stable) return null;
+    const text = ui.one(ui.all(treeText, row));
+    return selector(text) ?? selector(row);
+  };
+
+  const addedReference = async (view, graph, canvas, { target, place }) => {
+    const diagram = view.FDiagram;
+    const added = graphDelta(diagram);
+    if (!added) return null;
+    const data = await added.GetData?.();
+    const source = await referenceSource(added, data);
+    const id = await idOf(source);
+    if (guard()[1] !== view || ui.classifyOverlays().hasBlockingOverlay) return null;
+    ui.need(graphDelta(diagram) === added, 'New SQLite reference changed');
+    if (!source) return null;
+    ui.need(id === palette.card.output.connection_id && added.FIconCls === sqliteIcon, 'SQLite reference source changed');
+    const ports = portObjects(added);
+    const drawing = ports.length === 1 && shape(graph, ports[0].FCell);
+    if (!drawing || !canvas.contains(drawing) || !tid(drawing)?.endsWith(';Output_Connection-0')) return null;
+    const position = geometry(added);
+    const occupied = diagram.FNodes.FCollection.filter(node => node !== added && node.FCell?.geometry).map(geometry);
+    const free = ({ x, y }) => occupied.every(r => x + position.width + 16 <= r.x || r.x + r.width + 16 <= x
+      || y + position.height + 16 <= r.y || r.y + r.height + 16 <= y);
+    const box = canvas.getBoundingClientRect(), port = drawing.getBoundingClientRect();
+    const left = Math.max(0, box.x), top = Math.max(0, box.y);
+    const right = Math.min(globalThis.innerWidth, box.x + (canvas.clientWidth || box.width));
+    const bottom = Math.min(globalThis.innerHeight, box.y + (canvas.clientHeight || box.height));
+    const px = port.x + port.width / 2, py = port.y + port.height / 2;
+    if (free(position) && px >= left && px < right && py >= top && py < bottom && ui.hitPoint(drawing))
+      return { node_id: added.FGuid };
+    if (!place) return null;
+    const { scale, translate } = graph.view;
+    ui.need(scale > 0 && graph.isCellMovable(added.FCell), 'SQLite reference cannot be moved');
+    const originX = box.x - (canvas.scrollLeft ?? 0) + translate.x * scale;
+    const originY = box.y - (canvas.scrollTop ?? 0) + translate.y * scale;
+    const offsetX = px - originX - position.x * scale, offsetY = py - originY - position.y * scale;
+    const minX = (left + 8 - originX - Math.min(0, offsetX)) / scale;
+    const minY = (top + 8 - originY - Math.min(0, offsetY)) / scale;
+    const maxX = (right - 8 - originX - Math.max(position.width * scale, offsetX)) / scale;
+    const maxY = (bottom - 8 - originY - Math.max(position.height * scale, offsetY)) / scale;
+    const consumer = geometry(graphNodes(diagram).find(node => node.FGuid === target));
+    const preferredX = consumer.x - position.width - 32;
+    // A free position closest to the consumer can be found at the viewport or obstacle boundaries.
+    const axes = (min, max, preferred, edges) => [...new Set([min, max, preferred, ...edges])]
+      .filter(value => value >= min && value <= max);
+    const xs = axes(minX, maxX, preferredX, occupied.flatMap(r => [r.x - position.width - 16, r.x + r.width + 16]));
+    const ys = axes(minY, maxY, consumer.y, occupied.flatMap(r => [r.y - position.height - 16, r.y + r.height + 16]));
+    let best, distance = Infinity;
+    for (const x of xs) for (const y of ys) {
+      const cost = Math.abs(x - preferredX) + Math.abs(y - consumer.y);
+      if (cost < distance && free({ x, y })) {
+        best = { x, y };
+        distance = cost;
+      }
+    }
+    ui.need(best, 'No free SQLite reference position in the visible scenario');
+    graph.moveCells([added.FCell], best.x - position.x, best.y - position.y);
+    return { placed: true };
+  };
 
   const readCards = async view => {
     const store = view.Store;
@@ -146,11 +355,7 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
         ...(consumer ? { consumer: { node_id: n.FGuid, node_type: consumerType, label: safeLabel(canvasLabel) } } : {}) };
       ui.need(reference, 'SQLite reference output unavailable');
       const data = port === 'Output_Undefined-0' ? n.data : await n.GetData?.() ?? n.data;
-      const direct = await (data?.SourceNode ?? n.SourceNode);
-      const component = !direct && port === 'Output_Connection-0' && await data?.Component;
-      const ref = component && globalThis.bg.IBGReferenceNodeComponent && typeof globalThis.safeCast === 'function'
-        ? await globalThis.safeCast(component, globalThis.bg.IBGReferenceNodeComponent) : null;
-      const source = direct ?? await (await ref?.Engine)?.ReferencedNode;
+      const source = port === 'Output_Connection-0' ? await referenceSource(n, data) : await (data?.SourceNode ?? n.SourceNode);
       const connection_id = await idOf(source);
       const originalSource = connection_id ?? await idOf(data?.SourceNodeId);
       const cardRow = inventory?.find(row => row.output.connection_id === originalSource);
@@ -207,7 +412,12 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 
   return async (phase, value) => {
-    const [where, view] = guard();
+    if (phase === 'paletteRelease') {
+      if (palette) palette.layout.animate = palette.animate;
+      return true;
+    }
+    const restoringPalette = phase === 'paletteRestore' || phase === 'paletteMenuOpen';
+    const [where, view] = guard(restoringPalette ? task.deadline + 2500 : task.deadline);
     const root = view?.FView?.el?.dom;
     const overlay = ui.classifyOverlays();
     if (phase === 'where') return where;
@@ -233,6 +443,7 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
       return dialogControl(root, graphOpening, value.answer, { yes: 'Удалить', no: 'Нет' },
         graphOpening.kind === 'edge' ? 'Удалить выделенную связь?' : 'Удалить выделенный узел?');
     }
+    if (phase.startsWith('palette')) return scenario ? runPalette(phase, view, root, overlay) : null;
     if (overlay.hasBlockingOverlay) return null;
     if (phase === 'scenario') return Boolean(scenario);
     if (phase === 'module') {
@@ -286,6 +497,7 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
     if (!scenario) return null;
     const readyGraph = () => readGraph(view, graph, canvas);
     if (phase === 'graph') return readyGraph();
+    if (phase === 'addedReference') return addedReference(view, graph, canvas, value);
     if (phase === 'inspectionGraph') return readGraph(view, graph, canvas, rows);
     const node = id => view.FDiagram.FNodes.FCollection.find(n => n.FGuid === id);
     if (phase === 'points' || phase === 'selectRemoval') {

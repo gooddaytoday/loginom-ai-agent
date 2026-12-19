@@ -2,7 +2,6 @@ import {
   STUDIO_ID_SCHEMA, STUDIO_GUID_SCHEMA, studioObjectSchema, prepareStudioScenario,
   makeStudioReceipt, makeStudioBrowserCode,
 } from './shared-browser.mjs';
-import { connectionCardOp } from './connection-card.mjs';
 import { openSqliteManagement } from './connection-sqlite-manage-browser.mjs';
 
 const key = 'connection.sqlite.manage';
@@ -103,12 +102,7 @@ export const connectionSqliteManageOp = {
     return { ...prepared, parameters };
   },
   browserCode(task) {
-    const code = makeStudioBrowserCode(runSqliteManagement, task, openSqliteManagement, makeStudioReceipt, normalizeGuid, sensitive, access);
-    if (!['link_reference', 'replace_reference'].includes(task.parameters.action) || !task.parameters.connection_id) return code;
-    const add = connectionCardOp.browserCode({ ...task, workflow: task.workflowRef,
-      parameters: { action: 'add_reference', connection_id: task.parameters.connection_id,
-        document_id: task.parameters.document_id, workflow_id: task.parameters.workflow_id } });
-    return `((addReference) => ${code})(async page => (${add}))`;
+    return makeStudioBrowserCode(runSqliteManagement, task, openSqliteManagement, makeStudioReceipt, normalizeGuid, sensitive, access);
   },
   validateReceipt({ parameters: p }, outcome) {
     if (outcome.status !== 'SUCCEEDED') return;
@@ -141,13 +135,27 @@ async function runSqliteManagement(page, task, runtime, poll, _evaluate, open, r
   const read = (phase, value) => handle.evaluate((dispatch, [phase, value]) => dispatch(phase, value), [phase, value]);
   const wait = fn => poll(page, Math.min(task.deadline, Date.now() + 4600), fn);
   const ready = phase => wait(() => read(phase));
-  const click = async (phase, value, method = 'click', effect = false) => {
-    const selector = await wait(() => read(phase, value));
+  const click = async (phase, value, method = 'click', effect = false, options = {}, deadline = task.deadline) => {
+    const selector = await poll(page, Math.min(deadline, Date.now() + 4600), () => read(phase, value));
     const control = page.locator(selector);
-    await control[method]({ trial: true, timeout: 3500 });
-    need(await read(phase, value) === selector && Date.now() < task.deadline);
+    await control[method]({ ...options, trial: true, timeout: Math.max(1, Math.min(3500, deadline - Date.now())) });
+    need(await read(phase, value) === selector && Date.now() < deadline);
     if (effect) changed = true;
-    await control[method]({ timeout: Math.min(3500, task.deadline - Date.now()) });
+    await control[method]({ ...options, timeout: Math.min(3500, deadline - Date.now()) });
+  };
+  const restorePalette = async () => {
+    const deadline = Math.min(Date.now() + 2500, task.deadline + 2500);
+    try {
+      if (await read('paletteMenuOpen')) await page.keyboard.press('Escape');
+      const restored = await poll(page, deadline, () => read('paletteRestore'));
+      if (restored !== true) {
+        await click('paletteRestore', undefined, 'click', false, {}, deadline);
+        await poll(page, deadline, async () => await read('paletteRestore') === true);
+      }
+    } finally {
+      await read('paletteRelease');
+    }
+    referenceCleanupComplete = true;
   };
   const restoreInspector = async () => {
     if (!inspectorPending) return;
@@ -180,10 +188,9 @@ async function runSqliteManagement(page, task, runtime, poll, _evaluate, open, r
   const graphAfter = (before, after, nodes, links) => same(after.nodes.map(n => n.node_id), nodes)
     && same(after.links, links)
     && after.nodes.every(n => !before.nodes.some(old => old.node_id === n.node_id && old.icon !== n.icon));
-  const outcome = (status, data, code) => receipt(task, { actionKey: 'connection.sqlite.manage', status,
+  const outcome = (status, data, code, message = code ? `SQLite management could not be verified [stage=${stage}]` : null) => receipt(task, { actionKey: 'connection.sqlite.manage', status,
     output: data ? { document_id: p.document_id, workflow_id: p.workflow_id, action: p.action, ...data } : undefined,
-    effectPossible: changed, cleanupComplete: clean, code,
-    message: code ? `SQLite management could not be verified [stage=${stage}]` : null });
+    effectPossible: changed, cleanupComplete: clean, code, message });
   try {
     handle = await page.evaluateHandle(`(${open})(${JSON.stringify(task)},${runtime},${guid},${sensitive},${JSON.stringify(access)})`);
     await ready('scenario');
@@ -286,7 +293,14 @@ async function runSqliteManagement(page, task, runtime, poll, _evaluate, open, r
     const oldNode = before.nodes.find(n => n.node_id === previous?.source);
     need(target?.consumer && old.length === Number(replacing)
       && (!replacing || oldNode?.reference && ['Output_Connection-0', 'Output_Undefined-0'].includes(previous.output)));
-    need(!p.remove_old_reference || before.links.filter(l => l.source === oldNode.node_id || l.target === oldNode.node_id).length === 1);
+    if (p.remove_old_reference) {
+      const oldLinks = before.links.filter(l => l.source === oldNode.node_id || l.target === oldNode.node_id);
+      if (oldLinks.length > 1) {
+        return outcome('NOT_APPLIED', null, 'SQLITE_MANAGE_PREFLIGHT',
+          `Old SQLite reference still has ${oldLinks.length} links (${oldLinks.length - 1} other link(s) remain). `
+          + 'Retry replace_reference with remove_old_reference: false and use true only for the last remaining consumer.');
+      }
+    }
     const sourceId = p.source_node_id ?? p.replacement_node_id;
     let current = before;
     let source = before.nodes.find(n => n.node_id === sourceId && n.sqlite && !n.orphaned);
@@ -295,13 +309,21 @@ async function runSqliteManagement(page, task, runtime, poll, _evaluate, open, r
     if (!sourceId) {
       stage = 'add_reference';
       referenceCleanupComplete = false;
-      changed = true;
-      const result = await addReference(page);
-      changed = result.effect_possible;
-      referenceCleanupComplete = result.cleanup_complete === true;
-      need(result.status === 'SUCCEEDED' && referenceCleanupComplete && result.output.connection_id === card.connection_id);
+      try {
+        await ready('paletteCapture');
+        const { needsHeader } = await ready('paletteExpand');
+        if (needsHeader) await click('paletteHeader');
+        await click('paletteRow');
+        await click('paletteRow', undefined, 'click', false, { button: 'right' });
+        await click('paletteMenu', undefined, 'click', true);
+      } finally {
+        await restorePalette();
+      }
+      const args = { target: target.node_id };
+      let reference = await wait(() => read('addedReference', { ...args, place: true }));
+      if (reference.placed) reference = await wait(() => read('addedReference', args));
+      const newId = reference.node_id;
       current = await ready('graph');
-      const newId = result.output.node_id;
       source = current.nodes.find(n => n.node_id === newId && n.sqlite && n.connection_id === card.connection_id && !n.orphaned);
       need(source && graphAfter(before, current, [...before.nodes.map(n => n.node_id), newId].sort(), before.links));
     }

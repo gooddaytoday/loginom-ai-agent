@@ -3,7 +3,6 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { validateActionParameters } from '../lib/action-catalog.mjs';
 import { findStudioOp } from '../lib/studio-ops/registry.mjs';
-import { connectionCardOp } from '../lib/studio-ops/connection-card.mjs';
 import { createStudioFixture } from './support/studio-fixture.mjs';
 
 const request = { operation_id: 'sqlite-test', document_id: 'doc-1', workflow_id: 'wf-1' };
@@ -71,6 +70,7 @@ function studio(options = {}) {
   const scenario = el(body, form);
   const canvas = el(scenario, form + ';cmpDiagram');
   canvas.rect = { x: 100, y: 200, width: 900, height: 500 };
+  if (options.palette) Object.assign(globals, { innerWidth: 1280, innerHeight: 800 });
   const moduleRoot = el(body, 'module');
   const listRoot = el(body, prefix + ';ConnectionsViewWizard');
   const model = controller.FController;
@@ -128,7 +128,7 @@ function studio(options = {}) {
   const graph = {
     container: canvas,
     connectionHandler: { marker: {} },
-    view: { getState: cell => cell ? { shape: { node: cell.drawing } } : null },
+    view: { scale: 1, translate: { x: 0, y: 0 }, getState: cell => cell ? { shape: { node: cell.drawing } } : null },
     getSelectionCells: () => cells,
     setSelectionCell: cell => { cells = [cell]; },
     setSelectionCells: next => { cells = next; },
@@ -138,7 +138,7 @@ function studio(options = {}) {
     FValidatedConnectionsCache: { FCache: validationCache } };
   const makeNode = (id, icon, ports, source, x) => {
     const node = { FGuid: id, FIconCls: icon, FLabel: { FRawValue: id },
-      FCell: {}, data: { SourceNode: source } };
+      FCell: { geometry: { x: x - 100, y: 50, width: 72, height: 40 } }, data: { SourceNode: source } };
     node.FPorts = [{ FCollection: ports.map((port, index) => {
       const drawing = el(canvas, prefix + ';Graph;' + id + ';' + port);
       drawing.rect = { x, y: 250 + index * 30, width: 18, height: 18 };
@@ -163,6 +163,92 @@ function studio(options = {}) {
   if (!options.unconnected) addEdge('sqlite-import', ports(source)[0], ports(input)[0]);
   if (options.shared) addEdge('sqlite-export', ports(source)[0], ports(output)[0]);
   addEdge('data', ports(input)[1], ports(output)[1]);
+
+  const palette = { animate: true, moves: 0, opened: 0 };
+  if (options.palette) {
+    const diagram = model.FDiagram;
+    diagram.GenericInputNode = makeNode('boundary-in', 'system', [], null, 1100);
+    diagram.GenericOutputNode = makeNode('boundary-out', 'system', [], null, 1200);
+    graph.isCellMovable = cell => cell === graphNodes.find(n => n.FGuid === 'new-ref')?.FCell;
+    graph.moveCells = ([cell], dx, dy) => {
+      assert.ok(graph.isCellMovable(cell));
+      cell.geometry.x += dx;
+      cell.geometry.y += dy;
+      const drawing = ports(graphNodes.find(n => n.FCell === cell))[0].FCell.drawing;
+      drawing.rect.x += dx;
+      drawing.rect.y += dy;
+      palette.moves++;
+    };
+    globals.bg.IBGReferenceNodeComponent = {};
+    globals.safeCast = (component, type) => type === globals.bg.IBGReferenceNodeComponent ? component : null;
+    const accordion = { collapsed: 'bottom', getLayout: () => palette,
+      expand: () => {
+        assert.equal(palette.animate, false);
+        accordion.collapsed = false;
+        palette.opened++;
+      },
+      collapse: () => {
+        assert.equal(palette.animate, false);
+        accordion.collapsed = 'bottom';
+      },
+    };
+    const treeRoot = el(scenario, form + ';pnlConnections');
+    const section = { collapsed: 'left', collapse: () => {
+      assert.equal(palette.animate, false);
+      section.collapsed = 'left';
+      treeRoot.style.display = 'none';
+    } };
+    treeRoot.style.display = 'none';
+    const vendors = { collapsed: false };
+    const accordionHeader = key => form + ';' + key + ';p.h;p.t';
+    control(scenario, accordionHeader('pnlConnectionsContainer'), 'Подключения', () => {
+      assert.equal(palette.animate, false);
+      section.collapsed = false;
+      vendors.collapsed = 'left';
+      treeRoot.style.display = '';
+    });
+    control(scenario, accordionHeader('pnlVendorsContainer'), 'Компоненты', () => {
+      vendors.collapsed = false;
+      section.collapse();
+    });
+    const menu = el(body, null, { className: 'x-menu' });
+    menu.style.display = 'none';
+    control(menu, 'mn;mniAddConnectionReferenceNode', 'Добавить ссылку', () => {
+      menu.style.display = 'none';
+      for (const boundary of [diagram.GenericInputNode, diagram.GenericOutputNode]) boundary.FCell.geometry.x += 32;
+      const x = options.overlap ? 290 : 1275;
+      const node = makeNode('new-ref', sqliteIcon, ['Output_Connection-0'], null, x);
+      const source = options.wrongPaletteSource ? copy : original;
+      node.GetData = async () => ({ SourceNode: Promise.resolve(null),
+        Component: { Engine: { ReferencedNode: Promise.resolve(source.data.Data) } } });
+    });
+    let picked = [], ensuredAt;
+    const group = { data: { text: 'Текущий модуль' }, isExpanded: () => true };
+    const record = { data: { node: original.data.Data, text: original.data.Title }, parentNode: group };
+    const wrongRow = el(treeRoot, form + ';pnlConnections;wrong');
+    const row = control(treeRoot, form + ';pnlConnections;row', '', button => {
+      assert.ok(tick - ensuredAt >= 160, 'row settles after ensureVisible before selection');
+      if (button !== 'right') {
+        picked = [record];
+        return;
+      }
+      assert.deepEqual(picked, [record]);
+      if (!options.paletteNoMenu) menu.style.display = '';
+    });
+    actions.set(el(row, form + ';pnlConnections;row;TreeText'), actions.get(row));
+    row.getBoundingClientRect = () => ({ ...row.rect, y: tick - ensuredAt < 80 ? 620 : 630 });
+    const root = { data: { loaded: true, expanded: true }, childNodes: [group],
+      cascadeBy: fn => [root, group, record].forEach(fn) };
+    const tree = { el: { dom: treeRoot }, getStore: () => store, getView: () => render,
+      ensureVisible: () => { ensuredAt = tick; },
+      getSelectionModel: () => ({ getSelection: () => picked }),
+    };
+    const store = { getRoot: () => root };
+    const render = { getNode: item => item === record ? row : wrongRow, getRecord: item => item === row ? record : group };
+    model.Items = { pnlVendorsAccordeon: accordion, pnlConnectionsContainer: section,
+      pnlVendorsContainer: vendors, pnlConnections: tree };
+    palette.restored = () => accordion.collapsed === 'bottom' && section.collapsed === 'left' && vendors.collapsed === false;
+  }
 
   const openDialog = (title, message, caption, yes) => {
     globals.Ext.Msg?.el?.dom.remove();
@@ -262,12 +348,12 @@ function studio(options = {}) {
         ? cmpId(selector.slice(1, -8))
         : document.querySelectorAll(selector.slice(0, -8)).find(el => el.checkVisibility());
       const cmpId = id => components.get(id)?.el?.dom;
-      const click = async ({ trial }) => {
+      const click = async ({ trial, button }) => {
         if (trial) return;
         const el = element();
         assert.ok(el?.checkVisibility(), 'visible gesture target');
         gestures.push(el.getAttribute('data-tid'));
-        await actions.get(el)?.();
+        await actions.get(el)?.(button);
       };
       return { click, dblclick: click };
     },
@@ -323,7 +409,7 @@ function studio(options = {}) {
         graph.isMouseDown = false;
         graph.connectionHandler.first = null;
         preview.style.display = 'none';
-        addEdge('replacement-edge', dragSource, dragTarget);
+        addEdge('replacement-edge-' + dragTarget.parent.FGuid, dragSource, dragTarget);
       },
     },
   };
@@ -336,7 +422,7 @@ function studio(options = {}) {
     op().validateReceipt(prepared, result);
     return result;
   };
-  return { run, graphNodes, graphLinks, controller, workflow, inspector, original, copy, records, gestures,
+  return { run, graphNodes, graphLinks, palette, controller, workflow, inspector, original, copy, records, gestures,
     get selected() { return selected; }, get removeCount() { return removeCount; },
     get referencePropertiesVisible() { return expanded; } };
 }
@@ -656,20 +742,44 @@ test('graph read keeps a hovered port and observes a newly undefined output afte
   assert.match(f.graphLinks[0].FCell.drawing.getAttribute('data-tid'), /\|Output_Undefined-0\|/);
 });
 
-test('a nested add-reference with unconfirmed palette cleanup keeps the outer receipt unconfirmed', async t => {
-  for (const effect_possible of [true, false]) {
-    const stub = t.mock.method(connectionCardOp, 'browserCode', () => JSON.stringify({
-      status: effect_possible ? 'AMBIGUOUS' : 'NOT_APPLIED', effect_possible, cleanup_complete: false,
-    }));
-    try {
-      const f = studio();
-      const result = await f.run({ action: 'link_reference', connection_id: connectionId, target_node_id: 'export' });
-      assert.equal(result.cleanup_complete, false);
-      assert.equal(result.status, 'AMBIGUOUS');
-      assert.equal(result.effect_possible, effect_possible);
-      assert.equal(f.controller.Node.data.node, f.workflow);
-    } finally { stub.mock.restore(); }
+test('adds and connects a SQLite reference on a reopened scenario', async t => {
+  for (const [action, options] of [
+    ['link_reference', {}],
+    ['replace_reference', { shared: true, overlap: true }],
+  ]) {
+    await t.test(action, async () => {
+      const f = studio({ palette: true, ...options });
+      const result = await f.run({ action, connection_id: connectionId, target_node_id: 'export' });
+      assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+      assert.equal(result.output.source_node_id, 'new-ref');
+      assert.match(result.output.link_tid, /new-ref\|Output_Connection-0\|export\|Input_Connection-0$/);
+      assert.equal(result.output.package_saved, false);
+      assert.ok(f.gestures.every(tid => !/save/i.test(tid)));
+      assert.deepEqual([f.palette.animate, f.palette.restored(), f.palette.opened, f.palette.moves], [true, true, 1, 1]);
+      assert.ok(f.graphLinks.some(l => l.FGuid === 'data'));
+    });
   }
+});
+
+test('rejects a wrong SQLite source and restores the palette after the add error', async () => {
+  const f = studio({ palette: true, wrongPaletteSource: true, shared: true });
+  const result = await f.run({ action: 'replace_reference', connection_id: connectionId, target_node_id: 'export' });
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual([f.palette.animate, f.palette.restored(), f.palette.opened, f.palette.moves], [true, true, 1, 0]);
+  assert.ok(f.graphLinks.some(l => l.FGuid === 'sqlite-export'));
+  assert.equal(f.removeCount, 0);
+});
+
+test('restores the palette and reports no graph mutation when the add menu never opens', async () => {
+  const f = studio({ palette: true, paletteNoMenu: true });
+  const result = await f.run({ action: 'link_reference', connection_id: connectionId, target_node_id: 'export' });
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual([f.palette.animate, f.palette.restored(), f.palette.opened], [true, true, 1]);
+  assert.ok(!f.graphNodes.some(n => n.FGuid === 'new-ref'));
 });
 
 test('linking and replacement preserve the export data input and refuse removing a shared reference', async () => {
@@ -679,12 +789,22 @@ test('linking and replacement preserve the export data input and refuse removing
   const data = f.graphLinks.find(l => l.FGuid === 'data');
   const refused = await f.run({ action: 'replace_reference', replacement_node_id: 'copy', target_node_id: 'export', remove_old_reference: true });
   assert.equal(refused.status, 'NOT_APPLIED');
+  assert.equal(refused.error.code, 'SQLITE_MANAGE_PREFLIGHT');
+  assert.match(refused.error.message, /2 links \(1 other link.*remove_old_reference: false.*last remaining consumer/);
+  assert.equal(refused.effect_possible, false);
+  assert.equal(refused.cleanup_complete, true);
   assert.equal(f.removeCount, 0);
-  const replaced = await f.run({ action: 'replace_reference', replacement_node_id: 'copy', target_node_id: 'export' });
+  assert.equal(f.graphLinks.length, 3);
+  const replaced = await f.run({ action: 'replace_reference', replacement_node_id: 'copy', target_node_id: 'export', remove_old_reference: false });
   assert.equal(replaced.status, 'SUCCEEDED', replaced.error?.message);
   assert.match(replaced.output.link_tid, /copy\|Output_Connection-0\|export\|Input_Connection-0$/);
   assert.ok(f.graphLinks.includes(data));
   assert.ok(f.graphLinks.some(l => l.FGuid === 'sqlite-import'));
+  const last = await f.run({ action: 'replace_reference', replacement_node_id: 'copy', target_node_id: 'import', remove_old_reference: true });
+  assert.equal(last.status, 'SUCCEEDED', last.error?.message);
+  assert.deepEqual(last.output.removed_references, ['ref']);
+  assert.ok(!f.graphNodes.some(n => n.FGuid === 'ref'));
+  assert.ok(f.graphLinks.includes(data));
   const orphan = studio();
   await orphan.run({ action: 'force_delete', connection_id: connectionId, confirm_force_delete: true });
   const fixed = await orphan.run({ action: 'replace_reference', replacement_node_id: 'copy', target_node_id: 'import', remove_old_reference: true });
