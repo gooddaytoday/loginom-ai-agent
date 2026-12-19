@@ -136,6 +136,23 @@ test('paste back onto the Cut source waits for the buffer to be consumed', async
   assert.equal(ui.cutClipboard(),null);
 });
 
+for (const warmup of ['missing selectAsyncValue', 'missing objectId', 'throws', 'rejects', 'times out']) {
+  test(`copy, cut and paste succeed when clipboard warmup ${warmup}`, async () => {
+    const ui = fixture({warmup});
+    await ui.success({action:'card_copy'});
+    assert.equal((await ui.success({action:'card_paste'})).pasted_view_guids.length,1);
+    await ui.success({action:'card_cut',view_guid:first});
+    assert.deepEqual((await ui.success({action:'card_paste'})).pasted_view_guids,[first]);
+    assert.equal(ui.cutClipboard(),null);
+  });
+}
+
+test('clipboard warmup reads both clipboard workflows and the native scenario workflow', async () => {
+  const ui = fixture({nativeWorkflow:true});
+  await ui.success({action:'card_copy'});
+  assert.deepEqual(ui.warmed,['clipboard','clipboard getter','native scenario']);
+});
+
 test('paste refuses an empty buffer, foreign vendor and incompatible port', async () => {
   const ui = fixture();
   await ui.refuse({action:'card_paste'},'TABLE_CLIPBOARD_EMPTY');
@@ -216,14 +233,26 @@ function fixture(options={}) {
   let viewsRoot, reportRoot, currentReport, dialog, editor, edit, selected=[], control=false;
   let clipboard;
   const warmed = [];
-  const clipboardFlow = {}, workflowId = 'scenario', clipboardWorkflowId = 'clipboard';
+  const clipboardFlow = {}, clipboardGetterFlow = {};
+  if (options.nativeWorkflow) workflow.FWorkFlow = {};
+  const flowIds = new Map([
+    [workflow,'scenario'],[clipboardFlow,'clipboard'],[clipboardGetterFlow,'clipboard getter'],
+    [workflow.FWorkFlow,'native scenario'],
+  ]);
   globals.setTimeout = setTimeout;
   globals.clearTimeout = clearTimeout;
-  globals.bg.objectId = flow => flow === workflow ? workflowId : clipboardWorkflowId;
+  globals.bg.objectId = flow => flowIds.get(flow);
   globals.bg.selectAsyncValue = (flow, select, done) => {
+    if (flow === clipboardFlow) {
+      if (options.warmup === 'throws') throw Error('Clipboard workflow unavailable');
+      if (options.warmup === 'rejects') return Promise.reject(Error('Clipboard workflow unavailable'));
+      if (options.warmup === 'times out') return;
+    }
     warmed.push(...select(flow));
     done();
   };
+  if (options.warmup === 'missing selectAsyncValue') delete globals.bg.selectAsyncValue;
+  if (options.warmup === 'missing objectId') delete globals.bg.objectId;
   const pendingStudioUpdates=[];
   let pasteActivations=0;
   let lastStep;
@@ -285,6 +314,7 @@ function fixture(options={}) {
   if (options.cutClipboard) clipboard=clipboardBuffer(options.cutClipboard,true);
   globals.bg.viewers={common:{ModelViewsClipboard:{
     ...(options.clipboardGetter ? {GetWorkflow:()=>clipboardFlow} : {WorkFlow:clipboardFlow}),
+    ...(options.nativeWorkflow ? {GetWorkflow:async()=>clipboardGetterFlow} : {}),
     IsPastable:()=>Boolean(clipboard && !clipboard.Cut),
     GetBuffer:()=>{
       const buffer=clipboard;

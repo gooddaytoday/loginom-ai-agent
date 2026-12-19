@@ -39,8 +39,8 @@ segments of at most 120 characters each.
   `already_in_group`.
 - `report_show` returns the confirmed placement and its Table report inventory.
 - `report_rename` renames the report and synchronizes the source card name.
-- `report_reload` rereads report data. If Studio disables the command, it
-  returns `VISUALIZER_PREFLIGHT`.
+- `report_reload` rereads report data. If Studio 7.4.2 disables
+  `btnReloadViewData`, it returns `NOT_APPLIED / VISUALIZER_PREFLIGHT`.
 - `report_delete` removes only the placement and confirms
   `source_card_retained:true`. Use `card_delete` for the source visualizer.
 

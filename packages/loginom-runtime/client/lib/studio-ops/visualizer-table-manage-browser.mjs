@@ -45,21 +45,26 @@ export async function tableManageSteps(rt, context) {
     return label ? {view_guid:id, name:label.textContent.trim(), kind:'Table'} : null;
   }
   if (step === 'report_table_clipboard_warm') {
-    const flows = new Set([clip?.WorkFlow ?? await clip?.GetWorkflow?.(), workflow].filter(Boolean));
+    if (!clip || typeof bg?.selectAsyncValue !== 'function' || typeof bg?.objectId !== 'function') return true;
     // ClosePackage needs the ObjectId cached even when Cut's IsPastable() returns false.
-    let timeout;
+    let timer;
     try {
-      return await Promise.race([
-        Promise.all([...flows].map(flow => new Promise(resolve => {
-          bg.selectAsyncValue(flow, value => [bg.objectId(value)], () => resolve());
-        }))).then(() => true),
-        new Promise((_, reject) => {
-          timeout = setTimeout(() => reject(Error('Table clipboard workflow unavailable')), 1500);
+      const flows = new Set([clip.WorkFlow, await clip.GetWorkflow?.(), workflow?.FWorkFlow ?? workflow].filter(Boolean));
+      const reads = [...flows].map(flow => new Promise(resolve => {
+        Promise.resolve(bg.selectAsyncValue(flow, value => [bg.objectId(value)], () => resolve())).catch(resolve);
+      }));
+      await Promise.race([
+        Promise.allSettled(reads),
+        new Promise(resolve => {
+          timer = setTimeout(resolve, 1500);
         }),
       ]);
+    } catch {
+      // Cache warmup is best-effort; the clipboard result is checked separately.
     } finally {
-      clearTimeout(timeout);
+      clearTimeout(timer);
     }
+    return true;
   }
 
   const peekClipboard = () => {
