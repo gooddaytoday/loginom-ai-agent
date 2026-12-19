@@ -871,16 +871,28 @@ async function manageInStudio(api) {
     const vendor_id=normalize(item ? await item.VendorGuid : record?.data.vendorGuid);
     const base=await vendor?.BaseComponent, mask=await vendor?.Targets;
     const base_node_id=normalize(await (await base?.ParentNode)?.Guid);
-    const metadata=item??record?.data.vendorItem??await model.FModelUnit.GetReferringVendorItem?.(vendor);
-    const visibility=levels[(await metadata?.Visibility)??record?.data.visibility??(await vendor?.Visibility)];
+    const is_external=!item;
+    let metadata=item??record?.data.vendorItem;
+    if (!metadata) {
+      try { metadata=await model.FModelUnit.GetReferringVendorItem?.(vendor); } catch {}
+    }
+    let level=(await metadata?.Visibility)??record?.data.visibility;
+    let description=await metadata?.Description;
+    if (level==null) {
+      try { level=await vendor?.Visibility; } catch (error) { if (!is_external) throw error; }
+    }
+    if (description==null) {
+      try { description=await vendor?.Description; } catch (error) { if (!is_external) throw error; }
+    }
+    const visibility=level==null && is_external ? 'public' : levels[level];
     if (!requiredId(vendor_id) || mask==null || !visibility) refuse('DERIVED_VENDOR_UNVERIFIED');
     return {vendor_id,display_name:String((await metadata?.DisplayName)??record?.data.text??''),
-      description:String((await metadata?.Description)??(await vendor.Description)??row?.data.Description??record?.data.description??''),
+      description:String(description??row?.data.Description??record?.data.description??''),
       visibility,allow_execute:SetOf.in(bg.TBGDerivedModelComponentTarget.ctExecNode,mask),
       allow_derived:SetOf.in(bg.TBGDerivedModelComponentTarget.ctDerivedNode,mask),
       ...(requiredId(base_node_id)?{base_node_id}:{}),base_missing:!base || row?.data.BaseNodeDisplayName==='Отсутствует',
       deletable:Boolean(item && (canDeleteRow?.(row)??row?.data.Deletable??(await item.Deletable))===true),
-      is_external:!item};
+      is_external};
   };
   const local=await localVendors();
   const panel=model.Items?.pnlDerivedVendors;
@@ -892,6 +904,37 @@ async function manageInStudio(api) {
     });
     if (items.length>200) refuse('DERIVED_VENDORS_UNAVAILABLE');
     return items;
+  };
+  const readPalette=async()=>{
+    if (!panel) refuse('DERIVED_PALETTE_ITEM_UNAVAILABLE');
+    const {pnlDerivedVendorsContainer:section,pnlVendorsAccordeon:accordion}=model.Items;
+    const closed=[accordion,section].filter(container=>container?.collapsed);
+    const scroll=panel.getView?.()?.getScrollable?.(), position=scroll?.getPosition();
+    const expanded=[];
+    entry.restoreView=()=>{
+      for (const record of [...expanded].reverse()) record.collapse(false);
+      for (const container of [...closed].reverse()) container.collapse(null,false);
+      if (position) scroll.scrollTo(position.x,position.y);
+    };
+    guard();
+    for (const container of closed) container.expand(false);
+    const expand=async record=>{
+      if (record.isLeaf?.()) return;
+      if (record.isExpanded?.()===false) {
+        guard();
+        let complete=false;
+        expanded.push(record);
+        record.expand(false,()=>{complete=true;});
+        await wait(()=>complete && record.isExpanded(),'DERIVED_PALETTE_ITEM_UNAVAILABLE');
+      }
+      for (const child of record.childNodes??[]) await expand(child);
+    };
+    const root=panel.getStore().getRoot();
+    if (root) await expand(root);
+    const records=palette();
+    entry.restoreView();
+    delete entry.restoreView;
+    return records;
   };
   const unique=(items,code)=>{
     if (items.length!==1) refuse(code);
@@ -907,7 +950,7 @@ async function manageInStudio(api) {
   },'DERIVED_DIALOG_UNAVAILABLE');
   const apply=async (root,button)=>{
     press(root,button,{modal:root,effect:true});
-    await wait(()=>!ui.visible(root),'DERIVED_APPLY_UNCONFIRMED');
+    await wait(()=>!ui.visible(root) && ready(),'DERIVED_APPLY_UNCONFIRMED');
   };
   const inventory=()=>model.FDiagram.FNodes.FCollection;
   if (change.kind==='restore_vendor') {
@@ -973,6 +1016,7 @@ async function manageInStudio(api) {
     const row=await wait(()=>ui.visible(view.getNode(record)) && view.getNode(record),'DERIVED_PALETTE_ITEM_UNAVAILABLE');
     const before=new Set(inventory().map(node=>node.FGuid));
     const {control,menu}=await contextMenu(row,'mn;mniReCreateNodeForVendor');
+    await wait(()=>!unavailable(control) && ready(null,menu),'ACCESS_CONTROL_UNAVAILABLE');
     click(control,{menu,effect:true});
     return await wait(async()=>{
       const node=inventory().filter(node=>!before.has(node.FGuid));
@@ -985,7 +1029,7 @@ async function manageInStudio(api) {
     },'DERIVED_BASE_RECREATE_UNVERIFIED');
   }
   if (change.kind!=='list' && !item) refuse('DERIVED_VENDOR_READONLY');
-  const paletteRows=change.kind==='list' && change.scope==='palette' ? palette() : null;
+  const paletteRows=change.kind==='list' && change.scope==='palette' ? await readPalette() : null;
   if (change.kind==='list' && !local.length) return {vendors:await Promise.all((paletteRows??[]).map(record=>describe(null,record)))};
   let target=null;
   for (let node=workflow.ParentNode; node && node!==pkg; node=node.ParentNode) {
@@ -1126,8 +1170,9 @@ async function manageInStudio(api) {
   const editor=await modal('ConfigureDerivedVendorForm');
   const form=ui.native(editor);
   const field=name=>form?.down('#'+name);
-  if (form?.itemId!=='frmConfigureDerivedVendorForm' || normalize(field('edtGUID')?.getValue())!==normalize(change.vendor_id))
-    refuse('DERIVED_VENDOR_DIALOG_UNVERIFIED');
+  await wait(()=>form?.itemId==='frmConfigureDerivedVendorForm'
+    && normalize(field('edtGUID')?.getValue())===normalize(change.vendor_id)
+    && ready(editor),'DERIVED_VENDOR_DIALOG_UNVERIFIED');
   const execute=field('chbAllowExecNode'), derived=field('chbAllowDerivedNode');
   const allow_execute=change.allow_execute??execute.getValue(), allow_derived=change.allow_derived??derived.getValue();
   if (!allow_execute && !allow_derived) refuse('DERIVED_TARGETS_EMPTY');

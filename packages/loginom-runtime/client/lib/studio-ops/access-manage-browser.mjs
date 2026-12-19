@@ -31,17 +31,24 @@ export async function accessManageInStudio(api) {
     if (!store.complete || matches.length!==1 || cmp.readOnly || disabled(cmp)) refuse('ACCESS_CHOICE_UNAVAILABLE');
     guard();
     const value=valueFor(matches[0]);
-    if (typeof cmp.select==='function') cmp.select(matches[0]);
+    if (typeof cmp.select==='function') {
+      cmp.select(matches[0]);
+      cmp.fireEvent?.('select',cmp,matches[0]);
+    }
     else cmp.setValue(value);
     if (cmp.getValue()!==value) refuse('ACCESS_CHOICE_UNVERIFIED');
   };
   const opened=async (root,button,name)=>{
-    press(root,button);
+    const target=await wait(()=>{
+      const el=matching(button,root);
+      return el && !unavailable(el) && ready() ? el : null;
+    },'ACCESS_CONTROL_UNAVAILABLE');
+    click(target);
     return await dialog(name);
   };
   const apply=async (root,button='btnApply')=>{
     press(root,button,{modal:root,effect:true});
-    await wait(()=>!ui.visible(root),'ACCESS_APPLY_UNCONFIRMED');
+    await wait(()=>!ui.visible(root) && ready(),'ACCESS_APPLY_UNCONFIRMED');
   };
   const rows=async (root,name='ListView')=>await wait(()=>{
     const cmp=control(root,name);
@@ -295,13 +302,14 @@ export async function accessManageInStudio(api) {
       }
     };
     const nav=await wait(tree,'ACCESS_NAVIGATOR_UNAVAILABLE');
-    const treeCmp=ui.native(nav), view=treeCmp?.getView?.();
-    const selection=treeCmp?.getSelectionModel?.();
+    const panelCmp=ui.native(matching('MF;MapTreeForm')), treeCmp=ui.native(nav);
+    const view=typeof treeCmp?.getView==='function' ? treeCmp.getView() : (panelCmp?.getView?.()??treeCmp);
+    const selection=panelCmp?.getSelectionModel?.()??treeCmp?.getSelectionModel?.();
     if (!selection || !view) refuse('ACCESS_NAVIGATOR_UNAVAILABLE');
     const selected=()=>selection.getSelection()[0];
     const original=selection.getSelection().slice();
     const scroll=view.getScrollable?.(), position=scroll?.getPosition();
-    const treeRoot=treeCmp.getStore?.()?.getRoot?.();
+    const treeRoot=(panelCmp?.getStore?.()??treeCmp?.getStore?.())?.getRoot?.();
     const originallyExpanded=new Set();
     treeRoot?.cascadeBy(record=>{
       if (record.isExpanded?.()) originallyExpanded.add(record);
@@ -326,7 +334,7 @@ export async function accessManageInStudio(api) {
     };
     const isNavCell=el=>el?.getAttribute('data-tid')?.startsWith('MF;MapTreeForm;colNavigation_');
     const navCells=root=>ui.all('[data-tid]',root).filter(isNavCell);
-    if (selected()) treeCmp.ensureVisible?.(selected(),{select:false,focus:false,animate:false});
+    if (selected()) (panelCmp??treeCmp)?.ensureVisible?.(selected(),{select:false,focus:false,animate:false});
     const navCell=await wait(()=>{
       const row=selected() && view.getNode?.(selected());
       if (ui.visible(row)) return isNavCell(row)?row:navCells(row)[0];
@@ -356,7 +364,7 @@ export async function accessManageInStudio(api) {
     const editors={label:'edtLabel',name:'edtName',guid:'edtGUID'};
     const fromSelection=control(modal,'chkFindFromSelection');
     if (fromSelection?.getValue()===true) set(fromSelection,false);
-    set(field(modal,editors[effective_search_by]),input.query);
+    set(await wait(()=>control(modal,editors[effective_search_by]),'ACCESS_FIELD_UNAVAILABLE'),input.query);
     const before=selected();
     const toasts=()=>ui.all('.bg-notify-msg,[data-tid="toast"]');
     const previousToasts=new Map(toasts().map(el=>[el,ui.text(el)]));
@@ -390,10 +398,13 @@ export async function accessManageInStudio(api) {
 
   await navigate(pkg.ParentNode);
   const root=await form('PackagesListForm');
-  const packages=await rows(root,'grdPackagesList');
-  const ownedRows=packages.records.filter(row=>row.data.PackageNode===pkg || row.data.Data===pkg);
-  const record=exactly(ownedRows.length ? ownedRows : packages.records.filter(row=>row.data.Name===pkg.DisplayName));
-  selectRow(packages,record,root,'colName',record.data.Name);
+  const selectPackage=async()=>{
+    const packages=await rows(root,'grdPackagesList');
+    const ownedRows=packages.records.filter(row=>row.data.PackageNode===pkg || row.data.Data===pkg);
+    const record=exactly(ownedRows.length ? ownedRows : packages.records.filter(row=>row.data.Name===pkg.DisplayName));
+    selectRow(packages,record,root,'colName',record.data.Name);
+  };
+  await selectPackage();
   const readProperties=modal=>{
     const version=field(modal,'edtVersion'), locale=field(modal,'cbxLocale'), storage=field(modal,'chbUseBasePackageFileStorage');
     return {version:String(version.getValue()??''),locale:locale.getValue()==null?null:String(locale.getValue()),
@@ -411,6 +422,7 @@ export async function accessManageInStudio(api) {
     set(field(modal,'chbUseBasePackageFileStorage'),input.use_base_package_file_storage);
   const expected=readProperties(modal);
   await apply(modal);
+  await selectPackage();
   const persisted=readProperties(await opened(root,'btnEdit','PackageForm'));
   if (JSON.stringify(persisted)!==JSON.stringify(expected)) refuse('ACCESS_PACKAGE_PROPERTIES_UNVERIFIED');
   return persisted;

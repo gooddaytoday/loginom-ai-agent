@@ -108,34 +108,38 @@ test('module_list reads the bound package on a read-only tab and restores its ca
   assert.deepEqual(f.nav,[f.pkg,f.workflow]);
 });
 
-test('module_set_visibility clicks the module radio input, proves row and native state, and returns',async()=>{
-  const f=fixture(), m=modules(f);
-  const events=[];
-  f.click(m.root,'btnVisibility',()=>f.makeDialog('SelectVisibilityForm',modal=>{
-    let selected='rdoPublic';
-    for (const id of ['rdoPrivate','rdoInternal','rdoPublic']) {
-      const inputEl={};
-      const radio=f.addElement(modal,'div',{tid:id,ext:{inputEl,getRawValue:()=>selected===id}});
-      radio.click=()=>{};
-      inputEl.dom=f.addElement(radio,'input',{tid:id+';InputEl'});
-      inputEl.dom.click=()=>{events.push(id);selected=id;};
-    }
-    f.click(modal,'btnApply',()=>{
-      assert.equal(selected,'rdoInternal');
-      m.records[0].data.Visibility=2;
-      m.unit.FModelUnit.Visibility=2;
-      m.cell.textContent='Внутренний';
-      modal.remove();
-    });
-  }));
-  const result=await f.run('module_set_visibility',{module_id:m.guid,visibility:'internal'});
-  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
-  assert.equal(result.output.module.visibility,'internal');
-  assert.equal(result.effect_possible,true);
-  assert.equal(result.output.package_saved,false);
-  assert.deepEqual(events,['rdoInternal']);
-  assert.deepEqual(f.nav,[f.pkg,f.workflow]);
-});
+for (const [visibility,radioId,level,label] of [
+  ['private','rdoPrivate',0,'Закрытый'], ['internal','rdoInternal',2,'Внутренний'],
+]) {
+  test('module_set_visibility applies '+visibility+' while Studio dims the modal',async()=>{
+    const f=fixture(), m=modules(f);
+    const events=[];
+    f.click(m.root,'btnVisibility',()=>f.makeDialog('SelectVisibilityForm',modal=>{
+      let selected='rdoPublic';
+      for (const id of ['rdoPrivate','rdoInternal','rdoPublic']) {
+        const inputEl={};
+        const radio=f.addElement(modal,'div',{tid:id,ext:{inputEl,getRawValue:()=>selected===id}});
+        radio.click=()=>{};
+        inputEl.dom=f.addElement(radio,'input',{tid:id+';InputEl'});
+        inputEl.dom.click=()=>{events.push(id);selected=id;modal.className+=' bg-mask-message';};
+      }
+      f.click(modal,'btnApply',()=>{
+        assert.equal(selected,radioId);
+        m.records[0].data.Visibility=level;
+        m.unit.FModelUnit.Visibility=level;
+        m.cell.textContent=label;
+        modal.remove();
+      });
+    }));
+    const result=await f.run('module_set_visibility',{module_id:m.guid,visibility});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.module.visibility,visibility);
+    assert.equal(result.effect_possible,true);
+    assert.equal(result.output.package_saved,false);
+    assert.deepEqual(events,[radioId]);
+    assert.deepEqual(f.nav,[f.pkg,f.workflow]);
+  });
+}
 
 function breadcrumbs(f) {
   const names=['Server','Packages','Package','Scenario','Сценарий'];
@@ -150,15 +154,20 @@ function breadcrumbs(f) {
   return crumbs;
 }
 
-function activeModuleRenameFixture() {
+function activeModuleRenameFixture({mask='bg-mask-message',foreign=false}={}) {
   const f=fixture(), m=modules(f);
   const crumbs=breadcrumbs(f);
   f.click(m.root,'btnEdit',()=>f.makeDialog(null,modal=>{
+    const dimmed=foreign ? f.addElement(f.document.body,'div') : m.root;
+    dimmed.className=mask;
+    if (mask!=='bg-mask-message' || foreign) setTimeout(()=>{dimmed.className='';},100);
     const header=f.addElement(modal,'div',{tid:'msgbox;p.h'});
     f.addElement(header,'div',{tid:'msgbox;p.h;p.t',text:'Редактирование метки модуля'});
     let label=m.unit.DisplayName;
     f.addElement(modal,'input',{tid:'msgbox;cnt;cnt;txt',ext:{setValue:value=>{label=value;},getValue:()=>label}});
     f.click(modal,'msgbox;tlb;ok',()=>{
+      if (mask==='x-mask-msg' || foreign) assert.equal(dimmed.className,'');
+      dimmed.className='';
       m.unit.DisplayName=label;
       m.records[0].data.Title=label;
       crumbs[3].el.textContent=label;
@@ -191,6 +200,15 @@ test('renaming the active module publishes breadcrumbs and replays its saved rec
   assert.deepEqual(f.nav,[f.pkg,f.workflow]);
   assert.equal(f.published.length,1);
 });
+
+for (const [mask,foreign] of [['x-mask-msg',false],['bg-mask-message',true]]) {
+  test('module rename waits for '+(foreign?'a foreign ': '')+mask,async()=>{
+    const {f}=activeModuleRenameFixture({mask,foreign});
+    const result=await f.run('module_rename',{module_id:'Unit1',new_label:'Renamed'});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.module.label,'Renamed');
+  });
+}
 
 test('repeating an active module rename with reordered keys replays its saved receipt',async()=>{
   const {f,metadata}=activeModuleRenameFixture();
@@ -235,8 +253,10 @@ for (const remaining of [0,1]) {
       f.addWorkflow(nextWorkflow);
     }
     f.click(m.root,'btnDelete',()=>f.makeDialog(null,modal=>{
+      m.root.className='bg-mask-message';
       f.addElement(modal,'div',{tid:'msgbox;cnt;cnt;cmp',text:'Вы действительно хотите удалить модуль "Scenario"?'});
       f.click(modal,'msgbox;tlb;yes',()=>{
+        m.root.className='';
         f.pkg.FSubNodes.FItems.shift();
         m.records.shift();
         m.row.remove();
@@ -336,21 +356,78 @@ test('a read-only reference version field refuses the edit and restores the scen
   assert.deepEqual(f.nav,[links,f.workflow]);
 });
 
+test('reference_delete confirms while Studio dims the references list',async()=>{
+  const f=fixture();
+  const links=new (class ReferencesTreeNode {})();
+  f.pkg.FSubNodes={FItems:[links]};
+  const root=f.makeView(links,'ReferencesListForm');
+  const records=[{data:{Title:'Provider',HintPath:'/packages/provider.lgp',VersionMask:'^1.0.0'}}];
+  f.makeList(root,records).addRecord(records[0],0);
+  f.click(root,'btnDelete',()=>f.makeDialog(null,modal=>{
+    root.className='bg-mask-message';
+    f.addElement(modal,'div',{tid:'msgbox;cnt;cnt;cmp',text:'Удалить ссылку на пакет "Provider"?'});
+    f.click(modal,'msgbox;tlb;yes',()=>{
+      records.pop();
+      root.className='';
+      modal.remove();
+    });
+  }));
+  const result=await f.run('reference_delete',{name:'Provider',confirm_delete:true});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.deleted,true);
+  assert.deepEqual(f.nav,[links,f.workflow]);
+});
+
+for (const dismiss of ['msgbox;tlb;ok','.x-tool-close']) {
+  test('cleanup dismisses an unregistered message with '+dismiss+' before its forms',async()=>{
+    const f=fixture(), m=modules(f);
+    const closed=[];
+    f.click(m.root,'btnEdit',()=>f.makeDialog('msgbox',rename=>{
+      f.addElement(rename,'div',{tid:'msgbox;p.h;p.t',text:'Редактирование метки модуля'});
+      f.click(rename,'msgbox;tlb;cancel',()=>{closed.push('rename');rename.remove();});
+      const field=f.addElement(rename,'input',{tid:'msgbox;cnt;cnt;txt',ext:{}});
+      Object.defineProperty(f.globals.Ext.getCmp(field.id),'readOnly',{get(){
+        f.makeDialog('PackageForm',form=>{
+          f.click(form,'btnCancel',()=>{closed.push('form');form.remove();});
+        });
+        f.makeDialog(null,notice=>{
+          const button=f.click(notice,'msgbox;tlb;ok',()=>{closed.push('notice');notice.remove();});
+          if (dismiss==='.x-tool-close') {
+            button.setAttribute('data-tid','msgbox;p.h;close');
+            button.className='x-tool-close';
+          }
+        });
+        return true;
+      }});
+    }));
+    const result=await f.run('module_rename',{module_id:'Unit1',new_label:'Renamed'});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.error.code,'ACCESS_FIELD_READONLY');
+    assert.equal(result.cleanup_complete,true);
+    assert.deepEqual(closed,['notice','form','rename']);
+    assert.deepEqual(f.nav,[f.pkg,f.workflow]);
+  });
+}
+
 function searchFixture({criteria=['По метке','По имени','По GUID'],initialCriterion=0,
   expectedType,expectedCriterion,query,miss,staleToast=false}) {
   const f=fixture({readOnly:true}), body=f.document.body;
   const original={data:{DisplayName:'Package'}};
   let selected=original, navigatorClicks=0, cancels=0, acknowledgments=0, rightClicks=0;
   let ensured=false;
-  const tree=f.addElement(body,'div',{tid:'MF;MapTreeForm;tree',ext:{
+  let treeRootRead=false;
+  const panel=f.addElement(body,'div',{tid:'MF;MapTreeForm',ext:{
     getSelectionModel:()=>({getSelection:()=>selected?[selected]:[],select:records=>{[selected]=records;}}),
+    getStore:()=>({getRoot:()=>({cascadeBy(){treeRootRead=true;}})}),
     ensureVisible:record=>{assert.equal(record,original);ensured=true;},
-    getView:()=>({getNode:record=>record===original?null:row}),
+    getView:()=>view,
   }});
-  tree.style.display='none';
+  const view={getNode:record=>record===original?null:row};
+  const tree=f.addElement(panel,'div',{tid:'MF;MapTreeForm;tree',ext:view});
+  panel.style.display=tree.style.display='none';
   f.click(body,'MF;cntMain;tlbMainToolbar;btnNavigator',()=>{
     navigatorClicks++;
-    tree.style.display=tree.style.display==='none'?'':'none';
+    panel.style.display=tree.style.display=tree.style.display==='none'?'':'none';
   });
   const row=f.addElement(tree,'div',{tid:'MF;MapTreeForm;colNavigation_Package>Object;TreeText',text:'Result'});
   row.rect={x:170,y:100,width:120,height:28};
@@ -368,7 +445,7 @@ function searchFixture({criteria=['По метке','По имени','По GUID
   f.page.mouse={click:async (x,y,options)=>{
     assert.deepEqual({...options},{button:'right'});
     assert.equal(f.document.elementFromPoint(x,y),row);
-    assert.ok(ensured);
+    assert.ok(ensured && treeRootRead);
     rightClicks++;
     const menu=f.addElement(body,'div',{tid:'mn',className:'x-menu'});
     f.click(menu,'mn;btnFindNode',()=>{
@@ -381,9 +458,14 @@ function searchFixture({criteria=['По метке','По имени','По GUID
         }});
         f.addElement(modal,'div',{tid:'cbxNodeType',ext:{
           getStore:()=>choices(['Все','Узел сценария','Производный компонент','Подключение']),
-          select:record=>{
-            type=record.data.Value;
-            if (type>=2 && criterion===1) criterion=0;
+          select:record=>{type=record.data.Value;},
+          fireEvent:(event,cmp,record)=>{
+            assert.equal(event,'select');
+            assert.equal(record.data.Value,cmp.getValue());
+            if (type>=2 && criterion===1) {
+              criterion=0;
+              showEditor();
+            }
           },
           displayField:'DisplayText',valueField:'Value',getValue:()=>type,
         }});
@@ -391,10 +473,17 @@ function searchFixture({criteria=['По метке','По имени','По GUID
           getRawValue:()=>criteria[criterion],
           getStore:()=>choices(criteria),
           select:record=>{criterion=record.data.Value;},
+          fireEvent:(event,cmp,record)=>{
+            assert.equal(event,'select');
+            assert.equal(record.data.Value,cmp.getValue());
+            setTimeout(showEditor,10);
+          },
           displayField:'DisplayText',valueField:'Value',getValue:()=>criterion,
         }});
-        const editor=['edtLabel','edtName','edtGUID'][expectedCriterion];
-        f.addElement(modal,'input',{tid:editor,ext:{setValue:value=>{entered=value;},getValue:()=>entered}});
+        const editors=['edtLabel','edtName','edtGUID'].map(tid=>
+          f.addElement(modal,'input',{tid,ext:{setValue:value=>{entered=value;},getValue:()=>entered}}));
+        const showEditor=()=>editors.forEach((editor,index)=>{editor.style.display=index===criterion?'':'none';});
+        showEditor();
         f.click(modal,'btnCancel',()=>{
           cancels++;
           modal.remove();
@@ -421,7 +510,7 @@ function searchFixture({criteria=['По метке','По имени','По GUID
       });
     });
   }};
-  return {...f,tree,originalSelection:()=>selected===original,events:()=>({navigatorClicks,cancels,acknowledgments,rightClicks})};
+  return {...f,tree:panel,originalSelection:()=>selected===original,events:()=>({navigatorClicks,cancels,acknowledgments,rightClicks})};
 }
 
 for (const [object_type,search_by,effective,expectedType,expectedCriterion,guidLabel] of [
@@ -497,10 +586,12 @@ function packageProperties(f) {
   f.pkg.ParentNode=packages;
   f.pkg.DisplayName='Consumer';
   const root=f.makeView(packages,'PackagesListForm');
-  const record={data:{Name:'Consumer',PackageNode:f.pkg}};
-  f.makeList(root,[record],{name:'grdPackagesList',column:'colName'}).addRecord(record,'Consumer');
+  const records=[{data:{Name:'Consumer',PackageNode:f.pkg}}];
+  const list=f.makeList(root,records,{name:'grdPackagesList',column:'colName'});
+  let row=list.addRecord(records[0],'Consumer');
   let saved={locale:'ru_RU',storage:true}, opens=0;
   f.click(root,'btnEdit',()=>f.makeDialog('PackageForm',modal=>{
+    assert.equal(list.selected(),records[0]);
     opens++;
     const draft={...saved};
     f.addElement(modal,'input',{tid:'edtVersion',ext:{getValue:()=>'1.0.0',isDisabled:()=>true}});
@@ -510,12 +601,26 @@ function packageProperties(f) {
       getStore:()=>f.makeStore(locales.map(data=>({data,get:key=>data[key]})),{loaded:false,totalCount:0}),
       displayField:'DisplayText',valueField:'Value',getValue:()=>draft.locale,
       select:record=>{draft.locale=record.data.Name;},
+      fireEvent:(event,cmp,record)=>{
+        assert.equal(event,'select');
+        assert.equal(cmp.getValue(),record.data.Name);
+      },
     }});
     f.addElement(modal,'div',{tid:'chbUseBasePackageFileStorage',ext:{
       getValue:()=>draft.storage,setValue:value=>{draft.storage=value;},
     }});
     f.click(modal,'btnCancel',()=>modal.remove());
-    f.click(modal,'btnApply',()=>{saved=draft;modal.remove();});
+    f.click(modal,'btnApply',()=>{
+      saved=draft;
+      modal.remove();
+      root.className='bg-mask-message';
+      setTimeout(()=>{
+        row.remove();
+        records[0]={data:{Name:'Consumer',PackageNode:f.pkg}};
+        row=list.addRecord(records[0],'Consumer');
+        root.className='';
+      },80);
+    });
   }));
   return {packages,get opens(){return opens;}};
 }

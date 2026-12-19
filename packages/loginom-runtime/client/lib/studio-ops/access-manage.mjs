@@ -251,7 +251,12 @@ async function accessSession(ui,task,operate,requestPointer) {
   const ready=(modal=null,menu=null)=>{
     const overlay=ui.classifyOverlays({prep,expectedModal:modal});
     const owns=root=>[...entry.dialogs].some(el=>el===root || el.contains(root) || root.contains(el));
-    const masked=overlay.blockingMasks.some(el=>!el.matches('.x-mask:not(.x-mask-msg):not(.bg-mask-message)') || ui.text(el));
+    const view=context.controller.FController?.FView?.el?.dom;
+    const masked=overlay.blockingMasks.some(el=>{
+      const backdrop=el.matches('.x-mask:not(.x-mask-msg):not(.bg-mask-message)') && !ui.text(el);
+      const dimmed=modal && (el===modal || el===view) && el.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)');
+      return !backdrop && !dimmed;
+    });
     return !masked && (modal ? overlay.foreignDialogs.every(owns) : !overlay.dialogs.length)
       && overlay.menus.every(el=>el===menu || menu?.contains(el));
   };
@@ -296,18 +301,35 @@ async function accessSession(ui,task,operate,requestPointer) {
     && Boolean(matching(context.prefix+';ModelForm;cmpDiagram'));
   const close=async (dialog,button='btnCancel')=>{
     if (!ui.visible(dialog)) return;
-    press(dialog,button,{modal:dialog});
+    click(typeof button==='string' ? matching(button,dialog) : button,{modal:dialog});
     await wait(()=>!ui.visible(dialog),'ACCESS_DIALOG_OPEN');
   };
   const restore=async()=>{
-    for (const dialog of [...entry.dialogs].reverse().filter(ui.visible)) {
-      const cancel=['btnCancel','msgbox;tlb;cancel','msgbox;tlb;no'].find(name=>matching(name,dialog));
-      if (!cancel) return false;
-      await close(dialog,cancel);
-    }
+    guard();
     if (ui.visible(entry.menu)) {
-      guard();
       ui.native(entry.menu)?.hide?.();
+      await wait(()=>!ui.visible(entry.menu),'ACCESS_NAVIGATION_BLOCKED');
+    }
+    const forms=['SelectVisibilityForm','PackageForm','PackageLinkForm','AddPackageLinkForm','FindNodeForm',
+      'ConfigureDerivedVendorForm','SelectBaseVendorForm'];
+    // Classified windows are in DOM order. Use it for nested prompts, including untracked ones.
+    const windows=ui.classifyOverlays({prep}).dialogs.filter(dialog=>entry.dialogs.has(dialog)
+      || ui.all('[data-tid]',dialog).some(el=>el.getAttribute('data-tid').startsWith('msgbox;'))
+      || forms.includes(dialog.getAttribute('data-tid')?.split(';').at(-1)));
+    const dialogs=new Set([...entry.dialogs].filter(dialog=>ui.visible(dialog) && !windows.includes(dialog)));
+    for (const dialog of windows) {
+      dialogs.add(dialog);
+      entry.dialogs.add(dialog);
+    }
+    for (const dialog of [...dialogs].reverse()) {
+      if (!ui.visible(dialog)) continue;
+      const button=await wait(()=>{
+        if (!ui.visible(dialog)) return true;
+        const dismiss=['btnCancel','msgbox;tlb;cancel','msgbox;tlb;no','msgbox;tlb;ok']
+          .map(name=>matching(name,dialog)).find(Boolean)??ui.one(ui.all('.x-tool-close',dialog));
+        return dismiss && ready(dialog) && !unavailable(dismiss) ? dismiss : null;
+      },'ACCESS_DIALOG_OPEN');
+      if (button!==true) await close(dialog,button);
     }
     if (entry.restoreView) {
       guard();

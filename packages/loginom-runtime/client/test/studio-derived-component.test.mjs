@@ -557,7 +557,7 @@ test('create ignores a targets warning from an earlier Apply',async()=>{
   assert.deepEqual(f.gestures,['select','derive','apply']);
 });
 
-function definitionFixture({nested=false,innerModule=false,warning,deletion,recreate=false,twoVendors=false}={}) {
+function definitionFixture({nested=false,innerModule=false,warning,deletion,recreate=false,twoVendors=false,asyncGuid=false,externalPalette=false}={}) {
   const f=createStudioFixture({documentId:'doc',workflowId:'wf'});
   const model=f.controller.FController;
   const {metadata}=f.workspaceContext.studioWorkspace;
@@ -572,7 +572,7 @@ function definitionFixture({nested=false,innerModule=false,warning,deletion,recr
 
   const item={VendorGuid:'vendor',DisplayName:'Definition',Visibility:3,Description:'Original',
     Vendor:{Targets:1,BaseComponent:{ParentNode:{Guid:'base'}}}};
-  const items=[item];
+  const items=externalPalette?[]:[item];
   model.FModelUnit={Vendors:{get Count(){return items.length;},Items:index=>items[index]}};
   const canvas=f.addElement(f.document.body,'div',{tid:prefix+';ModelForm;cmpDiagram'});
   model.FDiagram={FmxGraph:{container:canvas}};
@@ -605,7 +605,8 @@ function definitionFixture({nested=false,innerModule=false,warning,deletion,recr
   button(root,'btnSetup',()=>{
     let displayName=item.DisplayName;
     let visibility=item.Visibility;
-    const fields={edtGUID:{getValue:()=>item.VendorGuid},fldDisplayName:{
+    let guidReads=0;
+    const fields={edtGUID:{getValue:()=>asyncGuid && ++guidReads===1?'':item.VendorGuid},fldDisplayName:{
       getValue:()=>displayName,setValue:value=>{displayName=value;}},
       chbAllowExecNode:{getValue:()=>true},chbAllowDerivedNode:{getValue:()=>false}};
     const editor=f.addElement(f.document.body,'div',{tid:'ConfigureDerivedVendorForm',className:'x-window',ext:{
@@ -653,10 +654,12 @@ function definitionFixture({nested=false,innerModule=false,warning,deletion,recr
       return;
     }
     const dialog=f.addElement(f.document.body,'div',{className:'x-window',ext:{modal:true}});
+    root.className='bg-mask-message';
     f.addElement(dialog,'div',{tid:'msgbox;cnt;cnt;cmp',
       text:'На данный компонент не ссылается ни одного узла. Вы действительно хотите удалить компонент "Definition"?'});
     button(dialog,'msgbox;tlb;no',()=>dialog.remove());
     button(dialog,'msgbox;tlb;yes',()=>{
+      root.className='';
       dialog.remove();
       if (deletion==='after-confirm') return refuseDelete();
       remove();
@@ -688,7 +691,40 @@ function definitionFixture({nested=false,innerModule=false,warning,deletion,recr
         model.FDiagram.FNodes.FCollection.push({FGuid:'restored-base'});
         recreated=true;
       });
+      const busy=f.addElement(f.document.body,'div',{className:'x-mask-msg'});
+      setTimeout(()=>busy.remove(),65);
     };
+  }
+  if (externalPalette) {
+    const external={
+      data:{vendorGuid:'external-vendor',text:'External definition',description:'From palette',
+        vendor:{Targets:3,BaseComponent:{ParentNode:{Guid:'external-base'}},
+          get Visibility(){return Promise.reject(Error('Visibility unavailable'));},
+          get Description(){throw Error('Description unavailable');}}},
+      isLeaf:()=>true,
+    };
+    const branch={
+      expanded:false,childNodes:[],isLeaf:()=>false,isExpanded:()=>branch.expanded,
+      expand(_deep,done){
+        setTimeout(()=>{
+          branch.expanded=true;
+          branch.childNodes=[external];
+          done?.();
+        },15);
+      },
+      collapse(){branch.expanded=false;branch.childNodes=[];},
+    };
+    const treeRoot={
+      childNodes:[branch],isLeaf:()=>false,isExpanded:()=>true,
+      cascadeBy(visit){[treeRoot,branch,...branch.childNodes].forEach(visit);},
+    };
+    const section=()=>({collapsed:true,expand(){this.collapsed=false;},collapse(){this.collapsed=true;}});
+    model.Items={pnlDerivedVendorsContainer:section(),pnlVendorsAccordeon:section(),pnlDerivedVendors:{
+      getStore:()=>({getRoot:()=>treeRoot}),
+    }};
+    model.FModelUnit.GetReferringVendorItem=()=>{throw Error('External vendor has no local item');};
+    model.IsDerivedVendorTreeNode=value=>value===external;
+    model.paletteBranch=branch;
   }
 
   const nav=[];
@@ -710,6 +746,8 @@ function definitionFixture({nested=false,innerModule=false,warning,deletion,recr
   });
   return {run:change=>runtime.runStudioOp(op,request(change)),nav,vendors,workflow:f.workflow,item,items,
     get selectedVendorIds(){return selected.map(row=>row.data.Data.VendorGuid);},
+    paletteState:()=>[model.Items.pnlVendorsAccordeon.collapsed,model.Items.pnlDerivedVendorsContainer.collapsed,
+      model.paletteBranch.expanded],
     get deleteClicks(){return deleteClicks;},get recreated(){return recreated;}};
 }
 
@@ -759,6 +797,24 @@ test('recreate_base opens the palette menu despite an empty background mask',asy
 });
 
 const renameDefinition={kind:'configure',vendor_id:'vendor',display_name:'Renamed'};
+
+test('palette list reads an external definition from a collapsed branch and restores the palette',async()=>{
+  const f=definitionFixture({externalPalette:true});
+  const result=await f.run({kind:'list',scope:'palette'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.vendors,[{
+    vendor_id:'external-vendor',display_name:'External definition',description:'From palette',visibility:'public',
+    allow_execute:true,allow_derived:true,base_node_id:'external-base',base_missing:false,deletable:false,is_external:true,
+  }]);
+  assert.deepEqual(f.paletteState(),[true,true,false]);
+});
+
+test('configure waits for the selected vendor GUID to arrive',async()=>{
+  const f=definitionFixture({asyncGuid:true});
+  const result=await f.run({kind:'configure',vendor_id:'vendor',display_name:'Updated'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.vendor.display_name,'Updated');
+});
 
 test('configure selects visibility through the radio input and verifies the definition',async()=>{
   const f=definitionFixture();
