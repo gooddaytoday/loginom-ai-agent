@@ -2,10 +2,44 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {createActionRuntime} from '../lib/executor.mjs';
+import {prepareNodeTarget} from '../lib/node-target.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
+import {tableSeedOutputRequest} from './support/studio-live-table-manage.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 
 const op = () => findStudioOp('dock_visualizer_table_manage');
+
+test('live Table seed can connect the scenario variable output Output_Var-4', async () => {
+  const document_id = 'doc';
+  const workflow_ref = {workflow_id:'wf',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',
+    prefix:'MF;TF-1',navigation_path:[{tid:'scenario',label:'Scenario'}]};
+  const ref = node_id => ({document_id,workflow_id:workflow_ref.workflow_id,node_id});
+  const source = {ref:ref('source'),type:'variables.user',label:'Scenario variables',position:{x:80,y:80},
+    inputs:[],outputs:[],variable_outputs:[{kind:'variables',port:0,native_index:4,port_guid:'source-port'}]};
+  const graph = {document_id,workflow_ref,complete:true,interaction_ready:true,dom_epoch:1,
+    nodes:[source],links:[],variable_links:[]};
+  const {operation_id,target,inputs,variable_inputs} = tableSeedOutputRequest({document_id,workflow_ref,inputs:[]},source);
+  const request = {document_id,workflow_ref,target,inputs,variable_inputs};
+  const adapter = {
+    observe:async () => structuredClone(graph),
+    preflight:async () => {},
+    positionMatches:(node, position) => node.position.x === position.x && node.position.y === position.y,
+    mutate:async ({kind,parameters}) => {
+      if (kind === 'create') {
+        graph.nodes.push({ref:ref('table'),type:target.type,label:'Table',position:parameters.position,
+          inputs:[],outputs:[0],variable_inputs:[{kind:'variables',port:0,native_index:0,port_guid:'table-port'}]});
+      } else {
+        assert.equal(kind,'connect');
+        graph.variable_links.push({...parameters.edge,source_port_guid:'source-port',target_port_guid:'table-port'});
+      }
+      return {status:'SUCCEEDED',cleanup_complete:true,effect_possible:true};
+    },
+  };
+  const result = await prepareNodeTarget({request,operation:{id:operation_id,deadline:Date.now()+10_000},
+    adapter,record:async event => event});
+  assert.equal(result.status,'SUCCEEDED',result.error);
+  assert.equal(graph.variable_links[0]?.output,0);
+});
 
 test('Dock registers Table management with all card and report actions', () => {
   assert.ok(op());
