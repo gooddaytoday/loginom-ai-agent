@@ -475,34 +475,32 @@ async function runPostgres(page, task, runtime, poll, _evaluate, surface, receip
       if (result !== 'list') {
         if (result.modal) await gesture('validationOK');
         await close();
-        if (action === 'update') {
-          // Studio can cache the generated title before validation and leave it after rollback.
-          if (before.settings.label_mode === 'auto') {
-            const row = await rowAfter();
-            const expectedRow = deactivatedForEdit && row.status !== 'on' ? { ...target, status: row.status } : target;
-            if (row.label !== expectedRow.label &&
-              same({ ...row, label: expectedRow.label, blank: expectedRow.blank }, expectedRow)) {
-              if (!await open(row)) throw Error('Could not reopen the PostgreSQL card');
-              const actual = await read();
-              if (actual.settings.label_mode !== 'auto' ||
-                actual.settings.connection_string !== before.settings.connection_string ||
-                !same({ ...actual.settings, title: before.settings.title }, before.settings)) {
-                await close();
-                throw Error('Reopened PostgreSQL settings differ');
-              }
-              if (actual.settings.title !== before.settings.title) {
-                await edit('label_mode', 'custom');
-                await edit('label_mode', 'auto');
-                await wait(async () => (await dispatch('common'))?.settings?.title === before.settings.title);
-              }
-              await gesture('btnDone');
-              if (await wait(() => dispatch('done')) !== 'list') throw Error('Could not restore PostgreSQL generated title');
+        // Studio can cache the generated title before validation and leave it after rollback.
+        if (before.settings.label_mode === 'auto') {
+          const row = await rowAfter();
+          const expectedRow = deactivatedForEdit && row.status !== 'on' ? { ...target, status: row.status } : target;
+          if (row.label !== expectedRow.label &&
+            same({ ...row, label: expectedRow.label, blank: expectedRow.blank }, expectedRow)) {
+            if (!await open(row)) throw Error('Could not reopen the PostgreSQL card');
+            const actual = await read();
+            if (actual.settings.label_mode !== 'auto' ||
+              actual.settings.connection_string !== before.settings.connection_string ||
+              !same({ ...actual.settings, title: before.settings.title }, before.settings)) {
+              await close();
+              throw Error('Reopened PostgreSQL settings differ');
             }
+            if (actual.settings.title !== before.settings.title) {
+              await edit('label_mode', 'custom');
+              await edit('label_mode', 'auto');
+              await wait(async () => (await dispatch('common'))?.settings?.title === before.settings.title);
+            }
+            await gesture('btnDone', 'click', undefined, () => { effect = true; committed = true; });
+            if (await wait(() => dispatch('done')) !== 'list') throw Error('Could not restore PostgreSQL generated title');
           }
-          await requireSettings(before.settings);
-          await requireUnchangedRow();
-          effect = deactivatedForEdit;
         }
+        await requireSettings(before.settings);
+        await requireUnchangedRow();
+        if (action === 'update') effect = deactivatedForEdit;
         committed = false;
         invalidFields = result.fields;
         failure = 'POSTGRES_VALIDATION_FAILED';

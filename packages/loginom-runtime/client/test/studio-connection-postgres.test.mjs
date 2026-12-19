@@ -955,6 +955,46 @@ test('restores a blank PostgreSQL card after native port validation poisons its 
   assert.deepEqual(read.output.settings, created.output.settings);
 });
 
+test('removes the temporary PostgreSQL card after create rejects an invalid port and leaves a cached title', async () => {
+  const f = postgresFixture({ portRollback: 'title' });
+  const existing = await f.run('create', { settings: { connection_string: 'pg.example.test:5432:demo' } });
+  assert.equal(existing.status, 'SUCCEEDED');
+  const initial = f.records.map(({ data }) => ({ ...data }));
+  const select = { connection_id: existing.output.connection_id };
+  const connection_string = 'pg.example.test:65536:demo';
+  const doneBefore = f.doneClicks();
+
+  const refused = await f.run('create', { settings: { connection_string } });
+  assert.equal(refused.status, 'NOT_APPLIED', JSON.stringify(refused));
+  assert.equal(refused.error.code, 'POSTGRES_VALIDATION_FAILED');
+  assert.equal(refused.effect_possible, false);
+  assert.equal(refused.cleanup_complete, true);
+  assert.deepEqual(refused.output.invalid_fields, ['connection_string']);
+  assert.equal(f.doneClicks() - doneBefore, 2);
+  assert.deepEqual(f.records.map(({ data }) => data), initial);
+  const read = await f.run('read', select);
+  assert.equal(read.status, 'SUCCEEDED');
+  assert.deepEqual(read.output.settings, existing.output.settings);
+});
+
+test('preserves the temporary PostgreSQL card when create rollback cannot be verified', async t => {
+  for (const [portRollback, doneAttempts] of [['login', 1], ['stale-list-title', 2]]) {
+    await t.test(portRollback, async () => {
+      const f = postgresFixture({ portRollback });
+      const connection_string = 'pg.example.test:65536:demo';
+      const refused = await f.run('create', { settings: { connection_string } });
+
+      assert.equal(refused.status, 'AMBIGUOUS');
+      assert.equal(refused.error.code, 'POSTGRES_UNCONFIRMED');
+      assert.equal(refused.effect_possible, true);
+      assert.equal(f.doneClicks(), doneAttempts);
+      assert.equal(f.records.length, 1);
+      assert.equal(f.records[0].data.Title, connection_string);
+      if (portRollback === 'login') assert.equal(f.records[0].config.Login, 'changed_login');
+    });
+  }
+});
+
 test('cached PostgreSQL title recovery requires unchanged settings and matching list readback', async t => {
   for (const [portRollback, doneAttempts] of [['address', 1], ['login', 1], ['stale-list-title', 2]]) {
     await t.test(portRollback, async () => {
