@@ -44,8 +44,9 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
   const selectedCell = Number.isSafeInteger(pivotSelection?.x) && pivotSelection.x >= 0
     && Number.isSafeInteger(pivotSelection?.y) && pivotSelection.y >= 0
     ? { row_index: pivotSelection.y, col_index: pivotSelection.x } : cell;
-  const resolve = () => resolveCell(cube, q, normalize,
-    { rows: base.FPivotDataSource?.RowHeaderStore?.ItemsCount, cols: base.FPivotDataSource?.ColHeaderStore?.ItemsCount });
+  const rowsTotal = base.FPivotDataSource?.RowHeaderStore?.ItemsCount;
+  const colsTotal = base.FPivotDataSource?.ColHeaderStore?.ItemsCount;
+  const resolve = () => resolveCell(cube, q, normalize, { rows: rowsTotal, cols: colsTotal });
   const clean = () => clear() && !overlays().hasBlockingOverlay;
 
   const editorName = kind => kind === 'sort' ? 'BrowseSorting' : 'BrowseFormat';
@@ -91,6 +92,7 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
   if (step === 'resolve_cell') {
     if (!clean()) return null;
     if (!q.cell && !q.cell_path) return { cell: null };
+    if (rowsTotal > 0 && colsTotal > 0 && !(cube.FCellEls?.length > 0 && cube.FCellEls[0]?.length > 0)) return null;
     const address = resolve();
     return address.refusal ? address : { cell: address };
   }
@@ -112,7 +114,7 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
   if (step === 'selection_state') {
     if (!clean() || arg && !sameCell(selectedCell, arg.cell)) return null;
     if (selectedCell && mode && enabled && (detail.FCoordsDirty || !sameCell(cell, selectedCell))) return null;
-    if (!selectedCell || !enabled || !form) return { cell: selectedCell, record_index: null };
+    if (!selectedCell || !enabled || !mode) return { cell: selectedCell, record_index: null, page: null };
   }
   if (step === 'select_cell' || step === 'restore_cell') {
     if (!clean()) return null;
@@ -173,8 +175,9 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
     return Number.isSafeInteger(index) && index >= 0 && start + index < page.rows_total ? start + index + 1 : null;
   };
   if (step === 'selection_state') {
+    if (!form) return page && { cell: selectedCell, record_index: null, page: page.page };
     const record = recordIndex();
-    return page && (record || page.rows_total === 0) ? { cell: selectedCell, record_index: record } : null;
+    return page && (record || page.rows_total === 0) ? { cell: selectedCell, record_index: record, page: null } : null;
   }
 
   if (step.startsWith('search_') || step === 'cleanup_editor' || step === 'editor_closed' && arg === 'search') {

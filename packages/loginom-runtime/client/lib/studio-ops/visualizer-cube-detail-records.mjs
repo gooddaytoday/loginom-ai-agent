@@ -400,12 +400,18 @@ async function runDetailRecords(page, task, runtime, poll, evaluate, surface, op
           await wait('panel_state', originalPanel, true);
         }
         if (originalSelection) {
-          const { cell, record_index } = originalSelection;
+          const { cell, record_index, page: originalPage } = originalSelection;
           if (cell) await click('restore_cell', cell, false, true);
           if (cell && originalPanel.enabled && originalPanel.mode !== 'statistics') {
             await wait('detail_ready', { ...cell, restoring: true }, true);
           }
           const restored = await wait('selection_state', { cell }, true);
+          if (originalPage !== null && originalPage !== restored.page) {
+            await wait('change_page', originalPage, true);
+            await wait('page_ready', originalPage, true);
+            const settled = await wait('selection_state', { cell }, true);
+            if (settled.page !== originalPage) throw Error(task.uncertain);
+          }
           if (record_index !== restored.record_index) {
             if (record_index === null) throw Error(task.uncertain);
             await wait('goto_record', record_index, true);

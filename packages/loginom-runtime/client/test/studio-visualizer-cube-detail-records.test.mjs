@@ -30,6 +30,14 @@ test('reads a native page of 50,000 rows and distinguishes a NULL record from an
   assert.deepEqual(empty.rows, []);
 });
 
+test('waits for the nonempty Cube grid to render before reading a target cell', async () => {
+  const f = fixture(4, undefined, true, { fromScenario: true, delayGridRender: true });
+  const cell = { row_index: 1, col_index: 0 };
+  const result = await f.success({ action: 'read', cell });
+  assert.deepEqual(result.cell, cell);
+  assert.equal(result.rows_total, 4);
+});
+
 test('enables both numbering switches in safe order and refuses disabling the last one', async () => {
   const f = fixture();
   await f.refuse({ action: 'configure', show_row_number: false }, 'CUBE_DETAIL_NUMBERING_REQUIRED');
@@ -301,13 +309,39 @@ for (const mode of ['form', 'table']) {
   });
 }
 
+for (const [request, code] of [
+  [{ action: 'export', format: 'html' }, 'CUBE_EXPORT_INVALID_SIGNATURE'],
+  [{ action: 'navigate', step: 'goto', record_index: 99_999 }, 'CUBE_DETAIL_RANGE'],
+]) {
+  test(`refusing ${request.action} restores page 2 of the open Table and allows the next read`, async t => {
+    const artifacts = await mkdtemp(join(tmpdir(), 'cube-detail-'));
+    t.after(() => rm(artifacts, { recursive: true, force: true }));
+    const f = fixture(50_001, artifacts, true, { oversized: true });
+    const cell = { row_index: 0, col_index: 0 };
+    const setup = await f.success({ action: 'read', mode: 'table', cell, page: 2 });
+    assert.equal(setup.page, 2);
+
+    const result = await f.run({ ...request, cell: { row_index: 1, col_index: 0 }, return_to_scenario: false });
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.error?.code, code);
+    assert.equal(result.effect_possible, false);
+    assert.equal(result.cleanup_complete, true);
+    assert.ok(f.cubeOpen());
+    const restored = await f.success({ action: 'read' });
+    assert.equal(restored.mode, 'table');
+    assert.deepEqual(restored.cell, cell);
+    assert.equal(restored.page, 2);
+    assert.deepEqual(restored.rows, [['50001', 'A']]);
+  });
+}
+
 const workbook = new URL('../../../../docs/node-development/nodes/imports-excel/acceptance/excel-import-binding/data/sales-a.xlsx',
   import.meta.url);
 
 function fixture(total = 50_001, artifacts, nativeExportIds = true,
   { disconnect = false, expectNativeGoto = false, oversized = false, loseFirstFindClick = false,
     delaySearchColumn = false, searchStartedWith, fromScenario = false,
-    formFormatFixture = false, formFormatDisabled = false } = {}) {
+    formFormatFixture = false, formFormatDisabled = false, delayGridRender = false } = {}) {
   const f = createStudioFixture();
   const { globals, document, addElement, components, controller, workflow, workspaceContext, makeStore } = f;
   const { metadata } = workspaceContext.studioWorkspace;
@@ -341,13 +375,14 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true,
     FColHeadersRaw: [[{ Caption: 'Total', Level: 0, Total: true }], [{ Caption: 'West', Level: 0 }]],
   };
   let position = 0, pageIndex = 0, count = total, loads = 0;
-  pivot.FCellEls = [0, 1].map(row => [0, 1].map(col => control(root, 'pivot_' + row + '_' + col, {}, () => {
+  const cells = [0, 1].map(row => [0, 1].map(col => control(root, 'pivot_' + row + '_' + col, {}, () => {
     pivot.FSelectedEl = pivot.FCellEls[row][col];
     detail.FCoords = pivot.FSelection = { x: col, y: row };
     count = col ? 0 : total;
     pageIndex = position = 0;
     loads++;
   }).el.dom));
+  pivot.FCellEls = cells;
   detail.FCoords = pivot.FSelection = { x: 0, y: 0 };
   pivot.FSelectedEl = pivot.FCellEls[0][0];
   const enable = control(root, 'btnDetailing', { pressed: true }, () => { enable.pressed = !enable.pressed; });
@@ -627,7 +662,8 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true,
   class CubeView {}
   class ViewsForm {}
   const view = Object.assign(new CubeView(), { FStatus: 4, FView: { el: { dom: root } },
-    FPivotGrid: pivot, FDetailingController: detail });
+    FPivotGrid: pivot, FDetailingController: detail,
+    FPivotDataSource: { RowHeaderStore: { ItemsCount: 2 }, ColHeaderStore: { ItemsCount: 2 } } });
   const active = { ParentNode: workflow, FGuid: node.FGuid, FModelNode: node.data };
   const viewsModel = Object.assign(new ViewsForm(), {
     FView: { el: { dom: views } }, FModelNode: node.data, FActiveViewGuid: guid,
@@ -654,6 +690,7 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true,
   const viewerCard = control(panel.el.dom, 'ViewerCard', {}, () => {
     viewsModel.FActiveViewGuid = guid;
     root.style.display = 'block';
+    if (delayGridRender) pivot.FCellEls = [];
   });
   viewsModel.FViewDescList[guid].ViewerCard = { FView: viewerCard };
   const crumbTid = prefix + ';Navigation>Scenario';
@@ -675,12 +712,16 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true,
   }
   const page = {
     async evaluate(source) {
-      const state = source.match(/,"step":"([^"]+)"/g);
-      stage = state?.at(-1) ?? stage;
+      const state = [...source.matchAll(/,"step":"([^"]+)"/g)];
+      stage = state.at(-1)?.[1] ?? stage;
       return structuredClone(await runInNewContext(source, globals));
     },
     waitForTimeout(ms) {
-      if (stage?.includes('"search_')) {
+      if (stage === 'resolve_cell' && delayGridRender && !pivot.FCellEls.length) {
+        pivot.FCellEls = cells;
+        return;
+      }
+      if (stage?.startsWith('search_')) {
         elapsed += ms;
         searchTick?.();
         return;
