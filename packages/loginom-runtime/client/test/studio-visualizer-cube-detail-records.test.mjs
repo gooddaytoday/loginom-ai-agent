@@ -119,6 +119,29 @@ test('starts and continues native search while preserving the substring comparis
   await f.refuse({ action: 'search', query: 'A', scope: 'in_column', column: 'Unknown' }, 'VISUALIZER_FIELD_UNAVAILABLE');
 });
 
+test('retries a lost Find click when the search menu and engine stay idle', async () => {
+  const f = fixture(4, undefined, true, { loseFirstFindClick: true });
+  const found = await f.success({ action: 'search', query: 'A', scope: 'in_column', column: 'Group' });
+  assert.deepEqual(found.search, { matched: true, row_index: 0, column: 'Group', visible_match_count: 1 });
+  assert.deepEqual(f.gestures().filter(id => id.startsWith('btnFind')), ['btnFind', 'btnFind']);
+});
+
+test('waits for the search column to enable before clicking Find', async () => {
+  const f = fixture(4, undefined, true, { delaySearchColumn: true });
+  const found = await f.success({ action: 'search', query: 'A', scope: 'in_column', column: 'Group' });
+  assert.equal(found.search.matched, true);
+  assert.deepEqual(f.gestures().filter(id => id.startsWith('btnFind')), ['btnFind']);
+});
+
+for (const searchStartedWith of ['mask', 'cache']) {
+  test(`does not click Find again after observing search start via ${searchStartedWith}`, async () => {
+    const f = fixture(4, undefined, true, { searchStartedWith });
+    const found = await f.success({ action: 'search', query: 'A', scope: 'in_column', column: 'Group' });
+    assert.deepEqual(found.search, { matched: true, row_index: 0, column: 'Group', visible_match_count: 1 });
+    assert.deepEqual(f.gestures().filter(id => id.startsWith('btnFind')), ['btnFind']);
+  });
+}
+
 test('applies native format order and restores source order', async () => {
   const f = fixture(4);
   const ordered = await f.success({ action: 'format', order: ['Group', 'Amount'] });
@@ -184,7 +207,8 @@ const workbook = new URL('../../../../docs/node-development/nodes/imports-excel/
   import.meta.url);
 
 function fixture(total = 50_001, artifacts, nativeExportIds = true,
-  { disconnect = false, expectNativeGoto = false, oversized = false } = {}) {
+  { disconnect = false, expectNativeGoto = false, oversized = false, loseFirstFindClick = false,
+    delaySearchColumn = false, searchStartedWith } = {}) {
   const f = createStudioFixture();
   const { globals, document, addElement, components, controller, workflow, workspaceContext, makeStore } = f;
   const { metadata } = workspaceContext.studioWorkspace;
@@ -418,9 +442,16 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true,
       return { name, getValue: () => current, setValue: next => { current = next; }, ...extra };
     };
     const mode = [0, 1, 2].map(inputValue => value('mode', false, { inputValue }));
+    let enableColumnAt = 0;
+    const setColumnMode = mode[2].setValue;
+    mode[2].setValue = checked => {
+      setColumnMode(checked);
+      if (checked && delaySearchColumn) enableColumnAt = elapsed + 160;
+    };
     const searchText = control(toolbar, 'cbbHeaderSearch', value('query', '', { inputEl: { dom: {} } }));
     const scope = control(menu, 'cbxSearchColumn', value('column', '', {
       valueField: 'Name', getStore: () => localStore(columns.map(data => ({ data }))), fireEvent() {},
+      isDisabled: () => elapsed < enableColumnAt,
     }));
     control(menu, 'rgpSearchMode', { items: { items: mode } });
     const compareGroup = control(menu, 'rgpSearchCompareType');
@@ -435,16 +466,34 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true,
     let selectedColumn = 'Amount';
     Object.defineProperty(browse.FBrowseViewDataGrid, 'FCurrentSelectedCell',
       { get: () => [position, selectedColumn] });
+    const searchParams = () => ({ SearchText: searchText.getValue(), CaseSensitive: sensitive.getValue(),
+      CompareType: compareType, SearchMode: mode[1].getValue() ? 1 : 0 });
     const submit = fromStart => {
       position = fromStart ? 0 : position + 1;
       selectedColumn = scope.getValue();
       Object.assign(browse.FBrowseViewSearch, {
-        FSearchParamsCached: { SearchText: searchText.getValue(), CaseSensitive: sensitive.getValue(),
-          CompareType: compareType, SearchMode: mode[1].getValue() ? 1 : 0 },
+        FSearchParamsCached: searchParams(),
         FSearchResults: { [selectedColumn + '%' + position]: true },
       });
     };
-    control(menu, 'btnFind', { text: 'Искать с начала' }, () => submit(true));
+    control(menu, 'btnFind', { text: 'Искать с начала' }, () => {
+      if (loseFirstFindClick) {
+        loseFirstFindClick = false;
+        return;
+      }
+      if (scope.isDisabled()) return;
+      if (!searchStartedWith) return submit(true);
+
+      const mask = searchStartedWith === 'mask' ? addElement(rootView, 'div', { className: 'x-mask' }) : null;
+      if (!mask) browse.FBrowseViewSearch.FSearchParamsCached = searchParams();
+      const finishAt = elapsed + 4000;
+      searchTick = () => {
+        mask?.remove();
+        if (elapsed < finishAt) return;
+        searchTick = null;
+        submit(true);
+      };
+    });
     control(menu, 'btnFindAgain', { text: 'Поиск' }, () => submit(false));
     control(menu, 'btnSearchCancel', {}, () => { menu.style.display = 'none'; });
     control(toolbar, 'btnHeaderSearch', { menu: { el: { dom: menu } }, showMenu: () => { menu.style.display = 'block'; } });
@@ -471,20 +520,30 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true,
   crumb.el.dom.setAttribute('data-tid', crumbTid);
   controller.FController = viewsModel;
   controller.Node.data.node = active;
-  let stage;
+  let stage, elapsed = 0, searchTick;
+  class FixtureDate extends Date {
+    static now() { return Date.now() + elapsed; }
+  }
   const page = {
     async evaluate(source) {
       const state = source.match(/,"step":"([^"]+)"/g);
       stage = state?.at(-1) ?? stage;
       return structuredClone(await runInNewContext(source, globals));
     },
-    waitForTimeout() { throw Error('Fixture unexpectedly waited at ' + stage); },
+    waitForTimeout(ms) {
+      if (stage?.includes('"search_')) {
+        elapsed += ms;
+        searchTick?.();
+        return;
+      }
+      throw Error('Fixture unexpectedly waited at ' + stage);
+    },
     waitForEvent() { return new Promise(resolve => { download = resolve; }); },
     mouse: { click: (x, y2) => document.elementFromPoint(x, y2).click() },
   };
   const runtime = createActionRuntime({ ...workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     execute: async code => {
-      const result = structuredClone(await runInNewContext(code)(page));
+      const result = structuredClone(await runInNewContext(code, { Date: FixtureDate })(page));
       if (disconnect && result.phase === 'downloaded') {
         disconnect = false;
         throw Error('Lost download response');
@@ -493,6 +552,7 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true,
     } });
   let id = 0;
   const run = patch => {
+    elapsed = 0;
     controller.FController = viewsModel;
     controller.Node.data.node = active;
     graph.style.display = 'none';
