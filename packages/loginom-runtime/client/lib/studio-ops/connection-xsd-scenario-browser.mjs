@@ -17,6 +17,13 @@ export async function xsdScenarioSurface(rt,args) {
   const controls = node=>ports(node).find(port=>port.FType===0 && (port.FSubType===4
     || port.FName==='ControlVariables' || portName(port)==='Input_ControlVar'));
   const modelNode = node=>node.GetData?.()??node.data;
+  const lastActivationErrorTime = async data=>{
+    if (typeof data.GetLastActivateExceptionInfo!=='function' || typeof Out!=='function') return null;
+    const ref = new Out(), time = new Out();
+    if (!await data.GetLastActivateExceptionInfo(ref,time)) return null;
+    const value = time.value??time.$??null;
+    return value instanceof Date?value.getTime():value;
+  };
   const isXsd = node=>node?.FIconCls===xsdIcon && Boolean(outputPort(node));
   const isDerived = node=>{
     const Inherited = globalThis.mx?.node?.GenericInheritedNode;
@@ -91,12 +98,12 @@ export async function xsdScenarioSurface(rt,args) {
     const root = visible(state.executeWizard)?state.executeWizard:null;
     const overlay = classifyOverlays({ownedWizard:root,expectedModal:root});
     need(!overlay.foreignDialogs.length,'XSD_SCENARIO_UNCONFIRMED');
-    return Boolean(root || overlay.hasBlockingOverlay);
+    const running = state.node.FRunning===true;
+    if (step==='node_status' && (running || onScenario && !root && overlay.blockingMasks.length>0))
+      state.executionSeen = true;
+    return Boolean(root || running || overlay.hasBlockingOverlay);
   };
-  if (executing && ['node_status','settle'].includes(step) && executionBlocked()) {
-    state.executionIdle = false;
-    return null;
-  }
+  if (executing && ['node_status','settle'].includes(step) && executionBlocked()) return null;
   if (owned && !onScenario && !wizard && !views && state.nodeData
     && (active===state.active || ownedChild())) return null;
   need(onScenario || wizard || views,'XSD_SCENARIO_UNCONFIRMED');
@@ -485,10 +492,7 @@ export async function xsdScenarioSurface(rt,args) {
       :{source_node_id:node.FGuid,target_node_id:request.target_node_id,linked:cancelled,cancelled};
   }
   if (step==='node_find' || step==='wizard_open' || step==='node_status') {
-    if (!onScenario || !clear()) {
-      if (executing) state.executionIdle = false;
-      return null;
-    }
+    if (!onScenario || !clear()) return null;
     const node = findNode(request.node_id,true);
     need(isDerived(node),'XSD_NODE_NOT_FOUND');
     if (step==='node_find') {state.node = node; return true;}
@@ -496,16 +500,17 @@ export async function xsdScenarioSurface(rt,args) {
     if (step==='node_status') {
       const nodeStatus = await data.Status;
       const port = outputPort(node), value = port?.FStatus;
-      if (node.FRunning || !Number.isInteger(value) || !Number.isInteger(nodeStatus)
-        || executing && (executionBlocked() || requireSession({allowNested:true}).model!==model)) {
-        if (executing) state.executionIdle = false;
-        return null;
+      if (executing) {
+        const baseline = state.executeBaseline;
+        // Returning to the canvas can precede the start of execution.
+        let proved = state.executionSeen || nodeStatus!==baseline.status || value!==baseline.output;
+        if (!proved) {
+          const errorTime = await lastActivationErrorTime(data);
+          proved = errorTime!==null && errorTime!==baseline.errorTime;
+        }
+        if (executionBlocked() || !proved || requireSession({allowNested:true}).model!==model) return null;
       }
-      // Returning to the canvas can precede the start of execution.
-      if (executing && !state.executionIdle) {
-        state.executionIdle = true;
-        return null;
-      }
+      if (node.FRunning || !Number.isInteger(value) || !Number.isInteger(nodeStatus)) return null;
       const output_status = status(value,globalThis.bg.TBGModelPortStatus,['configured','active','error'][value]);
       return {status:status(nodeStatus,globalThis.bg.TBGModelNodeStatus),output_status};
     }
@@ -539,6 +544,16 @@ export async function xsdScenarioSurface(rt,args) {
   }
   if (step==='wizard_button') {
     need(wizardReady(),'XSD_SCENARIO_UNAVAILABLE');
+    if (args.name==='btnExecute') {
+      state.executeBaseline = {
+        status:await state.nodeData.Status,
+        output:outputPort(state.node)?.FStatus,
+        errorTime:await lastActivationErrorTime(state.nodeData),
+      };
+      state.executionSeen = false;
+      need(requireSession({writable:task.writable,allowNested:true}).model===model && wizardReady(),
+        'XSD_SCENARIO_UNAVAILABLE');
+    }
     return wizardButton(args.name);
   }
   if (step==='wizard_fields') {

@@ -96,7 +96,7 @@ function scenario(options) {
     else if (options?.clickCount===2) el.dblclick?.();
     else el.click?.();
   }};
-  ui.globals.bg.TBGModelNodeStatus = {mnsConfigured:2,mnsActive:3};
+  ui.globals.bg.TBGModelNodeStatus = {mnsConfigured:2,mnsError:3,mnsActive:4};
   ui.globals.bg.TBGModelPortStatus = {mpsInactive:0,mpsActive:1,mpsError:2};
   ui.page.mouse = mouse;
   ui.page.keyboard = {async press(key) {
@@ -499,7 +499,7 @@ function wizard(ui, useBase, onExecute) {
     set('btnExecute','Выполнить',()=>{
       Object.assign(settings,draft);
       if (onExecute) return onExecute(node,leave);
-      node.data.Status=3;
+      node.data.Status=ui.globals.bg.TBGModelNodeStatus.mnsActive;
       node.FPorts[0].FCollection[0].FStatus=1;
       leave();
     });
@@ -523,7 +523,7 @@ function wizard(ui, useBase, onExecute) {
     assert.equal(type,10);
     showWizard();
   };
-  return {settings,replaceBase,moves};
+  return {node,settings,replaceBase,moves};
 }
 
 for (const visible of [true,false]) test('read_node reports the real base-storage header icon '+visible,async ()=>{
@@ -564,30 +564,116 @@ test('derived wizard stages edits, reorders with buttons, executes, and returns 
   assert.equal(ui.controller.FController,ui.model);
 });
 
-test('XSD-245 reports a configured output after the wizard closes and execution settles',async ()=>{
+for (const [id,nodeStatus,outputStatus] of [
+  ['XSD-96',{value:4,name:'active'},{value:1,name:'active'}],
+  ['XSD-245',{value:2,name:'configured'},{value:0,name:'configured'}],
+]) test(`${id} waits for execution to start after the wizard closes`,async ()=>{
   const ui = scenario();
   const mask = 'bg-mask-message';
-  let polls = 0, finished = false;
+  let polls = 0, started = false, finished = false;
   let tick;
   ui.page.waitForTimeout = async ()=>tick?.();
   wizard(ui,false,(node,leave)=>{
+    leave();
     tick = ()=>{
       switch (++polls) {
-        case 1: leave(); break;
-        case 2: node.FRunning = true; break;
-        case 3: node.FRunning = false; ui.canvas.classList.add(mask); break;
-        case 4: ui.canvas.classList.remove(mask); finished = true; break;
+        case 3:
+          started = true;
+          node.FRunning = true;
+          break;
+        case 4:
+          node.data.Status = nodeStatus.value;
+          node.FPorts[0].FCollection[0].FStatus = outputStatus.value;
+          node.FRunning = false;
+          ui.canvas.classList.add(mask);
+          break;
+        case 5:
+          ui.canvas.classList.remove(mask);
+          finished = true;
+          break;
       }
     };
   });
   const result = await run(ui,'update_node',{node_id:'derived',finish:'execute',
-    settings:{files:[{path:'%MissingPeer%',path_mode:'relative'}]}});
+    settings:{files:[{path:id==='XSD-245'?'%MissingPeer%':'schema.xsd',path_mode:'relative'}]}});
   assert.equal(result.status,'SUCCEEDED');
+  assert.equal(started,true);
   assert.equal(finished,true);
-  assert.deepEqual(result.output.status,{value:2,name:'configured'});
-  assert.deepEqual(result.output.output_status,{value:0,name:'configured'});
+  assert.deepEqual(result.output.status,nodeStatus);
+  assert.deepEqual(result.output.output_status,outputStatus);
   assert.equal(result.output.package_saved,false);
   assert.equal(result.cleanup_complete,true);
+});
+
+for (const [nodeStatus,outputStatus] of [
+  [{value:4,name:'active'},{value:1,name:'active'}],
+  [{value:3,name:'error'},{value:0,name:'configured'}],
+]) test(`finish execute reports a fast ${nodeStatus.name} result without a running poll`,async ()=>{
+  const ui = scenario();
+  wizard(ui,false,(node,leave)=>{
+    leave();
+    node.data.Status = nodeStatus.value;
+    node.FPorts[0].FCollection[0].FStatus = outputStatus.value;
+  });
+  let polls = 0;
+  ui.page.waitForTimeout = async ()=>{polls++;};
+  const result = await run(ui,'update_node',{node_id:'derived',finish:'execute'});
+  assert.equal(result.status,'SUCCEEDED');
+  assert.deepEqual(result.output.status,nodeStatus);
+  assert.deepEqual(result.output.output_status,outputStatus);
+  assert.equal(polls,0);
+});
+
+test('finish execute waits for a new activation error on an already erroneous node',async ()=>{
+  const ui = scenario();
+  let errorTime = 100, polls = 0;
+  const {node} = wizard(ui,false,(_node,leave)=>leave());
+  ui.globals.Out = class {};
+  node.data.Status = ui.globals.bg.TBGModelNodeStatus.mnsError;
+  node.data.GetLastActivateExceptionInfo = async (ref,time)=>{
+    ref.value = {};
+    time.$ = errorTime;
+    return true;
+  };
+  ui.page.waitForTimeout = async ()=>{
+    if (++polls===3) errorTime++;
+  };
+  const result = await run(ui,'update_node',{node_id:'derived',finish:'execute'});
+  assert.equal(result.status,'SUCCEEDED');
+  assert.equal(polls,3);
+  assert.deepEqual(result.output.status,{value:3,name:'error'});
+  assert.deepEqual(result.output.output_status,{value:0,name:'configured'});
+});
+
+test('finish execute accepts a blocking mask observed after the wizard closed',async ()=>{
+  const ui = scenario();
+  const mask = 'bg-mask-message';
+  let polls = 0;
+  wizard(ui,false,(_node,leave)=>leave());
+  ui.page.waitForTimeout = async ()=>{
+    if (++polls===3) ui.canvas.classList.add(mask);
+    if (polls===4) ui.canvas.classList.remove(mask);
+  };
+  const result = await run(ui,'update_node',{node_id:'derived',finish:'execute'});
+  assert.equal(result.status,'SUCCEEDED');
+  assert.equal(polls,4);
+  assert.deepEqual(result.output.output_status,{value:0,name:'configured'});
+});
+
+test('finish execute times out when the wizard closes but execution never starts',async t=>{
+  t.mock.timers.enable({apis:['Date']});
+  const ui = scenario();
+  let close, polls = 0;
+  wizard(ui,false,(_node,leave)=>{close = leave;});
+  ui.page.waitForTimeout = async wait=>{
+    if (++polls===3) close();
+    t.mock.timers.tick(wait);
+  };
+  const result = await run(ui,'update_node',{node_id:'derived',finish:'execute'});
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.equal(result.error.code,'XSD_SCENARIO_UNCONFIRMED');
+  assert.equal(result.effect_possible,true);
+  assert.equal(ui.controller.FController,ui.model);
 });
 
 test('finish execute leaves an unexpected error dialog for inspection',async ()=>{
