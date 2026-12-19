@@ -1,6 +1,6 @@
 import {
   STUDIO_ID_SCHEMA, makeStudioBrowserCode, makeStudioVerifyCode, makeStudioReceipt,
-  prepareStudioScenario, studioObjectSchema as shape,
+  prepareStudioScenario, studioObjectSchema,
 } from './shared-browser.mjs';
 import {
   CUBE_IDENTITY_SCHEMA, CUBE_VIEW_GUID_SCHEMA, CUBE_COMMON_REFUSALS,
@@ -38,16 +38,16 @@ const nullable = schema => ({ oneOf: [schema, { const: null }] });
 const mode = choice('table', 'form');
 const displayMode = choice('label', 'name', 'both');
 const identity = { ...CUBE_IDENTITY_SCHEMA, view_guid: CUBE_VIEW_GUID_SCHEMA };
-const cell = shape({ row_index: count, col_index: count });
+const cell = studioObjectSchema({ row_index: count, col_index: count });
 const flags = { show_row_number: bool, show_record_number: bool, show_type_icons: bool, show_nulls: bool, wrap_headers: bool };
-const sortKey = shape({ column: name, direction: choice('asc', 'desc'), case_sensitive: bool }, ['column', 'direction']);
+const sortKey = studioObjectSchema({ column: name, direction: choice('asc', 'desc'), case_sensitive: bool }, ['column', 'direction']);
 const searchOptions = {
   query: { ...name, maxLength: 500 }, match: choice('substring', 'starts_with', 'whole'),
   scope: choice('by_rows', 'by_columns', 'in_column'), column: name, case_sensitive: bool,
   from_start: bool, step: choice('first', 'next'),
 };
 const resets = { restore_order: bool, reset_all_widths: bool, reset_all_formats: bool };
-const patch = shape({ column: name, visible: bool, width: { ...count, maximum: 1000 },
+const patch = studioObjectSchema({ column: name, visible: bool, width: { ...count, maximum: 1000 },
   reset_width: bool, custom_mask: { ...name, maxLength: 128 }, reset_format: bool }, ['column']);
 const byAction = {
   read: { page: positive, row_offset: { ...count, maximum: 49_999 } },
@@ -60,7 +60,7 @@ const byAction = {
 };
 const common = {
   operation_id: STUDIO_ID_SCHEMA, ...identity, enabled: bool, mode, cell,
-  cell_path: shape({ row_path: { ...list(name, 32), uniqueItems: false }, col_path: { ...list(name, 32), uniqueItems: false }, fact: name, agg: count, display: count },
+  cell_path: studioObjectSchema({ row_path: { ...list(name, 32), uniqueItems: false }, col_path: { ...list(name, 32), uniqueItems: false }, fact: name, agg: count, display: count },
     ['row_path', 'col_path']),
   max_rows: { ...positive, maximum: 200, default: 20 },
   max_cols: { ...positive, maximum: 100, default: 20 },
@@ -78,23 +78,23 @@ const description = [
   'export: format xlsx/html, safe file_name, max 25 MiB, artifacts/cube-exports. No Save. return_to_scenario defaults to true.',
   'Refusals: ' + refusals.join(', ') + '.',
 ].join(' ');
-const input = shape({ ...common, ...Object.assign({}, ...Object.values(byAction)),
+const input = studioObjectSchema({ ...common, ...Object.assign({}, ...Object.values(byAction)),
   action: choice(...actions), step: choice('first', 'prev', 'next', 'last', 'goto') },
 ['operation_id', ...Object.keys(CUBE_IDENTITY_SCHEMA), 'action']);
 const value = nullable(text);
-const field = shape({ name, label: text, visible: bool, width: nullable(count), display_format: value, value },
+const field = studioObjectSchema({ name, label: text, visible: bool, width: nullable(count), display_format: value, value },
   ['name', 'label', 'visible', 'width', 'display_format']);
 const downloaded = { format: choice(...cubeExportFormats), file_name: text, repeat_headers: bool };
-const output = shape({
+const output = studioObjectSchema({
   ...identity, action: choice(...actions), port_guid: CUBE_VIEW_GUID_SCHEMA, cell: nullable(cell), enabled: bool,
   mode: nullable(mode), returned_to_scenario: bool, package_saved: { const: false },
-  flags: shape(flags, []), display_mode: displayMode, rows_total: count, rows_truncated: bool,
+  flags: studioObjectSchema(flags, []), display_mode: displayMode, rows_total: count, rows_truncated: bool,
   page: positive, page_count: positive, page_size: positive, row_offset: count,
   columns: sequence(field), cols_total: count, cols_truncated: bool, rows: sequence(sequence(value)),
   record_index: nullable(positive), record_count: count, fields: sequence(field),
-  sorting: shape({ keys: list(sortKey, 9), locale_aware: bool }),
-  search: shape({ matched: bool, visible_match_count: count, row_index: nullable(count), column: value }),
-  export: { oneOf: [shape(downloaded), shape({ ...downloaded, relative_path: text,
+  sorting: studioObjectSchema({ keys: list(sortKey, 9), locale_aware: bool }),
+  search: studioObjectSchema({ matched: bool, visible_match_count: count, row_index: nullable(count), column: value }),
+  export: { oneOf: [studioObjectSchema(downloaded), studioObjectSchema({ ...downloaded, relative_path: text,
     size_bytes: { ...positive, maximum: cubeExportMaxSize },
     sha256: { ...text, pattern: '^[0-9a-f]{64}$' }, signature_verified: { const: true }, temp_cleaned: { const: true } })] },
 }, [...Object.keys(identity), 'action', 'port_guid', 'cell', 'enabled', 'mode', 'returned_to_scenario', 'package_saved']);
@@ -209,8 +209,8 @@ function trimReceipt(output) {
 }
 async function runDetailRecords(page, task, runtime, poll, evaluate, surface, open, select, receipt, bound, trim, download, budget, codes) {
   const q = task.parameters;
-  let port, view, opened = false, returned = false, stage, editor, originalPanel;
-  let panelChanged = false, actionChanged = false;
+  let port, view, opened = false, alreadyOpen = false, returned = false, stage, editor, originalPanel;
+  let panelChanged = false, selectionChanged = false, actionChanged = false;
   const inspect = (step, arg) => {
     stage = step;
     return evaluate(page, task, runtime, surface, { task, step, arg, port, view });
@@ -227,6 +227,7 @@ async function runDetailRecords(page, task, runtime, poll, evaluate, surface, op
     opened ||= step === 'launch';
     if (point === true) return;
     if (effect === 'panel') panelChanged = true;
+    else if (effect === 'selection') selectionChanged = true;
     else if (effect) markEffect();
     await mouse(point);
     return point;
@@ -250,7 +251,7 @@ async function runDetailRecords(page, task, runtime, poll, evaluate, surface, op
     returned = true;
   };
   const answer = (status, output = {}, code = null, cleanupComplete = true) => receipt(task, {
-    status, actionKey: task.key, output, effectPossible: panelChanged || actionChanged, cleanupComplete, code,
+    status, actionKey: task.key, output, effectPossible: panelChanged || selectionChanged || actionChanged, cleanupComplete, code,
     phase: status === 'SUCCEEDED' && q.action === 'export' ? 'downloaded' : null,
     message: code && code + ' (stage=' + stage + ')',
   });
@@ -261,6 +262,7 @@ async function runDetailRecords(page, task, runtime, poll, evaluate, surface, op
       async () => { const next = await inspect('target'); return next?.busy ? null : { target: next }; }, { label: 'target' }));
     if (!target || target.refusal) throw Error(target?.refusal ?? 'VISUALIZER_SCENARIO_REQUIRED');
     ({ port } = target);
+    alreadyOpen = Boolean(target.view);
     opened = target.gallery === true;
     if (target.switchView) {
       await back();
@@ -279,7 +281,7 @@ async function runDetailRecords(page, task, runtime, poll, evaluate, surface, op
     await setEnabled(q.enabled !== false);
     if (q.enabled !== false) {
       await setMode(q.mode ?? (q.action === 'navigate' ? 'form' : ['sort', 'search'].includes(q.action) ? 'table' : null));
-      if (targetCell.cell) await click('select_cell', targetCell.cell);
+      if (targetCell.cell) await click('select_cell', targetCell.cell, alreadyOpen && 'selection');
     }
     const context = await wait('detail_ready', targetCell.cell);
     const payload = {};
@@ -368,7 +370,7 @@ async function runDetailRecords(page, task, runtime, poll, evaluate, surface, op
     const result = answer('SUCCEEDED', { ...snapshot, ...payload, action: q.action, port_guid: port, view_guid: view,
       document_id: q.document_id, workflow_id: q.workflow_id, node_id: q.node_id, output_port: q.output_port,
       returned_to_scenario: returned });
-    if (q.action === 'export') result.panelMutated = panelChanged;
+    if (q.action === 'export') result.panelMutated = panelChanged || selectionChanged;
     bound(result, trim, budget);
     await inspect('remember', { result });
     return result;
@@ -391,12 +393,13 @@ async function runDetailRecords(page, task, runtime, poll, evaluate, surface, op
         await setEnabled(originalPanel.enabled, true);
         await wait('panel_state', originalPanel, true);
       }
-      if (opened && !returned) await back();
+      if (opened && !alreadyOpen && !returned) await back();
       if (restorePanel) panelChanged = false;
     } catch {
       clean = false;
     }
     stage = failedStage;
-    return answer(panelChanged || actionChanged || !clean ? 'AMBIGUOUS' : 'NOT_APPLIED', {}, codes.includes(error.message) ? error.message : task.uncertain, clean);
+    return answer(panelChanged || selectionChanged || actionChanged || !clean ? 'AMBIGUOUS' : 'NOT_APPLIED',
+      {}, codes.includes(error.message) ? error.message : task.uncertain, clean);
   }
 }
