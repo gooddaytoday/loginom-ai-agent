@@ -88,9 +88,9 @@ async function draftMatrix(context, mockURL) {
   await read('REST-20-read', copy, { settings: copiedSettings, auth: { auth_mode: 'basic', username_set: true } });
   await patch('REST-185', copy, { method: 'PATCH' });
   await read('REST-185-original', original, { settings: originalSettings });
-  await manage('REST-17', 'rename', copy, { new_label: 'REST QA copy' }, { label: 'REST QA copy' });
+  await manage('REST-17', 'rename', { ...copy, new_label: 'REST QA copy' }, { label: 'REST QA copy' });
   for (const access_modifier of ['internal', 'protected', 'public', 'private'])
-    await manage('REST-22-' + access_modifier, 'set_access', copy, { access_modifier }, { access_modifier });
+    await manage('REST-22-' + access_modifier, 'set_access', { ...copy, access_modifier }, { access_modifier });
 
   // Cancellation never submits Done. Check the list title too, since Studio can update a cached title before verification.
   await rest('REST-173-288-cancel', 'cancel', { ...original, settings: {
@@ -112,9 +112,9 @@ async function draftMatrix(context, mockURL) {
   await read('REST-183-reopen', autoCopy, { label: 'REST: ' + base_url, settings: { base_url, label_mode: 'auto' } });
   await patch('REST-184', autoCopy, { base_url: fixtureURL + '/copy' });
   await read('REST-184-original', template, { settings: { base_url } });
-  await manage('REST-171', 'rename', copy, { new_label: title }, { label: title });
+  await manage('REST-171', 'rename', { ...copy, new_label: title }, { label: title });
   await rest('REST-171-ambiguous', 'read', { label: title }, {}, 'CONNECTION_LABEL_AMBIGUOUS');
-  await manage('REST-193', 'delete', copy, { confirm_delete: true }, { deleted: true });
+  await manage('REST-193', 'delete', { ...copy, confirm_delete: true }, { deleted: true });
   const inventory = await manage('REST-193-list', 'list', {}, {});
   assert.ok(inventory.connections.some(row => row.connection_id === original.connection_id));
   assert.ok(inventory.connections.every(row => row.connection_id !== copy.connection_id));
