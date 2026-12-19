@@ -22,13 +22,22 @@ const retainedProfileFiles = new Set([
   "cli-profile.json", "data/auth.json", "config/loginom-ai-agent.json", "config/loginom-ai-agent.jsonc",
   "config/config.json", "config/.gitignore", "loginom/connection/connection.json", "cache/models.json", "state/model.json",
 ])
+export const connectionGenerations = "loginom/connection/generations"
+export const pendingConnection = "loginom/connection/pending.json"
+export function isTemporaryConnectionCredential(relative: string) {
+  return /^loginom\/connection\/(?:connection|pending)\.json\.[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.tmp$/u.test(relative)
+}
 
 // Retain exact settings files, never whole data/cache/loginom directories.
 export async function profileHistory(profile: string, directory = profile): Promise<string[]> {
   return (await Promise.all((await readdir(directory, { withFileTypes: true })).map(async (entry) => {
     const file = path.join(directory, entry.name)
     const relative = path.relative(profile, file)
-    if (retainedProfileFiles.has(relative)) {
+    if (relative === connectionGenerations) {
+      if (!entry.isDirectory() || entry.isSymbolicLink()) throw new EvalFailure("Каталог настроек профиля имеет неверный тип", 2)
+      return []
+    }
+    if (retainedProfileFiles.has(relative) || isTemporaryConnectionCredential(relative)) {
       if (!entry.isFile() || entry.isSymbolicLink()) throw new EvalFailure("Постоянный файл профиля не является обычным файлом", 2)
       return []
     }
@@ -53,7 +62,7 @@ export async function assertProfileSettled(profile: string) {
     if (error.code === "ENOENT") return []
     throw error
   })
-  const pending = await lstat(path.join(profile, "loginom/connection/pending.json")).catch((error: NodeJS.ErrnoException) => {
+  const pending = await lstat(path.join(profile, pendingConnection)).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return undefined
     throw error
   })
