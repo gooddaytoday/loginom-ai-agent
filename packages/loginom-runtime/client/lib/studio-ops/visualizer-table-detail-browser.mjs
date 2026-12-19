@@ -158,6 +158,7 @@ export async function detailSurface(rt,state,navigate) {
     return {text,truncated:false};
   };
   const nativeValue=name=>selected?.data?.[name];
+  const isNullValue=value=>Boolean(value) && (value.IsNull===true || value.ValueText==null);
   const panelRow=detail.SelectedRow;
   const panelRowMatches=()=>{
     if (!open || !selected) return true;
@@ -186,7 +187,7 @@ export async function detailSurface(rt,state,navigate) {
       const text=!selected?'':cellText(el)??fallback
         ??(kind==='row_number'?String(selected_row):String(value?.ValueText??''));
       const display=bounded(text);
-      return {kind,name,label:label??name,display_value:display.text,is_null:value?.IsNull===true || value?.ValueText===null,value_truncated:display.truncated};
+      return {kind,name,label:label??name,display_value:display.text,is_null:isNullValue(value),value_truncated:display.truncated};
     });
     return {...panel,rows,rows_total:rows.length,rows_truncated:false};
   }
@@ -196,7 +197,9 @@ export async function detailSurface(rt,state,navigate) {
     if (arg.column!==undefined && !field) return {refusal:'VISUALIZER_FIELD_UNAVAILABLE'};
     const target=isDetail?{part:detailGrid,col:valueColumn}
       :field??fields.find(({col})=>col.dataIndex===select?.[1])??fields[0]??gridColumns[0];
-    const record=isDetail?records.slice(systemCount).find(row=>row.data.Name===arg.column):selected??store.getAt(0);
+    const record=isDetail
+      ? arg.column===undefined?records[0]:records.slice(systemCount).find(row=>row.data.Name===arg.column)
+      : selected??store.getAt(0);
     if (!record || !target) return null;
     const el=cell(target.part,record,target.col);
     if (step==='cell') {
@@ -208,8 +211,8 @@ export async function detailSurface(rt,state,navigate) {
     if (!visible(el) || !selected || selected_row!==arg.row
       || !isDetail && select?.[1]!==arg.column) return null;
     const value=nativeValue(arg.column);
-    if (!value || !Object.hasOwn(value,'ValueText') && value.IsNull!==true) return null;
-    const is_null=value.IsNull===true || value.ValueText===null;
+    if (!value) return null;
+    const is_null=isNullValue(value);
     const display=bounded(cellText(el)??'');
     const capture={id:task.operationId,handler:event=>{
       const text=event.clipboardData?.getData('text/plain');
@@ -345,8 +348,7 @@ export async function runTableDetail(page,task,runtime,poll,evaluate,surface,rec
         .filter(([flag,value])=>before[flag]!==value).sort((a,b)=>Number(b[1])-Number(a[1]));
       if (!before.open && (open || edits.length)) before=await toggle(true);
       for (const [flag,value,id] of edits) {
-        const cell={surface:'detail',column:before.field_order[0]};
-        const item=await menuItem(cell,'mnContextDataDetail',id);
+        const item=await menuItem({surface:'detail'},'mnContextDataDetail',id);
         if (item.disabled) throw Error('TABLE_DETAIL_INVALID');
         changed=true;
         await click(item);
