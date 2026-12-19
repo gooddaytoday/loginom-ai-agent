@@ -698,6 +698,30 @@ test('PG-100 and PG-147 require explicit opt-in to deactivate while opening the 
   await assert.rejects(() => f.run('connect', { ...select, allow_deactivate: false }));
 });
 
+for (const { action, settings, code } of [
+  { action: 'update', settings: { connection_string: 'pg.example.test:65536' }, code: 'POSTGRES_VALIDATION_FAILED' },
+  { action: 'test', settings: { login_prompt: true }, code: 'POSTGRES_PASSWORD_PROMPT_REQUIRED' },
+]) {
+  test(`a refused PostgreSQL ${action} after deactivation allows the next Dock read`, async () => {
+    const f = postgresFixture();
+    const created = await f.run('create');
+    const select = { connection_id: created.output.connection_id };
+    assert.equal((await f.run('connect', select)).output.status, 'on');
+
+    const refused = await f.run(action, { ...select, settings, allow_deactivate: true });
+    assert.equal(refused.status, 'FAILED', JSON.stringify(refused));
+    assert.equal(refused.error.code, code);
+    assert.equal(refused.cleanup_complete, true);
+    assert.equal(refused.effect_possible, true);
+    assert.equal(refused.output.deactivated_for_edit, true);
+
+    const read = await f.run('read', select);
+    assert.equal(read.status, 'SUCCEEDED');
+    assert.equal(read.output.active, false);
+    assert.deepEqual(read.output.settings, created.output.settings);
+  });
+}
+
 test('declines an unexpected edit deactivation prompt without touching the active card', async () => {
   const f = postgresFixture({ deactivateDuringEdit: true });
   const created = await f.run('create');

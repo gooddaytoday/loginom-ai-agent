@@ -571,11 +571,13 @@ async function runPostgres(page, task, runtime, poll, _evaluate, surface, receip
   const resultOutput = clean && !failure ? output : failedConnect ? { test_passed: false, test_error_category: testErrorCategory }
     : failedValidation ? { invalid_fields: invalidFields } : {};
   if (clean && deactivatedForEdit) resultOutput.deactivated_for_edit = true;
+  const status = !clean || failure === 'POSTGRES_UNCONFIRMED' ? 'AMBIGUOUS'
+    : failure ? (effect ? 'FAILED' : 'NOT_APPLIED') : 'SUCCEEDED';
   return receipt(task, {
     message: failedConnect ? 'PostgreSQL connection test failed (' + testErrorCategory + ')'
       : failedValidation ? 'PostgreSQL settings failed validation' + (invalidFields.length ? ' (' + invalidFields.join(', ') + ')' : '')
       : null,
-    actionKey: 'connection.postgres', status: !clean || (failure && effect) ? 'AMBIGUOUS' : failure ? 'NOT_APPLIED' : 'SUCCEEDED',
+    actionKey: 'connection.postgres', status,
     output: resultOutput,
     cleanupComplete: clean, effectPossible: effect || !clean, code: failure,
   });

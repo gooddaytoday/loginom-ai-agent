@@ -16,10 +16,9 @@ derived from the address.
 | `connect` | Test the inactive card with its existing settings, then activate it after a successful test. Success returns `live_verified: true`, `active: true` and `status: "on"`. A failed test returns `POSTGRES_CONNECT_TEST_FAILED` and its safe category. |
 | `disconnect` | Deactivate the selected card. An already inactive card is unchanged. |
 
-For `read`, `update`, `cancel` or `test`, `allow_deactivate: true` allows
-Studio to deactivate an active card before opening the wizard.
-`deactivated_for_edit: true` confirms it stayed inactive, including after
-`cancel`. The default is `false`.
+For `read`, `update`, `cancel` or `test`, `allow_deactivate` (default `false`)
+permits deactivation before editing. `deactivated_for_edit: true` confirms the
+card stayed inactive, including on `FAILED` after a confirmed refusal.
 
 `create` and `update` commit settings to the open package in memory and reopen
 the wizard to verify the result. The tool returns to the prepared scenario and
