@@ -151,20 +151,51 @@ export function parseCliArgs(argv) {
   return out
 }
 
-export function writePrivateConfig(filePath, { url, testable, username, password }) {
+export function stagePrivateConfig(filePath, { url, testable, username, password }) {
   const normalized = normalizeLocalUrl(url)
   const finalUrl = testable ? `${normalized}?testable=true` : normalized
-  const dir = path.dirname(path.resolve(filePath))
+  const resolved = path.resolve(filePath)
+  try {
+    const st = fs.lstatSync(resolved)
+    if (!st.isFile() || st.isSymbolicLink()) {
+      throw new Error("PASSWORD_OUT_INVALID_TARGET")
+    }
+  } catch (err) {
+    if (err && err.code !== "ENOENT") throw err
+  }
+  const dir = path.dirname(resolved)
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const tmpPath = `${filePath}.tmp.${process.pid}.${crypto.randomBytes(4).toString("hex")}`
+  const tmpPath = `${resolved}.pending.${process.pid}.${crypto.randomBytes(4).toString("hex")}`
   const fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600)
   try {
     fs.writeFileSync(fd, JSON.stringify({ url: finalUrl, username, password }, null, 2) + "\n", "utf8")
-  } finally {
+    fs.fsyncSync(fd)
+  } catch (err) {
     fs.closeSync(fd)
+    fs.rmSync(tmpPath, { force: true })
+    throw err
   }
+  fs.closeSync(fd)
   fs.chmodSync(tmpPath, 0o600)
-  fs.renameSync(tmpPath, filePath)
+  return { resolved, stagedPath: tmpPath }
+}
+
+export function commitStagedPrivateConfig(stagedPath, filePath) {
+  const resolved = path.resolve(filePath)
+  try {
+    const st = fs.lstatSync(resolved)
+    if (!st.isFile() || st.isSymbolicLink()) {
+      throw new Error("PASSWORD_OUT_INVALID_TARGET")
+    }
+  } catch (err) {
+    if (err && err.code !== "ENOENT") throw err
+  }
+  fs.renameSync(stagedPath, resolved)
+}
+
+export function writePrivateConfig(filePath, payload) {
+  const { resolved, stagedPath } = stagePrivateConfig(filePath, payload)
+  commitStagedPrivateConfig(stagedPath, resolved)
 }
 
 function readAdminCredentials(filePath) {
@@ -346,6 +377,9 @@ export async function ensureUserInBrowser({ username, flags, password, rotate, h
   if (passwordSet && !hasPasswordOut) {
     throw new Error("PASSWORD_OUT_REQUIRED")
   }
+  if (!passwordSet && hasPasswordOut) {
+    throw new Error("PASSWORD_NOT_SET_USE_ROTATE_TO_REWRITE_CONFIG")
+  }
   const user = await cast(
     created ? await users.Add(username, bg.TBGDeductorUserKind.dukUser) : existing,
     bg.IBGDeductorUser,
@@ -380,28 +414,57 @@ export async function ensureUserInBrowser({ username, flags, password, rotate, h
   }
 }
 
-async function opEnsureUser(page, opts) {
+const PRE_MUTATION_ENSURE_ERRORS = [
+  "ADMIN_REQUIRED",
+  "PASSWORD_OUT_REQUIRED",
+  "PASSWORD_NOT_SET_USE_ROTATE_TO_REWRITE_CONFIG",
+]
+
+export async function opEnsureUser(page, opts) {
   const flags = roleFlags(opts.role)
   const generatedPassword = crypto.randomBytes(18).toString("base64url")
-  const result = await page.evaluate(ensureUserInBrowser, {
-    username: opts.username,
-    flags,
-    password: generatedPassword,
-    rotate: opts.rotate,
-    hasPasswordOut: Boolean(opts.passwordOut),
-  })
+  const staged = opts.passwordOut
+    ? stagePrivateConfig(opts.passwordOut, {
+        url: opts.url,
+        testable: opts.testable,
+        username: opts.username,
+        password: generatedPassword,
+      })
+    : null
+
+  let result
+  try {
+    result = await page.evaluate(ensureUserInBrowser, {
+      username: opts.username,
+      flags,
+      password: generatedPassword,
+      rotate: opts.rotate,
+      hasPasswordOut: Boolean(opts.passwordOut),
+    })
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (staged) {
+      if (PRE_MUTATION_ENSURE_ERRORS.some((code) => msg.includes(code))) {
+        fs.rmSync(staged.stagedPath, { force: true })
+        throw err
+      }
+      throw new Error(`${msg} | CREDENTIAL_STAGED_AT:${staged.stagedPath}`)
+    }
+    throw err
+  }
 
   let configWritten = null
-  if (opts.passwordOut) {
+  if (staged) {
     if (!result.passwordSet) {
+      fs.rmSync(staged.stagedPath, { force: true })
       throw new Error("PASSWORD_NOT_SET_USE_ROTATE_TO_REWRITE_CONFIG")
     }
-    writePrivateConfig(opts.passwordOut, {
-      url: opts.url,
-      testable: opts.testable,
-      username: opts.username,
-      password: generatedPassword,
-    })
+    try {
+      commitStagedPrivateConfig(staged.stagedPath, staged.resolved)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      throw new Error(`${msg} | CREDENTIAL_STAGED_AT:${staged.stagedPath}`)
+    }
     configWritten = opts.passwordOut
   }
   return { action: "ensure-user", role: opts.role, ...result, configWritten }

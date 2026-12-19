@@ -9,6 +9,7 @@ import {
   adminNavigationUrl,
   closeIdleSessionInBrowser,
   ensureUserInBrowser,
+  opEnsureUser,
   parseCliArgs,
   roleFlags,
   isProtectedPermanentUser,
@@ -310,4 +311,86 @@ test("ensureUserInBrowser preserves non-local AuthMode on role-only update and s
     ["set_AuthMode", "ext-user", "uamLocal"],
     ["SetPassword", "ext-user", true],
   ])
+})
+
+test("opEnsureUser stages 0600 credentials before RPC, aborts before RPC on bad target, and retains staged file on uncertain failure", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "studio-users-stage-"))
+  try {
+    const existingDir = path.join(dir, "subdir")
+    fs.mkdirSync(existingDir)
+    let rpcCalls = 0
+    const fakePage = {
+      async evaluate() {
+        rpcCalls += 1
+        throw new Error("SHOULD_NOT_RUN")
+      },
+    }
+    await assert.rejects(
+      () => opEnsureUser(fakePage, {
+        url: "http://127.0.0.1:18500/app/",
+        testable: true,
+        username: "tmp-bad-target",
+        role: "viewer",
+        rotate: true,
+        passwordOut: existingDir,
+      }),
+      /PASSWORD_OUT_INVALID_TARGET/,
+    )
+    assert.equal(rpcCalls, 0)
+
+    const target = path.join(dir, "tmp-midflight.json")
+    const failingPage = {
+      async evaluate() {
+        throw new Error("TRANSPORT_DROPPED_AFTER_RPC")
+      },
+    }
+    let errMsg = ""
+    await assert.rejects(
+      async () => {
+        try {
+          await opEnsureUser(failingPage, {
+            url: "http://127.0.0.1:18500/app/",
+            testable: true,
+            username: "tmp-midflight",
+            role: "viewer",
+            rotate: true,
+            passwordOut: target,
+          })
+        } catch (err) {
+          errMsg = err.message
+          throw err
+        }
+      },
+      /CREDENTIAL_STAGED_AT:/,
+    )
+    assert.equal(fs.existsSync(target), false)
+    const stagedPath = errMsg.split("CREDENTIAL_STAGED_AT:")[1].trim()
+    assert.equal(fs.existsSync(stagedPath), true)
+    assert.equal(fs.statSync(stagedPath).mode & 0o777, 0o600)
+    const stagedData = JSON.parse(fs.readFileSync(stagedPath, "utf8"))
+    assert.equal(stagedData.username, "tmp-midflight")
+    assert.ok(stagedData.password.length >= 20)
+
+    const preMutationPage = {
+      async evaluate() {
+        throw new Error("PASSWORD_NOT_SET_USE_ROTATE_TO_REWRITE_CONFIG")
+      },
+    }
+    const cleanTarget = path.join(dir, "tmp-norotate.json")
+    await assert.rejects(
+      () => opEnsureUser(preMutationPage, {
+        url: "http://127.0.0.1:18500/app/",
+        testable: true,
+        username: "tmp-norotate",
+        role: "viewer",
+        rotate: false,
+        passwordOut: cleanTarget,
+      }),
+      /PASSWORD_NOT_SET_USE_ROTATE_TO_REWRITE_CONFIG/,
+    )
+    const leftovers = fs.readdirSync(dir).filter((f) => f.startsWith("tmp-norotate.json"))
+    assert.deepEqual(leftovers, [])
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })
