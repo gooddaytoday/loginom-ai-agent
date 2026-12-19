@@ -774,6 +774,60 @@ test('Cube chart single tooltip appears over the selected grouped bar', async ()
   await hover(0);
 });
 
+test('Cube chart toggle collapses the selected panel and opens its vertical container before expanding it', async () => {
+  const { run, charts, fields, chartController } = createCubeChartsFixture();
+  await run({ action: 'add', title: 'Bottom' });
+  const [entry] = charts;
+  const calls = [];
+  let collapsed = false;
+  let containerCollapsed = false;
+  entry.Panel.View = {
+    getCollapsed: () => collapsed,
+    collapse() {
+      calls.push('collapse panel');
+      collapsed = 'bottom';
+      fields.Show = false;
+    },
+    expand() {
+      calls.push('expand panel');
+      collapsed = false;
+      fields.Show = true;
+    },
+  };
+  chartController.FVertContainerItems = [entry];
+  chartController.FVertContainer = {
+    getCollapsed: () => containerCollapsed,
+    expand() {
+      calls.push('expand container');
+      containerCollapsed = false;
+    },
+  };
+  entry.Chart.set_Show = value => { fields.Show = value; };
+  const toggle = { action: 'toggle', chart_title: 'Bottom' };
+
+  assert.equal((await run({ ...toggle, expanded: false })).charts[0].expanded, false);
+  assert.equal(collapsed, 'bottom');
+
+  containerCollapsed = 'right';
+  assert.equal((await run({ ...toggle, expanded: true })).charts[0].expanded, true);
+  assert.equal(collapsed, false);
+  assert.equal(containerCollapsed, false);
+  assert.deepEqual(calls, ['collapse panel', 'expand container', 'expand panel']);
+});
+
+test('Cube chart toggle is unconfirmed when Show changes but the panel stays expanded', async () => {
+  const { run, charts, fields } = createCubeChartsFixture();
+  await run({ action: 'add' });
+  const [{ Chart, Panel }] = charts;
+  Panel.View = { getCollapsed: () => false, collapse() {}, expand() {} };
+  Chart.set_Show = value => { fields.Show = value; };
+
+  const receipt = await run({ action: 'toggle', chart_index: 0, expanded: false }, { rawReceipt: true });
+  assert.equal(fields.Show, false);
+  assert.equal(receipt.status, 'AMBIGUOUS');
+  assert.equal(receipt.error.code, 'CUBE_RESULT_UNCONFIRMED');
+});
+
 test('Cube chart toggle all reconciles Show for the bottom panel', async t => {
   for (const expanded of [true, false]) {
     await t.test(expanded ? 'expand all' : 'collapse all', async () => {

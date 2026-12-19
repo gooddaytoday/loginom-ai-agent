@@ -99,7 +99,11 @@ export async function cubeChartsSurface({ base, root, clear, isPauseMask, rt, ta
       const limits = { series: maxSeries, points: maxDots };
       const axis_ranges = ranges(plot, rawRanges);
       const axisState = entry.Panel?.FState;
+      const view = entry.Panel?.View;
+      const panelCollapsed = Boolean(view?.getCollapsed?.()) ||
+        Boolean(controller.FVertContainer?.getCollapsed?.() && controller.FVertContainerItems?.includes?.(entry));
       const verification = {
+        panelExpanded: typeof view?.getCollapsed === 'function' ? !panelCollapsed : Boolean(expanded),
         nativeAxes: Boolean(axisState),
         valueAxisReset: axisState?.ValueAxisRange == null,
         dotRange: axisState?.DotAxisRange,
@@ -315,6 +319,16 @@ export async function cubeChartsSurface({ base, root, clear, isPauseMask, rt, ta
   if (q.action === 'toggle') {
     if (!entry) {
       await controller[q.expanded ? 'ExpandAllCharts' : 'CollapseAllCharts']();
+    } else {
+      const view = panel?.View;
+      if (typeof view?.collapse === 'function' && typeof view.expand === 'function') {
+        const container = controller.FVertContainer;
+        if (q.expanded && container?.getCollapsed?.() && controller.FVertContainerItems?.includes?.(entry)) {
+          container.expand();
+        }
+        if (q.expanded) view.expand();
+        else view.collapse();
+      }
     }
     const targets = entry ? [entry] : controller.FCharts;
     for (const { Chart } of targets) {

@@ -360,7 +360,8 @@ async function runCubeCharts(page, task, runtime, poll, evaluate, surface, open,
       if (q.action === 'add') return state.charts.length === before.charts.length + 1 && (q.title === undefined || selected?.title === q.title);
       if (q.action === 'delete') return state.charts.length === before.charts.length - 1;
       if (q.action === 'rename') return selected?.title === q.title;
-      if (q.action === 'toggle') return (index === undefined ? state.charts : [selected]).every(item => item?.expanded === q.expanded);
+      if (q.action === 'toggle') return (index === undefined ? state.charts : [selected])
+        .every(item => item?.expanded === q.expanded && item.verification.panelExpanded === q.expanded);
       if (q.action === 'configure') return ['chart_type', 'series_position', 'show_totals', 'show_sublevels', 'tooltip_mode', 'drag_mode']
         .every(field => q[field] === undefined || q[field] === selected?.[field]) &&
         Object.entries(q.limits ?? {}).every(([field, value]) => selected?.limits[field] === value) &&
