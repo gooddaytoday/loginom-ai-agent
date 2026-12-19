@@ -184,7 +184,11 @@ export async function cubeChartsSurface({ base, root, clear, isPauseMask, rt, ta
       if (!pivotPoint()) return refusal('POINT_NOT_FOUND');
       const points = await Promise.all(targets.map(({ index }) => mapCell(entries[index])));
       if (!points.some(Boolean)) return refusal('POINT_NOT_FOUND');
-      admission().cubeChartAdmission = { id: task.operationId, controller, entries, targets };
+      const observedTargets = targets.map(({ index, title }, i) => {
+        const point = points[i];
+        return { index, title, point, before: highlightState(entries[index], point) };
+      });
+      admission().cubeChartAdmission = { id: task.operationId, controller, entries, targets: observedTargets };
       return { before, index: matches.length === 1 ? matches[0].index : undefined };
     }
     const chart = matches[0];
@@ -267,16 +271,20 @@ export async function cubeChartsSurface({ base, root, clear, isPauseMask, rt, ta
       grid.FCurrentSelectedCell?.[0] === pivot_cell.row_index && grid.FCurrentSelectedCell?.[1] === pivot_cell.col_index;
     if (!selected) return null;
     if (!highlight) return { pivot_cell, plot_point: { series_index: q.series_index, point_index: q.point_index } };
-    const mapped = await Promise.all(original.targets.map(async ({ index, title }) => {
-      const candidate = entries[index];
-      const point = await mapCell(candidate);
-      const trace = point && plotFor(candidate)?._fullData?.[point.series_index];
+    const mapped = original.targets.map(({ index, title, point, before }) => {
+      const { trace, selectedPoint, marker, restarted } = highlightState(entries[index], point);
+      if (!trace && before.trace) return null;
       const skipped_hidden = Boolean(trace && [false, 'legendonly'].includes(trace.visible));
-      const highlighted = Boolean(trace && !skipped_hidden && trace.y?.[point.point_index] != null);
+      const value = trace?.y?.[point?.point_index];
+      const displayable = !skipped_hidden && value != null && !Number.isNaN(value);
+      const markerDrawn = marker && (marker !== before.marker || restarted !== before.restarted);
+      const highlighted = displayable && Boolean(markerDrawn || selectedPoint && !before.selectedPoint);
+      if (displayable && !highlighted || !displayable && marker) return null;
       return { point, chart: {
         chart_index: index, title, highlighted, skipped_hidden, plot_point: highlighted ? point : null,
       } };
-    }));
+    });
+    if (!mapped.every(Boolean)) return null;
     const point = mapped.find(({ chart }) => chart.highlighted)?.point ?? mapped.find(({ point }) => point)?.point;
     return {
       pivot_cell, highlighted_charts: mapped.map(({ chart }) => chart),
@@ -608,6 +616,20 @@ export async function cubeChartsSurface({ base, root, clear, isPauseMask, rt, ta
     const series_index = value?.SerieIndex ?? value?.SeriesIndex ?? value?.[0];
     const point_index = value?.DotIndex ?? value?.PointIndex ?? value?.[1];
     return [series_index, point_index].every(n => Number.isInteger(n) && n >= 0) ? { series_index, point_index } : null;
+  }
+
+  function highlightState(entry, point) {
+    const panel = panelRoot(entry);
+    const plot = point && plotFor(entry);
+    const trace = plot?._fullData?.[point.series_index];
+    const marker = panel && rt.one(rt.all('.bg-viewers-cube-chart-highlighter', panel), 'Cube chart highlighter');
+    return {
+      trace,
+      selectedPoint: trace?.selectedpoints?.includes(point.point_index) === true,
+      marker,
+      // Studio flips this class to replay the animation even when highlighting the same point.
+      restarted: marker?.classList.contains('bg-viewers-cube-chart-highlighter-restart'),
+    };
   }
 
   function pivotCell(value) {
