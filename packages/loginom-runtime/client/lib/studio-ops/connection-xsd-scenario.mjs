@@ -42,7 +42,7 @@ const identity = {document_id:id,workflow_id:id,action:{enum:Object.keys(ops)}};
 const writable = action => !['list_palette','inspect_nodes','read_node'].includes(action);
 const fileList = settings.files;
 const nodeKind = {enum:['reference','derived']};
-const status = studioObjectSchema({value:{type:'integer'},name:{enum:['unconfigured','configured','error','active']}});
+const status = studioObjectSchema({value:{type:'integer'},name:{enum:['unconfigured','configured','partially_configured','error','active']}});
 const link = studioObjectSchema({...endpoints,source_port:nonempty,target_port:nonempty,link_id:id});
 const nodeSummary = studioObjectSchema({...node,label:text,node_kind:nodeKind,status,
   ports:{type:'array',items:nonempty},outgoing_xsd:{type:'array',items:link},
@@ -107,6 +107,7 @@ export const connectionXsdScenarioOp = {
 async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt,planFiles) {
   const request = task.parameters;
   const {action,document_id,workflow_id} = request;
+  const usesPalette = ['list_palette','add_reference','add_derived'].includes(action);
   const call = (step,args={})=>evaluate(page,task,runtime,surface,{task,step,...args});
   const wait = (step,args, reserve=2200)=>poll(page,task.deadline-reserve,()=>call(step,args),{label:step});
   const output = {action,document_id,workflow_id,package_saved:false};
@@ -120,7 +121,7 @@ async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt,pl
   const settle = async ()=>{
     const transient = await call('dismiss');
     if (transient?.menu) await page.keyboard.press('Escape');
-    return wait('settle',{},0);
+    return wait('settle',{},usesPalette?200:0);
   };
   const open = async ()=>{
     await call('wizard_open');
@@ -134,7 +135,7 @@ async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt,pl
     await call('begin');
     let data;
     if (action==='inspect_nodes') data = await wait('inspect');
-    if (action==='list_palette' || action==='add_reference' || action==='add_derived') {
+    if (usesPalette) {
       await call('palette_open');
       data = await wait('palette_list');
       if (action!=='list_palette') {
@@ -147,12 +148,12 @@ async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt,pl
       }
     }
     if (action==='link_xsd' || action==='link_control_variables') {
-      const prepared = await wait('link_target');
+      let prepared = await wait('link_target');
       if (prepared.hidden_control) {
         const point = await wait('node_menu_point');
         await page.mouse.click(point.x,point.y,{button:'right'});
         await wait('node_command',{command:'mniShowControlVariablesPort'});
-        await wait('link_target');
+        prepared = await wait('link_target');
       }
       if (!prepared.existing) {
         const {from,to} = await wait('drag_points');
@@ -227,12 +228,18 @@ async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt,pl
           const execute = request.finish==='execute';
           await wait('wizard_button',{name:execute?'btnExecute':'btnDone'});
           const status = await wait('node_status');
+          let observed = pending;
           if (!execute) {
-            const applied = await open();
-            if (JSON.stringify(applied.settings)!==JSON.stringify(pending.settings)) throw Error('XSD_SCENARIO_UNCONFIRMED');
-            await close();
+            await wait('scenario_return');
+            observed = await open();
+            try {
+              if (JSON.stringify(observed.settings)!==JSON.stringify(pending.settings))
+                throw Error('XSD_SCENARIO_UNCONFIRMED');
+            } finally {
+              await close();
+            }
           }
-          data = {node_id,...pending,...status};
+          data = {node_id,...observed,...status};
         }
       }
     }
@@ -240,7 +247,14 @@ async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt,pl
     return finish('SUCCEEDED',await settle(),data);
   } catch (error) {
     let state = {effect:false,clean:false};
-    try { state = await settle(); } catch { state = {...state,effect:true}; }
+    try {
+      state = await settle();
+    } catch {
+      state.effect = task.writable;
+      if (usesPalette) {
+        try { await call('palette_release'); } catch { /* The browser may have disconnected. */ }
+      }
+    }
     const code = error?.message?.match(/\bXSD_[A-Z_]+\b/)?.[0] ?? 'XSD_SCENARIO_UNCONFIRMED';
     return finish(state.effect || !state.clean ? 'AMBIGUOUS' : 'NOT_APPLIED',state,{},code);
   }

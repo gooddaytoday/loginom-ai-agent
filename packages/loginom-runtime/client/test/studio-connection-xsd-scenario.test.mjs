@@ -80,7 +80,10 @@ function scenario(options) {
       return p;
     };
     if (icon==='bg-vendor-icon-xsdfilesconnection') port('Output_Connection-0','Connection',1,6).FStatus=0;
-    if (kind==='derived') port('Input_ControlVar','ControlVariables',0,4);
+    if (kind==='derived') {
+      Object.setPrototypeOf(node,InheritedNode.prototype);
+      port('Input_ControlVar','ControlVariables',0,4);
+    }
     if (kind==='studio-derived') {
       Object.setPrototypeOf(node,InheritedNode.prototype);
       port('Input_Var-0','Variables',0,3);
@@ -106,6 +109,10 @@ function scenario(options) {
     if (options?.button==='right') el.contextmenu?.();
     else if (options?.clickCount===2) el.dblclick?.();
     else el.click?.();
+  }};
+  ui.globals.mx = {Graph:{
+    IsInheritanceNode:node=>node instanceof InheritedNode,
+    IsConnectionReferenceNode:node=>node instanceof ConnectionReference,
   }};
   ui.globals.bg.TBGModelNodeStatus = {mnsConfigured:2,mnsError:3,mnsActive:4,mnsVendorMalfunction:5};
   ui.globals.bg.TBGModelPortStatus = {mpsInactive:0,mpsActive:1,mpsError:2};
@@ -161,6 +168,64 @@ function palette(ui) {
     assert.ok([current,base,module].every(r=>!r.isExpanded()));
   };
   return {local,external,current,module,section,other,restored};
+}
+
+for (const action of ['add_reference','add_derived','missing']) test(`collapsed palette disables animation throughout ${action}`,async ()=>{
+  const ui = scenario(), {local,current,restored} = palette(ui);
+  const tree = ui.model.Items.pnlConnections, view = {...tree.getView(),animate:true};
+  tree.getView = ()=>view;
+  let filter = 'original', idle;
+  ui.model.Items.txtConnectionFilterField = {getValue:()=>filter,setValue:value=>{
+    assert.equal(view.animate,false);
+    filter = value;
+  }};
+  const expand = current.expand;
+  current.expand = recursive=>{
+    assert.equal(view.animate,false);
+    current.data.loading = true;
+    idle = ()=>{
+      assert.equal(view.animate,false);
+      current.data.loading = false;
+      expand(recursive);
+    };
+  };
+  tree.ensureVisible = ()=>assert.equal(view.animate,false);
+  ui.page.waitForTimeout = async ()=>idle?.();
+  const result = await run(ui,action==='missing'?'add_reference':action,
+    action==='missing'?{label:'Missing'}:{connection_id:local.data.connection_id});
+  if (action==='missing') assert.equal(result.error?.code,'XSD_PALETTE_NOT_FOUND');
+  else assert.equal(result.status,'SUCCEEDED',result.error?.code);
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(view.animate,true);
+  assert.equal(filter,'original');
+  restored();
+});
+
+test('read-only palette cleanup failure preserves the original refusal and has no effect',async ()=>{
+  const ui = scenario({readOnly:true}), {module} = palette(ui);
+  const tree = ui.model.Items.pnlConnections, view = {...tree.getView(),animate:true};
+  tree.getView = ()=>view;
+  module.collapse = ()=>{throw Error('TreeView collapse failed');};
+  const expand = module.expand;
+  module.expand = recursive=>{
+    expand(recursive);
+    throw Error('XSD_SCENARIO_UNAVAILABLE');
+  };
+  const result = await run(ui,'list_palette');
+  assert.partialDeepStrictEqual(result,{status:'AMBIGUOUS',effect_possible:false,cleanup_complete:false,
+    error:{code:'XSD_SCENARIO_UNAVAILABLE'}});
+  assert.equal(view.animate,true);
+});
+
+for (const [action,kind] of [['add_derived','reference'],['add_reference','xml']]) {
+  test(`${action} refuses a newly added XSD node of the wrong native type`,async ()=>{
+    const ui = scenario(), {local,restored} = palette(ui);
+    const make = ui.makeNode;
+    ui.makeNode = id=>make(id,kind);
+    const result = await run(ui,action,{connection_id:local.data.connection_id});
+    assert.partialDeepStrictEqual(result,{status:'AMBIGUOUS',error:{code:'XSD_SCENARIO_UNCONFIRMED'}});
+    restored();
+  });
 }
 
 test('palette restores an animated tree and reopens the original accordion section once',async ()=>{
@@ -308,7 +373,37 @@ function connect(ui,from,to) {
   return edge;
 }
 
-function wireUi(ui, dialogTid='msgbox-9') {
+function showConfirmation(ui,message,title,onYes,{tid='msgbox-1',caption='Да',fault,onClose}={}) {
+  const prior = ui.globals.Ext.Msg?.cfg;
+  const root = ui.addElement(ui.document.body,'div',{className:'x-window x-message-box',ext:{}});
+  const mask = ui.addElement(ui.document.body,'div',{className:'x-mask'});
+  const cmp = ui.components.get(root.id), manager = ui.globals.Ext.WindowManager;
+  const body = ui.addElement(root,'div',{tid:tid+';cnt;cnt;cmp',
+    text:fault==='question'?message+' другое':message,ext:{}});
+  const finish = answer=>{
+    onClose?.(answer);
+    root.remove();
+    mask.remove();
+    manager.front = manager.mask = null;
+    if (answer==='yes') onYes();
+  };
+  const yes = ui.button(root,tid+';tlb;'+(fault==='id'?'no':'yes'),fault==='button'?'OK':caption,()=>finish('yes'));
+  const no = ui.button(root,tid+';tlb;no','Нет',()=>finish('no'));
+  Object.assign(cmp,{YESNO:6,title,cfg:fault==='stale'?prior:{title:fault==='title'?'Другое окно':title,
+    buttons:fault==='cfg'?4:6},msg:ui.components.get(body.id),
+    msgButtons:{yes:ui.components.get(yes.id),no:ui.components.get(no.id)}});
+  ui.globals.Ext.Msg = cmp;
+  manager.front = cmp;
+  manager.mask = {dom:mask};
+  if (fault==='mask') ui.addElement(ui.document.body,'div',{className:'x-mask-msg'});
+  if (fault==='extra-backdrop') ui.addElement(ui.document.body,'div',{className:'x-mask'});
+  if (fault==='detached') {
+    yes.remove();
+    ui.document.body.appendChild(yes);
+  }
+}
+
+function wireUi(ui, dialogTid='msgbox-9', confirmation={}) {
   const hitTest = ui.document.elementFromPoint.bind(ui.document);
   const hit = (x,y)=>[...ui.shapes].find(([,el])=>el===hitTest(x,y))?.[0];
   const port = cell=>ui.nodes.flatMap(node=>node.FPorts[0].FCollection).find(port=>port.FCell===cell);
@@ -352,27 +447,26 @@ function wireUi(ui, dialogTid='msgbox-9') {
       handler.previous = null;
     },
   });
-  const diagramBlock = ()=>ui.canvas.classList.add('bg-mask-message');
-  const unblock = ()=>ui.canvas.classList.remove('bg-mask-message');
+  const modelForm = ui.addElement(ui.document.body,'div',{tid:'MF;TF-1;ModelForm'});
+  ui.canvas.remove();
+  modelForm.appendChild(ui.canvas);
+  ui.model.FView = {el:{dom:modelForm}};
+  const diagramBlock = ()=>modelForm.classList.add('bg-mask-message');
+  const unblock = ()=>modelForm.classList.remove('bg-mask-message');
   const dialog = ui.button(ui.document.body,'MF;TF-1;ModelForm;btnRemoveSelected','Удалить',()=>{
     const [cell] = ui.graph.getSelectionCells();
     assert.equal(ui.graph.getSelectionCells().length,1);
-    const root = ui.addElement(ui.document.body,'div',{tid:dialogTid,className:'x-window x-message-box',ext:{}});
     const message = cell.edge?'Удалить выделенную связь?':'Удалить выделенный узел?';
-    ui.addElement(root,'div',{tid:dialogTid+';cnt;cnt;cmp',text:message});
     diagramBlock();
-    const remove = ui.button(root,dialogTid+';tlb;yes','Удалить',()=>{
+    showConfirmation(ui,message,'Loginom '+ui.globals.bg.app.Version,()=>{
       const node = ui.nodes.find(node=>node.FCell===cell);
       for (const edge of [...ui.links]) if (edge.FCell===cell || edge.FSourcePort.parent===node || edge.FTargetPort.parent===node)
         ui.links.splice(ui.links.indexOf(edge),1);
       if (node) ui.nodes.splice(ui.nodes.indexOf(node),1);
-      root.remove();
+    },{tid:dialogTid,caption:'Удалить',fault:confirmation.fault,onClose:answer=>{
       unblock();
-    });
-    const cancel = ui.button(root,dialogTid+';tlb;no','Нет',()=>{root.remove();unblock();});
-    const cmp = ui.components.get(root.id);
-    Object.assign(cmp,{cfg:{},msgButtons:{yes:ui.components.get(remove.id),no:ui.components.get(cancel.id)}});
-    ui.globals.Ext.Msg = cmp;
+      confirmation.onClose?.(answer);
+    }});
   });
   dialog.rect = {x:940,y:80,width:90,height:25};
   return {handler,validate,moves,presses,releases};
@@ -513,6 +607,16 @@ test('delete_node does not answer a message box outside the numeric msgbox names
   assert.equal(ui.document.querySelectorAll('.x-message-box').length,1);
 });
 
+test('delete_node leaves both buttons untouched when the positive caption is wrong',async ()=>{
+  const ui = scenario(), answers = [];
+  wireUi(ui,'msgbox-9',{fault:'button',onClose:answer=>answers.push(answer)});
+  const {node} = ui.makeNode('schema');
+  const result = await run(ui,'delete_node',{node_id:node.FGuid,confirm_delete:true});
+  assert.partialDeepStrictEqual(result,{status:'AMBIGUOUS',cleanup_complete:false});
+  assert.deepEqual(answers,[]);
+  assert.ok(ui.nodes.includes(node));
+});
+
 test('cold inspection and linking recognize Studio InheritedNode and Input_Var-0',async ()=>{
   const ui = scenario();
   wireUi(ui);
@@ -579,7 +683,26 @@ test('ControlVariables can be shown and linked, and exact XSD removals require t
   assert.ok(ui.nodes.includes(other.node) && ui.nodes.includes(target.node));
 });
 
-function wizard(ui, useBase, onExecute, {hidePicker=false,draftOnly=false,fileQueue}={}) {
+test('showing an already linked control port does not start a second drag',async ()=>{
+  const ui = scenario(), {presses} = wireUi(ui);
+  const target = ui.makeNode('derived','studio-derived');
+  const control = target.node.FPorts[0].FCollection[1];
+  ui.shapes.get(control.FCell).style.display='none';
+  target.element.contextmenu = ()=>ui.menu('mn-7',{
+    mniShowControlVariablesPort:()=>{ui.shapes.get(control.FCell).style.display='block';},
+  });
+  const source = ui.makeNode('package-vars','variables','bg-vendor-icon-modelvariables');
+  const edge = connect(ui,source.port('Output_Var-3','PackageVariables',1,3,3),control);
+  const result = await run(ui,'link_control_variables',{source_node_id:'package-vars',target_node_id:'derived'});
+  assert.equal(result.status,'SUCCEEDED');
+  assert.equal(result.output.link.link_id,edge.FGuid);
+  assert.deepEqual(presses,[]);
+  assert.deepEqual(ui.links,[edge]);
+});
+
+function wizard(ui, useBase, onExecute, {
+  hidePicker=false,draftOnly=false,fileQueue,confirmation,busyStore,onOpen,onDone,modelQueue,
+}={}) {
   const xsd = ui.makeNode('derived','derived'), {node,element} = xsd;
   const settings = {label_mode:'auto',title:'Derived schema',comment:'',files:[{path:'base.xsd',path_mode:'relative'}]};
   const scenarioTree = {ParentNode:ui.workflow};
@@ -588,13 +711,20 @@ function wizard(ui, useBase, onExecute, {hidePicker=false,draftOnly=false,fileQu
   const wizardTree = {ParentNode:ownerTree};
   const wizardTid = 'MF;TF-1;WizrdMCF';
   let modified = false, base = [{path:'base.xsd',path_mode:'relative'}];
-  ui.model.OnResetConfiguration = ()=>{settings.files=structuredClone(base);};
+  ui.model.OnResetConfiguration = ()=>{
+    if (modelQueue && !modelQueue.IsEmpty) return;
+    return Promise.resolve().then(()=>{settings.files=structuredClone(base);});
+  };
   ui.model.OnUpdateConfiguration = ()=>{
-    settings.files=structuredClone(base);
-    node.FPorts[0].FCollection[0].FStatus=0;
-    modified=false;
+    if (modelQueue && !modelQueue.IsEmpty) return;
+    return Promise.resolve().then(()=>{
+      settings.files=structuredClone(base);
+      node.FPorts[0].FCollection[0].FStatus=0;
+      modified=false;
+    });
   };
   const moves = [], ignoredClicks = [];
+  let openings = 0;
   function replaceBase(files) {
     base = structuredClone(files);
     modified = true;
@@ -614,6 +744,7 @@ function wizard(ui, useBase, onExecute, {hidePicker=false,draftOnly=false,fileQu
   function showWizard() {
     const draft = structuredClone(settings);
     const root = ui.addWizard();
+    const number = ++openings;
     const leave = ()=>{
       root.remove();
       ui.controller.FController = ui.model;
@@ -639,6 +770,10 @@ function wizard(ui, useBase, onExecute, {hidePicker=false,draftOnly=false,fileQu
       getView:()=>({getNode:row=>row.el,getRecord:el=>rows.find(row=>row.el===el),
         getCell:(row,column)=>column.itemId==='colRemoveFile'?row.removeCell:null}),
     }});
+    if (busyStore) {
+      if (busyStore.source) ui.globals.bg.ext = {GetStoreSource:()=>({updating:busyStore.updating})};
+      else Object.defineProperty(store,'updating',{get:()=>busyStore.updating});
+    }
     if (fileQueue) ui.components.get(grid.id).ownerCt = {[Symbol('LockQueue')]:fileQueue};
     root.rect = gridRoot.rect = grid.rect = {x:400,y:50,width:300,height:230};
     const head = ui.addElement(grid,'div',{tid:gridRoot.getAttribute('data-tid')+';colFileName',text:'Имя файла',
@@ -702,7 +837,7 @@ function wizard(ui, useBase, onExecute, {hidePicker=false,draftOnly=false,fileQu
       ui.button(dialog,'OpenDialogForm;btnCancel','Отмена',closePicker);
     };
     const set = (id,text,handler)=>ui.button(root,wizardTid+';'+id,text,()=>{
-      if (fileQueue && ['btnAdd','btnEdit','btnUp','btnDown','btnDone'].includes(id)
+      if (fileQueue && ['btnAdd','btnEdit','btnUp','btnDown','btnDone','btnClose'].includes(id)
         && (!fileQueue.IsEmpty || ui.globals.Ext.WindowManager.getActive())) {
         ignoredClicks.push(id);
         return;
@@ -718,7 +853,11 @@ function wizard(ui, useBase, onExecute, {hidePicker=false,draftOnly=false,fileQu
         [draft.files[i],draft.files[i+delta]]=[draft.files[i+delta],draft.files[i]];
         sync();
       });
-    set('btnDone','Готово',()=>{Object.assign(settings,draft);leave();});
+    set('btnDone','Готово',()=>{
+      Object.assign(settings,draft);
+      if (onDone) return onDone(settings,leave);
+      leave();
+    });
     set('btnExecute','Выполнить',()=>{
       Object.assign(settings,draft);
       if (onExecute) return onExecute(node,leave);
@@ -736,8 +875,22 @@ function wizard(ui, useBase, onExecute, {hidePicker=false,draftOnly=false,fileQu
       });
       ui.components.get(crumb.id)._node = {data:{node:scenarioTree}};
     });
-    set('btnClose','Закрыть',leave);
+    set('btnClose','Закрыть',()=>{
+      if (!confirmation) return leave();
+      if (fileQueue) fileQueue.IsEmpty = false;
+      root.classList.add('bg-mask-message');
+      showConfirmation(ui,'Вы действительно хотите закрыть мастер настройки?','Подтвердить',()=>{
+        if (fileQueue) fileQueue.IsEmpty = true;
+        leave();
+      },confirmation);
+    });
     sync();
+    if (busyStore?.updating) {
+      const loaded = rows;
+      rows = [];
+      busyStore.complete = ()=>{rows=loaded;busyStore.updating=false;};
+    }
+    onOpen?.(number,root);
   }
   ui.globals.bg.app.MapTreeNodeType = {Wizard:10};
   ui.controller.NodeMapping = modelNode=>modelNode===node.data?{MapNode:ownerTree,Node:{data:{node:ownerTree}}}:null;
@@ -823,7 +976,7 @@ test('WizrdMCF waits for the file queue and hidden picker between two edits and 
   assert.deepEqual(settings.files,expected);
 });
 
-test('WizrdMCF discards the draft when the file queue stays busy through the deadline',async t=>{
+test('WizrdMCF leaves a busy draft open when the file queue never releases',async t=>{
   t.mock.timers.enable({apis:['Date']});
   const ui = scenario(), fileQueue = {IsEmpty:true};
   const {settings,ignoredClicks} = wizard(ui,false,undefined,{fileQueue});
@@ -831,10 +984,90 @@ test('WizrdMCF discards the draft when the file queue stays busy through the dea
   const original = settings.files;
   const result = await run(ui,'update_node',{node_id:'derived',
     file_ops:[{op:'add',path:'pending.xsd',path_mode:'relative'}]});
-  assert.partialDeepStrictEqual(result,{status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true});
+  assert.partialDeepStrictEqual(result,{status:'AMBIGUOUS',cleanup_complete:false});
   assert.deepEqual(ignoredClicks,[]);
   assert.strictEqual(settings.files,original);
   assert.equal(fileQueue.IsEmpty,false);
+  assert.equal(ui.document.querySelectorAll('[data-tid="MF;TF-1;WizrdMCF"]').length,1);
+});
+
+test('read_node confirms an untagged Ext.Msg while the close holds the wizard queue',async ()=>{
+  const ui = scenario(), fileQueue = {IsEmpty:true}, answers = [];
+  wizard(ui,false,undefined,{fileQueue,confirmation:{onClose:answer=>{
+    assert.equal(fileQueue.IsEmpty,false);
+    answers.push(answer);
+  }}});
+  const result = await run(ui,'read_node',{node_id:'derived'});
+  assert.partialDeepStrictEqual(result,{status:'SUCCEEDED',cleanup_complete:true,effect_possible:false});
+  assert.deepEqual(answers,['yes']);
+  assert.equal(ui.controller.FController,ui.model);
+});
+
+for (const fault of ['stale','cfg','question','title','button','mask','extra-backdrop','id','detached']) {
+  test(`read_node leaves an unverified ${fault} confirmation untouched`,async ()=>{
+    const ui = scenario(), answers = [];
+    ui.globals.Ext.Msg = {cfg:{title:'Подтвердить',buttons:6}};
+    wizard(ui,false,undefined,{confirmation:{fault,onClose:answer=>answers.push(answer)}});
+    const result = await run(ui,'read_node',{node_id:'derived'});
+    assert.partialDeepStrictEqual(result,{status:'AMBIGUOUS',cleanup_complete:false,effect_possible:false});
+    assert.deepEqual(answers,[]);
+    assert.equal(ui.document.querySelectorAll('.x-message-box').length,1);
+  });
+}
+
+test('settle waits for a busy wizard queue before attempting exactly one btnClose',async t=>{
+  t.mock.timers.enable({apis:['Date']});
+  const ui = scenario(), fileQueue = {IsEmpty:true}, answers = [];
+  const {settings,ignoredClicks} = wizard(ui,false,undefined,{fileQueue,
+    confirmation:{onClose:answer=>answers.push(answer)}});
+  let elapsed = 0;
+  ui.page.waitForTimeout = async wait=>{
+    elapsed += wait;
+    if (elapsed>=1000) fileQueue.IsEmpty = true;
+    t.mock.timers.tick(wait);
+  };
+  const result = await run(ui,'update_node',{node_id:'derived',
+    file_ops:[{op:'add',path:'pending.xsd',path_mode:'relative'}]});
+  assert.partialDeepStrictEqual(result,{status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true});
+  assert.deepEqual(ignoredClicks,[]);
+  assert.deepEqual(answers,['yes']);
+  assert.equal(ui.controller.FController,ui.model);
+  assert.deepEqual(settings.files,[{path:'base.xsd',path_mode:'relative'}]);
+});
+
+for (const source of [false,true]) test(`WizrdMCF waits for ${source?'source':'store'} endUpdate before returning files`,async ()=>{
+  const ui = scenario(), busyStore = {updating:true,source};
+  const {settings} = wizard(ui,false,undefined,{busyStore});
+  ui.page.waitForTimeout = async ()=>busyStore.complete();
+  const result = await run(ui,'read_node',{node_id:'derived'});
+  assert.equal(result.status,'SUCCEEDED');
+  assert.deepEqual(result.output.settings.files,settings.files);
+});
+
+test('update_node waits for Done and returns the reopened wizard state',async ()=>{
+  const ui = scenario();
+  let complete;
+  wizard(ui,false,undefined,{onDone:(_settings,leave)=>{complete=leave;},onOpen:(number,root)=>{
+    if (number===2) root.querySelectorAll('[data-tid="MF;TF-1;WizrdMCF;btnView"]')[0].disabled = true;
+  }});
+  ui.page.waitForTimeout = async ()=>complete?.();
+  const result = await run(ui,'update_node',{node_id:'derived',settings:{comment:'Applied'}});
+  assert.partialDeepStrictEqual(result,{status:'SUCCEEDED',cleanup_complete:true,
+    output:{settings:{comment:'Applied'},enabled:{view:false}}});
+  assert.equal(ui.controller.FController,ui.model);
+});
+
+test('update_node closes the second wizard after detecting a settings mismatch',async ()=>{
+  const ui = scenario(), answers = [];
+  let openings = 0;
+  wizard(ui,false,undefined,{confirmation:{onClose:answer=>answers.push(answer)},
+    onDone:(settings,leave)=>{settings.comment='Different';leave();},
+    onOpen:number=>{openings=number;}});
+  const result = await run(ui,'update_node',{node_id:'derived',settings:{comment:'Requested'}});
+  assert.partialDeepStrictEqual(result,{status:'AMBIGUOUS',cleanup_complete:true,effect_possible:true,
+    error:{code:'XSD_SCENARIO_UNCONFIRMED'}});
+  assert.equal(openings,2);
+  assert.deepEqual(answers,['yes']);
   assert.equal(ui.controller.FController,ui.model);
 });
 
@@ -947,7 +1180,7 @@ for (const [id,nodeStatus,outputStatus] of [
   let polls = 0, started = false, finished = false;
   let tick;
   ui.page.waitForTimeout = async ()=>tick?.();
-  wizard(ui,false,(node,leave)=>{
+  const {node: derived} = wizard(ui,false,(node,leave)=>{
     leave();
     tick = ()=>{
       switch (++polls) {
@@ -968,6 +1201,7 @@ for (const [id,nodeStatus,outputStatus] of [
       }
     };
   });
+  if (id==='XSD-245') activationError(ui,derived,()=>finished?100:null);
   const result = await run(ui,'update_node',{node_id:'derived',finish:'execute',
     settings:{files:[{path:id==='XSD-245'?'%MissingPeer%':'schema.xsd',path_mode:'relative'}]}});
   assert.equal(result.status,'SUCCEEDED');
@@ -998,6 +1232,83 @@ for (const [nodeStatus,outputStatus] of [
   assert.equal(polls,0);
 });
 
+const activationFailure = 'Ошибка при загрузке XSD-файлов: No such file or directory';
+function activationError(ui,node,time) {
+  ui.globals.Out = class {};
+  node.Label = {GetValue:()=>node.FLabel.FRawValue};
+  node.GetErrorMsg = ()=>time()===null?'':activationFailure;
+  node.Info = {FStatus:{get FError(){return time()===null?null:activationFailure;}}};
+  node.data.GetLastActivateExceptionInfo = async (ref,when)=>{
+    when.$ = time();
+    if (when.$===null) return false;
+    ref.value = activationFailure;
+    return true;
+  };
+}
+
+function errorToast(ui,label,message,onClose) {
+  const toast = ui.addElement(ui.document.body,'div',{tid:'toast',className:'x-window bg-notify-msg-color-error',
+    ext:{$className:'Ext.window.Toast',title:'Ошибка',iconCls:'bg-icon-info-negative',modal:false}});
+  ui.addElement(toast,'div',{tid:'toast;cnt;cnt;cmp',text:label+':'});
+  const messages = ui.addElement(toast,'div',{tid:'toast;cnt;cnt;MessagesView',className:'bg-error-messages'});
+  const list = ui.addElement(messages,'ul',{className:'bg-error-list'});
+  ui.addElement(list,'li',{className:'bg-error-item',text:message});
+  ui.button(toast,'toast;p.h;close','',()=>{toast.remove();onClose();});
+  return toast;
+}
+
+for (const fault of [null,'caption','message','multiple','stale','old','modal','mask']) {
+  test(`XSD-245 verifies execution and only dismisses a fresh owned toast (${fault??'valid'})`,async t=>{
+    t.mock.timers.enable({apis:['Date']});
+    const ui = scenario();
+    let time = 100, clicks = 0;
+    ui.page.waitForTimeout = async wait=>t.mock.timers.tick(wait);
+    const show = (label='derived',message=activationFailure)=>errorToast(ui,label,message,()=>{clicks++;});
+    const old = fault==='old'?show():null;
+    if (old) old.style.display='none';
+    const {node} = wizard(ui,false,(_node,leave)=>{
+      leave();
+      if (fault!=='stale') time++;
+      if (old) {
+        old.style.display='block';
+        return;
+      }
+      if (fault==='modal') {
+        const box = ui.addElement(ui.document.body,'div',{className:'x-window x-message-box',text:'Переход запрещен'});
+        ui.button(box,'msgbox;tlb;ok','OK',()=>{clicks++;box.remove();});
+        return;
+      }
+      show(fault==='caption'?'Other node':'derived',fault==='message'?'Other error':activationFailure);
+      if (fault==='multiple') show();
+      if (fault==='mask') ui.addElement(ui.document.body,'div',{className:'x-mask-msg'});
+    });
+    activationError(ui,node,()=>time);
+    const result = await run(ui,'update_node',{node_id:'derived',finish:'execute',
+      settings:{files:[{path:'%MissingPeer%.xsd',path_mode:'relative'}]}});
+    if (fault) {
+      assert.partialDeepStrictEqual(result,{status:'AMBIGUOUS',cleanup_complete:false});
+      assert.equal(clicks,0);
+      assert.ok(ui.document.querySelectorAll('.x-window').length);
+    } else {
+      assert.partialDeepStrictEqual(result,{status:'SUCCEEDED',cleanup_complete:true,
+        output:{output_status:{value:0,name:'configured'}}});
+      assert.equal(clicks,1);
+      assert.equal(ui.document.querySelectorAll('.x-window').length,0);
+    }
+  });
+}
+
+test('finish execute reports native partially configured port status',async ()=>{
+  const ui = scenario();
+  ui.globals.bg.TBGModelPortStatus = {mpsInactive:0,mpsActive:1,mpsPartiallyConfigured:2};
+  wizard(ui,false,(node,leave)=>{
+    node.FPorts[0].FCollection[0].FStatus=2;
+    leave();
+  });
+  const result = await run(ui,'update_node',{node_id:'derived',finish:'execute'});
+  assert.deepEqual(result.output.output_status,{value:2,name:'partially_configured'});
+});
+
 test('finish execute reports an error that arrives while reading its activation time',async ()=>{
   const ui = scenario();
   let executed = false;
@@ -1005,13 +1316,13 @@ test('finish execute reports an error that arrives while reading its activation 
     executed = true;
     leave();
   });
-  ui.globals.Out = class {};
-  node.data.GetLastActivateExceptionInfo = async (_ref,time)=>{
+  activationError(ui,node,()=>executed?100:null);
+  const getError = node.data.GetLastActivateExceptionInfo;
+  node.data.GetLastActivateExceptionInfo = async (ref,time)=>{
     if (!executed) return false;
     await Promise.resolve();
     node.data.Status = ui.globals.bg.TBGModelNodeStatus.mnsError;
-    time.$ = 100;
-    return true;
+    return getError(ref,time);
   };
 
   const result = await run(ui,'update_node',{node_id:'derived',finish:'execute'});
@@ -1024,13 +1335,8 @@ test('finish execute waits for a new activation error on an already erroneous no
   const ui = scenario();
   let errorTime = 100, polls = 0;
   const {node} = wizard(ui,false,(_node,leave)=>leave());
-  ui.globals.Out = class {};
   node.data.Status = ui.globals.bg.TBGModelNodeStatus.mnsError;
-  node.data.GetLastActivateExceptionInfo = async (ref,time)=>{
-    ref.value = {};
-    time.$ = errorTime;
-    return true;
-  };
+  activationError(ui,node,()=>errorTime);
   ui.page.waitForTimeout = async ()=>{
     if (++polls===3) errorTime++;
   };
@@ -1041,19 +1347,20 @@ test('finish execute waits for a new activation error on an already erroneous no
   assert.deepEqual(result.output.output_status,{value:0,name:'configured'});
 });
 
-test('finish execute accepts a blocking mask observed after the wizard closed',async ()=>{
+test('finish execute does not accept a blocking mask as execution evidence',async t=>{
+  t.mock.timers.enable({apis:['Date']});
   const ui = scenario();
   const mask = 'bg-mask-message';
   let polls = 0;
   wizard(ui,false,(_node,leave)=>leave());
-  ui.page.waitForTimeout = async ()=>{
+  ui.page.waitForTimeout = async wait=>{
     if (++polls===3) ui.canvas.classList.add(mask);
     if (polls===4) ui.canvas.classList.remove(mask);
+    t.mock.timers.tick(wait);
   };
   const result = await run(ui,'update_node',{node_id:'derived',finish:'execute'});
-  assert.equal(result.status,'SUCCEEDED');
-  assert.equal(polls,4);
-  assert.deepEqual(result.output.output_status,{value:0,name:'configured'});
+  assert.partialDeepStrictEqual(result,{status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false});
+  assert.ok(polls>4);
 });
 
 test('finish execute times out when the wizard closes but execution never starts',async t=>{
@@ -1108,6 +1415,19 @@ test('restore and refresh reread native configuration, and unavailable refresh h
   assert.equal(refreshed.status,'SUCCEEDED');
   assert.deepEqual(refreshed.output.files,[{path:'replacement.xsd',path_mode:'relative'}]);
   assert.equal(refreshed.output.output_status.value,0);
+});
+
+for (const action of ['restore_node','refresh_node']) test(`${action} waits for ModelFormQueue to accept the command`,async ()=>{
+  const ui = scenario(), modelQueue = {IsEmpty:false};
+  const {replaceBase} = wizard(ui,false,undefined,{modelQueue});
+  const files = [{path:'new-base.xsd',path_mode:'relative'}];
+  replaceBase(files);
+  ui.page.waitForTimeout = async ()=>{
+    assert.equal(ui.document.querySelectorAll('.x-menu').length,1);
+    modelQueue.IsEmpty = true;
+  };
+  const result = await run(ui,action,{node_id:'derived'});
+  assert.partialDeepStrictEqual(result,{status:'SUCCEEDED',cleanup_complete:true,output:{files}});
 });
 
 test('blocked external and duplicate paths leave the original files unchanged and are redacted',async ()=>{

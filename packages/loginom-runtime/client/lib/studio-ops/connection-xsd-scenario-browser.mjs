@@ -1,8 +1,17 @@
 export async function xsdScenarioSurface(rt,args) {
   const {task,step} = args;
   const {requireSession,need,visible,classifyOverlays,hitPoint,one,native,inside,exact,text,all,readCompleteStoreRows} = rt;
+  if (step==='palette_release') {
+    // Restore the retained view even if the operation exhausted its deadline or lost the active tab.
+    const prep = globalThis.__loginomDockPreparationV1;
+    const state = prep?.receipts?.get(task.sourceOperation)?.xsdScenario;
+    const palette = state?.palette;
+    if (prep?.document===document && prep.id===task.documentId && state?.operationId===task.operationId && palette?.view)
+      palette.view.animate = palette.animate;
+    return true;
+  }
   const session = requireSession({writable:task.writable,allowNested:true});
-  const {prepare,model,active,prefix} = session;
+  const {prepare,model,active,prefix,app} = session;
   const request = task.parameters;
   const diagram = model?.FDiagram, graph = diagram?.FmxGraph;
   const clear = ()=>!classifyOverlays().hasBlockingOverlay;
@@ -25,19 +34,22 @@ export async function xsdScenarioSurface(rt,args) {
     return value instanceof Date?value.getTime():value;
   };
   const isXsd = node=>node?.FIconCls===xsdIcon && Boolean(outputPort(node));
-  const isDerived = node=>{
+  const isInheritanceNode = node=>{
     const {InheritedNode,GenericInheritedNode} = globalThis.mx?.node??{};
-    return Boolean(controls(node) || node?.constructor?.name==='InheritedNode'
+    return Boolean(globalThis.mx?.Graph?.IsInheritanceNode?.(node)
       || InheritedNode && node instanceof InheritedNode || GenericInheritedNode && node instanceof GenericInheritedNode
-      || prepare.xsdDerivedNodes?.has(node));
+      || ['InheritedNode','GenericInheritedNode'].includes(node?.constructor?.name));
   };
+  const isDerived = node=>isInheritanceNode(node) || Boolean(controls(node));
   const canvas = ()=>visible(graph?.container) && tag(graph.container)===prefix+';ModelForm;cmpDiagram';
-  const status = (value, enumeration, fallback='unconfigured')=>{
+  const status = (value, enumeration)=>{
     need(Number.isInteger(value),'XSD_SCENARIO_UNCONFIRMED');
     const key = String(enumeration?.[value]
       ??Object.getOwnPropertyNames(enumeration??{}).find(name=>enumeration[name]===value)??'');
-    const name = /error|malfunction|invalid/i.test(key)?'error':/unconfigured|not.*config|notready|undefined/i.test(key)?'unconfigured'
-      : /configured|inactive|ready/i.test(key)?'configured':/active/i.test(key)?'active':fallback;
+    const name = /error|malfunction|invalid/i.test(key)?'error'
+      : /partial/i.test(key)?'partially_configured'
+      : /unconfigured|not.*config|notready|undefined/i.test(key)?'unconfigured'
+      : /configured|inactive|ready/i.test(key)?'configured':/active/i.test(key)?'active':'unconfigured';
     return {value,name};
   };
   const graphState = ()=>{
@@ -97,16 +109,6 @@ export async function xsdScenarioSurface(rt,args) {
   const views = owned && state.nodeData && model?.FModelNode===state.nodeData && ownedChild()
     && visible(form) && tag(form)===prefix+';ViewsForm' ? form : null;
   const executing = owned && state.wizardExit==='btnExecute';
-  const executionBlocked = ()=>{
-    const root = visible(state.executeWizard)?state.executeWizard:null;
-    const overlay = classifyOverlays({ownedWizard:root,expectedModal:root});
-    need(!overlay.foreignDialogs.length,'XSD_SCENARIO_UNCONFIRMED');
-    const running = state.node.FRunning===true;
-    if (step==='node_status' && (running || onScenario && !root && overlay.blockingMasks.length>0))
-      state.executionSeen = true;
-    return Boolean(root || running || overlay.hasBlockingOverlay);
-  };
-  if (executing && ['node_status','settle'].includes(step) && executionBlocked()) return null;
   if (owned && !onScenario && !wizard && !views && state.nodeData
     && (active===state.active || ownedChild())) return null;
   need(onScenario || wizard || views,'XSD_SCENARIO_UNCONFIRMED');
@@ -138,17 +140,77 @@ export async function xsdScenarioSurface(rt,args) {
     return cells.length===1 && cells[0]===cell;
   };
   const answer = (messageText,cancel,prior)=>{
-    const overlay = classifyOverlays({ownedWizard:wizard});
-    const [dialog] = overlay.dialogs;
-    if (!dialog) return null;
-    const base = tag(dialog), box = globalThis.Ext?.Msg;
-    need(overlay.dialogs.length===1 && overlay.menus.length===0 && /^msgbox(?:-\d+)?$/.test(base??'')
-      && native(dialog)===box && box.cfg!==prior,'XSD_SCENARIO_UNCONFIRMED');
-    const verb = cancel?'no':'yes', button = inside(dialog,base+';tlb;'+verb);
-    const message = inside(dialog,base+';cnt;cnt;cmp')??inside(dialog,base+';cnt;cnt');
-    need(text(message)===messageText && enabled(button) && native(button)===box.msgButtons?.[verb]
-      && (cancel?text(button)==='Нет':['Да','Удалить'].includes(text(button))),'XSD_SCENARIO_UNCONFIRMED');
-    return button;
+    const box = globalThis.Ext?.Msg, dialog = box?.el?.dom;
+    const modelForm = tag(form)===prefix+';ModelForm' && form.contains(graph?.container)?form:null;
+    const maskOwner = wizard??modelForm;
+    const overlay = classifyOverlays({ownedWizard:maskOwner,expectedModal:dialog});
+    if (!overlay.dialogs.length) return null;
+    const manager = box?.zIndexManager??globalThis.Ext?.WindowManager;
+    const backdrop = manager?.mask?.dom;
+    const title = wizard?'Подтвердить':'Loginom '+(app?.Version??task.build);
+    const message = box?.msg?.el?.dom;
+    need(visible(dialog) && native(dialog)===box && overlay.dialogs.length===1 && overlay.dialogs[0]===dialog
+      && !overlay.hasBlockingOverlay && overlay.masks.every(mask=>mask===maskOwner || mask===backdrop)
+      && box.cfg && box.cfg!==prior && Number.isInteger(box.YESNO) && box.cfg.buttons===box.YESNO
+      && (box.cfg.title??box.title)===title && visible(message) && dialog.contains(message)
+      && text(message)===messageText,'XSD_SCENARIO_UNCONFIRMED');
+    for (const [verb,caption] of [['yes',wizard?'Да':'Удалить'],['no','Нет']]) {
+      const button = box.msgButtons?.[verb]?.el?.dom;
+      const buttonTid = /^msgbox(?:-\d+)?;tlb;(yes|no)$/.exec(tag(button)??'');
+      need(enabled(button) && dialog.contains(button) && buttonTid?.[1]===verb
+        && text(button)===caption,'XSD_SCENARIO_UNCONFIRMED');
+    }
+    return box.msgButtons[cancel?'no':'yes'].el.dom;
+  };
+  const executionStatus = async ()=>{
+    const baseline = state.executeBaseline, node = state.node;
+    const root = visible(state.executeWizard)?state.executeWizard:null;
+    if (root || !onScenario || node.FRunning) {
+      const {foreignDialogs} = classifyOverlays({ownedWizard:root,expectedModal:root});
+      need(foreignDialogs.every(el=>el.matches('.bg-notify-msg-color-error')),'XSD_SCENARIO_UNCONFIRMED');
+      return null;
+    }
+    const data = await modelNode(node);
+    need(graphState().nodes.includes(node) && data===baseline.data,'XSD_SCENARIO_UNCONFIRMED');
+    const errorTime = await lastActivationErrorTime(data);
+    const freshError = errorTime!==null && (baseline.errorTime===null || errorTime>baseline.errorTime);
+    const error = freshError?await node.GetErrorMsg?.():null;
+    const nativeError = node.Info?.FStatus?.FError;
+    const errorProved = typeof error==='string' && Boolean(error.trim()) && nativeError
+      && (typeof nativeError!=='string' || nativeError===error);
+    const nodeStatus = await data.Status, output = outputPort(node)?.FStatus;
+    const current = requireSession({allowNested:true});
+    need(current.model===model && current.active===state.active && graphState().nodes.includes(node),
+      'XSD_SCENARIO_UNCONFIRMED');
+    if (node.FRunning) return null;
+    const overlay = classifyOverlays();
+    const newToasts = [...document.querySelectorAll('.bg-notify-msg-color-error')].filter(el=>!baseline.toasts.has(el));
+    if (overlay.dialogs.length) {
+      const [toast] = overlay.dialogs, component = native(toast);
+      need(overlay.dialogs.length===1 && newToasts.length===1 && newToasts[0]===toast && tag(toast)==='toast'
+        && toast.matches('.bg-notify-msg-color-error') && !toast.matches('.x-message-box,[aria-modal="true"]')
+        && component?.el?.dom===toast && component.$className==='Ext.window.Toast' && component.modal!==true
+        && component.title==='Ошибка' && component.iconCls==='bg-icon-info-negative'
+        && freshError && errorProved,'XSD_SCENARIO_UNCONFIRMED');
+      const caption = inside(toast,'toast;cnt;cnt;cmp'), messages = inside(toast,'toast;cnt;cnt;MessagesView');
+      const close = inside(toast,'toast;p.h;close'), label = node.Label?.GetValue?.();
+      const items = messages && all('.bg-error-item',messages);
+      // MessagesView renders line breaks as BR elements, which textContent omits.
+      const expected = [error,error.replace(/\r?\n/g,'')].map(value=>value.replace(/\s+/g,' ').trim());
+      const matches = items?.length && [text(messages),items.map(text).join(' ')].some(value=>expected.includes(value));
+      need(typeof label==='string' && label.length>0 && text(caption)===label+':' && matches
+        && messages.classList.contains('bg-error-messages') && enabled(close),'XSD_SCENARIO_UNCONFIRMED');
+      if (overlay.menus.length || overlay.blockingMasks.length) return null;
+      need(!state.executeToast || state.executeToast===toast,'XSD_SCENARIO_UNCONFIRMED');
+      if (!state.executeToast) {
+        state.executeToast = toast;
+        click(close);
+      }
+      return null;
+    }
+    if (overlay.hasBlockingOverlay || newToasts.some(visible) || !Number.isInteger(nodeStatus) || !Number.isInteger(output)
+      || nodeStatus===baseline.status && output===baseline.output && !errorProved) return null;
+    return {nodeStatus,output};
   };
   const suffix = (root,name)=>root && one(all('[data-tid]',root).filter(element=>tag(element)?.endsWith(';'+name)),name);
   const picker = wizard && state.pickerRequested ? one(exact('OpenDialogForm').filter(visible)) : null;
@@ -223,26 +285,23 @@ export async function xsdScenarioSurface(rt,args) {
   }
   if (step==='settle') {
     if (picker && wizardUiReady(picker)) click(suffix(picker,'btnCancel'));
-    // Discard the uncommitted draft even if the file toolbar queue timed out.
-    if (wizard && !state.wizardExit && wizardUiReady()) wizardButton('btnClose');
+    if (executing && !await executionStatus()) return null;
+    if (wizard && !state.wizardExit && wizardReady()) wizardButton('btnClose');
     finishClose();
     if (!clear() || !onScenario) return null;
     const palette = state.palette;
     if (palette) {
-      const view = palette.tree.getView?.();
-      const origAnimate = view?.animate;
-      try {
-        if (origAnimate !== undefined) view.animate = false;
-        for (const record of [...palette.expanded].reverse()) if (record.isExpanded()) record.collapse(false);
-      } finally {
-        if (origAnimate !== undefined) view.animate = origAnimate;
-      }
+      const expanded = [...palette.expanded];
+      if (palette.tree.getStore()?.isLoading?.() || expanded.some(record=>record.data.loading)) return null;
+      for (const record of expanded.reverse()) if (record.isExpanded()) record.collapse(false);
       if (palette.activeSection && collapsed(palette.activeSection)) palette.activeSection.expand(false);
       else if (palette.sectionClosed && !collapsed(palette.section)) palette.section.collapse(null,false);
       if (palette.accordionClosed && !collapsed(palette.accordion)) palette.accordion.collapse(null,false);
       if (palette.filter?.getValue()!==palette.filterValue) palette.filter.setValue(palette.filterValue);
       if (collapsed(palette.section)!==palette.sectionClosed || collapsed(palette.accordion)!==palette.accordionClosed
-        || collapsed(palette.activeSection) || [...palette.expanded].some(record=>record.isExpanded())) return null;
+        || collapsed(palette.activeSection) || expanded.some(record=>record.isExpanded())
+        || palette.filter?.getValue()!==palette.filterValue) return null;
+      if (palette.view) palette.view.animate = palette.animate;
       state.palette = null;
     }
     if (state.graph) {
@@ -264,8 +323,10 @@ export async function xsdScenarioSurface(rt,args) {
       .find(panel=>panel?.collapsed===false);
     const filter = items.txtConnectionFilterField;
     const filterValue = filter?.getValue();
-    state.palette = {tree,accordion,section,activeSection,filter,filterValue,expanded:new Set(),
+    const view = tree.getView?.();
+    state.palette = {tree,view,animate:view?.animate,accordion,section,activeSection,filter,filterValue,expanded:new Set(),
       sectionClosed:collapsed(section),accordionClosed:collapsed(accordion)};
+    if (view) view.animate = false;
     if (filterValue) filter.setValue('');
     if (collapsed(accordion)) accordion.expand(false);
     if (collapsed(section)) section.expand(false);
@@ -351,6 +412,10 @@ export async function xsdScenarioSurface(rt,args) {
       && same(before.fixed.map(rectangle),before.rectangles),'XSD_SCENARIO_UNCONFIRMED');
     const [node] = added, derived = action==='add_derived';
     if (!isXsd(node) || portName(outputPort(node))!==outputName) return null;
+    const reference = globalThis.mx?.Graph?.IsConnectionReferenceNode;
+    need(derived ? isInheritanceNode(node) : !isInheritanceNode(node)
+      && (typeof reference==='function'?globalThis.mx.Graph.IsConnectionReferenceNode(node)
+        : node.constructor?.name==='ConnectionReferenceNode'),'XSD_SCENARIO_UNCONFIRMED');
     const rect = rectangle(node);
     const occupied = before.nodes.map(rectangle);
     const free = ({x,y,width,height})=>occupied.every(other=>x+width+16<=other.x
@@ -369,8 +434,6 @@ export async function xsdScenarioSurface(rt,args) {
       return null;
     }
     const control = controls(node);
-    need(derived || !isDerived(node),'XSD_SCENARIO_UNCONFIRMED');
-    if (derived) (prepare.xsdDerivedNodes??=new WeakSet()).add(node);
     return {node_id:node.FGuid,port:outputName,node_kind:derived?'derived':'reference',
       ...(derived?{has_control_variables_port:visible(drawing(control))}: {})};
   }
@@ -426,9 +489,11 @@ export async function xsdScenarioSurface(rt,args) {
       const item = native(button), root = native(menu());
       need(typeof item?.handler==='function' && item.handler===model[method] && item.scope===model
         && typeof root?.hide==='function','XSD_SCENARIO_UNAVAILABLE');
-      root.hide();
+      const pending = item.handler.call(model,item);
+      if (typeof pending?.then!=='function') return null;
       state.effect = true;
-      await item.handler.call(model,item);
+      root.hide();
+      await pending;
       return true;
     }
     state.effect = true;
@@ -538,37 +603,19 @@ export async function xsdScenarioSurface(rt,args) {
       :{source_node_id:node.FGuid,target_node_id:request.target_node_id,linked:cancelled,cancelled};
   }
   if (step==='node_find' || step==='wizard_open' || step==='node_status') {
-    if (!onScenario || !clear()) return null;
+    if (!onScenario || !executing && !clear()) return null;
     const node = findNode(request.node_id,true);
     need(isDerived(node),'XSD_NODE_NOT_FOUND');
     if (step==='node_find') {state.node = node; return true;}
-    const data = await modelNode(node);
     if (step==='node_status') {
-      let nodeStatus = await data.Status;
-      let value = outputPort(node)?.FStatus;
-      if (executing) {
-        const baseline = state.executeBaseline;
-        // Returning to the canvas can precede the start of execution.
-        let proved = state.executionSeen || nodeStatus!==baseline.status || value!==baseline.output;
-        if (!proved) {
-          const errorTime = await lastActivationErrorTime(data);
-          proved = errorTime!==null && errorTime!==baseline.errorTime;
-          if (proved) {
-            nodeStatus = await data.Status;
-            value = outputPort(node)?.FStatus;
-          }
-        }
-        if (node.FRunning) {
-          state.executionSeen = true;
-          return null;
-        }
-        if (executionBlocked() || !proved || requireSession({allowNested:true}).model!==model) return null;
-      }
-      if (node.FRunning || !Number.isInteger(value) || !Number.isInteger(nodeStatus)) return null;
-      const output_status = status(value,globalThis.bg.TBGModelPortStatus,['configured','active','error'][value]);
-      return {status:status(nodeStatus,globalThis.bg.TBGModelNodeStatus),output_status};
+      const observed = executing ? await executionStatus()
+        : {nodeStatus:await (await modelNode(node)).Status,output:outputPort(node)?.FStatus};
+      if (!observed || node.FRunning || !Number.isInteger(observed.output) || !Number.isInteger(observed.nodeStatus))
+        return null;
+      return {status:status(observed.nodeStatus,globalThis.bg.TBGModelNodeStatus),
+        output_status:status(observed.output,globalThis.bg.TBGModelPortStatus)};
     }
-    const {controller,app} = session;
+    const {controller} = session, data = await modelNode(node);
     const nodeStatus = await data?.Status;
     const {mnsActive,mnsVendorMalfunction} = globalThis.bg?.TBGModelNodeStatus ?? {};
     need(Number.isInteger(nodeStatus) && Number.isInteger(mnsActive) && Number.isInteger(mnsVendorMalfunction)
@@ -604,11 +651,11 @@ export async function xsdScenarioSurface(rt,args) {
     if (!wizardReady()) return null;
     if (args.name==='btnExecute') {
       state.executeBaseline = {
-        status:await state.nodeData.Status,
+        data:state.nodeData,status:await state.nodeData.Status,
         output:outputPort(state.node)?.FStatus,
         errorTime:await lastActivationErrorTime(state.nodeData),
+        toasts:new Set(document.querySelectorAll('.bg-notify-msg-color-error')),
       };
-      state.executionSeen = false;
       need(requireSession({writable:task.writable,allowNested:true}).model===model,'XSD_SCENARIO_UNAVAILABLE');
       if (!wizardReady()) return null;
     }
@@ -629,13 +676,13 @@ export async function xsdScenarioSurface(rt,args) {
     state.pickerRequested = false;
     const columns = grid?.getColumnManager?.()?.getColumns?.()??[];
     const column = one(columns.filter(col=>col.itemId==='colFileName' || col.text==='Имя файла'),'XSD filename column');
-    const store = grid?.getStore?.();
+    const store = grid?.getStore?.(), source = globalThis.bg.ext?.GetStoreSource?.(store);
+    if (store?.updating || source?.updating || store?.getData?.()?.getSource?.()?.updating) return null;
     const complete = readCompleteStoreRows(store);
     let items = complete.items;
     if (!complete.complete) {
       // The XSD wizard populates its local store directly on hosts without a load event.
       if (complete.reason!=='store_not_loaded') return null;
-      const source = globalThis.bg.ext?.GetStoreSource?.(store);
       items = source?.getRange?.();
       if (source?.isLoading?.() || source?.isBufferedStore || !Array.isArray(items) || items.length>200
         || items.length!==source.getCount?.() || source.getTotalCount?.()>items.length) return null;

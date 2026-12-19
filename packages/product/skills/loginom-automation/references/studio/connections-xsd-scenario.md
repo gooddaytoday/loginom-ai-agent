@@ -25,7 +25,7 @@
 | `action` | Аргументы и результат |
 | --- | --- |
 | `read_node` | `node_id`. Читает `settings`, `use_base_file_storage_icon` и доступность `enabled.done`, `enabled.execute`, `enabled.view`. |
-| `update_node` | `node_id` и локальные правки. `finish: "done"` применяет их в памяти, `finish: "execute"` выполняет из мастера и возвращает `output_status`. |
+| `update_node` | `node_id` и локальные правки. `finish: "done"` применяет их в памяти, `finish: "execute"` выполняет из мастера и возвращает `output_status` (включая `partially_configured`). |
 | `restore_node` | `node_id`. Выполняет восстановление исходной конфигурации и перечитывает `files`. |
 | `refresh_node` | `node_id`. При доступной команде обновления перечитывает `files` и `output_status`. Неактивная команда даёт `XSD_SCENARIO_UNAVAILABLE`. |
 | `view_node` | `node_id`. Проверяет переход на страницу визуализаторов и возврат в «Сценарий». |
