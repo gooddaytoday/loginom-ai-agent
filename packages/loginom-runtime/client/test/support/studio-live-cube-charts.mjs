@@ -51,11 +51,16 @@ async function cubeCharts(context) {
     id, tool: 'dock_visualizer_cube_charts', args: { ...identity, action, ...settings },
     expected: { ...expected, package_saved: false },
   });
-  const selected = { chart_index: 0 };
+  const selected = { chart_index: 0, return_to_scenario: false };
   const passed = await context.run([
     {
-      id: 'cube-charts-seed', tool: 'dock_visualizer_chart_cube',
-      args: { ...identity, kind: 'cube', dimension: 'Region', fact: 'Amount' },
+      id: 'cube-charts-layout', tool: 'dock_visualizer_cube_layout',
+      args: { ...identity, action: 'configure', rows: ['Region'], columns: ['Shop'] },
+      expected: { package_saved: false },
+    },
+    {
+      id: 'cube-charts-seed', tool: 'dock_visualizer_cube_measures',
+      args: { ...identity, action: 'configure', facts: [{ field: 'Amount', aggregations: [{ agg: 'sum', displays: ['value'] }] }] },
       expected: { package_saved: false },
     },
     entry('cube-charts-add', 'add', { title: 'Regions' }, { chart_index: 0 }),
@@ -70,10 +75,31 @@ async function cubeCharts(context) {
     entry('cube-charts-hover-off', 'interact', {
       ...selected, interaction: 'hover_tooltip', series_index: 0, point_index: 0,
     }, { tooltip_visible: false }),
-    entry('cube-charts-zoom', 'interact', { ...selected, interaction: 'zoom_in' }),
+    entry('cube-charts-tooltip-group', 'configure', { ...selected, tooltip_mode: 'group' }),
+    entry('cube-charts-hover-group', 'interact', {
+      ...selected, interaction: 'hover_tooltip', series_index: 0, point_index: 0,
+    }, { tooltip_visible: true }),
+    entry('cube-charts-set-color', 'legend', {
+      ...selected, legend_action: 'set_color', series_index: 0, color: '#ff00aa',
+    }, { charts: [{ series: [{ index: 0, color: '#ff00aa' }] }] }),
+    entry('cube-charts-reset-color', 'legend', {
+      ...selected, legend_action: 'reset_color', series_index: 0,
+    }, { charts: [{ series: [{ index: 0, color: '#1f77b4' }] }] }),
+    entry('cube-charts-select', 'interact', {
+      ...selected, interaction: 'select_point', series_index: 0, point_index: 0,
+    }, { plot_point: { series_index: 0, point_index: 0 } }),
+    entry('cube-charts-highlight', 'interact', {
+      ...selected, interaction: 'highlight_cell', row_index: 0, col_index: 0,
+    }, { pivot_cell: { row_index: 0, col_index: 0 } }),
+    entry('cube-charts-zoom', 'interact', {
+      ...selected, interaction: 'zoom_box', axis_ranges: { x: [0, 1], y: [5, 15] },
+    }),
+    entry('cube-charts-reset-y', 'interact', { ...selected, interaction: 'reset_y' }, { axis_ranges: { x: [0, 1] } }),
     entry('cube-charts-reset', 'interact', { ...selected, interaction: 'reset_zoom' }),
-    entry('cube-charts-collapse', 'toggle', { expanded: false }),
-    entry('cube-charts-expand', 'toggle', { expanded: true }),
+    entry('cube-charts-clear-facts', 'configure', { ...selected, facts: [] }, { charts: [{ series_total: 0 }] }),
+    entry('cube-charts-collapse', 'toggle', { expanded: false, return_to_scenario: false }),
+    entry('cube-charts-expand', 'toggle', { expanded: true, return_to_scenario: false }),
+    entry('cube-charts-restore-amount', 'configure', { ...selected, facts: ['Amount'], return_to_scenario: true }),
     entry('cube-charts-second', 'add'),
     entry('cube-charts-third', 'add', { title: 'Bottom' }),
     { ...entry('cube-charts-fourth', 'add'), status: 'NOT_APPLIED', code: 'CUBE_CHART_LIMIT_REACHED', expected: {} },
@@ -94,7 +120,7 @@ async function cubeCharts(context) {
   for (const format of ['png', 'jpeg', 'pdf', 'svg']) {
     const id = 'cube-charts-export-' + format;
     const outcome = await runtime.runStudioOp(findStudioOp('dock_visualizer_cube_charts'), {
-      ...identity, ...selected, operation_id: id, document_id: state.document_id, workflow_id: state.workflow_ref.workflow_id,
+      ...identity, chart_index: 0, operation_id: id, document_id: state.document_id, workflow_id: state.workflow_ref.workflow_id,
       action: 'export', format,
     });
     assert.equal(outcome.status, 'SUCCEEDED', outcome.error?.code);

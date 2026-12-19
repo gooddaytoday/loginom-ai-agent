@@ -407,6 +407,89 @@ test('Cube chart delete confirms its original panel title after rename and ignor
   assert.equal(result.charts.length, 0);
 });
 
+test('Cube chart facts use Studio subfunction indexes and confirm that removing all facts clears the traces', async () => {
+  const { run, charts, base, addElement } = createCubeChartsFixture();
+  await run({ action: 'add' });
+  const { Panel } = charts[0];
+  const plot = addElement(Panel.el.dom, 'div', { className: 'js-plotly-plot' });
+  const cases = [
+    { SubFunctionIndex: 2, CaseName: 'Amount' },
+    { SubFunctionIndex: 5, CaseName: 'Rate' },
+  ];
+  Panel.FPivotDataSource = { CaseStore: { SubFunctions: cases } };
+  base.FCachedCubeView = { Cases: { get_Count: () => 1, getItem: () => ({ get_Name: () => 'Amount' }) } };
+  Panel.FState = { SubFunctionIndexes: [2] };
+  plot._fullData = [{ name: 'North', y: [12] }];
+  const changes = [];
+  let redraw = true;
+  Panel.OnCaseCheckChange = (_item, index, checked) => {
+    changes.push([index, checked]);
+    const indexes = Panel.FState.SubFunctionIndexes;
+    Panel.FState.SubFunctionIndexes = checked ? [...indexes, index] : indexes.filter(n => n !== index);
+    if (redraw) plot._fullData = Panel.FState.SubFunctionIndexes.map(() => ({ name: 'North', y: [12] }));
+  };
+  const configure = (facts, rawReceipt = false) => run({ action: 'configure', facts }, { rawReceipt });
+
+  assert.equal((await configure([])).charts[0].series_total, 0);
+  assert.deepEqual(Panel.FState.SubFunctionIndexes, []);
+  assert.equal((await configure(['Rate'])).charts[0].series_total, 1);
+  assert.deepEqual(Panel.FState.SubFunctionIndexes, [5]);
+  await configure(['Rate']);
+  assert.deepEqual(changes, [[2, false], [5, true]]);
+
+  redraw = false;
+  const stale = await configure([], true);
+  assert.equal(stale.status, 'AMBIGUOUS');
+  assert.equal(stale.error.code, 'CUBE_RESULT_UNCONFIRMED');
+});
+
+test('Cube chart zoom updates Studio state and resets must restore the rendered ranges', async () => {
+  const { run, charts, addElement, showCube } = createCubeChartsFixture();
+  await run({ action: 'add' });
+  const { Panel } = charts[0];
+  const plot = addElement(Panel.el.dom, 'div', { className: 'js-plotly-plot' });
+  const defaultX = [-0.5, 1.5], defaultY = [0, 26.32];
+  const xaxis = { range: defaultX }, yaxis = { range: defaultY };
+  plot._fullLayout = { xaxis, yaxis };
+  Panel.DefaultDotAxisRange = defaultX;
+  Panel.FState = { DotAxisRange: defaultX, ValueAxisRange: null };
+  Panel.SetDotAxisRange = (...range) => { xaxis.range = range; };
+  Panel.SetValueAxisRange = (...range) => { yaxis.range = range; };
+  Panel.OnAxisRangesChanged = (x, y) => assert.ok(x && y);
+  let redraw = false;
+  Panel.OnZoomYResetClick = () => {
+    if (Panel.FState.ValueAxisRange === null) return;
+    Panel.FState.ValueAxisRange = null;
+    if (redraw) yaxis.range = defaultY;
+  };
+  Panel.OnZoomResetClick = () => {
+    Panel.OnZoomYResetClick();
+    Panel.FState.DotAxisRange = defaultX;
+    if (redraw) xaxis.range = defaultX;
+  };
+
+  const axis_ranges = { x: [0, 1], y: [5, 15] };
+  const zoom = () => run({ action: 'interact', interaction: 'zoom_box', axis_ranges });
+  const reset = (interaction, rawReceipt = false) => run({ action: 'interact', interaction }, { rawReceipt });
+  for (const interaction of ['reset_y', 'reset_zoom']) {
+    Panel.SetDotAxisRange(...axis_ranges.x);
+    Panel.SetValueAxisRange(...axis_ranges.y);
+    Panel.FState.DotAxisRange = axis_ranges.x;
+    Panel.FState.ValueAxisRange = axis_ranges.y;
+    const stale = await reset(interaction, true);
+    assert.equal(stale.status, 'AMBIGUOUS');
+    assert.equal(stale.error.code, 'CUBE_RESULT_UNCONFIRMED');
+    showCube();
+  }
+
+  redraw = true;
+  await zoom();
+  assert.deepEqual([...Panel.FState.DotAxisRange], axis_ranges.x);
+  assert.deepEqual([...Panel.FState.ValueAxisRange], axis_ranges.y);
+  assert.deepEqual(structuredClone((await reset('reset_y')).axis_ranges), { x: axis_ranges.x, y: defaultY });
+  assert.deepEqual(structuredClone((await reset('reset_zoom')).axis_ranges), { x: defaultX, y: defaultY });
+});
+
 test('Cube chart interactions confirm native pivot selection and honor the scrolled grid window', async t => {
   for (const [interaction, signal, fromRow, fromCol] of [
     ['select_point', 'element', 0, 0],
@@ -430,13 +513,18 @@ test('Cube chart interactions confirm native pivot selection and honor the scrol
         const warning = addElement(Panel.el.dom, 'div', { className: 'x-mask-msg', text: 'Превышено число серий' });
         warning.rect = { ...warning.rect, x: 300 };
       }
-      Chart.FromPivotIndexes = (row, col) => {
+      Chart.FromPivotIndexes = (row, col, seriesRef, dotRef) => {
         assert.deepEqual([row, col], [fromRow, fromCol]);
-        return [0, 0];
+        assert.deepEqual([seriesRef.$, dotRef.$], [-1, -1]);
+        seriesRef.$ = 0;
+        dotRef.$ = 0;
       };
-      Chart.ToPivotIndexes = (series, point) => {
+      Chart.ToPivotIndexes = (series, point, rowRef, colRef) => {
         assert.deepEqual([series, point], [0, 0]);
-        return [fromRow, fromCol];
+        if (signal === 'element') return [fromRow, fromCol];
+        assert.deepEqual([rowRef.$, colRef.$], [-1, -1]);
+        rowRef.$ = fromRow;
+        colRef.$ = fromCol;
       };
 
       const selecting = interaction === 'select_point';
@@ -863,14 +951,14 @@ test('Cube chart legend applies the picker color and returns opaque hex8 as hex6
 });
 
 test('Cube chart legend waits for first picker render and applies the color before hiding', async () => {
-  const { run, charts, addElement } = createCubeChartsFixture();
+  const { run, charts, addElement, globals } = createCubeChartsFixture();
   await run({ action: 'add' });
   const { Panel } = charts[0];
   const plot = addElement(Panel.el.dom, 'div', { className: 'js-plotly-plot' });
   const trace = { name: 'Amount', type: 'bar', y: [12], marker: { color: '#1f77b4' } };
   plot.data = plot._fullData = [trace];
   const calls = [];
-  let value, hidden = false;
+  let value, hidden = false, ticks = 0;
   const selector = {
     rendered: false,
     setValue(color) { value = color + 'ff'; },
@@ -888,11 +976,15 @@ test('Cube chart legend waits for first picker render and applies the color befo
       down: () => selector,
       hide() { hidden = true; calls.push(['hide']); },
     };
-    setTimeout(() => {
-      selector.rendered = true;
-      selector.setValue(original);
-      calls.push(['render', value]);
-    }, 2);
+    globals.setTimeout = (resolve, ms) => {
+      assert.equal(ms, 10);
+      if (++ticks === 35) selector.rendered = true;
+      if (ticks === 36) {
+        selector.setValue(original);
+        calls.push(['render', value]);
+      }
+      resolve();
+    };
   };
   Panel.OnTraceColorApply = async (sender, color) => {
     const rendered = sender.rendered;
@@ -902,9 +994,14 @@ test('Cube chart legend waits for first picker render and applies the color befo
     calls.push(['apply', color]);
   };
 
-  const result = await run({ action: 'legend', legend_action: 'set_color', series_index: 0, color: '#ff3366' });
-  assert.equal(result.charts[0].series[0].color, '#ff3366');
-  assert.deepEqual(calls, [['show', '#1f77b4'], ['render', '#1f77b4ff'], ['apply', '#ff3366ff'], ['hide']]);
+  Panel.FTheme = { ColorWay: ['#1f77b4'] };
+  Panel.OnTraceColorReset = () => { trace.marker.color = '#1f77b4'; };
+  const legend = { action: 'legend', series_index: 0 };
+  const result = await run({ ...legend, legend_action: 'set_color', color: '#ff00aa' });
+  assert.equal(result.charts[0].series[0].color, '#ff00aa');
+  assert.deepEqual(calls, [['show', '#1f77b4'], ['render', '#1f77b4ff'], ['apply', '#ff00aaff'], ['hide']]);
+  const reset = await run({ ...legend, legend_action: 'reset_color' });
+  assert.equal(reset.charts[0].series[0].color, '#1f77b4');
 });
 
 test('Cube chart legend keeps the chart API fallback for series colors', async () => {
@@ -943,8 +1040,9 @@ test('Cube chart add, configure and read use Studio boolean DragMode', async () 
   assert.deepEqual(writes, [['DragMode', true], ['DragMode', false]]);
 });
 
-test('Cube chart configure disables and re-enables the native tooltip', async () => {
-  const { run, charts, fields } = createCubeChartsFixture();
+test('Cube chart tooltip mode changes Plotly and the visible tooltip without reopening', async () => {
+  const { run, charts, fields, globals, base, root, addElement } = createCubeChartsFixture();
+  Object.assign(globals, { innerWidth: 500, innerHeight: 400 });
   await run({ action: 'add' });
   const { Chart, Panel } = charts[0];
   Chart.set_TooltipMode = mode => { fields.TooltipMode = mode; };
@@ -954,12 +1052,54 @@ test('Cube chart configure disables and re-enables the native tooltip', async ()
     calls.push([disabled, Panel.FState.TooltipMode]);
   };
 
-  const off = await run({ action: 'configure', tooltip_mode: 'none' });
-  assert.equal(off.charts[0].tooltip_mode, 'none');
-  assert.equal(Panel.FState.TooltipMode, 2);
-  const on = await run({ action: 'configure', tooltip_mode: 'group' });
-  assert.equal(on.charts[0].tooltip_mode, 'group');
-  assert.deepEqual(calls, [[false, 2], [false, 0]]);
+  const toggle = addElement(root, 'button');
+  toggle.rect = { x: 110, y: 38, width: 25, height: 10 };
+  base.Items.btnChartToggle = { el: { dom: toggle } };
+  const plot = addElement(Panel.el.dom, 'div', { className: 'js-plotly-plot' });
+  plot.rect = { ...plot.rect, left: plot.rect.x, top: plot.rect.y };
+  plot._fullData = [{ y: [12] }, { y: [9] }];
+  const axis = { _offset: 0, _length: 28, d2p: () => 10 };
+  plot._fullLayout = { xaxis: axis, yaxis: axis, hovermode: 'closest' };
+  const tip = addElement(Panel.el.dom, 'div', { className: 'bg-plotly-tooltip' });
+  tip.rect = { left: 250, top: 21, right: 310, bottom: 33, x: 250, y: 21, width: 60, height: 12 };
+  tip.style.display = 'none';
+  const content = addElement(tip, 'div', { className: 'bg-viewers-cube-chart-tooltip' });
+  content.rect = { ...tip.rect };
+  Panel.FTooltip = { FPanel: { el: { dom: tip } } };
+  let redraw = true;
+  globals.Plotly = {
+    relayout(target, { hovermode }) {
+      assert.equal(target, plot);
+      if (redraw) target._fullLayout.hovermode = hovermode;
+    },
+  };
+
+  for (const [mode, hovermode, text] of [
+    ['group', 'x unified', 'North A 12 B 9'],
+    ['single', 'closest', 'A 12'],
+    ['none', false, undefined],
+    ['group', 'x unified', 'North A 12 B 9'],
+  ]) {
+    const result = await run({ action: 'configure', tooltip_mode: mode });
+    assert.equal(result.charts[0].tooltip_mode, mode);
+    assert.equal(plot._fullLayout.hovermode, hovermode);
+    const hover = await run({ action: 'interact', interaction: 'hover_tooltip', series_index: 0, point_index: 0 }, {
+      move(x) {
+        const current = plot._fullLayout.hovermode;
+        tip.style.display = x < 110 && current ? '' : 'none';
+        content.textContent = current === 'x unified' ? 'A 12 B 9' : 'A 12';
+        tip.textContent = 'North ' + content.textContent;
+      },
+    });
+    assert.equal(hover.tooltip_visible, mode !== 'none');
+    assert.equal(hover.tooltip_text, text);
+  }
+  assert.deepEqual(calls, [[false, 0], [false, 1], [true, 2], [false, 0]]);
+
+  redraw = false;
+  const stale = await run({ action: 'configure', tooltip_mode: 'single' }, { rawReceipt: true });
+  assert.equal(stale.status, 'AMBIGUOUS');
+  assert.equal(stale.error.code, 'CUBE_RESULT_UNCONFIRMED');
 });
 
 test('Cube chart add waits out a loading mask before applying the title once', async () => {

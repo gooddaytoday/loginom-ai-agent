@@ -1,6 +1,6 @@
 # Embedded Cube charts
 
-Use `dock_visualizer_cube_charts` on an existing Cube in a writable prepared Studio 7.4.2 scenario. Supply `operation_id`, `document_id`, `workflow_id`, `node_id` and the active tabular `output_port` (for example `Output_Data-0`). Supply `view_guid` if the output has multiple Cube cards. Use Cube layout to create or populate a Cube before opening its charts.
+Use `dock_visualizer_cube_charts` on an existing Cube in a writable prepared Studio 7.4.2 scenario. Supply `operation_id`, `document_id`, `workflow_id`, `node_id` and the active tabular `output_port` (for example `Output_Data-0`). Supply `view_guid` if the output has multiple Cube cards. Use `dock_visualizer_cube_layout` to create or configure a Cube with both row and column dimensions.
 
 Select a chart with either zero-based `chart_index` (0–2) or exact `chart_title`. Most operations infer the target when only one chart exists. `read` without a selector lists all charts. `toggle` without a selector applies to all charts.
 
@@ -17,7 +17,7 @@ Select a chart with either zero-based `chart_index` (0–2) or exact `chart_titl
 | `interact` | Requires `interaction`. See below. |
 | `export` | `format: png/jpg/jpeg/pdf/svg` (`jpeg` is normalized to `jpg`), optional `file_name` using 1–64 ASCII letters, digits, dots, underscores or hyphens, with no leading dot or consecutive dots. |
 
-For `configure`, set `chart_type: lines/area/spline/columns/area_spline/scatter`, `series_position: columns/rows`, `show_totals` or `show_sublevels` (booleans), `facts` (up to 100 unique technical names), `tooltip_mode: group/single/none`, or `drag_mode: zoom/pan`. Use `limits: { series, points }` with one or both integer values in 1–1000. Both values are checked before opening Studio, so rejecting one leaves both settings intact. When a chart reports that its data exceed a limit, read `truncated_series`, `truncated_points` and the Studio `warning` in that chart's receipt.
+For `configure`, set `chart_type: lines/area/spline/columns/area_spline/scatter`, `series_position: columns/rows`, `show_totals` or `show_sublevels` (booleans), `facts` (up to 100 unique technical names, or `[]` to remove all chart facts), `tooltip_mode` (`group` shares a tooltip across all series at X, `single` shows one point, and `none` disables it), or `drag_mode: zoom/pan`. Use `limits: { series, points }` with one or both integer values in 1–1000. Both values are checked before opening Studio, so rejecting one leaves both settings intact. When a chart reports that its data exceed a limit, read `truncated_series`, `truncated_points` and the Studio `warning` in that chart's receipt.
 
 For `interact`:
 

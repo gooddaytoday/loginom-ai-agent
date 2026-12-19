@@ -344,7 +344,8 @@ async function runCubeCharts(page, task, runtime, poll, evaluate, surface, open,
       document_id: q.document_id, workflow_id: q.workflow_id, node_id: q.node_id, output_port: q.output_port,
       port_guid: port, view_guid: view, returned_to_scenario: q.return_to_scenario, action: q.action,
       ...(q.action !== 'delete' && index !== undefined ? { chart_index: index } : {}),
-      ...after, ...(q.action === 'interact' && axis_ranges ? { axis_ranges } : {}), ...extra,
+      ...after, charts: after.charts.map(({ verification, ...chart }) => chart),
+      ...(q.action === 'interact' && axis_ranges ? { axis_ranges } : {}), ...extra,
     }, true, extra.export ? 'downloaded' : 'verified');
     return bound(success, output => {
       const largest = output.charts.reduce((a, b) => a?.series?.length >= b.series.length ? a : b, null);
@@ -362,7 +363,9 @@ async function runCubeCharts(page, task, runtime, poll, evaluate, surface, open,
       if (q.action === 'toggle') return (index === undefined ? state.charts : [selected]).every(item => item?.expanded === q.expanded);
       if (q.action === 'configure') return ['chart_type', 'series_position', 'show_totals', 'show_sublevels', 'tooltip_mode', 'drag_mode']
         .every(field => q[field] === undefined || q[field] === selected?.[field]) &&
-        Object.entries(q.limits ?? {}).every(([field, value]) => selected?.limits[field] === value);
+        Object.entries(q.limits ?? {}).every(([field, value]) => selected?.limits[field] === value) &&
+        (q.tooltip_mode === undefined || selected?.verification.tooltipSynced) &&
+        (q.facts === undefined || selected?.verification.factsMatch && (q.facts.length > 0 || selected.series_total === 0));
       if (q.action === 'legend' && q.legend_action === 'set_color') {
         return selected?.series[q.series_index]?.color === q.color.toLowerCase();
       }
@@ -372,15 +375,25 @@ async function runCubeCharts(page, task, runtime, poll, evaluate, surface, open,
       if (q.action === 'interact') {
         const axes = selected?.axis_ranges;
         if (!axes) return false;
-        const previous = before.charts[index].axis_ranges;
-        const same = (values, expected) => values.every((n, i) =>
+        const previous = before.charts[index];
+        const same = (values, expected) => Array.isArray(values) && values.length === expected.length && values.every((n, i) =>
           Math.abs(n - expected[i]) < 1e-8 * Math.max(1, Math.abs(n)));
         if (q.axis_ranges) return ['x', 'y'].every(axis => same(axes[axis], q.axis_ranges[axis]));
-        if (q.interaction === 'reset_y') return same(axes.x, previous.x);
+        if (q.interaction === 'reset_y' || q.interaction === 'reset_zoom') {
+          const current = selected.verification;
+          const yReset = current.yAuto || !same(axes.y, previous.axis_ranges.y) ||
+            (previous.verification.nativeAxes && previous.verification.valueAxisReset);
+          if (!yReset || (current.nativeAxes && !current.valueAxisReset)) return false;
+          if (q.interaction === 'reset_y') return same(axes.x, previous.axis_ranges.x);
+          if (Array.isArray(current.defaultDotRange)) {
+            return same(current.dotRange, current.defaultDotRange) && same(axes.x, current.defaultDotRange);
+          }
+          return !current.nativeAxes && (current.xAuto || !same(axes.x, previous.axis_ranges.x));
+        }
         if (q.interaction === 'zoom_in' || q.interaction === 'zoom_out') {
           const proportion = q.interaction === 'zoom_in' ? 0.5 : 2;
           const span = range => range[1] - range[0];
-          return ['x', 'y'].every(axis => same([span(axes[axis])], [span(previous[axis]) * proportion]));
+          return ['x', 'y'].every(axis => same([span(axes[axis])], [span(previous.axis_ranges[axis]) * proportion]));
         }
         return true;
       }
