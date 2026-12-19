@@ -98,15 +98,12 @@ export function xsdSurface(task, runtime, guid, statuses) {
     const gridEl = within(uncoveredWizard, 'grdXsdFiles'), gridView = within(uncoveredWizard, 'grdXsdFiles;tbl');
     const nativeView = ui.native(gridView), gridCmp = ui.native(gridEl);
     const grid = gridCmp?.getStore ? gridCmp : nativeView?.ownerGrid ?? nativeView;
-    let quiet = !blocked && !picker;
-    if (uncoveredWizard) {
-      const nativeWizard = ui.native(wizard), activeWizard = view?.FActiveWizard;
-      const scopes = [view, view?.FView, view?.View, view?.GetUserFormView?.(), activeWizard,
-        activeWizard?.View, activeWizard?.GetUserFormView?.(), view?.FChildWizard, nativeWizard];
-      // Studio can defer toolbar updates on the same queue without showing a mask.
-      for (let owner = grid; owner && owner !== nativeWizard; owner = owner.ownerCt) scopes.push(owner);
-      quiet = lockQueueIdle(scopes);
-    }
+    const activeWizard = view?.FActiveWizard, nativeWizard = ui.native(wizard);
+    const wizardScopes = wizard ? [controller, view, view?.FView, view?.View, view?.GetUserFormView?.(), activeWizard,
+      activeWizard?.View, activeWizard?.GetUserFormView?.(), view?.FChildWizard, nativeWizard] : [];
+    // Studio can defer toolbar updates on the same queue without showing a mask.
+    for (let owner = grid; owner && owner !== nativeWizard; owner = owner.ownerCt) wizardScopes.push(owner);
+    const quiet = !blocked && !picker && lockQueueIdle(wizardScopes);
     const allowed = dialog => {
       const classified = ui.classifyOverlays({ ownedWizard: wizard ?? root, expectedModal: dialog });
       return !classified.menus.length && classified.blockingMasks.every(mask =>
@@ -127,25 +124,34 @@ export function xsdSurface(task, runtime, guid, statuses) {
     const duplicateMessage = boxOwned && armed('fileSubmit') && box === error && (
       errorInstance.FMessages?.el?.dom?.textContent?.trim() || box.promptContainer?.el?.dom?.textContent?.trim() ||
       box.msg?.el?.dom?.textContent?.trim() || boxEl.textContent?.trim());
-    const duplicate = /^Файл с именем "(.+)" не может быть добавлен,\s*вероятно он уже есть в списке[.!]?$/
-      .test(duplicateMessage ?? '');
+    const duplicatePath = /^Файл с именем "(.+)" не может быть добавлен,\s*вероятно он уже есть в списке[.!]?$/
+      .exec(duplicateMessage ?? '')?.[1];
+    const duplicate = duplicatePath?.replaceAll('\\', '/') === submission?.expectedFile && Boolean(duplicatePath);
     const passed = boxOwned && armed('test') && box === normal &&
       ['Тестирование соединения', 'Loginom ' + task.build].includes(title) &&
       message === 'Тестирование соединения прошло успешно';
     let failed = false;
-    if (boxOwned && box === error && (!activeWindow || activeWindow === error) &&
+    if (boxOwned && box === error && activeWindow === error && ui.visible(boxEl) &&
         (armed('test') || armed('connect') || armed('disconnect')) && typeof title === 'string' &&
         title.trim() && message && targets.length && targets === submission.targets) {
       const records = inventory(listView);
       if (records) {
         const entries = await Promise.all(records.map(async record => ({ record, id: await id(record.data?.Data) })));
         const observed = targets.map(id => entries.find(entry => entry.id === id)?.record);
+        const errors = observed.filter(record => statuses[record?.data?.ConnectionStatus] === 'error');
+        const currentErrors = errors.length > 0 && errors.every(record => {
+          const index = observed.indexOf(record);
+          const before = submission.prior.get(targets[index]);
+          return before && (before.status !== record.data.ConnectionStatus ||
+            before.record !== record || before.generation !== record.generation);
+        });
         const chosen = selected(listView.ListView);
         const currentRecords = inventory(listView);
         failed = stable() && error.el?.dom === boxEl && box.cfg !== submission.error &&
+          wm.getActive?.() === error && ui.visible(boxEl) && allowed(boxEl) &&
           currentRecords?.length === records.length && records.every((record, i) => currentRecords[i] === record) &&
           observed.every(Boolean) &&
-          observed.some(record => statuses[record.data.ConnectionStatus] === 'error') &&
+          currentErrors &&
           (submission.fromWizard || (chosen.length === observed.length && observed.every(record => chosen.includes(record))));
       }
     }
@@ -160,8 +166,9 @@ export function xsdSurface(task, runtime, guid, statuses) {
     if (phase === 'quiet') {
       if (value !== 'list') return quiet;
       if (!quiet || where !== 'list' || !ui.visible(root)) return false;
-      const scopes = [current, view, view.FView, view.ListView, ui.native(root)];
-      return lockQueueIdle(scopes) && scopes.every(scope => !scope?.FRunning);
+      const scopes = [current, controller, view, view.FView, view.ListView, ui.native(root),
+        ...(submission?.wizardScopes ?? [])];
+      return Boolean(inventory(view)) && lockQueueIdle(scopes) && scopes.every(scope => !scope?.FRunning);
     }
     if (phase === 'consumers' && where === 'scenario' && !blocked) {
       const nodes = view?.FDiagram?.FNodes?.FCollection;
@@ -175,28 +182,43 @@ export function xsdSurface(task, runtime, guid, statuses) {
         || (typeof app.WorkFlowTreeNode === 'function' && item instanceof app.WorkFlowTreeNode));
       const ids = await Promise.all(observedNodes.map(async node => {
         try {
-          const data = await node.GetData?.() ?? node.data;
-          let source = await (data?.SourceNode ?? node.data?.SourceNode ?? node.SourceNode);
+          const nativeData = await node.data;
+          const data = (await node.GetData?.()) ?? nativeData;
+          let source = (await data?.SourceNode) ?? (await nativeData?.SourceNode) ?? (await node.SourceNode);
+          let reference;
           if (source == null) {
-            const component = await data?.Component;
+            const component = (await data?.Component) ?? (await nativeData?.Component);
             if (component) {
               ui.need(globalThis.bg.IBGReferenceNodeComponent && typeof globalThis.safeCast === 'function',
                 'Reference lookup unavailable');
-              const reference = await globalThis.safeCast(component, globalThis.bg.IBGReferenceNodeComponent);
-              if (reference) {
-                source = await (await reference.Engine)?.ReferencedNode;
-                if (source == null) incomplete = true;
-              }
+              reference = await globalThis.safeCast(component, globalThis.bg.IBGReferenceNodeComponent);
+              if (reference) source = await (await reference.Engine)?.ReferencedNode;
             }
           }
-          const port = await (node.GetInheritanceInputPort?.() ?? data?.GetInheritanceInputPort?.());
-          const link = await port?.InputLink;
-          const sourcePort = await link?.SourcePort;
-          const sourceParent = await sourcePort?.Parent;
-          const inherited = await sourceParent?.ParentNode;
-          const sourceId = await id(source), inheritedId = await id(inherited);
-          if ((source != null ? !sourceId : !data) || (link != null && !inheritedId)) incomplete = true;
-          return [sourceId, inheritedId].filter(Boolean);
+          const sourceId = await id(source);
+          if (!data || (source != null && !sourceId)) incomplete = true;
+          const dependencyIds = [sourceId];
+          let linkedReference = false;
+          for (const method of ['GetInheritanceInputPort', 'GetReferenceInputPort']) {
+            const port = (await node[method]?.()) ?? (await data?.[method]?.()) ??
+              (nativeData !== data ? await nativeData?.[method]?.() : null);
+            if (!port) continue;
+            const modelPort = (await port.GetData?.()) ?? (await port.data) ?? port;
+            if (!('InputLink' in modelPort)) {
+              incomplete = true;
+              continue;
+            }
+            const link = await modelPort.InputLink;
+            if (link == null) continue;
+            const sourcePort = await link.SourcePort;
+            const parent = await sourcePort?.Parent;
+            const linkedId = await id(await parent?.ParentNode);
+            if (!linkedId) incomplete = true;
+            if (method === 'GetReferenceInputPort' && linkedId) linkedReference = true;
+            dependencyIds.push(linkedId);
+          }
+          if (reference && !sourceId && !linkedReference) incomplete = true;
+          return dependencyIds.filter(Boolean);
         } catch {
           incomplete = true;
           return [];
@@ -207,14 +229,28 @@ export function xsdSurface(task, runtime, guid, statuses) {
     }
     if (phase === 'targets') { targets = value; return true; }
     if (phase === 'arm') {
-      submission = { operation: value, normal: normal?.cfg, error: error?.cfg, targets, fromWizard: where === 'wizard' };
+      const [operation, expectedFile] = Array.isArray(value) ? value : [value];
+      const prior = new Map();
+      if (['test', 'connect', 'disconnect'].includes(operation)) {
+        const records = inventory(listView) ?? [];
+        const entries = await Promise.all(records.map(async record => [await id(record.data?.Data), {
+          record, status: record.data.ConnectionStatus, generation: record.generation,
+        }]));
+        for (const [connection, row] of entries) if (targets.includes(connection)) prior.set(connection, row);
+        const currentRecords = inventory(listView);
+        ui.need(stable() && prior.size === targets.length && currentRecords?.length === records.length &&
+          records.every((record, i) => currentRecords[i] === record), 'XSD lifecycle targets changed before submission');
+      }
+      submission = { operation, expectedFile, normal: normal?.cfg, error: error?.cfg, targets, prior,
+        fromWizard: where === 'wizard', wizardScopes: operation === 'connect' ? wizardScopes : [] };
       return true;
     }
     if (phase === 'result' && (passed || failed)) return { passed: Boolean(passed), message };
-    if (phase === 'duplicateMessage' && duplicate) return duplicateMessage;
+    if (phase === 'duplicatePath' && duplicate) return duplicatePath;
     if (phase === 'picker') return Boolean(pickerOwned && !boxEl && allowed(picker));
 
     const inPicker = pickerOwned && !boxEl && allowed(picker);
+    if (phase === 'pickerDirectory') return inPicker ? fileForm.FFilePath ?? null : null;
     const wizardReady = wizard && quiet;
     const field = name => fileFields.includes(name) && inPicker ? ui.native(within(picker, name))
       : wizardFields.includes(name) && wizardReady ? ui.native(within(wizard, name)) : null;
@@ -379,7 +415,7 @@ export function xsdSurface(task, runtime, guid, statuses) {
       ? targets.filter(id => chosen.includes(id)) : null;
     if (phase !== 'control') return null;
     if (command === 'answer' && boxOwned && armed('delete') && box === normal && selectionMatches &&
-        title === 'Удаление подключения' && chosen.every((id, i) => id === targets[i]) &&
+        title === 'Удаление подключения' &&
         box.msg?.el?.dom?.textContent?.trim() ===
           'Действительно удалить подключение ' + chosen.map(id => rows.find(row => row.connection_id === id).label).join(', ') + '?') {
       return ['yes', 'no'].includes(name) ? answer(name, name === 'yes' ? 'Удалить' : 'Нет') : null;
@@ -406,7 +442,6 @@ export function xsdSurface(task, runtime, guid, statuses) {
       return selector(ownedRow(render, records[index], root));
     }
     if (command === 'toolbar' && toolbar.includes(name) && selectionMatches) {
-      if (name === 'btnDeleteConnection' && chosen.some((id, i) => id !== targets[i])) return null;
       if (name === 'btnConfigConnection' && !task.parameters.allow_deactivate &&
           rows.some(row => row.active && targets.includes(row.connection_id))) return null;
       const el = exact(listTid + ';tbrActions;' + name);

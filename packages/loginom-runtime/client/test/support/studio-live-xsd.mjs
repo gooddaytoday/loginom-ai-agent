@@ -36,6 +36,30 @@ export async function smokeXsd(first = process.env.STUDIO_XSD_PATH, second = pro
     const group = { connection_ids: [secondCard.connection_id, firstCard.connection_id] };
     const read = await step('read-original', 'read', target, {});
     assert.deepEqual(read.settings.files, files);
+    const packageDirectory = state.package_ref.path?.replace(/[^/]+$/, '');
+    if (files.length && !packageDirectory) {
+      await step('xsd-161-relative-disabled', 'update', { ...target,
+        file_ops: [{ op: 'add', path: first, path_mode: 'relative' }] }, {}, 'XSD_EDIT_UNAVAILABLE');
+      await step('xsd-161-absolute', 'read', target, { settings: read.settings });
+      await step('draft-expression-refused', 'update', { ...target,
+        file_ops: [{ op: 'add', path: '%PackageFilePath%/first.xsd', path_mode: 'absolute' }] }, {},
+      'XSD_EXPRESSION_UNAVAILABLE');
+      await step('draft-original-files-after-refusal', 'read', target, { settings: read.settings });
+    }
+    if (files.length && packageDirectory) {
+      const index = files.findIndex(path => path.startsWith(packageDirectory) &&
+        !path.slice(packageDirectory.length).includes('/'));
+      assert.ok(index >= 0, 'Supply a standalone schema in the saved disposable package directory');
+      const path = '%PackageFilePath%/' + files[index].slice(packageDirectory.length);
+      const expressed = await step('xsd-166-relative-expression', 'update', { ...target,
+        file_ops: [{ op: 'edit', index, path, path_mode: 'relative' }] }, {});
+      const expected = [...files];
+      expected[index] = path;
+      assert.deepEqual(expressed.settings.files, expected);
+      await step('xsd-166-reopen', 'read', target, { settings: expressed.settings });
+      await step('xsd-166-restore', 'update', { ...target,
+        file_ops: [{ op: 'edit', index, ...absoluteFiles[index] }] }, { settings: read.settings });
+    }
     if (files.length) {
       const moved = await step('move-down', 'update', { ...target, file_ops: [{ op: 'move_down', index: 0 }] }, {});
       assert.deepEqual(moved.settings.files, [second, first, ...files.slice(2)]);
@@ -44,7 +68,6 @@ export async function smokeXsd(first = process.env.STUDIO_XSD_PATH, second = pro
       const removed = await step('remove-last-file', 'update', { ...target,
         file_ops: [{ op: 'remove', index: files.length - 1 }] }, {});
       assert.deepEqual(removed.settings.files, moved.settings.files.slice(0, -1));
-      const packageDirectory = state.package_ref.path?.replace(/[^/]+$/, '');
       const nested = files.find(path => packageDirectory && path.startsWith(packageDirectory) &&
         path.slice(packageDirectory.length).includes('/'));
       if (packageDirectory) assert.ok(nested, 'Supply a schema in a subdirectory of the saved QA package');
@@ -80,8 +103,34 @@ export async function smokeXsd(first = process.env.STUDIO_XSD_PATH, second = pro
     assert.ok(connected.cards.every(card => card.active));
     const disconnected = await step('disconnect-both', 'disconnect', group, {});
     assert.ok(disconnected.cards.every(card => !card.active));
+    if (files.length) {
+      const missing = first.replace(/[^/]+$/, 'missing-directory/schema.xsd');
+      const makeMissing = async id => {
+        const card = await step(id, 'create', { settings: { files: [{ path: missing, path_mode: 'absolute' }] } }, {});
+        return { connection_id: card.connection_id };
+      };
+      const missingTest = await makeMissing('create-missing-test');
+      await step('xsd-72-unchecked', 'connect', { ...missingTest, from_wizard: true },
+        { status: 'untested', active: false });
+      const testFailed = await step('test-missing-file', 'test',
+        { connection_ids: [missingTest.connection_id, firstCard.connection_id] }, { test_passed: false });
+      assert.deepEqual(testFailed.cards.map(card => card.status), ['error', 'off']);
+      assert.ok(testFailed.diagnostic && !testFailed.diagnostic.includes(missing));
+      await step('delete-missing-test', 'delete', { ...missingTest, confirm_delete: true }, { deleted: true });
+      const missingConnect = await makeMissing('create-missing-connect');
+      const mixedGroup = { connection_ids: [missingConnect.connection_id, firstCard.connection_id] };
+      const partial = await step('partial-connect', 'connect', mixedGroup, {});
+      assert.deepEqual(partial.cards.map(card => card.status), ['error', 'on']);
+      assert.ok(partial.diagnostic && !partial.diagnostic.includes(missing));
+      const off = await step('disconnect-with-error-card', 'disconnect', mixedGroup, {});
+      assert.deepEqual(off.cards.map(card => card.status), ['error', 'off']);
+      await step('delete-missing-connect', 'delete', { ...missingConnect, confirm_delete: true }, { deleted: true });
+    }
     const singleLabel = await step('reset-one-label', 'reset_labels', { connection_ids: [secondCard.connection_id] }, {});
     assert.equal(singleLabel.cards[0].generated_title, true);
+    const mixedLabels = await step('reset-mixed-labels', 'reset_labels', group, {});
+    assert.ok(mixedLabels.cards.every(card => card.generated_title));
+    await step('restore-first-manual-label', 'update', { ...target, settings: { title: 'XSD smoke' } }, { label: 'XSD smoke' });
     await step('restore-manual-label', 'update', { connection_id: secondCard.connection_id,
       settings: { title: 'XSD empty' } }, { label: 'XSD empty' });
     const labels = await step('reset-both-labels', 'reset_labels', group, {});

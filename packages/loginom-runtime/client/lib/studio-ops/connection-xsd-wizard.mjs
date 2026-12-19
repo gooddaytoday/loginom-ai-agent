@@ -47,14 +47,15 @@ function externalPath(value) {
 }
 
 function redactDiagnostic(message, paths, redact) {
-  const sanitized = paths.filter(Boolean).sort((a, b) => b.length - a.length)
-    .reduce((text, path) => text.replaceAll(path, '[путь]'), message)
+  const sanitized = message
     .replace(/[a-z][a-z0-9+.-]*:\/\/[^\s"'<>;,()]+/gi, '[путь]')
     .replace(/["'«][^"'»\r\n]*[/\\][^"'»\r\n]*["'»]/g, '[путь]')
-    .replace(/(?:[a-z]:[/\\]|[/\\]{1,2})[^"'<>;,()\r\n]*?\.(?:xsd|xml|txt)\b/gi, '[путь]')
-    .replace(/(?:[a-z]:[/\\]|[/\\]{1,2})[^\s"'<>;,()]+/gi, '[путь]')
+    .replace(/(?<![\p{L}\p{N}_.%~-])(?:[a-z]:[/\\]|[/\\]{1,2})[^"'<>;,()\r\n]*?\.(?:xsd|xml|txt)\b/giu, '[путь]')
+    .replace(/(?:[a-z]:[/\\]|[\p{L}\p{N}_.%~-]+[/\\]|[/\\]{1,2})[^\s"'<>;,()]+/giu, '[путь]')
     .trim();
-  return redact(sanitized).slice(0, 2048);
+  const scrubbed = paths.filter(Boolean).sort((a, b) => b.length - a.length)
+    .reduce((text, path) => text.replaceAll(path, '[путь]'), sanitized);
+  return redact(scrubbed).slice(0, 2048);
 }
 
 export const connectionXsdWizardOp = {
@@ -123,22 +124,31 @@ export const connectionXsdWizardOp = {
     const ids = p.connection_ids?.map(xsdGuid) ?? (p.connection_id ? [xsdGuid(p.connection_id)] : null);
     const cards = o.cards ?? (o.connection_id ? [o] : []);
     const actual = cards.map(card => card.connection_id);
+    const hasError = cards.some(card => card.status === 'error');
+    const hasDiagnostic = typeof o.diagnostic === 'string' && o.diagnostic.trim().length > 0;
     if (o.document_id !== p.document_id || o.workflow_id !== p.workflow_id || o.action !== p.action ||
         (ids && JSON.stringify(ids) !== JSON.stringify(actual)) ||
         cards.some(card => card.active !== (card.status === 'on')) ||
-        (p.action === 'connect' && (!cards.length ||
-          (!p.from_wizard && o.diagnostic === undefined && cards.some(card => !card.active)))) ||
+        (o.cards && (cards.length === 1 ? o.connection_id !== cards[0].connection_id ||
+          o.active !== cards[0].active || o.status !== cards[0].status : o.connection_id !== undefined)) ||
+        (o.diagnostic !== undefined && (!hasDiagnostic || !hasError || !['test', 'connect', 'disconnect'].includes(p.action))) ||
+        (p.action === 'test' && (!cards.length || o.test_passed !== !hasError ||
+          cards.some(card => !card.active && !['off', 'error'].includes(card.status)))) ||
+        (p.action === 'connect' && (!cards.length || hasDiagnostic !== hasError ||
+          cards.some(card => !card.active && card.status !== 'error' &&
+            !(p.from_wizard && cards.length === 1 && card.status === 'untested')))) ||
+        (p.action === 'disconnect' && (!cards.length || cards.some(card => card.active))) ||
         Boolean(o.settings) !== ['create', 'read', 'update', 'cancel'].includes(p.action) ||
         Boolean(o.enabled) !== (p.action === 'read') || (typeof o.test_passed === 'boolean') !== (p.action === 'test')) {
       throw Error('XSD receipt differs from the admitted action');
     }
   },
   redactForLog(outcome) {
-    const hidden = new Set(['label', 'title', 'comment', 'files', 'diagnostic']);
+    const hidden = new Set(['label', 'title', 'comment', 'files', 'diagnostic', 'packagePath']);
     const strip = value => Array.isArray(value) ? value.map(strip) : value && typeof value === 'object'
       ? Object.fromEntries(Object.entries(value).filter(([key]) => !hidden.has(key)).map(([key, item]) => [key, strip(item)]))
       : value;
-    return outcome.output ? { ...outcome, output: strip(outcome.output) } : outcome;
+    return strip(outcome);
   },
   uncertainCode: 'XSD_UNCONFIRMED',
   inspectInstruction: 'Inspect the original operation_id and prepared module before retrying.',
@@ -255,50 +265,76 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
     const priorMode = await field('cbbPathKind');
     const priorAdjusted = await field('edtAdjustedFileName');
     const mode = op.path_mode ? (op.path_mode === 'absolute' ? 0 : 1) : priorMode;
+    const requested = slash(op.path);
+    const expression = /%[^%/]+%/.test(requested);
+    const unavailable = expression && (!task.packagePath || mode !== 1);
+    const cancelPicker = async () => {
+      await gesture('fileCancel');
+      await state('wizard');
+      await wait(async () => same(await currentFiles(), before));
+    };
+    if (unavailable) {
+      await cancelPicker();
+      if (op.cancel) return op.index;
+      refuse('XSD_EXPRESSION_UNAVAILABLE');
+    }
     if (mode !== priorMode) {
       await edit('cbbPathKind', mode, mode === 0 ? 'Абсолютный' : 'Относительный');
     }
     if (op.path !== priorFile) await edit('edtFileName', op.path);
     const unchanged = op.path === priorFile && mode === priorMode;
-    const existing = unchanged && reuseFrom !== undefined ? before.indexOf(priorAdjusted, reuseFrom) : -1;
-    if (op.cancel || existing !== -1 || (unchanged && op.op === 'edit' && before[op.index] === priorAdjusted)) {
-      await gesture('fileCancel');
-      await state('wizard');
-      await wait(async () => same(await currentFiles(), before));
+    const pickerDirectory = async () => {
+      const directory = await dispatch('pickerDirectory');
+      return typeof directory === 'string' ? slash(directory).replace(/\/$/, '') : null;
+    };
+    const exactExpression = async path => path === requested &&
+      await pickerDirectory() === slash(task.packagePath).replace(/\/[^/]*$/, '');
+    const canReuse = unchanged && (!expression ||
+      typeof priorAdjusted === 'string' && await exactExpression(slash(priorAdjusted)));
+    const existing = canReuse && reuseFrom !== undefined ? before.indexOf(priorAdjusted, reuseFrom) : -1;
+    if (op.cancel || existing !== -1 || (canReuse && op.op === 'edit' && before[op.index] === priorAdjusted)) {
+      await cancelPicker();
       return existing === -1 ? op.index : existing;
     }
-    const requested = slash(op.path);
-    const expression = /%[^%/]+%/.test(requested);
     const previewSettledAfter = Date.now() + 800;
     const expected = absolute(requested) && !expression ? (mode === 0 ? requested : relativeToPackage(requested))
       : await wait(async () => {
         const preview = await field('edtAdjustedFileName');
-        if (typeof preview !== 'string' || !preview.trim()) return null;
-        const path = slash(preview);
+        const path = typeof preview === 'string' ? slash(preview) : '';
         if (external(path)) refuse('XSD_EXTERNAL_PATH_BLOCKED');
-        const suffix = expression ? requested.replace(/^%PackageFilePath%\//i, '') : requested.replace(/^\.\//, '');
+        if (expression) {
+          if (await exactExpression(path)) return path;
+          return Date.now() >= previewSettledAfter && 'expression-unavailable';
+        }
+        if (!path.trim()) return null;
+        const suffix = requested.replace(/^\.\//, '');
         if (!unchanged && preview === priorAdjusted) {
-          // Give Studio time to recalculate if it opened the picker in a different directory.
-          const sameFile = op.op === 'edit' && mode === 0 && !expression && !suffix.includes('/') &&
-            before[op.index] === preview && path.endsWith('/' + suffix);
+          // A stale preview can look like the same file when Studio opens a different directory.
+          const directory = await pickerDirectory();
+          const full = directory === null ? null : directory + '/' + suffix;
+          const sameFile = op.op === 'edit' && !suffix.includes('/') &&
+            before[op.index] === preview && full && path === (mode === 0 ? full : relativeToPackage(full));
           if (!sameFile || Date.now() < previewSettledAfter ||
               await field('edtFileName') !== op.path || await field('cbbPathKind') !== mode) return null;
         }
-        if (mode === 0 && expression && path === requested) return path;
         return absolute(path) === (mode === 0) && (path === suffix || path.endsWith('/' + suffix)) ? path : null;
       });
-    await gesture('fileOpen', { arm: 'fileSubmit' });
+    if (expression && expected !== requested) {
+      await cancelPicker();
+      refuse('XSD_EXPRESSION_UNAVAILABLE');
+    }
+    await gesture('fileOpen', { arm: ['fileSubmit', expected] });
     const closeResult = await wait(async () => await control(['answer', 'ok']) ? 'duplicate'
       : await dispatch('where') === 'wizard' && await dispatch('quiet') && 'wizard');
     if (closeResult === 'duplicate') {
-      const message = await dispatch('duplicateMessage');
-      const dupPath = /^Файл с именем "(.+)" не может быть добавлен,\s*вероятно он уже есть в списке[.!]?$/
-        .exec(message ?? '')?.[1];
+      const dupPath = await dispatch('duplicatePath');
       await answer('ok');
       if (await dispatch('picker')) await gesture('fileCancel');
       await state('wizard');
       await wait(async () => same(await currentFiles(), before));
-      const existing = reuseFrom === undefined ? -1 : before.indexOf(dupPath, reuseFrom);
+      if (typeof dupPath !== 'string' || slash(dupPath) !== expected) throw Error('XSD duplicate path changed');
+      const existing = reuseFrom === undefined ? -1 : before.findIndex((path, i) =>
+        i >= reuseFrom && slash(path) === slash(dupPath));
       if (existing !== -1) return existing;
       refuse('XSD_DUPLICATE_PATH');
     }
@@ -358,7 +394,7 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
       for (const [index, file] of wanted.entries()) {
         const before = await currentFiles();
         let found = before.indexOf(file.path, index);
-        if (found === -1 || file.path_mode || file.file_filter) {
+        if (found === -1 || file.path_mode || file.file_filter || /%[^%/]+%/.test(slash(file.path))) {
           const replace = found === -1 && index < before.length &&
             !wanted.slice(index + 1).some(later => later.path === before[index]);
           const editAt = found !== -1 ? found : replace ? index : null;
@@ -425,9 +461,9 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
         if (action === 'reset_labels') {
           await gesture(['row', runIds.at(-1)], { options: { button: 'right' }, arm: 'menu' });
           await gesture('resetLabels', { changes: true });
-          if (runIds.length === 1 && !await dispatch('quiet')) {
+          if (runIds.length === 1 && await wait(async () =>
+            await control('resetMenu') ? 'menu' : await dispatch('quiet', 'list') && 'list') === 'menu') {
             await gesture('resetMenu', { method: 'press', input: 'Escape' });
-            await state('list');
           }
         } else {
           const command = ['toolbar', action === 'test' ? 'btnTestConnection' : 'btnConnect'];
@@ -440,20 +476,19 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
       const result = await poll(page, task.deadline - 8000, async () => {
         const modal = await dispatch('result');
         if (modal) return modal;
-        const inventory = action !== 'test' && await dispatch('where') === 'list' && await dispatch('rows');
+        const inventory = action !== 'test' && await dispatch('quiet', 'list') && await dispatch('rows');
         if (p.from_wizard) {
           const current = inventory ? targetsIn(inventory, runIds)[0] : null;
           if (current?.xsd && current.active) return { passed: true, wizardStatus: current.status };
-          if (!current?.xsd || current.status !== 'untested' || !await dispatch('quiet', 'list')) {
+          if (!current?.xsd || current.status !== 'untested') {
             quietSince = quietRows = undefined;
             return null;
           }
-          if (affected[0].status !== 'untested') return { passed: true, wizardStatus: current.status };
           if (!same(inventory, quietRows)) {
             quietRows = inventory;
             quietSince = Date.now();
           }
-          return Date.now() - quietSince >= 800 ? { passed: true, wizardStatus: current.status } : null;
+          return Date.now() - quietSince >= 1200 ? { passed: true, wizardStatus: current.status } : null;
         }
         if (!inventory) return null;
         const actual = targetsIn(inventory, runIds);
@@ -470,17 +505,22 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
       await state('list');
     }
     const verified = await wait(async () => {
-      const inventory = await rows();
+      if (!await dispatch('quiet', 'list')) return null;
+      const inventory = await dispatch('rows');
+      if (!inventory) return null;
       const now = targetsIn(inventory, ids);
       if (now.some(row => !row?.xsd) || !same(inventory.filter(row => !ids.includes(row.connection_id)),
         initial.filter(row => !ids.includes(row.connection_id)))) return null;
       const settled = action === 'test'
         ? now.every((row, i) => selected[i].active ? row.active : ['off', 'error'].includes(row.status))
-        : action === 'connect' ? now.every(row => row.active || row.status === wizardStatus || diagnostic !== undefined)
-        : action === 'disconnect' ? now.every((row, i) => row.status === (selected[i].active ? 'off' : selected[i].status))
+        : action === 'connect' ? now.every(row => row.active || row.status === wizardStatus ||
+          (row.status === 'error' && Boolean(diagnostic)))
+        : action === 'disconnect' ? now.every((row, i) => row.status === (selected[i].active ? 'off' : selected[i].status) ||
+          (selected[i].active && row.status === 'error' && Boolean(diagnostic)))
         : now.every(row => row.generated_title);
       return settled && now;
     });
+    if (action === 'test') test_passed = test_passed && verified.every(row => row.status !== 'error');
     const cards = verified.map(row => action === 'reset_labels' ? { ...card(row), generated_title: true } : card(row));
     return { ...(cards.length === 1 ? card(verified[0]) : {}), cards,
       ...(test_passed === undefined ? {} : { test_passed }), ...(diagnostic === undefined ? {} : { diagnostic }) };
@@ -549,12 +589,13 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
     restoring = true;
     try {
       if (handle) {
+        let rollbackVerified = true;
         if (await control(['answer', 'ok'])) await answer('ok');
         if (await control('fileCancel')) await gesture('fileCancel');
         if (await dispatch('where') === 'wizard') await close();
-        if (failure === 'XSD_DUPLICATE_PATH' && !created && original && await dispatch('where') === 'list') {
+        if (failure && !created && !doneClicked && original && await dispatch('where') === 'list') {
           await open(target.connection_id);
-          if (!same((await snapshot()).settings, original)) throw Error('XSD wizard rollback unconfirmed');
+          rollbackVerified = same((await snapshot()).settings, original);
           await close();
         }
         if (failure && created && !doneClicked && await dispatch('where') === 'list') {
@@ -568,7 +609,7 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
         if (await dispatch('where') === 'list') await module();
         if (await dispatch('where') === 'module') await gesture('scenario', { method: 'dblclick' });
         await state('scenario');
-        clean = true;
+        clean = rollbackVerified;
       }
     } catch {
       clean = false;
