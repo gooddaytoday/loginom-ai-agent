@@ -152,7 +152,26 @@ export async function xsdScenarioSurface(rt,args) {
   };
   const suffix = (root,name)=>root && one(all('[data-tid]',root).filter(element=>tag(element)?.endsWith(';'+name)),name);
   const picker = wizard && state.pickerRequested ? one(exact('OpenDialogForm').filter(visible)) : null;
-  const wizardReady = (dialog=wizard)=>wizard && !classifyOverlays({ownedWizard:wizard,expectedModal:dialog}).hasBlockingOverlay;
+  const wizardUiReady = (dialog=wizard)=>wizard
+    && !classifyOverlays({ownedWizard:wizard,expectedModal:dialog}).hasBlockingOverlay
+    && (dialog!==wizard || [...document.querySelectorAll('[data-tid="OpenDialogForm"]')].every(element=>{
+      const fileForm = native(element);
+      return fileForm?.isVisible?.()===false && globalThis.Ext?.WindowManager?.getActive?.()!==fileForm;
+    }));
+  const wizardGrid = ()=>{
+    const root = suffix(wizard,'grdXsdFiles'), table = native(suffix(root,'tbl'));
+    return table?.ownerGrid??table??native(root);
+  };
+  const lockQueueIdle = scopes=>scopes.every(scope=>!scope || Object.getOwnPropertySymbols(scope)
+    .every(sym=>sym.description!=='LockQueue' || scope[sym]?.IsEmpty!==false));
+  const wizardReady = (grid=wizardGrid())=>{
+    if (!wizardUiReady()) return false;
+    const activeWizard = model?.FActiveWizard, wizardView = native(wizard);
+    const scopes = [model,model?.FView,model?.View,model?.GetUserFormView?.(),activeWizard,
+      activeWizard?.View,activeWizard?.GetUserFormView?.(),model?.FChildWizard,wizardView];
+    for (let owner=grid;owner && owner!==wizardView;owner=owner.ownerCt) scopes.push(owner);
+    return lockQueueIdle(scopes);
+  };
   const field = (root,name)=>native(suffix(root,name));
   const setValue = (component,value)=>{
     if (component?.getValue?.()===value) return;
@@ -203,8 +222,9 @@ export async function xsdScenarioSurface(rt,args) {
     return {menu:state.menuOpened && Boolean(menu())};
   }
   if (step==='settle') {
-    if (picker && wizardReady(picker)) click(suffix(picker,'btnCancel'));
-    if (wizard && !state.wizardExit && wizardReady()) wizardButton('btnClose');
+    if (picker && wizardUiReady(picker)) click(suffix(picker,'btnCancel'));
+    // Discard the uncommitted draft even if the file toolbar queue timed out.
+    if (wizard && !state.wizardExit && wizardUiReady()) wizardButton('btnClose');
     finishClose();
     if (!clear() || !onScenario) return null;
     const palette = state.palette;
@@ -570,7 +590,7 @@ export async function xsdScenarioSurface(rt,args) {
   }
   if (step==='views_return') return returnFromViews();
   if (step==='file_accept') {
-    if (!picker || !wizardReady(picker)) return null;
+    if (!picker || !wizardUiReady(picker)) return null;
     const kind = field(picker,'cbbPathKind'), name = field(picker,'edtFileName');
     if (!kind || !name || !field(picker,'cbxFileType')) return null;
     const mode = args.edit.path_mode==='absolute'?0:1;
@@ -581,7 +601,7 @@ export async function xsdScenarioSurface(rt,args) {
     return click(button);
   }
   if (step==='wizard_button') {
-    need(wizardReady(),'XSD_SCENARIO_UNAVAILABLE');
+    if (!wizardReady()) return null;
     if (args.name==='btnExecute') {
       state.executeBaseline = {
         status:await state.nodeData.Status,
@@ -589,13 +609,13 @@ export async function xsdScenarioSurface(rt,args) {
         errorTime:await lastActivationErrorTime(state.nodeData),
       };
       state.executionSeen = false;
-      need(requireSession({writable:task.writable,allowNested:true}).model===model && wizardReady(),
-        'XSD_SCENARIO_UNAVAILABLE');
+      need(requireSession({writable:task.writable,allowNested:true}).model===model,'XSD_SCENARIO_UNAVAILABLE');
+      if (!wizardReady()) return null;
     }
     return wizardButton(args.name);
   }
   if (step==='wizard_fields') {
-    need(wizardReady(),'XSD_SCENARIO_UNAVAILABLE');
+    if (!wizardReady()) return null;
     const {label_mode,title,comment} = args.settings;
     const mode = label_mode??(title===undefined?undefined:'custom');
     if (mode!==undefined) setValue(field(wizard,'cbxConnectionTitleMode'),mode==='auto');
@@ -604,11 +624,9 @@ export async function xsdScenarioSurface(rt,args) {
     return true;
   }
   if (['wizard_read','file_edit','file_remove_point'].includes(step)) {
-    if (!wizardReady()) return null;
+    const grid = wizardGrid();
+    if (!wizardReady(grid)) return null;
     state.pickerRequested = false;
-    const gridRoot = suffix(wizard,'grdXsdFiles');
-    const table = gridRoot && suffix(gridRoot,'tbl');
-    const grid = native(table)?.ownerGrid??native(table)??native(gridRoot);
     const columns = grid?.getColumnManager?.()?.getColumns?.()??[];
     const column = one(columns.filter(col=>col.itemId==='colFileName' || col.text==='Имя файла'),'XSD filename column');
     const store = grid?.getStore?.();
@@ -649,8 +667,10 @@ export async function xsdScenarioSurface(rt,args) {
       if (op!=='add') {
         const record = items[index], selection = grid.getSelectionModel?.();
         need(record && selection,'XSD_SCENARIO_UNAVAILABLE');
-        selection.select(record);
+        const selected = selection.getSelection();
+        if (selected?.length!==1 || selected[0]!==record) selection.select(record);
         need(selection.getSelection()?.length===1 && selection.getSelection()[0]===record,'XSD_SCENARIO_UNCONFIRMED');
+        if (!wizardReady(grid)) return null;
         if (op==='remove') {
           grid.ensureVisible?.(record,{animate:false});
           const view = grid.getView(), row = view.getNode(record);

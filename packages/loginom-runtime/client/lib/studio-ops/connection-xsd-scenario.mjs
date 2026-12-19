@@ -127,7 +127,7 @@ async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt,pl
     return wait('wizard_read');
   };
   const close = async ()=>{
-    await call('wizard_button',{name:'btnClose'});
+    await wait('wizard_button',{name:'btnClose'});
     await wait('scenario_return');
   };
   try {
@@ -202,14 +202,14 @@ async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt,pl
           data = {node_id,...initial};
         }
         if (action==='view_node') {
-          await call('wizard_button',{name:'btnView'});
+          await wait('wizard_button',{name:'btnView'});
           await wait('views_return');
           await wait('scenario_return');
           data = {node_id,viewed:true};
         }
         if (action==='update_node') {
           const plan = planFiles(initial.settings.files,request,maxFileSteps);
-          await call('wizard_fields',{settings:request.settings??{}});
+          await wait('wizard_fields',{settings:request.settings??{}});
           for (const edit of plan.steps) {
             const point = await wait('file_edit',{edit});
             if (edit.op==='remove') {
@@ -219,13 +219,13 @@ async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt,pl
             } else if (edit.path!==undefined) await wait('file_accept',{edit});
             await wait('wizard_read',{files:edit.expected});
           }
-          if (request.refresh_title) await call('wizard_button',{name:'trg_trgReturnDefaultConnectionTitle'});
+          if (request.refresh_title) await wait('wizard_button',{name:'trg_trgReturnDefaultConnectionTitle'});
           const pending = await wait('wizard_read',{files:plan.files});
           const {files, ...patch} = request.settings??{};
           if (Object.entries(patch).some(([field,value])=>field==='title' && request.refresh_title
             ? false : pending.settings[field]!==value)) throw Error('XSD_SCENARIO_UNCONFIRMED');
           const execute = request.finish==='execute';
-          await call('wizard_button',{name:execute?'btnExecute':'btnDone'});
+          await wait('wizard_button',{name:execute?'btnExecute':'btnDone'});
           const status = await wait('node_status');
           if (!execute) {
             const applied = await open();

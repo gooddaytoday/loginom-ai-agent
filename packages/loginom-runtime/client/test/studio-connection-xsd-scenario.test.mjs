@@ -579,7 +579,7 @@ test('ControlVariables can be shown and linked, and exact XSD removals require t
   assert.ok(ui.nodes.includes(other.node) && ui.nodes.includes(target.node));
 });
 
-function wizard(ui, useBase, onExecute, {hidePicker=false,draftOnly=false}={}) {
+function wizard(ui, useBase, onExecute, {hidePicker=false,draftOnly=false,fileQueue}={}) {
   const xsd = ui.makeNode('derived','derived'), {node,element} = xsd;
   const settings = {label_mode:'auto',title:'Derived schema',comment:'',files:[{path:'base.xsd',path_mode:'relative'}]};
   const scenarioTree = {ParentNode:ui.workflow};
@@ -594,7 +594,7 @@ function wizard(ui, useBase, onExecute, {hidePicker=false,draftOnly=false}={}) {
     node.FPorts[0].FCollection[0].FStatus=0;
     modified=false;
   };
-  const moves = [];
+  const moves = [], ignoredClicks = [];
   function replaceBase(files) {
     base = structuredClone(files);
     modified = true;
@@ -639,6 +639,7 @@ function wizard(ui, useBase, onExecute, {hidePicker=false,draftOnly=false}={}) {
       getView:()=>({getNode:row=>row.el,getRecord:el=>rows.find(row=>row.el===el),
         getCell:(row,column)=>column.itemId==='colRemoveFile'?row.removeCell:null}),
     }});
+    if (fileQueue) ui.components.get(grid.id).ownerCt = {[Symbol('LockQueue')]:fileQueue};
     root.rect = gridRoot.rect = grid.rect = {x:400,y:50,width:300,height:230};
     const head = ui.addElement(grid,'div',{tid:gridRoot.getAttribute('data-tid')+';colFileName',text:'Имя файла',
       className:useBase?'bg-gridheader-icon bg-usebasefilestorage-before':''});
@@ -674,7 +675,10 @@ function wizard(ui, useBase, onExecute, {hidePicker=false,draftOnly=false}={}) {
       });
     }
     const picker = index=>{
-      const dialog = ui.addElement(ui.document.body,'div',{tid:'OpenDialogForm',className:'x-window',ext:{}});
+      const dialog = ui.addElement(ui.document.body,'div',{tid:'OpenDialogForm',className:'x-window',
+        ext:{isVisible:()=>dialog.style.display!=='none'}});
+      const manager = ui.globals.Ext.WindowManager;
+      if (fileQueue) manager.front = ui.components.get(dialog.id);
       const saved = index===undefined?null:draft.files[index];
       const pathKind = field(dialog,'cbbPathKind',draftOnly || saved?.path_mode==='absolute'?0:1);
       const filename = field(dialog,'edtFileName',saved?.path??'');
@@ -690,10 +694,21 @@ function wizard(ui, useBase, onExecute, {hidePicker=false,draftOnly=false}={}) {
         else draft.files[index]=value;
         closePicker();
         sync();
+        if (fileQueue) {
+          fileQueue.IsEmpty = false;
+          if (!hidePicker) manager.front = null;
+        }
       });
       ui.button(dialog,'OpenDialogForm;btnCancel','Отмена',closePicker);
     };
-    const set = (id,text,handler)=>ui.button(root,wizardTid+';'+id,text,handler);
+    const set = (id,text,handler)=>ui.button(root,wizardTid+';'+id,text,()=>{
+      if (fileQueue && ['btnAdd','btnEdit','btnUp','btnDown','btnDone'].includes(id)
+        && (!fileQueue.IsEmpty || ui.globals.Ext.WindowManager.getActive())) {
+        ignoredClicks.push(id);
+        return;
+      }
+      handler();
+    });
     set('btnAdd','Добавить',()=>picker());
     set('btnEdit','Изменить',()=>picker(rows.indexOf(selected)));
     for (const [command,delta] of [['btnUp',-1],['btnDown',1]])
@@ -731,7 +746,7 @@ function wizard(ui, useBase, onExecute, {hidePicker=false,draftOnly=false}={}) {
     assert.equal(type,10);
     showWizard();
   };
-  return {node,settings,replaceBase,moves};
+  return {node,settings,replaceBase,moves,ignoredClicks};
 }
 
 for (const mode of ['file_ops','settings.files']) test(`update_node refuses over 400 steps from ${mode}`,async t=>{
@@ -786,6 +801,41 @@ test('WizrdMCF ignores hidden file pickers when adding and editing again',async 
     {path:'edited.xsd',path_mode:'relative'},{path:'add.xsd',path_mode:'relative'},
   ]);
   assert.equal(ui.document.querySelectorAll('[data-tid="OpenDialogForm"]').filter(el=>el.style.display==='none').length,2);
+});
+
+test('WizrdMCF waits for the file queue and hidden picker between two edits and before Done',async t=>{
+  t.mock.timers.enable({apis:['Date']});
+  const ui = scenario(), fileQueue = {IsEmpty:true};
+  const {settings,ignoredClicks} = wizard(ui,false,undefined,{fileQueue,hidePicker:true});
+  const manager = ui.globals.Ext.WindowManager;
+  ui.page.waitForTimeout = async wait=>{
+    if (!fileQueue.IsEmpty) fileQueue.IsEmpty = true;
+    else if (manager.getActive()?.isVisible()===false) manager.front = null;
+    t.mock.timers.tick(wait);
+  };
+  const additions = ['first.xsd','second.xsd'].map(path=>({path,path_mode:'relative'}));
+  const expected = [...settings.files,...additions];
+  const result = await run(ui,'update_node',{node_id:'derived',
+    file_ops:additions.map(file=>({op:'add',...file}))});
+  assert.deepEqual(ignoredClicks,[]);
+  assert.equal(result.status,'SUCCEEDED');
+  assert.deepEqual(result.output.settings.files,expected);
+  assert.deepEqual(settings.files,expected);
+});
+
+test('WizrdMCF discards the draft when the file queue stays busy through the deadline',async t=>{
+  t.mock.timers.enable({apis:['Date']});
+  const ui = scenario(), fileQueue = {IsEmpty:true};
+  const {settings,ignoredClicks} = wizard(ui,false,undefined,{fileQueue});
+  ui.page.waitForTimeout = async wait=>t.mock.timers.tick(wait);
+  const original = settings.files;
+  const result = await run(ui,'update_node',{node_id:'derived',
+    file_ops:[{op:'add',path:'pending.xsd',path_mode:'relative'}]});
+  assert.partialDeepStrictEqual(result,{status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true});
+  assert.deepEqual(ignoredClicks,[]);
+  assert.strictEqual(settings.files,original);
+  assert.equal(fileQueue.IsEmpty,false);
+  assert.equal(ui.controller.FController,ui.model);
 });
 
 test('WizrdMCF leaves unchanged disabled fields alone on an absolute-path draft',async ()=>{
