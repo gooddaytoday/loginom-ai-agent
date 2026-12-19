@@ -17,6 +17,7 @@ const access = ['private', 'protected', 'internal', 'public'];
 const out = { enum: ['Output_Connection-0', 'Output_Undefined-0'] };
 const consumer = { node_id: id, node_type: { enum: ['imports.database', 'exports.database'] }, label: nullable };
 const card = { connection_id: guid, label: nullable, label_redacted: { const: true }, database: nullable,
+  database_redacted: { const: true }, database_basename: nullable,
   mode_hint: { enum: modes }, generated_title: bool, active: bool, deletable: bool, access_modifier: { enum: access },
   status: { enum: ['untested', 'active', 'inactive', 'error', 'unknown'] } };
 const reference = studioObjectSchema({
@@ -61,7 +62,8 @@ export const connectionSqliteManageOp = {
     action_key: key, revision: '1', capability: key, timeout_ms: 55_000,
     output_schema: studioObjectSchema({
       ...scope, package_saved: { const: false },
-      connections: { type: 'array', maxItems: 200, items: studioObjectSchema(card, Object.keys(card).filter(k => k !== 'label_redacted')) },
+      connections: { type: 'array', maxItems: 200, items: studioObjectSchema(card,
+        Object.keys(card).filter(k => !['label_redacted', 'database_redacted', 'database_basename'].includes(k))) },
       references: array(reference), unconnected_consumers: array(studioObjectSchema(consumer)),
       properties: array(studioObjectSchema({ node_id: id, locale: nullable, binary_unique_string_comparison: { oneOf: [bool, { const: null }] },
         values: array(studioObjectSchema({ name: text, value: nullable })) }, ['node_id'])),
@@ -132,6 +134,7 @@ export const connectionSqliteManageOp = {
 async function runSqliteManagement(page, task, runtime, poll, _evaluate, open, receipt, guid, sensitive, access) {
   const p = task.parameters;
   let handle, changed = false, clean = true, inspectorPending = false, stage = 'prepare';
+  let referenceCleanupComplete = true;
   const need = condition => { if (!condition) throw Error('SQLite management state changed'); };
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const read = (phase, value) => handle.evaluate((dispatch, [phase, value]) => dispatch(phase, value), [phase, value]);
@@ -192,7 +195,7 @@ async function runSqliteManagement(page, task, runtime, poll, _evaluate, open, r
       await restore();
       const query = p.query?.trim().toLowerCase();
       const connections = cards.filter(c => !query || (p.scope !== 'path' && c.label?.toLowerCase().includes(query))
-        || (p.scope !== 'label' && c.database?.toLowerCase().includes(query)));
+        || (p.scope !== 'label' && (c.database ?? c.database_basename)?.toLowerCase().includes(query)));
       return outcome('SUCCEEDED', { connections });
     }
     const moduleLabel = await read('moduleLabel');
@@ -288,12 +291,12 @@ async function runSqliteManagement(page, task, runtime, poll, _evaluate, open, r
     await wait(() => read('points', { target: target.node_id, source: source?.node_id, expected: current }));
     if (!sourceId) {
       stage = 'add_reference';
-      clean = false;
+      referenceCleanupComplete = false;
       changed = true;
       const result = await addReference(page);
       changed = result.effect_possible;
-      clean = result.cleanup_complete;
-      need(result.status === 'SUCCEEDED' && result.output.connection_id === card.connection_id);
+      referenceCleanupComplete = result.cleanup_complete === true;
+      need(result.status === 'SUCCEEDED' && referenceCleanupComplete && result.output.connection_id === card.connection_id);
       current = await ready('graph');
       const newId = result.output.node_id;
       source = current.nodes.find(n => n.node_id === newId && n.sqlite && n.connection_id === card.connection_id && !n.orphaned);
@@ -317,7 +320,15 @@ async function runSqliteManagement(page, task, runtime, poll, _evaluate, open, r
     await page.mouse.down();
     try {
       await page.mouse.move(points.to.x, points.to.y, { steps: 16 });
-      await ready('dropReady');
+      let cursor = points.to;
+      await wait(async () => {
+        const drop = await read('dropReady');
+        if (!drop) return false;
+        if (same(cursor, drop.point)) return drop.ready;
+        cursor = drop.point;
+        await page.mouse.move(cursor.x, cursor.y);
+        return false;
+      });
     } catch (error) {
       await page.mouse.move(points.from.x, points.from.y);
       throw error;
@@ -345,7 +356,7 @@ async function runSqliteManagement(page, task, runtime, poll, _evaluate, open, r
         if (await read('pendingGraphRemoval')) await click('graphConfirm', { answer: 'no' });
         await restore();
         await restoreInspector();
-        clean = true;
+        clean = referenceCleanupComplete;
       } catch { clean = false; }
     }
     return outcome(changed || !clean ? 'AMBIGUOUS' : 'NOT_APPLIED', null,

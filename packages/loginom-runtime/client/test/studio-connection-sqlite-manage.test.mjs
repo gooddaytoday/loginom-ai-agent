@@ -3,6 +3,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { validateActionParameters } from '../lib/action-catalog.mjs';
 import { findStudioOp } from '../lib/studio-ops/registry.mjs';
+import { connectionCardOp } from '../lib/studio-ops/connection-card.mjs';
 import { createStudioFixture } from './support/studio-fixture.mjs';
 
 const request = { operation_id: 'sqlite-test', document_id: 'doc-1', workflow_id: 'wf-1' };
@@ -108,10 +109,14 @@ function studio(options = {}) {
     getRecord: row => records.find(record => tiles.get(record) === row),
     getSelectionModel: () => ({ deselectAll: () => { selected = []; }, select: rows => { selected = [...rows]; } }),
   };
-  globals.bg.ext = { GetStoreSource: store => store, GetSelectedGridRecords: () => selected };
+  const collection = { getRange: () => [...records], getCount: () => records.length };
+  globals.bg.ext = {
+    GetStoreSource: store => options.collection ? collection : store,
+    GetSelectedGridRecords: () => selected,
+  };
 
   const graphNodes = [], graphLinks = [];
-  let cells = [], removeCount = 0, dragTarget, dragSource;
+  let cells = [], removeCount = 0, dragTarget, dragSource, mousePoint, pendingValidation;
   const graph = {
     container: canvas,
     connectionHandler: { marker: {} },
@@ -120,14 +125,16 @@ function studio(options = {}) {
     setSelectionCell: cell => { cells = [cell]; },
     setSelectionCells: next => { cells = next; },
   };
-  model.FDiagram = { FmxGraph: graph, FNodes: { FCollection: graphNodes }, FLinks: { FCollection: graphLinks } };
+  const validationCache = {};
+  model.FDiagram = { FmxGraph: graph, FNodes: { FCollection: graphNodes }, FLinks: { FCollection: graphLinks },
+    FValidatedConnectionsCache: { FCache: validationCache } };
   const makeNode = (id, icon, ports, source, x) => {
     const node = { FGuid: id, FIconCls: icon, FLabel: { FRawValue: id },
       FCell: {}, data: { SourceNode: source } };
     node.FPorts = [{ FCollection: ports.map((port, index) => {
       const drawing = el(canvas, prefix + ';Graph;' + id + ';' + port);
       drawing.rect = { x, y: 250 + index * 30, width: 18, height: 18 };
-      return { parent: node, FCell: { drawing } };
+      return { parent: node, FCell: { id: id + '-' + index, drawing } };
     }) }];
     graphNodes.push(node);
     return node;
@@ -195,17 +202,41 @@ function studio(options = {}) {
       cells = [];
     });
   });
-  const row = el(scenario, 'property-row');
-  const grid = el(scenario, 'property-grid', { className: 'x-property-grid', ext: {
-    getView: () => ({ getNode: () => row }),
-    getStore: () => ({ getRange: () => (cells[0] === input.FCell
-      ? [['Тип запроса', 'Таблица'], ['Пароль', 'example']]
-      : [['Локаль', 'Russian (Russia)'], ['Бинарное сравнение строковых уникальных значений', false]])
-      .map(([name, value]) => ({ data: { name, value } })) }),
-  } });
-  grid.style.display = 'none';
+  const inspectorTid = form + ';PropertyInspector';
+  const inspector = el(scenario, inspectorTid);
+  const grid = el(inspector, inspectorTid + ';trpInspector');
+  const rows = new Map();
+  const property = (name, value) => {
+    const record = {};
+    const row = el(grid, null, { className: 'x-grid-item' });
+    el(row, null, { className: 'x-grid-cell-inner', text: name });
+    el(row, null, { className: 'x-grid-cell-inner', text: value });
+    rows.set(record, row);
+    return record;
+  };
+  let expanded = false, finishExpansion;
+  const branch = Object.assign(property('Узел-ссылка', ''), {
+    isLeaf: () => false,
+    isExpanded: () => expanded,
+    isLoading: () => Boolean(finishExpansion),
+    expand: () => { finishExpansion = () => { expanded = true; }; },
+  });
+  const referenceProperties = [
+    property('Локаль', 'Russian (Russia)'),
+    property('Бинарное сравнение строковых уникальных значений', 'false'),
+  ];
+  const importProperties = [property('Тип запроса', 'Таблица'), property('Пароль', 'example')];
+  const visibleProperties = () => cells[0] === input.FCell ? importProperties
+    : expanded ? [branch, ...referenceProperties] : [branch];
+  const tree = {
+    el: { dom: grid },
+    getView: () => ({ getNode: record => visibleProperties().includes(record) ? rows.get(record) : null }),
+    getStore: () => ({ getRange: visibleProperties }),
+  };
+  el(grid, inspectorTid + ';trpInspector;headercontainer', { ext: { up: () => tree } });
+  inspector.style.display = options.inspectorOpen ? '' : 'none';
   control(scenario, form + ';btnTogglePropInspector', 'Инспектор', () => {
-    grid.style.display = grid.style.display ? '' : 'none';
+    inspector.style.display = inspector.style.display ? '' : 'none';
   });
 
   const page = {
@@ -228,11 +259,30 @@ function studio(options = {}) {
       };
       return { click, dblclick: click };
     },
-    async waitForTimeout(ms) { tick += ms; },
+    async waitForTimeout(ms) {
+      tick += ms;
+      pendingValidation?.();
+      pendingValidation = null;
+      finishExpansion?.();
+      finishExpansion = null;
+    },
     mouse: {
       async move(x, y) {
+        mousePoint = { x, y };
         dragTarget = graphNodes.flatMap(ports).find(p => p.FCell.drawing.contains(document.elementFromPoint(x, y)));
         graph.connectionHandler.marker.validState = { cell: dragTarget?.FCell };
+        if (!graph.isMouseDown || dragTarget === dragSource || !dragTarget) return;
+        const row = validationCache[dragSource.FCell.id] ??= {};
+        const target = dragTarget.FCell;
+        if (row[target.id] === true || pendingValidation) return;
+        if (options.delayedValidation) {
+          pendingValidation = () => {
+            target.drawing.rect.width += 16;
+            row[target.id] = true;
+          };
+        } else {
+          row[target.id] = true;
+        }
       },
       async down() {
         dragSource = dragTarget;
@@ -241,6 +291,9 @@ function studio(options = {}) {
         graph.connectionHandler.previous = { cell: dragSource.FCell };
       },
       async up() {
+        assert.equal(validationCache[dragSource.FCell.id]?.[dragTarget.FCell.id], true, 'native compatibility at release');
+        const { x, y, width, height } = dragTarget.FCell.drawing.rect;
+        assert.deepEqual(mousePoint, { x: x + width / 2, y: y + height / 2 }, 'current target center at release');
         graph.isMouseDown = false;
         graph.connectionHandler.first = null;
         addEdge('replacement-edge', dragSource, dragTarget);
@@ -256,8 +309,9 @@ function studio(options = {}) {
     op().validateReceipt(prepared, result);
     return result;
   };
-  return { run, graphNodes, graphLinks, controller, workflow, grid, original, copy, records, gestures,
-    get selected() { return selected; }, get removeCount() { return removeCount; } };
+  return { run, graphNodes, graphLinks, controller, workflow, inspector, original, copy, records, gestures,
+    get selected() { return selected; }, get removeCount() { return removeCount; },
+    get referencePropertiesVisible() { return expanded; } };
 }
 
 test('complete read-only inventory filters safe paths and duplicate labels, then restores the scenario', async () => {
@@ -277,16 +331,68 @@ test('complete read-only inventory filters safe paths and duplicate labels, then
   assert.equal(partial.controller.Node.data.node, partial.workflow);
 });
 
-test('inspection reads the SQLite reference and import properties and restores the inspector', async () => {
-  const f = studio({ readOnly: true });
-  const result = await f.run({ action: 'inspect_references', include_properties: true });
+test('inventory reads the local Ext collection and rejects incomplete backing stores', async () => {
+  const f = studio({ readOnly: true, collection: true });
+  const result = await f.run({ action: 'list_cards' });
   assert.equal(result.status, 'SUCCEEDED', result.error?.message);
-  assert.deepEqual(result.output.references.find(r => r.node_id === 'ref').consumers.map(n => n.node_id), ['import']);
-  assert.deepEqual(result.output.unconnected_consumers.map(n => n.node_id), ['export']);
-  assert.deepEqual(result.output.properties.find(n => n.node_id === 'ref'),
-    { node_id: 'ref', locale: 'Russian (Russia)', binary_unique_string_comparison: false });
-  assert.deepEqual(result.output.properties.find(n => n.node_id === 'import').values, [{ name: 'Тип запроса', value: 'Таблица' }]);
-  assert.equal(f.grid.style.display, 'none');
+  assert.equal(result.output.connections.length, 3);
+  for (const store of [{ loading: true }, { remoteFilter: true }, { totalCount: 9 }]) {
+    const partial = studio({ collection: true, store });
+    assert.equal((await partial.run({ action: 'list_cards' })).status, 'NOT_APPLIED');
+  }
+});
+
+test('inventory hides personal and OS directories and searches their safe basenames', async () => {
+  const f = studio({ readOnly: true, account: 'analyst' });
+  f.original.data.ConnectionPath = '/ANALYST/private-dir/demo.db';
+  f.copy.data.ConnectionPath = '/home/user/qa/demo.db';
+  for (const scope of ['path', 'everywhere', undefined]) {
+    const result = await f.run({ action: 'list_cards', query: 'demo.DB', ...(scope ? { scope } : {}) });
+    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+    assert.deepEqual(result.output.connections.map(row => row.connection_id), [connectionId, copyId]);
+    for (const row of result.output.connections) {
+      assert.equal(row.mode_hint, 'file');
+      assert.equal(row.database, null);
+      assert.equal(row.database_redacted, true);
+      assert.equal(row.database_basename, 'demo.db');
+    }
+    assert.doesNotMatch(JSON.stringify(result.output), /private-dir|home[/]user/);
+  }
+  const directory = await f.run({ action: 'list_cards', query: 'private-dir', scope: 'path' });
+  assert.deepEqual(directory.output.connections, []);
+  f.copy.data.ConnectionPath = '/home/user/qa/token: example';
+  const all = await f.run({ action: 'list_cards' });
+  const unsafe = all.output.connections.find(row => row.connection_id === copyId);
+  assert.equal(unsafe.mode_hint, 'file');
+  assert.equal(unsafe.database_basename, null);
+  assert.doesNotMatch(JSON.stringify(unsafe), /example/);
+});
+
+test('inventory classifies empty and memory addresses and retains safe relative addresses', async () => {
+  const f = studio({ readOnly: true });
+  f.original.data.ConnectionPath = '  ';
+  f.copy.data.ConnectionPath = ':memory:';
+  f.records[2].data.ConnectionPath = 'Relative folder/demo.db';
+  const result = await f.run({ action: 'list_cards' });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.connections.map(row => [row.database, row.mode_hint]),
+    [['', 'empty'], [':memory:', 'memory'], ['Relative folder/demo.db', 'unknown']]);
+});
+
+test('inspection expands the reference property tree, reads import properties and restores the inspector', async () => {
+  for (const inspectorOpen of [false, true]) {
+    const f = studio({ readOnly: true, inspectorOpen });
+    assert.equal(f.referencePropertiesVisible, false);
+    const result = await f.run({ action: 'inspect_references', include_properties: true });
+    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+    assert.equal(f.referencePropertiesVisible, true);
+    assert.deepEqual(result.output.references.find(r => r.node_id === 'ref').consumers.map(n => n.node_id), ['import']);
+    assert.deepEqual(result.output.unconnected_consumers.map(n => n.node_id), ['export']);
+    assert.deepEqual(result.output.properties.find(n => n.node_id === 'ref'),
+      { node_id: 'ref', locale: 'Russian (Russia)', binary_unique_string_comparison: false });
+    assert.deepEqual(result.output.properties.find(n => n.node_id === 'import').values, [{ name: 'Тип запроса', value: 'Таблица' }]);
+    assert.equal(f.inspector.style.display, inspectorOpen ? '' : 'none');
+  }
 });
 
 test('cancel restores the prior selection and leaves the original and its links in place', async () => {
@@ -319,6 +425,30 @@ test('force-delete keeps the active copy and preserves unrelated data edges with
   assert.equal(result.effect_possible, false);
   assert.ok(f.records.includes(f.original));
   assert.ok(!f.gestures.includes('msgbox-1;tlb;yes'));
+});
+
+test('link drag waits for compatibility after the marker and releases at the resized target center', async () => {
+  const f = studio({ delayedValidation: true });
+  const linked = await f.run({ action: 'link_reference', source_node_id: 'ref', target_node_id: 'export' });
+  assert.equal(linked.status, 'SUCCEEDED', linked.error?.message);
+  const replaced = await f.run({ action: 'replace_reference', replacement_node_id: 'copy', target_node_id: 'export' });
+  assert.equal(replaced.status, 'SUCCEEDED', replaced.error?.message);
+});
+
+test('a nested add-reference with unconfirmed palette cleanup keeps the outer receipt unconfirmed', async t => {
+  for (const effect_possible of [true, false]) {
+    const stub = t.mock.method(connectionCardOp, 'browserCode', () => JSON.stringify({
+      status: effect_possible ? 'AMBIGUOUS' : 'NOT_APPLIED', effect_possible, cleanup_complete: false,
+    }));
+    try {
+      const f = studio();
+      const result = await f.run({ action: 'link_reference', connection_id: connectionId, target_node_id: 'export' });
+      assert.equal(result.cleanup_complete, false);
+      assert.equal(result.status, 'AMBIGUOUS');
+      assert.equal(result.effect_possible, effect_possible);
+      assert.equal(f.controller.Node.data.node, f.workflow);
+    } finally { stub.mock.restore(); }
+  }
 });
 
 test('linking and replacement preserve the export data input and refuse removing a shared reference', async () => {

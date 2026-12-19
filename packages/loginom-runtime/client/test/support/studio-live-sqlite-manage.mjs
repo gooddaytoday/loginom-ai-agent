@@ -44,6 +44,9 @@ export async function sqliteManageMatrix({ page, state, execute }) {
     assert.equal(path.connections.length, 1);
     assert.equal(path.connections[0].connection_id, fileCard.connection_id);
     assert.equal(path.connections[0].mode_hint, 'file');
+    assert.equal(path.connections[0].database, null);
+    assert.equal(path.connections[0].database_redacted, true);
+    assert.equal(path.connections[0].database_basename, file);
 
     const original = await card('create-original', 'create', { mode: 'memory', database: 'SQLiteManageShared', label: 'SQLite Manage Shared' }, { active: false });
     const copy = await step('clone-original', 'dock_connection_manage', 'clone', { connection_id: original.connection_id },
