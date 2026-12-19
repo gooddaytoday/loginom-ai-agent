@@ -157,7 +157,10 @@ async function configureSqlite({page,patch,initial,read,wait,remaining,safeDatab
   // Apply the label mode before editing a custom title.
   const deferred=Object.hasOwn(patch,'single_session');
   const keys=[...Object.keys(initial).filter(key=>key!=='title' && (!deferred || key!=='single_session')),'title'];
-  if (deferred && patch.single_session) keys.push('single_session');
+  if (deferred && patch.single_session) {
+    // ClearPoolOnDeactivate must be set before the toggle, BusyTimeout after it.
+    keys.push('single_session',...keys.splice(keys.indexOf('timeout'),1));
+  }
   if (deferred && !patch.single_session) {
     keys.unshift('single_session');
     // Studio disables BusyTimeout as soon as single-session mode is turned off.
@@ -317,7 +320,8 @@ function sqliteSurface({task,phase,args,field,native,selector,exact,opening,wiza
           if (!name || name==='.' || name==='..' || /[\/\\]/u.test(name)) return [];
           const row=gridView?.findItemByChild?.(cell) ?? cell.closest('[data-recordid]');
           const record=row && gridView?.getRecord?.(row);
-          if (record?.data?.type===2 || record?.data?.IsDirectory===true) return [];
+          const entryType=record?.data?.Type ?? record?.data?.type;
+          if (entryType===1 || entryType===2 || record?.data?.IsDirectory===true) return [];
           const type=/\.([a-z0-9]+)$/iu.exec(name)?.[1]?.toLowerCase() ?? '';
           return [{name,type}];
         }).sort((a,b)=>a.name.localeCompare(b.name));
@@ -337,13 +341,14 @@ function sqliteSurface({task,phase,args,field,native,selector,exact,opening,wiza
       || button.textContent.trim()!=='OK' || !/^msgbox(?:-\d+)?;tlb;ok$/.test(button.getAttribute('data-tid'))) return null;
     const detail=dialog.textContent.replace(/\s+/gu,' ').trim();
     const testing=args.phase==='sqliteTest';
+    const connectFailed=task.sqliteWizard && args.phase==='sqliteConnect' && !passed;
     const cancelled=args.passwordCancelled && opening.prompt && !passed && box.cfg!==opening.promptError
       && (!testing || message.textContent.trim()==='Тестирование соединения') && /Подключение прервано/iu.test(detail);
     if (args.passwordCancelled && !cancelled) return null;
     const policy=!cancelled && args.removingEncryption && !passed &&
       /(?:нельзя|запрещено|запрещается|запрет(?: на)?|не допускается|не разрешено) отключ(?:ать|ить|ение) запроса? пароля|отключение запроса пароля (?:запрещено|не допускается|не разрешено)/iu.test(detail);
     const validation=task.sqliteWizard && /Значение не может быть отрицательным|не может быть больше 2073600|свойства ["«]CacheSize["»].*диапазон/iu.test(detail);
-    if (!cancelled && !policy && !validation && (!testing || message.textContent.trim()!==
+    if (!cancelled && !policy && !validation && !connectFailed && (!testing || message.textContent.trim()!==
       (passed?'Тестирование соединения прошло успешно':'Тестирование соединения'))) return null;
     const id=selector(button);
     if (!id) return null;

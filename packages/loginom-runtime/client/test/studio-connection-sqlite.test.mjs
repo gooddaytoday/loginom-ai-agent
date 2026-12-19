@@ -19,9 +19,9 @@ test('dedicated SQLite tool exposes only analyst actions and rejects invalid set
   assert.throws(() => op.prepare({...request, settings:{login_prompt:false}}, context), /SQLITE_SAVED_PASSWORD_UNSUPPORTED/);
 });
 
-function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missingDatabase,
+function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missingDatabase, connectError,
   collection = false, storeLoading = false, storeLoaded = true, storeRemoteFilter = false, storeUpdating = 0,
-  incompleteCollection = false, filePicker = false, timeoutValidation = false} = {}) {
+  incompleteCollection = false, filePicker = false, timeoutValidation = false, timeoutRequiresSingleSession = false} = {}) {
   const fixture = createStudioFixture({readOnly, packagePath});
   const {workflow,pkg,controller,document,globals,makeStore,workspaceContext} = fixture;
   const addElement = (...args) => {
@@ -84,6 +84,15 @@ function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missi
       msgButtons:{[verb]:fixture.components.get(button.id)},
     });
   };
+  const showNativeError = message => {
+    const dialog = fixture.showErrorDialog(message);
+    dialog.textContent = message;
+    dialog.querySelector = selector=>dialog.querySelectorAll(selector)[0] ?? null;
+    const ok = action(dialog,null,'OK',()=>dialog.remove(),{disabled:false});
+    addElement(dialog,'button',{tid:'msgbox;btnDetais'});
+    const box = bindMessageBox(dialog,'ok',ok);
+    globals.bg.ext.errormessage = {ErrorMsg:{FInstance:{FMessageBox:box}}};
+  };
   if (savedSqlite) {
     const record = {
       data:{Title:savedSqlite.DatabasePath,IconCls:'bg-vendor-icon-sqliteunidacdbconnection',ConnectionStatus:0,
@@ -122,6 +131,7 @@ function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missi
       field('fldDescription',{getValue:()=>''});
       field(editor('PragmaCacheSize'),{getValue:()=>0});
       const timeout = useValue('BusyTimeout'), clearPool = useValue('ClearPoolOnDeactivate');
+      timeout.disabled = timeoutRequiresSingleSession && !draft.SingleConnectionMode;
       clearPool.disabled = draft.SingleConnectionMode;
       const input = (name,control,parse)=>{
         const host = field(editor(name),control);
@@ -158,9 +168,12 @@ function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missi
           isLoading() {
             loadChecks++;
             if (loadChecks === 1) return true;
-            if (loadChecks === 2) for (const [name,type] of [['..'],['sample.sqlite',0],['nested',2],['invalid.sqlite',0]]) {
+            if (loadChecks === 2) for (const [name,data] of [
+              ['..',{Type:2}],['sample.sqlite',{type:0}],['nested.sqlite',{type:1}],
+              ['folder.sqlite',{Type:1}],['invalid.sqlite',{Type:0}],
+            ]) {
               const row = addElement(grid,'div',{attrs:{'data-recordid':name}});
-              row.record = {data:{type}};
+              row.record = {data};
               addElement(row,'div',{tid:'OpenDialogForm;colName_'+name,text:name});
             }
             return false;
@@ -208,18 +221,14 @@ function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missi
           leave();
         };
       });
+      if (connectError) action(wizard,base+';btnExecute','Подключиться',
+        ()=>showNativeError(connectError),{disabled:false});
       const done = action(wizard,base+';btnDone','Готово',()=>{
         assert.equal(done.textContent,'Готово');
         if (missingDatabase && draft.DatabasePath === missingDatabase && !draft.CreateDBIfNotExists) {
           done.textContent = 'Всё равно продолжить';
           const warning = `Файл «${missingDatabase}» не найден`;
-          const details = action(wizard,base+';btnError','Подробнее...',()=>{
-            const dialog = fixture.showErrorDialog(warning);
-            const ok = action(dialog,null,'OK',()=>dialog.remove(),{disabled:false});
-            addElement(dialog,'button',{tid:'msgbox;btnDetais'});
-            const box = bindMessageBox(dialog,'ok',ok);
-            globals.bg.ext.errormessage = {ErrorMsg:{FInstance:{FMessageBox:box}}};
-          });
+          const details = action(wizard,base+';btnError','Подробнее...',()=>showNativeError(warning));
           details.setAttribute('data-qtip',warning);
           return;
         }
@@ -345,6 +354,30 @@ test('update reports a missing database warning, closes its details, and discard
   assert.equal(fixture.gestures.filter(gesture=>gesture === 'Настроить').length,2);
 });
 
+test('connect closes its native error and the wizard with a redacted diagnostic', async t => {
+  const database = '/fixture/private/sample.sqlite';
+  for (const [connectError,message] of [
+    [`Файл «${database}» не найден`,'Database file is unavailable'],
+    [`${database}: file is not a database`,'file is not a database'],
+  ]) {
+    await t.test(message,async () => {
+      const fixture = connectionsFixture(false,{
+        savedSqlite:{DatabasePath:database,BusyTimeout:27},connectError,
+      });
+      const result = await fixture.runtime.runStudioOp(findStudioOp('dock_connection_sqlite'),{
+        document_id:'doc-1',workflow_id:'wf-1',operation_id:'connect-error',action:'connect',label:database,
+      });
+      assert.equal(result.status,'NOT_APPLIED',JSON.stringify({error:result.error,gestures:fixture.gestures}));
+      assert.equal(result.error.code,'SQLITE_WIZARD_VALIDATION');
+      assert.equal(result.cleanup_complete,true);
+      assert.deepEqual(result.output.diagnostic,{message,has_technical_details:true});
+      assert.ok(!JSON.stringify(result).includes(database));
+      assert.deepEqual(fixture.gestures.slice(-5),['Подключиться','OK','Закрыть','Module','Scenario']);
+      assert.equal(fixture.controller.Node.data.node,fixture.workflow);
+    });
+  }
+});
+
 test('update acknowledges native timeout validation on an untagged Ext.Msg with a numbered OK button', async () => {
   const fixture = connectionsFixture(false, {
     savedSqlite:{DatabasePath:'Demo',InMemoryDB:true,BusyTimeout:27},timeoutValidation:true,
@@ -375,6 +408,20 @@ test('update applies timeout and clear pool across both single-session transitio
     assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
     for (const [key,value] of Object.entries(settings)) assert.equal(result.output.settings[key],value,key);
   }
+});
+
+test('update can enable clear pool and single session before setting a disabled timeout', async () => {
+  const fixture = connectionsFixture(false,{
+    savedSqlite:{DatabasePath:'Demo',InMemoryDB:true,BusyTimeout:27},timeoutRequiresSingleSession:true,
+  });
+  const settings = {single_session:true,clear_pool:true,timeout:15};
+  const result = await fixture.runtime.runStudioOp(findStudioOp('dock_connection_sqlite'),{
+    document_id:'doc-1',workflow_id:'wf-1',operation_id:'enable-single-with-timeout',
+    action:'update',label:'Demo',settings,
+  });
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.equal(result.cleanup_complete,true);
+  assert.partialDeepStrictEqual(result.output.settings,settings);
 });
 
 test('blank create adds one inactive card and repeats only the receipt on the same operation ID', async () => {
@@ -428,7 +475,7 @@ for (const [description, options] of [
   });
 }
 
-test('read waits for FileStorage and returns only sorted file names', async () => {
+test('read waits for FileStorage and excludes directories with either type field', async () => {
   const database = '/fixture/sample.sqlite';
   const fixture = connectionsFixture(false, {
     savedSqlite:{DatabasePath:database,BusyTimeout:27}, filePicker:true,

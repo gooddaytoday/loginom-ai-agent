@@ -98,34 +98,62 @@ async function createMatrixRuntime({page,state,execute}) {
     onRecord:async record=>record});
 }
 
-async function checkSystemTablesHidden(page, state, node) {
+async function checkImportRefusals(page, state, node) {
   const {document_id,workflow_ref} = state;
   const shape = await readPreparedNodeContext(page,{document_id,workflow_ref,node});
-  assert.ok(shape.verified && shape.surface === 'graph','system-hidden requires the configured import node');
+  assert.ok(shape.verified && shape.surface === 'graph','negative cases require the configured import node');
 
   const timeout = 15000;
   const visibleTid = tid=>page.locator('[data-tid='+JSON.stringify(tid)+']:visible');
   const root = workflow_ref.prefix+';WizrdMCF';
+  const importRoot = root+';DBImportWizard;';
+  const graphNode = visibleTid(shape.tid);
   const wizard = visibleTid(root);
   const confirm = page.locator('.x-window:visible [data-tid$=";tlb;yes"]:visible');
-  const tableMode = visibleTid(root+';DBImportWizard;rbTable;DisplayEl');
-  const tree = root+';DBImportWizard;pnlDBObjects;headercontainer;text_0>';
+  const ok = page.locator('.x-window:visible [data-tid$=";tlb;ok"]:visible');
+  const error = visibleTid('msgbox;cnt').or(visibleTid(root+';btnError'));
+  const next = visibleTid(root+';btnNext');
+  const tableMode = visibleTid(importRoot+'rbTable;DisplayEl');
+  const tree = importRoot+'pnlDBObjects;headercontainer;text_0>';
   const tables = tree+'Таблицы';
   const sample = visibleTid(tables+'>sample;TreeText');
+  const order = visibleTid(tables+'>order;TreeText');
+  const closeError = async()=>{
+    if (await ok.count()) await ok.click({timeout});
+  };
 
-  await visibleTid(shape.tid).click({button:'right',timeout});
   try {
+    await graphNode.click({button:'right',timeout});
     await page.locator('.x-menu:visible .x-menu-item-text').filter({hasText:/^Настроить$/u}).click({timeout});
     await tableMode.or(confirm).first().waitFor({state:'visible',timeout});
     if (await confirm.count()) await confirm.click({timeout});
     await tableMode.click({timeout});
     if (!await sample.count()) await visibleTid(tables+';TreeExpander').click({timeout});
     await sample.waitFor({state:'visible',timeout});
+    await order.waitFor({state:'visible',timeout});
     const treeItems = await page.locator('[data-tid^='+JSON.stringify(tree)+'][data-tid$=";TreeText"]:visible')
       .allTextContents();
     const names = treeItems.map(text=>text.trim());
-    assert.ok(names.includes('sample') && !names.includes('sqlite_master'),'system-hidden');
+    assert.ok(names.includes('sample') && names.includes('order') && !names.includes('sqlite_master'),'system-hidden');
+
+    await order.dblclick({timeout});
+    const fields = visibleTid(importRoot+'grdTableFields').locator('[data-recordid]:visible');
+    await error.or(fields).first().waitFor({state:'visible',timeout});
+    if (!await error.count()) await next.click({timeout});
+    await error.first().waitFor({state:'visible',timeout});
+    await closeError();
+
+    await visibleTid(importRoot+'rbSQL;DisplayEl').click({timeout});
+    const editor = visibleTid(importRoot+'cmpQueryCM').locator('.CodeMirror:visible');
+    await editor.click({timeout});
+    await page.keyboard.press('Control+A');
+    await page.keyboard.insertText("SELECT 'Яблоко' iLIKE 'я%'");
+    await error.first().waitFor({state:'hidden',timeout});
+    await next.click({timeout});
+    await error.first().waitFor({state:'visible',timeout});
+    await closeError();
   } finally {
+    await closeError();
     if (await wizard.count()) {
       await visibleTid(root+';btnClose').click({timeout});
       const closed = page.locator('body').filter({hasNot:wizard});
@@ -134,6 +162,7 @@ async function checkSystemTablesHidden(page, state, node) {
     }
     await wizard.waitFor({state:'hidden',timeout});
     await page.locator('.x-window:visible,.x-mask-msg:visible').first().waitFor({state:'hidden',timeout});
+    await graphNode.waitFor({state:'visible',timeout});
   }
 }
 
@@ -183,19 +212,8 @@ async function consumerCases({page,state,run,runtime}, database) {
       assert.equal(system.status,'SUCCEEDED');
     }
     if (index === 1) {
-      for (const [kind,predicate] of [
-        ['without-quotes',{table:'order'}],
-        ['ilike-operator',{sql:"SELECT 'Яблоко' iLIKE 'я%'"}],
-      ]) {
-        const failed = await runImport(kind,predicate);
-        assert.ok(['FAILED','NOT_APPLIED'].includes(failed.status),kind);
-        assert.equal(failed.cleanup_complete,true,kind);
-        assert.doesNotMatch(typeof failed.error === 'string' ? failed.error : failed.error?.message ?? '',
-          /Workflow activation blocked/u,kind);
-        checked.push(kind);
-      }
-      await checkSystemTablesHidden(page,state,consumer.node);
-      checked.push('system-hidden');
+      await checkImportRefusals(page,state,consumer.node);
+      checked.push('system-hidden','without-quotes','ilike-operator');
     }
     if (index === 2) {
       const quoted = await runImport('quoted',{table:'order'});
