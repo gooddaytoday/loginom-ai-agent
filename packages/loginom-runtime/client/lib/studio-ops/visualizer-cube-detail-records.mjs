@@ -304,11 +304,29 @@ async function runDetailRecords(page, task, runtime, poll, evaluate, surface, op
     }
     if (q.action === 'search') {
       editor = 'search';
-      markEffect();
       await wait('search_open');
-      const before = await wait('search_settings');
-      await click('search_submit');
-      const found = await wait('search_result', before);
+      let before, found;
+      for (let attempt = 0; !found; attempt++) {
+        const settings = await wait('search_settings', attempt > 0);
+        const point = settings.started ? settings : await wait('search_submit', attempt > 0);
+        if (!point.started) {
+          before = settings;
+          markEffect();
+          await mouse(point);
+        }
+        let canRetry = attempt < 2 && !point.started;
+        const retryAt = Date.now() + 3500;
+        const result = await poll(page, task.deadline - 5000, async () => {
+          const progress = await inspect('search_result', before);
+          if (!progress?.idle) {
+            canRetry = false;
+            return progress;
+          }
+          return canRetry && Date.now() >= retryAt ? { retry: true } : null;
+        }, { label: 'search_result' });
+        if (result.refusal) throw Error(result.refusal);
+        if (!result.retry) found = result;
+      }
       if (found.dismiss) await mouse(found.dismiss);
       const selection = await wait('search_selection', found.matched === true);
       payload.search = { matched: found.matched === true, visible_match_count: found.visible_match_count, ...selection };

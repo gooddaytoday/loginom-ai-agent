@@ -154,7 +154,44 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
       return arg && Number.isSafeInteger(row) && typeof column === 'string' ? { row_index: row, column }
         : arg ? null : { row_index: null, column: null };
     }
-    return search(nav);
+    if (!['search_settings', 'search_submit', 'search_result', 'search_closed'].includes(searchStep)) return search(nav);
+
+    const { prepare } = rt.requireSession({ allowNested: true });
+    if (searchStep === 'search_closed') {
+      delete prepare.cubeDetailSearch;
+      return search(nav);
+    }
+    if (prepare.cubeDetailSearch?.operation !== task.operationId) {
+      prepare.cubeDetailSearch = { operation: task.operationId };
+    }
+    const state = prepare.cubeDetailSearch;
+    const menu = dom(cmp(toolbar, 'btnHeaderSearch')?.menu);
+    const o = overlays();
+    const quiet = visible(menu) && o.menus.every(el => el === menu)
+      && !o.blockingMasks.length && !o.dialogs.length && !o.infoToasts.length && !all('[data-tid="toast"]').length;
+    const engine = browse.FBrowseViewSearch;
+    const cached = engine?.FSearchParamsCached, results = engine?.FSearchResults;
+    const snapshot = () => [menu, engine, cached, results, JSON.stringify(selection()),
+      JSON.stringify(Object.keys(results ?? {})), ...Object.entries(cached ?? {}).flat()];
+    if (state.before && !state.started) {
+      const current = quiet ? snapshot() : [];
+      state.started = current.length !== state.before.length || current.some((value, i) => value !== state.before[i]);
+    }
+    if (step === 'search_result') return state.started ? search(nav) : { idle: true };
+    // Recheck the original click before touching the menu on a retry.
+    if (arg && state.started) return { started: true };
+    if (step === 'search_settings') return quiet ? search(nav) : null;
+
+    const column = q.search.column && cmp(menu, 'cbxSearchColumn');
+    const ready = quiet && engine && cmp(toolbar, 'cbbHeaderSearch')?.getValue() === q.search.query
+      && (!q.search.column || usable(column) && column.getValue() === q.search.column);
+    const point = ready ? search(nav) : null;
+    const last = state.point;
+    state.point = point;
+    if (!point || last?.x !== point.x || last.y !== point.y) return null;
+    state.before = snapshot();
+    state.point = null;
+    return point;
   }
 
   const formatButton = () => cmp(scope, 'btnDataGridFormat') ?? one(all('[data-tid]', toolbar).map(native).filter(c =>
