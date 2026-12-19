@@ -490,6 +490,39 @@ test('Cube chart zoom updates Studio state and resets must restore the rendered 
   assert.deepEqual(structuredClone((await reset('reset_zoom')).axis_ranges), { x: defaultX, y: defaultY });
 });
 
+test('Cube chart reset_zoom confirms the native reset without a default dot range', async t => {
+  const zoomedX = [0, 1], defaultX = [-0.5, 1.5], defaultY = [0, 26.32];
+  for (const [label, dotRange, renderedX] of [
+    ['X resets in Studio and Plotly', undefined, defaultX],
+    ['Studio retains the zoomed X', zoomedX, defaultX],
+    ['Plotly retains the zoomed X', undefined, zoomedX],
+  ]) {
+    await t.test(label, async () => {
+      const { run, charts, addElement } = createCubeChartsFixture();
+      await run({ action: 'add' });
+      const { Panel } = charts[0];
+      const plot = addElement(Panel.el.dom, 'div', { className: 'js-plotly-plot' });
+      const xaxis = { range: zoomedX, autorange: false };
+      plot._fullLayout = { xaxis, yaxis: { range: defaultY, autorange: true } };
+      Panel.FState = { DotAxisRange: zoomedX, ValueAxisRange: undefined };
+      Panel.OnZoomResetClick = () => {
+        Panel.FState.DotAxisRange = dotRange;
+        xaxis.range = renderedX;
+        xaxis.autorange = renderedX === defaultX;
+      };
+
+      const receipt = await run({ action: 'interact', interaction: 'reset_zoom' }, { rawReceipt: true });
+      if (dotRange === undefined && renderedX === defaultX) {
+        assert.equal(receipt.status, 'SUCCEEDED', receipt.error?.code);
+        assert.deepEqual(structuredClone(receipt.output.axis_ranges), { x: defaultX, y: defaultY });
+      } else {
+        assert.equal(receipt.status, 'AMBIGUOUS');
+        assert.equal(receipt.error.code, 'CUBE_RESULT_UNCONFIRMED');
+      }
+    });
+  }
+});
+
 test('Cube chart interactions confirm native pivot selection and honor the scrolled grid window', async t => {
   for (const [interaction, signal, fromRow, fromCol] of [
     ['select_point', 'element', 0, 0],

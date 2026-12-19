@@ -388,7 +388,10 @@ async function runCubeCharts(page, task, runtime, poll, evaluate, surface, open,
           if (Array.isArray(current.defaultDotRange)) {
             return same(current.dotRange, current.defaultDotRange) && same(axes.x, current.defaultDotRange);
           }
-          return !current.nativeAxes && (current.xAuto || !same(axes.x, previous.axis_ranges.x));
+          const xReset = current.xAuto || !same(axes.x, previous.axis_ranges.x);
+          return current.nativeAxes
+            ? current.dotRange == null && (xReset || previous.verification.dotRange == null)
+            : xReset;
         }
         if (q.interaction === 'zoom_in' || q.interaction === 'zoom_out') {
           const proportion = q.interaction === 'zoom_in' ? 0.5 : 2;
