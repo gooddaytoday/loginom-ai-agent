@@ -31,14 +31,18 @@ test('Dock admits a read of an existing Table in the prepared writable scenario'
   assert.equal(parameters.return_to_scenario,true);
 });
 
-function fixture({count=3,columns=['ID','City','Amount'],hideDataFields=false,limit=count,clipboard=true,nullMarker=false}={}) {
+function fixture({
+  count=3,columns=['ID','City','Amount'],hiddenFields=[],rowNoVisible=true,recNoVisible=false,
+  limit=count,clipboard=true,nullMarker=false,timeoutGoTo=false,
+}={}) {
   const ui=createStudioFixture();
   const {document,globals,controller,workflow,workspaceContext}=ui;
   const scenario=controller.FController, prefix='MF;TF-1', nodeTid=prefix+';Graph;Source';
   const viewsTid=prefix+';ViewsForm', tableTid=viewsTid+';BrowseView';
   const port='11111111-1111-4111-8111-111111111111', view='22222222-2222-4222-8222-222222222222';
   let serial=0, seq=0, elapsed=0, menu, modal, copiedCell, copyListener, requestedRow, cancels=0;
-  let open=false, selected=count?0:-1, selectedColumn='ID', order=hideDataFields?[]:[...columns];
+  let open=false, selected=count?0:-1, selectedColumn='ID';
+  const order=columns.filter(name=>!hiddenFields.includes(name));
   const tagged=(parent,tid,click,ext=null,className='')=>{
     const el=ui.addElement(parent,'div',{tid,ext,className});
     el.rect={x:20+serial++*28,y:80,width:24,height:24};
@@ -73,9 +77,19 @@ function fixture({count=3,columns=['ID','City','Amount'],hideDataFields=false,li
   }))}));
   const mainColumns=columns.map(name=>({dataIndex:name,text:name==='City'?'City name':name}));
   const detailColumns=[{itemId:'colDetailName'},{itemId:'colName',hidden:true},{itemId:'colDetailValue'}];
-  const detailRows=new Map(['RowNo',...columns].map(name=>[name,
-    {data:{Name:name,DisplayName:name==='City'?'City name':name==='RowNo'?'#':name}}]));
-  const detailRecords=()=>['RowNo',...order].map(name=>detailRows.get(name));
+  const systemRows=[
+    {data:{Name:'RowNo',DisplayName:'#',InGrid:false,InDetail:rowNoVisible}},
+    {data:{Name:'RecNo',DisplayName:'№',InGrid:false,InDetail:recNoVisible}},
+  ];
+  const detailRows=new Map(columns.map(name=>[name,{
+    data:{Name:name,DisplayName:name==='City'?'City name':name,
+      InGrid:!hiddenFields.includes(name),InDetail:!hiddenFields.includes(name)},
+  }]));
+  const detailRecords=()=>{
+    const dataRows=[...order];
+    for (const name of hiddenFields) dataRows.splice(columns.indexOf(name),0,name);
+    return [...systemRows,...dataRows.map(name=>detailRows.get(name))];
+  };
   const detailStore={getCount:()=>detailRecords().length,getRange:detailRecords};
   function showMenu(isDetail,name) {
     const id=isDetail?'mnContextDataDetail':'mnContextData';
@@ -100,7 +114,7 @@ function fixture({count=3,columns=['ID','City','Amount'],hideDataFields=false,li
       add('mn.i-2',()=>{
         const tid=tableTid+';ModalWindow_BrowseGoToLine';
         modal=tagged(document.body,tid,null,null,'x-window');
-        tagged(modal,tid+';BrowseGoToLine;cbbRowNo',null,{minValue:1,maxValue:limit,
+        if (!timeoutGoTo) tagged(modal,tid+';BrowseGoToLine;cbbRowNo',null,{minValue:1,maxValue:limit,
           setValue:value=>{requestedRow=value;}});
         tagged(modal,tid+';btnApply',()=>{
           modal.remove();
@@ -117,6 +131,7 @@ function fixture({count=3,columns=['ID','City','Amount'],hideDataFields=false,li
   }
   const mainCells=new Map(), detailCells=new Map();
   function getCell(record,col,isDetail) {
+    if (isDetail && record.data.InDetail===false) return null;
     const name=isDetail?record.data.Name:col.dataIndex;
     const i=isDetail?selected:mainRecords.indexOf(record);
     const cellMap=isDetail?detailCells:mainCells, key=isDetail?name:i+':'+name;
@@ -133,7 +148,8 @@ function fixture({count=3,columns=['ID','City','Amount'],hideDataFields=false,li
     }
     const el=cellMap.get(key);
     const value=mainRecords[i]?.data[name];
-    el.textContent=name==='RowNo'?(i<0?'':String(i+1)):value?.ValueText??(values[i]?.[name]===null && nullMarker?'NULL':'');
+    el.textContent=name==='RowNo'?(i<0?'':String(i+1)):
+      name==='RecNo'?(i<0?'':String(i+11)):value?.ValueText??(values[i]?.[name]===null && nullMarker?'NULL':'');
     return el;
   }
   const base=Object.assign(new BrowseView(),{FStatus:4,FView:dom(table),Items:{
@@ -142,7 +158,7 @@ function fixture({count=3,columns=['ID','City','Amount'],hideDataFields=false,li
     grdDataDetail:{headerCt:{getGridColumns:()=>detailColumns},
       getView:()=>({getCell:(record,col)=>getCell(record,col,true)})},
   },FBrowseViewDataGridDetail:{
-    IsVisible:()=>open,IsRowNoVisible:()=>true,IsRecNoVisible:()=>false,GetSystemRowCount:()=>1,
+    IsVisible:()=>open,IsRowNoVisible:()=>rowNoVisible,IsRecNoVisible:()=>recNoVisible,GetSystemRowCount:()=>2,
     get SelectedRow(){return selected;},FBrowseViewDataDetailStore:detailStore,
   },FBrowseViewDataGrid:{get FCurrentSelectedCell(){return [selected,selectedColumn];}},
   FBrowseViewColumnsController:{FColumnNames:columns},
@@ -186,6 +202,8 @@ function fixture({count=3,columns=['ID','City','Amount'],hideDataFields=false,li
   };
   Object.assign(globals,{setTimeout,clearTimeout});
   globals.navigator={clipboard:{readText:async()=>{throw Error('Permission denied');}}};
+  class PollClock extends Date {static now(){return Date.now()+elapsed;}}
+  globals.Date=PollClock;
   const page={
     evaluate:async code=>structuredClone(await runInNewContext(code,globals)),
     mouse:{click:async(x,y,options)=>{
@@ -203,18 +221,19 @@ function fixture({count=3,columns=['ID','City','Amount'],hideDataFields=false,li
         if (clipboard) copyListener({clipboardData:{types:['text/plain'],getData:()=>copiedCell.text}});
       }
     }},
-    waitForTimeout:async ms=>{elapsed+=ms*150;},
+    waitForTimeout:async ms=>{
+      elapsed+=timeoutGoTo && modal?operation().action.timeout_ms+1:ms*150;
+    },
   };
   const runtime=createActionRuntime({studioWorkspace:workspaceContext.studioWorkspace,
     pinned:{actions:new Map(),selectors:new Map()},execute:async code=>{
       elapsed=0;
-      class PollClock extends Date {static now(){return Date.now()+elapsed;}}
       return runInNewContext(code,{Date:PollClock})(page);
     }});
   return {
     run:args=>runtime.runStudioOp(operation(),{...identity,operation_id:'detail-'+ ++seq,...args}),
     cleanCopy:()=>!copyListener && !document.__loginomTableDetailCopy,
-    cancels:()=>cancels,modalOpen:()=>Boolean(modal),
+    cancels:()=>cancels,modalOpen:()=>Boolean(modal),onScenario:()=>controller.FController===scenario,
   };
 }
 
@@ -248,10 +267,26 @@ test('reads details and chains open, labels, names and close',async()=>{
 });
 
 test('configures detail names from a system row when all data fields are hidden',async()=>{
-  const ui=fixture({hideDataFields:true});
-  const result=await success(ui,{action:'configure',open:true,show_names:true});
-  assert.partialDeepStrictEqual(result,{open:true,show_labels:true,show_names:true,field_order:[],
-    rows:[{kind:'row_number',name:'RowNo'}]});
+  for (const [rowNoVisible,row] of [
+    [true,{kind:'row_number',name:'RowNo',display_value:'1'}],
+    [false,{kind:'record_number',name:'RecNo',display_value:'11'}],
+  ]) {
+    const ui=fixture({columns:['ID','City'],hiddenFields:['ID','City'],rowNoVisible,recNoVisible:!rowNoVisible});
+    const result=await success(ui,{action:'configure',open:true,show_names:true});
+    assert.partialDeepStrictEqual(result,{open:true,show_labels:true,show_names:true,field_order:[],rows:[row]});
+  }
+});
+
+test('reports both visible system rows and skips hidden fields among displayed fields',async()=>{
+  const ui=fixture({recNoVisible:true,hiddenFields:['City']});
+  const result=await success(ui,{action:'configure',open:true});
+  assert.partialDeepStrictEqual(result,{field_order:['ID','Amount'],rows:[
+    {kind:'row_number',name:'RowNo',display_value:'1'},
+    {kind:'record_number',name:'RecNo',display_value:'11'},
+    {kind:'field',name:'ID',display_value:'1'},
+    {kind:'field',name:'Amount',display_value:'1 234,50'},
+  ]});
+  await refusal(ui,{action:'copy_cell',column:'City',surface:'detail'},'VISUALIZER_FIELD_UNAVAILABLE');
 });
 
 test('moves fields in both surfaces, stops at boundaries and refuses unavailable fields',async()=>{
@@ -284,13 +319,26 @@ test('goes to a one-based row and reports the new detail values',async()=>{
   assert.equal(limited.modalOpen(),false);
 });
 
+test('cancels go-to and returns to the scenario after the operation deadline expires',async()=>{
+  const ui=fixture({timeoutGoTo:true});
+  await refusal(ui,{action:'go_to_row',row:2},'TABLE_DETAIL_UNCONFIRMED');
+  assert.equal(ui.cancels(),1);
+  assert.equal(ui.modalOpen(),false);
+  assert.equal(ui.onScenario(),true);
+});
+
 test('keeps detail fields in an empty table and refuses navigation and copying',async()=>{
-  const ui=fixture({count:0});
-  const result=await success(ui,{action:'configure',open:true});
-  assert.partialDeepStrictEqual(result,{selected_row:null,row_count:0,open:true});
-  assert.deepEqual(result.rows.slice(1).map(row=>row.display_value),['','','']);
-  await refusal(ui,{action:'go_to_row',row:1},'TABLE_EMPTY');
-  await refusal(ui,{action:'copy_cell',column:'City'},'TABLE_EMPTY');
+  for (const open of [false,true]) {
+    const ui=fixture({count:0});
+    if (open) await success(ui,{action:'configure',open:true});
+    const result=await success(ui,{action:'read'});
+    assert.partialDeepStrictEqual(result,{selected_row:null,row_count:0,open,returned_to_scenario:true});
+    assert.deepEqual(result.rows.slice(1).map(row=>row.display_value),open?['','','']:[]);
+    assert.equal(ui.onScenario(),true);
+    await refusal(ui,{action:'go_to_row',row:1},'TABLE_EMPTY');
+    assert.equal(ui.onScenario(),true);
+    await refusal(ui,{action:'copy_cell',column:'City'},'TABLE_EMPTY');
+  }
 });
 
 test('reads cached null and empty string as distinct values',async()=>{
