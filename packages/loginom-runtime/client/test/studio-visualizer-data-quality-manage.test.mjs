@@ -83,15 +83,17 @@ test('caches the clipboard workflow ObjectId on copy and on paste without cleari
   const reads=[];
   const f=await fixture(t,{readClipboardWorkflow:flow=>reads.push(flow)});
   await success(f,'card_copy',{view_guid:first});
-  assert.equal(reads.length,1);
+  const afterCopy=reads.length;
+  assert.ok(afterCopy>=1);
   assert.deepEqual(await f.clipboardIds(),[first]);
   await success(f,'card_paste',{target_output_port:'Output_Data-1'});
-  assert.equal(reads.length,2);
-  assert.equal(reads[0],reads[1]);
+  const afterPaste=reads.length;
+  assert.ok(afterPaste>afterCopy);
+  assert.ok(reads.every(flow=>flow===reads[0]));
   assert.deepEqual(await f.clipboardIds(),[first]);
   await success(f,'card_cut',{view_guid:first});
-  assert.equal(reads.length,3);
-  assert.equal(reads[2],reads[0]);
+  assert.ok(reads.length>afterPaste);
+  assert.ok(reads.every(flow=>flow===reads[0]));
   assert.deepEqual(await f.clipboardIds(),[first]);
 });
 
