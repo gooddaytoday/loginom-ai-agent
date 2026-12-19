@@ -61,6 +61,10 @@ verified as memory mode. Other targets return `CONNECTION_EXTERNAL_ACTIVATION`.
 Deactivation is supported for any active card. The operation only switches
 cards that need to change.
 
+For activation and testing, verified encrypted SQLite memory cards require
+the password prompt. On `SQLITE_SAVED_PASSWORD_UNSUPPORTED`, ask the user to
+enable the prompt in Studio.
+
 Deletion refuses known consumers (`CONNECTION_HAS_CONSUMERS`), unverified
 consumers or closed submodels (`CONNECTION_CONSUMERS_UNVERIFIABLE`), and
 unavailable deletion or mismatched confirmation (`CONNECTION_DELETE_UNAVAILABLE`).

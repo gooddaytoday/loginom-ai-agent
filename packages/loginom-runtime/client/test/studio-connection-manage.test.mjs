@@ -686,6 +686,58 @@ test('batch activation proves every changed SQLite mode before touching the sele
   assert.deepEqual(activated.output.results.map(row => row.status), ['on', 'error']);
 });
 
+test('SQLite memory operations refuse saved passwords before clicking the toolbar', async t => {
+  for (const [action, isBatch, isActivation] of [
+    ['set_active', false, true], ['batch_set_active', true, true],
+    ['test', false, false], ['batch_test', true, false],
+  ]) {
+    await t.test(action, async t => {
+      const guardedId = id(isBatch ? 2 : 1);
+      let loginPrompt = false;
+      t.mock.method(findStudioOp('dock_connection_card'), 'browserCode', ({ parameters }) => {
+        assert.equal(parameters.action, 'read_sqlite');
+        return `({ status: 'SUCCEEDED', cleanup_complete: true, output: { "connection_id":null,
+          settings: { mode: 'memory', encrypted: connectionId === ${JSON.stringify(guardedId)},
+            login_prompt: ${loginPrompt} && connectionId === ${JSON.stringify(guardedId)} } } })`;
+      });
+      const f = connectionFixture({ cards: [{ path: 'First' }, ...(isBatch ? [{ path: 'Second' }] : [])] });
+      const input = {
+        ...(isBatch ? { connection_ids: [id(1), id(2)] } : { connection_id: id(1) }),
+        ...(isActivation ? { active: true } : {}),
+      };
+      const button = isActivation ? 'btnConnect' : 'btnTestConnection';
+      const denied = await f.run(action, input);
+      assert.equal(denied.error?.code, 'SQLITE_SAVED_PASSWORD_UNSUPPORTED');
+      assert.equal(denied.status, 'NOT_APPLIED');
+      assert.equal(denied.effect_possible, false);
+      assert.ok(!f.gestures.includes(button));
+      assert.ok(f.records.every(row => row.data.ConnectionStatus === 0));
+
+      loginPrompt = true;
+      const allowed = await f.run(action, input);
+      assert.equal(allowed.status, 'SUCCEEDED', allowed.error?.code);
+      assert.equal(f.gestures.filter(gesture => gesture === button).length, 1);
+    });
+  }
+});
+
+test('set_active skips eligibility checks for already active REST and file SQLite cards', async () => {
+  for (const card of [{ icon: rest, path: 'example.invalid/rest' }, { path: '/example.db' }]) {
+    const active = connectionFixture({ cards: [{ ...card, status: 1 }] });
+    const noop = await active.run('set_active', { connection_id: id(1), active: true });
+    assert.equal(noop.status, 'SUCCEEDED', noop.error?.code);
+    assert.equal(noop.effect_possible, false);
+    assert.partialDeepStrictEqual(noop.output, { connection_id: id(1), active: true });
+    assert.ok(!active.gestures.includes('btnConnect'));
+
+    const inactive = connectionFixture({ cards: [card] });
+    const denied = await inactive.run('set_active', { connection_id: id(1), active: true });
+    assert.equal(denied.status, 'NOT_APPLIED');
+    assert.equal(denied.error?.code, 'CONNECTION_EXTERNAL_ACTIVATION');
+    assert.ok(!inactive.gestures.includes('btnConnect'));
+  }
+});
+
 test('set_active deactivates an external connection and refuses to activate it or empty SQLite', async () => {
   const f = connectionFixture({ cards: [{ icon: rest, path: 'example.invalid/rest', status: 1 }, {}] });
   assert.partialDeepStrictEqual((await f.run('set_active', { connection_id: id(1), active: false })).output,

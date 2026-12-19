@@ -288,6 +288,10 @@ async function runManage(page, task, runtime, poll, _evaluate, surface, receipt,
           failure = activation ? 'CONNECTION_EXTERNAL_ACTIVATION' : 'CONNECTION_TEST_USE_SQLITE_WIZARD';
           break;
         }
+        if (proof.output.settings.encrypted === true && proof.output.settings.login_prompt !== true) {
+          failure = 'SQLITE_SAVED_PASSWORD_UNSUPPORTED';
+          break;
+        }
       }
       if (!failure) {
         await openList();
@@ -813,7 +817,7 @@ const label = task.workflowRef.navigation_path.at(-2)?.label;
       if (testing && targets.some(row => row.active)) return inventoryError('TEST_UNAVAILABLE');
       const sqlite = [];
       if (testing || (activation && active)) {
-        for (const row of batch ? selectedTargets : targets) {
+        for (const row of activation ? selectedTargets : targets) {
           const path = row.path.trim();
           if (row.provider === 'sqlite') {
             if ((activation && !path) || /^(?:[/\\]|[a-z]:[/\\])/i.test(path))
