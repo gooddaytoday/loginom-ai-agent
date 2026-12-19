@@ -75,12 +75,12 @@ SCN-12	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
 SCN-13	scenario-canvas	Принято	1	0	2034	d929ba904fb4d72d6c5f9d3577302274b4227778	-	-	LAB-5225	-
 SCN-14	scenario-canvas	Принято	1	0	2022	473e9d91806648eb8fdcac15cf4e9a2c0bbd1297	-	-	LAB-5097	-
 SCN-15	scenario-canvas	Принято	1	0	2034	d929ba904fb4d72d6c5f9d3577302274b4227778	-	-	LAB-5225	-
-SCN-16	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
-SCN-17	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
-SCN-18	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
-SCN-19	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
+SCN-16	scenario-canvas	Принято	2	0	2091	403a517a609257827e259c777468cb62f9777339	-	-	LAB-5883	-
+SCN-17	scenario-canvas	Принято	2	0	2091	403a517a609257827e259c777468cb62f9777339	-	-	LAB-5883	-
+SCN-18	scenario-canvas	Принято	2	0	2091	403a517a609257827e259c777468cb62f9777339	-	-	LAB-5883	-
+SCN-19	scenario-canvas	Принято	2	0	2091	403a517a609257827e259c777468cb62f9777339	-	-	LAB-5883	-
 SCN-20	scenario-canvas	Поддержано	1	0	-	-	-	-	-	-
-SCN-21	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
+SCN-21	scenario-canvas	Принято	2	0	2091	403a517a609257827e259c777468cb62f9777339	-	-	LAB-5883	-
 SCN-22	scenario-canvas	Не проверено	1	0	-	-	-	-	-	-
 SCN-23	scenario-canvas	Не проверено	2	0	-	-	-	-	-	-
 SCN-24	scenario-canvas	Не проверено	2	0	-	-	-	-	-	-
