@@ -1,5 +1,5 @@
 import {
-  STUDIO_ID_SCHEMA as id,
+  STUDIO_ID_SCHEMA,
   studioObjectSchema,
   prepareStudioScenario,
   makeStudioBrowserCode,
@@ -8,7 +8,7 @@ import {
 
 const actionKey = 'studio.canvas.ports.select';
 const input = {
-  document_id: id, workflow_id: id, node_id: id, port_id: id,
+  document_id: STUDIO_ID_SCHEMA, workflow_id: STUDIO_ID_SCHEMA, node_id: STUDIO_ID_SCHEMA, port_id: STUDIO_ID_SCHEMA,
   order: { enum: ['port_then_node', 'node_then_port'] },
   modifier: { enum: ['Control', 'Shift'] },
 };
@@ -17,7 +17,7 @@ export const canvasPortsSelectOp = {
   tool: {
     name: 'dock_canvas_ports_select',
     description: 'Select a normal port and its node in the specified order using Control or Shift. Reports mxGraph selection order without opening an editor. See references/studio/canvas-ports-actions.md.',
-    inputSchema: studioObjectSchema({ operation_id: id, ...input }),
+    inputSchema: studioObjectSchema({ operation_id: STUDIO_ID_SCHEMA, ...input }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   action: {
