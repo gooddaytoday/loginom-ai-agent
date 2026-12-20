@@ -50,7 +50,7 @@ function normalizeVariantUpdateValue(value,matchesValue) {
   return matchesValue('integer',integer) ? {type:'integer',value:integer} : undefined;
 }
 
-function withoutValue({value, display_name, description, filter, ...fields}) {
+function withoutValue({value, display_name, suggested_display_name, description, filter, ...fields}) {
   return fields;
 }
 

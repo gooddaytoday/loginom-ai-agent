@@ -18,6 +18,8 @@ The tool reads both inventories before Paste. If any names overlap and the reque
 
 For different choices in one transfer, supply `conflict_decisions` with an entry for each actual conflicting name, for example `[{"name":"Rate","policy":"skip"},{"name":"Limit","policy":"replace"}]`. Use `unique`, `replace` or `skip` and omit `conflict_policy` and `apply_all`. The tool checks the set of names against preflight before using the clipboard.
 
+The tool returns `VARIABLES_COPY_TARGET_LIMIT` before using the clipboard if the destination package or port would exceed 128 rows. Each nonconflicting row and each `unique` decision adds one row. `replace` and `skip` add zero rows for matching names. With `abort`, preflight still counts every nonconflicting row because Studio can insert them before interrupting the transfer.
+
 If Studio asks to deactivate a node, the tool declines the prompt and refuses the copy. The operation works on the open package in memory. Save and Save As require separate user intent.
 
 A failure before Paste returns `NOT_APPLIED` with `effect_possible:false` and `cleanup_complete:true` when the tool has closed its prompts and wizard and confirmed the return to the prepared scenario. The error can include a diagnostic stage and detail without variable names or values.

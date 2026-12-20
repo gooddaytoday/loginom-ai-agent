@@ -629,13 +629,14 @@ async function browserFixture(t,options={}) {
 test('VARS-94/99 compact conflict supports abort and keeps both nonconflicting inserts',async t=>{
   const f=await browserFixture(t,{compactConflicts:true,partialAbort:true,portValues:{
     source:[['First','one'],['Conflict','new'],['Last','three']],
-    target:[['Conflict','original']],
+    target:[['Conflict','original'],...Array.from({length:125},(_,i)=>['Row'+i,'original'])],
   }});
   const result=await f.run({conflict_policy:'abort'});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.equal(result.output.conflict_aborted,true);
   assert.deepEqual(result.output.copied_names,['First','Last']);
   const {values,counters}=await f.read();
+  assert.equal(values['target-port'].length,128);
   assert.equal(values['target-port'][0].DisplayValue,'original');
   assert.equal(counters.paste,1);
 });
@@ -680,6 +681,69 @@ test('VARS-82 copies only the visible package row despite a stale hidden selecti
   assert.equal((await f.read()).values.package.length,2);
 });
 
+for (const destination of ['package','target-port']) {
+  for (const size of [127,128]) {
+    test(`VARS-100 copy to ${destination} with ${size} rows checks the destination limit before Paste`,async t=>{
+      const targetRows=Array.from({length:size},(_,i)=>['Row'+i,'original']);
+      const f=await browserFixture(t,{compactConflicts:true,portValues:{
+        source:[['Added','new'],['Row0','replacement'],['Last','new'],['Row1','ignored']],target:targetRows,
+      }});
+      if (destination==='package') await f.page.evaluate(()=>{
+        const {values}=window.state;
+        values.package=values['target-port'].map(row=>({...row,DataValue:row.DisplayValue}));
+      });
+      const {client}=await startDock(t,f);
+      const endpoint=destination==='package'?{package_variables:true}:target;
+      const copy=async (operation_id,variable_names,parameters={})=>(await client.callTool({
+        name:toolName,arguments:{...input,operation_id,target:endpoint,variable_names,...parameters},
+      })).structuredContent;
+      const before=(await f.read()).values[destination];
+      const refuse=async (...args)=>{
+        const result=await copy(...args);
+        const {values,counters,wizard,dialog,masked}=await f.read();
+        assert.equal(counters.paste,0,JSON.stringify(result));
+        assert.equal(counters.copy,0);
+        assert.deepEqual(values[destination],before);
+        assert.ok(!wizard && !dialog && !masked);
+        assert.equal(await f.page.locator('[data-tid$=";PackageVariablesForm"]').count(),0);
+        assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+        assert.equal(result.error.code,'VARIABLES_COPY_TARGET_LIMIT');
+        assert.equal(result.effect_possible,false);
+        assert.equal(result.cleanup_complete,true);
+      };
+      if (size===127) {
+        await refuse('abort-over-limit',['Added','Row0','Last'],{conflict_policy:'abort'});
+        const result=await copy('copy-at-limit',['Added']);
+        assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+        assert.deepEqual(result.output.copied_names,['Added']);
+        const {values,counters}=await f.read();
+        assert.equal(values[destination].length,128);
+        assert.equal(values[destination].at(-1).Name,'Added');
+        assert.equal(counters.paste,1);
+      } else {
+        await refuse('copy-over-limit',['Added']);
+        await refuse('unique-over-limit',['Row0'],{conflict_policy:'unique'});
+        await refuse('mixed-over-limit',['Row0','Row1'],{
+          conflict_decisions:[{name:'Row0',policy:'unique'},{name:'Row1',policy:'replace'}],
+        });
+        const next=await copy('mixed-at-limit',['Row0','Row1'],{
+          conflict_decisions:[{name:'row0',policy:'replace'},{name:'ROW1',policy:'skip'}],
+        });
+        assert.equal(next.status,'SUCCEEDED',JSON.stringify(next));
+        assert.deepEqual(next.output.copied_names,['Row0']);
+        const after=await f.read();
+        assert.equal(after.values[destination].length,128);
+        assert.equal(after.values[destination][0].DisplayValue,'replacement');
+        assert.equal(after.values[destination][1].DisplayValue,'original');
+        assert.deepEqual(after.counters.dialogChoices,[['replace',false],['skip',false]]);
+        assert.equal(after.counters.paste,1);
+      }
+      const {counters}=await f.read();
+      assert.equal(counters.save+counters.saveAs,0);
+    });
+  }
+}
+
 test('VARS-100 refuses a malformed native type before writing any package rows',async t=>{
   const f=await browserFixture(t,{portValues:{
     source:[['First','one'],['Invalid','bad'],['Last','three']],target:[],
@@ -702,14 +766,20 @@ test('VARS-100 abort into the package verifies the two inserts and the unchanged
     source:[['First','one'],['PackageOnly','replacement'],['Last','three']],
     target:[],
   }});
+  await f.page.evaluate(()=>{
+    const {package:rows}=window.state.values;
+    for (let i=0;i<125;i++) rows.push({Name:'Row'+i,DisplayName:'Row'+i,DataType:5,DataValue:'keep',DisplayValue:'keep'});
+  });
   const before=await f.read();
   const result=await f.run({target:{package_variables:true},conflict_policy:'abort'});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.equal(result.output.conflict_aborted,true);
   assert.deepEqual(result.output.copied_names,['First','Last']);
   const {values,counters,dialog}=await f.read();
+  assert.equal(values.package.length,128);
   assert.equal(values.package[0].DataValue,before.values.package[0].DataValue);
-  assert.deepEqual(values.package.slice(1).map(row=>row.DataValue),['one','three']);
+  assert.deepEqual(values.package.slice(1,126).map(row=>row.DataValue),before.values.package.slice(1).map(row=>row.DataValue));
+  assert.deepEqual(values.package.slice(-2).map(row=>row.DataValue),['one','three']);
   assert.deepEqual([counters.paste,counters.done,counters.save,counters.saveAs],[1,0,0,0]);
   assert.equal(dialog,false);
 });

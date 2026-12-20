@@ -228,6 +228,11 @@ async function copyVariables(page,task,surface) {
         'Specify conflict_policy (unique / replace / skip / abort), or provide a decision for each exact conflicting name.',
         {conflicting_names:conflictingNames});
     }
+    if (!planned.fitsTarget) {
+      await close();
+      return result('NOT_APPLIED','VARIABLES_COPY_TARGET_LIMIT',
+        'The resulting destination would exceed the 128-row verification limit. Select fewer variables or choose conflict decisions that add fewer rows.');
+    }
 
     failureStage='clipboard-permission';
     await page.context().grantPermissions(['clipboard-read','clipboard-write'],{origin:task.origin});
@@ -741,7 +746,9 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
     return stage==='grid'?{detail:!grid?missingGrid:!store?'store_missing':'store_loading'}:null;
   }
   const collection=store.getData?.(), items=collection?.items, source=collection?.getSource?.();
-  const completeInventory=Boolean(packageData) || Array.isArray(items) && items.length<=128 && items.length===store.getCount()
+  // Match the full inventory limit enforced by packageCopyInventory.
+  const maxInventoryRows=128;
+  const completeInventory=Boolean(packageData) || Array.isArray(items) && items.length<=maxInventoryRows && items.length===store.getCount()
     && store.getRemoteFilter?.()!==true
     && (source==null || Array.isArray(source.items) && source.items.every(record=>items.includes(record)));
   if (stage==='grid' && !completeInventory) return {detail:'source_filtered',refused:true};
@@ -840,7 +847,16 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
     op.source=picked;
     const existing=new Set(op.baseline.map(rowKey));
     op.conflicts=picked.filter(row=>existing.has(rowKey(row))).map(row=>row.name);
-    return {conflicts:op.conflicts};
+  }
+  const defaultPolicy=parameters.conflict_policy;
+  const conflicts=new Set((op.conflicts??[]).map(nameKey));
+  const byConflict=new Map(parameters.conflict_decisions?.map(({name,policy})=>[nameKey(name),policy]));
+  const policyFor=key=>byConflict.get(key)??defaultPolicy;
+  if (stage==='plan') {
+    // Studio can insert every nonconflicting row even when the first conflict is aborted.
+    const newNames=op.source.length-conflicts.size;
+    const renamed=[...conflicts].filter(key=>policyFor(key)==='unique').length;
+    return {conflicts:op.conflicts,fitsTarget:op.baseline.length+newNames+renamed<=maxInventoryRows};
   }
   if (stage==='copy') {
     const wanted=new Map(op.source.map(row=>[rowKey(row),row]));
@@ -872,10 +888,6 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
     op.paste=true;
     return el;
   }
-  const defaultPolicy=parameters.conflict_policy;
-  const conflicts=new Set((op.conflicts??[]).map(nameKey));
-  const byConflict=new Map(parameters.conflict_decisions?.map(({name,policy})=>[nameKey(name),policy]));
-  const policyFor=key=>byConflict.get(key)??defaultPolicy;
   const appliedAll=!byConflict.size&&(parameters.apply_all??true)&&remainingConflicts>1;
   if (conflictDialog) {
     const remaining=remainingConflicts;

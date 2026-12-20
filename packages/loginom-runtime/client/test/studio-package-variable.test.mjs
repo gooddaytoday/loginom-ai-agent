@@ -860,11 +860,13 @@ test('VARS-40 applies the same flag in separate edits while preserving different
   assert.deepEqual(await readRows(),before.map(row=>({...row,Hidden:true})));
 });
 
-test('VARS-02/45 cancels a temporary clone and applies one with its own label', browserTest, async t => {
-  const {client,page,readRows} = await openDraft(t);
-  await page.evaluate(()=>{
+test('VARS-02/45 keeps a cancelled clone label in the receipt and omits it from diagnostics', browserTest, async t => {
+  const {client,page,readRows,directory} = await openDraft(t);
+  const label='Synthetic label for the cancelled clone';
+  await page.evaluate(label=>{
     Object.assign(window.packageRows[0],{DataType:5,DataValue:'different'});
-  });
+    window.packageRows.find(row=>row.Name==='Another').DisplayName=label;
+  },label);
   const before = await readRows();
   const clone = (operation_id,clone_from,cancel) => client.callTool({
     name:tool,arguments:{operation_id,document_id:'doc',clone_from,cancel},
@@ -872,8 +874,17 @@ test('VARS-02/45 cancels a temporary clone and applies one with its own label', 
   const cancelled=await clone('cancel-clone','Another',true);
   assert.equal(cancelled.structuredContent?.status,'SUCCEEDED',JSON.stringify(cancelled.content));
   assert.equal(cancelled.structuredContent.output.suggested_name,'Another2');
-  assert.equal(cancelled.structuredContent.output.suggested_display_name,'Another2');
+  assert.equal(cancelled.structuredContent.output.suggested_display_name,label+'2');
   assert.deepEqual(await readRows(),before);
+  const diagnosticId=createHash('sha256').update('dock:session').digest('hex');
+  const diagnostics=await readFile(join(directory,'diagnostics',diagnosticId,'events.jsonl'),'utf8');
+  const entry=diagnostics.trimEnd().split('\n').map(line=>JSON.parse(line))
+    .find(event=>event.tool_name===tool && event.result?.operation_id==='cancel-clone');
+  assert.equal(entry?.result.output.suggested_name,'Another2');
+  assert.equal(Object.hasOwn(entry.result.output,'suggested_display_name'),false);
+  assert.equal(diagnostics.includes(label),false);
+  const execution=await readFile(join(directory,'execution-events.jsonl'),'utf8');
+  assert.equal(execution.includes(label),false);
   const applied=await clone('apply-clone','Keep',false);
   assert.equal(applied.structuredContent?.status,'SUCCEEDED',JSON.stringify(applied.content));
   assert.deepEqual(applied.structuredContent.output,{document_id:'doc',name:'Keep2',display_name:'Existing2'});
