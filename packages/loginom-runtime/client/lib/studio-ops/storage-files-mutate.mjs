@@ -153,7 +153,7 @@ async function changeFilesInBrowser(task, runtime, session, table, readback) {
     guard();
     const tab = card?.tab?.el?.dom;
     need(workspace.items?.items?.includes(card) && rt.visible(tab)
-      && /^MF;cntMain;cntWorkspace;Workspace;t\.br;tb-/.test(tab.getAttribute('data-tid'))
+      && /^MF;cntMain;cntWorkspace;Workspace;t\.br;tb(?:-\d+)?$/.test(tab.getAttribute('data-tid'))
       && card.Controller?.FController?.FFileSenderManager?.CurrentDirectory === folder + '/',
       'The exact Files tab could not be activated');
     navigationPending = true;

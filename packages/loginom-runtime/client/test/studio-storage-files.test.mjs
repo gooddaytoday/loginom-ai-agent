@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {webcrypto} from 'node:crypto';
-import {mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Readable} from 'node:stream';
@@ -25,11 +25,16 @@ function fixture({
   lostReply = false, occupied = false, filtered = false, wrongParent = false, race = false,
   noServerResult = false, foreignDialog = false, activeUpload = false, splitFolders = false,
   sourceInSubfolder = false, sourceSize = 1, destinationSize = 0, driftAfterCopy = false, mkdirDrift,
-  folderDriftAfterTransfer, destinationDriftBeforeTransfer,
+  folderDriftAfterTransfer, destinationDriftBeforeTransfer, firstFilesTab,
   artifactRoot, archive, archiveEventName = 'kept.zip', failArchiveClick = false,
   archiveItemOutsideMenu = false, archiveDelivery = 'owned', archiveBusy, changeArchiveReceipt, foreignArchive = archive,
 } = {}) {
-  const f = createStudioFixture({tabTid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1'});
+  const sourceSuffix = firstFilesTab === 'source' ? '' : '-1';
+  const destinationSuffix = firstFilesTab === 'destination' ? '' : '-2';
+  const tabPrefix = 'MF;cntMain;cntWorkspace;Workspace;t.br;tb';
+  const sourceForm = 'MF;TF' + sourceSuffix + ';FileStorageForm';
+  const destinationForm = 'MF;TF' + destinationSuffix + ';FileStorageForm';
+  const f = createStudioFixture({tabTid: tabPrefix + sourceSuffix});
   const binding = {
     origin: f.globals.location.origin, loginom_build: '7.4.2', session_id: 'sess-1',
     document_id: 'doc-1', loginom_account: 'analyst',
@@ -70,15 +75,15 @@ function fixture({
     Type: 0, FileName: 'neighbor.txt', FilePath: destinationNeighbor, Size: destinationSize, ReadOnly: false,
   }});
   const events = [];
-  const root = f.addElement(f.document.body, 'div', {tid: 'MF;TF-1;FileStorageForm'});
+  const root = f.addElement(f.document.body, 'div', {tid: sourceForm});
   const render = () => {
     const {complete, ...store} = f.makeStore(rows, {filtered, visibleRows: filtered ? rows.slice(0, 1) : rows});
     return {...store, getRange: () => store.getData().items, $className: 'bg.filedialog.FileStore', loadCount};
   };
   const selected = rows.filter(row => row.data.Type === 0);
-  f.addElement(root, 'div', {tid: 'MF;TF-1;FileStorageForm;pnlFileStorage;tbl',
+  f.addElement(root, 'div', {tid: sourceForm + ';pnlFileStorage;tbl',
     ext: {getStore: render, getSelectionModel: () => ({getSelection: () => [...selected]})}});
-  f.addElement(root, 'button', {tid: 'MF;TF-1;FileStorageForm;btnDelete',
+  f.addElement(root, 'button', {tid: sourceForm + ';btnDelete',
     text: 'Удалить', ext: {isDisabled: () => false}}).click = () => {
     events.push('open-delete');
     const prompt = f.addElement(f.document.body, 'div', {className: 'x-window x-message-box',
@@ -116,27 +121,29 @@ function fixture({
   work.items = {items: [f.card]};
   let otherSender;
   if (splitFolders) {
-    const destinationRoot = f.addElement(f.document.body, 'div', {tid: 'MF;TF-2;FileStorageForm'});
-    const tab = f.addElement(f.document.body, 'button', {tid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-files'});
+    const destinationRoot = f.addElement(f.document.body, 'div', {tid: destinationForm});
+    const tab = f.addElement(f.document.body, 'button', {tid: tabPrefix + destinationSuffix});
     const destinationCard = {Controller: {FController: Object.assign(new FileStorageForm(), {
       FView: {el: {dom: destinationRoot}},
       FFileSenderManager: new FileSenderManager(),
     })}, tab: {el: {dom: tab}}};
     destinationCard.Controller.FController.FFileSenderManager.CurrentDirectory = destinationParent + '/';
-    f.addElement(destinationRoot, 'div', {tid: 'MF;TF-2;FileStorageForm;pnlFileStorage;tbl', ext: {
+    f.addElement(destinationRoot, 'div', {tid: destinationForm + ';pnlFileStorage;tbl', ext: {
       getStore: () => ({...f.makeStore(destinationRows), getRange: () => [...destinationRows], $className: 'bg.filedialog.FileStore', loadCount}),
     }});
-    f.addElement(destinationRoot, 'button', {tid: 'MF;TF-2;FileStorageForm;btnRefresh',
+    f.addElement(destinationRoot, 'button', {tid: destinationForm + ';btnRefresh',
       ext: {isDisabled: () => false}}).click = () => { loadCount++; };
     otherSender = destinationCard.Controller.FController.FFileSenderManager;
     otherSender.FCurrentArchivingCount = archiveBusy === 'other-archive' || archiveDelivery === 'closed-files-tab' ? 1 : 0;
     otherSender.FArchiveViewController = {FFileLoaders: archiveBusy === 'other-loader' ? [{}] : []};
     let active = f.card;
-    work.items.items.push(destinationCard);
     if (archiveDelivery === 'closed-files-tab') {
-      work.items.items.pop();
       tab.remove();
       destinationRoot.remove();
+    } else if (firstFilesTab === 'destination') {
+      work.items.items.unshift(destinationCard);
+    } else {
+      work.items.items.push(destinationCard);
     }
     work.getActiveTab = () => active;
     tab.click = () => {
@@ -150,7 +157,7 @@ function fixture({
       tab.classList.remove('x-tab-active');
     };
   }
-  const create = f.addElement(root, 'button', {tid: 'MF;TF-1;FileStorageForm;btnCreateDirectory',
+  const create = f.addElement(root, 'button', {tid: sourceForm + ';btnCreateDirectory',
     text: 'Создать каталог', ext: {isDisabled: () => false}});
   create.click = () => {
     events.push('open');
@@ -184,7 +191,7 @@ function fixture({
     if (mkdirDrift === 'before-confirmation') byte++;
   };
   if (foreignDialog) f.showErrorDialog();
-  f.addElement(root, 'button', {tid: 'MF;TF-1;FileStorageForm;btnRefresh',
+  f.addElement(root, 'button', {tid: sourceForm + ';btnRefresh',
     text: 'Обновить', ext: {isDisabled: () => false}}).click = () => {
     loadCount++;
     if (pendingNeighbor) {
@@ -295,15 +302,15 @@ function fixture({
     f.workspaceContext.studioWorkspace.metadata.artifacts = artifactRoot;
     f.globals.crypto = webcrypto;
     let menu;
-    f.addElement(root, 'button', {tid: 'MF;TF-1;FileStorageForm;btnDownload', text: 'Скачать',
+    f.addElement(root, 'button', {tid: sourceForm + ';btnDownload', text: 'Скачать',
       ext: {$className: 'Ext.button.Split', isDisabled: () => false, showMenu() {
-        menu = f.addElement(f.document.body, 'div', {tid: 'MF;TF-1;FileStorageForm;btnDownload;mn',
+        menu = f.addElement(f.document.body, 'div', {tid: sourceForm + ';btnDownload;mn',
           className: 'x-menu', ext: {$className: 'Ext.menu.Menu'}});
-        f.addElement(menu, 'button', {tid: 'MF;TF-1;FileStorageForm;mniDownload',
+        f.addElement(menu, 'button', {tid: sourceForm + ';mniDownload',
           text: 'Скачать', ext: {isDisabled: () => false}}).click = () => { events.push('download-file'); };
         if (archiveBusy === 'late') sender.FCurrentArchivingCount = 1;
         const itemParent = archiveItemOutsideMenu ? f.document.body : menu;
-        f.addElement(itemParent, 'button', {tid: 'MF;TF-1;FileStorageForm;mniDownloadAsArchive',
+        f.addElement(itemParent, 'button', {tid: sourceForm + ';mniDownloadAsArchive',
           text: 'Скачать ZIP', ext: {isDisabled: () => false}}).click = () => {
           if (failArchiveClick) {
             downloads.emit('download', download(foreignUrl, true));
@@ -564,17 +571,41 @@ test('STORAGE-134 publishes only an intact ZIP of the exact selected file in the
   assert.deepEqual(await readFile(join(artifactRoot, result.output.relative_path)), archive);
   assert.deepEqual(f.events, ['download-zip']);
   assert.deepEqual(await f.run(args, 'dock_storage_download_zip'), result);
+});
 
+test('ZIP reports the completed download when the artifact name is already occupied', async t => {
+  const artifactRoot = await mkdtemp(join(tmpdir(), 'storage-zip-occupied-'));
+  t.after(() => rm(artifactRoot, {recursive: true, force: true}));
+  const archive = singleFileZip('kept.csv', Buffer.of(42));
   const occupied = fixture({artifactRoot, archive});
-  const noReplace = await occupied.run({...args, operation_id: 'zip-exists'}, 'dock_storage_download_zip');
-  assert.equal(noReplace.status, 'NOT_APPLIED');
-  assert.deepEqual(await readFile(join(artifactRoot, result.output.relative_path)), archive);
+  const exportDir = join(artifactRoot, 'storage-zips');
+  const destination = join(exportDir, 'kept.zip');
+  await mkdir(exportDir);
+  const existing = singleFileZip('another.csv', Buffer.of(43));
+  await writeFile(destination, existing);
 
-  const corrupt = fixture({artifactRoot, archive: singleFileZip('kept.csv', Buffer.of(43))});
-  const refused = await corrupt.run({...args, operation_id: 'wrong-bytes'}, 'dock_storage_download_zip');
-  assert.equal(refused.status, 'NOT_APPLIED');
-  assert.equal(refused.cleanup_complete, true);
-  assert.deepEqual(await readdir(join(artifactRoot, 'storage-zips')), ['kept.zip']);
+  const args = {operation_id: 'zip-exists', paths: [parent + '/kept.csv']};
+  const result = await occupied.run(args, 'dock_storage_download_zip');
+  assert.equal(result.status, 'FAILED');
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(await occupied.run(args, 'dock_storage_download_zip'), result);
+  assert.deepEqual(occupied.events, ['download-zip']);
+  assert.deepEqual(occupied.downloadAccess, ['read', 'save']);
+  assert.deepEqual(await readFile(destination), existing);
+  assert.deepEqual(await readdir(exportDir), ['kept.zip']);
+});
+
+test('ZIP refuses to publish a selected file with the wrong bytes', async t => {
+  const artifactRoot = await mkdtemp(join(tmpdir(), 'storage-zip-wrong-bytes-'));
+  t.after(() => rm(artifactRoot, {recursive: true, force: true}));
+  const archive = singleFileZip('kept.csv', Buffer.of(43));
+  const f = fixture({artifactRoot, archive});
+  const result = await f.run({operation_id: 'wrong-bytes', paths: [parent + '/kept.csv']}, 'dock_storage_download_zip');
+  assert.equal(result.status, 'FAILED');
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(await readdir(join(artifactRoot, 'storage-zips')), []);
 });
 
 test('STORAGE-164 requires both authoritative inventories for copy and refuses missing destinations without writing', async () => {
@@ -605,6 +636,24 @@ test('STORAGE-164 requires both authoritative inventories for copy and refuses m
   assert.equal(ambiguous.cleanup_complete, false);
   assert.deepEqual(await drift.run(args, 'dock_storage_copy_to'), ambiguous);
   assert.deepEqual(drift.events, ['copy']);
+});
+
+test('copy and move accept the first Workspace tab for either Files folder', async t => {
+  const path = parent + '/kept.csv';
+  const destination = existingDirectory + '/kept.csv';
+  for (const [tool, method] of [['dock_storage_copy_to', 'copy'], ['dock_storage_move_file', 'move']]) {
+    for (const firstFilesTab of ['source', 'destination']) {
+      await t.test(method + ' with first tab as ' + firstFilesTab, async () => {
+        const f = fixture({splitFolders: true, firstFilesTab});
+        const result = await f.run({operation_id: 'first-files-tab', path, directory: existingDirectory}, tool);
+        assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+        assert.equal(result.output.destination, destination);
+        assert.deepEqual([...f.files], method === 'copy' ? [path, destination] : [destination]);
+        assert.deepEqual(f.events, [method]);
+        assert.ok(f.sourceActive());
+      });
+    }
+  }
 });
 
 test('copies and moves a file from a subfolder into the assigned inputs root only', async () => {
@@ -777,10 +826,32 @@ test('ZIP inspect refuses a damaged staged archive and cleans its own staging di
   await writeFile(join(exportDir, staging, 'download.zip'), archive.subarray(0, -1));
   await writeFile(join(exportDir, 'unrelated.zip'), 'unrelated');
   const inspected = await f.runtime.inspect({operationId: args.operation_id});
-  assert.equal(inspected.output.outcome?.status, 'NOT_APPLIED');
+  assert.equal(inspected.output.outcome?.status, 'FAILED');
+  assert.equal(inspected.output.outcome.effect_possible, true);
   assert.equal(inspected.output.outcome.cleanup_complete, true);
+  assert.deepEqual(await f.run(args, 'dock_storage_download_zip'), inspected.output.outcome);
   assert.deepEqual(await readdir(exportDir), ['unrelated.zip']);
   assert.deepEqual(f.events, ['download-zip']);
+});
+
+test('ZIP retains uncertainty when it cannot confirm removal of the private staged copy', async t => {
+  const artifactRoot = await mkdtemp(join(tmpdir(), 'storage-zip-unconfirmed-cleanup-'));
+  t.after(() => rm(artifactRoot, {recursive: true, force: true}));
+  const archive = singleFileZip('kept.csv', Buffer.of(42));
+  const f = fixture({artifactRoot, archive, lostReply: true});
+  const args = {operation_id: 'unclean-zip', paths: [parent + '/kept.csv']};
+  assert.equal((await f.run(args, 'dock_storage_download_zip')).status, 'AMBIGUOUS');
+  const exportDir = join(artifactRoot, 'storage-zips');
+  await rename(exportDir, join(artifactRoot, 'relocated'));
+  await mkdir(exportDir);
+
+  const {output: {outcome}} = await f.runtime.inspect({operationId: args.operation_id});
+  assert.equal(outcome.status, 'AMBIGUOUS');
+  assert.equal(outcome.effect_possible, true);
+  assert.equal(outcome.cleanup_complete, false);
+  assert.deepEqual(await f.run(args, 'dock_storage_download_zip'), outcome);
+  assert.deepEqual(f.downloadAccess, ['read', 'save']);
+  assert.deepEqual(await readdir(exportDir), []);
 });
 
 test('ZIP leaves downloads untouched after a failed click or a filename mismatch', async t => {
@@ -862,7 +933,8 @@ test('ZIP verifies the private staged copy of the first matching delivery after 
   const f = fixture({artifactRoot, archive, foreignArchive, archiveDelivery: 'closed-files-tab', splitFolders: true});
   const args = {operation_id: 'zip-closed-tab', paths: [parent + '/kept.csv']};
   const result = await f.run(args, 'dock_storage_download_zip');
-  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.status, 'FAILED');
+  assert.equal(result.effect_possible, true);
   assert.equal(result.cleanup_complete, true);
   assert.deepEqual(await f.run(args, 'dock_storage_download_zip'), result);
   assert.deepEqual(f.downloadAccess, ['read', 'save']);

@@ -329,11 +329,6 @@ async function finalizeZip(operation, outcome) {
     await expectDirectory(paths.artifactDir, operation.exportParents.artifact);
     await expectDirectory(paths.exportDir, operation.exportParents.export);
   };
-  const refusal = async () => {
-    await cleanupCubeExport(operation, {settled: true});
-    return {...outcome, status: 'NOT_APPLIED', phase: 'preconditions', effect_possible: false, output: {},
-      error: {code: 'STORAGE_ZIP_REFUSED', message: 'The downloaded ZIP could not be published at the verified destination.'}};
-  };
   const destination = join(paths.exportDir, checkpoint.fileName);
   let published;
   try {
@@ -363,11 +358,24 @@ async function finalizeZip(operation, outcome) {
     operation.verifiedZip = {paths: parameters.paths, relative_path: 'storage-zips/' + checkpoint.fileName,
       bytes: stat.size, sha256: hash(bytes), package_saved: false};
     return verified();
-  } catch (error) {
+  } catch {
+    let cleanupComplete = true;
     if (published) {
-      await verifyParents();
-      if (sameInode(published, await lstat(destination))) await unlink(destination);
+      try {
+        await verifyParents();
+        if (sameInode(published, await lstat(destination))) await unlink(destination);
+      } catch {
+        cleanupComplete = false;
+      }
     }
-    return refusal();
+    try {
+      await cleanupCubeExport(operation, {settled: true});
+    } catch {
+      cleanupComplete = false;
+    }
+    return {...outcome, status: cleanupComplete ? 'FAILED' : 'AMBIGUOUS', cleanup_complete: cleanupComplete, output: {},
+      error: cleanupComplete
+        ? {code: 'STORAGE_ZIP_REFUSED', message: 'The downloaded ZIP could not be published at the verified destination.'}
+        : {code: uncertainCode, message: inspectInstruction}};
   }
 }
