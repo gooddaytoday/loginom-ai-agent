@@ -410,89 +410,147 @@ test('SCNC-27 filters the standard component palette and can restore visible row
   assert.deepEqual(cleared.output.visible_components, ['Калькулятор', 'Сортировка']);
 });
 
-function vertexFixture(hitMode = 'vertex') {
-  const studio = graphFixture();
-  const {a, b, controller, graph, canvas, document, addElement} = studio;
-  controller.FController.FDiagram.SelectItems([a], []);
-  canvas.rect = {x:324, y:100, width:1110, height:794};
-  Object.assign(a.FCell.geometry, {x:512, y:112, width:56, height:76});
+function overlayFixture({overlay = true, dismiss = true, empty = true, movable = true, foreign = false,
+  changed = false, readOnly = false} = {}) {
+  const studio = graphFixture({readOnly});
+  const {a, b, controller, graph, canvas, document, addElement, handlers} = studio;
+  const diagram = controller.FController.FDiagram;
+  diagram.SelectItems([a], []);
+  canvas.rect = {x:324, y:100, width:910, height:680};
+  const background = addElement(canvas, 'svg', {tid:'DiagramBackground'});
+  background.rect = canvas.rect;
+  Object.assign(a.FCell, {id:96, movable, geometry:{x:512, y:112, width:56, height:76}});
   const tid = 'MF;TF-1;Graph;a';
   const shape = addElement(canvas, 'g', {tid});
   shape.rect = {x:836, y:212, width:56, height:76};
-  addElement(shape, 'rect', {tid}).rect = shape.rect;
-  const vertex = addElement(canvas, 'rect', {tid:tid + ';Vertex'});
-  vertex.rect = {x:838.5, y:214.5, width:52, height:72};
-  const vertexCell = {parent:hitMode === 'foreign vertex' ? b.FCell : a.FCell};
-  if (hitMode === 'port cell') a.FPorts = [{FCollection:[{FCell:vertexCell}]}];
-  if (hitMode === 'label cell') a.FLabel.FCell = vertexCell;
-  if (hitMode === 'duplicate vertex') addElement(canvas, 'rect', {tid:tid + ';Vertex'}).rect = vertex.rect;
-  const controls = addElement(canvas, 'rect', {tid:tid + ';NodesControls'});
-  controls.rect = hitMode === 'controls only' ? shape.rect : {x:838.5, y:224.5, width:52, height:52};
-  for (const [name, x, y] of [['Launch',838,224], ['Setting',866,224], ['Visualizers',838,252], ['Actions',866,252]])
-    addElement(canvas, 'image', {tid:tid + ';' + name}).rect = {x, y, width:24, height:24};
+  const body = addElement(shape, 'rect');
+  body.rect = shape.rect;
+  const vertex = addElement(canvas, 'g', {tid:tid + ';Vertex'});
+  const vertexBody = addElement(vertex, 'rect');
+  vertex.rect = vertexBody.rect = shape.rect;
+  const vertexCell = {id:105, parent:a.FCell, movable:false};
+  const controls = addElement(canvas, 'g', {tid:tid + ';NodesControls'});
+  const controlsBody = addElement(controls, 'rect');
+  controls.rect = controlsBody.rect = {x:836, y:224, width:56, height:52};
+  const controlsCell = {id:97, parent:a.FCell, movable:false};
+  const buttons = ['Launch', 'Setting', 'Visualizers', 'Actions', 'Info'].map((name, i) => {
+    const button = addElement(canvas, 'image', {tid:tid + ';' + name, ext:{disabled:name === 'Actions'}});
+    button.rect = {x:838 + 10 * i, y:i === 4 ? 290 : 244, width:9, height:18};
+    return button;
+  });
+  const removeOverlay = () => {
+    for (const element of [vertex, controls, ...buttons]) element.remove();
+  };
+  if (!overlay) removeOverlay();
+  if (foreign) addElement(canvas, 'g', {tid:'MF;TF-1;Graph;b'}).rect = {x:861, y:247, width:6, height:6};
+  handlers.set(background, () => {
+    diagram.SelectItems([], []);
+    if (dismiss) removeOverlay();
+    if (changed) b.FCell.geometry.x += 8;
+  });
   graph.view = {scale:1, getState:cell => cell === a.FCell ? {shape:{node:shape}} : null};
+  graph.isCellMovable = cell => cell.movable === true;
+  graph.isCellSelectable = cell => cell === a.FCell;
   graph.getCellAt = (x, y) => {
     const hit = document.elementFromPoint(x + canvas.rect.x, y + canvas.rect.y);
-    if (hit === vertex) return vertexCell;
-    if (hit === controls) return {parent:a.FCell};
-    return b.FCell;
+    if (hit === body) return a.FCell;
+    if (hit === vertexBody) return vertexCell;
+    if (hit === controlsBody || buttons.includes(hit)) return controlsCell;
+    return hit === background && empty ? null : b.FCell;
   };
-  return {...studio, vertex, tid};
+  return {...studio, body, tid, diagram};
 }
 
-test('SCNC-36 drags from the exposed Vertex when Studio controls cover the node body', async t => {
-  for (const mode of ['vertex', 'foreign vertex', 'controls only', 'port cell', 'label cell', 'duplicate vertex']) {
-    await t.test(mode, async () => {
-      const {run, a, graph, document, page, vertex} = vertexFixture(mode);
-      let pointer, pressedAt;
-      let presses = 0, releases = 0;
-      page.mouse.move = async (x, y) => { pointer = {x, y}; };
-      page.mouse.down = async () => {
-        presses += 1;
-        pressedAt = pointer;
-        assert.equal(document.elementFromPoint(pointer.x, pointer.y), vertex);
-        assert.equal(graph.getSelectionCells()[0], a.FCell);
-        assert.deepEqual(pointer, {x:864, y:219.6});
-      };
-      page.mouse.up = async () => {
-        releases += 1;
-        a.FCell.geometry.x += pointer.x - pressedAt.x;
-        a.FCell.geometry.y += pointer.y - pressedAt.y;
-      };
-      const result = await run('layout', {action:'move_node', node_ids:['a'], x:525, y:131});
-      const succeeds = mode === 'vertex';
-      assert.equal(result.status, succeeds ? 'SUCCEEDED' : 'NOT_APPLIED', JSON.stringify(result));
-      assert.equal(presses, succeeds ? 1 : 0);
-      assert.equal(releases, presses);
-      assert.equal(a.FCell.geometry.x, succeeds ? 528 : 512);
-      assert.equal(a.FCell.geometry.y, succeeds ? 128 : 112);
-    });
-  }
+test('SCNC-36 moves from cell 96 after one background click clears the insertion overlay', async t => {
+  for (const [mode, options, succeeds, backgroundClicks] of [
+    ['own overlay', {}, true, 1],
+    ['open shape', {overlay:false}, true, 0],
+    ['overlay stays', {dismiss:false}, false, 1],
+    ['no empty point', {empty:false}, false, 0],
+    ['immovable node', {overlay:false, movable:false}, false, 0],
+    ['foreign node covers a sample', {foreign:true}, false, 0],
+    ['graph changes during dismissal', {changed:true}, false, 1],
+  ]) await t.test(mode, async () => {
+    const {run, a, graph, document, page, body, links, clicks} = overlayFixture(options);
+    const originalLink = links[0];
+    let pointer, pressedAt;
+    let presses = 0, releases = 0;
+    page.mouse.move = async (x, y, options) => {
+      if (pressedAt) assert.deepEqual({...options}, {steps:12});
+      pointer = {x, y};
+    };
+    page.mouse.down = async () => {
+      presses += 1;
+      pressedAt = pointer;
+      assert.equal(document.elementFromPoint(pointer.x, pointer.y), body);
+      assert.equal(graph.getCellAt(pointer.x - 324, pointer.y - 100).id, 96);
+      assert.equal(graph.isCellMovable(a.FCell), true);
+      assert.deepEqual([...graph.getSelectionCells()], [a.FCell]);
+    };
+    page.mouse.up = async () => {
+      releases += 1;
+      a.FCell.geometry.x += pointer.x - pressedAt.x;
+      a.FCell.geometry.y += pointer.y - pressedAt.y;
+    };
+    const result = await run('layout', {action:'move_node', node_ids:['a'], x:528, y:128});
+    assert.equal(result.status, succeeds ? 'SUCCEEDED' : 'NOT_APPLIED', JSON.stringify(result));
+    assert.deepEqual(clicks, Array(backgroundClicks).fill('DiagramBackground'));
+    assert.equal(presses, succeeds ? 1 : 0);
+    assert.equal(releases, presses);
+    assert.deepEqual([...graph.getSelectionCells()], [a.FCell]);
+    assert.deepEqual(links, [originalLink]);
+    assert.equal(a.FCell.geometry.x, succeeds ? 528 : 512);
+    assert.equal(a.FCell.geometry.y, succeeds ? 128 : 112);
+    if (succeeds) assert.equal(result.output.links_preserved, true);
+    else {
+      assert.equal(result.effect_possible, false);
+      assert.equal(result.cleanup_complete, true);
+    }
+  });
 });
 
-test('SCNC-17 opens only the owned context menu from a confirmed Vertex outside NodesControls', async () => {
-  const {run, controller, document, addElement, handlers, page, clicks, vertex, tid} = vertexFixture();
-  const menu = addElement(document.body, 'div', {className:'x-menu'});
-  menu.style.display = 'none';
-  controller.FController.FNodeContextMenu = {el:{dom:menu}};
-  handlers.set(vertex, ({button}) => {
-    assert.equal(button, 'right');
-    menu.style.display = '';
-  });
-  page.keyboard = {press:async key => {
-    assert.equal(key, 'Escape');
+test('SCNC-17 inspects buttons before clearing the overlay and opens the owned menu on cell 96', async t => {
+  for (const overlay of [true, false]) await t.test(overlay ? 'own overlay' : 'open shape', async () => {
+    const {run, a, graph, diagram, controller, document, addElement, handlers, page, clicks, body} =
+      overlayFixture({overlay, readOnly:true});
+    const menu = addElement(document.body, 'div', {tid:'mn', className:'x-menu'});
+    menu.rect = {x:700, y:300, width:200, height:140};
     menu.style.display = 'none';
-  }};
-  const result = await run('commands', {action:'inspect', node_id:'a'});
-  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
-  assert.deepEqual(clicks, [tid + ';Vertex']);
+    controller.FController.FNodeContextMenu = {el:{dom:menu}};
+    addElement(menu, 'div', {tid:'mn;mniAddSchedulerJobByNode', ext:{disabled:false}}).rect =
+      {x:700, y:320, width:200, height:24};
+    handlers.set(body, ({button}) => {
+      assert.equal(button, 'right');
+      diagram.SelectItems([a], []);
+      assert.deepEqual(graph.getSelectionCells(), [a.FCell]);
+      menu.style.display = '';
+    });
+    let escapes = 0;
+    page.keyboard = {press:async key => {
+      assert.equal(key, 'Escape');
+      escapes += 1;
+      menu.style.display = 'none';
+    }};
+    const result = await run('commands', {action:'inspect', node_id:'a'});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.deepEqual(clicks, overlay ? ['DiagramBackground', null] : [null]);
+    assert.deepEqual(result.output.node_buttons, {
+      Setting:overlay ? 'available' : 'unavailable',
+      Visualizers:overlay ? 'available' : 'unavailable',
+      Actions:overlay ? 'disabled' : 'unavailable',
+      Info:overlay ? 'available' : 'unavailable',
+    });
+    assert.equal(result.output.scheduler, 'available');
+    assert.equal(escapes, 1);
+    assert.equal(menu.checkVisibility(), false);
+  });
 });
 
 test('SCNC-36 releases the mouse once after pressing and verifies successful drags', async t => {
   for (const failure of [null, 'move', 'up']) await t.test(failure ? failure + ' rejects' : 'drag succeeds', async () => {
     const {run, graph, canvas, a, b, addElement, page, controller} = graphFixture();
     controller.FController.FDiagram.SelectItems([a], []);
-    const shape = addElement(canvas, 'g');
+    const shape = addElement(canvas, 'g', {tid:'MF;TF-1;Graph;a'});
     const box = {x:20, y:20, width:420, height:420};
     canvas.rect = box;
     shape.rect = {x:140, y:140, width:32, height:32};
@@ -540,7 +598,7 @@ test('SCNC-36 drags only from a confirmed hit on the selected node body', async 
     canvas.rect = {x:20, y:20, width:420, height:420};
     canvas.scrollLeft = 32;
     canvas.scrollTop = 16;
-    const shape = addElement(canvas, 'g');
+    const shape = addElement(canvas, 'g', {tid:'MF;TF-1;Graph;a'});
     shape.rect = {x:140, y:140, width:56, height:56};
     const controls = addElement(canvas, 'g', {tid:'NodesControls'});
     controls.rect = mode === 'covered body' ? shape.rect : {x:160, y:160, width:16, height:16};
@@ -1131,7 +1189,7 @@ test('SCNC-17 reports a disabled scheduler entry without executing it', async ()
   info.rect = {x:770, y:150, width:16, height:16};
   const overlappingNode = addElement(canvas, 'g', {tid:base + ';Graph;c'});
   overlappingNode.rect = info.rect;
-  const menu = addElement(document.body, 'div', {className:'x-menu'});
+  const menu = addElement(document.body, 'div', {tid:'mn', className:'x-menu'});
   menu.style.display = 'none';
   controller.FController.FNodeContextMenu = {el:{dom:menu}};
   const item = addElement(menu, 'div', {tid:'mn;mniAddSchedulerJobByNode', ext:{disabled:true}});

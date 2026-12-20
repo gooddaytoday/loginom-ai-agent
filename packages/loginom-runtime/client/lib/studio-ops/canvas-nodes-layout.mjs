@@ -45,8 +45,8 @@ export const canvasNodesLayoutOp = canvasOperation({
 
 async function runLayout(page, task, runtime, poll, _evaluate, surface, receipt, readLayout, inventory, menuActions, alignment, nodeBody) {
   const {action, node_ids, x, y, ...ids} = task.parameters;
-  const read = (step, before) => page.evaluate(
-    `(${readLayout})((${runtime})(${JSON.stringify(task)}),${JSON.stringify({task, step, before, menuActions, movedTo})},${surface},${inventory},${nodeBody})`,
+  const read = (step, before, allowDismiss = false) => page.evaluate(
+    `(${readLayout})((${runtime})(${JSON.stringify(task)}),${JSON.stringify({task, step, before, menuActions, movedTo, allowDismiss})},${surface},${inventory},${nodeBody})`,
   );
   const finish = (status, rest) => receipt(task, {actionKey:task.key, status, ...rest});
   const targets = new Set(node_ids ?? []);
@@ -81,7 +81,17 @@ async function runLayout(page, task, runtime, poll, _evaluate, surface, receipt,
       effect = true;
       await page.mouse.click(point.x, point.y);
     } else if (move && !moved(before)) {
-      let plan = await read('move', before);
+      let plan = await read('move', before, true);
+      if (plan?.dismiss) {
+        try {
+          await page.mouse.click(plan.dismiss.x, plan.dismiss.y);
+          await poll(page, Math.min(task.deadline, Date.now() + 1000), () => read('uncovered', before),
+            {label:'uncovered node body'});
+        } finally {
+          if (!await read('restore', before)) throw Error('The original node selection could not be restored');
+        }
+        plan = await read('move', before);
+      }
       if (!plan) throw Error('The one selected node and its destination must be reachable inside the active graph');
       await page.mouse.move(plan.from.x, plan.from.y);
       const hovered = await read('hover', before);
@@ -143,7 +153,7 @@ async function runLayout(page, task, runtime, poll, _evaluate, surface, receipt,
   }
 }
 
-function layoutSurface(rt, {task, step, before, menuActions, movedTo}, surface, inventory, nodeBody) {
+function layoutSurface(rt, {task, step, before, menuActions, movedTo, allowDismiss}, surface, inventory, nodeBody) {
   let selectedOrOpened = false;
   try {
     const state = surface(rt, task, {allowMenus:step === 'menu'});
@@ -152,27 +162,40 @@ function layoutSurface(rt, {task, step, before, menuActions, movedTo}, surface, 
     const {graph, model, control, overlays} = state;
     const diagram = model.FDiagram;
     const layer = task.parameters.action === 'send_back' || task.parameters.action === 'bring_front';
-    const current = inventory(rt, diagram, layer ? state.canvas : null);
-    if (step === 'read') return current;
-    rt.need(JSON.stringify(current) === JSON.stringify(before), 'The graph changed before alignment');
-
-    if (step === 'auto') return state.point('btnLayout');
-    if (step === 'move' || step === 'hover' || step === 'check') {
+    if (['move', 'hover', 'check', 'uncovered', 'restore'].includes(step)) {
       const {canvas} = state;
       const {prepare} = rt.requireSession();
       const previous = prepare.canvasNodeMove;
-      delete prepare.canvasNodeMove;
       const [id] = task.parameters.node_ids;
       const node = diagram.FNodes.FCollection.find(node => node.FGuid === id);
-      const cell = node.FCell;
+      const cell = node?.FCell;
+      const sameNode = previous?.op === task.operationId && previous.graph === graph &&
+        previous.node === node && previous.cell === cell;
       const cells = graph.getSelectionCells();
+      const selected = cells.length === 1 && cells[0] === cell;
+      if (step === 'restore') {
+        delete prepare.canvasNodeMove;
+        if (!sameNode || !previous.dismiss) return null;
+        if (selected) return true;
+        if (cells.length !== 0) return null;
+        diagram.SelectItems([node], []);
+        const restored = graph.getSelectionCells();
+        return restored.length === 1 && restored[0] === cell;
+      }
+      const current = inventory(rt, diagram);
+      rt.need(JSON.stringify(current) === JSON.stringify(before), 'The graph changed before the drag');
+      const shape = graph.view?.getState(cell)?.shape?.node;
+      const body = nodeBody(rt, state, node, shape);
+      if (step === 'uncovered') {
+        if (!sameNode || !previous.dismiss || cells.length !== 0 || !body || body.overlayVisible()) return null;
+        return body.points.some(body.hits);
+      }
+      delete prepare.canvasNodeMove;
       const scale = graph.view?.scale;
       const position = current.positions.find(node => node.node_id === id);
-      if (cells.length !== 1 || cells[0] !== cell || !Number.isFinite(scale) || scale <= 0 ||
-        graph.connectionHandler?.first || position.locked || position.system) return null;
-      const shape = graph.view.getState(cell)?.shape?.node;
-      const body = nodeBody(rt, state, node, shape);
-      if (!body) return null;
+      if (!selected || !body || !position || !Number.isFinite(scale) || scale <= 0 ||
+        position.locked || position.system ||
+        (typeof graph.isCellMovable === 'function' && !graph.isCellMovable(cell))) return null;
       const box = canvas.getBoundingClientRect();
       const insideCanvas = point => point.x > box.x + 8 && point.x < box.x + box.width - 8 &&
         point.y > box.y + 8 && point.y < box.y + box.height - 8;
@@ -182,8 +205,7 @@ function layoutSurface(rt, {task, step, before, menuActions, movedTo}, surface, 
         return insideCanvas(to) && canvas.contains(document.elementFromPoint(to.x, to.y)) ? {from, to} : null;
       };
       if (step !== 'move') {
-        if (previous?.op !== task.operationId || previous.graph !== graph || previous.node !== node ||
-          previous.cell !== cell || previous.shape !== shape) return null;
+        if (!sameNode || !previous.plan || previous.shape !== shape) return null;
         const plan = planAt(previous.plan.from);
         if (JSON.stringify(plan) === JSON.stringify(previous.plan)) return plan;
         if (step === 'check') return null;
@@ -194,8 +216,20 @@ function layoutSurface(rt, {task, step, before, menuActions, movedTo}, surface, 
         prepare.canvasNodeMove = {op:task.operationId, graph, node, cell, shape, plan};
         return plan;
       }
+      if (allowDismiss && typeof diagram.SelectItems === 'function') {
+        const dismiss = body.emptyPoint();
+        if (dismiss) {
+          prepare.canvasNodeMove = {op:task.operationId, graph, node, cell, dismiss};
+          return {dismiss};
+        }
+      }
       return null;
     }
+    const current = inventory(rt, diagram, layer ? state.canvas : null);
+    if (step === 'read') return current;
+    rt.need(JSON.stringify(current) === JSON.stringify(before), 'The graph changed before alignment');
+
+    if (step === 'auto') return state.point('btnLayout');
     const [buttonName, itemName] = menuActions[task.parameters.action];
     const button = control(buttonName);
     const cmp = rt.native(button);

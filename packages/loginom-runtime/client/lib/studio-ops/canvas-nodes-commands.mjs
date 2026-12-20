@@ -1,4 +1,5 @@
 import {canvasCommandState, canvasNodeBody, canvasOperation} from './canvas-nodes-browser.mjs';
+import {layoutInventory} from './canvas-nodes-layout.mjs';
 import {STUDIO_ID_SCHEMA, studioObjectSchema} from './shared-browser.mjs';
 
 const buttons = ['Setting', 'Visualizers', 'Actions', 'Info'];
@@ -15,21 +16,28 @@ export const canvasNodesCommandsOp = canvasOperation({
     node_id:STUDIO_ID_SCHEMA, scheduler:availability,
     node_buttons:studioObjectSchema(Object.fromEntries(buttons.map(name => [name, availability]))),
   },
-  runner:runCommands, extras:[commandsSurface, buttons, canvasCommandState, canvasNodeBody],
+  runner:runCommands, extras:[commandsSurface, buttons, canvasCommandState, canvasNodeBody, layoutInventory],
 });
 
-async function runCommands(page, task, runtime, poll, _evaluate, surface, receipt, readCommands, buttons, commandState, nodeBody) {
+async function runCommands(page, task, runtime, poll, _evaluate, surface, receipt, readCommands, buttons, commandState, nodeBody, inventory) {
   const {action, ...ids} = task.parameters;
-  const read = phase => page.evaluate(
+  const read = (phase, graphBefore) => page.evaluate(
     '(' + readCommands + ')((' + runtime + ')(' + JSON.stringify(task) + '),' +
-      JSON.stringify({task, phase, buttons}) + ',' + surface + ',' + commandState + ',' + nodeBody + ')',
+      JSON.stringify({task, phase, buttons, graphBefore}) + ',' + surface + ',' + commandState + ',' + nodeBody +
+      ',' + inventory + ')',
   );
   let clicked = false;
   try {
     const before = await read('start');
-    if (!before?.point) throw Error('The requested node body is not reachable');
+    let point = before?.point;
+    if (before?.dismiss) {
+      await page.mouse.click(before.dismiss.x, before.dismiss.y);
+      point = await poll(page, Math.min(task.deadline, Date.now() + 1000),
+        () => read('uncovered', before.graphBefore), {label:'uncovered node body'});
+    }
+    if (!point) throw Error('The requested node body is not reachable');
     clicked = true;
-    await page.mouse.click(before.point.x, before.point.y, {button:'right'});
+    await page.mouse.click(point.x, point.y, {button:'right'});
     const {scheduler} = await poll(page, task.deadline, () => read('menu'), {label:'owned node context menu'});
     await page.keyboard.press('Escape');
     await poll(page, task.deadline, () => read('settled'), {label:'closed node context menu'});
@@ -44,7 +52,7 @@ async function runCommands(page, task, runtime, poll, _evaluate, surface, receip
   }
 }
 
-function commandsSurface(rt, {task, phase, buttons}, surface, commandState, nodeBody) {
+function commandsSurface(rt, {task, phase, buttons, graphBefore}, surface, commandState, nodeBody, inventory) {
   const state = surface(rt, task, {allowMenus:phase === 'menu'});
   if (!state || state.view !== 'graph') return null;
   const {model, graph, canvas, overlays} = state;
@@ -60,14 +68,20 @@ function commandsSurface(rt, {task, phase, buttons}, surface, commandState, node
     if (!overlays.menus.length) return null;
     const menu = rt.one(overlays.menus, 'node context menu');
     const cells = graph.getSelectionCells();
-    rt.need(menu === model.FNodeContextMenu?.el?.dom && cells.length === 1 &&
-      (cells[0] === node.FCell || cells[0] === node.FLabel?.FCell), 'The context menu does not belong to the requested node');
+    rt.need(menu === model.FNodeContextMenu?.el?.dom && menu.getAttribute('data-tid') === 'mn' &&
+      cells.length === 1 && cells[0] === node.FCell, 'The context menu does not belong to the requested node');
     const item = rt.inside(menu, 'mn;mniAddSchedulerJobByNode');
     return {scheduler:rt.native(item) ? availability(item) : 'unavailable'};
   }
+  if (phase === 'settled') return true;
   const body = commandState(drawing, rt.native(drawing)) === 'available' ? nodeBody(rt, state, node, drawing) : null;
-  return {
-    point:body?.points.find(body.hits),
-    node_buttons:Object.fromEntries(buttons.map(name => [name, availability(rt.inside(canvas, tid + ';' + name))])),
-  };
+  if (phase === 'uncovered') {
+    rt.need(JSON.stringify(inventory(rt, model.FDiagram)) === graphBefore, 'The graph changed before opening the menu');
+    return body && !body.overlayVisible() ? body.points.find(body.hits) : null;
+  }
+  const node_buttons = Object.fromEntries(buttons.map(name => [name, availability(rt.inside(canvas, tid + ';' + name))]));
+  const point = body?.points.find(body.hits);
+  if (point) return {point, node_buttons};
+  const dismiss = body?.emptyPoint();
+  return dismiss ? {dismiss, node_buttons, graphBefore:JSON.stringify(inventory(rt, model.FDiagram))} : null;
 }

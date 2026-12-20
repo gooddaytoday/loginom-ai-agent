@@ -70,28 +70,52 @@ export function canvasSurface(runtime, task, {allowMenus = false, allowEditor = 
 }
 
 export function canvasNodeBody(rt, {graph, canvas}, node, shape) {
-  if (!node.FCell || !rt.visible(shape) || !canvas.contains(shape)) return null;
-  const tid = shape.getAttribute('data-tid');
-  const vertex = tid?.includes(';Graph;') ? rt.inside(canvas, tid + ';Vertex') : null;
-  const cell = node.FCell;
+  const cell = node?.FCell;
+  const tid = shape?.getAttribute('data-tid');
+  if (!cell || !tid?.includes(';Graph;') || !rt.visible(shape) || !canvas.contains(shape) ||
+    typeof graph.getCellAt !== 'function') return null;
   const frame = canvas.getBoundingClientRect();
   const body = shape.getBoundingClientRect();
   const samples = [0.5, 0.1, 0.9, 0.25, 0.75];
   const points = samples.flatMap(dx => samples.map(dy => ({
     x:body.x + body.width * dx, y:body.y + body.height * dy,
   })));
-  const hits = ({x, y}) => {
-    const hit = document.elementFromPoint(x, y);
-    if (!hit || !canvas.contains(hit)) return false;
-    const native = graph.getCellAt?.(x - frame.x + canvas.scrollLeft, y - frame.y + canvas.scrollTop);
-    if (native === cell && shape.contains(hit) && hit.closest('[data-tid]')?.getAttribute('data-tid') ===
-      shape.closest('[data-tid]')?.getAttribute('data-tid')) return true;
-    // Studio renders the Vertex overlay beside the shape, with its own native child cell.
-    return Boolean(hit === vertex && vertex.matches('rect') && native?.parent === cell &&
-      native !== node.FLabel?.FCell && native !== node.FOrderInputPort?.FCell && native !== node.FOrderOutputPort?.FCell &&
-      !node.FPorts?.some(group => group.FCollection.some(port => port.FCell === native)));
+  const elementAt = ({x, y}) => document.elementFromPoint(x, y);
+  const cellAt = ({x, y}) => graph.getCellAt(x - frame.x + canvas.scrollLeft, y - frame.y + canvas.scrollTop);
+  const hitTid = hit => hit?.closest('[data-tid]')?.getAttribute('data-tid');
+  const hits = point => {
+    const hit = elementAt(point);
+    return cellAt(point) === cell && shape.contains(hit) && hitTid(hit) === tid;
   };
-  return {points, hits};
+  const overlayTids = ['NodesControls', 'Vertex', 'Launch', 'Setting', 'Visualizers', 'Actions']
+    .map(name => tid + ';' + name);
+  const overlayVisible = () => rt.all('[data-tid]', canvas)
+    .some(element => overlayTids.slice(0, 2).includes(element.getAttribute('data-tid')));
+  const emptyPoint = () => {
+    if (!points.every(point => {
+      const hit = elementAt(point);
+      const native = cellAt(point);
+      return canvas.contains(hit) && overlayTids.includes(hitTid(hit)) &&
+        (native === cell || native?.parent === cell || native?.parent?.parent === cell);
+    })) return null;
+
+    const left = Math.max(0, frame.x) + 8;
+    const top = Math.max(0, frame.y) + 8;
+    const right = Math.min(globalThis.innerWidth ?? Infinity, frame.x + frame.width) - 8;
+    const bottom = Math.min(globalThis.innerHeight ?? Infinity, frame.y + frame.height) - 8;
+    if (right <= left || bottom <= top) return null;
+    return samples.flatMap(dx => samples.map(dy => ({
+      x:left + (right - left) * dx, y:top + (bottom - top) * dy,
+    }))).find(point => {
+      const hit = elementAt(point);
+      if (!canvas.contains(hit) || cellAt(point) != null) return false;
+      for (let ancestor = hit; ancestor !== canvas; ancestor = ancestor.parentElement) {
+        if (ancestor.getAttribute('data-tid')?.includes(';Graph;')) return false;
+      }
+      return true;
+    }) ?? null;
+  };
+  return {points, hits, overlayVisible, emptyPoint};
 }
 
 export function canvasCommandState(element, cmp) {
