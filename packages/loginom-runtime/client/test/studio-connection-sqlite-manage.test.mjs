@@ -97,7 +97,8 @@ function studio(options = {}) {
   control(moduleRoot, prefix + ';ListView;headercontainer;title_1', 'Подключения', () => navigate(module.FConnectionsNode, view));
   control(moduleRoot, prefix + ';ListView;headercontainer;title_2', 'Scenario', () => {
     navigate(workflow, model);
-    if (options.hoverAfterNavigation) delete ports(replacement)[0].FCell.drawing.attrs['data-tid'];
+    const hovered = { import: input, ref: source, copy: replacement }[options.hoverAfterNavigation];
+    if (hovered) delete ports(hovered)[0].FCell.drawing.attrs['data-tid'];
   });
 
   const sqliteIcon = 'bg-vendor-icon-sqliteunidacdbconnection';
@@ -177,6 +178,12 @@ function studio(options = {}) {
   if (!options.unconnected) addEdge('sqlite-import', ports(source)[0], ports(input)[0]);
   if (options.shared) addEdge('sqlite-export', ports(source)[0], ports(output)[0]);
   addEdge('data', ports(input)[1], ports(output)[1]);
+  while (graphLinks.length < options.linkCount) {
+    const count = Math.min(20, options.linkCount - graphLinks.length);
+    const inputs = Array.from({ length: count }, (_, i) => 'Input_Data-' + i);
+    const sink = makeNode('sink-' + graphNodes.length, 'other', inputs, null, 900);
+    for (const port of ports(sink)) addEdge('data-' + graphLinks.length, ports(input)[1], port);
+  }
 
   const locked = options.locked === 'ref' ? source : null;
   if (locked) locked.FLocked = true;
@@ -345,6 +352,7 @@ function studio(options = {}) {
       selectCells([]);
     });
   });
+  while (graphNodes.length < options.nodeCount) makeNode('extra-' + graphNodes.length, 'other', [], null, 900);
   const inspectorTid = form + ';PropertyInspector';
   const inspector = el(scenario, inspectorTid);
   const grid = el(inspector, inspectorTid + ';trpInspector');
@@ -402,10 +410,12 @@ function studio(options = {}) {
     get FLast() { return refreshInspector ?? finishExpansion; },
   };
   const trpInspector = tree, cntStubView = {};
+  const activeInspectorItem = () => cells.length === 1 && options.inspectorBlocked !== 'stub'
+    ? trpInspector : cntStubView;
   const pi = model.FPropertyInspector = {
     View: {
       [lockQueue]: viewQueue,
-      getLayout: () => ({ getActiveItem: () => options.inspectorBlocked === 'stub' ? cntStubView : trpInspector }),
+      getLayout: () => ({ getActiveItem: activeInspectorItem }),
     },
     Items: { trpInspector, cntStubView },
     [lockQueue]: { IsEmpty: true, FLast: options.inspectorBlocked === 'pending callback' ? () => {} : null },
@@ -423,12 +433,15 @@ function studio(options = {}) {
     };
   }
   function prepareInspector() {
+    const display = activeInspectorItem() === trpInspector ? '' : 'none';
+    grid.style.display = header.style.display = display;
     const node = graphNodes.find(n => n.FCell === cells[0]);
     if (node?.data === pi.FModelNode) return;
     inspectorCell = cells[0];
     pi.FModelNode = (options.inspectorBlocked === 'owner' ? output : node)?.data ?? null;
   }
-  el(grid, inspectorTid + ';trpInspector;headercontainer', { ext: { up: () => tree } });
+  const header = el(grid, inspectorTid + ';trpInspector;headercontainer', { ext: { up: () => tree } });
+  grid.style.display = header.style.display = 'none';
   inspector.style.display = options.inspectorOpen ? '' : 'none';
   const inspectorToggle = { pressed: options.inspectorOpen === true };
   model.Items = { ...model.Items, btnTogglePropInspector: inspectorToggle };
@@ -555,8 +568,9 @@ function studio(options = {}) {
     op().validateReceipt(prepared, result);
     return result;
   };
+  if (options.unobservedInput) delete ports(input)[0].FCell.drawing.attrs['data-tid'];
   return { run, graphNodes, graphLinks, palette, controller, workflow, inspector, original, copy, records, gestures, selectionSizes,
-    graph, get mouseUps() { return mouseUps; },
+    graph, inspectorToggle, pi, get mouseUps() { return mouseUps; },
     get selected() { return selected; }, get removeCount() { return removeCount; },
     get referencePropertiesVisible() { return expanded; } };
 }
@@ -794,20 +808,26 @@ test('embedded UNC paths are redacted in card and orphan reference receipts', as
   }
 });
 
-test('inspection expands the reference property tree, reads import properties and restores the inspector', async () => {
+test('inspection reads properties from empty selection and restores the inspector and selection', async t => {
   for (const inspectorOpen of [false, true]) {
-    const f = studio({ readOnly: true, inspectorOpen });
-    assert.equal(f.referencePropertiesVisible, false);
-    const result = await f.run({ action: 'inspect_references', include_properties: true });
-    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
-    assert.equal(f.referencePropertiesVisible, true);
-    assert.deepEqual(result.output.references.find(r => r.node_id === 'ref').consumers.map(n => n.node_id), ['import']);
-    assert.deepEqual(result.output.unconnected_consumers.map(n => n.node_id), ['export']);
-    assert.deepEqual(result.output.properties.find(n => n.node_id === 'ref'),
-      { node_id: 'ref', locale: 'Russian (Russia)', binary_unique_string_comparison: false });
-    assert.deepEqual(result.output.properties.find(n => n.node_id === 'import').values,
-      [{ name: 'Тип строки запроса', value: 'Таблица' }]);
-    assert.equal(f.inspector.style.display, inspectorOpen ? '' : 'none');
+    await t.test(inspectorOpen ? 'already open on stub' : 'initially closed', async () => {
+      const f = studio({ readOnly: true, inspectorOpen });
+      assert.equal(f.referencePropertiesVisible, false);
+      const result = await f.run({ action: 'inspect_references', include_properties: true });
+      assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+      assert.equal(f.referencePropertiesVisible, true);
+      assert.deepEqual(result.output.references.find(r => r.node_id === 'ref').consumers.map(n => n.node_id), ['import']);
+      assert.deepEqual(result.output.unconnected_consumers.map(n => n.node_id), ['export']);
+      assert.deepEqual(result.output.properties.find(n => n.node_id === 'ref'),
+        { node_id: 'ref', locale: 'Russian (Russia)', binary_unique_string_comparison: false });
+      assert.deepEqual(result.output.properties.find(n => n.node_id === 'import').values,
+        [{ name: 'Тип строки запроса', value: 'Таблица' }]);
+      assert.equal(f.inspector.style.display, inspectorOpen ? '' : 'none');
+      assert.equal(f.inspectorToggle.pressed, inspectorOpen);
+      assert.deepEqual(f.graph.getSelectionCells(), []);
+      assert.equal(f.pi.View.getLayout().getActiveItem(), f.pi.Items.cntStubView);
+      assert.equal(f.pi.Items.trpInspector.el.dom.style.display, 'none');
+    });
   }
 });
 
@@ -871,14 +891,65 @@ test('link drag handles source hover and a preview covering the ready target', a
 test('graph read keeps a hovered port and verifies orphan links after deletion', async t => {
   for (const orphanSubtype of [null, 'FSubType', 'SubType']) {
     await t.test(orphanSubtype ?? 'renamed output', async () => {
-      const f = studio({ hoverAfterNavigation: true, orphanSubtype });
+      const f = studio({ hoverAfterNavigation: orphanSubtype === 'FSubType' ? 'ref' : 'import', orphanSubtype });
       const result = await f.run({ action: 'force_delete', connection_id: connectionId, confirm_force_delete: true });
       assert.equal(result.status, 'SUCCEEDED', result.error?.message);
       assert.deepEqual(result.output.orphaned_references, ['ref']);
       const output = orphanSubtype ? 'Output_Connection-0' : 'Output_Undefined-0';
       assert.ok(f.graphLinks[0].FCell.drawing.getAttribute('data-tid').includes('|' + output + '|'));
+      const edge = f.graphLinks[0];
+      const hovered = orphanSubtype === 'FSubType' ? edge.FSourcePort : edge.FTargetPort;
+      assert.equal(hovered.FCell.drawing.getAttribute('data-tid'), null);
     });
   }
+});
+
+test('force deletion refuses a connected port whose TID has never been observed', async () => {
+  const f = studio({ unobservedInput: true });
+  const links = [...f.graphLinks];
+  const result = await f.run({ action: 'force_delete', connection_id: connectionId, confirm_force_delete: true });
+  assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.ok(f.records.includes(f.original));
+  assert.deepEqual(f.graphLinks, links);
+});
+
+test('preflight refuses to add nodes or links beyond the graph capacity', async t => {
+  for (const [name, options, source] of [
+    ['new reference at 400 links', { linkCount: 400, palette: true }, { connection_id: connectionId }],
+    ['existing reference at 400 links', { linkCount: 400 }, { source_node_id: 'copy' }],
+    ['new reference at 200 nodes', { nodeCount: 200, palette: true }, { connection_id: connectionId }],
+  ]) {
+    await t.test(name, async () => {
+      const f = studio(options);
+      const nodes = [...f.graphNodes], links = [...f.graphLinks];
+      if (options.linkCount) assert.equal(links.length, options.linkCount);
+      if (options.nodeCount) assert.equal(nodes.length, options.nodeCount);
+      const result = await f.run({ action: 'link_reference', target_node_id: 'export', ...source });
+      assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+      assert.match(result.error.message, /stage=bind_endpoints/);
+      assert.equal(result.effect_possible, false);
+      assert.equal(result.cleanup_complete, true);
+      assert.deepEqual(f.graphNodes, nodes);
+      assert.deepEqual(f.graphLinks, links);
+      assert.equal(f.palette.opened, 0);
+      assert.equal(f.mouseUps, 0);
+    });
+  }
+});
+
+test('replacement can reuse the released link slot at 400 links', async () => {
+  const f = studio({ linkCount: 400 });
+  const [previous, ...otherLinks] = f.graphLinks;
+  assert.equal(f.graphLinks.length, 400);
+  const result = await f.run({ action: 'replace_reference', replacement_node_id: 'copy', target_node_id: 'import' });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(f.graphLinks.length, 400);
+  assert.ok(!f.graphLinks.includes(previous));
+  assert.deepEqual(f.graphLinks.slice(0, -1), otherLinks);
+  assert.equal(f.graphLinks.at(-1).FSourcePort.parent.FGuid, 'copy');
+  assert.equal(f.graphLinks.at(-1).FTargetPort.parent.FGuid, 'import');
 });
 
 test('adds and connects a SQLite reference on a reopened scenario', async t => {

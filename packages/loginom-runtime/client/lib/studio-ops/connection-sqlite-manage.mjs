@@ -338,6 +338,8 @@ async function runSqliteManagement(page, task, runtime, poll, _evaluate, open, r
       }
     }
     const sourceId = p.source_node_id ?? p.replacement_node_id;
+    need(before.links.length + (replacing ? 0 : 1) <= 400
+      && before.nodes.length + (sourceId ? 0 : 1) <= 200);
     let current = before;
     let source = before.nodes.find(n => n.node_id === sourceId && n.sqlite && !n.orphaned);
     need(sourceId ? source?.connection_id && source.node_id !== previous?.source : card);

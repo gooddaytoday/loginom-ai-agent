@@ -91,14 +91,21 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
     return [active === workflow ? 'scenario' : active === module ? 'module' : 'list', controller.FController];
   };
   const shape = (graph, cell) => graph.view.getState(cell)?.shape?.node;
+  const portObjects = node => (node?.FPorts ?? []).flatMap(group => group.FCollection ?? []);
   const portCache = new WeakMap();
-  const portName = (graph, port) => {
-    const observed = tid(shape(graph, port?.FCell))?.split(';').at(-1);
-    if (!observed) return portCache.get(port);
-    portCache.set(port, observed);
-    return observed;
+  const portTid = (graph, canvas, port) => {
+    const parent = port?.parent, cell = port?.FCell;
+    const drawing = cell && shape(graph, cell);
+    if (!drawing || !canvas.contains(drawing) || !portObjects(parent).includes(port)) return undefined;
+    const observed = tid(drawing);
+    if (observed) {
+      portCache.set(port, { graph, parent, cell, tid: observed });
+      return observed;
+    }
+    const retained = portCache.get(port);
+    if (retained?.graph === graph && retained.parent === parent && retained.cell === cell) return retained.tid;
   };
-  const portObjects = node => (node.FPorts ?? []).flatMap(group => group.FCollection ?? []);
+  const portName = (graph, canvas, port) => portTid(graph, canvas, port)?.split(';').at(-1);
   const selection = list => ext.GetSelectedGridRecords(list);
   let rows, cardState, target, cardOpening, graphOpening, inspectorOpening, propertySelection, drag, palette;
 
@@ -386,10 +393,10 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
       const ports = portObjects(n);
       const consumerType = icon === 'bg-vendor-icon-dbimport' ? 'imports.database'
         : icon === 'bg-vendor-icon-dbexport' ? 'exports.database' : null;
-      const consumer = consumerType && ports.some(p => portName(graph, p) === 'Input_Connection-0');
+      const consumer = consumerType && ports.some(p => portName(graph, canvas, p) === 'Input_Connection-0');
       const canvasLabel = n.FLabel?.FRawValue;
       const sqlite = icon === sqliteIcon;
-      const port = ports.length === 1 && portName(graph, ports[0]);
+      const port = ports.length === 1 && portName(graph, canvas, ports[0]);
       const reference = ['Output_Connection-0', 'Output_Undefined-0'].includes(port);
       if (!sqlite) return { node_id: n.FGuid, icon, reference,
         ...(consumer ? { consumer: { node_id: n.FGuid, node_type: consumerType, label: safeLabel(canvasLabel) } } : {}) };
@@ -415,7 +422,7 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
       const from = link.FSourcePort, to = link.FTargetPort, cell = link.FCell;
       const drawing = shape(graph, cell);
       const linkTid = tid(drawing);
-      const fromTid = tid(shape(graph, from?.FCell)), toTid = tid(shape(graph, to?.FCell));
+      const fromTid = portTid(graph, canvas, from), toTid = portTid(graph, canvas, to);
       const body = linkTid?.split(';Graph;')[1];
       const [src, output, dst, input] = body?.split('|') ?? [];
       const graphPrefix = linkTid?.slice(0, linkTid.indexOf(';Graph;') + 7);
@@ -551,17 +558,18 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
     if (phase === 'points' || phase === 'selectRemoval') {
       ui.need(same(await readyGraph(), value.expected), 'Graph changed before gesture');
       if (phase === 'points') {
-        const endpoint = (id, name) => portObjects(node(id)).find(p => portName(graph, p) === name);
+        const endpoint = (id, name) => portObjects(node(id)).find(p => portName(graph, canvas, p) === name);
         const input = endpoint(value.target, 'Input_Connection-0');
         const output = value.source ? endpoint(value.source, 'Output_Connection-0') : null;
         const to = input && ui.hitPoint(shape(graph, input.FCell));
         const from = output && ui.hitPoint(shape(graph, output.FCell));
         if (!to || (value.source && !from)) return null;
-        const inputTid = tid(shape(graph, input.FCell));
+        const inputTid = portTid(graph, canvas, input);
+        const outputTid = portTid(graph, canvas, output);
         const sourceState = value.expected.nodes.find(n => n.node_id === value.source);
         const cardPath = rows?.find(row => row.output.connection_id
           === (sourceState?.connection_id ?? task.parameters.connection_id))?.path;
-        ui.need(safeLinkTid(inputTid, cardPath) && (!output || safeLinkTid(tid(shape(graph, output.FCell)), cardPath)),
+        ui.need(safeLinkTid(inputTid, cardPath) && (!output || safeLinkTid(outputTid, cardPath)),
           'Public link endpoints unavailable');
         drag = { graph, sourceCell: output?.FCell, targetCell: input.FCell };
         return { to, from };
@@ -602,7 +610,11 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
     const inspector = () => exact(inspectorTid, inspectorRoot);
     const isOpen = () => {
       const panel = inspector();
-      return Boolean(panel && exact(treeTid + ';headercontainer', panel));
+      const pi = view.FPropertyInspector;
+      if (!panel || !pi || pi.IsDisposed?.() || view.Items?.btnTogglePropInspector?.pressed !== true) return false;
+      const stub = pi.Items?.cntStubView;
+      const active = pi.View?.getLayout?.()?.getActiveItem?.();
+      return Boolean((stub && active === stub) || exact(treeTid + ';headercontainer', panel));
     };
     const propertyTree = panel => {
       const header = ui.native(exact(treeTid + ';headercontainer', panel));
