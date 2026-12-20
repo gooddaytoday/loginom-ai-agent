@@ -11,6 +11,7 @@ import { createCandidateNodeSupport } from '../../lib/node-support.mjs';
 import { createNodeTargetBrowserAdapter } from '../../lib/node-target-browser.mjs';
 import { makePackageCleanupCode } from '../../lib/package-cleanup.mjs';
 import { createTextRedactor } from '../../lib/redact.mjs';
+import { createStorageBinding } from '../../lib/storage-policy.mjs';
 import { findStudioOp } from '../../lib/studio-ops/registry.mjs';
 import { makeWorkspacePrepareCode } from '../../lib/workspace.mjs';
 import { runLive } from './studio-live.mjs';
@@ -27,15 +28,17 @@ const typed = (names, type = 'string') => names.map(name => ({ name, type }));
 const listScope = { scope: 'list' };
 const success = 'Тестирование соединения прошло успешно';
 
-function createHarness({ page, state, execute }, { operationId = 'prepare', pinned, nodeSupport = false } = {}) {
+function createHarness({ page, state, execute }, {
+  operationId = 'prepare', pinned, nodeSupport = false, allowCandidate = nodeSupport, getStorageBinding,
+} = {}) {
   const loginomUrl = page.url();
   const targetOrigin = new URL(loginomUrl).origin, targetBuild = compatibility.loginom_build;
   const metadata = { sessionId: 'live', workspaceReady: true, workflowRef: state.workflow_ref,
     workspacePreparation: { operation_id: operationId, state } };
   const runtime = createActionRuntime({
-    studioWorkspace: { metadata, loginomUrl }, execute, targetOrigin, targetBuild,
+    studioWorkspace: { metadata, loginomUrl }, execute, targetOrigin, targetBuild, allowCandidate, getStorageBinding,
     pinned: pinned ?? { actions: new Map(), selectors: new Map() },
-    ...(nodeSupport && { ...createCandidateNodeSupport({ targetOrigin, targetBuild }), allowCandidate: true,
+    ...(nodeSupport && { ...createCandidateNodeSupport({ targetOrigin, targetBuild }),
       getPreparationReceipt: () => state, onRecord: async record => journalCopy(record),
       getNodeContractPins: () => ({ ...pinned.pins, skillRevision: 'live', loginomProfile: pinned.compatibility }) }),
   });
@@ -352,11 +355,21 @@ async function mockMatrix(context, harness, mockURL) {
   assert.equal(remapped.url.search, restored.url.search);
 }
 
+class StudioConfigError extends Error {}
+
 async function saveReopen() {
   const { STUDIO_CONFIG, LOGINOM_DOCK_TEST_BROWSER, STUDIO_QA_DIRECTORY } = process.env;
   assert.ok(process.env.ATTEMPT_DIR && STUDIO_CONFIG && LOGINOM_DOCK_TEST_BROWSER && STUDIO_QA_DIRECTORY && !process.env.DEBUG,
     'Use a separate persistence attempt with a private Studio directory');
-  const credentials = JSON.parse(await readFile(STUDIO_CONFIG, 'utf8'));
+  const config = await readFile(STUDIO_CONFIG, 'utf8').catch(() => {
+    throw new StudioConfigError('Studio QA config file could not be read');
+  });
+  let credentials;
+  try {
+    credentials = JSON.parse(config);
+  } catch {
+    throw new StudioConfigError('Studio QA config file is not valid JSON');
+  }
   const directory = STUDIO_QA_DIRECTORY.replace(/\/$/, '');
   assert.ok(directory.startsWith('/' + credentials.username + '/') &&
     directory.split('/').slice(1).every(part => part && part !== '.' && part !== '..' && !/[\\\p{Cc}]/u.test(part)));
@@ -364,11 +377,6 @@ async function saveReopen() {
   const url = new URL(credentials.url);
   url.searchParams.set('testable', 'true');
   const [{ chromium }, pinned] = await Promise.all([import('playwright-core'), loadPinned()]);
-  const saveAction = pinned.actions.get('package.save_as');
-  assert.ok(saveAction);
-  const actions = new Map(pinned.actions).set('package.save_as', {
-    ...saveAction, effect: { ...saveAction.effect, allowed_roots: [directory] },
-  });
   const browser = await chromium.launch({ executablePath: LOGINOM_DOCK_TEST_BROWSER, args: ['--no-proxy-server'] });
   try {
     const page = await browser.newPage({ viewport: { width: 1700, height: 1100 } });
@@ -395,7 +403,14 @@ async function saveReopen() {
     let state, attemptedSave = false, closed = false;
     try {
       state = await prepare('prepare', false);
-      const harness = createHarness({ page, state, execute }, { pinned: { ...pinned, actions } });
+      const storageBinding = createStorageBinding({
+        sessionId: 'live', origin: url.origin, build: compatibility.loginom_build,
+        documentId: state.document_id, account: state.loginom_account,
+        directories: { packages: directory, inputs: directory, exports: directory },
+      });
+      const harness = createHarness({ page, state, execute }, {
+        pinned, allowCandidate: true, getStorageBinding: () => storageBinding,
+      });
       const settings = { base_url: 'http://', url_param_mode: 'segments', timeout_ms: 0,
         url_parameters: [{ name: '1имя', type: 'integer' }] };
       const card = await harness.rest('persistence-seed', 'create', { accept_invalid_url: true, settings }, { settings });
@@ -443,7 +458,12 @@ if (import.meta.main) {
       console.log(JSON.stringify(await runLive(context => draftMatrix(context, mockURL))));
     }
   } catch (error) {
-    console.error('Studio REST wizard matrix failed', error.name, createTextRedactor().text(error.message ?? '', true));
+    let diagnostic = 'Unexpected error';
+    if (error instanceof StudioConfigError) diagnostic = error.message;
+    if (error instanceof assert.AssertionError) {
+      diagnostic = error.generatedMessage ? 'AssertionError' : 'AssertionError ' + createTextRedactor().text(error.message, true);
+    }
+    console.error('Studio REST wizard matrix failed', diagnostic);
     process.exitCode = 1;
   }
 }
