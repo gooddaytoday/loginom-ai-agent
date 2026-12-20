@@ -339,30 +339,45 @@ test('SCNC-27 filters the standard component palette and can restore visible row
   assert.deepEqual(cleared.output.visible_components, ['Калькулятор', 'Сортировка']);
 });
 
-test('SCNC-36 moves a node to its verified 8-pixel grid coordinates and preserves linked peers', async () => {
-  const {run, graph, canvas, a, b, addElement, page, controller} = graphFixture();
-  controller.FController.FDiagram.SelectItems([a], []);
-  const shape = addElement(canvas, 'g');
-  const box = {x:20, y:20, width:420, height:420};
-  canvas.rect = box;
-  shape.rect = {x:140, y:140, width:32, height:32};
-  graph.view = {scale:1, getState:cell => cell === a.FCell ? {shape:{node:shape}} : null};
-  graph.getCellAt = (x, y) => x === 136 && y === 136 ? a.FCell : null;
-  let held = false;
-  const gestures = [];
-  page.mouse.move = async (x,y) => { if (held) gestures.push([x,y]); };
-  page.mouse.down = async () => { held = true; };
-  page.mouse.up = async () => {
-    held = false;
-    a.FCell.geometry.x = 80;
-    a.FCell.geometry.y = 80;
-  };
-  const result = await run('layout', {action:'move_node', node_ids:['a'], x:77, y:83});
-  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
-  assert.deepEqual(result.output.positions, [{node_id:'a', x:80, y:80}]);
-  assert.deepEqual(gestures, [[172, 172]]);
-  assert.equal(result.output.links_preserved, true);
-  assert.equal(b.FCell.geometry.x, 136);
+test('SCNC-36 releases the mouse once after pressing and verifies successful drags', async t => {
+  for (const failure of [null, 'move', 'up']) await t.test(failure ? failure + ' rejects' : 'drag succeeds', async () => {
+    const {run, graph, canvas, a, b, addElement, page, controller} = graphFixture();
+    controller.FController.FDiagram.SelectItems([a], []);
+    const shape = addElement(canvas, 'g');
+    const box = {x:20, y:20, width:420, height:420};
+    canvas.rect = box;
+    shape.rect = {x:140, y:140, width:32, height:32};
+    graph.view = {scale:1, getState:cell => cell === a.FCell ? {shape:{node:shape}} : null};
+    graph.getCellAt = (x, y) => x === 136 && y === 136 ? a.FCell : null;
+    const gestures = [];
+    page.mouse.move = async (x, y) => {
+      gestures.push([graph.isMouseDown ? 'move' : 'hover', x, y]);
+      if (graph.isMouseDown && failure === 'move') throw Error('Drag movement rejected');
+    };
+    page.mouse.down = async () => {
+      gestures.push(['down']);
+      graph.isMouseDown = true;
+    };
+    page.mouse.up = async () => {
+      gestures.push(['up']);
+      if (failure === 'up') throw Error('Mouse release rejected');
+      graph.isMouseDown = false;
+      a.FCell.geometry.x = 80;
+      a.FCell.geometry.y = 80;
+    };
+    const result = await run('layout', {action:'move_node', node_ids:['a'], x:77, y:83});
+    assert.deepEqual(gestures, [['hover', 156, 156], ['down'], ['move', 172, 172], ['up']]);
+    assert.equal(result.status, failure ? 'AMBIGUOUS' : 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.effect_possible, true);
+    if (failure) {
+      assert.equal(result.error.code, 'CANVAS_NODES_UNCONFIRMED');
+      assert.deepEqual(result.output, {});
+    } else {
+      assert.deepEqual(result.output.positions, [{node_id:'a', x:80, y:80}]);
+      assert.equal(result.output.links_preserved, true);
+    }
+    assert.equal(b.FCell.geometry.x, 136);
+  });
 });
 
 test('SCNC-36 drags only from a confirmed hit on the selected node body', async t => {
@@ -385,7 +400,7 @@ test('SCNC-36 drags only from a confirmed hit on the selected node body', async 
     graph.getCellAt = (x, y) => mode === 'foreign cell' || document.elementFromPoint(x - 12, y + 4) === controls
       ? b.FCell : a.FCell;
     let pointer, grabbed;
-    let presses = 0;
+    let presses = 0, releases = 0;
     page.mouse.move = async (x, y) => {
       pointer = {x, y};
       if (mode === 'center covered on hover') controls.style.display = '';
@@ -400,12 +415,14 @@ test('SCNC-36 drags only from a confirmed hit on the selected node body', async 
       grabbed = pointer;
     };
     page.mouse.up = async () => {
+      releases += 1;
       a.FCell.geometry.x += (pointer.x - grabbed.x) / 2;
       a.FCell.geometry.y += (pointer.y - grabbed.y) / 2;
     };
     const result = await run('layout', {action:'move_node', node_ids:['a'], x:77, y:83});
     assert.equal(result.status, succeeds ? 'SUCCEEDED' : 'NOT_APPLIED', JSON.stringify(result));
     assert.equal(presses, succeeds ? 1 : 0);
+    assert.equal(releases, succeeds ? 1 : 0);
     assert.equal(a.FCell.geometry.x, succeeds ? 80 : 64);
     assert.equal(a.FCell.geometry.y, succeeds ? 80 : 64);
     assert.equal(b.FCell.geometry.x, 136);

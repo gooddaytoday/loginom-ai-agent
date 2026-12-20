@@ -93,8 +93,11 @@ async function runLayout(page, task, runtime, poll, _evaluate, surface, receipt,
       }
       effect = true;
       await page.mouse.down();
-      await page.mouse.move(plan.to.x, plan.to.y, {steps:12});
-      await page.mouse.up();
+      try {
+        await page.mouse.move(plan.to.x, plan.to.y, {steps:12});
+      } finally {
+        await page.mouse.up();
+      }
     } else if (!auto && !move && !reached(before)) {
       effect = true;
       const opened = await read('open', before);
