@@ -360,8 +360,11 @@ export async function createBridge(config, session, { browserTransport: managedB
         &&(pending_phase===null||execution?.failure_verified===true||execution?.stop_verified===true);
       const verifiedMissingShareTarget=event.action_key==='package.open_url'&&outcome.status==='FAILED'
         &&outcome.error?.code==='SHARE_TARGET_NOT_FOUND';
+      const verifiedPostgresFailure=event.action_key==='connection.postgres'&&outcome.status==='FAILED'
+        &&outcome.output?.deactivated_for_edit===true
+        &&['POSTGRES_VALIDATION_FAILED','POSTGRES_PASSWORD_PROMPT_REQUIRED'].includes(outcome.error?.code);
       const confirmed=outcome.cleanup_complete===true&&(outcome.status==='SUCCEEDED'||outcome.effect_possible===false
-        ||verifiedNodeFailure||verifiedMissingShareTarget);
+        ||verifiedNodeFailure||verifiedMissingShareTarget||verifiedPostgresFailure);
       if(unknown||outcome.effect_possible===true&&!confirmed){
         if(!uncertainOperations.has(operationId))
           uncertainOperations.set(operationId,{documentId,sequence:packageSequence++});
