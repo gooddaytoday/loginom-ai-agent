@@ -135,6 +135,11 @@ export const storageBrowseOp = {
   },
   browserCode: task => makeStudioBrowserCode(runStorageBrowse, task, ...browserArgs),
   verifyCode: task => makeStudioVerifyCode(runStorageBrowse, task, ...browserArgs),
+  matchesRecoveryObservation(snapshot, _source, operation) {
+    if (!['open', 'return', 'open_package'].includes(operation.parameters.command)) return;
+    const target = operation.outcome?.output?.recovery_tab;
+    return !!target && snapshot.workflow_ref?.tab_tid === target.tab_tid && snapshot.workflow_ref.prefix === target.prefix;
+  },
   validateReceipt(operation, outcome) {
     if (outcome.status !== 'SUCCEEDED') return;
     const {document_id, tab_tid, directory, complete, entry_count, entries, package_saved} = outcome.output;
@@ -200,13 +205,23 @@ async function runStorageBrowse(page, task, runtime, poll, _evaluate, model, rea
       const context = {card: current.card, tab: current.tab, form: current.form, directory: current.directory};
       if (verify) {
         ui.need(attempt?.id === task.operationId && attempt.workspace === current.workspace
-          && attempt.prepared === current.prepared, 'The Files preparation changed');
-        if (current.busy) return null;
+          && attempt.prepared === current.prepared && attempt.command === request.command, 'The Files preparation changed');
+        const transition = {card: current.card, tab: current.tab, controller: current.controller,
+          form: current.controller?.FController, workflow: current.controller?.Node?.data?.node,
+          package: current.activePackage, tab_tid: current.tabTid, prefix: current.prefix};
+        // Retain native objects from the original gesture. Recovery can only read this binding.
+        if (!task.verifyOnly && !attempt.transition && attempt.plan.recoveryTarget?.(current))
+          attempt.transition = transition;
+        if (attempt.transition)
+          ui.need(Object.keys(transition).every(key => transition[key] === attempt.transition[key]),
+            'The bound transition target changed');
+        if (current.busy) return attempt.transition
+          ? {waitingFor: {tab_tid: current.tabTid, prefix: current.prefix}} : null;
         if (attempt.verified) {
           const prior = attempt.verified;
           ui.need(prior.card === current.card && prior.tab === current.tab && prior.form === current.form
             && prior.directory === current.directory, 'The verified Files view changed');
-        } else if (task.verifyOnly || !changesTab) {
+        } else if ((task.verifyOnly && !attempt.transition) || !changesTab) {
           ui.need(attempt.card === current.card && attempt.tab === current.tab, 'The original Files tab changed');
           if (!changesTab)
             ui.need(current.form === attempt.form && [attempt.directory, attempt.plan.destination].includes(current.directory),
@@ -229,7 +244,8 @@ async function runStorageBrowse(page, task, runtime, poll, _evaluate, model, rea
         column, share};
       const readOnly = ['inspect', 'favorites'].includes(request.command);
       const plan = readOnly ? {} : (handlers[request.command] ?? command)(ui, current, request, task, readFavorites);
-      const reservation = {id: task.operationId, prepared: current.prepared, workspace: current.workspace, ...context, plan};
+      const reservation = {id: task.operationId, command: request.command,
+        prepared: current.prepared, workspace: current.workspace, ...context, plan};
       if (!plan.perform) {
         current.prep.storageBrowseVerified = {...reservation, verified: context};
         return {output: output(current, plan.details)};
@@ -248,19 +264,26 @@ async function runStorageBrowse(page, task, runtime, poll, _evaluate, model, rea
     const args = ['(' + runtime + ')(' + serialized + ')', serialized, model, readFavorites, favoritesCommand, command, menu, column, share, verify];
     return page.evaluate('(' + probe + ')(' + args.join(',') + ')');
   };
+  let recoveryTab;
+  const checkResult = async () => {
+    const result = await step(true);
+    if (!result?.waitingFor) return result;
+    recoveryTab = result.waitingFor;
+    return null;
+  };
   let effectPossible = false;
   try {
     effectPossible = task.verifyOnly ? !task.verifyNoOp && !task.verifyCleanupOnly
       : !['inspect', 'favorites', 'full_paths'].includes(task.parameters.command);
     let result;
     if (task.verifyOnly) {
-      result = await poll(page, task.deadline, () => step(true), {label: 'verified Files state'});
+      result = await poll(page, task.deadline, checkResult, {label: 'verified Files state'});
       effectPossible = result.started === true;
     } else {
       const initial = await step(false);
       effectPossible = initial.started === true;
       result = initial.failed || !effectPossible
-        ? initial : await poll(page, task.deadline, () => step(true), {label: 'verified Files state'});
+        ? initial : await poll(page, task.deadline, checkResult, {label: 'verified Files state'});
     }
     if (result.output) return receipt(task, {actionKey: task.key, status: 'SUCCEEDED',
       effectPossible, output: result.output});
@@ -269,6 +292,7 @@ async function runStorageBrowse(page, task, runtime, poll, _evaluate, model, rea
   }
   return receipt(task, {actionKey: task.key, effectPossible, cleanupComplete: !effectPossible,
     status: effectPossible ? 'AMBIGUOUS' : 'NOT_APPLIED',
+    output: recoveryTab ? {recovery_tab: recoveryTab} : {},
     code: effectPossible ? 'STORAGE_BROWSE_UNCONFIRMED' : 'STORAGE_BROWSE_PRECONDITION',
     message: effectPossible ? 'The Files gesture was not verified. Inspect this operation before continuing.'
       : 'The exact tab, address, model or control could not be verified.'});

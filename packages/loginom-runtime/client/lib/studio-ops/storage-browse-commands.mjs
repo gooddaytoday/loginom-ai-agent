@@ -22,20 +22,30 @@ export function storageBrowseCommand(ui, before, request, task) {
     const toolbar = ui.one(ui.exact(toolbarTid));
     const button = control(toolbar, toolbarTid + ';btnFilestorage');
     const sourceTab = before.tab;
+    let openedCard;
+    let openedTab;
+    const openedFiles = after => sourceTab.isConnected && after.prepared.tab.isConnected
+      && after.tab !== sourceTab && !before.tabs.includes(after.tab)
+      && before.tabs.every(tab => tab.isConnected);
     return {
-      perform: () => button.click(),
-      verified: after => sourceTab.isConnected && after.prepared.tab.isConnected
-        && after.tab !== sourceTab && after.directory === '/' && !before.tabs.includes(after.tab)
-        && before.tabs.every(tab => tab.isConnected),
+      perform() {
+        button.click();
+        openedCard = before.workspace.getActiveTab();
+        openedTab = openedCard?.tab?.el?.dom;
+      },
+      recoveryTarget: after => after.card === openedCard && after.tab === openedTab && !!after.form && openedFiles(after),
+      verified: after => openedFiles(after) && after.directory === '/',
     };
   }
   if (request.command === 'return') {
     const target = before.prepared.tab;
     need((before.directory !== undefined || before.favorites) && before.tab !== target && ui.visible(target)
       && !target.closest('.x-item-disabled,[aria-disabled="true"]'), 'The prepared scenario tab is unavailable');
+    const verified = after => after.tab === target && after.preparedWorkflow && before.tab.isConnected;
     return {
       perform: () => target.click(),
-      verified: after => after.tab === target && after.preparedWorkflow && before.tab.isConnected,
+      recoveryTarget: verified,
+      verified,
     };
   }
   if (request.command === 'refresh') {
@@ -91,11 +101,13 @@ export function storageBrowseCommand(ui, before, request, task) {
     need(exactRow?.cell && exactRow.entry.kind === 'file' && exactRow.entry.path === task.packagePath
       && !exactRow.cell.closest('.x-item-disabled,[aria-disabled="true"]'),
     'The exact LGP file is not visibly bound to the assigned package path');
+    const verified = after => after.activePackage && (!before.packageMatch || after.activePackage === before.packageMatch)
+      && before.packages.every(pkg => after.packages.includes(pkg))
+      && before.tabs.every(tab => tab.isConnected) && after.prepared.tab === before.prepared.tab;
     return {
       perform: () => exactRow.cell.dispatchEvent(new MouseEvent('dblclick', {bubbles: true})),
-      verified: after => after.activePackage && (!before.packageMatch || after.activePackage === before.packageMatch)
-        && before.packages.every(pkg => after.packages.includes(pkg))
-        && before.tabs.every(tab => tab.isConnected) && after.prepared.tab === before.prepared.tab,
+      recoveryTarget: verified,
+      verified,
       result: after => ({package_ref: {
         path: task.packagePath, read_only: after.activePackage.ReadOnly, already_open: before.packageMatch !== null,
       }}),

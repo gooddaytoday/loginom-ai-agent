@@ -135,24 +135,36 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
       },
       dialog() {
         if (answered) return null;
-        const box = one(exact('msgbox'));
+        const heading = one(exact('msgbox;p.h;p.t'), 'MessageBox title');
+        const box = heading?.closest('.x-window,.x-message-box,[role="dialog"],[role="alertdialog"]');
+        const overlays = ui.classifyOverlays();
+        if (!box || overlays.dialogs.length !== 1 || overlays.dialogs[0] !== box
+          || box.matches('.bg-notify-msg-color-error')) return null;
         const component = native(box);
-        const title = component?.getTitle?.() ?? text(ui.inside(box, 'msgbox;p.h;p.t'));
-        const message = text(ui.inside(box, 'msgbox;cnt;cnt;cmp'));
+        const title = text(heading);
+        const messageEl = ui.inside(box, 'msgbox;cnt;cnt;cmp');
+        const message = text(messageEl);
         const expected = go
           ? 'Не удалось найти файл "' + request.path + '". Возможно, он был переименован, перемещен или удален. Вы хотите удалить его из списка избранных?'
           : 'Вы действительно хотите убрать выбранные элементы из "Избранного"?';
-        return component?.$className === 'Ext.window.MessageBox' && title === 'Loginom 7.4.2'
-          && (clear ? /очистить.+избранное/i.test(message) : message === expected.replace(/\s+/g, ' ')) ? box : null;
+        if (component?.$className !== 'Ext.window.MessageBox' || title !== 'Loginom 7.4.2'
+          || (component.getTitle?.() ?? title) !== title
+          || !(clear ? /^Вы действительно хотите очистить (?:"Избранное"|«Избранное»|избранное)\?$/i.test(message)
+            : message === expected.replace(/\s+/g, ' '))
+          || (go && !messageEl?.textContent.includes('"' + request.path + '"'))
+          || ui.all('[data-tid]', box).some(element => {
+            const tid = element.getAttribute('data-tid');
+            return tid.startsWith('msgbox;tlb;') && !['msgbox;tlb;yes', 'msgbox;tlb;no'].includes(tid);
+          })) return null;
+        const yes = control(box, 'msgbox;tlb;yes', clear ? 'Очистить' : go ? 'Удалить' : 'Убрать');
+        const no = control(box, 'msgbox;tlb;no', go ? 'Оставить' : 'Нет');
+        return native(yes).isDisabled?.() || native(no).isDisabled?.() ? null : box;
       },
       advance(state, dialog) {
         if (!dialog) return false;
         need(state.card === before.card && state.favorites?.root === favorites.root && isolatedTarget(),
           'The bookmark confirmation context changed');
-        control(dialog, 'msgbox;tlb;yes', clear ? 'Очистить' : go ? 'Удалить' : 'Убрать');
-        control(dialog, 'msgbox;tlb;no', go ? 'Оставить' : 'Нет');
         const button = control(dialog, remove ? 'msgbox;tlb;yes' : 'msgbox;tlb;no');
-        need(!native(button).isDisabled?.(), 'The bookmark confirmation button is disabled');
         answered = true;
         button.click();
         return true;

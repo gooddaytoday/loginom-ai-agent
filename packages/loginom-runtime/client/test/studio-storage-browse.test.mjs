@@ -1,18 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {runInNewContext} from 'node:vm';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {createStorageBinding} from '../lib/storage-policy.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
+import {modulePage} from './support/module-scenario-page.mjs';
 
 const directory = '/test-user/inputs';
-const tabTid = 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-2';
+const workspaceTabs = 'MF;cntMain;cntWorkspace;Workspace;t.br;tb';
+const tabTid = workspaceTabs + '-2';
 const prefix = 'MF;TF-2';
 const filesTid = prefix + ';FileStorageForm';
 const name = 'Данные (2).csv';
 
 function storageFixture() {
-  const f = createStudioFixture({tabTid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1'});
+  const f = createStudioFixture({tabTid: workspaceTabs + '-1'});
   const {metadata, loginomUrl} = f.workspaceContext.studioWorkspace;
   const binding = createStorageBinding({
     sessionId: metadata.sessionId, origin: new URL(loginomUrl).origin, build: '7.4.2',
@@ -76,12 +79,16 @@ function storageFixture() {
     ...f.workspaceContext, getStorageBinding: () => binding,
     pinned: {actions: new Map(), selectors: new Map()},
     execute: async code => {
-      if (code.includes('function workspaceUi')) return {
-        status: 'SUCCEEDED', action_key: 'workspace.observe', action_revision: '1',
-        operation_id: 'observe-files', phase: 'observed', effect_possible: false, error: null, trace: [],
-        output: {origin: new URL(loginomUrl).origin, loginom_build: '7.4.2', authenticated: true,
-          workflow_ref: {tab_tid: tabTid, prefix}, ui: {elements: []}},
-      };
+      if (code.includes('function workspaceUi')) {
+        const activeTid = f.main.Items.Workspace.getActiveTab().tab.el.dom.getAttribute('data-tid');
+        return {
+          status: 'SUCCEEDED', action_key: 'workspace.observe', action_revision: '1',
+          operation_id: 'observe-files', phase: 'observed', effect_possible: false, error: null, trace: [],
+          output: {origin: new URL(loginomUrl).origin, loginom_build: '7.4.2', authenticated: true,
+            workflow_ref: {tab_tid: activeTid, prefix: 'MF;TF' + activeTid.match(/;tb(-\d+)?$/)[1]},
+            ui: {elements: []}},
+        };
+      }
       const outcome = await Function('page', 'return (' + code + ')(page)')(f.page);
       if (loseReply && !code.includes('"receipt_read":true')) {
         loseReply = false;
@@ -228,8 +235,7 @@ test('enters only the exact child folder and verifies the new address in the sam
   assert.equal(opens, 1);
 });
 
-test('opens a new Files tab without closing or rebinding the prepared scenario', async () => {
-  const f = storageFixture();
+function setupFilesOpen(f) {
   const filesCard = f.main.Items.Workspace.getActiveTab();
   const filesTab = filesCard.tab.el.dom;
   filesTab.classList.remove('x-tab-active');
@@ -239,8 +245,9 @@ test('opens a new Files tab without closing or rebinding the prepared scenario',
   f.main.Items.Workspace.getActiveTab = () => f.card;
   const toolbar = f.addElement(f.document.body, 'div', {tid: 'MF;cntMain;tlbMainToolbar'});
   const button = f.addElement(toolbar, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnFilestorage', ext: {}});
-  const scenarioRef = f.workspaceContext.studioWorkspace.metadata.workflowRef;
+  let clicks = 0;
   button.click = () => {
+    clicks++;
     f.tab.classList.remove('x-tab-active');
     filesTab.classList.add('x-tab-active');
     f.document.body.appendChild(filesTab);
@@ -253,11 +260,118 @@ test('opens a new Files tab without closing or rebinding the prepared scenario',
     f.store.getTotalCount = () => 0;
     f.grid.children[0].style.display = 'none';
   };
-  const result = await f.run('open', {directory: '/', tab_tid: f.tab.getAttribute('data-tid')});
+  return {filesCard, filesTab, clicks: () => clicks,
+    open: () => f.run('open', {directory: '/', tab_tid: f.tab.getAttribute('data-tid')})};
+}
+
+async function observeRecovery(f, result, destinationTid) {
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, false);
+  const inspected = await f.runtime.inspect({operationId: result.operation_id});
+  assert.deepEqual(inspected.output.recovery_options, ['accept_observed_state']);
+  const observation = await f.runtime.observe({scope: 'roots'});
+  assert.equal(observation.output.workflow_ref.tab_tid, destinationTid);
+  return (recoveryOperationId, observed = observation) => f.runtime.recover(result.operation_id, {
+    strategy: 'accept_observed_state', observationId: observed.output.observation_id, recoveryOperationId,
+  });
+}
+
+function holdTransition(f) {
+  const mask = f.addElement(f.document.body, 'div', {className: 'bg-mask-slow'});
+  f.page.waitForTimeout = () => { throw Error('Fixture polling window ended'); };
+  return mask;
+}
+
+test('opens a new Files tab without closing or rebinding the prepared scenario', async () => {
+  const f = storageFixture();
+  const {open} = setupFilesOpen(f);
+  const scenarioRef = f.workspaceContext.studioWorkspace.metadata.workflowRef;
+  const result = await open();
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.tab_tid, tabTid);
   assert.equal(f.tab.isConnected, true);
   assert.equal(f.workspaceContext.studioWorkspace.metadata.workflowRef, scenarioRef);
+});
+
+test('recovers a late Files open from its destination observation without clicking twice', async () => {
+  const f = storageFixture();
+  const {open, clicks, filesCard, filesTab} = setupFilesOpen(f);
+  f.store.isLoading = () => true;
+  f.page.waitForTimeout = () => { throw Error('Fixture polling window ended'); };
+  const result = await open();
+  const recover = await observeRecovery(f, result, tabTid);
+  f.store.isLoading = () => false;
+
+  const foreignTab = f.addElement(f.document.body, 'div', {tid: workspaceTabs + '-3', className: 'x-tab-active'});
+  filesTab.classList.remove('x-tab-active');
+  f.main.Items.Workspace.getActiveTab = () => ({...filesCard, tab: {el: {dom: foreignTab}}});
+  const foreignObservation = await f.runtime.observe({scope: 'roots'});
+  await assert.rejects(() => recover('foreign-observation', foreignObservation), /Observe the original module tab/);
+  await assert.rejects(() => recover('switch-after-observation'), /does not prove/);
+
+  filesTab.remove();
+  const replacement = f.addElement(f.document.body, 'div', {tid: tabTid, className: 'x-tab-active'});
+  foreignTab.remove();
+  const originalNativeTab = filesCard.tab;
+  filesCard.tab = {el: {dom: replacement}};
+  f.main.Items.Workspace.getActiveTab = () => filesCard;
+  await assert.rejects(() => recover('same-tid-replacement'), /does not prove/);
+  replacement.remove();
+  filesCard.tab = originalNativeTab;
+  f.document.body.appendChild(filesTab);
+  filesTab.classList.add('x-tab-active');
+
+  const originalSession = f.main.FMapTree.FServerConnection.Session;
+  f.main.FMapTree.FServerConnection.Session = {};
+  await assert.rejects(() => recover('changed-session'), /does not prove/);
+  f.main.FMapTree.FServerConnection.Session = originalSession;
+  const documentId = f.prep.id;
+  f.prep.id = 'foreign-document';
+  await assert.rejects(() => recover('changed-document'), /does not prove/);
+  f.prep.id = documentId;
+  await assert.rejects(() => f.run('refresh', {directory: '/'}), /pending Dock operation/);
+
+  const recovered = await recover('recover-open');
+  assert.equal(recovered.status, 'SUCCEEDED');
+  assert.equal(recovered.operation_id, result.operation_id);
+  assert.equal(recovered.output.tab_tid, tabTid);
+  assert.equal(recovered.effect_possible, true);
+  assert.equal(recovered.cleanup_complete, true);
+  assert.equal(clicks(), 1);
+  assert.equal(f.runtime.hasUnsettledWork(), false);
+});
+
+test('a Studio operation without a recovery predicate still requires the source tab and prefix', async () => {
+  const ui = modulePage({lostClick: true});
+  const source = ui.metadata.workflowRef;
+  let observed = source;
+  const op = findStudioOp('dock_module_scenario_open');
+  const runtime = createActionRuntime({
+    pinned: {actions: new Map(), selectors: new Map()},
+    studioWorkspace: {metadata: ui.metadata, loginomUrl: ui.origin + '/app/', save: async () => {}, remember() {}},
+    execute: async code => code.includes('function workspaceUiCapability(') ? {
+      status: 'SUCCEEDED', action_key: 'workspace.observe', action_revision: '1',
+      operation_id: 'observe-module', phase: 'observed', effect_possible: false, error: null, trace: [],
+      output: {origin: ui.origin, loginom_build: '7.4.2', authenticated: true, workflow_ref: observed, ui: {elements: []}},
+    } : structuredClone(await runInNewContext(code)(ui.page)),
+  });
+  const id = 'switch';
+  assert.equal((await runtime.runStudioOp(op, {operation_id: id, module_label: 'Контроль'})).status, 'AMBIGUOUS');
+  const recover = async recoveryOperationId => {
+    const observation = await runtime.observe({scope: 'roots'});
+    return runtime.recover(id, {
+      strategy: 'accept_observed_state', observationId: observation.output.observation_id, recoveryOperationId,
+    });
+  };
+  observed = {...source, tab_tid: workspaceTabs + '-3'};
+  await assert.rejects(() => recover('wrong-tab'), /Observe the original module tab/);
+  observed = {...source, prefix: 'MF;TF-3'};
+  await assert.rejects(() => recover('wrong-prefix'), /Observe the original module tab/);
+  assert.equal(runtime.hasUnsettledWork(), true);
+  observed = source;
+  assert.equal((await recover('correct-source')).status, 'SUCCEEDED');
+  assert.deepEqual(ui.gestures, ui.expectedGestures);
 });
 
 test('the header checker includes the parent, clears a partial group and leaves sorting alone', async () => {
@@ -331,15 +445,26 @@ test('sorts by size using its header, agreeing with the indicator and full order
   }
 });
 
-test('returns from Files to the prepared scenario without closing either tab', async () => {
+for (const late of [false, true]) test(late ? 'recovers a late return to the prepared scenario without repeating it'
+  : 'returns from Files to the prepared scenario without closing either tab', async () => {
   const f = storageFixture();
   const filesTab = f.main.Items.Workspace.getActiveTab().tab.el.dom;
+  let clicks = 0;
+  let mask;
   f.tab.click = () => {
+    clicks++;
     filesTab.classList.remove('x-tab-active');
     f.tab.classList.add('x-tab-active');
     f.main.Items.Workspace.getActiveTab = () => f.card;
+    if (late) mask = holdTransition(f);
   };
-  const result = await f.run('return');
+  let result = await f.run('return');
+  if (late) {
+    const recover = await observeRecovery(f, result, workspaceTabs + '-1');
+    mask.remove();
+    result = await recover('recover-return');
+    assert.equal(result.cleanup_complete, true);
+  }
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.tab_tid, f.tab.getAttribute('data-tid'));
   assert.equal(result.output.directory, null);
@@ -349,6 +474,7 @@ test('returns from Files to the prepared scenario without closing either tab', a
   assert.equal(alreadyThere.effect_possible, false);
   assert.equal(f.tab.isConnected, true);
   assert.equal(filesTab.isConnected, true);
+  assert.equal(clicks, 1);
 });
 
 function mountFavorites(f, paths) {
@@ -487,13 +613,16 @@ function favoriteMenu(f, target, suffix, label, action) {
 }
 
 function favoritePrompt(f, message, yes, no, approve, reject = () => {}) {
-  const box = f.addElement(f.document.body, 'div', {tid: 'msgbox', className: 'x-message-box',
+  const box = f.addElement(f.document.body, 'div', {className: 'x-window x-message-box',
+    attrs: {role: 'alertdialog', 'aria-modal': 'true'},
     ext: {$className: 'Ext.window.MessageBox', getTitle: () => 'Loginom 7.4.2'}});
+  f.addElement(box, 'span', {tid: 'msgbox;p.h;p.t', text: 'Loginom 7.4.2'});
   f.addElement(box, 'div', {tid: 'msgbox;cnt;cnt;cmp', text: message});
   for (const [key, label, callback] of [['yes', yes, approve], ['no', no, reject]]) {
     const button = f.addElement(box, 'button', {tid: 'msgbox;tlb;' + key, text: label, ext: {}});
     button.click = () => { box.remove(); callback(); };
   }
+  return box;
 }
 
 test('removes just the exact bookmark after explicit confirmation and preserves its namesake', async () => {
@@ -697,6 +826,13 @@ test('an acknowledged but unverified bookmark add recovers only after its origin
   assert.equal(f.runtime.hasUnsettledWork(), true);
   f.prep.id = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state.document_id;
 
+  f.main.Items.Workspace.getActiveTab = () => f.card;
+  const unrelatedTab = await f.runtime.observe({scope: 'roots'});
+  await assert.rejects(() => f.runtime.recover(id, {
+    strategy: 'accept_observed_state', observationId: unrelatedTab.output.observation_id,
+    recoveryOperationId: 'bookmark-from-other-tab',
+  }), /Observe the original module tab/);
+
   f.main.Items.Workspace.getActiveTab = () => ({...active});
   await assert.rejects(() => recover('foreign-card'));
   assert.equal(f.runtime.hasUnsettledWork(), true);
@@ -729,6 +865,27 @@ test('opens the Favorites background confirmation and cancels without changing t
   assert.equal(result.output.favorites.count, 2);
   assert.equal(cancelled, 1);
 });
+
+for (const invalid of ['second window', 'different question', 'unexpected button']) test(
+  'leaves a bookmark confirmation open when there is a ' + invalid, async () => {
+    const f = storageFixture();
+    const path = directory + '/Same.txt';
+    const favorites = mountFavorites(f, [path]);
+    let responses = 0;
+    favoriteMenu(f, favorites.nodes.get(favorites.records[0]), 'btnDelete', 'Убрать из избранного', () => {
+      const question = invalid === 'different question' ? 'Вы действительно хотите удалить файл?'
+        : 'Вы действительно хотите убрать выбранные элементы из "Избранного"?';
+      const box = favoritePrompt(f, question, 'Убрать', 'Нет', () => responses++, () => responses++);
+      if (invalid === 'second window') f.showErrorDialog();
+      if (invalid === 'unexpected button') f.addElement(box, 'button', {tid: 'msgbox;tlb;cancel', text: 'Отмена'});
+    });
+    f.page.waitForTimeout = () => { throw Error('Fixture polling window ended'); };
+    const result = await f.run('favorite_remove', {directory: undefined, path, confirm: true});
+    assert.equal(result.status, 'AMBIGUOUS');
+    assert.equal(result.cleanup_complete, false);
+    assert.equal(responses, 0);
+    assert.equal(f.runtime.hasUnsettledWork(), true);
+  });
 
 test('rejects a foreign bookmark and a mounted node with a mismatched native record before opening any action', async () => {
   const f = storageFixture();
@@ -763,7 +920,8 @@ test('switches Favorites from table to tiles and preserves the complete bookmark
   assert.equal(result.effect_possible, true);
 });
 
-test('activates the exact already-open LGP without replacing the prepared scenario', async () => {
+for (const late of [false, true]) test(late ? 'recovers a late LGP activation without another double click'
+  : 'activates the exact already-open LGP without replacing the prepared scenario', async () => {
   const f = storageFixture();
   const filesTab = f.main.Items.Workspace.getActiveTab().tab.el.dom;
   const path = '/test-user/packages/sales.lgp';
@@ -776,7 +934,7 @@ test('activates the exact already-open LGP without replacing the prepared scenar
   const cell = f.grid.children[0].children[0];
   cell.setAttribute('data-tid', filesTid + ';colName_sales.lgp');
   cell.textContent = 'sales.lgp';
-  const otherTab = f.addElement(f.document.body, 'div', {tid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-3', className: 'x-tab'});
+  const otherTab = f.addElement(f.document.body, 'div', {tid: workspaceTabs + '-3', className: 'x-tab'});
   const app = f.globals.bg.app;
   const pkg = Object.assign(new app.PackageTreeNode(), {PackageFileName: path, ReadOnly: true});
   const node = Object.assign(new app.WorkFlowTreeNode(), {ParentNode: pkg});
@@ -784,17 +942,28 @@ test('activates the exact already-open LGP without replacing the prepared scenar
   const nodes = [f.pkg, pkg];
   f.main.FMapTree.PackageNodes = {Count: nodes.length, Items: i => nodes[i]};
   f.globals.MouseEvent = class { constructor(type) { this.type = type; } };
+  let clicks = 0;
+  let mask;
   cell.dispatchEvent = event => {
+    clicks++;
     assert.equal(event.type, 'dblclick');
     filesTab.classList.remove('x-tab-active');
     otherTab.classList.add('x-tab-active');
     f.main.Items.Workspace.getActiveTab = () => scenario;
+    if (late) mask = holdTransition(f);
   };
-  const result = await f.run('open_package', {directory: '/test-user/packages', name: 'sales.lgp'});
+  let result = await f.run('open_package', {directory: '/test-user/packages', name: 'sales.lgp'});
+  if (late) {
+    const recover = await observeRecovery(f, result, workspaceTabs + '-3');
+    mask.remove();
+    result = await recover('recover-package');
+    assert.equal(result.cleanup_complete, true);
+  }
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.deepEqual(result.output.package_ref, {path, read_only: true, already_open: true});
   assert.equal(result.output.package_saved, false);
   assert.equal(f.tab.isConnected, true);
+  assert.equal(clicks, 1);
 });
 
 test('can enter an assigned nested root directly without entering its unassigned parent', async () => {

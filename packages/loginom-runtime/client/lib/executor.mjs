@@ -3969,7 +3969,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         const snapshot=observations.get(observationId), source=operation.checkpoint;
         if (snapshot?.operation?.operation_id!==operation.id || snapshot.operation.state!=='pending'
           || snapshot.authenticated!==true || snapshot.origin!==source.origin || snapshot.loginom_build!==source.build
-          || snapshot.workflow_ref?.tab_tid!==source.workflowRef.tab_tid || snapshot.workflow_ref.prefix!==source.workflowRef.prefix)
+          || !(operation.studioOp.matchesRecoveryObservation?.(snapshot, source, operation)
+            ?? (snapshot.workflow_ref?.tab_tid===source.workflowRef.tab_tid && snapshot.workflow_ref.prefix===source.workflowRef.prefix)))
           throw Error('Observe the original module tab before verifying its state');
         running=true;
         try {

@@ -9,8 +9,14 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
-import * as executor from '../lib/executor.mjs';
-import * as workspace from '../lib/workspace.mjs';
+import {
+  createActionRuntime, makeCapabilityCode, makeNativeOutputDownloadCode, parseCapabilityResult,
+  readNodeTargetLinkValidation, redactStudioForLog, withBrowserReceipt,
+} from '../lib/executor.mjs';
+import {
+  makeWorkspacePrepareCode, makeWorkspaceStepCode, packageReadOnlyAdvice, parseWorkspacePreparation,
+  prepareWorkspaceSession, requirePreparedWorkspace, workspaceObserveTool,
+} from '../lib/workspace.mjs';
 import {createActionCatalogFixture} from './support/action-catalog-fixture.mjs';
 import {createBundledSkillFixture} from './support/bundled-skill-fixture.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
@@ -82,12 +88,15 @@ if (!process.execArgv.includes('--experimental-test-module-mocks')) {
   mock.module('@modelcontextprotocol/sdk/client/index.js', {namedExports: {Client: FixtureClient}});
   mock.module('@modelcontextprotocol/sdk/client/stdio.js', {namedExports: {StdioClientTransport: FixtureTransport, getDefaultEnvironment: () => ({})}});
   mock.module('@modelcontextprotocol/sdk/client/streamableHttp.js', {namedExports: {StreamableHTTPClientTransport: FixtureTransport}});
+  const darwinPrepare = options => makeWorkspacePrepareCode({...options, platform: 'darwin'});
   mock.module(new URL('../lib/workspace.mjs', import.meta.url).href, {namedExports: {
-    ...workspace, makeWorkspacePrepareCode: options => workspace.makeWorkspacePrepareCode({...options, platform: 'darwin'}),
+    makeWorkspacePrepareCode: darwinPrepare, makeWorkspaceStepCode, packageReadOnlyAdvice, parseWorkspacePreparation,
+    prepareWorkspaceSession, requirePreparedWorkspace, workspaceObserveTool,
   }});
   mock.module(new URL('../lib/executor.mjs', import.meta.url).href, {namedExports: {
-    ...executor, createActionRuntime: options => ({
-      ...executor.createActionRuntime(options),
+    makeCapabilityCode, makeNativeOutputDownloadCode, parseCapabilityResult, readNodeTargetLinkValidation,
+    redactStudioForLog, withBrowserReceipt, createActionRuntime: options => ({
+      ...createActionRuntime(options),
       async run(key, {path}, {operationId}) {
         assert.equal(key, 'package.save_checkpoint');
         assert.equal(path, packagePath);
