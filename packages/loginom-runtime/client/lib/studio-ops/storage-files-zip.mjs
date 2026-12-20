@@ -93,28 +93,41 @@ async function runZip(page, task, runtime, _poll, _evaluate, surface, session, t
       return receipt(task, {actionKey, status: 'NOT_APPLIED', cleanupComplete: before.clean,
         code: 'STORAGE_ZIP_REFUSED', message: before.reason});
     }
-    attempted = true;
-    const remaining = task.deadline - Date.now() - 1500;
-    if (remaining <= 0) throw Error('Archive download deadline elapsed');
-    const [downloadResult, click] = await Promise.allSettled([
-      page.waitForEvent('download', {timeout: remaining}),
-      page.evaluate(script('click')),
-    ]);
-    if (downloadResult.status !== 'fulfilled') throw downloadResult.reason;
-    const download = downloadResult.value;
-    if (click.status !== 'fulfilled' || click.value !== true || download.suggestedFilename() !== task.fileName) {
-      throw Error('Unexpected archive download');
-    }
+    if (task.deadline - Date.now() <= 1500) throw Error('Archive download deadline elapsed');
+    const downloads = [];
+    const observe = download => { downloads.push(download); };
+    page.on('download', observe);
     try {
-      const stream = await download.createReadStream();
-      let size = 0;
-      for await (const chunk of stream) {
-        size += chunk.length;
-        if (size > limit) throw Error('The archive exceeds the download limit');
+      attempted = true;
+      const url = await page.evaluate(script('click'));
+      if (typeof url !== 'string') throw Error('The ZIP click did not identify a download URL');
+
+      const matchesUrl = download => download.url() === url;
+      const matching = () => downloads.filter(matchesUrl);
+      if (!matching().length) {
+        const remaining = task.deadline - Date.now() - 1500;
+        if (remaining <= 0) throw Error('Archive download deadline elapsed');
+        await page.waitForEvent('download', {predicate: matchesUrl, timeout: remaining});
       }
-      await download.saveAs(task.tempDownloadPath);
-      if (await download.failure()) throw Error('Archive download failed');
-    } finally { await download.delete(); }
+      const [download, duplicate] = matching();
+      if (!download || duplicate || download.suggestedFilename() !== task.fileName) {
+        throw Error('The ZIP download is missing or ambiguous');
+      }
+      try {
+        const stream = await download.createReadStream();
+        let size = 0;
+        for await (const chunk of stream) {
+          size += chunk.length;
+          if (size > limit) throw Error('The archive exceeds the download limit');
+        }
+        if (matching().length !== 1) throw Error('The ZIP download became ambiguous');
+        await download.saveAs(task.tempDownloadPath);
+        if (await download.failure()) throw Error('Archive download failed');
+      } finally {
+        if (matching().length !== 1) throw Error('The ZIP download became ambiguous');
+        await download.delete();
+      }
+    } finally { page.off('download', observe); }
     const after = await page.evaluate(script('verify'));
     if (JSON.stringify(before) !== JSON.stringify(after)) throw Error('The server folder changed during the download');
     return receipt(task, {actionKey, status: 'SUCCEEDED', phase: 'downloaded', effectPossible: true,
@@ -174,10 +187,21 @@ async function zipSurface(task, runtime, session, table, readback, command) {
       need(menu, 'The Files download menu changed');
       guard(menu);
       selection();
-      const item = control(menu, buttonTid + ';mn;mniDownloadAsArchive');
+      const item = control(menu, files.prefix + ';mniDownloadAsArchive', 'Скачать ZIP');
       need(native(item)?.isDisabled?.() === false, 'ZIP download is unavailable');
-      item.click();
-      return true;
+      // A later click on a download link could come from a different transfer.
+      const anchors = [];
+      const capture = ({target}) => {
+        if (target instanceof HTMLAnchorElement && target.hasAttribute('download')) {
+          anchors.push({name: target.download, url: target.href});
+        }
+      };
+      document.addEventListener('click', capture, true);
+      try { item.click(); }
+      finally { document.removeEventListener('click', capture, true); }
+      const [anchor] = anchors;
+      return anchors.length === 1 && anchor.name === task.fileName
+        && anchor.url.startsWith('blob:' + task.binding.origin + '/') ? anchor.url : null;
     }
     guard();
     need(typeof globalThis.crypto?.subtle?.digest === 'function', 'A secure browser context is required for archive verification');

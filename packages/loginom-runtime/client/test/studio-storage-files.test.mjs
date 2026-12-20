@@ -5,6 +5,7 @@ import {mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Readable} from 'node:stream';
+import {EventEmitter} from 'node:events';
 import {crc32} from 'node:zlib';
 import {runInNewContext} from 'node:vm';
 import {createActionRuntime} from '../lib/executor.mjs';
@@ -20,8 +21,13 @@ const records = [
   {isModel: true, data: {Type: 0, FileName: 'kept.csv', FilePath: parent + '/kept.csv', Size: 1, Time: '2026-01-01', ReadOnly: false}},
 ];
 
-function fixture({lostReply = false, occupied = false, filtered = false, wrongParent = false,
-  race = false, noServerResult = false, foreignDialog = false, activeUpload = false, splitFolders = false, sourceInSubfolder = false, sourceSize = 1, destinationSize = 0, artifactRoot, archive, archiveEventName = 'kept.zip', failArchiveClick = false, changeArchiveReceipt, driftAfterCopy = false, mkdirDrift} = {}) {
+function fixture({
+  lostReply = false, occupied = false, filtered = false, wrongParent = false, race = false,
+  noServerResult = false, foreignDialog = false, activeUpload = false, splitFolders = false,
+  sourceInSubfolder = false, sourceSize = 1, destinationSize = 0, driftAfterCopy = false, mkdirDrift,
+  artifactRoot, archive, archiveEventName = 'kept.zip', failArchiveClick = false,
+  archiveItemOutsideMenu = false, archiveDelivery = 'owned', changeArchiveReceipt,
+} = {}) {
   const f = createStudioFixture({tabTid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1'});
   const binding = {
     origin: f.globals.location.origin, loginom_build: '7.4.2', session_id: 'sess-1',
@@ -199,6 +205,35 @@ function fixture({lostReply = false, occupied = false, filtered = false, wrongPa
     },
   });
   f.globals.setTimeout = setTimeout;
+  const downloads = new EventEmitter();
+  const ownedUrl = 'blob:' + binding.origin + '/owned-zip';
+  const foreignUrl = 'blob:' + binding.origin + '/foreign-zip';
+  function download(url, foreign = false) {
+    return {
+      url: () => url,
+      suggestedFilename: () => foreign ? 'kept.zip' : archiveEventName,
+      createReadStream: async () => {
+        if (foreign) events.push('read-foreign-download');
+        return Readable.from([archive]);
+      },
+      saveAs: path => {
+        if (foreign) events.push('save-foreign-download');
+        return writeFile(path, archive);
+      },
+      failure: async () => null,
+      delete: async () => { events.push(foreign ? 'delete-foreign-download' : 'delete-download'); },
+      cancel: async () => { events.push(foreign ? 'cancel-foreign-download' : 'cancel-download'); },
+    };
+  }
+  const documentClicks = new Set();
+  class DownloadAnchor {
+    constructor(url) { this.href = url; }
+    hasAttribute(name) { return name === 'download'; }
+    get download() { return 'kept.zip'; }
+  }
+  f.globals.HTMLAnchorElement = DownloadAnchor;
+  f.document.addEventListener = (_, handler) => documentClicks.add(handler);
+  f.document.removeEventListener = (_, handler) => documentClicks.delete(handler);
   if (archive) {
     f.workspaceContext.studioWorkspace.metadata.artifacts = artifactRoot;
     f.globals.crypto = webcrypto;
@@ -207,24 +242,61 @@ function fixture({lostReply = false, occupied = false, filtered = false, wrongPa
       ext: {$className: 'Ext.button.Split', isDisabled: () => false, showMenu() {
         menu = f.addElement(f.document.body, 'div', {tid: 'MF;TF-1;FileStorageForm;btnDownload;mn',
           className: 'x-menu', ext: {$className: 'Ext.menu.Menu'}});
-        f.addElement(menu, 'button', {tid: 'MF;TF-1;FileStorageForm;btnDownload;mn;mniDownloadAsArchive',
-          ext: {isDisabled: () => false}}).click = () => {
+        f.addElement(menu, 'button', {tid: 'MF;TF-1;FileStorageForm;mniDownload',
+          text: 'Скачать', ext: {isDisabled: () => false}}).click = () => { events.push('download-file'); };
+        const itemParent = archiveItemOutsideMenu ? f.document.body : menu;
+        f.addElement(itemParent, 'button', {tid: 'MF;TF-1;FileStorageForm;mniDownloadAsArchive',
+          text: 'Скачать ZIP', ext: {isDisabled: () => false}}).click = () => {
+          if (failArchiveClick || ['foreign-first', 'foreign-only'].includes(archiveDelivery)) {
+            downloads.emit('download', download(foreignUrl, true));
+          }
           if (failArchiveClick) throw Error('Menu activation failed');
           events.push('download-zip');
           menu.remove();
+          if (archiveDelivery === 'foreign-only') return;
+          const emitAnchors = () => {
+            for (const listener of documentClicks) {
+              listener({target: new DownloadAnchor(ownedUrl)});
+              if (archiveDelivery === 'ambiguous-anchors') listener({target: new DownloadAnchor(foreignUrl)});
+            }
+          };
+          const emitDownload = () => downloads.emit('download', download(ownedUrl));
+          if (archiveDelivery === 'async-anchor') {
+            queueMicrotask(() => { emitAnchors(); emitDownload(); });
+            return;
+          }
+          emitAnchors();
+          if (archiveDelivery === 'delayed-event') {
+            setTimeout(emitDownload, 0);
+          } else {
+            emitDownload();
+            if (archiveDelivery === 'ambiguous-events') downloads.emit('download', download(ownedUrl, true));
+          }
         };
       }, getMenu: () => f.components.get(menu?.id)}});
   }
-  const page = {...f.page, waitForEvent: () => ({
-    suggestedFilename: () => archiveEventName,
-    createReadStream: async () => Readable.from([archive]),
-    saveAs: path => writeFile(path, archive),
-    failure: async () => null,
-    delete: async () => { events.push('delete-download'); },
-  }), evaluate: async (fn, input) => {
-    const expression = typeof fn === 'string' ? fn : `(${fn.toString()})(input)`;
-    return structuredClone(await runInNewContext(expression, {...f.globals, input}));
-  }};
+  const page = {
+    ...f.page,
+    on: downloads.on.bind(downloads),
+    off: downloads.off.bind(downloads),
+    waitForEvent: (event, {predicate = () => true} = {}) => new Promise((resolve, reject) => {
+      const match = value => {
+        if (!predicate(value)) return;
+        clearTimeout(timeout);
+        downloads.off(event, match);
+        resolve(value);
+      };
+      const timeout = setTimeout(() => {
+        downloads.off(event, match);
+        reject(Error('No matching download'));
+      }, 50);
+      downloads.on(event, match);
+    }),
+    evaluate: async (fn, input) => {
+      const expression = typeof fn === 'string' ? fn : `(${fn.toString()})(input)`;
+      return structuredClone(await runInNewContext(expression, {...f.globals, input}));
+    },
+  };
   const runtime = createActionRuntime({
     pinned: {actions: new Map(), selectors: new Map()},
     getStorageBinding: () => binding,
@@ -240,7 +312,8 @@ function fixture({lostReply = false, occupied = false, filtered = false, wrongPa
     },
   });
   return {run: (args = request, tool = 'dock_storage_create_directory') => runtime.runStudioOp(findStudioOp(tool), args),
-    runtime, events, directories, files, sourceActive: () => f.main.Items.Workspace.getActiveTab() === f.card};
+    runtime, events, directories, files, downloadListeners: () => documentClicks.size + downloads.listenerCount('download'),
+    sourceActive: () => f.main.Items.Workspace.getActiveTab() === f.card};
 }
 
 test('registered FileStore operations explicitly declare that they leave the package unmodified', () => {
@@ -576,5 +649,39 @@ test('ZIP leaves downloads untouched after a failed click or a filename mismatch
     assert.equal(result.status, 'AMBIGUOUS');
     assert.deepEqual(f.events, options.failArchiveClick ? [] : ['download-zip']);
     assert.deepEqual(await readdir(join(artifactRoot, 'storage-zips')), []);
+  }
+});
+
+test('ZIP uses the Studio 7.4.2 item inside the owned split button menu', async t => {
+  const artifactRoot = await mkdtemp(join(tmpdir(), 'storage-zip-menu-'));
+  t.after(() => rm(artifactRoot, {recursive: true, force: true}));
+  const archive = singleFileZip('kept.csv', Buffer.of(42));
+  const args = {operation_id: 'zip-menu-owner', paths: [parent + '/kept.csv']};
+  const foreign = fixture({artifactRoot, archive, archiveItemOutsideMenu: true});
+  const refused = await foreign.run(args, 'dock_storage_download_zip');
+  assert.equal(refused.status, 'AMBIGUOUS');
+  assert.deepEqual(foreign.events, []);
+  assert.deepEqual(await readdir(join(artifactRoot, 'storage-zips')), []);
+
+  const owned = fixture({artifactRoot, archive});
+  const result = await owned.run(args, 'dock_storage_download_zip');
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(owned.events, ['download-zip', 'delete-download']);
+});
+
+test('ZIP handles only the unique download bound to its menu click, even with an identical foreign filename', async t => {
+  for (const archiveDelivery of [
+    'foreign-only', 'async-anchor', 'ambiguous-anchors', 'ambiguous-events', 'foreign-first', 'delayed-event',
+  ]) {
+    const artifactRoot = await mkdtemp(join(tmpdir(), 'storage-zip-attribution-'));
+    t.after(() => rm(artifactRoot, {recursive: true, force: true}));
+    const archive = singleFileZip('kept.csv', Buffer.of(42));
+    const f = fixture({artifactRoot, archive, archiveDelivery});
+    const result = await f.run({operation_id: 'bound-zip', paths: [parent + '/kept.csv']}, 'dock_storage_download_zip');
+    const owned = ['foreign-first', 'delayed-event'].includes(archiveDelivery);
+    assert.equal(result.status, owned ? 'SUCCEEDED' : 'AMBIGUOUS', archiveDelivery);
+    assert.deepEqual(f.events, owned ? ['download-zip', 'delete-download'] : ['download-zip'], archiveDelivery);
+    assert.deepEqual(await readdir(join(artifactRoot, 'storage-zips')), owned ? ['kept.zip'] : []);
+    assert.equal(f.downloadListeners(), 0);
   }
 });
