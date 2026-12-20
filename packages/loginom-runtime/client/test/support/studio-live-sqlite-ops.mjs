@@ -113,15 +113,29 @@ async function checkImportRefusals(page, state, node) {
   const wizard = visibleTid(root);
   const windows = page.locator('.x-window:visible');
   const messageBoxes = windows.and(page.locator('.x-message-box'));
-  const deactivation = messageBoxes.filter({
-    hasText:/^Loginom 7\.4\.2\s+Настройка узла приведет к его деактивации\. Вы действительно хотите начать настраивать узел\?\s+Да\s*Да, больше не спрашивать\s*Нет$/u,
-  });
-  const discard = messageBoxes.filter({
-    hasText:/^Подтвердить\s+Вы действительно хотите закрыть мастер настройки\?\s+Да\s*Нет$/u,
-  });
-  const yes = dialog=>dialog.locator('[data-tid$=";tlb;yes"]:visible').filter({hasText:/^Да$/u});
+  const tableModeTid = importRoot+'rbTable;DisplayEl';
+  const waitForConfirmation = ({readyTid,readyVisible,title,message})=>page.waitForFunction(
+    ({readyTid,readyVisible,title,message})=>{
+      const visible = el=>Boolean(el?.checkVisibility({checkVisibilityCSS:true}));
+      const dialogs = [...document.querySelectorAll('.x-window')].filter(visible);
+      if (!dialogs.length) {
+        const ready = document.querySelector('[data-tid='+JSON.stringify(readyTid)+']');
+        return visible(ready) === readyVisible;
+      }
+      const [dialog] = dialogs, box = Ext.Msg, cfg = box?.cfg;
+      if (dialogs.length !== 1 || box?.el?.dom !== dialog || cfg?.title !== title) return null;
+      const banner = dialog.querySelector('.x-window-text');
+      const normalize = text=>typeof text === 'string' ? text.replace(/\s+/gu,' ').trim() : '';
+      if (normalize(cfg.message ?? cfg.msg) !== message &&
+        (!visible(banner) || normalize(banner.textContent) !== message)) return null;
+      const yes = box.msgButtons?.yes, button = yes?.el?.dom;
+      if (!visible(button) || !dialog.contains(button) || yes.disabled || button.disabled ||
+        button.closest('.x-btn-disabled,.x-item-disabled,[aria-disabled="true"]') ||
+        !button.matches('[data-tid$=";tlb;yes"]') || normalize(button.textContent) !== 'Да') return null;
+      return button;
+    },{readyTid,readyVisible,title,message},{timeout});
   const next = visibleTid(root+';btnNext');
-  const tableMode = visibleTid(importRoot+'rbTable;DisplayEl');
+  const tableMode = visibleTid(tableModeTid);
   const fields = visibleTid(importRoot+'grdTableFields').locator('[data-recordid]:visible');
   const tree = importRoot+'pnlDBObjects;headercontainer;text_0>';
   const tables = tree+'Таблицы';
@@ -178,12 +192,18 @@ async function checkImportRefusals(page, state, node) {
     assert.equal(await windows.count(),0,'open import settings from the prepared graph');
     await graphNode.click({timeout});
     await visibleTid(shape.tid+';Setting').click({timeout});
-    await tableMode.or(deactivation).first().waitFor({state:'visible',timeout});
-    if (await deactivation.count()) {
-      const pending = await readPreparedNodeContext(page,{document_id,workflow_ref,node});
-      assert.ok(pending.verified && pending.pending_wizard_node,'deactivation must belong to the selected import node');
-      await yes(deactivation).click({timeout});
-    }
+    const deactivation = await waitForConfirmation({
+      readyTid:tableModeTid,readyVisible:true,title:'Loginom 7.4.2',
+      message:'Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел?',
+    });
+    try {
+      const yes = deactivation.asElement();
+      if (yes) {
+        const pending = await readPreparedNodeContext(page,{document_id,workflow_ref,node});
+        assert.ok(pending.verified && pending.pending_wizard_node,'deactivation must belong to the selected import node');
+        await yes.click({timeout});
+      }
+    } finally { await deactivation.dispose(); }
     await tableMode.waitFor({state:'visible',timeout});
     const opened = await readPreparedNodeContext(page,{document_id,workflow_ref,node});
     assert.ok(opened.verified && opened.surface === 'wizard' && opened.tid === root,'wrong import wizard');
@@ -221,7 +241,7 @@ async function checkImportRefusals(page, state, node) {
     await page.keyboard.insertText("SELECT 'Яблоко' iLIKE 'я%'");
     const beforeQuery = await pin();
     try {
-      await next.click({timeout});
+      await visibleTid(importRoot+'btnPreview').click({timeout});
       const result = await outcome(beforeQuery,'я%');
       try { await acknowledge(result,beforeQuery,'я%'); }
       finally { await result.dispose(); }
@@ -229,9 +249,11 @@ async function checkImportRefusals(page, state, node) {
   } finally {
     if (ownsWizard && await wizard.count() && !await windows.count()) {
       await visibleTid(root+';btnClose').click({timeout});
-      const closed = page.locator('body').filter({hasNot:wizard});
-      await closed.or(discard).first().waitFor({state:'visible',timeout});
-      if (await discard.count()) await yes(discard).click({timeout});
+      const discard = await waitForConfirmation({
+        readyTid:root,readyVisible:false,title:'Подтвердить',message:'Вы действительно хотите закрыть мастер настройки?',
+      });
+      try { await discard.asElement()?.click({timeout}); }
+      finally { await discard.dispose(); }
     }
     await wizard.waitFor({state:'hidden',timeout});
     await page.locator('.x-window:visible,.x-mask-msg:visible').first().waitFor({state:'hidden',timeout});
