@@ -84,14 +84,15 @@ export const storageFilesZipOp = {
 };
 
 async function runZip(page, task, runtime, _poll, _evaluate, surface, session, table, readback, receipt, actionKey, code, limit) {
-  const script = (command, prefix = null) => `(${surface.toString()})(${JSON.stringify(task)},${runtime.toString()},
-    ${session.toString()},${table.toString()},${readback.toString()},
-    ${JSON.stringify(command)},${JSON.stringify(prefix)})`;
-  let attempted = false;
+  const script = `(${surface.toString()})(${JSON.stringify(task)},${runtime.toString()},
+    ${session.toString()},${table.toString()},${readback.toString()})`;
+  let binding, attempted = false;
   const refused = ({clean, reason}) => receipt(task, {actionKey, status: 'NOT_APPLIED', cleanupComplete: clean,
     code: 'STORAGE_ZIP_REFUSED', message: reason});
   try {
-    const before = await page.evaluate(script('prepare'));
+    binding = await page.evaluateHandle(script);
+    const step = command => binding.evaluate((run, name) => run(name), command);
+    const before = await step('prepare');
     if (!before.entries) return refused(before);
     if (task.deadline - Date.now() <= 1500) throw Error('Archive download deadline elapsed');
     const downloads = [];
@@ -101,7 +102,7 @@ async function runZip(page, task, runtime, _poll, _evaluate, surface, session, t
     page.on('download', observe);
     try {
       attempted = true;
-      const link = await page.evaluate(script('click', before.prefix));
+      const link = await step('click');
       if (link.attempted === false) return refused(link);
       if (!link.url) throw Error('The ZIP click did not identify an archive download');
       if (!downloads.length) {
@@ -113,7 +114,7 @@ async function runZip(page, task, runtime, _poll, _evaluate, surface, session, t
       const [{download, observedAt} = {}] = downloads;
       if (downloads.length !== 1 || observedAt < link.observedAt || download.url() !== link.url
         || download.suggestedFilename() !== task.fileName) throw Error('The ZIP download differs from the observed archive');
-      if (await page.evaluate(script('confirm', before.prefix)) !== true || downloads.length !== 1) {
+      if (await step('confirm') !== true || downloads.length !== 1) {
         throw Error('The ZIP download is ambiguous');
       }
       const stream = await download.createReadStream();
@@ -125,44 +126,52 @@ async function runZip(page, task, runtime, _poll, _evaluate, surface, session, t
       if (downloads.length !== 1) throw Error('The ZIP download became ambiguous');
       await download.saveAs(task.tempDownloadPath);
       if (await download.failure()) throw Error('Archive download failed');
-      const after = await page.evaluate(script('verify', before.prefix));
+      const after = await step('verify');
       if (downloads.length !== 1 || JSON.stringify(before) !== JSON.stringify(after)) {
         throw Error('The download or server folder changed during verification');
       }
-      await download.delete();
     } finally { page.off('download', observe); }
     return receipt(task, {actionKey, status: 'SUCCEEDED', phase: 'downloaded', effectPossible: true,
       output: {entries: before.entries, fileName: task.fileName, downloadBinding: task.downloadBinding}});
   } catch {
     return receipt(task, {actionKey, status: attempted ? 'AMBIGUOUS' : 'NOT_APPLIED', effectPossible: attempted,
       cleanupComplete: false, code, message: 'Inspect the original archive download before continuing.'});
-  }
+  } finally { await binding?.dispose().catch(() => {}); }
 }
 
-async function zipSurface(task, runtime, session, table, readback, command, prefix) {
+function zipSurface(task, runtime, session, table, readback) {
   const rt = runtime(task);
   const {need, native, control, visible} = rt;
   const {parent, paths, deadline} = task;
   const {guard: guardSession, main, conn, prep} = session(rt, task);
   const files = table(rt, main, parent, guardSession);
   const buttonTid = files.prefix + ';btnDownload';
-  const form = main?.Items?.Workspace?.getActiveTab?.()?.Controller?.FController;
+  const workspace = main?.Items?.Workspace;
+  const card = workspace?.getActiveTab?.();
+  const form = card?.Controller?.FController;
   const sender = form?.FFileSenderManager;
-  let storage, clean = command === 'prepare', attempted = false;
-  function archiveCount() {
+  function archiveCount(expected) {
     files.guard();
+    const tabs = workspace.items?.items;
+    need(Array.isArray(tabs) && tabs.includes(card), 'The open Files tabs cannot be verified');
     const count = sender.FCurrentArchivingCount;
-    need(count === 0 || count === 1, 'Multiple archives are active or the archive counter is unavailable');
-    return count;
-  }
-  function idle() {
-    need(archiveCount() === 0, 'Another archive is active');
-    const views = [sender.FDownloadViewController, sender.FArchiveViewController,
-      sender.FArchiveManager?.FArchiveViewController, form.FArchiveManager?.FArchiveViewController];
-    for (const view of views) {
-      const loaders = view?.FFileLoaders;
-      need(loaders === undefined || Array.isArray(loaders) && loaders.length === 0, 'Another download is active');
+    need(expected === undefined ? count === 0 || count === 1 : count === expected,
+      'The original Files tab has an unexpected archive count');
+    for (const tab of tabs) {
+      const controller = tab?.Controller?.FController;
+      const manager = controller?.FFileSenderManager;
+      if (!manager && controller?.constructor?.name !== 'FileStorageForm') continue;
+      if (tab !== card) {
+        need(manager && manager !== sender && manager.FCurrentArchivingCount === 0, 'Another Files tab is archiving');
+      } else if (expected !== 0) continue;
+      const views = [manager.FDownloadViewController, manager.FArchiveViewController,
+        manager.FArchiveManager?.FArchiveViewController, controller.FArchiveManager?.FArchiveViewController];
+      for (const view of views) {
+        const loaders = view?.FFileLoaders;
+        need(loaders === undefined || Array.isArray(loaders) && loaders.length === 0, 'Another download is active');
+      }
     }
+    return count;
   }
   function guard(menu = null) {
     files.guard();
@@ -197,93 +206,94 @@ async function zipSurface(task, runtime, session, table, readback, command, pref
       && visible(root) ? root : null;
   }
 
-  try {
-    need(prefix === null || files.prefix === prefix, 'The Files tab changed');
-    if (command === 'confirm') {
-      archiveCount();
-      selection();
-      return true;
-    }
-    if (command === 'click') {
-      files.guard();
-      const cmp = split();
-      const menu = menuFor(cmp);
-      need(menu, 'The Files download menu changed');
-      guard(menu);
-      selection();
-      const item = control(menu, files.prefix + ';mniDownloadAsArchive', 'Скачать ZIP');
-      need(native(item)?.isDisabled?.() === false, 'ZIP download is unavailable');
-      idle();
+  return async command => {
+    let storage, clean = command === 'prepare', attempted = false;
+    try {
+      if (command === 'confirm') {
+        archiveCount(1);
+        selection();
+        return true;
+      }
+      if (command === 'click') {
+        files.guard();
+        const cmp = split();
+        const menu = menuFor(cmp);
+        need(menu, 'The Files download menu changed');
+        guard(menu);
+        selection();
+        const item = control(menu, files.prefix + ';mniDownloadAsArchive', 'Скачать ZIP');
+        need(native(item)?.isDisabled?.() === false, 'ZIP download is unavailable');
+        archiveCount(0);
 
-      let returned = false, started = false, ambiguous = false, link;
-      const sample = () => {
-        const count = archiveCount();
-        need(!started || count === 1, 'The archive completed before the download link was observed');
-        if (count === 1) started = true;
-        return count;
-      };
-      const capture = ({target}) => {
-        if (!(target instanceof HTMLAnchorElement) || !target.hasAttribute('download')) return;
+        let returned = false, started = false, ambiguous = false, link;
+        const sample = () => {
+          const count = archiveCount();
+          need(!started || count === 1, 'The archive completed before the download link was observed');
+          if (count === 1) started = true;
+          return count;
+        };
+        const capture = ({target}) => {
+          if (!(target instanceof HTMLAnchorElement) || !target.hasAttribute('download')) return;
+          try {
+            need(returned && !link && sample() === 1, 'The archive link is missing its start or is ambiguous');
+            selection();
+            const url = target.href;
+            need(target.download === task.fileName && url.startsWith('blob:' + task.binding.origin + '/'),
+              'The observed archive link does not match the request');
+            link = {url, observedAt: Date.now()};
+          } catch { ambiguous = true; }
+        };
+        document.addEventListener('click', capture, true);
         try {
-          need(returned && !link && sample() === 1, 'The archive link is missing its start or is ambiguous');
-          selection();
-          const url = target.href;
-          need(target.download === task.fileName && url.startsWith('blob:' + task.binding.origin + '/'),
-            'The observed archive link does not match the request');
-          link = {url, observedAt: Date.now()};
-        } catch { ambiguous = true; }
-      };
-      document.addEventListener('click', capture, true);
-      try {
-        attempted = true;
-        item.click();
-        returned = true;
-        await until(() => {
-          need(!ambiguous, 'The archive link is ambiguous');
-          if (link) {
-            archiveCount();
-            return true;
-          }
-          sample();
-          return false;
-        });
-      } finally { document.removeEventListener('click', capture, true); }
-      return link;
+          attempted = true;
+          item.click();
+          returned = true;
+          await until(() => {
+            need(!ambiguous, 'The archive link is ambiguous');
+            if (link) {
+              archiveCount(1);
+              return true;
+            }
+            sample();
+            return false;
+          });
+        } finally { document.removeEventListener('click', capture, true); }
+        return link;
+      }
+      archiveCount(command === 'prepare' ? 0 : 1);
+      guard();
+      need(typeof globalThis.crypto?.subtle?.digest === 'function', 'A secure browser context is required for archive verification');
+      storage = await conn.Session.get_FileStorage();
+      const {refresh, snapshot} = readback(rt, {files: () => files, storage: () => storage, parent: () => parent, guard, until,
+        releaseFailed: () => { clean = false; }});
+      await refresh();
+      selection();
+      const {stamp, rows} = await snapshot();
+      const evidence = await Promise.all([...rows].map(async ([path, entry]) => {
+        const sha256 = entry.bytes && Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', entry.bytes)),
+          byte => byte.toString(16).padStart(2, '0')).join('');
+        return {path, type: entry.type, size: entry.size, time: entry.time, sha256};
+      }));
+      guard();
+      selection();
+      const entries = paths.map(path => {
+        const row = evidence.find(entry => entry.path === path);
+        need(row?.type === 0 && row.sha256, 'A selected file could not be verified');
+        return {name: path.slice(parent.length + 1), size: row.size, sha256: row.sha256};
+      });
+      if (command === 'prepare') {
+        archiveCount(0);
+        const cmp = split();
+        need(typeof cmp.showMenu === 'function', 'ZIP download menu is unavailable');
+        clean = false;
+        cmp.showMenu();
+        await until(() => menuFor(cmp));
+      } else archiveCount(1);
+      return {entries, stamp, evidence, prefix: files.prefix};
+    } catch (error) {
+      return {clean, attempted, reason: String(error.message).slice(0, 240)};
     }
-    if (command === 'prepare') idle();
-    else archiveCount();
-    guard();
-    need(typeof globalThis.crypto?.subtle?.digest === 'function', 'A secure browser context is required for archive verification');
-    storage = await conn.Session.get_FileStorage();
-    const {refresh, snapshot} = readback(rt, {files: () => files, storage: () => storage, parent: () => parent, guard, until,
-      releaseFailed: () => { clean = false; }});
-    await refresh();
-    selection();
-    const {stamp, rows} = await snapshot();
-    const evidence = await Promise.all([...rows].map(async ([path, entry]) => {
-      const sha256 = entry.bytes && Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', entry.bytes)),
-        byte => byte.toString(16).padStart(2, '0')).join('');
-      return {path, type: entry.type, size: entry.size, time: entry.time, sha256};
-    }));
-    guard();
-    selection();
-    const entries = paths.map(path => {
-      const row = evidence.find(entry => entry.path === path);
-      need(row?.type === 0 && row.sha256, 'A selected file could not be verified');
-      return {name: path.slice(parent.length + 1), size: row.size, sha256: row.sha256};
-    });
-    if (command === 'prepare') {
-      idle();
-      const cmp = split();
-      need(typeof cmp.showMenu === 'function', 'ZIP download menu is unavailable');
-      clean = false;
-      cmp.showMenu();
-      await until(() => menuFor(cmp));
-    } else archiveCount();
-    return {entries, stamp, evidence, prefix: files.prefix};
-  } catch (error) {
-    return {clean, attempted, reason: String(error.message).slice(0, 240)};
-  }
+  };
 }
 
 function validateDownload(operation, outcome) {

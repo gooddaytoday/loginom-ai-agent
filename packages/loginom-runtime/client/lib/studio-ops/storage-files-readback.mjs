@@ -81,7 +81,8 @@ export function storageFilesReadback(rt, {files, storage, parent, guard, until, 
       const path = row.Type === 1 ? row.FilePath.slice(0, -1) : row.FilePath;
       if (row.Type === 1) {
         need(await storage().DirectoryExists(path) === true, 'A neighboring directory is unavailable');
-        rows.set(path, {type: row.Type, metadata: JSON.stringify([row.Size, row.Time, row.ReadOnly])});
+        rows.set(path, {type: row.Type, metadata: JSON.stringify([row.Size, row.ReadOnly]),
+          time: JSON.stringify([row.Time])});
         continue;
       }
       need(await storage().FileExists(path) === true, 'A Files row is not a server file');
@@ -94,14 +95,16 @@ export function storageFilesReadback(rt, {files, storage, parent, guard, until, 
     return {rows, stamp, remainingEntries, remainingBytes: budget};
   }
 
-  function sameEntry(a, b) {
+  function sameEntry(a, b, allowDirectoryTimeChange) {
     return a?.type === b?.type && a?.metadata === b?.metadata && a?.readOnly === b?.readOnly
-      && a?.time === b?.time && a?.size === b?.size && !!a && !!b
+      && (a?.time === b?.time || allowDirectoryTimeChange && a?.type === 1)
+      && a?.size === b?.size && !!a && !!b
       && (!a.bytes || a.bytes.every((byte, index) => byte === b.bytes?.[index]));
   }
 
-  function matches(expected, actual) {
-    return expected.size === actual.size && [...expected].every(([path, value]) => sameEntry(value, actual.get(path)));
+  function matches(expected, actual, changedDirectory = null) {
+    return expected.size === actual.size && [...expected].every(([path, value]) =>
+      sameEntry(value, actual.get(path), path === changedDirectory));
   }
 
   return {refresh, snapshot, inventory, absent, matches};

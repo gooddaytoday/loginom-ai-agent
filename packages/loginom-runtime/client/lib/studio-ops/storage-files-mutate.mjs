@@ -261,9 +261,18 @@ async function changeFilesInBrowser(task, runtime, session, table, readback) {
       'The expected destination exceeds the file verification budget');
     const current = await snapshot();
     const method = copy ? 'CopyFile' : 'MoveFile';
+    need(current.stamp === before.stamp && matches(before.rows, current.rows),
+      'The source changed before the file operation');
+    if (crossFolder) {
+      const currentDestination = await readDestinationFolder();
+      need(currentDestination.remainingEntries > 0 && source.size <= currentDestination.remainingBytes,
+        'The expected destination exceeds the file verification budget');
+      need(currentDestination.stamp === destinationBefore.stamp && matches(targetRows, currentDestination.rows),
+        'The destination changed before the file operation');
+    }
     need(typeof storage[method] === 'function' && await storage.DirectoryExists(directory) === true
-      && current.stamp === before.stamp && matches(before.rows, current.rows) && await absent(destination)
-      && inventory() === before.stamp, 'The source or destination changed before the file operation');
+      && await absent(destination) && inventory() === before.stamp,
+      'The source or destination changed before the file operation');
 
     applied = true;
     const changed = await storage[method](paths[0], destination, false);
@@ -284,7 +293,8 @@ async function changeFilesInBrowser(task, runtime, session, table, readback) {
     const sourcePathConfirmed = copy ? await storage.FileExists(paths[0]) === true : await absent(paths[0]);
     need(sourcePathConfirmed && await storage.FileExists(destination) === true
       && await storage.DirectoryExists(destination) === false
-      && matches(expected, after.rows) && matches(targetExpected, targetAfter.rows) && changed === true,
+      && matches(expected, after.rows, crossFolder ? directory : null)
+      && matches(targetExpected, targetAfter.rows, crossFolder && !copy ? parent : null) && changed === true,
       'The path change or neighboring entries could not be confirmed');
     guard();
     return {verified: true, applied, bytes: source.size};

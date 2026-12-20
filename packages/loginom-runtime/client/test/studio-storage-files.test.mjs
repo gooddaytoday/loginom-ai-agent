@@ -25,8 +25,9 @@ function fixture({
   lostReply = false, occupied = false, filtered = false, wrongParent = false, race = false,
   noServerResult = false, foreignDialog = false, activeUpload = false, splitFolders = false,
   sourceInSubfolder = false, sourceSize = 1, destinationSize = 0, driftAfterCopy = false, mkdirDrift,
+  folderDriftAfterTransfer, destinationDriftBeforeTransfer,
   artifactRoot, archive, archiveEventName = 'kept.zip', failArchiveClick = false,
-  archiveItemOutsideMenu = false, archiveDelivery = 'owned', archiveBusy, changeArchiveReceipt,
+  archiveItemOutsideMenu = false, archiveDelivery = 'owned', archiveBusy, changeArchiveReceipt, foreignArchive = archive,
 } = {}) {
   const f = createStudioFixture({tabTid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1'});
   const binding = {
@@ -41,8 +42,10 @@ function fixture({
   const files = new Set([sourceParent + '/kept.csv']);
   const destinationNeighbor = destinationParent + '/neighbor.txt';
   let byte = 42;
+  let destinationNeighborByte = 42;
+  let destinationNeighborSize = destinationSize;
   let pendingNeighbor = false;
-  const sizeOf = path => path === destinationNeighbor ? destinationSize : sourceSize;
+  const sizeOf = path => path === destinationNeighbor ? destinationNeighborSize : sourceSize;
   if (destinationSize) files.add(destinationNeighbor);
   let loadCount = 1;
   const rows = sourceInSubfolder
@@ -54,6 +57,15 @@ function fixture({
   const destinationRows = sourceInSubfolder
     ? records.slice(0, 2)
     : [{isModel: true, data: {Type: 2, FileName: '..', FilePath: parent + '/'}}];
+  const parentRows = sourceInSubfolder ? destinationRows : rows;
+  const sibling = parent + '/Sibling';
+  if (folderDriftAfterTransfer) {
+    parentRows[1] = {isModel: true, data: {...parentRows[1].data, Size: null, Time: '2026-01-01', ReadOnly: false}};
+    parentRows.push({isModel: true, data: {
+      Type: 1, FileName: 'Sibling', FilePath: sibling + '/', Size: null, Time: '2026-01-01', ReadOnly: false,
+    }});
+    directories.add(sibling);
+  }
   if (destinationSize) destinationRows.push({isModel: true, data: {
     Type: 0, FileName: 'neighbor.txt', FilePath: destinationNeighbor, Size: destinationSize, ReadOnly: false,
   }});
@@ -100,6 +112,9 @@ function fixture({
   sender.FCurrentArchivingCount = archiveBusy === 'archive' ? 1 : 0;
   sender.FArchiveViewController = {FFileLoaders: archiveBusy === 'archive-loader' ? [{}] : []};
   sender.FDownloadViewController = {FFileLoaders: archiveBusy === 'download-loader' ? [{}] : []};
+  const work = f.main.Items.Workspace;
+  work.items = {items: [f.card]};
+  let otherSender;
   if (splitFolders) {
     const destinationRoot = f.addElement(f.document.body, 'div', {tid: 'MF;TF-2;FileStorageForm'});
     const tab = f.addElement(f.document.body, 'button', {tid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-files'});
@@ -113,9 +128,16 @@ function fixture({
     }});
     f.addElement(destinationRoot, 'button', {tid: 'MF;TF-2;FileStorageForm;btnRefresh',
       ext: {isDisabled: () => false}}).click = () => { loadCount++; };
-    const work = f.main.Items.Workspace;
+    otherSender = destinationCard.Controller.FController.FFileSenderManager;
+    otherSender.FCurrentArchivingCount = archiveBusy === 'other-archive' || archiveDelivery === 'closed-files-tab' ? 1 : 0;
+    otherSender.FArchiveViewController = {FFileLoaders: archiveBusy === 'other-loader' ? [{}] : []};
     let active = f.card;
-    work.items = {items: [f.card, destinationCard]};
+    work.items.items.push(destinationCard);
+    if (archiveDelivery === 'closed-files-tab') {
+      work.items.items.pop();
+      tab.remove();
+      destinationRoot.remove();
+    }
     work.getActiveTab = () => active;
     tab.click = () => {
       active = destinationCard;
@@ -173,18 +195,39 @@ function fixture({
   f.globals.bg.TBGFileOpenMode = {fomRead: 0};
   f.globals.bg.TBGShareFileMode = {sfmShareDenyWrite: 2};
   f.globals.ReleaseObject = () => {};
+  function updateFoldersAfterTransfer() {
+    if (!folderDriftAfterTransfer) return;
+    parentRows[1].data.Time = '2026-01-02';
+    const neighbor = parentRows.find(row => row.data.FilePath === sibling + '/');
+    if (folderDriftAfterTransfer === 'sibling-time') neighbor.data.Time = '2026-01-02';
+    if (folderDriftAfterTransfer === 'sibling-replaced') {
+      directories.delete(sibling);
+      directories.add(sibling + '2');
+      Object.assign(neighbor.data, {FileName: 'Sibling2', FilePath: sibling + '2/'});
+    }
+    if (folderDriftAfterTransfer === 'boxes-read-only') parentRows[1].data.ReadOnly = true;
+    if (folderDriftAfterTransfer === 'neighbor-bytes') destinationNeighborByte++;
+  }
   const nativeSession = f.prepReceipt.stepSession.nativeSession;
   nativeSession.get_FileStorage = async () => ({
     FileExists: async path => files.has(path),
     DirectoryExists: async path => directories.has(path),
     GetFileInfo: path => files.has(path) ? {Size: sizeOf(path), Time: new Date(7)} : null,
-    OpenFile: path => files.has(path) ? {ReadBuffer: bytes => bytes.fill(byte)} : null,
+    OpenFile(path) {
+      if (path === sourceParent + '/kept.csv') {
+        if (destinationDriftBeforeTransfer === 'over-budget') destinationNeighborSize = 6 * 1024 * 1024;
+        if (destinationDriftBeforeTransfer === 'neighbor-bytes') destinationNeighborByte = 43;
+      }
+      if (!files.has(path)) return null;
+      return {ReadBuffer: bytes => bytes.fill(path === destinationNeighbor ? destinationNeighborByte : byte)};
+    },
     CopyFile(from, to, overwrite) {
       assert.equal(overwrite, false);
       events.push('copy');
       files.add(to);
       const old = rows.find(row => row.data.FilePath === from);
       destinationRows.push({...old, data: {...old.data, FilePath: to}});
+      updateFoldersAfterTransfer();
       if (driftAfterCopy) {
         const neighbor = existingDirectory + '/neighbor.txt';
         files.add(neighbor);
@@ -205,6 +248,7 @@ function fixture({
       } else {
         rows[rows.indexOf(old)] = moved;
       }
+      updateFoldersAfterTransfer();
       return true;
     },
   });
@@ -220,12 +264,12 @@ function fixture({
       createReadStream: async () => {
         downloadAccess.push('read');
         if (foreign) events.push('read-foreign-download');
-        return Readable.from([archive]);
+        return Readable.from([foreign ? foreignArchive : archive]);
       },
       saveAs: path => {
         downloadAccess.push('save');
         if (foreign) events.push('save-foreign-download');
-        return writeFile(path, archive);
+        return writeFile(path, foreign ? foreignArchive : archive);
       },
       failure: async () => null,
       delete: async () => {
@@ -270,6 +314,12 @@ function fixture({
           sender.FCurrentArchivingCount = archiveDelivery === 'parallel' ? 2 : 1;
           if (archiveDelivery === 'early-event') downloads.emit('download', download(ownedUrl, true));
           setTimeout(() => {
+            if (archiveDelivery === 'other-manager') otherSender.FCurrentArchivingCount = 1;
+            if (archiveDelivery === 'other-manager' || archiveDelivery === 'closed-files-tab') {
+              for (const listener of documentClicks) listener({target: new DownloadAnchor(foreignUrl)});
+              downloads.emit('download', download(foreignUrl, true));
+              return;
+            }
             if (archiveDelivery === 'no-transition') sender.FCurrentArchivingCount = 0;
             if (archiveDelivery === 'sender-replaced') {
               f.controller.FController.FFileSenderManager = Object.assign(new FileSenderManager(), sender);
@@ -284,8 +334,15 @@ function fixture({
             }
             if (archiveDelivery === 'foreign-only') return;
             const emitDownload = () => downloads.emit('download', download(ownedUrl));
-            if (archiveDelivery === 'delayed-event') {
-              setTimeout(emitDownload, 100);
+            if (archiveDelivery === 'delayed-event' || archiveDelivery === 'other-manager-at-confirm'
+              || archiveDelivery === 'sender-replaced-at-confirm') {
+              setTimeout(() => {
+                if (archiveDelivery === 'other-manager-at-confirm') otherSender.FCurrentArchivingCount = 1;
+                if (archiveDelivery === 'sender-replaced-at-confirm') {
+                  f.controller.FController.FFileSenderManager = Object.assign(new FileSenderManager(), sender);
+                }
+                emitDownload();
+              }, 100);
             } else {
               emitDownload();
               if (archiveDelivery === 'ambiguous-events') downloads.emit('download', download(ownedUrl, true));
@@ -296,6 +353,13 @@ function fixture({
   }
   const page = {
     ...f.page,
+    evaluateHandle: async expression => {
+      const value = await runInNewContext(expression, {...f.globals});
+      return {
+        evaluate: async (fn, input) => structuredClone(await fn(value, input)),
+        dispose: async () => {},
+      };
+    },
     on: downloads.on.bind(downloads),
     off: downloads.off.bind(downloads),
     waitForEvent: (event, {predicate = () => true} = {}) => new Promise((resolve, reject) => {
@@ -498,7 +562,7 @@ test('STORAGE-134 publishes only an intact ZIP of the exact selected file in the
   assert.equal(result.output.relative_path, 'storage-zips/kept.zip');
   assert.equal(result.effect_possible, true);
   assert.deepEqual(await readFile(join(artifactRoot, result.output.relative_path)), archive);
-  assert.deepEqual(f.events, ['download-zip', 'delete-download']);
+  assert.deepEqual(f.events, ['download-zip']);
   assert.deepEqual(await f.run(args, 'dock_storage_download_zip'), result);
 
   const occupied = fixture({artifactRoot, archive});
@@ -562,6 +626,45 @@ test('copies and moves a file from a subfolder into the assigned inputs root onl
   }
 });
 
+test('confirms copy and move when only the modified subfolder Time changes in its parent', async () => {
+  for (const [sourceInSubfolder, method] of [[false, 'copy'], [false, 'move'], [true, 'move']]) {
+    const f = fixture({splitFolders: true, sourceInSubfolder, folderDriftAfterTransfer: 'boxes-time'});
+    const path = (sourceInSubfolder ? existingDirectory : parent) + '/kept.csv';
+    const directory = sourceInSubfolder ? parent : existingDirectory;
+    const tool = method === 'copy' ? 'dock_storage_copy_to' : 'dock_storage_move_file';
+    const args = {operation_id: 'changed-folder-time', path, directory};
+    const result = await f.run(args, tool);
+    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+    assert.equal(result.effect_possible, true);
+    assert.equal(result.output.destination, directory + '/kept.csv');
+    assert.equal(f.files.has(path), method === 'copy');
+    assert.equal(f.files.has(result.output.destination), true);
+    assert.deepEqual(await f.run(args, tool), result);
+    assert.deepEqual(f.events, [method]);
+  }
+});
+
+test('does not confirm a copy when Time changes in the source subfolder', async () => {
+  const f = fixture({splitFolders: true, sourceInSubfolder: true, folderDriftAfterTransfer: 'boxes-time'});
+  const result = await f.run({operation_id: 'source-time-change', path: existingDirectory + '/kept.csv',
+    directory: parent}, 'dock_storage_copy_to');
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.effect_possible, true);
+  assert.deepEqual(f.events, ['copy']);
+});
+
+test('refuses to confirm a move if another entry or non-Time metadata changes', async () => {
+  for (const folderDriftAfterTransfer of ['sibling-time', 'sibling-replaced', 'boxes-read-only', 'neighbor-bytes']) {
+    const f = fixture({splitFolders: true, sourceInSubfolder: true, destinationSize: 1, folderDriftAfterTransfer});
+    const args = {operation_id: 'neighbor-changed', path: existingDirectory + '/kept.csv', directory: parent};
+    const result = await f.run(args, 'dock_storage_move_file');
+    assert.equal(result.status, 'AMBIGUOUS', folderDriftAfterTransfer);
+    assert.equal(result.effect_possible, true);
+    assert.deepEqual(await f.run(args, 'dock_storage_move_file'), result);
+    assert.deepEqual(f.events, ['move']);
+  }
+});
+
 test('refuses copy and move before writing if the expected destination exceeds the readback budget', async () => {
   const MiB = 1024 * 1024;
   for (const [tool, method] of [['dock_storage_copy_to', 'copy'], ['dock_storage_move_file', 'move']]) {
@@ -579,6 +682,28 @@ test('refuses copy and move before writing if the expected destination exceeds t
     const result = await within.run(args, tool);
     assert.equal(result.status, 'SUCCEEDED', result.error?.message);
     assert.deepEqual(within.events, [method]);
+  }
+});
+
+test('refuses copy and move if a destination neighbor changes during source verification', async t => {
+  const MiB = 1024 * 1024;
+  for (const [tool, method] of [['dock_storage_copy_to', 'copy'], ['dock_storage_move_file', 'move']]) {
+    for (const destinationDriftBeforeTransfer of ['neighbor-bytes', 'over-budget']) {
+      await t.test(method + ' with ' + destinationDriftBeforeTransfer, async () => {
+        const f = fixture({splitFolders: true, sourceSize: 3 * MiB, destinationSize: 5 * MiB, destinationDriftBeforeTransfer});
+        const path = parent + '/kept.csv';
+        const args = {operation_id: 'changed-destination', path, directory: existingDirectory};
+        const result = await f.run(args, tool);
+        assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+        assert.equal(result.effect_possible, false);
+        assert.equal(result.cleanup_complete, true);
+        assert.equal(f.files.has(path), true);
+        assert.equal(f.files.has(existingDirectory + '/kept.csv'), false);
+        assert.deepEqual(await f.run(args, tool), result);
+        assert.deepEqual(f.events, []);
+        assert.ok(f.sourceActive());
+      });
+    }
   }
 });
 
@@ -636,7 +761,7 @@ test('ZIP inspect recovers only the original staged archive without a second dow
   assert.deepEqual(await f.run(args, 'dock_storage_download_zip'), result);
   await f.runtime.inspect({operationId: args.operation_id});
   assert.equal(await readFile(delivered, 'utf8'), 'user-kept');
-  assert.deepEqual(f.events, ['download-zip', 'delete-download']);
+  assert.deepEqual(f.events, ['download-zip']);
 });
 
 test('ZIP inspect refuses a damaged staged archive and cleans its own staging directory', async t => {
@@ -655,7 +780,7 @@ test('ZIP inspect refuses a damaged staged archive and cleans its own staging di
   assert.equal(inspected.output.outcome?.status, 'NOT_APPLIED');
   assert.equal(inspected.output.outcome.cleanup_complete, true);
   assert.deepEqual(await readdir(exportDir), ['unrelated.zip']);
-  assert.deepEqual(f.events, ['download-zip', 'delete-download']);
+  assert.deepEqual(f.events, ['download-zip']);
 });
 
 test('ZIP leaves downloads untouched after a failed click or a filename mismatch', async t => {
@@ -686,7 +811,7 @@ test('ZIP uses the Studio 7.4.2 item inside the owned split button menu', async 
   const owned = fixture({artifactRoot, archive});
   const result = await owned.run(args, 'dock_storage_download_zip');
   assert.equal(result.status, 'SUCCEEDED', result.error?.message);
-  assert.deepEqual(owned.events, ['download-zip', 'delete-download']);
+  assert.deepEqual(owned.events, ['download-zip']);
 });
 
 test('ZIP handles only the unique download bound to its menu click, even with an identical foreign filename', async t => {
@@ -697,15 +822,52 @@ test('ZIP handles only the unique download bound to its menu click, even with an
     const artifactRoot = await mkdtemp(join(tmpdir(), 'storage-zip-attribution-'));
     t.after(() => rm(artifactRoot, {recursive: true, force: true}));
     const archive = singleFileZip('kept.csv', Buffer.of(42));
-    const f = fixture({artifactRoot, archive, archiveDelivery});
+    const f = fixture({artifactRoot, archive, archiveDelivery, splitFolders: true});
     const result = await f.run({operation_id: 'bound-zip', paths: [parent + '/kept.csv']}, 'dock_storage_download_zip');
     const owned = ['owned', 'delayed-event'].includes(archiveDelivery);
     assert.equal(result.status, owned ? 'SUCCEEDED' : 'AMBIGUOUS', archiveDelivery);
-    assert.deepEqual(f.events, owned ? ['download-zip', 'delete-download'] : ['download-zip'], archiveDelivery);
+    assert.deepEqual(f.events, ['download-zip'], archiveDelivery);
     assert.deepEqual(await readdir(join(artifactRoot, 'storage-zips')), owned ? ['kept.zip'] : []);
-    assert.deepEqual(f.downloadAccess, owned ? ['read', 'save', 'delete'] : [], archiveDelivery);
+    assert.deepEqual(f.downloadAccess, owned ? ['read', 'save'] : [], archiveDelivery);
     assert.equal(f.downloadListeners(), 0);
   }
+});
+
+test('ZIP checks the other open Files tab before dispatch and through download confirmation', async t => {
+  for (const scenario of ['other-archive', 'other-loader', 'other-manager', 'other-manager-at-confirm', 'sender-replaced-at-confirm']) {
+    await t.test(scenario, async t => {
+      const artifactRoot = await mkdtemp(join(tmpdir(), 'storage-zip-concurrent-'));
+      t.after(() => rm(artifactRoot, {recursive: true, force: true}));
+      const archive = singleFileZip('kept.csv', Buffer.of(42));
+      const busyBeforeClick = scenario === 'other-archive' || scenario === 'other-loader';
+      const f = fixture({artifactRoot, archive, splitFolders: true,
+        ...(busyBeforeClick ? {archiveBusy: scenario} : {archiveDelivery: scenario})});
+      const args = {operation_id: 'zip-concurrent', paths: [parent + '/kept.csv']};
+      const result = await f.run(args, 'dock_storage_download_zip');
+      assert.equal(result.status, busyBeforeClick ? 'NOT_APPLIED' : 'AMBIGUOUS');
+      assert.equal(result.effect_possible, !busyBeforeClick);
+      assert.deepEqual(await f.run(args, 'dock_storage_download_zip'), result);
+      assert.deepEqual(f.downloadAccess, []);
+      assert.deepEqual(f.events, busyBeforeClick ? [] : ['download-zip']);
+      assert.deepEqual(await readdir(join(artifactRoot, 'storage-zips')), []);
+    });
+  }
+});
+
+test('ZIP verifies the private staged copy of the first matching delivery after another tab closed', async t => {
+  const artifactRoot = await mkdtemp(join(tmpdir(), 'storage-zip-closed-tab-'));
+  t.after(() => rm(artifactRoot, {recursive: true, force: true}));
+  const archive = singleFileZip('kept.csv', Buffer.of(42));
+  const foreignArchive = singleFileZip('other.csv', Buffer.of(42));
+  const f = fixture({artifactRoot, archive, foreignArchive, archiveDelivery: 'closed-files-tab', splitFolders: true});
+  const args = {operation_id: 'zip-closed-tab', paths: [parent + '/kept.csv']};
+  const result = await f.run(args, 'dock_storage_download_zip');
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(await f.run(args, 'dock_storage_download_zip'), result);
+  assert.deepEqual(f.downloadAccess, ['read', 'save']);
+  assert.deepEqual(f.events, ['download-zip', 'read-foreign-download', 'save-foreign-download']);
+  assert.deepEqual(await readdir(join(artifactRoot, 'storage-zips')), []);
 });
 
 test('ZIP refuses an active archive or file loader before clicking the menu item', async t => {
