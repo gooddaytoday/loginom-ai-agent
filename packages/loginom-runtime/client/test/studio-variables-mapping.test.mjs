@@ -5,7 +5,7 @@ import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {chromium} from 'playwright';
-import {runInNewContext} from 'node:vm';
+import {createContext,runInContext,runInNewContext} from 'node:vm';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
 import {Server} from '@modelcontextprotocol/sdk/server/index.js';
@@ -48,6 +48,11 @@ async function runBrowser(input,page,budgetMs=2000) {
   const operation = findStudioOp('dock_variables_mapping');
   const prepared = operation.prepare({...request,...input},{studioWorkspace});
   const code = operation.browserCode({...prepared.browserTask,operationId:request.operation_id,deadline:Date.now()+budgetMs});
+  if (input.change==='find') {
+    const context = createContext({page,__end__:()=>{}});
+    assert.equal(runInContext('typeof TextEncoder',context),'undefined');
+    return structuredClone(await runInContext(code,context));
+  }
   return Function('page','return '+code)(page);
 }
 
@@ -826,20 +831,22 @@ test('searching the native source filter matches its label and restores the orig
   const gestures = await page.evaluate(()=>globalThis.testGestures);
   assert.equal(result.status,'SUCCEEDED',JSON.stringify({result,gestures}));
   assert.equal(result.output.match_count,1);
+  assert.equal(result.output.matches_truncated,false);
   assert.deepEqual(result.output.matches,[{name:'SrcC',display_name:'Метка источника'}]);
   assert.deepEqual(result.output.links,[{name:'SrcC',source:'SrcC'}]);
   assert.deepEqual(gestures,['show','open','filter','clear filter','close wizard']);
 });
 
-test('target label search fits the public MCP reply with complete Cyrillic matches and adjacent links', {
+test('target label search fits the public MCP reply with complete Unicode matches and adjacent links', {
   skip:!existsSync(browserPath),
 }, async t => {
   const page = await openNativeVariablesPage(t);
   assert.equal((await runBrowser({kind:'control',change:'show'},page)).status,'SUCCEEDED');
-  await page.evaluate(()=>{
+  const label = 'Ставка'+'я漢👩‍💻e\u0301"\\\n\uD800'.repeat(82);
+  await page.evaluate(displayName=>{
     globalThis.testConnectedSource = true;
-    globalThis.testLongTargetFilter = true;
-  });
+    globalThis.testLongTargetFilter = displayName;
+  },label);
   const result = await runBrowser({kind:'mapping',port:'control',change:'find',side:'target',query:'Ставка'},page,5000);
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
   const delivered = compactActionResult(result);
@@ -848,8 +855,18 @@ test('target label search fits the public MCP reply with complete Cyrillic match
   assert.equal(result.output.match_count,12);
   assert.equal(result.output.matches_truncated,true);
   assert.ok(result.output.matches.length>0 && result.output.matches.length<12);
-  assert.equal(result.output.links.length,12);
-  assert.ok(result.output.matches.every(match=>match.display_name.length===1000));
+  assert.deepEqual(result.output.links,Array.from({length:12},(_,i)=>({name:'Target'+i,source:'Source'+i})));
+  assert.deepEqual(result.output.matches,Array.from({length:result.output.matches.length},(_,i)=>({
+    name:'Target'+i,display_name:label,
+  })));
+  const receiptBytes = receipt => Buffer.byteLength(JSON.stringify({
+    content:[{type:'text',text:JSON.stringify(receipt)}],structuredContent:receipt,
+  }));
+  assert.ok(receiptBytes(result)<=42_000);
+  const next = {name:'Target'+result.output.matches.length,display_name:label};
+  assert.ok(receiptBytes({...result,output:{...result.output,matches:[...result.output.matches,next]}})>42_000);
+  assert.equal(result.cleanup_complete,true);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),['show','open','close wizard']);
 });
 
 test('disabling autosync preserves the pairs and a second call is a no-op', async () => {
@@ -1412,7 +1429,7 @@ function nativeVariablesFixture(scope) {
       connected = true;
       stored = [{...src.data,ConnectedRecord:src},variable('ToC',1,10)];
       if (globalThis.testLongTargetFilter) stored = [...longSources.map((source,i)=>({
-        ...variable('Target'+i,i,20),DisplayName:'Ставка'+'я'.repeat(994),ConnectedRecord:source,
+        ...variable('Target'+i,i,20),DisplayName:globalThis.testLongTargetFilter,ConnectedRecord:source,
       })),variable('Unmatched',12,10)];
       if (globalThis.testAutoLink) stored.push(variable(globalThis.testAutoLinkLabels?'KEEP':'Keep',2,31));
       if (globalThis.testSyncDrops) {

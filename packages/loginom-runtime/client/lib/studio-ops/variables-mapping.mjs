@@ -301,12 +301,18 @@ async function runVariablesMapping(page,task,inspect,checkOutput) {
       details.matches = [];
       // Count the receipt, including adjacent links, in both MCP copies.
       // Keep space for the public envelope around an inspected receipt.
-      const encoder = new TextEncoder();
+      // The Playwright MCP sandbox has no TextEncoder.
       for (const match of matches.slice(0,task.maxReportedLinks)) {
         const candidate = [...details.matches,match];
-        const serialized = succeeded(false,{...details,matches:candidate,matches_truncated:true});
+        const serialized = succeeded(false,{...details,matches:candidate,matches_truncated:candidate.length<matches.length});
         const text = JSON.stringify(serialized);
-        if (encoder.encode(JSON.stringify({content:[{type:'text',text}],structuredContent:serialized})).length>42_000) break;
+        const receipt = JSON.stringify({content:[{type:'text',text}],structuredContent:serialized});
+        let bytes = 0;
+        for (const character of receipt) {
+          const point = character.codePointAt(0);
+          bytes += point<=0x7f?1:point<=0x7ff?2:point<=0xffff?3:4;
+        }
+        if (bytes>42_000) break;
         details.matches.push(match);
       }
       details.matches_truncated = details.matches.length<matches.length;
