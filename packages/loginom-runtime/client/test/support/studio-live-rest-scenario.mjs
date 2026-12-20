@@ -7,7 +7,6 @@ import { createActionRuntime } from '../../lib/executor.mjs';
 import { createCandidateNodeSupport } from '../../lib/node-support.mjs';
 import { createNodeTargetBrowserAdapter } from '../../lib/node-target-browser.mjs';
 import { makePackageCleanupCode } from '../../lib/package-cleanup.mjs';
-import { createTextRedactor } from '../../lib/redact.mjs';
 import { createStorageBinding } from '../../lib/storage-policy.mjs';
 import { findStudioOp } from '../../lib/studio-ops/registry.mjs';
 import { makeWorkspacePrepareCode } from '../../lib/workspace.mjs';
@@ -18,32 +17,16 @@ const compatibility = { loginom_build: '7.4.2', profile_id: 'loginom-7.4.2-linux
 const scenarioTool = 'dock_connection_rest_scenario', restTool = 'dock_connection_rest', cardTool = 'dock_connection_card';
 const baseURL = 'https://example.invalid/items';
 const variableURL = 'https://example.invalid/variable/:id';
-const quotedPath = /(["'`])(?:file:\/\/|[A-Za-z]:[\\/]|\\\\|~[\\/]|\/)(?:(?!\1)[^\r\n])*\1/gi;
-const httpUrl = /https?:\/\/[^\s"'`<>|]+/;
-const pathRoot = /(?:file:\/\/|(?<![A-Za-z0-9._-])[A-Za-z]:[\\/]|\\\\[^\s"'`<>|\\/]+[\\/]|~[\\/]|(?<![A-Za-z0-9._-])\/)/;
-const pathChar = /[^\s"'`<>|,;:)(\]]/;
-const pathContinuation = String.raw`(?:[ \t]+${pathChar.source}*[\\/]${pathChar.source}+)*`;
-const fileSuffix = String.raw`(?:[ \t]+${pathChar.source}+\.[A-Za-z0-9]{1,8})?`;
-const diagnosticPath = new RegExp(
-  `(${httpUrl.source})|${pathRoot.source}${pathChar.source}+${pathContinuation}${fileSuffix}`, 'gi');
-
-function sanitizeDiagnostic(value) {
-  const text = String(value ?? '').replace(quotedPath, '$1[path omitted]$1');
-  return createTextRedactor()
-    .text(text, true)
-    .replace(diagnosticPath, (_match, url) => url ?? '[path omitted]');
-}
 
 function diagnostic(error) {
-  return sanitizeDiagnostic([error?.code, error?.message].filter(Boolean).join(' '));
+  const code = error?.code;
+  return typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : 'UNEXPECTED_ERROR';
 }
 
 export function formatRestScenarioError(error) {
-  if (error instanceof StudioConfigError) return error.message;
-  if (error instanceof assert.AssertionError) {
-    return error.generatedMessage ? 'AssertionError' : 'AssertionError ' + sanitizeDiagnostic(error.message);
-  }
-  return String(error?.code ?? 'Unexpected error');
+  if (error instanceof StudioConfigError) return 'STUDIO_CONFIG_ERROR';
+  if (error instanceof assert.AssertionError) return 'AssertionError';
+  return diagnostic(error);
 }
 
 export function verifyRestVariableLink(connected, graph, expected) {
@@ -56,7 +39,8 @@ export async function saveRestScenarioCopy(runtime, packagePath, exists) {
   assert.equal(await exists(), false, 'Disposable QA destination already exists');
   const save = await runtime.run('package.save_as', { path: packagePath, conflict_policy: 'fail' },
     { operationId: 'rest-copy-save-reopen' });
-  assert.equal(save.status, 'SUCCEEDED', diagnostic(save.error));
+  // An equality assertion would append a comparison diff to the error code.
+  assert.ok(save.status === 'SUCCEEDED', diagnostic(save.error));
   assert.equal(save.output.reopened, true);
   assert.equal(save.output.package_ref.path, packagePath);
   assert.equal(save.output.package_ref.active_identity, packagePath);
@@ -235,7 +219,7 @@ export async function restScenarioSaveReopen() {
   const prepare = async (operationId, open) => {
     const result = await execute(makeWorkspacePrepareCode({ loginomUrl: url.href, compatibility, sessionId: 'live', operationId,
       ...(open ? { intent: 'open_package', packagePath } : {}) }));
-    assert.equal(result.status, 'READY', result.error?.code);
+    assert.equal(result.status, 'READY', diagnostic(result.error));
     assert.equal(result.package_ref.path, open ? packagePath : null);
     return result;
   };

@@ -1047,31 +1047,37 @@ test('live harness proves variable endpoints and rejects an existing path before
 
 test('live harness masks complete paths in Save As diagnostics', async t => {
   const cases = [
-    ['quoted Unix', 'Cannot open "/qa-fixture/Personal QA/e.lgp"', 'Cannot open "[path omitted]"'],
-    ['quoted Windows', "Cannot open 'C:\\Program Files\\QA Data\\my file.lgp'", "Cannot open '[path omitted]'"],
-    ['unquoted Unix', 'Cannot open /qa-fixture/Personal QA/my file.lgp failed', 'Cannot open [path omitted] failed'],
-    ['unquoted Windows', 'Cannot open C:\\Program Files\\QA Data\\e.lgp failed', 'Cannot open [path omitted] failed'],
-    ['quoted UNC', 'Cannot open "\\\\srv\\share name\\Personal QA\\e.lgp"', 'Cannot open "[path omitted]"'],
-    ['unquoted UNC', 'Cannot open \\\\srv\\share name\\e.lgp failed', 'Cannot open [path omitted] failed'],
-    ['quoted file URL', 'Cannot open "file:///qa-fixture/Personal QA/e.lgp"', 'Cannot open "[path omitted]"'],
-    ['backtick home', 'Cannot open `~/Personal QA/e.lgp`', 'Cannot open `[path omitted]`'],
-    ['unquoted home', 'Cannot open ~/Personal QA/e.lgp failed', 'Cannot open [path omitted] failed'],
-    ['following prose', 'Cannot open /qa-fixture/one-off.lgp because denied', 'Cannot open [path omitted] because denied'],
-    ['HTTP URL', 'https://user:pass@example.invalid/secret?token=1', 'https://example.invalid/'],
-    ['plain diagnostic', 'Node target journal acknowledgement differs', 'Node target journal acknowledgement differs',
-      'NODE_TARGET_INCOMPLETE'],
+    ['unquoted Unix', 'Cannot open /qa-fixture/Studio QA Runs/rest-scenario-fixture.lgp'],
+    ['unquoted Windows', String.raw`Cannot open C:\Studio QA Runs\rest-scenario-fixture.lgp`],
+    ['unquoted UNC', String.raw`Cannot open \\fixture\share\Studio QA Runs\rest-scenario-fixture.lgp`],
+    ['quoted file URL', 'Cannot open "file:///qa-fixture/Studio%20QA%20Runs/rest-scenario-fixture.lgp"'],
+    ['HTTP URL', 'https://example.invalid/studio?item=fixture\nAnother diagnostic line'],
+    ['plain diagnostic', 'Node target journal acknowledgement differs', 'NODE_TARGET_INCOMPLETE'],
   ];
-  for (const [name, message, expected, code = 'PACKAGE_SAVE_FAILED'] of cases) {
+  for (const [name, message, code = 'PACKAGE_SAVE_FAILED'] of cases) {
     await t.test(name, async () => {
-      const runtime = { run: async () => ({ status: 'NOT_APPLIED', error: { code, message } }) };
+      const error = Object.assign(new Error(message), { code });
+      assert.equal(formatRestScenarioError(error), code);
+      const runtime = { run: async () => ({ status: 'NOT_APPLIED', error }) };
       await assert.rejects(saveRestScenarioCopy(runtime, '/qa-fixture/result.lgp', async () => false), error => {
         assert.equal(error.generatedMessage, false);
-        assert.equal(error.message.split('\n')[0], code + ' ' + expected);
-        assert.equal(formatRestScenarioError(error).split('\n')[0], 'AssertionError ' + code + ' ' + expected);
+        assert.deepEqual([error.message, formatRestScenarioError(error)], [code, 'AssertionError']);
         return true;
       });
     });
   }
+  await t.test('uses a fixed fallback for absent and unsafe codes', async () => {
+    for (const code of [undefined, '/qa-fixture/Studio QA Runs/e.lgp', 'PACKAGE_SAVE_FAILED\nfixture',
+      'PACKAGE_SAVE_FAILED\n', 'A'.repeat(65), { value: 'fixture' }]) {
+      const error = Object.assign(new Error('Cannot save fixture'), { code });
+      const runtime = { run: async () => ({ status: 'NOT_APPLIED', error }) };
+      await assert.rejects(saveRestScenarioCopy(runtime, '/qa-fixture/result.lgp', async () => false), error => {
+        assert.deepEqual([error.message, formatRestScenarioError(error)], ['UNEXPECTED_ERROR', 'AssertionError']);
+        return true;
+      });
+      assert.equal(formatRestScenarioError(error), 'UNEXPECTED_ERROR');
+    }
+  });
   await t.test('omits the generated assertion diff', () => {
     const error = new assert.AssertionError({ actual: '/qa-fixture/Personal QA/e.lgp', expected: true, operator: 'strictEqual' });
     assert.equal(error.generatedMessage, true);
