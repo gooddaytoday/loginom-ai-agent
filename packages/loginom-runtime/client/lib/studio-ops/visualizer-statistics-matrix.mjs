@@ -16,12 +16,30 @@ export function statisticsMatrix(ctx, indicators) {
   if (names.some(name => typeof name !== 'string' || name === '') || new Set(names).size !== names.length) return null;
 
   const matrixStore = grid.getStore?.();
-  const axisRows = matrixStore === base.FStatisticsStore ? source
+  let axisRows = matrixStore === base.FStatisticsStore ? source
     : rt.readCompleteStoreRows(matrixStore, {maxItems: Number.MAX_SAFE_INTEGER});
-  if (!axisRows.complete) return null;
+  if (axis) {
+    // Studio hides the chart ordinals and disabled indicators in the row grid.
+    if (axisRows.reason !== 'store_filtered') return null;
+    const collection = matrixStore.getData?.();
+    const allRows = collection?.getSource?.()?.items;
+    if (!Array.isArray(allRows) || allRows.length !== indicators.length) return null;
+    const ordinals = new Set();
+    const expected = new Set();
+    for (const row of allRows) {
+      const {IndicatorType: ordinal, Hidden, StatisticsStore} = row.data ?? {};
+      if (!Number.isInteger(ordinal) || ordinal < 0 || ordinal >= indicators.length || ordinals.has(ordinal)
+        || typeof Hidden !== 'boolean' || StatisticsStore !== base.FStatisticsStore) return null;
+      ordinals.add(ordinal);
+      if (ordinal >= 2 && !Hidden) expected.add(row);
+    }
+    const items = collection.items;
+    if (items.length !== expected.size || !items.every(row => expected.delete(row))) return null;
+    axisRows = {complete: true, items};
+  } else if (!axisRows.complete) return null;
 
-  const byColumn = new Map(names.map(name => [name + '_0', name]));
-  const fieldForColumn = index => byColumn.get(index) ?? null;
+  const fieldKeys = new Set(names);
+  const fieldForColumn = index => index !== '$StatIndicators' && fieldKeys.has(index) ? index : null;
   const views = columns.filter(column => column.hidden !== true);
   const displayedRows = axisRows.items.filter(record => record.data?.Hidden !== true);
   const fieldNames = axis ? views.map(column => fieldForColumn(column.dataIndex)).filter(Boolean)
@@ -129,6 +147,6 @@ export function statisticsMatrix(ctx, indicators) {
       fields, shown_fields: fieldNames, visible_indicators: [...new Set(visibleIndicators)],
       selected_field: selectedField,
     },
-    grid, source, axisRows, displayedRows, calculation,
+    grid, source, axisRows, displayedRows, calculation, fieldForColumn,
   };
 }

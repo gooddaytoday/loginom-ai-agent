@@ -102,6 +102,7 @@ function statisticsFixture({incomplete = false, active = true} = {}) {
   });
   let seq = 0;
   const run = (name, params) => {
+    clock.time = Date.now();
     const request = {
       operation_id: 'stat-' + ++seq, action: 'read', document_id: 'doc-1', workflow_id: 'wf-1',
       node_id: 'node-1', output_port: 'Output_Data-0', view_guid: viewGuid, ...params,
@@ -127,6 +128,133 @@ test('reads the requested window of a wide matrix when ExtJS total is zero', asy
   assert.equal(matrix.fields[0].indicators[3].value, '9007199254740993');
   assert.equal(matrix.fields[0].indicators[16].state, 'unavailable');
   assert.equal(result.output.package_saved, false);
+});
+
+const numericIndicators = [2, 3, 4, 5, 14, 16];
+
+function transposedStatisticsFixture() {
+  const fixture = statisticsFixture();
+  const {ui, add, dom, grid, base, viewRoot} = fixture;
+  const root = dom(viewRoot);
+  const tid = root.getAttribute('data-tid') + ';';
+  const fields = ['Value', 'Score'].map((Name, i) => ({data: {
+    Name, fpDisplayName: Name + Name, Min: 2 - i,
+    Statuses: [3, 3, 0], Strings: [null, null, String(2 - i)],
+  }}));
+  const source = ui.makeStore(fields);
+  base.FStatisticsStore = source;
+  grid.getStore = () => source;
+  const rows = Array.from({length: 17}, (_, IndicatorType) => ({data: {
+    IndicatorType, Hidden: IndicatorType > 1 && !numericIndicators.includes(IndicatorType),
+    $StatIndicators: IndicatorType === 2 ? 'Минимум' : '',
+    StatisticsStore: source,
+  }}));
+  const visibleRows = rows.filter(row => numericIndicators.includes(row.data.IndicatorType));
+  const rowStore = ui.makeStore(rows, {filtered: true, visibleRows, totalCount: 0});
+  const columns = [{dataIndex: '$StatIndicators'}, {dataIndex: 'Value'}, {dataIndex: 'Score'}];
+  const position = {rowIdx: 0, column: columns[0]};
+  const rowGrid = add(root, tid + 'grdStatisticsInRows', {
+    getStore: () => rowStore,
+    getColumnManager: () => ({getColumns: () => columns}),
+    getSelectionModel: () => ({getPosition: () => position}),
+  });
+  const rotate = base.Items.btnStatisticsInRows;
+  dom(rowGrid).style.display = 'none';
+  dom(rotate).click = () => {
+    rotate.pressed = !rotate.pressed;
+    dom(grid).style.display = rotate.pressed ? 'none' : '';
+    dom(rowGrid).style.display = rotate.pressed ? '' : 'none';
+  };
+  return {...fixture, rowGrid, rows, visibleRows, position, columns};
+}
+
+test('confirms STAT-17 on the same card with the native filtered indicator rows', async () => {
+  const fixture = transposedStatisticsFixture();
+  const initial = await fixture.run({});
+  assert.equal(initial.status, 'SUCCEEDED');
+  assert.equal(initial.output.matrix.orientation, 'columns');
+
+  const turned = await fixture.run({action: 'orient', orientation: 'rows'});
+  assert.equal(turned.status, 'SUCCEEDED', JSON.stringify(turned.error));
+  assert.equal(turned.output.view_guid, initial.output.view_guid);
+  assert.equal(turned.output.matrix.orientation, 'rows');
+  assert.equal(turned.output.matrix.selected_field, null);
+  assert.deepEqual(turned.output.matrix.shown_fields, ['Value', 'Score']);
+  assert.deepEqual(turned.output.matrix.visible_indicators, numericIndicators);
+
+  fixture.position.column = fixture.columns[2];
+  const selected = await fixture.run({});
+  assert.equal(selected.status, 'SUCCEEDED');
+  assert.equal(selected.output.matrix.selected_field, 'Score');
+  assert.equal(selected.output.matrix.fields.find(field => field.name === 'Score').indicators[2].value, 1);
+
+  const restored = await fixture.run({action: 'orient', orientation: 'columns'});
+  assert.equal(restored.status, 'SUCCEEDED', JSON.stringify(restored.error));
+  assert.equal(restored.output.view_guid, initial.output.view_guid);
+  assert.deepEqual(restored.output.matrix, initial.output.matrix);
+  assert.equal(restored.output.package_saved, false);
+  assert.equal(fixture.gestures.filter(tid => tid.endsWith(';btnStatisticsInRows')).length, 2);
+  assert.equal(fixture.gestures.some(tid => /btnSave|Wizard/.test(tid)), false);
+});
+
+test('selects the field at the minimum before opening its histogram in rows mode', async () => {
+  const fixture = transposedStatisticsFixture();
+  const {ui, add, dom, rowGrid, viewRoot, visibleRows, columns, position} = fixture;
+  const root = dom(viewRoot);
+  const tid = root.getAttribute('data-tid') + ';';
+  const scoreColumn = columns[2];
+  const scoreCell = add(dom(rowGrid), tid + 'grdStatisticsInRows;Score_0', {},
+    () => { position.column = scoreColumn; });
+  rowGrid.getView = () => ({getCell: (record, column) =>
+    record === visibleRows[0] && column === scoreColumn ? dom(scoreCell) : null});
+
+  const panel = add(root, tid + 'pnlSideHistogram');
+  dom(panel).style.display = 'none';
+  const button = add(root, tid + 'btnShowHistogram', {pressed: false}, () => {
+    button.pressed = true;
+    dom(panel).style.display = '';
+    dom(histogramGrid).style.display = '';
+  });
+  const bins = [{data: {Index: 0, Mark: '1', IsNull: false, Weight: 1, CountOf: 1, Percentage: 100}}];
+  const store = {...ui.makeStore(bins), getAt: index => bins[index]};
+  const histogramGrid = add(dom(panel), tid + 'pnlSideHistogram;grdHistogram', {getStore: () => store});
+  dom(histogramGrid).style.display = 'none';
+
+  assert.equal((await fixture.run({action: 'orient', orientation: 'rows'})).status, 'SUCCEEDED');
+  const result = await fixture.run({action: 'histogram', field: 'Score'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.view_guid, viewGuid);
+  assert.equal(result.output.matrix.selected_field, 'Score');
+  assert.equal(result.output.histogram.status, 'ready');
+  assert.equal(result.output.histogram.field, 'Score');
+  assert.deepEqual(result.output.histogram.rows, bins.map(bin => bin.data));
+  assert.deepEqual(fixture.gestures.slice(-2).map(tid => tid.split(';').at(-1)), ['Score_0', 'btnShowHistogram']);
+});
+
+test('refuses incomplete, foreign and loading row stores before changing orientation', async () => {
+  const fixture = transposedStatisticsFixture();
+  const {ui, rowGrid, rows, visibleRows} = fixture;
+  assert.equal((await fixture.run({action: 'orient', orientation: 'rows'})).status, 'SUCCEEDED');
+  const count = fixture.gestures.length;
+  const foreignMin = {data: {...visibleRows[0].data, StatisticsStore: ui.makeStore([])}};
+  const cases = [
+    {label: 'incomplete source', rows: rows.slice(0, -1), visibleRows: visibleRows.slice(0, -1)},
+    {label: 'incomplete selection', rows, visibleRows: visibleRows.slice(0, -1)},
+    {label: 'foreign source', rows: rows.map(row => row === visibleRows[0] ? foreignMin : row),
+      visibleRows: [foreignMin, ...visibleRows.slice(1)]},
+    {label: 'loading', rows, visibleRows, loading: true},
+  ];
+  for (const candidate of cases) {
+    const store = ui.makeStore(candidate.rows, {
+      filtered: true, totalCount: 0, visibleRows: candidate.visibleRows, loading: candidate.loading,
+    });
+    rowGrid.getStore = () => store;
+    const result = await fixture.run({action: 'orient', orientation: 'columns'});
+    assert.equal(result.status, 'NOT_APPLIED', candidate.label);
+    assert.equal(result.error.code, 'STATISTICS_DATA_UNAVAILABLE', candidate.label);
+    assert.equal(result.effect_possible, false, candidate.label);
+    assert.equal(fixture.gestures.length, count, candidate.label);
+  }
 });
 
 test('cancelling a selector keeps original visibility, including the other field', async () => {

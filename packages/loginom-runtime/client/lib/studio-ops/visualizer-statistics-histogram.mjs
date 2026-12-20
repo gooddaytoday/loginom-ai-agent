@@ -1,6 +1,6 @@
 export function statisticsHistogram(ctx, state) {
   const {rt, q, step, arg, component, control, prepare, task, base} = ctx;
-  const {matrix, grid, axisRows, displayedRows} = state;
+  const {matrix, grid, axisRows, displayedRows, fieldForColumn} = state;
   const button = component('btnShowHistogram');
   const panel = component('pnlSideHistogram');
   const histogramGrid = component('grdHistogram');
@@ -65,7 +65,7 @@ export function statisticsHistogram(ctx, state) {
     if (!matrix.shown_fields.includes(target)) return null;
     const columns = grid.getColumnManager().getColumns().filter(column => column.hidden !== true);
     const transposed = matrix.orientation === 'rows';
-    const column = transposed ? columns.find(column => column.dataIndex === target + '_0')
+    const column = transposed ? columns.find(column => fieldForColumn(column.dataIndex) === target)
       : columns.find(column => ['DisplayName', 'fpDisplayName'].includes(column.dataIndex));
     const record = transposed ? axisRows.items[0] : displayedRows[matrix.shown_fields.indexOf(target)];
     if (!column || !record) return null;
