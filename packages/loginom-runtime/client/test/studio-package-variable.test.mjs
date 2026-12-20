@@ -1100,6 +1100,66 @@ test('VARS-01/26/27 lists owned package definitions, order, and command availabi
   assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
 });
 
+test('VARS-47 preserves both Int64 boundaries across grid reloads and definition edits', browserTest, async t => {
+  const {client,page,readRows,readActions} = await openDraft(t);
+  const neighbours = await readRows();
+  await page.evaluate(()=>{
+    class Int64 {
+      constructor(value) {
+        const bits = BigInt.asUintN(64,value);
+        this.hi = Number(bits>>32n);
+        this.lo = Number(bits&0xFFFFFFFFn);
+      }
+
+      toString() {
+        return String(BigInt.asIntN(64,(BigInt(this.hi)<<32n)|BigInt(this.lo)));
+      }
+    }
+
+    const reloadIntegers = () => {
+      for (const row of window.packageRows) {
+        if (row.DataType===4 && typeof row.DataValue==='bigint') row.DataValue = new Int64(row.DataValue);
+      }
+    };
+    document.getElementById('surface').addEventListener('dblclick',event=>{
+      if (event.target.id==='variables') reloadIntegers();
+    },true);
+    document.getElementById('dialogs').addEventListener('click',event=>{
+      if (event.target.id==='apply' && window.packageRows.some(row=>row.Description?.endsWith(' bound')))
+        reloadIntegers();
+    });
+  });
+  const bounds = [['IntMin','-9223372036854775808'],['IntMax','9223372036854775807']];
+  const call = async (operation,operation_id,fields={}) => {
+    const reply = (await client.callTool({name:'dock_package_variable_'+operation,arguments:{
+      operation_id,document_id:'doc',...fields,
+    }})).structuredContent;
+    assert.equal(reply?.status,'SUCCEEDED',JSON.stringify(reply));
+    assert.equal(await page.locator('#graph').count(),1);
+    return reply.output;
+  };
+  for (const [name,value] of bounds) {
+    const output = await call('create','create-'+name,{name,type:'integer',value});
+    assert.equal(output.value,value);
+    assert.equal(await page.evaluate(()=>typeof window.packageRows.at(-1).DataValue),'bigint');
+    const list = await call('list','list-'+name);
+    assert.ok(list.rows.some(row=>row.name===name && row.type==='integer' && !row.is_null));
+  }
+  const readBounds = () => page.evaluate(()=>window.packageRows.slice(-2).map(row=>[row.Name,String(row.DataValue)]));
+  assert.deepEqual(await readBounds(),bounds);
+  for (const [name,value] of bounds) {
+    const output = await call('update','describe-'+name,{name,description:name+' bound'});
+    assert.equal(output.value,value);
+  }
+  assert.deepEqual(await readBounds(),bounds);
+  const list = await call('list','list-edited');
+  for (const [name] of bounds)
+    assert.equal(list.rows.find(row=>row.name===name).description,name+' bound');
+  assert.deepEqual((await readRows()).slice(0,neighbours.length),neighbours);
+  assert.deepEqual(await readActions(),{add:2,apply:4,save:0,filteredReads:0});
+  assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
+});
+
 test('VARS-49 reads definitions alongside both native float infinities', browserTest, async t => {
   const {client,page,readRows} = await openDraft(t);
   await page.evaluate(()=>{
@@ -1478,7 +1538,7 @@ for (const [label,kind,original,replacement,status] of [
 
 test('VAR-05 refuses an unknown field or value before Add', browserTest, async t => {
   const {page,client,bridge,reset,readActions} = await openDraft(t);
-  for (const condition of ['unknown-field','unknown-value','unsafe-integer','unsafe-variant-integer']) {
+  for (const condition of ['unknown-field','unknown-value','untyped-int64','invalid-int64-word','unsafe-integer','unsafe-variant-integer']) {
     await reset();
     await page.evaluate(condition=>{
       const row = window.packageRows[0];
@@ -1490,6 +1550,8 @@ test('VAR-05 refuses an unknown field or value before Add', browserTest, async t
         }});
       }
       if (condition==='unknown-value') row.DataValue = {decimal:'7'};
+      if (condition==='untyped-int64') row.DataValue = {hi:0,lo:7};
+      if (condition==='invalid-int64-word') row.DataValue = Object.assign(new (class Int64 {})(),{hi:0,lo:2**32});
       if (condition==='unsafe-integer') row.DataValue = Number.MAX_SAFE_INTEGER+1;
       if (condition==='unsafe-variant-integer') Object.assign(row,{DataType:6,DataValue:Number.MAX_SAFE_INTEGER+1});
     },condition);

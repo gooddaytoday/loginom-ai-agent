@@ -701,6 +701,7 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
   // IPackageVariableModel.Fields defines the saved fields. The store adds these record keys.
   const metadataKeys = ['$id','$self','$inside','id'];
   const exactNumber = n => Object.is(n,-0) ? '-0' : n;
+  const isUint32 = n => Number.isInteger(n) && n>=0 && n<=0xFFFFFFFF;
   const snapshotValue = (raw,declaredType) => {
     if (raw===null || raw===undefined) return raw;
     const rawType = typeof raw;
@@ -717,6 +718,16 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
         // A number outside the safe range can stand for more than one Int64.
         if (Number.isSafeInteger(raw)) return [kind,'number',exactNumber(raw)];
         if (int64) return [kind,'bigint',String(raw)];
+        if (declaredType===types.integer && rawType==='object'
+          && Object.getPrototypeOf(raw)?.constructor?.name==='Int64' && Reflect.ownKeys(raw).length===2) {
+          const hi = Object.getOwnPropertyDescriptor(raw,'hi')?.value;
+          const lo = Object.getOwnPropertyDescriptor(raw,'lo')?.value;
+          if (isUint32(hi) && isUint32(lo)) {
+            // Studio reloads signed Int64 values as two unsigned words.
+            const integer = BigInt.asIntN(64,(BigInt(hi)<<32n)|BigInt(lo));
+            return [kind,'bigint',String(integer)];
+          }
+        }
         break;
       case types.float:
         if (Number.isFinite(raw)) return [kind,exactNumber(raw)];
@@ -775,11 +786,12 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
   };
   const exactValue = (raw,declaredType) => {
     if (value===null) return raw===null;
-    if (snapshotValue(raw,declaredType)?.[0]!==types[scalar.type]) return false;
+    const observed = snapshotValue(raw,declaredType);
+    if (observed?.[0]!==types[scalar.type]) return false;
     switch (scalar.type) {
       case 'datetime': return localDate(raw)===(scalar.value.length===19?scalar.value+'.000':scalar.value);
       case 'integer':
-        return !Object.is(raw,-0) && BigInt(raw)===BigInt(scalar.value);
+        return observed[2]!=='-0' && BigInt(observed[2])===BigInt(scalar.value);
       default: return Object.is(raw,scalar.value);
     }
   };
@@ -843,9 +855,14 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
     let selectedValue = parameters.value;
     if (selectedValue===undefined) {
       const raw = draft.data.DataValue;
-      const scalarType = names[original.DataValue?.[0]-1];
-      const preserved = raw instanceof Date ? localDate(raw) : typeof raw==='bigint'
-        ? Number.isSafeInteger(Number(raw)) ? Number(raw) : String(raw) : raw;
+      const [kind,representation,decimal] = original.DataValue ?? [];
+      const scalarType = names[kind-1];
+      let preserved = raw instanceof Date ? localDate(raw) : raw;
+      if (representation==='bigint' && decimal!==undefined) {
+        const integer = BigInt(decimal);
+        preserved = integer>=BigInt(Number.MIN_SAFE_INTEGER) && integer<=BigInt(Number.MAX_SAFE_INTEGER)
+          ? Number(integer) : decimal;
+      }
       selectedValue = raw===null || selectedType!=='variant' ? preserved : {type:scalarType,value:preserved};
       if (original.DataType===types.float && selectedType==='variant')
         selectedValue = normalizeVariantUpdateValue(selectedValue,matchesValue);
