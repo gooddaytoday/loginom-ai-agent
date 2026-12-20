@@ -1,5 +1,5 @@
 import { columnsSurface } from './canvas-ports-columns-browser.mjs';
-import { runColumns, validatePortWizardReceipt, portWizardIdentity as identity } from './canvas-ports-wizard.mjs';
+import { runColumns, validatePortWizardReceipt, portWizardIdentity } from './canvas-ports-wizard.mjs';
 export { canvasPortsTreeOp } from './canvas-ports-tree.mjs';
 import {
   STUDIO_ID_SCHEMA,
@@ -10,7 +10,6 @@ import {
 } from './shared-browser.mjs';
 
 const actionKey = 'studio.canvas.ports.columns';
-const id = STUDIO_ID_SCHEMA;
 const modeFields = {
   inspect: [],
   check_views: [],
@@ -57,23 +56,23 @@ export const canvasPortsColumnsOp = {
     name: 'dock_canvas_ports_columns',
     description: 'Inspect the assignments on a connected table input by node and port ID, compare table and links views, or edit, move or delete a target, or create an output from a named source. Set autosync or auto-link unused matching fields. Clear links and deletion require the observed snapshot. Choose disposition apply or cancel for edits. Verifies the reopened mapping and returns to the graph. See references/studio/canvas-ports-actions.md.',
     inputSchema: studioObjectSchema({
-      operation_id: id, ...identity, mode, field: name, source_field: name, previous_field: name, new_field: studioObjectSchema(fieldDefinition), label, direction: { enum: ['up', 'down'] }, expected: columns, enabled: { type: 'boolean' }, disposition: { enum: ['apply', 'cancel'] },
+      operation_id: STUDIO_ID_SCHEMA, ...portWizardIdentity, mode, field: name, source_field: name, previous_field: name, new_field: studioObjectSchema(fieldDefinition), label, direction: { enum: ['up', 'down'] }, expected: columns, enabled: { type: 'boolean' }, disposition: { enum: ['apply', 'cancel'] },
       range_start: name, range_end: name, toggle_field: name, filter: name, expected_visible: names,
-    }, ['operation_id', ...Object.keys(identity), 'mode']),
+    }, ['operation_id', ...Object.keys(portWizardIdentity), 'mode']),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
   action: {
     action_key: actionKey, revision: '1', capability: actionKey, timeout_ms: 35_000,
     output_schema: studioObjectSchema({
-      ...identity, mode, columns, package_saved: { const: false },
+      ...portWizardIdentity, mode, columns, package_saved: { const: false },
       filtered_selection: studioObjectSchema({ visible: names, selected: names }),
-    }, [...Object.keys(identity), 'mode', 'columns', 'package_saved']),
+    }, [...Object.keys(portWizardIdentity), 'mode', 'columns', 'package_saved']),
   },
   enabled: ({ userProfile }) => userProfile,
   connectionGuard: 'in-receipt',
   prepare(request, context) {
     const required = Object.hasOwn(modeFields, request.mode) && modeFields[request.mode];
-    const fields = Object.keys(request).filter(key => key !== 'operation_id' && key !== 'mode' && !Object.hasOwn(identity, key));
+    const fields = Object.keys(request).filter(key => key !== 'operation_id' && key !== 'mode' && !Object.hasOwn(portWizardIdentity, key));
     if (!required || fields.length !== required.length || fields.some(key => !required.includes(key)))
       throw Error('Supply the inputs for the selected column operation');
     if ([request.label, request.new_field?.name, request.new_field?.label]

@@ -115,12 +115,23 @@ export function treeSurface(rt, { parameters, step, detail, saved, wizard, wizar
   const snapshot = { source: connections(source, target), target: connections(target, source),
     auto_sync: typeof auto?.pressed === 'boolean' ? auto.pressed : null };
   if (step === 'read') return snapshot;
+  if (step === 'imported_tree') {
+    // An unchanged pre-import snapshot can still be visible while the import settles.
+    if (!saved.jsonDialog || rt.visible(saved.jsonDialog)) return null;
+    const original = saved.jsonTargetRecords;
+    const replaced = target.records.length !== original.length
+      || target.records.some((record, index) => record !== original[index]);
+    return replaced || JSON.stringify(snapshot.target) !== JSON.stringify(detail.target) ? snapshot : null;
+  }
   need(JSON.stringify(snapshot) === JSON.stringify(detail), 'The tree changed before the gesture');
   if (step === 'toggle_sync') return auto && hitPoint(button);
   if (step === 'json_open') {
     const control = inside(form, base + ';btnLoadByXSD');
     const point = native(control) && hitPoint(control);
-    if (point) saved.jsonMenuIssued = true;
+    if (point) {
+      saved.jsonMenuIssued = true;
+      saved.jsonTargetRecords = target.records;
+    }
     return point;
   }
   if (['select_tree_node', 'move_tree_node', 'add_tree_node'].includes(step)) {

@@ -11,14 +11,34 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
   const canvas = one(exact(prefix + ';ModelForm;cmpDiagram'));
   const overlay = classifyOverlays({ prep });
 
-  if (['open', 'reopen', 'graph'].includes(step) || step === 'closed' && !wizard) {
-    if (active !== workflow || !(model instanceof app.ModelForm) || !canvas || graph?.container !== canvas) return null;
-    if (wizard || overlay.hasBlockingOverlay) return null;
+  const settling = ['graph', 'closed', 'confirm_close'].includes(step);
+  const onGraph = active === workflow && model instanceof app.ModelForm;
+  const originalPort = () => saved?.prepare === prepare && saved.node.data === saved.nodeData
+    && saved.model.FDiagram.FmxGraph === saved.graph && saved.model.FDiagram.FNodes.FCollection.includes(saved.node)
+    && saved.node.FPorts.some(group => group.FCollection.includes(saved.port))
+    && saved.node.FGuid === parameters.node_id && saved.port.parent === saved.node
+    && saved.port.data === saved.portData && saved.port.FGuid === parameters.port_id
+    && saved.port.FCell?.parent === saved.node.FCell;
+  const busyRoot = element => element?.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)');
+
+  if (['open', 'reopen'].includes(step) || !wizard && (settling || step === 'read')) {
+    if (saved) {
+      need(originalPort() && (!onGraph || saved.model === model && saved.graph === graph),
+        'The original graph or port changed');
+    }
+    const graphForm = one(exact(prefix + ';ModelForm'));
+    const ownedMask = mask => onGraph && graph?.container === canvas && busyRoot(graphForm)
+      && graphForm.contains(canvas) && (mask === graphForm || graphForm.contains(mask)
+        && mask.matches('.x-mask-msg') && !mask.getAttribute('data-tid'));
+    need(!overlay.foreignDialogs.length && !overlay.menus.length
+      && overlay.blockingMasks.every(ownedMask), 'The graph is covered by a foreign overlay');
+    if (!onGraph || !canvas || graph?.container !== canvas || wizard || overlay.hasBlockingOverlay) return null;
     need(!graph.isMouseDown && !graph.isEditing?.() && !graph.connectionHandler?.first
       && !model.FCreateDraggedNodeStarted && !model.FDraggingOverGraph && !model.FDraggedNode, 'The canvas is busy');
-    if (step === 'graph' || step === 'closed') {
+    if (settling || step === 'read') {
       need(saved?.graph === graph && saved?.prepare === prepare, 'The original graph changed');
-      return 'graph';
+      need(step !== 'confirm_close', 'The close confirmation disappeared');
+      return settling ? 'graph' : null;
     }
     need((step === 'reopen' ? saved?.graph === graph && saved?.prepare === prepare : !saved)
       && model.ReadOnly !== true, 'A matching writable graph is required');
@@ -48,26 +68,30 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
     const point = hitPoint(element, { double: true });
     if (step === 'reopen') need(saved.node === node && saved.port === port
       && saved.nodeData === node.data && saved.portData === port.data, 'The original port changed');
-    if (point) records.set(operationId, { graph, prepare, node, port, nodeData: node.data, portData: port.data });
+    if (point) records.set(operationId, { model, graph, prepare, node, port, nodeData, portData });
     return point;
   }
 
   if (!wizard) return null;
   const portTree = active?.ParentNode;
   const nodeTree = portTree?.ParentNode?.ParentNode;
-  need(saved?.prepare === prepare && model?.constructor?.name === 'WizardModelComponentForm'
+  need(originalPort() && model?.constructor?.name === 'WizardModelComponentForm'
     && model.FView?.el?.dom === wizard && model.FModelSocket && !model.FModelNode
     && nodeTree?.ParentNode === workflow && nodeTree.FGuid === parameters.node_id
     && nodeTree.FModelNode === saved.nodeData && portTree.FModelNodePort === saved.portData
-    && saved.node.data === saved.nodeData && saved.port.parent === saved.node && saved.port.data === saved.portData
-    && saved.port.FGuid === parameters.port_id && (!saved.wizard || saved.wizard === wizard),
+    && (!saved.wizard || saved.wizard === wizard && saved.wizardModel === model),
     'The displayed wizard belongs to another port');
   saved.wizard = wizard;
+  saved.wizardModel = model;
 
+  const wizardMask = mask => busyRoot(wizard) && (mask === wizard
+    || wizard.contains(mask) && mask.matches('.x-mask-msg') && !mask.getAttribute('data-tid'));
   if (step === 'closed' || step === 'confirm_close') {
     const confirm = saved.closeIssued && rt.findCloseConfirmDialog({ prep, ownedWizard: wizard });
-    if (!confirm) return null;
-    return step === 'closed' ? 'confirm' : hitPoint(confirm.yesButton);
+    if (confirm) return step === 'closed' ? 'confirm' : hitPoint(confirm.yesButton);
+    need(!overlay.foreignDialogs.length && !overlay.menus.length && overlay.blockingMasks.every(wizardMask),
+      'A foreign overlay appeared while closing the wizard');
+    return null;
   }
   if (['editor_name', 'editor_input', 'edit_apply', 'editor_cancel'].includes(step)) {
     const editorTid = 'EditTuneColumnDefForm';
@@ -118,10 +142,16 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
     return treeOperation(rt, { parameters, step, detail, saved, wizard, wizardTid, prep, overlay });
 
   if (overlay.hasBlockingOverlay) {
-    if (saved.editor && overlay.foreignDialogs.length === 1 && overlay.foreignDialogs[0] === saved.editor) return null;
-    need(!overlay.foreignDialogs.length && !overlay.menus.length, 'The wizard is covered by another dialog');
+    const expectedModal = step === 'imported_tree' ? saved.jsonDialog : saved.editor;
+    const blockers = expectedModal && overlay.dialogs.includes(expectedModal)
+      ? classifyOverlays({ prep, ownedWizard: wizard, expectedModal }) : overlay;
+    need(!blockers.foreignDialogs.length && !blockers.menus.length
+      && blockers.blockingMasks.every(mask => wizardMask(mask)
+        || expectedModal && busyRoot(expectedModal) && mask === expectedModal),
+    'The wizard is covered by a foreign overlay');
     return null;
   }
+  if (step === 'graph') return null;
   if (step === 'close') {
     const button = inside(wizard, wizardTid + ';btnClose');
     const point = native(button) && hitPoint(button);
@@ -294,8 +324,34 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
     }), 'line for the existing pair');
     if (!line) return null;
     if (step === 'hover_link') {
-      return [.5, .65, .35].map(ratio => screen(line.path, line.length * ratio))
-        .find(point => point && line.path.contains(document.elementFromPoint(point.x, point.y)));
+      // Studio draws a transparent polygon around the same four-point connector.
+      const number = '-?(?:[0-9]+(?:[.][0-9]+)?|[.][0-9]+)';
+      const shape = new RegExp(`^M0,(${number})L20,\\1L80,(${number})L100,\\2$`);
+      const ends = shape.exec(line.path.getAttribute('d') ?? '');
+      let area;
+      if (ends) {
+        const sy = Number(ends[1]), ty = Number(ends[2]);
+        const delta = (ty - sy) / 40;
+        const round = x => Number(x.toFixed(8));
+        const geometry = `M0,${sy - 5}L${round(20 + delta)},${sy - 5}L${round(80 + delta)},${ty - 5}`
+          + `L100,${ty - 5}L100,${ty + 5}L${round(80 - delta)},${ty + 5}L${round(20 - delta)},${sy + 5}L0,${sy + 5}Z`;
+        const transform = line.path.getScreenCTM();
+        area = one(paths.filter(path => {
+          if (path.getAttribute('d') !== geometry) return false;
+          const style = getComputedStyle(path);
+          const matrix = path.getScreenCTM?.();
+          return matrix && ['a', 'b', 'c', 'd', 'e', 'f'].every(key => matrix[key] === transform[key])
+            && style.fill === 'rgb(255, 255, 255)' && Number(style.fillOpacity) === .01
+            && Number(style.strokeOpacity) === .01;
+        }), 'hover area for the existing pair');
+      }
+      return [.5, .65, .35].map(ratio => screen(line.path, line.length * ratio)).find(point => {
+        if (!point) return false;
+        const hit = document.elementFromPoint(point.x, point.y);
+        return hit && (hit === line.path || hit === area)
+          && !document.elementsFromPoint(point.x, point.y)
+            .some(element => paths.includes(element) && element !== line.path && element !== area);
+      });
     }
     const from = one(paths.filter(path => path !== line.path).flatMap(path => {
       const box = path.getBoundingClientRect();

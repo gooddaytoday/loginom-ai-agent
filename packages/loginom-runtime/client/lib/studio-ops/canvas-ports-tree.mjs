@@ -1,8 +1,8 @@
 import { columnsSurface } from './canvas-ports-columns-browser.mjs';
 import { treeSurface } from './canvas-ports-tree-browser.mjs';
-import { runColumns, validatePortWizardReceipt, portWizardIdentity as identity } from './canvas-ports-wizard.mjs';
+import { runColumns, validatePortWizardReceipt, portWizardIdentity } from './canvas-ports-wizard.mjs';
 import {
-  STUDIO_ID_SCHEMA as id,
+  STUDIO_ID_SCHEMA,
   studioObjectSchema,
   prepareStudioScenario,
   makeStudioBrowserCode,
@@ -44,7 +44,7 @@ export const canvasPortsTreeOp = {
   tool: {
     name: 'dock_canvas_ports_tree',
     description: 'Inspect both tree schemas, set autosync, move a tree node among siblings, or explicitly replace a schema from JSON text. Verifies the reopened result. See references/studio/canvas-ports-tree.md.',
-    inputSchema: studioObjectSchema({ operation_id: id, ...identity, mode: treeMode,
+    inputSchema: studioObjectSchema({ operation_id: STUDIO_ID_SCHEMA, ...portWizardIdentity, mode: treeMode,
       enabled: { type: 'boolean' }, disposition: { enum: ['apply', 'cancel'] },
       node_path: { type: 'array', minItems: 1, maxItems: 32, items: name }, direction: { enum: ['up', 'down'] },
       relation: { enum: ['child', 'sibling'] }, new_node: studioObjectSchema({
@@ -53,13 +53,13 @@ export const canvasPortsTreeOp = {
       json: { type: 'string', minLength: 2, maxLength: 32_000 },
       expected: treeSnapshot,
       expected_target: { type: 'array', minItems: 1, maxItems: 200, items: studioObjectSchema(treeRowFields) },
-    }, ['operation_id', ...Object.keys(identity), 'mode']),
+    }, ['operation_id', ...Object.keys(portWizardIdentity), 'mode']),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
   action: {
     action_key: treeKey, revision: '1', capability: treeKey, timeout_ms: 35_000,
     output_schema: studioObjectSchema({
-      ...identity, mode: treeMode, package_saved: { const: false },
+      ...portWizardIdentity, mode: treeMode, package_saved: { const: false },
       tree: treeSnapshot,
     }),
   },
@@ -67,7 +67,7 @@ export const canvasPortsTreeOp = {
   connectionGuard: 'in-receipt',
   prepare(request, context) {
     const required = Object.hasOwn(treeFields, request.mode) && treeFields[request.mode];
-    const fields = Object.keys(request).filter(key => key !== 'operation_id' && key !== 'mode' && !Object.hasOwn(identity, key));
+    const fields = Object.keys(request).filter(key => key !== 'operation_id' && key !== 'mode' && !Object.hasOwn(portWizardIdentity, key));
     if (!required || fields.length !== required.length || fields.some(key => !required.includes(key)))
       throw Error('Supply the inputs for the selected tree operation');
     if (request.mode === 'add_tree_node' && (request.new_node.container !== (request.new_node.type === null)

@@ -3,11 +3,12 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { createActionRuntime } from '../lib/executor.mjs';
 import { findStudioOp } from '../lib/studio-ops/registry.mjs';
+import { mappingLiveLayout } from './mapping-layout.fixture.mjs';
 import { createStudioFixture } from './support/studio-fixture.mjs';
 
 function fixture(options) {
   const ui = createStudioFixture(options);
-  ui.page.evaluate = async expression => structuredClone(await runInNewContext(expression, ui.globals));
+  ui.page.evaluate = async expression => structuredClone(await runInNewContext(expression, { ...ui.globals, Date }));
   const prefix = ui.workspaceContext.studioWorkspace.metadata.workflowRef.prefix;
   const root = ui.addElement(ui.document.body, 'div', { tid: prefix + ';ModelForm;cmpDiagram' });
   const states = new Map();
@@ -45,7 +46,7 @@ function fixture(options) {
   const runtime = createActionRuntime({
     ...ui.workspaceContext,
     pinned: { actions: new Map(), selectors: new Map() },
-    execute: code => runInNewContext(code)(ui.page),
+    execute: code => runInNewContext(code, { Date })(ui.page),
   });
   const run = (tool, fields = {}) => {
     const op = findStudioOp(tool);
@@ -272,6 +273,54 @@ test('SCNC-248 drags the revealed endpoint, waits for its new pair and supports 
   assert.equal(ui.gestures.filter(action => action === 'drag-endpoint').length, 2);
 });
 
+test('SCNC-248 rejects foreign and duplicate hit areas before hovering or dragging', async t => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  for (const svgHit of ['foreign', 'duplicate']) {
+    const ui = mappingFixture({ linked: false, autosync: false, svgRetarget: true, svgHit });
+    ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+    const scope = { node_id: 'sort', port_id: 'input', disposition: 'apply', source_field: 'Item' };
+    const pair = await ui.run('dock_canvas_ports_columns', { ...scope, mode: 'link_fields', field: 'Item' });
+    assert.equal(pair.status, 'SUCCEEDED');
+    const before = ui.gestures.length;
+    const rejected = await ui.run('dock_canvas_ports_columns', { ...scope, mode: 'retarget_fields',
+      operation_id: 'blocked-endpoint', previous_field: 'Item', field: 'Qty' });
+    assert.equal(rejected.status, 'NOT_APPLIED', JSON.stringify(rejected));
+    assert.deepEqual(ui.gestures.slice(before), ['open', 'close']);
+  }
+});
+
+test('Owned wizard and graph masks can settle after four seconds within the original deadline', async t => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  for (const disposition of ['apply', 'cancel']) {
+    const ui = mappingFixture({ delays: { open: 5000, edit: 5000, finish: 5000 } });
+    ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+    const started = Date.now();
+    const result = await ui.run('dock_canvas_ports_columns', { node_id: 'sort', port_id: 'input',
+      mode: 'set_label', field: 'Qty', label: 'Units', disposition });
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.columns.target[1].label, disposition === 'apply' ? 'Units' : 'Qty');
+    assert.ok(Date.now() - started >= 15_000);
+    assert.deepEqual(ui.gestures, disposition === 'apply'
+      ? ['open', 'edit', 'done', 'open', 'close'] : ['open', 'edit', 'close', 'open', 'close']);
+  }
+});
+
+test('Done stops at the original deadline or at a foreign graph mask without repeating the gesture', async t => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  for (const foreign of [false, true]) {
+    const ui = mappingFixture({ delays: { finish: foreign ? 500 : 36_000, foreign } });
+    ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+    const started = Date.now();
+    const result = await ui.run('dock_canvas_ports_columns', { node_id: 'sort', port_id: 'input',
+      mode: 'set_label', field: 'Qty', label: 'Units', disposition: 'apply' });
+    assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+    assert.equal(result.effect_possible, true);
+    assert.equal(result.cleanup_complete, false);
+    assert.equal(Date.now() - started, foreign ? 0 : 35_000);
+    assert.deepEqual(ui.gestures, ['open', 'edit', 'done']);
+  }
+});
+
 test('SCNC-111 reorders fully paired destinations in source order without changing the links', async () => {
   const ui = mappingFixture();
   const scope = { node_id: 'sort', port_id: 'input' };
@@ -373,13 +422,29 @@ test('SCNC-128 imports a JSON string only after matching the old schema and veri
     expected: { ...initial.output.tree, auto_sync: true } });
   assert.equal(stale.status, 'NOT_APPLIED');
   assert.equal(ui.gestures.includes('json'), false);
+  const unchanged = initial.output.tree.target.map(({ index, ...row }) => row);
+  const mismatch = await ui.run('dock_canvas_ports_tree', { ...args, operation_id: 'json-mismatch',
+    expected: initial.output.tree, expected_target: unchanged });
+  assert.equal(mismatch.status, 'NOT_APPLIED', JSON.stringify(mismatch));
+  assert.deepEqual(ui.gestures.slice(-3), ['open', 'json', 'close']);
+  const afterMismatch = await ui.run('dock_canvas_ports_tree', {
+    ...scope, mode: 'inspect_tree', operation_id: 'inspect-after-mismatch',
+  });
+  assert.deepEqual(afterMismatch.output.tree, initial.output.tree);
+
+  const canceled = await ui.run('dock_canvas_ports_tree', { ...args, operation_id: 'json-cancel',
+    expected: initial.output.tree, disposition: 'cancel' });
+  assert.equal(canceled.status, 'SUCCEEDED', JSON.stringify(canceled));
+  assert.deepEqual(canceled.output.tree, initial.output.tree);
+  assert.deepEqual(ui.gestures.slice(-5), ['open', 'json', 'close', 'open', 'close']);
+
   const applied = await ui.run('dock_canvas_ports_tree', { ...args, operation_id: 'json',
     expected: initial.output.tree });
   assert.equal(applied.status, 'SUCCEEDED', JSON.stringify(applied));
   assert.deepEqual(applied.output.tree.target.map(r => [r.name, r.parent, r.type, r.array]), [
     ['root', null, null, false], ['values', 0, null, true], ['Qty', 1, 4, false], ['Name', 1, 5, false],
   ]);
-  assert.equal(ui.gestures.filter(action => action === 'json').length, 1);
+  assert.equal(ui.gestures.filter(action => action === 'json').length, 3);
 });
 
 test('SCNC-102 moves one selected field and preserves linked peers', async () => {
@@ -399,7 +464,7 @@ test('A running or active node is refused before a port wizard can deactivate it
   assert.deepEqual(ui.gestures, []);
 });
 
-function mappingFixture({ autosync = true, linked = true, hasSource = true, tree = false, status = 2, missingQty = false, extra = false, treeMapping = false, svgRetarget = false, treeSiblings = false, jsonImport = false, filterSelection = false, treeAdd = false } = {}) {
+function mappingFixture({ autosync = true, linked = true, hasSource = true, tree = false, status = 2, missingQty = false, extra = false, treeMapping = false, svgRetarget = false, svgHit = 'own', treeSiblings = false, jsonImport = false, filterSelection = false, treeAdd = false, delays = {} } = {}) {
   const ui = fixture();
   const graphModel = ui.controller.FController;
   const port = ui.addPort('sort', 'input', tree ? 'Input_DataTree-0' : 'Input_Data-0', 0, tree ? 2 : 1);
@@ -407,9 +472,28 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
   port.parent.data = { Status: status };
   port.data = {};
   const root = graphModel.FDiagram.FmxGraph.container;
+  const maskUntil = new Map();
+  const maskFor = (element, duration) => {
+    if (!duration) return;
+    element.classList.add('bg-mask-message');
+    maskUntil.set(element, Date.now() + duration);
+  };
+  const evaluate = ui.page.evaluate;
+  ui.page.evaluate = expression => {
+    for (const [element, until] of maskUntil) {
+      if (Date.now() < until) continue;
+      element.classList.remove('bg-mask-message');
+      maskUntil.delete(element);
+    }
+    return evaluate(expression);
+  };
   const socket = graphModel.FDiagram.FmxGraph.view.getState(port.FCell).shape.node;
   const prefix = ui.workspaceContext.studioWorkspace.metadata.workflowRef.prefix;
   const wizardTid = prefix + ';WizrdMCF';
+  const graphForm = ui.addElement(ui.document.body, 'div', { tid: prefix + ';ModelForm' });
+  graphForm.appendChild(root);
+  const foreignMask = ui.addElement(ui.document.body, 'div');
+  foreignMask.rect = { x: 700, y: 300, width: 120, height: 28 };
   const base = wizardTid + (tree ? treeMapping ? ';TuneDataTreeMappingWizard' : ';TuneDataTreeInputPortWizard'
     : hasSource ? ';TuneDataSourceMappingWizard' : ';TuneDataSourceInputPortWizard');
   const gestures = [];
@@ -443,11 +527,14 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
     ui.controller.FController = graphModel;
     ui.controller.Node.data.node = ui.workflow;
     root.style.display = '';
+    if (gestures.includes('edit') && gestures.filter(action => action === 'open').length === 1)
+      maskFor(delays.foreign ? foreignMask : graphForm, delays.finish);
   };
   const open = () => {
     gestures.push('open');
     root.style.display = 'none';
     wizard = ui.addWizard();
+    if (gestures.length === 1) maskFor(wizard, delays.open);
     const form = ui.addElement(wizard, 'div', { tid: base });
     const nativeWizard = { ParentNode: { FModelNodePort: port.data, ParentNode: {
       ParentNode: { FGuid: 'sort', FModelNode: port.parent.data, ParentNode: ui.workflow },
@@ -665,22 +752,50 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
     if (svgRetarget) {
       const draw = ui.addElement(form, 'svg', { tid: base + ';draw' });
       draw.rect = { x: 90, y: 30, width: 280, height: 110 };
+      const areas = [];
+      const computedStyle = ui.globals.getComputedStyle;
+      ui.globals.getComputedStyle = element => ({ ...computedStyle(element), ...element.style });
       for (const [element, { row, target }] of cells) {
         if (target || !form.contains(element) || !row.data.ConnectedRecord) continue;
         const to = [...cells].find(([el, cell]) => form.contains(el) && cell.row === row.data.ConnectedRecord)[0];
         const fromY = element.rect.y + 10, toY = to.rect.y + 10;
-        const path = ui.addElement(draw, 'path');
-        path.rect = { x: 215, y: (fromY + toY) / 2 - 4, width: 30, height: 8 };
-        path.getTotalLength = () => 280;
-        path.getPointAtLength = distance => ({ x: 90 + distance, y: fromY + (toY - fromY) * distance / 280 });
-        path.getScreenCTM = () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
-        curves.set(path, () => {
+        const recorded = mappingLiveLayout.draws[0].svgs[0].paths;
+        const horizontal = fromY === toY;
+        const line = recorded[horizontal ? 8 : 4];
+        const area = recorded[horizontal ? 14 : 12];
+        const y = horizontal ? 166.5 : 70.5;
+        const slope = horizontal ? 0 : 48;
+        const scaleY = horizontal ? 1 : (toY - fromY) / slope;
+        const path = ui.addElement(draw, 'path', { attrs: { d: line.d } });
+        path.rect = { x: 180, y: Math.min(fromY, toY) - 5, width: 100, height: Math.abs(toY - fromY) + 10 };
+        path.getTotalLength = () => 100;
+        path.getPointAtLength = x => ({ x, y: y + slope * Math.max(0, Math.min(1, (x - 20) / 60)) });
+        path.getScreenCTM = () => ({ a: 2.8, b: 0, c: 0, d: scaleY, e: 90, f: fromY - scaleY * y });
+        const reveal = () => {
           if ([...handles.keys()].some(el => draw.contains(el))) return;
           const handle = ui.addElement(draw, 'path');
           handle.rect = { x: 366, y: toY - 4, width: 8, height: 8 };
           handles.set(handle, { row, endpoint: true, height: toY });
+          gestures.push('hover-endpoint');
+        };
+        curves.set(path, reveal);
+        areas.push(() => {
+          const addArea = capture => {
+            const hit = ui.addElement(draw, 'path', { attrs: { d: capture.d } });
+            hit.rect = path.rect;
+            hit.getScreenCTM = path.getScreenCTM;
+            Object.assign(hit.style, capture.style);
+            curves.set(hit, reveal);
+          };
+          if (svgHit !== 'line') addArea(svgHit === 'foreign' ? recorded[10] : area);
+          if (svgHit === 'duplicate') addArea(area);
         });
       }
+      areas.forEach(add => add());
+      ui.document.elementsFromPoint = (x, y) => [...draw.querySelectorAll('path')].reverse().filter(path => {
+        const rect = path.getBoundingClientRect();
+        return x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height;
+      });
     }
     for (const [name, x] of [['links', 160], ['table', 220]]) {
       addControl(form, base + ';rb' + (name === 'links' ? 'Links' : 'Table'), x, svgRetarget ? 10 : 40,
@@ -716,6 +831,7 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
         }
         gestures.push(operation);
         dialog.remove();
+        maskFor(wizard, delays.edit);
       });
       addControl(dialog, 'EditTuneColumnDefForm;btnCancel', 620, 190, () => dialog.remove());
     };
@@ -809,7 +925,10 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
       curves.get(element)?.();
       pointed = cells.get(element) ?? handles.get(element);
     },
-    down: async () => { from = pointed; },
+    down: async () => {
+      if (svgRetarget) gestures.push('mouse-down');
+      from = pointed;
+    },
     up: async () => {
       if (from && !from.target && pointed?.target) {
         const old = from.row.data.ConnectedRecord;
