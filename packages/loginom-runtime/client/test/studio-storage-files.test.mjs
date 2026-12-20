@@ -26,7 +26,7 @@ function fixture({
   noServerResult = false, foreignDialog = false, activeUpload = false, splitFolders = false,
   sourceInSubfolder = false, sourceSize = 1, destinationSize = 0, driftAfterCopy = false, mkdirDrift,
   artifactRoot, archive, archiveEventName = 'kept.zip', failArchiveClick = false,
-  archiveItemOutsideMenu = false, archiveDelivery = 'owned', changeArchiveReceipt,
+  archiveItemOutsideMenu = false, archiveDelivery = 'owned', archiveBusy, changeArchiveReceipt,
 } = {}) {
   const f = createStudioFixture({tabTid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1'});
   const binding = {
@@ -96,6 +96,10 @@ function fixture({
     FView: {el: {dom: root}},
     FFileSenderManager: Object.assign(new FileSenderManager(), {CurrentDirectory: (wrongParent ? '/operator/other' : sourceParent) + '/'}),
   });
+  const sender = f.controller.FController.FFileSenderManager;
+  sender.FCurrentArchivingCount = archiveBusy === 'archive' ? 1 : 0;
+  sender.FArchiveViewController = {FFileLoaders: archiveBusy === 'archive-loader' ? [{}] : []};
+  sender.FDownloadViewController = {FFileLoaders: archiveBusy === 'download-loader' ? [{}] : []};
   if (splitFolders) {
     const destinationRoot = f.addElement(f.document.body, 'div', {tid: 'MF;TF-2;FileStorageForm'});
     const tab = f.addElement(f.document.body, 'button', {tid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-files'});
@@ -208,21 +212,30 @@ function fixture({
   const downloads = new EventEmitter();
   const ownedUrl = 'blob:' + binding.origin + '/owned-zip';
   const foreignUrl = 'blob:' + binding.origin + '/foreign-zip';
+  const downloadAccess = [];
   function download(url, foreign = false) {
     return {
       url: () => url,
       suggestedFilename: () => foreign ? 'kept.zip' : archiveEventName,
       createReadStream: async () => {
+        downloadAccess.push('read');
         if (foreign) events.push('read-foreign-download');
         return Readable.from([archive]);
       },
       saveAs: path => {
+        downloadAccess.push('save');
         if (foreign) events.push('save-foreign-download');
         return writeFile(path, archive);
       },
       failure: async () => null,
-      delete: async () => { events.push(foreign ? 'delete-foreign-download' : 'delete-download'); },
-      cancel: async () => { events.push(foreign ? 'cancel-foreign-download' : 'cancel-download'); },
+      delete: async () => {
+        downloadAccess.push('delete');
+        events.push(foreign ? 'delete-foreign-download' : 'delete-download');
+      },
+      cancel: async () => {
+        downloadAccess.push('cancel');
+        events.push(foreign ? 'cancel-foreign-download' : 'cancel-download');
+      },
     };
   }
   const documentClicks = new Set();
@@ -244,34 +257,40 @@ function fixture({
           className: 'x-menu', ext: {$className: 'Ext.menu.Menu'}});
         f.addElement(menu, 'button', {tid: 'MF;TF-1;FileStorageForm;mniDownload',
           text: 'Скачать', ext: {isDisabled: () => false}}).click = () => { events.push('download-file'); };
+        if (archiveBusy === 'late') sender.FCurrentArchivingCount = 1;
         const itemParent = archiveItemOutsideMenu ? f.document.body : menu;
         f.addElement(itemParent, 'button', {tid: 'MF;TF-1;FileStorageForm;mniDownloadAsArchive',
           text: 'Скачать ZIP', ext: {isDisabled: () => false}}).click = () => {
-          if (failArchiveClick || ['foreign-first', 'foreign-only'].includes(archiveDelivery)) {
+          if (failArchiveClick) {
             downloads.emit('download', download(foreignUrl, true));
+            throw Error('Menu activation failed');
           }
-          if (failArchiveClick) throw Error('Menu activation failed');
           events.push('download-zip');
           menu.remove();
-          if (archiveDelivery === 'foreign-only') return;
-          const emitAnchors = () => {
+          sender.FCurrentArchivingCount = archiveDelivery === 'parallel' ? 2 : 1;
+          if (archiveDelivery === 'early-event') downloads.emit('download', download(ownedUrl, true));
+          setTimeout(() => {
+            if (archiveDelivery === 'no-transition') sender.FCurrentArchivingCount = 0;
+            if (archiveDelivery === 'sender-replaced') {
+              f.controller.FController.FFileSenderManager = Object.assign(new FileSenderManager(), sender);
+            }
             for (const listener of documentClicks) {
               listener({target: new DownloadAnchor(ownedUrl)});
               if (archiveDelivery === 'ambiguous-anchors') listener({target: new DownloadAnchor(foreignUrl)});
             }
-          };
-          const emitDownload = () => downloads.emit('download', download(ownedUrl));
-          if (archiveDelivery === 'async-anchor') {
-            queueMicrotask(() => { emitAnchors(); emitDownload(); });
-            return;
-          }
-          emitAnchors();
-          if (archiveDelivery === 'delayed-event') {
-            setTimeout(emitDownload, 0);
-          } else {
-            emitDownload();
-            if (archiveDelivery === 'ambiguous-events') downloads.emit('download', download(ownedUrl, true));
-          }
+            if (archiveDelivery === 'early-event') return;
+            if (archiveDelivery === 'foreign-first' || archiveDelivery === 'foreign-only') {
+              downloads.emit('download', download(foreignUrl, true));
+            }
+            if (archiveDelivery === 'foreign-only') return;
+            const emitDownload = () => downloads.emit('download', download(ownedUrl));
+            if (archiveDelivery === 'delayed-event') {
+              setTimeout(emitDownload, 100);
+            } else {
+              emitDownload();
+              if (archiveDelivery === 'ambiguous-events') downloads.emit('download', download(ownedUrl, true));
+            }
+          }, 5);
         };
       }, getMenu: () => f.components.get(menu?.id)}});
   }
@@ -289,7 +308,7 @@ function fixture({
       const timeout = setTimeout(() => {
         downloads.off(event, match);
         reject(Error('No matching download'));
-      }, 50);
+      }, 250);
       downloads.on(event, match);
     }),
     evaluate: async (fn, input) => {
@@ -311,7 +330,7 @@ function fixture({
       return result;
     },
   });
-  return {run: (args = request, tool = 'dock_storage_create_directory') => runtime.runStudioOp(findStudioOp(tool), args),
+  return {downloadAccess, run: (args = request, tool = 'dock_storage_create_directory') => runtime.runStudioOp(findStudioOp(tool), args),
     runtime, events, directories, files, downloadListeners: () => documentClicks.size + downloads.listenerCount('download'),
     sourceActive: () => f.main.Items.Workspace.getActiveTab() === f.card};
 }
@@ -659,7 +678,8 @@ test('ZIP uses the Studio 7.4.2 item inside the owned split button menu', async 
   const args = {operation_id: 'zip-menu-owner', paths: [parent + '/kept.csv']};
   const foreign = fixture({artifactRoot, archive, archiveItemOutsideMenu: true});
   const refused = await foreign.run(args, 'dock_storage_download_zip');
-  assert.equal(refused.status, 'AMBIGUOUS');
+  assert.equal(refused.status, 'NOT_APPLIED');
+  assert.equal(refused.effect_possible, false);
   assert.deepEqual(foreign.events, []);
   assert.deepEqual(await readdir(join(artifactRoot, 'storage-zips')), []);
 
@@ -671,17 +691,35 @@ test('ZIP uses the Studio 7.4.2 item inside the owned split button menu', async 
 
 test('ZIP handles only the unique download bound to its menu click, even with an identical foreign filename', async t => {
   for (const archiveDelivery of [
-    'foreign-only', 'async-anchor', 'ambiguous-anchors', 'ambiguous-events', 'foreign-first', 'delayed-event',
+    'owned', 'delayed-event', 'foreign-only', 'ambiguous-anchors', 'ambiguous-events',
+    'foreign-first', 'parallel', 'no-transition', 'early-event', 'sender-replaced',
   ]) {
     const artifactRoot = await mkdtemp(join(tmpdir(), 'storage-zip-attribution-'));
     t.after(() => rm(artifactRoot, {recursive: true, force: true}));
     const archive = singleFileZip('kept.csv', Buffer.of(42));
     const f = fixture({artifactRoot, archive, archiveDelivery});
     const result = await f.run({operation_id: 'bound-zip', paths: [parent + '/kept.csv']}, 'dock_storage_download_zip');
-    const owned = ['foreign-first', 'delayed-event'].includes(archiveDelivery);
+    const owned = ['owned', 'delayed-event'].includes(archiveDelivery);
     assert.equal(result.status, owned ? 'SUCCEEDED' : 'AMBIGUOUS', archiveDelivery);
     assert.deepEqual(f.events, owned ? ['download-zip', 'delete-download'] : ['download-zip'], archiveDelivery);
     assert.deepEqual(await readdir(join(artifactRoot, 'storage-zips')), owned ? ['kept.zip'] : []);
+    assert.deepEqual(f.downloadAccess, owned ? ['read', 'save', 'delete'] : [], archiveDelivery);
+    assert.equal(f.downloadListeners(), 0);
+  }
+});
+
+test('ZIP refuses an active archive or file loader before clicking the menu item', async t => {
+  for (const archiveBusy of ['archive', 'archive-loader', 'download-loader', 'late']) {
+    const artifactRoot = await mkdtemp(join(tmpdir(), 'storage-zip-busy-'));
+    t.after(() => rm(artifactRoot, {recursive: true, force: true}));
+    const archive = singleFileZip('kept.csv', Buffer.of(42));
+    const f = fixture({artifactRoot, archive, archiveBusy});
+    const result = await f.run({operation_id: 'busy-zip', paths: [parent + '/kept.csv']}, 'dock_storage_download_zip');
+    assert.equal(result.status, 'NOT_APPLIED', archiveBusy);
+    assert.equal(result.effect_possible, false);
+    assert.equal(result.cleanup_complete, archiveBusy !== 'late');
+    assert.deepEqual(f.events, []);
+    assert.deepEqual(f.downloadAccess, []);
     assert.equal(f.downloadListeners(), 0);
   }
 });
