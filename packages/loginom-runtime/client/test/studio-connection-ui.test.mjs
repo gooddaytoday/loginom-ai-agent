@@ -23,7 +23,7 @@ const id = n => 'd0000000-0000-4000-8000-' + String(n).padStart(12, '0');
 const provider = 'ClickHouse', icon = 'bg-vendor-icon-clickhouseconnection';
 
 function workbenchFixture({ readOnly = false, initial = [], filters = {}, remoteFilter = false, propertyRows, restoreFilterFails = false, nativeRename = false,
-  restoreFiltersOnEntry = false, asyncInspector = false, ignoreSort = false } = {}) {
+  restoreFiltersOnEntry = false, asyncInspector = false, inspectorOpen = false, ignoreSort = false, collapsedRender = 'placeholder' } = {}) {
   const f = createStudioFixture({ readOnly });
   const { document, globals, pkg, workflow, controller, components } = f;
   const model = controller.FController;
@@ -43,10 +43,7 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
   };
   const moduleRoot = el(body, 'module');
   const root = el(body, base);
-  const listBackground = control(root, base + ';ListView', '', opts => {
-    assert.equal(opts.button, 2);
-    openBackgroundMenu();
-  });
+  const listBackground = el(root, base + ';ListView');
   class ConnectionsViewWizard {}
   const view = Object.assign(new ConnectionsViewWizard(), { FView: { el: { dom: root } } });
   const queue = Symbol('LockQueue');
@@ -86,6 +83,7 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
       if (nativeRename && opts.button !== 'right') pending.push(() => { picked = [record]; });
       else picked = [record];
       if (opts.button === 'right') openCardMenu(record);
+      else if (!description.getCollapsed()) prepareInspector();
     });
     rowNodes.set(record, row);
     rowRecords.set(row, record);
@@ -127,6 +125,7 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
         });
         header.className = 'x-grid-group-hd';
         groupHeaders.set(key, header);
+        rowRecords.set(header, { isCollapsedPlaceholder: true });
       }
     },
   };
@@ -141,8 +140,18 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
         expand: key => collapsed.delete(key),
         collapse: key => collapsed.add(key),
       }),
-      getNodes: () => (grouped ? store.getGroups().items.filter(group => !collapsed.has(group.getGroupKey()))
-        .flatMap(group => group.items) : getVisible()).map(record => rowNodes.get(record)),
+      getNodes: () => {
+        if (!grouped) return getVisible().map(record => rowNodes.get(record));
+        const nodes = store.getGroups().items.flatMap(group => {
+          const key = group.getGroupKey();
+          if (!collapsed.has(key) || collapsedRender === 'real-card') {
+            return group.items.map(record => rowNodes.get(record));
+          }
+          if (collapsedRender === 'unknown') rowRecords.delete(groupHeaders.get(key));
+          return [groupHeaders.get(key)];
+        });
+        return collapsed.size && collapsedRender === 'reversed' ? nodes.reverse() : nodes;
+      },
     }),
     getSelectionModel: () => ({ deselectAll: () => { picked = []; }, select: records => { picked = records; } }),
   };
@@ -193,35 +202,86 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
       globals.Ext.Msg.getButton = name => cmp(name === 'ok' ? ok : cancel);
     }
   };
-  const inspector = () => root.querySelectorAll('[data-tid=' + JSON.stringify(base + ';PropertyInspector;trpInspector') + ']')[0];
   const openCardMenu = record => {
     const menu = el(body, 'mn', '', {}, 'x-menu');
     control(menu, 'mn;btnRenameConnection', 'Переименовать', () => { menu.remove(); rename(record); });
     handlers.set(menu, () => menu.remove());
   };
-  const openBackgroundMenu = () => {
-    const menu = el(body, 'mn', '', {}, 'x-menu');
-    control(menu, 'mn;btnShowDescription', 'Инспектор свойств', () => {
-      menu.remove();
-      if (inspector()) {
-        const panel = inspector();
-        if (!asyncInspector) return panel.remove();
-        view.FView[queue].IsEmpty = false;
-        picked = [];
-        pending.push(() => { panel.remove(); view.FView[queue].IsEmpty = true; });
-        return;
-      }
-      const names = propertyRows ?? [
-        { text: 'Подключение', Value: 'sensitive-placeholder' },
-        { text: 'Управляющие переменные', Value: true },
-      ];
-      const root = {};
-      const records = names.map(data => ({ data, parentNode: root }));
-      root.childNodes = records;
-      root.cascadeBy = fn => [root, ...records].forEach(fn);
-      el(view.FView.el.dom, base + ';PropertyInspector;trpInspector', '', { getStore: () => ({ getRoot: () => root }) });
-    });
+  let collapsedDescription = !inspectorOpen, activeInspectorCard;
+  const descriptionPanel = el(root, base + ';cntDescription');
+  const description = view.Items.cntDescription = {
+    el: { dom: descriptionPanel }, getCollapsed: () => collapsedDescription,
   };
+  descriptionPanel.style.display = inspectorOpen ? '' : 'none';
+  const propertyTreeRoot = {};
+  const records = (propertyRows ?? [
+    { text: 'Подключение', Value: 'sensitive-placeholder' },
+    { text: 'Управляющие переменные', Value: true },
+  ]).map(data => ({ data, parentNode: propertyTreeRoot }));
+  propertyTreeRoot.childNodes = records;
+  propertyTreeRoot.cascadeBy = fn => {
+    const visit = record => { fn(record); record.childNodes?.forEach(visit); };
+    visit(propertyTreeRoot);
+  };
+  const propertyStore = { getRoot: () => propertyTreeRoot, getProxy: () => ({ type: 'memory' }) };
+  const propertyRender = { animate: true };
+  const panel = el(descriptionPanel, base + ';PropertyInspector;trpInspector', '', {
+    getStore: () => propertyStore, getView: () => propertyRender,
+  });
+  const propertyTree = cmp(panel), stub = {};
+  const propertyInspector = view.FPropertyInspector = {
+    View: { getLayout: () => ({ getActiveItem: () => activeInspectorCard }), [queue]: { IsEmpty: true } },
+    FModelNode: storeRecords[0]?.data.Data, [queue]: { IsEmpty: true },
+  };
+  activeInspectorCard = inspectorOpen ? propertyTree : stub;
+  const inspectorExpansions = [];
+  for (const record of records.filter(record => record.data.leaf === false)) {
+    record.isExpanded = () => record.childNodes?.length > 0;
+    record.expand = () => {
+      assert.equal(propertyInspector[queue].IsEmpty, true);
+      assert.equal(propertyInspector.View[queue].IsEmpty, true);
+      assert.equal(activeInspectorCard, propertyTree);
+      assert.equal(globals.bg.ObjectEqualsCached(propertyInspector.FModelNode, picked[0]?.data.Data), true);
+      inspectorExpansions.push(propertyRender.animate);
+      propertyInspector[queue].IsEmpty = false;
+      pending.push(() => {
+        record.childNodes = (record.data.children ?? []).map(data => ({ data, parentNode: record }));
+        propertyInspector[queue].IsEmpty = true;
+      });
+    };
+  }
+  function prepareInspector() {
+    activeInspectorCard = stub;
+    if (!asyncInspector) {
+      propertyInspector.FModelNode = picked[0]?.data.Data;
+      activeInspectorCard = propertyTree;
+      return;
+    }
+    const selectedModel = picked[0]?.data.Data;
+    const remoteModel = { ...selectedModel };
+    globals.bg.ObjectEqualsCached = (a, b) => a === remoteModel && b === selectedModel;
+    propertyInspector[queue].IsEmpty = false;
+    propertyInspector.View[queue].IsEmpty = false;
+    pending.push(
+      () => { propertyInspector[queue].IsEmpty = true; },
+      () => { propertyInspector.View[queue].IsEmpty = true; },
+      () => { activeInspectorCard = propertyTree; },
+      () => { propertyInspector.FModelNode = remoteModel; },
+    );
+  }
+  control(root, base + ';btnShowDescription', 'Инспектор свойств', () => {
+    if (collapsedDescription) {
+      collapsedDescription = false;
+      descriptionPanel.style.display = '';
+      prepareInspector();
+      return;
+    }
+    descriptionPanel.style.display = 'none';
+    if (!asyncInspector) { collapsedDescription = true; return; }
+    picked = [];
+    pending.push(() => {}, () => { collapsedDescription = true; });
+  });
+  const inspector = () => collapsedDescription ? undefined : panel;
   const toolbar = (name, fn, ext) => control(root, base + ';tbrActions;' + name, name, fn, ext);
   for (const name of ['btnConfigConnection', 'btnAccessModification', 'btnCloneConnection', 'btnTestConnection', 'btnConnect', 'btnDeleteConnection'])
     toolbar(name, null, { disabled: true });
@@ -316,10 +376,6 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
         await handlers.get(node)({ ...opts, double });
       };
       return { click, dblclick: opts => click(opts, true), fill: async value => { locate().value = value; },
-        dispatchEvent: async (name, opts) => {
-          assert.equal(name, 'contextmenu');
-          await handlers.get(locate())(opts);
-        },
         press: async key => {
           assert.equal(key, 'Escape');
           const menu = locate().closest('.x-menu');
@@ -332,7 +388,7 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
   const runtime = createActionRuntime({ ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page), onRecord: record => journal.push(record) });
   return { ...f, journal, clicks, model, records: storeRecords, catalog, catalogExpansion, view, filters, el, cmp, handlers, control, navigate,
-    selection: () => picked.slice(), select: records => { picked = records; }, inspector, family,
+    selection: () => picked.slice(), select: records => { picked = records; }, inspector, inspectorExpansions, family,
     tableMode: () => cmp(table).pressed,
     async run(action, args = {}, { cleanup = true } = {}) {
       const outcome = await runtime.runStudioOp(op(), { ...request, operation_id: 'ui-' + ++index, action, ...args });
@@ -448,9 +504,49 @@ test('inspects property metadata and restores the inspector in a read-only scena
     { name: 'Управляющие переменные', depth: 0, type: 'section', value: true },
   ]);
   assert.equal(result.effect_possible, false);
-  assert.equal(f.clicks.filter(tid => tid === 'mn;btnShowDescription').length, 2);
+  assert.equal(f.clicks.filter(tid => tid.endsWith(';btnShowDescription')).length, 2);
   assert.doesNotMatch(JSON.stringify([result, f.journal]), /sensitive-placeholder/);
   assert.equal((await f.run('inspect_properties', { label: provider })).error.code, 'CONNECTION_LABEL_AMBIGUOUS');
+});
+
+test('waits for the native property inspector, expands async branches once and restores the panel', async () => {
+  const cases = [
+    { text: 'Управляющие переменные', leaf: true, TuneValue: true, DisplayValue: false },
+    { text: 'Включено', leaf: true, TuneValue: true, TuneVariable: true, TuneVariableDisplayName: 'нет' },
+    { text: 'Обязательный', leaf: true, DisplayValue: 'да',
+      node: { PropertyInfo: Promise.resolve({ PropertyName: Promise.resolve('Required') }) } },
+    { text: 'Включено', leaf: true, TuneVariable: true, DisplayValue: false },
+    { text: 'Параметр', leaf: true, TuneValue: true,
+      node: { PropertyInfo: Promise.resolve({ PropertyName: Promise.resolve('Password') }) } },
+    { text: 'Обязательный', leaf: true, TuneValue: true,
+      node: { get PropertyInfo() { throw Error('Metadata unavailable'); } } },
+  ];
+  const f = workbenchFixture({ readOnly: true, initial: [{}, {}], asyncInspector: true, propertyRows: [
+    { text: 'Включено', leaf: false, children: cases },
+    { text: 'Пустая секция', leaf: false },
+    { text: 'Управляющие переменные', leaf: false, children: [{ text: 'Включено', leaf: true, TuneValue: true }],
+      node: { PropertyInfo: Promise.resolve({ PropertyName: Promise.resolve('Password') }) } },
+  ] });
+  f.select([f.records[0]]);
+  const result = await f.run('inspect_properties', { connection_id: id(2) });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.properties.map(({ value, value_redacted: redacted, depth }) => [depth, redacted ?? false, value]), [
+    [0, false, null], [1, false, true], [1, false, 'нет'], [1, false, 'да'], [1, false, false],
+    [1, true, undefined], [1, true, undefined], [0, true, undefined], [0, true, undefined], [1, true, undefined],
+  ]);
+  assert.deepEqual(f.inspectorExpansions, [false, false, false]);
+  assert.equal(f.view.Items.cntDescription.getCollapsed(), true);
+  assert.deepEqual(f.selection(), [f.records[0]]);
+  assert.equal(f.clicks.filter(tid => tid.endsWith(';btnShowDescription')).length, 2);
+});
+
+test('accepts identical properties after the open inspector switches to a different model', async () => {
+  const f = workbenchFixture({ initial: [{}, {}], inspectorOpen: true, asyncInspector: true });
+  f.select([f.records[0]]);
+  const result = await f.run('inspect_properties', { connection_id: id(2) });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(f.view.Items.cntDescription.getCollapsed(), false);
+  assert.ok(!f.clicks.some(tid => tid.endsWith(';btnShowDescription')));
 });
 
 test('confirms sorting with the direction key before the field key', async () => {
@@ -472,6 +568,7 @@ test('configures table ordering and reports a found card in a collapsed group', 
   assert.equal(grouped.status, 'SUCCEEDED', JSON.stringify(grouped));
   assert.deepEqual(grouped.output.groups.map(group => [group.label, group.collapsed]),
     [['Alpha', false], ['Beta', true], ['Gamma', false]]);
+  assert.deepEqual(grouped.output.visible_connections.map(row => row.label), ['Alpha', 'Gamma']);
   const found = await f.run('search', { scope: 'label', query: 'Beta' });
   assert.equal(found.status, 'SUCCEEDED', JSON.stringify(found));
   assert.partialDeepStrictEqual(found.output, { matched: true, hidden_in_collapsed_group: true, visible_count: 2 });
@@ -483,6 +580,15 @@ test('configures table ordering and reports a found card in a collapsed group', 
   assert.equal(ungrouped.status, 'SUCCEEDED', JSON.stringify(ungrouped));
   assert.partialDeepStrictEqual(ungrouped.output, { view_mode: 'tiles', group_by: 'none', groups: [] });
 });
+
+for (const collapsedRender of ['real-card', 'unknown', 'reversed']) {
+  test('refuses to confirm collapsed groups when rendered rows are ' + collapsedRender, async () => {
+    const f = workbenchFixture({ collapsedRender, initial: ['Gamma', 'Alpha', 'Beta'].map(title => ({ title, group: title })) });
+    const result = await f.run('configure_view', { view_mode: 'table', group_by: 'group', collapsed_groups: ['Beta'] });
+    assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+    assert.match(result.error.message, /stage=verifyView/);
+  });
+}
 
 for (const group_by of ['none', 'group']) {
   test('exits label grouping for ' + group_by + ' when the toolbar leaves the Title grouper', async () => {
@@ -608,7 +714,8 @@ test('renames a blank card through a numbered message box without a root data-ti
 
 function scenarioFixture({ duplicate = false, derivedPosition, onePage = false, sourceId,
   foreignWizard = false, removeLinkOnReadback = false, derivedSource = id(1), wizardGroup = 'Текущий модуль',
-  nodeMenuTid = 'mn', genericPorts = false, invalidPaletteGuid, confirmWizardClose = false } = {}) {
+  nodeMenuTid = 'mn', genericPorts = false, invalidPaletteGuid, confirmWizardClose = false,
+  referencePort = true, ordinaryReference = false, wrongWizardClass = false, changeRepairPort = false } = {}) {
   const f = workbenchFixture();
   const { model, workflow, globals, document, el, cmp, control, navigate } = f;
   const prefix = f.workspaceContext.studioWorkspace.metadata.workflowRef.prefix, body = document.body;
@@ -621,17 +728,19 @@ function scenarioFixture({ duplicate = false, derivedPosition, onePage = false, 
     isCellMovable: () => true, moveCells: ([cell], dx, dy) => { cell.geometry.x += dx; cell.geometry.y += dy; },
   };
   globals.bg.IBGReferenceNodeComponent = {};
+  globals.bg.IBGModelConnectionReferenceComponent = {};
   const connectionSource = Guid => ({ Guid });
   globals.bg.IBGVendorInfo = {};
   const referenceType = globals.bg.IBGReferenceNodeComponent, vendorType = globals.bg.IBGVendorInfo;
-  globals.safeCast = async (value, type) => type === referenceType && value.reference || type === vendorType && value.vendor
-    ? value : null;
+  const connectionReferenceType = globals.bg.IBGModelConnectionReferenceComponent;
+  globals.safeCast = async (value, type) => (type === connectionReferenceType && value.connectionReference
+    || type === referenceType && value.reference || type === vendorType && value.vendor) ? value : null;
   let refSource = sourceId ? connectionSource(sourceId) : null, selectedNode, finished = false;
   class GenericInputNode {}
   class GenericOutputNode {}
   globals.mx = { node: { GenericInputNode, GenericOutputNode } };
-  const addNode = (number, { ref = false, derived = false, type } = {}) => {
-    const component = ref ? { reference: true, Engine: { get ReferencedNode() {
+  const addNode = (number, { ref = false, ordinary = false, derived = false, type } = {}) => {
+    const component = ref || ordinary ? { reference: true, connectionReference: ref, Engine: { get ReferencedNode() {
       if (!finished || !removeLinkOnReadback) return refSource;
       return Promise.resolve().then(() => { links.splice(0); return refSource; });
     } } } : {};
@@ -646,7 +755,9 @@ function scenarioFixture({ duplicate = false, derivedPosition, onePage = false, 
       control(menu, nodeMenuTid + ';mniSetupNode', 'Настроить', () => { menu.remove(); openWizard(node); });
     });
     shapes.set(cell, shape);
-    node.FPorts = [{ FCollection: (derived ? ['Output_Connection-0', 'Input_Var-0'] : ref ? ['Output_Connection-0'] : [])
+    const portNames = derived ? ['Output_Connection-0', 'Input_Var-0']
+      : ordinary || ref && referencePort ? ['Output_Connection-0'] : [];
+    node.FPorts = [{ FCollection: portNames
       .map(port => {
         const cell = { parent: node.FCell };
         shapes.set(cell, el(canvas, prefix + ';Graph;node-' + number + ';' + port));
@@ -658,7 +769,10 @@ function scenarioFixture({ duplicate = false, derivedPosition, onePage = false, 
   };
   model.GetOneSelectedNode = () => selectedNode;
   const ref = addNode(50, { ref: true }), consumer = addNode(51);
-  links.push({ FGuid: id(52), FSourcePort: { parent: ref, FPortIndex: 0 }, FTargetPort: { parent: consumer, FPortIndex: 1 } });
+  if (referencePort) {
+    links.push({ FGuid: id(52), FSourcePort: { parent: ref, FPortIndex: 0 }, FTargetPort: { parent: consumer, FPortIndex: 1 } });
+  }
+  if (ordinaryReference) addNode(56, { ordinary: true });
 
   if (genericPorts) {
     addNode(54, { derived: true, type: GenericInputNode });
@@ -721,12 +835,16 @@ function scenarioFixture({ duplicate = false, derivedPosition, onePage = false, 
   class WizardTreeNode {}
   globals.bg.app.WizardTreeNode = WizardTreeNode;
   class WizardModelComponentForm {}
+  class ConnectionReferenceComponentWizard {}
+  class ReferenceNodeComponentWizard {}
   function openWizard(node) {
     const tid = prefix + ';WizrdMCF';
     const root = el(body, tid, '', {});
     const form = Object.assign(new WizardModelComponentForm(), { FView: cmp(root), FModelNode: node.FModelNode });
     const active = Object.assign(new WizardTreeNode(), { ParentNode: { FGuid: node.FGuid, ParentNode: workflow } });
-    const { tree } = treeAt(root, tid + ';ReferenceNodeComponentWizard;pnlNodesTree', false, () => {});
+    const { tree } = treeAt(root, tid + ';ConnectionReferenceComponentWizard;pnlNodesTree', false, () => {});
+    const Wizard = wrongWizardClass ? ReferenceNodeComponentWizard : ConnectionReferenceComponentWizard;
+    form.FWizardItems = { FItems: [{ FWizard: new Wizard() }] };
     let nextClicked = false;
     const close = () => { root.remove(); navigate(workflow, model); };
     control(root, tid + ';btnClose', 'Закрыть', () => {
@@ -746,6 +864,9 @@ function scenarioFixture({ duplicate = false, derivedPosition, onePage = false, 
       const [checked] = tree.getChecked();
       assert.equal(tree.getChecked().length, 1);
       refSource = connectionSource(checked.data.node.Guid);
+      const ports = node.FPorts[0].FCollection;
+      if (!referencePort) ports.push({ parent: node, FCell: { parent: node.FCell }, FType: 1, FSubType: 6, FPortIndex: 0 });
+      if (changeRepairPort) ports.push({ parent: node, FCell: { parent: node.FCell }, FType: 0, FSubType: 4, FPortIndex: 0 });
       finished = true;
       close();
     }, { disabled: confirmWizardClose });
@@ -795,6 +916,42 @@ test('repairs a broken reference in place and preserves its consumer', async () 
 
 test('repairs an existing reference in a single-page wizard', async () => {
   await assertReferenceRepair(scenarioFixture({ duplicate: true, onePage: true, sourceId: id(1) }));
+});
+
+test('inventories native connection references with or without ports and excludes ordinary references', async () => {
+  for (const [sourceId, referencePort] of [[id(1), true], [undefined, false], [id(2), false]]) {
+    const f = scenarioFixture({ sourceId, referencePort, ordinaryReference: true });
+    const result = await f.run('inspect_scenario_connections');
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.deepEqual(result.output.references, [{
+      node_id: id(50), source_connection_id: sourceId ?? null, broken: !sourceId,
+      consumers: referencePort ? [{ link_id: id(52), node_id: id(51), input_index: 1 }] : [],
+    }]);
+  }
+});
+
+test('repairs a broken reference whose connection port appears after Done', async () => {
+  const f = scenarioFixture({ duplicate: true, referencePort: false });
+  const result = await f.run('repair_reference', { node_id: id(50), target_connection_id: id(2) });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.partialDeepStrictEqual(result.output, { node_id: id(50), target_connection_id: id(2), consumers_preserved: true });
+  assert.equal(f.model.FDiagram.FNodes.FCollection[0].FPorts[0].FCollection.length, 1);
+  assert.deepEqual((await f.run('inspect_scenario_connections')).output.references, [{
+    node_id: id(50), source_connection_id: id(2), broken: false, consumers: [],
+  }]);
+});
+
+test('requires a healthy reference to retain its exact ports during repair', async () => {
+  const f = scenarioFixture({ duplicate: true, sourceId: id(1), changeRepairPort: true });
+  const result = await f.run('repair_reference', { node_id: id(50), target_connection_id: id(2) });
+  assert.equal(result.error.code, 'CONNECTION_CONSUMERS_CHANGED');
+});
+
+test('requires the connection reference wizard class before selecting a target', async () => {
+  const f = scenarioFixture({ duplicate: true, sourceId: id(1), wrongWizardClass: true });
+  const result = await f.run('repair_reference', { node_id: id(50), target_connection_id: id(2) });
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.ok(!f.clicks.some(tid => /btnDone|btnNext|TreeCheckbox/.test(tid)));
 });
 
 test('leaves a reference untouched when a different element covers the node shape', async () => {

@@ -4,11 +4,13 @@ export async function runConnectionUi(page, task, runtime, poll, _evaluate, bind
   const scenarioAction = ['inspect_scenario_connections', 'add_derived', 'repair_reference'].includes(action);
   let handle, changed = false, clean = false, output, failure, restoring = false, stage = 'prepare';
   const read = (command, value) => handle.evaluate((dispatch, [name, arg]) => dispatch(name, arg), [command, value]);
-  const deadline = () => Math.min(Date.now() + (restoring ? 1800 : 4500), task.deadline - (restoring ? 0 : 14000));
+  const deadline = (restoreMs = 1800) => Math.min(Date.now() + (restoring ? restoreMs : 4500),
+    task.deadline - (restoring ? 0 : 14000));
   const atStage = command => { if (!restoring) stage = command; };
   const until = (command, value) => {
     atStage(command);
-    return poll(page, deadline(), () => read(command, value), { label: command });
+    return poll(page, deadline(command === 'restoreInspectorState' ? 3000 : undefined),
+      () => read(command, value), { label: command });
   };
   const click = async (command, value, { method = 'click', options, edit = false, arm } = {}) => {
     atStage(command === 'button' ? value : command);
@@ -28,9 +30,7 @@ export async function runConnectionUi(page, task, runtime, poll, _evaluate, bind
     if (await read(command, value) !== target || Date.now() >= end) throw Error('Studio control changed');
     if (arm) await read('arm', arm);
     if (edit) changed = true;
-    if (method === 'contextmenu') {
-      await locator.dispatchEvent('contextmenu', { button: 2, bubbles: true, cancelable: true }, { timeout: end - Date.now() });
-    } else if (method === 'fill' || method === 'press') await locator[method](options, { timeout: end - Date.now() });
+    if (method === 'fill' || method === 'press') await locator[method](options, { timeout: end - Date.now() });
     else await locator[method]({ ...options, timeout: end - Date.now() });
   };
   const button = (name, options) => click('button', name, options);
@@ -58,8 +58,6 @@ export async function runConnectionUi(page, task, runtime, poll, _evaluate, bind
     await click(command, value, { method, options: { button: 'right' }, arm: { menuItem: item } });
     await click('menuItem', item, { edit, arm });
   };
-  const toggleInspector = (closing = false) => openMenu(closing ? 'inspectorBackground' : 'listBackground',
-    undefined, 'btnShowDescription', { method: 'contextmenu', arm: closing ? undefined : 'restoreInspector' });
   const readField = async (kind, field, setting, edit = false) => {
     const filter = kind === 'filter';
     if (!await read('formOpen', kind)) await button(filter ? 'btnFilterConnections' : 'btnFindConnection', { arm: kind });
@@ -117,7 +115,7 @@ export async function runConnectionUi(page, task, runtime, poll, _evaluate, bind
       await until('exposeCard');
       await click('cardRow');
       await until('selectedCard');
-      if (inspector === 'closed') await toggleInspector();
+      if (inspector === 'closed') await button('btnShowDescription', { arm: 'restoreInspector' });
       return { connection_id: selection.connection_id, properties: await until('properties') };
     },
     async configure_view() {
@@ -239,7 +237,7 @@ export async function runConnectionUi(page, task, runtime, poll, _evaluate, bind
           if (!await read('at', 'list')) return;
           await attempt('restoreInspector', async () => {
             if (await until('restoreInspectorState') === 'open') {
-              await toggleInspector(true);
+              await button('btnShowDescription');
               await until('restoreInspectorState', 'closed');
             }
           });
@@ -339,12 +337,12 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
   };
 
   let armed, pendingMenu, menuOwned, wizardArmed, wizardRoot, renameOwner, renameArmed, closeRequest;
-  let catalogRestore, inspectorRestore, inspectorBefore, savedSelection, exposure, palette, creation, target, targetId;
+  let catalogRestore, inspectorRestore, inspectorStore, inspectorRoot, savedSelection, exposure, palette, creation, target, targetId;
   let restoreTiles, sortMenuButton;
-  const catalogBranches = new Map();
+  const catalogBranches = new Map(), inspectorExpanded = new Set();
   const diagram = model.FDiagram;
   const sameProxy = (a, b) => a != null && b != null && (a === b || globalThis.bg.ObjectEqualsCached?.(a, b) === true);
-  let searchBaseline, graphBefore, repairNode, repairId, repairRecord, repairTree, repairData, repairPorts;
+  let searchBaseline, graphBefore, repairNode, repairId, repairRecord, repairTree, repairData, repairPorts, repairBroken;
   let filterRead = new Map(), expectedFilters = new Map(), requestedGroups = [], groupChanges = [];
   let sortApplied;
   const ownerCheck = () => {
@@ -371,8 +369,36 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
   const catalogTree = view => view.Items?.pnlConnectionsTree ?? view.FCustomItems?.pnlConnectionsTree
     ?? hiddenCmp(base + ';pnlConnectionsTree', view.FView.el.dom);
   const inspectTree = root => cmp(base + ';PropertyInspector;trpInspector', root);
+  const inspectorState = (view, root) => {
+    const panel = view.Items?.cntDescription;
+    if (!panel) return inspectTree(root) ? 'open' : 'closed';
+    if (panel.getCollapsed()) return 'closed';
+    return ui.visible(panel.el?.dom) ? 'open' : null;
+  };
+  const propertyValue = data => data.TuneVariable ? data.TuneVariableDisplayName ?? data.DisplayValue ?? null
+    : data.TuneValue ?? data.DisplayValue ?? data.Value ?? data.value ?? null;
+  const propertyValueAllowed = async record => {
+    const data = record.data ?? {};
+    const names = Object.entries(data)
+      .filter(([key, text]) => key !== 'TuneVariableDisplayName'
+        && /name|title|^text$|^id$|^key$|caption|label/i.test(key) && text != null && text !== '')
+      .map(([, text]) => text);
+    if (data.node) {
+      try {
+        const info = await data.node.PropertyInfo;
+        const name = await info?.PropertyName;
+        if (typeof name !== 'string' || !name.trim()) return false;
+        names.push(name);
+      } catch {
+        return false;
+      }
+    }
+    if (!record.parentNode && !data.node && !names.length) return true;
+    return safePropertyValue(names, propertyValue(data));
+  };
   const realList = view => view?.constructor?.name === 'ConnectionsViewWizard' && ui.visible(view.FView?.el?.dom);
-  const toolbar = (root, name) => exact(base + (['btnMedium', 'btnTable'].includes(name) ? ';' : ';tbrActions;') + name, root);
+  const toolbar = (root, name) => exact(base
+    + (['btnMedium', 'btnTable', 'btnShowDescription'].includes(name) ? ';' : ';tbrActions;') + name, root);
   const rowDom = (grid, record) => {
     if (!record) return null;
     const view = grid.getView?.() ?? grid;
@@ -574,13 +600,6 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
   };
   const sameGraph = (a, b) => jsonEqual(a.ids, b.ids) && jsonEqual(a.edges, b.edges);
   const sameNodes = (a, b) => a.nodes.length === b.nodes.length && a.nodes.every(node => b.nodes.includes(node));
-  const portsOf = node => (node.FPorts ?? []).flatMap(group => group.FCollection ?? []);
-  const connectionReference = node => {
-    const Type = globalThis.mx?.node?.ConnectionReference;
-    return (typeof Type !== 'function' || node instanceof Type)
-      && portsOf(node).some(port => port.FType === 1 && port.FSubType === 6
-        && port.FPortIndex === 0 && port.parent === node && port.FCell?.parent === node.FCell);
-  };
   const genericIo = node => ['GenericInputNode', 'GenericOutputNode'].some(name => {
     const Type = globalThis.mx?.node?.[name];
     return typeof Type === 'function' && node instanceof Type || node.constructor?.name === name;
@@ -597,10 +616,10 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
     if (genericIo(node)) return null;
     const data = await node.GetData?.() ?? node.data;
     const component = await data?.Component;
-    ui.need(component && globalThis.bg.IBGReferenceNodeComponent && typeof globalThis.safeCast === 'function',
+    ui.need(component && globalThis.bg.IBGModelConnectionReferenceComponent && typeof globalThis.safeCast === 'function',
       'Scenario node component unavailable');
-    const reference = await globalThis.safeCast(component, globalThis.bg.IBGReferenceNodeComponent);
-    if (!reference || !connectionReference(node)) return null;
+    const reference = await globalThis.safeCast(component, globalThis.bg.IBGModelConnectionReferenceComponent);
+    if (!reference) return null;
     const engine = await reference.Engine;
     ui.need(engine, 'Reference engine unavailable');
     const source = await engine.ReferencedNode;
@@ -829,7 +848,10 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
         || blocks.length || overlay.foreignDialogs.length || overlay.menus.length
         || !lockIdle(ui.native(wizardRoot)) || !lockIdle(view.FView)) return null;
 
-      const pane = ending(wizardRoot, ';ReferenceNodeComponentWizard;pnlNodesTree');
+      const referenceWizard = ui.one(view.FWizardItems?.FItems?.map(item => item.FWizard)
+        .filter(wizard => wizard?.constructor?.name === 'ConnectionReferenceComponentWizard') ?? []);
+      if (!referenceWizard) return null;
+      const pane = ending(wizardRoot, ';ConnectionReferenceComponentWizard;pnlNodesTree');
       const native = ui.native(pane);
       const isTree = cmp => typeof cmp?.getStore === 'function' && typeof cmp?.getView === 'function';
       const tree = pane ? (isTree(native) ? native : ui.one((native?.query?.('treepanel') ?? [])
@@ -947,6 +969,7 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
         const after = graphState();
         if (ownerCheck().where !== 'scenario' || !sameGraph(graphBefore, after) || !sameNodes(graphBefore, after)) return null;
         repairPorts = portNames(repairNode);
+        repairBroken = binding.broken;
         return binding.source_connection_id === repairId ? 'unchanged' : 'ready';
       }
       if (command === 'graphNode') {
@@ -974,7 +997,9 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
         const binding = await nodeBinding(node);
         const after = graphState();
         if (ownerCheck().where !== 'scenario' || !modelIdle() || ui.classifyOverlays().hasBlockingOverlay) return null;
-        if (!sameGraph(graphBefore, after) || !sameNodes(before, after) || !jsonEqual(repairPorts, portNames(node))) {
+        const ports = portNames(node);
+        const portsPreserved = repairBroken ? repairPorts.every(port => ports.includes(port)) : jsonEqual(repairPorts, ports);
+        if (!sameGraph(graphBefore, after) || !sameNodes(before, after) || !portsPreserved) {
           throw Error('CONNECTION_CONSUMERS_CHANGED');
         }
         return binding?.source_connection_id === repairId
@@ -1043,15 +1068,17 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
       return true;
     }
     if (!quiet || !lockIdle(view.FView)) return null;
-    if (command === 'button') return selector(toolbar(root, value));
+    if (command === 'button') {
+      if (value === 'btnShowDescription') {
+        const state = inspectorState(view, root);
+        if (inspectorRestore ? state !== 'open'
+          : state !== 'closed' || selected(list).length !== 1 || selected(list)[0] !== target) return null;
+      }
+      return selector(toolbar(root, value));
+    }
     if (command === 'cardButtons') return Object.fromEntries(Object.entries(names)
       .map(([name, control]) => [name, Boolean(selector(toolbar(root, control)))]));
-    if (command === 'inspectorBaseline') {
-      const tree = inspectTree(root);
-      const rows = treeRows(tree)?.map(record => record.data);
-      inspectorBefore = { tree, rows, store: tree?.getStore?.(), selection: selected(list).slice() };
-      return tree ? 'open' : 'closed';
-    }
+    if (command === 'inspectorBaseline') return inspectorState(view, root);
     if (command === 'restoreTilesState') {
       const table = restoreTiles && viewState(view, list, store).view_mode === 'table';
       if (!table) restoreTiles = false;
@@ -1063,9 +1090,10 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
       return open ? value === 'closed' ? null : 'open' : 'closed';
     }
     if (command === 'restoreInspectorState') {
-      const open = inspectorRestore && Boolean(inspectTree(root));
-      if (!open) inspectorRestore = false;
-      return open ? value === 'closed' ? null : 'open' : 'closed';
+      if (!inspectorRestore) return 'closed';
+      const state = inspectorState(view, root);
+      if (state === 'closed') inspectorRestore = false;
+      return value === 'closed' && state === 'open' ? null : state;
     }
     if (command === 'restoreCatalogBranches') {
       for (const [record, tree] of [...catalogBranches].reverse()) {
@@ -1076,30 +1104,50 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
       return catalogBranches.size === 0;
     }
     if (command === 'properties') {
-      if (selected(list).length !== 1 || selected(list)[0] !== target) return null;
-      const tree = inspectTree(root), rows = expandedTreeRows(tree);
-      if (!rows?.length || rows.length > 400) return null;
-      if (tree === inspectorBefore.tree && tree.getStore?.() === inspectorBefore.store
-        && (inspectorBefore.selection.length !== 1 || inspectorBefore.selection[0] !== target)
-        && (!inspectorBefore.rows || (rows.length === inspectorBefore.rows.length
-          && rows.every((record, i) => record.data === inspectorBefore.rows[i])))) return null;
-      return rows.map(record => {
+      const inspector = view.FPropertyInspector;
+      const tree = inspectTree(root), propertyStore = tree?.getStore?.();
+      const propertyRoot = propertyStore?.getRoot?.();
+      const ready = () => selected(list).length === 1 && selected(list)[0] === target
+        && lockIdle(view.FView) && inspectorState(view, root) === 'open'
+        && (!inspector || lockIdle(inspector) && lockIdle(inspector.View)
+          && inspector.View?.getLayout?.()?.getActiveItem?.() === tree
+          && (!target.data?.Data || sameProxy(inspector.FModelNode, target.data.Data)));
+      if (!tree || !ready()) return null;
+      if (propertyStore !== inspectorStore || propertyRoot !== inspectorRoot) {
+        inspectorExpanded.clear();
+        inspectorStore = propertyStore;
+        inspectorRoot = propertyRoot;
+      }
+      const rows = treeRows(tree);
+      if (!rows?.length || rows.length > 400 || rows.some(record => record.isLoading?.())) return null;
+      const collapsed = rows.find(record => !(record.isLeaf?.() ?? record.data.leaf === true)
+        && record.isExpanded?.() === false && !inspectorExpanded.has(record));
+      if (collapsed) {
+        inspectorExpanded.add(collapsed);
+        withoutTreeAnimation(tree, () => collapsed.expand(false));
+        return null;
+      }
+      const allowedValues = new Map();
+      const properties = await Promise.all(rows.map(async record => {
         const data = record.data, name = treeText(data) ?? data.Name ?? data.name;
         const type = safeName(data.PortType ?? data.NodeType ?? data.Type ?? data.type ?? (data.leaf ? 'property' : 'section'));
-        const value = data.Value ?? data.value ?? data.DisplayValue;
+        const value = propertyValue(data);
         let depth = 0, allowed = true;
         for (let parent = record; parent; parent = parent.parentNode) {
-          const names = Object.entries(parent.data ?? {})
-            .filter(([key, text]) => /name|title|^text$|^id$|^key$|caption|label/i.test(key) && text != null && text !== '')
-            .map(([, text]) => text);
-          const parentValue = parent.data?.Value ?? parent.data?.value ?? parent.data?.DisplayValue ?? null;
-          if (parent.parentNode || names.length) allowed = safePropertyValue(names, parentValue) && allowed;
+          if (!allowedValues.has(parent)) allowedValues.set(parent, propertyValueAllowed(parent));
+          allowed = await allowedValues.get(parent) && allowed;
           if (parent.parentNode) depth++;
         }
         return { name: safeName(name), depth: depth - 1, type,
-          ...(allowed ? { value: value ?? null } : { value_redacted: true }),
+          ...(allowed ? { value } : { value_redacted: true }),
         };
-      });
+      }));
+      const current = ownerCheck();
+      if (current.where !== 'list' || current.view !== view || !ready()
+        || view.FPropertyInspector !== inspector || inspectTree(root) !== tree
+        || tree.getStore?.() !== propertyStore || propertyStore.getRoot?.() !== propertyRoot
+        || ui.classifyOverlays().hasBlockingOverlay) return null;
+      return properties;
     }
     if (command === 'catalog' || command === 'provider') {
       const leaves = catalog(view);
@@ -1193,18 +1241,13 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
       return display(record, ids.get(record));
     }
     if (command === 'targetCard') {
-      target = pick(all, args.connection_id, args.label, record => ids.get(record), record => record.data.Title);
+      const record = pick(all, args.connection_id, args.label, record => ids.get(record), record => record.data.Title);
+      if (target !== record) inspectorExpanded.clear();
+      target = record;
       return display(target, ids.get(target));
     }
     if (command === 'selectedCard') return selected(list).length === 1 && selected(list)[0] === target;
     if (command === 'cardRow') return selector(rowDom(list, target));
-    if (command === 'listBackground' || command === 'inspectorBackground') {
-      const background = list.getView?.()?.el?.dom ?? list.el?.dom;
-      // Target the view container so the context menu never lands on a rendered card.
-      return root.contains(background) && (command === 'inspectorBackground' ? inspectorRestore && inspectTree(root)
-        : !inspectTree(root) && selected(list).length === 1 && selected(list)[0] === target) && selector(background);
-    }
-
     const state = workbench(view, data);
     if (!state) return null;
     if (command === 'restoreExposure') {
@@ -1282,7 +1325,8 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
         || requestedGroups.some(name => !groups.some(group => group.key === name && group.collapsed))) return null;
       const order = new Map(state.ordered.map((record, index) => [record, index]));
       const render = list.getView?.() ?? list;
-      const rendered = (render.getNodes?.() ?? []).filter(ui.visible).map(node => render.getRecord(node));
+      const rendered = (render.getNodes?.() ?? []).filter(ui.visible).map(node => render.getRecord(node))
+        .filter(record => record?.isCollapsedPlaceholder !== true);
       if (rendered.some((record, index) => !order.has(record)
         || index && order.get(record) <= order.get(rendered[index - 1]))) return null;
       return { ...state.output, groups: groups.map(group => ({
