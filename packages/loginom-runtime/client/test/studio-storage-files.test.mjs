@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {webcrypto} from 'node:crypto';
+import {mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {Readable} from 'node:stream';
+import {crc32} from 'node:zlib';
 import {runInNewContext} from 'node:vm';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
@@ -7,34 +13,95 @@ import {createStudioFixture} from './support/studio-fixture.mjs';
 
 const parent = '/operator/inputs';
 const request = {operation_id: 'mkdir-test', path: parent + '/Новый  каталог'};
+const existingDirectory = parent + '/Boxes';
 const records = [
-  {isModel: true, data: {Type: 2, FileName: '..'}},
-  {isModel: true, data: {Type: 0, FileName: 'kept.csv', FilePath: parent + '/kept.csv', Size: 42, Time: '2026-01-01'}},
+  {isModel: true, data: {Type: 2, FileName: '..', FilePath: '/operator/'}},
+  {isModel: true, data: {Type: 1, FileName: 'Boxes', FilePath: existingDirectory + '/'}},
+  {isModel: true, data: {Type: 0, FileName: 'kept.csv', FilePath: parent + '/kept.csv', Size: 1, Time: '2026-01-01', ReadOnly: false}},
 ];
 
 function fixture({lostReply = false, occupied = false, filtered = false, wrongParent = false,
-  race = false, noServerResult = false, foreignDialog = false} = {}) {
-  const f = createStudioFixture();
+  race = false, noServerResult = false, foreignDialog = false, activeUpload = false, splitFolders = false, artifactRoot, archive, driftAfterCopy = false} = {}) {
+  const f = createStudioFixture({tabTid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1'});
   const binding = {
     origin: f.globals.location.origin, loginom_build: '7.4.2', session_id: 'sess-1',
     document_id: 'doc-1', loginom_account: 'analyst',
     directories: {inputs: parent, packages: '/operator/packages', exports: '/operator/exports'},
   };
-  const directories = new Set(occupied ? [parent, request.path] : [parent]);
+  const directories = new Set([parent, existingDirectory]);
+  if (occupied) directories.add(request.path);
   const files = new Set([parent + '/kept.csv']);
+  const fileBytes = Uint8Array.of(42);
+  let loadCount = 1;
   const rows = [...records];
+  const destinationRows = [{isModel: true, data: {Type: 2, FileName: '..', FilePath: parent + '/'}}];
   const events = [];
   const root = f.addElement(f.document.body, 'div', {tid: 'MF;TF-1;FileStorageForm'});
-  const render = () => ({...f.makeStore(rows, {filtered, visibleRows: filtered ? rows.slice(0, 1) : rows}),
-    $className: 'bg.filedialog.FileStore'});
+  const render = () => {
+    const {complete, ...store} = f.makeStore(rows, {filtered, visibleRows: filtered ? rows.slice(0, 1) : rows});
+    return {...store, getRange: () => store.getData().items, $className: 'bg.filedialog.FileStore', loadCount};
+  };
+  const selected = rows.filter(row => row.data.Type === 0);
   f.addElement(root, 'div', {tid: 'MF;TF-1;FileStorageForm;pnlFileStorage;tbl',
-    ext: {getStore: render}});
+    ext: {getStore: render, getSelectionModel: () => ({getSelection: () => [...selected]})}});
+  f.addElement(root, 'button', {tid: 'MF;TF-1;FileStorageForm;btnDelete',
+    text: 'Удалить', ext: {isDisabled: () => false}}).click = () => {
+    events.push('open-delete');
+    const prompt = f.addElement(f.document.body, 'div', {className: 'x-window x-message-box',
+      ext: {$className: 'Ext.window.MessageBox', modal: true}});
+    f.addElement(prompt, 'span', {tid: 'msgbox;p.h;p.t', text: 'Loginom 7.4.2'});
+    f.addElement(prompt, 'div', {text: 'Вы действительно хотите удалить выделенное?'});
+    f.addElement(prompt, 'button', {tid: 'msgbox;tlb;yes', text: 'Удалить',
+      ext: {isDisabled: () => false}}).click = () => {
+      events.push('delete');
+      for (const row of selected) {
+        files.delete(row.data.FilePath);
+        rows.splice(rows.indexOf(row), 1);
+      }
+      prompt.remove();
+    };
+    f.addElement(prompt, 'button', {tid: 'msgbox;tlb;no', text: 'Нет',
+      ext: {isDisabled: () => false}}).click = () => {
+      events.push('cancel-delete');
+      prompt.remove();
+    };
+  };
   class FileStorageForm {}
-  class FileSenderManager {}
+  class FileSenderManager {
+    FActiveLoadersCount = activeUpload ? 1 : 0;
+  }
   f.controller.FController = Object.assign(new FileStorageForm(), {
     FView: {el: {dom: root}},
     FFileSenderManager: Object.assign(new FileSenderManager(), {CurrentDirectory: (wrongParent ? '/operator/other' : parent) + '/'}),
   });
+  if (splitFolders) {
+    const destinationRoot = f.addElement(f.document.body, 'div', {tid: 'MF;TF-2;FileStorageForm'});
+    const tab = f.addElement(f.document.body, 'button', {tid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-files'});
+    const destinationCard = {Controller: {FController: Object.assign(new FileStorageForm(), {
+      FView: {el: {dom: destinationRoot}},
+      FFileSenderManager: new FileSenderManager(),
+    })}, tab: {el: {dom: tab}}};
+    destinationCard.Controller.FController.FFileSenderManager.CurrentDirectory = existingDirectory + '/';
+    f.addElement(destinationRoot, 'div', {tid: 'MF;TF-2;FileStorageForm;pnlFileStorage;tbl', ext: {
+      getStore: () => ({...f.makeStore(destinationRows), getRange: () => [...destinationRows], $className: 'bg.filedialog.FileStore', loadCount}),
+    }});
+    f.addElement(destinationRoot, 'button', {tid: 'MF;TF-2;FileStorageForm;btnRefresh',
+      ext: {isDisabled: () => false}}).click = () => { loadCount++; };
+    const work = f.main.Items.Workspace;
+    let active = f.card;
+    work.items = {items: [f.card, destinationCard]};
+    work.getActiveTab = () => active;
+    tab.click = () => {
+      active = destinationCard;
+      tab.classList.add('x-tab-active');
+      f.tab.classList.remove('x-tab-active');
+    };
+    f.tab.click = () => {
+      active = f.card;
+      f.tab.classList.add('x-tab-active');
+      tab.classList.remove('x-tab-active');
+    };
+  }
   const create = f.addElement(root, 'button', {tid: 'MF;TF-1;FileStorageForm;btnCreateDirectory',
     text: 'Создать каталог', ext: {isDisabled: () => false}});
   create.click = () => {
@@ -54,25 +121,83 @@ function fixture({lostReply = false, occupied = false, filtered = false, wrongPa
     f.addElement(prompt, 'button', {tid: 'msgbox;tlb;ok', text: 'OK',
       ext: {isDisabled: () => false}}).click = () => {
       events.push('submit');
+      loadCount++;
       const path = parent + '/' + field.value;
       if (!noServerResult) directories.add(path);
-      rows.push({isModel: true, data: {Type: 1, FileName: field.value, FilePath: path}});
+      rows.push({isModel: true, data: {Type: 1, FileName: field.value, FilePath: path + '/'}});
       prompt.remove();
     };
     if (race) files.add(request.path);
   };
   if (foreignDialog) f.showErrorDialog();
+  f.addElement(root, 'button', {tid: 'MF;TF-1;FileStorageForm;btnRefresh',
+    text: 'Обновить', ext: {isDisabled: () => false}}).click = () => {
+    loadCount++;
+  };
+  f.globals.bg.TBGFileOpenMode = {fomRead: 0};
+  f.globals.bg.TBGShareFileMode = {sfmShareDenyWrite: 2};
+  f.globals.ReleaseObject = () => {};
   const nativeSession = f.prepReceipt.stepSession.nativeSession;
   nativeSession.get_FileStorage = async () => ({
     FileExists: async path => files.has(path),
     DirectoryExists: async path => directories.has(path),
+    GetFileInfo: path => files.has(path) ? {Size: fileBytes.length, Time: new Date(7)} : null,
+    OpenFile: path => files.has(path) ? {ReadBuffer: bytes => bytes.set(fileBytes)} : null,
+    CopyFile(from, to, overwrite) {
+      assert.equal(overwrite, false);
+      events.push('copy');
+      files.add(to);
+      const old = rows.find(row => row.data.FilePath === from);
+      destinationRows.push({...old, data: {...old.data, FilePath: to}});
+      if (driftAfterCopy) {
+        const neighbor = existingDirectory + '/neighbor.txt';
+        files.add(neighbor);
+        destinationRows.push({isModel: true, data: {Type: 0, FileName: 'neighbor.txt', FilePath: neighbor}});
+      }
+      return true;
+    },
+    MoveFile(from, to, overwrite) {
+      assert.equal(overwrite, false);
+      events.push('move');
+      files.delete(from);
+      files.add(to);
+      const old = rows.find(row => row.data.FilePath === from);
+      const moved = {...old, data: {...old.data, FilePath: to, FileName: to.split('/').at(-1)}};
+      if (splitFolders) {
+        rows.splice(rows.indexOf(old), 1);
+        destinationRows.push(moved);
+      } else {
+        rows[rows.indexOf(old)] = moved;
+      }
+      return true;
+    },
   });
   f.globals.setTimeout = setTimeout;
-  const page = {...f.page, evaluate: async (fn, input) => {
+  if (archive) {
+    f.workspaceContext.studioWorkspace.metadata.artifacts = artifactRoot;
+    f.globals.crypto = webcrypto;
+    let menu;
+    f.addElement(root, 'button', {tid: 'MF;TF-1;FileStorageForm;btnDownload', text: 'Скачать',
+      ext: {$className: 'Ext.button.Split', isDisabled: () => false, showMenu() {
+        menu = f.addElement(f.document.body, 'div', {tid: 'MF;TF-1;FileStorageForm;btnDownload;mn',
+          className: 'x-menu', ext: {$className: 'Ext.menu.Menu'}});
+        f.addElement(menu, 'button', {tid: 'MF;TF-1;FileStorageForm;btnDownload;mn;mniDownloadAsArchive',
+          ext: {isDisabled: () => false}}).click = () => {
+          events.push('download-zip');
+          menu.remove();
+        };
+      }, getMenu: () => f.components.get(menu?.id)}});
+  }
+  const page = {...f.page, waitForEvent: () => ({
+    suggestedFilename: () => 'kept.zip',
+    createReadStream: async () => Readable.from([archive]),
+    saveAs: path => writeFile(path, archive),
+    failure: async () => null,
+    delete: async () => { events.push('delete-download'); },
+  }), evaluate: async (fn, input) => {
     const expression = typeof fn === 'string' ? fn : `(${fn.toString()})(input)`;
     return structuredClone(await runInNewContext(expression, {...f.globals, input}));
   }};
-  const op = findStudioOp('dock_storage_create_directory');
   const runtime = createActionRuntime({
     pinned: {actions: new Map(), selectors: new Map()},
     getStorageBinding: () => binding,
@@ -83,7 +208,8 @@ function fixture({lostReply = false, occupied = false, filtered = false, wrongPa
       return result;
     },
   });
-  return {run: (args = request) => runtime.runStudioOp(op, args), runtime, events, directories, files};
+  return {run: (args = request, tool = 'dock_storage_create_directory') => runtime.runStudioOp(findStudioOp(tool), args),
+    runtime, events, directories, files, sourceActive: () => f.main.Items.Workspace.getActiveTab() === f.card};
 }
 
 test('STORAGE-66 creates exactly one directory in the bound Files folder', async () => {
@@ -92,7 +218,7 @@ test('STORAGE-66 creates exactly one directory in the bound Files folder', async
   assert.equal(result.status, 'SUCCEEDED', result.error?.message);
   assert.deepEqual(result.output, {path: request.path, parent, created: true, package_saved: false});
   assert.deepEqual(f.events, ['open', 'submit']);
-  assert.deepEqual([...f.directories], [parent, request.path]);
+  assert.deepEqual([...f.directories], [parent, existingDirectory, request.path]);
   assert.deepEqual(await f.run(), result);
   assert.deepEqual(f.events, ['open', 'submit']);
 });
@@ -105,58 +231,7 @@ test('STORAGE-75 cancels the owned directory prompt and verifies the unchanged p
   assert.equal(result.effect_possible, false);
   assert.equal(result.cleanup_complete, true);
   assert.deepEqual(f.events, ['open', 'cancel']);
-  assert.deepEqual([...f.directories], [parent]);
-});
-
-test('STORAGE-164 copies a regular file to another assigned folder without changing its name or bytes', async () => {
-  const f = createStudioFixture();
-  const source = parent + '/report.csv';
-  const directory = parent + '/child';
-  const destination = directory + '/report.csv';
-  const original = Uint8Array.of(0, 7, 255);
-  const files = new Map([[source, original]]);
-  const writes = [];
-  const binding = {
-    origin: f.globals.location.origin, loginom_build: '7.4.2', session_id: 'sess-1',
-    document_id: 'doc-1', loginom_account: 'analyst',
-    directories: {inputs: parent, packages: '/operator/packages', exports: '/operator/exports'},
-  };
-  f.globals.bg.TBGFileOpenMode = {fomRead: 0};
-  f.globals.bg.TBGShareFileMode = {sfmShareDenyWrite: 2};
-  f.globals.ReleaseObject = () => {};
-  f.prepReceipt.stepSession.nativeSession.get_FileStorage = async () => ({
-    DirectoryExists: path => [parent, directory].includes(path),
-    FileExists: path => files.has(path),
-    GetFileInfo: path => ({Size: files.get(path)?.length, Time: new Date(7)}),
-    OpenFile(path) {
-      return {ReadBuffer: bytes => bytes.set(files.get(path))};
-    },
-    CopyFile(from, to, overwrite) {
-      assert.equal(overwrite, false);
-      writes.push([from, to]);
-      files.set(to, files.get(from).slice());
-      return true;
-    },
-  });
-  const op = findStudioOp('dock_storage_copy_to');
-  const runtime = createActionRuntime({
-    pinned: {actions: new Map(), selectors: new Map()},
-    getStorageBinding: () => binding,
-    ...f.workspaceContext,
-    execute: code => runInNewContext(code)({...f.page, evaluate: async (fn, input) =>
-      structuredClone(await runInNewContext(typeof fn === 'string' ? fn : `(${fn.toString()})(input)`, {...f.globals, input}))}),
-  });
-  const args = {operation_id: 'storage-copy-to', path: source, directory};
-  const result = await runtime.runStudioOp(op, args);
-  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
-  assert.deepEqual(result.output, {source, destination, bytes: 3, bytes_verified: true});
-  assert.equal(files.get(source), original);
-  assert.deepEqual(files.get(destination), original);
-  assert.deepEqual(writes, [[source, destination]]);
-  const conflict = await runtime.runStudioOp(op, {...args, operation_id: 'storage-copy-to-conflict'});
-  assert.equal(conflict.status, 'NOT_APPLIED');
-  assert.equal(conflict.error.code, 'STORAGE_COPY_DESTINATION_EXISTS');
-  assert.deepEqual(writes, [[source, destination]]);
+  assert.deepEqual([...f.directories], [parent, existingDirectory]);
 });
 
 test('STORAGE-71 preflights a conflict and cancels an owned prompt if a conflict appears during input', async () => {
@@ -174,7 +249,7 @@ test('STORAGE-71 preflights a conflict and cancels an owned prompt if a conflict
 });
 
 test('STORAGE-66 requires the exact parent and a complete model with no unrelated dialog', async () => {
-  for (const options of [{wrongParent: true}, {filtered: true}, {foreignDialog: true}]) {
+  for (const options of [{wrongParent: true}, {filtered: true}, {foreignDialog: true}, {activeUpload: true}]) {
     const f = fixture(options);
     const result = await f.run();
     assert.equal(result.status, 'NOT_APPLIED');
@@ -204,4 +279,123 @@ test('STORAGE-66 stops on unconfirmed server readback and recovers a lost reply 
   assert.equal(inspected.output.outcome.status, 'SUCCEEDED');
   assert.equal(inspected.output.outcome.output.path, request.path);
   assert.deepEqual(lost.events, ['open', 'submit']);
+});
+
+test('STORAGE-92 renames one regular file, verifies the bytes and leaves its neighbor directory', async () => {
+  const f = fixture();
+  const path = parent + '/kept.csv';
+  const destination = parent + '/renamed.csv';
+  const args = {operation_id: 'rename-one', path, new_name: 'renamed.csv'};
+  const result = await f.run(args, 'dock_storage_rename_file');
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output, {paths: [path], destination, applied: true, package_saved: false});
+  assert.deepEqual([...f.files], [destination]);
+  assert.deepEqual([...f.directories], [parent, existingDirectory]);
+  assert.deepEqual(await f.run(args, 'dock_storage_rename_file'), result);
+  assert.deepEqual(f.events, ['move']);
+});
+
+test('STORAGE-187 and 195 delete only the verified selection or leave it unchanged on No', async () => {
+  const path = parent + '/kept.csv';
+  for (const mode of ['cancel', 'apply']) {
+    const f = fixture();
+    const tool = 'dock_storage_delete_files';
+    const args = {operation_id: 'delete-one', paths: [path], mode};
+    const result = await f.run(args, tool);
+    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+    assert.equal(result.effect_possible, mode === 'apply');
+    assert.equal(result.output.applied, mode === 'apply');
+    assert.equal(f.files.has(path), mode === 'cancel');
+    assert.deepEqual([...f.directories], [parent, existingDirectory]);
+    assert.deepEqual(await f.run(args, tool), result);
+    assert.deepEqual(f.events, ['open-delete', mode === 'apply' ? 'delete' : 'cancel-delete']);
+  }
+});
+
+test('STORAGE-169 moves one regular file between two exact folders with verified inventories', async () => {
+  const f = fixture({splitFolders: true});
+  const path = parent + '/kept.csv';
+  const destination = existingDirectory + '/kept.csv';
+  const result = await f.run({operation_id: 'move-one', path, directory: existingDirectory}, 'dock_storage_move_file');
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output, {paths: [path], destination, applied: true, package_saved: false});
+  assert.deepEqual([...f.files], [destination]);
+  assert.deepEqual(f.events, ['move']);
+  assert.ok(f.sourceActive());
+});
+
+function singleFileZip(name, content) {
+  const local = Buffer.alloc(30);
+  const central = Buffer.alloc(46);
+  const end = Buffer.alloc(22);
+  const filename = Buffer.from(name);
+  local.writeUInt32LE(0x04034b50);
+  local.writeUInt16LE(20, 4);
+  local.writeUInt32LE(crc32(content), 14);
+  local.writeUInt32LE(content.length, 18);
+  local.writeUInt32LE(content.length, 22);
+  local.writeUInt16LE(filename.length, 26);
+  central.writeUInt32LE(0x02014b50);
+  central.writeUInt16LE(20, 4);
+  local.copy(central, 6, 4, 30);
+  end.writeUInt32LE(0x06054b50);
+  end.writeUInt16LE(1, 8);
+  end.writeUInt16LE(1, 10);
+  end.writeUInt32LE(central.length + filename.length, 12);
+  end.writeUInt32LE(local.length + filename.length + content.length, 16);
+  return Buffer.concat([local, filename, content, central, filename, end]);
+}
+
+test('STORAGE-134 publishes only an intact ZIP of the exact selected file in the session artifacts root', async t => {
+  const artifactRoot = await mkdtemp(join(tmpdir(), 'storage-zip-test-'));
+  t.after(() => rm(artifactRoot, {recursive: true, force: true}));
+  const archive = singleFileZip('kept.csv', Buffer.of(42));
+  const f = fixture({artifactRoot, archive});
+  const args = {operation_id: 'download-zip', paths: [parent + '/kept.csv']};
+  const result = await f.run(args, 'dock_storage_download_zip');
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.relative_path, 'storage-zips/kept.zip');
+  assert.deepEqual(await readFile(join(artifactRoot, result.output.relative_path)), archive);
+  assert.deepEqual(f.events, ['download-zip', 'delete-download']);
+  assert.deepEqual(await f.run(args, 'dock_storage_download_zip'), result);
+
+  const occupied = fixture({artifactRoot, archive});
+  const noReplace = await occupied.run({...args, operation_id: 'zip-exists'}, 'dock_storage_download_zip');
+  assert.equal(noReplace.status, 'NOT_APPLIED');
+  assert.deepEqual(await readFile(join(artifactRoot, result.output.relative_path)), archive);
+
+  const corrupt = fixture({artifactRoot, archive: singleFileZip('kept.csv', Buffer.of(43))});
+  const refused = await corrupt.run({...args, operation_id: 'wrong-bytes'}, 'dock_storage_download_zip');
+  assert.equal(refused.status, 'NOT_APPLIED');
+  assert.equal(refused.cleanup_complete, true);
+  assert.deepEqual(await readdir(join(artifactRoot, 'storage-zips')), ['kept.zip']);
+});
+
+test('STORAGE-164 requires both authoritative inventories for copy and refuses missing destinations without writing', async () => {
+  const args = {operation_id: 'strict-copy', path: parent + '/kept.csv', directory: existingDirectory};
+  const sourceOnly = fixture();
+  const refused = await sourceOnly.run(args, 'dock_storage_copy_to');
+  assert.equal(refused.status, 'NOT_APPLIED');
+  assert.deepEqual(sourceOnly.events, []);
+
+  const f = fixture({splitFolders: true});
+  const result = await f.run(args, 'dock_storage_copy_to');
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  const destination = existingDirectory + '/kept.csv';
+  assert.deepEqual(result.output, {source: args.path, destination, bytes: 1, bytes_verified: true});
+  assert.deepEqual([...f.files], [args.path, destination]);
+  assert.ok(f.sourceActive());
+  const collision = await f.run({...args, operation_id: 'strict-copy-conflict'}, 'dock_storage_copy_to');
+  assert.equal(collision.status, 'NOT_APPLIED');
+  assert.equal(collision.error.code, 'STORAGE_COPY_DESTINATION_EXISTS');
+  assert.deepEqual([...f.files], [args.path, destination]);
+  assert.deepEqual(f.events, ['copy']);
+
+  const drift = fixture({splitFolders: true, driftAfterCopy: true});
+  const ambiguous = await drift.run(args, 'dock_storage_copy_to');
+  assert.equal(ambiguous.status, 'AMBIGUOUS');
+  assert.equal(ambiguous.effect_possible, true);
+  assert.equal(ambiguous.cleanup_complete, false);
+  assert.deepEqual(await drift.run(args, 'dock_storage_copy_to'), ambiguous);
+  assert.deepEqual(drift.events, ['copy']);
 });

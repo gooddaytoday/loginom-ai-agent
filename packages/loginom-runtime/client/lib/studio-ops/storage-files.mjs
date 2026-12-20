@@ -4,6 +4,7 @@ import {
   makeStudioBrowserCode, makeStudioReceipt, studioObjectSchema,
 } from './shared-browser.mjs';
 import {prepareStorageFiles, storageFilesSession} from './storage-files-session.mjs';
+import {storageFilesTable} from './storage-files-table.mjs';
 
 const actionKey = 'storage.create_directory';
 const pathSchema = {type: 'string', minLength: 1, maxLength: 1024};
@@ -49,7 +50,7 @@ export const storageFilesCreateDirectoryOp = {
     };
   },
   browserCode: task => makeStudioBrowserCode(runCreateDirectory, task,
-    createDirectoryInFiles, storageFilesSession, makeStudioReceipt, actionKey, uncertainCode, inspectInstruction),
+    createDirectoryInFiles, storageFilesSession, storageFilesTable, makeStudioReceipt, actionKey, uncertainCode, inspectInstruction),
   validateReceipt(operation, outcome) {
     const created = operation.parameters.mode === 'create';
     if (outcome.status === 'SUCCEEDED'
@@ -62,8 +63,8 @@ export const storageFilesCreateDirectoryOp = {
   inspectInstruction,
 };
 
-async function runCreateDirectory(page, task, runtime, _poll, _evaluate, create, session, receipt, actionKey, uncertainCode, message) {
-  const result = await page.evaluate(`(${create.toString()})(${JSON.stringify(task)},${runtime.toString()},${session.toString()})`);
+async function runCreateDirectory(page, task, runtime, _poll, _evaluate, create, session, table, receipt, actionKey, uncertainCode, message) {
+  const result = await page.evaluate(`(${create.toString()})(${JSON.stringify(task)},${runtime.toString()},${session.toString()},${table.toString()})`);
   if (result.verified) {
     return receipt(task, {actionKey, status: 'SUCCEEDED', effectPossible: result.submitted,
       output: {path: task.path, parent: task.parent, created: result.submitted}});
@@ -74,51 +75,17 @@ async function runCreateDirectory(page, task, runtime, _poll, _evaluate, create,
     message: result.submitted ? message : result.reason});
 }
 
-async function createDirectoryInFiles(task, runtime, session) {
+async function createDirectoryInFiles(task, runtime, session, table) {
   const rt = runtime(task);
   const {parent, path, name} = task;
-  const {need, one, all, inside, native, control, text, readCompleteStoreRows, classifyOverlays} = rt;
+  const {need, one, all, inside, native, control, text, classifyOverlays} = rt;
   const {guard: guardSession, prep, main, conn} = session(rt, task);
-  const card = main?.Items?.Workspace?.getActiveTab?.();
-  const form = card?.Controller?.FController;
-  const root = form?.FView?.el?.dom;
-  const prefix = root?.getAttribute?.('data-tid');
+  const {guard, root, prefix, store, contents: readContents} = table(rt, main, parent, guardSession);
   const end = task.deadline - 1200;
   let before, storage, prompt, attempted = false, submitted = false, cancelAttempted = false;
 
-  function guard() {
-    guardSession();
-    need(main.Items.Workspace.getActiveTab() === card && card.tab?.el?.dom?.classList.contains('x-tab-active')
-      && card.Controller?.FController === form && form.constructor?.name === 'FileStorageForm'
-      && form.FView?.el?.dom === root && rt.visible(root) && /^MF;TF(?:-\d+)?;FileStorageForm$/.test(prefix)
-      && form.FFileSenderManager?.CurrentDirectory === parent + '/', 'Open the exact parent in the active Files tab');
-  }
-
   function contents({waiting = false} = {}) {
-    guard();
-    const grid = inside(root, prefix + ';pnlFileStorage;tbl');
-    const store = native(grid)?.getStore?.();
-    need(store?.$className === 'bg.filedialog.FileStore', 'The Files table is unavailable');
-    if (waiting && store.isLoading?.() === true) return null;
-    const {complete, items} = readCompleteStoreRows(store, {maxItems: 10_000});
-    need(complete && store.isLoading?.() === false && items.length === store.getTotalCount?.()
-      && store.isFiltered?.() === false, 'The Files table is incomplete');
-    const names = new Set();
-    const rows = [];
-    for (const record of items) {
-      const row = record?.data;
-      need(record?.isModel === true && typeof row?.FileName === 'string'
-        && [0, 1, 2].includes(row.Type) && !names.has(row.FileName), 'An entry cannot be identified in the Files table');
-      names.add(row.FileName);
-      if (row.Type === 2) {
-        need(row.FileName === '..', 'Unexpected parent entry');
-        continue;
-      }
-      need(row.FileName && !/[\/\\]/.test(row.FileName)
-        && row.FilePath === parent + '/' + row.FileName, 'A Files entry belongs to a different directory');
-      rows.push([row.FileName, row.Type, row.Size, row.Time, row.ReadOnly]);
-    }
-    return rows;
+    return readContents(waiting)?.map(({data: row}) => [row.FileName, row.Type, row.Size, row.Time, row.ReadOnly]);
   }
 
   function inventory(rows) {
@@ -175,6 +142,8 @@ async function createDirectoryInFiles(task, runtime, session) {
 
   try {
     before = contents();
+    const generation = store().loadCount;
+    need(Number.isSafeInteger(generation) && generation > 0, 'The Files load generation is unavailable');
     need(quiet(), 'Another Studio dialog, menu or loading mask is active');
     storage = await conn.Session.get_FileStorage();
     const existing = await serverPath();
@@ -229,7 +198,7 @@ async function createDirectoryInFiles(task, runtime, session) {
           && foreignDialogs.every(el => el.closest('.x-hidden-offsets')), 'Studio reported an unconfirmed creation');
         return null;
       }
-      if (!rows || !rows.some(row => row[0] === name)) return null;
+      if (!rows || !(store().loadCount > generation) || !rows.some(row => row[0] === name)) return null;
       need(rows.some(row => row[0] === name && row[1] === 1)
         && inventory(rows.filter(row => row[0] !== name)) === inventory(before),
         'The settled Files inventory differs from the requested addition');
@@ -250,10 +219,9 @@ async function createDirectoryInFiles(task, runtime, session) {
         }
         // Read back both paths even after an error. An absent path after a
         // submitted gesture is insufficient to rule out a delayed write.
-        const after = await serverPath();
+        await serverPath();
         const finalRows = contents();
-        clean = quiet() && (!submitted || after.directory && !after.file
-          && finalRows.some(row => row[0] === name && row[1] === 1));
+        clean = !submitted && quiet() && inventory(finalRows) === inventory(before);
       } catch {
         clean = false;
       }

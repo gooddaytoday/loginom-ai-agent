@@ -53,6 +53,8 @@ import {collaborationWorkspaceOp} from './collaboration-workspace.mjs';
 import {scenarioInsertAutolinkOp} from './scenario-insert-autolink.mjs';
 import {derivedComponentOp} from './derived-component.mjs';
 import {scenarioPreviewOp} from './scenario-preview.mjs';
+import {storageFilesZipOp} from './storage-files-zip.mjs';
+import {storageFilesRenameOp, storageFilesMoveOp, storageFilesDeleteOp} from './storage-files-mutate.mjs';
 import {storageFilesCreateDirectoryOp} from './storage-files.mjs';
 import {storageFilesCopyToOp} from './storage-files-copy.mjs';
 import {previewPanelOp} from './preview-panel.mjs';
@@ -126,6 +128,10 @@ export const STUDIO_OPS = Object.freeze([
   scenarioInsertAutolinkOp,
   derivedComponentOp,
   scenarioPreviewOp,
+  storageFilesZipOp,
+  storageFilesRenameOp,
+  storageFilesMoveOp,
+  storageFilesDeleteOp,
   storageFilesCreateDirectoryOp,
   storageFilesCopyToOp,
   previewPanelOp,
