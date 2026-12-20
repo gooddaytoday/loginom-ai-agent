@@ -187,7 +187,10 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
   });
   const finish = async details => {
     if (q.return_to_scenario && navigated && !returned) await graph();
-    if (details.refusal) return result(changed ? 'AMBIGUOUS' : 'NOT_APPLIED', details.refusal, {}, !changed);
+    if (details.refusal) {
+      const pending = changed || draftPending;
+      return result(pending ? 'AMBIGUOUS' : 'NOT_APPLIED', details.refusal, {}, !pending);
+    }
     return bound(result('SUCCEEDED', null, {
       document_id, workflow_id, node_id, output_port, action, returned_to_scenario: returned, details,
     }), output => trim(output, trimView), budget);
@@ -248,12 +251,19 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
     if (action.startsWith('report_')) {
       const cancelled = Symbol('cancelled report change');
       let beforeReport;
+      let createGroupPoint;
+      const mouseReport = async (point, options) => {
+        if (createGroupPoint && point === createGroupPoint) {
+          draftPending = true;
+          createGroupPoint = null;
+        }
+        await mouse(point, options);
+      };
       const clickReport = async (step, arg, options) => {
         const point = await wait(step, arg);
-        if (q.decision === 'cancel' && (
-          action === 'report_add' && step === 'report_group_prompt'
-          || action === 'report_delete' && step === 'report_command' && arg === 'btnDelete'
-        )) draftPending = true;
+        if (q.decision === 'cancel' && action === 'report_delete' && step === 'report_command' && arg === 'btnDelete') {
+          draftPending = true;
+        }
         await mouse(point, options);
       };
       const waitReport = async (step, arg) => {
@@ -264,6 +274,9 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
           throw cancelled;
         }
         const value = await wait(step, arg);
+        if (action === 'report_add' && q.decision === 'cancel' && step === 'report_add_item') {
+          createGroupPoint = arg?.name === 'Создать группу...' && value?.point ? value.point : null;
+        }
         if (step === 'report_inventory' && !value.refusal && ['report_delete', 'report_reload'].includes(action)) {
           beforeReport = await local('report_state');
         }
@@ -299,7 +312,7 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
         if (original.refusal) return original;
         return {cards: original.matches.map(view_guid => ({view_guid}))};
       };
-      const ui = {read, wait: waitReport, mouse, click: clickReport, mutate: mutateReport, source, graph,
+      const ui = {read, wait: waitReport, mouse: mouseReport, click: clickReport, mutate: mutateReport, source, graph,
         openViews: action === 'report_delete' ? reopenReportSource : openViews, boundListing,
         markEffect, effect: () => changed, clearEffect: () => { changed = false; }};
       try {
@@ -325,9 +338,10 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
     const nativeAll = all && ids.length === before.cards.length;
     if (!nativeAll) await select(ids);
     if (action === 'card_rename') {
-      await click('button_point', 'btnRename');
-      await wait('rename_field');
+      const renamePoint = await wait('button_point', 'btnRename');
       draftPending = true;
+      await mouse(renamePoint);
+      await wait('rename_field');
       await page.keyboard.press('ControlOrMeta+a');
       await page.keyboard.insertText(q.name);
       const apply = q.decision !== 'cancel';

@@ -885,10 +885,12 @@ test('reports no effect if the histogram input is unavailable before editing', a
 });
 
 test('reports the verified outcome of cancelling a Statistics rename', async t => {
-  for (const [label, expectedStatus] of [
-    ['editor stays open', 'AMBIGUOUS'],
+  for (const [label, expectedStatus, failedStage] of [
+    ['editor opens without a usable input', 'AMBIGUOUS', 'rename_field'],
+    ['editor stays open', 'AMBIGUOUS', 'report_statistics_delta'],
     ['editor is closed and the original name is restored', 'SUCCEEDED'],
     ['card is missing before editing', 'NOT_APPLIED'],
+    ['rename button is unavailable', 'NOT_APPLIED', 'button_point'],
   ]) {
     await t.test(label, async () => {
       const fixture = statisticsFixture();
@@ -901,29 +903,37 @@ test('reports the verified outcome of cancelling a Statistics rename', async t =
       });
       let editor;
       let draft;
-      add(dom(views.FView), prefix + ';btnRename', {}, () => {
+      const rename = add(dom(views.FView), prefix + ';btnRename', {}, () => {
         editor = dom(add(dom(card.FView), prefix + ';ViewerCard;fldDisplayName'));
         editor.querySelector = selector => editor.querySelectorAll(selector)[0] ?? null;
+        if (failedStage === 'rename_field') return;
         const input = ui.addElement(editor, 'input');
         input.rect = editor.rect;
         input.focus = () => {};
       });
+      if (failedStage === 'button_point') dom(rename).remove();
       page.keyboard = {
         async insertText(text) { draft = text; },
         async press(key) {
           if (key === 'Escape' && expectedStatus === 'SUCCEEDED') editor.remove();
         },
       };
-      const missing = expectedStatus === 'NOT_APPLIED';
+      const missing = expectedStatus === 'NOT_APPLIED' && !failedStage;
       const result = await fixture.manage({
         action: 'card_rename', decision: 'cancel', name: 'Temporary', return_to_scenario: false,
         ...(missing && {view_guid: '33333333-3333-3333-3333-333333333333'}),
       });
-      assert.equal(draft, missing ? undefined : 'Temporary', JSON.stringify(result.error));
+      const clickedRename = expectedStatus !== 'NOT_APPLIED';
+      assert.equal(fixture.gestures.includes(prefix + ';btnRename'), clickedRename);
+      assert.equal(Boolean(editor && dom(card.FView).contains(editor)), expectedStatus === 'AMBIGUOUS');
+      assert.equal(draft, clickedRename && failedStage !== 'rename_field' ? 'Temporary' : undefined,
+        JSON.stringify(result.error));
+      if (failedStage) assert.match(result.error?.message, new RegExp('stage=' + failedStage + '\\)'));
       assert.equal(result.status, expectedStatus, JSON.stringify(result.error));
       assert.equal(result.effect_possible, expectedStatus === 'AMBIGUOUS');
       assert.equal(result.cleanup_complete, expectedStatus !== 'AMBIGUOUS');
       if (missing) assert.equal(result.error.code, 'VISUALIZER_CARD_NOT_FOUND');
+      if (failedStage === 'button_point') assert.equal(result.error.code, 'VISUALIZER_PREFLIGHT');
       if (expectedStatus === 'AMBIGUOUS') assert.equal(result.error.code, 'STATISTICS_MANAGE_UNCONFIRMED');
       if (expectedStatus === 'SUCCEEDED') {
         assert.equal(result.output.details.outcome, 'cancelled');
@@ -989,44 +999,67 @@ for (const [action, button, prompt] of [
   });
 }
 
-test('reports uncertain report group cancellation when the name prompt stays open', async () => {
-  const fixture = statisticsFixture();
-  const {ui, add, dom, views, page} = fixture;
-  const prefix = 'MF;TF-1;ViewsForm';
-  const card = views.FViewDescList[viewGuid].ViewerCard;
-  Object.assign(card, {FId: viewGuid, FDisplayName: 'Statistics'});
-  add(dom(card.FView), prefix + ';ViewerCard;dspViewerDisplayName', {}, () => {
-    dom(card.FView).classList.add('bg-visualizers-card-selected');
-  });
-  const addReports = add(dom(views.FView), prefix + ';btnAddToReports');
-  views.Items.btnAddToReports = addReports;
-  addReports.showMenu = () => {
-    const menu = dom(add(ui.document.body, 'MF;mn'));
-    menu.className = 'x-menu';
-    const create = add(menu, 'MF;mn;createGroup', {text: 'Создать группу...'}, () => {
-      menu.remove();
-      const dialog = ui.addElement(ui.document.body, 'div', {tid: 'msgbox',
-        className: 'x-window x-message-box', text: 'Создание группы'});
-      const holder = dom(add(dialog, 'msgbox;cnt;cnt;txt'));
-      const input = ui.addElement(holder, 'input');
-      input.rect = holder.rect;
-      holder.querySelector = selector => holder.querySelectorAll(selector)[0] ?? null;
-      add(dialog, 'msgbox;tlb;cancel');
+test('reports the verified outcome of cancelling a Statistics report group', async t => {
+  for (const [label, expectedStatus, failedStage] of [
+    ['dialog opens without a usable input', 'AMBIGUOUS', 'report_group_prompt'],
+    ['dialog stays open', 'AMBIGUOUS', 'report_statistics_delta'],
+    ['dialog closes on Cancel', 'SUCCEEDED'],
+    ['create group command is unavailable', 'NOT_APPLIED', 'report_add_item'],
+  ]) {
+    await t.test(label, async () => {
+      const fixture = statisticsFixture();
+      const {ui, add, dom, views, page} = fixture;
+      const prefix = 'MF;TF-1;ViewsForm';
+      const card = views.FViewDescList[viewGuid].ViewerCard;
+      Object.assign(card, {FId: viewGuid, FDisplayName: 'Statistics'});
+      add(dom(card.FView), prefix + ';ViewerCard;dspViewerDisplayName', {}, () => {
+        dom(card.FView).classList.add('bg-visualizers-card-selected');
+      });
+      const addReports = add(dom(views.FView), prefix + ';btnAddToReports');
+      views.Items.btnAddToReports = addReports;
+      let dialog;
+      addReports.showMenu = () => {
+        const menu = dom(add(ui.document.body, 'MF;mn'));
+        menu.className = 'x-menu';
+        const items = [];
+        if (failedStage !== 'report_add_item') {
+          items.push(add(menu, 'MF;mn;createGroup', {text: 'Создать группу...'}, () => {
+            menu.remove();
+            dialog = ui.addElement(ui.document.body, 'div', {tid: 'msgbox',
+              className: 'x-window x-message-box', text: 'Создание группы'});
+            const holder = dom(add(dialog, 'msgbox;cnt;cnt;txt'));
+            holder.querySelector = selector => holder.querySelectorAll(selector)[0] ?? null;
+            if (failedStage !== 'report_group_prompt') {
+              const input = ui.addElement(holder, 'input');
+              input.rect = holder.rect;
+            }
+            add(dialog, 'msgbox;tlb;cancel', {}, () => {
+              if (!failedStage) dialog.remove();
+            });
+          }));
+        }
+        addReports.menu = {el: {dom: menu}, items: {items}};
+      };
+      let draft;
+      page.keyboard = {async press() {}, async insertText(text) { draft = text; }};
+      const result = await fixture.manage({
+        action: 'report_add', create_group: true, group_path: ['Temporary'], decision: 'cancel', return_to_scenario: false,
+      });
+      const clickedCreate = expectedStatus !== 'NOT_APPLIED';
+      const clickedCancel = clickedCreate && failedStage !== 'report_group_prompt';
+      assert.equal(fixture.gestures.includes('MF;mn;createGroup'), clickedCreate);
+      assert.equal(fixture.gestures.includes('msgbox;tlb;cancel'), clickedCancel);
+      assert.equal(Boolean(dialog && ui.document.body.contains(dialog)), expectedStatus === 'AMBIGUOUS');
+      assert.equal(draft, clickedCancel ? 'Temporary' : undefined, JSON.stringify(result.error));
+      if (failedStage) assert.match(result.error?.message, new RegExp('stage=' + failedStage + '\\)'));
+      assert.equal(result.status, expectedStatus, JSON.stringify(result.error));
+      assert.equal(result.effect_possible, expectedStatus === 'AMBIGUOUS');
+      assert.equal(result.cleanup_complete, expectedStatus !== 'AMBIGUOUS');
+      if (expectedStatus === 'AMBIGUOUS') assert.equal(result.error.code, 'STATISTICS_MANAGE_UNCONFIRMED');
+      if (expectedStatus === 'NOT_APPLIED') assert.equal(result.error.code, 'VISUALIZER_PREFLIGHT');
+      if (expectedStatus === 'SUCCEEDED') assert.equal(result.output.details.outcome, 'cancelled');
     });
-    addReports.menu = {el: {dom: menu}, items: {items: [create]}};
-  };
-  let draft;
-  page.keyboard = {async press() {}, async insertText(text) { draft = text; }};
-  const result = await fixture.manage({
-    action: 'report_add', create_group: true, group_path: ['Temporary'], decision: 'cancel', return_to_scenario: false,
-  });
-  assert.equal(draft, 'Temporary', JSON.stringify(result.error));
-  assert.equal(fixture.gestures.at(-1), 'msgbox;tlb;cancel');
-  assert.match(result.error?.message, /stage=report_statistics_delta\)/);
-  assert.equal(result.status, 'AMBIGUOUS');
-  assert.equal(result.error.code, 'STATISTICS_MANAGE_UNCONFIRMED');
-  assert.equal(result.effect_possible, true);
-  assert.equal(result.cleanup_complete, false);
+  }
 });
 
 test('refuses incomplete matrix evidence and never returns a short final page', async () => {
