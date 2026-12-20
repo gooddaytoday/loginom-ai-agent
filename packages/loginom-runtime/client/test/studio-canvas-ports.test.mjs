@@ -87,7 +87,7 @@ test('SCNC-93,116 reports the count preference and the rendered autosync marker 
   assert.equal(result.output.ports[0].autosync_off_marker, true);
 });
 
-test('SCNC-89 switches the reference-layer button without changing a data edge', async () => {
+function serviceLayerFixture(afterClick = () => {}) {
   const ui = fixture();
   const output = ui.addPort('source', 'out', 'Output_Data-0', 1, 1);
   ui.link('edge', output, ui.addPort('consumer', 'in', 'Input_Data-0', 0, 1));
@@ -103,11 +103,18 @@ test('SCNC-89 switches the reference-layer button without changing a data edge',
     assert.equal(ui.document.elementFromPoint(x, y), button);
     native.pressed = true;
     clicks++;
+    afterClick();
   } };
-  const result = await ui.run('dock_canvas_ports_service_visibility', { layer: 'references', enabled: true });
+  const toggle = () => ui.run('dock_canvas_ports_service_visibility', { layer: 'references', enabled: true });
+  return { ...ui, toggle, clicks: () => clicks };
+}
+
+test('SCNC-89 switches the reference-layer button without changing a data edge', async () => {
+  const ui = serviceLayerFixture();
+  const result = await ui.toggle();
   assert.equal(result.status, 'SUCCEEDED');
   assert.equal(result.output.enabled, true);
-  assert.equal(clicks, 1);
+  assert.equal(ui.clicks(), 1);
 });
 
 test('SCNC-74,95 inspects the connected table input and returns to the same graph', async () => {
@@ -233,6 +240,25 @@ function addServiceLink(ui, kind) {
   }
   return link;
 }
+
+async function assertServiceInventory(kind, subtype) {
+  const ui = fixture({ readOnly: true });
+  const link = addServiceLink(ui, kind);
+  if (kind === 'inheritance') ui.globals.mx = { link: { InheritanceLink: link.constructor } };
+  const result = await ui.run('dock_canvas_ports_read');
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.links, [{
+    link_id: 'service', source_node_id: 'base', source_port_id: 'service-out',
+    target_node_id: 'derived', target_port_id: 'service-in',
+  }]);
+  assert.deepEqual(result.output.ports.map(({ node_id, port_id, direction, subtype }) =>
+    [node_id, port_id, direction, subtype]), [
+    ['base', 'service-out', 'output', subtype], ['derived', 'service-in', 'input', subtype],
+  ]);
+}
+
+test('SCNC-86 reads both order endpoints outside FPorts', () => assertServiceInventory('order', 9));
+test('SCNC-89 reads both inheritance endpoints by their cell owners', () => assertServiceInventory('inheritance', 0));
 
 for (const kind of ['order', 'inheritance']) {
   for (const tree of [false, true]) {
@@ -1153,7 +1179,7 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
   return { ...ui, gestures };
 }
 
-test('SCNC-80 clicks Output_Add once and confirms one new native table output', async () => {
+function addOutputFixture(afterClick = () => {}) {
   const ui = fixture();
   const first = ui.addPort('script', 'first', 'Output_Data-0', 1, 1);
   first.parent.FLocked = false;
@@ -1170,18 +1196,103 @@ test('SCNC-80 clicks Output_Add once and confirms one new native table output', 
     const newPort = ui.addPort('script', 'added', 'Output_Data-1', 1, 1);
     newPort.data = {};
     graph.view.getState(newPort.FCell).shape.node.rect.x += 60;
+    afterClick();
   } };
   const args = { node_id: 'script', expected_output_count: 1 };
-  const result = await ui.run('dock_canvas_ports_add_output', args);
+  const addOutput = fields => ui.run('dock_canvas_ports_add_output', { ...args, ...fields });
+  return { ...ui, addOutput, clicks: () => clicks };
+}
+
+test('SCNC-80 clicks Output_Add once and confirms one new native table output', async () => {
+  const ui = addOutputFixture();
+  const result = await ui.addOutput();
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.port_id, 'added');
   assert.equal(result.output.suffix, 'Output_Data-1');
   assert.equal(result.output.package_saved, false);
-  assert.deepEqual(await ui.run('dock_canvas_ports_add_output', args), result);
-  const stale = await ui.run('dock_canvas_ports_add_output', { ...args, operation_id: 'stale-add' });
+  assert.deepEqual(await ui.addOutput(), result);
+  const stale = await ui.addOutput({ operation_id: 'stale-add' });
   assert.equal(stale.status, 'NOT_APPLIED');
-  assert.equal(clicks, 1);
+  assert.equal(ui.clicks(), 1);
 });
+
+for (const kind of ['order', 'inheritance']) {
+  test(`SCNC-89 switches the layer with a valid ${kind} link`, async () => {
+    const ui = serviceLayerFixture();
+    addServiceLink(ui, kind);
+    const before = await ui.run('dock_canvas_ports_read', { operation_id: 'before' });
+    assert.equal(before.status, 'SUCCEEDED');
+    const result = await ui.toggle();
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.enabled, true);
+    assert.equal(result.output.package_saved, false);
+    assert.equal(ui.clicks(), 1);
+    const after = await ui.run('dock_canvas_ports_read', { operation_id: 'after' });
+    assert.equal(after.status, 'SUCCEEDED');
+    assert.deepEqual(after.output, before.output);
+  });
+
+  test(`SCNC-80 adds one output with a valid ${kind} link`, async () => {
+    const ui = addOutputFixture();
+    addServiceLink(ui, kind);
+    ui.link('data', ui.addPort('source', 'out', 'Output_Data-0', 1, 1),
+      ui.addPort('consumer', 'in', 'Input_Data-0', 0, 1));
+    const before = await ui.run('dock_canvas_ports_read', { operation_id: 'before' });
+    assert.equal(before.status, 'SUCCEEDED');
+    const result = await ui.addOutput();
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.port_id, 'added');
+    assert.equal(result.output.package_saved, false);
+    assert.equal(ui.clicks(), 1);
+    const after = await ui.run('dock_canvas_ports_read', { operation_id: 'after' });
+    assert.equal(after.status, 'SUCCEEDED');
+    assert.deepEqual(after.output.links, before.output.links);
+    assert.equal(after.output.ports.length, before.output.ports.length + 1);
+    assert.deepEqual(after.output.ports.filter(port => port.port_id !== 'added'), before.output.ports);
+  });
+}
+
+for (const [operation, create, invoke] of [
+  ['layer toggle', serviceLayerFixture, ui => ui.toggle()],
+  ['Output_Add', addOutputFixture, ui => ui.addOutput()],
+]) {
+  for (const [defect, kind, corrupt] of [
+    ['foreign order owner', 'order', (_, link) => { link.FSourcePort.parent = { ...link.FSourcePort.parent }; }],
+    ['unknown inheritance port', 'inheritance', (_, link) => { Object.setPrototypeOf(link.FTargetPort, {}); }],
+    ['ambiguous inheritance owner cell', 'inheritance', (ui, link) => {
+      const { FNodes } = ui.controller.FController.FDiagram;
+      FNodes.FCollection.push({
+        FGuid: 'ambiguous', FPorts: [], FCell: link.FTargetPort.FCell.parent,
+      });
+    }],
+  ]) {
+    test(`${operation} refuses ${defect} before any click`, async () => {
+      const ui = create();
+      corrupt(ui, addServiceLink(ui, kind));
+      const result = await invoke(ui);
+      assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+      assert.equal(result.effect_possible, false);
+      assert.equal(ui.clicks(), 0);
+    });
+  }
+
+  for (const [kind, endpoint] of [['order', 'FSourcePort'], ['inheritance', 'FTargetPort']]) {
+    test(`${operation} reports AMBIGUOUS after replacement of ${kind} ${endpoint}`, async () => {
+      const ui = create(() => {
+        const port = link[endpoint];
+        const replacement = Object.assign(Object.create(Object.getPrototypeOf(port)), port);
+        link[endpoint] = replacement;
+        if (kind === 'order') port.parent.FOrderOutputPort = replacement;
+      });
+      const link = addServiceLink(ui, kind);
+      const result = await invoke(ui);
+      assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+      assert.equal(result.effect_possible, true);
+      assert.deepEqual(await invoke(ui), result);
+      assert.equal(ui.clicks(), 1);
+    });
+  }
+}
 
 for (const scenario of ['own hit', 'foreign hit', 'ambiguous hit', 'changed prior binding']) {
   test(`SCNC-80 alternate SVG with ${scenario}`, async () => {

@@ -129,12 +129,13 @@ async function runAddOutput(page, task, runtime, poll, evaluate, surface, receip
     const added = await poll(page, task.deadline, async () => {
       const after = await observe('verify');
       if (!after) return null;
+      if (!same(after.links, before.links) || !same(after.nodes, before.nodes))
+        throw Error('Unexpected canvas change after Output_Add');
       const newPorts = after.ports.filter(port => !before.ports.some(previous => same(port, previous)));
       if (!newPorts.length) return null;
       const [port] = newPorts;
       if (newPorts.length !== 1 || !after.outputs.some(candidate => same(candidate, port))
-        || !same(after.ports.filter(candidate => !same(candidate, port)), before.ports)
-        || !same(after.links, before.links) || !same(after.nodes, before.nodes))
+        || !same(after.ports.filter(candidate => !same(candidate, port)), before.ports))
         throw Error('Unexpected canvas change after Output_Add');
       return port;
     }, { label: 'exactly one new table output' });
@@ -151,18 +152,19 @@ async function runAddOutput(page, task, runtime, poll, evaluate, surface, receip
 
 async function runServiceVisibility(page, task, runtime, poll, evaluate, surface, receipt, actionKey) {
   const { parameters } = task;
-  const observe = () => evaluate(page, task, runtime, surface, { layer: parameters.layer });
+  const observe = phase => evaluate(page, task, runtime, surface,
+    { layer: { name: parameters.layer, operationId: task.operationId, phase } });
   let attempted = false;
   try {
-    const before = await poll(page, task.deadline, observe, { label: 'service layer toggle' });
+    const before = await poll(page, task.deadline, () => observe('bind'), { label: 'service layer toggle' });
     if (before.pressed !== parameters.enabled) {
       if (!before.point) throw Error('The service layer toggle is out of reach');
-      const current = await observe();
+      const current = await observe('verify');
       if (JSON.stringify(current) !== JSON.stringify(before)) throw Error('The canvas changed before the click');
       attempted = true;
       await page.mouse.click(current.point.x, current.point.y);
       await poll(page, task.deadline, async () => {
-        const after = await observe();
+        const after = await observe('verify');
         if (!after) return null;
         if (JSON.stringify(after.links) !== JSON.stringify(before.links)
           || JSON.stringify(after.ports) !== JSON.stringify(before.ports))
@@ -177,6 +179,8 @@ async function runServiceVisibility(page, task, runtime, poll, evaluate, surface
       code: attempted ? 'CANVAS_SERVICE_VISIBILITY_UNCONFIRMED' : 'CANVAS_SERVICE_VISIBILITY_UNAVAILABLE',
       message: 'Studio did not verify the requested service layer state.',
     });
+  } finally {
+    await observe('release').catch(() => undefined);
   }
 }
 
@@ -196,8 +200,9 @@ async function runCanvasPortsRead(page, task, runtime, poll, evaluate, surface, 
 async function canvasPortsSurface(rt, { layer, addOutput } = {}) {
   const { need, requireSession, exact, one, visible, classifyOverlays } = rt;
   const { prefix, model, app, prep } = requireSession({ writable: Boolean(layer || addOutput) });
-  const bindings = addOutput && (prep.canvasAddOutputs ??= new Map());
-  if (addOutput?.phase === 'release') return bindings.delete(addOutput.operationId);
+  const mutation = addOutput ?? layer;
+  const bindings = mutation && (prep.canvasPortBindings ??= new Map());
+  if (mutation?.phase === 'release') return bindings.delete(mutation.operationId);
   const diagram = model?.FDiagram;
   const graph = diagram?.FmxGraph;
   const root = one(exact(prefix + ';ModelForm;cmpDiagram'), 'active scenario canvas');
@@ -229,47 +234,84 @@ async function canvasPortsSurface(rt, { layer, addOutput } = {}) {
   const validId = value => typeof value === 'string' && /^[A-Za-z0-9_.:{}-]{1,128}$/.test(value);
   const knownNodes = new Set();
   const knownPorts = new Map();
-  const ports = nodes.flatMap(node => {
+  const portIdsByNode = new Map();
+  const portCells = new Set();
+  const ports = [];
+  const registerPort = (node, port, type, subtype) => {
+    const cell = port.FCell;
+    const portIds = portIdsByNode.get(node);
+    const portId = subtype === 10 && !port.FGuid ? null : port.FGuid;
+    need((portId === null || validId(portId) && !portIds.has(portId)) && [0, 1].includes(type)
+      && Number.isInteger(subtype) && subtype >= 0 && !knownPorts.has(port)
+      && cell && cell.parent === node.FCell && !portCells.has(cell), 'Invalid socket identity');
+    if (portId !== null) portIds.add(portId);
+    portCells.add(cell);
+    const drawing = graph.view.getState(cell)?.shape?.node;
+    const drawn = root.contains(drawing ?? null) && visible(drawing);
+    const token = drawn ? drawing.getAttribute('data-tid')?.split(';').at(-1) : null;
+    const suffix = token?.startsWith(type === 1 ? 'Output_' : 'Input_') && token.length <= 80 ? token : null;
+    const labelCell = port.Label?.FCell;
+    const label = labelCell && graph.view.getState(labelCell)?.text?.node;
+    const countText = type === 1 && [1, 3].includes(subtype) && drawn
+      && root.contains(label ?? null) && visible(label) ? label.textContent.trim() : '';
+    const count = /^(?:[0-9]+|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+)$/.test(countText)
+      ? Number(countText.replace(/\s/g, '')) : null;
+    const images = drawn ? [drawing, ...drawing.querySelectorAll('image')]
+      .filter(el => el.tagName?.toLowerCase() === 'image' && visible(el)) : [];
+    const imageHref = images.length === 1
+      ? images[0].getAttribute('href') ?? images[0].getAttribute('xlink:href') : null;
+    const marker = imageHref ? /_no_automapping\.svg(?:[?#]|$)/.test(imageHref) : null;
+    const entry = {
+      node_id: node.FGuid, port_id: portId, direction: type === 1 ? 'output' : 'input',
+      subtype, suffix, visible: drawn, count: Number.isSafeInteger(count) ? count : null,
+      autosync_off_marker: marker,
+    };
+    knownPorts.set(port, entry);
+    ports.push(entry);
+    need(ports.length <= 800, 'The port inventory exceeds the operation limit');
+    return entry;
+  };
+  for (const node of nodes) {
     need(validId(node.FGuid) && !knownNodes.has(node.FGuid) && Array.isArray(node.FPorts), 'Invalid node identity');
     knownNodes.add(node.FGuid);
-    const portIds = new Set();
-    return node.FPorts.flatMap(group => group.FCollection.map(port => {
-      const { FType: type, FSubType: subtype, FCell: cell } = port;
-      const portId = subtype === 10 && !port.FGuid ? null : port.FGuid;
-      need((portId === null || validId(portId) && !portIds.has(portId)) && [0, 1].includes(type)
-        && Number.isInteger(subtype) && subtype >= 0 && !knownPorts.has(port)
-        && cell && port.parent === node && cell.parent === node.FCell, 'Invalid socket identity');
-      if (portId !== null) portIds.add(portId);
-      const drawing = graph.view.getState(cell)?.shape?.node;
-      const drawn = root.contains(drawing ?? null) && visible(drawing);
-      const token = drawn ? drawing.getAttribute('data-tid')?.split(';').at(-1) : null;
-      const suffix = token?.startsWith(type === 1 ? 'Output_' : 'Input_') && token.length <= 80 ? token : null;
-      const labelCell = port.Label?.FCell;
-      const label = labelCell && graph.view.getState(labelCell)?.text?.node;
-      const countText = type === 1 && [1, 3].includes(subtype) && drawn
-        && root.contains(label ?? null) && visible(label) ? label.textContent.trim() : '';
-      const count = /^(?:[0-9]+|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+)$/.test(countText)
-        ? Number(countText.replace(/\s/g, '')) : null;
-      const images = drawn ? [drawing, ...drawing.querySelectorAll('image')]
-        .filter(el => el.tagName?.toLowerCase() === 'image' && visible(el)) : [];
-      const imageHref = images.length === 1
-        ? images[0].getAttribute('href') ?? images[0].getAttribute('xlink:href') : null;
-      const marker = imageHref ? /_no_automapping\.svg(?:[?#]|$)/.test(imageHref) : null;
-      const entry = {
-        node_id: node.FGuid, port_id: portId, direction: type === 1 ? 'output' : 'input',
-        subtype, suffix, visible: drawn, count: Number.isSafeInteger(count) ? count : null,
-        autosync_off_marker: marker,
-      };
-      knownPorts.set(port, entry);
-      return entry;
-    }));
-  });
-  need(ports.length <= 800, 'The port inventory exceeds the operation limit');
+    portIdsByNode.set(node, new Set());
+    for (const group of node.FPorts) {
+      for (const port of group.FCollection) {
+        need(port.parent === node, 'Invalid socket identity');
+        registerPort(node, port, port.FType, port.FSubType);
+      }
+    }
+  }
+  const nodeCells = new Map(nodes.map(node => [node.FCell, node]));
+  const InheritanceLink = globalThis.mx?.link?.InheritanceLink;
+  const linkPort = (port, type, kind) => {
+    if (kind === 'inheritance') {
+      const ownerCell = port?.FCell?.parent;
+      const owner = nodeCells.get(ownerCell);
+      need(port?.constructor?.name === 'InheritancePort' && ownerCell && owner
+        && nodeCells.size === nodes.length, 'Invalid inheritance endpoint');
+      // Inheritance ports have no socket subtype. Keep the numeric inventory field.
+      return knownPorts.get(port) ?? registerPort(owner, port, type, 0);
+    }
+    if (kind === 'regular') {
+      need(port?.constructor?.name !== 'InheritancePort', 'Invalid link identity');
+      return knownPorts.get(port);
+    }
+    const owner = port?.parent;
+    need(portIdsByNode.has(owner) && port.FType === type && port.FSubType === 9 && port.data
+      && (type === 1 ? owner.FOrderOutputPort === port && port.IsSource
+        : owner.FOrderInputPort === port && port.IsTarget), 'Invalid order endpoint');
+    return knownPorts.get(port) ?? registerPort(owner, port, type, 9);
+  };
   const linkIds = new Set();
   const edges = links.map(link => {
     const { FCell: cell, FSourcePort: source, FTargetPort: target, FGuid: linkId } = link;
-    const from = knownPorts.get(source);
-    const to = knownPorts.get(target);
+    const inheritance = typeof InheritanceLink === 'function'
+      ? link instanceof InheritanceLink : link.constructor?.name === 'InheritanceLink';
+    const kind = inheritance ? 'inheritance'
+      : source?.FSubType === 9 || target?.FSubType === 9 ? 'order' : 'regular';
+    const from = linkPort(source, 1, kind);
+    const to = linkPort(target, 0, kind);
     need(validId(linkId) && !linkIds.has(linkId) && from?.port_id && to?.port_id
       && from.direction === 'output' && to.direction === 'input'
       && cell && cell.source === source.FCell && cell.target === target.FCell
@@ -281,6 +323,21 @@ async function canvasPortsSurface(rt, { layer, addOutput } = {}) {
       target_node_id: to.node_id, target_port_id: to.port_id,
     };
   });
+  const nativeGraph = mutation && new Map([
+    [model, [diagram, graph]],
+    ...nodes.map(node => [node, [node.FGuid, node.FCell, node.data]]),
+    ...[...knownPorts].map(([port, info]) => [port, [
+      port.parent, port.FCell, port.FCell.parent, port.data, info.port_id, port.FType, port.FSubType, port.constructor,
+    ]]),
+    ...links.map(link => [link, [link.FGuid, link.FCell, link.FSourcePort, link.FTargetPort, link.constructor]]),
+  ]);
+  const bound = mutation && bindings.get(mutation.operationId);
+  if (mutation?.phase === 'verify') {
+    need(bound && [...bound.nativeGraph].every(([object, fields]) => {
+      const current = nativeGraph.get(object);
+      return current && fields.every((value, i) => value === current[i]);
+    }), 'A previous graph binding changed');
+  }
   if (addOutput) {
     const { phase, operationId, nodeId } = addOutput;
     const owner = nodes.find(node => node.FGuid === nodeId);
@@ -296,21 +353,8 @@ async function canvasPortsSurface(rt, { layer, addOutput } = {}) {
     const outputs = [...knownPorts].filter(([port, info]) => port.parent === owner && info.direction === 'output'
       && info.subtype === 1 && validId(info.port_id));
     const candidate = { model, graph, owner, data: owner.data, cell: slot[0].FCell, slotTid };
-    const native = new Map([
-      ...nodes.map(node => [node, [node.FCell, node.data]]),
-      ...[...knownPorts].map(([port, info]) => [port, [
-        port.parent, port.FCell, port.data, info.port_id, port.FType, port.FSubType,
-      ]]),
-      ...links.map(link => [link, [link.FCell, link.FSourcePort, link.FTargetPort]]),
-    ]);
-    if (phase === 'verify') {
-      const bound = bindings.get(operationId);
-      need(bound && Object.keys(candidate).every(key => candidate[key] === bound[key]), 'The output owner changed');
-      need([...bound.native].every(([object, fields]) => {
-        const current = native.get(object);
-        return current && fields.every((value, i) => value === current[i]);
-      }), 'A previous graph binding changed after Output_Add');
-    }
+    if (phase === 'verify')
+      need(Object.keys(candidate).every(key => candidate[key] === bound[key]), 'The output owner changed');
 
     const outputSuffix = /^Output_Data-\d+$/;
     for (const [port, info] of outputs) {
@@ -336,18 +380,21 @@ async function canvasPortsSurface(rt, { layer, addOutput } = {}) {
       one(exact(tid, root), 'table output identifier');
       info.suffix = tid.slice(ownerTid.length);
     }
-    if (phase === 'bind') bindings.set(operationId, { ...candidate, native });
+    if (phase === 'bind') bindings.set(operationId, { ...candidate, nativeGraph });
     const identity = ({ node_id, port_id, direction, subtype, suffix }) => ({ node_id, port_id, direction, subtype, suffix });
     return { point: phase === 'bind' ? rt.hitPoint(element) : null, ports: ports.map(identity),
       links: edges, nodes: [...knownNodes], outputs: outputs.map(([, port]) => identity(port)) };
   }
   if (layer) {
-    const name = layer === 'parents' ? 'btnShowDerivedNodes' : 'btnShowReferenceNodes';
+    const name = layer.name === 'parents' ? 'btnShowDerivedNodes' : 'btnShowReferenceNodes';
     const toolbar = one(exact(prefix + ';ModelForm;tlbModel'));
     const control = toolbar && rt.inside(toolbar, prefix + ';ModelForm;' + name);
     const component = rt.native(control);
     need(component && component === model.Items?.[name] && typeof component.pressed === 'boolean'
       && model.ReadOnly !== true, 'The service layer control is unavailable');
+    if (layer.phase === 'bind') bindings.set(layer.operationId, { component, nativeGraph });
+    else need(component === bound.component && nativeGraph.size === bound.nativeGraph.size,
+      'The service layer control or graph changed');
     return { ports, links: edges, pressed: component.pressed, point: rt.hitPoint(control) };
   }
   const setting = globalThis.bg?.UserStorage?.getItem?.('ShowItemCount');
