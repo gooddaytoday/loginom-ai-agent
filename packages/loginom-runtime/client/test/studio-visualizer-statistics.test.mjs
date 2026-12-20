@@ -197,9 +197,9 @@ test('confirms STAT-17 on the same card with the native filtered indicator rows'
   assert.equal(fixture.gestures.some(tid => /btnSave|Wizard/.test(tid)), false);
 });
 
-test('selects the field at the minimum before opening its histogram in rows mode', async () => {
+test('reads the cached Score histogram after selecting its minimum in rows mode', async () => {
   const fixture = transposedStatisticsFixture();
-  const {ui, add, dom, rowGrid, viewRoot, visibleRows, columns, position} = fixture;
+  const {ui, add, dom, base, rowGrid, viewRoot, visibleRows, columns, position} = fixture;
   const root = dom(viewRoot);
   const tid = root.getAttribute('data-tid') + ';';
   const scoreColumn = columns[2];
@@ -210,24 +210,42 @@ test('selects the field at the minimum before opening its histogram in rows mode
 
   const panel = add(root, tid + 'pnlSideHistogram');
   dom(panel).style.display = 'none';
+  const marks = ['до 0', '1', '2', '3', '4', '5', '6', '7', 'от 8'];
+  const frequencies = [0, 2, 0, 1, 0, 1, 0, 1, 0];
+  const bins = marks.map((Mark, Index) => ({data: {
+    Index, Mark, IsNull: Index === 0 || Index === 8,
+    Weight: frequencies[Index] / 2, CountOf: frequencies[Index], Percentage: frequencies[Index] * 20,
+  }}));
+  const buffered = {
+    isBufferedStore: true, isLoading: () => false, isLoaded: () => false,
+    getCount: () => bins.length, getTotalCount: () => bins.length,
+    rangeCached: (start, end) => start >= 0 && end < bins.length,
+    getAt: index => bins[index],
+  };
+  let store = ui.makeStore([], {loaded: false});
   const button = add(root, tid + 'btnShowHistogram', {pressed: false}, () => {
     button.pressed = true;
     dom(panel).style.display = '';
     dom(histogramGrid).style.display = '';
+    store = buffered;
   });
-  const bins = [{data: {Index: 0, Mark: '1', IsNull: false, Weight: 1, CountOf: 1, Percentage: 100}}];
-  const store = {...ui.makeStore(bins), getAt: index => bins[index]};
   const histogramGrid = add(dom(panel), tid + 'pnlSideHistogram;grdHistogram', {getStore: () => store});
+  Object.assign(base.Items, {pnlSideHistogram: panel, grdHistogram: histogramGrid, btnShowHistogram: button});
   dom(histogramGrid).style.display = 'none';
 
   assert.equal((await fixture.run({action: 'orient', orientation: 'rows'})).status, 'SUCCEEDED');
-  const result = await fixture.run({action: 'histogram', field: 'Score'});
+  position.column = columns[1];
+  const result = await fixture.run({action: 'histogram', field: 'Score', max_fields: 2, max_bins: 10});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
   assert.equal(result.output.view_guid, viewGuid);
+  assert.equal(result.output.port_guid, portGuid);
   assert.equal(result.output.matrix.selected_field, 'Score');
   assert.equal(result.output.histogram.status, 'ready');
   assert.equal(result.output.histogram.field, 'Score');
+  assert.equal(result.output.histogram.total, 9);
+  assert.equal(result.output.histogram.next_offset, null);
   assert.deepEqual(result.output.histogram.rows, bins.map(bin => bin.data));
+  assert.equal(result.output.package_saved, false);
   assert.deepEqual(fixture.gestures.slice(-2).map(tid => tid.split(';').at(-1)), ['Score_0', 'btnShowHistogram']);
 });
 
@@ -346,7 +364,7 @@ test('gets a late histogram page and preserves literal, empty, whitespace and NU
   }}));
   const histogramStore = {
     isBufferedStore: true, getTotalCount: () => 29, isLoading: () => false,
-    rangeCached: () => prefetched, isLoaded: () => true,
+    rangeCached: () => prefetched, isLoaded: () => false,
     getAt(index) {
       if (!prefetched) throw Error('PageMap asked for range which it does not have');
       return histogramRows[index - 25];

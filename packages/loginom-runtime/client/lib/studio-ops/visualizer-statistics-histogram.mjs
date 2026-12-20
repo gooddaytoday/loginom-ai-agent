@@ -168,7 +168,9 @@ export function statisticsHistogram(ctx, state) {
     if (offset > 0) return {refusal: 'STATISTICS_OFFSET_OUT_OF_RANGE'};
     return result(shown ? 'no_selection' : 'hidden');
   }
-  if (!panel || field !== own.target || !store || store.isLoading?.() || store.isLoaded?.() === false) return null;
+  if (!panel || field !== own.target || !store || store.isLoading?.()) return null;
+  // BufferedStore can have the requested page cached while isLoaded() is false.
+  if (!store.isBufferedStore && store.isLoaded?.() === false) return null;
   const total = store.getTotalCount?.();
   if (!Number.isSafeInteger(total) || total < 0 || !total && store.isLoaded?.() !== true) return null;
   if (own.field !== field && stale(own.before)) return null;
