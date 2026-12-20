@@ -165,6 +165,116 @@ test('SCNC-115 applies an explicit autosync setting and confirms the same assign
   assert.deepEqual(ui.gestures, ['open', 'autosync', 'done', 'open', 'close']);
 });
 
+function mappingGraphFixture(options) {
+  const ui = mappingFixture(options);
+  const source = ui.addPort('source', 'out', 'Output_Data-0', 1, 1);
+  const otherSource = ui.addPort('other-source', 'out', 'Output_Data-0', 1, 1);
+  const first = ui.addPort('consumer', 'first', 'Input_Data-0', 0, 1);
+  const second = ui.addPort('consumer', 'second', 'Input_Data-1', 0, 1);
+  ui.link('other', source, first);
+  const { FLinks, FNodes, FmxGraph } = ui.controller.FController.FDiagram;
+  for (const port of [source, otherSource, first, second]) {
+    FmxGraph.view.getState(port.FCell).shape.node.rect.y += 440;
+  }
+  const retarget = (side, port) => {
+    const link = FLinks.FCollection[0];
+    const key = side === 'source' ? 'FSourcePort' : 'FTargetPort';
+    const edges = link[key].FCell.edges;
+    edges.splice(edges.indexOf(link.FCell), 1);
+    link[key] = port;
+    link.FCell[side] = port.FCell;
+    port.FCell.edges.push(link.FCell);
+  };
+  return { ...ui, nodes: FNodes.FCollection, links: FLinks.FCollection, otherSource, second, retarget };
+}
+
+function afterGesture(ui, gesture, change) {
+  const click = ui.page.mouse.click;
+  ui.page.mouse.click = async (...args) => {
+    const before = ui.gestures.length;
+    await click(...args);
+    if (ui.gestures.length > before && ui.gestures.at(-1) === gesture) change();
+  };
+}
+
+function changeMappingSync(ui, disposition) {
+  return ui.run('dock_canvas_ports_columns', {
+    node_id: 'sort', port_id: 'input', mode: 'set_auto_sync', enabled: false, disposition,
+  });
+}
+
+test('Done reports ambiguity when an unrelated link changes ports on the same graph', async () => {
+  const ui = mappingGraphFixture();
+  afterGesture(ui, 'done', () => ui.retarget('target', ui.second));
+  const result = await changeMappingSync(ui, 'apply');
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.effect_possible, true);
+  assert.deepEqual(ui.gestures, ['open', 'autosync', 'done']);
+});
+
+test('Done and Close are withheld when a node disappears before either gesture', async () => {
+  const ui = mappingGraphFixture();
+  afterGesture(ui, 'autosync', () => ui.nodes.splice(ui.nodes.indexOf(ui.otherSource.parent), 1));
+  const result = await changeMappingSync(ui, 'apply');
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.effect_possible, false);
+  assert.deepEqual(ui.gestures, ['open', 'autosync']);
+});
+
+test('Close reports ambiguity when an unrelated link is removed', async () => {
+  const ui = mappingGraphFixture();
+  afterGesture(ui, 'close', () => {
+    const [link] = ui.links.splice(0, 1);
+    link.FSourcePort.FCell.edges.pop();
+    link.FTargetPort.FCell.edges.pop();
+  });
+  const result = await ui.run('dock_canvas_ports_columns', {
+    node_id: 'sort', port_id: 'input', mode: 'inspect',
+  });
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.cleanup_complete, false);
+  assert.deepEqual(ui.gestures, ['open', 'close']);
+});
+
+test('Close confirmation is withheld if the link identifier changes after Close', async () => {
+  const ui = mappingGraphFixture({ confirmClose: true });
+  afterGesture(ui, 'close', () => { ui.links[0].FGuid = 'replacement'; });
+  const result = await changeMappingSync(ui, 'cancel');
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.deepEqual(ui.gestures, ['open', 'autosync', 'close']);
+});
+
+test('Confirmed Close reports ambiguity when a link changes its source node with the same port ID', async () => {
+  const ui = mappingGraphFixture({ confirmClose: true });
+  afterGesture(ui, 'confirm-close', () => ui.retarget('source', ui.otherSource));
+  const result = await changeMappingSync(ui, 'cancel');
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.cleanup_complete, false);
+  assert.deepEqual(ui.gestures, ['open', 'autosync', 'close', 'confirm-close']);
+});
+
+test('Confirmed Close reports success for unchanged topology and verifies the cancelled draft', async () => {
+  const ui = mappingGraphFixture({ confirmClose: true });
+  const result = await changeMappingSync(ui, 'cancel');
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.output.columns.auto_sync, true);
+  assert.deepEqual(ui.gestures, ['open', 'autosync', 'close', 'confirm-close', 'open', 'close']);
+});
+
+test('Reopening refuses to adopt a graph changed after cancellation settled', async () => {
+  const ui = mappingGraphFixture();
+  const evaluate = ui.page.evaluate;
+  ui.page.evaluate = async expression => {
+    const observed = await evaluate(expression);
+    if (observed === 'graph') ui.retarget('target', ui.second);
+    return observed;
+  };
+  const result = await changeMappingSync(ui, 'cancel');
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.cleanup_complete, false);
+  assert.deepEqual(ui.gestures, ['open', 'autosync', 'close']);
+});
+
 test('SCNC-110 clears only links after matching both definitions and the disabled autosync flag', async () => {
   const ui = mappingFixture({ autosync: false });
   const descriptor = { node_id: 'sort', port_id: 'input' };
@@ -464,7 +574,7 @@ test('A running or active node is refused before a port wizard can deactivate it
   assert.deepEqual(ui.gestures, []);
 });
 
-function mappingFixture({ autosync = true, linked = true, hasSource = true, tree = false, status = 2, missingQty = false, extra = false, treeMapping = false, svgRetarget = false, svgHit = 'own', treeSiblings = false, jsonImport = false, filterSelection = false, treeAdd = false, delays = {} } = {}) {
+function mappingFixture({ autosync = true, linked = true, hasSource = true, tree = false, status = 2, missingQty = false, extra = false, treeMapping = false, svgRetarget = false, svgHit = 'own', treeSiblings = false, jsonImport = false, filterSelection = false, treeAdd = false, delays = {}, confirmClose = false } = {}) {
   const ui = fixture();
   const graphModel = ui.controller.FController;
   const port = ui.addPort('sort', 'input', tree ? 'Input_DataTree-0' : 'Input_Data-0', 0, tree ? 2 : 1);
@@ -529,6 +639,18 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
     root.style.display = '';
     if (gestures.includes('edit') && gestures.filter(action => action === 'open').length === 1)
       maskFor(delays.foreign ? foreignMask : graphForm, delays.finish);
+  };
+  const requestClose = () => {
+    gestures.push('close');
+    if (!confirmClose || !gestures.includes('autosync') || gestures.includes('confirm-close')) return close();
+    const dialog = ui.addElement(ui.document.body, 'div', { tid: 'msgbox', className: 'x-window' });
+    ui.addElement(dialog, 'div', { tid: 'msgbox;cnt;cnt',
+      text: 'Вы действительно хотите закрыть мастер настройки?' });
+    addControl(dialog, 'msgbox;tlb;yes', 520, 285, () => {
+      gestures.push('confirm-close');
+      dialog.remove();
+      close();
+    }).textContent = 'Да';
   };
   const open = () => {
     gestures.push('open');
@@ -902,7 +1024,7 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
         targets.splice(pos + offset, 0, selected);
       });
     }
-    addControl(wizard, wizardTid + ';btnClose', 180, 90, () => { gestures.push('close'); close(); });
+    addControl(wizard, wizardTid + ';btnClose', 180, 90, requestClose);
     addControl(wizard, wizardTid + ';btnDone', 240, 90, () => {
       gestures.push('done');
       appliedSync = ui.components.get(auto.id).pressed;

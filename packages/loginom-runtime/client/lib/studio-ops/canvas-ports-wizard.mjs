@@ -45,6 +45,7 @@ export async function runColumns(page, task, runtime, poll, evaluate, surface, r
     await wait('view_is', 'links');
   };
   let open = false;
+  let reopenPending = false;
   let commitPending = false;
   let closePending = false;
   let effectPossible = false;
@@ -55,7 +56,9 @@ export async function runColumns(page, task, runtime, poll, evaluate, surface, r
   let filteredSelection;
   let failure;
   const enter = async step => {
+    reopenPending = step === 'reopen';
     const point = await wait(step);
+    reopenPending = false;
     open = true;
     await page.mouse.click(point.x, point.y, { clickCount: 2 });
     return wait('read');
@@ -322,11 +325,12 @@ export async function runColumns(page, task, runtime, poll, evaluate, surface, r
       failure ??= error;
     }
   }
-  if (!open) await observe('release').catch(() => undefined);
+  const cleanupComplete = !open && !reopenPending;
+  if (cleanupComplete) await observe('release').catch(() => undefined);
   if (failure) return receipt(task, {
-    actionKey, status: open || effectPossible ? 'AMBIGUOUS' : 'NOT_APPLIED', cleanupComplete: !open, effectPossible,
+    actionKey, status: !cleanupComplete || effectPossible ? 'AMBIGUOUS' : 'NOT_APPLIED', cleanupComplete, effectPossible,
     code: (tree ? 'CANVAS_TREE_' : 'CANVAS_COLUMNS_')
-      + (open || effectPossible ? 'UNCONFIRMED' : 'UNAVAILABLE'),
+      + (!cleanupComplete || effectPossible ? 'UNCONFIRMED' : 'UNAVAILABLE'),
     message: 'Studio did not confirm the requested input wizard operation.',
   });
   const { field, source_field, previous_field, node_path, relation, new_node, new_field, label, direction, enabled, expected, json, expected_target,

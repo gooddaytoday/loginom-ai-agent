@@ -19,6 +19,36 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
     && saved.node.FGuid === parameters.node_id && saved.port.parent === saved.node
     && saved.port.data === saved.portData && saved.port.FGuid === parameters.port_id
     && saved.port.FCell?.parent === saved.node.FCell;
+  const graphTopology = ({ FNodes, FLinks }) => {
+    const nodes = FNodes?.FCollection;
+    const links = FLinks?.FCollection;
+    need(Array.isArray(nodes) && Array.isArray(links), 'The graph topology is unavailable');
+    const id = item => {
+      need(typeof item?.FGuid === 'string' && item.FGuid.length > 0, 'A graph identity is unavailable');
+      return item.FGuid;
+    };
+    const owners = new Map(nodes.map(node => [id(node), node]));
+    need(owners.size === nodes.length, 'The graph node identities are ambiguous');
+    const endpoint = (port, cell) => {
+      const owner = port?.parent;
+      const nodeId = id(owner);
+      need(owners.get(nodeId) === owner && owner.FPorts.some(group => group.FCollection.includes(port))
+        && cell && port.FCell === cell && cell.parent === owner.FCell, 'A graph link endpoint is unavailable');
+      return [nodeId, id(port)];
+    };
+    const linkIds = new Set();
+    const edges = links.map(link => {
+      const linkId = id(link);
+      need(!linkIds.has(linkId), 'The graph link identities are ambiguous');
+      linkIds.add(linkId);
+      return JSON.stringify([linkId, endpoint(link.FSourcePort, link.FCell?.source),
+        endpoint(link.FTargetPort, link.FCell?.target)]);
+    });
+    return JSON.stringify([[...owners.keys()].sort(), edges.sort()]);
+  };
+  const requireOriginalTopology = () => {
+    need(graphTopology(saved.model.FDiagram) === saved.topology, 'The original graph topology changed');
+  };
   const busyRoot = element => element?.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)');
 
   if (['open', 'reopen'].includes(step) || !wizard && (settling || step === 'read')) {
@@ -38,6 +68,7 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
     if (settling || step === 'read') {
       need(saved?.graph === graph && saved?.prepare === prepare, 'The original graph changed');
       need(step !== 'confirm_close', 'The close confirmation disappeared');
+      requireOriginalTopology();
       return settling ? 'graph' : null;
     }
     need((step === 'reopen' ? saved?.graph === graph && saved?.prepare === prepare : !saved)
@@ -68,7 +99,11 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
     const point = hitPoint(element, { double: true });
     if (step === 'reopen') need(saved.node === node && saved.port === port
       && saved.nodeData === node.data && saved.portData === port.data, 'The original port changed');
-    if (point) records.set(operationId, { model, graph, prepare, node, port, nodeData, portData });
+    if (point) {
+      const topology = graphTopology(model.FDiagram);
+      need(!saved || topology === saved.topology, 'The original graph topology changed');
+      records.set(operationId, { model, graph, prepare, node, port, nodeData, portData, topology });
+    }
     return point;
   }
 
@@ -88,7 +123,10 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
     || wizard.contains(mask) && mask.matches('.x-mask-msg') && !mask.getAttribute('data-tid'));
   if (step === 'closed' || step === 'confirm_close') {
     const confirm = saved.closeIssued && rt.findCloseConfirmDialog({ prep, ownedWizard: wizard });
-    if (confirm) return step === 'closed' ? 'confirm' : hitPoint(confirm.yesButton);
+    if (confirm) {
+      requireOriginalTopology();
+      return step === 'closed' ? 'confirm' : hitPoint(confirm.yesButton);
+    }
     need(!overlay.foreignDialogs.length && !overlay.menus.length && overlay.blockingMasks.every(wizardMask),
       'A foreign overlay appeared while closing the wizard');
     return null;
@@ -152,6 +190,7 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
     return null;
   }
   if (step === 'graph') return null;
+  if (step === 'done' || step === 'close') requireOriginalTopology();
   if (step === 'close') {
     const button = inside(wizard, wizardTid + ';btnClose');
     const point = native(button) && hitPoint(button);
