@@ -39,6 +39,7 @@ const bindings = shape(Object.fromEntries(names.map(name => [name, { oneOf: [
 ] }])), []);
 const card = connectionRestWizardOp;
 const cardArgs = card.tool.inputSchema.properties;
+const cardOutput = card.action.output_schema.properties;
 const settingsKeys = [...Object.keys(fields), 'url_parameters', 'extract_url_params', 'refresh_example'];
 const settings = shape({ ...Object.fromEntries(settingsKeys.map(name => [name, cardArgs.settings.properties[name]])), accept_empty: bool }, []);
 const edits = { settings, auth: cardArgs.auth, variable_bindings: bindings, accept_empty: bool };
@@ -84,8 +85,8 @@ const output = shape({
   connections: array(shape({ ...byGuid, label: nullable(str), label_redacted: bool, status: enumOf(...status), active: bool, deletable: bool })),
   references, derived_nodes: derived, consumers, orphaned_references: references, orphaned_derived_nodes: derived,
   deleted_connection_ids: connectionIds, removed_orphans: array(id), affected_consumers: consumers,
-  settings: shape(Object.fromEntries(settingsKeys.slice(0, -2).map(name => [name, settings.properties[name]])), []),
-  example_url: str, auth: card.action.output_schema.properties.auth,
+  settings: shape(Object.fromEntries(settingsKeys.slice(0, -2).map(name => [name, cardOutput.settings.properties[name]])), []),
+  example_url: str, auth: cardOutput.auth,
   variable_bindings: shape(Object.fromEntries(names.map(name => [name, shape({
     mode: enumOf('direct', 'variable'), variable: nullable(str), switch_available: bool,
   })]))),

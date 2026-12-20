@@ -18,18 +18,32 @@ const compatibility = { loginom_build: '7.4.2', profile_id: 'loginom-7.4.2-linux
 const scenarioTool = 'dock_connection_rest_scenario', restTool = 'dock_connection_rest', cardTool = 'dock_connection_card';
 const baseURL = 'https://example.invalid/items';
 const variableURL = 'https://example.invalid/variable/:id';
+const quotedPath = /(["'`])(?:file:\/\/|[A-Za-z]:[\\/]|\\\\|~[\\/]|\/)(?:(?!\1)[^\r\n])*\1/gi;
+const httpUrl = /https?:\/\/[^\s"'`<>|]+/;
+const pathRoot = /(?:file:\/\/|(?<![A-Za-z0-9._-])[A-Za-z]:[\\/]|\\\\[^\s"'`<>|\\/]+[\\/]|~[\\/]|(?<![A-Za-z0-9._-])\/)/;
+const pathChar = /[^\s"'`<>|,;:)(\]]/;
+const pathContinuation = String.raw`(?:[ \t]+${pathChar.source}*[\\/]${pathChar.source}+)*`;
+const fileSuffix = String.raw`(?:[ \t]+${pathChar.source}+\.[A-Za-z0-9]{1,8})?`;
+const diagnosticPath = new RegExp(
+  `(${httpUrl.source})|${pathRoot.source}${pathChar.source}+${pathContinuation}${fileSuffix}`, 'gi');
 
 function sanitizeDiagnostic(value) {
+  const text = String(value ?? '').replace(quotedPath, '$1[path omitted]$1');
   return createTextRedactor()
-    .text(String(value ?? ''), true)
-    .replace(
-      /(https?:\/\/[^\s"'`<>|]+)|file:\/\/[^\s"'`<>|,;:)(\]]+|(?:(?<![A-Za-z0-9._-])[A-Za-z]:[\\/]|\\\\[^\s"'`<>|]+[\\/]|~[\\/]|(?<![A-Za-z0-9._-])\/)[^\s"'`<>|,;:)(\]]+/gi,
-      (_match, httpUrl) => httpUrl ?? '[path omitted]',
-    );
+    .text(text, true)
+    .replace(diagnosticPath, (_match, url) => url ?? '[path omitted]');
 }
 
 function diagnostic(error) {
   return sanitizeDiagnostic([error?.code, error?.message].filter(Boolean).join(' '));
+}
+
+export function formatRestScenarioError(error) {
+  if (error instanceof StudioConfigError) return error.message;
+  if (error instanceof assert.AssertionError) {
+    return error.generatedMessage ? 'AssertionError' : 'AssertionError ' + sanitizeDiagnostic(error.message);
+  }
+  return String(error?.code ?? 'Unexpected error');
 }
 
 export function verifyRestVariableLink(connected, graph, expected) {
@@ -317,12 +331,7 @@ if (import.meta.main) {
   } else {
     try { console.log(JSON.stringify(await (persist ? restScenarioSaveReopen() : smokeRestScenario()))); }
     catch (error) {
-      let detail = String(error?.code ?? 'Unexpected error');
-      if (error instanceof StudioConfigError) detail = error.message;
-      if (error instanceof assert.AssertionError) {
-        detail = error.generatedMessage ? 'AssertionError' : 'AssertionError ' + sanitizeDiagnostic(error.message);
-      }
-      console.error('Studio REST scenario failed', detail);
+      console.error('Studio REST scenario failed', formatRestScenarioError(error));
       process.exitCode = 1;
     }
   }

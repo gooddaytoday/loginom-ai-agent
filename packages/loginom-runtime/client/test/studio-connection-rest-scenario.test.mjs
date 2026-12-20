@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { createActionRuntime } from '../lib/executor.mjs';
 import { findStudioOp } from '../lib/studio-ops/registry.mjs';
 import { createStudioFixture } from './support/studio-fixture.mjs';
-import { saveRestScenarioCopy, verifyRestVariableLink } from './support/studio-live-rest-scenario.mjs';
+import { formatRestScenarioError, saveRestScenarioCopy, verifyRestVariableLink } from './support/studio-live-rest-scenario.mjs';
 
 const op = () => findStudioOp('dock_connection_rest_scenario');
 const scope = { operation_id: 'scenario', document_id: 'doc-1', workflow_id: 'wf-1' };
@@ -69,6 +69,8 @@ function scenarioFixture(readOnly = false, twoCards = false, {
   openDelay = 0, setupPending = false, doneDelay = 0, lockAfterDone = 0, resetMode, guidInReferenceTree = false,
   foreignClose = false,
   refreshExample = false,
+  derivedPassword, passwordAfterReset = derivedPassword, passwordAfterCancel, passwordAfterDone,
+  urlParameters = [],
 } = {}) {
   const f = createStudioFixture({ readOnly });
   const { controller, workflow, pkg, document, globals, addElement, makeStore } = f;
@@ -316,6 +318,7 @@ function scenarioFixture(readOnly = false, twoCards = false, {
     }, modelRoot);
   }, {});
   let savedBinding = { mode: 'direct', variable: null }, releaseLocks, lateDialog, setupCalls = 0;
+  let savedPassword = derivedPassword;
   let clearOpeningMask, finishDone;
   let refreshAt, exampleURL = derivedUrl;
   const modelQueue = { IsEmpty: true };
@@ -345,7 +348,8 @@ function scenarioFixture(readOnly = false, twoCards = false, {
       const tick = handlers.get(refresh);
       handlers.set(refresh, () => { tick(); refreshButton = refresh; });
     }
-    add(form + ';grdParams', '', null, { getStore: () => makeStore([]), getColumnManager: () => ({
+    const paramRows = urlParameters.map(({ name }) => ({ get: key => ({ n: name, t: 5 })[key] }));
+    add(form + ';grdParams', '', null, { getStore: () => makeStore(paramRows), getColumnManager: () => ({
       getColumns: () => [{ getItemId: () => 'colName', dataIndex: 'n' }, { getItemId: () => 'colDataType', dataIndex: 't' }],
     }) }, root);
     const switchTid = form + ';pedTimeOut;SwitchButton';
@@ -372,7 +376,10 @@ function scenarioFixture(readOnly = false, twoCards = false, {
       const tid = base + ';AuthModalWindow';
       const modal = add(tid, '', null, {}, root);
       modal.classList.add('x-window');
-      add(tid + ';AuthenticationForm;pedAuthMode;ValueControl', '', null, { getValue: () => 0 }, modal);
+      const field = (name, value) =>
+        add(tid + ';AuthenticationForm;' + name + ';ValueControl', '', null, { getValue: () => value }, modal);
+      field('pedAuthMode', savedPassword === undefined ? 0 : 2);
+      if (savedPassword !== undefined) field('pedPassword', savedPassword);
       add(tid + ';btnCancel', 'Отмена', () => modal.remove(), {}, modal);
     };
     add(form + ';txtAuth;trg_triggerAuthSettings', '', auth, {}, root);
@@ -382,10 +389,14 @@ function scenarioFixture(readOnly = false, twoCards = false, {
         return;
       }
       if (JSON.stringify(draft) === JSON.stringify(savedBinding)) leave();
-      else dialog('Подтвердить', 'Вы действительно хотите закрыть мастер настройки?', 'Да', leave, root);
+      else dialog('Подтвердить', 'Вы действительно хотите закрыть мастер настройки?', 'Да', () => {
+        savedPassword = passwordAfterCancel ?? savedPassword;
+        leave();
+      }, root);
     }, {}, root);
     add(base + ';btnDone', 'Готово', () => {
       savedBinding = draft;
+      savedPassword = passwordAfterDone ?? savedPassword;
       const finish = () => {
         if (lockAfterDone) {
           data.Locked = derived.FLocked = true;
@@ -465,7 +476,7 @@ function scenarioFixture(readOnly = false, twoCards = false, {
     switchTo(wizard, new WizardModelComponentForm());
   }
 
-  const derivedData = { VendorModified: Promise.resolve(true), Locked: false,
+  const derivedData = { VendorModified: Promise.resolve(derivedPassword === undefined), Locked: false,
     ...(derivedDependencies && { Vendor: { type: vendorInterface, Guid: connectionId } }) };
   derived.GetData = () => derivedData;
   model.GetOneSelectedNode = () => nodes.find(node => selectedCells.includes(node.FCell));
@@ -571,7 +582,10 @@ function scenarioFixture(readOnly = false, twoCards = false, {
       if (lateDialog && clock >= lateDialog) {
         lateDialog = undefined;
         const text = resetMode === 'foreign' ? 'Постороннее сообщение' : 'Восстановить исходную конфигурацию узла?';
-        dialog('Подтвердить', text, 'Да', () => { derivedData.VendorModified = false; });
+        dialog('Подтвердить', text, 'Да', () => {
+          derivedData.VendorModified = false;
+          savedPassword = passwordAfterReset;
+        });
       }
       finishValidation?.();
       finishValidation = null;
@@ -894,6 +908,70 @@ test('requires a verified reset or update and waits for delayed reset confirmati
   }
 });
 
+test('verifies persisted secret-only changes in derived restore and cancel', async t => {
+  const derivedPassword = 'derived fixture value';
+  const basePassword = 'base fixture value';
+  const assertPrivate = (result, journal) => {
+    const observed = JSON.stringify({ result, journal });
+    for (const value of [derivedPassword, basePassword, 'secretVersion']) {
+      assert.equal(observed.includes(value), false, 'Private wizard data appeared in the receipt or journal');
+    }
+  };
+  await t.test('verifies a password-only restore with no base update pending', async () => {
+    const f = scenarioFixture(false, false, { resetMode: 'late', derivedPassword, passwordAfterReset: basePassword });
+    const before = await f.runtime.runStudioOp(op(), { ...scope, operation_id: 'before-restore', action: 'inspect_scenario' });
+    assert.equal(before.output.derived_nodes.find(node => node.node_id === 'derived').update_available, false);
+    const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'restore_derived', node_id: 'derived' });
+    assertPrivate(result, f.journal);
+    assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+    assert.equal(f.confirmations(), 1);
+  });
+  await t.test('requires a persisted delta even after reset confirmation', async () => {
+    const f = scenarioFixture(false, false, { resetMode: 'late', derivedPassword });
+    const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'restore_derived', node_id: 'derived' });
+    assertPrivate(result, f.journal);
+    assert.equal(result.status, 'AMBIGUOUS');
+    assert.equal(result.error.code, 'REST_DERIVED_CONFIGURATION_UNVERIFIED');
+    assert.equal(f.confirmations(), 1);
+  });
+  await t.test('reports unexpected password drift after cancelling a draft', async () => {
+    const f = scenarioFixture(false, false, { derivedPassword, passwordAfterCancel: basePassword });
+    const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'cancel_derived', node_id: 'derived',
+      variable_bindings: { timeout_ms: { mode: 'variable', variable: 'RestTimeout' } } });
+    assertPrivate(result, f.journal);
+    assert.equal(result.status, 'AMBIGUOUS');
+    assert.equal(result.error.code, 'REST_DERIVED_SETTINGS_UNVERIFIED');
+    assert.equal(f.confirmations(), 1);
+  });
+  await t.test('verifies a submitted update when Studio masks the password on reopen', async () => {
+    const f = scenarioFixture(false, false, { derivedPassword, passwordAfterDone: '********' });
+    const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'update_derived', node_id: 'derived',
+      variable_bindings: { timeout_ms: { mode: 'variable', variable: 'RestTimeout' } } });
+    assertPrivate(result, f.journal);
+    assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+    assert.equal(result.output.variable_bindings.timeout_ms.variable, 'RestTimeout');
+  });
+});
+
+test('reads 35 existing URL parameters while limiting updates to 32 rows', async t => {
+  const urlParameters = Array.from({ length: 35 }, (_, i) => ({ name: 'param_' + (i + 1), type: 'string' }));
+  for (const action of ['read_derived', 'update_derived']) {
+    await t.test(action + ' returns every row in the validated receipt', async () => {
+      const f = scenarioFixture(false, false, { urlParameters });
+      const result = await f.runtime.runStudioOp(op(), { ...scope, action, node_id: 'derived' });
+      assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+      assert.deepEqual(result.output.settings.url_parameters, urlParameters);
+    });
+  }
+  await t.test('accepts 32 rows but rejects 33 during prepare', () => {
+    const { workspaceContext } = createStudioFixture();
+    const prepare = count => op().prepare({ ...scope, action: 'update_derived', node_id: 'derived',
+      settings: { url_parameters: urlParameters.slice(0, count) } }, workspaceContext);
+    assert.doesNotThrow(() => prepare(32));
+    assert.throws(() => prepare(33), /Invalid REST scenario arguments/);
+  });
+});
+
 test('identifies reference records by guid and leaves foreign close messages untouched', async () => {
   const ref = scenarioFixture(false, true, { guidInReferenceTree: true });
   const changed = await ref.runtime.runStudioOp(op(), { ...scope, action: 'retarget_reference',
@@ -964,6 +1042,40 @@ test('live harness proves variable endpoints and rejects an existing path before
     assert.deepEqual(events, []);
     await saveRestScenarioCopy(runtime, packagePath, async () => false);
     assert.deepEqual(events, ['package.save_as']);
+  });
+});
+
+test('live harness masks complete paths in Save As diagnostics', async t => {
+  const cases = [
+    ['quoted Unix', 'Cannot open "/qa-fixture/Personal QA/e.lgp"', 'Cannot open "[path omitted]"'],
+    ['quoted Windows', "Cannot open 'C:\\Program Files\\QA Data\\my file.lgp'", "Cannot open '[path omitted]'"],
+    ['unquoted Unix', 'Cannot open /qa-fixture/Personal QA/my file.lgp failed', 'Cannot open [path omitted] failed'],
+    ['unquoted Windows', 'Cannot open C:\\Program Files\\QA Data\\e.lgp failed', 'Cannot open [path omitted] failed'],
+    ['quoted UNC', 'Cannot open "\\\\srv\\share name\\Personal QA\\e.lgp"', 'Cannot open "[path omitted]"'],
+    ['unquoted UNC', 'Cannot open \\\\srv\\share name\\e.lgp failed', 'Cannot open [path omitted] failed'],
+    ['quoted file URL', 'Cannot open "file:///qa-fixture/Personal QA/e.lgp"', 'Cannot open "[path omitted]"'],
+    ['backtick home', 'Cannot open `~/Personal QA/e.lgp`', 'Cannot open `[path omitted]`'],
+    ['unquoted home', 'Cannot open ~/Personal QA/e.lgp failed', 'Cannot open [path omitted] failed'],
+    ['following prose', 'Cannot open /qa-fixture/one-off.lgp because denied', 'Cannot open [path omitted] because denied'],
+    ['HTTP URL', 'https://user:pass@example.invalid/secret?token=1', 'https://example.invalid/'],
+    ['plain diagnostic', 'Node target journal acknowledgement differs', 'Node target journal acknowledgement differs',
+      'NODE_TARGET_INCOMPLETE'],
+  ];
+  for (const [name, message, expected, code = 'PACKAGE_SAVE_FAILED'] of cases) {
+    await t.test(name, async () => {
+      const runtime = { run: async () => ({ status: 'NOT_APPLIED', error: { code, message } }) };
+      await assert.rejects(saveRestScenarioCopy(runtime, '/qa-fixture/result.lgp', async () => false), error => {
+        assert.equal(error.generatedMessage, false);
+        assert.equal(error.message.split('\n')[0], code + ' ' + expected);
+        assert.equal(formatRestScenarioError(error).split('\n')[0], 'AssertionError ' + code + ' ' + expected);
+        return true;
+      });
+    });
+  }
+  await t.test('omits the generated assertion diff', () => {
+    const error = new assert.AssertionError({ actual: '/qa-fixture/Personal QA/e.lgp', expected: true, operator: 'strictEqual' });
+    assert.equal(error.generatedMessage, true);
+    assert.equal(formatRestScenarioError(error), 'AssertionError');
   });
 });
 

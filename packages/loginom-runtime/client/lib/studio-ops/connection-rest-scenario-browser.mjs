@@ -358,7 +358,10 @@ export async function runRestScenario(page, task, runtime, poll, _evaluate, surf
       } catch { clean = false; }
     } else clean = true;
   } finally {
-    await browser?.dispose();
+    if (browser) {
+      try { await read('clearVersions'); }
+      finally { await browser.dispose(); }
+    }
   }
   return receipt(task, { actionKey: spec.key, status: output ? 'SUCCEEDED' : effect || !clean ? 'AMBIGUOUS' : 'NOT_APPLIED',
     output: output ? { document_id, workflow_id, action, ...output } : {}, cleanupComplete: clean && (Boolean(output) || !effect), effectPossible: effect, code: error });
@@ -657,6 +660,10 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
   }
 
   return async (phase, value) => {
+    if (phase === 'clearVersions') {
+      versions.clear();
+      return true;
+    }
     if (phase === 'finishPaletteRestore') {
       try {
         if (paletteAnimation) paletteAnimation.layout.animate = paletteAnimation.animate;
@@ -1109,7 +1116,8 @@ export async function wizardAction({ p, alternatives, wait, read, point, page, n
     const auth = await authState();
     return { settings: result.settings, example_url: result.example_url, auth: auth.auth,
       variable_bindings: { ...result.bindings, ...auth.bindings },
-      available_variables: { ...result.available, ...auth.available }, versions: [result.version, auth.version] };
+      available_variables: { ...result.available, ...auth.available }, versions: [result.version, auth.version],
+      secretVersion: auth.secretVersion };
   }
 
   async function synchronize(desired) {
@@ -1180,9 +1188,10 @@ export async function wizardAction({ p, alternatives, wait, read, point, page, n
     await wait('wizNodeIdle');
     const changed = node.update_available && await read('wizVendorReset');
     await open();
-    const { versions, ...result } = await snapshot();
+    const { versions, secretVersion, ...result } = await snapshot();
     await close();
-    require(changed || !same(original.versions, versions), 'REST_DERIVED_CONFIGURATION_UNVERIFIED');
+    require(changed || !same(original.versions, versions) || original.secretVersion !== secretVersion,
+      'REST_DERIVED_CONFIGURATION_UNVERIFIED');
     require(same(graph, await wait('graph')), 'REST_UNEXPECTED_GRAPH_DELTA');
     return { node_id, ...result };
   }
@@ -1190,7 +1199,7 @@ export async function wizardAction({ p, alternatives, wait, read, point, page, n
   if (!editing) {
     await close();
     require(same(graph, await wait('graph')), 'REST_UNEXPECTED_GRAPH_DELTA');
-    const { versions, ...result } = original;
+    const { versions, secretVersion, ...result } = original;
     return { node_id, ...result };
   }
 
@@ -1229,9 +1238,12 @@ export async function wizardAction({ p, alternatives, wait, read, point, page, n
   const actual = await snapshot();
   await close();
   require(same(graph, await wait('graph')), 'REST_UNEXPECTED_GRAPH_DELTA');
-  require(same(action === 'cancel_derived' ? original.versions : expected.versions, actual.versions),
+  const cancelled = action === 'cancel_derived';
+  const secretDrift = cancelled && original.secretVersion !== actual.secretVersion;
+  if (secretDrift) mark();
+  require(!secretDrift && same(cancelled ? original.versions : expected.versions, actual.versions),
     'REST_DERIVED_SETTINGS_UNVERIFIED');
-  const { versions, ...result } = actual;
+  const { versions, secretVersion, ...result } = actual;
   return { node_id, ...result, auth: { ...result.auth,
     secret_applied: action === 'update_derived' && Object.keys(secrets).length !== 0 } };
 }
@@ -1462,7 +1474,8 @@ export async function wizardSurface(env) {
       username_set: ['basic', 'user_password'].includes(mode) && configured('username'),
       client_cert_configured: mode === 'client_cert_files' && configured('cert_path') && configured('key_path') };
     return { auth: authState, bindings: sources(), available: variables(), version: version(['auth', mode,
-      direct('username'), direct('cert_path'), direct('key_path'), privateBindings()]) };
+      direct('username'), direct('cert_path'), direct('key_path'), privateBindings()]),
+      secretVersion: version(['secret', mode, direct('password'), direct('token'), direct('key_password')]) };
   }
   if (phase === 'wizReplaceMode') return direct('url_param_mode') === 'replace';
   if (phase === 'wizExtract' || phase === 'wizExtractDone') {
