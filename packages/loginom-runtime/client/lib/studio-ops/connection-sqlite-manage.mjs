@@ -198,7 +198,7 @@ async function runSqliteManagement(page, task, runtime, poll, _evaluate, open, r
       if (n.icon !== old.icon) return false;
       if (!old.sqlite) return true;
       if (orphanedIds.includes(n.node_id)) {
-        return n.orphaned === true && n.port === 'Output_Undefined-0'
+        return n.orphaned === true && ['Output_Connection-0', 'Output_Undefined-0'].includes(n.port)
           && (n.connection_id === null || n.connection_id === old.connection_id);
       }
       return n.connection_id === old.connection_id && n.orphaned === old.orphaned && n.port === old.port;

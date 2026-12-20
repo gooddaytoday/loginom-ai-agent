@@ -401,7 +401,7 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
       const cardRow = inventory?.find(row => row.output.connection_id === originalSource);
       const cardPath = cardRow?.path ?? await source?.ConnectionPath ?? '';
       paths.set(n.FGuid, rows?.find(row => row.output.connection_id === originalSource)?.path ?? cardPath);
-      const orphaned = port === 'Output_Undefined-0' || !connection_id;
+      const orphaned = port === 'Output_Undefined-0' || ports[0]?.FSubType === 0 || ports[0]?.SubType === 0 || !connection_id;
       const moduleLabel = await source?.ParentNode?.ParentNode?.DisplayName
         ?? (cardRow && !orphaned ? task.workflowRef.navigation_path?.at(-2)?.label : null);
       const label = safeLabel(canvasLabel, cardPath);
@@ -608,7 +608,6 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
       const header = ui.native(exact(treeTid + ';headercontainer', panel));
       return ui.native(exact(treeTid, panel)) ?? header?.up?.('treepanel');
     };
-    const propertyRecords = tree => tree?.getStore?.()?.getRange?.() ?? [];
     const graphObjects = () => [...view.FDiagram.FNodes.FCollection, ...view.FDiagram.FLinks.FCollection];
     if (phase === 'captureInspector') {
       const byCell = new Map(graphObjects().map(object => [object.FCell, object.FGuid]));
@@ -633,51 +632,66 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
       ui.need(cell, 'Property node unavailable');
       const panel = inspector();
       if (!panel || !isOpen()) return null;
-      // The tree may still be rendering records for the prior selection.
-      const previous = new Set(propertyRecords(propertyTree(panel)));
-      if (singleton(cell) && previous.size) graph.setSelectionCells([]);
-      graph.setSelectionCell(cell);
+      if (!singleton(cell)) graph.setSelectionCell(cell);
       if (!singleton(cell)) return null;
-      propertySelection = { id: value, cell, previous };
+      propertySelection = { id: value, cell };
       return true;
     }
     if (phase === 'properties') {
-      if (propertySelection?.id !== value || node(value)?.FCell !== propertySelection.cell
-        || !singleton(propertySelection.cell)) return null;
+      const targetNode = node(value);
+      const selection = propertySelection;
+      const selected = () => selection?.id === value && node(value)?.FCell === selection.cell
+        && singleton(selection.cell);
+      if (!selected()) return null;
+      const pi = view.FPropertyInspector;
+      const queueIdle = scope => !scope || Object.getOwnPropertySymbols(scope)
+        .filter(sym => sym.description === 'LockQueue')
+        .every(sym => scope[sym]?.IsEmpty === true && !scope[sym]?.FLast);
+      const inspectorReady = () => pi && view.FPropertyInspector === pi && !pi.IsDisposed?.()
+        && view.Items?.btnTogglePropInspector?.pressed === true
+        && queueIdle(pi.View) && queueIdle(pi)
+        && pi.Items?.trpInspector && pi.View?.getLayout?.()?.getActiveItem?.() === pi.Items.trpInspector
+        && pi.FPropBinder && pi.FModelNode != null;
+      if (!inspectorReady()) return null;
+      const targetData = await targetNode?.GetData?.() ?? targetNode?.data;
+      if (guard()[1] !== view || view.FDiagram.FmxGraph !== graph || propertySelection !== selection
+        || !selected() || !inspectorReady() || !targetData
+        || globalThis.bg?.ObjectEqualsCached?.(pi.FModelNode, targetData) !== true) return null;
       const panel = inspector();
       if (!panel) return null;
       const tree = propertyTree(panel);
-      if (!ui.visible(tree?.el?.dom) || !panel.contains(tree.el.dom)) return null;
+      const store = pi.FTreeStore ?? tree?.getStore?.();
+      if (!ui.visible(tree?.el?.dom) || !panel.contains(tree.el.dom)
+        || !store || store.updating || store.isLoading?.()) return null;
       const grid = tree.getView?.();
-      const records = propertyRecords(tree);
-      if (tree.getStore?.()?.isLoading?.() || !singleton(propertySelection.cell)) return null;
-      const fresh = records.filter(record => !propertySelection.previous.has(record));
-      const collapsed = fresh.filter(record => record.isLeaf?.() === false
+      const records = store.getRange?.() ?? [];
+      const collapsed = records.filter(record => record.isLeaf?.() === false
         && record.isExpanded?.() === false && ui.visible(grid?.getNode?.(record)));
       if (collapsed.length) {
         for (const record of collapsed) if (!record.isLoading?.()) record.expand(false);
         return null;
       }
       if (records.some(record => record.isLoading?.())) return null;
-      const sqlite = node(value).FIconCls === sqliteIcon;
+      const sqlite = targetNode.FIconCls === sqliteIcon;
       const booleans = /^(?:true|false|да|нет)$/i;
       const allowed = sqlite ? {
         'Локаль': /^[\p{L}\p{M} ()_.-]+$/u,
         'Бинарное сравнение строковых уникальных значений': booleans,
       } : {
-        'Тип строки запроса': /^(?:Таблица|Таблица\/представление|Выбор таблицы|Запрос|SQL(?:[ -]запрос)?)$/i,
+        'Тип строки запроса': /^(?:Имя таблицы\/представления|Таблица|Таблица\/представление|Выбор таблицы|Запрос|SQL(?:[ -]запрос)?)$/i,
         'Тайм-аут импорта (с)': /^-?\d+$/,
         'Игнорировать ошибки': booleans,
         'Извлекать всё': booleans,
         'Формировать метки полей из описаний': booleans,
       };
-      const values = fresh.flatMap(record => {
+      const values = records.flatMap(record => {
         const row = grid?.getNode?.(record);
         if (!ui.visible(row) || (grid.getRecord && grid.getRecord(row) !== record)) return [];
         const cells = ui.all('.x-grid-cell-inner', row);
-        const name = ui.text(cells[0]) || (record.get?.('name') ?? record.data?.name);
+        const name = ui.text(cells[0])
+          || (record.get?.('text') ?? record.data?.text ?? record.get?.('name') ?? record.data?.name);
         if (!Object.hasOwn(allowed, name)) return [];
-        const raw = record.get?.('value') ?? record.data?.value;
+        const raw = record.get?.('TuneValue') ?? record.data?.TuneValue ?? record.get?.('value') ?? record.data?.value;
         const rendered = ui.text(cells[1]) || (['string', 'number', 'boolean'].includes(typeof raw) ? String(raw) : null);
         return [{ name, value: safeLabel(rendered) && allowed[name].test(rendered) ? rendered : null }];
       });

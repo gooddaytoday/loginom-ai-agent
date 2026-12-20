@@ -129,10 +129,12 @@ function studio(options = {}) {
   const graphNodes = [], graphLinks = [];
   let cells = [], removeCount = 0, dragTarget, dragSource, mousePoint, pendingValidation;
   let mouseUps = 0, inspectorCell, refreshInspector, pendingMarker;
+  const selectionSizes = [];
   const selectCells = next => {
     cells = next;
-    if (options.staleInspector) refreshInspector = () => { inspectorCell = next[0]; };
-    else inspectorCell = next[0];
+    selectionSizes.push(next.length);
+    if (options.staleInspector || options.selectedPropertyNode) refreshInspector = prepareInspector;
+    else prepareInspector();
   };
   const preview = el(canvas, null);
   preview.style.display = 'none';
@@ -309,6 +311,10 @@ function studio(options = {}) {
         rebuild();
         if (options.unrelatedBindingDrift) replacement.data.SourceNode = redacted.data.Data;
         for (const n of graphNodes.filter(n => n.data.SourceNode === target.data.Data)) {
+          if (options.orphanSubtype) {
+            ports(n)[0][options.orphanSubtype] = 0;
+            continue;
+          }
           n.data.SourceNode = null;
           const { drawing } = ports(n)[0].FCell;
           drawing.setAttribute('data-tid', drawing.getAttribute('data-tid').replace('Output_Connection-0', 'Output_Undefined-0'));
@@ -344,10 +350,12 @@ function studio(options = {}) {
   const grid = el(inspector, inspectorTid + ';trpInspector');
   const rows = new Map();
   const property = (name, value) => {
-    const record = {};
+    const record = { data: { text: name, TuneValue: value } };
     const row = el(grid, null, { className: 'x-grid-item' });
-    el(row, null, { className: 'x-grid-cell-inner', text: name });
-    el(row, null, { className: 'x-grid-cell-inner', text: value });
+    if (!options.propertyModelOnly) {
+      el(row, null, { className: 'x-grid-cell-inner', text: name });
+      el(row, null, { className: 'x-grid-cell-inner', text: value });
+    }
     rows.set(record, row);
     return record;
   };
@@ -363,7 +371,10 @@ function studio(options = {}) {
     property('Локаль', 'Russian (Russia)'),
     property('Бинарное сравнение строковых уникальных значений', 'false'),
   ]);
-  const importProperties = [property('Тип строки запроса', 'Таблица'), property('Пароль', 'example')];
+  const importProperties = [
+    property('Тип строки запроса', options.queryType ?? 'Таблица'),
+    property('Пароль', 'example'),
+  ];
   const secondImportProperties = [
     property('Тип строки запроса', 'SQL запрос'),
     property('Тайм-аут импорта (с)', options.importTimeout ?? '30'),
@@ -379,16 +390,57 @@ function studio(options = {}) {
     const records = referenceProperties[inspectorCell === source.FCell ? 0 : inspectorCell === replacement.FCell ? 1 : -1];
     return expanded ? records ?? [] : records?.slice(0, 1) ?? [];
   };
+  const store = { getRange: visibleProperties };
   const tree = {
     el: { dom: grid },
     getView: () => ({ getNode: record => visibleProperties().includes(record) ? rows.get(record) : null }),
-    getStore: () => ({ getRange: visibleProperties }),
+    getStore: () => store,
   };
+  const lockQueue = Symbol('LockQueue');
+  const viewQueue = {
+    get IsEmpty() { return !refreshInspector && !finishExpansion && options.inspectorBlocked !== 'view queue'; },
+    get FLast() { return refreshInspector ?? finishExpansion; },
+  };
+  const trpInspector = tree, cntStubView = {};
+  const pi = model.FPropertyInspector = {
+    View: {
+      [lockQueue]: viewQueue,
+      getLayout: () => ({ getActiveItem: () => options.inspectorBlocked === 'stub' ? cntStubView : trpInspector }),
+    },
+    Items: { trpInspector, cntStubView },
+    [lockQueue]: { IsEmpty: true, FLast: options.inspectorBlocked === 'pending callback' ? () => {} : null },
+    FPropBinder: options.inspectorBlocked === 'binder' ? null : {},
+    FModelNode: null,
+    FTreeStore: store,
+    IsDisposed: () => false,
+  };
+  globals.bg.ObjectEqualsCached = (left, right) => left === right;
+  if (options.inspectorBlocked === 'owner changes during GetData') {
+    input.GetData = async () => {
+      await Promise.resolve();
+      pi.FModelNode = output.data;
+      return input.data;
+    };
+  }
+  function prepareInspector() {
+    const node = graphNodes.find(n => n.FCell === cells[0]);
+    if (node?.data === pi.FModelNode) return;
+    inspectorCell = cells[0];
+    pi.FModelNode = (options.inspectorBlocked === 'owner' ? output : node)?.data ?? null;
+  }
   el(grid, inspectorTid + ';trpInspector;headercontainer', { ext: { up: () => tree } });
   inspector.style.display = options.inspectorOpen ? '' : 'none';
+  const inspectorToggle = { pressed: options.inspectorOpen === true };
+  model.Items = { ...model.Items, btnTogglePropInspector: inspectorToggle };
   control(scenario, form + ';btnTogglePropInspector', 'Инспектор', () => {
-    inspector.style.display = inspector.style.display ? '' : 'none';
-  });
+    inspectorToggle.pressed = !inspectorToggle.pressed;
+    inspector.style.display = inspectorToggle.pressed ? '' : 'none';
+  }, inspectorToggle);
+  if (options.selectedPropertyNode) {
+    const node = graphNodes.find(n => n.FGuid === options.selectedPropertyNode);
+    cells = [node.FCell];
+    prepareInspector();
+  }
 
   const page = {
     ...f.page,
@@ -503,7 +555,7 @@ function studio(options = {}) {
     op().validateReceipt(prepared, result);
     return result;
   };
-  return { run, graphNodes, graphLinks, palette, controller, workflow, inspector, original, copy, records, gestures,
+  return { run, graphNodes, graphLinks, palette, controller, workflow, inspector, original, copy, records, gestures, selectionSizes,
     graph, get mouseUps() { return mouseUps; },
     get selected() { return selected; }, get removeCount() { return removeCount; },
     get referencePropertiesVisible() { return expanded; } };
@@ -816,12 +868,17 @@ test('link drag handles source hover and a preview covering the ready target', a
   }
 });
 
-test('graph read keeps a hovered port and observes a newly undefined output after deletion', async () => {
-  const f = studio({ hoverAfterNavigation: true });
-  const result = await f.run({ action: 'force_delete', connection_id: connectionId, confirm_force_delete: true });
-  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
-  assert.deepEqual(result.output.orphaned_references, ['ref']);
-  assert.match(f.graphLinks[0].FCell.drawing.getAttribute('data-tid'), /\|Output_Undefined-0\|/);
+test('graph read keeps a hovered port and verifies orphan links after deletion', async t => {
+  for (const orphanSubtype of [null, 'FSubType', 'SubType']) {
+    await t.test(orphanSubtype ?? 'renamed output', async () => {
+      const f = studio({ hoverAfterNavigation: true, orphanSubtype });
+      const result = await f.run({ action: 'force_delete', connection_id: connectionId, confirm_force_delete: true });
+      assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+      assert.deepEqual(result.output.orphaned_references, ['ref']);
+      const output = orphanSubtype ? 'Output_Connection-0' : 'Output_Undefined-0';
+      assert.ok(f.graphLinks[0].FCell.drawing.getAttribute('data-tid').includes('|' + output + '|'));
+    });
+  }
 });
 
 test('adds and connects a SQLite reference on a reopened scenario', async t => {
@@ -1108,6 +1165,30 @@ test('cycle 8 / 09 gives an actionable export inspection refusal and restores th
   assert.deepEqual(f.graph.getSelectionCells(), [prior]);
 });
 
+test('inspection reuses the already selected SQLite reference and keeps its selection', async () => {
+  const f = studio({ inspectorOpen: true, selectedPropertyNode: 'copy' });
+  const prior = f.graph.getSelectionCells()[0];
+  const result = await f.run({ action: 'inspect_references', include_properties: true });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.properties.find(n => n.node_id === 'copy'),
+    { node_id: 'copy', locale: 'Russian (Russia)', binary_unique_string_comparison: false });
+  assert.deepEqual(f.graph.getSelectionCells(), [prior]);
+  assert.ok(!f.selectionSizes.includes(0));
+});
+
+test('inspection fails closed while the native inspector is unsettled or has no matching owner', async t => {
+  for (const inspectorBlocked of ['view queue', 'pending callback', 'stub', 'owner', 'binder', 'owner changes during GetData']) {
+    await t.test(inspectorBlocked, async () => {
+      const f = studio({ inspectorOpen: true, inspectorBlocked });
+      const result = await f.run({ action: 'inspect_references', inspect_node_id: 'import' });
+      assert.equal(result.status, 'NOT_APPLIED');
+      assert.match(result.error.message, /stage=properties/);
+      assert.equal(result.output?.properties, undefined);
+      assert.equal(result.effect_possible, false);
+    });
+  }
+});
+
 test('cycle 8 / 10 waits for the selected import and returns only allowed property values', async () => {
   const f = studio({ staleInspector: true, inspectorOpen: true });
   const result = await f.run({ action: 'inspect_references', include_properties: true });
@@ -1121,14 +1202,27 @@ test('cycle 8 / 10 waits for the selected import and returns only allowed proper
   ]);
 });
 
+test('import inspection returns the table query type from Studio 7.4.2', async t => {
+  for (const propertyModelOnly of [false, true]) {
+    await t.test(propertyModelOnly ? 'text and TuneValue' : 'rendered cells', async () => {
+      const queryType = 'Имя таблицы/представления';
+      const f = studio({ queryType, propertyModelOnly });
+      const result = await f.run({ action: 'inspect_references', inspect_node_id: 'import' });
+      assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+      assert.deepEqual(result.output.properties[0].values, [{ name: 'Тип строки запроса', value: queryType }]);
+    });
+  }
+});
+
 test('import property inspection returns the signed default timeout and filters arbitrary text', async t => {
   for (const [importTimeout, value] of [['-1', '-1'], ['secret', null]]) {
     await t.test(importTimeout, async () => {
-      const f = studio({ staleInspector: true, importTimeout });
+      const f = studio({ staleInspector: true, importTimeout, propertyModelOnly: importTimeout === 'secret' });
       const result = await f.run({ action: 'inspect_references', inspect_node_id: 'import-2' });
       assert.equal(result.status, 'SUCCEEDED', result.error?.message);
       assert.deepEqual(result.output.properties[0].values.find(p => p.name === 'Тайм-аут импорта (с)'),
         { name: 'Тайм-аут импорта (с)', value });
+      assert.equal(result.output.properties[0].values.length, 3);
     });
   }
 });
