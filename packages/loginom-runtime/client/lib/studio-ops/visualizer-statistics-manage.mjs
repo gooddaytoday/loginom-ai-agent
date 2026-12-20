@@ -6,6 +6,10 @@ import {chartManageSurface} from './visualizer-chart-manage-browser.mjs';
 import {reportSurface, runChartReport} from './visualizer-chart-reports.mjs';
 import {USER_PREVIEW_WIRE_BUDGET} from '../user-preview-budget.mjs';
 import {statisticsManageSteps} from './visualizer-statistics-manage-browser.mjs';
+import {statisticsOperation, trimStatistics} from './visualizer-statistics.mjs';
+import {statisticsViewContext} from './visualizer-statistics-browser.mjs';
+import {changeStatisticsSelection} from './visualizer-statistics-selector.mjs';
+import {runStatisticsReportView, statisticsReportView} from './visualizer-statistics-report.mjs';
 
 const key = 'visualizer.statistics.manage';
 const uncertain = 'STATISTICS_MANAGE_UNCONFIRMED';
@@ -15,6 +19,8 @@ const bool = {type: 'boolean'};
 const name = {type: 'string', minLength: 1, maxLength: 200};
 const shape = studioObjectSchema;
 const integer = {type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER};
+const reportMatrixKeys = ['view_guid', 'group_path', 'field_offset', 'max_fields', 'include_graphs'];
+const fieldNames = {type: 'array', items: {type: 'string', minLength: 1}, maxItems: 250};
 const modes = {
   cards_list: ['offset'], card_add: [], card_rename: ['view_guid', 'name', 'decision'],
   card_clone: ['view_guid'], card_delete: ['view_guid', 'view_guids', 'decision', 'allow_linked_delete'],
@@ -22,6 +28,8 @@ const modes = {
   card_copy: ['view_guid', 'view_guids'], card_cut: ['view_guid', 'view_guids'],
   card_paste: ['target_node_id', 'target_output_port'],
   report_add: ['view_guid', 'group_path', 'create_group', 'decision'], report_show: ['view_guid', 'group_path'],
+  report_open: reportMatrixKeys,
+  report_configure: [...reportMatrixKeys, 'decision', 'select', 'deselect'],
   report_delete: ['view_guid', 'group_path', 'decision'], report_reload: ['view_guid', 'group_path', 'accept_source_reload'],
 };
 const action = {enum: Object.keys(modes)};
@@ -31,16 +39,20 @@ const inputSchema = shape({
   name, decision: {enum: ['apply', 'cancel']}, allow_linked_delete: bool, scope: {enum: ['port', 'node']},
   target_node_id: identity.node_id, target_output_port: identity.output_port,
   group_path: {type: 'array', items: name, maxItems: 1}, create_group: bool, accept_source_reload: bool,
-  return_to_scenario: bool, offset: integer,
+  return_to_scenario: bool, offset: integer, field_offset: integer, include_graphs: bool,
+  max_fields: {...integer, minimum: 1, maximum: 25}, select: fieldNames, deselect: fieldNames,
 }, ['operation_id', ...Object.keys(identity), 'action']);
 const outputSchema = shape({
   ...identity, action, returned_to_scenario: bool, package_saved: {const: false},
   details: {type: 'object', additionalProperties: true},
 });
 const surface = `(rt,state) => (${chartManageSurface})(rt,state,(runtime,ctx) =>
-  (${statisticsManageSteps})(runtime,ctx,${reportSurface}))`;
+  ctx.state.step.startsWith('report_stat_view_')
+    ? (${statisticsReportView})(runtime,ctx,${statisticsOperation},${statisticsViewContext})
+    : (${statisticsManageSteps})(runtime,ctx,${reportSurface}))`;
 
-function trimListing(output) {
+function trimListing(output, trimView) {
+  if (output.details.matrix) return trimView(output.details);
   if (output.details.cards?.length <= 1 || !output.details.cards) return false;
   output.details.cards.pop();
   output.details.next_offset = output.details.offset + output.details.cards.length;
@@ -51,7 +63,8 @@ export const visualizerStatisticsManageOp = {
   tool: {
     name: 'dock_visualizer_statistics_manage',
     description: 'Manage Statistics cards and their report placements in a prepared writable Studio scenario. '
-      + 'Use exact GUIDs. Delete requires an explicit decision. Paste uses a clipboard owned by this command.',
+      + 'Use exact GUIDs. Open a linked report with report_open or explicitly apply field changes with report_configure. '
+      + 'Delete requires an explicit decision. Paste uses a clipboard owned by this command.',
     inputSchema,
     annotations: {readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false},
   },
@@ -63,12 +76,15 @@ export const visualizerStatisticsManageOp = {
   prepare(request, context) {
     const allowed = modes[request.action];
     const controlled = new Set(Object.values(modes).flat());
+    const fields = [...(request.select ?? []), ...(request.deselect ?? [])];
     if (Object.keys(request).some(field => controlled.has(field) && !allowed.includes(field))
       || request.view_guids && (request.view_guid || new Set(request.view_guids).size !== request.view_guids.length)
       || request.action === 'card_rename' && !request.name?.trim()
       || request.action.includes('delete') && !request.decision
       || request.action === 'report_add' && request.decision === 'cancel'
         && (!request.create_group || request.group_path?.length !== 1)
+      || request.action === 'report_configure'
+        && (request.decision !== 'apply' || !fields.length || new Set(fields).size !== fields.length)
       || request.action === 'report_reload' && request.accept_source_reload !== true
       || request.group_path?.some(part => !part.trim())
       || request.action.startsWith('report_') && !request.view_guid) throw Error('STATISTICS_INVALID_REQUEST');
@@ -76,6 +92,12 @@ export const visualizerStatisticsManageOp = {
     if (q.action === 'card_paste') {
       q.target_output_port ??= q.output_port;
       q.target_node_id ??= q.node_id;
+    }
+    if (['report_open', 'report_configure'].includes(q.action)) {
+      q.field_offset ??= 0;
+      q.max_fields ??= 10;
+      q.selector = 'fields';
+      q.selector_offset = 0;
     }
     if (q.action.startsWith('report_')) {
       q.group_path ??= [];
@@ -91,12 +113,21 @@ export const visualizerStatisticsManageOp = {
     if (!result.cleanup_complete || result.phase !== 'verified' || o.package_saved
       || o.action !== q.action || o.returned_to_scenario !== q.return_to_scenario
       || Object.keys(identity).some(id => o[id] !== q[id])) throw Error(uncertain);
+    if (q.action === 'report_open' || q.action === 'report_configure') {
+      const {matrix, report_id, view_guid, group_path, source_fields_verified} = o.details;
+      if (report_id == null || view_guid !== q.view_guid || JSON.stringify(group_path) !== JSON.stringify(q.group_path)
+        || matrix?.offset !== q.field_offset || !Array.isArray(matrix.fields)
+        || matrix.fields.length > Math.min(q.max_fields, matrix.total - matrix.offset)
+        || matrix.next_offset !== (matrix.offset + matrix.fields.length < matrix.total
+          ? matrix.offset + matrix.fields.length : null)
+        || q.action === 'report_configure' && source_fields_verified !== true) throw Error(uncertain);
+    }
   },
   browserCode: task => makeStudioBrowserCode(runStatisticsManage, task, surface, runChartReport,
-    makeStudioReceipt, boundCubeReceipt, trimListing, USER_PREVIEW_WIRE_BUDGET),
+    makeStudioReceipt, boundCubeReceipt, trimListing, USER_PREVIEW_WIRE_BUDGET, trimStatistics, changeStatisticsSelection, runStatisticsReportView),
 };
 
-async function runStatisticsManage(page, task, runtime, poll, evaluate, surface, report, receipt, bound, trim, budget) {
+async function runStatisticsManage(page, task, runtime, poll, evaluate, surface, report, receipt, bound, trim, budget, trimView, configure, runReportView) {
   const q = task.parameters;
   const {action, document_id, workflow_id, node_id, output_port} = q;
   let changed = false, navigated = false, returned = false, view, stage;
@@ -158,7 +189,7 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
     if (details.refusal) return result(changed ? 'AMBIGUOUS' : 'NOT_APPLIED', details.refusal, {}, !changed);
     return bound(result('SUCCEEDED', null, {
       document_id, workflow_id, node_id, output_port, action, returned_to_scenario: returned, details,
-    }), trim, budget);
+    }), output => trim(output, trimView), budget);
   };
   if (task.refusal) return result('NOT_APPLIED', task.refusal);
   try {
@@ -227,6 +258,14 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
         if (step === 'report_inventory' && !value.refusal && ['report_delete', 'report_reload'].includes(action)) {
           beforeReport = await local('report_state');
         }
+        if (step === 'report_removed') {
+          const after = await local('report_state');
+          const neighbors = beforeReport.rows.filter(row => row.id !== beforeReport.target);
+          if (after.rows.length !== neighbors.length || neighbors.some(prior =>
+            !after.rows.some(row => row.id === prior.id && row.status === prior.status))) {
+            throw Error('Report deletion changed neighbors');
+          }
+        }
         return value;
       };
       const mutateReport = async (step, arg) => {
@@ -245,9 +284,18 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
       };
       const boundListing = (key, rows) => ({[key]: rows});
       const markEffect = () => { changed = true; };
-      const ui = {read, wait: waitReport, mouse, click, mutate: mutateReport, source, graph, openViews, boundListing,
+      const reopenReportSource = async () => {
+        const original = await openViews();
+        if (original.refusal) return original;
+        return {cards: original.matches.map(view_guid => ({view_guid}))};
+      };
+      const ui = {read, wait: waitReport, mouse, click, mutate: mutateReport, source, graph,
+        openViews: action === 'report_delete' ? reopenReportSource : openViews, boundListing,
         markEffect, effect: () => changed, clearEffect: () => { changed = false; }};
       try {
+        if (action === 'report_open' || action === 'report_configure') {
+          return await finish(await runReportView(page, task, ui, view, report, configure, poll));
+        }
         const details = await report(page, task, ui, view);
         if (!details.refusal && action === 'report_reload') {
           const after = await local('report_state');
@@ -314,7 +362,8 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
       try { await graph(); } catch {}
     }
     stage = failedStage;
-    const uncertain = changed || navigated && !returned && q.return_to_scenario || failedStage === 'report_statistics_confirm';
+    const uncertain = changed || navigated && !returned && q.return_to_scenario || failedStage === 'report_statistics_confirm'
+      || failedStage?.startsWith('report_stat_view_selector_');
     return result(uncertain ? 'AMBIGUOUS' : 'NOT_APPLIED', uncertain ? task.uncertain : 'VISUALIZER_PREFLIGHT', {}, !uncertain);
   }
 }

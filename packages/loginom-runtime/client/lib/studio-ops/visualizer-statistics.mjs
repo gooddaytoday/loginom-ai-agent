@@ -5,7 +5,7 @@ import {
 import {CUBE_IDENTITY_SCHEMA, CUBE_VIEW_GUID_SCHEMA, openCubeCard, selectCubeCard, boundCubeReceipt}
   from './visualizer-cube-common.mjs';
 import {USER_PREVIEW_WIRE_BUDGET} from '../user-preview-budget.mjs';
-import {statisticsSurface} from './visualizer-statistics-browser.mjs';
+import {statisticsSurface, statisticsViewContext} from './visualizer-statistics-browser.mjs';
 import {STAT_INDICATORS, statisticsMatrix} from './visualizer-statistics-matrix.mjs';
 
 import {statisticsSelector, changeStatisticsSelection} from './visualizer-statistics-selector.mjs';
@@ -99,10 +99,11 @@ function statisticsView(ctx, readMatrix, selector, histogram, indicators) {
   return {matrix, calculation};
 }
 
-const surface = `(rt,payload) => (${statisticsSurface})(rt,payload,ctx =>
-  (${statisticsView})(ctx,${statisticsMatrix},${statisticsSelector},${statisticsHistogram},${JSON.stringify(STAT_INDICATORS)}))`;
+export const statisticsOperation = `ctx =>
+  (${statisticsView})(ctx,${statisticsMatrix},${statisticsSelector},${statisticsHistogram},${JSON.stringify(STAT_INDICATORS)})`;
+const surface = `(rt,payload) => (${statisticsSurface})(rt,payload,${statisticsOperation},${statisticsViewContext})`;
 
-function trimStatistics(result) {
+export function trimStatistics(result) {
   const matrix = result.matrix;
   const selection = result.selection;
   const histogram = result.histogram;

@@ -130,5 +130,6 @@ export async function changeStatisticsSelection(q, wait, click, mouse, page) {
       total: records.length, offset, next_offset: offset + window.length < records.length ? offset + window.length : null,
       records: window},
     expected: q.decision === 'inspect' ? null : expected.filter(record => record.visible).map(record => record.key),
+    flags: expected.map(({key, visible}) => [key, visible]),
   };
 }

@@ -43,13 +43,22 @@ for a top-level group. Use `report_add` with `create_group: true` to allow group
 creation. `decision: "cancel"` with that mode requests cancellation of its prompt.
 A duplicate is handled by Studio and the source GUID verifies the placement.
 `report_show` navigates to the report inventory and verifies the source GUID in
-the chosen group. `report_delete` requires an explicit decision and verifies
-retention of the source after deletion. `report_reload` requires
-`accept_source_reload: true` because it can deactivate sibling reports. Check
-`neighbor_status_changes` for visible peers in the same ReportsForm.
-A read of a report's matrix or editing through its report view requires separate
-view-to-source binding evidence. Use the source card when the requested change
-is to the source itself.
+the chosen group. Use `report_open` to read the matrix in the linked ReportsView.
+Use `field_offset` and `max_fields` to read further pages. `report_id` identifies
+the placement and `view_guid` identifies the original Statistics card.
+
+For an explicit field change, use `report_configure` with `decision: "apply"`
+and exact field Names in `select` or `deselect`. The operation checks write
+access and the report binding before applying. It reopens the original field
+selector and checks every flag. Confirm `source_fields_verified: true` in the
+receipt. Both actions require an active tabular source in a writable package.
+Set `return_to_scenario: false` to leave the linked ReportsView open.
+
+`report_delete` requires an explicit decision. Success after apply confirms the
+placement is gone, sibling reports are unchanged and `source_card_retained` is
+true. `report_reload` requires `accept_source_reload: true` because it can
+deactivate sibling reports. Check `neighbor_status_changes` for visible peers
+in the same ReportsForm.
 
 Do not close a package to clear the clipboard. Studio 7.4.2 can refuse package
 close when a copy is pending (STAT-171). Persistence, reopening and discard are

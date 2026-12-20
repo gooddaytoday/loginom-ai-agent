@@ -91,11 +91,11 @@ function statisticsFixture({incomplete = false, active = true} = {}) {
   const gestures = [];
   const page = {...ui.page,
     async evaluate(code) { return structuredClone(await runInNewContext(code, ui.globals)); },
-    mouse: {async click(x, y) {
+    mouse: {async click(x, y, options) {
     const el = document.elementFromPoint(x, y);
     gestures.push(el.getAttribute('data-tid'));
-    el.click?.();
-  }}};
+    await el.click?.(options);
+  }, async move() {}}};
   const runtime = createActionRuntime({
     studioWorkspace: ui.workspaceContext.studioWorkspace, pinned: {actions: new Map(), selectors: new Map()},
     execute: code => runInNewContext(code, {Date: clock})(page),
@@ -109,7 +109,7 @@ function statisticsFixture({incomplete = false, active = true} = {}) {
     if (request.view_guid === undefined) delete request.view_guid;
     return runtime.runStudioOp(findStudioOp(name), request);
   };
-  return {ui, add, dom, grid, store, fields, base, node, port, views, viewRoot, gestures,
+  return {ui, add, dom, grid, store, fields, base, node, port, views, viewRoot, gestures, graph, scenario,
     run: params => run(tool, params), manage: params => run(tool + '_manage', params)};
 
 }
@@ -345,4 +345,243 @@ test('explicit node-wide deletion uses Studio Delete All across ports and checks
   assert.deepEqual(result.output.details.view_guids, [viewGuid, tableGuid]);
   assert.deepEqual(Object.keys(views.FViewDescList), []);
   assert.ok(ui.gestures.some(tid => tid.endsWith(';btnDeleteAll')));
+});
+
+function reportsFixture({loseSource = false, wrongReport = false, sourceUpdated = true, readOnly = false} = {}) {
+  const fixture = statisticsFixture();
+  const {ui, add, dom, graph, scenario, views} = fixture;
+  const {document, controller, pkg, workflow} = ui;
+  pkg.ReadOnly = readOnly;
+  const prefix = 'MF;TF-1';
+  const neighbor = '33333333-3333-3333-3333-333333333333';
+  class ReportsTreeNode {}
+  class ReportsForm {}
+  class ReportsView {}
+  class ReportViewTreeNode {}
+  class StatView {}
+  const tree = Object.assign(new ReportsTreeNode(), {ParentNode: pkg});
+  const placements = new Map([['placement', viewGuid], ['neighbor', neighbor]].map(([id, guid]) => {
+    const node = {get_Guid: async () => guid};
+    return [id, {get_ViewNode: async () => node}];
+  }));
+  const sourceCard = views.FViewDescList[viewGuid].ViewerCard;
+  Object.assign(sourceCard, {FId: viewGuid, FDisplayName: 'Statistics'});
+  const links = () => [...placements].filter(([id]) => id === 'placement').map(() => ({ViewGuid: viewGuid}));
+  views.FLinksList = links();
+  let reportsRoot;
+  const back = add(document.body, prefix + ';Workflow;TreeText', {_node: {data: {node: workflow}}}, () => {
+    reportsRoot?.remove();
+    dom(views.FView).style.display = 'none';
+    dom(fixture.viewRoot).style.display = 'none';
+    views.FActiveViewGuid = null;
+    dom(graph).style.display = '';
+    controller.Node.data.node = workflow;
+    controller.FController = scenario;
+  });
+  const sourceRows = fixture.fields.slice(0, 2).map(row => ({data: {...row.data}}));
+  const reportRows = sourceRows.map(row => ({data: {...row.data}}));
+  let neighborSelections = [true, true];
+  function addFields(root, rows, apply) {
+    add(root, root.getAttribute('data-tid') + ';btnShowTuneColumns', {}, () => {
+      const flags = rows.map(row => ({data: {Name: row.data.Name, Visible: row.data.Hidden !== true}}));
+      const dialog = ui.addElement(document.body, 'div', {tid: 'ModalWindow_RecordsSelector', className: 'x-window'});
+      const grid = add(dialog, 'ModalWindow_RecordsSelector;RecordsSelector;grdRecords', {
+        getStore: () => ui.makeStore(flags),
+      });
+      for (const {data} of flags) {
+        const cell = dom(add(dom(grid), 'ModalWindow_RecordsSelector;colSelectFlag_' + data.Name, {}, () => {
+          data.Visible = !data.Visible;
+          if (data.Visible) cell.classList.add('x-grid-checkcolumn-checked');
+          else cell.classList.remove('x-grid-checkcolumn-checked');
+        }));
+        if (data.Visible) cell.classList.add('x-grid-checkcolumn-checked');
+      }
+      add(dialog, 'ModalWindow_RecordsSelector;btnCancel', {}, () => dialog.remove());
+      add(dialog, 'ModalWindow_RecordsSelector;btnApply', {}, () => {
+        apply(flags.map(r => r.data.Visible));
+        dialog.remove();
+      });
+    });
+  }
+  const setFlags = (rows, flags) => rows.forEach((row, i) => { row.data.Hidden = !flags[i]; });
+  fixture.base.FStatisticsStore = ui.makeStore(sourceRows);
+  fixture.grid.getStore = () => fixture.base.FStatisticsStore;
+  addFields(dom(fixture.viewRoot), sourceRows, flags => setFlags(sourceRows, flags));
+
+  const showView = async report => {
+    const node = await report.get_ViewNode();
+    reportsRoot.remove();
+    const tid = prefix + ';ReportsView';
+    const form = add(document.body, tid);
+    reportsRoot = dom(form);
+    const root = add(reportsRoot, tid + ';StatView');
+    const label = add(dom(root), tid + ';StatView;lblRowCount');
+    const axis = add(dom(root), tid + ';StatView;btnStatisticsInRows', {pressed: false});
+    const isNeighbor = report === placements.get('neighbor');
+    const data = isNeighbor ? reportRows.map((row, i) => ({data: {...row.data, Hidden: !neighborSelections[i]}})) : reportRows;
+    const rows = ui.makeStore(data);
+    addFields(dom(root), data, flags => {
+      if (isNeighbor) neighborSelections = flags;
+      else {
+        setFlags(reportRows, flags);
+        if (sourceUpdated) setFlags(sourceRows, flags);
+      }
+    });
+    const grid = add(dom(root), tid + ';StatView;grdStatisticsInColumns', {
+      getStore: () => rows, getColumnManager: () => ({getColumns: () => []}),
+    });
+    controller.Node.data.node = Object.assign(new ReportViewTreeNode(), {
+      ParentNode: tree, FReportView: wrongReport ? placements.get('neighbor') : report,
+    });
+    controller.FController = Object.assign(new ReportsView(), {
+      FView: form, FReport: report, FViewNode: node,
+      FViewer: Object.assign(new StatView(), {
+        FView: root, FModelViewNode: node, FStatus: 4, FRowCount: 1235, FStatisticsStore: rows,
+        Items: {lblRowCount: label, btnStatisticsInRows: axis, grdStatisticsInColumns: grid},
+      }),
+    });
+  };
+  const showReports = () => {
+    reportsRoot?.remove();
+    dom(views.FView).style.display = 'none';
+    reportsRoot = dom(add(document.body, prefix + ';ReportsForm'));
+    const form = Object.assign(new ReportsForm(), {FView: {el: {dom: reportsRoot}}, FReportCards: {}});
+    controller.Node.data.node = tree;
+    controller.FController = form;
+    for (const [id, FData] of placements) {
+      const tid = prefix + ';ReportsForm;ReportAnalyticCard-' + (id === 'placement' ? 1 : 2);
+      const cmp = add(reportsRoot, tid);
+      form.FReportCards[id] = {FId: id, FData, FView: cmp, FDisplayName: 'Statistics', FStatus: 4};
+      add(dom(cmp), tid + ';btnEnter', {}, () => showView(FData));
+      add(dom(cmp), tid + ';dspViewerDisplayName', {}, options => {
+        if (options?.button !== 'right') return;
+        const toSource = add(document.body, 'MF;mn;mn.i', {text: 'Перейти к исходному визуализатору'}, () => {
+          dom(toSource).remove();
+          dom(entry).remove();
+          dom(back).click();
+          dom(graph).children.find(el => el.getAttribute('data-tid')?.endsWith(';Visualizers')).click();
+        });
+        const entry = add(document.body, 'MF;mn;btnDelete', {}, () => {
+          dom(toSource).remove();
+          dom(entry).remove();
+          const dialog = ui.addElement(document.body, 'div', {tid: 'msgbox', className: 'x-window x-message-box-question',
+            text: 'Вы действительно хотите удалить выделенное?'});
+          add(dialog, 'msgbox;tlb;yes', {}, () => {
+            placements.delete(id);
+            views.FLinksList = links();
+            if (loseSource) delete views.FViewDescList[viewGuid];
+            dialog.remove();
+            showReports();
+          });
+          add(dialog, 'msgbox;tlb;no', {}, () => dialog.remove());
+        });
+      });
+    }
+  };
+  add(dom(sourceCard.FView), prefix + ';ViewsForm;ViewerCard;dspViewerDisplayName', {}, options => {
+    if (options?.button !== 'right') return;
+    const entry = add(document.body, 'MF;mn;ShowInReportsItemId', {}, () => {
+      dom(entry).remove();
+      showReports();
+    });
+  });
+  // Keep the breadcrumb visible to both the scenario and Reports.
+  dom(back).rect.y = 70;
+  return {...fixture, placements, sourceCard, sourceRows, reportRows, get neighborSelections() {return neighborSelections;}};
+}
+
+test('deletes only the report placement and verifies that the Statistics source survives', async () => {
+  const fixture = reportsFixture();
+  const result = await fixture.manage({action: 'report_delete', decision: 'apply'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.details.source_card_retained, true);
+  assert.equal(result.output.details.in_reports, false);
+  assert.equal(fixture.views.FViewDescList[viewGuid].ViewerCard, fixture.sourceCard);
+  assert.deepEqual([...fixture.placements.keys()], ['neighbor']);
+});
+
+test('cancels report deletion without changing either placement or the source', async () => {
+  const fixture = reportsFixture();
+  const result = await fixture.manage({action: 'report_delete', decision: 'cancel'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.details.outcome, 'cancelled');
+  assert.equal(result.effect_possible, false);
+  assert.deepEqual([...fixture.placements.keys()], ['placement', 'neighbor']);
+  assert.equal(fixture.views.FViewDescList[viewGuid].ViewerCard, fixture.sourceCard);
+});
+
+test('refuses to confirm report deletion when the source disappeared', async () => {
+  const fixture = reportsFixture({loseSource: true});
+  const result = await fixture.manage({action: 'report_delete', decision: 'apply'});
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.effect_possible, true);
+  assert.deepEqual(result.output, {});
+  assert.deepEqual([...fixture.placements.keys()], ['neighbor']);
+});
+
+test('opens the exact Statistics placement and reads the matrix from ReportsView', async () => {
+  const fixture = reportsFixture();
+  const result = await fixture.manage({action: 'report_open', return_to_scenario: false});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  const {matrix, report_id} = result.output.details;
+  assert.equal(report_id, 'placement');
+  assert.equal(matrix.row_count, 1235);
+  assert.deepEqual(matrix.shown_fields, ['field0', 'field1']);
+  assert.ok(fixture.gestures.some(tid => tid.endsWith(';ReportAnalyticCard-1;btnEnter')));
+  assert.equal(fixture.gestures.some(tid => tid.endsWith(';ViewsForm;ViewerCard')), false);
+  assert.equal(result.effect_possible, false);
+});
+
+test('applies fields in ReportsView and verifies the original selector without changing neighbors', async () => {
+  const fixture = reportsFixture();
+  const result = await fixture.manage({action: 'report_configure', decision: 'apply', deselect: ['field0']});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.details.source_fields_verified, true);
+  assert.deepEqual(result.output.details.matrix.shown_fields, ['field1']);
+  assert.deepEqual(fixture.sourceRows.map(row => Boolean(row.data.Hidden)), [true, false]);
+  assert.deepEqual(fixture.neighborSelections, [true, true]);
+  assert.deepEqual([...fixture.placements.keys()], ['placement', 'neighbor']);
+  assert.equal(fixture.gestures.filter(tid => tid.endsWith(';btnApply')).length, 1);
+  assert.ok(fixture.gestures.find(tid => tid.endsWith(';ReportsView;StatView;btnShowTuneColumns')));
+  assert.ok(fixture.gestures.find(tid => tid.endsWith(';ViewsForm;StatView;btnShowTuneColumns')));
+  assert.equal(result.output.package_saved, false);
+});
+
+test('refuses field edits if the active report belongs to a different placement', async () => {
+  const fixture = reportsFixture({wrongReport: true});
+  const result = await fixture.manage({action: 'report_configure', decision: 'apply', deselect: ['field0']});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result.error));
+  assert.equal(result.effect_possible, false);
+  assert.equal(fixture.gestures.some(tid => /btnShowTuneColumns|btnApply/.test(tid)), false);
+  assert.deepEqual(fixture.sourceRows.map(row => Boolean(row.data.Hidden)), [false, false]);
+  assert.deepEqual(fixture.neighborSelections, [true, true]);
+});
+
+test('refuses report field edits on a read-only package before opening the selector', async () => {
+  const fixture = reportsFixture({readOnly: true});
+  const result = await fixture.manage({action: 'report_configure', decision: 'apply', deselect: ['field0']});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result.error));
+  assert.equal(result.effect_possible, false);
+  assert.deepEqual(fixture.gestures, []);
+});
+
+test('returns an uncertain result when the report fields did not propagate to the original', async () => {
+  const fixture = reportsFixture({sourceUpdated: false});
+  const result = await fixture.manage({action: 'report_configure', decision: 'apply', deselect: ['field0']});
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.effect_possible, true);
+  assert.deepEqual(fixture.sourceRows.map(row => Boolean(row.data.Hidden)), [false, false]);
+  assert.equal(fixture.gestures.filter(tid => tid.endsWith(';btnApply')).length, 1);
+});
+
+test('can leave the verified report open after applying fields', async () => {
+  const fixture = reportsFixture();
+  const result = await fixture.manage({
+    action: 'report_configure', decision: 'apply', deselect: ['field0'], return_to_scenario: false,
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.returned_to_scenario, false);
+  assert.equal(fixture.ui.controller.FController.FReport, fixture.placements.get('placement'));
+  assert.equal(fixture.gestures.filter(tid => tid.endsWith(';btnApply')).length, 1);
+  assert.equal(fixture.gestures.some(tid => /btnSave|btnReload|Wizard/.test(tid)), false);
 });

@@ -35,7 +35,7 @@ test cases. The commands require a prepared writable package.
 | 144–148 | QA owns save, close, reopen and discard on disposable copies. Use the new reads to compare observed state. |
 | 149–156 | Existing submodel, source and scenario execution tools plus card inventories, selectors and matrix reads. Inactive matrix entry is refused to prevent an implicit rerun. |
 | 157–160 | `report_add` at root or one top-level group, creation cancellation and duplicate handling, and `report_show` by source GUID. |
-| 161–162 | Report view entry and mutation require evidence binding its StatView to the selected report and original card. Direct report editing is outside the current command. |
+| 161–162 | `report_open` reads the linked ReportsView matrix. `report_configure` applies explicit field changes and verifies all flags in the original selector. |
 | 163–166 | `report_reload` with explicit source-rerun authorization, `report_delete` or cancel, `card_delete` with explicit cascade permission, and `card_rename` plus report inventory. |
 | 167–169 | Designer + Viewer + AllowPublish is documented. Separate Viewer and read-only package sessions remain unavailable for live verification. |
 | 170–171 | Studio offers no export in this Statistics surface. The package-close failure with a pending copy belongs to disposable QA. |

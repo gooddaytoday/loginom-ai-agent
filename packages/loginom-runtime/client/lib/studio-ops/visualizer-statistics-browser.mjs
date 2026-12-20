@@ -1,5 +1,5 @@
-export async function statisticsSurface(rt, {task, step, arg, port, view}, operate) {
-  const {need, requireSession, visible, inside, one, all, native, hitPoint, classifyOverlays} = rt;
+export async function statisticsSurface(rt, {task, step, arg, port, view}, operate, viewContext) {
+  const {need, requireSession, visible, inside, one, all, native, hitPoint} = rt;
   const {prepare, app, model, active, workflow, prefix} = requireSession({allowNested: true});
   const q = task.parameters;
   const tid = el => el?.getAttribute('data-tid') ?? '';
@@ -29,17 +29,8 @@ export async function statisticsSurface(rt, {task, step, arg, port, view}, opera
   const root = dom(base?.FView);
   const live = base?.constructor?.name === 'StatView' && visible(root) && form.contains(root)
     && /^;StatView(?:-\d+)?$/.test(tid(root).slice(formTid.length)) && tid(root).startsWith(formTid + ';');
-  const overlays = expectedModal => {
-    const state = classifyOverlays({expectedModal});
-    const masks = [...new Set([...state.blockingMasks, ...all('.bg-mask-slow')])].filter(mask => {
-      if ((mask === form || mask === root) && mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)')
-        && native(mask)?.isMasked?.() === false) return false;
-      return true;
-    });
-    return {...state, blockingMasks: masks,
-      blocked: Boolean(state.foreignDialogs.length || state.menus.length || masks.length || state.errorDialogs.length)};
-  };
-  const clear = () => !overlays().blocked;
+  const context = viewContext(rt, {task, step, arg, base, root, form});
+  const {clear} = context;
   const activePort = async ({node, output, socket}) =>
     !node.FRunning && await node.data.Status === 4 && await output.data.Socket === socket && await socket?.Status === 3;
   const refusal = code => ({refusal: code});
@@ -156,6 +147,24 @@ export async function statisticsSurface(rt, {task, step, arg, port, view}, opera
 
   if (!live || current !== view || model.FActiveViewGuid !== view
     || model.FViewDescList?.[view] !== desc || desc.BaseView !== base) return null;
+  return operate({...context, prepare});
+}
+
+export function statisticsViewContext(rt, {task, step, arg, base, root, form}) {
+  const {all, one, native, visible, hitPoint, classifyOverlays} = rt;
+  const tid = el => el?.getAttribute('data-tid') ?? '';
+  const dom = cmp => cmp?.el?.dom;
+  const overlays = expectedModal => {
+    const state = classifyOverlays({expectedModal});
+    const masks = [...new Set([...state.blockingMasks, ...all('.bg-mask-slow')])].filter(mask => {
+      if ((mask === form || mask === root) && mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)')
+        && native(mask)?.isMasked?.() === false) return false;
+      return true;
+    });
+    return {...state, blockingMasks: masks,
+      blocked: Boolean(state.foreignDialogs.length || state.menus.length || masks.length || state.errorDialogs.length)};
+  };
+  const clear = () => !overlays().blocked;
   const find = (scope, suffix) => one(all('[data-tid]', scope).filter(el => tid(el).endsWith(';' + suffix)), suffix);
   const component = id => {
     const own = base.Items?.[id];
@@ -165,5 +174,5 @@ export async function statisticsSurface(rt, {task, step, arg, port, view}, opera
     const cmp = component(id);
     return cmp?.isDisabled?.() ? null : hitPoint(dom(cmp));
   };
-  return operate({rt, task, q, step, arg, base, root, form, overlays, clear, find, component, control, prepare});
+  return {rt, task, q: task.parameters, step, arg, base, root, form, overlays, clear, find, component, control};
 }
