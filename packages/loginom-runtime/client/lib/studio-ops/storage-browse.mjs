@@ -197,18 +197,20 @@ async function runStorageBrowse(page, task, runtime, poll, _evaluate, model, rea
       const attempt = verify ? prep?.storageBrowseAttempt ?? prep?.storageBrowseVerified : null;
       const expectedModal = attempt?.id === task.operationId ? attempt.plan.dialog?.() : null;
       const current = model(ui, task, readFavorites, expectedModal);
-      const context = {card: current.card, form: current.form, directory: current.directory};
+      const context = {card: current.card, tab: current.tab, form: current.form, directory: current.directory};
       if (verify) {
         ui.need(attempt?.id === task.operationId && attempt.workspace === current.workspace
           && attempt.prepared === current.prepared, 'The Files preparation changed');
         if (current.busy) return null;
         if (attempt.verified) {
           const prior = attempt.verified;
-          ui.need(prior.card === current.card && prior.form === current.form
+          ui.need(prior.card === current.card && prior.tab === current.tab && prior.form === current.form
             && prior.directory === current.directory, 'The verified Files view changed');
-        } else if (!changesTab) {
-          ui.need(attempt.card === current.card && current.form === attempt.form
-            && [attempt.directory, attempt.plan.destination].includes(current.directory), 'The Files tab or address changed');
+        } else if (task.verifyOnly || !changesTab) {
+          ui.need(attempt.card === current.card && attempt.tab === current.tab, 'The original Files tab changed');
+          if (!changesTab)
+            ui.need(current.form === attempt.form && [attempt.directory, attempt.plan.destination].includes(current.directory),
+              'The Files form or address changed');
         }
         if (!task.verifyOnly && attempt.plan.advance?.(current, expectedModal)) return null;
         if (expectedModal || (attempt.plan.perform && !attempt.plan.verified(current))) return null;

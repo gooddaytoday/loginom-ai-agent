@@ -697,6 +697,11 @@ test('an acknowledged but unverified bookmark add recovers only after its origin
   assert.equal(f.runtime.hasUnsettledWork(), true);
   f.prep.id = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state.document_id;
 
+  f.main.Items.Workspace.getActiveTab = () => ({...active});
+  await assert.rejects(() => recover('foreign-card'));
+  assert.equal(f.runtime.hasUnsettledWork(), true);
+  f.main.Items.Workspace.getActiveTab = () => active;
+
   const verified = await recover('proved-original');
   assert.equal(verified.status, 'SUCCEEDED');
   assert.equal(verified.operation_id, id);
