@@ -131,6 +131,7 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
   const q = task.parameters;
   const {action, document_id, workflow_id, node_id, output_port} = q;
   let changed = false, navigated = false, returned = false, view, stage;
+  let draftPending = false;
   const read = (step, arg) => {
     stage = step;
     return evaluate(page, task, runtime, surface, {task, step, arg, view});
@@ -181,7 +182,7 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
     await local('selected', ids);
   };
   const result = (status, code, output, clean = true) => receipt(task, {
-    status, actionKey: task.key, code, output, effectPossible: changed, cleanupComplete: clean,
+    status, actionKey: task.key, code, output, effectPossible: changed || draftPending, cleanupComplete: clean,
     message: code ? code + ' (stage=' + (stage ?? 'request') + ')' : null,
   });
   const finish = async details => {
@@ -247,10 +248,19 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
     if (action.startsWith('report_')) {
       const cancelled = Symbol('cancelled report change');
       let beforeReport;
+      const clickReport = async (step, arg, options) => {
+        const point = await wait(step, arg);
+        if (q.decision === 'cancel' && (
+          action === 'report_add' && step === 'report_group_prompt'
+          || action === 'report_delete' && step === 'report_command' && arg === 'btnDelete'
+        )) draftPending = true;
+        await mouse(point, options);
+      };
       const waitReport = async (step, arg) => {
         if (action === 'report_add' && q.decision === 'cancel' && step === 'message_ok' && arg === 'group_created') {
           await localClick('group_cancel');
           await local('delta', {before, requireLinks: before.links !== null});
+          draftPending = false;
           throw cancelled;
         }
         const value = await wait(step, arg);
@@ -277,6 +287,7 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
           await localClick('report_cancel');
           const after = await local('report_state');
           if (JSON.stringify(after) !== JSON.stringify(beforeReport)) throw Error('Report cancellation changed inventory');
+          draftPending = false;
           throw cancelled;
         }
         await mutate(step, arg);
@@ -288,7 +299,7 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
         if (original.refusal) return original;
         return {cards: original.matches.map(view_guid => ({view_guid}))};
       };
-      const ui = {read, wait: waitReport, mouse, click, mutate: mutateReport, source, graph,
+      const ui = {read, wait: waitReport, mouse, click: clickReport, mutate: mutateReport, source, graph,
         openViews: action === 'report_delete' ? reopenReportSource : openViews, boundListing,
         markEffect, effect: () => changed, clearEffect: () => { changed = false; }};
       try {
@@ -316,6 +327,7 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
     if (action === 'card_rename') {
       await click('button_point', 'btnRename');
       await wait('rename_field');
+      draftPending = true;
       await page.keyboard.press('ControlOrMeta+a');
       await page.keyboard.insertText(q.name);
       const apply = q.decision !== 'cancel';
@@ -323,6 +335,7 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
       await page.keyboard.press(apply ? 'Enter' : 'Escape');
       const name = apply ? q.name : before.cards.find(card => card.guid === view).name;
       await local('delta', {before, rename: {id: view, name}, requireLinks: before.links !== null});
+      draftPending = false;
       return await finish({view_guid: view, name, outcome: apply ? 'renamed' : 'cancelled'});
     }
     if (action === 'card_clone') {
@@ -342,12 +355,15 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
       || !q.allow_linked_delete && before.links.some(id => ids.includes(id)))) {
       return await finish({refusal: 'STATISTICS_DELETE_LINKS_REQUIRE_CONFIRMATION'});
     }
-    await click('button_point', nativeAll ? 'btnDeleteAll' : 'btnDelete');
+    const deletePoint = await wait('button_point', nativeAll ? 'btnDeleteAll' : 'btnDelete');
+    if (!apply) draftPending = true;
+    await mouse(deletePoint);
     const decision = {apply, all: nativeAll};
     if (apply) await mutate('report_statistics_confirm', decision);
     else await localClick('confirm', decision);
     const delta = {before, remove: apply ? ids : [], requireLinks: before.links !== null};
     await local('delta', delta);
+    draftPending = false;
     if (apply && before.links.some(id => ids.includes(id))) {
       await graph();
       const reopened = await openViews();
@@ -361,7 +377,8 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
       try { await graph(); } catch {}
     }
     stage = failedStage;
-    const uncertain = changed || navigated && !returned && q.return_to_scenario || failedStage === 'report_statistics_confirm'
+    const uncertain = changed || draftPending || navigated && !returned && q.return_to_scenario
+      || failedStage === 'report_statistics_confirm'
       || failedStage?.startsWith('report_stat_view_selector_');
     return result(uncertain ? 'AMBIGUOUS' : 'NOT_APPLIED', uncertain ? task.uncertain : 'VISUALIZER_PREFLIGHT', {}, !uncertain);
   }

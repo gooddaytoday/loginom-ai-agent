@@ -884,6 +884,55 @@ test('reports no effect if the histogram input is unavailable before editing', a
   assert.equal(result.cleanup_complete, true);
 });
 
+test('reports the verified outcome of cancelling a Statistics rename', async t => {
+  for (const [label, expectedStatus] of [
+    ['editor stays open', 'AMBIGUOUS'],
+    ['editor is closed and the original name is restored', 'SUCCEEDED'],
+    ['card is missing before editing', 'NOT_APPLIED'],
+  ]) {
+    await t.test(label, async () => {
+      const fixture = statisticsFixture();
+      const {ui, add, dom, views, page} = fixture;
+      const card = views.FViewDescList[viewGuid].ViewerCard;
+      const prefix = 'MF;TF-1;ViewsForm';
+      Object.assign(card, {FId: viewGuid, FDisplayName: 'Statistics'});
+      add(dom(card.FView), prefix + ';ViewerCard;dspViewerDisplayName', {}, () => {
+        dom(card.FView).classList.add('bg-visualizers-card-selected');
+      });
+      let editor;
+      let draft;
+      add(dom(views.FView), prefix + ';btnRename', {}, () => {
+        editor = dom(add(dom(card.FView), prefix + ';ViewerCard;fldDisplayName'));
+        editor.querySelector = selector => editor.querySelectorAll(selector)[0] ?? null;
+        const input = ui.addElement(editor, 'input');
+        input.rect = editor.rect;
+        input.focus = () => {};
+      });
+      page.keyboard = {
+        async insertText(text) { draft = text; },
+        async press(key) {
+          if (key === 'Escape' && expectedStatus === 'SUCCEEDED') editor.remove();
+        },
+      };
+      const missing = expectedStatus === 'NOT_APPLIED';
+      const result = await fixture.manage({
+        action: 'card_rename', decision: 'cancel', name: 'Temporary', return_to_scenario: false,
+        ...(missing && {view_guid: '33333333-3333-3333-3333-333333333333'}),
+      });
+      assert.equal(draft, missing ? undefined : 'Temporary', JSON.stringify(result.error));
+      assert.equal(result.status, expectedStatus, JSON.stringify(result.error));
+      assert.equal(result.effect_possible, expectedStatus === 'AMBIGUOUS');
+      assert.equal(result.cleanup_complete, expectedStatus !== 'AMBIGUOUS');
+      if (missing) assert.equal(result.error.code, 'VISUALIZER_CARD_NOT_FOUND');
+      if (expectedStatus === 'AMBIGUOUS') assert.equal(result.error.code, 'STATISTICS_MANAGE_UNCONFIRMED');
+      if (expectedStatus === 'SUCCEEDED') {
+        assert.equal(result.output.details.outcome, 'cancelled');
+        assert.equal(result.output.details.name, 'Statistics');
+      }
+    });
+  }
+});
+
 test('cancels a single-card deletion without selecting or changing its neighbor', async () => {
   const ui = statisticsFixture();
   const {ui: shared, add, dom, views} = ui;
@@ -911,6 +960,73 @@ test('cancels a single-card deletion without selecting or changing its neighbor'
   assert.deepEqual(Object.keys(views.FViewDescList), [viewGuid, neighborGuid]);
   assert.equal(neighbor.ViewerCard.FDisplayName, 'Neighbor');
   assert.equal(ui.gestures.at(-1), 'msgbox;tlb;no');
+});
+
+for (const [action, button, prompt] of [
+  ['card_delete', 'btnDelete', 'Удалить выделенное?'],
+  ['card_delete_all', 'btnDeleteAll', 'Удалить все визуализаторы?'],
+]) {
+  test(`reports uncertain ${action} cancellation when the confirmation stays open`, async () => {
+    const fixture = statisticsFixture();
+    const {ui, add, dom, views} = fixture;
+    const prefix = 'MF;TF-1;ViewsForm';
+    const card = views.FViewDescList[viewGuid].ViewerCard;
+    Object.assign(card, {FId: viewGuid, FDisplayName: 'Statistics'});
+    dom(card.FView).classList.add('bg-visualizers-card-selected');
+    add(dom(views.FView), prefix + ';' + button, {}, () => {
+      const dialog = ui.addElement(ui.document.body, 'div', {tid: 'msgbox',
+        className: 'x-window x-message-box-question', text: prompt});
+      add(dialog, 'msgbox;tlb;no');
+    });
+    const result = await fixture.manage({action, view_guid: action === 'card_delete' ? viewGuid : undefined,
+      decision: 'cancel', return_to_scenario: false});
+    assert.equal(fixture.gestures.at(-1), 'msgbox;tlb;no');
+    assert.match(result.error?.message, /stage=report_statistics_delta\)/);
+    assert.equal(result.status, 'AMBIGUOUS');
+    assert.equal(result.error.code, 'STATISTICS_MANAGE_UNCONFIRMED');
+    assert.equal(result.effect_possible, true);
+    assert.equal(result.cleanup_complete, false);
+  });
+}
+
+test('reports uncertain report group cancellation when the name prompt stays open', async () => {
+  const fixture = statisticsFixture();
+  const {ui, add, dom, views, page} = fixture;
+  const prefix = 'MF;TF-1;ViewsForm';
+  const card = views.FViewDescList[viewGuid].ViewerCard;
+  Object.assign(card, {FId: viewGuid, FDisplayName: 'Statistics'});
+  add(dom(card.FView), prefix + ';ViewerCard;dspViewerDisplayName', {}, () => {
+    dom(card.FView).classList.add('bg-visualizers-card-selected');
+  });
+  const addReports = add(dom(views.FView), prefix + ';btnAddToReports');
+  views.Items.btnAddToReports = addReports;
+  addReports.showMenu = () => {
+    const menu = dom(add(ui.document.body, 'MF;mn'));
+    menu.className = 'x-menu';
+    const create = add(menu, 'MF;mn;createGroup', {text: 'Создать группу...'}, () => {
+      menu.remove();
+      const dialog = ui.addElement(ui.document.body, 'div', {tid: 'msgbox',
+        className: 'x-window x-message-box', text: 'Создание группы'});
+      const holder = dom(add(dialog, 'msgbox;cnt;cnt;txt'));
+      const input = ui.addElement(holder, 'input');
+      input.rect = holder.rect;
+      holder.querySelector = selector => holder.querySelectorAll(selector)[0] ?? null;
+      add(dialog, 'msgbox;tlb;cancel');
+    });
+    addReports.menu = {el: {dom: menu}, items: {items: [create]}};
+  };
+  let draft;
+  page.keyboard = {async press() {}, async insertText(text) { draft = text; }};
+  const result = await fixture.manage({
+    action: 'report_add', create_group: true, group_path: ['Temporary'], decision: 'cancel', return_to_scenario: false,
+  });
+  assert.equal(draft, 'Temporary', JSON.stringify(result.error));
+  assert.equal(fixture.gestures.at(-1), 'msgbox;tlb;cancel');
+  assert.match(result.error?.message, /stage=report_statistics_delta\)/);
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.code, 'STATISTICS_MANAGE_UNCONFIRMED');
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, false);
 });
 
 test('refuses incomplete matrix evidence and never returns a short final page', async () => {
@@ -1112,7 +1228,9 @@ test('Statistics forwards the shared Reports root fallback and implicit menu cho
   assert.equal(opened, root);
 });
 
-function reportsFixture({loseSource = false, wrongReport = false, sourceUpdated = true, readOnly = false} = {}) {
+function reportsFixture({
+  loseSource = false, wrongReport = false, sourceUpdated = true, readOnly = false, deleteOnCancel = false,
+} = {}) {
   const fixture = statisticsFixture();
   const {ui, add, dom, graph, scenario, views} = fixture;
   const {document, controller, pkg, workflow} = ui;
@@ -1238,7 +1356,13 @@ function reportsFixture({loseSource = false, wrongReport = false, sourceUpdated 
             dialog.remove();
             showReports();
           });
-          add(dialog, 'msgbox;tlb;no', {}, () => dialog.remove());
+          add(dialog, 'msgbox;tlb;no', {}, () => {
+            dialog.remove();
+            if (deleteOnCancel) {
+              placements.delete(id);
+              showReports();
+            }
+          });
         });
       });
     }
@@ -1271,8 +1395,21 @@ test('cancels report deletion without changing either placement or the source', 
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
   assert.equal(result.output.details.outcome, 'cancelled');
   assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
   assert.deepEqual([...fixture.placements.keys()], ['placement', 'neighbor']);
   assert.equal(fixture.views.FViewDescList[viewGuid].ViewerCard, fixture.sourceCard);
+});
+
+test('reports uncertain report deletion cancellation when the placement disappears', async () => {
+  const fixture = reportsFixture({deleteOnCancel: true});
+  const result = await fixture.manage({action: 'report_delete', decision: 'cancel', return_to_scenario: false});
+  assert.equal(fixture.gestures.at(-1), 'msgbox;tlb;no');
+  assert.deepEqual([...fixture.placements.keys()], ['neighbor']);
+  assert.match(result.error?.message, /stage=report_statistics_report_state\)/);
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.code, 'STATISTICS_MANAGE_UNCONFIRMED');
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, false);
 });
 
 test('refuses to confirm report deletion when the source disappeared', async () => {
