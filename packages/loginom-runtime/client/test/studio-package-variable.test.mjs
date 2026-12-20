@@ -2239,33 +2239,47 @@ test('VAR-05 refuses active and foreign dialogs before Add even when offscreen',
   }
 });
 
-for (const kind of ['copy-toasts','warning-choice','foreign-alert']) {
+for (const [kind,notice] of [
+  ['copy-toasts',{}],
+  ['warning-choice',{color:'warning',withButtons:true}],
+  ['warning-without-buttons',{color:'warning'}],
+  ['error-toast',{color:'error'}],
+  ['foreign-alert',{role:'alertdialog',className:'',componentClass:null}],
+  ['alertdialog-toast',{role:'alertdialog'}],
+  ['aria-modal-toast',{ariaModal:true}],
+  ['modal-toast',{modal:true}],
+  ['message-box-toast',{className:'x-window x-message-box'}],
+  ['bg-dialog-toast',{className:'x-window bg-dialog'}],
+  ['foreign-window',{componentClass:'Ext.window.Window'}],
+  ['unrelated-toast-tid',{tid:'toast-popup'}],
+]) {
   test('package variable list handles '+kind,browserTest,async t=>{
     const {page,client,readRows,readActions}=await openDraft(t);
     const before=await readRows();
-    await page.evaluate(kind=>{
+    await page.evaluate(({copyNotices,tid='toast',color='info',className='x-window',
+      componentClass='Ext.window.Toast',role,ariaModal,modal,withButtons})=>{
       const lookup=Ext.getCmp;
       const notices=new Map();
       Ext.getCmp=id=>notices.get(id)??lookup(id);
-      const tids=kind==='copy-toasts'?['toast','toast-1','toast-2']:['toast'];
-      for (const tid of tids) {
+      const entries=copyNotices?[['toast','info'],['toast-1','success'],['toast-2','success']]:[[tid,color]];
+      for (const [noticeTid,noticeColor] of entries) {
         const element=document.createElement('div');
-        element.id='notice-'+tid;
-        element.dataset.tid=tid;
-        if (kind==='foreign-alert') {
-          element.setAttribute('role','alertdialog');
-          element.textContent='Другое окно';
-        } else {
-          element.className='x-window x-toast bg-notify-msg-color-'+(kind==='copy-toasts'?'info':'warning');
-          notices.set(element.id,{$className:'Ext.window.Toast',el:{dom:element}});
-          element.textContent=kind==='copy-toasts'?'Скопировано 2 записи':'Продолжить?';
-          if (kind==='warning-choice') {
-            for (const label of ['Да','Нет']) element.appendChild(document.createElement('button')).textContent=label;
-          }
+        element.id='notice-'+noticeTid;
+        element.dataset.tid=noticeTid;
+        if (className) {
+          element.className=className+' bg-notify-msg-color-'+noticeColor+
+            ' x-layer x-window-default x-closable x-window-closable x-window-default-closable x-border-box';
+        }
+        if (componentClass) notices.set(element.id,{$className:componentClass,modal,el:{dom:element}});
+        if (role) element.setAttribute('role',role);
+        if (ariaModal) element.setAttribute('aria-modal','true');
+        element.textContent=copyNotices?'Скопировано 2 записи':'Другое окно';
+        if (withButtons) {
+          for (const label of ['Да','Нет']) element.appendChild(document.createElement('button')).textContent=label;
         }
         document.body.append(element);
       }
-    },kind);
+    },{...notice,copyNotices:kind==='copy-toasts'});
     const {structuredContent:result}=await client.callTool({name:'dock_package_variable_list',arguments:{
       operation_id:'list-after-copy',document_id:'doc',
     }});
@@ -2274,6 +2288,7 @@ for (const kind of ['copy-toasts','warning-choice','foreign-alert']) {
       assert.deepEqual(result.output.rows.map(row=>row.name),before.map(row=>row.Name));
     } else {
       assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+      assert.equal(result.error.code,'PACKAGE_VARIABLE_UNAVAILABLE');
       assert.match(result.error.message,/stage=start reason=unexpected_dialog/);
       assert.equal(result.effect_possible,false);
     }

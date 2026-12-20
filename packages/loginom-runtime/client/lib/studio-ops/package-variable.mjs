@@ -598,7 +598,7 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
   const message = globalThis.Ext?.Msg;
   const confirmDialog = ownership?.deletePrompt && message?.cfg===ownership.deletePrompt ? message.el?.dom : null;
   const infoNotice = el => /^toast(?:-\d+)?$/.test(el.getAttribute('data-tid')??'')
-    && el.matches('.x-toast.bg-notify-msg-color-info:not([role="alertdialog"])')
+    && el.matches('.x-window:not([role="alertdialog"]):not(.bg-notify-msg-color-warning):not(.bg-notify-msg-color-error)')
     && native(el)?.$className==='Ext.window.Toast' && isInfoToast(el);
   if (all('[role="dialog"],[role="alertdialog"],[aria-modal="true"],.x-window,.bg-dialog,.x-message-box')
     .some(el=>el!==dialog && !dialog?.contains(el)
