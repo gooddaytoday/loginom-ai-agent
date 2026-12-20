@@ -240,7 +240,9 @@ export async function readGraph(page, task) {
           const rendered=(previous&&!renamedDataPort&&!renamedVariablePort&&!renamedExcelVariable&&!renamedBetweenSteps?[...exact(previous.tid)]:[...containers[0].querySelectorAll('[data-tid]')]).filter(e=>{
             const candidate=e.getAttribute('data-tid');
             if(!containers[0].contains(e) || !visible(e) || !candidate?.startsWith(tid+';')
-              || (!previous && !/^(Input|Output)_Data(?:Tree)?-\d+$/.test(candidate.slice(tid.length+1))))return false;
+              || (!previous && !/^(Input|Output)_Data(?:Tree)?-\d+$/.test(candidate.slice(tid.length+1))
+                /* D63: a variables port repainted without data-tid and with no bound identity: its own direction's Var suffix only. */
+                && !(p.FSubType===3&&new RegExp('^'+(p.FType===1?'Output':'Input')+'_Var-\\d+$').test(candidate.slice(tid.length+1)))))return false;
             if(renamedBetweenSteps && (candidate.slice(tid.length+1)!==previous.tid.slice(previous.nodeTid.length+1)
               ||[...exact(candidate)].filter(e=>containers[0].contains(e)).length!==1))return false;
             if(renamedDataPort && (!/^(Input|Output)_Data-\d+$/.test(candidate.slice(tid.length+1)) || candidate.slice(tid.length+1)!==previous.tid.slice(previous.nodeTid.length+1)

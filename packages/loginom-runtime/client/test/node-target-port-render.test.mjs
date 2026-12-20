@@ -629,3 +629,20 @@ test('a link TID with two valid caption splits is foreign, not a guessed link',a
  const tid='MF;TF-1;Graph;A|Output_Data-0|B|Output_Data-0|C|Input_Data-0';
  assert.deepEqual(JSON.parse(JSON.stringify(graph.foreign_links)),[tid,tid]);
 });
+
+test('D63 first observation binds a repainted variables port through its tagged twin and native cell only',async()=>{
+ const f=fixture({portIndex:4});f.variable();f.alternateShape();
+ const node=(await f.read()).nodes[0];
+ assert.equal(node.variable_outputs.length,1);assert.equal(node.variable_outputs[0].native_index,4);
+ assert.equal((await f.binding()).native_bindings[0].variable_outputs[0].port_guid,'port-guid');
+ for(const [name,change] of [['foreign hit',f=>f.wrongHit()],['duplicate tid',f=>f.duplicatePort()],['no tagged twin',f=>f.losePortTid()],
+  ['Data suffix',f=>f.setPortSuffix('Output_Data-4')],['Input_Var on an output',f=>f.setPortSuffix('Input_Var-4')],['control suffix',f=>f.setPortSuffix('Input_ControlVar')],
+  ['foreign node suffix',f=>f.setPortSuffix('Other;Output_Var-4')],['no native guid',f=>{f.port.FGuid=null;}],['wrong subtype',f=>{f.port.FSubType=9;}]]){
+  const invalid=fixture({portIndex:4});invalid.variable();invalid.alternateShape();change(invalid);
+  await assert.rejects(invalid.read(),/Visible port identity|Variable port native identity|Port identity belongs/,name);
+ }
+ const input=fixture({portIndex:4});input.variable();input.input();input.setPortSuffix('Input_Var-4');input.alternateShape();
+ assert.equal((await input.read()).nodes[0].variable_inputs.length,1);
+ const wrong=fixture({portIndex:4});wrong.variable();wrong.input();wrong.setPortSuffix('Output_Var-4');wrong.alternateShape();
+ await assert.rejects(wrong.read(),/Visible port identity/);
+});
